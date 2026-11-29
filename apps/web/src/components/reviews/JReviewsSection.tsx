@@ -1993,18 +1993,22 @@ export default function JReviewsSection({
                   size="lg"
                   testId="jreviews-user-score"
                   // How the score is computed, kept as a tooltip (DOS/Rate#1528).
-                  title={t('basedOnAuthenticReviews', {
-                    count: counts.authentic,
-                    // The cs decimal comma, as avgScore (DOS/Rate#1411).
-                    weightSum: formatPlainNumber(
-                      liveScores.userWeightSum,
-                      locale
-                    ),
-                    avgScore:
-                      liveScores.user != null
-                        ? formatRatingValue(liveScores.user, locale, 2)
-                        : 'N/A',
-                  })}
+                  title={
+                    counts.authentic > 0
+                      ? t('basedOnAuthenticReviews', {
+                          count: counts.authentic,
+                          // The cs decimal comma, as avgScore (DOS/Rate#1411).
+                          weightSum: formatPlainNumber(
+                            liveScores.userWeightSum,
+                            locale
+                          ),
+                          avgScore:
+                            liveScores.user != null
+                              ? formatRatingValue(liveScores.user, locale, 2)
+                              : 'N/A',
+                        })
+                      : undefined
+                  }
                 />
               </div>
             </div>
@@ -2074,7 +2078,7 @@ export default function JReviewsSection({
                   </div>
                 </>
               ) : (
-                <p className="text-muted small my-3 mb-0">
+                <p className="text-muted small mt-3 mb-0">
                   {t('updatingLabTestsTitle')}
                 </p>
               )}
