@@ -4,6 +4,8 @@ import React, { useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { BsLightningCharge } from 'react-icons/bs';
 import { useRouter } from '@/lib/navigation';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { startNavigationProgress } from '@/components/elementary/NavigationProgress';
 import {
   MAX_VALID_VND_PRICE,
@@ -311,110 +313,116 @@ export default function VersusMatchupSwitcher({
   }
 
   return (
-    <form
-      onSubmit={handleLaunchMatchup}
-      className="rounded-4 mt-3 p-3"
+    <Card
+      className="mt-3 p-3"
       style={{
-        background: 'rgba(255, 255, 255, 0.04)',
-        border: '1px solid rgba(255, 255, 255, 0.1)',
+        background: 'var(--rate-glass-bg)',
+        border: '1px solid var(--rate-glass-border)',
       }}
     >
-      <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
-        <div className="small fw-semibold text-white">
-          <BsLightningCharge aria-hidden="true" className="me-1" />
-          {t('switcherTitle')}
+      <form onSubmit={handleLaunchMatchup}>
+        <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+          <div className="small fw-semibold text-white">
+            <BsLightningCharge aria-hidden="true" className="me-1" />
+            {t('switcherTitle')}
+          </div>
+          <span className="small text-white-50">
+            {t('switcherPeerCount', { count: sameCategoryPeers.length })}{' '}
+            <code className="text-info">{categorySlug}</code>
+          </span>
         </div>
-        <span className="small text-white-50">
-          {t('switcherPeerCount', { count: sameCategoryPeers.length })}{' '}
-          <code className="text-info">{categorySlug}</code>
-        </span>
-      </div>
 
-      <div className="row g-2 align-items-center">
-        <div className="col-lg-5 col-md-6">
-          <select
-            aria-label={t('selectDeviceAAria')}
-            value={effectiveSlugA}
-            onChange={(e) => setSlugA(e.target.value)}
-            className="form-select form-select-sm"
-          >
-            {sameCategoryPeers.map((peer) => {
-              const peerCurrency = resolveListingPriceCurrency({
-                categorySlug,
-                master: peer,
-              });
-              return (
-                <option
-                  key={`a-${peer.slug}`}
-                  value={peer.slug}
-                  disabled={
-                    !isValidVersusPeerPair(
-                      peer.slug,
-                      effectiveSlugB,
-                      resolvedItemSlugBySlug
+        <div className="row g-2 align-items-center">
+          <div className="col-lg-5 col-md-6">
+            <select
+              aria-label={t('selectDeviceAAria')}
+              value={effectiveSlugA}
+              onChange={(e) => setSlugA(e.target.value)}
+              className="form-select form-select-sm"
+              style={{ minWidth: 0 }}
+            >
+              {sameCategoryPeers.map((peer) => {
+                const peerCurrency = resolveListingPriceCurrency({
+                  categorySlug,
+                  master: peer,
+                });
+                return (
+                  <option
+                    key={`a-${peer.slug}`}
+                    value={peer.slug}
+                    disabled={
+                      !isValidVersusPeerPair(
+                        peer.slug,
+                        effectiveSlugB,
+                        resolvedItemSlugBySlug
+                      )
+                    }
+                  >
+                    [A] {peer.name} (
+                    {formatVersusPeerPriceBadge(peer.min_price, {
+                      currency: peerCurrency,
+                      categorySlug,
+                      locale,
+                    })}
                     )
-                  }
-                >
-                  [A] {peer.name} (
-                  {formatVersusPeerPriceBadge(peer.min_price, {
-                    currency: peerCurrency,
-                    categorySlug,
-                    locale,
-                  })}
-                  )
-                </option>
-              );
-            })}
-          </select>
-        </div>
+                  </option>
+                );
+              })}
+            </select>
+          </div>
 
-        <div className="col-lg-5 col-md-6">
-          <select
-            aria-label={t('selectDeviceBAria')}
-            value={effectiveSlugB}
-            onChange={(e) => setSlugB(e.target.value)}
-            className="form-select form-select-sm"
-          >
-            {sameCategoryPeers.map((peer) => {
-              const peerCurrency = resolveListingPriceCurrency({
-                categorySlug,
-                master: peer,
-              });
-              return (
-                <option
-                  key={`b-${peer.slug}`}
-                  value={peer.slug}
-                  disabled={
-                    !isValidVersusPeerPair(
-                      peer.slug,
-                      effectiveSlugA,
-                      resolvedItemSlugBySlug
+          <div className="col-lg-5 col-md-6">
+            <select
+              aria-label={t('selectDeviceBAria')}
+              value={effectiveSlugB}
+              onChange={(e) => setSlugB(e.target.value)}
+              className="form-select form-select-sm"
+              style={{ minWidth: 0 }}
+            >
+              {sameCategoryPeers.map((peer) => {
+                const peerCurrency = resolveListingPriceCurrency({
+                  categorySlug,
+                  master: peer,
+                });
+                return (
+                  <option
+                    key={`b-${peer.slug}`}
+                    value={peer.slug}
+                    disabled={
+                      !isValidVersusPeerPair(
+                        peer.slug,
+                        effectiveSlugA,
+                        resolvedItemSlugBySlug
+                      )
+                    }
+                  >
+                    [B] {peer.name} (
+                    {formatVersusPeerPriceBadge(peer.min_price, {
+                      currency: peerCurrency,
+                      categorySlug,
+                      locale,
+                    })}
                     )
-                  }
-                >
-                  [B] {peer.name} (
-                  {formatVersusPeerPriceBadge(peer.min_price, {
-                    currency: peerCurrency,
-                    categorySlug,
-                    locale,
-                  })}
-                  )
-                </option>
-              );
-            })}
-          </select>
-        </div>
+                  </option>
+                );
+              })}
+            </select>
+          </div>
 
-        <div className="col-lg-2 d-grid col-12">
-          <button
-            type="submit"
-            disabled={!canLaunchMatchup || !isDifferentFromCurrent}
-            className="btn btn-sm btn-danger rounded-pill fw-semibold"
-          >
-            {t('launch1v1Btn')}
-          </button>
+          <div className="col-lg-2 d-grid col-12">
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              wrap
+              disabled={!canLaunchMatchup || !isDifferentFromCurrent}
+              className="w-100"
+            >
+              {t('launch1v1Btn')}
+            </Button>
+          </div>
         </div>
-      </div>
-    </form>
+      </form>
+    </Card>
   );
 }

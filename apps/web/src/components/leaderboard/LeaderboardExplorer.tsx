@@ -13,6 +13,9 @@ import { useLocale, useTranslations } from 'next-intl';
 import type { IconType } from 'react-icons';
 import { Link } from '@/lib/navigation';
 import { IntentLink } from '@/components/elementary/IntentLink';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import {
   MAX_VALID_VND_PRICE,
   getMasterProductCategorySlug,
@@ -1739,57 +1742,64 @@ export default function LeaderboardExplorer({
         />
       </Suspense>
       {/* 1. Directory -> 5-Category Hierarchy & Criterion Control Panel */}
-      <div className="card rounded-4 mb-4 border bg-white p-4 shadow-sm">
+      <Card className="mb-4 p-3 p-md-4 shadow-sm">
         <div className="d-flex justify-content-between align-items-center border-bottom mb-3 flex-wrap gap-2 pb-3">
           <div className="d-flex align-items-center flex-wrap gap-2">
-            <span className="badge bg-dark rounded-pill px-3 py-2 text-white">
-              <BsFolder2Open aria-hidden="true" className="me-1" />
+            <Badge variant="default" className="text-wrap mw-100">
+              <BsFolder2Open aria-hidden="true" />
               {copy.dirLabel}
-            </span>
+            </Badge>
             <span className="small text-muted fw-semibold">
               {copy.chooseCategory}
             </span>
           </div>
 
           <div className="d-flex align-items-center flex-wrap gap-2">
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
+              wrap
               onClick={handleCopyLeaderboardMarkdown}
-              className="btn btn-sm btn-outline-dark rounded-pill fw-semibold px-3 py-1"
               data-testid="copy-leaderboard-md-btn"
             >
               {copiedLeaderboardMd
                 ? t('copiedLeaderboardMd')
                 : t('copyLeaderboardMdBtn')}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
+              wrap
               onClick={handleDownloadLeaderboardCsv}
-              className="btn btn-sm btn-outline-secondary rounded-pill fw-semibold px-3 py-1"
               data-testid="download-leaderboard-csv-btn"
             >
               {t('exportCsvBtn')}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
+              wrap
               onClick={handleDownloadLeaderboardJson}
-              className="btn btn-sm btn-outline-secondary rounded-pill fw-semibold px-3 py-1"
               data-testid="download-leaderboard-json-btn"
             >
               JSON
-            </button>
+            </Button>
             {top3Compare.length >= 2 && (
-              <Link
-                href={leaderboardCompareHref(
-                  top3Compare,
-                  activeCategory,
-                  'cat'
-                )}
-                className="btn btn-sm btn-danger rounded-pill fw-semibold d-inline-flex align-items-center gap-2 px-3 py-1"
-              >
-                <BsArrowLeftRight aria-hidden="true" />
-                <span>{copy.compareTop3Btn}</span>
-              </Link>
+              <Button variant="primary" size="sm" wrap asChild>
+                <Link
+                  href={leaderboardCompareHref(
+                    top3Compare,
+                    activeCategory,
+                    'cat'
+                  )}
+                >
+                  <BsArrowLeftRight aria-hidden="true" />
+                  <span>{copy.compareTop3Btn}</span>
+                </Link>
+              </Button>
             )}
           </div>
         </div>
@@ -1814,29 +1824,30 @@ export default function LeaderboardExplorer({
               const isSelected = tab.slug === activeCategory;
               const count = categoryCounts.get(tab.slug) ?? 0;
               return (
-                <button
+                <Button
                   key={tab.slug}
                   type="button"
+                  variant={isSelected ? 'primary' : 'outline'}
+                  size="sm"
+                  wrap
                   aria-pressed={isSelected}
                   onClick={() => handleSelectCategory(tab.slug)}
-                  className={`btn rounded-pill fw-semibold d-inline-flex align-items-center gap-2 px-3 py-2 ${
-                    isSelected
-                      ? 'btn-danger text-white shadow-sm'
-                      : 'btn-outline-dark bg-light'
-                  }`}
+                  className={isSelected ? 'shadow-sm' : undefined}
                 >
                   <tab.icon aria-hidden="true" />
                   <span>{tab.label}</span>
-                  <span
-                    className={`badge rounded-pill rate-tabular ${
+                  <Badge
+                    variant={isSelected ? 'brand' : 'default'}
+                    className="rate-tabular px-2 py-0"
+                    style={
                       isSelected
-                        ? 'text-danger bg-white'
-                        : 'bg-secondary bg-opacity-25 text-dark'
-                    }`}
+                        ? { backgroundColor: 'var(--rate-bg-surface)' }
+                        : undefined
+                    }
                   >
                     {count}
-                  </span>
-                </button>
+                  </Badge>
+                </Button>
               );
             })}
         </div>
@@ -1857,22 +1868,29 @@ export default function LeaderboardExplorer({
             {criterionOptions.map((opt) => {
               const isSelected = opt.key === activeCriterion;
               return (
-                <button
+                <Button
                   key={opt.key}
                   type="button"
+                  variant={
+                    isSelected && !hasActivePersonaWeights
+                      ? 'secondary'
+                      : 'outline'
+                  }
+                  size="sm"
+                  wrap
                   aria-pressed={isSelected && !hasActivePersonaWeights}
                   onClick={() => {
                     handleSelectCriterion(opt.key);
                   }}
-                  className={`btn btn-sm rounded-pill d-inline-flex align-items-center gap-2 px-3 py-2 ${
+                  className={
                     isSelected && !hasActivePersonaWeights
-                      ? 'btn-dark fw-semibold text-white shadow-sm'
-                      : 'btn-outline-secondary text-dark bg-white'
-                  }`}
+                      ? 'shadow-sm'
+                      : undefined
+                  }
                 >
                   {opt.icon}
                   <span>{opt.label}</span>
-                </button>
+                </Button>
               );
             })}
           </div>
@@ -1921,6 +1939,7 @@ export default function LeaderboardExplorer({
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={copy.searchPlaceholder}
                 className="form-control bg-light border-start-0"
+                style={{ minWidth: 0 }}
                 aria-label={copy.searchPlaceholder}
               />
             </div>
@@ -1940,20 +1959,17 @@ export default function LeaderboardExplorer({
                   { id: 'over25m', label: copy.priceOver25 },
                 ] as const
               ).map((seg) => (
-                <button
+                <Button
                   key={seg.id}
                   type="button"
+                  variant={priceSegment === seg.id ? 'primary' : 'outline'}
+                  size="sm"
+                  wrap
                   aria-pressed={priceSegment === seg.id}
                   onClick={() => setPriceSegment(seg.id)}
-                  className={`btn btn-sm rounded-pill px-2 py-1 ${
-                    priceSegment === seg.id
-                      ? 'btn-danger fw-semibold text-white'
-                      : 'btn-outline-secondary'
-                  }`}
-                  style={{ fontSize: '0.8125rem' }}
                 >
                   {seg.label}
-                </button>
+                </Button>
               ))}
             </div>
           </div>
@@ -1968,6 +1984,7 @@ export default function LeaderboardExplorer({
                 value={selectedBrand}
                 onChange={(e) => setSelectedBrand(e.target.value)}
                 className="form-select"
+                style={{ minWidth: 0 }}
                 aria-label={t('brandFilterAria')}
               >
                 <option value="all">{copy.allBrands}</option>
@@ -1994,6 +2011,7 @@ export default function LeaderboardExplorer({
               <div className="col-lg-3 col-md-5">
                 <select
                   className="form-select form-select-sm"
+                  style={{ minWidth: 0 }}
                   value={effectiveVersusA}
                   onChange={(e) => setVersusSlugA(e.target.value)}
                   aria-label={t('selectDeviceAAria')}
@@ -2028,6 +2046,7 @@ export default function LeaderboardExplorer({
               <div className="col-lg-3 col-md-5">
                 <select
                   className="form-select form-select-sm"
+                  style={{ minWidth: 0 }}
                   value={effectiveVersusB}
                   onChange={(e) => setVersusSlugB(e.target.value)}
                   aria-label={t('selectDeviceBAria')}
@@ -2069,36 +2088,43 @@ export default function LeaderboardExplorer({
                     effectiveVersusB,
                     resolvedItemSlugBySlug
                   ) && (
-                    <Link
-                      href={versusHref(
-                        effectiveVersusA,
-                        effectiveVersusB,
-                        resolvedItemSlugBySlug
-                      )}
-                      className="btn btn-sm btn-danger rounded-pill fw-bold w-100"
-                      data-testid="leaderboard-1v1-go-btn"
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      wrap
+                      asChild
+                      className="w-100"
                     >
-                      <BsArrowLeftRight aria-hidden="true" className="me-1" />
-                      {t('go1v1BattleBtn')}
-                    </Link>
+                      <Link
+                        href={versusHref(
+                          effectiveVersusA,
+                          effectiveVersusB,
+                          resolvedItemSlugBySlug
+                        )}
+                        data-testid="leaderboard-1v1-go-btn"
+                      >
+                        <BsArrowLeftRight aria-hidden="true" />
+                        {t('go1v1BattleBtn')}
+                      </Link>
+                    </Button>
                   )}
               </div>
             </div>
           </div>
         )}
-      </div>
+      </Card>
 
       {/* 2. Top 3 Podium (.rate-scoreboard-dark) */}
       {rankedEntries.length > 0 && (
-        <div className="rate-scoreboard-dark p-lg-5 mb-4 p-4">
+        <Card className="rate-scoreboard-dark p-lg-5 mb-4 p-3 p-md-4">
           <div className="d-flex justify-content-between align-items-center mb-4 flex-wrap gap-2">
             <div className="d-flex align-items-center gap-2">
               <BsTrophyFill aria-hidden="true" className="text-warning fs-4" />
               <h2 className="h4 fw-bold mb-0 text-white">{copy.podiumTitle}</h2>
             </div>
-            <span className="badge bg-warning text-dark rounded-pill fw-bold px-3 py-2">
+            <Badge variant="warning" className="text-wrap mw-100 fw-bold">
               {activeScoreLabel}
-            </span>
+            </Badge>
           </div>
 
           <div className="row g-4 align-items-stretch">
@@ -2138,8 +2164,8 @@ export default function LeaderboardExplorer({
                   key={entry.product.id}
                   className="col-lg-4 col-md-6 col-12"
                 >
-                  <div
-                    className="rounded-4 d-flex flex-column justify-content-between h-100 p-4"
+                  <Card
+                    className="d-flex flex-column justify-content-between h-100 p-3 p-md-4"
                     style={{
                       background:
                         idx === 0
@@ -2152,14 +2178,15 @@ export default function LeaderboardExplorer({
                     }}
                   >
                     <div>
-                      <div className="d-flex justify-content-between align-items-center mb-3 gap-2">
-                        <span
-                          className="badge rounded-pill fw-bold rate-tabular px-3 py-2"
+                      <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+                        <Badge
+                          variant="default"
+                          className="fw-bold rate-tabular text-wrap mw-100 border-0"
                           style={rankBadgeStyle}
                         >
-                          <BsTrophy aria-hidden="true" className="me-1" />
+                          <BsTrophy aria-hidden="true" />
                           {rankLabel}
-                        </span>
+                        </Badge>
                         <div className="text-end">
                           {hasActivePersonaWeights && (
                             <div
@@ -2197,7 +2224,7 @@ export default function LeaderboardExplorer({
                             }}
                           />
                         </Link>
-                        <div>
+                        <div style={{ minWidth: 0 }}>
                           <div className="small text-white-50 text-uppercase fw-semibold">
                             {entry.product.brand}
                           </div>
@@ -2312,15 +2339,21 @@ export default function LeaderboardExplorer({
 
                       <div className="d-flex mb-3 flex-wrap gap-1">
                         {keySpecs.chip && (
-                          <span className="badge bg-dark border-secondary text-white-50 small border">
+                          <Badge
+                            variant="secondary"
+                            className="text-wrap mw-100"
+                          >
                             <ContentText text={keySpecs.chip} locale={locale} />
-                          </span>
+                          </Badge>
                         )}
                         {keySpecs.ram && (
-                          <span className="badge bg-dark border-secondary text-white-50 small rate-tabular border">
+                          <Badge
+                            variant="secondary"
+                            className="rate-tabular text-wrap mw-100"
+                          >
                             {keySpecs.ram}
                             {keySpecs.storage ? ` / ${keySpecs.storage}` : ''}
-                          </span>
+                          </Badge>
                         )}
                       </div>
                     </div>
@@ -2336,24 +2369,23 @@ export default function LeaderboardExplorer({
                           })
                         )}
                       </span>
-                      <Link
-                        href={entry.productHref}
-                        className="btn btn-sm btn-warning text-dark rounded-pill fw-semibold px-3"
-                      >
-                        {copy.viewAuditDetailBtn}
-                      </Link>
+                      <Button variant="warning" size="sm" wrap asChild>
+                        <Link href={entry.productHref}>
+                          {copy.viewAuditDetailBtn}
+                        </Link>
+                      </Button>
                     </div>
-                  </div>
+                  </Card>
                 </div>
               );
             })}
           </div>
-        </div>
+        </Card>
       )}
 
       {/* 2.5. Top 1v1 Head-to-Head Battles among Current Leaderboard */}
       {showdownPairs.length > 0 && top3Compare.length >= 2 && (
-        <div className="rate-card rounded-4 p-md-4 mb-4 border bg-white p-3 shadow-sm">
+        <Card className="rate-card p-md-4 mb-4 p-3 shadow-sm">
           <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
             <div>
               <div className="rate-eyebrow mb-1">{t('showdownsEyebrow')}</div>
@@ -2361,16 +2393,17 @@ export default function LeaderboardExplorer({
                 {t('showdownsHeading')}
               </h3>
             </div>
-            <Link
-              href={leaderboardCompareHref(
-                top3Compare.slice(0, 2),
-                activeCategory,
-                'category'
-              )}
-              className="btn btn-sm btn-outline-dark rounded-pill px-3"
-            >
-              {t('openCompareMatrixBtn')}
-            </Link>
+            <Button variant="outline" size="sm" wrap asChild>
+              <Link
+                href={leaderboardCompareHref(
+                  top3Compare.slice(0, 2),
+                  activeCategory,
+                  'category'
+                )}
+              >
+                {t('openCompareMatrixBtn')}
+              </Link>
+            </Button>
           </div>
 
           <div className="row g-3">
@@ -2383,20 +2416,23 @@ export default function LeaderboardExplorer({
               );
               return (
                 <div key={vHref} className="col-lg-4 col-md-6">
-                  <div className="rounded-4 d-flex flex-column justify-content-between bg-light h-100 border p-3">
-                    <div className="d-flex justify-content-between align-items-center mb-2">
-                      <span className="badge bg-dark rounded-pill small text-white">
+                  <Card
+                    tone="elevated"
+                    className="d-flex flex-column justify-content-between h-100 p-3"
+                  >
+                    <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-1">
+                      <Badge variant="default" className="rate-tabular">
                         #{iA + 1} vs #{iB + 1}
-                      </span>
+                      </Badge>
                       {deltaBadge && (
-                        <span className="badge bg-danger-subtle text-danger rounded-pill small rate-tabular">
+                        <Badge variant="danger" className="rate-tabular">
                           {deltaBadge}
-                        </span>
+                        </Badge>
                       )}
                     </div>
 
                     <div className="d-flex align-items-center justify-content-between my-2 gap-2">
-                      <div className="overflow-hidden">
+                      <div className="overflow-hidden" style={{ minWidth: 0 }}>
                         <div className="small fw-bold text-dark text-truncate">
                           {a.product.name}
                         </div>
@@ -2407,10 +2443,13 @@ export default function LeaderboardExplorer({
                           emptyLabel={t('unratedShort')}
                         />
                       </div>
-                      <span className="badge bg-secondary rounded-pill flex-shrink-0">
+                      <Badge variant="secondary" className="flex-shrink-0">
                         VS
-                      </span>
-                      <div className="overflow-hidden text-end">
+                      </Badge>
+                      <div
+                        className="overflow-hidden text-end"
+                        style={{ minWidth: 0 }}
+                      >
                         <div className="small fw-bold text-dark text-truncate">
                           {b.product.name}
                         </div>
@@ -2424,20 +2463,25 @@ export default function LeaderboardExplorer({
                     </div>
 
                     <div className="border-top mt-2 pt-2 text-end">
-                      <IntentLink
-                        href={vHref}
-                        className="btn btn-sm btn-dark rounded-pill small fw-semibold w-100"
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        wrap
+                        asChild
+                        className="w-100"
                       >
-                        <BsArrowLeftRight aria-hidden="true" className="me-1" />
-                        {t('view1v1DeepBtn')}
-                      </IntentLink>
+                        <IntentLink href={vHref}>
+                          <BsArrowLeftRight aria-hidden="true" />
+                          {t('view1v1DeepBtn')}
+                        </IntentLink>
+                      </Button>
                     </div>
-                  </div>
+                  </Card>
                 </div>
               );
             })}
           </div>
-        </div>
+        </Card>
       )}
 
       {/* 3. Full Ranked Leaderboard List (#1 .. #N) */}
@@ -2471,9 +2515,9 @@ export default function LeaderboardExplorer({
           const rowRadarSignal = getRadarSignal(radarIndex, entry.product.slug);
 
           return (
-            <div
+            <Card
               key={entry.product.id}
-              className="rate-card rounded-4 p-md-4 border bg-white p-3 shadow-sm"
+              className="rate-card p-md-4 p-3 shadow-sm"
             >
               <div className="row g-3 align-items-center">
                 {/* Rank + Image + Product Identity */}
@@ -2512,19 +2556,16 @@ export default function LeaderboardExplorer({
 
                     <div className="flex-grow-1" style={{ minWidth: 0 }}>
                       <div className="d-flex align-items-center mb-1 flex-wrap gap-1">
-                        <span className="badge bg-dark rounded-pill small text-white">
+                        <Badge variant="default" className="text-wrap mw-100">
                           {entry.product.brand}
-                        </span>
+                        </Badge>
                         {entry.ignoredCount > 0 && (
-                          <span className="badge bg-danger-subtle text-danger rounded-pill small">
-                            <BsShieldCheck
-                              aria-hidden="true"
-                              className="me-1"
-                            />
+                          <Badge variant="danger" className="text-wrap mw-100">
+                            <BsShieldCheck aria-hidden="true" />
                             {t('blockedSpamCount', {
                               count: entry.ignoredCount,
                             })}
-                          </span>
+                          </Badge>
                         )}
                         <RadarBadge
                           signal={rowRadarSignal}
@@ -2682,17 +2723,16 @@ export default function LeaderboardExplorer({
                           currency: entryCurrency,
                         }}
                       />
-                      <Link
-                        href={entry.productHref}
-                        className="btn btn-sm btn-primary rounded-pill fw-medium px-3"
-                      >
-                        {copy.viewAuditDetailBtn}
-                      </Link>
+                      <Button variant="primary" size="sm" wrap asChild>
+                        <Link href={entry.productHref}>
+                          {copy.viewAuditDetailBtn}
+                        </Link>
+                      </Button>
                     </div>
                   </div>
                 </div>
               </div>
-            </div>
+            </Card>
           );
         })}
       </div>

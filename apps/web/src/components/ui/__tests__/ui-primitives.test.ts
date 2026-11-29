@@ -262,12 +262,18 @@ function main() {
   assert.match(tabsHtml, /\bh-9\b/);
   assert.doesNotMatch(tabsHtml, /rounded-full|999px/);
 
-  // 6. Zero em-dashes or en-dashes across UI primitives and Phase 2A/2B migrated files.
+  // 6. Zero em-dashes or en-dashes across UI primitives and Phase 2A/2B/3A migrated files.
   for (const rel of [
     '../button.tsx',
     '../badge.tsx',
     '../card.tsx',
     '../tabs.tsx',
+    '../../compare/CompareTrayBar.tsx',
+    '../../compare/CompareWorkspace.tsx',
+    '../../compare/UseCaseWeightBar.tsx',
+    '../../compare/VersusInteractiveScoreboard.tsx',
+    '../../compare/VersusMatchupSwitcher.tsx',
+    '../../deals/DealFinderWorkspace.tsx',
     '../../elementary/ExportMenu.tsx',
     '../../home/HeroSearchInspector.tsx',
     '../../radar/RadarBadge.tsx',
@@ -278,10 +284,15 @@ function main() {
     '../../reviews/ReviewFormV2.tsx',
     '../../price-history/PriceHistorySection.tsx',
     '../../leaderboard/CategoryCatalogToolbar.tsx',
+    '../../leaderboard/LeaderboardExplorer.tsx',
+    '../../leaderboard/ProductLeaderboardBadges.tsx',
     '../../leaderboard/ProductOffersExplorer.tsx',
     '../../leaderboard/ProductValueCalculator.tsx',
+    '../../../app/[locale]/compare/[versus]/page.tsx',
     '../../../app/[locale]/components/catalog-sort-dropdown.tsx',
     '../../../app/[locale]/components/list-sidebar-one.tsx',
+    '../../../app/[locale]/deals/page.tsx',
+    '../../../app/[locale]/leaderboard/page.tsx',
     '../../../app/[locale]/smartphones/page.tsx',
     '../../../app/[locale]/page.tsx',
     '../../../lib/utils.ts',

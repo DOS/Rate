@@ -15,6 +15,8 @@ import {
   defaultOpenGraph,
   defaultTwitterCard,
 } from '@/lib/seo';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import PageShell from '../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import DealFinderWorkspace from '@/components/deals/DealFinderWorkspace';
@@ -113,7 +115,7 @@ export default async function DealsPage({ params }: PageProps) {
       >
         <section className="py-4">
           <div className="container">
-            <div className="rate-scoreboard-dark rate-surface-dark rounded-4 mb-4 p-4">
+            <Card className="rate-scoreboard-dark rate-surface-dark mb-4 p-4">
               <div className="d-flex justify-content-between align-items-center flex-wrap gap-3">
                 <div>
                   <div className="rate-eyebrow mb-2">{t('pageEyebrow')}</div>
@@ -125,21 +127,15 @@ export default async function DealsPage({ params }: PageProps) {
                   </p>
                 </div>
                 <div className="d-flex flex-wrap gap-2">
-                  <Link
-                    href="/leaderboard"
-                    className="btn btn-sm btn-outline-light rounded-pill px-3"
-                  >
-                    {t('leaderboardBtn')}
-                  </Link>
-                  <Link
-                    href="/inspect"
-                    className="btn btn-sm btn-danger rounded-pill fw-semibold px-3"
-                  >
-                    {t('inspectBtn')}
-                  </Link>
+                  <Button variant="outline" size="sm" wrap asChild>
+                    <Link href="/leaderboard">{t('leaderboardBtn')}</Link>
+                  </Button>
+                  <Button variant="primary" size="sm" wrap asChild>
+                    <Link href="/inspect">{t('inspectBtn')}</Link>
+                  </Button>
                 </div>
               </div>
-            </div>
+            </Card>
 
             <DealFinderWorkspace products={products} dealRadar={dealRadar} />
           </div>

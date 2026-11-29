@@ -37,3 +37,30 @@ test('deals load 12 at a time and filters restart paging', async ({ page }) => {
   await page.locator('input[type="search"]').first().fill('');
   await expect(cards).toHaveCount(12);
 });
+
+test('/deals uses unified 8px button radius and fits 320px', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  expect((await page.goto('/deals'))?.status()).toBe(200);
+  await page.evaluate(() => document.fonts.ready);
+  const scrollWidth = await page.evaluate(
+    () => document.documentElement.scrollWidth
+  );
+  expect(scrollWidth).toBeLessThanOrEqual(320);
+
+  const buttons = page.locator('main [data-slot="button"]');
+  expect(await buttons.count()).toBeGreaterThan(3);
+  const radii = await buttons.evaluateAll((els) =>
+    els
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      })
+      .map((el) => getComputedStyle(el).borderTopLeftRadius)
+  );
+  expect(radii.length).toBeGreaterThan(3);
+  for (const radius of radii) {
+    expect(radius).toBe('8px');
+  }
+});

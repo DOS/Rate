@@ -65,15 +65,6 @@ p {
 }
 
 
-.modal {
-  z-index: 9999;
-}
-
-.modal-open {
-  overflow: hidden !important;
-  padding-right: 0 !important;
-}
-
 a:where(:not([data-slot])) {
   text-decoration: none;
   color: var(--bs-link-color);
@@ -83,16 +74,6 @@ a:where(:not([data-slot])) {
   &:focus {
     text-decoration: none;
     color: var(--bs-link-hover-color);
-  }
-}
-
-.link {
-  text-decoration: none;
-  color: var(--bs-dark);
-
-  &:hover,
-  &:focus {
-    color: var(--rate-crimson-text);
   }
 }
 
@@ -127,26 +108,12 @@ section.min {
   padding-left: 2.5rem !important;
 }
 
-.circle {
-  border-radius: 100%;
-}
-
 /* ----------------- Default Style: Opacity ----------------------- */
 
 /* ----------------- Default Style: Animation ----------------------- */
 @keyframes spinner-border {
   to {
     transform: rotate(360deg);
-  }
-}
-
-@keyframes spinner-grow {
-  0% {
-    transform: scale(0);
-  }
-
-  50% {
-    opacity: 1;
   }
 }
 
@@ -385,30 +352,6 @@ section.min {
   }
 }
 
-.btn-outline-warning {
-  background: var(--bs-body-bg);
-  border-color: var(--bs-warning);
-  color: var(--rate-ink-warning);
-
-  &:hover {
-    background: var(--bs-warning) !important;
-    border-color: var(--bs-warning) !important;
-    color: var(--bs-dark) !important;
-  }
-
-  &:focus {
-    background: var(--bs-warning) !important;
-    border-color: var(--bs-warning) !important;
-    color: var(--bs-dark) !important;
-  }
-
-  &:active {
-    background: var(--bs-warning) !important;
-    border-color: var(--bs-warning) !important;
-    color: var(--bs-dark) !important;
-  }
-}
-
 .btn-outline-info {
   background: var(--bs-body-bg);
   border-color: var(--bs-info);
@@ -521,10 +464,6 @@ section.min {
   opacity: 0.8;
 }
 
-.req {
-  color: var(--bs-danger);
-}
-
 textarea.form-control {
   height: 150px !important;
 }
@@ -634,18 +573,6 @@ address {
 
 /*---------- Common Elentns: Background Settings ---------*/
 
-.hide {
-  display: none;
-}
-
-.text-sm {
-  font-size: 13px;
-}
-
-.text-md {
-  font-size: 14px;
-}
-
 /*----------- Common Elentns: Card Sedign ------------*/
 
 .card {
@@ -703,21 +630,7 @@ address {
 
 
 /*----------- Common Elentns: Custom List Styles ----------*/
-ul.simple-list,
-ul.colored-list,
-ul.simple {
-  padding: 0;
-  margin: 0;
-}
-
 /*---------- Common Elentns: Info Styles --------------*/
-.label {
-  padding: 4px 15px;
-  font-weight: 500;
-  border-radius: 4px;
-  font-size: 75%;
-}
-
 /*--------- Common Elentns: Table Custom Settings -----------*/
 .table tr th,
 .table tr td {
@@ -1516,18 +1429,6 @@ ListingHub Elements Styles
 /*------------------- ListingHub Elements Styles: Category Style 3 ----------------*/
 
 /*---------- ListingHub Elements Styles: City Styles ------------*/
-
-.ratio {
-  position: relative;
-  display: block;
-  overflow: hidden;
-}
-
-.ratio::before {
-  display: block;
-  width: 100%;
-  content: "";
-}
 
 /*------ Single Listing Design: Calendar ------*/
 
@@ -2355,20 +2256,6 @@ h1, h2, h3, h4, h5, h6 {
   background-color: var(--rate-bg-canvas);
   border: 1px solid var(--rate-border-subtle);
   border-radius: 6px;
-  font-variant-numeric: tabular-nums;
-}
-
-.rate-score-badge-user {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  padding: 0.25rem 0.6rem;
-  font-size: 0.875rem;
-  font-weight: 700;
-  color: #065f46;
-  background-color: #ecfdf5;
-  border: 1px solid #a7f3d0;
-  border-radius: 8px;
   font-variant-numeric: tabular-nums;
 }
 

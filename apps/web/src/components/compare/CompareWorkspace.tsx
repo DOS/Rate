@@ -27,6 +27,9 @@ import {
   BsVolumeUp,
 } from 'react-icons/bs';
 import { Link, useRouter } from '@/lib/navigation';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import type {
@@ -149,6 +152,7 @@ import {
   formatNumber,
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
+  toFormatLocale,
 } from '@/lib/locale-format';
 import {
   displayedScore5,
@@ -1377,6 +1381,13 @@ export function buildSpecGroups(
   t: CompareTranslator,
   locale?: string | null
 ): SpecGroupDef[] {
+  const fmtLocale = toFormatLocale(locale);
+  const expertPrefix =
+    fmtLocale === 'vi'
+      ? 'Chuyên gia'
+      : fmtLocale === 'cs'
+        ? 'Experti'
+        : 'Expert';
   return withPlainValues([
     {
       id: 'market_trust',
@@ -1410,14 +1421,14 @@ export function buildSpecGroups(
           renderValue: (p) => {
             const exp5 = resolveCompareExpertRating5Shown(p);
             return exp5 != null
-              ? `Lab ${formatRatingValue(exp5, locale, 1)} / ${formatDecimal(5, locale, 1)}`
+              ? `${expertPrefix} ${formatRatingValue(exp5, locale, 1)} / ${formatDecimal(5, locale, 1)}`
               : '-';
           },
-          // On screen the lab score reads on 10, as the product page shows it.
+          // On screen the expert score reads on 10, as the product page shows it.
           screenValue: (p) => {
             const exp10 = resolveCompareExpertRating10(p);
             return exp10 != null
-              ? `Lab ${formatDecimal(exp10, locale, 1)}/10`
+              ? `${expertPrefix} ${formatDecimal(exp10, locale, 1)}/10`
               : '-';
           },
           // Compared on the lab score on 10 the screen shows (one decimal).
@@ -2252,6 +2263,13 @@ export default function CompareWorkspace({
 }: CompareWorkspaceProps) {
   const t = useTranslations('compare');
   const router = useRouter();
+  const fmtLocale = toFormatLocale(locale);
+  const expertPrefix =
+    fmtLocale === 'vi'
+      ? 'Chuyên gia'
+      : fmtLocale === 'cs'
+        ? 'Experti'
+        : 'Expert';
   const specDict = useMemo(() => getSpecUiDictionary(locale), [locale]);
   const categoryTabs = useMemo(() => buildCategoryTabs(t), [t]);
   const allSpecGroups = useMemo(() => buildSpecGroups(t, locale), [t, locale]);
@@ -3170,7 +3188,7 @@ export default function CompareWorkspace({
           .map((p) => {
             const exp5 = resolveCompareExpertRating5Shown(p);
             return exp5 != null
-              ? `Lab ${formatScoreFixed(exp5, 1)}/5.0`
+              ? `${expertPrefix} ${formatScoreFixed(exp5, 1)}/5.0`
               : t('unratedShort');
           })
           .join(' | ')} |`,
@@ -3441,7 +3459,7 @@ export default function CompareWorkspace({
   const controlsBlock = (
     <>
       {/* 5-Category Lock Switcher Bar */}
-      <div className="rate-card mb-3 p-3">
+      <Card className="rate-card mb-3 p-3">
         <div className="d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-2">
           <div className="small fw-semibold text-secondary">
             {t('categoryLockLabel')}
@@ -3469,27 +3487,25 @@ export default function CompareWorkspace({
                   (c) => getMasterProductCategorySlug(c) === tab.slug
                 ).length;
                 return (
-                  <button
+                  <Button
                     key={tab.slug}
                     type="button"
+                    variant={isActive ? 'secondary' : 'outline'}
+                    size="sm"
+                    wrap
                     aria-pressed={isActive}
                     onClick={() => handleSwitchCategoryTab(tab.slug)}
-                    className={`btn btn-sm rounded-pill fw-semibold px-3 py-1 ${
-                      isActive
-                        ? 'btn-dark text-white'
-                        : 'btn-light text-secondary border'
-                    }`}
                   >
                     {tab.label} <span className="rate-tabular">({count})</span>
-                  </button>
+                  </Button>
                 );
               })}
           </div>
         </div>
-      </div>
+      </Card>
 
       {/* Top Interactive Autocomplete Search & Control Bar */}
-      <div className="rate-card p-md-4 mb-4 p-3">
+      <Card className="rate-card p-md-4 mb-4 p-3">
         <div className="row g-3 align-items-center">
           {/* Autocomplete Input */}
           <div
@@ -3525,69 +3541,88 @@ export default function CompareWorkspace({
                   })}
             </label>
             <div className="position-relative">
-              <div className="input-group">
-                <span className="input-group-text bg-light border-end-0 rounded-start-pill ps-3">
-                  <BsSearch aria-hidden="true" />
-                </span>
-                <input
-                  ref={searchInputRef}
-                  id="compare-autocomplete-input"
-                  type="text"
-                  role={autocompleteA11y.role}
-                  aria-autocomplete={autocompleteA11y.ariaAutocomplete}
-                  aria-expanded={autocompleteA11y.ariaExpanded}
-                  aria-controls={autocompleteA11y.ariaControls}
-                  autoComplete="off"
-                  value={searchQuery}
-                  onFocus={() => {
-                    if (suppressNextInputFocusOpenRef.current) {
-                      suppressNextInputFocusOpenRef.current = false;
-                      return;
-                    }
-                    setDropdownOpen(true);
-                  }}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    setDropdownOpen(true);
-                  }}
-                  onKeyDown={(e) => {
-                    if (
-                      e.key === 'ArrowDown' &&
-                      !autocompleteA11y.disabled &&
-                      !dropdownOpen
-                    ) {
-                      e.preventDefault();
-                      setDropdownOpen(true);
-                      return;
-                    }
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      const previousReplaceIndex = activeReplaceIndex;
-                      dismissAutocomplete();
-                      if (
-                        products.length >= MAX_COMPARE_ITEMS &&
-                        previousReplaceIndex !== null
-                      ) {
-                        restoreFocusAfterAutocompleteClose(
-                          previousReplaceIndex,
-                          products.length
-                        );
+              <div className="d-flex align-items-center gap-2">
+                <div
+                  className="input-group flex-grow-1"
+                  style={{ minWidth: 0 }}
+                >
+                  <span
+                    className="input-group-text bg-light border-end-0 ps-3"
+                    style={{
+                      borderTopLeftRadius: 'var(--rate-radius-btn)',
+                      borderBottomLeftRadius: 'var(--rate-radius-btn)',
+                    }}
+                  >
+                    <BsSearch aria-hidden="true" />
+                  </span>
+                  <input
+                    ref={searchInputRef}
+                    id="compare-autocomplete-input"
+                    type="text"
+                    role={autocompleteA11y.role}
+                    aria-autocomplete={autocompleteA11y.ariaAutocomplete}
+                    aria-expanded={autocompleteA11y.ariaExpanded}
+                    aria-controls={autocompleteA11y.ariaControls}
+                    autoComplete="off"
+                    value={searchQuery}
+                    onFocus={() => {
+                      if (suppressNextInputFocusOpenRef.current) {
+                        suppressNextInputFocusOpenRef.current = false;
+                        return;
                       }
+                      setDropdownOpen(true);
+                    }}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setDropdownOpen(true);
+                    }}
+                    onKeyDown={(e) => {
+                      if (
+                        e.key === 'ArrowDown' &&
+                        !autocompleteA11y.disabled &&
+                        !dropdownOpen
+                      ) {
+                        e.preventDefault();
+                        setDropdownOpen(true);
+                        return;
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        const previousReplaceIndex = activeReplaceIndex;
+                        dismissAutocomplete();
+                        if (
+                          products.length >= MAX_COMPARE_ITEMS &&
+                          previousReplaceIndex !== null
+                        ) {
+                          restoreFocusAfterAutocompleteClose(
+                            previousReplaceIndex,
+                            products.length
+                          );
+                        }
+                      }
+                    }}
+                    placeholder={
+                      autocompleteA11y.disabled
+                        ? t('maxDevicesPlaceholder')
+                        : t('searchDevicePlaceholder', {
+                            unit: activeCategoryMeta.unitLabel,
+                          })
                     }
-                  }}
-                  placeholder={
-                    autocompleteA11y.disabled
-                      ? t('maxDevicesPlaceholder')
-                      : t('searchDevicePlaceholder', {
-                          unit: activeCategoryMeta.unitLabel,
-                        })
-                  }
-                  disabled={autocompleteA11y.disabled}
-                  className="form-control bg-light border-start-0 rounded-end-pill py-2"
-                />
+                    disabled={autocompleteA11y.disabled}
+                    className="form-control bg-light border-start-0 py-2"
+                    style={{
+                      borderTopRightRadius: 'var(--rate-radius-btn)',
+                      borderBottomRightRadius: 'var(--rate-radius-btn)',
+                      minWidth: 0,
+                    }}
+                  />
+                </div>
                 {activeReplaceIndex !== null && (
-                  <button
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
+                    wrap
                     onClick={() => {
                       const previousReplaceIndex = activeReplaceIndex;
                       dismissAutocomplete();
@@ -3596,17 +3631,16 @@ export default function CompareWorkspace({
                         products.length
                       );
                     }}
-                    className="btn btn-outline-secondary rounded-pill btn-sm ms-2"
                   >
                     {t('cancelReplaceBtn')}
-                  </button>
+                  </Button>
                 )}
               </div>
 
               {/* Autocomplete Suggestions Dropdown */}
               {autocompleteA11y.ariaExpanded && (
-                <div
-                  className="card rounded-4 position-absolute mt-2 w-100 overflow-hidden border shadow-lg"
+                <Card
+                  className="position-absolute mt-2 w-100 overflow-hidden shadow-lg"
                   style={{ zIndex: 1050 }}
                 >
                   <div
@@ -3624,9 +3658,7 @@ export default function CompareWorkspace({
                           })}
                     </span>
                     {isSearching && (
-                      <span className="badge bg-secondary rounded-pill small">
-                        {t('searchingBadge')}
-                      </span>
+                      <Badge variant="secondary">{t('searchingBadge')}</Badge>
                     )}
                   </div>
 
@@ -3736,34 +3768,35 @@ export default function CompareWorkspace({
                               </div>
                             </div>
 
-                            <span
-                              className={`badge rounded-pill flex-shrink-0 px-3 py-2 ${
+                            <Badge
+                              variant={
                                 alreadySelected
-                                  ? 'bg-secondary text-white'
+                                  ? 'secondary'
                                   : activeReplaceIndex !== null
-                                    ? 'bg-dark text-white'
-                                    : 'bg-danger text-white'
-                              }`}
+                                    ? 'default'
+                                    : 'brand'
+                              }
+                              className="flex-shrink-0"
                             >
                               {alreadySelected
                                 ? t('alreadyComparingBadge')
                                 : activeReplaceIndex !== null
                                   ? t('selectReplacementBadge')
                                   : t('addToCompareBadge')}
-                            </span>
+                            </Badge>
                           </button>
                         );
                       })
                     )}
                   </div>
-                </div>
+                </Card>
               )}
             </div>
           </div>
 
           {/* Comparison Mode Toggles & Share Button */}
           <div className="col-lg-6">
-            <div className="d-flex align-items-center justify-content-lg-end pt-lg-3 flex-wrap gap-3">
+            <div className="d-flex align-items-center justify-content-lg-end pt-lg-3 flex-wrap gap-2">
               <div className="form-check form-switch mb-0">
                 <input
                   id="toggle-diff-only"
@@ -3796,44 +3829,52 @@ export default function CompareWorkspace({
                 </label>
               </div>
 
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
+                wrap
                 onClick={handleCopyShareLink}
-                className="btn btn-sm btn-outline-dark rounded-pill fw-medium px-3 py-2"
               >
                 {copiedLink ? t('copiedLinkToast') : t('copyCompareLinkBtn')}
-              </button>
+              </Button>
 
               {products.length > 0 && (
                 <>
-                  <button
+                  <Button
                     type="button"
+                    variant="outline-primary"
+                    size="sm"
+                    wrap
                     onClick={handleCopyMarkdownReport}
                     disabled={specsLoading}
-                    className="btn btn-sm btn-outline-danger rounded-pill fw-medium px-3 py-2"
                   >
                     {copiedMarkdown
                       ? t('copiedMarkdownToast')
                       : t('copyMarkdownTableBtn')}
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
+                    wrap
                     onClick={handleDownloadCompareCsv}
                     disabled={specsLoading}
                     data-testid="compare-export-csv-btn"
-                    className="btn btn-sm btn-outline-dark rounded-pill fw-medium px-3 py-2"
                   >
                     CSV ({products.length})
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
+                    wrap
                     onClick={handleDownloadCompareJson}
                     disabled={specsLoading}
                     data-testid="compare-export-json-btn"
-                    className="btn btn-sm btn-outline-dark rounded-pill fw-medium px-3 py-2"
                   >
                     JSON ({products.length})
-                  </button>
+                  </Button>
                 </>
               )}
 
@@ -3845,39 +3886,43 @@ export default function CompareWorkspace({
                   products[1].slug,
                   versusSlugMap
                 ) && (
-                  <Link
-                    href={versusHref(
-                      products[0].slug,
-                      products[1].slug,
-                      versusSlugMap
-                    )}
-                    className="btn btn-sm btn-dark rounded-pill fw-medium px-3 py-2"
-                  >
-                    {t('deep1v1PageBtn')}
-                  </Link>
+                  <Button variant="secondary" size="sm" wrap asChild>
+                    <Link
+                      href={versusHref(
+                        products[0].slug,
+                        products[1].slug,
+                        versusSlugMap
+                      )}
+                    >
+                      {t('deep1v1PageBtn')}
+                    </Link>
+                  </Button>
                 )}
 
               {products.length > 0 && (
-                <button
+                <Button
                   type="button"
+                  variant="outline"
+                  size="sm"
+                  wrap
                   onClick={handleWatchAllCompared}
-                  className="btn btn-sm btn-outline-secondary rounded-pill fw-medium px-3 py-2"
                 >
                   {watchedAllToast
                     ? t('savedWatchlistToast')
                     : t('watchAllGroupBtn', { count: products.length })}
-                </button>
+                </Button>
               )}
 
               {comboCartHref && (
-                <Link
-                  href={comboCartHref}
-                  prefetch={false}
-                  data-testid="compare-combo-cart-link"
-                  className="btn btn-sm btn-outline-success rounded-pill fw-medium px-3 py-2"
-                >
-                  {t('comboCartBtn', { count: products.length })}
-                </Link>
+                <Button variant="outline-success" size="sm" wrap asChild>
+                  <Link
+                    href={comboCartHref}
+                    prefetch={false}
+                    data-testid="compare-combo-cart-link"
+                  >
+                    {t('comboCartBtn', { count: products.length })}
+                  </Link>
+                </Button>
               )}
             </div>
           </div>
@@ -3898,23 +3943,25 @@ export default function CompareWorkspace({
               )
               .slice(0, 5)
               .map((c) => (
-                <button
+                <Button
                   key={c.slug}
                   type="button"
+                  variant="outline"
+                  size="sm"
+                  wrap
                   disabled={products.length >= MAX_COMPARE_ITEMS}
                   onClick={() => handleSelectCandidate(c)}
-                  className="btn btn-sm btn-light rounded-pill small border px-3 py-1"
                 >
                   + {c.name}
-                </button>
+                </Button>
               ))}
           </div>
         )}
-      </div>
+      </Card>
 
       {/* RTINGS-style Use-Case Presets & Custom Weight Sliders (#1864) */}
       {canWeighCompare && (
-        <div
+        <Card
           className="rate-card p-md-4 mb-4 p-3"
           data-testid="compare-use-case-card"
         >
@@ -3948,9 +3995,12 @@ export default function CompareWorkspace({
                 className="rounded-3 bg-light d-flex justify-content-between align-items-center mt-3 flex-wrap gap-2 border p-3"
               >
                 <div>
-                  <span className="badge bg-dark rounded-pill fw-semibold me-2 text-white">
+                  <Badge
+                    variant="default"
+                    className="text-wrap mw-100 fw-semibold me-2"
+                  >
                     {t('yourCustomScoreLabel')}
-                  </span>
+                  </Badge>
                   <span className="small text-dark fw-medium">
                     {customCompareWinner.isTie
                       ? t('customWinnerTie', {
@@ -3991,7 +4041,7 @@ export default function CompareWorkspace({
               </div>
             )}
           </div>
-        </div>
+        </Card>
       )}
     </>
   );
@@ -4000,7 +4050,7 @@ export default function CompareWorkspace({
     <>
       {/* Popular 1v1 Head-to-Head Battles Hub for Active Category */}
       {popularBattles.length > 0 && (
-        <div className="rate-card p-md-4 mb-4 p-3">
+        <Card className="rate-card p-md-4 mb-4 p-3">
           <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
             <div>
               <div className="rate-eyebrow mb-1">
@@ -4014,27 +4064,32 @@ export default function CompareWorkspace({
                 })}
               </h2>
             </div>
-            <IntentLink
-              href={`/leaderboard?cat=${activeCategory}`}
-              className="btn btn-sm btn-outline-dark rounded-pill px-3"
-            >
-              {t('viewLeaderboardCategoryBtn', {
-                category: activeCategoryMeta.label,
-              })}
-            </IntentLink>
+            <Button variant="outline" size="sm" wrap asChild>
+              <IntentLink href={`/leaderboard?cat=${activeCategory}`}>
+                {t('viewLeaderboardCategoryBtn', {
+                  category: activeCategoryMeta.label,
+                })}
+              </IntentLink>
+            </Button>
           </div>
 
           <div className="row g-3">
             {popularBattles.map((battle) => (
               <div key={battle.versusSlug} className="col-lg-4 col-md-6">
-                <div className="rounded-4 d-flex flex-column justify-content-between bg-light h-100 border p-3">
+                <Card
+                  tone="elevated"
+                  className="d-flex flex-column justify-content-between h-100 p-3"
+                >
                   <div>
-                    <div className="d-flex justify-content-between align-items-center mb-2">
-                      <span className="badge bg-dark rounded-pill small text-white">
+                    <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-1">
+                      <Badge variant="default" className="text-wrap mw-100">
                         #{battle.productA.rank} vs #{battle.productB.rank}{' '}
                         {activeCategoryMeta.label}
-                      </span>
-                      <span className="badge bg-danger-subtle text-danger rounded-pill small rate-tabular">
+                      </Badge>
+                      <Badge
+                        variant="danger"
+                        className="rate-tabular text-wrap mw-100"
+                      >
                         {/* A 0.00 gap is a tie, as on the home page (DOS/Rate#1209). */}
                         {battle.scoreDelta5 > 0.05
                           ? t('scoreDeltaBadge', {
@@ -4045,7 +4100,7 @@ export default function CompareWorkspace({
                               ),
                             })
                           : t('mdRowTie')}
-                      </span>
+                      </Badge>
                     </div>
 
                     <div className="d-flex align-items-center justify-content-between my-2 gap-2">
@@ -4062,7 +4117,10 @@ export default function CompareWorkspace({
                             objectFit: 'contain',
                           }}
                         />
-                        <div className="overflow-hidden">
+                        <div
+                          className="overflow-hidden"
+                          style={{ minWidth: 0 }}
+                        >
                           <div className="small fw-bold text-dark text-truncate">
                             {battle.productA.name}
                           </div>
@@ -4074,12 +4132,15 @@ export default function CompareWorkspace({
                         </div>
                       </div>
 
-                      <span className="badge bg-secondary rounded-pill flex-shrink-0">
+                      <Badge variant="secondary" className="flex-shrink-0">
                         VS
-                      </span>
+                      </Badge>
 
                       <div className="d-flex align-items-center gap-2 overflow-hidden text-end">
-                        <div className="overflow-hidden">
+                        <div
+                          className="overflow-hidden"
+                          style={{ minWidth: 0 }}
+                        >
                           <div className="small fw-bold text-dark text-truncate">
                             {battle.productB.name}
                           </div>
@@ -4105,36 +4166,39 @@ export default function CompareWorkspace({
                     </div>
                   </div>
 
-                  <div className="d-flex justify-content-between align-items-center border-top mt-2 gap-2 pt-2">
-                    <button
+                  <div className="d-flex justify-content-between align-items-center border-top mt-2 flex-wrap gap-2 pt-2">
+                    <Button
                       type="button"
+                      variant="outline"
+                      size="sm"
+                      wrap
                       onClick={() =>
                         syncSelection(
                           [battle.productA.product, battle.productB.product],
                           activeCategory
                         )
                       }
-                      className="btn btn-sm btn-outline-secondary rounded-pill small px-3"
                     >
                       {t('loadIntoMatrixBtn')}
-                    </button>
-                    <IntentLink
-                      href={versusHref(
-                        battle.productA.slug,
-                        battle.productB.slug,
-                        versusSlugMap
-                      )}
-                      data-testid="popular-battle-1v1-link"
-                      className="btn btn-sm btn-dark rounded-pill small fw-semibold px-3"
-                    >
-                      {t('go1v1Btn')}
-                    </IntentLink>
+                    </Button>
+                    <Button variant="secondary" size="sm" wrap asChild>
+                      <IntentLink
+                        href={versusHref(
+                          battle.productA.slug,
+                          battle.productB.slug,
+                          versusSlugMap
+                        )}
+                        data-testid="popular-battle-1v1-link"
+                      >
+                        {t('go1v1Btn')}
+                      </IntentLink>
+                    </Button>
                   </div>
-                </div>
+                </Card>
               </div>
             ))}
           </div>
-        </div>
+        </Card>
       )}
     </>
   );
@@ -4143,19 +4207,12 @@ export default function CompareWorkspace({
     <>
       {/* Automated Head-to-Head 10-Group Verdict Summary Card */}
       {headToHeadSummary && (
-        <div className="rate-scoreboard-dark p-md-4 mb-4 p-3 shadow-sm">
+        <Card className="rate-scoreboard-dark p-md-4 mb-4 p-3 shadow-sm">
           <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
             <div className="d-flex align-items-center flex-wrap gap-2">
-              <span
-                className="badge rounded-pill fw-semibold px-3 py-1"
-                style={{
-                  backgroundColor: 'rgba(45, 186, 105, 0.16)',
-                  color: 'var(--rate-ink-success)',
-                  border: '1px solid rgba(45, 186, 105, 0.3)',
-                }}
-              >
+              <Badge variant="success" className="text-wrap mw-100 fw-semibold">
                 {t('verdictBadge', { category: activeCategoryMeta.label })}
-              </span>
+              </Badge>
               <span className="fw-bold text-white">
                 {t('verdictSummaryHeading', {
                   count: products.length,
@@ -4163,12 +4220,13 @@ export default function CompareWorkspace({
                 })}
               </span>
             </div>
-            <Link
-              href={`/${activeCategory}`}
-              className="btn btn-sm btn-outline-light rounded-pill px-3"
-            >
-              {t('viewAllCategoryBtn', { category: activeCategoryMeta.label })}
-            </Link>
+            <Button variant="outline" size="sm" wrap asChild>
+              <Link href={`/${activeCategory}`}>
+                {t('viewAllCategoryBtn', {
+                  category: activeCategoryMeta.label,
+                })}
+              </Link>
+            </Button>
           </div>
           <div className="row g-3">
             {headToHeadSummary.bestRated && (
@@ -4304,7 +4362,7 @@ export default function CompareWorkspace({
               </div>
             )}
           </div>
-        </div>
+        </Card>
       )}
     </>
   );
@@ -4313,7 +4371,7 @@ export default function CompareWorkspace({
     <>
       {/* Empty State if 0 products */}
       {products.length === 0 ? (
-        <div className="rate-card p-5 text-center">
+        <Card className="rate-card p-5 text-center">
           <h4 className="fw-bold mb-2">
             {t('emptyMatrixTitle', { unit: activeCategoryMeta.unitLabel })}
           </h4>
@@ -4322,27 +4380,27 @@ export default function CompareWorkspace({
           </p>
           <div className="d-flex justify-content-center flex-wrap gap-2">
             {categoryLockedCandidates.slice(0, 3).map((c) => (
-              <button
+              <Button
                 key={c.slug}
                 type="button"
+                variant="secondary"
+                wrap
                 onClick={() => handleSelectCandidate(c)}
-                className="btn btn-dark rounded-pill px-4"
               >
                 {t('addDeviceQuickBtn', { name: c.name })}
-              </button>
+              </Button>
             ))}
-            <Link
-              href={`/${activeCategory}`}
-              className="btn btn-outline-secondary rounded-pill px-4"
-            >
-              {t('viewCategoryCatalogBtn', {
-                category: activeCategoryMeta.label,
-              })}
-            </Link>
+            <Button variant="outline" wrap asChild>
+              <Link href={`/${activeCategory}`}>
+                {t('viewCategoryCatalogBtn', {
+                  category: activeCategoryMeta.label,
+                })}
+              </Link>
+            </Button>
           </div>
-        </div>
+        </Card>
       ) : (
-        <div className="rate-card p-md-4 overflow-hidden p-3">
+        <Card className="rate-card p-md-4 overflow-hidden p-3">
           <div className="table-responsive">
             <table className="table-bordered mb-0 table text-center align-middle">
               {/* Product Column Headers */}
@@ -4402,23 +4460,22 @@ export default function CompareWorkspace({
                       >
                         {/* Top action buttons: Replace & Remove */}
                         <div className="d-flex justify-content-between align-items-center mb-2">
-                          <button
+                          <Button
                             type="button"
+                            variant={
+                              replaceA11y.ariaPressed ? 'secondary' : 'outline'
+                            }
+                            size="sm"
                             data-compare-slot-trigger="replace"
                             aria-pressed={replaceA11y.ariaPressed}
                             aria-label={replaceA11y.ariaLabel}
                             onClick={() => handleStartReplace(idx)}
-                            className={`btn btn-sm rounded-pill small px-2 py-0 ${
-                              replaceA11y.ariaPressed
-                                ? 'btn-dark fw-semibold'
-                                : 'btn-light text-muted border'
-                            }`}
                             title={t('replaceDeviceTitle', {
                               unit: activeCategoryMeta.unitLabel,
                             })}
                           >
                             {replaceA11y.visibleLabel}
-                          </button>
+                          </Button>
                           <button
                             type="button"
                             onClick={() => handleRemoveProduct(p.slug)}
@@ -4492,7 +4549,8 @@ export default function CompareWorkspace({
                             />
                             {expertRating != null && (
                               <span className="rate-score-badge-expert">
-                                Lab {formatDecimal(expertRating, locale, 1)}/10
+                                {expertPrefix}{' '}
+                                {formatDecimal(expertRating, locale, 1)}/10
                               </span>
                             )}
                           </div>
@@ -4514,7 +4572,7 @@ export default function CompareWorkspace({
                               return (
                                 <div
                                   data-testid="compare-col-custom-score"
-                                  className={`rounded-pill rate-tabular small fw-semibold mb-2 border px-2 py-1 ${
+                                  className={`rounded-3 rate-tabular small fw-semibold mb-2 border px-2 py-1 ${
                                     isCustomWinner
                                       ? 'bg-success bg-opacity-10 border-success text-success'
                                       : 'bg-light text-dark'
@@ -4524,12 +4582,9 @@ export default function CompareWorkspace({
                                     ? `${t('yourCustomScoreLabel')}: ★ ${formatRatingValue(customVal, locale, 2)}/5`
                                     : `${t('yourCustomScoreLabel')}: ${t('criterionNoData')}`}
                                   {isCustomWinner && (
-                                    <span
-                                      className="badge bg-success rounded-pill ms-1 text-white"
-                                      style={{ fontSize: '0.8125rem' }}
-                                    >
+                                    <Badge variant="success" className="ms-1">
                                       {t('bestBadge')}
-                                    </span>
+                                    </Badge>
                                   )}
                                 </div>
                               );
@@ -4554,26 +4609,29 @@ export default function CompareWorkspace({
                           </div>
 
                           <div className="d-flex mt-1 gap-2">
-                            <Link
-                              href={`${getMasterProductHref({
-                                ...p,
-                                slug:
-                                  lookupCompareOwnSlug(versusSlugMap, p.slug) ||
-                                  catalogRowSlug(p as ItemCatalogRow),
-                                metadata: {
-                                  ...(p.metadata &&
-                                  typeof p.metadata === 'object' &&
-                                  !Array.isArray(p.metadata)
-                                    ? p.metadata
-                                    : {}),
-                                  category_slug:
-                                    getMasterProductCategorySlug(p),
-                                },
-                              })}#jreviews-section`}
-                              className="btn btn-sm btn-dark rounded-pill fw-medium px-3"
-                            >
-                              {t('readReviewsAndScoreBtn')}
-                            </Link>
+                            <Button variant="secondary" size="sm" wrap asChild>
+                              <Link
+                                href={`${getMasterProductHref({
+                                  ...p,
+                                  slug:
+                                    lookupCompareOwnSlug(
+                                      versusSlugMap,
+                                      p.slug
+                                    ) || catalogRowSlug(p as ItemCatalogRow),
+                                  metadata: {
+                                    ...(p.metadata &&
+                                    typeof p.metadata === 'object' &&
+                                    !Array.isArray(p.metadata)
+                                      ? p.metadata
+                                      : {}),
+                                    category_slug:
+                                      getMasterProductCategorySlug(p),
+                                  },
+                                })}#jreviews-section`}
+                              >
+                                {t('readReviewsAndScoreBtn')}
+                              </Link>
+                            </Button>
                           </div>
                         </div>
                       </th>
@@ -4587,15 +4645,17 @@ export default function CompareWorkspace({
                       className="bg-light p-3 align-middle"
                     >
                       <div className="d-flex flex-column align-items-center justify-content-center py-4">
-                        <button
+                        <Button
                           type="button"
+                          variant="outline"
+                          size="icon"
                           data-compare-slot-trigger="add"
                           onClick={() => {
                             clearReplaceMode();
                             setDropdownOpen(true);
                             searchInputRef.current?.focus();
                           }}
-                          className="btn btn-outline-dark rounded-circle d-flex align-items-center justify-content-center mb-2"
+                          className="mb-2"
                           style={{
                             width: '52px',
                             height: '52px',
@@ -4611,7 +4671,7 @@ export default function CompareWorkspace({
                           )}
                         >
                           <span aria-hidden="true">+</span>
-                        </button>
+                        </Button>
                         <div className="fw-bold small text-dark mb-1">
                           {t('addCategorySlotTitle', {
                             category: activeCategoryMeta.label,
@@ -4665,12 +4725,9 @@ export default function CompareWorkspace({
                             ? `★ ${formatRatingValue(customVal, locale, 2)} / 5`
                             : t('criterionNoData')}
                           {isCustomWinner && (
-                            <span
-                              className="badge bg-success rounded-pill ms-1 text-white"
-                              style={{ fontSize: '0.8125rem' }}
-                            >
+                            <Badge variant="success" className="ms-1">
                               {t('bestBadge')}
-                            </span>
+                            </Badge>
                           )}
                         </td>
                       );
@@ -4828,12 +4885,9 @@ export default function CompareWorkspace({
                                     />
                                   )}
                                   {isWinner && (
-                                    <span
-                                      className="badge bg-success rounded-pill ms-1 text-white"
-                                      style={{ fontSize: '0.8125rem' }}
-                                    >
+                                    <Badge variant="success" className="ms-1">
                                       {t('bestBadge')}
-                                    </span>
+                                    </Badge>
                                   )}
                                 </td>
                               );
@@ -4850,7 +4904,7 @@ export default function CompareWorkspace({
               </tbody>
             </table>
           </div>
-        </div>
+        </Card>
       )}
     </>
   );

@@ -4,6 +4,9 @@ import { useEffect, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { BsChevronDown, BsChevronUp, BsPhone } from 'react-icons/bs';
 import { Link } from '@/lib/navigation';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain';
 import { resolveListingPriceCurrency } from '@/lib/rate-domain-core';
@@ -178,28 +181,30 @@ export default function CompareTrayBar({ initialItems }: CompareTrayBarProps) {
       className="position-fixed translate-middle-x start-50 bottom-0 mb-3 px-3"
       style={{ zIndex: 1055, width: '100%', maxWidth: '960px' }}
     >
-      <div
-        className="card rate-ink-on-dark rounded-4 overflow-hidden border-0 text-white shadow-lg"
+      <Card
+        className="rate-scoreboard-dark rate-ink-on-dark overflow-hidden border-0 text-white shadow-lg"
         style={{ background: 'var(--rate-bg-dark-elevated)' }}
       >
-        <div className="card-body px-3 py-2">
+        <div className="px-3 py-2">
           <div className="d-flex align-items-center justify-content-between flex-wrap gap-2">
             <div className="d-flex align-items-center gap-2">
-              <span className="badge bg-danger rounded-pill px-2 py-1">
+              <Badge variant="danger" className="rate-tabular">
                 {items.length} / {MAX_COMPARE_ITEMS}
-              </span>
+              </Badge>
               <span
                 className={`fw-bold small ${collapsed ? 'd-none d-sm-inline' : ''}`}
               >
                 {t('trayTitle')}
               </span>
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="sm"
                 onClick={toggleCollapsed}
                 aria-expanded={!collapsed}
                 aria-controls="rate-compare-tray-items"
                 aria-label={collapsed ? t('trayExpand') : t('trayCollapse')}
-                className="btn btn-link btn-sm text-light text-decoration-none small d-inline-flex align-items-center gap-1 ms-1 p-1 opacity-75"
+                className="ms-1 px-2"
               >
                 {collapsed ? (
                   <BsChevronUp aria-hidden="true" />
@@ -209,35 +214,36 @@ export default function CompareTrayBar({ initialItems }: CompareTrayBarProps) {
                 <span className="d-none d-sm-inline">
                   {collapsed ? t('trayExpand') : t('trayCollapse')}
                 </span>
-              </button>
+              </Button>
             </div>
 
             <div className="d-flex align-items-center justify-content-end flex-wrap gap-2">
               {!collapsed && (
-                <button
+                <Button
                   type="button"
+                  variant="outline"
+                  size="sm"
                   onClick={clearCompareTray}
-                  className="btn btn-sm btn-outline-light rounded-pill small text-nowrap px-3 py-1"
                 >
                   {t('trayClearAll')}
-                </button>
+                </Button>
               )}
               {!collapsed && comboCartHref && (
-                <Link
-                  href={comboCartHref}
-                  prefetch={false}
-                  data-testid="compare-tray-combo-btn"
-                  className="btn btn-sm btn-outline-light rounded-pill fw-semibold text-nowrap px-3 py-1"
-                >
-                  {t('trayComboCartBtn', { count: items.length })}
-                </Link>
+                <Button variant="outline" size="sm" asChild>
+                  <Link
+                    href={comboCartHref}
+                    prefetch={false}
+                    data-testid="compare-tray-combo-btn"
+                  >
+                    {t('trayComboCartBtn', { count: items.length })}
+                  </Link>
+                </Button>
               )}
-              <Link
-                href={compareHref}
-                className="btn btn-sm btn-danger rounded-pill fw-bold text-nowrap px-3 py-1 shadow-sm"
-              >
-                {t('trayCompareNow', { count: items.length })}
-              </Link>
+              <Button variant="primary" size="sm" asChild className="shadow-sm">
+                <Link href={compareHref}>
+                  {t('trayCompareNow', { count: items.length })}
+                </Link>
+              </Button>
             </div>
           </div>
 
@@ -309,7 +315,7 @@ export default function CompareTrayBar({ initialItems }: CompareTrayBarProps) {
                     <button
                       type="button"
                       onClick={() => handleRemove(item.slug)}
-                      className="rate-remove-target btn btn-sm text-light d-inline-flex align-items-center justify-content-center p-0 opacity-75"
+                      className="rate-remove-target btn btn-sm text-light d-inline-flex align-items-center justify-content-center p-0"
                       title={t('trayRemoveTitle')}
                       aria-label={t('trayRemoveAria', { name: item.name })}
                     >
@@ -321,7 +327,7 @@ export default function CompareTrayBar({ initialItems }: CompareTrayBarProps) {
             </div>
           )}
         </div>
-      </div>
+      </Card>
     </div>
   );
 }

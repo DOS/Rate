@@ -167,7 +167,9 @@ for (const colorScheme of ['light', 'dark'] as const) {
         window.localStorage.setItem('rate_compare_tray_v1', value);
       }, JSON.stringify(trayItems));
       await page.goto('/deals');
-      const tray = page.locator('div.position-fixed.bottom-0 .card').first();
+      const tray = page
+        .locator('div.position-fixed.bottom-0 :is([data-slot="card"], .card)')
+        .first();
       await expect(tray.locator('#rate-compare-tray-items')).toBeVisible();
       await settled(page);
       const measures = await contrastOf(
