@@ -240,6 +240,8 @@ test('wave 1 earbud seed itemKeys match both spaced and unspaced title forms (#2
     ['Tai nghe Bluetooth True Wireless Samsung Galaxy Buds4', 'samsung:galaxy-buds4'],
     ['Samsung Galaxy Buds 4 Pro', 'samsung:galaxy-buds4-pro'],
     ['Samsung Galaxy Buds4 Pro', 'samsung:galaxy-buds4-pro'],
+    ['Samsung Galaxy Buds 4Pro', 'samsung:galaxy-buds4-pro'],
+    ['Samsung Galaxy Buds4Pro', 'samsung:galaxy-buds4-pro'],
     ['Tai nghe Bluetooth True Wireless Samsung Galaxy Buds 4 Pro', 'samsung:galaxy-buds4-pro'],
     ['Tai nghe Bluetooth True Wireless Samsung Galaxy Buds4 Pro', 'samsung:galaxy-buds4-pro'],
   ];

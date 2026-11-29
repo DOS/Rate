@@ -3184,6 +3184,7 @@ async function runSuite() {
       ['Tai nghe Skullcandy Rail ANC', 'Skullcandy', 'skullcandy:rail-anc:unknown'],
       ['Tai nghe Audio-Technica ATH-TWX7', 'Audio-Technica', 'audio-technica:ath-twx7:unknown'],
       ['Tai nghe B&O Beoplay EX', 'Bang & Olufsen', 'bang-olufsen:beoplay-ex:unknown'],
+      ['Tai nghe Bang & Olufsen Beoplay EX', 'Bang & Olufsen', 'bang-olufsen:beoplay-ex:unknown'],
       ['Tai nghe Technics EAH-AZ80', 'Technics', 'technics:eah-az80:unknown'],
       ['Tai nghe EarFun Air Pro 4', 'EarFun', 'earfun:air-pro-4:unknown'],
       ['Tai nghe 1MORE PistonBuds Pro Q30', '1MORE', '1more:pistonbuds-pro-q30:unknown'],
@@ -3198,6 +3199,7 @@ async function runSuite() {
       ['Samsung Galaxy Buds 4 Pro', 'Samsung', 'samsung:galaxy-buds4-pro:unknown'],
       ['Samsung Galaxy Buds4 Pro', 'Samsung', 'samsung:galaxy-buds4-pro:unknown'],
       ['Samsung Galaxy Buds4Pro', 'Samsung', 'samsung:galaxy-buds4-pro:unknown'],
+      ['Samsung Galaxy Buds 4Pro', 'Samsung', 'samsung:galaxy-buds4-pro:unknown'],
       [
         'Tai nghe Bluetooth True Wireless Samsung Galaxy Buds 4 Pro',
         'Samsung',
@@ -3220,6 +3222,20 @@ async function runSuite() {
       assert.equal(normalized.brand, expectedBrand, `${title}: brand`);
       assert.equal(normalized.model_key, expectedKey, `${title}: model_key`);
       assert.equal(normalized.storage_gb, null, `${title}: storage_gb`);
+    }
+
+    // False boundary must not match B&O (requires non-word boundary under 'u' flag)
+    const falseBo = normalizer.normalize(createDummyShopeeProduct('Tai nghe AB&O Studio'));
+    assert.equal(falseBo.brand, 'Khác');
+    assert.equal(falseBo.model_key, 'khac:abo-studio:unknown');
+
+    // Word-boundary negative cases for short audio model lines
+    for (const nonEarbudTitle of ['Olive Pro 128GB', 'Microwave Flex 20L', 'Detour Pro 256GB']) {
+      assert.notEqual(
+        detectCategorySlug(nonEarbudTitle),
+        'earbuds',
+        `${nonEarbudTitle} must not misclassify as earbuds`
+      );
     }
 
     // Bare descriptor-only earbud title produces an unkeyable placeholder, never khac:bluetooth

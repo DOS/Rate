@@ -917,7 +917,7 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
     return 'vps-hosting';
   }
   if (
-    /airpods|galaxy\s*buds|redmi[\s-]{0,2}buds|nothing\s*(?:ear|headphone)\b|cmf\s*(?:by\s*nothing\s*)?buds|w[fh]1000xm|wf-\d+|wh-\d+|linkbuds|tai\s*nghe|earbuds?|freebuds|soundcore|sound\s{0,2}peats|bowie[\s-]{0,2}(?:m|e|wm|ma|ez)\d|live[\s-]{0,2}(?:beam|pro|buds)|tune[\s-]{0,2}(?:beam|buds|flex)|wave[\s-]{0,2}(?:beam|buds|flex)|tour[\s-]{0,2}pro|quietcomfort|momentum[\s-]{0,2}true|pixel[\s-]{0,2}buds|beats[\s-]{0,2}(?:fit|studio[\s-]{0,2}buds|solo[\s-]{0,2}buds)|powerbeats|enco[\s-]{0,2}(?:air|buds|free|w\d|x\d)|neobuds|openrun|openfit|openswim/i.test(
+    /\b(?:airpods|galaxy\s*buds|redmi[\s-]{0,2}buds|nothing\s*(?:ear|headphone)|cmf\s*(?:by\s*nothing\s*)?buds|w[fh]1000xm|wf-\d+|wh-\d+|linkbuds|tai\s*nghe|earbuds?|freebuds|soundcore|sound\s{0,2}peats|bowie[\s-]{0,2}(?:m|e|wm|ma|ez)\d|live[\s-]{0,2}(?:beam|pro|buds)|tune[\s-]{0,2}(?:beam|buds|flex)|wave[\s-]{0,2}(?:beam|buds|flex)|tour[\s-]{0,2}pro|quietcomfort|momentum[\s-]{0,2}true|pixel[\s-]{0,2}buds|beats[\s-]{0,2}(?:fit|studio[\s-]{0,2}buds|solo[\s-]{0,2}buds)|powerbeats|enco[\s-]{0,2}(?:air|buds|free|w\d|x\d)|neobuds|openrun|openfit|openswim)/i.test(
       t
     )
   ) {
@@ -4312,16 +4312,16 @@ export class ProductNormalizer {
       .replace(/ {2,}/g, ' ')
       .trim();
     // Samsung's "Galaxy S 24" and "Tab S 9" are the S24 and the Tab S9; spaced
-    // "Galaxy Buds 4" / "Galaxy Buds 4 Pro" normalize to "Galaxy Buds4" / "Galaxy Buds4 Pro"
-    // to match Wave 1 seed keys (DOS/Rate#2030).
+    // "Galaxy Buds 4" / "Galaxy Buds 4 Pro" / "Galaxy Buds 4Pro" normalize to
+    // "Galaxy Buds4" / "Galaxy Buds4 Pro" to match Wave 1 seed keys (DOS/Rate#2030).
     if (brand === 'Samsung') {
       modelTitle = modelTitle
         .replace(/\b(galaxy|tab) s (\d{1,2})\b/gi, '$1 S$2')
+        .replace(/\b(galaxy\s{1,2}buds)\s{0,2}(\d{1,2})\s{0,2}(pro|fe|plus)\b/gi, '$1$2 $3')
         .replace(
           /\b(galaxy\s+buds)\s+(\d{1,2})(?![\d./\p{L}]|,\d|\s*(?:\/|GB|TB|inch|in\b|"))/giu,
           '$1$2'
-        )
-        .replace(/\b(galaxy\s+buds\d{1,2})(pro|fe|plus)\b/gi, '$1 $2');
+        );
     } else if (brand === 'Anker') {
       modelTitle = modelTitle.replace(/\bsoundcore\s+by\s+anker\b/gi, 'Anker Soundcore');
     }
@@ -4948,7 +4948,7 @@ export class ProductNormalizer {
         .replace(
           new RegExp(
             `^(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?(?:(?:Điện\\s+thoại(?:\\s+thông\\s+minh|\\s+di\\s+động)?|Smartphone|Máy\\s+tính\\s+bảng|Tablet|Laptop|Máy\\s+tính\\s+xách\\s+tay|Đồng\\s+hồ(?:\\s+đeo\\s+tay)?(?:\\s+thông\\s+minh)?|Vòng\\s+đeo\\s+tay(?:\\s+thông\\s+minh)?|Vòng\\s+tay\\s+thông\\s+minh|Smartwatch|Tai\\s+nghe(?:\\s+Bluetooth|\\s+chống\\s+ồn|\\s+không\\s+dây)?|Earbuds|(?:Máy|Thiết\\s+bị)\\s+định\\s+vị(?:\\s+GPS(?=\\s+(?:cầm\\s+tay\\s+)?(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?${escapedBrand}\\b))?(?:\\s+cầm\\s+tay)?(?:\\s+GPS(?=\\s+(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?${escapedBrand}\\b))?)\\s+(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?)?(?:${brandStrip}\\b\\s*)?`,
-            'i'
+            'iu'
           ),
           ''
         )
