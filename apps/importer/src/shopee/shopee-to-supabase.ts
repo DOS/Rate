@@ -256,6 +256,27 @@ function cleanOptionalTimestamp(rawTs: unknown): string | null {
   return Number.isFinite(parsedMs) && parsedMs > 0 ? new Date(parsedMs).toISOString() : null;
 }
 
+interface StoredSellerReply {
+  sellerReply: string | null;
+  sellerReplyAt: string | null;
+}
+
+/**
+ * True when a crawled seller reply differs from the stored one. Timestamps are
+ * compared as instants because PostgREST returns `+00:00` where the crawl has `Z`.
+ * A crawl without a reply timestamp never clears or changes the stored one.
+ */
+function sellerReplyChanged(
+  incoming: { seller_reply: string | null; seller_reply_at: string | null },
+  stored: StoredSellerReply | undefined
+): boolean {
+  if (!incoming.seller_reply) return false;
+  if (!stored || stored.sellerReply !== incoming.seller_reply) return true;
+  if (!incoming.seller_reply_at) return false;
+  const storedMs = stored.sellerReplyAt ? Date.parse(stored.sellerReplyAt) : Number.NaN;
+  return storedMs !== Date.parse(incoming.seller_reply_at);
+}
+
 function prepareRawScrapedProduct(rawProduct: unknown): unknown {
   if (!rawProduct || typeof rawProduct !== 'object' || Array.isArray(rawProduct)) {
     return rawProduct;
@@ -558,12 +579,16 @@ export class ShopeeIngestionPipeline {
     return out;
   }
 
-  private async findExistingReviewIds(
+  /**
+   * Looks up already-stored reviews by platform review id, with their stored seller
+   * reply, so recrawls can skip reply UPDATEs that would change nothing.
+   */
+  private async findExistingReviews(
     productId: string,
     ids: readonly string[],
     errorPrefix: string
-  ): Promise<Set<string>> {
-    const found = new Set<string>();
+  ): Promise<Map<string, StoredSellerReply>> {
+    const found = new Map<string, StoredSellerReply>();
     const safeProductId = sanitizeIngestionEntityId(productId, 128) ?? '';
     if (!safeProductId || !Array.isArray(ids) || ids.length === 0) return found;
     const unique = [
@@ -571,37 +596,38 @@ export class ShopeeIngestionPipeline {
         ids.map(id => sanitizeIngestionEntityId(id, 160)).filter((id): id is string => id !== null)
       ),
     ].slice(0, 1_000);
+    type StoredReviewRow = {
+      platform_review_id: string;
+      seller_reply?: string | null;
+      seller_reply_at?: string | null;
+    };
+    type StoredReviewResult = PromiseLike<{
+      data: StoredReviewRow[] | null;
+      error: { message: string } | null;
+    }>;
     for (let i = 0; i < unique.length; i += 50) {
       const chunk = unique.slice(i, i + 50);
       const eqBuilder = this.supabase
         .from('reviews')
-        .select('platform_review_id')
+        .select('platform_review_id, seller_reply, seller_reply_at')
         .eq('product_id', safeProductId) as unknown as {
-        in?: (
-          col: string,
-          vals: string[]
-        ) => PromiseLike<{
-          data: Array<{ platform_review_id: string }> | null;
-          error: { message: string } | null;
-        }>;
-        not: (
-          col: string,
-          op: string,
-          val: null
-        ) => PromiseLike<{
-          data: Array<{ platform_review_id: string }> | null;
-          error: { message: string } | null;
-        }>;
+        in?: (col: string, vals: string[]) => StoredReviewResult;
+        not: (col: string, op: string, val: null) => StoredReviewResult;
       };
       const { data, error } =
         typeof eqBuilder.in === 'function'
           ? await eqBuilder.in('platform_review_id', chunk)
           : await eqBuilder.not('platform_review_id', 'is', null);
       if (error) throw new Error(`${errorPrefix}: ${error.message}`);
-      for (const r of (data || []) as Array<{ platform_review_id: string }>) {
+      for (const r of (data || []) as StoredReviewRow[]) {
         if (!r || typeof r !== 'object') continue;
         const cleanRevId = sanitizeIngestionEntityId(r.platform_review_id, 160);
-        if (cleanRevId) found.add(cleanRevId);
+        if (cleanRevId) {
+          found.set(cleanRevId, {
+            sellerReply: typeof r.seller_reply === 'string' ? r.seller_reply : null,
+            sellerReplyAt: typeof r.seller_reply_at === 'string' ? r.seller_reply_at : null,
+          });
+        }
       }
       if (typeof eqBuilder.in !== 'function') break;
     }
@@ -1252,11 +1278,12 @@ export class ShopeeIngestionPipeline {
       const candidateIds = reviewRows
         .map(r => r.platform_review_id)
         .filter((id): id is string => Boolean(id));
-      const seen = await this.findExistingReviewIds(
+      const storedReviews = await this.findExistingReviews(
         productId,
         candidateIds,
         'Failed to fetch existing reviews'
       );
+      const seen = new Set(storedReviews.keys());
       const alreadyExistingIds = new Set(seen);
       const newRows = reviewRows.filter(r => {
         if (!r.platform_review_id) return true;
@@ -1296,7 +1323,7 @@ export class ShopeeIngestionPipeline {
             'Review batch hit a unique-index race; retrying the remainder.',
             { productId }
           );
-          const nowSeen = await this.findExistingReviewIds(
+          const nowSeen = await this.findExistingReviews(
             productId,
             pending.map(r => r.platform_review_id).filter((id): id is string => Boolean(id)),
             'Failed to refetch reviews after race'
@@ -1337,7 +1364,7 @@ export class ShopeeIngestionPipeline {
           }
         }
       }
-      // Persist seller replies that arrive on a subsequent crawl for already-stored reviews.
+      // Persist seller replies that are new or changed on a subsequent crawl for already-stored reviews.
       const seenExistingReplies = new Set<string>();
       for (const row of reviewRows) {
         if (
@@ -1349,6 +1376,9 @@ export class ShopeeIngestionPipeline {
           continue;
         }
         seenExistingReplies.add(row.platform_review_id);
+        // Recrawls resend the same replies: write only when the stored reply differs
+        // (the values were read with the duplicate lookup above, no extra round trip).
+        if (!sellerReplyChanged(row, storedReviews.get(row.platform_review_id))) continue;
         const { error: replyErr } = await this.supabase
           .from('reviews')
           .update({
