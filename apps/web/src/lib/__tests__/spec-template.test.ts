@@ -367,6 +367,21 @@ async function main() {
     );
   }
 
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const catalog = JSON.parse(
+      readSource(`../../../locales/${locale}.json`)
+    ) as {
+      catalog: { meta: Record<string, { description?: string }> };
+    };
+    for (const [slug, meta] of Object.entries(catalog.catalog.meta)) {
+      const desc = meta.description ?? '';
+      assert.ok(
+        desc.length > 0 && desc.length <= 160,
+        `${locale}.catalog.meta.${slug}.description length (${desc.length}) must be 1..160`
+      );
+    }
+  }
+
   await testSurfaces();
   console.warn('  ✅ Category spec templates passed');
 }

@@ -515,7 +515,12 @@
     text-decoration: none;
     white-space: nowrap;
 
+    @media (max-width: 575.98px) {
+      white-space: normal;
+    }
+
     svg {
+      flex-shrink: 0;
       color: var(--rate-fg-muted);
     }
 
@@ -553,6 +558,7 @@
 .rate-category-card {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   height: 100%;
   padding: 1rem 1.125rem;
   color: inherit;

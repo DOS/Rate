@@ -2187,7 +2187,7 @@
       "earbuds": {
         "titleCount": "ANC earbuds price comparison ({count, plural, one {# model} other {# models}}) | Rate.vn",
         "titleDefault": "ANC earbuds price comparison and discount checks | Rate.vn",
-        "description": "Filter ANC wireless earbuds (AirPods Pro, Sony WF-1000XM5, Galaxy Buds, Bose) by standardized spec groups, with true price history and filtered reviews on Rate.vn."
+        "description": "Filter ANC wireless earbuds (AirPods Pro, Sony WF-1000XM5, Galaxy Buds, Bose) by standardized specs, with true price history and filtered reviews on Rate.vn."
       },
       "tvs": {
         "titleCount": "Smart TV price comparison ({count, plural, one {# model} other {# models}}) | Rate.vn",
