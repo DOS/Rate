@@ -1325,6 +1325,151 @@ function main() {
         `${loc}: non-positive/NaN expertRating must not render 0.0 /10`
       );
     }
+
+    // DOS/Rate#2031: Cited Expert Review sources render count badge, source
+    // names, localized raw scores, normalized /10 scores, safe outbound links,
+    // zero "Rate Lab" branding, and drop unsafe javascript: URLs.
+    const citationFixtures = [
+      {
+        id: 'cit-rtings-1',
+        sourceSlug: 'rtings',
+        sourceName: 'RTINGS.com',
+        sourceDomain: 'rtings.com',
+        sourceKind: 'lab_benchmark' as const,
+        sourceUrl: 'https://www.rtings.com/phone/reviews/apple/iphone-16-pro',
+        rawScore: 8.2,
+        rawScaleMax: 10,
+        normalizedScore5: 4.1,
+        normalizedScore10: 8.2,
+        testedVariantNote: '256GB',
+        publishedAt: '2026-08-15T00:00:00Z',
+      },
+      {
+        id: 'cit-nbc-2',
+        sourceSlug: 'notebookcheck',
+        sourceName: 'Notebookcheck',
+        sourceDomain: 'notebookcheck.net',
+        sourceKind: 'lab_benchmark' as const,
+        sourceUrl:
+          'https://www.notebookcheck.net/Apple-iPhone-16-Pro-Review.123.0.html',
+        rawScore: 86,
+        rawScaleMax: 100,
+        normalizedScore5: 4.3,
+        normalizedScore10: 8.6,
+        testedVariantNote: null,
+        publishedAt: '2026-08-10T00:00:00Z',
+      },
+    ];
+    const citedHtml = renderReviewsSection(loc, {
+      ...sharedDualProps,
+      expertRating: 4.2,
+      expertCitations: citationFixtures,
+    });
+    const expectedCountBadge =
+      loc === 'vi' ? '2 nguồn' : loc === 'en' ? '2 sources' : '2 zdroje';
+    const expectedRtingsRaw = loc === 'cs' ? '8,2/10' : '8.2/10';
+    const expectedNbcRaw = loc === 'cs' ? '86\u00a0%' : '86%';
+    const expectedRtingsNorm = loc === 'cs' ? '8,2/10' : '8.2/10';
+    const expectedNbcNorm = loc === 'cs' ? '8,6/10' : '8.6/10';
+    assert.match(
+      citedHtml,
+      new RegExp(
+        `data-testid="expert-sources-count-badge"[^>]*>${escapeRe(expectedCountBadge)}<`
+      ),
+      `${loc}: renders concise source count badge (${expectedCountBadge})`
+    );
+    assert.ok(
+      citedHtml.includes('RTINGS.com') && citedHtml.includes('Notebookcheck'),
+      `${loc}: renders cited publication names`
+    );
+    assert.ok(
+      citedHtml.includes(expectedRtingsRaw) &&
+        citedHtml.includes(expectedNbcRaw),
+      `${loc}: renders formatted raw scores (${expectedRtingsRaw}, ${expectedNbcRaw})`
+    );
+    assert.ok(
+      citedHtml.includes(expectedRtingsNorm) &&
+        citedHtml.includes(expectedNbcNorm),
+      `${loc}: renders normalized /10 scores`
+    );
+    assert.ok(
+      citedHtml.includes('08/2026'),
+      `${loc}: renders publication month/year`
+    );
+    assert.ok(
+      citedHtml.includes(
+        'href="https://www.rtings.com/phone/reviews/apple/iphone-16-pro" target="_blank" rel="noopener noreferrer"'
+      ) &&
+        citedHtml.includes(
+          'href="https://www.notebookcheck.net/Apple-iPhone-16-Pro-Review.123.0.html" target="_blank" rel="noopener noreferrer"'
+        ),
+      `${loc}: renders external citation links with target="_blank" and rel="noopener noreferrer"`
+    );
+    assert.ok(
+      citedHtml.includes(dict.expertSourceLinkLabel),
+      `${loc}: renders localized outbound link label`
+    );
+    assert.equal(
+      /Rate Lab|lab expert/i.test(citedHtml),
+      false,
+      `${loc}: cited expert card must never render Rate Lab or lab expert`
+    );
+
+    // Unsafe javascript: URL is never rendered as an href.
+    const unsafeCitationHtml = renderReviewsSection(loc, {
+      ...sharedDualProps,
+      expertRating: 4.2,
+      expertCitations: [
+        ...citationFixtures,
+        {
+          id: 'cit-unsafe-xss',
+          sourceSlug: 'xss-source',
+          sourceName: 'XSS Source',
+          sourceDomain: 'xss.example',
+          sourceKind: 'editorial_publication' as const,
+          sourceUrl: 'javascript:alert(1)',
+          rawScore: 9.5,
+          rawScaleMax: 10,
+          normalizedScore5: 4.75,
+          normalizedScore10: 9.5,
+          testedVariantNote: null,
+          publishedAt: '2026-09-01T00:00:00Z',
+        },
+      ],
+    });
+    assert.equal(
+      /href\s*=\s*["']\s*javascript:/i.test(unsafeCitationHtml),
+      false,
+      `${loc}: unsafe javascript: citation URL must never render as href`
+    );
+    assert.equal(
+      unsafeCitationHtml.includes('XSS Source'),
+      false,
+      `${loc}: citation with unsafe URL is filtered out cleanly`
+    );
+    assert.match(
+      unsafeCitationHtml,
+      new RegExp(
+        `data-testid="expert-sources-count-badge"[^>]*>${escapeRe(expectedCountBadge)}<`
+      ),
+      `${loc}: unsafe citation is excluded from source count badge`
+    );
+
+    // Empty citations + null expertRating preserves #2009 empty state.
+    const emptyCitedHtml = renderReviewsSection(loc, {
+      expertRating: null,
+      expertCitations: [],
+    });
+    assert.ok(
+      emptyCitedHtml.includes(dict.expertPendingShort) &&
+        emptyCitedHtml.includes(dict.updatingLabTestsTitle),
+      `${loc}: preserves #2009 empty expert state when expertCitations is empty and expertRating is null`
+    );
+    assert.equal(
+      emptyCitedHtml.includes('data-testid="expert-citations-list"'),
+      false,
+      `${loc}: omits citations list when empty`
+    );
   }
 
   console.warn('✅ Review display suite passed');

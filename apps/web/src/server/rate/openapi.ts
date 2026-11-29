@@ -630,6 +630,19 @@ function buildBaseRateOpenApiSpec(
                         items: { $ref: '#/components/schemas/ReviewItem' },
                       },
                       radarSignal: RADAR_DETAIL_REF,
+                      expert_score_10: {
+                        type: ['number', 'null'],
+                        description:
+                          'Independent expert score on a 0-10 scale (null when no expert evaluation exists).',
+                      },
+                      expert_citations: {
+                        type: 'array',
+                        description:
+                          'Published external expert review citations backing the expert score (source metadata, raw score, normalized score, and outbound review link).',
+                        items: {
+                          $ref: '#/components/schemas/ExpertCitation',
+                        },
+                      },
                     },
                   },
                 },
@@ -3025,6 +3038,30 @@ function buildBaseRateOpenApiSpec(
               description:
                 'Public quality tier of the review; null when it is not scored yet or is gated. The 0-100 value score is private to the writer.',
             },
+          },
+        },
+        ExpertCitation: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+            source_slug: { type: 'string', example: 'rtings' },
+            source_name: { type: 'string', example: 'RTINGS.com' },
+            source_domain: { type: 'string', example: 'rtings.com' },
+            source_kind: {
+              type: 'string',
+              enum: [
+                'lab_benchmark',
+                'editorial_publication',
+                'public_telemetry',
+              ],
+            },
+            source_url: { type: 'string', format: 'uri' },
+            raw_score: { type: 'number', example: 8.2 },
+            raw_scale_max: { type: 'number', example: 10 },
+            normalized_score_5: { type: 'number', example: 4.1 },
+            normalized_score_10: { type: 'number', example: 8.2 },
+            tested_variant_note: { type: ['string', 'null'] },
+            published_at: { type: 'string', format: 'date-time' },
           },
         },
         ComboCartSelectedAllocation: {

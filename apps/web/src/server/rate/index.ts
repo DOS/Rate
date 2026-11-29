@@ -12,6 +12,7 @@ import {
   getCategoryDirectoryFacets as _getCategoryDirectoryFacets,
   getCategoryRouteHref,
   getMasterProductBySlug as _getMasterProductBySlug,
+  getMasterProductExpertCitations as _getMasterProductExpertCitations,
   getMasterProductSiblings as _getMasterProductSiblings,
   getMasterPlaceDetail as _getMasterPlaceDetail,
   getPlaceBranchSiblings as _getPlaceBranchSiblings,
@@ -293,6 +294,46 @@ export function getCachedMasterProductBySlug(slug: string) {
   const cleanSlug = sanitizeCachedProductSlug(slug);
   if (!cleanSlug) return Promise.resolve(null);
   return _getCachedMasterProductBySlugKey(cleanSlug);
+}
+
+const _getCachedMasterProductExpertCitationsByKey = cache(
+  (cleanSlug: string, cleanItemId: string, cleanMasterId: string) =>
+    withRateDataCache(
+      async (itemIdKey: string, masterIdKey: string) =>
+        _getMasterProductExpertCitations({
+          itemId: itemIdKey || null,
+          masterProductId: masterIdKey,
+        }),
+      [
+        'rate-master-product-expert-citations',
+        cleanMasterId,
+        ...(cleanItemId ? [cleanItemId] : []),
+        ...(cleanSlug ? [cleanSlug] : []),
+      ],
+      {
+        revalidate: 300,
+        tags: [
+          RATE_CACHE_TAGS.PRODUCTS,
+          ...(cleanSlug ? [productCacheTag(cleanSlug)] : []),
+        ],
+      }
+    )(cleanItemId, cleanMasterId)
+);
+
+export function getCachedMasterProductExpertCitations(
+  slug: string,
+  itemId: string | null,
+  masterProductId: string
+): Promise<import('@/lib/expert-citations').ExpertCitationItem[]> {
+  const cleanSlug = sanitizeCachedProductSlug(slug);
+  const cleanItemId = sanitizeCachedEntityId(itemId);
+  const cleanMasterId = sanitizeCachedEntityId(masterProductId);
+  if (!cleanMasterId && !cleanItemId) return Promise.resolve([]);
+  return _getCachedMasterProductExpertCitationsByKey(
+    cleanSlug,
+    cleanItemId,
+    cleanMasterId
+  );
 }
 
 const _getCachedMasterProductSiblingsByPrefix = cache((keyPrefix: string) =>
@@ -1051,3 +1092,8 @@ export {
   type MasterProductPointsData,
 } from './product-points';
 export type { StoredProductPointRow } from '@/lib/product-points-display';
+export type {
+  ApiExpertCitation,
+  ExpertCitationItem,
+  ExpertSourceKind,
+} from '@/lib/expert-citations';

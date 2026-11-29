@@ -38,6 +38,12 @@ import { countBrandsByItem } from '@/lib/item-directory';
 import { masterSiblingKeyPrefix } from '@/lib/product-variant-links';
 import { displayedScore5 } from '@/lib/rating-display';
 import {
+  EXPERT_CITATION_PUBLIC_SELECT,
+  isExpertCitationsMissingSchemaError,
+  normalizeExpertCitationRows,
+  type ExpertCitationItem,
+} from '@/lib/expert-citations';
+import {
   implausiblyLowOfferIds,
   isOfferImplausiblyLowAgainstInStock,
   normalizeOfferId,
@@ -5669,6 +5675,7 @@ const ITEM_VARIANT_SELECT =
 type UntypedRateQuery = {
   select: (cols: string) => UntypedRateQuery;
   eq: (col: string, val: unknown) => UntypedRateQuery;
+  or: (filters: string) => UntypedRateQuery;
   is: (col: string, val: null) => UntypedRateQuery;
   in: (col: string, vals: readonly unknown[]) => UntypedRateQuery;
   gte: (col: string, val: unknown) => UntypedRateQuery;
@@ -5678,12 +5685,16 @@ type UntypedRateQuery = {
     col: string,
     opts?: { ascending?: boolean; nullsFirst?: boolean }
   ) => UntypedRateQuery;
+  limit: (count: number) => UntypedRateQuery;
   range: (from: number, to: number) => UntypedRateQuery;
   maybeSingle: () => PromiseLike<{
     data: unknown;
     error: { message: string; code?: string } | null;
   }>;
-} & PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>;
+} & PromiseLike<{
+  data: unknown[] | null;
+  error: { message: string; code?: string } | null;
+}>;
 const untypedRate = (): { from: (table: string) => UntypedRateQuery } =>
   getRateClient() as unknown as { from: (table: string) => UntypedRateQuery };
 
@@ -6598,4 +6609,75 @@ export async function getMasterPlaceDetailsBatch(
     });
   }
   return map;
+}
+
+const EXPERT_CITATION_UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function sanitizeExpertCitationUuid(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw
+    .replace(/\p{Cc}+/gu, '')
+    .trim()
+    .toLowerCase();
+  return EXPERT_CITATION_UUID_REGEX.test(cleaned) &&
+    !/^0+$/.test(cleaned.replace(/-/g, ''))
+    ? cleaned
+    : '';
+}
+
+/**
+ * Reads published external expert review citations for an Item or Master
+ * Product (`rate.expert_citations` joined to `rate.expert_sources`) using
+ * explicit public columns only (DOS/Rate#2031).
+ *
+ * Returns `[]` cleanly when the citation schema has not been migrated yet
+ * (`42P01`, `42703`, `PGRST200`, `PGRST204`, `PGRST205`), and throws
+ * `RateDataUnavailableError` on genuine DB outages so `unstable_cache` never
+ * caches transient failures.
+ */
+export async function getMasterProductExpertCitations({
+  itemId,
+  masterProductId,
+}: {
+  itemId?: string | null;
+  masterProductId: string;
+}): Promise<ExpertCitationItem[]> {
+  const cleanMasterId = sanitizeExpertCitationUuid(masterProductId);
+  const cleanItemId = sanitizeExpertCitationUuid(itemId);
+  if (!cleanMasterId && !cleanItemId) return [];
+
+  let query = untypedRate()
+    .from('expert_citations')
+    .select(EXPERT_CITATION_PUBLIC_SELECT)
+    .eq('status', 'published');
+
+  if (cleanItemId && cleanMasterId) {
+    query = query.or(
+      `item_id.eq.${cleanItemId},master_product_id.eq.${cleanMasterId}`
+    );
+  } else if (cleanMasterId) {
+    query = query.eq('master_product_id', cleanMasterId);
+  } else {
+    query = query.eq('item_id', cleanItemId);
+  }
+
+  const { data, error } = await query
+    .order('published_at', { ascending: false })
+    .limit(20);
+
+  if (error) {
+    if (isExpertCitationsMissingSchemaError(error)) {
+      return [];
+    }
+    log.error('expert citations lookup failed', {
+      masterProductId: cleanMasterId || null,
+      itemId: cleanItemId || null,
+      code: error.code,
+      message: error.message,
+    });
+    throw new RateDataUnavailableError('expert citations', error);
+  }
+
+  return normalizeExpertCitationRows(Array.isArray(data) ? data : []);
 }

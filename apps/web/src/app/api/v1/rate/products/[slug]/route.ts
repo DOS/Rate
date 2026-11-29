@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   getCachedMasterProductBySlug,
+  getCachedMasterProductExpertCitations,
   getCachedMasterProductOffers,
   getCachedMasterProductPriceHistory,
   getCachedMasterProductReviews,
@@ -11,7 +12,9 @@ import { isOfferUnavailable } from '@/lib/product-market-stats';
 import {
   getMasterProductCategorySlug,
   productRatingScore5,
+  resolveCompareExpertRating10,
 } from '@/lib/rate-domain';
+import { toApiExpertCitation } from '@/lib/expert-citations';
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
 import {
@@ -91,9 +94,19 @@ export async function GET(request: NextRequest, context: RouteContext) {
       getMasterProductCategorySlug(storedProduct),
       storedProduct
     );
-    const [offers, reviews] = await Promise.all([
+    const citationItemId =
+      itemContext?.item.id ??
+      (typeof (storedProduct as { item_id?: unknown }).item_id === 'string'
+        ? ((storedProduct as { item_id?: string }).item_id ?? null)
+        : null);
+    const [offers, reviews, expertCitations] = await Promise.all([
       getCachedMasterProductOffers(product.id),
       getCachedMasterProductReviews(product.id),
+      getCachedMasterProductExpertCitations(
+        product.slug,
+        citationItemId,
+        product.id
+      ),
     ]);
 
     const [reviewSummary, priceHistory] = await Promise.all([
@@ -128,6 +141,8 @@ export async function GET(request: NextRequest, context: RouteContext) {
           reviewSummary,
           reviews,
           radarSignal,
+          expert_score_10: resolveCompareExpertRating10(product),
+          expert_citations: expertCitations.map(toApiExpertCitation),
           ...(itemFields
             ? {
                 ...itemFields,
