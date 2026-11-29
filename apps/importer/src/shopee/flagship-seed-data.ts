@@ -17,6 +17,8 @@ import {
   SOURCED_SEEDS_WAVE2_LAPTOPS,
   SOURCED_SEEDS_WAVE2_TABLETS,
 } from './flagship-seed-sourced-wave2-tablets-laptops.js';
+import { SOURCED_SEEDS_WAVE2_WATCH_OTHER } from './flagship-seed-sourced-wave2-watch-other.js';
+import { SOURCED_SEEDS_WAVE2_PHONES } from './flagship-seed-sourced-wave2-phones.js';
 
 /**
  * Spec-only device catalog entry. It deliberately carries no listings, prices, merchants,
@@ -3754,6 +3756,11 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   // DOS/Rate#2045): models on two or more chains with no master.
   ...SOURCED_SEEDS_WAVE2_TABLETS,
   ...SOURCED_SEEDS_WAVE2_LAPTOPS,
+  // Wave 2 sourced smartwatch and earbud seeds (flagship-seed-sourced-wave2-watch-other.ts,
+  // DOS/Rate#2046): models on two or more chains with no master.
+  ...SOURCED_SEEDS_WAVE2_WATCH_OTHER,
+  // Wave 2 sourced smartphone seeds (flagship-seed-sourced-wave2-phones.ts, DOS/Rate#2044).
+  ...SOURCED_SEEDS_WAVE2_PHONES,
 ];
 
 /**
