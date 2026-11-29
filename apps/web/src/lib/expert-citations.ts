@@ -151,6 +151,19 @@ function extractEmbeddedSource(
   return null;
 }
 
+function parsePositiveFiniteNumber(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+  return null;
+}
+
 /**
  * Validates raw PostgREST citation rows, drops malformed or unsafe-URL rows,
  * computes `normalizedScore10`, deduplicates by `sourceSlug` keeping the newest
@@ -170,14 +183,14 @@ export function normalizeExpertCitationRows(
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
     const r = raw as Record<string, unknown>;
 
-    if (r.status != null && r.status !== 'published') continue;
+    if (r.status !== 'published') continue;
 
     const id = cleanText(r.id);
     if (!id) continue;
 
     const source = extractEmbeddedSource(r);
     if (!source) continue;
-    if (source.is_active === false) continue;
+    if (source.is_active !== true) continue;
 
     const sourceSlug = cleanText(source.slug).toLowerCase();
     const sourceName = cleanText(source.name);
@@ -195,17 +208,14 @@ export function normalizeExpertCitationRows(
     const sourceUrl = sanitizeCitationUrl(r.source_url);
     if (!sourceUrl) continue;
 
-    const rawScore = Number(r.raw_score);
-    const rawScaleMax = Number(r.raw_scale_max);
-    const normalizedScore5 = Number(r.normalized_score_5);
+    const rawScore = parsePositiveFiniteNumber(r.raw_score);
+    const rawScaleMax = parsePositiveFiniteNumber(r.raw_scale_max);
+    const normalizedScore5 = parsePositiveFiniteNumber(r.normalized_score_5);
     if (
-      !Number.isFinite(rawScore) ||
-      !Number.isFinite(rawScaleMax) ||
-      !Number.isFinite(normalizedScore5) ||
-      rawScore < 0 ||
-      rawScaleMax <= 0 ||
+      rawScore == null ||
+      rawScaleMax == null ||
+      normalizedScore5 == null ||
       rawScore > rawScaleMax ||
-      normalizedScore5 <= 0 ||
       normalizedScore5 > 5
     ) {
       continue;

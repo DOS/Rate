@@ -795,6 +795,13 @@ export default function JReviewsSection({
       if (!citation || typeof citation !== 'object') continue;
       const safeUrl = sanitizeCitationUrl(citation.sourceUrl);
       if (!safeUrl) continue;
+      if (
+        !Number.isFinite(citation.normalizedScore10) ||
+        citation.normalizedScore10 <= 0 ||
+        citation.normalizedScore10 > 10
+      ) {
+        continue;
+      }
       out.push({
         ...citation,
         sourceUrl: safeUrl,
@@ -2355,9 +2362,7 @@ export default function JReviewsSection({
                 <span className="text-uppercase small fw-bold text-dark">
                   {t('expertLabScoreTitle')}
                 </span>
-                {liveScores.expert == null ? (
-                  <Badge variant="secondary">{t('expertPendingShort')}</Badge>
-                ) : safeExpertCitations.length > 0 ? (
+                {safeExpertCitations.length > 0 ? (
                   <Badge
                     variant="secondary"
                     data-testid="expert-sources-count-badge"
@@ -2366,31 +2371,37 @@ export default function JReviewsSection({
                       count: safeExpertCitations.length,
                     })}
                   </Badge>
+                ) : liveScores.expert == null ? (
+                  <Badge variant="secondary">{t('expertPendingShort')}</Badge>
                 ) : null}
               </div>
-              {liveScores.expert != null ? (
+              {liveScores.expert != null || safeExpertCitations.length > 0 ? (
                 <>
-                  <div className="d-flex align-items-baseline my-2 gap-2">
-                    {/* On 10, as the scoreboard above shows it. */}
-                    <span className="display-6 fw-bold text-dark font-monospace">
-                      {formatRatingValue(liveScores.expert * 2, locale, 1)}
-                    </span>
-                    <span className="text-muted small">/10</span>
-                  </div>
-                  {expertReviewSummary ? (
-                    <div className="small text-secondary">
-                      <span lang={contentLang(expertReviewSummary, locale)}>
-                        {expertReviewSummary}
-                      </span>
-                    </div>
-                  ) : safeExpertCitations.length === 0 ? (
-                    <div className="small text-secondary">
-                      {t('defaultExpertSummary')}
-                    </div>
-                  ) : null}
+                  {liveScores.expert != null && (
+                    <>
+                      <div className="d-flex align-items-baseline my-2 gap-2">
+                        {/* On 10, as the scoreboard above shows it. */}
+                        <span className="display-6 fw-bold text-dark font-monospace">
+                          {formatRatingValue(liveScores.expert * 2, locale, 1)}
+                        </span>
+                        <span className="text-muted small">/10</span>
+                      </div>
+                      {expertReviewSummary ? (
+                        <div className="small text-secondary">
+                          <span lang={contentLang(expertReviewSummary, locale)}>
+                            {expertReviewSummary}
+                          </span>
+                        </div>
+                      ) : safeExpertCitations.length === 0 ? (
+                        <div className="small text-secondary">
+                          {t('defaultExpertSummary')}
+                        </div>
+                      ) : null}
+                    </>
+                  )}
                   {safeExpertCitations.length > 0 && (
                     <ul
-                      className="list-unstyled border-top mt-2 mb-0 pt-2 d-flex flex-column gap-2"
+                      className={`list-unstyled ${liveScores.expert != null ? 'border-top pt-2' : ''} mt-2 mb-0 d-flex flex-column gap-2`}
                       data-testid="expert-citations-list"
                     >
                       {safeExpertCitations.slice(0, 5).map((citation) => {

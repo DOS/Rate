@@ -1455,6 +1455,48 @@ function main() {
       `${loc}: unsafe citation is excluded from source count badge`
     );
 
+    // Citations still render cleanly even when cached expertRating is temporarily null.
+    const citationsOnlyHtml = renderReviewsSection(loc, {
+      ...sharedDualProps,
+      expertRating: null,
+      expertCitations: [
+        ...citationFixtures,
+        {
+          id: 'cit-zero-score',
+          sourceSlug: 'zero-score',
+          sourceName: 'Zero Score',
+          sourceDomain: 'zero.example',
+          sourceKind: 'editorial_publication' as const,
+          sourceUrl: 'https://zero.example/review',
+          rawScore: 0,
+          rawScaleMax: 10,
+          normalizedScore5: 0,
+          normalizedScore10: 0,
+          testedVariantNote: null,
+          publishedAt: '2026-09-01T00:00:00Z',
+        },
+      ],
+    });
+    assert.ok(
+      citationsOnlyHtml.includes('data-testid="expert-citations-list"') &&
+        citationsOnlyHtml.includes('RTINGS.com') &&
+        citationsOnlyHtml.includes('Notebookcheck'),
+      `${loc}: renders cited sources even when cached expertRating is null`
+    );
+    assert.match(
+      citationsOnlyHtml,
+      new RegExp(
+        `data-testid="expert-sources-count-badge"[^>]*>${escapeRe(expectedCountBadge)}<`
+      ),
+      `${loc}: shows source count badge and drops zero-score citation when expertRating is null`
+    );
+    assert.equal(
+      citationsOnlyHtml.includes(dict.updatingLabTestsTitle) ||
+        citationsOnlyHtml.includes('Zero Score'),
+      false,
+      `${loc}: does not hide citations behind empty state or render zero-score citation`
+    );
+
     // Empty citations + null expertRating preserves #2009 empty state.
     const emptyCitedHtml = renderReviewsSection(loc, {
       expertRating: null,
