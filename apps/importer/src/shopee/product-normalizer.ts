@@ -1141,6 +1141,22 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
 }
 
 /**
+ * Smartphone `item_key`s (`brand:model`) sold in both 4G and 5G variants under the same
+ * model name. Titles indicating 5G keep a `-5g` suffix (`samsung:galaxy-a17-5g:...`) while
+ * 4G/non-5G titles keep the base key (`samsung:galaxy-a17:...`). Models sold only as 5G
+ * are excluded so their existing keys remain unchanged (DOS/Rate#2029).
+ */
+export const DUAL_4G_5G_PHONE_ITEM_KEYS: ReadonlySet<string> = new Set([
+  'samsung:galaxy-a17',
+  'samsung:galaxy-a07',
+  'samsung:galaxy-a18',
+  'xiaomi:redmi-note-17',
+  'xiaomi:redmi-note-15',
+  'xiaomi:redmi-17',
+  'honor:x7d',
+]);
+
+/**
  * Standard device specification registry for benchmark/flagship devices across 5 categories
  * Structured per PhoneArena 10-Field-Group taxonomy + GSMArena technical accuracy
  */
@@ -5067,6 +5083,15 @@ export class ProductNormalizer {
       model = modelTokens.join(' ');
     }
     model = model.replace(/\s+/g, ' ').trim().slice(0, 120).trim();
+    const candidateItemKey = `${slugify(brand)}:${slugify(model)}`;
+    if (
+      categorySlug === 'smartphones' &&
+      DUAL_4G_5G_PHONE_ITEM_KEYS.has(candidateItemKey) &&
+      !/\b5g$/i.test(model) &&
+      /\b5 ?g\b/i.test(ownProductPart(modelTitle))
+    ) {
+      model = `${model} 5G`.slice(0, 120).trim();
+    }
 
     // 3. Extract Storage - RAM-aware (plan v7 §5.2, Codex-reproduced bug:
     // "Samsung Galaxy A55 8GB RAM 256GB" must be 256GB, not the first GB token).

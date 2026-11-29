@@ -124,4 +124,21 @@ assert.deepEqual(modelTokens('Apple iPhone 16e 128GB'), [
 assert.deepEqual(modelTokens('Galaxy S24+ 1TB 5G'), ['galaxy', 's24', 'plus']);
 assert.deepEqual(modelTokens('Điện thoại'), ['dien', 'thoai']);
 
+// Dual 4G/5G phones: a 5G query ranks the 5G model first, and a 4G/non-5G query
+// ranks the 4G model first when both exist in the catalog (DOS/Rate#2029).
+const A17_4G = m('samsung-galaxy-a17-128gb', 'Samsung Galaxy A17 128GB');
+const A17_5G = m('samsung-galaxy-a17-5g-128gb', 'Samsung Galaxy A17 5G 128GB');
+assert.equal(
+  best('Samsung Galaxy A17 5G 128GB', [A17_4G, A17_5G], 128),
+  A17_5G.slug
+);
+assert.equal(
+  best('Samsung Galaxy A17 4G 128GB', [A17_5G, A17_4G], 128),
+  A17_4G.slug
+);
+assert.equal(
+  best('Samsung Galaxy A17 128GB', [A17_5G, A17_4G], 128),
+  A17_4G.slug
+);
+
 console.warn('  ✅ lookup ranks the model a title names first (#1379)');

@@ -81,24 +81,29 @@ export interface ModelCandidate {
   storage_gb?: number | null;
 }
 
-// The name alone: it already holds the brand and the model, and reading them
-// again would double the suffix counts.
-function candidateTokens(candidate: ModelCandidate): string[] {
-  const text =
+function candidateText(candidate: ModelCandidate): string {
+  return (
     candidate.name ||
     [candidate.brand, candidate.model]
       .filter((s): s is string => typeof s === 'string')
-      .join(' ');
-  return modelTokens(text);
+      .join(' ')
+  );
+}
+
+// The name alone: it already holds the brand and the model, and reading them
+// again would double the suffix counts.
+function candidateTokens(candidate: ModelCandidate): string[] {
+  return modelTokens(candidateText(candidate));
 }
 
 /**
  * The candidates, best match first. A candidate is worse the more model
  * suffixes it has that the query does not (16 Plus, 16e for "iPhone 16") and
  * the more of the query's model suffixes it lacks (16 for "iPhone 16e"); a
- * matching storage size breaks ties between sizes of the best model; otherwise
- * the search order is kept. Callers rank the cleaned title the search used,
- * without bracketed promotions ("Tặng ốp lưng Pro").
+ * matching storage size and 4G/5G network designation break ties between
+ * variants of the best model; otherwise the search order is kept. Callers
+ * rank the cleaned title the search used, without bracketed promotions
+ * ("Tặng ốp lưng Pro").
  */
 export function rankModelCandidates<T extends ModelCandidate>(
   query: string,
@@ -106,6 +111,7 @@ export function rankModelCandidates<T extends ModelCandidate>(
   storageGb?: number | null
 ): T[] {
   const wanted = suffixCounts(modelTokens(query));
+  const queryHas5g = /\b5 ?g\b/i.test(query);
   return candidates
     .map((candidate, index) => {
       const found = suffixCounts(candidateTokens(candidate));
@@ -117,12 +123,15 @@ export function rankModelCandidates<T extends ModelCandidate>(
       }
       const storageMiss =
         storageGb && candidate.storage_gb !== storageGb ? 1 : 0;
-      return { candidate, index, mismatch, storageMiss };
+      const candidateHas5g = /\b5 ?g\b/i.test(candidateText(candidate));
+      const fiveGMiss = queryHas5g === candidateHas5g ? 0 : 1;
+      return { candidate, index, mismatch, storageMiss, fiveGMiss };
     })
     .sort(
       (a, b) =>
         a.mismatch - b.mismatch ||
         a.storageMiss - b.storageMiss ||
+        a.fiveGMiss - b.fiveGMiss ||
         a.index - b.index
     )
     .map((r) => r.candidate);
