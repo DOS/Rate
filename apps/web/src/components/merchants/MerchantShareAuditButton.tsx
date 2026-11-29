@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { useTranslations } from 'next-intl';
+import { Button } from '@/components/ui/button';
 import { escapeCsvCell } from '@/lib/csv-safe';
 
 const CONTROL_CHARS_RE = /\p{Cc}+/gu;
@@ -432,38 +433,46 @@ export default function MerchantShareAuditButton(
 
   return (
     <div className="d-flex justify-content-center mt-2 flex-wrap gap-2">
-      <button
+      <Button
         type="button"
+        variant="primary"
+        size="sm"
+        wrap
         onClick={handleCopyMerchantMarkdown}
-        className="btn btn-danger btn-sm rounded-pill fw-semibold px-3"
         title={t('shareBtnTitle')}
       >
         {copiedMd ? t('shareCopiedMd') : t('shareCopyMd')}
-      </button>
-      <button
+      </Button>
+      <Button
         type="button"
+        variant="outline"
+        size="sm"
+        wrap
         onClick={handleDownloadMerchantCsv}
         data-testid="merchant-export-csv-btn"
-        className="btn btn-outline-light btn-sm rounded-pill fw-semibold px-3"
       >
         CSV
-      </button>
-      <button
+      </Button>
+      <Button
         type="button"
+        variant="outline"
+        size="sm"
+        wrap
         onClick={handleDownloadMerchantJson}
         data-testid="merchant-export-json-btn"
-        className="btn btn-outline-light btn-sm rounded-pill fw-semibold px-3"
       >
         JSON
-      </button>
-      <button
+      </Button>
+      <Button
         type="button"
+        variant="outline"
+        size="sm"
+        wrap
         onClick={handleCopyMerchantUrl}
-        className="btn btn-outline-light btn-sm rounded-pill px-3"
         title={t('shareCopyUrlTitle')}
       >
         {copiedUrl ? t('shareCopiedUrl') : t('shareCopyUrl')}
-      </button>
+      </Button>
     </div>
   );
 }

@@ -22,7 +22,10 @@ import {
 } from '@/lib/omnibus-price-audit';
 import { formatScoreFixed, roundScore } from '@/lib/rating-display';
 import AnalyzerText from '@/components/reviews/AnalyzerText';
-import { useDetailsDismiss } from '@/components/elementary/use-details-dismiss';
+import ExportMenu from '@/components/elementary/ExportMenu';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { Link, useRouter } from '@/lib/navigation';
 import {
   MAX_VALID_VND_PRICE,
@@ -59,7 +62,6 @@ import {
   BsCheckCircleFill,
   BsCoin,
   BsCpu,
-  BsDownload,
   BsExclamationTriangleFill,
   BsGraphDownArrow,
   BsLink45Deg,
@@ -1905,8 +1907,6 @@ export default function DeepInspectWorkspace({
   const productCategoryPath =
     productHref.replace(`/${master?.slug || ''}`, '') || '/smartphones';
 
-  const { ref: exportMenuRef, close: closeExportMenu } = useDetailsDismiss();
-
   return (
     <div className="bg-light py-5">
       <div className="container">
@@ -1914,44 +1914,42 @@ export default function DeepInspectWorkspace({
         <div className="rate-scoreboard-dark rate-surface-dark p-lg-5 mb-4 p-4">
           <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
             <span className="rate-eyebrow">{t('badge')}</span>
-            <details ref={exportMenuRef} className="rate-export-menu ms-auto">
-              <summary>
-                <BsDownload aria-hidden="true" />
-                {t('exportMenu')}
-              </summary>
-              <div className="rate-export-menu-list">
-                <button
-                  type="button"
-                  onClick={handleCopyAuditMarkdown}
-                  data-testid="inspect-copy-md-btn"
-                >
-                  {copiedMd ? t('copiedAuditMdBtn') : t('copyAuditMdBtn')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleDownloadInspectCsv();
-                    closeExportMenu();
-                  }}
-                  data-testid="inspect-export-csv-btn"
-                >
-                  {t('exportCsvBtn')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleDownloadInspectJson();
-                    closeExportMenu();
-                  }}
-                  data-testid="inspect-export-json-btn"
-                >
-                  {t('exportJsonBtn')}
-                </button>
-                <button type="button" onClick={handleCopyReportLink}>
-                  {copied ? t('copiedLinkBtn') : t('copyLinkBtn')}
-                </button>
-              </div>
-            </details>
+            <ExportMenu label={t('exportMenu')} className="ms-auto">
+              {(close) => (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleCopyAuditMarkdown}
+                    data-testid="inspect-copy-md-btn"
+                  >
+                    {copiedMd ? t('copiedAuditMdBtn') : t('copyAuditMdBtn')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleDownloadInspectCsv();
+                      close();
+                    }}
+                    data-testid="inspect-export-csv-btn"
+                  >
+                    {t('exportCsvBtn')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleDownloadInspectJson();
+                      close();
+                    }}
+                    data-testid="inspect-export-json-btn"
+                  >
+                    {t('exportJsonBtn')}
+                  </button>
+                  <button type="button" onClick={handleCopyReportLink}>
+                    {copied ? t('copiedLinkBtn') : t('copyLinkBtn')}
+                  </button>
+                </>
+              )}
+            </ExportMenu>
           </div>
 
           <h1 className="h2 fw-bold mb-2 text-white">{t('title')}</h1>
@@ -1961,7 +1959,7 @@ export default function DeepInspectWorkspace({
             <div className="col-lg-9">
               <div className="input-group input-group-lg">
                 <span className="input-group-text text-danger border-0 bg-white">
-                  <BsLink45Deg className="fs-4" />
+                  <BsLink45Deg aria-hidden="true" className="fs-4" />
                 </span>
                 <input
                   type="text"
@@ -1976,14 +1974,17 @@ export default function DeepInspectWorkspace({
               </div>
             </div>
             <div className="col-lg-3 d-grid">
-              <button
+              <Button
                 type="submit"
+                variant="primary"
+                size="default"
+                wrap
                 disabled={loading}
-                className="btn btn-primary fw-semibold d-flex align-items-center justify-content-center gap-2 px-3 lh-sm"
+                className="w-100"
               >
-                <BsSearch />
+                <BsSearch aria-hidden="true" />
                 <span>{loading ? t('inspectingBtn') : t('inspectBtn')}</span>
-              </button>
+              </Button>
             </div>
           </form>
 
@@ -1991,21 +1992,23 @@ export default function DeepInspectWorkspace({
           <div className="d-flex align-items-center flex-wrap gap-2 pt-2">
             <span className="small text-white-50">{t('sampleLabel')}</span>
             {SAMPLE_AUDIT_URLS.map((s) => (
-              <button
+              <Button
                 key={s.label}
                 type="button"
+                variant="outline"
+                size="sm"
+                wrap
                 onClick={() => handleSelectSample(s.query)}
-                className="btn btn-sm btn-outline-light rounded-pill small px-3 py-1"
               >
                 {s.label}
-              </button>
+              </Button>
             ))}
           </div>
         </div>
 
         {errorMsg && (
           <div className="alert alert-danger rounded-4 mb-4 p-4">
-            <BsExclamationTriangleFill className="me-2" />
+            <BsExclamationTriangleFill aria-hidden="true" className="me-2" />
             {errorMsg}
           </div>
         )}
@@ -2016,46 +2019,60 @@ export default function DeepInspectWorkspace({
             <div className="col-lg-8 d-flex flex-column gap-4">
               {/* 1. Price & Fake Discount Verdict Card */}
               {(matchedOffer || priceHistory) && (
-                <div className="card rounded-4 border-0 bg-white p-4 shadow-sm">
+                <Card className="p-4 shadow-sm">
                   <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
                     <h2 className="h5 fw-bold text-dark d-flex align-items-center mb-0 gap-2">
-                      <BsGraphDownArrow className="text-danger" />
+                      <BsGraphDownArrow
+                        aria-hidden="true"
+                        className="text-danger"
+                      />
                       <span>{t('verdictTitle')}</span>
                     </h2>
                     {offerImplausiblyLow ? (
-                      <span
-                        className="badge bg-warning text-dark rounded-pill px-3 py-2"
+                      <Badge
+                        variant="warning"
+                        className="text-wrap mw-100 text-start"
                         data-testid="inspect-implausibly-low"
                         title={t('implausiblyLowTitle')}
                       >
-                        <BsExclamationTriangleFill className="me-1" />
+                        <BsExclamationTriangleFill aria-hidden="true" />
                         {t('implausiblyLowBadge')}
-                      </span>
+                      </Badge>
                     ) : discount?.verdict === 'fake_discount' ? (
-                      <span className="badge bg-danger rounded-pill px-3 py-2 text-white">
-                        <BsExclamationTriangleFill className="me-1" />
+                      <Badge
+                        variant="danger"
+                        className="text-wrap mw-100 text-start"
+                      >
+                        <BsExclamationTriangleFill aria-hidden="true" />
                         {t('fakeSaleWarning')}
-                      </span>
+                      </Badge>
                     ) : discount?.verdict === 'suspicious_discount' ? (
-                      <span className="badge bg-warning text-dark rounded-pill px-3 py-2">
-                        <BsExclamationTriangleFill className="me-1" />
+                      <Badge
+                        variant="warning"
+                        className="text-wrap mw-100 text-start"
+                      >
+                        <BsExclamationTriangleFill aria-hidden="true" />
                         {discountVerdictCopy(tVerdict, discount, locale).label}
-                      </span>
+                      </Badge>
                     ) : discount ? (
-                      <span className="badge bg-success bg-opacity-10 text-success rounded-pill px-3 py-2">
-                        <BsCheckCircleFill className="me-1" />
+                      <Badge
+                        variant="success"
+                        className="text-wrap mw-100 text-start"
+                      >
+                        <BsCheckCircleFill aria-hidden="true" />
                         {t('genuineDiscountBadge')}
-                      </span>
+                      </Badge>
                     ) : matchedOfferUnavailable ? (
-                      <span
-                        className="badge bg-secondary-subtle text-secondary rounded-pill px-3 py-2"
+                      <Badge
+                        variant="secondary"
+                        className="text-wrap mw-100 text-start"
                         data-testid="inspect-unavailable"
                         title={tOffers('offersUnavailableTitle')}
                       >
                         {matchedOffer?.availability === 'discontinued'
                           ? tOffers('offersDiscontinuedBadge')
                           : tOffers('offersUnavailableBadge')}
-                      </span>
+                      </Badge>
                     ) : null}
                   </div>
 
@@ -2209,20 +2226,21 @@ export default function DeepInspectWorkspace({
                               : t('omnibusScopeProduct')}
                           </div>
                         </div>
-                        <span
+                        <Badge
                           data-testid="inspect-omnibus-window-badge"
-                          className={`badge rounded-pill small px-3 py-2 ${
+                          variant={
                             inspectOmnibusCopy.statusBadgeTone === 'good'
-                              ? 'bg-success-subtle text-success border-success-subtle border'
+                              ? 'success'
                               : inspectOmnibusCopy.statusBadgeTone === 'bad'
-                                ? 'bg-danger-subtle text-danger border-danger-subtle border'
+                                ? 'danger'
                                 : inspectOmnibusCopy.statusBadgeTone === 'warn'
-                                  ? 'bg-warning text-dark'
-                                  : 'bg-secondary-subtle text-secondary border'
-                          }`}
+                                  ? 'warning'
+                                  : 'secondary'
+                          }
+                          className="text-wrap mw-100 text-start"
                         >
                           {inspectOmnibusCopy.statusBadgeText}
-                        </span>
+                        </Badge>
                       </div>
 
                       <div className="row g-3 mt-1">
@@ -2236,9 +2254,9 @@ export default function DeepInspectWorkspace({
                                 {inspectOmnibusCopy.currentPriceText}
                               </span>
                               {inspectOmnibusCopy.claimedBadgeText && (
-                                <span className="badge bg-warning text-dark rounded-pill small">
+                                <Badge variant="warning">
                                   {inspectOmnibusCopy.claimedBadgeText}
-                                </span>
+                                </Badge>
                               )}
                             </div>
                             <div
@@ -2332,9 +2350,9 @@ export default function DeepInspectWorkspace({
                       data-testid="inspect-deal-radar-verdict"
                     >
                       <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
-                        <span className="badge bg-dark rounded-pill text-warning">
+                        <Badge variant="warning">
                           {t('radarSectionBadge')}
-                        </span>
+                        </Badge>
                         <Link
                           href="/deals"
                           className="small fw-semibold text-danger text-decoration-none"
@@ -2348,7 +2366,10 @@ export default function DeepInspectWorkspace({
                             matchedGenuineDeal.priceCurrent,
                             genuineDealCurrency
                           ) > 0 && (
-                            <span className="badge bg-success-subtle text-success border-success-subtle rounded-pill border px-3 py-2">
+                            <Badge
+                              variant="success"
+                              className="text-wrap mw-100 text-start"
+                            >
                               {t(genuinePillKey, {
                                 pct: formatPlainNumber(
                                   matchedGenuineDeal.savingsVsMedianPct,
@@ -2374,10 +2395,13 @@ export default function DeepInspectWorkspace({
                                         locale
                                       ),
                               })}
-                            </span>
+                            </Badge>
                           )}
                         {matchedFakeTrap && (
-                          <span className="badge bg-danger-subtle text-danger border-danger-subtle rounded-pill border px-3 py-2">
+                          <Badge
+                            variant="danger"
+                            className="text-wrap mw-100 text-start"
+                          >
                             {t('radarFakePill', {
                               pct: formatPlainNumber(
                                 matchedFakeTrap.fakeMarkupPct,
@@ -2385,14 +2409,17 @@ export default function DeepInspectWorkspace({
                               ),
                               platform: matchedFakeTrap.platform.toUpperCase(),
                             })}
-                          </span>
+                          </Badge>
                         )}
                         {matchedPriceSpread &&
                           sanitizeInspectPriceVnd(
                             matchedPriceSpread.spreadVnd,
                             priceSpreadCurrency
                           ) > 0 && (
-                            <span className="badge bg-warning-subtle text-dark border-warning-subtle rounded-pill border px-3 py-2">
+                            <Badge
+                              variant="warning"
+                              className="text-wrap mw-100 text-start"
+                            >
                               {t(
                                 priceSpreadCurrency === 'PCT'
                                   ? 'radarSpreadPillCurrency'
@@ -2425,22 +2452,22 @@ export default function DeepInspectWorkspace({
                                     matchedPriceSpread.priciestPlatform.toUpperCase(),
                                 }
                               )}
-                            </span>
+                            </Badge>
                           )}
                       </div>
                     </div>
                   )}
-                </div>
+                </Card>
               )}
 
               {/* 2. Canonical Master Product Card */}
               {master && (
-                <div className="card rounded-4 border-0 bg-white p-4 shadow-sm">
+                <Card className="p-4 shadow-sm">
                   <div className="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-3">
                     <div>
-                      <span className="badge bg-dark rounded-pill mb-2 px-3 py-1 text-white">
+                      <Badge variant="default" className="mb-2">
                         {t('masterProductSection')}
-                      </span>
+                      </Badge>
                       <h3 className="h4 fw-bold text-dark mb-1">
                         {master.name}
                       </h3>
@@ -2487,7 +2514,10 @@ export default function DeepInspectWorkspace({
                     {chipSpec && (
                       <div className="col-sm-6 col-md-4">
                         <div className="rounded-3 bg-light small p-2">
-                          <BsCpu className="text-danger me-1" />
+                          <BsCpu
+                            aria-hidden="true"
+                            className="text-danger me-1"
+                          />
                           <strong>{t('specChip')}:</strong>{' '}
                           <ContentText text={chipSpec} locale={locale} />
                         </div>
@@ -2536,20 +2566,19 @@ export default function DeepInspectWorkspace({
                       </span>
                       <RadarBadge signal={radarSignal} />
                     </div>
-                    <Link
-                      href={productHref}
-                      className="btn btn-danger rounded-pill btn-sm fw-semibold d-inline-flex align-items-center gap-2 px-4"
-                    >
-                      <span>{t('viewFullSpecsBtn')}</span>
-                      <BsArrowRight />
-                    </Link>
+                    <Button variant="primary" size="sm" wrap asChild>
+                      <Link href={productHref}>
+                        <span>{t('viewFullSpecsBtn')}</span>
+                        <BsArrowRight aria-hidden="true" />
+                      </Link>
+                    </Button>
                   </div>
-                </div>
+                </Card>
               )}
 
               {/* 3. Cross-Merchant Offers Table */}
               {result.allOffers && result.allOffers.length > 0 && (
-                <div className="card rounded-4 border-0 bg-white p-4 shadow-sm">
+                <Card className="p-4 shadow-sm">
                   <h3 className="h5 fw-bold text-dark mb-3">
                     {t('offersTableTitle')} ({result.allOffers.length})
                   </h3>
@@ -2578,9 +2607,12 @@ export default function DeepInspectWorkspace({
                                   t('unknownShop')
                                 )}
                               </div>
-                              <span className="badge bg-secondary bg-opacity-10 text-secondary text-uppercase small">
+                              <Badge
+                                variant="secondary"
+                                className="text-uppercase"
+                              >
                                 {resolveInspectOfferPlatform(offer)}
-                              </span>
+                              </Badge>
                             </td>
                             <td
                               className="small text-muted"
@@ -2610,24 +2642,30 @@ export default function DeepInspectWorkspace({
                                 inspectOfferFloorVnd,
                                 offer.currency ?? inspectCurrency
                               ) && (
-                                <span
-                                  className="badge bg-warning text-dark d-block mt-1"
-                                  data-testid="inspect-offer-implausibly-low"
-                                  title={t('implausiblyLowTitle')}
-                                >
-                                  {t('implausiblyLowBadge')}
-                                </span>
+                                <div className="mt-1">
+                                  <Badge
+                                    variant="warning"
+                                    className="text-wrap mw-100 text-start"
+                                    data-testid="inspect-offer-implausibly-low"
+                                    title={t('implausiblyLowTitle')}
+                                  >
+                                    {t('implausiblyLowBadge')}
+                                  </Badge>
+                                </div>
                               )}
                               {isOfferUnavailable(offer) && (
-                                <span
-                                  className="badge bg-secondary-subtle text-secondary d-block mt-1"
-                                  data-testid="inspect-offer-unavailable"
-                                  title={tOffers('offersUnavailableTitle')}
-                                >
-                                  {offer.availability === 'discontinued'
-                                    ? tOffers('offersDiscontinuedBadge')
-                                    : tOffers('offersUnavailableBadge')}
-                                </span>
+                                <div className="mt-1">
+                                  <Badge
+                                    variant="secondary"
+                                    className="text-wrap mw-100 text-start"
+                                    data-testid="inspect-offer-unavailable"
+                                    title={tOffers('offersUnavailableTitle')}
+                                  >
+                                    {offer.availability === 'discontinued'
+                                      ? tOffers('offersDiscontinuedBadge')
+                                      : tOffers('offersUnavailableBadge')}
+                                  </Badge>
+                                </div>
                               )}
                             </td>
                             <td
@@ -2653,12 +2691,18 @@ export default function DeepInspectWorkspace({
                             </td>
                             <td>
                               {offer.merchant?.id && (
-                                <Link
-                                  href={`/merchants/${offer.merchant.id}`}
-                                  className="btn btn-sm btn-outline-dark rounded-pill px-3"
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  wrap
+                                  asChild
                                 >
-                                  {t('auditShopBtn')}
-                                </Link>
+                                  <Link
+                                    href={`/merchants/${offer.merchant.id}`}
+                                  >
+                                    {t('auditShopBtn')}
+                                  </Link>
+                                </Button>
                               )}
                             </td>
                           </tr>
@@ -2666,16 +2710,16 @@ export default function DeepInspectWorkspace({
                       </tbody>
                     </table>
                   </div>
-                </div>
+                </Card>
               )}
             </div>
 
             {/* Right 4 Columns: Merchant Dual Risk Profile & AI Review Taxonomy */}
             <div className="col-lg-4 d-flex flex-column gap-4">
               {merchant && (
-                <div className="card rounded-4 border-0 bg-white p-4 shadow-sm">
+                <Card className="p-4 shadow-sm">
                   <div className="d-flex align-items-center mb-3 gap-2">
-                    <BsShop className="text-danger fs-4" />
+                    <BsShop aria-hidden="true" className="text-danger fs-4" />
                     <h3 className="h5 fw-bold text-dark mb-0">
                       {t('merchantAuditSection')}
                     </h3>
@@ -2686,13 +2730,11 @@ export default function DeepInspectWorkspace({
                       <ContentText text={merchant.name} locale={locale} />
                     </div>
                     <div className="d-flex align-items-center small text-muted flex-wrap gap-2">
-                      <span className="badge bg-dark text-uppercase">
+                      <Badge variant="default" className="text-uppercase">
                         {merchant.platform}
-                      </span>
+                      </Badge>
                       {merchant.is_official && (
-                        <span className="badge bg-danger">
-                          {t('officialStore')}
-                        </span>
+                        <Badge variant="brand">{t('officialStore')}</Badge>
                       )}
                       <span>ID: {merchant.platform_shop_id}</span>
                     </div>
@@ -2751,20 +2793,28 @@ export default function DeepInspectWorkspace({
                     )}
                   </div>
 
-                  <Link
-                    href={`/merchants/${merchant.id}`}
-                    className="btn btn-outline-danger rounded-pill fw-semibold w-100"
+                  <Button
+                    variant="outline-primary"
+                    size="default"
+                    wrap
+                    asChild
+                    className="w-100"
                   >
-                    <BsShieldCheck className="me-2" />
-                    {t('viewMerchantProfileBtn')}
-                  </Link>
-                </div>
+                    <Link href={`/merchants/${merchant.id}`}>
+                      <BsShieldCheck aria-hidden="true" />
+                      {t('viewMerchantProfileBtn')}
+                    </Link>
+                  </Button>
+                </Card>
               )}
 
               {reviewTaxonomyDisplay && (
-                <div className="card rounded-4 border-0 bg-white p-4 shadow-sm">
+                <Card className="p-4 shadow-sm">
                   <div className="d-flex align-items-center mb-3 gap-2">
-                    <BsShieldExclamation className="text-danger fs-4" />
+                    <BsShieldExclamation
+                      aria-hidden="true"
+                      className="text-danger fs-4"
+                    />
                     <h3 className="h5 fw-bold text-dark mb-0">
                       {t('reviewTaxonomySection')}
                     </h3>
@@ -2829,13 +2879,13 @@ export default function DeepInspectWorkspace({
                       </div>
                     </div>
                   )}
-                </div>
+                </Card>
               )}
             </div>
           </div>
         ) : (
           !loading && (
-            <div className="card rounded-4 border-0 bg-white p-5 text-center shadow-sm">
+            <Card className="p-5 text-center shadow-sm">
               <h2 className="h4 fw-bold text-dark mb-2">
                 {t('notFoundTitle')}
               </h2>
@@ -2843,25 +2893,29 @@ export default function DeepInspectWorkspace({
               {result?.suggestions && result.suggestions.length > 0 && (
                 <div className="d-flex justify-content-center flex-wrap gap-2">
                   {result.suggestions.map((item) => (
-                    <Link
+                    <Button
                       key={item.id}
-                      href={getMasterProductHref(item)}
-                      className="btn btn-outline-danger rounded-pill btn-sm px-3"
+                      variant="outline-primary"
+                      size="sm"
+                      wrap
+                      asChild
                     >
-                      {formatInspectSuggestionLabel(
-                        item.name,
-                        item.min_price,
-                        locale,
-                        resolveListingPriceCurrency({
-                          categorySlug: getMasterProductCategorySlug(item),
-                          metadata: item.metadata,
-                        })
-                      )}
-                    </Link>
+                      <Link href={getMasterProductHref(item)}>
+                        {formatInspectSuggestionLabel(
+                          item.name,
+                          item.min_price,
+                          locale,
+                          resolveListingPriceCurrency({
+                            categorySlug: getMasterProductCategorySlug(item),
+                            metadata: item.metadata,
+                          })
+                        )}
+                      </Link>
+                    </Button>
                   ))}
                 </div>
               )}
-            </div>
+            </Card>
           )
         )}
       </div>

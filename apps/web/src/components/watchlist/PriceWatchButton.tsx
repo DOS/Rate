@@ -310,12 +310,14 @@ export default function PriceWatchButton({
       {showEditor && (
         <div
           id={editorId}
-          className="card rounded-4 position-absolute text-dark border bg-white p-3 shadow-lg"
+          data-slot="card"
+          className="rounded-[14px] bg-surface position-absolute p-3 shadow-lg"
           style={{
             zIndex: 1050,
             top: 'calc(100% + 8px)',
             right: 0,
-            minWidth: '310px',
+            width: 'min(310px, calc(100vw - 2rem))',
+            maxWidth: 'calc(100vw - 1.5rem)',
           }}
         >
           <div className="d-flex justify-content-between align-items-center mb-2">
@@ -347,25 +349,29 @@ export default function PriceWatchButton({
           </p>
 
           {!isPercentCurrency && (
-            <div className="d-flex mb-2 gap-1">
-              <button
+            <div className="d-flex mb-2 flex-wrap gap-1">
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
+                wrap
                 onClick={() => setTargetInput(preset5Pct)}
-                className="btn btn-sm btn-light rounded-pill flex-fill border"
-                style={{ fontSize: '0.8125rem' }}
+                className="flex-fill"
               >
                 {t('preset5Pct', { price: formatNumber(preset5Pct, locale) })}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
+                wrap
                 onClick={() => setTargetInput(preset10Pct)}
-                className="btn btn-sm btn-light rounded-pill flex-fill border"
-                style={{ fontSize: '0.8125rem' }}
+                className="flex-fill"
               >
                 {t('preset10Pct', {
                   price: formatNumber(preset10Pct, locale),
                 })}
-              </button>
+              </Button>
             </div>
           )}
 
@@ -406,15 +412,17 @@ export default function PriceWatchButton({
             />
           </div>
 
-          <div className="d-flex justify-content-between align-items-center mt-2 gap-2">
+          <div className="d-flex justify-content-between align-items-center mt-2 flex-wrap gap-2">
             {watchedItem ? (
-              <button
+              <Button
                 type="button"
+                variant="outline-primary"
+                size="sm"
+                wrap
                 onClick={handleRemove}
-                className="btn btn-sm btn-outline-danger rounded-pill px-2"
               >
                 {t('unwatchBtn')}
-              </button>
+              </Button>
             ) : (
               <Link
                 href="/watchlist"
@@ -423,13 +431,16 @@ export default function PriceWatchButton({
                 {t('viewWatchlistLink')}
               </Link>
             )}
-            <button
+            <Button
               type="button"
+              variant="primary"
+              size="sm"
+              wrap
               onClick={() => handleSave(targetInput)}
-              className="btn btn-sm btn-primary rounded-pill fw-medium ms-auto px-3"
+              className="ms-auto"
             >
               {t('saveTargetBtn')}
-            </button>
+            </Button>
           </div>
         </div>
       )}
