@@ -67,7 +67,7 @@ function main() {
 
   // The first title that fits wins; otherwise the last is cut at a word (#777).
   assert.equal(fitTitle(['short', 'shorter']), 'short');
-  const long = `So sánh ${'A'.repeat(30)} và ${'B'.repeat(30)}: 10 nhóm | Rate.vn`;
+  const long = `So sánh ${'A'.repeat(30)} và ${'B'.repeat(30)}: thông số | Rate.vn`;
   assert.equal(
     fitTitle([long, 'Apple Watch Series 11 vs Apple Watch Ultra 2 | Rate.vn']),
     'Apple Watch Series 11 vs Apple Watch Ultra 2 | Rate.vn'
