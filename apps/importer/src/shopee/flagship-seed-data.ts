@@ -13,6 +13,7 @@ import { SOURCED_SEEDS_WAVE1_XIAOMI } from './flagship-seed-sourced-wave1-xiaomi
 import { SOURCED_SEEDS_WAVE1_OPPO } from './flagship-seed-sourced-wave1-oppo.js';
 import { SOURCED_SEEDS_WAVE1_4G5G } from './flagship-seed-sourced-wave1-4g5g.js';
 import { SOURCED_SEEDS_WATCH_EARBUDS_WAVE1 } from './flagship-seed-sourced-watch-earbuds-wave1.js';
+import { SOURCED_SEEDS_WAVE2_WATCH_OTHER } from './flagship-seed-sourced-wave2-watch-other.js';
 
 /**
  * Spec-only device catalog entry. It deliberately carries no listings, prices, merchants,
@@ -3746,6 +3747,9 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   // Wave 1 sourced smartwatch and earbud seeds (flagship-seed-sourced-watch-earbuds-wave1.ts,
   // DOS/Rate#1995): models on two or more chains with no master.
   ...SOURCED_SEEDS_WATCH_EARBUDS_WAVE1,
+  // Wave 2 sourced smartwatch and earbud seeds (flagship-seed-sourced-wave2-watch-other.ts,
+  // DOS/Rate#2046): models on two or more chains with no master.
+  ...SOURCED_SEEDS_WAVE2_WATCH_OTHER,
 ];
 
 /**
