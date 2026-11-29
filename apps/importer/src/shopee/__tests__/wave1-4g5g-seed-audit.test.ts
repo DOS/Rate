@@ -129,15 +129,24 @@ test('DUAL_4G_5G_PHONE_ITEM_KEYS splits 4G and 5G variants into distinct model_k
   }
 });
 
-test('5G in a gift or promo bracket does not mark a 4G dual-variant title as 5G', () => {
+test('5G in a gift or promo bracket does not mark a 4G dual-variant title as 5G or set has_5g', () => {
   for (const title of [
     'Samsung Galaxy A17 128GB tặng sim 5G',
+    'Samsung Galaxy A17 128GB tang sim 5G',
+    'Samsung Galaxy A17 4G 128GB (Sim 5G)',
+    'Samsung Galaxy A17 128GB [Sim 5G]',
+    'Samsung Galaxy A17 128GB [Ưu đãi SIM 5G]',
     'Samsung Galaxy A17 4G 128GB + Sim 5G',
     '[Ưu đãi sim 5G] Điện thoại Samsung Galaxy A17 128GB',
     'Xiaomi Redmi Note 17 128GB kèm sim 5G',
   ]) {
-    assert.doesNotMatch(normalize(title).model_key, /-5g:/, title);
+    const out = normalize(title);
+    assert.doesNotMatch(out.model_key, /-5g:/, title);
+    assert.notEqual(out.has_5g, true, title);
   }
+  const real5g = normalize('Samsung Galaxy A17 (5G) 128GB');
+  assert.equal(real5g.model_key, 'samsung:galaxy-a17-5g:128gb');
+  assert.equal(real5g.has_5g, true);
 });
 
 test('models sold only as 5G keep their existing model_key without -5g', () => {

@@ -466,6 +466,36 @@ function ownProductPart(title: string): string {
   return at > 0 ? body.slice(0, at) : body;
 }
 
+const PROMO_SIM_BRACKET_RE = /\[[^[\]]{0,160}\]|\([^()]{0,160}\)|【[^】]{0,160}】/gu;
+const PROMO_BRACKET_CONTENT_RE =
+  /(?<![\p{L}\d])(?:sim|e-?sim|tặng|tang|kèm|kem|ưu\s*đãi|uu\s*dai|quà|qua\s*tang|khuyến\s*mãi|khuyen\s*mai|km|data|gói\s*cước|goi\s*cuoc|voucher)(?![\p{L}\d])/iu;
+const SIM_5G_PHRASE_RE =
+  /(?<![\p{L}\d])(?:e-?sim|sim)(?:\s+(?:data|4g\/5g|4g|vật\s*lý|vat\s*ly))?\s*5\s?g(?![\p{L}\d])/giu;
+const UNACCENTED_GIFT_SIM_RE =
+  /(?<![\p{L}\d])(?:tang|tặng|kem|kèm|uu\s*dai|ưu\s*đãi)\s+(?:[^\s|()[\]]{1,24}\s+){0,4}?(?:sim|e-?sim|data|goi|gói)\b.*$/iu;
+
+/**
+ * True when a listing title indicates 5G on the device itself rather than in a
+ * bundled SIM/promo clause (`tặng sim 5G`, `tang sim 5G`, `[Sim 5G]`, `(Sim 5G)`,
+ * `[Ưu đãi SIM 5G]`) or on a title explicitly naming a 4G model.
+ */
+export function hasOwnProduct5gToken(title: string): boolean {
+  const own = ownProductPart(title).normalize('NFC');
+  const withoutPromoBrackets = own.replace(PROMO_SIM_BRACKET_RE, bracket =>
+    PROMO_BRACKET_CONTENT_RE.test(bracket) ? ' ' : bracket
+  );
+  const cleaned = withoutPromoBrackets
+    .replace(UNACCENTED_GIFT_SIM_RE, ' ')
+    .replace(SIM_5G_PHRASE_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!/\b5\s?g\b/i.test(cleaned)) return false;
+  if (/\b4\s?g\b/i.test(cleaned) && !/\b(?:4\s?g\/5\s?g|5\s?g\/4\s?g)\b/i.test(cleaned)) {
+    return false;
+  }
+  return true;
+}
+
 /** True when the text names a product: an Apple family, a phone brand or a category. */
 function namesProduct(text: string): boolean {
   return (
@@ -5088,7 +5118,7 @@ export class ProductNormalizer {
       categorySlug === 'smartphones' &&
       DUAL_4G_5G_PHONE_ITEM_KEYS.has(candidateItemKey) &&
       !/\b5g$/i.test(model) &&
-      /\b5 ?g\b/i.test(ownProductPart(modelTitle))
+      hasOwnProduct5gToken(modelTitle)
     ) {
       model = `${model} 5G`.slice(0, 120).trim();
     }
@@ -5453,7 +5483,7 @@ export class ProductNormalizer {
     // false (and not true for every phone). Laptops, watches, earbuds and E1/E2/E3/E4 have no 5G
     // (DOS/Rate#1196). If a registry entry leaves has_5g null (dual-variant tablet), fall back
     // to title detection so 5G listings are marked true while non-5G titles stay unknown.
-    const inferred5g: boolean | null = /\b5 ?g\b/i.test(title)
+    const inferred5g: boolean | null = hasOwnProduct5gToken(title)
       ? true
       : categorySlug === 'smartphones' || categorySlug === 'tablets'
         ? null
