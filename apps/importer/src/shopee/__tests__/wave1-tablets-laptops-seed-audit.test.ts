@@ -8,7 +8,12 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { KeySpecsSchema, ProductSpecificationsSchema, splitModelKey } from '@repo/shared-data';
+import {
+  KeySpecsSchema,
+  ProductSpecificationsSchema,
+  splitModelKey,
+  type ProductSpecifications,
+} from '@repo/shared-data';
 import { FLAGSHIP_DEVICES_TO_SEED, flagshipSeedsByItem } from '../flagship-seed-data.js';
 import {
   SOURCED_SEEDS_WAVE1_LAPTOPS,
@@ -306,7 +311,8 @@ test('Items group the variants by model; each seed makes a draft spec update', (
   }
   for (const seed of ALL) {
     const update = seedMasterSpecUpdate(null, seed);
-    assert.ok(update.specifications.cellular, `${seed.model_key}: cellular group present`);
+    const specs = update.specifications as ProductSpecifications;
+    assert.ok(specs.cellular, `${seed.model_key}: cellular group present`);
   }
 });
 
