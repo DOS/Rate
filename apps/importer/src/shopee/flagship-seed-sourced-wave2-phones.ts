@@ -457,7 +457,6 @@ const F_SG_FLIP8_GUIDE =
 // Galaxy Z Fold7 256GB.
 const F_VN_FOLD7 =
   'https://www.samsung.com/vn/business/smartphones/galaxy-z/galaxy-z-fold7-mint-256gb-sm-f966blgdxxv/';
-const F_VN_FOLD7_PAGE = 'https://www.samsung.com/vn/smartphones/galaxy-z-fold7/';
 const F_VN_FOLD7_SPECS = 'https://www.samsung.com/vn/smartphones/galaxy-z-fold7/specs/';
 const F_VN_FOLD7_BUY = 'https://www.samsung.com/vn/smartphones/galaxy-z-fold7/buy/';
 const F_SS_FOLD7_NEWS =
