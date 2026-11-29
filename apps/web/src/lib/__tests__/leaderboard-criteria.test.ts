@@ -2827,7 +2827,7 @@ assert.equal(
       );
       assert.match(
         switcherHtml,
-        /<button type="submit" disabled=""/,
+        /<button\b[^>]*\btype="submit"[^>]*\bdisabled=""/,
         'Submit button stays disabled when resolved canonical versusHref matches current page'
       );
 

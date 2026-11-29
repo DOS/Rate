@@ -15,6 +15,9 @@ import type {
   UseCasePresetId,
 } from '@repo/shared-data/rules';
 import { Link } from '@/lib/navigation';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
 import {
   MAX_VALID_VND_PRICE,
@@ -78,6 +81,7 @@ import {
   formatPercent,
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
+  toFormatLocale,
 } from '@/lib/locale-format';
 import {
   displayedScore5,
@@ -297,6 +301,13 @@ export default function VersusInteractiveScoreboard({
   const tStars = useTranslations('starRating');
   const hookLocale = useLocale();
   const locale = localeProp || hookLocale;
+  const fmtLocale = toFormatLocale(locale);
+  const expertPrefix =
+    fmtLocale === 'vi'
+      ? 'Chuyên gia'
+      : fmtLocale === 'cs'
+        ? 'Experti'
+        : 'Expert';
   // A side with no score reads like its stars, not "0.0" (DOS/Rate#1545).
   const summaryScore = (score: number): string =>
     score > 0 ? formatRatingValue(score, locale) : tStars('empty');
@@ -1057,48 +1068,57 @@ export default function VersusInteractiveScoreboard({
   const actionButtons = (
     <>
       {comboCartHref && (
-        <Link
-          href={comboCartHref}
-          prefetch={false}
-          data-testid="versus-combo-cart-link"
-          className="btn btn-sm btn-outline-light rounded-pill fw-semibold px-3"
-        >
-          {t('comboCartBtn', { count: 2 })}
-        </Link>
+        <Button variant="outline" size="sm" wrap asChild>
+          <Link
+            href={comboCartHref}
+            prefetch={false}
+            data-testid="versus-combo-cart-link"
+          >
+            {t('comboCartBtn', { count: 2 })}
+          </Link>
+        </Button>
       )}
-      <button
+      <Button
         type="button"
+        variant="warning"
+        size="sm"
+        wrap
         onClick={handleCopy1v1Markdown}
-        className="btn btn-sm btn-outline-warning rounded-pill fw-semibold px-3"
       >
         {copiedVerdict ? t('copied1v1Markdown') : t('copy1v1VerdictBtn')}
-      </button>
-      <button
+      </Button>
+      <Button
         type="button"
+        variant="outline"
+        size="sm"
+        wrap
         onClick={handleDownloadVersusCsv}
         data-testid="versus-export-csv-btn"
-        className="btn btn-sm btn-outline-light rounded-pill fw-semibold px-3"
       >
         CSV
-      </button>
-      <button
+      </Button>
+      <Button
         type="button"
+        variant="outline"
+        size="sm"
+        wrap
         onClick={handleDownloadVersusJson}
         data-testid="versus-export-json-btn"
-        className="btn btn-sm btn-outline-light rounded-pill fw-semibold px-3"
       >
         JSON
-      </button>
-      <button
+      </Button>
+      <Button
         type="button"
+        variant="outline"
+        size="sm"
+        wrap
         onClick={() => setSwapped((prev) => !prev)}
         aria-pressed={swapped}
         data-testid="versus-swap-btn"
-        className="btn btn-sm btn-outline-light rounded-pill px-3"
         title={t('swapDevicesTitle')}
       >
         ⇄ {t('swapAbBtn')}
-      </button>
+      </Button>
     </>
   );
 
@@ -1133,7 +1153,7 @@ export default function VersusInteractiveScoreboard({
           </span>
         )}
       </p>
-      <div className="rate-scoreboard-dark rounded-4 p-4">
+      <Card className="rate-scoreboard-dark p-3 p-md-4">
         {/* Top Action & RTINGS-Style Category Use-Case Filter Strip (#1864) */}
         <div className="border-bottom border-secondary border-opacity-25 mb-3 pb-3">
           <UseCaseWeightBar
@@ -1173,9 +1193,9 @@ export default function VersusInteractiveScoreboard({
           }}
         >
           <div>
-            <span className="badge bg-success rounded-pill me-2 text-white">
+            <Badge variant="success" className="text-wrap mw-100 me-2">
               {overallResult.tie ? t('tie1v1Badge') : t('leading1v1Badge')}
-            </span>
+            </Badge>
             {hasActiveCustomWeights && (
               <span
                 className="text-white-50 small fw-semibold me-2"
@@ -1229,9 +1249,12 @@ export default function VersusInteractiveScoreboard({
               }}
             >
               <div>
-                <span className="badge bg-warning text-dark rounded-pill fw-bold me-2">
+                <Badge
+                  variant="warning"
+                  className="text-wrap mw-100 fw-bold me-2"
+                >
                   {t('yourCustomScoreLabel')}
-                </span>
+                </Badge>
                 <span className="small text-white">
                   {customWeightedPair.isTie
                     ? t('customWinnerTie', {
@@ -1282,15 +1305,15 @@ export default function VersusInteractiveScoreboard({
               {expertSourceBadge(overallResult.sourceA, scoreA.name, 'a')}
               <span className="rate-score-badge-expert">
                 {scoreA.expertScore10 != null
-                  ? `Lab ${formatDecimal(scoreA.expertScore10, locale, 1)}/10`
+                  ? `${expertPrefix} ${formatDecimal(scoreA.expertScore10, locale, 1)}/10`
                   : t('labScorePending')}
               </span>
             </div>
           </div>
           <div className="col-2 text-center">
-            <span className="badge bg-danger rounded-pill fw-bold px-3 py-2">
+            <Badge variant="brand" className="fw-bold px-3 py-2">
               VS
-            </span>
+            </Badge>
           </div>
           <div className="col-5 text-end">
             <Link
@@ -1304,7 +1327,7 @@ export default function VersusInteractiveScoreboard({
               {expertSourceBadge(overallResult.sourceB, scoreB.name, 'b')}
               <span className="rate-score-badge-expert">
                 {scoreB.expertScore10 != null
-                  ? `Lab ${formatDecimal(scoreB.expertScore10, locale, 1)}/10`
+                  ? `${expertPrefix} ${formatDecimal(scoreB.expertScore10, locale, 1)}/10`
                   : t('labScorePending')}
               </span>
             </div>
@@ -1413,9 +1436,12 @@ export default function VersusInteractiveScoreboard({
               signal={getRadarSignal(radarIndex, scoreA.slug)}
               minSpreadPct={Infinity}
               emptyFallback={
-                <span className="badge bg-dark border-secondary text-white-50 rounded-pill rate-tabular border">
+                <Badge
+                  variant="secondary"
+                  className="rate-tabular text-wrap mw-100"
+                >
                   {t('price60dStable')}
-                </span>
+                </Badge>
               }
             />
           </div>
@@ -1427,14 +1453,17 @@ export default function VersusInteractiveScoreboard({
               signal={getRadarSignal(radarIndex, scoreB.slug)}
               minSpreadPct={Infinity}
               emptyFallback={
-                <span className="badge bg-dark border-secondary text-white-50 rounded-pill rate-tabular border">
+                <Badge
+                  variant="secondary"
+                  className="rate-tabular text-wrap mw-100"
+                >
                   {t('price60dStable')}
-                </span>
+                </Badge>
               }
             />
           </div>
         </div>
-      </div>
+      </Card>
     </>
   );
 }

@@ -27,6 +27,8 @@ import {
   fitDescription,
 } from '@/lib/seo';
 import { scoreMasterProductForLeaderboard } from '@/lib/leaderboard-engine';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import PageShell from '../../components/page-shell';
 import CompareWorkspace from '@/components/compare/CompareWorkspace';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
@@ -321,26 +323,23 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
         >
           <div className="container">
             <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-              <span
-                className="badge rounded-pill px-3 py-2"
+              <Badge
+                variant="brand"
+                className="text-wrap mw-100 px-3 py-2"
                 style={{
-                  background: 'rgba(216, 48, 48, 0.16)',
-                  border: '1px solid rgba(216, 48, 48, 0.4)',
-                  color: 'var(--rate-ink-primary)',
                   fontSize: '0.8125rem',
                   fontWeight: 700,
                 }}
               >
                 {/* 1V1 HEAD-TO-HEAD AUDIT */}
                 {t('versusHeroBadge', { category: catSlug.toUpperCase() })}
-              </span>
-              <Link
-                href={`/leaderboard?cat=${catSlug}`}
-                className="btn btn-sm btn-outline-light rounded-pill px-3"
-              >
-                <BsTrophy aria-hidden="true" className="me-1" />
-                {t('viewCategoryLeaderboard')}
-              </Link>
+              </Badge>
+              <Button variant="outline" size="sm" wrap asChild>
+                <Link href={`/leaderboard?cat=${catSlug}`}>
+                  <BsTrophy aria-hidden="true" />
+                  {t('viewCategoryLeaderboard')}
+                </Link>
+              </Button>
             </div>
 
             <h1
