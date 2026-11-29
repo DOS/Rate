@@ -68,6 +68,20 @@ const RADAR_DETAIL_REF = {
 const MERCHANT_REF = {
   $ref: '#/components/schemas/MerchantSummary',
 } as const;
+const REVIEW_ITEM_REF = {
+  $ref: '#/components/schemas/ReviewItem',
+} as const;
+
+function reviewMutationResponseBody() {
+  return jsonBody({
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean', example: true },
+      mode: { type: 'string', example: 'supabase_rpc' },
+      review: { ...REVIEW_ITEM_REF },
+    },
+  });
+}
 
 /** A 4xx answer: every error body is an `ApiError` (DOS/Rate#1359). */
 function errorResponse(description: string): OpenApiResponse {
@@ -627,7 +641,7 @@ function buildBaseRateOpenApiSpec(
                       },
                       reviews: {
                         type: 'array',
-                        items: { $ref: '#/components/schemas/ReviewItem' },
+                        items: { ...REVIEW_ITEM_REF },
                       },
                       radarSignal: RADAR_DETAIL_REF,
                       expert_score_10: {
@@ -2061,7 +2075,7 @@ function buildBaseRateOpenApiSpec(
                   },
                   data: {
                     type: 'array',
-                    items: { $ref: '#/components/schemas/ReviewItem' },
+                    items: { ...REVIEW_ITEM_REF },
                   },
                 },
               }),
@@ -2113,6 +2127,7 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Community review stored with verdict `unanalyzed` and excluded from the rating until it is analyzed.',
+              content: reviewMutationResponseBody(),
             },
             '400': errorResponse('Invalid body or rejected by the RPC.'),
             '401': errorResponse('Missing or invalid access token.'),
@@ -2283,7 +2298,10 @@ function buildBaseRateOpenApiSpec(
             },
           },
           responses: {
-            '200': { description: 'Updated review item with `edited_at`.' },
+            '200': {
+              description: 'Updated review item with `edited_at`.',
+              content: reviewMutationResponseBody(),
+            },
             '400': errorResponse('Invalid review ID or validation failure.'),
             '401': errorResponse('Missing or invalid bearer token.'),
             '403': errorResponse('Not the review author or anonymous session.'),
@@ -3001,6 +3019,24 @@ function buildBaseRateOpenApiSpec(
             comment: { type: 'string' },
             variation: { type: ['string', 'null'] },
             created_at: { type: 'string', format: 'date-time' },
+            edited_at: {
+              type: ['string', 'null'],
+              format: 'date-time',
+              description:
+                'ISO 8601 timestamp of the latest community review edit, or null when unedited (may be omitted when null on mutation responses).',
+            },
+            seller_reply: {
+              type: ['string', 'null'],
+              maxLength: 5000,
+              description:
+                'Sanitized merchant reply text for marketplace reviews, or null when absent (may be omitted when null on mutation responses).',
+            },
+            seller_reply_at: {
+              type: ['string', 'null'],
+              format: 'date-time',
+              description:
+                'ISO 8601 timestamp of the merchant reply, or null when no seller reply is present (may be omitted when null on mutation responses).',
+            },
             reviewer_type: { type: 'string', enum: ['user', 'expert'] },
             upvotes: { type: 'integer' },
             downvotes: { type: 'integer' },

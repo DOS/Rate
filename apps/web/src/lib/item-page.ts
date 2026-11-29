@@ -4,6 +4,10 @@
  */
 import { catalogRowSlug } from './item-directory';
 import {
+  isCanonicalCategorySlug,
+  type CanonicalCategorySlug,
+} from './rate-domain-core';
+import {
   canonicalVersusOrder,
   isParseableVersusPair,
   itemSlugFromProductAnswer,
@@ -213,6 +217,114 @@ export function resolveCanonicalPeerSlug(row: {
     return candidate;
   }
   return safeFallback;
+}
+
+const CANONICAL_ITEM_SLUG_REGEX = /^(?=.*[a-zA-Z0-9])[a-zA-Z0-9._-]{1,256}$/;
+
+function isSafeCanonicalRouteSlug(slug: string): boolean {
+  return (
+    Boolean(slug) &&
+    CANONICAL_ITEM_SLUG_REGEX.test(slug) &&
+    !/^0+$/.test(slug) &&
+    !slug.startsWith('.') &&
+    !slug.endsWith('.') &&
+    !slug.includes('..') &&
+    (!slug.includes('.') || /^[a-zA-Z0-9]/.test(slug)) &&
+    !(slug in Object.prototype) &&
+    !UNSAFE_CATALOG_SLUG_KEYS.has(slug.toLowerCase())
+  );
+}
+
+export interface CanonicalItemHrefInput {
+  /** Fallback master or variant slug when no linked Item slug exists. */
+  slug: string;
+  /** Master or listing category slug. */
+  categorySlug?: string | null;
+  /** Linked Item slug, when known. */
+  itemSlug?: string | null;
+  /** Linked Item's own category slug (overrides categorySlug when canonical). */
+  itemCategorySlug?: string | null;
+  /** Variant key of this master or offer (e.g. '256gb', 'unknown', 'standard'). */
+  variantKey?: string | null;
+  /** Published variant count for the Item (> 1 means multi-variant Item). */
+  variantCount?: number | null;
+}
+
+export interface CanonicalItemTarget {
+  href: string;
+  categorySlug: CanonicalCategorySlug;
+  itemSlug: string | null;
+  variantKey: string | null;
+}
+
+/**
+ * Resolve the canonical Item URL for a product or Deal Radar entry:
+ * - Multi-variant Item -> `/{category}/{item-slug}?v={variant_key}` (omitting `?v=` for `unknown`).
+ * - Single-variant / sizeless Item -> `/{category}/{item-slug}` without `?v=`.
+ * - Unlinked master -> `/{category}/{master-slug}`.
+ */
+export function resolveCanonicalItemTarget(
+  input: CanonicalItemHrefInput
+): CanonicalItemTarget {
+  const rawItemCategory = stripControlAndTrim(
+    input.itemCategorySlug
+  ).toLowerCase();
+  const rawCategory = stripControlAndTrim(input.categorySlug).toLowerCase();
+  const categorySlug: CanonicalCategorySlug = isCanonicalCategorySlug(
+    rawItemCategory
+  )
+    ? rawItemCategory
+    : isCanonicalCategorySlug(rawCategory)
+      ? rawCategory
+      : 'smartphones';
+
+  const rawSlug = stripControlAndTrim(input.slug);
+  const safeFallbackSlug = isSafeCanonicalRouteSlug(rawSlug) ? rawSlug : '';
+  const rawItemSlug = stripControlAndTrim(input.itemSlug);
+  const safeItemSlug = isSafeCanonicalRouteSlug(rawItemSlug) ? rawItemSlug : '';
+  const targetSlug = safeItemSlug || safeFallbackSlug;
+
+  const rawVariantKey = cleanVariantKey(input.variantKey);
+  const hasExplicitVariantCount =
+    typeof input.variantCount === 'number' &&
+    Number.isFinite(input.variantCount);
+  const isMultiVariant = hasExplicitVariantCount
+    ? (input.variantCount as number) > 1
+    : Boolean(
+        safeItemSlug &&
+        safeFallbackSlug &&
+        safeItemSlug.toLowerCase() !== safeFallbackSlug.toLowerCase() &&
+        rawVariantKey &&
+        rawVariantKey !== 'standard' &&
+        rawVariantKey !== 'default'
+      );
+
+  const variantKey =
+    safeItemSlug &&
+    isMultiVariant &&
+    rawVariantKey &&
+    rawVariantKey !== 'unknown'
+      ? rawVariantKey
+      : null;
+
+  const baseHref = targetSlug
+    ? `/${categorySlug}/${encodeURIComponent(targetSlug)}`
+    : `/${categorySlug}`;
+
+  return {
+    href: variantKey
+      ? `${baseHref}?v=${encodeURIComponent(variantKey)}`
+      : baseHref,
+    categorySlug,
+    itemSlug: safeItemSlug || null,
+    variantKey,
+  };
+}
+
+export function resolveCanonicalItemHref(
+  input: CanonicalItemHrefInput
+): string {
+  return resolveCanonicalItemTarget(input).href;
 }
 
 /**

@@ -69,6 +69,11 @@ interface StubPipelineOptions {
   latestPriceObsErr?: { code?: string; message: string } | null;
   priceInsertErr?: { code?: string; message: string } | null;
   initialExistingReviewIds?: string[];
+  /** Stored seller replies by platform review id (PostgREST shape, `+00:00` timestamps). */
+  storedSellerReplies?: Record<
+    string,
+    { seller_reply: string | null; seller_reply_at: string | null }
+  >;
   afterRaceExistingReviewIds?: string[];
   firstReviewInsertRace?: boolean;
 }
@@ -343,7 +348,7 @@ function createPipelineStubSupabase(opts: StubPipelineOptions = {}) {
                 },
               };
             }
-            if (cols === 'platform_review_id') {
+            if (cols === 'platform_review_id, seller_reply, seller_reply_at') {
               return {
                 eq(_col: string, _val: string) {
                   // Like PostgREST: filter by the requested ids, and never
@@ -351,7 +356,11 @@ function createPipelineStubSupabase(opts: StubPipelineOptions = {}) {
                   const respond = (ids: string[], requested?: string[]) => {
                     const stored = requested ? ids.filter(id => requested.includes(id)) : ids;
                     return Promise.resolve({
-                      data: stored.slice(0, 1000).map(id => ({ platform_review_id: id })),
+                      data: stored.slice(0, 1000).map(id => ({
+                        platform_review_id: id,
+                        seller_reply: opts.storedSellerReplies?.[id]?.seller_reply ?? null,
+                        seller_reply_at: opts.storedSellerReplies?.[id]?.seller_reply_at ?? null,
+                      })),
                       error: null,
                     });
                   };
@@ -1374,7 +1383,96 @@ async function runTests() {
       },
     ]);
   }
-  console.log('  ✅ [10/10] DOS/Rate#1941 sellerReply persistence and refresh passed');
+  console.log('  ✅ [10/11] DOS/Rate#1941 sellerReply persistence and refresh passed');
+
+  // 11. DOS/Rate#2034: recrawls skip seller-reply UPDATEs when the stored reply is unchanged
+  {
+    const makeReviews = (overrides: Record<string, { reply: string; at: string }> = {}) =>
+      ['rev-a', 'rev-b', 'rev-c'].map(id => ({
+        reviewId: id,
+        author: `Author ${id}`,
+        ratingStar: 5,
+        comment: `Sản phẩm tốt, giao nhanh (${id}).`,
+        images: [],
+        sellerReply: overrides[id]?.reply ?? `Cảm ơn bạn ${id}!`,
+        sellerReplyAt: overrides[id]?.at ?? '2026-11-28T08:30:00Z',
+      }));
+    const stored: Record<string, { seller_reply: string | null; seller_reply_at: string | null }> =
+      {
+        'rev-a': {
+          seller_reply: 'Cảm ơn bạn rev-a!',
+          seller_reply_at: '2026-11-28T08:30:00+00:00',
+        },
+        'rev-b': {
+          seller_reply: 'Cảm ơn bạn rev-b!',
+          seller_reply_at: '2026-11-28T08:30:00+00:00',
+        },
+        'rev-c': {
+          seller_reply: 'Cảm ơn bạn rev-c!',
+          seller_reply_at: '2026-11-28T08:30:00+00:00',
+        },
+      };
+    const run = async (reviews: ReturnType<typeof makeReviews>, storedReplies = stored) => {
+      const { stub, events } = createPipelineStubSupabase({
+        hintRow: { id: 'master-2034' },
+        initialExistingReviewIds: ['rev-a', 'rev-b', 'rev-c'],
+        storedSellerReplies: storedReplies,
+      });
+      await new ShopeeIngestionPipeline({ supabaseClient: stub, apiKey: '' }).ingestProduct(
+        createBaseProduct({ reviews }),
+        undefined,
+        { masterIdHint: 'master-2034', skipReviewAnalysis: true }
+      );
+      return events.sellerReplyUpdates;
+    };
+
+    // Unchanged replies (stored timestamps come back as +00:00, crawl sends Z): 0 UPDATEs.
+    assert.deepEqual(await run(makeReviews()), []);
+
+    // One changed reply text: exactly 1 UPDATE, for that review only.
+    assert.deepEqual(
+      await run(
+        makeReviews({ 'rev-b': { reply: 'Shop xin lỗi bạn!', at: '2026-11-28T08:30:00Z' } })
+      ),
+      [
+        {
+          platformReviewId: 'rev-b',
+          seller_reply: 'Shop xin lỗi bạn!',
+          seller_reply_at: '2026-11-28T08:30:00.000Z',
+        },
+      ]
+    );
+
+    // Same text, new reply timestamp: exactly 1 UPDATE.
+    assert.deepEqual(
+      await run(
+        makeReviews({ 'rev-c': { reply: 'Cảm ơn bạn rev-c!', at: '2026-11-29T01:00:00Z' } })
+      ),
+      [
+        {
+          platformReviewId: 'rev-c',
+          seller_reply: 'Cảm ơn bạn rev-c!',
+          seller_reply_at: '2026-11-29T01:00:00.000Z',
+        },
+      ]
+    );
+
+    // A new reply on a stored review that had none: exactly 1 UPDATE.
+    assert.deepEqual(
+      await run(makeReviews(), {
+        ...stored,
+        'rev-a': { seller_reply: null, seller_reply_at: null },
+      }),
+      [
+        {
+          platformReviewId: 'rev-a',
+          seller_reply: 'Cảm ơn bạn rev-a!',
+          seller_reply_at: '2026-11-28T08:30:00.000Z',
+        },
+      ]
+    );
+  }
+  console.log('  ✅ [11/11] DOS/Rate#2034 unchanged seller replies send no UPDATE passed');
   console.log('\n🎉 ALL SHOPEE INGESTION PIPELINE TESTS PASSED!');
 }
 

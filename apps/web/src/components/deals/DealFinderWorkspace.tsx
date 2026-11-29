@@ -34,6 +34,7 @@ import {
   radarExportFields,
   radarMarkdownCell,
   RADAR_CSV_HEADERS,
+  resolveRadarProductHref,
   type CrossPlatformDealRadarItem,
   type CrossPlatformDealRadarResponse,
   type CrossPlatformPriceSpreadItem,
@@ -1341,7 +1342,7 @@ export default function DealFinderWorkspace({
                           <li key={g.id}>
                             <div className="rate-radar-item-main">
                               <Link
-                                href={g.productHref}
+                                href={resolveRadarProductHref(g)}
                                 className="text-truncate"
                               >
                                 {g.productName}
@@ -1439,7 +1440,7 @@ export default function DealFinderWorkspace({
                           <li key={trap.id}>
                             <div className="rate-radar-item-main">
                               <Link
-                                href={trap.productHref}
+                                href={resolveRadarProductHref(trap)}
                                 className="text-truncate"
                               >
                                 {trap.productName}
@@ -1525,7 +1526,7 @@ export default function DealFinderWorkspace({
                         <div className="rate-radar-spread-item">
                           <div className="rate-radar-item-main">
                             <Link
-                              href={s.productHref}
+                              href={resolveRadarProductHref(s)}
                               className="text-truncate"
                             >
                               {s.productName}

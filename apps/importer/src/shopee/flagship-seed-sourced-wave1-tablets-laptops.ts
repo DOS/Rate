@@ -43,8 +43,8 @@ const IPAD_MINI8_SPECS = 'https://www.apple.com/ipad-mini/specs/';
 const IPAD_MINI8_NEWS =
   'https://www.apple.com/newsroom/2026/10/apple-gives-ipad-mini-its-biggest-update-ever/';
 const IPAD_MINI7_SUPPORT = 'https://support.apple.com/en-us/121456';
-const IPAD_PRO_SPECS = 'https://www.apple.com/ipad-pro/specs/';
-const IPAD_PRO_NEWS =
+export const IPAD_PRO_SPECS = 'https://www.apple.com/ipad-pro/specs/';
+export const IPAD_PRO_NEWS =
   'https://www.apple.com/newsroom/2025/10/apple-introduces-the-powerful-new-ipad-pro-with-the-m5-chip/';
 const MBA_SPECS = 'https://www.apple.com/macbook-air/specs/';
 const MBA_NEWS =
@@ -54,17 +54,17 @@ const NEO_NEWS = 'https://www.apple.com/newsroom/2026/03/say-hello-to-macbook-ne
 const MBP_M5_SUPPORT = 'https://support.apple.com/en-us/125405';
 const MBP_M5_NEWS =
   'https://www.apple.com/newsroom/2025/10/apple-unveils-new-14-inch-macbook-pro-powered-by-the-m5-chip/';
-const MBP_SPECS = 'https://www.apple.com/macbook-pro/specs/';
+export const MBP_SPECS = 'https://www.apple.com/macbook-pro/specs/';
 const MBP_M6_NEWS =
   'https://www.apple.com/newsroom/2026/10/apple-introduces-the-new-14-inch-macbook-pro-with-m6/';
 
-const ENERGY_STAR = 'ENERGY STAR certified';
+export const ENERGY_STAR = 'ENERGY STAR certified';
 /** The iPad pages differ on 720p: the A16 page says 30 or 60 fps, every other page 30 fps. */
 const ipadVideo = (fps720: string): string =>
   `4K video recording at 24, 25, 30 or 60 fps; 1080p HD at 25, 30 or 60 fps; 720p HD at ${fps720} fps`;
-const IPAD_VIDEO_4K_60 = ipadVideo('30');
-const IPAD_LOCATION = 'Digital compass, Wi-Fi, iBeacon microlocation';
-const IPAD_SENSORS_TOUCH_ID =
+export const IPAD_VIDEO_4K_60 = ipadVideo('30');
+export const IPAD_LOCATION = 'Digital compass, Wi-Fi, iBeacon microlocation';
+export const IPAD_SENSORS_TOUCH_ID =
   'Touch ID, three-axis gyro, accelerometer, barometer, ambient light sensor';
 
 /** The hardware source also covers the one-line cellular and regulatory groups. */
@@ -82,7 +82,7 @@ function storageLabel(storageGb: number): string {
 // Tablets
 // ---------------------------------------------------------------------------------------
 
-interface TabletInput {
+export interface TabletInput {
   readonly brandModelKey: string; // "apple:ipad-air-m4-11"
   readonly model: string;
   readonly slugBase: string;
@@ -100,7 +100,7 @@ interface TabletInput {
   readonly aliases: readonly string[];
 }
 
-function tablet(input: TabletInput): FlagshipDeviceSeed {
+export function tablet(input: TabletInput): FlagshipDeviceSeed {
   const storage = storageLabel(input.storageGb);
   const hardware = {
     ...input.specs.hardware,
@@ -146,7 +146,7 @@ function tablet(input: TabletInput): FlagshipDeviceSeed {
   };
 }
 
-function ipadAir(size: 11 | 13, storageGb: 128 | 256): FlagshipDeviceSeed {
+export function ipadAir(size: 11 | 13, storageGb: 128 | 256 | 512 | 1024): FlagshipDeviceSeed {
   const big = size === 13;
   const storage = storageLabel(storageGb);
   return tablet({
@@ -249,7 +249,7 @@ function ipadAir(size: 11 | 13, storageGb: 128 | 256): FlagshipDeviceSeed {
   });
 }
 
-function ipadA16(storageGb: 128 | 256): FlagshipDeviceSeed {
+export function ipadA16(storageGb: 128 | 256 | 512): FlagshipDeviceSeed {
   const storage = storageLabel(storageGb);
   return tablet({
     brandModelKey: 'apple:ipad-a16',
@@ -580,7 +580,7 @@ function ipadPro13(): FlagshipDeviceSeed {
 // Laptops
 // ---------------------------------------------------------------------------------------
 
-interface LaptopInput {
+export interface LaptopInput {
   readonly brandModelKey: string;
   readonly model: string;
   readonly slugBase: string;
@@ -599,7 +599,7 @@ interface LaptopInput {
   readonly aliases: readonly string[];
 }
 
-function laptop(input: LaptopInput): FlagshipDeviceSeed {
+export function laptop(input: LaptopInput): FlagshipDeviceSeed {
   const storage = storageLabel(input.storageGb);
   return {
     categorySlug: 'laptops',
