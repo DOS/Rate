@@ -29,7 +29,11 @@ import {
 import type { CanonicalCategorySlug } from '@/lib/rate-api';
 import { isPlainListing } from '@/lib/catalog-listing';
 import { absoluteUrl, SITE_URL } from '@/lib/seo';
-import { buildRadarIndex, getRadarSignal } from '@/lib/deal-radar';
+import {
+  buildRadarIndex,
+  getRadarSignal,
+  resolveRadarProductHref,
+} from '@/lib/deal-radar';
 import ProductCard, {
   type ProductCardSpec,
 } from '@/components/product/ProductCard';
@@ -1379,7 +1383,7 @@ export async function CategoryCatalogContent({
                               <li key={g.id}>
                                 <div className="rate-radar-item-main">
                                   <Link
-                                    href={g.productHref}
+                                    href={resolveRadarProductHref(g)}
                                     className="text-truncate"
                                   >
                                     {g.productName}
@@ -1427,7 +1431,7 @@ export async function CategoryCatalogContent({
                               <li key={trap.id}>
                                 <div className="rate-radar-item-main">
                                   <Link
-                                    href={trap.productHref}
+                                    href={resolveRadarProductHref(trap)}
                                     className="text-truncate"
                                   >
                                     {trap.productName}
@@ -1503,7 +1507,7 @@ export async function CategoryCatalogContent({
                                   <div className="rate-radar-spread-item">
                                     <div className="rate-radar-item-main">
                                       <Link
-                                        href={sp.productHref}
+                                        href={resolveRadarProductHref(sp)}
                                         className="text-truncate"
                                       >
                                         {sp.productName}

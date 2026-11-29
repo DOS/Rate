@@ -51,7 +51,8 @@ export async function whenItemModel<T>(
 const getCachedItemLinks = async (
   masterIds: readonly string[]
 ): Promise<Map<string, MasterItemLink>> => {
-  const ids = Array.from(new Set(masterIds)).sort();
+  const ids = Array.from(new Set(masterIds.filter(Boolean))).sort();
+  if (ids.length === 0) return new Map();
   const key = createHash('sha256').update(ids.join(',')).digest('hex');
   const entries = await withRateDataCache(
     async (list: string[]) => [...(await _getItemLinksForMasters(list))],
@@ -60,6 +61,21 @@ const getCachedItemLinks = async (
   )(ids);
   return new Map(entries);
 };
+
+/**
+ * Cached `MasterItemLink` map for the given master ids, returning an empty
+ * map when Item Model tables are unavailable or a read fails so callers
+ * degrade cleanly without failing.
+ */
+export async function getCachedItemLinksForMasters(
+  masterIds: readonly string[]
+): Promise<Map<string, MasterItemLink>> {
+  if (!Array.isArray(masterIds) || masterIds.length === 0) return new Map();
+  return (
+    (await whenItemModel('item links', () => getCachedItemLinks(masterIds))) ??
+    new Map()
+  );
+}
 
 export interface CatalogItemGroupingResult<T extends MasterProduct> {
   rows: Array<T & ItemCatalogRow>;
