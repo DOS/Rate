@@ -124,4 +124,53 @@ assert.deepEqual(modelTokens('Apple iPhone 16e 128GB'), [
 assert.deepEqual(modelTokens('Galaxy S24+ 1TB 5G'), ['galaxy', 's24', 'plus']);
 assert.deepEqual(modelTokens('Điện thoại'), ['dien', 'thoai']);
 
+// Dual 4G/5G phones: a 5G query ranks the 5G model first, and a 4G/non-5G query
+// ranks the 4G model first when both exist in the catalog (DOS/Rate#2029).
+const A17_4G = m('samsung-galaxy-a17-128gb', 'Samsung Galaxy A17 128GB');
+const A17_5G = m('samsung-galaxy-a17-5g-128gb', 'Samsung Galaxy A17 5G 128GB');
+assert.equal(
+  best('Samsung Galaxy A17 5G 128GB', [A17_4G, A17_5G], 128),
+  A17_5G.slug
+);
+assert.equal(
+  best('Samsung Galaxy A17 4G 128GB', [A17_5G, A17_4G], 128),
+  A17_4G.slug
+);
+assert.equal(
+  best('Samsung Galaxy A17 128GB', [A17_5G, A17_4G], 128),
+  A17_4G.slug
+);
+assert.equal(
+  best('Samsung Galaxy A17 128GB tặng sim 5G', [A17_5G, A17_4G], 128),
+  A17_4G.slug
+);
+assert.equal(
+  best('Samsung Galaxy A17 128GB tang sim 5G', [A17_5G, A17_4G], 128),
+  A17_4G.slug
+);
+assert.equal(
+  best('Samsung Galaxy A17 4G 128GB (Sim 5G)', [A17_5G, A17_4G], 128),
+  A17_4G.slug
+);
+assert.equal(
+  best('Samsung Galaxy A17 128GB [Ưu đãi SIM 5G]', [A17_5G, A17_4G], 128),
+  A17_4G.slug
+);
+
+// Do not jump to an unrelated 5G model when the matched base model has no 4G/5G split.
+const S25_NO_5G_LABEL = m(
+  'samsung-galaxy-s25-256gb',
+  'Samsung Galaxy S25 256GB',
+  256
+);
+const A55_5G_LABEL = m(
+  'samsung-galaxy-a55-256gb',
+  'Samsung Galaxy A55 5G 256GB',
+  256
+);
+assert.equal(
+  best('Samsung Galaxy S25 5G 256GB', [S25_NO_5G_LABEL, A55_5G_LABEL], 256),
+  S25_NO_5G_LABEL.slug
+);
+
 console.warn('  ✅ lookup ranks the model a title names first (#1379)');

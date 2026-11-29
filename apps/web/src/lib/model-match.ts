@@ -79,24 +79,72 @@ export interface ModelCandidate {
   brand?: string | null;
   model?: string | null;
   storage_gb?: number | null;
+  model_key?: string | null;
+}
+
+const QUERY_PROMO_BRACKET_RE =
+  /\[[^[\]]{0,160}\]|\([^()]{0,160}\)|【[^】]{0,160}】/gu;
+const QUERY_PROMO_BRACKET_CONTENT_RE =
+  /(?<![\p{L}\d])(?:sim|e-?sim|tặng|tang|kèm|kem|ưu\s*đãi|uu\s*dai|quà|qua\s*tang|khuyến\s*mãi|khuyen\s*mai|km|data|gói\s*cước|goi\s*cuoc|voucher)(?![\p{L}\d])/iu;
+const QUERY_GIFT_CUT_RE =
+  /(?<![\p{L}\d])(?:tặng|tang|kèm|kem|ưu\s*đãi|uu\s*dai)\s+(?:[^\s|()[\]]{1,24}\s+){0,4}?(?:sim|e-?sim|data|goi|gói)\b.*$|(?<![\p{L}\d])(?:tặng|kèm)(?![\p{L}\d]).*$| \+ .*$/iu;
+const QUERY_SIM_5G_RE =
+  /(?<![\p{L}\d])(?:e-?sim|sim)(?:\s+(?:data|4g\/5g|4g|vật\s*lý|vat\s*ly))?\s*5\s?g(?![\p{L}\d])/giu;
+
+function hasQuery5g(query: string): boolean {
+  const cleaned = query
+    .normalize('NFC')
+    .replace(QUERY_PROMO_BRACKET_RE, (b) =>
+      QUERY_PROMO_BRACKET_CONTENT_RE.test(b) ? ' ' : b
+    )
+    .replace(QUERY_GIFT_CUT_RE, ' ')
+    .replace(QUERY_SIM_5G_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!/\b5\s?g\b/i.test(cleaned)) return false;
+  if (
+    /\b4\s?g\b/i.test(cleaned) &&
+    !/\b(?:4\s?g\/5\s?g|5\s?g\/4\s?g)\b/i.test(cleaned)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function candidateText(candidate: ModelCandidate): string {
+  return (
+    candidate.name ||
+    [candidate.brand, candidate.model]
+      .filter((s): s is string => typeof s === 'string')
+      .join(' ')
+  );
 }
 
 // The name alone: it already holds the brand and the model, and reading them
 // again would double the suffix counts.
 function candidateTokens(candidate: ModelCandidate): string[] {
-  const text =
-    candidate.name ||
-    [candidate.brand, candidate.model]
-      .filter((s): s is string => typeof s === 'string')
-      .join(' ');
-  return modelTokens(text);
+  return modelTokens(candidateText(candidate));
+}
+
+function candidateBaseModelKey(
+  candidate: ModelCandidate,
+  tokens: readonly string[]
+): string {
+  if (typeof candidate.model_key === 'string' && candidate.model_key) {
+    const parts = candidate.model_key.toLowerCase().split(':');
+    if (parts.length >= 2) {
+      return `${parts[0]}:${parts[1]!.replace(/-5g$/, '')}`;
+    }
+  }
+  return tokens.join(' ');
 }
 
 /**
  * The candidates, best match first. A candidate is worse the more model
  * suffixes it has that the query does not (16 Plus, 16e for "iPhone 16") and
  * the more of the query's model suffixes it lacks (16 for "iPhone 16e"); a
- * matching storage size breaks ties between sizes of the best model; otherwise
+ * matching storage size and, when both 4G and 5G variants of the same base
+ * model exist in the candidate list, 4G/5G designation break ties; otherwise
  * the search order is kept. Callers rank the cleaned title the search used,
  * without bracketed promotions ("Tặng ốp lưng Pro").
  */
@@ -106,23 +154,47 @@ export function rankModelCandidates<T extends ModelCandidate>(
   storageGb?: number | null
 ): T[] {
   const wanted = suffixCounts(modelTokens(query));
-  return candidates
-    .map((candidate, index) => {
-      const found = suffixCounts(candidateTokens(candidate));
-      let mismatch = 0;
-      for (const suffix of new Set([...wanted.keys(), ...found.keys()])) {
-        mismatch += Math.abs(
-          (wanted.get(suffix) ?? 0) - (found.get(suffix) ?? 0)
-        );
-      }
-      const storageMiss =
-        storageGb && candidate.storage_gb !== storageGb ? 1 : 0;
-      return { candidate, index, mismatch, storageMiss };
+  const queryHas5g = hasQuery5g(query);
+  const prepared = candidates.map((candidate, index) => {
+    const tokens = candidateTokens(candidate);
+    const found = suffixCounts(tokens);
+    let mismatch = 0;
+    for (const suffix of new Set([...wanted.keys(), ...found.keys()])) {
+      mismatch += Math.abs(
+        (wanted.get(suffix) ?? 0) - (found.get(suffix) ?? 0)
+      );
+    }
+    const storageMiss = storageGb && candidate.storage_gb !== storageGb ? 1 : 0;
+    const candidateHas5g = /\b5 ?g\b/i.test(candidateText(candidate));
+    const baseKey = candidateBaseModelKey(candidate, tokens);
+    return { candidate, index, mismatch, storageMiss, candidateHas5g, baseKey };
+  });
+
+  // Only apply 4G/5G tie-breaking for base models that actually have both a 5G
+  // and a non-5G candidate in the list so 5G queries never jump unrelated models.
+  const flagsByBase = new Map<string, { has5g: boolean; hasNon5g: boolean }>();
+  for (const row of prepared) {
+    const entry = flagsByBase.get(row.baseKey) ?? {
+      has5g: false,
+      hasNon5g: false,
+    };
+    if (row.candidateHas5g) entry.has5g = true;
+    else entry.hasNon5g = true;
+    flagsByBase.set(row.baseKey, entry);
+  }
+
+  return prepared
+    .map((row) => {
+      const pair = flagsByBase.get(row.baseKey);
+      const isDual = Boolean(pair?.has5g && pair?.hasNon5g);
+      const fiveGMiss = isDual && queryHas5g !== row.candidateHas5g ? 1 : 0;
+      return { ...row, fiveGMiss };
     })
     .sort(
       (a, b) =>
         a.mismatch - b.mismatch ||
         a.storageMiss - b.storageMiss ||
+        a.fiveGMiss - b.fiveGMiss ||
         a.index - b.index
     )
     .map((r) => r.candidate);
