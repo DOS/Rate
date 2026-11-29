@@ -4,6 +4,7 @@ import {
   isCategoryVisibleInDirectory,
   isPlaceCategorySlug,
   resolveCompareEffectiveUserRating,
+  resolveCompareExpertRating10,
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain';
 import {
@@ -1536,10 +1537,7 @@ export default async function Home({
                     catSlugById
                   );
                   const rawUser = resolveCompareEffectiveUserRating(item);
-                  const expertScore =
-                    item.expert_rating != null && Number(item.expert_rating) > 0
-                      ? Number(item.expert_rating)
-                      : null;
+                  const expertScore = resolveCompareExpertRating10(item);
                   const specs: ProductCardSpec[] = [];
                   if (keySpecs.screen) {
                     specs.push({

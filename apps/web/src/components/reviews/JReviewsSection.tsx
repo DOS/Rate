@@ -36,6 +36,7 @@ import {
   computeWilsonLowerBound,
   detectStarDistributionAnomaly,
   evaluateReviewTrustAssessment,
+  resolveCompareExpertRating5,
   sanitizeReviewImages,
   type ReviewAnalysisSummary,
   type ReviewItem,
@@ -935,7 +936,9 @@ export default function JReviewsSection({
             ? t('confidenceMedium')
             : t('confidenceHigh');
 
-    let computedExpert: number | null = expertRating;
+    let computedExpert: number | null = resolveCompareExpertRating5({
+      expert_rating: expertRating,
+    });
     if (validExpertReviews.length > 0) {
       const expWeightSum = validExpertReviews.reduce(
         (acc, r) => acc + r.helpfulness_weight,

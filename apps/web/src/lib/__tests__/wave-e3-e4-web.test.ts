@@ -7,6 +7,7 @@ import { NextIntlClientProvider } from 'next-intl';
 import type { MasterProduct } from '@repo/shared-data';
 import ProductCard from '../../components/product/ProductCard';
 import { EMPTY_RADAR_SIGNAL } from '../deal-radar';
+import { resolveCompareExpertRating10 } from '../rate-domain';
 import {
   ALL_CANONICAL_CATEGORY_SLUGS,
   CORE_TECH_CATEGORY_SLUGS,
@@ -742,6 +743,83 @@ const brandBounds = parseProductsFilterBounds(
 assert.deepEqual(brandBounds?.brands, ["L'Oreal", "Kiehl's"]);
 
 assert.equal(computeWatchlistTargetPrice(30_000, 5, 'VND'), 20_000);
+
+// 11. DOS/Rate#2021: ProductCard SSR renders /10 scaled expert score from 0..5 DB expert_rating
+const scaledExpertScore = resolveCompareExpertRating10({ expert_rating: 4.6 });
+assert.equal(scaledExpertScore, 9.2);
+for (const [loc, expectedBadge, forbiddenRawBadge] of [
+  ['en', 'Expert 9.2', 'Expert 4.6'],
+  ['vi', 'Chuyên gia 9.2', 'Chuyên gia 4.6'],
+  ['cs', 'Experti 9,2', 'Experti 4,6'],
+] as const) {
+  const expertCardHtml = renderToStaticMarkup(
+    React.createElement(
+      IntlProvider,
+      {
+        locale: loc,
+        messages: localeCatalogs[loc],
+        timeZone: 'Asia/Ho_Chi_Minh',
+      },
+      React.createElement(ProductCard, {
+        slug: 'iphone-16-pro-max-256gb',
+        href: '/smartphones/iphone-16-pro-max-256gb',
+        categoryPath: '/smartphones',
+        name: 'iPhone 16 Pro Max 256GB',
+        brand: 'Apple',
+        thumbnail: null,
+        userScore: 4.8,
+        reviewCount: 42,
+        expertScore: scaledExpertScore,
+        radarSignal: EMPTY_RADAR_SIGNAL,
+        minPrice: 28_990_000,
+        maxPrice: 31_990_000,
+        currency: 'VND',
+        merchantCount: 4,
+        saleState: 'on_sale',
+      })
+    )
+  );
+  assert.ok(
+    expertCardHtml.includes(
+      `<span class="rate-score-badge-expert">${expectedBadge}</span>`
+    ),
+    `${loc}: ProductCard must render scaled /10 badge "${expectedBadge}"`
+  );
+  assert.equal(
+    expertCardHtml.includes(forbiddenRawBadge),
+    false,
+    `${loc}: ProductCard must not render unscaled /5 badge "${forbiddenRawBadge}"`
+  );
+}
+
+const zeroExpertCardHtml = renderToStaticMarkup(
+  React.createElement(
+    IntlProvider,
+    { locale: 'en', messages: localeCatalogs.en, timeZone: 'Asia/Ho_Chi_Minh' },
+    React.createElement(ProductCard, {
+      slug: 'iphone-16-pro-max-256gb',
+      href: '/smartphones/iphone-16-pro-max-256gb',
+      categoryPath: '/smartphones',
+      name: 'iPhone 16 Pro Max 256GB',
+      brand: 'Apple',
+      thumbnail: null,
+      userScore: 4.8,
+      reviewCount: 42,
+      expertScore: resolveCompareExpertRating10({ expert_rating: 0 }),
+      radarSignal: EMPTY_RADAR_SIGNAL,
+      minPrice: 28_990_000,
+      maxPrice: 31_990_000,
+      currency: 'VND',
+      merchantCount: 4,
+      saleState: 'on_sale',
+    })
+  )
+);
+assert.equal(
+  zeroExpertCardHtml.includes('rate-score-badge-expert'),
+  false,
+  'ProductCard must hide expert badge when expert_rating is 0'
+);
 
 verifyPlaceDbReaders()
   .then(() => {

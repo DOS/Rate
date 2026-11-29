@@ -1260,6 +1260,71 @@ function main() {
         userScorePositiveMatch[0].includes('(3)'),
       `${loc}: renders (3) review count when authenticReviewCount === 3`
     );
+
+    // DOS/Rate#2021: JReviewsSection normalizes incoming expertRating onto the
+    // 0..5 internal scale, so both 4.6 (DB 0..5) and 9.2 (defensive 0..10 guard)
+    // render 9.2/10 (9,2/10 on cs), produce identical dual-score output, and
+    // never double-scale to 18.4/10.
+    const expectedExpert10 = loc === 'cs' ? '9,2' : '9.2';
+    const forbiddenDoubleScaled = loc === 'cs' ? '18,4' : '18.4';
+    const sharedDualProps = {
+      ratingScore: 4.5,
+      averageRating: 4.5,
+      userRatingWeighted: 4.5,
+      authenticReviewCount: 3,
+      reviews: [
+        makeReview('exp-scale-1', {}),
+        makeReview('exp-scale-2', {}),
+        makeReview('exp-scale-3', {}),
+      ],
+    };
+    const htmlFromScale5 = renderReviewsSection(loc, {
+      ...sharedDualProps,
+      expertRating: 4.6,
+    });
+    const htmlFromScale10 = renderReviewsSection(loc, {
+      ...sharedDualProps,
+      expertRating: 9.2,
+    });
+    const scorePattern = new RegExp(
+      `>${escapeRe(expectedExpert10)}</span>\\s*<span[^>]*>/10</span>`
+    );
+    assert.match(
+      htmlFromScale5,
+      scorePattern,
+      `${loc}: expertRating=4.6 must render ${expectedExpert10} /10`
+    );
+    assert.match(
+      htmlFromScale10,
+      scorePattern,
+      `${loc}: expertRating=9.2 must normalize to 4.6 and render ${expectedExpert10} /10`
+    );
+    assert.equal(
+      htmlFromScale5.includes(forbiddenDoubleScaled) ||
+        htmlFromScale10.includes(forbiddenDoubleScaled),
+      false,
+      `${loc}: JReviewsSection must never double-scale expert score to ${forbiddenDoubleScaled} /10`
+    );
+    assert.equal(
+      htmlFromScale10,
+      htmlFromScale5,
+      `${loc}: expertRating=9.2 and expertRating=4.6 must render identical dual-score output`
+    );
+
+    for (const invalidExpert of [0, -1, Number.NaN]) {
+      const invalidExpertHtml = renderReviewsSection(loc, {
+        expertRating: invalidExpert,
+      });
+      assert.ok(
+        invalidExpertHtml.includes(dict.updatingLabTestsTitle),
+        `${loc}: non-positive/NaN expertRating (${String(invalidExpert)}) must fall back to pending state`
+      );
+      assert.doesNotMatch(
+        invalidExpertHtml,
+        />\s*0[.,]0\s*<\/span>\s*<span[^>]*>\/10<\/span>/,
+        `${loc}: non-positive/NaN expertRating must not render 0.0 /10`
+      );
+    }
   }
 
   console.warn('✅ Review display suite passed');
