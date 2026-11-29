@@ -17,7 +17,7 @@ test('leaderboard selectors expose their state', async ({ page }) => {
     await expect(group.getByRole('button', { pressed: true })).toHaveCount(1);
   }
   await expect(groups[1]!.getByRole('button', { pressed: true })).toContainText(
-    'Điểm người mua thực chất'
+    'Điểm người dùng'
   );
 
   // Choosing a price segment moves the pressed state.

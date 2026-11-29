@@ -1,5 +1,15 @@
-import { formatDecimal } from './locale-format';
+import {
+  formatDecimal,
+  toFormatLocale,
+  type FormatLocale,
+} from './locale-format';
 import { displayedScore5, formatRatingValue } from './rating-display';
+
+const EXPERT_SUFFIX_LABEL: Record<FormatLocale, string> = {
+  vi: 'Chuyên gia',
+  en: 'Expert',
+  cs: 'Experti',
+};
 
 /**
  * Whether two 1v1 scores are level as the page shows them (DOS/Rate#1209):
@@ -71,7 +81,7 @@ export function versusVerdictCopy(
       score,
       expertSuffix:
         input.winnerExpertScore10 != null
-          ? ` (${formatDecimal(input.winnerExpertScore10, locale, 1)}/10 Lab)`
+          ? ` (${formatDecimal(input.winnerExpertScore10, locale, 1)}/10 ${EXPERT_SUFFIX_LABEL[toFormatLocale(locale)]})`
           : '',
     },
     weightsLabel: input.weightsLabel,

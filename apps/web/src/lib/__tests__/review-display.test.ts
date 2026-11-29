@@ -1151,6 +1151,78 @@ function main() {
     else process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 = prevV2;
   }
 
+  // DOS/Rate#2009: Simplified review & score copy across vi/en/cs, zero Rate Lab
+  // branding, hidden (0) count on user score card, no duplicate header badge,
+  // and concise 1-line empty expert card with secondary shadcn Badge.
+  for (const [loc, raw] of [
+    ['vi', viMessages],
+    ['en', enMessages],
+    ['cs', csMessages],
+  ] as const) {
+    const serialized = JSON.stringify(raw);
+    assert.equal(
+      /Rate Lab/i.test(serialized),
+      false,
+      `${loc}.json must not contain fabricated "Rate Lab" branding (#2009)`
+    );
+    assert.equal(
+      /[\u2013\u2014]/.test(JSON.stringify(raw.reviews)),
+      false,
+      `${loc}.reviews must not contain en-dash or em-dash (#2009)`
+    );
+
+    const emptyExpertZeroAuthHtml = renderReviewsSection(loc, {
+      ratingScore: 4.8,
+      averageRating: 4.8,
+      userRatingWeighted: 4.8,
+      expertRating: null,
+      authenticReviewCount: 0,
+      reviews: [],
+    });
+    const dict = raw.reviews;
+    assert.ok(
+      emptyExpertZeroAuthHtml.includes(dict.sectionHeading),
+      `${loc}: renders concise sectionHeading`
+    );
+    assert.ok(
+      emptyExpertZeroAuthHtml.includes(dict.sectionSubtitle),
+      `${loc}: renders concise sectionSubtitle`
+    );
+    assert.equal(
+      emptyExpertZeroAuthHtml.includes(`>${dict.dualRatingStandardBadge}<`),
+      false,
+      `${loc}: removes duplicate dualRatingStandardBadge from header toolbar`
+    );
+    assert.equal(
+      emptyExpertZeroAuthHtml.includes('rate-score-badge-expert'),
+      false,
+      `${loc}: replaces legacy .rate-score-badge-expert pill with shadcn secondary Badge`
+    );
+    assert.ok(
+      emptyExpertZeroAuthHtml.includes(dict.updatingLabTestsTitle),
+      `${loc}: renders single concise empty-expert line`
+    );
+    assert.equal(
+      emptyExpertZeroAuthHtml.includes(dict.updatingLabTestsDesc),
+      false,
+      `${loc}: removes redundant updatingLabTestsDesc filler paragraph`
+    );
+    assert.equal(
+      emptyExpertZeroAuthHtml.includes(dict.zeroAdDilutionNote),
+      false,
+      `${loc}: omits zeroAdDilutionNote footer when expert count is 0`
+    );
+    const userScoreMatch = emptyExpertZeroAuthHtml.match(
+      /data-testid="jreviews-user-score"[\s\S]*?<\/span><\/span>/
+    );
+    assert.ok(userScoreMatch, `${loc}: renders jreviews-user-score`);
+    assert.equal(
+      userScoreMatch[0].includes('rate-stars-count'),
+      false,
+      `${loc}: hides (0) review count beside score when authenticReviewCount === 0`
+    );
+  }
+
   console.warn('✅ Review display suite passed');
 }
 
