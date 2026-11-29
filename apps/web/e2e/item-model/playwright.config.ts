@@ -7,7 +7,11 @@ import { defineConfig, devices } from '@playwright/test';
 export default defineConfig({
   testDir: '.',
   outputDir: '../../../../test-results/e2e-item-model',
-  fullyParallel: true,
+  // Local runs share JOY's machine with other worktrees (DOS/Rate#2010): at
+  // most PW_WORKERS (default 2) browsers and no fully parallel fan-out.
+  // CI keeps Playwright's defaults.
+  fullyParallel: !!process.env.CI,
+  workers: process.env.CI ? undefined : Number(process.env.PW_WORKERS ?? 2),
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI
