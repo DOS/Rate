@@ -1,0 +1,1410 @@
+<!doctype html>
+<html lang="vi" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <title>
+      Đề xuất Kiến trúc Điểm chuyên gia (Expert Review) | Rate.vn
+    </title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0f1113;
+        --surface: #161a1e;
+        --surface-2: #1d2228;
+        --surface-3: #242b33;
+        --border: #2a313a;
+        --border-strong: #3a4450;
+        --text: #e8edf2;
+        --muted: #9ba5b0;
+        --accent: #ff2e29;
+        --accent-text: #ff7a76;
+        --accent-soft: rgba(255, 46, 41, 0.14);
+        --green: #4ade80;
+        --green-soft: rgba(74, 222, 128, 0.13);
+        --amber: #fbbf24;
+        --amber-soft: rgba(251, 191, 36, 0.14);
+        --blue: #93c5fd;
+        --blue-soft: rgba(147, 197, 253, 0.14);
+        --purple: #c4b5fd;
+        --purple-soft: rgba(196, 181, 253, 0.14);
+        --code-bg: #0b0d0f;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        padding: 32px 16px 76px;
+        background: var(--bg);
+        color: var(--text);
+        font-family:
+          -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Inter,
+          sans-serif;
+        line-height: 1.65;
+        font-size: 15px;
+      }
+
+      .container {
+        max-width: 1100px;
+        margin: 0 auto;
+      }
+
+      .hero {
+        background: linear-gradient(
+          160deg,
+          rgba(255, 46, 41, 0.1) 0%,
+          var(--surface) 42%,
+          var(--surface) 100%
+        );
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 24px 26px;
+        margin-bottom: 22px;
+      }
+
+      h1 {
+        font-size: 28px;
+        line-height: 1.25;
+        margin: 12px 0 10px;
+        letter-spacing: -0.02em;
+        color: #ffffff;
+      }
+
+      h2 {
+        font-size: 21px;
+        margin: 42px 0 14px;
+        padding-bottom: 8px;
+        border-bottom: 1px solid var(--border);
+        color: #ffffff;
+        letter-spacing: -0.01em;
+      }
+
+      h3 {
+        font-size: 17px;
+        margin: 0 0 8px;
+        color: #ffffff;
+      }
+
+      h4 {
+        font-size: 13.5px;
+        margin: 14px 0 6px;
+        color: #ffffff;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+
+      p,
+      li {
+        color: var(--text);
+      }
+
+      ul,
+      ol {
+        padding-left: 20px;
+        margin: 6px 0;
+      }
+
+      li {
+        margin-bottom: 5px;
+      }
+
+      .muted {
+        color: var(--muted);
+      }
+
+      a {
+        color: var(--accent-text);
+        text-decoration: underline;
+        text-underline-offset: 2px;
+        overflow-wrap: anywhere;
+      }
+
+      a:hover {
+        color: #ffa19e;
+      }
+
+      code {
+        background: var(--code-bg);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 1px 6px;
+        font-size: 13px;
+        color: #f1f5f9;
+        font-family:
+          ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        overflow-wrap: anywhere;
+      }
+
+      pre {
+        background: var(--code-bg);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px 16px;
+        overflow-x: auto;
+        font-size: 12.5px;
+        line-height: 1.55;
+        color: #e2e8f0;
+        font-family:
+          ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        margin: 12px 0 0;
+      }
+
+      .top-badges {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+
+      .badge {
+        display: inline-block;
+        padding: 3px 9px;
+        border-radius: 6px;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.03em;
+        line-height: 1.4;
+      }
+
+      .badge-accent {
+        background: var(--accent-soft);
+        color: var(--accent-text);
+        border: 1px solid rgba(255, 46, 41, 0.42);
+      }
+
+      .badge-green {
+        background: var(--green-soft);
+        color: var(--green);
+        border: 1px solid rgba(74, 222, 128, 0.35);
+      }
+
+      .badge-amber {
+        background: var(--amber-soft);
+        color: var(--amber);
+        border: 1px solid rgba(251, 191, 36, 0.35);
+      }
+
+      .badge-blue {
+        background: var(--blue-soft);
+        color: var(--blue);
+        border: 1px solid rgba(147, 197, 253, 0.35);
+      }
+
+      .badge-purple {
+        background: var(--purple-soft);
+        color: var(--purple);
+        border: 1px solid rgba(196, 181, 253, 0.35);
+      }
+
+      .kpi-strip {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 12px;
+        margin: 18px 0 24px;
+      }
+
+      .kpi-box {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 14px 16px;
+      }
+
+      .kpi-box .kpi-val {
+        font-size: 22px;
+        font-weight: 800;
+        color: #ffffff;
+        line-height: 1.25;
+      }
+
+      .kpi-box .kpi-lbl {
+        font-size: 13px;
+        color: var(--muted);
+        margin-top: 4px;
+      }
+
+      .pkg-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 14px;
+        margin: 16px 0;
+      }
+
+      .pkg-card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 18px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+
+      .pkg-card.recommended {
+        border: 2px solid var(--accent);
+        background: linear-gradient(
+          180deg,
+          rgba(255, 46, 41, 0.08) 0%,
+          var(--surface) 44%
+        );
+      }
+
+      .pkg-card h3 {
+        margin-top: 10px;
+        font-size: 17.5px;
+      }
+
+      .pkg-meta {
+        margin-top: 12px;
+        padding-top: 10px;
+        border-top: 1px solid var(--border);
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      .two-col {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 14px;
+        margin: 14px 0;
+      }
+
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 18px;
+      }
+
+      .callout {
+        background: var(--surface);
+        border-left: 4px solid var(--accent);
+        border-top: 1px solid var(--border);
+        border-right: 1px solid var(--border);
+        border-bottom: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px 16px;
+        margin: 16px 0;
+      }
+
+      .callout.callout-green {
+        border-left-color: var(--green);
+      }
+
+      .callout.callout-amber {
+        border-left-color: var(--amber);
+      }
+
+      .callout.callout-blue {
+        border-left-color: var(--blue);
+      }
+
+      .callout strong {
+        color: #ffffff;
+      }
+
+      .toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        justify-content: space-between;
+        margin: 12px 0;
+      }
+
+      .filter-group {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .btn-chip {
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border-strong);
+        border-radius: 999px;
+        padding: 6px 13px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        font-family: inherit;
+      }
+
+      .btn-chip:hover {
+        border-color: var(--accent-text);
+      }
+
+      .btn-chip[aria-pressed='true'] {
+        background: var(--accent-soft);
+        color: #ffffff;
+        border-color: var(--accent);
+      }
+
+      .table-wrap {
+        overflow-x: auto;
+        margin: 12px 0;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 14px;
+        min-width: 720px;
+        background: var(--surface);
+      }
+
+      th,
+      td {
+        border-bottom: 1px solid var(--border);
+        border-right: 1px solid var(--border);
+        padding: 9px 11px;
+        text-align: left;
+        vertical-align: top;
+      }
+
+      th:last-child,
+      td:last-child {
+        border-right: none;
+      }
+
+      tr:last-child td {
+        border-bottom: none;
+      }
+
+      th {
+        background: var(--surface-2);
+        color: #ffffff;
+        font-weight: 700;
+        white-space: nowrap;
+      }
+
+      .hidden-row {
+        display: none;
+      }
+
+      /* Mockup UI styles */
+      .mockup-grid {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 16px;
+        margin: 16px 0;
+      }
+
+      .mock-panel {
+        background: #121519;
+        border: 1px solid var(--border-strong);
+        border-radius: 12px;
+        padding: 18px;
+      }
+
+      .mock-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 12px;
+      }
+
+      .mock-title {
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+
+      .mock-score-row {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        margin-bottom: 12px;
+      }
+
+      .mock-score {
+        font-size: 32px;
+        font-weight: 800;
+        color: var(--green);
+        line-height: 1;
+      }
+
+      .mock-score small {
+        font-size: 15px;
+        font-weight: 600;
+        color: var(--muted);
+      }
+
+      .citation-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        margin-top: 12px;
+      }
+
+      .citation-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 9px 12px;
+        font-size: 13px;
+      }
+
+      .citation-name {
+        font-weight: 700;
+        color: #ffffff;
+      }
+
+      .citation-meta {
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      .citation-score {
+        font-weight: 800;
+        color: #ffffff;
+        white-space: nowrap;
+      }
+
+      .decision-card {
+        background: var(--surface);
+        border: 1px solid var(--border-strong);
+        border-left: 4px solid var(--accent);
+        border-radius: 10px;
+        padding: 14px 16px;
+        margin-bottom: 12px;
+      }
+
+      .decision-num {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 24px;
+        border-radius: 999px;
+        background: var(--accent-soft);
+        color: var(--accent-text);
+        border: 1px solid rgba(255, 46, 41, 0.45);
+        font-size: 12px;
+        font-weight: 800;
+        margin-right: 8px;
+      }
+
+      .roadmap-step {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 14px 16px;
+        margin-bottom: 10px;
+      }
+
+      .roadmap-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 6px;
+      }
+
+      footer {
+        margin-top: 44px;
+        padding-top: 16px;
+        border-top: 1px solid var(--border);
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      @media (max-width: 860px) {
+        .pkg-grid,
+        .two-col,
+        .mockup-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <section class="hero">
+        <div class="top-badges">
+          <span class="badge badge-accent">ĐỀ XUẤT KIẾN TRÚC</span>
+          <span class="badge badge-blue">DOS/Rate #2019</span>
+          <span class="badge badge-green">Không bịa điểm bằng AI</span>
+          <span class="badge badge-amber">Cần JOY chốt trước khi sửa DB</span>
+        </div>
+        <h1>
+          Kiến trúc Điểm chuyên gia (Expert Review) cho Rate.vn
+        </h1>
+        <p class="muted" style="margin: 0">
+          Ngày lập: 29/11/2026 | Người chuẩn bị: Product Owner (Antigravity) |
+          Phạm vi: 27 danh mục trên <code>rate.vn</code>, schema
+          <code>rate</code> trên <code>DOS/DOS.Me</code>, pipeline nhập nguồn
+          kiểm chứng trên <code>DOS/Rate-Services</code>
+        </p>
+      </section>
+
+      <div class="kpi-strip">
+        <div class="kpi-box">
+          <div class="kpi-val" style="color: var(--accent-text)">0 / 27</div>
+          <div class="kpi-lbl">
+            Sản phẩm hiện có Điểm chuyên gia trên production
+            (<code>total_matched: 0</code>)
+          </div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-val" style="color: var(--green)">2 trụ cột</div>
+          <div class="kpi-lbl">
+            Trích dẫn nguồn quốc tế (Metacritic) + Chuyên gia xác minh E2/E3
+          </div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-val" style="color: var(--amber)">1 lỗi thang điểm</div>
+          <div class="kpi-lbl">
+            <code>ProductCard</code> đang in thẳng <code>/5</code> thay vì
+            <code>/10</code> (phải vá trước)
+          </div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-val" style="color: var(--blue)">4 giai đoạn</div>
+          <div class="kpi-lbl">
+            Từ vá thang điểm + MVP phần cứng (2-3 ngày) đến Cổng chuyên gia E2/E3
+          </div>
+        </div>
+      </div>
+
+      <div class="callout">
+        <strong>Tóm tắt 30 giây cho JOY:</strong> Hiện tại toàn bộ
+        <code>rate.vn</code> chưa có một Điểm chuyên gia nào vì ngày 16/10/2026
+        chúng ta đã chủ động xoá sạch 36 điểm chuyên gia do AI tự sinh ở bản
+        seed cũ để giữ nguyên tắc trung thực dữ liệu. Đề xuất này thiết kế mô
+        hình <strong>2 trụ cột</strong> để mang Điểm chuyên gia thật lên
+        <code>rate.vn</code> mà không bịa điểm và không vi phạm bản quyền:
+        <strong>(1) Trích dẫn điểm số + đường dẫn gốc từ các phòng test và chuyên trang uy tín</strong>
+        (kiểu Metacritic/OpenCritic) cho 9 danh mục phần cứng + 2 danh mục đo
+        đạc kỹ thuật, và
+        <strong>(2) Cổng Chuyên gia xác minh (E2/E3)</strong> qua
+        <code>DOS.Me</code> KYC + khai báo tài trợ bắt buộc cho 16 danh mục dịch
+        vụ, địa điểm, sức khoẻ, tài chính và điện lạnh mã riêng Việt Nam.
+      </div>
+
+      <h2>1. Hiện trạng kỹ thuật và các lỗ hổng đã kiểm chứng</h2>
+      <p>
+        Qua kiểm tra trực tiếp API production, mã nguồn <code>DOS/Rate</code> và
+        schema <code>rate</code>, hệ thống đang có 5 thực tế cần xử lý đồng bộ
+        trước khi nạp bất kỳ Điểm chuyên gia nào:
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Hạng mục</th>
+              <th>Hiện trạng đã xác minh</th>
+              <th>Tác động / Rủi ro</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Dữ liệu Live</strong></td>
+              <td>
+                <code>GET /api/v1/rate/leaderboard?category=all&amp;criterion=expert</code>
+                trả <code>total_matched: 0</code>. Ngày 16/10/2026,
+                <code>purge-fabricated-catalog.ts</code> đã xoá 36 điểm chuyên
+                gia do AI bịa; <code>sourced-seeds.test.ts</code> chặn nhét
+                <code>expert_rating</code> vào file seed.
+              </td>
+              <td>
+                Khối <strong>Điểm chuyên gia</strong> luôn hiện trạng thái
+                <code>chưa có</code>. Đã gỡ sạch chữ "Rate Lab" ở
+                <code>PR #2013</code> (#2009).
+              </td>
+            </tr>
+            <tr>
+              <td>
+                <strong>Lỗi thang điểm UI</strong>
+                <br />
+                <span class="badge badge-amber">Bắt buộc vá trước</span>
+              </td>
+              <td>
+                <code>apps/web/src/app/[locale]/smartphones/page.tsx</code> và
+                <code>apps/web/src/app/[locale]/page.tsx</code> đang truyền raw
+                <code>item.expert_rating</code> (thang <code>0..5</code> trong
+                DB) thẳng vào <code>&lt;ProductCard expertScore={...} /&gt;</code>
+                mà không nhân 2 sang thang <code>/10</code>, trong khi trang chi
+                tiết và <code>/leaderboard</code> nhân 2 sang <code>/10</code>.
+              </td>
+              <td>
+                Nếu nạp điểm thật <code>4.6/5</code> ngay lúc này, thẻ sản phẩm
+                ở Trang chủ và Danh mục sẽ hiện <code>Chuyên gia 4,6</code> còn
+                trang chi tiết hiện <code>9,2/10</code>.
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Lệch giữa <code>items</code> và <code>master_products</code></strong></td>
+              <td>
+                Cả <code>rate.master_products</code> và <code>rate.items</code>
+                đều có 3 cột <code>expert_rating</code>,
+                <code>expert_review_summary</code>,
+                <code>expert_criteria_scores</code>. Tuy nhiên
+                <code>rate.items</code> thiếu ràng buộc
+                <code>CHECK (0..5)</code>, không có trigger/RPC đồng bộ 2 bảng,
+                và role <code>rate_worker</code> chưa có quyền
+                <code>UPDATE</code> trên cột <code>expert_*</code> của
+                <code>rate.items</code>.
+              </td>
+              <td>
+                Ghi điểm vào bảng này sẽ lệch dữ liệu với bảng kia giữa các
+                route đang đọc theo mô hình mới <code>items</code> và mô hình cũ
+                <code>master_products</code>.
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Bảng <code>rate.reviews</code> bị trói vào listing sàn</strong></td>
+              <td>
+                <code>rate.reviews.product_id</code> đang là
+                <code>UUID NOT NULL REFERENCES rate.products(id)</code>. Cột
+                <code>origin</code> chỉ nhận
+                <code>crawl | community | seed | synthetic | fixture | backfill</code>.
+                Không có cột <code>source_url</code> ở bất kỳ bảng nào.
+              </td>
+              <td>
+                Không thể gắn đánh giá chuyên gia cho địa điểm, dịch vụ, ngân
+                hàng hoặc sản phẩm mới ra mắt chưa có listing trên sàn thương
+                mại điện tử.
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Đường ghi &amp; Tổng hợp điểm</strong></td>
+              <td>
+                <code>rate.refresh_master_product_rating</code> và
+                <code>rate.refresh_item_rating</code> chỉ lọc
+                <code>WHERE r.reviewer_type = 'user'</code>. API
+                <code>POST /api/v1/rate/reviews</code> ép cứng
+                <code>p_reviewer_type: 'user'</code>. Chưa có bảng
+                <code>rate.experts</code> (mới có phác thảo hạng E1/E2/E3 trong
+                <code>Docs/Platform/review-trust-model.html</code>).
+              </td>
+              <td>
+                Chưa có luồng an toàn để nhập trích dẫn quốc tế hoặc cho chuyên
+                gia được duyệt đăng bài có kiểm toán.
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>2. So sánh 3 phương án nguồn Điểm chuyên gia</h2>
+      <p>
+        Nguyên tắc bất biến của <code>rate.vn</code>:
+        <strong>không bao giờ dùng AI đọc review người mua rồi tự bịa thành Điểm chuyên gia</strong>.
+        Dưới đây là 3 phương án lấy Điểm chuyên gia thật:
+      </p>
+
+      <div class="pkg-grid">
+        <div class="pkg-card">
+          <div>
+            <span class="badge badge-blue">PHƯƠNG ÁN A</span>
+            <h3>Chỉ trích dẫn chuyên trang quốc tế</h3>
+            <p class="muted">
+              Chỉ tổng hợp điểm từ các phòng test lớn như RTINGS, Notebookcheck,
+              GSMArena, DXOMARK, DPReview theo kiểu Metacritic.
+            </p>
+            <ul>
+              <li><strong>Ưu điểm:</strong> Triển khai nhanh (2-3 ngày), chi phí vận hành thấp, độ tin cậy rất cao với đồ công nghệ.</li>
+              <li><strong>Nhược điểm:</strong> Bỏ trống 16/27 danh mục tại Việt Nam (nhà hàng, nha khoa, mỹ phẩm, thẻ tín dụng, điều hoà mã riêng VN).</li>
+            </ul>
+          </div>
+          <div class="pkg-meta">
+            Độ phủ: 9/27 danh mục | Tốc độ: Nhanh | Chi phí: Thấp
+          </div>
+        </div>
+
+        <div class="pkg-card">
+          <div>
+            <span class="badge badge-amber">PHƯƠNG ÁN B</span>
+            <h3>Tự xây phòng Lab test nội bộ 100%</h3>
+            <p class="muted">
+              Rate.vn tự mua máy móc đo lường, tự mua sản phẩm và thuê biên tập
+              viên test toàn bộ danh mục.
+            </p>
+            <ul>
+              <li><strong>Ưu điểm:</strong> Toàn quyền sở hữu nội dung và ảnh đo đạc, không phụ thuộc nguồn ngoài.</li>
+              <li><strong>Nhược điểm:</strong> Chi phí thiết bị + mua mẫu + nhân sự quá lớn; không bao giờ phủ kịp hàng nghìn sản phẩm và địa điểm.</li>
+            </ul>
+          </div>
+          <div class="pkg-meta">
+            Độ phủ: Hẹp (chậm mở rộng) | Tốc độ: Rất chậm | Chi phí: Rất cao
+          </div>
+        </div>
+
+        <div class="pkg-card recommended">
+          <div>
+            <span class="badge badge-accent">PHƯƠNG ÁN C - KHUYẾN NGHỊ</span>
+            <h3>Mô hình 2 trụ cột (Trích dẫn + Chuyên gia xác minh)</h3>
+            <p class="muted">
+              Kết hợp hai nguồn độc lập, gắn nhãn minh bạch và tách bạch hoàn
+              toàn trên giao diện:
+            </p>
+            <ul>
+              <li>
+                <strong>Trụ cột 1 (Citation Aggregator):</strong> Tổng hợp điểm
+                + đường dẫn gốc từ phòng Lab/chuyên trang uy tín (phần cứng) và
+                số đo kỹ thuật tự động (VPS/Internet).
+              </li>
+              <li>
+                <strong>Trụ cột 2 (Verified Experts E2/E3):</strong> Mời chuyên
+                gia có chứng chỉ ngành xác thực qua <code>DOS.Me</code> chấm
+                dịch vụ, địa điểm, sức khoẻ, tài chính và điện lạnh VN theo bộ
+                tiêu chí bắt buộc.
+              </li>
+            </ul>
+          </div>
+          <div class="pkg-meta">
+            Độ phủ: 27/27 danh mục | Ra mắt nhanh từ Giai đoạn 1 | Mở rộng bền vững
+          </div>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="card">
+          <span class="badge badge-blue">TRỤ CỘT 1</span>
+          <h3 style="margin-top: 8px">Tổng hợp nguồn kiểm chứng (Citation Model)</h3>
+          <p class="muted">
+            Áp dụng mô hình trích dẫn hợp pháp kiểu Metacritic / OpenCritic cho
+            nhóm sản phẩm toàn cầu có mã chuẩn hoá:
+          </p>
+          <ul>
+            <li>
+              <strong>Chỉ lưu dữ kiện khách quan:</strong> tên ấn phẩm, điểm gốc
+              + thang gốc (ví dụ <code>8.4/10</code> hoặc <code>86%</code>),
+              điểm quy đổi <code>/5</code> &amp; <code>/10</code>, điểm từng
+              tiêu chí (nếu công khai), ngày xuất bản và <code>source_url</code>
+              trỏ thẳng tới bài test gốc.
+            </li>
+            <li>
+              <strong>Cấm tuyệt đối:</strong> không cào, không sao chép, không
+              dịch máy đoạn văn bản đánh giá hay ảnh phòng Lab của trang gốc.
+            </li>
+            <li>
+              <strong>Nhận diện rõ trên UI:</strong> hiển thị nhãn
+              <code>Tổng hợp từ N nguồn kiểm chứng</code> kèm danh sách bấm ra
+              bài gốc.
+            </li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <span class="badge badge-purple">TRỤ CỘT 2</span>
+          <h3 style="margin-top: 8px">Chuyên gia xác minh (Verified Expert E2/E3)</h3>
+          <p class="muted">
+            Áp dụng cho dịch vụ, địa điểm, sức khoẻ, tài chính và hàng điện lạnh
+            đặc thù thị trường Việt Nam:
+          </p>
+          <ul>
+            <li>
+              <strong>3 bậc năng lực:</strong> <code>E1</code> (người đóng góp
+              chuyên sâu, chưa tính vào Điểm chuyên gia), <code>E2</code>
+              (chuyên gia xác minh danh tính <code>DOS.Me</code> + chứng chỉ
+              ngành / hồ sơ công khai), <code>E3</code> (tổ chức kiểm định /
+              biên tập trưởng đối tác).
+            </li>
+            <li>
+              <strong>Bắt buộc khai báo tài trợ (Disclosure):</strong> mọi bài
+              chấm phải chọn rõ <code>Tự mua / Tự chi trả</code>,
+              <code>Mượn máy trả lại</code>, hay <code>Có tài trợ</code> (bài
+              có tài trợ bị gắn cảnh báo rõ và giảm hoặc loại trọng số điểm).
+            </li>
+            <li>
+              <strong>Kiểm toán chống thiên vị:</strong> sau 6-12 tháng tự động
+              so độ lệch giữa điểm của chuyên gia và Điểm người dùng thực (đã
+              lọc review ảo). Chuyên gia có độ lệch bất thường kéo dài bị rà soát
+              hoặc hạ hạng.
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <h2>3. Phân loại nguồn Điểm chuyên gia cho toàn bộ 27 danh mục</h2>
+      <p>
+        Mỗi nhóm ngành trên <code>rate.vn</code> có bản chất khác nhau nên không
+        áp một nguồn duy nhất. Bấm bộ lọc bên dưới để xem từng nhóm:
+      </p>
+
+      <div class="toolbar">
+        <div class="filter-group" role="group" aria-label="Lọc theo nhóm nguồn">
+          <button class="btn-chip" data-filter="all" aria-pressed="true">
+            Tất cả (27 danh mục)
+          </button>
+          <button class="btn-chip" data-filter="tier1" aria-pressed="false">
+            Tier 1: Phần cứng quốc tế (9)
+          </button>
+          <button class="btn-chip" data-filter="tier2" aria-pressed="false">
+            Tier 2: Telemetry &amp; Gia dụng VN (5)
+          </button>
+          <button class="btn-chip" data-filter="tier3" aria-pressed="false">
+            Tier 3: Chuyên gia E2/E3 (13)
+          </button>
+        </div>
+        <span class="muted" id="tier-counter" style="font-size: 13px">
+          Đang hiện 27 / 27 danh mục
+        </span>
+      </div>
+
+      <div class="table-wrap">
+        <table id="category-matrix">
+          <thead>
+            <tr>
+              <th>Nhóm</th>
+              <th>Danh mục (slug)</th>
+              <th>Nguồn chuyên gia chính</th>
+              <th>Chiến lược triển khai</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr data-tier="tier1">
+              <td><span class="badge badge-blue">Tier 1</span></td>
+              <td><code>smartphones</code></td>
+              <td>GSMArena, Notebookcheck, DXOMARK</td>
+              <td>Trụ cột 1 (Citation) + bổ sung E2 VN khi cần góc nhìn bản chính hãng VN</td>
+            </tr>
+            <tr data-tier="tier1">
+              <td><span class="badge badge-blue">Tier 1</span></td>
+              <td><code>tablets</code></td>
+              <td>Notebookcheck, GSMArena, RTINGS</td>
+              <td>Trụ cột 1 (Citation), khớp theo model chuẩn hoá</td>
+            </tr>
+            <tr data-tier="tier1">
+              <td><span class="badge badge-blue">Tier 1</span></td>
+              <td><code>laptops</code></td>
+              <td>Notebookcheck, RTINGS, Jarrod'sTech</td>
+              <td>Trụ cột 1 (Citation), tách rõ cấu hình CPU/GPU/màn hình khi trích dẫn</td>
+            </tr>
+            <tr data-tier="tier1">
+              <td><span class="badge badge-blue">Tier 1</span></td>
+              <td><code>smartwatches</code></td>
+              <td>DC Rainmaker, Quantified Scientist, GSMArena</td>
+              <td>Trụ cột 1 (Citation), ưu tiên dữ liệu đo độ chính xác cảm biến &amp; GPS</td>
+            </tr>
+            <tr data-tier="tier1">
+              <td><span class="badge badge-blue">Tier 1</span></td>
+              <td><code>earbuds</code></td>
+              <td>RTINGS, SoundGuys, Crinacle</td>
+              <td>Trụ cột 1 (Citation), trích điểm chống ồn ANC, âm thanh, mic</td>
+            </tr>
+            <tr data-tier="tier1">
+              <td><span class="badge badge-blue">Tier 1</span></td>
+              <td><code>tvs</code></td>
+              <td>RTINGS, HDTVTest, FlatpanelsHD</td>
+              <td>Trụ cột 1 (Citation), khớp dòng panel tương đương thị trường VN</td>
+            </tr>
+            <tr data-tier="tier1">
+              <td><span class="badge badge-blue">Tier 1</span></td>
+              <td><code>monitors</code></td>
+              <td>RTINGS, Monitors Unboxed, TFTCentral, Notebookcheck</td>
+              <td>Trụ cột 1 (Citation), ưu tiên làm đầu tiên vì danh mục Monitors đang lên dữ liệu nhanh</td>
+            </tr>
+            <tr data-tier="tier1">
+              <td><span class="badge badge-blue">Tier 1</span></td>
+              <td><code>cameras</code></td>
+              <td>DPReview, PetaPixel, DXOMARK</td>
+              <td>Trụ cột 1 (Citation), tách riêng thân máy và ống kính</td>
+            </tr>
+            <tr data-tier="tier1">
+              <td><span class="badge badge-blue">Tier 1</span></td>
+              <td><code>air-purifiers</code></td>
+              <td>RTINGS, HouseFresh, Wirecutter</td>
+              <td>Trụ cột 1 (Citation) kết hợp thông số CADR &amp; chi phí màng lọc tại VN</td>
+            </tr>
+
+            <tr data-tier="tier2">
+              <td><span class="badge badge-green">Tier 2</span></td>
+              <td><code>vps-hosting</code></td>
+              <td>Đo tự động (YABS, Geekbench, iperf3, độ trễ VN, uptime) + VPSBenchmarks</td>
+              <td>Pipeline Telemetry tự động chạy định kỳ trên VM, điểm số hoàn toàn khách quan</td>
+            </tr>
+            <tr data-tier="tier2">
+              <td><span class="badge badge-green">Tier 2</span></td>
+              <td><code>internet-telecom</code></td>
+              <td>VNNIC i-Speed (công khai), Ookla Vietnam + Biên tập viên mạng E2</td>
+              <td>Dữ liệu đo tốc độ thực tế theo vùng + đánh giá kỹ thuật E2</td>
+            </tr>
+            <tr data-tier="tier2">
+              <td><span class="badge badge-amber">Tier 2</span></td>
+              <td><code>air-conditioners</code></td>
+              <td>Nhãn năng lượng Bộ Công Thương (CSPF / TCVN) + Kỹ sư điện lạnh E2</td>
+              <td>Mã Inverter VN hiếm khi khớp lab Mỹ -> dùng chuẩn năng lượng TCVN + E2</td>
+            </tr>
+            <tr data-tier="tier2">
+              <td><span class="badge badge-amber">Tier 2</span></td>
+              <td><code>refrigerators</code></td>
+              <td>Chỉ số tiêu thụ điện TCVN / Bộ Công Thương + Chuyên gia gia dụng E2</td>
+              <td>Dữ liệu kiểm định năng lượng + chấm thực tế E2</td>
+            </tr>
+            <tr data-tier="tier2">
+              <td><span class="badge badge-amber">Tier 2</span></td>
+              <td><code>washing-machines</code></td>
+              <td>Chuẩn hiệu suất năng lượng/nước TCVN + Chuyên gia gia dụng E2</td>
+              <td>Dữ liệu kiểm định năng lượng + chấm thực tế E2</td>
+            </tr>
+
+            <tr data-tier="tier3">
+              <td><span class="badge badge-purple">Tier 3</span></td>
+              <td><code>supplements</code></td>
+              <td>Dược sĩ / Bác sĩ dinh dưỡng E2 + đối chiếu công bố Bộ Y tế / FDA</td>
+              <td>Trụ cột 2 (E2/E3), kiểm tra bảng thành phần &amp; hàm lượng thực tế</td>
+            </tr>
+            <tr data-tier="tier3">
+              <td><span class="badge badge-purple">Tier 3</span></td>
+              <td><code>cosmetics</code></td>
+              <td>Bác sĩ da liễu / Hoá mỹ phẩm E2 + kiểm tra bảng INCI</td>
+              <td>Trụ cột 2 (E2/E3), chấm theo loại da, độ an toàn hoạt chất, không tài trợ</td>
+            </tr>
+            <tr data-tier="tier3">
+              <td><span class="badge badge-purple">Tier 3</span></td>
+              <td><code>mother-baby</code></td>
+              <td>Bác sĩ nhi / Chuyên gia an toàn sản phẩm trẻ em E2</td>
+              <td>Trụ cột 2 (E2/E3), ưu tiên tiêu chuẩn an toàn vật liệu &amp; chứng nhận</td>
+            </tr>
+            <tr data-tier="tier3">
+              <td><span class="badge badge-purple">Tier 3</span></td>
+              <td><code>bank-savings</code></td>
+              <td>Chuyên gia tài chính E2 + dữ liệu lãi suất/điều khoản ngân hàng</td>
+              <td>Trụ cột 2 (E2/E3), chấm minh bạch điều kiện rút trước hạn &amp; lãi thực</td>
+            </tr>
+            <tr data-tier="tier3">
+              <td><span class="badge badge-purple">Tier 3</span></td>
+              <td><code>credit-cards</code></td>
+              <td>Chuyên gia tài chính E2 (phí thường niên, hoàn tiền thực, điều kiện ẩn)</td>
+              <td>Trụ cột 2 (E2/E3), chuẩn hoá bảng phí và trần hoàn tiền hàng tháng</td>
+            </tr>
+            <tr data-tier="tier3">
+              <td><span class="badge badge-purple">Tier 3</span></td>
+              <td><code>restaurants</code></td>
+              <td>Chuyên gia ẩm thực / Kiểm định viên F&amp;B E2 (trải nghiệm ẩn danh)</td>
+              <td>Trụ cột 2 (E2/E3), bắt buộc hoá đơn tự thanh toán để tính điểm</td>
+            </tr>
+            <tr data-tier="tier3">
+              <td><span class="badge badge-purple">Tier 3</span></td>
+              <td><code>cafes</code></td>
+              <td>Barista chứng chỉ SCA / Biên tập viên F&amp;B E2</td>
+              <td>Trụ cột 2 (E2/E3), chấm chất lượng đồ uống, không gian làm việc, giá</td>
+            </tr>
+            <tr data-tier="tier3">
+              <td><span class="badge badge-purple">Tier 3</span></td>
+              <td><code>hotels</code></td>
+              <td>Chuyên gia khách sạn / Du lịch E2</td>
+              <td>Trụ cột 2 (E2/E3), bắt buộc xác nhận lưu trú thực tế</td>
+            </tr>
+            <tr data-tier="tier3">
+              <td><span class="badge badge-purple">Tier 3</span></td>
+              <td><code>homestays</code></td>
+              <td>Chuyên gia lưu trú E2 (đối chiếu ảnh thật vs quảng cáo)</td>
+              <td>Trụ cột 2 (E2/E3), chấm độ trung thực ảnh, vệ sinh, an ninh</td>
+            </tr>
+            <tr data-tier="tier3">
+              <td><span class="badge badge-purple">Tier 3</span></td>
+              <td><code>dental-clinics</code></td>
+              <td>Bác sĩ răng hàm mặt / Chuyên gia y tế E2 (giấy phép, vô trùng, bảng giá)</td>
+              <td>Trụ cột 2 (E2/E3), chỉ chấp nhận chuyên gia có chứng chỉ hành nghề xác minh</td>
+            </tr>
+            <tr data-tier="tier3">
+              <td><span class="badge badge-purple">Tier 3</span></td>
+              <td><code>gyms-fitness</code></td>
+              <td>Huấn luyện viên chứng chỉ quốc tế E2 (thiết bị, mật độ, hợp đồng PT)</td>
+              <td>Trụ cột 2 (E2/E3), kiểm tra điều khoản ép gói và chất lượng máy móc</td>
+            </tr>
+            <tr data-tier="tier3">
+              <td><span class="badge badge-purple">Tier 3</span></td>
+              <td><code>spas-aesthetics</code></td>
+              <td>Bác sĩ da liễu / Chuyên gia thẩm mỹ E2 (pháp lý thiết bị, mức độ an toàn)</td>
+              <td>Trụ cột 2 (E2/E3), tách rõ spa thư giãn và thẩm mỹ xâm lấn cần giấy phép</td>
+            </tr>
+            <tr data-tier="tier3">
+              <td><span class="badge badge-purple">Tier 3</span></td>
+              <td><code>english-centers</code></td>
+              <td>Chuyên gia đào tạo / IELTS-TESOL E2 (giáo trình, đầu ra, cam kết hợp đồng)</td>
+              <td>Trụ cột 2 (E2/E3), kiểm tra bằng cấp giảng viên và điều khoản hoàn học phí</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>4. Kiến trúc cơ sở dữ liệu đề xuất (Migration qua DOS/DOS.Me)</h2>
+      <div class="callout callout-amber">
+        <strong>Tuân thủ Hard Rule DB:</strong> Mọi lệnh tạo bảng, thêm cột,
+        tạo RPC hoặc phân quyền trên schema <code>rate</code> đều
+        <strong>bắt buộc</strong> viết thành file SQL idempotent trong
+        <code>DOS/DOS.Me/supabase/migrations/</code>, mở PR chờ JOY đồng ý, test
+        trên <strong>beta</strong> rồi mới deploy <strong>prod</strong>. Tuyệt
+        đối không chạy DDL trực tiếp từ <code>DOS/Rate</code> hay
+        <code>DOS/Rate-Services</code>.
+      </div>
+
+      <p>
+        Để tách bạch rõ giữa <strong>nguồn trích dẫn ngoài</strong> (bản quyền
+        chặt, chỉ lưu số điểm + link gốc) và
+        <strong>chuyên gia nội bộ E2/E3</strong> (có hồ sơ <code>DOS.Me</code>,
+        bài đánh giá chi tiết, khai báo tài trợ), kiến trúc tách 3 bảng mới gọn
+        sạch thay vì nhồi chung vào <code>rate.reviews</code> đang bị khoá chặt
+        theo <code>product_id</code>:
+      </p>
+
+      <pre>-- 1. Danh mục ấn phẩm / phòng Lab được duyệt làm nguồn trích dẫn (Trụ cột 1)
+rate.expert_sources (
+  id              UUID PRIMARY KEY,
+  slug            TEXT UNIQUE NOT NULL,        -- vd: 'rtings', 'notebookcheck', 'gsmarena'
+  name            TEXT NOT NULL,               -- vd: 'RTINGS.com'
+  domain          TEXT NOT NULL,
+  source_kind     TEXT NOT NULL,               -- 'lab_benchmark' | 'editorial_publication' | 'public_telemetry'
+  scale_max       NUMERIC(5,2) NOT NULL,       -- 10, 100, 5...
+  tier_weight     NUMERIC(3,2) DEFAULT 1.00,   -- trọng số nguồn (0.50 .. 1.50)
+  access_policy   TEXT NOT NULL,               -- 'curated_manual' | 'rss_public' | 'partner_feed'
+  is_active       BOOLEAN DEFAULT true
+);
+
+-- 2. Từng bản ghi trích dẫn điểm gắn trực tiếp vào item_id / master_product_id (không cần listing)
+rate.expert_citations (
+  id                   UUID PRIMARY KEY,
+  item_id              UUID REFERENCES rate.items(id) ON DELETE CASCADE,
+  master_product_id    UUID REFERENCES rate.master_products(id) ON DELETE CASCADE,
+  source_id            UUID NOT NULL REFERENCES rate.expert_sources(id),
+  source_url           TEXT NOT NULL UNIQUE,   -- bắt buộc có đường dẫn gốc xác minh được
+  raw_score            NUMERIC(5,2) NOT NULL,  -- vd: 8.4 (trên thang gốc)
+  raw_scale_max        NUMERIC(5,2) NOT NULL,  -- vd: 10
+  normalized_score_5   NUMERIC(3,2) NOT NULL CHECK (normalized_score_5 BETWEEN 0 AND 5),
+  criteria_scores      JSONB DEFAULT '{}'::jsonb, -- điểm thành phần nếu công khai
+  tested_variant_note  TEXT,                   -- vd: 'Bản 27 inch QHD 100Hz'
+  published_at         TIMESTAMPTZ NOT NULL,
+  verified_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  status               TEXT NOT NULL DEFAULT 'published' CHECK (status IN ('pending', 'published', 'superseded', 'retracted')),
+  CHECK (item_id IS NOT NULL OR master_product_id IS NOT NULL)
+);
+
+-- 3. Hồ sơ chuyên gia xác minh E1/E2/E3 (Trụ cột 2 - triển khai ở Giai đoạn 3)
+rate.experts (
+  id                   UUID PRIMARY KEY,
+  dos_user_id          UUID NOT NULL UNIQUE,
+  display_name         TEXT NOT NULL,
+  tier                 TEXT NOT NULL CHECK (tier IN ('E1', 'E2', 'E3')),
+  verified_categories  TEXT[] NOT NULL,
+  credentials_summary  TEXT NOT NULL,
+  kyc_verified_at      TIMESTAMPTZ,
+  drift_score          NUMERIC(4,2),           -- độ lệch dọc so với Điểm người dùng sau 6-12 tháng
+  status               TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('pending', 'active', 'suspended', 'revoked'))
+);
+
+-- 4. Mở rộng song song &amp; đồng bộ
+-- - Thêm CHECK (expert_rating BETWEEN 0 AND 5) trên rate.items
+-- - Thêm cột expert_source_count INTEGER DEFAULT 0 trên rate.items và rate.master_products
+-- - Thêm hàm SECURITY DEFINER rate.refresh_expert_score(p_item_id, p_master_product_id)
+--   tổng hợp có trọng số từ expert_citations + bài E2/E3 (không tài trợ)
+--   và cập nhật đồng thời rate.items + rate.master_products trong cùng 1 transaction.
+-- - Cấp quyền EXECUTE / UPDATE rõ ràng cho rate_worker.</pre>
+
+      <h2>5. Ranh giới pháp lý, bản quyền và chống thiên vị</h2>
+      <div class="two-col">
+        <div class="card">
+          <h3>Pháp lý &amp; Bản quyền trích dẫn</h3>
+          <ul>
+            <li>
+              <strong>Dữ kiện số không độc quyền:</strong> Điểm số (<code>8.4/10</code>),
+              ngày kiểm thử, tên ấn phẩm và đường dẫn liên kết là dữ kiện thực
+              tế, giống cách Metacritic, OpenCritic và Rotten Tomatoes vận hành.
+            </li>
+            <li>
+              <strong>Đưa traffic ngược về nguồn gốc:</strong> Mọi dòng trích
+              dẫn đều có link trực tiếp (<code>rel="noopener noreferrer"</code>)
+              để người đọc bấm sang xem bài đánh giá chi tiết của tác giả gốc.
+            </li>
+            <li>
+              <strong>Tôn trọng <code>robots.txt</code> và ToS:</strong> Không
+              viết bot vượt tường lửa để cào bài của các trang cấm tự động hoá.
+              Giai đoạn 1 dùng quy trình nhập trích dẫn có kiểm duyệt
+              (curated citation), ưu tiên RSS/API công khai hoặc đề nghị hợp tác
+              trao đổi lưu lượng truy cập (referral).
+            </li>
+            <li>
+              <strong>Quyền gỡ bỏ (Takedown):</strong> Nếu bất kỳ ấn phẩm nào
+              yêu cầu ngừng trích dẫn, chỉ cần đổi
+              <code>rate.expert_sources.is_active = false</code> là toàn bộ
+              trích dẫn của nguồn đó lập tức ẩn khỏi trang.
+            </li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h3>Kiểm soát trung lập &amp; Chống seeding chuyên gia</h3>
+          <ul>
+            <li>
+              <strong>Bắt buộc khai báo xung đột lợi ích:</strong> Mọi bài chấm
+              của chuyên gia E2/E3 không thể xuất bản nếu bỏ trống mục nguồn gốc
+              sản phẩm/dịch vụ (<code>Tự mua</code> / <code>Mượn máy</code> /
+              <code>Được tài trợ</code>).
+            </li>
+            <li>
+              <strong>Tách trọng số bài tài trợ:</strong> Bài có tài trợ hoặc
+              chuyến đi do thương hiệu đài thọ <strong>không được tính</strong>
+              vào <code>Điểm chuyên gia</code> (chỉ hiển thị như nhận xét tham
+              khảo kèm nhãn cảnh báo màu vàng rõ ràng).
+            </li>
+            <li>
+              <strong>Kiểm toán độ lệch dọc (Longitudinal Audit):</strong> Hệ
+              thống tự tính độ lệch giữa điểm của từng chuyên gia với Điểm người
+              dùng thực (đã lọc review ảo) trong chu kỳ 6-12 tháng. Nếu một
+              chuyên gia liên tục chấm cao hơn thực tế quá ngưỡng cho cùng một
+              thương hiệu, hệ thống gắn cờ rà soát.
+            </li>
+            <li>
+              <strong>Minh bạch công thức Điểm tổng hợp:</strong> Chỉ tính trọng
+              số Điểm chuyên gia khi sản phẩm có ít nhất 1 nguồn/chuyên gia hợp
+              lệ; khi chưa có, Điểm tổng hợp lấy 100% từ Điểm người dùng như
+              hiện tại.
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <h2>6. Minh hoạ giao diện thẻ Điểm chuyên gia trên Dark Theme</h2>
+      <p>
+        Giữ đúng tinh thần giao diện ngắn gọn mà JOY đã duyệt ở
+        <code>#2009</code> (không chữ thừa, không còn "Rate Lab"): giao diện phân
+        biệt ngay bằng mắt thường giữa <strong>nguồn trích dẫn quốc tế</strong>
+        và <strong>chuyên gia xác minh</strong>.
+      </p>
+
+      <div class="mockup-grid">
+        <div class="mock-panel">
+          <div class="mock-header">
+            <span class="mock-title">Điểm chuyên gia</span>
+            <span class="badge badge-blue">2 nguồn quốc tế</span>
+          </div>
+          <div class="mock-score-row">
+            <span class="mock-score">8,4<small> / 10</small></span>
+            <span class="muted" style="font-size: 13px">
+              Tổng hợp có trọng số (quy đổi chuẩn)
+            </span>
+          </div>
+          <p class="muted" style="font-size: 13px; margin: 0">
+            Ví dụ: <strong>Xiaomi A27Qi 2026</strong> (nhóm Phần cứng Tier 1)
+          </p>
+          <div class="citation-list">
+            <div class="citation-item">
+              <div>
+                <div class="citation-name">RTINGS.com</div>
+                <div class="citation-meta">
+                  Test 08/2026 | Gốc: 8.2/10 |
+                  <a href="#mockup-rtings" onclick="return false">Xem bài gốc</a>
+                </div>
+              </div>
+              <div class="citation-score" style="color: var(--green)">8,2/10</div>
+            </div>
+            <div class="citation-item">
+              <div>
+                <div class="citation-name">Notebookcheck</div>
+                <div class="citation-meta">
+                  Test 09/2026 | Gốc: 86% |
+                  <a href="#mockup-nbc" onclick="return false">Xem bài gốc</a>
+                </div>
+              </div>
+              <div class="citation-score" style="color: var(--green)">8,6/10</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mock-panel">
+          <div class="mock-header">
+            <span class="mock-title">Điểm chuyên gia</span>
+            <span class="badge badge-purple">Chuyên gia xác minh E2</span>
+          </div>
+          <div class="mock-score-row">
+            <span class="mock-score">8,8<small> / 10</small></span>
+            <span class="muted" style="font-size: 13px">
+              2 chuyên gia độc lập đã chấm
+            </span>
+          </div>
+          <p class="muted" style="font-size: 13px; margin: 0">
+            Ví dụ: <strong>Kem chống nắng / Nha khoa</strong> (nhóm Dịch vụ &amp; Sức khoẻ Tier 3)
+          </p>
+          <div class="citation-list">
+            <div class="citation-item">
+              <div>
+                <div class="citation-name">
+                  BS.CKI Trần Minh A
+                  <span class="badge badge-green" style="margin-left: 6px; font-size: 11px">Tự mua</span>
+                </div>
+                <div class="citation-meta">
+                  Da liễu - Xác minh DOS.Me | 10/2026 |
+                  <a href="#mockup-e2a" onclick="return false">Hồ sơ &amp; tiêu chí</a>
+                </div>
+              </div>
+              <div class="citation-score" style="color: var(--green)">9,0/10</div>
+            </div>
+            <div class="citation-item">
+              <div>
+                <div class="citation-name">
+                  DS. Lê Thu B
+                  <span class="badge badge-green" style="margin-left: 6px; font-size: 11px">Tự mua</span>
+                </div>
+                <div class="citation-meta">
+                  Hoá mỹ phẩm - Xác minh DOS.Me | 11/2026 |
+                  <a href="#mockup-e2b" onclick="return false">Hồ sơ &amp; tiêu chí</a>
+                </div>
+              </div>
+              <div class="citation-score" style="color: var(--green)">8,6/10</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <h2>7. Lộ trình triển khai 4 giai đoạn</h2>
+
+      <div class="roadmap-step">
+        <div class="roadmap-head">
+          <strong>Giai đoạn 0 - Vá lỗi thang điểm UI (Làm trước khi nạp dữ liệu)</strong>
+          <span class="badge badge-amber">0,5 ngày | Chỉ repo DOS/Rate</span>
+        </div>
+        <p style="margin: 0">
+          Sửa <code>apps/web/src/app/[locale]/smartphones/page.tsx</code> và
+          <code>apps/web/src/app/[locale]/page.tsx</code> để quy đổi thống nhất
+          <code>expert_rating</code> từ thang <code>/5</code> trong DB sang
+          <code>/10</code> trước khi truyền vào <code>ProductCard</code>. Thêm
+          unit test khoá chặt quy đổi thang điểm trên toàn bộ bề mặt UI.
+        </p>
+      </div>
+
+      <div class="roadmap-step">
+        <div class="roadmap-head">
+          <strong>Giai đoạn 1 - Schema DB &amp; Trụ cột 1 MVP (Phần cứng Tier 1)</strong>
+          <span class="badge badge-accent">2-3 ngày | PR ở DOS.Me + DOS/Rate</span>
+        </div>
+        <p style="margin: 0">
+          Tạo migration <code>rate.expert_sources</code>,
+          <code>rate.expert_citations</code>, RPC
+          <code>rate.refresh_expert_score</code> (đồng bộ <code>items</code>
+          &lt;-&gt; <code>master_products</code>) bên <code>DOS/DOS.Me</code>,
+          deploy qua <code>beta -&gt; prod</code>. Cập nhật giao diện khối
+          <code>Điểm chuyên gia</code> trên trang chi tiết để hiển thị danh sách
+          nguồn trích dẫn kèm link gốc, và nhập có kiểm duyệt nguồn cho Top
+          50-100 sản phẩm công nghệ chủ lực (Monitors, Smartphones, Laptops,
+          Earbuds, TVs).
+        </p>
+      </div>
+
+      <div class="roadmap-step">
+        <div class="roadmap-head">
+          <strong>Giai đoạn 2 - Telemetry tự động (Tier 2) &amp; Mở rộng nguồn trích dẫn</strong>
+          <span class="badge badge-blue">3-5 ngày | DOS/Rate-Services + DOS/Rate</span>
+        </div>
+        <p style="margin: 0">
+          Chạy pipeline đo kiểm tự động cho <code>vps-hosting</code> (YABS,
+          Geekbench, iperf3, độ trễ về VN) và nhập dữ liệu đo kiểm công khai cho
+          <code>internet-telecom</code> (VNNIC i-Speed / Ookla VN). Chuẩn hoá
+          quy trình cập nhật nguồn trích dẫn định kỳ cho đủ 9 danh mục Tier 1.
+        </p>
+      </div>
+
+      <div class="roadmap-step">
+        <div class="roadmap-head">
+          <strong>Giai đoạn 3 - Trụ cột 2: Cổng Chuyên gia xác minh E2/E3 (Tier 3)</strong>
+          <span class="badge badge-purple">1-2 tuần | DOS.Me + DOS/Rate</span>
+        </div>
+        <p style="margin: 0">
+          Triển khai bảng <code>rate.experts</code>, quy trình xác minh danh
+          tính <code>DOS.Me</code> KYC + duyệt chứng chỉ ngành, biểu mẫu chấm
+          điểm theo bộ tiêu chí từng danh mục kèm khai báo tài trợ bắt buộc, và
+          bảng kiểm toán độ lệch dọc sau 6 tháng.
+        </p>
+      </div>
+
+      <h2>8. 4 quyết định cần JOY chốt</h2>
+      <p>
+        Trước khi viết migration bên <code>DOS/DOS.Me</code> hay mở code triển
+        khai, nhờ JOY xác nhận 4 điểm sau:
+      </p>
+
+      <div class="decision-card">
+        <span class="decision-num">1</span>
+        <strong>Chốt kiến trúc tổng thể:</strong> Đồng ý áp dụng
+        <strong>Phương án C (Mô hình 2 trụ cột: Trích dẫn quốc tế + Chuyên gia xác minh E2/E3)</strong>
+        và giữ nguyên tắc tuyệt đối không dùng AI tự bịa Điểm chuyên gia?
+      </div>
+
+      <div class="decision-card">
+        <span class="decision-num">2</span>
+        <strong>Chốt thứ tự ưu tiên:</strong> Làm ngay
+        <strong>Giai đoạn 0 (vá lỗi thang điểm <code>/5</code> vs <code>/10</code>) + Giai đoạn 1 (Trụ cột 1 cho phần cứng Tier 1)</strong>
+        trước để <code>rate.vn</code> có Điểm chuyên gia thật trong tuần này,
+        sau đó mới mở Giai đoạn 2 (Telemetry) và Giai đoạn 3 (Cổng Chuyên gia
+        E2/E3)?
+      </div>
+
+      <div class="decision-card">
+        <span class="decision-num">3</span>
+        <strong>Chốt tỷ trọng Điểm tổng hợp khi đã có đủ 2 nguồn điểm:</strong>
+        Dùng chung một tỷ lệ mặc định (khuyến nghị:
+        <strong>50% Chuyên gia / 50% Người dùng</strong> cho nhóm Phần cứng &amp;
+        Kỹ thuật; <strong>35% Chuyên gia / 65% Người dùng</strong> cho nhóm Dịch
+        vụ &amp; Địa điểm; <strong>45% Chuyên gia / 55% Người dùng</strong> cho
+        Sức khoẻ &amp; Tài chính), hay dùng cố định một tỷ lệ duy nhất cho mọi
+        danh mục?
+      </div>
+
+      <div class="decision-card">
+        <span class="decision-num">4</span>
+        <strong>Cấp phép cross-repo migration:</strong> Cho phép Agent mở PR
+        migration schema <code>rate</code> bên repo <code>DOS/DOS.Me</code>
+        (<code>preview -&gt; beta -&gt; prod</code>) ngay khi triển khai Giai
+        đoạn 1?
+      </div>
+
+      <footer>
+        Tài liệu lưu tại
+        <code>Docs/Proposals/2026-11-29-de-xuat-diem-chuyen-gia-expert-review.html</code>
+        (Issue <code>DOS/Rate#2019</code>). Tham chiếu nền tảng:
+        <code>Docs/Platform/review-trust-model.html</code> và
+        <code>Docs/Proposals/2026-10-16-catalog-provenance-audit.html</code>.
+      </footer>
+    </div>
+
+    <script>
+      (function () {
+        var buttons = document.querySelectorAll('.btn-chip[data-filter]');
+        var rows = document.querySelectorAll('#category-matrix tbody tr');
+        var counter = document.getElementById('tier-counter');
+
+        function applyFilter(filter) {
+          var visible = 0;
+          rows.forEach(function (row) {
+            var match = filter === 'all' || row.getAttribute('data-tier') === filter;
+            row.classList.toggle('hidden-row', !match);
+            if (match) visible += 1;
+          });
+          buttons.forEach(function (btn) {
+            btn.setAttribute(
+              'aria-pressed',
+              btn.getAttribute('data-filter') === filter ? 'true' : 'false'
+            );
+          });
+          if (counter) {
+            counter.textContent = 'Đang hiện ' + visible + ' / ' + rows.length + ' danh mục';
+          }
+        }
+
+        buttons.forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            applyFilter(btn.getAttribute('data-filter'));
+          });
+        });
+      })();
+    </script>
+  </body>
+</html>
