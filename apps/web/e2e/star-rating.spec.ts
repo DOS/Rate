@@ -34,6 +34,9 @@ test('the product scoreboard shows the buyer score as stars with a count', async
   for (const phrase of [
     'bài kiểm chứng',
     'chuẩn 10 nhóm',
+    '10 nhóm thông số',
+    'GSMArena',
+    'PhoneArena',
     '(có trọng số)',
     '/ 5.0',
     '(Bayes)',

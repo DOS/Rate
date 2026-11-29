@@ -427,7 +427,7 @@ export default function ProductSpecsExportToolbar({
       slug: safeSlug,
       name: safeProductName,
       brand: safeBrand,
-      schema: 'Rate.vn spec field groups (GSMArena + PhoneArena)',
+      schema: 'Rate.vn standardized spec field groups',
       exported_at: new Date().toISOString(),
       deal_radar: radarExportFields(radarSignal),
       key_specs: scoped.key_specs,

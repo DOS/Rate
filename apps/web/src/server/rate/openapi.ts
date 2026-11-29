@@ -332,7 +332,7 @@ function buildBaseRateOpenApiSpec(
       title: 'Rate.vn Open-Core Intelligence REST API v1',
       version: '1.10.1',
       summary:
-        'Standardized 10-Group Tech Specs, Price History, Product Deal Radar & AI Review Auditing API',
+        'Standardized Tech Specs, Price History, Product Deal Radar & AI Review Auditing API',
       description:
         'OpenAPI 3.1 specification for the Rate.vn REST API v1. The website, the Rate browser extension (22 Vietnamese marketplaces and retailers) and open e-commerce research all use these endpoints.',
       license: {
@@ -354,12 +354,12 @@ function buildBaseRateOpenApiSpec(
       {
         name: 'Products & Specs',
         description:
-          'Standardized master products (`rate.master_products`) with 10-group technical specifications and JReviews logarithmic scores.',
+          'Standardized master products (`rate.master_products`) with category-scoped technical specifications and JReviews logarithmic scores.',
       },
       {
         name: 'Comparison & Watchlist',
         description:
-          'Cross-model 10-group specification comparison and multi-product price alert tracking.',
+          'Cross-model specification comparison and multi-product price alert tracking.',
       },
       {
         name: 'URL Inspector & Extension MV3',
@@ -387,7 +387,7 @@ function buildBaseRateOpenApiSpec(
         get: {
           operationId: 'listMasterProducts',
           summary:
-            'List standardized master products with 10-group spec filters',
+            'List standardized master products with category-scoped spec filters',
           description:
             'Queries `rate.master_products` with multi-dimensional filtering across category, brand, price range, RAM/storage options, refresh rate, 5G, IP rating, charging wattage, and JReviews weighted score. Each product carries its category spec view (earbuds have no screen, RAM or storage; watches show no 5G). A spec filter the category does not have, such as `has5g` on `smartwatches` or `ramGb` and `compactScreen` on `earbuds`, returns 400. On `all` such a filter keeps only products whose own category has it (`has5g=1` returns 5G phones, tablets and laptops, never watches or earbuds).' +
             RATING_NOTE,
@@ -576,9 +576,9 @@ function buildBaseRateOpenApiSpec(
         get: {
           operationId: 'getMasterProductBySlug',
           summary:
-            'Get full master product detail, 10-group specs, offers, price history & AI reviews',
+            'Get full master product detail, standardized specs, offers, price history & AI reviews',
           description:
-            'Returns the canonical master product record, full 10-group specification JSONB, cross-marketplace merchant offers (`rate.products`), price history series (`rate.price_history`), fake-sale discount analysis, the Deal Radar signal (`data.radarSignal`), and AI-audited user reviews.' +
+            'Returns the canonical master product record, full category-scoped specification JSONB, cross-marketplace merchant offers (`rate.products`), price history series (`rate.price_history`), fake-sale discount analysis, the Deal Radar signal (`data.radarSignal`), and AI-audited user reviews.' +
             RATING_NOTE,
           tags: ['Products & Specs'],
           parameters: [
@@ -594,7 +594,7 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description:
-                'Full product detail payload with 10-group specs, offers, price history, review summary, AI-audited reviews and the Deal Radar signal (`data.radarSignal`).',
+                'Full product detail payload with standardized specs, offers, price history, review summary, AI-audited reviews and the Deal Radar signal (`data.radarSignal`).',
               content: jsonBody({
                 type: 'object',
                 properties: {
@@ -646,9 +646,9 @@ function buildBaseRateOpenApiSpec(
         get: {
           operationId: 'compareMasterProducts',
           summary:
-            'Compare up to 4 master products side-by-side across all 10 spec groups',
+            'Compare up to 4 master products side-by-side across standardized spec groups',
           description:
-            'Fetches up to 4 standardized master products and aligns their 10-group specifications (GSMArena + PhoneArena split camera schema), JReviews scores, and lowest verified prices.' +
+            'Fetches up to 4 standardized master products and aligns their category-scoped specifications (including split camera optical fields where applicable), JReviews scores, and lowest verified prices.' +
             RATING_NOTE,
           tags: ['Comparison & Watchlist'],
           parameters: [
@@ -718,7 +718,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Get programmatic 1v1 Head-to-Head JReviews verdict, 5-criteria scoreboard & price delta',
           description:
-            'Evaluates two same-category master products (`?pair=<slugA>-vs-<slugB>` or `?slugA=...&slugB=...`) with optional persona/custom 5-criteria weights (`persona`, `w_screen`, `w_performance`, `w_camera`, `w_battery`, `w_value`) and returns the overall winner, picked exactly as the versus page picks it: always by the product rating as shown (`overall_score_5`: `rating_score_5`, or the combined score for a model with no buyer rating yet; `overall_score_source` says which, `buyers` or `expert_criteria`), whatever persona or weights are asked for. `is_tie` is true when both are equal at one decimal; `overall_winner` is then only the tie-break: the higher unrounded score, then the lower price, then the first slug of the canonical pair (so the pick does not depend on the order asked). `margin_10` is the gap between the two on 10, null when only one side has a score. `overall_winner` carries `overall_score_5` and `overall_score_10`, the deciding scores. A persona other than `balanced`/`default`, or any `w_*` weight, adds `persona_result`: the lead under those weights, 0.35 * that rating + 0.65 * the weighted criteria both products have a real score for; it never replaces `overall_winner`. A `w_*` weight changes that one of the persona weights (like the sliders on the page) and scores as custom weights. A page preset (`photography`, `gaming`, `endurance`, `business`, `value_hunter`/`budget`) whose heaviest criterion is not scored on both sides falls back to the default weights; custom weights (`creator`, `gamer`, `traveler`, any `w_*`) fall back only when no criterion is scored on both sides (`applied_persona`, `applied_weights`). `persona_result` is null with the default weights, after a fallback, or when the weights fall on no shared criterion. Also returns the per-criterion head-to-head breakdown, price delta, Deal Radar signals (`deal_radar`), and 10-group specs.',
+            'Evaluates two same-category master products (`?pair=<slugA>-vs-<slugB>` or `?slugA=...&slugB=...`) with optional persona/custom 5-criteria weights (`persona`, `w_screen`, `w_performance`, `w_camera`, `w_battery`, `w_value`) and returns the overall winner, picked exactly as the versus page picks it: always by the product rating as shown (`overall_score_5`: `rating_score_5`, or the combined score for a model with no buyer rating yet; `overall_score_source` says which, `buyers` or `expert_criteria`), whatever persona or weights are asked for. `is_tie` is true when both are equal at one decimal; `overall_winner` is then only the tie-break: the higher unrounded score, then the lower price, then the first slug of the canonical pair (so the pick does not depend on the order asked). `margin_10` is the gap between the two on 10, null when only one side has a score. `overall_winner` carries `overall_score_5` and `overall_score_10`, the deciding scores. A persona other than `balanced`/`default`, or any `w_*` weight, adds `persona_result`: the lead under those weights, 0.35 * that rating + 0.65 * the weighted criteria both products have a real score for; it never replaces `overall_winner`. A `w_*` weight changes that one of the persona weights (like the sliders on the page) and scores as custom weights. A page preset (`photography`, `gaming`, `endurance`, `business`, `value_hunter`/`budget`) whose heaviest criterion is not scored on both sides falls back to the default weights; custom weights (`creator`, `gamer`, `traveler`, any `w_*`) fall back only when no criterion is scored on both sides (`applied_persona`, `applied_weights`). `persona_result` is null with the default weights, after a fallback, or when the weights fall on no shared criterion. Also returns the per-criterion head-to-head breakdown, price delta, Deal Radar signals (`deal_radar`), and category-scoped specs.',
           tags: ['Comparison & Watchlist'],
           parameters: [
             {

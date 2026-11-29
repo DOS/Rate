@@ -116,7 +116,7 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
 // of its own, so the client-messages scan does not see it).
 assert.ok(CLIENT_MESSAGE_SCOPES.shared.includes('starRating'));
 const vi = readFileSync(join(localesDir, 'vi.json'), 'utf8');
-for (const phrase of ['bài kiểm chứng', 'chuẩn 10 nhóm']) {
+for (const phrase of ['bài kiểm chứng', 'chuẩn 10 nhóm', '10 nhóm thông số']) {
   assert.ok(!vi.includes(phrase), `vi.json still has "${phrase}"`);
 }
 

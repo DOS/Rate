@@ -334,6 +334,39 @@ async function main() {
     /applyCategorySpecTemplate\(\s*getMasterProductCategorySlug/
   );
 
+  // Category-agnostic standardized-specs eyebrows and badges (DOS/Rate#2022):
+  // zero GSMArena/PhoneArena mentions and zero hardcoded "10-group" defaults.
+  assert.equal(getSpecUiDictionary('vi').sectionEyebrow, 'Thông số chuẩn hóa');
+  assert.equal(getSpecUiDictionary('vi').sectionBadge, 'Thông số chuẩn hóa');
+  assert.equal(getSpecUiDictionary('en').sectionEyebrow, 'Standardized specs');
+  assert.equal(getSpecUiDictionary('en').sectionBadge, 'Standardized specs');
+  assert.equal(
+    getSpecUiDictionary('cs').sectionEyebrow,
+    'Standardizované parametry'
+  );
+  assert.equal(
+    getSpecUiDictionary('cs').sectionBadge,
+    'Standardizované parametry'
+  );
+
+  for (const relPath of [
+    '../../../locales/vi.json',
+    '../../../locales/en.json',
+    '../../../locales/cs.json',
+    '../spec-localizer.ts',
+    '../category-filters.ts',
+    '../../components/leaderboard/ProductSpecsExportToolbar.tsx',
+    '../../server/rate/openapi.ts',
+    '../../server/rate/mcp.ts',
+  ]) {
+    const content = readSource(relPath);
+    assert.doesNotMatch(
+      content,
+      /gsmarena|phonearena/i,
+      `${relPath} must not mention GSMArena or PhoneArena`
+    );
+  }
+
   await testSurfaces();
   console.warn('  ✅ Category spec templates passed');
 }

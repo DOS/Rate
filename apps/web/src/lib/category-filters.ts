@@ -91,7 +91,7 @@ export const CATEGORY_FILTER_SCHEMAS: Record<string, CategoryFilterSchema> = {
     directoryName: 'Công nghệ & thiết bị số',
     categoryTitle: 'Điện thoại thông minh',
     categorySubtitle:
-      'Tra cứu dữ liệu kỹ thuật 10 nhóm thông số chuẩn GSMArena & PhoneArena, đối chiếu giá đa sàn và lọc đánh giá thật bằng AI',
+      'Tra cứu thông số kỹ thuật chuẩn hóa, đối chiếu giá đa sàn và lọc đánh giá thật bằng AI',
     searchPlaceholder:
       'Tìm tên máy, chip (VD: iPhone 16, Snapdragon 8 Gen 3)...',
     defaultBrands: [
@@ -176,7 +176,7 @@ export const CATEGORY_FILTER_SCHEMAS: Record<string, CategoryFilterSchema> = {
     directoryName: 'Công nghệ & thiết bị số',
     categoryTitle: 'Máy tính bảng',
     categorySubtitle:
-      'So sánh thông số kỹ thuật 10 nhóm và giá bán máy tính bảng từ các sàn TMĐT',
+      'So sánh thông số kỹ thuật chuẩn hóa và giá bán máy tính bảng từ các sàn TMĐT',
     searchPlaceholder: 'Tìm iPad, Galaxy Tab, Xiaomi Pad...',
     defaultBrands: ['Apple', 'Samsung', 'Xiaomi', 'Lenovo', 'Huawei'],
     ramOptionsGb: [4, 8, 12, 16],
@@ -233,7 +233,7 @@ export const CATEGORY_FILTER_SCHEMAS: Record<string, CategoryFilterSchema> = {
     directoryName: 'Công nghệ & thiết bị số',
     categoryTitle: 'Laptop',
     categorySubtitle:
-      'Đối chiếu cấu hình phần cứng 10 nhóm và lịch sử giá laptop chính hãng',
+      'Đối chiếu cấu hình phần cứng chuẩn hóa và lịch sử giá laptop chính hãng',
     searchPlaceholder: 'Tìm MacBook, ThinkPad, ASUS ROG, Dell XPS...',
     defaultBrands: ['Apple', 'ASUS', 'Lenovo', 'Dell', 'HP', 'Acer', 'MSI'],
     ramOptionsGb: [8, 16, 32, 64],
@@ -1301,7 +1301,7 @@ const DEFAULT_SMARTPHONE_SCHEMA: CategoryFilterSchema = {
   directoryName: 'Công nghệ & thiết bị số',
   categoryTitle: 'Điện thoại thông minh',
   categorySubtitle:
-    'Tra cứu dữ liệu kỹ thuật 10 nhóm thông số chuẩn GSMArena & PhoneArena, đối chiếu giá đa sàn và lọc đánh giá thật bằng AI',
+    'Tra cứu thông số kỹ thuật chuẩn hóa, đối chiếu giá đa sàn và lọc đánh giá thật bằng AI',
   searchPlaceholder: 'Tìm tên máy, chip (VD: iPhone 16, Snapdragon 8 Gen 3)...',
   defaultBrands: [
     'Apple',
