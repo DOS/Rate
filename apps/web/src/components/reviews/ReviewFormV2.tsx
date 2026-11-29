@@ -37,6 +37,9 @@ export interface ReviewFormV2Props {
   categorySlug?: string;
   defaultAuthorName: string;
   onStored: (review: ReviewItem) => void;
+  /** When set, edits an existing community review via PATCH instead of creating one. */
+  editingReview?: ReviewItem;
+  onCancel?: () => void;
 }
 
 const MESSAGE_KEYS = new Set<ReviewV2MessageKey>([
@@ -293,6 +296,48 @@ function LineList({
   );
 }
 
+function initialDraftFromReview(
+  review: ReviewItem,
+  criteria: readonly RatingCriterion[]
+): ReviewV2Draft {
+  const ratings: Record<string, number | null> = {};
+  const allowedKeys = new Set(criteria.map((c) => c.key));
+  for (const [k, v] of Object.entries(review.criteria_ratings ?? {})) {
+    if (
+      allowedKeys.has(k as RatingCriterion['key']) &&
+      typeof v === 'number' &&
+      Number.isFinite(v) &&
+      v >= 1 &&
+      v <= 5
+    ) {
+      ratings[k] = v;
+    }
+  }
+  const points: Record<string, { pros: string[]; cons: string[] }> = {};
+  for (const [k, entry] of Object.entries(
+    review.writer_criterion_points ?? {}
+  )) {
+    if (!allowedKeys.has(k as RatingCriterion['key'])) continue;
+    points[k] = {
+      pros: [...(entry.pros ?? [])],
+      cons: [...(entry.cons ?? [])],
+    };
+  }
+  const verdict = review.writer_verdict ?? '';
+  const distinctComment =
+    review.comment && review.comment.trim() !== verdict.trim()
+      ? review.comment
+      : '';
+  return {
+    ratings,
+    verdict,
+    pros: review.writer_pros?.length ? [...review.writer_pros] : [''],
+    cons: review.writer_cons?.length ? [...review.writer_cons] : [''],
+    points,
+    comment: distinctComment,
+  };
+}
+
 /**
  * The v2 review form (DOS/Rate#1544, design #1531 section 4.1): per-category
  * criteria in half stars with the weighted star beside them, a verdict, 1-5
@@ -306,23 +351,33 @@ export default function ReviewFormV2({
   categorySlug,
   defaultAuthorName,
   onStored,
+  editingReview,
+  onCancel,
 }: ReviewFormV2Props) {
   const t = useTranslations('reviews');
   const locale = useLocale();
   const fieldId = useId();
+  const isEditMode = Boolean(editingReview);
   const criteria: readonly RatingCriterion[] = useMemo(
     () => getRatingCriteria(categorySlug ?? null),
     [categorySlug]
   );
   const labelOf = (c: RatingCriterion) => getRatingCriterionLabel(c, locale);
-  const draftKey = masterProductId
-    ? `${REVIEW_V2_DRAFT_PREFIX}${masterProductId}`
-    : null;
+  const draftKey =
+    !isEditMode && masterProductId
+      ? `${REVIEW_V2_DRAFT_PREFIX}${masterProductId}`
+      : null;
 
-  const [draft, setDraft] = useState<ReviewV2Draft>(emptyReviewV2Draft);
+  const [draft, setDraft] = useState<ReviewV2Draft>(() =>
+    editingReview
+      ? initialDraftFromReview(editingReview, criteria)
+      : emptyReviewV2Draft()
+  );
   const [draftLoaded, setDraftLoaded] = useState(false);
   const [authorName, setAuthorName] = useState('');
-  const [variation, setVariation] = useState('');
+  const [variation, setVariation] = useState(
+    () => editingReview?.variation ?? ''
+  );
   const [openPoints, setOpenPoints] = useState<string | null>(null);
   const [attempted, setAttempted] = useState(false);
   const [serverErrors, setServerErrors] = useState<ReviewV2Error[]>([]);
@@ -395,18 +450,66 @@ export default function ReviewFormV2({
     }
     setSubmitting(true);
     try {
-      const res = await fetch('/api/v1/rate/reviews', {
-        method: 'POST',
-        headers: await jsonWriteHeaders(),
-        body: JSON.stringify({
+      let res: Response;
+      if (editingReview) {
+        const hadVariation = Boolean(editingReview.variation?.trim());
+        const trimmedVariation = variation.trim();
+        const hadDistinctComment = Boolean(
+          editingReview.comment &&
+          editingReview.comment.trim() !==
+            (editingReview.writer_verdict ?? '').trim()
+        );
+        const trimmedComment = draft.comment.trim();
+        const hadPoints = Boolean(
+          editingReview.writer_criterion_points &&
+          Object.keys(editingReview.writer_criterion_points).length > 0
+        );
+        const hasNextPoints = Boolean(
+          input.criterionPoints && Object.keys(input.criterionPoints).length > 0
+        );
+
+        const patchBody: Record<string, unknown> = {
           masterProductId,
           formVersion: REVIEW_FORM_VERSION,
-          authorName: authorName.trim() || defaultAuthorName,
-          variation: variation.trim() || undefined,
-          comment: draft.comment.trim() || undefined,
-          ...input,
-        }),
-      });
+          criteriaRatings: input.criteriaRatings,
+          verdict: input.verdict,
+          pros: input.pros,
+          cons: input.cons,
+          ...(trimmedVariation
+            ? { variation: trimmedVariation }
+            : hadVariation
+              ? { variation: '' }
+              : {}),
+          ...(trimmedComment
+            ? { comment: trimmedComment }
+            : hadDistinctComment
+              ? { comment: '' }
+              : {}),
+          ...(hasNextPoints
+            ? { criterionPoints: input.criterionPoints }
+            : hadPoints
+              ? { criterionPoints: {} }
+              : {}),
+        };
+        res = await fetch(`/api/v1/rate/reviews/${editingReview.id}`, {
+          method: 'PATCH',
+          headers: await jsonWriteHeaders(),
+          body: JSON.stringify(patchBody),
+        });
+      } else {
+        res = await fetch('/api/v1/rate/reviews', {
+          method: 'POST',
+          headers: await jsonWriteHeaders(),
+          body: JSON.stringify({
+            masterProductId,
+            formVersion: REVIEW_FORM_VERSION,
+            authorName: authorName.trim() || defaultAuthorName,
+            variation: variation.trim() || undefined,
+            comment: draft.comment.trim() || undefined,
+            ...input,
+          }),
+        });
+      }
       if (res.status === 401) {
         setSubmitError(t('errLoginRequired'));
         return;
@@ -414,16 +517,25 @@ export default function ReviewFormV2({
       const payload = await res.json().catch(() => null);
       if (!res.ok || !payload?.ok || !payload?.review) {
         setServerErrors(apiFieldErrors(payload?.fieldErrors));
-        setSubmitError(t(submitErrorKey(payload?.code)));
+        setSubmitError(
+          t(
+            submitErrorKey(
+              payload?.code,
+              isEditMode ? 'errEditFailed' : 'errSubmitFailed'
+            )
+          )
+        );
         return;
       }
-      try {
-        if (draftKey) window.localStorage.removeItem(draftKey);
-      } catch {
-        // Nothing to clear when storage is blocked.
+      if (!isEditMode) {
+        try {
+          if (draftKey) window.localStorage.removeItem(draftKey);
+        } catch {
+          // Nothing to clear when storage is blocked.
+        }
+        setDraft(emptyReviewV2Draft());
+        setAttempted(false);
       }
-      setDraft(emptyReviewV2Draft());
-      setAttempted(false);
       onStored(payload.review as ReviewItem);
     } catch {
       setSubmitError(t('errNetworkFailed'));
@@ -441,11 +553,17 @@ export default function ReviewFormV2({
     <form
       onSubmit={handleSubmit}
       noValidate
-      data-testid="review-form-v2"
-      className="border-primary border-opacity-25 rounded-4 bg-light mb-4 border p-4"
+      data-testid={isEditMode ? 'review-edit-form-v2' : 'review-form-v2'}
+      className={
+        isEditMode
+          ? 'border-primary border-opacity-25 rounded-3 bg-light mt-2 mb-2 border p-3'
+          : 'border-primary border-opacity-25 rounded-4 bg-light mb-4 border p-4'
+      }
     >
       <h3 className="h6 fw-bold text-dark mb-3">
-        {t('v2FormHeading', { productName })}
+        {isEditMode
+          ? t('editFormHeading', { productName })
+          : t('v2FormHeading', { productName })}
       </h3>
 
       {submitError && (
@@ -459,24 +577,26 @@ export default function ReviewFormV2({
       )}
 
       <div className="row g-3 mb-3">
-        <div className="col-md-6 col-12">
-          <label
-            className="form-label small fw-semibold mb-1"
-            htmlFor={`${fieldId}-author`}
-          >
-            {t('authorNameLabel')}
-          </label>
-          <input
-            id={`${fieldId}-author`}
-            type="text"
-            value={authorName}
-            onChange={(e) => setAuthorName(e.target.value)}
-            placeholder={t('authorNamePlaceholder')}
-            className="form-control form-control-sm rounded-3"
-            maxLength={80}
-          />
-        </div>
-        <div className="col-md-6 col-12">
+        {!isEditMode && (
+          <div className="col-md-6 col-12">
+            <label
+              className="form-label small fw-semibold mb-1"
+              htmlFor={`${fieldId}-author`}
+            >
+              {t('authorNameLabel')}
+            </label>
+            <input
+              id={`${fieldId}-author`}
+              type="text"
+              value={authorName}
+              onChange={(e) => setAuthorName(e.target.value)}
+              placeholder={t('authorNamePlaceholder')}
+              className="form-control form-control-sm rounded-3"
+              maxLength={80}
+            />
+          </div>
+        )}
+        <div className={isEditMode ? 'col-12' : 'col-md-6 col-12'}>
           <label
             className="form-label small fw-semibold mb-1"
             htmlFor={`${fieldId}-variation`}
@@ -681,9 +801,31 @@ export default function ReviewFormV2({
         )}
       </div>
 
-      <div className="d-flex justify-content-end">
-        <Button type="submit" variant="primary" size="sm" disabled={submitting}>
-          {submitting ? t('v2Submitting') : t('v2Submit')}
+      <div className="d-flex justify-content-end gap-2">
+        {isEditMode && onCancel && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onCancel}
+            disabled={submitting}
+            data-testid="review-edit-cancel-btn"
+          >
+            {t('cancelEditBtn')}
+          </Button>
+        )}
+        <Button
+          type="submit"
+          variant="primary"
+          size="sm"
+          disabled={submitting}
+          data-testid={
+            isEditMode ? 'review-edit-submit-btn' : 'review-v2-submit-btn'
+          }
+        >
+          {submitting
+            ? t(isEditMode ? 'savingEditBtn' : 'v2Submitting')
+            : t(isEditMode ? 'saveEditBtn' : 'v2Submit')}
         </Button>
       </div>
     </form>

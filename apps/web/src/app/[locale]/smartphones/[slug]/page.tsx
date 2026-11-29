@@ -1,5 +1,4 @@
 import type { Metadata } from 'next';
-import { isReviewFormV2Enabled } from '@/lib/review-form-v2';
 import { Fragment } from 'react';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
@@ -685,12 +684,13 @@ export async function ProductDetailView({
   ]);
   const reviews = reviewPage.reviews;
   timing.done();
-  // With review form v2 on, the category the RPC rates (DOS/Rate#1544).
-  const reviewCategory = isReviewFormV2Enabled()
-    ? await getCachedPublishedMasterProductCategory(product.id)
-        .then((r) => r.category)
-        .catch(() => null)
-    : null;
+  // The category whose rating_criteria apply to reviews on this product
+  // (`rate.edit_community_review` enforces them whenever defined, #1544, #1941).
+  const reviewCategory = await getCachedPublishedMasterProductCategory(
+    product.id
+  )
+    .then((r) => r.category)
+    .catch(() => null);
   const variantLinks = itemRoute
     ? null
     : buildProductVariantLinks(product, siblings);
