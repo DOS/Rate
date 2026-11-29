@@ -67,6 +67,9 @@ import {
   toFormatLocale,
 } from '@/lib/locale-format';
 import StarRating from '@/components/elementary/StarRating';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import WatchlistComboOptimizer, {
   type ComboCartApiPayload,
   type ComboCartQueryState,
@@ -1268,44 +1271,44 @@ export default function WatchlistWorkspace({
           <div className="d-flex flex-wrap gap-2">
             {items.length > 0 && (
               <>
-                <button
+                <Button
                   type="button"
+                  variant="outline"
+                  size="sm"
+                  wrap
                   onClick={handleCopyPortfolioMarkdown}
-                  className="btn btn-outline-light rounded-pill btn-sm fw-semibold px-3"
                 >
                   {copiedPortfolioMd
                     ? t('copiedPortfolioMdBtn')
                     : t('copyPortfolioMdBtn')}
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
+                  variant="outline"
+                  size="sm"
+                  wrap
                   onClick={handleDownloadPortfolioCsv}
-                  className="btn btn-outline-light rounded-pill btn-sm fw-semibold px-3"
                 >
                   {t('exportCsvBtn')}
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
+                  variant="outline"
+                  size="sm"
+                  wrap
                   onClick={handleDownloadPortfolioJson}
                   data-testid="download-watchlist-json-btn"
-                  className="btn btn-outline-light rounded-pill btn-sm fw-semibold px-3"
                 >
                   {t('exportJsonBtn')}
-                </button>
+                </Button>
               </>
             )}
-            <Link
-              href="/inspect"
-              className="btn btn-outline-light rounded-pill px-4"
-            >
-              {t('inspectLinkBtn')}
-            </Link>
-            <Link
-              href="/smartphones"
-              className="btn btn-outline-light rounded-pill px-4"
-            >
-              {t('addFromCatalogBtn')}
-            </Link>
+            <Button variant="outline" size="sm" wrap asChild>
+              <Link href="/inspect">{t('inspectLinkBtn')}</Link>
+            </Button>
+            <Button variant="outline" size="sm" wrap asChild>
+              <Link href="/smartphones">{t('addFromCatalogBtn')}</Link>
+            </Button>
             {(() => {
               const firstCat = items[0]?.categoryPath || '/smartphones';
               const sameCatItems = items.filter(
@@ -1314,17 +1317,18 @@ export default function WatchlistWorkspace({
               if (sameCatItems.length < 2) return null;
               const catSlug = firstCat.replace(/^\//, '') || 'smartphones';
               return (
-                <Link
-                  href={`/compare?cat=${catSlug}&slugs=${sameCatItems
-                    .slice(0, 4)
-                    .map((x) => x.slug)
-                    .join(',')}`}
-                  className="btn btn-danger rounded-pill fw-medium px-4"
-                >
-                  {t('compareSameCatBtn', {
-                    count: Math.min(4, sameCatItems.length),
-                  })}
-                </Link>
+                <Button variant="primary" size="sm" wrap asChild>
+                  <Link
+                    href={`/compare?cat=${catSlug}&slugs=${sameCatItems
+                      .slice(0, 4)
+                      .map((x) => x.slug)
+                      .join(',')}`}
+                  >
+                    {t('compareSameCatBtn', {
+                      count: Math.min(4, sameCatItems.length),
+                    })}
+                  </Link>
+                </Button>
               );
             })()}
           </div>
@@ -1411,13 +1415,16 @@ export default function WatchlistWorkspace({
               {t('cloudExplain')}
             </div>
             <div className="col-md-4 d-grid">
-              <button
+              <Button
                 type="submit"
+                variant="primary"
+                size="sm"
+                wrap
                 disabled={isSyncingCloud}
-                className="btn btn-sm btn-danger rounded-pill fw-semibold"
+                className="w-100"
               >
                 {isSyncingCloud ? t('cloudSyncingBtn') : t('cloudSyncBtn')}
-              </button>
+              </Button>
             </div>
             {cloudSyncStatus && (
               <div
@@ -1475,73 +1482,84 @@ export default function WatchlistWorkspace({
         <section
           aria-labelledby={`${workspaceId}-unsub-title`}
           data-testid="watchlist-unsubscribe-banner"
-          className="card rounded-4 mb-4 border bg-white p-4 shadow-sm"
+          className="mb-4"
         >
-          <div className="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3">
-            <div>
-              <h2 id={`${workspaceId}-unsub-title`} className="h5 fw-bold mb-1">
-                {t('unsubTitle')}
-              </h2>
-              {unsubBanner.status === 'ready' ||
-              unsubBanner.status === 'submitting' ? (
-                <p className="text-muted small mb-0">{t('unsubBody')}</p>
-              ) : (
-                <div
-                  role={unsubBanner.status === 'confirmed' ? 'status' : 'alert'}
-                  data-testid="watchlist-unsubscribe-status"
-                  className={`small fw-medium mb-0 ${
-                    unsubBanner.status === 'confirmed'
-                      ? 'text-success'
-                      : 'text-danger'
-                  }`}
+          <Card className="p-4 shadow-sm">
+            <div className="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3">
+              <div>
+                <h2
+                  id={`${workspaceId}-unsub-title`}
+                  className="h5 fw-bold mb-1"
                 >
-                  {unsubBanner.status === 'confirmed' ? (
-                    <BsCheckCircle aria-hidden="true" className="me-1" />
-                  ) : (
-                    <BsExclamationTriangle
-                      aria-hidden="true"
-                      className="me-1"
-                    />
-                  )}
-                  {unsubBanner.status === 'confirmed'
-                    ? t('unsubSuccess')
-                    : unsubBanner.status === 'invalid'
-                      ? t('unsubInvalid')
-                      : unsubBanner.status === 'unconfigured'
-                        ? t('unsubUnconfigured')
-                        : t('unsubError')}
-                </div>
-              )}
-            </div>
-            <div className="d-flex flex-wrap gap-2">
-              {(unsubBanner.status === 'ready' ||
-                unsubBanner.status === 'submitting' ||
-                unsubBanner.status === 'error') &&
-                Boolean(unsubBanner.token) && (
-                  <button
-                    ref={unsubConfirmBtnRef}
-                    type="button"
-                    disabled={unsubBanner.status === 'submitting'}
-                    onClick={() => void handleConfirmUnsubscribe()}
-                    data-testid="watchlist-unsubscribe-confirm-btn"
-                    className="btn btn-danger rounded-pill fw-semibold px-4"
+                  {t('unsubTitle')}
+                </h2>
+                {unsubBanner.status === 'ready' ||
+                unsubBanner.status === 'submitting' ? (
+                  <p className="text-muted small mb-0">{t('unsubBody')}</p>
+                ) : (
+                  <div
+                    role={
+                      unsubBanner.status === 'confirmed' ? 'status' : 'alert'
+                    }
+                    data-testid="watchlist-unsubscribe-status"
+                    className={`small fw-medium mb-0 ${
+                      unsubBanner.status === 'confirmed'
+                        ? 'text-success'
+                        : 'text-danger'
+                    }`}
                   >
-                    {unsubBanner.status === 'submitting'
-                      ? t('unsubSubmittingBtn')
-                      : t('unsubConfirmBtn')}
-                  </button>
+                    {unsubBanner.status === 'confirmed' ? (
+                      <BsCheckCircle aria-hidden="true" className="me-1" />
+                    ) : (
+                      <BsExclamationTriangle
+                        aria-hidden="true"
+                        className="me-1"
+                      />
+                    )}
+                    {unsubBanner.status === 'confirmed'
+                      ? t('unsubSuccess')
+                      : unsubBanner.status === 'invalid'
+                        ? t('unsubInvalid')
+                        : unsubBanner.status === 'unconfigured'
+                          ? t('unsubUnconfigured')
+                          : t('unsubError')}
+                  </div>
                 )}
-              <button
-                ref={unsubDismissBtnRef}
-                type="button"
-                onClick={handleDismissUnsubscribe}
-                data-testid="watchlist-unsubscribe-dismiss-btn"
-                className="btn btn-outline-dark rounded-pill px-3"
-              >
-                {t('unsubDismissBtn')}
-              </button>
+              </div>
+              <div className="d-flex flex-wrap gap-2">
+                {(unsubBanner.status === 'ready' ||
+                  unsubBanner.status === 'submitting' ||
+                  unsubBanner.status === 'error') &&
+                  Boolean(unsubBanner.token) && (
+                    <Button
+                      ref={unsubConfirmBtnRef}
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      wrap
+                      disabled={unsubBanner.status === 'submitting'}
+                      onClick={() => void handleConfirmUnsubscribe()}
+                      data-testid="watchlist-unsubscribe-confirm-btn"
+                    >
+                      {unsubBanner.status === 'submitting'
+                        ? t('unsubSubmittingBtn')
+                        : t('unsubConfirmBtn')}
+                    </Button>
+                  )}
+                <Button
+                  ref={unsubDismissBtnRef}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  wrap
+                  onClick={handleDismissUnsubscribe}
+                  data-testid="watchlist-unsubscribe-dismiss-btn"
+                >
+                  {t('unsubDismissBtn')}
+                </Button>
+              </div>
             </div>
-          </div>
+          </Card>
         </section>
       )}
 
@@ -1557,7 +1575,7 @@ export default function WatchlistWorkspace({
 
       {/* Empty State with Quick Add Suggestions */}
       {items.length === 0 ? (
-        <div className="card rounded-4 p-md-5 mb-4 border bg-white p-4 text-center shadow-sm">
+        <Card className="p-md-5 mb-4 p-4 text-center shadow-sm">
           <div className="display-5 text-secondary mb-3">
             <BsBell aria-hidden="true" />
           </div>
@@ -1591,7 +1609,10 @@ export default function WatchlistWorkspace({
                 const thumb = productImageUrl(p) || '/img/placeholder.png';
                 return (
                   <div key={p.id} className="col-lg-4 col-md-6 col-12">
-                    <div className="card rounded-4 bg-light h-100 border p-3">
+                    <Card
+                      tone="elevated"
+                      className="d-flex flex-column h-100 p-3"
+                    >
                       <div className="d-flex align-items-center mb-3 gap-3">
                         <img
                           loading="lazy"
@@ -1606,9 +1627,9 @@ export default function WatchlistWorkspace({
                           }}
                         />
                         <div>
-                          <span className="badge bg-secondary-subtle text-secondary small mb-1">
+                          <Badge variant="secondary" className="mb-1">
                             {p.brand}
-                          </span>
+                          </Badge>
                           <h3 className="h6 fw-bold mb-1">{p.name}</h3>
                           <div className="text-danger fw-bold small">
                             {formatWatchlistPrice(
@@ -1620,10 +1641,13 @@ export default function WatchlistWorkspace({
                           </div>
                         </div>
                       </div>
-                      <button
+                      <Button
                         type="button"
+                        variant="primary"
+                        size="sm"
+                        wrap
                         onClick={() => handleQuickAddCatalog(p)}
-                        className="btn btn-sm btn-primary rounded-pill fw-medium w-100"
+                        className="w-100 mt-auto"
                       >
                         {t(
                           quickHasUnit
@@ -1640,14 +1664,14 @@ export default function WatchlistWorkspace({
                               : formatNumber(quickTarget, locale),
                           }
                         )}
-                      </button>
-                    </div>
+                      </Button>
+                    </Card>
                   </div>
                 );
               })}
             </div>
           )}
-        </div>
+        </Card>
       ) : (
         <div className="row g-4">
           {items.map((item, itemIndex) => {
@@ -1704,9 +1728,9 @@ export default function WatchlistWorkspace({
 
             return (
               <div key={item.slug} className="col-lg-6 col-12">
-                <div
-                  className={`card rounded-4 h-100 bg-white p-4 shadow-sm ${
-                    targetReached ? 'border-success border-2' : 'border'
+                <Card
+                  className={`d-flex flex-column h-100 p-4 shadow-sm ${
+                    targetReached ? 'border-success border-2' : ''
                   }`}
                 >
                   <div className="d-flex justify-content-between align-items-start mb-3 gap-3">
@@ -1734,15 +1758,19 @@ export default function WatchlistWorkspace({
                       )}
                       <div>
                         <div className="d-flex align-items-center mb-1 flex-wrap gap-2">
-                          <span className="badge bg-secondary-subtle text-secondary">
-                            {item.brand}
-                          </span>
+                          <Badge variant="secondary">{item.brand}</Badge>
                           {targetReached ? (
-                            <span className="badge bg-success rounded-pill text-white">
+                            <Badge
+                              variant="success"
+                              className="text-wrap mw-100 text-start"
+                            >
                               {t('badgeTargetReached')}
-                            </span>
+                            </Badge>
                           ) : (
-                            <span className="badge bg-warning-subtle text-warning-emphasis border-warning-subtle rounded-pill border">
+                            <Badge
+                              variant="warning"
+                              className="text-wrap mw-100 text-start"
+                            >
                               {t(
                                 itemCurrency === 'PCT'
                                   ? 'badgeWaitingDropCurrency'
@@ -1762,7 +1790,7 @@ export default function WatchlistWorkspace({
                                         ),
                                 }
                               )}
-                            </span>
+                            </Badge>
                           )}
                         </div>
                         {(radarSignal.genuineDeal ||
@@ -1773,7 +1801,10 @@ export default function WatchlistWorkspace({
                             data-testid="watchlist-radar-signal"
                           >
                             {radarSignal.genuineDeal && (
-                              <span className="badge bg-success-subtle text-success rounded-pill small">
+                              <Badge
+                                variant="success"
+                                className="text-wrap mw-100 text-start"
+                              >
                                 {t(
                                   isMultiPlatformFloor(radarSignal.genuineDeal)
                                     ? 'radarGenuineBadge'
@@ -1788,10 +1819,13 @@ export default function WatchlistWorkspace({
                                       radarSignal.genuineDeal.platform.toUpperCase(),
                                   }
                                 )}
-                              </span>
+                              </Badge>
                             )}
                             {radarSignal.fakeSaleTrap && (
-                              <span className="badge bg-danger-subtle text-danger rounded-pill small">
+                              <Badge
+                                variant="danger"
+                                className="text-wrap mw-100 text-start"
+                              >
                                 {t('radarFakeBadge', {
                                   platform:
                                     radarSignal.fakeSaleTrap.platform.toUpperCase(),
@@ -1800,7 +1834,7 @@ export default function WatchlistWorkspace({
                                     locale
                                   ),
                                 })}
-                              </span>
+                              </Badge>
                             )}
                             {radarSignal.priceSpread &&
                               radarSignal.priceSpread.spreadPct >= 3 &&
@@ -1809,8 +1843,9 @@ export default function WatchlistWorkspace({
                                   radarSignal.priceSpread.currency ??
                                   itemCurrency;
                                 return (
-                                  <span
-                                    className="badge bg-warning-subtle text-dark border-warning-subtle rounded-pill small border"
+                                  <Badge
+                                    variant="warning"
+                                    className="text-wrap mw-100 text-start"
                                     data-testid="watchlist-price-spread-badge"
                                   >
                                     {t(
@@ -1842,7 +1877,7 @@ export default function WatchlistWorkspace({
                                           radarSignal.priceSpread.priciestPlatform.toUpperCase(),
                                       }
                                     )}
-                                  </span>
+                                  </Badge>
                                 );
                               })()}
                           </div>
@@ -1999,7 +2034,7 @@ export default function WatchlistWorkspace({
                             itemCategorySlug
                           )}
                         </div>
-                        <button
+                        <Button
                           ref={(el) => {
                             if (el) {
                               editBtnRefs.current.set(item.slug, el);
@@ -2008,6 +2043,9 @@ export default function WatchlistWorkspace({
                             }
                           }}
                           type="button"
+                          variant="ghost"
+                          size="sm"
+                          wrap
                           aria-expanded={isEditing}
                           aria-controls={inlineEditorId}
                           aria-label={formatWatchlistTargetControlAriaLabel(
@@ -2028,11 +2066,10 @@ export default function WatchlistWorkspace({
                               )
                             );
                           }}
-                          className="btn btn-link btn-sm text-decoration-none p-0"
-                          style={{ fontSize: '0.8125rem' }}
+                          className="mt-1"
                         >
                           {t('editTargetBtn')}
-                        </button>
+                        </Button>
                       </div>
                     </div>
                   </div>
@@ -2064,26 +2101,30 @@ export default function WatchlistWorkspace({
                           aria-labelledby={`size-required-${item.slug}`}
                         >
                           {sizePicker.choices.map((choice) => (
-                            <button
+                            <Button
                               key={choice.slug}
                               type="button"
-                              className="btn btn-outline-primary btn-sm rounded-pill"
+                              variant="outline-primary"
+                              size="sm"
+                              wrap
                               onClick={() => void chooseSize(item, choice)}
                             >
                               {choice.label}
                               {choice.minPrice > 0 &&
                                 ` · ${formatWatchlistPrice(choice.minPrice, itemCurrency, locale)}`}
-                            </button>
+                            </Button>
                           ))}
                         </div>
                       ) : (
-                        <button
+                        <Button
                           type="button"
-                          className="btn btn-primary btn-sm rounded-pill"
+                          variant="primary"
+                          size="sm"
+                          wrap
                           onClick={() => openSizePicker(item.slug)}
                         >
                           {t('sizeRequiredCta')}
-                        </button>
+                        </Button>
                       )}
                     </div>
                   )}
@@ -2100,7 +2141,7 @@ export default function WatchlistWorkspace({
                         <span className="fw-semibold">
                           {t('bestOfferPrefix', { count: platformCount })}
                         </span>{' '}
-                        <span className="badge bg-dark rounded-pill me-1 text-white">
+                        <Badge variant="default" className="me-1">
                           {(() => {
                             const bestOfferPlatform =
                               resolveWatchlistPlatformDisplay(
@@ -2119,7 +2160,7 @@ export default function WatchlistWorkspace({
                               />
                             );
                           })()}
-                        </span>
+                        </Badge>
                         <span className="fw-medium">
                           <ContentText
                             text={bestOffer.merchant_name}
@@ -2127,9 +2168,9 @@ export default function WatchlistWorkspace({
                           />
                         </span>{' '}
                         {bestOffer.is_official_mall && (
-                          <span className="badge bg-success-subtle text-success border-success-subtle border">
+                          <Badge variant="success">
                             {t('officialMallBadge')}
-                          </span>
+                          </Badge>
                         )}
                       </div>
                       {bestOfferSafeUrl && (
@@ -2169,7 +2210,7 @@ export default function WatchlistWorkspace({
                   {isEditing && (
                     <div
                       id={inlineEditorId}
-                      className="rounded-3 bg-light d-flex align-items-center mb-3 gap-2 border p-3"
+                      className="rounded-3 bg-light d-flex align-items-center mb-3 flex-wrap gap-2 border p-3"
                     >
                       <input
                         type="number"
@@ -2209,8 +2250,11 @@ export default function WatchlistWorkspace({
                         }}
                         className="form-control form-control-sm fw-semibold"
                       />
-                      <button
+                      <Button
                         type="button"
+                        variant="primary"
+                        size="sm"
+                        wrap
                         onClick={() => void handleUpdateTarget(item)}
                         onKeyDown={(e) => {
                           if (e.key === 'Escape' && !e.defaultPrevented) {
@@ -2219,12 +2263,14 @@ export default function WatchlistWorkspace({
                             editBtnRefs.current.get(item.slug)?.focus();
                           }
                         }}
-                        className="btn btn-sm btn-primary rounded-pill px-3"
                       >
                         {t('saveBtn')}
-                      </button>
-                      <button
+                      </Button>
+                      <Button
                         type="button"
+                        variant="outline"
+                        size="sm"
+                        wrap
                         onClick={() => {
                           setEditingSlug(null);
                           editBtnRefs.current.get(item.slug)?.focus();
@@ -2236,37 +2282,36 @@ export default function WatchlistWorkspace({
                             editBtnRefs.current.get(item.slug)?.focus();
                           }
                         }}
-                        className="btn btn-sm btn-outline-secondary rounded-pill px-2"
                       >
                         {t('cancelBtn')}
-                      </button>
+                      </Button>
                     </div>
                   )}
 
                   <div className="d-flex justify-content-between align-items-center border-top mt-auto flex-wrap gap-2 pt-2">
-                    <button
+                    <Button
                       type="button"
+                      variant="outline-primary"
+                      size="sm"
+                      wrap
                       onClick={() => removeWatchlistItem(item.slug)}
-                      className="btn btn-sm btn-outline-danger rounded-pill px-3"
                     >
                       {t('removeFromWatchlistBtn')}
-                    </button>
-                    <div className="d-flex gap-2">
-                      <Link
-                        href={`${detailHref}#price-history-section`}
-                        className="btn btn-sm btn-outline-primary rounded-pill px-3"
-                      >
-                        {t('priceChartLink')}
-                      </Link>
-                      <Link
-                        href={detailHref}
-                        className="btn btn-sm btn-primary rounded-pill fw-medium px-3"
-                      >
-                        {t('viewBestSellersLink')}
-                      </Link>
+                    </Button>
+                    <div className="d-flex flex-wrap gap-2">
+                      <Button variant="outline-primary" size="sm" wrap asChild>
+                        <Link href={`${detailHref}#price-history-section`}>
+                          {t('priceChartLink')}
+                        </Link>
+                      </Button>
+                      <Button variant="primary" size="sm" wrap asChild>
+                        <Link href={detailHref}>
+                          {t('viewBestSellersLink')}
+                        </Link>
+                      </Button>
                     </div>
                   </div>
-                </div>
+                </Card>
               </div>
             );
           })}

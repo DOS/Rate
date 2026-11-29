@@ -1132,9 +1132,15 @@ async function main() {
         html.includes('data-testid="watchlist-unsubscribe-banner"'),
         `${locale}/${status}: renders unsubscribe banner`
       );
+      const dismissBtnMatch = html.match(
+        /<button\b[^>]*data-testid="watchlist-unsubscribe-dismiss-btn"[^>]*>/
+      );
       assert.ok(
-        html.includes('btn-outline-dark'),
-        `${locale}/${status}: dismiss button uses dark-theme-safe btn-outline-dark`
+        dismissBtnMatch &&
+          dismissBtnMatch[0].includes('data-slot="button"') &&
+          dismissBtnMatch[0].includes('border-border-strong') &&
+          !html.includes('btn-outline-secondary'),
+        `${locale}/${status}: dismiss button uses theme-safe shadcn outline Button (border-border-strong, never btn-outline-secondary)`
       );
       assert.equal(
         html.includes('aria-live="polite"'),

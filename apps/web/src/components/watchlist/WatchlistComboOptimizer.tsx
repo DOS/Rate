@@ -23,6 +23,9 @@ import {
 } from 'react-icons/bs';
 import { Link } from '@/lib/navigation';
 import ContentText from '@/components/elementary/ContentText';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import {
   OG_COMBO_SHIPPING_PRESETS,
   SHARE_IMAGE,
@@ -1157,36 +1160,25 @@ export default function WatchlistComboOptimizer({
 
     return (
       <div className="col-lg-6 col-12">
-        <div
+        <Card
           data-testid={
             isSingle ? 'combo-plan-single-store' : 'combo-plan-multi-store'
           }
-          className="rounded-4 d-flex flex-column h-100 p-3"
+          className="d-flex flex-column h-100 p-3"
           style={{
-            backgroundColor: 'var(--rate-bg-surface)',
-            border: isMultiWinner
-              ? '1px solid var(--rate-ink-success)'
-              : '1px solid var(--rate-glass-border)',
+            borderColor: isMultiWinner
+              ? 'var(--rate-ink-success)'
+              : 'var(--rate-glass-border)',
           }}
         >
           <div className="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
             <div>
-              <span
-                className="badge rounded-pill mb-2"
-                style={{
-                  backgroundColor: isSingle
-                    ? 'var(--rate-glass-bg)'
-                    : 'var(--rate-score-user-bg)',
-                  color: isSingle
-                    ? 'var(--rate-fg-primary)'
-                    : 'var(--rate-ink-success)',
-                  border: isSingle
-                    ? '1px solid var(--rate-border-strong)'
-                    : '1px solid var(--rate-ink-success)',
-                }}
+              <Badge
+                variant={isSingle ? 'outline' : 'success'}
+                className="mb-2"
               >
                 {isSingle ? t('comboPlanABadge') : t('comboPlanBBadge')}
-              </span>
+              </Badge>
               <h3 className="h5 fw-bold mb-1 text-white">{title}</h3>
               <p
                 className="small mb-0"
@@ -1280,19 +1272,18 @@ export default function WatchlistComboOptimizer({
                       <div className="d-flex justify-content-between align-items-start mb-2 flex-wrap gap-2">
                         <div>
                           <div className="d-flex align-items-center flex-wrap gap-2">
-                            <span
-                              className="badge bg-danger text-uppercase"
-                              lang={
-                                locale !== 'vi' &&
-                                VIETNAMESE_PLATFORMS.has(
-                                  group.platform.trim().toLowerCase()
-                                )
-                                  ? 'vi'
-                                  : undefined
-                              }
-                            >
-                              {displayPlatformLabel(group.platform)}
-                            </span>
+                            <Badge variant="brand" className="text-uppercase">
+                              {locale !== 'vi' &&
+                              VIETNAMESE_PLATFORMS.has(
+                                group.platform.trim().toLowerCase()
+                              ) ? (
+                                <span lang="vi">
+                                  {displayPlatformLabel(group.platform)}
+                                </span>
+                              ) : (
+                                displayPlatformLabel(group.platform)
+                              )}
+                            </Badge>
                             <span className="fw-semibold text-white">
                               <ContentText
                                 text={group.merchantName}
@@ -1300,31 +1291,18 @@ export default function WatchlistComboOptimizer({
                               />
                             </span>
                             {group.isOfficial && (
-                              <span
-                                className="badge rounded-pill"
-                                style={{
-                                  backgroundColor:
-                                    'var(--rate-score-expert-bg)',
-                                  color: 'var(--rate-ink-info)',
-                                  border: '1px solid var(--rate-ink-info)',
-                                }}
-                              >
+                              <Badge variant="info">
                                 {t('officialMallBadge')}
-                              </span>
+                              </Badge>
                             )}
                             {isVerifiedSafe && (
-                              <span
-                                className="badge rounded-pill d-inline-flex align-items-center gap-1"
+                              <Badge
+                                variant="success"
                                 data-testid="combo-verified-safe-badge"
-                                style={{
-                                  backgroundColor: 'var(--rate-score-user-bg)',
-                                  color: 'var(--rate-ink-success)',
-                                  border: '1px solid var(--rate-ink-success)',
-                                }}
                               >
                                 <BsShieldCheck aria-hidden="true" />
                                 {t('comboVerifiedSafeBadge')}
-                              </span>
+                              </Badge>
                             )}
                           </div>
                           <div
@@ -1392,14 +1370,20 @@ export default function WatchlistComboOptimizer({
                                   {formatPriceVnd(alloc.priceVnd, locale)}
                                 </span>
                                 {safeHref && (
-                                  <a
-                                    href={safeHref}
-                                    target="_blank"
-                                    rel="noopener noreferrer nofollow"
-                                    className="btn btn-sm btn-outline-light rounded-pill px-2 py-1"
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    wrap
+                                    asChild
                                   >
-                                    {t('comboBuyAtStoreLink')}
-                                  </a>
+                                    <a
+                                      href={safeHref}
+                                      target="_blank"
+                                      rel="noopener noreferrer nofollow"
+                                    >
+                                      {t('comboBuyAtStoreLink')}
+                                    </a>
+                                  </Button>
                                 )}
                               </div>
                             </li>
@@ -1412,7 +1396,7 @@ export default function WatchlistComboOptimizer({
               </div>
             </>
           )}
-        </div>
+        </Card>
       </div>
     );
   };
@@ -1446,17 +1430,22 @@ export default function WatchlistComboOptimizer({
 
         <div className="d-flex flex-wrap gap-2">
           {selectedSlugs.length > 0 && (
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
+              wrap
               onClick={handleClearSelection}
-              className="btn btn-sm btn-outline-light rounded-pill px-3"
               data-testid="combo-clear-btn"
             >
               {t('comboClearBtn')}
-            </button>
+            </Button>
           )}
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
+            wrap
             disabled={!ogExport.canExport}
             onClick={handleDownloadComboPng}
             title={t('comboExportOgPngTitle')}
@@ -1464,23 +1453,24 @@ export default function WatchlistComboOptimizer({
               showOgGatingHint ? `${sectionId}-og-gating-hint` : undefined
             }
             data-testid="combo-export-og-png-btn"
-            className="btn btn-sm btn-outline-light rounded-pill fw-semibold d-inline-flex align-items-center gap-1 px-3"
           >
             <BsDownload aria-hidden="true" />
             {t('comboExportOgPngBtn')}
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            variant="primary"
+            size="sm"
+            wrap
             disabled={selectedSlugs.length < COMBO_CART_MIN_ITEMS}
             onClick={() => void handleCopyShareLink()}
             data-testid="combo-copy-share-btn"
-            className="btn btn-sm btn-danger rounded-pill fw-semibold d-inline-flex align-items-center gap-1 px-3"
           >
             <BsLink45Deg aria-hidden="true" />
             {copiedShareLink
               ? t('comboCopiedShareBtn')
               : t('comboCopyShareBtn')}
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -1519,14 +1509,10 @@ export default function WatchlistComboOptimizer({
               const displayName =
                 productNameBySlug.get(slug.toLowerCase()) ?? slug;
               return (
-                <span
+                <Badge
                   key={slug}
-                  className="badge rounded-pill d-inline-flex align-items-center gap-1 px-3 py-1"
-                  style={{
-                    backgroundColor: 'var(--rate-brand-bg)',
-                    color: 'var(--rate-fg-primary)',
-                    border: '1px solid var(--rate-crimson-text)',
-                  }}
+                  variant="brand"
+                  className="text-wrap mw-100 text-start"
                 >
                   <span>{displayName}</span>
                   <button
@@ -1539,13 +1525,13 @@ export default function WatchlistComboOptimizer({
                       height: '24px',
                       minWidth: '24px',
                       minHeight: '24px',
-                      color: 'var(--rate-fg-primary)',
+                      color: 'inherit',
                       cursor: 'pointer',
                     }}
                   >
                     <BsX aria-hidden="true" />
                   </button>
-                </span>
+                </Badge>
               );
             })}
           </div>
@@ -1589,14 +1575,17 @@ export default function WatchlistComboOptimizer({
             </datalist>
           </div>
           <div className="col-md-4 col-12 d-grid">
-            <button
+            <Button
               type="submit"
+              variant="outline"
+              size="sm"
+              wrap
               disabled={selectedSlugs.length >= COMBO_CART_MAX_ITEMS}
-              className="btn btn-sm btn-outline-light rounded-pill fw-semibold d-inline-flex align-items-center justify-content-center gap-1"
+              className="w-100"
             >
               <BsPlus aria-hidden="true" />
               {t('comboAddBtn')}
-            </button>
+            </Button>
           </div>
         </form>
 
@@ -1631,22 +1620,20 @@ export default function WatchlistComboOptimizer({
                 const disabled =
                   !isSelected && selectedSlugs.length >= COMBO_CART_MAX_ITEMS;
                 return (
-                  <button
+                  <Button
                     key={cand.slug}
                     type="button"
+                    variant={isSelected ? 'primary' : 'outline'}
+                    size="sm"
+                    wrap
                     aria-pressed={isSelected}
                     disabled={disabled}
                     onClick={() => handleToggleSlug(cand.slug)}
-                    className={`btn btn-sm rounded-pill px-3 ${
-                      isSelected
-                        ? 'btn-danger fw-semibold'
-                        : 'btn-outline-light'
-                    }`}
                   >
                     {cand.name}
                     {cand.minPrice > 0 &&
                       ` (${formatPriceVnd(cand.minPrice, locale)})`}
-                  </button>
+                  </Button>
                 );
               })}
             </div>
@@ -1788,14 +1775,16 @@ export default function WatchlistComboOptimizer({
           {!ogExport.minTrustValid && (
             <div className="d-flex align-items-center justify-content-between flex-wrap gap-2">
               <span>{t('comboOgInvalidMinTrustHint', { minTrust })}</span>
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
+                wrap
                 data-testid="combo-og-snap-mintrust-btn"
                 onClick={() => applyComboUpdate({ minTrust: snappedMinTrust })}
-                className="btn btn-sm btn-outline-light rounded-pill px-2 py-1"
               >
                 {t('comboOgSnapMinTrustBtn', { target: snappedMinTrust })}
-              </button>
+              </Button>
             </div>
           )}
           {!ogExport.shippingPresetValid && (
@@ -1803,21 +1792,24 @@ export default function WatchlistComboOptimizer({
               <span>{t('comboOgInvalidShippingHint')}</span>
               <div className="d-flex flex-wrap gap-1">
                 {OG_COMBO_SHIPPING_PRESETS.map((preset) => (
-                  <button
+                  <Button
                     key={preset}
                     type="button"
+                    variant="outline"
+                    size="sm"
+                    wrap
                     data-testid={`combo-og-shipping-preset-${preset}`}
                     aria-label={formatPriceVnd(preset, locale)}
                     onClick={() => {
                       setShippingDraft(String(preset));
                       applyComboUpdate({ shippingVnd: preset });
                     }}
-                    className="btn btn-sm btn-outline-light rounded-pill rate-tabular px-2 py-1"
+                    className="rate-tabular"
                   >
                     {preset === 0
                       ? formatPriceVnd(0, locale)
                       : `${preset / 1000}k`}
-                  </button>
+                  </Button>
                 ))}
               </div>
             </div>
@@ -1870,13 +1862,15 @@ export default function WatchlistComboOptimizer({
             <BsExclamationTriangle aria-hidden="true" className="me-1" />
             {fetchError}
           </span>
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
+            wrap
             onClick={handleRetry}
-            className="btn btn-sm btn-outline-light rounded-pill px-3"
           >
             {t('comboRetryBtn')}
-          </button>
+          </Button>
         </div>
       ) : (
         result && (

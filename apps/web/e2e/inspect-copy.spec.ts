@@ -103,9 +103,108 @@ for (const [prefix, lang] of [
     await page.goto(`${prefix}/merchants/11111111-1111-4111-8111-111111111111`);
     await expect(page.locator('html')).toHaveAttribute('lang', lang);
     const badges = (
-      await page.locator('.container .badge').allInnerTexts()
+      await page
+        .locator('.container .badge, .container [data-slot="badge"]')
+        .allInnerTexts()
     ).join('\n');
     expect(badges).toMatch(/\d+\/100/);
     expect(badges).not.toMatch(/(^|\n)(Risk|Review Risk): /);
   });
 }
+
+// Phase 3B (DOS/Rate#2008): unified 8px button radius and 320px reflow across
+// /merchants, /merchants/[id], /inspect, and /watchlist (including ExportMenu
+// and open PriceWatchButton popover).
+for (const path of [
+  '/merchants',
+  '/merchants/11111111-1111-4111-8111-111111111111',
+  '/inspect',
+  '/watchlist',
+] as const) {
+  test(`${path} uses unified 8px shadcn buttons and fits 320px reflow (#2008)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    expect((await page.goto(path))?.status()).toBe(200);
+    await page.waitForLoadState('networkidle');
+
+    const buttonAudit = await page.evaluate(() => {
+      const buttons = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          'main [data-slot="button"], .container [data-slot="button"]'
+        )
+      ).filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      return {
+        count: buttons.length,
+        radii: [
+          ...new Set(buttons.map((el) => getComputedStyle(el).borderRadius)),
+        ],
+      };
+    });
+    expect(buttonAudit.count, path).toBeGreaterThan(0);
+    expect(buttonAudit.radii, path).toEqual(['8px']);
+
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.evaluate(() => document.fonts.ready);
+    const scrollWidth = await page.evaluate(
+      () => document.documentElement.scrollWidth
+    );
+    expect(scrollWidth, `${path} 320px scrollWidth`).toBeLessThanOrEqual(320);
+  });
+}
+
+test('inspect ExportMenu uses shadcn button styling and PriceWatchButton popover stays inside 320px viewport (#2008)', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  expect(
+    (
+      await page.goto(
+        `/inspect?q=${encodeURIComponent('iPhone 16 Pro Max')}`
+      )
+    )?.status()
+  ).toBe(200);
+  await expect(page.locator('.rate-stars').first()).toBeVisible();
+
+  const summary = page.locator(
+    'details.rate-export-menu summary[data-slot="button"]'
+  );
+  await expect(summary).toBeVisible();
+  const summaryRadius = await summary.evaluate(
+    (el) => getComputedStyle(el).borderRadius
+  );
+  expect(summaryRadius).toBe('8px');
+
+  // Open PriceWatchButton popover on 320px and verify buttons + viewport bounds fit.
+  const watchTrigger = page
+    .locator('[data-slot="button"][aria-controls$="-editor"]')
+    .first();
+  await expect(watchTrigger).toBeVisible();
+  await watchTrigger.scrollIntoViewIfNeeded();
+  await watchTrigger.click();
+  const popover = page.locator('[id$="-editor"][data-slot="card"]').first();
+  await expect(popover).toBeVisible();
+  const popoverMetrics = await popover.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const buttons = Array.from(
+      el.querySelectorAll<HTMLElement>('[data-slot="button"]')
+    );
+    return {
+      left: rect.left,
+      right: rect.right,
+      width: rect.width,
+      radii: [
+        ...new Set(buttons.map((b) => getComputedStyle(b).borderRadius)),
+      ],
+      scrollWidth: document.documentElement.scrollWidth,
+    };
+  });
+  expect(popoverMetrics.left).toBeGreaterThanOrEqual(0);
+  expect(popoverMetrics.right).toBeLessThanOrEqual(320);
+  expect(popoverMetrics.width).toBeLessThanOrEqual(320);
+  expect(popoverMetrics.radii).toEqual(['8px']);
+  expect(popoverMetrics.scrollWidth).toBeLessThanOrEqual(320);
+});
