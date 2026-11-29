@@ -49,7 +49,7 @@ const WIKI_DUO = 'https://en.wikipedia.org/wiki/IPhone_Duo';
  * Weights are Apple Vietnam's (17 Pro 204 g, 17 Pro Max 231 g); Wikipedia lists 206 g and
  * 233 g. Researched on 2026-11-29.
  */
-function iphone17ProMax(storageGb: 256 | 512): FlagshipDeviceSeed {
+export function iphone17ProMax(storageGb: 256 | 512 | 1024 | 2048): FlagshipDeviceSeed {
   const storage = `${storageGb}GB`;
   const colors = ['Bạc', 'Cam Vũ Trụ', 'Xanh Đậm'];
   return {
@@ -323,7 +323,7 @@ function iphoneDuo(storageGb: 256 | 512): FlagshipDeviceSeed {
   };
 }
 
-function iphone17(storageGb: 256): FlagshipDeviceSeed {
+export function iphone17(storageGb: 256 | 512): FlagshipDeviceSeed {
   const storage = `${storageGb}GB`;
   const colors = ['Đen', 'Trắng', 'Xanh Lam Khói', 'Xanh Lá Xô Thơm', 'Tím Oải Hương'];
   return {
@@ -457,7 +457,7 @@ function iphone17(storageGb: 256): FlagshipDeviceSeed {
   };
 }
 
-function iphone17Pro(storageGb: 256): FlagshipDeviceSeed {
+export function iphone17Pro(storageGb: 256 | 512 | 1024): FlagshipDeviceSeed {
   const storage = `${storageGb}GB`;
   const colors = ['Bạc', 'Cam Vũ Trụ', 'Xanh Đậm'];
   return {
@@ -594,7 +594,7 @@ function iphone17Pro(storageGb: 256): FlagshipDeviceSeed {
   };
 }
 
-function iphoneAir(storageGb: 256): FlagshipDeviceSeed {
+export function iphoneAir(storageGb: 256 | 512 | 1024): FlagshipDeviceSeed {
   const storage = `${storageGb}GB`;
   const colors = ['Đen Không Gian', 'Trắng Mây', 'Vàng Nhạt', 'Xanh Da Trời'];
   return {
