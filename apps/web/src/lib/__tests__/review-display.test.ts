@@ -1378,9 +1378,21 @@ function main() {
       ),
       `${loc}: renders concise source count badge (${expectedCountBadge})`
     );
-    assert.ok(
-      citedHtml.includes('RTINGS.com') && citedHtml.includes('Notebookcheck'),
-      `${loc}: renders cited publication names`
+    const rtingsHeadingRe = new RegExp(
+      `>${escapeRe(citationFixtures[0]!.sourceName)}<`
+    );
+    const nbcHeadingRe = new RegExp(
+      `>${escapeRe(citationFixtures[1]!.sourceName)}<`
+    );
+    assert.match(
+      citedHtml,
+      rtingsHeadingRe,
+      `${loc}: renders cited RTINGS publication name`
+    );
+    assert.match(
+      citedHtml,
+      nbcHeadingRe,
+      `${loc}: renders cited Notebookcheck publication name`
     );
     assert.ok(
       citedHtml.includes(expectedRtingsRaw) &&
@@ -1479,8 +1491,8 @@ function main() {
     });
     assert.ok(
       citationsOnlyHtml.includes('data-testid="expert-citations-list"') &&
-        citationsOnlyHtml.includes('RTINGS.com') &&
-        citationsOnlyHtml.includes('Notebookcheck'),
+        rtingsHeadingRe.test(citationsOnlyHtml) &&
+        nbcHeadingRe.test(citationsOnlyHtml),
       `${loc}: renders cited sources even when cached expertRating is null`
     );
     assert.match(
