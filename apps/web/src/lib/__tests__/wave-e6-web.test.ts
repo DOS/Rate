@@ -532,6 +532,25 @@ const fallbackCases: Array<[{ slug: string; name?: string }, string]> = [
     { slug: 'canon-rf-50mm-f1-8-stm', name: 'Canon RF 50mm f/1.8 STM' },
     'smartphones',
   ],
+  // DOS/Rate#1982 aperture-less attached lens SKU lookahead & Nikon Z6 body negative cases
+  [
+    { slug: 'fujifilm-xf23mm-r-wr', name: 'Fujifilm XF23mm R WR' },
+    'smartphones',
+  ],
+  [{ slug: 'sony-fe50mm-gm', name: 'Sony FE50mm GM' }, 'smartphones'],
+  [{ slug: 'nikon-z50mm-s', name: 'Nikon Z50mm S' }, 'smartphones'],
+  [{ slug: 'nikon-z24-70mm-s', name: 'Nikon Z24-70mm S' }, 'smartphones'],
+  [{ slug: 'canon-rf50mm-stm', name: 'Canon RF50mm STM' }, 'smartphones'],
+  [
+    { slug: 'fujifilm-gf55mm-r-wr', name: 'Fujifilm GF55mm R WR' },
+    'smartphones',
+  ],
+  [{ slug: 'sony-e50mm-oss', name: 'Sony E50mm OSS' }, 'smartphones'],
+  [{ slug: 'nikon-z6', name: 'Nikon Z6' }, 'cameras'],
+  [{ slug: 'nikon-z6-ii-body', name: 'Nikon Z6 II Body' }, 'cameras'],
+  [{ slug: 'nikon-z50', name: 'Nikon Z50' }, 'cameras'],
+  [{ slug: 'nikon-z6-24-70mm', name: 'Nikon Z6 + 24-70mm' }, 'cameras'],
+  [{ slug: 'body-nikon-z6', name: 'Body Nikon Z6' }, 'cameras'],
   // ASCII / hyphenated slug guards
   [{ slug: 'chan-de-roi-man-hinh-dell' }, 'smartphones'],
   [{ slug: 'den-treo-man-hinh-xiaomi' }, 'smartphones'],
