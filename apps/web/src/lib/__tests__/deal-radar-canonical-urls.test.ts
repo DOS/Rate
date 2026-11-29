@@ -433,6 +433,50 @@ async function main() {
   );
   assert.equal(
     resolveRadarProductHref({
+      productSlug: 'airpods-pro-2-standard',
+      categorySlug: 'earbuds',
+      itemSlug: 'airpods-pro-2',
+      variantKey: 'standard',
+      productHref: '/earbuds/airpods-pro-2-standard',
+    }),
+    '/earbuds/airpods-pro-2',
+    'resolveRadarProductHref must omit ?v=standard sentinel'
+  );
+  assert.equal(
+    resolveRadarProductHref({
+      productSlug: 'airpods-pro-2-default',
+      categorySlug: 'earbuds',
+      itemSlug: 'airpods-pro-2',
+      variantKey: 'default',
+      productHref: '/earbuds/airpods-pro-2?v=default',
+    }),
+    '/earbuds/airpods-pro-2',
+    'resolveRadarProductHref must omit ?v=default sentinel'
+  );
+  assert.equal(
+    resolveRadarProductHref({
+      productSlug: 'airpods-pro-2-unknown',
+      categorySlug: 'earbuds',
+      itemSlug: 'airpods-pro-2',
+      variantKey: 'unknown',
+      productHref: '/earbuds/airpods-pro-2?v=unknown',
+    }),
+    '/earbuds/airpods-pro-2',
+    'resolveRadarProductHref must omit ?v=unknown sentinel'
+  );
+  assert.equal(
+    resolveRadarProductHref({
+      productSlug: 'ipad-pro-m4-128gb',
+      categorySlug: 'smartphones',
+      itemSlug: 'ipad-pro-m4',
+      variantKey: '128gb',
+      productHref: '/tablets/ipad-pro-m4?v=128gb',
+    }),
+    '/tablets/ipad-pro-m4?v=128gb',
+    'resolveRadarProductHref must preserve cross-category canonical Item URL'
+  );
+  assert.equal(
+    resolveRadarProductHref({
       productSlug: 'safe-phone',
       categorySlug: 'smartphones',
       productHref: '//evil.example/hijack',
@@ -802,8 +846,54 @@ async function main() {
     }),
     '/smartphones/apple-iphone-18-pro-max?v=256gb'
   );
+  assert.equal(
+    resolveMerchantProductHref({
+      categorySlug: 'smartphones',
+      productSlug: 'ipad-pro-m4-128gb',
+      itemSlug: 'ipad-pro-m4',
+      variantKey: '128gb',
+      fallbackHref: '/tablets/ipad-pro-m4?v=128gb',
+      itemSlugBySlug: null,
+    }),
+    '/tablets/ipad-pro-m4?v=128gb',
+    'resolveMerchantProductHref must prefer canonical Item category from fallbackHref over stale master category'
+  );
+  assert.equal(
+    resolveMerchantProductHref({
+      categorySlug: 'smartphones',
+      productSlug: 'ipad-pro-m4-128gb',
+      fallbackHref: '/tablets/ipad-pro-m4?v=128gb',
+      itemSlugBySlug: {
+        'ipad-pro-m4-128gb': 'ipad-pro-m4',
+        'ipad-pro-m4': 'ipad-pro-m4',
+      },
+    }),
+    '/tablets/ipad-pro-m4?v=128gb',
+    'resolveMerchantProductHref must preserve cross-category Item category when resolved via itemSlugBySlug'
+  );
+  assert.equal(
+    resolveMerchantProductHref({
+      categorySlug: 'earbuds',
+      productSlug: 'airpods-pro-2-standard',
+      itemSlug: 'airpods-pro-2',
+      variantKey: null,
+      fallbackHref: '/earbuds/airpods-pro-2?v=standard',
+      itemSlugBySlug: null,
+    }),
+    '/earbuds/airpods-pro-2',
+    'resolveMerchantProductHref must respect explicit variantKey: null'
+  );
 
-  // 6. Source contracts on CategoryCatalogContent (/smartphones, /tablets, etc.)
+  // 6. Source contracts on CategoryCatalogContent (/smartphones, /tablets, etc.) and merchants/[id]
+  const merchantPageSrc = readFileSync(
+    join(testDir, '../../app/[locale]/merchants/[id]/page.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    merchantPageSrc.includes('resolveRadarProductHref(g)') &&
+      merchantPageSrc.includes('resolveRadarProductHref(tItem)'),
+    'merchants/[id]/page.tsx must route Deal Radar links through resolveRadarProductHref'
+  );
   const categoryPageSrc = readFileSync(
     join(testDir, '../../app/[locale]/smartphones/page.tsx'),
     'utf8'

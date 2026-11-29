@@ -279,8 +279,14 @@ export function resolveRadarProductHref(
 
   const cleanItemSlug = normalizeRadarSlug(entry.itemSlug);
   const cleanVariant = cleanVariantKey(entry.variantKey);
-  const effectiveVariant =
+  const isSentinelVariant = (key: string | null) =>
+    key === 'unknown' || key === 'standard' || key === 'default';
+  const rawEffectiveVariant =
     entry.variantKey === null ? null : (cleanVariant ?? hrefVariant);
+  const effectiveVariant =
+    rawEffectiveVariant && !isSentinelVariant(rawEffectiveVariant)
+      ? rawEffectiveVariant
+      : null;
 
   if (cleanItemSlug) {
     if (
@@ -297,7 +303,7 @@ export function resolveRadarProductHref(
       itemSlug: cleanItemSlug,
       itemCategorySlug: hrefCategory,
       variantKey: effectiveVariant,
-      variantCount: entry.variantKey === null ? 1 : effectiveVariant ? 2 : null,
+      variantCount: entry.variantKey === null || !effectiveVariant ? 1 : 2,
     });
   }
 

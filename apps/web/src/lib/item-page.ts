@@ -295,7 +295,8 @@ export function resolveCanonicalItemTarget(
         safeFallbackSlug &&
         safeItemSlug.toLowerCase() !== safeFallbackSlug.toLowerCase() &&
         rawVariantKey &&
-        rawVariantKey !== 'standard'
+        rawVariantKey !== 'standard' &&
+        rawVariantKey !== 'default'
       );
 
   const variantKey =
