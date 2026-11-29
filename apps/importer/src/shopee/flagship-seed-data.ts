@@ -30,7 +30,7 @@ export interface FlagshipDeviceSeed {
   storage_gb: number | null;
   screen_size_inch: number | null;
   battery_mah: number | null;
-  has_5g: boolean;
+  has_5g: boolean | null;
   colors: string[];
   images: string[];
   specifications: ProductSpecifications;
@@ -59,7 +59,7 @@ export const CANONICAL_BACKFILL_SPECS_BY_MODEL_KEY: Record<
     storage_gb: number | null;
     screen_size_inch: number | null;
     battery_mah: number | null;
-    has_5g: boolean;
+    has_5g: boolean | null;
     colors: string[];
     specifications: ProductSpecifications;
     key_specs: KeySpecs;

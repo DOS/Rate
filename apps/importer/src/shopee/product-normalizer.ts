@@ -1269,7 +1269,7 @@ const CANONICAL_PHONE_REGISTRY: Record<
     charging_w?: number;
     /** RAM of the storages that differ from `ram_gb` (the S26 Ultra 1TB has 16GB). */
     ram_by_storage_gb?: Readonly<Record<number, number>>;
-    has_5g: boolean;
+    has_5g: boolean | null;
     release_date: string;
     // Water and dust resistance as a source states it. Body materials are not a rating: a
     // model whose entry stated only its enclosure has none (DOS/Rate#1790).
@@ -5426,16 +5426,14 @@ export class ProductNormalizer {
     const batteryMah = isNonDeviceWave ? null : benchmarkSized ? benchmarkSized.battery_mah : null;
     // A phone or tablet title that names no 5G does not say it lacks it: unknown, not
     // false (and not true for every phone). Laptops, watches, earbuds and E1/E2/E3/E4 have no 5G
-    // (DOS/Rate#1196).
-    const has5g: boolean | null = isNonDeviceWave
-      ? false
-      : benchmark
-        ? benchmark.has_5g
-        : /\b5 ?g\b/i.test(title)
-          ? true
-          : categorySlug === 'smartphones' || categorySlug === 'tablets'
-            ? null
-            : false;
+    // (DOS/Rate#1196). If a registry entry leaves has_5g null (dual-variant tablet), fall back
+    // to title detection so 5G listings are marked true while non-5G titles stay unknown.
+    const inferred5g: boolean | null = /\b5 ?g\b/i.test(title)
+      ? true
+      : categorySlug === 'smartphones' || categorySlug === 'tablets'
+        ? null
+        : false;
+    const has5g: boolean | null = isNonDeviceWave ? false : (benchmark?.has_5g ?? inferred5g);
 
     // OS, screen, chip, battery and charging come from a registry entry or the title only:
     // a category guess ("Android 14", "IPS / OLED Anti-Glare", "Snapdragon / Dimensity",

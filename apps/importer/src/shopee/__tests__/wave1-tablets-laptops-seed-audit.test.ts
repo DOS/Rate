@@ -27,7 +27,9 @@ import {
   unsourcedSpecGroups,
 } from '../publish-predicate.js';
 import { seedMasterSpecUpdate } from '../jobs/backfill-specs.js';
-import type { ShopeeProduct } from '../types.js';
+import { EntityMatcher } from '../entity-matcher.js';
+import { AiSpecEnricher } from '../ai-spec-enricher.js';
+import type { RateSupabaseClient, ShopeeProduct } from '../types.js';
 
 const TABLET_KEYS = [
   'apple:ipad-a16:128gb',
@@ -176,7 +178,7 @@ test('storage, RAM and screen agree between columns, specs, key specs and the ke
   }
 });
 
-test('no template value #1858 retracts: tablets are Wi-Fi models, laptops have no rear camera', () => {
+test('no template value #1858 retracts: dual-variant tablets leave has_5g null, laptops have no rear camera', () => {
   const cellularDetails = [
     'bands_5g',
     'bands_4g',
@@ -190,7 +192,7 @@ test('no template value #1858 retracts: tablets are Wi-Fi models, laptops have n
   ];
   for (const seed of ALL) {
     const where = seed.model_key;
-    assert.equal(seed.has_5g, false, where);
+    assert.equal(seed.has_5g, seed.categorySlug === 'tablets' ? null : false, where);
     // Tablet keys cover Wi-Fi and Wi-Fi + Cellular listings: the group is present (the spec
     // audit requires it) but states nothing. A laptop has no cellular model.
     assert.deepEqual(
@@ -319,4 +321,93 @@ test('Items group the variants by model; each seed makes a draft spec update', (
 test('no em or en dash in any seed text', () => {
   const text = JSON.stringify(ALL);
   assert.doesNotMatch(text, /[–—]/);
+});
+
+test('DOS/Rate#2027: dual-variant tablets preserve has_5g=null while Wi-Fi-only tablets stay false and 5G phones stay true', async () => {
+  // 1. Wi-Fi-only tablet (Xiaomi Pad 7 Pro) stays false; 5G phone stays true; dual-variant
+  //    Apple Wave 1 tablet stays null (never false).
+  const wifiTablet = normalize('Xiaomi Pad 7 Pro 256GB');
+  assert.equal(wifiTablet.has_5g, false);
+
+  const dualTabletSeed = SOURCED_SEEDS_WAVE1_TABLETS.find(
+    s => s.model_key === 'apple:ipad-air-m4-11:128gb'
+  );
+  assert.ok(dualTabletSeed);
+  assert.equal(dualTabletSeed.has_5g, null);
+  assert.deepEqual(dualTabletSeed.specifications.cellular, {});
+
+  const dualTabletWifiTitle = normalize('iPad Air M4 11 inch Wi-Fi 128GB');
+  assert.equal(dualTabletWifiTitle.has_5g, null);
+  assert.deepEqual(dualTabletWifiTitle.specifications.cellular, {});
+
+  const dualTablet5gTitle = normalize('iPad Air M4 11 inch 5G 256GB');
+  assert.equal(dualTablet5gTitle.has_5g, true);
+  assert.equal(dualTablet5gTitle.specifications.cellular?.has_5g, true);
+
+  const phone5g = normalize('Apple iPhone 16 128GB');
+  assert.equal(phone5g.has_5g, true);
+  assert.equal(phone5g.specifications.cellular?.has_5g, true);
+
+  // 2. AiSpecEnricher & EntityMatcher propagate null without coercing to false.
+  const offlineEnricher = new AiSpecEnricher({ provider: 'openai', apiKey: '' });
+  const enrichedDual = await offlineEnricher.enrichCandidate(dualTabletWifiTitle);
+  assert.equal(enrichedDual.has_5g, null);
+
+  const upserts: Array<{ has_5g?: unknown; specifications?: unknown }> = [];
+  const mockDb = {
+    from(table: string) {
+      if (table === 'categories') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({ data: { id: 'cat-tablets' }, error: null }),
+            }),
+          }),
+        };
+      }
+      if (table === 'items') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: {
+                  id: 'item-ipad-air-m4-11',
+                  status: 'published',
+                  specifications: dualTabletSeed.specifications,
+                  key_specs: dualTabletSeed.key_specs,
+                  description: dualTabletSeed.description,
+                  images: [],
+                },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      }
+      return {
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({ data: null, error: null }),
+          }),
+          limit: async () => ({ data: [], error: null }),
+        }),
+        upsert(payload: Record<string, unknown>) {
+          upserts.push(payload);
+          return {
+            select: async () => ({ data: [{ id: `master-${upserts.length}` }], error: null }),
+          };
+        },
+      };
+    },
+    rpc: async () => ({ data: [], error: null }),
+  } as unknown as RateSupabaseClient;
+
+  const matcher = new EntityMatcher(mockDb, offlineEnricher, { itemModel: 'item' });
+  await matcher.resolveOrCreateMasterProduct(dualTabletWifiTitle);
+  assert.equal(upserts[0]?.has_5g, null);
+  assert.equal((upserts[0]?.specifications as ProductSpecifications)?.cellular?.has_5g, undefined);
+
+  await matcher.resolveOrCreateMasterProduct(dualTablet5gTitle);
+  assert.equal(upserts[1]?.has_5g, true);
+  assert.equal((upserts[1]?.specifications as ProductSpecifications)?.cellular?.has_5g, true);
 });

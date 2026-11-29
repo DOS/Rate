@@ -1096,3 +1096,56 @@ test('--audit-only rejects --apply in either order and never executes apply: tru
     for (const k of envKeys) if (saved[k] !== undefined) process.env[k] = saved[k];
   }
 });
+
+test('backfill preserves has_5g=null on dual-variant tablets and false/true on Wi-Fi tablets and 5G phones (#2027)', async () => {
+  const dualTabletKey = 'apple:ipad-air-m4-11:128gb';
+  const wifiTabletKey = 'xiaomi:pad-7-pro:256gb';
+  const phone5gKey = 'apple:iphone-17e:256gb';
+  const existing = {
+    [dualTabletKey]: {
+      id: 'm-dual-tablet',
+      has_5g: false,
+      specifications: { cellular: {} },
+      key_specs: {},
+    },
+    [wifiTabletKey]: {
+      id: 'm-wifi-tablet',
+      has_5g: false,
+      specifications: { cellular: { has_5g: false } },
+      key_specs: {},
+    },
+    [phone5gKey]: {
+      id: 'm-5g-phone',
+      has_5g: true,
+      specifications: { cellular: { has_5g: true } },
+      key_specs: {},
+    },
+  };
+
+  const dry = mockClient(existing);
+  const { text } = await captureLogs(() =>
+    runMasterSpecsBackfillWith(dry.client, deps(), {
+      only: [dualTabletKey, wifiTabletKey, phone5gKey],
+      expect: 3,
+    })
+  );
+  assert.match(text, /has_5g: false -> null/);
+
+  const live = mockClient(existing);
+  const { result } = await captureLogs(() =>
+    runMasterSpecsBackfillWith(live.client, deps(), {
+      only: [dualTabletKey, wifiTabletKey, phone5gKey],
+      expect: 3,
+      apply: true,
+    })
+  );
+  assert.equal(result.catalogUpdated, 3);
+  const byId = new Map(live.writes().map(w => [w.filters[0]![1], w.payload!]));
+  assert.equal(byId.get('m-dual-tablet')?.has_5g, null);
+  assert.equal(
+    (byId.get('m-dual-tablet')?.specifications as ProductSpecifications)?.cellular?.has_5g,
+    undefined
+  );
+  assert.equal(byId.get('m-wifi-tablet')?.has_5g, false);
+  assert.equal(byId.get('m-5g-phone')?.has_5g, true);
+});

@@ -2877,6 +2877,122 @@ async function testControlCharsUnavailableVerdictsAndItemRouting() {
   );
 }
 
+async function testTabletHas5gNullFallback() {
+  const { getMasterProducts } = await import('@/lib/rate-api');
+  const prevFetch = globalThis.fetch;
+  const capturedUrls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+    capturedUrls.push(url);
+    if (url.includes('/rest/v1/rpc/search_master_products')) {
+      return jsonResponse(404, { message: 'function not found' });
+    }
+    if (url.includes('/rest/v1/categories')) {
+      if (url.includes('slug=eq.')) {
+        return jsonResponse(200, { id: 'cat-tablets-2027' });
+      }
+      return jsonResponse(200, [
+        { id: 'cat-tablets-2027', name: 'Tablets', slug: 'tablets' },
+      ]);
+    }
+    if (url.includes('/rest/v1/master_products')) {
+      const allRows = [
+        {
+          id: 'tab-dual',
+          category_id: 'cat-tablets-2027',
+          brand: 'Apple',
+          model: 'iPad Air M4 11 inch',
+          model_key: 'apple:ipad-air-m4-11:128gb',
+          name: 'Apple iPad Air M4 11 inch 128GB',
+          slug: 'apple-ipad-air-m4-11-inch-128gb',
+          has_5g: null,
+          status: 'published',
+          specifications: { cellular: {} },
+          key_specs: {},
+        },
+        {
+          id: 'tab-wifi',
+          category_id: 'cat-tablets-2027',
+          brand: 'Xiaomi',
+          model: 'Pad 7 Pro',
+          model_key: 'xiaomi:pad-7-pro:256gb',
+          name: 'Xiaomi Pad 7 Pro 256GB',
+          slug: 'xiaomi-pad-7-pro-256gb',
+          has_5g: false,
+          status: 'published',
+          specifications: { cellular: { has_5g: false } },
+          key_specs: {},
+        },
+        {
+          id: 'phone-5g',
+          category_id: 'cat-tablets-2027',
+          brand: 'Apple',
+          model: 'iPhone 16',
+          model_key: 'apple:iphone-16:128gb',
+          name: 'Apple iPhone 16 128GB',
+          slug: 'apple-iphone-16-128gb',
+          has_5g: true,
+          status: 'published',
+          specifications: { cellular: { has_5g: true } },
+          key_specs: {},
+        },
+      ];
+      const filtered = url.includes('has_5g=eq.true')
+        ? allRows.filter((r) => r.has_5g === true)
+        : allRows;
+      return jsonResponse(200, filtered);
+    }
+    return jsonResponse(200, []);
+  }) as typeof fetch;
+  try {
+    const unfiltered = await getMasterProducts({ categorySlug: 'tablets' });
+    assert.deepEqual(
+      unfiltered.map((r) => [r.id, r.has_5g]),
+      [
+        ['tab-dual', null],
+        ['tab-wifi', false],
+        ['phone-5g', true],
+      ]
+    );
+    const falseFilter = await getMasterProducts({
+      categorySlug: 'tablets',
+      has5g: false,
+    });
+    assert.deepEqual(
+      falseFilter.map((r) => [r.id, r.has_5g]),
+      [
+        ['tab-dual', null],
+        ['tab-wifi', false],
+        ['phone-5g', true],
+      ]
+    );
+    const only5g = await getMasterProducts({
+      categorySlug: 'tablets',
+      has5g: true,
+    });
+    assert.deepEqual(
+      only5g.map((r) => [r.id, r.has_5g]),
+      [['phone-5g', true]]
+    );
+    assert.ok(
+      capturedUrls.some(
+        (u) =>
+          u.includes('/rest/v1/master_products') && u.includes('has_5g=eq.true')
+      )
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+  console.warn(
+    '  ✅ rate-api fallback keeps has_5g=null dual-variant tablets when unfiltered (#2027)'
+  );
+}
+
 async function main() {
   console.warn('🧪 API v1 category spec view suite (DOS/Rate#1184)');
   await testProductFilters();
@@ -2891,6 +3007,7 @@ async function main() {
   await testInspectRateLimit();
   await testExtensionRateLimit();
   await testControlCharsUnavailableVerdictsAndItemRouting();
+  await testTabletHas5gNullFallback();
 }
 
 main().catch((err) => {
