@@ -19,8 +19,10 @@ import {
   BsInfoCircle,
   BsMegaphone,
   BsPatchCheck,
+  BsPencil,
   BsRobot,
   BsStarFill,
+  BsTrash,
   BsX,
 } from 'react-icons/bs';
 import { contentLang } from '@/lib/content-lang';
@@ -58,8 +60,11 @@ import {
   blendNoteKey,
   buildReviewVoteRequestBody,
   isFilteredOutReview,
+  mergeEditedReview,
   mergeLoadedReviews,
   reviewBadgeKind,
+  sanitizeReviewTimestamp,
+  sanitizeSellerReply,
   sponsorshipBadgeKey,
   submitErrorKey,
   weightExplanationCopy,
@@ -86,6 +91,7 @@ import {
 import {
   hasSessionCookie,
   isReviewId,
+  MY_REVIEW_IDS_MAX_IDS,
   MY_REVIEW_VALUES_MAX_IDS,
   parseMyReviewValue,
   compareByQuality,
@@ -96,6 +102,7 @@ import {
   type MyReviewValue,
 } from '@/lib/review-value-display';
 import {
+  formatDate,
   formatDecimal,
   formatNumber,
   formatPercent,
@@ -148,6 +155,8 @@ export interface JReviewsSectionProps {
   defaultWriteFormOpen?: boolean;
   /** SSR/unit-test fixture override to render the report dialog open. */
   defaultReportReviewId?: string | null;
+  /** SSR/unit-test fixture override for owned community review IDs. */
+  initialMyReviewIds?: readonly string[];
 }
 
 const LEGACY_WRITE_CRITERIA_KEYS = [
@@ -613,6 +622,7 @@ export default function JReviewsSection({
   reviewCategorySlug,
   defaultWriteFormOpen = false,
   defaultReportReviewId = null,
+  initialMyReviewIds,
 }: JReviewsSectionProps) {
   const t = useTranslations('reviews');
   const tAnalyzer = useTranslations('analyzerCopy');
@@ -728,8 +738,25 @@ export default function JReviewsSection({
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<FilterTab>('all');
   const [sortMode, setSortMode] = useState<SortMode>('weight_desc');
-  // The signed-in writer's own value scores, by review id (DOS/Rate#1547).
+  // The signed-in writer's own value scores and owned community review IDs (DOS/Rate#1547, #1941).
   const [myValues, setMyValues] = useState<Record<string, MyReviewValue>>({});
+  const [myReviewIds, setMyReviewIds] = useState<Set<string>>(
+    () => new Set((initialMyReviewIds ?? []).map((id) => id.toLowerCase()))
+  );
+  const [sessionOwnedReviewIds, setSessionOwnedReviewIds] = useState<
+    Set<string>
+  >(() => new Set());
+  const [editingReviewId, setEditingReviewId] = useState<string | null>(null);
+  const [confirmDeleteReviewId, setConfirmDeleteReviewId] = useState<
+    string | null
+  >(null);
+  const [editV1Star, setEditV1Star] = useState<number>(5);
+  const [editV1Variation, setEditV1Variation] = useState<string>('');
+  const [editV1Comment, setEditV1Comment] = useState<string>('');
+  const [editV1Error, setEditV1Error] = useState<string | null>(null);
+  const [savingV1Edit, setSavingV1Edit] = useState<boolean>(false);
+  const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
+  const [mutationError, setMutationError] = useState<string | null>(null);
   const [searchKeyword, setSearchKeyword] = useState('');
   const [starFilter, setStarFilter] = useState<StarFilter>('all');
   const [selectedPointCriterion, setSelectedPointCriterion] = useState<
@@ -1084,59 +1111,110 @@ export default function JReviewsSection({
     () =>
       [
         ...new Set(
-          [...allReviews, ...activeSourceReviews]
+          [...activeSourceReviews, ...allReviews]
             .map((r) => r.id)
             .filter(isReviewId)
         ),
       ]
-        .slice(0, MY_REVIEW_VALUES_MAX_IDS)
+        .slice(0, MY_REVIEW_IDS_MAX_IDS)
         .sort()
         .join(','),
     [allReviews, activeSourceReviews]
   );
 
-  // A signed-in writer sees the value score and gaps of their own reviews
-  // (DOS/Rate#1547, D7). Visitors without a session cookie make no call and
-  // never load the Supabase client.
+  // A signed-in writer sees the value score, gaps, and edit/delete controls
+  // for their own community reviews (DOS/Rate#1547, #1941). Visitors without
+  // a session cookie make no call and never load the Supabase client.
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       // Without a session, or on any failure, no number stays on screen.
-      let next: Record<string, MyReviewValue> = {};
+      let nextValues: Record<string, MyReviewValue> = {};
+      let nextOwnedIds: Set<string> | null = null;
       try {
         const token =
           reviewIdsKey && hasSessionCookie(document.cookie)
             ? await getBrowserAccessToken()
             : null;
         if (token && !cancelled) {
-          const res = await fetch('/api/v1/rate/reviews/my-values', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({ ids: reviewIdsKey.split(',') }),
-          });
-          const payload = res.ok ? await res.json() : null;
-          for (const row of Array.isArray(payload?.values)
-            ? payload.values
+          const ids = reviewIdsKey.split(',');
+          const valueIds = ids.slice(0, MY_REVIEW_VALUES_MAX_IDS);
+          const headers = {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          };
+          const [valuesRes, myIdsRes] = await Promise.all([
+            fetch('/api/v1/rate/reviews/my-values', {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({ ids: valueIds }),
+            }),
+            fetch('/api/v1/rate/reviews/my-ids', {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({ ids }),
+            }),
+          ]);
+          const [valuesPayload, myIdsPayload] = await Promise.all([
+            valuesRes.ok ? valuesRes.json().catch(() => null) : null,
+            myIdsRes.ok ? myIdsRes.json().catch(() => null) : null,
+          ]);
+          for (const row of Array.isArray(valuesPayload?.values)
+            ? valuesPayload.values
             : []) {
             const value = parseMyReviewValue(row?.score, { gaps: row?.gaps });
             if (isReviewId(row?.id) && value) {
-              next[row.id.toLowerCase()] = value;
+              nextValues[row.id.toLowerCase()] = value;
             }
+          }
+          if (myIdsPayload?.ok && Array.isArray(myIdsPayload.ids)) {
+            nextOwnedIds = new Set(
+              myIdsPayload.ids
+                .filter(isReviewId)
+                .map((id: string) => id.toLowerCase())
+            );
           }
         }
       } catch {
         // The hint is optional; the page works without it.
-        next = {};
+        nextValues = {};
       }
-      if (!cancelled) setMyValues(next);
+      if (!cancelled) {
+        setMyValues(nextValues);
+        if (nextOwnedIds !== null) {
+          setMyReviewIds(nextOwnedIds);
+        }
+      }
     })();
     return () => {
       cancelled = true;
     };
   }, [reviewIdsKey]);
+
+  function removeReviewAcrossLists(reviewId: string) {
+    setAllReviews((prevList) => prevList.filter((r) => r.id !== reviewId));
+    setSessionAddedReviews((prevList) =>
+      prevList.filter((r) => r.id !== reviewId)
+    );
+    setStarSlices((prev) => {
+      let changed = false;
+      const next: Partial<Record<ReviewStarTier, StarSliceState>> = {};
+      for (const tier of STAR_TIERS_DESC) {
+        const slice = prev[tier];
+        if (!slice) continue;
+        if (slice.reviews.some((r) => r.id === reviewId)) {
+          changed = true;
+          next[tier] = {
+            ...slice,
+            reviews: slice.reviews.filter((r) => r.id !== reviewId),
+          };
+        } else {
+          next[tier] = slice;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }
 
   function updateReviewAcrossLists(
     reviewId: string,
@@ -1548,7 +1626,13 @@ export default function JReviewsSection({
   function handleReviewStored(newRev: ReviewItem) {
     setAllReviews((prev) => mergeLoadedReviews([newRev], prev));
     setSessionAddedReviews((prev) => mergeLoadedReviews([newRev], prev));
+    setSessionOwnedReviewIds((prev) => {
+      const next = new Set(prev);
+      next.add(newRev.id.toLowerCase());
+      return next;
+    });
     setAllKnownTotalCount((prev) => (prev !== null ? prev + 1 : null));
+    setMutationError(null);
 
     try {
       const cacheKey = `${LOCAL_REVIEWS_PREFIX}${masterProductId || productSlug || productName}`;
@@ -1578,6 +1662,174 @@ export default function JReviewsSection({
                 newRev.flag_category,
             })
     );
+  }
+
+  function startEditingReview(rev: ReviewItem) {
+    setEditingReviewId(rev.id);
+    setConfirmDeleteReviewId(null);
+    setMutationError(null);
+    setEditV1Error(null);
+    setEditV1Star(Math.max(1, Math.min(5, Math.round(rev.rating_star || 5))));
+    setEditV1Variation(rev.variation ?? '');
+    setEditV1Comment(rev.comment ?? '');
+  }
+
+  function handleReviewEdited(updatedRev: ReviewItem) {
+    updateReviewAcrossLists(updatedRev.id, (prev) =>
+      mergeEditedReview(prev, updatedRev)
+    );
+    setMyValues((prev) => {
+      const key = updatedRev.id.toLowerCase();
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    try {
+      const cacheKey = `${LOCAL_REVIEWS_PREFIX}${masterProductId || productSlug || productName}`;
+      const existingLocal = JSON.parse(
+        window.localStorage.getItem(cacheKey) || '[]'
+      );
+      if (Array.isArray(existingLocal)) {
+        const nextLocal = existingLocal.map((item: ReviewItem) =>
+          item?.id === updatedRev.id
+            ? mergeEditedReview(item, updatedRev)
+            : item
+        );
+        window.localStorage.setItem(cacheKey, JSON.stringify(nextLocal));
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    setEditingReviewId(null);
+    setMutationError(null);
+    setSubmitSuccess(t('editSuccessNotice'));
+  }
+
+  async function handleLegacyV1EditSubmit(e: React.FormEvent, rev: ReviewItem) {
+    e.preventDefault();
+    setEditV1Error(null);
+    const cleanComment = editV1Comment.trim();
+    if (cleanComment.length < 15) {
+      setEditV1Error(t('errCommentTooShort'));
+      return;
+    }
+    setSavingV1Edit(true);
+    try {
+      const trimmedVariation = editV1Variation.trim();
+      const preservedCriteria: Record<string, number> = {};
+      if (rev.criteria_ratings && typeof rev.criteria_ratings === 'object') {
+        for (const [k, rawScore] of Object.entries(rev.criteria_ratings)) {
+          if (
+            /^[a-z_]{2,32}$/.test(k) &&
+            typeof rawScore === 'number' &&
+            Number.isFinite(rawScore) &&
+            rawScore >= 1 &&
+            rawScore <= 5 &&
+            Math.round(rawScore * 2) === rawScore * 2
+          ) {
+            preservedCriteria[k] = rawScore;
+            if (Object.keys(preservedCriteria).length >= 32) break;
+          }
+        }
+      }
+      const res = await fetch(`/api/v1/rate/reviews/${rev.id}`, {
+        method: 'PATCH',
+        headers: await jsonWriteHeaders(),
+        body: JSON.stringify({
+          ...(masterProductId ? { masterProductId } : {}),
+          ratingStar: editV1Star,
+          comment: cleanComment,
+          ...(Object.keys(preservedCriteria).length > 0
+            ? { criteriaRatings: preservedCriteria }
+            : {}),
+          ...(trimmedVariation
+            ? { variation: trimmedVariation }
+            : rev.variation
+              ? { variation: '' }
+              : {}),
+        }),
+      });
+      if (res.status === 401) {
+        setEditV1Error(t('errLoginRequired'));
+        return;
+      }
+      const payload = await res.json().catch(() => null);
+      if (!res.ok || !payload?.ok || !payload?.review) {
+        setEditV1Error(t(submitErrorKey(payload?.code, 'errEditFailed')));
+        return;
+      }
+      handleReviewEdited(payload.review as ReviewItem);
+    } catch {
+      setEditV1Error(t('errNetworkFailed'));
+    } finally {
+      setSavingV1Edit(false);
+    }
+  }
+
+  async function handleConfirmDelete(reviewId: string) {
+    if (deletingIds[reviewId]) return;
+    setDeletingIds((prev) => ({ ...prev, [reviewId]: true }));
+    setMutationError(null);
+    try {
+      const res = await fetch(`/api/v1/rate/reviews/${reviewId}`, {
+        method: 'DELETE',
+        headers: await jsonWriteHeaders(),
+      });
+      if (res.status === 401) {
+        setMutationError(t('errLoginRequired'));
+        return;
+      }
+      const payload = await res.json().catch(() => null);
+      if (!res.ok || !payload?.ok) {
+        setMutationError(t(submitErrorKey(payload?.code, 'errDeleteFailed')));
+        return;
+      }
+      removeReviewAcrossLists(reviewId);
+      setAllKnownTotalCount((prev) =>
+        prev !== null ? Math.max(0, prev - 1) : null
+      );
+      const idLower = reviewId.toLowerCase();
+      setMyReviewIds((prev) => {
+        if (!prev.has(idLower)) return prev;
+        const next = new Set(prev);
+        next.delete(idLower);
+        return next;
+      });
+      setSessionOwnedReviewIds((prev) => {
+        if (!prev.has(idLower)) return prev;
+        const next = new Set(prev);
+        next.delete(idLower);
+        return next;
+      });
+      setMyValues((prev) => {
+        if (!(idLower in prev)) return prev;
+        const next = { ...prev };
+        delete next[idLower];
+        return next;
+      });
+      try {
+        const cacheKey = `${LOCAL_REVIEWS_PREFIX}${masterProductId || productSlug || productName}`;
+        const existingLocal = JSON.parse(
+          window.localStorage.getItem(cacheKey) || '[]'
+        );
+        if (Array.isArray(existingLocal)) {
+          const nextLocal = existingLocal.filter(
+            (item: ReviewItem) => item?.id !== reviewId
+          );
+          window.localStorage.setItem(cacheKey, JSON.stringify(nextLocal));
+        }
+      } catch {
+        // Ignore storage errors
+      }
+      setConfirmDeleteReviewId(null);
+      if (editingReviewId === reviewId) setEditingReviewId(null);
+      setSubmitSuccess(t('deleteSuccessNotice'));
+    } catch {
+      setMutationError(t('errNetworkFailed'));
+    } finally {
+      setDeletingIds((prev) => ({ ...prev, [reviewId]: false }));
+    }
   }
 
   const [copiedReviewsMd, setCopiedReviewsMd] = useState(false);
@@ -1695,9 +1947,7 @@ export default function JReviewsSection({
             <BsStarFill aria-hidden="true" className="text-warning" />{' '}
             {t('sectionHeading')}
           </h2>
-          <p className="text-muted small mb-0">
-            {t('sectionSubtitle', { productName })}
-          </p>
+          <p className="text-muted small mb-0">{t('sectionSubtitle')}</p>
         </div>
         <div className="d-flex align-items-center flex-wrap gap-2">
           <ExportMenu label={t('exportMenu')}>
@@ -1752,12 +2002,14 @@ export default function JReviewsSection({
               {showWriteForm ? t('closeFormBtn') : t('openWriteFormBtn')}
             </Button>
           )}
-          <Badge variant="default">{t('dualRatingStandardBadge')}</Badge>
         </div>
       </div>
 
       {submitSuccess && (
-        <div className="alert alert-success small rounded-3 d-flex justify-content-between align-items-center mb-4 px-3 py-2">
+        <div
+          className="alert alert-success small rounded-3 d-flex justify-content-between align-items-center mb-4 px-3 py-2"
+          data-testid="review-mutation-success"
+        >
           <span>
             <BsCheckCircle aria-hidden="true" className="me-1" />
             {submitSuccess}
@@ -1767,6 +2019,25 @@ export default function JReviewsSection({
             className="btn-close btn-sm"
             aria-label={t('closeAlertAria')}
             onClick={() => setSubmitSuccess(null)}
+          />
+        </div>
+      )}
+
+      {mutationError && (
+        <div
+          role="alert"
+          className="alert alert-danger small rounded-3 d-flex justify-content-between align-items-center mb-4 px-3 py-2"
+          data-testid="review-mutation-error"
+        >
+          <span>
+            <BsExclamationTriangle aria-hidden="true" className="me-1" />
+            {mutationError}
+          </span>
+          <button
+            type="button"
+            className="btn-close btn-sm"
+            aria-label={t('closeAlertAria')}
+            onClick={() => setMutationError(null)}
           />
         </div>
       )}
@@ -1989,23 +2260,29 @@ export default function JReviewsSection({
                 <StarRating
                   value={liveScores.bayesianUser}
                   count={
-                    liveScores.bayesianUser != null ? counts.authentic : null
+                    liveScores.bayesianUser != null && counts.authentic > 0
+                      ? counts.authentic
+                      : null
                   }
                   size="lg"
                   testId="jreviews-user-score"
                   // How the score is computed, kept as a tooltip (DOS/Rate#1528).
-                  title={t('basedOnAuthenticReviews', {
-                    count: counts.authentic,
-                    // The cs decimal comma, as avgScore (DOS/Rate#1411).
-                    weightSum: formatPlainNumber(
-                      liveScores.userWeightSum,
-                      locale
-                    ),
-                    avgScore:
-                      liveScores.user != null
-                        ? formatRatingValue(liveScores.user, locale, 2)
-                        : 'N/A',
-                  })}
+                  title={
+                    counts.authentic > 0
+                      ? t('basedOnAuthenticReviews', {
+                          count: counts.authentic,
+                          // The cs decimal comma, as avgScore (DOS/Rate#1411).
+                          weightSum: formatPlainNumber(
+                            liveScores.userWeightSum,
+                            locale
+                          ),
+                          avgScore:
+                            liveScores.user != null
+                              ? formatRatingValue(liveScores.user, locale, 2)
+                              : 'N/A',
+                        })
+                      : undefined
+                  }
                 />
               </div>
             </div>
@@ -2052,9 +2329,7 @@ export default function JReviewsSection({
                   {t('expertLabScoreTitle')}
                 </span>
                 {liveScores.expert == null && (
-                  <span className="rate-score-badge-expert">
-                    {t('expertPendingShort')}
-                  </span>
+                  <Badge variant="secondary">{t('expertPendingShort')}</Badge>
                 )}
               </div>
               {liveScores.expert != null ? (
@@ -2077,21 +2352,16 @@ export default function JReviewsSection({
                   </div>
                 </>
               ) : (
-                <div className="my-3">
-                  <div className="fw-semibold text-secondary small mb-1">
-                    {t('updatingLabTestsTitle')}
-                  </div>
-                  <p className="text-muted small mb-0">
-                    {t('updatingLabTestsDesc')}
-                  </p>
-                </div>
+                <p className="text-muted small mt-3 mb-0">
+                  {t('updatingLabTestsTitle')}
+                </p>
               )}
             </div>
-            <div className="small text-muted border-top mt-2 pt-2">
-              {counts.expert > 0
-                ? t('expertReviewsCountNote', { count: counts.expert })
-                : t('zeroAdDilutionNote')}
-            </div>
+            {counts.expert > 0 && (
+              <div className="small text-muted border-top mt-2 pt-2">
+                {t('expertReviewsCountNote', { count: counts.expert })}
+              </div>
+            )}
           </Card>
         </div>
       </div>
@@ -2665,6 +2935,25 @@ export default function JReviewsSection({
                     : hasRatingCriteria(effectiveCategorySlug)
                 )
               : [];
+            const idLower = rev.id.toLowerCase();
+            const isOwnReview =
+              myReviewIds.has(idLower) || sessionOwnedReviewIds.has(idLower);
+            const isEditingThis = editingReviewId === rev.id;
+            const isConfirmingDelete = confirmDeleteReviewId === rev.id;
+            const isDeletingThis = Boolean(deletingIds[rev.id]);
+            const useV2Editor =
+              hasRatingCriteria(cleanReviewCategorySlug) ||
+              rev.criteria_version != null;
+            const editedAtIso = sanitizeReviewTimestamp(rev.edited_at);
+            const sellerReply = sanitizeSellerReply(rev.seller_reply);
+            const sellerReplyAtIso = sellerReply
+              ? sanitizeReviewTimestamp(rev.seller_reply_at)
+              : null;
+            const sellerReplyDate = sellerReplyAtIso
+              ? formatDate(sellerReplyAtIso, locale, {
+                  timeZone: 'Asia/Ho_Chi_Minh',
+                })
+              : null;
             const normalizedRevCriteria = normalizeReviewCriteriaRatings(
               effectiveCategorySlug,
               rev.criteria_ratings
@@ -2794,7 +3083,214 @@ export default function JReviewsSection({
                           {t(tierKey)}
                         </Badge>
                       )}
+                      {editedAtIso && (
+                        <Badge
+                          variant="secondary"
+                          title={t('editedAtTitle', {
+                            date: formatDate(editedAtIso, locale, {
+                              timeZone: 'Asia/Ho_Chi_Minh',
+                            }),
+                          })}
+                          data-testid="review-edited-badge"
+                        >
+                          {t('editedBadge')}
+                        </Badge>
+                      )}
+                      {isOwnReview && (
+                        <div className="ms-auto d-inline-flex align-items-center gap-1">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={isDeletingThis}
+                            aria-expanded={isEditingThis}
+                            onClick={() =>
+                              isEditingThis
+                                ? setEditingReviewId(null)
+                                : startEditingReview(rev)
+                            }
+                            data-testid="review-edit-btn"
+                          >
+                            <BsPencil aria-hidden="true" />
+                            {t('editReviewBtn')}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline-primary"
+                            size="sm"
+                            disabled={isDeletingThis}
+                            aria-expanded={isConfirmingDelete}
+                            onClick={() => {
+                              setConfirmDeleteReviewId(
+                                isConfirmingDelete ? null : rev.id
+                              );
+                              setMutationError(null);
+                            }}
+                            data-testid="review-delete-btn"
+                          >
+                            <BsTrash aria-hidden="true" />
+                            {t('deleteReviewBtn')}
+                          </Button>
+                        </div>
+                      )}
                     </div>
+
+                    {isConfirmingDelete && (
+                      <div
+                        role="alertdialog"
+                        aria-label={t('deleteConfirmBtn')}
+                        className="alert alert-warning small rounded-3 mb-2 p-2 px-3"
+                        data-testid="review-delete-confirm-box"
+                      >
+                        <p className="mb-2">{t('deleteConfirmPrompt')}</p>
+                        <div className="d-flex justify-content-end gap-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={isDeletingThis}
+                            onClick={() => setConfirmDeleteReviewId(null)}
+                            data-testid="review-delete-cancel-btn"
+                          >
+                            {t('cancelEditBtn')}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="primary"
+                            size="sm"
+                            disabled={isDeletingThis}
+                            onClick={() => void handleConfirmDelete(rev.id)}
+                            data-testid="review-delete-confirm-btn"
+                          >
+                            {isDeletingThis
+                              ? t('deletingReviewBtn')
+                              : t('deleteConfirmBtn')}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+
+                    {isEditingThis && useV2Editor && (
+                      <ReviewFormV2
+                        key={`edit-${rev.id}`}
+                        masterProductId={masterProductId}
+                        productName={productName}
+                        categorySlug={
+                          cleanReviewCategorySlug ??
+                          effectiveCategorySlug ??
+                          undefined
+                        }
+                        defaultAuthorName={t('defaultAuthorName')}
+                        editingReview={{
+                          ...rev,
+                          criteria_ratings: normalizedRevCriteria as Record<
+                            string,
+                            number
+                          >,
+                        }}
+                        onStored={handleReviewEdited}
+                        onCancel={() => setEditingReviewId(null)}
+                      />
+                    )}
+
+                    {isEditingThis && !useV2Editor && (
+                      <form
+                        onSubmit={(e) => void handleLegacyV1EditSubmit(e, rev)}
+                        data-testid="review-edit-form-v1"
+                        className="border-primary border-opacity-25 rounded-3 bg-light mt-2 mb-2 border p-3"
+                      >
+                        <div className="fw-semibold small mb-2">
+                          {t('editFormHeading', { productName })}
+                        </div>
+                        {editV1Error && (
+                          <div
+                            role="alert"
+                            className="alert alert-danger small rounded-3 mb-2 px-2 py-1"
+                          >
+                            {editV1Error}
+                          </div>
+                        )}
+                        <div className="mb-2">
+                          <div
+                            className="btn-group btn-group-sm"
+                            role="group"
+                            aria-label={t('rate5CriteriaPrompt')}
+                          >
+                            {[1, 2, 3, 4, 5].map((star) => (
+                              <button
+                                key={star}
+                                type="button"
+                                aria-pressed={star === editV1Star}
+                                aria-label={`${star}/5 ★`}
+                                onClick={() => setEditV1Star(star)}
+                                className={`btn btn-sm px-2 py-0 ${
+                                  star <= editV1Star
+                                    ? 'btn-warning text-dark'
+                                    : 'btn-outline-secondary'
+                                }`}
+                              >
+                                ★
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="mb-2">
+                          <label
+                            className="form-label small fw-semibold mb-1"
+                            htmlFor={`${fieldId}-edit-var-${rev.id}`}
+                          >
+                            {t('variationLabel')}
+                          </label>
+                          <input
+                            id={`${fieldId}-edit-var-${rev.id}`}
+                            type="text"
+                            value={editV1Variation}
+                            onChange={(e) => setEditV1Variation(e.target.value)}
+                            maxLength={120}
+                            className="form-control form-control-sm rounded-3"
+                          />
+                        </div>
+                        <div className="mb-2">
+                          <label
+                            className="form-label small fw-semibold mb-1"
+                            htmlFor={`${fieldId}-edit-comment-${rev.id}`}
+                          >
+                            {t('commentLabel')}
+                          </label>
+                          <textarea
+                            id={`${fieldId}-edit-comment-${rev.id}`}
+                            rows={3}
+                            value={editV1Comment}
+                            onChange={(e) => setEditV1Comment(e.target.value)}
+                            className="form-control form-control-sm rounded-3"
+                            required
+                          />
+                        </div>
+                        <div className="d-flex justify-content-end gap-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={savingV1Edit}
+                            onClick={() => setEditingReviewId(null)}
+                            data-testid="review-edit-cancel-btn"
+                          >
+                            {t('cancelEditBtn')}
+                          </Button>
+                          <Button
+                            type="submit"
+                            variant="primary"
+                            size="sm"
+                            disabled={savingV1Edit}
+                            data-testid="review-edit-submit-btn"
+                          >
+                            {savingV1Edit
+                              ? t('savingEditBtn')
+                              : t('saveEditBtn')}
+                          </Button>
+                        </div>
+                      </form>
+                    )}
 
                     {/* The writer's own number and what would raise it; the
                         public sees only the tier (DOS/Rate#1547, D7). */}
@@ -2860,6 +3356,37 @@ export default function JReviewsSection({
                         rev.author_name.trim() || t('roleBuyerBadge')
                       }
                     />
+
+                    {/* Verified Seller Reply */}
+                    {sellerReply && (
+                      <div
+                        className="rounded-3 bg-light small text-dark mb-2 border p-2 px-3"
+                        data-testid="review-seller-reply"
+                      >
+                        <div className="d-flex justify-content-between align-items-center fw-semibold text-primary mb-1 flex-wrap gap-2">
+                          <span className="d-inline-flex align-items-center gap-1">
+                            <BsPatchCheck aria-hidden="true" />
+                            {t('sellerReplyHeading')}
+                          </span>
+                          {sellerReplyDate && (
+                            <span
+                              className="text-muted fw-normal"
+                              style={{ fontSize: '0.75rem' }}
+                              data-testid="review-seller-reply-date"
+                            >
+                              {sellerReplyDate}
+                            </span>
+                          )}
+                        </div>
+                        <p
+                          className="lh-base mb-0"
+                          style={{ whiteSpace: 'pre-line' }}
+                          lang={contentLang(sellerReply, locale)}
+                        >
+                          {sellerReply}
+                        </p>
+                      </div>
+                    )}
 
                     {/* AI Flag Reason Transparency Note */}
                     {rev.reason && (

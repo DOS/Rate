@@ -1151,6 +1151,117 @@ function main() {
     else process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 = prevV2;
   }
 
+  // DOS/Rate#2009: Simplified review & score copy across vi/en/cs, zero Rate Lab
+  // branding, hidden (0) count on user score card, no duplicate header badge,
+  // and concise 1-line empty expert card with secondary shadcn Badge.
+  for (const [loc, raw] of [
+    ['vi', viMessages],
+    ['en', enMessages],
+    ['cs', csMessages],
+  ] as const) {
+    const serialized = JSON.stringify(raw);
+    assert.equal(
+      /Rate Lab|lab expert/i.test(serialized),
+      false,
+      `${loc}.json must not contain fabricated "Rate Lab" or "lab expert" branding (#2009)`
+    );
+    assert.equal(
+      /[\u2013\u2014]/.test(JSON.stringify(raw.reviews)),
+      false,
+      `${loc}.reviews must not contain en-dash or em-dash (#2009)`
+    );
+    const reviewRecord = raw.reviews as Record<string, string>;
+    for (const removedKey of [
+      'dualRatingStandardBadge',
+      'updatingLabTestsDesc',
+      'zeroAdDilutionNote',
+    ]) {
+      assert.equal(
+        removedKey in reviewRecord,
+        false,
+        `${loc}.reviews must drop unused dead key ${removedKey} (#2009)`
+      );
+    }
+
+    const emptyExpertZeroAuthHtml = renderReviewsSection(loc, {
+      ratingScore: 4.8,
+      averageRating: 4.8,
+      userRatingWeighted: 4.8,
+      expertRating: null,
+      authenticReviewCount: 0,
+      reviews: [],
+    });
+    const dict = raw.reviews;
+    assert.ok(
+      emptyExpertZeroAuthHtml.includes(dict.sectionHeading),
+      `${loc}: renders concise sectionHeading`
+    );
+    assert.ok(
+      emptyExpertZeroAuthHtml.includes(dict.sectionSubtitle),
+      `${loc}: renders concise sectionSubtitle`
+    );
+    assert.equal(
+      emptyExpertZeroAuthHtml.includes('rate-score-badge-expert'),
+      false,
+      `${loc}: replaces legacy .rate-score-badge-expert pill with shadcn secondary Badge`
+    );
+    assert.ok(
+      emptyExpertZeroAuthHtml.includes(dict.updatingLabTestsTitle),
+      `${loc}: renders single concise empty-expert line`
+    );
+    const userScoreZeroMatch = emptyExpertZeroAuthHtml.match(
+      /data-testid="jreviews-user-score"[\s\S]*?<\/div>/
+    );
+    assert.ok(
+      userScoreZeroMatch,
+      `${loc}: renders jreviews-user-score container`
+    );
+    assert.ok(
+      userScoreZeroMatch[0].includes('rate-stars-value'),
+      `${loc}: renders star score value when ratingScore is present`
+    );
+    assert.equal(
+      userScoreZeroMatch[0].includes('rate-stars-count'),
+      false,
+      `${loc}: hides (0) review count beside score when authenticReviewCount === 0`
+    );
+    assert.equal(
+      userScoreZeroMatch[0].includes('visually-hidden'),
+      false,
+      `${loc}: omits 0-review visually-hidden tooltip when authenticReviewCount === 0`
+    );
+
+    // Positive control: authenticReviewCount > 0 renders both score and count.
+    const positiveAuthHtml = renderReviewsSection(loc, {
+      ratingScore: 4.8,
+      averageRating: 4.8,
+      userRatingWeighted: 4.8,
+      expertRating: null,
+      authenticReviewCount: 3,
+      reviews: [
+        makeReview('pos-1', {}),
+        makeReview('pos-2', {}),
+        makeReview('pos-3', {}),
+      ],
+    });
+    const userScorePositiveMatch = positiveAuthHtml.match(
+      /data-testid="jreviews-user-score"[\s\S]*?<\/div>/
+    );
+    assert.ok(
+      userScorePositiveMatch,
+      `${loc}: renders jreviews-user-score container (positive control)`
+    );
+    assert.ok(
+      userScorePositiveMatch[0].includes('rate-stars-value'),
+      `${loc}: renders star score value (positive control)`
+    );
+    assert.ok(
+      userScorePositiveMatch[0].includes('rate-stars-count') &&
+        userScorePositiveMatch[0].includes('(3)'),
+      `${loc}: renders (3) review count when authenticReviewCount === 3`
+    );
+  }
+
   console.warn('✅ Review display suite passed');
 }
 

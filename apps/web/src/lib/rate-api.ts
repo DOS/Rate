@@ -18,7 +18,13 @@ import {
 } from '@/lib/locale-format';
 import { timeStep } from '@/lib/server-timing';
 import { rankModelCandidates } from '@/lib/model-match';
-import { isFilteredOutReview, isPendingReview } from '@/lib/review-display';
+import {
+  extractWriterReviewPoints,
+  isFilteredOutReview,
+  isPendingReview,
+  sanitizeReviewTimestamp,
+  sanitizeSellerReply,
+} from '@/lib/review-display';
 import {
   compareReviewOrderDesc,
   encodeReviewCursor,
@@ -1764,16 +1770,22 @@ interface RawReviewRow {
   id: string;
   author_name?: string | null;
   rating_star?: number | string | null;
+  rating_exact?: number | string | null;
   comment?: string | null;
   variation?: string | null;
   images?: unknown;
   created_at: string;
+  edited_at?: string | null;
+  seller_reply?: string | null;
+  seller_reply_at?: string | null;
+  origin?: string | null;
   reviewer_type?: string | null;
   upvotes?: number | string | null;
   downvotes?: number | string | null;
   report_count?: number | string | null;
   helpfulness_weight?: number | string | null;
   criteria_ratings?: Record<string, number> | null;
+  criteria_version?: number | null;
   review_flags?: RawReviewFlagRow | RawReviewFlagRow[] | null;
   /** The form v2 verdict line; the analyzer's verdict is in review_flags. */
   verdict?: string | null;
@@ -1948,13 +1960,29 @@ function mapRawReviewRowToItem(r: RawReviewRow): ReviewItem {
           includeInRating,
         });
 
+  const writerPoints = extractWriterReviewPoints(r.review_points);
+  const rawExact = r.rating_exact != null ? Number(r.rating_exact) : Number.NaN;
+  const sellerReply = sanitizeSellerReply(r.seller_reply);
+  const sellerReplyAt = sellerReply
+    ? sanitizeReviewTimestamp(r.seller_reply_at)
+    : null;
+  const editedAt = sanitizeReviewTimestamp(r.edited_at);
+
   const item: ReviewItem = {
     id: r.id,
     author_name: r.author_name || 'Khách hàng',
     rating_star: Number(r.rating_star || 5),
+    rating_exact:
+      Number.isFinite(rawExact) && rawExact >= 1 && rawExact <= 5
+        ? rawExact
+        : null,
     comment: r.comment || '',
     variation: r.variation || null,
     created_at: r.created_at,
+    edited_at: editedAt,
+    seller_reply: sellerReply,
+    seller_reply_at: sellerReplyAt,
+    origin: r.origin === 'community' || r.origin === 'crawl' ? r.origin : null,
     reviewer_type: r.reviewer_type === 'expert' ? 'expert' : 'user',
     upvotes,
     downvotes,
@@ -1962,6 +1990,11 @@ function mapRawReviewRowToItem(r: RawReviewRow): ReviewItem {
     helpfulness_weight: includeInRating ? computedWeight : 0,
     include_in_rating: includeInRating,
     criteria_ratings: r.criteria_ratings || {},
+    criteria_version:
+      typeof r.criteria_version === 'number' &&
+      Number.isInteger(r.criteria_version)
+        ? r.criteria_version
+        : null,
     verdict,
     fake_probability:
       vf?.fake_probability != null ? Number(vf.fake_probability) : null,
@@ -1970,6 +2003,14 @@ function mapRawReviewRowToItem(r: RawReviewRow): ReviewItem {
     signals: vf?.signals || null,
     images: sanitizeReviewImages(r.images),
     value_tier: parseReviewValueTier(r.value_tier),
+    ...(typeof r.verdict === 'string' && r.verdict.trim()
+      ? { writer_verdict: r.verdict.trim() }
+      : {}),
+    ...(writerPoints.pros.length > 0 ? { writer_pros: writerPoints.pros } : {}),
+    ...(writerPoints.cons.length > 0 ? { writer_cons: writerPoints.cons } : {}),
+    ...(Object.keys(writerPoints.criterionPoints).length > 0
+      ? { writer_criterion_points: writerPoints.criterionPoints }
+      : {}),
   };
   item.trust_assessment = evaluateReviewTrustAssessment(item, {
     verdict: r.verdict,

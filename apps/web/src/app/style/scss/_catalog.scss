@@ -62,23 +62,6 @@
     }
   }
 
-  summary:where(:not([data-slot])) {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-    padding: 0.375rem 0.75rem;
-    font-size: 0.875rem;
-    font-weight: 600;
-    color: var(--rate-fg-paragraph);
-    cursor: pointer;
-    border: 1px solid var(--rate-border-strong);
-    border-radius: var(--rate-radius-btn);
-
-    &:hover {
-      color: var(--rate-fg-primary);
-    }
-  }
-
   &[open] summary {
     color: var(--rate-fg-primary);
     background-color: var(--rate-bg-elevated);

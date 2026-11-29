@@ -103,6 +103,7 @@ export interface ValueReviewRow {
   upvotes: number | null;
   downvotes: number | null;
   value_tier: string | null;
+  edited_at?: string | null;
   review_flags: FlagRow | FlagRow[] | null;
 }
 
@@ -139,12 +140,13 @@ export interface ReviewValueWrite {
   id: string;
   score: number;
   breakdown: ReviewValue;
+  edited_at?: string | null;
 }
 
 const REVIEW_COLUMNS =
   'id, product_id, origin, reviewer_type, helpfulness_weight, rating_star, rating_exact, ' +
   'comment, verdict, criteria_ratings, images, is_verified_buyer, upvotes, downvotes, ' +
-  'value_tier, review_flags(include_in_rating, verdict, flag_category)';
+  'value_tier, edited_at, review_flags(include_in_rating, verdict, flag_category)';
 
 /** Reviews the job scores: crawled or community, never seed or test data. */
 const SCORED_REVIEW_ORIGINS = ['crawl', 'community'];
@@ -275,11 +277,15 @@ function canonical(value: unknown): string {
  * reviews in one or two batches refresh it once or twice, not once per
  * batch. The writer still locks each batch in review id order.
  */
+const normalizeEditedAt = (value: unknown): string | null =>
+  typeof value === 'string' && value.trim() ? value.trim() : null;
+
 export function changedValues(
   values: ReadonlyMap<string, ReviewValue>,
   stored: readonly StoredValueRow[],
   tierById: ReadonlyMap<string, string | null>,
-  masterById: ReadonlyMap<string, string | null> = new Map()
+  masterById: ReadonlyMap<string, string | null> = new Map(),
+  editedAtById: ReadonlyMap<string, string | null> = new Map()
 ): ReviewValueWrite[] {
   const storedById = new Map(stored.map(row => [row.review_id, row]));
   const out: ReviewValueWrite[] = [];
@@ -290,7 +296,14 @@ export function changedValues(
       Number(row.value_score) === value.score &&
       canonical(row.value_breakdown) === canonical(value) &&
       (tierById.get(id) ?? null) === value.tier;
-    if (!same) out.push({ id, score: value.score, breakdown: value });
+    if (!same) {
+      out.push({
+        id,
+        score: value.score,
+        breakdown: value,
+        edited_at: normalizeEditedAt(editedAtById.get(id)),
+      });
+    }
   }
   const order = (row: ReviewValueWrite) => `${masterById.get(row.id) ?? '~'}|${row.id}`;
   return out.sort((a, b) => (order(a) < order(b) ? -1 : order(a) > order(b) ? 1 : 0));
@@ -717,7 +730,8 @@ export async function runReviewValuesJob(
     values,
     stored,
     new Map(reviews.map(r => [r.id, r.value_tier])),
-    new Map(reviews.map(r => [r.id, masterOfListing.get(r.product_id) ?? null]))
+    new Map(reviews.map(r => [r.id, masterOfListing.get(r.product_id) ?? null])),
+    new Map(reviews.map(r => [r.id, normalizeEditedAt(r.edited_at)]))
   );
   const batches = batchValues(changed);
   logger.info(

@@ -143,13 +143,18 @@ export interface MyReviewValue {
 
 /** At most this many ids per call, as `rate.my_review_values` allows. */
 export const MY_REVIEW_VALUES_MAX_IDS = 100;
+/** At most this many ids per call, as `rate.my_review_ids` allows. */
+export const MY_REVIEW_IDS_MAX_IDS = 200;
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** The distinct review ids of a request, null when any is not a uuid. */
-export function parseReviewIds(raw: unknown): string[] | null {
-  if (!Array.isArray(raw) || raw.length > MY_REVIEW_VALUES_MAX_IDS) {
+export function parseReviewIds(
+  raw: unknown,
+  maxIds = MY_REVIEW_VALUES_MAX_IDS
+): string[] | null {
+  if (!Array.isArray(raw) || raw.length > maxIds) {
     return null;
   }
   const ids = new Set<string>();

@@ -24,6 +24,7 @@ import {
   toggleCompareTrayItem,
 } from '../../components/compare/compare-tray';
 import PriceWatchButton, {
+  computeClampedPriceWatchPopoverLeft,
   handlePriceWatchInputKeyDown,
   handlePriceWatchPopoverEscape,
   handleScopedPriceWatchPopoverEscape,
@@ -553,8 +554,8 @@ function main() {
     );
     assert.match(
       openBtnHtml,
-      new RegExp(`<div id="${escapeRegExp(triggerMatch[1])}"(\\s|>)`),
-      `${locale}: open PriceWatchButton mounts popover matching aria-controls`
+      new RegExp(`<div\\b[^>]*\\bid="${escapeRegExp(triggerMatch[1])}"(\\s|>)`),
+      `${locale}: open PriceWatchButton mounts Card popover matching aria-controls`
     );
 
     const expectedInputLabel = escapeHtmlAttr(
@@ -576,6 +577,54 @@ function main() {
       ),
       `${locale}: PriceWatchButton associates <input type="number"> with <label for>`
     );
+  }
+
+  // 2a. PriceWatchButton popover horizontal clamping stays within viewport on 320px/360px/1280px (#2008)
+  {
+    const phone320Left = computeClampedPriceWatchPopoverLeft({
+      containerLeft: 24,
+      containerRight: 180,
+      popoverWidth: 288,
+      viewportWidth: 320,
+    });
+    assert.equal(phone320Left, -16);
+    assert.ok(24 + phone320Left >= 8 && 24 + phone320Left + 288 <= 312);
+
+    const phone360Left = computeClampedPriceWatchPopoverLeft({
+      containerLeft: 16,
+      containerRight: 170,
+      popoverWidth: 310,
+      viewportWidth: 360,
+    });
+    assert.equal(phone360Left, -8);
+    assert.ok(16 + phone360Left >= 8 && 16 + phone360Left + 310 <= 352);
+
+    const phone320Right = computeClampedPriceWatchPopoverLeft({
+      containerLeft: 150,
+      containerRight: 304,
+      popoverWidth: 288,
+      viewportWidth: 320,
+    });
+    assert.equal(phone320Right, -134);
+    assert.ok(150 + phone320Right >= 8 && 150 + phone320Right + 288 <= 312);
+
+    const desktopRight = computeClampedPriceWatchPopoverLeft({
+      containerLeft: 900,
+      containerRight: 1080,
+      popoverWidth: 310,
+      viewportWidth: 1280,
+    });
+    assert.equal(desktopRight, -130);
+    assert.equal(900 + desktopRight + 310, 1080);
+
+    const desktopEdgeRight = computeClampedPriceWatchPopoverLeft({
+      containerLeft: 1100,
+      containerRight: 1278,
+      popoverWidth: 310,
+      viewportWidth: 1280,
+    });
+    assert.equal(desktopEdgeRight, -138);
+    assert.equal(1100 + desktopEdgeRight + 310, 1272);
   }
 
   // 2b. PriceWatchButton propagates credit-cards yearly suffix & explicit priceUnit override (#1968)

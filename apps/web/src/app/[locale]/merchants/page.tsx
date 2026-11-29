@@ -24,6 +24,8 @@ import {
   type MerchantDirectoryPage,
 } from '@/lib/merchant-directory';
 import ClientMessages from '@/components/providers/ClientMessages';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 
 // Cached: the page ships the unfiltered first page, and the explorer applies
 // ?q= / ?platform= / ?official= / ?sort= in the browser through the
@@ -199,11 +201,14 @@ export default async function MerchantsDirectoryPage({
             </nav>
 
             {/* Dual Risk Score Explanation Banner */}
-            <div className="card rounded-4 bg-light mb-4 border-0 p-4 shadow-sm">
+            <Card tone="elevated" className="mb-4 p-4 shadow-sm">
               <div className="row g-3 align-items-center">
                 <div className="col-lg-8">
                   <h2 className="h5 fw-bold d-flex align-items-center mb-1 gap-2">
-                    <BsShieldCheck className="text-primary" />
+                    <BsShieldCheck
+                      aria-hidden="true"
+                      className="text-primary"
+                    />
                     {t('dualEngineTitle')}
                   </h2>
                   <p className="text-muted small mb-0">
@@ -213,22 +218,18 @@ export default async function MerchantsDirectoryPage({
                   </p>
                 </div>
                 <div className="col-lg-4 text-lg-end d-flex justify-content-lg-end flex-wrap gap-2">
-                  <Link
-                    href="/inspect"
-                    className="btn btn-danger rounded-pill fw-medium btn-sm px-3"
-                  >
-                    <BsSearch aria-hidden="true" className="me-1" />
-                    {t('inspectUrlBtn')}
-                  </Link>
-                  <Link
-                    href="/smartphones"
-                    className="btn btn-outline-primary rounded-pill fw-medium btn-sm px-3"
-                  >
-                    {t('browseProductsBtn')}
-                  </Link>
+                  <Button variant="primary" size="sm" wrap asChild>
+                    <Link href="/inspect">
+                      <BsSearch aria-hidden="true" />
+                      {t('inspectUrlBtn')}
+                    </Link>
+                  </Button>
+                  <Button variant="outline-primary" size="sm" wrap asChild>
+                    <Link href="/smartphones">{t('browseProductsBtn')}</Link>
+                  </Button>
                 </div>
               </div>
-            </div>
+            </Card>
 
             <MerchantDirectoryExplorer
               initialPage={initialPage}

@@ -1,5 +1,17 @@
+import { z } from 'zod';
+import type { Json } from '@repo/shared-data';
 import type { CriteriaRatings } from '@repo/shared-data/rules';
-import { getRatingCriteriaVersion } from '@repo/shared-data/rules';
+import { getRatingCriteriaVersion, storedPoint } from '@repo/shared-data/rules';
+import {
+  evaluateReviewTrustAssessment,
+  sanitizeReviewImages,
+  type ReviewFlagCategory,
+  type ReviewItem,
+} from '@/lib/rate-domain-core';
+import {
+  sanitizeReviewTimestamp,
+  sanitizeSellerReply,
+} from '@/lib/review-display';
 import {
   reviewV2Errors,
   reviewV2Star,
@@ -9,7 +21,354 @@ import {
 import {
   isMissingRpcError,
   type AuthenticatedRateRequest,
+  type RpcRejection,
 } from './request-auth';
+
+export const LEGACY_CRITERIA_KEYS = [
+  'screen',
+  'performance',
+  'camera',
+  'battery',
+  'value',
+] as const;
+
+export const stripControls = (s: string) =>
+  s
+    .replace(/\r\n?/g, '\n')
+    .replace(/[^\P{Cc}\n]+/gu, '')
+    .trim();
+
+/** One line: control characters and line breaks become spaces. */
+export const oneLine = (s: string) =>
+  s
+    .replace(/\p{Cc}+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+// Generous caps against an oversized body; the real limits are the D5 rules
+// in reviewV2Errors, which name the field that breaks them.
+export const V2Line = z.string().max(600).transform(oneLine);
+export const V2Lines = z.array(V2Line).max(20);
+
+const FLAG_CATEGORIES = new Set<ReviewFlagCategory>([
+  'authentic',
+  'low_value_coin_spam',
+  'seeding_fake',
+  'competitor_sabotage',
+  'review_bombing',
+]);
+
+// SQLSTATEs raised deliberately by rate.submit_community_review[_v2] and
+// rate.edit_community_review / rate.delete_community_review.
+export const REVIEW_RPC_REJECTIONS: Record<string, RpcRejection> = {
+  // invalid length / stars / product id
+  '22023': {
+    status: 400,
+    code: 'REJECTED',
+    error: 'Dữ liệu đánh giá không hợp lệ.',
+  },
+  // no linked retail listing for this master product / place
+  P0002: {
+    status: 422,
+    code: 'NO_LINKED_LISTING',
+    error: 'Mục này chưa có nơi bán hoặc listing liên kết để gắn đánh giá.',
+  },
+  // not signed in, anonymous sign-in, or not the review author
+  '42501': {
+    status: 403,
+    code: 'FORBIDDEN',
+    error: 'Bạn cần đăng nhập bằng tài khoản thật để thực hiện thao tác này.',
+  },
+  // one review per user and product
+  '23505': {
+    status: 409,
+    code: 'DUPLICATE_REVIEW',
+    error: 'Bạn đã gửi đánh giá cho sản phẩm này.',
+  },
+  // more than 5 reviews in 24h (active + deleted submissions)
+  '54000': {
+    status: 429,
+    code: 'RATE_LIMIT_EXCEEDED',
+    error: 'Bạn đã gửi quá 5 đánh giá trong 24 giờ, vui lòng thử lại sau.',
+  },
+};
+
+export function asNumber(value: unknown, fallback: number): number {
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'boolean' ||
+    (typeof value === 'string' && !value.trim())
+  ) {
+    return fallback;
+  }
+  const n = typeof value === 'number' ? value : Number(String(value).trim());
+  return Number.isFinite(n) ? n : fallback;
+}
+
+export function toSafeCount(value: unknown): number {
+  const n = asNumber(value, 0);
+  return n > 0 ? Math.min(100_000_000, Math.floor(n)) : 0;
+}
+
+export function sanitizeLegacyCriteria(
+  raw: Record<string, unknown> | undefined
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const key of LEGACY_CRITERIA_KEYS) {
+    const val = asNumber(raw[key], NaN);
+    if (Number.isFinite(val) && val >= 1 && val <= 5) {
+      out[key] = Math.round(val * 10) / 10;
+    }
+  }
+  return out;
+}
+
+/** Stored v2 criterion stars: valid criterion keys, 1 to 5. */
+export function v2StoredCriteria(raw: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [key, value] of Object.entries(raw).slice(0, 32)) {
+    if (!/^[a-z][a-z_]{1,31}$/.test(key)) continue;
+    const star = asNumber(value, NaN);
+    if (Number.isFinite(star) && star >= 1 && star <= 5) out[key] = star;
+  }
+  return out;
+}
+
+/**
+ * Builds the response item from what rate.submit_community_review[_v2] or
+ * rate.edit_community_review stored, so the verdict and weight shown to the
+ * user are the ones the database applied.
+ */
+export function toReviewItem(
+  record: Record<string, unknown>,
+  criteria: Record<string, number>
+): ReviewItem {
+  const safeRecord =
+    record && typeof record === 'object' && !Array.isArray(record)
+      ? record
+      : {};
+  const safeFallbackCriteria =
+    criteria && typeof criteria === 'object' && !Array.isArray(criteria)
+      ? sanitizeLegacyCriteria(criteria)
+      : {};
+  const verdict = safeRecord.verdict;
+  const flag = safeRecord.flag_category as ReviewFlagCategory;
+  const rawStar = asNumber(safeRecord.rating_star, 5);
+  const clampedStar =
+    rawStar > 0 ? Math.max(1, Math.min(5, Math.round(rawStar))) : 0;
+  const clampedWeight = Math.max(
+    0,
+    Math.min(10, asNumber(safeRecord.helpfulness_weight, 0))
+  );
+  const sanitizedRecordCriteria =
+    safeRecord.criteria_ratings &&
+    typeof safeRecord.criteria_ratings === 'object' &&
+    !Array.isArray(safeRecord.criteria_ratings)
+      ? sanitizeLegacyCriteria(
+          safeRecord.criteria_ratings as Record<string, unknown>
+        )
+      : {};
+  const effectiveCriteria =
+    Object.keys(sanitizedRecordCriteria).length > 0
+      ? sanitizedRecordCriteria
+      : safeFallbackCriteria;
+  const rawCreatedAt =
+    typeof safeRecord.created_at === 'string'
+      ? safeRecord.created_at.replace(/\p{Cc}+/gu, '').trim()
+      : '';
+  const createdMs =
+    rawCreatedAt && rawCreatedAt.length <= 64 ? Date.parse(rawCreatedAt) : NaN;
+  const createdAt =
+    Number.isFinite(createdMs) && createdMs > 0
+      ? rawCreatedAt
+      : new Date().toISOString();
+  const cleanComment =
+    typeof safeRecord.comment === 'string'
+      ? safeRecord.comment
+          .replace(/\r\n?/g, '\n')
+          .replace(/[^\P{Cc}\n]+/gu, '')
+          .trim()
+          .slice(0, 3000)
+      : '';
+  const cleanVariation =
+    typeof safeRecord.variation === 'string'
+      ? safeRecord.variation
+          .replace(/\p{Cc}+/gu, '')
+          .trim()
+          .slice(0, 120) || null
+      : null;
+  const cleanReason =
+    typeof safeRecord.reason === 'string'
+      ? safeRecord.reason
+          .replace(/\p{Cc}+/gu, '')
+          .trim()
+          .slice(0, 500) || null
+      : null;
+  const rawFakeProb = asNumber(safeRecord.fake_probability, NaN);
+  const rawExact = asNumber(safeRecord.rating_exact, NaN);
+  const editedAt = sanitizeReviewTimestamp(safeRecord.edited_at);
+  const sellerReply = sanitizeSellerReply(safeRecord.seller_reply);
+  const sellerReplyAt = sellerReply
+    ? sanitizeReviewTimestamp(safeRecord.seller_reply_at)
+    : null;
+  const writerVerdict =
+    typeof safeRecord.writer_verdict === 'string'
+      ? safeRecord.writer_verdict.trim() || null
+      : null;
+  const criteriaVersion =
+    typeof safeRecord.criteria_version === 'number' &&
+    Number.isInteger(safeRecord.criteria_version)
+      ? safeRecord.criteria_version
+      : null;
+
+  return {
+    id:
+      typeof safeRecord.id === 'string' ||
+      (typeof safeRecord.id === 'number' && Number.isFinite(safeRecord.id))
+        ? String(safeRecord.id)
+            .replace(/\p{Cc}+/gu, '')
+            .trim()
+            .slice(0, 120)
+        : '',
+    author_name:
+      typeof safeRecord.author_name === 'string'
+        ? safeRecord.author_name
+            .replace(/\p{Cc}+/gu, '')
+            .trim()
+            .slice(0, 80)
+        : '',
+    rating_star: clampedStar,
+    ...(Number.isFinite(rawExact) && rawExact >= 1 && rawExact <= 5
+      ? { rating_exact: rawExact }
+      : {}),
+    comment: cleanComment,
+    variation: cleanVariation,
+    created_at: createdAt,
+    ...(editedAt !== null ? { edited_at: editedAt } : {}),
+    ...(sellerReply !== null ? { seller_reply: sellerReply } : {}),
+    ...(sellerReplyAt !== null ? { seller_reply_at: sellerReplyAt } : {}),
+    ...(safeRecord.origin === 'community' || safeRecord.origin === 'crawl'
+      ? { origin: safeRecord.origin }
+      : {}),
+    reviewer_type: safeRecord.reviewer_type === 'expert' ? 'expert' : 'user',
+    upvotes: toSafeCount(safeRecord.upvotes),
+    downvotes: toSafeCount(safeRecord.downvotes),
+    report_count: toSafeCount(safeRecord.report_count),
+    helpfulness_weight: clampedWeight,
+    include_in_rating: safeRecord.include_in_rating === true,
+    criteria_ratings: effectiveCriteria,
+    ...(criteriaVersion !== null ? { criteria_version: criteriaVersion } : {}),
+    verdict:
+      verdict === 'authentic' ||
+      verdict === 'suspicious' ||
+      verdict === 'fake' ||
+      verdict === 'unanalyzed'
+        ? verdict
+        : null,
+    fake_probability: Number.isFinite(rawFakeProb)
+      ? Math.max(0, Math.min(1, rawFakeProb))
+      : null,
+    flag_category: FLAG_CATEGORIES.has(flag) ? flag : 'authentic',
+    reason: cleanReason,
+    images: sanitizeReviewImages(safeRecord.images),
+    signals: {
+      source: 'rate_community_jreviews',
+      criteria_count: Object.keys(effectiveCriteria).length,
+      comment_length: cleanComment.length,
+    },
+    ...(writerVerdict !== null ? { writer_verdict: writerVerdict } : {}),
+  };
+}
+
+/**
+ * Enriches an RPC review record (from `submit_community_review_v2` or
+ * `edit_community_review`) into a full `ReviewItem` with category criteria,
+ * writer points, and client-side trust assessment.
+ */
+export function buildReviewItemFromMutationRecord(
+  record: Record<string, unknown>,
+  options: {
+    isV2?: boolean;
+    pros?: readonly string[];
+    cons?: readonly string[];
+    criterionPoints?: Partial<Record<string, CriterionPoints>>;
+    includeEmptyCriterionPoints?: boolean;
+    fallbackCriteria?: Record<string, number>;
+  } = {}
+): ReviewItem {
+  const hasV2Version =
+    options.isV2 === true ||
+    (typeof record.criteria_version === 'number' &&
+      Number.isInteger(record.criteria_version));
+  const writerVerdict =
+    typeof record.verdict === 'string' && record.verdict.trim()
+      ? record.verdict.trim()
+      : null;
+  const base = toReviewItem(
+    {
+      ...record,
+      verdict: record.flag_verdict ?? 'unanalyzed',
+      writer_verdict: writerVerdict,
+      origin: 'community',
+    },
+    options.fallbackCriteria ?? {}
+  );
+  const criteria = hasV2Version
+    ? v2StoredCriteria(record.criteria_ratings)
+    : Object.keys(base.criteria_ratings).length > 0
+      ? base.criteria_ratings
+      : v2StoredCriteria(record.criteria_ratings);
+
+  const normalizedPoints: Record<string, { pros: string[]; cons: string[] }> =
+    {};
+  if (options.criterionPoints && typeof options.criterionPoints === 'object') {
+    for (const [k, entry] of Object.entries(options.criterionPoints)) {
+      const p = (entry?.pros ?? []).filter(Boolean);
+      const c = (entry?.cons ?? []).filter(Boolean);
+      if (p.length > 0 || c.length > 0) {
+        normalizedPoints[k] = { pros: [...p], cons: [...c] };
+      }
+    }
+  }
+
+  const pros = options.pros ? [...options.pros].filter(Boolean) : [];
+  const cons = options.cons ? [...options.cons].filter(Boolean) : [];
+  const allPointLines = [
+    ...pros,
+    ...cons,
+    ...Object.values(normalizedPoints).flatMap((lines) => [
+      ...lines.pros,
+      ...lines.cons,
+    ]),
+  ];
+
+  const enriched: ReviewItem = {
+    ...base,
+    criteria_ratings: criteria,
+    signals: {
+      ...base.signals,
+      criteria_count: Object.keys(criteria).length,
+    },
+    ...(pros.length > 0 ? { writer_pros: pros } : {}),
+    ...(cons.length > 0 ? { writer_cons: cons } : {}),
+    ...(Object.keys(normalizedPoints).length > 0
+      ? { writer_criterion_points: normalizedPoints }
+      : options.includeEmptyCriterionPoints
+        ? { writer_criterion_points: {} }
+        : {}),
+  };
+
+  enriched.trust_assessment = evaluateReviewTrustAssessment(enriched, {
+    ...(writerVerdict ? { verdict: writerVerdict } : {}),
+    ...(allPointLines.length > 0
+      ? { points: allPointLines.map(storedPoint) }
+      : {}),
+  });
+  return enriched;
+}
 
 /** A checked v2 review, as `rate.submit_community_review_v2` takes it. */
 export interface ReviewV2Submission {
@@ -40,7 +399,10 @@ export interface ReviewV2Body {
   criterionPoints?: Partial<Record<string, CriterionPoints>>;
 }
 
-function cleanName(value: string | undefined, max: number): string | null {
+export function cleanOptionalText(
+  value: string | undefined,
+  max: number
+): string | null {
   return (
     (value || '')
       .replace(/\p{Cc}+/gu, '')
@@ -68,8 +430,9 @@ export function buildReviewV2Submission(
     ok: true,
     submission: {
       masterProductId: body.masterProductId,
-      authorName: cleanName(body.authorName, 80) ?? 'Người dùng Rate.vn',
-      variation: cleanName(body.variation, 120),
+      authorName:
+        cleanOptionalText(body.authorName, 80) ?? 'Người dùng Rate.vn',
+      variation: cleanOptionalText(body.variation, 120),
       comment: body.comment || null,
       ratingStar,
       criteriaVersion: getRatingCriteriaVersion(categorySlug),
@@ -133,6 +496,111 @@ export async function submitCommunityReviewV2(
     return { ok: false, missing: false, error: null };
   }
   return { ok: true, record: data as Record<string, unknown> };
+}
+
+export interface EditCommunityReviewV2Input {
+  mode: 'v2';
+  criteriaRatings: Record<string, number | null>;
+  verdict: string;
+  pros: readonly string[];
+  cons: readonly string[];
+  /** undefined = preserve existing; null or {} = clear; non-empty object = replace. */
+  criterionPoints?: Partial<Record<string, CriterionPoints>> | null;
+  /** undefined = preserve existing; null or '' = clear; string = replace. */
+  comment?: string | null;
+  /** undefined = preserve existing; null or '' = clear; string = replace. */
+  variation?: string | null;
+}
+
+export interface EditCommunityReviewV1Input {
+  mode: 'v1';
+  ratingStar: number;
+  criteriaRatings?: Record<string, number>;
+  /** undefined = preserve existing; null or '' = clear (rejected by SQL <15 chars). */
+  comment?: string | null;
+  /** undefined = preserve existing; null or '' = clear; string = replace. */
+  variation?: string | null;
+}
+
+export type EditCommunityReviewInput =
+  EditCommunityReviewV2Input | EditCommunityReviewV1Input;
+
+export interface EditCommunityReviewRpcArgs {
+  p_review_id: string;
+  p_criteria_ratings?: Json;
+  p_verdict?: string;
+  p_pros?: Json;
+  p_cons?: Json;
+  p_comment?: string;
+  p_variation?: string;
+  p_rating_star?: number;
+  p_criterion_points?: Json;
+}
+
+/**
+ * Maps an edit payload to `rate.edit_community_review` RPC arguments while
+ * preserving Critical Contract 2 (omit vs clear):
+ * - omitted (`undefined`) fields are omitted from RPC args -> SQL sees `NULL` -> preserves existing;
+ * - cleared (`null` or `''`) `comment`/`variation` sends `''` -> SQL clears;
+ * - cleared (`null` or `{}`) `criterionPoints` sends `{}` -> SQL clears.
+ */
+export function buildEditCommunityReviewRpcArgs(
+  reviewId: string,
+  input: EditCommunityReviewInput
+): EditCommunityReviewRpcArgs {
+  const args: EditCommunityReviewRpcArgs = {
+    p_review_id: reviewId,
+  };
+
+  if (input.mode === 'v2') {
+    const cleanCriteria: Record<string, number> = {};
+    for (const [key, star] of Object.entries(input.criteriaRatings)) {
+      if (typeof star === 'number' && Number.isFinite(star)) {
+        cleanCriteria[key] = star;
+      }
+    }
+    args.p_criteria_ratings = cleanCriteria;
+    args.p_verdict = input.verdict;
+    args.p_pros = [...input.pros];
+    args.p_cons = [...input.cons];
+
+    if (input.criterionPoints !== undefined) {
+      if (
+        input.criterionPoints === null ||
+        Object.keys(input.criterionPoints).length === 0
+      ) {
+        args.p_criterion_points = {};
+      } else {
+        const cleanPoints: Record<string, { pros: string[]; cons: string[] }> =
+          {};
+        for (const [k, entry] of Object.entries(input.criterionPoints)) {
+          if (!entry) continue;
+          cleanPoints[k] = {
+            pros: [...(entry.pros ?? [])],
+            cons: [...(entry.cons ?? [])],
+          };
+        }
+        args.p_criterion_points = cleanPoints;
+      }
+    }
+  } else {
+    args.p_rating_star = input.ratingStar;
+    if (input.criteriaRatings !== undefined) {
+      args.p_criteria_ratings = input.criteriaRatings;
+    }
+  }
+
+  if (input.comment !== undefined) {
+    args.p_comment = input.comment === null ? '' : stripControls(input.comment);
+  }
+  if (input.variation !== undefined) {
+    args.p_variation =
+      input.variation === null
+        ? ''
+        : (cleanOptionalText(input.variation, 120) ?? '');
+  }
+
+  return args;
 }
 
 /**

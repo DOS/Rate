@@ -1222,8 +1222,8 @@ function merchantPagesRiskPriceAndA11ySuite() {
     );
     assert.match(
       badgeTagInCard(goodCard, 'merchant-directory-trust-badge'),
-      /\bbg-success text-white\b/,
-      `${loc}: m-good trust badge (80) must render high-trust class`
+      /\bbg-status-good-bg\b.*\btext-status-good-fg\b/,
+      `${loc}: m-good trust badge (80) must render high-trust semantic token`
     );
     assert.match(
       badgeTagInCard(warnCard, 'merchant-directory-review-badge'),
@@ -1232,8 +1232,8 @@ function merchantPagesRiskPriceAndA11ySuite() {
     );
     assert.match(
       badgeTagInCard(warnCard, 'merchant-directory-trust-badge'),
-      /\bbg-warning text-dark\b/,
-      `${loc}: m-warn trust badge (51) must render moderate-trust class`
+      /\bbg-status-warn-bg\b.*\btext-status-warn-fg\b/,
+      `${loc}: m-warn trust badge (51) must render moderate-trust semantic token`
     );
     assert.match(
       badgeTagInCard(badCard, 'merchant-directory-review-badge'),
@@ -1242,8 +1242,8 @@ function merchantPagesRiskPriceAndA11ySuite() {
     );
     assert.match(
       badgeTagInCard(badCard, 'merchant-directory-trust-badge'),
-      /\bbg-danger text-white\b/,
-      `${loc}: m-bad trust badge (50) must render high-risk alert class`
+      /\bbg-status-bad-bg\b.*\btext-status-bad-fg\b/,
+      `${loc}: m-bad trust badge (50) must render high-risk semantic token`
     );
     assert.match(
       badgeTagInCard(noRevCard, 'merchant-directory-review-badge'),
@@ -1302,6 +1302,27 @@ function merchantPagesRiskPriceAndA11ySuite() {
       profilePageSrc.includes('formatMerchantPagePriceVnd('),
     'merchants/[id]/page.tsx must route review risk via merchantRiskTone, expose data-testid + data-tone, use trustScore > 50, and render prices via MerchantProfilePriceBlock / formatMerchantPagePriceVnd'
   );
+
+  // Phase 3B (DOS/Rate#2008): zero em-dashes, en-dashes, or HTML dash entities
+  // across all 8 migrated Phase 3B route/component files and _catalog.scss.
+  for (const rel of [
+    '../../app/[locale]/merchants/page.tsx',
+    '../../app/[locale]/merchants/[id]/page.tsx',
+    '../../components/merchants/MerchantDirectoryExplorer.tsx',
+    '../../components/merchants/MerchantShareAuditButton.tsx',
+    '../../components/inspect/DeepInspectWorkspace.tsx',
+    '../../app/style/scss/_catalog.scss',
+    '../../components/watchlist/PriceWatchButton.tsx',
+    '../../components/watchlist/WatchlistComboOptimizer.tsx',
+    '../../components/watchlist/WatchlistWorkspace.tsx',
+  ] as const) {
+    const src = readFileSync(join(testDir, rel), 'utf8');
+    assert.equal(
+      /[\u2013\u2014]|&[mn]dash;/i.test(src),
+      false,
+      `${rel} must contain zero em-dashes, en-dashes, or HTML dash entities`
+    );
+  }
 }
 
 // DOS/Rate#1746: homepage merchant cards round scores before classifying and

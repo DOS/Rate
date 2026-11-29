@@ -185,6 +185,21 @@ async function run() {
     [2, 3, 4, 5, 7, 8].map(id),
     'review 1 is unchanged; 8 has a drifted tier; 2 a different number'
   );
+  // Critical Contract 1 (DOS/Rate#1941): edited_at must be echoed so store_review_values
+  // accepts edited reviews and guards against stale concurrent edits.
+  const editedAt = '2026-11-29T03:00:00.000Z';
+  const editedChanges = changedValues(
+    values,
+    stored,
+    tiers,
+    new Map(),
+    new Map([
+      [id(2), editedAt],
+      [id(3), '   '],
+    ])
+  );
+  assert.equal(editedChanges.find(r => r.id === id(2))?.edited_at, editedAt);
+  assert.equal(editedChanges.find(r => r.id === id(3))?.edited_at, null);
 
   // Batches: at most BATCH_ROWS rows, and a byte limit.
   const many: ReviewValueWrite[] = Array.from({ length: BATCH_ROWS * 2 + 1 }, (_, i) => ({
@@ -436,6 +451,34 @@ async function run() {
   assert.equal(again.changed, 0, 'a second run stores nothing');
   assert.equal(fake.stores.length, 1);
 
+  // Edited community review (#1941): runReviewValuesJob selects edited_at and echoes it.
+  const editedReviewTs = '2026-11-29T04:15:00.000Z';
+  const editedReviews = [
+    review(101, 'l1', {
+      origin: 'community',
+      rating_exact: 4.5,
+      criteria_ratings: allRated,
+      verdict: 'Pin ổn định sau bản cập nhật mới, dùng cả ngày thoải mái.',
+      edited_at: editedReviewTs,
+    }),
+  ];
+  const editedFake = fakeSupabase({
+    reviews: editedReviews,
+    review_points: [],
+    review_values: [],
+    products: listings,
+    master_products: masters.map(m => ({
+      ...m,
+      rating_score: null,
+      rating_weight_sum: 0,
+      criteria_scores: {},
+    })),
+    categories,
+  });
+  const editedApplied = await runReviewValuesJob(editedFake.client, { apply: true, masterId: M1 });
+  assert.equal(editedApplied.stored, 1);
+  assert.equal(editedFake.stores[0]?.[0]?.edited_at, editedReviewTs);
+
   // One master only.
   const one = fakeSupabase({
     reviews,
@@ -587,6 +630,11 @@ function fakeSupabase(seed: Record<string, readonly object[]>) {
       stores.push(args.p_values);
       let changed = 0;
       for (const row of JSON.parse(JSON.stringify(args.p_values)) as ReviewValueWrite[]) {
+        const target = tables.reviews!.find(r => r.id === row.id);
+        // Simulate rate.store_review_values edited_at optimistic guard (#1941).
+        if (target && (target.edited_at ?? null) !== (row.edited_at ?? null)) {
+          continue;
+        }
         const values = tables.review_values!;
         const old = values.find(v => v.review_id === row.id);
         if (old) {
@@ -600,7 +648,6 @@ function fakeSupabase(seed: Record<string, readonly object[]>) {
           });
         }
         changed += 1;
-        const target = tables.reviews!.find(r => r.id === row.id);
         if (target) target.value_tier = row.breakdown.tier;
       }
       state.onStore?.();

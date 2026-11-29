@@ -460,3 +460,41 @@ VALUES
    'Apple Watch Ultra 2 49mm 64GB E2E Out', 'Apple', 17990000, 'https://shopee.vn/hero-1945-4',
    '22222222-2222-4222-8222-222222221945', 'out_of_stock');
 
+-- Edited community review + crawled seller_reply rendering (DOS/Rate#1941).
+INSERT INTO rate.merchants (id, platform, platform_shop_id, name, slug, is_official)
+VALUES ('ffffffff-ffff-4fff-8fff-ffffffff1940', 'shopee', 'shop_review_reply_1941', 'Reply Test Store', 'reply-test-store', true);
+
+INSERT INTO rate.master_products
+  (id, category_id, brand, model, model_key, name, slug, min_price, max_price, merchant_count, status, metadata)
+VALUES ('22222222-2222-4222-8222-222222221941', 'c0000000-0000-4000-8000-000000000001', 'E2E', 'Review Reply Phone',
+  'e2e_review_reply_phone', 'E2E Review Reply Phone', 'e2e-review-reply-phone', 9000000, 9000000, 1, 'published',
+  '{"category_slug": "smartphones"}');
+
+INSERT INTO rate.products (id, merchant_id, platform, platform_item_id, title, category_id, price_current, url, cluster_id)
+VALUES ('cccccccc-cccc-4ccc-8ccc-cccccccc1941', 'ffffffff-ffff-4fff-8fff-ffffffff1940', 'shopee', 'item_review_reply_1941',
+  'E2E Review Reply Phone', 'c0000000-0000-4000-8000-000000000001', 9000000, 'https://shopee.vn/item-review-reply-1941',
+  '22222222-2222-4222-8222-222222221941');
+
+INSERT INTO rate.reviews
+  (id, product_id, platform_review_id, author_name, rating_star, comment, verdict, variation, origin, reviewer_type, criteria_ratings, criteria_version, edited_at, seller_reply, seller_reply_at, platform_created_at, created_at)
+VALUES
+  ('44444444-4444-4444-8444-444444441941', 'cccccccc-cccc-4ccc-8ccc-cccccccc1941', 'rate_comm_1941', 'Hải Đăng', 5,
+   'Máy mượt, pin dùng trọn ngày không cần sạc thêm.', 'Máy mượt, pin dùng trọn ngày không cần sạc thêm.', '256GB Đen',
+   'community', 'user', '{"display":5,"performance":4.5,"camera":4,"battery":5,"value":4}'::jsonb, 1,
+   timestamptz '2026-11-20T08:00:00Z', NULL, NULL,
+   timestamptz '2026-11-19T08:00:00Z', timestamptz '2026-11-19T08:00:00Z'),
+  ('44444444-4444-4444-8444-444444441942', 'cccccccc-cccc-4ccc-8ccc-cccccccc1941', 'e2e_crawl_1942', 'Khách Hàng Shopee', 5,
+   'Đóng gói kỹ, máy nguyên seal chính hãng, màn hình sáng đẹp.', NULL, '256GB Trắng',
+   'crawl', 'user', '{}'::jsonb, NULL,
+   NULL, 'Cảm ơn anh đã tin tưởng ủng hộ shop ạ! Chúc anh trải nghiệm tốt.', timestamptz '2026-11-18T10:30:00Z',
+   timestamptz '2026-11-18T08:00:00Z', timestamptz '2026-11-18T08:00:00Z');
+
+INSERT INTO rate.review_points (review_id, criterion_key, kind, body, position, method)
+VALUES
+  ('44444444-4444-4444-8444-444444441941', NULL, 'pro', 'Pin dùng trọn một ngày dài', 0, 'writer'),
+  ('44444444-4444-4444-8444-444444441941', NULL, 'con', 'Hộp không kèm củ sạc', 0, 'writer');
+
+INSERT INTO rate.review_flags (review_id, verdict, include_in_rating, detector, detector_version, input_hash)
+SELECT id, 'authentic', true, 'e2e-seed', 'v1', 'seed-' || id
+FROM rate.reviews WHERE product_id = 'cccccccc-cccc-4ccc-8ccc-cccccccc1941';
+

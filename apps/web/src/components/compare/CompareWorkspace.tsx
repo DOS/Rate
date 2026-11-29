@@ -4776,10 +4776,6 @@ export default function CompareWorkspace({
                               {row.label}
                             </td>
                             {products.map((p) => {
-                              const cell = (row.renderCell ?? row.renderValue)(
-                                p
-                              );
-                              const segments = compareCellSegments(cell);
                               const numVal = row.numericValue?.(p) ?? null;
                               const isWinner =
                                 bestNumeric !== null &&
@@ -4825,7 +4821,9 @@ export default function CompareWorkspace({
                                     })()
                                   ) : (
                                     <CompareCellText
-                                      segments={segments}
+                                      segments={compareCellSegments(
+                                        (row.renderCell ?? row.renderValue)(p)
+                                      )}
                                       locale={locale}
                                     />
                                   )}

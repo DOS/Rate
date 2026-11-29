@@ -210,9 +210,14 @@ export interface ReviewItem {
   id: string;
   author_name: string;
   rating_star: number;
+  rating_exact?: number | null;
   comment: string;
   variation: string | null;
   created_at: string;
+  edited_at?: string | null;
+  seller_reply?: string | null;
+  seller_reply_at?: string | null;
+  origin?: 'crawl' | 'community' | null;
   reviewer_type: 'user' | 'expert';
   upvotes: number;
   downvotes: number;
@@ -220,6 +225,7 @@ export interface ReviewItem {
   helpfulness_weight: number;
   include_in_rating: boolean;
   criteria_ratings: Record<string, number>;
+  criteria_version?: number | null;
   verdict: 'authentic' | 'suspicious' | 'fake' | 'unanalyzed' | null;
   fake_probability: number | null;
   flag_category: ReviewFlagCategory;
@@ -229,6 +235,11 @@ export interface ReviewItem {
   trust_assessment?: ReviewTrustAssessment;
   /** The public quality tier (DOS/Rate#1547, D7); null when unscored. */
   value_tier?: ReviewValueTier | null;
+  /** Writer-authored v2 verdict and pros/cons used to prefill edit forms. */
+  writer_verdict?: string | null;
+  writer_pros?: string[];
+  writer_cons?: string[];
+  writer_criterion_points?: Record<string, { pros: string[]; cons: string[] }>;
 }
 
 export function toSafeNonNegativeVoteCount(
@@ -606,8 +617,7 @@ export function computeCombinedDualScore(params: {
       overall: Number((safeUser * 0.6 + safeExpert * 0.4).toFixed(2)),
       isBlended: true,
       blendMode: 'blended',
-      blendFormulaNoteVi:
-        'Tỷ trọng: 60% người mua thực chất + 40% chuyên gia Rate Lab (độ tin cậy ≥ 60%)',
+      blendFormulaNoteVi: '60% người dùng · 40% chuyên gia',
     };
   }
 
@@ -616,8 +626,7 @@ export function computeCombinedDualScore(params: {
       overall: Number(safeExpert.toFixed(2)),
       isBlended: false,
       blendMode: 'separate_low_confidence',
-      blendFormulaNoteVi:
-        'Hiển thị riêng điểm chuyên gia và điểm người mua (gộp 60/40 khi độ tin cậy người mua đạt mức trung bình, độ tin cậy ≥ 60%)',
+      blendFormulaNoteVi: 'Hiển thị riêng (gộp 60/40 khi đủ dữ liệu)',
     };
   }
 
@@ -626,8 +635,7 @@ export function computeCombinedDualScore(params: {
       overall: Number(safeUser.toFixed(2)),
       isBlended: false,
       blendMode: 'user_only',
-      blendFormulaNoteVi:
-        'Tỷ trọng: 100% người mua thực chất (đã lọc đánh giá ảo và spam nhận xu)',
+      blendFormulaNoteVi: '100% điểm người dùng',
     };
   }
 
@@ -636,7 +644,7 @@ export function computeCombinedDualScore(params: {
       overall: Number(safeExpert.toFixed(2)),
       isBlended: false,
       blendMode: 'expert_only',
-      blendFormulaNoteVi: 'Tỷ trọng: 100% đánh giá chuyên gia Rate Lab',
+      blendFormulaNoteVi: '100% điểm chuyên gia',
     };
   }
 
@@ -644,7 +652,7 @@ export function computeCombinedDualScore(params: {
     overall: Number(safeFallback.toFixed(2)),
     isBlended: false,
     blendMode: 'insufficient_data',
-    blendFormulaNoteVi: 'Chưa đủ dữ liệu đánh giá thực chất',
+    blendFormulaNoteVi: 'Chưa đủ dữ liệu',
   };
 }
 
@@ -1571,9 +1579,9 @@ const WAVE_E6_CAMERA_LENS_WORD_RE =
 const WAVE_E6_CAMERA_NON_LENS_ACCESSORY_RE =
   /(?<![\p{L}\d])(?:đèn[\s-]{0,2}flash|den[\s-]{0,2}flash|gimbals?|cage|khung[\s-]{0,2}bảo[\s-]{0,2}vệ|khung[\s-]{0,2}bao[\s-]{0,2}ve|chân[\s-]{0,2}máy(?:[\s-]{0,2}ảnh)?|chan[\s-]{0,2}may(?:[\s-]{0,2}anh)?|tripods?|monopods?|túi[\s-]{0,2}(?:đựng[\s-]{0,2})?máy[\s-]{0,2}ảnh|tui[\s-]{0,2}(?:dung[\s-]{0,2})?may[\s-]{0,2}anh|túi[\s-]{0,2}đựng|tui[\s-]{0,2}dung|ba[\s-]{0,2}lô[\s-]{0,2}máy[\s-]{0,2}ảnh|balo[\s-]{0,2}máy[\s-]{0,2}ảnh|balo[\s-]{0,2}may[\s-]{0,2}anh|thẻ[\s-]{0,2}nhớ|the[\s-]{0,2}nho|memory[\s-]{0,2}cards?|kính[\s-]{0,2}lọc|kinh[\s-]{0,2}loc|filters?|lens[\s-]{0,2}hoods?|hood|loa[\s-]{0,2}che[\s-]{0,2}nắng|ngàm[\s-]{0,2}chuyển|ngam[\s-]{0,2}chuyen|mount[\s-]{0,2}adapters?|pin[\s-]{0,2}rời|pin[\s-]{0,2}roi|sạc[\s-]{0,2}rời|sac[\s-]{0,2}roi|tủ[\s-]{0,2}chống[\s-]{0,2}ẩm|tu[\s-]{0,2}chong[\s-]{0,2}am)(?![\p{L}\d])/iu;
 const WAVE_E6_BARE_FOCAL_LENGTH_RE =
-  /(?<![\p{L}\d])(?:(?:xf|xc|fe|rf-?s?|ef-?[sm]?|dx|fx|dg|dc)[\s-]{0,2})?(?:\d{1,3}[\s-]{0,2}-[\s-]{0,2}\d{1,3}|\d{1,3}(?:[.,]\d)?)[\s-]{0,2}mm(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d])(?:(?:xf|xc|gf|fe|rf-?s?|ef-?[sm]?|dx|fx|dg|dc|e|z)[\s-]{0,2})?(?:\d{1,3}[\s-]{0,2}-[\s-]{0,2}\d{1,3}|\d{1,3}(?:[.,]\d)?)[\s-]{0,2}mm(?![\p{L}\d])/iu;
 const WAVE_E6_BARE_LENS_APERTURE_OR_MOUNT_RE =
-  /(?<![\p{L}\d])(?:f[\s/:-]{0,2}\d(?:[.,]\d{1,2})?|sony[\s-]{0,2}(?:fe(?![a-z])|e(?![\p{L}\d]))|canon[\s-]{0,2}(?:rf-?s?|ef-?[sm]?)(?![a-z])|nikon[\s-]{0,2}(?:z(?![a-z])|nikkor|af-?[sp])(?![a-z])|fujifilm[\s-]{0,2}(?:xf|xc|gf)(?![a-z])|fujinon|nikkor|sigma|tamron|viltrox|samyang|tokina|laowa|ttartisan|7artisans|zeiss|voigtlander|sirui|meike)(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d])(?:(?:f[\s/:-]{0,2}\d(?:[.,]\d{1,2})?|fujinon|nikkor|sigma|tamron|viltrox|samyang|tokina|laowa|ttartisan|7artisans|zeiss|voigtlander|sirui|meike)(?![\p{L}\d])|(?:sony[\s-]{0,2}(?:fe|e)|canon[\s-]{0,2}(?:rf-?s?|ef-?[sm]?)|nikon[\s-]{0,2}(?:z|nikkor|af-?[sp])|fujifilm[\s-]{0,2}(?:xf|xc|gf))(?:(?![\p{L}\d])|(?=\d{1,3}(?:[\s-]{0,2}-[\s-]{0,2}\d{1,3})?[\s-]{0,2}mm(?![\p{L}\d]))))/iu;
 const WAVE_E6_CAMERA_LEADING_PROMO_BRACKET_RE =
   /^\s{0,4}(?:\[[^\]]{0,40}\]|\([^)]{0,40}\)|【[^】]{0,40}】)\s{0,4}/u;
 const WAVE_E6_CAMERA_LEADING_RETAIL_PREFIX_RE =

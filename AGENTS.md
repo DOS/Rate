@@ -201,6 +201,13 @@ pnpm build
 pnpm test:enricher
 ```
 
+**Giới hạn Playwright trên máy local (DOS/Rate#2010, bắt buộc với mọi agent: Claude, Antigravity, Qwen, Codex):**
+
+- Tối đa 2 worker: cấu hình e2e đã mặc định `workers: 2` và tắt `fullyParallel` khi không chạy trên CI. Không truyền `--workers` lớn hơn 2, không dùng `--fully-parallel`. Biến `PW_WORKERS` chỉ hạ xuống 1 được, giá trị lớn hơn 2 bị kẹp về 2.
+- Chỉ một bộ Playwright chạy tại một thời điểm trên cả máy, tính chung mọi worktree. Trước khi chạy, kiểm tra `pgrep -fl "playwright|chrome-headless-shell"`; nếu worktree khác đang chạy thì chờ, không chạy song song.
+- Ưu tiên CI (`E2E (Playwright)` trên PR) cho toàn bộ bộ e2e. Ở local chỉ chạy spec liên quan tới thay đổi.
+- Chạy xong phải tắt `next-server` và các trình duyệt mình đã mở.
+
 ---
 
 ## 5. Review PR: Mức Độ Finding (P0-P3) & Quy Tắc Hội Tụ

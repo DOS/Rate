@@ -697,4 +697,62 @@ describe('Wave E6 normalization, publish gates, and shipping review guards', () 
     }
     assert.ok(performance.now() - start < 50, 'linear ReDoS budget for #1978 patterns');
   });
+
+  it('closes DOS/Rate#1982 aperture-less attached lens SKU lookahead and preserves Nikon Z6 body matching', () => {
+    for (const attachedBareLens of [
+      'Fujifilm XF23mm R WR',
+      'Sony FE50mm GM',
+      'Nikon Z50mm S',
+      'Nikon Z24-70mm S',
+      'Canon RF50mm STM',
+      'Fujifilm GF55mm R WR',
+      'Sony E50mm OSS',
+    ]) {
+      assert.equal(
+        isAccessoryTitle(attachedBareLens, 'cameras'),
+        true,
+        `aperture-less attached lens acc: ${attachedBareLens}`
+      );
+      assert.notEqual(
+        detectCategorySlug(attachedBareLens),
+        'cameras',
+        `aperture-less attached lens detect: ${attachedBareLens}`
+      );
+      const normalized = normalizer.normalize(
+        makeListing({
+          title: attachedBareLens,
+          categorySlug: 'cameras',
+          priceMin: 14_990_000,
+        })
+      );
+      assert.equal(normalized.keyable, false, `non-keyable lens: ${attachedBareLens}`);
+    }
+
+    // Negative body cases: Nikon Z6 and Nikon Z50 bodies (and kit combos) must remain cameras
+    for (const cameraBody of [
+      'Nikon Z6',
+      'Nikon Z6 II Body',
+      'Nikon Z50',
+      'Nikon Z6 + 24-70mm',
+      'Body Nikon Z6 50mm',
+    ]) {
+      assert.equal(
+        isAccessoryTitle(cameraBody, 'cameras'),
+        false,
+        `camera body acc: ${cameraBody}`
+      );
+      assert.equal(detectCategorySlug(cameraBody), 'cameras', `camera body detect: ${cameraBody}`);
+    }
+
+    const start = performance.now();
+    for (const payload of [
+      `nikon z${'0'.repeat(5000)}`,
+      `fujifilm xf${'0'.repeat(5000)}mm`,
+      `sony fe${'0'.repeat(5000)}`,
+    ]) {
+      detectCategorySlug(payload);
+      isAccessoryTitle(payload, 'cameras');
+    }
+    assert.ok(performance.now() - start < 50, 'linear ReDoS budget for #1982 patterns');
+  });
 });

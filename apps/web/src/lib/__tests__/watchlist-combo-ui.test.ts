@@ -695,7 +695,7 @@ async function main() {
     assert.ok(html.includes('data-testid="combo-diagnostics-alert"'));
     assert.ok(html.includes('href="/smartphones/apple-iphone-16"'));
     assert.ok(html.includes('rel="noopener noreferrer nofollow"'));
-    assert.ok(html.includes('var(--rate-brand-bg)'));
+    assert.ok(html.includes('bg-brand-bg'));
     assert.equal(html.includes('rgba(216, 48, 48, 0.22)'), false);
     assert.equal(html.includes('javascript:alert(1)'), false);
     assert.equal(html.includes('\u2014'), false);

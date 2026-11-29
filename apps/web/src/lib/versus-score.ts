@@ -178,7 +178,7 @@ export function resolveVersusPersona(
 /**
  * Where a model's overall versus score comes from (DOS/Rate#1663):
  * `buyers` for its buyer rating, `expert_criteria` for a model with no buyer
- * rating yet, which keeps its composite (the Rate Lab expert score and/or the
+ * rating yet, which keeps its composite (the expert score and/or the
  * criterion scores, `combinedScore5`). Null when it shows no score at all.
  */
 export type VersusOverallScoreSource = 'buyers' | 'expert_criteria';

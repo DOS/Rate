@@ -3543,6 +3543,447 @@ async function testReviewSubmissionRevalidation() {
   );
 }
 
+async function testMyReviewIds() {
+  const { POST, OPTIONS } = await import('../reviews/my-ids/route');
+  const MINE = 'aaaaaaaa-1111-4222-8333-444444444444';
+  const OTHER = 'aaaaaaaa-1111-4222-8333-555555555555';
+  const assertHeaders = (response: Response) => {
+    assert.equal(response.headers.get('access-control-allow-origin'), '*');
+    assert.equal(
+      response.headers.get('access-control-allow-methods'),
+      'POST, OPTIONS'
+    );
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  };
+
+  const preflight = await OPTIONS();
+  assert.equal(preflight.status, 204);
+  assertHeaders(preflight);
+
+  // Unauthenticated caller must not reach RPC.
+  calls = [];
+  let res = await POST(post('/api/v1/rate/reviews/my-ids', { ids: [MINE] }));
+  assert.equal(res.status, 401);
+  assertHeaders(res);
+  assert.equal(rpcCalls('my_review_ids').length, 0);
+
+  // Empty ids still require auth and skip RPC when authenticated.
+  calls = [];
+  res = await POST(
+    post('/api/v1/rate/reviews/my-ids', { ids: [] }, GOOD_TOKEN)
+  );
+  assert.equal(res.status, 200);
+  assertHeaders(res);
+  assert.deepEqual(await res.json(), { ok: true, ids: [] });
+  assert.equal(rpcCalls('my_review_ids').length, 0);
+
+  // Oversized, malformed, invalid UUID, and >200 IDs fail before auth/RPC.
+  calls = [];
+  const oversize = await POST(
+    new Request('http://localhost/api/v1/rate/reviews/my-ids', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': String(16 * 1024 + 1),
+        Authorization: `Bearer ${GOOD_TOKEN}`,
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(oversize.status, 413);
+  assert.equal(calls.length, 0);
+
+  for (const ids of [
+    'bad',
+    [MINE, 'not-a-uuid'],
+    Array.from(
+      { length: 201 },
+      (_, i) => `aaaaaaaa-1111-4222-8333-${String(i).padStart(12, '0')}`
+    ),
+  ]) {
+    calls = [];
+    res = await POST(post('/api/v1/rate/reviews/my-ids', { ids }, GOOD_TOKEN));
+    assert.equal(res.status, 400);
+    assertHeaders(res);
+    assert.equal(calls.length, 0);
+  }
+
+  // Authenticated caller receives only owned IDs within asked IDs, never service key.
+  calls = [];
+  rpcResponder = (name) =>
+    name === 'my_review_ids'
+      ? {
+          status: 200,
+          json: [
+            { review_id: MINE.toUpperCase() },
+            { review_id: 'aaaaaaaa-1111-4222-8333-666666666666' },
+          ],
+        }
+      : { status: 500, json: { message: 'unexpected rpc' } };
+  res = await POST(
+    post('/api/v1/rate/reviews/my-ids', { ids: [MINE, OTHER] }, GOOD_TOKEN)
+  );
+  assert.equal(res.status, 200);
+  assertHeaders(res);
+  assert.deepEqual(await res.json(), { ok: true, ids: [MINE] });
+  const [call] = rpcCalls('my_review_ids');
+  assert.ok(call);
+  assert.equal(call.headers.authorization, `Bearer ${GOOD_TOKEN}`);
+  assert.deepEqual(call.body, { p_review_ids: [MINE, OTHER] });
+  assert.ok(
+    calls.every((c) => !JSON.stringify(c.headers).includes(SERVICE_KEY)),
+    'no request may carry the service-role key'
+  );
+
+  // Anonymous/forbidden -> 403, missing RPC -> 503, DB failure -> 502.
+  rpcResponder = () => ({
+    status: 400,
+    json: { code: '42501', message: 'anon' },
+  });
+  res = await POST(
+    post('/api/v1/rate/reviews/my-ids', { ids: [MINE] }, GOOD_TOKEN)
+  );
+  assert.equal(res.status, 403);
+
+  rpcResponder = () => ({ status: 404, json: { code: 'PGRST202' } });
+  res = await POST(
+    post('/api/v1/rate/reviews/my-ids', { ids: [MINE] }, GOOD_TOKEN)
+  );
+  assert.equal(res.status, 503);
+
+  rpcResponder = () => ({ status: 500, json: { code: 'XX000' } });
+  res = await POST(
+    post('/api/v1/rate/reviews/my-ids', { ids: [MINE] }, GOOD_TOKEN)
+  );
+  assert.equal(res.status, 502);
+
+  console.log(
+    '  ✅ POST /api/v1/rate/reviews/my-ids verifies ownership safely'
+  );
+}
+
+async function testEditAndDeleteCommunityReview() {
+  const { PATCH, DELETE, OPTIONS } = await import('../reviews/[id]/route');
+  const { buildEditCommunityReviewRpcArgs } =
+    await import('@/server/rate/review-v2');
+  type PatchReq = Parameters<typeof PATCH>[0];
+  type DeleteReq = Parameters<typeof DELETE>[0];
+
+  const REVIEW_ID = 'aaaaaaaa-1111-4222-8333-444444444444';
+  const ctx = (id = REVIEW_ID) => ({ params: Promise.resolve({ id }) });
+
+  const patchReq = (
+    id: string,
+    body: unknown,
+    token?: string,
+    extraHeaders?: Record<string, string>
+  ) => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...extraHeaders,
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    return new Request(`http://localhost/api/v1/rate/reviews/${id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify(body),
+    }) as PatchReq;
+  };
+  const deleteReq = (
+    id: string,
+    token?: string,
+    extraHeaders?: Record<string, string>
+  ) => {
+    const headers: Record<string, string> = { ...extraHeaders };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    return new Request(`http://localhost/api/v1/rate/reviews/${id}`, {
+      method: 'DELETE',
+      headers,
+    }) as DeleteReq;
+  };
+
+  // Critical Contract 2 (omit vs clear) helper checks.
+  const v2PreserveArgs = buildEditCommunityReviewRpcArgs(REVIEW_ID, {
+    mode: 'v2',
+    criteriaRatings: {
+      display: 5,
+      performance: 4,
+      camera: 4,
+      battery: 5,
+      value: 4,
+    },
+    verdict: 'Máy mượt, pin khỏe dùng trọn ngày.',
+    pros: ['Pin dùng lâu'],
+    cons: ['Sạc hơi chậm'],
+  });
+  assert.equal('p_comment' in v2PreserveArgs, false);
+  assert.equal('p_variation' in v2PreserveArgs, false);
+  assert.equal('p_criterion_points' in v2PreserveArgs, false);
+
+  const v2ClearArgs = buildEditCommunityReviewRpcArgs(REVIEW_ID, {
+    mode: 'v2',
+    criteriaRatings: {
+      display: 5,
+      performance: 4,
+      camera: 4,
+      battery: 5,
+      value: 4,
+    },
+    verdict: 'Máy mượt, pin khỏe dùng trọn ngày.',
+    pros: ['Pin dùng lâu'],
+    cons: ['Sạc hơi chậm'],
+    comment: null,
+    variation: '',
+    criterionPoints: {},
+  });
+  assert.equal(v2ClearArgs.p_comment, '');
+  assert.equal(v2ClearArgs.p_variation, '');
+  assert.deepEqual(v2ClearArgs.p_criterion_points, {});
+
+  const preflight = await OPTIONS();
+  assert.equal(preflight.status, 204);
+  assert.equal(
+    preflight.headers.get('access-control-allow-methods'),
+    'PATCH, DELETE, OPTIONS'
+  );
+  assert.equal(preflight.headers.get('cache-control'), 'private, no-store');
+
+  // Invalid UUID rejected before auth.
+  calls = [];
+  let res = await PATCH(
+    patchReq(
+      'not-a-uuid',
+      { ratingStar: 5, comment: 'a'.repeat(20) },
+      GOOD_TOKEN
+    ),
+    ctx('not-a-uuid')
+  );
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).code, 'INVALID_REVIEW_ID');
+  assert.equal(calls.length, 0);
+
+  res = await DELETE(deleteReq('not-a-uuid', GOOD_TOKEN), ctx('not-a-uuid'));
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).code, 'INVALID_REVIEW_ID');
+  assert.equal(calls.length, 0);
+
+  // Auth required & cross-site cookie rejection.
+  res = await PATCH(
+    patchReq(REVIEW_ID, { ratingStar: 5, comment: 'a'.repeat(20) }),
+    ctx()
+  );
+  assert.equal(res.status, 401);
+  res = await DELETE(deleteReq(REVIEW_ID), ctx());
+  assert.equal(res.status, 401);
+
+  res = await DELETE(
+    deleteReq(REVIEW_ID, undefined, {
+      cookie: `sb-test-auth-token=${encodeURIComponent(JSON.stringify({ access_token: COOKIE_JWT }))}`,
+      origin: 'https://evil.example',
+      host: 'rate.vn',
+    }),
+    ctx()
+  );
+  assert.equal(res.status, 403);
+  assert.equal((await res.json()).code, 'CROSS_SITE');
+
+  // PATCH v2 edit preserving omitted optional fields and returning edited_at.
+  const v2EditBody = {
+    masterProductId: MASTER_ID,
+    formVersion: 2,
+    criteriaRatings: {
+      display: 4.5,
+      performance: 4.5,
+      camera: 4,
+      battery: 5,
+      value: 4,
+    },
+    verdict: 'Pin dùng cả ngày rưỡi, màn hình rất sáng.',
+    pros: ['Pin dùng hơn một ngày rưỡi'],
+    cons: ['Máy hơi nặng tay'],
+  };
+  calls = [];
+  rpcResponder = (name, rpcBody) => {
+    if (name !== 'edit_community_review') {
+      return { status: 500, json: { message: 'unexpected rpc' } };
+    }
+    const args = rpcBody as Record<string, unknown>;
+    assert.equal('p_comment' in args, false, 'omitted comment keeps SQL NULL');
+    assert.equal(
+      'p_variation' in args,
+      false,
+      'omitted variation keeps SQL NULL'
+    );
+    assert.equal(
+      'p_criterion_points' in args,
+      false,
+      'omitted criterionPoints keeps SQL NULL'
+    );
+    return {
+      status: 200,
+      json: {
+        id: REVIEW_ID,
+        product_id: HIDE_FAKE_LISTING_ID,
+        master_product_id: MASTER_ID,
+        author_name: 'Tester',
+        rating_star: 4,
+        rating_exact: 4.4,
+        criteria_ratings: args.p_criteria_ratings,
+        criteria_version: 1,
+        verdict: v2EditBody.verdict,
+        comment: v2EditBody.verdict,
+        variation: '256GB',
+        reviewer_type: 'user',
+        points: 2,
+        flag_verdict: 'unanalyzed',
+        flag_category: null,
+        include_in_rating: false,
+        reason: 'Pending moderation',
+        created_at: '2026-11-28T00:00:00Z',
+        edited_at: '2026-11-29T02:00:00Z',
+      },
+    };
+  };
+  res = await PATCH(patchReq(REVIEW_ID, v2EditBody, GOOD_TOKEN), ctx());
+  assert.equal(res.status, 200);
+  const patched = await res.json();
+  assert.equal(patched.ok, true);
+  assert.equal(patched.review.edited_at, '2026-11-29T02:00:00Z');
+  assert.equal(patched.review.verdict, 'unanalyzed');
+  assert.equal(patched.review.writer_verdict, v2EditBody.verdict);
+  assert.deepEqual(patched.review.writer_pros, v2EditBody.pros);
+  assert.equal(patched.review.writer_criterion_points, undefined);
+  assert.equal(patched.review.helpfulness_weight, 0);
+  assert.ok(
+    calls.some(
+      (c) =>
+        c.method === 'GET' &&
+        c.url.includes('/rest/v1/master_products') &&
+        c.url.includes(`id=eq.${MASTER_ID}`)
+    ),
+    'PATCH revalidates the master product cache'
+  );
+
+  // PATCH v2 explicit clear of comment, variation, and criterionPoints.
+  calls = [];
+  rpcResponder = (name, rpcBody) => {
+    if (name !== 'edit_community_review') {
+      return { status: 500, json: { message: 'unexpected rpc' } };
+    }
+    const args = rpcBody as Record<string, unknown>;
+    assert.equal(args.p_comment, '');
+    assert.equal(args.p_variation, '');
+    assert.deepEqual(args.p_criterion_points, {});
+    return {
+      status: 200,
+      json: {
+        id: REVIEW_ID,
+        master_product_id: MASTER_ID,
+        author_name: 'Tester',
+        rating_star: 4,
+        criteria_ratings: args.p_criteria_ratings,
+        criteria_version: 1,
+        verdict: v2EditBody.verdict,
+        comment: v2EditBody.verdict,
+        variation: null,
+        reviewer_type: 'user',
+        flag_verdict: 'unanalyzed',
+        created_at: '2026-11-28T00:00:00Z',
+        edited_at: '2026-11-29T02:10:00Z',
+      },
+    };
+  };
+  res = await PATCH(
+    patchReq(
+      REVIEW_ID,
+      { ...v2EditBody, comment: '', variation: null, criterionPoints: {} },
+      GOOD_TOKEN
+    ),
+    ctx()
+  );
+  assert.equal(res.status, 200);
+  const clearedPatched = await res.json();
+  assert.equal(clearedPatched.review.variation, null);
+  assert.deepEqual(clearedPatched.review.writer_criterion_points, {});
+
+  // PATCH SQLSTATE 22023 detail mapping & 403/404 mappings.
+  rpcResponder = () => ({
+    status: 400,
+    json: { code: '22023', message: 'bad line', details: 'cons.0' },
+  });
+  res = await PATCH(patchReq(REVIEW_ID, v2EditBody, GOOD_TOKEN), ctx());
+  assert.equal(res.status, 400);
+  const fieldErrBody = await res.json();
+  assert.equal(fieldErrBody.code, 'INVALID_REVIEW');
+  assert.deepEqual(fieldErrBody.fieldErrors, [
+    { field: 'cons.0', key: 'v2ErrRejected' },
+  ]);
+
+  for (const [sqlstate, status, code] of [
+    ['42501', 403, 'FORBIDDEN'],
+    ['P0002', 404, 'NOT_FOUND'],
+  ] as const) {
+    rpcResponder = () => ({
+      status: 400,
+      json: { code: sqlstate, message: 'rejected' },
+    });
+    res = await PATCH(patchReq(REVIEW_ID, v2EditBody, GOOD_TOKEN), ctx());
+    assert.equal(res.status, status);
+    assert.equal((await res.json()).code, code);
+  }
+
+  // DELETE success + error mappings.
+  calls = [];
+  rpcResponder = (name, rpcBody) => {
+    assert.equal(name, 'delete_community_review');
+    assert.deepEqual(rpcBody, { p_review_id: REVIEW_ID });
+    return {
+      status: 200,
+      json: { ok: true, id: REVIEW_ID, master_product_id: MASTER_ID },
+    };
+  };
+  res = await DELETE(deleteReq(REVIEW_ID, GOOD_TOKEN), ctx());
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), {
+    ok: true,
+    mode: 'supabase_rpc',
+    id: REVIEW_ID,
+    masterProductId: MASTER_ID,
+  });
+
+  for (const [sqlstate, status, code] of [
+    ['42501', 403, 'FORBIDDEN'],
+    ['P0002', 404, 'NOT_FOUND'],
+  ] as const) {
+    rpcResponder = () => ({
+      status: 400,
+      json: { code: sqlstate, message: 'rejected' },
+    });
+    res = await DELETE(deleteReq(REVIEW_ID, GOOD_TOKEN), ctx());
+    assert.equal(res.status, status);
+    assert.equal((await res.json()).code, code);
+  }
+
+  // Critical Contract 3: POST after DELETE still enforces 5/24h quota (SQLSTATE 54000 -> 429).
+  const { POST } = await import('../reviews/route');
+  rpcResponder = () => ({
+    status: 400,
+    json: { code: '54000', message: 'quota exceeded including deleted' },
+  });
+  res = await POST(
+    post('/api/v1/rate/reviews', validReview, GOOD_TOKEN) as Parameters<
+      typeof POST
+    >[0]
+  );
+  assert.equal(res.status, 429);
+  assert.equal(res.headers.get('retry-after'), '86400');
+  assert.equal((await res.json()).code, 'RATE_LIMIT_EXCEEDED');
+
+  console.log(
+    '  ✅ PATCH & DELETE /api/v1/rate/reviews/[id] enforce auth, omit-vs-clear, and 24h quota'
+  );
+}
+
 async function main() {
   console.log('🧪 Public write-path security suite (#155)');
   await testReviews();
@@ -3551,6 +3992,8 @@ async function main() {
   await testReviewsByIdPublishedOnly();
   await testReviewsHideFakeAnd413Cors();
   await testMyReviewValues();
+  await testMyReviewIds();
+  await testEditAndDeleteCommunityReview();
   await testExtensionObservations();
   await testWatchlist();
   await testCookieSessions();

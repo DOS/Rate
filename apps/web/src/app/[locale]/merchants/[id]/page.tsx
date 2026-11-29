@@ -68,6 +68,9 @@ import {
 } from '@/lib/locale-format';
 import { resolveListingPriceCurrency } from '@/lib/rate-domain-core';
 import StarRating from '@/components/elementary/StarRating';
+import { Badge, type BadgeProps } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 
 // Cached after the first request, refreshed every 5 minutes or when the
 // worker revalidates its cache tags (DOS/Rate#491).
@@ -521,14 +524,14 @@ export default async function MerchantProfilePage({
           ? t('trustModerate')
           : t('trustRisk');
 
-  const trustBadgeClass =
+  const trustBadgeVariant: NonNullable<BadgeProps['variant']> =
     trustScore == null
-      ? 'bg-secondary text-white'
+      ? 'secondary'
       : trustScore >= 80
-        ? 'bg-success text-white'
+        ? 'success'
         : trustScore > 50
-          ? 'bg-warning text-dark'
-          : 'bg-danger text-white';
+          ? 'warning'
+          : 'danger';
 
   const brk = merchant.review_risk_breakdown;
   // No ratio without analysed reviews: 0 of 0 is not "100% authentic".
@@ -650,32 +653,18 @@ export default async function MerchantProfilePage({
                   </div>
                   <div style={{ minWidth: 0 }}>
                     <div className="d-flex align-items-center mb-2 flex-wrap gap-2">
-                      <span className="badge bg-danger text-uppercase rounded-pill px-3 py-1">
+                      <Badge variant="brand" className="text-uppercase">
                         {merchant.platform}
-                      </span>
+                      </Badge>
                       {merchant.is_official && (
-                        <span
-                          className="badge rounded-pill d-inline-flex align-items-center gap-1 px-3 py-1"
-                          style={{
-                            backgroundColor: 'rgba(45, 186, 105, 0.16)',
-                            color: 'var(--rate-ink-success)',
-                            border: '1px solid rgba(45, 186, 105, 0.35)',
-                          }}
-                        >
-                          <BsCheckCircleFill aria-hidden="true" />{' '}
+                        <Badge variant="success">
+                          <BsCheckCircleFill aria-hidden="true" />
                           {t('officialMallLabel')}
-                        </span>
+                        </Badge>
                       )}
-                      <span
-                        className="badge rounded-pill text-wrap text-break px-3 py-1"
-                        style={{
-                          backgroundColor: 'var(--rate-glass-bg)',
-                          color: 'var(--rate-fg-paragraph)',
-                          border: '1px solid var(--rate-glass-border)',
-                        }}
-                      >
+                      <Badge variant="outline" className="text-wrap text-break">
                         Shop ID: <code>{merchant.platform_shop_id}</code>
-                      </span>
+                      </Badge>
                     </div>
                     <h1
                       className="h2 fw-bold mb-2 text-white"
@@ -755,24 +744,25 @@ export default async function MerchantProfilePage({
                     </div>
                   )}
                   <div className="mb-3">
-                    <span
-                      className={`badge ${trustBadgeClass} rounded-pill px-3 py-2`}
+                    <Badge
+                      variant={trustBadgeVariant}
                       data-testid="merchant-trust-label"
                     >
                       {trustLevelLabel}
-                    </span>
+                    </Badge>
                   </div>
                   {merchant.url && (
-                    <a
-                      href={merchant.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn btn-outline-light btn-sm rounded-pill fw-medium"
-                    >
-                      {t('verifySourceOnPlatform', {
-                        platform: merchant.platform.toUpperCase(),
-                      })}
-                    </a>
+                    <Button variant="outline" size="sm" wrap asChild>
+                      <a
+                        href={merchant.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {t('verifySourceOnPlatform', {
+                          platform: merchant.platform.toUpperCase(),
+                        })}
+                      </a>
+                    </Button>
                   )}
                   <MerchantShareAuditButton
                     merchantName={merchant.name}
@@ -802,15 +792,15 @@ export default async function MerchantProfilePage({
           <div className="row g-4 mb-4">
             {/* 1. DOSafe Threat Intelligence Card */}
             <div className="col-lg-6 col-12">
-              <div className="card rounded-4 h-100 border p-4 shadow-sm">
+              <Card className="d-flex flex-column h-100 p-4 shadow-sm">
                 {/* The risk pill drops below the title when the half-width card
                     has no room for both, and wraps its own text rather than
                     run out of the card (DOS/Rate#1524). */}
                 <div className="d-flex justify-content-between align-items-start flex-wrap mb-3 gap-2">
                   <div>
-                    <span className="badge bg-primary-subtle text-primary rounded-pill small mb-2 px-3 py-1">
+                    <Badge variant="brand" className="mb-2">
                       {t('layer1Badge')}
-                    </span>
+                    </Badge>
                     <h2 className="h5 fw-bold d-flex align-items-center mb-0 gap-2">
                       <BsShieldCheck
                         aria-hidden="true"
@@ -819,23 +809,24 @@ export default async function MerchantProfilePage({
                       {t('layer1Title')}
                     </h2>
                   </div>
-                  <span
-                    className={`badge rounded-pill fs-6 text-wrap mw-100 px-3 py-2 ${
+                  <Badge
+                    variant={
                       scamTone === 'unknown'
-                        ? 'bg-light text-muted border'
+                        ? 'secondary'
                         : scamTone === 'good'
-                          ? 'bg-success-subtle text-success'
+                          ? 'success'
                           : scamTone === 'warn'
-                            ? 'bg-warning-subtle text-warning-emphasis'
-                            : 'bg-danger text-white'
-                    }`}
+                            ? 'warning'
+                            : 'danger'
+                    }
+                    className="text-wrap mw-100 text-start"
                     data-testid="merchant-scam-badge"
                     data-tone={scamTone}
                   >
                     {dosafeScore == null
                       ? t('scamRiskBadgeNoData')
                       : t('scamRiskBadge', { score: dosafeScore })}
-                  </span>
+                  </Badge>
                 </div>
 
                 <p className="text-muted small mb-3">{t('layer1Desc')}</p>
@@ -883,17 +874,17 @@ export default async function MerchantProfilePage({
                     </span>
                   </div>
                 </div>
-              </div>
+              </Card>
             </div>
 
             {/* 2. AI Review & Seeding Risk Card */}
             <div className="col-lg-6 col-12">
-              <div className="card rounded-4 h-100 border p-4 shadow-sm">
+              <Card className="d-flex flex-column h-100 p-4 shadow-sm">
                 <div className="d-flex justify-content-between align-items-start flex-wrap mb-3 gap-2">
                   <div>
-                    <span className="badge bg-warning-subtle text-warning-emphasis rounded-pill small mb-2 px-3 py-1">
+                    <Badge variant="warning" className="mb-2">
                       {t('layer2Badge')}
-                    </span>
+                    </Badge>
                     <h2 className="h5 fw-bold d-flex align-items-center mb-0 gap-2">
                       <BsGraphUpArrow
                         aria-hidden="true"
@@ -902,23 +893,24 @@ export default async function MerchantProfilePage({
                       {t('layer2Title')}
                     </h2>
                   </div>
-                  <span
-                    className={`badge rounded-pill fs-6 text-wrap mw-100 px-3 py-2 ${
+                  <Badge
+                    variant={
                       reviewTone === 'unknown'
-                        ? 'bg-light text-muted border'
+                        ? 'secondary'
                         : reviewTone === 'good'
-                          ? 'bg-success-subtle text-success'
+                          ? 'success'
                           : reviewTone === 'warn'
-                            ? 'bg-warning-subtle text-warning-emphasis'
-                            : 'bg-danger text-white'
-                    }`}
+                            ? 'warning'
+                            : 'danger'
+                    }
+                    className="text-wrap mw-100 text-start"
                     data-testid="merchant-review-risk-badge"
                     data-tone={reviewTone}
                   >
                     {reviewRiskScore == null
                       ? t('reviewRiskNoData')
                       : t('reviewRiskBadge', { score: reviewRiskScore })}
-                  </span>
+                  </Badge>
                 </div>
 
                 <p
@@ -980,20 +972,20 @@ export default async function MerchantProfilePage({
                     </div>
                   </div>
                 </div>
-              </div>
+              </Card>
             </div>
           </div>
 
           {/* 10-Platform Deal Radar & Fake-Sale Trap Audit Card (#99) */}
-          <div
-            className="card rounded-4 mb-5 border bg-white p-4 shadow-sm"
+          <Card
+            className="mb-5 p-4 shadow-sm"
             data-testid="merchant-profile-deal-radar"
           >
             <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
               <div>
-                <span className="badge bg-dark rounded-pill text-warning me-2">
+                <Badge variant="warning" className="me-2">
                   {t('profileRadarBadge')}
-                </span>
+                </Badge>
                 <span className="small text-muted">
                   {t('profileRadarAnalyzed', {
                     count: dealRadar.totalOffersAnalyzed,
@@ -1001,30 +993,27 @@ export default async function MerchantProfilePage({
                 </span>
               </div>
               <div className="d-flex align-items-center flex-wrap gap-2">
-                <span className="badge bg-success-subtle text-success border-success-subtle rounded-pill border px-3 py-1">
+                <Badge variant="success">
                   {t('profileRadarGenuineCount', {
                     count: merchantGenuineDeals.length,
                   })}
-                </span>
-                <span
-                  className={`badge rounded-pill border px-3 py-1 ${
-                    merchantFakeTraps.length > 0
-                      ? 'bg-danger-subtle text-danger border-danger-subtle'
-                      : 'bg-light text-secondary'
-                  }`}
+                </Badge>
+                <Badge
+                  variant={
+                    merchantFakeTraps.length > 0 ? 'danger' : 'secondary'
+                  }
                 >
                   {merchantFakeTraps.length > 0
                     ? t('profileRadarFakeCount', {
                         count: merchantFakeTraps.length,
                       })
                     : t('profileRadarZeroFake')}
-                </span>
-                <IntentLink
-                  href="/deals"
-                  className="btn btn-sm btn-outline-danger rounded-pill fw-semibold px-3"
-                >
-                  {t('openRadar10PlatformsBtn')}
-                </IntentLink>
+                </Badge>
+                <Button variant="outline-primary" size="sm" wrap asChild>
+                  <IntentLink href="/deals">
+                    {t('openRadar10PlatformsBtn')}
+                  </IntentLink>
+                </Button>
               </div>
             </div>
             {merchantGenuineDeals.length > 0 || merchantFakeTraps.length > 0 ? (
@@ -1079,14 +1068,14 @@ export default async function MerchantProfilePage({
                           <div className="fw-bold text-success font-monospace small">
                             {formatMerchantPagePriceVnd(g.priceCurrent, locale)}
                           </div>
-                          <span className="badge bg-success rounded-pill">
+                          <Badge variant="success">
                             {t('vsMedianBadge', {
                               pct: formatPlainNumber(
                                 g.savingsVsMedianPct,
                                 locale
                               ),
                             })}
-                          </span>
+                          </Badge>
                         </div>
                       </div>
                     </div>
@@ -1141,14 +1130,14 @@ export default async function MerchantProfilePage({
                               locale
                             )}
                           </div>
-                          <span className="badge bg-danger rounded-pill">
+                          <Badge variant="danger">
                             {t('fakeMarkupBadge', {
                               pct: formatPlainNumber(
                                 tItem.fakeMarkupPct,
                                 locale
                               ),
                             })}
-                          </span>
+                          </Badge>
                         </div>
                       </div>
                     </div>
@@ -1160,10 +1149,10 @@ export default async function MerchantProfilePage({
                 {t('profileRadarCleanNote')}
               </div>
             )}
-          </div>
+          </Card>
 
           {/* SECTION #1: Recent Buyer Reviews & AI Flags Section (Rating-First Priority) */}
-          <div className="card rounded-4 p-md-5 mb-5 border-0 p-4 shadow-sm">
+          <Card className="p-md-5 mb-5 p-4 shadow-sm">
             <span className="rate-eyebrow text-primary d-block mb-1">
               {t('reviewsSectionEyebrow')}
             </span>
@@ -1192,20 +1181,23 @@ export default async function MerchantProfilePage({
                         itemSlugBySlug,
                       })
                     : null;
-                  const flagBadge = isPendingReview(rev)
+                  const flagBadge: {
+                    label: string;
+                    variant: NonNullable<BadgeProps['variant']>;
+                  } = isPendingReview(rev)
                     ? {
                         label: t('flagPendingAnalysis'),
-                        cls: 'bg-info-subtle text-info-emphasis',
+                        variant: 'info',
                       }
                     : rev.flag_category === 'low_value_coin_spam'
                       ? {
                           label: t('flagCoinSpam'),
-                          cls: 'bg-warning-subtle text-warning-emphasis',
+                          variant: 'warning',
                         }
                       : rev.flag_category === 'seeding_fake'
                         ? {
                             label: t('flagSeedingFake'),
-                            cls: 'bg-danger-subtle text-danger',
+                            variant: 'danger',
                           }
                         : {
                             label: t('flagAuthenticWeight', {
@@ -1215,7 +1207,7 @@ export default async function MerchantProfilePage({
                                 2
                               ),
                             }),
-                            cls: 'bg-success-subtle text-success',
+                            variant: 'success',
                           };
 
                   return (
@@ -1269,12 +1261,9 @@ export default async function MerchantProfilePage({
                         </p>
 
                         <div className="d-flex justify-content-between align-items-center border-top mt-auto flex-wrap gap-2 pt-2">
-                          <span
-                            className={`badge ${flagBadge.cls} rounded-pill`}
-                            style={{ fontSize: '0.8125rem' }}
-                          >
+                          <Badge variant={flagBadge.variant}>
                             {flagBadge.label}
-                          </span>
+                          </Badge>
                           {rev.reason && (
                             <span
                               className="text-muted"
@@ -1290,10 +1279,10 @@ export default async function MerchantProfilePage({
                 })}
               </div>
             )}
-          </div>
+          </Card>
 
           {/* SECTION #2: Active Product Listings & Neutral Price Audit Table */}
-          <div className="card rounded-4 p-md-5 mb-5 border-0 p-4 shadow-sm">
+          <Card className="p-md-5 mb-5 p-4 shadow-sm">
             <div className="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center mb-4 gap-2">
               <div>
                 <span className="rate-eyebrow text-muted d-block mb-1">
@@ -1349,14 +1338,14 @@ export default async function MerchantProfilePage({
                           : item.discount_analysis;
                       const safeHistoricalMinPrice =
                         sanitizeMerchantPagePriceVnd(da?.historical_min_price);
-                      const badgeClass =
+                      const verdictVariant: NonNullable<BadgeProps['variant']> =
                         da?.verdict === 'fake_discount'
-                          ? 'bg-danger text-white'
+                          ? 'danger'
                           : da?.verdict === 'suspicious_discount'
-                            ? 'bg-warning text-dark'
+                            ? 'warning'
                             : da?.verdict === 'genuine_deal'
-                              ? 'bg-success text-white'
-                              : 'bg-light text-secondary border';
+                              ? 'success'
+                              : 'secondary';
                       // A 52 px thumbnail: the store CDN's small rendition,
                       // not its 600-800 px original (DOS/Rate#1328).
                       const resolvedImg = sizedStoreImageUrl(
@@ -1518,25 +1507,26 @@ export default async function MerchantProfilePage({
                               locale={locale}
                             />
                             {unavailable && (
-                              <span
-                                className="badge bg-secondary-subtle text-secondary-emphasis rounded-pill small mt-1 border"
+                              <Badge
+                                variant="secondary"
+                                className="mt-1"
                                 title={t('listingUnavailableTitle')}
                               >
                                 {item.availability === 'discontinued'
                                   ? t('listingDiscontinuedBadge')
                                   : t('listingUnavailableBadge')}
-                              </span>
+                              </Badge>
                             )}
                           </td>
                           <td>
                             {unavailable ? (
-                              <span className="badge bg-light text-muted small border">
+                              <Badge variant="secondary">
                                 {t('listingUnavailableAudit')}
-                              </span>
+                              </Badge>
                             ) : da ? (
                               <div>
-                                <span
-                                  className={`badge ${badgeClass} rounded-pill small px-3 py-1`}
+                                <Badge
+                                  variant={verdictVariant}
                                   title={
                                     discountVerdictCopy(tVerdict, da, locale)
                                       .explanation
@@ -1546,7 +1536,7 @@ export default async function MerchantProfilePage({
                                     discountVerdictCopy(tVerdict, da, locale)
                                       .label
                                   }
-                                </span>
+                                </Badge>
                                 {safeHistoricalMinPrice != null && (
                                   <div
                                     className="text-muted mt-1"
@@ -1566,29 +1556,33 @@ export default async function MerchantProfilePage({
                                 )}
                               </div>
                             ) : (
-                              <span className="badge bg-light text-muted small border">
+                              <Badge variant="secondary">
                                 {t('collectingHistoryBadge')}
-                              </span>
+                              </Badge>
                             )}
                           </td>
                           <td className="text-end">
                             <div className="d-flex justify-content-end gap-2">
                               {masterReviewsHref && (
-                                <Link
-                                  href={masterReviewsHref}
-                                  className="btn btn-sm btn-outline-primary rounded-pill px-3"
+                                <Button
+                                  variant="outline-primary"
+                                  size="sm"
+                                  asChild
                                 >
-                                  {t('viewReviewsAndPricesBtn')}
-                                </Link>
+                                  <Link href={masterReviewsHref}>
+                                    {t('viewReviewsAndPricesBtn')}
+                                  </Link>
+                                </Button>
                               )}
-                              <a
-                                href={item.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="btn btn-sm btn-outline-secondary rounded-pill px-3"
-                              >
-                                {t('verifySourceBtn')}
-                              </a>
+                              <Button variant="outline" size="sm" asChild>
+                                <a
+                                  href={item.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                >
+                                  {t('verifySourceBtn')}
+                                </a>
+                              </Button>
                             </div>
                           </td>
                         </tr>
@@ -1598,7 +1592,7 @@ export default async function MerchantProfilePage({
                 </table>
               </div>
             )}
-          </div>
+          </Card>
         </div>
 
         <CompareTrayBar />

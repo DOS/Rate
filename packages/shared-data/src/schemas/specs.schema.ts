@@ -461,6 +461,7 @@ export const ScrapedReviewSchema = z.object({
   images: z.array(HttpUrlSchema).max(50).default([]),
   videos: z.array(HttpUrlSchema).max(20).optional(),
   sellerReply: z.string().max(5000).optional(),
+  sellerReplyAt: z.string().max(64).optional(),
   likeCount: z.number().int().nonnegative().optional(),
   reviewer: ScrapedReviewerSchema.optional(),
 });

@@ -689,9 +689,9 @@ const CAMERA_LENS_WORD_RE =
 const CAMERA_NON_LENS_ACCESSORY_RE =
   /(?<![\p{L}\d])(?:đèn[\s-]{0,2}flash|den[\s-]{0,2}flash|gimbals?|cage|khung[\s-]{0,2}bảo[\s-]{0,2}vệ|khung[\s-]{0,2}bao[\s-]{0,2}ve|chân[\s-]{0,2}máy(?:[\s-]{0,2}ảnh)?|chan[\s-]{0,2}may(?:[\s-]{0,2}anh)?|tripods?|monopods?|túi[\s-]{0,2}(?:đựng[\s-]{0,2})?máy[\s-]{0,2}ảnh|tui[\s-]{0,2}(?:dung[\s-]{0,2})?may[\s-]{0,2}anh|túi[\s-]{0,2}đựng|tui[\s-]{0,2}dung|ba[\s-]{0,2}lô[\s-]{0,2}máy[\s-]{0,2}ảnh|balo[\s-]{0,2}máy[\s-]{0,2}ảnh|balo[\s-]{0,2}may[\s-]{0,2}anh|thẻ[\s-]{0,2}nhớ|the[\s-]{0,2}nho|memory[\s-]{0,2}cards?|kính[\s-]{0,2}lọc|kinh[\s-]{0,2}loc|filters?|lens[\s-]{0,2}hoods?|hood|loa[\s-]{0,2}che[\s-]{0,2}nắng|ngàm[\s-]{0,2}chuyển|ngam[\s-]{0,2}chuyen|mount[\s-]{0,2}adapters?|pin[\s-]{0,2}rời|pin[\s-]{0,2}roi|sạc[\s-]{0,2}rời|sac[\s-]{0,2}roi|tủ[\s-]{0,2}chống[\s-]{0,2}ẩm|tu[\s-]{0,2}chong[\s-]{0,2}am)(?![\p{L}\d])/iu;
 const BARE_FOCAL_LENGTH_RE =
-  /(?<![\p{L}\d])(?:(?:xf|xc|fe|rf-?s?|ef-?[sm]?|dx|fx|dg|dc)[\s-]{0,2})?(?:\d{1,3}[\s-]{0,2}-[\s-]{0,2}\d{1,3}|\d{1,3}(?:[.,]\d)?)[\s-]{0,2}mm(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d])(?:(?:xf|xc|gf|fe|rf-?s?|ef-?[sm]?|dx|fx|dg|dc|e|z)[\s-]{0,2})?(?:\d{1,3}[\s-]{0,2}-[\s-]{0,2}\d{1,3}|\d{1,3}(?:[.,]\d)?)[\s-]{0,2}mm(?![\p{L}\d])/iu;
 const BARE_LENS_APERTURE_OR_MOUNT_RE =
-  /(?<![\p{L}\d])(?:f[\s/:-]{0,2}\d(?:[.,]\d{1,2})?|sony[\s-]{0,2}(?:fe(?![a-z])|e(?![\p{L}\d]))|canon[\s-]{0,2}(?:rf-?s?|ef-?[sm]?)(?![a-z])|nikon[\s-]{0,2}(?:z(?![a-z])|nikkor|af-?[sp])(?![a-z])|fujifilm[\s-]{0,2}(?:xf|xc|gf)(?![a-z])|fujinon|nikkor|sigma|tamron|viltrox|samyang|tokina|laowa|ttartisan|7artisans|zeiss|voigtlander|sirui|meike)(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d])(?:(?:f[\s/:-]{0,2}\d(?:[.,]\d{1,2})?|fujinon|nikkor|sigma|tamron|viltrox|samyang|tokina|laowa|ttartisan|7artisans|zeiss|voigtlander|sirui|meike)(?![\p{L}\d])|(?:sony[\s-]{0,2}(?:fe|e)|canon[\s-]{0,2}(?:rf-?s?|ef-?[sm]?)|nikon[\s-]{0,2}(?:z|nikkor|af-?[sp])|fujifilm[\s-]{0,2}(?:xf|xc|gf))(?:(?![\p{L}\d])|(?=\d{1,3}(?:[\s-]{0,2}-[\s-]{0,2}\d{1,3})?[\s-]{0,2}mm(?![\p{L}\d]))))/iu;
 const CAMERA_LEADING_PROMO_BRACKET_RE =
   /^\s{0,4}(?:\[[^\]]{0,40}\]|\([^)]{0,40}\)|【[^】]{0,40}】)\s{0,4}/u;
 const CAMERA_LEADING_RETAIL_PREFIX_RE =

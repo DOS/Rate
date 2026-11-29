@@ -11,7 +11,7 @@ test('a 4/100 DOSafe store shows no scam warning', async ({ page }) => {
   const badge = page.getByTestId('merchant-scam-badge');
   await expect(badge).toHaveText('Rủi ro lừa đảo: 4/100');
   await expect(badge).toHaveAttribute('data-tone', 'good');
-  await expect(badge).not.toHaveClass(/bg-danger/);
+  await expect(badge).not.toHaveClass(/bg-status-bad-bg/);
   const status = page.getByTestId('merchant-scam-status');
   await expect(status).not.toHaveText('Có cảnh báo rủi ro');
   await expect(status).toHaveClass(/text-success/);
@@ -25,7 +25,7 @@ test('a 60/100 DOSafe store shows the scam warning', async ({ page }) => {
   expect((await page.goto(HIGH))?.status()).toBe(200);
   const badge = page.getByTestId('merchant-scam-badge');
   await expect(badge).toHaveAttribute('data-tone', 'bad');
-  await expect(badge).toHaveClass(/bg-danger/);
+  await expect(badge).toHaveClass(/bg-status-bad-bg/);
   const status = page.getByTestId('merchant-scam-status');
   await expect(status).toHaveText('Có cảnh báo rủi ro');
   await expect(status).toHaveClass(/text-danger/);
@@ -66,7 +66,9 @@ for (const width of [1280, 992, 390]) {
     for (const pill of pills) {
       await expect(pill).toBeVisible();
       const overflow = await pill.evaluate((el) => {
-        const card = el.closest('.card')!.getBoundingClientRect();
+        const card = el
+          .closest('.card, [data-slot="card"]')!
+          .getBoundingClientRect();
         const box = el.getBoundingClientRect();
         // Past the card, or text running out of the pill itself.
         return Math.max(
