@@ -6,6 +6,11 @@ import {
   SOURCED_SEEDS_WAVE1_LAPTOPS,
   SOURCED_SEEDS_WAVE1_TABLETS,
 } from './flagship-seed-sourced-wave1-tablets-laptops.js';
+import { SOURCED_SEEDS_WAVE1_APPLE } from './flagship-seed-sourced-wave1-apple.js';
+import { SOURCED_SEEDS_WAVE1_SAMSUNG_A } from './flagship-seed-sourced-wave1-samsung-a.js';
+import { SOURCED_SEEDS_WAVE1_SAMSUNG_FLAGSHIP } from './flagship-seed-sourced-wave1-samsung-flagship.js';
+import { SOURCED_SEEDS_WAVE1_XIAOMI } from './flagship-seed-sourced-wave1-xiaomi.js';
+import { SOURCED_SEEDS_WAVE1_OPPO } from './flagship-seed-sourced-wave1-oppo.js';
 
 /**
  * Spec-only device catalog entry. It deliberately carries no listings, prices, merchants,
@@ -3728,6 +3733,12 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   // DOS/Rate#1994): models on 3 or more chains with no master.
   ...SOURCED_SEEDS_WAVE1_TABLETS,
   ...SOURCED_SEEDS_WAVE1_LAPTOPS,
+  // Wave 1 sourced smartphone seeds (flagship-seed-sourced-wave1-*.ts, DOS/Rate#1993).
+  ...SOURCED_SEEDS_WAVE1_APPLE,
+  ...SOURCED_SEEDS_WAVE1_SAMSUNG_A,
+  ...SOURCED_SEEDS_WAVE1_SAMSUNG_FLAGSHIP,
+  ...SOURCED_SEEDS_WAVE1_XIAOMI,
+  ...SOURCED_SEEDS_WAVE1_OPPO,
 ];
 
 /**
