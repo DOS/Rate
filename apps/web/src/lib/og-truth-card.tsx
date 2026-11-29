@@ -653,7 +653,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
         : 'Đang theo dõi biến động lịch sử giá độc lập',
     bayesianPill: (score) => `${score} / 5 sao (Bayes)`,
     unratedPill: 'Chưa đủ đánh giá',
-    expertPill: (score) => `Rate Lab ${score} / 10`,
+    expertPill: (score) => `Chuyên gia ${score} / 10`,
     authenticPctPill: (pct, count) =>
       `${pct}% đánh giá thật (${count} mẫu 6 trục v2)`,
     collectingReviewsPill: 'Đang lọc đánh giá thật (6 trục v2)',
@@ -727,7 +727,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
         : 'Independent historical price tracking active',
     bayesianPill: (score) => `${score} / 5 stars (Bayes)`,
     unratedPill: 'Not enough ratings yet',
-    expertPill: (score) => `Rate Lab ${score} / 10`,
+    expertPill: (score) => `Expert ${score} / 10`,
     authenticPctPill: (pct, count) =>
       `${pct}% genuine reviews (${count} v2 6-axis)`,
     collectingReviewsPill: 'AI 6-axis review filter active',
@@ -802,7 +802,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
         : 'Nezávislé sledování cenové historie',
     bayesianPill: (score) => `${score} / 5 hvězd (Bayes)`,
     unratedPill: 'Zatím málo hodnocení',
-    expertPill: (score) => `Rate Lab ${score} / 10`,
+    expertPill: (score) => `Experti ${score} / 10`,
     authenticPctPill: (pct, count) =>
       `${pct} % pravých recenzí (${count} 6osých v2)`,
     collectingReviewsPill: 'Aktivní 6osý filtr falešných recenzí',

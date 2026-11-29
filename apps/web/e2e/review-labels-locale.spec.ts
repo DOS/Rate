@@ -10,24 +10,21 @@ const LABELS = {
   vi: {
     badge: 'Quảng cáo',
     weight: 'nhãn mặc định theo số sao của sàn',
-    blendNote:
-      'Tỷ trọng: 100% người mua thực chất (đã lọc đánh giá ảo và spam nhận xu)',
+    blendNote: '100% điểm người dùng',
     warning:
       'Cảnh báo phân bố sao bất thường: 100% đánh giá là 5 sao tuyệt đối (83% chỉ chấm sao hoặc thiếu chi tiết trải nghiệm)',
   },
   en: {
     badge: 'Advertising',
     weight: 'the platform default label for the star rating',
-    blendNote:
-      'Weighting: 100% verified buyers (fake reviews and coin spam filtered out)',
+    blendNote: '100% user score',
     warning:
       'Unusual star distribution: 100% of reviews are a perfect 5 stars (83% are star-only or lack details about the experience)',
   },
   cs: {
     badge: 'Reklama',
     weight: 'výchozí štítek platformy podle počtu hvězdiček',
-    blendNote:
-      'Váhy: 100 % ověření kupující (falešné recenze a spam za odměny odfiltrovány)',
+    blendNote: '100 % hodnocení uživatelů',
     warning:
       'Neobvyklé rozložení hvězdiček: 100 % recenzí má plných 5 hvězdiček (83 % jen s hvězdičkami nebo bez podrobností o zkušenosti)',
   },
@@ -47,7 +44,9 @@ for (const [locale, labels] of Object.entries(LABELS)) {
       page.getByTestId('star-distribution-anomaly-alert')
     ).toHaveText(labels.warning);
     await expect(
-      page.locator('.badge, [data-slot="badge"]', { hasText: labels.badge }).first()
+      page
+        .locator('.badge, [data-slot="badge"]', { hasText: labels.badge })
+        .first()
     ).toBeVisible();
     await expect(
       page
@@ -88,8 +87,9 @@ for (const [locale, labels] of Object.entries(LABELS)) {
       for (const vi of [
         'Trọng số',
         'Tỷ trọng:',
-        'Chưa đủ dữ liệu đánh giá',
-        'Hiển thị riêng điểm',
+        '100% điểm người dùng',
+        'Chưa đủ dữ liệu',
+        'Hiển thị riêng (gộp',
       ])
         expect(text).not.toContain(vi);
     }

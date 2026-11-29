@@ -1695,9 +1695,7 @@ export default function JReviewsSection({
             <BsStarFill aria-hidden="true" className="text-warning" />{' '}
             {t('sectionHeading')}
           </h2>
-          <p className="text-muted small mb-0">
-            {t('sectionSubtitle', { productName })}
-          </p>
+          <p className="text-muted small mb-0">{t('sectionSubtitle')}</p>
         </div>
         <div className="d-flex align-items-center flex-wrap gap-2">
           <ExportMenu label={t('exportMenu')}>
@@ -1752,7 +1750,6 @@ export default function JReviewsSection({
               {showWriteForm ? t('closeFormBtn') : t('openWriteFormBtn')}
             </Button>
           )}
-          <Badge variant="default">{t('dualRatingStandardBadge')}</Badge>
         </div>
       </div>
 
@@ -1989,23 +1986,29 @@ export default function JReviewsSection({
                 <StarRating
                   value={liveScores.bayesianUser}
                   count={
-                    liveScores.bayesianUser != null ? counts.authentic : null
+                    liveScores.bayesianUser != null && counts.authentic > 0
+                      ? counts.authentic
+                      : null
                   }
                   size="lg"
                   testId="jreviews-user-score"
                   // How the score is computed, kept as a tooltip (DOS/Rate#1528).
-                  title={t('basedOnAuthenticReviews', {
-                    count: counts.authentic,
-                    // The cs decimal comma, as avgScore (DOS/Rate#1411).
-                    weightSum: formatPlainNumber(
-                      liveScores.userWeightSum,
-                      locale
-                    ),
-                    avgScore:
-                      liveScores.user != null
-                        ? formatRatingValue(liveScores.user, locale, 2)
-                        : 'N/A',
-                  })}
+                  title={
+                    counts.authentic > 0
+                      ? t('basedOnAuthenticReviews', {
+                          count: counts.authentic,
+                          // The cs decimal comma, as avgScore (DOS/Rate#1411).
+                          weightSum: formatPlainNumber(
+                            liveScores.userWeightSum,
+                            locale
+                          ),
+                          avgScore:
+                            liveScores.user != null
+                              ? formatRatingValue(liveScores.user, locale, 2)
+                              : 'N/A',
+                        })
+                      : undefined
+                  }
                 />
               </div>
             </div>
@@ -2052,9 +2055,7 @@ export default function JReviewsSection({
                   {t('expertLabScoreTitle')}
                 </span>
                 {liveScores.expert == null && (
-                  <span className="rate-score-badge-expert">
-                    {t('expertPendingShort')}
-                  </span>
+                  <Badge variant="secondary">{t('expertPendingShort')}</Badge>
                 )}
               </div>
               {liveScores.expert != null ? (
@@ -2077,21 +2078,16 @@ export default function JReviewsSection({
                   </div>
                 </>
               ) : (
-                <div className="my-3">
-                  <div className="fw-semibold text-secondary small mb-1">
-                    {t('updatingLabTestsTitle')}
-                  </div>
-                  <p className="text-muted small mb-0">
-                    {t('updatingLabTestsDesc')}
-                  </p>
-                </div>
+                <p className="text-muted small mt-3 mb-0">
+                  {t('updatingLabTestsTitle')}
+                </p>
               )}
             </div>
-            <div className="small text-muted border-top mt-2 pt-2">
-              {counts.expert > 0
-                ? t('expertReviewsCountNote', { count: counts.expert })
-                : t('zeroAdDilutionNote')}
-            </div>
+            {counts.expert > 0 && (
+              <div className="small text-muted border-top mt-2 pt-2">
+                {t('expertReviewsCountNote', { count: counts.expert })}
+              </div>
+            )}
           </Card>
         </div>
       </div>

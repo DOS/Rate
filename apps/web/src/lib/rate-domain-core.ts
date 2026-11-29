@@ -606,8 +606,7 @@ export function computeCombinedDualScore(params: {
       overall: Number((safeUser * 0.6 + safeExpert * 0.4).toFixed(2)),
       isBlended: true,
       blendMode: 'blended',
-      blendFormulaNoteVi:
-        'Tỷ trọng: 60% người mua thực chất + 40% chuyên gia Rate Lab (độ tin cậy ≥ 60%)',
+      blendFormulaNoteVi: '60% người dùng · 40% chuyên gia',
     };
   }
 
@@ -616,8 +615,7 @@ export function computeCombinedDualScore(params: {
       overall: Number(safeExpert.toFixed(2)),
       isBlended: false,
       blendMode: 'separate_low_confidence',
-      blendFormulaNoteVi:
-        'Hiển thị riêng điểm chuyên gia và điểm người mua (gộp 60/40 khi độ tin cậy người mua đạt mức trung bình, độ tin cậy ≥ 60%)',
+      blendFormulaNoteVi: 'Hiển thị riêng (gộp 60/40 khi đủ dữ liệu)',
     };
   }
 
@@ -626,8 +624,7 @@ export function computeCombinedDualScore(params: {
       overall: Number(safeUser.toFixed(2)),
       isBlended: false,
       blendMode: 'user_only',
-      blendFormulaNoteVi:
-        'Tỷ trọng: 100% người mua thực chất (đã lọc đánh giá ảo và spam nhận xu)',
+      blendFormulaNoteVi: '100% điểm người dùng',
     };
   }
 
@@ -636,7 +633,7 @@ export function computeCombinedDualScore(params: {
       overall: Number(safeExpert.toFixed(2)),
       isBlended: false,
       blendMode: 'expert_only',
-      blendFormulaNoteVi: 'Tỷ trọng: 100% đánh giá chuyên gia Rate Lab',
+      blendFormulaNoteVi: '100% điểm chuyên gia',
     };
   }
 
@@ -644,7 +641,7 @@ export function computeCombinedDualScore(params: {
     overall: Number(safeFallback.toFixed(2)),
     isBlended: false,
     blendMode: 'insufficient_data',
-    blendFormulaNoteVi: 'Chưa đủ dữ liệu đánh giá thực chất',
+    blendFormulaNoteVi: 'Chưa đủ dữ liệu',
   };
 }
 

@@ -319,12 +319,17 @@ assert.deepEqual(versusVerdictCopy(versusInput, 'vi').values, {
   winner: 'A',
   // One decimal, like every rating on the site (DOS/Rate#1470).
   score: '4.9',
-  expertSuffix: ' (9.1/10 Lab)',
+  expertSuffix: ' (9.1/10 Chuyên gia)',
+});
+assert.deepEqual(versusVerdictCopy(versusInput, 'en').values, {
+  winner: 'A',
+  score: '4.9',
+  expertSuffix: ' (9.1/10 Expert)',
 });
 assert.deepEqual(versusVerdictCopy(versusInput, 'cs').values, {
   winner: 'A',
   score: '4,9',
-  expertSuffix: ' (9,1/10 Lab)',
+  expertSuffix: ' (9,1/10 Experti)',
 });
 assert.deepEqual(
   versusVerdictCopy({ ...versusInput, tie: true }, 'cs').values,

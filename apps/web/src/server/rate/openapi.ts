@@ -139,14 +139,14 @@ const VERSUS_OVERALL_SCORE_5 = {
   minimum: 0,
   maximum: 5,
   description:
-    'The overall score that decides the versus result, at one decimal: `rating_score_5`, or for a model with no buyer rating yet its combined score (the Rate Lab expert score and/or the criterion scores). `null` when the product has neither.',
+    'The overall score that decides the versus result, at one decimal: `rating_score_5`, or for a model with no buyer rating yet its combined score (the expert score and/or the criterion scores). `null` when the product has neither.',
 } as const;
 
 const VERSUS_OVERALL_SCORE_SOURCE = {
   type: ['string', 'null'],
   enum: ['buyers', 'expert_criteria', null],
   description:
-    'Where `overall_score_5` comes from: `buyers` (the buyer rating, `rating_score_5`) or `expert_criteria` (no buyer rating yet, so the combined score from the Rate Lab expert score and/or the criterion scores, labelled as such on the versus page). `null` when `overall_score_5` is null.',
+    'Where `overall_score_5` comes from: `buyers` (the buyer rating, `rating_score_5`) or `expert_criteria` (no buyer rating yet, so the combined score from the expert score and/or the criterion scores, labelled as such on the versus page). `null` when `overall_score_5` is null.',
 } as const;
 
 const RATING_NOTE =
@@ -2237,7 +2237,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Get 4-Tier JReviews Dual-Rating & 5-Criteria Leaderboard rankings',
           description:
-            'Ranks standardized master products within a category (or across all 5 categories). The default `combined` view ranks by the one rating, `rating_score_5` (equal ratings broken by the combined score); other views rank by Verified User score, Lab Expert score, or any of the 5 JReviews sub-criteria (screen, performance, camera, battery, value) with zero affiliate weight.',
+            'Ranks standardized master products within a category (or across all 5 categories). The default `combined` view ranks by the one rating, `rating_score_5` (equal ratings broken by the combined score); other views rank by Verified User score, Expert score, or any of the 5 JReviews sub-criteria (screen, performance, camera, battery, value) with zero affiliate weight.',
           tags: ['Products & Specs'],
           parameters: [
             {
