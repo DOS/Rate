@@ -48,9 +48,69 @@ const AP5_NEWS =
   'https://apple.com/newsroom/2026/09/apple-introduces-airpods-5-with-best-in-class-open-ear-active-noise-cancellation/';
 // Samsung Galaxy Buds4 and Buds4 Pro.
 const BUDS_US = 'https://www.samsung.com/us/audio-sound/galaxy-buds4';
-const BUDS_VN = 'https://www.samsung.com/vn/audio-sound/galaxy-buds/';
+const BUDS4_VN =
+  'https://www.samsung.com/vn/audio-sound/galaxy-buds/galaxy-buds4-black-sm-r540nzkaxxv/';
+const BUDS4_PRO_VN =
+  'https://www.samsung.com/vn/audio-sound/galaxy-buds/galaxy-buds4-pro-white-sm-r640nzwaxxv/';
 
 const FDD_LTE_BANDS = 'FDD-LTE 1, 2, 3, 4, 5, 7, 8, 12, 13, 14, 17, 18, 19, 20, 25, 26, 28, 66, 71';
+
+const CAMERA_FIELDS = [
+  'rear_setup',
+  'main_camera',
+  'second_camera',
+  'third_camera',
+  'fourth_camera',
+  'flash',
+  'video_recording',
+  'front_camera',
+].map(field => `camera.${field}`);
+const CELLULAR_FIELDS = [
+  'has_5g',
+  'bands_5g',
+  'bands_3g',
+  'bands_2g',
+  'data_speed',
+  'sim_type',
+  'volte',
+  'vowifi',
+].map(field => `cellular.${field}`);
+const UNSOURCED_REGULATORY = ['fcc_approval', 'sar_head', 'sar_body', 'sar_simultaneous'].map(
+  field => `regulatory.${field}`
+);
+/** Apple publishes no RAM and no battery capacity; a stored value has no source. */
+const WATCH_RETRACTIONS: readonly string[] = [
+  ...CAMERA_FIELDS,
+  ...CELLULAR_FIELDS,
+  ...UNSOURCED_REGULATORY,
+  'hardware.ram_gb',
+  'battery.capacity_mah',
+  'key_specs.camera',
+  'key_specs.ram',
+];
+const EARBUD_RETRACTIONS: readonly string[] = [
+  ...CAMERA_FIELDS,
+  ...CELLULAR_FIELDS,
+  'cellular.technology',
+  'cellular.bands_4g',
+  ...UNSOURCED_REGULATORY,
+  'design.biometrics',
+  ...['size_inch', 'type', 'resolution', 'refresh_rate_hz', 'ppi', 'protection', 'features'].map(
+    field => `display.${field}`
+  ),
+  ...['cpu', 'gpu', 'ram_gb', 'storage_gb', 'storage_expansion', 'os'].map(
+    field => `hardware.${field}`
+  ),
+  'connectivity.wlan',
+  'connectivity.location',
+  'connectivity.nfc',
+  'multimedia.headphone_jack_35mm',
+  'battery.capacity_mah',
+  'key_specs.screen',
+  'key_specs.camera',
+  'key_specs.storage',
+  'key_specs.ram',
+];
 
 interface WatchInput {
   readonly modelName: string;
@@ -84,6 +144,7 @@ function watchSeed(input: WatchInput): FlagshipDeviceSeed {
     key_specs: input.keySpecs,
     sources: input.sources,
     aliases: input.aliases,
+    retract_spec_fields: WATCH_RETRACTIONS,
   };
 }
 
@@ -212,7 +273,7 @@ function watchSe3(sizeMm: 40 | 44): FlagshipDeviceSeed {
     modelName: `Watch SE 3 ${sizeMm}mm`,
     keyModel: `watch-se-3-${sizeMm}mm`,
     description: `Apple Watch SE 3 ${sizeMm}mm vỏ nhôm: màn hình Always-On Retina OLED ${is44 ? '368 x 448' : '324 x 394'} pixel, chip S10 và bộ nhớ 64GB, pin dùng cả ngày (đến 18 giờ), sạc nhanh 80% trong khoảng 45 phút, kháng nước 50 m, theo dõi giấc ngủ và nhiệt độ cổ tay.`,
-    colors: ['Midnight', 'Starlight'],
+    colors: ['Đêm Xanh Thẳm', 'Ánh Sao'],
     specifications: {
       category_slug: 'smartwatches',
       availability: {
@@ -228,7 +289,7 @@ function watchSe3(sizeMm: 40 | 44): FlagshipDeviceSeed {
           : 'Weight 26.3 g (GPS) or 26.4 g (GPS + Cellular). Fits 130-200 mm wrists',
         resistance: 'Water resistant 50 m (ISO 22810:2010)',
         keys: 'Digital Crown with haptic feedback, side button, band release button',
-        colors: ['Midnight', 'Starlight'],
+        colors: ['Đêm Xanh Thẳm', 'Ánh Sao'],
       },
       display: {
         type: 'Always-On Retina, OLED, LTPO',
@@ -424,8 +485,11 @@ function earbudSeed(input: EarbudInput): FlagshipDeviceSeed {
     key_specs: input.keySpecs,
     sources: input.sources,
     aliases: input.aliases,
-    // Earbuds have no cellular network: drop a has_5g an earlier AI or template write left.
-    retract_spec_fields: ['cellular.has_5g'],
+    // Template values an earlier AI or template write may have left on a master of this key
+    // (the earbuds template has no display, camera or cellular network, DOS/Rate#1793). Any
+    // retract list also makes the backfill overwrite the master's columns and description from
+    // the seed (`seedMasterSpecUpdate`), which is intended: the seed is the sourced truth.
+    retract_spec_fields: EARBUD_RETRACTIONS,
   };
 }
 
@@ -506,6 +570,8 @@ function airpods5(): FlagshipDeviceSeed {
 
 function galaxyBuds4(pro: boolean): FlagshipDeviceSeed {
   const label = pro ? 'Galaxy Buds4 Pro' : 'Galaxy Buds4';
+  // The per-model Vietnam product page states the SKU (and, for the Pro, the colours).
+  const vnPage = pro ? BUDS4_PRO_VN : BUDS4_VN;
   return earbudSeed({
     brand: 'Samsung',
     model: label,
@@ -521,7 +587,7 @@ function galaxyBuds4(pro: boolean): FlagshipDeviceSeed {
         // The pages state no launch date; the SKUs prove the model is on sale at samsung.com.
         status: pro
           ? 'On sale at samsung.com (Vietnam SKU SM-R640NZWAXXV, US SKU SM-R640NZWAXAR)'
-          : 'On sale at samsung.com (Vietnam SKU SM-R540NZKAXXV, US SKU SM-R540NZWAXAR; from $179.99 in the US)',
+          : 'On sale at samsung.com (Vietnam SKU SM-R540NZKAXXV, US SKU SM-R540NZWAXAR)',
       },
       design: {
         ...(pro ? { build: 'Comes with 3 sets of silicone ear tips in different sizes' } : {}),
@@ -565,16 +631,16 @@ function galaxyBuds4(pro: boolean): FlagshipDeviceSeed {
         : '6 h ANC off, 5 h ANC on (Samsung 6.0/30 and 5.0/24)',
     },
     sources: {
-      availability: BUDS_VN,
+      availability: vnPage,
       design: BUDS_US,
-      'design.colors': BUDS_VN,
+      'design.colors': pro ? BUDS4_PRO_VN : BUDS_US,
       hardware: BUDS_US,
       battery: BUDS_US,
       connectivity: BUDS_US,
       'connectivity.bluetooth': BUDS_US,
       multimedia: BUDS_US,
-      regulatory: BUDS_VN,
-      'regulatory.certifications': BUDS_VN,
+      regulatory: vnPage,
+      'regulatory.certifications': vnPage,
     },
     aliases: [`Tai nghe ${label}`, `Samsung ${label} chính hãng`],
   });

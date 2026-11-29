@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { KeySpecsSchema, ProductSpecificationsSchema, splitModelKey } from '@repo/shared-data';
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
-import { FLAGSHIP_DEVICES_TO_SEED } from '../flagship-seed-data.js';
+import { FLAGSHIP_DEVICES_TO_SEED, flagshipSeedsByItem } from '../flagship-seed-data.js';
 import { SOURCED_SEEDS_WATCH_EARBUDS_WAVE1 as SEEDS } from '../flagship-seed-sourced-watch-earbuds-wave1.js';
 import { auditedSpecGroups } from '../jobs/backfill-specs.js';
 import { ProductNormalizer, detectCategorySlug } from '../product-normalizer.js';
@@ -145,7 +145,7 @@ test('earbuds have no display, camera or cellular group; watches name cellular a
     }
     assert.equal(seed.storage_gb, null, seed.model_key);
     // A stale has_5g an earlier write left is retracted; the seed itself never sets it.
-    assert.deepEqual(seed.retract_spec_fields, ['cellular.has_5g'], seed.model_key);
+    assert.ok(seed.retract_spec_fields?.includes('cellular.has_5g'), seed.model_key);
   }
   for (const seed of SEEDS.filter(s => s.categorySlug === 'smartwatches')) {
     const cellular = seed.specifications.cellular ?? {};
@@ -158,6 +158,26 @@ test('earbuds have no display, camera or cellular group; watches name cellular a
     }
     assert.equal(seed.storage_gb, 64, seed.model_key);
     assert.equal(seed.specifications.hardware?.storage_gb, 64, seed.model_key);
+  }
+});
+
+test('retracted paths are never set by the seed, and the Item carries them (#1858)', () => {
+  for (const seed of SEEDS) {
+    assert.ok((seed.retract_spec_fields ?? []).length > 0, seed.model_key);
+    for (const path of seed.retract_spec_fields ?? []) {
+      const [group, field] = path.split('.') as [string, string];
+      const record = (seed.specifications as Record<string, Record<string, unknown> | undefined>)[
+        group
+      ];
+      const source = group === 'key_specs' ? (seed.key_specs as Record<string, unknown>) : record;
+      assert.equal(
+        group === 'key_specs' ? source?.[field] : record?.[field],
+        undefined,
+        `${seed.model_key} retracts ${path} but still sets it`
+      );
+    }
+    const item = flagshipSeedsByItem().find(i => seed.model_key.startsWith(`${i.itemKey}:`))!;
+    assert.deepEqual(item.retract_spec_fields, seed.retract_spec_fields, seed.model_key);
   }
 });
 
