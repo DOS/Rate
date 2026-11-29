@@ -1838,10 +1838,11 @@ export default function LeaderboardExplorer({
                   <span>{tab.label}</span>
                   <Badge
                     variant={isSelected ? 'brand' : 'default'}
-                    className={
+                    className="rate-tabular px-2 py-0"
+                    style={
                       isSelected
-                        ? 'rate-tabular bg-surface px-2 py-0'
-                        : 'rate-tabular px-2 py-0'
+                        ? { backgroundColor: 'var(--rate-bg-surface)' }
+                        : undefined
                     }
                   >
                     {count}

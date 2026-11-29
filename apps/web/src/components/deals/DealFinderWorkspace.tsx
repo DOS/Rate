@@ -56,6 +56,7 @@ import {
   formatPriceVnd,
   hasListingUnitSuffix,
   sanitizeCurrencyPriceValue,
+  toFormatLocale,
 } from '@/lib/locale-format';
 import { formatScoreFixed } from '@/lib/rating-display';
 import StarRating from '@/components/elementary/StarRating';
@@ -664,8 +665,13 @@ export function buildDealsMarkdown(params: {
     radarIndex,
   } = params;
   const safeBudget = sanitizeDealFinderBudgetVnd(maxBudgetVnd);
+  const fmtLocale = toFormatLocale(locale);
   const expertPrefix =
-    locale === 'vi' ? 'Chuyên gia' : locale === 'cs' ? 'Experti' : 'Expert';
+    fmtLocale === 'vi'
+      ? 'Chuyên gia'
+      : fmtLocale === 'cs'
+        ? 'Experti'
+        : 'Expert';
   const safeUrl = String(url ?? '')
     .replace(/[\r\n\p{Cc}]+/gu, '')
     .trim();
@@ -707,8 +713,13 @@ export default function DealFinderWorkspace({
 }: DealFinderWorkspaceProps) {
   const t = useTranslations('deals');
   const locale = useLocale();
+  const fmtLocale = toFormatLocale(locale);
   const expertPrefix =
-    locale === 'vi' ? 'Chuyên gia' : locale === 'cs' ? 'Experti' : 'Expert';
+    fmtLocale === 'vi'
+      ? 'Chuyên gia'
+      : fmtLocale === 'cs'
+        ? 'Experti'
+        : 'Expert';
   const categoryLabelId = useId();
   const personaLabelId = useId();
   const campaignLabelId = useId();

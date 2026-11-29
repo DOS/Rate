@@ -152,6 +152,7 @@ import {
   formatNumber,
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
+  toFormatLocale,
 } from '@/lib/locale-format';
 import {
   displayedScore5,
@@ -1380,8 +1381,13 @@ export function buildSpecGroups(
   t: CompareTranslator,
   locale?: string | null
 ): SpecGroupDef[] {
+  const fmtLocale = toFormatLocale(locale);
   const expertPrefix =
-    locale === 'vi' ? 'Chuyên gia' : locale === 'cs' ? 'Experti' : 'Expert';
+    fmtLocale === 'vi'
+      ? 'Chuyên gia'
+      : fmtLocale === 'cs'
+        ? 'Experti'
+        : 'Expert';
   return withPlainValues([
     {
       id: 'market_trust',
@@ -2257,8 +2263,13 @@ export default function CompareWorkspace({
 }: CompareWorkspaceProps) {
   const t = useTranslations('compare');
   const router = useRouter();
+  const fmtLocale = toFormatLocale(locale);
   const expertPrefix =
-    locale === 'vi' ? 'Chuyên gia' : locale === 'cs' ? 'Experti' : 'Expert';
+    fmtLocale === 'vi'
+      ? 'Chuyên gia'
+      : fmtLocale === 'cs'
+        ? 'Experti'
+        : 'Expert';
   const specDict = useMemo(() => getSpecUiDictionary(locale), [locale]);
   const categoryTabs = useMemo(() => buildCategoryTabs(t), [t]);
   const allSpecGroups = useMemo(() => buildSpecGroups(t, locale), [t, locale]);
@@ -3530,77 +3541,82 @@ export default function CompareWorkspace({
                   })}
             </label>
             <div className="position-relative">
-              <div className="input-group">
-                <span
-                  className="input-group-text bg-light border-end-0 ps-3"
-                  style={{
-                    borderTopLeftRadius: 'var(--rate-radius-btn)',
-                    borderBottomLeftRadius: 'var(--rate-radius-btn)',
-                  }}
+              <div className="d-flex align-items-center gap-2">
+                <div
+                  className="input-group flex-grow-1"
+                  style={{ minWidth: 0 }}
                 >
-                  <BsSearch aria-hidden="true" />
-                </span>
-                <input
-                  ref={searchInputRef}
-                  id="compare-autocomplete-input"
-                  type="text"
-                  role={autocompleteA11y.role}
-                  aria-autocomplete={autocompleteA11y.ariaAutocomplete}
-                  aria-expanded={autocompleteA11y.ariaExpanded}
-                  aria-controls={autocompleteA11y.ariaControls}
-                  autoComplete="off"
-                  value={searchQuery}
-                  onFocus={() => {
-                    if (suppressNextInputFocusOpenRef.current) {
-                      suppressNextInputFocusOpenRef.current = false;
-                      return;
-                    }
-                    setDropdownOpen(true);
-                  }}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    setDropdownOpen(true);
-                  }}
-                  onKeyDown={(e) => {
-                    if (
-                      e.key === 'ArrowDown' &&
-                      !autocompleteA11y.disabled &&
-                      !dropdownOpen
-                    ) {
-                      e.preventDefault();
-                      setDropdownOpen(true);
-                      return;
-                    }
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      const previousReplaceIndex = activeReplaceIndex;
-                      dismissAutocomplete();
-                      if (
-                        products.length >= MAX_COMPARE_ITEMS &&
-                        previousReplaceIndex !== null
-                      ) {
-                        restoreFocusAfterAutocompleteClose(
-                          previousReplaceIndex,
-                          products.length
-                        );
+                  <span
+                    className="input-group-text bg-light border-end-0 ps-3"
+                    style={{
+                      borderTopLeftRadius: 'var(--rate-radius-btn)',
+                      borderBottomLeftRadius: 'var(--rate-radius-btn)',
+                    }}
+                  >
+                    <BsSearch aria-hidden="true" />
+                  </span>
+                  <input
+                    ref={searchInputRef}
+                    id="compare-autocomplete-input"
+                    type="text"
+                    role={autocompleteA11y.role}
+                    aria-autocomplete={autocompleteA11y.ariaAutocomplete}
+                    aria-expanded={autocompleteA11y.ariaExpanded}
+                    aria-controls={autocompleteA11y.ariaControls}
+                    autoComplete="off"
+                    value={searchQuery}
+                    onFocus={() => {
+                      if (suppressNextInputFocusOpenRef.current) {
+                        suppressNextInputFocusOpenRef.current = false;
+                        return;
                       }
+                      setDropdownOpen(true);
+                    }}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setDropdownOpen(true);
+                    }}
+                    onKeyDown={(e) => {
+                      if (
+                        e.key === 'ArrowDown' &&
+                        !autocompleteA11y.disabled &&
+                        !dropdownOpen
+                      ) {
+                        e.preventDefault();
+                        setDropdownOpen(true);
+                        return;
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        const previousReplaceIndex = activeReplaceIndex;
+                        dismissAutocomplete();
+                        if (
+                          products.length >= MAX_COMPARE_ITEMS &&
+                          previousReplaceIndex !== null
+                        ) {
+                          restoreFocusAfterAutocompleteClose(
+                            previousReplaceIndex,
+                            products.length
+                          );
+                        }
+                      }
+                    }}
+                    placeholder={
+                      autocompleteA11y.disabled
+                        ? t('maxDevicesPlaceholder')
+                        : t('searchDevicePlaceholder', {
+                            unit: activeCategoryMeta.unitLabel,
+                          })
                     }
-                  }}
-                  placeholder={
-                    autocompleteA11y.disabled
-                      ? t('maxDevicesPlaceholder')
-                      : t('searchDevicePlaceholder', {
-                          unit: activeCategoryMeta.unitLabel,
-                        })
-                  }
-                  disabled={autocompleteA11y.disabled}
-                  className="form-control bg-light border-start-0 py-2"
-                  style={{
-                    borderTopRightRadius: 'var(--rate-radius-btn)',
-                    borderBottomRightRadius: 'var(--rate-radius-btn)',
-                    minWidth: 0,
-                  }}
-                />
+                    disabled={autocompleteA11y.disabled}
+                    className="form-control bg-light border-start-0 py-2"
+                    style={{
+                      borderTopRightRadius: 'var(--rate-radius-btn)',
+                      borderBottomRightRadius: 'var(--rate-radius-btn)',
+                      minWidth: 0,
+                    }}
+                  />
+                </div>
                 {activeReplaceIndex !== null && (
                   <Button
                     type="button"
@@ -3615,7 +3631,6 @@ export default function CompareWorkspace({
                         products.length
                       );
                     }}
-                    className="ms-2"
                   >
                     {t('cancelReplaceBtn')}
                   </Button>

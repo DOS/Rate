@@ -81,6 +81,7 @@ import {
   formatPercent,
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
+  toFormatLocale,
 } from '@/lib/locale-format';
 import {
   displayedScore5,
@@ -300,8 +301,13 @@ export default function VersusInteractiveScoreboard({
   const tStars = useTranslations('starRating');
   const hookLocale = useLocale();
   const locale = localeProp || hookLocale;
+  const fmtLocale = toFormatLocale(locale);
   const expertPrefix =
-    locale === 'vi' ? 'Chuyên gia' : locale === 'cs' ? 'Experti' : 'Expert';
+    fmtLocale === 'vi'
+      ? 'Chuyên gia'
+      : fmtLocale === 'cs'
+        ? 'Experti'
+        : 'Expert';
   // A side with no score reads like its stars, not "0.0" (DOS/Rate#1545).
   const summaryScore = (score: number): string =>
     score > 0 ? formatRatingValue(score, locale) : tStars('empty');

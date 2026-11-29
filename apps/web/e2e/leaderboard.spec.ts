@@ -104,6 +104,7 @@ test('leaderboard uses unified 8px button radius and fits 320px in cs', async ({
 }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   expect((await page.goto('/cs/leaderboard'))?.status()).toBe(200);
+  await expect(page.locator('html')).toHaveAttribute('lang', 'cs');
   await page.evaluate(() => document.fonts.ready);
   const scrollWidth = await page.evaluate(
     () => document.documentElement.scrollWidth

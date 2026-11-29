@@ -178,6 +178,18 @@ void (async () => {
     .flatMap((g) => g.rows)
     .find((r) => r.id === 'expert_rating')!;
   assert.equal(rowCs.screenValue?.(product(4.51)), 'Experti 9,0/10');
+  const rowViRegional = buildSpecGroups(t, 'vi-VN')
+    .flatMap((g) => g.rows)
+    .find((r) => r.id === 'expert_rating')!;
+  assert.equal(rowViRegional.screenValue?.(product(4.51)), 'Chuyên gia 9.0/10');
+  const rowCsRegional = buildSpecGroups(t, 'cs-CZ')
+    .flatMap((g) => g.rows)
+    .find((r) => r.id === 'expert_rating')!;
+  assert.equal(rowCsRegional.screenValue?.(product(4.51)), 'Experti 9,0/10');
+  const rowDefault = buildSpecGroups(t)
+    .flatMap((g) => g.rows)
+    .find((r) => r.id === 'expert_rating')!;
+  assert.equal(rowDefault.screenValue?.(product(4.51)), 'Chuyên gia 9.0/10');
   // The best mark compares what the screen shows (#1470): 4.51 and 4.52 both
   // read "Chuyên gia 9.0/10", so neither is best.
   assert.equal(row.numericValue?.(product(4.51)), 9);
