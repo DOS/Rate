@@ -123,6 +123,27 @@ function testProductPage() {
     nestedYes.find((g) => g.group === 'cellular')?.rows[0]?.value,
     ui.has5gYes
   );
+  // DOS/Rate#2027: Wi-Fi-only tablet says No, dual-variant tablet (has_5g: null) omits 5G row,
+  // and 5G phone says Yes.
+  const wifiOnlyTablet = groupsFor(
+    'tablets',
+    { cellular: { has_5g: false } },
+    {},
+    { has_5g: false }
+  );
+  assert.deepEqual(
+    wifiOnlyTablet
+      .find((g) => g.group === 'cellular')
+      ?.rows.map((r) => r.value),
+    [ui.no]
+  );
+  const dualVariantTablet = groupsFor(
+    'tablets',
+    { cellular: {} },
+    {},
+    { has_5g: null }
+  );
+  assert.equal(labelsOf(dualVariantTablet, 'cellular'), null);
   const status = groupsFor('smartphones', {
     availability: { status: 'Available' },
   });
@@ -212,6 +233,7 @@ async function testCompareUnknownSpecs() {
     'CE'
   );
   assert.equal(render('cell_5g', { ...unknown, has_5g: false }), 'val4gLte');
+  assert.equal(render('cell_5g', { ...unknown, has_5g: null }), '-');
   assert.equal(render('cell_5g', { ...unknown, has_5g: true }), 'valHas5g');
   assert.equal(
     render('mm_speaker', {

@@ -271,3 +271,20 @@ test('SOURCED_SEED_SETS registers every flagship-seed-sourced-* file', async () 
     }
   }
 });
+
+test('dual-variant tablet seeds (has_5g: null) remain fully sourced and publishable (#2027)', () => {
+  const dualKey = 'apple:ipad-air-m4-11:128gb';
+  const laptopKey = 'apple:macbook-air-m5-13:512gb';
+  const dualSeed = SOURCED_SEED_SETS.flat().find(s => s.model_key === dualKey);
+  const laptopSeed = SOURCED_SEED_SETS.flat().find(s => s.model_key === laptopKey);
+  const phoneSeed = SOURCED_SEED_SETS.flat().find(s => s.model_key === SOURCED_KEY);
+  assert.equal(dualSeed?.has_5g, null);
+  assert.equal(laptopSeed?.has_5g, false);
+  assert.equal(phoneSeed?.has_5g, true);
+
+  for (const key of [dualKey, laptopKey, SOURCED_KEY]) {
+    assert.equal(isSourcedSeedModelKey(key), true, key);
+    const d = decide([listing('fptshop'), listing('hoanghamobile')], key);
+    assert.equal(d.publishable, true, key);
+  }
+});

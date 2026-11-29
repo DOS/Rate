@@ -198,7 +198,8 @@ function inheritItemProfile(
     description: profile.description ?? candidate.description,
     screen_size_inch: display?.size_inch ?? candidate.screen_size_inch,
     battery_mah: battery?.capacity_mah ?? candidate.battery_mah,
-    has_5g: typeof cellular?.has_5g === 'boolean' ? cellular.has_5g : candidate.has_5g,
+    has_5g:
+      typeof cellular?.has_5g === 'boolean' ? cellular.has_5g : toBooleanOrNull(candidate.has_5g),
     specifications: specifications as NormalizedProductCandidate['specifications'],
     key_specs: {
       ...itemKeySpecs,
