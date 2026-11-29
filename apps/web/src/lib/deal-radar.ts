@@ -6,7 +6,9 @@
  * of re-implementing fetch, slug lookup, labels or export columns.
  */
 import { normalizeOfferId } from '@repo/shared-data/rules';
+import { cleanVariantKey, resolveCanonicalItemHref } from './item-page';
 import { formatPercent } from './locale-format';
+import { ALL_CANONICAL_CATEGORY_SLUGS } from './rate-domain-core';
 import type {
   CrossPlatformDealRadarItem,
   CrossPlatformDealRadarResponse,
@@ -238,6 +240,75 @@ export function getRadarSignal(
   const safeSlug = normalizeRadarSlug(slug);
   if (!safeSlug) return EMPTY_RADAR_SIGNAL;
   return index?.get(safeSlug) ?? EMPTY_RADAR_SIGNAL;
+}
+
+const SAFE_RADAR_HREF_RE = new RegExp(
+  `^\\/(${ALL_CANONICAL_CATEGORY_SLUGS.join('|')})\\/([a-zA-Z0-9][a-zA-Z0-9._-]{0,255})(?:\\?v=([a-z0-9][a-z0-9-]{0,40}))?$`,
+  'i'
+);
+
+/**
+ * Resolve the canonical Item product link for a Deal Radar entry, preserving
+ * `?v=` on multi-variant Items and omitting it on single-variant or sizeless
+ * Items while guarding against malformed or legacy hrefs.
+ */
+export function resolveRadarProductHref(
+  entry:
+    | {
+        readonly productSlug?: string | null;
+        readonly categorySlug?: string | null;
+        readonly productHref?: string | null;
+        readonly itemSlug?: string | null;
+        readonly variantKey?: string | null;
+      }
+    | null
+    | undefined
+): string {
+  if (!entry || typeof entry !== 'object') return '/deals';
+  const rawHref =
+    typeof entry.productHref === 'string' &&
+    !/[\s\p{Cc}\\]/u.test(entry.productHref) &&
+    !entry.productHref.includes('..') &&
+    !/%2e%2e|%5c/i.test(entry.productHref)
+      ? entry.productHref.trim()
+      : '';
+  const match = rawHref ? SAFE_RADAR_HREF_RE.exec(rawHref) : null;
+  const hrefCategory = match?.[1]?.toLowerCase() ?? null;
+  const hrefSlug = match?.[2] ? normalizeRadarSlug(match[2]) : '';
+  const hrefVariant = match?.[3] ? cleanVariantKey(match[3]) : null;
+
+  const cleanItemSlug = normalizeRadarSlug(entry.itemSlug);
+  const cleanVariant = cleanVariantKey(entry.variantKey);
+  const effectiveVariant =
+    entry.variantKey === null ? null : (cleanVariant ?? hrefVariant);
+
+  if (cleanItemSlug) {
+    if (
+      hrefCategory &&
+      hrefSlug &&
+      hrefSlug.toLowerCase() === cleanItemSlug.toLowerCase() &&
+      hrefVariant === effectiveVariant
+    ) {
+      return `/${hrefCategory}/${hrefSlug}${hrefVariant ? `?v=${encodeURIComponent(hrefVariant)}` : ''}`;
+    }
+    return resolveCanonicalItemHref({
+      slug: normalizeRadarSlug(entry.productSlug) || hrefSlug,
+      categorySlug: entry.categorySlug ?? hrefCategory,
+      itemSlug: cleanItemSlug,
+      itemCategorySlug: hrefCategory,
+      variantKey: effectiveVariant,
+      variantCount: entry.variantKey === null ? 1 : effectiveVariant ? 2 : null,
+    });
+  }
+
+  if (hrefCategory && hrefSlug) {
+    return `/${hrefCategory}/${hrefSlug}${hrefVariant ? `?v=${encodeURIComponent(hrefVariant)}` : ''}`;
+  }
+
+  return resolveCanonicalItemHref({
+    slug: normalizeRadarSlug(entry.productSlug),
+    categorySlug: entry.categorySlug,
+  });
 }
 
 /** Short human label shared by every badge and Markdown cell. */

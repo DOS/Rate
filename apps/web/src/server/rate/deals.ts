@@ -9,9 +9,11 @@ import {
   normalizeOfferOriginalPrice,
   resolveProductImageUrl,
   type CanonicalCategorySlug,
+  type MasterItemLink,
   type MasterProduct,
   type MerchantOffer,
 } from '../../lib/rate-api';
+import { resolveCanonicalItemTarget } from '../../lib/item-page';
 import {
   EMPTY_RADAR_SIGNAL,
   buildRadarIndex,
@@ -34,6 +36,8 @@ import {
   categoryCacheTag,
   withRateDataCache,
 } from './cache-tags';
+import { getCachedItemLinksForMasters } from './item-directory';
+import { getCachedCategorySlugById } from './item-route';
 
 export type DealRadarVerdict =
   'genuine_all_time_low' | 'best_market_deal' | 'inflated_fake_sale';
@@ -43,6 +47,8 @@ export interface CrossPlatformDealRadarItem {
   verdict: DealRadarVerdict;
   verdictBadgeVi: string;
   productSlug: string;
+  itemSlug?: string;
+  variantKey?: string | null;
   productName: string;
   brand: string;
   categorySlug: CanonicalCategorySlug;
@@ -74,6 +80,8 @@ export interface CrossPlatformDealRadarItem {
 export interface CrossPlatformPriceSpreadItem {
   id: string;
   productSlug: string;
+  itemSlug?: string;
+  variantKey?: string | null;
   productName: string;
   brand: string;
   categorySlug: CanonicalCategorySlug;
@@ -293,6 +301,8 @@ export function computeCrossPlatformDealRadarFromData(
     categorySlug?: CanonicalCategorySlug | 'all';
     platform?: string;
     limit?: number;
+    itemLinks?: ReadonlyMap<string, MasterItemLink>;
+    categorySlugById?: ReadonlyMap<string, string>;
   }
 ): CrossPlatformDealRadarResponse {
   const { categoryFilter, platformFilter, limit } =
@@ -458,7 +468,45 @@ export function computeCrossPlatformDealRadarFromData(
         ? roundScore(rawExpert <= 5 ? rawExpert * 2 : rawExpert, 1)
         : null;
     const imageUrl = resolveProductImageUrl(master);
-    const productHref = `/${categorySlug}/${safeMasterSlug}`;
+    const itemLink = options?.itemLinks?.get(master.id);
+    const inlineMaster = master as MasterProduct & {
+      item_slug?: unknown;
+      variant_key?: unknown;
+      item_variants?: unknown;
+    };
+    const matchedVariant = itemLink
+      ? (itemLink.variants.find((v) => v.id === master.id) ??
+        itemLink.variants.find((v) => v.slug === safeMasterSlug))
+      : undefined;
+    const canonicalTarget = resolveCanonicalItemTarget({
+      slug: safeMasterSlug,
+      categorySlug,
+      itemSlug:
+        itemLink?.item.slug ??
+        (typeof inlineMaster.item_slug === 'string'
+          ? inlineMaster.item_slug
+          : null),
+      itemCategorySlug: itemLink?.item.category_id
+        ? options?.categorySlugById?.get(itemLink.item.category_id)
+        : null,
+      variantKey:
+        matchedVariant?.variant_key ??
+        (typeof inlineMaster.variant_key === 'string'
+          ? inlineMaster.variant_key
+          : null),
+      variantCount: itemLink
+        ? itemLink.variants.length
+        : Array.isArray(inlineMaster.item_variants)
+          ? inlineMaster.item_variants.length
+          : null,
+    });
+    const productHref = canonicalTarget.href;
+    const canonicalItemFields = canonicalTarget.itemSlug
+      ? {
+          itemSlug: canonicalTarget.itemSlug,
+          variantKey: canonicalTarget.variantKey,
+        }
+      : {};
 
     // 1. Identify best genuine deal for this Master Product
     const sortedByPrice = [...validOffers].sort(
@@ -487,6 +535,7 @@ export function computeCrossPlatformDealRadarFromData(
       priceSpreadLeaders.push({
         id: `spread-${safeMasterSlug}`,
         productSlug: safeMasterSlug,
+        ...canonicalItemFields,
         productName: master.name,
         brand: master.brand,
         categorySlug,
@@ -560,6 +609,7 @@ export function computeCrossPlatformDealRadarFromData(
           ? '🔥 Đáy Giá Đa Sàn'
           : '✅ Giá Tốt Nhất Hiện Có',
         productSlug: safeMasterSlug,
+        ...canonicalItemFields,
         productName: master.name,
         brand: master.brand,
         categorySlug,
@@ -627,6 +677,7 @@ export function computeCrossPlatformDealRadarFromData(
           verdict: 'inflated_fake_sale',
           verdictBadgeVi: `⚠️ Nâng giá gốc +${fakeMarkupPct}%`,
           productSlug: safeMasterSlug,
+          ...canonicalItemFields,
           productName: master.name,
           brand: master.brand,
           categorySlug,
@@ -738,8 +789,12 @@ const _getCrossPlatformDealRadarByKey = cache(
           limit: Math.max(36, lim * 2),
         });
 
-        const offersByMaster = await getMasterProductOffersBatch(
-          masters.map((m) => m.id)
+        const [offersByMaster, itemLinks, categorySlugById] = await Promise.all(
+          [
+            getMasterProductOffersBatch(masters.map((m) => m.id)),
+            getCachedItemLinksForMasters(masters.map((m) => m.id)),
+            getCachedCategorySlugById().catch(() => new Map<string, string>()),
+          ]
         );
 
         const clusters = masters.map((master) => ({
@@ -751,13 +806,16 @@ const _getCrossPlatformDealRadarByKey = cache(
           categorySlug: cat,
           platform: plat,
           limit: lim,
+          itemLinks,
+          categorySlugById,
         });
       },
       [
         // v2: the response gained totalMerchantsAnalyzed and marketOfferCount.
         // v3: genuine_all_time_low needs 3+ offers (DOS/Rate#1145).
         // v4: suppress inflated strikethroughs on genuineDeals and preserve composite IDs (DOS/Rate#1702).
-        'rate-cross-platform-deal-radar-v4',
+        // v5: emit canonical Item URLs for productHref (DOS/Rate#2040).
+        'rate-cross-platform-deal-radar-v5',
         categorySlug,
         platformFilter,
         String(limit),

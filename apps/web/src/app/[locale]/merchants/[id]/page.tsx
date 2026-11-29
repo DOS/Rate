@@ -23,6 +23,7 @@ import {
   getCrossPlatformDealRadar,
 } from '@/server/rate';
 import { getItemSlugsFor } from '@/server/rate/item-directory';
+import { cleanVariantKey } from '@/lib/item-page';
 import {
   EMPTY_RADAR_SIGNAL,
   buildRadarIndex,
@@ -224,7 +225,7 @@ export function resolveMerchantReviewRiskScore(merchant: {
 const SAFE_ROUTE_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
 const SAFE_HASH_FRAGMENT_RE = /^#[a-zA-Z0-9_-]{1,80}$/;
 const PRODUCT_ROUTE_HREF_RE = new RegExp(
-  `^(?:\\/(?:vi|en|cs))?\\/(${ALL_CANONICAL_CATEGORY_SLUGS.join('|')})\\/([a-zA-Z0-9][a-zA-Z0-9._-]{0,119})(?:[?#].*)?$`,
+  `^(?:\\/(?:vi|en|cs))?\\/(${ALL_CANONICAL_CATEGORY_SLUGS.join('|')})\\/([a-zA-Z0-9][a-zA-Z0-9._-]{0,119})(?:\\?([^#]*))?(?:#.*)?$`,
   'i'
 );
 
@@ -278,12 +279,16 @@ export function resolveCanonicalItemSlug(
 export function resolveMerchantProductHref({
   categorySlug,
   productSlug,
+  itemSlug,
+  variantKey,
   fallbackHref,
   hash,
   itemSlugBySlug,
 }: {
   readonly categorySlug?: string | null;
   readonly productSlug?: string | null;
+  readonly itemSlug?: string | null;
+  readonly variantKey?: string | null;
   readonly fallbackHref?: string | null;
   readonly hash?: string | null;
   readonly itemSlugBySlug?: Readonly<Record<string, string>> | null;
@@ -298,12 +303,30 @@ export function resolveMerchantProductHref({
   const parsedFallback = cleanFallback
     ? PRODUCT_ROUTE_HREF_RE.exec(cleanFallback)
     : null;
-  const canonicalSlug =
+  const resolvedItemSlug = resolveCanonicalItemSlug(itemSlug, itemSlugBySlug);
+  const resolvedProductSlug =
     resolveCanonicalItemSlug(productSlug, itemSlugBySlug) ??
     resolveCanonicalItemSlug(parsedFallback?.[2], itemSlugBySlug);
+  const canonicalSlug = resolvedItemSlug ?? resolvedProductSlug;
   if (!canonicalSlug) {
     return null;
   }
+  const fallbackVariant = parsedFallback?.[3]
+    ? cleanVariantKey(new URLSearchParams(parsedFallback[3]).get('v'))
+    : null;
+  const candidateVariant = cleanVariantKey(variantKey) ?? fallbackVariant;
+  const isItemTarget = Boolean(
+    resolvedItemSlug ||
+    (typeof productSlug === 'string' &&
+      canonicalSlug.toLowerCase() !== productSlug.trim().toLowerCase()) ||
+    (parsedFallback?.[2] &&
+      canonicalSlug.toLowerCase() === parsedFallback[2].trim().toLowerCase() &&
+      Boolean(fallbackVariant))
+  );
+  const safeVariantQuery =
+    isItemTarget && candidateVariant && candidateVariant !== 'unknown'
+      ? `?v=${encodeURIComponent(candidateVariant)}`
+      : '';
   let safeHash = '';
   if (typeof hash === 'string' && !/\p{Cc}/u.test(hash) && hash.trim()) {
     const candidateHash = hash.trim().startsWith('#')
@@ -323,7 +346,7 @@ export function resolveMerchantProductHref({
     : isCanonicalCategorySlug(fallbackCategory)
       ? fallbackCategory
       : 'smartphones';
-  return `/${canonicalCategory}/${canonicalSlug}${safeHash}`;
+  return `/${canonicalCategory}/${canonicalSlug}${safeVariantQuery}${safeHash}`;
 }
 
 export function collectMerchantPageProductSlugs(
@@ -1028,6 +1051,8 @@ export default async function MerchantProfilePage({
                   const dealProductHref = resolveMerchantProductHref({
                     categorySlug: g.categorySlug,
                     productSlug: g.productSlug,
+                    itemSlug: g.itemSlug,
+                    variantKey: g.variantKey,
                     fallbackHref: g.productHref,
                     itemSlugBySlug,
                   });
@@ -1088,6 +1113,8 @@ export default async function MerchantProfilePage({
                   const trapProductHref = resolveMerchantProductHref({
                     categorySlug: tItem.categorySlug,
                     productSlug: tItem.productSlug,
+                    itemSlug: tItem.itemSlug,
+                    variantKey: tItem.variantKey,
                     fallbackHref: tItem.productHref,
                     itemSlugBySlug,
                   });

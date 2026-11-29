@@ -90,7 +90,11 @@ import ProductCard, {
   type ProductCardSpec,
 } from '@/components/product/ProductCard';
 import { saleStateOfMaster } from '@/lib/sale-state';
-import { buildRadarIndex, getRadarSignal } from '@/lib/deal-radar';
+import {
+  buildRadarIndex,
+  getRadarSignal,
+  resolveRadarProductHref,
+} from '@/lib/deal-radar';
 import { isPendingReview } from '@/lib/review-display';
 import {
   HERO_MERCHANT_PRELOAD,
@@ -596,7 +600,9 @@ export function HomeDealRadarBlock({
               <ul className="rate-radar-list">
                 {genuineDeals.slice(0, 3).map((g) => {
                   const gCurrency = g.currency;
-                  const gCategorySlug = g.productHref?.split('/')[1] || '';
+                  const gHref = resolveRadarProductHref(g);
+                  const gCategorySlug =
+                    g.categorySlug || gHref.split('/')[1] || '';
                   const gHasUnit = hasListingUnitSuffix(
                     gCurrency,
                     gCategorySlug
@@ -615,7 +621,7 @@ export function HomeDealRadarBlock({
                   return (
                     <li key={g.id}>
                       <div className="rate-radar-item-main">
-                        <Link href={g.productHref} className="text-truncate">
+                        <Link href={gHref} className="text-truncate">
                           {g.productName}
                         </Link>
                         <span className="rate-radar-item-meta text-truncate">
@@ -680,7 +686,9 @@ export function HomeDealRadarBlock({
               <ul className="rate-radar-list">
                 {fakeSaleTraps.slice(0, 3).map((t) => {
                   const tCurrency = t.currency;
-                  const tCategorySlug = t.productHref?.split('/')[1] || '';
+                  const tHref = resolveRadarProductHref(t);
+                  const tCategorySlug =
+                    t.categorySlug || tHref.split('/')[1] || '';
                   const tHasUnit = hasListingUnitSuffix(
                     tCurrency,
                     tCategorySlug
@@ -698,7 +706,7 @@ export function HomeDealRadarBlock({
                   return (
                     <li key={t.id}>
                       <div className="rate-radar-item-main">
-                        <Link href={t.productHref} className="text-truncate">
+                        <Link href={tHref} className="text-truncate">
                           {t.productName}
                         </Link>
                         <span className="rate-radar-item-meta text-truncate">
@@ -778,7 +786,10 @@ export function HomeDealRadarBlock({
                 <div key={s.id} className="col-lg-4 col-md-6">
                   <div className="rate-radar-spread-item">
                     <div className="rate-radar-item-main">
-                      <Link href={s.productHref} className="text-truncate">
+                      <Link
+                        href={resolveRadarProductHref(s)}
+                        className="text-truncate"
+                      >
                         {s.productName}
                       </Link>
                       <span className="rate-radar-item-meta">
