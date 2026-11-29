@@ -18,6 +18,16 @@ import type { FlagshipDeviceSeed } from './flagship-seed-data.js';
 import { SOURCED_SEEDS_2025 } from './flagship-seed-sourced-2025.js';
 import { SOURCED_SEEDS_2026 } from './flagship-seed-sourced-2026.js';
 import { SOURCED_SEEDS_IPHONE_17E } from './flagship-seed-sourced-iphone-17e.js';
+import {
+  SOURCED_SEEDS_WAVE1_LAPTOPS,
+  SOURCED_SEEDS_WAVE1_TABLETS,
+} from './flagship-seed-sourced-wave1-tablets-laptops.js';
+import { SOURCED_SEEDS_WAVE1_APPLE } from './flagship-seed-sourced-wave1-apple.js';
+import { SOURCED_SEEDS_WAVE1_SAMSUNG_A } from './flagship-seed-sourced-wave1-samsung-a.js';
+import { SOURCED_SEEDS_WAVE1_SAMSUNG_FLAGSHIP } from './flagship-seed-sourced-wave1-samsung-flagship.js';
+import { SOURCED_SEEDS_WAVE1_XIAOMI } from './flagship-seed-sourced-wave1-xiaomi.js';
+import { SOURCED_SEEDS_WAVE1_OPPO } from './flagship-seed-sourced-wave1-oppo.js';
+import { SOURCED_SEEDS_WATCH_EARBUDS_WAVE1 } from './flagship-seed-sourced-watch-earbuds-wave1.js';
 
 /** Distinct chains a draft needs before it may publish. */
 export const MIN_PUBLISH_CHAINS = 2;
@@ -30,6 +40,14 @@ export const SOURCED_SEED_SETS: readonly (readonly FlagshipDeviceSeed[])[] = [
   SOURCED_SEEDS_2025,
   SOURCED_SEEDS_2026,
   SOURCED_SEEDS_IPHONE_17E,
+  SOURCED_SEEDS_WAVE1_TABLETS,
+  SOURCED_SEEDS_WAVE1_LAPTOPS,
+  SOURCED_SEEDS_WAVE1_APPLE,
+  SOURCED_SEEDS_WAVE1_SAMSUNG_A,
+  SOURCED_SEEDS_WAVE1_SAMSUNG_FLAGSHIP,
+  SOURCED_SEEDS_WAVE1_XIAOMI,
+  SOURCED_SEEDS_WAVE1_OPPO,
+  SOURCED_SEEDS_WATCH_EARBUDS_WAVE1,
 ];
 
 /** The minimal seed shape the provenance check reads. */

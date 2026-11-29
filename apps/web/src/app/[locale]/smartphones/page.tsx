@@ -5,6 +5,7 @@ import {
   isCategoryVisibleInDirectory,
   isPlaceCategorySlug,
   resolveCompareEffectiveUserRating,
+  resolveCompareExpertRating10,
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain';
 import {
@@ -1179,11 +1180,7 @@ export async function CategoryCatalogContent({
 
                       const effectiveRating =
                         resolveCompareEffectiveUserRating(item) || null;
-                      const expertScore =
-                        item.expert_rating != null &&
-                        Number(item.expert_rating) > 0
-                          ? Number(item.expert_rating)
-                          : null;
+                      const expertScore = resolveCompareExpertRating10(item);
 
                       const refreshHz = specs.display?.refresh_rate_hz;
                       const fastChargeW = specs.battery?.fast_charging_w;

@@ -2,6 +2,16 @@ import { splitModelKey, type ProductSpecifications, type KeySpecs } from '@repo/
 import { SOURCED_SEEDS_2025 } from './flagship-seed-sourced-2025.js';
 import { SOURCED_SEEDS_IPHONE_17E } from './flagship-seed-sourced-iphone-17e.js';
 import { SOURCED_SEEDS_2026 } from './flagship-seed-sourced-2026.js';
+import {
+  SOURCED_SEEDS_WAVE1_LAPTOPS,
+  SOURCED_SEEDS_WAVE1_TABLETS,
+} from './flagship-seed-sourced-wave1-tablets-laptops.js';
+import { SOURCED_SEEDS_WAVE1_APPLE } from './flagship-seed-sourced-wave1-apple.js';
+import { SOURCED_SEEDS_WAVE1_SAMSUNG_A } from './flagship-seed-sourced-wave1-samsung-a.js';
+import { SOURCED_SEEDS_WAVE1_SAMSUNG_FLAGSHIP } from './flagship-seed-sourced-wave1-samsung-flagship.js';
+import { SOURCED_SEEDS_WAVE1_XIAOMI } from './flagship-seed-sourced-wave1-xiaomi.js';
+import { SOURCED_SEEDS_WAVE1_OPPO } from './flagship-seed-sourced-wave1-oppo.js';
+import { SOURCED_SEEDS_WATCH_EARBUDS_WAVE1 } from './flagship-seed-sourced-watch-earbuds-wave1.js';
 
 /**
  * Spec-only device catalog entry. It deliberately carries no listings, prices, merchants,
@@ -3720,6 +3730,19 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   // Sourced iPhone 17e 256GB and 512GB seeds (flagship-seed-sourced-iphone-17e.ts,
   // DOS/Rate#1737): the 16e's successor had no master.
   ...SOURCED_SEEDS_IPHONE_17E,
+  // Wave 1 sourced Apple tablet and laptop seeds (flagship-seed-sourced-wave1-tablets-laptops.ts,
+  // DOS/Rate#1994): models on 3 or more chains with no master.
+  ...SOURCED_SEEDS_WAVE1_TABLETS,
+  ...SOURCED_SEEDS_WAVE1_LAPTOPS,
+  // Wave 1 sourced smartphone seeds (flagship-seed-sourced-wave1-*.ts, DOS/Rate#1993).
+  ...SOURCED_SEEDS_WAVE1_APPLE,
+  ...SOURCED_SEEDS_WAVE1_SAMSUNG_A,
+  ...SOURCED_SEEDS_WAVE1_SAMSUNG_FLAGSHIP,
+  ...SOURCED_SEEDS_WAVE1_XIAOMI,
+  ...SOURCED_SEEDS_WAVE1_OPPO,
+  // Wave 1 sourced smartwatch and earbud seeds (flagship-seed-sourced-watch-earbuds-wave1.ts,
+  // DOS/Rate#1995): models on two or more chains with no master.
+  ...SOURCED_SEEDS_WATCH_EARBUDS_WAVE1,
 ];
 
 /**

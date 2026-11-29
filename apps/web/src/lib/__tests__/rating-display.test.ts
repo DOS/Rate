@@ -116,7 +116,7 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
 // of its own, so the client-messages scan does not see it).
 assert.ok(CLIENT_MESSAGE_SCOPES.shared.includes('starRating'));
 const vi = readFileSync(join(localesDir, 'vi.json'), 'utf8');
-for (const phrase of ['bài kiểm chứng', 'chuẩn 10 nhóm']) {
+for (const phrase of ['bài kiểm chứng', 'chuẩn 10 nhóm', '10 nhóm thông số']) {
   assert.ok(!vi.includes(phrase), `vi.json still has "${phrase}"`);
 }
 
@@ -616,6 +616,41 @@ void (async () => {
       'formatRatingValue(val, locale, 1)}/5'
     )
   );
+
+  // DOS/Rate#2021: Home and catalog pages must scale stored 0..5 expert_rating
+  // to /10 via resolveCompareExpertRating10 before passing it to ProductCard,
+  // and JReviewsSection must normalize incoming expertRating onto 0..5.
+  assert.equal(resolveCompareExpertRating10({ expert_rating: 4.6 }), 9.2);
+  assert.equal(resolveCompareExpertRating5({ expert_rating: 4.6 }), 4.6);
+  assert.equal(resolveCompareExpertRating5({ expert_rating: 9.2 }), 4.6);
+
+  const productCardPageSources = {
+    'app/[locale]/page.tsx': readFileSync(
+      join(__dirname, '../../app/[locale]/page.tsx'),
+      'utf8'
+    ),
+    'app/[locale]/smartphones/page.tsx': readFileSync(
+      join(__dirname, '../../app/[locale]/smartphones/page.tsx'),
+      'utf8'
+    ),
+  };
+  for (const [name, src] of Object.entries(productCardPageSources)) {
+    assert.ok(
+      src.includes('resolveCompareExpertRating10(item)'),
+      `${name}: must scale item.expert_rating via resolveCompareExpertRating10(item) before <ProductCard>`
+    );
+    assert.doesNotMatch(
+      src,
+      /const expertScore\s*=[\s\S]{0,120}Number\(item\.expert_rating\)/,
+      `${name}: must not pass raw unscaled Number(item.expert_rating) to <ProductCard>`
+    );
+  }
+  assert.match(
+    scorePrintSources['JReviewsSection.tsx'],
+    /resolveCompareExpertRating5\(\{\s*expert_rating:\s*expertRating,?\s*\}\)/,
+    'JReviewsSection must normalize incoming expertRating to 0..5 via resolveCompareExpertRating5'
+  );
+
   console.warn('  ✅ Ratings show as stars with a short count (#1528)');
 })().catch((error: unknown) => {
   console.error(error);

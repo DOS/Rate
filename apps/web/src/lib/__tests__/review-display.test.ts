@@ -1260,6 +1260,270 @@ function main() {
         userScorePositiveMatch[0].includes('(3)'),
       `${loc}: renders (3) review count when authenticReviewCount === 3`
     );
+
+    // DOS/Rate#2021: JReviewsSection normalizes incoming expertRating onto the
+    // 0..5 internal scale, so both 4.6 (DB 0..5) and 9.2 (defensive 0..10 guard)
+    // render 9.2/10 (9,2/10 on cs), produce identical dual-score output, and
+    // never double-scale to 18.4/10.
+    const expectedExpert10 = loc === 'cs' ? '9,2' : '9.2';
+    const forbiddenDoubleScaled = loc === 'cs' ? '18,4' : '18.4';
+    const sharedDualProps = {
+      ratingScore: 4.5,
+      averageRating: 4.5,
+      userRatingWeighted: 4.5,
+      authenticReviewCount: 3,
+      reviews: [
+        makeReview('exp-scale-1', {}),
+        makeReview('exp-scale-2', {}),
+        makeReview('exp-scale-3', {}),
+      ],
+    };
+    const htmlFromScale5 = renderReviewsSection(loc, {
+      ...sharedDualProps,
+      expertRating: 4.6,
+    });
+    const htmlFromScale10 = renderReviewsSection(loc, {
+      ...sharedDualProps,
+      expertRating: 9.2,
+    });
+    const scorePattern = new RegExp(
+      `>${escapeRe(expectedExpert10)}</span>\\s*<span[^>]*>/10</span>`
+    );
+    assert.match(
+      htmlFromScale5,
+      scorePattern,
+      `${loc}: expertRating=4.6 must render ${expectedExpert10} /10`
+    );
+    assert.match(
+      htmlFromScale10,
+      scorePattern,
+      `${loc}: expertRating=9.2 must normalize to 4.6 and render ${expectedExpert10} /10`
+    );
+    assert.equal(
+      htmlFromScale5.includes(forbiddenDoubleScaled) ||
+        htmlFromScale10.includes(forbiddenDoubleScaled),
+      false,
+      `${loc}: JReviewsSection must never double-scale expert score to ${forbiddenDoubleScaled} /10`
+    );
+    assert.equal(
+      htmlFromScale10,
+      htmlFromScale5,
+      `${loc}: expertRating=9.2 and expertRating=4.6 must render identical dual-score output`
+    );
+
+    for (const invalidExpert of [0, -1, Number.NaN]) {
+      const invalidExpertHtml = renderReviewsSection(loc, {
+        expertRating: invalidExpert,
+      });
+      assert.ok(
+        invalidExpertHtml.includes(dict.updatingLabTestsTitle),
+        `${loc}: non-positive/NaN expertRating (${String(invalidExpert)}) must fall back to pending state`
+      );
+      assert.doesNotMatch(
+        invalidExpertHtml,
+        />\s*0[.,]0\s*<\/span>\s*<span[^>]*>\/10<\/span>/,
+        `${loc}: non-positive/NaN expertRating must not render 0.0 /10`
+      );
+    }
+
+    // DOS/Rate#2031: Cited Expert Review sources render count badge, source
+    // names, localized raw scores, normalized /10 scores, safe outbound links,
+    // zero "Rate Lab" branding, and drop unsafe javascript: URLs.
+    const citationFixtures = [
+      {
+        id: 'cit-rtings-1',
+        sourceSlug: 'rtings',
+        sourceName: 'RTINGS.com',
+        sourceDomain: 'rtings.com',
+        sourceKind: 'lab_benchmark' as const,
+        sourceUrl: 'https://www.rtings.com/phone/reviews/apple/iphone-16-pro',
+        rawScore: 8.2,
+        rawScaleMax: 10,
+        normalizedScore5: 4.1,
+        normalizedScore10: 8.2,
+        testedVariantNote: '256GB',
+        publishedAt: '2026-08-15T00:00:00Z',
+      },
+      {
+        id: 'cit-nbc-2',
+        sourceSlug: 'notebookcheck',
+        sourceName: 'Notebookcheck',
+        sourceDomain: 'notebookcheck.net',
+        sourceKind: 'lab_benchmark' as const,
+        sourceUrl:
+          'https://www.notebookcheck.net/Apple-iPhone-16-Pro-Review.123.0.html',
+        rawScore: 86,
+        rawScaleMax: 100,
+        normalizedScore5: 4.3,
+        normalizedScore10: 8.6,
+        testedVariantNote: null,
+        publishedAt: '2026-08-10T00:00:00Z',
+      },
+    ];
+    const citedHtml = renderReviewsSection(loc, {
+      ...sharedDualProps,
+      expertRating: 4.2,
+      expertCitations: citationFixtures,
+    });
+    const expectedCountBadge =
+      loc === 'vi' ? '2 nguồn' : loc === 'en' ? '2 sources' : '2 zdroje';
+    const expectedRtingsRaw = loc === 'cs' ? '8,2/10' : '8.2/10';
+    const expectedNbcRaw = loc === 'cs' ? '86\u00a0%' : '86%';
+    const expectedRtingsNorm = loc === 'cs' ? '8,2/10' : '8.2/10';
+    const expectedNbcNorm = loc === 'cs' ? '8,6/10' : '8.6/10';
+    assert.match(
+      citedHtml,
+      new RegExp(
+        `data-testid="expert-sources-count-badge"[^>]*>${escapeRe(expectedCountBadge)}<`
+      ),
+      `${loc}: renders concise source count badge (${expectedCountBadge})`
+    );
+    const rtingsHeadingRe = new RegExp(
+      `>${escapeRe(citationFixtures[0]!.sourceName)}<`
+    );
+    const nbcHeadingRe = new RegExp(
+      `>${escapeRe(citationFixtures[1]!.sourceName)}<`
+    );
+    assert.match(
+      citedHtml,
+      rtingsHeadingRe,
+      `${loc}: renders cited RTINGS publication name`
+    );
+    assert.match(
+      citedHtml,
+      nbcHeadingRe,
+      `${loc}: renders cited Notebookcheck publication name`
+    );
+    assert.ok(
+      citedHtml.includes(expectedRtingsRaw) &&
+        citedHtml.includes(expectedNbcRaw),
+      `${loc}: renders formatted raw scores (${expectedRtingsRaw}, ${expectedNbcRaw})`
+    );
+    assert.ok(
+      citedHtml.includes(expectedRtingsNorm) &&
+        citedHtml.includes(expectedNbcNorm),
+      `${loc}: renders normalized /10 scores`
+    );
+    assert.ok(
+      citedHtml.includes('08/2026'),
+      `${loc}: renders publication month/year`
+    );
+    assert.ok(
+      citedHtml.includes(
+        'href="https://www.rtings.com/phone/reviews/apple/iphone-16-pro" target="_blank" rel="noopener noreferrer"'
+      ) &&
+        citedHtml.includes(
+          'href="https://www.notebookcheck.net/Apple-iPhone-16-Pro-Review.123.0.html" target="_blank" rel="noopener noreferrer"'
+        ),
+      `${loc}: renders external citation links with target="_blank" and rel="noopener noreferrer"`
+    );
+    assert.ok(
+      citedHtml.includes(dict.expertSourceLinkLabel),
+      `${loc}: renders localized outbound link label`
+    );
+    assert.equal(
+      /Rate Lab|lab expert/i.test(citedHtml),
+      false,
+      `${loc}: cited expert card must never render Rate Lab or lab expert`
+    );
+
+    // Unsafe javascript: URL is never rendered as an href.
+    const unsafeCitationHtml = renderReviewsSection(loc, {
+      ...sharedDualProps,
+      expertRating: 4.2,
+      expertCitations: [
+        ...citationFixtures,
+        {
+          id: 'cit-unsafe-xss',
+          sourceSlug: 'xss-source',
+          sourceName: 'XSS Source',
+          sourceDomain: 'xss.example',
+          sourceKind: 'editorial_publication' as const,
+          sourceUrl: 'javascript:alert(1)',
+          rawScore: 9.5,
+          rawScaleMax: 10,
+          normalizedScore5: 4.75,
+          normalizedScore10: 9.5,
+          testedVariantNote: null,
+          publishedAt: '2026-09-01T00:00:00Z',
+        },
+      ],
+    });
+    assert.equal(
+      /href\s*=\s*["']\s*javascript:/i.test(unsafeCitationHtml),
+      false,
+      `${loc}: unsafe javascript: citation URL must never render as href`
+    );
+    assert.equal(
+      unsafeCitationHtml.includes('XSS Source'),
+      false,
+      `${loc}: citation with unsafe URL is filtered out cleanly`
+    );
+    assert.match(
+      unsafeCitationHtml,
+      new RegExp(
+        `data-testid="expert-sources-count-badge"[^>]*>${escapeRe(expectedCountBadge)}<`
+      ),
+      `${loc}: unsafe citation is excluded from source count badge`
+    );
+
+    // Citations still render cleanly even when cached expertRating is temporarily null.
+    const citationsOnlyHtml = renderReviewsSection(loc, {
+      ...sharedDualProps,
+      expertRating: null,
+      expertCitations: [
+        ...citationFixtures,
+        {
+          id: 'cit-zero-score',
+          sourceSlug: 'zero-score',
+          sourceName: 'Zero Score',
+          sourceDomain: 'zero.example',
+          sourceKind: 'editorial_publication' as const,
+          sourceUrl: 'https://zero.example/review',
+          rawScore: 0,
+          rawScaleMax: 10,
+          normalizedScore5: 0,
+          normalizedScore10: 0,
+          testedVariantNote: null,
+          publishedAt: '2026-09-01T00:00:00Z',
+        },
+      ],
+    });
+    assert.ok(
+      citationsOnlyHtml.includes('data-testid="expert-citations-list"') &&
+        rtingsHeadingRe.test(citationsOnlyHtml) &&
+        nbcHeadingRe.test(citationsOnlyHtml),
+      `${loc}: renders cited sources even when cached expertRating is null`
+    );
+    assert.match(
+      citationsOnlyHtml,
+      new RegExp(
+        `data-testid="expert-sources-count-badge"[^>]*>${escapeRe(expectedCountBadge)}<`
+      ),
+      `${loc}: shows source count badge and drops zero-score citation when expertRating is null`
+    );
+    assert.equal(
+      citationsOnlyHtml.includes(dict.updatingLabTestsTitle) ||
+        citationsOnlyHtml.includes('Zero Score'),
+      false,
+      `${loc}: does not hide citations behind empty state or render zero-score citation`
+    );
+
+    // Empty citations + null expertRating preserves #2009 empty state.
+    const emptyCitedHtml = renderReviewsSection(loc, {
+      expertRating: null,
+      expertCitations: [],
+    });
+    assert.ok(
+      emptyCitedHtml.includes(dict.expertPendingShort) &&
+        emptyCitedHtml.includes(dict.updatingLabTestsTitle),
+      `${loc}: preserves #2009 empty expert state when expertCitations is empty and expertRating is null`
+    );
+    assert.equal(
+      emptyCitedHtml.includes('data-testid="expert-citations-list"'),
+      false,
+      `${loc}: omits citations list when empty`
+    );
   }
 
   console.warn('✅ Review display suite passed');

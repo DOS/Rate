@@ -87,9 +87,9 @@ export interface SpecUiDictionary {
 
 const SPEC_UI_DICTS: Record<RateLocale, SpecUiDictionary> = {
   vi: {
-    sectionEyebrow: 'Phân nhóm theo GSMArena / PhoneArena',
+    sectionEyebrow: 'Thông số chuẩn hóa',
     sectionTitle: 'Thông số kỹ thuật chi tiết',
-    sectionBadge: '10 nhóm thông số',
+    sectionBadge: 'Thông số chuẩn hóa',
     yes: 'Có',
     no: 'Không',
     supported: 'Có hỗ trợ',
@@ -167,9 +167,9 @@ const SPEC_UI_DICTS: Record<RateLocale, SpecUiDictionary> = {
     },
   },
   en: {
-    sectionEyebrow: 'Grouped like GSMArena / PhoneArena',
+    sectionEyebrow: 'Standardized specs',
     sectionTitle: 'Full specifications',
-    sectionBadge: '10 spec groups',
+    sectionBadge: 'Standardized specs',
     yes: 'Yes',
     no: 'No',
     supported: 'Supported',
@@ -247,9 +247,9 @@ const SPEC_UI_DICTS: Record<RateLocale, SpecUiDictionary> = {
     },
   },
   cs: {
-    sectionEyebrow: 'Členění podle GSMArena / PhoneArena',
+    sectionEyebrow: 'Standardizované parametry',
     sectionTitle: 'Podrobné technické parametry',
-    sectionBadge: '10 skupin parametrů',
+    sectionBadge: 'Standardizované parametry',
     yes: 'Ano',
     no: 'Ne',
     supported: 'Podporováno',
@@ -346,17 +346,26 @@ export function specGroupHeading(
     : ui.groups[group];
 }
 
-/** The "10 spec groups" badge with the category's own group count and pluralization. */
+/** Formats the category's own spec group count badge with locale pluralization. */
 export function specSectionBadge(ui: SpecUiDictionary, count: number): string {
-  if (ui.sectionBadge.includes('spec groups')) {
+  if (
+    ui.sectionBadge === 'Standardized specs' ||
+    ui.sectionBadge.includes('spec groups')
+  ) {
     return `${count} ${count === 1 ? 'spec group' : 'spec groups'}`;
   }
-  if (ui.sectionBadge.includes('skupin parametrů')) {
+  if (
+    ui.sectionBadge === 'Standardizované parametry' ||
+    ui.sectionBadge.includes('skupin parametrů')
+  ) {
     if (count === 1) return '1 skupina parametrů';
     if (count >= 2 && count <= 4) return `${count} skupiny parametrů`;
     return `${count} skupin parametrů`;
   }
-  return ui.sectionBadge.replace(/^\d+/, String(count));
+  if (/^\d+/.test(ui.sectionBadge)) {
+    return ui.sectionBadge.replace(/^\d+/, String(count));
+  }
+  return `${count} nhóm thông số`;
 }
 
 const MONTH_VI_MAP: Record<string, string> = {
@@ -569,8 +578,8 @@ const DISALLOWED_SPEC_TEXT_REGEX =
   /^(?:null|undefined|nan|none|n\/a|infinity|-infinity|__proto__|constructor|prototype)$/i;
 
 /**
- * Localizes a raw technical specification string (originally sourced from PhoneArena/GSMArena)
- * into the active locale (`vi`, `en`, or `cs`) while preserving technical units and standards.
+ * Localizes a raw technical specification string into the active locale
+ * (`vi`, `en`, or `cs`) while preserving technical units and standards.
  */
 export function localizeSpecValue(
   raw: string | number | boolean | null | undefined,

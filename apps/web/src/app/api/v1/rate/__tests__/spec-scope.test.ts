@@ -929,6 +929,8 @@ async function testSpecMatchesBodies() {
     'data.reviews',
     'data.priceHistory',
     'data.reviewSummary',
+    'data.expert_score_10',
+    'data.expert_citations',
     ...under('data.radarSignal', radarDetail),
   ]);
   assert.ok(!('radar_signal' in detailBody));
