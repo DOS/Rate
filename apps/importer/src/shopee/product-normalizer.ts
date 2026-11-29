@@ -2184,7 +2184,7 @@ const CANONICAL_PHONE_REGISTRY: Record<
     rear_camera: '12 MP, f/1.8, (wide), dual pixel PDAF + TOF 3D LiDAR scanner',
     front_camera: '12 MP, f/2.0, 122˚ (Landscape Center Stage Ultra-Wide) + Face ID',
     charging_w: 35,
-    has_5g: true,
+    has_5g: null,
     release_date: 'October 2025',
     // No ip_rating: its entry stated body materials, not a rating (DOS/Rate#1790).
   },

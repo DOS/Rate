@@ -344,6 +344,16 @@ test('DOS/Rate#2027: dual-variant tablets preserve has_5g=null while Wi-Fi-only 
   assert.equal(dualTablet5gTitle.has_5g, true);
   assert.equal(dualTablet5gTitle.specifications.cellular?.has_5g, true);
 
+  // Registry dual-variant tablet (apple:ipad-pro-m5) keeps has_5g=null on Wi-Fi/unlabeled
+  // titles and resolves true when 5G is stated in the title.
+  const ipadProM5Wifi = normalize('iPad Pro M5 13 inch Wi-Fi (256GB)');
+  assert.equal(ipadProM5Wifi.has_5g, null);
+  assert.deepEqual(ipadProM5Wifi.specifications.cellular, {});
+
+  const ipadProM55g = normalize('iPad Pro M5 13 inch 5G (256GB)');
+  assert.equal(ipadProM55g.has_5g, true);
+  assert.equal(ipadProM55g.specifications.cellular?.has_5g, true);
+
   const phone5g = normalize('Apple iPhone 16 128GB');
   assert.equal(phone5g.has_5g, true);
   assert.equal(phone5g.specifications.cellular?.has_5g, true);

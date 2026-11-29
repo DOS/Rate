@@ -578,12 +578,13 @@ test('no seed text value holds non-Latin text', () => {
 
 test('a seed with 5G is a model the registry gives 5G', () => {
   // The registry holds one entry per model, so a GPS or Wi-Fi seed of a model with a cellular
-  // variant may say no where the registry says yes; the other way round is wrong.
+  // variant may say no where the registry says yes, or a dual-variant model may leave has_5g
+  // null; the other way round (seed says 5G where registry says false) is wrong.
   for (const seed of FLAGSHIP_DEVICES_TO_SEED) {
     const cellular = seed.specifications.cellular?.has_5g;
     if (cellular !== undefined) assert.equal(cellular, seed.has_5g, `${seed.model_key}: cellular`);
     const n = normalize(`${seed.brand} ${seed.model} ${seed.variant_name}`);
-    if (!n.is_benchmark_enriched || n.has_5g === undefined) continue;
+    if (!n.is_benchmark_enriched || n.has_5g === undefined || n.has_5g === null) continue;
     if (seed.has_5g) assert.equal(n.has_5g, true, `${seed.model_key}: registry says no 5G`);
   }
   // The Ultra 2 is LTE and UMTS only, and its seed agrees with its registry entry.
