@@ -1796,7 +1796,7 @@ export function getMasterProductCategorySlug(
     return 'smartwatches';
   }
   if (
-    /airpods|galaxy buds|wf-1000xm|wh-1000xm|linkbuds|quietcomfort|momentum true wireless|tour pro|tune beam|tune buds|wave beam|liberty \d|space a40|soundcore|freebuds|nothing ear|pixel buds|beats fit|beats studio buds|enco|earbuds|tai nghe/i.test(
+    /airpods|galaxy\s*buds|redmi[\s-]{0,2}buds|wf-1000xm|wh-1000xm|linkbuds|quietcomfort|momentum[\s-]{0,2}true[\s-]{0,2}wireless|tour[\s-]{0,2}pro|live[\s-]{0,2}(?:beam|pro|buds)|tune[\s-]{0,2}(?:beam|buds|flex)|wave[\s-]{0,2}(?:beam|buds|flex)|liberty \d|space a40|soundcore|sound\s{0,2}peats|bowie[\s-]{0,2}(?:m|e|wm|ma|ez)\d|freebuds|nothing ear|pixel[\s-]{0,2}buds|beats[\s-]{0,2}(?:fit|studio[\s-]{0,2}buds|solo[\s-]{0,2}buds)|powerbeats|enco[\s-]{0,2}(?:air|buds|free|w\d|x\d)|neobuds|openrun|openfit|openswim|earbuds|tai nghe/i.test(
       haystack
     )
   ) {

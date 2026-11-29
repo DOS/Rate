@@ -3139,6 +3139,114 @@ async function runSuite() {
     '  ✅ [18/18] AiReviewAnalyzer Decimal Half-Up Rounding & 50k Peer Floor (#1679) passed'
   );
 
+  // 19. Earbud Prefix Stripping, Audio Brands, Full Model Names & Samsung Buds Normalization (#2030)
+  {
+    const earbudCases2030: ReadonlyArray<readonly [string, string, string]> = [
+      // Prefix stripping ("True Wireless", "TWS", "Bluetooth") matching short titles
+      ['Tai nghe Bluetooth True Wireless JBL Live Beam 4', 'JBL', 'jbl:live-beam-4:unknown'],
+      ['JBL Live Beam 4', 'JBL', 'jbl:live-beam-4:unknown'],
+      ['Tai nghe True Wireless JBL Live Beam 4', 'JBL', 'jbl:live-beam-4:unknown'],
+      ['Tai nghe TWS JBL Live Beam 4', 'JBL', 'jbl:live-beam-4:unknown'],
+      ['True Wireless JBL Live Beam 4', 'JBL', 'jbl:live-beam-4:unknown'],
+      ['Sale Tai nghe Bluetooth True Wireless JBL Live Beam 4', 'JBL', 'jbl:live-beam-4:unknown'],
+      ['Tai nghe JBL Live Beam 4 True Wireless', 'JBL', 'jbl:live-beam-4:unknown'],
+      [
+        'Tai nghe Bluetooth True Wireless Xiaomi Redmi Buds 6',
+        'Xiaomi',
+        'xiaomi:redmi-buds-6:unknown',
+      ],
+      ['Redmi Buds 6', 'Xiaomi', 'xiaomi:redmi-buds-6:unknown'],
+      [
+        'Tai nghe Bluetooth True Wireless Xiaomi Redmi Buds 6 Pro',
+        'Xiaomi',
+        'xiaomi:redmi-buds-6-pro:unknown',
+      ],
+      // Missing audio brands: never khac:
+      ['Tai nghe Anker Soundcore Liberty 4 Pro', 'Anker', 'anker:soundcore-liberty-4-pro:unknown'],
+      ['Tai nghe Soundcore Liberty 4 Pro', 'Anker', 'anker:soundcore-liberty-4-pro:unknown'],
+      [
+        'Tai nghe Soundcore by Anker Liberty 4 Pro',
+        'Anker',
+        'anker:soundcore-liberty-4-pro:unknown',
+      ],
+      ['Tai nghe Bluetooth Soundpeats Air5 Pro', 'Soundpeats', 'soundpeats:air5-pro:unknown'],
+      ['Tai nghe Sound Peats Air5 Pro', 'Soundpeats', 'soundpeats:air5-pro:unknown'],
+      ['Tai nghe Baseus Bowie M2s', 'Baseus', 'baseus:bowie-m2s:unknown'],
+      ['Tai nghe Baseus Bowie M2s Bluetooth 5.3', 'Baseus', 'baseus:bowie-m2s:unknown'],
+      ['Tai nghe Marshall Motif II ANC', 'Marshall', 'marshall:motif-ii-anc:unknown'],
+      ['Tai nghe Edifier NeoBuds Pro 2', 'Edifier', 'edifier:neobuds-pro-2:unknown'],
+      ['Tai nghe Shokz OpenRun Pro 2', 'Shokz', 'shokz:openrun-pro-2:unknown'],
+      ['Tai nghe Beats Studio Buds Plus', 'Beats', 'beats:studio-buds-plus:unknown'],
+      ['Tai nghe Jabra Elite 10', 'Jabra', 'jabra:elite-10:unknown'],
+      ['Tai nghe QCY T13 ANC', 'QCY', 'qcy:t13-anc:unknown'],
+      ['Tai nghe Havit TW967', 'Havit', 'havit:tw967:unknown'],
+      ['Tai nghe Ugreen HiTune T6', 'Ugreen', 'ugreen:hitune-t6:unknown'],
+      ['Tai nghe Skullcandy Rail ANC', 'Skullcandy', 'skullcandy:rail-anc:unknown'],
+      ['Tai nghe Audio-Technica ATH-TWX7', 'Audio-Technica', 'audio-technica:ath-twx7:unknown'],
+      ['Tai nghe B&O Beoplay EX', 'Bang & Olufsen', 'bang-olufsen:beoplay-ex:unknown'],
+      ['Tai nghe Technics EAH-AZ80', 'Technics', 'technics:eah-az80:unknown'],
+      ['Tai nghe EarFun Air Pro 4', 'EarFun', 'earfun:air-pro-4:unknown'],
+      ['Tai nghe 1MORE PistonBuds Pro Q30', '1MORE', '1more:pistonbuds-pro-q30:unknown'],
+      ['Tai nghe Haylou MoriPods ANC', 'Haylou', 'haylou:moripods-anc:unknown'],
+      // Sennheiser keeps "True Wireless" inside its own model name
+      [
+        'Tai nghe Bluetooth Sennheiser Momentum True Wireless 4',
+        'Sennheiser',
+        'sennheiser:momentum-true-wireless-4:unknown',
+      ],
+      // Samsung Galaxy Buds spaced vs unspaced normalization
+      ['Samsung Galaxy Buds 4 Pro', 'Samsung', 'samsung:galaxy-buds4-pro:unknown'],
+      ['Samsung Galaxy Buds4 Pro', 'Samsung', 'samsung:galaxy-buds4-pro:unknown'],
+      ['Samsung Galaxy Buds4Pro', 'Samsung', 'samsung:galaxy-buds4-pro:unknown'],
+      [
+        'Tai nghe Bluetooth True Wireless Samsung Galaxy Buds 4 Pro',
+        'Samsung',
+        'samsung:galaxy-buds4-pro:unknown',
+      ],
+      ['Samsung Galaxy Buds 4', 'Samsung', 'samsung:galaxy-buds4:unknown'],
+      ['Samsung Galaxy Buds4', 'Samsung', 'samsung:galaxy-buds4:unknown'],
+      ['Tai nghe Samsung Galaxy Buds 4', 'Samsung', 'samsung:galaxy-buds4:unknown'],
+      ['Samsung Galaxy Buds 3 Pro', 'Samsung', 'samsung:galaxy-buds3-pro:unknown'],
+      ['Samsung Galaxy Buds 3', 'Samsung', 'samsung:galaxy-buds3:unknown'],
+      ['Samsung Galaxy Buds 2 Pro', 'Samsung', 'samsung:galaxy-buds2-pro:unknown'],
+      // Apple AirPods 5 spaced vs unspaced
+      ['Apple AirPods 5', 'Apple', 'apple:airpods-5:unknown'],
+      ['Apple AirPods5', 'Apple', 'apple:airpods-5:unknown'],
+    ];
+
+    for (const [title, expectedBrand, expectedKey] of earbudCases2030) {
+      const normalized = normalizer.normalize(createDummyShopeeProduct(title));
+      assert.equal(normalized.category_slug, 'earbuds', `${title}: category_slug`);
+      assert.equal(normalized.brand, expectedBrand, `${title}: brand`);
+      assert.equal(normalized.model_key, expectedKey, `${title}: model_key`);
+      assert.equal(normalized.storage_gb, null, `${title}: storage_gb`);
+    }
+
+    // Bare descriptor-only earbud title produces an unkeyable placeholder, never khac:bluetooth
+    const bareEarbud = normalizer.normalize(
+      createDummyShopeeProduct('Tai nghe Bluetooth True Wireless')
+    );
+    assert.equal(bareEarbud.keyable, false);
+    assert.equal(bareEarbud.model_key, 'khac:unkeyed:unknown');
+
+    // ReDoS safety: adversarial long prefixes and long whitespace/tokens run in linear time
+    const startedRedos = performance.now();
+    normalizer.normalize(
+      createDummyShopeeProduct(`Tai nghe ${'Bluetooth '.repeat(200)}JBL Live Beam 4`)
+    );
+    normalizer.normalize(
+      createDummyShopeeProduct(`Tai nghe True Wireless ${'sound '.repeat(500)}peats Air5 Pro`)
+    );
+    normalizer.normalize(
+      createDummyShopeeProduct(`Tai nghe ${'Anker '.repeat(200)}${'0'.repeat(2000)}`)
+    );
+    assert.ok(performance.now() - startedRedos < 250, 'earbud normalization ReDoS guard');
+
+    console.log(
+      '  ✅ [19/19] Earbud Prefix Stripping, Audio Brands, Full Model Names & Galaxy Buds Normalization (#2030) passed'
+    );
+  }
+
   console.log('🎉 All @repo/crawlers Open-Core Intelligence tests passed!');
 }
 

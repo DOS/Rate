@@ -345,6 +345,14 @@ const fallbackCases: Array<[{ slug: string; name?: string }, string]> = [
     },
     'earbuds',
   ],
+  [{ slug: 'jbl-live-beam-4', name: 'JBL Live Beam 4' }, 'earbuds'],
+  [{ slug: 'xiaomi-redmi-buds-6', name: 'Redmi Buds 6' }, 'earbuds'],
+  [{ slug: 'soundpeats-air5-pro', name: 'Soundpeats Air5 Pro' }, 'earbuds'],
+  [{ slug: 'baseus-bowie-m2s', name: 'Baseus Bowie M2s' }, 'earbuds'],
+  [
+    { slug: 'samsung-galaxy-buds4-pro', name: 'Samsung Galaxy Buds4 Pro' },
+    'earbuds',
+  ],
   [
     {
       slug: 'xiaomi-air-purifier-4',
