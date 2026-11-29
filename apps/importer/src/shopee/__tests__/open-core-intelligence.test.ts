@@ -3172,6 +3172,9 @@ async function runSuite() {
       ['Tai nghe Bluetooth Soundpeats Air5 Pro', 'Soundpeats', 'soundpeats:air5-pro:unknown'],
       ['Tai nghe Sound Peats Air5 Pro', 'Soundpeats', 'soundpeats:air5-pro:unknown'],
       ['Tai nghe Baseus Bowie M2s', 'Baseus', 'baseus:bowie-m2s:unknown'],
+      ['Tai nghe Baseus Bowie Wave Flex', 'Baseus', 'baseus:bowie-wave-flex:unknown'],
+      ['Tai nghe Soundpeats Live Pro', 'Soundpeats', 'soundpeats:live-pro:unknown'],
+      ['Tai nghe Baseus IP5 IPX4', 'Baseus', 'baseus:ip5:unknown'],
       ['Tai nghe Baseus Bowie M2s Bluetooth 5.3', 'Baseus', 'baseus:bowie-m2s:unknown'],
       ['Tai nghe Marshall Motif II ANC', 'Marshall', 'marshall:motif-ii-anc:unknown'],
       ['Tai nghe Edifier NeoBuds Pro 2', 'Edifier', 'edifier:neobuds-pro-2:unknown'],
@@ -3240,6 +3243,10 @@ async function runSuite() {
     const falseBo = normalizer.normalize(createDummyShopeeProduct('Tai nghe AB&O Studio'));
     assert.equal(falseBo.brand, 'Khác');
     assert.equal(falseBo.model_key, 'khac:abo-studio:unknown');
+
+    // Non-earbud titles must not be attributed via AUDIO_BRAND_PATTERNS
+    assert.equal(normalizer.normalize(createDummyShopeeProduct('Razer Blade 16')).brand, 'Khác');
+    assert.equal(normalizer.normalize(createDummyShopeeProduct('Logitech MX Keys')).brand, 'Khác');
 
     // Word-boundary negative cases for short audio model lines
     for (const nonEarbudTitle of ['Olive Pro 128GB', 'Microwave Flex 20L', 'Detour Pro 256GB']) {

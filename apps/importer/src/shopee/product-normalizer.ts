@@ -4228,14 +4228,9 @@ export class ProductNormalizer {
       else if (/\bacer\b|nitro\s*\d|swift|predator|aspire/i.test(identityTitle)) brand = 'Acer';
       else if (/\bmsi\b|katana|cyborg|stealth|prestige/i.test(identityTitle)) brand = 'MSI';
       else if (/\bhuawei\b|matepad|freebuds|watch\s*gt/i.test(identityTitle)) brand = 'Huawei';
-      else if (/\bbose\b|quietcomfort/i.test(identityTitle)) brand = 'Bose';
-      else if (
-        /\bjbl\b|tour\s*pro|tune\s*\d+|\b(?:live|tune|wave)\s{0,2}(?:beam|buds|flex)\b|\blive\s{0,2}pro\b/i.test(
-          identityTitle
-        )
-      )
-        brand = 'JBL';
-      else if (/sennheiser|momentum/i.test(identityTitle)) brand = 'Sennheiser';
+      else if (/\bbose\b/i.test(identityTitle)) brand = 'Bose';
+      else if (/\bjbl\b/i.test(identityTitle)) brand = 'JBL';
+      else if (/\bsennheiser\b/i.test(identityTitle)) brand = 'Sennheiser';
       else if (/oneplus/i.test(identityTitle)) brand = 'OnePlus';
       // Nothing and its CMF line, only with a product line after the name: "nothing" alone
       // is an English word. "Nothing Phone (3)", "CMF by Nothing Phone 2 Pro", "CMF Phone 1".
@@ -4245,11 +4240,24 @@ export class ProductNormalizer {
       else if (/\bhonor\b|magicbook/i.test(identityTitle)) brand = 'Honor';
       else {
         const ownIdentity = ownProductPart(identityTitle);
-        const audioMatch = AUDIO_BRAND_PATTERNS.find(([pattern]) => pattern.test(ownIdentity));
+        const audioMatch =
+          categorySlug === 'earbuds'
+            ? AUDIO_BRAND_PATTERNS.find(([pattern]) => pattern.test(ownIdentity))
+            : undefined;
         if (audioMatch) {
           brand = audioMatch[1];
         } else if (categorySlug === 'earbuds' && /\bbeats\b/i.test(ownIdentity)) {
           brand = 'Beats';
+        } else if (/quietcomfort/i.test(identityTitle)) {
+          brand = 'Bose';
+        } else if (
+          /tour\s*pro|tune\s*\d+|\b(?:live|tune|wave)\s{0,2}(?:beam|buds|flex)\b|\blive\s{0,2}pro\b/i.test(
+            identityTitle
+          )
+        ) {
+          brand = 'JBL';
+        } else if (/momentum/i.test(identityTitle)) {
+          brand = 'Sennheiser';
         } else {
           const applianceBrand = detectApplianceBrand(identityTitle, {
             includeAmbiguousWaveE1Brands: false,
@@ -5167,7 +5175,9 @@ export class ProductNormalizer {
         const earbudSpecStop =
           categorySlug === 'earbuds' &&
           modelTokens.length > 0 &&
-          (/^(?:bluetooth|tws|freeship|ipx?\d{1,2}|\d+(?:h|hrs|giờ|db))[,;]?$/iu.test(normTok) ||
+          (/^(?:bluetooth|tws|freeship|ip(?:x\d|\d{2})|\d+(?:h|hrs|giờ|db))[,;]?$/iu.test(
+            normTok
+          ) ||
             EARBUD_COLOUR_STOP_RE.test(bareNormTok) ||
             GLUED_COLOUR_PAIRS.test(`${bareNormTok} ${bareNextNormTok}`) ||
             isPhantomColour(bareNormTok, bareNextNormTok, brand) ||
