@@ -29,6 +29,10 @@ import { SOURCED_SEEDS_WAVE1_XIAOMI } from './flagship-seed-sourced-wave1-xiaomi
 import { SOURCED_SEEDS_WAVE1_OPPO } from './flagship-seed-sourced-wave1-oppo.js';
 import { SOURCED_SEEDS_WAVE1_4G5G } from './flagship-seed-sourced-wave1-4g5g.js';
 import { SOURCED_SEEDS_WATCH_EARBUDS_WAVE1 } from './flagship-seed-sourced-watch-earbuds-wave1.js';
+import {
+  SOURCED_SEEDS_WAVE2_LAPTOPS,
+  SOURCED_SEEDS_WAVE2_TABLETS,
+} from './flagship-seed-sourced-wave2-tablets-laptops.js';
 import { SOURCED_SEEDS_WAVE2_WATCH_OTHER } from './flagship-seed-sourced-wave2-watch-other.js';
 import { SOURCED_SEEDS_WAVE2_PHONES } from './flagship-seed-sourced-wave2-phones.js';
 
@@ -52,6 +56,8 @@ export const SOURCED_SEED_SETS: readonly (readonly FlagshipDeviceSeed[])[] = [
   SOURCED_SEEDS_WAVE1_OPPO,
   SOURCED_SEEDS_WAVE1_4G5G,
   SOURCED_SEEDS_WATCH_EARBUDS_WAVE1,
+  SOURCED_SEEDS_WAVE2_TABLETS,
+  SOURCED_SEEDS_WAVE2_LAPTOPS,
   SOURCED_SEEDS_WAVE2_WATCH_OTHER,
   SOURCED_SEEDS_WAVE2_PHONES,
 ];
