@@ -110,6 +110,12 @@ import {
   formatPlainNumber,
 } from '@/lib/locale-format';
 import { formatRatingValue, roundScore } from '@/lib/rating-display';
+import {
+  formatCitationMonthYear,
+  formatCitationRawScore,
+  sanitizeCitationUrl,
+  type ExpertCitationItem,
+} from '@/lib/expert-citations';
 
 type VoteChoice = 'up' | 'down' | 'report';
 type FilterTab = 'all' | 'authentic' | 'expert' | 'ignored';
@@ -142,6 +148,7 @@ export interface JReviewsSectionProps {
   ratingScore?: number | null;
   expertRating: number | null;
   expertReviewSummary?: string | null;
+  expertCitations?: readonly ExpertCitationItem[];
   authenticReviewCount: number;
   ignoredReviewCount: number;
   reviews: ReviewItem[];
@@ -609,6 +616,7 @@ export default function JReviewsSection({
   ratingScore,
   expertRating,
   expertReviewSummary,
+  expertCitations = [],
   authenticReviewCount,
   ignoredReviewCount,
   reviews: initialReviews,
@@ -778,6 +786,29 @@ export default function JReviewsSection({
   );
   const showLegacyProsCons =
     !pointsOverview && (summary.pros.length > 0 || summary.cons.length > 0);
+  const safeExpertCitations = useMemo(() => {
+    if (!Array.isArray(expertCitations) || expertCitations.length === 0) {
+      return [];
+    }
+    const out: ExpertCitationItem[] = [];
+    for (const citation of expertCitations) {
+      if (!citation || typeof citation !== 'object') continue;
+      const safeUrl = sanitizeCitationUrl(citation.sourceUrl);
+      if (!safeUrl) continue;
+      if (
+        !Number.isFinite(citation.normalizedScore10) ||
+        citation.normalizedScore10 <= 0 ||
+        citation.normalizedScore10 > 10
+      ) {
+        continue;
+      }
+      out.push({
+        ...citation,
+        sourceUrl: safeUrl,
+      });
+    }
+    return out;
+  }, [expertCitations]);
 
   // 5-Criteria Write Review Form State
   const v2Enabled = isReviewFormV2Enabled();
@@ -2327,32 +2358,110 @@ export default function JReviewsSection({
         <div className="col-md-4 col-12">
           <Card className="d-flex flex-column justify-content-between h-100 p-4">
             <div>
-              <div className="d-flex justify-content-between align-items-center mb-1">
+              <div className="d-flex justify-content-between align-items-center mb-1 gap-2">
                 <span className="text-uppercase small fw-bold text-dark">
                   {t('expertLabScoreTitle')}
                 </span>
-                {liveScores.expert == null && (
+                {safeExpertCitations.length > 0 ? (
+                  <Badge
+                    variant="secondary"
+                    data-testid="expert-sources-count-badge"
+                  >
+                    {t('expertSourcesCountBadge', {
+                      count: safeExpertCitations.length,
+                    })}
+                  </Badge>
+                ) : liveScores.expert == null ? (
                   <Badge variant="secondary">{t('expertPendingShort')}</Badge>
-                )}
+                ) : null}
               </div>
-              {liveScores.expert != null ? (
+              {liveScores.expert != null || safeExpertCitations.length > 0 ? (
                 <>
-                  <div className="d-flex align-items-baseline my-2 gap-2">
-                    {/* On 10, as the scoreboard above shows it. */}
-                    <span className="display-6 fw-bold text-dark font-monospace">
-                      {formatRatingValue(liveScores.expert * 2, locale, 1)}
-                    </span>
-                    <span className="text-muted small">/10</span>
-                  </div>
-                  <div className="small text-secondary">
-                    {expertReviewSummary ? (
-                      <span lang={contentLang(expertReviewSummary, locale)}>
-                        {expertReviewSummary}
-                      </span>
-                    ) : (
-                      t('defaultExpertSummary')
-                    )}
-                  </div>
+                  {liveScores.expert != null && (
+                    <>
+                      <div className="d-flex align-items-baseline my-2 gap-2">
+                        {/* On 10, as the scoreboard above shows it. */}
+                        <span className="display-6 fw-bold text-dark font-monospace">
+                          {formatRatingValue(liveScores.expert * 2, locale, 1)}
+                        </span>
+                        <span className="text-muted small">/10</span>
+                      </div>
+                      {expertReviewSummary ? (
+                        <div className="small text-secondary">
+                          <span lang={contentLang(expertReviewSummary, locale)}>
+                            {expertReviewSummary}
+                          </span>
+                        </div>
+                      ) : safeExpertCitations.length === 0 ? (
+                        <div className="small text-secondary">
+                          {t('defaultExpertSummary')}
+                        </div>
+                      ) : null}
+                    </>
+                  )}
+                  {safeExpertCitations.length > 0 && (
+                    <ul
+                      className={`list-unstyled ${liveScores.expert != null ? 'border-top pt-2' : ''} mt-2 mb-0 d-flex flex-column gap-2`}
+                      data-testid="expert-citations-list"
+                    >
+                      {safeExpertCitations.slice(0, 5).map((citation) => {
+                        const rawScoreLabel = formatCitationRawScore(
+                          citation.rawScore,
+                          citation.rawScaleMax,
+                          locale
+                        );
+                        const monthYear = formatCitationMonthYear(
+                          citation.publishedAt
+                        );
+                        return (
+                          <li
+                            key={citation.id}
+                            className="d-flex justify-content-between align-items-start gap-2 small"
+                            data-testid={`expert-citation-row-${citation.sourceSlug}`}
+                          >
+                            <div className="min-w-0">
+                              <div className="fw-semibold text-dark text-truncate">
+                                {citation.sourceName}
+                              </div>
+                              <div className="text-muted d-flex flex-wrap align-items-center gap-1">
+                                {rawScoreLabel && (
+                                  <span>
+                                    {t('expertSourceRawLabel', {
+                                      score: rawScoreLabel,
+                                    })}
+                                  </span>
+                                )}
+                                {rawScoreLabel && monthYear && (
+                                  <span aria-hidden="true">·</span>
+                                )}
+                                {monthYear && <span>{monthYear}</span>}
+                              </div>
+                            </div>
+                            <div className="d-flex flex-column align-items-end flex-shrink-0">
+                              <span className="fw-semibold text-dark font-monospace">
+                                {formatRatingValue(
+                                  citation.normalizedScore10,
+                                  locale,
+                                  1
+                                )}
+                                /10
+                              </span>
+                              <a
+                                href={citation.sourceUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                aria-label={`${t('expertSourceLinkLabel')} - ${citation.sourceName}`}
+                                className="text-primary text-decoration-none fw-medium d-inline-flex align-items-center gap-1"
+                              >
+                                {t('expertSourceLinkLabel')}
+                                <span aria-hidden="true">↗</span>
+                              </a>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
                 </>
               ) : (
                 <p className="text-muted small mt-3 mb-0">

@@ -35,6 +35,7 @@ import ItemLazySizePanel, {
 import { shouldLazyLoadSizes } from '@/lib/item-size-panel';
 import {
   getCachedMasterProductBySlug,
+  getCachedMasterProductExpertCitations,
   getCachedPublishedMasterProductCategory,
   getCachedMasterProductOffers,
   getCachedMasterProductPoints,
@@ -499,6 +500,20 @@ export async function ProductDetailView({
       categorySlug
     )
   );
+  const expertCitationItemId =
+    itemRoute?.kind === 'render'
+      ? itemRoute.item.id
+      : typeof (storedProduct as { item_id?: unknown }).item_id === 'string'
+        ? ((storedProduct as { item_id?: string }).item_id ?? null)
+        : null;
+  const expertCitationsRead = timing.time(
+    'expertCitations',
+    getCachedMasterProductExpertCitations(
+      storedProduct.slug,
+      expertCitationItemId,
+      storedProduct.id
+    )
+  );
   const placeDetailRead = isPlace
     ? timing.time('placeDetail', getCachedMasterPlaceDetail(storedProduct.id))
     : Promise.resolve(null);
@@ -513,6 +528,7 @@ export async function ProductDetailView({
   reviewPageRead.catch(() => undefined);
   reviewStarCountsRead.catch(() => undefined);
   productPointsRead.catch(() => undefined);
+  expertCitationsRead.catch(() => undefined);
   // The other variants of this model, linked under the price where the
   // quick-spec cards used to be; Item routes (flag on) keep the #1154 size
   // picker instead. Cached per model and bounded. A failure fails the render
@@ -657,6 +673,7 @@ export async function ProductDetailView({
     reviewPage,
     reviewStarCounts,
     productPointsData,
+    expertCitations,
     priceHistory,
     reviewSummary,
     {
@@ -674,6 +691,7 @@ export async function ProductDetailView({
     reviewPageRead,
     reviewStarCountsRead,
     productPointsRead,
+    expertCitationsRead,
     priceHistoryRead,
     reviewSummaryRead,
     competitorsRead,
@@ -2046,6 +2064,7 @@ export async function ProductDetailView({
               ratingScore={storedRating || null}
               expertRating={resolveCompareExpertRating5(product)}
               expertReviewSummary={product.expert_review_summary || null}
+              expertCitations={expertCitations}
               authenticReviewCount={authenticCount}
               ignoredReviewCount={ignoredCount}
               reviews={reviews}
