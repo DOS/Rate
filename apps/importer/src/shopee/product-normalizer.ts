@@ -2478,6 +2478,10 @@ const LAPTOP_TITAN_WORD = /^titan(?:ium)?$/i;
 const ENGLISH_GLUED_COLOURS =
   /^(?:Black|White|Blue|Navy|Silver|Gold|Pink|Purple|Lavender|Violet|Red|Gray|Grey|Green|Yellow|Graphite|Midnight|Starlight|Mint|Cream|Onyx|Cobalt|Icy|Amber|Shadow)$/i;
 const GLUED_COLOUR_SECOND_WORDS = /^(?:Dương|Lá|Ngọc|Đậm|Nhạt|Shadow)$/iu;
+const EARBUD_COLOUR_STOP_RE = new RegExp(
+  `${GLUED_COLOURS.source.slice(0, -2)}|Beige|Bronze|Copper|Charcoal|Den|Trang|Xam|Nau|Vang|Hong)$`,
+  'iu'
+);
 const isGluedColour = (word: string | undefined): boolean =>
   word !== undefined && (GLUED_COLOURS.test(word) || GLUED_COLOUR_SECOND_WORDS.test(word));
 // A word glued to a RAM/ROM run, a storage alone or a shop word: "Pro/12GB/512GB",
@@ -5157,11 +5161,20 @@ export class ProductNormalizer {
           /^[\p{L}\d]/u.test(tok.slice(stop[0].length));
         if (startsWithStopWord) maxModelTokens = 2;
         const normTok = tok.normalize('NFC');
+        const bareNormTok = normTok.replace(/[,;]+$/g, '');
         const nextNormTok = (rawTokens[i + 1] ?? '').normalize('NFC');
+        const bareNextNormTok = nextNormTok.replace(/[,;]+$/g, '');
         const earbudSpecStop =
           categorySlug === 'earbuds' &&
           modelTokens.length > 0 &&
-          (/^(?:bluetooth|tws|ipx?\d{1,2}|\d+(?:h|hrs|giờ|db))[,;]?$/iu.test(normTok) ||
+          (/^(?:bluetooth|tws|freeship|ipx?\d{1,2}|\d+(?:h|hrs|giờ|db))[,;]?$/iu.test(normTok) ||
+            EARBUD_COLOUR_STOP_RE.test(bareNormTok) ||
+            GLUED_COLOUR_PAIRS.test(`${bareNormTok} ${bareNextNormTok}`) ||
+            isPhantomColour(bareNormTok, bareNextNormTok, brand) ||
+            (/^màu$/iu.test(bareNormTok) && EARBUD_COLOUR_STOP_RE.test(bareNextNormTok)) ||
+            (/^bảo$/iu.test(bareNormTok) && /^hành$/iu.test(bareNextNormTok)) ||
+            (/^hàng$/iu.test(bareNormTok) &&
+              /^(?:chính|nhập|công|xách|mới|trưng)$/iu.test(bareNextNormTok)) ||
             (/^chống$/iu.test(normTok) &&
               /^(?:ồn|on|nước|nuoc|bụi|bui)[,;]?$/iu.test(nextNormTok)) ||
             (/^kháng$/iu.test(normTok) && /^(?:nước|nuoc|bụi|bui)[,;]?$/iu.test(nextNormTok)) ||

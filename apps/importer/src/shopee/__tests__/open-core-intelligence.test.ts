@@ -3189,12 +3189,24 @@ async function runSuite() {
       ['Tai nghe EarFun Air Pro 4', 'EarFun', 'earfun:air-pro-4:unknown'],
       ['Tai nghe 1MORE PistonBuds Pro Q30', '1MORE', '1more:pistonbuds-pro-q30:unknown'],
       ['Tai nghe Haylou MoriPods ANC', 'Haylou', 'haylou:moripods-anc:unknown'],
-      // Sennheiser keeps "True Wireless" inside its own model name
+      // Sennheiser keeps "True Wireless" inside its own model name, but strips trailing colors
       [
         'Tai nghe Bluetooth Sennheiser Momentum True Wireless 4',
         'Sennheiser',
         'sennheiser:momentum-true-wireless-4:unknown',
       ],
+      [
+        'Tai nghe Bluetooth Sennheiser Momentum True Wireless 4 Black',
+        'Sennheiser',
+        'sennheiser:momentum-true-wireless-4:unknown',
+      ],
+      ['Tai nghe Bluetooth True Wireless JBL Live Beam 4 Đen', 'JBL', 'jbl:live-beam-4:unknown'],
+      [
+        'Tai nghe Anker Soundcore Liberty 4 Pro Sky Blue',
+        'Anker',
+        'anker:soundcore-liberty-4-pro:unknown',
+      ],
+      ['Tai nghe Marshall Minor IV Cream', 'Marshall', 'marshall:minor-iv:unknown'],
       // Samsung Galaxy Buds spaced vs unspaced normalization
       ['Samsung Galaxy Buds 4 Pro', 'Samsung', 'samsung:galaxy-buds4-pro:unknown'],
       ['Samsung Galaxy Buds4 Pro', 'Samsung', 'samsung:galaxy-buds4-pro:unknown'],
