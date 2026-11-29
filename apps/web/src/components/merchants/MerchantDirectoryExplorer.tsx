@@ -1403,7 +1403,7 @@ export default function MerchantDirectoryExplorer({
                         </div>
                       </div>
 
-                      <div className="flex-shrink-0 text-end">
+                      <div className="flex-shrink-0 mw-100 text-end">
                         <Badge
                           variant={
                             trustDisplay == null

@@ -178,29 +178,33 @@ test('inspect ExportMenu uses shadcn button styling and PriceWatchButton popover
   );
   expect(summaryRadius).toBe('8px');
 
-  // Open PriceWatchButton popover on 320px and verify buttons + width fit.
+  // Open PriceWatchButton popover on 320px and verify buttons + viewport bounds fit.
   const watchTrigger = page
     .locator('[data-slot="button"][aria-controls$="-editor"]')
     .first();
-  if ((await watchTrigger.count()) > 0) {
-    await watchTrigger.scrollIntoViewIfNeeded();
-    await watchTrigger.click();
-    const popover = page.locator('[id$="-editor"][data-slot="card"]').first();
-    await expect(popover).toBeVisible();
-    const popoverMetrics = await popover.evaluate((el) => {
-      const buttons = Array.from(
-        el.querySelectorAll<HTMLElement>('[data-slot="button"]')
-      );
-      return {
-        width: el.getBoundingClientRect().width,
-        radii: [
-          ...new Set(buttons.map((b) => getComputedStyle(b).borderRadius)),
-        ],
-        scrollWidth: document.documentElement.scrollWidth,
-      };
-    });
-    expect(popoverMetrics.width).toBeLessThanOrEqual(320);
-    expect(popoverMetrics.radii).toEqual(['8px']);
-    expect(popoverMetrics.scrollWidth).toBeLessThanOrEqual(320);
-  }
+  await expect(watchTrigger).toBeVisible();
+  await watchTrigger.scrollIntoViewIfNeeded();
+  await watchTrigger.click();
+  const popover = page.locator('[id$="-editor"][data-slot="card"]').first();
+  await expect(popover).toBeVisible();
+  const popoverMetrics = await popover.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const buttons = Array.from(
+      el.querySelectorAll<HTMLElement>('[data-slot="button"]')
+    );
+    return {
+      left: rect.left,
+      right: rect.right,
+      width: rect.width,
+      radii: [
+        ...new Set(buttons.map((b) => getComputedStyle(b).borderRadius)),
+      ],
+      scrollWidth: document.documentElement.scrollWidth,
+    };
+  });
+  expect(popoverMetrics.left).toBeGreaterThanOrEqual(0);
+  expect(popoverMetrics.right).toBeLessThanOrEqual(320);
+  expect(popoverMetrics.width).toBeLessThanOrEqual(320);
+  expect(popoverMetrics.radii).toEqual(['8px']);
+  expect(popoverMetrics.scrollWidth).toBeLessThanOrEqual(320);
 });

@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { Link } from '@/lib/navigation';
 import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain';
 import {
@@ -148,6 +149,39 @@ export function handleScopedPriceWatchPopoverEscape(
   return handlePriceWatchPopoverEscape(event, actions);
 }
 
+export const PRICE_WATCH_POPOVER_EDGE_GAP = 8;
+
+export function computeClampedPriceWatchPopoverLeft(params: {
+  readonly containerLeft: number;
+  readonly containerRight: number;
+  readonly popoverWidth: number;
+  readonly viewportWidth: number;
+  readonly edgeGap?: number;
+}): number {
+  const edgeGap = params.edgeGap ?? PRICE_WATCH_POPOVER_EDGE_GAP;
+  const { containerLeft, containerRight, popoverWidth, viewportWidth } = params;
+  if (
+    !Number.isFinite(containerLeft) ||
+    !Number.isFinite(containerRight) ||
+    !Number.isFinite(popoverWidth) ||
+    !Number.isFinite(viewportWidth) ||
+    viewportWidth <= 0
+  ) {
+    return 0;
+  }
+  const maxViewportLeft = Math.max(0, viewportWidth - edgeGap - popoverWidth);
+  const minViewportLeft = Math.min(edgeGap, maxViewportLeft);
+  const preferredViewportLeft = containerRight - popoverWidth;
+  const clampedViewportLeft = Math.min(
+    Math.max(preferredViewportLeft, minViewportLeft),
+    maxViewportLeft
+  );
+  return Math.round(clampedViewportLeft - containerLeft);
+}
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
 interface PriceWatchButtonProps {
   slug: string;
   name: string;
@@ -181,6 +215,7 @@ export default function PriceWatchButton({
   const targetInputId = `${instanceId}-target-input`;
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerBtnRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const resolvedCurrency =
     currency === 'PCT' || categoryPath === '/bank-savings' ? 'PCT' : 'VND';
   const isPercentCurrency = resolvedCurrency === 'PCT';
@@ -229,6 +264,32 @@ export default function PriceWatchButton({
     return () => {
       document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showEditor]);
+
+  useIsomorphicLayoutEffect(() => {
+    if (!showEditor) return;
+    const alignPopover = () => {
+      const container = containerRef.current;
+      const popover = popoverRef.current;
+      if (!container || !popover) return;
+      const containerRect = container.getBoundingClientRect();
+      const popoverWidth = popover.getBoundingClientRect().width;
+      const viewportWidth =
+        document.documentElement.clientWidth || window.innerWidth;
+      const leftPx = computeClampedPriceWatchPopoverLeft({
+        containerLeft: containerRect.left,
+        containerRight: containerRect.right,
+        popoverWidth,
+        viewportWidth,
+      });
+      popover.style.left = `${leftPx}px`;
+      popover.style.right = 'auto';
+    };
+    alignPopover();
+    window.addEventListener('resize', alignPopover);
+    return () => {
+      window.removeEventListener('resize', alignPopover);
     };
   }, [showEditor]);
 
@@ -308,16 +369,15 @@ export default function PriceWatchButton({
       </Button>
 
       {showEditor && (
-        <div
+        <Card
+          ref={popoverRef}
           id={editorId}
-          data-slot="card"
-          className="rounded-[14px] bg-surface position-absolute p-3 shadow-lg"
+          className="position-absolute p-3 shadow-lg"
           style={{
             zIndex: 1050,
             top: 'calc(100% + 8px)',
-            right: 0,
+            left: 0,
             width: 'min(310px, calc(100vw - 2rem))',
-            maxWidth: 'calc(100vw - 1.5rem)',
           }}
         >
           <div className="d-flex justify-content-between align-items-center mb-2">
@@ -442,7 +502,7 @@ export default function PriceWatchButton({
               {t('saveTargetBtn')}
             </Button>
           </div>
-        </div>
+        </Card>
       )}
     </div>
   );
