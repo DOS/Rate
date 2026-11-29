@@ -186,7 +186,13 @@ test('no template value #1858 retracts: tablets are Wi-Fi models, laptops have n
   for (const seed of ALL) {
     const where = seed.model_key;
     assert.equal(seed.has_5g, false, where);
-    assert.deepEqual(seed.specifications.cellular, { has_5g: false }, where);
+    // Tablet keys cover Wi-Fi and Wi-Fi + Cellular listings: the group is present (the spec
+    // audit requires it) but states nothing. A laptop has no cellular model.
+    assert.deepEqual(
+      seed.specifications.cellular,
+      seed.categorySlug === 'tablets' ? {} : { has_5g: false },
+      where
+    );
     for (const field of cellularDetails) {
       assert.equal(
         (seed.specifications.cellular as Record<string, unknown>)[field],
@@ -300,7 +306,7 @@ test('Items group the variants by model; each seed makes a draft spec update', (
   }
   for (const seed of ALL) {
     const update = seedMasterSpecUpdate(null, seed);
-    assert.equal(update.specifications.cellular?.has_5g, false, seed.model_key);
+    assert.ok(update.specifications.cellular, `${seed.model_key}: cellular group present`);
   }
 });
 
