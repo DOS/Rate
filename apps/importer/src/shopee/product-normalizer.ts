@@ -917,7 +917,7 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
     return 'vps-hosting';
   }
   if (
-    /airpods|galaxy\s*buds|nothing\s*(?:ear|headphone)\b|cmf\s*(?:by\s*nothing\s*)?buds|w[fh]1000xm|wf-\d+|wh-\d+|tai\s*nghe|earbuds?|freebuds|soundcore|quietcomfort|momentum\s*true/i.test(
+    /\b(?:airpods|galaxy\s*buds|redmi[\s-]{0,2}buds|nothing\s*(?:ear|headphone)|cmf\s*(?:by\s*nothing\s*)?buds|w[fh]1000xm|wf-\d+|wh-\d+|linkbuds|tai\s*nghe|earbuds?|freebuds|soundcore|sound\s{0,2}peats|bowie[\s-]{0,2}(?:m|e|wm|ma|ez)\d|live[\s-]{0,2}(?:beam|pro|buds)|tune[\s-]{0,2}(?:beam|buds|flex)|wave[\s-]{0,2}(?:beam|buds|flex)|tour[\s-]{0,2}pro|quietcomfort|momentum[\s-]{0,2}true|pixel[\s-]{0,2}buds|beats[\s-]{0,2}(?:fit|studio[\s-]{0,2}buds|solo[\s-]{0,2}buds)|powerbeats|enco[\s-]{0,2}(?:air|buds|free|w\d|x\d)|neobuds|openrun|openfit|openswim)/i.test(
       t
     )
   ) {
@@ -2478,6 +2478,10 @@ const LAPTOP_TITAN_WORD = /^titan(?:ium)?$/i;
 const ENGLISH_GLUED_COLOURS =
   /^(?:Black|White|Blue|Navy|Silver|Gold|Pink|Purple|Lavender|Violet|Red|Gray|Grey|Green|Yellow|Graphite|Midnight|Starlight|Mint|Cream|Onyx|Cobalt|Icy|Amber|Shadow)$/i;
 const GLUED_COLOUR_SECOND_WORDS = /^(?:Dương|Lá|Ngọc|Đậm|Nhạt|Shadow)$/iu;
+const EARBUD_COLOUR_STOP_RE = new RegExp(
+  `${GLUED_COLOURS.source.slice(0, -2)}|Beige|Bronze|Copper|Charcoal|Den|Trang|Xam|Nau|Vang|Hong)$`,
+  'iu'
+);
 const isGluedColour = (word: string | undefined): boolean =>
   word !== undefined && (GLUED_COLOURS.test(word) || GLUED_COLOUR_SECOND_WORDS.test(word));
 // A word glued to a RAM/ROM run, a storage alone or a shop word: "Pro/12GB/512GB",
@@ -2502,10 +2506,76 @@ const BRAND_LINES: Readonly<Record<string, readonly string[]>> = {
   Samsung: ['galaxy'],
   Xiaomi: ['redmi', 'poco'],
   Nothing: ['cmf'],
+  Anker: ['soundcore'],
+};
+// Bounded one-token-at-a-time earbud category/descriptor prefixes stripped before brand
+// detection and model cleanup so "Tai nghe Bluetooth True Wireless JBL Live Beam 4" keys
+// identically to "JBL Live Beam 4" (DOS/Rate#2030).
+const EARBUD_PREFIX_TOKEN_RE =
+  /^(?:(?:hàng|hang)\s+chính\s+hãng|chính\s+hãng|chinh\s+hang|tai\s+nghe|earbuds?|headphones?|bluetooth|true\s+wireless|tws|không\s+dây|khong\s+day|chống\s+ồn(?:\s+chủ\s+động)?|chong\s+on(?:\s+chu\s+dong)?|anc|nhét\s+tai|nhet\s+tai|chụp\s+tai|chup\s+tai|in-?ear|over-?ear|on-?ear|open-?ear|gaming|thể\s+thao|the\s+thao)(?![\p{L}\d])(?:[\s:!|-]{1,4}|$)/iu;
+const LEADING_WIRELESS_TECH_PREFIX_RE =
+  /^(?:true\s+wireless|tws|bluetooth)(?![\p{L}\d])(?:[\s:!|-]{1,4}|$)/iu;
+const MAX_EARBUD_PREFIX_TOKENS = 8;
+const stripLeadingEarbudPrefixes = (text: string, includeCategoryWords: boolean): string => {
+  let rest = text.normalize('NFC').trimStart();
+  const pattern = includeCategoryWords ? EARBUD_PREFIX_TOKEN_RE : LEADING_WIRELESS_TECH_PREFIX_RE;
+  for (let i = 0; i < MAX_EARBUD_PREFIX_TOKENS; i++) {
+    const match = rest.match(pattern);
+    if (!match) break;
+    rest = rest.slice(match[0].length).trimStart();
+  }
+  return rest;
+};
+/** Audio and headset brands seen on Vietnam marketplaces (DOS/Rate#2030). */
+const AUDIO_BRAND_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\banker\b|\bsoundcore\b/i, 'Anker'],
+  [/\bsound\s{0,2}peats\b/i, 'Soundpeats'],
+  [/\bbaseus\b/i, 'Baseus'],
+  [/\bmarshall\b/i, 'Marshall'],
+  [/\bedifier\b/i, 'Edifier'],
+  [/\bshokz\b/i, 'Shokz'],
+  [
+    /\bbeats\s{0,2}(?:by\s{1,2}dr\.?\s{0,2}dre|fit|studio|solo|flex|buds)\b|\bpowerbeats\b/i,
+    'Beats',
+  ],
+  [/\bjabra\b/i, 'Jabra'],
+  [/\bqcy\b/i, 'QCY'],
+  [/\bhavit\b/i, 'Havit'],
+  [/\bugreen\b/i, 'Ugreen'],
+  [/\bskullcandy\b/i, 'Skullcandy'],
+  [/\baudio[-\s]{0,2}technica\b/i, 'Audio-Technica'],
+  [/\bharman[\s/-]{0,2}kardon\b/i, 'Harman Kardon'],
+  [
+    /\bbang\s{0,2}(?:&|and)\s{0,2}olufsen\b|(?<![\p{L}\d])b\s{0,2}&\s{0,2}o(?![\p{L}\d])|\bbeoplay\b/iu,
+    'Bang & Olufsen',
+  ],
+  [/\btechnics\b/i, 'Technics'],
+  [/\bearfun\b/i, 'EarFun'],
+  [/\b1more\b/i, '1MORE'],
+  [/\bhaylou\b/i, 'Haylou'],
+  [/\bbelkin\b/i, 'Belkin'],
+  [/\bdevialet\b/i, 'Devialet'],
+  [/\bbowers\s{0,2}(?:&|and)\s{0,2}wilkins\b/i, 'Bowers & Wilkins'],
+  [/\blogitech\b/i, 'Logitech'],
+  [/\brazer\b/i, 'Razer'],
+  [/\bhyperx\b/i, 'HyperX'],
+  [/\bsteelseries\b/i, 'SteelSeries'],
+  [/\bcorsair\b/i, 'Corsair'],
+];
+const BRAND_STRIP_ALIASES: Readonly<Record<string, string>> = {
+  Soundpeats: 'sound\\s{0,2}peats',
+  'Audio-Technica': 'audio[-\\s]{0,2}technica',
+  'Harman Kardon': 'harman[\\s/-]{0,2}kardon',
+  'Bang & Olufsen':
+    '(?:bang\\s{0,2}(?:&|and)\\s{0,2}olufsen|(?<![\\p{L}\\d])b\\s{0,2}&\\s{0,2}o(?![\\p{L}\\d]))',
+  'Bowers & Wilkins': 'bowers\\s{0,2}(?:&|and)\\s{0,2}wilkins',
+  Beats: 'beats(?:\\s{1,2}by\\s{1,2}dr\\.?\\s{0,2}dre)?',
 };
 const BRAND_HEAD_PREFIX_RE =
   /^(?:(?:điện thoại(?: thông minh| di động)?|smartphone|máy tính bảng|tablet|laptop|đồng hồ(?: thông minh)?|tai nghe) )?(?:(?:hàng )?chính hãng )?/iu;
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const brandStripPattern = (brand: string): string =>
+  Object.hasOwn(BRAND_STRIP_ALIASES, brand) ? BRAND_STRIP_ALIASES[brand]! : escapeRegExp(brand);
 const foldAccentsPreservingCase = (text: string): string =>
   String(text ?? '')
     .normalize('NFD')
@@ -2531,7 +2601,10 @@ const startsWithWordBoundedAlias = (text: string, aliases: readonly string[]): b
 const brandHeadMatches = (rest: string, brand: string): boolean => {
   const nfcRest = rest.normalize('NFC');
   const prefixMatch = nfcRest.match(BRAND_HEAD_PREFIX_RE);
-  const afterPrefix = prefixMatch ? nfcRest.slice(prefixMatch[0].length) : nfcRest;
+  const afterPrefix = stripLeadingEarbudPrefixes(
+    prefixMatch ? nfcRest.slice(prefixMatch[0].length) : nfcRest,
+    true
+  );
   return startsWithWordBoundedAlias(afterPrefix, [brand, ...(BRAND_LINES[brand] ?? [])]);
 };
 const withoutLeadingPromoWords = (title: string, brand: string): string => {
@@ -3829,7 +3902,19 @@ export class ProductNormalizer {
     // 1. Extract Brand
     // An app or service the product supports names no brand or model: "Smart Tivi Samsung
     // ... hỗ trợ Apple TV" is a Samsung TV (DOS/Rate#1195).
-    const identityTitle = stripServiceMentions(title);
+    // Strip leading earbud/wireless descriptor prefixes ("Tai nghe", "Bluetooth",
+    // "True Wireless", "TWS") before brand detection (DOS/Rate#2030).
+    const rawIdentityTitle = stripServiceMentions(title);
+    const identityTitle =
+      categorySlug === 'earbuds'
+        ? stripLeadingEarbudPrefixes(rawIdentityTitle, true)
+        : !SERVICE_CATEGORY_SLUGS.has(categorySlug) &&
+            !WAVE_E3_CATEGORY_SLUGS.has(categorySlug) &&
+            !PLACE_CATEGORY_SLUGS.has(categorySlug) &&
+            !WAVE_E6_PRODUCT_CATEGORY_SLUGS.has(categorySlug) &&
+            !WAVE_E1_CATEGORY_SLUGS.has(categorySlug)
+          ? stripLeadingEarbudPrefixes(rawIdentityTitle, false)
+          : rawIdentityTitle;
     let brand = 'Khác';
     if (SERVICE_CATEGORY_SLUGS.has(categorySlug)) {
       if (/\bcake\s*by\s*vpbank\b/i.test(identityTitle)) brand = 'Cake by VPBank';
@@ -4122,7 +4207,7 @@ export class ProductNormalizer {
       )
         brand = 'Garmin';
       else if (/\blenovo\b|thinkpad|ideapad|legion/i.test(identityTitle)) brand = 'Lenovo';
-      else if (/oppo/i.test(identityTitle)) brand = 'OPPO';
+      else if (/oppo|\benco\s{0,2}(?:air|buds|free|w\d|x\d)/i.test(identityTitle)) brand = 'OPPO';
       // Not "Vivobook" / "Vivo Book" (Asus) (DOS/Rate#761); Garmin's Vivo lines are matched above.
       else if (/\bvivo(?!\s*book)/i.test(identityTitle)) brand = 'Vivo';
       else if (/realme/i.test(identityTitle)) brand = 'Realme';
@@ -4143,9 +4228,9 @@ export class ProductNormalizer {
       else if (/\bacer\b|nitro\s*\d|swift|predator|aspire/i.test(identityTitle)) brand = 'Acer';
       else if (/\bmsi\b|katana|cyborg|stealth|prestige/i.test(identityTitle)) brand = 'MSI';
       else if (/\bhuawei\b|matepad|freebuds|watch\s*gt/i.test(identityTitle)) brand = 'Huawei';
-      else if (/\bbose\b|quietcomfort/i.test(identityTitle)) brand = 'Bose';
-      else if (/\bjbl\b|tour\s*pro|tune\s*\d+/i.test(identityTitle)) brand = 'JBL';
-      else if (/sennheiser|momentum/i.test(identityTitle)) brand = 'Sennheiser';
+      else if (/\bbose\b/i.test(identityTitle)) brand = 'Bose';
+      else if (/\bjbl\b/i.test(identityTitle)) brand = 'JBL';
+      else if (/\bsennheiser\b/i.test(identityTitle)) brand = 'Sennheiser';
       else if (/oneplus/i.test(identityTitle)) brand = 'OnePlus';
       // Nothing and its CMF line, only with a product line after the name: "nothing" alone
       // is an English word. "Nothing Phone (3)", "CMF by Nothing Phone 2 Pro", "CMF Phone 1".
@@ -4154,18 +4239,39 @@ export class ProductNormalizer {
       else if (NOTHING_BRAND.test(ownProductPart(identityTitle))) brand = 'Nothing';
       else if (/\bhonor\b|magicbook/i.test(identityTitle)) brand = 'Honor';
       else {
-        const applianceBrand = detectApplianceBrand(identityTitle, {
-          includeAmbiguousWaveE1Brands: false,
-        });
-        if (applianceBrand) {
-          brand = applianceBrand;
+        const ownIdentity = ownProductPart(identityTitle);
+        const audioMatch =
+          categorySlug === 'earbuds'
+            ? AUDIO_BRAND_PATTERNS.find(([pattern]) => pattern.test(ownIdentity))
+            : undefined;
+        if (audioMatch) {
+          brand = audioMatch[1];
+        } else if (categorySlug === 'earbuds' && /\bbeats\b/i.test(ownIdentity)) {
+          brand = 'Beats';
+        } else if (/quietcomfort/i.test(identityTitle)) {
+          brand = 'Bose';
         } else if (
-          /\bimac\b|\bmac\s*(?:mini|studio)\b|homepod|\bvision\s*pro\b/i.test(identityTitle) &&
-          !/\b(?:cho|for|giống)\s+(?:imac|mac|homepod|vision)/i.test(identityTitle)
+          /tour\s*pro|tune\s*\d+|\b(?:live|tune|wave)\s{0,2}(?:beam|buds|flex)\b|\blive\s{0,2}pro\b/i.test(
+            identityTitle
+          )
         ) {
-          // Apple's desktops and speakers, last so another brand wins, and not when the title
-          // only names what it fits or looks like ("Bàn phím cho Mac mini") (DOS/Rate#819).
-          brand = 'Apple';
+          brand = 'JBL';
+        } else if (/momentum/i.test(identityTitle)) {
+          brand = 'Sennheiser';
+        } else {
+          const applianceBrand = detectApplianceBrand(identityTitle, {
+            includeAmbiguousWaveE1Brands: false,
+          });
+          if (applianceBrand) {
+            brand = applianceBrand;
+          } else if (
+            /\bimac\b|\bmac\s*(?:mini|studio)\b|homepod|\bvision\s*pro\b/i.test(identityTitle) &&
+            !/\b(?:cho|for|giống)\s+(?:imac|mac|homepod|vision)/i.test(identityTitle)
+          ) {
+            // Apple's desktops and speakers, last so another brand wins, and not when the title
+            // only names what it fits or looks like ("Bàn phím cho Mac mini") (DOS/Rate#819).
+            brand = 'Apple';
+          }
         }
       }
     }
@@ -4217,9 +4323,20 @@ export class ProductNormalizer {
       )
       .replace(/ {2,}/g, ' ')
       .trim();
-    // Samsung's "Galaxy S 24" and "Tab S 9" are the S24 and the Tab S9.
-    if (brand === 'Samsung')
-      modelTitle = modelTitle.replace(/\b(galaxy|tab) s (\d{1,2})\b/gi, '$1 S$2');
+    // Samsung's "Galaxy S 24" and "Tab S 9" are the S24 and the Tab S9; spaced
+    // "Galaxy Buds 4" / "Galaxy Buds 4 Pro" / "Galaxy Buds 4Pro" normalize to
+    // "Galaxy Buds4" / "Galaxy Buds4 Pro" to match Wave 1 seed keys (DOS/Rate#2030).
+    if (brand === 'Samsung') {
+      modelTitle = modelTitle
+        .replace(/\b(galaxy|tab) s (\d{1,2})\b/gi, '$1 S$2')
+        .replace(/\b(galaxy\s{1,2}buds)\s{0,2}(\d{1,2})\s{0,2}(pro|fe|plus)\b/gi, '$1$2 $3')
+        .replace(
+          /\b(galaxy\s+buds)\s+(\d{1,2})(?![\d./\p{L}]|,\d|\s*(?:\/|GB|TB|inch|in\b|"))/giu,
+          '$1$2'
+        );
+    } else if (brand === 'Anker') {
+      modelTitle = modelTitle.replace(/\bsoundcore\s+by\s+anker\b/gi, 'Anker Soundcore');
+    }
     if (brand === 'Apple' && !WAVE_E6_PRODUCT_CATEGORY_SLUGS.has(categorySlug)) {
       // "(2nd generation)" is the generation number: "Watch Ultra (2nd generation)" is
       // "Watch Ultra 2", "AirPods Pro (2nd generation)" is "AirPods Pro 2" (DOS/Rate#817).
@@ -4833,12 +4950,17 @@ export class ProductNormalizer {
         modelTitle.replace(LEADING_PROMO_GROUPS, '').trim(),
         brand
       );
+      const withoutLeadingEarbud = stripLeadingEarbudPrefixes(
+        withoutLeadingPromo,
+        categorySlug === 'earbuds'
+      );
       const escapedBrand = escapeRegExp(brand);
-      const cleaned = withoutLeadingPromo
+      const brandStrip = brandStripPattern(brand);
+      const cleaned = withoutLeadingEarbud
         .replace(
           new RegExp(
-            `^(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?(?:(?:Điện\\s+thoại(?:\\s+thông\\s+minh|\\s+di\\s+động)?|Smartphone|Máy\\s+tính\\s+bảng|Tablet|Laptop|Máy\\s+tính\\s+xách\\s+tay|Đồng\\s+hồ(?:\\s+đeo\\s+tay)?(?:\\s+thông\\s+minh)?|Vòng\\s+đeo\\s+tay(?:\\s+thông\\s+minh)?|Vòng\\s+tay\\s+thông\\s+minh|Smartwatch|Tai\\s+nghe(?:\\s+Bluetooth|\\s+chống\\s+ồn|\\s+không\\s+dây)?|Earbuds|(?:Máy|Thiết\\s+bị)\\s+định\\s+vị(?:\\s+GPS(?=\\s+(?:cầm\\s+tay\\s+)?(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?${escapedBrand}\\b))?(?:\\s+cầm\\s+tay)?(?:\\s+GPS(?=\\s+(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?${escapedBrand}\\b))?)\\s+(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?)?(?:${escapedBrand}\\b\\s*)?`,
-            'i'
+            `^(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?(?:(?:Điện\\s+thoại(?:\\s+thông\\s+minh|\\s+di\\s+động)?|Smartphone|Máy\\s+tính\\s+bảng|Tablet|Laptop|Máy\\s+tính\\s+xách\\s+tay|Đồng\\s+hồ(?:\\s+đeo\\s+tay)?(?:\\s+thông\\s+minh)?|Vòng\\s+đeo\\s+tay(?:\\s+thông\\s+minh)?|Vòng\\s+tay\\s+thông\\s+minh|Smartwatch|Tai\\s+nghe(?:\\s+Bluetooth|\\s+chống\\s+ồn|\\s+không\\s+dây)?|Earbuds|(?:Máy|Thiết\\s+bị)\\s+định\\s+vị(?:\\s+GPS(?=\\s+(?:cầm\\s+tay\\s+)?(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?${escapedBrand}\\b))?(?:\\s+cầm\\s+tay)?(?:\\s+GPS(?=\\s+(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?${escapedBrand}\\b))?)\\s+(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?)?(?:${brandStrip}\\b\\s*)?`,
+            'iu'
           ),
           ''
         )
@@ -4930,9 +5052,10 @@ export class ProductNormalizer {
         // A trailing "Plus" word is part of the model even past the 4-token cap,
         // so "Redmi Note 13 Pro Plus" keys like "Redmi Note 13 Pro+" (#597); so is
         // "Max" after "Pro": "Redmi Note 17 Pro Max" is not the Pro (DOS/Rate#815).
+        const tokenCap = categorySlug === 'earbuds' ? 6 : 4;
         if (
-          modelTokens.length >= 4 &&
-          !(modelTokens.length === 4 && /^plus(?:[,;]?$|\/)/i.test(tok)) &&
+          modelTokens.length >= tokenCap &&
+          !(modelTokens.length === tokenCap && /^plus(?:[,;]?$|\/)/i.test(tok)) &&
           // A glued colour past the cap still takes its first word back out
           // ("S24 Ultra Titan Gray/256GB", DOS/Rate#1481).
           !isGluedColour(GLUED_HEAD.exec(tok.normalize('NFC'))?.[1]) &&
@@ -5045,7 +5168,34 @@ export class ProductNormalizer {
           /^[a-z]/i.test(stop[0]) &&
           /^[\p{L}\d]/u.test(tok.slice(stop[0].length));
         if (startsWithStopWord) maxModelTokens = 2;
+        const normTok = tok.normalize('NFC');
+        const bareNormTok = normTok.replace(/[,;]+$/g, '');
+        const nextNormTok = (rawTokens[i + 1] ?? '').normalize('NFC');
+        const bareNextNormTok = nextNormTok.replace(/[,;]+$/g, '');
+        const earbudSpecStop =
+          categorySlug === 'earbuds' &&
+          modelTokens.length > 0 &&
+          (/^(?:bluetooth|tws|freeship|ip(?:x\d|\d{2})|\d+(?:h|hrs|giờ|db))[,;]?$/iu.test(
+            normTok
+          ) ||
+            EARBUD_COLOUR_STOP_RE.test(bareNormTok) ||
+            GLUED_COLOUR_PAIRS.test(`${bareNormTok} ${bareNextNormTok}`) ||
+            isPhantomColour(bareNormTok, bareNextNormTok, brand) ||
+            (/^màu$/iu.test(bareNormTok) && EARBUD_COLOUR_STOP_RE.test(bareNextNormTok)) ||
+            (/^bảo$/iu.test(bareNormTok) && /^hành$/iu.test(bareNextNormTok)) ||
+            (/^hàng$/iu.test(bareNormTok) &&
+              /^(?:chính|nhập|công|xách|mới|trưng)$/iu.test(bareNextNormTok)) ||
+            (/^chống$/iu.test(normTok) &&
+              /^(?:ồn|on|nước|nuoc|bụi|bui)[,;]?$/iu.test(nextNormTok)) ||
+            (/^kháng$/iu.test(normTok) && /^(?:nước|nuoc|bụi|bui)[,;]?$/iu.test(nextNormTok)) ||
+            (/^pin$/iu.test(normTok) && /^(?:\d|trâu|khủng)/iu.test(nextNormTok)) ||
+            (/^sạc$/iu.test(normTok) && /^(?:nhanh|không|usb|type)/iu.test(nextNormTok)) ||
+            (brand !== 'Sennheiser' &&
+              modelTokens.some(t => /\d/.test(t)) &&
+              /^true$/i.test(normTok) &&
+              /^wireless[,;]?$/i.test(nextNormTok)));
         if (
+          earbudSpecStop ||
           (stop && !startsWithStopWord) ||
           // A size written apart, "256 GB", ends the model like "256GB" (DOS/Rate#815).
           (/^\d+(?:[.,]\d+)?$/.test(tok) && /^(?:GB|TB)\b/i.test(rawTokens[i + 1] ?? ''))
