@@ -24,7 +24,7 @@ import {
   CANONICAL_BACKFILL_SPECS_BY_MODEL_KEY,
   FLAGSHIP_DEVICES_TO_SEED,
 } from './flagship-seed-data.js';
-import { hasSingleRearCamera, statesRearCamera } from './jobs/backfill-specs.js';
+import { auditedSpecGroups, hasSingleRearCamera, statesRearCamera } from './jobs/backfill-specs.js';
 import type { ShopeeProduct } from './types.js';
 
 dotenv.config();
@@ -299,7 +299,12 @@ async function runTests() {
       true,
       `Flagship seed ${device.model_key} failed KeySpecsSchema`
     );
-    for (const grp of REQUIRED_10_GROUPS) {
+    // A seed that declares its `category_slug` (the sourced seeds, DOS/Rate#1995) is held to the
+    // groups its category has; every other seed to all 10.
+    const requiredGroups = device.specifications.category_slug
+      ? auditedSpecGroups(device.specifications.category_slug)
+      : REQUIRED_10_GROUPS;
+    for (const grp of requiredGroups) {
       assert.ok(
         device.specifications[grp],
         `Flagship seed ${device.model_key} missing group ${grp}`

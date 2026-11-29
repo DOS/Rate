@@ -27,6 +27,7 @@ import { SOURCED_SEEDS_WAVE1_SAMSUNG_A } from './flagship-seed-sourced-wave1-sam
 import { SOURCED_SEEDS_WAVE1_SAMSUNG_FLAGSHIP } from './flagship-seed-sourced-wave1-samsung-flagship.js';
 import { SOURCED_SEEDS_WAVE1_XIAOMI } from './flagship-seed-sourced-wave1-xiaomi.js';
 import { SOURCED_SEEDS_WAVE1_OPPO } from './flagship-seed-sourced-wave1-oppo.js';
+import { SOURCED_SEEDS_WATCH_EARBUDS_WAVE1 } from './flagship-seed-sourced-watch-earbuds-wave1.js';
 
 /** Distinct chains a draft needs before it may publish. */
 export const MIN_PUBLISH_CHAINS = 2;
@@ -46,6 +47,7 @@ export const SOURCED_SEED_SETS: readonly (readonly FlagshipDeviceSeed[])[] = [
   SOURCED_SEEDS_WAVE1_SAMSUNG_FLAGSHIP,
   SOURCED_SEEDS_WAVE1_XIAOMI,
   SOURCED_SEEDS_WAVE1_OPPO,
+  SOURCED_SEEDS_WATCH_EARBUDS_WAVE1,
 ];
 
 /** The minimal seed shape the provenance check reads. */

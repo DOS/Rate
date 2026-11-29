@@ -21,6 +21,7 @@ import type { ProductSpecifications } from '@repo/shared-data';
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 import { FLAGSHIP_DEVICES_TO_SEED, flagshipSeedsByItem } from '../flagship-seed-data.js';
 import { seedMasterSpecUpdate, syncItemSeedSpecs } from '../jobs/backfill-specs.js';
+import { SOURCED_SEED_SETS } from '../publish-predicate.js';
 import { ProductNormalizer } from '../product-normalizer.js';
 import type { ShopeeProduct } from '../types.js';
 
@@ -31,6 +32,11 @@ const EARBUD_SEEDS = [
   'samsung:galaxy-buds3-pro:64gb',
   'sony:wf-1000xm6:standard',
 ];
+
+// The sourced `flagship-seed-sourced-*` seeds (DOS/Rate#1995) are checked by their own audit
+// tests; this file covers the older hand-written earbud and watch seeds.
+const SOURCED_KEYS = new Set(SOURCED_SEED_SETS.flat().map(s => s.model_key));
+const handSeeds = () => FLAGSHIP_DEVICES_TO_SEED.filter(s => !SOURCED_KEYS.has(s.model_key));
 
 const seedOf = (key: string) => {
   const seed = FLAGSHIP_DEVICES_TO_SEED.find(s => s.model_key === key);
@@ -56,7 +62,8 @@ const nonEmpty = (specs: unknown) =>
 
 test('every earbud seed is checked', () => {
   assert.deepEqual(
-    FLAGSHIP_DEVICES_TO_SEED.filter(s => s.categorySlug === 'earbuds')
+    handSeeds()
+      .filter(s => s.categorySlug === 'earbuds')
       .map(s => s.model_key)
       .sort(),
     [...EARBUD_SEEDS].sort()
@@ -368,7 +375,8 @@ const CAMERA_FIELDS = [
 
 test('every smartwatch seed is checked', () => {
   assert.deepEqual(
-    FLAGSHIP_DEVICES_TO_SEED.filter(s => s.categorySlug === 'smartwatches')
+    handSeeds()
+      .filter(s => s.categorySlug === 'smartwatches')
       .map(s => s.model_key)
       .sort(),
     [...WATCH_SEEDS].sort()
