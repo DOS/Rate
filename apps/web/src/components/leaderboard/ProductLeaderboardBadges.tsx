@@ -1,5 +1,6 @@
 import { getTranslations } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
+import { Badge } from '@/components/ui/badge';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain';
 import type {
@@ -184,51 +185,38 @@ export default async function ProductLeaderboardBadges({
           : `#${b.rank} ${critLabels[b.criterion]}`;
 
         return (
-          <IntentLink
+          <Badge
             key={`${b.categorySlug}-${b.criterion}`}
-            href={`/leaderboard?cat=${b.categorySlug}&criterion=${b.criterion}`}
-            className="text-decoration-none d-inline-flex align-items-center rounded-pill gap-1 px-3 py-1"
-            style={{
-              fontSize: '0.8125rem',
-              fontWeight: 700,
-              background: isFirst
-                ? 'linear-gradient(135deg, rgba(245,158,11,0.22) 0%, rgba(216, 48, 48, 0.22) 100%)'
-                : isCombined
-                  ? 'rgba(56,189,248,0.16)'
-                  : 'rgba(45, 186, 105, 0.15)',
-              border: isFirst
-                ? '1px solid rgba(251,191,36,0.55)'
-                : isCombined
-                  ? '1px solid rgba(56,189,248,0.38)'
-                  : '1px solid rgba(45, 186, 105, 0.35)',
-              color: isFirst
-                ? 'var(--rate-ink-warning)'
-                : isCombined
-                  ? 'var(--rate-ink-info)'
-                  : 'var(--rate-ink-success)',
-            }}
+            variant={isFirst ? 'warning' : isCombined ? 'info' : 'success'}
+            asChild
+            className="text-wrap mw-100"
           >
-            {isFirst ? (
-              <BsTrophyFill aria-hidden="true" />
-            ) : (
-              <BsAwardFill aria-hidden="true" />
-            )}
-            <span>{titleText}</span>
-            <span
-              style={{
-                fontFamily: 'var(--font-mono, monospace)',
-                fontSize: '0.8125rem',
-              }}
+            <IntentLink
+              href={`/leaderboard?cat=${b.categorySlug}&criterion=${b.criterion}`}
             >
-              (
-              {formatRatingValue(
-                b.score5,
-                lang,
-                b.criterion === 'combined' ? 1 : 2
+              {isFirst ? (
+                <BsTrophyFill aria-hidden="true" />
+              ) : (
+                <BsAwardFill aria-hidden="true" />
               )}
-              ) ↗
-            </span>
-          </IntentLink>
+              <span>{titleText}</span>
+              <span
+                className="rate-tabular"
+                style={{
+                  fontFamily: 'var(--font-mono, monospace)',
+                  fontSize: '0.8125rem',
+                }}
+              >
+                (
+                {formatRatingValue(
+                  b.score5,
+                  lang,
+                  b.criterion === 'combined' ? 1 : 2
+                )}
+                ) ↗
+              </span>
+            </IntentLink>
+          </Badge>
         );
       })}
     </div>

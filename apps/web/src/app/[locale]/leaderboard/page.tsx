@@ -20,6 +20,9 @@ import {
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
 import { defaultOpenGraph } from '@/lib/seo';
 import { sumCountsByItemRow } from '@/lib/item-directory';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import PageShell from '../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import LeaderboardExplorer from '@/components/leaderboard/LeaderboardExplorer';
@@ -220,10 +223,11 @@ export default async function LeaderboardPage({ params }: PageProps) {
               <div className="row align-items-center g-4">
                 <div className="col-lg-8">
                   <div
-                    className="rate-hero-kicker d-inline-flex align-items-center rounded-pill mb-3 gap-2 px-3 py-1"
+                    className="rate-hero-kicker d-inline-flex align-items-center text-wrap mw-100 mb-3 gap-2 px-3 py-1"
                     style={{
                       background: 'rgba(216, 48, 48, 0.14)',
                       border: '1px solid rgba(216, 48, 48, 0.35)',
+                      borderRadius: 'var(--rate-radius-btn)',
                       color: 'var(--rate-ink-primary)',
                       fontSize: '0.8125rem',
                       fontWeight: 700,
@@ -258,8 +262,8 @@ export default async function LeaderboardPage({ params }: PageProps) {
                 </div>
 
                 <div className="col-lg-4">
-                  <div
-                    className="rounded-4 p-3"
+                  <Card
+                    className="p-3"
                     style={{
                       background: 'var(--rate-glass-bg)',
                       border: '1px solid var(--rate-glass-border)',
@@ -331,45 +335,26 @@ export default async function LeaderboardPage({ params }: PageProps) {
                     </div>
 
                     <div className="d-flex justify-content-between align-items-center border-top border-secondary border-opacity-25 flex-wrap gap-2 pt-2">
-                      <span
-                        className="badge rounded-pill"
-                        style={{
-                          background: 'rgba(45, 186, 105, 0.15)',
-                          color: 'var(--rate-ink-success)',
-                          fontSize: '0.8125rem',
-                        }}
-                      >
-                        <BsShieldCheck aria-hidden="true" className="me-1" />
+                      <Badge variant="success" className="text-wrap mw-100">
+                        <BsShieldCheck aria-hidden="true" />
                         {copy.statZeroBias}
-                      </span>
-                      <div className="d-flex gap-2">
-                        <Link
-                          href="/compare"
-                          className="btn btn-sm btn-outline-light rounded-pill px-3"
-                          style={{ fontSize: '0.8125rem', fontWeight: 600 }}
-                        >
-                          <BsArrowLeftRight
-                            aria-hidden="true"
-                            className="me-1"
-                          />
-                          {copy.compareCta}
-                        </Link>
-                        <Link
-                          href="/inspect"
-                          className="btn btn-sm rounded-pill px-3"
-                          style={{
-                            background: '#d83030',
-                            color: '#ffffff',
-                            fontSize: '0.8125rem',
-                            fontWeight: 600,
-                          }}
-                        >
-                          <BsSearch aria-hidden="true" className="me-1" />
-                          {copy.inspectCta}
-                        </Link>
+                      </Badge>
+                      <div className="d-flex flex-wrap gap-2">
+                        <Button variant="outline" size="sm" wrap asChild>
+                          <Link href="/compare">
+                            <BsArrowLeftRight aria-hidden="true" />
+                            {copy.compareCta}
+                          </Link>
+                        </Button>
+                        <Button variant="primary" size="sm" wrap asChild>
+                          <Link href="/inspect">
+                            <BsSearch aria-hidden="true" />
+                            {copy.inspectCta}
+                          </Link>
+                        </Button>
                       </div>
                     </div>
-                  </div>
+                  </Card>
                 </div>
               </div>
             </div>

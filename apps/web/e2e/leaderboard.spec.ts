@@ -25,8 +25,11 @@ const categories = (page: Page) =>
   page.getByRole('group', { name: 'Chọn ngành hàng' });
 const selectedTab = (page: Page) =>
   categories(page).getByRole('button', { pressed: true });
-// The active criterion is the dark pill.
-const activeCriterion = (page: Page) => page.locator('button.btn-dark');
+// The active criterion exposes aria-pressed="true" inside the criteria group.
+const activeCriterion = (page: Page) =>
+  page
+    .getByRole('group', { name: /Xếp hạng theo tiêu chí/ })
+    .getByRole('button', { pressed: true });
 
 test('/leaderboard is served from the page cache', async ({ request }) => {
   expect((await request.get('/leaderboard')).status()).toBe(200);
@@ -94,4 +97,31 @@ test('a criterion click keeps the chosen brand', async ({ page }) => {
     await expect(page).toHaveURL(/criterion=user/, { timeout: 1000 });
     await expect(brand).toHaveValue('Apple', { timeout: 1000 });
   }).toPass();
+});
+
+test('leaderboard uses unified 8px button radius and fits 320px in cs', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  expect((await page.goto('/cs/leaderboard'))?.status()).toBe(200);
+  await page.evaluate(() => document.fonts.ready);
+  const scrollWidth = await page.evaluate(
+    () => document.documentElement.scrollWidth
+  );
+  expect(scrollWidth).toBeLessThanOrEqual(320);
+
+  const buttons = page.locator('main [data-slot="button"]');
+  expect(await buttons.count()).toBeGreaterThan(3);
+  const radii = await buttons.evaluateAll((els) =>
+    els
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      })
+      .map((el) => getComputedStyle(el).borderTopLeftRadius)
+  );
+  expect(radii.length).toBeGreaterThan(3);
+  for (const radius of radii) {
+    expect(radius).toBe('8px');
+  }
 });

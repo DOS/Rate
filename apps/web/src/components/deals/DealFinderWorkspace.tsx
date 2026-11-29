@@ -9,6 +9,9 @@ import {
   BsGraphDownArrow,
 } from 'react-icons/bs';
 import { Link } from '@/lib/navigation';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import type { MasterProduct } from '@repo/shared-data';
 import {
   type CanonicalCategorySlug,
@@ -661,6 +664,8 @@ export function buildDealsMarkdown(params: {
     radarIndex,
   } = params;
   const safeBudget = sanitizeDealFinderBudgetVnd(maxBudgetVnd);
+  const expertPrefix =
+    locale === 'vi' ? 'Chuyên gia' : locale === 'cs' ? 'Experti' : 'Expert';
   const safeUrl = String(url ?? '')
     .replace(/[\r\n\p{Cc}]+/gu, '')
     .trim();
@@ -689,7 +694,7 @@ export function buildDealsMarkdown(params: {
               })}`
             : `-${formatNumber(d.spreadSavingsVnd, locale)} ₫`
           : t('samePrice');
-      return `| #${d.rank} | ${sanitizeDealFinderMarkdownCell(d.name)} | ${sanitizeDealFinderMarkdownCell(d.brand)} | **${personaStr ? `${personaStr}/5.0` : t('noScore')}** | ★ ${d.userScore5 > 0 ? formatScoreFixed(displayedScore5(d.userScore5), 1) : t('noScore')} (${d.expertScore10 != null ? `Lab ${formatScoreFixed(d.expertScore10, 1)}/10` : t('labNoScore')}) | **${dPriceStr}** | ${dSpreadStr} | ${radarMarkdownCell(getRadarSignal(radarIndex, d.slug), locale)} |`;
+      return `| #${d.rank} | ${sanitizeDealFinderMarkdownCell(d.name)} | ${sanitizeDealFinderMarkdownCell(d.brand)} | **${personaStr ? `${personaStr}/5.0` : t('noScore')}** | ★ ${d.userScore5 > 0 ? formatScoreFixed(displayedScore5(d.userScore5), 1) : t('noScore')} (${d.expertScore10 != null ? `${expertPrefix} ${formatScoreFixed(d.expertScore10, 1)}/10` : t('labNoScore')}) | **${dPriceStr}** | ${dSpreadStr} | ${radarMarkdownCell(getRadarSignal(radarIndex, d.slug), locale)} |`;
     }),
   ];
   return lines.join('\n');
@@ -702,6 +707,8 @@ export default function DealFinderWorkspace({
 }: DealFinderWorkspaceProps) {
   const t = useTranslations('deals');
   const locale = useLocale();
+  const expertPrefix =
+    locale === 'vi' ? 'Chuyên gia' : locale === 'cs' ? 'Experti' : 'Expert';
   const categoryLabelId = useId();
   const personaLabelId = useId();
   const campaignLabelId = useId();
@@ -1042,12 +1049,12 @@ export default function DealFinderWorkspace({
   return (
     <div>
       {/* Filter & Export Control Card */}
-      <div className="rate-card p-md-4 mb-4 p-3">
+      <Card className="rate-card p-md-4 mb-4 p-3">
         <div className="d-flex justify-content-between align-items-center border-bottom mb-3 flex-wrap gap-2 pb-3">
           <div>
-            <span className="badge bg-danger rounded-pill me-2 text-white">
+            <Badge variant="brand" className="text-wrap mw-100 me-2">
               {t('filterBadge')}
-            </span>
+            </Badge>
             <strong className="text-dark">
               {t('showingCount', {
                 visible: Math.min(visibleCount, rankedDeals.length),
@@ -1056,33 +1063,39 @@ export default function DealFinderWorkspace({
             </strong>
           </div>
           <div className="d-flex align-items-center flex-wrap gap-2">
-            <button
+            <Button
               type="button"
+              variant="outline-primary"
+              size="sm"
+              wrap
               disabled={rankedDeals.length === 0}
               onClick={handleCopyDealsMarkdown}
               data-testid="deals-copy-md-btn"
-              className="btn btn-sm btn-outline-danger rounded-pill fw-semibold px-3"
             >
               {copiedMarkdown ? t('copiedMdBtn') : t('copyMdBtn')}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
+              wrap
               disabled={rankedDeals.length === 0}
               onClick={handleDownloadDealsCsv}
               data-testid="deals-export-csv-btn"
-              className="btn btn-sm btn-outline-dark rounded-pill fw-semibold px-3"
             >
               {t('exportCsvBtn', { count: rankedDeals.length })}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
+              wrap
               disabled={rankedDeals.length === 0}
               onClick={handleDownloadDealsJson}
               data-testid="deals-export-json-btn"
-              className="btn btn-sm btn-outline-dark rounded-pill fw-semibold px-3"
             >
               {t('exportJsonBtn', { count: rankedDeals.length })}
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -1099,19 +1112,17 @@ export default function DealFinderWorkspace({
             {t('categoryLabel')}
           </span>
           {visibleCategoryOptions.map((opt) => (
-            <button
+            <Button
               key={opt.slug}
               type="button"
+              variant={categoryFilter === opt.slug ? 'secondary' : 'outline'}
+              size="sm"
+              wrap
               aria-pressed={categoryFilter === opt.slug}
               onClick={() => setCategoryFilter(opt.slug)}
-              className={`btn btn-sm rounded-pill px-3 py-1 ${
-                categoryFilter === opt.slug
-                  ? 'btn-dark fw-bold text-white'
-                  : 'btn-light text-secondary border'
-              }`}
             >
               {opt.label}
-            </button>
+            </Button>
           ))}
         </div>
 
@@ -1132,19 +1143,17 @@ export default function DealFinderWorkspace({
             {personaOptions
               .filter((p) => availablePersonas.includes(p.key))
               .map((p) => (
-                <button
+                <Button
                   key={p.key}
                   type="button"
+                  variant={persona === p.key ? 'primary' : 'outline'}
+                  size="sm"
+                  wrap
                   aria-pressed={persona === p.key}
                   onClick={() => setPersona(p.key)}
-                  className={`btn btn-sm rounded-pill px-3 py-1 ${
-                    persona === p.key
-                      ? 'btn-danger fw-bold text-white'
-                      : 'btn-light text-secondary border'
-                  }`}
                 >
                   {p.label}
-                </button>
+                </Button>
               ))}
           </div>
         )}
@@ -1182,20 +1191,18 @@ export default function DealFinderWorkspace({
               },
             ] as const
           ).map((chip) => (
-            <button
+            <Button
               key={chip.key}
               type="button"
+              variant={campaignFilter === chip.key ? 'secondary' : 'outline'}
+              size="sm"
+              wrap
               data-testid={`deals-campaign-chip-${chip.key}`}
               aria-pressed={campaignFilter === chip.key}
               onClick={() => setCampaignFilter(chip.key)}
-              className={`btn btn-sm rounded-pill px-3 py-1 ${
-                campaignFilter === chip.key
-                  ? 'btn-dark fw-bold text-white'
-                  : 'btn-light text-secondary border'
-              }`}
             >
               {chip.label}
-            </button>
+            </Button>
           ))}
         </div>
 
@@ -1229,56 +1236,66 @@ export default function DealFinderWorkspace({
               placeholder={t('searchPlaceholder')}
               // Named even after the placeholder is gone (DOS/Rate#1077).
               aria-label={t('searchPlaceholder')}
-              className="form-control form-control-sm rounded-pill px-3 py-2"
+              className="form-control form-control-sm px-3 py-2"
+              style={{
+                borderRadius: 'var(--rate-radius-btn)',
+                minWidth: 0,
+              }}
             />
           </div>
         </div>
-      </div>
+      </Card>
 
       {/* Live Cross-Platform Deal & Fake-Sale Trap Radar */}
       {dealRadar &&
         (filteredGenuineDeals.length > 0 ||
           filteredFakeSaleTraps.length > 0 ||
           filteredPriceSpreadLeaders.length > 0) && (
-          <div
+          <Card
             className="rate-card p-md-4 mb-4 p-3"
             data-testid="cross-platform-deal-radar"
           >
             <div className="d-flex justify-content-between align-items-center border-bottom mb-3 flex-wrap gap-2 pb-3">
               <h2 className="fs-6 lh-base fw-bold text-dark mb-0">
-                <span className="badge bg-dark rounded-pill text-warning me-2">
+                <Badge variant="warning" className="text-wrap mw-100 me-2">
                   {t('radarBannerBadge')}
-                </span>
+                </Badge>
                 {t('radarScannedSummary', {
                   offers: dealRadar.totalOffersAnalyzed,
                   clusters: dealRadar.totalClustersAnalyzed,
                 })}
               </h2>
               <div className="d-flex align-items-center flex-wrap gap-2">
-                <button
+                <Button
                   type="button"
+                  variant="outline-primary"
+                  size="sm"
+                  wrap
                   onClick={handleCopyRadarMarkdown}
                   data-testid="radar-copy-md-btn"
-                  className="btn btn-sm btn-outline-danger rounded-pill fw-semibold px-3"
                 >
                   {copiedRadarMd ? t('copiedRadarMdBtn') : t('copyRadarMdBtn')}
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
+                  variant="outline"
+                  size="sm"
+                  wrap
                   onClick={handleDownloadRadarCsv}
                   data-testid="radar-export-csv-btn"
-                  className="btn btn-sm btn-outline-dark rounded-pill fw-semibold px-3"
                 >
                   {t('exportRadarCsvBtn')}
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
+                  variant="outline"
+                  size="sm"
+                  wrap
                   onClick={handleDownloadRadarJson}
                   data-testid="radar-export-json-btn"
-                  className="btn btn-sm btn-outline-dark rounded-pill fw-semibold px-3"
                 >
                   {t('exportRadarJsonBtn')}
-                </button>
+                </Button>
               </div>
             </div>
 
@@ -1540,12 +1557,12 @@ export default function DealFinderWorkspace({
                 </div>
               </div>
             )}
-          </div>
+          </Card>
         )}
 
       {/* Ranked Deals Grid */}
       {rankedDeals.length === 0 ? (
-        <div className="rate-card p-5 text-center">
+        <Card className="rate-card p-5 text-center">
           <p className="text-secondary mb-3">
             {campaignFilter === 'genuine_sale_drops' &&
             baseRankedDeals.length > 0
@@ -1557,8 +1574,11 @@ export default function DealFinderWorkspace({
                     budget: formatNumber(maxBudgetVnd, locale),
                   })}
           </p>
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="sm"
+            wrap
             onClick={() => {
               focusCardIndex.current = 0;
               if (campaignFilter !== 'all' && baseRankedDeals.length > 0) {
@@ -1570,13 +1590,12 @@ export default function DealFinderWorkspace({
               setCampaignFilter('all');
               setSearchQuery('');
             }}
-            className="btn btn-sm btn-dark rounded-pill px-4"
           >
             {campaignFilter !== 'all' && baseRankedDeals.length > 0
               ? t('campaignResetBtn')
               : t('resetBudgetBtn')}
-          </button>
-        </div>
+          </Button>
+        </Card>
       ) : (
         <>
           <div className="row g-3" id="rate-ranked-deals">
@@ -1598,13 +1617,13 @@ export default function DealFinderWorkspace({
                 : null;
               return (
                 <div key={deal.slug} className="col-lg-6">
-                  <div className="rate-card d-flex flex-column justify-content-between h-100 p-3">
+                  <Card className="rate-card d-flex flex-column justify-content-between h-100 p-3">
                     <div>
                       <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
                         <div className="d-flex align-items-center flex-wrap gap-2">
-                          <span className="badge bg-dark rounded-pill text-white">
+                          <Badge variant="default" className="rate-tabular">
                             {t('rankDealBadge', { rank: deal.rank })}
-                          </span>
+                          </Badge>
                           <span className="rate-spec-pill">{deal.brand}</span>
                           <StarRating
                             value={deal.personaScore5}
@@ -1614,7 +1633,7 @@ export default function DealFinderWorkspace({
                           />
                           <span className="rate-score-badge-expert">
                             {deal.expertScore10 != null
-                              ? `Lab ${formatDecimal(deal.expertScore10, locale, 1)}/10`
+                              ? `${expertPrefix} ${formatDecimal(deal.expertScore10, locale, 1)}/10`
                               : t('labNoScore')}
                           </span>
                           <RadarBadge
@@ -1623,7 +1642,10 @@ export default function DealFinderWorkspace({
                           />
                         </div>
                         {deal.spreadSavingsVnd > 0 && (
-                          <span className="badge bg-success-subtle text-success rounded-pill rate-tabular">
+                          <Badge
+                            variant="success"
+                            className="rate-tabular text-wrap mw-100"
+                          >
                             {dealCurrency === 'PCT'
                               ? t('spreadSavingsBadgeCurrency', {
                                   amount: formatListingPrice(
@@ -1639,7 +1661,7 @@ export default function DealFinderWorkspace({
                                     locale
                                   ),
                                 })}
-                          </span>
+                          </Badge>
                         )}
                       </div>
 
@@ -1656,7 +1678,10 @@ export default function DealFinderWorkspace({
                             objectFit: 'contain',
                           }}
                         />
-                        <div className="overflow-hidden">
+                        <div
+                          className="overflow-hidden"
+                          style={{ minWidth: 0 }}
+                        >
                           <Link
                             href={deal.productHref}
                             className="fw-bold text-dark text-decoration-none d-block text-truncate"
@@ -1759,23 +1784,23 @@ export default function DealFinderWorkspace({
                           categoryPath: deal.categoryPath,
                         }}
                       />
-                      <Link
-                        href={deal.productHref}
-                        className="btn btn-sm btn-dark rounded-pill fw-semibold px-3"
-                      >
-                        {t('audit10PlatformsLink')}
-                      </Link>
+                      <Button variant="secondary" size="sm" wrap asChild>
+                        <Link href={deal.productHref}>
+                          {t('audit10PlatformsLink')}
+                        </Link>
+                      </Button>
                     </div>
-                  </div>
+                  </Card>
                 </div>
               );
             })}
           </div>
           {rankedDeals.length > visibleCount && (
             <div className="mt-4 text-center">
-              <button
+              <Button
                 type="button"
-                className="btn btn-outline-dark rounded-pill fw-semibold px-4"
+                variant="outline"
+                wrap
                 aria-controls="rate-ranked-deals"
                 onClick={() => {
                   focusCardIndex.current = visibleCount;
@@ -1788,7 +1813,7 @@ export default function DealFinderWorkspace({
                 {t('showMoreDeals', {
                   count: rankedDeals.length - visibleCount,
                 })}
-              </button>
+              </Button>
             </div>
           )}
         </>

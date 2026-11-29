@@ -9,7 +9,7 @@ const SHARED =
 const readTray = (page: import('@playwright/test').Page) =>
   page.evaluate((key) => window.localStorage.getItem(key), KEY);
 const tray = (page: import('@playwright/test').Page) =>
-  page.locator('div.position-fixed.bottom-0 .card');
+  page.locator('div.position-fixed.bottom-0 :is([data-slot="card"], .card)');
 
 test('visiting /compare leaves an empty tray empty', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });

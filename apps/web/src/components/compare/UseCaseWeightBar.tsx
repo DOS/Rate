@@ -2,6 +2,7 @@
 
 import React, { useId } from 'react';
 import { BsArrowCounterclockwise, BsSliders } from 'react-icons/bs';
+import { Button } from '@/components/ui/button';
 import {
   getRatingCriteria,
   getRatingCriterionLabel,
@@ -157,67 +158,62 @@ export default function UseCaseWeightBar({
 
           {presets.map((preset) => {
             const isSelected = mode === preset.id;
-            const btnClass = isDark
-              ? isSelected
-                ? 'btn-primary fw-bold text-white'
-                : 'btn-outline-light'
-              : isSelected
-                ? 'btn-primary fw-semibold text-white shadow-sm'
-                : 'btn-outline-dark';
             return (
-              <button
+              <Button
                 key={preset.id}
                 type="button"
+                variant={isSelected ? 'primary' : 'outline'}
+                size="sm"
+                wrap
                 aria-pressed={isSelected}
                 data-testid={`${testIdPrefix}-preset-${preset.id}`}
                 onClick={() => onSelectPreset(preset.id)}
-                className={`btn btn-sm rounded-pill px-3 py-1 ${btnClass}`}
-                style={{ fontSize: '0.8125rem' }}
+                className={isSelected && !isDark ? 'shadow-sm' : undefined}
               >
                 {resolvePresetLabel(preset.id, preset)}
-              </button>
+              </Button>
             );
           })}
 
-          <button
+          <Button
             type="button"
+            variant={
+              showSliders || mode === 'custom'
+                ? isDark
+                  ? 'warning'
+                  : 'primary'
+                : isDark
+                  ? 'outline'
+                  : 'outline-primary'
+            }
+            size="sm"
+            wrap
             aria-expanded={showSliders}
             aria-controls={slidersPanelId}
             data-testid={`${testIdPrefix}-toggle-sliders`}
             onClick={onToggleSliders}
-            className={`btn btn-sm rounded-pill px-3 py-1 ${
-              isDark
-                ? showSliders || mode === 'custom'
-                  ? 'btn-warning text-dark fw-bold'
-                  : 'btn-outline-secondary text-light'
-                : showSliders || mode === 'custom'
-                  ? 'btn-primary fw-semibold text-white'
-                  : 'btn-outline-primary'
-            }`}
-            style={{ fontSize: '0.8125rem' }}
           >
-            <BsSliders aria-hidden="true" className="me-1" />
+            <BsSliders aria-hidden="true" />
             {copy.customizeBtn}
             {mode === 'custom' && (
               <span className="visually-hidden">
                 {`: ${copy.customActiveBadge}`}
               </span>
             )}
-          </button>
+          </Button>
 
           {!isDefault && (
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
+              wrap
               data-testid={`${testIdPrefix}-reset`}
               onClick={onReset}
-              className={`btn btn-sm rounded-pill px-3 py-1 ${
-                isDark ? 'btn-outline-light' : 'btn-outline-dark'
-              }`}
-              style={{ fontSize: '0.8125rem' }}
             >
-              <BsArrowCounterclockwise aria-hidden="true" className="me-1" />
+              <BsArrowCounterclockwise aria-hidden="true" />
               {copy.resetBtn}
-            </button>
+            </Button>
           )}
         </div>
 

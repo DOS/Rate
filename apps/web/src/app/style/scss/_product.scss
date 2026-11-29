@@ -162,12 +162,6 @@
   color: var(--rate-fg-secondary);
 }
 
-.rate-pdv-score-empty {
-  font-size: 0.9375rem;
-  font-weight: 600;
-  color: var(--rate-fg-secondary);
-}
-
 // One line instead of five empty criterion bars (DOS/Rate#719).
 .rate-pdv-crit-empty {
   font-size: 0.875rem;

@@ -80,7 +80,7 @@ for (const path of PAGES) {
           // Solid light islands inside the surface switch back to the dark
           // inks (_custom.scss); they are light backgrounds, not this one.
           const island = el.closest(
-            '.bg-white, .bg-light, .card, .dropdown-menu'
+            '.bg-white, .bg-light, .card, [data-slot="card"], .dropdown-menu'
           );
           if (
             island &&
@@ -91,7 +91,7 @@ for (const path of PAGES) {
             ) ||
               (surface.matches('.rate-ink-on-dark') &&
                 island.matches(
-                  ':is(.card, .dropdown-menu):not(.bg-dark, .text-bg-dark)'
+                  ':is(.card, [data-slot="card"], .dropdown-menu):not(.bg-dark, .text-bg-dark)'
                 )))
           ) {
             continue;

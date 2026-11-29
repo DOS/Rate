@@ -247,7 +247,6 @@
   .btn-outline-primary,
   .btn-outline-success,
   .btn-outline-danger,
-  .btn-outline-warning,
   .btn-outline-info,
   .btn-outline-secondary {
     background: transparent;
@@ -273,22 +272,10 @@
 
 // The score badges carry light-only literal tints; on the dark surface they
 // switch to the soft tints above with the light inks used on obsidian grounds.
-.rate-surface-dark .rate-score-badge-user {
-  color: var(--rate-ink-success);
-  background-color: var(--rate-score-user-bg);
-  border-color: #2dba69;
-}
-
 .rate-surface-dark .rate-score-badge-expert {
   color: var(--rate-ink-expert);
   background-color: var(--rate-score-expert-bg);
   border-color: #6366f1;
-}
-
-// --rate-fg-muted stays #64748b (about 3.8:1 on #12161f): spec labels are body
-// text, so they take --rate-fg-secondary on the dark surface (about 7:1).
-.rate-surface-dark .rate-spec-label {
-  color: var(--rate-fg-secondary);
 }
 
 // Product card (home grid and category catalogs). Fixed regions keep the
@@ -343,43 +330,6 @@
   position: absolute;
   top: 0.75rem;
   right: 0.75rem;
-}
-
-.rate-chip-btn:where(:not([data-slot='button'])) {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  height: 2rem;
-  padding: 0 0.65rem;
-  font-size: var(--rate-text-min);
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-  color: var(--rate-fg-primary);
-  background-color: var(--rate-bg-surface);
-  border: 1px solid var(--rate-border-strong);
-  border-radius: var(--rate-radius-btn);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
-  transition:
-    background-color 0.15s ease,
-    border-color 0.15s ease,
-    color 0.15s ease;
-
-  &:hover {
-    border-color: var(--rate-fg-muted);
-  }
-
-  &.is-active {
-    color: var(--bs-primary-text-emphasis);
-    background-color: var(--rate-brand-bg);
-    border-color: var(--rate-brand);
-  }
-
-  &.is-warning {
-    color: #713f12;
-    background-color: #fef9c3;
-    border-color: #facc15;
-  }
 }
 
 .rate-product-card-actions .rate-chip-btn {
