@@ -228,6 +228,34 @@ test('names and retail aliases key to the seed item, in its category', () => {
   }
 });
 
+test('wave 1 earbud seed itemKeys match both spaced and unspaced title forms (#2030)', () => {
+  const spacedAndUnspacedPairs: ReadonlyArray<readonly [string, string]> = [
+    ['Apple AirPods 5', 'apple:airpods-5'],
+    ['Apple AirPods5', 'apple:airpods-5'],
+    ['Tai nghe Bluetooth True Wireless Apple AirPods 5', 'apple:airpods-5'],
+    ['Tai nghe Bluetooth True Wireless Apple AirPods5', 'apple:airpods-5'],
+    ['Samsung Galaxy Buds 4', 'samsung:galaxy-buds4'],
+    ['Samsung Galaxy Buds4', 'samsung:galaxy-buds4'],
+    ['Tai nghe Bluetooth True Wireless Samsung Galaxy Buds 4', 'samsung:galaxy-buds4'],
+    ['Tai nghe Bluetooth True Wireless Samsung Galaxy Buds4', 'samsung:galaxy-buds4'],
+    ['Samsung Galaxy Buds 4 Pro', 'samsung:galaxy-buds4-pro'],
+    ['Samsung Galaxy Buds4 Pro', 'samsung:galaxy-buds4-pro'],
+    ['Samsung Galaxy Buds 4Pro', 'samsung:galaxy-buds4-pro'],
+    ['Samsung Galaxy Buds4Pro', 'samsung:galaxy-buds4-pro'],
+    ['Tai nghe Bluetooth True Wireless Samsung Galaxy Buds 4 Pro', 'samsung:galaxy-buds4-pro'],
+    ['Tai nghe Bluetooth True Wireless Samsung Galaxy Buds4 Pro', 'samsung:galaxy-buds4-pro'],
+  ];
+  for (const [title, expectedItemKey] of spacedAndUnspacedPairs) {
+    const res = normalize(title);
+    assert.equal(res.category_slug, 'earbuds', `${title}: category_slug`);
+    assert.equal(
+      splitModelKey(res.model_key)?.itemKey,
+      expectedItemKey,
+      `${title}: ${res.model_key}`
+    );
+  }
+});
+
 test('near misses never land on a wave key', () => {
   const keys = new Set(SEEDS.map(s => splitModelKey(s.model_key)!.itemKey));
   for (const title of [

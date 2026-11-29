@@ -33,7 +33,7 @@ import type { ShopeeProduct } from '../types.js';
 interface Entry {
   key: string;
   categorySlug?: FlagshipDeviceSeed['categorySlug'];
-  has_5g?: boolean;
+  has_5g?: boolean | null;
   specifications: ProductSpecifications;
   key_specs?: KeySpecs;
   sources?: Readonly<Record<string, string>>;
@@ -195,13 +195,17 @@ function findTemplateViolations(entry: Entry): string[] {
   const isWifiOnlyTabletOrLaptop =
     entry.has_5g === false &&
     (entry.categorySlug === 'tablets' || entry.categorySlug === 'laptops');
+  const isDualVariantTablet = entry.categorySlug === 'tablets' && entry.has_5g === null;
 
-  if (isWifiOnlyTabletOrLaptop || isNonCellularWatch) {
-    for (const path of CELLULAR_DETAIL_PATHS) {
+  if (isWifiOnlyTabletOrLaptop || isDualVariantTablet || isNonCellularWatch) {
+    const paths = isDualVariantTablet
+      ? (['cellular.has_5g', ...CELLULAR_DETAIL_PATHS] as const)
+      : CELLULAR_DETAIL_PATHS;
+    for (const path of paths) {
       const val = at(entry.specifications, path);
       if (val !== undefined && !citesField(entry, path)) {
         issues.push(
-          `${entry.key}: unsourced non-cellular ${entry.categorySlug} cellular field ${path} = ${String(val)}`
+          `${entry.key}: unsourced ${isDualVariantTablet ? 'dual-variant' : 'non-cellular'} ${entry.categorySlug} cellular field ${path} = ${String(val)}`
         );
       }
     }

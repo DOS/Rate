@@ -17,8 +17,8 @@ import type { FlagshipDeviceSeed } from './flagship-seed-data.js';
  *   fields on the tablets (the model_key does not split Wi-Fi from Wi-Fi + Cellular, so the
  *   tablets' `cellular` group is empty: it only satisfies the spec audit, which requires the
  *   group, and states no value that is wrong for the cellular listings), and no rear camera
- *   on the laptops. The `has_5g` column of a tablet seed is false because the seed type
- *   needs a boolean; it describes the Wi-Fi model.
+ *   on the laptops. The `has_5g` column of a dual-variant (Wi-Fi + Cellular) tablet seed is
+ *   `null` (unknown at the master level) rather than `false`, while laptops stay `false`.
  * - Colours are Apple's English finish names; no `images` (Rate holds no licensed picture).
  *
  * A model_key can cover more than one Apple configuration (MacBook Air 13 inch 512GB also
@@ -120,7 +120,7 @@ function tablet(input: TabletInput): FlagshipDeviceSeed {
     storage_gb: input.storageGb,
     screen_size_inch: input.screenInch,
     battery_mah: null,
-    has_5g: false,
+    has_5g: null,
     colors: input.colors,
     images: [],
     key_specs: {

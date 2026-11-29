@@ -11,6 +11,7 @@ import { SOURCED_SEEDS_WAVE1_SAMSUNG_A } from './flagship-seed-sourced-wave1-sam
 import { SOURCED_SEEDS_WAVE1_SAMSUNG_FLAGSHIP } from './flagship-seed-sourced-wave1-samsung-flagship.js';
 import { SOURCED_SEEDS_WAVE1_XIAOMI } from './flagship-seed-sourced-wave1-xiaomi.js';
 import { SOURCED_SEEDS_WAVE1_OPPO } from './flagship-seed-sourced-wave1-oppo.js';
+import { SOURCED_SEEDS_WAVE1_4G5G } from './flagship-seed-sourced-wave1-4g5g.js';
 import { SOURCED_SEEDS_WATCH_EARBUDS_WAVE1 } from './flagship-seed-sourced-watch-earbuds-wave1.js';
 
 /**
@@ -30,7 +31,7 @@ export interface FlagshipDeviceSeed {
   storage_gb: number | null;
   screen_size_inch: number | null;
   battery_mah: number | null;
-  has_5g: boolean;
+  has_5g: boolean | null;
   colors: string[];
   images: string[];
   specifications: ProductSpecifications;
@@ -59,7 +60,7 @@ export const CANONICAL_BACKFILL_SPECS_BY_MODEL_KEY: Record<
     storage_gb: number | null;
     screen_size_inch: number | null;
     battery_mah: number | null;
-    has_5g: boolean;
+    has_5g: boolean | null;
     colors: string[];
     specifications: ProductSpecifications;
     key_specs: KeySpecs;
@@ -3740,6 +3741,8 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   ...SOURCED_SEEDS_WAVE1_SAMSUNG_FLAGSHIP,
   ...SOURCED_SEEDS_WAVE1_XIAOMI,
   ...SOURCED_SEEDS_WAVE1_OPPO,
+  // Wave 1 sourced dual 4G/5G smartphone seeds (flagship-seed-sourced-wave1-4g5g.ts, DOS/Rate#2029).
+  ...SOURCED_SEEDS_WAVE1_4G5G,
   // Wave 1 sourced smartwatch and earbud seeds (flagship-seed-sourced-watch-earbuds-wave1.ts,
   // DOS/Rate#1995): models on two or more chains with no master.
   ...SOURCED_SEEDS_WATCH_EARBUDS_WAVE1,

@@ -103,6 +103,16 @@ assert.ok(Array.isArray(crawlers.SOURCED_SEED_SETS) && crawlers.SOURCED_SEED_SET
     });
   assert.equal(publish([listing('fptshop'), listing('hoanghamobile')]).publishable, true);
   assert.equal(publish([listing('fptshop'), listing('fptshop')]).publishable, false);
+  // Dual-variant tablet seed (has_5g: null) stays sourced and publishable (DOS/Rate#2027).
+  assert.equal(pp.isSourcedSeedModelKey('apple:ipad-air-m4-11:128gb'), true);
+  assert.equal(
+    pp.evaluateElectronicsDraftPublish({
+      master: { model_key: 'apple:ipad-air-m4-11:128gb' },
+      listings: [listing('fptshop'), listing('hoanghamobile')],
+      categoryPriceFloor: 1_000_000,
+    }).publishable,
+    true
+  );
 }
 
 const { createImporterLogger } = await import('@repo/crawlers/shopee/logger');
@@ -113,6 +123,20 @@ assert.equal(typeof ArenaSpecSyncer, 'function', 'ArenaSpecSyncer subpath export
 
 const { FLAGSHIP_DEVICES_TO_SEED } = await import('@repo/crawlers/shopee/flagship-seed-data');
 assert.ok(FLAGSHIP_DEVICES_TO_SEED.length > 0, 'flagship-seed-data subpath export is empty');
+const dualTabletSeed = FLAGSHIP_DEVICES_TO_SEED.find(
+  s => s.model_key === 'apple:ipad-air-m4-11:128gb'
+);
+assert.equal(dualTabletSeed?.has_5g, null, 'dual-variant tablet seed must export has_5g=null');
+assert.equal(
+  FLAGSHIP_DEVICES_TO_SEED.find(s => s.model_key === 'xiaomi:pad-7-pro:256gb')?.has_5g,
+  false,
+  'Wi-Fi-only tablet seed must keep has_5g=false'
+);
+assert.equal(
+  FLAGSHIP_DEVICES_TO_SEED.find(s => s.model_key === 'apple:iphone-17e:256gb')?.has_5g,
+  true,
+  '5G phone seed must keep has_5g=true'
+);
 
 const { runMasterSpecsBackfill, auditMasterSpecs } =
   await import('@repo/crawlers/shopee/jobs/backfill-specs');
