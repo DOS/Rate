@@ -2,6 +2,10 @@ import { splitModelKey, type ProductSpecifications, type KeySpecs } from '@repo/
 import { SOURCED_SEEDS_2025 } from './flagship-seed-sourced-2025.js';
 import { SOURCED_SEEDS_IPHONE_17E } from './flagship-seed-sourced-iphone-17e.js';
 import { SOURCED_SEEDS_2026 } from './flagship-seed-sourced-2026.js';
+import {
+  SOURCED_SEEDS_WAVE1_LAPTOPS,
+  SOURCED_SEEDS_WAVE1_TABLETS,
+} from './flagship-seed-sourced-wave1-tablets-laptops.js';
 
 /**
  * Spec-only device catalog entry. It deliberately carries no listings, prices, merchants,
@@ -3720,6 +3724,10 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   // Sourced iPhone 17e 256GB and 512GB seeds (flagship-seed-sourced-iphone-17e.ts,
   // DOS/Rate#1737): the 16e's successor had no master.
   ...SOURCED_SEEDS_IPHONE_17E,
+  // Wave 1 sourced Apple tablet and laptop seeds (flagship-seed-sourced-wave1-tablets-laptops.ts,
+  // DOS/Rate#1994): models on 3 or more chains with no master.
+  ...SOURCED_SEEDS_WAVE1_TABLETS,
+  ...SOURCED_SEEDS_WAVE1_LAPTOPS,
 ];
 
 /**
