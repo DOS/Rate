@@ -237,6 +237,25 @@ function cleanOptionalBrand(rawBrand: unknown): string | undefined {
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
+function cleanOptionalSellerReply(rawReply: unknown): string | null {
+  if (typeof rawReply !== 'string') return null;
+  const cleaned = rawReply
+    .replace(/\r\n?/g, '\n')
+    .replace(/[^\P{Cc}\n]+/gu, '')
+    .trim()
+    .slice(0, 5000)
+    .trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function cleanOptionalTimestamp(rawTs: unknown): string | null {
+  if (typeof rawTs !== 'string') return null;
+  const cleaned = rawTs.replace(/\p{Cc}+/gu, '').trim();
+  if (!cleaned || cleaned.length > 64) return null;
+  const parsedMs = Date.parse(cleaned);
+  return Number.isFinite(parsedMs) && parsedMs > 0 ? new Date(parsedMs).toISOString() : null;
+}
+
 function prepareRawScrapedProduct(rawProduct: unknown): unknown {
   if (!rawProduct || typeof rawProduct !== 'object' || Array.isArray(rawProduct)) {
     return rawProduct;
@@ -1208,19 +1227,25 @@ export class ShopeeIngestionPipeline {
 
     // 5. Batch insert reviews if available
     if (product.reviews && product.reviews.length > 0) {
-      const reviewRows = product.reviews.map(r => ({
-        product_id: productId,
-        platform_review_id: platformReviewIdFor(r),
-        author_name: r.author,
-        author_avatar: r.authorAvatar || null,
-        rating_star: r.ratingStar,
-        comment: r.comment,
-        variation: r.variation || null,
-        images: r.images || [],
-        // null = the platform does not say (the column default `true` would claim a purchase we cannot confirm)
-        is_verified_buyer: r.reviewer?.verifiedPurchase ?? null,
-        platform_created_at: r.createdAt || null,
-      }));
+      const reviewRows = product.reviews.map(r => {
+        const sellerReply = cleanOptionalSellerReply(r.sellerReply);
+        const sellerReplyAt = sellerReply ? cleanOptionalTimestamp(r.sellerReplyAt) : null;
+        return {
+          product_id: productId,
+          platform_review_id: platformReviewIdFor(r),
+          author_name: r.author,
+          author_avatar: r.authorAvatar || null,
+          rating_star: r.ratingStar,
+          comment: r.comment,
+          variation: r.variation || null,
+          images: r.images || [],
+          // null = the platform does not say (the column default `true` would claim a purchase we cannot confirm)
+          is_verified_buyer: r.reviewer?.verifiedPurchase ?? null,
+          platform_created_at: r.createdAt || null,
+          seller_reply: sellerReply,
+          seller_reply_at: sellerReplyAt,
+        };
+      });
 
       // Ask only about the ids in this batch: reading every stored id stops at
       // PostgREST's max-rows (1000), so popular products missed duplicates.
@@ -1232,6 +1257,7 @@ export class ShopeeIngestionPipeline {
         candidateIds,
         'Failed to fetch existing reviews'
       );
+      const alreadyExistingIds = new Set(seen);
       const newRows = reviewRows.filter(r => {
         if (!r.platform_review_id) return true;
         if (seen.has(r.platform_review_id)) return false;
@@ -1309,6 +1335,34 @@ export class ShopeeIngestionPipeline {
               { productId }
             );
           }
+        }
+      }
+      // Persist seller replies that arrive on a subsequent crawl for already-stored reviews.
+      const seenExistingReplies = new Set<string>();
+      for (const row of reviewRows) {
+        if (
+          !row.platform_review_id ||
+          !alreadyExistingIds.has(row.platform_review_id) ||
+          !row.seller_reply ||
+          seenExistingReplies.has(row.platform_review_id)
+        ) {
+          continue;
+        }
+        seenExistingReplies.add(row.platform_review_id);
+        const { error: replyErr } = await this.supabase
+          .from('reviews')
+          .update({
+            seller_reply: row.seller_reply,
+            ...(row.seller_reply_at ? { seller_reply_at: row.seller_reply_at } : {}),
+          })
+          .eq('product_id', productId)
+          .eq('platform_review_id', row.platform_review_id);
+        if (replyErr) {
+          platLogger.warn(
+            'ingest.reviews_seller_reply_refresh_warn',
+            `Could not refresh seller_reply: ${replyErr.message}`,
+            { productId }
+          );
         }
       }
       await report?.('reviews');

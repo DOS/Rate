@@ -83,6 +83,11 @@ function createPipelineStubSupabase(opts: StubPipelineOptions = {}) {
     priceInserts: Array<Record<string, unknown>>;
     reviewInserts: Array<Array<Record<string, unknown>>>;
     verifiedUpdates: Array<{ verified: boolean; ids: string[] }>;
+    sellerReplyUpdates: Array<{
+      platformReviewId: string;
+      seller_reply: unknown;
+      seller_reply_at?: unknown;
+    }>;
     marketStatsRefreshed: string[];
     authorKeyUpserts: Array<Array<Record<string, unknown>>>;
   } = {
@@ -94,6 +99,7 @@ function createPipelineStubSupabase(opts: StubPipelineOptions = {}) {
     priceInserts: [],
     reviewInserts: [],
     verifiedUpdates: [],
+    sellerReplyUpdates: [],
     marketStatsRefreshed: [],
     authorKeyUpserts: [],
   };
@@ -429,6 +435,18 @@ function createPipelineStubSupabase(opts: StubPipelineOptions = {}) {
                       events.verifiedUpdates.push({
                         verified: Boolean(payload.is_verified_buyer),
                         ids,
+                      });
+                      return Promise.resolve({ data: null, error: null });
+                    },
+                  };
+                }
+                if ('seller_reply' in payload) {
+                  return {
+                    eq(_col2: string, platformReviewId: string) {
+                      events.sellerReplyUpdates.push({
+                        platformReviewId,
+                        seller_reply: payload.seller_reply,
+                        seller_reply_at: payload.seller_reply_at,
                       });
                       return Promise.resolve({ data: null, error: null });
                     },
@@ -1295,6 +1313,68 @@ async function runTests() {
     assert.equal(waveEvents.productUpserts[0]?.platform_item_id, fx.itemId);
   }
   console.log('  ✅ [9/9] DOS/Rate#1850 Wave 1-3 12 retail platforms ingestion passed');
+
+  // 10. DOS/Rate#1941: sellerReply + sellerReplyAt persistence on insert and existing review refresh
+  {
+    const { stub: replyStub, events: replyEvents } = createPipelineStubSupabase({
+      hintRow: { id: 'master-1941' },
+      initialExistingReviewIds: ['rev-existing-with-reply'],
+    });
+    const replyPipeline = new ShopeeIngestionPipeline({
+      supabaseClient: replyStub,
+      apiKey: '',
+    });
+    await replyPipeline.ingestProduct(
+      createBaseProduct({
+        reviews: [
+          {
+            reviewId: 'rev-new-with-reply',
+            author: 'Lan',
+            ratingStar: 5,
+            comment: 'Sản phẩm chính hãng, pin dùng ổn định.',
+            images: [],
+            sellerReply: '  Cảm ơn bạn\u0000 đã tin tưởng shop!\nHẹn gặp lại bạn.  ',
+            sellerReplyAt: '2026-11-28T08:30:00Z',
+          },
+          {
+            reviewId: 'rev-new-blank-reply',
+            author: 'Nam',
+            ratingStar: 4,
+            comment: 'Giao nhanh, đóng gói chắc chắn.',
+            images: [],
+            sellerReply: '   \u0007  ',
+            sellerReplyAt: '2026-11-28T09:00:00Z',
+          },
+          {
+            reviewId: 'rev-existing-with-reply',
+            author: 'Hoa',
+            ratingStar: 5,
+            comment: 'Dùng mượt, màn hình đẹp.',
+            images: [],
+            sellerReply: 'Shop đã ghi nhận phản hồi của bạn!',
+            sellerReplyAt: 'not-a-valid-date',
+          },
+        ],
+      }),
+      undefined,
+      { masterIdHint: 'master-1941', skipReviewAnalysis: true }
+    );
+    assert.equal(replyEvents.reviewInserts.length, 1);
+    const inserted = replyEvents.reviewInserts[0]!;
+    assert.equal(inserted.length, 2);
+    assert.equal(inserted[0]?.seller_reply, 'Cảm ơn bạn đã tin tưởng shop!\nHẹn gặp lại bạn.');
+    assert.equal(inserted[0]?.seller_reply_at, '2026-11-28T08:30:00.000Z');
+    assert.equal(inserted[1]?.seller_reply, null);
+    assert.equal(inserted[1]?.seller_reply_at, null);
+    assert.deepEqual(replyEvents.sellerReplyUpdates, [
+      {
+        platformReviewId: 'rev-existing-with-reply',
+        seller_reply: 'Shop đã ghi nhận phản hồi của bạn!',
+        seller_reply_at: undefined,
+      },
+    ]);
+  }
+  console.log('  ✅ [10/10] DOS/Rate#1941 sellerReply persistence and refresh passed');
   console.log('\n🎉 ALL SHOPEE INGESTION PIPELINE TESTS PASSED!');
 }
 

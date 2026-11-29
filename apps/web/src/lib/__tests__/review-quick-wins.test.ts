@@ -22,7 +22,12 @@ import {
 import {
   REVIEW_REPORT_OPTION_COPY,
   buildReviewVoteRequestBody,
+  extractWriterReviewPoints,
+  mergeEditedReview,
   mergeLoadedReviews,
+  sanitizeReviewTimestamp,
+  sanitizeSellerReply,
+  submitErrorKey,
 } from '../review-display';
 import {
   compareReviewOrderDesc,
@@ -691,12 +696,157 @@ function testLocaleParityAndDashes() {
   }
 }
 
+function testEditedIndicatorSellerReplyAndOwnControlsSsr() {
+  assert.equal(sanitizeSellerReply('   \u0000  '), null);
+  assert.equal(
+    sanitizeSellerReply('  Cảm ơn bạn!\r\nHẹn gặp lại.\u0007 '),
+    'Cảm ơn bạn!\nHẹn gặp lại.'
+  );
+  assert.equal(sanitizeReviewTimestamp('invalid'), null);
+  assert.equal(
+    sanitizeReviewTimestamp('2026-11-29T02:00:00Z'),
+    '2026-11-29T02:00:00Z'
+  );
+  assert.deepEqual(
+    extractWriterReviewPoints([
+      {
+        kind: 'pro',
+        criterion_key: null,
+        body: '  Pin  trâu  ',
+        method: 'writer',
+      },
+      {
+        kind: 'con',
+        criterion_key: null,
+        body: 'Sạc hơi chậm',
+        method: 'writer',
+      },
+      {
+        kind: 'pro',
+        criterion_key: 'camera',
+        body: 'Chụp đêm rõ',
+        method: 'writer',
+      },
+      { kind: 'pro', criterion_key: null, body: 'AI ignored', method: 'ai' },
+    ]),
+    {
+      pros: ['Pin trâu'],
+      cons: ['Sạc hơi chậm'],
+      criterionPoints: {
+        camera: { pros: ['Chụp đêm rõ'], cons: [] },
+      },
+    }
+  );
+
+  assert.equal(
+    submitErrorKey('PERSIST_FAILED', 'errEditFailed'),
+    'errEditFailed'
+  );
+  assert.equal(
+    submitErrorKey('REVIEWS_UNAVAILABLE', 'errDeleteFailed'),
+    'errDeleteFailed'
+  );
+  assert.equal(
+    submitErrorKey('NOT_FOUND', 'errEditFailed'),
+    'errReviewNotFound'
+  );
+
+  const prevReview = makeReview('44444444-4444-4444-8444-444444444499', {
+    upvotes: 7,
+    downvotes: 2,
+    report_count: 1,
+    images: ['https://cf.shopee.vn/file/kept-photo'],
+    seller_reply: 'Shop cảm ơn anh!',
+    seller_reply_at: '2026-11-28T05:00:00Z',
+    writer_criterion_points: { camera: { pros: ['Nét'], cons: [] } },
+  });
+  const clearedMerged = mergeEditedReview(
+    prevReview,
+    makeReview(prevReview.id, {
+      comment: 'Edited review body with more detail.',
+      edited_at: '2026-11-29T05:00:00Z',
+      upvotes: 0,
+      downvotes: 0,
+      report_count: 0,
+      images: [],
+      writer_criterion_points: {},
+    })
+  );
+  assert.equal(clearedMerged.upvotes, 7);
+  assert.equal(clearedMerged.downvotes, 2);
+  assert.equal(clearedMerged.report_count, 1);
+  assert.deepEqual(clearedMerged.images, prevReview.images);
+  assert.equal(clearedMerged.seller_reply, 'Shop cảm ơn anh!');
+  assert.equal(clearedMerged.seller_reply_at, '2026-11-28T05:00:00Z');
+  assert.equal(clearedMerged.writer_criterion_points, undefined);
+
+  const preservedMerged = mergeEditedReview(
+    prevReview,
+    makeReview(prevReview.id, {
+      comment: 'Edited without changing criterion points.',
+      edited_at: '2026-11-29T06:00:00Z',
+    })
+  );
+  assert.deepEqual(preservedMerged.writer_criterion_points, {
+    camera: { pros: ['Nét'], cons: [] },
+  });
+
+  const ownedId = '44444444-4444-4444-8444-444444444441';
+  const otherId = '44444444-4444-4444-8444-444444444442';
+  for (const loc of ['vi', 'en', 'cs'] as const) {
+    const dict = (
+      loc === 'en' ? enMessages : loc === 'cs' ? csMessages : viMessages
+    ).reviews;
+    const html = renderSection(loc, {
+      initialMyReviewIds: [ownedId],
+      reviews: [
+        makeReview(ownedId, {
+          origin: 'community',
+          edited_at: '2026-11-29T02:00:00Z',
+          seller_reply: 'Cảm ơn anh đã tin tưởng shop!',
+          seller_reply_at: '2026-11-29T05:00:00Z',
+        }),
+        makeReview(otherId, {
+          origin: 'crawl',
+          author_name: 'Other Buyer',
+        }),
+      ],
+    });
+    assert.ok(html.includes('data-testid="review-edited-badge"'));
+    assert.ok(html.includes(dict.editedBadge));
+    assert.ok(html.includes('data-testid="review-seller-reply"'));
+    assert.ok(html.includes(dict.sellerReplyHeading));
+    assert.ok(html.includes('Cảm ơn anh đã tin tưởng shop!'));
+    assert.ok(html.includes('data-testid="review-seller-reply-date"'));
+
+    const editBtns = findOpeningTags(html, 'button').filter(
+      (tag) => readTagAttr(tag, 'data-testid') === 'review-edit-btn'
+    );
+    const deleteBtns = findOpeningTags(html, 'button').filter(
+      (tag) => readTagAttr(tag, 'data-testid') === 'review-delete-btn'
+    );
+    assert.equal(
+      editBtns.length,
+      1,
+      `${loc}: edit button rendered only for owned review`
+    );
+    assert.equal(
+      deleteBtns.length,
+      1,
+      `${loc}: delete button rendered only for owned review`
+    );
+  }
+}
+
 function main() {
-  console.warn('🧪 Review quick-wins suite (#1924, #1925, #1926, #1940)');
+  console.warn(
+    '🧪 Review quick-wins suite (#1924, #1925, #1926, #1940, #1941)'
+  );
   testReviewImageSanitizerAndStrip();
   testReportReasonPickerAndPayload();
   testCursorParsingOrderAndPaginationUi();
   testStarHistogramSsrAndFallback();
+  testEditedIndicatorSellerReplyAndOwnControlsSsr();
   testLocaleParityAndDashes();
   console.warn('✅ Review quick-wins suite passed');
 }

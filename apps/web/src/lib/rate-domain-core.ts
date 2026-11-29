@@ -210,9 +210,14 @@ export interface ReviewItem {
   id: string;
   author_name: string;
   rating_star: number;
+  rating_exact?: number | null;
   comment: string;
   variation: string | null;
   created_at: string;
+  edited_at?: string | null;
+  seller_reply?: string | null;
+  seller_reply_at?: string | null;
+  origin?: 'crawl' | 'community' | null;
   reviewer_type: 'user' | 'expert';
   upvotes: number;
   downvotes: number;
@@ -220,6 +225,7 @@ export interface ReviewItem {
   helpfulness_weight: number;
   include_in_rating: boolean;
   criteria_ratings: Record<string, number>;
+  criteria_version?: number | null;
   verdict: 'authentic' | 'suspicious' | 'fake' | 'unanalyzed' | null;
   fake_probability: number | null;
   flag_category: ReviewFlagCategory;
@@ -229,6 +235,11 @@ export interface ReviewItem {
   trust_assessment?: ReviewTrustAssessment;
   /** The public quality tier (DOS/Rate#1547, D7); null when unscored. */
   value_tier?: ReviewValueTier | null;
+  /** Writer-authored v2 verdict and pros/cons used to prefill edit forms. */
+  writer_verdict?: string | null;
+  writer_pros?: string[];
+  writer_cons?: string[];
+  writer_criterion_points?: Record<string, { pros: string[]; cons: string[] }>;
 }
 
 export function toSafeNonNegativeVoteCount(

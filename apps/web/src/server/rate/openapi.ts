@@ -2179,6 +2179,134 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/reviews/my-ids': {
+        post: {
+          operationId: 'getMyReviewIds',
+          summary: 'List which review IDs among `ids` belong to the caller',
+          description:
+            "Returns the subset of `ids` (up to 200 UUIDs) that are community reviews authored by the signed-in caller via `rate.my_review_ids`. Never exposes other users' identities or non-owned IDs. Never cached.",
+          tags: ['Community Reviews & Voting'],
+          security: [{ bearerAuth: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['ids'],
+                  properties: {
+                    ids: {
+                      type: 'array',
+                      maxItems: 200,
+                      items: { type: 'string', format: 'uuid' },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description:
+                '`ids`: owned community review UUIDs among the requested IDs.',
+            },
+            '400': errorResponse('`ids` is not a list of up to 200 UUIDs.'),
+            '401': errorResponse('Missing or invalid bearer token.'),
+            '403': errorResponse('Real authenticated account required.'),
+            '503': errorResponse(
+              'Review ownership check is not available here.'
+            ),
+          },
+        },
+      },
+      '/api/v1/rate/reviews/{id}': {
+        patch: {
+          operationId: 'editCommunityReview',
+          summary: "Edit the caller's own community review",
+          description:
+            "Updates a community review authored by the signed-in caller via `rate.edit_community_review`, resets its helpfulness weight/value tier for re-analysis, and records `edited_at`. Omitted optional fields (`comment`, `variation`, `criterionPoints`) preserve existing values; `''`/`null` clears `comment`/`variation`, and `{}`/`null` clears `criterionPoints`.",
+          tags: ['Community Reviews & Voting'],
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Community review UUID (`rate.reviews.id`)',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    masterProductId: { type: 'string', format: 'uuid' },
+                    formVersion: { type: 'integer', enum: [2] },
+                    criteriaRatings: {
+                      type: 'object',
+                      additionalProperties: { type: 'number', nullable: true },
+                    },
+                    verdict: { type: 'string', minLength: 20, maxLength: 300 },
+                    pros: { type: 'array', items: { type: 'string' } },
+                    cons: { type: 'array', items: { type: 'string' } },
+                    criterionPoints: { type: 'object', nullable: true },
+                    ratingStar: { type: 'integer', minimum: 1, maximum: 5 },
+                    comment: {
+                      type: 'string',
+                      maxLength: 3000,
+                      nullable: true,
+                    },
+                    variation: {
+                      type: 'string',
+                      maxLength: 120,
+                      nullable: true,
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Updated review item with `edited_at`.' },
+            '400': errorResponse('Invalid review ID or validation failure.'),
+            '401': errorResponse('Missing or invalid bearer token.'),
+            '403': errorResponse('Not the review author or anonymous session.'),
+            '404': errorResponse('Review not found.'),
+            '429': rateLimitedResponse('Too many review mutations.', 60),
+          },
+        },
+        delete: {
+          operationId: 'deleteCommunityReview',
+          summary: "Delete the caller's own community review",
+          description:
+            'Deletes a community review authored by the signed-in caller via `rate.delete_community_review` while preserving its 24h anti-spam quota slot in `rate.review_deleted_submissions`.',
+          tags: ['Community Reviews & Voting'],
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Community review UUID (`rate.reviews.id`)',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '200': {
+              description:
+                'Review deleted (`{ ok: true, id, masterProductId }`).',
+            },
+            '400': errorResponse('Invalid review ID.'),
+            '401': errorResponse('Missing or invalid bearer token.'),
+            '403': errorResponse('Not the review author or anonymous session.'),
+            '404': errorResponse('Review not found.'),
+            '429': rateLimitedResponse('Too many review mutations.', 60),
+          },
+        },
+      },
       '/api/v1/rate/reviews/my-values': {
         post: {
           operationId: 'getMyReviewValues',

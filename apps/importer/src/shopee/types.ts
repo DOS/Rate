@@ -119,6 +119,8 @@ export interface ShopeeReview {
   images: string[];
   videos?: string[];
   sellerReply?: string;
+  /** When the seller reply was posted (ISO 8601). */
+  sellerReplyAt?: string;
   /** Helpful/like count shown on the platform for this review. */
   likeCount?: number;
   reviewer?: ScrapedReviewer;
