@@ -2533,6 +2533,13 @@ const WATCH_STRAP_STOP_RE =
 const WATCH_UNACCENTED_STRAP_NEXT_RE =
   /^(?:fluoro(?:elastomer)?|cao|da|v[aả]i|th[eé]p|silicone?|d[eđ]o|nylon|milanese|sport|kim|titan(?:ium)?|nh[uự]a|l[uướ]i)$/iu;
 const WATCH_CONNECTIVITY_STOP_RE = /^(?:bluetooth|bt|wi-?fi|esim|nfc|cellular)[,;]?$/iu;
+const SAMSUNG_EARBUD_SKU_RE = /^(?:sm-)?r\d{3}[a-z0-9]{0,10}$/i;
+const isSamsungEarbudSkuToken = (
+  token: string,
+  categorySlug: CanonicalCategorySlug,
+  brand: string
+): boolean =>
+  categorySlug === 'earbuds' && brand === 'Samsung' && SAMSUNG_EARBUD_SKU_RE.test(token);
 const isSpacedStoragePair = (tok: string, nextTok: string | undefined): boolean =>
   /^\d+(?:[.,]\d+)?$/.test(tok) && /^(?:GB|TB)\b/i.test(nextTok ?? '');
 const isSpacedCaseMmPair = (tok: string, nextTok: string | undefined): boolean =>
@@ -4410,7 +4417,7 @@ export class ProductNormalizer {
         .replace(/\b(galaxy|tab) s (\d{1,2})\b/gi, '$1 S$2')
         .replace(/\b(galaxy\s{1,2}buds)\s{0,2}(\d{1,2})\s{0,2}(pro|fe|plus)\b/gi, '$1$2 $3')
         .replace(
-          /\b(galaxy\s+buds)\s+(\d{1,2})(?![\d./\p{L}]|,\d|\s*(?:\/|GB|TB|inch|in\b|"))/giu,
+          /\b(galaxy\s+buds)\s+(\d{1,2})(?![\d./\p{L}]|,\d|\s*(?:\/\s*\d|GB|TB|inch|in\b|"))/giu,
           '$1$2'
         )
         .replace(
@@ -5136,6 +5143,22 @@ export class ProductNormalizer {
             continue;
           }
         }
+        // A standalone "|" or "/" separator (or leading "|..." / "/...") ends the model once
+        // at least one model token has been collected, while intra-token slashes such as
+        // "8GB/256GB", "5G/Wi-Fi", or model tokens containing "/" stay intact (DOS/Rate#2054).
+        let endsAfterPipe = false;
+        const pipeIndex = tok.indexOf('|');
+        if (pipeIndex !== -1) {
+          if (pipeIndex === 0) {
+            if (modelTokens.length > 0) break;
+            continue;
+          }
+          tok = tok.slice(0, pipeIndex);
+          endsAfterPipe = true;
+        }
+        if (modelTokens.length > 0 && /^\//u.test(tok)) {
+          break;
+        }
         const startsGeneration =
           /^gen$/i.test(tok) && /^\d{1,2}[,;]?$/.test(rawTokens[i + 1] ?? '');
         // A product code already names the generation: "IdeaPad Slim 3 15IAH8 Gen 8" and
@@ -5217,6 +5240,7 @@ export class ProductNormalizer {
             !/^(?:(?:LTE|GPS|RAM|ROM|OLED|WiFi)(?:\d\w*|DDR\w*)?|Chính\p{L}*|Hàng\p{L}*|Quốc\p{L}*|Bản|Mới|Fullbox|Likenew|Like|Cũ|VNA)$/iu.test(
               wordHead[1]!
             ) &&
+            !isSamsungEarbudSkuToken(wordHead[1]!, categorySlug, brand) &&
             // Nor is a colour: "Galaxy A55 Đen/256GB" is the A55 (DOS/Rate#1481).
             // Nor is "Titanium" after a colour word ("Black Titanium/", "Natural Titanium/").
             (!GLUED_COLOURS.test(wordHead[1]!) ||
@@ -5266,9 +5290,9 @@ export class ProductNormalizer {
           /^[\p{L}\d]/u.test(tok.slice(stop[0].length));
         if (startsWithStopWord) maxModelTokens = 2;
         const normTok = tok.normalize('NFC');
-        const bareNormTok = normTok.replace(/[,;]+$/g, '');
+        const bareNormTok = normTok.replace(/[,;/]+$/g, '');
         const nextNormTok = (rawTokens[i + 1] ?? '').normalize('NFC');
-        const bareNextNormTok = nextNormTok.replace(/[,;]+$/g, '');
+        const bareNextNormTok = nextNormTok.replace(/[,;/]+$/g, '');
         const hasNumberToken = modelTokens.some(t => /\d/.test(t));
         const sharedSpecStop =
           modelTokens.length > 0 &&
@@ -5278,6 +5302,7 @@ export class ProductNormalizer {
           categorySlug === 'earbuds' &&
           modelTokens.length > 0 &&
           (/^(?:bluetooth|tws|\d+(?:h|hrs|giờ|db))[,;]?$/iu.test(normTok) ||
+            isSamsungEarbudSkuToken(bareNormTok, categorySlug, brand) ||
             (brand !== 'Sennheiser' &&
               hasNumberToken &&
               /^true$/i.test(normTok) &&
@@ -5303,14 +5328,15 @@ export class ProductNormalizer {
         ) {
           break;
         }
-        // A comma or semicolon ends the model: "Garmin Epix Gen 2, Black, Gray Carbon" is
+        // A comma, semicolon, or trailing slash ends the model: "Garmin Epix Gen 2, Black, Gray Carbon" is
         // "Epix Gen 2" (DOS/Rate#774: "Redmi Note 13 Pro Plus; 8GB" too).
-        if (/[,;]$/.test(tok)) {
+        if (/[,;/]$/.test(tok)) {
           if (tok.length > 1) modelTokens.push(tok.slice(0, -1));
           break;
         }
         modelTokens.push(tok);
         hasProductCode ||= isProductCodeToken(tok);
+        if (endsAfterPipe) break;
       }
       // No model token is no model: the title is unkeyable (DOS/Rate#1151) rather than
       // keyed on whatever came first, which linked different phones to one master

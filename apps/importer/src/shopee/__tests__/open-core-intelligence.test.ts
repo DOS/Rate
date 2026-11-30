@@ -3395,6 +3395,174 @@ async function runSuite() {
     );
   }
 
+  // =========================================================================
+  // 21. Pipe/Slash Separator Termination & Samsung Earbud SKU Stripping (#2054)
+  // =========================================================================
+  {
+    const cases2054: ReadonlyArray<readonly [string, string, string, string, string?]> = [
+      // Exact #2054 pipe-leak titles
+      [
+        'Tai nghe Xiaomi Redmi Buds 6 Pro | Giảm giá sốc',
+        'earbuds',
+        'Xiaomi',
+        'xiaomi:redmi-buds-6-pro:unknown',
+      ],
+      ['Tai nghe JBL Live Beam 3 | ABC', 'earbuds', 'JBL', 'jbl:live-beam-3:unknown'],
+      [
+        'Tai nghe Xiaomi Redmi Buds 6 | `x` <b>',
+        'earbuds',
+        'Xiaomi',
+        'xiaomi:redmi-buds-6:unknown',
+      ],
+      // Glued and leading pipe cases
+      [
+        'Tai nghe Xiaomi Redmi Buds 6 Pro|Giảm giá sốc',
+        'earbuds',
+        'Xiaomi',
+        'xiaomi:redmi-buds-6-pro:unknown',
+      ],
+      [
+        'Tai nghe Xiaomi | Redmi Buds 6 Pro | Giảm giá',
+        'earbuds',
+        'Xiaomi',
+        'xiaomi:redmi-buds-6-pro:unknown',
+      ],
+      // Stop-word tails after pipe must still stop cleanly
+      [
+        'Tai nghe Xiaomi Redmi Buds 6 Pro | Chính hãng',
+        'earbuds',
+        'Xiaomi',
+        'xiaomi:redmi-buds-6-pro:unknown',
+      ],
+      [
+        'Tai nghe Xiaomi Redmi Buds 6 Pro | Đen',
+        'earbuds',
+        'Xiaomi',
+        'xiaomi:redmi-buds-6-pro:unknown',
+      ],
+      [
+        'Tai nghe Xiaomi Redmi Buds 6 Pro | Mới 100%',
+        'earbuds',
+        'Xiaomi',
+        'xiaomi:redmi-buds-6-pro:unknown',
+      ],
+      // Standalone "/" separator ends model once modelTokens.length > 0
+      ['Tai nghe JBL Live Beam 3 / ABC', 'earbuds', 'JBL', 'jbl:live-beam-3:unknown'],
+      ['Tai nghe Sony WF-1000XM5 / Chính hãng', 'earbuds', 'Sony', 'sony:wf-1000xm5:unknown'],
+      ['Tai nghe JBL Tour Pro 2 / Đen', 'earbuds', 'JBL', 'jbl:tour-pro-2:unknown'],
+      ['Tai nghe JBL Live Beam 3/ ABC', 'earbuds', 'JBL', 'jbl:live-beam-3:unknown'],
+      ['Samsung Galaxy Buds 3 / R530N', 'earbuds', 'Samsung', 'samsung:galaxy-buds3:unknown'],
+      // Intra-token "/" in specs and model tokens must remain intact
+      [
+        'Xiaomi Redmi Note 13 Pro 8GB/256GB',
+        'smartphones',
+        'Xiaomi',
+        'xiaomi:redmi-note-13-pro:256gb',
+      ],
+      ['Samsung Galaxy S25 5G/Wi-Fi', 'smartphones', 'Samsung', 'samsung:galaxy-s25:unknown'],
+      [
+        'Tai nghe Audio-Technica ATH-M50x/BT',
+        'earbuds',
+        'Audio-Technica',
+        'audio-technica:ath-m50xbt:unknown',
+        'ATH-M50x/BT',
+      ],
+      // Trailing Samsung earbud SKU codes (R\d{3}[A-Z]? / SM-R\d{3}...)
+      ['TWS Samsung Galaxy Buds3 R530N', 'earbuds', 'Samsung', 'samsung:galaxy-buds3:unknown'],
+      [
+        'TWS Tai nghe Bluetooth Samsung Galaxy Buds3 R530N',
+        'earbuds',
+        'Samsung',
+        'samsung:galaxy-buds3:unknown',
+      ],
+      ['Samsung Galaxy Buds 3 R530N', 'earbuds', 'Samsung', 'samsung:galaxy-buds3:unknown'],
+      ['Samsung Galaxy Buds3 Pro R630N', 'earbuds', 'Samsung', 'samsung:galaxy-buds3-pro:unknown'],
+      [
+        'Tai nghe Bluetooth Samsung Galaxy Buds3 SM-R530N',
+        'earbuds',
+        'Samsung',
+        'samsung:galaxy-buds3:unknown',
+      ],
+      [
+        'Samsung Galaxy Buds3 R530N/Chính hãng',
+        'earbuds',
+        'Samsung',
+        'samsung:galaxy-buds3:unknown',
+      ],
+      ['Tai nghe Samsung Galaxy Buds4 R540N', 'earbuds', 'Samsung', 'samsung:galaxy-buds4:unknown'],
+      [
+        'Tai nghe Samsung Galaxy Buds4 Pro R640N',
+        'earbuds',
+        'Samsung',
+        'samsung:galaxy-buds4-pro:unknown',
+      ],
+      ['Samsung Galaxy Buds2 Pro R510N', 'earbuds', 'Samsung', 'samsung:galaxy-buds2-pro:unknown'],
+      ['Samsung Galaxy Buds FE R400N', 'earbuds', 'Samsung', 'samsung:galaxy-buds-fe:unknown'],
+      ['Samsung Galaxy Buds2 R177N', 'earbuds', 'Samsung', 'samsung:galaxy-buds2:unknown'],
+      // Non-earbud and non-Samsung SKU guards must stay untouched
+      [
+        'Samsung Galaxy Watch7 R860',
+        'smartwatches',
+        'Samsung',
+        'samsung:galaxy-watch7-r860:unknown',
+      ],
+      ['Tai nghe Edifier R100', 'earbuds', 'Edifier', 'edifier:r100:unknown'],
+      // Regression checks across #2035 and #2052 with pipe tails
+      [
+        'Tai nghe Soundcore Liberty 4 Pro | Chính hãng',
+        'earbuds',
+        'Anker',
+        'anker:soundcore-liberty-4-pro:unknown',
+      ],
+      ['OPPO Enco Buds2 | Đen', 'earbuds', 'OPPO', 'oppo:enco-buds-2:unknown'],
+      [
+        'Huawei Watch Fit 5 42.9mm | Chính hãng',
+        'smartwatches',
+        'Huawei',
+        'huawei:watch-fit-5:unknown',
+      ],
+      ['Honor Magic Pad 2 256GB | Chính hãng', 'tablets', 'Honor', 'honor:magicpad-2:256gb'],
+    ];
+
+    for (const [title, expectedCat, expectedBrand, expectedKey, expectedModel] of cases2054) {
+      const normalized = normalizer.normalize(createDummyShopeeProduct(title));
+      assert.equal(normalized.category_slug, expectedCat, `${title}: category_slug`);
+      assert.equal(normalized.brand, expectedBrand, `${title}: brand`);
+      assert.equal(normalized.model_key, expectedKey, `${title}: model_key`);
+      if (expectedModel !== undefined) {
+        assert.equal(normalized.model, expectedModel, `${title}: model`);
+      }
+      assert.equal(normalized.keyable, true, `${title}: keyable`);
+    }
+
+    // FLAGSHIP_DEVICES_TO_SEED regression check: all non-Apple-variant seeds keep exact itemKey alignment
+    const itemKeyOf = (key: string): string => key.split(':').slice(0, 2).join(':');
+    const knownVariantSeedExceptions = new Set([
+      'apple:airpods-pro-2-usbc',
+      'apple:watch-ultra-3-49mm',
+    ]);
+    for (const seed of FLAGSHIP_DEVICES_TO_SEED) {
+      const normalized = normalizer.normalize({
+        ...createDummyShopeeProduct(seed.name),
+        categorySlug: seed.categorySlug,
+      });
+      assert.equal(normalized.category_slug, seed.categorySlug, `${seed.model_key}: category_slug`);
+      assert.equal(normalized.keyable, true, `${seed.model_key}: keyable`);
+      const seedItemKey = itemKeyOf(seed.model_key);
+      if (!knownVariantSeedExceptions.has(seedItemKey)) {
+        assert.equal(
+          itemKeyOf(normalized.model_key),
+          seedItemKey,
+          `${seed.name}: itemKey drifted to ${normalized.model_key}`
+        );
+      }
+    }
+
+    console.log(
+      '  ✅ [21/21] Pipe/Slash Separator Termination & Samsung Earbud SKU Stripping (#2054) passed'
+    );
+  }
+
   console.log('🎉 All @repo/crawlers Open-Core Intelligence tests passed!');
 }
 
