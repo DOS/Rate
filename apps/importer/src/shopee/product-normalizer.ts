@@ -10,6 +10,7 @@ import {
 import {
   detectProductOrigin,
   mergeCustomFields,
+  sanitizeCustomFields,
   type CustomFields,
   type ProductOrigin,
 } from '@repo/shared-data/rules';
@@ -4036,7 +4037,7 @@ function parseBoundedNumber(raw: string | undefined, min: number, max: number): 
 
 function extractInverterFlag(ownTitle: string): boolean | undefined {
   if (
-    /(?<![\p{L}\d])(?:non[\s-]*inverter|kh[oô]ng\s+(?:c[oó]\s+)?inverter)(?![\p{L}\d])/iu.test(
+    /(?<![\p{L}\d])(?:non[\s-]*(?:inverter|bi[eế]n\s*t[aầ]n)|kh[oô]ng\s+(?:c[oó]\s+|d[uù]ng\s+|trang\s+b[iị]\s+)?(?:inverter|bi[eế]n\s*t[aầ]n))(?![\p{L}\d])/iu.test(
       ownTitle
     )
   ) {
@@ -4048,6 +4049,21 @@ function extractInverterFlag(ownTitle: string): boolean | undefined {
   return undefined;
 }
 
+const LEADING_TOKEN_PUNCTUATION = new Set([',', ';', '(', ')', '[', ']', '【', '】']);
+const TRAILING_TOKEN_PUNCTUATION = new Set([',', ';', '(', ')', '[', ']', '【', '】', '.']);
+
+function trimModelTokenPunctuation(token: string): string {
+  let start = 0;
+  let end = token.length;
+  while (start < end && LEADING_TOKEN_PUNCTUATION.has(token[start]!)) {
+    start += 1;
+  }
+  while (end > start && TRAILING_TOKEN_PUNCTUATION.has(token[end - 1]!)) {
+    end -= 1;
+  }
+  return token.slice(start, end);
+}
+
 /**
  * Extracts TV diagonal size (inches) from a model code token, strictly validated
  * against `STANDARD_TV_SCREEN_SIZES` to prevent false positives on series numbers.
@@ -4055,7 +4071,7 @@ function extractInverterFlag(ownTitle: string): boolean | undefined {
 export function extractTvScreenSizeFromModelCode(title: string): number | null {
   const own = ownProductPart(title).normalize('NFC');
   for (const rawTok of own.split(/\s+/)) {
-    const cleanTok = rawTok.replace(/^[,;()[\]【】]+/u, '').replace(/[,;()[\]【】.]+$/u, '');
+    const cleanTok = trimModelTokenPunctuation(rawTok);
     if (!cleanTok) continue;
     for (const part of cleanTok.split('/')) {
       if (part.length < 4) continue;
@@ -4141,11 +4157,26 @@ export function extractWaveE1CustomFields(
     );
     const coverageM2 = parseBoundedNumber(coverageMatch?.[1], 5, 300);
     if (coverageM2 !== undefined) fields.coverage_m2 = coverageM2;
-    const cadrMatch =
-      ownTitle.match(
-        /(?<![\p{L}\d])(\d{2,4}(?:[.,]\d+)?)\s*m\s*[3³]\s*\/\s*(?:h|hr|hrs|gi[oờ])(?![\p{L}\d])/iu
-      ) ?? ownTitle.match(/(?<![\p{L}\d])cadr\s*[:-]?\s*(\d{2,4}(?:[.,]\d+)?)(?![\p{L}\d])/iu);
-    const cadrM3h = parseBoundedNumber(cadrMatch?.[1], 20, 3000);
+    const explicitCadrMatch = ownTitle.match(
+      /(?<![\p{L}\d])(\d{2,4}(?:[.,]\d+)?)\s*m\s*[3³]\s*\/\s*(?:h|hr|hrs|gi[oờ])(?![\p{L}\d])/iu
+    );
+    let cadrRaw = explicitCadrMatch?.[1];
+    if (!cadrRaw) {
+      const bareCadrMatch = ownTitle.match(
+        /(?<![\p{L}\d])cadr\s*[:-]?\s*(\d{2,4}(?:[.,]\d+)?)(?![\p{L}\d])/iu
+      );
+      if (bareCadrMatch?.[1]) {
+        const trailing = ownTitle.slice((bareCadrMatch.index ?? 0) + bareCadrMatch[0].length);
+        const hasIncompatibleUnit =
+          /^\s*(?:cfm|ft\s*[3³]\s*\/\s*m(?:in)?|m\s*[3³]\s*\/\s*(?:min|ph[uú]t|m|s|sec)|l\s*\/\s*(?:min|ph[uú]t|s|h)|[\p{L}\d²³]+\s*\/\s*[\p{L}\d]+|(?:w|db|dba|hz|v|kg|g|ml|l|mm|cm|m[2²3³]?)(?![\p{L}\d]))/iu.test(
+            trailing
+          );
+        if (!hasIncompatibleUnit) {
+          cadrRaw = bareCadrMatch[1];
+        }
+      }
+    }
+    const cadrM3h = parseBoundedNumber(cadrRaw, 20, 3000);
     if (cadrM3h !== undefined) fields.cadr_m3h = cadrM3h;
     const hepaGradeMatch = ownTitle.match(
       /(?<![\p{L}\d])(?:true[\s-]*)?hepa[\s-]*([HEU]\d{2})(?![\p{L}\d])/iu
@@ -6359,15 +6390,33 @@ export class ProductNormalizer {
     // Deterministic per-category facts the crawler extracted travel in
     // `metadata.custom_fields`; they are stored with the specs so a new master gets
     // them without a post-ingest write (DOS/Rate#1923). Merged, never replaced, and
-    // sanitized to the bounds of `CustomFieldsSchema`. Caller-supplied
-    // `metadata.custom_fields` take precedence over title-extracted Wave E1 specs.
-    const customFields = mergeCustomFields(
-      mergeCustomFields(
-        extractedWaveE1CustomFields,
-        (specifications as Record<string, unknown>).custom_fields
-      ),
-      normalizedMetadata?.custom_fields
+    // sanitized to the bounds of `CustomFieldsSchema`. Preserve caller-supplied
+    // `metadata.custom_fields` keys first so extracted Wave E1 fields never consume
+    // `MAX_CUSTOM_FIELDS` capacity needed by caller entries.
+    const specCustomFields = sanitizeCustomFields(
+      (specifications as Record<string, unknown>).custom_fields
     );
+    const callerCustomFields = sanitizeCustomFields(normalizedMetadata?.custom_fields);
+    const preservedCustomFields = callerCustomFields
+      ? mergeCustomFields(
+          callerCustomFields,
+          specCustomFields
+            ? Object.fromEntries(
+                Object.entries(specCustomFields).filter(
+                  ([key]) => !Object.hasOwn(callerCustomFields, key)
+                )
+              )
+            : undefined
+        )
+      : specCustomFields;
+    const missingExtractedFields = extractedWaveE1CustomFields
+      ? Object.fromEntries(
+          Object.entries(extractedWaveE1CustomFields).filter(
+            ([key]) => !preservedCustomFields || !Object.hasOwn(preservedCustomFields, key)
+          )
+        )
+      : undefined;
+    const customFields = mergeCustomFields(preservedCustomFields, missingExtractedFields);
     if (customFields) {
       specifications.custom_fields = customFields;
     }

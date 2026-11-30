@@ -242,6 +242,7 @@ test('TV extraction enforces panel_tech priority, resolution mapping, explicit-f
   // Ensure adversarial long TV model tokens run in linear O(n) time without ReDoS.
   const t0 = performance.now();
   assert.equal(extractTvScreenSizeFromModelCode(`K-55A${'1'.repeat(10_000)}!`), null);
+  assert.equal(extractTvScreenSizeFromModelCode(`K-55A${'('.repeat(10_000)}!`), null);
   assert.ok(performance.now() - t0 < 50, 'TV model code matcher must remain linear');
 
   for (const [title, expectedSize] of modelCodeCases) {
@@ -294,6 +295,34 @@ test('extracts air-conditioners, refrigerators, washing-machines, and air-purifi
       inverter: true,
       hp_rating: 2.5,
       btu: 24000,
+    }
+  );
+  assert.deepEqual(
+    extractWaveE1CustomFields(
+      'air-conditioners',
+      'Máy lạnh Casper 1 chiều không biến tần 9000 BTU SC-09FS36'
+    ),
+    {
+      inverter: false,
+      cooling_ways: 1,
+      btu: 9000,
+    }
+  );
+  assert.deepEqual(
+    extractWaveE1CustomFields(
+      'air-conditioners',
+      'Dieu hoa Funiki khong bien tan 12000 BTU HSC12TMU'
+    ),
+    {
+      inverter: false,
+      btu: 12000,
+    }
+  );
+  assert.deepEqual(
+    extractWaveE1CustomFields('air-conditioners', 'Máy lạnh Toshiba biến tần 1 HP RAS-H10Z1KCVG'),
+    {
+      inverter: true,
+      hp_rating: 1,
     }
   );
 
@@ -418,6 +447,23 @@ test('extracts air-conditioners, refrigerators, washing-machines, and air-purifi
       hepa_grade: 'H13',
     }
   );
+  assert.equal(
+    extractWaveE1CustomFields('air-purifiers', 'Máy lọc không khí CADR 200 CFM'),
+    undefined
+  );
+  assert.deepEqual(extractWaveE1CustomFields('air-purifiers', 'Máy lọc không khí CADR 320'), {
+    cadr_m3h: 320,
+  });
+  assert.deepEqual(
+    extractWaveE1CustomFields('air-purifiers', 'Máy lọc không khí CADR 320 HEPA H13'),
+    {
+      cadr_m3h: 320,
+      hepa_grade: 'H13',
+    }
+  );
+  assert.deepEqual(extractWaveE1CustomFields('air-purifiers', 'Máy lọc không khí CADR 400 m3/h'), {
+    cadr_m3h: 400,
+  });
 });
 
 test('preserves caller-supplied metadata.custom_fields non-destructively and leaves FLAGSHIP_DEVICES_TO_SEED + #2054 untouched', () => {
@@ -446,6 +492,22 @@ test('preserves caller-supplied metadata.custom_fields non-destructively and lea
   assert.equal(merged.screen_size_inch, 65);
   assert.deepEqual(merged.key_specs, { screen: '65"' });
   assert.deepEqual(merged.specifications.display, { size_inch: 65 });
+
+  // Caller metadata.custom_fields at MAX_CUSTOM_FIELDS (64) keeps all 64 caller entries
+  // without being displaced by extracted Wave E1 fields.
+  const fullCallerFields: Record<string, string> = {};
+  for (let i = 1; i <= 64; i += 1) {
+    fullCallerFields[`caller_key_${i}`] = `val_${i}`;
+  }
+  const fullCallerCandidate = normalizer.normalize(
+    baseProduct({
+      title: 'Smart Tivi Neo QLED Samsung AI 4K 65 inch QA65QN70H',
+      metadata: {
+        custom_fields: fullCallerFields,
+      },
+    })
+  );
+  assert.deepEqual(fullCallerCandidate.specifications.custom_fields, fullCallerFields);
 
   // Non-E1 flagship seeds & #2054 Samsung Galaxy Buds3 / separator cases remain untouched
   assert.ok(FLAGSHIP_DEVICES_TO_SEED.length >= 36);
