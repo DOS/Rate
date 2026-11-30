@@ -47,6 +47,18 @@ export const WEB_SAFE_VARIANT_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const UNKNOWN = 'unknown';
 export const UNKNOWN_VARIANT_KEY = UNKNOWN;
 
+const RESERVED_EXPLICIT_VARIANTS: ReadonlySet<string> = new Set([
+  UNKNOWN,
+  'standard',
+  'default',
+]);
+
+/**
+ * Placeholder variant keys disallowed as explicit service variant keys
+ * (DOS/Rate#2057).
+ */
+export const RESERVED_EXPLICIT_VARIANT_KEYS = RESERVED_EXPLICIT_VARIANTS;
+
 /** Same 200-character cap as `master_products.model_key`. */
 export const MAX_MODEL_KEY_LENGTH = 200;
 
@@ -92,12 +104,17 @@ export function isWebSafeVariantKey(value: unknown): value is string {
 /**
  * Explicit service/item `model_key` shape (`brand:model:variant`):
  * valid `model_key` whose third segment satisfies `WEB_SAFE_VARIANT_KEY_PATTERN`
- * (lowercase ASCII alphanumeric and hyphens, max 41 chars, no underscores).
+ * (lowercase ASCII alphanumeric and hyphens, max 41 chars, no underscores) and
+ * is not a reserved placeholder (`unknown`, `standard`, `default`).
  */
 export function isExplicitServiceModelKey(value: unknown): value is string {
   if (!isModelKey(value)) return false;
   const parts = splitModelKey(value);
-  return parts !== null && isWebSafeVariantKey(parts.variantKey);
+  return (
+    parts !== null &&
+    isWebSafeVariantKey(parts.variantKey) &&
+    !RESERVED_EXPLICIT_VARIANT_KEYS.has(parts.variantKey)
+  );
 }
 
 /**

@@ -157,6 +157,14 @@ export const SERVICE_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Se
   ...WAVE_E6_SERVICE_CATEGORY_SLUGS,
 ]);
 
+/**
+ * Categories permitted to supply explicit service Item/Variant keys
+ * (`vps-hosting`, `bank-savings`, `internet-telecom`, `credit-cards`) (DOS/Rate#2057).
+ */
+export const EXPLICIT_SERVICE_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
+  ...SERVICE_CATEGORY_SLUGS,
+]);
+
 export const WAVE_E3_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
   'supplements',
   'cosmetics',
@@ -5655,7 +5663,8 @@ export class ProductNormalizer {
       return cleaned;
     };
     const explicitKeyParts =
-      isSizeless && isExplicitServiceModelKey(safeRaw.explicitModelKey)
+      EXPLICIT_SERVICE_CATEGORY_SLUGS.has(categorySlug) &&
+      isExplicitServiceModelKey(safeRaw.explicitModelKey)
         ? splitModelKey(safeRaw.explicitModelKey)
         : null;
     const isAccessory = isAccessoryTitle(title, categorySlug);
@@ -5703,7 +5712,7 @@ export class ProductNormalizer {
       ? (safeRaw.explicitModelKey as string)
       : `${itemKey}:${variantKey}`;
     if (hasExplicitServiceKey) {
-      variantSource = variantKey === UNKNOWN_VARIANT_KEY ? 'single_variant' : 'sku';
+      variantSource = 'sku';
     }
     const itemName = explicitItemName ?? `${brand} ${model}`.trim();
     const explicitItemSlug = hasExplicitServiceKey
@@ -5716,8 +5725,7 @@ export class ProductNormalizer {
       : '';
     const itemSlug = explicitItemSlug || slugify(itemName);
     const storageDisplay = hasExplicitServiceKey
-      ? (explicitVariantName ??
-        (variantKey === UNKNOWN_VARIANT_KEY || variantKey === 'standard' ? 'Standard' : variantKey))
+      ? (explicitVariantName ?? variantKey)
       : isSizeless
         ? 'Standard'
         : storageGb === null
@@ -5730,7 +5738,7 @@ export class ProductNormalizer {
         ? explicitVariantName &&
           !explicitItemName.toLowerCase().includes(explicitVariantName.toLowerCase())
           ? `${explicitItemName} ${explicitVariantName}`.slice(0, 300)
-          : `${brand} ${model}`.trim() || explicitItemName
+          : explicitItemName.slice(0, 300)
         : `${brand} ${model}`.trim() || title.slice(0, 300)
       : isSizeless
         ? `${brand} ${model}`

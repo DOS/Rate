@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { isExplicitServiceModelKey, splitModelKey } from '@repo/shared-data';
-import { ProductNormalizer } from '../product-normalizer.js';
+import { EXPLICIT_SERVICE_CATEGORY_SLUGS, ProductNormalizer } from '../product-normalizer.js';
 import { EntityMatcher } from '../entity-matcher.js';
 import { ShopeeIngestionPipeline } from '../shopee-to-supabase.js';
 import { AiSpecEnricher } from '../ai-spec-enricher.js';
@@ -221,6 +221,9 @@ describe('Explicit service Item/Variant keys (DOS/Rate#2057)', () => {
       'hostvn:vps-hosting:cloud_16gb',
       `hostvn:vps-hosting:${'a'.repeat(42)}`,
       'hostvn:vps-hosting',
+      'hostvn:vps-hosting:unknown',
+      'hostvn:vps-hosting:standard',
+      'hostvn:vps-hosting:default',
       ['HOSTVN', 'vps-hosting', 'cloud-16gb'].join(':'),
       ['hostvn', '', 'cloud-16gb'].join(':'),
       ['hostvn', 'vps-hosting', '-cloud'].join(':'),
@@ -260,17 +263,34 @@ describe('Explicit service Item/Variant keys (DOS/Rate#2057)', () => {
       }),
       /explicitModelKey/i
     );
+    for (const reserved of ['unknown', 'standard', 'default']) {
+      await assert.rejects(
+        pipeline.ingestProduct(
+          makeServiceListing({
+            title: 'HOSTVN CLOUD 16GB',
+            explicitModelKey: `hostvn:vps-hosting:${reserved}`,
+          })
+        ),
+        /explicitModelKey/i
+      );
+    }
     assert.equal(db.calls.length, 0, 'invalid explicit key must fail before any DB call');
   });
 
-  it('never alters existing smartphone normalization even if explicitModelKey is passed', () => {
+  it('restricts explicitModelKey strictly to service categories (ignores smartphones, earbuds, monitors)', () => {
+    assert.deepEqual([...EXPLICIT_SERVICE_CATEGORY_SLUGS].sort(), [
+      'bank-savings',
+      'credit-cards',
+      'internet-telecom',
+      'vps-hosting',
+    ]);
+
     const phone = normalizer.normalize({
       title: 'Điện thoại Apple iPhone 16 Pro Max 256GB Chính hãng VN/A',
       explicitModelKey: 'custom:phone:override',
       explicitVariantName: 'Custom Plan',
       explicitSortOrder: 5,
     } as ShopeeProduct);
-
     assert.equal(phone.category_slug, 'smartphones');
     assert.equal(phone.model_key, 'apple:iphone-16-pro-max:256gb');
     assert.equal(phone.item_key, 'apple:iphone-16-pro-max');
@@ -278,6 +298,61 @@ describe('Explicit service Item/Variant keys (DOS/Rate#2057)', () => {
     assert.equal(phone.variant_name, '256GB');
     assert.equal(phone.sort_order, undefined);
     assert.equal(phone.explicit_service_key, undefined);
+
+    const earbuds = normalizer.normalize({
+      categorySlug: 'earbuds',
+      title: 'Tai nghe Bluetooth Apple AirPods Pro 2 (USB-C) Chính hãng VN/A',
+      explicitModelKey: 'apple:airpods-pro-2:usb-c',
+      explicitVariantName: 'USB-C',
+      explicitSortOrder: 10,
+    } as ShopeeProduct);
+    assert.equal(earbuds.category_slug, 'earbuds');
+    assert.equal(earbuds.model_key, 'apple:airpods-pro-2:unknown');
+    assert.equal(earbuds.variant_key, 'unknown');
+    assert.equal(earbuds.variant_name, 'Standard');
+    assert.equal(earbuds.sort_order, undefined);
+    assert.equal(earbuds.explicit_service_key, undefined);
+
+    const monitor = normalizer.normalize({
+      categorySlug: 'monitors',
+      title: 'Màn hình Dell UltraSharp U2723QE 27 inch 4K',
+      explicitModelKey: 'dell:ultrasharp-u2723qe:27-inch',
+      explicitVariantName: '27 inch',
+      explicitSortOrder: 10,
+    } as ShopeeProduct);
+    assert.equal(monitor.category_slug, 'monitors');
+    assert.equal(monitor.variant_key, 'unknown');
+    assert.equal(monitor.variant_name, 'Standard');
+    assert.equal(monitor.sort_order, undefined);
+    assert.equal(monitor.explicit_service_key, undefined);
+  });
+
+  it('uses explicitItemName directly as canonicalName when explicitVariantName is omitted or already included', () => {
+    const withoutVariantName = normalizer.normalize(
+      makeServiceListing({
+        platform: 'acb',
+        categorySlug: 'bank-savings',
+        title: 'ACB Lai suat tiet kiem 12T raw title',
+        brand: 'ACB',
+        explicitModelKey: 'acb:vnd-savings:12-thang',
+        explicitItemName: 'ACB Tiết kiệm VND',
+      })
+    );
+    assert.equal(withoutVariantName.name, 'ACB Tiết kiệm VND');
+    assert.equal(withoutVariantName.variant_name, '12-thang');
+
+    const includedVariantName = normalizer.normalize(
+      makeServiceListing({
+        platform: 'fpttelecom',
+        categorySlug: 'internet-telecom',
+        title: 'FPT Internet raw title',
+        brand: 'FPT Telecom',
+        explicitModelKey: 'fpt-telecom:internet:giga',
+        explicitVariantName: 'Giga',
+        explicitItemName: 'FPT Telecom Giga',
+      })
+    );
+    assert.equal(includedVariantName.name, 'FPT Telecom Giga');
   });
 
   it('EntityMatcher consolidates variants under one rate.items row, persists sort_order/variant_name, and preserves per-plan custom_fields', async () => {
@@ -351,7 +426,7 @@ describe('Explicit service Item/Variant keys (DOS/Rate#2057)', () => {
             specifications: {
               category_slug: 'vps-hosting',
               availability: { status: 'Available' },
-              custom_fields: { vcpu: 8, ram_gb: 16 },
+              custom_fields: { vcpu: 8, ram_gb: 16, dedicated_ip: true },
             },
           };
           itemsTable.push(item);
@@ -433,7 +508,30 @@ describe('Explicit service Item/Variant keys (DOS/Rate#2057)', () => {
     assert.equal(mastersTable[1]!.variant_key, 'cloud-2gb');
     assert.equal(mastersTable[1]!.variant_name, 'Cloud 2GB');
     assert.equal(mastersTable[1]!.sort_order, 20);
-    assert.deepEqual(mastersTable[1]!.specifications.custom_fields, { vcpu: 1, ram_gb: 2 });
+    assert.deepEqual(
+      mastersTable[1]!.specifications.custom_fields,
+      { vcpu: 1, ram_gb: 2 },
+      'sibling-only custom_fields (dedicated_ip) on parent Item must not leak onto plan B'
+    );
+
+    // 2b. A third plan with no custom_fields inherits no sibling custom_fields either.
+    const cBasic = normalizer.normalize(
+      makeServiceListing({
+        title: 'HOSTVN CLOUD BASIC',
+        explicitModelKey: 'hostvn:vps-hosting:cloud-basic',
+        explicitVariantName: 'Cloud Basic',
+        explicitSortOrder: 10,
+        explicitItemName: 'HOSTVN',
+      })
+    );
+    const rBasic = await matcher.resolveItemAndVariant(cBasic, 'cat-vps', 'HOSTVN CLOUD BASIC');
+    assert.equal(rBasic.isNew, true);
+    assert.equal(rBasic.itemId, 'item-1');
+    assert.equal(
+      mastersTable[2]!.specifications.custom_fields,
+      undefined,
+      'plan with no custom_fields must not inherit parent Item custom_fields'
+    );
 
     // 3. Re-matching an existing variant updates changed variant_name/sort_order cleanly.
     const c2Updated = normalizer.normalize(
@@ -557,5 +655,69 @@ describe('Explicit service Item/Variant keys (DOS/Rate#2057)', () => {
     assert.equal(upsertedMaster?.model_key, 'hostvn:vps-hosting:cloud-2gb');
     assert.equal(upsertedMaster?.variant_name, 'Cloud 2GB');
     assert.equal(upsertedMaster?.sort_order, 20);
+  });
+
+  it('EntityMatcher refuses cross-category and cross-Item hijacking via explicitModelKey', async () => {
+    const db = createMockDb(call => {
+      if (call.table === 'items' && call.op === 'select') {
+        const byId = eqFilter(call, 'id');
+        if (byId === 'item-other') {
+          return {
+            data: { id: 'item-other', item_key: 'bkns:vps-hosting', category_id: 'cat-vps' },
+            error: null,
+          };
+        }
+        return {
+          data: {
+            id: 'item-phone',
+            item_key: 'hostvn:vps-hosting',
+            category_id: 'cat-smartphones',
+          },
+          error: null,
+        };
+      }
+      return { data: null, error: null };
+    });
+
+    const matcher = new EntityMatcher(db.client, passthroughEnricher, { itemModel: 'item' });
+    const vpsCandidate = normalizer.normalize(
+      makeServiceListing({
+        title: 'HOSTVN CLOUD 16GB',
+        explicitModelKey: 'hostvn:vps-hosting:cloud-16gb',
+        explicitVariantName: 'Cloud 16GB',
+        explicitSortOrder: 70,
+        explicitItemName: 'HOSTVN',
+      })
+    );
+
+    // Cross-category Item with same item_key must be rejected before any variant write.
+    await assert.rejects(
+      matcher.resolveItemAndVariant(vpsCandidate, 'cat-vps', 'HOSTVN CLOUD 16GB'),
+      /Refusing to bind explicit service key/i
+    );
+
+    // Foreign itemIdHint pointing at a different item_key must also be rejected.
+    await assert.rejects(
+      matcher.resolveItemAndVariant(vpsCandidate, 'cat-vps', 'HOSTVN CLOUD 16GB', {
+        itemIdHint: 'item-other',
+      }),
+      /foreign Item/i
+    );
+
+    // Manually constructed non-service candidate with explicit_service_key must be rejected.
+    await assert.rejects(
+      matcher.resolveItemAndVariant(
+        { ...vpsCandidate, category_slug: 'earbuds', explicit_service_key: true },
+        'cat-earbuds',
+        'Earbuds'
+      ),
+      /non-service category/i
+    );
+
+    assert.equal(
+      db.calls.some(c => c.op === 'upsert' || c.op === 'update' || c.op === 'insert'),
+      false,
+      'rejected cross-category/cross-Item attempts must perform no writes'
+    );
   });
 });

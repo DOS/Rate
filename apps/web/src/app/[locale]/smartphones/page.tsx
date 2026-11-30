@@ -1285,7 +1285,8 @@ export async function CategoryCatalogContent({
                               storageGb
                             )}
                             hasMultipleVariantPrices={hasDistinctVariantPrices(
-                              item
+                              item,
+                              storageGb
                             )}
                             categoryPath={basePath}
                             name={item.name}

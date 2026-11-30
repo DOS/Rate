@@ -552,7 +552,7 @@ export const ScrapedProductSchema = z.object({
     .max(MAX_MODEL_KEY_LENGTH)
     .refine((value) => isExplicitServiceModelKey(value), {
       message:
-        'explicitModelKey must be a valid model_key with a web-safe variant_key (/^[a-z0-9][a-z0-9-]{0,40}$/)',
+        'explicitModelKey must be a valid model_key with a non-placeholder web-safe variant_key (/^[a-z0-9][a-z0-9-]{0,40}$/)',
     })
     .optional(),
   /** Optional trimmed display label for the explicit variant (e.g. "Cloud 16GB", "12 tháng"). */

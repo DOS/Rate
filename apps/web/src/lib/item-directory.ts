@@ -223,10 +223,39 @@ export function resolveVariantLabelKind(
 /**
  * True when an Item has at least two variants with distinct positive prices
  * (whether storage-sized or non-storage service plans/tenors) (DOS/Rate#2057).
+ * When an active `?storage=` filter narrows the card to a single storage size,
+ * returns `false`; when filtering multiple sizes, evaluates only matching sizes.
  */
-export function hasDistinctVariantPrices(row: ItemCatalogRow): boolean {
+export function hasDistinctVariantPrices(
+  row: ItemCatalogRow,
+  onlyStorage?: readonly number[] | number | null
+): boolean {
+  const filterValues =
+    typeof onlyStorage === 'number' &&
+    Number.isFinite(onlyStorage) &&
+    onlyStorage > 0
+      ? [onlyStorage]
+      : Array.isArray(onlyStorage)
+        ? onlyStorage.filter(
+            (n) => typeof n === 'number' && Number.isFinite(n) && n > 0
+          )
+        : [];
+  const filter = filterValues.length > 0 ? new Set(filterValues) : null;
+  if (filter && filter.size === 1) {
+    return false;
+  }
   const prices = new Set<number>();
   for (const v of row.item_variants ?? []) {
+    if (
+      filter &&
+      !(
+        typeof v.storage_gb === 'number' &&
+        v.storage_gb > 0 &&
+        filter.has(v.storage_gb)
+      )
+    ) {
+      continue;
+    }
     const p = positivePrice(v.min_price);
     if (p > 0) {
       prices.add(p);
@@ -303,7 +332,7 @@ export function itemSizeChips(
 
   // Non-storage multi-variant Item (service plans, bank tenors, ISP tiers, etc.).
   const nonStorageChips: ItemSizeChip[] = [];
-  const seenLabels = new Set<string>();
+  const seenKeys = new Set<string>();
   for (const v of variants) {
     const cleanKey =
       typeof v.variant_key === 'string'
@@ -312,7 +341,8 @@ export function itemSizeChips(
     if (
       !cleanKey ||
       PLACEHOLDER_VARIANT_KEYS.has(cleanKey) ||
-      !WEB_SAFE_VARIANT_KEY_RE.test(cleanKey)
+      !WEB_SAFE_VARIANT_KEY_RE.test(cleanKey) ||
+      seenKeys.has(cleanKey)
     ) {
       continue;
     }
@@ -323,9 +353,8 @@ export function itemSizeChips(
         ? rawName
         : cleanKey;
     const label = compactNonStorageChipLabel(meaningfulName);
-    const dedupeKey = label.toLowerCase();
-    if (!label || seenLabels.has(dedupeKey)) continue;
-    seenLabels.add(dedupeKey);
+    if (!label) continue;
+    seenKeys.add(cleanKey);
     nonStorageChips.push({
       label,
       href: `${itemHref}?v=${encodeURIComponent(cleanKey)}`,

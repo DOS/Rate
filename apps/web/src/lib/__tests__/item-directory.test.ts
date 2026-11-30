@@ -158,7 +158,8 @@ function main() {
     ['/x?v=128gb', '/x?v=256gb']
   );
 
-  // A ?storage= filter keeps only the matching sizes' chips (#1290).
+  // A ?storage= filter keeps only the matching sizes' chips (#1290) and
+  // narrows hasDistinctVariantPrices accordingly (DOS/Rate#2057).
   assert.deepEqual(
     itemSizeChips(card, '/x', (gb) => `${gb}GB`, [128]),
     [],
@@ -168,6 +169,13 @@ function main() {
     itemSizeChips(card, '/x', (gb) => `${gb}GB`, [128, 256]).length,
     2
   );
+  assert.equal(hasDistinctVariantPrices(card), true);
+  assert.equal(hasDistinctVariantPrices(card, [128]), false);
+  assert.equal(hasDistinctVariantPrices(card, 128), false);
+  assert.equal(hasDistinctVariantPrices(card, [128, 256]), true);
+  assert.equal(hasDistinctVariantPrices(card, [128, 512]), false);
+  assert.equal(hasDistinctVariantPrices(card, []), true);
+  assert.equal(hasDistinctVariantPrices(card, null), true);
 
   // Reviews kept out of an Item's rating are all its sizes' (#1275).
   assert.deepEqual(
@@ -486,6 +494,45 @@ function main() {
   );
   assert.ok(edgeChips[1]!.label.endsWith('…'));
   assert.ok(edgeChips[1]!.label.length <= 22);
+
+  // Dedupe nonStorageChips by cleanKey, never by truncated display label (DOS/Rate#2057).
+  const sharedPrefixLongPlans = {
+    ...row('lp1', 'isp-a', 200_000, 350_000),
+    item_slug: 'isp',
+    item_variants: [
+      {
+        id: 'lp-a',
+        variant_key: 'combo-super-internet-a',
+        variant_name: 'Gói Combo Super Internet 1000Mbps A',
+        storage_gb: null,
+        min_price: 200_000,
+      },
+      {
+        id: 'lp-a-dup',
+        variant_key: 'combo-super-internet-a',
+        variant_name: 'Gói Combo Super Internet 1000Mbps A',
+        storage_gb: null,
+        min_price: 200_000,
+      },
+      {
+        id: 'lp-b',
+        variant_key: 'combo-super-internet-b',
+        variant_name: 'Gói Combo Super Internet 1000Mbps B',
+        storage_gb: null,
+        min_price: 350_000,
+      },
+    ],
+  };
+  assert.deepEqual(
+    itemSizeChips(sharedPrefixLongPlans, '/internet-telecom/isp', String).map(
+      (c) => c.href
+    ),
+    [
+      '/internet-telecom/isp?v=combo-super-internet-a',
+      '/internet-telecom/isp?v=combo-super-internet-b',
+    ],
+    'distinct keys sharing a truncated prefix must not collapse'
+  );
 
   // Category-aware variant aria-label classification (DOS/Rate#2057).
   for (const storageCat of [

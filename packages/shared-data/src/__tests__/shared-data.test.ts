@@ -5243,6 +5243,13 @@ function testWaveE6Readiness(): void {
     false
   );
   assert.equal(rules.isExplicitServiceModelKey('hostvn:vps-hosting'), false);
+  for (const reserved of ['unknown', 'standard', 'default']) {
+    assert.equal(
+      rules.isExplicitServiceModelKey(`hostvn:vps-hosting:${reserved}`),
+      false,
+      `placeholder variant_key ${reserved} must be rejected`
+    );
+  }
 
   const baseServiceScrape = {
     platform: 'hostvn' as const,
@@ -5272,6 +5279,9 @@ function testWaveE6Readiness(): void {
   for (const badOverride of [
     { explicitModelKey: 'hostvn:vps-hosting:cloud_16gb' },
     { explicitModelKey: `hostvn:vps-hosting:${'a'.repeat(42)}` },
+    { explicitModelKey: 'hostvn:vps-hosting:unknown' },
+    { explicitModelKey: 'hostvn:vps-hosting:standard' },
+    { explicitModelKey: 'hostvn:vps-hosting:default' },
     { explicitModelKey: 'HOSTVN:vps-hosting:cloud-16gb' },
     { explicitModelKey: 'hostvn::cloud-16gb' },
     { explicitVariantName: '   ' },

@@ -9,6 +9,7 @@ import {
 } from '@repo/shared-data';
 import {
   CANONICAL_CATEGORY_SLUGS,
+  EXPLICIT_SERVICE_CATEGORY_SLUGS,
   SIZELESS_CATEGORY_SLUGS,
   UnkeyableProductTitleError,
   SERVICE_CATEGORY_SLUGS,
@@ -192,12 +193,13 @@ export interface ItemMatchResult {
   variantSource: VariantSource | null;
 }
 
-type MatchedItem = { id: string; itemKey: string };
+type MatchedItem = { id: string; itemKey: string; categoryId?: string | null };
 
 /**
  * A variant candidate with its Item's specs, description, key specs and images; the
- * variant keeps its own storage and RAM (design doc 4.1 "overrides only"). The flat
- * columns follow the inherited specs so they never disagree with them.
+ * variant keeps its own storage and RAM (design doc 4.1 "overrides only"). Explicit
+ * service variants keep their own `custom_fields` isolated from sibling/Item fields
+ * (DOS/Rate#2057). The flat columns follow the inherited specs so they never disagree.
  */
 function inheritItemProfile(
   candidate: NormalizedProductCandidate,
@@ -214,12 +216,21 @@ function inheritItemProfile(
     storage_gb: ownHardware.storage_gb,
     ram_gb: ownHardware.ram_gb,
   };
-  const mergedCustomFields = mergeCustomFields(
-    profile.specifications.custom_fields,
-    candidate.specifications?.custom_fields
-  );
-  if (mergedCustomFields) {
-    specifications.custom_fields = mergedCustomFields;
+  if (candidate.explicit_service_key) {
+    const ownCustomFields = mergeCustomFields(undefined, candidate.specifications?.custom_fields);
+    if (ownCustomFields) {
+      specifications.custom_fields = ownCustomFields;
+    } else {
+      delete specifications.custom_fields;
+    }
+  } else {
+    const mergedCustomFields = mergeCustomFields(
+      profile.specifications.custom_fields,
+      candidate.specifications?.custom_fields
+    );
+    if (mergedCustomFields) {
+      specifications.custom_fields = mergedCustomFields;
+    }
   }
   const ownKeySpecs = (candidate.key_specs ?? {}) as Record<string, unknown>;
   const itemKeySpecs = { ...profile.keySpecs };
@@ -308,6 +319,15 @@ export class EntityMatcher {
         (keys.variantKey === UNKNOWN_VARIANT_KEY ? 'single_variant' : 'title'))
       : null;
 
+    if (
+      candidate.explicit_service_key &&
+      !EXPLICIT_SERVICE_CATEGORY_SLUGS.has(candidate.category_slug)
+    ) {
+      throw new Error(
+        `[EntityMatcher] Refusing explicit service key ${JSON.stringify(safeModelKey)} for non-service category ${JSON.stringify(candidate.category_slug)}`
+      );
+    }
+
     // 1. Item: caller hint, exact item_key, then fuzzy on Item names.
     let item: MatchedItem | null = null;
     let ambiguousFuzzy = false;
@@ -330,6 +350,18 @@ export class EntityMatcher {
         logger.info('entity_match.item_tier1_exact', `Item Tier 1 exact: ${item.itemKey}`, {
           itemId: item.id,
         });
+      }
+    }
+    if (candidate.explicit_service_key && item) {
+      if (item.categoryId && safeCategoryId && item.categoryId !== safeCategoryId) {
+        throw new Error(
+          `[EntityMatcher] Refusing to bind explicit service key ${JSON.stringify(safeModelKey)} (category ${safeCategoryId}) onto Item ${item.id} (${item.itemKey}, category ${item.categoryId})`
+        );
+      }
+      if (item.itemKey && item.itemKey !== keys.itemKey) {
+        throw new Error(
+          `[EntityMatcher] Refusing to bind explicit service key ${JSON.stringify(safeModelKey)} onto foreign Item ${item.id} (${item.itemKey})`
+        );
       }
     }
     let fuzzyItem = false;
@@ -463,7 +495,7 @@ export class EntityMatcher {
   private async findItem(column: 'id' | 'item_key', value: string): Promise<MatchedItem | null> {
     const { data, error } = await this.supabase
       .from('items')
-      .select('id, item_key')
+      .select('id, item_key, category_id')
       .eq(column, value)
       .maybeSingle();
     if (error) {
@@ -471,9 +503,15 @@ export class EntityMatcher {
         `[EntityMatcher] Item lookup by ${column} ${value} failed${errorDetail(error)}`
       );
     }
-    const row = data as { id?: unknown; item_key?: unknown } | null;
+    const row = data as { id?: unknown; item_key?: unknown; category_id?: unknown } | null;
     const id = sanitizeMatcherEntityId(row?.id, 128);
-    return id ? { id, itemKey: typeof row?.item_key === 'string' ? row.item_key : '' } : null;
+    return id
+      ? {
+          id,
+          itemKey: typeof row?.item_key === 'string' ? row.item_key : '',
+          categoryId: sanitizeMatcherEntityId(row?.category_id, 128) || null,
+        }
+      : null;
   }
 
   /** Item Tier 2: pg_trgm on Item names through `rate.match_item` (design doc 4.5). */
