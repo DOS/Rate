@@ -846,7 +846,7 @@
   align-items: center;
   gap: 0.75rem;
   width: 100%;
-  min-height: 1.75rem;
+  min-height: 2rem;
   padding: 0.125rem 0.375rem;
   border: 1px solid transparent;
   border-radius: 0.375rem;
@@ -1018,9 +1018,24 @@
   summary {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 0.5rem;
     cursor: pointer;
     color: var(--rate-fg-secondary);
+
+    // display:flex drops the native marker, so draw the disclosure chevron.
+    &::after {
+      content: '';
+      width: 0.4rem;
+      height: 0.4rem;
+      border-right: 2px solid currentColor;
+      border-bottom: 2px solid currentColor;
+      transform: rotate(45deg) translateY(-0.1rem);
+    }
+  }
+
+  &[open] summary::after {
+    transform: rotate(225deg);
   }
 }
 

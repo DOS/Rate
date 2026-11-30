@@ -2372,13 +2372,19 @@ export default function JReviewsSection({
               </div>
 
               {expertReviewSummary && liveScores.expert != null && (
-                <p className="rate-rv-expert-note small text-secondary mb-0">
+                <p
+                  className="rate-rv-expert-note small text-secondary mb-0"
+                  title={expertReviewSummary}
+                >
                   <span lang={contentLang(expertReviewSummary, locale)}>
                     {expertReviewSummary}
                   </span>
                 </p>
               )}
-              <p className="rate-rv-blend small text-secondary mb-0">
+              <p
+                className="rate-rv-blend small text-secondary mb-0"
+                title={t(blendNoteKey(liveScores.blendMode))}
+              >
                 {t(blendNoteKey(liveScores.blendMode))}
               </p>
               <div className="rate-rv-meta d-flex flex-wrap gap-1">
@@ -2432,6 +2438,11 @@ export default function JReviewsSection({
                       key={star}
                       type="button"
                       aria-pressed={isSelected}
+                      aria-label={t('starHistogramRowAria', {
+                        star,
+                        count,
+                        pct: formatPercent(pct, locale),
+                      })}
                       data-testid={`review-star-histogram-btn-${star}`}
                       onClick={() =>
                         handleSelectStarFilter(isSelected ? 'all' : star)
@@ -2439,7 +2450,10 @@ export default function JReviewsSection({
                       className={`rate-rv-hist-row${isSelected ? ' is-selected' : ''}${count === 0 ? ' is-empty' : ''}`}
                     >
                       <span className="rate-rv-hist-label">
-                        {star} <span className="rate-rv-hist-star">★</span>
+                        {star}{' '}
+                        <span className="rate-rv-hist-star" aria-hidden="true">
+                          ★
+                        </span>
                       </span>
                       <span className="rate-rv-bar" aria-hidden="true">
                         <span
@@ -2465,11 +2479,10 @@ export default function JReviewsSection({
           {/* Criteria: only the ones with data (or a points filter), in 2-3
               columns; no data at all hides the block. */}
           {summaryCriteria.length > 0 && (
-            <div
-              className="rate-rv-criteria"
-              data-testid="review-criteria"
-              title={t('normalizedByHelpfulnessBadge')}
-            >
+            <div className="rate-rv-criteria" data-testid="review-criteria">
+              <p className="rate-rv-criteria-note small text-secondary mb-2">
+                {t('normalizedByHelpfulnessBadge')}
+              </p>
               {availablePointCriteria.size > 0 && (
                 <span
                   id={`${fieldId}-points-filter-desc`}

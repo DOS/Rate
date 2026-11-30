@@ -730,6 +730,7 @@
     "expertPendingShort": "pending",
     "defaultExpertSummary": "Independent expert evaluation.",
     "updatingLabTestsTitle": "No expert review yet",
+    "starHistogramRowAria": "{star, plural, one {# star} other {# stars}}: {count, plural, one {# review} other {# reviews}} ({pct})",
     "summaryAria": "Review summary",
     "summaryReviewCount": "{count, plural, one {# review} other {# reviews}}",
     "summaryEmpty": "No reviews yet.",

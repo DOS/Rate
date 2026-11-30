@@ -154,6 +154,11 @@ function main() {
         `${loc}: histogram row ${star}`
       );
     }
+    assert.match(
+      data,
+      /data-testid="review-star-histogram-btn-5"[^>]*aria-label|aria-label="[^"]+"[^>]*data-testid="review-star-histogram-btn-5"/,
+      `${loc}: histogram rows have a text alternative`
+    );
     assert.match(data, /rate-rv-big-num/, `${loc}: big overall number`);
     assert.match(data, /rate-rv-big-den">\/ 5</, `${loc}: on a 5-star scale`);
     assert.match(

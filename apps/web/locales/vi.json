@@ -730,6 +730,7 @@
     "expertPendingShort": "chưa có",
     "defaultExpertSummary": "Đánh giá độc lập từ chuyên gia.",
     "updatingLabTestsTitle": "Chưa có đánh giá chuyên gia",
+    "starHistogramRowAria": "{star} sao: {count} đánh giá ({pct})",
     "summaryAria": "Tóm tắt đánh giá",
     "summaryReviewCount": "{count} đánh giá",
     "summaryEmpty": "Chưa có đánh giá.",

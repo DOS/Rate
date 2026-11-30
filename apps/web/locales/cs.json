@@ -730,6 +730,7 @@
     "expertPendingShort": "nehodnoceno",
     "defaultExpertSummary": "Nezávislé expertní hodnocení.",
     "updatingLabTestsTitle": "Zatím bez expertní recenze",
+    "starHistogramRowAria": "{star, plural, one {# hvězdička} few {# hvězdičky} other {# hvězdiček}}: {count, plural, one {# recenze} few {# recenze} other {# recenzí}} ({pct})",
     "summaryAria": "Shrnutí recenzí",
     "summaryReviewCount": "{count, plural, one {# recenze} few {# recenze} other {# recenzí}}",
     "summaryEmpty": "Zatím žádné recenze.",
