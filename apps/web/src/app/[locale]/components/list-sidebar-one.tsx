@@ -20,6 +20,10 @@ import {
   RATING_FILTER_OPTIONS,
 } from '@/lib/category-filters';
 import {
+  resolveSidebarBrandHeaderKey,
+  resolveSidebarKeywordHeaderKey,
+} from '@/lib/sidebar-copy';
+import {
   isCanonicalCategorySlug,
   type RateCategoryItem,
 } from '@/lib/rate-domain';
@@ -500,7 +504,7 @@ export default function ListSidebarOne({
                       id={keywordHeaderId}
                       className="lh-base text-uppercase fw-medium text-nowrap mb-2 text-sm"
                     >
-                      {t('sidebar.keywordChipsetHeader')}
+                      {t(resolveSidebarKeywordHeaderKey(categorySlug))}
                     </h3>
                     <Badge variant="secondary" className="mb-2">
                       {schema.directoryName}
@@ -610,7 +614,7 @@ export default function ListSidebarOne({
                 <div className="filter-search-box mb-4">
                   <div className="filtersearch-title">
                     <h3 className="lh-base text-uppercase fw-medium mb-2 text-sm">
-                      {t('sidebar.brandHeader')}
+                      {t(resolveSidebarBrandHeaderKey(schema.directorySlug))}
                     </h3>
                   </div>
                   <div className="row align-items-center justify-content-between gy-2">

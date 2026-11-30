@@ -509,11 +509,11 @@ async function runCatalogSyncGuardsAndI18nSuite() {
   );
   assert.match(
     mdVi,
-    /^### 📂 Danh mục ngành hàng Rate\.vn: Điện thoại thông minh \(2 thiết bị\)/
+    /^### 📂 Danh mục ngành hàng Rate\.vn: Điện thoại thông minh \(2 mục\)/
   );
   assert.match(
     mdVi,
-    /\| # \| Mẫu máy \| Hãng \| Điểm người mua \(\/5\.0\) \| Điểm chuyên gia \(sao, thang 5\) \| Đánh giá thật \| Giá thấp nhất \(VNĐ\) \| Tín hiệu giá \|/
+    /\| # \| Tên mục \| Hãng \| Điểm người mua \(\/5\.0\) \| Điểm chuyên gia \(sao, thang 5\) \| Đánh giá thật \| Giá thấp nhất \(VNĐ\) \| Tín hiệu giá \|/
   );
   assert.match(
     mdVi,
@@ -529,11 +529,11 @@ async function runCatalogSyncGuardsAndI18nSuite() {
   );
   assert.match(
     mdEnSingle,
-    /^### 📂 Rate\.vn category catalog: Smartphones \(1 device\)/
+    /^### 📂 Rate\.vn category catalog: Smartphones \(1 item\)/
   );
   assert.match(
     mdEnSingle,
-    /\| # \| Model \| Brand \| User rating \(\/5\.0\) \| Expert score \(5-star scale\) \| Authentic reviews \| Min price \(VND\) \| Price signal \|/
+    /\| # \| Item \| Brand \| User rating \(\/5\.0\) \| Expert score \(5-star scale\) \| Authentic reviews \| Min price \(VND\) \| Price signal \|/
   );
 
   const mdCs = buildCatalogMarkdown(
@@ -545,11 +545,11 @@ async function runCatalogSyncGuardsAndI18nSuite() {
   );
   assert.match(
     mdCs,
-    /^### 📂 Katalog kategorie Rate\.vn: Chytré telefony \(2 zařízení\)/
+    /^### 📂 Katalog kategorie Rate\.vn: Chytré telefony \(2 položky\)/
   );
   assert.match(
     mdCs,
-    /\| # \| Model \| Značka \| Hodnocení kupujících \(\/5,0\) \| Hodnocení expertů \(hvězdy, škála 5\) \| Skutečné recenze \| Nejnižší cena \(VND\) \| Cenový signál \|/
+    /\| # \| Položka \| Značka \| Hodnocení kupujících \(\/5,0\) \| Hodnocení expertů \(hvězdy, škála 5\) \| Skutečné recenze \| Nejnižší cena \(VND\) \| Cenový signál \|/
   );
   assert.ok(
     mdCs.includes(
