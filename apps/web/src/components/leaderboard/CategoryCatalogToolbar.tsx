@@ -351,7 +351,7 @@ export function buildCatalogMarkdown(
   );
   const headers = [
     '#',
-    sanitizeCatalogToolbarText(t('toolbar.mdColModel'), 'Model'),
+    sanitizeCatalogToolbarText(t('toolbar.mdColModel'), 'Item'),
     sanitizeCatalogToolbarText(t('toolbar.mdColBrand'), 'Brand'),
     sanitizeCatalogToolbarText(
       t('toolbar.mdColUserRating'),
