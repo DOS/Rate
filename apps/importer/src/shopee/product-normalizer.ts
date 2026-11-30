@@ -4417,7 +4417,7 @@ export class ProductNormalizer {
         .replace(/\b(galaxy|tab) s (\d{1,2})\b/gi, '$1 S$2')
         .replace(/\b(galaxy\s{1,2}buds)\s{0,2}(\d{1,2})\s{0,2}(pro|fe|plus)\b/gi, '$1$2 $3')
         .replace(
-          /\b(galaxy\s+buds)\s+(\d{1,2})(?![\d./\p{L}]|,\d|\s*(?:\/\s*\d|GB|TB|inch|in\b|"))/giu,
+          /\b(galaxy\s+buds)\s+(\d{1,2})(?![\d.\p{L}]|,\d|\s*(?:\/\s*\d|GB|TB|inch|in\b|"))/giu,
           '$1$2'
         )
         .replace(
@@ -5144,9 +5144,11 @@ export class ProductNormalizer {
           }
         }
         // A standalone "|" or "/" separator (or leading "|..." / "/...") ends the model once
-        // at least one model token has been collected, while intra-token slashes such as
-        // "8GB/256GB", "5G/Wi-Fi", or model tokens containing "/" stay intact (DOS/Rate#2054).
-        let endsAfterPipe = false;
+        // at least one model token has been collected. Trailing "|" or "/" boundaries are
+        // stripped before token-cap and stop checks while recording termination, so tokens
+        // such as "Max/" or "Bluetooth/" evaluate cleanly and intra-token slashes such as
+        // "8GB/256GB", "5G/Wi-Fi", or "ATH-M50x/BT" stay intact (DOS/Rate#2054).
+        let endsAfterBoundary = false;
         const pipeIndex = tok.indexOf('|');
         if (pipeIndex !== -1) {
           if (pipeIndex === 0) {
@@ -5154,10 +5156,19 @@ export class ProductNormalizer {
             continue;
           }
           tok = tok.slice(0, pipeIndex);
-          endsAfterPipe = true;
+          endsAfterBoundary = true;
         }
         if (modelTokens.length > 0 && /^\//u.test(tok)) {
           break;
+        }
+        if (tok.endsWith('/')) {
+          const withoutTrailingSlash = tok.replace(/\/+$/u, '');
+          if (!withoutTrailingSlash) {
+            if (modelTokens.length > 0) break;
+            continue;
+          }
+          tok = withoutTrailingSlash;
+          endsAfterBoundary = true;
         }
         const startsGeneration =
           /^gen$/i.test(tok) && /^\d{1,2}[,;]?$/.test(rawTokens[i + 1] ?? '');
@@ -5301,12 +5312,16 @@ export class ProductNormalizer {
         const earbudSpecStop =
           categorySlug === 'earbuds' &&
           modelTokens.length > 0 &&
-          (/^(?:bluetooth|tws|\d+(?:h|hrs|giờ|db))[,;]?$/iu.test(normTok) ||
-            isSamsungEarbudSkuToken(bareNormTok, categorySlug, brand) ||
+          (/^(?:bluetooth|tws|\d+(?:h|hrs|giờ|db))$/iu.test(bareNormTok) ||
+            isSamsungEarbudSkuToken(
+              bareNormTok.split('/', 1)[0] ?? bareNormTok,
+              categorySlug,
+              brand
+            ) ||
             (brand !== 'Sennheiser' &&
               hasNumberToken &&
-              /^true$/i.test(normTok) &&
-              /^wireless[,;]?$/i.test(nextNormTok)));
+              /^true$/i.test(bareNormTok) &&
+              /^wireless$/i.test(bareNextNormTok)));
         const smartwatchSpecStop =
           categorySlug === 'smartwatches' &&
           modelTokens.length > 0 &&
@@ -5328,15 +5343,15 @@ export class ProductNormalizer {
         ) {
           break;
         }
-        // A comma, semicolon, or trailing slash ends the model: "Garmin Epix Gen 2, Black, Gray Carbon" is
+        // A comma or semicolon ends the model: "Garmin Epix Gen 2, Black, Gray Carbon" is
         // "Epix Gen 2" (DOS/Rate#774: "Redmi Note 13 Pro Plus; 8GB" too).
-        if (/[,;/]$/.test(tok)) {
+        if (/[,;]$/.test(tok)) {
           if (tok.length > 1) modelTokens.push(tok.slice(0, -1));
           break;
         }
         modelTokens.push(tok);
         hasProductCode ||= isProductCodeToken(tok);
-        if (endsAfterPipe) break;
+        if (endsAfterBoundary) break;
       }
       // No model token is no model: the title is unkeyable (DOS/Rate#1151) rather than
       // keyed on whatever came first, which linked different phones to one master

@@ -3451,7 +3451,21 @@ async function runSuite() {
       ['Tai nghe Sony WF-1000XM5 / Chính hãng', 'earbuds', 'Sony', 'sony:wf-1000xm5:unknown'],
       ['Tai nghe JBL Tour Pro 2 / Đen', 'earbuds', 'JBL', 'jbl:tour-pro-2:unknown'],
       ['Tai nghe JBL Live Beam 3/ ABC', 'earbuds', 'JBL', 'jbl:live-beam-3:unknown'],
+      ['Tai nghe JBL Live Beam 3 Bluetooth/ ABC', 'earbuds', 'JBL', 'jbl:live-beam-3:unknown'],
       ['Samsung Galaxy Buds 3 / R530N', 'earbuds', 'Samsung', 'samsung:galaxy-buds3:unknown'],
+      ['Samsung Galaxy Buds 3/ ABC', 'earbuds', 'Samsung', 'samsung:galaxy-buds3:unknown'],
+      [
+        'Xiaomi Redmi Note 17 Pro Max/ ABC 256GB',
+        'smartphones',
+        'Xiaomi',
+        'xiaomi:redmi-note-17-pro-max:256gb',
+      ],
+      [
+        'Xiaomi Redmi Note 17 Pro Max | ABC 256GB',
+        'smartphones',
+        'Xiaomi',
+        'xiaomi:redmi-note-17-pro-max:256gb',
+      ],
       // Intra-token "/" in specs and model tokens must remain intact
       [
         'Xiaomi Redmi Note 13 Pro 8GB/256GB',
@@ -3489,6 +3503,13 @@ async function runSuite() {
         'Samsung',
         'samsung:galaxy-buds3:unknown',
       ],
+      [
+        'Samsung Galaxy Buds3 SM-R530N/Chính hãng',
+        'earbuds',
+        'Samsung',
+        'samsung:galaxy-buds3:unknown',
+      ],
+      ['Samsung Galaxy Buds3 SM-R530N/Đen', 'earbuds', 'Samsung', 'samsung:galaxy-buds3:unknown'],
       ['Tai nghe Samsung Galaxy Buds4 R540N', 'earbuds', 'Samsung', 'samsung:galaxy-buds4:unknown'],
       [
         'Tai nghe Samsung Galaxy Buds4 Pro R640N',
