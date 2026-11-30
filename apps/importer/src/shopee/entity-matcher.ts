@@ -9,6 +9,7 @@ import {
 } from '@repo/shared-data';
 import {
   CANONICAL_CATEGORY_SLUGS,
+  EXPLICIT_SERVICE_CATEGORY_SLUGS,
   SIZELESS_CATEGORY_SLUGS,
   UnkeyableProductTitleError,
   SERVICE_CATEGORY_SLUGS,
@@ -17,7 +18,7 @@ import {
   type CanonicalCategorySlug,
   type NormalizedProductCandidate,
 } from './product-normalizer.js';
-import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
+import { applyCategorySpecTemplate, mergeCustomFields } from '@repo/shared-data/rules';
 import { categoryNeedsAiSpecs, specificationsCompleteForCategory } from './ai-enrich-guards.js';
 import { AiSpecEnricher, mergeProductSpecifications } from './ai-spec-enricher.js';
 import { mergeKeySpecs } from './jobs/backfill-specs.js';
@@ -38,7 +39,35 @@ const MAX_RAM_GB = 2048;
 const MAX_STORAGE_GB = 65536;
 const MAX_SCREEN_SIZE_INCH = 120;
 const MAX_BATTERY_MAH = 500_000;
+const MAX_EXPLICIT_SORT_ORDER = 9999;
 export const MAX_ENTITY_IMAGES = 50;
+
+function toValidExplicitSortOrder(value: unknown): number | null {
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= MAX_EXPLICIT_SORT_ORDER
+    ? value
+    : null;
+}
+
+function cleanExplicitText(value: unknown, maxLen: number): string | null {
+  if (typeof value !== 'string') return null;
+  const cleaned = value
+    .replace(/\p{Cc}+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.length > 0 && cleaned.length <= maxLen ? cleaned : null;
+}
+
+function itemSlugFromExplicitItemKey(itemKey: string): string {
+  return itemKey
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 200);
+}
 
 const SENTINEL_MATCHER_ID_RE =
   /^(?:0+|null|undefined|nan|none|n\/a|unknown|infinity|-infinity|true|false|__proto__|constructor|prototype)$/i;
@@ -164,12 +193,13 @@ export interface ItemMatchResult {
   variantSource: VariantSource | null;
 }
 
-type MatchedItem = { id: string; itemKey: string };
+type MatchedItem = { id: string; itemKey: string; categoryId?: string | null };
 
 /**
  * A variant candidate with its Item's specs, description, key specs and images; the
- * variant keeps its own storage and RAM (design doc 4.1 "overrides only"). The flat
- * columns follow the inherited specs so they never disagree with them.
+ * variant keeps its own storage and RAM (design doc 4.1 "overrides only"). Explicit
+ * service variants keep their own `custom_fields` isolated from sibling/Item fields
+ * (DOS/Rate#2057). The flat columns follow the inherited specs so they never disagree.
  */
 function inheritItemProfile(
   candidate: NormalizedProductCandidate,
@@ -186,6 +216,22 @@ function inheritItemProfile(
     storage_gb: ownHardware.storage_gb,
     ram_gb: ownHardware.ram_gb,
   };
+  if (candidate.explicit_service_key) {
+    const ownCustomFields = mergeCustomFields(undefined, candidate.specifications?.custom_fields);
+    if (ownCustomFields) {
+      specifications.custom_fields = ownCustomFields;
+    } else {
+      delete specifications.custom_fields;
+    }
+  } else {
+    const mergedCustomFields = mergeCustomFields(
+      profile.specifications.custom_fields,
+      candidate.specifications?.custom_fields
+    );
+    if (mergedCustomFields) {
+      specifications.custom_fields = mergedCustomFields;
+    }
+  }
   const ownKeySpecs = (candidate.key_specs ?? {}) as Record<string, unknown>;
   const itemKeySpecs = { ...profile.keySpecs };
   delete itemKeySpecs.storage;
@@ -273,6 +319,15 @@ export class EntityMatcher {
         (keys.variantKey === UNKNOWN_VARIANT_KEY ? 'single_variant' : 'title'))
       : null;
 
+    if (
+      candidate.explicit_service_key &&
+      !EXPLICIT_SERVICE_CATEGORY_SLUGS.has(candidate.category_slug)
+    ) {
+      throw new Error(
+        `[EntityMatcher] Refusing explicit service key ${JSON.stringify(safeModelKey)} for non-service category ${JSON.stringify(candidate.category_slug)}`
+      );
+    }
+
     // 1. Item: caller hint, exact item_key, then fuzzy on Item names.
     let item: MatchedItem | null = null;
     let ambiguousFuzzy = false;
@@ -297,8 +352,20 @@ export class EntityMatcher {
         });
       }
     }
+    if (candidate.explicit_service_key && item) {
+      if (item.categoryId && safeCategoryId && item.categoryId !== safeCategoryId) {
+        throw new Error(
+          `[EntityMatcher] Refusing to bind explicit service key ${JSON.stringify(safeModelKey)} (category ${safeCategoryId}) onto Item ${item.id} (${item.itemKey}, category ${item.categoryId})`
+        );
+      }
+      if (item.itemKey && item.itemKey !== keys.itemKey) {
+        throw new Error(
+          `[EntityMatcher] Refusing to bind explicit service key ${JSON.stringify(safeModelKey)} onto foreign Item ${item.id} (${item.itemKey})`
+        );
+      }
+    }
     let fuzzyItem = false;
-    if (!item) {
+    if (!item && !candidate.explicit_service_key) {
       const fuzzy = await this.fuzzyMatchItem(candidate);
       item = fuzzy.item;
       fuzzyItem = Boolean(fuzzy.item);
@@ -316,6 +383,9 @@ export class EntityMatcher {
         ambiguousFuzzy
       );
       const itemId = await this.itemIdOfMaster(seeded.masterId);
+      if (!item && seeded.isNew && candidate.explicit_service_key) {
+        await this.syncSeededExplicitItem(itemId, keys.itemKey, candidate);
+      }
       return { itemId, masterId: seeded.masterId, isNew: seeded.isNew, variantSource };
     };
     if (!item) return seedOwnKey();
@@ -347,6 +417,9 @@ export class EntityMatcher {
         return { itemId: item.id, masterId: null, isNew: false, variantSource: null };
       }
       if (exact) {
+        if (candidate.explicit_service_key) {
+          await this.syncExplicitVariantFields(exact, candidate);
+        }
         logger.info('entity_match.variant_exact', `Variant ${keys.variantKey} of ${item.itemKey}`, {
           itemId: item.id,
           masterId: exact.id,
@@ -422,7 +495,7 @@ export class EntityMatcher {
   private async findItem(column: 'id' | 'item_key', value: string): Promise<MatchedItem | null> {
     const { data, error } = await this.supabase
       .from('items')
-      .select('id, item_key')
+      .select('id, item_key, category_id')
       .eq(column, value)
       .maybeSingle();
     if (error) {
@@ -430,9 +503,15 @@ export class EntityMatcher {
         `[EntityMatcher] Item lookup by ${column} ${value} failed${errorDetail(error)}`
       );
     }
-    const row = data as { id?: unknown; item_key?: unknown } | null;
+    const row = data as { id?: unknown; item_key?: unknown; category_id?: unknown } | null;
     const id = sanitizeMatcherEntityId(row?.id, 128);
-    return id ? { id, itemKey: typeof row?.item_key === 'string' ? row.item_key : '' } : null;
+    return id
+      ? {
+          id,
+          itemKey: typeof row?.item_key === 'string' ? row.item_key : '',
+          categoryId: sanitizeMatcherEntityId(row?.category_id, 128) || null,
+        }
+      : null;
   }
 
   /** Item Tier 2: pg_trgm on Item names through `rate.match_item` (design doc 4.5). */
@@ -526,12 +605,18 @@ export class EntityMatcher {
     return { status, profile, variantKnown };
   }
 
-  private async listItemVariants(
-    itemId: string
-  ): Promise<Array<{ id: string; variant_key: string; status: string | null }>> {
+  private async listItemVariants(itemId: string): Promise<
+    Array<{
+      id: string;
+      variant_key: string;
+      variant_name: string | null;
+      sort_order: number | null;
+      status: string | null;
+    }>
+  > {
     const { data, error } = await this.supabase
       .from('master_products')
-      .select('id, variant_key, status')
+      .select('id, variant_key, variant_name, sort_order, status')
       .eq('item_id', itemId)
       .limit(200);
     if (error) {
@@ -539,10 +624,103 @@ export class EntityMatcher {
     }
     return (Array.isArray(data) ? data : []).flatMap(row => {
       const id = sanitizeMatcherEntityId(row?.id, 128);
+      const rawSortOrder = Number(row?.sort_order);
       return id && typeof row.variant_key === 'string'
-        ? [{ id, variant_key: row.variant_key, status: row.status ?? null }]
+        ? [
+            {
+              id,
+              variant_key: row.variant_key,
+              variant_name: typeof row.variant_name === 'string' ? row.variant_name : null,
+              sort_order:
+                row.sort_order != null && Number.isInteger(rawSortOrder) ? rawSortOrder : null,
+              status: row.status ?? null,
+            },
+          ]
         : [];
     });
+  }
+
+  /**
+   * Aligns a newly seeded explicit-key Item's display `name` and clean `slug` derived
+   * from `item_key` (DOS/Rate#2057). Never breaks existing rows: retries without `slug`
+   * on unique-slug collision and logs non-fatally if the DB role lacks write privileges
+   * on `rate.items.name`/`slug`.
+   */
+  private async syncSeededExplicitItem(
+    itemId: string,
+    itemKey: string,
+    candidate: NormalizedProductCandidate
+  ): Promise<void> {
+    const desiredName = cleanExplicitText(candidate.explicit_item_name, 200);
+    const desiredSlug = itemSlugFromExplicitItemKey(itemKey);
+    if (!desiredName && !desiredSlug) return;
+    const now = new Date().toISOString();
+    const payload: Record<string, unknown> = {
+      ...(desiredName ? { name: desiredName } : {}),
+      ...(desiredSlug ? { slug: desiredSlug } : {}),
+      updated_at: now,
+    };
+    const { error } = await this.supabase.from('items').update(payload).eq('id', itemId);
+    if (!error) return;
+    const code = (error as { code?: string }).code ?? '';
+    const isSlugCollision =
+      code === '23505' || /items_slug_key|duplicate key/i.test(error.message ?? '');
+    if (isSlugCollision && desiredName && desiredSlug) {
+      const { error: retryErr } = await this.supabase
+        .from('items')
+        .update({ name: desiredName, updated_at: now })
+        .eq('id', itemId);
+      if (!retryErr) {
+        logger.warn(
+          'entity_match.explicit_item_slug_collision',
+          `Item ${itemId} (${itemKey}) kept trigger slug after slug collision on "${desiredSlug}"; updated name to "${desiredName}"`,
+          { itemId, itemKey, desiredSlug }
+        );
+        return;
+      }
+      logger.warn(
+        'entity_match.explicit_item_sync_warn',
+        `Could not sync explicit Item name for ${itemId} (${itemKey})${errorDetail(retryErr)}`,
+        { itemId, itemKey }
+      );
+      return;
+    }
+    logger.warn(
+      'entity_match.explicit_item_sync_warn',
+      `Could not sync explicit Item metadata for ${itemId} (${itemKey})${errorDetail(error)}`,
+      { itemId, itemKey, code }
+    );
+  }
+
+  /**
+   * Persists explicit `variant_name` and `sort_order` changes on an existing matched
+   * service variant without touching unrelated columns (DOS/Rate#2057).
+   */
+  private async syncExplicitVariantFields(
+    existing: { id: string; variant_name: string | null; sort_order: number | null },
+    candidate: NormalizedProductCandidate
+  ): Promise<void> {
+    const desiredVariantName = cleanExplicitText(candidate.explicit_variant_name, 80);
+    const desiredSortOrder = toValidExplicitSortOrder(candidate.sort_order);
+    const patch: Record<string, unknown> = {};
+    if (desiredVariantName && existing.variant_name !== desiredVariantName) {
+      patch.variant_name = desiredVariantName;
+    }
+    if (desiredSortOrder !== null && existing.sort_order !== desiredSortOrder) {
+      patch.sort_order = desiredSortOrder;
+    }
+    if (Object.keys(patch).length === 0) return;
+    const { error } = await this.supabase
+      .from('master_products')
+      .update({ ...patch, updated_at: new Date().toISOString() })
+      .eq('id', existing.id);
+    if (error) {
+      logger.warn(
+        'entity_match.explicit_variant_sync_warn',
+        `Could not sync explicit variant fields for master ${existing.id}${errorDetail(error)}`,
+        { masterId: existing.id }
+      );
+    }
   }
 
   /** The Item the M1 sync trigger linked to a master; fails loudly when M1 is missing. */
@@ -828,6 +1006,9 @@ export class EntityMatcher {
               .trim()
               .slice(0, 200) || null
           : null,
+        ...(toValidExplicitSortOrder(candidate.sort_order) !== null
+          ? { sort_order: toValidExplicitSortOrder(candidate.sort_order) }
+          : {}),
         model_key:
           String(candidate.model_key ?? '')
             .replace(/\p{Cc}+/gu, '')

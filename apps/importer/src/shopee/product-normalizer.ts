@@ -1,6 +1,8 @@
 import {
   MAX_VALID_VND_PRICE,
   UNKNOWN_VARIANT_KEY,
+  isExplicitServiceModelKey,
+  splitModelKey,
   type ProductSpecifications,
   type KeySpecs,
   type VariantSource,
@@ -155,6 +157,14 @@ export const SERVICE_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Se
   ...WAVE_E6_SERVICE_CATEGORY_SLUGS,
 ]);
 
+/**
+ * Categories permitted to supply explicit service Item/Variant keys
+ * (`vps-hosting`, `bank-savings`, `internet-telecom`, `credit-cards`) (DOS/Rate#2057).
+ */
+export const EXPLICIT_SERVICE_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
+  ...SERVICE_CATEGORY_SLUGS,
+]);
+
 export const WAVE_E3_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
   'supplements',
   'cosmetics',
@@ -219,7 +229,18 @@ export interface NormalizedProductCandidate {
    */
   variant_known?: boolean;
   /** How the variant was found; null when it is not known. */
-  variant_source?: Extract<VariantSource, 'title' | 'single_size' | 'single_variant'> | null;
+  variant_source?: Extract<
+    VariantSource,
+    'title' | 'sku' | 'single_size' | 'single_variant'
+  > | null;
+  /** Numeric variant sort order (0..9999), when explicitly provided for service plans/tenors. */
+  sort_order?: number | null;
+  /** True when a valid `explicitModelKey` override set this candidate's Item/Variant keys. */
+  explicit_service_key?: boolean;
+  /** Explicit trimmed variant display name supplied by a trusted service crawler. */
+  explicit_variant_name?: string;
+  /** Explicit display name for the parent `rate.items` row supplied by a trusted service crawler. */
+  explicit_item_name?: string;
   /**
    * False when the title gives no model segment, or sells an accessory for a device
    * (`isAccessoryTitle`, DOS/Rate#1505). The key then carries the
@@ -5630,25 +5651,103 @@ export class ProductNormalizer {
     // model keys on a placeholder and is marked unkeyable (DOS/Rate#1151).
     // An accessory for a device is not the device: it gets no key, so it never joins the
     // device's master or Item (DOS/Rate#1505).
-    const keyable =
-      Boolean(slugify(brand) && slugify(model)) && !isAccessoryTitle(title, categorySlug);
-    const itemKey = keyable ? baseKey : `${slugify(brand) || 'khac'}:${UNKEYED_MODEL_SEGMENT}`;
-    const variantKey = storageKnown ? `${storageGb}gb` : UNKNOWN_VARIANT_KEY;
-    const modelKey = `${itemKey}:${variantKey}`;
-    const itemName = `${brand} ${model}`.trim();
-    const storageDisplay = isSizeless
-      ? 'Standard'
-      : storageGb === null
-        ? 'Không rõ dung lượng'
-        : storageGb >= 1024 && storageGb % 512 === 0
-          ? `${storageGb / 1024}TB`
-          : `${storageGb}GB`;
-    const canonicalName = isSizeless
-      ? `${brand} ${model}`
+    const cleanExplicitText = (value: unknown, maxLen: number): string | undefined => {
+      if (typeof value !== 'string') return undefined;
+      const cleaned = stripControlChars(value).replace(/\s+/g, ' ').trim();
+      if (!cleaned || cleaned.length > maxLen) return undefined;
+      if (/[\uD800-\uDFFF]/.test(cleaned)) {
+        // Reject lone UTF-16 surrogates while keeping valid astral pairs.
+        const strippedPairs = cleaned.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '');
+        if (/[\uD800-\uDFFF]/.test(strippedPairs)) return undefined;
+      }
+      return cleaned;
+    };
+    const explicitKeyParts =
+      EXPLICIT_SERVICE_CATEGORY_SLUGS.has(categorySlug) &&
+      isExplicitServiceModelKey(safeRaw.explicitModelKey)
+        ? splitModelKey(safeRaw.explicitModelKey)
+        : null;
+    const isAccessory = isAccessoryTitle(title, categorySlug);
+    const hasExplicitServiceKey = explicitKeyParts !== null && !isAccessory;
+    const explicitVariantName = hasExplicitServiceKey
+      ? cleanExplicitText(safeRaw.explicitVariantName, 80)
+      : undefined;
+    const explicitItemName = hasExplicitServiceKey
+      ? cleanExplicitText(safeRaw.explicitItemName, 200)
+      : undefined;
+    const explicitSortOrder =
+      hasExplicitServiceKey &&
+      typeof safeRaw.explicitSortOrder === 'number' &&
+      Number.isInteger(safeRaw.explicitSortOrder) &&
+      safeRaw.explicitSortOrder >= 0 &&
+      safeRaw.explicitSortOrder <= 9999
+        ? safeRaw.explicitSortOrder
+        : undefined;
+
+    if (hasExplicitServiceKey) {
+      if (brand === 'Khác') {
+        const hintBrand = cleanExplicitText(safeRaw.brand, 100);
+        if (hintBrand) brand = hintBrand;
+      }
+      if (!model) {
+        const [, modelSegment = ''] = explicitKeyParts.itemKey.split(':');
+        model = modelSegment || explicitItemName || 'Standard';
+      }
+    }
+
+    const keyable = hasExplicitServiceKey
+      ? true
+      : Boolean(slugify(brand) && slugify(model)) && !isAccessory;
+    const itemKey = hasExplicitServiceKey
+      ? explicitKeyParts.itemKey
+      : keyable
+        ? baseKey
+        : `${slugify(brand) || 'khac'}:${UNKEYED_MODEL_SEGMENT}`;
+    const variantKey = hasExplicitServiceKey
+      ? explicitKeyParts.variantKey
       : storageKnown
-        ? `${brand} ${model} ${storageDisplay}`
-        : `${brand} ${model}`;
-    const slug = slugify(canonicalName);
+        ? `${storageGb}gb`
+        : UNKNOWN_VARIANT_KEY;
+    const modelKey = hasExplicitServiceKey
+      ? (safeRaw.explicitModelKey as string)
+      : `${itemKey}:${variantKey}`;
+    if (hasExplicitServiceKey) {
+      variantSource = 'sku';
+    }
+    const itemName = explicitItemName ?? `${brand} ${model}`.trim();
+    const explicitItemSlug = hasExplicitServiceKey
+      ? itemKey
+          .toLowerCase()
+          .replace(/[^a-z0-9-]+/g, '-')
+          .replace(/-+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 200)
+      : '';
+    const itemSlug = explicitItemSlug || slugify(itemName);
+    const storageDisplay = hasExplicitServiceKey
+      ? (explicitVariantName ?? variantKey)
+      : isSizeless
+        ? 'Standard'
+        : storageGb === null
+          ? 'Không rõ dung lượng'
+          : storageGb >= 1024 && storageGb % 512 === 0
+            ? `${storageGb / 1024}TB`
+            : `${storageGb}GB`;
+    const canonicalName = hasExplicitServiceKey
+      ? explicitItemName
+        ? explicitVariantName &&
+          !explicitItemName.toLowerCase().includes(explicitVariantName.toLowerCase())
+          ? `${explicitItemName} ${explicitVariantName}`.slice(0, 300)
+          : explicitItemName.slice(0, 300)
+        : `${brand} ${model}`.trim() || title.slice(0, 300)
+      : isSizeless
+        ? `${brand} ${model}`
+        : storageKnown
+          ? `${brand} ${model} ${storageDisplay}`
+          : `${brand} ${model}`;
+    const slug = hasExplicitServiceKey
+      ? `${itemSlug}-${variantKey}`.slice(0, 200)
+      : slugify(canonicalName);
 
     // 6. Enrich with 10 Field Groups (PhoneArena structure + GSMArena depth)
     const isApple = brand === 'Apple';
@@ -6042,9 +6141,13 @@ export class ProductNormalizer {
       item_key: itemKey,
       variant_key: variantKey,
       item_name: itemName,
-      item_slug: slugify(itemName),
+      item_slug: itemSlug,
       variant_known: storageKnown || isSizeless,
       variant_source: variantSource,
+      ...(explicitSortOrder !== undefined ? { sort_order: explicitSortOrder } : {}),
+      ...(hasExplicitServiceKey ? { explicit_service_key: true } : {}),
+      ...(explicitVariantName ? { explicit_variant_name: explicitVariantName } : {}),
+      ...(explicitItemName ? { explicit_item_name: explicitItemName } : {}),
       keyable,
       name: canonicalName,
       slug,

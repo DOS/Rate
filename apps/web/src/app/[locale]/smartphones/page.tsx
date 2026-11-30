@@ -47,6 +47,7 @@ import {
 } from '@/lib/category-filters';
 import {
   catalogRowSlug,
+  hasDistinctVariantPrices,
   itemSizeChips,
   type ItemVariantChip,
 } from '@/lib/item-directory';
@@ -1281,6 +1282,10 @@ export async function CategoryCatalogContent({
                               item,
                               `${basePath}/${catalogRowSlug(item)}`,
                               formatStorageLabel,
+                              storageGb
+                            )}
+                            hasMultipleVariantPrices={hasDistinctVariantPrices(
+                              item,
                               storageGb
                             )}
                             categoryPath={basePath}

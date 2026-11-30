@@ -1,4 +1,5 @@
 import type { MasterProduct } from '@repo/shared-data';
+import { isServiceCategorySlug } from './rate-domain-core';
 
 // Directory, leaderboard, facets and sitemap per Item (DOS/Rate#1155; design
 // doc `Docs/Proposals/2026-10-27-item-variant-listing-model.md`, 5.1): one
@@ -6,12 +7,14 @@ import type { MasterProduct } from '@repo/shared-data';
 // variant rows the catalogue reads already return. Pure: the server layer
 // reads the links and applies these only while `RATE_ITEM_MODEL` is on.
 
-/** One size of an Item, as a chip on its card. */
+/** One variant of an Item (storage size or service plan/tenor), as a chip on its card. */
 export interface ItemVariantChip {
   /** The variant (`rate.master_products`) id. */
   id: string;
-  /** The literal key segment: 256gb, 1024gb, standard, unknown. */
+  /** The literal key segment: 256gb, 1024gb, cloud-2gb, 12-thang, standard, unknown. */
   variant_key: string;
+  /** Display name of the variant when stored (e.g. "Cloud 2GB", "12 tháng", "Giga"). */
+  variant_name?: string | null;
   storage_gb: number | null;
   min_price: number;
 }
@@ -24,7 +27,7 @@ export interface ItemVariantChip {
  */
 export type ItemCatalogRow = MasterProduct & {
   item_slug?: string;
-  /** The Item's published sizes, in order; absent on a row with no Item. */
+  /** The Item's published variants, in order; absent on a row with no Item. */
   item_variants?: ItemVariantChip[];
 };
 
@@ -34,6 +37,7 @@ export interface ItemLinkInput {
   variants: readonly {
     id: string;
     variant_key: string;
+    variant_name?: string | null;
     storage_gb: number | null;
     min_price: number;
   }[];
@@ -80,6 +84,9 @@ export function groupRowsByItem<T extends MasterProduct>(
         item_variants: link.variants.map((v) => ({
           id: v.id,
           variant_key: v.variant_key,
+          ...(typeof v.variant_name === 'string' && v.variant_name.trim()
+            ? { variant_name: v.variant_name.trim() }
+            : {}),
           storage_gb: v.storage_gb,
           min_price: positivePrice(v.min_price),
         })),
@@ -171,16 +178,121 @@ export function sitemapRowsByItem<
   return out;
 }
 
-/** A size chip on an Item card: its label and the Item URL preselecting it. */
+/** A variant chip on an Item card: its label and the Item URL preselecting it. */
 export interface ItemSizeChip {
   label: string;
   href: string;
 }
 
+const STORAGE_VARIANT_CATEGORY_SLUGS = new Set([
+  'smartphones',
+  'tablets',
+  'laptops',
+  'smartwatches',
+]);
+
+export type VariantLabelKind = 'storage' | 'plans' | 'options';
+
 /**
- * The size chips of an Item card: its sized variants, each linking to the
- * Item URL with `?v=` (design doc 5.1). None for a row with no Item or with
- * fewer than two sizes: a single size is no choice.
+ * Picks the accessible variant-group label kind for a category slug or path
+ * (DOS/Rate#2057):
+ * - storage devices (`smartphones`, `laptops`, `tablets`, `smartwatches`) -> `'storage'`
+ * - service categories (`vps-hosting`, `bank-savings`, `internet-telecom`, `credit-cards`) -> `'plans'`
+ * - other non-storage categories (places, appliances, retail, earbuds, etc.) -> `'options'`
+ */
+export function resolveVariantLabelKind(
+  categorySlugOrPath: string | null | undefined
+): VariantLabelKind {
+  const clean =
+    typeof categorySlugOrPath === 'string'
+      ? (categorySlugOrPath
+          .trim()
+          .toLowerCase()
+          .replace(/^\/+|\/+$/g, '')
+          .split('/')[0] ?? '')
+      : '';
+  if (!clean || STORAGE_VARIANT_CATEGORY_SLUGS.has(clean)) {
+    return 'storage';
+  }
+  if (isServiceCategorySlug(clean)) {
+    return 'plans';
+  }
+  return 'options';
+}
+
+/**
+ * True when an Item has at least two variants with distinct positive prices
+ * (whether storage-sized or non-storage service plans/tenors) (DOS/Rate#2057).
+ * When an active `?storage=` filter narrows the card to a single storage size,
+ * returns `false`; when filtering multiple sizes, evaluates only matching sizes.
+ */
+export function hasDistinctVariantPrices(
+  row: ItemCatalogRow,
+  onlyStorage?: readonly number[] | number | null
+): boolean {
+  const filterValues =
+    typeof onlyStorage === 'number' &&
+    Number.isFinite(onlyStorage) &&
+    onlyStorage > 0
+      ? [onlyStorage]
+      : Array.isArray(onlyStorage)
+        ? onlyStorage.filter(
+            (n) => typeof n === 'number' && Number.isFinite(n) && n > 0
+          )
+        : [];
+  const filter = filterValues.length > 0 ? new Set(filterValues) : null;
+  if (filter && filter.size === 1) {
+    return false;
+  }
+  const prices = new Set<number>();
+  for (const v of row.item_variants ?? []) {
+    if (
+      filter &&
+      !(
+        typeof v.storage_gb === 'number' &&
+        v.storage_gb > 0 &&
+        filter.has(v.storage_gb)
+      )
+    ) {
+      continue;
+    }
+    const p = positivePrice(v.min_price);
+    if (p > 0) {
+      prices.add(p);
+      if (prices.size >= 2) return true;
+    }
+  }
+  return false;
+}
+
+const WEB_SAFE_VARIANT_KEY_RE = /^[a-z0-9][a-z0-9-]{0,40}$/;
+const PLACEHOLDER_VARIANT_KEYS = new Set(['unknown', 'standard', 'default']);
+const PLACEHOLDER_VARIANT_NAMES = new Set([
+  'standard',
+  'unknown',
+  'default',
+  'không rõ dung lượng',
+  'khong ro dung luong',
+]);
+const MAX_NON_STORAGE_CARD_CHIPS = 3;
+const MAX_NON_STORAGE_CHIP_LABEL_LEN = 22;
+
+function compactNonStorageChipLabel(raw: string): string {
+  const clean = raw.replace(/\s+/g, ' ').trim();
+  if (clean.length <= MAX_NON_STORAGE_CHIP_LABEL_LEN) return clean;
+  return `${clean.slice(0, MAX_NON_STORAGE_CHIP_LABEL_LEN - 1).trimEnd()}…`;
+}
+
+/**
+ * The variant chips of an Item card:
+ * - For storage-sized Items (`storage_gb > 0`): each distinct size linking to
+ *   the Item URL with `?v=` (design doc 5.1).
+ * - For non-storage multi-variant Items (e.g. `vps-hosting`, `bank-savings`,
+ *   `internet-telecom`, `cafes`) without `storage_gb`: up to 3 concise variant
+ *   chips using `variant_name` (or `variant_key` fallback) plus a `+N` overflow
+ *   chip linking to the Item page so cards stay compact (DOS/Rate#2057).
+ * - None for a row with no Item, only placeholder (`unknown`/`standard`) keys,
+ *   or fewer than two distinct variants: a single option is no choice.
  */
 export function itemSizeChips(
   row: ItemCatalogRow,
@@ -189,28 +301,74 @@ export function itemSizeChips(
   /** A `?storage=` filter: only the matching sizes, as the price (#1290). */
   onlyStorage?: readonly number[]
 ): ItemSizeChip[] {
+  const variants = row.item_variants ?? [];
   const filter =
     onlyStorage && onlyStorage.length > 0 ? new Set(onlyStorage) : null;
-  const sized = (row.item_variants ?? []).filter(
-    (v) =>
-      typeof v.storage_gb === 'number' &&
-      v.storage_gb > 0 &&
-      (!filter || filter.has(v.storage_gb))
+  const hasAnySized = variants.some(
+    (v) => typeof v.storage_gb === 'number' && v.storage_gb > 0
   );
-  // One chip per size label: `256gb` and a later `256gb-cellular` (design
-  // Q3) would read the same, so the first in variant order stands.
-  const chips: ItemSizeChip[] = [];
-  const labels = new Set<string>();
-  for (const v of sized) {
-    const label = formatStorage(v.storage_gb as number);
-    if (labels.has(label)) continue;
-    labels.add(label);
-    chips.push({
+  if (hasAnySized || filter !== null) {
+    const sized = variants.filter(
+      (v) =>
+        typeof v.storage_gb === 'number' &&
+        v.storage_gb > 0 &&
+        (!filter || filter.has(v.storage_gb))
+    );
+    // One chip per size label: `256gb` and a later `256gb-cellular` (design
+    // Q3) would read the same, so the first in variant order stands.
+    const chips: ItemSizeChip[] = [];
+    const labels = new Set<string>();
+    for (const v of sized) {
+      const label = formatStorage(v.storage_gb as number);
+      if (labels.has(label)) continue;
+      labels.add(label);
+      chips.push({
+        label,
+        href: `${itemHref}?v=${encodeURIComponent(v.variant_key)}`,
+      });
+    }
+    return chips.length < 2 ? [] : chips;
+  }
+
+  // Non-storage multi-variant Item (service plans, bank tenors, ISP tiers, etc.).
+  const nonStorageChips: ItemSizeChip[] = [];
+  const seenKeys = new Set<string>();
+  for (const v of variants) {
+    const cleanKey =
+      typeof v.variant_key === 'string'
+        ? v.variant_key.trim().toLowerCase()
+        : '';
+    if (
+      !cleanKey ||
+      PLACEHOLDER_VARIANT_KEYS.has(cleanKey) ||
+      !WEB_SAFE_VARIANT_KEY_RE.test(cleanKey) ||
+      seenKeys.has(cleanKey)
+    ) {
+      continue;
+    }
+    const rawName =
+      typeof v.variant_name === 'string' ? v.variant_name.trim() : '';
+    const meaningfulName =
+      rawName && !PLACEHOLDER_VARIANT_NAMES.has(rawName.toLowerCase())
+        ? rawName
+        : cleanKey;
+    const label = compactNonStorageChipLabel(meaningfulName);
+    if (!label) continue;
+    seenKeys.add(cleanKey);
+    nonStorageChips.push({
       label,
-      href: `${itemHref}?v=${encodeURIComponent(v.variant_key)}`,
+      href: `${itemHref}?v=${encodeURIComponent(cleanKey)}`,
     });
   }
-  return chips.length < 2 ? [] : chips;
+  if (nonStorageChips.length < 2) return [];
+  if (nonStorageChips.length <= MAX_NON_STORAGE_CARD_CHIPS) {
+    return nonStorageChips;
+  }
+  const hiddenCount = nonStorageChips.length - MAX_NON_STORAGE_CARD_CHIPS;
+  return [
+    ...nonStorageChips.slice(0, MAX_NON_STORAGE_CARD_CHIPS),
+    { label: `+${hiddenCount}`, href: itemHref },
+  ];
 }
 
 /**
