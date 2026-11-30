@@ -145,6 +145,7 @@ import {
 } from '@/lib/item-compare';
 import { catalogRowSlug, type ItemCatalogRow } from '@/lib/item-directory';
 import { masterSiblingKeyPrefix } from '@/lib/product-variant-links';
+import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import {
   formatDecimal,
@@ -1424,15 +1425,17 @@ export function buildSpecGroups(
               ? `${expertPrefix} ${formatRatingValue(exp5, locale, 1)} / ${formatDecimal(5, locale, 1)}`
               : '-';
           },
-          // On screen the expert score reads on 10, as the product page shows it.
+          // On screen the cell is stars (rendered below); this text only
+          // feeds the "differences only" check (DOS/Rate#2062).
           screenValue: (p) => {
-            const exp10 = resolveCompareExpertRating10(p);
-            return exp10 != null
-              ? `${expertPrefix} ${formatDecimal(exp10, locale, 1)}/10`
+            const exp5 = resolveCompareExpertRating5Shown(p);
+            return exp5 != null
+              ? `★ ${formatRatingValue(exp5, locale, 1)}`
               : '-';
           },
-          // Compared on the lab score on 10 the screen shows (one decimal).
-          numericValue: (p) => resolveCompareExpertRating10(p),
+          // Compared on the stars as shown (one decimal), so two products
+          // that show the same stars are a tie, not a win (#1470, #2062).
+          numericValue: (p) => resolveCompareExpertRating5Shown(p),
           higherIsBetter: true,
         },
         {
@@ -4548,10 +4551,10 @@ export default function CompareWorkspace({
                               emptyLabel={t('unratedShort')}
                             />
                             {expertRating != null && (
-                              <span className="rate-score-badge-expert">
-                                {expertPrefix}{' '}
-                                {formatDecimal(expertRating, locale, 1)}/10
-                              </span>
+                              <ExpertStarRating
+                                score10={expertRating}
+                                size="sm"
+                              />
                             )}
                           </div>
 
@@ -4848,10 +4851,18 @@ export default function CompareWorkspace({
                                       : 'text-dark'
                                   }`}
                                 >
-                                  {/* Screen-only cells: the stars, and the
-                                  lab score on 10 as the product page shows
-                                  it; exports keep renderValue (#1528). */}
-                                  {row.screenValue ? (
+                                  {/* Screen-only cells: stars for both the
+                                  buyer and the expert rating; exports keep
+                                  renderValue (#1528, #2062). */}
+                                  {row.id === 'expert_rating' ? (
+                                    <StarRating
+                                      value={resolveCompareExpertRating5Shown(
+                                        p
+                                      )}
+                                      size="sm"
+                                      emptyLabel="-"
+                                    />
+                                  ) : row.screenValue ? (
                                     row.screenValue(p)
                                   ) : row.id === 'rating_weighted' ? (
                                     <StarRating

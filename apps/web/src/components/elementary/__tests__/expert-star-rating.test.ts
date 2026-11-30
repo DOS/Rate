@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { NextIntlClientProvider } from 'next-intl';
+
+import csMessages from '../../../../locales/cs.json';
+import enMessages from '../../../../locales/en.json';
+import viMessages from '../../../../locales/vi.json';
+import ExpertStarRating from '../ExpertStarRating';
+import {
+  expertScore10ToStars5,
+  formatExpertStarsText,
+} from '../../../lib/rating-display';
+
+// DOS/Rate#2062: every rating Rate shows users is stars on a 5-star scale.
+// An expert / lab / criteria score stored on 0-10 is shown as score / 2 stars
+// next to its "Chuyên gia" / "Expert" label, never as "6.2" or "6.2/10".
+
+const catalogs = { vi: viMessages, en: enMessages, cs: csMessages } as const;
+
+const Provider = NextIntlClientProvider as unknown as React.ComponentType<{
+  locale: string;
+  messages: Record<string, unknown>;
+  timeZone: string;
+  children?: React.ReactNode;
+}>;
+
+function render(
+  locale: keyof typeof catalogs,
+  element: React.ReactElement
+): string {
+  return renderToStaticMarkup(
+    React.createElement(
+      Provider,
+      { locale, messages: catalogs[locale], timeZone: 'Asia/Ho_Chi_Minh' },
+      element
+    )
+  );
+}
+
+// The conversion: score / 2, rounded once like the buyer rating.
+assert.equal(expertScore10ToStars5(6.2), 3.1);
+assert.equal(expertScore10ToStars5(6.4), 3.2);
+assert.equal(expertScore10ToStars5(9.2), 4.6);
+assert.equal(expertScore10ToStars5(10), 5);
+assert.equal(expertScore10ToStars5(12), 5);
+assert.equal(expertScore10ToStars5(0), null);
+assert.equal(expertScore10ToStars5(-1), null);
+assert.equal(expertScore10ToStars5(null), null);
+assert.equal(expertScore10ToStars5(undefined), null);
+assert.equal(expertScore10ToStars5(Number.NaN), null);
+assert.equal(formatExpertStarsText(6.2, 'vi'), '★ 3.1');
+assert.equal(formatExpertStarsText(6.2, 'en'), '★ 3.1');
+assert.equal(formatExpertStarsText(6.2, 'cs'), '★ 3,1');
+assert.equal(formatExpertStarsText(0, 'vi'), null);
+
+// The component renders stars with the label, and no 10-point number.
+for (const [locale, label, stars, aria, forbidden] of [
+  ['vi', 'Chuyên gia', '3.1', '3.1 trên 5 sao', ['6.2', '/10']],
+  ['en', 'Expert', '3.1', '3.1 out of 5 stars', ['6.2', '/10']],
+  ['cs', 'Experti', '3,1', '3,1 z 5 hvězdiček', ['6,2', '/10']],
+] as const) {
+  const html = render(
+    locale,
+    React.createElement(ExpertStarRating, { score10: 6.2 })
+  );
+  assert.ok(
+    html.includes(`<span class="rate-expert-stars-label">${label}</span>`),
+    `${locale}: expert label kept`
+  );
+  assert.ok(html.includes('rate-stars-fill'), `${locale}: star icons`);
+  assert.ok(html.includes('role="img"'), `${locale}: one image role`);
+  assert.ok(html.includes(`data-rating="${stars}"`), `${locale}: ${stars}`);
+  assert.ok(html.includes(`aria-label="${aria}"`), `${locale}: aria label`);
+  // The star icons' SVG path data holds digits; the text is what users read.
+  const visibleHtml = html.replace(/<svg[\s\S]*?<\/svg>/g, '');
+  for (const text of forbidden) {
+    assert.equal(
+      visibleHtml.includes(text),
+      false,
+      `${locale}: shows "${text}"`
+    );
+  }
+}
+
+// No score: the badge shows the caller's text, or nothing at all.
+assert.equal(
+  render('en', React.createElement(ExpertStarRating, { score10: null })),
+  ''
+);
+const emptyHtml = render(
+  'en',
+  React.createElement(ExpertStarRating, {
+    score10: 0,
+    emptyLabel: 'Not rated by experts',
+  })
+);
+assert.ok(emptyHtml.includes('Not rated by experts'));
+assert.equal(emptyHtml.includes('rate-stars-fill'), false);
+
+// Screens use the component: no tsx file shows an expert score on 10, and the
+// old leaderboard / product card messages are gone from every locale.
+const srcDir = join(__dirname, '..', '..', '..');
+const files: string[] = [];
+const walk = (dir: string) => {
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (name === '__tests__' || name === 'node_modules') continue;
+    if (statSync(p).isDirectory()) walk(p);
+    else if (p.endsWith('.tsx')) files.push(p);
+  }
+};
+walk(srcDir);
+for (const file of files) {
+  const text = readFileSync(file, 'utf8');
+  assert.doesNotMatch(
+    text,
+    /expertScoreShort|t\('expertScore'|expertScoreBox[^;]*\/10/,
+    `${file} still prints an expert score on 10`
+  );
+  assert.doesNotMatch(
+    text,
+    /formatDecimal\(\s*(?:\w+\.)?(?:expertScore10|expertRating10|masterExpertRating10|expertRating)\b/,
+    `${file} prints an expert score as a number`
+  );
+}
+for (const [name, catalog] of Object.entries(catalogs)) {
+  const messages = catalog as unknown as Record<
+    string,
+    Record<string, unknown>
+  >;
+  assert.equal(
+    messages.leaderboard?.expertScoreShort,
+    undefined,
+    `${name}: leaderboard.expertScoreShort is unused`
+  );
+  assert.equal(
+    messages.productCard?.expertScore,
+    undefined,
+    `${name}: productCard.expertScore is unused`
+  );
+  assert.ok(
+    messages.starRating?.expertLabel,
+    `${name}: starRating.expertLabel`
+  );
+  assert.doesNotMatch(
+    String(messages.productDetail?.expertScoreHint),
+    /\b10\b/,
+    `${name}: expertScoreHint names no 10-point scale`
+  );
+}
+console.warn('expert-star-rating.test.ts passed');

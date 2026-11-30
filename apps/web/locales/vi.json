@@ -621,7 +621,6 @@
     "categoryTabsAria": "Chọn ngành hàng",
     "shortCamera": "Camera",
     "shortAnc": "Chống ồn",
-    "expertScoreShort": "Chuyên gia {score}/10",
     "preset_default": "Cân bằng mặc định",
     "preset_gaming": "Cày game & pin trâu",
     "preset_camera": "Nhiếp ảnh & quay vlog",
@@ -1515,7 +1514,7 @@
     "userScoreHint": "Trung bình có trọng số, đã lọc đánh giá ảo và spam",
     "notAvailableYet": "Chưa có",
     "expertScoreLabel": "Điểm chuyên gia",
-    "expertScoreHint": "Thang 10, chấm theo tiêu chí danh mục",
+    "expertScoreHint": "Chấm theo tiêu chí danh mục, quy ra thang 5 sao",
     "critSoundstage": "Âm trường & chất âm",
     "critDisplay": "Màn hình & hiển thị",
     "critPerformance": "Hiệu năng & nhiệt độ",
@@ -1651,7 +1650,7 @@
     "valueCalcIncludeResaleOff": "Không tính bán lại (Khấu hao 100%)",
     "valueCalcCardCostPerPointTitle": "Chi phí / 1.0 điểm JReviews",
     "valueCalcNotAvailable": "Chưa có",
-    "valueCalcCardCostPerPointSub": "Cho mỗi 1.0 điểm trên thang {score}/10",
+    "valueCalcCardCostPerPointSub": "Cho mỗi 1.0 điểm chất lượng (hiện {score})",
     "valueCalcCardCostPerPointEmpty": "Chưa đủ dữ liệu điểm JReviews",
     "valueCalcCardDailyCostTitle": "Chi phí thực tế mỗi ngày ({months}T)",
     "valueCalcPerDayUnit": "₫/ngày",
@@ -2740,7 +2739,7 @@
       "mdColModel": "Mẫu máy",
       "mdColBrand": "Hãng",
       "mdColUserRating": "Điểm người mua (/5.0)",
-      "mdColExpertScore": "Điểm chuyên gia (/10)",
+      "mdColExpertScore": "Điểm chuyên gia (sao, thang 5)",
       "mdColAuthenticReviews": "Đánh giá thật",
       "mdColMinPrice": "Giá thấp nhất (VNĐ)",
       "mdColPriceSignal": "Tín hiệu giá"
@@ -2884,11 +2883,11 @@
   "starRating": {
     "aria": "{value} trên 5 sao",
     "ariaWithCount": "{value} trên 5 sao, {countText} đánh giá",
-    "empty": "Chưa có đánh giá"
+    "empty": "Chưa có đánh giá",
+    "expertLabel": "Chuyên gia"
   },
   "productCard": {
     "noReviews": "Chưa có đánh giá",
-    "expertScore": "Chuyên gia {score}",
     "refPrice": "Giá tham khảo",
     "priceUpTo": "đến {price}",
     "sources": "{count, number} nơi bán",

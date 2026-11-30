@@ -376,7 +376,8 @@ for (const locale of ['vi', 'en'] as const) {
     t: tDetail,
   });
   assert.match(shareMd, /★ 4\.50\/5\.0 \(12 /);
-  assert.match(shareMd, /8\.4\/10/);
+  assert.match(shareMd, /★ 4\.2\b/);
+  assert.doesNotMatch(shareMd, /8\.4/);
   assert.match(shareMd, /15\.990\.000 ₫ \(3 /);
 }
 
@@ -442,8 +443,8 @@ for (const locale of ['vi', 'en'] as const) {
     `Expected Czech decimal comma buyer score in: ${csShareMd}`
   );
   assert.ok(
-    csShareMd.includes('8,4/10'),
-    `Expected Czech decimal comma expert score in: ${csShareMd}`
+    csShareMd.includes('★ 4,2'),
+    `Expected Czech decimal comma expert stars in: ${csShareMd}`
   );
   assert.ok(
     csShareMd.includes(

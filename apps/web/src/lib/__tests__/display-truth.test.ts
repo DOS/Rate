@@ -1766,7 +1766,7 @@ for (const locale of LOCALES) {
 
   if (locale === 'cs') {
     assert.ok(inspectMd.includes('★ 4,35/5,0'));
-    assert.ok(inspectMd.includes('8,5/10'));
+    assert.ok(inspectMd.includes('★ 4,3'));
     assert.ok(inspectMd.includes(`25${NBSP}000${NBSP}000${NBSP}₫`));
     assert.ok(inspectMd.includes(`29${NBSP}990${NBSP}000${NBSP}₫`));
     assert.ok(inspectMd.includes(`4${NBSP}562${NBSP}500${NBSP}₫`));
@@ -1777,7 +1777,7 @@ for (const locale of LOCALES) {
     assert.ok(!/\d\.\d{3}\.\d{3}/.test(inspectMd));
   } else {
     assert.ok(inspectMd.includes('★ 4.35/5.0'));
-    assert.ok(inspectMd.includes('8.5/10'));
+    assert.ok(inspectMd.includes('★ 4.3'));
     assert.ok(inspectMd.includes('25.000.000 ₫'));
     assert.ok(inspectMd.includes('29.990.000 ₫'));
     assert.ok(inspectMd.includes('4.562.500 ₫'));

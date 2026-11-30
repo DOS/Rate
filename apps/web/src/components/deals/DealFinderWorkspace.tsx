@@ -50,7 +50,6 @@ import {
 } from '@/lib/omnibus-price-audit';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import {
-  formatDecimal,
   formatListingPrice,
   formatNumber,
   formatPlainNumber,
@@ -59,7 +58,8 @@ import {
   sanitizeCurrencyPriceValue,
   toFormatLocale,
 } from '@/lib/locale-format';
-import { formatScoreFixed } from '@/lib/rating-display';
+import { formatExpertStarsText, formatScoreFixed } from '@/lib/rating-display';
+import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 
 interface DealFinderWorkspaceProps {
@@ -701,7 +701,7 @@ export function buildDealsMarkdown(params: {
               })}`
             : `-${formatNumber(d.spreadSavingsVnd, locale)} ₫`
           : t('samePrice');
-      return `| #${d.rank} | ${sanitizeDealFinderMarkdownCell(d.name)} | ${sanitizeDealFinderMarkdownCell(d.brand)} | **${personaStr ? `${personaStr}/5.0` : t('noScore')}** | ★ ${d.userScore5 > 0 ? formatScoreFixed(displayedScore5(d.userScore5), 1) : t('noScore')} (${d.expertScore10 != null ? `${expertPrefix} ${formatScoreFixed(d.expertScore10, 1)}/10` : t('labNoScore')}) | **${dPriceStr}** | ${dSpreadStr} | ${radarMarkdownCell(getRadarSignal(radarIndex, d.slug), locale)} |`;
+      return `| #${d.rank} | ${sanitizeDealFinderMarkdownCell(d.name)} | ${sanitizeDealFinderMarkdownCell(d.brand)} | **${personaStr ? `${personaStr}/5.0` : t('noScore')}** | ★ ${d.userScore5 > 0 ? formatScoreFixed(displayedScore5(d.userScore5), 1) : t('noScore')} (${formatExpertStarsText(d.expertScore10, locale) != null ? `${expertPrefix} ${formatExpertStarsText(d.expertScore10, locale)}` : t('labNoScore')}) | **${dPriceStr}** | ${dSpreadStr} | ${radarMarkdownCell(getRadarSignal(radarIndex, d.slug), locale)} |`;
     }),
   ];
   return lines.join('\n');
@@ -714,13 +714,6 @@ export default function DealFinderWorkspace({
 }: DealFinderWorkspaceProps) {
   const t = useTranslations('deals');
   const locale = useLocale();
-  const fmtLocale = toFormatLocale(locale);
-  const expertPrefix =
-    fmtLocale === 'vi'
-      ? 'Chuyên gia'
-      : fmtLocale === 'cs'
-        ? 'Experti'
-        : 'Expert';
   const categoryLabelId = useId();
   const personaLabelId = useId();
   const campaignLabelId = useId();
@@ -1643,11 +1636,11 @@ export default function DealFinderWorkspace({
                             size="sm"
                             emptyLabel={t('noScore')}
                           />
-                          <span className="rate-score-badge-expert">
-                            {deal.expertScore10 != null
-                              ? `${expertPrefix} ${formatDecimal(deal.expertScore10, locale, 1)}/10`
-                              : t('labNoScore')}
-                          </span>
+                          <ExpertStarRating
+                            score10={deal.expertScore10}
+                            size="sm"
+                            emptyLabel={t('labNoScore')}
+                          />
                           <RadarBadge
                             signal={dealSignal}
                             minSpreadPct={Infinity}
