@@ -46,6 +46,8 @@ test('catalog search fields are named by their visible captions', async ({
   page,
 }) => {
   await page.goto('/smartphones');
-  await expect(page.getByRole('textbox', { name: 'Từ khóa' })).toBeVisible();
+  await expect(
+    page.getByRole('textbox', { name: 'Từ khóa', exact: true })
+  ).toBeVisible();
   await expect(page.getByRole('textbox', { name: 'Hãng' })).toBeVisible();
 });
