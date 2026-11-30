@@ -3602,6 +3602,32 @@ test('RTINGS-style UseCaseWeightBar SSR, Official vs Custom Score parity & WCAG 
       compareHtml.includes(compareCopy.officialRateScoreLabel!),
       `CompareWorkspace(${locale}) keeps official Rate.vn score label visible`
     );
+    // DOS/Rate#2067: the custom (weighted) score is stars, never "x/5" text.
+    {
+      const customCells = [
+        ...compareHtml.matchAll(
+          /data-testid="compare-col-custom-score"[\s\S]*?<\/div>/g
+        ),
+      ].map((m) => m[0].replace(/<svg[\s\S]*?<\/svg>/g, ''));
+      assert.equal(customCells.length, 3);
+      assert.ok(
+        customCells.some((cell) => cell.includes('rate-stars-fill')),
+        `CompareWorkspace(${locale}) custom score column renders stars`
+      );
+      for (const cell of customCells) {
+        assert.doesNotMatch(
+          cell,
+          /\/ ?5\b/,
+          `CompareWorkspace(${locale}) custom score column has no x/5 text`
+        );
+      }
+      const customRow = compareHtml
+        .slice(compareHtml.indexOf('data-testid="compare-custom-score-row"'))
+        .split('</tr>')[0]!
+        .replace(/<svg[\s\S]*?<\/svg>/g, '');
+      assert.ok(customRow.includes('rate-stars-fill'));
+      assert.doesNotMatch(customRow, /\/ ?5\b/);
+    }
     assert.ok(
       compareHtml.includes(compareCopy.criterionNoData!),
       `CompareWorkspace(${locale}) shows criterionNoData for unrated product instead of inventing a score`
@@ -3710,6 +3736,24 @@ test('RTINGS-style UseCaseWeightBar SSR, Official vs Custom Score parity & WCAG 
       versusHtml.includes(compareCopy.yourCustomScoreLabel!),
       `VersusScoreboard(${locale}) renders Your Custom Score label`
     );
+    // DOS/Rate#2067: the custom weighted pair and its summary line are stars.
+    {
+      const banner = versusHtml
+        .slice(versusHtml.indexOf('data-testid="versus-custom-score-banner"'))
+        .split('data-testid="versus-weights-bar"')[0]!
+        .replace(/<svg[\s\S]*?<\/svg>/g, '');
+      assert.ok(
+        (banner.match(/rate-stars-fill/g) ?? []).length >= 2,
+        `VersusScoreboard(${locale}) custom score pair renders two star ratings`
+      );
+      assert.ok(banner.includes('versus-custom-score-stars'));
+      assert.doesNotMatch(
+        banner,
+        /\/ ?5\b/,
+        `VersusScoreboard(${locale}) custom score banner has no x/5 text`
+      );
+      assert.ok(banner.includes('★'), `${locale}: summary writes ★ stars`);
+    }
 
     // 4. Category-specific preset label check on Laptops ("Gaming & thermals", not phone "Gaming & battery")
     // and IEEE-754 4.31 vs 4.30 non-tie check (#1864 Round-1 review)

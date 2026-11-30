@@ -10,6 +10,7 @@ import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import WatchlistWorkspace from '@/components/watchlist/WatchlistWorkspace';
 import ClientMessages from '@/components/providers/ClientMessages';
 import { withoutSpecSheet } from '@/lib/hero-products';
+import { withFormattedDisplayName } from '@/lib/product-display-title';
 
 // Cached after the first request, refreshed every 5 minutes or when the
 // worker revalidates its cache tags (DOS/Rate#491).
@@ -55,6 +56,8 @@ export default async function WatchlistPage({
     getCachedPopulatedCategorySlugs(),
   ]);
 
+  const slimCatalogProducts = catalogProducts.map(withoutSpecSheet);
+
   return (
     <ClientMessages scope="watchlist">
       <PageShell
@@ -62,7 +65,9 @@ export default async function WatchlistPage({
         populatedCategorySlugs={populatedCategorySlugs}
       >
         <WatchlistWorkspace
-          catalogProducts={catalogProducts.map(withoutSpecSheet)}
+          catalogProducts={slimCatalogProducts.map((p) =>
+            withFormattedDisplayName(p, locale)
+          )}
           locale={locale}
         />
         <CompareTrayBar />

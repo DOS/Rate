@@ -91,6 +91,12 @@ import {
   versusHref,
 } from '@/lib/item-compare';
 import { withoutSpecSheet } from '@/lib/hero-products';
+import {
+  formatProductDisplayTitle,
+  localizedDealProductName,
+  resolveTvScreenSizeInch,
+  withFormattedDisplayName,
+} from '@/lib/product-display-title';
 import { Button } from '@/components/ui/button';
 
 // Reads searchParams, so it renders per request. The [locale] layout's
@@ -772,7 +778,7 @@ export async function CategoryCatalogContent({
         itemListElement: products.map((item, index) => ({
           '@type': 'ListItem',
           position: (page - 1) * CATALOG_PAGE_SIZE + index + 1,
-          name: item.name,
+          name: formatProductDisplayTitle(item, locale, { categorySlug }),
           url: absoluteUrl(`${basePath}/${catalogRowSlug(item)}`),
         })),
       },
@@ -1118,17 +1124,24 @@ export async function CategoryCatalogContent({
                   </div>
                 </div>
 
-                <CategoryCatalogToolbar
-                  categorySlug={categorySlug}
-                  categoryTitle={
-                    locale !== 'vi' && isCanonicalCategorySlug(categorySlug)
-                      ? schema.categoryTitle
-                      : facets.currentCategory?.name || schema.categoryTitle
-                  }
-                  products={products.map(withoutSpecSheet)}
-                  dealRadar={categoryDealRadar}
-                  itemSlugBySlug={itemSlugBySlug}
-                />
+                {(() => {
+                  const slimToolbarProducts = products.map(withoutSpecSheet);
+                  return (
+                    <CategoryCatalogToolbar
+                      categorySlug={categorySlug}
+                      categoryTitle={
+                        locale !== 'vi' && isCanonicalCategorySlug(categorySlug)
+                          ? schema.categoryTitle
+                          : facets.currentCategory?.name || schema.categoryTitle
+                      }
+                      products={slimToolbarProducts.map((p) =>
+                        withFormattedDisplayName(p, locale, { categorySlug })
+                      )}
+                      dealRadar={categoryDealRadar}
+                      itemSlugBySlug={itemSlugBySlug}
+                    />
+                  );
+                })()}
 
                 {/* Product Cards Grid (DESIGN.md v3.0 Rating & Review-First .rate-card) */}
                 {products.length === 0 ? (
@@ -1228,11 +1241,17 @@ export async function CategoryCatalogContent({
                           label: String(chip),
                         });
                       }
+                      const tvSizeInch =
+                        categorySlug === 'tvs'
+                          ? resolveTvScreenSizeInch(item)
+                          : null;
                       const screen =
                         localizeDecimalPoints(keySpecs.screen, locale) ||
-                        (item.screen_size_inch
-                          ? `${formatPlainNumber(item.screen_size_inch, locale)}"`
-                          : '');
+                        (categorySlug === 'tvs' && tvSizeInch !== null
+                          ? `${formatPlainNumber(tvSizeInch, locale)}"`
+                          : item.screen_size_inch
+                            ? `${formatPlainNumber(item.screen_size_inch, locale)}"`
+                            : '');
                       if (screen) {
                         cardSpecs.push({
                           key: 'screen',
@@ -1289,7 +1308,9 @@ export async function CategoryCatalogContent({
                               storageGb
                             )}
                             categoryPath={basePath}
-                            name={item.name}
+                            name={formatProductDisplayTitle(item, locale, {
+                              categorySlug,
+                            })}
                             brand={item.brand}
                             thumbnail={thumb ?? null}
                             tags={tags}
@@ -1391,7 +1412,7 @@ export async function CategoryCatalogContent({
                                     href={resolveRadarProductHref(g)}
                                     className="text-truncate"
                                   >
-                                    {g.productName}
+                                    {localizedDealProductName(g, locale)}
                                   </Link>
                                   <span className="rate-radar-item-meta text-truncate">
                                     <span className="rate-radar-platform">
@@ -1439,7 +1460,7 @@ export async function CategoryCatalogContent({
                                     href={resolveRadarProductHref(trap)}
                                     className="text-truncate"
                                   >
-                                    {trap.productName}
+                                    {localizedDealProductName(trap, locale)}
                                   </Link>
                                   <span className="rate-radar-item-meta text-truncate">
                                     <span className="rate-radar-platform">
@@ -1515,7 +1536,7 @@ export async function CategoryCatalogContent({
                                         href={resolveRadarProductHref(sp)}
                                         className="text-truncate"
                                       >
-                                        {sp.productName}
+                                        {localizedDealProductName(sp, locale)}
                                       </Link>
                                       <span className="rate-radar-item-meta">
                                         <span className="rate-radar-platform">

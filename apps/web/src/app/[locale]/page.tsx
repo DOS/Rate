@@ -105,6 +105,11 @@ import {
   toHeroMerchantSuggestions,
 } from '@/lib/hero-merchants';
 import { toHeroProductSuggestions } from '@/lib/hero-products';
+import {
+  formatProductDisplayTitle,
+  localizedDealProductName,
+  resolveTvScreenSizeInch,
+} from '@/lib/product-display-title';
 import ContentText from '@/components/elementary/ContentText';
 import { contentLang } from '@/lib/content-lang';
 import ClientMessages from '@/components/providers/ClientMessages';
@@ -626,7 +631,7 @@ export function HomeDealRadarBlock({
                     <li key={g.id}>
                       <div className="rate-radar-item-main">
                         <Link href={gHref} className="text-truncate">
-                          {g.productName}
+                          {localizedDealProductName(g, locale)}
                         </Link>
                         <span className="rate-radar-item-meta text-truncate">
                           <span className="rate-radar-platform">
@@ -711,7 +716,7 @@ export function HomeDealRadarBlock({
                     <li key={t.id}>
                       <div className="rate-radar-item-main">
                         <Link href={tHref} className="text-truncate">
-                          {t.productName}
+                          {localizedDealProductName(t, locale)}
                         </Link>
                         <span className="rate-radar-item-meta text-truncate">
                           <span className="rate-radar-platform">
@@ -794,7 +799,7 @@ export function HomeDealRadarBlock({
                         href={resolveRadarProductHref(s)}
                         className="text-truncate"
                       >
-                        {s.productName}
+                        {localizedDealProductName(s, locale)}
                       </Link>
                       <span className="rate-radar-item-meta">
                         <span className="rate-radar-platform">
@@ -1543,6 +1548,13 @@ export default async function Home({
                     getMasterProductCategorySlug(storedItem, catSlugById),
                     storedItem
                   );
+                  const homeCatSlug = getMasterProductCategorySlug(
+                    item,
+                    catSlugById
+                  );
+                  const displayName = formatProductDisplayTitle(item, locale, {
+                    categorySlug: homeCatSlug,
+                  });
                   const thumb = productImageUrl(item);
                   const keySpecs = item.key_specs || {};
                   const productHref = getMasterProductHref(
@@ -1552,11 +1564,27 @@ export default async function Home({
                   const rawUser = resolveCompareEffectiveUserRating(item);
                   const expertScore = resolveCompareExpertRating10(item);
                   const specs: ProductCardSpec[] = [];
-                  if (keySpecs.screen) {
+                  const tvSizeInch =
+                    homeCatSlug === 'tvs'
+                      ? resolveTvScreenSizeInch(item)
+                      : null;
+                  const screenSpecLabel = keySpecs.screen
+                    ? String(keySpecs.screen)
+                    : tvSizeInch !== null
+                      ? `${formatPlainNumber(tvSizeInch, locale)}"`
+                      : '';
+                  if (screenSpecLabel) {
                     specs.push({
                       key: 'screen',
-                      icon: <BsPhone />,
-                      label: String(keySpecs.screen),
+                      icon:
+                        homeCatSlug === 'tvs' ? (
+                          <BsTv aria-hidden="true" />
+                        ) : homeCatSlug === 'monitors' ? (
+                          <BsDisplay aria-hidden="true" />
+                        ) : (
+                          <BsPhone aria-hidden="true" />
+                        ),
+                      label: screenSpecLabel,
                     });
                   }
                   if (keySpecs.chip) {
@@ -1615,7 +1643,7 @@ export default async function Home({
                           productHref.replace(`/${catalogRowSlug(item)}`, '') ||
                           '/smartphones'
                         }
-                        name={item.name}
+                        name={displayName}
                         brand={item.brand}
                         thumbnail={thumb ?? null}
                         tags={[

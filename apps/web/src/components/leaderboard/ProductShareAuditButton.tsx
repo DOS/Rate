@@ -24,7 +24,11 @@ import {
   localizeDecimalPoints,
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
-import { formatScoreFixed, roundScore } from '@/lib/rating-display';
+import {
+  formatExpertStarsText,
+  formatScoreFixed,
+  roundScore,
+} from '@/lib/rating-display';
 import {
   buildOgTruthCardPath,
   isValidOgSlug,
@@ -210,9 +214,8 @@ export function buildShareAuditMarkdown(params: {
         })
       : params.t('shareAuditMdNoReviews');
   const expertScoreStr =
-    safeExpertScore10 != null
-      ? `${localizeDecimalPoints(formatScoreFixed(safeExpertScore10, 1), locale)}/10`
-      : params.t('shareAuditMdNoExpert');
+    formatExpertStarsText(safeExpertScore10, locale) ??
+    params.t('shareAuditMdNoExpert');
   const radarSignalLabel = params.radarSignal
     ? radarLabel(params.radarSignal, 0, locale)
     : '';

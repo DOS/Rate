@@ -14,6 +14,10 @@ Rate.vn is an independent product rating, anti-seeding review and technical audi
   - `rate-risk-danger` (rose) and `rate-brand` (brand red #d83030): seeding spam excluded, cons, fake discount alert, and the brand focal mark.
 - **No "Bootstrap rainbow soup".** Do not mix `bg-info`, `bg-warning`, `bg-primary`, `bg-success` utility fills or decorative emoji inside analytical headers. The sanctioned uses of Bootstrap status fills are the Deal Radar verdict (`bs-success`, `bs-danger`, `bs-warning-bg-subtle`) and, inside the dark scoreboard, the VS and battle badges (`bs-danger`) and rank chips (`bs-warning`).
 - **Tabular density.** Every rating (`4.9 / 5.0`), criteria score, percentage (`92% Review thật`), hardware metric (`120 Hz`, `5000 mAh`) and price uses `font-variant-numeric: tabular-nums` (`.rate-tabular`, or `.rate-mono` for identifiers).
+- **Rating display rule (hard rule, JOY 2026-12-01, DOS/Rate#2062).** Every rating Rate shows users (buyer, expert, lab, criteria, composite) is rendered as stars on a 5-star scale; never a bare number like `6.2` or `6.2/10`. 10-point numbers may exist only in stored data and the public API.
+  - Use `StarRating` (`@/components/elementary/StarRating`) for buyer, criteria and composite ratings, and `ExpertStarRating` for an expert or lab score: it keeps the "Chuyên gia" / "Expert" / "Experti" label so the stars are told apart from buyer stars.
+  - A score stored on 0-10 is shown as `score / 2` stars, rounded once like the buyer rating (`expertScore10ToStars5`, `formatExpertStarsText` in `apps/web/src/lib/rating-display.ts`). Text-only places (Markdown, OG images, verdict sentences) write `★ 3.1`.
+  - The printed value next to the stars is on the 5-star scale (`3.1`), the screen-reader label reads "3.1 trên 5 sao". No tile, bar, badge, table cell or export header shown to users uses a "/10" denominator for a rating.
 - **No legacy template artifacts.** The ListingHub template logos, brand carousels, red `bg-primary-2` banners and the Jost font are banned.
 
 ## Content fundamentals
@@ -21,7 +25,7 @@ Rate.vn is an independent product rating, anti-seeding review and technical audi
 - **Language.** Vietnamese is the default; English and Czech are full translations. Public URLs never carry a locale prefix.
 - **Voice.** Expert, evidence-led, slightly combative toward fake sales and seeding. Name the method: "Chuẩn hóa 10 nhóm thông số GSMArena & PhoneArena, phát hiện nâng khống giá gốc và lọc bình luận Seeding bằng AI."
 - **Casing.** Headings, buttons and labels use sentence case in every locale ("Thông số kỹ thuật chi tiết", "So sánh trực tiếp"). Eyebrows are uppercase via CSS, not in the string. Shopper-facing copy names what the reader gets, not internal systems, section numbers or audits.
-- **Numbers carry units and denominators.** Write `4.9 / 5.0`, `9.6 / 10`, `-18%`, `Chênh 0.12/5.0`. Never a bare score.
+- **Numbers carry units and denominators.** Write `-18%`, `Chênh 0.12/5.0`, `120 Hz`. Never a bare number where a rating belongs: see "Rating display rule" below.
 - **Punctuation.** Never use em or en dashes; use a plain hyphen `-`. Use `->` or `→` only for link arrows.
 - **CTAs are review-centric.** "Đọc & Chấm điểm Review", "Viết đánh giá 5 tiêu chí", "So sánh đối đầu", "Kiểm định Link", "Theo dõi". A merchant link is a muted "Đối chiếu nguồn ↗", never "Mua ngay".
 - **Honest empty states.** Show nothing rather than an invented rating, review count, offer count or expert score.

@@ -30,6 +30,7 @@ import {
   saleStateLabelKey,
 } from '@/lib/sale-state';
 import { productImageUrl } from '@/lib/rate-domain-core';
+import { buildLocalizedDisplayNames } from '@/lib/product-display-title';
 import { isItemModelOn } from './item-model';
 import { getCachedCatalogSlugResolution } from './item-route';
 import { ItemModelUnavailableError } from '../../lib/rate-api';
@@ -216,11 +217,13 @@ export function toItemSizePanelData(v: {
     availabilityStatus: (v.product.specifications as ProductSpecifications)
       ?.availability?.status,
   });
+  const displayNames = buildLocalizedDisplayNames(v.product);
   return {
     product: {
       id: v.product.id,
       slug: v.product.slug,
       name: v.product.name,
+      ...(displayNames ? { display_names: displayNames } : {}),
       brand: v.product.brand,
       model_key: v.product.model_key,
       image: productImageUrl(v.product),

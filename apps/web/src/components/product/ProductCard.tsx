@@ -9,7 +9,6 @@ import type { RadarSignal } from '@/lib/deal-radar';
 import { contentLang } from '@/lib/content-lang';
 import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain';
 import {
-  formatDecimal,
   formatListingPrice,
   formatPriceVnd,
   normalizePriceCurrency,
@@ -17,6 +16,7 @@ import {
 } from '@/lib/locale-format';
 import { deviceImageSrcSet } from '@/lib/device-images';
 import { resolveVariantLabelKind } from '@/lib/item-directory';
+import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -240,11 +240,7 @@ export default function ProductCard({
             emptyLabel={t('noReviews')}
           />
           {safeExpertScore != null && (
-            <span className="rate-score-badge-expert">
-              {t('expertScore', {
-                score: formatDecimal(safeExpertScore, locale, 1),
-              })}
-            </span>
+            <ExpertStarRating score10={safeExpertScore} size="sm" />
           )}
         </div>
 

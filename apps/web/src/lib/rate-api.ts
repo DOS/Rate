@@ -36,6 +36,10 @@ import { parseReviewValueTier } from '@/lib/review-value-display';
 import { listingReviewSummary } from '@/lib/analyzer-copy';
 import { countBrandsByItem } from '@/lib/item-directory';
 import { masterSiblingKeyPrefix } from '@/lib/product-variant-links';
+import {
+  buildLocalizedDisplayNames,
+  type LocalizedDisplayNames,
+} from '@/lib/product-display-title';
 import { displayedScore5 } from '@/lib/rating-display';
 import {
   EXPERT_CITATION_PUBLIC_SELECT,
@@ -3068,6 +3072,7 @@ export interface MerchantProductListing {
     id: string;
     slug: string;
     name: string;
+    display_names?: LocalizedDisplayNames;
     brand: string;
     category_slug: string;
     market_min_price: number;
@@ -4280,16 +4285,7 @@ export async function getMerchantProfileBase(
 
   const masterById = new Map<
     string,
-    {
-      id: string;
-      slug: string;
-      name: string;
-      brand: string;
-      category_slug: string;
-      market_min_price: number;
-      market_max_price: number;
-      merchant_count: number;
-    }
+    NonNullable<MerchantProductListing['master_product']>
   >();
 
   for (const m of (masterRes.data || []) as Array<{
@@ -4305,12 +4301,15 @@ export async function getMerchantProfileBase(
     max_price: number | string;
     merchant_count: number | null;
   }>) {
+    const categorySlug = getMasterProductCategorySlug(m, catSlugById);
+    const displayNames = buildLocalizedDisplayNames(m, { categorySlug });
     masterById.set(m.id, {
       id: m.id,
       slug: m.slug,
       name: m.name,
+      ...(displayNames ? { display_names: displayNames } : {}),
       brand: m.brand,
-      category_slug: getMasterProductCategorySlug(m, catSlugById),
+      category_slug: categorySlug,
       market_min_price: Number(m.min_price || 0),
       market_max_price: Number(m.max_price || 0),
       merchant_count: Number(m.merchant_count || 0),

@@ -12,7 +12,11 @@ import {
   formatNumber,
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
-import { displayedScore5, formatScoreFixed } from '@/lib/rating-display';
+import {
+  displayedScore5,
+  formatExpertStarsText,
+  formatScoreFixed,
+} from '@/lib/rating-display';
 import {
   MAX_VALID_VND_PRICE,
   getMasterProductCategorySlug,
@@ -386,9 +390,7 @@ export function buildCatalogMarkdown(
       userRating != null
         ? `${formatDecimal(displayedScore5(userRating), locale, 1)}/${formatDecimal(5, locale, 1)}`
         : t('toolbar.unratedText'),
-      expertScore10 != null
-        ? `${formatDecimal(expertScore10, locale, 1)}/10`
-        : t('toolbar.unratedText'),
+      formatExpertStarsText(expertScore10, locale) ?? t('toolbar.unratedText'),
       formatNumber(authReviews, locale),
       minPrice > 0
         ? formatListingPrice(minPrice, currency, locale, {
