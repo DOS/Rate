@@ -744,13 +744,14 @@ assert.deepEqual(brandBounds?.brands, ["L'Oreal", "Kiehl's"]);
 
 assert.equal(computeWatchlistTargetPrice(30_000, 5, 'VND'), 20_000);
 
-// 11. DOS/Rate#2021: ProductCard SSR renders /10 scaled expert score from 0..5 DB expert_rating
+// 11. DOS/Rate#2021, #2062: ProductCard SSR renders the expert score as stars
+// (score / 2 on the 5-star scale) from the 0..5 DB expert_rating, never a number on 10
 const scaledExpertScore = resolveCompareExpertRating10({ expert_rating: 4.6 });
 assert.equal(scaledExpertScore, 9.2);
-for (const [loc, expectedBadge, forbiddenRawBadge] of [
-  ['en', 'Expert 9.2', 'Expert 4.6'],
-  ['vi', 'Chuyên gia 9.2', 'Chuyên gia 4.6'],
-  ['cs', 'Experti 9,2', 'Experti 4,6'],
+for (const [loc, expectedLabel, expectedStars, forbiddenNumbers] of [
+  ['en', 'Expert', '4.6', ['9.2', '/10']],
+  ['vi', 'Chuyên gia', '4.6', ['9.2', '/10']],
+  ['cs', 'Experti', '4,6', ['9,2', '/10']],
 ] as const) {
   const expertCardHtml = renderToStaticMarkup(
     React.createElement(
@@ -779,17 +780,31 @@ for (const [loc, expectedBadge, forbiddenRawBadge] of [
       })
     )
   );
+  const expertBadgeHtml = expertCardHtml.slice(
+    expertCardHtml.indexOf('rate-score-badge-expert')
+  );
   assert.ok(
-    expertCardHtml.includes(
-      `<span class="rate-score-badge-expert">${expectedBadge}</span>`
+    expertBadgeHtml.includes(
+      `<span class="rate-expert-stars-label">${expectedLabel}</span>`
     ),
-    `${loc}: ProductCard must render scaled /10 badge "${expectedBadge}"`
+    `${loc}: ProductCard must keep the expert label "${expectedLabel}"`
   );
-  assert.equal(
-    expertCardHtml.includes(forbiddenRawBadge),
-    false,
-    `${loc}: ProductCard must not render unscaled /5 badge "${forbiddenRawBadge}"`
+  assert.ok(
+    expertBadgeHtml.includes(`data-rating="${expectedStars}"`),
+    `${loc}: ProductCard must render the expert score as ${expectedStars} stars`
   );
+  assert.ok(
+    expertBadgeHtml.includes('role="img"') &&
+      expertBadgeHtml.includes('rate-stars-fill'),
+    `${loc}: ProductCard expert score must be the star component`
+  );
+  for (const forbidden of forbiddenNumbers) {
+    assert.equal(
+      expertBadgeHtml.includes(forbidden),
+      false,
+      `${loc}: ProductCard must not render the 10-point number "${forbidden}"`
+    );
+  }
 }
 
 const zeroExpertCardHtml = renderToStaticMarkup(

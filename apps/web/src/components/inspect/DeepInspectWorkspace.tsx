@@ -20,7 +20,11 @@ import {
   type OmnibusPriceAuditResult,
   type OmnibusVerdictTranslator,
 } from '@/lib/omnibus-price-audit';
-import { formatScoreFixed, roundScore } from '@/lib/rating-display';
+import {
+  formatExpertStarsText,
+  formatScoreFixed,
+  roundScore,
+} from '@/lib/rating-display';
 import AnalyzerText from '@/components/reviews/AnalyzerText';
 import ExportMenu from '@/components/elementary/ExportMenu';
 import { Badge } from '@/components/ui/badge';
@@ -103,6 +107,7 @@ import {
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
+import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 
 const INSPECT_CONTROL_CHARS_RE = /\p{Cc}+/gu;
@@ -967,7 +972,7 @@ export function buildInspectAuditMarkdown(params: {
               : t('userNoScore')
           }${
             hasShownExpertRating10
-              ? ` | ${t('mdExpertScore')}: ${formatPlainNumber(formatScoreFixed(clampedExpertRating10, 1), locale)}/10`
+              ? ` | ${t('mdExpertScore')}: ${formatExpertStarsText(clampedExpertRating10, locale)}`
               : ''
           } ${t('verifiedReviewsCount', { count: safeReviewCount })}`,
           `- **${t('mdPriceSignal')}:** ${radarMarkdownCell(radarSignal, locale)}`,
@@ -2555,15 +2560,11 @@ export default function DeepInspectWorkspace({
                         size="sm"
                         emptyLabel={t('userNoScore')}
                       />
-                      <span className="rate-score-badge-expert">
-                        <span>
-                          {t('expertLabel')}{' '}
-                          {masterExpertRating10 != null &&
-                          masterExpertRating10 > 0
-                            ? `${formatDecimal(masterExpertRating10, locale, 1)}/10`
-                            : t('expertNoScore')}
-                        </span>
-                      </span>
+                      <ExpertStarRating
+                        score10={masterExpertRating10}
+                        size="sm"
+                        emptyLabel={`${t('expertLabel')} ${t('expertNoScore')}`}
+                      />
                       <RadarBadge signal={radarSignal} />
                     </div>
                     <Button variant="primary" size="sm" wrap asChild>

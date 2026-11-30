@@ -621,7 +621,6 @@
     "categoryTabsAria": "Vyberte kategorii",
     "shortCamera": "Foto",
     "shortAnc": "ANC",
-    "expertScoreShort": "Expert {score}/10",
     "preset_default": "Vyvážený výchozí",
     "preset_gaming": "Hraní her a výdrž",
     "preset_camera": "Fotoaparát a vlog",
@@ -1515,7 +1514,7 @@
     "userScoreHint": "Vážený průměr bez falešných a spamových recenzí",
     "notAvailableYet": "Není",
     "expertScoreLabel": "Expertní skóre",
-    "expertScoreHint": "Z 10, hodnoceno podle kritérií kategorie",
+    "expertScoreHint": "Hodnoceno podle kritérií kategorie, zobrazeno na škále 5 hvězdiček",
     "critSoundstage": "Zvukový projev a kvalita",
     "critDisplay": "Displej a zobrazení",
     "critPerformance": "Výkon a teploty",
@@ -1651,7 +1650,7 @@
     "valueCalcIncludeResaleOff": "Bez odprodeje (100% odpis)",
     "valueCalcCardCostPerPointTitle": "Cena / 1,0 bodu JReviews",
     "valueCalcNotAvailable": "N/A",
-    "valueCalcCardCostPerPointSub": "Za 1,0 bodu na škále {score}/10",
+    "valueCalcCardCostPerPointSub": "Za 1,0 bodu kvality (nyní {score})",
     "valueCalcCardCostPerPointEmpty": "Nedostatek dat JReviews",
     "valueCalcCardDailyCostTitle": "Čisté denní náklady ({months}M)",
     "valueCalcPerDayUnit": "₫/den",
@@ -2740,7 +2739,7 @@
       "mdColModel": "Model",
       "mdColBrand": "Značka",
       "mdColUserRating": "Hodnocení kupujících (/5,0)",
-      "mdColExpertScore": "Hodnocení expertů (/10)",
+      "mdColExpertScore": "Hodnocení expertů (hvězdy, škála 5)",
       "mdColAuthenticReviews": "Skutečné recenze",
       "mdColMinPrice": "Nejnižší cena (VND)",
       "mdColPriceSignal": "Cenový signál"
@@ -2884,11 +2883,11 @@
   "starRating": {
     "aria": "{value} z 5 hvězdiček",
     "ariaWithCount": "{value} z 5 hvězdiček, {countText} hodnocení",
-    "empty": "Zatím bez hodnocení"
+    "empty": "Zatím bez hodnocení",
+    "expertLabel": "Experti"
   },
   "productCard": {
     "noReviews": "Zatím bez recenzí",
-    "expertScore": "Experti {score}",
     "refPrice": "Orientační cena",
     "priceUpTo": "až {price}",
     "sources": "{count, plural, one {# prodejce} few {# prodejci} other {# prodejců}}",

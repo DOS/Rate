@@ -29,7 +29,11 @@ import {
   resolveListingUnitSuffix,
   sanitizeCurrencyPriceValue,
 } from './locale-format';
-import { displayedScore5, formatScoreFixed } from './rating-display';
+import {
+  displayedScore5,
+  formatExpertStarsText,
+  formatScoreFixed,
+} from './rating-display';
 import { MAX_VALID_VND_PRICE } from './rate-domain';
 import { resolveListingPriceCurrency } from './rate-domain-core';
 
@@ -653,7 +657,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
         : 'Đang theo dõi biến động lịch sử giá độc lập',
     bayesianPill: (score) => `${score} / 5 sao (Bayes)`,
     unratedPill: 'Chưa đủ đánh giá',
-    expertPill: (score) => `Chuyên gia ${score} / 10`,
+    expertPill: (score) => `Chuyên gia ${score}`,
     authenticPctPill: (pct, count) =>
       `${pct}% đánh giá thật (${count} mẫu 6 trục v2)`,
     collectingReviewsPill: 'Đang lọc đánh giá thật (6 trục v2)',
@@ -727,7 +731,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
         : 'Independent historical price tracking active',
     bayesianPill: (score) => `${score} / 5 stars (Bayes)`,
     unratedPill: 'Not enough ratings yet',
-    expertPill: (score) => `Expert ${score} / 10`,
+    expertPill: (score) => `Expert ${score}`,
     authenticPctPill: (pct, count) =>
       `${pct}% genuine reviews (${count} v2 6-axis)`,
     collectingReviewsPill: 'AI 6-axis review filter active',
@@ -802,7 +806,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
         : 'Nezávislé sledování cenové historie',
     bayesianPill: (score) => `${score} / 5 hvězd (Bayes)`,
     unratedPill: 'Zatím málo hodnocení',
-    expertPill: (score) => `Experti ${score} / 10`,
+    expertPill: (score) => `Experti ${score}`,
     authenticPctPill: (pct, count) =>
       `${pct} % pravých recenzí (${count} 6osých v2)`,
     collectingReviewsPill: 'Aktivní 6osý filtr falešných recenzí',
@@ -1066,16 +1070,9 @@ function renderProductCardElement(
     ? copy.bayesianPill(userScoreStr)
     : copy.unratedPill;
 
-  const rawExpert =
-    data.expertScore10 != null && Number.isFinite(data.expertScore10)
-      ? Math.min(10, Math.max(0, data.expertScore10))
-      : 0;
-  const expertLabel =
-    rawExpert > 0
-      ? copy.expertPill(
-          localizeDecimalPoints(formatScoreFixed(rawExpert, 1), locale)
-        )
-      : '';
+  // Stars on the 5-star scale, never the stored 0-10 number (DOS/Rate#2062).
+  const expertStars = formatExpertStarsText(data.expertScore10, locale);
+  const expertLabel = expertStars ? copy.expertPill(expertStars) : '';
 
   const authCount = clampSafeCount(data.authenticReviews);
   const filtCount = clampSafeCount(data.filteredReviews);

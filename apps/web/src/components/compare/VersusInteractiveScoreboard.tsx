@@ -73,6 +73,7 @@ import {
   type VersusOverallScoreSource,
 } from '@/lib/versus-score';
 import RadarBadge from '@/components/radar/RadarBadge';
+import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import { useDealRadarIndex } from '@/components/radar/use-deal-radar';
 import {
@@ -81,7 +82,6 @@ import {
   formatPercent,
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
-  toFormatLocale,
 } from '@/lib/locale-format';
 import {
   displayedScore5,
@@ -301,13 +301,6 @@ export default function VersusInteractiveScoreboard({
   const tStars = useTranslations('starRating');
   const hookLocale = useLocale();
   const locale = localeProp || hookLocale;
-  const fmtLocale = toFormatLocale(locale);
-  const expertPrefix =
-    fmtLocale === 'vi'
-      ? 'Chuyên gia'
-      : fmtLocale === 'cs'
-        ? 'Experti'
-        : 'Expert';
   // A side with no score reads like its stars, not "0.0" (DOS/Rate#1545).
   const summaryScore = (score: number): string =>
     score > 0 ? formatRatingValue(score, locale) : tStars('empty');
@@ -1303,11 +1296,11 @@ export default function VersusInteractiveScoreboard({
             <div className="d-flex mt-1 flex-wrap gap-2">
               <StarRating value={overallResult.finalA} />
               {expertSourceBadge(overallResult.sourceA, scoreA.name, 'a')}
-              <span className="rate-score-badge-expert">
-                {scoreA.expertScore10 != null
-                  ? `${expertPrefix} ${formatDecimal(scoreA.expertScore10, locale, 1)}/10`
-                  : t('labScorePending')}
-              </span>
+              <ExpertStarRating
+                score10={scoreA.expertScore10}
+                size="sm"
+                emptyLabel={t('labScorePending')}
+              />
             </div>
           </div>
           <div className="col-2 text-center">
@@ -1325,11 +1318,11 @@ export default function VersusInteractiveScoreboard({
             <div className="d-flex justify-content-end mt-1 flex-wrap gap-2">
               <StarRating value={overallResult.finalB} />
               {expertSourceBadge(overallResult.sourceB, scoreB.name, 'b')}
-              <span className="rate-score-badge-expert">
-                {scoreB.expertScore10 != null
-                  ? `${expertPrefix} ${formatDecimal(scoreB.expertScore10, locale, 1)}/10`
-                  : t('labScorePending')}
-              </span>
+              <ExpertStarRating
+                score10={scoreB.expertScore10}
+                size="sm"
+                emptyLabel={t('labScorePending')}
+              />
             </div>
           </div>
         </div>
@@ -1367,9 +1360,11 @@ export default function VersusInteractiveScoreboard({
                       aWins ? 'text-success' : 'text-white-50'
                     }`}
                   >
-                    {row.aVal != null
-                      ? `${formatRatingValue(row.aVal, locale, 1)}/5`
-                      : noData}{' '}
+                    <StarRating
+                      value={row.aVal}
+                      size="sm"
+                      emptyLabel={noData}
+                    />{' '}
                     {aWins ? '✓' : ''}
                   </span>
                   <div
@@ -1416,9 +1411,11 @@ export default function VersusInteractiveScoreboard({
                     }`}
                   >
                     {bWins ? '✓ ' : ''}
-                    {row.bVal != null
-                      ? `${formatRatingValue(row.bVal, locale, 1)}/5`
-                      : noData}
+                    <StarRating
+                      value={row.bVal}
+                      size="sm"
+                      emptyLabel={noData}
+                    />
                   </span>
                 </div>
               </div>

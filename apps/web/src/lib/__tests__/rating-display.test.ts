@@ -149,9 +149,9 @@ assert.ok(
   )
 );
 
-// The compare table: the screen shows the expert score on 10 and the "only
-// differences" filter reads that same text, while the CSV/JSON export keeps
-// "<Expert> x / 5.0" (Codex, PR #1534; localized expert prefix #2007/#2009).
+// The compare table: the screen shows the expert score as stars (DOS/Rate#2062)
+// and the "only differences" filter reads that same text, while the CSV/JSON
+// export keeps "<Expert> x / 5.0" (Codex, PR #1534; localized prefix #2007/#2009).
 void (async () => {
   const { buildSpecGroups } =
     await import('../../components/compare/CompareWorkspace');
@@ -168,36 +168,34 @@ void (async () => {
   assert.equal(row.renderValue(product(4.51)), 'Chuyên gia 4.5 / 5.0');
   assert.equal(row.renderValue(product(4.35)), 'Chuyên gia 4.4 / 5.0');
   assert.equal(row.renderValue(product(4.345)), 'Chuyên gia 4.3 / 5.0');
-  assert.equal(row.screenValue?.(product(4.51)), 'Chuyên gia 9.0/10');
-  assert.equal(row.screenValue?.(product(4.54)), 'Chuyên gia 9.1/10');
-  const rowEn = buildSpecGroups(t, 'en')
-    .flatMap((g) => g.rows)
-    .find((r) => r.id === 'expert_rating')!;
-  assert.equal(rowEn.screenValue?.(product(4.51)), 'Expert 9.0/10');
-  const rowCs = buildSpecGroups(t, 'cs')
-    .flatMap((g) => g.rows)
-    .find((r) => r.id === 'expert_rating')!;
-  assert.equal(rowCs.screenValue?.(product(4.51)), 'Experti 9,0/10');
-  const rowViRegional = buildSpecGroups(t, 'vi-VN')
-    .flatMap((g) => g.rows)
-    .find((r) => r.id === 'expert_rating')!;
-  assert.equal(rowViRegional.screenValue?.(product(4.51)), 'Chuyên gia 9.0/10');
-  const rowCsRegional = buildSpecGroups(t, 'cs-CZ')
-    .flatMap((g) => g.rows)
-    .find((r) => r.id === 'expert_rating')!;
-  assert.equal(rowCsRegional.screenValue?.(product(4.51)), 'Experti 9,0/10');
+  assert.equal(row.screenValue?.(product(4.51)), '★ 4.5');
+  assert.equal(row.screenValue?.(product(4.54)), '★ 4.5');
+  assert.equal(row.screenValue?.(product(4.35)), '★ 4.4');
+  for (const [loc, expected] of [
+    ['en', '★ 4.5'],
+    ['cs', '★ 4,5'],
+    ['vi-VN', '★ 4.5'],
+    ['cs-CZ', '★ 4,5'],
+  ] as const) {
+    const localeRow = buildSpecGroups(t, loc)
+      .flatMap((g) => g.rows)
+      .find((r) => r.id === 'expert_rating')!;
+    assert.equal(localeRow.screenValue?.(product(4.51)), expected, loc);
+  }
   const rowDefault = buildSpecGroups(t)
     .flatMap((g) => g.rows)
     .find((r) => r.id === 'expert_rating')!;
-  assert.equal(rowDefault.screenValue?.(product(4.51)), 'Chuyên gia 9.0/10');
-  // The best mark compares what the screen shows (#1470): 4.51 and 4.52 both
-  // read "Chuyên gia 9.0/10", so neither is best.
-  assert.equal(row.numericValue?.(product(4.51)), 9);
+  assert.equal(rowDefault.screenValue?.(product(4.51)), '★ 4.5');
+  // No expert score on screen reads as a 10-point number any more.
+  assert.doesNotMatch(row.screenValue?.(product(4.51)) ?? '', /\/ ?10/);
+  // The best mark compares what the screen shows (#1470): 4.51 and 4.54 both
+  // show 4.5 stars, so neither is best.
+  assert.equal(row.numericValue?.(product(4.51)), 4.5);
   assert.equal(
     row.numericValue?.(product(4.51)),
-    row.numericValue?.(product(4.52))
+    row.numericValue?.(product(4.54))
   );
-  assert.equal(row.numericValue?.(product(4.54)), 9.1);
+  assert.equal(row.numericValue?.(product(4.56)), 4.6);
 
   // The buyer rating row: iPhone 15 at 4.892 and iPhone 16 at 4.87 both show
   // 4.9 on /compare, so neither gets the best mark (#1470).
@@ -611,9 +609,14 @@ void (async () => {
       'formatRatingValue(liveScores.user, locale, 2)'
     )
   );
+  // The criteria rows and the expert box are stars, not "x/5" or "x/10" text
+  // (DOS/Rate#2062).
+  assert.ok(
+    scorePrintSources['smartphones/[slug]/page.tsx'].includes('value={val}')
+  );
   assert.ok(
     scorePrintSources['smartphones/[slug]/page.tsx'].includes(
-      'formatRatingValue(val, locale, 1)}/5'
+      'expertScore10ToStars5(expertRating10)'
     )
   );
 

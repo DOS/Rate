@@ -30,6 +30,7 @@ import {
   formatPriceVnd,
 } from '@/lib/locale-format';
 import ContentText from '@/components/elementary/ContentText';
+import { formatExpertStarsText } from '@/lib/rating-display';
 import StarRating from '@/components/elementary/StarRating';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -410,7 +411,7 @@ export default function ProductValueCalculator({
               price: formatNumber(metrics.safeMinPrice, locale),
               score:
                 metrics.combined10 > 0
-                  ? `${formatPlainNumber(metrics.combined10, locale)}/10`
+                  ? (formatExpertStarsText(metrics.combined10, locale) ?? '')
                   : t('valueCalcNoScoreYet'),
             })}
           </p>
@@ -485,7 +486,8 @@ export default function ProductValueCalculator({
             <div className="small text-secondary">
               {metrics.combined10 > 0
                 ? t('valueCalcCardCostPerPointSub', {
-                    score: formatPlainNumber(metrics.combined10, locale),
+                    score:
+                      formatExpertStarsText(metrics.combined10, locale) ?? '',
                   })
                 : t('valueCalcCardCostPerPointEmpty')}
             </div>
