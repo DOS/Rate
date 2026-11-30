@@ -1252,20 +1252,20 @@ export default function VersusInteractiveScoreboard({
                   {customWeightedPair.isTie
                     ? t('customWinnerTie', {
                         preset: activePresetTitle,
-                        score: formatRatingValue(
+                        score: `★ ${formatRatingValue(
                           customWeightedPair.leadScore5,
                           locale,
                           2
-                        ),
+                        )}`,
                       })
                     : t('customWinnerSummary', {
                         preset: activePresetTitle,
                         winner: customWeightedPair.leadName,
-                        score: formatRatingValue(
+                        score: `★ ${formatRatingValue(
                           customWeightedPair.leadScore5,
                           locale,
                           2
-                        ),
+                        )}`,
                         delta: formatRatingValue(
                           customWeightedPair.delta5,
                           locale,
@@ -1274,11 +1274,23 @@ export default function VersusInteractiveScoreboard({
                       })}
                 </span>
               </div>
-              <div className="rate-tabular small text-warning fw-bold">
-                {scoreA.name}:{' '}
-                {formatRatingValue(customWeightedPair.scoreA5, locale, 2)}/5 •{' '}
-                {scoreB.name}:{' '}
-                {formatRatingValue(customWeightedPair.scoreB5, locale, 2)}/5
+              <div
+                data-testid="versus-custom-score-stars"
+                className="rate-tabular d-flex align-items-center flex-wrap gap-2 small text-warning fw-bold"
+              >
+                <span>{scoreA.name}:</span>
+                <StarRating
+                  value={customWeightedPair.scoreA5}
+                  digits={2}
+                  size="sm"
+                />
+                <span aria-hidden="true">•</span>
+                <span>{scoreB.name}:</span>
+                <StarRating
+                  value={customWeightedPair.scoreB5}
+                  digits={2}
+                  size="sm"
+                />
               </div>
             </div>
           )}

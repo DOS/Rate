@@ -477,9 +477,9 @@
     "officialRateScoreLabel": "Oficiální skóre Rate.vn",
     "yourCustomScoreLabel": "Vaše vlastní skóre",
     "officialScoreKeepNote": "Oficiální skóre Rate.vn zůstává beze změny vedle vašeho vlastního skóre.",
-    "customWinnerSummary": "Podle {preset}: vede {winner} ({score}/5, náskok +{delta})",
+    "customWinnerSummary": "Podle {preset}: vede {winner} ({score}, náskok +{delta})",
     "customWinnerSingle": "Podle {preset}: vede {winner} ({score}/5)",
-    "customWinnerTie": "Podle {preset}: vedoucí modely mají shodné skóre ({score}/5)"
+    "customWinnerTie": "Podle {preset}: vedoucí modely mají shodné skóre ({score})"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Hodnocení kritérií od recenzentů nebo expertů",
