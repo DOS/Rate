@@ -477,9 +477,9 @@
     "officialRateScoreLabel": "Điểm chuẩn Rate.vn",
     "yourCustomScoreLabel": "Điểm theo trọng số bạn chọn",
     "officialScoreKeepNote": "Điểm chuẩn Rate.vn luôn giữ nguyên bên cạnh điểm theo trọng số bạn chọn.",
-    "customWinnerSummary": "Theo {preset}: {winner} dẫn đầu ({score}/5, hơn +{delta})",
+    "customWinnerSummary": "Theo {preset}: {winner} dẫn đầu ({score}, hơn +{delta})",
     "customWinnerSingle": "Theo {preset}: {winner} dẫn đầu ({score}/5)",
-    "customWinnerTie": "Theo {preset}: các mẫu dẫn đầu ngang điểm ({score}/5)"
+    "customWinnerTie": "Theo {preset}: các mẫu dẫn đầu ngang điểm ({score})"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Điểm tiêu chí từ người review hoặc chuyên gia",

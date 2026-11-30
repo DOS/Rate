@@ -4581,9 +4581,16 @@ export default function CompareWorkspace({
                                       : 'bg-light text-dark'
                                   }`}
                                 >
-                                  {customVal !== null
-                                    ? `${t('yourCustomScoreLabel')}: ★ ${formatRatingValue(customVal, locale, 2)}/5`
-                                    : `${t('yourCustomScoreLabel')}: ${t('criterionNoData')}`}
+                                  {t('yourCustomScoreLabel')}:{' '}
+                                  {customVal !== null ? (
+                                    <StarRating
+                                      value={customVal}
+                                      digits={2}
+                                      size="sm"
+                                    />
+                                  ) : (
+                                    t('criterionNoData')
+                                  )}
                                   {isCustomWinner && (
                                     <Badge variant="success" className="ms-1">
                                       {t('bestBadge')}
@@ -4724,9 +4731,15 @@ export default function CompareWorkspace({
                                 : 'text-secondary'
                           }`}
                         >
-                          {customVal !== null
-                            ? `★ ${formatRatingValue(customVal, locale, 2)} / 5`
-                            : t('criterionNoData')}
+                          {customVal !== null ? (
+                            <StarRating
+                              value={customVal}
+                              digits={2}
+                              size="sm"
+                            />
+                          ) : (
+                            t('criterionNoData')
+                          )}
                           {isCustomWinner && (
                             <Badge variant="success" className="ms-1">
                               {t('bestBadge')}

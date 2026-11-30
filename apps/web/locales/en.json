@@ -477,9 +477,9 @@
     "officialRateScoreLabel": "Rate.vn score",
     "yourCustomScoreLabel": "Your custom score",
     "officialScoreKeepNote": "The official Rate.vn score stays unchanged beside your custom score.",
-    "customWinnerSummary": "Under {preset}: {winner} leads ({score}/5, +{delta} ahead)",
+    "customWinnerSummary": "Under {preset}: {winner} leads ({score}, +{delta} ahead)",
     "customWinnerSingle": "Under {preset}: {winner} leads ({score}/5)",
-    "customWinnerTie": "Under {preset}: leading models are tied ({score}/5)"
+    "customWinnerTie": "Under {preset}: leading models are tied ({score})"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Criterion scores from reviewers or experts",
