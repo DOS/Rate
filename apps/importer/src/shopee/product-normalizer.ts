@@ -954,7 +954,7 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
     return 'earbuds';
   }
   if (
-    /apple\s*watch|galaxy\s*watch|cmf\s*(?:by\s*nothing\s*)?watch|\bgarmin\b|forerunner|fenix|venu|vivo(?:active|smart|move|fit|sport|life)|watch\s*(?:ultra|series|gt|fit|se)|đồng\s*hồ\s*thông\s*minh|vòng\s*(?:đeo\s*)?tay\s*thông\s*minh|smartwatch|amazfit|coros/i.test(
+    /apple\s*watch|galaxy\s*watch|huawei[\s-]{0,2}watch|cmf\s*(?:by\s*nothing\s*)?watch|\bgarmin\b|forerunner|fenix|venu|vivo(?:active|smart|move|fit|sport|life)|watch\s*(?:ultra|series|gt|fit|se)|đồng\s*hồ\s*thông\s*minh|vòng\s*(?:đeo\s*)?tay\s*thông\s*minh|smartwatch|amazfit|coros/i.test(
       t
     )
   ) {
@@ -964,7 +964,7 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
   // Legion R monitor models do not collide with laptop series names (DOS/Rate#1976).
   // All repetitions are strictly bounded to prevent polynomial ReDoS (CodeQL).
   const isNonMonitorItem =
-    /(?<![\p{L}\d])(?:điện[\s-]{0,2}thoại|dien[\s-]{0,2}thoai|smartphone|iphone|ipad|macbook|máy[\s-]{0,2}tính[\s-]{0,2}(?:xách[\s-]{0,2}tay|bảng)|may[\s-]{0,2}tinh[\s-]{0,2}(?:xach[\s-]{0,2}tay|bang)|ultrabook|tablet|rog[\s-]{0,2}(?:zephyrus|flow|strix(?![\s-]{0,2}(?:(?:oled|qd[\s-]{0,2}oled)[\s-]{0,2})?xg))|tuf[\s-]{0,2}(?:gaming[\s-]{0,2}(?:a\d{2}|f\d{2}|dash)|dash[\s-]{0,2}f\d{2})|legion[\s-]{0,2}(?:[579]i?|pro|slim|go|s\d{1,2}i?|[ry][79]\d{3}[a-z]?)|predator[\s-]{0,2}(?:helios|triton)|nitro[\s-]{0,2}(?:5|16|17|v(?![a-z])(?:[\s-]{0,2}\d{1,2})?)|xps[\s-]{0,2}\d{2}|(?<!rog[\s-])swift[\s-]{0,2}(?:go|edge|x[\s-]{0,2}1[46]|(?:1|3|5|7|14|16)(?![\p{L}\d]|"|''))|proart[\s-]{0,2}(?:p\d{2}|px\d{2}|pz\d{2}|studiobook)|omen[\s-]{0,2}1[4-7][a-z]?|zenbook|vivo[\s-]{0,2}book|thinkpad|ideapad|inspiron|latitude|vostro|pavilion|envy|elitebook|probook|victus|katana|cyborg|stealth|raider|razer[\s-]{0,2}blade|lg[\s-]{0,2}gram(?![\s-]{0,2}\+view)|surface[\s-]{0,2}(?:laptop|pro|book|go)|ryzen[\s-]{0,2}ai|core[\s-]{0,2}i[3579]|core[\s-]{0,2}ultra|geforce[\s-]{0,2}rtx|rtx[\s-]{0,2}\d{4}|máy[\s-]{0,2}lọc[\s-]{0,2}(?:không[\s-]{0,2})?khí|may[\s-]{0,2}loc[\s-]{0,2}(?:khong[\s-]{0,2})?khi|air[\s-]{0,2}purifier|máy[\s-]{0,2}giặt|may[\s-]{0,2}giat|tủ[\s-]{0,2}lạnh|tu[\s-]{0,2}lanh|điều[\s-]{0,2}hòa|điều[\s-]{0,2}hoà|dieu[\s-]{0,2}hoa|máy[\s-]{0,2}lạnh|may[\s-]{0,2}lanh|tivi|smart[\s-]{0,2}tv|google[\s-]{0,2}tv|android[\s-]{0,2}tv|4k[\s-]{0,2}tv|8k[\s-]{0,2}tv|uhd[\s-]{0,2}tv|mini[\s-]{0,2}led[\s-]{0,2}tv|oled[\s-]{0,2}tv|qled[\s-]{0,2}tv|bravia|galaxy[\s-]{0,2}(?:s\d{1,3}|z[\s-]{0,2}fold|z[\s-]{0,2}flip|z[\s-]{0,2}\d|a\d{1,3}|m\d{1,3}|tab|watch|buds)|xiaomi[\s-]{0,2}1\d[a-z]?(?![\s-]{0,2}(?:inch|in(?![\p{L}\d])|"|''|″))|redmi|poco|oneplus|pixel[\s-]{0,2}\d|honor[\s-]{0,2}magic|oppo|vivo(?![\s-]{0,2}(?:view|display))|realme|matepad|xiaomi[\s-]{0,2}pad|redmi[\s-]{0,2}pad|garmin|apple[\s-]{0,2}watch|galaxy[\s-]{0,2}watch|amazfit|jbl[\s-]{0,2}tour|smartwatch|đồng[\s-]{0,2}hồ|tai[\s-]{0,2}nghe|airpods|earbuds?|sạc[\s-]{0,2}dự[\s-]{0,2}phòng|sac[\s-]{0,2}du[\s-]{0,2}phong|pin[\s-]{0,2}dự[\s-]{0,2}phòng|pin[\s-]{0,2}du[\s-]{0,2}phong|power[\s-]{0,2}bank|màn[\s-]{0,2}hình[\s-]{0,2}android|man[\s-]{0,2}hinh[\s-]{0,2}android|dvd[\s-]{0,2}android|carplay|zestech|gotech|oledpro|bravigo|máy[\s-]{0,2}ảnh|may[\s-]{0,2}anh|ô[\s-]{0,2}tô|o[\s-]{0,2}to|xe[\s-]{0,2}hơi|xe[\s-]{0,2}hoi|android[\s-]{0,2}box|thay[\s-]{0,2}màn[\s-]{0,2}hình|thay[\s-]{0,2}man[\s-]{0,2}hinh|màn[\s-]{0,2}hình[\s-]{0,2}(?:thay[\s-]{0,2}thế|thay[\s-]{0,2}the|zin|bóc[\s-]{0,2}máy|boc[\s-]{0,2}may|linh[\s-]{0,2}kiện|linh[\s-]{0,2}kien|điện[\s-]{0,2}thoại|dien[\s-]{0,2}thoai|laptop|iphone|ipad)|man[\s-]{0,2}hinh[\s-]{0,2}(?:thay[\s-]{0,2}the|zin|boc[\s-]{0,2}may|linh[\s-]{0,2}kien|dien[\s-]{0,2}thoai|laptop|iphone|ipad)|ép[\s-]{0,2}kính|ep[\s-]{0,2}kinh|giá[\s-]{0,2}treo|gia[\s-]{0,2}treo|tay[\s-]{0,2}(?:đỡ|do|nâng|nang)|arm[\s-]{0,2}màn[\s-]{0,2}hình|arm[\s-]{0,2}man[\s-]{0,2}hinh|chân[\s-]{0,2}đế[\s-]{0,2}rời|chan[\s-]{0,2}de[\s-]{0,2}roi|dán[\s-]{0,2}màn[\s-]{0,2}hình|dan[\s-]{0,2}man[\s-]{0,2}hinh|kính[\s-]{0,2}cường[\s-]{0,2}lực|kinh[\s-]{0,2}cuong[\s-]{0,2}luc|miếng[\s-]{0,2}dán|mieng[\s-]{0,2}dan|tấm[\s-]{0,2}bảo[\s-]{0,2}vệ|tam[\s-]{0,2}bao[\s-]{0,2}ve|đèn[\s-]{0,2}treo[\s-]{0,2}màn[\s-]{0,2}hình|den[\s-]{0,2}treo[\s-]{0,2}man[\s-]{0,2}hinh|monitor[\s-]{0,2}(?:arm|mount|stand|light[\s-]{0,2}bar|riser|hood|protector|cable)|screen[\s-]{0,2}protectors?|baby[\s-]{0,2}monitor|blood[\s-]{0,2}pressure[\s-]{0,2}monitor|heart[\s-]{0,2}rate[\s-]{0,2}monitor|máy[\s-]{0,2}đo[\s-]{0,2}huyết[\s-]{0,2}áp|may[\s-]{0,2}do[\s-]{0,2}huyet[\s-]{0,2}ap)(?![\p{L}\d])/iu.test(
+    /(?<![\p{L}\d])(?:điện[\s-]{0,2}thoại|dien[\s-]{0,2}thoai|smartphone|iphone|ipad|macbook|máy[\s-]{0,2}tính[\s-]{0,2}(?:xách[\s-]{0,2}tay|bảng)|may[\s-]{0,2}tinh[\s-]{0,2}(?:xach[\s-]{0,2}tay|bang)|ultrabook|tablet|rog[\s-]{0,2}(?:zephyrus|flow|strix(?![\s-]{0,2}(?:(?:oled|qd[\s-]{0,2}oled)[\s-]{0,2})?xg))|tuf[\s-]{0,2}(?:gaming[\s-]{0,2}(?:a\d{2}|f\d{2}|dash)|dash[\s-]{0,2}f\d{2})|legion[\s-]{0,2}(?:[579]i?|pro|slim|go|s\d{1,2}i?|[ry][79]\d{3}[a-z]?)|predator[\s-]{0,2}(?:helios|triton)|nitro[\s-]{0,2}(?:5|16|17|v(?![a-z])(?:[\s-]{0,2}\d{1,2})?)|xps[\s-]{0,2}\d{2}|(?<!rog[\s-])swift[\s-]{0,2}(?:go|edge|x[\s-]{0,2}1[46]|(?:1|3|5|7|14|16)(?![\p{L}\d]|"|''))|proart[\s-]{0,2}(?:p\d{2}|px\d{2}|pz\d{2}|studiobook)|omen[\s-]{0,2}1[4-7][a-z]?|zenbook|vivo[\s-]{0,2}book|thinkpad|ideapad|inspiron|latitude|vostro|pavilion|envy|elitebook|probook|victus|katana|cyborg|stealth|raider|razer[\s-]{0,2}blade|lg[\s-]{0,2}gram(?![\s-]{0,2}\+view)|surface[\s-]{0,2}(?:laptop|pro|book|go)|ryzen[\s-]{0,2}ai|core[\s-]{0,2}i[3579]|core[\s-]{0,2}ultra|geforce[\s-]{0,2}rtx|rtx[\s-]{0,2}\d{4}|máy[\s-]{0,2}lọc[\s-]{0,2}(?:không[\s-]{0,2})?khí|may[\s-]{0,2}loc[\s-]{0,2}(?:khong[\s-]{0,2})?khi|air[\s-]{0,2}purifier|máy[\s-]{0,2}giặt|may[\s-]{0,2}giat|tủ[\s-]{0,2}lạnh|tu[\s-]{0,2}lanh|điều[\s-]{0,2}hòa|điều[\s-]{0,2}hoà|dieu[\s-]{0,2}hoa|máy[\s-]{0,2}lạnh|may[\s-]{0,2}lanh|tivi|smart[\s-]{0,2}tv|google[\s-]{0,2}tv|android[\s-]{0,2}tv|4k[\s-]{0,2}tv|8k[\s-]{0,2}tv|uhd[\s-]{0,2}tv|mini[\s-]{0,2}led[\s-]{0,2}tv|oled[\s-]{0,2}tv|qled[\s-]{0,2}tv|bravia|galaxy[\s-]{0,2}(?:s\d{1,3}|z[\s-]{0,2}fold|z[\s-]{0,2}flip|z[\s-]{0,2}\d|a\d{1,3}|m\d{1,3}|tab|watch|buds)|xiaomi[\s-]{0,2}1\d[a-z]?(?![\s-]{0,2}(?:inch|in(?![\p{L}\d])|"|''|″))|redmi|poco|oneplus|pixel[\s-]{0,2}\d|honor[\s-]{0,2}magic|honor[\s-]{0,2}(?:magic[\s-]{0,2})?pad|oppo|vivo(?![\s-]{0,2}(?:view|display))|realme|matepad|xiaomi[\s-]{0,2}pad|redmi[\s-]{0,2}pad|garmin|apple[\s-]{0,2}watch|galaxy[\s-]{0,2}watch|amazfit|jbl[\s-]{0,2}tour|smartwatch|đồng[\s-]{0,2}hồ|tai[\s-]{0,2}nghe|airpods|earbuds?|sạc[\s-]{0,2}dự[\s-]{0,2}phòng|sac[\s-]{0,2}du[\s-]{0,2}phong|pin[\s-]{0,2}dự[\s-]{0,2}phòng|pin[\s-]{0,2}du[\s-]{0,2}phong|power[\s-]{0,2}bank|màn[\s-]{0,2}hình[\s-]{0,2}android|man[\s-]{0,2}hinh[\s-]{0,2}android|dvd[\s-]{0,2}android|carplay|zestech|gotech|oledpro|bravigo|máy[\s-]{0,2}ảnh|may[\s-]{0,2}anh|ô[\s-]{0,2}tô|o[\s-]{0,2}to|xe[\s-]{0,2}hơi|xe[\s-]{0,2}hoi|android[\s-]{0,2}box|thay[\s-]{0,2}màn[\s-]{0,2}hình|thay[\s-]{0,2}man[\s-]{0,2}hinh|màn[\s-]{0,2}hình[\s-]{0,2}(?:thay[\s-]{0,2}thế|thay[\s-]{0,2}the|zin|bóc[\s-]{0,2}máy|boc[\s-]{0,2}may|linh[\s-]{0,2}kiện|linh[\s-]{0,2}kien|điện[\s-]{0,2}thoại|dien[\s-]{0,2}thoai|laptop|iphone|ipad)|man[\s-]{0,2}hinh[\s-]{0,2}(?:thay[\s-]{0,2}the|zin|boc[\s-]{0,2}may|linh[\s-]{0,2}kien|dien[\s-]{0,2}thoai|laptop|iphone|ipad)|ép[\s-]{0,2}kính|ep[\s-]{0,2}kinh|giá[\s-]{0,2}treo|gia[\s-]{0,2}treo|tay[\s-]{0,2}(?:đỡ|do|nâng|nang)|arm[\s-]{0,2}màn[\s-]{0,2}hình|arm[\s-]{0,2}man[\s-]{0,2}hinh|chân[\s-]{0,2}đế[\s-]{0,2}rời|chan[\s-]{0,2}de[\s-]{0,2}roi|dán[\s-]{0,2}màn[\s-]{0,2}hình|dan[\s-]{0,2}man[\s-]{0,2}hinh|kính[\s-]{0,2}cường[\s-]{0,2}lực|kinh[\s-]{0,2}cuong[\s-]{0,2}luc|miếng[\s-]{0,2}dán|mieng[\s-]{0,2}dan|tấm[\s-]{0,2}bảo[\s-]{0,2}vệ|tam[\s-]{0,2}bao[\s-]{0,2}ve|đèn[\s-]{0,2}treo[\s-]{0,2}màn[\s-]{0,2}hình|den[\s-]{0,2}treo[\s-]{0,2}man[\s-]{0,2}hinh|monitor[\s-]{0,2}(?:arm|mount|stand|light[\s-]{0,2}bar|riser|hood|protector|cable)|screen[\s-]{0,2}protectors?|baby[\s-]{0,2}monitor|blood[\s-]{0,2}pressure[\s-]{0,2}monitor|heart[\s-]{0,2}rate[\s-]{0,2}monitor|máy[\s-]{0,2}đo[\s-]{0,2}huyết[\s-]{0,2}áp|may[\s-]{0,2}do[\s-]{0,2}huyet[\s-]{0,2}ap)(?![\p{L}\d])/iu.test(
       t
     ) ||
     hasNonMonitorCameraMention(t) ||
@@ -989,7 +989,7 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
     return 'laptops';
   }
   if (
-    /\bipad\b|galaxy\s*tab|xiaomi\s*pad|redmi\s*pad|\bmi\s*pad\b|matepad|lenovo\s*tab|surface\s*pro|máy\s*tính\s*bảng|\btablet\b/i.test(
+    /\bipad\b|galaxy\s*tab|xiaomi\s*pad|redmi\s*pad|\bmi\s*pad\b|matepad|lenovo\s*tab|honor[\s-]{0,2}(?:magic[\s-]{0,2})?pad|magicpad|surface\s*pro|máy\s*tính\s*bảng|\btablet\b/i.test(
       t
     )
   ) {
@@ -2528,6 +2528,38 @@ const EARBUD_COLOUR_STOP_RE = new RegExp(
   `${GLUED_COLOURS.source.slice(0, -2)}|Beige|Bronze|Copper|Charcoal|Den|Trang|Xam|Nau|Vang|Hong)$`,
   'iu'
 );
+const WATCH_STRAP_STOP_RE =
+  /^(?:dây|strap|loop|bracelet|fluoro(?:elastomer)?|silicone?|milanese)[,;]?$/iu;
+const WATCH_UNACCENTED_STRAP_NEXT_RE =
+  /^(?:fluoro(?:elastomer)?|cao|da|v[aả]i|th[eé]p|silicone?|d[eđ]o|nylon|milanese|sport|kim|titan(?:ium)?|nh[uự]a|l[uướ]i)$/iu;
+const WATCH_CONNECTIVITY_STOP_RE = /^(?:bluetooth|bt|wi-?fi|esim|nfc|cellular)[,;]?$/iu;
+const isSpacedStoragePair = (tok: string, nextTok: string | undefined): boolean =>
+  /^\d+(?:[.,]\d+)?$/.test(tok) && /^(?:GB|TB)\b/i.test(nextTok ?? '');
+const isSpacedCaseMmPair = (tok: string, nextTok: string | undefined): boolean =>
+  /^\d{2}(?:[.,]\d{1,2})?$/.test(tok) && /^mm(?![\p{L}\d])/iu.test(nextTok ?? '');
+const SINGLE_STORAGE_GB_BY_ITEM_KEY: Readonly<Record<string, number>> = {
+  'samsung:galaxy-watch8': 32,
+  'samsung:galaxy-watch9': 32,
+};
+const isSharedAccessoryOrRetailStop = (
+  bareNormTok: string,
+  bareNextNormTok: string,
+  normTok: string,
+  nextNormTok: string,
+  brand: string
+): boolean =>
+  /^(?:freeship|ip(?:x\d|\d{2}))[,;]?$/iu.test(normTok) ||
+  EARBUD_COLOUR_STOP_RE.test(bareNormTok) ||
+  GLUED_COLOUR_PAIRS.test(`${bareNormTok} ${bareNextNormTok}`) ||
+  isPhantomColour(bareNormTok, bareNextNormTok, brand) ||
+  (/^màu$/iu.test(bareNormTok) && EARBUD_COLOUR_STOP_RE.test(bareNextNormTok)) ||
+  (/^bảo$/iu.test(bareNormTok) && /^hành$/iu.test(bareNextNormTok)) ||
+  (/^hàng$/iu.test(bareNormTok) &&
+    /^(?:chính|nhập|công|xách|mới|trưng)$/iu.test(bareNextNormTok)) ||
+  (/^chống$/iu.test(normTok) && /^(?:ồn|on|nước|nuoc|bụi|bui)[,;]?$/iu.test(nextNormTok)) ||
+  (/^kháng$/iu.test(normTok) && /^(?:nước|nuoc|bụi|bui)[,;]?$/iu.test(nextNormTok)) ||
+  (/^pin$/iu.test(normTok) && /^(?:\d|trâu|khủng)/iu.test(nextNormTok)) ||
+  (/^sạc$/iu.test(normTok) && /^(?:nhanh|không|usb|type)/iu.test(nextNormTok));
 const isGluedColour = (word: string | undefined): boolean =>
   word !== undefined && (GLUED_COLOURS.test(word) || GLUED_COLOUR_SECOND_WORDS.test(word));
 // A word glued to a RAM/ROM run, a storage alone or a shop word: "Pro/12GB/512GB",
@@ -4371,7 +4403,8 @@ export class ProductNormalizer {
       .trim();
     // Samsung's "Galaxy S 24" and "Tab S 9" are the S24 and the Tab S9; spaced
     // "Galaxy Buds 4" / "Galaxy Buds 4 Pro" / "Galaxy Buds 4Pro" normalize to
-    // "Galaxy Buds4" / "Galaxy Buds4 Pro" to match Wave 1 seed keys (DOS/Rate#2030).
+    // "Galaxy Buds4" / "Galaxy Buds4 Pro", and "Galaxy Watch 8/9" to "Galaxy Watch8/9",
+    // to match Wave 1 and Wave 2 seed keys (DOS/Rate#2030, #2048).
     if (brand === 'Samsung') {
       modelTitle = modelTitle
         .replace(/\b(galaxy|tab) s (\d{1,2})\b/gi, '$1 S$2')
@@ -4379,9 +4412,20 @@ export class ProductNormalizer {
         .replace(
           /\b(galaxy\s+buds)\s+(\d{1,2})(?![\d./\p{L}]|,\d|\s*(?:\/|GB|TB|inch|in\b|"))/giu,
           '$1$2'
+        )
+        .replace(
+          /\b(galaxy\s+watch)\s+([89])(?![\d./\p{L}]|,\d|\s*(?:\/|GB|TB|inch|in\b|"))/giu,
+          '$1$2'
         );
-    } else if (brand === 'Anker') {
-      modelTitle = modelTitle.replace(/\bsoundcore\s+by\s+anker\b/gi, 'Anker Soundcore');
+    } else {
+      if (brand === 'Anker') {
+        modelTitle = modelTitle.replace(/\bsoundcore\s+by\s+anker\b/gi, 'Anker Soundcore');
+      }
+      // Non-Samsung earbuds such as "OPPO Enco Buds2" normalize unspaced Buds<N>
+      // to spaced "Buds <N>" to match their seeded keys (DOS/Rate#2048).
+      modelTitle = modelTitle
+        .replace(/\b(buds)\s{0,2}(\d{1,2})\s{0,2}(pro|plus|lite|active|se)\b/gi, '$1 $2 $3')
+        .replace(/\b(buds)(\d{1,2})(?![\d./\p{L}]|,\d|\s*(?:\/|GB|TB|inch|in\b|"))/giu, '$1 $2');
     }
     if (brand === 'Apple' && !WAVE_E6_PRODUCT_CATEGORY_SLUGS.has(categorySlug)) {
       // "(2nd generation)" is the generation number: "Watch Ultra (2nd generation)" is
@@ -5074,13 +5118,16 @@ export class ProductNormalizer {
             continue;
           }
           if (
-            /^(?:\d+(?:[.,]\d+)?(?:GB|TB)|\d+(?:GB)?[-/]\d+(?:GB|TB)?|\d{2}mm|[45]G|LTE|GPS|RAM|ROM|Chính|Hãng|Hàng|Mới|New|Fullbox|\d{1,3}%)?[-–|/]*$/iu.test(
+            /^(?:\d+(?:[.,]\d+)?(?:GB|TB)|\d+(?:GB)?[-/]\d+(?:GB|TB)?|\d{2}(?:[.,]\d{1,2})?mm|[45]G|LTE|GPS|RAM|ROM|Chính|Hãng|Hàng|Mới|New|Fullbox|\d{1,3}%)?[-\u2013|/]*$/iu.test(
               tok
             )
           ) {
             continue;
           }
-          if (/^\d+(?:[.,]\d+)?$/.test(tok) && /^(?:GB|TB)$/i.test(rawTokens[i + 1] ?? '')) {
+          if (
+            isSpacedStoragePair(tok, rawTokens[i + 1]) ||
+            isSpacedCaseMmPair(tok, rawTokens[i + 1])
+          ) {
             i++;
             continue;
           }
@@ -5203,7 +5250,7 @@ export class ProductNormalizer {
           break;
         }
         const stop =
-          /^(?:\d+(?:[.,]\d+)?(?:GB|TB)|\d+\/\d+(?:GB|TB)?|\d{2}mm|5G|4G|LTE|GPS|RAM|ROM|OLED|WiFi|Chính|Quốc|Bản|Mới|Fullbox|Likenew|Like|Cũ|99%|98%|VN\/A|VNA|LL\/A|\(|\[|-)/i.exec(
+          /^(?:\d+(?:[.,]\d+)?(?:GB|TB)|\d+\/\d+(?:GB|TB)?|\d{2}(?:[.,]\d{1,2})?mm(?![\p{L}\d])|5G|4G|LTE|GPS|RAM|ROM|OLED|WiFi|Chính|Quốc|Bản|Mới|Fullbox|Likenew|Like|Cũ|99%|98%|VN\/A|VNA|LL\/A|\(|\[|-)/iu.exec(
             tok
           );
         // As the model's first word, a stop word only counts whole: "Garmin GPSMAP 67"
@@ -5218,33 +5265,37 @@ export class ProductNormalizer {
         const bareNormTok = normTok.replace(/[,;]+$/g, '');
         const nextNormTok = (rawTokens[i + 1] ?? '').normalize('NFC');
         const bareNextNormTok = nextNormTok.replace(/[,;]+$/g, '');
+        const hasNumberToken = modelTokens.some(t => /\d/.test(t));
+        const sharedSpecStop =
+          modelTokens.length > 0 &&
+          (categorySlug === 'earbuds' || (categorySlug === 'smartwatches' && hasNumberToken)) &&
+          isSharedAccessoryOrRetailStop(bareNormTok, bareNextNormTok, normTok, nextNormTok, brand);
         const earbudSpecStop =
           categorySlug === 'earbuds' &&
           modelTokens.length > 0 &&
-          (/^(?:bluetooth|tws|freeship|ip(?:x\d|\d{2})|\d+(?:h|hrs|giờ|db))[,;]?$/iu.test(
-            normTok
-          ) ||
-            EARBUD_COLOUR_STOP_RE.test(bareNormTok) ||
-            GLUED_COLOUR_PAIRS.test(`${bareNormTok} ${bareNextNormTok}`) ||
-            isPhantomColour(bareNormTok, bareNextNormTok, brand) ||
-            (/^màu$/iu.test(bareNormTok) && EARBUD_COLOUR_STOP_RE.test(bareNextNormTok)) ||
-            (/^bảo$/iu.test(bareNormTok) && /^hành$/iu.test(bareNextNormTok)) ||
-            (/^hàng$/iu.test(bareNormTok) &&
-              /^(?:chính|nhập|công|xách|mới|trưng)$/iu.test(bareNextNormTok)) ||
-            (/^chống$/iu.test(normTok) &&
-              /^(?:ồn|on|nước|nuoc|bụi|bui)[,;]?$/iu.test(nextNormTok)) ||
-            (/^kháng$/iu.test(normTok) && /^(?:nước|nuoc|bụi|bui)[,;]?$/iu.test(nextNormTok)) ||
-            (/^pin$/iu.test(normTok) && /^(?:\d|trâu|khủng)/iu.test(nextNormTok)) ||
-            (/^sạc$/iu.test(normTok) && /^(?:nhanh|không|usb|type)/iu.test(nextNormTok)) ||
+          (/^(?:bluetooth|tws|\d+(?:h|hrs|giờ|db))[,;]?$/iu.test(normTok) ||
             (brand !== 'Sennheiser' &&
-              modelTokens.some(t => /\d/.test(t)) &&
+              hasNumberToken &&
               /^true$/i.test(normTok) &&
               /^wireless[,;]?$/i.test(nextNormTok)));
+        const smartwatchSpecStop =
+          categorySlug === 'smartwatches' &&
+          modelTokens.length > 0 &&
+          (WATCH_CONNECTIVITY_STOP_RE.test(normTok) ||
+            WATCH_STRAP_STOP_RE.test(bareNormTok) ||
+            (/^day$/iu.test(bareNormTok) && WATCH_UNACCENTED_STRAP_NEXT_RE.test(bareNextNormTok)) ||
+            (/^kh[oô]ng$/iu.test(bareNormTok) && /^d[aâ]y$/iu.test(bareNextNormTok)) ||
+            (hasNumberToken &&
+              (/^(?:band|viền|vỏ|mặt|khung)[,;]?$/iu.test(bareNormTok) ||
+                (/^sport$/iu.test(bareNormTok) && /^(?:band|loop)$/iu.test(bareNextNormTok)))));
         if (
+          sharedSpecStop ||
           earbudSpecStop ||
+          smartwatchSpecStop ||
           (stop && !startsWithStopWord) ||
-          // A size written apart, "256 GB", ends the model like "256GB" (DOS/Rate#815).
-          (/^\d+(?:[.,]\d+)?$/.test(tok) && /^(?:GB|TB)\b/i.test(rawTokens[i + 1] ?? ''))
+          // A size written apart, "256 GB" or "42.9 mm", ends the model (DOS/Rate#815, #2048).
+          isSpacedStoragePair(tok, rawTokens[i + 1]) ||
+          isSpacedCaseMmPair(tok, rawTokens[i + 1])
         ) {
           break;
         }
@@ -5448,6 +5499,11 @@ export class ProductNormalizer {
     let storageConfident = false;
     let variantSource: NormalizedProductCandidate['variant_source'] = null;
     const marker = romExplicit ?? romLoose;
+    const singleStorageGb =
+      benchmark?.only_storage_gb ??
+      (Object.hasOwn(SINGLE_STORAGE_GB_BY_ITEM_KEY, registryKey)
+        ? SINGLE_STORAGE_GB_BY_ITEM_KEY[registryKey]
+        : undefined);
     if (isSizeless) {
       // Earbuds, Wave E1 appliances, and Wave E2 services have no storage axis
       // and key as :unknown with null storage.
@@ -5471,8 +5527,8 @@ export class ProductNormalizer {
     } else if (storageCandidates.length === 1) {
       storageGb = storageCandidates[0].value;
       storageConfident = true;
-    } else if (storageCandidates.length === 0 && benchmark?.only_storage_gb != null) {
-      storageGb = benchmark.only_storage_gb;
+    } else if (storageCandidates.length === 0 && singleStorageGb != null) {
+      storageGb = singleStorageGb;
       storageConfident = true;
       variantSource = 'single_size';
     }

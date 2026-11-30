@@ -612,6 +612,38 @@ async function run() {
     assert.equal(result.masterId, 'master-app2-std');
     assert.ok(!db.calls.some(c => c.op === 'upsert'));
   }
+  {
+    // Wave 2 seeded masters (#2048): Huawei Watch 5/Fit 5 (:standard), Galaxy Watch9 (:32gb),
+    // and OPPO Enco Buds 2 (:standard) land directly on their seeded masters.
+    const wave2Db = createItemDb({
+      items: [
+        { id: 'item-hw5', item_key: 'huawei:watch-5' },
+        { id: 'item-hwfit5', item_key: 'huawei:watch-fit-5' },
+        { id: 'item-gw9', item_key: 'samsung:galaxy-watch9' },
+        { id: 'item-enco2', item_key: 'oppo:enco-buds-2' },
+      ],
+      variants: [
+        { id: 'master-hw5-std', item_id: 'item-hw5', variant_key: 'standard' },
+        { id: 'master-hwfit5-std', item_id: 'item-hwfit5', variant_key: 'standard' },
+        { id: 'master-gw9-32', item_id: 'item-gw9', variant_key: '32gb' },
+        { id: 'master-enco2-std', item_id: 'item-enco2', variant_key: 'standard' },
+      ],
+    });
+    const matcher = new EntityMatcher(wave2Db.client, passthroughEnricher, {
+      itemModel: 'nullable_variant',
+    });
+    for (const [title, expectedMasterId] of [
+      ['Huawei Watch 5', 'master-hw5-std'],
+      ['Huawei Watch Fit 5 dây Fluoro', 'master-hwfit5-std'],
+      ['Huawei Watch Fit 5 42.9mm', 'master-hwfit5-std'],
+      ['Samsung Galaxy Watch9 Bluetooth', 'master-gw9-32'],
+      ['OPPO Enco Buds2', 'master-enco2-std'],
+    ] as const) {
+      const res = await matcher.resolveItemAndVariant(candidateFor(title));
+      assert.equal(res.masterId, expectedMasterId, `${title}: masterId`);
+    }
+    assert.ok(!wave2Db.calls.some(c => c.op === 'upsert'));
+  }
   console.log('  ✅ [4/6] Item tiers, exact variants, size not stated (#1105) and hints');
 
   // 5. Pipeline writes
