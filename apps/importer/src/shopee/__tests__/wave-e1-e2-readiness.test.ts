@@ -296,8 +296,8 @@ test('review-ai-points and ai-spec-enricher support Wave E1 criteria v2 and cust
   assert.equal(aiCategoryOpen('air-purifiers'), true);
   assert.equal(aiCategoryOpen('bank-savings'), false);
   assert.equal(aiCategoryOpen('internet-telecom'), false);
-  assert.equal(getRatingCriteriaVersion('tvs'), 2);
-  assert.equal(getRatingCriteriaVersion('smartphones'), 1);
+  assert.equal(getRatingCriteriaVersion('tvs'), 7);
+  assert.equal(getRatingCriteriaVersion('smartphones'), 7);
 
   const built = buildRequests(
     [
@@ -310,7 +310,7 @@ test('review-ai-points and ai-spec-enricher support Wave E1 criteria v2 and cust
     ],
     'dos'
   );
-  assert.equal(built.manifest[0]?.criteria_version, 2);
+  assert.equal(built.manifest[0]?.criteria_version, 7);
 
   const sanitized = sanitizeSpecifications({
     category_slug: 'air-conditioners',

@@ -187,6 +187,11 @@ const CRITERION_HINTS: Readonly<Record<string, string>> = {
   cleanliness: 'độ sạch sẽ phòng nghỉ, ga giường, nhà vệ sinh',
   location: 'vị trí, sự thuận tiện đi lại, gần trung tâm hay điểm tham quan',
   service: 'dịch vụ lễ tân, nhận trả phòng, tiện ích đi kèm',
+  color: 'độ chính xác màu, độ phủ sRGB/DCI-P3, độ tương phản, màu lên đẹp hay nhợt',
+  brightness: 'độ sáng nit, HDR, nhìn ngoài nắng, phản chiếu, chói',
+  response_time: 'thời gian phản hồi ms, tần số quét Hz, bóng mờ, độ trễ đầu vào khi chơi game',
+  gaming: 'chơi game console/PC, độ trễ đầu vào, 120Hz, VRR, HDMI 2.1',
+  video: 'chất lượng quay video, 4K, lấy nét khi quay, chống rung, âm thanh khi quay',
 };
 
 /**
@@ -224,6 +229,22 @@ const CATEGORY_CRITERION_HINTS: Readonly<Record<string, Readonly<Record<string, 
     quality: 'giáo trình, tài liệu học, sĩ số lớp, phòng học và trang thiết bị cơ sở vật chất',
     location: 'vị trí cơ sở, bãi gửi xe, lịch học và độ linh hoạt ca học',
     value: 'học phí có xứng đáng với chất lượng giảng dạy và cam kết đầu ra không',
+  },
+  smartphones: {
+    software: 'giao diện, cập nhật phần mềm lâu dài, ứng dụng hệ thống, quảng cáo trong máy',
+  },
+  laptops: {
+    connectivity: 'cổng USB-C/Thunderbolt, HDMI, khe thẻ nhớ, Wi-Fi, Bluetooth',
+  },
+  earbuds: {
+    connectivity: 'kết nối Bluetooth ổn định, đa điểm, độ trễ, ứng dụng đi kèm, điều khiển cảm ứng',
+  },
+  tablets: {
+    camera: 'camera trước sau và chất lượng loa ngoài',
+  },
+  tvs: {
+    display: 'độ sáng, tương phản, màu sắc, góc nhìn, xử lý chuyển động, phản chiếu',
+    software: 'hệ điều hành Smart TV, giao diện, ứng dụng, điều khiển từ xa, giọng nói',
   },
   monitors: {
     display: 'tấm nền IPS/VA/OLED, độ phủ màu sRGB/DCI-P3, độ sáng, tương phản, hở sáng, điểm chết',

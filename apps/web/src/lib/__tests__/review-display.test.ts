@@ -1023,6 +1023,8 @@ function main() {
   );
   assert.doesNotMatch(viLaptopHtml, /data-criterion-card="camera"/);
 
+  // A tablet review written before criteria v7 keeps its `sound` star: the v7
+  // list has no `sound`, so the badge uses the generic criterion label.
   const csTabletHtml = renderReviewsSection('cs', {
     categorySlug: 'tablets',
     reviews: [
@@ -1036,7 +1038,7 @@ function main() {
   });
   assert.match(
     csTabletHtml,
-    /data-testid="review-criterion-badge-sound"[^>]*>Reproduktory a multimédia: 4,5\/5 ★<\/span>/
+    /data-testid="review-criterion-badge-sound"[^>]*>Kvalita zvuku: 4,5\/5 ★<\/span>/
   );
   assert.match(
     csTabletHtml,

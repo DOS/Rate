@@ -80,6 +80,29 @@ const V6_RATING_CRITERIA_CATEGORIES_SET = new Set<string>([
 export const V6_RATING_CRITERIA_CATEGORIES: ReadonlySet<string> =
   V6_RATING_CRITERIA_CATEGORIES_SET;
 
+/**
+ * Schema version for the electronics criteria rebuilt from the criteria that
+ * well-known review sites share (DOS/Rate#2065): smartphones, tablets,
+ * laptops, earbuds, TVs, monitors and cameras. Smartwatches already matched
+ * the sources and stay at version 1. Older reviews keep the version (and so the
+ * list) they were written with, see `getRatingCriteria(slug, version)`.
+ */
+export const RATING_CRITERIA_V7_VERSION = 7;
+
+const V7_RATING_CRITERIA_CATEGORIES_SET = new Set<string>([
+  'smartphones',
+  'tablets',
+  'laptops',
+  'earbuds',
+  'tvs',
+  'monitors',
+  'cameras',
+]);
+
+// Exported as an identifier so the rules-isolation check does not read the strings as module imports.
+export const V7_RATING_CRITERIA_CATEGORIES: ReadonlySet<string> =
+  V7_RATING_CRITERIA_CATEGORIES_SET;
+
 const CRITERION_KEYS = [
   'performance',
   'camera',
@@ -126,6 +149,11 @@ const CRITERION_KEYS = [
   'cleanliness',
   'location',
   'service',
+  'color',
+  'brightness',
+  'response_time',
+  'gaming',
+  'video',
 ] as const;
 
 export type RatingCriterionKey = (typeof CRITERION_KEYS)[number];
@@ -195,50 +223,62 @@ const c = (
   required,
 });
 
-const VALUE = c(
-  'value',
-  'Đáng tiền',
-  'Value for money',
-  'Poměr cena / výkon',
-  15,
-  null,
-  true
-);
+/** The required value criterion at a category's own weight. */
+const valueCriterion = (weight: number): RatingCriterion =>
+  c(
+    'value',
+    'Đáng tiền',
+    'Value for money',
+    'Poměr cena / výkon',
+    weight,
+    null,
+    true
+  );
+
+const VALUE = valueCriterion(15);
 
 const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
   smartphones: [
-    c('performance', 'Hiệu năng', 'Performance', 'Výkon', 20, 'hardware'),
-    c('camera', 'Camera', 'Camera', 'Fotoaparát', 20, 'camera'),
+    c('camera', 'Camera', 'Camera', 'Fotoaparát', 22, 'camera'),
     c(
       'battery',
       'Pin và sạc',
       'Battery and charging',
       'Baterie a nabíjení',
-      20,
+      16,
       'battery'
     ),
-    c('display', 'Màn hình', 'Display', 'Displej', 15, 'display'),
+    c('display', 'Màn hình', 'Display', 'Displej', 14, 'display'),
+    c('performance', 'Hiệu năng', 'Performance', 'Výkon', 14, 'hardware'),
     c(
       'design',
       'Thiết kế và độ bền',
       'Design and build',
       'Design a zpracování',
-      10,
+      8,
       'design'
     ),
-    VALUE,
+    c(
+      'software',
+      'Phần mềm và cập nhật',
+      'Software and updates',
+      'Software a aktualizace',
+      6,
+      null
+    ),
+    valueCriterion(20),
   ],
   tablets: [
     c('display', 'Màn hình', 'Display', 'Displej', 20, 'display'),
-    c('performance', 'Hiệu năng', 'Performance', 'Výkon', 20, 'hardware'),
-    c('battery', 'Pin', 'Battery', 'Baterie', 15, 'battery'),
+    c('performance', 'Hiệu năng', 'Performance', 'Výkon', 18, 'hardware'),
+    c('battery', 'Pin', 'Battery', 'Baterie', 18, 'battery'),
     c(
-      'sound',
-      'Loa và giải trí',
-      'Speakers and media',
-      'Reproduktory a multimédia',
-      10,
-      'multimedia'
+      'design',
+      'Thiết kế và dễ dùng',
+      'Design and ease of use',
+      'Design a snadné ovládání',
+      14,
+      'design'
     ),
     c(
       'software',
@@ -248,29 +288,20 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       10,
       null
     ),
-    c('design', 'Thiết kế', 'Design', 'Design', 10, 'design'),
-    VALUE,
+    c(
+      'camera',
+      'Camera và loa',
+      'Cameras and speakers',
+      'Kamery a reproduktory',
+      5,
+      'camera'
+    ),
+    valueCriterion(15),
   ],
   laptops: [
-    c('performance', 'Hiệu năng', 'Performance', 'Výkon', 25, 'hardware'),
-    c('display', 'Màn hình', 'Display', 'Displej', 15, 'display'),
-    c('battery', 'Pin', 'Battery', 'Baterie', 15, 'battery'),
-    c(
-      'keyboard',
-      'Bàn phím và touchpad',
-      'Keyboard and touchpad',
-      'Klávesnice a touchpad',
-      10,
-      null
-    ),
-    c(
-      'thermals',
-      'Tản nhiệt và độ ồn',
-      'Thermals and noise',
-      'Chlazení a hlučnost',
-      10,
-      'hardware'
-    ),
+    c('performance', 'Hiệu năng', 'Performance', 'Výkon', 22, 'hardware'),
+    c('battery', 'Pin', 'Battery', 'Baterie', 18, 'battery'),
+    c('display', 'Màn hình', 'Display', 'Displej', 17, 'display'),
     c(
       'design',
       'Thiết kế và độ bền',
@@ -279,7 +310,23 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       10,
       'design'
     ),
-    VALUE,
+    c(
+      'keyboard',
+      'Bàn phím và touchpad',
+      'Keyboard and touchpad',
+      'Klávesnice a touchpad',
+      8,
+      null
+    ),
+    c(
+      'connectivity',
+      'Cổng kết nối',
+      'Ports and connectivity',
+      'Porty a konektivita',
+      5,
+      'connectivity'
+    ),
+    valueCriterion(20),
   ],
   smartwatches: [
     c(
@@ -320,7 +367,6 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       15,
       'multimedia'
     ),
-    c('battery', 'Pin', 'Battery', 'Baterie', 15, 'battery'),
     c(
       'comfort',
       'Đeo thoải mái',
@@ -329,6 +375,7 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       15,
       'design'
     ),
+    c('battery', 'Pin', 'Battery', 'Baterie', 10, 'battery'),
     c(
       'calls',
       'Mic và gọi',
@@ -337,7 +384,15 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       10,
       'multimedia'
     ),
-    VALUE,
+    c(
+      'connectivity',
+      'Kết nối và tính năng',
+      'Connectivity and features',
+      'Konektivita a funkce',
+      5,
+      'connectivity'
+    ),
+    valueCriterion(15),
   ],
   // Services (entity_type = 'service'): price is what every review must rate.
   services: [
@@ -363,39 +418,32 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
   tvs: [
     c(
       'display',
-      'Màn hình và hình ảnh',
-      'Display',
-      'Displej a obraz',
-      30,
+      'Chất lượng hình ảnh',
+      'Picture quality',
+      'Kvalita obrazu',
+      35,
       'display'
     ),
-    c('sound', 'Âm thanh', 'Sound quality', 'Kvalita zvuku', 15, 'multimedia'),
+    c('sound', 'Âm thanh', 'Sound quality', 'Kvalita zvuku', 10, 'multimedia'),
+    c('gaming', 'Chơi game', 'Gaming', 'Hraní her', 10, null),
     c(
       'software',
-      'Hệ điều hành và Smart TV',
-      'Software and Smart TV',
-      'Software a Smart TV',
-      15,
-      null
-    ),
-    c(
-      'connectivity',
-      'Cổng kết nối',
-      'Connectivity',
-      'Konektivita',
+      'Smart TV và điều khiển',
+      'Smart TV and remote',
+      'Smart TV a ovladač',
       10,
-      'connectivity'
+      null
     ),
     c('design', 'Thiết kế', 'Design', 'Design', 10, 'design'),
     c(
-      'value',
-      'Đáng tiền',
-      'Value for money',
-      'Poměr cena / výkon',
-      20,
-      null,
-      true
+      'connectivity',
+      'Cổng kết nối',
+      'Ports and connectivity',
+      'Porty a konektivita',
+      5,
+      'connectivity'
     ),
+    valueCriterion(20),
   ],
   'air-conditioners': [
     c('cooling', 'Làm lạnh', 'Cooling performance', 'Chladicí výkon', 30, null),
@@ -878,60 +926,62 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
   ],
   monitors: [
     c(
-      'display',
-      'Hiển thị & màu sắc',
-      'Display & color',
-      'Displej a barvy',
-      35,
+      'color',
+      'Màu sắc và tương phản',
+      'Color and contrast',
+      'Barvy a kontrast',
+      22,
       'display'
     ),
     c(
-      'performance',
-      'Tần số quét & phản hồi',
-      'Refresh rate & response',
-      'Obnovovací frekvence a odezva',
+      'response_time',
+      'Thời gian phản hồi',
+      'Response time',
+      'Doba odezvy',
       20,
       'display'
+    ),
+    c(
+      'brightness',
+      'Độ sáng và HDR',
+      'Brightness and HDR',
+      'Jas a HDR',
+      15,
+      'display'
+    ),
+    c(
+      'design',
+      'Thiết kế và công thái học',
+      'Design and ergonomics',
+      'Design a ergonomie',
+      13,
+      'design'
     ),
     c(
       'connectivity',
       'Cổng kết nối',
-      'Connectivity',
-      'Konektivita',
-      15,
+      'Ports and connectivity',
+      'Porty a konektivita',
+      10,
       'connectivity'
     ),
-    c(
-      'design',
-      'Thiết kế & công thái học',
-      'Design & ergonomics',
-      'Design a ergonomie',
-      15,
-      'design'
-    ),
-    VALUE,
+    valueCriterion(20),
   ],
   cameras: [
-    c(
-      'camera',
-      'Chất lượng ảnh & video',
-      'Image & video quality',
-      'Kvalita fotek a videa',
-      35,
-      null
-    ),
+    c('camera', 'Chất lượng ảnh', 'Image quality', 'Kvalita obrazu', 30, null),
     c(
       'performance',
-      'Lấy nét & tốc độ chụp',
-      'Autofocus & shooting speed',
-      'Ostření a rychlost snímání',
+      'Lấy nét và tốc độ chụp',
+      'Autofocus and speed',
+      'Ostření a rychlost',
       20,
       null
     ),
+    c('video', 'Quay video', 'Video', 'Video', 15, null),
     c(
       'design',
-      'Thiết kế & cảm giác cầm',
-      'Build & ergonomics',
+      'Thiết kế và cầm nắm',
+      'Build and handling',
       'Zpracování a ergonomie',
       15,
       'design'
@@ -941,10 +991,10 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       'Thời lượng pin',
       'Battery life',
       'Výdrž baterie',
-      15,
+      5,
       'battery'
     ),
-    VALUE,
+    valueCriterion(15),
   ],
   'vps-hosting': [
     c(
@@ -992,11 +1042,258 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
 };
 
 /**
- * Criteria schema version for a category slug.
- * Existing v1 categories stay pinned at 1 while Wave E1/E2 use v2, Wave E3/E4 use v3,
- * Wave E5 Phase 1 uses v4, Wave E5 Phase 2 uses v5, and Wave E6 uses v6.
+ * Earlier criteria lists of categories whose list changed, by criteria version.
+ * A review keeps the version it was written with (`rate.reviews.criteria_version`),
+ * so its stars are read against the list of that version, not the current one.
+ * Versions that are not here are the current list.
  */
-export function getRatingCriteriaVersion(
+// A module constant, so the rules-isolation check does not read the string as an import.
+const DEFAULT_CRITERIA_CATEGORY = 'smartphones';
+
+const RATING_CRITERIA_HISTORY: Readonly<
+  Record<string, Readonly<Record<number, readonly RatingCriterion[]>>>
+> = {
+  smartphones: {
+    1: [
+      c('performance', 'Hiệu năng', 'Performance', 'Výkon', 20, 'hardware'),
+      c('camera', 'Camera', 'Camera', 'Fotoaparát', 20, 'camera'),
+      c(
+        'battery',
+        'Pin và sạc',
+        'Battery and charging',
+        'Baterie a nabíjení',
+        20,
+        'battery'
+      ),
+      c('display', 'Màn hình', 'Display', 'Displej', 15, 'display'),
+      c(
+        'design',
+        'Thiết kế và độ bền',
+        'Design and build',
+        'Design a zpracování',
+        10,
+        'design'
+      ),
+      VALUE,
+    ],
+  },
+  tablets: {
+    1: [
+      c('display', 'Màn hình', 'Display', 'Displej', 20, 'display'),
+      c('performance', 'Hiệu năng', 'Performance', 'Výkon', 20, 'hardware'),
+      c('battery', 'Pin', 'Battery', 'Baterie', 15, 'battery'),
+      c(
+        'sound',
+        'Loa và giải trí',
+        'Speakers and media',
+        'Reproduktory a multimédia',
+        10,
+        'multimedia'
+      ),
+      c(
+        'software',
+        'Phần mềm và phụ kiện',
+        'Software and accessories',
+        'Software a příslušenství',
+        10,
+        null
+      ),
+      c('design', 'Thiết kế', 'Design', 'Design', 10, 'design'),
+      VALUE,
+    ],
+  },
+  laptops: {
+    1: [
+      c('performance', 'Hiệu năng', 'Performance', 'Výkon', 25, 'hardware'),
+      c('display', 'Màn hình', 'Display', 'Displej', 15, 'display'),
+      c('battery', 'Pin', 'Battery', 'Baterie', 15, 'battery'),
+      c(
+        'keyboard',
+        'Bàn phím và touchpad',
+        'Keyboard and touchpad',
+        'Klávesnice a touchpad',
+        10,
+        null
+      ),
+      c(
+        'thermals',
+        'Tản nhiệt và độ ồn',
+        'Thermals and noise',
+        'Chlazení a hlučnost',
+        10,
+        'hardware'
+      ),
+      c(
+        'design',
+        'Thiết kế và độ bền',
+        'Design and build',
+        'Design a zpracování',
+        10,
+        'design'
+      ),
+      VALUE,
+    ],
+  },
+  earbuds: {
+    1: [
+      c('sound', 'Chất âm', 'Sound quality', 'Kvalita zvuku', 30, 'multimedia'),
+      c(
+        'anc',
+        'Chống ồn',
+        'Noise cancelling',
+        'Potlačení hluku',
+        15,
+        'multimedia'
+      ),
+      c('battery', 'Pin', 'Battery', 'Baterie', 15, 'battery'),
+      c(
+        'comfort',
+        'Đeo thoải mái',
+        'Comfort',
+        'Pohodlí při nošení',
+        15,
+        'design'
+      ),
+      c(
+        'calls',
+        'Mic và gọi',
+        'Microphone and calls',
+        'Mikrofon a hovory',
+        10,
+        'multimedia'
+      ),
+      VALUE,
+    ],
+  },
+  tvs: {
+    2: [
+      c(
+        'display',
+        'Màn hình và hình ảnh',
+        'Display',
+        'Displej a obraz',
+        30,
+        'display'
+      ),
+      c(
+        'sound',
+        'Âm thanh',
+        'Sound quality',
+        'Kvalita zvuku',
+        15,
+        'multimedia'
+      ),
+      c(
+        'software',
+        'Hệ điều hành và Smart TV',
+        'Software and Smart TV',
+        'Software a Smart TV',
+        15,
+        null
+      ),
+      c(
+        'connectivity',
+        'Cổng kết nối',
+        'Connectivity',
+        'Konektivita',
+        10,
+        'connectivity'
+      ),
+      c('design', 'Thiết kế', 'Design', 'Design', 10, 'design'),
+      c(
+        'value',
+        'Đáng tiền',
+        'Value for money',
+        'Poměr cena / výkon',
+        20,
+        null,
+        true
+      ),
+    ],
+  },
+  monitors: {
+    6: [
+      c(
+        'display',
+        'Hiển thị & màu sắc',
+        'Display & color',
+        'Displej a barvy',
+        35,
+        'display'
+      ),
+      c(
+        'performance',
+        'Tần số quét & phản hồi',
+        'Refresh rate & response',
+        'Obnovovací frekvence a odezva',
+        20,
+        'display'
+      ),
+      c(
+        'connectivity',
+        'Cổng kết nối',
+        'Connectivity',
+        'Konektivita',
+        15,
+        'connectivity'
+      ),
+      c(
+        'design',
+        'Thiết kế & công thái học',
+        'Design & ergonomics',
+        'Design a ergonomie',
+        15,
+        'design'
+      ),
+      VALUE,
+    ],
+  },
+  cameras: {
+    6: [
+      c(
+        'camera',
+        'Chất lượng ảnh & video',
+        'Image & video quality',
+        'Kvalita fotek a videa',
+        35,
+        null
+      ),
+      c(
+        'performance',
+        'Lấy nét & tốc độ chụp',
+        'Autofocus & shooting speed',
+        'Ostření a rychlost snímání',
+        20,
+        null
+      ),
+      c(
+        'design',
+        'Thiết kế & cảm giác cầm',
+        'Build & ergonomics',
+        'Zpracování a ergonomie',
+        15,
+        'design'
+      ),
+      c(
+        'battery',
+        'Thời lượng pin',
+        'Battery life',
+        'Výdrž baterie',
+        15,
+        'battery'
+      ),
+      VALUE,
+    ],
+  },
+};
+
+/**
+ * Version a category's criteria list was first written at: v1 for the
+ * original categories, v2 for Wave E1/E2, and so on up to v6 for Wave E6.
+ * It does not move when a later version replaces the list, see
+ * `getRatingCriteriaVersion`.
+ */
+function introducedCriteriaVersion(
   categorySlug: string | null | undefined
 ): 1 | 2 | 3 | 4 | 5 | 6 {
   const raw = categorySlug;
@@ -1022,24 +1319,76 @@ export function getRatingCriteriaVersion(
   return RATING_CRITERIA_VERSION;
 }
 
-/** V1 categories matching `RATING_CRITERIA_VERSION` (1). */
+/**
+ * Criteria schema version a NEW review of a category is written with (the
+ * newest list of the category). A category keeps the version it was
+ * introduced at until a later version replaces its list: the electronics
+ * categories of DOS/Rate#2065 (smartphones, tablets, laptops, earbuds, TVs,
+ * monitors, cameras) are at v7, Wave E1/E2 at v2, Wave E3/E4 at v3, Wave E5
+ * Phase 1 at v4, Phase 2 at v5, vps-hosting (Wave E6) at v6, the rest at v1.
+ */
+export function getRatingCriteriaVersion(
+  categorySlug: string | null | undefined
+): 1 | 2 | 3 | 4 | 5 | 6 | 7 {
+  const raw = categorySlug;
+  const normalized =
+    typeof raw === 'string'
+      ? raw.replace(LOCALE_CONTROL_CHARS_RE, '').trim().toLowerCase()
+      : '';
+  if (V7_RATING_CRITERIA_CATEGORIES.has(normalized)) {
+    return RATING_CRITERIA_V7_VERSION;
+  }
+  return introducedCriteriaVersion(normalized);
+}
+
+/** Categories first written at `RATING_CRITERIA_VERSION` (1), whatever their newest version is now. */
 export const RATING_CRITERIA_CATEGORIES: readonly string[] = Object.keys(
   RATING_CRITERIA
-).filter((slug) => getRatingCriteriaVersion(slug) === RATING_CRITERIA_VERSION);
+).filter((slug) => introducedCriteriaVersion(slug) === RATING_CRITERIA_VERSION);
 
-/** All categories (v1 + Wave E1/E2 v2 + Wave E3/E4 v3 + Wave E5 Phase 1 v4 + Phase 2 v5 + Wave E6 v6) with their own criteria list. */
+/** All categories with their own criteria list (newest version). */
 export const RATING_CRITERIA_ALL_CATEGORIES: readonly string[] =
   Object.keys(RATING_CRITERIA);
 
 /**
  * The criteria of a category, in display order. A category without its own
  * list (or none given) rates as a smartphone, the catalog's default category.
+ *
+ * Without `version` it is the newest list, the one a new review rates. Pass a
+ * stored review's `criteria_version` to read that review against the list it
+ * was written with: a version the category has an earlier list for returns
+ * that list, any other version (or none) the newest list.
  */
 export function getRatingCriteria(
-  categorySlug: string | null | undefined
+  categorySlug: string | null | undefined,
+  version?: number | null
 ): readonly RatingCriterion[] {
-  return (
-    ownValue(RATING_CRITERIA, categorySlug) ?? RATING_CRITERIA.smartphones!
+  const slug = hasRatingCriteria(categorySlug)
+    ? (categorySlug as string)
+    : DEFAULT_CRITERIA_CATEGORY;
+  if (typeof version === 'number') {
+    const earlier = ownValue(RATING_CRITERIA_HISTORY, slug);
+    if (earlier && Object.prototype.hasOwnProperty.call(earlier, version)) {
+      return earlier[version]!;
+    }
+  }
+  return RATING_CRITERIA[slug]!;
+}
+
+/**
+ * Every criteria version a category has a list for, oldest first: the
+ * versions with an earlier list, then the newest. A category without its own
+ * list has none.
+ */
+export function getRatingCriteriaVersions(
+  categorySlug: string | null | undefined
+): readonly number[] {
+  if (!hasRatingCriteria(categorySlug)) return [];
+  const earlier = Object.keys(
+    ownValue(RATING_CRITERIA_HISTORY, categorySlug) ?? {}
+  ).map(Number);
+  return [...earlier, getRatingCriteriaVersion(categorySlug)].sort(
+    (a, b) => a - b
   );
 }
 
@@ -1101,9 +1450,10 @@ function isStar(value: unknown): value is number {
  */
 export function validateCriteriaRatings(
   categorySlug: string | null | undefined,
-  ratings: CriteriaRatings
+  ratings: CriteriaRatings,
+  version?: number | null
 ): CriteriaRatingsIssue[] {
-  const criteria = getRatingCriteria(categorySlug);
+  const criteria = getRatingCriteria(categorySlug, version);
   const known = new Set<string>(criteria.map((criterion) => criterion.key));
   const issues: CriteriaRatingsIssue[] = [];
   const given = ratings && typeof ratings === 'object' ? ratings : {};
@@ -1133,11 +1483,12 @@ export function validateCriteriaRatings(
  */
 export function weightedReviewStar(
   categorySlug: string | null | undefined,
-  ratings: CriteriaRatings
+  ratings: CriteriaRatings,
+  version?: number | null
 ): number | null {
   let sum = 0;
   let weights = 0;
-  for (const criterion of getRatingCriteria(categorySlug)) {
+  for (const criterion of getRatingCriteria(categorySlug, version)) {
     const star = ownValue(ratings, criterion.key);
     if (!isStoredStar(star)) continue;
     sum += star * criterion.weight;
@@ -1327,11 +1678,12 @@ const RATING_USE_CASE_PRESETS: Readonly<
       'Hraní her a výdrž',
       {
         performance: 40,
-        battery: 25,
+        battery: 20,
         display: 15,
         value: 10,
         camera: 5,
         design: 5,
+        software: 5,
       }
     ),
     p(
@@ -1342,9 +1694,10 @@ const RATING_USE_CASE_PRESETS: Readonly<
       {
         camera: 45,
         display: 20,
-        battery: 15,
+        battery: 10,
         performance: 10,
         design: 5,
+        software: 5,
         value: 5,
       }
     ),
@@ -1355,20 +1708,22 @@ const RATING_USE_CASE_PRESETS: Readonly<
       'Výdrž a odolnost',
       {
         battery: 35,
-        design: 25,
+        design: 20,
         value: 20,
         performance: 10,
+        software: 5,
         display: 5,
         camera: 5,
       }
     ),
     p('value', 'Đáng tiền nhất (P/P)', 'Value-first', 'Nejlepší cena / výkon', {
       value: 40,
-      performance: 20,
+      performance: 15,
       battery: 15,
       display: 10,
       camera: 10,
       design: 5,
+      software: 5,
     }),
   ],
   tablets: [
@@ -1385,8 +1740,8 @@ const RATING_USE_CASE_PRESETS: Readonly<
       'Media & entertainment',
       'Filmy a zábava',
       {
-        display: 35,
-        sound: 25,
+        display: 40,
+        camera: 20,
         battery: 20,
         performance: 5,
         software: 5,
@@ -1405,7 +1760,7 @@ const RATING_USE_CASE_PRESETS: Readonly<
         battery: 20,
         performance: 15,
         design: 10,
-        sound: 5,
+        camera: 5,
         value: 5,
       }
     ),
@@ -1418,9 +1773,9 @@ const RATING_USE_CASE_PRESETS: Readonly<
         performance: 40,
         display: 25,
         battery: 15,
-        sound: 5,
         software: 5,
         design: 5,
+        camera: 5,
         value: 5,
       }
     ),
@@ -1429,9 +1784,9 @@ const RATING_USE_CASE_PRESETS: Readonly<
       display: 15,
       performance: 15,
       battery: 15,
-      sound: 5,
       software: 5,
       design: 5,
+      camera: 5,
     }),
   ],
   laptops: [
@@ -1453,7 +1808,7 @@ const RATING_USE_CASE_PRESETS: Readonly<
         design: 20,
         display: 10,
         performance: 10,
-        thermals: 5,
+        connectivity: 5,
         value: 5,
       }
     ),
@@ -1465,26 +1820,26 @@ const RATING_USE_CASE_PRESETS: Readonly<
       {
         performance: 35,
         display: 25,
-        thermals: 15,
+        connectivity: 10,
         keyboard: 10,
+        design: 10,
         battery: 5,
-        design: 5,
         value: 5,
       }
     ),
     p(
       'gaming',
-      'Gaming & tản nhiệt',
-      'Gaming & thermals',
-      'Hraní her a chlazení',
+      'Gaming & hiệu năng',
+      'Gaming & performance',
+      'Hraní her a výkon',
       {
-        performance: 40,
-        thermals: 25,
-        display: 15,
+        performance: 45,
+        display: 20,
+        battery: 10,
+        value: 10,
         keyboard: 5,
-        battery: 5,
         design: 5,
-        value: 5,
+        connectivity: 5,
       }
     ),
     p('value', 'Đáng tiền nhất (P/P)', 'Value-first', 'Nejlepší cena / výkon', {
@@ -1493,8 +1848,8 @@ const RATING_USE_CASE_PRESETS: Readonly<
       battery: 15,
       display: 10,
       keyboard: 5,
-      thermals: 5,
       design: 5,
+      connectivity: 5,
     }),
   ],
   smartwatches: [
@@ -1565,10 +1920,11 @@ const RATING_USE_CASE_PRESETS: Readonly<
       'Audiofilský poslech',
       {
         sound: 50,
-        comfort: 20,
+        comfort: 15,
         anc: 10,
         battery: 10,
         calls: 5,
+        connectivity: 5,
         value: 5,
       }
     ),
@@ -1578,11 +1934,12 @@ const RATING_USE_CASE_PRESETS: Readonly<
       'ANC & commute',
       'Cestování a ANC',
       {
-        anc: 40,
+        anc: 35,
         comfort: 25,
         battery: 15,
         sound: 10,
         calls: 5,
+        connectivity: 5,
         value: 5,
       }
     ),
@@ -1593,10 +1950,11 @@ const RATING_USE_CASE_PRESETS: Readonly<
       'Schůzky a hovory',
       {
         calls: 40,
-        comfort: 25,
+        comfort: 20,
         battery: 15,
         anc: 10,
         sound: 5,
+        connectivity: 5,
         value: 5,
       }
     ),
@@ -1604,9 +1962,10 @@ const RATING_USE_CASE_PRESETS: Readonly<
       value: 40,
       sound: 25,
       battery: 15,
-      anc: 10,
+      anc: 5,
       comfort: 5,
       calls: 5,
+      connectivity: 5,
     }),
   ],
   services: [

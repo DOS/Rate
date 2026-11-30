@@ -56,14 +56,20 @@ function main() {
   assert.deepEqual(
     fields({
       ...VALID,
-      criteriaRatings: { performance: 4, camera: 4, battery: 4, value: 4 },
+      criteriaRatings: {
+        performance: 4,
+        camera: 4,
+        battery: 4,
+        display: 4,
+        value: 4,
+      },
     }),
     []
   );
   assert.deepEqual(
     fields({
       ...VALID,
-      criteriaRatings: { performance: 4, camera: 4, value: 4 },
+      criteriaRatings: { performance: 4, camera: 4, battery: 4, value: 4 },
     }),
     ['criteria:v2ErrSkipped']
   );
@@ -163,10 +169,10 @@ function main() {
   );
 
   // The stored star is the weighted average at 0.1, never the browser's.
-  // 4.5*20 + 4*20 + 5*20 + 4*15 + 4*10 + 3.5*15 = 422.5 / 100 = 4.225
-  assert.equal(reviewV2Star('smartphones', VALID.criteriaRatings), 4.2);
-  // Skipped criteria leave the weights: (5*20 + 3*15) / 35 = 4.14
-  assert.equal(reviewV2Star('smartphones', { battery: 5, value: 3 }), 4.1);
+  // 4.5*14 + 4*22 + 5*16 + 4*14 + 4*8 + 3.5*20 = 389 / 94 = 4.138
+  assert.equal(reviewV2Star('smartphones', VALID.criteriaRatings), 4.1);
+  // Skipped criteria leave the weights: (5*16 + 3*20) / 36 = 3.89
+  assert.equal(reviewV2Star('smartphones', { battery: 5, value: 3 }), 3.9);
   assert.equal(reviewV2Star('smartphones', {}), null);
   // Earbuds rate their own list: sound weighs 30. (5*30 + 3*15) / 45 = 4.33
   assert.equal(reviewV2Star('earbuds', { sound: 5, value: 3 }), 4.3);

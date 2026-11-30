@@ -3789,10 +3789,10 @@ test('RTINGS-style UseCaseWeightBar SSR, Official vs Custom Score parity & WCAG 
     );
     const expectedLaptopGamingLabel =
       locale === 'vi'
-        ? 'Gaming &amp; tản nhiệt'
+        ? 'Gaming &amp; hiệu năng'
         : locale === 'cs'
-          ? 'Hraní her a chlazení'
-          : 'Gaming &amp; thermals';
+          ? 'Hraní her a výkon'
+          : 'Gaming &amp; performance';
     assert.ok(
       compareLaptopsHtml.includes(expectedLaptopGamingLabel),
       `CompareWorkspace(${locale}) renders laptop-specific gaming preset label`

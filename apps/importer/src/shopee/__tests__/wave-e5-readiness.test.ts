@@ -161,11 +161,11 @@ describe('Wave E5 shared-data and prompt contracts', () => {
       }
     }
 
-    // Existing categories' prompt text must stay byte-for-byte unchanged (prompt version v1).
+    // Existing categories' prompt text must stay byte-for-byte unchanged (prompt version v1), except smartphones, laptops and tvs, whose criteria list was rebuilt at criteria v7 (DOS/Rate#2065).
     const existingPromptSha256: Readonly<Record<string, string>> = {
-      smartphones: 'bbac516e1555846b34a9b9520607031f39041c58a99fd2e33405a2ff4e2d58e3',
-      laptops: '70a5cd106d6b4d0a5fc55043c10c5e3f2704564a14f6cd45c226dd494b294056',
-      tvs: '885675c2f5c689b261fe367b7a74d251c584d79cf442926f39d78373219dc6d2',
+      smartphones: 'b146b0c7e53cbe1992b88e13215b65e11bfa262f8343bed60617937a585ab038',
+      laptops: '8417bd3c5271931f5ca023d5895c8bb08528bb60ecd82bfe1ae4996b6ac7be6b',
+      tvs: '747cdbbb0da7459ac5acc8ad4b38a250a037565c21fd539e8ca5d8985ec33b5b',
       supplements: '6e1bf1d91b10438c370742f9dcd54964407c89a9ffb97728108ff6c4f1881132',
       cosmetics: '1a3a43d1d1fd7f109aaaa3274768a75cf8aba3f6d870c01b1e1ef15138b2dd30',
       'mother-baby': '9fabe2f05db6e9a070ae1299a95fd084a77e09a61cae9adcc3d4909638f7c2ab',
