@@ -3306,6 +3306,19 @@ async function runSuite() {
         'Huawei',
         'huawei:watch-fit-5:unknown',
       ],
+      [
+        'Huawei Watch Fit 5 Nhôm dây Fluoro',
+        'smartwatches',
+        'Huawei',
+        'huawei:watch-fit-5:unknown',
+      ],
+      [
+        'Huawei Watch Fit 5 Nhom day Fluoro',
+        'smartwatches',
+        'Huawei',
+        'huawei:watch-fit-5:unknown',
+      ],
+      ['Huawei Watch Fit 5 Pro Nhôm', 'smartwatches', 'Huawei', 'huawei:watch-fit-5-pro:unknown'],
       ['Huawei Watch Fit 5 day Fluoro', 'smartwatches', 'Huawei', 'huawei:watch-fit-5:unknown'],
       ['Huawei Watch Fit 5 Sport Band', 'smartwatches', 'Huawei', 'huawei:watch-fit-5:unknown'],
       ['Huawei Watch Fit 5 42.9mm', 'smartwatches', 'Huawei', 'huawei:watch-fit-5:unknown'],
@@ -3332,6 +3345,7 @@ async function runSuite() {
       ['Honor Pad X9 128GB', 'tablets', 'Honor', 'honor:pad-x9:128gb'],
       ['Honor Pad X8a 4GB/128GB', 'tablets', 'Honor', 'honor:pad-x8a:128gb'],
       ['Honor MagicPad 2 256GB', 'tablets', 'Honor', 'honor:magicpad-2:256gb'],
+      ['Honor Magic Pad 2 256GB', 'tablets', 'Honor', 'honor:magicpad-2:256gb'],
     ];
 
     for (const [title, expectedCat, expectedBrand, expectedKey] of cases2048) {

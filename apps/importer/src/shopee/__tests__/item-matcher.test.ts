@@ -635,6 +635,7 @@ async function run() {
     for (const [title, expectedMasterId] of [
       ['Huawei Watch 5', 'master-hw5-std'],
       ['Huawei Watch Fit 5 dây Fluoro', 'master-hwfit5-std'],
+      ['Huawei Watch Fit 5 Nhôm dây Fluoro', 'master-hwfit5-std'],
       ['Huawei Watch Fit 5 42.9mm', 'master-hwfit5-std'],
       ['Samsung Galaxy Watch9 Bluetooth', 'master-gw9-32'],
       ['OPPO Enco Buds2', 'master-enco2-std'],

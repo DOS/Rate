@@ -4421,6 +4421,10 @@ export class ProductNormalizer {
       if (brand === 'Anker') {
         modelTitle = modelTitle.replace(/\bsoundcore\s+by\s+anker\b/gi, 'Anker Soundcore');
       }
+      if (brand === 'Honor') {
+        // Honor MagicPad tablets key as "honor:magicpad-*" whether written spaced or joined (DOS/Rate#2048).
+        modelTitle = modelTitle.replace(/\bmagic\s+pad\b/gi, 'MagicPad');
+      }
       // Non-Samsung earbuds such as "OPPO Enco Buds2" normalize unspaced Buds<N>
       // to spaced "Buds <N>" to match their seeded keys (DOS/Rate#2048).
       modelTitle = modelTitle
@@ -5286,7 +5290,7 @@ export class ProductNormalizer {
             (/^day$/iu.test(bareNormTok) && WATCH_UNACCENTED_STRAP_NEXT_RE.test(bareNextNormTok)) ||
             (/^kh[oô]ng$/iu.test(bareNormTok) && /^d[aâ]y$/iu.test(bareNextNormTok)) ||
             (hasNumberToken &&
-              (/^(?:band|viền|vỏ|mặt|khung)[,;]?$/iu.test(bareNormTok) ||
+              (/^(?:band|viền|vỏ|mặt|khung|nhôm|nhom)[,;]?$/iu.test(bareNormTok) ||
                 (/^sport$/iu.test(bareNormTok) && /^(?:band|loop)$/iu.test(bareNextNormTok)))));
         if (
           sharedSpecStop ||

@@ -304,6 +304,12 @@ test('wave 2 watch, earbud, and Honor Pad normalizer edge cases (#2048)', () => 
       'huawei:watch-fit-5:unknown',
     ],
     [
+      'Huawei Watch Fit 5 Nhôm dây Fluoro',
+      'smartwatches',
+      'huawei:watch-fit-5',
+      'huawei:watch-fit-5:unknown',
+    ],
+    [
       'Huawei Watch Fit 5 42.9mm',
       'smartwatches',
       'huawei:watch-fit-5',
@@ -338,6 +344,7 @@ test('wave 2 watch, earbud, and Honor Pad normalizer edge cases (#2048)', () => 
     ['Honor Pad 9 256GB', 'tablets', 'honor:pad-9', 'honor:pad-9:256gb'],
     ['Honor Pad X9 128GB', 'tablets', 'honor:pad-x9', 'honor:pad-x9:128gb'],
     ['Honor Pad X8a 4GB/128GB', 'tablets', 'honor:pad-x8a', 'honor:pad-x8a:128gb'],
+    ['Honor Magic Pad 2 256GB', 'tablets', 'honor:magicpad-2', 'honor:magicpad-2:256gb'],
   ];
   for (const [title, expectedCategory, expectedItemKey, expectedModelKey] of cases) {
     const res = normalize(title);
