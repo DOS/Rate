@@ -1,9 +1,9 @@
+import { toFormatLocale, type FormatLocale } from './locale-format';
 import {
-  formatDecimal,
-  toFormatLocale,
-  type FormatLocale,
-} from './locale-format';
-import { displayedScore5, formatRatingValue } from './rating-display';
+  displayedScore5,
+  formatExpertStarsText,
+  formatRatingValue,
+} from './rating-display';
 
 const EXPERT_SUFFIX_LABEL: Record<FormatLocale, string> = {
   vi: 'Chuyên gia',
@@ -80,8 +80,8 @@ export function versusVerdictCopy(
       winner: input.winnerName,
       score,
       expertSuffix:
-        input.winnerExpertScore10 != null
-          ? ` (${formatDecimal(input.winnerExpertScore10, locale, 1)}/10 ${EXPERT_SUFFIX_LABEL[toFormatLocale(locale)]})`
+        formatExpertStarsText(input.winnerExpertScore10, locale) != null
+          ? ` (${EXPERT_SUFFIX_LABEL[toFormatLocale(locale)]} ${formatExpertStarsText(input.winnerExpertScore10, locale)})`
           : '',
     },
     weightsLabel: input.weightsLabel,

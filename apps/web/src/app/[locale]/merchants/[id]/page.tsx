@@ -67,7 +67,9 @@ import {
   formatPlainNumber,
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
+  toFormatLocale,
 } from '@/lib/locale-format';
+import { localizedDealProductName } from '@/lib/product-display-title';
 import { resolveListingPriceCurrency } from '@/lib/rate-domain-core';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
@@ -1081,7 +1083,7 @@ export default async function MerchantProfilePage({
                                 aria-hidden="true"
                                 className="text-success me-1"
                               />
-                              {g.productName}
+                              {localizedDealProductName(g, locale)}
                             </Link>
                           ) : (
                             <span className="fw-bold text-dark d-block text-truncate small">
@@ -1089,7 +1091,7 @@ export default async function MerchantProfilePage({
                                 aria-hidden="true"
                                 className="text-success me-1"
                               />
-                              {g.productName}
+                              {localizedDealProductName(g, locale)}
                             </span>
                           )}
                           {gMinPrice != null && gMedianPrice != null && (
@@ -1136,7 +1138,7 @@ export default async function MerchantProfilePage({
                                 aria-hidden="true"
                                 className="text-danger me-1"
                               />
-                              {tItem.productName}
+                              {localizedDealProductName(tItem, locale)}
                             </Link>
                           ) : (
                             <span className="fw-bold text-dark d-block text-truncate small">
@@ -1144,7 +1146,7 @@ export default async function MerchantProfilePage({
                                 aria-hidden="true"
                                 className="text-danger me-1"
                               />
-                              {tItem.productName}
+                              {localizedDealProductName(tItem, locale)}
                             </span>
                           )}
                           {trapOrigPrice != null && (
@@ -1498,7 +1500,9 @@ export default async function MerchantProfilePage({
                                     href={masterProductHref}
                                     className="fw-semibold text-primary text-decoration-none small"
                                   >
-                                    {item.master_product.name}
+                                    {item.master_product.display_names?.[
+                                      toFormatLocale(locale)
+                                    ] ?? item.master_product.name}
                                   </Link>
                                   <RadarBadge signal={listingRadarSignal} />
                                 </div>

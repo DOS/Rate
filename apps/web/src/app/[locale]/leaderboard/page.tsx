@@ -28,6 +28,7 @@ import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import LeaderboardExplorer from '@/components/leaderboard/LeaderboardExplorer';
 import ClientMessages from '@/components/providers/ClientMessages';
 import { withScoringSpecs } from '@/lib/hero-products';
+import { withFormattedDisplayName } from '@/lib/product-display-title';
 
 // Cached: the page renders the default tab, and LeaderboardExplorer applies
 // ?cat= / ?criterion= in the browser, so no request data is read here
@@ -125,7 +126,9 @@ export default async function LeaderboardPage({ params }: PageProps) {
     ]);
   // Back in one best-rated-first list, ordered by the shown rating
   // (displayedScore5) then composite, matching the visible ranking (#1647).
-  const allProducts = productsByCategory.flat();
+  const allProducts = productsByCategory
+    .flat()
+    .map((p) => withFormattedDisplayName(p, resolvedLocale));
   const itemFilteredCounts = sumCountsByItemRow(
     allProducts,
     filteredReviewCounts
@@ -362,12 +365,19 @@ export default async function LeaderboardPage({ params }: PageProps) {
 
           {/* Main Interactive 4-Tier Leaderboard Explorer */}
           <section className="container mt-4">
-            <LeaderboardExplorer
-              products={products.map(withScoringSpecs)}
-              dealRadar={dealRadar}
-              filteredReviewCounts={itemFilteredCounts}
-              locale={resolvedLocale}
-            />
+            {(() => {
+              const scoredProducts = products.map(withScoringSpecs);
+              return (
+                <LeaderboardExplorer
+                  products={scoredProducts.map((p) =>
+                    withFormattedDisplayName(p, resolvedLocale)
+                  )}
+                  dealRadar={dealRadar}
+                  filteredReviewCounts={itemFilteredCounts}
+                  locale={resolvedLocale}
+                />
+              );
+            })()}
           </section>
         </div>
 

@@ -20,7 +20,11 @@ import {
   type OmnibusPriceAuditResult,
   type OmnibusVerdictTranslator,
 } from '@/lib/omnibus-price-audit';
-import { formatScoreFixed, roundScore } from '@/lib/rating-display';
+import {
+  formatExpertStarsText,
+  formatScoreFixed,
+  roundScore,
+} from '@/lib/rating-display';
 import AnalyzerText from '@/components/reviews/AnalyzerText';
 import ExportMenu from '@/components/elementary/ExportMenu';
 import { Badge } from '@/components/ui/badge';
@@ -43,6 +47,7 @@ import {
 import CompareQuickToggle from '@/components/compare/CompareQuickToggle';
 import PriceWatchButton from '@/components/watchlist/PriceWatchButton';
 import RadarBadge from '@/components/radar/RadarBadge';
+import { formatProductDisplayTitle } from '@/lib/product-display-title';
 import {
   EMPTY_RADAR_SIGNAL,
   getRadarSignal,
@@ -103,6 +108,7 @@ import {
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
+import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 
 const INSPECT_CONTROL_CHARS_RE = /\p{Cc}+/gu;
@@ -960,14 +966,14 @@ export function buildInspectAuditMarkdown(params: {
     `- **${t('mdQuery')}:** \`${cleanQuery}\``,
     ...(master
       ? [
-          `- **${t('mdProduct')}:** ${sanitizeInspectMarkdownInline(master.name, '-', locale)} (\`${sanitizeInspectMarkdownCodeSpan(master.model_key)}\`)`,
+          `- **${t('mdProduct')}:** ${sanitizeInspectMarkdownInline(formatProductDisplayTitle(master, locale), '-', locale)} (\`${sanitizeInspectMarkdownCodeSpan(master.model_key)}\`)`,
           `- **${t('mdBuyerScore')}:** ${
             hasShownUserRating
               ? `★ ${formatPlainNumber(formatScoreFixed(clampedUserRating, 2), locale)}/${formatDecimal(5, locale, 1)}`
               : t('userNoScore')
           }${
             hasShownExpertRating10
-              ? ` | ${t('mdExpertScore')}: ${formatPlainNumber(formatScoreFixed(clampedExpertRating10, 1), locale)}/10`
+              ? ` | ${t('mdExpertScore')}: ${formatExpertStarsText(clampedExpertRating10, locale)}`
               : ''
           } ${t('verifiedReviewsCount', { count: safeReviewCount })}`,
           `- **${t('mdPriceSignal')}:** ${radarMarkdownCell(radarSignal, locale)}`,
@@ -2469,7 +2475,9 @@ export default function DeepInspectWorkspace({
                         {t('masterProductSection')}
                       </Badge>
                       <h3 className="h4 fw-bold text-dark mb-1">
-                        {master.name}
+                        {formatProductDisplayTitle(master, locale, {
+                          categorySlug: inspectCategorySlug,
+                        })}
                       </h3>
                       <div className="small text-muted">
                         {t('specModelKey')}: <code>{master.model_key}</code> |{' '}
@@ -2481,7 +2489,9 @@ export default function DeepInspectWorkspace({
                       <CompareQuickToggle
                         item={{
                           slug: master.slug,
-                          name: master.name,
+                          name: formatProductDisplayTitle(master, locale, {
+                            categorySlug: inspectCategorySlug,
+                          }),
                           brand: master.brand,
                           categoryPath: productCategoryPath,
                           currency: inspectCurrency,
@@ -2495,7 +2505,9 @@ export default function DeepInspectWorkspace({
                       {watchableMinPriceVnd > 0 && (
                         <PriceWatchButton
                           slug={master.slug}
-                          name={master.name}
+                          name={formatProductDisplayTitle(master, locale, {
+                            categorySlug: inspectCategorySlug,
+                          })}
                           brand={master.brand}
                           categoryPath={productCategoryPath}
                           currency={inspectCurrency}
@@ -2555,15 +2567,11 @@ export default function DeepInspectWorkspace({
                         size="sm"
                         emptyLabel={t('userNoScore')}
                       />
-                      <span className="rate-score-badge-expert">
-                        <span>
-                          {t('expertLabel')}{' '}
-                          {masterExpertRating10 != null &&
-                          masterExpertRating10 > 0
-                            ? `${formatDecimal(masterExpertRating10, locale, 1)}/10`
-                            : t('expertNoScore')}
-                        </span>
-                      </span>
+                      <ExpertStarRating
+                        score10={masterExpertRating10}
+                        size="sm"
+                        emptyLabel={`${t('expertLabel')} ${t('expertNoScore')}`}
+                      />
                       <RadarBadge signal={radarSignal} />
                     </div>
                     <Button variant="primary" size="sm" wrap asChild>
@@ -2902,7 +2910,7 @@ export default function DeepInspectWorkspace({
                     >
                       <Link href={getMasterProductHref(item)}>
                         {formatInspectSuggestionLabel(
-                          item.name,
+                          formatProductDisplayTitle(item, locale),
                           item.min_price,
                           locale,
                           resolveListingPriceCurrency({

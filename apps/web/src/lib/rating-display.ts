@@ -115,3 +115,29 @@ export function formatRatingCount(
   const tag = { vi: 'vi-VN', en: 'en-US', cs: 'cs-CZ' }[toFormatLocale(locale)];
   return n.toLocaleString(tag, { maximumFractionDigits: 0 });
 }
+
+/**
+ * An expert, lab or criteria score stored on 0-10, as the 0-5 star value the
+ * page shows (score / 2, then the one rounding of `displayedScore5`). Users
+ * never see the 10-point number: every rating Rate shows is stars on a 5-star
+ * scale (DOS/Rate#2062); the 0-10 value stays in stored data and the API.
+ * Returns null when there is no score above 0.
+ */
+export function expertScore10ToStars5(score10: unknown): number | null {
+  const n = typeof score10 === 'number' ? score10 : Number(score10);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const stars = displayedScore5(Math.min(10, n) / 2);
+  return stars > 0 ? stars : null;
+}
+
+/**
+ * The star form of an expert score for text-only places (Markdown, share
+ * text, OG images): `★ 3.1`. Null when there is no score above 0.
+ */
+export function formatExpertStarsText(
+  score10: unknown,
+  locale: string | null | undefined
+): string | null {
+  const stars = expertScore10ToStars5(score10);
+  return stars == null ? null : `★ ${formatRatingValue(stars, locale, 1)}`;
+}

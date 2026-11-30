@@ -115,6 +115,7 @@ import {
   BsWind,
 } from 'react-icons/bs';
 import ContentText from '@/components/elementary/ContentText';
+import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import {
   formatDecimal,
@@ -2252,17 +2253,11 @@ export default function LeaderboardExplorer({
                               size="sm"
                               emptyLabel={t('unratedShort')}
                             />
-                            <span className="rate-score-badge-expert">
-                              {entry.expertScore10 != null
-                                ? t('expertScoreShort', {
-                                    score: formatDecimal(
-                                      entry.expertScore10,
-                                      locale,
-                                      1
-                                    ),
-                                  })
-                                : t('expertUnrated')}
-                            </span>
+                            <ExpertStarRating
+                              score10={entry.expertScore10}
+                              size="sm"
+                              emptyLabel={t('expertUnrated')}
+                            />
                             <RadarBadge
                               signal={radarSignal}
                               minSpreadPct={Infinity}
@@ -2625,19 +2620,11 @@ export default function LeaderboardExplorer({
                         size="sm"
                         emptyLabel={t('userUnrated')}
                       />
-                      <span className="rate-score-badge-expert">
-                        <span>
-                          {entry.expertScore10 != null
-                            ? t('expertScoreShort', {
-                                score: formatDecimal(
-                                  entry.expertScore10,
-                                  locale,
-                                  1
-                                ),
-                              })
-                            : t('expertUnrated')}
-                        </span>
-                      </span>
+                      <ExpertStarRating
+                        score10={entry.expertScore10}
+                        size="sm"
+                        emptyLabel={t('expertUnrated')}
+                      />
                     </div>
                     <div className="row g-1 small">
                       {(

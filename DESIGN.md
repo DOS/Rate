@@ -37,7 +37,9 @@ It is **NOT** an affiliate shopping portal, coupon site, or legacy business dire
 6. **Readable Text Floor:**
    - Body copy is `16px`. No UI text renders below `--rate-text-min` (`0.8125rem`, `13px`): labels, chips, captions, `.small`, `code` and chart labels included. Never set an inline `fontSize` below it.
 7. **High-Density Tabular Scannability:**
-   - Every rating (`4.9 / 5.0`), criteria score (`9.6 / 10`), review percentage (`92% Authentic`), hardware metric (`120 Hz`, `5000 mAh`), and reference price must use `font-variant-numeric: tabular-nums`.
+   - Every rating (`4.9 / 5.0`), criteria score (`★ 4.8`), review percentage (`92% Authentic`), hardware metric (`120 Hz`, `5000 mAh`), and reference price must use `font-variant-numeric: tabular-nums`.
+8. **Ratings Are Always Stars (hard rule, JOY 2026-12-01, DOS/Rate#2062):**
+   - Every rating Rate shows users (buyer, expert, lab, criteria, composite) is rendered as stars on a 5-star scale; never a bare number like `6.2` or `6.2/10`. 10-point numbers may exist only in stored data and the public API. An expert or lab score stored on 0-10 is shown as `score / 2` stars with its "Chuyên gia" / "Expert" label (`ExpertStarRating`); text-only places write `★ 3.1`. Full rule: `Docs/Resources/design-system/README.md`, "Rating display rule".
 
 ---
 
@@ -110,7 +112,7 @@ To ensure Rate.vn is unmistakably a **Rating & Review Platform**, every Product 
 2. **Right Column (8 cols) - Dual Rating Scoreboard & AI Review Synthesis (THE CORE):**
    - **Dual Scoreboard Panel (`.rate-scoreboard-panel`):**
      - **Weighted Authentic User Score (`4.9 / 5.0`)**: Prominent Emerald/Dark badge showing total verified reviews vs. excluded seeding reviews.
-     - **Rate.vn Lab Expert Score (`4.9 / 5.0`)**: Prominent Indigo badge with expert calibration status.
+     - **Rate.vn Lab Expert Score (`★ 4.9` stars on the 5-star scale)**: Prominent Indigo badge with expert calibration status.
      - **5-Criteria Analytical Bars**: Horizontal progress bars (`0.0 - 5.0`, `tabular-nums`) for `Màn hình / Hiển thị`, `Hiệu năng`, `Camera / Cảm biến`, `Pin & Sạc`, and `Đáng tiền (Value)`.
    - **AI Review Verdict & Pros/Cons Grid:**
      - **Expert Verdict Summary** quote block.
@@ -149,7 +151,7 @@ To ensure Rate.vn is unmistakably a **Rating & Review Platform**, every Product 
 
 - **Dark Obsidian Command Hero:** Focuses on **tra cứu giá thật và độ tin cậy gian hàng trước khi mua** (multi-criteria ratings, fake-review filtering and 10-group spec comparison).
 - **Product Intelligence Cards (`.rate-product-card`):**
-  - **Header Strip:** Brand + Category pill on the left; **Dual Rating Badge (`★ 4.9` User + `Lab 4.9`)** prominently on the right.
+  - **Header Strip:** Brand + Category pill on the left; **Dual Rating Badge (user stars `★ 4.9` + "Expert" stars `★ 4.9`, never a 10-point number)** prominently on the right.
   - **Review Authenticity Pill:** Shows `94% Review thật` (Emerald) and `5 tiêu chí chấm điểm` above hardware pills.
   - **Clean Slate Hardware Pills:** Monochrome slate pills (`.rate-spec-pill`) for RAM/Storage, Chipset, Display/5G.
   - **Footer:** Reference price in neutral dark tabular numerals + primary link `Xem đánh giá & chấm điểm ->` + 1-tap `Compare` / `Watchlist` toggles.

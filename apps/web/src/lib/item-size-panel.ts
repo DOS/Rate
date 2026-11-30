@@ -10,6 +10,7 @@ import type {
   MerchantOffer,
 } from './rate-api';
 import type { RadarSignal } from './deal-radar';
+import type { LocalizedDisplayNames } from './product-display-title';
 import type { SaleState } from './sale-state';
 
 export interface ItemSizePanelData {
@@ -17,6 +18,7 @@ export interface ItemSizePanelData {
     id: string;
     slug: string;
     name: string;
+    display_names?: LocalizedDisplayNames;
     brand: string;
     model_key: string;
     image: string | null;
