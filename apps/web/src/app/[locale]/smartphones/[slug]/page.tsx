@@ -67,6 +67,10 @@ import {
 } from '@/lib/product-competitors';
 import { isFilteredOutReview } from '@/lib/review-display';
 import {
+  formatProductDisplayTitle,
+  withFormattedDisplayName,
+} from '@/lib/product-display-title';
+import {
   BsBank,
   BsBoxSeam,
   BsBuilding,
@@ -322,8 +326,11 @@ export async function generateCategoryProductMetadata(
       ? marketStats.minPrice
       : (metaPlaceDetail?.price_min ?? 0);
   const hasPrice = metaMinPriceVal > 0;
-  const name = (isItemGroup ? itemMeta?.name : null) || product.name;
   const metaCategorySlug = categoryBasePath.replace(/^\/+/, '');
+  const rawName = (isItemGroup ? itemMeta?.name : null) || product.name;
+  const name = formatProductDisplayTitle({ ...product, name: rawName }, lang, {
+    categorySlug: metaCategorySlug,
+  });
   const metaCurrency = resolveListingPriceCurrency({
     master: product,
     categorySlug: metaCategorySlug,
@@ -733,7 +740,14 @@ export async function ProductDetailView({
     categoryPeers
   );
   // The Item page's name and "from" price span its sizes.
-  const displayName = itemPage?.item.name || product.name;
+  const formattedProductName = formatProductDisplayTitle(product, locale, {
+    categorySlug,
+  });
+  const displayName = formatProductDisplayTitle(
+    { ...product, name: itemPage?.item.name || product.name },
+    locale,
+    { categorySlug }
+  );
   const heroStats = isItemGroup
     ? itemFromStats(itemVariants.map((v) => v.product))
     : marketStats;
@@ -839,12 +853,12 @@ export async function ProductDetailView({
   const productDescription =
     currentMinPrice > 0
       ? t('metaDesc', {
-          name: product.name,
+          name: formattedProductName,
           brand: product.brand,
           merchantCount: sellerCount,
         })
       : t('metaDescNoStock', {
-          name: product.name,
+          name: formattedProductName,
           brand: product.brand,
         });
   const aggregateRating =
@@ -939,7 +953,7 @@ export async function ProductDetailView({
           })
         : (itemGroupNode ?? {
             '@type': 'Product',
-            name: product.name,
+            name: formattedProductName,
             brand: {
               '@type': 'Brand',
               name: product.brand,
@@ -1032,7 +1046,7 @@ export async function ProductDetailView({
     ? tSale(`${saleStateKey}Hint`)
     : t('noOffersYet');
   const variantPanelInput = (v: ItemPageVariant) => ({
-    product: v.product,
+    product: withFormattedDisplayName(v.product, locale, { categorySlug }),
     offers: v.offers,
     priceHistory: v.priceHistory,
     radarSignal: v.radarSignal,
@@ -1166,7 +1180,7 @@ export async function ProductDetailView({
         ?.availability?.status,
     });
     return {
-      product: v.product,
+      product: withFormattedDisplayName(v.product, locale, { categorySlug }),
       offers: v.offers,
       priceHistory: v.priceHistory,
       radarSignal: v.radarSignal,
@@ -1450,7 +1464,7 @@ export async function ProductDetailView({
                       srcSet={heroSrcSet}
                       sizes={heroSizes}
                       src={mainImage}
-                      alt={product.name}
+                      alt={displayName}
                       fetchPriority="high"
                       className="img-fluid rounded-3"
                     />
@@ -1848,7 +1862,7 @@ export async function ProductDetailView({
                   {!isItemGroup && heroStats.minPrice > 0 && (
                     <PriceWatchButton
                       slug={product.slug}
-                      name={product.name}
+                      name={formattedProductName}
                       brand={product.brand}
                       categoryPath={categoryBasePath}
                       thumbnail={productImageUrl(product)}
@@ -1868,7 +1882,7 @@ export async function ProductDetailView({
                     className="ms-lg-auto"
                     item={{
                       slug: product.slug,
-                      name: product.name,
+                      name: formattedProductName,
                       brand: product.brand,
                       thumbnail: productImageUrl(product),
                       min_price: currentMinPrice,
@@ -1889,7 +1903,9 @@ export async function ProductDetailView({
                     renderPriceStrip(variantStripInput(v))
                   )
                 : renderPriceStrip({
-                    product,
+                    product: withFormattedDisplayName(product, locale, {
+                      categorySlug,
+                    }),
                     offers,
                     priceHistory,
                     radarSignal,
@@ -1977,7 +1993,7 @@ export async function ProductDetailView({
                   <div className="d-flex align-items-center flex-wrap gap-2">
                     {!isPlace && totalSpecGroups > 0 && (
                       <ProductSpecsExportToolbar
-                        productName={product.name}
+                        productName={formattedProductName}
                         productSlug={product.slug}
                         brand={product.brand}
                         specifications={specs || {}}
@@ -2065,7 +2081,7 @@ export async function ProductDetailView({
                 isCanonicalCategorySlug(categorySlug) ? categorySlug : undefined
               }
               productSlug={product.slug}
-              productName={product.name}
+              productName={formattedProductName}
               averageRating={normalizeCompareFiveStarRating(
                 product.average_rating
               )}
@@ -2098,7 +2114,7 @@ export async function ProductDetailView({
                     renderPriceHistory(variantPanelInput(v))
                   )
                 : renderPriceHistory({
-                    product,
+                    product: { name: formattedProductName },
                     offers,
                     priceHistory,
                     minPrice: currentMinPrice,
@@ -2115,7 +2131,7 @@ export async function ProductDetailView({
                     renderOffersBody(variantPanelInput(v))
                   )
                 : renderOffersBody({
-                    product,
+                    product: { name: formattedProductName, slug: product.slug },
                     offers,
                     priceHistory,
                     radarSignal,
@@ -2159,7 +2175,7 @@ export async function ProductDetailView({
               );
               return (
                 <ProductValueCalculator
-                  productName={product.name}
+                  productName={formattedProductName}
                   brand={product.brand}
                   categorySlug={categorySlug}
                   minPriceVnd={currentMinPrice}
@@ -2187,7 +2203,7 @@ export async function ProductDetailView({
                     })}
                   </Badge>
                   <h3 className="h5 fw-bold mb-0 rate-pdv-wrap-heading">
-                    {t('competitorsTitle', { name: product.name })}
+                    {t('competitorsTitle', { name: displayName })}
                   </h3>
                 </div>
                 <div className="d-flex flex-wrap gap-2">
@@ -2272,6 +2288,12 @@ export async function ProductDetailView({
                       ? peerCostPerPoint - currentCostPerPoint
                       : 0;
 
+                  const peerDisplayName = formatProductDisplayTitle(
+                    peer,
+                    locale,
+                    { categorySlug }
+                  );
+
                   return (
                     <div key={peer.id} className="col-lg-4 col-md-6 col-12">
                       <Card
@@ -2293,7 +2315,7 @@ export async function ProductDetailView({
                                 // 68 px box less padding and border.
                                 sizes="50px"
                                 src={peerThumb}
-                                alt={peer.name}
+                                alt={peerDisplayName}
                                 style={{
                                   maxWidth: '100%',
                                   maxHeight: '100%',
@@ -2387,7 +2409,7 @@ export async function ProductDetailView({
                                 href={peerDetailHref}
                                 className="text-dark text-decoration-none"
                               >
-                                {peer.name}
+                                {peerDisplayName}
                               </Link>
                             </h4>
                             <div className="d-flex align-items-center flex-wrap gap-2">

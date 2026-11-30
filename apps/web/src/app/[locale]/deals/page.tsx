@@ -21,6 +21,7 @@ import PageShell from '../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import DealFinderWorkspace from '@/components/deals/DealFinderWorkspace';
 import ClientMessages from '@/components/providers/ClientMessages';
+import { withFormattedDisplayName } from '@/lib/product-display-title';
 
 export const revalidate = 60;
 
@@ -137,7 +138,10 @@ export default async function DealsPage({ params }: PageProps) {
               </div>
             </Card>
 
-            <DealFinderWorkspace products={products} dealRadar={dealRadar} />
+            <DealFinderWorkspace
+              products={products.map((p) => withFormattedDisplayName(p, lang))}
+              dealRadar={dealRadar}
+            />
           </div>
         </section>
         <CompareTrayBar />

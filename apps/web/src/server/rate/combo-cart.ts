@@ -19,6 +19,7 @@ import {
   type CanonicalCategorySlug,
 } from '@/lib/rate-domain-core';
 import { radarExportFields } from '@/lib/deal-radar';
+import { buildLocalizedDisplayNames } from '@/lib/product-display-title';
 import {
   COMBO_CART_DEFAULT_MAX_STORES,
   COMBO_CART_DEFAULT_MIN_TRUST,
@@ -890,14 +891,18 @@ export async function executeComboCartOptimization(
       implausiblyLowOfferIds: baitIds,
     });
 
+    const categorySlug = getMasterProductCategorySlug(master);
+    const displayNames = buildLocalizedDisplayNames(master, { categorySlug });
+
     itemSummaries.push({
       requestedSlug: entry.requestedSlug,
       resolvedSlug: master.slug,
       itemSlug: entry.target?.itemSlug ?? null,
       masterProductId: master.id,
       name: master.name,
+      ...(displayNames ? { displayNames } : {}),
       brand: master.brand ?? null,
-      categorySlug: getMasterProductCategorySlug(master),
+      categorySlug,
       productHref: resolveComboItemHref(
         master,
         entry.target,

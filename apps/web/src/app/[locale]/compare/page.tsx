@@ -14,6 +14,10 @@ import CompareWorkspace from '@/components/compare/CompareWorkspace';
 import PageShell from '../components/page-shell';
 import ClientMessages from '@/components/providers/ClientMessages';
 import { withScoringSpecs } from '@/lib/hero-products';
+import {
+  formatProductDisplayTitle,
+  withFormattedDisplayName,
+} from '@/lib/product-display-title';
 
 // Reads searchParams, so it renders per request. The [locale] layout's
 // generateStaticParams would otherwise make it static, and the searchParams
@@ -43,7 +47,9 @@ export async function generateMetadata({
       query
     );
     if (compared.length >= 2) {
-      const names = compared.map((p) => p.name).join(' vs ');
+      const names = compared
+        .map((p) => formatProductDisplayTitle(p, lang))
+        .join(' vs ');
       const fullTitle = t('compareMetaTitleWithNames', { names });
       const description = fitDescription(
         t('compareMetaDescWithNames', { names }),
@@ -157,16 +163,25 @@ export default async function ComparePhonesPage({
               </div>
             </div>
 
-            <CompareWorkspace
-              initialProducts={initialProducts}
-              // Ranking fields only: an added product gets its full
-              // sheet from the page the selection navigates to (#1515).
-              catalogCandidates={catalogCandidates.map(withScoringSpecs)}
-              initialCategory={activeCategory}
-              hasExplicitSlugs={hasExplicitSlugs}
-              locale={locale}
-              {...(itemSlugBySlug ? { itemSlugBySlug } : {})}
-            />
+            {(() => {
+              const scoredCandidates = catalogCandidates.map(withScoringSpecs);
+              return (
+                <CompareWorkspace
+                  initialProducts={initialProducts.map((p) =>
+                    withFormattedDisplayName(p, lang)
+                  )}
+                  // Ranking fields only: an added product gets its full
+                  // sheet from the page the selection navigates to (#1515).
+                  catalogCandidates={scoredCandidates.map((p) =>
+                    withFormattedDisplayName(p, lang)
+                  )}
+                  initialCategory={activeCategory}
+                  hasExplicitSlugs={hasExplicitSlugs}
+                  locale={locale}
+                  {...(itemSlugBySlug ? { itemSlugBySlug } : {})}
+                />
+              );
+            })()}
           </div>
         </div>
       </PageShell>

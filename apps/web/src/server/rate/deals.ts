@@ -29,6 +29,10 @@ import {
   resolveListingPriceCurrency,
 } from '../../lib/rate-domain-core';
 import { isOfferUnavailable } from '../../lib/product-market-stats';
+import {
+  buildLocalizedDisplayNames,
+  type LocalizedDisplayNames,
+} from '../../lib/product-display-title';
 import { roundScore } from '../../lib/rating-display';
 import { normalizeOfferId, plausibleOffers } from '@repo/shared-data/rules';
 import {
@@ -50,6 +54,7 @@ export interface CrossPlatformDealRadarItem {
   itemSlug?: string;
   variantKey?: string | null;
   productName: string;
+  displayNames?: LocalizedDisplayNames;
   brand: string;
   categorySlug: CanonicalCategorySlug;
   productHref: string;
@@ -83,6 +88,7 @@ export interface CrossPlatformPriceSpreadItem {
   itemSlug?: string;
   variantKey?: string | null;
   productName: string;
+  displayNames?: LocalizedDisplayNames;
   brand: string;
   categorySlug: CanonicalCategorySlug;
   productHref: string;
@@ -501,12 +507,19 @@ export function computeCrossPlatformDealRadarFromData(
           : null,
     });
     const productHref = canonicalTarget.href;
-    const canonicalItemFields = canonicalTarget.itemSlug
-      ? {
-          itemSlug: canonicalTarget.itemSlug,
-          variantKey: canonicalTarget.variantKey,
-        }
-      : {};
+    const canonicalItemFields = {
+      ...(canonicalTarget.itemSlug
+        ? {
+            itemSlug: canonicalTarget.itemSlug,
+            variantKey: canonicalTarget.variantKey,
+          }
+        : {}),
+      ...(buildLocalizedDisplayNames(master, { categorySlug })
+        ? {
+            displayNames: buildLocalizedDisplayNames(master, { categorySlug }),
+          }
+        : {}),
+    };
 
     // 1. Identify best genuine deal for this Master Product
     const sortedByPrice = [...validOffers].sort(
@@ -815,7 +828,8 @@ const _getCrossPlatformDealRadarByKey = cache(
         // v3: genuine_all_time_low needs 3+ offers (DOS/Rate#1145).
         // v4: suppress inflated strikethroughs on genuineDeals and preserve composite IDs (DOS/Rate#1702).
         // v5: emit canonical Item URLs for productHref (DOS/Rate#2040).
-        'rate-cross-platform-deal-radar-v5',
+        // v6: include localized displayNames for appliances (DOS/Rate#2060).
+        'rate-cross-platform-deal-radar-v6',
         categorySlug,
         platformFilter,
         String(limit),

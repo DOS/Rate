@@ -36,6 +36,10 @@ import VersusInteractiveScoreboard from '@/components/compare/VersusInteractiveS
 import VersusMatchupSwitcher from '@/components/compare/VersusMatchupSwitcher';
 import ClientMessages from '@/components/providers/ClientMessages';
 import { withScoringSpecs } from '@/lib/hero-products';
+import {
+  formatProductDisplayTitle,
+  withFormattedDisplayName,
+} from '@/lib/product-display-title';
 
 export const revalidate = 60;
 
@@ -117,22 +121,24 @@ export async function generateMetadata({
   const canonicalUrl = plan
     ? `https://rate.vn${plan.canonical}`
     : `https://rate.vn/compare/${canonicalVersusSlug}`;
-  const fullTitle = t('versusMetaTitle', { nameA: a.name, nameB: b.name });
+  const nameA = formatProductDisplayTitle(a, lang);
+  const nameB = formatProductDisplayTitle(b, lang);
+  const fullTitle = t('versusMetaTitle', { nameA, nameB });
   // Both names first; the fixed text, then the site name, give way to fit a
   // search result (DOS/Rate#777). The share card keeps the full title.
   const title = fitTitle(
     [
       fullTitle,
-      t('versusMetaTitleShort', { nameA: a.name, nameB: b.name }),
-      `${a.name} vs ${b.name}`,
+      t('versusMetaTitleShort', { nameA, nameB }),
+      `${nameA} vs ${nameB}`,
     ],
     undefined,
     lang
   );
   const description = fitDescription(
     t('versusMetaDescription', {
-      nameA: a.name,
-      nameB: b.name,
+      nameA,
+      nameB,
     }),
     lang
   );
@@ -140,7 +146,7 @@ export async function generateMetadata({
     type: 'versus',
     versus: canonicalVersusSlug,
     locale: lang,
-    alt: `${a.name} vs ${b.name}`,
+    alt: `${nameA} vs ${nameB}`,
   });
 
   return {
@@ -276,8 +282,14 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
     ...compared.map((p) => p.slug),
     ...directory.map((p) => p.slug),
   ]);
-  const itemProdA = attachVersusItemSlug(prodA, itemSlugBySlug);
-  const itemProdB = attachVersusItemSlug(prodB, itemSlugBySlug);
+  const itemProdA = withFormattedDisplayName(
+    attachVersusItemSlug(prodA, itemSlugBySlug),
+    lang
+  );
+  const itemProdB = withFormattedDisplayName(
+    attachVersusItemSlug(prodB, itemSlugBySlug),
+    lang
+  );
   const catSlug = getMasterProductCategorySlug(itemProdA);
   const scoreA = scoreMasterProductForLeaderboard(itemProdA, 'combined');
   const scoreB = scoreMasterProductForLeaderboard(itemProdB, 'combined');
@@ -286,7 +298,7 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
   // its full sheet from the page the selection navigates to (DOS/Rate#1515).
   const scoredDirectory = directory.map(withScoringSpecs);
   const candidateRows = scoredDirectory.map((p) =>
-    attachVersusItemSlug(p, itemSlugBySlug)
+    attachVersusItemSlug(withFormattedDisplayName(p, lang), itemSlugBySlug)
   );
 
   // Summary ItemList: each item links to its product page, which carries the
