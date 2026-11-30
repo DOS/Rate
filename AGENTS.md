@@ -52,6 +52,11 @@ Tài liệu này tổng hợp đầy đủ **User-Level Hard Rules (`~/AGENTS.md
    - Ngay khi hoàn thành một task (hoặc khi được gọi dậy), tự động quét GitHub Issues (`gh issue list`) và codebase theo chuyên môn (`agent:web`, `agent:core`, `agent:crawl`, `agent:guard`, `agent:brand`), tự tạo Issue Tiếng Anh nếu cần, claim qua `node scripts/ops/board.mjs <issue> --status in-progress --agent <Nick>`, cài đặt + viết unit test, chạy fresh-context review, tự merge PR qua `node scripts/ops/merge-when-green.mjs <pr>`, đóng Issue (`--status done`), và **chuyển ngay sang task tiếp theo mà KHÔNG dừng lại hỏi `Bắt đầu chứ?` hay `Làm tiếp nhé?`**.
    - Chỉ dừng lại báo cáo tổng kết khi toàn bộ backlog khả dụng đã sạch hoàn toàn, gặp thao tác rủi ro cao bắt buộc hỏi JOY (Mục 0.1, 0.2), hoặc khi JOY chủ động yêu cầu dừng.
 
+8. **Mọi điểm đánh giá hiển thị cho người dùng LUÔN là sao trên thang 5 sao (Ratings Are Always Stars, lệnh của JOY ngày 2026-12-01):**
+   - Mọi điểm Rate hiển thị cho người dùng (đánh giá người mua, chuyên gia, lab, tiêu chí, điểm tổng hợp) phải vẽ bằng sao trên thang 5 sao, dùng `@/components/elementary/StarRating` (hoặc `ExpertStarRating` cho điểm chuyên gia, giữ nhãn "Chuyên gia" / "Expert" để phân biệt với sao của người mua). **CẤM** hiện số trần như `6.2` hay `6.2/10`, kể cả trong thẻ sản phẩm, bảng xếp hạng, so sánh, deals, ảnh OG và Markdown chia sẻ (ở chỗ chỉ có chữ thì viết `★ 3.1`).
+   - Số trên thang 10 chỉ được tồn tại trong dữ liệu lưu trữ và API công khai (`expert_score_10`, `expert_rating_10`...). Khi hiển thị, quy đổi `điểm / 2` và làm tròn đúng một lần như điểm người mua (`expertScore10ToStars5` trong `apps/web/src/lib/rating-display.ts`).
+   - Đổi nhãn, thêm màn hình hay thêm điểm mới đều phải theo luật này; test `apps/web/src/components/elementary/__tests__/expert-star-rating.test.ts` chặn việc in lại điểm chuyên gia thành số. Quy tắc hiển thị chi tiết: [`Docs/Resources/design-system/README.md`](./Docs/Resources/design-system/README.md).
+
 ---
 
 ## 1. Quy Trình Quản Lý Task Đa Agent (GitHub Project #9 & Issues)

@@ -217,7 +217,7 @@ import {
   formatPercent,
   hasListingUnitSuffix,
 } from '@/lib/locale-format';
-import { displayedScore5, formatRatingValue } from '@/lib/rating-display';
+import { displayedScore5, expertScore10ToStars5 } from '@/lib/rating-display';
 import { catalogRowSlug } from '@/lib/item-directory';
 import { isParseableVersusPair } from '@/lib/item-compare';
 import StarRating from '@/components/elementary/StarRating';
@@ -1398,12 +1398,13 @@ export async function ProductDetailView({
         <div className="rate-pdv-score-label is-expert">
           {t('expertScoreLabel')}
         </div>
-        <div className="rate-pdv-score-row" title={t('expertScoreHint')}>
-          <span className="rate-pdv-score-value is-small">
-            {formatDecimal(expertRating10, locale, 1)}
-          </span>
-          <span className="rate-pdv-score-sub">/10</span>
-          <span className="visually-hidden">{t('expertScoreHint')}</span>
+        <div className="rate-pdv-score-row">
+          <StarRating
+            value={expertScore10ToStars5(expertRating10)}
+            size="lg"
+            title={t('expertScoreHint')}
+            testId="pdv-expert-score"
+          />
         </div>
       </div>
     ) : null;
@@ -1774,9 +1775,11 @@ export async function ProductDetailView({
                                 <span
                                   className={`rate-pdv-crit-value${val == null ? ' is-empty' : ''}`}
                                 >
-                                  {val != null
-                                    ? `${formatRatingValue(val, locale, 1)}/5`
-                                    : t('notAvailableYet')}
+                                  <StarRating
+                                    value={val}
+                                    size="sm"
+                                    emptyLabel={t('notAvailableYet')}
+                                  />
                                 </span>
                               </div>
                               <div className="progress rate-pdv-crit-track">

@@ -690,7 +690,7 @@ async function runCoreArchitectureSuite() {
   assert.ok(
     leaderboardExplorerSource.includes('rate-scoreboard-dark') &&
       leaderboardExplorerSource.includes('<StarRating') &&
-      leaderboardExplorerSource.includes('rate-score-badge-expert') &&
+      leaderboardExplorerSource.includes('<ExpertStarRating') &&
       leaderboardExplorerSource.includes(
         '/compare?cat=${activeCategory}&slugs='
       ),
