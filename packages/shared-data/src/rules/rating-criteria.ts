@@ -1041,15 +1041,15 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
   ],
 };
 
+// A module constant, so the rules-isolation check does not read the string as an import.
+const DEFAULT_CRITERIA_CATEGORY = 'smartphones';
+
 /**
  * Earlier criteria lists of categories whose list changed, by criteria version.
  * A review keeps the version it was written with (`rate.reviews.criteria_version`),
  * so its stars are read against the list of that version, not the current one.
  * Versions that are not here are the current list.
  */
-// A module constant, so the rules-isolation check does not read the string as an import.
-const DEFAULT_CRITERIA_CATEGORY = 'smartphones';
-
 const RATING_CRITERIA_HISTORY: Readonly<
   Record<string, Readonly<Record<number, readonly RatingCriterion[]>>>
 > = {
@@ -1504,8 +1504,9 @@ export type LegacyCriterionKey =
 
 // What each legacy key rated per category. The product page labels an
 // earbud's "screen" score soundstage and its "camera" score ANC / mic, so
-// they map to sound and anc. A key with no counterpart (a tablet's, laptop's
-// or watch's camera, a watch's or earbud's performance) maps to nothing and
+// they map to sound and anc. A key with no counterpart (a laptop's or
+// watch's camera, a tablet's camera in the legacy form, a watch's or earbud's
+// performance) maps to nothing and
 // its star is dropped. A mapped legacy review can rate fewer criteria than
 // validateCriteriaRatings asks of a new one: that check is for new reviews.
 const LEGACY_MAP: Readonly<
