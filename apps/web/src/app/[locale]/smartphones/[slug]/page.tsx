@@ -16,6 +16,7 @@ import {
   pickRenderedSize,
   type ItemPageVariant,
 } from '@/server/rate/item-page';
+import { resolveVariantLabelKind } from '@/lib/item-directory';
 import {
   buildItemProductGroupNode,
   buildPeerCompareLink,
@@ -1572,7 +1573,13 @@ export async function ProductDetailView({
                   )}
                   {isItemGroup && (
                     <ItemVariantPicker
-                      label={t('itemVariantLabel')}
+                      label={
+                        resolveVariantLabelKind(categorySlug) === 'plans'
+                          ? t('itemVariantLabelPlans')
+                          : resolveVariantLabelKind(categorySlug) === 'options'
+                            ? t('itemVariantLabelOptions')
+                            : t('itemVariantLabel')
+                      }
                       defaultKey={defaultVariantKey}
                       options={itemVariants.map((v) => {
                         const stats = productMarketStats(v.product);

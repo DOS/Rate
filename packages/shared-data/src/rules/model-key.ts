@@ -35,11 +35,29 @@ export const MODEL_KEY_PATTERN = new RegExp(
 export const SIZED_VARIANT_KEY_PATTERN = /^\d+(gb|tb)$/;
 
 /**
+ * Strict web-safe `?v=` variant key shape (matching `apps/web` `?v=` validation):
+ * lowercase ASCII alphanumeric and hyphens, 1 to 41 chars, no underscores.
+ */
+export const WEB_SAFE_VARIANT_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,40}$/;
+
+/**
  * Storage not stated (multi-size Item) or not applicable (single-variant
  * Item, e.g. earbuds).
  */
 const UNKNOWN = 'unknown';
 export const UNKNOWN_VARIANT_KEY = UNKNOWN;
+
+const RESERVED_EXPLICIT_VARIANTS: ReadonlySet<string> = new Set([
+  UNKNOWN,
+  'standard',
+  'default',
+]);
+
+/**
+ * Placeholder variant keys disallowed as explicit service variant keys
+ * (DOS/Rate#2057).
+ */
+export const RESERVED_EXPLICIT_VARIANT_KEYS = RESERVED_EXPLICIT_VARIANTS;
 
 /** Same 200-character cap as `master_products.model_key`. */
 export const MAX_MODEL_KEY_LENGTH = 200;
@@ -77,6 +95,26 @@ export function isModelKey(value: unknown): value is string {
 
 export function isSizedVariantKey(value: unknown): value is string {
   return isString(value) && SIZED_VARIANT_KEY_PATTERN.test(value);
+}
+
+export function isWebSafeVariantKey(value: unknown): value is string {
+  return isString(value) && WEB_SAFE_VARIANT_KEY_PATTERN.test(value);
+}
+
+/**
+ * Explicit service/item `model_key` shape (`brand:model:variant`):
+ * valid `model_key` whose third segment satisfies `WEB_SAFE_VARIANT_KEY_PATTERN`
+ * (lowercase ASCII alphanumeric and hyphens, max 41 chars, no underscores) and
+ * is not a reserved placeholder (`unknown`, `standard`, `default`).
+ */
+export function isExplicitServiceModelKey(value: unknown): value is string {
+  if (!isModelKey(value)) return false;
+  const parts = splitModelKey(value);
+  return (
+    parts !== null &&
+    isWebSafeVariantKey(parts.variantKey) &&
+    !RESERVED_EXPLICIT_VARIANT_KEYS.has(parts.variantKey)
+  );
 }
 
 /**

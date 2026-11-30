@@ -1733,6 +1733,8 @@
     "variantLinksLabel": "Varianty",
     "variantLinksUnknownSize": "Velikost neuvedena",
     "itemVariantLabel": "Úložiště",
+    "itemVariantLabelPlans": "Plány",
+    "itemVariantLabelOptions": "Varianty",
     "itemVariantPrice": "Od {price} ₫",
     "itemVariantPriceCurrency": "Od {price}",
     "itemVariantNoPrice": "Zatím bez ceny",
@@ -2896,7 +2898,9 @@
     "noImage": "Bez obrázku",
     "verified": "Normalizované parametry",
     "fromPrice": "Cena od",
-    "sizesLabel": "Varianty úložiště"
+    "sizesLabel": "Varianty úložiště",
+    "plansLabel": "Plány",
+    "optionsLabel": "Varianty"
   },
   "priceVerdict": {
     "labelFake": "Varování: falešná sleva",

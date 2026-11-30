@@ -188,6 +188,18 @@ export interface ShopeeProduct {
    * and carries no newly scraped reviews or reviewer metadata.
    */
   pricesOnly?: boolean;
+  /**
+   * Optional explicit service Item/Variant key override (`brand:service-line:variant`),
+   * validated via `isModelKey` and web-safe `?v=` variant pattern (`/^[a-z0-9][a-z0-9-]{0,40}$/`)
+   * (DOS/Rate#2057).
+   */
+  explicitModelKey?: string;
+  /** Optional trimmed display label for the explicit variant (1..80 chars). */
+  explicitVariantName?: string;
+  /** Optional numeric sort order (0..9999) so plans/tenors sort numerically. */
+  explicitSortOrder?: number;
+  /** Optional display name for the parent `rate.items` row when newly seeded. */
+  explicitItemName?: string;
 }
 
 export type ScrapedProduct = ShopeeProduct;

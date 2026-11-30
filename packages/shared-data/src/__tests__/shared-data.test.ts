@@ -5214,6 +5214,92 @@ function testWaveE6Readiness(): void {
     ),
     'speed'
   );
+
+  // Explicit service Item/Variant key rules and ScrapedProductSchema overrides (DOS/Rate#2057).
+  assert.equal(
+    rules.isExplicitServiceModelKey('hostvn:vps-hosting:cloud-16gb'),
+    true
+  );
+  assert.equal(
+    rules.isExplicitServiceModelKey('acb:vnd-savings:12-thang'),
+    true
+  );
+  assert.equal(
+    rules.isExplicitServiceModelKey('fpt-telecom:internet:giga'),
+    true
+  );
+  assert.equal(
+    rules.isExplicitServiceModelKey('hostvn:vps-hosting:cloud_16gb'),
+    false,
+    'underscore in variant_key rejected'
+  );
+  assert.equal(
+    rules.isExplicitServiceModelKey(`hostvn:vps-hosting:${'a'.repeat(42)}`),
+    false,
+    'variant_key > 41 chars rejected'
+  );
+  assert.equal(
+    rules.isExplicitServiceModelKey('hostvn:vps-hosting:-leading'),
+    false
+  );
+  assert.equal(rules.isExplicitServiceModelKey('hostvn:vps-hosting'), false);
+  for (const reserved of ['unknown', 'standard', 'default']) {
+    assert.equal(
+      rules.isExplicitServiceModelKey(`hostvn:vps-hosting:${reserved}`),
+      false,
+      `placeholder variant_key ${reserved} must be rejected`
+    );
+  }
+
+  const baseServiceScrape = {
+    platform: 'hostvn' as const,
+    itemId: 'hostvn-cloud-16gb',
+    shopId: 'hostvn-official',
+    url: 'https://hostvn.net/cloud-vps',
+    title: 'HOSTVN CLOUD 16GB',
+    priceMin: 1_200_000,
+    priceMax: 1_200_000,
+    shop: { shopId: 'hostvn-official', name: 'HOSTVN', isMall: true },
+  };
+  const validServiceParsed = ScrapedProductSchema.parse({
+    ...baseServiceScrape,
+    explicitModelKey: 'hostvn:vps-hosting:cloud-16gb',
+    explicitVariantName: '  Cloud 16GB  ',
+    explicitSortOrder: 70,
+    explicitItemName: '  HOSTVN  ',
+  });
+  assert.equal(
+    validServiceParsed.explicitModelKey,
+    'hostvn:vps-hosting:cloud-16gb'
+  );
+  assert.equal(validServiceParsed.explicitVariantName, 'Cloud 16GB');
+  assert.equal(validServiceParsed.explicitSortOrder, 70);
+  assert.equal(validServiceParsed.explicitItemName, 'HOSTVN');
+
+  for (const badOverride of [
+    { explicitModelKey: 'hostvn:vps-hosting:cloud_16gb' },
+    { explicitModelKey: `hostvn:vps-hosting:${'a'.repeat(42)}` },
+    { explicitModelKey: 'hostvn:vps-hosting:unknown' },
+    { explicitModelKey: 'hostvn:vps-hosting:standard' },
+    { explicitModelKey: 'hostvn:vps-hosting:default' },
+    { explicitModelKey: 'HOSTVN:vps-hosting:cloud-16gb' },
+    { explicitModelKey: 'hostvn::cloud-16gb' },
+    { explicitVariantName: '   ' },
+    { explicitVariantName: 'x'.repeat(81) },
+    { explicitSortOrder: -1 },
+    { explicitSortOrder: 10000 },
+    { explicitSortOrder: 1.5 },
+    { explicitItemName: '' },
+  ]) {
+    assert.equal(
+      ScrapedProductSchema.safeParse({
+        ...baseServiceScrape,
+        ...badOverride,
+      }).success,
+      false,
+      JSON.stringify(badOverride)
+    );
+  }
 }
 
 main();

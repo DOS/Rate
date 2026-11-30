@@ -458,6 +458,17 @@ export interface IngestOptions {
    * Alias for `skipReviewAnalysis` for price-only (affiliate) ingests.
    */
   pricesOnly?: boolean;
+  /**
+   * Optional explicit service Item/Variant key override (`brand:service-line:variant`),
+   * validated via `ScrapedProductSchema` (DOS/Rate#2057).
+   */
+  explicitModelKey?: string;
+  /** Optional trimmed display label for the explicit variant (1..80 chars). */
+  explicitVariantName?: string;
+  /** Optional numeric sort order (0..9999) so plans/tenors sort numerically. */
+  explicitSortOrder?: number;
+  /** Optional display name for the parent `rate.items` row when newly seeded. */
+  explicitItemName?: string;
 }
 
 export class ShopeeIngestionPipeline {
@@ -686,8 +697,31 @@ export class ShopeeIngestionPipeline {
     platform: SupportedPlatform;
   }> {
     if (!options || typeof options !== 'object' || Array.isArray(options)) options = {};
+    const rawWithExplicitOverrides =
+      options.explicitModelKey !== undefined ||
+      options.explicitVariantName !== undefined ||
+      options.explicitSortOrder !== undefined ||
+      options.explicitItemName !== undefined
+        ? {
+            ...(rawProduct && typeof rawProduct === 'object' && !Array.isArray(rawProduct)
+              ? rawProduct
+              : {}),
+            ...(options.explicitModelKey !== undefined
+              ? { explicitModelKey: options.explicitModelKey }
+              : {}),
+            ...(options.explicitVariantName !== undefined
+              ? { explicitVariantName: options.explicitVariantName }
+              : {}),
+            ...(options.explicitSortOrder !== undefined
+              ? { explicitSortOrder: options.explicitSortOrder }
+              : {}),
+            ...(options.explicitItemName !== undefined
+              ? { explicitItemName: options.explicitItemName }
+              : {}),
+          }
+        : rawProduct;
     const product = normalizeScrapedProductPrices(
-      ScrapedProductSchema.parse(prepareRawScrapedProduct(rawProduct))
+      ScrapedProductSchema.parse(prepareRawScrapedProduct(rawWithExplicitOverrides))
     );
     if (
       !Number.isFinite(product.priceMin) ||

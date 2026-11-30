@@ -16,6 +16,7 @@ import {
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
 import { deviceImageSrcSet } from '@/lib/device-images';
+import { resolveVariantLabelKind } from '@/lib/item-directory';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -54,10 +55,17 @@ export interface ProductCardProps {
   readonly saleState?: SaleState;
   readonly verified?: boolean;
   /**
-   * An Item's sizes, each linking to the Item with that size preselected
-   * (DOS/Rate#1155). With them the price reads "from".
+   * An Item's variants (sizes or service plans/tenors), each linking to the
+   * Item with that variant preselected (DOS/Rate#1155, #2057). With them the
+   * price reads "from".
    */
   readonly sizeChips?: readonly { label: string; href: string }[];
+  /**
+   * True when the Item has >= 2 distinct positive variant prices, so the card
+   * renders "from" (`fromPrice`) even for non-storage Items without chips
+   * (DOS/Rate#2057).
+   */
+  readonly hasMultipleVariantPrices?: boolean;
 }
 
 export function sanitizeProductCardPriceVnd(
@@ -136,10 +144,18 @@ export default function ProductCard({
   saleState = 'on_sale',
   verified = false,
   sizeChips = [],
+  hasMultipleVariantPrices = false,
 }: ProductCardProps) {
   const t = useTranslations('productCard');
   const tSale = useTranslations('saleState');
   const locale = useLocale();
+  const variantLabelKind = resolveVariantLabelKind(categoryPath);
+  const variantChipsAriaLabel =
+    variantLabelKind === 'plans'
+      ? t('plansLabel')
+      : variantLabelKind === 'options'
+        ? t('optionsLabel')
+        : t('sizesLabel');
   const safeMinPrice = sanitizeProductCardPriceVnd(minPrice, currency);
   const safeMaxPrice = sanitizeProductCardPriceVnd(maxPrice, currency);
   const hasMinPrice = safeMinPrice > 0;
@@ -257,7 +273,7 @@ export default function ProductCard({
         {sizeChips.length > 0 && (
           <ul
             className="rate-product-card-sizes list-unstyled d-flex flex-wrap gap-1 mb-2"
-            aria-label={t('sizesLabel')}
+            aria-label={variantChipsAriaLabel}
           >
             {sizeChips.map((chip) => (
               <li key={chip.href}>
@@ -277,7 +293,9 @@ export default function ProductCard({
               {saleState === 'on_sale' && hasMinPrice ? (
                 <>
                   <div className="rate-product-card-muted">
-                    {sizeChips.length > 0 ? t('fromPrice') : t('refPrice')}
+                    {sizeChips.length > 0 || hasMultipleVariantPrices
+                      ? t('fromPrice')
+                      : t('refPrice')}
                   </div>
                   <div className="rate-product-card-price">
                     {formatProductCardVnd(

@@ -1733,6 +1733,8 @@
     "variantLinksLabel": "Phiên bản",
     "variantLinksUnknownSize": "Chưa rõ dung lượng",
     "itemVariantLabel": "Dung lượng",
+    "itemVariantLabelPlans": "Gói dịch vụ",
+    "itemVariantLabelOptions": "Phiên bản",
     "itemVariantPrice": "Từ {price} ₫",
     "itemVariantPriceCurrency": "Từ {price}",
     "itemVariantNoPrice": "Chưa có giá",
@@ -2896,7 +2898,9 @@
     "noImage": "Chưa có ảnh",
     "verified": "Đã chuẩn hóa thông số",
     "fromPrice": "Giá từ",
-    "sizesLabel": "Các dung lượng"
+    "sizesLabel": "Các dung lượng",
+    "plansLabel": "Các gói dịch vụ",
+    "optionsLabel": "Các phiên bản"
   },
   "priceVerdict": {
     "labelFake": "Cảnh báo giảm giá ảo",
