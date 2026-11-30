@@ -10,6 +10,7 @@ import {
 import {
   detectProductOrigin,
   mergeCustomFields,
+  type CustomFields,
   type ProductOrigin,
 } from '@repo/shared-data/rules';
 import type { ShopeeProduct } from './types.js';
@@ -3941,6 +3942,237 @@ function slugify(text: string): string {
   );
 }
 
+/** Standard retail TV diagonal sizes (inches) used to validate TV model-code extraction. */
+export const STANDARD_TV_SCREEN_SIZES: ReadonlySet<number> = new Set([
+  24, 32, 40, 42, 43, 48, 50, 55, 58, 60, 65, 70, 75, 77, 83, 85, 86, 98, 100, 110, 115,
+]);
+
+const TV_MODEL_CODE_PATTERNS: ReadonlyArray<RegExp> = [
+  // Leading digits + letters + digit (e.g. 55M77H, 55UT8050PSB, 32S3U, 70C9),
+  // excluding area/volume tokens like 32m2 or 40m3.
+  /^(\d{2,3})(?!m[23]$)[A-Z]{1,5}\d[A-Z0-9-]*$/i,
+  // Leading digits + panel tech (e.g. 55OLED, 65QLED, 65QNED).
+  /^(\d{2,3})(?:OLED|QLED|QNED)$/i,
+  // Samsung TV prefixes: QA65QN70H, UA43DU7000, QE55Q60D, UE50..., UN65..., HG50..., LH55..., BE55...
+  /^(?:Q[AE]|U[AE]|UN|HG|LH|BE)(\d{2,3})[A-Z][A-Z0-9-]*$/i,
+  // Samsung QN* full model codes (require trailing digit so series codes like QN70H/QN85D do not match).
+  /^QN(\d{2,3})[A-Z][A-Z-]*\d[A-Z0-9-]*$/i,
+  // Sony TV prefixes: KD-75X85L, XR-65A80L, KDL-32W600D, K-55XR70, XRM-65X90L.
+  /^(?:KDL|XRM|KD|XR|K)-?(\d{2,3})[A-Z][A-Z-]*\d[A-Z0-9-]*$/i,
+  // Sharp Aquos TV prefixes: 2T-C32BD1X, 4T-C50DK1X, LC-32LE280X.
+  /^(?:[24]T-C|LC-)(\d{2,3})[A-Z][A-Z0-9-]*$/i,
+  // Panasonic TV prefixes: TH-55MX650V, TV-55W80AEZ.
+  /^(?:TH|TV)-?(\d{2,3})[A-Z][A-Z0-9-]*$/i,
+  // Aqua TV prefixes: AQT43K800UG, LE32AQT6600G.
+  /^(?:AQT|LE)(\d{2,3})[A-Z][A-Z0-9-]*$/i,
+  // LG / panel-prefixed codes: OLED55C4PSA, QLED65..., QNED55...
+  /^(?:OLED|QLED|QNED)(\d{2,3})[A-Z][A-Z0-9-]*$/i,
+  // Xiaomi TV codes: L32M8-P2SEA, L43M8-A2SEA, L55MA-SPL, L75M6-ESG.
+  /^L(\d{2,3})(?:M\d|MA|S\d|P\d|E\d)[A-Z0-9-]*$/i,
+];
+
+const TV_PANEL_TECH_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])neo[\s-]*qled(?![\p{L}\d])/iu, 'Neo QLED'],
+  [/(?<![\p{L}\d])(?:qd[\s-]*)?mini[\s-]*led(?![\p{L}\d])/iu, 'Mini LED'],
+  [/(?<![\p{L}\d])qd[\s-]*oled(?![\p{L}\d])/iu, 'QD-OLED'],
+  [/(?:(?<![\p{L}\d])|(?<=\b\d{2,3}))oled(?=(?:\d{2,3}[a-z])|(?![\p{L}\d]))/iu, 'OLED'],
+  [/(?:(?<![\p{L}\d])|(?<=\b\d{2,3}))qled(?=(?:\d{2,3}[a-z])|(?![\p{L}\d]))/iu, 'QLED'],
+  [/(?:(?<![\p{L}\d])|(?<=\b\d{2,3}))qned(?=(?:\d{2,3}[a-z])|(?![\p{L}\d]))/iu, 'QNED'],
+  [/(?<![\p{L}\d])nano[\s-]*cell(?![\p{L}\d])/iu, 'NanoCell'],
+  [/(?<![\p{L}\d])crystal[\s-]*uhd(?![\p{L}\d])/iu, 'Crystal UHD'],
+  [/(?<![\p{L}\d])led(?![\p{L}\d])/iu, 'LED'],
+];
+
+const TV_RESOLUTION_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])(?:8k|4320p)(?![\p{L}\d])/iu, '8K'],
+  [/(?<![\p{L}\d])(?:4k|uhd|ultra[\s-]*hd|2160p)(?![\p{L}\d])/iu, '4K'],
+  [/(?<![\p{L}\d])(?:full[\s-]*hd|fhd|1080p)(?![\p{L}\d])/iu, 'Full HD'],
+  [/(?<![\p{L}\d])(?:hd|720p)(?![\p{L}\d])/iu, 'HD'],
+];
+
+const FRIDGE_STYLE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])side[\s-]*by[\s-]*side(?![\p{L}\d])/iu, 'side_by_side'],
+  [/(?<![\p{L}\d])french[\s-]*door(?![\p{L}\d])/iu, 'french_door'],
+  [/(?<![\p{L}\d])(?:multi[\s-]*door|multidoor|nhi[eề]u\s*c[uử]a)(?![\p{L}\d])/iu, 'multi_door'],
+  [
+    /(?<![\p{L}\d])(?:bottom[\s-]*freezer|ng[aă]n\s*[đd][aá]\s*d[uư][oớ]i)(?![\p{L}\d])/iu,
+    'bottom_freezer',
+  ],
+  [/(?<![\p{L}\d])(?:top[\s-]*freezer|ng[aă]n\s*[đd][aá]\s*tr[eê]n)(?![\p{L}\d])/iu, 'top_freezer'],
+  [/(?<![\p{L}\d])mini(?![\p{L}\d])/iu, 'mini'],
+];
+
+const WASHER_DRUM_TYPE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:m[aá]y\s*gi[aặ]t\s*s[aấ]y|gi[aặ]t\s*s[aấ]y|washer[\s-]*dryer)(?![\p{L}\d])/iu,
+    'washer_dryer',
+  ],
+  [/(?<![\p{L}\d])mini(?![\p{L}\d])/iu, 'mini'],
+  [
+    /(?<![\p{L}\d])(?:c[uử]a\s*tr[uư][oớ]c|l[oồ]ng\s*ngang|front[\s-]*load)(?![\p{L}\d])/iu,
+    'front_load',
+  ],
+  [
+    /(?<![\p{L}\d])(?:c[uử]a\s*tr[eê]n|l[oồ]ng\s*[đd][uứ]ng|top[\s-]*load)(?![\p{L}\d])/iu,
+    'top_load',
+  ],
+];
+
+function matchFirstRule(
+  text: string,
+  rules: ReadonlyArray<readonly [RegExp, string]>
+): string | undefined {
+  for (const [pattern, value] of rules) {
+    if (pattern.test(text)) return value;
+  }
+  return undefined;
+}
+
+function parseBoundedNumber(raw: string | undefined, min: number, max: number): number | undefined {
+  if (!raw) return undefined;
+  const val = Number.parseFloat(raw.replace(',', '.'));
+  return Number.isFinite(val) && val >= min && val <= max ? val : undefined;
+}
+
+function extractInverterFlag(ownTitle: string): boolean | undefined {
+  if (
+    /(?<![\p{L}\d])(?:non[\s-]*inverter|kh[oô]ng\s+(?:c[oó]\s+)?inverter)(?![\p{L}\d])/iu.test(
+      ownTitle
+    )
+  ) {
+    return false;
+  }
+  if (/(?<![\p{L}\d])(?:inverter|bi[eế]n\s*t[aầ]n)(?![\p{L}\d])/iu.test(ownTitle)) {
+    return true;
+  }
+  return undefined;
+}
+
+/**
+ * Extracts TV diagonal size (inches) from a model code token, strictly validated
+ * against `STANDARD_TV_SCREEN_SIZES` to prevent false positives on series numbers.
+ */
+export function extractTvScreenSizeFromModelCode(title: string): number | null {
+  const own = ownProductPart(title).normalize('NFC');
+  for (const rawTok of own.split(/\s+/)) {
+    const cleanTok = rawTok.replace(/^[,;()[\]【】]+/u, '').replace(/[,;()[\]【】.]+$/u, '');
+    if (!cleanTok) continue;
+    for (const part of cleanTok.split('/')) {
+      if (part.length < 4) continue;
+      for (const pattern of TV_MODEL_CODE_PATTERNS) {
+        const m = part.match(pattern);
+        if (!m?.[1]) continue;
+        const candidate = Number.parseInt(m[1], 10);
+        if (STANDARD_TV_SCREEN_SIZES.has(candidate)) {
+          return candidate;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts structured Wave E1 `custom_fields` from a product's own title segment
+ * across `tvs`, `air-conditioners`, `refrigerators`, `washing-machines`, and `air-purifiers`.
+ */
+export function extractWaveE1CustomFields(
+  categorySlug: CanonicalCategorySlug,
+  title: string,
+  tvScreenSize: number | null = null
+): CustomFields | undefined {
+  if (!WAVE_E1_CATEGORY_SLUGS.has(categorySlug)) return undefined;
+  const ownTitle = stripServiceMentions(ownProductPart(title).normalize('NFC'));
+  const fields: CustomFields = {};
+
+  if (categorySlug === 'tvs') {
+    const panelTech = matchFirstRule(ownTitle, TV_PANEL_TECH_RULES);
+    if (panelTech) fields.panel_tech = panelTech;
+    const resolution = matchFirstRule(ownTitle, TV_RESOLUTION_RULES);
+    if (resolution) fields.resolution = resolution;
+    if (tvScreenSize !== null && Number.isFinite(tvScreenSize)) {
+      fields.screen_size_inch = tvScreenSize;
+    }
+  } else if (categorySlug === 'air-conditioners') {
+    const inverter = extractInverterFlag(ownTitle);
+    if (inverter !== undefined) fields.inverter = inverter;
+    if (/(?<![\p{L}\d])(?:2|hai)[\s-]*(?:chi[eề]u|way)(?![\p{L}\d])/iu.test(ownTitle)) {
+      fields.cooling_ways = 2;
+    } else if (/(?<![\p{L}\d])(?:1|m[oộ]t)[\s-]*(?:chi[eề]u|way)(?![\p{L}\d])/iu.test(ownTitle)) {
+      fields.cooling_ways = 1;
+    }
+    const hpMatch = ownTitle.match(
+      /(?<![\p{L}\d])(\d+(?:[.,]\d+)?)\s*(?:hp|ng[uự]a)(?![\p{L}\d])/iu
+    );
+    const hpRating = parseBoundedNumber(hpMatch?.[1], 0.5, 10);
+    if (hpRating !== undefined) fields.hp_rating = hpRating;
+    const btuMatch = ownTitle.match(
+      /(?<![\p{L}\d])(\d{1,3}(?:[.,]\d{3})+|\d{4,6})\s*btu(?:\/h)?(?![\p{L}\d])/iu
+    );
+    if (btuMatch?.[1]) {
+      const btu = Number.parseInt(btuMatch[1].replace(/[.,]/g, ''), 10);
+      if (Number.isFinite(btu) && btu >= 3000 && btu <= 100000) {
+        fields.btu = btu;
+      }
+    }
+  } else if (categorySlug === 'refrigerators') {
+    const inverter = extractInverterFlag(ownTitle);
+    if (inverter !== undefined) fields.inverter = inverter;
+    const capMatch = ownTitle.match(
+      /(?<![\p{L}\d])(\d{2,4}(?:[.,]\d+)?)\s*(?:l[ií]t|liters?|litres?|l)(?![\p{L}\d])/iu
+    );
+    const capacityLiters = parseBoundedNumber(capMatch?.[1], 20, 1500);
+    if (capacityLiters !== undefined) fields.capacity_liters = capacityLiters;
+    const fridgeStyle = matchFirstRule(ownTitle, FRIDGE_STYLE_RULES);
+    if (fridgeStyle) fields.fridge_style = fridgeStyle;
+  } else if (categorySlug === 'washing-machines') {
+    const inverter = extractInverterFlag(ownTitle);
+    if (inverter !== undefined) fields.inverter = inverter;
+    const drumType = matchFirstRule(ownTitle, WASHER_DRUM_TYPE_RULES);
+    if (drumType) fields.drum_type = drumType;
+    const kgMatch = ownTitle.match(
+      /(?<![\p{L}\d])(\d{1,2}(?:[.,]\d+)?)\s*(?:\/\s*\d{1,2}(?:[.,]\d+)?\s*)?kg(?![\p{L}\d])/iu
+    );
+    const capacityKg = parseBoundedNumber(kgMatch?.[1], 1, 30);
+    if (capacityKg !== undefined) fields.capacity_kg = capacityKg;
+  } else if (categorySlug === 'air-purifiers') {
+    const coverageMatch = ownTitle.match(
+      /(?<![\p{L}\d])(?:\d+(?:[.,]\d+)?\s*[-\u2013~]\s*)?(\d{1,3}(?:[.,]\d+)?)\s*m\s*[2²](?![\p{L}\d])/iu
+    );
+    const coverageM2 = parseBoundedNumber(coverageMatch?.[1], 5, 300);
+    if (coverageM2 !== undefined) fields.coverage_m2 = coverageM2;
+    const cadrMatch =
+      ownTitle.match(
+        /(?<![\p{L}\d])(\d{2,4}(?:[.,]\d+)?)\s*m\s*[3³]\s*\/\s*(?:h|hr|hrs|gi[oờ])(?![\p{L}\d])/iu
+      ) ?? ownTitle.match(/(?<![\p{L}\d])cadr\s*[:-]?\s*(\d{2,4}(?:[.,]\d+)?)(?![\p{L}\d])/iu);
+    const cadrM3h = parseBoundedNumber(cadrMatch?.[1], 20, 3000);
+    if (cadrM3h !== undefined) fields.cadr_m3h = cadrM3h;
+    const hepaGradeMatch = ownTitle.match(
+      /(?<![\p{L}\d])(?:true[\s-]*)?hepa[\s-]*([HEU]\d{2})(?![\p{L}\d])/iu
+    );
+    const hepaNumericMatch = !hepaGradeMatch
+      ? ownTitle.match(/(?<![\p{L}\d])(?:true[\s-]*)?hepa[\s-]*(1[0-4])(?![\p{L}\d])/iu)
+      : null;
+    const standaloneGradeMatch =
+      !hepaGradeMatch && !hepaNumericMatch
+        ? ownTitle.match(/(?<![\p{L}\d])(H1[0-4])(?![\p{L}\d])/iu)
+        : null;
+    if (hepaGradeMatch?.[1]) {
+      fields.hepa_grade = hepaGradeMatch[1].toUpperCase();
+    } else if (hepaNumericMatch?.[1]) {
+      fields.hepa_grade = `H${hepaNumericMatch[1]}`;
+    } else if (standaloneGradeMatch?.[1]) {
+      fields.hepa_grade = standaloneGradeMatch[1].toUpperCase();
+    } else if (/(?<![\p{L}\d])true[\s-]*hepa(?![\p{L}\d])/iu.test(ownTitle)) {
+      fields.hepa_grade = 'True HEPA';
+    } else if (/(?<![\p{L}\d])hepa(?![\p{L}\d])/iu.test(ownTitle)) {
+      fields.hepa_grade = 'HEPA';
+    }
+  }
+
+  return Object.keys(fields).length > 0 ? fields : undefined;
+}
+
 export class ProductNormalizer {
   /**
    * Normalizes raw scraped product, service, or place into canonical master candidate
@@ -5769,10 +6001,11 @@ export class ProductNormalizer {
     ): string | undefined => (iphoneSpecs ? iphoneSpecs[field] : generic);
 
     const hasScreenAxis = !isSizeless || categorySlug === 'tvs' || categorySlug === 'monitors';
+    const ownTitleForScreen = categorySlug === 'tvs' ? ownProductPart(title) : title;
     const titleScreenMatch = !hasScreenAxis
       ? null
       : categorySlug === 'tvs'
-        ? title.match(/\b(\d{2,3}(?:[.,]\d)?)\s*(?:inch|in\b|"|''|″)/i)
+        ? ownTitleForScreen.match(/\b(\d{2,3}(?:[.,]\d)?)\s*(?:inch(?:es)?|in\b|"|''|″)/i)
         : categorySlug === 'monitors'
           ? title.match(/\b(\d{2}(?:[.,]\d)?)\s*(?:inch|in\b|"|''|″)/i)
           : title.match(/\b(\d{1,2}(?:[.,]\d)?)\s*(?:inch|in\b|"|''|″)/i);
@@ -5788,7 +6021,9 @@ export class ProductNormalizer {
           ? parsedTitleScreen >= 13 && parsedTitleScreen <= 57
           : parsedTitleScreen >= 0.8 && parsedTitleScreen <= 20)
         ? parsedTitleScreen
-        : null;
+        : categorySlug === 'tvs'
+          ? extractTvScreenSizeFromModelCode(title)
+          : null;
 
     const claimedRamValue = claimable.find(t => t.claimed)?.value ?? null;
     const validClaimedRam =
@@ -6118,12 +6353,19 @@ export class ProductNormalizer {
       safeRaw.metadata && typeof safeRaw.metadata === 'object' && !Array.isArray(safeRaw.metadata)
         ? safeRaw.metadata
         : undefined;
+    const extractedWaveE1CustomFields = isWaveE1
+      ? extractWaveE1CustomFields(categorySlug, title, screenSize)
+      : undefined;
     // Deterministic per-category facts the crawler extracted travel in
     // `metadata.custom_fields`; they are stored with the specs so a new master gets
     // them without a post-ingest write (DOS/Rate#1923). Merged, never replaced, and
-    // sanitized to the bounds of `CustomFieldsSchema`.
+    // sanitized to the bounds of `CustomFieldsSchema`. Caller-supplied
+    // `metadata.custom_fields` take precedence over title-extracted Wave E1 specs.
     const customFields = mergeCustomFields(
-      (specifications as Record<string, unknown>).custom_fields,
+      mergeCustomFields(
+        extractedWaveE1CustomFields,
+        (specifications as Record<string, unknown>).custom_fields
+      ),
       normalizedMetadata?.custom_fields
     );
     if (customFields) {
