@@ -839,6 +839,7 @@
     "exportMenu": "Exportovat data",
     "v2FormHeading": "Recenze {productName}",
     "v2CriteriaLabel": "Ohodnoťte každé kritérium",
+    "v2EditDroppedNotice": "Tato recenze byla napsána podle starší sady kritérií. Při uložení se přepočítá podle aktuálních kritérií a níže uvedené hvězdy už nemají odpovídající kritérium, proto se neuloží. Pokud chcete názor zachovat, ohodnoťte kritéria níže znovu.",
     "v2Skip": "Zatím nepoužito",
     "v2StarAria": "{criterion}: {star} hvězdiček",
     "v2Overall": "Celkem",
