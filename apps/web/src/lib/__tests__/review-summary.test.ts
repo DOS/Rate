@@ -6,6 +6,7 @@ import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import JReviewsSection, {
+  normalizeReviewCriteriaRatings,
   type JReviewsSectionProps,
 } from '../../components/reviews/JReviewsSection';
 import { pickClientMessages } from '../client-messages';
@@ -239,6 +240,18 @@ function main() {
     assert.equal(count(noCriteria, 'data-testid="review-criteria"'), 0, loc);
     assert.equal(count(noCriteria, 'rate-rv-criteria-grid'), 0, loc);
   }
+
+  // A review's criteria resolve through its own criteria_version (#2071 adds
+  // v7); until getRatingCriteria takes a version the output is unchanged.
+  const ratings = { display: 4, battery: 5 };
+  assert.deepEqual(
+    normalizeReviewCriteriaRatings('smartphones', ratings, 6),
+    normalizeReviewCriteriaRatings('smartphones', ratings)
+  );
+  assert.deepEqual(
+    normalizeReviewCriteriaRatings('smartphones', ratings, null),
+    normalizeReviewCriteriaRatings('smartphones', ratings, undefined)
+  );
 
   console.warn('✅ Review summary suite passed');
 }

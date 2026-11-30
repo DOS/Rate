@@ -205,6 +205,18 @@ function ownCriterionValue(
     : undefined;
 }
 
+/**
+ * The criteria list a review was written with. `getRatingCriteria` takes only
+ * a category on this branch; once it takes the review's `criteria_version`
+ * (DOS/Rate#2071) the version passed here selects the list, so an old review
+ * keeps its own criterion labels. A one-parameter function is assignable to
+ * this type, so nothing else changes until then.
+ */
+const getVersionedRatingCriteria: (
+  categorySlug: string | null | undefined,
+  criteriaVersion?: number | null
+) => ReturnType<typeof getRatingCriteria> = getRatingCriteria;
+
 function normalizeCategorySlug(
   value: string | null | undefined
 ): string | null {
@@ -218,7 +230,8 @@ function normalizeCategorySlug(
 
 /**
  * Normalizes a review's stored `criteria_ratings` for a product category:
- * - Canonical `getRatingCriteria(categorySlug)` keys take precedence.
+ * - Canonical `getRatingCriteria(categorySlug, criteriaVersion)` keys take
+ *   precedence, so a review keeps the list it was written with.
  * - Legacy v1 keys (`screen`, `performance`, `camera`, `battery`, `value`) map
  *   via `mapLegacyPointCriterionKey` only when the target canonical key is not
  *   already rated on the same review (never double-counting) and are dropped
@@ -228,7 +241,8 @@ function normalizeCategorySlug(
  */
 export function normalizeReviewCriteriaRatings(
   categorySlug: string | null | undefined,
-  rawRatings: unknown
+  rawRatings: unknown,
+  criteriaVersion?: number | null
 ): Partial<Record<RatingCriterionKey, number>> {
   if (
     !rawRatings ||
@@ -239,7 +253,10 @@ export function normalizeReviewCriteriaRatings(
   }
   const record = rawRatings as Record<string, unknown>;
   const cleanCategory = normalizeCategorySlug(categorySlug);
-  const categoryCriteria = getRatingCriteria(cleanCategory);
+  const categoryCriteria = getVersionedRatingCriteria(
+    cleanCategory,
+    criteriaVersion
+  );
   const canonicalKeys = new Set<string>(categoryCriteria.map((c) => c.key));
   const out: Partial<Record<RatingCriterionKey, number>> = {};
 
@@ -1001,7 +1018,8 @@ export default function JReviewsSection({
       weight: r.helpfulness_weight,
       ratings: normalizeReviewCriteriaRatings(
         effectiveCategorySlug,
-        r.criteria_ratings
+        r.criteria_ratings,
+        r.criteria_version
       ),
     }));
 
@@ -3059,15 +3077,24 @@ export default function JReviewsSection({
               : null;
             const normalizedRevCriteria = normalizeReviewCriteriaRatings(
               effectiveCategorySlug,
-              rev.criteria_ratings
+              rev.criteria_ratings,
+              rev.criteria_version
             );
+            // Labels from the list this review was written with.
+            const reviewCriteriaMeta = getVersionedRatingCriteria(
+              effectiveCategorySlug,
+              rev.criteria_version
+            ).map((c) => ({
+              key: c.key,
+              label: getRatingCriterionLabel(c, locale),
+            }));
             const reviewCriterionBadges: Array<{
               key: RatingCriterionKey;
               label: string;
               score: number;
             }> = [];
             const seenBadgeKeys = new Set<RatingCriterionKey>();
-            for (const crit of shownCriteriaMeta) {
+            for (const crit of reviewCriteriaMeta) {
               const val = normalizedRevCriteria[crit.key];
               if (val != null) {
                 reviewCriterionBadges.push({
