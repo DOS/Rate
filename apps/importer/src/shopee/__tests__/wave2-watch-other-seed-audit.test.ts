@@ -265,16 +265,92 @@ test('names and retail aliases key to the seed item, in its category', () => {
   for (const seed of SEEDS) {
     const itemKey = splitModelKey(seed.model_key)!.itemKey;
     for (const title of [seed.name, ...(seed.aliases ?? [])]) {
-      const key = normalize(title).model_key;
-      assert.equal(splitModelKey(key)?.itemKey, itemKey, `${seed.model_key}: "${title}" -> ${key}`);
-    }
-    // The retail aliases name the category the way a chain title does ("Đồng hồ thông minh
-    // ...", "Tai nghe ..."). A bare "Huawei Watch 5" names none and detects as a phone, a
-    // normalizer gap the PR lists as a follow-up, so only the aliases are held to it.
-    for (const title of seed.aliases ?? []) {
+      const normalized = normalize(title);
+      assert.equal(
+        splitModelKey(normalized.model_key)?.itemKey,
+        itemKey,
+        `${seed.model_key}: "${title}" -> ${normalized.model_key}`
+      );
+      if (seed.model_key.startsWith('samsung:')) {
+        assert.equal(
+          normalized.model_key,
+          seed.model_key,
+          `${seed.model_key}: "${title}" -> ${normalized.model_key}`
+        );
+      }
       assert.equal(detectCategorySlug(title), seed.categorySlug, `${seed.model_key}: "${title}"`);
     }
     assert.ok((seed.aliases ?? []).length >= 2, `${seed.model_key}: needs retail aliases`);
+  }
+});
+
+test('wave 2 watch, earbud, and Honor Pad normalizer edge cases (#2048)', () => {
+  const cases: ReadonlyArray<
+    readonly [string, 'smartwatches' | 'earbuds' | 'tablets', string, string]
+  > = [
+    ['Huawei Watch 5', 'smartwatches', 'huawei:watch-5', 'huawei:watch-5:unknown'],
+    ['Huawei Watch 6', 'smartwatches', 'huawei:watch-6', 'huawei:watch-6:unknown'],
+    ['Huawei Watch 6 Pro', 'smartwatches', 'huawei:watch-6-pro', 'huawei:watch-6-pro:unknown'],
+    [
+      'Huawei Watch Fit 5 dây Fluoro',
+      'smartwatches',
+      'huawei:watch-fit-5',
+      'huawei:watch-fit-5:unknown',
+    ],
+    [
+      'Huawei Watch Fit 5 Xanh dây Fluoro',
+      'smartwatches',
+      'huawei:watch-fit-5',
+      'huawei:watch-fit-5:unknown',
+    ],
+    [
+      'Huawei Watch Fit 5 Nhôm dây Fluoro',
+      'smartwatches',
+      'huawei:watch-fit-5',
+      'huawei:watch-fit-5:unknown',
+    ],
+    [
+      'Huawei Watch Fit 5 42.9mm',
+      'smartwatches',
+      'huawei:watch-fit-5',
+      'huawei:watch-fit-5:unknown',
+    ],
+    [
+      'Huawei Watch Fit 5 42,9 mm',
+      'smartwatches',
+      'huawei:watch-fit-5',
+      'huawei:watch-fit-5:unknown',
+    ],
+    [
+      'Samsung Galaxy Watch9 Bluetooth',
+      'smartwatches',
+      'samsung:galaxy-watch9',
+      'samsung:galaxy-watch9:32gb',
+    ],
+    [
+      'Samsung Galaxy Watch 9 Bluetooth',
+      'smartwatches',
+      'samsung:galaxy-watch9',
+      'samsung:galaxy-watch9:32gb',
+    ],
+    [
+      'Samsung Galaxy Watch8 Bluetooth',
+      'smartwatches',
+      'samsung:galaxy-watch8',
+      'samsung:galaxy-watch8:32gb',
+    ],
+    ['OPPO Enco Buds2', 'earbuds', 'oppo:enco-buds-2', 'oppo:enco-buds-2:unknown'],
+    ['Tai nghe OPPO Enco Buds2', 'earbuds', 'oppo:enco-buds-2', 'oppo:enco-buds-2:unknown'],
+    ['Honor Pad 9 256GB', 'tablets', 'honor:pad-9', 'honor:pad-9:256gb'],
+    ['Honor Pad X9 128GB', 'tablets', 'honor:pad-x9', 'honor:pad-x9:128gb'],
+    ['Honor Pad X8a 4GB/128GB', 'tablets', 'honor:pad-x8a', 'honor:pad-x8a:128gb'],
+    ['Honor Magic Pad 2 256GB', 'tablets', 'honor:magicpad-2', 'honor:magicpad-2:256gb'],
+  ];
+  for (const [title, expectedCategory, expectedItemKey, expectedModelKey] of cases) {
+    const res = normalize(title);
+    assert.equal(res.category_slug, expectedCategory, `${title}: category_slug`);
+    assert.equal(res.item_key, expectedItemKey, `${title}: item_key`);
+    assert.equal(res.model_key, expectedModelKey, `${title}: model_key`);
   }
 });
 
