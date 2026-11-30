@@ -57,7 +57,12 @@ import {
   formatNumber,
   formatPercent,
   formatPriceVnd,
+  toFormatLocale,
 } from '@/lib/locale-format';
+import {
+  formatProductDisplayTitle,
+  type LocalizedDisplayNames,
+} from '@/lib/product-display-title';
 
 export interface ComboCartApiMerchantBadge extends MerchantTrustBadgeResult {
   storeKey: string;
@@ -83,6 +88,7 @@ export interface ComboCartApiItemSummary {
   itemSlug: string | null;
   masterProductId: string | null;
   name: string;
+  displayNames?: LocalizedDisplayNames;
   brand: string | null;
   categorySlug: string | null;
   productHref: string | null;
@@ -885,9 +891,12 @@ export default function WatchlistComboOptimizer({
   ]);
 
   const productNameBySlug = useMemo(() => {
+    const loc = toFormatLocale(locale);
     const map = new Map<string, string>();
     for (const p of catalogProducts) {
-      if (p.slug) map.set(p.slug.toLowerCase(), p.name);
+      if (p.slug) {
+        map.set(p.slug.toLowerCase(), formatProductDisplayTitle(p, loc));
+      }
     }
     for (const w of watchedItems) {
       if (w.slug) map.set(w.slug.toLowerCase(), w.name);
@@ -895,12 +904,15 @@ export default function WatchlistComboOptimizer({
     if (result?.items) {
       for (const item of result.items) {
         if (item.found && item.requestedSlug) {
-          map.set(item.requestedSlug.toLowerCase(), item.name);
+          map.set(
+            item.requestedSlug.toLowerCase(),
+            item.displayNames?.[loc] ?? item.name
+          );
         }
       }
     }
     return map;
-  }, [catalogProducts, result, watchedItems]);
+  }, [catalogProducts, locale, result, watchedItems]);
 
   const quickPickCandidates = useMemo(() => {
     const out: Array<{
@@ -1122,7 +1134,11 @@ export default function WatchlistComboOptimizer({
       const summary = bySlug.get(lower);
       out.push({
         slug: rawSlug,
-        name: summary?.name ?? productNameBySlug.get(lower) ?? rawSlug,
+        name:
+          summary?.displayNames?.[toFormatLocale(locale)] ??
+          summary?.name ??
+          productNameBySlug.get(lower) ??
+          rawSlug,
         retiredVariant: Boolean(summary?.retiredVariant),
         missing: summary
           ? !summary.found
@@ -1135,7 +1151,7 @@ export default function WatchlistComboOptimizer({
       if (item.retiredVariant) pushDiag(item.requestedSlug);
     }
     return out;
-  }, [productNameBySlug, result]);
+  }, [locale, productNameBySlug, result]);
 
   const renderPlanCard = (
     plan: ComboCartApiPlan | null,

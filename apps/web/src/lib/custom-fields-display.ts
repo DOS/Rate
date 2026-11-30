@@ -102,7 +102,17 @@ const DOOR_STYLE_ENUM: Readonly<Record<string, LocalizedText>> = {
     en: 'Bottom freezer',
     cs: 'Mrazák dole',
   },
+  bottom_freezer: {
+    vi: 'Ngăn đá dưới',
+    en: 'Bottom freezer',
+    cs: 'Mrazák dole',
+  },
   ngan_da_tren: {
+    vi: 'Ngăn đá trên',
+    en: 'Top freezer',
+    cs: 'Mrazák nahoře',
+  },
+  top_freezer: {
     vi: 'Ngăn đá trên',
     en: 'Top freezer',
     cs: 'Mrazák nahoře',
@@ -124,6 +134,16 @@ const DRUM_TYPE_ENUM: Readonly<Record<string, LocalizedText>> = {
     vi: 'Cửa trên (lồng đứng)',
     en: 'Top-load',
     cs: 'Horní plnění',
+  },
+  washer_dryer: {
+    vi: 'Giặt sấy kết hợp',
+    en: 'Washer-dryer',
+    cs: 'Pračka se sušičkou',
+  },
+  mini: {
+    vi: 'Máy giặt mini',
+    en: 'Mini washer',
+    cs: 'Mini pračka',
   },
 };
 
@@ -1664,9 +1684,27 @@ const NON_ENGLISH_PROSE_TOKENS = new Set([
   'ultra',
 ]);
 
+const CUSTOM_FIELD_KEY_ALIASES: Readonly<Record<string, string>> = {
+  btu: 'capacity_btu',
+  cooling_ways: 'two_way',
+  fridge_style: 'door_style',
+  coverage_m2: 'room_area_m2',
+  hepa_grade: 'filter_grades',
+};
+
+function canonicalAliasKey(key: string): string {
+  return Object.hasOwn(CUSTOM_FIELD_KEY_ALIASES, key)
+    ? CUSTOM_FIELD_KEY_ALIASES[key]!
+    : key;
+}
+
 function ownMeta(key: string): CustomFieldMeta | undefined {
-  return Object.hasOwn(CUSTOM_FIELD_METADATA, key)
-    ? CUSTOM_FIELD_METADATA[key]
+  if (Object.hasOwn(CUSTOM_FIELD_METADATA, key)) {
+    return CUSTOM_FIELD_METADATA[key];
+  }
+  const alias = canonicalAliasKey(key);
+  return Object.hasOwn(CUSTOM_FIELD_METADATA, alias)
+    ? CUSTOM_FIELD_METADATA[alias]
     : undefined;
 }
 
@@ -1838,8 +1876,8 @@ export function orderCustomFieldKeys(
   const rank = new Map<string, number>();
   canonical.forEach((k, idx) => rank.set(k, idx));
   return unique.sort((a, b) => {
-    const ra = rank.get(a);
-    const rb = rank.get(b);
+    const ra = rank.get(canonicalAliasKey(a));
+    const rb = rank.get(canonicalAliasKey(b));
     if (ra !== undefined && rb !== undefined) return ra - rb;
     if (ra !== undefined) return -1;
     if (rb !== undefined) return 1;
@@ -1894,6 +1932,20 @@ function formatCustomFieldValue(
 ): Omit<CustomFieldDisplayRow, 'key' | 'label'> | null {
   const meta = ownMeta(key);
   const higherIsBetter = meta?.higherIsBetter;
+
+  if (meta?.boolLabels === TWO_WAY_LABELS) {
+    if (raw === 2) return { value: TWO_WAY_LABELS.true[locale] };
+    if (raw === 1) return { value: TWO_WAY_LABELS.false[locale] };
+    if (typeof raw === 'string') {
+      const norm = normalizeLookupToken(raw);
+      if (norm === '2' || norm === '2_way' || norm === 'two_way') {
+        return { value: TWO_WAY_LABELS.true[locale] };
+      }
+      if (norm === '1' || norm === '1_way' || norm === 'one_way') {
+        return { value: TWO_WAY_LABELS.false[locale] };
+      }
+    }
+  }
 
   if (typeof raw === 'boolean') {
     const labels = meta?.boolLabels ?? YES_NO_LABELS;

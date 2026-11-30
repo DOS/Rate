@@ -11,6 +11,7 @@ import {
 import { resolveWatchlistSlug } from '@/server/rate/item-compare';
 import { getCachedCategorySlugById } from '@/server/rate/item-route';
 import { radarExportFields } from '@/lib/deal-radar';
+import { buildLocalizedDisplayNames } from '@/lib/product-display-title';
 import {
   PUBLIC_API_CORS_HEADERS,
   countPlausibleInStockOffers,
@@ -307,6 +308,11 @@ export async function GET(request: NextRequest) {
           ? candidateItemHref
           : getMasterProductHref(master);
 
+      const displayNames = buildLocalizedDisplayNames(master, {
+        categorySlug:
+          resolvedItemCategory ?? getMasterProductCategorySlug(master),
+      });
+
       return [
         slug,
         {
@@ -316,6 +322,7 @@ export async function GET(request: NextRequest) {
           // stored path names another category links straight there (#1380).
           product_href: productHref,
           name: master.name,
+          ...(displayNames ? { display_names: displayNames } : {}),
           brand: master.brand,
           current_min_price: currentMinPrice,
           current_max_price: currentMaxPrice,

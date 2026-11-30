@@ -49,6 +49,11 @@ import {
 } from '@/lib/rate-domain-core';
 import { formatStorageLabel } from '@/lib/category-filters';
 import {
+  formatProductDisplayTitle,
+  withFormattedDisplayName,
+  type LocalizedDisplayNames,
+} from '@/lib/product-display-title';
+import {
   isSizeRequiredAnswer,
   watchlistSizeChoices,
   type WatchlistSizeChoice,
@@ -248,6 +253,7 @@ export interface LiveWatchlistDeal {
   /** The product page in its own category (#1380). */
   product_href?: string;
   slug: string;
+  display_names?: LocalizedDisplayNames;
   current_min_price: number;
   current_max_price: number;
   merchant_count: number;
@@ -586,7 +592,10 @@ export function buildWatchlistPortfolioMarkdown(params: {
             }),
             locale
           );
-      return `| ${sanitizeWatchlistMarkdownCell(item.name, locale)} | ${sanitizeWatchlistMarkdownCell(item.brand, locale)} | ${formatWatchlistPrice(curMin, itemCurrency, locale, itemCategorySlug)} | ${formatWatchlistPrice(safeTarget, itemCurrency, locale, itemCategorySlug)} | ${spreadStr} | ${radarMarkdownCell(rSig, locale)} | ${hit ? t('mdStatusReached') : t('mdStatusWatching')} | ${bestOfferStr} |`;
+      const resolvedItemName =
+        liveDeal?.display_names?.[toFormatLocale(locale)] ??
+        (liveProd ? formatProductDisplayTitle(liveProd, locale) : item.name);
+      return `| ${sanitizeWatchlistMarkdownCell(resolvedItemName, locale)} | ${sanitizeWatchlistMarkdownCell(item.brand, locale)} | ${formatWatchlistPrice(curMin, itemCurrency, locale, itemCategorySlug)} | ${formatWatchlistPrice(safeTarget, itemCurrency, locale, itemCategorySlug)} | ${spreadStr} | ${radarMarkdownCell(rSig, locale)} | ${hit ? t('mdStatusReached') : t('mdStatusWatching')} | ${bestOfferStr} |`;
     }),
   ];
   return lines.join('\n');
@@ -708,6 +717,7 @@ export default function WatchlistWorkspace({
   // `/watchlist?add=<slug>&target=<vnd>` (MV3 Side Panel & extension links,
   // DOS/Rate#1158, #1875): add or prefill that product once, then drop both
   // parameters so a reload adds nothing.
+  const initialLocaleRef = useRef(locale);
   useEffect(() => {
     const url = new URL(window.location.href);
     const hasAdd = url.searchParams.has('add');
@@ -764,7 +774,10 @@ export default function WatchlistWorkspace({
             (x) => x.slug.toLowerCase() === product.slug.toLowerCase()
           )
         ) {
-          addProductToLocalWatchlist(product, customTarget);
+          addProductToLocalWatchlist(
+            withFormattedDisplayName(product, initialLocaleRef.current),
+            customTarget
+          );
           if (customTarget !== null) {
             setEditingSlug(product.slug);
             setEditTarget(customTarget);
@@ -1176,9 +1189,12 @@ export default function WatchlistWorkspace({
         rSig?.priceSpread?.spreadPct ??
         (curMin > 0 ? Math.round(((curMax - curMin) / curMin) * 1000) / 10 : 0);
       const hit = curMin > 0 && curMin <= item.targetPrice;
+      const resolvedCsvName =
+        liveDeal?.display_names?.[toFormatLocale(locale)] ??
+        (liveProd ? formatProductDisplayTitle(liveProd, locale) : item.name);
       return [
         escapeCsvCell(item.slug),
-        escapeCsvCell(item.name),
+        escapeCsvCell(resolvedCsvName),
         escapeCsvCell(item.brand),
         escapeCsvCell(item.categoryPath || '/smartphones'),
         escapeCsvCell(curMin),
@@ -1607,6 +1623,9 @@ export default function WatchlistWorkspace({
                   quickCurrency
                 );
                 const thumb = productImageUrl(p) || '/img/placeholder.png';
+                const cardDisplayName = formatProductDisplayTitle(p, locale, {
+                  categorySlug: quickCategorySlug,
+                });
                 return (
                   <div key={p.id} className="col-lg-4 col-md-6 col-12">
                     <Card
@@ -1618,7 +1637,7 @@ export default function WatchlistWorkspace({
                           loading="lazy"
                           decoding="async"
                           src={thumb}
-                          alt={p.name}
+                          alt={cardDisplayName}
                           className="rounded border bg-white p-1"
                           style={{
                             width: '64px',
@@ -1630,7 +1649,7 @@ export default function WatchlistWorkspace({
                           <Badge variant="secondary" className="mb-1">
                             {p.brand}
                           </Badge>
-                          <h3 className="h6 fw-bold mb-1">{p.name}</h3>
+                          <h3 className="h6 fw-bold mb-1">{cardDisplayName}</h3>
                           <div className="text-danger fw-bold small">
                             {formatWatchlistPrice(
                               minP,
@@ -1726,6 +1745,14 @@ export default function WatchlistWorkspace({
               ? formatDate(parsedAddedTime, locale)
               : '-';
 
+            const itemDisplayName =
+              dealInfo?.display_names?.[toFormatLocale(locale)] ??
+              (live
+                ? formatProductDisplayTitle(live, locale, {
+                    categorySlug: itemCategorySlug,
+                  })
+                : item.name);
+
             return (
               <div key={item.slug} className="col-lg-6 col-12">
                 <Card
@@ -1740,7 +1767,7 @@ export default function WatchlistWorkspace({
                           loading="lazy"
                           decoding="async"
                           src={item.thumbnail}
-                          alt={item.name}
+                          alt={itemDisplayName}
                           className="rounded-3 bg-light border p-2"
                           style={{
                             width: '76px',
@@ -1887,7 +1914,7 @@ export default function WatchlistWorkspace({
                             href={detailHref}
                             className="text-dark text-decoration-none"
                           >
-                            {item.name}
+                            {itemDisplayName}
                           </Link>
                         </h2>
                         <div className="text-muted small">
@@ -1902,7 +1929,7 @@ export default function WatchlistWorkspace({
                       includeWatchlist={false}
                       item={{
                         slug: item.slug,
-                        name: item.name,
+                        name: itemDisplayName,
                         brand: item.brand,
                         categoryPath: item.categoryPath,
                         thumbnail: item.thumbnail,
@@ -2050,7 +2077,7 @@ export default function WatchlistWorkspace({
                           aria-controls={inlineEditorId}
                           aria-label={formatWatchlistTargetControlAriaLabel(
                             t('editTargetBtn'),
-                            item.name
+                            itemDisplayName
                           )}
                           onClick={() => {
                             if (isEditing) {
@@ -2216,7 +2243,7 @@ export default function WatchlistWorkspace({
                         type="number"
                         aria-label={formatWatchlistTargetControlAriaLabel(
                           t('targetInputLabel'),
-                          item.name
+                          itemDisplayName
                         )}
                         step={
                           itemCurrency === 'PCT'

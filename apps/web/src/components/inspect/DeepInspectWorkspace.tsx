@@ -43,6 +43,7 @@ import {
 import CompareQuickToggle from '@/components/compare/CompareQuickToggle';
 import PriceWatchButton from '@/components/watchlist/PriceWatchButton';
 import RadarBadge from '@/components/radar/RadarBadge';
+import { formatProductDisplayTitle } from '@/lib/product-display-title';
 import {
   EMPTY_RADAR_SIGNAL,
   getRadarSignal,
@@ -960,7 +961,7 @@ export function buildInspectAuditMarkdown(params: {
     `- **${t('mdQuery')}:** \`${cleanQuery}\``,
     ...(master
       ? [
-          `- **${t('mdProduct')}:** ${sanitizeInspectMarkdownInline(master.name, '-', locale)} (\`${sanitizeInspectMarkdownCodeSpan(master.model_key)}\`)`,
+          `- **${t('mdProduct')}:** ${sanitizeInspectMarkdownInline(formatProductDisplayTitle(master, locale), '-', locale)} (\`${sanitizeInspectMarkdownCodeSpan(master.model_key)}\`)`,
           `- **${t('mdBuyerScore')}:** ${
             hasShownUserRating
               ? `★ ${formatPlainNumber(formatScoreFixed(clampedUserRating, 2), locale)}/${formatDecimal(5, locale, 1)}`
@@ -2469,7 +2470,9 @@ export default function DeepInspectWorkspace({
                         {t('masterProductSection')}
                       </Badge>
                       <h3 className="h4 fw-bold text-dark mb-1">
-                        {master.name}
+                        {formatProductDisplayTitle(master, locale, {
+                          categorySlug: inspectCategorySlug,
+                        })}
                       </h3>
                       <div className="small text-muted">
                         {t('specModelKey')}: <code>{master.model_key}</code> |{' '}
@@ -2481,7 +2484,9 @@ export default function DeepInspectWorkspace({
                       <CompareQuickToggle
                         item={{
                           slug: master.slug,
-                          name: master.name,
+                          name: formatProductDisplayTitle(master, locale, {
+                            categorySlug: inspectCategorySlug,
+                          }),
                           brand: master.brand,
                           categoryPath: productCategoryPath,
                           currency: inspectCurrency,
@@ -2495,7 +2500,9 @@ export default function DeepInspectWorkspace({
                       {watchableMinPriceVnd > 0 && (
                         <PriceWatchButton
                           slug={master.slug}
-                          name={master.name}
+                          name={formatProductDisplayTitle(master, locale, {
+                            categorySlug: inspectCategorySlug,
+                          })}
                           brand={master.brand}
                           categoryPath={productCategoryPath}
                           currency={inspectCurrency}
@@ -2902,7 +2909,7 @@ export default function DeepInspectWorkspace({
                     >
                       <Link href={getMasterProductHref(item)}>
                         {formatInspectSuggestionLabel(
-                          item.name,
+                          formatProductDisplayTitle(item, locale),
                           item.min_price,
                           locale,
                           resolveListingPriceCurrency({

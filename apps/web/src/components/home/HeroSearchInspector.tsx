@@ -45,6 +45,7 @@ import CompareQuickToggle from '@/components/compare/CompareQuickToggle';
 import RadarBadge from '@/components/radar/RadarBadge';
 import { useDealRadarIndex } from '@/components/radar/use-deal-radar';
 import { getRadarSignal } from '@/lib/deal-radar';
+import { formatProductDisplayTitle } from '@/lib/product-display-title';
 import {
   BsArrowRight,
   BsCheckCircleFill,
@@ -231,13 +232,14 @@ export function resolveHeroReviewAuthenticityDisplay(
 
 export function buildHeroCompareItem(
   item: HeroProductSuggestion,
-  thumb?: string | null
+  thumb?: string | null,
+  locale?: string | null
 ) {
   const resolvedThumb = thumb === undefined ? productImageUrl(item) : thumb;
   const categorySlug = getMasterProductCategorySlug(item);
   return {
     slug: item.slug,
-    name: item.name,
+    name: formatProductDisplayTitle(item, locale, { categorySlug }),
     brand: item.brand,
     thumbnail: resolvedThumb ?? null,
     min_price: sanitizeHeroInspectorPriceVnd(item.min_price),
@@ -563,7 +565,9 @@ export default function HeroSearchInspector({
     return initialProducts
       .filter((item) => {
         const keySpecs = (item.key_specs || {}) as KeySpecs;
+        const displayName = formatProductDisplayTitle(item, locale);
         const haystacks = [
+          displayName,
           item.name,
           item.brand,
           item.model,
@@ -575,7 +579,7 @@ export default function HeroSearchInspector({
         return haystacks.some((h) => h && h.toLowerCase().includes(q));
       })
       .slice(0, 6);
-  }, [query, initialProducts]);
+  }, [query, initialProducts, locale]);
 
   // Merchant suggestions come from the merchants API as the user types: the
   // page ships only the first few stores, not the whole directory (#452).
@@ -861,6 +865,11 @@ export default function HeroSearchInspector({
                         item.average_rating
                       );
 
+                      const itemDisplayName = formatProductDisplayTitle(
+                        item,
+                        locale
+                      );
+
                       return (
                         <div
                           key={item.id}
@@ -882,7 +891,7 @@ export default function HeroSearchInspector({
                                   loading="lazy"
                                   decoding="async"
                                   src={thumb}
-                                  alt={item.name}
+                                  alt={itemDisplayName}
                                   style={{
                                     maxWidth: '40px',
                                     maxHeight: '40px',
@@ -898,7 +907,7 @@ export default function HeroSearchInspector({
                             </div>
                             <div>
                               <div className="fw-bold small text-dark">
-                                {item.name}
+                                {itemDisplayName}
                               </div>
                               <div
                                 className="text-muted d-flex align-items-center flex-wrap gap-2"
@@ -957,7 +966,7 @@ export default function HeroSearchInspector({
                               </div>
                             </div>
                             <CompareQuickToggle
-                              item={buildHeroCompareItem(item, thumb)}
+                              item={buildHeroCompareItem(item, thumb, locale)}
                             />
                           </div>
                         </div>
@@ -1156,7 +1165,10 @@ export default function HeroSearchInspector({
                                 inspectResult.masterProduct.images
                               ) ?? undefined
                             }
-                            alt={inspectResult.masterProduct.name}
+                            alt={formatProductDisplayTitle(
+                              inspectResult.masterProduct,
+                              locale
+                            )}
                             className="rounded-3 bg-light flex-shrink-0 border p-2"
                             style={{
                               width: '84px',
@@ -1220,7 +1232,10 @@ export default function HeroSearchInspector({
                               )}
                               className="text-dark text-decoration-none"
                             >
-                              {inspectResult.masterProduct.name}
+                              {formatProductDisplayTitle(
+                                inspectResult.masterProduct,
+                                locale
+                              )}
                             </Link>
                           </h2>
 

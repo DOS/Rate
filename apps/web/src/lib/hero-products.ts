@@ -1,6 +1,8 @@
 import type { MasterProduct } from '@repo/shared-data';
+import { sanitizeCustomFields } from '@repo/shared-data/rules';
 import { isCanonicalCategorySlug, usableImageUrls } from './rate-domain-core';
 import { leaderboardSpecsOnly } from './leaderboard-engine';
+import { resolveApplianceCategorySlug } from './product-display-title';
 
 /**
  * The product fields the hero search box shows, filters on and links with.
@@ -28,7 +30,9 @@ export type HeroProductSuggestion = Pick<
   | 'category_id'
   | 'metadata'
   | 'specifications'
->;
+> & {
+  screen_size_inch?: number | null;
+};
 
 export const MAX_HERO_PRODUCTS = 200;
 
@@ -73,6 +77,75 @@ const searchKeySpecs = (
   };
 };
 
+// Preserve appliance custom_fields (and TV display.size_inch) on slimmed
+// client rows so client-side lists, search, compare, leaderboard, and watchlist
+// can format localized appliance titles without shipping full spec sheets.
+function preserveApplianceMetadata<T>(p: {
+  metadata: T;
+  specifications?: unknown;
+}): T {
+  const base = categorySlugOnly(p.metadata);
+  if (!resolveApplianceCategorySlug(p as Record<string, unknown>)) {
+    return base;
+  }
+  const rawMeta = p.metadata;
+  if (!rawMeta || typeof rawMeta !== 'object' || Array.isArray(rawMeta)) {
+    return base;
+  }
+  const safeCustom = sanitizeCustomFields(
+    (rawMeta as Record<string, unknown>).custom_fields
+  );
+  if (!safeCustom) return base;
+  return {
+    ...(base as Record<string, unknown>),
+    custom_fields: safeCustom,
+  } as T;
+}
+
+function preserveApplianceSpecifications<T>(
+  baseSpecs: T,
+  p: { metadata?: unknown; specifications?: unknown }
+): T {
+  const applianceCategory = resolveApplianceCategorySlug(
+    p as Record<string, unknown>
+  );
+  if (!applianceCategory) return baseSpecs;
+  const rawSpecs = p.specifications;
+  if (!rawSpecs || typeof rawSpecs !== 'object' || Array.isArray(rawSpecs)) {
+    return baseSpecs;
+  }
+  const source = rawSpecs as Record<string, unknown>;
+  const out = { ...(baseSpecs as Record<string, unknown>) };
+  const safeCustom = sanitizeCustomFields(source.custom_fields);
+  if (safeCustom) {
+    out.custom_fields = safeCustom;
+  }
+  if (applianceCategory === 'tvs') {
+    const rawDisplay = source.display;
+    if (
+      rawDisplay &&
+      typeof rawDisplay === 'object' &&
+      !Array.isArray(rawDisplay)
+    ) {
+      const sizeInch = (rawDisplay as Record<string, unknown>).size_inch;
+      if (
+        typeof sizeInch === 'number' &&
+        Number.isFinite(sizeInch) &&
+        sizeInch > 0
+      ) {
+        const existingDisplay =
+          out.display &&
+          typeof out.display === 'object' &&
+          !Array.isArray(out.display)
+            ? (out.display as Record<string, unknown>)
+            : {};
+        out.display = { ...existingDisplay, size_inch: sizeInch };
+      }
+    }
+  }
+  return out as T;
+}
+
 export function toHeroProductSuggestions(
   products: readonly HeroProductSuggestion[]
 ): HeroProductSuggestion[] {
@@ -93,6 +166,12 @@ export function toHeroProductSuggestions(
       variant_name: p.variant_name,
       key_specs: searchKeySpecs(p.key_specs),
       storage_gb: p.storage_gb,
+      ...(resolveApplianceCategorySlug(p) === 'tvs' &&
+      typeof p.screen_size_inch === 'number' &&
+      Number.isFinite(p.screen_size_inch) &&
+      p.screen_size_inch > 0
+        ? { screen_size_inch: p.screen_size_inch }
+        : {}),
       // The first usable image, not the first entry, which can be junk such as
       // "[object Object]" (DOS/Rate#810).
       images: usableImageUrls(p.images).slice(0, 1),
@@ -103,8 +182,11 @@ export function toHeroProductSuggestions(
       user_rating_weighted: p.user_rating_weighted,
       average_rating: p.average_rating,
       category_id: p.category_id,
-      metadata: categorySlugOnly(p.metadata),
-      specifications: categorySlugOnly(p.specifications),
+      metadata: preserveApplianceMetadata(p),
+      specifications: preserveApplianceSpecifications(
+        categorySlugOnly(p.specifications),
+        p
+      ),
     }));
 }
 
@@ -124,7 +206,11 @@ export function withoutSpecSheet<T extends MasterProduct>(
 ): WithoutSpecSheet<T> {
   return {
     ...p,
-    specifications: categorySlugOnly(p.specifications),
+    metadata: preserveApplianceMetadata(p),
+    specifications: preserveApplianceSpecifications(
+      categorySlugOnly(p.specifications),
+      p
+    ),
     spec_provenance: {},
     expert_review_summary: null,
     description: null,
@@ -141,6 +227,9 @@ export function withScoringSpecs<T extends MasterProduct>(
 ): WithoutSpecSheet<T> {
   return {
     ...withoutSpecSheet(p),
-    specifications: leaderboardSpecsOnly(p.specifications),
+    specifications: preserveApplianceSpecifications(
+      leaderboardSpecsOnly(p.specifications),
+      p
+    ),
   };
 }

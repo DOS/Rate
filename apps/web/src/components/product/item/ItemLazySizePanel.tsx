@@ -30,6 +30,14 @@ import {
   hasListingUnitSuffix,
 } from '@/lib/locale-format';
 import { resolveListingPriceCurrency } from '@/lib/rate-domain';
+import { toFormatLocale } from '@/lib/locale-format';
+
+function resolveSizePanelName(
+  product: ItemSizePanelData['product'],
+  locale: string
+): string {
+  return product.display_names?.[toFormatLocale(locale)] ?? product.name;
+}
 
 export type ItemSizePanelKind = 'strip' | 'history' | 'offers';
 
@@ -163,7 +171,7 @@ export function ItemSizePriceStrip({
         {stats.minPrice > 0 && (
           <PriceWatchButton
             slug={product.slug}
-            name={product.name}
+            name={resolveSizePanelName(product, locale)}
             brand={product.brand}
             categoryPath={context.categoryPath}
             thumbnail={product.image}
@@ -180,7 +188,7 @@ export function ItemSizePriceStrip({
         </Button>
         <ProductShareAuditButton
           slug={product.slug}
-          name={product.name}
+          name={resolveSizePanelName(product, locale)}
           brand={product.brand}
           modelKey={product.model_key}
           userScore5={context.userScore5}
@@ -201,6 +209,8 @@ export function ItemSizePriceStrip({
 /** The offer table of one size, as the server renders it on the variant page. */
 export function ItemSizeOffers({ data }: { data: ItemSizePanelData }) {
   const t = useTranslations('productDetail');
+  const locale = useLocale();
+  const displayName = resolveSizePanelName(data.product, locale);
   return (
     <>
       <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
@@ -219,7 +229,7 @@ export function ItemSizeOffers({ data }: { data: ItemSizePanelData }) {
         <p className="text-muted mb-0">{t('noOffersYet')}</p>
       ) : (
         <ProductOffersExplorer
-          productName={data.product.name}
+          productName={displayName}
           productSlug={data.product.slug}
           offers={data.offers}
           byOffer={data.priceHistory.byOffer}
@@ -238,6 +248,17 @@ function renderSize(
   if (kind === 'strip')
     return <ItemSizePriceStrip data={data} context={context} />;
   if (kind === 'offers') return <ItemSizeOffers data={data} />;
+  return <ItemSizePriceHistory data={data} context={context} />;
+}
+
+function ItemSizePriceHistory({
+  data,
+  context,
+}: {
+  data: ItemSizePanelData;
+  context: ItemSizeStripContext;
+}) {
+  const locale = useLocale();
   const categorySlug = context.categoryPath.replace(/^\/+/, '');
   const effectiveCurrency = resolveListingPriceCurrency({
     categorySlug,
@@ -245,7 +266,7 @@ function renderSize(
   });
   return (
     <PriceHistorySection
-      productName={data.product.name}
+      productName={resolveSizePanelName(data.product, locale)}
       categorySlug={categorySlug}
       currency={effectiveCurrency}
       // Its "current lowest" is the size's "from" price (DOS/Rate#1141).

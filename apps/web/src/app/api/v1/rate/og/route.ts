@@ -43,6 +43,11 @@ import {
 import { scoreMasterProductForLeaderboard } from '@/lib/leaderboard-engine';
 import { withScoringSpecs } from '@/lib/hero-products';
 import {
+  formatProductDisplayTitle,
+  localizedDealProductName,
+} from '@/lib/product-display-title';
+import { toFormatLocale } from '@/lib/locale-format';
+import {
   PERSONA_WEIGHTS,
   computeVersusWeightedResult,
   versusCriteriaHeadToHead,
@@ -74,12 +79,16 @@ export const ogTruthCardRateLimiter = new BoundedSlidingWindowRateLimiter({
 export interface OgTruthCardResolvers {
   readonly resolveProduct: (
     slug: string,
-    variant?: string | null
+    variant?: string | null,
+    locale?: string | null
   ) => Promise<ProductTruthCardData | null>;
   readonly resolveVersus: (
-    pair: readonly [string, string]
+    pair: readonly [string, string],
+    locale?: string | null
   ) => Promise<VersusTruthCardData | null>;
-  readonly resolveDeals: () => Promise<DealsTruthCardData>;
+  readonly resolveDeals: (
+    locale?: string | null
+  ) => Promise<DealsTruthCardData>;
   readonly resolveCombo?: (
     query: Extract<ParsedOgTruthCardQuery, { type: 'combo' }>
   ) => Promise<ComboTruthCardData | null>;
@@ -100,7 +109,8 @@ function pickDefaultItemVariant(
 
 async function defaultResolveProductTruthCard(
   slug: string,
-  variantKey?: string | null
+  variantKey?: string | null,
+  locale?: string | null
 ): Promise<ProductTruthCardData | null> {
   const lowerSlug = slug.toLowerCase();
   let displaySlug = lowerSlug;
@@ -251,7 +261,11 @@ async function defaultResolveProductTruthCard(
     slug: displaySlug,
     categoryPath,
     currency,
-    name: displayNameOverride || product.name,
+    name: formatProductDisplayTitle(
+      { ...product, name: displayNameOverride || product.name },
+      locale,
+      { categorySlug: productCategorySlug }
+    ),
     brand: product.brand,
     minPriceVnd: marketStats.minPrice,
     maxPriceVnd: marketStats.maxPrice,
@@ -268,7 +282,8 @@ async function defaultResolveProductTruthCard(
 }
 
 async function defaultResolveVersusTruthCard(
-  pair: readonly [string, string]
+  pair: readonly [string, string],
+  locale?: string | null
 ): Promise<VersusTruthCardData | null> {
   let effectivePlan = await resolveVersusPlan(pair[0], pair[1]);
   if (effectivePlan?.kind === 'redirect') {
@@ -340,7 +355,7 @@ async function defaultResolveVersusTruthCard(
         categorySlug: catA,
         master: prodA,
       }),
-      name: prodA.name,
+      name: formatProductDisplayTitle(prodA, locale, { categorySlug: catA }),
       brand: prodA.brand,
       score5: overall.finalA,
       minPriceVnd: statsA.minPrice,
@@ -354,7 +369,7 @@ async function defaultResolveVersusTruthCard(
         categorySlug: catB,
         master: prodB,
       }),
-      name: prodB.name,
+      name: formatProductDisplayTitle(prodB, locale, { categorySlug: catB }),
       brand: prodB.brand,
       score5: overall.finalB,
       minPriceVnd: statsB.minPrice,
@@ -366,7 +381,9 @@ async function defaultResolveVersusTruthCard(
   };
 }
 
-async function defaultResolveDealsTruthCard(): Promise<DealsTruthCardData> {
+async function defaultResolveDealsTruthCard(
+  locale?: string | null
+): Promise<DealsTruthCardData> {
   const radar = await getCrossPlatformDealRadar({
     categorySlug: 'all',
     limit: 50,
@@ -379,7 +396,7 @@ async function defaultResolveDealsTruthCard(): Promise<DealsTruthCardData> {
     totalOffersAnalyzed: radar.totalOffersAnalyzed,
     totalClustersAnalyzed: radar.totalClustersAnalyzed,
     topDeals: radar.genuineDeals.slice(0, 4).map((deal) => ({
-      name: deal.productName,
+      name: localizedDealProductName(deal, locale),
       categorySlug: deal.categorySlug,
       categoryPath: `/${deal.categorySlug}`,
       currency:
@@ -431,7 +448,12 @@ async function defaultResolveComboTruthCard(
     type: 'combo',
     items: foundItems.map((item) => ({
       slug: item.requestedSlug,
-      name: item.name,
+      name:
+        (
+          item as typeof item & {
+            displayNames?: Partial<Record<'vi' | 'en' | 'cs', string>>;
+          }
+        ).displayNames?.[toFormatLocale(query.locale)] ?? item.name,
     })),
     query: {
       officialOnly: res.data.query.officialOnly,
@@ -494,15 +516,19 @@ export async function handleOgTruthCardRequest(
   try {
     let cardData: OgTruthCardData | null = null;
     if (parsed.type === 'product') {
-      cardData = await resolvers.resolveProduct(parsed.slug, parsed.variant);
+      cardData = await resolvers.resolveProduct(
+        parsed.slug,
+        parsed.variant,
+        parsed.locale
+      );
     } else if (parsed.type === 'versus') {
-      cardData = await resolvers.resolveVersus(parsed.pair);
+      cardData = await resolvers.resolveVersus(parsed.pair, parsed.locale);
     } else if (parsed.type === 'combo') {
       const resolveCombo =
         resolvers.resolveCombo ?? defaultResolveComboTruthCard;
       cardData = await resolveCombo(parsed);
     } else {
-      cardData = await resolvers.resolveDeals();
+      cardData = await resolvers.resolveDeals(parsed.locale);
     }
 
     if (!cardData) {

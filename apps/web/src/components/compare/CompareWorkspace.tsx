@@ -27,6 +27,7 @@ import {
   BsVolumeUp,
 } from 'react-icons/bs';
 import { Link, useRouter } from '@/lib/navigation';
+import { withFormattedDisplayName } from '@/lib/product-display-title';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -2750,7 +2751,11 @@ export default function CompareWorkspace({
       )
     ).then((rows) => {
       if (cancelled) return;
-      for (const row of rows) if (row) known.set(row.slug, row);
+      for (const row of rows) {
+        if (row) {
+          known.set(row.slug, withFormattedDisplayName(row, locale));
+        }
+      }
       if (rows.some(Boolean)) {
         setProducts((prev) => prev.map((p) => known.get(p.slug) ?? p));
       }
@@ -2761,7 +2766,7 @@ export default function CompareWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [storedProducts]);
+  }, [storedProducts, locale]);
 
   // Sync local products state when server initialProducts prop updates (e.g. Back/Forward navigation)
   useEffect(() => {
@@ -3053,9 +3058,16 @@ export default function CompareWorkspace({
           };
           if (json.ok && Array.isArray(json.data)) {
             setRemoteResults(
-              json.data.filter(
-                (item) => getMasterProductCategorySlug(item) === activeCategory
-              )
+              json.data
+                .filter(
+                  (item) =>
+                    getMasterProductCategorySlug(item) === activeCategory
+                )
+                .map((item) =>
+                  withFormattedDisplayName(item, locale, {
+                    categorySlug: activeCategory,
+                  })
+                )
             );
           }
         }
@@ -3070,7 +3082,7 @@ export default function CompareWorkspace({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [searchQuery, activeCategory]);
+  }, [searchQuery, activeCategory, locale]);
 
   // Combine instant client-side matches + remote REST API matches, deduplicated per Item (#1820)
   const suggestions = useMemo(
