@@ -1836,8 +1836,9 @@ describe('DOS/Rate#1923 retail platforms, typed custom_fields, and Wave E3 brand
       })
     );
     assert.deepEqual(acCandidate.specifications.custom_fields, {
-      capacity_btu: 9000,
       inverter: true,
+      hp_rating: 1,
+      capacity_btu: 9000,
       refrigerant: 'R32',
     });
 
