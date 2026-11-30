@@ -1,0 +1,241 @@
+import assert from 'node:assert/strict';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { NextIntlClientProvider } from 'next-intl';
+import csMessages from '../../../locales/cs.json';
+import enMessages from '../../../locales/en.json';
+import viMessages from '../../../locales/vi.json';
+import JReviewsSection, {
+  type JReviewsSectionProps,
+} from '../../components/reviews/JReviewsSection';
+import { pickClientMessages } from '../client-messages';
+import type { ReviewItem } from '../rate-domain';
+
+// Compact review summary (DOS/Rate#2064): one card like the JReviews and
+// Trustpilot boxes, one muted line when nothing is rated, and every rating as
+// stars (JOY, 2026-12-01), the expert one included.
+
+type Locale = 'vi' | 'en' | 'cs';
+const LOCALES: Locale[] = ['vi', 'en', 'cs'];
+
+function makeReview(id: string, overrides: Partial<ReviewItem> = {}) {
+  const review: ReviewItem = {
+    id,
+    author_name: 'Minh',
+    rating_star: 5,
+    comment: 'Solid display, long battery life, and smooth daily performance.',
+    variation: '256GB',
+    created_at: '2026-11-20T10:00:00Z',
+    reviewer_type: 'user',
+    upvotes: 2,
+    downvotes: 0,
+    report_count: 0,
+    helpfulness_weight: 1.5,
+    include_in_rating: true,
+    criteria_ratings: { display: 5, battery: 4 },
+    verdict: 'authentic',
+    fake_probability: 0.05,
+    flag_category: 'authentic',
+    reason: null,
+    signals: null,
+    images: [],
+    ...overrides,
+  };
+  return review;
+}
+
+function render(locale: Locale, overrides: Partial<JReviewsSectionProps>) {
+  const full =
+    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  const messages = pickClientMessages(
+    full as unknown as Record<string, unknown>,
+    'productDetail'
+  );
+  const Provider = NextIntlClientProvider as React.ComponentType<{
+    locale: string;
+    messages: typeof messages;
+    timeZone: string;
+    children?: React.ReactNode;
+  }>;
+  const props: JReviewsSectionProps = {
+    masterProductId: '22222222-2222-4222-8222-222222221727',
+    categorySlug: 'smartphones',
+    reviewCategorySlug: 'smartphones',
+    productSlug: 'iphone-16-pro-max-256gb',
+    productName: 'iPhone 16 Pro Max 256GB',
+    averageRating: 0,
+    userRatingWeighted: null,
+    ratingScore: null,
+    expertRating: null,
+    authenticReviewCount: 0,
+    ignoredReviewCount: 0,
+    reviews: [],
+    summary: {
+      total_analyzed: 0,
+      authentic_pct: 100,
+      suspicious_pct: 0,
+      fake_pct: 0,
+      pros: [],
+      cons: [],
+      ai_summary: null,
+    },
+    ...overrides,
+  };
+  return renderToStaticMarkup(
+    React.createElement(
+      Provider,
+      { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+      React.createElement(JReviewsSection, props)
+    )
+  );
+}
+
+function count(html: string, needle: string | RegExp): number {
+  if (typeof needle === 'string') return html.split(needle).length - 1;
+  return (html.match(new RegExp(needle, 'g')) ?? []).length;
+}
+
+/** The summary card or the empty line, without what follows it. */
+function summaryOf(html: string): string {
+  const start = html.indexOf('data-testid="review-summary');
+  assert.ok(start >= 0, 'summary or empty line is rendered');
+  const end = html.indexOf('</section>', start);
+  return end > start ? html.slice(start, end) : html.slice(start, start + 600);
+}
+
+/** What a visitor reads: no markup, no icon paths, no attribute values. */
+function visibleText(html: string): string {
+  return html
+    .replace(/<svg[\s\S]*?<\/svg>/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ');
+}
+
+function main() {
+  console.warn('🧪 Review summary suite (#2064)');
+
+  for (const loc of LOCALES) {
+    const dict = (
+      (loc === 'en' ? enMessages : loc === 'cs' ? csMessages : viMessages) as {
+        reviews: Record<string, string>;
+      }
+    ).reviews;
+    const comma = loc === 'cs';
+
+    // With data: ONE summary card, no legacy scoreboard, no boxed cards.
+    const data = render(loc, {
+      averageRating: 4.5,
+      userRatingWeighted: 4.5,
+      ratingScore: 4.5,
+      expertRating: 3.1, // stored 0-10 as 6.2
+      authenticReviewCount: 3,
+      reviews: [
+        makeReview('s-1'),
+        makeReview('s-2', { rating_star: 4 }),
+        makeReview('s-3'),
+      ],
+    });
+    assert.equal(count(data, 'data-testid="review-summary"'), 1, loc);
+    assert.equal(count(data, 'data-testid="review-summary-empty"'), 0, loc);
+    assert.equal(
+      count(data, 'rate-scoreboard-dark'),
+      0,
+      `${loc}: no scoreboard`
+    );
+    assert.equal(
+      count(data, 'data-testid="review-star-histogram"'),
+      1,
+      `${loc}: one histogram`
+    );
+    for (const star of [1, 2, 3, 4, 5]) {
+      assert.equal(
+        count(data, `data-testid="review-star-histogram-btn-${star}"`),
+        1,
+        `${loc}: histogram row ${star}`
+      );
+    }
+    assert.match(data, /rate-rv-big-num/, `${loc}: big overall number`);
+    assert.match(data, /rate-rv-big-den">\/ 5</, `${loc}: on a 5-star scale`);
+    assert.match(
+      data,
+      /data-testid="jreviews-overall-score"/,
+      `${loc}: overall stars`
+    );
+    assert.match(
+      data,
+      /data-testid="review-summary-buyer"[\s\S]*?data-testid="review-summary-expert"/,
+      `${loc}: buyer and expert are two rows inside the card`
+    );
+    // The expert 0-10 score 6.2 is 3.1 stars, never "6.2" or "6.2/10".
+    const expertStars = comma ? '3,1' : '3.1';
+    assert.match(
+      data,
+      new RegExp(
+        `data-testid="jreviews-expert-score" data-rating="${expertStars}"`
+      ),
+      `${loc}: expert shows as ${expertStars} stars`
+    );
+    const summary = summaryOf(data);
+    const summaryText = visibleText(summary);
+    assert.doesNotMatch(summaryText, /6[.,]2/, `${loc}: no 6.2 expert number`);
+    assert.doesNotMatch(
+      summaryText,
+      /\d\s*\/\s*10\b/,
+      `${loc}: no x/10 rating in the summary`
+    );
+    // Criteria are in columns below a divider, thin bars, only those with data.
+    assert.match(summary, /rate-rv-criteria-grid/, `${loc}: criteria grid`);
+    assert.match(summary, /data-criterion-card="display"/, loc);
+    assert.match(summary, /rate-rv-bar is-thin/, `${loc}: thin criteria bars`);
+    assert.equal(
+      count(summary, 'data-criterion-card="camera"'),
+      0,
+      `${loc}: criteria without data are not rendered`
+    );
+    assert.equal(
+      count(summary, new RegExp(`>${dict.notAvailableShort!}<`)),
+      0,
+      `${loc}: no grid of empty "N/A" cells`
+    );
+    // Review cards: stars in the header, criteria inline.
+    assert.match(data, /rate-rv-inline-crit/, `${loc}: inline review criteria`);
+
+    // No data at all: one muted line, no card, no empty grids.
+    const empty = render(loc, {});
+    assert.equal(count(empty, 'data-testid="review-summary-empty"'), 1, loc);
+    assert.ok(empty.includes(dict.summaryEmpty!), `${loc}: one empty line`);
+    assert.equal(count(empty, 'data-testid="review-summary"'), 0, loc);
+    assert.equal(count(empty, 'data-testid="review-star-histogram"'), 0, loc);
+    assert.equal(count(empty, 'data-criterion-card='), 0, loc);
+    assert.equal(count(empty, 'data-testid="expert-citations-list"'), 0, loc);
+    assert.ok(
+      empty.includes(dict.sectionSubtitle!),
+      `${loc}: the compact header row keeps the subtitle`
+    );
+    assert.ok(
+      empty.includes('data-testid="download-reviews-csv-btn"') &&
+        empty.includes(dict.openWriteFormBtn!),
+      `${loc}: the header keeps export and write review`
+    );
+    assert.ok(
+      empty.length < data.length,
+      `${loc}: the empty state is smaller than the data state`
+    );
+
+    // A rating but no per-criterion data hides the criteria block.
+    const noCriteria = render(loc, {
+      averageRating: 4,
+      userRatingWeighted: 4,
+      ratingScore: 4,
+      authenticReviewCount: 1,
+      reviews: [makeReview('s-4', { criteria_ratings: {} })],
+    });
+    assert.equal(count(noCriteria, 'data-testid="review-summary"'), 1, loc);
+    assert.equal(count(noCriteria, 'data-testid="review-criteria"'), 0, loc);
+    assert.equal(count(noCriteria, 'rate-rv-criteria-grid'), 0, loc);
+  }
+
+  console.warn('✅ Review summary suite passed');
+}
+
+main();

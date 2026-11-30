@@ -1647,6 +1647,12 @@ body .input-group > .input-group-text {
   font-weight: 400;
 }
 
+// Stars only: the page shows the value in its own big numeral (#2064).
+.rate-stars-bare .rate-stars-value,
+.rate-stars-bare .rate-stars-count {
+  display: none;
+}
+
 .rate-stars-sm {
   font-size: var(--rate-text-min);
 }
