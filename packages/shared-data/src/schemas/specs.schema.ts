@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  isExplicitServiceModelKey,
+  MAX_MODEL_KEY_LENGTH,
+} from '../rules/model-key.js';
 import { MAX_VALID_VND_PRICE } from '../rules/price-limits.js';
 import {
   CUSTOM_FIELD_KEY_RE,
@@ -538,6 +542,43 @@ export const ScrapedProductSchema = z.object({
   reviews: z.array(ScrapedReviewSchema).max(500).default([]),
   pricesOnly: z.boolean().optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
+  /**
+   * Optional explicit service Item/Variant key override (`brand:service-line:variant`),
+   * validated against `isModelKey` plus the web-safe `?v=` variant pattern
+   * (`/^[a-z0-9][a-z0-9-]{0,40}$/`, no underscores) (DOS/Rate#2057).
+   */
+  explicitModelKey: z
+    .string()
+    .max(MAX_MODEL_KEY_LENGTH)
+    .refine((value) => isExplicitServiceModelKey(value), {
+      message:
+        'explicitModelKey must be a valid model_key with a web-safe variant_key (/^[a-z0-9][a-z0-9-]{0,40}$/)',
+    })
+    .optional(),
+  /** Optional trimmed display label for the explicit variant (e.g. "Cloud 16GB", "12 tháng"). */
+  explicitVariantName: z
+    .string()
+    .trim()
+    .min(1)
+    .max(80)
+    .refine((value) => hasNoLoneSurrogates(value) && !/\p{Cc}/u.test(value), {
+      message:
+        'explicitVariantName must not contain control characters or lone surrogates',
+    })
+    .optional(),
+  /** Optional numeric variant sort order (0..9999) so plans/tenors sort numerically. */
+  explicitSortOrder: z.number().int().min(0).max(9999).optional(),
+  /** Optional display name for the parent `rate.items` row when newly seeded. */
+  explicitItemName: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .refine((value) => hasNoLoneSurrogates(value) && !/\p{Cc}/u.test(value), {
+      message:
+        'explicitItemName must not contain control characters or lone surrogates',
+    })
+    .optional(),
 });
 
 export type Availability = z.infer<typeof AvailabilitySchema>;

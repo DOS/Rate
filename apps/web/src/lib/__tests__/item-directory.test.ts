@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import type { MasterProduct } from '@repo/shared-data';
 import {
   catalogRowSlug,
   countBrandsByItem,
   groupRowsByItem,
+  hasDistinctVariantPrices,
   itemSizeChips,
+  resolveVariantLabelKind,
   sumCountsByItemRow,
   sortItemRows,
   sitemapRowsByItem,
@@ -245,6 +248,308 @@ function main() {
     desc.map((r) => r.id),
     'other sorts keep the read order'
   );
+
+  // Non-storage multi-variant service Items (DOS/Rate#2057):
+  // vps-hosting (5 plans -> 3 concise chips + "+2" overflow),
+  // bank-savings (6 tenors -> 3 concise chips + "+3" overflow),
+  // internet-telecom (3 plans -> all 3 chips without overflow).
+  const hostvnLink: ItemLinkInput = {
+    item: {
+      id: 'item-hostvn',
+      slug: 'hostvn-vps-hosting',
+      name: 'HOSTVN',
+      merchant_count: 1,
+    },
+    variants: [
+      {
+        id: 'hv-1',
+        variant_key: 'cloud-1gb',
+        variant_name: 'Cloud 1GB',
+        storage_gb: null,
+        min_price: 90_000,
+      },
+      {
+        id: 'hv-2',
+        variant_key: 'cloud-2gb',
+        variant_name: 'Cloud 2GB',
+        storage_gb: null,
+        min_price: 180_000,
+      },
+      {
+        id: 'hv-4',
+        variant_key: 'cloud-4gb',
+        variant_name: 'Cloud 4GB',
+        storage_gb: null,
+        min_price: 360_000,
+      },
+      {
+        id: 'hv-8',
+        variant_key: 'cloud-8gb',
+        variant_name: 'Cloud 8GB',
+        storage_gb: null,
+        min_price: 720_000,
+      },
+      {
+        id: 'hv-16',
+        variant_key: 'cloud-16gb',
+        variant_name: 'Cloud 16GB',
+        storage_gb: null,
+        min_price: 1_200_000,
+      },
+    ],
+  };
+  const hostvnGrouped = groupRowsByItem(
+    [
+      row('hv-16', 'hostvn-vps-hosting-cloud-16gb', 1_200_000, 1_200_000, {
+        brand: 'HOSTVN',
+      }),
+      row('hv-1', 'hostvn-vps-hosting-cloud-1gb', 90_000, 90_000, {
+        brand: 'HOSTVN',
+      }),
+    ],
+    new Map([
+      ['hv-16', hostvnLink],
+      ['hv-1', hostvnLink],
+    ])
+  );
+  assert.equal(hostvnGrouped.length, 1);
+  const hostvnCard = hostvnGrouped[0]!;
+  assert.equal(hostvnCard.name, 'HOSTVN');
+  assert.equal(hostvnCard.min_price, 90_000);
+  assert.equal(hostvnCard.max_price, 1_200_000);
+  assert.equal(hostvnCard.item_variants?.[0]?.variant_name, 'Cloud 1GB');
+  assert.equal(hasDistinctVariantPrices(hostvnCard), true);
+  assert.deepEqual(
+    itemSizeChips(
+      hostvnCard,
+      '/vps-hosting/hostvn-vps-hosting',
+      (gb) => `${gb}GB`
+    ),
+    [
+      {
+        label: 'Cloud 1GB',
+        href: '/vps-hosting/hostvn-vps-hosting?v=cloud-1gb',
+      },
+      {
+        label: 'Cloud 2GB',
+        href: '/vps-hosting/hostvn-vps-hosting?v=cloud-2gb',
+      },
+      {
+        label: 'Cloud 4GB',
+        href: '/vps-hosting/hostvn-vps-hosting?v=cloud-4gb',
+      },
+      {
+        label: '+2',
+        href: '/vps-hosting/hostvn-vps-hosting',
+      },
+    ]
+  );
+
+  // bank-savings with PCT rates: distinct positive rates trigger "From" and compact chips.
+  const acbCard = {
+    ...row('acb-1', 'acb-vnd-savings-1-thang', 3.5, 5.5, { brand: 'ACB' }),
+    item_slug: 'acb-vnd-savings',
+    item_variants: [
+      {
+        id: 'a1',
+        variant_key: '1-thang',
+        variant_name: '1 tháng',
+        storage_gb: null,
+        min_price: 3.5,
+      },
+      {
+        id: 'a3',
+        variant_key: '3-thang',
+        variant_name: '3 tháng',
+        storage_gb: null,
+        min_price: 3.9,
+      },
+      {
+        id: 'a6',
+        variant_key: '6-thang',
+        variant_name: '6 tháng',
+        storage_gb: null,
+        min_price: 4.7,
+      },
+      {
+        id: 'a12',
+        variant_key: '12-thang',
+        variant_name: '12 tháng',
+        storage_gb: null,
+        min_price: 5.2,
+      },
+      {
+        id: 'a24',
+        variant_key: '24-thang',
+        variant_name: '24 tháng',
+        storage_gb: null,
+        min_price: 5.5,
+      },
+    ],
+  };
+  assert.equal(hasDistinctVariantPrices(acbCard), true);
+  assert.deepEqual(
+    itemSizeChips(acbCard, '/bank-savings/acb-vnd-savings', String),
+    [
+      { label: '1 tháng', href: '/bank-savings/acb-vnd-savings?v=1-thang' },
+      { label: '3 tháng', href: '/bank-savings/acb-vnd-savings?v=3-thang' },
+      { label: '6 tháng', href: '/bank-savings/acb-vnd-savings?v=6-thang' },
+      { label: '+2', href: '/bank-savings/acb-vnd-savings' },
+    ]
+  );
+
+  // internet-telecom with 3 plans renders all 3 chips without overflow.
+  const fptCard = {
+    ...row('fpt-1', 'fpt-telecom-internet-giga', 180_000, 320_000, {
+      brand: 'FPT Telecom',
+    }),
+    item_slug: 'fpt-telecom-internet',
+    item_variants: [
+      {
+        id: 'f1',
+        variant_key: 'giga',
+        variant_name: 'Giga',
+        storage_gb: null,
+        min_price: 180_000,
+      },
+      {
+        id: 'f2',
+        variant_key: 'sky',
+        variant_name: 'Sky',
+        storage_gb: null,
+        min_price: 225_000,
+      },
+      {
+        id: 'f3',
+        variant_key: 'meta',
+        variant_name: 'Meta',
+        storage_gb: null,
+        min_price: 320_000,
+      },
+    ],
+  };
+  assert.deepEqual(
+    itemSizeChips(fptCard, '/internet-telecom/fpt-telecom-internet', String),
+    [
+      { label: 'Giga', href: '/internet-telecom/fpt-telecom-internet?v=giga' },
+      { label: 'Sky', href: '/internet-telecom/fpt-telecom-internet?v=sky' },
+      { label: 'Meta', href: '/internet-telecom/fpt-telecom-internet?v=meta' },
+    ]
+  );
+
+  // Malformed variant_key (underscore) and placeholder keys are skipped; overlong labels are truncated.
+  const edgeNonStorage = {
+    ...row('e1', 'svc-a', 100_000, 100_000),
+    item_slug: 'svc',
+    item_variants: [
+      {
+        id: 'b1',
+        variant_key: 'bad_underscore',
+        variant_name: 'Bad',
+        storage_gb: null,
+        min_price: 100_000,
+      },
+      {
+        id: 'b2',
+        variant_key: 'unknown',
+        variant_name: 'Unknown',
+        storage_gb: null,
+        min_price: 100_000,
+      },
+      {
+        id: 'g1',
+        variant_key: 'starter',
+        variant_name: 'Standard',
+        storage_gb: null,
+        min_price: 100_000,
+      },
+      {
+        id: 'g2',
+        variant_key: 'enterprise-ultra',
+        variant_name: 'Gói Combo Super Internet 1000Mbps + TV',
+        storage_gb: null,
+        min_price: 100_000,
+      },
+    ],
+  };
+  assert.equal(
+    hasDistinctVariantPrices(edgeNonStorage),
+    false,
+    'identical variant prices do not count as distinct'
+  );
+  const edgeChips = itemSizeChips(edgeNonStorage, '/vps-hosting/svc', String);
+  assert.equal(edgeChips.length, 2);
+  assert.equal(
+    edgeChips[0]!.label,
+    'starter',
+    'placeholder variant_name falls back to variant_key'
+  );
+  assert.ok(edgeChips[1]!.label.endsWith('…'));
+  assert.ok(edgeChips[1]!.label.length <= 22);
+
+  // Category-aware variant aria-label classification (DOS/Rate#2057).
+  for (const storageCat of [
+    'smartphones',
+    '/smartphones',
+    'laptops',
+    'tablets',
+    'smartwatches',
+    null,
+    undefined,
+  ]) {
+    assert.equal(
+      resolveVariantLabelKind(storageCat),
+      'storage',
+      String(storageCat)
+    );
+  }
+  for (const serviceCat of [
+    'vps-hosting',
+    '/vps-hosting',
+    'bank-savings',
+    'internet-telecom',
+    'credit-cards',
+  ]) {
+    assert.equal(resolveVariantLabelKind(serviceCat), 'plans', serviceCat);
+  }
+  for (const otherCat of [
+    'cafes',
+    '/cafes',
+    'earbuds',
+    'monitors',
+    'tvs',
+    'restaurants',
+  ]) {
+    assert.equal(resolveVariantLabelKind(otherCat), 'options', otherCat);
+  }
+
+  // Verify locale keys exist across vi/en/cs and stay non-empty.
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const msgs = JSON.parse(
+      readFileSync(
+        new URL(`../../../locales/${locale}.json`, import.meta.url),
+        'utf8'
+      )
+    ) as {
+      productDetail: Record<string, string>;
+      productCard: Record<string, string>;
+    };
+    assert.ok(
+      msgs.productDetail.itemVariantLabel?.trim(),
+      `${locale}: itemVariantLabel`
+    );
+    assert.ok(
+      msgs.productDetail.itemVariantLabelPlans?.trim(),
+      `${locale}: itemVariantLabelPlans`
+    );
+    assert.ok(
+      msgs.productDetail.itemVariantLabelOptions?.trim(),
+      `${locale}: itemVariantLabelOptions`
+    );
+    assert.ok(msgs.productCard.sizesLabel?.trim(), `${locale}: sizesLabel`);
+    assert.ok(msgs.productCard.plansLabel?.trim(), `${locale}: plansLabel`);
+    assert.ok(msgs.productCard.optionsLabel?.trim(), `${locale}: optionsLabel`);
+  }
 
   console.warn('  ✅ item directory suite passed');
 }

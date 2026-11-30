@@ -1733,6 +1733,8 @@
     "variantLinksLabel": "Versions",
     "variantLinksUnknownSize": "Size not stated",
     "itemVariantLabel": "Storage",
+    "itemVariantLabelPlans": "Plans",
+    "itemVariantLabelOptions": "Options",
     "itemVariantPrice": "From {price} ₫",
     "itemVariantPriceCurrency": "From {price}",
     "itemVariantNoPrice": "No price yet",
@@ -2896,7 +2898,9 @@
     "noImage": "No image",
     "verified": "Specs normalized",
     "fromPrice": "From",
-    "sizesLabel": "Sizes"
+    "sizesLabel": "Sizes",
+    "plansLabel": "Plans",
+    "optionsLabel": "Options"
   },
   "priceVerdict": {
     "labelFake": "Fake discount alert",

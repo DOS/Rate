@@ -40,7 +40,11 @@ import {
   type MerchantSummary,
   type RatePlatformStats,
 } from '@/server/rate';
-import { catalogRowSlug, itemSizeChips } from '@/lib/item-directory';
+import {
+  catalogRowSlug,
+  hasDistinctVariantPrices,
+  itemSizeChips,
+} from '@/lib/item-directory';
 import { formatStorageLabel } from '@/lib/category-filters';
 import type { MasterProduct } from '@repo/shared-data';
 import {
@@ -1603,6 +1607,9 @@ export default async function Home({
                           storedItem,
                           productHref,
                           formatStorageLabel
+                        )}
+                        hasMultipleVariantPrices={hasDistinctVariantPrices(
+                          storedItem
                         )}
                         categoryPath={
                           productHref.replace(`/${catalogRowSlug(item)}`, '') ||
