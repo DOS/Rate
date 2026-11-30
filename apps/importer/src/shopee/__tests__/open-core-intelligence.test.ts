@@ -3282,6 +3282,119 @@ async function runSuite() {
     );
   }
 
+  // =========================================================================
+  // 20. Wave 2 Watch, Unspaced Earbuds & Honor Pad Normalization (#2048)
+  // =========================================================================
+  {
+    const cases2048: ReadonlyArray<readonly [string, string, string, string]> = [
+      // Bare Huawei Watch titles must classify as smartwatches, not smartphones
+      ['Huawei Watch 5', 'smartwatches', 'Huawei', 'huawei:watch-5:unknown'],
+      ['Huawei Watch 6', 'smartwatches', 'Huawei', 'huawei:watch-6:unknown'],
+      ['Huawei Watch 6 Pro', 'smartwatches', 'Huawei', 'huawei:watch-6-pro:unknown'],
+      // Watch Fit 5 strap/material words and decimal mm case sizes must not leak into key
+      ['Huawei Watch Fit 5 dây Fluoro', 'smartwatches', 'Huawei', 'huawei:watch-fit-5:unknown'],
+      ['Huawei Watch Fit 5 - dây Fluoro', 'smartwatches', 'Huawei', 'huawei:watch-fit-5:unknown'],
+      [
+        'Huawei Watch Fit 5 Xanh dây Fluoro',
+        'smartwatches',
+        'Huawei',
+        'huawei:watch-fit-5:unknown',
+      ],
+      [
+        'Huawei Watch Fit 5 Đen dây Fluoroelastomer',
+        'smartwatches',
+        'Huawei',
+        'huawei:watch-fit-5:unknown',
+      ],
+      [
+        'Huawei Watch Fit 5 Nhôm dây Fluoro',
+        'smartwatches',
+        'Huawei',
+        'huawei:watch-fit-5:unknown',
+      ],
+      [
+        'Huawei Watch Fit 5 Nhom day Fluoro',
+        'smartwatches',
+        'Huawei',
+        'huawei:watch-fit-5:unknown',
+      ],
+      ['Huawei Watch Fit 5 Pro Nhôm', 'smartwatches', 'Huawei', 'huawei:watch-fit-5-pro:unknown'],
+      ['Huawei Watch Fit 5 day Fluoro', 'smartwatches', 'Huawei', 'huawei:watch-fit-5:unknown'],
+      ['Huawei Watch Fit 5 Sport Band', 'smartwatches', 'Huawei', 'huawei:watch-fit-5:unknown'],
+      ['Huawei Watch Fit 5 42.9mm', 'smartwatches', 'Huawei', 'huawei:watch-fit-5:unknown'],
+      ['Huawei Watch Fit 5 42.9 mm', 'smartwatches', 'Huawei', 'huawei:watch-fit-5:unknown'],
+      ['Huawei Watch Fit 5 Pro 44.5mm', 'smartwatches', 'Huawei', 'huawei:watch-fit-5-pro:unknown'],
+      // Samsung Galaxy Watch9 / Watch8 strip connectivity tokens and resolve to single 32GB storage
+      ['Samsung Galaxy Watch9 Bluetooth', 'smartwatches', 'Samsung', 'samsung:galaxy-watch9:32gb'],
+      [
+        'Samsung Galaxy Watch9 40mm Bluetooth',
+        'smartwatches',
+        'Samsung',
+        'samsung:galaxy-watch9:32gb',
+      ],
+      ['Samsung Galaxy Watch 9 Bluetooth', 'smartwatches', 'Samsung', 'samsung:galaxy-watch9:32gb'],
+      ['Samsung Galaxy Watch8 Bluetooth', 'smartwatches', 'Samsung', 'samsung:galaxy-watch8:32gb'],
+      // Non-Samsung unspaced Buds<N> normalizes to spaced Buds <N>
+      ['OPPO Enco Buds2', 'earbuds', 'OPPO', 'oppo:enco-buds-2:unknown'],
+      ['Tai nghe OPPO Enco Buds2', 'earbuds', 'OPPO', 'oppo:enco-buds-2:unknown'],
+      ['OPPO Enco Buds2 Pro', 'earbuds', 'OPPO', 'oppo:enco-buds-2-pro:unknown'],
+      ['OPPO Enco Buds3', 'earbuds', 'OPPO', 'oppo:enco-buds-3:unknown'],
+      ['Xiaomi Redmi Buds8 Lite', 'earbuds', 'Xiaomi', 'xiaomi:redmi-buds-8-lite:unknown'],
+      // Honor Pad titles classify as tablets instead of smartphones
+      ['Honor Pad 9 256GB', 'tablets', 'Honor', 'honor:pad-9:256gb'],
+      ['Honor Pad X9 128GB', 'tablets', 'Honor', 'honor:pad-x9:128gb'],
+      ['Honor Pad X8a 4GB/128GB', 'tablets', 'Honor', 'honor:pad-x8a:128gb'],
+      ['Honor MagicPad 2 256GB', 'tablets', 'Honor', 'honor:magicpad-2:256gb'],
+      ['Honor Magic Pad 2 256GB', 'tablets', 'Honor', 'honor:magicpad-2:256gb'],
+    ];
+
+    for (const [title, expectedCat, expectedBrand, expectedKey] of cases2048) {
+      const normalized = normalizer.normalize(createDummyShopeeProduct(title));
+      assert.equal(normalized.category_slug, expectedCat, `${title}: category_slug`);
+      assert.equal(normalized.brand, expectedBrand, `${title}: brand`);
+      assert.equal(normalized.model_key, expectedKey, `${title}: model_key`);
+      assert.equal(normalized.keyable, true, `${title}: keyable`);
+    }
+
+    // Regression guards: existing models, Honor smartphones, and accessory guards stay unchanged
+    const regressionGuards: ReadonlyArray<readonly [string, string, string]> = [
+      ['Honor 600 256GB', 'smartphones', 'honor:600:256gb'],
+      ['Honor X9d 256GB', 'smartphones', 'honor:x9d:256gb'],
+      ['Honor Magic7 Pro 512GB', 'smartphones', 'honor:magic7-pro:512gb'],
+      ['Samsung Galaxy Buds4', 'earbuds', 'samsung:galaxy-buds4:unknown'],
+      ['Samsung Galaxy Buds4 Pro', 'earbuds', 'samsung:galaxy-buds4-pro:unknown'],
+      ['Huawei FreeBuds 5i', 'earbuds', 'huawei:freebuds-5i:unknown'],
+      ['Edifier NeoBuds Pro 2', 'earbuds', 'edifier:neobuds-pro-2:unknown'],
+      ['Sony WH1000XM6 Bluetooth', 'earbuds', 'sony:wh-1000xm6:unknown'],
+      ['Vòng tay thông minh Xiaomi Mi Band 8', 'smartwatches', 'xiaomi:mi-band-8:unknown'],
+      ['Garmin Forerunner 265 S/M band', 'smartwatches', 'garmin:forerunner-265:8gb'],
+      ['Apple Watch Series 11 46mm GPS 64GB', 'smartwatches', 'apple:watch-series-11-46mm:64gb'],
+      ['iPad Air M4 11 inch Wi-Fi 1TB', 'tablets', 'apple:ipad-air-m4-11:1024gb'],
+      ['Samsung Galaxy S26 Ultra 256GB', 'smartphones', 'samsung:galaxy-s26-ultra:256gb'],
+    ];
+    for (const [title, expectedCat, expectedKey] of regressionGuards) {
+      const normalized = normalizer.normalize(createDummyShopeeProduct(title));
+      assert.equal(normalized.category_slug, expectedCat, `${title}: regression category`);
+      assert.equal(normalized.model_key, expectedKey, `${title}: regression model_key`);
+    }
+
+    for (const accessory of [
+      'Ốp lưng Honor Pad 9',
+      'Dây đeo Huawei Watch Fit 5 42.9mm',
+      'Bao da Honor Pad X9',
+    ]) {
+      assert.equal(
+        normalizer.normalize(createDummyShopeeProduct(accessory)).keyable,
+        false,
+        `${accessory}: must stay unkeyable accessory`
+      );
+    }
+
+    console.log(
+      '  ✅ [20/20] Wave 2 Watch, Unspaced Buds & Honor Pad Normalization (#2048) passed'
+    );
+  }
+
   console.log('🎉 All @repo/crawlers Open-Core Intelligence tests passed!');
 }
 
