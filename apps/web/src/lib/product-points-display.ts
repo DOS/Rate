@@ -142,7 +142,10 @@ export type PointCriterionMessageKey =
   | 'pointCrit_brightness'
   | 'pointCrit_response_time'
   | 'pointCrit_gaming'
-  | 'pointCrit_video';
+  | 'pointCrit_video'
+  | 'pointCrit_interest_rate'
+  | 'pointCrit_rewards'
+  | 'pointCrit_reliability';
 
 const CRITERION_MESSAGE_KEYS: Readonly<
   Record<RatingCriterionKey, PointCriterionMessageKey>
@@ -197,6 +200,9 @@ const CRITERION_MESSAGE_KEYS: Readonly<
   response_time: 'pointCrit_response_time',
   gaming: 'pointCrit_gaming',
   video: 'pointCrit_video',
+  interest_rate: 'pointCrit_interest_rate',
+  rewards: 'pointCrit_rewards',
+  reliability: 'pointCrit_reliability',
 };
 
 const LEGACY_CRITERION_MAP: Readonly<

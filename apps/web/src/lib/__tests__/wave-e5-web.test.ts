@@ -78,7 +78,7 @@ for (const slug of E5) {
   assert.equal(isWaveE5PlaceCategorySlug(slug), true);
   assert.equal(isWaveE4PlaceCategorySlug(slug), false);
   assert.equal(isPlaceCategorySlug(slug), true, `${slug} is a place`);
-  assert.equal(getRatingCriteriaVersion(slug), 4);
+  assert.equal(getRatingCriteriaVersion(slug), 8);
   assert.equal(isCanonicalTrayCategorySlug(slug), true);
   assert.equal(isCategoryVisibleInDirectory(slug, 0), false);
   assert.equal(isCategoryVisibleInDirectory(slug, 0, slug), true);
@@ -423,7 +423,7 @@ assert.equal(RATE_ROUTES.CREDIT_CARDS, '/credit-cards');
 
 for (const slug of E5_PHASE2_ALL) {
   assert.equal(isCanonicalCategorySlug(slug), true);
-  assert.equal(getRatingCriteriaVersion(slug), 5);
+  assert.equal(getRatingCriteriaVersion(slug), 8);
   assert.equal(isCanonicalTrayCategorySlug(slug), true);
   assert.equal(isCategoryVisibleInDirectory(slug, 0), false);
   assert.equal(isCategoryVisibleInDirectory(slug, 0, slug), true);
