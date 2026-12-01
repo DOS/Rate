@@ -363,7 +363,7 @@ export default async function DevelopersPage({
         populatedCategorySlugs={populatedCategorySlugs}
       >
         {/* Hero Header */}
-        <section className="border-b-[1px] border-solid border-border-subtle bg-elevated py-[48px] text-fg-primary">
+        <section className="border-b-[1px] border-solid border-border-subtle bg-elevated py-[48px]! text-fg-primary">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="grid grid-cols-1 items-center gap-[24px] lg:grid-cols-12">
               <div className="lg:col-span-8">
@@ -374,13 +374,13 @@ export default async function DevelopersPage({
                   />
                   <span>{t('heroBadge')}</span>
                 </Badge>
-                <h1 className="mb-[12px] text-[clamp(1.75rem,3vw,2.5rem)] leading-[1.15] font-bold tracking-[-0.02em] text-fg-primary">
+                <h1 className="mb-[12px]! text-[clamp(1.75rem,3vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.02em] text-fg-primary!">
                   {t('heroTitlePrefix')}{' '}
                   <span className="text-ink-primary">
                     {t('heroTitleHighlight')}
                   </span>
                 </h1>
-                <p className="mb-[20px] max-w-[740px] text-[17px] leading-[1.6] text-fg-secondary">
+                <p className="mb-[20px]! max-w-[740px] text-[17px] leading-[1.6]! text-fg-secondary!">
                   {t('heroDescPrefix')}{' '}
                   <code className="font-mono text-ink-primary">rate.*</code>.{' '}
                   {t('heroDescSuffix')}
@@ -459,16 +459,16 @@ export default async function DevelopersPage({
         </section>
 
         {/* Interactive Playground Section */}
-        <section className="bg-canvas py-[48px]" id="playground">
+        <section className="bg-canvas py-[48px]!" id="playground">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="mb-[24px]">
               <Badge variant="brand" className="mb-[8px]">
                 {t('playgroundBadge')}
               </Badge>
-              <h2 className="mb-[6px] text-[24px] leading-tight font-bold text-fg-primary">
+              <h2 className="mb-[6px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
                 {t('playgroundTitle')}
               </h2>
-              <p className="mb-[0px] text-[15px] text-fg-secondary">
+              <p className="mb-[0px]! text-[15px] leading-[1.6]! text-fg-secondary!">
                 {t('playgroundSubtitle')}
               </p>
             </div>
@@ -479,7 +479,7 @@ export default async function DevelopersPage({
 
         {/* Rate Shopping MCP Server & /llms.txt Section */}
         <section
-          className="border-t-[1px] border-solid border-border-subtle bg-surface py-[48px]"
+          className="border-t-[1px] border-solid border-border-subtle bg-surface py-[48px]!"
           id="mcp"
         >
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
@@ -488,13 +488,13 @@ export default async function DevelopersPage({
                 <Badge variant="info" className="mb-[8px]">
                   {t('mcpBadge')}
                 </Badge>
-                <h2 className="mb-[6px] text-[24px] leading-tight font-bold text-fg-primary">
+                <h2 className="mb-[6px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
                   {t('mcpTitle')}
                 </h2>
-                <p className="mb-[8px] text-[15px] text-fg-secondary">
+                <p className="mb-[8px]! text-[15px] leading-[1.6]! text-fg-secondary!">
                   {t('mcpSubtitle')}
                 </p>
-                <p className="mb-[0px] text-[13px] text-fg-secondary">
+                <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
                   {t('mcpGuardNote')}
                 </p>
               </div>
@@ -518,7 +518,7 @@ export default async function DevelopersPage({
 
             <div className="grid grid-cols-1 gap-[24px] lg:grid-cols-12">
               <div className="lg:col-span-7">
-                <h3 className="mb-[12px] text-[18px] font-bold text-fg-primary">
+                <h3 className="mb-[12px]! text-[18px]! font-bold! text-fg-primary!">
                   {t('mcpToolsHeading')}
                 </h3>
                 <div className="flex flex-col gap-[8px]">
@@ -539,7 +539,7 @@ export default async function DevelopersPage({
               </div>
 
               <div className="lg:col-span-5">
-                <h3 className="mb-[12px] text-[18px] font-bold text-fg-primary">
+                <h3 className="mb-[12px]! text-[18px]! font-bold! text-fg-primary!">
                   {t('mcpConfigHeading')}
                 </h3>
                 <div className="flex flex-col gap-[12px]">
@@ -566,20 +566,21 @@ export default async function DevelopersPage({
         </section>
 
         {/* Endpoint Reference Table */}
-        <section className="border-t-[1px] border-b-[1px] border-solid border-border-subtle bg-surface py-[48px]">
+        <section className="border-t-[1px] border-b-[1px] border-solid border-border-subtle bg-surface py-[48px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="mb-[24px]">
               <Badge variant="success" className="mb-[8px]">
                 {t('endpointsBadge')}
               </Badge>
-              <h2 className="mb-[6px] text-[24px] leading-tight font-bold text-fg-primary">
+              <h2 className="mb-[6px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
                 {t('endpointsTitle')}
               </h2>
-              <p className="mb-[6px] text-[15px] text-fg-secondary">
+              <p className="mb-[6px]! text-[15px] leading-[1.6]! text-fg-secondary!">
                 {t('endpointsSubtitle')}
               </p>
-              <p className="mb-[0px] text-[13px] text-fg-secondary">
+              <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
                 <a
+                  data-slot="link"
                   href="/api/v1/rate/openapi.json"
                   target="_blank"
                   rel="noopener noreferrer"
@@ -681,17 +682,17 @@ export default async function DevelopersPage({
         </section>
 
         {/* 10 Field Groups Zod Specification Reference */}
-        <section className="bg-canvas py-[48px]">
+        <section className="bg-canvas py-[48px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="mb-[24px] grid grid-cols-1 items-end gap-[16px] lg:grid-cols-12">
               <div className="lg:col-span-8">
                 <Badge variant="info" className="mb-[8px]">
                   {t('schemaBadge')}
                 </Badge>
-                <h2 className="mb-[6px] text-[24px] leading-tight font-bold text-fg-primary">
+                <h2 className="mb-[6px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
                   {t('schemaTitle')}
                 </h2>
-                <p className="mb-[0px] text-[15px] text-fg-secondary">
+                <p className="mb-[0px]! text-[15px] leading-[1.6]! text-fg-secondary!">
                   {t('schemaDescPrefix')}{' '}
                   <code className="font-mono text-ink-primary">
                     specifications
@@ -736,13 +737,13 @@ export default async function DevelopersPage({
         </section>
 
         {/* 4-Layer Architecture Overview */}
-        <section className="border-t-[1px] border-solid border-border-subtle bg-surface py-[48px]">
+        <section className="border-t-[1px] border-solid border-border-subtle bg-surface py-[48px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="mb-[24px] text-left sm:text-center">
               <Badge variant="brand" className="mb-[8px]">
                 {t('layersBadge')}
               </Badge>
-              <h2 className="mb-[0px] text-[24px] leading-tight font-bold text-fg-primary">
+              <h2 className="mb-[0px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
                 {t('layersTitle')}
               </h2>
             </div>
@@ -753,10 +754,10 @@ export default async function DevelopersPage({
                   aria-hidden="true"
                   className="mb-[12px] text-[28px] text-ink-info"
                 />
-                <h3 className="mb-[6px] text-[18px] font-bold text-fg-primary">
+                <h3 className="mb-[6px]! text-[18px]! font-bold! text-fg-primary!">
                   {t('layer1Title')}
                 </h3>
-                <p className="mb-[0px] text-[13px] text-fg-secondary">
+                <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
                   {t('layer1DescPrefix')}{' '}
                   <code className="font-mono text-ink-primary">
                     React.cache()
@@ -769,10 +770,10 @@ export default async function DevelopersPage({
                   aria-hidden="true"
                   className="mb-[12px] text-[28px] text-ink-success"
                 />
-                <h3 className="mb-[6px] text-[18px] font-bold text-fg-primary">
+                <h3 className="mb-[6px]! text-[18px]! font-bold! text-fg-primary!">
                   {t('layer2Title')}
                 </h3>
-                <p className="mb-[0px] text-[13px] text-fg-secondary">
+                <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
                   {t('layer2DescPrefix')}{' '}
                   <code className="font-mono text-ink-primary">
                     ProductNormalizer
@@ -797,10 +798,10 @@ export default async function DevelopersPage({
                   aria-hidden="true"
                   className="mb-[12px] text-[28px] text-ink-warning"
                 />
-                <h3 className="mb-[6px] text-[18px] font-bold text-fg-primary">
+                <h3 className="mb-[6px]! text-[18px]! font-bold! text-fg-primary!">
                   {t('layer3Title')}
                 </h3>
-                <p className="mb-[0px] text-[13px] text-fg-secondary">
+                <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
                   {t('layer3DescPrefix')}{' '}
                   <code className="font-mono text-ink-primary">
                     FOR UPDATE SKIP LOCKED
@@ -813,10 +814,10 @@ export default async function DevelopersPage({
                   aria-hidden="true"
                   className="mb-[12px] text-[28px] text-ink-primary"
                 />
-                <h3 className="mb-[6px] text-[18px] font-bold text-fg-primary">
+                <h3 className="mb-[6px]! text-[18px]! font-bold! text-fg-primary!">
                   {t('layer4Title')}
                 </h3>
-                <p className="mb-[0px] text-[13px] text-fg-secondary">
+                <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
                   {t('layer4Desc')}
                 </p>
               </Card>

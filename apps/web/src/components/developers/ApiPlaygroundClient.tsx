@@ -4,6 +4,7 @@ import React, { useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import { formatNumber } from '@/lib/locale-format';
+import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
@@ -1014,8 +1015,20 @@ export default function ApiPlaygroundClient({
                   onClick={() => handleSelectPreset(preset)}
                 >
                   <Badge
-                    variant={preset.method === 'POST' ? 'warning' : 'default'}
-                    className="font-mono"
+                    variant={
+                      isSelected
+                        ? 'secondary'
+                        : preset.method === 'POST'
+                          ? 'warning'
+                          : 'default'
+                    }
+                    className={cn(
+                      'font-mono',
+                      isSelected &&
+                        (preset.method === 'POST'
+                          ? 'text-ink-warning'
+                          : 'text-fg-primary')
+                    )}
                   >
                     {preset.method}
                   </Badge>{' '}
@@ -1025,7 +1038,7 @@ export default function ApiPlaygroundClient({
             })}
           </div>
           {matchedPreset && (
-            <p className="mt-[8px] mb-[0px] text-[13px] text-fg-secondary">
+            <p className="mt-[8px]! mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
               <BsLightningChargeFill
                 aria-hidden="true"
                 className="mr-[4px] inline-block text-ink-warning"
@@ -1053,7 +1066,7 @@ export default function ApiPlaygroundClient({
               type="text"
               value={customPath}
               onChange={(e) => setCustomPath(e.target.value)}
-              className="flex-1 font-mono"
+              className="w-full font-mono sm:w-auto sm:flex-1"
               placeholder="/api/v1/rate/products?limit=5"
               aria-label={t('pgEndpointPathAria')}
             />
