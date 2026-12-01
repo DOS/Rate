@@ -25,6 +25,7 @@ import {
   validateReviewText,
   weightedReviewStar,
   type CriteriaRatings,
+  type RatingCriterion,
 } from '@repo/shared-data/rules';
 
 export const REVIEW_FORM_VERSION = 2;
@@ -251,6 +252,84 @@ export function reviewV2Star(
   criteriaRatings: CriteriaRatings
 ): number | null {
   return weightedReviewStar(categorySlug, criteriaRatings);
+}
+
+/** A star (and its lines) of an older criteria version the newest list has no key for. */
+export interface DroppedCriterion {
+  key: string;
+  /** Label from the review's own version; null when that version has none for the key. */
+  label: RatingCriterion['label'] | null;
+  star: number | null;
+  pros: string[];
+  cons: string[];
+}
+
+export interface EditCriteriaSplit {
+  /** Stars on keys of the newest list: they carry over into the edit form. */
+  ratings: Record<string, number>;
+  points: Record<string, { pros: string[]; cons: string[] }>;
+  /**
+   * Stars and lines of keys only the review's own (older) criteria version
+   * has. The edit RPC rates against the newest version and refuses keys it
+   * does not know, so these cannot be saved again; the form shows them
+   * instead of dropping them silently (DOS/Rate#2065).
+   */
+  dropped: DroppedCriterion[];
+}
+
+/**
+ * Splits a stored review's criteria for editing: what carries over into the
+ * newest list, and what only its own criteria version had.
+ */
+export function splitEditCriteria(
+  categorySlug: string | null | undefined,
+  criteriaRatings: Partial<Record<string, unknown>> | null | undefined,
+  criterionPoints:
+    | Partial<
+        Record<string, { pros?: readonly string[]; cons?: readonly string[] }>
+      >
+    | null
+    | undefined,
+  criteriaVersion: number | null | undefined
+): EditCriteriaSplit {
+  const current = new Set<string>(
+    getRatingCriteria(categorySlug).map((c) => c.key)
+  );
+  const own = getRatingCriteria(categorySlug, criteriaVersion);
+  const out: EditCriteriaSplit = { ratings: {}, points: {}, dropped: [] };
+  const droppedByKey = new Map<string, DroppedCriterion>();
+  const droppedEntry = (key: string): DroppedCriterion => {
+    let entry = droppedByKey.get(key);
+    if (!entry) {
+      entry = {
+        key,
+        label: own.find((c) => c.key === key)?.label ?? null,
+        star: null,
+        pros: [],
+        cons: [],
+      };
+      droppedByKey.set(key, entry);
+      out.dropped.push(entry);
+    }
+    return entry;
+  };
+  for (const [key, value] of Object.entries(criteriaRatings ?? {})) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+    if (value < 1 || value > 5) continue;
+    if (current.has(key)) out.ratings[key] = value;
+    else droppedEntry(key).star = value;
+  }
+  for (const [key, entry] of Object.entries(criterionPoints ?? {})) {
+    const pros = [...(entry?.pros ?? [])];
+    const cons = [...(entry?.cons ?? [])];
+    if (current.has(key)) out.points[key] = { pros, cons };
+    else if (pros.length > 0 || cons.length > 0) {
+      const dropped = droppedEntry(key);
+      dropped.pros = pros;
+      dropped.cons = cons;
+    }
+  }
+  return out;
 }
 
 /** What the form keeps while the writer types (and in the browser draft). */

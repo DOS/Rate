@@ -137,7 +137,12 @@ export type PointCriterionMessageKey =
   | 'pointCrit_room_quality'
   | 'pointCrit_cleanliness'
   | 'pointCrit_location'
-  | 'pointCrit_service';
+  | 'pointCrit_service'
+  | 'pointCrit_color'
+  | 'pointCrit_brightness'
+  | 'pointCrit_response_time'
+  | 'pointCrit_gaming'
+  | 'pointCrit_video';
 
 const CRITERION_MESSAGE_KEYS: Readonly<
   Record<RatingCriterionKey, PointCriterionMessageKey>
@@ -187,6 +192,11 @@ const CRITERION_MESSAGE_KEYS: Readonly<
   cleanliness: 'pointCrit_cleanliness',
   location: 'pointCrit_location',
   service: 'pointCrit_service',
+  color: 'pointCrit_color',
+  brightness: 'pointCrit_brightness',
+  response_time: 'pointCrit_response_time',
+  gaming: 'pointCrit_gaming',
+  video: 'pointCrit_video',
 };
 
 const LEGACY_CRITERION_MAP: Readonly<

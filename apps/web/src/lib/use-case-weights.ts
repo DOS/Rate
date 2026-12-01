@@ -1095,7 +1095,8 @@ export function toLegacyCriteriaWeights(
   if (cat === 'earbuds') {
     return {
       screen: 0,
-      performance: (norm.comfort ?? 0) + (norm.calls ?? 0),
+      performance:
+        (norm.comfort ?? 0) + (norm.calls ?? 0) + (norm.connectivity ?? 0),
       camera: (norm.sound ?? 0) + (norm.anc ?? 0),
       battery: norm.battery ?? 0,
       value: norm.value ?? 0,
@@ -1113,7 +1114,10 @@ export function toLegacyCriteriaWeights(
   if (cat === 'laptops') {
     return {
       screen: (norm.display ?? 0) + (norm.design ?? 0) + (norm.keyboard ?? 0),
-      performance: (norm.performance ?? 0) + (norm.thermals ?? 0),
+      performance:
+        (norm.performance ?? 0) +
+        (norm.thermals ?? 0) +
+        (norm.connectivity ?? 0),
       camera: 0,
       battery: norm.battery ?? 0,
       value: norm.value ?? 0,
@@ -1123,14 +1127,44 @@ export function toLegacyCriteriaWeights(
     return {
       screen: (norm.display ?? 0) + (norm.design ?? 0),
       performance: (norm.performance ?? 0) + (norm.software ?? 0),
+      camera: (norm.sound ?? 0) + (norm.camera ?? 0),
+      battery: norm.battery ?? 0,
+      value: norm.value ?? 0,
+    };
+  }
+  // Criteria v7 (DOS/Rate#2065): every criterion lands in one of the buckets,
+  // so the legacy weights still add up to 100.
+  if (cat === 'tvs') {
+    return {
+      screen: (norm.display ?? 0) + (norm.design ?? 0),
+      performance:
+        (norm.software ?? 0) + (norm.gaming ?? 0) + (norm.connectivity ?? 0),
       camera: norm.sound ?? 0,
+      battery: 0,
+      value: norm.value ?? 0,
+    };
+  }
+  if (cat === 'monitors') {
+    return {
+      screen: (norm.color ?? 0) + (norm.brightness ?? 0) + (norm.design ?? 0),
+      performance: (norm.response_time ?? 0) + (norm.connectivity ?? 0),
+      camera: 0,
+      battery: 0,
+      value: norm.value ?? 0,
+    };
+  }
+  if (cat === 'cameras') {
+    return {
+      screen: norm.design ?? 0,
+      performance: norm.performance ?? 0,
+      camera: (norm.camera ?? 0) + (norm.video ?? 0),
       battery: norm.battery ?? 0,
       value: norm.value ?? 0,
     };
   }
   return {
     screen: (norm.display ?? 0) + (norm.design ?? 0),
-    performance: norm.performance ?? 0,
+    performance: (norm.performance ?? 0) + (norm.software ?? 0),
     camera: norm.camera ?? 0,
     battery: norm.battery ?? 0,
     value: norm.value ?? 0,
