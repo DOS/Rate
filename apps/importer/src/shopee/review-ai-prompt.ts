@@ -26,6 +26,10 @@ import {
   RATING_CRITERIA_V3_VERSION,
   RATING_CRITERIA_V4_VERSION,
   RATING_CRITERIA_V5_VERSION,
+  RATING_CRITERIA_V6_VERSION,
+  RATING_CRITERIA_V7_VERSION,
+  RATING_CRITERIA_V8_VERSION,
+  RATING_CRITERIA_REAL_ESTATE_VERSION,
   REVIEW_POINT_MAX,
   REVIEW_POINT_MIN,
 } from '@repo/shared-data/rules';
@@ -38,6 +42,10 @@ export {
   RATING_CRITERIA_V3_VERSION,
   RATING_CRITERIA_V4_VERSION,
   RATING_CRITERIA_V5_VERSION,
+  RATING_CRITERIA_V6_VERSION,
+  RATING_CRITERIA_V7_VERSION,
+  RATING_CRITERIA_V8_VERSION,
+  RATING_CRITERIA_REAL_ESTATE_VERSION,
   getRatingCriteriaVersion,
 };
 
@@ -199,6 +207,28 @@ const CRITERION_HINTS: Readonly<Record<string, string>> = {
   interest_rate: 'lãi suất tiết kiệm theo kỳ hạn, ưu đãi lãi suất, tiền lãi nhận được',
   rewards: 'hoàn tiền cashback, tích điểm, đổi quà, dặm bay khi chi tiêu thẻ',
   reliability: 'uptime, độ ổn định, ít mất mạng hay gián đoạn, bảo hành hậu mãi',
+  service_quality: 'chất lượng dịch vụ, chuyên môn, hỗ trợ và xử lý yêu cầu',
+  price: 'giá cả, chi phí, phí dịch vụ, độ minh bạch và đáng tiền',
+  attitude: 'thái độ phục vụ, sự nhiệt tình, lịch sự và tận tâm của nhân viên',
+  speed: 'tốc độ xử lý, băng thông, đúng hẹn, thời gian chờ',
+  build_quality: 'chất lượng xây dựng, hoàn thiện, kết cấu, vật liệu, cách âm, chống thấm',
+  legal_progress: 'tình trạng pháp lý, sổ hồng, tiến độ thi công và bàn giao đúng hẹn',
+  amenities: 'tiện ích nội khu, công viên, hồ bơi, bãi xe, không gian sống',
+  management_ops: 'vận hành tòa nhà, an ninh, PCCC, vệ sinh và mức độ hợp lý của phí quản lý',
+  legal_track_record: 'uy tín pháp lý, lịch sử cấp sổ hồng đúng hạn của chủ đầu tư',
+  delivery_timeliness: 'tiến độ thi công và bàn giao dự án đúng cam kết',
+  handover_quality: 'chất lượng bàn giao thực tế so với hợp đồng và nhà mẫu',
+  transparency: 'minh bạch hợp đồng, pháp lý, tiến độ thanh toán và thông tin bán hàng',
+  after_sales: 'bảo hành, bảo trì và xử lý lỗi sau khi bàn giao nhà',
+  structural_quality: 'chất lượng kết cấu móng, bê tông, chống thấm, chống nứt',
+  schedule_adherence: 'tuân thủ tiến độ thi công từng giai đoạn theo hợp đồng',
+  safety_compliance: 'an toàn lao động trên công trường, bảo vệ môi trường và PCCC',
+  finishing_me: 'chất lượng hoàn thiện, sơn bả, ốp lát và hệ thống cơ điện M&E',
+  warranty: 'trách nhiệm bảo hành kết cấu và khắc phục sự cố công trình',
+  security_hygiene: 'an ninh bảo vệ, PCCC, kiểm soát ra vào và vệ sinh cảnh quan',
+  response_attitude: 'thái độ và tốc độ tiếp nhận, xử lý phản ánh của cư dân',
+  financial_transparency: 'minh bạch thu chi phí quản lý và quỹ bảo trì tòa nhà',
+  maintenance: 'bảo trì thang máy, máy phát điện và hệ thống kỹ thuật chung',
 };
 
 /**
@@ -251,9 +281,30 @@ const CATEGORY_CRITERION_HINTS: Readonly<Record<string, Readonly<Record<string, 
     ease_of_use: 'dễ chọn chế độ giặt, bảng điều khiển, nạp đồ, lấy quần áo',
     durability: 'độ bền lồng giặt và động cơ, bảo vệ sợi vải không xù hay rách',
   },
+  restaurants: {
+    price: 'giá món ăn, đồ uống, phụ thu, có tương xứng với chất lượng và khẩu phần không',
+  },
   cafes: {
     ambiance: 'không gian, Wi-Fi, ổ cắm điện, chỗ ngồi làm việc hay trò chuyện, độ yên tĩnh',
     location: 'vị trí quán, chỗ gửi xe, sự thuận tiện đi lại',
+    price: 'giá đồ uống, bánh, có hợp lý với chất lượng và không gian ngồi không',
+  },
+  'bank-savings': {
+    price: 'biểu phí gửi rút, điều kiện tất toán trước hạn, phí ẩn',
+    service_quality: 'chăm sóc khách hàng, hỗ trợ tại quầy và tổng đài',
+  },
+  'internet-telecom': {
+    speed: 'tốc độ tải lên/xuống, băng thông, độ trễ ping khi dùng thực tế',
+    price: 'giá cước, minh bạch hóa đơn, phí hòa mạng và gia hạn',
+    service_quality: 'hỗ trợ kỹ thuật, xử lý sự cố và chăm sóc khách hàng',
+  },
+  'credit-cards': {
+    price: 'phí thường niên, lãi suất, phí chuyển đổi ngoại tệ và điều kiện miễn phí',
+    service_quality: 'hỗ trợ khách hàng, xử lý khiếu nại và tra soát giao dịch',
+  },
+  'vps-hosting': {
+    price: 'giá cước, chi phí gia hạn, minh bạch cấu hình và tài nguyên',
+    service_quality: 'hỗ trợ kỹ thuật qua ticket/chat, tốc độ phản hồi khi gặp sự cố',
   },
   hotels: {
     service: 'nhân viên lễ tân, phục vụ phòng, check-in và check-out',
@@ -327,10 +378,28 @@ const PLACE_CATEGORY_SLUGS = new Set([
   'gyms-fitness',
   'spas-aesthetics',
   'english-centers',
+  'real-estate-projects',
+]);
+const SERVICE_CATEGORY_SLUGS = new Set([
+  'services',
+  'bank-savings',
+  'internet-telecom',
+  'credit-cards',
+  'vps-hosting',
+]);
+const ORGANIZATION_CATEGORY_SLUGS = new Set([
+  'real-estate-developers',
+  'real-estate-contractors',
+  'property-management',
 ]);
 const E3_RETAIL_CATEGORY_SLUGS = new Set(['supplements', 'cosmetics', 'mother-baby']);
 
-const PLACE_EXAMPLES = `Ví dụ (minh hoạ, không phải review thật):
+/**
+ * Per-category place examples so every example only uses valid criterion keys
+ * for its own category.
+ */
+const PLACE_EXAMPLES_BY_CATEGORY: Readonly<Record<string, string>> = {
+  restaurants: `Ví dụ (minh hoạ, không phải review thật):
 Review ref 1: "món phở đậm đà, nước dùng ngọt thanh, nhưng quán hơi chật và nhân viên lên món chậm"
 Kết quả: {"ref": 1, "points": [
   {"kind": "pro", "criterion_key": "food_quality", "body": "Món ăn đậm đà, nước dùng ngon", "evidence": "món phở đậm đà, nước dùng ngọt thanh"},
@@ -338,17 +407,64 @@ Kết quả: {"ref": 1, "points": [
   {"kind": "con", "criterion_key": "service_attitude", "body": "Nhân viên lên món chậm", "evidence": "nhân viên lên món chậm"}]}
 Review ref 2: "sẽ quay lại ủng hộ quán dài dài nha mọi người ơi"
 Kết quả: {"ref": 2, "points": []}
-Review ref 3: "phòng sạch sẽ, gần trung tâm tiện đi lại, nhưng cách âm hơi kém nên tối nghe tiếng xe"
+Review ref 3: "khu bếp và bàn ăn lau dọn sạch sẽ, giá món hợp lý so với khẩu phần nhưng cuối tuần chờ lên đồ lâu"
 Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "hygiene", "body": "Bàn ăn và khu bếp sạch sẽ", "evidence": "khu bếp và bàn ăn lau dọn sạch sẽ"},
+  {"kind": "pro", "criterion_key": "price", "body": "Giá món hợp lý với khẩu phần", "evidence": "giá món hợp lý so với khẩu phần"},
+  {"kind": "con", "criterion_key": "service_attitude", "body": "Cuối tuần phục vụ hơi chậm", "evidence": "cuối tuần chờ lên đồ lâu"}]}`,
+  cafes: `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "cà phê pha vừa vị, bánh ngọt tươi, không gian yên tĩnh có nhiều ổ cắm ngồi làm việc nhưng giá hơi cao"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "food_quality", "body": "Cà phê vừa vị, bánh tươi ngon", "evidence": "cà phê pha vừa vị, bánh ngọt tươi"},
+  {"kind": "pro", "criterion_key": "ambiance", "body": "Không gian yên tĩnh, nhiều ổ cắm", "evidence": "không gian yên tĩnh có nhiều ổ cắm ngồi làm việc"},
+  {"kind": "con", "criterion_key": "price", "body": "Giá đồ uống hơi cao", "evidence": "giá hơi cao"}]}
+Review ref 2: "sẽ quay lại ủng hộ quán dài dài nha mọi người ơi"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "quán ngay góc đường dễ tìm, nhân viên pha chế lịch sự nhưng khu vực vệ sinh chưa được lau thường xuyên"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "location", "body": "Vị trí góc đường dễ tìm", "evidence": "quán ngay góc đường dễ tìm"},
+  {"kind": "pro", "criterion_key": "service_attitude", "body": "Nhân viên lịch sự", "evidence": "nhân viên pha chế lịch sự"},
+  {"kind": "con", "criterion_key": "hygiene", "body": "Khu vệ sinh chưa thật sạch", "evidence": "khu vực vệ sinh chưa được lau thường xuyên"}]}`,
+  hotels: `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "phòng sạch sẽ, gần trung tâm tiện đi lại, nhưng cách âm hơi kém nên tối nghe tiếng xe"
+Kết quả: {"ref": 1, "points": [
   {"kind": "pro", "criterion_key": "cleanliness", "body": "Phòng nghỉ sạch sẽ", "evidence": "phòng sạch sẽ"},
   {"kind": "pro", "criterion_key": "location", "body": "Vị trí gần trung tâm, tiện đi lại", "evidence": "gần trung tâm tiện đi lại"},
-  {"kind": "con", "criterion_key": "room_quality", "body": "Phòng cách âm chưa tốt", "evidence": "cách âm hơi kém"}]}`;
-
-/**
- * Per-category place examples for Wave E5 so every example only uses valid criterion keys
- * for its own category, while existing Wave E4 place prompts stay byte-for-byte unchanged.
- */
-const PLACE_EXAMPLES_BY_CATEGORY: Readonly<Record<string, string>> = {
+  {"kind": "con", "criterion_key": "room_quality", "body": "Phòng cách âm chưa tốt", "evidence": "cách âm hơi kém"}]}
+Review ref 2: "sẽ quay lại ủng hộ khách sạn dài dài nha mọi người ơi"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "lễ tân check-in nhanh, hồ bơi sạch và giá phòng đáng tiền nhưng wifi buổi tối hơi chập chờn"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "service", "body": "Lễ tân check-in nhanh gọn", "evidence": "lễ tân check-in nhanh"},
+  {"kind": "pro", "criterion_key": "value", "body": "Giá phòng đáng tiền", "evidence": "giá phòng đáng tiền"},
+  {"kind": "con", "criterion_key": "features", "body": "Wi-Fi buổi tối hơi chập chờn", "evidence": "wifi buổi tối hơi chập chờn"}]}`,
+  homestays: `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "phòng sạch sẽ, nội thất ấm cúng đúng như ảnh, gần trung tâm tiện đi lại nhưng cách âm hơi kém"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "cleanliness", "body": "Phòng nghỉ sạch sẽ", "evidence": "phòng sạch sẽ"},
+  {"kind": "pro", "criterion_key": "room_quality", "body": "Nội thất đẹp đúng như ảnh", "evidence": "nội thất ấm cúng đúng như ảnh"},
+  {"kind": "pro", "criterion_key": "location", "body": "Vị trí gần trung tâm, tiện đi lại", "evidence": "gần trung tâm tiện đi lại"},
+  {"kind": "con", "criterion_key": "room_quality", "body": "Phòng cách âm chưa tốt", "evidence": "cách âm hơi kém"}]}
+Review ref 2: "sẽ quay lại ủng hộ homestay dài dài nha mọi người ơi"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "chủ nhà hướng dẫn nhận phòng tận tình, giá thuê hợp lý nhưng hẻm vào buổi tối hơi tối"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "service", "body": "Chủ nhà hỗ trợ check-in tận tình", "evidence": "chủ nhà hướng dẫn nhận phòng tận tình"},
+  {"kind": "pro", "criterion_key": "value", "body": "Giá thuê hợp lý", "evidence": "giá thuê hợp lý"},
+  {"kind": "con", "criterion_key": "location", "body": "Hẻm vào buổi tối hơi thiếu sáng", "evidence": "hẻm vào buổi tối hơi tối"}]}`,
+  'real-estate-projects': `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "vị trí kết nối metro thuận tiện, công viên nội khu rộng mát nhưng cách âm giữa các căn hộ hơi kém"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "location", "body": "Vị trí thuận tiện kết nối giao thông", "evidence": "vị trí kết nối metro thuận tiện"},
+  {"kind": "pro", "criterion_key": "amenities", "body": "Công viên nội khu rộng thoáng", "evidence": "công viên nội khu rộng mát"},
+  {"kind": "con", "criterion_key": "build_quality", "body": "Cách âm căn hộ chưa tốt", "evidence": "cách âm giữa các căn hộ hơi kém"}]}
+Review ref 2: "dự án rất đẹp, sẽ giới thiệu cho bạn bè quan tâm nha"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "pháp lý rõ ràng đã có sổ hồng, ban quản lý giữ an ninh tốt nhưng phí quản lý hơi cao so với mặt bằng"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "legal_progress", "body": "Pháp lý rõ ràng, đã có sổ hồng", "evidence": "pháp lý rõ ràng đã có sổ hồng"},
+  {"kind": "pro", "criterion_key": "management_ops", "body": "Vận hành an ninh tốt", "evidence": "ban quản lý giữ an ninh tốt"},
+  {"kind": "con", "criterion_key": "value", "body": "Mức giá và phí còn hơi cao", "evidence": "phí quản lý hơi cao so với mặt bằng"}]}`,
   'dental-clinics': `Ví dụ (minh hoạ, không phải review thật):
 Review ref 1: "bác sĩ làm nhẹ tay, giải thích kỹ từng bước, dụng cụ được tiệt trùng trước mặt, nhưng chi phí phát sinh thêm so với báo giá ban đầu"
 Kết quả: {"ref": 1, "points": [
@@ -440,6 +556,285 @@ Kết quả: {"ref": 4, "points": [
   {"kind": "pro", "criterion_key": "color", "body": "Màu sắc sắc nét", "evidence": "sharp colors"},
   {"kind": "con", "criterion_key": "design", "body": "Chân đế hơi lung lay", "evidence": "the stand feels wobbly"}]}`;
 
+const PRODUCT_EXAMPLES_BY_CATEGORY: Readonly<Record<string, string>> = {
+  monitors: MONITOR_EXAMPLES,
+  tablets: `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "màn hình sáng nét để đọc tài liệu rất thích, pin dùng cả ngày vẫn còn nhưng camera sau chỉ ở mức đủ dùng"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "display", "body": "Màn hình sáng nét, đọc tài liệu thích", "evidence": "màn hình sáng nét để đọc tài liệu rất thích"},
+  {"kind": "pro", "criterion_key": "battery", "body": "Pin dùng thoải mái cả ngày", "evidence": "pin dùng cả ngày vẫn còn"},
+  {"kind": "con", "criterion_key": "camera", "body": "Camera sau chỉ ở mức cơ bản", "evidence": "camera sau chỉ ở mức đủ dùng"}]}
+Review ref 2: "hàng đẹp lắm, đóng gói cẩn thận, 5 sao cho shop, sẽ ủng hộ tiếp nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "máy chạy đa nhiệm mượt, hỗ trợ bút ghi chú nhạy và rất đáng tiền trong tầm giá"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "performance", "body": "Chạy đa nhiệm mượt mà", "evidence": "máy chạy đa nhiệm mượt"},
+  {"kind": "pro", "criterion_key": "software", "body": "Hỗ trợ bút ghi chú nhạy", "evidence": "hỗ trợ bút ghi chú nhạy"},
+  {"kind": "pro", "criterion_key": "value", "body": "Đáng tiền trong tầm giá", "evidence": "rất đáng tiền trong tầm giá"}]}`,
+  laptops: `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "hiệu năng mở nhiều tab mượt, bàn phím gõ êm nhưng pin chỉ trụ được khoảng 4 tiếng"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "performance", "body": "Đa nhiệm mượt mà", "evidence": "hiệu năng mở nhiều tab mượt"},
+  {"kind": "pro", "criterion_key": "keyboard", "body": "Bàn phím gõ êm tay", "evidence": "bàn phím gõ êm"},
+  {"kind": "con", "criterion_key": "battery", "body": "Pin chỉ dùng được khoảng 4 tiếng", "evidence": "pin chỉ trụ được khoảng 4 tiếng"}]}
+Review ref 2: "hàng đẹp lắm, đóng gói cẩn thận, 5 sao cho shop, sẽ ủng hộ tiếp nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "màn hình sáng nét, vỏ nhôm chắc chắn, nhưng thiếu cổng LAN nên hơi bất tiện"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "display", "body": "Màn hình sáng và sắc nét", "evidence": "màn hình sáng nét"},
+  {"kind": "pro", "criterion_key": "design", "body": "Vỏ nhôm hoàn thiện chắc chắn", "evidence": "vỏ nhôm chắc chắn"},
+  {"kind": "con", "criterion_key": "connectivity", "body": "Thiếu cổng LAN kết nối", "evidence": "thiếu cổng LAN nên hơi bất tiện"}]}
+Review ref 4: "good laptop for the price, fast processor and light weight"
+Kết quả: {"ref": 4, "points": [
+  {"kind": "pro", "criterion_key": "value", "body": "Đáng tiền so với giá", "evidence": "good laptop for the price"},
+  {"kind": "pro", "criterion_key": "performance", "body": "Vi xử lý chạy nhanh", "evidence": "fast processor"},
+  {"kind": "pro", "criterion_key": "design", "body": "Trọng lượng máy nhẹ", "evidence": "light weight"}]}`,
+  smartwatches: `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "đo nhịp tim và giấc ngủ khá chuẩn, pin đeo cả tuần mới phải sạc nhưng ra nắng màn hình hơi tối"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "health", "body": "Đo nhịp tim và giấc ngủ chuẩn", "evidence": "đo nhịp tim và giấc ngủ khá chuẩn"},
+  {"kind": "pro", "criterion_key": "battery", "body": "Pin dùng được cả tuần", "evidence": "pin đeo cả tuần mới phải sạc"},
+  {"kind": "con", "criterion_key": "display", "body": "Màn hình hơi tối khi ra nắng", "evidence": "ra nắng màn hình hơi tối"}]}
+Review ref 2: "hàng đẹp lắm, đóng gói cẩn thận, 5 sao cho shop, sẽ ủng hộ tiếp nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "dây đeo nhẹ thoải mái cả ngày, nhận thông báo nhanh nhưng đáng tiền ở mức trung bình vì ít ứng dụng"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "design", "body": "Đeo nhẹ và thoải mái", "evidence": "dây đeo nhẹ thoải mái cả ngày"},
+  {"kind": "pro", "criterion_key": "apps", "body": "Nhận thông báo điện thoại nhanh", "evidence": "nhận thông báo nhanh"},
+  {"kind": "con", "criterion_key": "apps", "body": "Kho ứng dụng còn ít", "evidence": "ít ứng dụng"}]}`,
+  earbuds: `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "chất âm tách bạch bass gọn, chống ồn khi đi xe buýt ổn nhưng đeo lâu hơn 2 tiếng hơi cấn tai"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "sound", "body": "Chất âm tách bạch, bass gọn", "evidence": "chất âm tách bạch bass gọn"},
+  {"kind": "pro", "criterion_key": "anc", "body": "Chống ồn đi xe buýt ổn", "evidence": "chống ồn khi đi xe buýt ổn"},
+  {"kind": "con", "criterion_key": "comfort", "body": "Đeo lâu hơn 2 tiếng hơi cấn tai", "evidence": "đeo lâu hơn 2 tiếng hơi cấn tai"}]}
+Review ref 2: "hàng đẹp lắm, đóng gói cẩn thận, 5 sao cho shop, sẽ ủng hộ tiếp nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "pin nghe liên tục bền, kết nối Bluetooth ổn định nhưng micro gọi ngoài đường bị ồn gió"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "battery", "body": "Pin nghe liên tục bền", "evidence": "pin nghe liên tục bền"},
+  {"kind": "pro", "criterion_key": "connectivity", "body": "Kết nối Bluetooth ổn định", "evidence": "kết nối Bluetooth ổn định"},
+  {"kind": "con", "criterion_key": "calls", "body": "Micro gọi ngoài đường bị ồn gió", "evidence": "micro gọi ngoài đường bị ồn gió"}]}`,
+  tvs: `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "hình ảnh 4K sắc nét, màu tươi, Google TV chạy mượt nhưng loa theo máy hơi nhỏ khi phòng rộng"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "display", "body": "Hình ảnh 4K sắc nét, màu tươi", "evidence": "hình ảnh 4K sắc nét, màu tươi"},
+  {"kind": "pro", "criterion_key": "software", "body": "Hệ điều hành Google TV mượt", "evidence": "Google TV chạy mượt"},
+  {"kind": "con", "criterion_key": "sound", "body": "Loa tích hợp hơi nhỏ ở phòng rộng", "evidence": "loa theo máy hơi nhỏ khi phòng rộng"}]}
+Review ref 2: "hàng đẹp lắm, đóng gói cẩn thận, 5 sao cho shop, sẽ ủng hộ tiếp nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "chơi game 120Hz rất đã, đủ cổng HDMI 2.1, viền mỏng đẹp và đáng tiền trong tầm giá"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "gaming", "body": "Chơi game 120Hz mượt mà", "evidence": "chơi game 120Hz rất đã"},
+  {"kind": "pro", "criterion_key": "connectivity", "body": "Đủ cổng kết nối HDMI 2.1", "evidence": "đủ cổng HDMI 2.1"},
+  {"kind": "pro", "criterion_key": "value", "body": "Đáng tiền trong tầm giá", "evidence": "đáng tiền trong tầm giá"}]}`,
+  cameras: `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "ảnh chụp thiếu sáng ít nhiễu, lấy nét theo mắt rất nhanh nhưng quay 4K lâu hơi ấm máy"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "camera", "body": "Ảnh chụp thiếu sáng ít nhiễu", "evidence": "ảnh chụp thiếu sáng ít nhiễu"},
+  {"kind": "pro", "criterion_key": "performance", "body": "Lấy nét theo mắt rất nhanh", "evidence": "lấy nét theo mắt rất nhanh"},
+  {"kind": "con", "criterion_key": "video", "body": "Quay 4K lâu máy hơi ấm", "evidence": "quay 4K lâu hơi ấm máy"}]}
+Review ref 2: "hàng đẹp lắm, đóng gói cẩn thận, 5 sao cho shop, sẽ ủng hộ tiếp nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "báng cầm chắc tay, pin chụp cả buổi chiều mới hết, rất đáng tiền so với tầm giá"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "design", "body": "Báng cầm chắc tay", "evidence": "báng cầm chắc tay"},
+  {"kind": "pro", "criterion_key": "battery", "body": "Pin chụp cả buổi chiều mới hết", "evidence": "pin chụp cả buổi chiều mới hết"},
+  {"kind": "pro", "criterion_key": "value", "body": "Đáng tiền so với tầm giá", "evidence": "đáng tiền so với tầm giá"}]}`,
+  'air-conditioners': `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "máy làm lạnh sâu rất nhanh, chạy đêm êm ru không nghe tiếng nhưng điều khiển remote chữ hơi nhỏ"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "cooling", "body": "Làm lạnh sâu và nhanh", "evidence": "máy làm lạnh sâu rất nhanh"},
+  {"kind": "pro", "criterion_key": "noise", "body": "Vận hành ban đêm êm ái", "evidence": "chạy đêm êm ru không nghe tiếng"},
+  {"kind": "con", "criterion_key": "ease_of_use", "body": "Chữ trên remote hơi nhỏ", "evidence": "điều khiển remote chữ hơi nhỏ"}]}
+Review ref 2: "hàng đẹp lắm, đóng gói cẩn thận, 5 sao cho shop, sẽ ủng hộ tiếp nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "inverter tiết kiệm điện thấy rõ tiền điện tháng giảm, đảo gió bốn chiều dễ chịu và rất đáng tiền"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "energy_efficiency", "body": "Inverter giúp giảm tiền điện rõ rệt", "evidence": "tiết kiệm điện thấy rõ tiền điện tháng giảm"},
+  {"kind": "pro", "criterion_key": "features", "body": "Đảo gió bốn chiều dễ chịu", "evidence": "đảo gió bốn chiều dễ chịu"},
+  {"kind": "pro", "criterion_key": "value", "body": "Sản phẩm đáng tiền", "evidence": "rất đáng tiền"}]}`,
+  refrigerators: `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "làm lạnh nhanh giữ rau tươi cả tuần, ngăn đông rộng rãi nhưng lúc mới chạy máy nén hơi ồn"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "cooling", "body": "Làm lạnh nhanh, giữ rau tươi lâu", "evidence": "làm lạnh nhanh giữ rau tươi cả tuần"},
+  {"kind": "pro", "criterion_key": "capacity", "body": "Ngăn đông rộng rãi", "evidence": "ngăn đông rộng rãi"},
+  {"kind": "con", "criterion_key": "noise", "body": "Máy nén lúc mới chạy hơi ồn", "evidence": "lúc mới chạy máy nén hơi ồn"}]}
+Review ref 2: "hàng đẹp lắm, đóng gói cẩn thận, 5 sao cho shop, sẽ ủng hộ tiếp nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "tủ inverter tiết kiệm điện, bảng điều khiển ngoài cửa dễ lau chùi và rất đáng tiền"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "energy_efficiency", "body": "Tiết kiệm điện tốt", "evidence": "tủ inverter tiết kiệm điện"},
+  {"kind": "pro", "criterion_key": "ease_of_use", "body": "Bảng điều khiển dễ vệ sinh", "evidence": "bảng điều khiển ngoài cửa dễ lau chùi"},
+  {"kind": "pro", "criterion_key": "value", "body": "Đáng tiền khi sử dụng", "evidence": "rất đáng tiền"}]}`,
+  'washing-machines': `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "giặt sạch vết bẩn và vắt khá khô, bảng điều khiển tiếng Việt dễ chọn chế độ nhưng lúc vắt tốc độ cao hơi rung"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "wash_quality", "body": "Giặt sạch và vắt khô tốt", "evidence": "giặt sạch vết bẩn và vắt khá khô"},
+  {"kind": "pro", "criterion_key": "ease_of_use", "body": "Bảng điều khiển tiếng Việt dễ dùng", "evidence": "bảng điều khiển tiếng Việt dễ chọn chế độ"},
+  {"kind": "con", "criterion_key": "noise", "body": "Lúc vắt tốc độ cao hơi rung", "evidence": "lúc vắt tốc độ cao hơi rung"}]}
+Review ref 2: "hàng đẹp lắm, đóng gói cẩn thận, 5 sao cho shop, sẽ ủng hộ tiếp nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "tiết kiệm điện nước rõ rệt, lồng giặt bền không làm xù vải và giá rất đáng tiền"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "energy_efficiency", "body": "Tiết kiệm điện nước rõ rệt", "evidence": "tiết kiệm điện nước rõ rệt"},
+  {"kind": "pro", "criterion_key": "durability", "body": "Lồng giặt bền, ít làm xù vải", "evidence": "lồng giặt bền không làm xù vải"},
+  {"kind": "pro", "criterion_key": "value", "body": "Giá cả đáng tiền", "evidence": "giá rất đáng tiền"}]}`,
+  'air-purifiers': `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "lọc bụi mịn PM2.5 và khử mùi đồ ăn nhanh, chế độ ngủ chạy êm nhưng giá thay lõi lọc hơi cao"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "filtration", "body": "Lọc bụi mịn và khử mùi nhanh", "evidence": "lọc bụi mịn PM2.5 và khử mùi đồ ăn nhanh"},
+  {"kind": "pro", "criterion_key": "noise", "body": "Chế độ ngủ vận hành êm", "evidence": "chế độ ngủ chạy êm"},
+  {"kind": "con", "criterion_key": "filter_cost", "body": "Chi phí thay lõi lọc hơi cao", "evidence": "giá thay lõi lọc hơi cao"}]}
+Review ref 2: "hàng đẹp lắm, đóng gói cẩn thận, 5 sao cho shop, sẽ ủng hộ tiếp nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "cảm biến bụi nhạy, kiểu dáng gọn nhẹ dễ đặt góc phòng và rất đáng tiền"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "features", "body": "Cảm biến bụi hoạt động nhạy", "evidence": "cảm biến bụi nhạy"},
+  {"kind": "pro", "criterion_key": "design", "body": "Thiết kế gọn nhẹ, dễ bố trí", "evidence": "kiểu dáng gọn nhẹ dễ đặt góc phòng"},
+  {"kind": "pro", "criterion_key": "value", "body": "Đáng tiền trong tầm giá", "evidence": "rất đáng tiền"}]}`,
+  supplements: `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "uống hết một lọ thấy ngủ sâu hơn, bảng thành phần rõ ràng không chất độn nhưng viên hơi to khó nuốt"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "effectiveness", "body": "Cải thiện giấc ngủ rõ rệt", "evidence": "thấy ngủ sâu hơn"},
+  {"kind": "pro", "criterion_key": "ingredients", "body": "Bảng thành phần rõ ràng", "evidence": "bảng thành phần rõ ràng không chất độn"},
+  {"kind": "con", "criterion_key": "tolerance", "body": "Viên uống hơi to, khó nuốt", "evidence": "viên hơi to khó nuốt"}]}
+Review ref 2: "hàng đẹp lắm, đóng gói cẩn thận, 5 sao cho shop, sẽ ủng hộ tiếp nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "hàng chính hãng có tem kiểm định an toàn, giá dùng lâu dài khá đáng tiền"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "safety", "body": "Có tem kiểm định an toàn", "evidence": "có tem kiểm định an toàn"},
+  {"kind": "pro", "criterion_key": "value", "body": "Giá hợp lý khi dùng lâu dài", "evidence": "giá dùng lâu dài khá đáng tiền"}]}`,
+  cosmetics: `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "thấm nhanh không gây bết dính, dùng 2 tuần da dịu mụn hẳn nhưng vòi bơm hơi cứng khó ấn"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "skin_feel", "body": "Thấm nhanh, không bết dính", "evidence": "thấm nhanh không gây bết dính"},
+  {"kind": "pro", "criterion_key": "effectiveness", "body": "Làm dịu mụn sau 2 tuần", "evidence": "dùng 2 tuần da dịu mụn hẳn"},
+  {"kind": "con", "criterion_key": "packaging", "body": "Vòi bơm hơi cứng, khó ấn", "evidence": "vòi bơm hơi cứng khó ấn"}]}
+Review ref 2: "hàng đẹp lắm, đóng gói cẩn thận, 5 sao cho shop, sẽ ủng hộ tiếp nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "thành phần không cồn dịu nhẹ cho da nhạy cảm nhưng dung tích nhỏ nên tính ra không quá đáng tiền"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "ingredients", "body": "Thành phần không cồn lành tính", "evidence": "thành phần không cồn"},
+  {"kind": "pro", "criterion_key": "tolerance", "body": "Dịu nhẹ với da nhạy cảm", "evidence": "dịu nhẹ cho da nhạy cảm"},
+  {"kind": "con", "criterion_key": "value", "body": "Dung tích nhỏ so với giá", "evidence": "dung tích nhỏ nên tính ra không quá đáng tiền"}]}`,
+  'mother-baby': `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "chất liệu nhựa không BPA an toàn cho bé, bình dày dặn bền nhưng cổ bình hơi hẹp khó cọ rửa"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "safety", "body": "Chất liệu không BPA an toàn", "evidence": "nhựa không BPA an toàn cho bé"},
+  {"kind": "pro", "criterion_key": "quality", "body": "Thân bình dày dặn và bền", "evidence": "bình dày dặn bền"},
+  {"kind": "con", "criterion_key": "ease_of_use", "body": "Cổ bình hơi hẹp, khó cọ rửa", "evidence": "cổ bình hơi hẹp khó cọ rửa"}]}
+Review ref 2: "hàng đẹp lắm, đóng gói cẩn thận, 5 sao cho shop, sẽ ủng hộ tiếp nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "bỉm mềm mại thoáng khí bé mặc ngủ đêm thoải mái và giá theo bịch rất đáng tiền"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "comfort", "body": "Mềm mại, thoáng khí cho bé", "evidence": "mềm mại thoáng khí bé mặc ngủ đêm thoải mái"},
+  {"kind": "pro", "criterion_key": "value", "body": "Giá theo bịch đáng tiền", "evidence": "giá theo bịch rất đáng tiền"}]}`,
+};
+
+const SERVICE_EXAMPLES_BY_CATEGORY: Readonly<Record<string, string>> = {
+  services: `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "dịch vụ xử lý chuyên nghiệp, nhân viên tư vấn nhiệt tình nhưng thời gian chờ hoàn tất hơi lâu"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "service_quality", "body": "Dịch vụ xử lý chuyên nghiệp", "evidence": "dịch vụ xử lý chuyên nghiệp"},
+  {"kind": "pro", "criterion_key": "attitude", "body": "Nhân viên tư vấn nhiệt tình", "evidence": "nhân viên tư vấn nhiệt tình"},
+  {"kind": "con", "criterion_key": "speed", "body": "Thời gian hoàn tất hơi lâu", "evidence": "thời gian chờ hoàn tất hơi lâu"}]}
+Review ref 2: "cảm ơn đội ngũ nhiều lắm, chúc làm ăn phát đạt nha"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "bảng giá báo trước minh bạch không phụ thu và bảo hành hậu mãi rõ ràng"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "price", "body": "Báo giá minh bạch, không phụ thu", "evidence": "bảng giá báo trước minh bạch không phụ thu"},
+  {"kind": "pro", "criterion_key": "reliability", "body": "Chính sách hậu mãi rõ ràng", "evidence": "bảo hành hậu mãi rõ ràng"}]}`,
+  'bank-savings': `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "lãi suất kỳ hạn 6 tháng cạnh tranh, gửi tiết kiệm trên app rất tiện nhưng tất toán trước hạn bị trừ hết lãi"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "interest_rate", "body": "Lãi suất kỳ hạn 6 tháng tốt", "evidence": "lãi suất kỳ hạn 6 tháng cạnh tranh"},
+  {"kind": "pro", "criterion_key": "ease_of_use", "body": "Gửi tiết kiệm qua app tiện lợi", "evidence": "gửi tiết kiệm trên app rất tiện"},
+  {"kind": "con", "criterion_key": "price", "body": "Tất toán trước hạn mất hết lãi", "evidence": "tất toán trước hạn bị trừ hết lãi"}]}
+Review ref 2: "sẽ tiếp tục gửi tiết kiệm ở ngân hàng dài dài"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "nhân viên quầy hỗ trợ mở sổ nhanh, bảo mật OTP hai lớp yên tâm"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "service_quality", "body": "Nhân viên hỗ trợ mở sổ nhanh", "evidence": "nhân viên quầy hỗ trợ mở sổ nhanh"},
+  {"kind": "pro", "criterion_key": "safety", "body": "Bảo mật OTP hai lớp an toàn", "evidence": "bảo mật OTP hai lớp yên tâm"}]}`,
+  'internet-telecom': `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "tốc độ cáp quang tải file nhanh, kỹ thuật viên lắp đặt gọn gàng nhưng buổi tối thỉnh thoảng bị rớt mạng"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "speed", "body": "Tốc độ cáp quang tải nhanh", "evidence": "tốc độ cáp quang tải file nhanh"},
+  {"kind": "pro", "criterion_key": "ease_of_use", "body": "Kỹ thuật viên lắp đặt gọn gàng", "evidence": "kỹ thuật viên lắp đặt gọn gàng"},
+  {"kind": "con", "criterion_key": "reliability", "body": "Buổi tối đôi khi bị rớt mạng", "evidence": "buổi tối thỉnh thoảng bị rớt mạng"}]}
+Review ref 2: "dùng mạng nhà này nhiều năm rồi nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "giá cước hàng tháng minh bạch đúng hợp đồng và tổng đài xử lý sự cố trong ngày"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "price", "body": "Giá cước minh bạch đúng hợp đồng", "evidence": "giá cước hàng tháng minh bạch đúng hợp đồng"},
+  {"kind": "pro", "criterion_key": "service_quality", "body": "Tổng đài xử lý sự cố trong ngày", "evidence": "tổng đài xử lý sự cố trong ngày"}]}`,
+  'credit-cards': `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "hoàn tiền siêu thị và ăn uống rất tốt, app quản lý sao kê dễ dùng nhưng phí thường niên hơi cao"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "rewards", "body": "Hoàn tiền siêu thị, ăn uống tốt", "evidence": "hoàn tiền siêu thị và ăn uống rất tốt"},
+  {"kind": "pro", "criterion_key": "ease_of_use", "body": "App xem sao kê dễ sử dụng", "evidence": "app quản lý sao kê dễ dùng"},
+  {"kind": "con", "criterion_key": "price", "body": "Phí thường niên hơi cao", "evidence": "phí thường niên hơi cao"}]}
+Review ref 2: "mới mở thẻ xong thấy đẹp quá nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "nhiều ưu đãi phòng chờ sân bay nhưng tổng đài xử lý tra soát giao dịch lỗi hơi chậm"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "features", "body": "Có nhiều ưu đãi phòng chờ", "evidence": "nhiều ưu đãi phòng chờ sân bay"},
+  {"kind": "con", "criterion_key": "service_quality", "body": "Xử lý tra soát giao dịch chậm", "evidence": "xử lý tra soát giao dịch lỗi hơi chậm"}]}`,
+  'vps-hosting': `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "CPU và ổ NVMe chạy nhanh, uptime ổn định cả tháng nhưng giá gia hạn năm sau tăng cao"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "performance", "body": "CPU và ổ NVMe chạy nhanh", "evidence": "CPU và ổ NVMe chạy nhanh"},
+  {"kind": "pro", "criterion_key": "reliability", "body": "Uptime ổn định cả tháng", "evidence": "uptime ổn định cả tháng"},
+  {"kind": "con", "criterion_key": "price", "body": "Giá gia hạn năm sau tăng cao", "evidence": "giá gia hạn năm sau tăng cao"}]}
+Review ref 2: "cảm ơn nhà cung cấp hỗ trợ nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "ticket kỹ thuật phản hồi trong 10 phút, có backup tự động và bảng điều khiển dễ cài SSL"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "service_quality", "body": "Hỗ trợ kỹ thuật phản hồi nhanh", "evidence": "ticket kỹ thuật phản hồi trong 10 phút"},
+  {"kind": "pro", "criterion_key": "features", "body": "Có tính năng backup tự động", "evidence": "có backup tự động"},
+  {"kind": "pro", "criterion_key": "ease_of_use", "body": "Bảng điều khiển dễ cài SSL", "evidence": "bảng điều khiển dễ cài SSL"}]}`,
+};
+
+const ORGANIZATION_EXAMPLES_BY_CATEGORY: Readonly<Record<string, string>> = {
+  'real-estate-developers': `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "ra sổ hồng đúng cam kết, hợp đồng mua bán minh bạch điều khoản nhưng bàn giao trễ hơn dự kiến 3 tháng"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "legal_track_record", "body": "Ra sổ hồng đúng cam kết", "evidence": "ra sổ hồng đúng cam kết"},
+  {"kind": "pro", "criterion_key": "transparency", "body": "Hợp đồng mua bán minh bạch", "evidence": "hợp đồng mua bán minh bạch điều khoản"},
+  {"kind": "con", "criterion_key": "delivery_timeliness", "body": "Bàn giao trễ khoảng 3 tháng", "evidence": "bàn giao trễ hơn dự kiến 3 tháng"}]}
+Review ref 2: "chủ đầu tư uy tín lắm mọi người ơi"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "chất lượng bàn giao căn hộ giống nhà mẫu, nhưng bộ phận hậu mãi xử lý lỗi thấm sau bàn giao hơi chậm"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "handover_quality", "body": "Chất lượng bàn giao đúng nhà mẫu", "evidence": "chất lượng bàn giao căn hộ giống nhà mẫu"},
+  {"kind": "con", "criterion_key": "after_sales", "body": "Hậu mãi xử lý lỗi thấm chậm", "evidence": "xử lý lỗi thấm sau bàn giao hơi chậm"}]}`,
+  'real-estate-contractors': `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "kết cấu bê tông và chống thấm mái làm rất kỹ, tiến độ thi công đúng kế hoạch nhưng khâu sơn bả hoàn thiện còn ẩu"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "structural_quality", "body": "Kết cấu và chống thấm làm kỹ", "evidence": "kết cấu bê tông và chống thấm mái làm rất kỹ"},
+  {"kind": "pro", "criterion_key": "schedule_adherence", "body": "Thi công đúng tiến độ", "evidence": "tiến độ thi công đúng kế hoạch"},
+  {"kind": "con", "criterion_key": "finishing_me", "body": "Sơn bả hoàn thiện còn ẩu", "evidence": "khâu sơn bả hoàn thiện còn ẩu"}]}
+Review ref 2: "cảm ơn đội ngũ thi công rất nhiều"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "công trường giữ an toàn lao động nghiêm túc và bảo hành xử lý nứt tường nhanh chóng"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "safety_compliance", "body": "An toàn lao động nghiêm túc", "evidence": "giữ an toàn lao động nghiêm túc"},
+  {"kind": "pro", "criterion_key": "warranty", "body": "Bảo hành xử lý nứt tường nhanh", "evidence": "bảo hành xử lý nứt tường nhanh chóng"}]}`,
+  'property-management': `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "bảo vệ trực an ninh tốt, khuôn viên sạch sẽ nhưng phí quản lý tăng mà thang máy hay bảo trì chậm"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "security_hygiene", "body": "An ninh tốt, khuôn viên sạch sẽ", "evidence": "bảo vệ trực an ninh tốt, khuôn viên sạch sẽ"},
+  {"kind": "con", "criterion_key": "value", "body": "Phí quản lý tăng so với chất lượng", "evidence": "phí quản lý tăng"},
+  {"kind": "con", "criterion_key": "maintenance", "body": "Bảo trì thang máy còn chậm", "evidence": "thang máy hay bảo trì chậm"}]}
+Review ref 2: "sống ở tòa nhà thấy rất yên tâm"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "ban quản lý tiếp nhận phản ánh cư dân nhiệt tình và công khai thu chi quỹ bảo trì hàng quý"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "response_attitude", "body": "Tiếp nhận phản ánh cư dân nhiệt tình", "evidence": "tiếp nhận phản ánh cư dân nhiệt tình"},
+  {"kind": "pro", "criterion_key": "financial_transparency", "body": "Công khai thu chi quỹ bảo trì", "evidence": "công khai thu chi quỹ bảo trì hàng quý"}]}`,
+};
+
 /** The cached instruction block of a category (design 2.1). */
 export function reviewAiInstructions(categorySlug: string): string {
   const criteria = getRatingCriteria(categorySlug)
@@ -454,7 +849,7 @@ export function reviewAiInstructions(categorySlug: string): string {
       categorySlug
     )
       ? PLACE_EXAMPLES_BY_CATEGORY[categorySlug]!
-      : PLACE_EXAMPLES;
+      : PLACE_EXAMPLES_BY_CATEGORY.restaurants!;
     return `Bạn đọc review địa điểm do khách trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính địa điểm này.
 
 Tiêu chí của danh mục này (criterion_key: tên):
@@ -472,13 +867,63 @@ Luật:
 
 ${placeExamples}`;
   }
+  if (SERVICE_CATEGORY_SLUGS.has(categorySlug)) {
+    const serviceExamples = Object.prototype.hasOwnProperty.call(
+      SERVICE_EXAMPLES_BY_CATEGORY,
+      categorySlug
+    )
+      ? SERVICE_EXAMPLES_BY_CATEGORY[categorySlug]!
+      : SERVICE_EXAMPLES_BY_CATEGORY.services!;
+    return `Bạn đọc review dịch vụ do người dùng trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính dịch vụ này.
+
+Tiêu chí của danh mục này (criterion_key: tên):
+${criteria}
+
+Luật:
+1. Chỉ lấy điều review nói ra. Không suy ra từ số sao, không đoán, không thêm ý.
+2. Mỗi review tối đa ${AI_POINTS_PER_KIND} ưu và ${AI_POINTS_PER_KIND} nhược. Không có ý rõ ràng về dịch vụ thì trả "points": [] (đây là kết quả bình thường).
+3. body: viết lại gọn bằng tiếng Việt, ${REVIEW_POINT_MIN} đến ${REVIEW_POINT_MAX} ký tự, giữ đúng ý và đúng mức độ ("hỗ trợ hơi chậm" không thành "hỗ trợ cực kỳ tệ").
+4. criterion_key: một khoá trong danh sách trên, hoặc null nếu là ý chung không thuộc tiêu chí nào.
+5. evidence: đoạn trích nguyên văn, ngắn, chép đúng từng chữ từ chính review đó (giữ nguyên chữ không dấu, viết tắt, lỗi chính tả). Ít nhất 2 từ.
+6. Bỏ qua chuyện khuyến mãi, quà tặng, mã giới thiệu, bình luận không nói về dịch vụ.
+7. Không có dòng nào vừa là ưu vừa là nhược. Không lặp ý.
+8. Trả đúng một mục cho mỗi ref nhận được.
+
+${serviceExamples}`;
+  }
+  if (ORGANIZATION_CATEGORY_SLUGS.has(categorySlug)) {
+    const orgExamples = Object.prototype.hasOwnProperty.call(
+      ORGANIZATION_EXAMPLES_BY_CATEGORY,
+      categorySlug
+    )
+      ? ORGANIZATION_EXAMPLES_BY_CATEGORY[categorySlug]!
+      : ORGANIZATION_EXAMPLES_BY_CATEGORY['real-estate-developers']!;
+    return `Bạn đọc review tổ chức và đơn vị bất động sản do khách hàng hoặc cư dân trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính đơn vị này.
+
+Tiêu chí của danh mục này (criterion_key: tên):
+${criteria}
+
+Luật:
+1. Chỉ lấy điều review nói ra. Không suy ra từ số sao, không đoán, không thêm ý.
+2. Mỗi review tối đa ${AI_POINTS_PER_KIND} ưu và ${AI_POINTS_PER_KIND} nhược. Không có ý rõ ràng về đơn vị hoặc trải nghiệm thì trả "points": [] (đây là kết quả bình thường).
+3. body: viết lại gọn bằng tiếng Việt, ${REVIEW_POINT_MIN} đến ${REVIEW_POINT_MAX} ký tự, giữ đúng ý và đúng mức độ ("xử lý hơi chậm" không thành "không bao giờ xử lý").
+4. criterion_key: một khoá trong danh sách trên, hoặc null nếu là ý chung không thuộc tiêu chí nào.
+5. evidence: đoạn trích nguyên văn, ngắn, chép đúng từng chữ từ chính review đó (giữ nguyên chữ không dấu, viết tắt, lỗi chính tả). Ít nhất 2 từ.
+6. Bỏ qua chuyện quảng cáo, môi giới, khuyến mãi, quà tặng, bình luận không liên quan.
+7. Không có dòng nào vừa là ưu vừa là nhược. Không lặp ý.
+8. Trả đúng một mục cho mỗi ref nhận được.
+
+${orgExamples}`;
+  }
   const categoryCriteria = getRatingCriteria(categorySlug);
   const hasPackagingCriterion = categoryCriteria.some(c => c.key === 'packaging');
   const rule6 =
     E3_RETAIL_CATEGORY_SLUGS.has(categorySlug) && hasPackagingCriterion
       ? '6. Bỏ qua chuyện giao hàng của đơn vị vận chuyển, người bán, khuyến mãi, quà tặng, xu (chỉ xét bao bì của chính sản phẩm nếu thuộc tiêu chí packaging).'
       : '6. Bỏ qua chuyện giao hàng, đóng gói, người bán, khuyến mãi, quà tặng, xu.';
-  const examples = categorySlug === 'monitors' ? MONITOR_EXAMPLES : EXAMPLES;
+  const examples = Object.prototype.hasOwnProperty.call(PRODUCT_EXAMPLES_BY_CATEGORY, categorySlug)
+    ? PRODUCT_EXAMPLES_BY_CATEGORY[categorySlug]!
+    : EXAMPLES;
   return `Bạn đọc review sản phẩm do người mua viết trên sàn thương mại điện tử và rút ra ưu điểm, nhược điểm của chính sản phẩm.
 
 Tiêu chí của ngành hàng này (criterion_key: tên):
