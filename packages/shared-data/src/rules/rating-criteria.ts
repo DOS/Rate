@@ -156,6 +156,19 @@ const REAL_ESTATE_RATING_CRITERIA_CATEGORIES_SET = new Set<string>([
 export const REAL_ESTATE_RATING_CRITERIA_CATEGORIES: ReadonlySet<string> =
   REAL_ESTATE_RATING_CRITERIA_CATEGORIES_SET;
 
+/**
+ * Schema version for Multi-Branch Chain Brands (`chains`, DOS/Rate#2104).
+ * Uses criteria_version = 8 alongside v8 non-electronics criteria without
+ * clashing with `RATING_CRITERIA_V8_VERSION` or its category set.
+ */
+export const RATING_CRITERIA_CHAIN_VERSION = 8;
+
+const CHAIN_RATING_CRITERIA_CATEGORIES_SET = new Set<string>(['chains']);
+
+// Exported as an identifier so the rules-isolation check does not read the strings as module imports.
+export const CHAIN_RATING_CRITERIA_CATEGORIES: ReadonlySet<string> =
+  CHAIN_RATING_CRITERIA_CATEGORIES_SET;
+
 const CRITERION_KEYS = [
   'performance',
   'camera',
@@ -228,6 +241,8 @@ const CRITERION_KEYS = [
   'response_attitude',
   'financial_transparency',
   'maintenance',
+  'consistency',
+  'convenience',
 ] as const;
 
 export type RatingCriterionKey = (typeof CRITERION_KEYS)[number];
@@ -1544,6 +1559,49 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       true
     ),
   ],
+  chains: [
+    c(
+      'consistency',
+      'Độ đồng đều chi nhánh',
+      'Branch Consistency',
+      'Konzistence poboček',
+      30,
+      null
+    ),
+    c(
+      'quality',
+      'Chất lượng cốt lõi',
+      'Core Quality',
+      'Kvalita nabídky',
+      25,
+      null
+    ),
+    c(
+      'service_attitude',
+      'Dịch vụ & CSKH',
+      'Service & Support',
+      'Služby a podpora',
+      20,
+      null
+    ),
+    c(
+      'value',
+      'Giá trị thương hiệu',
+      'Brand Value',
+      'Hodnota značky',
+      15,
+      null,
+      true
+    ),
+    c(
+      'convenience',
+      'Độ phủ & tiện lợi',
+      'Coverage & Convenience',
+      'Dostupnost a pohodlí',
+      10,
+      null
+    ),
+  ],
 };
 
 // A module constant, so the rules-isolation check does not read the string as an import.
@@ -2413,7 +2471,10 @@ function introducedCriteriaVersion(
   categorySlug: string | null | undefined
 ): 1 | 2 | 3 | 4 | 5 | 6 | 8 {
   const normalized = normalizeCategorySlug(categorySlug);
-  if (REAL_ESTATE_RATING_CRITERIA_CATEGORIES.has(normalized)) {
+  if (
+    REAL_ESTATE_RATING_CRITERIA_CATEGORIES.has(normalized) ||
+    CHAIN_RATING_CRITERIA_CATEGORIES.has(normalized)
+  ) {
     return RATING_CRITERIA_REAL_ESTATE_VERSION;
   }
   if (V6_RATING_CRITERIA_CATEGORIES.has(normalized)) {
@@ -2682,6 +2743,7 @@ const LEGACY_MAP: Readonly<
   'real-estate-developers': {},
   'real-estate-contractors': {},
   'property-management': {},
+  chains: {},
 };
 
 /**
@@ -3169,6 +3231,7 @@ const RATING_USE_CASE_PRESETS: Readonly<
       ...V5_RATING_CRITERIA_CATEGORIES,
       ...V6_RATING_CRITERIA_CATEGORIES,
       ...REAL_ESTATE_RATING_CRITERIA_CATEGORIES,
+      ...CHAIN_RATING_CRITERIA_CATEGORIES,
     ].map((slug) => [
       slug,
       [

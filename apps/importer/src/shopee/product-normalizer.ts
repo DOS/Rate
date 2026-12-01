@@ -95,7 +95,8 @@ export type CanonicalCategorySlug =
   | 'real-estate-projects'
   | 'real-estate-developers'
   | 'real-estate-contractors'
-  | 'property-management';
+  | 'property-management'
+  | 'chains';
 
 export const CANONICAL_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
   'smartphones',
@@ -129,6 +130,7 @@ export const CANONICAL_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new 
   'real-estate-developers',
   'real-estate-contractors',
   'property-management',
+  'chains',
 ]);
 
 export const WAVE_E1_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
@@ -208,9 +210,15 @@ export const REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS: ReadonlySet<CanonicalCateg
   'property-management',
 ]);
 
+/** Multi-branch chain brand organization category (DOS/Rate#2104): `entity_type = 'organization'`. */
+export const CHAIN_ORGANIZATION_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
+  'chains',
+]);
+
 /** Every category whose masters are `entity_type = 'organization'`. */
 export const ORGANIZATION_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
   ...REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS,
+  ...CHAIN_ORGANIZATION_CATEGORY_SLUGS,
 ]);
 
 /** Every category whose masters are `entity_type = 'place'` (Wave E4, Wave E5, and Real Estate projects). */

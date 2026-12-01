@@ -538,6 +538,9 @@
   "categoryPropertyManagement": {
     "message": "Property management"
   },
+  "categoryChains": {
+    "message": "Brand chains"
+  },
   "categoryFallback": {
     "message": "Devices"
   },

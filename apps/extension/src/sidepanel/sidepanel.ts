@@ -627,6 +627,7 @@ function renderPanelContent(
     'real-estate-developers': 'categoryRealEstateDevelopers',
     'real-estate-contractors': 'categoryRealEstateContractors',
     'property-management': 'categoryPropertyManagement',
+    chains: 'categoryChains',
   };
   const rawCategorySlug = lookup.categorySlug || 'smartphones';
   const categorySlug: CanonicalCategorySlug =

@@ -47,6 +47,7 @@ const CANONICAL_CATEGORY_SLUGS: ReadonlySet<string> =
     'real-estate-developers',
     'real-estate-contractors',
     'property-management',
+    'chains',
   ]);
 
 /**

@@ -54,7 +54,8 @@
       "real-estate-projects": "Dự án bất động sản",
       "real-estate-developers": "Chủ đầu tư",
       "real-estate-contractors": "Nhà thầu xây dựng",
-      "property-management": "Quản lý vận hành"
+      "property-management": "Quản lý vận hành",
+      "chains": "Chuỗi thương hiệu"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, thuộc hệ sinh thái DOS. So sánh thông số, lịch sử giá thật và đánh giá từ nhiều sàn.",
@@ -108,7 +109,8 @@
         "real-estate-projects": "Dự án bất động sản",
         "real-estate-developers": "Chủ đầu tư bất động sản",
         "real-estate-contractors": "Nhà thầu xây dựng",
-        "property-management": "Đơn vị quản lý vận hành"
+        "property-management": "Đơn vị quản lý vận hành",
+        "chains": "Chuỗi thương hiệu"
       },
       "bannerTitle": "Tra cứu giá thật và đánh giá đã lọc trước khi đặt mua",
       "bannerDesc": "Dán link sản phẩm Shopee, Lazada, Tiki hoặc đặt mức giá mục tiêu để không bao giờ mua nhầm khuyến mãi ảo.",
@@ -495,7 +497,9 @@
     "catRealEstateContractors": "Nhà thầu xây dựng",
     "catRealEstateContractorsUnit": "nhà thầu",
     "catPropertyManagement": "Đơn vị quản lý vận hành",
-    "catPropertyManagementUnit": "đơn vị vận hành"
+    "catPropertyManagementUnit": "đơn vị vận hành",
+    "catChains": "Chuỗi thương hiệu",
+    "catChainsUnit": "chuỗi"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Điểm tiêu chí từ người review hoặc chuyên gia",
@@ -679,7 +683,9 @@
     "tabRealEstateProjects": "Dự án BĐS",
     "tabRealEstateDevelopers": "Chủ đầu tư",
     "tabRealEstateContractors": "Nhà thầu",
-    "tabPropertyManagement": "Quản lý vận hành"
+    "tabPropertyManagement": "Quản lý vận hành",
+    "catChains": "Chuỗi thương hiệu",
+    "tabChains": "Chuỗi thương hiệu"
   },
   "reviews": {
     "reviewsShowMore": "Xem thêm {count} đánh giá",
@@ -989,7 +995,9 @@
     "pointCrit_security_hygiene": "An ninh & vệ sinh",
     "pointCrit_response_attitude": "Thái độ & tốc độ xử lý",
     "pointCrit_financial_transparency": "Minh bạch quỹ bảo trì",
-    "pointCrit_maintenance": "Bảo trì kỹ thuật"
+    "pointCrit_maintenance": "Bảo trì kỹ thuật",
+    "pointCrit_consistency": "Độ đồng đều chi nhánh",
+    "pointCrit_convenience": "Độ phủ & tiện lợi"
   },
   "watchlist": {
     "metaTitle": "Theo dõi giá thật và cảnh báo giảm giá | Rate.vn",
@@ -1554,7 +1562,9 @@
     "metaTitleShortCurrency": "{name} - Giá từ {minPrice}",
     "metaDesc": "So sánh giá {name} từ {merchantCount} gian hàng, xem lịch sử giá để nhận ra giảm giá ảo và đọc đánh giá thật (đã lọc đánh giá ảo) trên Rate.vn.",
     "metaDescNoStock": "{name} ({brand}) hiện chưa có nơi bán còn hàng. Xem lịch sử giá để nhận ra giảm giá ảo và đọc đánh giá thật (đã lọc đánh giá ảo) trên Rate.vn.",
+    "metaDescOrganization": "Đánh giá uy tín {name}: điểm người dùng, chuyên gia, danh sách dự án và chi nhánh chuẩn hóa trên Rate.vn.",
     "ogDescNoStock": "Chưa có nơi bán còn hàng. Xem thông số kỹ thuật chuẩn hóa và biểu đồ lịch sử giá.",
+    "ogDescOrganization": "Xem điểm uy tín, đánh giá thật đã lọc và hệ thống dự án hoặc chi nhánh của thương hiệu trên Rate.vn.",
     "ogTitle": "{name} - So sánh giá và kiểm tra khuyến mãi | Rate.vn",
     "ogDesc": "Giá tốt nhất từ {minPrice} ₫. Xem thông số kỹ thuật chuẩn hóa và biểu đồ lịch sử giá.",
     "ogDescCurrency": "Giá tốt nhất từ {minPrice}. Xem thông số kỹ thuật chuẩn hóa và biểu đồ lịch sử giá.",
@@ -1833,7 +1843,34 @@
     "relatedKpiCountLabel": "Dự án liên kết",
     "relatedKpiAvgExpertLabel": "Điểm chuyên gia TB",
     "relatedKpiAvgUserLabel": "Điểm người dùng TB",
-    "relatedKpiReviewsLabel": "Đánh giá xác thực"
+    "relatedKpiReviewsLabel": "Đánh giá xác thực",
+    "jumpNavChainBranches": "Chi nhánh ({count})",
+    "relatedTrackRecordChainHeading": "Tổng quan uy tín chi nhánh của {name}",
+    "relatedKpiBranchCountLabel": "Chi nhánh trực thuộc"
+  },
+  "chainBranches": {
+    "chainBranchesEyebrow": "Mạng lưới chi nhánh",
+    "chainBranchesHeading": "Danh sách chi nhánh thuộc {name}",
+    "chainBranchesSubtitle": "{total} chi nhánh đã chuẩn hóa. Chọn khu vực để xem đánh giá và giá tham khảo từng cơ sở.",
+    "chainBranchesFilterProvince": "Tỉnh / thành phố",
+    "chainBranchesFilterDistrict": "Quận / huyện",
+    "chainBranchesAllProvinces": "Tất cả tỉnh thành ({count})",
+    "chainBranchesAllDistricts": "Tất cả quận huyện",
+    "chainBranchesSortLabel": "Sắp xếp chi nhánh",
+    "chainBranchesSortRating": "Điểm tổng hợp cao nhất",
+    "chainBranchesSortReviews": "Nhiều đánh giá nhất",
+    "chainBranchesSortExpert": "Điểm chuyên gia cao nhất",
+    "chainBranchesSortName": "Tên chi nhánh A-Z",
+    "chainBranchesShowing": "Hiển thị {from}-{to} / {total} chi nhánh",
+    "chainBranchesEmpty": "Không tìm thấy chi nhánh nào khớp khu vực đang chọn.",
+    "chainBranchesResetLocation": "Xem tất cả chi nhánh",
+    "chainBranchesPrev": "Trang trước",
+    "chainBranchesNext": "Trang sau",
+    "chainBranchesPageInfo": "Trang {page} / {totalPages}",
+    "chainBranchesLoading": "Đang tải danh sách chi nhánh...",
+    "chainBranchesError": "Không tải được danh sách chi nhánh lúc này.",
+    "chainBranchesRetry": "Thử lại",
+    "chainBranchesNoScore": "Chưa có đánh giá"
   },
   "homePage": {
     "catDescSmartphones": "Lọc theo chipset, RAM/ROM, tần số quét Hz, pin mAh & sạc nhanh W",
@@ -1922,7 +1959,8 @@
     "catDescRealEstateProjects": "Đánh giá dự án căn hộ, khu đô thị theo chất lượng xây dựng, pháp lý, vị trí và chủ đầu tư",
     "catDescRealEstateDevelopers": "Xếp hạng chủ đầu tư theo lịch sử pháp lý, tiến độ bàn giao và chất lượng dự án thực tế",
     "catDescRealEstateContractors": "Đánh giá tổng thầu xây dựng qua chất lượng kết cấu, tiến độ, an toàn và bảo hành",
-    "catDescPropertyManagement": "Đánh giá ban quản lý chung cư theo an ninh, minh bạch tài chính và chất lượng bảo trì"
+    "catDescPropertyManagement": "Đánh giá ban quản lý chung cư theo an ninh, minh bạch tài chính và chất lượng bảo trì",
+    "catDescChains": "Khám phá đánh giá chất lượng đồng bộ, CSKH và hệ thống chi nhánh chuỗi thương hiệu"
   },
   "developers": {
     "seoTitle": "Tài liệu REST API v1 cho nhà phát triển | Rate.vn",
@@ -2405,6 +2443,11 @@
         "titleCount": "Đánh giá đơn vị quản lý vận hành ({count} đơn vị) | Rate.vn",
         "titleDefault": "Đánh giá đơn vị quản lý vận hành chung cư & khu đô thị | Rate.vn",
         "description": "Đánh giá ban quản lý tòa nhà theo an ninh vệ sinh, thái độ xử lý, minh bạch quỹ bảo trì và chất lượng bảo dưỡng trên Rate.vn."
+      },
+      "chains": {
+        "titleCount": "Xếp hạng chuỗi thương hiệu ({count} chuỗi) | Rate.vn",
+        "titleDefault": "Xếp hạng chuỗi thương hiệu uy tín tại Việt Nam | Rate.vn",
+        "description": "Đánh giá chuỗi F&B, nha khoa, gym, spa, khách sạn và trung tâm theo độ đồng đều chi nhánh, chất lượng cốt lõi và CSKH trên Rate.vn."
       }
     },
     "sortOptions": {
@@ -2809,6 +2852,13 @@
         "searchPlaceholder": "Tìm tên đơn vị quản lý vận hành...",
         "presets": {},
         "features": {}
+      },
+      "chains": {
+        "title": "Chuỗi thương hiệu",
+        "subtitle": "Đánh giá chuỗi thương hiệu theo độ đồng đều chi nhánh, chất lượng cốt lõi, dịch vụ và độ phủ",
+        "searchPlaceholder": "Tìm tên chuỗi thương hiệu (cà phê, nhà hàng, nha khoa, gym)...",
+        "presets": {},
+        "features": {}
       }
     },
     "page": {
@@ -2854,7 +2904,11 @@
       "nextPage": "Trang sau",
       "pageNumber": "Trang {page}",
       "firstPage": "Về trang đầu",
-      "removeFilterAria": "Bỏ lọc {label}"
+      "removeFilterAria": "Bỏ lọc {label}",
+      "chipSector": "Lĩnh vực: {sector}",
+      "chipProvince": "Khu vực: {province}",
+      "chipDistrict": "Quận/huyện: {district}",
+      "chainBranchesTag": "{count} chi nhánh"
     },
     "toolbar": {
       "unratedText": "chưa có",
@@ -2906,7 +2960,13 @@
       "rel_managed_by": "Đơn vị quản lý vận hành",
       "rel_issued_by": "Đơn vị phát hành",
       "rel_part_of_chain": "Hệ thống / Chuỗi",
-      "rel_made_by": "Thương hiệu sản xuất"
+      "rel_made_by": "Thương hiệu sản xuất",
+      "sectorHeader": "Lĩnh vực hoạt động",
+      "allSectors": "Tất cả chuỗi",
+      "locationProvinceHeader": "Tỉnh / thành phố",
+      "locationDistrictHeader": "Quận / huyện",
+      "allProvinces": "Tất cả tỉnh thành",
+      "allDistricts": "Tất cả quận huyện"
     }
   },
   "heroSearch": {

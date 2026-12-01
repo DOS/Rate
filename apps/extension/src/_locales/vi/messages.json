@@ -538,6 +538,9 @@
   "categoryPropertyManagement": {
     "message": "Quản lý vận hành"
   },
+  "categoryChains": {
+    "message": "Chuỗi thương hiệu"
+  },
   "categoryFallback": {
     "message": "Thiết bị"
   },

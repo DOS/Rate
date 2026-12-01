@@ -22,7 +22,7 @@ import {
 } from '../../components/leaderboard/ProductSpecsExportToolbar';
 import type { MasterProduct } from '@repo/shared-data';
 
-const ALL_18_CATEGORIES = [
+const ALL_19_CATEGORIES = [
   'air-conditioners',
   'refrigerators',
   'washing-machines',
@@ -41,15 +41,16 @@ const ALL_18_CATEGORIES = [
   'real-estate-developers',
   'real-estate-contractors',
   'property-management',
+  'chains',
 ] as const;
 
 async function main() {
   console.warn('🧪 Category custom_fields display & compare suite (#1980)');
 
-  // 1. Dictionary completeness: 18 categories, canonical keys match metadata 1:1, zero em/en-dashes.
-  assert.equal(Object.keys(CATEGORY_CUSTOM_FIELD_ORDER).length, 18);
+  // 1. Dictionary completeness: 19 categories, canonical keys match metadata 1:1, zero em/en-dashes.
+  assert.equal(Object.keys(CATEGORY_CUSTOM_FIELD_ORDER).length, 19);
   const allCanonicalKeys = new Set<string>();
-  for (const slug of ALL_18_CATEGORIES) {
+  for (const slug of ALL_19_CATEGORIES) {
     const keys = CATEGORY_CUSTOM_FIELD_ORDER[slug];
     assert.ok(
       keys && keys.length >= 4,
@@ -86,7 +87,7 @@ async function main() {
     const eyebrow = customFieldsSectionEyebrow(locale);
     assert.ok(eyebrow.length > 0);
     assert.doesNotMatch(eyebrow, /[\u2013\u2014]|&\x6ddash;/);
-    for (const slug of [...ALL_18_CATEGORIES, 'unknown-cat', '']) {
+    for (const slug of [...ALL_19_CATEGORIES, 'unknown-cat', '']) {
       const heading = customFieldsGroupHeading(locale, slug);
       assert.ok(heading.length > 0, `${locale} heading for ${slug}`);
       assert.doesNotMatch(

@@ -57,6 +57,7 @@ const ORGANIZATION_CATEGORY_SLUGS = new Set([
   'real-estate-developers',
   'real-estate-contractors',
   'property-management',
+  'chains',
 ]);
 const SMALL_APPLIANCE_CATEGORY_SLUGS = new Set(['air-purifiers']);
 const RETAIL_CONSUMABLE_CATEGORY_SLUGS = new Set([

@@ -50,6 +50,7 @@ const KNOWN_NON_DEVICE_TEMPLATES = [
   'real-estate-developers',
   'real-estate-contractors',
   'property-management',
+  'chains',
 ];
 
 /** A keyset-paged stand-in for the audit's master_products read. */

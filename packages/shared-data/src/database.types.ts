@@ -1988,7 +1988,35 @@ export type Database = {
         Args: { p_category_slug: string };
         Returns: Json;
       };
+      get_chain_branches: {
+        Args: {
+          p_chain_item_id: string;
+          p_district_code?: string;
+          p_limit?: number;
+          p_offset?: number;
+          p_province_code?: string;
+          p_sort?: string;
+        };
+        Returns: Json;
+      };
+      get_chain_item_ids_by_sector: {
+        Args: { p_sector_slug: string };
+        Returns: string[];
+      };
+      get_chain_sector_facets: { Args: never; Returns: Json };
       get_item_relations: { Args: { p_item_id: string }; Returns: Json };
+      get_place_item_ids_by_location: {
+        Args: {
+          p_category_slug: string;
+          p_district_code?: string;
+          p_province_code: string;
+        };
+        Returns: string[];
+      };
+      get_place_location_facets: {
+        Args: { p_category_slug: string; p_province_code?: string };
+        Returns: Json;
+      };
       heartbeat_crawl_job: {
         Args: { p_claim_token: string; p_extend?: string; p_id: string };
         Returns: boolean;

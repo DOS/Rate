@@ -54,7 +54,8 @@
       "real-estate-projects": "Realitní projekty",
       "real-estate-developers": "Developeři",
       "real-estate-contractors": "Stavební firmy",
-      "property-management": "Správa nemovitostí"
+      "property-management": "Správa nemovitostí",
+      "chains": "Řetězce"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, součást ekosystému DOS. Porovnání parametrů, skutečná historie cen a recenze z mnoha obchodů.",
@@ -108,7 +109,8 @@
         "real-estate-projects": "Realitní projekty",
         "real-estate-developers": "Realitní developeři",
         "real-estate-contractors": "Stavební dodavatelé",
-        "property-management": "Správa nemovitostí"
+        "property-management": "Správa nemovitostí",
+        "chains": "Řetězce a sítě"
       },
       "bannerTitle": "Ověřte skutečnou cenu a filtrované recenze před nákupem",
       "bannerDesc": "Vložte odkaz na produkt nebo si nastavte cílovou cenu a vyhněte se uměle navýšeným slevám.",
@@ -495,7 +497,9 @@
     "catRealEstateContractors": "Stavební dodavatelé",
     "catRealEstateContractorsUnit": "dodavatelů",
     "catPropertyManagement": "Správa nemovitostí",
-    "catPropertyManagementUnit": "správců"
+    "catPropertyManagementUnit": "správců",
+    "catChains": "Řetězce a sítě",
+    "catChainsUnit": "řetězců"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Hodnocení kritérií od recenzentů nebo expertů",
@@ -679,7 +683,9 @@
     "tabRealEstateProjects": "Realitní projekty",
     "tabRealEstateDevelopers": "Developeři",
     "tabRealEstateContractors": "Dodavatelé",
-    "tabPropertyManagement": "Správa nemovitostí"
+    "tabPropertyManagement": "Správa nemovitostí",
+    "catChains": "Řetězce a sítě",
+    "tabChains": "Řetězce"
   },
   "reviews": {
     "reviewsShowMore": "Zobrazit {count, plural, one {# další recenzi} few {# další recenze} other {# dalších recenzí}}",
@@ -989,7 +995,9 @@
     "pointCrit_security_hygiene": "Bezpečnost a čistota",
     "pointCrit_response_attitude": "Přístup a rychlost reakce",
     "pointCrit_financial_transparency": "Finanční transparentnost",
-    "pointCrit_maintenance": "Technická údržba"
+    "pointCrit_maintenance": "Technická údržba",
+    "pointCrit_consistency": "Konzistence poboček",
+    "pointCrit_convenience": "Pokrytí a dostupnost"
   },
   "watchlist": {
     "metaTitle": "Seznam hlídaných cen a upozornění na slevy | Rate.vn",
@@ -1554,9 +1562,11 @@
     "metaTitleShortCurrency": "{name} - Od {minPrice}",
     "metaDesc": "Porovnejte ceny {name} z {merchantCount} obchodů, zkontrolujte historii cen a přečtěte si ověřené recenze na Rate.vn.",
     "metaDescNoStock": "{name} ({brand}) teď žádný obchod nemá skladem. Podívejte se na historii cen, odhalte falešné slevy a čtěte skutečné recenze (falešné odfiltrovány) na Rate.vn.",
+    "metaDescOrganization": "Hodnocení důvěryhodnosti {name}: skóre uživatelů a expertů, ověřené recenze a propojené projekty či pobočky na Rate.vn.",
     "ogDescNoStock": "Teď jej žádný obchod nemá skladem. Podívejte se na standardizované parametry a graf historie cen.",
+    "ogDescOrganization": "Prohlédněte si ověřené skóre, filtrované recenze a propojené projekty či pobočky značky na Rate.vn.",
     "ogTitle": "{name} - Parametry a skutečná historie cen | Rate.vn",
-    "ogDesc": "Nejlepší cena od {minPrice}\u00a0₫. Prohlédněte si standardizované parametry a graf historie cen.",
+    "ogDesc": "Nejlepší cena od {minPrice} ₫. Prohlédněte si standardizované parametry a graf historie cen.",
     "ogDescCurrency": "Nejlepší cena od {minPrice}. Prohlédněte si standardizované parametry a graf historie cen.",
     "breadcrumbHome": "Domů",
     "noProductImage": "Obrázek produktu není k dispozici",
@@ -1717,7 +1727,7 @@
     "valueCalcCardValueScoreTitle": "Skóre cena/výkon a úspora mezi e-shopy",
     "valueCalcSpreadSavingsSub": "Rozdíl mezi e-shopy: {amount} ₫",
     "valueCalcUniformPriceSub": "Jednotná cena napříč prodejci",
-    "effToggle": "Čistá cena a splátky 0\u00a0%",
+    "effToggle": "Čistá cena a splátky 0 %",
     "effBase": "Cena nabídky",
     "effDisc": "Sleva",
     "effCap": "Max. limit",
@@ -1833,7 +1843,34 @@
     "relatedKpiCountLabel": "Propojené projekty",
     "relatedKpiAvgExpertLabel": "Průměr expertů",
     "relatedKpiAvgUserLabel": "Průměr uživatelů",
-    "relatedKpiReviewsLabel": "Ověřené recenze"
+    "relatedKpiReviewsLabel": "Ověřené recenze",
+    "jumpNavChainBranches": "Pobočky ({count})",
+    "relatedTrackRecordChainHeading": "Přehled poboček značky {name}",
+    "relatedKpiBranchCountLabel": "Propojené pobočky"
+  },
+  "chainBranches": {
+    "chainBranchesEyebrow": "Síť poboček",
+    "chainBranchesHeading": "Pobočky značky {name}",
+    "chainBranchesSubtitle": "{total} ověřených poboček. Filtrujte podle lokality pro srovnání hodnocení a cen.",
+    "chainBranchesFilterProvince": "Provincie / město",
+    "chainBranchesFilterDistrict": "Okres / čtvrť",
+    "chainBranchesAllProvinces": "Všechny provincie ({count})",
+    "chainBranchesAllDistricts": "Všechny okresy",
+    "chainBranchesSortLabel": "Seřadit pobočky",
+    "chainBranchesSortRating": "Nejvyšší celkové hodnocení",
+    "chainBranchesSortReviews": "Nejvíce recenzí",
+    "chainBranchesSortExpert": "Nejvyšší hodnocení expertů",
+    "chainBranchesSortName": "Název A-Z",
+    "chainBranchesShowing": "Zobrazeno {from}-{to} z {total} poboček",
+    "chainBranchesEmpty": "Pro vybranou lokalitu nebyly nalezeny žádné pobočky.",
+    "chainBranchesResetLocation": "Zobrazit všechny pobočky",
+    "chainBranchesPrev": "Předchozí",
+    "chainBranchesNext": "Další",
+    "chainBranchesPageInfo": "Strana {page} z {totalPages}",
+    "chainBranchesLoading": "Načítání poboček...",
+    "chainBranchesError": "Pobočky se nyní nepodařilo načíst.",
+    "chainBranchesRetry": "Zkusit znovu",
+    "chainBranchesNoScore": "Zatím bez hodnocení"
   },
   "homePage": {
     "catDescSmartphones": "Filtrovat podle čipsetu, RAM/ROM, obnovovací frekvence Hz, baterie mAh a nabíjení W",
@@ -1922,7 +1959,8 @@
     "catDescRealEstateProjects": "Hodnocení bytových a rezidenčních projektů podle kvality stavby, právního stavu a developera",
     "catDescRealEstateDevelopers": "Žebříček developerů podle právní historie, termínů předání a kvality realizací",
     "catDescRealEstateContractors": "Hodnocení stavebních firem podle konstrukce, harmonogramu, bezpečnosti a záruky",
-    "catDescPropertyManagement": "Hodnocení správců budov podle bezpečnosti, transparentnosti fondu oprav a údržby"
+    "catDescPropertyManagement": "Hodnocení správců budov podle bezpečnosti, transparentnosti fondu oprav a údržby",
+    "catDescChains": "Hodnocení řetězců podle konzistence poboček, kvality, zákaznické péče a pokrytí"
   },
   "developers": {
     "seoTitle": "Dokumentace REST API v1 pro vývojáře | Rate.vn",
@@ -2405,6 +2443,11 @@
         "titleCount": "Recenze správců nemovitostí ({count, plural, one {# správce} few {# správci} other {# správců}}) | Rate.vn",
         "titleDefault": "Recenze společností pro správu nemovitostí | Rate.vn",
         "description": "Srovnejte správce bytových domů podle bezpečnosti, čistoty, finanční transparentnosti a technické údržby na Rate.vn."
+      },
+      "chains": {
+        "titleCount": "Žebříček značkových řetězců ({count, plural, one {# řetězec} few {# řetězce} other {# řetězců}}) | Rate.vn",
+        "titleDefault": "Žebříček značkových řetězců ve Vietnamu | Rate.vn",
+        "description": "Hodnocení více-pobočkových řetězců v gastronomii, hotelnictví, klinikách, fitness a vzdělávání na Rate.vn."
       }
     },
     "sortOptions": {
@@ -2809,6 +2852,13 @@
         "searchPlaceholder": "Hledat podle názvu správce nemovitostí...",
         "presets": {},
         "features": {}
+      },
+      "chains": {
+        "title": "Řetězce značek",
+        "subtitle": "Srovnejte značkové řetězce podle konzistence poboček, kvality služeb, péče a pokrytí",
+        "searchPlaceholder": "Hledat název řetězce...",
+        "presets": {},
+        "features": {}
       }
     },
     "page": {
@@ -2854,7 +2904,11 @@
       "nextPage": "Další stránka",
       "pageNumber": "Stránka {page}",
       "firstPage": "První stránka",
-      "removeFilterAria": "Odebrat filtr {label}"
+      "removeFilterAria": "Odebrat filtr {label}",
+      "chipSector": "Odvětví: {sector}",
+      "chipProvince": "Oblast: {province}",
+      "chipDistrict": "Okres: {district}",
+      "chainBranchesTag": "{count, plural, one {# pobočka} few {# pobočky} other {# poboček}}"
     },
     "toolbar": {
       "unratedText": "N/A",
@@ -2906,7 +2960,13 @@
       "rel_managed_by": "Správa nemovitostí",
       "rel_issued_by": "Vydavatel",
       "rel_part_of_chain": "Síť",
-      "rel_made_by": "Výrobce"
+      "rel_made_by": "Výrobce",
+      "sectorHeader": "Odvětví",
+      "allSectors": "Všechny řetězce",
+      "locationProvinceHeader": "Provincie / město",
+      "locationDistrictHeader": "Okres / čtvrť",
+      "allProvinces": "Všechny provincie",
+      "allDistricts": "Všechny okresy"
     }
   },
   "heroSearch": {

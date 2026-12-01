@@ -54,7 +54,8 @@
       "real-estate-projects": "Real estate projects",
       "real-estate-developers": "Developers",
       "real-estate-contractors": "Contractors",
-      "property-management": "Property management"
+      "property-management": "Property management",
+      "chains": "Chains"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, part of the DOS ecosystem. Spec comparisons, real price history and reviews from many stores.",
@@ -108,7 +109,8 @@
         "real-estate-projects": "Real estate projects",
         "real-estate-developers": "Real estate developers",
         "real-estate-contractors": "Construction contractors",
-        "property-management": "Property management"
+        "property-management": "Property management",
+        "chains": "Chain brands"
       },
       "bannerTitle": "Check the real price and filtered reviews before you buy",
       "bannerDesc": "Paste any Shopee, Lazada, or Tiki listing link or set a target price alert to avoid inflated fake sales.",
@@ -495,7 +497,9 @@
     "catRealEstateContractors": "Construction contractors",
     "catRealEstateContractorsUnit": "contractors",
     "catPropertyManagement": "Property management",
-    "catPropertyManagementUnit": "operators"
+    "catPropertyManagementUnit": "operators",
+    "catChains": "Chain brands",
+    "catChainsUnit": "chains"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Criterion scores from reviewers or experts",
@@ -679,7 +683,9 @@
     "tabRealEstateProjects": "Real estate projects",
     "tabRealEstateDevelopers": "Developers",
     "tabRealEstateContractors": "Contractors",
-    "tabPropertyManagement": "Property management"
+    "tabPropertyManagement": "Property management",
+    "catChains": "Chain brands",
+    "tabChains": "Chains"
   },
   "reviews": {
     "reviewsShowMore": "Show {count, plural, one {# more review} other {# more reviews}}",
@@ -989,7 +995,9 @@
     "pointCrit_security_hygiene": "Security & hygiene",
     "pointCrit_response_attitude": "Response & attitude",
     "pointCrit_financial_transparency": "Financial transparency",
-    "pointCrit_maintenance": "Technical maintenance"
+    "pointCrit_maintenance": "Technical maintenance",
+    "pointCrit_consistency": "Branch consistency",
+    "pointCrit_convenience": "Coverage & convenience"
   },
   "watchlist": {
     "metaTitle": "True price watchlist and drop alerts | Rate.vn",
@@ -1554,7 +1562,9 @@
     "metaTitleShortCurrency": "{name} - From {minPrice}",
     "metaDesc": "Compare {name} prices across {merchantCount} merchants, spot fake discounts in the price history and read filtered buyer reviews on Rate.vn.",
     "metaDescNoStock": "No store has the {name} ({brand}) in stock right now. See its price history to spot fake discounts and read real reviews (fake reviews filtered) on Rate.vn.",
+    "metaDescOrganization": "{name} reputation profile: user and expert ratings, verified reviews, and linked projects or branches on Rate.vn.",
     "ogDescNoStock": "No store has it in stock right now. See the standardized specs and the price history chart.",
+    "ogDescOrganization": "Explore verified reputation scores, filtered reviews, and linked projects or branches on Rate.vn.",
     "ogTitle": "{name} - Specs and true price history | Rate.vn",
     "ogDesc": "Best price from {minPrice} ₫. See the standardized specs and the price history chart.",
     "ogDescCurrency": "Best price from {minPrice}. See the standardized specs and the price history chart.",
@@ -1833,7 +1843,34 @@
     "relatedKpiCountLabel": "Linked projects",
     "relatedKpiAvgExpertLabel": "Avg expert score",
     "relatedKpiAvgUserLabel": "Avg user score",
-    "relatedKpiReviewsLabel": "Authentic reviews"
+    "relatedKpiReviewsLabel": "Authentic reviews",
+    "jumpNavChainBranches": "Branches ({count})",
+    "relatedTrackRecordChainHeading": "Branch track record summary for {name}",
+    "relatedKpiBranchCountLabel": "Linked branches"
+  },
+  "chainBranches": {
+    "chainBranchesEyebrow": "Branch network",
+    "chainBranchesHeading": "Branches of {name}",
+    "chainBranchesSubtitle": "{total} verified branches. Filter by location to compare branch scores and pricing.",
+    "chainBranchesFilterProvince": "Province / city",
+    "chainBranchesFilterDistrict": "District",
+    "chainBranchesAllProvinces": "All provinces ({count})",
+    "chainBranchesAllDistricts": "All districts",
+    "chainBranchesSortLabel": "Sort branches",
+    "chainBranchesSortRating": "Top overall rating",
+    "chainBranchesSortReviews": "Most reviewed",
+    "chainBranchesSortExpert": "Top expert score",
+    "chainBranchesSortName": "Name A-Z",
+    "chainBranchesShowing": "Showing {from}-{to} of {total} branches",
+    "chainBranchesEmpty": "No branches match the selected location.",
+    "chainBranchesResetLocation": "Show all branches",
+    "chainBranchesPrev": "Previous",
+    "chainBranchesNext": "Next",
+    "chainBranchesPageInfo": "Page {page} of {totalPages}",
+    "chainBranchesLoading": "Loading branches...",
+    "chainBranchesError": "Could not load branches right now.",
+    "chainBranchesRetry": "Try again",
+    "chainBranchesNoScore": "No reviews yet"
   },
   "homePage": {
     "catDescSmartphones": "Filter by chipset, RAM/ROM, refresh rate Hz, battery mAh & fast charge W",
@@ -1922,7 +1959,8 @@
     "catDescRealEstateProjects": "Compare residential projects by build quality, legal status, location, and linked developer",
     "catDescRealEstateDevelopers": "Rank real estate developers by legal track record, on-time handover, and project quality",
     "catDescRealEstateContractors": "Evaluate construction contractors by structural quality, schedule, safety, and warranty",
-    "catDescPropertyManagement": "Review property managers by security, financial transparency, and maintenance quality"
+    "catDescPropertyManagement": "Review property managers by security, financial transparency, and maintenance quality",
+    "catDescChains": "Compare chain brands by branch consistency, core quality, customer care, and coverage"
   },
   "developers": {
     "seoTitle": "REST API v1 docs for developers | Rate.vn",
@@ -2405,6 +2443,11 @@
         "titleCount": "Property management reviews ({count, plural, one {# company} other {# companies}}) | Rate.vn",
         "titleDefault": "Property management company reviews in Vietnam | Rate.vn",
         "description": "Compare residential property management companies by security, hygiene, response speed, financial transparency, and maintenance on Rate.vn."
+      },
+      "chains": {
+        "titleCount": "Chain brand rankings ({count, plural, one {# chain} other {# chains}}) | Rate.vn",
+        "titleDefault": "Chain brand rankings in Vietnam | Rate.vn",
+        "description": "Compare multi-branch chains across cafes, restaurants, hotels, clinics, gyms, spas, and English centers on Rate.vn."
       }
     },
     "sortOptions": {
@@ -2809,6 +2852,13 @@
         "searchPlaceholder": "Search by property management company...",
         "presets": {},
         "features": {}
+      },
+      "chains": {
+        "title": "Chain brands",
+        "subtitle": "Compare multi-branch brands by branch consistency, core quality, service, and coverage",
+        "searchPlaceholder": "Search chain brand name...",
+        "presets": {},
+        "features": {}
       }
     },
     "page": {
@@ -2854,7 +2904,11 @@
       "nextPage": "Next page",
       "pageNumber": "Page {page}",
       "firstPage": "First page",
-      "removeFilterAria": "Remove filter {label}"
+      "removeFilterAria": "Remove filter {label}",
+      "chipSector": "Sector: {sector}",
+      "chipProvince": "Area: {province}",
+      "chipDistrict": "District: {district}",
+      "chainBranchesTag": "{count, plural, one {# branch} other {# branches}}"
     },
     "toolbar": {
       "unratedText": "N/A",
@@ -2906,7 +2960,13 @@
       "rel_managed_by": "Property management",
       "rel_issued_by": "Issuer",
       "rel_part_of_chain": "Chain",
-      "rel_made_by": "Manufacturer"
+      "rel_made_by": "Manufacturer",
+      "sectorHeader": "Business sector",
+      "allSectors": "All chains",
+      "locationProvinceHeader": "Province / city",
+      "locationDistrictHeader": "District",
+      "allProvinces": "All provinces",
+      "allDistricts": "All districts"
     }
   },
   "heroSearch": {

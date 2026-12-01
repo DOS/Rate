@@ -129,3 +129,79 @@ export function applySidebarRelationToggle(
     params.delete(paramKey);
   }
 }
+
+const SIDEBAR_ADMIN_CODE_RE = /^[a-z0-9_-]{1,64}$/;
+const UNSAFE_SIDEBAR_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function sanitizeSidebarAdminCode(
+  raw: string | null | undefined
+): string | null {
+  if (typeof raw !== 'string') return null;
+  const clean = raw
+    .replace(/\p{Cc}+/gu, '')
+    .trim()
+    .toLowerCase();
+  if (
+    !clean ||
+    UNSAFE_SIDEBAR_KEYS.has(clean) ||
+    !SIDEBAR_ADMIN_CODE_RE.test(clean)
+  ) {
+    return null;
+  }
+  return clean;
+}
+
+/**
+ * Selects or clears `?province=<code>` and ALWAYS clears `?district` when
+ * switching or clearing provinces so cross-province district slugs never collide.
+ */
+export function applySidebarProvinceSelect(
+  params: URLSearchParams,
+  provinceCode: string | null
+): void {
+  const clean = sanitizeSidebarAdminCode(provinceCode);
+  const current = sanitizeSidebarAdminCode(params.get('province'));
+  params.delete('district');
+  if (!clean || clean === current) {
+    params.delete('province');
+  } else {
+    params.set('province', clean);
+  }
+}
+
+/**
+ * Selects or clears `?district=<code>` only when a province is currently active.
+ */
+export function applySidebarDistrictSelect(
+  params: URLSearchParams,
+  districtCode: string | null
+): void {
+  const currentProvince = sanitizeSidebarAdminCode(params.get('province'));
+  if (!currentProvince) {
+    params.delete('district');
+    return;
+  }
+  const clean = sanitizeSidebarAdminCode(districtCode);
+  const currentDistrict = sanitizeSidebarAdminCode(params.get('district'));
+  if (!clean || clean === currentDistrict) {
+    params.delete('district');
+  } else {
+    params.set('district', clean);
+  }
+}
+
+/**
+ * Selects or clears `?sector=<place-category-slug>` on `/chains`.
+ */
+export function applySidebarSectorSelect(
+  params: URLSearchParams,
+  sectorSlug: string | null
+): void {
+  const clean = sanitizeSidebarAdminCode(sectorSlug);
+  const current = sanitizeSidebarAdminCode(params.get('sector'));
+  if (!clean || clean === current) {
+    params.delete('sector');
+  } else {
+    params.set('sector', clean);
+  }
+}

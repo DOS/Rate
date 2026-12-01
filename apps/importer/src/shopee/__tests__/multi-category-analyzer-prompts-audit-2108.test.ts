@@ -300,8 +300,8 @@ describe('DOS/Rate#2108 review-ai-prompt v6-v8 exports, hints, and example align
     assert.equal(getRatingCriteriaVersion('cameras'), 7);
   });
 
-  it('provides criterion hints and valid checkReviewPoints examples across all 32 criteria categories', () => {
-    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 32);
+  it('provides criterion hints and valid checkReviewPoints examples across all 33 criteria categories', () => {
+    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 33);
 
     for (const slug of RATING_CRITERIA_ALL_CATEGORIES) {
       const criteria = getRatingCriteria(slug);

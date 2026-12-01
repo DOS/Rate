@@ -10,8 +10,11 @@ import {
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain';
 import {
-  formatPlaceLocationBadge,
+  formatPlaceLocationDisplay,
+  formatVietnamDistrictLabel,
+  formatVietnamProvinceLabel,
   resolveCardPricePair,
+  sanitizePlaceAdminCode,
 } from '@/lib/place-details';
 import type { Metadata } from 'next';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
@@ -20,16 +23,28 @@ import { IntentLink } from '@/components/elementary/IntentLink';
 import {
   getCachedCategoryDirectoryFacets,
   getCachedCategoryRelationFacets,
+  getCachedChainBranchCountsBatch,
+  getCachedChainSectorFacets,
   getCachedMasterPlaceDetailsBatch,
   getCachedMasterProducts,
+  getCachedPlaceLocationFacets,
   getCachedRatePlatformStats,
+  getChainItemIdsBySector,
   getItemCatalogPage,
   getItemIdsByRelationFilters,
+  getPlaceItemIdsByLocation,
   getCrossPlatformDealRadar,
   getMasterProducts,
   type MasterProductFilterParams,
 } from '@/server/rate';
-import { parseActiveRelationFilters } from '@/lib/item-relations';
+import {
+  EMPTY_PLACE_LOCATION_FACETS,
+  intersectItemIdFilters,
+} from '@/lib/chain-branches';
+import {
+  parseActiveRelationFilters,
+  sanitizeRelationCategorySlug,
+} from '@/lib/item-relations';
 import type { CanonicalCategorySlug } from '@/lib/rate-api';
 import { isPlainListing } from '@/lib/catalog-listing';
 import { absoluteUrl, SITE_URL } from '@/lib/seo';
@@ -538,6 +553,23 @@ export async function CategoryCatalogContent({
   >;
   const hasRelationFilter = activeRelationEntries.length > 0;
   const isOrganizationCatalog = isOrganizationCategorySlug(categorySlug);
+  const isPlaceCatalog = isPlaceCategorySlug(categorySlug);
+  const isChainCatalog = categorySlug === 'chains';
+  const activeProvince = isPlaceCatalog
+    ? sanitizePlaceAdminCode(
+        getSingleParam(rawSearch.province).trim().toLowerCase()
+      )
+    : null;
+  const rawDistrict = isPlaceCatalog
+    ? sanitizePlaceAdminCode(
+        getSingleParam(rawSearch.district).trim().toLowerCase()
+      )
+    : null;
+  // District slugs collide across provinces; ignore district unless province is selected.
+  const activeDistrict = activeProvince ? rawDistrict : null;
+  const activeSector = isChainCatalog
+    ? sanitizeRelationCategorySlug(getSingleParam(rawSearch.sector)) || null
+    : null;
 
   const visibleSortOptions = isOrganizationCatalog
     ? SORT_OPTIONS.filter(
@@ -556,14 +588,32 @@ export async function CategoryCatalogContent({
     label: t(`sortOptions.${matchedSort ? matchedSort.value : 'default'}`),
   };
 
-  const relationMatchedItemIds = hasRelationFilter
-    ? await getItemIdsByRelationFilters(activeRelationFilters)
-    : undefined;
+  const [relationMatchedItemIds, locationMatchedItemIds, sectorMatchedItemIds] =
+    await Promise.all([
+      hasRelationFilter
+        ? getItemIdsByRelationFilters(activeRelationFilters)
+        : Promise.resolve(undefined),
+      isPlaceCatalog && activeProvince
+        ? getPlaceItemIdsByLocation(
+            categorySlug,
+            activeProvince,
+            activeDistrict
+          )
+        : Promise.resolve(undefined),
+      isChainCatalog && activeSector
+        ? getChainItemIdsBySector(activeSector)
+        : Promise.resolve(undefined),
+    ]);
+  const combinedItemIds = intersectItemIdFilters(
+    relationMatchedItemIds,
+    locationMatchedItemIds,
+    sectorMatchedItemIds
+  );
 
   const filterParams: MasterProductFilterParams = {
     categorySlug,
     brands: activeBrands.length > 0 ? activeBrands : undefined,
-    itemIds: relationMatchedItemIds,
+    itemIds: combinedItemIds,
     search: q || undefined,
     minPrice: minPrice > 0 ? minPrice : undefined,
     maxPrice: maxPrice > 0 ? maxPrice : undefined,
@@ -593,39 +643,63 @@ export async function CategoryCatalogContent({
     isPlainListing(params)
       ? getCachedMasterProducts(params)
       : getMasterProducts(params);
-  const [facets, relationFacets, pageRows, categoryDealRadar] =
-    await Promise.all([
-      getCachedCategoryDirectoryFacets(categorySlug),
-      getCachedCategoryRelationFacets(categorySlug).catch(() => []),
-      // RATE_ITEM_MODEL on: one card per Item, so the page is cut after
-      // grouping every matching variant (DOS/Rate#1155); off: as before.
-      getItemCatalogPage(
-        (offset, limit) => readVariants({ ...filterParams, limit, offset }),
-        filterParams.offset ?? 0,
-        filterParams.limit ?? CATALOG_PAGE_SIZE + 1,
-        filterParams.sort
-      ).then((itemRows) => itemRows ?? readVariants(filterParams)),
-      isOrganizationCatalog || isPlaceCategorySlug(categorySlug)
-        ? Promise.resolve(null)
-        : getCrossPlatformDealRadar({
-            categorySlug: categorySlug as CanonicalCategorySlug,
-            // Max page size: card badges and exports need a signal for EVERY product,
-            // the feed strips below slice their own top entries.
-            limit: 50,
-          }),
-    ]);
+  const [
+    facets,
+    relationFacets,
+    locationFacets,
+    sectorFacets,
+    pageRows,
+    categoryDealRadar,
+    tNav,
+    tDetail,
+    platformStats,
+  ] = await Promise.all([
+    getCachedCategoryDirectoryFacets(categorySlug),
+    getCachedCategoryRelationFacets(categorySlug).catch(() => []),
+    isPlaceCatalog
+      ? getCachedPlaceLocationFacets(categorySlug, activeProvince).catch(
+          () => EMPTY_PLACE_LOCATION_FACETS
+        )
+      : Promise.resolve(EMPTY_PLACE_LOCATION_FACETS),
+    isChainCatalog
+      ? getCachedChainSectorFacets().catch(() => [])
+      : Promise.resolve([]),
+    // RATE_ITEM_MODEL on: one card per Item, so the page is cut after
+    // grouping every matching variant (DOS/Rate#1155); off: as before.
+    getItemCatalogPage(
+      (offset, limit) => readVariants({ ...filterParams, limit, offset }),
+      filterParams.offset ?? 0,
+      filterParams.limit ?? CATALOG_PAGE_SIZE + 1,
+      filterParams.sort
+    ).then((itemRows) => itemRows ?? readVariants(filterParams)),
+    isOrganizationCatalog || isPlaceCatalog
+      ? Promise.resolve(null)
+      : getCrossPlatformDealRadar({
+          categorySlug: categorySlug as CanonicalCategorySlug,
+          // Max page size: card badges and exports need a signal for EVERY product,
+          // the feed strips below slice their own top entries.
+          limit: 50,
+        }),
+    getTranslations({ locale, namespace: 'rate.nav' }),
+    getTranslations({ locale, namespace: 'productDetail' }),
+    getCachedRatePlatformStats().catch(() => null),
+  ]);
 
   const hasNextPage = pageRows.length > CATALOG_PAGE_SIZE;
   const products = pageRows.slice(0, CATALOG_PAGE_SIZE);
-  const placeMasterIds = isPlaceCategorySlug(categorySlug)
+  const placeMasterIds = isPlaceCatalog
     ? products.map((p) => p.id)
     : products.filter((p) => p.entity_type === 'place').map((p) => p.id);
-  const placeDetailsByMaster =
+  const [placeDetailsByMaster, chainBranchCounts] = await Promise.all([
     placeMasterIds.length > 0
-      ? await getCachedMasterPlaceDetailsBatch(placeMasterIds).catch(
-          () => new Map()
-        )
-      : new Map();
+      ? getCachedMasterPlaceDetailsBatch(placeMasterIds).catch(() => new Map())
+      : Promise.resolve(new Map()),
+    isChainCatalog && products.length > 0
+      ? getCachedChainBranchCountsBatch(
+          products.map((p) => catalogRowSlug(p))
+        ).catch((): Record<string, number> => Object.create(null))
+      : Promise.resolve<Record<string, number>>(Object.create(null)),
+  ]);
   const pageHref = (target: number) =>
     buildFilterHref(basePath, rawSearch, {
       page: target > 1 ? String(target) : null,
@@ -670,6 +744,10 @@ export async function CategoryCatalogContent({
     facets.brands.map((b) => b.name)
   );
   const schema = localizeCategoryFilterSchema(baseSchema, t);
+  const clearFiltersHref =
+    categorySlug !== defaultCategorySlug
+      ? `${basePath}?category=${categorySlug}`
+      : basePath;
 
   // Build dismissible active filter tags matching grid-layout-01 `.alert.tag-alert`
   const activeChips: ActiveFilterChip[] = [];
@@ -793,13 +871,48 @@ export async function CategoryCatalogContent({
     }
   }
 
+  if (activeSector) {
+    const sectorFacetMatch = sectorFacets.find(
+      (s) => s.sector_slug === activeSector
+    );
+    const sectorLabel =
+      locale !== 'vi' && isCanonicalCategorySlug(activeSector)
+        ? tNav(activeSector)
+        : sectorFacetMatch?.sector_name || activeSector;
+    activeChips.push({
+      id: 'sector',
+      label: t('page.chipSector', { sector: sectorLabel }),
+      removeHref: buildFilterHref(basePath, rawSearch, { sector: null }),
+    });
+  }
+
+  if (activeProvince) {
+    activeChips.push({
+      id: 'province',
+      label: t('page.chipProvince', {
+        province:
+          formatVietnamProvinceLabel(activeProvince, locale) ?? activeProvince,
+      }),
+      removeHref: buildFilterHref(basePath, rawSearch, {
+        province: null,
+        district: null,
+      }),
+    });
+  }
+
+  if (activeDistrict) {
+    activeChips.push({
+      id: 'district',
+      label: t('page.chipDistrict', {
+        district:
+          formatVietnamDistrictLabel(activeDistrict, locale) ?? activeDistrict,
+      }),
+      removeHref: buildFilterHref(basePath, rawSearch, { district: null }),
+    });
+  }
+
   // Breadcrumb and a summary ItemList of the listed products, the form Google
   // reads on list pages (DOS/Rate#750).
-  const [tNav, tDetail, platformStats] = await Promise.all([
-    getTranslations({ locale, namespace: 'rate.nav' }),
-    getTranslations({ locale, namespace: 'productDetail' }),
-    getCachedRatePlatformStats().catch(() => null),
-  ]);
   const categoryCountBySlug = new Map(
     (platformStats?.categoriesWithCounts ?? []).map((cat) => [
       cat.slug,
@@ -977,6 +1090,23 @@ export async function CategoryCatalogContent({
                       value={values.join(',')}
                     />
                   ))}
+                  {activeSector && (
+                    <input type="hidden" name="sector" value={activeSector} />
+                  )}
+                  {activeProvince && (
+                    <input
+                      type="hidden"
+                      name="province"
+                      value={activeProvince}
+                    />
+                  )}
+                  {activeDistrict && (
+                    <input
+                      type="hidden"
+                      name="district"
+                      value={activeDistrict}
+                    />
+                  )}
                   <div className="row gx-lg-2 gx-md-2 gx-3 gy-sm-2 gy-2 align-items-center">
                     <div className="col-xl-9 col-lg-8 col-md-12">
                       <div className="row gx-lg-2 gx-md-2 gx-3 gy-sm-2 gy-2">
@@ -1068,6 +1198,8 @@ export async function CategoryCatalogContent({
                     categories={visibleSidebarCategories}
                     brandFacets={facets.brands}
                     relationFacets={relationFacets}
+                    locationFacets={locationFacets}
+                    sectorFacets={sectorFacets}
                   />
                 </Suspense>
               </div>
@@ -1098,11 +1230,7 @@ export async function CategoryCatalogContent({
 
                         <div className="clearList ms-2">
                           <Link
-                            href={
-                              categorySlug !== defaultCategorySlug
-                                ? `${basePath}?category=${categorySlug}`
-                                : basePath
-                            }
+                            href={clearFiltersHref}
                             className="fw-medium text-primary text-md"
                           >
                             {t('page.clearAllBtn')}
@@ -1197,6 +1325,52 @@ export async function CategoryCatalogContent({
                   </div>
                 </div>
 
+                {isChainCatalog && sectorFacets.length > 0 && (
+                  <div
+                    className="d-flex align-items-center flex-wrap gap-2 mb-4"
+                    data-testid="chains-sector-strip"
+                  >
+                    <Button
+                      size="sm"
+                      variant={!activeSector ? 'primary' : 'outline'}
+                      asChild
+                    >
+                      <Link
+                        href={buildFilterHref(basePath, rawSearch, {
+                          sector: null,
+                        })}
+                      >
+                        {t('sidebar.allSectors')}
+                      </Link>
+                    </Button>
+                    {sectorFacets.map((sector) => {
+                      const active = activeSector === sector.sector_slug;
+                      const sectorLabel =
+                        locale !== 'vi' &&
+                        isCanonicalCategorySlug(sector.sector_slug)
+                          ? tNav(sector.sector_slug)
+                          : sector.sector_name;
+                      return (
+                        <Button
+                          key={sector.sector_slug}
+                          size="sm"
+                          variant={active ? 'primary' : 'outline'}
+                          asChild
+                        >
+                          <Link
+                            href={buildFilterHref(basePath, rawSearch, {
+                              sector: active ? null : sector.sector_slug,
+                            })}
+                          >
+                            {sectorLabel} (
+                            {formatNumber(sector.chain_count, locale)})
+                          </Link>
+                        </Button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 {(() => {
                   const slimToolbarProducts = products.map(withoutSpecSheet);
                   return (
@@ -1237,7 +1411,7 @@ export async function CategoryCatalogContent({
                     <div className="d-flex justify-content-center flex-wrap gap-2">
                       {activeChips.length > 0 && (
                         <Button variant="primary" size="sm" wrap asChild>
-                          <Link href={basePath}>
+                          <Link href={clearFiltersHref}>
                             {t('page.resetFiltersBtn')}
                           </Link>
                         </Button>
@@ -1286,12 +1460,27 @@ export async function CategoryCatalogContent({
                       const placeSummary =
                         placeDetailsByMaster.get(item.id) ?? null;
                       const placeLocTag = placeSummary
-                        ? formatPlaceLocationBadge(
+                        ? formatPlaceLocationDisplay(
                             placeSummary.district_code,
-                            placeSummary.province_code
+                            placeSummary.province_code,
+                            locale
                           )
                         : null;
+                      const chainSlugKey =
+                        catalogRowSlug(storedItem).toLowerCase();
+                      const chainBranchCount =
+                        isChainCatalog &&
+                        Object.hasOwn(chainBranchCounts, chainSlugKey)
+                          ? (chainBranchCounts[chainSlugKey] ?? 0)
+                          : 0;
                       const tags = [
+                        ...(chainBranchCount > 0
+                          ? [
+                              t('page.chainBranchesTag', {
+                                count: chainBranchCount,
+                              }),
+                            ]
+                          : []),
                         ...(placeSummary?.price_tier
                           ? [placeSummary.price_tier]
                           : []),

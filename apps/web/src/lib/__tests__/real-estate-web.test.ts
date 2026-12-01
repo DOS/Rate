@@ -67,7 +67,7 @@ async function main() {
   console.warn('🧪 Real Estate & Related Items web UI suite (DOS/Rate#2082)');
 
   // 1. Canonical category sets & entity classification.
-  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 31);
+  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 32);
   assert.deepEqual(
     [...REAL_ESTATE_PLACE_CATEGORY_SLUGS],
     ['real-estate-projects']

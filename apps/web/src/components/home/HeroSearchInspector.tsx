@@ -284,6 +284,8 @@ function renderHeroCategoryIcon(categorySlug: string) {
       return <BsHammer {...props} />;
     case 'property-management':
       return <BsClipboardCheck {...props} />;
+    case 'chains':
+      return <BsShop {...props} />;
     default:
       return <BsCpu {...props} />;
   }

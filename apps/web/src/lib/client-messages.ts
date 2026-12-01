@@ -19,6 +19,17 @@ const PRICE_WATCH_BUTTON_PICKS = [
   'watchlist.saveTargetBtn',
 ] as const;
 
+const PRODUCT_DETAIL_PICKS = [
+  'productDetail',
+  // Sale-state labels of a size loaded on demand (DOS/Rate#1285).
+  'saleState',
+  'reviews',
+  'analyzerCopy',
+  'priceVerdict',
+  // Only PriceWatchButton keys; keep /watchlist combo optimizer strings off product HTML (#1883).
+  ...PRICE_WATCH_BUTTON_PICKS,
+] as const;
+
 export const CLIENT_MESSAGE_SCOPES = {
   // Navbar, error boundary, compare tray and the quick compare / watch / price
   // signal controls that appear on most pages.
@@ -35,16 +46,9 @@ export const CLIENT_MESSAGE_SCOPES = {
   home: ['heroSearch', 'priceVerdict'],
   contact: ['staticPages.quarantine*', 'heroSearch', 'priceVerdict'],
   catalog: ['catalog.sidebar', 'catalog.toolbar', 'catalog.schemas'],
-  productDetail: [
-    'productDetail',
-    // Sale-state labels of a size loaded on demand (DOS/Rate#1285).
-    'saleState',
-    'reviews',
-    'analyzerCopy',
-    'priceVerdict',
-    // Only PriceWatchButton keys; keep /watchlist combo optimizer strings off product HTML (#1883).
-    ...PRICE_WATCH_BUTTON_PICKS,
-  ],
+  productDetail: [...PRODUCT_DETAIL_PICKS],
+  // Include paginated branch directory strings only on chain detail pages.
+  chainDetail: [...PRODUCT_DETAIL_PICKS, 'chainBranches'],
   compare: ['compare'],
   deals: ['deals'],
   leaderboard: ['leaderboard'],

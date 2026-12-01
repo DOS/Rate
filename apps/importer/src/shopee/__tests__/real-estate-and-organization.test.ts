@@ -103,8 +103,8 @@ function createMockDb(handler: (call: DbCall) => Result | undefined) {
 }
 
 describe('Real Estate categories & organization entity_type (DOS/Rate#2082)', () => {
-  it('registers all 4 Real Estate slugs in canonical, place, organization, and sizeless sets', () => {
-    assert.equal(CANONICAL_CATEGORY_SLUGS.size, 31);
+  it('registers all 4 Real Estate slugs + chains in canonical, place, organization, and sizeless sets', () => {
+    assert.equal(CANONICAL_CATEGORY_SLUGS.size, 32);
     assert.deepEqual([...REAL_ESTATE_PLACE_CATEGORY_SLUGS], ['real-estate-projects']);
     assert.deepEqual([...REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS].sort(), [
       'property-management',
@@ -129,6 +129,11 @@ describe('Real Estate categories & organization entity_type (DOS/Rate#2082)', ()
     assert.equal(ORGANIZATION_CATEGORY_SLUGS.has('real-estate-developers'), true);
     assert.equal(ORGANIZATION_CATEGORY_SLUGS.has('real-estate-contractors'), true);
     assert.equal(ORGANIZATION_CATEGORY_SLUGS.has('property-management'), true);
+    assert.equal(ORGANIZATION_CATEGORY_SLUGS.has('chains'), true);
+    assert.equal(CANONICAL_CATEGORY_SLUGS.has('chains'), true);
+    assert.equal(SIZELESS_CATEGORY_SLUGS.has('chains'), true);
+    assert.equal(EXPLICIT_KEY_CATEGORY_SLUGS.has('chains'), true);
+    assert.equal(WAVE_E_CATEGORY_SLUGS.has('chains'), true);
   });
 
   it('normalizes real-estate-projects as entity_type=place and supports explicit unit variants', () => {
