@@ -603,8 +603,8 @@ async function runCoreArchitectureSuite() {
     jreviewsSrc.includes('criteriaAverages') &&
       jreviewsSrc.includes('searchKeyword') &&
       jreviewsSrc.includes('starFilter') &&
-      jreviewsSrc.includes('rate-scoreboard-dark'),
-    'JReviewsSection.tsx must include 5-criteria breakdown, keyword search, star filter, and DESIGN.md v3.0 scoreboard'
+      jreviewsSrc.includes('rate-rv-summary'),
+    'JReviewsSection.tsx must include 5-criteria breakdown, keyword search, star filter, and the compact summary card (DOS/Rate#2064)'
   );
 
   const merchantExplorerSrc = fs.readFileSync(

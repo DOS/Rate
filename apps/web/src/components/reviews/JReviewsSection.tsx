@@ -109,10 +109,13 @@ import {
   formatPercent,
   formatPlainNumber,
 } from '@/lib/locale-format';
-import { formatRatingValue, roundScore } from '@/lib/rating-display';
+import {
+  displayRating,
+  formatRatingValue,
+  roundScore,
+} from '@/lib/rating-display';
 import {
   formatCitationMonthYear,
-  formatCitationRawScore,
   sanitizeCitationUrl,
   type ExpertCitationItem,
 } from '@/lib/expert-citations';
@@ -202,6 +205,18 @@ function ownCriterionValue(
     : undefined;
 }
 
+/**
+ * The criteria list a review was written with. `getRatingCriteria` takes only
+ * a category on this branch; once it takes the review's `criteria_version`
+ * (DOS/Rate#2071) the version passed here selects the list, so an old review
+ * keeps its own criterion labels. A one-parameter function is assignable to
+ * this type, so nothing else changes until then.
+ */
+const getVersionedRatingCriteria: (
+  categorySlug: string | null | undefined,
+  criteriaVersion?: number | null
+) => ReturnType<typeof getRatingCriteria> = getRatingCriteria;
+
 function normalizeCategorySlug(
   value: string | null | undefined
 ): string | null {
@@ -215,7 +230,8 @@ function normalizeCategorySlug(
 
 /**
  * Normalizes a review's stored `criteria_ratings` for a product category:
- * - Canonical `getRatingCriteria(categorySlug)` keys take precedence.
+ * - Canonical `getRatingCriteria(categorySlug, criteriaVersion)` keys take
+ *   precedence, so a review keeps the list it was written with.
  * - Legacy v1 keys (`screen`, `performance`, `camera`, `battery`, `value`) map
  *   via `mapLegacyPointCriterionKey` only when the target canonical key is not
  *   already rated on the same review (never double-counting) and are dropped
@@ -225,7 +241,8 @@ function normalizeCategorySlug(
  */
 export function normalizeReviewCriteriaRatings(
   categorySlug: string | null | undefined,
-  rawRatings: unknown
+  rawRatings: unknown,
+  criteriaVersion?: number | null
 ): Partial<Record<RatingCriterionKey, number>> {
   if (
     !rawRatings ||
@@ -236,7 +253,10 @@ export function normalizeReviewCriteriaRatings(
   }
   const record = rawRatings as Record<string, unknown>;
   const cleanCategory = normalizeCategorySlug(categorySlug);
-  const categoryCriteria = getRatingCriteria(cleanCategory);
+  const categoryCriteria = getVersionedRatingCriteria(
+    cleanCategory,
+    criteriaVersion
+  );
   const canonicalKeys = new Set<string>(categoryCriteria.map((c) => c.key));
   const out: Partial<Record<RatingCriterionKey, number>> = {};
 
@@ -998,7 +1018,8 @@ export default function JReviewsSection({
       weight: r.helpfulness_weight,
       ratings: normalizeReviewCriteriaRatings(
         effectiveCategorySlug,
-        r.criteria_ratings
+        r.criteria_ratings,
+        r.criteria_version
       ),
     }));
 
@@ -1972,12 +1993,25 @@ export default function JReviewsSection({
     URL.revokeObjectURL(url);
   };
 
+  // The compact summary card (DOS/Rate#2064): one card when anything is
+  // rated, one muted line when nothing is.
+  const overallStars = displayRating(liveScores.overall);
+  const hasSummaryData =
+    overallStars != null ||
+    displayRating(liveScores.bayesianUser) != null ||
+    displayRating(liveScores.expert) != null ||
+    effectiveStarCounts.total > 0 ||
+    safeExpertCitations.length > 0;
+  const summaryCriteria = liveScores.criteriaAverages.filter(
+    (crit) => crit.score != null || availablePointCriteria.has(crit.key)
+  );
+
   return (
-    <Card id="jreviews-section" className="p-md-5 p-4 shadow-sm">
+    <Card id="jreviews-section" className="p-md-4 p-3 shadow-sm">
       {/* Header */}
-      <div className="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center mb-4 gap-3">
+      <div className="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center rate-rv-header mb-3 gap-2">
         <div>
-          <h2 className="h4 fw-bold d-flex align-items-center mb-1 gap-2">
+          <h2 className="h4 fw-bold d-flex align-items-center mb-0 gap-2">
             <BsStarFill aria-hidden="true" className="text-warning" />{' '}
             {t('sectionHeading')}
           </h2>
@@ -2258,365 +2292,342 @@ export default function JReviewsSection({
         </div>
       )}
 
-      {/* 1. JReviews Dual Rating Scoreboard (DESIGN.md v3.0) */}
-      <div className="row g-3 mb-4">
-        {/* Overall Combined Score */}
-        <div className="col-md-4 col-12">
-          <div className="rate-scoreboard-dark d-flex flex-column justify-content-between h-100 p-4">
-            <div>
-              <div className="text-uppercase small fw-bold text-white-50 mb-1">
-                {t('overallScoreTitle')}
-              </div>
-              <div className="my-2">
-                <StarRating
-                  value={liveScores.overall}
-                  size="lg"
-                  testId="jreviews-overall-score"
-                />
-              </div>
-            </div>
-            <div className="small text-white-50 border-top border-secondary border-opacity-25 mt-2 pt-2">
-              {t(blendNoteKey(liveScores.blendMode))}
-            </div>
-          </div>
-        </div>
-
-        {/* Weighted Authentic User Score */}
-        <div className="col-md-4 col-12">
-          <Card className="d-flex flex-column justify-content-between h-100 p-4">
-            <div>
-              <div className="text-uppercase small fw-bold text-primary mb-1">
-                {t('authenticUserScoreTitle')}
-              </div>
-              {/* No fading for thin data: the confidence badge below says
-              so, and faded text fails contrast (DOS/Rate#1528). */}
-              <div className="my-2">
-                <StarRating
-                  value={liveScores.bayesianUser}
-                  count={
-                    liveScores.bayesianUser != null && counts.authentic > 0
-                      ? counts.authentic
-                      : null
-                  }
-                  size="lg"
-                  testId="jreviews-user-score"
-                  // How the score is computed, kept as a tooltip (DOS/Rate#1528).
-                  title={
-                    counts.authentic > 0
-                      ? t('basedOnAuthenticReviews', {
-                          count: counts.authentic,
-                          // The cs decimal comma, as avgScore (DOS/Rate#1411).
-                          weightSum: formatPlainNumber(
-                            liveScores.userWeightSum,
-                            locale
-                          ),
-                          avgScore:
-                            liveScores.user != null
-                              ? formatRatingValue(liveScores.user, locale, 2)
-                              : 'N/A',
-                        })
-                      : undefined
-                  }
-                />
-              </div>
-            </div>
-            <div className="d-flex border-top mt-2 flex-wrap gap-2 pt-2">
-              <Badge
-                variant={
-                  liveScores.confidenceTier === 'high' ||
-                  liveScores.confidenceTier === 'medium'
-                    ? 'brand'
-                    : liveScores.confidenceTier === 'low'
-                      ? 'warning'
-                      : 'secondary'
-                }
-                title={t('bayesianConfidenceTooltip', {
-                  pct: formatPlainNumber(
-                    Math.round(liveScores.bayesianConfidence * 100),
-                    locale
-                  ),
-                })}
-              >
-                <BsBarChart aria-hidden="true" />
-                {liveScores.confidenceLabel} (
-                {formatPercent(
-                  Math.round(liveScores.bayesianConfidence * 100),
-                  locale
-                )}
-                )
-              </Badge>
-              {counts.ignored > 0 && (
-                <Badge variant="danger">
-                  {t('blockedSeedingBadge', { count: counts.ignored })}
-                </Badge>
-              )}
-            </div>
-          </Card>
-        </div>
-
-        {/* Expert Review Score */}
-        <div className="col-md-4 col-12">
-          <Card className="d-flex flex-column justify-content-between h-100 p-4">
-            <div>
-              <div className="d-flex justify-content-between align-items-center mb-1 gap-2">
-                <span className="text-uppercase small fw-bold text-dark">
-                  {t('expertLabScoreTitle')}
-                </span>
-                {safeExpertCitations.length > 0 ? (
-                  <Badge
-                    variant="secondary"
-                    data-testid="expert-sources-count-badge"
-                  >
-                    {t('expertSourcesCountBadge', {
-                      count: safeExpertCitations.length,
-                    })}
-                  </Badge>
-                ) : liveScores.expert == null ? (
-                  <Badge variant="secondary">{t('expertPendingShort')}</Badge>
-                ) : null}
-              </div>
-              {liveScores.expert != null || safeExpertCitations.length > 0 ? (
-                <>
-                  {liveScores.expert != null && (
-                    <>
-                      <div className="d-flex align-items-baseline my-2 gap-2">
-                        {/* On 10, as the scoreboard above shows it. */}
-                        <span className="display-6 fw-bold text-dark font-monospace">
-                          {formatRatingValue(liveScores.expert * 2, locale, 1)}
-                        </span>
-                        <span className="text-muted small">/10</span>
-                      </div>
-                      {expertReviewSummary ? (
-                        <div className="small text-secondary">
-                          <span lang={contentLang(expertReviewSummary, locale)}>
-                            {expertReviewSummary}
-                          </span>
-                        </div>
-                      ) : safeExpertCitations.length === 0 ? (
-                        <div className="small text-secondary">
-                          {t('defaultExpertSummary')}
-                        </div>
-                      ) : null}
-                    </>
-                  )}
-                  {safeExpertCitations.length > 0 && (
-                    <ul
-                      className={`list-unstyled ${liveScores.expert != null ? 'border-top pt-2' : ''} mt-2 mb-0 d-flex flex-column gap-2`}
-                      data-testid="expert-citations-list"
+      {/* 1. One compact summary card (DOS/Rate#2064), like the JReviews and
+          Trustpilot boxes: overall stars, buyer and expert as star rows, a
+          5..1 histogram and the criteria. Every rating is stars on a
+          5-star scale, the expert one included (JOY, 2026-12-01). */}
+      {hasSummaryData ? (
+        <section
+          className="rate-rv-summary mb-3"
+          aria-label={t('summaryAria')}
+          data-testid="review-summary"
+        >
+          <div className="rate-rv-summary-main">
+            <div className="rate-rv-overall">
+              <div className="rate-rv-big d-flex align-items-baseline gap-1">
+                {overallStars != null && (
+                  <>
+                    <span
+                      className="rate-rv-big-num"
+                      data-testid="jreviews-overall-value"
                     >
-                      {safeExpertCitations.slice(0, 5).map((citation) => {
-                        const rawScoreLabel = formatCitationRawScore(
-                          citation.rawScore,
-                          citation.rawScaleMax,
-                          locale
-                        );
-                        const monthYear = formatCitationMonthYear(
-                          citation.publishedAt
-                        );
-                        return (
-                          <li
-                            key={citation.id}
-                            className="d-flex justify-content-between align-items-start gap-2 small"
-                            data-testid={`expert-citation-row-${citation.sourceSlug}`}
-                          >
-                            <div className="min-w-0">
-                              <div className="fw-semibold text-dark text-truncate">
-                                {citation.sourceName}
-                              </div>
-                              <div className="text-muted d-flex flex-wrap align-items-center gap-1">
-                                {rawScoreLabel && (
-                                  <span>
-                                    {t('expertSourceRawLabel', {
-                                      score: rawScoreLabel,
-                                    })}
-                                  </span>
-                                )}
-                                {rawScoreLabel && monthYear && (
-                                  <span aria-hidden="true">·</span>
-                                )}
-                                {monthYear && <span>{monthYear}</span>}
-                              </div>
-                            </div>
-                            <div className="d-flex flex-column align-items-end flex-shrink-0">
-                              <span className="fw-semibold text-dark font-monospace">
-                                {formatRatingValue(
-                                  citation.normalizedScore10,
-                                  locale,
-                                  1
-                                )}
-                                /10
-                              </span>
-                              <a
-                                href={citation.sourceUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                aria-label={`${t('expertSourceLinkLabel')} - ${citation.sourceName}`}
-                                className="text-primary text-decoration-none fw-medium d-inline-flex align-items-center gap-1"
-                              >
-                                {t('expertSourceLinkLabel')}
-                                <span aria-hidden="true">↗</span>
-                              </a>
-                            </div>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
-                </>
-              ) : (
-                <p className="text-muted small mt-3 mb-0">
-                  {t('updatingLabTestsTitle')}
+                      {formatRatingValue(overallStars, locale, 1)}
+                    </span>
+                    <span className="rate-rv-big-den">/ 5</span>
+                  </>
+                )}
+              </div>
+              <StarRating
+                value={liveScores.overall}
+                size="md"
+                className="rate-stars-bare"
+                emptyLabel={t('notAvailableShort')}
+                testId="jreviews-overall-score"
+              />
+              {effectiveStarCounts.total > 0 && (
+                <div className="rate-rv-count small text-secondary">
+                  {t('summaryReviewCount', {
+                    count: effectiveStarCounts.total,
+                  })}
+                </div>
+              )}
+
+              <div className="rate-rv-rows">
+                <div className="rate-rv-row" data-testid="review-summary-buyer">
+                  <span className="rate-rv-row-label">
+                    {t('authenticUserScoreTitle')}
+                  </span>
+                  <StarRating
+                    value={liveScores.bayesianUser}
+                    count={
+                      liveScores.bayesianUser != null && counts.authentic > 0
+                        ? counts.authentic
+                        : null
+                    }
+                    size="sm"
+                    emptyLabel={t('notAvailableShort')}
+                    testId="jreviews-user-score"
+                    // How the score is computed, kept as a tooltip (DOS/Rate#1528).
+                    title={
+                      counts.authentic > 0
+                        ? t('basedOnAuthenticReviews', {
+                            count: counts.authentic,
+                            // The cs decimal comma, as avgScore (DOS/Rate#1411).
+                            weightSum: formatPlainNumber(
+                              liveScores.userWeightSum,
+                              locale
+                            ),
+                            avgScore:
+                              liveScores.user != null
+                                ? formatRatingValue(liveScores.user, locale, 2)
+                                : 'N/A',
+                          })
+                        : undefined
+                    }
+                  />
+                </div>
+                <div
+                  className="rate-rv-row"
+                  data-testid="review-summary-expert"
+                >
+                  <span className="rate-rv-row-label">
+                    {t('expertLabScoreTitle')}
+                  </span>
+                  {/* The expert score is stored 0-10 and kept 0-5 here, so it
+                      prints as stars like the buyer rating, never as x/10. */}
+                  <StarRating
+                    value={liveScores.expert}
+                    count={
+                      liveScores.expert != null && counts.expert > 0
+                        ? counts.expert
+                        : null
+                    }
+                    size="sm"
+                    emptyLabel={t('expertPendingShort')}
+                    testId="jreviews-expert-score"
+                  />
+                </div>
+              </div>
+
+              {expertReviewSummary && liveScores.expert != null && (
+                <p
+                  className="rate-rv-expert-note small text-secondary mb-0"
+                  title={expertReviewSummary}
+                >
+                  <span lang={contentLang(expertReviewSummary, locale)}>
+                    {expertReviewSummary}
+                  </span>
                 </p>
               )}
-            </div>
-            {counts.expert > 0 && (
-              <div className="small text-muted border-top mt-2 pt-2">
-                {t('expertReviewsCountNote', { count: counts.expert })}
-              </div>
-            )}
-          </Card>
-        </div>
-      </div>
-
-      {/* 1a. 5-to-1 Star Rating Histogram */}
-      <Card
-        className="p-md-4 mb-4 p-3"
-        data-testid="review-star-histogram"
-        role="group"
-        aria-label={t('starHistogramHeading')}
-      >
-        <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-          <span className="small fw-bold text-uppercase text-secondary">
-            {t('starHistogramHeading')}
-          </span>
-          <span className="small text-muted">
-            {t('starHistogramTotal', {
-              count: formatNumber(effectiveStarCounts.total, locale),
-            })}
-          </span>
-        </div>
-        <div className="d-flex flex-column gap-2">
-          {STAR_TIERS_DESC.map((star) => {
-            const count = effectiveStarCounts[star];
-            const total = effectiveStarCounts.total;
-            const pct = total > 0 ? Math.round((count / total) * 100) : 0;
-            const isSelected = starFilter === star;
-            const isZero = count === 0;
-            return (
-              <button
-                key={star}
-                type="button"
-                aria-pressed={isSelected}
-                data-testid={`review-star-histogram-btn-${star}`}
-                onClick={() =>
-                  handleSelectStarFilter(isSelected ? 'all' : star)
-                }
-                className={`rate-star-hist-btn${isSelected ? ' is-selected' : ''}${isZero ? ' is-empty' : ''}`}
+              <p
+                className="rate-rv-blend small text-secondary mb-0"
+                title={t(blendNoteKey(liveScores.blendMode))}
               >
-                <span className="rate-star-hist-label">
-                  {star} <span className="rate-star-hist-star">★</span>
-                </span>
-                <span className="rate-star-hist-track" aria-hidden="true">
-                  <span
-                    className="rate-star-hist-fill"
-                    style={{ width: `${pct}%` }}
-                  />
-                </span>
-                <span className="rate-star-hist-meta">
-                  <span className="fw-semibold font-monospace">
-                    {formatNumber(count, locale)}
-                  </span>{' '}
-                  <span className="rate-star-hist-pct">
-                    ({formatPercent(pct, locale)})
-                  </span>
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </Card>
-
-      {/* 1b. JReviews 5-Criteria Aggregated Breakdown */}
-      <Card className="p-md-4 mb-4 p-3">
-        <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-          <span className="small fw-bold text-uppercase text-secondary">
-            {t('criteriaMatrixHeading')}
-          </span>
-          <Badge variant="secondary">{t('normalizedByHelpfulnessBadge')}</Badge>
-        </div>
-        {availablePointCriteria.size > 0 && (
-          <span
-            id={`${fieldId}-points-filter-desc`}
-            className="visually-hidden"
-          >
-            {t('pointsCriterionHint')}
-          </span>
-        )}
-        <div className="row g-3">
-          {liveScores.criteriaAverages.map((crit) => {
-            const pct =
-              crit.score != null
-                ? Math.min(
-                    100,
-                    Math.max(10, Math.round((crit.score / 5) * 100))
-                  )
-                : 0;
-            const canFilterPoints = availablePointCriteria.has(crit.key);
-            const isCriterionSelected =
-              canFilterPoints && selectedPointCriterion === crit.key;
-            const cardInner = (
-              <>
-                <span className="d-flex justify-content-between align-items-center small mb-1">
-                  <span className="text-muted fw-medium">{crit.label}</span>
-                  <strong className="text-dark font-monospace">
-                    {crit.score != null
-                      ? `${formatRatingValue(crit.score, locale, 1)}/5`
-                      : t('notAvailableShort')}
-                  </strong>
-                </span>
-                <span
-                  className="progress d-flex rounded-pill"
-                  style={{ height: '6px' }}
-                  aria-hidden="true"
+                {t(blendNoteKey(liveScores.blendMode))}
+              </p>
+              <div className="rate-rv-meta d-flex flex-wrap gap-1">
+                <Badge
+                  variant={
+                    liveScores.confidenceTier === 'high' ||
+                    liveScores.confidenceTier === 'medium'
+                      ? 'brand'
+                      : liveScores.confidenceTier === 'low'
+                        ? 'warning'
+                        : 'secondary'
+                  }
+                  title={t('bayesianConfidenceTooltip', {
+                    pct: formatPlainNumber(
+                      Math.round(liveScores.bayesianConfidence * 100),
+                      locale
+                    ),
+                  })}
                 >
-                  <span
-                    className="progress-bar bg-warning"
-                    style={{ width: `${pct}%` }}
-                  />
-                </span>
-              </>
-            );
-            return (
-              <div
-                key={crit.key}
-                data-criterion-card={crit.key}
-                className="col-lg col-md-4 col-sm-6 col-12"
-              >
-                {canFilterPoints ? (
-                  <button
-                    type="button"
-                    aria-pressed={isCriterionSelected}
-                    aria-describedby={`${fieldId}-points-filter-desc`}
-                    data-testid={`jreviews-criterion-${crit.key}`}
-                    onClick={() =>
-                      setSelectedPointCriterion((prev) =>
-                        prev === crit.key ? null : crit.key
-                      )
-                    }
-                    className="rate-crit-card-btn rounded-3 h-100 p-2 px-3"
-                  >
-                    {cardInner}
-                  </button>
-                ) : (
-                  <div className="rounded-3 bg-light h-100 border p-2 px-3">
-                    {cardInner}
-                  </div>
+                  <BsBarChart aria-hidden="true" />
+                  {liveScores.confidenceLabel} (
+                  {formatPercent(
+                    Math.round(liveScores.bayesianConfidence * 100),
+                    locale
+                  )}
+                  )
+                </Badge>
+                {counts.ignored > 0 && (
+                  <Badge variant="danger">
+                    {t('blockedSeedingBadge', { count: counts.ignored })}
+                  </Badge>
                 )}
               </div>
-            );
-          })}
-        </div>
-      </Card>
+            </div>
+
+            {/* 5..1 star histogram: thin bars, one button per tier. */}
+            {effectiveStarCounts.total > 0 && (
+              <div
+                className="rate-rv-hist"
+                data-testid="review-star-histogram"
+                role="group"
+                aria-label={t('starHistogramHeading')}
+              >
+                {STAR_TIERS_DESC.map((star) => {
+                  const count = effectiveStarCounts[star];
+                  const total = effectiveStarCounts.total;
+                  const pct = total > 0 ? Math.round((count / total) * 100) : 0;
+                  const isSelected = starFilter === star;
+                  return (
+                    <button
+                      key={star}
+                      type="button"
+                      aria-pressed={isSelected}
+                      data-testid={`review-star-histogram-btn-${star}`}
+                      onClick={() =>
+                        handleSelectStarFilter(isSelected ? 'all' : star)
+                      }
+                      className={`rate-rv-hist-row${isSelected ? ' is-selected' : ''}${count === 0 ? ' is-empty' : ''}`}
+                    >
+                      <span className="rate-rv-hist-label">
+                        {star}{' '}
+                        <span className="visually-hidden">
+                          {t('starHistogramTierSuffix', { star })}:{' '}
+                        </span>
+                        <span className="rate-rv-hist-star" aria-hidden="true">
+                          ★
+                        </span>
+                      </span>
+                      <span className="rate-rv-bar" aria-hidden="true">
+                        <span
+                          className="rate-rv-bar-fill"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </span>
+                      <span className="rate-rv-hist-meta">
+                        <span className="fw-semibold">
+                          {formatNumber(count, locale)}
+                          <span className="visually-hidden">
+                            {' '}
+                            {t('starHistogramCountSuffix', { count })},{' '}
+                          </span>
+                        </span>
+                        <span className="rate-rv-hist-pct">
+                          {formatPercent(pct, locale)}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Criteria: only the ones with data (or a points filter), in 2-3
+              columns; no data at all hides the block. */}
+          {summaryCriteria.length > 0 && (
+            <div className="rate-rv-criteria" data-testid="review-criteria">
+              <p className="rate-rv-criteria-note small text-secondary mb-2">
+                {t('normalizedByHelpfulnessBadge')}
+              </p>
+              {availablePointCriteria.size > 0 && (
+                <span
+                  id={`${fieldId}-points-filter-desc`}
+                  className="visually-hidden"
+                >
+                  {t('pointsCriterionHint')}
+                </span>
+              )}
+              <div className="rate-rv-criteria-grid">
+                {summaryCriteria.map((crit) => {
+                  const pct =
+                    crit.score != null
+                      ? Math.min(100, Math.round((crit.score / 5) * 100))
+                      : 0;
+                  const canFilterPoints = availablePointCriteria.has(crit.key);
+                  const isCriterionSelected =
+                    canFilterPoints && selectedPointCriterion === crit.key;
+                  const inner = (
+                    <>
+                      <span className="rate-rv-crit-head">
+                        <span className="rate-rv-crit-label">{crit.label}</span>
+                        <strong className="rate-rv-crit-value">
+                          {crit.score != null
+                            ? `${formatRatingValue(crit.score, locale, 1)}/5`
+                            : t('notAvailableShort')}
+                        </strong>
+                      </span>
+                      <span className="rate-rv-bar is-thin" aria-hidden="true">
+                        <span
+                          className="rate-rv-bar-fill"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </span>
+                    </>
+                  );
+                  return canFilterPoints ? (
+                    <button
+                      key={crit.key}
+                      type="button"
+                      aria-pressed={isCriterionSelected}
+                      aria-describedby={`${fieldId}-points-filter-desc`}
+                      data-criterion-card={crit.key}
+                      data-testid={`jreviews-criterion-${crit.key}`}
+                      onClick={() =>
+                        setSelectedPointCriterion((prev) =>
+                          prev === crit.key ? null : crit.key
+                        )
+                      }
+                      className="rate-rv-crit rate-rv-crit-btn"
+                    >
+                      {inner}
+                    </button>
+                  ) : (
+                    <div
+                      key={crit.key}
+                      data-criterion-card={crit.key}
+                      className="rate-rv-crit"
+                    >
+                      {inner}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {safeExpertCitations.length > 0 && (
+            <details className="rate-rv-sources">
+              <summary>
+                <span>{t('expertLabScoreTitle')}</span>
+                <span data-testid="expert-sources-count-badge">
+                  {t('expertSourcesCountBadge', {
+                    count: safeExpertCitations.length,
+                  })}
+                </span>
+              </summary>
+              <ul
+                className="list-unstyled mt-2 mb-0 d-flex flex-column gap-2"
+                data-testid="expert-citations-list"
+              >
+                {safeExpertCitations.slice(0, 5).map((citation) => {
+                  const monthYear = formatCitationMonthYear(
+                    citation.publishedAt
+                  );
+                  return (
+                    <li
+                      key={citation.id}
+                      className="rate-rv-source small"
+                      data-testid={`expert-citation-row-${citation.sourceSlug}`}
+                    >
+                      <span className="fw-semibold text-truncate">
+                        {citation.sourceName}
+                      </span>
+                      {monthYear && (
+                        <span className="text-secondary">{monthYear}</span>
+                      )}
+                      <StarRating
+                        value={citation.normalizedScore10 / 2}
+                        size="sm"
+                      />
+                      <a
+                        href={citation.sourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label={`${t('expertSourceLinkLabel')} - ${citation.sourceName}`}
+                        className="text-primary text-decoration-none fw-medium"
+                      >
+                        {t('expertSourceLinkLabel')}
+                        <span aria-hidden="true"> ↗</span>
+                      </a>
+                    </li>
+                  );
+                })}
+              </ul>
+            </details>
+          )}
+        </section>
+      ) : (
+        <p
+          className="rate-rv-empty small text-secondary mb-3"
+          data-testid="review-summary-empty"
+        >
+          {t('summaryEmpty')}
+        </p>
+      )}
 
       {/* 1c. Product Pros & Cons from rate.product_points (DOS/Rate#1624, design 7.1) */}
       <ProductPointsBlock
@@ -3068,15 +3079,24 @@ export default function JReviewsSection({
               : null;
             const normalizedRevCriteria = normalizeReviewCriteriaRatings(
               effectiveCategorySlug,
-              rev.criteria_ratings
+              rev.criteria_ratings,
+              rev.criteria_version
             );
+            // Labels from the list this review was written with.
+            const reviewCriteriaMeta = getVersionedRatingCriteria(
+              effectiveCategorySlug,
+              rev.criteria_version
+            ).map((c) => ({
+              key: c.key,
+              label: getRatingCriterionLabel(c, locale),
+            }));
             const reviewCriterionBadges: Array<{
               key: RatingCriterionKey;
               label: string;
               score: number;
             }> = [];
             const seenBadgeKeys = new Set<RatingCriterionKey>();
-            for (const crit of shownCriteriaMeta) {
+            for (const crit of reviewCriteriaMeta) {
               const val = normalizedRevCriteria[crit.key];
               if (val != null) {
                 reviewCriterionBadges.push({
@@ -3438,17 +3458,31 @@ export default function JReviewsSection({
                     )}
 
                     {reviewCriterionBadges.length > 0 && (
-                      <div className="d-flex mb-2 flex-wrap gap-1">
+                      <div className="rate-rv-inline-crit mb-2">
                         {reviewCriterionBadges.map((badge) => (
-                          <Badge
+                          <span
                             key={badge.key}
-                            variant="default"
                             data-testid={`review-criterion-badge-${badge.key}`}
-                            className="text-wrap mw-100 text-start"
+                            className="rate-rv-inline-item"
                           >
-                            {badge.label}:{' '}
-                            {`${formatRatingValue(badge.score, locale, 1)}/5`} ★
-                          </Badge>
+                            <span className="rate-rv-inline-label">
+                              {badge.label}
+                            </span>
+                            <span
+                              className="rate-rv-bar is-inline"
+                              aria-hidden="true"
+                            >
+                              <span
+                                className="rate-rv-bar-fill"
+                                style={{
+                                  width: `${Math.min(100, Math.round((badge.score / 5) * 100))}%`,
+                                }}
+                              />
+                            </span>
+                            <strong className="rate-rv-inline-value">
+                              {formatRatingValue(badge.score, locale, 1)}
+                            </strong>
+                          </span>
                         ))}
                       </div>
                     )}
