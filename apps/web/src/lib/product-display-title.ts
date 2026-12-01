@@ -420,8 +420,10 @@ function stripSpecTokensFromFallback(
   tokensToStrip: readonly string[]
 ): string {
   let out = text;
-  for (const tok of tokensToStrip) {
-    if (!tok) continue;
+  const sortedTokens = [...tokensToStrip]
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+  for (const tok of sortedTokens) {
     const escaped = escapeRegExp(tok).replace(/\s+/g, '\\s+');
     const re = new RegExp(
       `(?<![A-Za-z0-9\\p{L}])${escaped}(?![A-Za-z0-9\\p{L}])`,
@@ -447,7 +449,8 @@ function resolveModelSegment(
   const rawName = typeof product.name === 'string' ? product.name.trim() : '';
   if (!rawName) return '';
 
-  let remainder = stripCategoryPhrases(rawName);
+  let remainder = stripPromoWords(rawName);
+  remainder = stripCategoryPhrases(remainder);
   remainder = stripLeadingBrand(remainder, brand);
   // Strip category prefix a second time in case brand came after category
   remainder = stripCategoryPhrases(remainder);
@@ -621,19 +624,174 @@ function hasMeasureToken(
   return re.test(text);
 }
 
+interface MatchedRule<T> {
+  readonly value: T;
+  readonly matchedText: string;
+}
+
+const TV_PANEL_TECH_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])neo[\s-]*qled(?![\p{L}\d])/iu, 'Neo QLED'],
+  [/(?<![\p{L}\d])(?:qd[\s-]*)?mini[\s-]*led(?![\p{L}\d])/iu, 'Mini LED'],
+  [/(?<![\p{L}\d])qd[\s-]*oled(?![\p{L}\d])/iu, 'QD-OLED'],
+  [/(?<![\p{L}\d])micro[\s-]*led(?![\p{L}\d])/iu, 'Micro LED'],
+  [/(?<![\p{L}\d])oled(?![\p{L}\d])/iu, 'OLED'],
+  [/(?<![\p{L}\d])qled(?![\p{L}\d])/iu, 'QLED'],
+  [/(?<![\p{L}\d])qned(?![\p{L}\d])/iu, 'QNED'],
+  [/(?<![\p{L}\d])nano[\s-]*cell(?![\p{L}\d])/iu, 'NanoCell'],
+  [/(?<![\p{L}\d])crystal[\s-]*uhd(?![\p{L}\d])/iu, 'Crystal UHD'],
+  [/(?<![\p{L}\d])uled(?![\p{L}\d])/iu, 'ULED'],
+  [/(?<![\p{L}\d])led(?![\p{L}\d])/iu, 'LED'],
+];
+
+const TV_RESOLUTION_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])(?:8k|7680\s*[x×]\s*4320|4320p)(?![\p{L}\d])/iu, '8K'],
+  [
+    /(?<![\p{L}\d])(?:4k|ultra[\s-]*hd|(?<!crystal\s)uhd|3840\s*[x×]\s*2160|2160p)(?![\p{L}\d])/iu,
+    '4K',
+  ],
+  [
+    /(?<![\p{L}\d])(?:full[\s-]*hd|fhd|1920\s*[x×]\s*1080|1080p)(?![\p{L}\d])/iu,
+    'Full HD',
+  ],
+  [/(?<![\p{L}\d])(?:2k|qhd|2560\s*[x×]\s*1440|1440p)(?![\p{L}\d])/iu, '2K'],
+  [
+    /(?<![\p{L}\d])(?:hd|1366\s*[x×]\s*768|1280\s*[x×]\s*720|720p)(?![\p{L}\d])/iu,
+    'HD',
+  ],
+];
+
+const TV_RESOLUTION_SYNONYMS: Record<string, readonly string[]> = {
+  '8K': ['8K', '4320p'],
+  '4K': ['4K', 'UHD', 'Ultra HD', '2160p'],
+  'Full HD': ['Full HD', 'FHD', '1080p'],
+  '2K': ['2K', 'QHD', '1440p'],
+  HD: ['HD', '720p'],
+};
+
+const INVERTER_NEGATIVE_RE =
+  /(?<![\p{L}\d])(?:non[\s-]*(?:inverter|bi[eế]n\s*t[aầ]n)|kh[oô]ng\s+(?:c[oó]\s+|d[uù]ng\s+|trang\s+b[iị]\s+)?(?:inverter|bi[eế]n\s*t[aầ]n))(?![\p{L}\d])/iu;
+const INVERTER_POSITIVE_RE =
+  /(?<![\p{L}\d])(?:inverter|bi[eế]n\s*t[aầ]n)(?![\p{L}\d])/iu;
+
+const AC_TWO_WAY_NEGATIVE_RE =
+  /(?<![\p{L}\d])(?:(?:1|m[oộ]t)[\s-]*(?:chi[eề]u|way)|one[\s-]*way|jednocestn[aá])(?![\p{L}\d])/iu;
+const AC_TWO_WAY_POSITIVE_RE =
+  /(?<![\p{L}\d])(?:(?:2|hai)[\s-]*(?:chi[eề]u|way)|two[\s-]*way|dvoucestn[aá])(?![\p{L}\d])/iu;
+
+const FRIDGE_STYLE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])side[\s-]*by[\s-]*side(?![\p{L}\d])/iu, 'side_by_side'],
+  [/(?<![\p{L}\d])french[\s-]*door(?![\p{L}\d])/iu, 'french_door'],
+  [
+    /(?<![\p{L}\d])(?:multi[\s-]*door|multidoor|nhi[eề]u\s+c[uử]a|v[ií]cedve[rř]ov[aá])(?![\p{L}\d])/iu,
+    'multi_door',
+  ],
+  [
+    /(?<![\p{L}\d])(?:bottom[\s-]*freezer|ng[aă]n\s*[đd][aá]\s*d[uư][oớ]i|s\s+mraz[aá]kem\s+dole)(?![\p{L}\d])/iu,
+    'bottom_freezer',
+  ],
+  [
+    /(?<![\p{L}\d])(?:top[\s-]*freezer|ng[aă]n\s*[đd][aá]\s*tr[eê]n|s\s+mraz[aá]kem\s+naho[rř]e)(?![\p{L}\d])/iu,
+    'top_freezer',
+  ],
+  [/(?<![\p{L}\d])mini(?![\p{L}\d])/iu, 'mini'],
+];
+
+const WASHER_STYLE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:m[aá]y\s+gi[aặ]t\s+s[aấ]y|gi[aặ]t\s+s[aấ]y|washer[\s-]*dryer|se\s+su[sš]i[cč]kou)(?![\p{L}\d])/iu,
+    'washer_dryer',
+  ],
+  [/(?<![\p{L}\d])mini(?![\p{L}\d])/iu, 'mini'],
+  [
+    /(?<![\p{L}\d])(?:c[uử]a\s+tr[uư][oớ]c|l[oồ]ng\s+ngang|front[\s-]*load|s\s+p[rř]edn[ií]m\s+pln[eě]n[ií]m)(?![\p{L}\d])/iu,
+    'front_load',
+  ],
+  [
+    /(?<![\p{L}\d])(?:c[uử]a\s+tr[eê]n|l[oồ]ng\s+[đd][uứ]ng|top[\s-]*load|s\s+horn[ií]m\s+pln[eě]n[ií]m)(?![\p{L}\d])/iu,
+    'top_load',
+  ],
+];
+
+function cleanNameForDescriptors(product: ProductDisplayTitleInput): string {
+  const raw = typeof product.name === 'string' ? product.name.trim() : '';
+  if (!raw) return '';
+  return stripPromoWords(raw.normalize('NFC').replace(/\s+/g, ' ').trim());
+}
+
+function matchFirstRule<T>(
+  text: string,
+  rules: ReadonlyArray<readonly [RegExp, T]>
+): MatchedRule<T> | null {
+  if (!text) return null;
+  for (const [pattern, value] of rules) {
+    const match = pattern.exec(text);
+    if (match) {
+      return { value, matchedText: match[0] };
+    }
+  }
+  return null;
+}
+
+function extractNumberMeasure(
+  text: string,
+  pattern: RegExp,
+  min: number,
+  max: number
+): MatchedRule<number> | null {
+  if (!text) return null;
+  const match = pattern.exec(text);
+  const raw = match?.[1];
+  if (!match || !raw) return null;
+  const num = Number.parseFloat(raw.replace(',', '.'));
+  if (!Number.isFinite(num) || num < min || num > max) return null;
+  return { value: num, matchedText: match[0] };
+}
+
+function extractBtuMeasure(text: string): MatchedRule<number> | null {
+  if (!text) return null;
+  const match =
+    /(?<![\p{L}\d])(\d{1,3}(?:[.,\s\u00a0]\d{3})+|\d{4,6})\s*btu(?:\/h)?(?![\p{L}\d-])/iu.exec(
+      text
+    );
+  const raw = match?.[1];
+  if (!match || !raw) return null;
+  const num = Number.parseInt(raw.replace(/[.,\s\u00a0]/g, ''), 10);
+  if (!Number.isFinite(num) || num < 3000 || num > 100000) return null;
+  return { value: num, matchedText: match[0] };
+}
+
+function resolveInverterWithFallback(
+  custom: CustomFields,
+  cleanName: string
+): boolean {
+  const explicit = toOptionalBool(custom.inverter);
+  if (explicit !== null) return explicit;
+  if (!cleanName || INVERTER_NEGATIVE_RE.test(cleanName)) return false;
+  return INVERTER_POSITIVE_RE.test(cleanName);
+}
+
 function formatTvTitle(
   product: ProductDisplayTitleInput,
   locale: FormatLocale,
   brand: string,
   custom: CustomFields
 ): string {
-  const panelTech = cleanSpecToken(custom.panel_tech);
+  const cleanName = cleanNameForDescriptors(product);
+  const explicitPanelTech = cleanSpecToken(custom.panel_tech);
+  const panelNameMatch = matchFirstRule(cleanName, TV_PANEL_TECH_RULES);
+  const panelTech = explicitPanelTech || panelNameMatch?.value || '';
+
   const displayRes =
     isPlainRecord(product.specifications) &&
     isPlainRecord(product.specifications.display)
       ? product.specifications.display.resolution
       : undefined;
-  const resolution = normalizeTvResolution(custom.resolution ?? displayRes);
+  const explicitResolution = normalizeTvResolution(
+    custom.resolution ?? displayRes
+  );
+  const resolutionNameMatch = matchFirstRule(cleanName, TV_RESOLUTION_RULES);
+  const resolution = explicitResolution || resolutionNameMatch?.value || '';
+
   const sizeInch = resolveTvScreenSizeInch(product);
   const sizeToken =
     sizeInch !== null
@@ -644,8 +802,21 @@ function formatTvTitle(
 
   const knownTokens = [
     panelTech,
+    panelNameMatch?.value ?? '',
+    panelNameMatch?.matchedText ?? '',
     resolution,
-    ...(sizeInch !== null ? [`${sizeInch} inch`, `${sizeInch}"`] : []),
+    resolutionNameMatch?.value ?? '',
+    resolutionNameMatch?.matchedText ?? '',
+    ...(TV_RESOLUTION_SYNONYMS[resolution] ?? []),
+    ...(sizeInch !== null
+      ? [
+          `${sizeInch} inch`,
+          `${sizeInch} inches`,
+          `${sizeInch} in`,
+          `${sizeInch}inch`,
+          `${sizeInch}"`,
+        ]
+      : []),
   ].filter(Boolean);
   const model = resolveModelSegment(product, brand, knownTokens);
 
@@ -676,11 +847,35 @@ function formatAirConditionerTitle(
   brand: string,
   custom: CustomFields
 ): string {
-  const isInverter = toOptionalBool(custom.inverter) === true;
-  const isTwoWay = toTwoWayBool(custom.cooling_ways ?? custom.two_way) === true;
-  const hp = toPositiveFinite(custom.hp_rating);
-  const btu =
-    hp === null ? toPositiveFinite(custom.btu ?? custom.capacity_btu) : null;
+  const cleanName = cleanNameForDescriptors(product);
+  const isInverter = resolveInverterWithFallback(custom, cleanName);
+  const explicitTwoWay = toTwoWayBool(custom.cooling_ways ?? custom.two_way);
+  const twoWayMatch =
+    explicitTwoWay === null &&
+    cleanName &&
+    !AC_TWO_WAY_NEGATIVE_RE.test(cleanName)
+      ? cleanName.match(AC_TWO_WAY_POSITIVE_RE)
+      : null;
+  const isTwoWay =
+    explicitTwoWay !== null ? explicitTwoWay === true : twoWayMatch !== null;
+
+  const explicitHp = toPositiveFinite(custom.hp_rating);
+  const explicitBtu = toPositiveFinite(custom.btu ?? custom.capacity_btu);
+  const hpFallback =
+    explicitHp === null && explicitBtu === null
+      ? extractNumberMeasure(
+          cleanName,
+          /(?<![\p{L}\d])(\d+(?:[.,]\d+)?)\s*(?:hp|ng[uự]a)(?![\p{L}\d-])/iu,
+          0.5,
+          10
+        )
+      : null;
+  const btuFallback =
+    explicitHp === null && explicitBtu === null && hpFallback === null
+      ? extractBtuMeasure(cleanName)
+      : null;
+  const hp = explicitHp ?? hpFallback?.value ?? null;
+  const btu = hp === null ? (explicitBtu ?? btuFallback?.value ?? null) : null;
 
   const inverterToken = isInverter ? 'Inverter' : '';
   const waysToken = isTwoWay
@@ -710,9 +905,13 @@ function formatAirConditionerTitle(
     '2 chiều',
     '2-way',
     'dvoucestná',
+    twoWayMatch?.[0] ?? '',
+    hpFallback?.matchedText ?? '',
+    btuFallback?.matchedText ?? '',
     ...(hp !== null
       ? [
           `${formatPlainNumber(hp, 'vi')} HP`,
+          `${formatPlainNumber(hp, 'vi')}HP`,
           `${formatPlainNumber(hp, 'cs')} HP`,
         ]
       : []),
@@ -762,8 +961,19 @@ function formatRefrigeratorTitle(
   brand: string,
   custom: CustomFields
 ): string {
-  const isInverter = toOptionalBool(custom.inverter) === true;
-  const liters = toPositiveFinite(custom.capacity_liters);
+  const cleanName = cleanNameForDescriptors(product);
+  const isInverter = resolveInverterWithFallback(custom, cleanName);
+  const explicitLiters = toPositiveFinite(custom.capacity_liters);
+  const litersFallback =
+    explicitLiters === null
+      ? extractNumberMeasure(
+          cleanName,
+          /(?<![\p{L}\d])(\d{2,4}(?:[.,]\d+)?)\s*(?:l[ií]t|liters?|litres?|lit|l)(?![\p{L}\d-])/iu,
+          20,
+          1500
+        )
+      : null;
+  const liters = explicitLiters ?? litersFallback?.value ?? null;
   const litersNum = liters !== null ? formatPlainNumber(liters, locale) : '';
   const litersToken = litersNum
     ? locale === 'vi'
@@ -772,15 +982,24 @@ function formatRefrigeratorTitle(
         ? `${litersNum}L`
         : `${litersNum} l`
     : '';
-  const rawStyle = custom.fridge_style ?? custom.door_style;
-  const styleToken = resolveDoorStyleLabel(rawStyle, locale);
+  const explicitRawStyle = custom.fridge_style ?? custom.door_style;
+  const explicitStyleToken = resolveDoorStyleLabel(explicitRawStyle, locale);
+  const styleFallback = !explicitStyleToken
+    ? matchFirstRule(cleanName, FRIDGE_STYLE_RULES)
+    : null;
+  const rawStyle = explicitStyleToken ? explicitRawStyle : styleFallback?.value;
+  const styleToken =
+    explicitStyleToken || resolveDoorStyleLabel(rawStyle, locale);
 
   const knownTokens = [
     isInverter ? 'Inverter' : '',
+    litersFallback?.matchedText ?? '',
+    styleFallback?.matchedText ?? '',
     ...(liters !== null
       ? [
           `${formatPlainNumber(liters, 'vi')} lít`,
           `${formatPlainNumber(liters, 'en')}L`,
+          `${formatPlainNumber(liters, 'en')} L`,
           `${formatPlainNumber(liters, 'cs')} l`,
         ]
       : []),
@@ -817,23 +1036,47 @@ function formatWashingMachineTitle(
   brand: string,
   custom: CustomFields
 ): string {
-  const isInverter = toOptionalBool(custom.inverter) === true;
-  const kg = toPositiveFinite(custom.capacity_kg);
+  const cleanName = cleanNameForDescriptors(product);
+  const isInverter = resolveInverterWithFallback(custom, cleanName);
+  const explicitKg = toPositiveFinite(custom.capacity_kg);
+  const kgFallback =
+    explicitKg === null
+      ? extractNumberMeasure(
+          cleanName,
+          /(?<![\p{L}\d])(\d{1,2}(?:[.,]\d+)?)\s*(?:\/\s*\d{1,2}(?:[.,]\d+)?\s*)?kg(?![\p{L}\d-])/iu,
+          1,
+          30
+        )
+      : null;
+  const kg = explicitKg ?? kgFallback?.value ?? null;
   const kgNum = kg !== null ? formatPlainNumber(kg, locale) : '';
   const kgToken = kgNum ? `${kgNum} kg` : '';
-  const styleToken = resolveWashingStyleLabel(custom, locale);
+  const explicitStyleToken = resolveWashingStyleLabel(custom, locale);
+  const styleFallback = !explicitStyleToken
+    ? matchFirstRule(cleanName, WASHER_STYLE_RULES)
+    : null;
+  const effectiveCustom: CustomFields = styleFallback
+    ? { ...custom, drum_type: styleFallback.value }
+    : custom;
+  const styleToken =
+    explicitStyleToken || resolveWashingStyleLabel(effectiveCustom, locale);
 
   const knownTokens = [
     isInverter ? 'Inverter' : '',
+    kgFallback?.matchedText ?? '',
+    styleFallback?.matchedText ?? '',
     ...(kg !== null
       ? [
           `${formatPlainNumber(kg, 'vi')} kg`,
+          `${formatPlainNumber(kg, 'vi')}kg`,
           `${formatPlainNumber(kg, 'cs')} kg`,
         ]
       : []),
-    resolveWashingStyleLabel(custom, 'vi'),
-    resolveWashingStyleLabel(custom, 'en'),
-    resolveWashingStyleLabel(custom, 'cs'),
+    resolveWashingStyleLabel(effectiveCustom, 'vi'),
+    resolveWashingStyleLabel(effectiveCustom, 'en'),
+    resolveWashingStyleLabel(effectiveCustom, 'cs'),
+    'lồng ngang',
+    'lồng đứng',
   ].filter(Boolean);
   const model = resolveModelSegment(product, brand, knownTokens);
 
@@ -875,20 +1118,35 @@ function formatAirPurifierTitle(
   brand: string,
   custom: CustomFields
 ): string {
-  const m2 =
+  const cleanName = cleanNameForDescriptors(product);
+  const explicitM2 =
     toPositiveFinite(custom.coverage_m2) ??
     toPositiveFinite(custom.room_area_m2);
+  const m2Fallback =
+    explicitM2 === null
+      ? extractNumberMeasure(
+          cleanName,
+          /(?<![\p{L}\d])(?:\d+(?:[.,]\d+)?\s*[-\u2013~]\s*)?(\d{1,3}(?:[.,]\d+)?)\s*m\s*[2²](?![\p{L}\d-])/iu,
+          5,
+          300
+        )
+      : null;
+  const m2 = explicitM2 ?? m2Fallback?.value ?? null;
   const m2Num = m2 !== null ? formatPlainNumber(m2, locale) : '';
   const m2Token = m2Num ? `${m2Num} m²` : '';
 
-  const knownTokens =
-    m2 !== null
+  const knownTokens = [
+    m2Fallback?.matchedText ?? '',
+    ...(m2 !== null
       ? [
           `${formatPlainNumber(m2, 'vi')} m²`,
           `${formatPlainNumber(m2, 'cs')} m²`,
           `${formatPlainNumber(m2, 'vi')} m2`,
+          `${formatPlainNumber(m2, 'vi')}m²`,
+          `${formatPlainNumber(m2, 'vi')}m2`,
         ]
-      : [];
+      : []),
+  ].filter(Boolean);
   const model = resolveModelSegment(product, brand, knownTokens);
 
   const parts: string[] = [];
