@@ -11,11 +11,12 @@ import {
 import { discountVerdictCopy } from '@/lib/discount-verdict-copy';
 import { Link, useRouter } from '@/lib/navigation';
 import { startNavigationProgress } from '@/components/elementary/NavigationProgress';
-import type { KeySpecs } from '@repo/shared-data';
+import type { EntityType, KeySpecs } from '@repo/shared-data';
 import {
   IMPLAUSIBLY_LOW_RATIO,
   MINIMUM_DEVICE_PRICE_FLOOR_VND,
   MINIMUM_EARBUDS_PRICE_FLOOR_VND,
+  getCategorySpecTemplate,
   implausiblyLowOfferIds,
   isImplausiblyLowPrice,
   isOfferImplausiblyLowAgainstInStock,
@@ -31,8 +32,12 @@ import {
 } from '@/lib/product-market-stats';
 import {
   MAX_VALID_VND_PRICE,
+  getCategoryRouteHref,
   getMasterProductCategorySlug,
   getMasterProductHref,
+  isOrganizationCategorySlug,
+  isPlaceCategorySlug,
+  isServiceCategorySlug,
   resolveListingPriceCurrency,
   type OfferDiscountAnalysis,
   type UrlInspectionResult,
@@ -48,24 +53,55 @@ import { getRadarSignal } from '@/lib/deal-radar';
 import { formatProductDisplayTitle } from '@/lib/product-display-title';
 import {
   BsArrowRight,
+  BsBank,
+  BsBoxSeam,
+  BsBuilding,
+  BsBuildings,
+  BsCamera,
+  BsCapsule,
   BsCheckCircleFill,
+  BsClipboardCheck,
   BsCpu,
+  BsCreditCard2Front,
+  BsCupHot,
   BsDeviceSsd,
+  BsDisplay,
+  BsDroplet,
   BsExclamationTriangleFill,
+  BsForkKnife,
+  BsHammer,
+  BsHeadphones,
+  BsHeartPulse,
+  BsHospital,
+  BsHouseHeart,
+  BsLaptop,
   BsLightningChargeFill,
   BsLink45Deg,
+  BsMortarboard,
+  BsPersonArmsUp,
   BsPhone,
   BsSearch,
+  BsServer,
   BsShieldCheck,
   BsShop,
+  BsSmartwatch,
+  BsSnow,
+  BsStars,
+  BsTabletLandscape,
+  BsTv,
+  BsWifi,
+  BsWind,
   BsXLg,
 } from 'react-icons/bs';
 import ContentText from '@/components/elementary/ContentText';
 import { firstImageUrl, productImageUrl } from '@/lib/rate-domain-core';
 import {
+  formatListingPrice,
   formatNumber,
   formatPlainNumber,
   formatPriceVnd,
+  normalizePriceCurrency,
+  sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
@@ -130,20 +166,127 @@ function toOptionalFiniteScore(value: unknown): number | null {
   return null;
 }
 
-export function sanitizeHeroInspectorPriceVnd(value: unknown): number {
+export function sanitizeHeroInspectorPriceVnd(
+  value: unknown,
+  currency?: string | null
+): number {
   const num = toOptionalFiniteScore(value);
   if (num == null || num <= 0 || num > MAX_VALID_VND_PRICE) {
     return 0;
   }
-  return Math.round(num);
+  return sanitizeCurrencyPriceValue(num, currency);
 }
 
 export function formatHeroInspectorPriceVnd(
   value: unknown,
-  locale?: string | null
+  locale?: string | null,
+  options?: {
+    currency?: string | null;
+    categorySlug?: string | null;
+    priceUnit?: string | null;
+  }
 ): string {
-  const safePrice = sanitizeHeroInspectorPriceVnd(value);
-  return safePrice > 0 ? formatPriceVnd(safePrice, locale) : '-';
+  const currency = normalizePriceCurrency(options?.currency);
+  const safePrice = sanitizeHeroInspectorPriceVnd(value, currency);
+  if (safePrice <= 0) return '-';
+  if (options?.currency || options?.categorySlug || options?.priceUnit) {
+    return formatListingPrice(safePrice, currency, locale, {
+      categorySlug: options?.categorySlug,
+      priceUnit: options?.priceUnit,
+    });
+  }
+  return formatPriceVnd(safePrice, locale);
+}
+
+export function resolveHeroItemEntityType(
+  item:
+    | ({ entity_type?: string | null } & Parameters<
+        typeof getMasterProductCategorySlug
+      >[0])
+    | null
+    | undefined
+): EntityType {
+  if (!item) return 'product';
+  if (
+    item.entity_type === 'service' ||
+    item.entity_type === 'place' ||
+    item.entity_type === 'organization'
+  ) {
+    return item.entity_type;
+  }
+  const categorySlug = getMasterProductCategorySlug(item);
+  if (isOrganizationCategorySlug(categorySlug)) return 'organization';
+  if (isPlaceCategorySlug(categorySlug)) return 'place';
+  if (isServiceCategorySlug(categorySlug)) return 'service';
+  return 'product';
+}
+
+function renderHeroCategoryIcon(categorySlug: string) {
+  const props = { 'aria-hidden': true as const, className: 'text-muted' };
+  switch (categorySlug) {
+    case 'smartphones':
+      return <BsPhone {...props} />;
+    case 'laptops':
+      return <BsLaptop {...props} />;
+    case 'tablets':
+      return <BsTabletLandscape {...props} />;
+    case 'smartwatches':
+      return <BsSmartwatch {...props} />;
+    case 'earbuds':
+      return <BsHeadphones {...props} />;
+    case 'tvs':
+      return <BsTv {...props} />;
+    case 'air-conditioners':
+      return <BsSnow {...props} />;
+    case 'refrigerators':
+      return <BsBoxSeam {...props} />;
+    case 'washing-machines':
+      return <BsDroplet {...props} />;
+    case 'air-purifiers':
+      return <BsWind {...props} />;
+    case 'bank-savings':
+      return <BsBank {...props} />;
+    case 'internet-telecom':
+      return <BsWifi {...props} />;
+    case 'supplements':
+      return <BsCapsule {...props} />;
+    case 'cosmetics':
+    case 'spas-aesthetics':
+      return <BsStars {...props} />;
+    case 'mother-baby':
+      return <BsHeartPulse {...props} />;
+    case 'restaurants':
+      return <BsForkKnife {...props} />;
+    case 'cafes':
+      return <BsCupHot {...props} />;
+    case 'hotels':
+    case 'real-estate-developers':
+      return <BsBuilding {...props} />;
+    case 'homestays':
+      return <BsHouseHeart {...props} />;
+    case 'dental-clinics':
+      return <BsHospital {...props} />;
+    case 'gyms-fitness':
+      return <BsPersonArmsUp {...props} />;
+    case 'english-centers':
+      return <BsMortarboard {...props} />;
+    case 'credit-cards':
+      return <BsCreditCard2Front {...props} />;
+    case 'monitors':
+      return <BsDisplay {...props} />;
+    case 'cameras':
+      return <BsCamera {...props} />;
+    case 'vps-hosting':
+      return <BsServer {...props} />;
+    case 'real-estate-projects':
+      return <BsBuildings {...props} />;
+    case 'real-estate-contractors':
+      return <BsHammer {...props} />;
+    case 'property-management':
+      return <BsClipboardCheck {...props} />;
+    default:
+      return <BsCpu {...props} />;
+  }
 }
 
 export function resolveHeroMerchantTrustBadge(
@@ -233,18 +376,34 @@ export function resolveHeroReviewAuthenticityDisplay(
 export function buildHeroCompareItem(
   item: HeroProductSuggestion,
   thumb?: string | null,
-  locale?: string | null
+  locale?: string | null,
+  options?: {
+    entityType?: EntityType | null;
+    currency?: string | null;
+  }
 ) {
   const resolvedThumb = thumb === undefined ? productImageUrl(item) : thumb;
   const categorySlug = getMasterProductCategorySlug(item);
+  const entityType = options?.entityType ?? resolveHeroItemEntityType(item);
+  const currency = resolveListingPriceCurrency({
+    currency: options?.currency ?? item.currency,
+    categorySlug,
+    metadata: item.metadata,
+    master: item,
+  });
   return {
     slug: item.slug,
     name: formatProductDisplayTitle(item, locale, { categorySlug }),
     brand: item.brand,
     thumbnail: resolvedThumb ?? null,
-    min_price: sanitizeHeroInspectorPriceVnd(item.min_price),
+    min_price:
+      entityType === 'organization'
+        ? 0
+        : sanitizeHeroInspectorPriceVnd(item.min_price, currency),
+    currency,
+    entityType,
     categorySlug,
-    categoryPath: `/${categorySlug}`,
+    categoryPath: getCategoryRouteHref(categorySlug),
   };
 }
 
@@ -253,13 +412,15 @@ function resolveHeroListingPriceFloorVnd(params: {
     name?: string | null;
     slug?: string | null;
     category_id?: string | null;
+    entity_type?: string | null;
     metadata?: Record<string, unknown> | null;
     specifications?: Record<string, unknown> | null;
   } | null;
   offerTitle?: string | null;
   offerUrl?: string | null;
+  currency?: string | null;
 }): number {
-  const { masterProduct, offerTitle, offerUrl } = params;
+  const { masterProduct, offerTitle, offerUrl, currency } = params;
   if (!masterProduct) {
     return MINIMUM_EARBUDS_PRICE_FLOOR_VND;
   }
@@ -278,9 +439,14 @@ function resolveHeroListingPriceFloorVnd(params: {
   return texts.length > 0
     ? minimumListingPriceVnd(texts, {
         categorySlug,
+        entityType: resolveHeroItemEntityType(
+          masterProduct as Parameters<typeof resolveHeroItemEntityType>[0]
+        ),
         currency: resolveListingPriceCurrency({
+          currency,
           categorySlug,
           metadata: masterProduct.metadata,
+          master: masterProduct,
         }),
       })
     : MINIMUM_DEVICE_PRICE_FLOOR_VND;
@@ -294,6 +460,7 @@ export function resolveHeroInspectBestPriceVnd(
           name?: string | null;
           slug?: string | null;
           category_id?: string | null;
+          entity_type?: string | null;
           metadata?: Record<string, unknown> | null;
           specifications?: Record<string, unknown> | null;
         } | null;
@@ -301,6 +468,7 @@ export function resolveHeroInspectBestPriceVnd(
           | readonly {
               id: string;
               price_current: number;
+              currency?: string | null;
               availability?: OfferAvailability | null;
               implausiblyLow?: boolean | null;
               title?: string | null;
@@ -311,21 +479,35 @@ export function resolveHeroInspectBestPriceVnd(
     | null
     | undefined
 ): number {
-  const minFloor = resolveHeroListingPriceFloorVnd({
-    masterProduct: inspectResult?.masterProduct,
-  });
-  const rawMasterMin = sanitizeHeroInspectorPriceVnd(
-    inspectResult?.masterProduct?.min_price
-  );
   const safeOffers = Array.isArray(inspectResult?.allOffers)
     ? inspectResult.allOffers
     : [];
+  const master = inspectResult?.masterProduct;
+  const categorySlug = master
+    ? getMasterProductCategorySlug(
+        master as Parameters<typeof getMasterProductCategorySlug>[0]
+      )
+    : null;
+  const currency = resolveListingPriceCurrency({
+    categorySlug,
+    offers: safeOffers,
+    metadata: master?.metadata,
+    master,
+  });
+  const minFloor = resolveHeroListingPriceFloorVnd({
+    masterProduct: master,
+    currency,
+  });
+  const rawMasterMin = sanitizeHeroInspectorPriceVnd(
+    master?.min_price,
+    currency
+  );
   if (safeOffers.length === 0) {
     return rawMasterMin >= minFloor ? rawMasterMin : 0;
   }
   const pricedInStockOffers = safeOffers.filter((o) => {
     if (isOfferUnavailable(o) || o.implausiblyLow === true) return false;
-    const price = sanitizeHeroInspectorPriceVnd(o.price_current);
+    const price = sanitizeHeroInspectorPriceVnd(o.price_current, currency);
     return price >= minFloor;
   });
   if (pricedInStockOffers.length === 0) {
@@ -342,12 +524,14 @@ export function resolveHeroInspectDiscountAnalysis(
           name?: string | null;
           slug?: string | null;
           category_id?: string | null;
+          entity_type?: string | null;
           metadata?: Record<string, unknown> | null;
           specifications?: Record<string, unknown> | null;
         } | null;
         matchedOffer?: {
           id?: string | null;
           price_current?: unknown;
+          currency?: string | null;
           availability?: OfferAvailability | null;
           implausiblyLow?: boolean | null;
           title?: string | null;
@@ -357,6 +541,7 @@ export function resolveHeroInspectDiscountAnalysis(
           | readonly {
               id: string;
               price_current: number;
+              currency?: string | null;
               availability?: OfferAvailability | null;
               implausiblyLow?: boolean | null;
               title?: string | null;
@@ -372,21 +557,36 @@ export function resolveHeroInspectDiscountAnalysis(
   if (!analysis) return null;
 
   const matchedOffer = inspectResult?.matchedOffer ?? null;
+  const safeOffers = Array.isArray(inspectResult?.allOffers)
+    ? inspectResult.allOffers
+    : [];
+  const master = inspectResult?.masterProduct;
+  const categorySlug = master
+    ? getMasterProductCategorySlug(
+        master as Parameters<typeof getMasterProductCategorySlug>[0]
+      )
+    : null;
+  const currency = resolveListingPriceCurrency({
+    categorySlug,
+    currency: matchedOffer?.currency,
+    offers: safeOffers,
+    metadata: master?.metadata,
+    master,
+  });
   const minFloor = resolveHeroListingPriceFloorVnd({
-    masterProduct: inspectResult?.masterProduct,
+    masterProduct: master,
     offerTitle: matchedOffer?.title,
     offerUrl: matchedOffer?.url,
+    currency,
   });
   const safeAnalysisPrice = sanitizeHeroInspectorPriceVnd(
-    analysis.price_current
+    analysis.price_current,
+    currency
   );
   if (safeAnalysisPrice < minFloor) {
     return null;
   }
 
-  const safeOffers = Array.isArray(inspectResult?.allOffers)
-    ? inspectResult.allOffers
-    : [];
   const inStockOffers = safeOffers.filter((o) => !isOfferUnavailable(o));
   const plausibilityOffers =
     inStockOffers.length > 0 ? inStockOffers : safeOffers;
@@ -416,7 +616,7 @@ export function resolveHeroInspectDiscountAnalysis(
     const pricedPlausibleInStock = plausibleOffers(inStockOffers).filter(
       (o) =>
         o.implausiblyLow !== true &&
-        sanitizeHeroInspectorPriceVnd(o.price_current) >= minFloor
+        sanitizeHeroInspectorPriceVnd(o.price_current, currency) >= minFloor
     );
     if (safeOffers.length > 0 && pricedPlausibleInStock.length === 0) {
       return null;
@@ -432,7 +632,8 @@ export function resolveHeroInspectDiscountAnalysis(
       linkedOffer &&
       (isOfferUnavailable(linkedOffer) ||
         linkedOffer.implausiblyLow === true ||
-        sanitizeHeroInspectorPriceVnd(linkedOffer.price_current) < minFloor ||
+        sanitizeHeroInspectorPriceVnd(linkedOffer.price_current, currency) <
+          minFloor ||
         isOfferImplausiblyLowAgainstInStock(
           linkedOffer,
           plausibilityOffers,
@@ -448,7 +649,8 @@ export function resolveHeroInspectDiscountAnalysis(
     return null;
   }
   const safeOfferPrice = sanitizeHeroInspectorPriceVnd(
-    matchedOffer.price_current
+    matchedOffer.price_current,
+    currency
   );
   if (safeOfferPrice < minFloor) {
     return null;
@@ -493,7 +695,8 @@ export function resolveHeroInspectDiscountAnalysis(
         (o.id === matchedOffer.id ||
           (matchedCanonicalId !== '' &&
             normalizeOfferId(o.id) === matchedCanonicalId)) &&
-        sanitizeHeroInspectorPriceVnd(o.price_current) === safeOfferPrice
+        sanitizeHeroInspectorPriceVnd(o.price_current, currency) ===
+          safeOfferPrice
       ) {
         return false;
       }
@@ -647,12 +850,24 @@ export default function HeroSearchInspector({
     }
   };
 
+  const activeCategorySlug = useMemo(() => {
+    if (filteredProducts.length === 0) return null;
+    const slugs = new Set(
+      filteredProducts.map((item) => getMasterProductCategorySlug(item))
+    );
+    return slugs.size === 1 ? (slugs.values().next().value ?? null) : null;
+  }, [filteredProducts]);
+
+  const heroFilterHref = activeCategorySlug
+    ? getCategoryRouteHref(activeCategorySlug)
+    : '/leaderboard';
+
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = query.trim();
     if (!trimmed) {
-      startNavigationProgress('/smartphones');
-      router.push('/smartphones');
+      startNavigationProgress(heroFilterHref);
+      router.push(heroFilterHref);
       return;
     }
     // If user pasted a Shopee/Lazada URL directly into the search box, switch to URL Inspector automatically!
@@ -670,9 +885,13 @@ export default function HeroSearchInspector({
         return;
       }
     }
+    const searchTargetBase = activeCategorySlug
+      ? getCategoryRouteHref(activeCategorySlug)
+      : '/smartphones';
+    const searchTarget = `${searchTargetBase}?q=${encodeURIComponent(trimmed)}`;
     setIsDropdownOpen(false);
-    startNavigationProgress(`/smartphones?q=${encodeURIComponent(trimmed)}`);
-    router.push(`/smartphones?q=${encodeURIComponent(trimmed)}`);
+    startNavigationProgress(searchTarget);
+    router.push(searchTarget);
   };
 
   const handleInspectSubmit = (e: React.FormEvent) => {
@@ -822,7 +1041,7 @@ export default function HeroSearchInspector({
                     })}
                   </span>
                   <Link
-                    href="/smartphones"
+                    href={heroFilterHref}
                     onClick={() => setIsDropdownOpen(false)}
                     className="text-primary text-decoration-none small fw-semibold"
                   >
@@ -853,13 +1072,51 @@ export default function HeroSearchInspector({
                     {filteredProducts.map((item, idx) => {
                       const keySpecs = (item.key_specs || {}) as KeySpecs;
                       const thumb = productImageUrl(item);
-                      const safeMinPrice = sanitizeHeroInspectorPriceVnd(
-                        item.min_price
-                      );
+                      const categorySlug = getMasterProductCategorySlug(item);
+                      const specTemplate =
+                        getCategorySpecTemplate(categorySlug);
+                      const entityType = resolveHeroItemEntityType(item);
+                      const isOrganization = entityType === 'organization';
+                      const isPlace = entityType === 'place';
+                      const isService = entityType === 'service';
+                      const itemCurrency = resolveListingPriceCurrency({
+                        currency: item.currency,
+                        categorySlug,
+                        metadata: item.metadata,
+                        master: item,
+                      });
+                      const safeMinPrice = isOrganization
+                        ? 0
+                        : sanitizeHeroInspectorPriceVnd(
+                            item.min_price,
+                            itemCurrency
+                          );
                       const minPriceLabel = formatHeroInspectorPriceVnd(
                         safeMinPrice,
-                        locale
+                        locale,
+                        {
+                          currency: itemCurrency,
+                          categorySlug,
+                          priceUnit: item.price_unit,
+                        }
                       );
+                      const safeMerchantCount =
+                        typeof item.merchant_count === 'number' &&
+                        Number.isFinite(item.merchant_count) &&
+                        item.merchant_count > 0
+                          ? Math.floor(item.merchant_count)
+                          : 0;
+                      const showPriceBlock =
+                        !isOrganization &&
+                        (!isPlace ||
+                          safeMinPrice > 0 ||
+                          safeMerchantCount > 0) &&
+                        (!isService ||
+                          safeMinPrice > 0 ||
+                          safeMerchantCount > 0);
+                      const showMerchantsCount =
+                        !isOrganization &&
+                        ((!isPlace && !isService) || safeMerchantCount > 0);
                       const rating = sanitizeHeroInspectorRating(
                         item.rating_score || item.user_rating_weighted,
                         item.average_rating
@@ -867,7 +1124,8 @@ export default function HeroSearchInspector({
 
                       const itemDisplayName = formatProductDisplayTitle(
                         item,
-                        locale
+                        locale,
+                        { categorySlug }
                       );
 
                       return (
@@ -899,10 +1157,7 @@ export default function HeroSearchInspector({
                                   }}
                                 />
                               ) : (
-                                <BsPhone
-                                  aria-hidden="true"
-                                  className="text-muted"
-                                />
+                                renderHeroCategoryIcon(categorySlug)
                               )}
                             </div>
                             <div>
@@ -914,27 +1169,30 @@ export default function HeroSearchInspector({
                                 style={{ fontSize: '0.8125rem' }}
                               >
                                 <Badge variant="secondary">{item.brand}</Badge>
-                                {keySpecs.chip && (
-                                  <span>
-                                    <BsCpu
-                                      aria-hidden="true"
-                                      className="me-1"
-                                    />
-                                    <ContentText
-                                      text={keySpecs.chip}
-                                      locale={locale}
-                                    />
-                                  </span>
-                                )}
-                                {item.storage_gb && (
-                                  <span>
-                                    <BsDeviceSsd
-                                      aria-hidden="true"
-                                      className="me-1"
-                                    />
-                                    {item.storage_gb}GB
-                                  </span>
-                                )}
+                                {specTemplate.keySpecs.includes('chip') &&
+                                  keySpecs.chip && (
+                                    <span>
+                                      <BsCpu
+                                        aria-hidden="true"
+                                        className="me-1"
+                                      />
+                                      <ContentText
+                                        text={keySpecs.chip}
+                                        locale={locale}
+                                      />
+                                    </span>
+                                  )}
+                                {specTemplate.storage &&
+                                  typeof item.storage_gb === 'number' &&
+                                  item.storage_gb > 0 && (
+                                    <span>
+                                      <BsDeviceSsd
+                                        aria-hidden="true"
+                                        className="me-1"
+                                      />
+                                      {item.storage_gb}GB
+                                    </span>
+                                  )}
                                 {rating > 0 && (
                                   <StarRating value={rating} size="sm" />
                                 )}
@@ -946,27 +1204,35 @@ export default function HeroSearchInspector({
                           </Link>
 
                           <div className="d-flex align-items-center flex-shrink-0 gap-2">
-                            <div className="me-1 text-end">
-                              <div
-                                className={`fw-bold small ${
-                                  safeMinPrice > 0
-                                    ? 'text-danger'
-                                    : 'text-muted'
-                                }`}
-                              >
-                                {minPriceLabel}
+                            {showPriceBlock && (
+                              <div className="me-1 text-end">
+                                <div
+                                  className={`fw-bold small ${
+                                    safeMinPrice > 0
+                                      ? 'text-danger'
+                                      : 'text-muted'
+                                  }`}
+                                >
+                                  {minPriceLabel}
+                                </div>
+                                {showMerchantsCount && (
+                                  <div
+                                    className="text-muted"
+                                    style={{ fontSize: '0.8125rem' }}
+                                  >
+                                    {t('merchantsCount', {
+                                      count: safeMerchantCount,
+                                    })}
+                                  </div>
+                                )}
                               </div>
-                              <div
-                                className="text-muted"
-                                style={{ fontSize: '0.8125rem' }}
-                              >
-                                {t('merchantsCount', {
-                                  count: item.merchant_count || 0,
-                                })}
-                              </div>
-                            </div>
+                            )}
                             <CompareQuickToggle
-                              item={buildHeroCompareItem(item, thumb, locale)}
+                              includeWatchlist={!isOrganization}
+                              item={buildHeroCompareItem(item, thumb, locale, {
+                                entityType,
+                                currency: itemCurrency,
+                              })}
                             />
                           </div>
                         </div>
@@ -1240,12 +1506,35 @@ export default function HeroSearchInspector({
                           </h2>
 
                           {(() => {
+                            const inspectMaster = inspectResult.masterProduct;
+                            const inspectCategorySlug =
+                              getMasterProductCategorySlug(inspectMaster);
+                            const inspectEntityType =
+                              resolveHeroItemEntityType(inspectMaster);
+                            if (inspectEntityType === 'organization') {
+                              return null;
+                            }
+                            const inspectCurrency = resolveListingPriceCurrency(
+                              {
+                                categorySlug: inspectCategorySlug,
+                                currency:
+                                  inspectResult.matchedOffer?.currency ??
+                                  inspectResult.allOffers?.find(
+                                    (o) => o?.currency
+                                  )?.currency,
+                                metadata: inspectMaster.metadata,
+                                master: inspectMaster,
+                              }
+                            );
                             const safeBestPrice =
                               resolveHeroInspectBestPriceVnd(inspectResult);
                             const safeLowestEver =
-                              sanitizeHeroInspectorPriceVnd(
-                                inspectResult.priceHistory?.lowestEverPrice
-                              );
+                              inspectCurrency === 'VND'
+                                ? sanitizeHeroInspectorPriceVnd(
+                                    inspectResult.priceHistory?.lowestEverPrice,
+                                    inspectCurrency
+                                  )
+                                : 0;
                             return (
                               <div
                                 className={`${
@@ -1257,7 +1546,17 @@ export default function HeroSearchInspector({
                                 {t('bestPriceLabel')}{' '}
                                 {formatHeroInspectorPriceVnd(
                                   safeBestPrice,
-                                  locale
+                                  locale,
+                                  {
+                                    currency: inspectCurrency,
+                                    categorySlug: inspectCategorySlug,
+                                    priceUnit:
+                                      (
+                                        inspectMaster as {
+                                          price_unit?: string | null;
+                                        }
+                                      ).price_unit ?? undefined,
+                                  }
                                 )}
                                 {safeLowestEver > 0 && (
                                   <span className="text-success small fw-semibold ms-2">

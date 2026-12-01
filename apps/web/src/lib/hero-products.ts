@@ -1,6 +1,14 @@
-import type { MasterProduct } from '@repo/shared-data';
-import { sanitizeCustomFields } from '@repo/shared-data/rules';
-import { isCanonicalCategorySlug, usableImageUrls } from './rate-domain-core';
+import type { EntityType, MasterProduct } from '@repo/shared-data';
+import {
+  getCategorySpecTemplate,
+  sanitizeCustomFields,
+} from '@repo/shared-data/rules';
+import {
+  getMasterProductCategorySlug,
+  isCanonicalCategorySlug,
+  resolveListingPriceCurrency,
+  usableImageUrls,
+} from './rate-domain-core';
 import { leaderboardSpecsOnly } from './leaderboard-engine';
 import { resolveApplianceCategorySlug } from './product-display-title';
 
@@ -28,13 +36,49 @@ export type HeroProductSuggestion = Pick<
   | 'user_rating_weighted'
   | 'average_rating'
   | 'category_id'
+  | 'entity_type'
   | 'metadata'
   | 'specifications'
 > & {
   screen_size_inch?: number | null;
+  currency?: string | null;
+  price_unit?: string | null;
 };
 
 export const MAX_HERO_PRODUCTS = 200;
+
+const VALID_HERO_ENTITY_TYPES: ReadonlySet<EntityType> = new Set([
+  'product',
+  'service',
+  'place',
+  'organization',
+]);
+
+const VALID_HERO_PRICE_UNITS = new Set([
+  'vnd_per_person',
+  'vnd_per_night_ref',
+  'vnd_per_month',
+]);
+
+function sanitizeHeroEntityType(value: unknown): EntityType | undefined {
+  if (typeof value !== 'string') return undefined;
+  const normalized = value
+    .replace(/\p{Cc}+/gu, '')
+    .trim()
+    .toLowerCase();
+  return VALID_HERO_ENTITY_TYPES.has(normalized as EntityType)
+    ? (normalized as EntityType)
+    : undefined;
+}
+
+function sanitizeHeroPriceUnit(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const normalized = value
+    .replace(/\p{Cc}+/gu, '')
+    .trim()
+    .toLowerCase();
+  return VALID_HERO_PRICE_UNITS.has(normalized) ? normalized : undefined;
+}
 
 function sanitizeOptionalSpecText(
   value: unknown,
@@ -156,38 +200,67 @@ export function toHeroProductSuggestions(
         Boolean(p) && typeof p === 'object' && !Array.isArray(p)
     )
     .slice(0, MAX_HERO_PRODUCTS)
-    .map((p) => ({
-      id: p.id,
-      slug: p.slug,
-      name: p.name,
-      brand: p.brand,
-      model: p.model,
-      model_key: p.model_key,
-      variant_name: p.variant_name,
-      key_specs: searchKeySpecs(p.key_specs),
-      storage_gb: p.storage_gb,
-      ...(resolveApplianceCategorySlug(p) === 'tvs' &&
-      typeof p.screen_size_inch === 'number' &&
-      Number.isFinite(p.screen_size_inch) &&
-      p.screen_size_inch > 0
-        ? { screen_size_inch: p.screen_size_inch }
-        : {}),
-      // The first usable image, not the first entry, which can be junk such as
-      // "[object Object]" (DOS/Rate#810).
-      images: usableImageUrls(p.images).slice(0, 1),
-      thumbnail: p.thumbnail,
-      min_price: p.min_price,
-      merchant_count: p.merchant_count,
-      rating_score: p.rating_score,
-      user_rating_weighted: p.user_rating_weighted,
-      average_rating: p.average_rating,
-      category_id: p.category_id,
-      metadata: preserveApplianceMetadata(p),
-      specifications: preserveApplianceSpecifications(
-        categorySlugOnly(p.specifications),
-        p
-      ),
-    }));
+    .map((p) => {
+      const categorySlug = getMasterProductCategorySlug(p);
+      const specTemplate = getCategorySpecTemplate(categorySlug);
+      const entityType = sanitizeHeroEntityType(p.entity_type);
+      const rawMeta =
+        p.metadata &&
+        typeof p.metadata === 'object' &&
+        !Array.isArray(p.metadata)
+          ? (p.metadata as Record<string, unknown>)
+          : null;
+      const resolvedCurrency = resolveListingPriceCurrency({
+        currency: p.currency,
+        categorySlug,
+        metadata: p.metadata,
+        master: p,
+      });
+      const hasExplicitCurrency =
+        (typeof p.currency === 'string' && p.currency.trim() !== '') ||
+        (typeof rawMeta?.currency === 'string' &&
+          rawMeta.currency.trim() !== '') ||
+        resolvedCurrency === 'PCT';
+      const priceUnit = sanitizeHeroPriceUnit(
+        p.price_unit ?? rawMeta?.price_unit
+      );
+
+      return {
+        id: p.id,
+        slug: p.slug,
+        name: p.name,
+        brand: p.brand,
+        model: p.model,
+        model_key: p.model_key,
+        variant_name: p.variant_name,
+        key_specs: searchKeySpecs(p.key_specs),
+        storage_gb: specTemplate.storage ? p.storage_gb : null,
+        ...(resolveApplianceCategorySlug(p) === 'tvs' &&
+        typeof p.screen_size_inch === 'number' &&
+        Number.isFinite(p.screen_size_inch) &&
+        p.screen_size_inch > 0
+          ? { screen_size_inch: p.screen_size_inch }
+          : {}),
+        // The first usable image, not the first entry, which can be junk such as
+        // "[object Object]" (DOS/Rate#810).
+        images: usableImageUrls(p.images).slice(0, 1),
+        thumbnail: p.thumbnail,
+        min_price: p.min_price,
+        merchant_count: p.merchant_count,
+        rating_score: p.rating_score,
+        user_rating_weighted: p.user_rating_weighted,
+        average_rating: p.average_rating,
+        category_id: p.category_id,
+        ...(entityType ? { entity_type: entityType } : {}),
+        ...(hasExplicitCurrency ? { currency: resolvedCurrency } : {}),
+        ...(priceUnit ? { price_unit: priceUnit } : {}),
+        metadata: preserveApplianceMetadata(p),
+        specifications: preserveApplianceSpecifications(
+          categorySlugOnly(p.specifications),
+          p
+        ),
+      };
+    });
 }
 
 /**

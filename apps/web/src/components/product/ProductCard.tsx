@@ -8,7 +8,12 @@ import CompareQuickToggle from '@/components/compare/CompareQuickToggle';
 import RadarBadge from '@/components/radar/RadarBadge';
 import type { RadarSignal } from '@/lib/deal-radar';
 import { contentLang } from '@/lib/content-lang';
-import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain';
+import {
+  MAX_VALID_VND_PRICE,
+  isOrganizationCategorySlug,
+  isPlaceCategorySlug,
+  isServiceCategorySlug,
+} from '@/lib/rate-domain';
 import {
   formatListingPrice,
   formatPriceVnd,
@@ -153,11 +158,19 @@ export default function ProductCard({
   const t = useTranslations('productCard');
   const tSale = useTranslations('saleState');
   const locale = useLocale();
+  const normalizedCategorySlug =
+    categoryPath.replace(/^\/+/, '').split('/')[0] ?? '';
   const isOrganization =
     entityType === 'organization' ||
-    /^\/(?:real-estate-developers|real-estate-contractors|property-management)(?:\/|$)/.test(
-      categoryPath
-    );
+    isOrganizationCategorySlug(normalizedCategorySlug);
+  const isPlace =
+    entityType === 'place' ||
+    (!isOrganization && isPlaceCategorySlug(normalizedCategorySlug));
+  const isService =
+    entityType === 'service' ||
+    (!isOrganization &&
+      !isPlace &&
+      isServiceCategorySlug(normalizedCategorySlug));
   const variantLabelKind = resolveVariantLabelKind(categoryPath);
   const variantChipsAriaLabel =
     variantLabelKind === 'plans'
@@ -330,6 +343,15 @@ export default function ProductCard({
                         ),
                       })}
                     </div>
+                  </>
+                ) : (isPlace || isService) &&
+                  saleState !== 'discontinued' &&
+                  saleState !== 'coming_soon' ? (
+                  <>
+                    <div className="rate-product-card-muted">
+                      {t('refPrice')}
+                    </div>
+                    <div className="rate-product-card-price text-muted">-</div>
                   </>
                 ) : (
                   <div

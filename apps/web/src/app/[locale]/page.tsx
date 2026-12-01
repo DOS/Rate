@@ -107,7 +107,10 @@ import {
   HERO_MERCHANT_PRELOAD,
   toHeroMerchantSuggestions,
 } from '@/lib/hero-merchants';
-import { toHeroProductSuggestions } from '@/lib/hero-products';
+import {
+  MAX_HERO_PRODUCTS,
+  toHeroProductSuggestions,
+} from '@/lib/hero-products';
 import {
   formatProductDisplayTitle,
   localizedDealProductName,
@@ -1200,7 +1203,7 @@ export default async function Home({
   const { gridProducts, popularHomeBattles } =
     await resolveHomeGroupedCatalog(masterProducts);
   const homePlaceIds = gridProducts
-    .slice(0, 6)
+    .slice(0, MAX_HERO_PRODUCTS)
     .filter(
       (item) =>
         item.entity_type === 'place' ||
@@ -1309,7 +1312,22 @@ export default async function Home({
                   initialProducts={toHeroProductSuggestions(
                     // One suggestion per Item (#1155). Its slug stays the
                     // variant's: compare, watchlist and radar are keyed by it.
-                    gridProducts
+                    gridProducts.map((item) => {
+                      const placeSummary = homePlaceDetailsByMaster.get(
+                        item.id
+                      );
+                      if (!placeSummary) return item;
+                      const placePrice = resolveCardPricePair({
+                        masterMinPrice: item.min_price,
+                        masterMaxPrice: item.max_price,
+                        placeSummary,
+                      });
+                      return {
+                        ...item,
+                        min_price: placePrice.minPrice,
+                        price_unit: placeSummary.price_unit,
+                      };
+                    })
                   )}
                   initialMerchants={toHeroMerchantSuggestions(
                     merchants.slice(0, HERO_MERCHANT_PRELOAD)
