@@ -1403,8 +1403,12 @@ export default function VersusInteractiveScoreboard({
                       value={row.aVal}
                       size="sm"
                       emptyLabel={noData}
-                    />{' '}
-                    {aWins ? '✓' : ''}
+                    />
+                    {aWins && (
+                      <span aria-hidden="true" className="ms-1">
+                        ✓
+                      </span>
+                    )}
                   </span>
                   <div
                     className="progress bg-dark d-none d-md-flex flex-grow-1"
@@ -1449,7 +1453,11 @@ export default function VersusInteractiveScoreboard({
                       bWins ? 'text-success' : 'text-white-50'
                     }`}
                   >
-                    {bWins ? '✓ ' : ''}
+                    {bWins && (
+                      <span aria-hidden="true" className="me-1">
+                        ✓
+                      </span>
+                    )}
                     <StarRating
                       value={row.bVal}
                       size="sm"

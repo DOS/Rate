@@ -169,16 +169,16 @@ export function versusCategoryCriteriaHeadToHead(
 ): VersusCategoryCriterionRow[] {
   return getRatingCriteria(scoreA.categorySlug).map((criterion) => {
     const rawA =
-      scoreA.categoryCriteria !== undefined
-        ? scoreA.categoryCriteria?.[criterion.key]
+      scoreA.categoryCriteria != null
+        ? scoreA.categoryCriteria[criterion.key]
         : legacyCriterionScoreFallback(
             scoreA.categorySlug,
             criterion.key,
             scoreA.criteria
           );
     const rawB =
-      scoreB.categoryCriteria !== undefined
-        ? scoreB.categoryCriteria?.[criterion.key]
+      scoreB.categoryCriteria != null
+        ? scoreB.categoryCriteria[criterion.key]
         : legacyCriterionScoreFallback(
             scoreA.categorySlug,
             criterion.key,

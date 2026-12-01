@@ -470,10 +470,13 @@ export function computeCategoryCriteriaScores(
       : CRITERION_SHOW_WRITERS;
   const community = plainRecord(safeItem.criteria_scores);
   const expert = plainRecord(safeItem.expert_criteria_scores);
-  const categorySlug =
-    typeof categorySlugOverride === 'string' && categorySlugOverride.trim()
-      ? categorySlugOverride.trim().toLowerCase()
-      : getMasterProductCategorySlug(safeItem);
+  const rawOverride =
+    typeof categorySlugOverride === 'string'
+      ? categorySlugOverride.replace(LEADERBOARD_CONTROL_CHAR_RE, '').trim()
+      : '';
+  const categorySlug = rawOverride
+    ? rawOverride.toLowerCase()
+    : getMasterProductCategorySlug(safeItem);
 
   const out: CategoryCriteriaBreakdown = {};
   for (const criterion of getRatingCriteria(categorySlug)) {

@@ -30,7 +30,6 @@ import {
   type LeaderboardPriceSegment,
 } from '@/lib/rate-domain';
 import {
-  CRITERION_RANK_WRITERS,
   LEADERBOARD_SCORE_CRITERIA,
   categoryCriteriaForSlug,
   displayedScore5,
@@ -42,7 +41,6 @@ import {
   availableCategoryUseCasePresets,
   computeCustomWeightedScore5,
   defaultCategoryWeights,
-  extractCategoryCriteriaScores,
   isDefaultCategoryWeights,
   mergeUseCaseQueryIntoSearch,
   normalizeCategoryWeights,
@@ -271,7 +269,11 @@ export function resolveLeaderboardActiveScoreLabel(
 ): string {
   return activePersona !== 'none' && totalWeight > 0
     ? copy.personaLabels[activePersona]
-    : (copy.critLabels[activeCriterion] ?? copy.critLabels.combined ?? '');
+    : ((Object.hasOwn(copy.critLabels, activeCriterion)
+        ? copy.critLabels[activeCriterion]
+        : undefined) ??
+        copy.critLabels.combined ??
+        '');
 }
 
 export function formatLeaderboardActiveScore(
@@ -626,15 +628,17 @@ export function buildLeaderboardCsvRow(
     entry.product.min_price,
     currency
   );
+  const formatCsvCriterionScore = (score: number | null | undefined) =>
+    typeof score === 'number' && Number.isFinite(score) && score > 0
+      ? formatScoreFixed(score, 1)
+      : '';
   const criteriaCells = categoryCriteriaList
-    ? categoryCriteriaList.map((c) => {
-        const score = entry.categoryCriteria?.[c.key];
-        return score != null && score > 0 ? formatScoreFixed(score, 1) : '';
-      })
-    : LEADERBOARD_SCORE_CRITERIA.map((c) => {
-        const score = entry.criteria[c];
-        return score != null && score > 0 ? formatScoreFixed(score, 1) : '';
-      });
+    ? categoryCriteriaList.map((c) =>
+        formatCsvCriterionScore(entry.categoryCriteria?.[c.key])
+      )
+    : LEADERBOARD_SCORE_CRITERIA.map((c) =>
+        formatCsvCriterionScore(entry.criteria[c])
+      );
   return [
     String(rank),
     entry.product.slug,
@@ -1337,15 +1341,9 @@ export default function LeaderboardExplorer({
             ? base.combinedScore5 > 0
             : base.activeScore5 > 0)
         ) {
-          const catScores = extractCategoryCriteriaScores(
-            item,
-            activeCategory,
-            CRITERION_RANK_WRITERS,
-            base.rankCriteria
-          );
           const customRes = computeCustomWeightedScore5(
             activeCategory,
-            catScores,
+            base.rankCategoryCriteria,
             customWeights,
             {
               onlyCriteria: scoredCategoryCriteria,
