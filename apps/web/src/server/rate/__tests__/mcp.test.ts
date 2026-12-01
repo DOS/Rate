@@ -3835,6 +3835,14 @@ async function runMcpTestSuite() {
   const pctAuditBody = JSON.parse(await pctAuditRes.text()) as {
     result: {
       structuredContent: {
+        gatekeeper: {
+          is_accessory_or_part: boolean;
+          reason: string | null;
+        };
+        price_verdict: {
+          verdict: string;
+          currency?: string;
+        };
         matched_offer: {
           currency: string;
           price_current_vnd: number;
@@ -3847,6 +3855,18 @@ async function runMcpTestSuite() {
       };
     };
   };
+  assert.equal(
+    pctAuditBody.result.structuredContent.gatekeeper.is_accessory_or_part,
+    false
+  );
+  assert.notEqual(
+    pctAuditBody.result.structuredContent.price_verdict.verdict,
+    'accessory_skip'
+  );
+  assert.equal(
+    pctAuditBody.result.structuredContent.price_verdict.currency,
+    'PCT'
+  );
   assert.equal(
     pctAuditBody.result.structuredContent.matched_offer.currency,
     'PCT'
@@ -4069,6 +4089,323 @@ async function runMcpTestSuite() {
   assert.equal(emptyLocJson.result.structuredContent.returned_count, 0);
   assert.deepEqual(emptyLocJson.result.structuredContent.items, []);
   assert.equal(capturedLocationParams.length, 2);
+
+  // 15. DOS/Rate#2135: audit_listing_url passes categorySlug, entityType, and currency to price floor & verdict
+  const floorMcpLimiter = new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 100,
+  });
+  const floorAuditLimiter = new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 100,
+  });
+  const callAuditCase = async (params: {
+    id: string;
+    url: string;
+    observedPriceVnd?: number;
+    product: MasterProduct | null;
+    offer?: ReturnType<typeof makeOffer> | null;
+    allOffers?: Array<ReturnType<typeof makeOffer>>;
+  }) => {
+    const caseReaders: McpDataReaders = {
+      ...readers,
+      getCachedInspectProductOrShopUrl: async (rawQuery) => ({
+        query: rawQuery,
+        matchedType: params.offer ? 'product_listing' : 'master_product',
+        parsedUrl: parseEcommerceUrlOrQuery(rawQuery),
+        masterProduct: params.product,
+        matchedOffer: params.offer ?? null,
+        allOffers: params.allOffers ?? (params.offer ? [params.offer] : []),
+        discountAnalysis: null,
+        priceHistory: null,
+        reviewSummary: null,
+        merchantProfile: null,
+        suggestions: [],
+      }),
+    };
+    const res = await handleMcpHttpPost(
+      makeMcpRequest(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: params.id,
+          method: 'tools/call',
+          params: {
+            name: 'audit_listing_url',
+            arguments: {
+              url: params.url,
+              ...(params.observedPriceVnd !== undefined
+                ? { observedPriceVnd: params.observedPriceVnd }
+                : {}),
+            },
+          },
+        })
+      ),
+      {
+        readers: caseReaders,
+        rateLimiter: floorMcpLimiter,
+        auditUrlRateLimiter: floorAuditLimiter,
+      }
+    );
+    const json = (await res.json()) as {
+      result?: {
+        structuredContent: {
+          ok: boolean;
+          gatekeeper: { is_accessory_or_part: boolean; reason: string | null };
+          price_verdict: { verdict: string; currency?: string };
+        };
+      };
+      error?: unknown;
+    };
+    assert.ok(
+      json.result,
+      `${params.id} expected result, got error: ${JSON.stringify(json.error)}`
+    );
+    assert.equal(json.result.structuredContent.ok, true, params.id);
+    return json.result.structuredContent;
+  };
+
+  const nonAccessoryAuditCases = [
+    {
+      id: 'audit-bank-savings-pct',
+      url: 'https://rate.vn/bank-savings/vcb-online-12m',
+      observedPriceVnd: 5.4,
+      expectedCurrency: 'PCT',
+      product: makeProduct({
+        id: '21350000-0000-4000-8000-000000000001',
+        slug: 'vcb-online-12m-2135',
+        name: 'Vietcombank Online Savings 12M',
+        entity_type: 'service',
+        min_price: 5.0,
+        max_price: 5.8,
+        specifications: { category_slug: 'bank-savings' },
+        metadata: { category_slug: 'bank-savings', currency: 'PCT' },
+      }),
+    },
+    {
+      id: 'audit-vps-hosting',
+      url: 'https://rate.vn/vps-hosting/vietnix-vps',
+      observedPriceVnd: 180_000,
+      expectedCurrency: 'VND',
+      product: makeProduct({
+        id: '21350000-0000-4000-8000-000000000002',
+        slug: 'vietnix-vps-2135',
+        name: 'Vietnix VPS Basic',
+        entity_type: 'service',
+        min_price: 180_000,
+        max_price: 220_000,
+        specifications: { category_slug: 'vps-hosting' },
+        metadata: { category_slug: 'vps-hosting' },
+      }),
+    },
+    {
+      id: 'audit-internet-telecom',
+      url: 'https://rate.vn/internet-telecom/viettel-home-net',
+      observedPriceVnd: 180_000,
+      expectedCurrency: 'VND',
+      product: makeProduct({
+        id: '21350000-0000-4000-8000-000000000003',
+        slug: 'viettel-home-net-2135',
+        name: 'Viettel Home Net',
+        min_price: 180_000,
+        max_price: 210_000,
+        specifications: { category_slug: 'internet-telecom' },
+        metadata: { category_slug: 'internet-telecom' },
+      }),
+    },
+    {
+      id: 'audit-supplements',
+      url: 'https://shopee.vn/Blackmores-Fish-Oil-i.88201679.21350004',
+      observedPriceVnd: 250_000,
+      expectedCurrency: 'VND',
+      product: makeProduct({
+        id: '21350000-0000-4000-8000-000000000004',
+        slug: 'blackmores-fish-oil-2135',
+        name: 'Blackmores Fish Oil 1000mg',
+        entity_type: 'product',
+        min_price: 250_000,
+        max_price: 320_000,
+        specifications: { category_slug: 'supplements' },
+        metadata: { category_slug: 'supplements' },
+      }),
+    },
+    {
+      id: 'audit-cosmetics',
+      url: 'https://shopee.vn/La-Roche-Posay-50ml-i.88201679.21350005',
+      observedPriceVnd: 250_000,
+      expectedCurrency: 'VND',
+      product: makeProduct({
+        id: '21350000-0000-4000-8000-000000000005',
+        slug: 'laroche-sunscreen-2135',
+        name: 'La Roche-Posay Anthelios',
+        entity_type: 'product',
+        min_price: 250_000,
+        max_price: 350_000,
+        specifications: { category_slug: 'cosmetics' },
+        metadata: { category_slug: 'cosmetics' },
+      }),
+    },
+    {
+      id: 'audit-mother-baby',
+      url: 'https://shopee.vn/Huggies-Dry-Pants-i.88201679.21350006',
+      observedPriceVnd: 250_000,
+      expectedCurrency: 'VND',
+      product: makeProduct({
+        id: '21350000-0000-4000-8000-000000000006',
+        slug: 'huggies-dry-pants-2135',
+        name: 'Huggies Dry Pants M60',
+        entity_type: 'product',
+        min_price: 250_000,
+        max_price: 310_000,
+        specifications: { category_slug: 'mother-baby' },
+        metadata: { category_slug: 'mother-baby' },
+      }),
+    },
+    {
+      id: 'audit-air-purifiers',
+      url: 'https://shopee.vn/Xiaomi-Air-Purifier-4-Compact-i.88201679.21350007',
+      observedPriceVnd: 850_000,
+      expectedCurrency: 'VND',
+      product: makeProduct({
+        id: '21350000-0000-4000-8000-000000000007',
+        slug: 'xiaomi-air-purifier-compact-2135',
+        name: 'Xiaomi Smart Air Purifier 4 Compact',
+        entity_type: 'product',
+        min_price: 850_000,
+        max_price: 1_190_000,
+        specifications: { category_slug: 'air-purifiers' },
+        metadata: { category_slug: 'air-purifiers' },
+      }),
+    },
+    {
+      id: 'audit-organization-chains',
+      url: 'https://rate.vn/chains/highlands-coffee',
+      observedPriceVnd: 150_000,
+      expectedCurrency: 'VND',
+      product: makeProduct({
+        id: '21350000-0000-4000-8000-000000000008',
+        slug: 'highlands-chain-2135',
+        name: 'Highlands Coffee',
+        entity_type: 'organization',
+        min_price: 0,
+        max_price: 0,
+        specifications: { category_slug: 'chains' },
+        metadata: { category_slug: 'chains' },
+      }),
+    },
+    {
+      id: 'audit-organization-developers',
+      url: 'https://rate.vn/real-estate-developers/vinhomes-jsc',
+      observedPriceVnd: 100,
+      expectedCurrency: 'VND',
+      product: makeProduct({
+        id: '21350000-0000-4000-8000-000000000009',
+        slug: 'vinhomes-jsc-2135',
+        name: 'Vinhomes JSC',
+        min_price: 0,
+        max_price: 0,
+        specifications: { category_slug: 'real-estate-developers' },
+        metadata: { category_slug: 'real-estate-developers' },
+      }),
+    },
+    {
+      id: 'audit-place-cafes',
+      url: 'https://rate.vn/cafes/the-coffee-house-q1',
+      observedPriceVnd: 45_000,
+      expectedCurrency: 'VND',
+      product: makeProduct({
+        id: '21350000-0000-4000-8000-000000000010',
+        slug: 'the-coffee-house-q1-2135',
+        name: 'The Coffee House District 1',
+        entity_type: 'place',
+        min_price: 45_000,
+        max_price: 65_000,
+        specifications: { category_slug: 'cafes' },
+        metadata: { category_slug: 'cafes' },
+      }),
+    },
+  ];
+
+  for (const c of nonAccessoryAuditCases) {
+    const out = await callAuditCase({
+      id: c.id,
+      url: c.url,
+      observedPriceVnd: c.observedPriceVnd,
+      product: c.product,
+    });
+    assert.equal(
+      out.gatekeeper.is_accessory_or_part,
+      false,
+      `${c.id} must not be flagged as accessory`
+    );
+    assert.notEqual(
+      out.price_verdict.verdict,
+      'accessory_skip',
+      `${c.id} must not return accessory_skip`
+    );
+    assert.equal(
+      out.price_verdict.currency,
+      c.expectedCurrency,
+      `${c.id} currency`
+    );
+  }
+
+  const phoneFloorMaster = makeProduct({
+    id: '21350000-0000-4000-8000-000000000011',
+    slug: 'iphone-16-2135',
+    name: 'Apple iPhone 16 128GB',
+    entity_type: 'product',
+    min_price: 20_990_000,
+    max_price: 22_990_000,
+    specifications: { category_slug: 'smartphones' },
+  });
+
+  const subFloorPhoneAudit = await callAuditCase({
+    id: 'audit-subfloor-phone',
+    url: 'https://shopee.vn/Apple-iPhone-16-i.88201679.21350011',
+    observedPriceVnd: 500_000,
+    product: phoneFloorMaster,
+    offer: makeOffer({
+      id: 'offer-phone-subfloor-2135',
+      platform: 'shopee',
+      title: 'Apple iPhone 16 128GB',
+      price_current: 500_000,
+      url: 'https://shopee.vn/Apple-iPhone-16-i.88201679.21350011',
+    }),
+  });
+  assert.equal(subFloorPhoneAudit.gatekeeper.is_accessory_or_part, true);
+  assert.equal(subFloorPhoneAudit.price_verdict.verdict, 'accessory_skip');
+
+  const caseKeywordAudit = await callAuditCase({
+    id: 'audit-accessory-op-lung',
+    url: 'https://shopee.vn/Op-lung-iPhone-16-i.88201679.21350012',
+    observedPriceVnd: 250_000,
+    product: phoneFloorMaster,
+    offer: makeOffer({
+      id: 'offer-phone-case-2135',
+      platform: 'shopee',
+      title: 'Ốp lưng iPhone 16 Pro Max',
+      price_current: 250_000,
+      url: 'https://shopee.vn/Op-lung-iPhone-16-i.88201679.21350012',
+    }),
+  });
+  assert.equal(caseKeywordAudit.gatekeeper.is_accessory_or_part, true);
+  assert.equal(caseKeywordAudit.price_verdict.verdict, 'accessory_skip');
+
+  const glassKeywordAudit = await callAuditCase({
+    id: 'audit-accessory-cuong-luc',
+    url: 'https://shopee.vn/Kinh-cuong-luc-iPhone-16-i.88201679.21350013',
+    observedPriceVnd: 150_000,
+    product: phoneFloorMaster,
+    offer: makeOffer({
+      id: 'offer-phone-glass-2135',
+      platform: 'shopee',
+      title: 'Kính cường lực iPhone 16',
+      price_current: 150_000,
+      url: 'https://shopee.vn/Kinh-cuong-luc-iPhone-16-i.88201679.21350013',
+    }),
+  });
+  assert.equal(glassKeywordAudit.gatekeeper.is_accessory_or_part, true);
+  assert.equal(glassKeywordAudit.price_verdict.verdict, 'accessory_skip');
 
   console.warn(
     '  ✅ Rate Shopping MCP Server v1.1.0 (/api/mcp), /llms.txt & /.well-known/mcp.json suite passed (#1896)'
