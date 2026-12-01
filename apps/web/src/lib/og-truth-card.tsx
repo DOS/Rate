@@ -116,6 +116,13 @@ export function resolveOgOrganizationCategoryLabel(
         ? 'Správa nemovitostí'
         : 'Quản lý vận hành tòa nhà';
   }
+  if (catSlug === 'chains') {
+    return locale === 'en'
+      ? 'Chain brand'
+      : locale === 'cs'
+        ? 'Značkový řetězec'
+        : 'Chuỗi thương hiệu';
+  }
   return locale === 'en'
     ? 'Verified organization'
     : locale === 'cs'

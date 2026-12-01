@@ -15,8 +15,10 @@ import {
   PRODUCT_POINTS_OVERALL_MAX,
   isEligiblePointReview,
   mapLegacyPointCriterionKey,
+  normalizePointCriterionKey,
   pointCriterionMessageKey,
   preferProductPointsMethod,
+  resolvePointCriterionLabel,
   selectProductPoints,
   type StoredProductPointRow,
 } from '../product-points-display';
@@ -288,6 +290,107 @@ export async function runProductPointsDisplaySuite(): Promise<void> {
   assert.equal(mapLegacyPointCriterionKey('smartphones', 'screen'), 'display');
   assert.equal(mapLegacyPointCriterionKey('__proto__', 'constructor'), null);
   assert.equal(pointCriterionMessageKey('__proto__'), null);
+
+  // Historical pre-v7/v8 criterion keys (e.g. v6 monitors `display` / `performance`,
+  // v5 credit-cards `speed`) remain selectable alongside current criteria while
+  // foreign keys stay excluded, and localized labels resolve from RATING_CRITERIA_HISTORY.
+  assert.equal(normalizePointCriterionKey('display', 'monitors'), 'display');
+  assert.equal(normalizePointCriterionKey('screen', 'monitors'), 'display');
+  assert.equal(normalizePointCriterionKey('speed', 'credit-cards'), 'speed');
+
+  const monitorHistoryPool: StoredProductPointRow[] = [
+    makeRow('mon-color', { criterion_key: 'color', support: 8 }),
+    makeRow('mon-display-v6', { criterion_key: 'display', support: 6 }),
+    makeRow('mon-perf-v6', { criterion_key: 'performance', support: 5 }),
+    makeRow('mon-foreign-camera', { criterion_key: 'camera', support: 9 }),
+  ];
+  const monitorSelection = selectProductPoints(monitorHistoryPool, {
+    categorySlug: 'monitors',
+    criterionKey: 'display',
+  });
+  assert.ok(monitorSelection);
+  assert.deepEqual(monitorSelection.availableCriteria, [
+    'color',
+    'display',
+    'performance',
+  ]);
+  assert.equal(monitorSelection.activeCriterion, 'display');
+  assert.deepEqual(
+    monitorSelection.pros.map((p) => p.id),
+    ['mon-display-v6']
+  );
+  assert.equal(
+    resolvePointCriterionLabel('display', 'monitors', 'vi'),
+    'Hiển thị & màu sắc'
+  );
+  assert.equal(
+    resolvePointCriterionLabel('display', 'monitors', 'en'),
+    'Display & color'
+  );
+  assert.equal(
+    resolvePointCriterionLabel('display', 'monitors', 'cs'),
+    'Displej a barvy'
+  );
+
+  const cardHistoryPool: StoredProductPointRow[] = [
+    makeRow('card-rewards', { criterion_key: 'rewards', support: 8 }),
+    makeRow('card-features', { criterion_key: 'features', support: 7 }),
+    makeRow('card-speed-v5', { criterion_key: 'speed', support: 6 }),
+    makeRow('card-foreign-anc', { criterion_key: 'anc', support: 9 }),
+  ];
+  const cardSelection = selectProductPoints(cardHistoryPool, {
+    categorySlug: 'credit-cards',
+    criterionKey: 'speed',
+  });
+  assert.ok(cardSelection);
+  assert.deepEqual(cardSelection.availableCriteria, [
+    'rewards',
+    'features',
+    'speed',
+  ]);
+  assert.equal(cardSelection.activeCriterion, 'speed');
+  assert.deepEqual(
+    cardSelection.pros.map((p) => p.id),
+    ['card-speed-v5']
+  );
+  assert.equal(
+    resolvePointCriterionLabel('speed', 'credit-cards', 'vi'),
+    'Tốc độ duyệt & mở thẻ'
+  );
+  assert.equal(
+    resolvePointCriterionLabel('speed', 'credit-cards', 'en'),
+    'Approval & issuance speed'
+  );
+  assert.equal(
+    resolvePointCriterionLabel('speed', 'credit-cards', 'cs'),
+    'Rychlost schválení'
+  );
+  assert.equal(
+    resolvePointCriterionLabel('features', 'credit-cards', 'vi'),
+    'Ưu đãi & bảo hiểm thẻ'
+  );
+
+  const monitorBlockEn = renderWithLocale(
+    'en',
+    React.createElement(ProductPointsBlock, {
+      points: monitorHistoryPool,
+      categorySlug: 'monitors',
+      selectedCriterion: 'display',
+    })
+  );
+  assert.match(monitorBlockEn, /data-criterion="display"/);
+  assert.match(monitorBlockEn, /Display &amp; color/);
+
+  const cardBlockVi = renderWithLocale(
+    'vi',
+    React.createElement(ProductPointsBlock, {
+      points: cardHistoryPool,
+      categorySlug: 'credit-cards',
+      selectedCriterion: 'speed',
+    })
+  );
+  assert.match(cardBlockVi, /data-criterion="speed"/);
+  assert.match(cardBlockVi, /Tốc độ duyệt &amp; mở thẻ/);
 
   // Writer-first ranking parity with aggregateProductPoints (Codex P1):
   // 1) One expert-authored point (support 1, reviewer_count 1) ranks ahead of

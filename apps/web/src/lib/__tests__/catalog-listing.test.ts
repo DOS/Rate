@@ -510,6 +510,72 @@ async function runCatalogSyncGuardsAndI18nSuite() {
   );
   assert.equal(jsonEntry.slug, 'apple-iphone-16');
 
+  // Fallback category slug resolves PCT currency on bank-savings rows lacking metadata,
+  // while preserving explicit category currency on mixed-category rows.
+  const pctRowNoMetadata = {
+    id: 'r-bank-no-meta',
+    slug: 'tpbank-12m',
+    name: 'TPBank 12M',
+    brand: 'TPBank',
+    min_price: 5.65,
+    max_price: 6.1,
+    rating_score: 4.5,
+    expert_rating: 8.6,
+    authentic_review_count: 60,
+    merchant_count: 1,
+  } as unknown as ItemCatalogRow;
+  const pctJsonFromFallback = buildCatalogJsonProductEntry(
+    pctRowNoMetadata,
+    1,
+    EMPTY_RADAR_SIGNAL,
+    null,
+    'bank-savings'
+  );
+  assert.equal(pctJsonFromFallback.currency, 'PCT');
+  assert.equal(pctJsonFromFallback.minPrice, 5.65);
+
+  const mixedVndJsonWithPctFallback = buildCatalogJsonProductEntry(
+    {
+      ...rowIphone,
+      metadata: { category_slug: 'smartphones' },
+    } as unknown as ItemCatalogRow,
+    1,
+    EMPTY_RADAR_SIGNAL,
+    null,
+    'bank-savings'
+  );
+  assert.equal(mixedVndJsonWithPctFallback.currency, 'VND');
+
+  // Opaque category_id UUID does not block PCT fallback, while specifications.category_slug is respected.
+  const pctOpaqueCatIdEntry = buildCatalogJsonProductEntry(
+    {
+      id: 'r-bank-uuid',
+      slug: 'custom-rate-plan',
+      name: 'Gói tích lũy đặc biệt',
+      brand: 'Bank',
+      category_id: '00000000-0000-4000-8000-000000009999',
+      min_price: 5.5,
+    } as unknown as ItemCatalogRow,
+    1,
+    EMPTY_RADAR_SIGNAL,
+    null,
+    'bank-savings'
+  );
+  assert.equal(pctOpaqueCatIdEntry.currency, 'PCT');
+
+  const specsPhoneEntry = buildCatalogJsonProductEntry(
+    {
+      ...rowIphone,
+      metadata: undefined,
+      specifications: { category_slug: 'smartphones' },
+    } as unknown as ItemCatalogRow,
+    1,
+    EMPTY_RADAR_SIGNAL,
+    null,
+    'bank-savings'
+  );
+  assert.equal(specsPhoneEntry.currency, 'VND');
+
   // 4. Localized price chips & Markdown export headers/title across vi/en/cs (#1828).
   const tVi = createTranslator({
     locale: 'vi',
@@ -609,6 +675,78 @@ async function runCatalogSyncGuardsAndI18nSuite() {
     ),
     'Czech Markdown export formats ratings, review counts, and VND prices in cs locale'
   );
+
+  // Currency-aware Markdown headers for PCT and MIXED catalogs across vi/en/cs.
+  const mdPctVi = buildCatalogMarkdown(
+    [pctRowNoMetadata],
+    'Tiết kiệm ngân hàng',
+    () => EMPTY_RADAR_SIGNAL,
+    'vi',
+    tVi as never,
+    'bank-savings'
+  );
+  assert.match(mdPctVi, /\| Giá thấp nhất \(PCT\) \|/);
+  assert.doesNotMatch(mdPctVi, /\(VNĐ\)|\(VND\)/);
+  assert.match(mdPctVi, /5\.65%\/năm/);
+
+  const mdPctEn = buildCatalogMarkdown(
+    [pctCatalogRow],
+    'Bank savings',
+    () => EMPTY_RADAR_SIGNAL,
+    'en',
+    tEn as never,
+    'bank-savings'
+  );
+  assert.match(mdPctEn, /\| Min price \(PCT\) \|/);
+  assert.doesNotMatch(mdPctEn, /\(VND\)/);
+  assert.match(mdPctEn, /5\.45%\/yr/);
+
+  const mdPctCs = buildCatalogMarkdown(
+    [pctCatalogRow],
+    'Spořicí účty',
+    () => EMPTY_RADAR_SIGNAL,
+    'cs',
+    tCs as never,
+    'bank-savings'
+  );
+  assert.match(mdPctCs, /\| Nejnižší cena \(PCT\) \|/);
+  assert.doesNotMatch(mdPctCs, /\(VND\)/);
+  assert.match(mdPctCs, /5,45/);
+
+  const mdMixedEn = buildCatalogMarkdown(
+    [rowIphone, pctCatalogRow],
+    'All items',
+    () => EMPTY_RADAR_SIGNAL,
+    'en',
+    tEn as never,
+    'all'
+  );
+  assert.match(mdMixedEn, /\| Min price \|/);
+  assert.doesNotMatch(mdMixedEn, /\(VND\)|\(PCT\)/);
+
+  // Non-PCT VND categories with unit suffixes (e.g. vps-hosting) keep /mo suffix via fallbackCategorySlug
+  // even when rows have opaque UUID category_id and no metadata.category_slug.
+  const mdVpsEn = buildCatalogMarkdown(
+    [
+      {
+        id: 'r-vps-1',
+        slug: 'cloud-plan-1',
+        name: 'Cloud Plan 1',
+        brand: 'Vietnix',
+        category_id: '00000000-0000-4000-8000-000000009998',
+        min_price: 180_000,
+        rating_score: 4.7,
+        authentic_review_count: 15,
+      } as unknown as ItemCatalogRow,
+    ],
+    'VPS Hosting',
+    () => EMPTY_RADAR_SIGNAL,
+    'en',
+    tEn as never,
+    'vps-hosting'
+  );
+  assert.match(mdVpsEn, /\| Min price \(VND\) \|/);
+  assert.match(mdVpsEn, /180\.000 ₫\/mo/);
 }
 
 runCatalogSyncGuardsAndI18nSuite()

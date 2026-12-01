@@ -12,6 +12,7 @@ import {
   buildOgTruthCardElement,
   renderOgTruthCardPng,
   resolveOgEntityType,
+  resolveOgOrganizationCategoryLabel,
   type ProductTruthCardData,
   type VersusTruthCardData,
 } from '@/lib/og-truth-card';
@@ -191,6 +192,19 @@ async function main() {
   assert.equal(
     resolveOgEntityType('organization', '/custom-org'),
     'organization'
+  );
+  assert.equal(resolveOgEntityType(undefined, '/chains'), 'organization');
+  assert.equal(
+    resolveOgOrganizationCategoryLabel('/chains', 'vi'),
+    'Chuỗi thương hiệu'
+  );
+  assert.equal(
+    resolveOgOrganizationCategoryLabel('/chains', 'en'),
+    'Chain brand'
+  );
+  assert.equal(
+    resolveOgOrganizationCategoryLabel('/chains', 'cs'),
+    'Značkový řetězec'
   );
   assert.equal(
     resolveOgEntityType(undefined, '/real-estate-projects'),
@@ -451,6 +465,27 @@ async function main() {
     max_price: 0,
     merchant_count: 0,
   });
+  const chainA = makeMasterRow({
+    slug: 'highlands-coffee',
+    name: 'Highlands Coffee',
+    brand: 'Highlands Coffee',
+    entity_type: 'organization',
+    metadata: { category_slug: 'chains' },
+    rating_score: 4.3,
+    user_rating_weighted: 4.3,
+    expert_rating: 8.4,
+    total_reviews: 95,
+    authentic_review_count: 82,
+    min_price: 0,
+    max_price: 0,
+    merchant_count: 0,
+    criteria_scores: {
+      consistency: { score: 4.4, writers: 10 },
+      service_quality: { score: 4.3, writers: 10 },
+      convenience: { score: 4.7, writers: 10 },
+      value: { score: 4.1, writers: 10 },
+    },
+  });
 
   stubCategories = [{ id: monitorsCatId, slug: 'monitors' }];
   stubMasters = [
@@ -467,6 +502,7 @@ async function main() {
     bankA,
     bankB,
     vpsUnpriced,
+    chainA,
   ];
 
   // Canonical order: dell-u2723qe (A) vs lg-27gr95qe (B) -> Dell wins 1 (response_time), LG wins 5.
@@ -569,6 +605,16 @@ async function main() {
   assert.ok(vpsProductCard);
   assert.equal(vpsProductCard.entityType, 'service');
   assert.equal(vpsProductCard.minPriceVnd, 0);
+
+  const chainProductCard = await defaultResolveProductTruthCard(
+    'highlands-coffee',
+    null,
+    'vi'
+  );
+  assert.ok(chainProductCard);
+  assert.equal(chainProductCard.entityType, 'organization');
+  assert.equal(chainProductCard.minPriceVnd, 0);
+  assert.equal(chainProductCard.sellerCount, 0);
 
   // Verify markup rendering across vi/en/cs for organization, unpriced place/service, and v7 monitors.
   const expert5StarOrgCard: ProductTruthCardData = {
@@ -680,10 +726,24 @@ async function main() {
         `${label}(${locale})`
       );
     }
+
+    const chainHtml = renderToStaticMarkup(
+      buildOgTruthCardElement(chainProductCard, 'og', locale)
+    );
+    assertHtmlExcludesAll(
+      chainHtml,
+      FORBIDDEN_ORG_RETAIL_TOKENS,
+      `chainProductCard(${locale})`
+    );
+    assert.ok(
+      chainHtml.includes(resolveOgOrganizationCategoryLabel('/chains', locale)),
+      `chainProductCard(${locale}) must show localized chains organization label`
+    );
   }
 
   // Real PNG rendering across all locales and formats.
   await assertPngRendersCleanly(devProductCard, 'organization-product');
+  await assertPngRendersCleanly(chainProductCard, 'organization-chains');
   await assertPngRendersCleanly(expert5StarOrgCard, 'organization-expert-only');
   await assertPngRendersCleanly(devVersus, 'organization-versus');
   await assertPngRendersCleanly(monVersus, 'monitors-versus');

@@ -4,6 +4,8 @@ import {
   PRODUCT_CRITERION_POINTS_MAX,
   PRODUCT_POINTS_MAX,
   getRatingCriteria,
+  getRatingCriteriaVersions,
+  getRatingCriterionLabel,
   hasRatingCriteria,
   type LegacyCriterionKey,
   type RatingCriterionKey,
@@ -325,6 +327,88 @@ export function pointCriterionMessageKey(
   return ownValue(CRITERION_MESSAGE_KEYS, key) ?? null;
 }
 
+function normalizeCleanCategorySlug(
+  categorySlug: string | null | undefined
+): string | null {
+  if (typeof categorySlug !== 'string') return null;
+  const cleaned = categorySlug
+    .replace(CONTROL_CHARS_RE, '')
+    .trim()
+    .toLowerCase();
+  return cleaned || null;
+}
+
+/**
+ * Returns all criterion keys for a strict category across its current and
+ * historical criteria versions (`getRatingCriteriaVersions`).
+ */
+export function getCategoryCriterionKeysWithHistory(
+  categorySlug: string | null | undefined
+): Set<string> {
+  const cleanCat = normalizeCleanCategorySlug(categorySlug);
+  const keys = new Set<string>();
+  if (!cleanCat || !hasRatingCriteria(cleanCat)) return keys;
+  for (const criterion of getRatingCriteria(cleanCat)) {
+    keys.add(criterion.key);
+  }
+  for (const version of getRatingCriteriaVersions(cleanCat)) {
+    for (const criterion of getRatingCriteria(cleanCat, version)) {
+      keys.add(criterion.key);
+    }
+  }
+  return keys;
+}
+
+/**
+ * Resolves a localized criterion pill label from the category's current
+ * `getRatingCriteria` list first, then retired historical versions via
+ * `getRatingCriteria(categorySlug, version)` (newest version first), and
+ * finally `pointCriterionMessageKey`.
+ */
+export function resolvePointCriterionLabel(
+  key: string | null | undefined,
+  categorySlug: string | null | undefined,
+  locale: string,
+  fallbackTranslate?: (msgKey: PointCriterionMessageKey) => string
+): string {
+  const cleanKey =
+    typeof key === 'string'
+      ? key.replace(CONTROL_CHARS_RE, '').trim().toLowerCase()
+      : '';
+  if (!cleanKey) return '';
+  const cleanCat = normalizeCleanCategorySlug(categorySlug);
+  if (cleanCat && hasRatingCriteria(cleanCat)) {
+    const currentMatch = getRatingCriteria(cleanCat).find(
+      (c) => c.key === cleanKey
+    );
+    if (currentMatch) {
+      return getRatingCriterionLabel(currentMatch, locale);
+    }
+    const versionsDesc = [...getRatingCriteriaVersions(cleanCat)].reverse();
+    for (const version of versionsDesc) {
+      const historicalMatch = getRatingCriteria(cleanCat, version).find(
+        (c) => c.key === cleanKey
+      );
+      if (historicalMatch) {
+        return getRatingCriterionLabel(historicalMatch, locale);
+      }
+    }
+  }
+  if (fallbackTranslate) {
+    const msgKey = pointCriterionMessageKey(cleanKey);
+    if (msgKey) return fallbackTranslate(msgKey);
+  }
+  if (!cleanCat || !hasRatingCriteria(cleanCat)) {
+    const defaultMatch = getRatingCriteria(cleanCat).find(
+      (c) => c.key === cleanKey
+    );
+    if (defaultMatch) {
+      return getRatingCriterionLabel(defaultMatch, locale);
+    }
+  }
+  return cleanKey;
+}
+
 /**
  * Maps one of the 5 legacy breakdown keys (`screen`, `performance`, `camera`,
  * `battery`, `value`) to the category's canonical `RatingCriterionKey`, or null
@@ -354,8 +438,7 @@ export function normalizePointCriterionKey(
     return null;
   }
   if (cleaned === 'screen') {
-    const cleanCat =
-      typeof categorySlug === 'string' ? categorySlug.trim().toLowerCase() : '';
+    const cleanCat = normalizeCleanCategorySlug(categorySlug);
     return cleanCat === 'earbuds' ? 'sound' : 'display';
   }
   return cleaned;
@@ -535,14 +618,20 @@ export function selectProductPoints(
   const categoryCriteria = getRatingCriteria(cleanCategory);
   const categoryKeyOrder = categoryCriteria.map((c) => c.key as string);
   const strictCategory = hasRatingCriteria(cleanCategory);
+  const validHistoricalKeys = strictCategory
+    ? getCategoryCriterionKeysWithHistory(cleanCategory)
+    : null;
 
   const availableCriteria: string[] = [];
   for (const key of categoryKeyOrder) {
     if (presentKeys.has(key)) availableCriteria.push(key);
   }
-  if (!strictCategory) {
-    for (const key of [...presentKeys].sort()) {
-      if (!availableCriteria.includes(key)) availableCriteria.push(key);
+  for (const key of [...presentKeys].sort()) {
+    if (
+      !availableCriteria.includes(key) &&
+      (!strictCategory || Boolean(validHistoricalKeys?.has(key)))
+    ) {
+      availableCriteria.push(key);
     }
   }
 

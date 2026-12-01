@@ -18,6 +18,7 @@ interface OpenApiPropertyDoc {
 async function main() {
   const { buildRateOpenApiSpec } = await import('@/server/rate/openapi');
   const { toReviewItem } = await import('@/server/rate/review-v2');
+  const { getCategoryFilterSchema } = await import('@/lib/category-filters');
   const { ALL_CANONICAL_CATEGORY_SLUGS } = await import('@/lib/rate-domain');
 
   const spec = buildRateOpenApiSpec('https://rate.vn');
@@ -253,8 +254,102 @@ async function main() {
   assert.deepEqual(v1PostSchema.required, ['masterProductId', 'comment']);
   assert.equal(v1PostSchema.properties?.comment?.minLength, 15);
 
+  // DOS/Rate#2122: OpenAPI documents v7/v8 category criteria fields and 32-category directory slugs
+  // on /api/v1/rate/leaderboard and /api/v1/rate/versus.
+  const expectedDirectories = Array.from(
+    new Set(
+      ALL_CANONICAL_CATEGORY_SLUGS.map(
+        (slug) => getCategoryFilterSchema(slug).directorySlug
+      )
+    )
+  );
+  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 32);
+  assert.deepEqual(expectedDirectories, [
+    'tech_electronics',
+    'services',
+    'retail',
+    'places',
+    'organizations',
+  ]);
+  const canonicalDirSchema = spec.components.schemas.CanonicalDirectorySlug as {
+    type?: unknown;
+    enum?: unknown;
+  };
+  assert.equal(canonicalDirSchema?.type, 'string');
+  assert.deepEqual(canonicalDirSchema?.enum, expectedDirectories);
+
+  const leaderboard200 = leaderboardGet.responses['200']?.content?.[
+    'application/json'
+  ]?.schema as {
+    properties?: Record<string, unknown> & {
+      data?: {
+        properties?: Record<
+          string,
+          OpenApiPropertyDoc & {
+            enum?: unknown;
+            items?: { properties?: Record<string, OpenApiPropertyDoc> };
+          }
+        >;
+      };
+    };
+  };
+  const leaderboardDataProps = leaderboard200?.properties?.data?.properties;
+  assert.ok(leaderboardDataProps, 'leaderboard data properties must exist');
+  assert.deepEqual(leaderboardDataProps.directory?.enum, [
+    ...expectedDirectories,
+    'all',
+  ]);
+  assert.deepEqual(leaderboardDataProps.category_criteria_keys?.type, [
+    'array',
+    'null',
+  ]);
+  const leaderboardItemProps = leaderboardDataProps.items?.items?.properties;
+  assert.ok(leaderboardItemProps, 'leaderboard item properties must exist');
+  assert.equal(leaderboardItemProps.category_criteria_keys?.type, 'array');
+  assert.equal(leaderboardItemProps.category_criteria_scores?.type, 'object');
+  assert.ok(
+    'category_criteria_keys' in (leaderboard200?.properties ?? {}),
+    'leaderboard top-level mirror must include category_criteria_keys'
+  );
+
+  const versusGet = spec.paths['/api/v1/rate/versus']?.get;
+  assert.ok(versusGet, 'GET /api/v1/rate/versus must exist');
+  assert.doesNotMatch(versusGet.summary, /[\u2013\u2014]/);
+  assert.doesNotMatch(versusGet.description, /[\u2013\u2014]/);
+  const versus200Props = (
+    versusGet.responses['200']?.content?.['application/json']?.schema as {
+      properties?: Record<
+        string,
+        OpenApiPropertyDoc & {
+          enum?: unknown;
+          items?: { properties?: Record<string, OpenApiPropertyDoc> };
+        }
+      >;
+    }
+  )?.properties;
+  assert.ok(versus200Props, 'versus 200 response properties must exist');
+  assert.deepEqual(versus200Props.directory?.enum, expectedDirectories);
+  assert.equal(versus200Props.category_criteria_keys?.type, 'array');
+  assert.equal(versus200Props.category_criteria_head_to_head?.type, 'array');
+  const catH2HProps =
+    versus200Props.category_criteria_head_to_head?.items?.properties;
+  assert.ok(
+    catH2HProps,
+    'category_criteria_head_to_head item properties must exist'
+  );
+  assert.equal(catH2HProps.weight_pct?.type, 'number');
+  assert.equal(catH2HProps.label?.type, 'object');
+  assert.equal(
+    versus200Props.product_a?.properties?.category_criteria_scores?.type,
+    'object'
+  );
+  assert.equal(
+    versus200Props.product_b?.properties?.category_criteria_scores?.type,
+    'object'
+  );
+
   console.warn(
-    '✅ OpenAPI ReviewItem schema & endpoint references suite passed (#2041, #2080, #2095)'
+    '✅ OpenAPI ReviewItem schema & endpoint references suite passed (#2041, #2080, #2095, #2122)'
   );
 }
 
