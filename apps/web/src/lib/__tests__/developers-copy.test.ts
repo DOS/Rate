@@ -284,7 +284,8 @@ for (const expectedPageToken of [
   'https://rate.vn/api/mcp',
   'mcp-remote',
   'Accept: application/json, text/event-stream',
-  'btn-outline-dark',
+  'data-slot="link"',
+  'py-[48px]!',
   ...mcpToolKeys.map((k) => `'${k}'`),
 ]) {
   assert.ok(
@@ -292,11 +293,33 @@ for (const expectedPageToken of [
     `developers/page.tsx must include ${expectedPageToken}`
   );
 }
-assert.equal(
-  page.includes('btn-outline-secondary'),
-  false,
-  'developers/page.tsx must not use low-contrast dark-mode btn-outline-secondary'
-);
+const legacyBootstrapPatterns: Array<[string, RegExp]> = [
+  ['btn-*', /\bbtn-/],
+  ['form-control', /\bform-control\b/],
+  ['form-select', /\bform-select\b/],
+  ['input-group', /\binput-group\b/],
+  ['card-header', /\bcard-header\b/],
+  ['card-body', /\bcard-body\b/],
+  ['rounded-pill', /\brounded-pill\b/],
+  ['badge bg-*', /\bbadge\s+bg-/],
+  ['d-flex / d-inline-flex', /\bd-(?:inline-)?flex\b/],
+  [
+    'Bootstrap grid row / col-*',
+    /(?<![-:a-zA-Z0-9_])(?:row|col-(?:lg|md|sm|xl|xxl|\d+))(?![-:a-zA-Z0-9_])/,
+  ],
+];
+for (const [label, src] of [
+  ['developers/page.tsx', page],
+  ['ApiPlaygroundClient.tsx', playgroundSrc],
+] as const) {
+  for (const [patternName, re] of legacyBootstrapPatterns) {
+    assert.doesNotMatch(
+      src,
+      re,
+      `${label} must not contain legacy Bootstrap class (${patternName})`
+    );
+  }
+}
 
 console.warn(
   '  ✅ /developers MCP & /llms.txt localization parity passed (#1866)'
@@ -934,7 +957,7 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
     `${locale}: extension-ingest preset renders pgPreset8Desc`
   );
   const snippetPreMatch = ingestPythonHtml.match(
-    /<pre class="font-monospace small text-warning mb-0"[^>]*>([\s\S]*?)<\/pre>/
+    /<pre[^>]*data-testid="playground-code-snippet"[^>]*>([\s\S]*?)<\/pre>/
   );
   assert.ok(snippetPreMatch, `${locale}: renders active code snippet <pre>`);
   const pythonPreHtml = snippetPreMatch[1]!;
@@ -947,6 +970,26 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
     false,
     `${locale}: rendered Python snippet never emits bare JSON true`
   );
+
+  // Selected POST preset badge uses opaque bg-surface + text-ink-warning (not translucent bg-status-warn-bg over bg-brand).
+  const selectedPostBadgeMatch = ingestPythonHtml.match(
+    /<button\b[^>]*aria-pressed="true"[^>]*>[\s\S]*?<span\b([^>]*)>POST<\/span>/
+  );
+  assert.ok(
+    selectedPostBadgeMatch,
+    `${locale}: selected POST preset renders method badge`
+  );
+  assert.match(selectedPostBadgeMatch[1]!, /\bbg-surface\b/);
+  assert.match(selectedPostBadgeMatch[1]!, /\btext-ink-warning\b/);
+  assert.doesNotMatch(selectedPostBadgeMatch[1]!, /\bbg-status-warn-bg\b/);
+
+  // Request path input keeps sm:flex-1 without unconditional flex-1 shrinking height in flex-col on mobile.
+  const pathInputMatch = defaultHtml.match(
+    /<input\b[^>]*data-slot="input"[^>]*class="([^"]*)"[^>]*>/
+  );
+  assert.ok(pathInputMatch, `${locale}: renders endpoint path Input`);
+  assert.match(pathInputMatch[1]!, /\bsm:flex-1\b/);
+  assert.doesNotMatch(pathInputMatch[1]!, /(?:^|\s)flex-1(?:\s|$)/);
 }
 
 // 4. Source-level guards for all 13 <Bs* /> icons (7 in ApiPlaygroundClient + 6 in page.tsx),

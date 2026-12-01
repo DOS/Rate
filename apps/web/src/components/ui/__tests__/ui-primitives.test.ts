@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils';
 import { Badge, badgeVariants } from '../badge';
 import { Button, buttonVariants } from '../button';
 import { Card, CardContent, CardFooter, CardHeader } from '../card';
+import { Input } from '../input';
 import { NavTabLink, NavTabs } from '../tabs';
 
 function main() {
@@ -262,12 +263,31 @@ function main() {
   assert.match(tabsHtml, /\bh-9\b/);
   assert.doesNotMatch(tabsHtml, /rounded-full|999px/);
 
+  // 5b. Input enforces --rate-radius-btn, semantic tokens, and avoids Bootstrap collisions.
+  const inputHtml = renderToStaticMarkup(
+    React.createElement(Input, {
+      placeholder: '/api/v1/rate/products',
+      'aria-label': 'Endpoint path',
+    })
+  );
+  assert.match(inputHtml, /<input\b/);
+  assert.match(inputHtml, /data-slot="input"/);
+  assert.match(inputHtml, /type="text"/);
+  assert.match(inputHtml, /rounded-\[var\(--rate-radius-btn\)\]/);
+  assert.doesNotMatch(
+    inputHtml,
+    /class="[^"]*(?:^|\s)(?:border|form-control|bg-transparent|p-0|p-1)(?:\s|")/
+  );
+  assert.doesNotMatch(inputHtml, /#[0-9a-f]{3,8}/i);
+
   // 6. Zero em-dashes or en-dashes across UI primitives and Phase 2A/2B/3A migrated files.
   for (const rel of [
     '../button.tsx',
     '../badge.tsx',
     '../card.tsx',
+    '../input.tsx',
     '../tabs.tsx',
+    '../../developers/ApiPlaygroundClient.tsx',
     '../../compare/CompareTrayBar.tsx',
     '../../compare/CompareWorkspace.tsx',
     '../../compare/UseCaseWeightBar.tsx',
@@ -292,6 +312,7 @@ function main() {
     '../../../app/[locale]/components/catalog-sort-dropdown.tsx',
     '../../../app/[locale]/components/list-sidebar-one.tsx',
     '../../../app/[locale]/deals/page.tsx',
+    '../../../app/[locale]/developers/page.tsx',
     '../../../app/[locale]/leaderboard/page.tsx',
     '../../../app/[locale]/smartphones/page.tsx',
     '../../../app/[locale]/page.tsx',
