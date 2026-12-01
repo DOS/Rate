@@ -1,6 +1,6 @@
 # 🗺️ Rate Platform Roadmap - Kiến Trúc Zero-Strapi & Open-Core 2026
 
-> **Cập nhật lần cuối:** 2026-12-01  
+> **Cập nhật lần cuối:** 2026-12-02  
 > **Tech Stack chuẩn hóa:** TypeScript 7.0.2 + Next.js 16.4.5 + React 19.3 + Tailwind CSS v4 & shadcn/ui (cùng Bootstrap 5.3.8 đang chuyển tiếp) + Zod 4 (`4.6.5`) + Pure PostgreSQL 17 (Supabase Cloud `rate` schema) + Open-Core 2 Repositories (`DOS/Rate` & `DOS/Rate-Services`)  
 > **GitHub Project Board (Multi-Agent Queue):** [https://github.com/orgs/DOS/projects/9](https://github.com/orgs/DOS/projects/9)  
 > **Nhật ký hoàn thành chi tiết (Phases 1 -> 5):** Xem [`Docs/Resources/CHANGELOG.md`](./CHANGELOG.md)  
@@ -16,9 +16,9 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc 4 tầ
    - Giao diện **Next.js 16.4.5** (App Router + Turbopack) + **React 19.3** + **Tailwind CSS v4 / shadcn/ui** (kết hợp Bootstrap 5.3.8 ở một số khối chuyển tiếp) + **`next-intl`** (`vi` mặc định tại `/`, `en`, `cs`, `localePrefix: 'never'`).
    - Tách biệt rõ ràng giữa **Pure Domain Module (`apps/web/src/lib/rate-domain.ts` & `rate-domain-core.ts`)** cho Client Components và **Server Data Layer (`apps/web/src/server/rate/`)** bọc `React.cache()` + `server-only`, vận hành **Item / variant / listing model** mặc định (không còn feature flag tắt/bật).
    - Quy tắc hiển thị 5 sao thống nhất (`5-star UI rule`, `DOS/Rate#2062`, `#2069`): mọi điểm đánh giá hiển thị cho người dùng (người mua, chuyên gia, lab, tiêu chí, tổng hợp) đều quy đổi về thang 5 sao; thang 10 chỉ lưu ở dữ liệu gốc và REST API công khai.
-   - Cung cấp hệ thống **REST API v1** chuẩn OpenAPI 3.1.0 (`/api/v1/rate/openapi`, `/api/v1/rate/openapi.json`) gồm hơn 20 endpoints (`/products`, `/products/[slug]`, `/item-size/[slug]`, `/compare`, `/versus`, `/deals`, `/leaderboard`, `/combo-cart`, `/og`, `/merchants`, `/merchants/[id]`, `/lookup`, `/inspect`, `/watchlist`, `/reviews`, `/stats`, `/extension/*`), kèm **Rate Shopping MCP Server** (read-only v1.1.0) và `/llms.txt`.
+   - Cung cấp hệ thống **REST API v1** chuẩn OpenAPI 3.1.0 (`/api/v1/rate/openapi`, `/api/v1/rate/openapi.json`) gồm hơn 20 endpoints (`/products`, `/products/[slug]`, `/item-size/[slug]`, `/compare`, `/versus`, `/deals`, `/leaderboard`, `/combo-cart`, `/og`, `/merchants`, `/merchants/[id]`, `/chains/[slug]/branches`, `/lookup`, `/inspect`, `/watchlist`, `/reviews`, `/stats`, `/extension/*`), kèm **Rate Shopping MCP Server** (read-only v1.1.0) và `/llms.txt`.
 2. **Tầng 2 - Open-Core Intelligence Engine (`apps/importer` & `packages/shared-data` trong `DOS/Rate`):**
-   - Bao phủ **31 ngành hàng chuẩn (`ALL_CANONICAL_CATEGORY_SLUGS`)** thuộc **4 loại thực thể (`entity_type`: `product`, `service`, `place`, `organization`)**:
+   - Bao phủ **32 ngành hàng chuẩn (`ALL_CANONICAL_CATEGORY_SLUGS`)** thuộc **4 loại thực thể (`entity_type`: `product`, `service`, `place`, `organization`)**:
      - **5 ngành Core Tech (`product`):** `smartphones`, `tablets`, `laptops`, `smartwatches`, `earbuds` (10 Field Groups `specs.schema.ts`).
      - **5 ngành Wave E1 TV & Gia dụng (`product`):** `tvs`, `air-conditioners`, `refrigerators`, `washing-machines`, `air-purifiers`.
      - **2 ngành Wave E2 Tài chính & Viễn thông (`service`):** `bank-savings`, `internet-telecom`.
@@ -27,6 +27,7 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc 4 tầ
      - **5 ngành Wave E5 Dịch vụ địa phương & Thẻ tín dụng (`place` + `service`):** `dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `credit-cards`.
      - **3 ngành Wave E6 Phần cứng chuyên dụng & Hạ tầng (`product` + `service`):** `monitors`, `cameras`, `vps-hosting`.
      - **4 ngành Bất động sản (`place`: `real-estate-projects` + `organization`: `real-estate-developers`, `real-estate-contractors`, `property-management`)** kèm `item_relations` (`#2088`).
+     - **1 ngành Chuỗi thương hiệu (`organization`: `chains`)** kèm quan hệ `part_of_chain`, bộ lọc `sector`, và phân loại địa bàn `province`/`district` cho các ngành địa điểm (`#2104`, `#2115`).
    - Hỗ trợ **Review Criteria v7** (điện tử, `#2084`) và **Review Criteria v8** (phi điện tử & bất động sản, `#2089`) theo phiên bản bất biến trên từng đánh giá.
    - `ProductNormalizer` (phân biệt `listing_condition`, `market_region`, `ram_gb`, `storage_gb`, mã inch TV, thiết bị gia dụng), `EntityMatcher` (Item-first dedupe 3 tầng fail-closed), `AiSpecEnricher` (gắn nhãn nguồn `spec_source`, khởi tạo `draft` khi chưa kiểm chứng) và `AiReviewAnalyzer` (chấm điểm 6 trục, làm mượt Bayesian $k=3, \mu_0=3.80$, phát hiện sao chép 3-shingle và tách rủi ro kép gian hàng).
 3. **Tầng 3 - Private Anti-Detect Scraper & Queue Worker (`DOS/Rate-Services`):**
@@ -73,7 +74,7 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc 4 tầ
 - [x] **6.7. Nền Tảng Tooling 2026 (`DOS/Rate#192`, `#195`, `#196`, `#234`, `#238`, `#239`, `#240`, `#261`, `#263`):**
   - Pin GitHub Actions theo SHA, secret ra khỏi hash của Turbo; Zod 4 toàn monorepo; ESLint 9 flat config cưỡng chế `eslint . --max-warnings 0`; extension bundle bằng esbuild; bật React Compiler; logger JSON che secret/email.
 - [x] **6.8. Đa Ngôn Ngữ Đầy Đủ (`DOS/Rate#241`, `#251`-`#255`, `#265`, `#266`, `#271`, `#272`, `#276`, `#279`):**
-  - Một catalog `next-intl` (`vi.json`, `en.json`, `cs.json`, client chỉ nhận namespace cần dùng `#250`), bổ sung đầy đủ chuỗi cho toàn bộ 31 ngành hàng, 22 nền tảng và giao diện `product`/`service`/`place`/`organization`.
+  - Một catalog `next-intl` (`vi.json`, `en.json`, `cs.json`, client chỉ nhận namespace cần dùng `#250`), bổ sung đầy đủ chuỗi cho toàn bộ 32 ngành hàng, 22 nền tảng và giao diện `product`/`service`/`place`/`organization`.
 - [x] **6.9. Củng Cố Toàn Diện Open-Core Engine & Rate-Services (`DOS/Rate#215`, `#259`, `#261` & `DOS/Rate-Services#45`-`#55`):**
   - `strict: true` + `no-explicit-any: error` toàn bộ TypeScript, `ScrapedProductSchema` (Zod 4), `z.toJSONSchema()` strict JSON schema, `sanitizeAiGeneratedText`, `DomainTokenBucketLimiter` + `PlatformCircuitBreaker`, `StructuredLogger` che secret/PII, và gắn `algorithmMeta` cho toàn bộ 4 Auditor.
 - [x] **6.10. Quy Trình Nhận Task Đa Agent Được Cưỡng Chế (`DOS/Rate#325`-`#429`, `#1673`-`#1678`, `#1806`):**
@@ -86,7 +87,7 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc 4 tầ
 - [x] **6.14. Production grants check ([#1173](https://github.com/DOS/Rate/issues/1173)):**
   - Quyền và policy trên Production cho `review_votes` và các hàm refresh khớp thiết kế; kết nối Supabase cho phép `SELECT` read-only để kiểm chứng sau promote.
 
-### 🚀 Phase 7: Mở Rộng Độ Phủ Thật, Item Model Live, 31 Ngành Hàng & AI Shopping
+### 🚀 Phase 7: Mở Rộng Độ Phủ Thật, Item Model Live, 32 Ngành Hàng & AI Shopping
 
 - [ ] **7.1. Mở Rộng Phủ Dữ Liệu Thật (Provenance-Verified Catalog):**
   - Vận hành định kỳ `scheduled-crawler.yml` trên `DOS/Rate-Services`, Wave 1 & Wave 2 sourced seeds cho smartphones, tablets, laptops, watches, earbuds (`#1738`, `#2023`, `#2024`, `#2026`, `#2047`, `#2049`, `#2050`), và predicate publish tự động cho bản nháp có nguồn kiểm chứng (`#2001`). Còn mở: [#1756](https://github.com/DOS/Rate/issues/1756) (ảnh & publish bản nháp iPhone 17e).
@@ -113,7 +114,7 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc 4 tầ
   - [x] Một điểm lưu trữ `rating_score`, hệ thống tiêu chí theo ngành hàng nâng cấp lên **v7** (điện tử, `#2084`) và **v8** (phi điện tử & bất động sản, `#2089`), quy tắc hiển thị **5 sao thống nhất** trên mọi bề mặt UI (`#2062`, `#2069`), làm tròn nhất quán, khối ưu/nhược điểm (`#1655`), trích dẫn nguồn đánh giá chuyên gia (`#2032`), ảnh review + biểu đồ phân bố 5->1 sao + keyset pagination (`#1931`, `#1942`), sửa/xóa review cá nhân & phản hồi của người bán (`#2015`), hộp tóm tắt review gọn (`#2083`), và review form v2 (`#1544` đã kiểm chứng live trên `rate.vn`, issue đang mở theo dõi hoàn tất).
   - [ ] Còn mở: [#1623](https://github.com/DOS/Rate/issues/1623) (lưu `product_points` AI verdict chờ duyệt migration bên `DOS-Me`).
 - [ ] **7.12. Browser extension như nguồn dữ liệu & 22 nền tảng Việt Nam ([#1175](https://github.com/DOS/Rate/issues/1175), M2 [#1606](https://github.com/DOS/Rate/issues/1606)):**
-  - [x] Mở rộng lên **22 sàn TMĐT & chuỗi bán lẻ Việt Nam** (`EXTENSION_CAPABILITY_MATRIX`, `#1859`, `#1889`), MV3 3.1 side panel với origin badges, combo cart bridge (`#1899`), cảnh báo bẫy giá khi checkout & ghim cảnh báo 1 chạm (`#1878`), hỗ trợ 31 ngành hàng, thực thể `organization`, giá theo đơn vị PCT và thang 5 sao (`#2099`).
+  - [x] Mở rộng lên **22 sàn TMĐT & chuỗi bán lẻ Việt Nam** (`EXTENSION_CAPABILITY_MATRIX`, `#1859`, `#1889`), MV3 3.1 side panel với origin badges, combo cart bridge (`#1899`), cảnh báo bẫy giá khi checkout & ghim cảnh báo 1 chạm (`#1878`), hỗ trợ 32 ngành hàng (bao gồm `chains` qua `#2115`), thực thể `organization`, giá theo đơn vị PCT và thang 5 sao (`#2099`, `#2115`).
   - [ ] Còn mở: [#1606](https://github.com/DOS/Rate/issues/1606) (kiểm tra read-only bảng observation trên Prod + phát hành bản Chrome Web Store mới), [#1247](https://github.com/DOS/Rate/issues/1247) (giới hạn global per-network).
 - [ ] **7.13. Hiệu năng, Tailwind CSS v4 + shadcn/ui & Giao diện ([#1440](https://github.com/DOS/Rate/issues/1440), `#1987`-`#2016`):**
   - [x] Tích hợp Tailwind CSS v4 + shadcn/ui primitives và đồng bộ UI trên Navbar, Product Detail, Category Catalog, ProductCard, HeroSearchInspector, Compare, Leaderboard, Deals, Merchants, Inspect, Watchlist (`#1987`, `#2004`, `#2005`, `#2012`, `#2016`), tối ưu bundle và ngân sách hiệu năng mobile E2E.
@@ -121,8 +122,8 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc 4 tầ
 - [ ] **7.14. Normalizer re-key data steps (`Docs/Proposals/2026-10-30-rekey-decisions.md`):**
   - [x] Phía code đã merge (CHANGELOG 6.12) và có dry-run read-only (`#1456`).
   - [ ] Dữ liệu Production chờ JOY quyết định: [#1407](https://github.com/DOS/Rate/issues/1407) (watch spellings), [#1441](https://github.com/DOS/Rate/issues/1441) (gift words in keys), [#1491](https://github.com/DOS/Rate/issues/1491) (iPad Wi-Fi vs 5G và MacBook RAM), [#1540](https://github.com/DOS/Rate/issues/1540) (masters keyed trước `#1506`/`#1508`).
-- [x] **7.15. Mở Rộng 31 Ngành Hàng Chuẩn & 4 Loại Thực Thể (`product`, `service`, `place`, `organization`):**
-  - [x] Hoàn thiện routes, schema, normalizer, custom_fields, filters và giao diện cho Wave E1 (`tvs`, gia dụng, `#1904`, `#2063`, `#2068`), Wave E2 (`bank-savings`, `internet-telecom`), Wave E3 (`supplements`, `cosmetics`, `mother-baby`, `#1907`, `#1908`), Wave E4 (`restaurants`, `cafes`, `hotels`, `homestays`), Wave E5 (`dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `credit-cards`, `#1938`, `#1969`), Wave E6 (`monitors`, `cameras`, `vps-hosting`, `#1977`), và 4 ngành Bất động sản + `item_relations` (`#2088`), kèm tổng quát hóa copy đa ngành trên toàn site (`#2075`, `#2078`, `#2081`).
+- [x] **7.15. Mở Rộng 32 Ngành Hàng Chuẩn & 4 Loại Thực Thể (`product`, `service`, `place`, `organization`):**
+  - [x] Hoàn thiện routes, schema, normalizer, custom_fields, filters và giao diện cho Wave E1 (`tvs`, gia dụng, `#1904`, `#2063`, `#2068`), Wave E2 (`bank-savings`, `internet-telecom`), Wave E3 (`supplements`, `cosmetics`, `mother-baby`, `#1907`, `#1908`), Wave E4 (`restaurants`, `cafes`, `hotels`, `homestays`), Wave E5 (`dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `credit-cards`, `#1938`, `#1969`), Wave E6 (`monitors`, `cameras`, `vps-hosting`, `#1977`), 4 ngành Bất động sản + `item_relations` (`#2088`), và danh mục chuỗi `chains` + phân loại địa bàn `province`/`district` (`#2104`, `#2115`), kèm tổng quát hóa copy đa ngành trên toàn site (`#2075`, `#2078`, `#2081`).
 - [x] **7.16. AI Shopping MCP, Dynamic OG Truth Cards & Combo Cart Optimizer:**
   - [x] Read-only Rate Shopping MCP Server (`/api/mcp`, v1.1.0) & `/llms.txt` (`#1870`, `#1900`).
   - [x] Dynamic PNG Truth Cards tại `/api/v1/rate/og` cho `product`, `versus`, `deals`, `combo` (`#1868`, `#1902`).
@@ -130,16 +131,16 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc 4 tầ
 
 ---
 
-## 4. Status On 2026-12-01
+## 4. Status On 2026-12-02
 
-- **Nhánh `main`:** `6d5712ec` (PR `#2090`, promote ngày 2026-12-01).
-- **Nhánh `dev`:** đang dẫn trước `main` với `#2099` (extension 31 categories / organizations / 5-star), `#2097` (Wave E1 brand leakage & `category_id` trong `EntityMatcher`), `#2098` (leaderboard & versus criteria động từ `rating-criteria` cho 31 ngành hàng), cùng đợt refactoring `isItemModelOn` & roadmap (`#2096`).
+- **Nhánh `main`:** `4a416b06` (PR `#2125`, promote ngày 2026-12-02, đã đưa toàn bộ đợt `#2097`-`#2123` lên Production).
+- **Nhánh `dev`:** `779b8a6b` (đã đồng bộ với `main` qua PR `#2125`), bao gồm **32 ngành hàng chuẩn** (danh mục chuỗi `chains` + phân loại địa bàn `province`/`district` từ `#2104` / `#2115`), tiêu chí v7/v8 động trên Leaderboard, Versus, MCP và OpenAPI (`#2116`, `#2124`), và parity cho `AiReviewAnalyzer` (`#2123`).
 
-### 4.1. Highlights Đã Lên Production Gần Đây (2026-11-18 -> 2026-12-01)
+### 4.1. Highlights Đã Lên Production Gần Đây (2026-11-18 -> 2026-12-02)
 
 - **Item Model Live (`#1985`, `PR #1988`, `DOS/DOS.Me#2045`):** `rate.items` và URL Item chuẩn hoạt động mặc định trên `rate.vn` không cần feature flag; các nhánh chết `isItemModelOn()` được dọn bỏ (`#2096`).
-- **31 Ngành Hàng & 4 Loại Thực Thể (`#1904`-`#2088`):** Mở rộng từ 5 ngành công nghệ lên 31 ngành chuẩn (`product`, `service`, `place`, `organization`), hỗ trợ `custom_fields`, `item_relations`, và 4 ngành Bất động sản.
-- **Hệ Thống Đánh Giá v7/v8 & Quy Tắc 5 Sao (`#2062`, `#2069`, `#2084`, `#2089`):** Tiêu chí đánh giá v7/v8, hiển thị đồng nhất thang 5 sao trên toàn bộ UI, trích dẫn chuyên gia (`#2032`), sửa/xóa đánh giá + phản hồi gian hàng (`#2015`), ảnh review + keyset pagination (`#1931`, `#1942`).
+- **32 Ngành Hàng & 4 Loại Thực Thể (`#1904`-`#2115`):** Mở rộng từ 5 ngành công nghệ lên 32 ngành chuẩn (`product`, `service`, `place`, `organization`), hỗ trợ `custom_fields`, `item_relations`, 4 ngành Bất động sản, danh mục chuỗi `chains`, và bộ lọc địa bàn `province`/`district` (`#2104`, `#2115`).
+- **Hệ Thống Đánh Giá v7/v8 & Quy Tắc 5 Sao (`#2062`, `#2069`, `#2084`, `#2089`, `#2116`, `#2123`):** Tiêu chí đánh giá v7/v8 động trên Leaderboard/Versus/MCP/OpenAPI/OG, hiển thị đồng nhất thang 5 sao trên toàn bộ UI, trích dẫn chuyên gia (`#2032`), sửa/xóa đánh giá + phản hồi gian hàng (`#2015`), ảnh review + keyset pagination (`#1931`, `#1942`), và parity `chains` cho `AiReviewAnalyzer`.
 - **22 Sàn TMĐT & Chuỗi Bán Lẻ (`#1859`, `#1889`, `#1878`, `#1899`):** Mở rộng từ 10 lên 22 nền tảng trên `/deals` và Extension MV3 3.1.
 - **AI & Tối Ưu Mua Sắm (`#1867`-`#1902`):** Rate Shopping MCP Server v1.1.0, `/llms.txt`, `/api/v1/rate/og`, `/api/v1/rate/combo-cart`, cảnh báo giá RFC 8058 (`#1877`, `#1879`).
 - **UI Modernization (`#1987`-`#2016`):** Chuyển đổi các bề mặt lõi sang Tailwind CSS v4 + shadcn/ui primitives.
@@ -168,10 +169,10 @@ Các hạng mục dưới đây cần quyết định của JOY hoặc thao tác
   - [#1306](https://github.com/DOS/Rate/issues/1306): Rate limit cấp DB cho review vote cache invalidation.
   - [#1544](https://github.com/DOS/Rate/issues/1544): Xác nhận đóng issue theo dõi Review Form v2 sau khi đã live trên Production.
 
-### 4.3. Backlog Đang Chạy Hiện Tại (2026-12-01)
+### 4.3. Backlog Đang Chạy Hiện Tại (2026-12-02)
 
 - **Rate Core (`DOS/Rate`):**
-  - Đã merge vào `dev`, chờ promote lên Production để đóng issue: `#2091` (PR `#2098`: leaderboard & versus động cho 31 ngành hàng), `#2092` (PR `#2099`: extension 31 categories / organizations / 5-star), `#2093` (PR `#2097`: importer Wave E1/E2/E3/E5 brand leakage & `category_id`).
-  - Đang thực thi / review: `#2094` (entity-aware `HeroSearchInspector` & JSON-LD), `#2095` (generalize OpenAPI & UI copy cho 31 ngành hàng), `#2096` (dọn nhánh chết `isItemModelOn` & làm mới `ROADMAP.md`).
+  - Đã merge vào `dev` và promote lên Production (`PR #2125` -> `main` `4a416b06`): toàn bộ 32 ngành hàng (bao gồm `chains` & place location taxonomy `#2104`/`#2115`), tiêu chí v7/v8 động (`#2098`, `#2116`, `#2124`), extension & importer parity (`#2097`, `#2099`, `#2114`, `#2123`), Compare/Watchlist (`#2117`), và `ROADMAP.md` (`#2100`).
+  - Đang thực thi / review: `#2126` (bộ lọc `province`, `district`, `sector` cho REST API `/products` và MCP `search_verified_catalog`, OpenAPI & đồng bộ tài liệu 32 ngành hàng).
 
 Bảng điều phối trực tiếp: [Project #9](https://github.com/orgs/DOS/projects/9).

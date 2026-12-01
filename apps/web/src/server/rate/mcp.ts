@@ -79,7 +79,9 @@ import {
   getCachedMasterProductReviews,
   getCachedMasterProducts,
   getCachedMerchantProfileById,
+  getChainItemIdsBySector,
   getMasterProductOffersBatch,
+  getPlaceItemIdsByLocation,
   sanitizeCachedEntityId,
 } from './index';
 import {
@@ -88,12 +90,16 @@ import {
   extractClientRateLimitKey,
   inspectRateLimiter,
   isSafeCrowdIngestHttpUrl,
+  parseCatalogLocationSectorFilters,
   parseFiniteDecimalInput,
+  resolveCatalogLocationSectorItemIds,
   resolveInspectObservedPrices,
   splitComparePinToken,
   withPublicOfferReviewRisk,
   withPublicReviewRisk,
 } from './api-handler';
+import { sanitizeRelationCategorySlug } from '@/lib/item-relations';
+import { sanitizePlaceAdminCode } from '@/lib/place-details';
 import {
   deduplicateComboSlugs,
   executeComboCartOptimization,
@@ -441,6 +447,45 @@ export const SearchVerifiedCatalogInputSchema = z
       .max(MAX_VALID_VND_PRICE)
       .optional()
       .describe('Maximum verified listing price ceiling (VND or PCT).'),
+    province: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .refine(
+        (v) => sanitizePlaceAdminCode(v.toLowerCase()) !== null,
+        'Invalid province filter'
+      )
+      .optional()
+      .describe(
+        'Optional Vietnam province or municipality admin slug for place categories or "all" (for example "ho-chi-minh", "ha-noi", "da-nang").'
+      ),
+    district: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .refine(
+        (v) => sanitizePlaceAdminCode(v.toLowerCase()) !== null,
+        'Invalid district filter'
+      )
+      .optional()
+      .describe(
+        'Optional Vietnam district admin slug within the specified province for place categories or "all" (requires province, for example "quan-1", "cau-giay").'
+      ),
+    sector: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .refine((v) => {
+        const cleaned = sanitizeRelationCategorySlug(v);
+        return cleaned !== '' && cleaned === v.toLowerCase();
+      }, 'Invalid sector filter')
+      .optional()
+      .describe(
+        'Optional chain sector category slug for "chains" or "all" (for example "cafes", "restaurants", "dental-clinics").'
+      ),
     sort: z
       .enum([
         'default',
@@ -460,13 +505,29 @@ export const SearchVerifiedCatalogInputSchema = z
       .default(5)
       .describe('Maximum results to return (1 to 10, default 5).'),
   })
-  .refine(
-    (v) =>
-      v.minPriceVnd === undefined ||
-      v.maxPriceVnd === undefined ||
-      v.minPriceVnd <= v.maxPriceVnd,
-    { message: 'minPriceVnd must not exceed maxPriceVnd' }
-  );
+  .superRefine((v, ctx) => {
+    if (
+      v.minPriceVnd !== undefined &&
+      v.maxPriceVnd !== undefined &&
+      v.minPriceVnd > v.maxPriceVnd
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'minPriceVnd must not exceed maxPriceVnd',
+      });
+    }
+    const locationCheck = parseCatalogLocationSectorFilters(v.category, {
+      province: v.province ?? null,
+      district: v.district ?? null,
+      sector: v.sector ?? null,
+    });
+    if (!locationCheck.ok) {
+      ctx.addIssue({
+        code: 'custom',
+        message: locationCheck.error,
+      });
+    }
+  });
 
 export const GetStoreOffersAndPriceTruthInputSchema = z.strictObject({
   slug: z
@@ -547,7 +608,7 @@ export const CompareDevicesByUseCaseInputSchema = z
       .enum(COMPARE_PERSONA_VALUES)
       .default('balanced')
       .describe(
-        'Preset use-case scoring profile acting on the 5 JReviews criterion keys (up to 5 on tech, 4 without screen on earbuds, screen + value on tvs, screen + performance + value on monitors, performance + camera + battery + value on cameras, performance + value on vps-hosting, value only on other Wave E1-E5 categories where the value slot maps to price on bank-savings, internet-telecom, restaurants, cafes, dental-clinics, spas-aesthetics, credit-cards, and vps-hosting), as well as v7/v8 category criteria keys and category-balanced defaults across all 31 canonical categories.'
+        'Preset use-case scoring profile acting on the 5 JReviews criterion keys (up to 5 on tech, 4 without screen on earbuds, screen + value on tvs, screen + performance + value on monitors, performance + camera + battery + value on cameras, performance + value on vps-hosting, value only on other Wave E1-E5 categories where the value slot maps to price on bank-savings, internet-telecom, restaurants, cafes, dental-clinics, spas-aesthetics, credit-cards, and vps-hosting), as well as v7/v8 category criteria keys and category-balanced defaults across all 32 canonical categories.'
       ),
     weights: z
       .strictObject(COMPARE_WEIGHTS_SHAPE)
@@ -826,7 +887,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'search_verified_catalog',
     title: 'Search Verified Catalog',
-    description: `Search normalized products and items across ${MCP_CATEGORY_COVERAGE_TEXT} A category with no published items yet returns empty results. Supports brand and price filters (VND, or PCT rates for bank-savings), excludes sold-out and bait-price traps from floor prices, and returns canonical_citation_url plus freshness timestamps (max 10 items).`,
+    description: `Search normalized products and items across ${MCP_CATEGORY_COVERAGE_TEXT} A category with no published items yet returns empty results. Supports brand, price (VND, or PCT rates for bank-savings), place location (province, district), and chain sector filters, excludes sold-out and bait-price traps from floor prices, and returns canonical_citation_url plus freshness timestamps (max 10 items).`,
     inputSchema: exportToolInputJsonSchema(SearchVerifiedCatalogInputSchema),
     annotations: READ_ONLY_ANNOTATIONS('Search Verified Catalog'),
   },
@@ -928,6 +989,12 @@ export interface McpDataReaders {
   getCachedMerchantProfileById?: ComboCartDataReaders['getCachedMerchantProfileById'];
   getCachedCategorySlugById?: ComboCartDataReaders['getCachedCategorySlugById'];
   getCategorySlugByIdUncached?: ComboCartDataReaders['getCategorySlugByIdUncached'];
+  getPlaceItemIdsByLocation?: (
+    categorySlug: string,
+    provinceCode: string,
+    districtCode?: string | null
+  ) => Promise<string[]>;
+  getChainItemIdsBySector?: (sectorSlug: string) => Promise<string[]>;
   nowIso?: () => string;
 }
 
@@ -993,6 +1060,8 @@ const DEFAULT_MCP_READERS: McpDataReaders = {
   getMasterProductOffersBatch,
   getCachedMerchantProfileById,
   getCachedCategorySlugById,
+  getPlaceItemIdsByLocation,
+  getChainItemIdsBySector,
   nowIso: () => new Date().toISOString(),
 };
 
@@ -1374,6 +1443,54 @@ async function executeSearchVerifiedCatalog(
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
   const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
+  const categoryUrl =
+    rawArgs.category === 'all'
+      ? CANONICAL_RATE_ORIGIN
+      : buildCanonicalRateUrl(`/${rawArgs.category}`);
+  const locationCheck = parseCatalogLocationSectorFilters(rawArgs.category, {
+    province: rawArgs.province ?? null,
+    district: rawArgs.district ?? null,
+    sector: rawArgs.sector ?? null,
+  });
+  if (!locationCheck.ok) {
+    return buildToolCallResult(
+      {
+        ok: false,
+        tool: 'search_verified_catalog',
+        error: locationCheck.error,
+        category_filter: rawArgs.category,
+        canonical_citation_url: categoryUrl,
+        observed_at: snapshotAt,
+      },
+      true
+    );
+  }
+
+  const resolvedItemIds = await resolveCatalogLocationSectorItemIds(
+    rawArgs.category,
+    locationCheck.filters,
+    {
+      getPlaceItemIdsByLocation:
+        readers.getPlaceItemIdsByLocation ??
+        DEFAULT_MCP_READERS.getPlaceItemIdsByLocation,
+      getChainItemIdsBySector:
+        readers.getChainItemIdsBySector ??
+        DEFAULT_MCP_READERS.getChainItemIdsBySector,
+    }
+  );
+  if (resolvedItemIds !== undefined && resolvedItemIds.length === 0) {
+    return buildToolCallResult({
+      ok: true,
+      tool: 'search_verified_catalog',
+      category_filter: rawArgs.category,
+      returned_count: 0,
+      max_limit: MAX_MCP_RESULT_ITEMS,
+      canonical_citation_url: categoryUrl,
+      observed_at: snapshotAt,
+      items: [],
+    });
+  }
+
   const limit = Math.min(rawArgs.limit, MAX_MCP_RESULT_ITEMS);
   const needsVerifiedPriceFilteringOrSorting =
     rawArgs.minPriceVnd !== undefined ||
@@ -1387,6 +1504,7 @@ async function executeSearchVerifiedCatalog(
   const products = await readers.getCachedMasterProducts({
     categorySlug: rawArgs.category,
     brands: rawArgs.brand ? [rawArgs.brand] : undefined,
+    ...(resolvedItemIds !== undefined ? { itemIds: resolvedItemIds } : {}),
     search: rawArgs.query,
     minPrice: rawArgs.minPriceVnd,
     maxPrice: rawArgs.maxPriceVnd,
@@ -1508,10 +1626,6 @@ async function executeSearchVerifiedCatalog(
   }
 
   const items = priceFiltered.slice(0, limit);
-  const categoryUrl =
-    rawArgs.category === 'all'
-      ? CANONICAL_RATE_ORIGIN
-      : buildCanonicalRateUrl(`/${rawArgs.category}`);
 
   return buildToolCallResult({
     ok: true,

@@ -182,6 +182,24 @@ async function main() {
     '/products category parameter description must not claim only hardware or the 5 tech slugs'
   );
 
+  // DOS/Rate#2126: OpenAPI documents province, district, and sector filters on /api/v1/rate/products.
+  for (const paramName of ['province', 'district', 'sector'] as const) {
+    const param = productsGet?.parameters?.find((p) => p.name === paramName);
+    assert.ok(
+      param,
+      `/products endpoint must declare ${paramName} query parameter`
+    );
+    assert.equal(param.in, 'query');
+    assert.equal(param.schema.type, 'string');
+    assert.doesNotMatch(
+      param.description,
+      /[\u2013\u2014]/,
+      `/products ${paramName} parameter description must not contain em/en-dashes`
+    );
+  }
+  const products400Desc = productsGet?.responses['400']?.description ?? '';
+  assert.doesNotMatch(products400Desc, /[\u2013\u2014]/);
+
   // Declare v2 review submission fields (required) and optional comment on POST /api/v1/rate/reviews.
   const reviewsPostOp = spec.paths['/api/v1/rate/reviews']?.post;
   assert.ok(reviewsPostOp, 'POST /api/v1/rate/reviews must exist');
