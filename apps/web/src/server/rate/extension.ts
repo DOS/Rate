@@ -40,7 +40,13 @@ import {
   formatListingPrice,
   sanitizeCurrencyPriceValue,
 } from '../../lib/locale-format';
-import { resolveListingPriceCurrency } from '../../lib/rate-domain-core';
+import {
+  isCanonicalCategorySlug,
+  isOrganizationCategorySlug,
+  isPlaceCategorySlug,
+  isServiceCategorySlug,
+  resolveListingPriceCurrency,
+} from '../../lib/rate-domain-core';
 import {
   computeProductStandingInCategory,
   type ProductLeaderboardBadgeInfo,
@@ -356,6 +362,9 @@ export interface ExtensionVerdictMessage {
   messageParams: ExtensionVerdictMessageParams;
 }
 
+export type ExtensionEntityType =
+  'product' | 'service' | 'place' | 'organization';
+
 export interface ExtensionPriceAssessment {
   verdict: ExtensionPriceVerdict;
   /** Vietnamese; kept for older extensions and other callers. */
@@ -368,6 +377,7 @@ export interface ExtensionPriceAssessment {
    */
   messageKey?: ExtensionVerdictMessageKey;
   messageParams?: ExtensionVerdictMessageParams;
+  currency?: 'VND' | 'PCT';
   observedPrice: number | null;
   observedOriginalPrice: number | null;
   claimedDiscountPct: number;
@@ -396,6 +406,8 @@ export interface ExtensionLookupResponse {
   capability: PlatformCapability | null;
   canonicalUrl: string | null;
   categorySlug?: CanonicalCategorySlug | null;
+  entityType?: ExtensionEntityType | null;
+  currency?: 'VND' | 'PCT';
   detectedStorageGb: number | null;
   isAccessoryOrPart: boolean;
   accessoryReason: string | null;
@@ -631,7 +643,7 @@ export function detectAccessoryOrJunk(params: {
   url?: string | null;
   price?: number | null;
   categorySlug?: string | null;
-  entityType?: 'product' | 'service' | null;
+  entityType?: ExtensionEntityType | null;
   currency?: string | null;
 }): {
   isAccessory: boolean;
@@ -827,6 +839,8 @@ export function evaluateExtensionPriceVerdict(params: {
   /** True when a live caller `observedPrice` overrode the stored offer price. */
   hasLiveObservedPrice?: boolean;
   priceHistory: MasterProductPriceHistorySummary | null;
+  currency?: string | null;
+  categorySlug?: string | null;
 }): ExtensionPriceAssessment {
   const safeParams =
     params && typeof params === 'object' && !Array.isArray(params)
@@ -843,6 +857,8 @@ export function evaluateExtensionPriceVerdict(params: {
     observedOfferId,
     hasLiveObservedPrice,
     priceHistory,
+    currency,
+    categorySlug,
   } = safeParams;
   const allOffers = (Array.isArray(offers) ? offers : []).filter(
     (o): o is MerchantOffer =>
@@ -851,6 +867,11 @@ export function evaluateExtensionPriceVerdict(params: {
   // Sold-out and discontinued listings keep their last price; they set no
   // market reference and are no cheaper option (DOS/Rate#1177).
   const safeOffers = allOffers.filter((o) => !isOfferUnavailable(o));
+  const offerCurrency = resolveListingPriceCurrency({
+    currency,
+    categorySlug,
+    offers: safeOffers,
+  });
 
   if (isAccessory) {
     // A reason without a message key is free text: the client shows it as
@@ -867,6 +888,7 @@ export function evaluateExtensionPriceVerdict(params: {
         accessoryReason ||
         'Sản phẩm được nhận diện là phụ kiện/linh kiện, không áp dụng biểu đồ giá thân máy.',
       ...(message ?? {}),
+      currency: offerCurrency,
       observedPrice,
       observedOriginalPrice,
       claimedDiscountPct: 0,
@@ -881,7 +903,6 @@ export function evaluateExtensionPriceVerdict(params: {
     };
   }
 
-  const offerCurrency = resolveListingPriceCurrency({ offers: safeOffers });
   const fmtExtPrice = (amount: number) =>
     formatListingPrice(amount, offerCurrency, 'vi');
 
@@ -930,6 +951,7 @@ export function evaluateExtensionPriceVerdict(params: {
         'Trang sản phẩm có nhiều tùy chọn bộ nhớ (128GB/256GB/512GB). Hãy chọn phân loại trên trang hoặc trong bảng Rate để so sánh đúng phiên bản.',
       messageKey: 'ambiguous_variant',
       messageParams: {},
+      currency: offerCurrency,
       observedPrice,
       observedOriginalPrice,
       claimedDiscountPct: 0,
@@ -1033,6 +1055,7 @@ export function evaluateExtensionPriceVerdict(params: {
       explanation: `Giá ${fmtExtPrice(observedPrice)} thấp hơn nhiều so với các nơi bán khác (trung vị ${fmtExtPrice(roundedMedian)}): có thể là hàng giả, phụ kiện hoặc tin câu khách. Hãy kiểm tra kỹ gian hàng trước khi mua.`,
       messageKey: 'implausibly_low',
       messageParams: { observedPrice, marketMedianPrice: roundedMedian },
+      currency: offerCurrency,
       observedPrice,
       observedOriginalPrice,
       claimedDiscountPct: 0,
@@ -1077,9 +1100,10 @@ export function evaluateExtensionPriceVerdict(params: {
       verdict: 'insufficient_data',
       badgeLabel: 'Chưa đủ lịch sử giá',
       explanation:
-        'Chưa có đủ điểm dữ liệu lịch sử giá đã xác minh cho phiên bản bộ nhớ này.',
+        'Chưa có đủ điểm dữ liệu lịch sử giá đã xác minh cho mục này.',
       messageKey: 'insufficient_history',
       messageParams: {},
+      currency: offerCurrency,
       observedPrice: effectivePrice,
       observedOriginalPrice: effectiveOriginalPrice,
       claimedDiscountPct,
@@ -1099,7 +1123,7 @@ export function evaluateExtensionPriceVerdict(params: {
       ((effectivePrice - marketMedianPrice) / marketMedianPrice) * 1000
     ) / 10;
 
-  const cheaperMargin = offerCurrency === 'PCT' ? 0 : 50_000;
+  const cheaperMargin = offerCurrency === 'PCT' ? 0.05 : 50_000;
   const cheaperOffers = marketOffers.filter(
     (o) =>
       Number.isFinite(o.price_current) &&
@@ -1138,6 +1162,7 @@ export function evaluateExtensionPriceVerdict(params: {
         marketMedianPrice,
         histMax,
       },
+      currency: offerCurrency,
       observedPrice: effectivePrice,
       observedOriginalPrice: effectiveOriginalPrice,
       claimedDiscountPct,
@@ -1192,6 +1217,7 @@ export function evaluateExtensionPriceVerdict(params: {
       explanation: `Giá hiện tại (${fmtExtPrice(effectivePrice)}) đang ở vùng đáy lịch sử (trung vị thị trường: ${fmtExtPrice(marketMedianPrice)}).`,
       messageKey: 'genuine_deal',
       messageParams: { effectivePrice, marketMedianPrice },
+      currency: offerCurrency,
       observedPrice: effectivePrice,
       observedOriginalPrice: effectiveOriginalPrice,
       claimedDiscountPct,
@@ -1214,6 +1240,7 @@ export function evaluateExtensionPriceVerdict(params: {
       explanation: `Giá đang xem (${fmtExtPrice(effectivePrice)}) cao hơn trung vị thị trường (${fmtExtPrice(marketMedianPrice)}) khoảng ${vsMarketMedianPct}%, nhưng shop không treo giá gạch ngang khống.`,
       messageKey: 'above_market',
       messageParams: { effectivePrice, marketMedianPrice, vsMarketMedianPct },
+      currency: offerCurrency,
       observedPrice: effectivePrice,
       observedOriginalPrice: effectiveOriginalPrice,
       claimedDiscountPct,
@@ -1235,6 +1262,7 @@ export function evaluateExtensionPriceVerdict(params: {
     explanation: `Giá hiện tại (${fmtExtPrice(effectivePrice)}) nằm trong biên độ ổn định quanh trung vị thị trường (${fmtExtPrice(marketMedianPrice)}).`,
     messageKey: 'fair_market',
     messageParams: { effectivePrice, marketMedianPrice },
+    currency: offerCurrency,
     observedPrice: effectivePrice,
     observedOriginalPrice: effectiveOriginalPrice,
     claimedDiscountPct,
@@ -1441,6 +1469,23 @@ export function doesOfferUrlMatchCandidateIds(
   return false;
 }
 
+function resolveExtensionEntityType(
+  master: Pick<MasterProduct, 'entity_type'> | null | undefined,
+  categorySlug: string | null | undefined
+): ExtensionEntityType {
+  const raw = master?.entity_type;
+  if (raw === 'organization' || isOrganizationCategorySlug(categorySlug)) {
+    return 'organization';
+  }
+  if (raw === 'place' || isPlaceCategorySlug(categorySlug)) {
+    return 'place';
+  }
+  if (raw === 'service' || isServiceCategorySlug(categorySlug)) {
+    return 'service';
+  }
+  return 'product';
+}
+
 /**
  * Fast-Path Read-Only Lookup for Rate Browser Extension MV3 (`GET /api/v1/rate/extension/lookup`).
  * Strictly Read-Only: Never invokes AI Spec Enricher or mutates `rate.master_products`.
@@ -1455,6 +1500,12 @@ export async function lookupExtensionProduct(
     canonicalUrl || params.url
   );
   const capability = platform ? EXTENSION_CAPABILITY_MATRIX[platform] : null;
+  const requestedCategorySlug = isCanonicalCategorySlug(params.categorySlug)
+    ? params.categorySlug
+    : null;
+  const preLookupEntityType = requestedCategorySlug
+    ? resolveExtensionEntityType(null, requestedCategorySlug)
+    : null;
 
   const preLookupCurrency = resolveListingPriceCurrency({
     categorySlug: params.categorySlug,
@@ -1490,6 +1541,7 @@ export async function lookupExtensionProduct(
     url: canonicalUrl || params.url,
     price: observedPrice,
     categorySlug: params.categorySlug,
+    entityType: preLookupEntityType,
     currency: preLookupCurrency,
   });
 
@@ -1518,6 +1570,8 @@ export async function lookupExtensionProduct(
         observedOriginalPrice,
         offers: [],
         priceHistory: null,
+        currency: preLookupCurrency,
+        categorySlug: requestedCategorySlug ?? params.categorySlug,
       }),
       masterProduct: null,
       matchedOffer: null,
@@ -1526,7 +1580,9 @@ export async function lookupExtensionProduct(
       merchantProfile: null,
       reviewSummary: null,
       priceHistory: null,
-      categorySlug: 'smartphones',
+      categorySlug: requestedCategorySlug ?? 'smartphones',
+      entityType: null,
+      currency: preLookupCurrency,
       compareUrl: null,
       productDetailUrl: null,
       leaderboardUrl: null,
@@ -1736,6 +1792,8 @@ export async function lookupExtensionProduct(
         observedOriginalPrice,
         offers: [],
         priceHistory: null,
+        currency: preLookupCurrency,
+        categorySlug: requestedCategorySlug ?? params.categorySlug,
       }),
       masterProduct: null,
       matchedOffer: null,
@@ -1744,7 +1802,9 @@ export async function lookupExtensionProduct(
       merchantProfile: null,
       reviewSummary: null,
       priceHistory: null,
-      categorySlug: 'smartphones',
+      categorySlug: requestedCategorySlug ?? 'smartphones',
+      entityType: null,
+      currency: preLookupCurrency,
       compareUrl: null,
       productDetailUrl: null,
       leaderboardUrl: null,
@@ -1756,6 +1816,10 @@ export async function lookupExtensionProduct(
   }
 
   const categoryPath = getMasterProductCategorySlug(matchedMaster);
+  const resolvedEntityType = resolveExtensionEntityType(
+    matchedMaster,
+    categoryPath
+  );
   // Storage tiers only for a category that has storage: an earbud's stored
   // "64GB" is enricher noise (DOS/Rate#1184).
   const hasStorage = getCategorySpecTemplate(categoryPath).storage;
@@ -2073,6 +2137,8 @@ export async function lookupExtensionProduct(
         : null),
     hasLiveObservedPrice: normalizedObservedPrice !== null,
     priceHistory,
+    currency: resolvedLookupCurrency,
+    categorySlug: categoryPath,
   });
 
   const cheaperDiffFloor = resolvedLookupCurrency === 'PCT' ? 0.05 : 50_000;
@@ -2089,12 +2155,17 @@ export async function lookupExtensionProduct(
         .slice(0, 4)
     : marketOffers.slice(0, 4);
 
+  const isOrganization = resolvedEntityType === 'organization';
   // Only the matched offer's merchant: this public endpoint used to read the
   // whole merchant directory on every lookup.
-  const merchantProfile = matchedOffer
-    ? ((await getMerchantsList({ ids: [matchedOffer.merchant.id] }))[0] ?? null)
-    : null;
-  const radarSignal = computeProductRadarSignal(matchedMaster, offers);
+  const merchantProfile =
+    !isOrganization && matchedOffer
+      ? ((await getMerchantsList({ ids: [matchedOffer.merchant.id] }))[0] ??
+        null)
+      : null;
+  const radarSignal = isOrganization
+    ? null
+    : computeProductRadarSignal(matchedMaster, offers);
 
   // Bait prices are judged among the in-stock listings (falling back to all
   // offers only when zero in-stock offers exist); the flag lets the side panel
@@ -2105,7 +2176,9 @@ export async function lookupExtensionProduct(
     isOfferImplausiblyLowAgainstInStock(o, plausibilityPool, baitIds)
       ? { ...o, implausiblyLow: true }
       : o;
-  const flaggedCheaperOffers = topCheaperOffers.map(flagBait);
+  const flaggedCheaperOffers = isOrganization
+    ? []
+    : topCheaperOffers.map(flagBait);
 
   return {
     matchStatus,
@@ -2122,14 +2195,23 @@ export async function lookupExtensionProduct(
     // The category's spec view, as rate.vn shows it: no earbud screen, RAM,
     // storage or camera, no watch 5G (DOS/Rate#1184).
     masterProduct: applyCategorySpecTemplate(categoryPath, matchedMaster),
-    matchedOffer: matchedOffer ? flagBait(matchedOffer) : null,
+    matchedOffer:
+      !isOrganization && matchedOffer ? flagBait(matchedOffer) : null,
     topCheaperOffers: flaggedCheaperOffers,
-    allOffers: mode === 'full' ? offers.map(flagBait) : flaggedCheaperOffers,
+    allOffers: isOrganization
+      ? []
+      : mode === 'full'
+        ? offers.map(flagBait)
+        : flaggedCheaperOffers,
     merchantProfile,
     reviewSummary,
-    priceHistory: mode === 'full' ? priceHistory : null,
+    priceHistory: mode === 'full' && !isOrganization ? priceHistory : null,
     categorySlug: categoryPath,
-    compareUrl: `/compare?cat=${categoryPath}&slugs=${encodeURIComponent(matchedMaster.slug)}`,
+    entityType: resolvedEntityType,
+    currency: resolvedLookupCurrency,
+    compareUrl: isOrganization
+      ? null
+      : `/compare?cat=${categoryPath}&slugs=${encodeURIComponent(matchedMaster.slug)}`,
     productDetailUrl: itemContext
       ? itemProductPath(
           categoryPath,
@@ -2140,10 +2222,11 @@ export async function lookupExtensionProduct(
     leaderboardUrl: `/leaderboard?cat=${categoryPath}`,
     // The pair's one canonical URL, sides sorted and mapped to Item slugs
     // when RATE_ITEM_MODEL is on (DOS/Rate#1367, #1765).
-    versusUrl: topRival
-      ? versusHref(matchedMaster.slug, topRival.slug, itemSlugBySlug)
-      : null,
-    topRivalName: topRival?.name || null,
+    versusUrl:
+      !isOrganization && topRival
+        ? versusHref(matchedMaster.slug, topRival.slug, itemSlugBySlug)
+        : null,
+    topRivalName: !isOrganization ? topRival?.name || null : null,
     leaderboardStandings,
     radarSignal,
     ...(itemContext
@@ -2179,7 +2262,7 @@ export interface ExtensionCrowdIngestInput {
   title: string;
   selectedVariant?: string | null;
   categorySlug?: string | null;
-  entityType?: 'product' | 'service' | null;
+  entityType?: ExtensionEntityType | null;
   currency?: string | null;
   price: number;
   originalPrice?: number | null;

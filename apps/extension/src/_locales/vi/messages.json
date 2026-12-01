@@ -406,6 +406,12 @@
   "variantPickerTitle": {
     "message": "Chọn Phiên Bản Bộ Nhớ Đang Xem"
   },
+  "variantPickerTitlePlans": {
+    "message": "Chọn Gói Dịch Vụ Đang Xem"
+  },
+  "variantPickerTitleOptions": {
+    "message": "Chọn Phiên Bản Đang Xem"
+  },
   "keySpecsTitle": {
     "message": "Tóm Tắt 10 Nhóm Thông Số Chuẩn"
   },
@@ -453,6 +459,84 @@
   },
   "categoryEarbuds": {
     "message": "Tai nghe không dây"
+  },
+  "categoryTvs": {
+    "message": "Smart TV"
+  },
+  "categoryAirConditioners": {
+    "message": "Điều hòa"
+  },
+  "categoryRefrigerators": {
+    "message": "Tủ lạnh"
+  },
+  "categoryWashingMachines": {
+    "message": "Máy giặt"
+  },
+  "categoryAirPurifiers": {
+    "message": "Máy lọc không khí"
+  },
+  "categoryBankSavings": {
+    "message": "Tiết kiệm ngân hàng"
+  },
+  "categoryInternetTelecom": {
+    "message": "Internet & viễn thông"
+  },
+  "categorySupplements": {
+    "message": "Thực phẩm chức năng"
+  },
+  "categoryCosmetics": {
+    "message": "Mỹ phẩm"
+  },
+  "categoryMotherBaby": {
+    "message": "Mẹ & bé"
+  },
+  "categoryRestaurants": {
+    "message": "Nhà hàng"
+  },
+  "categoryCafes": {
+    "message": "Quán cà phê"
+  },
+  "categoryHotels": {
+    "message": "Khách sạn"
+  },
+  "categoryHomestays": {
+    "message": "Homestay"
+  },
+  "categoryDentalClinics": {
+    "message": "Nha khoa"
+  },
+  "categoryGymsFitness": {
+    "message": "Phòng gym & fitness"
+  },
+  "categorySpasAesthetics": {
+    "message": "Spa & thẩm mỹ"
+  },
+  "categoryEnglishCenters": {
+    "message": "Trung tâm tiếng Anh"
+  },
+  "categoryCreditCards": {
+    "message": "Thẻ tín dụng"
+  },
+  "categoryMonitors": {
+    "message": "Màn hình"
+  },
+  "categoryCameras": {
+    "message": "Máy ảnh"
+  },
+  "categoryVpsHosting": {
+    "message": "VPS & hosting"
+  },
+  "categoryRealEstateProjects": {
+    "message": "Dự án bất động sản"
+  },
+  "categoryRealEstateDevelopers": {
+    "message": "Chủ đầu tư bất động sản"
+  },
+  "categoryRealEstateContractors": {
+    "message": "Nhà thầu xây dựng"
+  },
+  "categoryPropertyManagement": {
+    "message": "Quản lý vận hành"
   },
   "categoryFallback": {
     "message": "Thiết bị"
@@ -594,7 +678,7 @@
     "message": "Chưa đủ lịch sử giá"
   },
   "verdictExplanation_insufficient_history": {
-    "message": "Chưa có đủ điểm dữ liệu lịch sử giá đã xác minh cho phiên bản bộ nhớ này."
+    "message": "Chưa có đủ điểm dữ liệu lịch sử giá đã xác minh cho mục này."
   },
   "verdictLabel_fake_discount": {
     "message": "Cảnh báo giảm giá ảo"

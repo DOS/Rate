@@ -406,6 +406,12 @@
   "variantPickerTitle": {
     "message": "Zvolte prohlíženou variantu úložiště"
   },
+  "variantPickerTitlePlans": {
+    "message": "Zvolte prohlížený tarif"
+  },
+  "variantPickerTitleOptions": {
+    "message": "Zvolte prohlíženou variantu"
+  },
   "keySpecsTitle": {
     "message": "Shrnutí 10 skupin parametrů"
   },
@@ -453,6 +459,84 @@
   },
   "categoryEarbuds": {
     "message": "Bezdrátová sluchátka"
+  },
+  "categoryTvs": {
+    "message": "Chytré televize"
+  },
+  "categoryAirConditioners": {
+    "message": "Klimatizace"
+  },
+  "categoryRefrigerators": {
+    "message": "Ledničky"
+  },
+  "categoryWashingMachines": {
+    "message": "Pračky"
+  },
+  "categoryAirPurifiers": {
+    "message": "Čističky vzduchu"
+  },
+  "categoryBankSavings": {
+    "message": "Spoření v bankách"
+  },
+  "categoryInternetTelecom": {
+    "message": "Internet a telekom"
+  },
+  "categorySupplements": {
+    "message": "Doplňky stravy"
+  },
+  "categoryCosmetics": {
+    "message": "Kosmetika"
+  },
+  "categoryMotherBaby": {
+    "message": "Matka a dítě"
+  },
+  "categoryRestaurants": {
+    "message": "Restaurace"
+  },
+  "categoryCafes": {
+    "message": "Kavárny"
+  },
+  "categoryHotels": {
+    "message": "Hotely"
+  },
+  "categoryHomestays": {
+    "message": "Homestaye"
+  },
+  "categoryDentalClinics": {
+    "message": "Zubní kliniky"
+  },
+  "categoryGymsFitness": {
+    "message": "Posilovny a fitness"
+  },
+  "categorySpasAesthetics": {
+    "message": "Spa a estetika"
+  },
+  "categoryEnglishCenters": {
+    "message": "Jazykové školy"
+  },
+  "categoryCreditCards": {
+    "message": "Kreditní karty"
+  },
+  "categoryMonitors": {
+    "message": "Monitory"
+  },
+  "categoryCameras": {
+    "message": "Fotoaparáty"
+  },
+  "categoryVpsHosting": {
+    "message": "VPS a hosting"
+  },
+  "categoryRealEstateProjects": {
+    "message": "Realitní projekty"
+  },
+  "categoryRealEstateDevelopers": {
+    "message": "Realitní developeři"
+  },
+  "categoryRealEstateContractors": {
+    "message": "Stavební firmy"
+  },
+  "categoryPropertyManagement": {
+    "message": "Správa nemovitostí"
   },
   "categoryFallback": {
     "message": "Zařízení"
@@ -594,7 +678,7 @@
     "message": "Nedostatečná historie cen"
   },
   "verdictExplanation_insufficient_history": {
-    "message": "Pro tuto verzi úložiště zatím není dost ověřených údajů o historii cen."
+    "message": "Pro tuto položku zatím není dost ověřených údajů o historii cen."
   },
   "verdictLabel_fake_discount": {
     "message": "Varování: falešná sleva"

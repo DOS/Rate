@@ -12036,8 +12036,9 @@ async function runTests() {
         assert.ok(
           root1839.innerHTML.includes(`19${NBSP}990${NBSP}000${NBSP}₫`)
         );
-        assert.ok(root1839.innerHTML.includes('8,8 / 10'));
-        assert.ok(root1839.innerHTML.includes('(8,6)'));
+        assert.ok(root1839.innerHTML.includes('★ 4,4 / 5'));
+        assert.ok(root1839.innerHTML.includes('(★ 4,3)'));
+        assert.equal(root1839.innerHTML.includes('/ 10'), false);
         assert.ok(root1839.innerHTML.includes('★ 4,5 / 5'));
         assert.ok(root1839.innerHTML.includes('data-variant="256GB - 4.5G"'));
         assert.ok(
@@ -12065,8 +12066,9 @@ async function runTests() {
           );
           await settle1839();
           assert.ok(root1839.innerHTML.includes('15.990.000 ₫'));
-          assert.ok(root1839.innerHTML.includes('8.8 / 10'));
-          assert.ok(root1839.innerHTML.includes('(8.6)'));
+          assert.ok(root1839.innerHTML.includes('★ 4.4 / 5'));
+          assert.ok(root1839.innerHTML.includes('(★ 4.3)'));
+          assert.equal(root1839.innerHTML.includes('/ 10'), false);
           assert.ok(root1839.innerHTML.includes('★ 4.5 / 5'));
           assert.ok(radarSlot1839.innerHTML.includes('13.990.000 ₫'));
           assert.ok(trustSlot1839.innerHTML.includes('1250'));
@@ -15496,6 +15498,654 @@ async function runTests() {
 
     console.log(
       '  ✅ [MV3 3.1 Side Panel VN/A origin, seller channel badges & 1-click combo cart bridge (#1897)] Verified'
+    );
+  }
+
+  // --- DOS/Rate#2092: 31 canonical categories, organization suppression, PCT pricing & 5-star scores ---
+  {
+    const { ALL_CANONICAL_CATEGORY_SLUGS } =
+      await import('../../web/src/lib/rate-domain-core.js');
+    const { RATE_ROUTES } = await import('@repo/shared-data');
+    const { CANONICAL_CATEGORY_SLUGS } = await import('./types.js');
+    const {
+      formatSafeExtensionPrice,
+      isOrganizationEntity,
+      isValidExtensionPrice,
+      resolveLookupPriceCurrency,
+    } = await import('./security-guards.js');
+    const {
+      renderOffersCardHtml,
+      renderPinnedAlertsCardHtml,
+      renderVariantPickerHtml,
+      resolveLookupBestPriceVnd,
+      sanitizePinnedAlerts,
+    } = await import('./sidepanel/panel-view.js');
+    const { verdictTexts } = await import('./verdict-display.js');
+    const { formatCatalogueEntry } = await import('./i18n.js');
+
+    // 1. Exact parity against ALL_CANONICAL_CATEGORY_SLUGS (31 categories) and @repo/shared-data RATE_ROUTES
+    assert.equal(CANONICAL_CATEGORY_SLUGS.length, 31);
+    assert.deepEqual(
+      [...CANONICAL_CATEGORY_SLUGS],
+      [...ALL_CANONICAL_CATEGORY_SLUGS],
+      'Extension CANONICAL_CATEGORY_SLUGS must match web ALL_CANONICAL_CATEGORY_SLUGS'
+    );
+    const sharedRoutePaths = new Set<string>(Object.values(RATE_ROUTES));
+    for (const slug of ALL_CANONICAL_CATEGORY_SLUGS) {
+      assert.ok(
+        sharedRoutePaths.has(`/${slug}`),
+        `RATE_ROUTES must contain /${slug}`
+      );
+    }
+
+    // 2. Locale key parity across vi/en/cs for all 31 category names + non-storage variant titles + neutral insufficient_history
+    const cats2092 = readLocaleCatalogues();
+    const expectedCategoryMsgKeys = [
+      'categorySmartphones',
+      'categoryTablets',
+      'categoryLaptops',
+      'categorySmartwatches',
+      'categoryEarbuds',
+      'categoryTvs',
+      'categoryAirConditioners',
+      'categoryRefrigerators',
+      'categoryWashingMachines',
+      'categoryAirPurifiers',
+      'categoryBankSavings',
+      'categoryInternetTelecom',
+      'categorySupplements',
+      'categoryCosmetics',
+      'categoryMotherBaby',
+      'categoryRestaurants',
+      'categoryCafes',
+      'categoryHotels',
+      'categoryHomestays',
+      'categoryDentalClinics',
+      'categoryGymsFitness',
+      'categorySpasAesthetics',
+      'categoryEnglishCenters',
+      'categoryCreditCards',
+      'categoryMonitors',
+      'categoryCameras',
+      'categoryVpsHosting',
+      'categoryRealEstateProjects',
+      'categoryRealEstateDevelopers',
+      'categoryRealEstateContractors',
+      'categoryPropertyManagement',
+      'variantPickerTitlePlans',
+      'variantPickerTitleOptions',
+    ] as const;
+    for (const key of expectedCategoryMsgKeys) {
+      for (const loc of ['vi', 'en', 'cs'] as const) {
+        const entry = cats2092[loc][key];
+        assert.ok(
+          entry?.message,
+          `Missing ${key} in _locales/${loc}/messages.json`
+        );
+        assert.equal(
+          /[\u2013\u2014]/.test(entry.message),
+          false,
+          `Zero em/en-dashes allowed in ${loc}.${key}`
+        );
+      }
+    }
+    for (const loc of ['vi', 'en', 'cs'] as const) {
+      const msg =
+        cats2092[loc].verdictExplanation_insufficient_history?.message ?? '';
+      assert.ok(msg.length > 0);
+      assert.equal(
+        /(?:storage version|phiên bản bộ nhớ|verzi úložiště)/i.test(msg),
+        false,
+        `${loc}.verdictExplanation_insufficient_history must avoid storage-variant wording`
+      );
+    }
+
+    // 3. Pinned alerts preserve all 31 canonical categories without coercing to smartphones
+    const pinInputAll31 = ALL_CANONICAL_CATEGORY_SLUGS.map((slug, idx) => ({
+      slug: `item-${slug}-${idx}`,
+      productName: `Item ${slug}`,
+      categorySlug: slug,
+      targetPriceVnd: 1_500_000,
+      bestPriceAtPinVnd: 1_600_000,
+      pinnedAt: '2026-12-01T00:00:00.000Z',
+    }));
+    const sanitizedAll31 = sanitizePinnedAlerts(pinInputAll31);
+    assert.equal(sanitizedAll31.length, 31);
+    for (let i = 0; i < ALL_CANONICAL_CATEGORY_SLUGS.length; i += 1) {
+      const slug = ALL_CANONICAL_CATEGORY_SLUGS[i]!;
+      assert.equal(sanitizedAll31[i]!.categorySlug, slug);
+      const renderedPin = renderPinnedAlertsCardHtml([sanitizedAll31[i]!], {
+        apiBaseUrl: 'https://rate.vn',
+        locale: 'en',
+      });
+      assert.ok(
+        renderedPin.includes(
+          `href="https://rate.vn/${slug}/item-${slug}-${i}"`
+        ),
+        `Pinned alert link for ${slug} must not coerce to /smartphones/`
+      );
+    }
+
+    // 4. PCT formatting (no ₫ appended) across formatter, verdictTexts, offers, and variant picker
+    const NBSP2092 = '\u00A0';
+    assert.equal(
+      formatSafeExtensionPrice(5.4, { currency: 'PCT', locale: 'vi' }),
+      '5.4%'
+    );
+    assert.equal(
+      formatSafeExtensionPrice(5.4, { currency: 'PCT', locale: 'en' }),
+      '5.4%'
+    );
+    assert.equal(
+      formatSafeExtensionPrice(5.4, { currency: 'PCT', locale: 'cs' }),
+      `5,4${NBSP2092}%`
+    );
+    assert.equal(isValidExtensionPrice(0.45, 'PCT'), true);
+    assert.equal(isValidExtensionPrice(5_000_000, 'PCT'), false);
+
+    const g2092 = globalThis as Record<string, unknown>;
+    const savedGlobals2092 = ['chrome', 'document', 'fetch'].map(
+      (k) => [k, Object.getOwnPropertyDescriptor(g2092, k)] as const
+    );
+    try {
+      let activeLocale2092: 'vi' | 'en' | 'cs' = 'en';
+      g2092.chrome = {
+        i18n: {
+          getMessage: (key: string, subs?: string | string[]) => {
+            const entry = cats2092[activeLocale2092][key];
+            if (!entry) return '';
+            const list = Array.isArray(subs)
+              ? subs
+              : subs !== undefined
+                ? [subs]
+                : [];
+            return formatCatalogueEntry(entry, list);
+          },
+        },
+      };
+
+      const pctLookup = {
+        matchStatus: 'canonical_model' as const,
+        platform: null,
+        canonicalUrl: null,
+        detectedStorageGb: null,
+        isAccessoryOrPart: false,
+        accessoryReason: null,
+        variantCandidates: [
+          {
+            storageGb: null,
+            label: '12 tháng',
+            slug: 'vcb-12m',
+            minPrice: 5.4,
+            maxPrice: 5.4,
+          },
+          {
+            storageGb: null,
+            label: '24 tháng',
+            slug: 'vcb-24m',
+            minPrice: 5.8,
+            maxPrice: 5.8,
+          },
+        ],
+        priceAssessment: {
+          verdict: 'genuine_deal' as const,
+          badgeLabel: 'Giá Tốt Thực Sự',
+          explanation: 'Giá tốt',
+          messageKey: 'genuine_deal',
+          messageParams: { effectivePrice: 5.8, marketMedianPrice: 5.2 },
+          currency: 'PCT' as const,
+          observedPrice: 5.8,
+          observedOriginalPrice: null,
+          claimedDiscountPct: 0,
+          vsMarketMedianPct: 11.5,
+          marketMinPrice: 4.9,
+          marketMedianPrice: 5.2,
+          marketMaxPrice: 5.8,
+          historicalMinPrice: 4.8,
+          historicalMaxPrice: 6.0,
+          cheaperOfferCount: 0,
+          maxSavingsAmount: 0,
+        },
+        masterProduct: {
+          id: 'mp-pct',
+          slug: 'vietcombank-savings',
+          name: 'Vietcombank Savings',
+          brand: 'Vietcombank',
+          model: 'Savings',
+          storage_gb: null,
+          ram_gb: null,
+          min_price: 4.9,
+          max_price: 5.8,
+          merchant_count: 2,
+          average_rating: 4.5,
+          user_rating_weighted: 4.5,
+          expert_rating: null,
+          authentic_review_count: 10,
+          total_reviews: 12,
+        },
+        matchedOffer: null,
+        topCheaperOffers: [],
+        allOffers: [
+          {
+            id: 'off-pct',
+            platform: 'tiki',
+            title: 'Gói 12 tháng',
+            currency: 'PCT',
+            price_current: 5.4,
+            price_original: null,
+            rating_star: 4.6,
+            rating_count: 10,
+            historical_sold: 0,
+            url: 'https://tiki.vn/p123.html',
+            merchant: {
+              id: 'm-pct',
+              name: 'Vietcombank',
+              is_official: true,
+              risk_score: 5,
+              dosafe_risk_score: 2,
+              review_risk_score: 5,
+            },
+          },
+        ],
+        merchantProfile: null,
+        reviewSummary: null,
+        priceHistory: null,
+        categorySlug: 'bank-savings' as const,
+        entityType: 'service' as const,
+        currency: 'PCT' as const,
+        compareUrl: '/compare?cat=bank-savings&slugs=vietcombank-savings',
+        productDetailUrl: '/bank-savings/vietcombank-savings',
+      } satisfies ExtensionLookupData;
+
+      assert.equal(resolveLookupPriceCurrency(pctLookup), 'PCT');
+      assert.equal(resolveLookupBestPriceVnd(pctLookup, null), null);
+      const pctVerdictEn = verdictTexts(
+        pctLookup.priceAssessment,
+        resolveLookupPriceCurrency(pctLookup)
+      );
+      assert.ok(pctVerdictEn.explanation.includes('5.8%'));
+      assert.ok(pctVerdictEn.explanation.includes('5.2%'));
+      assert.equal(pctVerdictEn.explanation.includes('₫'), false);
+
+      const pctOffersHtml = renderOffersCardHtml(
+        pctLookup.allOffers,
+        'en',
+        'PCT'
+      );
+      assert.ok(pctOffersHtml.includes('5.4%'));
+      assert.equal(pctOffersHtml.includes('₫'), false);
+
+      const pctPickerHtml = renderVariantPickerHtml(pctLookup, 'en');
+      assert.ok(pctPickerHtml.includes('Choose the Plan You Are Viewing'));
+      assert.ok(pctPickerHtml.includes('(5.4%)'));
+      assert.equal(pctPickerHtml.includes('Storage'), false);
+      assert.equal(pctPickerHtml.includes('₫'), false);
+
+      const tvPickerHtml = renderVariantPickerHtml(
+        {
+          ...pctLookup,
+          categorySlug: 'tvs',
+          currency: 'VND',
+          priceAssessment: { ...pctLookup.priceAssessment, currency: 'VND' },
+          allOffers: [],
+          variantCandidates: [
+            {
+              storageGb: null,
+              label: '55 inch',
+              slug: 'tv-55',
+              minPrice: 12_990_000,
+              maxPrice: 14_990_000,
+            },
+            {
+              storageGb: null,
+              label: '65 inch',
+              slug: 'tv-65',
+              minPrice: 16_990_000,
+              maxPrice: 18_990_000,
+            },
+          ],
+        },
+        'en'
+      );
+      assert.ok(tvPickerHtml.includes('Choose the Option You Are Viewing'));
+      assert.equal(tvPickerHtml.includes('Storage'), false);
+
+      // 5. Organization detection & sidepanel integration (31 categories, Deal Radar, organization suppression, 5-star scores)
+      assert.equal(
+        isOrganizationEntity({
+          entityType: 'organization',
+          categorySlug: 'real-estate-developers',
+        }),
+        true
+      );
+      assert.equal(
+        isOrganizationEntity({
+          entityType: null,
+          categorySlug: 'property-management',
+        }),
+        true
+      );
+      assert.equal(
+        isOrganizationEntity({
+          entityType: 'place',
+          categorySlug: 'real-estate-projects',
+        }),
+        false
+      );
+
+      let spDomReady2092: (() => void) | undefined;
+      let activeLookup2092: ExtensionLookupData = {
+        ...pctLookup,
+        categorySlug: 'tvs',
+        entityType: 'product',
+        currency: 'VND',
+        masterProduct: {
+          ...pctLookup.masterProduct!,
+          slug: 'lg-oled-c4-55',
+          name: 'LG OLED C4 55 inch',
+        },
+        variantCandidates: [],
+        allOffers: [],
+        priceHistory: {
+          lowestEverPrice: 24_990_000,
+          highestEverPrice: 31_990_000,
+          currentMinPrice: 25_990_000,
+          points: [
+            {
+              id: 'p1',
+              product_id: 'mp-tv',
+              merchant_name: 'Shop A',
+              platform: 'shopee',
+              price: 26_990_000,
+              price_original: null,
+              recorded_at: '2026-11-01',
+            },
+            {
+              id: 'p2',
+              product_id: 'mp-tv',
+              merchant_name: 'Shop A',
+              platform: 'shopee',
+              price: 25_990_000,
+              price_original: null,
+              recorded_at: '2026-11-15',
+            },
+          ],
+        },
+        compareUrl: null,
+        productDetailUrl: null,
+        leaderboardUrl: null,
+        leaderboardStandings: [
+          {
+            criterion: 'combined',
+            rank: 1,
+            totalInCategory: 14,
+            score5: 4.7,
+            score10: 9.4,
+            categorySlug: 'tvs',
+          },
+          {
+            criterion: 'screen',
+            rank: 1,
+            totalInCategory: 14,
+            score5: 4.9,
+            score10: 9.8,
+            categorySlug: 'tvs',
+          },
+        ],
+        priceAssessment: {
+          ...pctLookup.priceAssessment,
+          currency: 'VND',
+          observedPrice: 25_990_000,
+          marketMinPrice: 25_990_000,
+          marketMedianPrice: 27_990_000,
+          marketMaxPrice: 29_990_000,
+        },
+      };
+      const radarUrls2092: string[] = [];
+      const root2092 = {
+        innerHTML: '',
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      };
+      const radarSlot2092 = { innerHTML: '' };
+      const spStorageListeners2092: Array<
+        (c: Record<string, unknown>, a: string) => void
+      > = [];
+
+      g2092.fetch = async (url: unknown) => {
+        const u = String(url);
+        if (u.includes('/api/v1/rate/deals')) {
+          radarUrls2092.push(u);
+          return {
+            ok: true,
+            json: async () => ({
+              ok: true,
+              data: {
+                genuineDeals: [
+                  {
+                    id: 'deal-pct',
+                    verdict: 'genuine_deal',
+                    verdictBadgeVi: 'Giá tốt',
+                    productSlug: 'vcb-12m',
+                    productName: 'VCB 12M',
+                    categorySlug: 'bank-savings',
+                    productHref: '/bank-savings/vcb-12m',
+                    platform: 'web',
+                    merchantName: 'VCB',
+                    offerUrl: 'https://rate.vn/bank-savings/vcb-12m',
+                    currency: '',
+                    priceCurrent: 5.4,
+                    priceOriginal: null,
+                    savingsVsMedianVnd: 0.4,
+                    savingsVsMedianPct: 7.4,
+                    fakeMarkupPct: 0,
+                    explanationVi: 'Tốt',
+                  },
+                ],
+                fakeSaleTraps: [],
+                priceSpreadLeaders: [],
+              },
+            }),
+          };
+        }
+        return { ok: true, json: async () => ({ ok: true, data: [] }) };
+      };
+      g2092.chrome = {
+        i18n: {
+          getMessage: (key: string, subs?: string | string[]) => {
+            const entry = cats2092[activeLocale2092][key];
+            if (!entry) return '';
+            const list = Array.isArray(subs)
+              ? subs
+              : subs !== undefined
+                ? [subs]
+                : [];
+            return formatCatalogueEntry(entry, list);
+          },
+        },
+        runtime: {
+          sendMessage: async (msg: Record<string, unknown>) => {
+            if (msg.type === 'RATE_SIDEPANEL_FETCH_FULL') {
+              return {
+                ok: true,
+                settings: {
+                  apiBaseUrl: DEFAULT_API_BASE_URL,
+                  crowdContributeOptIn: false,
+                },
+                signal: {
+                  platform: 'dienmayxanh',
+                  canonicalUrl: 'https://www.dienmayxanh.com/tivi/lg-oled-c4',
+                  externalItemId: 'lg-oled-c4',
+                  externalShopId: null,
+                  title: 'LG OLED C4 55 inch',
+                  selectedVariant: null,
+                  price: 25_990_000,
+                  originalPrice: null,
+                  ratingStar: null,
+                  ratingCount: null,
+                },
+                data: activeLookup2092,
+              };
+            }
+            return { ok: false };
+          },
+        },
+        storage: {
+          local: {
+            get: async () => ({
+              apiBaseUrl: DEFAULT_API_BASE_URL,
+              crowdContributeOptIn: false,
+              crowdConsentVersion: 0,
+            }),
+          },
+          onChanged: {
+            addListener: (
+              fn: (c: Record<string, unknown>, a: string) => void
+            ) => spStorageListeners2092.push(fn),
+          },
+        },
+      };
+      g2092.document = {
+        documentElement: { lang: '' },
+        title: '',
+        querySelectorAll: () => [],
+        getElementById: (id: string) => {
+          if (id === 'panel-root') return root2092;
+          if (id === 'deal-radar-slot') return radarSlot2092;
+          return null;
+        },
+        addEventListener: (ev: string, cb: () => void) => {
+          if (ev === 'DOMContentLoaded') spDomReady2092 = cb;
+        },
+      };
+
+      await import(
+        new URL('./sidepanel/sidepanel.js?case=2092panel', import.meta.url).href
+      );
+      spDomReady2092!();
+      await new Promise((r) => setTimeout(r, 20));
+
+      assert.ok(
+        root2092.innerHTML.includes('In-Depth Ranking (Smart TVs)'),
+        'sidepanel must render localized Smart TVs category title instead of Smartphones'
+      );
+      assert.ok(root2092.innerHTML.includes('★ 4.7 / 5'));
+      assert.ok(root2092.innerHTML.includes('(★ 4.9)'));
+      assert.equal(root2092.innerHTML.includes('/ 10'), false);
+      assert.ok(root2092.innerHTML.includes('href="https://rate.vn/tvs"'));
+      assert.ok(
+        root2092.innerHTML.includes(
+          'href="https://rate.vn/compare?category=tvs"'
+        )
+      );
+      assert.ok(
+        root2092.innerHTML.includes(
+          'href="https://rate.vn/leaderboard?cat=tvs"'
+        )
+      );
+      assert.ok(
+        radarUrls2092.some((u) => u.includes('&category=tvs')),
+        'Deal Radar query must use category=tvs, never coerce to smartphones'
+      );
+      assert.ok(
+        radarSlot2092.innerHTML.includes('5.4%') &&
+          radarSlot2092.innerHTML.includes('0.4%') &&
+          !radarSlot2092.innerHTML.includes('₫'),
+        'Deal Radar PCT items must format without ₫'
+      );
+
+      // Switch rendered entity to organization -> suppress retail price, compare, pin-alert, and watchlist controls
+      activeLookup2092 = {
+        ...activeLookup2092,
+        categorySlug: 'real-estate-developers',
+        entityType: 'organization',
+        masterProduct: {
+          ...activeLookup2092.masterProduct!,
+          slug: 'vinhomes',
+          name: 'Vinhomes',
+          min_price: 0,
+          max_price: 0,
+        },
+        compareUrl: null,
+        versusUrl: null,
+        productDetailUrl: '/real-estate-developers/vinhomes',
+        leaderboardUrl: '/leaderboard?cat=real-estate-developers',
+        leaderboardStandings: [
+          {
+            criterion: 'combined',
+            rank: 1,
+            totalInCategory: 8,
+            score5: 4.6,
+            score10: 9.2,
+            categorySlug: 'real-estate-developers',
+          },
+        ],
+        reviewSummary: {
+          total_analyzed: 40,
+          authentic_pct: 90,
+          suspicious_pct: 5,
+          fake_pct: 5,
+          pros: [],
+          cons: [],
+          ai_summary: null,
+        },
+        radarSignal: {
+          verdict: 'none',
+          savingsPct: 0,
+          fakeMarkupPct: 0,
+          spreadPct: 0,
+        },
+      };
+      spStorageListeners2092.at(-1)!(
+        { lookup_tab_latest: { newValue: 'refresh-org' } },
+        'session'
+      );
+      await new Promise((r) => setTimeout(r, 20));
+
+      assert.ok(root2092.innerHTML.includes('Vinhomes'));
+      assert.ok(root2092.innerHTML.includes('Real estate developers'));
+      assert.ok(
+        root2092.innerHTML.includes(
+          'href="https://rate.vn/real-estate-developers/vinhomes"'
+        )
+      );
+      assert.ok(
+        root2092.innerHTML.includes(
+          'href="https://rate.vn/leaderboard?cat=real-estate-developers"'
+        )
+      );
+      assert.ok(root2092.innerHTML.includes('★ 4.6 / 5'));
+      assert.equal(root2092.innerHTML.includes('Price You Are Viewing'), false);
+      assert.equal(root2092.innerHTML.includes('Market Median'), false);
+      assert.equal(root2092.innerHTML.includes('Price History'), false);
+      assert.equal(
+        root2092.innerHTML.includes('Store Price Comparison'),
+        false
+      );
+      assert.equal(root2092.innerHTML.includes('Compare Specs'), false);
+      assert.equal(root2092.innerHTML.includes('Watch Price'), false);
+      assert.equal(root2092.innerHTML.includes('data-pin-alert-toggle'), false);
+      assert.equal(root2092.innerHTML.includes('/compare'), false);
+      assert.equal(root2092.innerHTML.includes('/watchlist'), false);
+
+      // Verify Czech locale rendering for non-smartphones category & 5-star scores
+      activeLocale2092 = 'cs';
+      spStorageListeners2092.at(-1)!(
+        { lookup_tab_latest: { newValue: 'refresh-cs' } },
+        'session'
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      assert.ok(root2092.innerHTML.includes('Realitní developeři'));
+      assert.ok(root2092.innerHTML.includes('★ 4,6 / 5'));
+    } finally {
+      for (const [key, desc] of savedGlobals2092) {
+        if (desc) Object.defineProperty(g2092, key, desc);
+        else delete g2092[key];
+      }
+    }
+
+    console.log(
+      '  ✅ [DOS/Rate#2092: 31 canonical categories, organization suppression, PCT pricing & 5-star scores] Verified'
     );
   }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');

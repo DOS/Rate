@@ -7,22 +7,28 @@ import {
   classifySellerChannel,
   detectProductOrigin,
 } from '@repo/shared-data/rules';
-import type {
-  ExtensionLookupData,
-  ExtensionOfferItem,
-  ExtensionPriceHistoryPoint,
-  ExtensionVariantCandidate,
-  ExtractedPageProductSignal,
-  PinnedPriceAlert,
+import {
+  CANONICAL_CATEGORY_SLUGS,
+  SERVICE_CATEGORY_SLUGS,
+  STORAGE_VARIANT_CATEGORY_SLUGS,
+  type ExtensionLookupData,
+  type ExtensionOfferItem,
+  type ExtensionPriceHistoryPoint,
+  type ExtensionVariantCandidate,
+  type ExtractedPageProductSignal,
+  type PinnedPriceAlert,
 } from '../types.js';
 import {
   escapeSafeExternalHref,
   filterValidSparklinePrices,
+  formatSafeExtensionPrice,
   formatSafeExtensionVnd,
   formatSafeNumber,
+  isOrganizationEntity,
   MAX_VALID_EXTENSION_VND_PRICE,
   normalizeFiveStarRating,
   resolveExtensionMasterRating,
+  resolveLookupPriceCurrency,
   resolveSafeApiRelativeUrl,
 } from '../security-guards.js';
 import { contentTextHtml, escapeHtml, t, type MessageKey } from '../i18n.js';
@@ -100,17 +106,51 @@ export function isVariantCandidateActive(
   return selected === label || selected === slug;
 }
 
+const STORAGE_VARIANT_CATEGORY_SET = new Set<string>(
+  STORAGE_VARIANT_CATEGORY_SLUGS
+);
+const SERVICE_CATEGORY_SET = new Set<string>(SERVICE_CATEGORY_SLUGS);
+
+function resolveVariantPickerTitleKey(
+  categorySlug: string | null | undefined
+): MessageKey {
+  const clean =
+    typeof categorySlug === 'string' ? categorySlug.trim().toLowerCase() : '';
+  if (!clean || STORAGE_VARIANT_CATEGORY_SET.has(clean)) {
+    return 'variantPickerTitle';
+  }
+  if (SERVICE_CATEGORY_SET.has(clean)) {
+    return 'variantPickerTitlePlans';
+  }
+  return 'variantPickerTitleOptions';
+}
+
 export function renderVariantPickerHtml(
   lookup: Pick<
     ExtensionLookupData,
     'variantCandidates' | 'detectedStorageGb' | 'selectedVariant'
-  > & { matchStatus?: ExtensionLookupData['matchStatus'] },
+  > & {
+    matchStatus?: ExtensionLookupData['matchStatus'];
+    categorySlug?: ExtensionLookupData['categorySlug'];
+    currency?: ExtensionLookupData['currency'];
+    priceAssessment?: Pick<
+      ExtensionLookupData['priceAssessment'],
+      'currency'
+    > | null;
+    matchedOffer?: Pick<ExtensionOfferItem, 'currency'> | null;
+    allOffers?: ReadonlyArray<Pick<ExtensionOfferItem, 'currency'>> | null;
+    topCheaperOffers?: ReadonlyArray<
+      Pick<ExtensionOfferItem, 'currency'>
+    > | null;
+  },
   locale = t('langCode')
 ): string {
   if (lookup.variantCandidates.length <= 1) return '';
+  const titleKey = resolveVariantPickerTitleKey(lookup.categorySlug);
+  const currency = resolveLookupPriceCurrency(lookup);
   return `
       <div class="card">
-        <div class="card-title">${escapeHtml(t('variantPickerTitle'))}</div>
+        <div class="card-title">${escapeHtml(t(titleKey))}</div>
         <div class="variant-row">
           ${lookup.variantCandidates
             .map((v) => {
@@ -122,7 +162,7 @@ export function renderVariantPickerHtml(
                 aria-pressed="${active ? 'true' : 'false'}"
                 data-variant="${escapeHtml(v.label)}"
               >
-                ${contentTextHtml(v.label)} (${formatSafeExtensionVnd(v.minPrice, t('notAvailable'), locale)})
+                ${contentTextHtml(v.label)} (${formatSafeExtensionPrice(v.minPrice, { currency, fallbackText: t('notAvailable'), locale })})
               </button>
             `;
             })
@@ -276,7 +316,8 @@ export function renderOfferOriginBadgeHtml(
 function renderOfferRowHtml(
   off: ExtensionOfferItem,
   cheapest: boolean,
-  locale: string
+  locale: string,
+  fallbackCurrency?: string | null
 ): string {
   const marks = offerMarkItems(off);
   const muted = !isOfferBuyable(off);
@@ -335,7 +376,7 @@ function renderOfferRowHtml(
                 </div>
               </div>
               <a href="${escapeSafeExternalHref(off.url)}" target="_blank" rel="noopener noreferrer" class="offer-price${muted ? ' offer-price-muted' : ''}"${priceTitle} style="text-decoration:none;">
-                ${formatSafeExtensionVnd(off.price_current, t('notAvailable'), locale)}
+                ${formatSafeExtensionPrice(off.price_current, { currency: off.currency ?? fallbackCurrency, fallbackText: t('notAvailable'), locale })}
               </a>
             </div>
           `;
@@ -344,7 +385,8 @@ function renderOfferRowHtml(
 /** The store price list card, or '' with no offer (DOS/Rate#1297). */
 export function renderOffersCardHtml(
   offers: ExtensionOfferItem[],
-  locale = t('langCode')
+  locale = t('langCode'),
+  fallbackCurrency?: string | null
 ): string {
   if (offers.length === 0) return '';
   const ordered = orderOffersForPanel(offers);
@@ -354,7 +396,14 @@ export function renderOffersCardHtml(
         <div class="card-title">${escapeHtml(t('offersCardTitle', [formatSafeNumber(offers.length, { min: 0 }, locale)]))}</div>
         ${ordered
           .slice(0, 5)
-          .map((off) => renderOfferRowHtml(off, off.id === cheapestId, locale))
+          .map((off) =>
+            renderOfferRowHtml(
+              off,
+              off.id === cheapestId,
+              locale,
+              fallbackCurrency
+            )
+          )
           .join('')}
       </div>
     `;
@@ -633,13 +682,9 @@ const UNSAFE_COMBO_SLUG_TOKENS = new Set([
   ),
 ]);
 
-const ALLOWED_PIN_CATEGORIES = new Set<PinnedPriceAlert['categorySlug']>([
-  'smartphones',
-  'tablets',
-  'laptops',
-  'smartwatches',
-  'earbuds',
-]);
+const ALLOWED_PIN_CATEGORIES = new Set<PinnedPriceAlert['categorySlug']>(
+  CANONICAL_CATEGORY_SLUGS
+);
 
 const RESERVED_PIN_SLUGS =
   /^(?:__proto__|constructor|prototype|toString|valueOf|null|undefined|nan|infinity|-infinity|true|false|0+)$/i;
@@ -675,6 +720,13 @@ export function resolveLookupBestPriceVnd(
   lookup: ExtensionLookupData | null | undefined,
   signal?: Pick<ExtractedPageProductSignal, 'price'> | null
 ): number | null {
+  if (
+    lookup &&
+    (isOrganizationEntity(lookup) ||
+      resolveLookupPriceCurrency(lookup) === 'PCT')
+  ) {
+    return null;
+  }
   const isValidVnd = (v: unknown): v is number =>
     typeof v === 'number' &&
     Number.isFinite(v) &&
