@@ -504,6 +504,7 @@ describe('DOS/Rate#2121 chains organization category parity in AiReviewAnalyzer'
       'Đóng gói kỹ, chính sách bảo hành đổi trả toàn hệ thống rõ ràng, hậu mãi chu đáo.',
       'Đi nhiều cơ sở thấy độ đồng đều tốt, không gian cửa hàng sạch sẽ, bãi xe thuận tiện.',
       'Đặt online giao tận nơi, thái độ nhân viên quầy thu ngân nhanh gọn, tích điểm hội viên tiện.',
+      'Giao hàng nhanh, nhân viên chi nhánh tư vấn tốt.',
       'Fast delivery, wide branch network, transparent pricing, and helpful staff after-sales.',
       'Shipping took two days, consistent store experience across outlets and smooth refund policy.',
     ];
@@ -533,6 +534,7 @@ describe('DOS/Rate#2121 chains organization category parity in AiReviewAnalyzer'
       'Nhân viên giao hàng nhiệt tình, đóng gói kỹ.',
       'Kỹ thuật viên giao hàng nhanh, đóng gói cẩn thận.',
       'Shipper giao hàng thái độ tốt, bọc kỹ.',
+      'Giao hàng nhanh, shipper tư vấn giờ nhận hàng.',
       'Dịch vụ giao hàng nhanh, shipper gọi trước khi giao.',
       'Phục vụ giao hàng tốt, bọc chống sốc cẩn thận.',
       'Đơn vị vận chuyển giao hàng lâu, giá ship cao.',
