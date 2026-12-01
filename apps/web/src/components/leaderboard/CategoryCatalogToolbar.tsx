@@ -359,7 +359,7 @@ export function buildCatalogMarkdown(
     ),
     sanitizeCatalogToolbarText(
       t('toolbar.mdColExpertScore'),
-      'Expert score (/10)'
+      'Expert score (5-star scale)'
     ),
     sanitizeCatalogToolbarText(
       t('toolbar.mdColAuthenticReviews'),

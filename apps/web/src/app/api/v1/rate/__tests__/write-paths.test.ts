@@ -524,167 +524,174 @@ const validReview = {
 async function testReviews() {
   const { POST } = await import('../reviews/route');
   type Req = Parameters<typeof POST>[0];
+  const prevV2 = process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2;
+  process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 = '0';
+  try {
+    calls = [];
+    let res = await POST(post('/api/v1/rate/reviews', validReview) as Req);
+    assert.equal(res.status, 401);
+    assert.equal((await res.json()).code, 'AUTH_REQUIRED');
+    assert.equal(rpcCalls('submit_community_review').length, 0);
 
-  calls = [];
-  let res = await POST(post('/api/v1/rate/reviews', validReview) as Req);
-  assert.equal(res.status, 401);
-  assert.equal((await res.json()).code, 'AUTH_REQUIRED');
-  assert.equal(rpcCalls('submit_community_review').length, 0);
+    calls = [];
+    res = await POST(
+      post('/api/v1/rate/reviews', validReview, 'forged-token') as Req
+    );
+    assert.equal(res.status, 401);
+    assert.equal((await res.json()).code, 'AUTH_INVALID');
+    assert.equal(rpcCalls('submit_community_review').length, 0);
 
-  calls = [];
-  res = await POST(
-    post('/api/v1/rate/reviews', validReview, 'forged-token') as Req
-  );
-  assert.equal(res.status, 401);
-  assert.equal((await res.json()).code, 'AUTH_INVALID');
-  assert.equal(rpcCalls('submit_community_review').length, 0);
+    calls = [];
+    res = await POST(
+      post(
+        '/api/v1/rate/reviews',
+        { ...validReview, comment: 'quá ngắn' },
+        GOOD_TOKEN
+      ) as Req
+    );
+    assert.equal(res.status, 400);
+    assert.equal(rpcCalls('submit_community_review').length, 0);
 
-  calls = [];
-  res = await POST(
-    post(
-      '/api/v1/rate/reviews',
-      { ...validReview, comment: 'quá ngắn' },
-      GOOD_TOKEN
-    ) as Req
-  );
-  assert.equal(res.status, 400);
-  assert.equal(rpcCalls('submit_community_review').length, 0);
-
-  calls = [];
-  rpcResponder = (_name, body) => ({
-    status: 200,
-    json: {
-      id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
-      author_name: 'Tester',
-      rating_star: (body as { p_rating_star: number }).p_rating_star,
-      comment: validReview.comment,
-      reviewer_type: 'user',
-      criteria_ratings: validReview.criteriaRatings,
-      verdict: 'authentic',
-      flag_category: 'authentic',
-      fake_probability: 0.05,
-      include_in_rating: true,
-      helpfulness_weight: 1,
-      reason: 'ok',
-      created_at: '2026-10-17T00:00:00Z',
-    },
-  });
-  res = await POST(
-    post('/api/v1/rate/reviews', validReview, GOOD_TOKEN) as Req
-  );
-  assert.equal(res.status, 200);
-  const okPayload = await res.json();
-  assert.equal(okPayload.ok, true);
-  assert.equal(okPayload.mode, 'supabase_rpc');
-  assert.equal(okPayload.review.reviewer_type, 'user');
-  assert.equal(okPayload.review.helpfulness_weight, 1);
-  // Only this product's caches are flushed (#1962): its page tag needs the
-  // master's slug, read as the reviewer.
-  const slugRead = calls.find(
-    (c) =>
-      c.method === 'GET' &&
-      c.url.includes('/rest/v1/master_products') &&
-      c.url.includes(`id=eq.${MASTER_ID}`) &&
-      c.url.includes('select=slug')
-  );
-  assert.ok(slugRead, 'an accepted review reads its master slug (#1962)');
-  assert.equal(slugRead.headers.authorization, `Bearer ${GOOD_TOKEN}`);
-  const [reviewRpc] = rpcCalls('submit_community_review');
-  assert.ok(reviewRpc, 'review RPC must be called');
-  assert.equal(reviewRpc.headers.authorization, `Bearer ${GOOD_TOKEN}`);
-  assert.equal(reviewRpc.headers.apikey, ANON_KEY);
-  assert.equal(
-    (reviewRpc.body as { p_reviewer_type: string }).p_reviewer_type,
-    'user'
-  );
-  assert.ok(
-    calls.every((c) => !JSON.stringify(c.headers).includes(SERVICE_KEY)),
-    'no request may carry the service-role key'
-  );
-
-  calls = [];
-  rpcResponder = () => ({
-    status: 500,
-    json: { code: 'XX000', message: 'boom' },
-  });
-  res = await POST(
-    post('/api/v1/rate/reviews', validReview, GOOD_TOKEN) as Req
-  );
-  assert.equal(res.status, 502);
-  const failPayload = await res.json();
-  assert.equal(failPayload.ok, false);
-  assert.equal(failPayload.code, 'PERSIST_FAILED');
-
-  calls = [];
-  rpcResponder = () => ({
-    status: 404,
-    json: { code: 'PGRST202', message: 'Could not find the function' },
-  });
-  res = await POST(
-    post('/api/v1/rate/reviews', validReview, GOOD_TOKEN) as Req
-  );
-  assert.equal(res.status, 503);
-  assert.equal((await res.json()).ok, false);
-
-  // Deliberate RPC rejections from the DOS-Me auth gate keep their meaning.
-  for (const [sqlstate, status, code] of [
-    ['42501', 403, 'FORBIDDEN'],
-    ['23505', 409, 'DUPLICATE_REVIEW'],
-    ['54000', 429, 'RATE_LIMIT_EXCEEDED'],
-    ['22023', 400, 'REJECTED'],
-  ] as const) {
-    rpcResponder = () => ({
-      status: 400,
-      json: { code: sqlstate, message: 'rejected by rpc' },
+    calls = [];
+    rpcResponder = (_name, body) => ({
+      status: 200,
+      json: {
+        id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+        author_name: 'Tester',
+        rating_star: (body as { p_rating_star: number }).p_rating_star,
+        comment: validReview.comment,
+        reviewer_type: 'user',
+        criteria_ratings: validReview.criteriaRatings,
+        verdict: 'authentic',
+        flag_category: 'authentic',
+        fake_probability: 0.05,
+        include_in_rating: true,
+        helpfulness_weight: 1,
+        reason: 'ok',
+        created_at: '2026-10-17T00:00:00Z',
+      },
     });
     res = await POST(
       post('/api/v1/rate/reviews', validReview, GOOD_TOKEN) as Req
     );
-    assert.equal(res.status, status, `SQLSTATE ${sqlstate}`);
-    // The 24-hour review limit carries its window as Retry-After (#1400).
+    assert.equal(res.status, 200);
+    const okPayload = await res.json();
+    assert.equal(okPayload.ok, true);
+    assert.equal(okPayload.mode, 'supabase_rpc');
+    assert.equal(okPayload.review.reviewer_type, 'user');
+    assert.equal(okPayload.review.helpfulness_weight, 1);
+    // Only this product's caches are flushed (#1962): its page tag needs the
+    // master's slug, read as the reviewer.
+    const slugRead = calls.find(
+      (c) =>
+        c.method === 'GET' &&
+        c.url.includes('/rest/v1/master_products') &&
+        c.url.includes(`id=eq.${MASTER_ID}`) &&
+        c.url.includes('select=slug')
+    );
+    assert.ok(slugRead, 'an accepted review reads its master slug (#1962)');
+    assert.equal(slugRead.headers.authorization, `Bearer ${GOOD_TOKEN}`);
+    const [reviewRpc] = rpcCalls('submit_community_review');
+    assert.ok(reviewRpc, 'review RPC must be called');
+    assert.equal(reviewRpc.headers.authorization, `Bearer ${GOOD_TOKEN}`);
+    assert.equal(reviewRpc.headers.apikey, ANON_KEY);
     assert.equal(
-      res.headers.get('retry-after'),
-      status === 429 ? '86400' : null,
-      `SQLSTATE ${sqlstate}`
+      (reviewRpc.body as { p_reviewer_type: string }).p_reviewer_type,
+      'user'
     );
-    const rejected = await res.json();
-    assert.equal(rejected.ok, false);
-    assert.equal(rejected.code, code);
-    assert.notEqual(
-      rejected.error,
-      'rejected by rpc',
-      'database error text must never be echoed'
+    assert.ok(
+      calls.every((c) => !JSON.stringify(c.headers).includes(SERVICE_KEY)),
+      'no request may carry the service-role key'
     );
-  }
 
-  // The auth-gated RPC stores new reviews unanalyzed and excluded from ratings.
-  rpcResponder = () => ({
-    status: 200,
-    json: {
-      id: 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff',
-      author_name: 'Tester',
-      rating_star: 5,
-      comment: validReview.comment,
-      reviewer_type: 'user',
-      criteria_ratings: {},
-      verdict: 'unanalyzed',
-      flag_category: null,
-      fake_probability: null,
-      include_in_rating: false,
-      helpfulness_weight: 0,
-      reason: null,
-      created_at: '2026-10-17T00:00:00Z',
-    },
-  });
-  res = await POST(
-    post('/api/v1/rate/reviews', validReview, GOOD_TOKEN) as Req
-  );
-  assert.equal(res.status, 200);
-  const unanalyzed = (await res.json()).review;
-  assert.equal(unanalyzed.verdict, 'unanalyzed');
-  assert.equal(unanalyzed.include_in_rating, false);
-  assert.equal(unanalyzed.helpfulness_weight, 0);
-  assert.equal(unanalyzed.fake_probability, null);
+    calls = [];
+    rpcResponder = () => ({
+      status: 500,
+      json: { code: 'XX000', message: 'boom' },
+    });
+    res = await POST(
+      post('/api/v1/rate/reviews', validReview, GOOD_TOKEN) as Req
+    );
+    assert.equal(res.status, 502);
+    const failPayload = await res.json();
+    assert.equal(failPayload.ok, false);
+    assert.equal(failPayload.code, 'PERSIST_FAILED');
+
+    calls = [];
+    rpcResponder = () => ({
+      status: 404,
+      json: { code: 'PGRST202', message: 'Could not find the function' },
+    });
+    res = await POST(
+      post('/api/v1/rate/reviews', validReview, GOOD_TOKEN) as Req
+    );
+    assert.equal(res.status, 503);
+    assert.equal((await res.json()).ok, false);
+
+    // Deliberate RPC rejections from the DOS-Me auth gate keep their meaning.
+    for (const [sqlstate, status, code] of [
+      ['42501', 403, 'FORBIDDEN'],
+      ['23505', 409, 'DUPLICATE_REVIEW'],
+      ['54000', 429, 'RATE_LIMIT_EXCEEDED'],
+      ['22023', 400, 'REJECTED'],
+    ] as const) {
+      rpcResponder = () => ({
+        status: 400,
+        json: { code: sqlstate, message: 'rejected by rpc' },
+      });
+      res = await POST(
+        post('/api/v1/rate/reviews', validReview, GOOD_TOKEN) as Req
+      );
+      assert.equal(res.status, status, `SQLSTATE ${sqlstate}`);
+      // The 24-hour review limit carries its window as Retry-After (#1400).
+      assert.equal(
+        res.headers.get('retry-after'),
+        status === 429 ? '86400' : null,
+        `SQLSTATE ${sqlstate}`
+      );
+      const rejected = await res.json();
+      assert.equal(rejected.ok, false);
+      assert.equal(rejected.code, code);
+      assert.notEqual(
+        rejected.error,
+        'rejected by rpc',
+        'database error text must never be echoed'
+      );
+    }
+
+    // The auth-gated RPC stores new reviews unanalyzed and excluded from ratings.
+    rpcResponder = () => ({
+      status: 200,
+      json: {
+        id: 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff',
+        author_name: 'Tester',
+        rating_star: 5,
+        comment: validReview.comment,
+        reviewer_type: 'user',
+        criteria_ratings: {},
+        verdict: 'unanalyzed',
+        flag_category: null,
+        fake_probability: null,
+        include_in_rating: false,
+        helpfulness_weight: 0,
+        reason: null,
+        created_at: '2026-10-17T00:00:00Z',
+      },
+    });
+    res = await POST(
+      post('/api/v1/rate/reviews', validReview, GOOD_TOKEN) as Req
+    );
+    assert.equal(res.status, 200);
+    const unanalyzed = (await res.json()).review;
+    assert.equal(unanalyzed.verdict, 'unanalyzed');
+    assert.equal(unanalyzed.include_in_rating, false);
+    assert.equal(unanalyzed.helpfulness_weight, 0);
+    assert.equal(unanalyzed.fake_probability, null);
+  } finally {
+    if (prevV2 === undefined)
+      delete process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2;
+    else process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 = prevV2;
+  }
 
   console.log(
     '  ✅ POST /api/v1/rate/reviews requires a user, runs as that user and never fakes success'
@@ -715,8 +722,8 @@ async function testReviewsV2() {
   };
   rpcResponder = () => ({ status: 200, json: { id: 'stored' } });
 
-  // Flag off: the body takes the current path, which needs a comment.
-  delete process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2;
+  // Flag explicitly off: the body takes the legacy v1 path, which needs a comment.
+  process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 = '0';
   calls = [];
   let res = await POST(
     post('/api/v1/rate/reviews', v2Review, GOOD_TOKEN) as Req
@@ -763,9 +770,9 @@ async function testReviewsV2() {
   assert.equal(rpcCalls('submit_community_review_v2').length, 1);
   rpcResponder = () => ({ status: 200, json: { id: 'stored' } });
 
-  process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 = '1';
+  delete process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2;
   try {
-    // With v2 on, a v1 body is refused: no verdict, pros or cons.
+    // With v2 on by default, a v1 body is refused: no verdict, pros or cons.
     calls = [];
     res = await POST(
       post('/api/v1/rate/reviews', validReview, GOOD_TOKEN) as Req
@@ -4051,9 +4058,25 @@ async function testEditAndDeleteCommunityReview() {
     json: { code: '54000', message: 'quota exceeded including deleted' },
   });
   res = await POST(
-    post('/api/v1/rate/reviews', validReview, GOOD_TOKEN) as Parameters<
-      typeof POST
-    >[0]
+    post(
+      '/api/v1/rate/reviews',
+      {
+        masterProductId: MASTER_ID,
+        formVersion: 2,
+        authorName: 'Tester',
+        criteriaRatings: {
+          performance: 4.5,
+          camera: 4,
+          battery: 5,
+          display: 4,
+          value: 3.5,
+        },
+        verdict: 'Hợp người chụp ảnh nhiều, không hợp người chơi game nặng.',
+        pros: ['Pin dùng được 8 tiếng mỗi ngày'],
+        cons: ['Giá hơi cao so với cấu hình'],
+      },
+      GOOD_TOKEN
+    ) as Parameters<typeof POST>[0]
   );
   assert.equal(res.status, 429);
   assert.equal(res.headers.get('retry-after'), '86400');

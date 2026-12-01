@@ -54,6 +54,7 @@ import VersusInteractiveScoreboard, {
   sanitizeVersusPriceVnd,
 } from '../../components/compare/VersusInteractiveScoreboard';
 import DealFinderWorkspace, {
+  buildDealCsvRow,
   buildDealRadarCsvRows,
   buildDealRadarMarkdown,
   buildDealsMarkdown,
@@ -1456,6 +1457,8 @@ assert.equal(
   // Trap with valid priceOriginal > priceCurrent preserves 29_990_000
   assert.equal(csvRows1745[3]?.[7], 22_490_000);
   assert.equal(csvRows1745[3]?.[8], 29_990_000);
+  // DOS/Rate#2095: JReviews score in Deal Radar CSV exports on the 5-star scale (9.1 -> 4.6).
+  assert.equal(csvRows1745[0]?.[12], '4.6');
 
   const dealProduct1745: MasterProduct = {
     ...phone('iphone-16-256gb', 4.6, { value: 9.2 }),
@@ -1473,6 +1476,11 @@ assert.equal(
     searchQuery: '',
   });
   const radarIndex1745 = buildRadarIndex(radarPayload1745);
+  assert.equal(
+    buildDealCsvRow(ranked1745[0]!, 'value_hunter', 'https://rate.vn', null)[6],
+    '4.6',
+    'DealFinder CSV exports Expert Score on the 5-star scale (9.1 -> 4.6)'
+  );
 
   for (const locale of ['vi', 'en', 'cs'] as const) {
     const fullMessages = localeCatalogs[locale];
@@ -1523,6 +1531,15 @@ assert.equal(
     assert.ok(
       radarMd.includes(`${formatNumber(29_990_000, locale)} ₫`),
       `${locale}: valid priceOriginal > priceCurrent renders formatted VND`
+    );
+    assert.ok(
+      radarMd.includes(locale === 'cs' ? '★ 4,6' : '★ 4.6'),
+      `${locale}: radar Markdown exports JReviews score as 5-star scale`
+    );
+    assert.doesNotMatch(
+      radarMd,
+      /\/10\b/,
+      `${locale}: radar Markdown must not emit /10 scores`
     );
 
     const dealsMd = buildDealsMarkdown({

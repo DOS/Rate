@@ -1157,6 +1157,72 @@ async function runAsyncPlaygroundTests() {
     details: 'Failed to fetch',
   });
 
+  // DOS/Rate#2095: Generalized non-5-category/criteria copy and 5-star CSV label across vi/en/cs.
+  const staleCopyRe =
+    /5 criteria|5-criteria|5 sub-criteria|5 tiêu chí|5 kritéri|phones, laptops, tablets|điện thoại, laptop, máy tính bảng|telefonů, notebooků, tabletů|10 scale\)|thang 10|škála 10/i;
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const cat = fullCatalogs[locale] as Record<string, Record<string, unknown>>;
+    const targets: Array<[string, string]> = [
+      ['authPortal.feature2Desc', String(cat.authPortal?.feature2Desc ?? '')],
+      ['authPortal.trustSubtitle', String(cat.authPortal?.trustSubtitle ?? '')],
+      [
+        'leaderboard.metaDescription',
+        String(cat.leaderboard?.metaDescription ?? ''),
+      ],
+      ['leaderboard.subtitle', String(cat.leaderboard?.subtitle ?? '')],
+      [
+        'leaderboard.customizeWeightsBtn',
+        String(cat.leaderboard?.customizeWeightsBtn ?? ''),
+      ],
+      ['reviews.writeFormHeading', String(cat.reviews?.writeFormHeading ?? '')],
+      [
+        'reviews.avg5CriteriaLabel',
+        String(cat.reviews?.avg5CriteriaLabel ?? ''),
+      ],
+      ['developers.ep13Summary', String(cat.developers?.ep13Summary ?? '')],
+      ['developers.pgPreset5Desc', String(cat.developers?.pgPreset5Desc ?? '')],
+      [
+        'developers.mcpTools.compare_devices_by_use_case',
+        String(
+          (cat.developers?.mcpTools as Record<string, unknown> | undefined)
+            ?.compare_devices_by_use_case ?? ''
+        ),
+      ],
+      [
+        'compare.csvRowExpertScore10',
+        String(cat.compare?.csvRowExpertScore10 ?? ''),
+      ],
+    ];
+    for (const [label, value] of targets) {
+      assert.ok(
+        value.trim().length > 0,
+        `${locale}.${label} must be non-empty`
+      );
+      assert.equal(
+        /[\u2013\u2014]/.test(value),
+        false,
+        `${locale}.${label} must contain zero em/en-dashes`
+      );
+      if (label === 'compare.csvRowExpertScore10') {
+        assert.doesNotMatch(
+          value,
+          /10 scale|thang 10|škála 10/i,
+          `${locale}.${label} must use 5-star scale`
+        );
+      } else {
+        assert.doesNotMatch(
+          value,
+          staleCopyRe,
+          `${locale}.${label} must not hardcode 5-category or 5-criteria copy: ${value}`
+        );
+      }
+    }
+    assert.ok(
+      String(cat.reviews?.writeFormHeading ?? '').includes('{productName}'),
+      `${locale}.reviews.writeFormHeading must preserve {productName}`
+    );
+  }
+
   console.warn(
     '  ✅ /developers playground snippets, HTTP status preservation, preset sync & a11y (#1747)'
   );

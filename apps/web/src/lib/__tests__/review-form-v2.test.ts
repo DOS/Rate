@@ -30,14 +30,22 @@ const VALID: ReviewV2Input = {
 function main() {
   console.warn('🧪 Review form v2 suite');
 
-  // The flag is off unless the env says "1".
-  delete process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2;
-  assert.equal(isReviewFormV2Enabled(), false);
-  process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 = 'true';
-  assert.equal(isReviewFormV2Enabled(), false);
-  process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 = '1';
-  assert.equal(isReviewFormV2Enabled(), true);
-  delete process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2;
+  // On by default unless the env says "0".
+  const prevV2 = process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2;
+  try {
+    delete process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2;
+    assert.equal(isReviewFormV2Enabled(), true);
+    process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 = 'true';
+    assert.equal(isReviewFormV2Enabled(), true);
+    process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 = '1';
+    assert.equal(isReviewFormV2Enabled(), true);
+    process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 = '0';
+    assert.equal(isReviewFormV2Enabled(), false);
+  } finally {
+    if (prevV2 === undefined)
+      delete process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2;
+    else process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 = prevV2;
+  }
 
   assert.deepEqual(fields(VALID), []);
 

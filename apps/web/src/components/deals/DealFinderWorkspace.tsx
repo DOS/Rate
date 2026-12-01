@@ -59,7 +59,11 @@ import {
   sanitizeCurrencyPriceValue,
   toFormatLocale,
 } from '@/lib/locale-format';
-import { formatExpertStarsText, formatScoreFixed } from '@/lib/rating-display';
+import {
+  expertScore10ToStars5,
+  formatExpertStarsText,
+  formatScoreFixed,
+} from '@/lib/rating-display';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 
@@ -358,6 +362,7 @@ export function buildDealCsvRow(
   origin: string,
   signal: RadarSignal | null | undefined
 ): Array<string | number> {
+  const expertStars5 = expertScore10ToStars5(d.expertScore10);
   return [
     d.rank,
     d.name,
@@ -365,7 +370,7 @@ export function buildDealCsvRow(
     d.categorySlug,
     formatDealPersonaScore(d.personaScore5, persona) ?? '',
     d.userScore5 > 0 ? formatScoreFixed(displayedScore5(d.userScore5), 1) : '',
-    d.expertScore10 != null ? formatScoreFixed(d.expertScore10, 1) : '',
+    expertStars5 != null ? formatScoreFixed(expertStars5, 1) : '',
     d.minPrice,
     d.spreadSavingsVnd,
     d.costPerPointVnd > 0 && !isServiceCategorySlug(d.categorySlug)
@@ -514,7 +519,7 @@ export function buildDealRadarMarkdown(params: {
       const safeMedian = sanitizeDealRadarPriceVnd(g.marketMedianPrice, gCur);
       const safeSavings = sanitizeDealRadarPriceVnd(g.savingsVsMedianVnd, gCur);
       const safeSavingsPct = formatPlainNumber(g.savingsVsMedianPct, locale);
-      return `| ${sanitizeDealFinderMarkdownCell(localizedDealProductName(g, locale))} | ${sanitizeDealFinderMarkdownCell(g.platform.toUpperCase())} (${sanitizeDealFinderMarkdownCell(g.merchantName)}) | ${safeCurrent != null ? `**${fmtG(safeCurrent)}**` : '-'} | ${fmtG(safeMedian)} | ${safeSavings != null ? `-${fmtG(safeSavings, false)} (-${safeSavingsPct}%)` : '-'} | ${g.jreviewsScore10 != null && g.jreviewsScore10 > 0 ? `${formatScoreFixed(g.jreviewsScore10, 1)}/10` : t('noScore')} |`;
+      return `| ${sanitizeDealFinderMarkdownCell(localizedDealProductName(g, locale))} | ${sanitizeDealFinderMarkdownCell(g.platform.toUpperCase())} (${sanitizeDealFinderMarkdownCell(g.merchantName)}) | ${safeCurrent != null ? `**${fmtG(safeCurrent)}**` : '-'} | ${fmtG(safeMedian)} | ${safeSavings != null ? `-${fmtG(safeSavings, false)} (-${safeSavingsPct}%)` : '-'} | ${formatExpertStarsText(g.jreviewsScore10, locale) ?? t('noScore')} |`;
     }),
     '',
     t('radarMdFakeTitle'),
@@ -591,6 +596,7 @@ export function buildDealRadarCsvRows(
         itCur
       );
       const safeMedian = sanitizeDealRadarPriceVnd(it.marketMedianPrice, itCur);
+      const expertStars5 = expertScore10ToStars5(it.jreviewsScore10);
       return [
         it.verdict,
         localizedDealProductName(it, locale),
@@ -604,9 +610,7 @@ export function buildDealRadarCsvRows(
         safeMedian ?? '',
         it.savingsVsMedianPct,
         it.fakeMarkupPct,
-        it.jreviewsScore10 != null && it.jreviewsScore10 > 0
-          ? formatScoreFixed(it.jreviewsScore10, 1)
-          : '',
+        expertStars5 != null ? formatScoreFixed(expertStars5, 1) : '',
       ];
     }),
     ...priceSpreadLeaders.map((sp) => {
@@ -892,7 +896,7 @@ export default function DealFinderWorkspace({
       '10-Platform Median (VND)',
       'Savings vs Median (%)',
       'Fake Markup (%)',
-      'JReviews Score (/10)',
+      'JReviews Score (/5.0)',
     ];
     const rows = buildDealRadarCsvRows(
       filteredGenuineDeals,
@@ -1002,7 +1006,7 @@ export default function DealFinderWorkspace({
       'Category',
       'Persona Score (/5.0)',
       'User Score (/5.0)',
-      'Expert Score (/10)',
+      'Expert Score (/5.0)',
       'Lowest Price (VND)',
       'Spread Savings (VND)',
       'Cost / JReviews Point (VND)',

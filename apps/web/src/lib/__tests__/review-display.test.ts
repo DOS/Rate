@@ -616,7 +616,7 @@ function main() {
   const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const prevV2 = process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2;
   try {
-    delete process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2;
+    process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 = '0';
     for (const loc of ['vi', 'en', 'cs'] as const) {
       const dict = localeDicts[loc];
       const closedHtml = renderReviewsSection(loc);
@@ -692,7 +692,7 @@ function main() {
     assert.doesNotMatch(ineligibleHtml, /<form\b/);
     assert.doesNotMatch(ineligibleHtml, /Write a review|✕ Close form/);
 
-    process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 = '1';
+    delete process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2;
     const v2OpenHtml = renderReviewsSection('en', {
       defaultWriteFormOpen: true,
     });
@@ -1223,7 +1223,7 @@ function main() {
   );
 
   try {
-    process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 = '1';
+    delete process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2;
     const printersHtml = renderReviewsSection('en', {
       categorySlug: 'smartphones',
       reviewCategorySlug: 'printers',
