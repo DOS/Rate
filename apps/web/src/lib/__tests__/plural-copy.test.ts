@@ -589,6 +589,29 @@ function main() {
     );
   }
 
+  for (const [locale, msg] of [
+    ['vi', viMessages],
+    ['en', enMessages],
+    ['cs', csMessages],
+  ] as const) {
+    for (const [ns, key, maxLen] of [
+      ['compare', 'compareMetaDefaultTitle', 65],
+      ['compare', 'compareMetaDefaultDesc', 160],
+      ['leaderboard', 'metaTitle', 65],
+      ['leaderboard', 'metaDescription', 160],
+      ['deals', 'metaTitle', 65],
+      ['deals', 'metaDescription', 160],
+      ['inspect', 'metaTitle', 65],
+      ['inspect', 'metaDescription', 160],
+    ] as const) {
+      const val = msg[ns][key];
+      assert.ok(
+        val.length > 0 && val.length <= maxLen,
+        `${locale}.${ns}.${key} length ${val.length} must be <= ${maxLen}`
+      );
+    }
+  }
+
   console.warn('  ✅ Count phrases agree with the number in cs and en (#1370)');
 }
 
