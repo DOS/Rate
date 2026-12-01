@@ -1162,12 +1162,71 @@ export function toLegacyCriteriaWeights(
       value: norm.value ?? 0,
     };
   }
+  // Criteria v8 (DOS/Rate#2070 & #2082): map all non-electronics and Real Estate
+  // category criteria cleanly into the 5 legacy buckets alongside smartphones so
+  // weights always sum to 100.
   return {
-    screen: (norm.display ?? 0) + (norm.design ?? 0),
-    performance: (norm.performance ?? 0) + (norm.software ?? 0),
-    camera: norm.camera ?? 0,
-    battery: norm.battery ?? 0,
-    value: norm.value ?? 0,
+    screen:
+      (norm.display ?? 0) +
+      (norm.design ?? 0) +
+      (norm.ambiance ?? 0) +
+      (norm.room_quality ?? 0) +
+      (norm.cleanliness ?? 0) +
+      (norm.hygiene ?? 0) +
+      (norm.packaging ?? 0) +
+      (norm.skin_feel ?? 0) +
+      (norm.comfort ?? 0) +
+      (norm.safety ?? 0) +
+      (norm.build_quality ?? 0) +
+      (norm.amenities ?? 0) +
+      (norm.handover_quality ?? 0) +
+      (norm.structural_quality ?? 0) +
+      (norm.finishing_me ?? 0) +
+      (norm.security_hygiene ?? 0),
+    performance:
+      (norm.performance ?? 0) +
+      (norm.software ?? 0) +
+      (norm.cooling ?? 0) +
+      (norm.capacity ?? 0) +
+      (norm.wash_quality ?? 0) +
+      (norm.filtration ?? 0) +
+      (norm.noise ?? 0) +
+      (norm.features ?? 0) +
+      (norm.ease_of_use ?? 0) +
+      (norm.service_quality ?? 0) +
+      (norm.service_attitude ?? 0) +
+      (norm.attitude ?? 0) +
+      (norm.speed ?? 0) +
+      (norm.effectiveness ?? 0) +
+      (norm.location ?? 0) +
+      (norm.service ?? 0) +
+      (norm.reliability ?? 0) +
+      (norm.management_ops ?? 0) +
+      (norm.delivery_timeliness ?? 0) +
+      (norm.schedule_adherence ?? 0) +
+      (norm.response_attitude ?? 0) +
+      (norm.maintenance ?? 0),
+    camera:
+      (norm.camera ?? 0) +
+      (norm.food_quality ?? 0) +
+      (norm.ingredients ?? 0) +
+      (norm.tolerance ?? 0) +
+      (norm.quality ?? 0) +
+      (norm.rewards ?? 0) +
+      (norm.interest_rate ?? 0) +
+      (norm.legal_progress ?? 0) +
+      (norm.legal_track_record ?? 0) +
+      (norm.transparency ?? 0) +
+      (norm.safety_compliance ?? 0) +
+      (norm.financial_transparency ?? 0),
+    battery:
+      (norm.battery ?? 0) +
+      (norm.energy_efficiency ?? 0) +
+      (norm.filter_cost ?? 0) +
+      (norm.durability ?? 0) +
+      (norm.after_sales ?? 0) +
+      (norm.warranty ?? 0),
+    value: (norm.value ?? 0) + (norm.price ?? 0),
   };
 }
 

@@ -266,8 +266,8 @@ for (const slug of [
 ]) {
   assert.equal(
     getRatingCriteriaVersion(slug),
-    slug === 'tvs' ? 7 : 2,
-    `${slug} uses criteria v2 (tvs: v7 since DOS/Rate#2065)`
+    slug === 'tvs' ? 7 : 8,
+    `${slug} uses criteria v8 (tvs: v7 since DOS/Rate#2065)`
   );
   const criteria = getRatingCriteria(slug);
   assert.ok(criteria && criteria.length >= 4, `${slug} criteria defined`);

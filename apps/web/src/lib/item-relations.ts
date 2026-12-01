@@ -238,9 +238,9 @@ export function normalizeItemRelationsPayload(
     const rawId = sanitizeRelationUuid(e.id);
     const roleLabel = cleanText(e.role_label, 120) || null;
     const phaseOrScope = cleanText(e.phase_or_scope, 120) || null;
-    const id = rawId || `${relType}:${item.id}`;
     const dedupKey =
       rawId || `${relType}:${item.id}:${roleLabel ?? ''}:${phaseOrScope ?? ''}`;
+    const id = rawId || dedupKey;
     if (seenForward.has(dedupKey)) continue;
     seenForward.add(dedupKey);
     const meta = RELATION_TYPES_CATALOG[relType];
@@ -285,9 +285,9 @@ export function normalizeItemRelationsPayload(
     const rawId = sanitizeRelationUuid(e.id);
     const roleLabel = cleanText(e.role_label, 120) || null;
     const phaseOrScope = cleanText(e.phase_or_scope, 120) || null;
-    const id = rawId || `${relType}:${item.id}`;
     const dedupKey =
       rawId || `${relType}:${item.id}:${roleLabel ?? ''}:${phaseOrScope ?? ''}`;
+    const id = rawId || dedupKey;
     if (seenReverse.has(dedupKey)) continue;
     seenReverse.add(dedupKey);
     const meta = RELATION_TYPES_CATALOG[relType];

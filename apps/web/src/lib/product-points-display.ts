@@ -143,6 +143,9 @@ export type PointCriterionMessageKey =
   | 'pointCrit_response_time'
   | 'pointCrit_gaming'
   | 'pointCrit_video'
+  | 'pointCrit_interest_rate'
+  | 'pointCrit_rewards'
+  | 'pointCrit_reliability'
   | 'pointCrit_build_quality'
   | 'pointCrit_legal_progress'
   | 'pointCrit_amenities'
@@ -215,6 +218,9 @@ const CRITERION_MESSAGE_KEYS: Readonly<
   response_time: 'pointCrit_response_time',
   gaming: 'pointCrit_gaming',
   video: 'pointCrit_video',
+  interest_rate: 'pointCrit_interest_rate',
+  rewards: 'pointCrit_rewards',
+  reliability: 'pointCrit_reliability',
   build_quality: 'pointCrit_build_quality',
   legal_progress: 'pointCrit_legal_progress',
   amenities: 'pointCrit_amenities',
