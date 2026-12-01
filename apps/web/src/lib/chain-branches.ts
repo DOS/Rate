@@ -59,9 +59,14 @@ export const EMPTY_PLACE_LOCATION_FACETS: PlaceLocationFacetsPayload =
     districts: [],
   });
 
-const BRANCH_COUNT_CHUNK_SIZE = 80;
+const BRANCH_COUNT_CHUNK_SIZE = 20;
+const BRANCH_SOURCE_CHUNK_SIZE = 100;
 const BRANCH_REL_PAGE_SIZE = 1000;
 const BRANCH_REL_MAX_PAGES = 20;
+
+function emptyNullProtoRecord(): Record<string, number> {
+  return Object.create(null) as Record<string, number>;
+}
 
 export interface ChainBranchesQuery {
   select: (columns: string) => ChainBranchesQuery;
@@ -115,10 +120,18 @@ function parseNonNegativeInt(raw: unknown, fallback = 0): number {
   return Math.floor(n);
 }
 
-function parseBoundedRating(raw: unknown, maxScale: number): number | null {
+function parseNormalizedFiveStarRating(raw: unknown): number | null {
   const n = parseNullableNumber(raw);
-  if (n === null || n <= 0 || n > maxScale) return null;
-  return n;
+  if (n === null || n <= 0 || n > 100) return null;
+  const scaled = n > 10 ? n / 20 : n > 5 ? n / 2 : n;
+  return scaled > 0 && scaled <= 5 ? Number(scaled.toFixed(3)) : null;
+}
+
+function parseNormalizedExpertRating(raw: unknown): number | null {
+  const n = parseNullableNumber(raw);
+  if (n === null || n <= 0 || n > 100) return null;
+  const scaled = n > 10 ? n / 10 : n;
+  return scaled > 0 && scaled <= 10 ? Number(scaled.toFixed(2)) : null;
 }
 
 function parsePositiveNumber(raw: unknown): number | null {
@@ -201,10 +214,10 @@ function normalizeBranchSummary(raw: unknown): ChainBranchSummary | null {
     name,
     category_slug: sanitizeRelationCategorySlug(r.category_slug) || null,
     thumbnail_url: rawThumb,
-    rating_score: parseBoundedRating(r.rating_score, 5),
-    user_rating_weighted: parseBoundedRating(r.user_rating_weighted, 5),
+    rating_score: parseNormalizedFiveStarRating(r.rating_score),
+    user_rating_weighted: parseNormalizedFiveStarRating(r.user_rating_weighted),
     authentic_review_count: parseNonNegativeInt(r.authentic_review_count, 0),
-    expert_rating: parseBoundedRating(r.expert_rating, 10),
+    expert_rating: parseNormalizedExpertRating(r.expert_rating),
     expert_source_count: parseNonNegativeInt(r.expert_source_count, 0),
     address: sanitizePlaceText(r.address, 300),
     province_code: sanitizePlaceAdminCode(r.province_code),
@@ -215,7 +228,7 @@ function normalizeBranchSummary(raw: unknown): ChainBranchSummary | null {
     price_unit: sanitizePlacePriceUnit(r.price_unit),
     opening_hours: sanitizePlaceText(r.opening_hours, 200),
     phone: sanitizePlaceText(r.phone, 40),
-    star_rating: parseBoundedRating(r.star_rating, 5),
+    star_rating: parseNormalizedFiveStarRating(r.star_rating),
   };
 }
 
@@ -502,6 +515,32 @@ export interface PublishedChainItemRecord {
   readonly name: string;
 }
 
+async function resolveChainsCategoryId(
+  db: ChainBranchesClient,
+  context: string
+): Promise<string | null> {
+  const { data, error } = await db
+    .from('categories')
+    .select('id')
+    .eq('slug', 'chains')
+    .maybeSingle();
+
+  if (error) {
+    if (isItemRelationsMissingSchemaError(error)) {
+      return null;
+    }
+    log.error('chains category lookup failed', {
+      context,
+      code: error.code,
+      message: error.message,
+    });
+    throw new RateDataUnavailableError(context, error);
+  }
+
+  const row = data as Record<string, unknown> | null;
+  return row ? sanitizeRelationUuid(row.id) : null;
+}
+
 /**
  * Resolves a published Item strictly belonging to canonical category `chains`
  * for `GET /api/v1/rate/chains/[slug]/branches`.
@@ -514,14 +553,14 @@ export async function resolvePublishedChainItemBySlug(
   if (!cleanSlug) return null;
 
   const db = resolveClient(deps);
-  const [itemRes, catRes] = await Promise.all([
+  const [itemRes, chainsCategoryId] = await Promise.all([
     db
       .from('items')
       .select('id, slug, name, category_id')
       .eq('slug', cleanSlug)
       .eq('status', 'published')
       .maybeSingle(),
-    db.from('categories').select('id').eq('slug', 'chains').maybeSingle(),
+    resolveChainsCategoryId(db, 'chains category lookup'),
   ]);
 
   if (itemRes.error) {
@@ -535,32 +574,19 @@ export async function resolvePublishedChainItemBySlug(
     });
     throw new RateDataUnavailableError('chain item lookup', itemRes.error);
   }
-  if (catRes.error) {
-    if (isItemRelationsMissingSchemaError(catRes.error)) {
-      return null;
-    }
-    log.error('chains category lookup failed', {
-      code: catRes.error.code,
-      message: catRes.error.message,
-    });
-    throw new RateDataUnavailableError('chains category lookup', catRes.error);
-  }
 
   const itemRow = itemRes.data as Record<string, unknown> | null;
-  const catRow = catRes.data as Record<string, unknown> | null;
-  if (!itemRow || !catRow) return null;
+  if (!itemRow || !chainsCategoryId) return null;
 
   const itemId = sanitizeRelationUuid(itemRow.id);
   const resolvedSlug = sanitizeRelationSlug(itemRow.slug);
   const itemCategoryId = sanitizeRelationUuid(itemRow.category_id);
-  const chainsCategoryId = sanitizeRelationUuid(catRow.id);
   const name = sanitizePlaceText(itemRow.name, 200);
 
   if (
     !itemId ||
     !resolvedSlug ||
     !itemCategoryId ||
-    !chainsCategoryId ||
     itemCategoryId !== chainsCategoryId
   ) {
     return null;
@@ -586,9 +612,15 @@ export async function getChainBranchCountsBatch(
       chainSlugs.map((slug) => sanitizeRelationSlug(slug)).filter(Boolean)
     )
   ).slice(0, 250);
-  if (cleanSlugs.length === 0) return {};
+  if (cleanSlugs.length === 0) return emptyNullProtoRecord();
 
   const db = resolveClient(deps);
+  const chainsCategoryId = await resolveChainsCategoryId(
+    db,
+    'chain branch counts'
+  );
+  if (!chainsCategoryId) return emptyNullProtoRecord();
+
   const itemIdToSlug = new Map<string, string>();
 
   for (let i = 0; i < cleanSlugs.length; i += BRANCH_COUNT_CHUNK_SIZE) {
@@ -597,11 +629,12 @@ export async function getChainBranchCountsBatch(
       .from('items')
       .select('id, slug')
       .eq('status', 'published')
+      .eq('category_id', chainsCategoryId)
       .in('slug', chunk);
 
     if (error) {
       if (isItemRelationsMissingSchemaError(error)) {
-        return {};
+        return emptyNullProtoRecord();
       }
       log.error('chain branch count items lookup failed', {
         code: error.code,
@@ -622,9 +655,10 @@ export async function getChainBranchCountsBatch(
   }
 
   const itemIds = Array.from(itemIdToSlug.keys());
-  if (itemIds.length === 0) return {};
+  if (itemIds.length === 0) return emptyNullProtoRecord();
 
   const branchesByTarget = new Map<string, Set<string>>();
+  const allSourceIds = new Set<string>();
   for (let i = 0; i < itemIds.length; i += BRANCH_COUNT_CHUNK_SIZE) {
     const chunk = itemIds.slice(i, i + BRANCH_COUNT_CHUNK_SIZE);
     for (let page = 0; page < BRANCH_REL_MAX_PAGES; page++) {
@@ -636,12 +670,13 @@ export async function getChainBranchCountsBatch(
         .eq('relation_type', 'part_of_chain')
         .eq('status', 'published')
         .in('target_item_id', chunk)
+        .order('target_item_id', { ascending: true })
         .order('source_item_id', { ascending: true })
         .range(from, to);
 
       if (error) {
         if (isItemRelationsMissingSchemaError(error)) {
-          return {};
+          return emptyNullProtoRecord();
         }
         log.error('chain branch count relations lookup failed', {
           code: error.code,
@@ -656,22 +691,64 @@ export async function getChainBranchCountsBatch(
         const r = row as Record<string, unknown>;
         const targetId = sanitizeRelationUuid(r.target_item_id);
         const sourceId = sanitizeRelationUuid(r.source_item_id);
-        if (!targetId || !sourceId) continue;
+        if (!targetId || !sourceId || !itemIdToSlug.has(targetId)) continue;
         let set = branchesByTarget.get(targetId);
         if (!set) {
           set = new Set<string>();
           branchesByTarget.set(targetId, set);
         }
         set.add(sourceId);
+        allSourceIds.add(sourceId);
       }
 
       if (rows.length < BRANCH_REL_PAGE_SIZE) break;
     }
   }
 
-  const counts: Record<string, number> = {};
+  if (allSourceIds.size === 0) return emptyNullProtoRecord();
+
+  const publishedSourceIds = new Set<string>();
+  const candidateSources = Array.from(allSourceIds);
+  for (let i = 0; i < candidateSources.length; i += BRANCH_SOURCE_CHUNK_SIZE) {
+    const sourceChunk = candidateSources.slice(i, i + BRANCH_SOURCE_CHUNK_SIZE);
+    const { data, error } = await db
+      .from('items')
+      .select('id')
+      .eq('status', 'published')
+      .in('id', sourceChunk);
+
+    if (error) {
+      if (isItemRelationsMissingSchemaError(error)) {
+        return emptyNullProtoRecord();
+      }
+      log.error('chain branch source status verification failed', {
+        code: error.code,
+        message: error.message,
+      });
+      throw new RateDataUnavailableError('chain branch counts', error);
+    }
+
+    for (const row of Array.isArray(data) ? data : []) {
+      if (!row || typeof row !== 'object') continue;
+      const sourceId = sanitizeRelationUuid(
+        (row as Record<string, unknown>).id
+      );
+      if (sourceId) {
+        publishedSourceIds.add(sourceId);
+      }
+    }
+  }
+
+  const counts = emptyNullProtoRecord();
   for (const [targetId, slug] of itemIdToSlug.entries()) {
-    const count = branchesByTarget.get(targetId)?.size ?? 0;
+    const candidates = branchesByTarget.get(targetId);
+    if (!candidates) continue;
+    let count = 0;
+    for (const sourceId of candidates) {
+      if (publishedSourceIds.has(sourceId)) {
+        count += 1;
+      }
+    }
     if (count > 0) {
       counts[slug] = count;
     }

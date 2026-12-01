@@ -697,8 +697,8 @@ export async function CategoryCatalogContent({
     isChainCatalog && products.length > 0
       ? getCachedChainBranchCountsBatch(
           products.map((p) => catalogRowSlug(p))
-        ).catch((): Record<string, number> => ({}))
-      : Promise.resolve<Record<string, number>>({}),
+        ).catch((): Record<string, number> => Object.create(null))
+      : Promise.resolve<Record<string, number>>(Object.create(null)),
   ]);
   const pageHref = (target: number) =>
     buildFilterHref(basePath, rawSearch, {
@@ -744,6 +744,10 @@ export async function CategoryCatalogContent({
     facets.brands.map((b) => b.name)
   );
   const schema = localizeCategoryFilterSchema(baseSchema, t);
+  const clearFiltersHref =
+    categorySlug !== defaultCategorySlug
+      ? `${basePath}?category=${categorySlug}`
+      : basePath;
 
   // Build dismissible active filter tags matching grid-layout-01 `.alert.tag-alert`
   const activeChips: ActiveFilterChip[] = [];
@@ -1226,11 +1230,7 @@ export async function CategoryCatalogContent({
 
                         <div className="clearList ms-2">
                           <Link
-                            href={
-                              categorySlug !== defaultCategorySlug
-                                ? `${basePath}?category=${categorySlug}`
-                                : basePath
-                            }
+                            href={clearFiltersHref}
                             className="fw-medium text-primary text-md"
                           >
                             {t('page.clearAllBtn')}
@@ -1411,7 +1411,7 @@ export async function CategoryCatalogContent({
                     <div className="d-flex justify-content-center flex-wrap gap-2">
                       {activeChips.length > 0 && (
                         <Button variant="primary" size="sm" wrap asChild>
-                          <Link href={basePath}>
+                          <Link href={clearFiltersHref}>
                             {t('page.resetFiltersBtn')}
                           </Link>
                         </Button>
@@ -1466,7 +1466,8 @@ export async function CategoryCatalogContent({
                             locale
                           )
                         : null;
-                      const chainSlugKey = catalogRowSlug(storedItem);
+                      const chainSlugKey =
+                        catalogRowSlug(storedItem).toLowerCase();
                       const chainBranchCount =
                         isChainCatalog &&
                         Object.hasOwn(chainBranchCounts, chainSlugKey)

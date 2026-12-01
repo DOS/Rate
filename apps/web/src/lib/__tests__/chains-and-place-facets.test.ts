@@ -82,6 +82,7 @@ const LOCALES = { vi: viMessages, en: enMessages, cs: csMessages } as const;
 const CHAIN_UUID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const BRANCH_UUID_1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
 const BRANCH_UUID_2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2';
+const DRAFT_BRANCH_UUID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb3';
 
 async function main() {
   console.warn('🧪 Chains & Place Location Taxonomy suite (DOS/Rate#2104)');
@@ -243,6 +244,44 @@ async function main() {
   assert.equal(normalizedBranches.branches.length, 1);
   assert.equal(normalizedBranches.branches[0]?.thumbnail_url, null);
 
+  // Legacy >5 (/2) and >10 (/20 user, /10 expert) rating scale normalization.
+  const scaledBranches = normalizeChainBranchesPayload({
+    total: 2,
+    filtered_total: 2,
+    limit: 24,
+    offset: 0,
+    provinces: [],
+    districts: [],
+    branches: [
+      {
+        item_id: BRANCH_UUID_1,
+        slug: 'legacy-10pt',
+        name: 'Legacy 10pt Branch',
+        rating_score: 8.6,
+        user_rating_weighted: 9,
+        expert_rating: 8.4,
+        star_rating: 8.2,
+      },
+      {
+        item_id: BRANCH_UUID_2,
+        slug: 'legacy-100pt',
+        name: 'Legacy 100pt Branch',
+        rating_score: 88,
+        user_rating_weighted: 84,
+        expert_rating: 84,
+        star_rating: 90,
+      },
+    ],
+  });
+  assert.equal(scaledBranches.branches[0]?.rating_score, 4.3);
+  assert.equal(scaledBranches.branches[0]?.user_rating_weighted, 4.5);
+  assert.equal(scaledBranches.branches[0]?.expert_rating, 8.4);
+  assert.equal(scaledBranches.branches[0]?.star_rating, 4.1);
+  assert.equal(scaledBranches.branches[1]?.rating_score, 4.4);
+  assert.equal(scaledBranches.branches[1]?.user_rating_weighted, 4.2);
+  assert.equal(scaledBranches.branches[1]?.expert_rating, 8.4);
+  assert.equal(scaledBranches.branches[1]?.star_rating, 4.5);
+
   const normalizedPlaceFacets = normalizePlaceLocationFacetsPayload({
     provinces: [{ code: 'ha-noi', count: 5 }],
     districts: [{ code: 'hoan-kiem', province_code: 'ha-noi', count: 3 }],
@@ -395,6 +434,7 @@ async function main() {
   );
 
   // 5. resolvePublishedChainItemBySlug & getChainBranchCountsBatch.
+  const recordedRelationOrders: string[] = [];
   const makeStubQuery = (
     handler: (
       table: string,
@@ -417,7 +457,12 @@ async function main() {
           filters[col] = vals;
           return q;
         },
-        order: () => q,
+        order: (col) => {
+          if (table === 'item_relations') {
+            recordedRelationOrders.push(col);
+          }
+          return q;
+        },
         range: () => q,
         maybeSingle: async () => handler(table, filters),
         then: (onfulfilled, onrejected) =>
@@ -452,8 +497,25 @@ async function main() {
     null
   );
 
-  const validChainClient = makeStubQuery((table) => {
+  const validChainClient = makeStubQuery((table, filters) => {
+    if (table === 'categories') {
+      return {
+        data: { id: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2' },
+        error: null,
+      };
+    }
     if (table === 'items') {
+      // Branch publication verification query (`in('id', sourceChunk)`).
+      if (Array.isArray(filters.id)) {
+        assert.equal(filters.status, 'published');
+        return {
+          data: [{ id: BRANCH_UUID_1 }, { id: BRANCH_UUID_2 }],
+          error: null,
+        };
+      }
+      // Chain slug lookup must filter by published status + chains category_id.
+      assert.equal(filters.status, 'published');
+      assert.equal(filters.category_id, 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2');
       return {
         data: [
           {
@@ -466,27 +528,30 @@ async function main() {
         error: null,
       };
     }
-    if (table === 'categories') {
-      return {
-        data: { id: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2' },
-        error: null,
-      };
-    }
-    // Duplicate source_item_id on BRANCH_UUID_1 -> should dedupe to 2 unique branches.
+    // Duplicate source_item_id on BRANCH_UUID_1 -> deduped, and
+    // DRAFT_BRANCH_UUID (omitted from published items above) -> excluded!
     return {
       data: [
         { target_item_id: CHAIN_UUID, source_item_id: BRANCH_UUID_1 },
         { target_item_id: CHAIN_UUID, source_item_id: BRANCH_UUID_1 },
         { target_item_id: CHAIN_UUID, source_item_id: BRANCH_UUID_2 },
+        { target_item_id: CHAIN_UUID, source_item_id: DRAFT_BRANCH_UUID },
       ],
       error: null,
     };
   });
   const branchCounts = await getChainBranchCountsBatch(
-    ['highlands-coffee', '__proto__'],
+    ['highlands-coffee', 'constructor', 'prototype', '__proto__'],
     { client: validChainClient }
   );
   assert.equal(branchCounts['highlands-coffee'], 2);
+  assert.equal(Object.getPrototypeOf(branchCounts), null);
+  assert.equal(Object.hasOwn(branchCounts, 'constructor'), false);
+  assert.equal(branchCounts.constructor, undefined);
+  assert.deepEqual(recordedRelationOrders, [
+    'target_item_id',
+    'source_item_id',
+  ]);
 
   // 6. GET /api/v1/rate/chains/[slug]/branches handler & OpenAPI coverage.
   const badQuery = parseChainBranchesQueryParams(
@@ -765,6 +830,24 @@ async function main() {
     'chainDetail'
   );
   assert.ok(chainDetailScoped.chainBranches);
+
+  // 10. Organization SEO metadata strings across vi/en/cs avoid retail stock wording.
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const pd = (
+      LOCALES[locale] as unknown as {
+        productDetail: Record<string, string>;
+      }
+    ).productDetail;
+    assert.ok(pd.metaDescOrganization?.includes('{name}'));
+    assert.ok((pd.ogDescOrganization ?? '').length > 20);
+    assert.equal(
+      /còn hàng|in stock|skladem|lịch sử giá|price history|historii cen/i.test(
+        `${pd.metaDescOrganization} ${pd.ogDescOrganization}`
+      ),
+      false,
+      `${locale}: organization metadata must avoid retail stock/price-history copy`
+    );
+  }
 
   console.warn(
     '✅ Chains & Place Location Taxonomy suite passed (DOS/Rate#2104)'

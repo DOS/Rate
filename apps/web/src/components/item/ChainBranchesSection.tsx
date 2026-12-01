@@ -82,6 +82,13 @@ export function branchDetailHref(branch: {
   return `/${cat}/${encodeURIComponent(branch.slug)}`;
 }
 
+interface BranchRequestState {
+  readonly provinceCode: string | null;
+  readonly districtCode: string | null;
+  readonly sort: ChainBranchSortOption;
+  readonly offset: number;
+}
+
 export default function ChainBranchesSection({
   chainSlug,
   chainName,
@@ -94,6 +101,8 @@ export default function ChainBranchesSection({
   const [districtCode, setDistrictCode] = useState<string | null>(null);
   const [sort, setSort] = useState<ChainBranchSortOption>('rating_desc');
   const [offset, setOffset] = useState<number>(0);
+  const [pendingRequest, setPendingRequest] =
+    useState<BranchRequestState | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<boolean>(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -104,6 +113,7 @@ export default function ChainBranchesSection({
     setDistrictCode(null);
     setSort('rating_desc');
     setOffset(0);
+    setPendingRequest(null);
     setLoading(false);
     setError(false);
   }, [chainSlug, initialData]);
@@ -129,23 +139,23 @@ export default function ChainBranchesSection({
     provinceCode
   );
 
-  async function fetchBranches(next: {
-    provinceCode: string | null;
-    districtCode: string | null;
-    sort: ChainBranchSortOption;
-    offset: number;
-  }) {
+  async function fetchBranches(next: BranchRequestState) {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
 
     const cleanProvince = next.provinceCode;
     const cleanDistrict = cleanProvince ? next.districtCode : null;
+    const targetState: BranchRequestState = {
+      provinceCode: cleanProvince,
+      districtCode: cleanDistrict,
+      sort: next.sort,
+      offset: next.offset,
+    };
 
-    setProvinceCode(cleanProvince);
-    setDistrictCode(cleanDistrict);
-    setSort(next.sort);
-    setOffset(next.offset);
+    // Keep committed filter/page state aligned with `data.branches` until the
+    // response succeeds so failed fetches never desynchronize the UI controls.
+    setPendingRequest(targetState);
     setLoading(true);
     setError(false);
 
@@ -170,6 +180,11 @@ export default function ChainBranchesSection({
       }
       if (!controller.signal.aborted) {
         setData(json.data);
+        setProvinceCode(cleanProvince);
+        setDistrictCode(cleanDistrict);
+        setSort(next.sort);
+        setOffset(next.offset);
+        setPendingRequest(null);
         setLoading(false);
       }
     } catch (err) {
@@ -414,12 +429,14 @@ export default function ChainBranchesSection({
             size="sm"
             variant="outline-primary"
             onClick={() =>
-              void fetchBranches({
-                provinceCode,
-                districtCode: effectiveDistrict,
-                sort,
-                offset,
-              })
+              void fetchBranches(
+                pendingRequest ?? {
+                  provinceCode,
+                  districtCode: effectiveDistrict,
+                  sort,
+                  offset,
+                }
+              )
             }
           >
             {t('chainBranchesRetry')}

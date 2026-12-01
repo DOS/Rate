@@ -281,6 +281,35 @@ async function foreignCategoryHref(
   );
 }
 
+type ProductDetailTranslator = Awaited<
+  ReturnType<typeof getTranslations<'productDetail'>>
+>;
+
+function resolveEntityMetaDescription(
+  t: ProductDetailTranslator,
+  options: {
+    readonly isOrganization: boolean;
+    readonly hasPrice: boolean;
+    readonly name: string;
+    readonly brand: string;
+    readonly merchantCount: number;
+  }
+): string {
+  if (options.isOrganization) {
+    return t('metaDescOrganization', { name: options.name });
+  }
+  return options.hasPrice
+    ? t('metaDesc', {
+        name: options.name,
+        brand: options.brand,
+        merchantCount: options.merchantCount,
+      })
+    : t('metaDescNoStock', {
+        name: options.name,
+        brand: options.brand,
+      });
+}
+
 export async function generateCategoryProductMetadata(
   params: PageParams,
   categoryBasePath = '/smartphones'
@@ -345,6 +374,9 @@ export async function generateCategoryProductMetadata(
       : (metaPlaceDetail?.price_min ?? 0);
   const hasPrice = metaMinPriceVal > 0;
   const metaCategorySlug = categoryBasePath.replace(/^\/+/, '');
+  const metaIsOrganization =
+    product.entity_type === 'organization' ||
+    isOrganizationCategorySlug(metaCategorySlug);
   const rawName = (isItemGroup ? itemMeta?.name : null) || product.name;
   const name = formatProductDisplayTitle({ ...product, name: rawName }, lang, {
     categorySlug: metaCategorySlug,
@@ -398,13 +430,13 @@ export async function generateCategoryProductMetadata(
       locale
     ),
     description: fitDescription(
-      hasPrice
-        ? t('metaDesc', {
-            name,
-            brand: product.brand,
-            merchantCount: marketStats.sellerCount,
-          })
-        : t('metaDescNoStock', { name, brand: product.brand }),
+      resolveEntityMetaDescription(t, {
+        isOrganization: metaIsOrganization,
+        hasPrice,
+        name,
+        brand: product.brand,
+        merchantCount: marketStats.sellerCount,
+      }),
       locale
     ),
     alternates: {
@@ -413,11 +445,13 @@ export async function generateCategoryProductMetadata(
     openGraph: {
       ...defaultOpenGraph(lang),
       title: t('ogTitle', { name }),
-      description: hasPrice
-        ? t(metaHasUnitSuffix ? 'ogDescCurrency' : 'ogDesc', {
-            minPrice,
-          })
-        : t('ogDescNoStock'),
+      description: metaIsOrganization
+        ? t('ogDescOrganization')
+        : hasPrice
+          ? t(metaHasUnitSuffix ? 'ogDescCurrency' : 'ogDesc', {
+              minPrice,
+            })
+          : t('ogDescNoStock'),
       url: canonicalUrl,
       images: [ogImage],
     },
@@ -898,17 +932,13 @@ export async function ProductDetailView({
     itemRoute?.kind === 'render' ? itemRoute.itemSlug : product.slug
   }`;
 
-  const productDescription =
-    currentMinPrice > 0
-      ? t('metaDesc', {
-          name: formattedProductName,
-          brand: product.brand,
-          merchantCount: sellerCount,
-        })
-      : t('metaDescNoStock', {
-          name: formattedProductName,
-          brand: product.brand,
-        });
+  const productDescription = resolveEntityMetaDescription(t, {
+    isOrganization,
+    hasPrice: currentMinPrice > 0,
+    name: formattedProductName,
+    brand: product.brand,
+    merchantCount: sellerCount,
+  });
   const aggregateRating =
     displayUserRating > 0 && authenticCount > 0
       ? {
@@ -934,17 +964,13 @@ export async function ProductDetailView({
           name: displayName,
           brand: itemPage.item.brand || product.brand,
           canonicalUrl,
-          description:
-            heroStats.minPrice > 0
-              ? t('metaDesc', {
-                  name: displayName,
-                  brand: itemPage.item.brand || product.brand,
-                  merchantCount: heroStats.sellerCount,
-                })
-              : t('metaDescNoStock', {
-                  name: displayName,
-                  brand: itemPage.item.brand || product.brand,
-                }),
+          description: resolveEntityMetaDescription(t, {
+            isOrganization,
+            hasPrice: heroStats.minPrice > 0,
+            name: displayName,
+            brand: itemPage.item.brand || product.brand,
+            merchantCount: heroStats.sellerCount,
+          }),
           images: jsonLdProductImages,
           variants: itemVariants.map((v) => {
             const stats = productMarketStats(v.product);
