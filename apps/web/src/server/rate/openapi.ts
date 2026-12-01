@@ -2087,8 +2087,41 @@ function buildBaseRateOpenApiSpec(
                     criteriaRatings: {
                       type: 'object',
                       description:
-                        'Scores 1-5 for screen, performance, camera, battery, value',
-                      additionalProperties: { type: 'number' },
+                        'Category criterion scores (1-5 stars; half-stars in review form v2).',
+                      additionalProperties: { type: 'number', nullable: true },
+                    },
+                    formVersion: {
+                      type: 'integer',
+                      enum: [2],
+                      description:
+                        'Set to 2 for structured v2 reviews (default-on path).',
+                    },
+                    verdict: {
+                      type: 'string',
+                      maxLength: 1200,
+                      description: 'Required one-line summary verdict in v2.',
+                    },
+                    pros: {
+                      type: 'array',
+                      items: { type: 'string' },
+                      description: 'Required list of 1-5 pros in v2.',
+                    },
+                    cons: {
+                      type: 'array',
+                      items: { type: 'string' },
+                      description: 'Required list of 1-5 cons in v2.',
+                    },
+                    criterionPoints: {
+                      type: 'object',
+                      description:
+                        'Optional per-criterion pros and cons keyed by criterion slug in v2.',
+                      additionalProperties: {
+                        type: 'object',
+                        properties: {
+                          pros: { type: 'array', items: { type: 'string' } },
+                          cons: { type: 'array', items: { type: 'string' } },
+                        },
+                      },
                     },
                   },
                 },

@@ -181,6 +181,25 @@ async function main() {
     '/products category parameter description must not claim only hardware or the 5 tech slugs'
   );
 
+  // Declare v2 review submission fields on POST /api/v1/rate/reviews.
+  const reviewsPostSchema = (
+    spec.paths['/api/v1/rate/reviews']?.post?.requestBody?.content[
+      'application/json'
+    ]?.schema as { properties?: Record<string, OpenApiPropertyDoc> } | undefined
+  )?.properties;
+  for (const field of [
+    'formVersion',
+    'verdict',
+    'pros',
+    'cons',
+    'criterionPoints',
+  ] as const) {
+    assert.ok(
+      reviewsPostSchema && field in reviewsPostSchema,
+      `POST /api/v1/rate/reviews requestBody schema must declare ${field}`
+    );
+  }
+
   console.warn(
     '✅ OpenAPI ReviewItem schema & endpoint references suite passed (#2041, #2080, #2095)'
   );
