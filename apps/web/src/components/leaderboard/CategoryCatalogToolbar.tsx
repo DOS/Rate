@@ -21,6 +21,7 @@ import {
 import {
   MAX_VALID_VND_PRICE,
   getMasterProductCategorySlug,
+  isCanonicalCategorySlug,
   resolveCompareEffectiveUserRating,
   resolveCompareExpertRating10,
   resolveListingPriceCurrency,
@@ -246,11 +247,12 @@ export function buildCatalogJsonProductEntry(
   p: MasterProduct & { item_slug?: string },
   rank: number,
   signal: RadarSignal | null | undefined,
-  itemSlugBySlug?: Readonly<Record<string, string>> | null
+  itemSlugBySlug?: Readonly<Record<string, string>> | null,
+  fallbackCategorySlug?: string | null
 ) {
   const rawUser = resolveCompareEffectiveUserRating(p);
   const expertScore10 = resolveCompareExpertRating10(p);
-  const currency = resolveListingPriceCurrency({ master: p });
+  const currency = resolveCatalogExportCurrency(p, fallbackCategorySlug);
   const minPrice = sanitizeCatalogPriceVnd(p.min_price, currency);
   return {
     rank,
@@ -295,6 +297,34 @@ export function buildCatalogItemSlugMap(
 
 export type CatalogExportCurrencyMode = 'VND' | 'PCT' | 'MIXED';
 
+function resolveExplicitMasterCategorySlug(
+  p: Pick<MasterProduct, 'category_id' | 'metadata' | 'specifications'>
+): string | null {
+  const meta =
+    p.metadata && typeof p.metadata === 'object' && !Array.isArray(p.metadata)
+      ? (p.metadata as Record<string, unknown>)
+      : null;
+  const specs =
+    p.specifications &&
+    typeof p.specifications === 'object' &&
+    !Array.isArray(p.specifications)
+      ? (p.specifications as Record<string, unknown>)
+      : null;
+  for (const candidate of [
+    meta?.category_slug,
+    specs?.category_slug,
+    p.category_id,
+  ]) {
+    if (typeof candidate !== 'string') continue;
+    const cleaned = candidate
+      .replace(CATALOG_CONTROL_CHARS_RE, '')
+      .trim()
+      .toLowerCase();
+    if (isCanonicalCategorySlug(cleaned)) return cleaned;
+  }
+  return null;
+}
+
 export function resolveCatalogExportCurrency(
   p: Pick<
     MasterProduct,
@@ -308,12 +338,10 @@ export function resolveCatalogExportCurrency(
     p.metadata && typeof p.metadata === 'object' && !Array.isArray(p.metadata)
       ? (p.metadata as Record<string, unknown>)
       : null;
-  const hasNonEmptyString = (v: unknown) =>
-    typeof v === 'string' && v.trim().length > 0;
+  const hasExplicitCurrency =
+    typeof meta?.currency === 'string' && meta.currency.trim().length > 0;
   const hasExplicitMasterCategory = Boolean(
-    hasNonEmptyString(p.category_id) ||
-    hasNonEmptyString(meta?.category_slug) ||
-    hasNonEmptyString(meta?.currency)
+    hasExplicitCurrency || resolveExplicitMasterCategorySlug(p)
   );
   if (!hasExplicitMasterCategory && fallbackCategorySlug) {
     return resolveListingPriceCurrency({
@@ -419,6 +447,16 @@ export type CatalogMarkdownKey =
   | 'toolbar.mdColPriceSignal'
   | 'toolbar.unratedText';
 
+export function formatCatalogMarkdownPriceHeader(
+  rawVndHeader: string,
+  currencyMode: CatalogExportCurrencyMode
+): string {
+  if (currencyMode === 'VND') return rawVndHeader;
+  const base =
+    rawVndHeader.replace(/\s*\((?:VND|VNĐ)\)\s*$/i, '').trim() || rawVndHeader;
+  return currencyMode === 'PCT' ? `${base} (PCT)` : base;
+}
+
 export function buildCatalogMarkdown(
   products: readonly ItemCatalogRow[],
   categoryTitle: string,
@@ -427,12 +465,21 @@ export function buildCatalogMarkdown(
   t: (
     key: CatalogMarkdownKey,
     values?: Record<string, string | number>
-  ) => string
+  ) => string,
+  fallbackCategorySlug?: string | null
 ): string {
   const safeTitle = sanitizeCatalogToolbarText(
     categoryTitle,
     'smartphones',
     120
+  );
+  const currencyMode = resolveCatalogCsvCurrencyMode(
+    products,
+    fallbackCategorySlug
+  );
+  const minPriceHeader = formatCatalogMarkdownPriceHeader(
+    sanitizeCatalogToolbarText(t('toolbar.mdColMinPrice'), 'Min price (VND)'),
+    currencyMode
   );
   const headers = [
     '#',
@@ -450,7 +497,7 @@ export function buildCatalogMarkdown(
       t('toolbar.mdColAuthenticReviews'),
       'Authentic reviews'
     ),
-    sanitizeCatalogToolbarText(t('toolbar.mdColMinPrice'), 'Min price (VND)'),
+    minPriceHeader,
     sanitizeCatalogToolbarText(t('toolbar.mdColPriceSignal'), 'Price signal'),
   ];
   const sep = headers.map(() => '---');
@@ -459,11 +506,19 @@ export function buildCatalogMarkdown(
     const userRating = rawUser > 0 ? rawUser : null;
     const expertScore10 = resolveCompareExpertRating10(p);
     const radar = radarFor(p.slug);
-    const productCategorySlug = getMasterProductCategorySlug(p);
-    const currency = resolveListingPriceCurrency({
-      categorySlug: productCategorySlug,
-      master: p,
-    });
+    const cleanFallback =
+      typeof fallbackCategorySlug === 'string'
+        ? fallbackCategorySlug
+            .replace(CATALOG_CONTROL_CHARS_RE, '')
+            .trim()
+            .toLowerCase()
+        : '';
+    const productCategorySlug =
+      resolveExplicitMasterCategorySlug(p) ||
+      (isCanonicalCategorySlug(cleanFallback)
+        ? cleanFallback
+        : getMasterProductCategorySlug(p));
+    const currency = resolveCatalogExportCurrency(p, fallbackCategorySlug);
     const minPrice = sanitizeCatalogPriceVnd(p.min_price, currency);
     const authReviews = sanitizeCatalogCount(
       p.authentic_review_count || p.total_reviews || 0
@@ -580,7 +635,8 @@ export default function CategoryCatalogToolbar({
       safeCategoryTitle,
       radarFor,
       locale,
-      t
+      t,
+      safeCategorySlug
     );
 
     try {
@@ -638,7 +694,8 @@ export default function CategoryCatalogToolbar({
           p,
           idx + 1,
           radarFor(p.slug),
-          resolvedItemSlugBySlug
+          resolvedItemSlugBySlug,
+          safeCategorySlug
         )
       ),
     };
