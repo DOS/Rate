@@ -17,6 +17,7 @@ import {
   type CanonicalCategorySlug,
   getMasterProductCategorySlug,
   isCategoryVisibleInDirectory,
+  isOrganizationCategorySlug,
   isPlaceCategorySlug,
   isServiceCategorySlug,
   MAX_VALID_VND_PRICE,
@@ -170,6 +171,21 @@ const PERSONA_LEAN: Record<
 };
 
 /**
+ * Place and organization entities/categories do not belong in retail Deal Finder.
+ */
+function isNonRetailDealEntity(
+  categorySlug: unknown,
+  entityType?: unknown
+): boolean {
+  return (
+    entityType === 'place' ||
+    entityType === 'organization' ||
+    isPlaceCategorySlug(categorySlug) ||
+    isOrganizationCategorySlug(categorySlug)
+  );
+}
+
+/**
  * The personas worth offering (DOS/Rate#1556): the default one, and one whose
  * criterion some product in the category has a real score for. Without one,
  * the persona ranks exactly like the default.
@@ -178,6 +194,9 @@ export function availableDealPersonas(
   products: readonly MasterProduct[],
   categoryFilter: CanonicalCategorySlug | 'all'
 ): PersonaKey[] {
+  if (categoryFilter !== 'all' && isNonRetailDealEntity(categoryFilter)) {
+    return ['default'];
+  }
   const isServiceCategory =
     categoryFilter !== 'all' && isServiceCategorySlug(categoryFilter);
   const scored = new Set<string>();
@@ -185,7 +204,7 @@ export function availableDealPersonas(
     for (const p of products) {
       if (!p || typeof p !== 'object') continue;
       const cat = getMasterProductCategorySlug(p);
-      if (p.entity_type === 'place' || isPlaceCategorySlug(cat)) continue;
+      if (isNonRetailDealEntity(cat, p.entity_type)) continue;
       if (categoryFilter !== 'all' && cat !== categoryFilter) {
         continue;
       }
@@ -227,12 +246,17 @@ export function rankProductsForDealFinder(
     }
   > = [];
 
-  if (!Array.isArray(products)) return [];
+  if (
+    !Array.isArray(products) ||
+    (categoryFilter !== 'all' && isNonRetailDealEntity(categoryFilter))
+  ) {
+    return [];
+  }
 
   for (const p of products) {
     if (!p || typeof p !== 'object') continue;
     const cat = getMasterProductCategorySlug(p);
-    if (p.entity_type === 'place' || isPlaceCategorySlug(cat)) continue;
+    if (isNonRetailDealEntity(cat, p.entity_type)) continue;
     if (categoryFilter !== 'all' && cat !== categoryFilter) continue;
     const itemCurrency = resolveListingPriceCurrency({
       categorySlug: cat,
@@ -385,10 +409,16 @@ export function filterValidRadarDeals(
   items: readonly CrossPlatformDealRadarItem[] | null | undefined,
   categoryFilter: CanonicalCategorySlug | 'all'
 ): CrossPlatformDealRadarItem[] {
-  if (!Array.isArray(items)) return [];
+  if (
+    !Array.isArray(items) ||
+    (categoryFilter !== 'all' && isNonRetailDealEntity(categoryFilter))
+  ) {
+    return [];
+  }
   const out: CrossPlatformDealRadarItem[] = [];
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
+    if (isNonRetailDealEntity(item.categorySlug)) continue;
     if (categoryFilter !== 'all' && item.categorySlug !== categoryFilter) {
       continue;
     }
@@ -418,10 +448,16 @@ export function filterValidRadarSpreads(
   items: readonly CrossPlatformPriceSpreadItem[] | null | undefined,
   categoryFilter: CanonicalCategorySlug | 'all'
 ): CrossPlatformPriceSpreadItem[] {
-  if (!Array.isArray(items)) return [];
+  if (
+    !Array.isArray(items) ||
+    (categoryFilter !== 'all' && isNonRetailDealEntity(categoryFilter))
+  ) {
+    return [];
+  }
   const out: CrossPlatformPriceSpreadItem[] = [];
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
+    if (isNonRetailDealEntity(item.categorySlug)) continue;
     if (categoryFilter !== 'all' && item.categorySlug !== categoryFilter) {
       continue;
     }
@@ -806,6 +842,7 @@ export default function DealFinderWorkspace({
       for (const p of products) {
         if (!p || typeof p !== 'object') continue;
         const slug = getMasterProductCategorySlug(p);
+        if (isNonRetailDealEntity(slug, p.entity_type)) continue;
         counts.set(slug, (counts.get(slug) ?? 0) + 1);
       }
     }
@@ -1539,7 +1576,8 @@ export default function DealFinderWorkspace({
                               {formatDealRadarPriceVnd(
                                 s.minPrice,
                                 locale,
-                                sCurrency
+                                sCurrency,
+                                s.categorySlug
                               )}
                               ) vs{' '}
                               <span className="rate-radar-platform">
@@ -1553,7 +1591,8 @@ export default function DealFinderWorkspace({
                               {formatDealRadarPriceVnd(
                                 s.spreadVnd,
                                 locale,
-                                sCurrency
+                                sCurrency,
+                                s.categorySlug
                               )}
                             </span>
                             <span className="rate-radar-tag is-warn">

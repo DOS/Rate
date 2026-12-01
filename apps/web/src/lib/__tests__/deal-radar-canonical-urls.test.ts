@@ -17,9 +17,21 @@ import {
   resolveRadarProductHref,
 } from '../deal-radar';
 import { pickClientMessages } from '../client-messages';
-import DealFinderWorkspace from '../../components/deals/DealFinderWorkspace';
+import DealFinderWorkspace, {
+  availableDealPersonas,
+  buildDealRadarCsvRows,
+  buildDealRadarMarkdown,
+  filterValidRadarDeals,
+  filterValidRadarSpreads,
+  formatDealRadarPriceVnd,
+  rankProductsForDealFinder,
+} from '../../components/deals/DealFinderWorkspace';
 import type { MasterItemLink, MerchantOffer } from '../rate-api';
-import type { CrossPlatformDealRadarResponse } from '../../server/rate/deals';
+import type {
+  CrossPlatformDealRadarItem,
+  CrossPlatformDealRadarResponse,
+  CrossPlatformPriceSpreadItem,
+} from '../../server/rate/deals';
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
 process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
@@ -906,6 +918,343 @@ async function main() {
       !categoryPageSrc.includes('href={trap.productHref}') &&
       !categoryPageSrc.includes('href={sp.productHref}'),
     'CategoryCatalogContent must route Deal Radar links through resolveRadarProductHref'
+  );
+
+  // 7. Non-retail entity exclusion in DealFinderWorkspace (DOS/Rate#2133)
+  const nonRetailCategories = [
+    'chains',
+    'real-estate-developers',
+    'real-estate-contractors',
+    'property-management',
+    'restaurants',
+  ] as const;
+
+  const retailPhone = {
+    ...makeMaster(
+      '33333333-3333-4333-8333-333333330001',
+      'retail-phone-a',
+      'Retail Phone A',
+      'BrandA',
+      CATEGORY_SMARTPHONES,
+      'smartphones'
+    ),
+    min_price: 12_000_000,
+    max_price: 14_000_000,
+  } as unknown as MasterProduct;
+
+  const nonRetailMasters: MasterProduct[] = [
+    ...nonRetailCategories.map(
+      (cat, idx) =>
+        ({
+          ...makeMaster(
+            `33333333-3333-4333-8333-33333333010${idx}`,
+            `excluded-${cat}`,
+            `Excluded ${cat}`,
+            'OrgBrand',
+            `c0000000-0000-4000-8000-00000000010${idx}`,
+            cat
+          ),
+          entity_type: cat === 'restaurants' ? 'place' : 'organization',
+          min_price: 5_000_000,
+          max_price: 8_000_000,
+          metadata: {
+            category_slug: cat,
+            criteria_scores: {
+              value: 9.2,
+              camera: 9.4,
+              performance: 9.5,
+              battery: 9.3,
+            },
+          },
+          specifications: { category_slug: cat },
+        }) as unknown as MasterProduct
+    ),
+    {
+      ...makeMaster(
+        '33333333-3333-4333-8333-333333330201',
+        'org-entity-retail-cat',
+        'Org Entity Retail Cat',
+        'OrgBrand',
+        CATEGORY_SMARTPHONES,
+        'smartphones'
+      ),
+      entity_type: 'organization',
+      min_price: 6_000_000,
+      max_price: 7_000_000,
+      metadata: {
+        category_slug: 'smartphones',
+        criteria_scores: { camera: 9.5, performance: 9.5 },
+      },
+    } as unknown as MasterProduct,
+    {
+      ...makeMaster(
+        '33333333-3333-4333-8333-333333330202',
+        'place-entity-retail-cat',
+        'Place Entity Retail Cat',
+        'PlaceBrand',
+        CATEGORY_SMARTPHONES,
+        'smartphones'
+      ),
+      entity_type: 'place',
+      min_price: 6_000_000,
+      max_price: 7_000_000,
+      metadata: {
+        category_slug: 'smartphones',
+        criteria_scores: { battery: 9.5 },
+      },
+    } as unknown as MasterProduct,
+  ];
+
+  const mixedMasters = [retailPhone, ...nonRetailMasters];
+
+  assert.deepEqual(
+    availableDealPersonas(mixedMasters, 'all'),
+    ['default'],
+    'availableDealPersonas must ignore criteria scores on organization and place items'
+  );
+  for (const cat of nonRetailCategories) {
+    assert.deepEqual(
+      availableDealPersonas(mixedMasters, cat),
+      ['default'],
+      `availableDealPersonas must short-circuit to default for ${cat}`
+    );
+  }
+
+  const rankedRetailOnly = rankProductsForDealFinder(mixedMasters, {
+    categoryFilter: 'all',
+    persona: 'default',
+    maxBudgetVnd: 65_000_000,
+    searchQuery: '',
+  });
+  assert.deepEqual(
+    rankedRetailOnly.map((d) => d.slug),
+    ['retail-phone-a'],
+    'rankProductsForDealFinder must exclude all organization and place entities/categories'
+  );
+  for (const cat of nonRetailCategories) {
+    assert.deepEqual(
+      rankProductsForDealFinder(mixedMasters, {
+        categoryFilter: cat,
+        persona: 'default',
+        maxBudgetVnd: 65_000_000,
+        searchQuery: '',
+      }),
+      [],
+      `rankProductsForDealFinder must return [] for non-retail categoryFilter ${cat}`
+    );
+  }
+
+  const nonRetailGenuineItems: CrossPlatformDealRadarItem[] =
+    nonRetailCategories.map((cat, idx) => ({
+      ...iphoneDeal,
+      id: `non-retail-deal-${cat}`,
+      productSlug: `excluded-deal-${cat}`,
+      itemSlug: undefined,
+      variantKey: null,
+      productName: `Excluded Deal ${cat}`,
+      displayNames: undefined,
+      brand: `ExcludedBrand${idx}`,
+      categorySlug: cat,
+      productHref: `/${cat}/excluded-deal-${cat}`,
+    }));
+  const nonRetailTrapItems: CrossPlatformDealRadarItem[] =
+    nonRetailCategories.map((cat, idx) => ({
+      ...iphoneTrap!,
+      id: `non-retail-trap-${cat}`,
+      productSlug: `excluded-trap-${cat}`,
+      itemSlug: undefined,
+      variantKey: null,
+      productName: `Excluded Trap ${cat}`,
+      displayNames: undefined,
+      brand: `ExcludedTrapBrand${idx}`,
+      categorySlug: cat,
+      productHref: `/${cat}/excluded-trap-${cat}`,
+    }));
+  const vpsSpreadItem: CrossPlatformPriceSpreadItem = {
+    ...iphoneSpread!,
+    id: 'vps-spread-item',
+    productSlug: 'cloud-vps-starter',
+    itemSlug: undefined,
+    variantKey: null,
+    productName: 'Cloud VPS Starter',
+    displayNames: undefined,
+    brand: 'CloudBrand',
+    categorySlug: 'vps-hosting',
+    productHref: '/vps-hosting/cloud-vps-starter',
+    currency: 'VND',
+    minPrice: 150_000,
+    maxPrice: 250_000,
+    medianPrice: 200_000,
+    spreadVnd: 100_000,
+    spreadPct: 40,
+  };
+  const nonRetailSpreadItems: CrossPlatformPriceSpreadItem[] =
+    nonRetailCategories.map((cat, idx) => ({
+      ...iphoneSpread!,
+      id: `non-retail-spread-${cat}`,
+      productSlug: `excluded-spread-${cat}`,
+      itemSlug: undefined,
+      variantKey: null,
+      productName: `Excluded Spread ${cat}`,
+      displayNames: undefined,
+      brand: `ExcludedSpreadBrand${idx}`,
+      categorySlug: cat,
+      productHref: `/${cat}/excluded-spread-${cat}`,
+    }));
+
+  const validDealsAll = filterValidRadarDeals(
+    [iphoneDeal, ...nonRetailGenuineItems],
+    'all'
+  );
+  assert.deepEqual(
+    validDealsAll.map((d) => d.productSlug),
+    [iphoneDeal.productSlug],
+    'filterValidRadarDeals must exclude organization and place categories'
+  );
+  const validSpreadsAll = filterValidRadarSpreads(
+    [iphoneSpread!, vpsSpreadItem, ...nonRetailSpreadItems],
+    'all'
+  );
+  assert.deepEqual(
+    validSpreadsAll.map((s) => s.productSlug),
+    [iphoneSpread!.productSlug, 'cloud-vps-starter'],
+    'filterValidRadarSpreads must exclude organization and place categories'
+  );
+  for (const cat of nonRetailCategories) {
+    assert.deepEqual(
+      filterValidRadarDeals([iphoneDeal, ...nonRetailGenuineItems], cat),
+      [],
+      `filterValidRadarDeals must return [] for ${cat}`
+    );
+    assert.deepEqual(
+      filterValidRadarSpreads([iphoneSpread!, ...nonRetailSpreadItems], cat),
+      [],
+      `filterValidRadarSpreads must return [] for ${cat}`
+    );
+  }
+
+  assert.equal(
+    formatDealRadarPriceVnd(150_000, 'en', 'VND', 'vps-hosting'),
+    '150.000 ₫/mo',
+    'formatDealRadarPriceVnd must append category unit suffix when categorySlug is passed'
+  );
+  assert.equal(
+    formatDealRadarPriceVnd(1.5, 'en', 'PCT', 'credit-cards'),
+    '1.5%/yr',
+    'formatDealRadarPriceVnd must append yearly PCT suffix when categorySlug is passed'
+  );
+
+  const creditCardSpreadItem: CrossPlatformPriceSpreadItem = {
+    ...iphoneSpread!,
+    id: 'credit-card-spread-item',
+    productSlug: 'visa-cashback-card',
+    itemSlug: undefined,
+    variantKey: null,
+    productName: 'Visa Cashback Card',
+    displayNames: undefined,
+    brand: 'BankBrand',
+    categorySlug: 'credit-cards',
+    productHref: '/credit-cards/visa-cashback-card',
+    currency: 'PCT',
+    minPrice: 1.5,
+    maxPrice: 3.0,
+    medianPrice: 2.25,
+    spreadVnd: 1.5,
+    spreadPct: 50,
+  };
+
+  const mixedRadarPayload: CrossPlatformDealRadarResponse = {
+    generatedAt: '2026-12-01T00:00:00Z',
+    categoryFilter: 'all',
+    totalClustersAnalyzed: 3,
+    totalOffersAnalyzed: 8,
+    totalMerchantsAnalyzed: 5,
+    genuineDeals: [iphoneDeal, ...nonRetailGenuineItems],
+    fakeSaleTraps: [iphoneTrap!, ...nonRetailTrapItems],
+    priceSpreadLeaders: [
+      iphoneSpread!,
+      vpsSpreadItem,
+      creditCardSpreadItem,
+      ...nonRetailSpreadItems,
+    ],
+  };
+
+  const enMessages = readLocaleMessages('en');
+  const enDealsMessages = pickClientMessages(enMessages, 'deals');
+  const mixedDealsHtml = renderToStaticMarkup(
+    React.createElement(
+      AppRouterContext.Provider,
+      { value: mockRouter as never },
+      React.createElement(
+        NextIntlClientProvider as unknown as React.ComponentType<
+          Record<string, unknown>
+        >,
+        {
+          locale: 'en',
+          messages: enDealsMessages,
+          timeZone: 'Asia/Ho_Chi_Minh',
+        },
+        React.createElement(DealFinderWorkspace, {
+          products: mixedMasters,
+          dealRadar: mixedRadarPayload,
+        })
+      )
+    )
+  );
+  assert.ok(
+    mixedDealsHtml.includes('Retail Phone A') &&
+      mixedDealsHtml.includes('href="/smartphones/retail-phone-a"'),
+    'DealFinderWorkspace SSR must render retail product'
+  );
+  assert.ok(
+    mixedDealsHtml.includes('150.000 ₫/mo') &&
+      mixedDealsHtml.includes('-100.000 ₫/mo') &&
+      mixedDealsHtml.includes('1.5%/yr') &&
+      mixedDealsHtml.includes('-1.5%/yr'),
+    'DealFinderWorkspace priceSpreadLeaders must pass categorySlug to formatDealRadarPriceVnd'
+  );
+  for (const cat of nonRetailCategories) {
+    assert.ok(
+      !mixedDealsHtml.includes(`Excluded ${cat}`) &&
+        !mixedDealsHtml.includes(`excluded-${cat}`) &&
+        !mixedDealsHtml.includes(`Excluded Deal ${cat}`) &&
+        !mixedDealsHtml.includes(`Excluded Trap ${cat}`) &&
+        !mixedDealsHtml.includes(`Excluded Spread ${cat}`),
+      `DealFinderWorkspace SSR must exclude non-retail category ${cat}`
+    );
+  }
+  assert.ok(
+    !mixedDealsHtml.includes('Org Entity Retail Cat') &&
+      !mixedDealsHtml.includes('Place Entity Retail Cat') &&
+      !mixedDealsHtml.includes('id="rate-deal-personas"'),
+    'DealFinderWorkspace SSR must exclude entity_type organization/place items and their persona pills'
+  );
+
+  const radarMd = buildDealRadarMarkdown({
+    t: (k) => k,
+    locale: 'en',
+    categoryLabel: 'All',
+    totalClustersAnalyzed: 1,
+    totalOffersAnalyzed: 3,
+    genuineDeals: validDealsAll,
+    fakeSaleTraps: filterValidRadarDeals(
+      mixedRadarPayload.fakeSaleTraps,
+      'all'
+    ),
+    priceSpreadLeaders: validSpreadsAll,
+  });
+  const radarCsv = buildDealRadarCsvRows(
+    validDealsAll,
+    filterValidRadarDeals(mixedRadarPayload.fakeSaleTraps, 'all'),
+    validSpreadsAll,
+    'en'
+  );
+  assert.ok(
+    !radarMd.includes('excluded-deal-') &&
+      !radarMd.includes('excluded-trap-') &&
+      !radarMd.includes('excluded-spread-') &&
+      radarCsv.every((row) => !nonRetailCategories.includes(row[3] as never)),
+    'Deal Radar Markdown/CSV exports fed by filterValidRadar* must exclude organization and place rows'
   );
 
   console.warn('  deal-radar-canonical-urls.test.ts passed');
