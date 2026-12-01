@@ -61,7 +61,7 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc 4 tầ
   - Cố định `SET search_path = ''`, `SECURITY INVOKER` cho các hàm/view đọc công khai, chỉ mục BRIN trên `price_history(recorded_at)`, `ON DELETE RESTRICT` bảo vệ lịch sử khi lưu trữ gian hàng, hàm chuẩn `refresh_master_market_stats`, chống flood cả `INSERT` lẫn `UPDATE` trên `review_votes`, và đẩy lọc/phân trang danh mục xuống `get_category_directory_facets_v1` + `search_catalog_products_v1`.
 - [ ] **6.4. Đồng Bộ Migration Ledger Sang `DOS-Me` & Kiểm Thử Replay Tự Động (Audit C9 / K1 - `DOS/Rate#193`, `#226`, `#302`, `DOS/DOS.Me#1239`):**
   - [x] Replay PostgreSQL 17 cho bản copy tham chiếu chạy trong CI (`pnpm test:migrations`) và kiểm tra drift (`pnpm check:migrations`).
-  - [x] Đưa các migration `rate` lên Production thông qua PR promote `DOS-Me` do JOY duyệt: criteria ratings (`DOS/DOS.Me#1494`), review submission v2 (`#1500`), review value score (`#1520`), search rating (`#1537`), review AI points (`#1553`), extension observations 22 nền tảng (`#1561`, `#1879`), review author keys (`#1585`), Wave E1-E6, Item Model M0+M1+M2 (`DOS/DOS.Me#2045`), và `item_relations` + Real Estate (`#2088`).
+  - [x] Đưa các migration `rate` lên Production thông qua PR promote `DOS-Me` do JOY duyệt: criteria ratings (`DOS/DOS.Me#1494`), review submission v2 (`#1500`), review value score (`#1520`), search rating (`#1537`), review AI points (`#1553`), extension observations 22 nền tảng (`#1561`, `#1879`), review author keys (`#1585`), Wave E1-E6, Item Model M0+M1+M2 (`DOS/DOS.Me#2045`), và `item_relations` + Real Estate (`DOS/Rate#2088`).
   - [ ] Đang chờ xử lý / duyệt phía `DOS-Me` & JOY: [#613](https://github.com/DOS/Rate/issues/613) (vote eligibility trong RLS), [#594](https://github.com/DOS/Rate/issues/594) (iPhone 16e offer move), [#887](https://github.com/DOS/Rate/issues/887) (product image bucket), [#802](https://github.com/DOS/Rate/issues/802) (loại giá mồi khỏi `min_price`), [#1120](https://github.com/DOS/Rate/issues/1120) (trùng lặp trong trust view), [#1172](https://github.com/DOS/Rate/issues/1172) (trigger cập nhật stats khi đổi listing), [#1247](https://github.com/DOS/Rate/issues/1247) (giới hạn global per-network cho extension ingest), [#1965](https://github.com/DOS/Rate/issues/1965) (composite index trên `rate.reviews` cho keyset pagination), [#1543](https://github.com/DOS/Rate/issues/1543) (post-promotion check), và [#1160](https://github.com/DOS/Rate/issues/1160) (M3/M4 unknown-variant collapse & constraints).
 - [ ] **6.5. Bảo Vệ Nhánh & Quét Bí Mật Trên GitHub (`DOS/Rate` - Audit K3 - `DOS/Rate#191`):**
   - [x] Dependabot security updates, CodeQL default setup, gitleaks trên mỗi PR (`#305`), và Branch Rulesets (`dev-main-light`, `main-release`, `#1073`).
@@ -133,7 +133,7 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc 4 tầ
 ## 4. Status On 2026-12-01
 
 - **Nhánh `main`:** `6d5712ec` (PR `#2090`, promote ngày 2026-12-01).
-- **Nhánh `dev`:** đang dẫn trước `main` với `#2099` (extension 31 categories / organizations / 5-star) và `#2097` (Wave E1 brand leakage & `category_id` trong `EntityMatcher`), cùng đợt refactoring `isItemModelOn` & roadmap (`#2096`).
+- **Nhánh `dev`:** đang dẫn trước `main` với `#2099` (extension 31 categories / organizations / 5-star), `#2097` (Wave E1 brand leakage & `category_id` trong `EntityMatcher`), `#2098` (leaderboard & versus criteria động từ `rating-criteria` cho 31 ngành hàng), cùng đợt refactoring `isItemModelOn` & roadmap (`#2096`).
 
 ### 4.1. Highlights Đã Lên Production Gần Đây (2026-11-18 -> 2026-12-01)
 
@@ -170,6 +170,8 @@ Các hạng mục dưới đây cần quyết định của JOY hoặc thao tác
 
 ### 4.3. Backlog Đang Chạy Hiện Tại (2026-12-01)
 
-- **Rate Core (`DOS/Rate`):** `#2091` (leaderboard động từ `ALL_CANONICAL_CATEGORY_SLUGS`), `#2092` (extension selector/currency cho Wave E1-E6 & Real Estate), `#2093` (importer Wave E2/E3/E5 currency & price unit), `#2094` (entity-aware `HeroSearchInspector` & JSON-LD), `#2095` (generalize OpenAPI & UI copy cho 31 ngành hàng), `#2096` (dọn nhánh chết `isItemModelOn` & làm mới `ROADMAP.md`).
+- **Rate Core (`DOS/Rate`):**
+  - Đã merge vào `dev`, chờ promote lên Production để đóng issue: `#2091` (PR `#2098`: leaderboard & versus động cho 31 ngành hàng), `#2092` (PR `#2099`: extension 31 categories / organizations / 5-star), `#2093` (PR `#2097`: importer Wave E1/E2/E3/E5 brand leakage & `category_id`).
+  - Đang thực thi / review: `#2094` (entity-aware `HeroSearchInspector` & JSON-LD), `#2095` (generalize OpenAPI & UI copy cho 31 ngành hàng), `#2096` (dọn nhánh chết `isItemModelOn` & làm mới `ROADMAP.md`).
 
 Bảng điều phối trực tiếp: [Project #9](https://github.com/orgs/DOS/projects/9).
