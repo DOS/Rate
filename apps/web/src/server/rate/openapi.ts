@@ -2396,14 +2396,14 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Get 4-Tier JReviews Dual-Rating & 5-Criteria Leaderboard rankings',
           description:
-            'Ranks standardized master products within a category (or across all 5 categories). The default `combined` view ranks by the one rating, `rating_score_5` (equal ratings broken by the combined score); other views rank by Verified User score, Expert score, or any of the 5 JReviews sub-criteria (screen, performance, camera, battery, value) with zero affiliate weight.',
+            'Ranks standardized master products within a category (or across all categories). The default `combined` view ranks by the one rating, `rating_score_5` (equal ratings broken by the combined score); other views rank by Verified User score, Expert score, or any of the 5 JReviews sub-criteria (screen, performance, camera, battery, value) with zero affiliate weight.',
           tags: ['Products & Specs'],
           parameters: [
             {
               name: 'category',
               in: 'query',
               description:
-                'Canonical category slug (`smartphones`, `tablets`, `laptops`, `smartwatches`, `earbuds`, or `all`). `cat` is accepted as an alias.',
+                'Canonical category slug (any value in `CanonicalRateCategorySlug`, or `all`). `cat` is accepted as an alias.',
               schema: {
                 type: 'string',
                 enum: [...categorySlugs, 'all'],

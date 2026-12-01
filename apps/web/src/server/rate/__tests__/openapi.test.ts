@@ -121,8 +121,42 @@ async function main() {
     '#/components/schemas/ReviewItem'
   );
 
+  // DOS/Rate#2080: /api/v1/rate/leaderboard docs stay category-agnostic across all canonical slugs.
+  const leaderboardGet = spec.paths['/api/v1/rate/leaderboard']?.get;
+  assert.ok(leaderboardGet, 'GET /api/v1/rate/leaderboard must exist');
+  assert.doesNotMatch(
+    leaderboardGet.description,
+    /5 categories|5 tech categories|[\u2013\u2014]/i,
+    'leaderboard description must not claim only 5 categories or use em/en-dashes'
+  );
+  assert.match(leaderboardGet.description, /across all categories/i);
+
+  const canonicalCategoryEnum = (
+    spec.components.schemas.CanonicalRateCategorySlug as { enum?: unknown }
+  )?.enum;
+  assert.ok(
+    Array.isArray(canonicalCategoryEnum) && canonicalCategoryEnum.length > 5,
+    'CanonicalRateCategorySlug enum must contain all canonical categories'
+  );
+  const leaderboardCategoryParam = leaderboardGet.parameters?.find(
+    (param) => param.name === 'category'
+  );
+  assert.ok(
+    leaderboardCategoryParam,
+    'leaderboard endpoint must declare category query parameter'
+  );
+  assert.deepEqual(leaderboardCategoryParam.schema.enum, [
+    ...(canonicalCategoryEnum as string[]),
+    'all',
+  ]);
+  assert.doesNotMatch(
+    leaderboardCategoryParam.description,
+    /`smartphones`, `tablets`, `laptops`, `smartwatches`, `earbuds`, or `all`|[\u2013\u2014]/,
+    'leaderboard category parameter description must not claim only the 5 tech slugs'
+  );
+
   console.warn(
-    '✅ OpenAPI ReviewItem schema & endpoint references suite passed (#2041)'
+    '✅ OpenAPI ReviewItem schema & endpoint references suite passed (#2041, #2080)'
   );
 }
 
