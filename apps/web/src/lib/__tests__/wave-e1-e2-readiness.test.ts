@@ -3,9 +3,17 @@ import { existsSync, readFileSync } from 'node:fs';
 import Module from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { NextIntlClientProvider, createTranslator } from 'next-intl';
+import {
+  AppRouterContext,
+  type AppRouterInstance,
+} from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
+import { pickClientMessages } from '../client-messages';
 import {
   RATING_CRITERIA_V2_VERSION,
   RATING_CRITERIA_VERSION,
@@ -59,6 +67,7 @@ import {
 import { resolveShareAuditOgDownloadUrl } from '../../components/leaderboard/ProductShareAuditButton';
 import {
   buildCompareJsonProductEntry,
+  buildCompareWatchlistEntries,
   sanitizeComparePriceVnd,
 } from '../../components/compare/CompareWorkspace';
 import {
@@ -86,9 +95,15 @@ import {
   formatWatchlistPrice,
   normalizeWatchlistItem,
 } from '../../components/watchlist/watchlist-store';
-import {
+import WatchlistWorkspace, {
+  buildWatchlistCsvHeaders,
+  buildWatchlistCsvRow,
   buildWatchlistPortfolioMarkdown,
+  computeWatchlistPortfolioStats,
+  formatWatchlistPctSummaryRange,
+  parseWatchlistTargetQueryParam,
   resolveBoundedWatchlistTargetInput,
+  resolveWatchlistCsvCurrencyMode,
   resolveWatchlistDetailHref,
   type WatchlistPortfolioMarkdownTranslator,
 } from '../../components/watchlist/WatchlistWorkspace';
@@ -103,7 +118,6 @@ import {
 } from '../../server/rate/api-handler';
 import { buildRateOpenApiSpec } from '../../server/rate/openapi';
 import type { MasterProduct } from '@repo/shared-data';
-import { createTranslator } from 'next-intl';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const webRoot = join(__dirname, '../../..');
@@ -1158,6 +1172,279 @@ assert.match(
   compareSrcCheck,
   /upsertWatchlistItem\(\{[\s\S]*?currency:\s*pCur/
 );
+
+// 18. DOS/Rate#2109: CompareWorkspace PCT watch-all target math, Watchlist
+// decimal PCT ?target= parsing, PCT portfolio strip, and currency-aware CSV.
+const pctWatchDrafts = buildCompareWatchlistEntries(
+  [pctRatedMaster],
+  '2026-12-01T00:00:00.000Z'
+);
+assert.equal(pctWatchDrafts.length, 1);
+assert.equal(pctWatchDrafts[0]!.currency, 'PCT');
+assert.equal(pctWatchDrafts[0]!.priceWhenAdded, 5.45);
+assert.equal(
+  pctWatchDrafts[0]!.targetPrice,
+  computeWatchlistTargetPrice(5.45, 5, 'PCT'),
+  'CompareWorkspace watch-all must set PCT target -5% below min_price (not minP * 1.05)'
+);
+assert.equal(
+  pctWatchDrafts[0]!.priceWhenAdded <= pctWatchDrafts[0]!.targetPrice,
+  false,
+  'CompareWorkspace PCT watch-all must not trigger immediate false TARGET_REACHED alert'
+);
+
+assert.equal(parseWatchlistTargetQueryParam('6.2', 'PCT'), 6.2);
+assert.equal(parseWatchlistTargetQueryParam('0.5', 'PCT'), 0.5);
+assert.equal(parseWatchlistTargetQueryParam(' 0.01 ', 'PCT'), 0.01);
+assert.equal(
+  parseWatchlistTargetQueryParam('5.15', { categorySlug: 'bank-savings' }),
+  5.15
+);
+assert.equal(parseWatchlistTargetQueryParam('100', 'PCT'), 100);
+for (const invalidPct of [
+  null,
+  '',
+  '0',
+  '0.0',
+  '0.00',
+  '-1.5',
+  '05.2',
+  '.5',
+  '6.255',
+  '100.01',
+  '1e2',
+  '6.2%',
+  'NaN',
+]) {
+  assert.equal(
+    parseWatchlistTargetQueryParam(invalidPct, 'PCT'),
+    null,
+    `PCT target=${String(invalidPct)} must be rejected`
+  );
+}
+assert.equal(
+  parseWatchlistTargetQueryParam('6.2'),
+  null,
+  'Default VND mode must still reject decimal query targets'
+);
+
+const pctItemA = normalizeWatchlistItem({
+  slug: 'vietcombank-online-savings-12m',
+  name: 'Vietcombank Online Savings 12M',
+  brand: 'Vietcombank',
+  categoryPath: '/bank-savings',
+  currency: 'PCT',
+  thumbnail: null,
+  priceWhenAdded: 5.45,
+  targetPrice: 5.18,
+  addedAt: '2026-12-01T00:00:00.000Z',
+});
+const pctItemB = normalizeWatchlistItem({
+  slug: 'techcombank-online-savings-12m',
+  name: 'Techcombank Online Savings 12M',
+  brand: 'Techcombank',
+  categoryPath: '/bank-savings',
+  currency: 'PCT',
+  thumbnail: null,
+  priceWhenAdded: 6.2,
+  targetPrice: 5.89,
+  addedAt: '2026-12-01T00:00:00.000Z',
+});
+const vndWatchItem = normalizeWatchlistItem({
+  slug: 'iphone-16',
+  name: 'iPhone 16',
+  brand: 'Apple',
+  categoryPath: '/smartphones',
+  currency: 'VND',
+  thumbnail: null,
+  priceWhenAdded: 20_000_000,
+  targetPrice: 19_000_000,
+  addedAt: '2026-12-01T00:00:00.000Z',
+});
+const pctMasterB = {
+  ...pctRatedMaster,
+  id: 'pct-tcb',
+  slug: pctItemB.slug,
+  name: pctItemB.name,
+  brand: pctItemB.brand,
+  min_price: 6.2,
+  max_price: 6.5,
+  rating_score: 4.4,
+} as unknown as MasterProduct;
+const vndMaster = {
+  ...pctRatedMaster,
+  id: 'vnd-iphone',
+  slug: vndWatchItem.slug,
+  name: vndWatchItem.name,
+  brand: vndWatchItem.brand,
+  min_price: 20_000_000,
+  max_price: 21_500_000,
+  rating_score: 4.8,
+  metadata: { category_slug: 'smartphones' },
+} as unknown as MasterProduct;
+const watchlistProductMap = new Map<string, MasterProduct>([
+  [pctRatedMaster.slug, pctRatedMaster],
+  [pctMasterB.slug, pctMasterB],
+  [vndMaster.slug, vndMaster],
+]);
+
+assert.equal(
+  resolveWatchlistCsvCurrencyMode([vndWatchItem], watchlistProductMap),
+  'VND'
+);
+assert.equal(
+  resolveWatchlistCsvCurrencyMode([pctItemA, pctItemB], watchlistProductMap),
+  'PCT'
+);
+assert.equal(
+  resolveWatchlistCsvCurrencyMode(
+    [pctItemA, vndWatchItem],
+    watchlistProductMap
+  ),
+  'MIXED'
+);
+
+const wlVndHeaders = buildWatchlistCsvHeaders('VND');
+assert.equal(wlVndHeaders[4], 'Current Lowest Price (VND)');
+assert.equal(wlVndHeaders[5], 'Target Price (VND)');
+assert.equal(wlVndHeaders[6], 'Price Spread 10-Platform (VND)');
+assert.equal(wlVndHeaders[wlVndHeaders.length - 1], 'PriceCurrency');
+
+const wlPctHeaders = buildWatchlistCsvHeaders('PCT');
+assert.equal(wlPctHeaders[4], 'Current Lowest Price (PCT)');
+assert.equal(wlPctHeaders[5], 'Target Price (PCT)');
+assert.equal(wlPctHeaders[6], 'Price Spread 10-Platform (PCT)');
+assert.equal(wlPctHeaders[wlPctHeaders.length - 1], 'PriceCurrency');
+assert.ok(
+  wlPctHeaders.every((h) => !h.includes('(VND)')),
+  'PCT watchlist CSV headers must not label PCT columns as (VND)'
+);
+
+const wlMixedHeaders = buildWatchlistCsvHeaders('MIXED');
+assert.equal(wlMixedHeaders[4], 'Current Lowest Price');
+assert.equal(wlMixedHeaders[5], 'Target Price');
+assert.equal(wlMixedHeaders[6], 'Price Spread 10-Platform');
+assert.equal(wlMixedHeaders[wlMixedHeaders.length - 1], 'PriceCurrency');
+
+const pctCsvRow = buildWatchlistCsvRow({
+  item: pctItemA,
+  liveProd: pctRatedMaster,
+  radarSignal: EMPTY_RADAR_SIGNAL,
+});
+assert.equal(pctCsvRow[4], '5.45');
+assert.equal(pctCsvRow[5], '5.18');
+assert.equal(pctCsvRow[pctCsvRow.length - 1], 'PCT');
+
+const pctOnlyStats = computeWatchlistPortfolioStats(
+  [pctItemA, pctItemB],
+  watchlistProductMap,
+  {}
+);
+assert.equal(pctOnlyStats.vndItemCount, 0);
+assert.equal(pctOnlyStats.pctItemCount, 2);
+assert.equal(pctOnlyStats.pctMinMin, 5.45);
+assert.equal(pctOnlyStats.pctMinMax, 6.2);
+assert.equal(pctOnlyStats.pctTargetMin, 5.18);
+assert.equal(pctOnlyStats.pctTargetMax, 5.89);
+assert.equal(
+  formatWatchlistPctSummaryRange(
+    pctOnlyStats.pctMinMin,
+    pctOnlyStats.pctMinMax,
+    'en'
+  ),
+  '5.45% - 6.2%/yr'
+);
+
+const mixedStats = computeWatchlistPortfolioStats(
+  [pctItemA, vndWatchItem],
+  watchlistProductMap,
+  {}
+);
+assert.equal(mixedStats.vndItemCount, 1);
+assert.equal(mixedStats.pctItemCount, 1);
+assert.equal(mixedStats.totalMinVnd, 20_000_000);
+assert.equal(mixedStats.totalTargetVnd, 19_000_000);
+
+const stubRouter = {
+  push: () => {},
+  replace: () => {},
+  refresh: () => {},
+  prefetch: async () => {},
+  back: () => {},
+  forward: () => {},
+} as unknown as AppRouterInstance;
+const IntlProvider = NextIntlClientProvider as React.ComponentType<{
+  locale: string;
+  messages: Record<string, unknown>;
+  timeZone: string;
+  children?: React.ReactNode;
+}>;
+const localeMap = {
+  vi: viMessages,
+  en: enMessages,
+  cs: csMessages,
+} as const;
+for (const locale of ['vi', 'en', 'cs'] as const) {
+  const fullMsgs = localeMap[locale] as unknown as Record<string, unknown>;
+  const wlMsgs = pickClientMessages(fullMsgs, 'watchlist');
+  const pctOnlyHtml = renderToStaticMarkup(
+    React.createElement(
+      AppRouterContext.Provider,
+      { value: stubRouter },
+      React.createElement(
+        IntlProvider,
+        { locale, messages: wlMsgs, timeZone: 'Asia/Ho_Chi_Minh' },
+        React.createElement(WatchlistWorkspace, {
+          catalogProducts: [pctRatedMaster, pctMasterB],
+          locale,
+          initialItems: [pctItemA, pctItemB],
+        })
+      )
+    )
+  );
+  const stripStart = pctOnlyHtml.indexOf(
+    'data-testid="watchlist-portfolio-strip"'
+  );
+  assert.ok(stripStart > -1, `${locale}: PCT portfolio strip must render`);
+  const stripSnippet = pctOnlyHtml.slice(stripStart, stripStart + 1600);
+  assert.equal(
+    stripSnippet.includes('0 ₫'),
+    false,
+    `${locale}: PCT-only portfolio strip must not render 0 VND`
+  );
+  assert.ok(
+    stripSnippet.includes('data-testid="watchlist-pct-current-summary"'),
+    `${locale}: PCT-only portfolio strip must render PCT current summary`
+  );
+  assert.ok(
+    stripSnippet.includes('data-testid="watchlist-pct-target-summary"'),
+    `${locale}: PCT-only portfolio strip must render PCT target summary`
+  );
+
+  const mixedHtml = renderToStaticMarkup(
+    React.createElement(
+      AppRouterContext.Provider,
+      { value: stubRouter },
+      React.createElement(
+        IntlProvider,
+        { locale, messages: wlMsgs, timeZone: 'Asia/Ho_Chi_Minh' },
+        React.createElement(WatchlistWorkspace, {
+          catalogProducts: [pctRatedMaster, vndMaster],
+          locale,
+          initialItems: [pctItemA, vndWatchItem],
+        })
+      )
+    )
+  );
+  assert.ok(
+    mixedHtml.includes('data-testid="watchlist-pct-current-summary"'),
+    `${locale}: mixed VND+PCT portfolio strip must include PCT summary`
+  );
+  assert.ok(
+    mixedHtml.includes('20'),
+    `${locale}: mixed VND+PCT portfolio strip must render VND totals`
+  );
+}
 
 runAsyncReadinessChecks()
   .then(() => {
