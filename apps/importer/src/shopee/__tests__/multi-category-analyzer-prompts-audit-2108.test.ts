@@ -107,6 +107,12 @@ describe('DOS/Rate#2108 multi-category review analyzer & AI batch prompt', () =>
         comment: 'Giao hàng thông báo nhanh, ban quản lý xử lý phản ánh cư dân nhiệt tình.',
         context: { entityType: 'organization', categorySlug: 'property-management' },
       },
+      {
+        label: 'chains',
+        comment:
+          'Giao hàng nhanh, các chi nhánh phục vụ đồng đều và chính sách bảo hành đổi trả minh bạch.',
+        context: { entityType: 'organization', categorySlug: 'chains' },
+      },
     ];
 
     for (const tc of cases) {
@@ -488,5 +494,210 @@ describe('DOS/Rate#2108 ArenaSpecSyncer category-aware spec group audit', () => 
         populatedGroups: 6,
       },
     ]);
+  });
+});
+
+describe('DOS/Rate#2121 chains organization category parity in AiReviewAnalyzer', () => {
+  it('preserves substantive chains reviews mentioning delivery while filtering courier-only comments', () => {
+    const substantiveComments = [
+      'Giao hàng nhanh, nhân viên tư vấn tại chi nhánh nhiệt tình và giá niêm yết minh bạch.',
+      'Đóng gói kỹ, chính sách bảo hành đổi trả toàn hệ thống rõ ràng, hậu mãi chu đáo.',
+      'Đi nhiều cơ sở thấy độ đồng đều tốt, không gian cửa hàng sạch sẽ, bãi xe thuận tiện.',
+      'Đặt online giao tận nơi, thái độ nhân viên quầy thu ngân nhanh gọn, tích điểm hội viên tiện.',
+      'Fast delivery, wide branch network, transparent pricing, and helpful staff after-sales.',
+      'Shipping took two days, consistent store experience across outlets and smooth refund policy.',
+    ];
+    const contexts: ShippingCommentContext[] = [
+      { entityType: 'organization', categorySlug: 'chains' },
+      { categorySlug: 'chains' },
+      { entityType: 'organization' },
+    ];
+
+    for (const ctx of contexts) {
+      for (const comment of substantiveComments) {
+        assert.equal(
+          isShippingOnlyComment(comment, ctx),
+          false,
+          `chains substantive comment should be kept for ${JSON.stringify(ctx)}: ${comment}`
+        );
+      }
+    }
+
+    const courierOnlyComments = [
+      'Giao hàng miễn phí, đóng gói cẩn thận.',
+      'Giao hàng nhanh, shipper thân thiện, đóng gói cẩn thận.',
+      'Giao hàng chậm, đóng gói sơ sài làm hộp bị móp.',
+      'Giao hàng nhanh, đánh giá 5 sao, đóng gói cẩn thận.',
+      'Đóng gói kỹ, giá như giao nhanh hơn.',
+      'Phí ship giá rẻ, giao hàng nhanh.',
+      'Nhân viên giao hàng nhiệt tình, đóng gói kỹ.',
+      'Kỹ thuật viên giao hàng nhanh, đóng gói cẩn thận.',
+      'Shipper giao hàng thái độ tốt, bọc kỹ.',
+      'Dịch vụ giao hàng nhanh, shipper gọi trước khi giao.',
+      'Phục vụ giao hàng tốt, bọc chống sốc cẩn thận.',
+      'Đơn vị vận chuyển giao hàng lâu, giá ship cao.',
+      'Shipping was fast and packaging was careful.',
+      'Shipping staff was fast and packaging was careful.',
+    ];
+
+    const chainsContexts: ShippingCommentContext[] = [
+      { entityType: 'organization', categorySlug: 'chains' },
+      { categorySlug: 'chains' },
+    ];
+    for (const ctx of chainsContexts) {
+      for (const comment of courierOnlyComments) {
+        assert.equal(
+          isShippingOnlyComment(comment, ctx),
+          true,
+          `chains courier-only comment must remain shipping-only for ${JSON.stringify(ctx)}: ${comment}`
+        );
+      }
+    }
+
+    for (const comment of [
+      'Giao hàng miễn phí, đóng gói cẩn thận.',
+      'Giao hàng nhanh, shipper thân thiện, đóng gói cẩn thận.',
+      'Giao hàng nhanh, đánh giá 5 sao, đóng gói cẩn thận.',
+      'Shipper giao hàng thái độ tốt, bọc kỹ.',
+      'Shipping staff was fast and packaging was careful.',
+    ]) {
+      assert.equal(
+        isShippingOnlyComment(comment, { entityType: 'organization' }),
+        true,
+        `organization fallback courier-only comment must remain shipping-only: ${comment}`
+      );
+    }
+  });
+
+  it('routes assessReview6Axes cleanly for chains without phone hardware aspect leakage', () => {
+    const chainReviewWithTechWords = assessReview6Axes(
+      {
+        id: 'chain-1',
+        rating_star: 5,
+        comment:
+          'Giao hàng nhanh, màn hình tra cứu giá tại showroom rõ nét, loa gọi số quầy thu ngân ổn, nhân viên tư vấn pin và cam kết bảo hành đổi trả rất kỹ.',
+        author_name: 'Minh',
+      },
+      { categorySlug: 'chains' }
+    );
+
+    assert.equal(chainReviewWithTechWords.aspects.battery, undefined);
+    assert.equal(chainReviewWithTechWords.aspects.display, undefined);
+    assert.equal(chainReviewWithTechWords.aspects.camera, undefined);
+    assert.equal(chainReviewWithTechWords.aspects.audio, undefined);
+    assert.equal(chainReviewWithTechWords.aspects.performance, undefined);
+    assert.equal(chainReviewWithTechWords.aspects.shipping?.routesTo, 'merchant');
+    assert.equal(chainReviewWithTechWords.aspects.domain?.routesTo, 'product');
+    assert.equal(chainReviewWithTechWords.breakdown.gate, 1);
+    assert.equal(chainReviewWithTechWords.breakdown.context, 1);
+    assert.ok(chainReviewWithTechWords.breakdown.weight > 0);
+
+    const chainCourierOnly = assessReview6Axes(
+      {
+        id: 'chain-ship-only',
+        rating_star: 5,
+        comment: 'Giao hàng miễn phí, đóng gói cẩn thận.',
+        author_name: 'Lan',
+      },
+      { entityType: 'organization', categorySlug: 'chains' }
+    );
+
+    assert.equal(chainCourierOnly.aspects.shipping?.routesTo, 'merchant');
+    assert.equal(chainCourierOnly.aspects.domain, undefined);
+    assert.equal(chainCourierOnly.breakdown.context, 0);
+    assert.equal(chainCourierOnly.breakdown.weight, 0);
+  });
+
+  it('keeps courier-only chains reviews excluded and passes chains context in refineBatchWithAi', async () => {
+    let capturedUser: Record<string, unknown> = {};
+
+    const server = http.createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+        let body = '';
+        req.on('data', chunk => {
+          body += chunk;
+        });
+        req.on('end', () => {
+          const payload = JSON.parse(body) as {
+            messages: Array<{ role: string; content: string }>;
+          };
+          capturedUser = JSON.parse(payload.messages[1]?.content ?? '{}') as Record<
+            string,
+            unknown
+          >;
+          const reviews = (capturedUser.reviews as Array<{ review_id: string }>) ?? [];
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      reviews: reviews.map(r => ({
+                        review_id: r.review_id,
+                        flag_category: 'authentic',
+                        verdict: 'authentic',
+                        fake_probability: 0.05,
+                        reason: 'Đánh giá trải nghiệm chuỗi cửa hàng.',
+                      })),
+                      pros: ['Chi nhánh đồng đều, bảo hành minh bạch'],
+                      cons: [],
+                      ai_summary:
+                        'Khách hàng đánh giá tốt chính sách đổi trả và thái độ nhân viên.',
+                    }),
+                  },
+                },
+              ],
+            })
+          );
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as { port: number }).port;
+
+    try {
+      const analyzer = new AiReviewAnalyzer({
+        provider: 'dos-ai',
+        apiKey: 'test-key',
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        model: 'qwen-3.6-27b',
+      });
+      const { results } = await analyzer.analyzeReviews(
+        [
+          {
+            id: 'chain-keep',
+            author_name: 'Hung',
+            rating_star: 5,
+            comment: 'Giao hàng nhanh, nhân viên chi nhánh tư vấn tốt và đổi trả dễ.',
+          },
+          {
+            id: 'chain-drop',
+            author_name: 'Hoa',
+            rating_star: 5,
+            comment: 'Giao hàng miễn phí, đóng gói cẩn thận.',
+          },
+        ],
+        {
+          entityName: 'The Gioi Di Dong',
+          entityType: 'organization',
+          categorySlug: 'chains',
+          platform: 'rate',
+        }
+      );
+
+      assert.equal(capturedUser.category_slug, 'chains');
+      assert.equal(capturedUser.entity_type, 'organization');
+      assert.equal(results[0]?.include_in_rating, true);
+      assert.ok((results[0]?.helpfulness_weight ?? 0) > 0);
+      assert.equal(results[1]?.include_in_rating, false);
+      assert.equal(results[1]?.helpfulness_weight, 0);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
 });
