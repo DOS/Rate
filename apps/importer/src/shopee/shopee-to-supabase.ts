@@ -21,6 +21,7 @@ import {
 import {
   isAccessoryTitle,
   NonNewListingError,
+  ORGANIZATION_CATEGORY_SLUGS,
   ProductNormalizer,
   UnkeyableProductTitleError,
   SERVICE_CATEGORY_SLUGS,
@@ -305,7 +306,7 @@ export function normalizeScrapedProductPrices(
   product: Omit<ValidatedScrapedProduct, 'currency'> & {
     currency?: string;
     categorySlug?: string;
-    entityType?: 'product' | 'service' | 'place';
+    entityType?: 'product' | 'service' | 'place' | 'organization';
   }
 ): ValidatedScrapedProduct {
   if (!product || typeof product !== 'object' || Array.isArray(product)) {
@@ -737,19 +738,29 @@ export class ShopeeIngestionPipeline {
     // before any category lookup or DB write. With a masterIdHint whose row is gone,
     // the matcher throws after the merchant upsert instead.
     const candidate = this.normalizer.normalize(product);
-    const resolvedEntityType: 'product' | 'service' | 'place' =
+    const resolvedEntityType: 'product' | 'service' | 'place' | 'organization' =
       candidate.entity_type ??
       (SERVICE_CATEGORY_SLUGS.has(candidate.category_slug)
         ? 'service'
         : PLACE_CATEGORY_SLUGS.has(candidate.category_slug)
           ? 'place'
-          : 'product');
-    if (resolvedEntityType !== 'place' && product.priceMin <= 0) {
+          : ORGANIZATION_CATEGORY_SLUGS.has(candidate.category_slug)
+            ? 'organization'
+            : 'product');
+    if (
+      resolvedEntityType !== 'place' &&
+      resolvedEntityType !== 'organization' &&
+      product.priceMin <= 0
+    ) {
       throw new Error(
         `Cannot ingest unpriced or out-of-bounds product listing (priceMin=${product.priceMin})`
       );
     }
-    if (WAVE_E3_CATEGORY_SLUGS.has(candidate.category_slug) || resolvedEntityType === 'place') {
+    if (
+      WAVE_E3_CATEGORY_SLUGS.has(candidate.category_slug) ||
+      resolvedEntityType === 'place' ||
+      resolvedEntityType === 'organization'
+    ) {
       const minListingFloor = minimumListingPriceVnd([product.title, product.url], {
         categorySlug: candidate.category_slug,
         entityType: resolvedEntityType,

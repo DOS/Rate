@@ -337,6 +337,10 @@ function buildBaseRateOpenApiSpec(
     'monitors',
     'cameras',
     'vps-hosting',
+    'real-estate-projects',
+    'real-estate-developers',
+    'real-estate-contractors',
+    'property-management',
   ];
   const supportedPlatforms = Object.keys(EXTENSION_CAPABILITY_MATRIX);
 
@@ -2672,7 +2676,7 @@ function buildBaseRateOpenApiSpec(
           type: 'string',
           enum: categorySlugs,
           description:
-            '27 canonical product, service, and place categories on Rate.vn.',
+            '31 canonical product, service, place, and organization categories on Rate.vn.',
         },
         PriceVerdictLevel: {
           type: 'string',

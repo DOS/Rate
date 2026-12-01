@@ -307,6 +307,8 @@ export interface MasterProductFilterParams {
   categorySlug?: string;
   brand?: string;
   brands?: string[];
+  /** Restrict results to master_products whose item_id is in this set (Related-Item facet filters, #2082). */
+  itemIds?: string[];
   search?: string;
   minPrice?: number;
   maxPrice?: number;
@@ -541,10 +543,25 @@ export async function getMasterProducts(
     ? cleanCategorySlug
     : null;
 
+  const hasItemIdsFilter = Array.isArray(params?.itemIds);
+  const cleanedItemIds = hasItemIdsFilter
+    ? Array.from(
+        new Set(
+          (params?.itemIds ?? [])
+            .map((id) => sanitizeRateEntityId(id).toLowerCase())
+            .filter(Boolean)
+        )
+      )
+    : [];
+  if (hasItemIdsFilter && cleanedItemIds.length === 0) {
+    return [];
+  }
+
   // Audit C1: Prefer server-side SQL RPC `search_master_products` when deployed.
   // Every filter defaults to NULL in SQL, so an omitted (undefined) filter is
-  // the same as passing null.
-  {
+  // the same as passing null. Skip RPC when `itemIds` is set (related-item
+  // facet filter) so pagination runs on the filtered item set cleanly (#2082).
+  if (!hasItemIdsFilter) {
     // The slug map is read alongside the RPC, not after it: one round trip
     // less on a cold instance (DOS/Rate#1353). It never rejects.
     const categorySlugMapRead = timeStep('slug-map', getCategorySlugMap);
@@ -597,6 +614,7 @@ export async function getMasterProducts(
   // filters allow, then pages in JS (DOS/Rate#482, #510).
   const hasMultiBrands = cleanedMultiBrands.length > 0;
   const needsJsFilter = Boolean(
+    hasItemIdsFilter ||
     hasMultiBrands ||
     cleanSearch.length > 0 ||
     (typeof params?.minRating === 'number' && params.minRating > 0) ||
@@ -694,6 +712,19 @@ export async function getMasterProducts(
       throw new RateDataUnavailableError('master_products', error);
     }
     items = ((data as MasterProduct[]) || []).slice();
+  }
+
+  // Related-item filter (DOS/Rate#2082)
+  if (hasItemIdsFilter) {
+    const allowedItemIds = new Set(cleanedItemIds);
+    items = items.filter((item) => {
+      const rawItemId = (item as MasterProduct & { item_id?: string | null })
+        .item_id;
+      return (
+        typeof rawItemId === 'string' &&
+        allowedItemIds.has(rawItemId.trim().toLowerCase())
+      );
+    });
   }
 
   // Multi-brand case-insensitive filter
@@ -1827,6 +1858,70 @@ async function getListingIdsForMaster(
   return rows.map((row) => row.id);
 }
 
+const ITEM_DIRECT_REVIEW_MISSING_SCHEMA_CODES: ReadonlySet<string> = new Set([
+  '42883',
+  '42P01',
+  '42703',
+  'PGRST200',
+  'PGRST202',
+  'PGRST204',
+  'PGRST205',
+]);
+
+const ITEM_DIRECT_UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isItemDirectReviewMissingSchemaError(
+  error: { code?: unknown } | null | undefined
+): boolean {
+  return (
+    typeof error?.code === 'string' &&
+    ITEM_DIRECT_REVIEW_MISSING_SCHEMA_CODES.has(error.code)
+  );
+}
+
+function sanitizeOptionalItemUuid(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw
+    .replace(/\p{Cc}+/gu, '')
+    .trim()
+    .toLowerCase();
+  if (
+    !ITEM_DIRECT_UUID_REGEX.test(cleaned) ||
+    /^0+$/.test(cleaned.replace(/-/g, ''))
+  ) {
+    return null;
+  }
+  return cleaned;
+}
+
+/**
+ * Resolves the parent `rate.items.id` linked to a master product so item-direct
+ * community reviews (`reviews.product_id IS NULL AND reviews.item_id = item.id`)
+ * load cleanly for organizations and places without retail listings (`DOS/Rate#2082`).
+ * Degrades cleanly to `null` when `master_products.item_id` is absent.
+ */
+async function getItemIdForMaster(
+  masterId: string,
+  label: string
+): Promise<string | null> {
+  const cleanMasterId = sanitizeRateEntityId(masterId);
+  if (!cleanMasterId) return null;
+  const { data, error } = await untypedRate()
+    .from('master_products')
+    .select('item_id')
+    .eq('id', cleanMasterId)
+    .maybeSingle();
+  if (error) {
+    if (isItemDirectReviewMissingSchemaError(error)) {
+      return null;
+    }
+    throw new RateDataUnavailableError(label, error);
+  }
+  if (!data || typeof data !== 'object') return null;
+  return sanitizeOptionalItemUuid((data as Record<string, unknown>).item_id);
+}
+
 export function resolveIncludeInRating(
   rawInclude: unknown,
   flagCategory: ReviewFlagCategory,
@@ -2036,7 +2131,8 @@ async function readReviewChunkBatch(
   perChunkLimit: number,
   cursor: ReviewKeysetCursor | null,
   includeCount: boolean,
-  star: ReviewStarTier | null = null
+  star: ReviewStarTier | null = null,
+  itemId: string | null = null
 ): Promise<{
   rows: RawReviewRow[];
   truncatedChunkLasts: RawReviewRow[];
@@ -2082,6 +2178,50 @@ async function readReviewChunkBatch(
     }
   }
 
+  // Item-direct community reviews (`product_id IS NULL, item_id = item.id`),
+  // degrading cleanly when `reviews.item_id` has not been migrated yet (#2082).
+  if (itemId) {
+    let itemQuery = (
+      includeCount
+        ? supabase.from('reviews').select(REVIEW_SELECT, { count: 'exact' })
+        : supabase.from('reviews').select(REVIEW_SELECT)
+    )
+      .is('product_id', null)
+      .filter('item_id', 'eq', itemId)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(perChunkLimit);
+    if (star !== null) {
+      itemQuery = itemQuery.eq('rating_star', star);
+    }
+    if (cursor) {
+      const quotedCreatedAt = quotePostgrestFilterLiteral(cursor.createdAt);
+      itemQuery = itemQuery.or(
+        `created_at.lt.${quotedCreatedAt},and(created_at.eq.${quotedCreatedAt},id.lt.${cursor.id})`
+      );
+    }
+    const { data, error, count } = await itemQuery;
+    if (error) {
+      if (!isItemDirectReviewMissingSchemaError(error)) {
+        throw new RateDataUnavailableError(label, error);
+      }
+    } else {
+      const itemRows = (data as unknown as RawReviewRow[]) ?? [];
+      rows.push(...itemRows);
+      if (itemRows.length >= perChunkLimit) {
+        const last = itemRows[itemRows.length - 1];
+        if (last) truncatedChunkLasts.push(last);
+      }
+      if (includeCount) {
+        if (typeof count === 'number' && Number.isFinite(count)) {
+          countSum += count;
+        } else {
+          allChunksHaveCount = false;
+        }
+      }
+    }
+  }
+
   return {
     rows,
     truncatedChunkLasts,
@@ -2093,7 +2233,8 @@ async function countMasterProductReviews(
   supabase: RateSchemaClient,
   productIds: readonly string[],
   label: string,
-  star: ReviewStarTier | null = null
+  star: ReviewStarTier | null = null,
+  itemId: string | null = null
 ): Promise<number | null> {
   let countSum = 0;
   for (let i = 0; i < productIds.length; i += IN_FILTER_CHUNK_SIZE) {
@@ -2112,21 +2253,41 @@ async function countMasterProductReviews(
     }
     countSum += count;
   }
+  if (itemId) {
+    let itemQuery = supabase
+      .from('reviews')
+      .select('id', { count: 'exact', head: true })
+      .is('product_id', null)
+      .filter('item_id', 'eq', itemId);
+    if (star !== null) {
+      itemQuery = itemQuery.eq('rating_star', star);
+    }
+    const { error, count } = await itemQuery;
+    if (error) {
+      if (!isItemDirectReviewMissingSchemaError(error)) {
+        throw new RateDataUnavailableError(label, error);
+      }
+    } else if (typeof count === 'number' && Number.isFinite(count)) {
+      countSum += count;
+    } else {
+      return null;
+    }
+  }
   return countSum;
 }
 
 /**
  * Fetches exact DB-wide review counts per star tier (1..5) and total across
- * all listings clustered under a master product.
+ * all listings clustered under a master product plus item-direct community reviews.
  */
 export async function getMasterProductReviewStarCounts(
   masterId: string
 ): Promise<ReviewStarCounts> {
-  const productIds = await getListingIdsForMaster(
-    masterId,
-    `listings for master ${masterId}`
-  );
-  if (productIds.length === 0) {
+  const [productIds, itemId] = await Promise.all([
+    getListingIdsForMaster(masterId, `listings for master ${masterId}`),
+    getItemIdForMaster(masterId, `item id for master ${masterId}`),
+  ]);
+  if (productIds.length === 0 && !itemId) {
     return { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, total: 0 };
   }
   const supabase = getRateClient();
@@ -2138,7 +2299,8 @@ export async function getMasterProductReviewStarCounts(
         supabase,
         productIds,
         label,
-        star
+        star,
+        itemId
       );
       return [star, count ?? 0] as const;
     })
@@ -2195,11 +2357,11 @@ export async function getMasterProductReviewsPage(
       ? Math.floor(rawTotalHint)
       : null;
 
-  const productIds = await getListingIdsForMaster(
-    masterId,
-    `listings for master ${masterId}`
-  );
-  if (productIds.length === 0) {
+  const [productIds, itemId] = await Promise.all([
+    getListingIdsForMaster(masterId, `listings for master ${masterId}`),
+    getItemIdForMaster(masterId, `item id for master ${masterId}`),
+  ]);
+  if (productIds.length === 0 && !itemId) {
     return { reviews: [], nextCursor: null, hasMore: false, totalCount: 0 };
   }
   const supabase = getRateClient();
@@ -2213,7 +2375,8 @@ export async function getMasterProductReviewsPage(
       limit + 1,
       initialCursor,
       !initialCursor,
-      star
+      star,
+      itemId
     );
     const seen = new Set<string>();
     const filtered: RawReviewRow[] = [];
@@ -2233,7 +2396,13 @@ export async function getMasterProductReviewsPage(
         : null;
     const totalCount = initialCursor
       ? (totalCountHint ??
-        (await countMasterProductReviews(supabase, productIds, label, star)) ??
+        (await countMasterProductReviews(
+          supabase,
+          productIds,
+          label,
+          star,
+          itemId
+        )) ??
         reviews.length)
       : (exactCount ?? filtered.length);
 
@@ -2267,7 +2436,8 @@ export async function getMasterProductReviewsPage(
         batchLimit,
         batchCursor,
         batchesRun === 0 && !initialCursor,
-        star
+        star,
+        itemId
       );
     const batchRows: RawReviewRow[] = [];
     const batchRowIds = new Set<string>();
@@ -2326,7 +2496,13 @@ export async function getMasterProductReviewsPage(
       : null;
   const totalCount = initialCursor
     ? (totalCountHint ??
-      (await countMasterProductReviews(supabase, productIds, label, star)) ??
+      (await countMasterProductReviews(
+        supabase,
+        productIds,
+        label,
+        star,
+        itemId
+      )) ??
       reviews.length)
     : (firstBatchExactCount ?? firstBatchRawCount);
 

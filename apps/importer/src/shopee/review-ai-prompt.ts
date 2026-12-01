@@ -93,6 +93,10 @@ export function aiCategoryOpen(slug: string | null | undefined): slug is string 
     slug !== 'internet-telecom' &&
     slug !== 'credit-cards' &&
     slug !== 'vps-hosting' &&
+    slug !== 'real-estate-projects' &&
+    slug !== 'real-estate-developers' &&
+    slug !== 'real-estate-contractors' &&
+    slug !== 'property-management' &&
     hasRatingCriteria(slug)
   );
 }

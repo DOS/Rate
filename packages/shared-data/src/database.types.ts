@@ -267,6 +267,76 @@ export type Database = {
         };
         Relationships: [];
       };
+      item_relations: {
+        Row: {
+          confidence: number | null;
+          created_at: string;
+          id: string;
+          is_primary: boolean;
+          metadata: Json;
+          phase_or_scope: string | null;
+          relation_type: string;
+          role_label: string | null;
+          sort_order: number;
+          source_item_id: string;
+          source_url: string | null;
+          status: string;
+          target_item_id: string;
+          updated_at: string;
+        };
+        Insert: {
+          confidence?: number | null;
+          created_at?: string;
+          id?: string;
+          is_primary?: boolean;
+          metadata?: Json;
+          phase_or_scope?: string | null;
+          relation_type: string;
+          role_label?: string | null;
+          sort_order?: number;
+          source_item_id: string;
+          source_url?: string | null;
+          status?: string;
+          target_item_id: string;
+          updated_at?: string;
+        };
+        Update: {
+          confidence?: number | null;
+          created_at?: string;
+          id?: string;
+          is_primary?: boolean;
+          metadata?: Json;
+          phase_or_scope?: string | null;
+          relation_type?: string;
+          role_label?: string | null;
+          sort_order?: number;
+          source_item_id?: string;
+          source_url?: string | null;
+          status?: string;
+          target_item_id?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'item_relations_relation_type_fkey';
+            columns: ['relation_type'];
+            referencedRelation: 'relation_types';
+            referencedColumns: ['code'];
+          },
+          {
+            foreignKeyName: 'item_relations_source_item_id_fkey';
+            columns: ['source_item_id'];
+            referencedRelation: 'items';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'item_relations_target_item_id_fkey';
+            columns: ['target_item_id'];
+            referencedRelation: 'items';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
       items: {
         Row: {
           authentic_review_count: number;
@@ -1119,6 +1189,45 @@ export type Database = {
         };
         Relationships: [];
       };
+      relation_types: {
+        Row: {
+          allowed_source_categories: string[];
+          allowed_target_categories: string[];
+          code: string;
+          created_at: string;
+          display_order: number;
+          forward_label_en: string;
+          forward_label_vi: string;
+          is_clickable_field: boolean;
+          reverse_label_en: string;
+          reverse_label_vi: string;
+        };
+        Insert: {
+          allowed_source_categories?: string[];
+          allowed_target_categories?: string[];
+          code: string;
+          created_at?: string;
+          display_order?: number;
+          forward_label_en: string;
+          forward_label_vi: string;
+          is_clickable_field?: boolean;
+          reverse_label_en: string;
+          reverse_label_vi: string;
+        };
+        Update: {
+          allowed_source_categories?: string[];
+          allowed_target_categories?: string[];
+          code?: string;
+          created_at?: string;
+          display_order?: number;
+          forward_label_en?: string;
+          forward_label_vi?: string;
+          is_clickable_field?: boolean;
+          reverse_label_en?: string;
+          reverse_label_vi?: string;
+        };
+        Relationships: [];
+      };
       review_ai_batches: {
         Row: {
           cache_read_tokens: number;
@@ -1532,11 +1641,12 @@ export type Database = {
           id: string;
           images: string[] | null;
           is_verified_buyer: boolean | null;
+          item_id: string | null;
           observed_at: string;
           origin: string;
           platform_created_at: string | null;
           platform_review_id: string | null;
-          product_id: string;
+          product_id: string | null;
           rating_exact: number | null;
           rating_star: number;
           report_count: number | null;
@@ -1564,11 +1674,12 @@ export type Database = {
           id?: string;
           images?: string[] | null;
           is_verified_buyer?: boolean | null;
+          item_id?: string | null;
           observed_at?: string;
           origin?: string;
           platform_created_at?: string | null;
           platform_review_id?: string | null;
-          product_id: string;
+          product_id?: string | null;
           rating_exact?: number | null;
           rating_star: number;
           report_count?: number | null;
@@ -1596,11 +1707,12 @@ export type Database = {
           id?: string;
           images?: string[] | null;
           is_verified_buyer?: boolean | null;
+          item_id?: string | null;
           observed_at?: string;
           origin?: string;
           platform_created_at?: string | null;
           platform_review_id?: string | null;
-          product_id?: string;
+          product_id?: string | null;
           rating_exact?: number | null;
           rating_star?: number;
           report_count?: number | null;
@@ -1615,6 +1727,12 @@ export type Database = {
           verdict?: string | null;
         };
         Relationships: [
+          {
+            foreignKeyName: 'fk_reviews_item';
+            columns: ['item_id'];
+            referencedRelation: 'items';
+            referencedColumns: ['id'];
+          },
           {
             foreignKeyName: 'reviews_product_id_fkey';
             columns: ['product_id'];
@@ -1866,6 +1984,11 @@ export type Database = {
           count: number;
         }[];
       };
+      get_category_relation_facets: {
+        Args: { p_category_slug: string };
+        Returns: Json;
+      };
+      get_item_relations: { Args: { p_item_id: string }; Returns: Json };
       heartbeat_crawl_job: {
         Args: { p_claim_token: string; p_extend?: string; p_id: string };
         Returns: boolean;
@@ -2010,6 +2133,10 @@ export type Database = {
           p_source?: string;
         };
         Returns: string;
+      };
+      refresh_item_criteria_summaries: {
+        Args: { p_items: string[] };
+        Returns: undefined;
       };
       refresh_item_criteria_summary: {
         Args: { p_item_id: string; p_skip_item_lock?: boolean };

@@ -1278,6 +1278,10 @@ async function testSpecMatchesBodies() {
     'monitors',
     'cameras',
     'vps-hosting',
+    'real-estate-projects',
+    'real-estate-developers',
+    'real-estate-contractors',
+    'property-management',
     'all',
   ]);
   assert.equal(productCategoryParam.schema.default, 'smartphones');

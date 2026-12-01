@@ -46,7 +46,8 @@ export interface SpecFeatureOption {
 
 export interface CategoryFilterSchema {
   categorySlug: string;
-  directorySlug: 'tech_electronics' | 'services' | 'retail' | 'places';
+  directorySlug:
+    'tech_electronics' | 'services' | 'retail' | 'places' | 'organizations';
   directoryName: string;
   categoryTitle: string;
   categorySubtitle: string;
@@ -1293,6 +1294,118 @@ export const CATEGORY_FILTER_SCHEMAS: Record<string, CategoryFilterSchema> = {
     ],
     featureCheckboxes: [],
   },
+
+  'real-estate-projects': {
+    categorySlug: 'real-estate-projects',
+    directorySlug: 'places',
+    directoryName: 'Địa điểm & Bất động sản',
+    categoryTitle: 'Dự án bất động sản',
+    categorySubtitle:
+      'Đánh giá dự án chung cư, khu đô thị theo chất lượng xây dựng, pháp lý, tiến độ và đơn vị phát triển',
+    searchPlaceholder:
+      'Tìm dự án, quận/huyện, chủ đầu tư (VD: Vinhomes Grand Park, The Global City)...',
+    defaultBrands: [
+      'Vinhomes',
+      'Masterise Homes',
+      'Nam Long',
+      'Khang Điền',
+      'Ecopark',
+      'Phú Mỹ Hưng',
+    ],
+    ramOptionsGb: [],
+    storageOptionsGb: [],
+    priceRangeMillion: {
+      min: 0,
+      max: 0,
+      step: 1,
+    },
+    pricePresets: [],
+    featureCheckboxes: [],
+  },
+
+  'real-estate-developers': {
+    categorySlug: 'real-estate-developers',
+    directorySlug: 'organizations',
+    directoryName: 'Doanh nghiệp & Tổ chức',
+    categoryTitle: 'Chủ đầu tư bất động sản',
+    categorySubtitle:
+      'Xếp hạng chủ đầu tư theo lịch sử pháp lý, tiến độ bàn giao, chất lượng thực tế và hậu mãi',
+    searchPlaceholder:
+      'Tìm chủ đầu tư (VD: Vinhomes, Masterise Homes, Nam Long, Khang Điền)...',
+    defaultBrands: [
+      'Vinhomes',
+      'Masterise Homes',
+      'Nam Long',
+      'Khang Điền',
+      'Ecopark',
+      'Phú Mỹ Hưng',
+    ],
+    ramOptionsGb: [],
+    storageOptionsGb: [],
+    priceRangeMillion: {
+      min: 0,
+      max: 0,
+      step: 1,
+    },
+    pricePresets: [],
+    featureCheckboxes: [],
+  },
+
+  'real-estate-contractors': {
+    categorySlug: 'real-estate-contractors',
+    directorySlug: 'organizations',
+    directoryName: 'Doanh nghiệp & Tổ chức',
+    categoryTitle: 'Nhà thầu xây dựng',
+    categorySubtitle:
+      'Đánh giá tổng thầu xây dựng qua chất lượng kết cấu, tiến độ thi công, an toàn và bảo hành',
+    searchPlaceholder:
+      'Tìm nhà thầu xây dựng (VD: Coteccons, Hòa Bình, Ricons, Central)...',
+    defaultBrands: [
+      'Coteccons',
+      'Hòa Bình',
+      'Ricons',
+      'Newtecons',
+      'Central',
+      'Delta',
+    ],
+    ramOptionsGb: [],
+    storageOptionsGb: [],
+    priceRangeMillion: {
+      min: 0,
+      max: 0,
+      step: 1,
+    },
+    pricePresets: [],
+    featureCheckboxes: [],
+  },
+
+  'property-management': {
+    categorySlug: 'property-management',
+    directorySlug: 'organizations',
+    directoryName: 'Doanh nghiệp & Tổ chức',
+    categoryTitle: 'Đơn vị quản lý vận hành',
+    categorySubtitle:
+      'Đánh giá ban quản lý chung cư và khu đô thị theo an ninh, minh bạch quỹ bảo trì và chất lượng dịch vụ',
+    searchPlaceholder:
+      'Tìm đơn vị vận hành (VD: Savills, CBRE, Vinhomes, Anabuki)...',
+    defaultBrands: [
+      'Savills Việt Nam',
+      'CBRE Việt Nam',
+      'Vinhomes',
+      'Anabuki',
+      'PMC',
+      'Visaho',
+    ],
+    ramOptionsGb: [],
+    storageOptionsGb: [],
+    priceRangeMillion: {
+      min: 0,
+      max: 0,
+      step: 1,
+    },
+    pricePresets: [],
+    featureCheckboxes: [],
+  },
 };
 
 const DEFAULT_SMARTPHONE_SCHEMA: CategoryFilterSchema = {
@@ -1469,7 +1582,9 @@ export function localizeCategoryFilterSchema(
           ? t('schemas.directoryRetail')
           : safeSchema.directorySlug === 'places'
             ? t('schemas.directoryPlaces')
-            : t('schemas.directoryTech'),
+            : safeSchema.directorySlug === 'organizations'
+              ? t('schemas.directoryOrganizations')
+              : t('schemas.directoryTech'),
     categoryTitle: t(`schemas.${slug}.title`),
     categorySubtitle: t(`schemas.${slug}.subtitle`),
     searchPlaceholder: t(`schemas.${slug}.searchPlaceholder`),

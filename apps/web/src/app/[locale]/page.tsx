@@ -54,9 +54,11 @@ import {
   BsBatteryHalf,
   BsBoxSeam,
   BsBuilding,
+  BsBuildings,
   BsCamera,
   BsCapsule,
   BsCheckCircleFill,
+  BsClipboardCheck,
   BsCpu,
   BsCreditCard2Front,
   BsCupHot,
@@ -64,6 +66,7 @@ import {
   BsDroplet,
   BsForkKnife,
   BsGraphUpArrow,
+  BsHammer,
   BsHeadphones,
   BsHeartPulse,
   BsHouseHeart,
@@ -184,6 +187,10 @@ const CATEGORY_DESC_KEYS = {
   monitors: 'catDescMonitors',
   cameras: 'catDescCameras',
   'vps-hosting': 'catDescVpsHosting',
+  'real-estate-projects': 'catDescRealEstateProjects',
+  'real-estate-developers': 'catDescRealEstateDevelopers',
+  'real-estate-contractors': 'catDescRealEstateContractors',
+  'property-management': 'catDescPropertyManagement',
 } as const;
 
 type KnownCategorySlug = keyof typeof CATEGORY_DESC_KEYS;
@@ -252,6 +259,14 @@ function getCategoryIcon(slug: string) {
       return <BsCamera />;
     case 'vps-hosting':
       return <BsServer />;
+    case 'real-estate-projects':
+      return <BsBuildings />;
+    case 'real-estate-developers':
+      return <BsBuilding />;
+    case 'real-estate-contractors':
+      return <BsHammer />;
+    case 'property-management':
+      return <BsClipboardCheck />;
     default:
       return <BsCpu />;
   }
@@ -1676,6 +1691,7 @@ export default async function Home({
                         priceUnit={homePlaceSummary?.price_unit ?? null}
                         merchantCount={item.merchant_count || 0}
                         saleState={cardSaleState}
+                        entityType={item.entity_type}
                       />
                     </div>
                   );

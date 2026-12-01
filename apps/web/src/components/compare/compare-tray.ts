@@ -51,6 +51,10 @@ const CANONICAL_TRAY_CATEGORIES = new Set<CanonicalCategorySlug>([
   'monitors',
   'cameras',
   'vps-hosting',
+  'real-estate-projects',
+  'real-estate-developers',
+  'real-estate-contractors',
+  'property-management',
 ]);
 
 export const MAX_COMPARE_ITEMS = 4;

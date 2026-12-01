@@ -50,7 +50,11 @@
       "themeLight": "Light",
       "themeDark": "Dark",
       "themeSystem": "System",
-      "themeCycleAria": "Theme: {theme}. Click to change"
+      "themeCycleAria": "Theme: {theme}. Click to change",
+      "real-estate-projects": "Real estate projects",
+      "real-estate-developers": "Developers",
+      "real-estate-contractors": "Contractors",
+      "property-management": "Property management"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, part of the DOS ecosystem. Spec comparisons, real price history and reviews from many stores.",
@@ -100,7 +104,11 @@
         "faq": "FAQ",
         "privacy": "Privacy policy",
         "contact": "Contact us",
-        "github": "Source code on GitHub"
+        "github": "Source code on GitHub",
+        "real-estate-projects": "Real estate projects",
+        "real-estate-developers": "Real estate developers",
+        "real-estate-contractors": "Construction contractors",
+        "property-management": "Property management"
       },
       "bannerTitle": "Check the real price and filtered reviews before you buy",
       "bannerDesc": "Paste any Shopee, Lazada, or Tiki listing link or set a target price alert to avoid inflated fake sales.",
@@ -479,7 +487,15 @@
     "officialScoreKeepNote": "The official Rate.vn score stays unchanged beside your custom score.",
     "customWinnerSummary": "Under {preset}: {winner} leads ({score}, +{delta} ahead)",
     "customWinnerSingle": "Under {preset}: {winner} leads ({score}/5)",
-    "customWinnerTie": "Under {preset}: leading models are tied ({score})"
+    "customWinnerTie": "Under {preset}: leading models are tied ({score})",
+    "catRealEstateProjects": "Real estate projects",
+    "catRealEstateProjectsUnit": "projects",
+    "catRealEstateDevelopers": "Real estate developers",
+    "catRealEstateDevelopersUnit": "developers",
+    "catRealEstateContractors": "Construction contractors",
+    "catRealEstateContractorsUnit": "contractors",
+    "catPropertyManagement": "Property management",
+    "catPropertyManagementUnit": "operators"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Criterion scores from reviewers or experts",
@@ -655,7 +671,15 @@
     "normalizedWeightsPrefix": "Normalized weights (100%):",
     "officialRateScoreLabel": "Rate.vn score",
     "yourCustomScoreLabel": "Your custom score",
-    "officialScoreKeepNote": "The official Rate.vn score stays unchanged on every product row."
+    "officialScoreKeepNote": "The official Rate.vn score stays unchanged on every product row.",
+    "catRealEstateProjects": "Real estate projects",
+    "catRealEstateDevelopers": "Real estate developers",
+    "catRealEstateContractors": "Construction contractors",
+    "catPropertyManagement": "Property management",
+    "tabRealEstateProjects": "Real estate projects",
+    "tabRealEstateDevelopers": "Developers",
+    "tabRealEstateContractors": "Contractors",
+    "tabPropertyManagement": "Property management"
   },
   "reviews": {
     "reviewsShowMore": "Show {count, plural, one {# more review} other {# more reviews}}",
@@ -947,7 +971,25 @@
     "deleteSuccessNotice": "Your review has been deleted.",
     "errReviewNotFound": "Review not found or already deleted.",
     "errEditFailed": "Could not update your review right now. Please try again later.",
-    "errDeleteFailed": "Could not delete your review right now. Please try again later."
+    "errDeleteFailed": "Could not delete your review right now. Please try again later.",
+    "pointCrit_build_quality": "Build quality",
+    "pointCrit_legal_progress": "Legal & progress",
+    "pointCrit_amenities": "Amenities & space",
+    "pointCrit_management_ops": "Management & operations",
+    "pointCrit_legal_track_record": "Legal track record",
+    "pointCrit_delivery_timeliness": "Delivery timeliness",
+    "pointCrit_handover_quality": "Handover quality",
+    "pointCrit_transparency": "Transparency",
+    "pointCrit_after_sales": "After-sales support",
+    "pointCrit_structural_quality": "Structural quality",
+    "pointCrit_schedule_adherence": "Schedule adherence",
+    "pointCrit_safety_compliance": "Safety compliance",
+    "pointCrit_finishing_me": "Finishing & M&E",
+    "pointCrit_warranty": "Warranty support",
+    "pointCrit_security_hygiene": "Security & hygiene",
+    "pointCrit_response_attitude": "Response & attitude",
+    "pointCrit_financial_transparency": "Financial transparency",
+    "pointCrit_maintenance": "Technical maintenance"
   },
   "watchlist": {
     "metaTitle": "True price watchlist and drop alerts | Rate.vn",
@@ -1768,7 +1810,30 @@
     "priceHistoryMdColOriginalPrice": "Original price (VND)",
     "priceHistoryMdColMedian90d": "90d median (VND)",
     "priceHistoryMdColLow90d": "90d low (VND)",
-    "priceHistoryMdColVerdict": "Price verdict"
+    "priceHistoryMdColVerdict": "Price verdict",
+    "jumpNavOrgProfile": "Profile",
+    "jumpNavRelatedPortfolio": "Linked projects ({count})",
+    "orgFoundedPrefix": "Founded",
+    "orgOfficialWebsiteLink": "Official website",
+    "relatedEntitiesHeading": "Project partners & links",
+    "relatedForward_developed_by": "Developer",
+    "relatedForward_built_by": "Main contractor",
+    "relatedForward_managed_by": "Property management",
+    "relatedForward_issued_by": "Issuer",
+    "relatedForward_part_of_chain": "Part of chain",
+    "relatedForward_made_by": "Manufacturer",
+    "relatedReverse_developed_by": "Developed projects",
+    "relatedReverse_built_by": "Built projects",
+    "relatedReverse_managed_by": "Managed properties",
+    "relatedReverse_issued_by": "Issued products",
+    "relatedReverse_part_of_chain": "Chain branches",
+    "relatedReverse_made_by": "Products made",
+    "relatedTrackRecordEyebrow": "Track record",
+    "relatedTrackRecordHeading": "Projects linked to {name}",
+    "relatedKpiCountLabel": "Linked projects",
+    "relatedKpiAvgExpertLabel": "Avg expert score",
+    "relatedKpiAvgUserLabel": "Avg user score",
+    "relatedKpiReviewsLabel": "Authentic reviews"
   },
   "homePage": {
     "catDescSmartphones": "Filter by chipset, RAM/ROM, refresh rate Hz, battery mAh & fast charge W",
@@ -1853,7 +1918,11 @@
     "authenticBadge": "Authentic review",
     "starsAria": "{count} out of 5 stars",
     "reviewRiskNoData": "Not enough data",
-    "reviewRiskNoReviews": "No reviews to analyse yet"
+    "reviewRiskNoReviews": "No reviews to analyse yet",
+    "catDescRealEstateProjects": "Compare residential projects by build quality, legal status, location, and linked developer",
+    "catDescRealEstateDevelopers": "Rank real estate developers by legal track record, on-time handover, and project quality",
+    "catDescRealEstateContractors": "Evaluate construction contractors by structural quality, schedule, safety, and warranty",
+    "catDescPropertyManagement": "Review property managers by security, financial transparency, and maintenance quality"
   },
   "developers": {
     "seoTitle": "REST API v1 docs for developers | Rate.vn",
@@ -2316,6 +2385,26 @@
         "titleCount": "Compare VPS & hosting plans ({count, plural, one {# plan} other {# plans}}) | Rate.vn",
         "titleDefault": "Compare VPS & hosting plans, uptime & monthly pricing | Rate.vn",
         "description": "Compare Vietnamese VPS and hosting plans by performance, uptime, network and NVMe SSD speed, support, and transparent monthly pricing on Rate.vn."
+      },
+      "real-estate-projects": {
+        "titleCount": "Real estate project reviews ({count, plural, one {# project} other {# projects}}) | Rate.vn",
+        "titleDefault": "Real estate project reviews, legal status & build quality | Rate.vn",
+        "description": "Compare apartment and urban area projects in Vietnam by build quality, legal status, amenities, and linked developer on Rate.vn."
+      },
+      "real-estate-developers": {
+        "titleCount": "Real estate developer rankings ({count, plural, one {# developer} other {# developers}}) | Rate.vn",
+        "titleDefault": "Real estate developer rankings in Vietnam | Rate.vn",
+        "description": "Evaluate real estate developers by legal track record, handover timeliness, build quality, and project portfolio on Rate.vn."
+      },
+      "real-estate-contractors": {
+        "titleCount": "Construction contractor reviews ({count, plural, one {# contractor} other {# contractors}}) | Rate.vn",
+        "titleDefault": "Construction contractor reviews in Vietnam | Rate.vn",
+        "description": "Compare construction contractors by structural quality, schedule adherence, safety, M&E finishing, and completed projects on Rate.vn."
+      },
+      "property-management": {
+        "titleCount": "Property management reviews ({count, plural, one {# company} other {# companies}}) | Rate.vn",
+        "titleDefault": "Property management company reviews in Vietnam | Rate.vn",
+        "description": "Compare residential property management companies by security, hygiene, response speed, financial transparency, and maintenance on Rate.vn."
       }
     },
     "sortOptions": {
@@ -2691,6 +2780,35 @@
           "over-600k": "Over 600K/mo"
         },
         "features": {}
+      },
+      "directoryOrganizations": "Organizations",
+      "real-estate-projects": {
+        "title": "Real estate projects",
+        "subtitle": "Compare apartment and urban projects by build quality, legal status, progress, and partners",
+        "searchPlaceholder": "Search by project name, district, or developer...",
+        "presets": {},
+        "features": {}
+      },
+      "real-estate-developers": {
+        "title": "Real estate developers",
+        "subtitle": "Rank developers by legal track record, delivery timeliness, handover quality, and after-sales",
+        "searchPlaceholder": "Search by developer name or stock ticker...",
+        "presets": {},
+        "features": {}
+      },
+      "real-estate-contractors": {
+        "title": "Construction contractors",
+        "subtitle": "Evaluate general contractors by structural quality, schedule, safety, and warranty",
+        "searchPlaceholder": "Search by construction contractor name...",
+        "presets": {},
+        "features": {}
+      },
+      "property-management": {
+        "title": "Property management",
+        "subtitle": "Review building management operators by security, transparency, and maintenance quality",
+        "searchPlaceholder": "Search by property management company...",
+        "presets": {},
+        "features": {}
       }
     },
     "page": {
@@ -2781,7 +2899,14 @@
       "minPriceAria": "Minimum price",
       "maxPriceAria": "Maximum price",
       "closeAria": "Close filters",
-      "priceMillionUnit": "M VND"
+      "priceMillionUnit": "M VND",
+      "organizationHeader": "Organization",
+      "rel_developed_by": "Developer",
+      "rel_built_by": "Main contractor",
+      "rel_managed_by": "Property management",
+      "rel_issued_by": "Issuer",
+      "rel_part_of_chain": "Chain",
+      "rel_made_by": "Manufacturer"
     }
   },
   "heroSearch": {

@@ -14,6 +14,7 @@ export type PlaceJsonLdType =
   | 'ExerciseGym'
   | 'DaySpa'
   | 'EducationalOrganization'
+  | 'Residence'
   | 'LocalBusiness';
 
 export interface PlaceDetail {
@@ -296,9 +297,75 @@ export function resolvePlaceJsonLdType(
       return 'DaySpa';
     case 'english-centers':
       return 'EducationalOrganization';
+    case 'real-estate-projects':
+      return 'Residence';
     default:
       return 'LocalBusiness';
   }
+}
+
+export function buildOrganizationStructuredData(params: {
+  readonly name: string;
+  readonly canonicalUrl: string;
+  readonly imageUrl?: string | null;
+  readonly description?: string | null;
+  readonly officialWebsite?: string | null;
+  readonly foundingYear?: number | null;
+  readonly headquarters?: string | null;
+  readonly ratingValue?: number | null;
+  readonly ratingCount?: number | null;
+}): Record<string, unknown> {
+  const safeWebsite = sanitizePlaceWebsiteUrl(params.officialWebsite);
+  const cleanHq = sanitizePlaceText(params.headquarters, 200);
+  const foundingYear =
+    typeof params.foundingYear === 'number' &&
+    Number.isInteger(params.foundingYear) &&
+    params.foundingYear >= 1800 &&
+    params.foundingYear <= 2100
+      ? String(params.foundingYear)
+      : null;
+  const ratingCount =
+    typeof params.ratingCount === 'number' &&
+    Number.isFinite(params.ratingCount) &&
+    params.ratingCount > 0
+      ? Math.round(params.ratingCount)
+      : 0;
+  const ratingValue =
+    typeof params.ratingValue === 'number' &&
+    Number.isFinite(params.ratingValue) &&
+    params.ratingValue > 0
+      ? Number(formatScoreFixed(params.ratingValue, 1))
+      : 0;
+
+  return {
+    '@type': 'Organization',
+    name: params.name,
+    url: params.canonicalUrl,
+    ...(params.imageUrl ? { logo: params.imageUrl } : {}),
+    ...(params.description ? { description: params.description } : {}),
+    ...(foundingYear ? { foundingDate: foundingYear } : {}),
+    ...(cleanHq
+      ? {
+          address: {
+            '@type': 'PostalAddress',
+            addressLocality: cleanHq,
+            addressCountry: 'VN',
+          },
+        }
+      : {}),
+    ...(safeWebsite ? { sameAs: safeWebsite } : {}),
+    ...(ratingCount > 0 && ratingValue > 0
+      ? {
+          aggregateRating: {
+            '@type': 'AggregateRating',
+            ratingValue,
+            ratingCount,
+            bestRating: 5,
+            worstRating: 1,
+          },
+        }
+      : {}),
+  };
 }
 
 export function buildPlaceStructuredData(params: {

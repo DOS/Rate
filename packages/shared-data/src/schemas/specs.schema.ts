@@ -191,7 +191,12 @@ export const KeySpecsSchema = z
 // Defined with the price rules so `@repo/shared-data/rules` stays free of zod.
 export { MAX_VALID_VND_PRICE };
 
-export const EntityTypeSchema = z.enum(['product', 'service', 'place']);
+export const EntityTypeSchema = z.enum([
+  'product',
+  'service',
+  'place',
+  'organization',
+]);
 export type EntityType = z.infer<typeof EntityTypeSchema>;
 
 export const PlacePriceTierSchema = z.enum(['$', '$$', '$$$', '$$$$']);

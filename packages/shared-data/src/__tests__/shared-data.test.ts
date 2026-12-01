@@ -1920,7 +1920,7 @@ function testRatingCriteriaAndReviewForm(): void {
   );
   assert.equal(rules.getRatingCriterionLabel(sampleCrit, ''), 'Hiệu năng');
   assert.equal(rules.getRatingCriterionLabel(sampleCrit, '   '), 'Hiệu năng');
-  assert.equal(rules.RATING_CRITERION_KEYS.length, 53);
+  assert.equal(rules.RATING_CRITERION_KEYS.length, 71);
   for (const key of rules.RATING_CRITERION_KEYS) {
     assert.equal(rules.isRatingCriterionKey(key), true, key);
   }
@@ -3669,7 +3669,7 @@ function testWaveE1E2Readiness(): void {
   assert.equal(rules.RATING_CRITERIA_V2_VERSION, 2);
   assert.equal(rules.RATING_CRITERIA_V3_VERSION, 3);
   assert.equal(rules.RATING_CRITERIA_CATEGORIES.length, 6);
-  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 28);
+  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 32);
 
   const expectedWeights: Record<string, Record<string, number>> = {
     tvs: {
@@ -4425,7 +4425,7 @@ function testWaveE5Phase2Readiness(): void {
 
 function testWaveE3E4Readiness(): void {
   assert.equal(rules.RATING_CRITERIA_V3_VERSION, 3);
-  assert.equal(rules.RATING_CRITERION_KEYS.length, 53);
+  assert.equal(rules.RATING_CRITERION_KEYS.length, 71);
   const expectedV3Slugs = [
     'supplements',
     'cosmetics',
@@ -5051,15 +5051,19 @@ function main(): void {
   );
   testWaveE6Readiness();
   console.log(
-    '  ✅ [20/20] Wave E6 monitors, cameras, vps-hosting criteria v6, templates, and service platforms (DOS/Rate#1976) verified'
+    '  ✅ [20/21] Wave E6 monitors, cameras, vps-hosting criteria v6, templates, and service platforms (DOS/Rate#1976) verified'
+  );
+  testRelatedItemsAndRealEstateReadiness();
+  console.log(
+    '  ✅ [21/23] Related Items, organization entity_type, and 4 Real Estate categories criteria v8 (DOS/Rate#2082) verified'
   );
   testElectronicsCriteriaV7();
   console.log(
-    '  ✅ [21/22] Electronics criteria v7 from common review-site criteria, versioned lookup for older reviews (DOS/Rate#2065) verified'
+    '  ✅ [22/23] Electronics criteria v7 from common review-site criteria, versioned lookup for older reviews (DOS/Rate#2065) verified'
   );
   testNonElectronicsCriteriaV8();
   console.log(
-    '  ✅ [22/22] Non-electronics criteria v8 from common review-site criteria, versioned lookup for older reviews (DOS/Rate#2070) verified'
+    '  ✅ [23/23] Non-electronics criteria v8 from common review-site criteria, versioned lookup for older reviews (DOS/Rate#2070) verified'
   );
   console.log('🎉 All @repo/shared-data tests passed!');
 }
@@ -5089,7 +5093,7 @@ function testNonElectronicsCriteriaV8(): void {
     'washing-machines',
   ];
   assert.deepEqual([...rules.V8_RATING_CRITERIA_CATEGORIES].sort(), rebuilt);
-  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 28);
+  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 32);
 
   const expectedPrevVersion: Record<string, number> = {
     services: 1,
@@ -5729,6 +5733,188 @@ function testWaveE6Readiness(): void {
       JSON.stringify(badOverride)
     );
   }
+}
+
+function testRelatedItemsAndRealEstateReadiness(): void {
+  // EntityTypeSchema accepts organization alongside product/service/place.
+  for (const et of ['product', 'service', 'place', 'organization']) {
+    assert.equal(EntityTypeSchema.safeParse(et).success, true, et);
+  }
+  assert.equal(EntityTypeSchema.safeParse('company').success, false);
+
+  // Routes include all 4 Real Estate routes and preserve /developers API portal.
+  assert.equal(RATE_ROUTES.DEVELOPERS, '/developers');
+  assert.equal(RATE_ROUTES.REAL_ESTATE_PROJECTS, '/real-estate-projects');
+  assert.equal(RATE_ROUTES.REAL_ESTATE_DEVELOPERS, '/real-estate-developers');
+  assert.equal(RATE_ROUTES.REAL_ESTATE_CONTRACTORS, '/real-estate-contractors');
+  assert.equal(RATE_ROUTES.PROPERTY_MANAGEMENT, '/property-management');
+
+  // Criteria v8 covers the 4 Real Estate categories without clashing with v7.
+  assert.equal(rules.RATING_CRITERIA_REAL_ESTATE_VERSION, 8);
+  assert.deepEqual([...rules.REAL_ESTATE_RATING_CRITERIA_CATEGORIES].sort(), [
+    'property-management',
+    'real-estate-contractors',
+    'real-estate-developers',
+    'real-estate-projects',
+  ]);
+  const snap = (slug: string) =>
+    rules
+      .getRatingCriteria(slug)
+      .map(
+        (cr) =>
+          `${cr.key}:${cr.weight}:${cr.specGroup ?? '-'}:${cr.required ? 1 : 0}`
+      );
+  assert.deepEqual(snap('real-estate-projects'), [
+    'build_quality:25:-:0',
+    'location:20:-:0',
+    'legal_progress:20:-:0',
+    'amenities:15:-:0',
+    'management_ops:10:-:0',
+    'value:10:-:1',
+  ]);
+  assert.deepEqual(snap('real-estate-developers'), [
+    'legal_track_record:30:-:1',
+    'delivery_timeliness:25:-:0',
+    'handover_quality:20:-:0',
+    'transparency:15:-:0',
+    'after_sales:10:-:0',
+  ]);
+  assert.deepEqual(snap('real-estate-contractors'), [
+    'structural_quality:30:-:1',
+    'schedule_adherence:25:-:0',
+    'safety_compliance:20:-:0',
+    'finishing_me:15:-:0',
+    'warranty:10:-:0',
+  ]);
+  assert.deepEqual(snap('property-management'), [
+    'security_hygiene:25:-:0',
+    'response_attitude:25:-:0',
+    'financial_transparency:25:-:0',
+    'maintenance:15:-:0',
+    'value:10:-:1',
+  ]);
+
+  for (const slug of [
+    'real-estate-projects',
+    'real-estate-developers',
+    'real-estate-contractors',
+    'property-management',
+  ]) {
+    assert.equal(rules.getRatingCriteriaVersion(slug), 8, slug);
+    assert.equal(rules.getRatingCriteriaVersion(` ${slug.toUpperCase()} `), 8);
+    assert.equal(rules.hasRatingCriteria(slug), true);
+    assert.ok(rules.RATING_CRITERIA_ALL_CATEGORIES.includes(slug));
+    const list = rules.getRatingCriteria(slug);
+    assert.equal(
+      list.reduce((acc, cr) => acc + cr.weight, 0),
+      100,
+      `Sum 100 for ${slug}`
+    );
+    assert.equal(
+      list.filter((cr) => cr.required).length,
+      1,
+      `1 required for ${slug}`
+    );
+    const tpl = rules.getCategorySpecTemplate(slug);
+    assert.deepEqual([...tpl.groups], ['availability', 'regulatory']);
+    assert.equal(
+      rules.minimumListingPriceVnd(['Sample Real Estate Item'], {
+        categorySlug: slug,
+      }),
+      0
+    );
+  }
+  assert.equal(
+    rules.minimumListingPriceVnd(['Vinhomes'], { entityType: 'organization' }),
+    0
+  );
+
+  // Relation types catalog & helpers.
+  assert.deepEqual(
+    [...rules.RELATION_TYPE_CODES],
+    [
+      'developed_by',
+      'built_by',
+      'managed_by',
+      'issued_by',
+      'part_of_chain',
+      'made_by',
+    ]
+  );
+  assert.equal(rules.isRelationTypeCode('developed_by'), true);
+  assert.equal(rules.isRelationTypeCode('unknown_rel'), false);
+  assert.equal(
+    rules.getRelationTypeLabel('developed_by', 'forward', 'vi'),
+    'Chủ đầu tư'
+  );
+  assert.equal(
+    rules.getRelationTypeLabel('built_by', 'reverse', 'en'),
+    'Constructed Projects'
+  );
+  assert.deepEqual(
+    rules.RELATION_TYPE_CODES.map(
+      (code) => rules.RELATION_TYPES_CATALOG[code].displayOrder
+    ),
+    [1, 2, 3, 4, 5, 6]
+  );
+  assert.deepEqual(
+    [...rules.RELATION_TYPES_CATALOG.issued_by.allowedTargetCategories],
+    ['banks']
+  );
+  assert.deepEqual(
+    [...rules.REAL_ESTATE_LEGAL_STATUS_CODES],
+    [
+      'pink_book_ready',
+      'pink_book_in_progress',
+      'spa_signed',
+      'construction_permit',
+      'in_review',
+      'fifty_year_ownership',
+    ]
+  );
+  assert.deepEqual(
+    [...rules.REAL_ESTATE_CUSTOM_FIELD_KEYS['real-estate-projects']],
+    [
+      'property_type',
+      'legal_status',
+      'legal_verified_at',
+      'total_area_ha',
+      'building_density_pct',
+      'total_towers',
+      'total_units',
+      'handover_year',
+      'management_fee_vnd_m2',
+      'parking_ratio',
+      'reference_price_m2_range',
+      'official_website',
+    ]
+  );
+  assert.equal(
+    rules.getRelationTypeLabel('managed_by', 'forward', 'cs'),
+    'Správa nemovitosti'
+  );
+  assert.equal(
+    rules.relationFilterParamName('developed_by'),
+    'rel_developed_by'
+  );
+  assert.equal(rules.parseRelationFilterParamName('rel_built_by'), 'built_by');
+  assert.equal(rules.parseRelationFilterParamName('rel_invalid'), null);
+  assert.equal(
+    rules.assignPointCriterion(
+      'real-estate-projects',
+      null,
+      'Đã có sổ hồng lâu dài, pháp lý rõ ràng'
+    ),
+    'legal_progress'
+  );
+  assert.equal(
+    rules.assignPointCriterion(
+      'property-management',
+      null,
+      'Quỹ bảo trì công khai thu chi minh bạch'
+    ),
+    'financial_transparency'
+  );
 }
 
 main();

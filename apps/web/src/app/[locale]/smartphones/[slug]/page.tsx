@@ -37,6 +37,7 @@ import { shouldLazyLoadSizes } from '@/lib/item-size-panel';
 import {
   getCachedMasterProductBySlug,
   getCachedMasterProductExpertCitations,
+  getCachedItemRelations,
   getCachedPublishedMasterProductCategory,
   getCachedMasterProductOffers,
   getCachedMasterProductPoints,
@@ -74,16 +75,19 @@ import {
   BsBank,
   BsBoxSeam,
   BsBuilding,
+  BsBuildings,
   BsCamera,
   BsCapsule,
   BsCardChecklist,
   BsCheckCircleFill,
+  BsClipboardCheck,
   BsCreditCard2Front,
   BsCupHot,
   BsDisplay,
   BsDroplet,
   BsEarbuds,
   BsForkKnife,
+  BsHammer,
   BsHeartPulse,
   BsHouseHeart,
   BsHospital,
@@ -181,10 +185,15 @@ import ProductValueCalculator from '@/components/leaderboard/ProductValueCalcula
 import ProductOffersExplorer from '@/components/leaderboard/ProductOffersExplorer';
 import ProductSpecsExportToolbar from '@/components/leaderboard/ProductSpecsExportToolbar';
 import PlaceDetailsSection from '@/components/product/PlaceDetailsSection';
+import RelatedItemsFields from '@/components/item/RelatedItemsFields';
+import ReverseRelatedItemsSection from '@/components/item/ReverseRelatedItemsSection';
+import { EMPTY_ITEM_RELATIONS } from '@/lib/item-relations';
 import {
+  buildOrganizationStructuredData,
   buildPlaceStructuredData,
   extractPlaceDisplayFacts,
   formatPlaceReferencePriceRange,
+  sanitizePlaceWebsiteUrl,
 } from '@/lib/place-details';
 import { pickEffectivePriceCandidates } from '@/lib/effective-price';
 import ClientMessages from '@/components/providers/ClientMessages';
@@ -202,6 +211,7 @@ import {
   firstImageUrl,
   foreignCategoryProductHref,
   isCanonicalCategorySlug,
+  isOrganizationCategorySlug,
   isPlaceCategorySlug,
   isServiceCategorySlug,
   isWaveE3CategorySlug,
@@ -484,14 +494,17 @@ export async function ProductDetailView({
     notFound();
   }
   const isPlace = storedProduct.entity_type === 'place';
+  const isOrganization =
+    storedProduct.entity_type === 'organization' ||
+    isOrganizationCategorySlug(categorySlug);
+  const isNonRetailEntity = isPlace || isOrganization;
   // This product's offers and reviews depend only on its id: start them
   // alongside the category check below rather than after it (DOS/Rate#1344).
   // The rejection is handled where they are awaited; a redirect leaves them
   // unused.
-  const offersRead = timing.time(
-    'offers',
-    getCachedMasterProductOffers(storedProduct.id)
-  );
+  const offersRead = isOrganization
+    ? Promise.resolve([])
+    : timing.time('offers', getCachedMasterProductOffers(storedProduct.id));
   const reviewPageRead = timing.time(
     'reviews',
     getCachedMasterProductReviewsPage(storedProduct.id)
@@ -500,20 +513,21 @@ export async function ProductDetailView({
     'reviewStarCounts',
     getCachedMasterProductReviewStarCounts(storedProduct.id)
   );
-  const productPointsRead = timing.time(
-    'productPoints',
-    getCachedMasterProductPoints(
-      storedProduct.id,
-      storedProduct.slug,
-      categorySlug
-    )
-  );
   const expertCitationItemId =
     itemRoute?.kind === 'render'
       ? itemRoute.item.id
       : typeof (storedProduct as { item_id?: unknown }).item_id === 'string'
         ? ((storedProduct as { item_id?: string }).item_id ?? null)
         : null;
+  const productPointsRead = timing.time(
+    'productPoints',
+    getCachedMasterProductPoints(
+      storedProduct.id,
+      storedProduct.slug,
+      categorySlug,
+      expertCitationItemId
+    )
+  );
   const expertCitationsRead = timing.time(
     'expertCitations',
     getCachedMasterProductExpertCitations(
@@ -522,6 +536,14 @@ export async function ProductDetailView({
       storedProduct.id
     )
   );
+  const itemRelationsRead = expertCitationItemId
+    ? timing.time(
+        'itemRelations',
+        getCachedItemRelations(expertCitationItemId).catch(
+          () => EMPTY_ITEM_RELATIONS
+        )
+      )
+    : Promise.resolve(EMPTY_ITEM_RELATIONS);
   const placeDetailRead = isPlace
     ? timing.time('placeDetail', getCachedMasterPlaceDetail(storedProduct.id))
     : Promise.resolve(null);
@@ -537,12 +559,13 @@ export async function ProductDetailView({
   reviewStarCountsRead.catch(() => undefined);
   productPointsRead.catch(() => undefined);
   expertCitationsRead.catch(() => undefined);
+  itemRelationsRead.catch(() => undefined);
   // The other variants of this model, linked under the price where the
   // quick-spec cards used to be; Item routes (flag on) keep the #1154 size
   // picker instead. Cached per model and bounded. A failure fails the render
   // like the reads beside it, so ISR keeps the last good page (DOS/Rate#1436).
   const siblingsRead =
-    isPlace || itemRoute
+    isNonRetailEntity || itemRoute
       ? Promise.resolve([])
       : timing.time(
           'siblings',
@@ -586,7 +609,7 @@ export async function ProductDetailView({
   const currentMinPrice = marketStats.minPrice;
   const priceHistoryRead: Promise<
     import('@/lib/rate-api').MasterProductPriceHistorySummary
-  > = isPlace
+  > = isNonRetailEntity
     ? Promise.resolve({
         points: [],
         byOffer: {},
@@ -666,7 +689,7 @@ export async function ProductDetailView({
       Promise.all(
         relatedCompetitors.map((peer) => getCachedMasterProductOffers(peer.id))
       );
-    const competitorOffers = isPlace
+    const competitorOffers = isNonRetailEntity
       ? relatedCompetitors.map(() => [])
       : await timing.time('competitorOffers', readPeerOffers());
     return {
@@ -682,6 +705,7 @@ export async function ProductDetailView({
     reviewStarCounts,
     productPointsData,
     expertCitations,
+    itemRelations,
     priceHistory,
     reviewSummary,
     {
@@ -700,6 +724,7 @@ export async function ProductDetailView({
     reviewStarCountsRead,
     productPointsRead,
     expertCitationsRead,
+    itemRelationsRead,
     priceHistoryRead,
     reviewSummaryRead,
     competitorsRead,
@@ -951,35 +976,58 @@ export async function ProductDetailView({
             ratingValue: displayUserRating,
             ratingCount: authenticCount,
           })
-        : (itemGroupNode ?? {
-            '@type': 'Product',
-            name: formattedProductName,
-            brand: {
-              '@type': 'Brand',
-              name: product.brand,
-            },
-            sku: product.model_key,
-            url: canonicalUrl,
-            description: productDescription,
-            ...(jsonLdProductImages.length > 0
-              ? { image: jsonLdProductImages }
-              : {}),
-            // Only with a buyable VND price: a lowPrice of 0 or PCT rate is not a VND offer.
-            ...(currentMinPrice > 0 && effectiveCurrency === 'VND'
-              ? {
-                  offers: {
-                    '@type': 'AggregateOffer',
-                    priceCurrency: 'VND',
-                    lowPrice: currentMinPrice,
-                    highPrice: marketStats.maxPrice,
-                    // Sellers, like "N nơi bán": one store's several listings of
-                    // the model are one offer to a shopper.
-                    offerCount: sellerCount,
-                  },
-                }
-              : {}),
-            ...(aggregateRating ? { aggregateRating } : {}),
-          }),
+        : isOrganization
+          ? buildOrganizationStructuredData({
+              name: displayName,
+              canonicalUrl,
+              imageUrl: mainImage ? absoluteUrl(mainImage) : null,
+              description: productDescription,
+              officialWebsite:
+                typeof specs?.custom_fields?.official_website === 'string'
+                  ? specs.custom_fields.official_website
+                  : null,
+              foundingYear:
+                typeof specs?.custom_fields?.founded_year === 'number'
+                  ? specs.custom_fields.founded_year
+                  : typeof specs?.custom_fields?.founded_year === 'string'
+                    ? Number(specs.custom_fields.founded_year)
+                    : null,
+              headquarters:
+                typeof specs?.custom_fields?.headquarters === 'string'
+                  ? specs.custom_fields.headquarters
+                  : null,
+              ratingValue: displayUserRating,
+              ratingCount: authenticCount,
+            })
+          : (itemGroupNode ?? {
+              '@type': 'Product',
+              name: formattedProductName,
+              brand: {
+                '@type': 'Brand',
+                name: product.brand,
+              },
+              sku: product.model_key,
+              url: canonicalUrl,
+              description: productDescription,
+              ...(jsonLdProductImages.length > 0
+                ? { image: jsonLdProductImages }
+                : {}),
+              // Only with a buyable VND price: a lowPrice of 0 or PCT rate is not a VND offer.
+              ...(currentMinPrice > 0 && effectiveCurrency === 'VND'
+                ? {
+                    offers: {
+                      '@type': 'AggregateOffer',
+                      priceCurrency: 'VND',
+                      lowPrice: currentMinPrice,
+                      highPrice: marketStats.maxPrice,
+                      // Sellers, like "N nơi bán": one store's several listings of
+                      // the model are one offer to a shopper.
+                      offerCount: sellerCount,
+                    },
+                  }
+                : {}),
+              ...(aggregateRating ? { aggregateRating } : {}),
+            }),
     ],
   };
 
@@ -1066,7 +1114,7 @@ export async function ProductDetailView({
     saleState: typeof saleState;
     saleStateKey: typeof saleStateKey;
   }) => {
-    if (isPlace && v.offers.length === 0) {
+    if (isOrganization || (isPlace && v.offers.length === 0)) {
       return null;
     }
     return (
@@ -1409,6 +1457,28 @@ export async function ProductDetailView({
       </div>
     ) : null;
 
+  // Hoist spec/custom-field group counts so the hero jump nav (#specs-section)
+  // and the specs card share the exact same visibility condition (#2082).
+  const specUi = getSpecUiDictionary(locale);
+  const specGroups = buildProductSpecGroups({
+    specs,
+    keySpecs,
+    product,
+    template: specTemplate,
+    ui: specUi,
+    locale,
+  });
+  const customFieldRows = buildCustomFieldDisplayRows(
+    specs?.custom_fields,
+    categorySlug,
+    locale
+  );
+  const hasCustomFields = customFieldRows.length > 0;
+  const totalSpecGroups = specGroups.length + (hasCustomFields ? 1 : 0);
+  const uniqueReversePortfolioCount = new Set(
+    itemRelations.reverse.map((rel) => rel.item.id)
+  ).size;
+
   return (
     <ClientMessages scope="productDetail">
       <PageShell
@@ -1521,9 +1591,66 @@ export async function ProductDetailView({
               </p>
 
               <h1 className="h2 fw-bold text-dark mb-2">{displayName}</h1>
+              {isOrganization &&
+                (() => {
+                  const orgFields = specs?.custom_fields;
+                  const orgWebsite = sanitizePlaceWebsiteUrl(
+                    orgFields?.official_website
+                  );
+                  const orgHq =
+                    typeof orgFields?.headquarters === 'string' &&
+                    orgFields.headquarters.trim()
+                      ? orgFields.headquarters.trim()
+                      : null;
+                  const orgFounded =
+                    typeof orgFields?.founded_year === 'number' ||
+                    (typeof orgFields?.founded_year === 'string' &&
+                      orgFields.founded_year.trim())
+                      ? String(orgFields.founded_year).trim()
+                      : null;
+                  const orgTicker =
+                    typeof orgFields?.stock_ticker === 'string' &&
+                    orgFields.stock_ticker.trim()
+                      ? orgFields.stock_ticker.trim()
+                      : null;
+                  const orgMetaParts = [
+                    orgHq,
+                    orgFounded
+                      ? `${t('orgFoundedPrefix')} ${orgFounded}`
+                      : null,
+                    orgTicker,
+                  ].filter(Boolean);
+                  if (orgMetaParts.length === 0 && !orgWebsite) return null;
+                  return (
+                    <div
+                      className="d-flex align-items-center flex-wrap gap-2 mb-3"
+                      data-testid="pdv-organization-meta"
+                      style={{
+                        fontSize: '0.88rem',
+                        color: 'var(--rate-fg-secondary)',
+                      }}
+                    >
+                      {orgMetaParts.length > 0 && (
+                        <span>{orgMetaParts.join(' · ')}</span>
+                      )}
+                      {orgWebsite && (
+                        <a
+                          href={orgWebsite}
+                          target="_blank"
+                          rel="noopener noreferrer nofollow"
+                          className="fw-medium text-decoration-none"
+                        >
+                          {t('orgOfficialWebsiteLink')}
+                        </a>
+                      )}
+                    </div>
+                  );
+                })()}
               {/* Price in the first screen on phones, ahead of the scoreboard
             (DOS/Rate#605); the full price strip stays further down. */}
-              {heroStats.minPrice > 0 && heroStats.sellerCount > 0 ? (
+              {!isOrganization &&
+              heroStats.minPrice > 0 &&
+              heroStats.sellerCount > 0 ? (
                 <p
                   className={`rate-pdv-price-line ${
                     hasVariantStrip ? 'mb-2' : 'mb-3'
@@ -1682,22 +1809,34 @@ export async function ProductDetailView({
                 aria-label={t('jumpNavAria')}
                 data-testid="pdv-jump-nav"
               >
-                {(!isPlace || showPlaceDetails) && (
-                  <NavTabLink
-                    href={isPlace ? '#place-details-section' : '#specs-section'}
-                  >
-                    {t('jumpNavSpecs')}
+                {(!isPlace || showPlaceDetails) &&
+                  (!isOrganization || totalSpecGroups > 0) && (
+                    <NavTabLink
+                      href={
+                        isPlace ? '#place-details-section' : '#specs-section'
+                      }
+                    >
+                      {isOrganization
+                        ? t('jumpNavOrgProfile')
+                        : t('jumpNavSpecs')}
+                    </NavTabLink>
+                  )}
+                {uniqueReversePortfolioCount > 0 && (
+                  <NavTabLink href="#related-portfolio-section">
+                    {t('jumpNavRelatedPortfolio', {
+                      count: uniqueReversePortfolioCount,
+                    })}
                   </NavTabLink>
                 )}
                 <NavTabLink href="#jreviews-section">
                   {t('jumpNavReviews', { count: authenticCount })}
                 </NavTabLink>
-                {!isPlace && (
+                {!isNonRetailEntity && (
                   <NavTabLink href="#pdv-price-history">
                     {t('jumpNavPriceHistory')}
                   </NavTabLink>
                 )}
-                {!isPlace && (
+                {!isNonRetailEntity && (
                   <NavTabLink href="#offers-table">
                     {t('jumpNavOffers', { count: heroSellerCount })}
                   </NavTabLink>
@@ -1859,23 +1998,25 @@ export async function ProductDetailView({
                         : t('writeOrReadReviewsBtn')}
                     </a>
                   </Button>
-                  {!isItemGroup && heroStats.minPrice > 0 && (
-                    <PriceWatchButton
-                      slug={product.slug}
-                      name={formattedProductName}
-                      brand={product.brand}
-                      categoryPath={categoryBasePath}
-                      thumbnail={productImageUrl(product)}
-                      currentMinPrice={
-                        currentMinPrice > 0
-                          ? currentMinPrice
-                          : heroStats.minPrice
-                      }
-                      currency={effectiveCurrency}
-                      priceUnit={effectivePriceUnit}
-                      size="sm"
-                    />
-                  )}
+                  {!isOrganization &&
+                    !isItemGroup &&
+                    heroStats.minPrice > 0 && (
+                      <PriceWatchButton
+                        slug={product.slug}
+                        name={formattedProductName}
+                        brand={product.brand}
+                        categoryPath={categoryBasePath}
+                        thumbnail={productImageUrl(product)}
+                        currentMinPrice={
+                          currentMinPrice > 0
+                            ? currentMinPrice
+                            : heroStats.minPrice
+                        }
+                        currency={effectiveCurrency}
+                        priceUnit={effectivePriceUnit}
+                        size="sm"
+                      />
+                    )}
                   <CompareQuickToggle
                     compact
                     includeWatchlist={false}
@@ -1896,6 +2037,15 @@ export async function ProductDetailView({
                   locale={locale}
                 />
               </div>
+
+              {itemRelations.forward.length > 0 && (
+                <div className="rate-card mb-4 px-4 pb-3 pt-1">
+                  <RelatedItemsFields
+                    forward={itemRelations.forward}
+                    locale={locale}
+                  />
+                </div>
+              )}
 
               {/* Neutral Market Price Reference Strip (De-commercialized per DESIGN.md v3.0) */}
               {isItemGroup
@@ -1939,26 +2089,7 @@ export async function ProductDetailView({
           last (DOS/Rate#1530). The price strip above keeps the best price in
           the first screen. */}
           {(() => {
-            const specUi = getSpecUiDictionary(locale);
-            // Rows with no value and groups with no row are left out
-            // (DOS/Rate#1186).
-            const specGroups = buildProductSpecGroups({
-              specs,
-              keySpecs,
-              product,
-              template: specTemplate,
-              ui: specUi,
-              locale,
-            });
-            const customFieldRows = buildCustomFieldDisplayRows(
-              specs?.custom_fields,
-              categorySlug,
-              locale
-            );
-            const hasCustomFields = customFieldRows.length > 0;
-            const totalSpecGroups =
-              specGroups.length + (hasCustomFields ? 1 : 0);
-            if (isPlace && totalSpecGroups === 0) {
+            if (isNonRetailEntity && totalSpecGroups === 0) {
               return null;
             }
             const customExportRows = hasCustomFields
@@ -1991,7 +2122,7 @@ export async function ProductDetailView({
                     </h2>
                   </div>
                   <div className="d-flex align-items-center flex-wrap gap-2">
-                    {!isPlace && totalSpecGroups > 0 && (
+                    {!isNonRetailEntity && totalSpecGroups > 0 && (
                       <ProductSpecsExportToolbar
                         productName={formattedProductName}
                         productSlug={product.slug}
@@ -2073,6 +2204,15 @@ export async function ProductDetailView({
             );
           })()}
 
+          {itemRelations.reverse.length > 0 && (
+            <ReverseRelatedItemsSection
+              reverse={itemRelations.reverse}
+              reverseStats={itemRelations.reverse_stats}
+              entityName={displayName}
+              locale={locale}
+            />
+          )}
+
           {/* JReviews Dual-Rating, AI Review Synthesis & Interactive Voting (Core Product Value) */}
           <div className="mb-5">
             <JReviewsSection
@@ -2101,13 +2241,17 @@ export async function ProductDetailView({
               productPoints={productPointsData.rows}
               productPointsReviewCount={productPointsData.reviewCount}
               radarSignal={radarSignal}
+              useReviewFormV2={
+                isNonRetailEntity ||
+                (offers.length === 0 && heroStats.minPrice <= 0)
+              }
             />
           </div>
 
           {/* Time-Series Price History Chart, Fake Discount Detector & Neutral
           Merchant Audit. The wrapper is the jump row's target: a lazy size
           panel has no #price-history-section until it loads (#1469). */}
-          {!isPlace && (
+          {!isNonRetailEntity && (
             <div id="pdv-price-history">
               {isItemGroup
                 ? renderSizePanels('history', (v) =>
@@ -2124,7 +2268,7 @@ export async function ProductDetailView({
           )}
 
           {/* Neutral Merchant Reference & Trust Audit Table */}
-          {(!isPlace || offers.length > 0) && (
+          {(!isNonRetailEntity || (!isOrganization && offers.length > 0)) && (
             <Card id="offers-table" className="p-md-5 mb-5 p-4 shadow-sm">
               {isItemGroup
                 ? renderSizePanels('offers', (v) =>
@@ -2142,7 +2286,7 @@ export async function ProductDetailView({
 
           {/* Listings whose size is not stated: their own group, never part
               of the "from" price (Q2, DOS/Rate#1154). */}
-          {itemPage && itemPage.unknownOffers.length > 0 && (
+          {!isOrganization && itemPage && itemPage.unknownOffers.length > 0 && (
             <Card
               id="offers-unknown-size"
               className="p-md-5 mb-5 p-4 shadow-sm"
@@ -2164,7 +2308,7 @@ export async function ProductDetailView({
           )}
 
           {/* Interactive Value Efficiency & 2-Year Ownership Calculator (#62) */}
-          {!isPlace &&
+          {!isNonRetailEntity &&
             effectiveCurrency !== 'PCT' &&
             !isServiceCategorySlug(categorySlug) &&
             !isWaveE3CategorySlug(categorySlug) &&
@@ -2207,10 +2351,12 @@ export async function ProductDetailView({
                   </h3>
                 </div>
                 <div className="d-flex flex-wrap gap-2">
-                  <Button variant="outline" size="sm" asChild>
-                    <Link href="/deals">{t('dealHub10PlatformsBtn')}</Link>
-                  </Button>
-                  {comboCartHref && (
+                  {!isNonRetailEntity && (
+                    <Button variant="outline" size="sm" asChild>
+                      <Link href="/deals">{t('dealHub10PlatformsBtn')}</Link>
+                    </Button>
+                  )}
+                  {!isNonRetailEntity && comboCartHref && (
                     <Button variant="outline-success" size="sm" asChild>
                       <Link
                         href={comboCartHref}
@@ -2271,10 +2417,11 @@ export async function ProductDetailView({
                   const currentScore10 = displayUserRating * 2;
                   const isVndCompetitor =
                     effectiveCurrency === 'VND' &&
-                    !isPlace &&
+                    !isNonRetailEntity &&
                     !isServiceCategorySlug(categorySlug) &&
                     !isWaveE3CategorySlug(categorySlug) &&
-                    !isPlaceCategorySlug(categorySlug);
+                    !isPlaceCategorySlug(categorySlug) &&
+                    !isOrganizationCategorySlug(categorySlug);
                   const peerCostPerPoint =
                     isVndCompetitor && peerScore10 > 0 && peerPrice > 0
                       ? Math.round(peerPrice / peerScore10)
@@ -2383,6 +2530,14 @@ export async function ProductDetailView({
                                     return <BsCamera {...iconProps} />;
                                   case 'vps-hosting':
                                     return <BsServer {...iconProps} />;
+                                  case 'real-estate-projects':
+                                    return <BsBuildings {...iconProps} />;
+                                  case 'real-estate-developers':
+                                    return <BsBuilding {...iconProps} />;
+                                  case 'real-estate-contractors':
+                                    return <BsHammer {...iconProps} />;
+                                  case 'property-management':
+                                    return <BsClipboardCheck {...iconProps} />;
                                   default:
                                     return <BsPhone {...iconProps} />;
                                 }
@@ -2425,11 +2580,11 @@ export async function ProductDetailView({
                                     }
                                   )}
                                 </span>
-                              ) : (
+                              ) : !isOrganization ? (
                                 <span className="text-muted small">
                                   {t('peerNoPrice')}
                                 </span>
-                              )}
+                              ) : null}
                               {priceDelta !== 0 && (
                                 <Badge
                                   variant={

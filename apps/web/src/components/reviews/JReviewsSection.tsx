@@ -168,6 +168,12 @@ export interface JReviewsSectionProps {
   defaultReportReviewId?: string | null;
   /** SSR/unit-test fixture override for owned community review IDs. */
   initialMyReviewIds?: readonly string[];
+  /**
+   * Forces ReviewFormV2 (which writes via `submit_community_review_v2` /
+   * `reviews.item_id`) for listing-less, place, and organization items even
+   * when `NEXT_PUBLIC_RATE_REVIEW_FORM_V2` is not globally enabled (#2082).
+   */
+  useReviewFormV2?: boolean;
 }
 
 const LEGACY_WRITE_CRITERIA_KEYS = [
@@ -652,6 +658,7 @@ export default function JReviewsSection({
   defaultWriteFormOpen = false,
   defaultReportReviewId = null,
   initialMyReviewIds,
+  useReviewFormV2 = false,
 }: JReviewsSectionProps) {
   const t = useTranslations('reviews');
   const tAnalyzer = useTranslations('analyzerCopy');
@@ -831,7 +838,7 @@ export default function JReviewsSection({
   }, [expertCitations]);
 
   // 5-Criteria Write Review Form State
-  const v2Enabled = isReviewFormV2Enabled();
+  const v2Enabled = isReviewFormV2Enabled() || Boolean(useReviewFormV2);
   const canWriteReview =
     Boolean(masterProductId) &&
     (!v2Enabled || hasRatingCriteria(cleanReviewCategorySlug));

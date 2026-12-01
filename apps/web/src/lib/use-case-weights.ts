@@ -1162,8 +1162,9 @@ export function toLegacyCriteriaWeights(
       value: norm.value ?? 0,
     };
   }
-  // Criteria v8 (DOS/Rate#2070): map all non-electronics category criteria
-  // cleanly into the 5 legacy buckets alongside smartphones so weights sum to 100.
+  // Criteria v8 (DOS/Rate#2070 & #2082): map all non-electronics and Real Estate
+  // category criteria cleanly into the 5 legacy buckets alongside smartphones so
+  // weights always sum to 100.
   return {
     screen:
       (norm.display ?? 0) +
@@ -1175,7 +1176,13 @@ export function toLegacyCriteriaWeights(
       (norm.packaging ?? 0) +
       (norm.skin_feel ?? 0) +
       (norm.comfort ?? 0) +
-      (norm.safety ?? 0),
+      (norm.safety ?? 0) +
+      (norm.build_quality ?? 0) +
+      (norm.amenities ?? 0) +
+      (norm.handover_quality ?? 0) +
+      (norm.structural_quality ?? 0) +
+      (norm.finishing_me ?? 0) +
+      (norm.security_hygiene ?? 0),
     performance:
       (norm.performance ?? 0) +
       (norm.software ?? 0) +
@@ -1193,7 +1200,12 @@ export function toLegacyCriteriaWeights(
       (norm.effectiveness ?? 0) +
       (norm.location ?? 0) +
       (norm.service ?? 0) +
-      (norm.reliability ?? 0),
+      (norm.reliability ?? 0) +
+      (norm.management_ops ?? 0) +
+      (norm.delivery_timeliness ?? 0) +
+      (norm.schedule_adherence ?? 0) +
+      (norm.response_attitude ?? 0) +
+      (norm.maintenance ?? 0),
     camera:
       (norm.camera ?? 0) +
       (norm.food_quality ?? 0) +
@@ -1201,12 +1213,19 @@ export function toLegacyCriteriaWeights(
       (norm.tolerance ?? 0) +
       (norm.quality ?? 0) +
       (norm.rewards ?? 0) +
-      (norm.interest_rate ?? 0),
+      (norm.interest_rate ?? 0) +
+      (norm.legal_progress ?? 0) +
+      (norm.legal_track_record ?? 0) +
+      (norm.transparency ?? 0) +
+      (norm.safety_compliance ?? 0) +
+      (norm.financial_transparency ?? 0),
     battery:
       (norm.battery ?? 0) +
       (norm.energy_efficiency ?? 0) +
       (norm.filter_cost ?? 0) +
-      (norm.durability ?? 0),
+      (norm.durability ?? 0) +
+      (norm.after_sales ?? 0) +
+      (norm.warranty ?? 0),
     value: (norm.value ?? 0) + (norm.price ?? 0),
   };
 }

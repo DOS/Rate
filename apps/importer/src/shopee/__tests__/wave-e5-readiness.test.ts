@@ -92,7 +92,7 @@ describe('Wave E5 shared-data and prompt contracts', () => {
       'english-centers',
       'spas-aesthetics',
     ]);
-    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 28);
+    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 32);
     for (const slug of WAVE_E5_SLUGS) {
       assert.equal(getRatingCriteriaVersion(slug), 8);
       assert.equal(aiCategoryOpen(slug), true);
@@ -230,7 +230,7 @@ describe('Wave E5 importer normalization', () => {
       'spas-aesthetics',
     ]);
     assert.equal(WAVE_E4_PLACE_CATEGORY_SLUGS.size, 4);
-    assert.equal(PLACE_CATEGORY_SLUGS.size, 8);
+    assert.equal(PLACE_CATEGORY_SLUGS.size, 9);
     assert.deepEqual([...WAVE_E2_SERVICE_CATEGORY_SLUGS].sort(), [
       'bank-savings',
       'internet-telecom',

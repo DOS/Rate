@@ -15,7 +15,8 @@ export type SidebarBrandHeaderKey =
   | 'sidebar.brandHeader'
   | 'sidebar.providerHeader'
   | 'sidebar.retailBrandHeader'
-  | 'sidebar.placeBrandHeader';
+  | 'sidebar.placeBrandHeader'
+  | 'sidebar.organizationHeader';
 
 const SIDEBAR_BRAND_HEADER_BY_DIRECTORY: Record<
   CategoryFilterSchema['directorySlug'],
@@ -25,6 +26,7 @@ const SIDEBAR_BRAND_HEADER_BY_DIRECTORY: Record<
   services: 'sidebar.providerHeader',
   retail: 'sidebar.retailBrandHeader',
   places: 'sidebar.placeBrandHeader',
+  organizations: 'sidebar.organizationHeader',
 };
 
 /**
@@ -61,4 +63,69 @@ export function resolveSidebarBrandHeaderKey(
     ];
   }
   return 'sidebar.brandHeader';
+}
+
+/**
+ * Sanitizes comma-separated relation filter tokens (`?rel_<type>=slug,uuid`)
+ * keeping slugs up to 120 characters to match `item-relations.ts` (#2082).
+ */
+export function sanitizeSidebarRelationValues(
+  raw: string | null | undefined
+): string[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const part of raw.split(',')) {
+    const clean = part
+      .replace(/\p{Cc}+/gu, '')
+      .trim()
+      .slice(0, 120);
+    if (!clean) continue;
+    const lower = clean.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    out.push(clean);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+/**
+ * Toggles a sidebar relation facet (`?rel_<type>=...`) while preserving slugs
+ * up to 120 characters and removing both slug and UUID forms case-insensitively
+ * so URL-seeded `?rel_<type>=<uuid>` filters uncheck reliably (#2082).
+ */
+export function applySidebarRelationToggle(
+  params: URLSearchParams,
+  paramKey: string,
+  targetSlug: string,
+  targetItemId = ''
+): void {
+  const cleanSlug = targetSlug
+    .replace(/\p{Cc}+/gu, '')
+    .trim()
+    .slice(0, 120);
+  const cleanItemId = targetItemId
+    .replace(/\p{Cc}+/gu, '')
+    .trim()
+    .slice(0, 120);
+  if (!cleanSlug || cleanSlug.includes(',')) return;
+  const existing = sanitizeSidebarRelationValues(params.get(paramKey));
+  const slugLower = cleanSlug.toLowerCase();
+  const idLower = cleanItemId.toLowerCase();
+  const has = existing.some((x) => {
+    const lx = x.toLowerCase();
+    return lx === slugLower || (idLower !== '' && lx === idLower);
+  });
+  const next = has
+    ? existing.filter((x) => {
+        const lx = x.toLowerCase();
+        return lx !== slugLower && (idLower === '' || lx !== idLower);
+      })
+    : [...existing, cleanSlug];
+  if (next.length > 0) {
+    params.set(paramKey, next.join(','));
+  } else {
+    params.delete(paramKey);
+  }
 }
