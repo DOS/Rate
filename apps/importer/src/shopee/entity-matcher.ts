@@ -275,6 +275,7 @@ type ParentItem = {
 
 export class EntityMatcher {
   private enricher: AiSpecEnricher;
+  private categorySlugCache = new Map<string, CanonicalCategorySlug | null>();
   public readonly itemModel: ItemModelMode;
 
   constructor(
@@ -1125,6 +1126,57 @@ export class EntityMatcher {
     return { masterId: winner.id, isNew: false };
   }
 
+  private async resolveCategorySlugById(
+    categoryId: unknown
+  ): Promise<CanonicalCategorySlug | undefined> {
+    const safeCategoryId = sanitizeMatcherEntityId(categoryId, 128);
+    if (!safeCategoryId) return undefined;
+
+    if (this.categorySlugCache.has(safeCategoryId)) {
+      return this.categorySlugCache.get(safeCategoryId) ?? undefined;
+    }
+
+    let catRow: { slug?: unknown } | null = null;
+    try {
+      const { data, error: catErr } = await this.supabase
+        .from('categories')
+        .select('slug')
+        .eq('id', safeCategoryId)
+        .maybeSingle();
+
+      if (catErr) {
+        logger.warn(
+          'entity_match.category_lookup_failed',
+          `Failed to resolve category_id ${safeCategoryId}: ${catErr.message}`,
+          { categoryId: safeCategoryId }
+        );
+        return undefined;
+      }
+      catRow = (data as { slug?: unknown } | null) ?? null;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.warn(
+        'entity_match.category_lookup_failed',
+        `Failed to resolve category_id ${safeCategoryId}: ${msg}`,
+        { categoryId: safeCategoryId }
+      );
+      return undefined;
+    }
+
+    const rawSlug =
+      catRow && typeof catRow === 'object' && typeof catRow.slug === 'string'
+        ? catRow.slug.trim().toLowerCase()
+        : '';
+    const resolvedSlug = VALID_CATEGORY_SLUGS.has(rawSlug as CanonicalCategorySlug)
+      ? (rawSlug as CanonicalCategorySlug)
+      : undefined;
+
+    if (this.categorySlugCache.size < 500) {
+      this.categorySlugCache.set(safeCategoryId, resolvedSlug ?? null);
+    }
+    return resolvedSlug;
+  }
+
   /**
    * Enriches an existing Master Product row in Supabase with full 10-Field-Group specs via AI
    */
@@ -1137,7 +1189,7 @@ export class EntityMatcher {
     const { data: row, error: fetchErr } = await this.supabase
       .from('master_products')
       .select(
-        'id, brand, model, storage_gb, ram_gb, screen_size_inch, battery_mah, has_5g, name, description, colors, specifications, key_specs'
+        'id, category_id, brand, model, storage_gb, ram_gb, screen_size_inch, battery_mah, has_5g, name, description, colors, specifications, key_specs'
       )
       .eq('id', safeMasterId)
       .maybeSingle();
@@ -1162,7 +1214,7 @@ export class EntityMatcher {
       rawExistingCatSlug as CanonicalCategorySlug
     )
       ? (rawExistingCatSlug as CanonicalCategorySlug)
-      : undefined;
+      : await this.resolveCategorySlugById(row.category_id);
     const inferredCategorySlug =
       existingCategorySlug ??
       detectCategorySlug(`${row.brand || ''} ${row.model || ''} ${row.name || ''}`);
@@ -1258,7 +1310,14 @@ export class EntityMatcher {
       aiResult.specifications,
       safeRowColors.length > 0 ? safeRowColors : undefined
     );
-    if (!mergedSpecifications.category_slug) {
+    if (existingCategorySlug) {
+      mergedSpecifications.category_slug = existingCategorySlug;
+    } else if (
+      !mergedSpecifications.category_slug ||
+      !VALID_CATEGORY_SLUGS.has(
+        String(mergedSpecifications.category_slug).trim().toLowerCase() as CanonicalCategorySlug
+      )
+    ) {
       mergedSpecifications.category_slug = inferredCategorySlug;
     }
 

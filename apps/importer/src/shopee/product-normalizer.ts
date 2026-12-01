@@ -4624,6 +4624,7 @@ export class ProductNormalizer {
     if (
       brand === 'Khác' &&
       !SERVICE_CATEGORY_SLUGS.has(categorySlug) &&
+      !WAVE_E1_CATEGORY_SLUGS.has(categorySlug) &&
       !WAVE_E3_CATEGORY_SLUGS.has(categorySlug) &&
       !PLACE_CATEGORY_SLUGS.has(categorySlug) &&
       !ORGANIZATION_CATEGORY_SLUGS.has(categorySlug) &&
@@ -4649,13 +4650,9 @@ export class ProductNormalizer {
       else if (/\basus\b|\brog\b|zenbook|vivo\s*book|tuf\s*gaming/i.test(identityTitle))
         brand = 'Asus';
       else if (/\bdell\b|inspiron|\bxps\b|alienware|latitude/i.test(identityTitle)) brand = 'Dell';
-      // "Omen" as a word: Sennheiser "Momentum" is not HP; skip horsepower like "1 HP"
-      // and all Wave E1 appliance categories.
+      // "Omen" as a word: Sennheiser "Momentum" is not HP; skip horsepower like "1 HP".
       else if (
-        (!WAVE_E1_CATEGORY_SLUGS.has(categorySlug) &&
-          /\bhp\b/i.test(
-            identityTitle.replace(/\b(?:0?[.,]\d+|[1-9](?:[.,]\d+)?)\s*hp\b/gi, ' ')
-          )) ||
+        /\bhp\b/i.test(identityTitle.replace(/\b(?:0?[.,]\d+|[1-9](?:[.,]\d+)?)\s*hp\b/gi, ' ')) ||
         /pavilion|victus|\bomen\b|elitebook|envy/i.test(identityTitle)
       )
         brand = 'HP';
