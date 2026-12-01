@@ -17,6 +17,7 @@ import { isItemKey, splitModelKey } from '@repo/shared-data';
 import { mergeProductSpecifications } from './ai-spec-enricher.js';
 import type { ItemModelMode } from './item-model-flag.js';
 import {
+  auditedSpecGroups,
   mergeKeySpecs,
   withoutVariantKeySpecs,
   withoutVariantSpecs,
@@ -765,23 +766,38 @@ function isPopulatedSpecFieldValue(
   return false;
 }
 
+function isPopulatedSpecGroup(
+  specs: Record<string, unknown> | null | undefined,
+  groupKey: string
+): boolean {
+  if (!specs || typeof specs !== 'object' || Array.isArray(specs)) return false;
+  const group = specs[groupKey];
+  return Boolean(
+    group &&
+    typeof group === 'object' &&
+    !Array.isArray(group) &&
+    Object.values(group as Record<string, unknown>).some(val => isPopulatedSpecFieldValue(val, 0))
+  );
+}
+
 export function countPopulatedFieldGroups(
   specs: Record<string, unknown> | null | undefined
 ): number {
   if (!specs || typeof specs !== 'object' || Array.isArray(specs)) return 0;
   let count = 0;
   for (const key of CANONICAL_10_SPEC_GROUPS) {
-    const group = specs[key];
-    if (
-      group &&
-      typeof group === 'object' &&
-      !Array.isArray(group) &&
-      Object.values(group as Record<string, unknown>).some(val => isPopulatedSpecFieldValue(val, 0))
-    ) {
+    if (isPopulatedSpecGroup(specs, key)) {
       count += 1;
     }
   }
   return count;
+}
+
+function hasMissingExpectedSpecGroups(specs: Record<string, unknown> | null | undefined): boolean {
+  const categorySlug =
+    specs && typeof specs === 'object' && !Array.isArray(specs) ? specs.category_slug : undefined;
+  const expectedGroups = auditedSpecGroups(categorySlug);
+  return expectedGroups.some(group => !isPopulatedSpecGroup(specs, group));
 }
 
 export interface ArenaCatalogAuditReport {
@@ -802,8 +818,9 @@ export interface ArenaCatalogAuditReport {
     populatedGroups: number;
   }>;
   /**
-   * RATE_ITEM_MODEL on only: Items with < 10 populated field groups. Variants inherit
-   * their Item's specs, so these are the rows a spec sync should fill (DOS/Rate#1213).
+   * RATE_ITEM_MODEL on only: Items missing any of their category's expected specification
+   * field groups. Variants inherit their Item's specs, so these are the rows a spec sync
+   * should fill (DOS/Rate#1213, DOS/Rate#2108).
    */
   incompleteSpecItems?: Array<{
     id: string;
@@ -832,9 +849,9 @@ export interface ArenaAuditMasterRow {
 export class ArenaSpecSyncer {
   /**
    * Audits `rate.master_products` against the canonical 2026 Multi-Category Arena
-   * Registry and flags any master products with < 10 populated specification field groups.
-   * Reads the whole table in pages (one response stops at max-rows) and throws on a
-   * read error rather than reporting every flagship as missing.
+   * Registry and flags any master products missing any expected specification field groups
+   * for their category (`auditedSpecGroups`). Reads the whole table in pages (one response
+   * stops at max-rows) and throws on a read error rather than reporting every flagship as missing.
    */
   public async auditCatalogAgainstArenaRegistry(
     supabase: {
@@ -908,7 +925,7 @@ export class ArenaSpecSyncer {
         existingSlugs.add(safeSlug.toLowerCase());
       }
       const populatedGroups = countPopulatedFieldGroups(r.specifications);
-      if (populatedGroups < 10) {
+      if (hasMissingExpectedSpecGroups(r.specifications)) {
         incompleteSpecMasters.push({
           id: sanitizeAuditToken(r.id, 128),
           name:
@@ -960,7 +977,7 @@ export class ArenaSpecSyncer {
             : '');
         if (safeItemKey && isItemKey(safeItemKey)) existingItemKeys.add(safeItemKey);
         const populatedGroups = countPopulatedFieldGroups(item.specifications);
-        if (populatedGroups < 10) {
+        if (hasMissingExpectedSpecGroups(item.specifications)) {
           incompleteSpecItems.push({
             id: sanitizeAuditToken(item.id, 128),
             name:

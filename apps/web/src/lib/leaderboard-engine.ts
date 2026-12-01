@@ -105,7 +105,7 @@ export interface ScoredLeaderboardItem {
 }
 
 export interface ProductLeaderboardBadgeInfo {
-  criterion: LeaderboardCriterionKey;
+  criterion: CategoryLeaderboardCriterionKey;
   rank: number;
   totalInCategory: number;
   score5: number;
@@ -979,13 +979,19 @@ export function computeProductStandingInCategory(
   }
 
   const totalInCategory = peers.length;
-  const criteriaToCheck: LeaderboardCriterionKey[] = [
-    'combined',
-    'screen',
-    'performance',
-    'camera',
-    'battery',
-    'value',
+  const categoryCriteriaKeys = categoryCriteriaForSlug(categorySlug);
+  const fallbackLegacyKeys =
+    categoryCriteriaKeys.length > 0
+      ? []
+      : leaderboardCriteriaForCategory(categorySlug);
+  const criteriaToCheck: CategoryLeaderboardCriterionKey[] = [
+    ...new Set<CategoryLeaderboardCriterionKey>([
+      'combined',
+      ...categoryCriteriaKeys,
+      ...fallbackLegacyKeys,
+      'user',
+      'expert',
+    ]),
   ];
 
   const badges: ProductLeaderboardBadgeInfo[] = [];

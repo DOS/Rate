@@ -400,6 +400,88 @@ async function run() {
     'product_points paginated via keyset gt(id)'
   );
 
+  // Criteria versioning (#2105): buildProductPoints and runProductPointsJob
+  // forward criteria_version so retired keys (e.g. monitors v6 `display`,
+  // credit-cards v5 `speed`) are preserved instead of dropped.
+  const MON_CAT = 'c0000000-0000-4000-8000-000000000021';
+  const CARD_CAT = 'c0000000-0000-4000-8000-000000000022';
+  const MON_M = 'a0000000-0000-4000-8000-000000000021';
+  const CARD_M = 'a0000000-0000-4000-8000-000000000022';
+  const vReviews: PointReviewRow[] = [
+    review('vr-mon-1', 'l-vmon', { criteria_version: 6 }),
+    review('vr-mon-2', 'l-vmon', { criteria_version: 6 }),
+    review('vr-mon-3', 'l-vmon', { criteria_version: 7 }),
+    review('vr-mon-4', 'l-vmon', { criteria_version: 7 }),
+    review('vr-card-1', 'l-vcard', { criteria_version: 5 }),
+    review('vr-card-2', 'l-vcard', { criteria_version: 5 }),
+  ];
+  const vPoints: ReviewPointRow[] = [
+    point('vr-mon-1', 'pro', 'Tấm nền hiển thị rất nét', 'display'),
+    point('vr-mon-2', 'pro', 'Tấm nền hiển thị rất nét', 'display'),
+    point('vr-mon-3', 'pro', 'Màu sắc chuẩn xác tuyệt đối', 'color'),
+    point('vr-mon-4', 'pro', 'Màu sắc chuẩn xác tuyệt đối', 'color'),
+    point('vr-card-1', 'pro', 'Duyệt thẻ cực nhanh chóng', 'speed'),
+    point('vr-card-2', 'pro', 'Duyệt thẻ cực nhanh chóng', 'speed'),
+  ];
+  const vBuilt = buildProductPoints(
+    {
+      points: vPoints,
+      reviews: vReviews,
+      listings: [
+        { id: 'l-vmon', cluster_id: MON_M, origin: 'crawl' },
+        { id: 'l-vcard', cluster_id: CARD_M, origin: 'crawl' },
+      ],
+      masters: [
+        { id: MON_M, category_id: MON_CAT },
+        { id: CARD_M, category_id: CARD_CAT },
+      ],
+      categories: [
+        { id: MON_CAT, slug: 'monitors' },
+        { id: CARD_CAT, slug: 'credit-cards' },
+      ],
+    },
+    NOW
+  );
+  assert.deepEqual((vBuilt.get(MON_M) ?? []).map(p => p.criterion_key).sort(), [
+    'color',
+    'display',
+  ]);
+  assert.deepEqual(
+    (vBuilt.get(CARD_M) ?? []).map(p => p.criterion_key),
+    ['speed']
+  );
+  const vDb = fakeSupabase({
+    review_points: vPoints,
+    reviews: vReviews,
+    products: [
+      { id: 'l-vmon', cluster_id: MON_M, origin: 'crawl' },
+      { id: 'l-vcard', cluster_id: CARD_M, origin: 'crawl' },
+    ],
+    master_products: [
+      { id: MON_M, category_id: MON_CAT },
+      { id: CARD_M, category_id: CARD_CAT },
+    ],
+    categories: [
+      { id: MON_CAT, slug: 'monitors' },
+      { id: CARD_CAT, slug: 'credit-cards' },
+    ],
+    product_points: [],
+  });
+  let selectedReviewCols = '';
+  const origVFrom = vDb.client.from.bind(vDb.client);
+  (vDb.client as unknown as { from: (t: string) => unknown }).from = (table: string) => {
+    const q = origVFrom(table) as { select: (cols: string) => unknown };
+    const origSel = q.select.bind(q);
+    q.select = (cols: string) => {
+      if (table === 'reviews' && !selectedReviewCols) selectedReviewCols = cols;
+      return origSel(cols);
+    };
+    return q;
+  };
+  const vJob = await runProductPointsJob(vDb.client, { apply: true, now: NOW });
+  assert.match(selectedReviewCols, /\bcriteria_version\b/);
+  assert.equal(vJob.points, 3);
+
   console.log('  ✅ weights, aggregation per master and category, dry run and apply verified');
   console.log('  ✅ AI lines at half weight, and the switch that hides them (#1531)');
   console.log(

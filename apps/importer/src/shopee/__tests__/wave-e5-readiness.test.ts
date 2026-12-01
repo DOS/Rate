@@ -162,18 +162,18 @@ describe('Wave E5 shared-data and prompt contracts', () => {
       }
     }
 
-    // Existing categories' prompt text must stay byte-for-byte unchanged (prompt version v1) for electronics v7, while v8 categories reflect criteria v8 (DOS/Rate#2070).
+    // Existing categories' prompt text stays pinned per prompt version v1 (aligned to category-valid keys in DOS/Rate#2108).
     const existingPromptSha256: Readonly<Record<string, string>> = {
       smartphones: 'b146b0c7e53cbe1992b88e13215b65e11bfa262f8343bed60617937a585ab038',
-      laptops: '8417bd3c5271931f5ca023d5895c8bb08528bb60ecd82bfe1ae4996b6ac7be6b',
-      tvs: '747cdbbb0da7459ac5acc8ad4b38a250a037565c21fd539e8ca5d8985ec33b5b',
-      supplements: '6eb5faf487e9284e4c9fce7cd8804cf61a1154bcbe1e62059729e6ad487302d2',
-      cosmetics: '69b0ae23ac3442da5685f19a8091bbc58bc510b10f394a5476dca95c954d450e',
-      'mother-baby': 'b1cd40620f2e168b4abfb8ce64a43f99d4e306e7daeacf35cf56ccc1ce20c7b4',
-      restaurants: 'fd6fff481e2b4a6401d3cad0b4726b3a5fd94efcfff937cb74fbc7b0dd2de8c2',
-      cafes: 'c0b2c1c63510a4d5dda56787efec9f7eaf03a7afd00ea528869a63280576eebc',
-      hotels: 'b1bdc96bda1f2cf36d3e31cc3ee61f57efa061802b9bc71513297af94bab3024',
-      homestays: '5309918d3d37922a339b7da3fd522cc7ec6557528f308d52191cf95c7b3d0c5d',
+      laptops: 'df69b9bf353762d86004d1a9995859ae7bf9e2736c8fe5263c80710c3990df41',
+      tvs: '74ab8f6b2390e8ea77902a1540da286318804b7804753263d7c92f99c290db46',
+      supplements: '542acefd3a2157a03973f29268235b6c638d062389bd46d72c081acd569cc29f',
+      cosmetics: 'acaa20c7bdac34f6a506ee3dac3f56cec316b9a7cae24d9eed9f74c97adf70ef',
+      'mother-baby': '21f9128f2b1e65765f324671f54c47b4b7a21d75c46235cbca0934654e04128f',
+      restaurants: '54d2365f5adb6add117c3589a7cb3d04ef0f2059a54cf3bd1842cb5f39b1cd4c',
+      cafes: '6be94acb113385524183abed0de00d804807db6ec8088594c94ec1c6b87d5c31',
+      hotels: '2d40fe7999f09dc20105693de1ba3c1933d79d8266c8f362f2b77ba52299ffcf',
+      homestays: '81ed795efb04ec61457f4d8f86336be5fcbb9b9d6feb22adc96b4497fc514afb',
     };
     for (const [slug, expectedHash] of Object.entries(existingPromptSha256)) {
       const actualHash = createHash('sha256')

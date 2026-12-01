@@ -132,6 +132,8 @@ import {
 } from '@/lib/locale-format';
 import {
   displayRating,
+  expertScore10ToStars5,
+  formatExpertStarsText,
   formatRatingValue,
   formatScoreFixed,
   roundScore,
@@ -565,6 +567,76 @@ export function resolveLeaderboardEffectiveVersusSlugs(
   return { effectiveVersusA, effectiveVersusB };
 }
 
+export type LeaderboardExportCurrencyMode = 'VND' | 'PCT' | 'MIXED';
+
+export function resolveLeaderboardExportCurrencyMode(
+  entries: ReadonlyArray<Pick<RankedProductEntry, 'product' | 'categorySlug'>>,
+  fallbackCategorySlug?: string | null
+): LeaderboardExportCurrencyMode {
+  if (entries.length === 0) {
+    return fallbackCategorySlug
+      ? resolveListingPriceCurrency({ categorySlug: fallbackCategorySlug })
+      : 'VND';
+  }
+  let hasVnd = false;
+  let hasPct = false;
+  for (const entry of entries) {
+    const cur = resolveListingPriceCurrency({
+      categorySlug: entry.categorySlug,
+      metadata: entry.product.metadata,
+    });
+    if (cur === 'PCT') hasPct = true;
+    else hasVnd = true;
+    if (hasVnd && hasPct) return 'MIXED';
+  }
+  return hasPct ? 'PCT' : 'VND';
+}
+
+export function buildLeaderboardMarkdownHeaders(
+  currencyMode: LeaderboardExportCurrencyMode = 'VND'
+): string[] {
+  return [
+    'Rank',
+    'Product',
+    'Brand',
+    'Active Score (/5.0)',
+    'User Rating (/5.0)',
+    'Expert Score (/5.0)',
+    currencyMode === 'PCT'
+      ? 'Reference Price (PCT)'
+      : currencyMode === 'MIXED'
+        ? 'Reference Price'
+        : 'Reference Price (VND)',
+    'Price signal',
+  ];
+}
+
+export function buildLeaderboardCsvHeaders(
+  criteria: readonly RatingCriterion[],
+  currencyMode: LeaderboardExportCurrencyMode = 'VND'
+): string[] {
+  const minPriceHeader =
+    currencyMode === 'PCT'
+      ? 'MinPricePCT'
+      : currencyMode === 'MIXED'
+        ? 'MinPrice'
+        : 'MinPriceVND';
+  return [
+    'Rank',
+    'Slug',
+    'Name',
+    'Brand',
+    'Category',
+    'ActiveScore5',
+    'UserScore5',
+    'ExpertScore5',
+    ...criteria.map((criterion) => `${criterion.key}5`),
+    minPriceHeader,
+    ...RADAR_CSV_HEADERS,
+    'PriceCurrency',
+  ];
+}
+
 export function buildLeaderboardMarkdownRow(
   entry: Pick<
     RankedProductEntry,
@@ -593,9 +665,7 @@ export function buildLeaderboardMarkdownRow(
     entry.userScore5 > 0
       ? formatScoreFixed(displayedScore5(entry.userScore5), 1)
       : unratedShort,
-    entry.expertScore10 != null
-      ? formatScoreFixed(entry.expertScore10, 1)
-      : unratedShort,
+    formatExpertStarsText(entry.expertScore10, locale) ?? unratedShort,
     formatLeaderboardDisplayPriceVnd(
       safePrice,
       locale,
@@ -629,6 +699,7 @@ export function buildLeaderboardCsvRow(
     entry.product.min_price,
     currency
   );
+  const expertStars5 = expertScore10ToStars5(entry.expertScore10);
   const formatCsvCriterionScore = (score: number | null | undefined) =>
     typeof score === 'number' && Number.isFinite(score) && score > 0
       ? formatScoreFixed(score, 1)
@@ -650,10 +721,11 @@ export function buildLeaderboardCsvRow(
     entry.userScore5 > 0
       ? formatScoreFixed(displayedScore5(entry.userScore5), 1)
       : '',
-    entry.expertScore10 != null ? formatScoreFixed(entry.expertScore10, 1) : '',
+    expertStars5 != null ? formatScoreFixed(expertStars5, 1) : '',
     ...criteriaCells,
     safePrice > 0 ? String(safePrice) : '',
     ...radarCsvCells(radar),
+    currency,
   ];
 }
 
@@ -1499,16 +1571,9 @@ export default function LeaderboardExplorer({
 
   const handleCopyLeaderboardMarkdown = async () => {
     if (typeof navigator === 'undefined' || rankedEntries.length === 0) return;
-    const headers = [
-      'Rank',
-      'Product',
-      'Brand',
-      'Active Score (/5.0)',
-      'User Rating (/5.0)',
-      'Expert Score (/10)',
-      'Reference Price (VND)',
-      'Price signal',
-    ];
+    const headers = buildLeaderboardMarkdownHeaders(
+      resolveLeaderboardExportCurrencyMode(rankedEntries, activeCategory)
+    );
     const sep = headers.map(() => '---');
     const rows = rankedEntries.map((entry, idx) =>
       buildLeaderboardMarkdownRow(
@@ -1540,19 +1605,10 @@ export default function LeaderboardExplorer({
   const handleDownloadLeaderboardCsv = () => {
     if (typeof document === 'undefined' || rankedEntries.length === 0) return;
     const escapeCsv = escapeCsvCell;
-    const headers = [
-      'Rank',
-      'Slug',
-      'Name',
-      'Brand',
-      'Category',
-      'ActiveScore5',
-      'UserScore5',
-      'ExpertScore10',
-      ...activeCategoryCriteria.map((criterion) => `${criterion.key}5`),
-      'MinPriceVND',
-      ...RADAR_CSV_HEADERS,
-    ];
+    const headers = buildLeaderboardCsvHeaders(
+      activeCategoryCriteria,
+      resolveLeaderboardExportCurrencyMode(rankedEntries, activeCategory)
+    );
     const rows = rankedEntries.map((entry, idx) =>
       buildLeaderboardCsvRow(
         entry,

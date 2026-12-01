@@ -71,6 +71,7 @@ export interface PointEligibleReviewCandidate {
   helpfulness_weight?: number | string | null;
   created_at?: string | null;
   platform_created_at?: string | null;
+  criteria_version?: number | null;
   review_points?: readonly PointReviewLineCandidate[] | null;
   review_flags?:
     | { include_in_rating?: boolean | null; verdict?: string | null }

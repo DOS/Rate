@@ -2204,6 +2204,394 @@ async function runMcpTestSuite() {
     null
   );
 
+  // 12b. Non-phone categories support v7/v8 criteria, domain weight overrides,
+  // category_criteria_scores_5, and accurate directory metadata without fallback (#2110).
+  const compareV7Limiter = new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 50,
+  });
+  const nonPhoneCompareCases: Array<{
+    id: string;
+    category: string;
+    expectedDirectory: string;
+    productA: MasterProduct;
+    productB: MasterProduct;
+    overrideWeightsA: Record<string, number>;
+    overrideWeightsB: Record<string, number>;
+  }> = [
+    {
+      id: 'cmp-monitors',
+      category: 'monitors',
+      expectedDirectory: 'tech_electronics',
+      productA: makeProduct({
+        id: '21100000-0000-4000-8000-000000000001',
+        slug: 'dell-u2723qe-mcp',
+        name: 'Dell U2723QE',
+        brand: 'Dell',
+        metadata: { category_slug: 'monitors' },
+        rating_score: 4.6,
+        user_rating_weighted: 4.6,
+        criteria_scores: {
+          color: { score: 4.95, writers: 8 },
+          response_time: { score: 4.0, writers: 8 },
+          brightness: { score: 4.6, writers: 8 },
+          design: { score: 4.5, writers: 8 },
+          connectivity: { score: 4.8, writers: 8 },
+          value: { score: 4.4, writers: 8 },
+        },
+      }),
+      productB: makeProduct({
+        id: '21100000-0000-4000-8000-000000000002',
+        slug: 'lg-27gp850-mcp',
+        name: 'LG 27GP850',
+        brand: 'LG',
+        metadata: { category_slug: 'monitors' },
+        rating_score: 4.6,
+        user_rating_weighted: 4.6,
+        criteria_scores: {
+          color: { score: 4.2, writers: 8 },
+          response_time: { score: 4.95, writers: 8 },
+          brightness: { score: 4.5, writers: 8 },
+          design: { score: 4.3, writers: 8 },
+          connectivity: { score: 4.2, writers: 8 },
+          value: { score: 4.6, writers: 8 },
+        },
+      }),
+      overrideWeightsA: { color: 85, response_time: 15 },
+      overrideWeightsB: { color: 15, response_time: 85 },
+    },
+    {
+      id: 'cmp-ac',
+      category: 'air-conditioners',
+      expectedDirectory: 'tech_electronics',
+      productA: makeProduct({
+        id: '21100000-0000-4000-8000-000000000003',
+        slug: 'daikin-ftky-mcp',
+        name: 'Daikin FTKY',
+        brand: 'Daikin',
+        metadata: { category_slug: 'air-conditioners' },
+        rating_score: 4.6,
+        user_rating_weighted: 4.6,
+        criteria_scores: {
+          cooling: { score: 4.95, writers: 8 },
+          energy_efficiency: { score: 4.1, writers: 8 },
+          noise: { score: 4.5, writers: 8 },
+          ease_of_use: { score: 4.4, writers: 8 },
+          features: { score: 4.5, writers: 8 },
+          value: { score: 4.3, writers: 8 },
+        },
+      }),
+      productB: makeProduct({
+        id: '21100000-0000-4000-8000-000000000004',
+        slug: 'panasonic-xu-mcp',
+        name: 'Panasonic XU',
+        brand: 'Panasonic',
+        metadata: { category_slug: 'air-conditioners' },
+        rating_score: 4.6,
+        user_rating_weighted: 4.6,
+        criteria_scores: {
+          cooling: { score: 4.2, writers: 8 },
+          energy_efficiency: { score: 4.95, writers: 8 },
+          noise: { score: 4.5, writers: 8 },
+          ease_of_use: { score: 4.5, writers: 8 },
+          features: { score: 4.4, writers: 8 },
+          value: { score: 4.5, writers: 8 },
+        },
+      }),
+      overrideWeightsA: { cooling: 85, energy_efficiency: 15 },
+      overrideWeightsB: { cooling: 15, energy_efficiency: 85 },
+    },
+    {
+      id: 'cmp-bank',
+      category: 'bank-savings',
+      expectedDirectory: 'services',
+      productA: makeProduct({
+        id: '21100000-0000-4000-8000-000000000005',
+        slug: 'cake-12m-mcp',
+        name: 'Cake 12M',
+        brand: 'Cake',
+        metadata: { category_slug: 'bank-savings' },
+        rating_score: 4.5,
+        user_rating_weighted: 4.5,
+        criteria_scores: {
+          interest_rate: { score: 4.95, writers: 8 },
+          price: { score: 4.6, writers: 8 },
+          ease_of_use: { score: 4.7, writers: 8 },
+          service_quality: { score: 4.2, writers: 8 },
+          safety: { score: 4.1, writers: 8 },
+        },
+      }),
+      productB: makeProduct({
+        id: '21100000-0000-4000-8000-000000000006',
+        slug: 'vcb-12m-mcp',
+        name: 'VCB 12M',
+        brand: 'Vietcombank',
+        metadata: { category_slug: 'bank-savings' },
+        rating_score: 4.5,
+        user_rating_weighted: 4.5,
+        criteria_scores: {
+          interest_rate: { score: 4.1, writers: 8 },
+          price: { score: 4.5, writers: 8 },
+          ease_of_use: { score: 4.4, writers: 8 },
+          service_quality: { score: 4.8, writers: 8 },
+          safety: { score: 4.95, writers: 8 },
+        },
+      }),
+      overrideWeightsA: { interest_rate: 85, safety: 15 },
+      overrideWeightsB: { interest_rate: 15, safety: 85 },
+    },
+    {
+      id: 'cmp-dev',
+      category: 'real-estate-developers',
+      expectedDirectory: 'organizations',
+      productA: makeProduct({
+        id: '21100000-0000-4000-8000-000000000007',
+        slug: 'vinhomes-dev-mcp',
+        name: 'Vinhomes',
+        brand: 'Vinhomes',
+        metadata: { category_slug: 'real-estate-developers' },
+        rating_score: 4.5,
+        user_rating_weighted: 4.5,
+        criteria_scores: {
+          legal_track_record: { score: 4.95, writers: 8 },
+          delivery_timeliness: { score: 4.1, writers: 8 },
+          handover_quality: { score: 4.6, writers: 8 },
+          transparency: { score: 4.5, writers: 8 },
+          after_sales: { score: 4.4, writers: 8 },
+        },
+      }),
+      productB: makeProduct({
+        id: '21100000-0000-4000-8000-000000000008',
+        slug: 'namlong-dev-mcp',
+        name: 'Nam Long',
+        brand: 'Nam Long',
+        metadata: { category_slug: 'real-estate-developers' },
+        rating_score: 4.5,
+        user_rating_weighted: 4.5,
+        criteria_scores: {
+          legal_track_record: { score: 4.2, writers: 8 },
+          delivery_timeliness: { score: 4.95, writers: 8 },
+          handover_quality: { score: 4.6, writers: 8 },
+          transparency: { score: 4.6, writers: 8 },
+          after_sales: { score: 4.5, writers: 8 },
+        },
+      }),
+      overrideWeightsA: { legal_track_record: 85, delivery_timeliness: 15 },
+      overrideWeightsB: { legal_track_record: 15, delivery_timeliness: 85 },
+    },
+  ];
+
+  for (const tc of nonPhoneCompareCases) {
+    const tcReaders: McpDataReaders = {
+      ...readers,
+      getCachedCompareMasterProducts: async () => [tc.productA, tc.productB],
+      getCachedFilteredReviewCountsByMaster: async () => ({}),
+      getCachedMasterProductOffers: async () => [],
+    };
+    const balancedRes = await handleMcpHttpPost(
+      makeMcpRequest(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: `${tc.id}-balanced`,
+          method: 'tools/call',
+          params: {
+            name: 'compare_devices_by_use_case',
+            arguments: { slugs: [tc.productA.slug, tc.productB.slug] },
+          },
+        })
+      ),
+      {
+        readers: tcReaders,
+        rateLimiter: compareV7Limiter,
+        auditUrlRateLimiter: auditLimiter,
+      }
+    );
+    const balancedJson = (await balancedRes.json()) as {
+      result: {
+        structuredContent: {
+          ok: boolean;
+          directory: string;
+          locked_category: string;
+          weights_fallback_applied: boolean;
+          compared_criteria: string[];
+          applied_weights_pct: Record<string, number>;
+          devices: Array<{
+            slug: string;
+            criteria_scores_5: Record<string, number | null>;
+            category_criteria_scores_5: Record<string, number | null>;
+          }>;
+        };
+      };
+    };
+    const bsc = balancedJson.result.structuredContent;
+    assert.equal(bsc.ok, true, tc.id);
+    assert.equal(bsc.directory, tc.expectedDirectory, tc.id);
+    assert.equal(bsc.locked_category, tc.category, tc.id);
+    assert.equal(
+      bsc.weights_fallback_applied,
+      false,
+      `${tc.id} balanced no fallback`
+    );
+    assert.ok(bsc.compared_criteria.length >= 5, `${tc.id} compared_criteria`);
+    assert.ok(
+      bsc.devices[0]?.category_criteria_scores_5,
+      `${tc.id} category_criteria_scores_5`
+    );
+    assert.ok(
+      bsc.devices[0]?.criteria_scores_5,
+      `${tc.id} legacy criteria_scores_5`
+    );
+
+    const winARes = await handleMcpHttpPost(
+      makeMcpRequest(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: `${tc.id}-win-a`,
+          method: 'tools/call',
+          params: {
+            name: 'compare_devices_by_use_case',
+            arguments: {
+              slugs: [tc.productA.slug, tc.productB.slug],
+              weights: tc.overrideWeightsA,
+            },
+          },
+        })
+      ),
+      {
+        readers: tcReaders,
+        rateLimiter: compareV7Limiter,
+        auditUrlRateLimiter: auditLimiter,
+      }
+    );
+    const winAJson = (await winARes.json()) as {
+      result: {
+        structuredContent: {
+          weights_fallback_applied: boolean;
+          recommended_slug_for_use_case: string;
+        };
+      };
+    };
+    assert.equal(
+      winAJson.result.structuredContent.weights_fallback_applied,
+      false,
+      `${tc.id} override A`
+    );
+    assert.equal(
+      winAJson.result.structuredContent.recommended_slug_for_use_case,
+      tc.productA.slug,
+      `${tc.id} A wins`
+    );
+
+    const winBRes = await handleMcpHttpPost(
+      makeMcpRequest(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: `${tc.id}-win-b`,
+          method: 'tools/call',
+          params: {
+            name: 'compare_devices_by_use_case',
+            arguments: {
+              slugs: [tc.productA.slug, tc.productB.slug],
+              weights: tc.overrideWeightsB,
+            },
+          },
+        })
+      ),
+      {
+        readers: tcReaders,
+        rateLimiter: compareV7Limiter,
+        auditUrlRateLimiter: auditLimiter,
+      }
+    );
+    const winBJson = (await winBRes.json()) as {
+      result: {
+        structuredContent: {
+          weights_fallback_applied: boolean;
+          recommended_slug_for_use_case: string;
+        };
+      };
+    };
+    assert.equal(
+      winBJson.result.structuredContent.weights_fallback_applied,
+      false,
+      `${tc.id} override B`
+    );
+    assert.equal(
+      winBJson.result.structuredContent.recommended_slug_for_use_case,
+      tc.productB.slug,
+      `${tc.id} B wins`
+    );
+  }
+
+  // Reject unknown weight keys with -32602 Invalid params.
+  const invalidWeightRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'cmp-invalid-weight-key',
+        method: 'tools/call',
+        params: {
+          name: 'compare_devices_by_use_case',
+          arguments: {
+            slugs: [iphoneProduct.slug, galaxyProduct.slug],
+            weights: { bogus_criterion: 50 },
+          },
+        },
+      })
+    ),
+    {
+      readers,
+      rateLimiter: compareV7Limiter,
+      auditUrlRateLimiter: auditLimiter,
+    }
+  );
+  const invalidWeightJson = (await invalidWeightRes.json()) as {
+    error: { code: number };
+  };
+  assert.equal(invalidWeightJson.error.code, -32602);
+
+  // Empty weights object {} preserves persona weights without triggering fallback.
+  const emptyWeightsRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'cmp-empty-weights',
+        method: 'tools/call',
+        params: {
+          name: 'compare_devices_by_use_case',
+          arguments: {
+            slugs: [iphoneProduct.slug, galaxyProduct.slug],
+            persona: 'photography',
+            weights: {},
+          },
+        },
+      })
+    ),
+    {
+      readers,
+      rateLimiter: compareV7Limiter,
+      auditUrlRateLimiter: auditLimiter,
+    }
+  );
+  const emptyWeightsJson = (await emptyWeightsRes.json()) as {
+    result: {
+      structuredContent: {
+        ok: boolean;
+        weights_fallback_applied: boolean;
+        recommended_slug_for_use_case: string;
+      };
+    };
+  };
+  assert.equal(emptyWeightsJson.result.structuredContent.ok, true);
+  assert.equal(
+    emptyWeightsJson.result.structuredContent.weights_fallback_applied,
+    false
+  );
+  assert.equal(
+    emptyWeightsJson.result.structuredContent.recommended_slug_for_use_case,
+    iphoneProduct.slug
+  );
+
   // 13. Tool 6: optimize_combo_cart (v1.1.0 - Plan A/B, bounded fan-out, retired variant guard, validation, DB sanitization)
   const comboEarbudProduct = makeProduct({
     id: '11111111-1111-4111-8111-000000000010',

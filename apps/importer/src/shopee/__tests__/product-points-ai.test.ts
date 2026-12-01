@@ -713,3 +713,155 @@ test('parseProductPointsAiArgs & runProductPointsAiJob fail closed on --master=,
   assert.equal(fullDry.staleClearedMasters, 2, 'both M_OTHER (page 1+2) and M_ONE (page 2) read');
   assert.ok(filters.some(f => f.startsWith('product_points:gt(id,')));
 });
+
+test('runProductPointsAiJob selects criteria_version and preserves pre-v7/v8 criterion keys (#2105)', async () => {
+  const M_MON = '44444444-4444-4444-8444-444444444444';
+  const tables: Record<string, unknown[]> = {
+    product_points: [
+      {
+        id: 'code-mon-1',
+        master_id: M_MON,
+        criterion_key: 'display',
+        kind: 'pro',
+        label: 'tấm nền hiển thị sắc nét',
+        support: 2,
+        reviewer_count: 2,
+        has_expert: false,
+        first_seen: '2026-11-10T00:00:00Z',
+        last_seen: '2026-11-12T00:00:00Z',
+        method: 'code',
+        updated_at: '2026-11-14T09:00:00Z',
+      },
+    ],
+    master_products: [{ id: M_MON, category_id: 'cat-mon' }],
+    categories: [{ id: 'cat-mon', slug: 'monitors' }],
+    products: [{ id: 'prod-mon', cluster_id: M_MON, origin: 'crawl' }],
+    reviews: [
+      {
+        id: 'rev-mon-1',
+        product_id: 'prod-mon',
+        origin: 'crawl',
+        reviewer_type: 'buyer',
+        helpfulness_weight: 1,
+        criteria_version: 6,
+        created_at: '2026-11-11T00:00:00Z',
+        platform_created_at: '2026-11-11T00:00:00Z',
+        review_flags: { include_in_rating: true, verdict: 'authentic' },
+      },
+      {
+        id: 'rev-mon-2',
+        product_id: 'prod-mon',
+        origin: 'crawl',
+        reviewer_type: 'buyer',
+        helpfulness_weight: 1,
+        criteria_version: 6,
+        created_at: '2026-11-12T00:00:00Z',
+        platform_created_at: '2026-11-12T00:00:00Z',
+        review_flags: { include_in_rating: true, verdict: 'authentic' },
+      },
+    ],
+    review_points: [
+      {
+        id: 'rp-mon-1',
+        review_id: 'rev-mon-1',
+        criterion_key: 'display',
+        kind: 'pro',
+        body: 'tấm nền hiển thị sắc nét',
+        method: 'writer',
+      },
+      {
+        id: 'rp-mon-2',
+        review_id: 'rev-mon-2',
+        criterion_key: 'display',
+        kind: 'pro',
+        body: 'tấm nền hiển thị sắc nét',
+        method: 'writer',
+      },
+    ],
+  };
+
+  let selectedReviewCols = '';
+  const fakeDb = {
+    from(table: string) {
+      let rows = [...(tables[table] ?? [])] as Record<string, unknown>[];
+      const builder = {
+        select: (cols: string) => {
+          if (table === 'reviews') selectedReviewCols = cols;
+          return builder;
+        },
+        in: (col: string, vals: readonly unknown[]) => {
+          rows = rows.filter(r => vals.includes(r[col]));
+          return builder;
+        },
+        eq: (col: string, val: unknown) => {
+          rows = rows.filter(r => r[col] === val);
+          return builder;
+        },
+        gt: (col: string, val: string) => {
+          rows = rows.filter(r => String(r[col] ?? '') > val);
+          return builder;
+        },
+        order: (col: string) => {
+          rows = [...rows].sort((a, b) => (String(a[col] ?? '') < String(b[col] ?? '') ? -1 : 1));
+          return builder;
+        },
+        limit: (n: number) =>
+          Promise.resolve({ data: rows.slice(0, Math.min(n, 1000)), error: null }),
+      };
+      return builder;
+    },
+  } as unknown as RateSupabaseClient;
+
+  let capturedPrompt = '';
+  const dry = await runProductPointsAiJob(fakeDb, { apply: false, now: NOW });
+  assert.match(selectedReviewCols, /\bcriteria_version\b/);
+  assert.equal(dry.dueMasters, 1);
+
+  const fakeAi: ReviewAiClient = {
+    async createBatch(reqs) {
+      capturedPrompt = reqs[0]!.body.messages[1]!.content;
+      return { id: 'b-mon' };
+    },
+    async batchStatus() {
+      return 'ended';
+    },
+    async *results() {
+      const parsed = JSON.parse(capturedPrompt) as { clusters: Array<{ key: string }> };
+      yield {
+        custom_id: M_MON,
+        result: {
+          type: 'succeeded',
+          message: {
+            stop_reason: 'end_turn',
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  groups: [
+                    {
+                      cluster_keys: [parsed.clusters[0]!.key],
+                      sentence: 'Tấm nền hiển thị sắc nét',
+                    },
+                  ],
+                  verdict: 'Tấm nền hiển thị sắc nét.',
+                }),
+              },
+            ],
+            usage: {},
+          },
+        },
+      };
+    },
+    async cancelBatch() {},
+  };
+  await runProductPointsAiJob(fakeDb, {
+    apply: false,
+    now: NOW,
+    aiClient: fakeAi,
+    pollWait: async () => undefined,
+  });
+  const payload = JSON.parse(capturedPrompt) as {
+    clusters: Array<{ criterion: string }>;
+  };
+  assert.equal(payload.clusters[0]?.criterion, 'display');
+});

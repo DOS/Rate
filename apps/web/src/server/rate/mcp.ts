@@ -2,9 +2,12 @@ import 'server-only';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
+  RATING_CRITERION_KEYS,
   applyCategorySpecTemplate,
+  getRatingCriteria,
   normalizeOfferId,
   plausibleOffers,
+  type RatingCriterionKey,
 } from '@repo/shared-data/rules';
 import {
   MAX_VALID_VND_PRICE,
@@ -22,18 +25,19 @@ import {
   type UrlInspectionResult,
 } from '@/lib/rate-api';
 import { radarExportFields } from '@/lib/deal-radar';
+import { getCategoryFilterSchema } from '@/lib/category-filters';
 import { compareTarget, lookupSlugAnyCase } from '@/lib/item-compare';
 import {
-  LEADERBOARD_SCORE_CRITERIA,
+  categoryCriteriaForSlug,
   displayedScore5,
-  leaderboardCriteriaForCategory,
   scoreMasterProductForLeaderboard,
-  sharedScoredCriteria,
   weightedCriteriaScore5,
   type FilteredReviewCountsByMaster,
-  type LeaderboardCriteriaWeights,
-  type LeaderboardScoreCriterion,
 } from '@/lib/leaderboard-engine';
+import {
+  defaultCategoryWeights,
+  resolveCategoryPreset,
+} from '@/lib/use-case-weights';
 import { isOfferUnavailable } from '@/lib/product-market-stats';
 import {
   normalizePriceCurrency,
@@ -492,6 +496,37 @@ export const GetStoreOffersAndPriceTruthInputSchema = z.strictObject({
     .describe('Maximum verified in-stock offers to return (1 to 10).'),
 });
 
+const COMPARE_PERSONA_VALUES = [
+  'balanced',
+  'default',
+  'photography',
+  'camera',
+  'gaming',
+  'endurance',
+  'business',
+  'office',
+  'creator',
+  'fitness',
+  'smart_daily',
+  'audiophile',
+  'commute_anc',
+  'calls_work',
+  'study_work',
+  'media',
+  'value_hunter',
+  'value',
+] as const;
+
+type ComparePersonaValue = (typeof COMPARE_PERSONA_VALUES)[number];
+
+const COMPARE_WEIGHT_KEYS = Array.from(
+  new Set<RatingCriterionKey | 'screen'>([...RATING_CRITERION_KEYS, 'screen'])
+);
+
+const COMPARE_WEIGHTS_SHAPE = Object.fromEntries(
+  COMPARE_WEIGHT_KEYS.map((key) => [key, z.number().min(0).max(100).optional()])
+) as Record<RatingCriterionKey | 'screen', z.ZodOptional<z.ZodNumber>>;
+
 export const CompareDevicesByUseCaseInputSchema = z
   .strictObject({
     slugs: z
@@ -509,29 +544,16 @@ export const CompareDevicesByUseCaseInputSchema = z
         '2 to 4 canonical product slugs in the same category to compare side-by-side.'
       ),
     persona: z
-      .enum([
-        'balanced',
-        'photography',
-        'gaming',
-        'endurance',
-        'business',
-        'value_hunter',
-      ])
+      .enum(COMPARE_PERSONA_VALUES)
       .default('balanced')
       .describe(
-        'Preset use-case scoring profile acting on the 5 JReviews criterion keys (up to 5 on tech, 4 without screen on earbuds, screen + value on tvs, screen + performance + value on monitors, performance + camera + battery + value on cameras, performance + value on vps-hosting, value only on other Wave E1-E5 categories where the value slot maps to price on bank-savings, internet-telecom, restaurants, cafes, dental-clinics, spas-aesthetics, credit-cards, and vps-hosting).'
+        'Preset use-case scoring profile acting on the 5 JReviews criterion keys (up to 5 on tech, 4 without screen on earbuds, screen + value on tvs, screen + performance + value on monitors, performance + camera + battery + value on cameras, performance + value on vps-hosting, value only on other Wave E1-E5 categories where the value slot maps to price on bank-savings, internet-telecom, restaurants, cafes, dental-clinics, spas-aesthetics, credit-cards, and vps-hosting), as well as v7/v8 category criteria keys and category-balanced defaults across all 31 canonical categories.'
       ),
     weights: z
-      .strictObject({
-        screen: z.number().min(0).max(100).optional(),
-        performance: z.number().min(0).max(100).optional(),
-        camera: z.number().min(0).max(100).optional(),
-        battery: z.number().min(0).max(100).optional(),
-        value: z.number().min(0).max(100).optional(),
-      })
+      .strictObject(COMPARE_WEIGHTS_SHAPE)
       .optional()
       .describe(
-        'Optional custom weight overrides (0 to 100) acting on the 5 JReviews keys (screen, performance, camera or ANC on earbuds, battery, value) within the category criteria above.'
+        'Optional custom weight overrides (0 to 100) accepting any canonical v7/v8 RatingCriterionKey for the locked category (plus legacy screen/camera/value aliases).'
       ),
   })
   .refine(
@@ -822,7 +844,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     name: 'compare_devices_by_use_case',
     title: 'Compare Products by Use Case',
     description:
-      'Compare 2 to 4 same-category product slugs side-by-side across category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, availability + regulatory on Wave E2/E3/E4/E5/E6 services), verified multi-store floor prices, and category JReviews criteria (up to 5 on tech: screen, performance, camera, battery, value with earbuds omitting screen; screen + value on tvs; screen + performance + value on monitors; performance + camera + battery + value on cameras; performance + value on vps-hosting; value only on other Wave E1-E5 categories, where the value slot maps to price on bank-savings, internet-telecom, restaurants, cafes, dental-clinics, spas-aesthetics, credit-cards, and vps-hosting), with persona or custom overrides acting on those 5 keys. Returns an insufficient-products error (ok: false, isError: true) when fewer than two requested slugs resolve.',
+      'Compare 2 to 4 same-category product slugs side-by-side across category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, availability + regulatory on Wave E2/E3/E4/E5/E6 services), verified multi-store floor prices, and category JReviews criteria (up to 5 on tech: screen, performance, camera, battery, value with earbuds omitting screen; screen + value on tvs; screen + performance + value on monitors; performance + camera + battery + value on cameras; performance + value on vps-hosting; value only on other Wave E1-E5 categories, where the value slot maps to price on bank-savings, internet-telecom, restaurants, cafes, dental-clinics, spas-aesthetics, credit-cards, and vps-hosting) plus full v7/v8 category criteria keys (category_criteria_scores_5) and directory metadata, with persona or custom overrides across category criteria. Returns an insufficient-products error (ok: false, isError: true) when fewer than two requested slugs resolve.',
     inputSchema: exportToolInputJsonSchema(CompareDevicesByUseCaseInputSchema),
     annotations: READ_ONLY_ANNOTATIONS('Compare Products by Use Case'),
   },
@@ -974,58 +996,89 @@ const DEFAULT_MCP_READERS: McpDataReaders = {
   nowIso: () => new Date().toISOString(),
 };
 
-const PERSONA_WEIGHT_PRESETS: Record<
-  | 'balanced'
-  | 'photography'
-  | 'gaming'
-  | 'endurance'
-  | 'business'
-  | 'value_hunter',
-  LeaderboardCriteriaWeights
-> = {
-  balanced: {
-    screen: 20,
-    performance: 20,
-    camera: 20,
-    battery: 20,
-    value: 20,
-  },
-  photography: {
-    screen: 20,
-    performance: 15,
-    camera: 45,
-    battery: 10,
-    value: 10,
-  },
-  gaming: {
-    screen: 25,
-    performance: 45,
-    camera: 5,
-    battery: 15,
-    value: 10,
-  },
-  endurance: {
-    screen: 15,
-    performance: 15,
-    camera: 10,
-    battery: 45,
-    value: 15,
-  },
-  business: {
-    screen: 35,
-    performance: 25,
-    camera: 10,
-    battery: 20,
-    value: 10,
-  },
-  value_hunter: {
-    screen: 15,
-    performance: 20,
-    camera: 10,
-    battery: 15,
-    value: 40,
-  },
-};
+function ownNumericWeight(
+  record: Record<string, unknown> | undefined,
+  key: string
+): number | undefined {
+  if (!record || !Object.prototype.hasOwnProperty.call(record, key)) {
+    return undefined;
+  }
+  const val = record[key];
+  return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
+}
+
+function legacyAliasWeight(
+  categorySlug: CanonicalCategorySlug,
+  criterionKey: RatingCriterionKey,
+  rawWeights: Record<string, unknown>
+): number | undefined {
+  if (criterionKey === 'display' && categorySlug !== 'earbuds') {
+    return ownNumericWeight(rawWeights, 'screen');
+  }
+  if (criterionKey === 'sound' && categorySlug === 'earbuds') {
+    return ownNumericWeight(rawWeights, 'screen');
+  }
+  if (criterionKey === 'anc' && categorySlug === 'earbuds') {
+    return ownNumericWeight(rawWeights, 'camera');
+  }
+  if (criterionKey === 'price') {
+    return ownNumericWeight(rawWeights, 'value');
+  }
+  if (criterionKey === 'value') {
+    return ownNumericWeight(rawWeights, 'price');
+  }
+  return undefined;
+}
+
+function resolveCategoryCompareWeights(
+  categorySlug: CanonicalCategorySlug,
+  persona: ComparePersonaValue,
+  rawWeights: Record<string, unknown> | undefined
+): {
+  defaultWeights: Partial<Record<RatingCriterionKey, number>>;
+  requestedWeights: Partial<Record<RatingCriterionKey, number>>;
+} {
+  const criteria = getRatingCriteria(categorySlug);
+  const defaults = defaultCategoryWeights(categorySlug);
+  const presetWeights: Partial<Record<RatingCriterionKey, number>> =
+    persona === 'balanced' || persona === 'default'
+      ? defaults
+      : persona === 'business' && categorySlug === 'smartphones'
+        ? {
+            display: 35,
+            performance: 25,
+            camera: 10,
+            battery: 20,
+            value: 10,
+            design: 0,
+            software: 0,
+          }
+        : resolveCategoryPreset(categorySlug, persona).weights;
+
+  const hasExplicitWeights =
+    rawWeights !== undefined &&
+    Object.keys(rawWeights).some(
+      (k) => ownNumericWeight(rawWeights, k) !== undefined
+    );
+
+  const requestedWeights: Partial<Record<RatingCriterionKey, number>> = {};
+  if (!hasExplicitWeights) {
+    for (const c of criteria) {
+      requestedWeights[c.key] = presetWeights[c.key] ?? c.weight;
+    }
+    return { defaultWeights: defaults, requestedWeights };
+  }
+
+  for (const c of criteria) {
+    const direct = ownNumericWeight(rawWeights, c.key);
+    const resolved =
+      direct !== undefined
+        ? direct
+        : legacyAliasWeight(categorySlug, c.key, rawWeights);
+    requestedWeights[c.key] = resolved ?? 0;
+  }
+  return { defaultWeights: defaults, requestedWeights };
+}
 
 function toWellFormedString(raw: string): string {
   const maybeWellFormed = (raw as string & { toWellFormed?: () => string })
@@ -1858,15 +1911,12 @@ async function executeCompareDevicesByUseCase(
   }
 
   const lockedCategory = getMasterProductCategorySlug(comparedProducts[0]!);
-  const presetWeights = PERSONA_WEIGHT_PRESETS[rawArgs.persona];
-  const rawMergedWeights: LeaderboardCriteriaWeights = {
-    screen: rawArgs.weights?.screen ?? presetWeights.screen,
-    performance: rawArgs.weights?.performance ?? presetWeights.performance,
-    camera: rawArgs.weights?.camera ?? presetWeights.camera,
-    battery: rawArgs.weights?.battery ?? presetWeights.battery,
-    value: rawArgs.weights?.value ?? presetWeights.value,
-  };
-  const applicableCriteria = leaderboardCriteriaForCategory(lockedCategory);
+  const categoryKeys = categoryCriteriaForSlug(lockedCategory);
+  const { defaultWeights, requestedWeights } = resolveCategoryCompareWeights(
+    lockedCategory,
+    rawArgs.persona,
+    rawArgs.weights as Record<string, unknown> | undefined
+  );
 
   const offersList = await Promise.all(
     comparedProducts.map((p) => readers.getCachedMasterProductOffers(p.id))
@@ -1887,35 +1937,43 @@ async function executeCompareDevicesByUseCase(
   });
 
   // Only criteria where every compared model meets CRITERION_RANK_WRITERS (>= 5) participate.
-  let sharedCriteria: LeaderboardScoreCriterion[] = [...applicableCriteria];
-  for (let i = 1; i < scoredEntries.length; i++) {
-    const pairShared = new Set(
-      sharedScoredCriteria(
-        scoredEntries[0]!.scored.rankCriteria,
-        scoredEntries[i]!.scored.rankCriteria
-      )
-    );
-    sharedCriteria = sharedCriteria.filter((c) => pairShared.has(c));
-  }
+  const sharedCriteria: RatingCriterionKey[] = categoryKeys.filter((key) =>
+    scoredEntries.every((entry) => {
+      const score = entry.scored.rankCategoryCriteria[key];
+      return typeof score === 'number' && Number.isFinite(score) && score > 0;
+    })
+  );
 
   const totalSharedWeight = sharedCriteria.reduce(
-    (acc, key) => acc + rawMergedWeights[key],
+    (acc, key) => acc + (requestedWeights[key] ?? 0),
     0
   );
   const weightsFallbackApplied =
     sharedCriteria.length === 0 || totalSharedWeight <= 0;
-  const appliedWeightsPct = Object.fromEntries(
-    LEADERBOARD_SCORE_CRITERIA.map((key) => {
-      if (!sharedCriteria.includes(key)) return [key, 0];
-      if (totalSharedWeight <= 0) {
-        return [key, roundScore(100 / sharedCriteria.length, 1)];
-      }
-      return [
-        key,
-        roundScore((rawMergedWeights[key] / totalSharedWeight) * 100, 1),
-      ];
-    })
-  ) as LeaderboardCriteriaWeights;
+  const fallbackSharedDefaultTotal = sharedCriteria.reduce(
+    (acc, key) => acc + (defaultWeights[key] ?? 0),
+    0
+  );
+  const appliedWeightsPct: Partial<Record<RatingCriterionKey, number>> = {};
+  for (const key of categoryKeys) {
+    if (!sharedCriteria.includes(key)) {
+      appliedWeightsPct[key] = 0;
+      continue;
+    }
+    if (totalSharedWeight > 0) {
+      appliedWeightsPct[key] = roundScore(
+        ((requestedWeights[key] ?? 0) / totalSharedWeight) * 100,
+        1
+      );
+    } else if (fallbackSharedDefaultTotal > 0) {
+      appliedWeightsPct[key] = roundScore(
+        ((defaultWeights[key] ?? 0) / fallbackSharedDefaultTotal) * 100,
+        1
+      );
+    } else {
+      appliedWeightsPct[key] = roundScore(100 / sharedCriteria.length, 1);
+    }
+  }
 
   const devices = scoredEntries.map(({ scoped, scored, rawOffers }) => {
     const {
@@ -1952,7 +2010,7 @@ async function executeCompareDevicesByUseCase(
     const weightedCriteria5 =
       sharedCriteria.length > 0
         ? weightedCriteriaScore5(
-            scored.rankCriteria,
+            scored.rankCategoryCriteria,
             appliedWeightsPct,
             sharedCriteria
           )
@@ -1987,6 +2045,7 @@ async function executeCompareDevicesByUseCase(
       bayesian_rating_5: productRatingScore5(scoped),
       expert_rating_10: scored.expertScore10,
       criteria_scores_5: scored.criteria,
+      category_criteria_scores_5: scored.categoryCriteria,
       use_case_score_5: useCaseScore5,
       use_case_score_10:
         useCaseScore5 != null
@@ -2023,14 +2082,18 @@ async function executeCompareDevicesByUseCase(
     `/compare?cat=${lockedCategory}&slugs=${compareSlugsParam}`
   );
 
+  const directory = getCategoryFilterSchema(lockedCategory).directorySlug;
+
   return buildToolCallResult({
     ok: true,
     tool: 'compare_devices_by_use_case',
+    directory,
     locked_category: lockedCategory,
     persona: rawArgs.persona,
     applied_weights_pct: appliedWeightsPct,
     weights_fallback_applied: weightsFallbackApplied,
     compared_criteria: sharedCriteria,
+    category_criteria_keys: [...categoryKeys],
     recommended_slug_for_use_case: rankedByUseCase[0]?.slug ?? null,
     deduplicated_slugs: deduplicatedSlugs,
     excluded_cross_category_slugs: excludedCrossCategorySlugs,
@@ -3958,7 +4021,7 @@ export function buildRateLlmsTxt(): string {
     '',
     '1. `search_verified_catalog`: Search normalized products and items across all 32 category slugs (see "32 Canonical Categories" below) with brand, price floor/ceiling (VND, or PCT rates for `bank-savings`), and rating sort (`limit <= 10`). Excludes sold-out and implausibly low bait-price listings. A category with no published items yet returns empty results.',
     '2. `get_22_store_offers_and_price_truth`: Fetch verified in-stock offers across all 22 Vietnamese retail platforms, historical floor/median price truth, Deal Radar fake-sale flags, Bayesian rating (`k = 3`, prior `4.2`), and 6-axis Review Trust Model v2 summary for a product slug (`limit <= 10`).',
-    '3. `compare_devices_by_use_case`: Compare 2 to 4 same-category product slugs side-by-side across category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, `availability` + `regulatory` on Wave E2/E3/E4/E5/E6 services), verified floor prices, and category JReviews criteria (up to 5 on tech: `screen`, `performance`, `camera`, `battery`, `value` with `earbuds` omitting `screen`; `screen` + `value` on `tvs`; `screen` + `performance` + `value` on `monitors`; `performance` + `camera` + `battery` + `value` on `cameras`; `performance` + `value` on `vps-hosting`; `value` only on other Wave E1-E5 categories, where the `value` slot maps to `price` on `bank-savings`, `internet-telecom`, `restaurants`, `cafes`, `dental-clinics`, `spas-aesthetics`, `credit-cards`, and `vps-hosting`), with optional `persona` or custom `weights` acting on those 5 keys. Returns its insufficient-products error (`ok: false`, `isError: true`) when fewer than two requested slugs resolve.',
+    '3. `compare_devices_by_use_case`: Compare 2 to 4 same-category product slugs side-by-side across category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, `availability` + `regulatory` on Wave E2/E3/E4/E5/E6 services), verified floor prices, and category JReviews criteria (up to 5 on tech: `screen`, `performance`, `camera`, `battery`, `value` with `earbuds` omitting `screen`; `screen` + `value` on `tvs`; `screen` + `performance` + `value` on `monitors`; `performance` + `camera` + `battery` + `value` on `cameras`; `performance` + `value` on `vps-hosting`; `value` only on other Wave E1-E5 categories, where the `value` slot maps to `price` on `bank-savings`, `internet-telecom`, `restaurants`, `cafes`, `dental-clinics`, `spas-aesthetics`, `credit-cards`, and `vps-hosting`), plus full v7/v8 `category_criteria_scores_5` and `directory` metadata with optional `persona` or custom `weights` acting across category criteria. Returns its insufficient-products error (`ok: false`, `isError: true`) when fewer than two requested slugs resolve.',
     '4. `audit_listing_url`: Inspect a marketplace product URL across the 22 supported Vietnamese stores and return catalog match, 5-level fake-discount verdict, accessory gatekeeper status, and DOSafe + AI review seller risk scores.',
     '5. `get_genuine_deals`: List verified below-median and cross-platform floor deals (`limit <= 10`, optional category/platform/budget filter) with fake strikethrough markups and high-risk sellers filtered out. Deal Radar covers the 19 non-place, non-organization categories and always returns no deals (empty results) for Wave E4, Wave E5, and Real Estate or chain places or organizations (`restaurants`, `cafes`, `hotels`, `homestays`, `dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `real-estate-projects`, `real-estate-developers`, `real-estate-contractors`, `property-management`, `chains`) or any category with no published items yet.',
     '6. `optimize_combo_cart`: Solve exact single-store (Plan A) and bounded multi-store (Plan B, `maxStores` 1..5) combo cart plans across 2 to 5 product or Item slugs, filtering unavailable/bait offers, enforcing retired-variant size selection safety, and auditing merchant-wide `verified_safe` trust badges (`audit_scope`: `merchant_wide` vs `cart_only_unverified`).',

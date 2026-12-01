@@ -2693,6 +2693,75 @@ function testProductPoints(): void {
       .clusters[0]!.support,
     2
   );
+
+  // Criteria versioning: retired criterion keys and keyword routing honor
+  // criteriaVersion when provided, and default to newest when omitted/null.
+  assert.equal(assign('tvs', 'software', 'Smart TV rất mượt', 2), 'software');
+  assert.equal(assign('tvs', null, 'Chơi game PS5 mượt mà', 2), null);
+  assert.equal(assign('tvs', null, 'Chơi game PS5 mượt mà', 7), 'gaming');
+  assert.equal(assign('tvs', null, 'Chơi game PS5 mượt mà'), 'gaming');
+
+  assert.equal(assign('monitors', 'display', 'Tấm nền IPS đẹp', 6), 'display');
+  assert.equal(
+    assign('monitors', 'performance', 'Tần số quét 165Hz mượt', 6),
+    'performance'
+  );
+  assert.equal(
+    assign('monitors', null, 'Màn hình tấm nền IPS hiển thị đẹp', 6),
+    'display'
+  );
+  assert.equal(assign('monitors', 'display', 'Tấm nền IPS đẹp'), null);
+  assert.equal(assign('monitors', 'display', 'Tấm nền IPS đẹp', 7), null);
+  assert.equal(assign('monitors', 'color', 'Màu sắc rất chuẩn', 7), 'color');
+  assert.equal(assign('monitors', 'color', 'Màu sắc rất chuẩn', 6), null);
+
+  assert.equal(assign('restaurants', 'price', 'Giá cả hợp lý', 3), 'price');
+  assert.equal(assign('restaurants', 'price', 'Giá cả hợp lý', 8), 'price');
+  assert.equal(
+    assign('credit-cards', 'speed', 'Duyệt thẻ rất nhanh', 5),
+    'speed'
+  );
+  assert.equal(assign('credit-cards', 'speed', 'Duyệt thẻ rất nhanh', 8), null);
+  assert.equal(assign('credit-cards', 'speed', 'Duyệt thẻ rất nhanh'), null);
+  assert.equal(
+    assign('credit-cards', 'rewards', 'Tích điểm đổi quà tốt', 8),
+    'rewards'
+  );
+  assert.equal(
+    assign('credit-cards', 'rewards', 'Tích điểm đổi quà tốt', 5),
+    null
+  );
+
+  // Mixed-version monitor lines keep both v6 retired keys and v7 keys.
+  const mixedMonitor = rules.aggregateProductPoints(
+    'monitors',
+    [
+      line('m-v6-1', 'pro', 'Tấm nền IPS hiển thị đẹp', {
+        criterionKey: 'display',
+        criteriaVersion: 6,
+      }),
+      line('m-v6-2', 'pro', 'Tấm nền IPS hiển thị đẹp', {
+        criterionKey: 'display',
+        criteriaVersion: 6,
+      }),
+      line('m-v7-1', 'pro', 'Màu sắc chuẩn xác ngoài trời', {
+        criterionKey: 'color',
+        criteriaVersion: 7,
+      }),
+      line('m-v7-2', 'pro', 'Màu sắc chuẩn xác ngoài trời', {
+        criterionKey: 'color',
+        criteriaVersion: 7,
+      }),
+    ],
+    now
+  );
+  assert.deepEqual(
+    mixedMonitor.clusters
+      .filter((cl) => cl.visible)
+      .map((cl) => cl.criterionKey)
+      .sort(),
+    ['color', 'display']
+  );
 }
 
 function testReviewDepth(): void {
@@ -3560,6 +3629,217 @@ function testReviewValue(): void {
       1.25 * rules.reviewRatingWeight(1, 0)
   );
   assert.equal(rules.reviewRatingWeight(1.4, imported.completeness), 1.4);
+
+  // Criteria versioning: pre-v7/v8 reviews keep full completeness and tier
+  // when scored with their stored criteriaVersion.
+  const allRatedFor = (slug: string, version?: number | null) =>
+    Object.fromEntries(
+      rules.getRatingCriteria(slug, version).map((cr) => [cr.key, 4])
+    );
+
+  // tvs v2 (6 criteria, no `gaming`) vs v7 (7 criteria, with `gaming`)
+  const tvV2Ratings = allRatedFor('tvs', 2);
+  const tvV2Input: rules.ReviewValueInput = {
+    ...base,
+    categorySlug: 'tvs',
+    criteriaVersion: 2,
+    criteriaRatings: tvV2Ratings,
+    hasRealPhoto: true,
+    points: [
+      ...generalLines,
+      {
+        kind: 'pro',
+        criterionKey: 'display',
+        body: 'Hình ảnh sắc nét rõ ràng',
+      },
+      {
+        kind: 'con',
+        criterionKey: 'software',
+        body: 'Hệ điều hành phản hồi hơi chậm',
+      },
+    ],
+  };
+  const tvV2Scored = rules.reviewValue(tvV2Input);
+  assert.equal(tvV2Scored.completeness, 35);
+  assert.equal(tvV2Scored.tier, 'complete');
+  assert.deepEqual(tvV2Scored.gaps, ['verified']);
+  // Without criteriaVersion, the v2 review misses v7 `gaming` and drops to basic.
+  const tvV2WithoutVersion = rules.reviewValue({
+    ...tvV2Input,
+    criteriaVersion: undefined,
+  });
+  assert.equal(tvV2WithoutVersion.completeness, 25);
+  assert.equal(tvV2WithoutVersion.tier, 'basic');
+  assert.ok(tvV2WithoutVersion.gaps.includes('criteria'));
+
+  const tvV7Scored = rules.reviewValue({
+    ...tvV2Input,
+    criteriaVersion: 7,
+    criteriaRatings: allRatedFor('tvs', 7),
+    points: [
+      ...generalLines,
+      {
+        kind: 'pro',
+        criterionKey: 'gaming',
+        body: 'Chơi game PS5 120Hz rất mượt',
+      },
+      {
+        kind: 'con',
+        criterionKey: 'software',
+        body: 'Hệ điều hành phản hồi hơi chậm',
+      },
+    ],
+  });
+  assert.equal(tvV7Scored.completeness, 35);
+  assert.equal(tvV7Scored.tier, 'complete');
+
+  // monitors v6 (`display`, `performance`) vs v7 (`color`, `response_time`, `brightness`)
+  const monitorV6Input: rules.ReviewValueInput = {
+    ...base,
+    categorySlug: 'monitors',
+    criteriaVersion: 6,
+    criteriaRatings: allRatedFor('monitors', 6),
+    hasRealPhoto: true,
+    points: [
+      ...generalLines,
+      {
+        kind: 'pro',
+        criterionKey: 'display',
+        body: 'Tấm nền hiển thị sắc nét',
+      },
+      {
+        kind: 'con',
+        criterionKey: 'performance',
+        body: 'Thời gian phản hồi hơi chậm',
+      },
+    ],
+  };
+  const monitorV6Scored = rules.reviewValue(monitorV6Input);
+  assert.equal(monitorV6Scored.completeness, 35);
+  assert.equal(monitorV6Scored.tier, 'complete');
+  // Without criteriaVersion, monitors v6 loses 10 (criteria) + 5 (criterionPoints).
+  const monitorV6WithoutVersion = rules.reviewValue({
+    ...monitorV6Input,
+    criteriaVersion: null,
+  });
+  assert.equal(monitorV6WithoutVersion.completeness, 20);
+  assert.equal(monitorV6WithoutVersion.tier, 'basic');
+  assert.ok(monitorV6WithoutVersion.gaps.includes('criteria'));
+  assert.ok(monitorV6WithoutVersion.gaps.includes('criterion_points'));
+
+  const monitorV7Scored = rules.reviewValue({
+    ...monitorV6Input,
+    criteriaVersion: 7,
+    criteriaRatings: allRatedFor('monitors', 7),
+    points: [
+      ...generalLines,
+      { kind: 'pro', criterionKey: 'color', body: 'Màu sắc chuẩn sRGB đẹp' },
+      {
+        kind: 'con',
+        criterionKey: 'brightness',
+        body: 'Độ sáng ngoài trời chưa cao',
+      },
+    ],
+  });
+  assert.equal(monitorV7Scored.completeness, 35);
+  assert.equal(monitorV7Scored.tier, 'complete');
+
+  // restaurants v3 and v8
+  for (const ver of [3, 8] as const) {
+    const restScored = rules.reviewValue({
+      ...base,
+      categorySlug: 'restaurants',
+      criteriaVersion: ver,
+      criteriaRatings: allRatedFor('restaurants', ver),
+      hasRealPhoto: true,
+      points: [
+        ...generalLines,
+        {
+          kind: 'pro',
+          criterionKey: 'food_quality',
+          body: 'Món ăn nêm nếm đậm đà',
+        },
+        {
+          kind: 'con',
+          criterionKey: 'price',
+          body: 'Giá hơi cao so với mặt bằng',
+        },
+      ],
+    });
+    assert.equal(restScored.completeness, 35, `restaurants v${ver}`);
+    assert.equal(restScored.tier, 'complete', `restaurants v${ver}`);
+  }
+
+  // hotels v3 (`value`) vs v8 (`features`, `value`)
+  const hotelsV3Input: rules.ReviewValueInput = {
+    ...base,
+    categorySlug: 'hotels',
+    criteriaVersion: 3,
+    criteriaRatings: allRatedFor('hotels', 3),
+    hasRealPhoto: true,
+    points: [
+      ...generalLines,
+      {
+        kind: 'pro',
+        criterionKey: 'room_quality',
+        body: 'Phòng rộng giường nệm êm ái',
+      },
+      {
+        kind: 'con',
+        criterionKey: 'value',
+        body: 'Giá phòng cuối tuần hơi cao',
+      },
+    ],
+  };
+  assert.equal(rules.reviewValue(hotelsV3Input).completeness, 35);
+  assert.equal(
+    rules.reviewValue({ ...hotelsV3Input, criteriaVersion: 8 }).completeness,
+    25
+  );
+
+  // credit-cards v5 (`speed`) vs v8 (`rewards`)
+  const cardV5Input: rules.ReviewValueInput = {
+    ...base,
+    categorySlug: 'credit-cards',
+    criteriaVersion: 5,
+    criteriaRatings: allRatedFor('credit-cards', 5),
+    hasRealPhoto: true,
+    points: [
+      ...generalLines,
+      {
+        kind: 'pro',
+        criterionKey: 'speed',
+        body: 'Duyệt và phát hành thẻ rất nhanh',
+      },
+      { kind: 'con', criterionKey: 'price', body: 'Phí thường niên hơi cao' },
+    ],
+  };
+  const cardV5Scored = rules.reviewValue(cardV5Input);
+  assert.equal(cardV5Scored.completeness, 35);
+  assert.equal(cardV5Scored.tier, 'complete');
+  const cardV5WithoutVersion = rules.reviewValue({
+    ...cardV5Input,
+    criteriaVersion: undefined,
+  });
+  assert.equal(cardV5WithoutVersion.completeness, 20);
+  assert.equal(cardV5WithoutVersion.tier, 'basic');
+
+  const cardV8Scored = rules.reviewValue({
+    ...cardV5Input,
+    criteriaVersion: 8,
+    criteriaRatings: allRatedFor('credit-cards', 8),
+    points: [
+      ...generalLines,
+      {
+        kind: 'pro',
+        criterionKey: 'rewards',
+        body: 'Hoàn tiền siêu thị rất hấp dẫn',
+      },
+      { kind: 'con', criterionKey: 'price', body: 'Phí thường niên hơi cao' },
+    ],
+  });
+  assert.equal(cardV8Scored.completeness, 35);
+  assert.equal(cardV8Scored.tier, 'complete');
 }
 
 function testRatingUseCasePresets(): void {

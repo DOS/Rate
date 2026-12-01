@@ -74,6 +74,7 @@ import {
   getMasterProductCategorySlug,
   getMasterProductHref,
   isCategoryVisibleInDirectory,
+  isOrganizationCategorySlug,
   isPlaceCategorySlug,
   isServiceCategorySlug,
   isWaveE3CategorySlug,
@@ -297,8 +298,9 @@ export function buildCompareJsonProductEntry(
 ) {
   const u = getEffectiveRating(p);
   const e = resolveCompareExpertRating5(p);
+  const isOrg = isCompareOrganizationEntity(p);
   const currency = resolveListingPriceCurrency({ master: p });
-  const minPrice = sanitizeComparePriceVnd(p.min_price, currency);
+  const minPrice = isOrg ? 0 : sanitizeComparePriceVnd(p.min_price, currency);
   return {
     slug: p.slug,
     name: p.name,
@@ -337,14 +339,123 @@ export interface CompareHeadToHeadSummary {
   bestBattery: MasterProduct | null;
 }
 
+export function isCompareOrganizationEntity(
+  product:
+    | (Pick<
+        MasterProduct,
+        'slug' | 'category_id' | 'metadata' | 'specifications'
+      > &
+        Partial<Pick<MasterProduct, 'entity_type'>>)
+    | null
+    | undefined
+): boolean {
+  if (!product) return false;
+  if (product.entity_type === 'organization') return true;
+  return isOrganizationCategorySlug(
+    getMasterProductCategorySlug(product as MasterProduct)
+  );
+}
+
+export function isComparePlaceEntity(
+  product:
+    | (Pick<
+        MasterProduct,
+        'slug' | 'category_id' | 'metadata' | 'specifications'
+      > &
+        Partial<Pick<MasterProduct, 'entity_type'>>)
+    | null
+    | undefined
+): boolean {
+  if (!product) return false;
+  if (product.entity_type === 'place') return true;
+  if (isCompareOrganizationEntity(product)) return false;
+  return isPlaceCategorySlug(
+    getMasterProductCategorySlug(product as MasterProduct)
+  );
+}
+
+export function isCompareComboCartAllowed(
+  products: readonly MasterProduct[],
+  activeCategory: string
+): boolean {
+  if (
+    isOrganizationCategorySlug(activeCategory) ||
+    isPlaceCategorySlug(activeCategory)
+  ) {
+    return false;
+  }
+  return !products.some(
+    (p) => isCompareOrganizationEntity(p) || isComparePlaceEntity(p)
+  );
+}
+
+export function resolveCompareComboCartHref(
+  products: readonly MasterProduct[],
+  activeCategory: string
+): string | null {
+  if (products.length < 2) return null;
+  if (!isCompareComboCartAllowed(products, activeCategory)) return null;
+  return buildWatchlistComboHref(
+    products.map((p) => p.slug),
+    { minItems: 2 }
+  );
+}
+
+export interface CompareWatchlistDraft {
+  slug: string;
+  name: string;
+  brand: string;
+  categoryPath: string;
+  thumbnail: string | null;
+  priceWhenAdded: number;
+  targetPrice: number;
+  currency: 'VND' | 'PCT';
+  addedAt: string;
+}
+
+export function buildCompareWatchlistEntries(
+  products: readonly MasterProduct[],
+  addedAt: string = new Date().toISOString()
+): CompareWatchlistDraft[] {
+  const entries: CompareWatchlistDraft[] = [];
+  for (const p of products) {
+    if (isCompareOrganizationEntity(p)) continue;
+    const catSlug = getMasterProductCategorySlug(p);
+    const pCur = resolveListingPriceCurrency({
+      categorySlug: catSlug,
+      metadata: p.metadata,
+    });
+    const minP = sanitizeComparePriceVnd(p.min_price, pCur);
+    const targetP = computeWatchlistTargetPrice(minP, 5, pCur);
+    const thumb = resolveProductImageUrl(p.slug, productImageUrl(p));
+    const resolvedHref = getMasterProductHref(p);
+    const resolvedCategoryPath =
+      resolvedHref.replace(`/${p.slug}`, '') || '/smartphones';
+    entries.push({
+      slug: p.slug,
+      name: p.name,
+      brand: p.brand,
+      categoryPath: resolvedCategoryPath,
+      thumbnail: thumb,
+      priceWhenAdded: minP,
+      targetPrice: targetP,
+      currency: pCur,
+      addedAt,
+    });
+  }
+  return entries;
+}
+
 export function pickLowestPrice(
   products: readonly MasterProduct[]
 ): MasterProduct | null {
   const priceOf = (p: MasterProduct) =>
-    sanitizeComparePriceVnd(
-      p.min_price,
-      resolveListingPriceCurrency({ master: p })
-    );
+    isCompareOrganizationEntity(p)
+      ? 0
+      : sanitizeComparePriceVnd(
+          p.min_price,
+          resolveListingPriceCurrency({ master: p })
+        );
   const byPrice = products
     .filter((p) => priceOf(p) > 0)
     .sort((a, b) => priceOf(a) - priceOf(b));
@@ -454,7 +565,7 @@ export function buildCompareMarkdownMinPriceRow(
     Partial<
       Pick<
         MasterProduct,
-        'slug' | 'category_id' | 'metadata' | 'specifications'
+        'slug' | 'category_id' | 'metadata' | 'specifications' | 'entity_type'
       >
     >)[],
   locale?: string | null
@@ -464,6 +575,12 @@ export function buildCompareMarkdownMinPriceRow(
       const catSlug = p.slug
         ? getMasterProductCategorySlug(p as MasterProduct)
         : null;
+      if (
+        p.entity_type === 'organization' ||
+        isOrganizationCategorySlug(catSlug)
+      ) {
+        return '-';
+      }
       const cur = resolveListingPriceCurrency({
         categorySlug: catSlug,
         metadata: p.metadata as Record<string, unknown> | null | undefined,
@@ -1468,6 +1585,7 @@ export function buildSpecGroups(
           id: 'min_price',
           label: t('rowMinPrice'),
           renderValue: (p) => {
+            if (isCompareOrganizationEntity(p)) return '-';
             const pCategorySlug = getMasterProductCategorySlug(p);
             const pCurrency = resolveListingPriceCurrency({
               categorySlug: pCategorySlug,
@@ -1481,6 +1599,7 @@ export function buildSpecGroups(
             );
           },
           numericValue: (p) => {
+            if (isCompareOrganizationEntity(p)) return null;
             const pCurrency = resolveListingPriceCurrency({
               categorySlug: getMasterProductCategorySlug(p),
               metadata: p.metadata,
@@ -1494,6 +1613,7 @@ export function buildSpecGroups(
           id: 'price_range',
           label: t('rowPriceRange'),
           renderValue: (p) => {
+            if (isCompareOrganizationEntity(p)) return '-';
             const pCategorySlug = getMasterProductCategorySlug(p);
             const pCurrency = resolveListingPriceCurrency({
               categorySlug: pCategorySlug,
@@ -1531,6 +1651,7 @@ export function buildSpecGroups(
             });
             if (
               pCurrency === 'PCT' ||
+              isCompareOrganizationEntity(p) ||
               isServiceCategorySlug(catSlug) ||
               isPlaceCategorySlug(catSlug)
             ) {
@@ -1561,6 +1682,7 @@ export function buildSpecGroups(
             });
             if (
               pCurrency === 'PCT' ||
+              isCompareOrganizationEntity(p) ||
               isServiceCategorySlug(catSlug) ||
               isPlaceCategorySlug(catSlug)
             ) {
@@ -1592,6 +1714,7 @@ export function buildSpecGroups(
             });
             if (
               pCurrency === 'PCT' ||
+              isCompareOrganizationEntity(p) ||
               isServiceCategorySlug(catSlug) ||
               isWaveE3CategorySlug(catSlug) ||
               isPlaceCategorySlug(catSlug)
@@ -1611,6 +1734,7 @@ export function buildSpecGroups(
             });
             if (
               pCurrency === 'PCT' ||
+              isCompareOrganizationEntity(p) ||
               isServiceCategorySlug(catSlug) ||
               isWaveE3CategorySlug(catSlug) ||
               isPlaceCategorySlug(catSlug)
@@ -3364,33 +3488,13 @@ export default function CompareWorkspace({
   };
 
   const handleWatchAllCompared = () => {
-    for (const p of products) {
-      const catSlug = getMasterProductCategorySlug(p);
-      const pCur = resolveListingPriceCurrency({
-        categorySlug: catSlug,
-        metadata: p.metadata,
-      });
-      const minP = sanitizeComparePriceVnd(p.min_price, pCur);
-      const targetP =
-        pCur === 'PCT'
-          ? minP > 0
-            ? Number((minP * 1.05).toFixed(2))
-            : 0
-          : computeWatchlistTargetPrice(minP, 5, pCur);
-      const thumb = resolveProductImageUrl(p.slug, productImageUrl(p));
-      const resolvedHref = getMasterProductHref(p);
-      const resolvedCategoryPath =
-        resolvedHref.replace(`/${p.slug}`, '') || '/smartphones';
+    const entries = buildCompareWatchlistEntries(products);
+    if (entries.length === 0) return;
+    for (const entry of entries) {
+      const pCur = entry.currency;
       upsertWatchlistItem({
-        slug: p.slug,
-        name: p.name,
-        brand: p.brand,
-        categoryPath: resolvedCategoryPath,
-        thumbnail: thumb,
-        priceWhenAdded: minP,
-        targetPrice: targetP,
+        ...entry,
         currency: pCur,
-        addedAt: new Date().toISOString(),
       });
     }
     setWatchedAllToast(true);
@@ -3485,15 +3589,14 @@ export default function CompareWorkspace({
     t('customWeightsActive')
   );
 
-  const comboCartHref = useMemo(
-    () =>
-      products.length >= 2
-        ? buildWatchlistComboHref(
-            products.map((p) => p.slug),
-            { minItems: 2 }
-          )
-        : null,
+  const watchableProducts = useMemo(
+    () => products.filter((p) => !isCompareOrganizationEntity(p)),
     [products]
+  );
+
+  const comboCartHref = useMemo(
+    () => resolveCompareComboCartHref(products, activeCategory),
+    [products, activeCategory]
   );
 
   const controlsBlock = (
@@ -3736,16 +3839,20 @@ export default function CompareWorkspace({
                           productImageUrl(item)
                         );
                         const itemCatSlug = getMasterProductCategorySlug(item);
+                        const isItemOrganization =
+                          isCompareOrganizationEntity(item);
                         const itemCur = resolveListingPriceCurrency({
                           categorySlug: itemCatSlug,
                           metadata: item.metadata,
                         });
-                        const priceFormatted = formatComparePriceVnd(
-                          item.min_price,
-                          locale,
-                          itemCur,
-                          itemCatSlug
-                        );
+                        const priceFormatted = isItemOrganization
+                          ? ''
+                          : formatComparePriceVnd(
+                              item.min_price,
+                              locale,
+                              itemCur,
+                              itemCatSlug
+                            );
                         const rating = getEffectiveRating(item);
 
                         return (
@@ -3798,12 +3905,14 @@ export default function CompareWorkspace({
                                     size="sm"
                                     emptyLabel={t('unratedShort')}
                                   />
-                                  <span
-                                    className="text-secondary fw-semibold rate-tabular"
-                                    style={{ fontSize: '0.8125rem' }}
-                                  >
-                                    {priceFormatted}
-                                  </span>
+                                  {!isItemOrganization && (
+                                    <span
+                                      className="text-secondary fw-semibold rate-tabular"
+                                      style={{ fontSize: '0.8125rem' }}
+                                    >
+                                      {priceFormatted}
+                                    </span>
+                                  )}
                                 </div>
                               </div>
                             </div>
@@ -3939,19 +4048,22 @@ export default function CompareWorkspace({
                   </Button>
                 )}
 
-              {products.length > 0 && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  wrap
-                  onClick={handleWatchAllCompared}
-                >
-                  {watchedAllToast
-                    ? t('savedWatchlistToast')
-                    : t('watchAllGroupBtn', { count: products.length })}
-                </Button>
-              )}
+              {watchableProducts.length > 0 &&
+                !isOrganizationCategorySlug(activeCategory) && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    wrap
+                    onClick={handleWatchAllCompared}
+                  >
+                    {watchedAllToast
+                      ? t('savedWatchlistToast')
+                      : t('watchAllGroupBtn', {
+                          count: watchableProducts.length,
+                        })}
+                  </Button>
+                )}
 
               {comboCartHref && (
                 <Button variant="outline-success" size="sm" wrap asChild>
@@ -4473,16 +4585,19 @@ export default function CompareWorkspace({
                       productImageUrl(p)
                     );
                     const colCatSlug = getMasterProductCategorySlug(p);
+                    const isColOrganization = isCompareOrganizationEntity(p);
                     const colCur = resolveListingPriceCurrency({
                       categorySlug: colCatSlug,
                       metadata: p.metadata,
                     });
-                    const minPriceFormatted = formatComparePriceVnd(
-                      p.min_price,
-                      locale,
-                      colCur,
-                      colCatSlug
-                    );
+                    const minPriceFormatted = isColOrganization
+                      ? ''
+                      : formatComparePriceVnd(
+                          p.min_price,
+                          locale,
+                          colCur,
+                          colCatSlug
+                        );
                     const replaceA11y = resolveCompareReplaceButtonA11y(t, {
                       productName: p.name,
                       isReplacing: activeReplaceIndex === idx,
@@ -4638,12 +4753,14 @@ export default function CompareWorkspace({
                             })()}
 
                           {/* Neutral Reference Price */}
-                          <div className="text-secondary small fw-semibold rate-tabular mb-2">
-                            {t('referencePriceLabel')}{' '}
-                            <strong className="text-dark">
-                              {minPriceFormatted}
-                            </strong>
-                          </div>
+                          {!isColOrganization && (
+                            <div className="text-secondary small fw-semibold rate-tabular mb-2">
+                              {t('referencePriceLabel')}{' '}
+                              <strong className="text-dark">
+                                {minPriceFormatted}
+                              </strong>
+                            </div>
+                          )}
 
                           <div
                             className="mb-2"
