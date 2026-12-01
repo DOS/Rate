@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { type ReviewItem } from '@/lib/rate-api';
 import {
+  isOrganizationCategorySlug,
+  isPlaceCategorySlug,
+} from '@/lib/rate-domain-core';
+import { sanitizeRelationUuid } from '@/lib/item-relations';
+import {
   getCachedMasterProductBySlug,
   getCachedMasterProductReviewsPage,
   getCachedMasterProductReviewSummary,
@@ -266,7 +271,13 @@ export async function POST(request: NextRequest) {
 
     // With v2 on, every review is a v2 review: a v1 body (no verdict, pros
     // or cons, a star from the browser) is refused as INVALID_BODY.
-    if (isReviewFormV2Enabled()) {
+    // Even when the global v2 flag is off, listing-less, place, and
+    // organization items submit through v2 so they persist via `reviews.item_id`
+    // instead of hitting v1's NO_LINKED_LISTING error (#2082).
+    if (
+      isReviewFormV2Enabled() ||
+      (await shouldRouteToListinglessV2(auth.rateClient, rawBody))
+    ) {
       return await submitReviewV2(auth.rateClient, auth.userId, rawBody);
     }
 
@@ -375,11 +386,15 @@ export async function POST(request: NextRequest) {
     }
 
     // This product's reviews and page only, not the whole catalogue
-    // (DOS/Rate#1962).
+    // (DOS/Rate#1962, #2082).
+    const v1Record = rpcData as Record<string, unknown>;
+    const v1ItemId = sanitizeRelationUuid(v1Record.item_id) || null;
     await revalidateSubmittedReview(
       auth.rateClient,
       auth.userId,
-      body.masterProductId
+      body.masterProductId,
+      undefined,
+      v1ItemId
     );
 
     return NextResponse.json(
@@ -401,11 +416,64 @@ export async function POST(request: NextRequest) {
   }
 }
 
+async function shouldRouteToListinglessV2(
+  rateClient: AuthenticatedRateRequest['rateClient'],
+  rawBody: unknown
+): Promise<boolean> {
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return false;
+  }
+  const obj = rawBody as Record<string, unknown>;
+  if (obj.formVersion !== REVIEW_FORM_VERSION) return false;
+  const masterId = sanitizeRelationUuid(obj.masterProductId);
+  if (!masterId) return false;
+
+  try {
+    const { published, category } =
+      await getCachedPublishedMasterProductCategory(masterId);
+    if (!published) return false;
+    if (
+      category &&
+      (isPlaceCategorySlug(category) || isOrganizationCategorySlug(category))
+    ) {
+      return true;
+    }
+
+    const { data: masterRow } = await rateClient
+      .from('master_products')
+      .select('entity_type, min_price, merchant_count')
+      .eq('id', masterId)
+      .maybeSingle();
+    const row = masterRow as {
+      entity_type?: string | null;
+      min_price?: number | null;
+      merchant_count?: number | null;
+    } | null;
+    if (!row) return false;
+    if (row.entity_type === 'organization' || row.entity_type === 'place') {
+      return true;
+    }
+    if (
+      (row.min_price == null || row.min_price <= 0) &&
+      (row.merchant_count == null || row.merchant_count <= 0)
+    ) {
+      const { count, error } = await rateClient
+        .from('products')
+        .select('id', { count: 'exact', head: true })
+        .eq('cluster_id', masterId);
+      if (!error && count === 0) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 /**
- * The v2 path, behind NEXT_PUBLIC_RATE_REVIEW_FORM_V2 (DOS/Rate#1544): the
- * review is checked against its product's category with the form's own
- * rules, and its star is the weighted average of its criteria. Storing it
- * waits for the DOS-Me v2 RPC, so a valid review gets a 503 for now.
+ * The v2 path, behind NEXT_PUBLIC_RATE_REVIEW_FORM_V2 (DOS/Rate#1544) or
+ * automatically enabled for listing-less / place / organization items (#2082).
  */
 async function submitReviewV2(
   rateClient: AuthenticatedRateRequest['rateClient'],
@@ -531,8 +599,15 @@ async function submitReviewV2(
   }
 
   // This product's reviews and page only, not the whole catalogue
-  // (DOS/Rate#1962).
-  await revalidateSubmittedReview(rateClient, userId, body.masterProductId);
+  // (DOS/Rate#1962, #2082).
+  const v2ItemId = sanitizeRelationUuid(result.record.item_id) || null;
+  await revalidateSubmittedReview(
+    rateClient,
+    userId,
+    body.masterProductId,
+    undefined,
+    v2ItemId
+  );
 
   const submission = checked.submission;
   const reviewWithCriteria: ReviewItem = buildReviewItemFromMutationRecord(

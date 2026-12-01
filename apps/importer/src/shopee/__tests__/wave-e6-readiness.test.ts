@@ -30,7 +30,7 @@ import {
   isAccessoryTitle,
 } from '../product-normalizer.js';
 import { categoryNeedsAiSpecs, specificationsCompleteForCategory } from '../ai-enrich-guards.js';
-import { aiCategoryOpen, reviewAiInstructions } from '../review-ai-prompt.js';
+import { aiCategoryOpen, checkReviewPoints, reviewAiInstructions } from '../review-ai-prompt.js';
 import { isShippingOnlyComment } from '../ai-review-analyzer.js';
 import {
   WAVE_E_ALL_CATEGORY_SLUGS,
@@ -59,12 +59,12 @@ function makeListing(overrides: Partial<ShopeeProduct> & { title: string }): Sho
 }
 
 describe('Wave E6 shared-data, category sets, and AI guard contracts', () => {
-  it('registers monitors, cameras, and vps-hosting across 27 canonical categories', () => {
-    assert.equal(CANONICAL_CATEGORY_SLUGS.size, 27);
+  it('registers monitors, cameras, and vps-hosting across canonical categories', () => {
+    assert.equal(CANONICAL_CATEGORY_SLUGS.size, 31);
     assert.deepEqual([...WAVE_E6_PRODUCT_CATEGORY_SLUGS].sort(), ['cameras', 'monitors']);
     assert.deepEqual([...WAVE_E6_SERVICE_CATEGORY_SLUGS], ['vps-hosting']);
     assert.equal(RATING_CRITERIA_V6_VERSION, 6);
-    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 28);
+    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 32);
     assert.deepEqual([...V6_RATING_CRITERIA_CATEGORIES].sort(), [
       'cameras',
       'monitors',
@@ -76,8 +76,10 @@ describe('Wave E6 shared-data, category sets, and AI guard contracts', () => {
       assert.equal(SIZELESS_CATEGORY_SLUGS.has(slug), true);
       assert.equal(WAVE_E_CATEGORY_SLUGS.has(slug), true);
       assert.ok(WAVE_E_ALL_CATEGORY_SLUGS.includes(slug));
-      assert.equal(getRatingCriteriaVersion(slug), 6);
-      assert.equal(getRatingCriteria(slug).length, 5);
+      // Monitors and cameras were rebuilt at v7 (DOS/Rate#2065) and vps-hosting
+      // at v8 (DOS/Rate#2070); v6 stays readable.
+      assert.equal(getRatingCriteriaVersion(slug), slug === 'vps-hosting' ? 8 : 7);
+      assert.equal(getRatingCriteria(slug, 6).length, 5);
     }
 
     assert.equal(SERVICE_CATEGORY_SLUGS.has('vps-hosting'), true);
@@ -96,8 +98,36 @@ describe('Wave E6 shared-data, category sets, and AI guard contracts', () => {
     assert.equal(aiCategoryOpen('cameras'), true);
     assert.equal(aiCategoryOpen('vps-hosting'), false);
 
-    assert.match(reviewAiInstructions('monitors'), /display:/);
-    assert.match(reviewAiInstructions('monitors'), /tần số quét/);
+    const monitorPrompt = reviewAiInstructions('monitors');
+    assert.match(monitorPrompt, /response_time:/);
+    assert.match(monitorPrompt, /tần số quét/);
+    const monitorExamples = monitorPrompt.slice(monitorPrompt.indexOf('Ví dụ'));
+    const examplePairs = [
+      ...monitorExamples.matchAll(
+        /Review ref \d+: "([^"]+)"\nKết quả: (\{"ref": \d+, "points": \[[\s\S]*?\]\})/g
+      ),
+    ];
+    assert.equal(examplePairs.length, 4);
+    for (const [, reviewText, jsonText] of examplePairs) {
+      const parsed = JSON.parse(jsonText!) as { points: unknown[] };
+      const checked = checkReviewPoints(reviewText!, 'monitors', parsed.points);
+      assert.equal(checked.points.length, parsed.points.length);
+    }
+    const v1LaptopChecked = checkReviewPoints(
+      'Quạt ồn khi chơi game nặng',
+      'laptops',
+      [
+        {
+          kind: 'con',
+          criterion_key: 'thermals',
+          body: 'Quạt hơi ồn khi chơi game',
+          evidence: 'Quạt ồn khi chơi game',
+        },
+      ],
+      1
+    );
+    assert.equal(v1LaptopChecked.points.length, 1);
+    assert.equal(v1LaptopChecked.points[0]?.criterion_key, 'thermals');
     assert.match(reviewAiInstructions('cameras'), /camera:/);
     assert.match(reviewAiInstructions('cameras'), /autofocus/);
   });

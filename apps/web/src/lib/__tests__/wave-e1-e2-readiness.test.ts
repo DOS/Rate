@@ -114,7 +114,7 @@ console.warn('🧪 Wave E1/E2 web readiness suite (DOS/Rate#1901)');
 assert.equal(CORE_TECH_CATEGORY_SLUGS.length, 5);
 assert.equal(WAVE_E1_CATEGORY_SLUGS.length, 5);
 assert.equal(WAVE_E2_SERVICE_CATEGORY_SLUGS.length, 2);
-assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 27);
+assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 31);
 
 const nextConfigSrc = readFileSync(join(webRoot, 'next.config.mjs'), 'utf8');
 for (const slug of [
@@ -259,12 +259,16 @@ assert.equal(pctOffer.price_original, 5.1);
 // 5. Criteria v2 version & labels & product-points parity
 assert.equal(RATING_CRITERIA_VERSION, 1);
 assert.equal(RATING_CRITERIA_V2_VERSION, 2);
-assert.equal(getRatingCriteriaVersion('smartphones'), 1);
+assert.equal(getRatingCriteriaVersion('smartphones'), 7);
 for (const slug of [
   ...WAVE_E1_CATEGORY_SLUGS,
   ...WAVE_E2_SERVICE_CATEGORY_SLUGS,
 ]) {
-  assert.equal(getRatingCriteriaVersion(slug), 2, `${slug} uses criteria v2`);
+  assert.equal(
+    getRatingCriteriaVersion(slug),
+    slug === 'tvs' ? 7 : 8,
+    `${slug} uses criteria v8 (tvs: v7 since DOS/Rate#2065)`
+  );
   const criteria = getRatingCriteria(slug);
   assert.ok(criteria && criteria.length >= 4, `${slug} criteria defined`);
   assert.equal(

@@ -83,26 +83,45 @@ try {
   sql(proposal);
   sql(proposal);
 
-  // 1. The criteria lists equal rating-criteria.ts.
+  // 1. The criteria lists equal rating-criteria.ts (v1 and every version in the migrations).
   const stored = sql(
     `SELECT string_agg(category_slug || ':' || key || ':' || weight || ':' || required || ':' || position,
-       ',' ORDER BY category_slug, position) FROM rate.rating_criteria WHERE criteria_version = ${rules.RATING_CRITERIA_VERSION}`
+       ',' ORDER BY category_slug COLLATE "C", position) FROM rate.rating_criteria WHERE criteria_version = ${rules.RATING_CRITERIA_VERSION}`
   );
-  const expected = rules.RATING_CRITERIA_CATEGORIES.flatMap((slug) =>
-    rules
-      .getRatingCriteria(slug)
-      .map((c, i) => `${slug}:${c.key}:${c.weight}:${c.required}:${i}`)
-  )
-    .sort((a, b) => {
-      const [sa, , , , pa] = a.split(':');
-      const [sb, , , , pb] = b.split(':');
-      return sa < sb ? -1 : sa > sb ? 1 : Number(pa) - Number(pb);
-    })
+  const expected = [...rules.RATING_CRITERIA_CATEGORIES]
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    .flatMap((slug) =>
+      rules
+        .getRatingCriteria(slug, rules.RATING_CRITERIA_VERSION)
+        .map((c, i) => `${slug}:${c.key}:${c.weight}:${c.required}:${i}`)
+    )
     .join(',');
   assert.equal(
     stored,
     expected,
-    'rate.rating_criteria equals rating-criteria.ts'
+    'rate.rating_criteria v1 equals rating-criteria.ts'
+  );
+  const storedAll = sql(
+    `SELECT string_agg(criteria_version || ':' || category_slug || ':' || key || ':' || weight || ':' || required || ':' || position,
+       ',' ORDER BY category_slug COLLATE "C", criteria_version, position) FROM rate.rating_criteria`
+  );
+  const expectedAll = [...rules.RATING_CRITERIA_ALL_CATEGORIES]
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    .flatMap((slug) =>
+      rules.getRatingCriteriaVersions(slug).flatMap((version) =>
+        rules
+          .getRatingCriteria(slug, version)
+          .map(
+            (c, i) =>
+              `${version}:${slug}:${c.key}:${c.weight}:${c.required}:${i}`
+          )
+      )
+    )
+    .join(',');
+  assert.equal(
+    storedAll,
+    expectedAll,
+    'every rate.rating_criteria version equals rating-criteria.ts'
   );
 
   // 2. The line rules agree with review-form.ts on a corpus of real and tricky lines.
@@ -370,7 +389,10 @@ try {
   const exact = rules.weightedReviewStar('smartphones', good.criteria);
   assert.equal(Number(result.rating_exact), exact);
   assert.equal(result.rating_star, Math.round(exact));
-  assert.equal(result.criteria_version, rules.RATING_CRITERIA_VERSION);
+  assert.equal(
+    result.criteria_version,
+    rules.getRatingCriteriaVersion('smartphones')
+  );
   assert.equal(result.points, 5);
   assert.equal(result.include_in_rating, false);
   assert.equal(

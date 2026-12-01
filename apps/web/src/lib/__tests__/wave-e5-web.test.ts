@@ -69,7 +69,7 @@ assert.deepEqual(
 assert.deepEqual([...WAVE_E5_SERVICE_CATEGORY_SLUGS], ['credit-cards']);
 assert.equal(WAVE_E2_SERVICE_CATEGORY_SLUGS.length, 2);
 assert.equal(WAVE_E4_PLACE_CATEGORY_SLUGS.length, 4);
-assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 27);
+assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 31);
 for (const slug of [...E5, ...E5_PHASE2_ALL]) {
   assert.ok(ALL_CANONICAL_CATEGORY_SLUGS.includes(slug), `${slug} in ALL`);
 }
@@ -78,7 +78,7 @@ for (const slug of E5) {
   assert.equal(isWaveE5PlaceCategorySlug(slug), true);
   assert.equal(isWaveE4PlaceCategorySlug(slug), false);
   assert.equal(isPlaceCategorySlug(slug), true, `${slug} is a place`);
-  assert.equal(getRatingCriteriaVersion(slug), 4);
+  assert.equal(getRatingCriteriaVersion(slug), 8);
   assert.equal(isCanonicalTrayCategorySlug(slug), true);
   assert.equal(isCategoryVisibleInDirectory(slug, 0), false);
   assert.equal(isCategoryVisibleInDirectory(slug, 0, slug), true);
@@ -423,7 +423,7 @@ assert.equal(RATE_ROUTES.CREDIT_CARDS, '/credit-cards');
 
 for (const slug of E5_PHASE2_ALL) {
   assert.equal(isCanonicalCategorySlug(slug), true);
-  assert.equal(getRatingCriteriaVersion(slug), 5);
+  assert.equal(getRatingCriteriaVersion(slug), 8);
   assert.equal(isCanonicalTrayCategorySlug(slug), true);
   assert.equal(isCategoryVisibleInDirectory(slug, 0), false);
   assert.equal(isCategoryVisibleInDirectory(slug, 0, slug), true);
@@ -804,8 +804,8 @@ for (const slug of E5_PHASE2_ALL) {
   );
   assert.match(
     detailSource,
-    /\{!isItemGroup && heroStats\.minPrice > 0 && \(\s*<PriceWatchButton/,
-    'Hero actions must gate its PriceWatchButton on !isItemGroup so no page renders duplicates'
+    /\{!isOrganization &&\s+!isItemGroup &&\s+heroStats\.minPrice > 0 && \(\s*<PriceWatchButton/,
+    'Hero actions must gate its PriceWatchButton on !isOrganization and !isItemGroup so no page renders duplicates'
   );
   for (const snippet of watchButtons) {
     assert.match(

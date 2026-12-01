@@ -1318,7 +1318,11 @@ export type CanonicalCategorySlug =
   | 'credit-cards'
   | 'monitors'
   | 'cameras'
-  | 'vps-hosting';
+  | 'vps-hosting'
+  | 'real-estate-projects'
+  | 'real-estate-developers'
+  | 'real-estate-contractors'
+  | 'property-management';
 
 export const CORE_TECH_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   'smartphones',
@@ -1372,6 +1376,27 @@ export const WAVE_E6_PRODUCT_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
 export const WAVE_E6_SERVICE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
   ['vps-hosting'] as const;
 
+/** Real Estate place categories (`entity_type = 'place'`, DOS/Rate#2082). */
+export const REAL_ESTATE_PLACE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
+  ['real-estate-projects'] as const;
+
+/** Real Estate organization categories (`entity_type = 'organization'`, DOS/Rate#2082). */
+export const REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
+  [
+    'real-estate-developers',
+    'real-estate-contractors',
+    'property-management',
+  ] as const;
+
+export const ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
+  ...REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS,
+] as const;
+
+export const REAL_ESTATE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
+  ...REAL_ESTATE_PLACE_CATEGORY_SLUGS,
+  ...REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS,
+] as const;
+
 export const ALL_CANONICAL_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   ...CORE_TECH_CATEGORY_SLUGS,
   ...WAVE_E1_CATEGORY_SLUGS,
@@ -1382,6 +1407,8 @@ export const ALL_CANONICAL_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   ...WAVE_E5_SERVICE_CATEGORY_SLUGS,
   ...WAVE_E6_PRODUCT_CATEGORY_SLUGS,
   ...WAVE_E6_SERVICE_CATEGORY_SLUGS,
+  ...REAL_ESTATE_PLACE_CATEGORY_SLUGS,
+  ...REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS,
 ] as const;
 
 const CANONICAL_CATEGORY_SLUG_SET = new Set<string>(
@@ -1407,6 +1434,15 @@ const WAVE_E6_PRODUCT_CATEGORY_SLUG_SET = new Set<string>(
 );
 const WAVE_E6_SERVICE_CATEGORY_SLUG_SET = new Set<string>(
   WAVE_E6_SERVICE_CATEGORY_SLUGS
+);
+const REAL_ESTATE_PLACE_CATEGORY_SLUG_SET = new Set<string>(
+  REAL_ESTATE_PLACE_CATEGORY_SLUGS
+);
+const ORGANIZATION_CATEGORY_SLUG_SET = new Set<string>(
+  ORGANIZATION_CATEGORY_SLUGS
+);
+const REAL_ESTATE_CATEGORY_SLUG_SET = new Set<string>(
+  REAL_ESTATE_CATEGORY_SLUGS
 );
 
 export function isCanonicalCategorySlug(
@@ -1472,9 +1508,28 @@ export function isServiceCategorySlug(value: unknown): boolean {
   );
 }
 
-/** Wave E4 and Wave E5 places: masters with `entity_type = 'place'`. */
+/** Wave E4, Wave E5, and Real Estate project places: masters with `entity_type = 'place'`. */
 export function isPlaceCategorySlug(value: unknown): boolean {
-  return isWaveE4PlaceCategorySlug(value) || isWaveE5PlaceCategorySlug(value);
+  return (
+    isWaveE4PlaceCategorySlug(value) ||
+    isWaveE5PlaceCategorySlug(value) ||
+    isRealEstatePlaceCategorySlug(value)
+  );
+}
+
+export function isRealEstatePlaceCategorySlug(value: unknown): boolean {
+  return (
+    typeof value === 'string' && REAL_ESTATE_PLACE_CATEGORY_SLUG_SET.has(value)
+  );
+}
+
+/** Organizations (`entity_type = 'organization'`, DOS/Rate#2082). */
+export function isOrganizationCategorySlug(value: unknown): boolean {
+  return typeof value === 'string' && ORGANIZATION_CATEGORY_SLUG_SET.has(value);
+}
+
+export function isRealEstateCategorySlug(value: unknown): boolean {
+  return typeof value === 'string' && REAL_ESTATE_CATEGORY_SLUG_SET.has(value);
 }
 
 /**

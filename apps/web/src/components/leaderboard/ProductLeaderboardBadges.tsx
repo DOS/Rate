@@ -38,6 +38,10 @@ const VALID_BADGE_CATEGORIES = new Set<CanonicalCategorySlug>([
   'monitors',
   'cameras',
   'vps-hosting',
+  'real-estate-projects',
+  'real-estate-developers',
+  'real-estate-contractors',
+  'property-management',
 ]);
 
 const VALID_BADGE_CRITERIA = new Set<LeaderboardCriterionKey>([
@@ -144,6 +148,10 @@ export default async function ProductLeaderboardBadges({
     monitors: t('catMonitors'),
     cameras: t('catCameras'),
     'vps-hosting': t('catVpsHosting'),
+    'real-estate-projects': t('catRealEstateProjects'),
+    'real-estate-developers': t('catRealEstateDevelopers'),
+    'real-estate-contractors': t('catRealEstateContractors'),
+    'property-management': t('catPropertyManagement'),
   };
 
   const critLabels: Record<LeaderboardCriterionKey, string> = {

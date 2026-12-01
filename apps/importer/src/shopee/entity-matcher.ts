@@ -9,7 +9,9 @@ import {
 } from '@repo/shared-data';
 import {
   CANONICAL_CATEGORY_SLUGS,
+  EXPLICIT_KEY_CATEGORY_SLUGS,
   EXPLICIT_SERVICE_CATEGORY_SLUGS,
+  ORGANIZATION_CATEGORY_SLUGS,
   SIZELESS_CATEGORY_SLUGS,
   UnkeyableProductTitleError,
   SERVICE_CATEGORY_SLUGS,
@@ -321,10 +323,11 @@ export class EntityMatcher {
 
     if (
       candidate.explicit_service_key &&
+      !EXPLICIT_KEY_CATEGORY_SLUGS.has(candidate.category_slug) &&
       !EXPLICIT_SERVICE_CATEGORY_SLUGS.has(candidate.category_slug)
     ) {
       throw new Error(
-        `[EntityMatcher] Refusing explicit service key ${JSON.stringify(safeModelKey)} for non-service category ${JSON.stringify(candidate.category_slug)}`
+        `[EntityMatcher] Refusing explicit key ${JSON.stringify(safeModelKey)} for non-service category ${JSON.stringify(candidate.category_slug)}`
       );
     }
 
@@ -1037,13 +1040,16 @@ export class EntityMatcher {
         entity_type:
           candidate.entity_type === 'service' ||
           candidate.entity_type === 'place' ||
+          candidate.entity_type === 'organization' ||
           candidate.entity_type === 'product'
             ? candidate.entity_type
             : SERVICE_CATEGORY_SLUGS.has(candidate.category_slug)
               ? 'service'
               : PLACE_CATEGORY_SLUGS.has(candidate.category_slug)
                 ? 'place'
-                : 'product',
+                : ORGANIZATION_CATEGORY_SLUGS.has(candidate.category_slug)
+                  ? 'organization'
+                  : 'product',
         ...(candidate.metadata &&
         typeof candidate.metadata === 'object' &&
         !Array.isArray(candidate.metadata)

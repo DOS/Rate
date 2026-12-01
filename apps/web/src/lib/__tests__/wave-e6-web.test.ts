@@ -56,16 +56,20 @@ const webRoot = join(__dirname, '..', '..', '..');
 const E6_ALL = ['monitors', 'cameras', 'vps-hosting'] as const;
 
 // 1. Canonical slugs, guards, routes, and criteria v6.
-assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 27);
+assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 31);
 assert.deepEqual([...WAVE_E6_PRODUCT_CATEGORY_SLUGS], ['monitors', 'cameras']);
 assert.deepEqual([...WAVE_E6_SERVICE_CATEGORY_SLUGS], ['vps-hosting']);
-assert.deepEqual(ALL_CANONICAL_CATEGORY_SLUGS.slice(-3), [...E6_ALL]);
+for (const slug of E6_ALL) {
+  assert.ok(ALL_CANONICAL_CATEGORY_SLUGS.includes(slug));
+}
 
 for (const slug of E6_ALL) {
   assert.equal(isCanonicalCategorySlug(slug), true);
   assert.equal(isPlaceCategorySlug(slug), false);
-  assert.equal(getRatingCriteriaVersion(slug), 6);
-  assert.equal(getRatingCriteria(slug).length, 5);
+  // Monitors and cameras were rebuilt at v7 (DOS/Rate#2065) and vps-hosting at
+  // v8 (DOS/Rate#2070); v6 stays readable.
+  assert.equal(getRatingCriteriaVersion(slug), slug === 'vps-hosting' ? 8 : 7);
+  assert.equal(getRatingCriteria(slug, 6).length, 5);
   assert.equal(isCanonicalTrayCategorySlug(slug), true);
   assert.equal(isCategoryVisibleInDirectory(slug, 0), false);
   assert.equal(isCategoryVisibleInDirectory(slug, 0, slug), true);
@@ -622,16 +626,16 @@ const openApi = buildRateOpenApiSpec();
 const categoryEnum = (
   openApi.components.schemas.CanonicalRateCategorySlug as { enum: string[] }
 ).enum;
-assert.equal(categoryEnum.length, 27);
+assert.equal(categoryEnum.length, 31);
 for (const slug of E6_ALL) {
   assert.ok(categoryEnum.includes(slug));
   assert.ok(SUPPORTED_CATEGORY_ENUM.options.includes(slug));
 }
-assert.equal(MCP_SUPPORTED_CATEGORY_COUNT, 27);
+assert.equal(MCP_SUPPORTED_CATEGORY_COUNT, 31);
 const llmsTxt = buildRateLlmsTxt();
 assert.ok(
   llmsTxt.includes(
-    '`availability` + `regulatory` only on Wave E2/E3/E4/E5 and `vps-hosting`'
+    '`availability` + `regulatory` only on Wave E2/E3/E4/E5, `vps-hosting`, and Real Estate'
   ),
   '/llms.txt spec summary must include vps-hosting'
 );

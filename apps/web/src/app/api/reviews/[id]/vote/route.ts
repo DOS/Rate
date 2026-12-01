@@ -16,6 +16,7 @@ import {
 } from '@/server/rate/api-handler';
 import { authenticateRateRequest } from '@/server/rate/request-auth';
 import { createLogger, serializeError } from '@/lib/logger';
+import { isItemRelationsMissingSchemaError } from '@/lib/item-relations';
 
 const log = createLogger('api.reviews.vote');
 
@@ -401,27 +402,114 @@ async function reviewProductTags(
   reviewId: string
 ): Promise<string[]> {
   try {
-    const { data: review } = await rateClient
-      .from('reviews')
-      .select('product_id')
-      .eq('id', reviewId)
-      .maybeSingle();
-    if (!review?.product_id) return [];
-    const { data: listing } = await rateClient
-      .from('products')
-      .select('cluster_id')
-      .eq('id', review.product_id)
-      .maybeSingle();
-    if (!listing?.cluster_id) return [];
-    const { data: master } = await rateClient
-      .from('master_products')
-      .select('slug')
-      .eq('id', listing.cluster_id)
-      .maybeSingle();
-    return [
-      masterReviewsCacheTag(listing.cluster_id),
-      ...(master?.slug ? [productCacheTag(master.slug)] : []),
-    ];
+    let productId: string | null = null;
+    let itemId: string | null = null;
+    const { data: reviewWithItemRaw, error: reviewWithItemErr } =
+      await rateClient
+        .from('reviews')
+        .select('product_id, item_id')
+        .eq('id', reviewId)
+        .maybeSingle();
+
+    if (
+      reviewWithItemErr &&
+      isItemRelationsMissingSchemaError(reviewWithItemErr)
+    ) {
+      const { data: reviewFallback } = await rateClient
+        .from('reviews')
+        .select('product_id')
+        .eq('id', reviewId)
+        .maybeSingle();
+      productId = reviewFallback?.product_id ?? null;
+    } else if (reviewWithItemRaw && !reviewWithItemErr) {
+      const reviewWithItem = reviewWithItemRaw as unknown as {
+        product_id?: string | null;
+        item_id?: string | null;
+      };
+      productId = reviewWithItem.product_id ?? null;
+      itemId = reviewWithItem.item_id ?? null;
+    }
+
+    const tags = new Set<string>();
+    let resolvedItemId = itemId;
+
+    if (productId) {
+      const { data: listing } = await rateClient
+        .from('products')
+        .select('cluster_id')
+        .eq('id', productId)
+        .maybeSingle();
+      if (listing?.cluster_id) {
+        tags.add(masterReviewsCacheTag(listing.cluster_id));
+        const { data: master, error: masterErr } = await rateClient
+          .from('master_products')
+          .select('slug, item_id')
+          .eq('id', listing.cluster_id)
+          .maybeSingle();
+        if (masterErr && isItemRelationsMissingSchemaError(masterErr)) {
+          const { data: masterFallback } = await rateClient
+            .from('master_products')
+            .select('slug')
+            .eq('id', listing.cluster_id)
+            .maybeSingle();
+          if (masterFallback?.slug)
+            tags.add(productCacheTag(masterFallback.slug));
+        } else if (master) {
+          if (master.slug) tags.add(productCacheTag(master.slug));
+          if (!resolvedItemId && master.item_id) {
+            resolvedItemId = master.item_id;
+          }
+        }
+      }
+    }
+
+    if (resolvedItemId) {
+      const untypedClient = rateClient as unknown as {
+        from: (t: string) => {
+          select: (c: string) => {
+            eq: (
+              col: string,
+              val: string
+            ) => {
+              maybeSingle: () => PromiseLike<{
+                data: { slug?: string | null } | null;
+                error: { code?: string } | null;
+              }>;
+              limit: (n: number) => PromiseLike<{
+                data: Array<{
+                  id?: string | null;
+                  slug?: string | null;
+                }> | null;
+                error: { code?: string } | null;
+              }>;
+            };
+          };
+        };
+      };
+      const [{ data: itemRow }, { data: linkedMasters }] = await Promise.all([
+        untypedClient
+          .from('items')
+          .select('slug')
+          .eq('id', resolvedItemId)
+          .maybeSingle(),
+        untypedClient
+          .from('master_products')
+          .select('id, slug')
+          .eq('item_id', resolvedItemId)
+          .limit(50),
+      ]);
+      if (itemRow?.slug) {
+        tags.add(productCacheTag(itemRow.slug));
+      }
+      if (Array.isArray(linkedMasters)) {
+        for (const m of linkedMasters) {
+          if (m?.id) tags.add(masterReviewsCacheTag(m.id));
+          if (m?.slug) tags.add(productCacheTag(m.slug));
+        }
+      }
+    }
+
+    return [...tags];
   } catch {
     return [];
   }

@@ -78,6 +78,10 @@ export default async function FooterDynamic({
     'monitors',
     'cameras',
     'vps-hosting',
+    'real-estate-projects',
+    'real-estate-developers',
+    'real-estate-contractors',
+    'property-management',
   ]
     .filter((slug) => populatedCategorySlugs?.includes(slug))
     .map((slug) => ({

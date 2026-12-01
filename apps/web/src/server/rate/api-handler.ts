@@ -1317,6 +1317,10 @@ const VALID_PRODUCT_CATEGORY_SLUGS = new Set([
   'monitors',
   'cameras',
   'vps-hosting',
+  'real-estate-projects',
+  'real-estate-developers',
+  'real-estate-contractors',
+  'property-management',
 ]);
 
 const VALID_BRAND_TOKEN_REGEX =

@@ -1,6 +1,7 @@
 import React from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { BsGraphUpArrow, BsPatchCheckFill } from 'react-icons/bs';
+import type { EntityType } from '@repo/shared-data';
 import { saleStateLabelKey, type SaleState } from '@/lib/sale-state';
 import { Link } from '@/lib/navigation';
 import CompareQuickToggle from '@/components/compare/CompareQuickToggle';
@@ -66,6 +67,8 @@ export interface ProductCardProps {
    * (DOS/Rate#2057).
    */
   readonly hasMultipleVariantPrices?: boolean;
+  /** Entity kind (`organization` hides retail price / price-history chrome, #2082). */
+  readonly entityType?: EntityType | null;
 }
 
 export function sanitizeProductCardPriceVnd(
@@ -145,10 +148,16 @@ export default function ProductCard({
   verified = false,
   sizeChips = [],
   hasMultipleVariantPrices = false,
+  entityType = null,
 }: ProductCardProps) {
   const t = useTranslations('productCard');
   const tSale = useTranslations('saleState');
   const locale = useLocale();
+  const isOrganization =
+    entityType === 'organization' ||
+    /^\/(?:real-estate-developers|real-estate-contractors|property-management)(?:\/|$)/.test(
+      categoryPath
+    );
   const variantLabelKind = resolveVariantLabelKind(categoryPath);
   const variantChipsAriaLabel =
     variantLabelKind === 'plans'
@@ -166,7 +175,7 @@ export default function ProductCard({
     !hasMinPrice &&
     safeMaxPrice > 0 &&
     (Boolean(priceUnit) ||
-      /^\/(?:restaurants|cafes|hotels|homestays|dental-clinics|gyms-fitness|spas-aesthetics|english-centers)(?:\/|$)/.test(
+      /^\/(?:restaurants|cafes|hotels|homestays|dental-clinics|gyms-fitness|spas-aesthetics|english-centers|real-estate-projects)(?:\/|$)/.test(
         categoryPath
       ));
   const safeUserScore = sanitizeProductCardScore(userScore, 5);
@@ -203,6 +212,7 @@ export default function ProductCard({
         <div className="rate-product-card-actions">
           <CompareQuickToggle
             compact
+            includeWatchlist={!isOrganization}
             item={{
               slug: safeSlug,
               name,
@@ -284,29 +294,59 @@ export default function ProductCard({
         )}
 
         <div className="rate-product-card-footer">
-          <div className="rate-product-card-price-row">
-            <div>
-              {saleState === 'on_sale' && hasMinPrice ? (
-                <>
-                  <div className="rate-product-card-muted">
-                    {sizeChips.length > 0 || hasMultipleVariantPrices
-                      ? t('fromPrice')
-                      : t('refPrice')}
-                  </div>
-                  <div className="rate-product-card-price">
-                    {formatProductCardVnd(
-                      safeMinPrice,
-                      locale,
-                      currency,
-                      categoryPath,
-                      priceUnit
+          {!isOrganization && (
+            <div className="rate-product-card-price-row">
+              <div>
+                {saleState === 'on_sale' && hasMinPrice ? (
+                  <>
+                    <div className="rate-product-card-muted">
+                      {sizeChips.length > 0 || hasMultipleVariantPrices
+                        ? t('fromPrice')
+                        : t('refPrice')}
+                    </div>
+                    <div className="rate-product-card-price">
+                      {formatProductCardVnd(
+                        safeMinPrice,
+                        locale,
+                        currency,
+                        categoryPath,
+                        priceUnit
+                      )}
+                    </div>
+                  </>
+                ) : hasUpToOnly ? (
+                  <>
+                    <div className="rate-product-card-muted">
+                      {t('refPrice')}
+                    </div>
+                    <div className="rate-product-card-price">
+                      {t('priceUpTo', {
+                        price: formatProductCardVnd(
+                          safeMaxPrice,
+                          locale,
+                          currency,
+                          categoryPath,
+                          priceUnit
+                        ),
+                      })}
+                    </div>
+                  </>
+                ) : (
+                  <div
+                    className="rate-product-card-muted fw-semibold"
+                    data-sale-state={saleState}
+                  >
+                    {tSale(
+                      saleStateLabelKey(
+                        saleState === 'on_sale' ? 'no_stock' : saleState
+                      )
                     )}
                   </div>
-                </>
-              ) : hasUpToOnly ? (
-                <>
-                  <div className="rate-product-card-muted">{t('refPrice')}</div>
-                  <div className="rate-product-card-price">
+                )}
+              </div>
+              <div className="rate-product-card-price-aside">
+                {hasRange && (
+                  <div>
                     {t('priceUpTo', {
                       price: formatProductCardVnd(
                         safeMaxPrice,
@@ -317,53 +357,29 @@ export default function ProductCard({
                       ),
                     })}
                   </div>
-                </>
-              ) : (
-                <div
-                  className="rate-product-card-muted fw-semibold"
-                  data-sale-state={saleState}
-                >
-                  {tSale(
-                    saleStateLabelKey(
-                      saleState === 'on_sale' ? 'no_stock' : saleState
-                    )
-                  )}
-                </div>
-              )}
+                )}
+                {safeMerchantCount > 0 && (
+                  <div>{t('sources', { count: safeMerchantCount })}</div>
+                )}
+              </div>
             </div>
-            <div className="rate-product-card-price-aside">
-              {hasRange && (
-                <div>
-                  {t('priceUpTo', {
-                    price: formatProductCardVnd(
-                      safeMaxPrice,
-                      locale,
-                      currency,
-                      categoryPath,
-                      priceUnit
-                    ),
-                  })}
-                </div>
-              )}
-              {safeMerchantCount > 0 && (
-                <div>{t('sources', { count: safeMerchantCount })}</div>
-              )}
-            </div>
-          </div>
+          )}
 
           <div className="rate-product-card-cta">
             <Button variant="primary" size="sm" asChild>
               <Link href={href}>{t('viewDetails')}</Link>
             </Button>
-            <Button variant="outline" size="sm" asChild>
-              <Link
-                href={`/inspect?q=${encodeURIComponent(safeSlug)}`}
-                title={t('priceHistoryTitle')}
-              >
-                <BsGraphUpArrow aria-hidden="true" />
-                <span>{t('priceHistory')}</span>
-              </Link>
-            </Button>
+            {!isOrganization && (
+              <Button variant="outline" size="sm" asChild>
+                <Link
+                  href={`/inspect?q=${encodeURIComponent(safeSlug)}`}
+                  title={t('priceHistoryTitle')}
+                >
+                  <BsGraphUpArrow aria-hidden="true" />
+                  <span>{t('priceHistory')}</span>
+                </Link>
+              </Button>
+            )}
           </div>
         </div>
       </div>

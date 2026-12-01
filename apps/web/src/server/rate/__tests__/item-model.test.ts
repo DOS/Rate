@@ -1089,7 +1089,7 @@ async function main() {
   );
   assert.match(
     pdvSrc,
-    /\{!isItemGroup && heroStats\.minPrice > 0 && \(\s*<PriceWatchButton/
+    /\{!isOrganization &&\s+!isItemGroup &&\s+heroStats\.minPrice > 0 && \(\s*<PriceWatchButton/
   );
   assert.match(
     pdvSrc,

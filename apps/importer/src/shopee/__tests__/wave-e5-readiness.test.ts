@@ -92,12 +92,13 @@ describe('Wave E5 shared-data and prompt contracts', () => {
       'english-centers',
       'spas-aesthetics',
     ]);
-    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 28);
+    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 32);
     for (const slug of WAVE_E5_SLUGS) {
-      assert.equal(getRatingCriteriaVersion(slug), 4);
+      assert.equal(getRatingCriteriaVersion(slug), 8);
       assert.equal(aiCategoryOpen(slug), true);
       const list = getRatingCriteria(slug);
-      assert.equal(list.length, 5);
+      assert.equal(list.length, 6);
+      assert.equal(getRatingCriteria(slug, 4).length, 5);
       assert.equal(
         list.reduce((sum, row) => sum + row.weight, 0),
         100
@@ -105,7 +106,7 @@ describe('Wave E5 shared-data and prompt contracts', () => {
       assert.equal(list.filter(row => row.required).length, 1);
       assert.equal(minimumListingPriceVnd(['Gói tập 12 tháng'], { categorySlug: slug }), 0);
     }
-    assert.equal(getRatingCriteriaVersion('cafes'), 3);
+    assert.equal(getRatingCriteriaVersion('cafes'), 8);
   });
 
   it('builds clinic and gym prompts with per-category valid keys and zero drift on existing categories', () => {
@@ -161,18 +162,18 @@ describe('Wave E5 shared-data and prompt contracts', () => {
       }
     }
 
-    // Existing categories' prompt text must stay byte-for-byte unchanged (prompt version v1).
+    // Existing categories' prompt text must stay byte-for-byte unchanged (prompt version v1) for electronics v7, while v8 categories reflect criteria v8 (DOS/Rate#2070).
     const existingPromptSha256: Readonly<Record<string, string>> = {
-      smartphones: 'bbac516e1555846b34a9b9520607031f39041c58a99fd2e33405a2ff4e2d58e3',
-      laptops: '70a5cd106d6b4d0a5fc55043c10c5e3f2704564a14f6cd45c226dd494b294056',
-      tvs: '885675c2f5c689b261fe367b7a74d251c584d79cf442926f39d78373219dc6d2',
-      supplements: '6e1bf1d91b10438c370742f9dcd54964407c89a9ffb97728108ff6c4f1881132',
-      cosmetics: '1a3a43d1d1fd7f109aaaa3274768a75cf8aba3f6d870c01b1e1ef15138b2dd30',
-      'mother-baby': '9fabe2f05db6e9a070ae1299a95fd084a77e09a61cae9adcc3d4909638f7c2ab',
-      restaurants: 'b629b7457c5f097468f613de87cec0ba66c46a392090ae5de6077302d338bfcc',
-      cafes: 'acb0c9c79a28096af667c2c8ffba3c6fd7940dc2878d2fcf6a9d14d7aa5c2eb4',
-      hotels: '44adb612c5ebc2423fb3296f91bd7cadc0aed312ec9b4bba17a6c6e3b7f13a03',
-      homestays: '44adb612c5ebc2423fb3296f91bd7cadc0aed312ec9b4bba17a6c6e3b7f13a03',
+      smartphones: 'b146b0c7e53cbe1992b88e13215b65e11bfa262f8343bed60617937a585ab038',
+      laptops: '8417bd3c5271931f5ca023d5895c8bb08528bb60ecd82bfe1ae4996b6ac7be6b',
+      tvs: '747cdbbb0da7459ac5acc8ad4b38a250a037565c21fd539e8ca5d8985ec33b5b',
+      supplements: '6eb5faf487e9284e4c9fce7cd8804cf61a1154bcbe1e62059729e6ad487302d2',
+      cosmetics: '69b0ae23ac3442da5685f19a8091bbc58bc510b10f394a5476dca95c954d450e',
+      'mother-baby': 'b1cd40620f2e168b4abfb8ce64a43f99d4e306e7daeacf35cf56ccc1ce20c7b4',
+      restaurants: 'fd6fff481e2b4a6401d3cad0b4726b3a5fd94efcfff937cb74fbc7b0dd2de8c2',
+      cafes: 'c0b2c1c63510a4d5dda56787efec9f7eaf03a7afd00ea528869a63280576eebc',
+      hotels: 'b1bdc96bda1f2cf36d3e31cc3ee61f57efa061802b9bc71513297af94bab3024',
+      homestays: '5309918d3d37922a339b7da3fd522cc7ec6557528f308d52191cf95c7b3d0c5d',
     };
     for (const [slug, expectedHash] of Object.entries(existingPromptSha256)) {
       const actualHash = createHash('sha256')
@@ -192,7 +193,7 @@ describe('Wave E5 shared-data and prompt contracts', () => {
       ],
       'dos'
     );
-    assert.equal(built.manifest[0]?.criteria_version, 4);
+    assert.equal(built.manifest[0]?.criteria_version, 8);
 
     const checked = checkReviewPoints(
       'Bac si lam nhe tay, phong kham sach se, chi phi hop ly.',
@@ -229,7 +230,7 @@ describe('Wave E5 importer normalization', () => {
       'spas-aesthetics',
     ]);
     assert.equal(WAVE_E4_PLACE_CATEGORY_SLUGS.size, 4);
-    assert.equal(PLACE_CATEGORY_SLUGS.size, 8);
+    assert.equal(PLACE_CATEGORY_SLUGS.size, 9);
     assert.deepEqual([...WAVE_E2_SERVICE_CATEGORY_SLUGS].sort(), [
       'bank-savings',
       'internet-telecom',
@@ -511,7 +512,7 @@ describe('Wave E5 Phase 2 (spas-aesthetics, english-centers, credit-cards) readi
 
   it('registers v5 criteria, prompt hints/examples, and aiCategoryOpen exclusions', () => {
     for (const slug of WAVE_E5_PHASE2_SLUGS) {
-      assert.equal(getRatingCriteriaVersion(slug), 5);
+      assert.equal(getRatingCriteriaVersion(slug), 8);
       assert.equal(CANONICAL_CATEGORY_SLUGS.has(slug), true);
       assert.equal(SIZELESS_CATEGORY_SLUGS.has(slug), true);
       assert.equal(WAVE_E_CATEGORY_SLUGS.has(slug), true);
@@ -519,7 +520,8 @@ describe('Wave E5 Phase 2 (spas-aesthetics, english-centers, credit-cards) readi
       assert.equal(detectCategorySlug('Anything', slug), slug);
       assert.equal(minimumListingPriceVnd(['Gói dịch vụ'], { categorySlug: slug }), 0);
       const list = getRatingCriteria(slug);
-      assert.equal(list.length, 5);
+      assert.equal(list.length, slug === 'credit-cards' ? 5 : 6);
+      assert.equal(getRatingCriteria(slug, 5).length, 5);
       assert.equal(
         list.reduce((sum, row) => sum + row.weight, 0),
         100
@@ -581,8 +583,8 @@ describe('Wave E5 Phase 2 (spas-aesthetics, english-centers, credit-cards) readi
       ],
       'dos'
     );
-    assert.equal(built.manifest[0]?.criteria_version, 5);
-    assert.equal(built.manifest[1]?.criteria_version, 5);
+    assert.equal(built.manifest[0]?.criteria_version, 8);
+    assert.equal(built.manifest[1]?.criteria_version, 8);
   });
 
   it('normalizes spas, English centers, and credit cards with chain/bank brands', () => {

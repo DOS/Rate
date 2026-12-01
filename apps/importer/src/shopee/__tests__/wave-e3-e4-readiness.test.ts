@@ -265,14 +265,14 @@ describe('Wave E3 & E4 PA2 shared-data and prompt contracts', () => {
     assert.equal(RATING_CRITERIA_VERSION, 1);
     assert.equal(RATING_CRITERIA_V3_VERSION, 3);
     assert.equal(PROMPT_V3_VERSION, 3);
-    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 28);
-    assert.equal(RATING_CRITERION_KEYS.length, 45);
+    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 32);
+    assert.equal(RATING_CRITERION_KEYS.length, 71);
     assert.equal(V3_RATING_CRITERIA_CATEGORIES.size, 7);
 
     for (const slug of V3_RATING_CRITERIA_CATEGORIES) {
-      assert.equal(getRatingCriteriaVersion(slug), 3);
+      assert.equal(getRatingCriteriaVersion(slug), 8);
       const list = getRatingCriteria(slug);
-      assert.equal(list.length, 5);
+      assert.ok(list.length === 5 || list.length === 6, `Expected 5 or 6 criteria for ${slug}`);
       const totalWeight = list.reduce((sum, row) => sum + row.weight, 0);
       assert.equal(totalWeight, 100, `Expected weight sum 100 for ${slug}`);
       assert.equal(
@@ -307,9 +307,9 @@ describe('Wave E3 & E4 PA2 shared-data and prompt contracts', () => {
     assert.equal(batch.requests.length, 1);
     assert.equal(batch.requests[0].body.messages[0].content, reviewAiInstructions('restaurants'));
 
-    // Verify rule 6 / domain phrasing differentiates E3 retail, E4 places, and hardware.
+    // Verify rule 6 / domain phrasing differentiates E3 retail (when packaging criterion is present), E4 places, and hardware.
     assert.match(
-      reviewAiInstructions('supplements'),
+      reviewAiInstructions('cosmetics'),
       /bao bì của chính sản phẩm nếu thuộc tiêu chí packaging/
     );
     assert.match(reviewAiInstructions('restaurants'), /đặt đơn giao hàng online/);

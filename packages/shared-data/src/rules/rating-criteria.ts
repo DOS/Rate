@@ -80,6 +80,82 @@ const V6_RATING_CRITERIA_CATEGORIES_SET = new Set<string>([
 export const V6_RATING_CRITERIA_CATEGORIES: ReadonlySet<string> =
   V6_RATING_CRITERIA_CATEGORIES_SET;
 
+/**
+ * Schema version for the electronics criteria rebuilt from the criteria that
+ * well-known review sites share (DOS/Rate#2065): smartphones, tablets,
+ * laptops, earbuds, TVs, monitors and cameras. Smartwatches already matched
+ * the sources and stay at version 1. Older reviews keep the version (and so the
+ * list) they were written with, see `getRatingCriteria(slug, version)`.
+ */
+export const RATING_CRITERIA_V7_VERSION = 7;
+
+const V7_RATING_CRITERIA_CATEGORIES_SET = new Set<string>([
+  'smartphones',
+  'tablets',
+  'laptops',
+  'earbuds',
+  'tvs',
+  'monitors',
+  'cameras',
+]);
+
+// Exported as an identifier so the rules-isolation check does not read the strings as module imports.
+export const V7_RATING_CRITERIA_CATEGORIES: ReadonlySet<string> =
+  V7_RATING_CRITERIA_CATEGORIES_SET;
+
+/**
+ * Schema version for the appliance, finance, telecom, hosting, service,
+ * place, and retail criteria rebuilt from common review-site criteria
+ * (DOS/Rate#2070). Older reviews keep the version (and so the list) they
+ * were written with, see `getRatingCriteria(slug, version)`.
+ */
+export const RATING_CRITERIA_V8_VERSION = 8;
+
+const V8_RATING_CRITERIA_CATEGORIES_SET = new Set<string>([
+  'air-conditioners',
+  'refrigerators',
+  'washing-machines',
+  'air-purifiers',
+  'bank-savings',
+  'credit-cards',
+  'internet-telecom',
+  'vps-hosting',
+  'services',
+  'restaurants',
+  'cafes',
+  'hotels',
+  'homestays',
+  'dental-clinics',
+  'gyms-fitness',
+  'spas-aesthetics',
+  'english-centers',
+  'supplements',
+  'cosmetics',
+  'mother-baby',
+]);
+
+// Exported as an identifier so the rules-isolation check does not read the strings as module imports.
+export const V8_RATING_CRITERIA_CATEGORIES: ReadonlySet<string> =
+  V8_RATING_CRITERIA_CATEGORIES_SET;
+
+/**
+ * Schema version for Real Estate categories (DOS/Rate#2082).
+ * Uses criteria_version = 8 alongside v8 non-electronics criteria without
+ * clashing with `RATING_CRITERIA_V8_VERSION` or its category set.
+ */
+export const RATING_CRITERIA_REAL_ESTATE_VERSION = 8;
+
+const REAL_ESTATE_RATING_CRITERIA_CATEGORIES_SET = new Set<string>([
+  'real-estate-projects',
+  'real-estate-developers',
+  'real-estate-contractors',
+  'property-management',
+]);
+
+// Exported as an identifier so the rules-isolation check does not read the strings as module imports.
+export const REAL_ESTATE_RATING_CRITERIA_CATEGORIES: ReadonlySet<string> =
+  REAL_ESTATE_RATING_CRITERIA_CATEGORIES_SET;
+
 const CRITERION_KEYS = [
   'performance',
   'camera',
@@ -126,6 +202,32 @@ const CRITERION_KEYS = [
   'cleanliness',
   'location',
   'service',
+  'color',
+  'brightness',
+  'response_time',
+  'gaming',
+  'video',
+  'interest_rate',
+  'rewards',
+  'reliability',
+  'build_quality',
+  'legal_progress',
+  'amenities',
+  'management_ops',
+  'legal_track_record',
+  'delivery_timeliness',
+  'handover_quality',
+  'transparency',
+  'after_sales',
+  'structural_quality',
+  'schedule_adherence',
+  'safety_compliance',
+  'finishing_me',
+  'warranty',
+  'security_hygiene',
+  'response_attitude',
+  'financial_transparency',
+  'maintenance',
 ] as const;
 
 export type RatingCriterionKey = (typeof CRITERION_KEYS)[number];
@@ -195,50 +297,62 @@ const c = (
   required,
 });
 
-const VALUE = c(
-  'value',
-  'Đáng tiền',
-  'Value for money',
-  'Poměr cena / výkon',
-  15,
-  null,
-  true
-);
+/** The required value criterion at a category's own weight. */
+const valueCriterion = (weight: number): RatingCriterion =>
+  c(
+    'value',
+    'Đáng tiền',
+    'Value for money',
+    'Poměr cena / výkon',
+    weight,
+    null,
+    true
+  );
+
+const VALUE = valueCriterion(15);
 
 const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
   smartphones: [
-    c('performance', 'Hiệu năng', 'Performance', 'Výkon', 20, 'hardware'),
-    c('camera', 'Camera', 'Camera', 'Fotoaparát', 20, 'camera'),
+    c('camera', 'Camera', 'Camera', 'Fotoaparát', 22, 'camera'),
     c(
       'battery',
       'Pin và sạc',
       'Battery and charging',
       'Baterie a nabíjení',
-      20,
+      16,
       'battery'
     ),
-    c('display', 'Màn hình', 'Display', 'Displej', 15, 'display'),
+    c('display', 'Màn hình', 'Display', 'Displej', 14, 'display'),
+    c('performance', 'Hiệu năng', 'Performance', 'Výkon', 14, 'hardware'),
     c(
       'design',
       'Thiết kế và độ bền',
       'Design and build',
       'Design a zpracování',
-      10,
+      8,
       'design'
     ),
-    VALUE,
+    c(
+      'software',
+      'Phần mềm và cập nhật',
+      'Software and updates',
+      'Software a aktualizace',
+      6,
+      null
+    ),
+    valueCriterion(20),
   ],
   tablets: [
     c('display', 'Màn hình', 'Display', 'Displej', 20, 'display'),
-    c('performance', 'Hiệu năng', 'Performance', 'Výkon', 20, 'hardware'),
-    c('battery', 'Pin', 'Battery', 'Baterie', 15, 'battery'),
+    c('performance', 'Hiệu năng', 'Performance', 'Výkon', 18, 'hardware'),
+    c('battery', 'Pin', 'Battery', 'Baterie', 18, 'battery'),
     c(
-      'sound',
-      'Loa và giải trí',
-      'Speakers and media',
-      'Reproduktory a multimédia',
-      10,
-      'multimedia'
+      'design',
+      'Thiết kế và dễ dùng',
+      'Design and ease of use',
+      'Design a snadné ovládání',
+      14,
+      'design'
     ),
     c(
       'software',
@@ -248,29 +362,20 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       10,
       null
     ),
-    c('design', 'Thiết kế', 'Design', 'Design', 10, 'design'),
-    VALUE,
+    c(
+      'camera',
+      'Camera và loa',
+      'Cameras and speakers',
+      'Kamery a reproduktory',
+      5,
+      'camera'
+    ),
+    valueCriterion(15),
   ],
   laptops: [
-    c('performance', 'Hiệu năng', 'Performance', 'Výkon', 25, 'hardware'),
-    c('display', 'Màn hình', 'Display', 'Displej', 15, 'display'),
-    c('battery', 'Pin', 'Battery', 'Baterie', 15, 'battery'),
-    c(
-      'keyboard',
-      'Bàn phím và touchpad',
-      'Keyboard and touchpad',
-      'Klávesnice a touchpad',
-      10,
-      null
-    ),
-    c(
-      'thermals',
-      'Tản nhiệt và độ ồn',
-      'Thermals and noise',
-      'Chlazení a hlučnost',
-      10,
-      'hardware'
-    ),
+    c('performance', 'Hiệu năng', 'Performance', 'Výkon', 22, 'hardware'),
+    c('battery', 'Pin', 'Battery', 'Baterie', 18, 'battery'),
+    c('display', 'Màn hình', 'Display', 'Displej', 17, 'display'),
     c(
       'design',
       'Thiết kế và độ bền',
@@ -279,7 +384,23 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       10,
       'design'
     ),
-    VALUE,
+    c(
+      'keyboard',
+      'Bàn phím và touchpad',
+      'Keyboard and touchpad',
+      'Klávesnice a touchpad',
+      8,
+      null
+    ),
+    c(
+      'connectivity',
+      'Cổng kết nối',
+      'Ports and connectivity',
+      'Porty a konektivita',
+      5,
+      'connectivity'
+    ),
+    valueCriterion(20),
   ],
   smartwatches: [
     c(
@@ -320,7 +441,6 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       15,
       'multimedia'
     ),
-    c('battery', 'Pin', 'Battery', 'Baterie', 15, 'battery'),
     c(
       'comfort',
       'Đeo thoải mái',
@@ -329,6 +449,7 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       15,
       'design'
     ),
+    c('battery', 'Pin', 'Battery', 'Baterie', 10, 'battery'),
     c(
       'calls',
       'Mic và gọi',
@@ -337,7 +458,15 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       10,
       'multimedia'
     ),
-    VALUE,
+    c(
+      'connectivity',
+      'Kết nối và tính năng',
+      'Connectivity and features',
+      'Konektivita a funkce',
+      5,
+      'connectivity'
+    ),
+    valueCriterion(15),
   ],
   // Services (entity_type = 'service'): price is what every review must rate.
   services: [
@@ -349,7 +478,15 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       35,
       null
     ),
-    c('price', 'Giá cả', 'Price', 'Cena', 25, null, true),
+    c(
+      'price',
+      'Giá cả & minh bạch',
+      'Pricing & transparency',
+      'Cena a transparentnost',
+      20,
+      null,
+      true
+    ),
     c(
       'attitude',
       'Thái độ phục vụ',
@@ -358,47 +495,62 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       20,
       null
     ),
-    c('speed', 'Tốc độ', 'Speed', 'Rychlost', 20, null),
-  ],
-  tvs: [
     c(
-      'display',
-      'Màn hình và hình ảnh',
-      'Display',
-      'Displej a obraz',
-      30,
-      'display'
-    ),
-    c('sound', 'Âm thanh', 'Sound quality', 'Kvalita zvuku', 15, 'multimedia'),
-    c(
-      'software',
-      'Hệ điều hành và Smart TV',
-      'Software and Smart TV',
-      'Software a Smart TV',
+      'speed',
+      'Đúng hẹn & tốc độ',
+      'Timeliness & speed',
+      'Dochvilnost a rychlost',
       15,
       null
     ),
     c(
-      'connectivity',
-      'Cổng kết nối',
-      'Connectivity',
-      'Konektivita',
+      'reliability',
+      'Độ tin cậy & hậu mãi',
+      'Reliability & follow-through',
+      'Spolehlivost a záruka',
       10,
-      'connectivity'
+      null
+    ),
+  ],
+  tvs: [
+    c(
+      'display',
+      'Chất lượng hình ảnh',
+      'Picture quality',
+      'Kvalita obrazu',
+      35,
+      'display'
+    ),
+    c('sound', 'Âm thanh', 'Sound quality', 'Kvalita zvuku', 10, 'multimedia'),
+    c('gaming', 'Chơi game', 'Gaming', 'Hraní her', 10, null),
+    c(
+      'software',
+      'Smart TV và điều khiển',
+      'Smart TV and remote',
+      'Smart TV a ovladač',
+      10,
+      null
     ),
     c('design', 'Thiết kế', 'Design', 'Design', 10, 'design'),
     c(
-      'value',
-      'Đáng tiền',
-      'Value for money',
-      'Poměr cena / výkon',
-      20,
-      null,
-      true
+      'connectivity',
+      'Cổng kết nối',
+      'Ports and connectivity',
+      'Porty a konektivita',
+      5,
+      'connectivity'
     ),
+    valueCriterion(20),
   ],
   'air-conditioners': [
-    c('cooling', 'Làm lạnh', 'Cooling performance', 'Chladicí výkon', 30, null),
+    c(
+      'cooling',
+      'Làm lạnh & khử ẩm',
+      'Cooling performance',
+      'Chladicí výkon',
+      30,
+      null
+    ),
     c(
       'energy_efficiency',
       'Tiết kiệm điện',
@@ -408,17 +560,31 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       null
     ),
     c('noise', 'Độ ồn', 'Noise level', 'Hlučnost', 15, null),
-    c('durability', 'Độ bền', 'Durability', 'Odolnost', 10, null),
-    c('features', 'Tính năng', 'Features', 'Funkce', 10, null),
+    c(
+      'ease_of_use',
+      'Dễ dùng & lắp đặt',
+      'Ease of use & setup',
+      'Snadné použití a instalace',
+      10,
+      null
+    ),
+    c(
+      'features',
+      'Tính năng & đảo gió',
+      'Features & airflow',
+      'Funkce a proudění vzduchu',
+      10,
+      null
+    ),
     VALUE,
   ],
   refrigerators: [
     c(
       'cooling',
-      'Làm lạnh và bảo quản',
-      'Cooling performance',
-      'Chlazení a uchování',
-      25,
+      'Làm lạnh & giữ nhiệt ổn định',
+      'Cooling & temp stability',
+      'Chlazení a stabilita teploty',
+      30,
       null
     ),
     c(
@@ -431,43 +597,64 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
     ),
     c(
       'capacity',
-      'Dung tích và bố trí',
-      'Capacity and layout',
+      'Dung tích & bố trí ngăn',
+      'Capacity & layout',
       'Objem a uspořádání',
       15,
       null
     ),
-    c('noise', 'Độ ồn', 'Noise level', 'Hlučnost', 15, null),
-    c('design', 'Thiết kế', 'Design', 'Design', 10, 'design'),
+    c(
+      'ease_of_use',
+      'Tiện dụng & vệ sinh',
+      'Usability & cleaning',
+      'Snadné použití a čištění',
+      10,
+      null
+    ),
+    c('noise', 'Độ ồn', 'Noise level', 'Hlučnost', 10, null),
     VALUE,
   ],
   'washing-machines': [
     c(
       'wash_quality',
-      'Hiệu quả giặt',
-      'Wash quality',
-      'Kvalita praní',
-      30,
-      null
-    ),
-    c(
-      'noise',
-      'Độ ồn và chống rung',
-      'Noise and vibration',
-      'Hlučnost a vibrace',
-      15,
+      'Hiệu quả giặt & vắt',
+      'Wash & spin quality',
+      'Kvalita praní a odstřeďování',
+      35,
       null
     ),
     c(
       'energy_efficiency',
       'Tiết kiệm điện nước',
-      'Energy efficiency',
-      'Energetická účinnost',
+      'Energy & water efficiency',
+      'Úspora energie a vody',
       15,
       null
     ),
-    c('durability', 'Độ bền', 'Durability', 'Odolnost', 15, null),
-    c('features', 'Tính năng', 'Features', 'Funkce', 10, null),
+    c(
+      'ease_of_use',
+      'Dễ dùng & chế độ giặt',
+      'Ease of use & cycles',
+      'Snadné použití a programy',
+      15,
+      null
+    ),
+    c(
+      'noise',
+      'Độ ồn & chống rung',
+      'Noise & vibration',
+      'Hlučnost a vibrace',
+      10,
+      null
+    ),
+    c(
+      'durability',
+      'Độ bền & bảo vệ vải',
+      'Durability & fabric care',
+      'Odolnost a šetrnost k prádlu',
+      10,
+      null
+    ),
     VALUE,
   ],
   'air-purifiers': [
@@ -476,105 +663,156 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       'Hiệu quả lọc khí',
       'Filtration performance',
       'Účinnost filtrace',
-      30,
+      35,
       null
     ),
     c('noise', 'Độ ồn', 'Noise level', 'Hlučnost', 20, null),
     c(
       'filter_cost',
-      'Chi phí thay lõi lọc',
-      'Filter replacement cost',
-      'Cena náhradních filtrů',
+      'Chi phí lõi lọc & điện',
+      'Filter & running cost',
+      'Náklady na filtry a provoz',
       15,
       null
     ),
     c(
       'features',
-      'Tính năng và cảm biến',
-      'Features and sensors',
-      'Funkce a senzory',
+      'Cảm biến & tính năng',
+      'Sensors & features',
+      'Senzory a funkce',
       10,
       null
     ),
-    c('design', 'Thiết kế', 'Design', 'Design', 10, 'design'),
+    c(
+      'design',
+      'Kích thước & thiết kế',
+      'Footprint & design',
+      'Rozměry a design',
+      5,
+      'design'
+    ),
     VALUE,
   ],
   'bank-savings': [
     c(
-      'service_quality',
-      'Chất lượng dịch vụ',
-      'Service quality',
-      'Kvalita služeb',
+      'interest_rate',
+      'Lãi suất & ưu đãi',
+      'Interest rate (APY)',
+      'Úroková sazba',
       35,
       null
     ),
     c(
       'price',
-      'Lãi suất và phí',
-      'Rates and fees',
-      'Úroky a poplatky',
-      25,
+      'Phí & điều kiện gửi rút',
+      'Fees & withdrawal terms',
+      'Poplatky a podmínky',
+      20,
       null,
       true
     ),
     c(
-      'attitude',
-      'Thái độ phục vụ',
-      'Staff attitude',
-      'Přístup personálu',
+      'ease_of_use',
+      'Ứng dụng & gửi online',
+      'App & online access',
+      'Aplikace a online správa',
       20,
       null
     ),
-    c('speed', 'Tốc độ', 'Speed', 'Rychlost', 20, null),
+    c(
+      'service_quality',
+      'Chăm sóc khách hàng',
+      'Customer service',
+      'Zákaznická podpora',
+      15,
+      null
+    ),
+    c(
+      'safety',
+      'An toàn & uy tín ngân hàng',
+      'Safety & deposit protection',
+      'Bezpečnost a pojištění vkladů',
+      10,
+      null
+    ),
   ],
   'internet-telecom': [
     c(
-      'service_quality',
-      'Chất lượng dịch vụ',
-      'Service quality',
-      'Kvalita služeb',
-      35,
+      'speed',
+      'Tốc độ & băng thông',
+      'Speed & bandwidth',
+      'Rychlost a propustnost',
+      30,
       null
     ),
-    c('price', 'Giá cước', 'Price', 'Cena', 25, null, true),
     c(
-      'attitude',
-      'Thái độ phục vụ',
-      'Staff attitude',
-      'Přístup personálu',
-      20,
+      'reliability',
+      'Ổn định & ít mất mạng',
+      'Reliability & uptime',
+      'Stabilita a dostupnost',
+      25,
       null
     ),
-    c('speed', 'Tốc độ', 'Speed', 'Rychlost', 20, null),
+    c(
+      'price',
+      'Giá cước & minh bạch hóa đơn',
+      'Pricing & billing',
+      'Cena a vyúčtování',
+      20,
+      null,
+      true
+    ),
+    c(
+      'service_quality',
+      'Hỗ trợ kỹ thuật & CSKH',
+      'Customer & tech support',
+      'Zákaznická a technická podpora',
+      15,
+      null
+    ),
+    c(
+      'ease_of_use',
+      'Lắp đặt & thiết bị Wi-Fi',
+      'Setup & equipment',
+      'Instalace a vybavení',
+      10,
+      null
+    ),
   ],
   supplements: [
     c(
       'effectiveness',
-      'Hiệu quả sử dụng',
-      'Effectiveness',
-      'Účinnost',
+      'Hiệu quả & hàm lượng',
+      'Effectiveness & potency',
+      'Účinnost a potence',
       30,
       null
     ),
-    c('ingredients', 'Thành phần', 'Ingredients', 'Složení', 25, null),
     c(
-      'tolerance',
-      'Độ dung nạp & phản ứng',
-      'Tolerance',
-      'Snášenlivost',
+      'ingredients',
+      'Thành phần & chuẩn nhãn',
+      'Ingredients & label accuracy',
+      'Složení a přesnost etikety',
+      25,
+      null
+    ),
+    c(
+      'safety',
+      'Độ tinh khiết & an toàn',
+      'Purity & safety',
+      'Čistota a bezpečnost',
       15,
       null
     ),
-    c('packaging', 'Bao bì & đóng gói', 'Packaging', 'Balení', 10, null),
     c(
-      'value',
-      'Đáng tiền',
-      'Value for money',
-      'Poměr cena / výkon',
-      20,
-      null,
-      true
+      'tolerance',
+      'Độ dung nạp & dễ uống',
+      'Tolerance & digestibility',
+      'Snášenlivost a vstřebatelnost',
+      15,
+      null
     ),
+    VALUE,
   ],
   cosmetics: [
     c(
@@ -585,16 +823,66 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       30,
       null
     ),
-    c('skin_feel', 'Cảm giác trên da', 'Skin feel', 'Pocit na pleti', 25, null),
-    c('ingredients', 'Thành phần', 'Ingredients', 'Složení', 20, null),
-    c('packaging', 'Bao bì & đóng gói', 'Packaging', 'Balení', 10, null),
+    c(
+      'skin_feel',
+      'Cảm giác & kết cấu trên da',
+      'Skin feel & texture',
+      'Pocit a textura na pleti',
+      20,
+      null
+    ),
+    c(
+      'ingredients',
+      'Thành phần & công thức',
+      'Ingredients & formula',
+      'Složení a receptura',
+      15,
+      null
+    ),
+    c(
+      'tolerance',
+      'Độ dịu nhẹ & không kích ứng',
+      'Tolerance & gentleness',
+      'Snášenlivost a nedráždivost',
+      15,
+      null
+    ),
+    c(
+      'packaging',
+      'Bao bì & bảo quản hoạt chất',
+      'Packaging & stability',
+      'Balení a stabilita',
+      5,
+      null
+    ),
     VALUE,
   ],
   'mother-baby': [
     c('safety', 'Độ an toàn', 'Safety', 'Bezpečnost', 35, null),
-    c('quality', 'Chất lượng hoàn thiện', 'Quality', 'Kvalita', 25, null),
-    c('ease_of_use', 'Dễ sử dụng', 'Ease of use', 'Snadnost použití', 15, null),
-    c('packaging', 'Bao bì & đóng gói', 'Packaging', 'Balení', 10, null),
+    c(
+      'quality',
+      'Chất lượng & độ bền',
+      'Quality & durability',
+      'Kvalita a odolnost',
+      25,
+      null
+    ),
+    c(
+      'ease_of_use',
+      'Dễ sử dụng & vệ sinh',
+      'Ease of use & cleaning',
+      'Snadné použití a čištění',
+      15,
+      null
+    ),
+    c(
+      'comfort',
+      'Êm ái & thoải mái cho bé',
+      'Child comfort',
+      'Pohodlí pro dítě',
+      10,
+      null
+    ),
     VALUE,
   ],
   restaurants: [
@@ -606,96 +894,105 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       35,
       null
     ),
-    c('price', 'Giá cả', 'Price', 'Cena', 20, null, true),
+    c('service_attitude', 'Thái độ phục vụ', 'Service', 'Obsluha', 20, null),
+    c('ambiance', 'Không gian & bầu khí', 'Ambiance', 'Prostředí', 15, null),
+    c('hygiene', 'Vệ sinh', 'Hygiene', 'Hygiena', 10, null),
     c(
-      'service_attitude',
-      'Thái độ phục vụ',
-      'Service attitude',
-      'Přístup obsluhy',
+      'price',
+      'Giá cả & đáng tiền',
+      'Value & price',
+      'Cena a hodnota',
       20,
-      null
+      null,
+      true
     ),
-    c('hygiene', 'Vệ sinh', 'Hygiene', 'Hygiena', 15, null),
-    c('ambiance', 'Không gian', 'Ambiance', 'Prostředí', 10, null),
   ],
   cafes: [
     c(
       'food_quality',
-      'Chất lượng đồ uống',
+      'Chất lượng đồ uống & bánh',
       'Drinks and food',
-      'Kvalita nápojů',
-      35,
+      'Kvalita nápojů a jídla',
+      30,
       null
     ),
-    c('price', 'Giá cả', 'Price', 'Cena', 20, null, true),
     c(
-      'service_attitude',
-      'Thái độ phục vụ',
-      'Service attitude',
-      'Přístup obsluhy',
+      'ambiance',
+      'Không gian, Wi-Fi & chỗ ngồi',
+      'Ambiance & seating',
+      'Prostředí, Wi-Fi a sezení',
       20,
       null
     ),
-    c('hygiene', 'Vệ sinh', 'Hygiene', 'Hygiena', 15, null),
-    c('ambiance', 'Không gian', 'Ambiance', 'Prostředí', 10, null),
+    c('service_attitude', 'Thái độ phục vụ', 'Service', 'Obsluha', 15, null),
+    c('hygiene', 'Vệ sinh', 'Hygiene', 'Hygiena', 10, null),
+    c(
+      'location',
+      'Vị trí & gửi xe',
+      'Location & parking',
+      'Lokalita a parkování',
+      10,
+      null
+    ),
+    c(
+      'price',
+      'Giá cả & đáng tiền',
+      'Value & price',
+      'Cena a hodnota',
+      15,
+      null,
+      true
+    ),
   ],
   hotels: [
+    c('cleanliness', 'Vệ sinh & sạch sẽ', 'Cleanliness', 'Čistota', 25, null),
     c(
       'room_quality',
-      'Chất lượng phòng',
-      'Room quality',
-      'Kvalita pokoje',
-      30,
+      'Chất lượng phòng & nệm',
+      'Room quality & comfort',
+      'Kvalita pokoje a pohodlí',
+      20,
       null
     ),
-    c('cleanliness', 'Vệ sinh & sạch sẽ', 'Cleanliness', 'Čistota', 25, null),
-    c('location', 'Vị trí', 'Location', 'Lokalita', 20, null),
+    c('location', 'Vị trí', 'Location', 'Lokalita', 15, null),
     c(
       'service',
-      'Dịch vụ & tiện ích',
-      'Service & amenities',
-      'Služby a zázemí',
+      'Nhân viên & dịch vụ',
+      'Staff & service',
+      'Personál a služby',
       15,
       null
     ),
     c(
-      'value',
-      'Đáng tiền',
-      'Value for money',
-      'Poměr cena / výkon',
+      'features',
+      'Tiện ích & Wi-Fi',
+      'Facilities & Wi-Fi',
+      'Vybavení a Wi-Fi',
       10,
-      null,
-      true
+      null
     ),
+    VALUE,
   ],
   homestays: [
+    c('cleanliness', 'Vệ sinh & sạch sẽ', 'Cleanliness', 'Čistota', 25, null),
     c(
       'room_quality',
-      'Chất lượng phòng',
-      'Room quality',
-      'Kvalita pokoje',
-      30,
+      'Chất lượng phòng & đúng ảnh',
+      'Room comfort & accuracy',
+      'Kvalita pokoje a shoda s popisem',
+      25,
       null
     ),
-    c('cleanliness', 'Vệ sinh & sạch sẽ', 'Cleanliness', 'Čistota', 25, null),
-    c('location', 'Vị trí', 'Location', 'Lokalita', 20, null),
     c(
       'service',
-      'Dịch vụ & tiện ích',
-      'Service & amenities',
-      'Služby a zázemí',
+      'Chủ nhà, check-in & hỗ trợ',
+      'Host communication & check-in',
+      'Komunikace s hostitelem a check-in',
       15,
       null
     ),
-    c(
-      'value',
-      'Đáng tiền',
-      'Value for money',
-      'Poměr cena / výkon',
-      10,
-      null,
-      true
-    ),
+    c('location', 'Vị trí', 'Location', 'Lokalita', 15, null),
+    valueCriterion(20),
   ],
   'dental-clinics': [
     c(
@@ -706,43 +1003,95 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       30,
       null
     ),
-    c('hygiene', 'Vô trùng & vệ sinh', 'Hygiene', 'Hygiena', 25, null),
     c(
-      'service_attitude',
-      'Thái độ bác sĩ & nhân viên',
-      'Staff attitude',
-      'Přístup personálu',
-      20,
+      'hygiene',
+      'Vô trùng & vệ sinh',
+      'Sterilization & hygiene',
+      'Sterilita a hygiena',
+      25,
       null
     ),
-    c('price', 'Chi phí', 'Price', 'Cena', 15, null, true),
-    c('location', 'Vị trí', 'Location', 'Lokalita', 10, null),
+    c(
+      'service_attitude',
+      'Thái độ bác sĩ & giải thích',
+      'Doctor manner & communication',
+      'Přístup lékaře a personálu',
+      15,
+      null
+    ),
+    c(
+      'speed',
+      'Đặt lịch & thời gian chờ',
+      'Booking & wait time',
+      'Objednání a čekací doba',
+      10,
+      null
+    ),
+    c(
+      'location',
+      'Vị trí & gửi xe',
+      'Location & parking',
+      'Lokalita a parkování',
+      5,
+      null
+    ),
+    c(
+      'price',
+      'Chi phí minh bạch',
+      'Pricing & value',
+      'Cena a transparentnost',
+      15,
+      null,
+      true
+    ),
   ],
   'gyms-fitness': [
     c(
       'quality',
-      'Chất lượng thiết bị & lớp tập',
+      'Thiết bị & lớp tập',
       'Equipment and classes',
       'Vybavení a lekce',
       30,
       null
     ),
-    c('hygiene', 'Vệ sinh', 'Hygiene', 'Hygiena', 20, null),
+    c(
+      'hygiene',
+      'Vệ sinh & phòng thay đồ',
+      'Cleanliness & locker rooms',
+      'Čistota a šatny',
+      20,
+      null
+    ),
     c(
       'service_attitude',
-      'Thái độ HLV & nhân viên',
+      'HLV & nhân viên',
       'Trainers and staff',
       'Trenéři a personál',
       15,
       null
     ),
-    c('location', 'Vị trí', 'Location', 'Lokalita', 15, null),
+    c(
+      'ambiance',
+      'Không gian & độ đông',
+      'Space & crowding',
+      'Prostředí a vytíženost',
+      10,
+      null
+    ),
+    c(
+      'location',
+      'Vị trí & gửi xe',
+      'Location & parking',
+      'Lokalita a parkování',
+      10,
+      null
+    ),
     c(
       'value',
-      'Đáng tiền',
-      'Value for money',
-      'Poměr cena / výkon',
-      20,
+      'Đáng tiền & minh bạch gói',
+      'Value & membership terms',
+      'Cena a podmínky členství',
+      15,
       null,
       true
     ),
@@ -751,7 +1100,7 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
     c(
       'service_quality',
       'Hiệu quả & tay nghề',
-      'Treatment effectiveness & skill',
+      'Treatment quality & skill',
       'Účinnost a odbornost',
       30,
       null
@@ -761,7 +1110,7 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       'Vệ sinh & an toàn',
       'Hygiene & safety',
       'Hygiena a bezpečnost',
-      25,
+      20,
       null
     ),
     c(
@@ -769,7 +1118,23 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       'Tư vấn & không chèo kéo',
       'Consultation & no hard-sell',
       'Konzultace bez nátlaku',
-      20,
+      15,
+      null
+    ),
+    c(
+      'ambiance',
+      'Không gian & thư giãn',
+      'Ambiance & comfort',
+      'Prostředí a pohodlí',
+      10,
+      null
+    ),
+    c(
+      'speed',
+      'Đúng giờ & đủ thời lượng',
+      'Punctuality & pacing',
+      'Dochvilnost a délka péče',
+      10,
       null
     ),
     c(
@@ -781,14 +1146,6 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       null,
       true
     ),
-    c(
-      'ambiance',
-      'Không gian & thư giãn',
-      'Ambiance & comfort',
-      'Prostředí a pohodlí',
-      10,
-      null
-    ),
   ],
   'english-centers': [
     c(
@@ -796,15 +1153,23 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       'Chất lượng giảng dạy',
       'Teaching quality',
       'Kvalita výuky',
-      35,
+      30,
+      null
+    ),
+    c(
+      'effectiveness',
+      'Tiến bộ & đầu ra',
+      'Learning outcomes',
+      'Pokrok a výsledky',
+      15,
       null
     ),
     c(
       'service_attitude',
-      'Giáo viên & hỗ trợ',
+      'Giáo viên & hỗ trợ học vụ',
       'Teachers & support',
       'Lektoři a podpora',
-      20,
+      15,
       null
     ),
     c(
@@ -828,110 +1193,112 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       'Học phí xứng đáng',
       'Value for tuition',
       'Poměr ceny a přínosu',
-      20,
+      15,
       null,
       true
     ),
   ],
   'credit-cards': [
     c(
-      'features',
-      'Hoàn tiền & ưu đãi',
+      'rewards',
+      'Hoàn tiền & tích điểm',
       'Cashback & rewards',
-      'Cashback a výhody',
+      'Cashback a odměny',
       30,
       null
     ),
     c(
       'price',
       'Phí thường niên & lãi suất',
-      'Annual fee & interest',
+      'Annual fee & APR',
       'Roční poplatek a úroky',
       25,
       null,
       true
     ),
     c(
-      'service_quality',
-      'Hỗ trợ & khiếu nại',
-      'Support & dispute handling',
-      'Podpora a reklamace',
-      20,
-      null
-    ),
-    c(
-      'speed',
-      'Tốc độ duyệt & mở thẻ',
-      'Approval & issuance speed',
-      'Rychlost schválení',
+      'features',
+      'Ưu đãi & bảo hiểm thẻ',
+      'Perks & protections',
+      'Výhody a pojištění',
       15,
       null
     ),
     c(
       'ease_of_use',
-      'Ứng dụng & quản lý thẻ',
-      'App & card management',
-      'Aplikace a správa karty',
-      10,
+      'Ứng dụng & đổi thưởng',
+      'App & redemption ease',
+      'Aplikace a čerpání odměn',
+      15,
+      null
+    ),
+    c(
+      'service_quality',
+      'Hỗ trợ & khiếu nại',
+      'Support & dispute handling',
+      'Podpora a reklamace',
+      15,
       null
     ),
   ],
   monitors: [
     c(
-      'display',
-      'Hiển thị & màu sắc',
-      'Display & color',
-      'Displej a barvy',
-      35,
+      'color',
+      'Màu sắc và tương phản',
+      'Color and contrast',
+      'Barvy a kontrast',
+      22,
       'display'
     ),
     c(
-      'performance',
-      'Tần số quét & phản hồi',
-      'Refresh rate & response',
-      'Obnovovací frekvence a odezva',
+      'response_time',
+      'Thời gian phản hồi',
+      'Response time',
+      'Doba odezvy',
       20,
       'display'
+    ),
+    c(
+      'brightness',
+      'Độ sáng và HDR',
+      'Brightness and HDR',
+      'Jas a HDR',
+      15,
+      'display'
+    ),
+    c(
+      'design',
+      'Thiết kế và công thái học',
+      'Design and ergonomics',
+      'Design a ergonomie',
+      13,
+      'design'
     ),
     c(
       'connectivity',
       'Cổng kết nối',
-      'Connectivity',
-      'Konektivita',
-      15,
+      'Ports and connectivity',
+      'Porty a konektivita',
+      10,
       'connectivity'
     ),
-    c(
-      'design',
-      'Thiết kế & công thái học',
-      'Design & ergonomics',
-      'Design a ergonomie',
-      15,
-      'design'
-    ),
-    VALUE,
+    valueCriterion(20),
   ],
   cameras: [
-    c(
-      'camera',
-      'Chất lượng ảnh & video',
-      'Image & video quality',
-      'Kvalita fotek a videa',
-      35,
-      null
-    ),
+    c('camera', 'Chất lượng ảnh', 'Image quality', 'Kvalita obrazu', 30, null),
     c(
       'performance',
-      'Lấy nét & tốc độ chụp',
-      'Autofocus & shooting speed',
-      'Ostření a rychlost snímání',
+      'Lấy nét và tốc độ chụp',
+      'Autofocus and speed',
+      'Ostření a rychlost',
       20,
       null
     ),
+    c('video', 'Quay video', 'Video', 'Video', 15, null),
     c(
       'design',
-      'Thiết kế & cảm giác cầm',
-      'Build & ergonomics',
+      'Thiết kế và cầm nắm',
+      'Build and handling',
       'Zpracování a ergonomie',
       15,
       'design'
@@ -941,18 +1308,26 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       'Thời lượng pin',
       'Battery life',
       'Výdrž baterie',
-      15,
+      5,
       'battery'
     ),
-    VALUE,
+    valueCriterion(15),
   ],
   'vps-hosting': [
     c(
       'performance',
-      'Hiệu năng & uptime',
-      'Performance & uptime',
-      'Výkon a dostupnost',
-      30,
+      'Hiệu năng CPU & tốc độ mạng',
+      'Server & network performance',
+      'Výkon serveru a sítě',
+      25,
+      null
+    ),
+    c(
+      'reliability',
+      'Uptime & độ ổn định',
+      'Uptime & reliability',
+      'Dostupnost a stabilita',
+      25,
       null
     ),
     c(
@@ -960,17 +1335,9 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       'Giá cước & gia hạn',
       'Pricing & renewal',
       'Cena a prodloužení',
-      25,
+      20,
       null,
       true
-    ),
-    c(
-      'speed',
-      'Tốc độ mạng & SSD',
-      'Network & SSD speed',
-      'Rychlost sítě a SSD',
-      20,
-      null
     ),
     c(
       'service_quality',
@@ -981,29 +1348,1074 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       null
     ),
     c(
+      'features',
+      'Bảo mật, backup & mở rộng',
+      'Features & security',
+      'Funkce a zabezpečení',
+      10,
+      null
+    ),
+    c(
       'ease_of_use',
       'Bảng điều khiển & triển khai',
       'Control panel & setup',
       'Ovládací panel a správa',
+      5,
+      null
+    ),
+  ],
+  'real-estate-projects': [
+    c(
+      'build_quality',
+      'Chất lượng xây dựng & hoàn thiện',
+      'Build quality & finishing',
+      'Kvalita stavby a provedení',
+      25,
+      null
+    ),
+    c(
+      'location',
+      'Vị trí & kết nối giao thông',
+      'Location & connectivity',
+      'Lokalita a dopravní dostupnost',
+      20,
+      null
+    ),
+    c(
+      'legal_progress',
+      'Pháp lý & tiến độ bàn giao',
+      'Legal status & handover progress',
+      'Právní stav a termín předání',
+      20,
+      null
+    ),
+    c(
+      'amenities',
+      'Tiện ích & không gian sống',
+      'Amenities & living space',
+      'Vybavení a prostředí',
+      15,
+      null
+    ),
+    c(
+      'management_ops',
+      'Vận hành, an ninh & phí QL',
+      'Operations, security & fees',
+      'Správa, bezpečnost a poplatky',
+      10,
+      null
+    ),
+    c(
+      'value',
+      'Đáng giá so với tầm giá',
+      'Value for price',
+      'Poměr ceny a hodnoty',
+      10,
+      null,
+      true
+    ),
+  ],
+  'real-estate-developers': [
+    c(
+      'legal_track_record',
+      'Uy tín pháp lý & ra sổ hồng',
+      'Legal & title deed track record',
+      'Právní spolehlivost a zápis vlastnictví',
+      30,
+      null,
+      true
+    ),
+    c(
+      'delivery_timeliness',
+      'Đúng tiến độ bàn giao',
+      'On-time delivery',
+      'Dodržení termínu předání',
+      25,
+      null
+    ),
+    c(
+      'handover_quality',
+      'Chất lượng bàn giao thực tế',
+      'Handover quality',
+      'Kvalita předání',
+      20,
+      null
+    ),
+    c(
+      'transparency',
+      'Minh bạch hợp đồng & tài chính',
+      'Contract & financial transparency',
+      'Transparentnost smluv a financí',
+      15,
+      null
+    ),
+    c(
+      'after_sales',
+      'Bảo hành & hậu mãi sau bàn giao',
+      'Warranty & after-sales',
+      'Záruka a poprodejní servis',
       10,
       null
     ),
   ],
+  'real-estate-contractors': [
+    c(
+      'structural_quality',
+      'Chất lượng kết cấu & chống thấm',
+      'Structural & waterproofing quality',
+      'Kvalita konstrukce a hydroizolace',
+      30,
+      null,
+      true
+    ),
+    c(
+      'schedule_adherence',
+      'Tuân thủ tiến độ thi công',
+      'Construction schedule adherence',
+      'Dodržení harmonogramu stavby',
+      25,
+      null
+    ),
+    c(
+      'safety_compliance',
+      'An toàn lao động & môi trường',
+      'Safety & environmental compliance',
+      'Bezpečnost práce a ekologie',
+      20,
+      null
+    ),
+    c(
+      'finishing_me',
+      'Chất lượng hoàn thiện & M&E',
+      'Finishing & M&E quality',
+      'Dokončovací práce a TZB',
+      15,
+      null
+    ),
+    c(
+      'warranty',
+      'Trách nhiệm bảo hành công trình',
+      'Structural warranty',
+      'Záruční servis stavby',
+      10,
+      null
+    ),
+  ],
+  'property-management': [
+    c(
+      'security_hygiene',
+      'An ninh, PCCC & vệ sinh cảnh quan',
+      'Security, fire safety & hygiene',
+      'Bezpečnost, PO a čistota',
+      25,
+      null
+    ),
+    c(
+      'response_attitude',
+      'Thái độ & tốc độ xử lý phản ánh',
+      'Responsiveness & staff attitude',
+      'Přístup a rychlost řešení',
+      25,
+      null
+    ),
+    c(
+      'financial_transparency',
+      'Minh bạch thu chi & quỹ bảo trì',
+      'Financial & maintenance fund transparency',
+      'Transparentnost vyúčtování a fondu oprav',
+      25,
+      null
+    ),
+    c(
+      'maintenance',
+      'Bảo trì thang máy & kỹ thuật',
+      'Elevator & technical maintenance',
+      'Údržba výtahů a techniky',
+      15,
+      null
+    ),
+    c(
+      'value',
+      'Hợp lý so với mức phí quản lý',
+      'Value for management fee',
+      'Poměr ceny a poplatku za správu',
+      10,
+      null,
+      true
+    ),
+  ],
 };
 
+// A module constant, so the rules-isolation check does not read the string as an import.
+const DEFAULT_CRITERIA_CATEGORY = 'smartphones';
+
 /**
- * Criteria schema version for a category slug.
- * Existing v1 categories stay pinned at 1 while Wave E1/E2 use v2, Wave E3/E4 use v3,
- * Wave E5 Phase 1 uses v4, Wave E5 Phase 2 uses v5, and Wave E6 uses v6.
+ * Earlier criteria lists of categories whose list changed, by criteria version.
+ * A review keeps the version it was written with (`rate.reviews.criteria_version`),
+ * so its stars are read against the list of that version, not the current one.
+ * Versions that are not here are the current list.
  */
-export function getRatingCriteriaVersion(
+const RATING_CRITERIA_HISTORY: Readonly<
+  Record<string, Readonly<Record<number, readonly RatingCriterion[]>>>
+> = {
+  smartphones: {
+    1: [
+      c('performance', 'Hiệu năng', 'Performance', 'Výkon', 20, 'hardware'),
+      c('camera', 'Camera', 'Camera', 'Fotoaparát', 20, 'camera'),
+      c(
+        'battery',
+        'Pin và sạc',
+        'Battery and charging',
+        'Baterie a nabíjení',
+        20,
+        'battery'
+      ),
+      c('display', 'Màn hình', 'Display', 'Displej', 15, 'display'),
+      c(
+        'design',
+        'Thiết kế và độ bền',
+        'Design and build',
+        'Design a zpracování',
+        10,
+        'design'
+      ),
+      VALUE,
+    ],
+  },
+  tablets: {
+    1: [
+      c('display', 'Màn hình', 'Display', 'Displej', 20, 'display'),
+      c('performance', 'Hiệu năng', 'Performance', 'Výkon', 20, 'hardware'),
+      c('battery', 'Pin', 'Battery', 'Baterie', 15, 'battery'),
+      c(
+        'sound',
+        'Loa và giải trí',
+        'Speakers and media',
+        'Reproduktory a multimédia',
+        10,
+        'multimedia'
+      ),
+      c(
+        'software',
+        'Phần mềm và phụ kiện',
+        'Software and accessories',
+        'Software a příslušenství',
+        10,
+        null
+      ),
+      c('design', 'Thiết kế', 'Design', 'Design', 10, 'design'),
+      VALUE,
+    ],
+  },
+  laptops: {
+    1: [
+      c('performance', 'Hiệu năng', 'Performance', 'Výkon', 25, 'hardware'),
+      c('display', 'Màn hình', 'Display', 'Displej', 15, 'display'),
+      c('battery', 'Pin', 'Battery', 'Baterie', 15, 'battery'),
+      c(
+        'keyboard',
+        'Bàn phím và touchpad',
+        'Keyboard and touchpad',
+        'Klávesnice a touchpad',
+        10,
+        null
+      ),
+      c(
+        'thermals',
+        'Tản nhiệt và độ ồn',
+        'Thermals and noise',
+        'Chlazení a hlučnost',
+        10,
+        'hardware'
+      ),
+      c(
+        'design',
+        'Thiết kế và độ bền',
+        'Design and build',
+        'Design a zpracování',
+        10,
+        'design'
+      ),
+      VALUE,
+    ],
+  },
+  earbuds: {
+    1: [
+      c('sound', 'Chất âm', 'Sound quality', 'Kvalita zvuku', 30, 'multimedia'),
+      c(
+        'anc',
+        'Chống ồn',
+        'Noise cancelling',
+        'Potlačení hluku',
+        15,
+        'multimedia'
+      ),
+      c('battery', 'Pin', 'Battery', 'Baterie', 15, 'battery'),
+      c(
+        'comfort',
+        'Đeo thoải mái',
+        'Comfort',
+        'Pohodlí při nošení',
+        15,
+        'design'
+      ),
+      c(
+        'calls',
+        'Mic và gọi',
+        'Microphone and calls',
+        'Mikrofon a hovory',
+        10,
+        'multimedia'
+      ),
+      VALUE,
+    ],
+  },
+  tvs: {
+    2: [
+      c(
+        'display',
+        'Màn hình và hình ảnh',
+        'Display',
+        'Displej a obraz',
+        30,
+        'display'
+      ),
+      c(
+        'sound',
+        'Âm thanh',
+        'Sound quality',
+        'Kvalita zvuku',
+        15,
+        'multimedia'
+      ),
+      c(
+        'software',
+        'Hệ điều hành và Smart TV',
+        'Software and Smart TV',
+        'Software a Smart TV',
+        15,
+        null
+      ),
+      c(
+        'connectivity',
+        'Cổng kết nối',
+        'Connectivity',
+        'Konektivita',
+        10,
+        'connectivity'
+      ),
+      c('design', 'Thiết kế', 'Design', 'Design', 10, 'design'),
+      c(
+        'value',
+        'Đáng tiền',
+        'Value for money',
+        'Poměr cena / výkon',
+        20,
+        null,
+        true
+      ),
+    ],
+  },
+  monitors: {
+    6: [
+      c(
+        'display',
+        'Hiển thị & màu sắc',
+        'Display & color',
+        'Displej a barvy',
+        35,
+        'display'
+      ),
+      c(
+        'performance',
+        'Tần số quét & phản hồi',
+        'Refresh rate & response',
+        'Obnovovací frekvence a odezva',
+        20,
+        'display'
+      ),
+      c(
+        'connectivity',
+        'Cổng kết nối',
+        'Connectivity',
+        'Konektivita',
+        15,
+        'connectivity'
+      ),
+      c(
+        'design',
+        'Thiết kế & công thái học',
+        'Design & ergonomics',
+        'Design a ergonomie',
+        15,
+        'design'
+      ),
+      VALUE,
+    ],
+  },
+  cameras: {
+    6: [
+      c(
+        'camera',
+        'Chất lượng ảnh & video',
+        'Image & video quality',
+        'Kvalita fotek a videa',
+        35,
+        null
+      ),
+      c(
+        'performance',
+        'Lấy nét & tốc độ chụp',
+        'Autofocus & shooting speed',
+        'Ostření a rychlost snímání',
+        20,
+        null
+      ),
+      c(
+        'design',
+        'Thiết kế & cảm giác cầm',
+        'Build & ergonomics',
+        'Zpracování a ergonomie',
+        15,
+        'design'
+      ),
+      c(
+        'battery',
+        'Thời lượng pin',
+        'Battery life',
+        'Výdrž baterie',
+        15,
+        'battery'
+      ),
+      VALUE,
+    ],
+  },
+  services: {
+    1: [
+      c(
+        'service_quality',
+        'Chất lượng dịch vụ',
+        'Service quality',
+        'Kvalita služeb',
+        35,
+        null
+      ),
+      c('price', 'Giá cả', 'Price', 'Cena', 25, null, true),
+      c(
+        'attitude',
+        'Thái độ phục vụ',
+        'Staff attitude',
+        'Přístup personálu',
+        20,
+        null
+      ),
+      c('speed', 'Tốc độ', 'Speed', 'Rychlost', 20, null),
+    ],
+  },
+  'air-conditioners': {
+    2: [
+      c(
+        'cooling',
+        'Làm lạnh',
+        'Cooling performance',
+        'Chladicí výkon',
+        30,
+        null
+      ),
+      c(
+        'energy_efficiency',
+        'Tiết kiệm điện',
+        'Energy efficiency',
+        'Energetická účinnost',
+        20,
+        null
+      ),
+      c('noise', 'Độ ồn', 'Noise level', 'Hlučnost', 15, null),
+      c('durability', 'Độ bền', 'Durability', 'Odolnost', 10, null),
+      c('features', 'Tính năng', 'Features', 'Funkce', 10, null),
+      VALUE,
+    ],
+  },
+  refrigerators: {
+    2: [
+      c(
+        'cooling',
+        'Làm lạnh và bảo quản',
+        'Cooling performance',
+        'Chlazení a uchování',
+        25,
+        null
+      ),
+      c(
+        'energy_efficiency',
+        'Tiết kiệm điện',
+        'Energy efficiency',
+        'Energetická účinnost',
+        20,
+        null
+      ),
+      c(
+        'capacity',
+        'Dung tích và bố trí',
+        'Capacity and layout',
+        'Objem a uspořádání',
+        15,
+        null
+      ),
+      c('noise', 'Độ ồn', 'Noise level', 'Hlučnost', 15, null),
+      c('design', 'Thiết kế', 'Design', 'Design', 10, 'design'),
+      VALUE,
+    ],
+  },
+  'washing-machines': {
+    2: [
+      c(
+        'wash_quality',
+        'Hiệu quả giặt',
+        'Wash quality',
+        'Kvalita praní',
+        30,
+        null
+      ),
+      c(
+        'noise',
+        'Độ ồn và chống rung',
+        'Noise and vibration',
+        'Hlučnost a vibrace',
+        15,
+        null
+      ),
+      c(
+        'energy_efficiency',
+        'Tiết kiệm điện nước',
+        'Energy efficiency',
+        'Energetická účinnost',
+        15,
+        null
+      ),
+      c('durability', 'Độ bền', 'Durability', 'Odolnost', 15, null),
+      c('features', 'Tính năng', 'Features', 'Funkce', 10, null),
+      VALUE,
+    ],
+  },
+  'air-purifiers': {
+    2: [
+      c(
+        'filtration',
+        'Hiệu quả lọc khí',
+        'Filtration performance',
+        'Účinnost filtrace',
+        30,
+        null
+      ),
+      c('noise', 'Độ ồn', 'Noise level', 'Hlučnost', 20, null),
+      c(
+        'filter_cost',
+        'Chi phí thay lõi lọc',
+        'Filter replacement cost',
+        'Cena náhradních filtrů',
+        15,
+        null
+      ),
+      c(
+        'features',
+        'Tính năng và cảm biến',
+        'Features and sensors',
+        'Funkce a senzory',
+        10,
+        null
+      ),
+      c('design', 'Thiết kế', 'Design', 'Design', 10, 'design'),
+      VALUE,
+    ],
+  },
+  'bank-savings': {
+    2: [
+      c(
+        'service_quality',
+        'Chất lượng dịch vụ',
+        'Service quality',
+        'Kvalita služeb',
+        35,
+        null
+      ),
+      c(
+        'price',
+        'Lãi suất và phí',
+        'Rates and fees',
+        'Úroky a poplatky',
+        25,
+        null,
+        true
+      ),
+      c(
+        'attitude',
+        'Thái độ phục vụ',
+        'Staff attitude',
+        'Přístup personálu',
+        20,
+        null
+      ),
+      c('speed', 'Tốc độ', 'Speed', 'Rychlost', 20, null),
+    ],
+  },
+  'internet-telecom': {
+    2: [
+      c(
+        'service_quality',
+        'Chất lượng dịch vụ',
+        'Service quality',
+        'Kvalita služeb',
+        35,
+        null
+      ),
+      c('price', 'Giá cước', 'Price', 'Cena', 25, null, true),
+      c(
+        'attitude',
+        'Thái độ phục vụ',
+        'Staff attitude',
+        'Přístup personálu',
+        20,
+        null
+      ),
+      c('speed', 'Tốc độ', 'Speed', 'Rychlost', 20, null),
+    ],
+  },
+  supplements: {
+    3: [
+      c(
+        'effectiveness',
+        'Hiệu quả sử dụng',
+        'Effectiveness',
+        'Účinnost',
+        30,
+        null
+      ),
+      c('ingredients', 'Thành phần', 'Ingredients', 'Složení', 25, null),
+      c(
+        'tolerance',
+        'Độ dung nạp & phản ứng',
+        'Tolerance',
+        'Snášenlivost',
+        15,
+        null
+      ),
+      c('packaging', 'Bao bì & đóng gói', 'Packaging', 'Balení', 10, null),
+      c(
+        'value',
+        'Đáng tiền',
+        'Value for money',
+        'Poměr cena / výkon',
+        20,
+        null,
+        true
+      ),
+    ],
+  },
+  cosmetics: {
+    3: [
+      c(
+        'effectiveness',
+        'Hiệu quả sử dụng',
+        'Effectiveness',
+        'Účinnost',
+        30,
+        null
+      ),
+      c(
+        'skin_feel',
+        'Cảm giác trên da',
+        'Skin feel',
+        'Pocit na pleti',
+        25,
+        null
+      ),
+      c('ingredients', 'Thành phần', 'Ingredients', 'Složení', 20, null),
+      c('packaging', 'Bao bì & đóng gói', 'Packaging', 'Balení', 10, null),
+      VALUE,
+    ],
+  },
+  'mother-baby': {
+    3: [
+      c('safety', 'Độ an toàn', 'Safety', 'Bezpečnost', 35, null),
+      c('quality', 'Chất lượng hoàn thiện', 'Quality', 'Kvalita', 25, null),
+      c(
+        'ease_of_use',
+        'Dễ sử dụng',
+        'Ease of use',
+        'Snadnost použití',
+        15,
+        null
+      ),
+      c('packaging', 'Bao bì & đóng gói', 'Packaging', 'Balení', 10, null),
+      VALUE,
+    ],
+  },
+  restaurants: {
+    3: [
+      c(
+        'food_quality',
+        'Chất lượng món ăn',
+        'Food quality',
+        'Kvalita jídla',
+        35,
+        null
+      ),
+      c('price', 'Giá cả', 'Price', 'Cena', 20, null, true),
+      c(
+        'service_attitude',
+        'Thái độ phục vụ',
+        'Service attitude',
+        'Přístup obsluhy',
+        20,
+        null
+      ),
+      c('hygiene', 'Vệ sinh', 'Hygiene', 'Hygiena', 15, null),
+      c('ambiance', 'Không gian', 'Ambiance', 'Prostředí', 10, null),
+    ],
+  },
+  cafes: {
+    3: [
+      c(
+        'food_quality',
+        'Chất lượng đồ uống',
+        'Drinks and food',
+        'Kvalita nápojů',
+        35,
+        null
+      ),
+      c('price', 'Giá cả', 'Price', 'Cena', 20, null, true),
+      c(
+        'service_attitude',
+        'Thái độ phục vụ',
+        'Service attitude',
+        'Přístup obsluhy',
+        20,
+        null
+      ),
+      c('hygiene', 'Vệ sinh', 'Hygiene', 'Hygiena', 15, null),
+      c('ambiance', 'Không gian', 'Ambiance', 'Prostředí', 10, null),
+    ],
+  },
+  hotels: {
+    3: [
+      c(
+        'room_quality',
+        'Chất lượng phòng',
+        'Room quality',
+        'Kvalita pokoje',
+        30,
+        null
+      ),
+      c('cleanliness', 'Vệ sinh & sạch sẽ', 'Cleanliness', 'Čistota', 25, null),
+      c('location', 'Vị trí', 'Location', 'Lokalita', 20, null),
+      c(
+        'service',
+        'Dịch vụ & tiện ích',
+        'Service & amenities',
+        'Služby a zázemí',
+        15,
+        null
+      ),
+      c(
+        'value',
+        'Đáng tiền',
+        'Value for money',
+        'Poměr cena / výkon',
+        10,
+        null,
+        true
+      ),
+    ],
+  },
+  homestays: {
+    3: [
+      c(
+        'room_quality',
+        'Chất lượng phòng',
+        'Room quality',
+        'Kvalita pokoje',
+        30,
+        null
+      ),
+      c('cleanliness', 'Vệ sinh & sạch sẽ', 'Cleanliness', 'Čistota', 25, null),
+      c('location', 'Vị trí', 'Location', 'Lokalita', 20, null),
+      c(
+        'service',
+        'Dịch vụ & tiện ích',
+        'Service & amenities',
+        'Služby a zázemí',
+        15,
+        null
+      ),
+      c(
+        'value',
+        'Đáng tiền',
+        'Value for money',
+        'Poměr cena / výkon',
+        10,
+        null,
+        true
+      ),
+    ],
+  },
+  'dental-clinics': {
+    4: [
+      c(
+        'service_quality',
+        'Chất lượng điều trị',
+        'Treatment quality',
+        'Kvalita ošetření',
+        30,
+        null
+      ),
+      c('hygiene', 'Vô trùng & vệ sinh', 'Hygiene', 'Hygiena', 25, null),
+      c(
+        'service_attitude',
+        'Thái độ bác sĩ & nhân viên',
+        'Staff attitude',
+        'Přístup personálu',
+        20,
+        null
+      ),
+      c('price', 'Chi phí', 'Price', 'Cena', 15, null, true),
+      c('location', 'Vị trí', 'Location', 'Lokalita', 10, null),
+    ],
+  },
+  'gyms-fitness': {
+    4: [
+      c(
+        'quality',
+        'Chất lượng thiết bị & lớp tập',
+        'Equipment and classes',
+        'Vybavení a lekce',
+        30,
+        null
+      ),
+      c('hygiene', 'Vệ sinh', 'Hygiene', 'Hygiena', 20, null),
+      c(
+        'service_attitude',
+        'Thái độ HLV & nhân viên',
+        'Trainers and staff',
+        'Trenéři a personál',
+        15,
+        null
+      ),
+      c('location', 'Vị trí', 'Location', 'Lokalita', 15, null),
+      c(
+        'value',
+        'Đáng tiền',
+        'Value for money',
+        'Poměr cena / výkon',
+        20,
+        null,
+        true
+      ),
+    ],
+  },
+  'spas-aesthetics': {
+    5: [
+      c(
+        'service_quality',
+        'Hiệu quả & tay nghề',
+        'Treatment effectiveness & skill',
+        'Účinnost a odbornost',
+        30,
+        null
+      ),
+      c(
+        'hygiene',
+        'Vệ sinh & an toàn',
+        'Hygiene & safety',
+        'Hygiena a bezpečnost',
+        25,
+        null
+      ),
+      c(
+        'service_attitude',
+        'Tư vấn & không chèo kéo',
+        'Consultation & no hard-sell',
+        'Konzultace bez nátlaku',
+        20,
+        null
+      ),
+      c(
+        'price',
+        'Chi phí minh bạch',
+        'Price transparency',
+        'Transparentnost cen',
+        15,
+        null,
+        true
+      ),
+      c(
+        'ambiance',
+        'Không gian & thư giãn',
+        'Ambiance & comfort',
+        'Prostředí a pohodlí',
+        10,
+        null
+      ),
+    ],
+  },
+  'english-centers': {
+    5: [
+      c(
+        'service_quality',
+        'Chất lượng giảng dạy',
+        'Teaching quality',
+        'Kvalita výuky',
+        35,
+        null
+      ),
+      c(
+        'service_attitude',
+        'Giáo viên & hỗ trợ',
+        'Teachers & support',
+        'Lektoři a podpora',
+        20,
+        null
+      ),
+      c(
+        'quality',
+        'Giáo trình & cơ sở vật chất',
+        'Curriculum & facilities',
+        'Osnovy a zázemí',
+        15,
+        null
+      ),
+      c(
+        'location',
+        'Vị trí & lịch học',
+        'Location & schedule',
+        'Poloha a rozvrh',
+        10,
+        null
+      ),
+      c(
+        'value',
+        'Học phí xứng đáng',
+        'Value for tuition',
+        'Poměr ceny a přínosu',
+        20,
+        null,
+        true
+      ),
+    ],
+  },
+  'credit-cards': {
+    5: [
+      c(
+        'features',
+        'Hoàn tiền & ưu đãi',
+        'Cashback & rewards',
+        'Cashback a výhody',
+        30,
+        null
+      ),
+      c(
+        'price',
+        'Phí thường niên & lãi suất',
+        'Annual fee & interest',
+        'Roční poplatek a úroky',
+        25,
+        null,
+        true
+      ),
+      c(
+        'service_quality',
+        'Hỗ trợ & khiếu nại',
+        'Support & dispute handling',
+        'Podpora a reklamace',
+        20,
+        null
+      ),
+      c(
+        'speed',
+        'Tốc độ duyệt & mở thẻ',
+        'Approval & issuance speed',
+        'Rychlost schválení',
+        15,
+        null
+      ),
+      c(
+        'ease_of_use',
+        'Ứng dụng & quản lý thẻ',
+        'App & card management',
+        'Aplikace a správa karty',
+        10,
+        null
+      ),
+    ],
+  },
+  'vps-hosting': {
+    6: [
+      c(
+        'performance',
+        'Hiệu năng & uptime',
+        'Performance & uptime',
+        'Výkon a dostupnost',
+        30,
+        null
+      ),
+      c(
+        'price',
+        'Giá cước & gia hạn',
+        'Pricing & renewal',
+        'Cena a prodloužení',
+        25,
+        null,
+        true
+      ),
+      c(
+        'speed',
+        'Tốc độ mạng & SSD',
+        'Network & SSD speed',
+        'Rychlost sítě a SSD',
+        20,
+        null
+      ),
+      c(
+        'service_quality',
+        'Hỗ trợ kỹ thuật',
+        'Technical support',
+        'Technická podpora',
+        15,
+        null
+      ),
+      c(
+        'ease_of_use',
+        'Bảng điều khiển & triển khai',
+        'Control panel & setup',
+        'Ovládací panel a správa',
+        10,
+        null
+      ),
+    ],
+  },
+};
+
+function normalizeCategorySlug(
   categorySlug: string | null | undefined
-): 1 | 2 | 3 | 4 | 5 | 6 {
-  const raw = categorySlug;
-  const normalized =
-    typeof raw === 'string'
-      ? raw.replace(LOCALE_CONTROL_CHARS_RE, '').trim().toLowerCase()
-      : '';
+): string {
+  return typeof categorySlug === 'string'
+    ? categorySlug.replace(LOCALE_CONTROL_CHARS_RE, '').trim().toLowerCase()
+    : '';
+}
+
+/**
+ * Version a category's criteria list was first written at: v1 for the
+ * original categories, v2 for Wave E1/E2, and so on up to v6 for Wave E6.
+ * It does not move when a later version replaces the list, see
+ * `getRatingCriteriaVersion`.
+ */
+function introducedCriteriaVersion(
+  categorySlug: string | null | undefined
+): 1 | 2 | 3 | 4 | 5 | 6 | 8 {
+  const normalized = normalizeCategorySlug(categorySlug);
+  if (REAL_ESTATE_RATING_CRITERIA_CATEGORIES.has(normalized)) {
+    return RATING_CRITERIA_REAL_ESTATE_VERSION;
+  }
   if (V6_RATING_CRITERIA_CATEGORIES.has(normalized)) {
     return RATING_CRITERIA_V6_VERSION;
   }
@@ -1022,24 +2434,78 @@ export function getRatingCriteriaVersion(
   return RATING_CRITERIA_VERSION;
 }
 
-/** V1 categories matching `RATING_CRITERIA_VERSION` (1). */
+/**
+ * Criteria schema version a NEW review of a category is written with (the
+ * newest list of the category). A category keeps the version it was
+ * introduced at until a later version replaces its list: the electronics
+ * categories of DOS/Rate#2065 (smartphones, tablets, laptops, earbuds, TVs,
+ * monitors, cameras) are at v7, the 20 appliance, finance, telecom, hosting,
+ * service, place, and retail categories of DOS/Rate#2070 and the 4 Real Estate
+ * categories of DOS/Rate#2082 are at v8, and smartwatches remain at v1.
+ */
+export function getRatingCriteriaVersion(
+  categorySlug: string | null | undefined
+): 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 {
+  const normalized = normalizeCategorySlug(categorySlug);
+  if (V8_RATING_CRITERIA_CATEGORIES.has(normalized)) {
+    return RATING_CRITERIA_V8_VERSION;
+  }
+  if (V7_RATING_CRITERIA_CATEGORIES.has(normalized)) {
+    return RATING_CRITERIA_V7_VERSION;
+  }
+  return introducedCriteriaVersion(normalized);
+}
+
+/** Categories first written at `RATING_CRITERIA_VERSION` (1), whatever their newest version is now. */
 export const RATING_CRITERIA_CATEGORIES: readonly string[] = Object.keys(
   RATING_CRITERIA
-).filter((slug) => getRatingCriteriaVersion(slug) === RATING_CRITERIA_VERSION);
+).filter((slug) => introducedCriteriaVersion(slug) === RATING_CRITERIA_VERSION);
 
-/** All categories (v1 + Wave E1/E2 v2 + Wave E3/E4 v3 + Wave E5 Phase 1 v4 + Phase 2 v5 + Wave E6 v6) with their own criteria list. */
+/** All categories with their own criteria list (newest version). */
 export const RATING_CRITERIA_ALL_CATEGORIES: readonly string[] =
   Object.keys(RATING_CRITERIA);
 
 /**
  * The criteria of a category, in display order. A category without its own
  * list (or none given) rates as a smartphone, the catalog's default category.
+ *
+ * Without `version` it is the newest list, the one a new review rates. Pass a
+ * stored review's `criteria_version` to read that review against the list it
+ * was written with: a version the category has an earlier list for returns
+ * that list, any other version (or none) the newest list.
  */
 export function getRatingCriteria(
-  categorySlug: string | null | undefined
+  categorySlug: string | null | undefined,
+  version?: number | null
 ): readonly RatingCriterion[] {
-  return (
-    ownValue(RATING_CRITERIA, categorySlug) ?? RATING_CRITERIA.smartphones!
+  const normalized = normalizeCategorySlug(categorySlug);
+  const slug = hasRatingCriteria(normalized)
+    ? normalized
+    : DEFAULT_CRITERIA_CATEGORY;
+  if (typeof version === 'number') {
+    const earlier = ownValue(RATING_CRITERIA_HISTORY, slug);
+    if (earlier && Object.prototype.hasOwnProperty.call(earlier, version)) {
+      return earlier[version]!;
+    }
+  }
+  return RATING_CRITERIA[slug]!;
+}
+
+/**
+ * Every criteria version a category has a list for, oldest first: the
+ * versions with an earlier list, then the newest. A category without its own
+ * list has none.
+ */
+export function getRatingCriteriaVersions(
+  categorySlug: string | null | undefined
+): readonly number[] {
+  const normalized = normalizeCategorySlug(categorySlug);
+  if (!hasRatingCriteria(normalized)) return [];
+  const earlier = Object.keys(
+    ownValue(RATING_CRITERIA_HISTORY, normalized) ?? {}
+  ).map(Number);
+  return [...earlier, getRatingCriteriaVersion(normalized)].sort(
+    (a, b) => a - b
   );
 }
 
@@ -1101,9 +2567,10 @@ function isStar(value: unknown): value is number {
  */
 export function validateCriteriaRatings(
   categorySlug: string | null | undefined,
-  ratings: CriteriaRatings
+  ratings: CriteriaRatings,
+  version?: number | null
 ): CriteriaRatingsIssue[] {
-  const criteria = getRatingCriteria(categorySlug);
+  const criteria = getRatingCriteria(categorySlug, version);
   const known = new Set<string>(criteria.map((criterion) => criterion.key));
   const issues: CriteriaRatingsIssue[] = [];
   const given = ratings && typeof ratings === 'object' ? ratings : {};
@@ -1133,11 +2600,12 @@ export function validateCriteriaRatings(
  */
 export function weightedReviewStar(
   categorySlug: string | null | undefined,
-  ratings: CriteriaRatings
+  ratings: CriteriaRatings,
+  version?: number | null
 ): number | null {
   let sum = 0;
   let weights = 0;
-  for (const criterion of getRatingCriteria(categorySlug)) {
+  for (const criterion of getRatingCriteria(categorySlug, version)) {
     const star = ownValue(ratings, criterion.key);
     if (!isStoredStar(star)) continue;
     sum += star * criterion.weight;
@@ -1153,8 +2621,9 @@ export type LegacyCriterionKey =
 
 // What each legacy key rated per category. The product page labels an
 // earbud's "screen" score soundstage and its "camera" score ANC / mic, so
-// they map to sound and anc. A key with no counterpart (a tablet's, laptop's
-// or watch's camera, a watch's or earbud's performance) maps to nothing and
+// they map to sound and anc. A key with no counterpart (a laptop's or
+// watch's camera, a tablet's camera in the legacy form, a watch's or earbud's
+// performance) maps to nothing and
 // its star is dropped. A mapped legacy review can rate fewer criteria than
 // validateCriteriaRatings asks of a new one: that check is for new reviews.
 const LEGACY_MAP: Readonly<
@@ -1209,6 +2678,10 @@ const LEGACY_MAP: Readonly<
   monitors: {},
   cameras: {},
   'vps-hosting': {},
+  'real-estate-projects': {},
+  'real-estate-developers': {},
+  'real-estate-contractors': {},
+  'property-management': {},
 };
 
 /**
@@ -1327,11 +2800,12 @@ const RATING_USE_CASE_PRESETS: Readonly<
       'Hraní her a výdrž',
       {
         performance: 40,
-        battery: 25,
+        battery: 20,
         display: 15,
         value: 10,
         camera: 5,
         design: 5,
+        software: 5,
       }
     ),
     p(
@@ -1342,9 +2816,10 @@ const RATING_USE_CASE_PRESETS: Readonly<
       {
         camera: 45,
         display: 20,
-        battery: 15,
+        battery: 10,
         performance: 10,
         design: 5,
+        software: 5,
         value: 5,
       }
     ),
@@ -1355,20 +2830,22 @@ const RATING_USE_CASE_PRESETS: Readonly<
       'Výdrž a odolnost',
       {
         battery: 35,
-        design: 25,
+        design: 20,
         value: 20,
         performance: 10,
+        software: 5,
         display: 5,
         camera: 5,
       }
     ),
     p('value', 'Đáng tiền nhất (P/P)', 'Value-first', 'Nejlepší cena / výkon', {
       value: 40,
-      performance: 20,
+      performance: 15,
       battery: 15,
       display: 10,
       camera: 10,
       design: 5,
+      software: 5,
     }),
   ],
   tablets: [
@@ -1385,8 +2862,8 @@ const RATING_USE_CASE_PRESETS: Readonly<
       'Media & entertainment',
       'Filmy a zábava',
       {
-        display: 35,
-        sound: 25,
+        display: 40,
+        camera: 20,
         battery: 20,
         performance: 5,
         software: 5,
@@ -1405,7 +2882,7 @@ const RATING_USE_CASE_PRESETS: Readonly<
         battery: 20,
         performance: 15,
         design: 10,
-        sound: 5,
+        camera: 5,
         value: 5,
       }
     ),
@@ -1418,9 +2895,9 @@ const RATING_USE_CASE_PRESETS: Readonly<
         performance: 40,
         display: 25,
         battery: 15,
-        sound: 5,
         software: 5,
         design: 5,
+        camera: 5,
         value: 5,
       }
     ),
@@ -1429,9 +2906,9 @@ const RATING_USE_CASE_PRESETS: Readonly<
       display: 15,
       performance: 15,
       battery: 15,
-      sound: 5,
       software: 5,
       design: 5,
+      camera: 5,
     }),
   ],
   laptops: [
@@ -1453,7 +2930,7 @@ const RATING_USE_CASE_PRESETS: Readonly<
         design: 20,
         display: 10,
         performance: 10,
-        thermals: 5,
+        connectivity: 5,
         value: 5,
       }
     ),
@@ -1465,26 +2942,26 @@ const RATING_USE_CASE_PRESETS: Readonly<
       {
         performance: 35,
         display: 25,
-        thermals: 15,
+        connectivity: 10,
         keyboard: 10,
+        design: 10,
         battery: 5,
-        design: 5,
         value: 5,
       }
     ),
     p(
       'gaming',
-      'Gaming & tản nhiệt',
-      'Gaming & thermals',
-      'Hraní her a chlazení',
+      'Gaming & hiệu năng',
+      'Gaming & performance',
+      'Hraní her a výkon',
       {
-        performance: 40,
-        thermals: 25,
-        display: 15,
+        performance: 45,
+        display: 20,
+        battery: 10,
+        value: 10,
         keyboard: 5,
-        battery: 5,
         design: 5,
-        value: 5,
+        connectivity: 5,
       }
     ),
     p('value', 'Đáng tiền nhất (P/P)', 'Value-first', 'Nejlepší cena / výkon', {
@@ -1493,8 +2970,8 @@ const RATING_USE_CASE_PRESETS: Readonly<
       battery: 15,
       display: 10,
       keyboard: 5,
-      thermals: 5,
       design: 5,
+      connectivity: 5,
     }),
   ],
   smartwatches: [
@@ -1565,10 +3042,11 @@ const RATING_USE_CASE_PRESETS: Readonly<
       'Audiofilský poslech',
       {
         sound: 50,
-        comfort: 20,
+        comfort: 15,
         anc: 10,
         battery: 10,
         calls: 5,
+        connectivity: 5,
         value: 5,
       }
     ),
@@ -1578,11 +3056,12 @@ const RATING_USE_CASE_PRESETS: Readonly<
       'ANC & commute',
       'Cestování a ANC',
       {
-        anc: 40,
+        anc: 35,
         comfort: 25,
         battery: 15,
         sound: 10,
         calls: 5,
+        connectivity: 5,
         value: 5,
       }
     ),
@@ -1593,10 +3072,11 @@ const RATING_USE_CASE_PRESETS: Readonly<
       'Schůzky a hovory',
       {
         calls: 40,
-        comfort: 25,
+        comfort: 20,
         battery: 15,
         anc: 10,
         sound: 5,
+        connectivity: 5,
         value: 5,
       }
     ),
@@ -1604,9 +3084,10 @@ const RATING_USE_CASE_PRESETS: Readonly<
       value: 40,
       sound: 25,
       battery: 15,
-      anc: 10,
+      anc: 5,
       comfort: 5,
       calls: 5,
+      connectivity: 5,
     }),
   ],
   services: [
@@ -1687,6 +3168,7 @@ const RATING_USE_CASE_PRESETS: Readonly<
       ...V4_RATING_CRITERIA_CATEGORIES,
       ...V5_RATING_CRITERIA_CATEGORIES,
       ...V6_RATING_CRITERIA_CATEGORIES,
+      ...REAL_ESTATE_RATING_CRITERIA_CATEGORIES,
     ].map((slug) => [
       slug,
       [

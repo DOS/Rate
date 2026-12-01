@@ -479,6 +479,143 @@ const CRITERION_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
     'ăn sáng',
     'tiện ích',
   ],
+  build_quality: [
+    'chất lượng xây dựng',
+    'chống thấm',
+    'cách âm',
+    'tường nứt',
+    'nứt tường',
+    'thấm dột',
+    'hoàn thiện',
+  ],
+  legal_progress: [
+    'sổ hồng',
+    'pháp lý',
+    'tiến độ bàn giao',
+    'bàn giao',
+    'hđmb',
+    'chậm tiến độ',
+  ],
+  amenities: [
+    'tiện ích',
+    'hồ bơi',
+    'công viên',
+    'không gian sống',
+    'cây xanh',
+    'chỗ đỗ xe',
+    'hầm xe',
+  ],
+  management_ops: [
+    'quản lý vận hành',
+    'ban quản lý',
+    'phí quản lý',
+    'an ninh',
+    'bảo vệ',
+  ],
+  legal_track_record: [
+    'sổ hồng',
+    'pháp lý',
+    'ra sổ',
+    'uy tín pháp lý',
+    'giấy phép',
+  ],
+  delivery_timeliness: [
+    'tiến độ',
+    'đúng hẹn',
+    'trễ hạn',
+    'chậm bàn giao',
+    'bàn giao đúng tiến độ',
+  ],
+  handover_quality: [
+    'bàn giao',
+    'nhà mẫu',
+    'chất lượng bàn giao',
+    'nội thất bàn giao',
+    'nghiệm thu',
+  ],
+  transparency: [
+    'minh bạch',
+    'hợp đồng',
+    'tài chính',
+    'điều khoản',
+    'chi phí ẩn',
+  ],
+  after_sales: [
+    'hậu mãi',
+    'bảo hành',
+    'chăm sóc cư dân',
+    'sửa chữa sau bàn giao',
+  ],
+  structural_quality: [
+    'kết cấu',
+    'chống thấm',
+    'bê tông',
+    'nứt',
+    'lún',
+    'thấm tường',
+  ],
+  schedule_adherence: [
+    'tiến độ thi công',
+    'đúng tiến độ',
+    'cất nóc',
+    'chậm thi công',
+  ],
+  safety_compliance: [
+    'an toàn lao động',
+    'công trường',
+    'bụi bẩn',
+    'môi trường',
+    'hse',
+  ],
+  finishing_me: [
+    'hoàn thiện',
+    'cơ điện',
+    'm&e',
+    'ống nước',
+    'hệ thống điện',
+    'ốp lát',
+  ],
+  warranty: ['bảo hành công trình', 'bảo hành', 'khắc phục lỗi', 'sửa chữa'],
+  security_hygiene: [
+    'an ninh',
+    'pccc',
+    'phòng cháy',
+    'vệ sinh',
+    'cảnh quan',
+    'bảo vệ',
+  ],
+  response_attitude: [
+    'phản ánh',
+    'xử lý nhanh',
+    'thái độ',
+    'ban quản lý',
+    'hỗ trợ cư dân',
+  ],
+  financial_transparency: [
+    'quỹ bảo trì',
+    'thu chi',
+    'minh bạch',
+    'báo cáo tài chính',
+    'công khai',
+  ],
+  maintenance: [
+    'thang máy',
+    'bảo trì',
+    'kỹ thuật',
+    'máy phát điện',
+    'hệ thống nước',
+  ],
+  interest_rate: ['lãi suất', 'tiền lãi', 'lãi kép', 'lãi cao', 'ưu đãi lãi'],
+  rewards: ['hoàn tiền', 'cashback', 'tích điểm', 'đổi điểm', 'dặm bay'],
+  reliability: [
+    'uptime',
+    'ổn định',
+    'downtime',
+    'mất mạng',
+    'chập chờn',
+    'độ tin cậy',
+    'cam kết',
+  ],
 };
 
 // Extra keywords scoped strictly to a single category, merged on top of
@@ -487,14 +624,65 @@ const CRITERION_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
 const CATEGORY_CRITERION_EXTRA_KEYWORDS: Readonly<
   Record<string, Readonly<Record<string, readonly string[]>>>
 > = {
+  // Criteria added by DOS/Rate#2065, scoped so the shared tables stay as they are.
+  tvs: {
+    gaming: ['chơi game', 'game', 'ps5', 'xbox', 'vrr', 'độ trễ', 'input lag'],
+  },
+  // Criteria added/updated by DOS/Rate#2070 (criteria v8).
+  'air-conditioners': {
+    ease_of_use: ['lắp đặt', 'remote', 'điều khiển', 'vệ sinh lưới', 'app'],
+    features: ['đảo gió', 'khử ẩm', 'hút ẩm', 'hẹn giờ', 'inverter'],
+  },
+  refrigerators: {
+    ease_of_use: ['vệ sinh', 'bảng điều khiển', 'lấy đá', 'lấy nước'],
+  },
+  'washing-machines': {
+    ease_of_use: [
+      'chế độ giặt',
+      'chương trình giặt',
+      'bảng điều khiển',
+      'cửa ngang',
+    ],
+  },
+  'bank-savings': {
+    interest_rate: ['lãi suất', 'tiền lãi', 'kỳ hạn', 'lãi gửi'],
+    price: ['phí rút', 'rút trước hạn', 'số dư tối thiểu', 'phí duy trì'],
+    ease_of_use: ['app ngân hàng', 'gửi online', 'mở sổ online', 'tất toán'],
+    service_quality: ['nhân viên', 'tổng đài', 'tư vấn', 'quầy giao dịch'],
+    safety: ['bảo hiểm tiền gửi', 'uy tín', 'bảo mật', 'xác thực'],
+  },
+  'internet-telecom': {
+    speed: ['tốc độ mạng', 'băng thông', 'download', 'upload', 'ping'],
+    reliability: ['ổn định', 'mất mạng', 'rớt mạng', 'chập chờn', 'đứt cáp'],
+    price: ['giá cước', 'hóa đơn', 'tăng giá', 'cước tháng', 'phụ phí'],
+    service_quality: [
+      'kỹ thuật viên',
+      'tổng đài',
+      'hỗ trợ kỹ thuật',
+      'sửa chữa',
+    ],
+    ease_of_use: ['lắp đặt', 'modem', 'router', 'phủ sóng', 'wifi'],
+  },
+  services: {
+    reliability: ['hậu mãi', 'bảo hành', 'đúng cam kết', 'uy tín'],
+  },
+  cafes: {
+    ambiance: ['wi fi', 'ổ cắm', 'chỗ ngồi', 'làm việc', 'yên tĩnh'],
+    location: ['chỗ gửi xe', 'đậu xe', 'gần trung tâm', 'mặt tiền'],
+  },
+  hotels: {
+    features: ['hồ bơi', 'phòng gym', 'ăn sáng', 'buffet', 'wifi'],
+  },
   'dental-clinics': {
     service_quality: ['điều trị', 'tay nghề'],
     service_attitude: ['bác sĩ'],
     hygiene: ['vô trùng', 'khử trùng'],
+    speed: ['đặt lịch', 'thời gian chờ', 'chờ lâu', 'đúng giờ'],
   },
   'gyms-fitness': {
     quality: ['máy tập', 'thiết bị', 'lớp tập'],
     service_attitude: ['huấn luyện viên'],
+    ambiance: ['đông đúc', 'chờ máy', 'thoáng mát', 'điều hòa'],
   },
   'spas-aesthetics': {
     service_quality: [
@@ -508,16 +696,11 @@ const CATEGORY_CRITERION_EXTRA_KEYWORDS: Readonly<
     service_attitude: ['chèo kéo', 'ép mua', 'tư vấn', 'upsell'],
     price: ['chi phí', 'minh bạch', 'phát sinh', 'bảng giá'],
     ambiance: ['thư giãn', 'tinh dầu', 'riêng tư'],
+    speed: ['đúng giờ', 'chờ lâu', 'thời lượng', 'làm vội'],
   },
   'english-centers': {
-    service_quality: [
-      'giảng dạy',
-      'phát âm',
-      'lộ trình',
-      'tiến bộ',
-      'ielts',
-      'đầu ra',
-    ],
+    service_quality: ['giảng dạy', 'phát âm', 'lộ trình', 'phương pháp'],
+    effectiveness: ['tiến bộ', 'ielts', 'toeic', 'đầu ra', 'giao tiếp tự tin'],
     service_attitude: [
       'giáo viên',
       'giảng viên',
@@ -530,18 +713,10 @@ const CATEGORY_CRITERION_EXTRA_KEYWORDS: Readonly<
     value: ['học phí', 'xứng đáng'],
   },
   'credit-cards': {
-    features: [
-      'hoàn tiền',
-      'cashback',
-      'tích điểm',
-      'ưu đãi',
-      'phòng chờ',
-      'miễn lãi',
-      'trả góp',
-    ],
+    rewards: ['hoàn tiền', 'cashback', 'tích điểm', 'đổi điểm', 'dặm bay'],
+    features: ['ưu đãi', 'phòng chờ', 'bảo hiểm', 'miễn lãi', 'trả góp'],
     price: ['phí thường niên', 'lãi suất', 'phí chuyển đổi', 'phí rút tiền'],
     service_quality: ['tổng đài', 'khiếu nại', 'tra soát', 'hỗ trợ'],
-    speed: ['duyệt thẻ', 'mở thẻ', 'phát hành', 'nhận thẻ', 'phê duyệt'],
     ease_of_use: [
       'ứng dụng',
       'app ngân hàng',
@@ -550,7 +725,44 @@ const CATEGORY_CRITERION_EXTRA_KEYWORDS: Readonly<
       'khóa thẻ',
     ],
   },
+  supplements: {
+    safety: [
+      'tinh khiết',
+      'kiểm định',
+      'chính hãng',
+      'kim loại nặng',
+      'tạp chất',
+    ],
+  },
+  'mother-baby': {
+    comfort: ['êm ái', 'thoải mái', 'mềm mại', 'thoáng khí', 'dịu nhẹ'],
+  },
   monitors: {
+    // DOS/Rate#2065 criteria (criteria v7).
+    color: [
+      'màu sắc',
+      'tương phản',
+      'chuẩn màu',
+      'độ phủ màu',
+      'srgb',
+      'dci p3',
+    ],
+    brightness: ['độ sáng', 'hdr', 'ngoài nắng', 'phản chiếu', 'chống chói'],
+    response_time: [
+      'tần số quét',
+      '144hz',
+      '165hz',
+      '240hz',
+      'phản hồi',
+      'ghosting',
+      'bóng mờ',
+      'xé hình',
+      'freesync',
+      'g sync',
+      'độ trễ',
+      'input lag',
+      'chơi game',
+    ],
     display: [
       'tấm nền',
       'ips',
@@ -581,14 +793,13 @@ const CATEGORY_CRITERION_EXTRA_KEYWORDS: Readonly<
     value: ['tầm giá', 'bảo hành'],
   },
   cameras: {
+    video: ['quay video', 'video', 'quay 4k', 'chống rung', 'slow motion'],
     camera: [
       'cảm biến',
       'full frame',
       'aps c',
       'thiếu sáng',
       'màu ảnh',
-      'quay 4k',
-      'chống rung',
       'ibis',
       'dynamic range',
     ],
@@ -613,19 +824,27 @@ const CATEGORY_CRITERION_EXTRA_KEYWORDS: Readonly<
     value: ['tầm giá', 'xứng đáng'],
   },
   'vps-hosting': {
-    performance: ['uptime', 'ổn định', 'downtime', 'cpu', 'chịu tải', 'sập'],
+    performance: [
+      'cpu',
+      'chịu tải',
+      'băng thông',
+      'tốc độ mạng',
+      'ping',
+      'nvme',
+      'ssd',
+    ],
+    reliability: ['uptime', 'ổn định', 'downtime', 'sập', 'đứt cáp'],
     price: ['giá gia hạn', 'giá cước', 'chi phí', 'minh bạch', 'khuyến mãi'],
-    speed: ['băng thông', 'tốc độ mạng', 'ping', 'nvme', 'ssd', 'đứt cáp'],
     service_quality: ['hỗ trợ kỹ thuật', 'ticket', 'phản hồi', 'support'],
-    ease_of_use: [
-      'bảng điều khiển',
-      'control panel',
-      'cpanel',
-      'triển khai',
+    features: [
+      'bảo mật',
       'backup',
       'sao lưu',
       'snapshot',
+      'firewall',
+      'mở rộng',
     ],
+    ease_of_use: ['bảng điều khiển', 'control panel', 'cpanel', 'triển khai'],
   },
 };
 

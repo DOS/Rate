@@ -756,7 +756,12 @@ export function collectBatch(
         out.rows.push({ ...base, failed: true, rejected: 0, points: [] });
         continue;
       }
-      const checked = checkReviewPoints(textById.get(review.id) ?? '', request.category, raw);
+      const checked = checkReviewPoints(
+        textById.get(review.id) ?? '',
+        request.category,
+        raw,
+        request.criteria_version
+      );
       const rejected = Object.values(checked.rejected).reduce((s, n) => s + n, 0);
       for (const [reason, n] of Object.entries(checked.rejected) as [AiRejectReason, number][]) {
         out.rejects[reason] += n;

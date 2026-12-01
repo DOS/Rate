@@ -742,9 +742,9 @@ function main() {
 
     for (const cat of RATING_CRITERIA_CATEGORIES) {
       const expectedCriteria = getRatingCriteria(cat);
-      const csFormHtml = renderFormV2('cs', cat);
-      const enFormHtml = renderFormV2('en', cat);
-      const viFormHtml = renderFormV2('vi', cat);
+      const csFormHtml = renderFormV2('cs', cat).replaceAll('&amp;', '&');
+      const enFormHtml = renderFormV2('en', cat).replaceAll('&amp;', '&');
+      const viFormHtml = renderFormV2('vi', cat).replaceAll('&amp;', '&');
       for (const crit of expectedCriteria) {
         assert.ok(
           csFormHtml.includes(crit.label.cs),
@@ -777,6 +777,93 @@ function main() {
           `vi ReviewFormV2 (${cat}) must render ${crit.label.vi}`
         );
       }
+    }
+
+    // DOS/Rate#2065: editing a laptop review written with criteria v1 keeps
+    // the stars of keys the newest list still has and lists the `thermals`
+    // star (no key in v7) in a visible notice instead of dropping it silently.
+    const renderEditForm = (
+      loc: 'vi' | 'en' | 'cs',
+      criteriaVersion: number | null,
+      ratings: Record<string, number>
+    ): string => {
+      const full =
+        loc === 'en' ? enMessages : loc === 'cs' ? csMessages : viMessages;
+      const messages = pickClientMessages(
+        full as unknown as Record<string, unknown>,
+        'productDetail'
+      );
+      const Provider = NextIntlClientProvider as React.ComponentType<{
+        locale: string;
+        messages: typeof messages;
+        timeZone: string;
+        children?: React.ReactNode;
+      }>;
+      return renderToStaticMarkup(
+        React.createElement(
+          Provider,
+          { locale: loc, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(ReviewFormV2, {
+            masterProductId: '22222222-2222-4222-8222-222222222065',
+            productName: 'Test Laptop',
+            categorySlug: 'laptops',
+            defaultAuthorName: 'Tester',
+            onStored: () => {},
+            editingReview: {
+              id: 'edit-2065',
+              author_name: 'Tester',
+              reviewer_type: 'user',
+              rating_star: 4,
+              criteria_ratings: ratings,
+              criteria_version: criteriaVersion,
+              writer_verdict: 'Hợp văn phòng, quạt hơi ồn khi tải nặng.',
+              writer_pros: ['Pin dùng cả ngày'],
+              writer_cons: ['Quạt ồn khi tải nặng'],
+              writer_criterion_points:
+                ratings.thermals != null
+                  ? {
+                      thermals: {
+                        pros: [],
+                        cons: ['Quạt ồn khi tải nặng'],
+                      },
+                    }
+                  : {},
+            } as unknown as ReviewItem,
+          })
+        )
+      );
+    };
+    for (const loc of ['vi', 'en', 'cs'] as const) {
+      const oldLabel = getRatingCriteria('laptops', 1).find(
+        (c) => c.key === 'thermals'
+      )!.label[loc];
+      const oldHtml = renderEditForm(loc, 1, {
+        performance: 5,
+        thermals: 3,
+        keyboard: 4,
+        value: 4,
+      });
+      assert.match(
+        oldHtml,
+        /data-testid="review-v2-dropped-criteria"/,
+        `${loc}: notice shown for the dropped star`
+      );
+      assert.match(
+        oldHtml,
+        /data-testid="review-v2-dropped-thermals"[^>]*><strong>[^<]+<\/strong>/
+      );
+      assert.ok(oldHtml.includes(oldLabel), `${loc}: old label ${oldLabel}`);
+      assert.ok(oldHtml.includes('Quạt ồn khi tải nặng'));
+      assert.ok(!/review-v2-dropped-keyboard/.test(oldHtml));
+      const currentHtml = renderEditForm(loc, 7, {
+        performance: 5,
+        keyboard: 4,
+        value: 4,
+      });
+      assert.ok(
+        !currentHtml.includes('review-v2-dropped-criteria'),
+        `${loc}: no notice when nothing is dropped`
+      );
     }
   } finally {
     if (prevV2 === undefined)
@@ -1023,6 +1110,8 @@ function main() {
   );
   assert.doesNotMatch(viLaptopHtml, /data-criterion-card="camera"/);
 
+  // A tablet review written before criteria v7 keeps its `sound` star: the v7
+  // list has no `sound`, so the badge uses the generic criterion label.
   const csTabletHtml = renderReviewsSection('cs', {
     categorySlug: 'tablets',
     reviews: [
@@ -1036,7 +1125,7 @@ function main() {
   });
   assert.match(
     csTabletHtml,
-    /data-testid="review-criterion-badge-sound"[^>]*>\s*<span class="rate-rv-inline-label">Reproduktory a multimédia<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4,5<\/strong><\/span>/
+    /data-testid="review-criterion-badge-sound"[^>]*>\s*<span class="rate-rv-inline-label">Kvalita zvuku<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4,5<\/strong><\/span>/
   );
   assert.match(
     csTabletHtml,
@@ -1130,7 +1219,7 @@ function main() {
   );
   assert.match(
     enServicesDirectHtml,
-    /data-testid="review-criterion-badge-price"[^>]*>\s*<span class="rate-rv-inline-label">Price<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">5\.0<\/strong><\/span>/
+    /data-testid="review-criterion-badge-price"[^>]*>\s*<span class="rate-rv-inline-label">Pricing &amp; transparency<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">5\.0<\/strong><\/span>/
   );
 
   try {

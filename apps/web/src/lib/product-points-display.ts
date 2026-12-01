@@ -137,7 +137,33 @@ export type PointCriterionMessageKey =
   | 'pointCrit_room_quality'
   | 'pointCrit_cleanliness'
   | 'pointCrit_location'
-  | 'pointCrit_service';
+  | 'pointCrit_service'
+  | 'pointCrit_color'
+  | 'pointCrit_brightness'
+  | 'pointCrit_response_time'
+  | 'pointCrit_gaming'
+  | 'pointCrit_video'
+  | 'pointCrit_interest_rate'
+  | 'pointCrit_rewards'
+  | 'pointCrit_reliability'
+  | 'pointCrit_build_quality'
+  | 'pointCrit_legal_progress'
+  | 'pointCrit_amenities'
+  | 'pointCrit_management_ops'
+  | 'pointCrit_legal_track_record'
+  | 'pointCrit_delivery_timeliness'
+  | 'pointCrit_handover_quality'
+  | 'pointCrit_transparency'
+  | 'pointCrit_after_sales'
+  | 'pointCrit_structural_quality'
+  | 'pointCrit_schedule_adherence'
+  | 'pointCrit_safety_compliance'
+  | 'pointCrit_finishing_me'
+  | 'pointCrit_warranty'
+  | 'pointCrit_security_hygiene'
+  | 'pointCrit_response_attitude'
+  | 'pointCrit_financial_transparency'
+  | 'pointCrit_maintenance';
 
 const CRITERION_MESSAGE_KEYS: Readonly<
   Record<RatingCriterionKey, PointCriterionMessageKey>
@@ -187,6 +213,32 @@ const CRITERION_MESSAGE_KEYS: Readonly<
   cleanliness: 'pointCrit_cleanliness',
   location: 'pointCrit_location',
   service: 'pointCrit_service',
+  color: 'pointCrit_color',
+  brightness: 'pointCrit_brightness',
+  response_time: 'pointCrit_response_time',
+  gaming: 'pointCrit_gaming',
+  video: 'pointCrit_video',
+  interest_rate: 'pointCrit_interest_rate',
+  rewards: 'pointCrit_rewards',
+  reliability: 'pointCrit_reliability',
+  build_quality: 'pointCrit_build_quality',
+  legal_progress: 'pointCrit_legal_progress',
+  amenities: 'pointCrit_amenities',
+  management_ops: 'pointCrit_management_ops',
+  legal_track_record: 'pointCrit_legal_track_record',
+  delivery_timeliness: 'pointCrit_delivery_timeliness',
+  handover_quality: 'pointCrit_handover_quality',
+  transparency: 'pointCrit_transparency',
+  after_sales: 'pointCrit_after_sales',
+  structural_quality: 'pointCrit_structural_quality',
+  schedule_adherence: 'pointCrit_schedule_adherence',
+  safety_compliance: 'pointCrit_safety_compliance',
+  finishing_me: 'pointCrit_finishing_me',
+  warranty: 'pointCrit_warranty',
+  security_hygiene: 'pointCrit_security_hygiene',
+  response_attitude: 'pointCrit_response_attitude',
+  financial_transparency: 'pointCrit_financial_transparency',
+  maintenance: 'pointCrit_maintenance',
 };
 
 const LEGACY_CRITERION_MAP: Readonly<
@@ -238,6 +290,10 @@ const LEGACY_CRITERION_MAP: Readonly<
   monitors: {},
   cameras: {},
   'vps-hosting': {},
+  'real-estate-projects': {},
+  'real-estate-developers': {},
+  'real-estate-contractors': {},
+  'property-management': {},
 };
 
 const CRITERION_KEY_RE = /^[a-z_]{2,32}$/;

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  RATING_CRITERIA_ALL_CATEGORIES,
   RATING_DEVICE_CATEGORIES,
   getRatingCriteria,
   getRatingUseCasePresets,
@@ -152,8 +153,8 @@ assert.equal(compareCategoryParam({ category: '', cat: 'earbuds' }), 'earbuds');
     value: 0,
   });
   assert.equal(threeEqual.wasAllZeroReset, false);
-  assert.equal(threeEqual.normalizedPercent.performance, 34);
-  assert.equal(threeEqual.normalizedPercent.camera, 33);
+  assert.equal(threeEqual.normalizedPercent.camera, 34);
+  assert.equal(threeEqual.normalizedPercent.performance, 33);
   assert.equal(threeEqual.normalizedPercent.battery, 33);
   assert.equal(
     Object.values(threeEqual.normalizedPercent).reduce((a, b) => a + b, 0),
@@ -376,6 +377,7 @@ assert.equal(compareCategoryParam({ category: '', cat: 'earbuds' }), 'earbuds');
       performance: { score: 3.6, writers: 12 },
       battery: { score: 3.9, writers: 12 },
       design: { score: 4.5, writers: 12 },
+      software: { score: 4.5, writers: 12 },
       value: { score: 3.8, writers: 12 },
     },
   };
@@ -390,6 +392,7 @@ assert.equal(compareCategoryParam({ category: '', cat: 'earbuds' }), 'earbuds');
       performance: { score: 4.9, writers: 10 },
       battery: { score: 4.8, writers: 10 },
       design: { score: 4.0, writers: 10 },
+      software: { score: 4.0, writers: 10 },
       value: { score: 4.6, writers: 10 },
     },
   };
@@ -411,7 +414,7 @@ assert.equal(compareCategoryParam({ category: '', cat: 'earbuds' }), 'earbuds');
     scoredCategoryCriteriaForProducts('smartphones', [
       { product: phoneCameraPro as never },
     ]).length,
-    6
+    7
   );
   assert.equal(
     availableCategoryUseCasePresets('smartphones', []).length,
@@ -487,6 +490,18 @@ assert.equal(compareCategoryParam({ category: '', cat: 'earbuds' }), 'earbuds');
       legacyEarbuds.value,
     100
   );
+  for (const cat of RATING_CRITERIA_ALL_CATEGORIES) {
+    const legacy = toLegacyCriteriaWeights(cat, defaultCategoryWeights(cat));
+    assert.equal(
+      legacy.screen +
+        legacy.performance +
+        legacy.camera +
+        legacy.battery +
+        legacy.value,
+      100,
+      `${cat}: legacy criteria weights must sum to 100`
+    );
+  }
   assert.equal(toLegacyVersusPersona('gaming'), 'gaming');
   assert.equal(toLegacyVersusPersona('commute_anc'), 'photography');
   assert.equal(toLegacyVersusPersona('custom'), 'custom');
@@ -548,7 +563,7 @@ assert.equal(compareCategoryParam({ category: '', cat: 'earbuds' }), 'earbuds');
     rawEqualThree
   );
   const encodedThree = serializeWeightsParam('smartphones', rawEqualThree);
-  assert.equal(encodedThree, 'performance:10,camera:10,battery:10');
+  assert.equal(encodedThree, 'camera:10,battery:10,performance:10');
   assert.equal(liveThreeRes.customScore5, 4.33);
   const reloadedThreeRes = computeCustomWeightedScore5(
     'smartphones',
@@ -575,24 +590,26 @@ assert.equal(compareCategoryParam({ category: '', cat: 'earbuds' }), 'earbuds');
   // Exact proportion comparison in isDefaultCategoryWeights
   assert.equal(
     isDefaultCategoryWeights('smartphones', 'custom', {
-      performance: 40,
-      camera: 40,
-      battery: 40,
-      display: 30,
-      design: 20,
-      value: 30,
+      camera: 44,
+      battery: 32,
+      display: 28,
+      performance: 28,
+      design: 16,
+      software: 12,
+      value: 40,
     }),
     true,
     'Exact 2x multiple of smartphone default weights collapses cleanly to default'
   );
   assert.equal(
     isDefaultCategoryWeights('smartphones', 'custom', {
-      performance: 100,
-      camera: 99,
-      battery: 100,
-      display: 75,
-      design: 50,
-      value: 75,
+      camera: 109,
+      battery: 80,
+      display: 70,
+      performance: 70,
+      design: 40,
+      software: 30,
+      value: 100,
     }),
     false,
     'Near-default weights with distinct exact proportions retain custom URL state'
