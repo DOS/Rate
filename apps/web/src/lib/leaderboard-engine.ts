@@ -132,6 +132,10 @@ export const VALID_LEADERBOARD_CATEGORIES: readonly CanonicalCategorySlug[] = [
   'monitors',
   'cameras',
   'vps-hosting',
+  'real-estate-projects',
+  'real-estate-developers',
+  'real-estate-contractors',
+  'property-management',
 ] as const;
 
 export function normalizeLeaderboardCategory(
@@ -319,9 +323,17 @@ export function leaderboardCriteriaForCategory(
     categorySlug === 'gyms-fitness' ||
     categorySlug === 'spas-aesthetics' ||
     categorySlug === 'english-centers' ||
-    categorySlug === 'credit-cards'
+    categorySlug === 'credit-cards' ||
+    categorySlug === 'real-estate-projects' ||
+    categorySlug === 'property-management'
   ) {
     return ['value'];
+  }
+  if (
+    categorySlug === 'real-estate-developers' ||
+    categorySlug === 'real-estate-contractors'
+  ) {
+    return [];
   }
   return LEADERBOARD_SCORE_CRITERIA;
 }

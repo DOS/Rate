@@ -16,6 +16,10 @@ import {
 } from '@repo/shared-data/rules';
 import { fetchAllRows, getRateClient } from '../../lib/rate-api';
 import {
+  isItemRelationsMissingSchemaError,
+  sanitizeRelationUuid,
+} from '../../lib/item-relations';
+import {
   eligiblePointReviewWeight,
   isPointLineBeforeCutoff,
   normalizePointCriterionKey,
@@ -93,6 +97,9 @@ const PRODUCT_POINTS_SELECT =
 
 const COUNTED_POINT_REVIEWS_SELECT =
   'id, reviewer_type, helpfulness_weight, created_at, platform_created_at, products!inner(cluster_id, origin), review_points!inner(id, kind, criterion_key, body, method, created_at), review_flags(include_in_rating, verdict)';
+
+const COUNTED_ITEM_DIRECT_POINT_REVIEWS_SELECT =
+  'id, reviewer_type, helpfulness_weight, created_at, platform_created_at, review_points!inner(id, kind, criterion_key, body, method, created_at), review_flags(include_in_rating, verdict)';
 
 function latestPointUpdate(rows: readonly StoredProductPointRow[]): {
   ms: number;
@@ -454,7 +461,8 @@ function annotateOwnWordsFromWriterLines(
  */
 export async function getMasterProductPoints(
   masterProductId: string,
-  categorySlug?: string | null
+  categorySlug?: string | null,
+  itemId?: string | null
 ): Promise<MasterProductPointsData> {
   const cleanId = sanitizeMasterUuid(masterProductId);
   if (!cleanId) return { rows: [], reviewCount: 0 };
@@ -479,7 +487,7 @@ export async function getMasterProductPoints(
 
   const { ms: latestUpdatedMs, iso: latestUpdatedIso } =
     latestPointUpdate(rows);
-  const reviewRows = await fetchAllRows<PointEligibleReviewCandidate>(
+  const productReviewRows = await fetchAllRows<PointEligibleReviewCandidate>(
     `product_points reviews for master ${cleanId}`,
     (from, to) => {
       let query = supabase
@@ -496,6 +504,75 @@ export async function getMasterProductPoints(
       return query.order('id', { ascending: true }).range(from, to);
     }
   );
+
+  let parentItemId = sanitizeRelationUuid(itemId);
+  if (!parentItemId && productReviewRows.length === 0) {
+    const masterItemRow = await (
+      supabase as unknown as {
+        from: (t: string) => {
+          select: (c: string) => {
+            eq: (
+              col: string,
+              val: string
+            ) => {
+              maybeSingle: () => PromiseLike<{
+                data: { item_id?: string | null } | null;
+                error: { code?: string; message: string } | null;
+              }>;
+            };
+          };
+        };
+      }
+    )
+      .from('master_products')
+      .select('item_id')
+      .eq('id', cleanId)
+      .maybeSingle();
+    if (!masterItemRow.error && masterItemRow.data) {
+      parentItemId = sanitizeRelationUuid(masterItemRow.data.item_id);
+    }
+  }
+
+  let itemDirectReviewRows: PointEligibleReviewCandidate[] = [];
+  if (parentItemId) {
+    itemDirectReviewRows = await fetchAllRows<PointEligibleReviewCandidate>(
+      `product_points item-direct reviews for item ${parentItemId}`,
+      async (from, to) => {
+        let query = supabase
+          .from('reviews')
+          .select(COUNTED_ITEM_DIRECT_POINT_REVIEWS_SELECT, {
+            count: 'exact',
+          })
+          .is('product_id', null)
+          .filter('item_id', 'eq', parentItemId)
+          .in('origin', ['crawl', 'community'])
+          .in('review_points.method', ['writer', 'ai'])
+          .in('review_points.kind', ['pro', 'con']);
+        if (latestUpdatedIso) {
+          query = query.lte('review_points.created_at', latestUpdatedIso);
+        }
+        const res = await query
+          .order('id', { ascending: true })
+          .range(from, to);
+        if (res.error && isItemRelationsMissingSchemaError(res.error)) {
+          return { data: [], error: null, count: 0 };
+        }
+        return res as {
+          data: PointEligibleReviewCandidate[] | null;
+          error: { message: string; code?: string } | null;
+          count?: number | null;
+        };
+      }
+    );
+  }
+
+  const seenReviewIds = new Set<string>();
+  const reviewRows: PointEligibleReviewCandidate[] = [];
+  for (const rev of [...productReviewRows, ...itemDirectReviewRows]) {
+    if (!rev?.id || seenReviewIds.has(rev.id)) continue;
+    seenReviewIds.add(rev.id);
+    reviewRows.push(rev);
+  }
 
   const nowMs = latestUpdatedMs > 0 ? latestUpdatedMs : Date.now();
   const nowDate = new Date(nowMs);
@@ -558,7 +635,7 @@ export async function getMasterProductPoints(
 }
 
 const _getCachedMasterProductPointsByKey = cache(
-  (cleanId: string, cleanSlug: string, cleanCat: string) =>
+  (cleanId: string, cleanSlug: string, cleanCat: string, cleanItemId: string) =>
     withRateDataCache(
       getMasterProductPoints,
       [
@@ -566,6 +643,7 @@ const _getCachedMasterProductPointsByKey = cache(
         cleanId,
         ...(cleanSlug ? [cleanSlug] : []),
         ...(cleanCat ? [cleanCat] : []),
+        ...(cleanItemId ? [cleanItemId] : []),
       ],
       {
         revalidate: 300,
@@ -576,7 +654,7 @@ const _getCachedMasterProductPointsByKey = cache(
           ...(cleanSlug ? [productCacheTag(cleanSlug)] : []),
         ],
       }
-    )(cleanId, cleanCat || null)
+    )(cleanId, cleanCat || null, cleanItemId || null)
 );
 
 /**
@@ -586,11 +664,18 @@ const _getCachedMasterProductPointsByKey = cache(
 export function getCachedMasterProductPoints(
   masterProductId: string,
   productSlug?: string | null,
-  categorySlug?: string | null
+  categorySlug?: string | null,
+  itemId?: string | null
 ): Promise<MasterProductPointsData> {
   const cleanId = sanitizeMasterUuid(masterProductId);
   if (!cleanId) return Promise.resolve({ rows: [], reviewCount: 0 });
   const cleanSlug = sanitizeSlugTag(productSlug);
   const cleanCat = sanitizeCategorySlug(categorySlug);
-  return _getCachedMasterProductPointsByKey(cleanId, cleanSlug, cleanCat);
+  const cleanItemId = sanitizeRelationUuid(itemId);
+  return _getCachedMasterProductPointsByKey(
+    cleanId,
+    cleanSlug,
+    cleanCat,
+    cleanItemId
+  );
 }

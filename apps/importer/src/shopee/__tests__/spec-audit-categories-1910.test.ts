@@ -46,6 +46,10 @@ const KNOWN_NON_DEVICE_TEMPLATES = [
   'monitors',
   'cameras',
   'vps-hosting',
+  'real-estate-projects',
+  'real-estate-developers',
+  'real-estate-contractors',
+  'property-management',
 ];
 
 /** A keyset-paged stand-in for the audit's master_products read. */

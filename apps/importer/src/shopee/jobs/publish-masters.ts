@@ -45,6 +45,8 @@ import { FLAGSHIP_DEVICES_TO_SEED, type FlagshipDeviceSeed } from '../flagship-s
 import { fetchByKey, resolveBackfillSupabaseTarget } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
 import {
+  ORGANIZATION_CATEGORY_SLUGS,
+  REAL_ESTATE_PLACE_CATEGORY_SLUGS,
   UNKEYED_MODEL_SEGMENT,
   WAVE_E1_CATEGORY_SLUGS,
   WAVE_E2_SERVICE_CATEGORY_SLUGS,
@@ -86,6 +88,8 @@ export const WAVE_E_ALL_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   ...WAVE_E5_SERVICE_CATEGORY_SLUGS,
   ...WAVE_E6_PRODUCT_CATEGORY_SLUGS,
   ...WAVE_E6_SERVICE_CATEGORY_SLUGS,
+  ...REAL_ESTATE_PLACE_CATEGORY_SLUGS,
+  ...ORGANIZATION_CATEGORY_SLUGS,
 ];
 
 export const WAVE_E_CATEGORY_SLUGS: ReadonlySet<string> = new Set(WAVE_E_ALL_CATEGORY_SLUGS);
@@ -547,7 +551,8 @@ export interface CrawledPublishOptions {
   readonly expect?: number;
 }
 
-export type CrawledWave = 'wave_e1' | 'wave_e2' | 'wave_e3' | 'wave_e4' | 'wave_e5' | 'wave_e6';
+export type CrawledWave =
+  'wave_e1' | 'wave_e2' | 'wave_e3' | 'wave_e4' | 'wave_e5' | 'wave_e6' | 'real_estate';
 
 export interface CrawledEligibleMaster {
   readonly id: string;
@@ -767,6 +772,11 @@ function resolveWaveForCategory(categorySlug: string): CrawledWave | null {
     WAVE_E6_SERVICE_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug)
   )
     return 'wave_e6';
+  if (
+    REAL_ESTATE_PLACE_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug) ||
+    ORGANIZATION_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug)
+  )
+    return 'real_estate';
   return null;
 }
 
@@ -872,6 +882,15 @@ function collectWaveCrawledBlockers(
     }
     if (!isNonEmptyCleanString(detail.province_code)) {
       problems.push('place_details missing province_code');
+    }
+    return;
+  }
+
+  if (ORGANIZATION_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug)) {
+    if (row.entity_type !== 'organization') {
+      problems.push(
+        `entity_type ${JSON.stringify(row.entity_type)} must be "organization" for ${categorySlug}`
+      );
     }
   }
 }

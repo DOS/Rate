@@ -91,7 +91,11 @@ export type CanonicalCategorySlug =
   | 'credit-cards'
   | 'monitors'
   | 'cameras'
-  | 'vps-hosting';
+  | 'vps-hosting'
+  | 'real-estate-projects'
+  | 'real-estate-developers'
+  | 'real-estate-contractors'
+  | 'property-management';
 
 export const CANONICAL_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
   'smartphones',
@@ -121,6 +125,10 @@ export const CANONICAL_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new 
   'monitors',
   'cameras',
   'vps-hosting',
+  'real-estate-projects',
+  'real-estate-developers',
+  'real-estate-contractors',
+  'property-management',
 ]);
 
 export const WAVE_E1_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
@@ -188,10 +196,38 @@ export const WAVE_E5_PLACE_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = 
   'english-centers',
 ]);
 
-/** Every category whose masters are `entity_type = 'place'` (Wave E4 and Wave E5). */
+/** Real Estate project place category (DOS/Rate#2082): `entity_type = 'place'`. */
+export const REAL_ESTATE_PLACE_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
+  'real-estate-projects',
+]);
+
+/** Real Estate organization categories (DOS/Rate#2082): `entity_type = 'organization'`. */
+export const REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
+  'real-estate-developers',
+  'real-estate-contractors',
+  'property-management',
+]);
+
+/** Every category whose masters are `entity_type = 'organization'`. */
+export const ORGANIZATION_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
+  ...REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS,
+]);
+
+/** Every category whose masters are `entity_type = 'place'` (Wave E4, Wave E5, and Real Estate projects). */
 export const PLACE_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
   ...WAVE_E4_PLACE_CATEGORY_SLUGS,
   ...WAVE_E5_PLACE_CATEGORY_SLUGS,
+  ...REAL_ESTATE_PLACE_CATEGORY_SLUGS,
+]);
+
+/**
+ * Categories permitted to supply explicit Item/Variant keys (services plus
+ * Real Estate projects/organizations) (DOS/Rate#2057, DOS/Rate#2082).
+ */
+export const EXPLICIT_KEY_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
+  ...EXPLICIT_SERVICE_CATEGORY_SLUGS,
+  ...REAL_ESTATE_PLACE_CATEGORY_SLUGS,
+  ...ORGANIZATION_CATEGORY_SLUGS,
 ]);
 
 export const SIZELESS_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
@@ -200,6 +236,7 @@ export const SIZELESS_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new S
   ...SERVICE_CATEGORY_SLUGS,
   ...WAVE_E3_CATEGORY_SLUGS,
   ...PLACE_CATEGORY_SLUGS,
+  ...ORGANIZATION_CATEGORY_SLUGS,
   ...WAVE_E6_PRODUCT_CATEGORY_SLUGS,
 ]);
 
@@ -207,7 +244,7 @@ export type ProductCondition = 'new' | 'like_new_99' | 'used' | 'refurbished';
 
 export interface NormalizedProductCandidate {
   category_slug: CanonicalCategorySlug;
-  entity_type?: 'product' | 'service' | 'place';
+  entity_type?: 'product' | 'service' | 'place' | 'organization';
   metadata?: Record<string, unknown>;
   brand: string;
   model: string;
@@ -836,7 +873,8 @@ export function isAccessoryTitle(
     categorySlug &&
     (SERVICE_CATEGORY_SLUGS.has(categorySlug) ||
       WAVE_E3_CATEGORY_SLUGS.has(categorySlug) ||
-      PLACE_CATEGORY_SLUGS.has(categorySlug))
+      PLACE_CATEGORY_SLUGS.has(categorySlug) ||
+      ORGANIZATION_CATEGORY_SLUGS.has(categorySlug))
   ) {
     return false;
   }
@@ -4218,7 +4256,8 @@ export class ProductNormalizer {
       safeRaw.entityType ??
       (safeRawRecord.entity_type === 'service' ||
       safeRawRecord.entity_type === 'product' ||
-      safeRawRecord.entity_type === 'place'
+      safeRawRecord.entity_type === 'place' ||
+      safeRawRecord.entity_type === 'organization'
         ? safeRawRecord.entity_type
         : undefined);
     const title =
@@ -4280,6 +4319,7 @@ export class ProductNormalizer {
         : !SERVICE_CATEGORY_SLUGS.has(categorySlug) &&
             !WAVE_E3_CATEGORY_SLUGS.has(categorySlug) &&
             !PLACE_CATEGORY_SLUGS.has(categorySlug) &&
+            !ORGANIZATION_CATEGORY_SLUGS.has(categorySlug) &&
             !WAVE_E6_PRODUCT_CATEGORY_SLUGS.has(categorySlug) &&
             !WAVE_E1_CATEGORY_SLUGS.has(categorySlug)
           ? stripLeadingEarbudPrefixes(rawIdentityTitle, false)
@@ -4455,6 +4495,16 @@ export class ProductNormalizer {
           }
         }
       }
+    } else if (REAL_ESTATE_PLACE_CATEGORY_SLUGS.has(categorySlug)) {
+      const cleanBrandHint =
+        typeof safeRaw.brand === 'string'
+          ? stripControlChars(safeRaw.brand)
+              .normalize('NFC')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 100)
+          : '';
+      if (cleanBrandHint) brand = cleanBrandHint;
     } else if (PLACE_CATEGORY_SLUGS.has(categorySlug)) {
       if (/\bhighlands\s*coffee\b/i.test(identityTitle)) brand = 'Highlands Coffee';
       else if (/\bthe\s*coffee\s*house\b/i.test(identityTitle)) brand = 'The Coffee House';
@@ -4556,12 +4606,27 @@ export class ProductNormalizer {
         /(?<![\p{L}\d])ames(?![\p{L}\d])/iu.test(identityTitle)
       )
         brand = 'AMES';
+    } else if (ORGANIZATION_CATEGORY_SLUGS.has(categorySlug)) {
+      const cleanBrandHint =
+        typeof safeRaw.brand === 'string'
+          ? stripControlChars(safeRaw.brand)
+              .normalize('NFC')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 100)
+          : '';
+      if (cleanBrandHint) {
+        brand = cleanBrandHint;
+      } else if (identityTitle) {
+        brand = identityTitle.slice(0, 100);
+      }
     }
     if (
       brand === 'Khác' &&
       !SERVICE_CATEGORY_SLUGS.has(categorySlug) &&
       !WAVE_E3_CATEGORY_SLUGS.has(categorySlug) &&
       !PLACE_CATEGORY_SLUGS.has(categorySlug) &&
+      !ORGANIZATION_CATEGORY_SLUGS.has(categorySlug) &&
       !WAVE_E6_PRODUCT_CATEGORY_SLUGS.has(categorySlug)
     ) {
       // Not the "ipad" in Xiaomi's "Mipad" (DOS/Rate#826).
@@ -5282,7 +5347,10 @@ export class ProductNormalizer {
       if (!slugify(model)) {
         model = baseE3Title || title;
       }
-    } else if (PLACE_CATEGORY_SLUGS.has(categorySlug)) {
+    } else if (
+      PLACE_CATEGORY_SLUGS.has(categorySlug) ||
+      ORGANIZATION_CATEGORY_SLUGS.has(categorySlug)
+    ) {
       const basePlaceTitle = modelTitle.replace(LEADING_PROMO_GROUPS, '').trim();
       const brandAliases: string[] = [brand];
       if (brand === 'Phúc Long') brandAliases.push('Phuc Long');
@@ -5817,12 +5885,15 @@ export class ProductNormalizer {
     // Wave E2, Wave E5, and Wave E6 services share the service pipeline (entity_type = 'service').
     const isWaveE2 = SERVICE_CATEGORY_SLUGS.has(categorySlug);
     const isWaveE3 = WAVE_E3_CATEGORY_SLUGS.has(categorySlug);
-    // Wave E4 and Wave E5 places share the place pipeline (entity_type = 'place').
+    // Wave E4, Wave E5, and Real Estate projects share the place pipeline (entity_type = 'place').
     const isWaveE4 = PLACE_CATEGORY_SLUGS.has(categorySlug);
+    // Real Estate organizations share the organization pipeline (entity_type = 'organization').
+    const isOrganization = ORGANIZATION_CATEGORY_SLUGS.has(categorySlug);
     // Wave E6 hardware products (monitors, cameras) are sizeless products (entity_type = 'product').
     const isWaveE6Product = WAVE_E6_PRODUCT_CATEGORY_SLUGS.has(categorySlug);
     const isWaveE1OrE2 = isWaveE1 || isWaveE2;
-    const isNonDeviceWave = isWaveE1OrE2 || isWaveE3 || isWaveE4 || isWaveE6Product;
+    const isNonDeviceWave =
+      isWaveE1OrE2 || isWaveE3 || isWaveE4 || isOrganization || isWaveE6Product;
 
     let storageGb: number | null = null;
     let storageConfident = false;
@@ -5926,7 +5997,7 @@ export class ProductNormalizer {
       return cleaned;
     };
     const explicitKeyParts =
-      EXPLICIT_SERVICE_CATEGORY_SLUGS.has(categorySlug) &&
+      EXPLICIT_KEY_CATEGORY_SLUGS.has(categorySlug) &&
       isExplicitServiceModelKey(safeRaw.explicitModelKey)
         ? splitModelKey(safeRaw.explicitModelKey)
         : null;
@@ -5977,7 +6048,16 @@ export class ProductNormalizer {
     if (hasExplicitServiceKey) {
       variantSource = 'sku';
     }
-    const itemName = explicitItemName ?? `${brand} ${model}`.trim();
+    const isRealEstateOrOrg =
+      REAL_ESTATE_PLACE_CATEGORY_SLUGS.has(categorySlug) ||
+      ORGANIZATION_CATEGORY_SLUGS.has(categorySlug);
+    const baseBrandModelName =
+      isRealEstateOrOrg &&
+      (model.toLowerCase() === brand.toLowerCase() ||
+        model.toLowerCase().startsWith(`${brand.toLowerCase()} `))
+        ? model
+        : `${brand} ${model}`.trim();
+    const itemName = explicitItemName ?? baseBrandModelName;
     const explicitItemSlug = hasExplicitServiceKey
       ? itemKey
           .toLowerCase()
@@ -6002,12 +6082,12 @@ export class ProductNormalizer {
           !explicitItemName.toLowerCase().includes(explicitVariantName.toLowerCase())
           ? `${explicitItemName} ${explicitVariantName}`.slice(0, 300)
           : explicitItemName.slice(0, 300)
-        : `${brand} ${model}`.trim() || title.slice(0, 300)
+        : baseBrandModelName || title.slice(0, 300)
       : isSizeless
-        ? `${brand} ${model}`
+        ? baseBrandModelName
         : storageKnown
-          ? `${brand} ${model} ${storageDisplay}`
-          : `${brand} ${model}`;
+          ? `${baseBrandModelName} ${storageDisplay}`
+          : baseBrandModelName;
     const slug = hasExplicitServiceKey
       ? `${itemSlug}-${variantKey}`.slice(0, 200)
       : slugify(canonicalName);
@@ -6147,7 +6227,7 @@ export class ProductNormalizer {
         : 0;
 
     const specifications: ProductSpecifications =
-      isWaveE2 || isWaveE4
+      isWaveE2 || isWaveE4 || isOrganization
         ? {
             category_slug: categorySlug,
             availability: {
@@ -6349,7 +6429,7 @@ export class ProductNormalizer {
             };
 
     const keySpecs: KeySpecs =
-      isWaveE2 || isWaveE3 || isWaveE4
+      isWaveE2 || isWaveE3 || isWaveE4 || isOrganization
         ? {}
         : isWaveE1 || isWaveE6Product
           ? (categorySlug === 'tvs' || categorySlug === 'monitors') && screenSize
@@ -6378,8 +6458,9 @@ export class ProductNormalizer {
         : undefined;
     const condition = detectProductCondition(title, sanitizedDescription);
     const origin = detectProductOrigin(title, sanitizedDescription);
-    const entityType: 'product' | 'service' | 'place' =
-      explicitEntityType ?? (isWaveE2 ? 'service' : isWaveE4 ? 'place' : 'product');
+    const entityType: 'product' | 'service' | 'place' | 'organization' =
+      explicitEntityType ??
+      (isWaveE2 ? 'service' : isWaveE4 ? 'place' : isOrganization ? 'organization' : 'product');
     const normalizedMetadata =
       safeRaw.metadata && typeof safeRaw.metadata === 'object' && !Array.isArray(safeRaw.metadata)
         ? safeRaw.metadata

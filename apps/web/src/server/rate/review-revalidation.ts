@@ -1,5 +1,6 @@
 import 'server-only';
 import { revalidateTag } from 'next/cache';
+import { isItemRelationsMissingSchemaError } from '@/lib/item-relations';
 import { BoundedSlidingWindowRateLimiter } from './api-handler';
 import { masterReviewsCacheTag, productCacheTag } from './cache-tags';
 import type { AuthenticatedRateRequest } from './request-auth';
@@ -26,18 +27,50 @@ export async function masterReviewCacheTags(
   rateClient: AuthenticatedRateRequest['rateClient'],
   masterProductId: string
 ): Promise<string[]> {
-  const tags = [masterReviewsCacheTag(masterProductId)];
+  const tags = new Set<string>([masterReviewsCacheTag(masterProductId)]);
   try {
-    const { data: master } = await rateClient
+    const { data: master, error: masterErr } = await rateClient
       .from('master_products')
-      .select('slug')
+      .select('slug, item_id')
       .eq('id', masterProductId)
       .maybeSingle();
-    if (master?.slug) tags.push(productCacheTag(master.slug));
+    if (masterErr && isItemRelationsMissingSchemaError(masterErr)) {
+      const { data: fallbackMaster } = await rateClient
+        .from('master_products')
+        .select('slug')
+        .eq('id', masterProductId)
+        .maybeSingle();
+      if (fallbackMaster?.slug) tags.add(productCacheTag(fallbackMaster.slug));
+    } else if (master) {
+      if (master.slug) tags.add(productCacheTag(master.slug));
+      if (master.item_id) {
+        const { data: itemRow } = await (
+          rateClient as unknown as {
+            from: (t: string) => {
+              select: (c: string) => {
+                eq: (
+                  col: string,
+                  val: string
+                ) => {
+                  maybeSingle: () => PromiseLike<{
+                    data: { slug?: string | null } | null;
+                  }>;
+                };
+              };
+            };
+          }
+        )
+          .from('items')
+          .select('slug')
+          .eq('id', master.item_id)
+          .maybeSingle();
+        if (itemRow?.slug) tags.add(productCacheTag(itemRow.slug));
+      }
+    }
   } catch {
     // Keep the reviews tag; the product page revalidates on its own.
   }
-  return tags;
+  return [...tags];
 }
 
 /**

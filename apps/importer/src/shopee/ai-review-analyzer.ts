@@ -945,7 +945,7 @@ const E3_CONSUMABLE_MENTION_RE =
   /(?<![\p{L}\p{N}])(?:bao\s*bì|vòi\s*(?:xịt|nhấn|pump|bơm)|nắp\s*(?:chai|hộp|lọ|vặn|bật)|tem\s*niêm\s*phong|seal|hạn\s*sử\s*dụng|hsd|thành\s*phần|hoạt\s*chất|tác\s*dụng(?:\s*phụ)?|hiệu\s*quả|kích\s*ứng|dị\s*ứng|nổi\s*mụn|thấm|bết|nhờn|dưỡng|ẩm|mịn|mùi|vị|sữa|bỉm|tã|uống|bôi|thoa|tẩy|rửa|hòa\s*tan|chai|lọ|tuýp|hộp\s*thiếc|hũ|bé\s*(?:chịu|thích|hợp|ti|uống|bú))(?!\p{L}|\d)/iu;
 
 export interface ShippingCommentContext {
-  entityType?: 'product' | 'service' | 'place' | null;
+  entityType?: 'product' | 'service' | 'place' | 'organization' | null;
   categorySlug?: string | null;
 }
 
@@ -1164,7 +1164,7 @@ export function assessReview6Axes(
     isDuplicateSeeding?: boolean;
     isCopiedSeeding?: boolean;
     isConflictOfInterest?: boolean;
-    entityType?: 'product' | 'service' | 'place' | null;
+    entityType?: 'product' | 'service' | 'place' | 'organization' | null;
     categorySlug?: string | null;
   } = {}
 ): ReviewAssessment {
@@ -1713,7 +1713,7 @@ export class AiReviewAnalyzer {
     reviews: ReviewInputItem[],
     context?: {
       entityName?: string;
-      entityType?: 'product' | 'service' | 'place';
+      entityType?: 'product' | 'service' | 'place' | 'organization';
       categorySlug?: string | null;
       platform?: string;
       expertRating?: number | null;
@@ -1744,7 +1744,7 @@ export class AiReviewAnalyzer {
     reviews: ReviewInputItem[],
     context?: {
       entityName?: string;
-      entityType?: 'product' | 'service' | 'place';
+      entityType?: 'product' | 'service' | 'place' | 'organization';
       categorySlug?: string | null;
       platform?: string;
     }
@@ -1778,7 +1778,7 @@ export class AiReviewAnalyzer {
     baseline: AnalyzedReviewResult[],
     context?: {
       entityName?: string;
-      entityType?: 'product' | 'service' | 'place';
+      entityType?: 'product' | 'service' | 'place' | 'organization';
       categorySlug?: string | null;
       platform?: string;
     }
@@ -2627,7 +2627,7 @@ Rules for "ai_summary": these reviews come from ONE listing's latest batch, not 
       merchantId?: string | null;
       reviews: ReviewInputItem[];
       entityName?: string;
-      entityType?: 'product' | 'service' | 'place';
+      entityType?: 'product' | 'service' | 'place' | 'organization';
       categorySlug?: string | null;
       platform?: string;
       listingPrice?: number;

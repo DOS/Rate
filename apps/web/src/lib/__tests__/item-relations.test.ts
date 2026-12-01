@@ -1,0 +1,672 @@
+import assert from 'node:assert/strict';
+import {
+  EMPTY_ITEM_RELATIONS,
+  ITEM_RELATIONS_MISSING_SCHEMA_CODES,
+  getCachedCategoryRelationFacets,
+  getCachedItemRelations,
+  getItemIdsByRelationFilters,
+  isItemRelationsMissingSchemaError,
+  normalizeCategoryRelationFacets,
+  normalizeItemRelationsPayload,
+  parseActiveRelationFilters,
+  sanitizeRelationSourceUrl,
+} from '../item-relations';
+
+process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
+process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
+
+const PROJECT_ITEM_A = '11111111-1111-4111-8111-111111112082';
+const PROJECT_ITEM_B = '11111111-1111-4111-8111-111111112083';
+const DEV_ITEM_ID = '22222222-2222-4222-8222-222222222082';
+const CONTRACTOR_ITEM_ID = '33333333-3333-4333-8333-333333332082';
+const ORG_MASTER_ID = '44444444-4444-4444-8444-444444442082';
+const ORG_ITEM_ID = '55555555-5555-4555-8555-555555552082';
+const PROD_MASTER_ID = '66666666-6666-4666-8666-666666662082';
+const PROD_LISTING_ID = '77777777-7777-4777-8777-777777772082';
+
+async function main() {
+  console.warn(
+    '🧪 Item relations & item-direct community reviews suite (#2082)'
+  );
+
+  // 1. Missing-schema error codes helper.
+  for (const code of [
+    '42883',
+    '42P01',
+    '42703',
+    'PGRST200',
+    'PGRST202',
+    'PGRST204',
+    'PGRST205',
+  ]) {
+    assert.ok(ITEM_RELATIONS_MISSING_SCHEMA_CODES.has(code), code);
+    assert.equal(isItemRelationsMissingSchemaError({ code }), true, code);
+  }
+  for (const outageCode of ['42501', '08006', '57P01', 'PGRST301', undefined]) {
+    assert.equal(
+      isItemRelationsMissingSchemaError({ code: outageCode }),
+      false,
+      String(outageCode)
+    );
+  }
+
+  // 2. Source URL hardening.
+  assert.equal(
+    sanitizeRelationSourceUrl('https://vinhomes.vn/vi/vinhomes-grand-park'),
+    'https://vinhomes.vn/vi/vinhomes-grand-park'
+  );
+  for (const bad of [
+    'javascript:alert(1)',
+    'data:text/html,hi',
+    'https://user:pass@example.com',
+    'ftp://example.com',
+    '',
+    null,
+  ]) {
+    assert.equal(sanitizeRelationSourceUrl(bad), null);
+  }
+
+  // 3. Relation URL query filter parsing.
+  const parsedFilters = parseActiveRelationFilters({
+    rel_developed_by: 'vinhomes,masterise-homes,bad/slug',
+    rel_built_by: [CONTRACTOR_ITEM_ID, 'coteccons'],
+    rel_unknown_type: 'ignored',
+    q: 'grand park',
+  });
+  assert.deepEqual(parsedFilters, {
+    developed_by: ['vinhomes', 'masterise-homes'],
+    built_by: [CONTRACTOR_ITEM_ID, 'coteccons'],
+  });
+
+  // 4. Payload & facet normalizers (sorting, dedup, unsafe URL stripping).
+  const rawPayload = {
+    forward: [
+      {
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2',
+        relation_type: 'built_by',
+        forward_label_vi: 'Tổng thầu xây dựng',
+        forward_label_en: 'Main contractor',
+        is_clickable_field: true,
+        display_order: 20,
+        role_label: 'Tổng thầu phần thân',
+        phase_or_scope: 'Phân khu Rainbow',
+        is_primary: true,
+        sort_order: 1,
+        source_url: 'javascript:alert(1)',
+        target: {
+          id: CONTRACTOR_ITEM_ID,
+          slug: 'coteccons',
+          name: 'Coteccons',
+          category_slug: 'real-estate-contractors',
+          category_name: 'Nhà thầu xây dựng',
+          entity_type: 'organization',
+          thumbnail: null,
+          expert_rating: 4.3,
+          user_rating_weighted: 4.1,
+          rating_score: 4.18,
+          authentic_review_count: 14,
+        },
+      },
+      {
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
+        relation_type: 'developed_by',
+        forward_label_vi: 'Chủ đầu tư',
+        forward_label_en: 'Developer',
+        is_clickable_field: true,
+        display_order: 10,
+        role_label: null,
+        phase_or_scope: null,
+        is_primary: true,
+        sort_order: 0,
+        source_url: 'https://vinhomes.vn/vi/vinhomes-grand-park',
+        target: {
+          id: DEV_ITEM_ID,
+          slug: 'vinhomes',
+          name: 'Vinhomes',
+          category_slug: 'real-estate-developers',
+          category_name: 'Chủ đầu tư bất động sản',
+          entity_type: 'organization',
+          thumbnail: 'https://cdn.example.com/vinhomes.png',
+          expert_rating: 4.5,
+          user_rating_weighted: 4.2,
+          rating_score: 4.31,
+          authentic_review_count: 42,
+        },
+      },
+    ],
+    reverse: [
+      {
+        id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1',
+        relation_type: 'developed_by',
+        reverse_label_vi: 'Dự án đã phát triển',
+        reverse_label_en: 'Developed projects',
+        display_order: 10,
+        role_label: null,
+        phase_or_scope: 'Toàn khu',
+        is_primary: true,
+        sort_order: 0,
+        source_url: null,
+        source: {
+          id: PROJECT_ITEM_A,
+          slug: 'vinhomes-grand-park',
+          name: 'Vinhomes Grand Park',
+          category_slug: 'real-estate-projects',
+          category_name: 'Dự án bất động sản',
+          entity_type: 'place',
+          thumbnail: null,
+          expert_rating: 4.2,
+          user_rating_weighted: 4.0,
+          rating_score: 4.08,
+          authentic_review_count: 19,
+          custom_fields: {
+            legal_status: 'pink_book_ready',
+            handover_year: 2022,
+          },
+        },
+      },
+    ],
+    reverse_stats: [
+      {
+        relation_type: 'developed_by',
+        reverse_label_vi: 'Dự án đã phát triển',
+        reverse_label_en: 'Developed projects',
+        item_count: 3,
+        avg_expert_rating: 4.3,
+        avg_user_rating: 4.1,
+        total_authentic_reviews: 57,
+      },
+    ],
+  };
+
+  const normalized = normalizeItemRelationsPayload(rawPayload);
+  assert.equal(normalized.forward.length, 2);
+  assert.equal(normalized.forward[0]!.relation_type, 'developed_by');
+  assert.equal(normalized.forward[0]!.target.slug, 'vinhomes');
+  assert.equal(
+    normalized.forward[0]!.source_url,
+    'https://vinhomes.vn/vi/vinhomes-grand-park'
+  );
+  assert.equal(normalized.forward[1]!.relation_type, 'built_by');
+  assert.equal(normalized.forward[1]!.source_url, null);
+  assert.equal(normalized.reverse.length, 1);
+  assert.equal(
+    normalized.reverse[0]!.source.custom_fields?.legal_status,
+    'pink_book_ready'
+  );
+  assert.equal(normalized.reverse_stats.length, 1);
+  assert.equal(normalized.reverse_stats[0]!.item_count, 3);
+
+  const normalizedFacets = normalizeCategoryRelationFacets([
+    {
+      relation_type: 'built_by',
+      forward_label_vi: 'Tổng thầu xây dựng',
+      forward_label_en: 'Main contractor',
+      display_order: 20,
+      targets: [
+        {
+          id: CONTRACTOR_ITEM_ID,
+          slug: 'coteccons',
+          name: 'Coteccons',
+          category_slug: 'real-estate-contractors',
+          expert_rating: 4.3,
+          item_count: 5,
+        },
+      ],
+    },
+    {
+      relation_type: 'developed_by',
+      forward_label_vi: 'Chủ đầu tư',
+      forward_label_en: 'Developer',
+      display_order: 10,
+      targets: [
+        {
+          id: DEV_ITEM_ID,
+          slug: 'vinhomes',
+          name: 'Vinhomes',
+          category_slug: 'real-estate-developers',
+          expert_rating: 4.5,
+          item_count: 8,
+        },
+      ],
+    },
+  ]);
+  assert.equal(normalizedFacets.length, 2);
+  assert.equal(normalizedFacets[0]!.relation_type, 'developed_by');
+  assert.equal(normalizedFacets[1]!.relation_type, 'built_by');
+
+  // 5. Live RPC + relation filter + item-direct community reviews via stubbed fetch.
+  const {
+    RateDataUnavailableError,
+    getMasterProductReviewsPage,
+    getMasterProductReviewStarCounts,
+  } = await import('../rate-api');
+
+  let rpcErrorMode: { status: number; code: string; message: string } | null =
+    null;
+  let itemRelationsTableError: {
+    status: number;
+    code: string;
+    message: string;
+  } | null = null;
+  let reviewsItemIdMissingSchema = false;
+
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlStr =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+    const parsed = new URL(urlStr);
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const okJson = (body: unknown, extraHeaders: Record<string, string> = {}) =>
+      new Response(body === null ? null : JSON.stringify(body), {
+        status: 200,
+        headers: { 'content-type': 'application/json', ...extraHeaders },
+      });
+
+    if (parsed.pathname === '/rest/v1/rpc/get_item_relations') {
+      if (rpcErrorMode) {
+        return new Response(
+          JSON.stringify({
+            code: rpcErrorMode.code,
+            message: rpcErrorMode.message,
+          }),
+          {
+            status: rpcErrorMode.status,
+            headers: { 'content-type': 'application/json' },
+          }
+        );
+      }
+      return okJson(rawPayload);
+    }
+
+    if (parsed.pathname === '/rest/v1/rpc/get_category_relation_facets') {
+      if (rpcErrorMode) {
+        return new Response(
+          JSON.stringify({
+            code: rpcErrorMode.code,
+            message: rpcErrorMode.message,
+          }),
+          {
+            status: rpcErrorMode.status,
+            headers: { 'content-type': 'application/json' },
+          }
+        );
+      }
+      return okJson([
+        {
+          relation_type: 'developed_by',
+          forward_label_vi: 'Chủ đầu tư',
+          forward_label_en: 'Developer',
+          display_order: 10,
+          targets: [
+            {
+              id: DEV_ITEM_ID,
+              slug: 'vinhomes',
+              name: 'Vinhomes',
+              category_slug: 'real-estate-developers',
+              expert_rating: 4.5,
+              item_count: 8,
+            },
+          ],
+        },
+      ]);
+    }
+
+    if (parsed.pathname === '/rest/v1/items') {
+      return okJson([
+        { id: DEV_ITEM_ID, slug: 'vinhomes' },
+        { id: CONTRACTOR_ITEM_ID, slug: 'coteccons' },
+      ]);
+    }
+
+    if (parsed.pathname === '/rest/v1/item_relations') {
+      if (itemRelationsTableError) {
+        return new Response(
+          JSON.stringify({
+            code: itemRelationsTableError.code,
+            message: itemRelationsTableError.message,
+          }),
+          {
+            status: itemRelationsTableError.status,
+            headers: { 'content-type': 'application/json' },
+          }
+        );
+      }
+      const relType = parsed.searchParams.get('relation_type');
+      if (relType === 'eq.developed_by') {
+        return okJson([
+          { source_item_id: PROJECT_ITEM_A },
+          { source_item_id: PROJECT_ITEM_B },
+        ]);
+      }
+      if (relType === 'eq.built_by') {
+        return okJson([{ source_item_id: PROJECT_ITEM_A }]);
+      }
+      return okJson([]);
+    }
+
+    if (parsed.pathname === '/rest/v1/master_products') {
+      const idFilter = parsed.searchParams.get('id');
+      if (idFilter === `eq.${ORG_MASTER_ID}`) {
+        return okJson({ item_id: ORG_ITEM_ID });
+      }
+      if (idFilter === `eq.${PROD_MASTER_ID}`) {
+        return okJson({ item_id: ORG_ITEM_ID });
+      }
+      return okJson(null);
+    }
+
+    if (parsed.pathname === '/rest/v1/products') {
+      const clusterFilter = parsed.searchParams.get('cluster_id');
+      if (clusterFilter === `eq.${PROD_MASTER_ID}`) {
+        return okJson([{ id: PROD_LISTING_ID }], {
+          'content-range': '0-0/1',
+        });
+      }
+      return okJson([], { 'content-range': '*/0' });
+    }
+
+    if (parsed.pathname === '/rest/v1/product_points') {
+      return okJson(
+        [
+          {
+            id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1',
+            master_id: ORG_MASTER_ID,
+            method: 'ai',
+            kind: 'pro',
+            criterion_key: 'legal_track_record',
+            label: 'Pháp lý minh bạch, bàn giao sổ hồng đúng tiến độ',
+            support: 1.5,
+            reviewer_count: 2,
+            has_expert: false,
+            first_seen: '2026-11-29T10:00:00Z',
+            last_seen: '2026-11-30T10:00:00Z',
+            updated_at: '2026-12-01T00:00:00Z',
+          },
+        ],
+        { 'content-range': '0-0/1' }
+      );
+    }
+
+    if (parsed.pathname === '/rest/v1/reviews') {
+      const itemIdFilter = parsed.searchParams.get('item_id');
+      const starFilter = parsed.searchParams.get('rating_star');
+      const selectParam = parsed.searchParams.get('select') ?? '';
+      if (itemIdFilter) {
+        if (reviewsItemIdMissingSchema) {
+          return new Response(
+            JSON.stringify({
+              code: '42703',
+              message: 'column reviews.item_id does not exist',
+            }),
+            { status: 400, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        if (selectParam.includes('review_points!inner')) {
+          const itemPointReviews = [
+            {
+              id: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1',
+              reviewer_type: 'user',
+              helpfulness_weight: 1.4,
+              created_at: '2026-11-30T10:00:00Z',
+              review_points: [
+                {
+                  id: 'rp-org-1',
+                  kind: 'pro',
+                  criterion_key: 'legal_track_record',
+                  body: 'Pháp lý minh bạch, nhận sổ hồng đúng hẹn',
+                  method: 'writer',
+                  created_at: '2026-11-30T10:00:00Z',
+                },
+              ],
+              review_flags: { include_in_rating: true, verdict: 'authentic' },
+            },
+          ];
+          return okJson(itemPointReviews, { 'content-range': '0-0/1' });
+        }
+        const orgReviews = [
+          {
+            id: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1',
+            product_id: null,
+            item_id: ORG_ITEM_ID,
+            author_name: 'Resident A',
+            rating_star: 5,
+            comment: 'On-time handover and clean legal paperwork.',
+            variation: null,
+            images: [],
+            created_at: '2026-11-30T10:00:00Z',
+            origin: 'community',
+            reviewer_type: 'user',
+            upvotes: 3,
+            downvotes: 0,
+            report_count: 0,
+            helpfulness_weight: 1.4,
+            criteria_ratings: { legal_track_record: 5 },
+            criteria_version: 8,
+            review_flags: {
+              verdict: 'authentic',
+              flag_category: 'authentic',
+              include_in_rating: true,
+            },
+          },
+          {
+            id: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2',
+            product_id: null,
+            item_id: ORG_ITEM_ID,
+            author_name: 'Resident B',
+            rating_star: 4,
+            comment: 'Good amenities and steady management quality.',
+            variation: null,
+            images: [],
+            created_at: '2026-11-29T10:00:00Z',
+            origin: 'community',
+            reviewer_type: 'user',
+            upvotes: 1,
+            downvotes: 0,
+            report_count: 0,
+            helpfulness_weight: 1.2,
+            criteria_ratings: { legal_track_record: 4 },
+            criteria_version: 8,
+            review_flags: {
+              verdict: 'authentic',
+              flag_category: 'authentic',
+              include_in_rating: true,
+            },
+          },
+        ].filter((r) => !starFilter || starFilter === `eq.${r.rating_star}`);
+
+        const rangeHeader =
+          orgReviews.length > 0
+            ? `0-${orgReviews.length - 1}/${orgReviews.length}`
+            : '*/0';
+        return okJson(method === 'HEAD' ? null : orgReviews, {
+          'content-range': rangeHeader,
+        });
+      }
+
+      // Product-linked review fallback
+      if (
+        selectParam.includes('review_points') &&
+        parsed.searchParams.get('products.cluster_id') === `eq.${ORG_MASTER_ID}`
+      ) {
+        return okJson([], { 'content-range': '*/0' });
+      }
+      const prodReviews = [
+        {
+          id: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1',
+          product_id: PROD_LISTING_ID,
+          author_name: 'Buyer 1',
+          rating_star: 5,
+          comment: 'Great listing review.',
+          variation: null,
+          images: [],
+          created_at: '2026-11-28T10:00:00Z',
+          origin: 'crawl',
+          reviewer_type: 'user',
+          upvotes: 1,
+          downvotes: 0,
+          report_count: 0,
+          helpfulness_weight: 1.1,
+          criteria_ratings: {},
+          review_flags: {
+            verdict: 'authentic',
+            flag_category: 'authentic',
+            include_in_rating: true,
+          },
+        },
+      ].filter((r) => !starFilter || starFilter === `eq.${r.rating_star}`);
+
+      const rangeHeader =
+        prodReviews.length > 0
+          ? `0-${prodReviews.length - 1}/${prodReviews.length}`
+          : '*/0';
+      return okJson(method === 'HEAD' ? null : prodReviews, {
+        'content-range': rangeHeader,
+      });
+    }
+
+    return okJson([]);
+  }) as typeof fetch;
+
+  try {
+    // 5a. Normal RPC reads succeed.
+    const rels = await getCachedItemRelations(PROJECT_ITEM_A);
+    assert.equal(rels.forward.length, 2);
+    assert.equal(rels.reverse.length, 1);
+    assert.equal(rels.reverse_stats[0]!.item_count, 3);
+
+    const facets = await getCachedCategoryRelationFacets(
+      'real-estate-projects'
+    );
+    assert.equal(facets.length, 1);
+    assert.equal(facets[0]!.targets[0]!.slug, 'vinhomes');
+
+    // 5b. Multi-relation filter intersects across relation types (AND).
+    const matchedItems = await getItemIdsByRelationFilters({
+      developed_by: ['vinhomes'],
+      built_by: ['coteccons'],
+    });
+    assert.deepEqual(matchedItems, [PROJECT_ITEM_A]);
+
+    // 5c. Missing-schema RPC & table errors degrade cleanly to empty structures.
+    for (const code of ['42883', '42P01', 'PGRST202', 'PGRST205']) {
+      rpcErrorMode = { status: 404, code, message: `missing ${code}` };
+      assert.deepEqual(
+        await getCachedItemRelations(PROJECT_ITEM_A),
+        EMPTY_ITEM_RELATIONS,
+        `getCachedItemRelations must degrade on ${code}`
+      );
+      assert.deepEqual(
+        await getCachedCategoryRelationFacets('real-estate-projects'),
+        [],
+        `getCachedCategoryRelationFacets must degrade on ${code}`
+      );
+
+      itemRelationsTableError = {
+        status: 404,
+        code,
+        message: `missing ${code}`,
+      };
+      assert.deepEqual(
+        await getItemIdsByRelationFilters({ developed_by: ['vinhomes'] }),
+        [],
+        `getItemIdsByRelationFilters must degrade on ${code}`
+      );
+    }
+
+    // 5d. Genuine DB outages throw RateDataUnavailableError.
+    rpcErrorMode = {
+      status: 500,
+      code: '08006',
+      message: 'connection failure',
+    };
+    await assert.rejects(
+      () => getCachedItemRelations(PROJECT_ITEM_A),
+      (err: unknown) => err instanceof RateDataUnavailableError
+    );
+    await assert.rejects(
+      () => getCachedCategoryRelationFacets('real-estate-projects'),
+      (err: unknown) => err instanceof RateDataUnavailableError
+    );
+    itemRelationsTableError = {
+      status: 500,
+      code: '08006',
+      message: 'connection failure',
+    };
+    await assert.rejects(
+      () => getItemIdsByRelationFilters({ developed_by: ['vinhomes'] }),
+      (err: unknown) => err instanceof RateDataUnavailableError
+    );
+    rpcErrorMode = null;
+    itemRelationsTableError = null;
+
+    // 5e. Item-direct community reviews load & count cleanly even with 0 retail listings.
+    reviewsItemIdMissingSchema = false;
+    const orgPage = await getMasterProductReviewsPage(ORG_MASTER_ID, {
+      limit: 10,
+    });
+    assert.equal(orgPage.reviews.length, 2);
+    assert.equal(orgPage.totalCount, 2);
+    assert.equal(orgPage.reviews[0]!.author_name, 'Resident A');
+
+    const orgStarCounts = await getMasterProductReviewStarCounts(ORG_MASTER_ID);
+    assert.equal(orgStarCounts[5], 1);
+    assert.equal(orgStarCounts[4], 1);
+    assert.equal(orgStarCounts.total, 2);
+
+    // 5f. Missing `reviews.item_id` degrades cleanly to product_id-only behavior.
+    reviewsItemIdMissingSchema = true;
+    const degradedPage = await getMasterProductReviewsPage(PROD_MASTER_ID, {
+      limit: 10,
+    });
+    assert.equal(degradedPage.reviews.length, 1);
+    assert.equal(degradedPage.reviews[0]!.author_name, 'Buyer 1');
+
+    const degradedStars =
+      await getMasterProductReviewStarCounts(PROD_MASTER_ID);
+    assert.equal(degradedStars[5], 1);
+    assert.equal(degradedStars.total, 1);
+
+    // 5g. Product points count item-direct community reviews and degrade cleanly on missing reviews.item_id.
+    const { getMasterProductPoints } =
+      await import('../../server/rate/product-points');
+    reviewsItemIdMissingSchema = false;
+    const orgPointsExplicit = await getMasterProductPoints(
+      ORG_MASTER_ID,
+      'real-estate-developers',
+      ORG_ITEM_ID
+    );
+    assert.equal(orgPointsExplicit.rows.length, 1);
+    assert.equal(orgPointsExplicit.reviewCount, 1);
+
+    const orgPointsFallbackLookup = await getMasterProductPoints(
+      ORG_MASTER_ID,
+      'real-estate-developers'
+    );
+    assert.equal(orgPointsFallbackLookup.rows.length, 1);
+    assert.equal(orgPointsFallbackLookup.reviewCount, 1);
+
+    reviewsItemIdMissingSchema = true;
+    const orgPointsDegraded = await getMasterProductPoints(
+      ORG_MASTER_ID,
+      'real-estate-developers',
+      ORG_ITEM_ID
+    );
+    assert.equal(orgPointsDegraded.rows.length, 1);
+    assert.equal(orgPointsDegraded.reviewCount, 0);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+
+  console.warn(
+    '✅ Item relations & item-direct community reviews suite passed'
+  );
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

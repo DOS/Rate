@@ -8,6 +8,11 @@ import {
   getItemSlugByVariantSlug,
 } from './item-directory';
 import {
+  getCachedItemRelations,
+  getCachedCategoryRelationFacets,
+  getItemIdsByRelationFilters,
+} from '../../lib/item-relations';
+import {
   compareMasterProducts as _compareMasterProducts,
   getCategoryDirectoryFacets as _getCategoryDirectoryFacets,
   getCategoryRouteHref,
@@ -103,6 +108,9 @@ export {
   getMasterProductHref,
   resolveProductImageUrl,
   stripEcommerceNoiseTokens,
+  getCachedItemRelations,
+  getCachedCategoryRelationFacets,
+  getItemIdsByRelationFilters,
 };
 
 import {

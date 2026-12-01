@@ -79,9 +79,11 @@ import {
   BsBatteryCharging,
   BsBoxSeam,
   BsBuilding,
+  BsBuildings,
   BsCamera,
   BsCameraFill,
   BsCapsule,
+  BsClipboardCheck,
   BsCpu,
   BsCreditCard2Front,
   BsCupHot,
@@ -92,6 +94,7 @@ import {
   BsForkKnife,
   BsFunnel,
   BsGem,
+  BsHammer,
   BsHeartPulse,
   BsHospital,
   BsHouseHeart,
@@ -853,6 +856,26 @@ function buildCategoryTabs(t: TranslateFn): ReadonlyArray<{
       slug: 'vps-hosting',
       icon: BsServer,
       label: t('tabVpsHosting'),
+    },
+    {
+      slug: 'real-estate-projects',
+      icon: BsBuildings,
+      label: t('tabRealEstateProjects'),
+    },
+    {
+      slug: 'real-estate-developers',
+      icon: BsBuilding,
+      label: t('tabRealEstateDevelopers'),
+    },
+    {
+      slug: 'real-estate-contractors',
+      icon: BsHammer,
+      label: t('tabRealEstateContractors'),
+    },
+    {
+      slug: 'property-management',
+      icon: BsClipboardCheck,
+      label: t('tabPropertyManagement'),
     },
   ];
 }

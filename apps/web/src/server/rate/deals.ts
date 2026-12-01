@@ -25,6 +25,7 @@ import {
   sanitizeCurrencyPriceValue,
 } from '../../lib/locale-format';
 import {
+  isOrganizationCategorySlug,
   isPlaceCategorySlug,
   resolveListingPriceCurrency,
 } from '../../lib/rate-domain-core';
@@ -357,7 +358,12 @@ export function computeCrossPlatformDealRadarFromData(
       continue;
     }
     const categorySlug = getMasterProductCategorySlug(master);
-    if (master.entity_type === 'place' || isPlaceCategorySlug(categorySlug)) {
+    if (
+      master.entity_type === 'place' ||
+      master.entity_type === 'organization' ||
+      isPlaceCategorySlug(categorySlug) ||
+      isOrganizationCategorySlug(categorySlug)
+    ) {
       continue;
     }
     if (categoryFilter !== 'all' && categorySlug !== categoryFilter) {

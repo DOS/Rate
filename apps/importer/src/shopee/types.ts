@@ -129,10 +129,10 @@ export interface ShopeeReview {
 export interface ShopeeProduct {
   /** Platform identifier (defaults to 'shopee' for backward compatibility) */
   platform?: SupportedPlatform;
-  /** Entity type supplied by trusted sources (e.g. 'service' for Wave E2, 'place' for Wave E4). */
-  entityType?: 'product' | 'service' | 'place';
+  /** Entity type supplied by trusted sources (e.g. 'service' for Wave E2, 'place' for Wave E4, 'organization' for Real Estate). */
+  entityType?: 'product' | 'service' | 'place' | 'organization';
   /** Snake-case alias accepted by ScrapedProductSchema for entityType. */
-  entity_type?: 'product' | 'service' | 'place';
+  entity_type?: 'product' | 'service' | 'place' | 'organization';
   /** Optional explicit category slug hint from upstream crawler/feed. */
   categorySlug?: string;
   /** Snake-case alias accepted by ScrapedProductSchema for categorySlug. */

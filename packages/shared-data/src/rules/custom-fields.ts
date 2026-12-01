@@ -162,6 +162,60 @@ function mergeCustomFields(
   return count > 0 ? merged : undefined;
 }
 
+/** Canonical Real Estate custom_fields keys per category (DOS/Rate#2082). */
+const REAL_ESTATE_CUSTOM_FIELD_KEYS: Readonly<
+  Record<
+    | 'real-estate-projects'
+    | 'real-estate-developers'
+    | 'real-estate-contractors'
+    | 'property-management',
+    readonly string[]
+  >
+> = {
+  'real-estate-projects': [
+    'project_type',
+    'legal_status',
+    'legal_verified_at',
+    'total_area_ha',
+    'building_density_pct',
+    'total_towers',
+    'total_units',
+    'parking_ratio',
+    'handover_year',
+    'management_fee_vnd_m2',
+    'reference_price_m2_range',
+    'official_website',
+  ],
+  'real-estate-developers': [
+    'founded_year',
+    'origin_country',
+    'headquarters',
+    'stock_ticker',
+    'primary_segments',
+    'delivered_projects_count',
+    'official_website',
+  ],
+  'real-estate-contractors': [
+    'specialty',
+    'capacity_grade',
+    'certifications',
+    'founded_year',
+    'headquarters',
+    'stock_ticker',
+    'official_website',
+  ],
+  'property-management': [
+    'operation_standard',
+    'active_since_vn',
+    'management_fee_range_vnd_m2',
+    'has_resident_app',
+    'building_certifications',
+    'managed_projects_count',
+    'headquarters',
+    'official_website',
+  ],
+};
+
 // One export list: the rules test reads quoted text in export statements as import paths.
 export {
   CUSTOM_FIELD_KEY_RE,
@@ -172,6 +226,7 @@ export {
   MAX_CUSTOM_FIELD_LIST_ITEMS,
   MAX_CUSTOM_FIELD_LIST_ITEM_LENGTH,
   MAX_CUSTOM_FIELD_ABS_NUMBER,
+  REAL_ESTATE_CUSTOM_FIELD_KEYS,
   sanitizeCustomFieldKey,
   sanitizeCustomFieldValue,
   sanitizeCustomFields,

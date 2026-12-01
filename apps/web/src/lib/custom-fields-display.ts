@@ -569,6 +569,105 @@ const BANDWIDTH_ENUM: Readonly<Record<string, LocalizedText>> = {
   },
 };
 
+const REAL_ESTATE_PROJECT_TYPE_ENUM: Readonly<Record<string, LocalizedText>> = {
+  apartment: { vi: 'Chung cư', en: 'Apartment', cs: 'Bytový komplex' },
+  urban_area: { vi: 'Khu đô thị', en: 'Urban area', cs: 'Rezidenční čtvrť' },
+  townhouse_villa: {
+    vi: 'Nhà phố & Biệt thự',
+    en: 'Townhouse & villa',
+    cs: 'Řadové domy a vily',
+  },
+  resort: {
+    vi: 'Nghỉ dưỡng',
+    en: 'Resort property',
+    cs: 'Rekreační komplex',
+  },
+  officetel_commercial: {
+    vi: 'Thương mại & Officetel',
+    en: 'Commercial & officetel',
+    cs: 'Komerční a officetel',
+  },
+};
+
+const REAL_ESTATE_LEGAL_STATUS_ENUM: Readonly<Record<string, LocalizedText>> = {
+  pink_book_ready: {
+    vi: 'Đã có sổ hồng',
+    en: 'Pink book issued',
+    cs: 'List vlastnictví vydán',
+  },
+  pink_book_in_progress: {
+    vi: 'Đang làm sổ hồng',
+    en: 'Pink book in progress',
+    cs: 'List vlastnictví v řízení',
+  },
+  spa_signed: {
+    vi: 'Hợp đồng mua bán',
+    en: 'Sales & Purchase Agreement',
+    cs: 'Kupní smlouva',
+  },
+  construction_permit: {
+    vi: 'Có giấy phép xây dựng',
+    en: 'Construction permit',
+    cs: 'Stavební povolení',
+  },
+  in_review: {
+    vi: 'Đang hoàn thiện pháp lý',
+    en: 'Legal review in progress',
+    cs: 'Právní schvalování',
+  },
+};
+
+const REAL_ESTATE_OWNERSHIP_TYPE_ENUM: Readonly<Record<string, LocalizedText>> =
+  {
+    long_term: {
+      vi: 'Sở hữu lâu dài',
+      en: 'Long-term freehold',
+      cs: 'Trvalé vlastnictví',
+    },
+    '50_years': {
+      vi: 'Sở hữu 50 năm',
+      en: '50-year leasehold',
+      cs: 'Nájem na 50 let',
+    },
+    mixed: {
+      vi: 'Lâu dài / 50 năm theo phân khu',
+      en: 'Mixed tenure',
+      cs: 'Kombinované vlastnictví',
+    },
+  };
+
+const REAL_ESTATE_CAPACITY_GRADE_ENUM: Readonly<Record<string, LocalizedText>> =
+  {
+    grade_1: { vi: 'Hạng I', en: 'Grade I', cs: 'Třída I' },
+    grade_2: { vi: 'Hạng II', en: 'Grade II', cs: 'Třída II' },
+    grade_3: { vi: 'Hạng III', en: 'Grade III', cs: 'Třída III' },
+  };
+
+const REAL_ESTATE_OPERATION_STANDARD_ENUM: Readonly<
+  Record<string, LocalizedText>
+> = {
+  international: {
+    vi: 'Tiêu chuẩn quốc tế',
+    en: 'International standard',
+    cs: 'Mezinárodní standard',
+  },
+  japanese: {
+    vi: 'Tiêu chuẩn Nhật Bản',
+    en: 'Japanese standard',
+    cs: 'Japonský standard',
+  },
+  domestic_premium: {
+    vi: 'Cao cấp nội địa',
+    en: 'Domestic premium',
+    cs: 'Prémiový domácí',
+  },
+  domestic_standard: {
+    vi: 'Tiêu chuẩn nội địa',
+    en: 'Domestic standard',
+    cs: 'Domácí standard',
+  },
+};
+
 const ORIGIN_COUNTRY_ENUM: Readonly<Record<string, LocalizedText>> = {
   vietnam: { vi: 'Việt Nam', en: 'Vietnam', cs: 'Vietnam' },
   viet_nam: { vi: 'Việt Nam', en: 'Vietnam', cs: 'Vietnam' },
@@ -743,6 +842,42 @@ export const CATEGORY_CUSTOM_FIELD_ORDER: Readonly<
     'datacenter_location',
     'virtualization',
     'billing_cycle',
+  ],
+  'real-estate-projects': [
+    'project_type',
+    'legal_status',
+    'ownership_type',
+    'land_area_ha',
+    'construction_density_pct',
+    'total_units',
+    'building_count',
+    'handover_year',
+    'management_fee_vnd_m2',
+    'unit_area_range_m2',
+  ],
+  'real-estate-developers': [
+    'founded_year',
+    'headquarters',
+    'stock_ticker',
+    'primary_segments',
+    'delivered_projects_count',
+    'official_website',
+  ],
+  'real-estate-contractors': [
+    'founded_year',
+    'headquarters',
+    'stock_ticker',
+    'capacity_grade',
+    'specialty_scope',
+    'completed_projects_count',
+    'official_website',
+  ],
+  'property-management': [
+    'founded_year',
+    'headquarters',
+    'operation_standard',
+    'managed_projects_count',
+    'official_website',
   ],
   cosmetics: [
     'product_form',
@@ -1491,6 +1626,192 @@ export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
       kind: 'boolean',
       boolLabels: YES_NO_LABELS,
     },
+
+    // Real Estate Projects & Organizations (DOS/Rate#2082)
+    project_type: {
+      labels: {
+        vi: 'Loại hình dự án',
+        en: 'Project type',
+        cs: 'Typ projektu',
+      },
+      kind: 'enum',
+      enumMap: REAL_ESTATE_PROJECT_TYPE_ENUM,
+    },
+    legal_status: {
+      labels: {
+        vi: 'Tình trạng pháp lý',
+        en: 'Legal status',
+        cs: 'Právní stav',
+      },
+      kind: 'enum',
+      enumMap: REAL_ESTATE_LEGAL_STATUS_ENUM,
+    },
+    ownership_type: {
+      labels: {
+        vi: 'Hình thức sở hữu',
+        en: 'Ownership tenure',
+        cs: 'Typ vlastnictví',
+      },
+      kind: 'enum',
+      enumMap: REAL_ESTATE_OWNERSHIP_TYPE_ENUM,
+    },
+    land_area_ha: {
+      labels: {
+        vi: 'Tổng diện tích khu đất',
+        en: 'Total land area',
+        cs: 'Celková rozloha pozemku',
+      },
+      kind: 'number',
+      unit: 'ha',
+    },
+    construction_density_pct: {
+      labels: {
+        vi: 'Mật độ xây dựng',
+        en: 'Building density',
+        cs: 'Hustota zástavby',
+      },
+      kind: 'percent',
+      higherIsBetter: false,
+    },
+    total_units: {
+      labels: {
+        vi: 'Quy mô căn hộ / sản phẩm',
+        en: 'Total units',
+        cs: 'Celkový počet jednotek',
+      },
+      kind: 'number',
+    },
+    building_count: {
+      labels: {
+        vi: 'Số tòa tháp / phân khu',
+        en: 'Buildings / towers',
+        cs: 'Počet budov / věží',
+      },
+      kind: 'number',
+    },
+    handover_year: {
+      labels: {
+        vi: 'Năm bàn giao',
+        en: 'Handover year',
+        cs: 'Rok předání',
+      },
+      kind: 'text',
+    },
+    management_fee_vnd_m2: {
+      labels: {
+        vi: 'Phí quản lý tham khảo',
+        en: 'Reference management fee',
+        cs: 'Orientační poplatek za správu',
+      },
+      kind: 'number',
+      unit: {
+        vi: '₫/m²/tháng',
+        en: '₫/m²/mo',
+        cs: '₫/m²/měs.',
+      },
+      higherIsBetter: false,
+    },
+    unit_area_range_m2: {
+      labels: {
+        vi: 'Diện tích căn hộ',
+        en: 'Unit floor area',
+        cs: 'Plocha jednotek',
+      },
+      kind: 'text',
+    },
+    founded_year: {
+      labels: {
+        vi: 'Năm thành lập',
+        en: 'Founded',
+        cs: 'Rok založení',
+      },
+      kind: 'text',
+    },
+    headquarters: {
+      labels: {
+        vi: 'Trụ sở chính',
+        en: 'Headquarters',
+        cs: 'Sídlo společnosti',
+      },
+      kind: 'text',
+    },
+    stock_ticker: {
+      labels: {
+        vi: 'Mã chứng khoán',
+        en: 'Stock ticker',
+        cs: 'Burzovní symbol',
+      },
+      kind: 'text',
+    },
+    primary_segments: {
+      labels: {
+        vi: 'Phân khúc chủ lực',
+        en: 'Primary segments',
+        cs: 'Hlavní segmenty',
+      },
+      kind: 'list',
+    },
+    delivered_projects_count: {
+      labels: {
+        vi: 'Số dự án đã bàn giao',
+        en: 'Delivered projects',
+        cs: 'Dokončené projekty',
+      },
+      kind: 'number',
+      higherIsBetter: true,
+    },
+    capacity_grade: {
+      labels: {
+        vi: 'Chứng chỉ năng lực xây dựng',
+        en: 'Construction capacity grade',
+        cs: 'Kvalifikační třída',
+      },
+      kind: 'enum',
+      enumMap: REAL_ESTATE_CAPACITY_GRADE_ENUM,
+    },
+    specialty_scope: {
+      labels: {
+        vi: 'Hạng mục thi công chính',
+        en: 'Specialty scope',
+        cs: 'Specializace stavby',
+      },
+      kind: 'list',
+    },
+    completed_projects_count: {
+      labels: {
+        vi: 'Số công trình hoàn thành',
+        en: 'Completed projects',
+        cs: 'Dokončené stavby',
+      },
+      kind: 'number',
+      higherIsBetter: true,
+    },
+    operation_standard: {
+      labels: {
+        vi: 'Tiêu chuẩn vận hành',
+        en: 'Operation standard',
+        cs: 'Standard správy',
+      },
+      kind: 'enum',
+      enumMap: REAL_ESTATE_OPERATION_STANDARD_ENUM,
+    },
+    managed_projects_count: {
+      labels: {
+        vi: 'Số dự án đang vận hành',
+        en: 'Managed projects',
+        cs: 'Spravované projekty',
+      },
+      kind: 'number',
+      higherIsBetter: true,
+    },
+    official_website: {
+      labels: {
+        vi: 'Trang web chính thức',
+        en: 'Official website',
+        cs: 'Oficiální web',
+      },
+      kind: 'text',
+    },
   };
 
 const CATEGORY_GROUP_HEADINGS: Readonly<Record<string, LocalizedText>> = {
@@ -1513,6 +1834,26 @@ const CATEGORY_GROUP_HEADINGS: Readonly<Record<string, LocalizedText>> = {
     vi: 'Cấu hình máy chủ',
     en: 'Server configuration',
     cs: 'Konfigurace serveru',
+  },
+  'real-estate-projects': {
+    vi: 'Thông tin dự án & pháp lý',
+    en: 'Project & legal details',
+    cs: 'Parametry projektu a právní stav',
+  },
+  'real-estate-developers': {
+    vi: 'Hồ sơ chủ đầu tư',
+    en: 'Developer profile',
+    cs: 'Profil developera',
+  },
+  'real-estate-contractors': {
+    vi: 'Năng lực nhà thầu',
+    en: 'Contractor profile',
+    cs: 'Profil dodavatele stavby',
+  },
+  'property-management': {
+    vi: 'Hồ sơ đơn vị vận hành',
+    en: 'Management company profile',
+    cs: 'Profil správce nemovitostí',
   },
   cosmetics: {
     vi: 'Thành phần & phù hợp da',

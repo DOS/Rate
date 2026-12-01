@@ -15,7 +15,8 @@ export type SidebarBrandHeaderKey =
   | 'sidebar.brandHeader'
   | 'sidebar.providerHeader'
   | 'sidebar.retailBrandHeader'
-  | 'sidebar.placeBrandHeader';
+  | 'sidebar.placeBrandHeader'
+  | 'sidebar.organizationHeader';
 
 const SIDEBAR_BRAND_HEADER_BY_DIRECTORY: Record<
   CategoryFilterSchema['directorySlug'],
@@ -25,6 +26,7 @@ const SIDEBAR_BRAND_HEADER_BY_DIRECTORY: Record<
   services: 'sidebar.providerHeader',
   retail: 'sidebar.retailBrandHeader',
   places: 'sidebar.placeBrandHeader',
+  organizations: 'sidebar.organizationHeader',
 };
 
 /**

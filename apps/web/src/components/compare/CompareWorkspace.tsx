@@ -1363,6 +1363,26 @@ function buildCategoryTabs(t: CompareTranslator): Array<{
       label: t('catVpsHosting'),
       unitLabel: t('catVpsHostingUnit'),
     },
+    {
+      slug: 'real-estate-projects',
+      label: t('catRealEstateProjects'),
+      unitLabel: t('catRealEstateProjectsUnit'),
+    },
+    {
+      slug: 'real-estate-developers',
+      label: t('catRealEstateDevelopers'),
+      unitLabel: t('catRealEstateDevelopersUnit'),
+    },
+    {
+      slug: 'real-estate-contractors',
+      label: t('catRealEstateContractors'),
+      unitLabel: t('catRealEstateContractorsUnit'),
+    },
+    {
+      slug: 'property-management',
+      label: t('catPropertyManagement'),
+      unitLabel: t('catPropertyManagementUnit'),
+    },
   ];
 }
 

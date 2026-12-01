@@ -50,7 +50,11 @@
       "themeLight": "Sáng",
       "themeDark": "Tối",
       "themeSystem": "Theo hệ thống",
-      "themeCycleAria": "Giao diện: {theme}. Bấm để đổi"
+      "themeCycleAria": "Giao diện: {theme}. Bấm để đổi",
+      "real-estate-projects": "Dự án bất động sản",
+      "real-estate-developers": "Chủ đầu tư",
+      "real-estate-contractors": "Nhà thầu xây dựng",
+      "property-management": "Quản lý vận hành"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, thuộc hệ sinh thái DOS. So sánh thông số, lịch sử giá thật và đánh giá từ nhiều sàn.",
@@ -100,7 +104,11 @@
         "faq": "Câu hỏi thường gặp",
         "privacy": "Chính sách bảo mật",
         "contact": "Liên hệ",
-        "github": "Mã nguồn trên GitHub"
+        "github": "Mã nguồn trên GitHub",
+        "real-estate-projects": "Dự án bất động sản",
+        "real-estate-developers": "Chủ đầu tư bất động sản",
+        "real-estate-contractors": "Nhà thầu xây dựng",
+        "property-management": "Đơn vị quản lý vận hành"
       },
       "bannerTitle": "Tra cứu giá thật và đánh giá đã lọc trước khi đặt mua",
       "bannerDesc": "Dán link sản phẩm Shopee, Lazada, Tiki hoặc đặt mức giá mục tiêu để không bao giờ mua nhầm khuyến mãi ảo.",
@@ -479,7 +487,15 @@
     "officialScoreKeepNote": "Điểm chuẩn Rate.vn luôn giữ nguyên bên cạnh điểm theo trọng số bạn chọn.",
     "customWinnerSummary": "Theo {preset}: {winner} dẫn đầu ({score}, hơn +{delta})",
     "customWinnerSingle": "Theo {preset}: {winner} dẫn đầu ({score}/5)",
-    "customWinnerTie": "Theo {preset}: các mẫu dẫn đầu ngang điểm ({score})"
+    "customWinnerTie": "Theo {preset}: các mẫu dẫn đầu ngang điểm ({score})",
+    "catRealEstateProjects": "Dự án bất động sản",
+    "catRealEstateProjectsUnit": "dự án",
+    "catRealEstateDevelopers": "Chủ đầu tư bất động sản",
+    "catRealEstateDevelopersUnit": "chủ đầu tư",
+    "catRealEstateContractors": "Nhà thầu xây dựng",
+    "catRealEstateContractorsUnit": "nhà thầu",
+    "catPropertyManagement": "Đơn vị quản lý vận hành",
+    "catPropertyManagementUnit": "đơn vị vận hành"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Điểm tiêu chí từ người review hoặc chuyên gia",
@@ -655,7 +671,15 @@
     "normalizedWeightsPrefix": "Trọng số chuẩn hóa (100%):",
     "officialRateScoreLabel": "Điểm chuẩn Rate.vn",
     "yourCustomScoreLabel": "Điểm theo trọng số bạn chọn",
-    "officialScoreKeepNote": "Điểm chuẩn Rate.vn luôn giữ nguyên ở từng dòng sản phẩm."
+    "officialScoreKeepNote": "Điểm chuẩn Rate.vn luôn giữ nguyên ở từng dòng sản phẩm.",
+    "catRealEstateProjects": "Dự án bất động sản",
+    "catRealEstateDevelopers": "Chủ đầu tư bất động sản",
+    "catRealEstateContractors": "Nhà thầu xây dựng",
+    "catPropertyManagement": "Đơn vị quản lý vận hành",
+    "tabRealEstateProjects": "Dự án BĐS",
+    "tabRealEstateDevelopers": "Chủ đầu tư",
+    "tabRealEstateContractors": "Nhà thầu",
+    "tabPropertyManagement": "Quản lý vận hành"
   },
   "reviews": {
     "reviewsShowMore": "Xem thêm {count} đánh giá",
@@ -933,7 +957,25 @@
     "deleteSuccessNotice": "Đã xóa đánh giá của bạn.",
     "errReviewNotFound": "Không tìm thấy đánh giá hoặc đánh giá đã bị xóa.",
     "errEditFailed": "Không thể cập nhật đánh giá lúc này. Vui lòng thử lại sau.",
-    "errDeleteFailed": "Không thể xóa đánh giá lúc này. Vui lòng thử lại sau."
+    "errDeleteFailed": "Không thể xóa đánh giá lúc này. Vui lòng thử lại sau.",
+    "pointCrit_build_quality": "Chất lượng xây dựng",
+    "pointCrit_legal_progress": "Pháp lý & tiến độ",
+    "pointCrit_amenities": "Tiện ích & không gian",
+    "pointCrit_management_ops": "Vận hành & ban quản lý",
+    "pointCrit_legal_track_record": "Lịch sử pháp lý",
+    "pointCrit_delivery_timeliness": "Tiến độ bàn giao",
+    "pointCrit_handover_quality": "Chất lượng bàn giao",
+    "pointCrit_transparency": "Minh bạch thông tin",
+    "pointCrit_after_sales": "Hậu mãi & bảo hành",
+    "pointCrit_structural_quality": "Chất lượng kết cấu",
+    "pointCrit_schedule_adherence": "Đúng tiến độ thi công",
+    "pointCrit_safety_compliance": "An toàn lao động",
+    "pointCrit_finishing_me": "Hoàn thiện & cơ điện M&E",
+    "pointCrit_warranty": "Bảo hành công trình",
+    "pointCrit_security_hygiene": "An ninh & vệ sinh",
+    "pointCrit_response_attitude": "Thái độ & tốc độ xử lý",
+    "pointCrit_financial_transparency": "Minh bạch quỹ bảo trì",
+    "pointCrit_maintenance": "Bảo trì kỹ thuật"
   },
   "watchlist": {
     "metaTitle": "Theo dõi giá thật và cảnh báo giảm giá | Rate.vn",
@@ -1754,7 +1796,30 @@
     "priceHistoryMdColOriginalPrice": "Giá gốc (VND)",
     "priceHistoryMdColMedian90d": "Trung vị 90 ngày (VND)",
     "priceHistoryMdColLow90d": "Thấp nhất 90 ngày (VND)",
-    "priceHistoryMdColVerdict": "Kết luận giá"
+    "priceHistoryMdColVerdict": "Kết luận giá",
+    "jumpNavOrgProfile": "Hồ sơ",
+    "jumpNavRelatedPortfolio": "Dự án liên kết ({count})",
+    "orgFoundedPrefix": "Thành lập",
+    "orgOfficialWebsiteLink": "Website chính thức",
+    "relatedEntitiesHeading": "Đơn vị tham gia & liên kết",
+    "relatedForward_developed_by": "Chủ đầu tư",
+    "relatedForward_built_by": "Tổng thầu xây dựng",
+    "relatedForward_managed_by": "Đơn vị quản lý vận hành",
+    "relatedForward_issued_by": "Đơn vị phát hành",
+    "relatedForward_part_of_chain": "Thuộc hệ thống / chuỗi",
+    "relatedForward_made_by": "Thương hiệu sản xuất",
+    "relatedReverse_developed_by": "Dự án đã phát triển",
+    "relatedReverse_built_by": "Công trình đã thi công",
+    "relatedReverse_managed_by": "Dự án đang vận hành",
+    "relatedReverse_issued_by": "Sản phẩm phát hành",
+    "relatedReverse_part_of_chain": "Chi nhánh / cơ sở thuộc chuỗi",
+    "relatedReverse_made_by": "Sản phẩm của hãng",
+    "relatedTrackRecordEyebrow": "Hồ sơ thực tế",
+    "relatedTrackRecordHeading": "Danh mục dự án liên kết với {name}",
+    "relatedKpiCountLabel": "Dự án liên kết",
+    "relatedKpiAvgExpertLabel": "Điểm chuyên gia TB",
+    "relatedKpiAvgUserLabel": "Điểm người dùng TB",
+    "relatedKpiReviewsLabel": "Đánh giá xác thực"
   },
   "homePage": {
     "catDescSmartphones": "Lọc theo chipset, RAM/ROM, tần số quét Hz, pin mAh & sạc nhanh W",
@@ -1839,7 +1904,11 @@
     "authenticBadge": "Đánh giá thực chất",
     "starsAria": "{count} trên 5 sao",
     "reviewRiskNoData": "Chưa đủ dữ liệu",
-    "reviewRiskNoReviews": "Chưa có đánh giá để phân tích"
+    "reviewRiskNoReviews": "Chưa có đánh giá để phân tích",
+    "catDescRealEstateProjects": "Đánh giá dự án căn hộ, khu đô thị theo chất lượng xây dựng, pháp lý, vị trí và chủ đầu tư",
+    "catDescRealEstateDevelopers": "Xếp hạng chủ đầu tư theo lịch sử pháp lý, tiến độ bàn giao và chất lượng dự án thực tế",
+    "catDescRealEstateContractors": "Đánh giá tổng thầu xây dựng qua chất lượng kết cấu, tiến độ, an toàn và bảo hành",
+    "catDescPropertyManagement": "Đánh giá ban quản lý chung cư theo an ninh, minh bạch tài chính và chất lượng bảo trì"
   },
   "developers": {
     "seoTitle": "Tài liệu REST API v1 cho nhà phát triển | Rate.vn",
@@ -2302,6 +2371,26 @@
         "titleCount": "So sánh gói VPS & hosting ({count} gói) | Rate.vn",
         "titleDefault": "So sánh gói VPS & hosting, uptime và giá cước hàng tháng | Rate.vn",
         "description": "So sánh các gói Cloud VPS và hosting tại Việt Nam theo hiệu năng, uptime, tốc độ mạng, SSD NVMe, hỗ trợ kỹ thuật và giá mỗi tháng trên Rate.vn."
+      },
+      "real-estate-projects": {
+        "titleCount": "Đánh giá dự án bất động sản ({count} dự án) | Rate.vn",
+        "titleDefault": "Đánh giá dự án bất động sản, pháp lý & chất lượng thực tế | Rate.vn",
+        "description": "Tra cứu và so sánh dự án chung cư, khu đô thị theo chất lượng xây dựng, pháp lý, tiến độ, tiện ích và đơn vị phát triển trên Rate.vn."
+      },
+      "real-estate-developers": {
+        "titleCount": "Xếp hạng chủ đầu tư bất động sản ({count} đơn vị) | Rate.vn",
+        "titleDefault": "Xếp hạng chủ đầu tư bất động sản uy tín tại Việt Nam | Rate.vn",
+        "description": "Đánh giá chủ đầu tư bất động sản theo lịch sử pháp lý, tiến độ bàn giao, chất lượng thực tế và hồ sơ dự án trên Rate.vn."
+      },
+      "real-estate-contractors": {
+        "titleCount": "Đánh giá nhà thầu xây dựng ({count} đơn vị) | Rate.vn",
+        "titleDefault": "Đánh giá tổng thầu xây dựng tại Việt Nam | Rate.vn",
+        "description": "So sánh nhà thầu xây dựng qua chất lượng kết cấu, tiến độ thi công, an toàn, hoàn thiện M&E và danh sách công trình đã thực hiện trên Rate.vn."
+      },
+      "property-management": {
+        "titleCount": "Đánh giá đơn vị quản lý vận hành ({count} đơn vị) | Rate.vn",
+        "titleDefault": "Đánh giá đơn vị quản lý vận hành chung cư & khu đô thị | Rate.vn",
+        "description": "Đánh giá ban quản lý tòa nhà theo an ninh vệ sinh, thái độ xử lý, minh bạch quỹ bảo trì và chất lượng bảo dưỡng trên Rate.vn."
       }
     },
     "sortOptions": {
@@ -2677,6 +2766,35 @@
           "over-600k": "Trên 600K/tháng"
         },
         "features": {}
+      },
+      "directoryOrganizations": "Doanh nghiệp & tổ chức",
+      "real-estate-projects": {
+        "title": "Dự án bất động sản",
+        "subtitle": "Đánh giá dự án chung cư, khu đô thị theo chất lượng xây dựng, pháp lý, tiến độ và đơn vị phát triển",
+        "searchPlaceholder": "Tìm tên dự án, quận/huyện hoặc chủ đầu tư...",
+        "presets": {},
+        "features": {}
+      },
+      "real-estate-developers": {
+        "title": "Chủ đầu tư bất động sản",
+        "subtitle": "Xếp hạng chủ đầu tư theo lịch sử pháp lý, tiến độ bàn giao, chất lượng thực tế và hậu mãi",
+        "searchPlaceholder": "Tìm tên chủ đầu tư hoặc mã chứng khoán...",
+        "presets": {},
+        "features": {}
+      },
+      "real-estate-contractors": {
+        "title": "Nhà thầu xây dựng",
+        "subtitle": "Đánh giá tổng thầu xây dựng qua chất lượng kết cấu, tiến độ thi công, an toàn và bảo hành",
+        "searchPlaceholder": "Tìm tên tổng thầu hoặc nhà thầu xây dựng...",
+        "presets": {},
+        "features": {}
+      },
+      "property-management": {
+        "title": "Đơn vị quản lý vận hành",
+        "subtitle": "Đánh giá ban quản lý chung cư theo an ninh, minh bạch quỹ bảo trì và chất lượng dịch vụ",
+        "searchPlaceholder": "Tìm tên đơn vị quản lý vận hành...",
+        "presets": {},
+        "features": {}
       }
     },
     "page": {
@@ -2767,7 +2885,14 @@
       "minPriceAria": "Giá tối thiểu",
       "maxPriceAria": "Giá tối đa",
       "closeAria": "Đóng bộ lọc",
-      "priceMillionUnit": "tr ₫"
+      "priceMillionUnit": "tr ₫",
+      "organizationHeader": "Doanh nghiệp / tổ chức",
+      "rel_developed_by": "Chủ đầu tư",
+      "rel_built_by": "Tổng thầu xây dựng",
+      "rel_managed_by": "Đơn vị quản lý vận hành",
+      "rel_issued_by": "Đơn vị phát hành",
+      "rel_part_of_chain": "Hệ thống / Chuỗi",
+      "rel_made_by": "Thương hiệu sản xuất"
     }
   },
   "heroSearch": {

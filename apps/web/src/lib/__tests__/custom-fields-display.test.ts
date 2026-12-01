@@ -22,7 +22,7 @@ import {
 } from '../../components/leaderboard/ProductSpecsExportToolbar';
 import type { MasterProduct } from '@repo/shared-data';
 
-const ALL_14_CATEGORIES = [
+const ALL_18_CATEGORIES = [
   'air-conditioners',
   'refrigerators',
   'washing-machines',
@@ -37,15 +37,19 @@ const ALL_14_CATEGORIES = [
   'supplements',
   'monitors',
   'cameras',
+  'real-estate-projects',
+  'real-estate-developers',
+  'real-estate-contractors',
+  'property-management',
 ] as const;
 
 async function main() {
   console.warn('🧪 Category custom_fields display & compare suite (#1980)');
 
-  // 1. Dictionary completeness: 14 categories, 76 canonical keys, zero em/en-dashes.
-  assert.equal(Object.keys(CATEGORY_CUSTOM_FIELD_ORDER).length, 14);
+  // 1. Dictionary completeness: 18 categories, canonical keys match metadata 1:1, zero em/en-dashes.
+  assert.equal(Object.keys(CATEGORY_CUSTOM_FIELD_ORDER).length, 18);
   const allCanonicalKeys = new Set<string>();
-  for (const slug of ALL_14_CATEGORIES) {
+  for (const slug of ALL_18_CATEGORIES) {
     const keys = CATEGORY_CUSTOM_FIELD_ORDER[slug];
     assert.ok(
       keys && keys.length >= 4,
@@ -59,8 +63,11 @@ async function main() {
       );
     }
   }
-  assert.equal(allCanonicalKeys.size, 76);
-  assert.equal(Object.keys(CUSTOM_FIELD_METADATA).length, 76);
+  assert.ok(allCanonicalKeys.size >= 76);
+  assert.equal(
+    Object.keys(CUSTOM_FIELD_METADATA).length,
+    allCanonicalKeys.size
+  );
 
   for (const [key, meta] of Object.entries(CUSTOM_FIELD_METADATA)) {
     for (const locale of ['vi', 'en', 'cs'] as const) {
@@ -79,7 +86,7 @@ async function main() {
     const eyebrow = customFieldsSectionEyebrow(locale);
     assert.ok(eyebrow.length > 0);
     assert.doesNotMatch(eyebrow, /[\u2013\u2014]|&\x6ddash;/);
-    for (const slug of [...ALL_14_CATEGORIES, 'unknown-cat', '']) {
+    for (const slug of [...ALL_18_CATEGORIES, 'unknown-cat', '']) {
       const heading = customFieldsGroupHeading(locale, slug);
       assert.ok(heading.length > 0, `${locale} heading for ${slug}`);
       assert.doesNotMatch(

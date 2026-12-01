@@ -80,6 +80,23 @@ const V6_RATING_CRITERIA_CATEGORIES_SET = new Set<string>([
 export const V6_RATING_CRITERIA_CATEGORIES: ReadonlySet<string> =
   V6_RATING_CRITERIA_CATEGORIES_SET;
 
+/**
+ * Schema version for Real Estate categories (DOS/Rate#2082).
+ * Uses v8 so v7 stays reserved for DOS/Rate#2065 (PR #2071).
+ */
+export const RATING_CRITERIA_V8_VERSION = 8;
+
+const V8_RATING_CRITERIA_CATEGORIES_SET = new Set<string>([
+  'real-estate-projects',
+  'real-estate-developers',
+  'real-estate-contractors',
+  'property-management',
+]);
+
+// Exported as an identifier so the rules-isolation check does not read the strings as module imports.
+export const V8_RATING_CRITERIA_CATEGORIES: ReadonlySet<string> =
+  V8_RATING_CRITERIA_CATEGORIES_SET;
+
 const CRITERION_KEYS = [
   'performance',
   'camera',
@@ -126,6 +143,24 @@ const CRITERION_KEYS = [
   'cleanliness',
   'location',
   'service',
+  'build_quality',
+  'legal_progress',
+  'amenities',
+  'management_ops',
+  'legal_track_record',
+  'delivery_timeliness',
+  'handover_quality',
+  'transparency',
+  'after_sales',
+  'structural_quality',
+  'schedule_adherence',
+  'safety_compliance',
+  'finishing_me',
+  'warranty',
+  'security_hygiene',
+  'response_attitude',
+  'financial_transparency',
+  'maintenance',
 ] as const;
 
 export type RatingCriterionKey = (typeof CRITERION_KEYS)[number];
@@ -989,21 +1024,204 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       null
     ),
   ],
+  'real-estate-projects': [
+    c(
+      'build_quality',
+      'Chất lượng xây dựng & hoàn thiện',
+      'Build quality & finishing',
+      'Kvalita stavby a provedení',
+      25,
+      null
+    ),
+    c(
+      'location',
+      'Vị trí & kết nối giao thông',
+      'Location & connectivity',
+      'Lokalita a dopravní dostupnost',
+      20,
+      null
+    ),
+    c(
+      'legal_progress',
+      'Pháp lý & tiến độ bàn giao',
+      'Legal status & handover progress',
+      'Právní stav a termín předání',
+      20,
+      null
+    ),
+    c(
+      'amenities',
+      'Tiện ích & không gian sống',
+      'Amenities & living space',
+      'Vybavení a prostředí',
+      15,
+      null
+    ),
+    c(
+      'management_ops',
+      'Vận hành, an ninh & phí QL',
+      'Operations, security & fees',
+      'Správa, bezpečnost a poplatky',
+      10,
+      null
+    ),
+    c(
+      'value',
+      'Đáng giá so với tầm giá',
+      'Value for price',
+      'Poměr ceny a hodnoty',
+      10,
+      null,
+      true
+    ),
+  ],
+  'real-estate-developers': [
+    c(
+      'legal_track_record',
+      'Uy tín pháp lý & ra sổ hồng',
+      'Legal & title deed track record',
+      'Právní spolehlivost a zápis vlastnictví',
+      30,
+      null,
+      true
+    ),
+    c(
+      'delivery_timeliness',
+      'Đúng tiến độ bàn giao',
+      'On-time delivery',
+      'Dodržení termínu předání',
+      25,
+      null
+    ),
+    c(
+      'handover_quality',
+      'Chất lượng bàn giao thực tế',
+      'Handover quality',
+      'Kvalita předání',
+      20,
+      null
+    ),
+    c(
+      'transparency',
+      'Minh bạch hợp đồng & tài chính',
+      'Contract & financial transparency',
+      'Transparentnost smluv a financí',
+      15,
+      null
+    ),
+    c(
+      'after_sales',
+      'Bảo hành & hậu mãi sau bàn giao',
+      'Warranty & after-sales',
+      'Záruka a poprodejní servis',
+      10,
+      null
+    ),
+  ],
+  'real-estate-contractors': [
+    c(
+      'structural_quality',
+      'Chất lượng kết cấu & chống thấm',
+      'Structural & waterproofing quality',
+      'Kvalita konstrukce a hydroizolace',
+      30,
+      null,
+      true
+    ),
+    c(
+      'schedule_adherence',
+      'Tuân thủ tiến độ thi công',
+      'Construction schedule adherence',
+      'Dodržení harmonogramu stavby',
+      25,
+      null
+    ),
+    c(
+      'safety_compliance',
+      'An toàn lao động & môi trường',
+      'Safety & environmental compliance',
+      'Bezpečnost práce a ekologie',
+      20,
+      null
+    ),
+    c(
+      'finishing_me',
+      'Chất lượng hoàn thiện & M&E',
+      'Finishing & M&E quality',
+      'Dokončovací práce a TZB',
+      15,
+      null
+    ),
+    c(
+      'warranty',
+      'Trách nhiệm bảo hành công trình',
+      'Structural warranty',
+      'Záruční servis stavby',
+      10,
+      null
+    ),
+  ],
+  'property-management': [
+    c(
+      'security_hygiene',
+      'An ninh, PCCC & vệ sinh cảnh quan',
+      'Security, fire safety & hygiene',
+      'Bezpečnost, PO a čistota',
+      25,
+      null
+    ),
+    c(
+      'response_attitude',
+      'Thái độ & tốc độ xử lý phản ánh',
+      'Responsiveness & staff attitude',
+      'Přístup a rychlost řešení',
+      25,
+      null
+    ),
+    c(
+      'financial_transparency',
+      'Minh bạch thu chi & quỹ bảo trì',
+      'Financial & maintenance fund transparency',
+      'Transparentnost vyúčtování a fondu oprav',
+      25,
+      null
+    ),
+    c(
+      'maintenance',
+      'Bảo trì thang máy & kỹ thuật',
+      'Elevator & technical maintenance',
+      'Údržba výtahů a techniky',
+      15,
+      null
+    ),
+    c(
+      'value',
+      'Hợp lý so với mức phí quản lý',
+      'Value for management fee',
+      'Poměr ceny a poplatku za správu',
+      10,
+      null,
+      true
+    ),
+  ],
 };
 
 /**
  * Criteria schema version for a category slug.
  * Existing v1 categories stay pinned at 1 while Wave E1/E2 use v2, Wave E3/E4 use v3,
- * Wave E5 Phase 1 uses v4, Wave E5 Phase 2 uses v5, and Wave E6 uses v6.
+ * Wave E5 Phase 1 uses v4, Wave E5 Phase 2 uses v5, Wave E6 uses v6, and Real Estate uses v8.
  */
 export function getRatingCriteriaVersion(
   categorySlug: string | null | undefined
-): 1 | 2 | 3 | 4 | 5 | 6 {
+): 1 | 2 | 3 | 4 | 5 | 6 | 8 {
   const raw = categorySlug;
   const normalized =
     typeof raw === 'string'
       ? raw.replace(LOCALE_CONTROL_CHARS_RE, '').trim().toLowerCase()
       : '';
+  if (V8_RATING_CRITERIA_CATEGORIES.has(normalized)) {
+    return RATING_CRITERIA_V8_VERSION;
+  }
   if (V6_RATING_CRITERIA_CATEGORIES.has(normalized)) {
     return RATING_CRITERIA_V6_VERSION;
   }
@@ -1209,6 +1427,10 @@ const LEGACY_MAP: Readonly<
   monitors: {},
   cameras: {},
   'vps-hosting': {},
+  'real-estate-projects': {},
+  'real-estate-developers': {},
+  'real-estate-contractors': {},
+  'property-management': {},
 };
 
 /**
@@ -1687,6 +1909,7 @@ const RATING_USE_CASE_PRESETS: Readonly<
       ...V4_RATING_CRITERIA_CATEGORIES,
       ...V5_RATING_CRITERIA_CATEGORIES,
       ...V6_RATING_CRITERIA_CATEGORIES,
+      ...V8_RATING_CRITERIA_CATEGORIES,
     ].map((slug) => [
       slug,
       [

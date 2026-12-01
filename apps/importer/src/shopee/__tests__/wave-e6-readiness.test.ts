@@ -59,12 +59,12 @@ function makeListing(overrides: Partial<ShopeeProduct> & { title: string }): Sho
 }
 
 describe('Wave E6 shared-data, category sets, and AI guard contracts', () => {
-  it('registers monitors, cameras, and vps-hosting across 27 canonical categories', () => {
-    assert.equal(CANONICAL_CATEGORY_SLUGS.size, 27);
+  it('registers monitors, cameras, and vps-hosting across canonical categories', () => {
+    assert.equal(CANONICAL_CATEGORY_SLUGS.size, 31);
     assert.deepEqual([...WAVE_E6_PRODUCT_CATEGORY_SLUGS].sort(), ['cameras', 'monitors']);
     assert.deepEqual([...WAVE_E6_SERVICE_CATEGORY_SLUGS], ['vps-hosting']);
     assert.equal(RATING_CRITERIA_V6_VERSION, 6);
-    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 28);
+    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 32);
     assert.deepEqual([...V6_RATING_CRITERIA_CATEGORIES].sort(), [
       'cameras',
       'monitors',

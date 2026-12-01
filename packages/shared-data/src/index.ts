@@ -21,6 +21,9 @@ export * from './rules/model-key.js';
 // Per-category specifications.custom_fields helpers (DOS/Rate#1923)
 export * from './rules/custom-fields.js';
 
+// Typed Item <-> Item relation catalog & payload types (DOS/Rate#2082)
+export * from './rules/relation-types.js';
+
 // `rate` schema types generated from supabase/migrations (pnpm gen:db-types)
 export type { Database, Json } from './database.types.js';
 

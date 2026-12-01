@@ -27,6 +27,11 @@ import {
   isCanonicalCategorySlug,
   type RateCategoryItem,
 } from '@/lib/rate-domain';
+import {
+  isRelationTypeCode,
+  relationFilterParamName,
+  type CategoryRelationFacet,
+} from '@repo/shared-data/rules';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 
@@ -34,6 +39,7 @@ export interface ListSidebarOneProps {
   categorySlug?: string;
   categories?: RateCategoryItem[];
   brandFacets?: { name: string; count: number }[];
+  relationFacets?: CategoryRelationFacet[];
 }
 
 export function sanitizeSidebarRating(value: unknown): number {
@@ -166,6 +172,7 @@ export default function ListSidebarOne({
   categorySlug = 'smartphones',
   categories = [],
   brandFacets = [],
+  relationFacets = [],
 }: ListSidebarOneProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -653,6 +660,83 @@ export default function ListSidebarOne({
                     </div>
                   </div>
                 </div>
+
+                {/* 4b. Related-Item Partner Facets (e.g. Developer, Contractor, Management, #2082) */}
+                {Array.isArray(relationFacets) &&
+                  relationFacets.map((facet) => {
+                    if (
+                      !facet.targets ||
+                      facet.targets.length === 0 ||
+                      !isRelationTypeCode(facet.relation_type)
+                    ) {
+                      return null;
+                    }
+                    const paramKey = relationFilterParamName(
+                      facet.relation_type
+                    );
+                    const activeValues = sanitizeSidebarBrands(
+                      searchParams?.get(paramKey)
+                    );
+                    const headingKey = `sidebar.rel_${facet.relation_type}`;
+                    const heading = t.has(headingKey as never)
+                      ? t(headingKey as never)
+                      : locale === 'vi'
+                        ? facet.forward_label_vi
+                        : facet.forward_label_en;
+                    return (
+                      <div
+                        className="filter-search-box mb-4"
+                        key={facet.relation_type}
+                        data-testid={`sidebar-relation-facet-${facet.relation_type}`}
+                      >
+                        <div className="filtersearch-title">
+                          <h3 className="lh-base text-uppercase fw-medium mb-2 text-sm">
+                            {heading}
+                          </h3>
+                        </div>
+                        <div className="row align-items-center justify-content-between gy-2">
+                          <div className="col-xl-12 col-lg-12 col-md-12">
+                            <div className="d-flex align-items-center justify-content-center mb-1 flex-wrap gap-2">
+                              {facet.targets.map((target) => {
+                                const checked = activeValues.some(
+                                  (v) =>
+                                    v.toLowerCase() ===
+                                      target.slug.toLowerCase() ||
+                                    v.toLowerCase() === target.id.toLowerCase()
+                                );
+                                const inputId = `${paramKey}-${target.slug}`;
+                                return (
+                                  <div
+                                    className="form-checks flex-fill"
+                                    key={target.id}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      className="btn-check"
+                                      id={inputId}
+                                      checked={checked}
+                                      onChange={() =>
+                                        toggleMultiString(paramKey, target.slug)
+                                      }
+                                    />
+                                    <label
+                                      className="btn btn-sm btn-secondary rounded-1 fw-medium full-width"
+                                      htmlFor={inputId}
+                                    >
+                                      {target.name}
+                                      {target.item_count > 0
+                                        ? ` (${target.item_count})`
+                                        : ''}
+                                    </label>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
 
                 {/* 5. Price Range in Million VND (Presets + rc-slider RangeSlider) */}
                 {(schema.pricePresets.length > 0 ||

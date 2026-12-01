@@ -43,6 +43,10 @@ const CANONICAL_CATEGORY_SLUGS: ReadonlySet<string> =
     'monitors',
     'cameras',
     'vps-hosting',
+    'real-estate-projects',
+    'real-estate-developers',
+    'real-estate-contractors',
+    'property-management',
   ]);
 
 /**

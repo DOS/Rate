@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
 import { getCrossPlatformDealRadar } from '../../../../../server/rate/deals';
 import type { CanonicalCategorySlug } from '../../../../../lib/rate-api';
-import { isPlaceCategorySlug } from '../../../../../lib/rate-domain-core';
+import {
+  isOrganizationCategorySlug,
+  isPlaceCategorySlug,
+} from '../../../../../lib/rate-domain-core';
 import {
   PUBLIC_API_CORS_HEADERS,
   SUPPORTED_PLATFORM_SLUGS,
@@ -54,7 +57,8 @@ export async function GET(request: Request) {
       .toLowerCase();
     const categorySlug: CanonicalCategorySlug | 'all' =
       VALID_CATEGORIES.has(rawCat as CanonicalCategorySlug) ||
-      isPlaceCategorySlug(rawCat)
+      isPlaceCategorySlug(rawCat) ||
+      isOrganizationCategorySlug(rawCat)
         ? (rawCat as CanonicalCategorySlug)
         : 'all';
 

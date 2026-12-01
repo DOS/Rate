@@ -3,6 +3,7 @@ import {
   MAX_VALID_VND_PRICE,
   isCanonicalCategorySlug,
   isCategoryVisibleInDirectory,
+  isOrganizationCategorySlug,
   isPlaceCategorySlug,
   resolveCompareEffectiveUserRating,
   resolveCompareExpertRating10,
@@ -18,14 +19,17 @@ import { Link } from '@/lib/navigation';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import {
   getCachedCategoryDirectoryFacets,
+  getCachedCategoryRelationFacets,
   getCachedMasterPlaceDetailsBatch,
   getCachedMasterProducts,
   getCachedRatePlatformStats,
   getItemCatalogPage,
+  getItemIdsByRelationFilters,
   getCrossPlatformDealRadar,
   getMasterProducts,
   type MasterProductFilterParams,
 } from '@/server/rate';
+import { parseActiveRelationFilters } from '@/lib/item-relations';
 import type { CanonicalCategorySlug } from '@/lib/rate-api';
 import { isPlainListing } from '@/lib/catalog-listing';
 import { absoluteUrl, SITE_URL } from '@/lib/seo';
@@ -71,7 +75,11 @@ import {
   BsExclamationTriangle,
 } from 'react-icons/bs';
 import type { KeySpecs, ProductSpecifications } from '@repo/shared-data';
-import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
+import {
+  applyCategorySpecTemplate,
+  relationFilterParamName,
+  type RelationTypeCode,
+} from '@repo/shared-data/rules';
 import ClientMessages from '@/components/providers/ClientMessages';
 import CatalogSortDropdown from '../components/catalog-sort-dropdown';
 import { productImageUrl } from '@/lib/rate-domain-core';
@@ -524,18 +532,38 @@ export async function CategoryCatalogContent({
   const fastCharge = getSingleParam(rawSearch.fastCharge) === '1';
   const hasNfc = getSingleParam(rawSearch.hasNfc) === '1';
   const compactScreen = getSingleParam(rawSearch.compactScreen) === '1';
+  const activeRelationFilters = parseActiveRelationFilters(rawSearch);
+  const activeRelationEntries = Object.entries(activeRelationFilters) as Array<
+    [RelationTypeCode, string[]]
+  >;
+  const hasRelationFilter = activeRelationEntries.length > 0;
+  const isOrganizationCatalog = isOrganizationCategorySlug(categorySlug);
+
+  const visibleSortOptions = isOrganizationCatalog
+    ? SORT_OPTIONS.filter(
+        (opt) =>
+          opt.value !== 'price_asc' &&
+          opt.value !== 'price_desc' &&
+          opt.value !== 'merchants_desc'
+      )
+    : SORT_OPTIONS;
 
   const sortParam = (getSingleParam(rawSearch.sort) ||
     'default') as ProductSortOption;
-  const matchedSort = SORT_OPTIONS.find((s) => s.value === sortParam);
+  const matchedSort = visibleSortOptions.find((s) => s.value === sortParam);
   const currentSortOption: { value: ProductSortOption; label: string } = {
     value: matchedSort ? matchedSort.value : 'default',
     label: t(`sortOptions.${matchedSort ? matchedSort.value : 'default'}`),
   };
 
+  const relationMatchedItemIds = hasRelationFilter
+    ? await getItemIdsByRelationFilters(activeRelationFilters)
+    : undefined;
+
   const filterParams: MasterProductFilterParams = {
     categorySlug,
     brands: activeBrands.length > 0 ? activeBrands : undefined,
+    itemIds: relationMatchedItemIds,
     search: q || undefined,
     minPrice: minPrice > 0 ? minPrice : undefined,
     maxPrice: maxPrice > 0 ? maxPrice : undefined,
@@ -565,23 +593,27 @@ export async function CategoryCatalogContent({
     isPlainListing(params)
       ? getCachedMasterProducts(params)
       : getMasterProducts(params);
-  const [facets, pageRows, categoryDealRadar] = await Promise.all([
-    getCachedCategoryDirectoryFacets(categorySlug),
-    // RATE_ITEM_MODEL on: one card per Item, so the page is cut after
-    // grouping every matching variant (DOS/Rate#1155); off: as before.
-    getItemCatalogPage(
-      (offset, limit) => readVariants({ ...filterParams, limit, offset }),
-      filterParams.offset ?? 0,
-      filterParams.limit ?? CATALOG_PAGE_SIZE + 1,
-      filterParams.sort
-    ).then((itemRows) => itemRows ?? readVariants(filterParams)),
-    getCrossPlatformDealRadar({
-      categorySlug: categorySlug as CanonicalCategorySlug,
-      // Max page size: card badges and exports need a signal for EVERY product,
-      // the feed strips below slice their own top entries.
-      limit: 50,
-    }),
-  ]);
+  const [facets, relationFacets, pageRows, categoryDealRadar] =
+    await Promise.all([
+      getCachedCategoryDirectoryFacets(categorySlug),
+      getCachedCategoryRelationFacets(categorySlug).catch(() => []),
+      // RATE_ITEM_MODEL on: one card per Item, so the page is cut after
+      // grouping every matching variant (DOS/Rate#1155); off: as before.
+      getItemCatalogPage(
+        (offset, limit) => readVariants({ ...filterParams, limit, offset }),
+        filterParams.offset ?? 0,
+        filterParams.limit ?? CATALOG_PAGE_SIZE + 1,
+        filterParams.sort
+      ).then((itemRows) => itemRows ?? readVariants(filterParams)),
+      isOrganizationCatalog || isPlaceCategorySlug(categorySlug)
+        ? Promise.resolve(null)
+        : getCrossPlatformDealRadar({
+            categorySlug: categorySlug as CanonicalCategorySlug,
+            // Max page size: card badges and exports need a signal for EVERY product,
+            // the feed strips below slice their own top entries.
+            limit: 50,
+          }),
+    ]);
 
   const hasNextPage = pageRows.length > CATALOG_PAGE_SIZE;
   const products = pageRows.slice(0, CATALOG_PAGE_SIZE);
@@ -727,6 +759,38 @@ export async function CategoryCatalogContent({
       label: def ? def.label : flag.key,
       removeHref: buildFilterHref(basePath, rawSearch, { [flag.key]: null }),
     });
+  }
+
+  for (const [relationType, values] of activeRelationEntries) {
+    const paramName = relationFilterParamName(relationType);
+    const facetGroup = relationFacets.find(
+      (f) => f.relation_type === relationType
+    );
+    const groupLabelKey = `sidebar.rel_${relationType}`;
+    const groupLabel = t.has(groupLabelKey as never)
+      ? t(groupLabelKey as never)
+      : facetGroup
+        ? locale === 'vi'
+          ? facetGroup.forward_label_vi
+          : facetGroup.forward_label_en
+        : relationType;
+    for (const val of values) {
+      const targetMatch = facetGroup?.targets.find(
+        (target) =>
+          target.slug.toLowerCase() === val.toLowerCase() ||
+          target.id.toLowerCase() === val.toLowerCase()
+      );
+      const nextValues = values.filter(
+        (item) => item.toLowerCase() !== val.toLowerCase()
+      );
+      activeChips.push({
+        id: `rel-${relationType}-${val}`,
+        label: `${groupLabel}: ${targetMatch ? targetMatch.name : val}`,
+        removeHref: buildFilterHref(basePath, rawSearch, {
+          [paramName]: nextValues.length > 0 ? nextValues.join(',') : null,
+        }),
+      });
+    }
   }
 
   // Breadcrumb and a summary ItemList of the listed products, the form Google
@@ -905,6 +969,14 @@ export async function CategoryCatalogContent({
                   {compactScreen && (
                     <input type="hidden" name="compactScreen" value="1" />
                   )}
+                  {activeRelationEntries.map(([relationType, values]) => (
+                    <input
+                      key={relationType}
+                      type="hidden"
+                      name={relationFilterParamName(relationType)}
+                      value={values.join(',')}
+                    />
+                  ))}
                   <div className="row gx-lg-2 gx-md-2 gx-3 gy-sm-2 gy-2 align-items-center">
                     <div className="col-xl-9 col-lg-8 col-md-12">
                       <div className="row gx-lg-2 gx-md-2 gx-3 gy-sm-2 gy-2">
@@ -995,6 +1067,7 @@ export async function CategoryCatalogContent({
                     categorySlug={categorySlug}
                     categories={visibleSidebarCategories}
                     brandFacets={facets.brands}
+                    relationFacets={relationFacets}
                   />
                 </Suspense>
               </div>
@@ -1112,7 +1185,7 @@ export async function CategoryCatalogContent({
                         label={t('page.sortByPrefix', {
                           label: currentSortOption.label,
                         })}
-                        items={SORT_OPTIONS.map((opt) => ({
+                        items={visibleSortOptions.map((opt) => ({
                           href: buildFilterHref(basePath, rawSearch, {
                             sort: opt.value === 'default' ? null : opt.value,
                           }),
@@ -1332,6 +1405,7 @@ export async function CategoryCatalogContent({
                             priceUnit={placeSummary?.price_unit ?? null}
                             merchantCount={item.merchant_count || 0}
                             saleState={cardSaleState}
+                            entityType={item.entity_type}
                             verified
                           />
                         </div>

@@ -280,6 +280,10 @@ const SPEC_TEMPLATES: Readonly<Record<string, CategorySpecTemplate>> = {
     has5g: false,
   },
   'vps-hosting': NON_HARDWARE_TEMPLATE,
+  'real-estate-projects': NON_HARDWARE_TEMPLATE,
+  'real-estate-developers': NON_HARDWARE_TEMPLATE,
+  'real-estate-contractors': NON_HARDWARE_TEMPLATE,
+  'property-management': NON_HARDWARE_TEMPLATE,
 };
 
 const normalizeSlug = (categorySlug: unknown): string =>

@@ -50,7 +50,11 @@
       "themeLight": "Světlý",
       "themeDark": "Tmavý",
       "themeSystem": "Podle systému",
-      "themeCycleAria": "Vzhled: {theme}. Kliknutím změníte"
+      "themeCycleAria": "Vzhled: {theme}. Kliknutím změníte",
+      "real-estate-projects": "Realitní projekty",
+      "real-estate-developers": "Developeři",
+      "real-estate-contractors": "Stavební firmy",
+      "property-management": "Správa nemovitostí"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, součást ekosystému DOS. Porovnání parametrů, skutečná historie cen a recenze z mnoha obchodů.",
@@ -100,7 +104,11 @@
         "faq": "Časté dotazy",
         "privacy": "Zásady ochrany soukromí",
         "contact": "Kontakt",
-        "github": "Zdrojový kód na GitHubu"
+        "github": "Zdrojový kód na GitHubu",
+        "real-estate-projects": "Realitní projekty",
+        "real-estate-developers": "Realitní developeři",
+        "real-estate-contractors": "Stavební dodavatelé",
+        "property-management": "Správa nemovitostí"
       },
       "bannerTitle": "Ověřte skutečnou cenu a filtrované recenze před nákupem",
       "bannerDesc": "Vložte odkaz na produkt nebo si nastavte cílovou cenu a vyhněte se uměle navýšeným slevám.",
@@ -479,7 +487,15 @@
     "officialScoreKeepNote": "Oficiální skóre Rate.vn zůstává beze změny vedle vašeho vlastního skóre.",
     "customWinnerSummary": "Podle {preset}: vede {winner} ({score}, náskok +{delta})",
     "customWinnerSingle": "Podle {preset}: vede {winner} ({score}/5)",
-    "customWinnerTie": "Podle {preset}: vedoucí modely mají shodné skóre ({score})"
+    "customWinnerTie": "Podle {preset}: vedoucí modely mají shodné skóre ({score})",
+    "catRealEstateProjects": "Realitní projekty",
+    "catRealEstateProjectsUnit": "projektů",
+    "catRealEstateDevelopers": "Realitní developeři",
+    "catRealEstateDevelopersUnit": "developerů",
+    "catRealEstateContractors": "Stavební dodavatelé",
+    "catRealEstateContractorsUnit": "dodavatelů",
+    "catPropertyManagement": "Správa nemovitostí",
+    "catPropertyManagementUnit": "správců"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Hodnocení kritérií od recenzentů nebo expertů",
@@ -655,7 +671,15 @@
     "normalizedWeightsPrefix": "Normalizované váhy (100 %):",
     "officialRateScoreLabel": "Oficiální skóre Rate.vn",
     "yourCustomScoreLabel": "Vaše vlastní skóre",
-    "officialScoreKeepNote": "Oficiální skóre Rate.vn zůstává na každém řádku beze změny."
+    "officialScoreKeepNote": "Oficiální skóre Rate.vn zůstává na každém řádku beze změny.",
+    "catRealEstateProjects": "Realitní projekty",
+    "catRealEstateDevelopers": "Realitní developeři",
+    "catRealEstateContractors": "Stavební dodavatelé",
+    "catPropertyManagement": "Správa nemovitostí",
+    "tabRealEstateProjects": "Realitní projekty",
+    "tabRealEstateDevelopers": "Developeři",
+    "tabRealEstateContractors": "Dodavatelé",
+    "tabPropertyManagement": "Správa nemovitostí"
   },
   "reviews": {
     "reviewsShowMore": "Zobrazit {count, plural, one {# další recenzi} few {# další recenze} other {# dalších recenzí}}",
@@ -933,7 +957,25 @@
     "deleteSuccessNotice": "Vaše recenze byla smazána.",
     "errReviewNotFound": "Recenze nebyla nalezena nebo již byla smazána.",
     "errEditFailed": "Recenzi se nyní nepodařilo upravit. Zkuste to prosím později.",
-    "errDeleteFailed": "Recenzi se nyní nepodařilo smazat. Zkuste to prosím později."
+    "errDeleteFailed": "Recenzi se nyní nepodařilo smazat. Zkuste to prosím později.",
+    "pointCrit_build_quality": "Kvalita stavby",
+    "pointCrit_legal_progress": "Právní stav a postup",
+    "pointCrit_amenities": "Vybavenost a prostředí",
+    "pointCrit_management_ops": "Správa a provoz",
+    "pointCrit_legal_track_record": "Právní historie",
+    "pointCrit_delivery_timeliness": "Dodržení termínů předání",
+    "pointCrit_handover_quality": "Kvalita předání",
+    "pointCrit_transparency": "Transparentnost",
+    "pointCrit_after_sales": "Poprodejní servis",
+    "pointCrit_structural_quality": "Kvalita konstrukce",
+    "pointCrit_schedule_adherence": "Dodržení harmonogramu",
+    "pointCrit_safety_compliance": "Bezpečnost práce",
+    "pointCrit_finishing_me": "Dokončení a TZB (M&E)",
+    "pointCrit_warranty": "Záruční servis",
+    "pointCrit_security_hygiene": "Bezpečnost a čistota",
+    "pointCrit_response_attitude": "Přístup a rychlost reakce",
+    "pointCrit_financial_transparency": "Finanční transparentnost",
+    "pointCrit_maintenance": "Technická údržba"
   },
   "watchlist": {
     "metaTitle": "Seznam hlídaných cen a upozornění na slevy | Rate.vn",
@@ -1500,7 +1542,7 @@
     "metaDescNoStock": "{name} ({brand}) teď žádný obchod nemá skladem. Podívejte se na historii cen, odhalte falešné slevy a čtěte skutečné recenze (falešné odfiltrovány) na Rate.vn.",
     "ogDescNoStock": "Teď jej žádný obchod nemá skladem. Podívejte se na standardizované parametry a graf historie cen.",
     "ogTitle": "{name} - Parametry a skutečná historie cen | Rate.vn",
-    "ogDesc": "Nejlepší cena od {minPrice}\u00a0₫. Prohlédněte si standardizované parametry a graf historie cen.",
+    "ogDesc": "Nejlepší cena od {minPrice} ₫. Prohlédněte si standardizované parametry a graf historie cen.",
     "ogDescCurrency": "Nejlepší cena od {minPrice}. Prohlédněte si standardizované parametry a graf historie cen.",
     "breadcrumbHome": "Domů",
     "noProductImage": "Obrázek produktu není k dispozici",
@@ -1661,7 +1703,7 @@
     "valueCalcCardValueScoreTitle": "Skóre cena/výkon a úspora mezi e-shopy",
     "valueCalcSpreadSavingsSub": "Rozdíl mezi e-shopy: {amount} ₫",
     "valueCalcUniformPriceSub": "Jednotná cena napříč prodejci",
-    "effToggle": "Čistá cena a splátky 0\u00a0%",
+    "effToggle": "Čistá cena a splátky 0 %",
     "effBase": "Cena nabídky",
     "effDisc": "Sleva",
     "effCap": "Max. limit",
@@ -1754,7 +1796,30 @@
     "priceHistoryMdColOriginalPrice": "Původní cena (VND)",
     "priceHistoryMdColMedian90d": "90d medián (VND)",
     "priceHistoryMdColLow90d": "90d minimum (VND)",
-    "priceHistoryMdColVerdict": "Verdikt ceny"
+    "priceHistoryMdColVerdict": "Verdikt ceny",
+    "jumpNavOrgProfile": "Profil",
+    "jumpNavRelatedPortfolio": "Propojené projekty ({count})",
+    "orgFoundedPrefix": "Založeno",
+    "orgOfficialWebsiteLink": "Oficiální web",
+    "relatedEntitiesHeading": "Partneři a propojené subjekty",
+    "relatedForward_developed_by": "Developer",
+    "relatedForward_built_by": "Hlavní dodavatel stavby",
+    "relatedForward_managed_by": "Správa nemovitostí",
+    "relatedForward_issued_by": "Vydavatel",
+    "relatedForward_part_of_chain": "Součást sítě",
+    "relatedForward_made_by": "Výrobce",
+    "relatedReverse_developed_by": "Realizované projekty",
+    "relatedReverse_built_by": "Postavené projekty",
+    "relatedReverse_managed_by": "Spravované nemovitosti",
+    "relatedReverse_issued_by": "Vydané produkty",
+    "relatedReverse_part_of_chain": "Pobočky sítě",
+    "relatedReverse_made_by": "Produkty značky",
+    "relatedTrackRecordEyebrow": "Přehled realizací",
+    "relatedTrackRecordHeading": "Projekty propojené s {name}",
+    "relatedKpiCountLabel": "Propojené projekty",
+    "relatedKpiAvgExpertLabel": "Průměr expertů",
+    "relatedKpiAvgUserLabel": "Průměr uživatelů",
+    "relatedKpiReviewsLabel": "Ověřené recenze"
   },
   "homePage": {
     "catDescSmartphones": "Filtrovat podle čipsetu, RAM/ROM, obnovovací frekvence Hz, baterie mAh a nabíjení W",
@@ -1839,7 +1904,11 @@
     "authenticBadge": "Autentická recenze",
     "starsAria": "{count} z 5 hvězdiček",
     "reviewRiskNoData": "Nedostatek dat",
-    "reviewRiskNoReviews": "Zatím žádné recenze k analýze"
+    "reviewRiskNoReviews": "Zatím žádné recenze k analýze",
+    "catDescRealEstateProjects": "Hodnocení bytových a rezidenčních projektů podle kvality stavby, právního stavu a developera",
+    "catDescRealEstateDevelopers": "Žebříček developerů podle právní historie, termínů předání a kvality realizací",
+    "catDescRealEstateContractors": "Hodnocení stavebních firem podle konstrukce, harmonogramu, bezpečnosti a záruky",
+    "catDescPropertyManagement": "Hodnocení správců budov podle bezpečnosti, transparentnosti fondu oprav a údržby"
   },
   "developers": {
     "seoTitle": "Dokumentace REST API v1 pro vývojáře | Rate.vn",
@@ -2302,6 +2371,26 @@
         "titleCount": "Porovnání tarifů VPS a hostingu ({count, plural, one {# tarif} few {# tarify} other {# tarifů}}) | Rate.vn",
         "titleDefault": "Porovnání tarifů VPS a hostingu, dostupnosti a měsíčních cen | Rate.vn",
         "description": "Porovnejte tarify VPS a hostingu podle výkonu, dostupnosti, rychlosti sítě a NVMe SSD, technické podpory a měsíční ceny na Rate.vn."
+      },
+      "real-estate-projects": {
+        "titleCount": "Recenze realitních projektů ({count, plural, one {# projekt} few {# projekty} other {# projektů}}) | Rate.vn",
+        "titleDefault": "Recenze realitních projektů, právní stav a kvalita stavby | Rate.vn",
+        "description": "Srovnejte bytové a rezidenční projekty podle kvality stavby, právního stavu, vybavenosti a developera na Rate.vn."
+      },
+      "real-estate-developers": {
+        "titleCount": "Žebříček realitních developerů ({count, plural, one {# developer} few {# developeři} other {# developerů}}) | Rate.vn",
+        "titleDefault": "Žebříček realitních developerů ve Vietnamu | Rate.vn",
+        "description": "Hodnocení realitních developerů podle právní historie, včasnosti předání, kvality a portfolia projektů na Rate.vn."
+      },
+      "real-estate-contractors": {
+        "titleCount": "Recenze stavebních firem ({count, plural, one {# dodavatel} few {# dodavatelé} other {# dodavatelů}}) | Rate.vn",
+        "titleDefault": "Recenze stavebních dodavatelů ve Vietnamu | Rate.vn",
+        "description": "Srovnejte stavební dodavatele podle kvality konstrukce, dodržení termínů, bezpečnosti a dokončených staveb na Rate.vn."
+      },
+      "property-management": {
+        "titleCount": "Recenze správců nemovitostí ({count, plural, one {# správce} few {# správci} other {# správců}}) | Rate.vn",
+        "titleDefault": "Recenze společností pro správu nemovitostí | Rate.vn",
+        "description": "Srovnejte správce bytových domů podle bezpečnosti, čistoty, finanční transparentnosti a technické údržby na Rate.vn."
       }
     },
     "sortOptions": {
@@ -2677,6 +2766,35 @@
           "over-600k": "Nad 600K/měs."
         },
         "features": {}
+      },
+      "directoryOrganizations": "Organizace",
+      "real-estate-projects": {
+        "title": "Realitní projekty",
+        "subtitle": "Hodnocení rezidenčních projektů podle kvality stavby, právního stavu, postupu a partnerů",
+        "searchPlaceholder": "Hledat podle názvu projektu, čtvrti nebo developera...",
+        "presets": {},
+        "features": {}
+      },
+      "real-estate-developers": {
+        "title": "Realitní developeři",
+        "subtitle": "Hodnocení developerů podle právní historie, termínů předání, kvality a poprodejního servisu",
+        "searchPlaceholder": "Hledat podle názvu developera nebo symbolu...",
+        "presets": {},
+        "features": {}
+      },
+      "real-estate-contractors": {
+        "title": "Stavební dodavatelé",
+        "subtitle": "Hodnocení stavebních firem podle kvality konstrukce, harmonogramu, bezpečnosti a záruky",
+        "searchPlaceholder": "Hledat podle názvu stavební firmy...",
+        "presets": {},
+        "features": {}
+      },
+      "property-management": {
+        "title": "Správa nemovitostí",
+        "subtitle": "Hodnocení správců budov podle bezpečnosti, transparentnosti a technické údržby",
+        "searchPlaceholder": "Hledat podle názvu správce nemovitostí...",
+        "presets": {},
+        "features": {}
       }
     },
     "page": {
@@ -2767,7 +2885,14 @@
       "minPriceAria": "Minimální cena",
       "maxPriceAria": "Maximální cena",
       "closeAria": "Zavřít filtry",
-      "priceMillionUnit": "M VND"
+      "priceMillionUnit": "M VND",
+      "organizationHeader": "Organizace",
+      "rel_developed_by": "Developer",
+      "rel_built_by": "Hlavní dodavatel",
+      "rel_managed_by": "Správa nemovitostí",
+      "rel_issued_by": "Vydavatel",
+      "rel_part_of_chain": "Síť",
+      "rel_made_by": "Výrobce"
     }
   },
   "heroSearch": {
