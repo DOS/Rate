@@ -298,7 +298,22 @@ function main() {
     [
       'deals.showingCount',
       { visible: 1, count: 1 },
-      'Showing 1 of 1 device within your budget',
+      'Showing 1 of 1 product within your budget',
+    ],
+    [
+      'deals.showingCount',
+      { visible: 2, count: 5 },
+      'Showing 2 of 5 products within your budget',
+    ],
+    [
+      'deals.dealsMdHeader',
+      { count: 1 },
+      '### 💎 Top checked deals (1 product) - Rate.vn',
+    ],
+    [
+      'deals.spreadLeadersHeader',
+      { count: 3 },
+      'Largest price gaps between stores (3 products)',
     ],
     [
       'homePage.radarHomeAnalyzed',
@@ -437,6 +452,142 @@ function main() {
       { count: 1 } as never
     ).startsWith('(1 ')
   );
+
+  // Czech ICU plurals for generalized deals keys (DOS/Rate#2077)
+  const dealsCsCases: Array<[string, Record<string, number | string>, string]> =
+    [
+      [
+        'deals.showingCount',
+        { visible: 1, count: 1 },
+        'Zobrazeno 1 z 1 produktu v rámci rozpočtu',
+      ],
+      [
+        'deals.showingCount',
+        { visible: 2, count: 4 },
+        'Zobrazeno 2 z 4 produktů v rámci rozpočtu',
+      ],
+      [
+        'deals.dealsMdHeader',
+        { count: 1 },
+        '### 💎 Nejlepší ověřené nabídky (1 produkt) - Rate.vn',
+      ],
+      [
+        'deals.dealsMdHeader',
+        { count: 3 },
+        '### 💎 Nejlepší ověřené nabídky (3 produkty) - Rate.vn',
+      ],
+      [
+        'deals.dealsMdHeader',
+        { count: 5 },
+        '### 💎 Nejlepší ověřené nabídky (5 produktů) - Rate.vn',
+      ],
+      [
+        'deals.spreadLeadersHeader',
+        { count: 2 },
+        'Největší cenové rozdíly mezi obchody (2 produkty)',
+      ],
+      [
+        'deals.spreadLeadersHeader',
+        { count: 6 },
+        'Největší cenové rozdíly mezi obchody (6 produktů)',
+      ],
+    ];
+  for (const [key, values, expected] of dealsCsCases) {
+    assert.equal(
+      cs(key as never, values as never),
+      expected,
+      `cs ${key} ${JSON.stringify(values)}`
+    );
+  }
+
+  // Key parity and legacy-copy regression guards across vi/en/cs (DOS/Rate#2077)
+  const enMessages = read('en');
+  const csMessages = read('cs');
+  const guardedPaths: ReadonlyArray<readonly [string, string]> = [
+    ['compare', 'compareMetaDefaultTitle'],
+    ['compare', 'pageEyebrow'],
+    ['compare', 'pageSubtitle'],
+    ['compare', 'swapDevicesTitle'],
+    ['compare', 'mdLeadingDevice'],
+    ['compare', 'selectDeviceAAria'],
+    ['compare', 'selectDeviceBAria'],
+    ['compare', 'categoryLockLabel'],
+    ['compare', 'maxDevicesPlaceholder'],
+    ['compare', 'quickToggleLimitTitle'],
+    ['compare', 'quickToggleLimitBtn'],
+    ['compare', 'trayTitle'],
+    ['compare', 'trayCompareNow'],
+    ['leaderboard', 'metaTitle'],
+    ['leaderboard', 'kicker'],
+    ['leaderboard', 'title'],
+    ['leaderboard', 'compareCta'],
+    ['leaderboard', 'statProducts'],
+    ['leaderboard', 'searchPlaceholder'],
+    ['leaderboard', 'quick1v1PickerLabel'],
+    ['leaderboard', 'selectDeviceAAria'],
+    ['leaderboard', 'selectDeviceBAria'],
+    ['leaderboard', 'showdownsHeading'],
+    ['deals', 'catAll'],
+    ['deals', 'metaTitle'],
+    ['deals', 'metaDescription'],
+    ['deals', 'pageSubtitle'],
+    ['deals', 'radarMdGenuineTableHead'],
+    ['deals', 'radarMdFakeTableHead'],
+    ['deals', 'radarMdSpreadTableHead'],
+    ['deals', 'dealsMdHeader'],
+    ['deals', 'dealsMdTableHead'],
+    ['deals', 'showingCount'],
+    ['deals', 'spreadLeadersHeader'],
+    ['deals', 'emptyBudgetText'],
+    ['deals', 'searchPlaceholder'],
+    ['deals', 'campaignAll'],
+    ['deals', 'campaignEmptyGenuine'],
+    ['deals', 'campaignResetBtn'],
+    ['inspect', 'subtitle'],
+    ['inspect', 'inputPlaceholder'],
+    ['inspect', 'inputAria'],
+    ['inspect', 'offersTableTitle'],
+    ['inspect', 'notFoundDesc'],
+    ['inspect', 'omnibusScopeProduct'],
+    ['merchants', 'mdProductsLine'],
+    ['productDetail', 'shareAuditMdTitle'],
+  ];
+
+  const legacyRe =
+    /5 ngành hàng|All 5 Categories|Všech 5 kategorií|chip xử lý|thiết bị|\bdevice\b|\bdevices\b|zařízení|[\u2014\u2013]/i;
+  const extractPlaceholders = (text: string): string[] =>
+    [...text.matchAll(/\{(\w+)[,}]/g)].map((m) => m[1]!).sort();
+
+  assert.equal(viMessages.deals.catAll, 'Tất cả ngành hàng');
+  assert.equal(enMessages.deals.catAll, 'All categories');
+  assert.equal(csMessages.deals.catAll, 'Všechny kategorie');
+
+  for (const [ns, key] of guardedPaths) {
+    const viVal = viMessages[ns]?.[key];
+    const enVal = enMessages[ns]?.[key];
+    const csVal = csMessages[ns]?.[key];
+    assert.equal(typeof viVal, 'string', `missing vi.${ns}.${key}`);
+    assert.equal(typeof enVal, 'string', `missing en.${ns}.${key}`);
+    assert.equal(typeof csVal, 'string', `missing cs.${ns}.${key}`);
+    assert.ok(viVal.trim().length > 0, `empty vi.${ns}.${key}`);
+    assert.ok(enVal.trim().length > 0, `empty en.${ns}.${key}`);
+    assert.ok(csVal.trim().length > 0, `empty cs.${ns}.${key}`);
+
+    assert.doesNotMatch(viVal, legacyRe, `vi.${ns}.${key} regressed: ${viVal}`);
+    assert.doesNotMatch(enVal, legacyRe, `en.${ns}.${key} regressed: ${enVal}`);
+    assert.doesNotMatch(csVal, legacyRe, `cs.${ns}.${key} regressed: ${csVal}`);
+
+    assert.deepEqual(
+      extractPlaceholders(viVal),
+      extractPlaceholders(enVal),
+      `placeholder parity vi vs en for ${ns}.${key}`
+    );
+    assert.deepEqual(
+      extractPlaceholders(csVal),
+      extractPlaceholders(enVal),
+      `placeholder parity cs vs en for ${ns}.${key}`
+    );
+  }
 
   console.warn('  ✅ Count phrases agree with the number in cs and en (#1370)');
 }
