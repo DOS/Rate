@@ -76,8 +76,9 @@ describe('Wave E6 shared-data, category sets, and AI guard contracts', () => {
       assert.equal(SIZELESS_CATEGORY_SLUGS.has(slug), true);
       assert.equal(WAVE_E_CATEGORY_SLUGS.has(slug), true);
       assert.ok(WAVE_E_ALL_CATEGORY_SLUGS.includes(slug));
-      // Monitors and cameras were rebuilt at v7 (DOS/Rate#2065); v6 stays readable.
-      assert.equal(getRatingCriteriaVersion(slug), slug === 'vps-hosting' ? 6 : 7);
+      // Monitors and cameras were rebuilt at v7 (DOS/Rate#2065) and vps-hosting
+      // at v8 (DOS/Rate#2070); v6 stays readable.
+      assert.equal(getRatingCriteriaVersion(slug), slug === 'vps-hosting' ? 8 : 7);
       assert.equal(getRatingCriteria(slug, 6).length, 5);
     }
 

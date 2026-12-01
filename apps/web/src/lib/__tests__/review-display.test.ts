@@ -742,9 +742,9 @@ function main() {
 
     for (const cat of RATING_CRITERIA_CATEGORIES) {
       const expectedCriteria = getRatingCriteria(cat);
-      const csFormHtml = renderFormV2('cs', cat);
-      const enFormHtml = renderFormV2('en', cat);
-      const viFormHtml = renderFormV2('vi', cat);
+      const csFormHtml = renderFormV2('cs', cat).replaceAll('&amp;', '&');
+      const enFormHtml = renderFormV2('en', cat).replaceAll('&amp;', '&');
+      const viFormHtml = renderFormV2('vi', cat).replaceAll('&amp;', '&');
       for (const crit of expectedCriteria) {
         assert.ok(
           csFormHtml.includes(crit.label.cs),
@@ -1219,7 +1219,7 @@ function main() {
   );
   assert.match(
     enServicesDirectHtml,
-    /data-testid="review-criterion-badge-price"[^>]*>\s*<span class="rate-rv-inline-label">Price<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">5\.0<\/strong><\/span>/
+    /data-testid="review-criterion-badge-price"[^>]*>\s*<span class="rate-rv-inline-label">Pricing &amp; transparency<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">5\.0<\/strong><\/span>/
   );
 
   try {

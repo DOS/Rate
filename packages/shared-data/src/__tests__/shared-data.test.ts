@@ -1876,7 +1876,7 @@ function testRatingCriteriaAndReviewForm(): void {
     'calls:10:multimedia:0',
     'value:15:-:1',
   ]);
-  assert.deepEqual(snap('services'), [
+  assert.deepEqual(snap('services', 1), [
     'service_quality:35:-:0',
     'price:25:-:1',
     'attitude:20:-:0',
@@ -1920,7 +1920,7 @@ function testRatingCriteriaAndReviewForm(): void {
   );
   assert.equal(rules.getRatingCriterionLabel(sampleCrit, ''), 'Hiệu năng');
   assert.equal(rules.getRatingCriterionLabel(sampleCrit, '   '), 'Hiệu năng');
-  assert.equal(rules.RATING_CRITERION_KEYS.length, 50);
+  assert.equal(rules.RATING_CRITERION_KEYS.length, 53);
   for (const key of rules.RATING_CRITERION_KEYS) {
     assert.equal(rules.isRatingCriterionKey(key), true, key);
   }
@@ -3727,23 +3727,25 @@ function testWaveE1E2Readiness(): void {
     },
   };
 
-  for (const slug of ['smartwatches', 'services', 'unknown-category', null]) {
+  for (const slug of ['smartwatches', 'unknown-category', null]) {
     assert.equal(
       rules.getRatingCriteriaVersion(slug),
       1,
       `Expected v1 for ${String(slug)}`
     );
   }
+  assert.equal(rules.getRatingCriteriaVersion('services'), 8);
 
   for (const [slug, weights] of Object.entries(expectedWeights)) {
-    // TVs were rebuilt at v7 (DOS/Rate#2065); their v2 list is kept for old reviews.
+    // TVs were rebuilt at v7 (DOS/Rate#2065) and the remaining E1/E2 categories
+    // at v8 (DOS/Rate#2070); their v2 lists are kept for old reviews.
     assert.equal(
       rules.getRatingCriteriaVersion(slug),
-      slug === 'tvs' ? 7 : 2,
-      `Expected v2 (v7 for tvs) for ${slug}`
+      slug === 'tvs' ? 7 : 8,
+      `Expected v8 (v7 for tvs) for ${slug}`
     );
     assert.equal(rules.hasRatingCriteria(slug), true);
-    const list = rules.getRatingCriteria(slug);
+    const list = rules.getRatingCriteria(slug, slug === 'tvs' ? 7 : 2);
     const sum = list.reduce((acc, item) => acc + item.weight, 0);
     assert.equal(sum, 100, `Expected sum 100 for ${slug}`);
     const requiredList = list.filter((item) => item.required);
@@ -3962,21 +3964,21 @@ function testWaveE5Readiness(): void {
     'dental-clinics',
     'gyms-fitness',
   ]);
-  const snap = (slug: string) =>
+  const snap = (slug: string, version?: number) =>
     rules
-      .getRatingCriteria(slug)
+      .getRatingCriteria(slug, version)
       .map(
         (cr) =>
           `${cr.key}:${cr.weight}:${cr.specGroup ?? '-'}:${cr.required ? 1 : 0}`
       );
-  assert.deepEqual(snap('dental-clinics'), [
+  assert.deepEqual(snap('dental-clinics', 4), [
     'service_quality:30:-:0',
     'hygiene:25:-:0',
     'service_attitude:20:-:0',
     'price:15:-:1',
     'location:10:-:0',
   ]);
-  assert.deepEqual(snap('gyms-fitness'), [
+  assert.deepEqual(snap('gyms-fitness', 4), [
     'quality:30:-:0',
     'hygiene:20:-:0',
     'service_attitude:15:-:0',
@@ -3984,8 +3986,9 @@ function testWaveE5Readiness(): void {
     'value:20:-:1',
   ]);
   for (const slug of ['dental-clinics', 'gyms-fitness']) {
-    assert.equal(rules.getRatingCriteriaVersion(slug), 4, slug);
-    assert.equal(rules.getRatingCriteriaVersion(` ${slug.toUpperCase()} `), 4);
+    assert.equal(rules.getRatingCriteriaVersion(slug), 8, slug);
+    assert.equal(rules.getRatingCriteriaVersion(` ${slug.toUpperCase()} `), 8);
+    assert.deepEqual(rules.getRatingCriteriaVersions(slug), [4, 8]);
     assert.equal(rules.hasRatingCriteria(slug), true);
     assert.equal(rules.V3_RATING_CRITERIA_CATEGORIES.has(slug), false);
     assert.ok(rules.RATING_CRITERIA_ALL_CATEGORIES.includes(slug));
@@ -4014,7 +4017,7 @@ function testWaveE5Readiness(): void {
     );
   }
   // Existing versions stay pinned.
-  assert.equal(rules.getRatingCriteriaVersion('cafes'), 3);
+  assert.equal(rules.getRatingCriteriaVersion('cafes'), 8);
   assert.equal(rules.getRatingCriteriaVersion('tvs'), 7);
   assert.equal(rules.getRatingCriteriaVersion('smartphones'), 7);
   assert.equal(rules.getRatingCriteriaVersion('smartwatches'), 1);
@@ -4102,28 +4105,28 @@ function testWaveE5Phase2Readiness(): void {
     'english-centers',
     'spas-aesthetics',
   ]);
-  const snap = (slug: string) =>
+  const snap = (slug: string, version?: number) =>
     rules
-      .getRatingCriteria(slug)
+      .getRatingCriteria(slug, version)
       .map(
         (cr) =>
           `${cr.key}:${cr.weight}:${cr.specGroup ?? '-'}:${cr.required ? 1 : 0}`
       );
-  assert.deepEqual(snap('spas-aesthetics'), [
+  assert.deepEqual(snap('spas-aesthetics', 5), [
     'service_quality:30:-:0',
     'hygiene:25:-:0',
     'service_attitude:20:-:0',
     'price:15:-:1',
     'ambiance:10:-:0',
   ]);
-  assert.deepEqual(snap('english-centers'), [
+  assert.deepEqual(snap('english-centers', 5), [
     'service_quality:35:-:0',
     'service_attitude:20:-:0',
     'quality:15:-:0',
     'location:10:-:0',
     'value:20:-:1',
   ]);
-  assert.deepEqual(snap('credit-cards'), [
+  assert.deepEqual(snap('credit-cards', 5), [
     'features:30:-:0',
     'price:25:-:1',
     'service_quality:20:-:0',
@@ -4131,12 +4134,12 @@ function testWaveE5Phase2Readiness(): void {
     'ease_of_use:10:-:0',
   ]);
 
-  // Verify exact vi/en/cs labels for all 15 v5 criteria.
-  const labels = (slug: string) =>
+  // Verify exact vi/en/cs labels for all 15 v5 criteria (kept in history).
+  const labels = (slug: string, version?: number) =>
     rules
-      .getRatingCriteria(slug)
+      .getRatingCriteria(slug, version)
       .map((cr) => [cr.key, cr.label.vi, cr.label.en, cr.label.cs]);
-  assert.deepEqual(labels('spas-aesthetics'), [
+  assert.deepEqual(labels('spas-aesthetics', 5), [
     [
       'service_quality',
       'Hiệu quả & tay nghề',
@@ -4163,7 +4166,7 @@ function testWaveE5Phase2Readiness(): void {
       'Prostředí a pohodlí',
     ],
   ]);
-  assert.deepEqual(labels('english-centers'), [
+  assert.deepEqual(labels('english-centers', 5), [
     [
       'service_quality',
       'Chất lượng giảng dạy',
@@ -4185,7 +4188,7 @@ function testWaveE5Phase2Readiness(): void {
     ['location', 'Vị trí & lịch học', 'Location & schedule', 'Poloha a rozvrh'],
     ['value', 'Học phí xứng đáng', 'Value for tuition', 'Poměr ceny a přínosu'],
   ]);
-  assert.deepEqual(labels('credit-cards'), [
+  assert.deepEqual(labels('credit-cards', 5), [
     [
       'features',
       'Hoàn tiền & ưu đãi',
@@ -4219,14 +4222,15 @@ function testWaveE5Phase2Readiness(): void {
   ]);
 
   for (const slug of ['spas-aesthetics', 'english-centers', 'credit-cards']) {
-    assert.equal(rules.getRatingCriteriaVersion(slug), 5, slug);
-    assert.equal(rules.getRatingCriteriaVersion(` ${slug.toUpperCase()} `), 5);
+    assert.equal(rules.getRatingCriteriaVersion(slug), 8, slug);
+    assert.equal(rules.getRatingCriteriaVersion(` ${slug.toUpperCase()} `), 8);
+    assert.deepEqual(rules.getRatingCriteriaVersions(slug), [5, 8]);
     assert.equal(rules.hasRatingCriteria(slug), true);
     assert.equal(rules.V4_RATING_CRITERIA_CATEGORIES.has(slug), false);
     assert.equal(rules.V3_RATING_CRITERIA_CATEGORIES.has(slug), false);
     assert.ok(rules.RATING_CRITERIA_ALL_CATEGORIES.includes(slug));
     assert.equal(rules.RATING_CRITERIA_CATEGORIES.includes(slug), false);
-    const list = rules.getRatingCriteria(slug);
+    const list = rules.getRatingCriteria(slug, 5);
     assert.equal(
       list.reduce((acc, cr) => acc + cr.weight, 0),
       100,
@@ -4242,7 +4246,9 @@ function testWaveE5Phase2Readiness(): void {
     assert.equal(presets[0]!.id, 'default');
     assert.deepEqual(
       presets[0]!.weights,
-      Object.fromEntries(list.map((cr) => [cr.key, cr.weight]))
+      Object.fromEntries(
+        rules.getRatingCriteria(slug).map((cr) => [cr.key, cr.weight])
+      )
     );
     assert.deepEqual(rules.mapLegacyCriteriaRatings(slug, { value: 5 }), {});
     const tmpl = rules.getCategorySpecTemplate(slug);
@@ -4260,10 +4266,10 @@ function testWaveE5Phase2Readiness(): void {
     );
   }
   // Existing versions stay pinned.
-  assert.equal(rules.getRatingCriteriaVersion('dental-clinics'), 4);
-  assert.equal(rules.getRatingCriteriaVersion('gyms-fitness'), 4);
-  assert.equal(rules.getRatingCriteriaVersion('cafes'), 3);
-  assert.equal(rules.getRatingCriteriaVersion('bank-savings'), 2);
+  assert.equal(rules.getRatingCriteriaVersion('dental-clinics'), 8);
+  assert.equal(rules.getRatingCriteriaVersion('gyms-fitness'), 8);
+  assert.equal(rules.getRatingCriteriaVersion('cafes'), 8);
+  assert.equal(rules.getRatingCriteriaVersion('bank-savings'), 8);
   assert.equal(rules.getRatingCriteriaVersion('smartphones'), 7);
 
   // Wave E5 Phase 2 extra keywords land on the right criterion and never leak.
@@ -4295,9 +4301,17 @@ function testWaveE5Phase2Readiness(): void {
     rules.assignPointCriterion(
       'english-centers',
       null,
-      'Lộ trình học IELTS rõ ràng tiến bộ nhanh'
+      'Lộ trình giảng dạy phát âm rất chuẩn'
     ),
     'service_quality'
+  );
+  assert.equal(
+    rules.assignPointCriterion(
+      'english-centers',
+      null,
+      'Sau khóa học tiến bộ rõ rệt đạt đầu ra IELTS'
+    ),
+    'effectiveness'
   );
   assert.equal(
     rules.assignPointCriterion(
@@ -4327,7 +4341,15 @@ function testWaveE5Phase2Readiness(): void {
     rules.assignPointCriterion(
       'credit-cards',
       null,
-      'Hoàn tiền siêu thị 5% nhiều ưu đãi'
+      'Hoàn tiền siêu thị 5% tích điểm nhanh'
+    ),
+    'rewards'
+  );
+  assert.equal(
+    rules.assignPointCriterion(
+      'credit-cards',
+      null,
+      'Phòng chờ sân bay và bảo hiểm du lịch'
     ),
     'features'
   );
@@ -4343,9 +4365,9 @@ function testWaveE5Phase2Readiness(): void {
     rules.assignPointCriterion(
       'credit-cards',
       null,
-      'Duyệt thẻ online mở thẻ rất gọn'
+      'Tổng đài hỗ trợ khiếu nại nhanh'
     ),
-    'speed'
+    'service_quality'
   );
   assert.equal(
     rules.assignPointCriterion(
@@ -4403,7 +4425,7 @@ function testWaveE5Phase2Readiness(): void {
 
 function testWaveE3E4Readiness(): void {
   assert.equal(rules.RATING_CRITERIA_V3_VERSION, 3);
-  assert.equal(rules.RATING_CRITERION_KEYS.length, 50);
+  assert.equal(rules.RATING_CRITERION_KEYS.length, 53);
   const expectedV3Slugs = [
     'supplements',
     'cosmetics',
@@ -4473,11 +4495,12 @@ function testWaveE3E4Readiness(): void {
   for (const [slug, weights] of Object.entries(expectedV3Weights)) {
     assert.equal(
       rules.getRatingCriteriaVersion(slug),
-      3,
-      `Expected v3 for ${slug}`
+      8,
+      `Expected v8 for ${slug}`
     );
+    assert.deepEqual(rules.getRatingCriteriaVersions(slug), [3, 8]);
     assert.equal(rules.hasRatingCriteria(slug), true);
-    const list = rules.getRatingCriteria(slug);
+    const list = rules.getRatingCriteria(slug, 3);
     assert.equal(
       list.reduce((acc, item) => acc + item.weight, 0),
       100,
@@ -5032,9 +5055,172 @@ function main(): void {
   );
   testElectronicsCriteriaV7();
   console.log(
-    '  ✅ [21/21] Electronics criteria v7 from common review-site criteria, versioned lookup for older reviews (DOS/Rate#2065) verified'
+    '  ✅ [21/22] Electronics criteria v7 from common review-site criteria, versioned lookup for older reviews (DOS/Rate#2065) verified'
+  );
+  testNonElectronicsCriteriaV8();
+  console.log(
+    '  ✅ [22/22] Non-electronics criteria v8 from common review-site criteria, versioned lookup for older reviews (DOS/Rate#2070) verified'
   );
   console.log('🎉 All @repo/shared-data tests passed!');
+}
+
+function testNonElectronicsCriteriaV8(): void {
+  assert.equal(rules.RATING_CRITERIA_V8_VERSION, 8);
+  const rebuilt = [
+    'air-conditioners',
+    'air-purifiers',
+    'bank-savings',
+    'cafes',
+    'cosmetics',
+    'credit-cards',
+    'dental-clinics',
+    'english-centers',
+    'gyms-fitness',
+    'homestays',
+    'hotels',
+    'internet-telecom',
+    'mother-baby',
+    'refrigerators',
+    'restaurants',
+    'services',
+    'spas-aesthetics',
+    'supplements',
+    'vps-hosting',
+    'washing-machines',
+  ];
+  assert.deepEqual([...rules.V8_RATING_CRITERIA_CATEGORIES].sort(), rebuilt);
+  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 28);
+
+  const expectedPrevVersion: Record<string, number> = {
+    services: 1,
+    'air-conditioners': 2,
+    refrigerators: 2,
+    'washing-machines': 2,
+    'air-purifiers': 2,
+    'bank-savings': 2,
+    'internet-telecom': 2,
+    supplements: 3,
+    cosmetics: 3,
+    'mother-baby': 3,
+    restaurants: 3,
+    cafes: 3,
+    hotels: 3,
+    homestays: 3,
+    'dental-clinics': 4,
+    'gyms-fitness': 4,
+    'spas-aesthetics': 5,
+    'english-centers': 5,
+    'credit-cards': 5,
+    'vps-hosting': 6,
+  };
+
+  for (const slug of rebuilt) {
+    assert.equal(rules.getRatingCriteriaVersion(slug), 8, slug);
+    assert.equal(rules.getRatingCriteriaVersion(` ${slug.toUpperCase()} `), 8);
+    const list = rules.getRatingCriteria(slug);
+    assert.ok(list.length >= 4 && list.length <= 7, `${slug}: 4 to 7 criteria`);
+    assert.equal(
+      list.reduce((sum, cr) => sum + cr.weight, 0),
+      100,
+      slug
+    );
+    const req = list.filter((cr) => cr.required);
+    assert.equal(req.length, 1, slug);
+    assert.ok(
+      req[0]!.key === 'value' || req[0]!.key === 'price',
+      `${slug}: required key is value or price`
+    );
+    for (const cr of list) {
+      assert.ok(
+        cr.label.vi.trim() && cr.label.en.trim() && cr.label.cs.trim(),
+        `${slug}:${cr.key}`
+      );
+      for (const [loc, text] of Object.entries(cr.label)) {
+        assert.doesNotMatch(
+          text,
+          /[\u2013\u2014]/,
+          `${slug}:${cr.key}:${loc} must not contain en/em dashes`
+        );
+      }
+    }
+    assert.deepEqual(rules.getRatingCriteria(slug, 8), list);
+    assert.deepEqual(rules.getRatingCriteria(slug, null), list);
+    assert.deepEqual(rules.getRatingCriteria(slug, 99), list);
+    const prev = expectedPrevVersion[slug]!;
+    assert.deepEqual(rules.getRatingCriteriaVersions(slug), [prev, 8], slug);
+    const oldList = rules.getRatingCriteria(slug, prev);
+    assert.notDeepEqual(oldList, list, slug);
+    assert.equal(
+      oldList.reduce((sum, cr) => sum + cr.weight, 0),
+      100,
+      `${slug} v${prev}`
+    );
+    assert.equal(
+      oldList.filter((cr) => cr.required).length,
+      1,
+      `${slug} v${prev}`
+    );
+  }
+
+  for (const key of ['interest_rate', 'rewards', 'reliability']) {
+    assert.equal(rules.isRatingCriterionKey(key), true, key);
+  }
+
+  // Historical reviews resolve and score against their own criteria version.
+  const oldCard = { features: 5, speed: 4, price: 3 };
+  assert.deepEqual(
+    rules.validateCriteriaRatings('credit-cards', oldCard, 5),
+    []
+  );
+  assert.deepEqual(rules.validateCriteriaRatings('credit-cards', oldCard), [
+    { kind: 'unknown_key', key: 'speed' },
+    { kind: 'too_many_skipped', skipped: 3 },
+  ]);
+  // v5: (5*30 + 4*15 + 3*25) / 70 = 4.1; v8 ignores speed: (5*15 + 3*25) / 40 = 3.8
+  assert.equal(rules.weightedReviewStar('credit-cards', oldCard, 5), 4.1);
+  assert.equal(rules.weightedReviewStar('credit-cards', oldCard), 3.8);
+
+  // New keyword routing for v8 keys.
+  assert.equal(
+    rules.assignPointCriterion(
+      'bank-savings',
+      null,
+      'Lãi suất kỳ hạn 12 tháng rất cao'
+    ),
+    'interest_rate'
+  );
+  assert.equal(
+    rules.assignPointCriterion(
+      'internet-telecom',
+      null,
+      'Mạng chập chờn hay mất mạng tối'
+    ),
+    'reliability'
+  );
+  assert.equal(
+    rules.assignPointCriterion(
+      'supplements',
+      null,
+      'Sản phẩm tinh khiết đã kiểm định kim loại nặng'
+    ),
+    'safety'
+  );
+  assert.equal(
+    rules.assignPointCriterion(
+      'cosmetics',
+      null,
+      'Dịu nhẹ không gây kích ứng da'
+    ),
+    'tolerance'
+  );
+  assert.equal(
+    rules.assignPointCriterion(
+      'mother-baby',
+      null,
+      'Chất liệu êm ái thoáng khí cho bé'
+    ),
+    'comfort'
+  );
 }
 
 function testElectronicsCriteriaV7(): void {
@@ -5293,8 +5479,9 @@ function testWaveE6Readiness(): void {
   ]);
 
   for (const slug of ['monitors', 'cameras', 'vps-hosting']) {
-    // Monitors and cameras were rebuilt at v7 (DOS/Rate#2065); v6 stays readable.
-    const newest = slug === 'vps-hosting' ? 6 : 7;
+    // Monitors and cameras were rebuilt at v7 (DOS/Rate#2065) and vps-hosting
+    // at v8 (DOS/Rate#2070); v6 stays readable.
+    const newest = slug === 'vps-hosting' ? 8 : 7;
     assert.equal(rules.getRatingCriteriaVersion(slug), newest, slug);
     assert.equal(
       rules.getRatingCriteriaVersion(` ${slug.toUpperCase()} `),
@@ -5446,7 +5633,7 @@ function testWaveE6Readiness(): void {
       null,
       'Uptime ổn định, không downtime cả năm'
     ),
-    'performance'
+    'reliability'
   );
   assert.equal(
     rules.assignPointCriterion(
@@ -5454,7 +5641,7 @@ function testWaveE6Readiness(): void {
       null,
       'Băng thông quốc tế, SSD NVMe ping thấp'
     ),
-    'speed'
+    'performance'
   );
 
   // Explicit service Item/Variant key rules and ScrapedProductSchema overrides (DOS/Rate#2057).

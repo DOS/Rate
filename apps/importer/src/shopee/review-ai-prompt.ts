@@ -192,6 +192,9 @@ const CRITERION_HINTS: Readonly<Record<string, string>> = {
   response_time: 'thời gian phản hồi ms, tần số quét Hz, bóng mờ, độ trễ đầu vào khi chơi game',
   gaming: 'chơi game console/PC, độ trễ đầu vào, 120Hz, VRR, HDMI 2.1',
   video: 'chất lượng quay video, 4K, lấy nét khi quay, chống rung, âm thanh khi quay',
+  interest_rate: 'lãi suất tiết kiệm theo kỳ hạn, ưu đãi lãi suất, tiền lãi nhận được',
+  rewards: 'hoàn tiền cashback, tích điểm, đổi quà, dặm bay khi chi tiêu thẻ',
+  reliability: 'uptime, độ ổn định, ít mất mạng hay gián đoạn, bảo hành hậu mãi',
 };
 
 /**
@@ -204,31 +207,67 @@ const CATEGORY_CRITERION_HINTS: Readonly<Record<string, Readonly<Record<string, 
       'tay nghề bác sĩ, kết quả điều trị, tư vấn phác đồ (niềng, trám, nhổ, cạo vôi, implant)',
     hygiene: 'vô trùng dụng cụ, khử khuẩn, sạch sẽ phòng khám và ghế nha',
     service_attitude: 'thái độ bác sĩ, phụ tá và lễ tân, giải thích rõ ràng, nhẹ nhàng',
+    speed: 'đặt lịch hẹn, thời gian chờ khám, đúng giờ hay chờ lâu',
     price: 'chi phí điều trị, báo giá minh bạch, chi phí phát sinh',
     location: 'vị trí phòng khám, chỗ gửi xe, sự thuận tiện đi lại',
   },
   'gyms-fitness': {
-    quality: 'máy tập, thiết bị, lớp tập nhóm, không gian tập, phòng tắm và tủ đồ',
+    quality: 'máy tập, thiết bị, lớp tập nhóm, bảo trì máy móc',
     hygiene: 'vệ sinh máy tập, phòng tắm, phòng thay đồ, mùi',
     service_attitude: 'huấn luyện viên (PT), nhân viên, tư vấn, ép mua gói',
+    ambiance: 'không gian phòng tập, độ đông đúc giờ cao điểm, điều hòa, thoáng khí',
     location: 'vị trí phòng tập, chỗ gửi xe, sự thuận tiện đi lại',
-    value: 'giá gói tập, phí PT, đáng tiền so với chất lượng',
+    value: 'giá gói tập, phí PT, minh bạch hợp đồng và hủy gói, đáng tiền so với chất lượng',
   },
   'spas-aesthetics': {
     service_quality:
       'hiệu quả liệu trình, tay nghề kỹ thuật viên và bác sĩ da liễu, kết quả sau làm',
     hygiene: 'vô trùng dụng cụ, khăn ga sạch sẽ, an toàn da liễu, phòng trị liệu',
     service_attitude: 'thái độ tư vấn, mức độ tận tâm, có chèo kéo hay ép mua gói liệu trình không',
+    speed: 'đúng giờ hẹn, thời gian chờ đợi, làm đủ thời lượng không làm vội',
     price: 'bảng giá công khai, chi phí minh bạch, không phát sinh phụ phí',
     ambiance: 'không gian thư giãn, mùi tinh dầu, ánh sáng, độ riêng tư và yên tĩnh',
   },
   'english-centers': {
-    service_quality:
-      'chất lượng giảng dạy, lộ trình học, mức độ tiến bộ phát âm, giao tiếp và điểm IELTS/TOEIC',
+    service_quality: 'chất lượng giảng dạy, lộ trình học, phương pháp truyền đạt dễ hiểu',
+    effectiveness: 'mức độ tiến bộ phát âm, giao tiếp, phản xạ và điểm đầu ra IELTS/TOEIC',
     service_attitude: 'thái độ giáo viên bản ngữ, giáo viên Việt Nam, trợ giảng và bộ phận học vụ',
     quality: 'giáo trình, tài liệu học, sĩ số lớp, phòng học và trang thiết bị cơ sở vật chất',
     location: 'vị trí cơ sở, bãi gửi xe, lịch học và độ linh hoạt ca học',
     value: 'học phí có xứng đáng với chất lượng giảng dạy và cam kết đầu ra không',
+  },
+  'air-conditioners': {
+    ease_of_use: 'lắp đặt, điều khiển remote, kết nối app, vệ sinh lưới lọc',
+    features: 'đảo gió, khử ẩm, hẹn giờ, chế độ ngủ, tự vệ sinh dàn lạnh',
+  },
+  refrigerators: {
+    ease_of_use: 'dễ vệ sinh, bảng điều khiển, lấy nước ngoài, làm đá tự động',
+  },
+  'washing-machines': {
+    ease_of_use: 'dễ chọn chế độ giặt, bảng điều khiển, nạp đồ, lấy quần áo',
+    durability: 'độ bền lồng giặt và động cơ, bảo vệ sợi vải không xù hay rách',
+  },
+  cafes: {
+    ambiance: 'không gian, Wi-Fi, ổ cắm điện, chỗ ngồi làm việc hay trò chuyện, độ yên tĩnh',
+    location: 'vị trí quán, chỗ gửi xe, sự thuận tiện đi lại',
+  },
+  hotels: {
+    service: 'nhân viên lễ tân, phục vụ phòng, check-in và check-out',
+    features: 'tiện ích hồ bơi, phòng gym, ăn sáng, Wi-Fi miễn phí',
+  },
+  homestays: {
+    room_quality: 'chất lượng phòng, giường nệm, nội thất, cách âm và đúng như ảnh mô tả',
+    service: 'giao tiếp của chủ nhà, hướng dẫn check-in, hỗ trợ trong lúc lưu trú',
+  },
+  supplements: {
+    safety: 'độ tinh khiết, chứng nhận kiểm định, chính hãng, không tạp chất hay kim loại nặng',
+  },
+  cosmetics: {
+    tolerance: 'độ dịu nhẹ, không gây kích ứng, không nổi mụn hay cay mắt',
+    packaging: 'bao bì kín khí, vòi bơm, độ tiện và bảo quản hoạt chất',
+  },
+  'mother-baby': {
+    comfort: 'độ êm ái, thoáng khí, mềm mại và thoải mái cho bé khi dùng',
   },
   smartphones: {
     software: 'giao diện, cập nhật phần mềm lâu dài, ứng dụng hệ thống, quảng cáo trong máy',
@@ -429,9 +468,12 @@ Luật:
 
 ${placeExamples}`;
   }
-  const rule6 = E3_RETAIL_CATEGORY_SLUGS.has(categorySlug)
-    ? '6. Bỏ qua chuyện giao hàng của đơn vị vận chuyển, người bán, khuyến mãi, quà tặng, xu (chỉ xét bao bì của chính sản phẩm nếu thuộc tiêu chí packaging).'
-    : '6. Bỏ qua chuyện giao hàng, đóng gói, người bán, khuyến mãi, quà tặng, xu.';
+  const categoryCriteria = getRatingCriteria(categorySlug);
+  const hasPackagingCriterion = categoryCriteria.some(c => c.key === 'packaging');
+  const rule6 =
+    E3_RETAIL_CATEGORY_SLUGS.has(categorySlug) && hasPackagingCriterion
+      ? '6. Bỏ qua chuyện giao hàng của đơn vị vận chuyển, người bán, khuyến mãi, quà tặng, xu (chỉ xét bao bì của chính sản phẩm nếu thuộc tiêu chí packaging).'
+      : '6. Bỏ qua chuyện giao hàng, đóng gói, người bán, khuyến mãi, quà tặng, xu.';
   const examples = categorySlug === 'monitors' ? MONITOR_EXAMPLES : EXAMPLES;
   return `Bạn đọc review sản phẩm do người mua viết trên sàn thương mại điện tử và rút ra ưu điểm, nhược điểm của chính sản phẩm.
 

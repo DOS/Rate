@@ -295,6 +295,47 @@ function main() {
     oldCamera.dropped.map((d) => [d.key, d.star, d.label?.en, d.pros]),
     [['camera', 5, 'Image & video quality', ['Quay 4K nét']]]
   );
+  // Criteria v8 split-meaning keys (DOS/Rate#2070): bank-savings v2 `price`,
+  // credit-cards v5 `features`, and vps-hosting v6 `performance` drop cleanly.
+  const oldBank = splitEditCriteria(
+    'bank-savings',
+    { price: 4.5, service_quality: 4 },
+    { price: { pros: ['Lãi suất ổn'], cons: [] } },
+    2
+  );
+  assert.deepEqual(oldBank.ratings, { service_quality: 4 });
+  assert.deepEqual(
+    oldBank.dropped.map((d) => [d.key, d.star, d.label?.en, d.pros]),
+    [['price', 4.5, 'Rates and fees', ['Lãi suất ổn']]]
+  );
+  const oldCard = splitEditCriteria(
+    'credit-cards',
+    { features: 5, price: 4, speed: 4 },
+    {},
+    5
+  );
+  assert.deepEqual(oldCard.ratings, { price: 4 });
+  assert.deepEqual(
+    oldCard.dropped.map((d) => [d.key, d.star, d.label?.en]),
+    [
+      ['features', 5, 'Cashback & rewards'],
+      ['speed', 4, 'Approval & issuance speed'],
+    ]
+  );
+  const oldVps = splitEditCriteria(
+    'vps-hosting',
+    { performance: 4.5, price: 4, speed: 4 },
+    {},
+    6
+  );
+  assert.deepEqual(oldVps.ratings, { price: 4 });
+  assert.deepEqual(
+    oldVps.dropped.map((d) => [d.key, d.star, d.label?.en]),
+    [
+      ['performance', 4.5, 'Performance & uptime'],
+      ['speed', 4, 'Network & SSD speed'],
+    ]
+  );
   // A review of the newest version loses nothing; stars outside 1-5 are not stars.
   const current = splitEditCriteria(
     'smartphones',

@@ -292,16 +292,31 @@ export function splitEditCriteria(
     | undefined,
   criteriaVersion: number | null | undefined
 ): EditCriteriaSplit {
+  const normalizedSlug =
+    typeof categorySlug === 'string' ? categorySlug.trim().toLowerCase() : '';
   const current = new Set<string>(
-    getRatingCriteria(categorySlug).map((c) => c.key)
+    getRatingCriteria(normalizedSlug).map((c) => c.key)
   );
-  const own = getRatingCriteria(categorySlug, criteriaVersion);
-  // In cameras v6, `camera` covered both image and video quality; v7 split
-  // `video` out so `camera` now means image quality only. Treat v6 `camera`
-  // as dropped so video points/stars are not silently relabeled.
-  const canCarry = (key: string) =>
-    current.has(key) &&
-    !(categorySlug === 'cameras' && criteriaVersion === 6 && key === 'camera');
+  const own = getRatingCriteria(normalizedSlug, criteriaVersion);
+  // Keys whose scope was split in a newer version (cameras v6 `camera` -> v7
+  // `camera` + `video`; bank-savings v2 `price` -> v8 `interest_rate` + `price`;
+  // credit-cards v5 `features` -> v8 `rewards` + `features`; vps-hosting v6
+  // `performance` -> v8 `performance` + `reliability`) are treated as dropped so
+  // old stars and lines are not silently relabeled under the narrower key.
+  const isSplitKey = (key: string) =>
+    (normalizedSlug === 'cameras' &&
+      criteriaVersion === 6 &&
+      key === 'camera') ||
+    (normalizedSlug === 'bank-savings' &&
+      criteriaVersion === 2 &&
+      key === 'price') ||
+    (normalizedSlug === 'credit-cards' &&
+      criteriaVersion === 5 &&
+      key === 'features') ||
+    (normalizedSlug === 'vps-hosting' &&
+      criteriaVersion === 6 &&
+      key === 'performance');
+  const canCarry = (key: string) => current.has(key) && !isSplitKey(key);
   const out: EditCriteriaSplit = { ratings: {}, points: {}, dropped: [] };
   const droppedByKey = new Map<string, DroppedCriterion>();
   const droppedEntry = (key: string): DroppedCriterion => {

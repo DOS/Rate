@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  RATING_CRITERIA_ALL_CATEGORIES,
   RATING_DEVICE_CATEGORIES,
   getRatingCriteria,
   getRatingUseCasePresets,
@@ -489,6 +490,18 @@ assert.equal(compareCategoryParam({ category: '', cat: 'earbuds' }), 'earbuds');
       legacyEarbuds.value,
     100
   );
+  for (const cat of RATING_CRITERIA_ALL_CATEGORIES) {
+    const legacy = toLegacyCriteriaWeights(cat, defaultCategoryWeights(cat));
+    assert.equal(
+      legacy.screen +
+        legacy.performance +
+        legacy.camera +
+        legacy.battery +
+        legacy.value,
+      100,
+      `${cat}: legacy criteria weights must sum to 100`
+    );
+  }
   assert.equal(toLegacyVersusPersona('gaming'), 'gaming');
   assert.equal(toLegacyVersusPersona('commute_anc'), 'photography');
   assert.equal(toLegacyVersusPersona('custom'), 'custom');
