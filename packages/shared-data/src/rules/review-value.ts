@@ -109,6 +109,11 @@ export interface ReviewValuePoint {
 export interface ReviewValueInput {
   categorySlug: string | null;
   /**
+   * Criteria schema version the review was written with (`rate.reviews.criteria_version`),
+   * or null/undefined to validate against the category's newest criteria list.
+   */
+  criteriaVersion?: number | null;
+  /**
    * Blocked by a gate (fake, copied, filler, excluded from the rating): the
    * value score is 0 however complete the review is (6.1).
    */
@@ -307,7 +312,7 @@ function completenessParts(input: ReviewValueInput): CompletenessParts {
   // A category without its own list has no criteria to complete: never the
   // smartphone fallback of getRatingCriteria.
   const criteria = hasRatingCriteria(input.categorySlug)
-    ? getRatingCriteria(input.categorySlug)
+    ? getRatingCriteria(input.categorySlug, input.criteriaVersion)
     : [];
   const keys = new Set<string>(criteria.map((criterion) => criterion.key));
   const verdict = String(input.verdict ?? '');

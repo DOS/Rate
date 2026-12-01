@@ -83,6 +83,11 @@ export interface PointLine {
    * an expert's; the writer's own lines otherwise.
    */
   method?: 'writer' | 'ai';
+  /**
+   * `rate.reviews.criteria_version` the line's review was written with, or
+   * null/undefined to resolve against the category's newest criteria list.
+   */
+  criteriaVersion?: number | null;
 }
 
 /** Options of aggregateProductPoints. */
@@ -891,9 +896,10 @@ function matchedKeywords(
 export function assignPointCriterion(
   categorySlug: string | null | undefined,
   criterionKey: string | null,
-  body: string
+  body: string,
+  criteriaVersion?: number | null
 ): string | null {
-  const criteria = getRatingCriteria(categorySlug);
+  const criteria = getRatingCriteria(categorySlug, criteriaVersion);
   if (criterionKey && criteria.some((cr) => cr.key === criterionKey))
     return criterionKey;
   const categoryExtras =
@@ -1065,7 +1071,8 @@ function countedLines(
       criterionKey: assignPointCriterion(
         categorySlug,
         source.criterionKey,
-        source.body
+        source.body,
+        source.criteriaVersion
       ),
       tokens,
       form: tokens.join(SPACE),

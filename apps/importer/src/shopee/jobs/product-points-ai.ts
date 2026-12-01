@@ -348,7 +348,7 @@ export async function runProductPointsAiJob(
   const reviews = await selectIn<PointReviewRow>(
     supabase,
     'reviews',
-    'id, product_id, origin, reviewer_type, helpfulness_weight, created_at, platform_created_at, review_flags(include_in_rating, verdict)',
+    'id, product_id, origin, reviewer_type, helpfulness_weight, created_at, platform_created_at, criteria_version, review_flags(include_in_rating, verdict)',
     'product_id',
     crawledListings.map(l => l.id)
   );
@@ -390,6 +390,7 @@ export async function runProductPointsAiJob(
       isExpert: rev.reviewer_type === 'expert',
       writtenAt: rev.platform_created_at ?? rev.created_at ?? '',
       method,
+      criteriaVersion: rev.criteria_version ?? null,
     });
     linesByMaster.set(masterId, arr);
   }
