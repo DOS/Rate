@@ -487,6 +487,10 @@ const CRITERION_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
 const CATEGORY_CRITERION_EXTRA_KEYWORDS: Readonly<
   Record<string, Readonly<Record<string, readonly string[]>>>
 > = {
+  // Criteria added by DOS/Rate#2065, scoped so the shared tables stay as they are.
+  tvs: {
+    gaming: ['chơi game', 'game', 'ps5', 'xbox', 'vrr', 'độ trễ', 'input lag'],
+  },
   'dental-clinics': {
     service_quality: ['điều trị', 'tay nghề'],
     service_attitude: ['bác sĩ'],
@@ -551,6 +555,31 @@ const CATEGORY_CRITERION_EXTRA_KEYWORDS: Readonly<
     ],
   },
   monitors: {
+    // DOS/Rate#2065 criteria (criteria v7).
+    color: [
+      'màu sắc',
+      'tương phản',
+      'chuẩn màu',
+      'độ phủ màu',
+      'srgb',
+      'dci p3',
+    ],
+    brightness: ['độ sáng', 'hdr', 'ngoài nắng', 'phản chiếu', 'chống chói'],
+    response_time: [
+      'tần số quét',
+      '144hz',
+      '165hz',
+      '240hz',
+      'phản hồi',
+      'ghosting',
+      'bóng mờ',
+      'xé hình',
+      'freesync',
+      'g sync',
+      'độ trễ',
+      'input lag',
+      'chơi game',
+    ],
     display: [
       'tấm nền',
       'ips',
@@ -581,14 +610,13 @@ const CATEGORY_CRITERION_EXTRA_KEYWORDS: Readonly<
     value: ['tầm giá', 'bảo hành'],
   },
   cameras: {
+    video: ['quay video', 'video', 'quay 4k', 'chống rung', 'slow motion'],
     camera: [
       'cảm biến',
       'full frame',
       'aps c',
       'thiếu sáng',
       'màu ảnh',
-      'quay 4k',
-      'chống rung',
       'ibis',
       'dynamic range',
     ],

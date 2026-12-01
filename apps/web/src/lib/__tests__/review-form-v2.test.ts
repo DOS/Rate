@@ -6,6 +6,7 @@ import {
   reviewV2Errors,
   reviewV2InputFromDraft,
   reviewV2Star,
+  splitEditCriteria,
   type ReviewV2Input,
 } from '../review-form-v2';
 
@@ -56,14 +57,20 @@ function main() {
   assert.deepEqual(
     fields({
       ...VALID,
-      criteriaRatings: { performance: 4, camera: 4, battery: 4, value: 4 },
+      criteriaRatings: {
+        performance: 4,
+        camera: 4,
+        battery: 4,
+        display: 4,
+        value: 4,
+      },
     }),
     []
   );
   assert.deepEqual(
     fields({
       ...VALID,
-      criteriaRatings: { performance: 4, camera: 4, value: 4 },
+      criteriaRatings: { performance: 4, camera: 4, battery: 4, value: 4 },
     }),
     ['criteria:v2ErrSkipped']
   );
@@ -163,10 +170,10 @@ function main() {
   );
 
   // The stored star is the weighted average at 0.1, never the browser's.
-  // 4.5*20 + 4*20 + 5*20 + 4*15 + 4*10 + 3.5*15 = 422.5 / 100 = 4.225
-  assert.equal(reviewV2Star('smartphones', VALID.criteriaRatings), 4.2);
-  // Skipped criteria leave the weights: (5*20 + 3*15) / 35 = 4.14
-  assert.equal(reviewV2Star('smartphones', { battery: 5, value: 3 }), 4.1);
+  // 4.5*14 + 4*22 + 5*16 + 4*14 + 4*8 + 3.5*20 = 389 / 94 = 4.138
+  assert.equal(reviewV2Star('smartphones', VALID.criteriaRatings), 4.1);
+  // Skipped criteria leave the weights: (5*16 + 3*20) / 36 = 3.89
+  assert.equal(reviewV2Star('smartphones', { battery: 5, value: 3 }), 3.9);
   assert.equal(reviewV2Star('smartphones', {}), null);
   // Earbuds rate their own list: sound weighs 30. (5*30 + 3*15) / 45 = 4.33
   assert.equal(reviewV2Star('earbuds', { sound: 5, value: 3 }), 4.3);
@@ -208,6 +215,102 @@ function main() {
       ?.ratings,
     { value: 4.5 }
   );
+  // Saved pre-v7 draft keys absent from the current category list are pruned on restore.
+  const prunedMonitorDraft = parseReviewV2Draft(
+    JSON.stringify({
+      ratings: { display: 4.5, performance: 4, color: 5, value: 4 },
+      points: {
+        display: { pros: ['Màn đẹp'], cons: [] },
+        color: { pros: ['Màu chuẩn'], cons: [] },
+      },
+    }),
+    'monitors'
+  );
+  assert.deepEqual(prunedMonitorDraft?.ratings, { color: 5, value: 4 });
+  assert.deepEqual(prunedMonitorDraft?.points, {
+    color: { pros: ['Màu chuẩn'], cons: [] },
+  });
+
+  // Editing a review written with an older criteria version (DOS/Rate#2065):
+  // stars on keys the newest list still has carry over; the rest are listed,
+  // with their lines, so the form can show them instead of dropping them.
+  const oldLaptop = splitEditCriteria(
+    'laptops',
+    { performance: 5, thermals: 3, keyboard: 4, value: 4 },
+    {
+      thermals: { pros: [], cons: ['Quạt ồn khi chơi game'] },
+      keyboard: { pros: ['Phím êm'], cons: [] },
+    },
+    1
+  );
+  assert.deepEqual(oldLaptop.ratings, {
+    performance: 5,
+    keyboard: 4,
+    value: 4,
+  });
+  assert.deepEqual(oldLaptop.points, {
+    keyboard: { pros: ['Phím êm'], cons: [] },
+  });
+  assert.equal(oldLaptop.dropped.length, 1);
+  assert.equal(oldLaptop.dropped[0]!.key, 'thermals');
+  assert.equal(oldLaptop.dropped[0]!.star, 3);
+  assert.equal(oldLaptop.dropped[0]!.label?.vi, 'Tản nhiệt và độ ồn');
+  assert.deepEqual(oldLaptop.dropped[0]!.cons, ['Quạt ồn khi chơi game']);
+  // What carries over is valid for the newest list: no "unknown key" error.
+  // Only the skipped-criteria rule asks the writer to rate more (3 of 7 rated).
+  assert.deepEqual(
+    reviewV2Errors('laptops', {
+      criteriaRatings: oldLaptop.ratings,
+      verdict: 'Hợp văn phòng, pin tốt, quạt hơi ồn khi tải nặng.',
+      pros: ['Pin dùng cả ngày'],
+      cons: ['Quạt ồn khi tải nặng'],
+    }).map((e) => e.key),
+    ['v2ErrSkipped']
+  );
+  // Monitors: v6 display and performance have no key in v7.
+  const oldMonitor = splitEditCriteria(
+    'monitors',
+    { display: 4.5, performance: 4, design: 3.5, value: 4 },
+    {},
+    6
+  );
+  assert.deepEqual(oldMonitor.ratings, { design: 3.5, value: 4 });
+  assert.deepEqual(
+    oldMonitor.dropped.map((d) => [d.key, d.star, d.label?.en]),
+    [
+      ['display', 4.5, 'Display & color'],
+      ['performance', 4, 'Refresh rate & response'],
+    ]
+  );
+  // Cameras: v6 `camera` meant "Image & video quality", so treat it as dropped under v7.
+  const oldCamera = splitEditCriteria(
+    'cameras',
+    { camera: 5, performance: 4, value: 4 },
+    { camera: { pros: ['Quay 4K nét'], cons: [] } },
+    6
+  );
+  assert.deepEqual(oldCamera.ratings, { performance: 4, value: 4 });
+  assert.deepEqual(oldCamera.points, {});
+  assert.deepEqual(
+    oldCamera.dropped.map((d) => [d.key, d.star, d.label?.en, d.pros]),
+    [['camera', 5, 'Image & video quality', ['Quay 4K nét']]]
+  );
+  // A review of the newest version loses nothing; stars outside 1-5 are not stars.
+  const current = splitEditCriteria(
+    'smartphones',
+    { camera: 4, battery: 5, value: 4, display: 9, screen: 'x' },
+    { battery: { pros: ['Sạc nhanh'], cons: [] } },
+    7
+  );
+  assert.deepEqual(current.ratings, { camera: 4, battery: 5, value: 4 });
+  assert.deepEqual(current.dropped, []);
+  // A key no version knows still shows (by key) rather than vanishing.
+  const unknown = splitEditCriteria('laptops', { legacy_x: 4 }, null, null);
+  assert.deepEqual(
+    unknown.dropped.map((d) => [d.key, d.label, d.star]),
+    [['legacy_x', null, 4]]
+  );
+  assert.deepEqual(splitEditCriteria('laptops', null, null, 1).dropped, []);
 
   console.warn('✅ Review form v2 suite passed');
 }
