@@ -10,9 +10,10 @@ import {
 } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
-import type {
-  RatingCriterionKey,
-  UseCasePresetId,
+import {
+  getRatingCriterionLabel,
+  type RatingCriterionKey,
+  type UseCasePresetId,
 } from '@repo/shared-data/rules';
 import { Link } from '@/lib/navigation';
 import { Badge } from '@/components/ui/badge';
@@ -64,6 +65,7 @@ import {
   resolveVersusPersona,
   sanitizeVersusScore5,
   versusAvailablePersonas,
+  versusCategoryCriteriaHeadToHead,
   versusCriterionScore5,
   versusCriteriaHeadToHead,
   versusCriterionWinner,
@@ -97,6 +99,7 @@ export {
   resolveVersusPersona,
   sanitizeVersusScore5,
   versusAvailablePersonas,
+  versusCategoryCriteriaHeadToHead,
   versusCriterionScore5,
   versusCriteriaHeadToHead,
   versusCriterionWinner,
@@ -628,6 +631,30 @@ export default function VersusInteractiveScoreboard({
   const criteriaRows = versusCriteriaHeadToHead(scoreA, scoreB).map((row) => ({
     key: row.key,
     label: criterionLabels[row.key],
+    aVal: row.aVal,
+    bVal: row.bVal,
+    aWins: row.winner === 'A',
+    bWins: row.winner === 'B',
+    compared: row.winner != null,
+  }));
+  const activeCategoryWeightPct = useMemo(
+    () =>
+      normalizeCategoryWeights(
+        catSlug,
+        categoryWeights,
+        canWeigh ? sharedCategoryCriteria : undefined
+      ).normalizedPercent,
+    [catSlug, categoryWeights, canWeigh, sharedCategoryCriteria]
+  );
+  const categoryCriteriaRows = versusCategoryCriteriaHeadToHead(
+    scoreA,
+    scoreB
+  ).map((row) => ({
+    key: row.key,
+    label: getRatingCriterionLabel(row.criterion, locale),
+    weightPercent: hasActiveCustomWeights
+      ? (activeCategoryWeightPct[row.key] ?? 0)
+      : row.criterion.weight,
     aVal: row.aVal,
     bVal: row.bVal,
     aWins: row.winner === 'A',
@@ -1352,11 +1379,11 @@ export default function VersusInteractiveScoreboard({
           </div>
         )}
 
-        {/* 5-Criteria Dual Progress Bar Comparison Rows */}
+        {/* Category-Driven Criteria Dual Progress Bar Comparison Rows */}
         <div className="small text-white-50 mt-2">
           {t('criteriaSourceExpert')}
         </div>
-        {criteriaRows.map((row) => {
+        {categoryCriteriaRows.map((row) => {
           const { aWins, bWins } = row;
           const aPct = Math.min(100, Math.round(((row.aVal ?? 0) / 5) * 100));
           const bPct = Math.min(100, Math.round(((row.bVal ?? 0) / 5) * 100));
@@ -1376,8 +1403,12 @@ export default function VersusInteractiveScoreboard({
                       value={row.aVal}
                       size="sm"
                       emptyLabel={noData}
-                    />{' '}
-                    {aWins ? '✓' : ''}
+                    />
+                    {aWins && (
+                      <span aria-hidden="true" className="ms-1">
+                        ✓
+                      </span>
+                    )}
                   </span>
                   <div
                     className="progress bg-dark d-none d-md-flex flex-grow-1"
@@ -1398,7 +1429,7 @@ export default function VersusInteractiveScoreboard({
               <div className="small text-light fw-semibold col-4 text-center">
                 {row.label}{' '}
                 <span className="text-white-50 rate-tabular">
-                  ({formatPercent(activeWeights[row.key], locale)})
+                  ({formatPercent(row.weightPercent, locale)})
                 </span>
               </div>
               <div className="col-4 text-end">
@@ -1422,7 +1453,11 @@ export default function VersusInteractiveScoreboard({
                       bWins ? 'text-success' : 'text-white-50'
                     }`}
                   >
-                    {bWins ? '✓ ' : ''}
+                    {bWins && (
+                      <span aria-hidden="true" className="me-1">
+                        ✓
+                      </span>
+                    )}
                     <StarRating
                       value={row.bVal}
                       size="sm"

@@ -12,6 +12,11 @@ import { canonicalVersusOrder } from './item-compare';
 import { displayedScore5, roundScore } from './rating-display';
 import type { CanonicalCategorySlug, MasterProduct } from './rate-api';
 import type { KeySpecs, ProductSpecifications } from '@repo/shared-data';
+import {
+  getRatingCriteria,
+  isRatingCriterionKey,
+  type RatingCriterionKey,
+} from '@repo/shared-data/rules';
 
 export type LeaderboardCriterionKey =
   | 'combined'
@@ -22,6 +27,19 @@ export type LeaderboardCriterionKey =
   | 'camera'
   | 'battery'
   | 'value';
+
+/** Dynamic category-specific leaderboard criterion key (v7/v8 + legacy keys). */
+export type CategoryLeaderboardCriterionKey =
+  | 'combined'
+  | 'user'
+  | 'expert'
+  | RatingCriterionKey
+  | LeaderboardScoreCriterion;
+
+/** Per-criterion scores keyed by canonical v7/v8 `RatingCriterionKey`. */
+export type CategoryCriteriaBreakdown = Partial<
+  Record<RatingCriterionKey, number | null>
+>;
 
 export type LeaderboardPriceSegment =
   'all' | 'under15m' | '15to25m' | 'over25m';
@@ -79,6 +97,10 @@ export interface ScoredLeaderboardItem {
   criteria: LeaderboardCriteriaBreakdown;
   /** Criterion scores to rank and weigh by: 5 or more writers (D9). */
   rankCriteria: LeaderboardCriteriaBreakdown;
+  /** Category-specific v7/v8 criterion scores to show: 3 or more writers (D9). */
+  categoryCriteria: CategoryCriteriaBreakdown;
+  /** Category-specific v7/v8 criterion scores to rank by: 5 or more writers (D9). */
+  rankCategoryCriteria: CategoryCriteriaBreakdown;
   product: MasterProduct;
 }
 
@@ -154,13 +176,16 @@ export function normalizeLeaderboardCategory(
 
 export function normalizeLeaderboardCriterion(
   raw?: string | null
-): LeaderboardCriterionKey {
+): CategoryLeaderboardCriterionKey {
   if (typeof raw !== 'string') return 'combined';
   const cleaned = raw
     .replace(/\p{Cc}+/gu, '')
     .toLowerCase()
-    .trim() as LeaderboardCriterionKey;
-  if (VALID_LEADERBOARD_CRITERIA.includes(cleaned)) {
+    .trim();
+  if (VALID_LEADERBOARD_CRITERIA.includes(cleaned as LeaderboardCriterionKey)) {
+    return cleaned as LeaderboardCriterionKey;
+  }
+  if (isRatingCriterionKey(cleaned)) {
     return cleaned;
   }
   return 'combined';
@@ -338,7 +363,7 @@ export function leaderboardCriteriaForCategory(
   return LEADERBOARD_SCORE_CRITERIA;
 }
 
-// The stored keys each criterion reads from criteria_scores and
+// The stored keys each legacy criterion reads from criteria_scores and
 // expert_criteria_scores.
 const CRITERION_SCORE_KEYS: Record<LeaderboardScoreCriterion, string[]> = {
   screen: ['screen', 'display', 'man_hinh', 'design', 'comfort'],
@@ -347,6 +372,45 @@ const CRITERION_SCORE_KEYS: Record<LeaderboardScoreCriterion, string[]> = {
   battery: ['battery', 'pin', 'endurance'],
   value: ['value', 'price_value', 'dang_tien', 'price'],
 };
+
+/**
+ * Canonical v7/v8 criterion keys for a category from `@repo/shared-data/rules`.
+ */
+export function categoryCriteriaForSlug(
+  categorySlug: CanonicalCategorySlug | string | null | undefined
+): readonly RatingCriterionKey[] {
+  return getRatingCriteria(categorySlug).map((criterion) => criterion.key);
+}
+
+function categoryCriterionAliases(
+  categorySlug: string,
+  key: RatingCriterionKey
+): readonly string[] {
+  switch (key) {
+    case 'display':
+      return categorySlug === 'earbuds' ? [] : ['screen', 'man_hinh'];
+    case 'sound':
+      return categorySlug === 'earbuds'
+        ? ['screen', 'audio', 'multimedia']
+        : ['audio', 'multimedia'];
+    case 'anc':
+      return categorySlug === 'earbuds' ? ['camera'] : [];
+    case 'health':
+      return categorySlug === 'smartwatches' ? ['sensors'] : [];
+    case 'apps':
+      return categorySlug === 'smartwatches' ? ['connectivity'] : [];
+    case 'performance':
+      return ['hardware', 'hieu_nang'];
+    case 'battery':
+      return ['pin', 'endurance'];
+    case 'value':
+      return ['price_value', 'dang_tien', 'price'];
+    case 'price':
+      return ['value', 'price_value', 'dang_tien'];
+    default:
+      return [];
+  }
+}
 
 /** Writers a criterion score needs to be shown, and to rank (D9). */
 export const CRITERION_SHOW_WRITERS = 3;
@@ -362,6 +426,72 @@ function ownEntry(record: Record<string, unknown>, key: string): unknown {
   return Object.prototype.hasOwnProperty.call(record, key)
     ? record[key]
     : undefined;
+}
+
+function readCriterionScoreFromStores(
+  community: Record<string, unknown>,
+  expert: Record<string, unknown>,
+  keys: readonly string[],
+  minWriters: number
+): number | null {
+  for (const k of keys) {
+    const entry = plainRecord(ownEntry(community, k));
+    const writers = toSafePositiveNumber(entry.writers);
+    const score = toSafePositiveNumber(entry.score);
+    if (writers >= minWriters && score > 0 && score <= 5) {
+      return score;
+    }
+  }
+  for (const k of keys) {
+    const v = toSafePositiveNumber(ownEntry(expert, k));
+    if (v > 0 && v <= 10) {
+      return clampScore5(v > 5 ? v / 2 : v);
+    }
+  }
+  return null;
+}
+
+/**
+ * A product's per-criterion scores on its category's v7/v8 criteria
+ * (`getRatingCriteria`), reading canonical keys first and falling back to
+ * historical legacy key aliases (`screen`, `hardware`, `man_hinh`, etc.).
+ */
+export function computeCategoryCriteriaScores(
+  item: MasterProduct,
+  minWriters: number = CRITERION_SHOW_WRITERS,
+  categorySlugOverride?: CanonicalCategorySlug | string | null
+): CategoryCriteriaBreakdown {
+  const safeItem = (
+    item && typeof item === 'object' && !Array.isArray(item) ? item : {}
+  ) as MasterProduct;
+  const effectiveMinWriters =
+    Number.isFinite(minWriters) && minWriters > 0
+      ? minWriters
+      : CRITERION_SHOW_WRITERS;
+  const community = plainRecord(safeItem.criteria_scores);
+  const expert = plainRecord(safeItem.expert_criteria_scores);
+  const rawOverride =
+    typeof categorySlugOverride === 'string'
+      ? categorySlugOverride.replace(LEADERBOARD_CONTROL_CHAR_RE, '').trim()
+      : '';
+  const categorySlug = rawOverride
+    ? rawOverride.toLowerCase()
+    : getMasterProductCategorySlug(safeItem);
+
+  const out: CategoryCriteriaBreakdown = {};
+  for (const criterion of getRatingCriteria(categorySlug)) {
+    const keys = [
+      criterion.key,
+      ...categoryCriterionAliases(categorySlug, criterion.key),
+    ];
+    out[criterion.key] = readCriterionScoreFromStores(
+      community,
+      expert,
+      keys,
+      effectiveMinWriters
+    );
+  }
+  return out;
 }
 
 /**
@@ -381,30 +511,24 @@ export function computeJReviewsCriteriaScores(
   const safeItem = (
     item && typeof item === 'object' && !Array.isArray(item) ? item : {}
   ) as MasterProduct;
+  const effectiveMinWriters =
+    Number.isFinite(minWriters) && minWriters > 0
+      ? minWriters
+      : CRITERION_SHOW_WRITERS;
   const community = plainRecord(safeItem.criteria_scores);
   const expert = plainRecord(safeItem.expert_criteria_scores);
   const applies = leaderboardCriteriaForCategory(
     getMasterProductCategorySlug(safeItem)
   );
 
-  const readCommunity = (k: string): number | null => {
-    const entry = plainRecord(ownEntry(community, k));
-    const writers = toSafePositiveNumber(entry.writers);
-    const score = toSafePositiveNumber(entry.score);
-    return writers >= minWriters && score > 0 && score <= 5 ? score : null;
-  };
-
   const read = (criterion: LeaderboardScoreCriterion): number | null => {
     if (!applies.includes(criterion)) return null;
-    for (const k of CRITERION_SCORE_KEYS[criterion]) {
-      const v = readCommunity(k);
-      if (v != null) return v;
-    }
-    for (const k of CRITERION_SCORE_KEYS[criterion]) {
-      const v = toSafePositiveNumber(ownEntry(expert, k));
-      if (v > 0 && v <= 10) return clampScore5(v > 5 ? v / 2 : v);
-    }
-    return null;
+    return readCriterionScoreFromStores(
+      community,
+      expert,
+      CRITERION_SCORE_KEYS[criterion],
+      effectiveMinWriters
+    );
   };
 
   return {
@@ -422,9 +546,9 @@ export function computeJReviewsCriteriaScores(
  * both sides of a 1v1 have, so neither wins on a criterion the other lacks.
  */
 export function weightedCriteriaScore5(
-  criteria: LeaderboardCriteriaBreakdown,
-  weights: LeaderboardCriteriaWeights,
-  only: readonly LeaderboardScoreCriterion[] = LEADERBOARD_SCORE_CRITERIA
+  criteria: Partial<Record<string, number | null>>,
+  weights: Partial<Record<string, number>>,
+  only: readonly string[] = LEADERBOARD_SCORE_CRITERIA
 ): number | null {
   let sum = 0;
   let weightSum = 0;
@@ -462,7 +586,7 @@ export type FilteredReviewCountsByMaster = Readonly<Record<string, number>>;
 
 export function scoreMasterProductForLeaderboard(
   item: MasterProduct,
-  criterion: LeaderboardCriterionKey = 'combined',
+  criterion: CategoryLeaderboardCriterionKey = 'combined',
   filteredReviewCounts?: FilteredReviewCountsByMaster | null
 ): Omit<ScoredLeaderboardItem, 'rank'> {
   const safeItem = (
@@ -508,9 +632,20 @@ export function scoreMasterProductForLeaderboard(
     safeItem,
     CRITERION_RANK_WRITERS
   );
-  const criteriaValues = LEADERBOARD_SCORE_CRITERIA.map(
-    (c) => rankCriteria[c]
-  ).filter((v): v is number => v != null && v > 0);
+  const categoryCriteria = computeCategoryCriteriaScores(
+    safeItem,
+    CRITERION_SHOW_WRITERS,
+    categorySlug
+  );
+  const rankCategoryCriteria = computeCategoryCriteriaScores(
+    safeItem,
+    CRITERION_RANK_WRITERS,
+    categorySlug
+  );
+  const categoryKeys = categoryCriteriaForSlug(categorySlug);
+  const criteriaValues = categoryKeys
+    .map((c) => rankCategoryCriteria[c])
+    .filter((v): v is number => v != null && v > 0);
   const criteriaAvg =
     criteriaValues.length > 0
       ? criteriaValues.reduce((a, b) => a + b, 0) / criteriaValues.length
@@ -543,7 +678,24 @@ export function scoreMasterProductForLeaderboard(
   let activeScore5 = userScore5;
   if (safeCriterion === 'expert') activeScore5 = expertScore5 ?? 0;
   else if (safeCriterion !== 'combined' && safeCriterion !== 'user') {
-    activeScore5 = rankCriteria[safeCriterion] ?? 0;
+    const categoryScore = isRatingCriterionKey(safeCriterion)
+      ? ownEntry(rankCategoryCriteria as Record<string, unknown>, safeCriterion)
+      : undefined;
+    const legacyScore = Object.prototype.hasOwnProperty.call(
+      rankCriteria,
+      safeCriterion
+    )
+      ? ownEntry(rankCriteria as Record<string, unknown>, safeCriterion)
+      : undefined;
+    const resolvedCategoryScore =
+      typeof categoryScore === 'number' && Number.isFinite(categoryScore)
+        ? categoryScore
+        : null;
+    const resolvedLegacyScore =
+      typeof legacyScore === 'number' && Number.isFinite(legacyScore)
+        ? legacyScore
+        : null;
+    activeScore5 = resolvedCategoryScore ?? resolvedLegacyScore ?? 0;
   }
 
   const rawAuthentic = toSafeNonNegativeNumber(safeItem.authentic_review_count);
@@ -613,6 +765,8 @@ export function scoreMasterProductForLeaderboard(
     merchantCount,
     criteria,
     rankCriteria,
+    categoryCriteria,
+    rankCategoryCriteria,
     product: safeItem,
   };
 }
@@ -639,7 +793,7 @@ export function rankMasterProductsForLeaderboard(
   products: MasterProduct[],
   options?: {
     category?: CanonicalCategorySlug | 'all';
-    criterion?: LeaderboardCriterionKey;
+    criterion?: CategoryLeaderboardCriterionKey;
     priceSegment?: LeaderboardPriceSegment;
     brand?: string;
     query?: string;
