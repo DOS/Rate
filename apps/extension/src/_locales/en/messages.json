@@ -406,6 +406,12 @@
   "variantPickerTitle": {
     "message": "Choose the Storage Variant You Are Viewing"
   },
+  "variantPickerTitlePlans": {
+    "message": "Choose the Plan You Are Viewing"
+  },
+  "variantPickerTitleOptions": {
+    "message": "Choose the Option You Are Viewing"
+  },
   "keySpecsTitle": {
     "message": "Summary of the 10 Spec Groups"
   },
@@ -453,6 +459,84 @@
   },
   "categoryEarbuds": {
     "message": "Wireless earbuds"
+  },
+  "categoryTvs": {
+    "message": "Smart TVs"
+  },
+  "categoryAirConditioners": {
+    "message": "Air conditioners"
+  },
+  "categoryRefrigerators": {
+    "message": "Refrigerators"
+  },
+  "categoryWashingMachines": {
+    "message": "Washing machines"
+  },
+  "categoryAirPurifiers": {
+    "message": "Air purifiers"
+  },
+  "categoryBankSavings": {
+    "message": "Bank savings"
+  },
+  "categoryInternetTelecom": {
+    "message": "Internet & telecom"
+  },
+  "categorySupplements": {
+    "message": "Supplements"
+  },
+  "categoryCosmetics": {
+    "message": "Cosmetics"
+  },
+  "categoryMotherBaby": {
+    "message": "Mother & baby"
+  },
+  "categoryRestaurants": {
+    "message": "Restaurants"
+  },
+  "categoryCafes": {
+    "message": "Cafes"
+  },
+  "categoryHotels": {
+    "message": "Hotels"
+  },
+  "categoryHomestays": {
+    "message": "Homestays"
+  },
+  "categoryDentalClinics": {
+    "message": "Dental clinics"
+  },
+  "categoryGymsFitness": {
+    "message": "Gyms & fitness"
+  },
+  "categorySpasAesthetics": {
+    "message": "Spas & aesthetics"
+  },
+  "categoryEnglishCenters": {
+    "message": "English centers"
+  },
+  "categoryCreditCards": {
+    "message": "Credit cards"
+  },
+  "categoryMonitors": {
+    "message": "Monitors"
+  },
+  "categoryCameras": {
+    "message": "Cameras"
+  },
+  "categoryVpsHosting": {
+    "message": "VPS & hosting"
+  },
+  "categoryRealEstateProjects": {
+    "message": "Real estate projects"
+  },
+  "categoryRealEstateDevelopers": {
+    "message": "Real estate developers"
+  },
+  "categoryRealEstateContractors": {
+    "message": "Construction contractors"
+  },
+  "categoryPropertyManagement": {
+    "message": "Property management"
   },
   "categoryFallback": {
     "message": "Devices"
@@ -594,7 +678,7 @@
     "message": "Not enough price history"
   },
   "verdictExplanation_insufficient_history": {
-    "message": "There are not enough verified price history points for this storage version yet."
+    "message": "There are not enough verified price history points for this item yet."
   },
   "verdictLabel_fake_discount": {
     "message": "Fake discount alert"

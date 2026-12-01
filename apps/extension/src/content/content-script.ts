@@ -10,10 +10,12 @@ import {
 } from '../extractors/checkout-detector.js';
 import {
   buildProductSignalSignature,
-  formatSafeExtensionVnd,
+  formatSafeExtensionPrice,
   formatSafeNumber,
-  MAX_VALID_EXTENSION_VND_PRICE,
+  isOrganizationEntity,
+  isValidExtensionPrice,
   resolveExtensionMasterRating,
+  resolveLookupPriceCurrency,
   shouldRenderTrustPill,
   stripLoneSurrogates,
 } from '../security-guards.js';
@@ -42,20 +44,16 @@ function removeCheckoutGuardHost(): void {
   if (existing) existing.remove();
 }
 
-function isValidPillVndPrice(amount: unknown): amount is number {
-  return (
-    typeof amount === 'number' &&
-    Number.isFinite(amount) &&
-    Math.round(amount) > 0 &&
-    amount <= MAX_VALID_EXTENSION_VND_PRICE
-  );
-}
-
-function formatCurrencyVnd(
+function formatPillPrice(
   amount: number | null | undefined,
+  currency: string | null | undefined,
   locale = t('langCode')
 ): string {
-  return formatSafeExtensionVnd(amount, t('priceUpdating'), locale);
+  return formatSafeExtensionPrice(amount, {
+    currency,
+    fallbackText: t('priceUpdating'),
+    locale,
+  });
 }
 
 /**
@@ -93,13 +91,16 @@ function renderShadowTrustPill(
     const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' });
     const uiLocale = t('langCode');
     const assessment = lookup.priceAssessment;
+    const lookupCurrency = resolveLookupPriceCurrency(lookup);
+    const isOrganization = isOrganizationEntity(lookup);
     // The verdict in the extension's language (DOS/Rate#1326).
-    const verdict = verdictTexts(assessment);
+    const verdict = isOrganization
+      ? { label: '', explanation: '' }
+      : verdictTexts(assessment, lookupCurrency);
     // A bait price uses the warning theme, not the neutral one (#1298).
-    const theme = resolvePillTheme(
-      assessment.verdict,
-      assessment.implausiblyLow
-    );
+    const theme = isOrganization
+      ? resolvePillTheme('fair_market_price', false)
+      : resolvePillTheme(assessment.verdict, assessment.implausiblyLow);
 
     const trustedRating = resolveExtensionMasterRating(lookup.masterProduct);
     // No share of genuine reviews when none was analysed (#1301).
@@ -109,25 +110,36 @@ function renderShadowTrustPill(
         : null;
 
     const hasCheaperOffers =
+      !isOrganization &&
       typeof assessment.cheaperOfferCount === 'number' &&
       Number.isFinite(assessment.cheaperOfferCount) &&
       assessment.cheaperOfferCount > 0;
-    const cheaperSummary =
-      hasCheaperOffers && isValidPillVndPrice(assessment.maxSavingsAmount)
+    const cheaperSummary = isOrganization
+      ? t('pillPrompt')
+      : hasCheaperOffers &&
+          isValidExtensionPrice(assessment.maxSavingsAmount, lookupCurrency)
         ? t('pillCheaperAt', [
             formatSafeNumber(
               assessment.cheaperOfferCount,
               { min: 1 },
               uiLocale
             ),
-            formatCurrencyVnd(assessment.maxSavingsAmount, uiLocale),
+            formatPillPrice(
+              assessment.maxSavingsAmount,
+              lookupCurrency,
+              uiLocale
+            ),
           ])
-        : isValidPillVndPrice(assessment.marketMinPrice)
+        : isValidExtensionPrice(assessment.marketMinPrice, lookupCurrency)
           ? t('pillMarketLow', [
-              formatCurrencyVnd(assessment.marketMinPrice, uiLocale),
+              formatPillPrice(
+                assessment.marketMinPrice,
+                lookupCurrency,
+                uiLocale
+              ),
             ])
           : t('pillPrompt');
-    const radarSig = lookup.radarSignal;
+    const radarSig = isOrganization ? null : lookup.radarSignal;
     const radarSpreadPct = Number(radarSig?.spreadPct ?? 0);
     const radarBadge = radarSig
       ? radarSig.verdict === 'genuine_deal'
@@ -296,7 +308,11 @@ function renderShadowTrustPill(
         <div class="content">
           <div class="top-row">
             <span>Rate.vn</span>
-            <span class="verdict-badge">${escapeHtml(verdict.label)}</span>
+            ${
+              verdict.label
+                ? `<span class="verdict-badge">${escapeHtml(verdict.label)}</span>`
+                : ''
+            }
             ${radarChipHtml}
             ${
               ratingText
@@ -588,7 +604,7 @@ function renderShadowCheckoutGuardBanner(
           ).trim() || 'Rate.vn';
         bodyEl.textContent = t('checkoutGuardCheaperOfficial', [
           storeLabel,
-          formatCurrencyVnd(warning.savingsVnd, uiLocale),
+          formatPillPrice(warning.savingsVnd, 'VND', uiLocale),
           formatSafeNumber(
             warning.savingsPct,
             { min: 1, max: 99, decimals: 1 },
@@ -602,7 +618,7 @@ function renderShadowCheckoutGuardBanner(
             { min: 1, max: 10000, decimals: 1 },
             uiLocale
           ),
-          formatCurrencyVnd(warning.referencePriceVnd, uiLocale),
+          formatPillPrice(warning.referencePriceVnd, 'VND', uiLocale),
         ]);
       }
       row.appendChild(bodyEl);
