@@ -3172,6 +3172,189 @@ async function testTabletHas5gNullFallback() {
   );
 }
 
+async function testLocationAndSectorFilters() {
+  const prevFetch = globalThis.fetch;
+  const prevMasterRows = masterRows;
+  const CAFE_Q1_ITEM = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaa1';
+  const CAFE_Q3_ITEM = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaa3';
+  const HOTEL_HCMC_ITEM = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbb1';
+  const CHAIN_CAFE_ITEM = 'cccccccc-3333-4333-8333-ccccccccccc1';
+  const PHONE_ITEM = 'dddddddd-4444-4444-8444-ddddddddddd1';
+
+  const makeCatalogEntity = (
+    id: string,
+    itemId: string,
+    slug: string,
+    categorySlug: string
+  ) => ({
+    ...phoneShaped(id, slug, categorySlug),
+    item_id: itemId,
+  });
+
+  const CAFE_Q1 = makeCatalogEntity(
+    '10000000-0000-4000-8000-000000000001',
+    CAFE_Q1_ITEM,
+    'cafe-q1',
+    'cafes'
+  );
+  const CAFE_Q3 = makeCatalogEntity(
+    '10000000-0000-4000-8000-000000000002',
+    CAFE_Q3_ITEM,
+    'cafe-q3',
+    'cafes'
+  );
+  const HOTEL_HCMC = makeCatalogEntity(
+    '10000000-0000-4000-8000-000000000003',
+    HOTEL_HCMC_ITEM,
+    'hotel-hcmc',
+    'hotels'
+  );
+  const CHAIN_CAFE = makeCatalogEntity(
+    '10000000-0000-4000-8000-000000000004',
+    CHAIN_CAFE_ITEM,
+    'highlands-coffee',
+    'chains'
+  );
+  const PHONE_ROW = makeCatalogEntity(
+    '10000000-0000-4000-8000-000000000005',
+    PHONE_ITEM,
+    'iphone-16',
+    'smartphones'
+  );
+
+  try {
+    masterRows = [CAFE_Q1, CAFE_Q3, HOTEL_HCMC, CHAIN_CAFE, PHONE_ROW];
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit
+    ) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      const { pathname } = new URL(url);
+      if (pathname === '/rest/v1/rpc/get_place_item_ids_by_location') {
+        calls.push(url);
+        const body =
+          typeof init?.body === 'string'
+            ? (JSON.parse(init.body) as Record<string, unknown>)
+            : {};
+        const cat = String(body.p_category_slug ?? '');
+        const prov = String(body.p_province_code ?? '');
+        const dist =
+          typeof body.p_district_code === 'string' ? body.p_district_code : '';
+        if (prov !== 'ho-chi-minh') return jsonResponse(200, []);
+        if (cat === 'cafes') {
+          if (dist === 'quan-1') return jsonResponse(200, [CAFE_Q1_ITEM]);
+          if (dist) return jsonResponse(200, []);
+          return jsonResponse(200, [CAFE_Q1_ITEM, CAFE_Q3_ITEM]);
+        }
+        if (cat === 'hotels' && !dist) {
+          return jsonResponse(200, [HOTEL_HCMC_ITEM]);
+        }
+        return jsonResponse(200, []);
+      }
+      if (pathname === '/rest/v1/rpc/get_chain_item_ids_by_sector') {
+        calls.push(url);
+        const body =
+          typeof init?.body === 'string'
+            ? (JSON.parse(init.body) as Record<string, unknown>)
+            : {};
+        const sector = String(body.p_sector_slug ?? '');
+        if (sector === 'cafes') {
+          return jsonResponse(200, [CHAIN_CAFE_ITEM]);
+        }
+        return jsonResponse(200, []);
+      }
+      return prevFetch(input, init);
+    }) as typeof fetch;
+
+    for (const invalidQuery of [
+      'category=cafes&district=quan-1',
+      'category=all&district=quan-1',
+      'category=smartphones&province=ho-chi-minh',
+      'province=ho-chi-minh',
+      'category=chains&province=ho-chi-minh',
+      'category=cafes&sector=cafes',
+      'category=smartphones&sector=cafes',
+      'category=cafes&province=bad!code',
+      'category=cafes&province=ho-chi-minh&district=__proto__',
+      'category=chains&sector=bad_sector!',
+      `category=chains&sector=${'a'.repeat(65)}`,
+      'category=cafes&province=ho-chi-minh&group=item',
+      'category=chains&sector=cafes&group=item',
+    ]) {
+      const { status, body } = await listProducts(invalidQuery);
+      assert.equal(status, 400, invalidQuery);
+      assert.equal(body.ok, false, invalidQuery);
+      assert.equal(
+        calls.length,
+        0,
+        `${invalidQuery} must reject before querying DB`
+      );
+    }
+
+    // Place category with province (case-normalized) and optional district.
+    let res = await listProducts('category=cafes&province=Ho-Chi-Minh');
+    assert.equal(res.status, 200);
+    assert.deepEqual(
+      res.body.data.map((p: { slug: string }) => p.slug).sort(),
+      ['cafe-q1', 'cafe-q3']
+    );
+
+    res = await listProducts(
+      'category=cafes&province=ho-chi-minh&district=Quan-1'
+    );
+    assert.equal(res.status, 200);
+    assert.deepEqual(
+      res.body.data.map((p: { slug: string }) => p.slug),
+      ['cafe-q1']
+    );
+
+    // Chains category with sector.
+    res = await listProducts('category=chains&sector=Cafes');
+    assert.equal(res.status, 200);
+    assert.deepEqual(
+      res.body.data.map((p: { slug: string }) => p.slug),
+      ['highlands-coffee']
+    );
+
+    // category=all with province resolves across place categories without leaking non-places.
+    res = await listProducts('category=all&province=ho-chi-minh');
+    assert.equal(res.status, 200);
+    assert.deepEqual(
+      res.body.data.map((p: { slug: string }) => p.slug).sort(),
+      ['cafe-q1', 'cafe-q3', 'hotel-hcmc']
+    );
+
+    // category=all with sector resolves matching chains.
+    res = await listProducts('category=all&sector=cafes');
+    assert.equal(res.status, 200);
+    assert.deepEqual(
+      res.body.data.map((p: { slug: string }) => p.slug),
+      ['highlands-coffee']
+    );
+
+    // category=all with both province and sector intersects cleanly.
+    res = await listProducts('category=all&province=ho-chi-minh&sector=cafes');
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body.data, []);
+
+    // No match returns 200 empty list.
+    res = await listProducts('category=cafes&province=da-nang');
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body.data, []);
+  } finally {
+    globalThis.fetch = prevFetch;
+    masterRows = prevMasterRows;
+  }
+  console.warn(
+    '  ✅ API v1 /products province, district, and sector filters passed (#2126)'
+  );
+}
+
 async function main() {
   console.warn('🧪 API v1 category spec view suite (DOS/Rate#1184)');
   await testProductFilters();
@@ -3187,6 +3370,7 @@ async function main() {
   await testExtensionRateLimit();
   await testControlCharsUnavailableVerdictsAndItemRouting();
   await testTabletHas5gNullFallback();
+  await testLocationAndSectorFilters();
 }
 
 main().catch((err) => {

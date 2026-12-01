@@ -22,8 +22,11 @@ import {
   parseBoundedPositiveIntArrayParam,
   parseBoundedStringParam,
   hasCategoryScopedSpecFilter,
+  parseCatalogLocationSectorFilters,
   parseProductsFilterBounds,
+  resolveCatalogLocationSectorItemIds,
   specFiltersOutsideCategory,
+  type CatalogLocationSectorFilters,
 } from '@/server/rate/api-handler';
 import type { MasterProduct } from '@/lib/rate-api';
 import { listApiItems } from '@/server/rate/item-api';
@@ -94,8 +97,14 @@ const ITEM_GROUP_SORTS = new Set([
  */
 async function answerItemGroup(
   categorySlug: string,
-  filterParams: MasterProductFilterParams
+  filterParams: MasterProductFilterParams,
+  locationFilters: CatalogLocationSectorFilters
 ): Promise<NextResponse | null> {
+  const locationAndSectorFilters = [
+    locationFilters.provinceCode && 'province',
+    locationFilters.districtCode && 'district',
+    locationFilters.sectorSlug && 'sector',
+  ].filter((f): f is string => typeof f === 'string');
   const specFilters = [
     filterParams.minRating !== undefined && 'minRating',
     filterParams.ramGb?.length && 'ramGb',
@@ -108,6 +117,14 @@ async function answerItemGroup(
     filterParams.maxScreenSizeInch !== undefined && 'compactScreen',
     filterParams.sort === 'rating_desc' && 'sort=rating_desc',
   ].filter((f): f is string => typeof f === 'string');
+  if (locationAndSectorFilters.length > 0) {
+    return jsonApiError(
+      400,
+      `Filters not available with group=item: ${[...locationAndSectorFilters, ...specFilters].join(', ')}`,
+      undefined,
+      PUBLIC_API_CORS_HEADERS
+    );
+  }
   const sort = filterParams.sort ?? 'default';
   const rows = await listApiItems(categorySlug, {
     brands: filterParams.brands,
@@ -189,6 +206,23 @@ export async function GET(request: NextRequest) {
       );
     }
     const { categorySlug, brands, minPrice, maxPrice } = filterBounds;
+    const locationFilterResult = parseCatalogLocationSectorFilters(
+      categorySlug,
+      {
+        province: sp.get('province'),
+        district: sp.get('district'),
+        sector: sp.get('sector'),
+      }
+    );
+    if (!locationFilterResult.ok) {
+      return jsonApiError(
+        400,
+        locationFilterResult.error,
+        undefined,
+        PUBLIC_API_CORS_HEADERS
+      );
+    }
+    const locationFilters = locationFilterResult.filters;
     const includeFacets = Boolean(parseBooleanFlag(sp.get('facets')));
 
     const rawSort = (sp.get('sort') ?? '')
@@ -259,7 +293,11 @@ export async function GET(request: NextRequest) {
         .trim()
         .toLowerCase() === 'item'
     ) {
-      const itemResponse = await answerItemGroup(categorySlug, filterParams);
+      const itemResponse = await answerItemGroup(
+        categorySlug,
+        filterParams,
+        locationFilters
+      );
       if (itemResponse) return itemResponse;
     }
 
@@ -297,10 +335,19 @@ export async function GET(request: NextRequest) {
       result: { products, facets, offersByMasterId },
       header: serverTiming,
     } = await collectServerTiming(async () => {
+      const resolvedItemIds = await timeStep('location', () =>
+        resolveCatalogLocationSectorItemIds(categorySlug, locationFilters)
+      );
+      const effectiveFilterParams: MasterProductFilterParams =
+        resolvedItemIds !== undefined
+          ? { ...filterParams, itemIds: resolvedItemIds }
+          : filterParams;
+
       const [products, facets] = await Promise.all([
-        categorySlug === 'all' && hasCategoryScopedSpecFilter(filterParams)
-          ? getAllCategoryProductsWithSpecFilters(filterParams)
-          : getMasterProducts(filterParams),
+        categorySlug === 'all' &&
+        hasCategoryScopedSpecFilter(effectiveFilterParams)
+          ? getAllCategoryProductsWithSpecFilters(effectiveFilterParams)
+          : getMasterProducts(effectiveFilterParams),
         includeFacets
           ? // Variant counts: API v1 stays per variant until `group=item`
             // (design doc 5.2, task 11).

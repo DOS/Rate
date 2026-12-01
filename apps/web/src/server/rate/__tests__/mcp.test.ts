@@ -31,6 +31,7 @@ import { GET as getWellKnownMcpRoute } from '../../../app/.well-known/mcp.json/r
 import {
   parseEcommerceUrlOrQuery,
   type MasterProduct,
+  type MasterProductFilterParams,
   type MasterProductPriceHistorySummary,
   type MerchantOffer,
   type ReviewAnalysisSummary,
@@ -3863,6 +3864,211 @@ async function runMcpTestSuite() {
       ?.price_current_vnd,
     4.85
   );
+
+  assert.equal(
+    pctOffersBody.result.structuredContent.offers[0]?.currency,
+    'PCT'
+  );
+
+  // 14. DOS/Rate#2126: search_verified_catalog province, district, sector filters & 32-category persona description
+  const searchToolProps = (
+    searchTool.inputSchema as {
+      properties?: Record<string, { type?: string; description?: string }>;
+    }
+  ).properties;
+  assert.equal(searchToolProps?.province?.type, 'string');
+  assert.equal(searchToolProps?.district?.type, 'string');
+  assert.equal(searchToolProps?.sector?.type, 'string');
+
+  const compareToolProps = (
+    compareTool.inputSchema as {
+      properties?: Record<string, { description?: string }>;
+    }
+  ).properties;
+  assert.match(
+    compareToolProps?.persona?.description ?? '',
+    /all 32 canonical categories/
+  );
+  assert.doesNotMatch(
+    compareToolProps?.persona?.description ?? '',
+    /31 canonical categories/
+  );
+
+  for (const [label, invalidArgs] of [
+    ['district without province', { category: 'cafes', district: 'quan-1' }],
+    [
+      'province on non-place category',
+      { category: 'smartphones', province: 'ho-chi-minh' },
+    ],
+    ['sector on non-chains category', { category: 'cafes', sector: 'cafes' }],
+    ['invalid province', { category: 'cafes', province: 'bad!province' }],
+    ['invalid sector', { category: 'chains', sector: 'bad_sector' }],
+  ] as const) {
+    const invalidRes = await handleMcpHttpPost(
+      makeMcpRequest(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: `invalid-loc-${label}`,
+          method: 'tools/call',
+          params: {
+            name: 'search_verified_catalog',
+            arguments: invalidArgs,
+          },
+        })
+      ),
+      { readers, rateLimiter: limiter, auditUrlRateLimiter: auditLimiter }
+    );
+    const invalidJson = (await invalidRes.json()) as {
+      error?: { code: number; message: string };
+    };
+    assert.equal(invalidJson.error?.code, -32602, label);
+  }
+
+  const capturedLocationParams: Array<MasterProductFilterParams | undefined> =
+    [];
+  const cafeItem = makeProduct({
+    id: '10000000-0000-4000-8000-000000002126',
+    slug: 'the-coffee-house-q1',
+    name: 'The Coffee House Q1',
+    brand: 'The Coffee House',
+    specifications: { category_slug: 'cafes' },
+  });
+  const chainItem = makeProduct({
+    id: '20000000-0000-4000-8000-000000002126',
+    slug: 'highlands-coffee-chain',
+    name: 'Highlands Coffee',
+    brand: 'Highlands Coffee',
+    specifications: { category_slug: 'chains' },
+  });
+  const locReaders: McpDataReaders = {
+    ...readers,
+    getPlaceItemIdsByLocation: async (cat, prov, dist) => {
+      if (cat === 'cafes' && prov === 'ho-chi-minh') {
+        return dist === 'quan-1'
+          ? ['aaaaaaaa-1111-4111-8111-aaaaaaaaaaa1']
+          : [
+              'aaaaaaaa-1111-4111-8111-aaaaaaaaaaa1',
+              'aaaaaaaa-1111-4111-8111-aaaaaaaaaaa2',
+            ];
+      }
+      return [];
+    },
+    getChainItemIdsBySector: async (sectorSlug) =>
+      sectorSlug === 'cafes' ? ['cccccccc-3333-4333-8333-ccccccccccc1'] : [],
+    getCachedMasterProducts: async (params) => {
+      capturedLocationParams.push(params);
+      return params?.categorySlug === 'chains' ? [chainItem] : [cafeItem];
+    },
+    getCachedMasterProductOffers: async () => [],
+  };
+
+  const placeSearchRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'mcp-place-loc',
+        method: 'tools/call',
+        params: {
+          name: 'search_verified_catalog',
+          arguments: {
+            category: 'cafes',
+            province: 'Ho-Chi-Minh',
+            district: 'Quan-1',
+          },
+        },
+      })
+    ),
+    {
+      readers: locReaders,
+      rateLimiter: limiter,
+      auditUrlRateLimiter: auditLimiter,
+    }
+  );
+  const placeSearchJson = (await placeSearchRes.json()) as {
+    result: {
+      structuredContent: {
+        ok: boolean;
+        returned_count: number;
+        items: Array<{ slug: string }>;
+      };
+    };
+  };
+  assert.equal(placeSearchJson.result.structuredContent.ok, true);
+  assert.deepEqual(capturedLocationParams[0]?.itemIds, [
+    'aaaaaaaa-1111-4111-8111-aaaaaaaaaaa1',
+  ]);
+  assert.deepEqual(
+    placeSearchJson.result.structuredContent.items.map((i) => i.slug),
+    ['the-coffee-house-q1']
+  );
+
+  const sectorSearchRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'mcp-chain-sector',
+        method: 'tools/call',
+        params: {
+          name: 'search_verified_catalog',
+          arguments: { category: 'chains', sector: 'Cafes' },
+        },
+      })
+    ),
+    {
+      readers: locReaders,
+      rateLimiter: limiter,
+      auditUrlRateLimiter: auditLimiter,
+    }
+  );
+  const sectorSearchJson = (await sectorSearchRes.json()) as {
+    result: {
+      structuredContent: {
+        ok: boolean;
+        items: Array<{ slug: string }>;
+      };
+    };
+  };
+  assert.equal(sectorSearchJson.result.structuredContent.ok, true);
+  assert.deepEqual(capturedLocationParams[1]?.itemIds, [
+    'cccccccc-3333-4333-8333-ccccccccccc1',
+  ]);
+  assert.deepEqual(
+    sectorSearchJson.result.structuredContent.items.map((i) => i.slug),
+    ['highlands-coffee-chain']
+  );
+
+  // Empty location match short-circuits without calling getCachedMasterProducts.
+  const emptyLocRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'mcp-empty-loc',
+        method: 'tools/call',
+        params: {
+          name: 'search_verified_catalog',
+          arguments: { category: 'all', province: 'da-nang' },
+        },
+      })
+    ),
+    {
+      readers: locReaders,
+      rateLimiter: limiter,
+      auditUrlRateLimiter: auditLimiter,
+    }
+  );
+  const emptyLocJson = (await emptyLocRes.json()) as {
+    result: {
+      structuredContent: {
+        ok: boolean;
+        returned_count: number;
+        items: unknown[];
+      };
+    };
+  };
+  assert.equal(emptyLocJson.result.structuredContent.ok, true);
+  assert.equal(emptyLocJson.result.structuredContent.returned_count, 0);
+  assert.deepEqual(emptyLocJson.result.structuredContent.items, []);
+  assert.equal(capturedLocationParams.length, 2);
 
   console.warn(
     '  ✅ Rate Shopping MCP Server v1.1.0 (/api/mcp), /llms.txt & /.well-known/mcp.json suite passed (#1896)'

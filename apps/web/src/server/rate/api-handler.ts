@@ -22,10 +22,22 @@ import {
   type OfferAvailability,
 } from '@/lib/product-market-stats';
 import {
+  REAL_ESTATE_PLACE_CATEGORY_SLUGS,
   REVIEW_REPORT_REASONS,
+  WAVE_E4_PLACE_CATEGORY_SLUGS,
+  WAVE_E5_PLACE_CATEGORY_SLUGS,
+  isPlaceCategorySlug,
+  type CanonicalCategorySlug,
   type ReviewReportReason,
   type ReviewStarTier,
 } from '@/lib/rate-domain-core';
+import {
+  getChainItemIdsBySector,
+  getPlaceItemIdsByLocation,
+  intersectItemIdFilters,
+} from '@/lib/chain-branches';
+import { sanitizeRelationCategorySlug } from '@/lib/item-relations';
+import { sanitizePlaceAdminCode } from '@/lib/place-details';
 import {
   encodeReviewCursor,
   isReviewCursorInBounds,
@@ -1399,4 +1411,164 @@ export function parseProductsFilterBounds(
   }
 
   return { categorySlug, brands, minPrice, maxPrice };
+}
+
+export const ALL_PLACE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
+  ...WAVE_E4_PLACE_CATEGORY_SLUGS,
+  ...WAVE_E5_PLACE_CATEGORY_SLUGS,
+  ...REAL_ESTATE_PLACE_CATEGORY_SLUGS,
+] as const;
+
+export interface CatalogLocationSectorFilters {
+  readonly provinceCode: string | null;
+  readonly districtCode: string | null;
+  readonly sectorSlug: string | null;
+}
+
+export type CatalogLocationSectorParseResult =
+  | { readonly ok: true; readonly filters: CatalogLocationSectorFilters }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Validates and normalizes optional `province`, `district`, and `sector` filters
+ * against `categorySlug` for `GET /api/v1/rate/products` and MCP `search_verified_catalog`.
+ */
+export function parseCatalogLocationSectorFilters(
+  categorySlug: string,
+  raw: {
+    readonly province?: string | null;
+    readonly district?: string | null;
+    readonly sector?: string | null;
+  }
+): CatalogLocationSectorParseResult {
+  let provinceCode: string | null = null;
+  if (typeof raw.province === 'string') {
+    const trimmed = trimEdgeControlAndWhitespace(raw.province);
+    if (trimmed.length > 0) {
+      const cleaned = sanitizePlaceAdminCode(trimmed.toLowerCase());
+      if (!cleaned) {
+        return { ok: false, error: 'Invalid province parameter' };
+      }
+      provinceCode = cleaned;
+    }
+  }
+
+  let districtCode: string | null = null;
+  if (typeof raw.district === 'string') {
+    const trimmed = trimEdgeControlAndWhitespace(raw.district);
+    if (trimmed.length > 0) {
+      const cleaned = sanitizePlaceAdminCode(trimmed.toLowerCase());
+      if (!cleaned) {
+        return { ok: false, error: 'Invalid district parameter' };
+      }
+      districtCode = cleaned;
+    }
+  }
+
+  let sectorSlug: string | null = null;
+  if (typeof raw.sector === 'string') {
+    const trimmed = trimEdgeControlAndWhitespace(raw.sector);
+    if (trimmed.length > 0) {
+      const lower = trimmed.toLowerCase();
+      const cleaned = sanitizeRelationCategorySlug(trimmed);
+      if (trimmed.length > 64 || !cleaned || cleaned !== lower) {
+        return { ok: false, error: 'Invalid sector parameter' };
+      }
+      sectorSlug = cleaned;
+    }
+  }
+
+  if (districtCode && !provinceCode) {
+    return {
+      ok: false,
+      error: 'district parameter requires province parameter',
+    };
+  }
+
+  if (
+    (provinceCode || districtCode) &&
+    categorySlug !== 'all' &&
+    !isPlaceCategorySlug(categorySlug)
+  ) {
+    return {
+      ok: false,
+      error: `Location filters (province, district) are not available for category ${categorySlug}`,
+    };
+  }
+
+  if (sectorSlug && categorySlug !== 'all' && categorySlug !== 'chains') {
+    return {
+      ok: false,
+      error: `Sector filter is not available for category ${categorySlug}`,
+    };
+  }
+
+  return {
+    ok: true,
+    filters: {
+      provinceCode,
+      districtCode,
+      sectorSlug,
+    },
+  };
+}
+
+/**
+ * Resolves an intersected item-ID allowlist for active `province`/`district` and/or
+ * `sector` filters. Returns `undefined` when no location or sector filter is active,
+ * or `[]` when active filters yield zero matching items.
+ */
+export async function resolveCatalogLocationSectorItemIds(
+  categorySlug: string,
+  filters: CatalogLocationSectorFilters,
+  deps?: {
+    readonly getPlaceItemIdsByLocation?: (
+      categorySlug: string,
+      provinceCode: string,
+      districtCode?: string | null
+    ) => Promise<string[]>;
+    readonly getChainItemIdsBySector?: (
+      sectorSlug: string
+    ) => Promise<string[]>;
+  }
+): Promise<string[] | undefined> {
+  if (!filters.provinceCode && !filters.sectorSlug) {
+    return undefined;
+  }
+
+  const readPlaceIds =
+    deps?.getPlaceItemIdsByLocation ?? getPlaceItemIdsByLocation;
+  const readChainIds = deps?.getChainItemIdsBySector ?? getChainItemIdsBySector;
+
+  const locationIdsPromise: Promise<string[] | undefined> = filters.provinceCode
+    ? isPlaceCategorySlug(categorySlug)
+      ? readPlaceIds(categorySlug, filters.provinceCode, filters.districtCode)
+      : Promise.all(
+          ALL_PLACE_CATEGORY_SLUGS.map((placeCategory) =>
+            readPlaceIds(
+              placeCategory,
+              filters.provinceCode!,
+              filters.districtCode
+            )
+          )
+        ).then((lists) => {
+          const merged = new Set<string>();
+          for (const list of lists) {
+            for (const id of list) {
+              merged.add(id);
+            }
+          }
+          return Array.from(merged).sort();
+        })
+    : Promise.resolve(undefined);
+
+  const sectorIdsPromise: Promise<string[] | undefined> = filters.sectorSlug
+    ? readChainIds(filters.sectorSlug)
+    : Promise.resolve(undefined);
+
+  const [locationIds, sectorIds] = await Promise.all([
+    locationIdsPromise,
+    sectorIdsPromise,
+  ]);
+  return intersectItemIdFilters(locationIds, sectorIds);
 }
