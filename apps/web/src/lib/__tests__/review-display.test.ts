@@ -1028,15 +1028,15 @@ function main() {
   );
   assert.match(
     csEarbudsHtml,
-    /data-testid="review-criterion-badge-sound"[^>]*>Kvalita zvuku: 4,5\/5 ★<\/span>/
+    /data-testid="review-criterion-badge-sound"[^>]*>\s*<span class="rate-rv-inline-label">Kvalita zvuku<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4,5<\/strong><\/span>/
   );
   assert.match(
     csEarbudsHtml,
-    /data-testid="review-criterion-badge-comfort"[^>]*>Pohodlí při nošení: 4,5\/5 ★<\/span>/
+    /data-testid="review-criterion-badge-comfort"[^>]*>\s*<span class="rate-rv-inline-label">Pohodlí při nošení<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4,5<\/strong><\/span>/
   );
   assert.match(
     csEarbudsHtml,
-    /data-testid="review-criterion-badge-calls"[^>]*>Mikrofon a hovory: 3,5\/5 ★<\/span>/
+    /data-testid="review-criterion-badge-calls"[^>]*>\s*<span class="rate-rv-inline-label">Mikrofon a hovory<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">3,5<\/strong><\/span>/
   );
   assert.doesNotMatch(csEarbudsHtml, /Fotoaparát/);
   assert.doesNotMatch(csEarbudsHtml, /\d\.\d\/5/);
@@ -1048,11 +1048,11 @@ function main() {
   });
   assert.match(
     enEarbudsHtml,
-    /data-testid="review-criterion-badge-sound"[^>]*>Sound quality: 4\.5\/5 ★<\/span>/
+    /data-testid="review-criterion-badge-sound"[^>]*>\s*<span class="rate-rv-inline-label">Sound quality<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4\.5<\/strong><\/span>/
   );
   assert.match(
     enEarbudsHtml,
-    /data-testid="review-criterion-badge-anc"[^>]*>Noise cancelling: 4\.0\/5 ★<\/span>/
+    /data-testid="review-criterion-badge-anc"[^>]*>\s*<span class="rate-rv-inline-label">Noise cancelling<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4\.0<\/strong><\/span>/
   );
   assert.doesNotMatch(enEarbudsHtml, /Camera/);
 
@@ -1098,15 +1098,15 @@ function main() {
   });
   assert.match(
     viLaptopHtml,
-    /data-testid="review-criterion-badge-keyboard"[^>]*>Bàn phím và touchpad: 4\.5\/5 ★<\/span>/
+    /data-testid="review-criterion-badge-keyboard"[^>]*>\s*<span class="rate-rv-inline-label">Bàn phím và touchpad<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4\.5<\/strong><\/span>/
   );
   assert.match(
     viLaptopHtml,
-    /data-testid="review-criterion-badge-thermals"[^>]*>Tản nhiệt và độ ồn: 4\.0\/5 ★<\/span>/
+    /data-testid="review-criterion-badge-thermals"[^>]*>\s*<span class="rate-rv-inline-label">Tản nhiệt và độ ồn<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4\.0<\/strong><\/span>/
   );
   assert.match(
     viLaptopHtml,
-    /data-testid="review-criterion-badge-display"[^>]*>Màn hình: 4\.0\/5 ★<\/span>/
+    /data-testid="review-criterion-badge-display"[^>]*>\s*<span class="rate-rv-inline-label">Màn hình<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4\.0<\/strong><\/span>/
   );
   assert.doesNotMatch(viLaptopHtml, /data-criterion-card="camera"/);
 
@@ -1125,11 +1125,11 @@ function main() {
   });
   assert.match(
     csTabletHtml,
-    /data-testid="review-criterion-badge-sound"[^>]*>Kvalita zvuku: 4,5\/5 ★<\/span>/
+    /data-testid="review-criterion-badge-sound"[^>]*>\s*<span class="rate-rv-inline-label">Kvalita zvuku<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4,5<\/strong><\/span>/
   );
   assert.match(
     csTabletHtml,
-    /data-testid="review-criterion-badge-software"[^>]*>Software a příslušenství: 4,0\/5 ★<\/span>/
+    /data-testid="review-criterion-badge-software"[^>]*>\s*<span class="rate-rv-inline-label">Software a příslušenství<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4,0<\/strong><\/span>/
   );
 
   // 3) Smartphones: no double-counting when both legacy `screen` and canonical
@@ -1167,7 +1167,7 @@ function main() {
   );
   assert.match(
     csPhoneMixedHtml,
-    /data-testid="review-criterion-badge-sound"[^>]*class="[^"]*\btext-wrap\b[^"]*\bmw-100\b[^"]*"[^>]*>Kvalita zvuku: 4,5\/5 ★<\/span>/
+    /data-testid="review-criterion-badge-sound"[^>]*class="[^"]*\brate-rv-inline-item\b[^"]*"[^>]*>\s*<span class="rate-rv-inline-label">Kvalita zvuku<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4,5<\/strong><\/span>/
   );
 
   // 4) Services & non-canonical DB categories (`reviewCategorySlug` precedence
@@ -1196,11 +1196,11 @@ function main() {
   );
   assert.match(
     csServicesViaReviewCatHtml,
-    /data-testid="review-criterion-badge-service_quality"[^>]*>Kvalita služeb: 4,5\/5 ★<\/span>/
+    /data-testid="review-criterion-badge-service_quality"[^>]*>\s*<span class="rate-rv-inline-label">Kvalita služeb<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4,5<\/strong><\/span>/
   );
   assert.match(
     csServicesViaReviewCatHtml,
-    /data-testid="review-criterion-badge-attitude"[^>]*>Přístup personálu: 5,0\/5 ★<\/span>/
+    /data-testid="review-criterion-badge-attitude"[^>]*>\s*<span class="rate-rv-inline-label">Přístup personálu<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">5,0<\/strong><\/span>/
   );
 
   const enServicesDirectHtml = renderReviewsSection('en', {
@@ -1215,11 +1215,11 @@ function main() {
   });
   assert.match(
     enServicesDirectHtml,
-    /data-testid="review-criterion-badge-service_quality"[^>]*>Service quality: 4\.5\/5 ★<\/span>/
+    /data-testid="review-criterion-badge-service_quality"[^>]*>\s*<span class="rate-rv-inline-label">Service quality<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4\.5<\/strong><\/span>/
   );
   assert.match(
     enServicesDirectHtml,
-    /data-testid="review-criterion-badge-price"[^>]*>Price: 5\.0\/5 ★<\/span>/
+    /data-testid="review-criterion-badge-price"[^>]*>\s*<span class="rate-rv-inline-label">Price<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">5\.0<\/strong><\/span>/
   );
 
   try {
@@ -1295,8 +1295,8 @@ function main() {
       `${loc}: replaces legacy .rate-score-badge-expert pill with shadcn secondary Badge`
     );
     assert.ok(
-      emptyExpertZeroAuthHtml.includes(dict.updatingLabTestsTitle),
-      `${loc}: renders single concise empty-expert line`
+      emptyExpertZeroAuthHtml.includes(dict.expertPendingShort),
+      `${loc}: renders one short pending label on the expert row`
     );
     const userScoreZeroMatch = emptyExpertZeroAuthHtml.match(
       /data-testid="jreviews-user-score"[\s\S]*?<\/div>/
@@ -1352,9 +1352,10 @@ function main() {
 
     // DOS/Rate#2021: JReviewsSection normalizes incoming expertRating onto the
     // 0..5 internal scale, so both 4.6 (DB 0..5) and 9.2 (defensive 0..10 guard)
-    // render 9.2/10 (9,2/10 on cs), produce identical dual-score output, and
-    // never double-scale to 18.4/10.
-    const expectedExpert10 = loc === 'cs' ? '9,2' : '9.2';
+    // render 4.6 stars, produce identical dual-score output, and never
+    // double-scale to 18.4. The expert rating is stars only (DOS/Rate#2064,
+    // JOY 2026-12-01): no "9.2/10" anywhere.
+    const expectedExpertStars = loc === 'cs' ? '4,6' : '4.6';
     const forbiddenDoubleScaled = loc === 'cs' ? '18,4' : '18.4';
     const sharedDualProps = {
       ratingScore: 4.5,
@@ -1376,17 +1377,17 @@ function main() {
       expertRating: 9.2,
     });
     const scorePattern = new RegExp(
-      `>${escapeRe(expectedExpert10)}</span>\\s*<span[^>]*>/10</span>`
+      `data-testid="jreviews-expert-score" data-rating="${escapeRe(expectedExpertStars)}"`
     );
     assert.match(
       htmlFromScale5,
       scorePattern,
-      `${loc}: expertRating=4.6 must render ${expectedExpert10} /10`
+      `${loc}: expertRating=4.6 must render ${expectedExpertStars} stars`
     );
     assert.match(
       htmlFromScale10,
       scorePattern,
-      `${loc}: expertRating=9.2 must normalize to 4.6 and render ${expectedExpert10} /10`
+      `${loc}: expertRating=9.2 must normalize to 4.6 and render ${expectedExpertStars} stars`
     );
     assert.equal(
       htmlFromScale5.includes(forbiddenDoubleScaled) ||
@@ -1394,6 +1395,13 @@ function main() {
       false,
       `${loc}: JReviewsSection must never double-scale expert score to ${forbiddenDoubleScaled} /10`
     );
+    for (const html of [htmlFromScale5, htmlFromScale10]) {
+      assert.doesNotMatch(
+        html,
+        /\d\s*\/\s*10\b/,
+        `${loc}: the expert rating is never shown out of 10`
+      );
+    }
     assert.equal(
       htmlFromScale10,
       htmlFromScale5,
@@ -1405,13 +1413,13 @@ function main() {
         expertRating: invalidExpert,
       });
       assert.ok(
-        invalidExpertHtml.includes(dict.updatingLabTestsTitle),
-        `${loc}: non-positive/NaN expertRating (${String(invalidExpert)}) must fall back to pending state`
+        invalidExpertHtml.includes(dict.summaryEmpty),
+        `${loc}: non-positive/NaN expertRating (${String(invalidExpert)}) must fall back to the one-line empty state`
       );
       assert.doesNotMatch(
         invalidExpertHtml,
-        />\s*0[.,]0\s*<\/span>\s*<span[^>]*>\/10<\/span>/,
-        `${loc}: non-positive/NaN expertRating must not render 0.0 /10`
+        /data-testid="jreviews-expert-score"/,
+        `${loc}: non-positive/NaN expertRating must not render an expert rating`
       );
     }
 
@@ -1457,9 +1465,8 @@ function main() {
     const expectedCountBadge =
       loc === 'vi' ? '2 nguồn' : loc === 'en' ? '2 sources' : '2 zdroje';
     const expectedRtingsRaw = loc === 'cs' ? '8,2/10' : '8.2/10';
-    const expectedNbcRaw = loc === 'cs' ? '86\u00a0%' : '86%';
-    const expectedRtingsNorm = loc === 'cs' ? '8,2/10' : '8.2/10';
-    const expectedNbcNorm = loc === 'cs' ? '8,6/10' : '8.6/10';
+    const expectedRtingsStars = loc === 'cs' ? '4,1' : '4.1';
+    const expectedNbcStars = loc === 'cs' ? '4,3' : '4.3';
     assert.match(
       citedHtml,
       new RegExp(
@@ -1483,15 +1490,16 @@ function main() {
       nbcHeadingRe,
       `${loc}: renders cited Notebookcheck publication name`
     );
+    // Each source shows as stars (score/2), never as a raw or /10 number.
     assert.ok(
-      citedHtml.includes(expectedRtingsRaw) &&
-        citedHtml.includes(expectedNbcRaw),
-      `${loc}: renders formatted raw scores (${expectedRtingsRaw}, ${expectedNbcRaw})`
+      citedHtml.includes(`data-rating="${expectedRtingsStars}"`) &&
+        citedHtml.includes(`data-rating="${expectedNbcStars}"`),
+      `${loc}: renders each source rating as stars (${expectedRtingsStars}, ${expectedNbcStars})`
     );
     assert.ok(
-      citedHtml.includes(expectedRtingsNorm) &&
-        citedHtml.includes(expectedNbcNorm),
-      `${loc}: renders normalized /10 scores`
+      !citedHtml.includes(expectedRtingsRaw) &&
+        !/\d\s*\/\s*10\b/.test(citedHtml),
+      `${loc}: no raw or /10 number for a source rating`
     );
     assert.ok(
       citedHtml.includes('08/2026'),
@@ -1604,9 +1612,8 @@ function main() {
       expertCitations: [],
     });
     assert.ok(
-      emptyCitedHtml.includes(dict.expertPendingShort) &&
-        emptyCitedHtml.includes(dict.updatingLabTestsTitle),
-      `${loc}: preserves #2009 empty expert state when expertCitations is empty and expertRating is null`
+      emptyCitedHtml.includes(dict.summaryEmpty),
+      `${loc}: empty citations and null expertRating collapse to the one-line empty state`
     );
     assert.equal(
       emptyCitedHtml.includes('data-testid="expert-citations-list"'),
