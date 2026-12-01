@@ -1,5 +1,12 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "git": {
+    "deploymentEnabled": {
+      "**": false,
+      "main": true,
+      "dev": true
+    }
+  },
   "framework": "nextjs",
   "regions": ["sin1"],
   "buildCommand": "node scripts/vercel-production-guard.mjs --vercel && npx --yes pnpm@10.34.5 --filter @repo/web... build",
