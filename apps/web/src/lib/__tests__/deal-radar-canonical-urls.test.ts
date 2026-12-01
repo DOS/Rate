@@ -972,36 +972,38 @@ async function main() {
     {
       ...makeMaster(
         '33333333-3333-4333-8333-333333330201',
-        'org-entity-retail-cat',
-        'Org Entity Retail Cat',
+        'org-entity-monitors',
+        'Org Entity NonCore M',
         'OrgBrand',
-        CATEGORY_SMARTPHONES,
-        'smartphones'
+        'c0000000-0000-4000-8000-000000000201',
+        'monitors'
       ),
       entity_type: 'organization',
       min_price: 6_000_000,
       max_price: 7_000_000,
       metadata: {
-        category_slug: 'smartphones',
+        category_slug: 'monitors',
         criteria_scores: { camera: 9.5, performance: 9.5 },
       },
+      specifications: { category_slug: 'monitors' },
     } as unknown as MasterProduct,
     {
       ...makeMaster(
         '33333333-3333-4333-8333-333333330202',
-        'place-entity-retail-cat',
-        'Place Entity Retail Cat',
+        'place-entity-cameras',
+        'Place Entity NonCore C',
         'PlaceBrand',
-        CATEGORY_SMARTPHONES,
-        'smartphones'
+        'c0000000-0000-4000-8000-000000000202',
+        'cameras'
       ),
       entity_type: 'place',
       min_price: 6_000_000,
       max_price: 7_000_000,
       metadata: {
-        category_slug: 'smartphones',
+        category_slug: 'cameras',
         criteria_scores: { battery: 9.5 },
       },
+      specifications: { category_slug: 'cameras' },
     } as unknown as MasterProduct,
   ];
 
@@ -1224,10 +1226,22 @@ async function main() {
     );
   }
   assert.ok(
-    !mixedDealsHtml.includes('Org Entity Retail Cat') &&
-      !mixedDealsHtml.includes('Place Entity Retail Cat') &&
+    !mixedDealsHtml.includes('Org Entity NonCore M') &&
+      !mixedDealsHtml.includes('Place Entity NonCore C') &&
+      !mixedDealsHtml.includes('Monitors') &&
+      !mixedDealsHtml.includes('Cameras') &&
       !mixedDealsHtml.includes('id="rate-deal-personas"'),
-    'DealFinderWorkspace SSR must exclude entity_type organization/place items and their persona pills'
+    'DealFinderWorkspace SSR must exclude entity_type organization/place items, non-core category pills from categoryProductCounts, and persona pills'
+  );
+
+  const validTrapsAll = filterValidRadarDeals(
+    mixedRadarPayload.fakeSaleTraps,
+    'all'
+  );
+  assert.equal(
+    validTrapsAll.length,
+    1,
+    'filterValidRadarDeals must retain the retail fakeSaleTrap and exclude non-retail traps'
   );
 
   const radarMd = buildDealRadarMarkdown({
@@ -1237,24 +1251,50 @@ async function main() {
     totalClustersAnalyzed: 1,
     totalOffersAnalyzed: 3,
     genuineDeals: validDealsAll,
-    fakeSaleTraps: filterValidRadarDeals(
-      mixedRadarPayload.fakeSaleTraps,
-      'all'
-    ),
+    fakeSaleTraps: validTrapsAll,
     priceSpreadLeaders: validSpreadsAll,
   });
   const radarCsv = buildDealRadarCsvRows(
     validDealsAll,
-    filterValidRadarDeals(mixedRadarPayload.fakeSaleTraps, 'all'),
+    validTrapsAll,
     validSpreadsAll,
     'en'
   );
   assert.ok(
-    !radarMd.includes('excluded-deal-') &&
-      !radarMd.includes('excluded-trap-') &&
-      !radarMd.includes('excluded-spread-') &&
+    !radarMd.includes('Excluded Deal') &&
+      !radarMd.includes('Excluded Trap') &&
+      !radarMd.includes('Excluded Spread'),
+    'Deal Radar Markdown export must exclude organization and place display names'
+  );
+  assert.ok(
+    radarMd.includes('Apple iPhone 18 Pro Max') &&
+      radarMd.includes(iphoneDeal.merchantName) &&
+      radarMd.includes(iphoneTrap!.merchantName) &&
+      radarMd.includes('Cloud VPS Starter'),
+    'Deal Radar Markdown export must retain retail genuineDeals, fakeSaleTraps, and priceSpreadLeaders'
+  );
+  assert.equal(
+    radarCsv.length,
+    4,
+    'Deal Radar CSV export must contain 1 genuineDeal + 1 fakeSaleTrap + 2 priceSpreadLeaders'
+  );
+  assert.ok(
+    radarCsv.some(
+      (row) =>
+        row[0] === iphoneDeal.verdict &&
+        String(row[1]).includes('Apple iPhone 18 Pro Max')
+    ) &&
+      radarCsv.some(
+        (row) =>
+          row[0] === iphoneTrap!.verdict &&
+          String(row[1]).includes('Apple iPhone 18 Pro Max')
+      ) &&
+      radarCsv.some(
+        (row) =>
+          row[0] === 'price_spread_leader' && row[1] === 'Cloud VPS Starter'
+      ) &&
       radarCsv.every((row) => !nonRetailCategories.includes(row[3] as never)),
-    'Deal Radar Markdown/CSV exports fed by filterValidRadar* must exclude organization and place rows'
+    'Deal Radar CSV export fed by filterValidRadar* must retain retail rows and exclude organization and place rows'
   );
 
   console.warn('  deal-radar-canonical-urls.test.ts passed');
