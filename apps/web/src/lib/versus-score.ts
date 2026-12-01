@@ -9,12 +9,18 @@
 // weighted criteria both models have a real score for:
 // 0.35 * rating + 0.65 * criteria; it never replaces the final winner.
 
+import {
+  getRatingCriteria,
+  type RatingCriterion,
+  type RatingCriterionKey,
+} from '@repo/shared-data/rules';
 import { comparePositiveMinPrices } from './rate-domain';
 import type { ScoredLeaderboardItem } from './rate-domain';
 import {
   leaderboardCriteriaForCategory,
   sharedScoredCriteria,
   weightedCriteriaScore5,
+  type LeaderboardCriteriaBreakdown,
 } from './leaderboard-engine';
 import {
   displayedScore5,
@@ -122,6 +128,71 @@ export function versusCriteriaHeadToHead(
     const aVal = versusCriterionScore5(scoreA.criteria?.[key]);
     const bVal = versusCriterionScore5(scoreB.criteria?.[key]);
     return { key, aVal, bVal, winner: versusCriterionWinner(aVal, bVal) };
+  });
+}
+
+export interface VersusCategoryCriterionRow {
+  readonly key: RatingCriterionKey;
+  readonly criterion: RatingCriterion;
+  readonly aVal: number | null;
+  readonly bVal: number | null;
+  readonly winner: 'A' | 'B' | 'tie' | null;
+}
+
+function legacyCriterionScoreFallback(
+  categorySlug: string,
+  key: RatingCriterionKey,
+  criteria?: LeaderboardCriteriaBreakdown | null
+): unknown {
+  if (!criteria) return null;
+  if (key === 'display' && categorySlug !== 'earbuds') return criteria.screen;
+  if (key === 'sound' && categorySlug === 'earbuds') return criteria.screen;
+  if (key === 'anc' && categorySlug === 'earbuds') return criteria.camera;
+  if (key === 'performance') return criteria.performance;
+  if (key === 'camera') return criteria.camera;
+  if (key === 'battery') return criteria.battery;
+  if (key === 'value' || key === 'price') return criteria.value;
+  return null;
+}
+
+/**
+ * Category-driven v7/v8 criterion rows of a 1v1 pair from
+ * `getRatingCriteria(categorySlug)`, preserving canonical criterion metadata
+ * for localized labels and weights.
+ */
+export function versusCategoryCriteriaHeadToHead(
+  scoreA: Pick<
+    ScoredVersusItem,
+    'categorySlug' | 'criteria' | 'categoryCriteria'
+  >,
+  scoreB: Pick<ScoredVersusItem, 'criteria' | 'categoryCriteria'>
+): VersusCategoryCriterionRow[] {
+  return getRatingCriteria(scoreA.categorySlug).map((criterion) => {
+    const rawA =
+      scoreA.categoryCriteria !== undefined
+        ? scoreA.categoryCriteria?.[criterion.key]
+        : legacyCriterionScoreFallback(
+            scoreA.categorySlug,
+            criterion.key,
+            scoreA.criteria
+          );
+    const rawB =
+      scoreB.categoryCriteria !== undefined
+        ? scoreB.categoryCriteria?.[criterion.key]
+        : legacyCriterionScoreFallback(
+            scoreA.categorySlug,
+            criterion.key,
+            scoreB.criteria
+          );
+    const aVal = versusCriterionScore5(rawA);
+    const bVal = versusCriterionScore5(rawB);
+    return {
+      key: criterion.key,
+      criterion,
+      aVal,
+      bVal,
+      winner: versusCriterionWinner(aVal, bVal),
+    };
   });
 }
 

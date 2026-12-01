@@ -32,8 +32,10 @@ import {
 import {
   CRITERION_RANK_WRITERS,
   LEADERBOARD_SCORE_CRITERIA,
+  categoryCriteriaForSlug,
   displayedScore5,
-  leaderboardCriteriaForCategory,
+  type CategoryCriteriaBreakdown,
+  type CategoryLeaderboardCriterionKey,
   type LeaderboardCriteriaBreakdown,
 } from '@/lib/leaderboard-engine';
 import {
@@ -48,7 +50,6 @@ import {
   resolveCategoryPreset,
   resolveLocalizedPresetName,
   sanitizeSliderWeight,
-  scoredCategoryCriteriaForProducts,
   type ActiveWeightMode,
   type CategoryCriterionWeights,
 } from '@/lib/use-case-weights';
@@ -69,6 +70,10 @@ import { escapeCsvCell } from '@/lib/csv-safe';
 import type { KeySpecs } from '@repo/shared-data';
 import {
   applyCategorySpecTemplate,
+  getRatingCriteria,
+  getRatingCriterionLabel,
+  isRatingCriterionKey,
+  type RatingCriterion,
   type RatingCriterionKey,
   type UseCasePresetId,
 } from '@repo/shared-data/rules';
@@ -257,16 +262,16 @@ export type LeaderboardPersonaKey =
 
 export function resolveLeaderboardActiveScoreLabel(
   activePersona: LeaderboardPersonaKey,
-  activeCriterion: LeaderboardCriterionKey,
+  activeCriterion: CategoryLeaderboardCriterionKey,
   copy: {
     readonly personaLabels: Readonly<Record<LeaderboardPersonaKey, string>>;
-    readonly critLabels: Readonly<Record<LeaderboardCriterionKey, string>>;
+    readonly critLabels: Readonly<Record<string, string>>;
   },
   totalWeight = 100
 ): string {
   return activePersona !== 'none' && totalWeight > 0
     ? copy.personaLabels[activePersona]
-    : copy.critLabels[activeCriterion];
+    : (copy.critLabels[activeCriterion] ?? copy.critLabels.combined ?? '');
 }
 
 export function formatLeaderboardActiveScore(
@@ -607,10 +612,11 @@ export function buildLeaderboardCsvRow(
     | 'userScore5'
     | 'expertScore10'
     | 'criteria'
-  >,
+  > & { readonly categoryCriteria?: CategoryCriteriaBreakdown },
   rank: number,
   scoreDigits: 1 | 2,
-  radar: RadarSignal | null | undefined
+  radar: RadarSignal | null | undefined,
+  categoryCriteriaList?: readonly RatingCriterion[]
 ): string[] {
   const currency = resolveListingPriceCurrency({
     categorySlug: entry.categorySlug,
@@ -620,6 +626,15 @@ export function buildLeaderboardCsvRow(
     entry.product.min_price,
     currency
   );
+  const criteriaCells = categoryCriteriaList
+    ? categoryCriteriaList.map((c) => {
+        const score = entry.categoryCriteria?.[c.key];
+        return score != null && score > 0 ? formatScoreFixed(score, 1) : '';
+      })
+    : LEADERBOARD_SCORE_CRITERIA.map((c) => {
+        const score = entry.criteria[c];
+        return score != null && score > 0 ? formatScoreFixed(score, 1) : '';
+      });
   return [
     String(rank),
     entry.product.slug,
@@ -631,10 +646,7 @@ export function buildLeaderboardCsvRow(
       ? formatScoreFixed(displayedScore5(entry.userScore5), 1)
       : '',
     entry.expertScore10 != null ? formatScoreFixed(entry.expertScore10, 1) : '',
-    ...LEADERBOARD_SCORE_CRITERIA.map((c) => {
-      const score = entry.criteria[c];
-      return score != null && score > 0 ? formatScoreFixed(score, 1) : '';
-    }),
+    ...criteriaCells,
     safePrice > 0 ? String(safePrice) : '',
     ...radarCsvCells(radar),
   ];
@@ -644,7 +656,7 @@ export function buildLeaderboardJsonItem(
   entry: Pick<
     RankedProductEntry,
     'product' | 'activeScore5' | 'userScore5' | 'expertScore10' | 'criteria'
-  >,
+  > & { readonly categoryCriteria?: CategoryCriteriaBreakdown },
   rank: number,
   signal: RadarSignal | null | undefined
 ) {
@@ -664,6 +676,9 @@ export function buildLeaderboardJsonItem(
       entry.userScore5 > 0 ? displayedScore5(entry.userScore5) : null,
     expertScore10: entry.expertScore10,
     criteria: entry.criteria,
+    ...(entry.categoryCriteria
+      ? { categoryCriteria: entry.categoryCriteria }
+      : {}),
     currency,
     minPrice,
     minPriceVnd: minPrice,
@@ -698,20 +713,27 @@ interface RankedProductEntry {
   ignoredCount: number;
   criteria: LeaderboardCriteriaBreakdown;
   rankCriteria: LeaderboardCriteriaBreakdown;
+  categoryCriteria: CategoryCriteriaBreakdown;
+  rankCategoryCriteria: CategoryCriteriaBreakdown;
   activeScore5: number;
 }
 
 /** The criterion a category can rank by: combined when it lacks it. */
 function criterionForCategory(
   cat: CanonicalCategorySlug,
-  crit: LeaderboardCriterionKey
-): LeaderboardCriterionKey {
-  return crit === 'combined' ||
-    crit === 'user' ||
-    crit === 'expert' ||
-    leaderboardCriteriaForCategory(cat).includes(crit)
-    ? crit
-    : 'combined';
+  crit: CategoryLeaderboardCriterionKey
+): CategoryLeaderboardCriterionKey {
+  if (crit === 'combined' || crit === 'user' || crit === 'expert') {
+    return crit;
+  }
+  const catKeys = categoryCriteriaForSlug(cat);
+  if (isRatingCriterionKey(crit) && catKeys.includes(crit)) {
+    return crit;
+  }
+  if (crit === 'screen' && catKeys.includes('display')) {
+    return 'display';
+  }
+  return 'combined';
 }
 
 type TranslateFn = ReturnType<typeof useTranslations<'leaderboard'>>;
@@ -882,7 +904,7 @@ function buildCategoryTabs(t: TranslateFn): ReadonlyArray<{
 
 function computeProductScores(
   item: ItemCatalogRow,
-  criterion: LeaderboardCriterionKey,
+  criterion: CategoryLeaderboardCriterionKey,
   filteredReviewCounts?: FilteredReviewCountsByMaster
 ): RankedProductEntry {
   const scored = scoreMasterProductForLeaderboard(
@@ -903,6 +925,8 @@ function computeProductScores(
     ignoredCount: scored.filteredNoiseReviewCount,
     criteria: scored.criteria,
     rankCriteria: scored.rankCriteria,
+    categoryCriteria: scored.categoryCriteria,
+    rankCategoryCriteria: scored.rankCategoryCriteria,
     activeScore5: scored.activeScore5,
   };
 }
@@ -918,7 +942,7 @@ function TabFromUrl({
   onWeightQuery,
 }: {
   readonly onCategory: (cat: CanonicalCategorySlug) => void;
-  readonly onCriterion: (crit: LeaderboardCriterionKey) => void;
+  readonly onCriterion: (crit: CategoryLeaderboardCriterionKey) => void;
   readonly onWeightQuery: (
     cat: CanonicalCategorySlug,
     rawPreset: string | null,
@@ -963,7 +987,7 @@ export default function LeaderboardExplorer({
   const [activeCategory, setActiveCategory] =
     useState<CanonicalCategorySlug>(initialCategory);
   const [activeCriterion, setActiveCriterion] =
-    useState<LeaderboardCriterionKey>('combined');
+    useState<CategoryLeaderboardCriterionKey>('combined');
 
   const [priceSegment, setPriceSegment] =
     useState<LeaderboardPriceSegment>('all');
@@ -992,7 +1016,7 @@ export default function LeaderboardExplorer({
   const replaceTabUrl = useCallback(
     (
       cat: CanonicalCategorySlug,
-      crit: LeaderboardCriterionKey,
+      crit: CategoryLeaderboardCriterionKey,
       nextMode: ActiveWeightMode,
       nextWeights: CategoryCriterionWeights,
       available: readonly RatingCriterionKey[]
@@ -1099,9 +1123,15 @@ export default function LeaderboardExplorer({
         camera: activeCategory === 'earbuds' ? t('critAnc') : t('critCamera'),
         battery: t('critBattery'),
         value: t('critValue'),
+        ...Object.fromEntries(
+          getRatingCriteria(activeCategory).map((criterion) => [
+            criterion.key,
+            getRatingCriterionLabel(criterion, locale),
+          ])
+        ),
       },
     }),
-    [t, activeCategory]
+    [t, activeCategory, locale]
   );
 
   const categoryCounts = useMemo(() => {
@@ -1121,41 +1151,38 @@ export default function LeaderboardExplorer({
       .map((p) => applyCategorySpecTemplate(activeCategory, p));
   }, [products, activeCategory]);
 
+  const activeCategoryCriteria = useMemo(
+    () => getRatingCriteria(activeCategory),
+    [activeCategory]
+  );
+
   // The category's criteria that at least one product has a real score
   // for. A criterion with none gets no tab, no weight and no row cell, not
   // an empty list (DOS/Rate#1553). A tab and a weight need a score past the
   // ranking threshold; a cell needs one past the display threshold (D9).
   const { scoredCriteria, shownCriteria, scoredCategoryCriteria } =
     useMemo(() => {
-      const ranked = new Set<LeaderboardCriterionKey>();
-      const shown = new Set<LeaderboardCriterionKey>();
-      const own = leaderboardCriteriaForCategory(activeCategory);
-      const baseEntries: Array<{
-        product: ItemCatalogRow;
-        rankCriteria: LeaderboardCriteriaBreakdown;
-      }> = [];
+      const ranked = new Set<RatingCriterionKey>();
+      const shown = new Set<RatingCriterionKey>();
+      const own = activeCategoryCriteria.map((c) => c.key);
       for (const item of categoryProducts) {
-        const { criteria, rankCriteria } = computeProductScores(
+        const { categoryCriteria, rankCategoryCriteria } = computeProductScores(
           item,
           'combined',
           filteredReviewCounts
         );
-        baseEntries.push({ product: item, rankCriteria });
         for (const c of own) {
-          if ((criteria[c] ?? 0) > 0) shown.add(c);
-          if ((rankCriteria[c] ?? 0) > 0) ranked.add(c);
+          if ((categoryCriteria[c] ?? 0) > 0) shown.add(c);
+          if ((rankCategoryCriteria[c] ?? 0) > 0) ranked.add(c);
         }
       }
+      const scored = own.filter((c) => ranked.has(c));
       return {
-        scoredCriteria: own.filter((c) => ranked.has(c)),
+        scoredCriteria: scored,
         shownCriteria: own.filter((c) => shown.has(c)),
-        scoredCategoryCriteria: scoredCategoryCriteriaForProducts(
-          activeCategory,
-          baseEntries,
-          CRITERION_RANK_WRITERS
-        ),
+        scoredCategoryCriteria: scored,
       };
-    }, [activeCategory, categoryProducts, filteredReviewCounts]);
+    }, [activeCategoryCriteria, categoryProducts, filteredReviewCounts]);
   const hasScoredCriteria = scoredCategoryCriteria.length > 0;
   const hasShownCriteria = shownCriteria.length > 0;
 
@@ -1518,11 +1545,7 @@ export default function LeaderboardExplorer({
       'ActiveScore5',
       'UserScore5',
       'ExpertScore10',
-      'Screen5',
-      'Performance5',
-      'Camera5',
-      'Battery5',
-      'Value5',
+      ...activeCategoryCriteria.map((criterion) => `${criterion.key}5`),
       'MinPriceVND',
       ...RADAR_CSV_HEADERS,
     ];
@@ -1531,7 +1554,8 @@ export default function LeaderboardExplorer({
         entry,
         idx + 1,
         scoreDigits,
-        getRadarSignal(radarIndex, entry.product.slug)
+        getRadarSignal(radarIndex, entry.product.slug),
+        activeCategoryCriteria
       )
     );
     const csvContent =
@@ -1591,7 +1615,7 @@ export default function LeaderboardExplorer({
     replaceTabUrl(cat, crit, 'default', nextDefaults, []);
   };
 
-  const handleSelectCriterion = (crit: LeaderboardCriterionKey) => {
+  const handleSelectCriterion = (crit: CategoryLeaderboardCriterionKey) => {
     const nextDefaults = defaultCategoryWeights(activeCategory);
     setActiveCriterion(crit);
     setWeightMode('default');
@@ -1606,9 +1630,12 @@ export default function LeaderboardExplorer({
     setActiveCategory(cat);
     setSelectedBrand('all');
   }, []);
-  const applyUrlCriterion = useCallback((crit: LeaderboardCriterionKey) => {
-    setActiveCriterion(crit);
-  }, []);
+  const applyUrlCriterion = useCallback(
+    (crit: CategoryLeaderboardCriterionKey) => {
+      setActiveCriterion(crit);
+    },
+    []
+  );
   const applyUrlWeightQuery = useCallback(
     (
       cat: CanonicalCategorySlug,
@@ -1633,7 +1660,7 @@ export default function LeaderboardExplorer({
       crit !== 'combined' &&
       crit !== 'user' &&
       crit !== 'expert' &&
-      !scoredCriteria.includes(crit)
+      !scoredCriteria.includes(crit as RatingCriterionKey)
     ) {
       crit = 'combined';
     }
@@ -1702,8 +1729,51 @@ export default function LeaderboardExplorer({
     replaceTabUrl,
   ]);
 
-  const allCriterionOptions: Array<{
-    key: LeaderboardCriterionKey;
+  const criterionOptionIcon = (key: RatingCriterionKey): React.ReactNode => {
+    switch (key) {
+      case 'display':
+      case 'color':
+      case 'brightness':
+        return <BsDisplay aria-hidden="true" className="text-danger" />;
+      case 'performance':
+      case 'response_time':
+      case 'gaming':
+      case 'speed':
+      case 'thermals':
+        return <BsCpu aria-hidden="true" className="text-danger" />;
+      case 'camera':
+      case 'video':
+        return <BsCameraFill aria-hidden="true" className="text-danger" />;
+      case 'battery':
+      case 'energy_efficiency':
+        return (
+          <BsBatteryCharging aria-hidden="true" className="text-success" />
+        );
+      case 'value':
+      case 'price':
+      case 'interest_rate':
+      case 'rewards':
+      case 'financial_transparency':
+      case 'filter_cost':
+        return <BsGem aria-hidden="true" className="text-info" />;
+      case 'safety':
+      case 'security_hygiene':
+      case 'safety_compliance':
+      case 'hygiene':
+      case 'cleanliness':
+      case 'legal_progress':
+      case 'legal_track_record':
+      case 'transparency':
+      case 'reliability':
+      case 'warranty':
+        return <BsShieldCheck aria-hidden="true" className="text-primary" />;
+      default:
+        return <BsAwardFill aria-hidden="true" className="text-warning" />;
+    }
+  };
+
+  const criterionOptions: Array<{
+    key: CategoryLeaderboardCriterionKey;
     label: string;
     icon: React.ReactNode;
   }> = [
@@ -1722,39 +1792,14 @@ export default function LeaderboardExplorer({
       label: copy.critLabels.expert,
       icon: <BsShieldCheck aria-hidden="true" className="text-primary" />,
     },
-    {
-      key: 'screen',
-      label: copy.critLabels.screen,
-      icon: <BsDisplay aria-hidden="true" className="text-danger" />,
-    },
-    {
-      key: 'performance',
-      label: copy.critLabels.performance,
-      icon: <BsCpu aria-hidden="true" className="text-danger" />,
-    },
-    {
-      key: 'camera',
-      label: copy.critLabels.camera,
-      icon: <BsCameraFill aria-hidden="true" className="text-danger" />,
-    },
-    {
-      key: 'battery',
-      label: copy.critLabels.battery,
-      icon: <BsBatteryCharging aria-hidden="true" className="text-success" />,
-    },
-    {
-      key: 'value',
-      label: copy.critLabels.value,
-      icon: <BsGem aria-hidden="true" className="text-info" />,
-    },
+    ...activeCategoryCriteria
+      .filter((criterion) => scoredCriteria.includes(criterion.key))
+      .map((criterion) => ({
+        key: criterion.key,
+        label: getRatingCriterionLabel(criterion, locale),
+        icon: criterionOptionIcon(criterion.key),
+      })),
   ];
-  const criterionOptions = allCriterionOptions.filter(
-    (opt) =>
-      opt.key === 'combined' ||
-      opt.key === 'user' ||
-      opt.key === 'expert' ||
-      scoredCriteria.includes(opt.key)
-  );
 
   return (
     <div>
@@ -2290,7 +2335,7 @@ export default function LeaderboardExplorer({
                         </div>
                       </div>
 
-                      {/* Mini 5-Criteria Bars */}
+                      {/* Mini Category-Driven Criteria Bars */}
                       {hasShownCriteria && (
                         <div
                           className="rounded-3 mb-3 p-2 px-3"
@@ -2302,37 +2347,34 @@ export default function LeaderboardExplorer({
                           >
                             {t('criteriaSourceExpert')}
                           </div>
-                          {(
-                            [
-                              { key: 'screen', label: copy.critLabels.screen },
-                              {
-                                key: 'performance',
-                                label: copy.critLabels.performance,
-                              },
-                              { key: 'camera', label: copy.critLabels.camera },
-                              {
-                                key: 'battery',
-                                label: copy.critLabels.battery,
-                              },
-                              { key: 'value', label: copy.critLabels.value },
-                            ] as const
-                          )
-                            .filter((c) => shownCriteria.includes(c.key))
-                            .map((c) => {
-                              const val = entry.criteria[c.key];
+                          {activeCategoryCriteria
+                            .filter((criterion) =>
+                              shownCriteria.includes(criterion.key)
+                            )
+                            .map((criterion) => {
+                              const val =
+                                entry.categoryCriteria[criterion.key] ?? null;
                               const pct = sanitizeLeaderboardBarPercentage(val);
+                              const label = getRatingCriterionLabel(
+                                criterion,
+                                locale
+                              );
                               return (
-                                <div key={c.key} className="mb-1 last:mb-0">
+                                <div
+                                  key={criterion.key}
+                                  className="mb-1 last:mb-0"
+                                >
                                   <div
-                                    className="d-flex justify-content-between text-white-50"
+                                    className="d-flex justify-content-between align-items-center text-white-50 flex-wrap gap-1"
                                     style={{ fontSize: '0.8125rem' }}
                                   >
-                                    <span>{c.label}</span>
-                                    <strong className="rate-tabular text-white">
-                                      {val != null
-                                        ? formatRatingValue(val, locale, 2)
-                                        : t('criterionNoData')}
-                                    </strong>
+                                    <span>{label}</span>
+                                    <StarRating
+                                      value={val}
+                                      digits={2}
+                                      size="sm"
+                                      emptyLabel={t('criterionNoData')}
+                                    />
                                   </div>
                                   {val != null && (
                                     <div
@@ -2650,53 +2692,43 @@ export default function LeaderboardExplorer({
                       />
                     </div>
                     <div className="row g-1 small">
-                      {(
-                        [
-                          { key: 'screen', short: t('shortDisplay') },
-                          { key: 'performance', short: t('shortPerf') },
-                          {
-                            key: 'camera',
-                            // Earbuds score noise cancelling here, the
-                            // others their cameras (DOS/Rate#1250).
-                            short:
-                              activeCategory === 'earbuds'
-                                ? t('shortAnc')
-                                : t('shortCamera'),
-                          },
-                          { key: 'battery', short: t('shortBattery') },
-                          { key: 'value', short: t('shortValue') },
-                        ] as const
-                      )
-                        .filter((c) => shownCriteria.includes(c.key))
-                        .map((c) => (
-                          <div
-                            key={c.key}
-                            className="d-flex justify-content-between col-6 pe-2"
-                          >
-                            <span
-                              className="text-muted"
-                              style={{ fontSize: '0.8125rem' }}
+                      {activeCategoryCriteria
+                        .filter((criterion) =>
+                          shownCriteria.includes(criterion.key)
+                        )
+                        .map((criterion) => {
+                          const val =
+                            entry.categoryCriteria[criterion.key] ?? null;
+                          const label = getRatingCriterionLabel(
+                            criterion,
+                            locale
+                          );
+                          const isActiveCrit =
+                            activeCriterion === criterion.key;
+                          return (
+                            <div
+                              key={criterion.key}
+                              className="d-flex justify-content-between align-items-center col-sm-6 col-12 flex-wrap gap-1 pe-2"
                             >
-                              {c.short}:
-                            </span>
-                            <strong
-                              className={`rate-tabular ${
-                                activeCriterion === c.key
-                                  ? 'text-danger'
-                                  : 'text-dark'
-                              }`}
-                              style={{ fontSize: '0.8125rem' }}
-                            >
-                              {(entry.criteria[c.key] ?? 0) > 0
-                                ? formatRatingValue(
-                                    entry.criteria[c.key] ?? 0,
-                                    locale,
-                                    2
-                                  )
-                                : t('criterionNoData')}
-                            </strong>
-                          </div>
-                        ))}
+                              <span
+                                className={
+                                  isActiveCrit
+                                    ? 'text-danger fw-semibold'
+                                    : 'text-muted'
+                                }
+                                style={{ fontSize: '0.8125rem' }}
+                              >
+                                {label}:
+                              </span>
+                              <StarRating
+                                value={val}
+                                digits={2}
+                                size="sm"
+                                emptyLabel={t('criterionNoData')}
+                              />
+                            </div>
+                          );
+                        })}
                     </div>
                   </div>
                 </div>
