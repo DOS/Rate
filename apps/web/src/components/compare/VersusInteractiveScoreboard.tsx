@@ -87,6 +87,7 @@ import {
 } from '@/lib/locale-format';
 import {
   displayedScore5,
+  expertScore10ToStars5,
   formatRatingValue,
   formatScoreFixed,
   roundScore,
@@ -845,6 +846,8 @@ export default function VersusInteractiveScoreboard({
     ];
     const shownA = displayedScore5(overallResult.finalA);
     const shownB = displayedScore5(overallResult.finalB);
+    const expertStarsA = expertScore10ToStars5(scoreA.expertScore10);
+    const expertStarsB = expertScore10ToStars5(scoreB.expertScore10);
     const rows: Array<Array<string | number>> = [
       [
         t('csvRowWeightedScore5'),
@@ -905,21 +908,17 @@ export default function VersusInteractiveScoreboard({
       [
         t('csvRowExpertScore10'),
         '-',
-        scoreA.expertScore10 != null
-          ? formatScoreFixed(scoreA.expertScore10, 1)
-          : '',
-        scoreB.expertScore10 != null
-          ? formatScoreFixed(scoreB.expertScore10, 1)
-          : '',
-        scoreA.expertScore10 != null && scoreB.expertScore10 != null
-          ? scoreA.expertScore10 > scoreB.expertScore10
+        expertStarsA != null ? formatScoreFixed(expertStarsA, 1) : '',
+        expertStarsB != null ? formatScoreFixed(expertStarsB, 1) : '',
+        expertStarsA != null && expertStarsB != null
+          ? expertStarsA > expertStarsB
             ? scoreA.name
-            : scoreB.expertScore10 > scoreA.expertScore10
+            : expertStarsB > expertStarsA
               ? scoreB.name
               : t('mdRowTie')
-          : scoreA.expertScore10 != null
+          : expertStarsA != null
             ? scoreA.name
-            : scoreB.expertScore10 != null
+            : expertStarsB != null
               ? scoreB.name
               : '-',
       ],

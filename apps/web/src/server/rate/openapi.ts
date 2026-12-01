@@ -1,4 +1,5 @@
 import 'server-only';
+import { ALL_CANONICAL_CATEGORY_SLUGS } from '@/lib/rate-domain';
 import {
   EXTENSION_CAPABILITY_MATRIX,
   EXTENSION_PRICE_VERDICTS,
@@ -308,39 +309,7 @@ function buildBaseRateOpenApiSpec(
   baseUrl = 'https://rate.vn'
 ): RateOpenApiDocument {
   const safeBaseUrl = normalizeOpenApiServerOrigin(baseUrl);
-  const categorySlugs = [
-    'smartphones',
-    'tablets',
-    'laptops',
-    'smartwatches',
-    'earbuds',
-    'tvs',
-    'air-conditioners',
-    'refrigerators',
-    'washing-machines',
-    'air-purifiers',
-    'bank-savings',
-    'internet-telecom',
-    'supplements',
-    'cosmetics',
-    'mother-baby',
-    'restaurants',
-    'cafes',
-    'hotels',
-    'homestays',
-    'dental-clinics',
-    'gyms-fitness',
-    'spas-aesthetics',
-    'english-centers',
-    'credit-cards',
-    'monitors',
-    'cameras',
-    'vps-hosting',
-    'real-estate-projects',
-    'real-estate-developers',
-    'real-estate-contractors',
-    'property-management',
-  ];
+  const categorySlugs = [...ALL_CANONICAL_CATEGORY_SLUGS];
   const supportedPlatforms = Object.keys(EXTENSION_CAPABILITY_MATRIX);
 
   return {
@@ -349,7 +318,7 @@ function buildBaseRateOpenApiSpec(
       title: 'Rate.vn Open-Core Intelligence REST API v1',
       version: '1.10.1',
       summary:
-        'Standardized Tech Specs, Price History, Product Deal Radar & AI Review Auditing API',
+        'Standardized Category Specs, Price History, Deal Radar & AI Review Auditing API',
       description:
         'OpenAPI 3.1 specification for the Rate.vn REST API v1. The website, the Rate browser extension (22 Vietnamese marketplaces and retailers) and open e-commerce research all use these endpoints.',
       license: {
@@ -414,7 +383,7 @@ function buildBaseRateOpenApiSpec(
               name: 'category',
               in: 'query',
               description:
-                'Canonical hardware category slug (`smartphones`, `tablets`, `laptops`, `smartwatches`, `earbuds`, or `all`).',
+                'Canonical category slug (any value in `CanonicalRateCategorySlug`, or `all`).',
               schema: {
                 type: 'string',
                 enum: [...categorySlugs, 'all'],
