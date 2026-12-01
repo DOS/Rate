@@ -68,6 +68,7 @@ const CATEGORY_LINK_IDS = new Set([
   'real-estate-developers',
   'real-estate-contractors',
   'property-management',
+  'chains',
 ]);
 const EXTRA_NAV_CATEGORY_SLUGS = [
   'tvs',
@@ -96,6 +97,7 @@ const EXTRA_NAV_CATEGORY_SLUGS = [
   'real-estate-developers',
   'real-estate-contractors',
   'property-management',
+  'chains',
 ] as const;
 // Already reachable from the logo and the price-alert button on desktop.
 const DESKTOP_HIDDEN_LINK_IDS = new Set(['home', 'watchlist']);

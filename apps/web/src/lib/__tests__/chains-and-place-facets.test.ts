@@ -1,0 +1,777 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { NextIntlClientProvider } from 'next-intl';
+import csMessages from '../../../locales/cs.json';
+import enMessages from '../../../locales/en.json';
+import viMessages from '../../../locales/vi.json';
+import ChainBranchesSection, {
+  branchDetailHref,
+  buildChainBranchesApiPath,
+  filterDistrictsForProvince,
+} from '../../components/item/ChainBranchesSection';
+import RelatedItemsFields from '../../components/item/RelatedItemsFields';
+import ReverseRelatedItemsSection from '../../components/item/ReverseRelatedItemsSection';
+import {
+  EMPTY_CHAIN_BRANCHES_PAYLOAD,
+  EMPTY_PLACE_LOCATION_FACETS,
+  getChainBranchCountsBatch,
+  getChainBranches,
+  getChainItemIdsBySector,
+  getChainSectorFacets,
+  getPlaceItemIdsByLocation,
+  getPlaceLocationFacets,
+  intersectItemIdFilters,
+  normalizeChainBranchesPayload,
+  normalizeChainSectorFacets,
+  normalizePlaceLocationFacetsPayload,
+  resolvePublishedChainItemBySlug,
+  sanitizeChainBranchSort,
+  type ChainBranchesClient,
+  type ChainBranchesQuery,
+  type GetChainBranchesOptions,
+} from '../chain-branches';
+import { getCategoryFilterSchema } from '../category-filters';
+import { pickClientMessages } from '../client-messages';
+import { buildCustomFieldDisplayRows } from '../custom-fields-display';
+import {
+  buildOrganizationStructuredData,
+  formatPlaceLocationBadge,
+  formatPlaceLocationDisplay,
+  formatVietnamDistrictLabel,
+  formatVietnamProvinceLabel,
+} from '../place-details';
+import {
+  ALL_CANONICAL_CATEGORY_SLUGS,
+  CHAIN_ORGANIZATION_CATEGORY_SLUGS,
+  isCanonicalCategorySlug,
+  isOrganizationCategorySlug,
+  isPlaceCategorySlug,
+} from '../rate-domain-core';
+import { RateDataUnavailableError } from '../rate-api';
+import {
+  applySidebarDistrictSelect,
+  applySidebarProvinceSelect,
+  applySidebarSectorSelect,
+} from '../sidebar-copy';
+import {
+  getRatingCriteria,
+  getRatingCriteriaVersion,
+} from '@repo/shared-data/rules';
+import {
+  handleChainBranchesGet,
+  parseChainBranchesQueryParams,
+} from '../../server/rate/chain-branches-api';
+import { buildRateOpenApiSpec } from '../../server/rate/openapi';
+
+process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
+process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
+
+const Provider = NextIntlClientProvider as React.ComponentType<{
+  locale: string;
+  messages: Record<string, unknown>;
+  timeZone: string;
+  children?: React.ReactNode;
+}>;
+
+const LOCALES = { vi: viMessages, en: enMessages, cs: csMessages } as const;
+
+const CHAIN_UUID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const BRANCH_UUID_1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
+const BRANCH_UUID_2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2';
+
+async function main() {
+  console.warn('🧪 Chains & Place Location Taxonomy suite (DOS/Rate#2104)');
+
+  // 1. Canonical 'chains' registration, routes, criteria v8, Organization JSON-LD, custom fields.
+  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 32);
+  assert.deepEqual([...CHAIN_ORGANIZATION_CATEGORY_SLUGS], ['chains']);
+  assert.equal(isCanonicalCategorySlug('chains'), true);
+  assert.equal(isOrganizationCategorySlug('chains'), true);
+  assert.equal(isPlaceCategorySlug('chains'), false);
+  assert.equal(getRatingCriteriaVersion('chains'), 8);
+  const chainCriteria = getRatingCriteria('chains');
+  assert.deepEqual(
+    chainCriteria.map((c) => c.key),
+    ['consistency', 'quality', 'service_attitude', 'value', 'convenience']
+  );
+  assert.equal(
+    chainCriteria.reduce((acc, c) => acc + c.weight, 0),
+    100
+  );
+  assert.deepEqual(
+    chainCriteria.filter((c) => c.required).map((c) => c.key),
+    ['value']
+  );
+
+  const testDir = path.dirname(fileURLToPath(import.meta.url));
+  const appLocaleDir = path.resolve(testDir, '../../app/[locale]');
+  assert.ok(fs.existsSync(path.join(appLocaleDir, 'chains/page.tsx')));
+  assert.ok(fs.existsSync(path.join(appLocaleDir, 'chains/[slug]/page.tsx')));
+  assert.ok(
+    fs.existsSync(
+      path.resolve(
+        testDir,
+        '../../app/api/v1/rate/chains/[slug]/branches/route.ts'
+      )
+    )
+  );
+
+  const chainSchema = getCategoryFilterSchema('chains');
+  assert.equal(chainSchema.directorySlug, 'organizations');
+  assert.equal(chainSchema.priceRangeMillion.max, 0);
+
+  const orgJsonLd = buildOrganizationStructuredData({
+    name: 'Highlands Coffee',
+    canonicalUrl: 'https://rate.vn/chains/highlands-coffee',
+    officialWebsite: 'https://highlandscoffee.com.vn',
+    foundingYear: 1999,
+    headquarters: 'TP. Hồ Chí Minh',
+    ratingValue: 4.2,
+    ratingCount: 150,
+  });
+  assert.equal(orgJsonLd['@type'], 'Organization');
+  assert.equal(orgJsonLd.foundingDate, '1999');
+
+  const chainCustomRows = buildCustomFieldDisplayRows(
+    {
+      founded_year: 1999,
+      headquarters: 'TP. Hồ Chí Minh',
+      origin_type: 'domestic',
+      primary_segment: 'F&B',
+      official_website: 'https://highlandscoffee.com.vn',
+    },
+    'chains',
+    'vi'
+  );
+  assert.equal(chainCustomRows.length, 5);
+
+  // 2. Place Vietnamese location formatters preserve formatPlaceLocationBadge cleanly.
+  assert.equal(
+    formatPlaceLocationBadge('quan-1', 'ho-chi-minh'),
+    'Quan 1, Ho Chi Minh'
+  );
+  assert.equal(
+    formatVietnamProvinceLabel('ho-chi-minh', 'vi'),
+    'TP. Hồ Chí Minh'
+  );
+  assert.equal(
+    formatVietnamProvinceLabel('ho-chi-minh', 'en'),
+    'Ho Chi Minh City'
+  );
+  assert.equal(formatVietnamProvinceLabel('ha-noi', 'vi'), 'Hà Nội');
+  assert.equal(formatVietnamProvinceLabel('ha-noi', 'cs'), 'Hanoj');
+  assert.equal(formatVietnamDistrictLabel('quan-1', 'vi'), 'Quận 1');
+  assert.equal(formatVietnamDistrictLabel('quan-1', 'en'), 'District 1');
+  assert.equal(
+    formatVietnamDistrictLabel('hai-ba-trung', 'vi'),
+    'Hai Bà Trưng'
+  );
+  assert.equal(
+    formatPlaceLocationDisplay('quan-1', 'ho-chi-minh', 'vi'),
+    'Quận 1, TP. Hồ Chí Minh'
+  );
+  assert.equal(
+    formatPlaceLocationDisplay('ba-dinh', 'ha-noi', 'en'),
+    'Ba Dinh, Hanoi'
+  );
+
+  // 3. Normalizers, intersectItemIdFilters & district-without-province guard.
+  assert.equal(sanitizeChainBranchSort('  EXPERT_DESC '), 'expert_desc');
+  assert.equal(sanitizeChainBranchSort('unknown'), 'rating_desc');
+
+  assert.equal(intersectItemIdFilters(undefined, undefined), undefined);
+  assert.deepEqual(intersectItemIdFilters([BRANCH_UUID_1], []), []);
+  assert.deepEqual(
+    intersectItemIdFilters(
+      [BRANCH_UUID_2.toUpperCase(), BRANCH_UUID_1],
+      [BRANCH_UUID_1, BRANCH_UUID_2]
+    ),
+    [BRANCH_UUID_1, BRANCH_UUID_2]
+  );
+
+  const normalizedBranches = normalizeChainBranchesPayload({
+    total: 2,
+    filtered_total: 1,
+    limit: 500,
+    offset: -10,
+    provinces: [
+      { code: 'ho-chi-minh', count: 2 },
+      { code: '__proto__', count: 99 },
+    ],
+    districts: [
+      { code: 'quan-1', province_code: 'ho-chi-minh', count: 1 },
+      { code: 'bad!', province_code: 'ho-chi-minh', count: 1 },
+    ],
+    branches: [
+      {
+        item_id: BRANCH_UUID_1,
+        slug: 'highlands-dong-khoi',
+        name: 'Highlands Coffee Đồng Khởi',
+        category_slug: 'cafes',
+        thumbnail_url: 'javascript:alert(1)',
+        rating_score: 4.5,
+        user_rating_weighted: 4.4,
+        authentic_review_count: 18,
+        expert_rating: 4.2,
+        expert_source_count: 1,
+        address: '100 Đồng Khởi, Quận 1',
+        province_code: 'ho-chi-minh',
+        district_code: 'quan-1',
+        price_min: 45000,
+        price_max: 75000,
+        price_tier: '$$',
+        price_unit: 'vnd_per_person',
+        opening_hours: '07:00-22:30',
+        phone: '+84 28 3823 0000',
+        star_rating: 4.5,
+      },
+      {
+        item_id: 'not-a-uuid',
+        slug: 'dropped',
+        name: 'Dropped',
+      },
+    ],
+  });
+  assert.equal(normalizedBranches.limit, 100);
+  assert.equal(normalizedBranches.offset, 0);
+  assert.equal(normalizedBranches.provinces.length, 1);
+  assert.equal(normalizedBranches.districts.length, 1);
+  assert.equal(normalizedBranches.branches.length, 1);
+  assert.equal(normalizedBranches.branches[0]?.thumbnail_url, null);
+
+  const normalizedPlaceFacets = normalizePlaceLocationFacetsPayload({
+    provinces: [{ code: 'ha-noi', count: 5 }],
+    districts: [{ code: 'hoan-kiem', province_code: 'ha-noi', count: 3 }],
+  });
+  assert.equal(normalizedPlaceFacets.provinces[0]?.count, 5);
+  assert.equal(normalizedPlaceFacets.districts[0]?.code, 'hoan-kiem');
+
+  const normalizedSectors = normalizeChainSectorFacets([
+    {
+      sector_slug: 'cafes',
+      sector_name: 'Quán cà phê',
+      chain_count: 4,
+      branch_count: 42,
+    },
+    {
+      sector_slug: 'restaurants',
+      sector_name: 'Nhà hàng',
+      chain_count: 0,
+      branch_count: 0,
+    },
+  ]);
+  assert.equal(normalizedSectors.length, 1);
+  assert.equal(normalizedSectors[0]?.sector_slug, 'cafes');
+
+  // 4. RPC readers: province/district forwarding, missing-schema degradation, hard DB error throws.
+  const recordedRpcs: Array<{ fn: string; args: Record<string, unknown> }> = [];
+  const mockRpcClient: ChainBranchesClient = {
+    rpc: async (fn, args = {}) => {
+      recordedRpcs.push({ fn, args });
+      if (fn === 'get_chain_branches') {
+        return {
+          data: {
+            total: 1,
+            filtered_total: 1,
+            limit: 24,
+            offset: 0,
+            provinces: [{ code: 'ho-chi-minh', count: 1 }],
+            districts: [
+              { code: 'quan-1', province_code: 'ho-chi-minh', count: 1 },
+            ],
+            branches: [normalizedBranches.branches[0]],
+          },
+          error: null,
+        };
+      }
+      if (fn === 'get_place_location_facets') {
+        return { data: normalizedPlaceFacets, error: null };
+      }
+      if (fn === 'get_place_item_ids_by_location') {
+        return { data: [BRANCH_UUID_1], error: null };
+      }
+      if (fn === 'get_chain_sector_facets') {
+        return { data: normalizedSectors, error: null };
+      }
+      if (fn === 'get_chain_item_ids_by_sector') {
+        return { data: [CHAIN_UUID], error: null };
+      }
+      return { data: null, error: null };
+    },
+    from: () => {
+      throw new Error('not used');
+    },
+  };
+
+  // Passing district without province must strip p_district_code!
+  await getChainBranches(
+    CHAIN_UUID,
+    { provinceCode: null, districtCode: 'quan-1', sort: 'expert_desc' },
+    { client: mockRpcClient }
+  );
+  assert.equal(recordedRpcs[0]?.fn, 'get_chain_branches');
+  assert.equal(recordedRpcs[0]?.args.p_province_code, undefined);
+  assert.equal(recordedRpcs[0]?.args.p_district_code, undefined);
+
+  await getChainBranches(
+    CHAIN_UUID,
+    { provinceCode: 'ho-chi-minh', districtCode: 'quan-1' },
+    { client: mockRpcClient }
+  );
+  assert.equal(recordedRpcs[1]?.args.p_province_code, 'ho-chi-minh');
+  assert.equal(recordedRpcs[1]?.args.p_district_code, 'quan-1');
+
+  const facetsRes = await getPlaceLocationFacets('cafes', 'ha-noi', {
+    client: mockRpcClient,
+  });
+  assert.equal(facetsRes.provinces[0]?.code, 'ha-noi');
+  assert.deepEqual(
+    await getPlaceItemIdsByLocation('cafes', 'ho-chi-minh', 'quan-1', {
+      client: mockRpcClient,
+    }),
+    [BRANCH_UUID_1]
+  );
+  assert.equal(
+    (await getChainSectorFacets({ client: mockRpcClient })).length,
+    1
+  );
+  assert.deepEqual(
+    await getChainItemIdsBySector('cafes', { client: mockRpcClient }),
+    [CHAIN_UUID]
+  );
+
+  // Missing-schema codes degrade cleanly to empty structures.
+  const missingSchemaClient: ChainBranchesClient = {
+    rpc: async () => ({
+      data: null,
+      error: { code: '42883', message: 'function does not exist' },
+    }),
+    from: () => {
+      throw new Error('not used');
+    },
+  };
+  assert.deepEqual(
+    await getChainBranches(CHAIN_UUID, {}, { client: missingSchemaClient }),
+    EMPTY_CHAIN_BRANCHES_PAYLOAD
+  );
+  assert.deepEqual(
+    await getPlaceLocationFacets('cafes', null, {
+      client: missingSchemaClient,
+    }),
+    EMPTY_PLACE_LOCATION_FACETS
+  );
+  assert.deepEqual(
+    await getPlaceItemIdsByLocation('cafes', 'ha-noi', null, {
+      client: missingSchemaClient,
+    }),
+    []
+  );
+  assert.deepEqual(
+    await getChainSectorFacets({ client: missingSchemaClient }),
+    []
+  );
+  assert.deepEqual(
+    await getChainItemIdsBySector('cafes', { client: missingSchemaClient }),
+    []
+  );
+
+  // Real DB outage throws RateDataUnavailableError.
+  const brokenDbClient: ChainBranchesClient = {
+    rpc: async () => ({
+      data: null,
+      error: { code: '57014', message: 'statement timeout' },
+    }),
+    from: () => {
+      throw new Error('not used');
+    },
+  };
+  await assert.rejects(
+    () => getChainBranches(CHAIN_UUID, {}, { client: brokenDbClient }),
+    RateDataUnavailableError
+  );
+
+  // 5. resolvePublishedChainItemBySlug & getChainBranchCountsBatch.
+  const makeStubQuery = (
+    handler: (
+      table: string,
+      filters: Record<string, unknown>
+    ) => {
+      data: unknown;
+      error: { code?: string; message: string } | null;
+    }
+  ): ChainBranchesClient => ({
+    rpc: async () => ({ data: null, error: null }),
+    from: (table: string) => {
+      const filters: Record<string, unknown> = {};
+      const q: ChainBranchesQuery = {
+        select: () => q,
+        eq: (col, val) => {
+          filters[col] = val;
+          return q;
+        },
+        in: (col, vals) => {
+          filters[col] = vals;
+          return q;
+        },
+        order: () => q,
+        range: () => q,
+        maybeSingle: async () => handler(table, filters),
+        then: (onfulfilled, onrejected) =>
+          Promise.resolve(
+            handler(table, filters) as {
+              data: unknown[] | null;
+              error: { code?: string; message: string } | null;
+            }
+          ).then(onfulfilled, onrejected),
+      };
+      return q;
+    },
+  });
+
+  const nonChainClient = makeStubQuery((table) =>
+    table === 'items'
+      ? {
+          data: {
+            id: CHAIN_UUID,
+            slug: 'vinhomes',
+            name: 'Vinhomes',
+            category_id: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1',
+          },
+          error: null,
+        }
+      : { data: { id: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2' }, error: null }
+  );
+  assert.equal(
+    await resolvePublishedChainItemBySlug('vinhomes', {
+      client: nonChainClient,
+    }),
+    null
+  );
+
+  const validChainClient = makeStubQuery((table) => {
+    if (table === 'items') {
+      return {
+        data: [
+          {
+            id: CHAIN_UUID,
+            slug: 'highlands-coffee',
+            name: 'Highlands Coffee',
+            category_id: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2',
+          },
+        ],
+        error: null,
+      };
+    }
+    if (table === 'categories') {
+      return {
+        data: { id: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2' },
+        error: null,
+      };
+    }
+    // Duplicate source_item_id on BRANCH_UUID_1 -> should dedupe to 2 unique branches.
+    return {
+      data: [
+        { target_item_id: CHAIN_UUID, source_item_id: BRANCH_UUID_1 },
+        { target_item_id: CHAIN_UUID, source_item_id: BRANCH_UUID_1 },
+        { target_item_id: CHAIN_UUID, source_item_id: BRANCH_UUID_2 },
+      ],
+      error: null,
+    };
+  });
+  const branchCounts = await getChainBranchCountsBatch(
+    ['highlands-coffee', '__proto__'],
+    { client: validChainClient }
+  );
+  assert.equal(branchCounts['highlands-coffee'], 2);
+
+  // 6. GET /api/v1/rate/chains/[slug]/branches handler & OpenAPI coverage.
+  const badQuery = parseChainBranchesQueryParams(
+    new URLSearchParams({ sort: 'evil_sort' })
+  );
+  assert.equal(badQuery.ok, false);
+
+  const districtNoProvQuery = parseChainBranchesQueryParams(
+    new URLSearchParams({ district: 'quan-1', limit: '24', offset: '0' })
+  );
+  assert.equal(districtNoProvQuery.ok, true);
+  if (districtNoProvQuery.ok) {
+    assert.equal(districtNoProvQuery.params.provinceCode, null);
+    assert.equal(districtNoProvQuery.params.districtCode, null);
+  }
+
+  const badSlugRes = await handleChainBranchesGet(
+    new Request('https://rate.vn/api/v1/rate/chains/..bad/branches'),
+    { params: Promise.resolve({ slug: '..bad' }) }
+  );
+  assert.equal(badSlugRes.status, 400);
+
+  const badLimitRes = await handleChainBranchesGet(
+    new Request(
+      'https://rate.vn/api/v1/rate/chains/highlands-coffee/branches?limit=500'
+    ),
+    { params: Promise.resolve({ slug: 'highlands-coffee' }) }
+  );
+  assert.equal(badLimitRes.status, 400);
+
+  const notFoundRes = await handleChainBranchesGet(
+    new Request('https://rate.vn/api/v1/rate/chains/missing-chain/branches'),
+    { params: Promise.resolve({ slug: 'missing-chain' }) },
+    {
+      resolveChain: async () => null,
+    }
+  );
+  assert.equal(notFoundRes.status, 404);
+  assert.equal(notFoundRes.headers.get('Access-Control-Allow-Origin'), '*');
+
+  let capturedApiReadOpts: GetChainBranchesOptions = {};
+  const okRes = await handleChainBranchesGet(
+    new Request(
+      'https://rate.vn/api/v1/rate/chains/highlands-coffee/branches?province=ho-chi-minh&district=quan-1&sort=rating_desc&limit=24&offset=0'
+    ),
+    { params: Promise.resolve({ slug: 'highlands-coffee' }) },
+    {
+      resolveChain: async (slug) => ({
+        id: CHAIN_UUID,
+        slug,
+        name: 'Highlands Coffee',
+      }),
+      readBranches: async (_id, opts) => {
+        capturedApiReadOpts = { ...opts };
+        return normalizedBranches;
+      },
+    }
+  );
+  assert.equal(okRes.status, 200);
+  assert.equal(capturedApiReadOpts.provinceCode, 'ho-chi-minh');
+  assert.equal(capturedApiReadOpts.districtCode, 'quan-1');
+  const okJson = (await okRes.json()) as {
+    ok: boolean;
+    chain: { slug: string };
+    data: { branches: Array<{ slug: string }> };
+  };
+  assert.equal(okJson.ok, true);
+  assert.equal(okJson.chain.slug, 'highlands-coffee');
+  assert.equal(okJson.data.branches[0]?.slug, 'highlands-dong-khoi');
+
+  const openApi = buildRateOpenApiSpec('https://rate.vn');
+  assert.ok(
+    openApi.paths['/api/v1/rate/chains/{slug}/branches']?.get,
+    'OpenAPI must document GET /api/v1/rate/chains/{slug}/branches'
+  );
+
+  // 7. ChainBranchesSection, ReverseRelatedItemsSection (mode="chain") & RelatedItemsFields SSR.
+  assert.deepEqual(
+    filterDistrictsForProvince(
+      [
+        { code: 'quan-1', province_code: 'ho-chi-minh', count: 5 },
+        { code: 'hoan-kiem', province_code: 'ha-noi', count: 3 },
+      ],
+      'ho-chi-minh'
+    ).map((d) => d.code),
+    ['quan-1']
+  );
+  assert.equal(
+    buildChainBranchesApiPath('highlands-coffee', {
+      provinceCode: null,
+      districtCode: 'quan-1',
+      sort: 'rating_desc',
+      limit: 24,
+      offset: 0,
+    }).includes('district='),
+    false,
+    'API URL helper must omit district when province is null'
+  );
+  assert.equal(
+    branchDetailHref({ slug: 'highlands-dong-khoi', category_slug: 'cafes' }),
+    '/cafes/highlands-dong-khoi'
+  );
+
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const messages = LOCALES[locale] as unknown as Record<string, unknown>;
+
+    const branchesHtml = renderToStaticMarkup(
+      React.createElement(
+        Provider,
+        { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+        React.createElement(ChainBranchesSection, {
+          chainSlug: 'highlands-coffee',
+          chainName: 'Highlands Coffee',
+          initialData: {
+            ...normalizedBranches,
+            total: 30,
+            filtered_total: 30,
+            limit: 24,
+          },
+          locale,
+        })
+      )
+    );
+    assert.ok(branchesHtml.includes('data-testid="chain-branches-section"'));
+    assert.ok(branchesHtml.includes('/cafes/highlands-dong-khoi'));
+    assert.ok(branchesHtml.includes('data-testid="chain-branches-pagination"'));
+    assert.equal(
+      branchesHtml.includes('/10'),
+      false,
+      `${locale}: ChainBranchesSection must follow Rule 8 without /10 leakage`
+    );
+    if (locale === 'vi') {
+      assert.ok(branchesHtml.includes('Điểm tổng hợp cao nhất'));
+      assert.ok(branchesHtml.includes('Điểm chuyên gia cao nhất'));
+      assert.ok(branchesHtml.includes('TP. Hồ Chí Minh'));
+      assert.ok(branchesHtml.includes('Quận 1, TP. Hồ Chí Minh'));
+    }
+
+    // Empty branches degrades cleanly to ''.
+    const emptyBranchesHtml = renderToStaticMarkup(
+      React.createElement(
+        Provider,
+        { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+        React.createElement(ChainBranchesSection, {
+          chainSlug: 'empty-chain',
+          chainName: 'Empty Chain',
+          initialData: EMPTY_CHAIN_BRANCHES_PAYLOAD,
+          locale,
+        })
+      )
+    );
+    assert.equal(emptyBranchesHtml, '');
+
+    // ReverseRelatedItemsSection in mode="chain" suppresses part_of_chain card grid
+    // while keeping aggregated Track Record KPIs clearly separated.
+    const chainTrackRecordHtml = renderToStaticMarkup(
+      React.createElement(
+        Provider,
+        { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+        React.createElement(ReverseRelatedItemsSection, {
+          reverse: [],
+          reverseStats: [
+            {
+              relation_type: 'part_of_chain',
+              reverse_label_vi: 'Chi nhánh thuộc chuỗi',
+              reverse_label_en: 'Chain Branches',
+              display_order: 5,
+              item_count: 48,
+              relation_count: 48,
+              avg_user_rating: 4.3,
+              avg_expert_rating: 4.1,
+              total_authentic_reviews: 620,
+            },
+          ],
+          entityName: 'Highlands Coffee',
+          locale,
+          excludeListRelationTypes: ['part_of_chain'],
+          mode: 'chain',
+        })
+      )
+    );
+    assert.ok(
+      chainTrackRecordHtml.includes(
+        'data-testid="reverse-related-items-section"'
+      )
+    );
+    assert.ok(chainTrackRecordHtml.includes('620'));
+    assert.ok(chainTrackRecordHtml.includes('48'));
+    if (locale === 'vi') {
+      assert.ok(chainTrackRecordHtml.includes('Chi nhánh trực thuộc'));
+      assert.equal(
+        chainTrackRecordHtml.includes('Dự án liên kết'),
+        false,
+        'chain Track Record must not use Real Estate project wording'
+      );
+    }
+
+    // Branch page RelatedItemsFields part_of_chain links directly to /chains/<slug>.
+    const forwardChainHtml = renderToStaticMarkup(
+      React.createElement(
+        Provider,
+        { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+        React.createElement(RelatedItemsFields, {
+          locale,
+          forward: [
+            {
+              id: 'rel-chain-1',
+              relation_type: 'part_of_chain',
+              forward_label_vi: 'Thuộc chuỗi thương hiệu',
+              forward_label_en: 'Part of Chain',
+              is_clickable_field: true,
+              display_order: 5,
+              role_label: null,
+              phase_or_scope: null,
+              is_primary: true,
+              sort_order: 0,
+              confidence: 1,
+              source_url: null,
+              item: {
+                id: CHAIN_UUID,
+                item_key: 'chains:highlands-coffee',
+                slug: 'highlands-coffee',
+                name: 'Highlands Coffee',
+                brand: 'Highlands Coffee',
+                category_slug: 'chains',
+                category_name: 'Chuỗi thương hiệu',
+                entity_type: 'organization',
+                thumbnail: null,
+                expert_rating: 4.1,
+                user_rating_weighted: 4.2,
+                rating_score: 4.2,
+                authentic_review_count: 95,
+              },
+            },
+          ],
+        })
+      )
+    );
+    assert.ok(forwardChainHtml.includes('/chains/highlands-coffee'));
+  }
+
+  // 8. Sidebar nested Province -> District & Sector URL mutation helpers.
+  const placeParams = new URLSearchParams(
+    'rel_part_of_chain=highlands-coffee&q=latte'
+  );
+  applySidebarDistrictSelect(placeParams, 'quan-1');
+  assert.equal(
+    placeParams.get('district'),
+    null,
+    'cannot set district without province'
+  );
+  applySidebarProvinceSelect(placeParams, 'ho-chi-minh');
+  assert.equal(placeParams.get('province'), 'ho-chi-minh');
+  applySidebarDistrictSelect(placeParams, 'quan-1');
+  assert.equal(placeParams.get('district'), 'quan-1');
+  assert.equal(placeParams.get('rel_part_of_chain'), 'highlands-coffee');
+  // Switching province clears district automatically.
+  applySidebarProvinceSelect(placeParams, 'ha-noi');
+  assert.equal(placeParams.get('province'), 'ha-noi');
+  assert.equal(placeParams.get('district'), null);
+
+  const sectorParams = new URLSearchParams('q=coffee');
+  applySidebarSectorSelect(sectorParams, 'cafes');
+  assert.equal(sectorParams.get('sector'), 'cafes');
+  applySidebarSectorSelect(sectorParams, 'cafes');
+  assert.equal(sectorParams.get('sector'), null);
+
+  // 9. Client message isolation: chainBranches stays off generic productDetail HTML.
+  const productDetailScoped = pickClientMessages(
+    viMessages as unknown as Record<string, unknown>,
+    'productDetail'
+  );
+  assert.equal(productDetailScoped.chainBranches, undefined);
+  const chainDetailScoped = pickClientMessages(
+    viMessages as unknown as Record<string, unknown>,
+    'chainDetail'
+  );
+  assert.ok(chainDetailScoped.chainBranches);
+
+  console.warn(
+    '✅ Chains & Place Location Taxonomy suite passed (DOS/Rate#2104)'
+  );
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

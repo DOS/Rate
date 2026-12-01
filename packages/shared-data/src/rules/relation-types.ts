@@ -121,6 +121,65 @@ interface CategoryRelationFacet {
   readonly targets: readonly CategoryRelationFacetTarget[];
 }
 
+type ChainBranchSortOption =
+  'rating_desc' | 'reviews_desc' | 'expert_desc' | 'name_asc';
+
+interface LocationProvinceFacet {
+  readonly code: string;
+  readonly count: number;
+}
+
+interface LocationDistrictFacet {
+  readonly code: string;
+  readonly province_code: string;
+  readonly count: number;
+}
+
+interface ChainBranchSummary {
+  readonly item_id: string;
+  readonly slug: string;
+  readonly name: string;
+  readonly category_slug: string | null;
+  readonly thumbnail_url: string | null;
+  readonly rating_score: number | null;
+  readonly user_rating_weighted: number | null;
+  readonly authentic_review_count: number;
+  readonly expert_rating: number | null;
+  readonly expert_source_count: number;
+  readonly address: string | null;
+  readonly province_code: string | null;
+  readonly district_code: string | null;
+  readonly price_min: number | null;
+  readonly price_max: number | null;
+  readonly price_tier: string | null;
+  readonly price_unit: string | null;
+  readonly opening_hours: string | null;
+  readonly phone: string | null;
+  readonly star_rating: number | null;
+}
+
+interface ChainBranchesPayload {
+  readonly total: number;
+  readonly filtered_total: number;
+  readonly limit: number;
+  readonly offset: number;
+  readonly provinces: readonly LocationProvinceFacet[];
+  readonly districts: readonly LocationDistrictFacet[];
+  readonly branches: readonly ChainBranchSummary[];
+}
+
+interface PlaceLocationFacetsPayload {
+  readonly provinces: readonly LocationProvinceFacet[];
+  readonly districts: readonly LocationDistrictFacet[];
+}
+
+interface ChainSectorFacet {
+  readonly sector_slug: string;
+  readonly sector_name: string;
+  readonly chain_count: number;
+  readonly branch_count: number;
+}
+
 const RELATION_FILTER_PARAM_PREFIX = 'rel_';
 
 const RELATION_TYPES_CATALOG: Readonly<
@@ -216,7 +275,7 @@ const RELATION_TYPES_CATALOG: Readonly<
       'spas-aesthetics',
       'english-centers',
     ],
-    allowedTargetCategories: [],
+    allowedTargetCategories: ['chains'],
     isClickableField: true,
     displayOrder: 5,
   },
@@ -353,4 +412,11 @@ export type {
   ItemRelationsPayload,
   CategoryRelationFacetTarget,
   CategoryRelationFacet,
+  ChainBranchSortOption,
+  LocationProvinceFacet,
+  LocationDistrictFacet,
+  ChainBranchSummary,
+  ChainBranchesPayload,
+  PlaceLocationFacetsPayload,
+  ChainSectorFacet,
 };

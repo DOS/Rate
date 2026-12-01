@@ -33,6 +33,8 @@ export interface ReverseRelatedItemsSectionProps {
   readonly reverseStats: readonly ReverseItemRelationStats[];
   readonly entityName: string;
   readonly locale?: string;
+  readonly excludeListRelationTypes?: readonly RelationTypeCode[];
+  readonly mode?: 'default' | 'chain';
 }
 
 function sourceHref(rel: ReverseItemRelation): string {
@@ -67,12 +69,17 @@ export default function ReverseRelatedItemsSection({
   reverseStats,
   entityName,
   locale,
+  excludeListRelationTypes = [],
+  mode = 'default',
 }: ReverseRelatedItemsSectionProps) {
   const t = useTranslations('productDetail');
-  if (!Array.isArray(reverse) || reverse.length === 0) return null;
+  const validReverse = Array.isArray(reverse) ? reverse : [];
+  const validStats = Array.isArray(reverseStats) ? reverseStats : [];
+  const hasPositiveStats = validStats.some((s) => s.item_count > 0);
+  if (validReverse.length === 0 && !hasPositiveStats) return null;
 
   const grouped = new Map<RelationTypeCode, ReverseItemRelation[]>();
-  for (const rel of reverse) {
+  for (const rel of validReverse) {
     const list = grouped.get(rel.relation_type);
     if (list) list.push(rel);
     else grouped.set(rel.relation_type, [rel]);
@@ -83,16 +90,22 @@ export default function ReverseRelatedItemsSection({
   // project (e.g. developed_by + managed_by) never double-counts that project
   // or its reviews (#2082).
   const uniqueItemsById = new Map<string, ReverseItemRelation['item']>();
-  for (const rel of reverse) {
+  for (const rel of validReverse) {
     if (!uniqueItemsById.has(rel.item.id)) {
       uniqueItemsById.set(rel.item.id, rel.item);
     }
   }
   const uniqueItems = Array.from(uniqueItemsById.values());
 
-  const validStats = Array.isArray(reverseStats) ? reverseStats : [];
+  const excludedSet = new Set<RelationTypeCode>(excludeListRelationTypes);
+  const visibleGroups = Array.from(grouped.entries()).filter(
+    ([relationType]) => !excludedSet.has(relationType)
+  );
+
   const singleRoleStat =
-    grouped.size === 1 && validStats.length === 1 ? validStats[0] : undefined;
+    validStats.length === 1 && (grouped.size === 1 || validReverse.length === 0)
+      ? validStats[0]
+      : undefined;
 
   const totalLinkedItems =
     singleRoleStat && singleRoleStat.item_count >= uniqueItems.length
@@ -140,13 +153,15 @@ export default function ReverseRelatedItemsSection({
             {t('relatedTrackRecordEyebrow')}
           </span>
           <h2 id="related-portfolio-heading" className="h4 fw-bold mb-0">
-            {t('relatedTrackRecordHeading', { name: entityName })}
+            {mode === 'chain'
+              ? t('relatedTrackRecordChainHeading', { name: entityName })
+              : t('relatedTrackRecordHeading', { name: entityName })}
           </h2>
         </div>
       </div>
 
       {/* Track Record KPI strip */}
-      <div className="row g-3 mb-4">
+      <div className={visibleGroups.length > 0 ? 'row g-3 mb-4' : 'row g-3'}>
         <div className="col-6 col-md-3">
           <div
             className="h-100 rounded-3 p-3"
@@ -160,7 +175,11 @@ export default function ReverseRelatedItemsSection({
               style={{ fontSize: '0.78rem', color: 'var(--rate-fg-secondary)' }}
             >
               <BsBuildings aria-hidden="true" />
-              <span>{t('relatedKpiCountLabel')}</span>
+              <span>
+                {mode === 'chain'
+                  ? t('relatedKpiBranchCountLabel')
+                  : t('relatedKpiCountLabel')}
+              </span>
             </div>
             <div className="fs-4 fw-bold">
               {formatNumber(totalLinkedItems, locale)}
@@ -245,7 +264,7 @@ export default function ReverseRelatedItemsSection({
       </div>
 
       {/* Linked source items grouped by relation type */}
-      {Array.from(grouped.entries()).map(([relationType, items]) => {
+      {visibleGroups.map(([relationType, items]) => {
         const first = items[0]!;
         const groupTitle = resolveReverseGroupLabel(
           relationType,

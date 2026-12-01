@@ -55,6 +55,7 @@ const CANONICAL_TRAY_CATEGORIES = new Set<CanonicalCategorySlug>([
   'real-estate-developers',
   'real-estate-contractors',
   'property-management',
+  'chains',
 ]);
 
 export const MAX_COMPARE_ITEMS = 4;

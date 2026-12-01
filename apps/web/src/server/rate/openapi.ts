@@ -641,6 +641,85 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/chains/{slug}/branches': {
+        get: {
+          operationId: 'getChainBranches',
+          summary:
+            'List paginated, location-filterable branches belonging to a Chain Brand',
+          description:
+            'Queries `rate.get_chain_branches` for published Place branches linked via `part_of_chain` to a published `chains` Item, with nested province/district facet counts, canonical dual-rating blend sorting, and pagination.',
+          tags: ['Products & Specs'],
+          parameters: [
+            {
+              name: 'slug',
+              in: 'path',
+              required: true,
+              description:
+                'Published chain Item slug (e.g. `highlands-coffee`).',
+              schema: { type: 'string' },
+            },
+            {
+              name: 'province',
+              in: 'query',
+              required: false,
+              description:
+                'Optional Vietnam province code slug (e.g. `ho-chi-minh`).',
+              schema: { type: 'string' },
+            },
+            {
+              name: 'district',
+              in: 'query',
+              required: false,
+              description:
+                'Optional district code slug (requires `province`; ignored when `province` is omitted).',
+              schema: { type: 'string' },
+            },
+            {
+              name: 'sort',
+              in: 'query',
+              required: false,
+              description: 'Branch sort order.',
+              schema: {
+                type: 'string',
+                enum: [
+                  'rating_desc',
+                  'reviews_desc',
+                  'expert_desc',
+                  'name_asc',
+                ],
+                default: 'rating_desc',
+              },
+            },
+            {
+              name: 'limit',
+              in: 'query',
+              required: false,
+              description: 'Page size (1..100).',
+              schema: {
+                type: 'integer',
+                minimum: 1,
+                maximum: 100,
+                default: 24,
+              },
+            },
+            {
+              name: 'offset',
+              in: 'query',
+              required: false,
+              description: 'Pagination offset (>= 0).',
+              schema: { type: 'integer', minimum: 0, default: 0 },
+            },
+          ],
+          responses: {
+            '200': {
+              description:
+                'Paginated chain branches payload with province and district facet counts.',
+            },
+            '400': errorResponse('Invalid chain slug or query parameter.'),
+            '404': errorResponse('Chain not found (`code: "NOT_FOUND"`).'),
+          },
+        },
+      },
       '/api/v1/rate/compare': {
         get: {
           operationId: 'compareMasterProducts',
@@ -2734,7 +2813,7 @@ function buildBaseRateOpenApiSpec(
           type: 'string',
           enum: categorySlugs,
           description:
-            '31 canonical product, service, place, and organization categories on Rate.vn.',
+            '32 canonical product, service, place, and organization categories on Rate.vn.',
         },
         PriceVerdictLevel: {
           type: 'string',

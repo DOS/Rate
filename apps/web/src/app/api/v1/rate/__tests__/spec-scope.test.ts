@@ -1282,6 +1282,7 @@ async function testSpecMatchesBodies() {
     'real-estate-developers',
     'real-estate-contractors',
     'property-management',
+    'chains',
     'all',
   ]);
   assert.equal(productCategoryParam.schema.default, 'smartphones');

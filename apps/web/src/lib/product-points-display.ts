@@ -163,7 +163,9 @@ export type PointCriterionMessageKey =
   | 'pointCrit_security_hygiene'
   | 'pointCrit_response_attitude'
   | 'pointCrit_financial_transparency'
-  | 'pointCrit_maintenance';
+  | 'pointCrit_maintenance'
+  | 'pointCrit_consistency'
+  | 'pointCrit_convenience';
 
 const CRITERION_MESSAGE_KEYS: Readonly<
   Record<RatingCriterionKey, PointCriterionMessageKey>
@@ -239,6 +241,8 @@ const CRITERION_MESSAGE_KEYS: Readonly<
   response_attitude: 'pointCrit_response_attitude',
   financial_transparency: 'pointCrit_financial_transparency',
   maintenance: 'pointCrit_maintenance',
+  consistency: 'pointCrit_consistency',
+  convenience: 'pointCrit_convenience',
 };
 
 const LEGACY_CRITERION_MAP: Readonly<
@@ -294,6 +298,7 @@ const LEGACY_CRITERION_MAP: Readonly<
   'real-estate-developers': {},
   'real-estate-contractors': {},
   'property-management': {},
+  chains: {},
 };
 
 const CRITERION_KEY_RE = /^[a-z_]{2,32}$/;

@@ -20,11 +20,19 @@ import {
   RATING_FILTER_OPTIONS,
 } from '@/lib/category-filters';
 import {
+  applySidebarDistrictSelect,
+  applySidebarProvinceSelect,
   applySidebarRelationToggle,
+  applySidebarSectorSelect,
   resolveSidebarBrandHeaderKey,
   resolveSidebarKeywordHeaderKey,
+  sanitizeSidebarAdminCode,
   sanitizeSidebarRelationValues,
 } from '@/lib/sidebar-copy';
+import {
+  formatVietnamDistrictLabel,
+  formatVietnamProvinceLabel,
+} from '@/lib/place-details';
 import {
   isCanonicalCategorySlug,
   type RateCategoryItem,
@@ -33,6 +41,8 @@ import {
   isRelationTypeCode,
   relationFilterParamName,
   type CategoryRelationFacet,
+  type ChainSectorFacet,
+  type PlaceLocationFacetsPayload,
 } from '@repo/shared-data/rules';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -42,6 +52,8 @@ export interface ListSidebarOneProps {
   categories?: RateCategoryItem[];
   brandFacets?: { name: string; count: number }[];
   relationFacets?: CategoryRelationFacet[];
+  locationFacets?: PlaceLocationFacetsPayload;
+  sectorFacets?: ChainSectorFacet[];
 }
 
 export function sanitizeSidebarRating(value: unknown): number {
@@ -161,7 +173,14 @@ export function sanitizeSidebarPriceMillion(
   return Math.min(safeMax, Math.max(safeMin, million));
 }
 
-export { applySidebarRelationToggle, sanitizeSidebarRelationValues };
+export {
+  applySidebarDistrictSelect,
+  applySidebarProvinceSelect,
+  applySidebarRelationToggle,
+  applySidebarSectorSelect,
+  sanitizeSidebarAdminCode,
+  sanitizeSidebarRelationValues,
+};
 
 export function sanitizeSidebarKeyword(value: unknown): string {
   if (typeof value !== 'string') return '';
@@ -177,6 +196,8 @@ export default function ListSidebarOne({
   categories = [],
   brandFacets = [],
   relationFacets = [],
+  locationFacets,
+  sectorFacets = [],
 }: ListSidebarOneProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -216,6 +237,13 @@ export default function ListSidebarOne({
     searchParams?.get('storage'),
     16_384
   );
+  const currentProvince = sanitizeSidebarAdminCode(
+    searchParams?.get('province')
+  );
+  const currentDistrict = currentProvince
+    ? sanitizeSidebarAdminCode(searchParams?.get('district'))
+    : null;
+  const currentSector = sanitizeSidebarAdminCode(searchParams?.get('sector'));
 
   const sliderMin = schema.priceRangeMillion.min;
   const sliderMax = schema.priceRangeMillion.max;
@@ -374,6 +402,24 @@ export default function ListSidebarOne({
   ) => {
     updateUrlParams((params) => {
       applySidebarRelationToggle(params, paramKey, targetSlug, targetItemId);
+    });
+  };
+
+  const handleProvinceSelect = (provinceCode: string | null) => {
+    updateUrlParams((params) => {
+      applySidebarProvinceSelect(params, provinceCode);
+    });
+  };
+
+  const handleDistrictSelect = (districtCode: string | null) => {
+    updateUrlParams((params) => {
+      applySidebarDistrictSelect(params, districtCode);
+    });
+  };
+
+  const handleSectorSelect = (sectorSlug: string | null) => {
+    updateUrlParams((params) => {
+      applySidebarSectorSelect(params, sectorSlug);
     });
   };
 
@@ -632,48 +678,119 @@ export default function ListSidebarOne({
                 )}
 
                 {/* 4. Brands Filter (Multi-select pills) */}
-                <div className="filter-search-box mb-4">
-                  <div className="filtersearch-title">
-                    <h3 className="lh-base text-uppercase fw-medium mb-2 text-sm">
-                      {t(resolveSidebarBrandHeaderKey(schema.directorySlug))}
-                    </h3>
-                  </div>
-                  <div className="row align-items-center justify-content-between gy-2">
-                    <div className="col-xl-12 col-lg-12 col-md-12">
-                      <div className="d-flex align-items-center justify-content-center mb-1 flex-wrap gap-2">
-                        {schema.defaultBrands.map((brand) => {
-                          const checked = currentBrands.some(
-                            (b) => b.toLowerCase() === brand.toLowerCase()
-                          );
-                          const count = brandCountMap.get(brand.toLowerCase());
-                          const inputId = `brand-${brand.toLowerCase().replace(/\s+/g, '-')}`;
-                          return (
-                            <div className="form-checks flex-fill" key={brand}>
-                              <input
-                                type="checkbox"
-                                className="btn-check"
-                                id={inputId}
-                                checked={checked}
-                                onChange={() =>
-                                  toggleMultiString('brands', brand)
-                                }
-                              />
-                              <label
-                                className="btn btn-sm btn-secondary rounded-1 fw-medium full-width"
-                                htmlFor={inputId}
+                {schema.defaultBrands.length > 0 && (
+                  <div className="filter-search-box mb-4">
+                    <div className="filtersearch-title">
+                      <h3 className="lh-base text-uppercase fw-medium mb-2 text-sm">
+                        {t(resolveSidebarBrandHeaderKey(schema.directorySlug))}
+                      </h3>
+                    </div>
+                    <div className="row align-items-center justify-content-between gy-2">
+                      <div className="col-xl-12 col-lg-12 col-md-12">
+                        <div className="d-flex align-items-center justify-content-center mb-1 flex-wrap gap-2">
+                          {schema.defaultBrands.map((brand) => {
+                            const checked = currentBrands.some(
+                              (b) => b.toLowerCase() === brand.toLowerCase()
+                            );
+                            const count = brandCountMap.get(
+                              brand.toLowerCase()
+                            );
+                            const inputId = `brand-${brand.toLowerCase().replace(/\s+/g, '-')}`;
+                            return (
+                              <div
+                                className="form-checks flex-fill"
+                                key={brand}
                               >
-                                {brand}
-                                {typeof count === 'number' && count > 0
-                                  ? ` (${count})`
-                                  : ''}
-                              </label>
-                            </div>
-                          );
-                        })}
+                                <input
+                                  type="checkbox"
+                                  className="btn-check"
+                                  id={inputId}
+                                  checked={checked}
+                                  onChange={() =>
+                                    toggleMultiString('brands', brand)
+                                  }
+                                />
+                                <label
+                                  className="btn btn-sm btn-secondary rounded-1 fw-medium full-width"
+                                  htmlFor={inputId}
+                                >
+                                  {brand}
+                                  {typeof count === 'number' && count > 0
+                                    ? ` (${count})`
+                                    : ''}
+                                </label>
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
                     </div>
                   </div>
-                </div>
+                )}
+
+                {/* 4a. Chain Sector Taxonomy Filter (JReviews sector filter on /chains) */}
+                {categorySlug === 'chains' && sectorFacets.length > 0 && (
+                  <div
+                    className="filter-search-box mb-4"
+                    data-testid="sidebar-chain-sector-facets"
+                  >
+                    <div className="filtersearch-title">
+                      <h3 className="lh-base text-uppercase fw-medium mb-2 text-sm">
+                        {t('sidebar.sectorHeader')}
+                      </h3>
+                    </div>
+                    <div className="d-flex align-items-center justify-content-start mb-1 flex-wrap gap-2">
+                      <div className="form-checks flex-fill">
+                        <input
+                          type="radio"
+                          className="btn-check"
+                          name="chainSectorFilter"
+                          id="chain-sector-all"
+                          checked={!currentSector}
+                          onChange={() => handleSectorSelect(null)}
+                        />
+                        <label
+                          className="btn btn-sm btn-secondary rounded-1 fw-medium full-width"
+                          htmlFor="chain-sector-all"
+                        >
+                          {t('sidebar.allSectors')}
+                        </label>
+                      </div>
+                      {sectorFacets.map((sector) => {
+                        const checked = currentSector === sector.sector_slug;
+                        const label =
+                          locale !== 'vi' &&
+                          isCanonicalCategorySlug(sector.sector_slug)
+                            ? tNav(sector.sector_slug)
+                            : sector.sector_name;
+                        const inputId = `chain-sector-${sector.sector_slug}`;
+                        return (
+                          <div
+                            className="form-checks flex-fill"
+                            key={sector.sector_slug}
+                          >
+                            <input
+                              type="radio"
+                              className="btn-check"
+                              name="chainSectorFilter"
+                              id={inputId}
+                              checked={checked}
+                              onChange={() =>
+                                handleSectorSelect(sector.sector_slug)
+                              }
+                            />
+                            <label
+                              className="btn btn-sm btn-secondary rounded-1 fw-medium full-width"
+                              htmlFor={inputId}
+                            >
+                              {label} ({sector.chain_count})
+                            </label>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {/* 4b. Related-Item Partner Facets (e.g. Developer, Contractor, Management, #2082) */}
                 {Array.isArray(relationFacets) &&
@@ -756,6 +873,146 @@ export default function ListSidebarOne({
                       </div>
                     );
                   })}
+
+                {/* 4c. Nested Place Location Taxonomy (Province -> District) */}
+                {Array.isArray(locationFacets?.provinces) &&
+                  locationFacets.provinces.length > 0 &&
+                  (() => {
+                    const scopedDistricts = currentProvince
+                      ? (locationFacets?.districts ?? []).filter(
+                          (d) => d.province_code === currentProvince
+                        )
+                      : [];
+                    return (
+                      <div
+                        className="filter-search-box mb-4"
+                        data-testid="sidebar-place-location-facets"
+                      >
+                        <div className="filtersearch-title">
+                          <h3 className="lh-base text-uppercase fw-medium mb-2 text-sm">
+                            {t('sidebar.locationProvinceHeader')}
+                          </h3>
+                        </div>
+                        <div
+                          className="d-flex align-items-center justify-content-start mb-2 flex-wrap gap-2"
+                          data-testid="sidebar-place-province-facets"
+                        >
+                          <div className="form-checks flex-fill">
+                            <input
+                              type="radio"
+                              className="btn-check"
+                              name="placeProvinceFilter"
+                              id="place-province-all"
+                              checked={!currentProvince}
+                              onChange={() => handleProvinceSelect(null)}
+                            />
+                            <label
+                              className="btn btn-sm btn-secondary rounded-1 fw-medium full-width"
+                              htmlFor="place-province-all"
+                            >
+                              {t('sidebar.allProvinces')}
+                            </label>
+                          </div>
+                          {locationFacets.provinces.map((prov) => {
+                            const checked = currentProvince === prov.code;
+                            const label =
+                              formatVietnamProvinceLabel(prov.code, locale) ??
+                              prov.code;
+                            const inputId = `place-province-${prov.code}`;
+                            return (
+                              <div
+                                className="form-checks flex-fill"
+                                key={prov.code}
+                              >
+                                <input
+                                  type="radio"
+                                  className="btn-check"
+                                  name="placeProvinceFilter"
+                                  id={inputId}
+                                  checked={checked}
+                                  onChange={() =>
+                                    handleProvinceSelect(prov.code)
+                                  }
+                                />
+                                <label
+                                  className="btn btn-sm btn-secondary rounded-1 fw-medium full-width"
+                                  htmlFor={inputId}
+                                >
+                                  {label} ({prov.count})
+                                </label>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {currentProvince && scopedDistricts.length > 0 && (
+                          <div
+                            className="mt-3 pt-2"
+                            data-testid="sidebar-place-district-facets"
+                            style={{
+                              borderTop: '1px solid var(--rate-glass-border)',
+                            }}
+                          >
+                            <div className="filtersearch-title">
+                              <h4 className="lh-base text-uppercase fw-medium mb-2 text-xs">
+                                {t('sidebar.locationDistrictHeader')}
+                              </h4>
+                            </div>
+                            <div className="d-flex align-items-center justify-content-start flex-wrap gap-2">
+                              <div className="form-checks flex-fill">
+                                <input
+                                  type="radio"
+                                  className="btn-check"
+                                  name="placeDistrictFilter"
+                                  id="place-district-all"
+                                  checked={!currentDistrict}
+                                  onChange={() => handleDistrictSelect(null)}
+                                />
+                                <label
+                                  className="btn btn-sm btn-secondary rounded-1 fw-medium full-width"
+                                  htmlFor="place-district-all"
+                                >
+                                  {t('sidebar.allDistricts')}
+                                </label>
+                              </div>
+                              {scopedDistricts.map((dist) => {
+                                const checked = currentDistrict === dist.code;
+                                const label =
+                                  formatVietnamDistrictLabel(
+                                    dist.code,
+                                    locale
+                                  ) ?? dist.code;
+                                const inputId = `place-district-${dist.province_code}-${dist.code}`;
+                                return (
+                                  <div
+                                    className="form-checks flex-fill"
+                                    key={`${dist.province_code}:${dist.code}`}
+                                  >
+                                    <input
+                                      type="radio"
+                                      className="btn-check"
+                                      name="placeDistrictFilter"
+                                      id={inputId}
+                                      checked={checked}
+                                      onChange={() =>
+                                        handleDistrictSelect(dist.code)
+                                      }
+                                    />
+                                    <label
+                                      className="btn btn-sm btn-secondary rounded-1 fw-medium full-width"
+                                      htmlFor={inputId}
+                                    >
+                                      {label} ({dist.count})
+                                    </label>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                 {/* 5. Price Range in Million VND (Presets + rc-slider RangeSlider) */}
                 {(schema.pricePresets.length > 0 ||

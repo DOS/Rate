@@ -1383,6 +1383,11 @@ function buildCategoryTabs(t: CompareTranslator): Array<{
       label: t('catPropertyManagement'),
       unitLabel: t('catPropertyManagementUnit'),
     },
+    {
+      slug: 'chains',
+      label: t('catChains'),
+      unitLabel: t('catChainsUnit'),
+    },
   ];
 }
 

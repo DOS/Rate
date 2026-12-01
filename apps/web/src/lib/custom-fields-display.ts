@@ -887,6 +887,14 @@ export const CATEGORY_CUSTOM_FIELD_ORDER: Readonly<
     'building_certifications',
     'official_website',
   ],
+  chains: [
+    'founded_year',
+    'headquarters',
+    'origin_type',
+    'primary_segment',
+    'stock_ticker',
+    'official_website',
+  ],
   cosmetics: [
     'product_form',
     'volume_ml_g',
@@ -1910,6 +1918,11 @@ const CATEGORY_GROUP_HEADINGS: Readonly<Record<string, LocalizedText>> = {
     vi: 'Hồ sơ đơn vị vận hành',
     en: 'Management company profile',
     cs: 'Profil správce nemovitostí',
+  },
+  chains: {
+    vi: 'Hồ sơ chuỗi thương hiệu',
+    en: 'Chain brand profile',
+    cs: 'Profil řetězce značek',
   },
   cosmetics: {
     vi: 'Thành phần & phù hợp da',

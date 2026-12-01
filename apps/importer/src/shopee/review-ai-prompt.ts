@@ -97,6 +97,7 @@ export function aiCategoryOpen(slug: string | null | undefined): slug is string 
     slug !== 'real-estate-developers' &&
     slug !== 'real-estate-contractors' &&
     slug !== 'property-management' &&
+    slug !== 'chains' &&
     hasRatingCriteria(slug)
   );
 }

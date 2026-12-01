@@ -1406,6 +1406,27 @@ export const CATEGORY_FILTER_SCHEMAS: Record<string, CategoryFilterSchema> = {
     pricePresets: [],
     featureCheckboxes: [],
   },
+
+  chains: {
+    categorySlug: 'chains',
+    directorySlug: 'organizations',
+    directoryName: 'Doanh nghiệp & Tổ chức',
+    categoryTitle: 'Chuỗi thương hiệu',
+    categorySubtitle:
+      'Đánh giá độ đồng đều chi nhánh, chất lượng cốt lõi và độ phủ tiện lợi của các chuỗi thương hiệu tại Việt Nam',
+    searchPlaceholder:
+      'Tìm chuỗi thương hiệu (VD: Highlands Coffee, Phúc Long, Nha khoa Kim)...',
+    defaultBrands: [],
+    ramOptionsGb: [],
+    storageOptionsGb: [],
+    priceRangeMillion: {
+      min: 0,
+      max: 0,
+      step: 1,
+    },
+    pricePresets: [],
+    featureCheckboxes: [],
+  },
 };
 
 const DEFAULT_SMARTPHONE_SCHEMA: CategoryFilterSchema = {

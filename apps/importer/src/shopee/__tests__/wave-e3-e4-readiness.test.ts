@@ -265,8 +265,8 @@ describe('Wave E3 & E4 PA2 shared-data and prompt contracts', () => {
     assert.equal(RATING_CRITERIA_VERSION, 1);
     assert.equal(RATING_CRITERIA_V3_VERSION, 3);
     assert.equal(PROMPT_V3_VERSION, 3);
-    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 32);
-    assert.equal(RATING_CRITERION_KEYS.length, 71);
+    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 33);
+    assert.equal(RATING_CRITERION_KEYS.length, 73);
     assert.equal(V3_RATING_CRITERIA_CATEGORIES.size, 7);
 
     for (const slug of V3_RATING_CRITERIA_CATEGORIES) {

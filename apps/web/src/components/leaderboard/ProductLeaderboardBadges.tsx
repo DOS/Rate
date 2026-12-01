@@ -42,6 +42,7 @@ const VALID_BADGE_CATEGORIES = new Set<CanonicalCategorySlug>([
   'real-estate-developers',
   'real-estate-contractors',
   'property-management',
+  'chains',
 ]);
 
 const VALID_BADGE_CRITERIA = new Set<LeaderboardCriterionKey>([
@@ -152,6 +153,7 @@ export default async function ProductLeaderboardBadges({
     'real-estate-developers': t('catRealEstateDevelopers'),
     'real-estate-contractors': t('catRealEstateContractors'),
     'property-management': t('catPropertyManagement'),
+    chains: t('catChains'),
   };
 
   const critLabels: Record<LeaderboardCriterionKey, string> = {

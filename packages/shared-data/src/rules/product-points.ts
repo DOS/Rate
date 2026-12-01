@@ -598,6 +598,22 @@ const CRITERION_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
     'báo cáo tài chính',
     'công khai',
   ],
+  consistency: [
+    'đồng đều',
+    'chi nhánh',
+    'cơ sở nào cũng',
+    'đồng nhất',
+    'ổn định giữa các cơ sở',
+    'chuẩn chuỗi',
+  ],
+  convenience: [
+    'độ phủ',
+    'tiện lợi',
+    'nhiều chi nhánh',
+    'dễ tìm',
+    'gần nhà',
+    'rộng khắp',
+  ],
   maintenance: [
     'thang máy',
     'bảo trì',

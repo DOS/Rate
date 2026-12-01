@@ -1920,7 +1920,7 @@ function testRatingCriteriaAndReviewForm(): void {
   );
   assert.equal(rules.getRatingCriterionLabel(sampleCrit, ''), 'Hiệu năng');
   assert.equal(rules.getRatingCriterionLabel(sampleCrit, '   '), 'Hiệu năng');
-  assert.equal(rules.RATING_CRITERION_KEYS.length, 71);
+  assert.equal(rules.RATING_CRITERION_KEYS.length, 73);
   for (const key of rules.RATING_CRITERION_KEYS) {
     assert.equal(rules.isRatingCriterionKey(key), true, key);
   }
@@ -3669,7 +3669,7 @@ function testWaveE1E2Readiness(): void {
   assert.equal(rules.RATING_CRITERIA_V2_VERSION, 2);
   assert.equal(rules.RATING_CRITERIA_V3_VERSION, 3);
   assert.equal(rules.RATING_CRITERIA_CATEGORIES.length, 6);
-  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 32);
+  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 33);
 
   const expectedWeights: Record<string, Record<string, number>> = {
     tvs: {
@@ -4425,7 +4425,7 @@ function testWaveE5Phase2Readiness(): void {
 
 function testWaveE3E4Readiness(): void {
   assert.equal(rules.RATING_CRITERIA_V3_VERSION, 3);
-  assert.equal(rules.RATING_CRITERION_KEYS.length, 71);
+  assert.equal(rules.RATING_CRITERION_KEYS.length, 73);
   const expectedV3Slugs = [
     'supplements',
     'cosmetics',
@@ -5093,7 +5093,7 @@ function testNonElectronicsCriteriaV8(): void {
     'washing-machines',
   ];
   assert.deepEqual([...rules.V8_RATING_CRITERIA_CATEGORIES].sort(), rebuilt);
-  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 32);
+  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 33);
 
   const expectedPrevVersion: Record<string, number> = {
     services: 1,
@@ -5914,6 +5914,64 @@ function testRelatedItemsAndRealEstateReadiness(): void {
       'Quỹ bảo trì công khai thu chi minh bạch'
     ),
     'financial_transparency'
+  );
+
+  // Phase 2B (#2104): Multi-branch Chains category & v8 criteria parity.
+  assert.equal(RATE_ROUTES.CHAINS, '/chains');
+  assert.equal(rules.RATING_CRITERIA_CHAIN_VERSION, 8);
+  assert.deepEqual([...rules.CHAIN_RATING_CRITERIA_CATEGORIES], ['chains']);
+  assert.equal(rules.getRatingCriteriaVersion('chains'), 8);
+  assert.equal(rules.getRatingCriteriaVersion(' CHAINS '), 8);
+  assert.equal(rules.hasRatingCriteria('chains'), true);
+  assert.ok(rules.RATING_CRITERIA_ALL_CATEGORIES.includes('chains'));
+  assert.deepEqual(snap('chains'), [
+    'consistency:30:-:0',
+    'quality:25:-:0',
+    'service_attitude:20:-:0',
+    'value:15:-:1',
+    'convenience:10:-:0',
+  ]);
+  const chainCriteria = rules.getRatingCriteria('chains');
+  assert.equal(
+    chainCriteria.reduce((acc, cr) => acc + cr.weight, 0),
+    100
+  );
+  assert.equal(chainCriteria.filter((cr) => cr.required).length, 1);
+  assert.equal(chainCriteria[0]!.label.vi, 'Độ đồng đều chi nhánh');
+  assert.equal(chainCriteria[0]!.label.en, 'Branch Consistency');
+  assert.equal(chainCriteria[1]!.label.vi, 'Chất lượng cốt lõi');
+  assert.equal(chainCriteria[2]!.label.vi, 'Dịch vụ & CSKH');
+  assert.equal(chainCriteria[3]!.label.vi, 'Giá trị thương hiệu');
+  assert.equal(chainCriteria[4]!.label.vi, 'Độ phủ & tiện lợi');
+  assert.deepEqual(
+    [...rules.getCategorySpecTemplate('chains').groups],
+    ['availability', 'regulatory']
+  );
+  assert.equal(
+    rules.minimumListingPriceVnd(['Highlands Coffee'], {
+      categorySlug: 'chains',
+    }),
+    0
+  );
+  assert.deepEqual(
+    [...rules.RELATION_TYPES_CATALOG.part_of_chain.allowedTargetCategories],
+    ['chains']
+  );
+  assert.equal(
+    rules.assignPointCriterion(
+      'chains',
+      null,
+      'Chi nhánh nào cũng đồng đều về pha chế'
+    ),
+    'consistency'
+  );
+  assert.equal(
+    rules.assignPointCriterion(
+      'chains',
+      null,
+      'Nhiều chi nhánh tiện lợi, dễ tìm'
+    ),
+    'convenience'
   );
 }
 

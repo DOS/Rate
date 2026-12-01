@@ -268,7 +268,7 @@ export async function runExtensionLookupRouteTests(): Promise<void> {
     assert.equal(pctVerdict.explanation.includes('₫'), false);
 
     console.warn(
-      '  ✅ Extension lookup & server guards handle organization, place, PCT currency, and 31 categories (#2092)'
+      '  ✅ Extension lookup & server guards handle organization, place, PCT currency, and 32 categories (#2092, #2104)'
     );
   } finally {
     globalThis.fetch = prevFetch;
