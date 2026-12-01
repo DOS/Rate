@@ -27,11 +27,6 @@ export function resolveWebItemModelMode(
   return value === 'nullable_variant' ? 'nullable_variant' : 'item';
 }
 
-/** Whether pages read Items. Always true; Item Model is unconditionally enabled. */
-export function isItemModelOn(): boolean {
-  return true;
-}
-
 // A variant key in `?v=`: the literal third key segment, e.g. 256gb, 1024gb,
 // standard, unknown, 256gb-cellular (design doc 4.2).
 const VARIANT_PARAM_REGEX = /^[a-z0-9][a-z0-9-]{0,40}$/;

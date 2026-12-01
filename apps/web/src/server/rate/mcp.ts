@@ -110,7 +110,6 @@ import {
   evaluateExtensionPriceVerdict,
 } from './extension';
 import { resolveWatchlistSlug } from './item-compare';
-import { isItemModelOn } from './item-model';
 import {
   getCachedCatalogSlugResolution,
   getCachedCategorySlugById,
@@ -912,12 +911,6 @@ async function defaultResolveCompareTokenTarget(
 ): Promise<McpResolvedCompareTarget> {
   const typed = splitComparePinToken(rawToken, true);
   const lower = splitComparePinToken(rawToken, false);
-  if (!isItemModelOn()) {
-    // Without the Item model, explicit @variant pins have no variant table to resolve against.
-    return typed.variantKey === null
-      ? { variantSlug: lower.slug, itemId: null }
-      : { variantSlug: null, itemId: null };
-  }
   if (!ITEM_RESOLVER_SLUG_REGEX.test(typed.slug)) {
     return typed.variantKey === null
       ? { variantSlug: lower.slug, itemId: null }
