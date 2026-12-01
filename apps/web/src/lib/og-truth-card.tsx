@@ -29,13 +29,19 @@ import {
   resolveListingUnitSuffix,
   sanitizeCurrencyPriceValue,
 } from './locale-format';
+import type { EntityType } from '@repo/shared-data';
 import {
   displayedScore5,
-  formatExpertStarsText,
+  expertScore10ToStars5,
   formatScoreFixed,
 } from './rating-display';
 import { MAX_VALID_VND_PRICE } from './rate-domain';
-import { resolveListingPriceCurrency } from './rate-domain-core';
+import {
+  isOrganizationCategorySlug,
+  isPlaceCategorySlug,
+  isServiceCategorySlug,
+  resolveListingPriceCurrency,
+} from './rate-domain-core';
 
 export const TOTAL_TRACKED_PLATFORMS = 22;
 
@@ -59,10 +65,69 @@ const SAFE_OG_GLYPH_DISALLOWED_RE =
 export type ProductTruthRadarBadgeKind =
   'multi_platform_floor' | 'below_median' | 'fake_sale_trap' | 'verified';
 
+export function resolveOgEntityType(
+  entityType: unknown,
+  categoryPathOrSlug?: string | null
+): EntityType {
+  const catSlug =
+    typeof categoryPathOrSlug === 'string'
+      ? (categoryPathOrSlug.replace(/^\/+/, '').split('/')[0]?.toLowerCase() ??
+        '')
+      : '';
+  if (entityType === 'organization' || isOrganizationCategorySlug(catSlug)) {
+    return 'organization';
+  }
+  if (entityType === 'place' || isPlaceCategorySlug(catSlug)) {
+    return 'place';
+  }
+  if (entityType === 'service' || isServiceCategorySlug(catSlug)) {
+    return 'service';
+  }
+  return 'product';
+}
+
+export function resolveOgOrganizationCategoryLabel(
+  categoryPathOrSlug: string | null | undefined,
+  locale: OgTruthCardLocale
+): string {
+  const catSlug =
+    typeof categoryPathOrSlug === 'string'
+      ? (categoryPathOrSlug.replace(/^\/+/, '').split('/')[0]?.toLowerCase() ??
+        '')
+      : '';
+  if (catSlug === 'real-estate-developers') {
+    return locale === 'en'
+      ? 'Real estate developer'
+      : locale === 'cs'
+        ? 'Developer nemovitostí'
+        : 'Chủ đầu tư bất động sản';
+  }
+  if (catSlug === 'real-estate-contractors') {
+    return locale === 'en'
+      ? 'Construction contractor'
+      : locale === 'cs'
+        ? 'Stavební dodavatel'
+        : 'Nhà thầu xây dựng';
+  }
+  if (catSlug === 'property-management') {
+    return locale === 'en'
+      ? 'Property management'
+      : locale === 'cs'
+        ? 'Správa nemovitostí'
+        : 'Quản lý vận hành tòa nhà';
+  }
+  return locale === 'en'
+    ? 'Verified organization'
+    : locale === 'cs'
+      ? 'Ověřená organizace'
+      : 'Tổ chức đã kiểm chứng';
+}
+
 export interface ProductTruthCardData {
   readonly type: 'product';
   readonly slug: string;
   readonly categoryPath: string;
+  readonly entityType?: EntityType | null;
   readonly currency?: 'VND' | 'PCT';
   readonly name: string;
   readonly brand: string;
@@ -82,6 +147,7 @@ export interface ProductTruthCardData {
 export interface VersusTruthCardSide {
   readonly slug: string;
   readonly categoryPath?: string;
+  readonly entityType?: EntityType | null;
   readonly currency?: 'VND' | 'PCT';
   readonly name: string;
   readonly brand: string;
@@ -89,6 +155,8 @@ export interface VersusTruthCardSide {
   readonly minPriceVnd: number;
   readonly sellerCount: number;
   readonly criterionWins: number;
+  readonly authenticReviews?: number;
+  readonly expertScore10?: number | null;
 }
 
 export interface VersusTruthCardData {
@@ -582,13 +650,34 @@ function formatOgScore5(score: number, locale: OgTruthCardLocale): string {
 
 interface OgCopyDict {
   readonly headerAudit22: string;
+  readonly headerOrganization: string;
+  readonly headerPlace: string;
+  readonly headerService: string;
   readonly headerVersus: string;
   readonly headerDeals: string;
   readonly radarFloor: (pct: string) => string;
   readonly radarBelowMedian: (pct: string) => string;
   readonly radarFakeTrap: (pct: string) => string;
   readonly radarVerified: string;
+  readonly radarEntityVerified: string;
   readonly floorPriceLabel: (stores: number) => string;
+  readonly nonRetailReferencePriceLabel: string;
+  readonly serviceReferenceRateLabel: string;
+  readonly nonRetailSourcesLine: (stores: number) => string;
+  readonly nonRetailTrackingLine: string;
+  readonly unpricedEntityBoxLabel: string;
+  readonly unpricedEntityValue: string;
+  readonly nonRetailCommunityFocusLine: string;
+  readonly orgTrustBoxLabel: string;
+  readonly orgPrimaryUserRating: (score: string) => string;
+  readonly orgPrimaryExpertRating: (score: string) => string;
+  readonly orgReviewSplitLine: (
+    authenticCount: string,
+    filteredCount: string,
+    authenticPct: number
+  ) => string;
+  readonly filteredNoisePill: (count: string) => string;
+  readonly independentAuditPill: string;
   readonly outOfStock: string;
   readonly spreadLine: (stores: number, spreadPrice: string) => string;
   readonly noSpreadLine: (stores: number) => string;
@@ -606,6 +695,14 @@ interface OgCopyDict {
   readonly versusUnrated: string;
   readonly versusCriteriaWins: (count: number) => string;
   readonly versusFloorLabel: (stores: number) => string;
+  readonly versusReferencePriceLabel: string;
+  readonly versusReferenceRateLabel: string;
+  readonly versusCommunityReviewsLabel: string;
+  readonly versusAuthenticReviewsValue: (count: string) => string;
+  readonly versusIndependentEntity: string;
+  readonly unpricedVersusValue: string;
+  readonly versusFallbackPlace: string;
+  readonly versusFallbackService: string;
   readonly versusLeadingTag: string;
   readonly dealsHeadline: string;
   readonly dealsSubheadline: string;
@@ -638,6 +735,9 @@ interface OgCopyDict {
 const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
   vi: {
     headerAudit22: `KIỂM CHỨNG ${TOTAL_TRACKED_PLATFORMS} CHUỖI BÁN LẺ`,
+    headerOrganization: 'HỒ SƠ ĐƠN VỊ ĐỘC LẬP',
+    headerPlace: 'KIỂM CHỨNG ĐỊA ĐIỂM ĐỘC LẬP',
+    headerService: 'KIỂM CHỨNG DỊCH VỤ ĐỘC LẬP',
     headerVersus: 'ĐỐI ĐẦU TRỰC TIẾP 1V1',
     headerDeals: `DEAL RADAR ĐA SÀN (${TOTAL_TRACKED_PLATFORMS} CHUỖI)`,
     radarFloor: (pct) => (pct ? `Đáy giá đa sàn (-${pct}%)` : 'Đáy giá đa sàn'),
@@ -646,8 +746,23 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     radarFakeTrap: (pct) =>
       pct ? `Cảnh báo sale ảo (+${pct}%)` : 'Cảnh báo sale ảo',
     radarVerified: 'Đã đối chiếu giá thật',
+    radarEntityVerified: 'Hồ sơ đã kiểm chứng',
     floorPriceLabel: (stores) =>
       `GIÁ THẤP NHẤT ĐÃ KIỂM CHỨNG (${stores}/${TOTAL_TRACKED_PLATFORMS} NƠI BÁN)`,
+    nonRetailReferencePriceLabel: 'MỨC GIÁ THAM KHẢO ĐÃ ĐỐI CHIẾU',
+    serviceReferenceRateLabel: 'LÃI SUẤT THAM KHẢO ĐÃ ĐỐI CHIẾU',
+    nonRetailSourcesLine: (stores) => `Đã đối chiếu từ ${stores} nguồn tin cậy`,
+    nonRetailTrackingLine: 'Đang theo dõi dữ liệu thị trường độc lập',
+    unpricedEntityBoxLabel: 'THÔNG TIN ĐÁNH GIÁ & GIÁ THAM KHẢO',
+    unpricedEntityValue: 'Chưa niêm yết giá',
+    nonRetailCommunityFocusLine: 'Tập trung đánh giá thực tế từ cộng đồng',
+    orgTrustBoxLabel: 'ĐIỂM UY TÍN TỔNG HỢP (THANG 5 SAO)',
+    orgPrimaryUserRating: (score) => `${score} / 5 sao`,
+    orgPrimaryExpertRating: (score) => `Chuyên gia ${score} / 5 sao`,
+    orgReviewSplitLine: (authenticCount, filteredCount, authenticPct) =>
+      `${authenticCount} đánh giá thật · ${filteredCount} đã lọc (${authenticPct}% tin cậy)`,
+    filteredNoisePill: (count) => `Đã lọc ${count} đánh giá nhiễu`,
+    independentAuditPill: 'Kiểm chứng độc lập 6 trục v2',
     outOfStock: 'Hiện chưa có nơi bán còn hàng',
     spreadLine: (stores, spreadPrice) =>
       `Chênh lệch giữa ${stores} nơi bán: tới ${spreadPrice}`,
@@ -657,7 +772,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
         : 'Đang theo dõi biến động lịch sử giá độc lập',
     bayesianPill: (score) => `${score} / 5 sao (Bayes)`,
     unratedPill: 'Chưa đủ đánh giá',
-    expertPill: (score) => `Chuyên gia ${score}`,
+    expertPill: (score) => `Chuyên gia ${score} / 5 sao`,
     authenticPctPill: (pct, count) =>
       `${pct}% đánh giá thật (${count} mẫu 6 trục v2)`,
     collectingReviewsPill: 'Đang lọc đánh giá thật (6 trục v2)',
@@ -672,6 +787,14 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     versusCriteriaWins: (count) => `Thắng ${count} tiêu chí`,
     versusFloorLabel: (stores) =>
       `Giá đáy (${stores}/${TOTAL_TRACKED_PLATFORMS} sàn)`,
+    versusReferencePriceLabel: 'Giá tham khảo',
+    versusReferenceRateLabel: 'Lãi suất tham khảo',
+    versusCommunityReviewsLabel: 'Đánh giá cộng đồng',
+    versusAuthenticReviewsValue: (count) => `${count} đánh giá thật`,
+    versusIndependentEntity: 'Kiểm chứng độc lập',
+    unpricedVersusValue: 'Chưa niêm yết',
+    versusFallbackPlace: 'ĐỊA ĐIỂM',
+    versusFallbackService: 'DỊCH VỤ',
     versusLeadingTag: 'DẪN ĐẦU',
     dealsHeadline: `Săn đáy giá thật trên ${TOTAL_TRACKED_PLATFORMS} chuỗi bán lẻ`,
     dealsSubheadline:
@@ -711,6 +834,9 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
   },
   en: {
     headerAudit22: `VERIFIED ACROSS ${TOTAL_TRACKED_PLATFORMS} RETAIL CHAINS`,
+    headerOrganization: 'INDEPENDENT ENTITY AUDIT',
+    headerPlace: 'INDEPENDENT PLACE AUDIT',
+    headerService: 'INDEPENDENT SERVICE AUDIT',
     headerVersus: '1V1 HEAD-TO-HEAD AUDIT',
     headerDeals: `MULTI-STORE DEAL RADAR (${TOTAL_TRACKED_PLATFORMS} CHAINS)`,
     radarFloor: (pct) =>
@@ -720,8 +846,24 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     radarFakeTrap: (pct) =>
       pct ? `Fake sale warning (+${pct}%)` : 'Fake sale warning',
     radarVerified: 'Verified price audit',
+    radarEntityVerified: 'Verified entity audit',
     floorPriceLabel: (stores) =>
       `VERIFIED FLOOR PRICE (${stores}/${TOTAL_TRACKED_PLATFORMS} STORES)`,
+    nonRetailReferencePriceLabel: 'VERIFIED REFERENCE PRICE',
+    serviceReferenceRateLabel: 'VERIFIED REFERENCE RATE',
+    nonRetailSourcesLine: (stores) =>
+      `Cross-checked across ${stores} verified listings`,
+    nonRetailTrackingLine: 'Independent market data tracking active',
+    unpricedEntityBoxLabel: 'COMMUNITY RATING & REFERENCE INFO',
+    unpricedEntityValue: 'Reference price not listed',
+    nonRetailCommunityFocusLine: 'Community & expert audit active',
+    orgTrustBoxLabel: 'COMMUNITY & EXPERT TRUST RATING (5-STAR SCALE)',
+    orgPrimaryUserRating: (score) => `${score} / 5 stars`,
+    orgPrimaryExpertRating: (score) => `Expert ${score} / 5 stars`,
+    orgReviewSplitLine: (authenticCount, filteredCount, authenticPct) =>
+      `${authenticCount} authentic · ${filteredCount} filtered (${authenticPct}% genuine)`,
+    filteredNoisePill: (count) => `${count} noisy reviews filtered`,
+    independentAuditPill: 'Independent 6-axis v2 audit',
     outOfStock: 'Currently out of stock across tracked stores',
     spreadLine: (stores, spreadPrice) =>
       `Price gap across ${stores} sellers: up to ${spreadPrice}`,
@@ -731,7 +873,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
         : 'Independent historical price tracking active',
     bayesianPill: (score) => `${score} / 5 stars (Bayes)`,
     unratedPill: 'Not enough ratings yet',
-    expertPill: (score) => `Expert ${score}`,
+    expertPill: (score) => `Expert ${score} / 5 stars`,
     authenticPctPill: (pct, count) =>
       `${pct}% genuine reviews (${count} v2 6-axis)`,
     collectingReviewsPill: 'AI 6-axis review filter active',
@@ -743,9 +885,18 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     versusTieBadge: 'Dead heat (tied overall score)',
     versusScoreLabel: 'Overall score (/5)',
     versusUnrated: 'Unrated',
-    versusCriteriaWins: (count) => `${count} criterion wins`,
+    versusCriteriaWins: (count) =>
+      count === 1 ? '1 criterion win' : `${count} criterion wins`,
     versusFloorLabel: (stores) =>
       `Floor (${stores}/${TOTAL_TRACKED_PLATFORMS} stores)`,
+    versusReferencePriceLabel: 'Reference price',
+    versusReferenceRateLabel: 'Reference rate',
+    versusCommunityReviewsLabel: 'Community reviews',
+    versusAuthenticReviewsValue: (count) => `${count} authentic reviews`,
+    versusIndependentEntity: 'Independent audit',
+    unpricedVersusValue: 'Price not listed',
+    versusFallbackPlace: 'PLACE',
+    versusFallbackService: 'SERVICE',
     versusLeadingTag: 'LEADER',
     dealsHeadline: `Verified floor deals across ${TOTAL_TRACKED_PLATFORMS} retail chains`,
     dealsSubheadline:
@@ -786,6 +937,9 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
   },
   cs: {
     headerAudit22: `OVĚŘENO NAPŘÍČ ${TOTAL_TRACKED_PLATFORMS} OBCHODY`,
+    headerOrganization: 'NEZÁVISLÝ AUDIT SUBJEKTU',
+    headerPlace: 'NEZÁVISLÝ AUDIT MÍSTA',
+    headerService: 'NEZÁVISLÝ AUDIT SLUŽBY',
     headerVersus: 'PŘÍMÝ SOUBOJ 1V1',
     headerDeals: `DEAL RADAR (${TOTAL_TRACKED_PLATFORMS} ŘETĚZCŮ)`,
     radarFloor: (pct) =>
@@ -795,8 +949,23 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     radarFakeTrap: (pct) =>
       pct ? `Varování falešná sleva (+${pct} %)` : 'Varování falešná sleva',
     radarVerified: 'Ověřený cenový audit',
+    radarEntityVerified: 'Ověřený subjekt',
     floorPriceLabel: (stores) =>
       `NEJNIŽŠÍ OVĚŘENÁ CENA (${stores}/${TOTAL_TRACKED_PLATFORMS} OBCHODŮ)`,
+    nonRetailReferencePriceLabel: 'OVĚŘENÁ REFERENČNÍ CENA',
+    serviceReferenceRateLabel: 'OVĚŘENÁ REFERENČNÍ SAZBA',
+    nonRetailSourcesLine: (stores) => `Ověřeno napříč ${stores} zdroji`,
+    nonRetailTrackingLine: 'Nezávislé sledování tržních dat',
+    unpricedEntityBoxLabel: 'HODNOCENÍ A REFERENČNÍ ÚDAJE',
+    unpricedEntityValue: 'Referenční cena neuvedena',
+    nonRetailCommunityFocusLine: 'Aktivní hodnocení komunity a expertů',
+    orgTrustBoxLabel: 'HODNOCENÍ DŮVĚRYHODNOSTI (5HVĚZDIČKOVÁ ŠKÁLA)',
+    orgPrimaryUserRating: (score) => `${score} / 5 hvězd`,
+    orgPrimaryExpertRating: (score) => `Experti ${score} / 5 hvězd`,
+    orgReviewSplitLine: (authenticCount, filteredCount, authenticPct) =>
+      `${authenticCount} pravých · ${filteredCount} vyfiltrováno (${authenticPct} %)`,
+    filteredNoisePill: (count) => `${count} šumových recenzí odfiltrováno`,
+    independentAuditPill: 'Nezávislý 6osý audit v2',
     outOfStock: 'Momentálně vyprodáno u sledovaných prodejců',
     spreadLine: (stores, spreadPrice) =>
       `Cenový rozdíl mezi ${stores} prodejci: až ${spreadPrice}`,
@@ -806,7 +975,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
         : 'Nezávislé sledování cenové historie',
     bayesianPill: (score) => `${score} / 5 hvězd (Bayes)`,
     unratedPill: 'Zatím málo hodnocení',
-    expertPill: (score) => `Experti ${score}`,
+    expertPill: (score) => `Experti ${score} / 5`,
     authenticPctPill: (pct, count) =>
       `${pct} % pravých recenzí (${count} 6osých v2)`,
     collectingReviewsPill: 'Aktivní 6osý filtr falešných recenzí',
@@ -818,9 +987,18 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     versusTieBadge: 'Vyrovnaný souboj (shodné skóre)',
     versusScoreLabel: 'Celkové skóre (/5)',
     versusUnrated: 'Nehodnoceno',
-    versusCriteriaWins: (count) => `Výhra v ${count} kritériích`,
+    versusCriteriaWins: (count) =>
+      count === 1 ? 'Výhra v 1 kritériu' : `Výhra v ${count} kritériích`,
     versusFloorLabel: (stores) =>
       `Minimum (${stores}/${TOTAL_TRACKED_PLATFORMS} obchodů)`,
+    versusReferencePriceLabel: 'Referenční cena',
+    versusReferenceRateLabel: 'Referenční sazba',
+    versusCommunityReviewsLabel: 'Recenze komunity',
+    versusAuthenticReviewsValue: (count) => `${count} pravých recenzí`,
+    versusIndependentEntity: 'Nezávislý audit',
+    unpricedVersusValue: 'Cena neuvedena',
+    versusFallbackPlace: 'MÍSTO',
+    versusFallbackService: 'SLUŽBA',
     versusLeadingTag: 'VÍTĚZ',
     dealsHeadline: `Ověřená cenová minima napříč ${TOTAL_TRACKED_PLATFORMS} obchody`,
     dealsSubheadline:
@@ -1006,8 +1184,27 @@ function renderProductCardElement(
   isPortrait: boolean
 ) {
   const copy = OG_COPY[locale];
-  const safeBrand = sanitizeOgCardText(data.brand, 40).toUpperCase();
+  const entityType = resolveOgEntityType(data.entityType, data.categoryPath);
+  const isOrganization = entityType === 'organization';
+  const isPlace = entityType === 'place';
+  const isService = entityType === 'service';
+  const isNonRetail = isOrganization || isPlace || isService;
+
+  const safeBrand = sanitizeOgCardText(
+    typeof data.brand === 'string' ? data.brand.toUpperCase() : '',
+    40
+  );
   const safeName = sanitizeOgCardText(data.name, isPortrait ? 90 : 72);
+  const orgCategoryLabel = resolveOgOrganizationCategoryLabel(
+    data.categoryPath,
+    locale
+  );
+  const eyebrowLabel = isOrganization
+    ? safeBrand && safeBrand !== safeName.toUpperCase()
+      ? safeBrand
+      : sanitizeOgCardText(orgCategoryLabel.toUpperCase(), 40)
+    : safeBrand;
+
   const safeStores = Math.min(
     TOTAL_TRACKED_PLATFORMS,
     clampSafeCount(data.sellerCount, TOTAL_TRACKED_PLATFORMS)
@@ -1016,8 +1213,12 @@ function renderProductCardElement(
     categorySlug: data.categoryPath,
     currency: data.currency,
   });
-  const minPrice = clampSafePriceValue(data.minPriceVnd, productCurrency);
-  const maxPrice = clampSafePriceValue(data.maxPriceVnd, productCurrency);
+  const minPrice = isOrganization
+    ? 0
+    : clampSafePriceValue(data.minPriceVnd, productCurrency);
+  const maxPrice = isOrganization
+    ? 0
+    : clampSafePriceValue(data.maxPriceVnd, productCurrency);
   const rawSpread =
     minPrice > 0 && maxPrice > minPrice ? maxPrice - minPrice : 0;
   const spreadValue =
@@ -1042,7 +1243,11 @@ function renderProductCardElement(
             includeUnitSuffix: false,
           })
         )
-      : copy.noSpreadLine(safeStores);
+      : isNonRetail
+        ? safeStores > 0
+          ? copy.nonRetailSourcesLine(safeStores)
+          : copy.nonRetailTrackingLine
+        : copy.noSpreadLine(safeStores);
 
   const savingsPctStr =
     data.savingsPct > 0
@@ -1056,14 +1261,31 @@ function renderProductCardElement(
         )
       : '';
 
-  const radarBadge =
-    data.radarKind === 'multi_platform_floor'
-      ? { text: copy.radarFloor(savingsPctStr), tone: 'green' as const }
-      : data.radarKind === 'below_median'
-        ? { text: copy.radarBelowMedian(savingsPctStr), tone: 'green' as const }
-        : data.radarKind === 'fake_sale_trap'
-          ? { text: copy.radarFakeTrap(fakeMarkupStr), tone: 'amber' as const }
-          : { text: copy.radarVerified, tone: 'blue' as const };
+  const headerEyebrow = isOrganization
+    ? copy.headerOrganization
+    : isPlace
+      ? copy.headerPlace
+      : isService
+        ? copy.headerService
+        : copy.headerAudit22;
+
+  const radarBadge = isOrganization
+    ? { text: orgCategoryLabel, tone: 'blue' as const }
+    : (isPlace || isService) && minPrice <= 0 && data.radarKind === 'verified'
+      ? { text: copy.radarEntityVerified, tone: 'blue' as const }
+      : data.radarKind === 'multi_platform_floor'
+        ? { text: copy.radarFloor(savingsPctStr), tone: 'green' as const }
+        : data.radarKind === 'below_median'
+          ? {
+              text: copy.radarBelowMedian(savingsPctStr),
+              tone: 'green' as const,
+            }
+          : data.radarKind === 'fake_sale_trap'
+            ? {
+                text: copy.radarFakeTrap(fakeMarkupStr),
+                tone: 'amber' as const,
+              }
+            : { text: copy.radarVerified, tone: 'blue' as const };
 
   const userScoreStr = formatOgScore5(data.userScore5, locale);
   const bayesianLabel = userScoreStr
@@ -1071,8 +1293,9 @@ function renderProductCardElement(
     : copy.unratedPill;
 
   // Stars on the 5-star scale, never the stored 0-10 number (DOS/Rate#2062).
-  const expertStars = formatExpertStarsText(data.expertScore10, locale);
-  const expertLabel = expertStars ? copy.expertPill(expertStars) : '';
+  const expert5 = expertScore10ToStars5(data.expertScore10);
+  const expertScoreStr = expert5 != null ? formatOgScore5(expert5, locale) : '';
+  const expertLabel = expertScoreStr ? copy.expertPill(expertScoreStr) : '';
 
   const authCount = clampSafeCount(data.authenticReviews);
   const filtCount = clampSafeCount(data.filteredReviews);
@@ -1089,9 +1312,55 @@ function renderProductCardElement(
       ? copy.authenticPctPill(authenticPct, formatNumber(authCount, locale))
       : copy.collectingReviewsPill;
 
-  const trapAuditLabel = data.hasFakeSaleTrap
-    ? copy.trapDetectedPill(fakeMarkupStr)
-    : copy.zeroTrapsPill;
+  const reviewSplitLine =
+    totalAnalyzed > 0
+      ? copy.orgReviewSplitLine(
+          formatNumber(authCount, locale),
+          formatNumber(filtCount, locale),
+          authenticPct
+        )
+      : '';
+
+  const heroBoxLabel = isOrganization
+    ? copy.orgTrustBoxLabel
+    : isNonRetail
+      ? minPrice > 0
+        ? productCurrency === 'PCT'
+          ? copy.serviceReferenceRateLabel
+          : copy.nonRetailReferencePriceLabel
+        : copy.unpricedEntityBoxLabel
+      : copy.floorPriceLabel(safeStores);
+
+  const heroBoxPrimary = isOrganization
+    ? userScoreStr
+      ? copy.orgPrimaryUserRating(userScoreStr)
+      : expertScoreStr
+        ? copy.orgPrimaryExpertRating(expertScoreStr)
+        : copy.unratedPill
+    : isNonRetail && minPrice <= 0
+      ? copy.unpricedEntityValue
+      : formattedFloor;
+
+  const heroBoxPrimaryActive = isOrganization
+    ? Boolean(userScoreStr || expertScoreStr)
+    : minPrice > 0;
+
+  const heroBoxSecondary = isOrganization
+    ? reviewSplitLine || copy.collectingReviewsPill
+    : isNonRetail && minPrice <= 0
+      ? reviewSplitLine || copy.nonRetailCommunityFocusLine
+      : spreadText;
+
+  const suppressRetailTrapPill =
+    isOrganization || (isNonRetail && minPrice <= 0 && !data.hasFakeSaleTrap);
+  const thirdPillIsWarning = !suppressRetailTrapPill && data.hasFakeSaleTrap;
+  const thirdPillLabel = suppressRetailTrapPill
+    ? filtCount > 0
+      ? copy.filteredNoisePill(formatNumber(filtCount, locale))
+      : copy.independentAuditPill
+    : data.hasFakeSaleTrap
+      ? copy.trapDetectedPill(fakeMarkupStr)
+      : copy.zeroTrapsPill;
 
   const cleanCatPath = data.categoryPath.startsWith('/')
     ? data.categoryPath
@@ -1115,7 +1384,7 @@ function renderProductCardElement(
       }}
     >
       {renderHeaderBar({
-        eyebrow: copy.headerAudit22,
+        eyebrow: headerEyebrow,
         badgeText: radarBadge.text,
         badgeTone: radarBadge.tone,
         isPortrait,
@@ -1136,7 +1405,7 @@ function renderProductCardElement(
             gap: isPortrait ? 10 : 6,
           }}
         >
-          {safeBrand ? (
+          {eyebrowLabel ? (
             <div
               style={{
                 display: 'flex',
@@ -1146,7 +1415,7 @@ function renderProductCardElement(
                 letterSpacing: '0.08em',
               }}
             >
-              {safeBrand}
+              {eyebrowLabel}
             </div>
           ) : null}
           <div
@@ -1183,7 +1452,7 @@ function renderProductCardElement(
               letterSpacing: '0.05em',
             }}
           >
-            {sanitizeOgCardText(copy.floorPriceLabel(safeStores), 90)}
+            {sanitizeOgCardText(heroBoxLabel, 90)}
           </div>
           <div
             style={{
@@ -1198,14 +1467,19 @@ function renderProductCardElement(
               style={{
                 display: 'flex',
                 flexShrink: 0,
-                color: minPrice > 0 ? '#34d399' : '#cbd5e1',
-                fontSize:
-                  minPrice > 0 ? (isPortrait ? 58 : 48) : isPortrait ? 32 : 28,
+                color: heroBoxPrimaryActive ? '#34d399' : '#cbd5e1',
+                fontSize: heroBoxPrimaryActive
+                  ? isPortrait
+                    ? 58
+                    : 48
+                  : isPortrait
+                    ? 32
+                    : 28,
                 fontWeight: 800,
                 letterSpacing: '-0.02em',
               }}
             >
-              {sanitizeOgCardText(formattedFloor, 60)}
+              {sanitizeOgCardText(heroBoxPrimary, 60)}
             </div>
             <div
               style={{
@@ -1215,7 +1489,7 @@ function renderProductCardElement(
                 fontWeight: 600,
               }}
             >
-              {sanitizeOgCardText(spreadText, 85)}
+              {sanitizeOgCardText(heroBoxSecondary, 85)}
             </div>
           </div>
         </div>
@@ -1267,20 +1541,20 @@ function renderProductCardElement(
             style={{
               display: 'flex',
               alignItems: 'center',
-              background: data.hasFakeSaleTrap
+              background: thirdPillIsWarning
                 ? 'rgba(251, 191, 36, 0.14)'
                 : 'rgba(192, 132, 252, 0.14)',
-              border: data.hasFakeSaleTrap
+              border: thirdPillIsWarning
                 ? '1.5px solid rgba(251, 191, 36, 0.45)'
                 : '1.5px solid rgba(192, 132, 252, 0.42)',
-              color: data.hasFakeSaleTrap ? '#fcd34d' : '#d8b4fe',
+              color: thirdPillIsWarning ? '#fcd34d' : '#d8b4fe',
               borderRadius: 14,
               padding: isPortrait ? '16px 24px' : '10px 18px',
               fontSize: isPortrait ? 24 : 19,
               fontWeight: 700,
             }}
           >
-            {sanitizeOgCardText(trapAuditLabel, 72)}
+            {sanitizeOgCardText(thirdPillLabel, 72)}
           </div>
         </div>
       </div>
@@ -1301,15 +1575,23 @@ function renderVersusSideBox(params: {
   readonly isPortrait: boolean;
 }) {
   const copy = OG_COPY[params.locale];
+  const entityType = resolveOgEntityType(
+    params.side.entityType,
+    params.side.categoryPath
+  );
+  const isOrganization = entityType === 'organization';
+  const isPlace = entityType === 'place';
+  const isService = entityType === 'service';
+  const isNonRetail = isOrganization || isPlace || isService;
+
   const scoreStr = formatOgScore5(params.side.score5, params.locale);
   const sideCurrency = resolveListingPriceCurrency({
     categorySlug: params.side.categoryPath,
     currency: params.side.currency,
   });
-  const safeSidePrice = clampSafePriceValue(
-    params.side.minPriceVnd,
-    sideCurrency
-  );
+  const safeSidePrice = isOrganization
+    ? 0
+    : clampSafePriceValue(params.side.minPriceVnd, sideCurrency);
   const priceStr =
     safeSidePrice > 0
       ? formatOgListingPrice(safeSidePrice, params.locale, {
@@ -1321,6 +1603,73 @@ function renderVersusSideBox(params: {
     TOTAL_TRACKED_PLATFORMS,
     clampSafeCount(params.side.sellerCount, TOTAL_TRACKED_PLATFORMS)
   );
+  const authReviews =
+    params.side.authenticReviews != null
+      ? clampSafeCount(params.side.authenticReviews)
+      : 0;
+  const expert5 = expertScore10ToStars5(params.side.expertScore10);
+  const expertScoreStr =
+    expert5 != null ? formatOgScore5(expert5, params.locale) : '';
+  const orgCategoryLabel = resolveOgOrganizationCategoryLabel(
+    params.side.categoryPath,
+    params.locale
+  );
+
+  const sideEyebrow = sanitizeOgCardText(
+    (
+      params.side.brand ||
+      (isOrganization
+        ? orgCategoryLabel
+        : isPlace
+          ? copy.versusFallbackPlace
+          : isService
+            ? copy.versusFallbackService
+            : 'DEVICE')
+    ).toUpperCase(),
+    32
+  );
+
+  let leftLabel: string;
+  let leftValue: string;
+  let leftHighlight: boolean;
+  if (isOrganization) {
+    leftLabel = orgCategoryLabel;
+    leftValue =
+      authReviews > 0
+        ? copy.versusAuthenticReviewsValue(
+            formatNumber(authReviews, params.locale)
+          )
+        : expertScoreStr
+          ? copy.expertPill(expertScoreStr)
+          : copy.versusIndependentEntity;
+    leftHighlight = false;
+  } else if (isNonRetail) {
+    if (safeSidePrice > 0) {
+      leftLabel =
+        sideCurrency === 'PCT'
+          ? copy.versusReferenceRateLabel
+          : copy.versusReferencePriceLabel;
+      leftValue = priceStr;
+      leftHighlight = true;
+    } else if (authReviews > 0) {
+      leftLabel = copy.versusCommunityReviewsLabel;
+      leftValue = copy.versusAuthenticReviewsValue(
+        formatNumber(authReviews, params.locale)
+      );
+      leftHighlight = false;
+    } else {
+      leftLabel =
+        sideCurrency === 'PCT'
+          ? copy.versusReferenceRateLabel
+          : copy.versusReferencePriceLabel;
+      leftValue = copy.unpricedVersusValue;
+      leftHighlight = false;
+    }
+  } else {
+    leftLabel = copy.versusFloorLabel(stores);
+    leftValue = priceStr;
+    leftHighlight = safeSidePrice > 0;
+  }
 
   return (
     <div
@@ -1362,10 +1711,7 @@ function renderVersusSideBox(params: {
               letterSpacing: '0.06em',
             }}
           >
-            {sanitizeOgCardText(
-              params.side.brand || 'DEVICE',
-              32
-            ).toUpperCase()}
+            {sideEyebrow}
           </div>
           {params.isWinner ? (
             <div
@@ -1423,17 +1769,17 @@ function renderVersusSideBox(params: {
               fontWeight: 600,
             }}
           >
-            {sanitizeOgCardText(copy.versusFloorLabel(stores), 48)}
+            {sanitizeOgCardText(leftLabel, 48)}
           </div>
           <div
             style={{
               display: 'flex',
-              color: safeSidePrice > 0 ? '#34d399' : '#94a3b8',
-              fontSize: safeSidePrice > 0 ? (params.isPortrait ? 32 : 26) : 20,
+              color: leftHighlight ? '#34d399' : '#94a3b8',
+              fontSize: leftHighlight ? (params.isPortrait ? 32 : 26) : 20,
               fontWeight: 800,
             }}
           >
-            {sanitizeOgCardText(priceStr, 36)}
+            {sanitizeOgCardText(leftValue, 36)}
           </div>
         </div>
 
