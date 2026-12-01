@@ -939,6 +939,10 @@ export async function ProductDetailView({
         })
       : null;
 
+  const isServiceEntity =
+    product.entity_type === 'service' ||
+    (!isPlace && !isOrganization && isServiceCategorySlug(categorySlug));
+
   const structuredDataGraph = {
     '@context': 'https://schema.org',
     '@graph': [
@@ -999,35 +1003,66 @@ export async function ProductDetailView({
               ratingValue: displayUserRating,
               ratingCount: authenticCount,
             })
-          : (itemGroupNode ?? {
-              '@type': 'Product',
-              name: formattedProductName,
-              brand: {
-                '@type': 'Brand',
-                name: product.brand,
-              },
-              sku: product.model_key,
-              url: canonicalUrl,
-              description: productDescription,
-              ...(jsonLdProductImages.length > 0
-                ? { image: jsonLdProductImages }
-                : {}),
-              // Only with a buyable VND price: a lowPrice of 0 or PCT rate is not a VND offer.
-              ...(currentMinPrice > 0 && effectiveCurrency === 'VND'
-                ? {
-                    offers: {
-                      '@type': 'AggregateOffer',
-                      priceCurrency: 'VND',
-                      lowPrice: currentMinPrice,
-                      highPrice: marketStats.maxPrice,
-                      // Sellers, like "N nơi bán": one store's several listings of
-                      // the model are one offer to a shopper.
-                      offerCount: sellerCount,
-                    },
-                  }
-                : {}),
-              ...(aggregateRating ? { aggregateRating } : {}),
-            }),
+          : isServiceEntity
+            ? {
+                '@type': 'Service',
+                name: displayName,
+                ...(product.brand
+                  ? {
+                      provider: {
+                        '@type': 'Organization',
+                        name: product.brand,
+                      },
+                    }
+                  : {}),
+                serviceType: localizedCategoryLabel,
+                url: canonicalUrl,
+                description: productDescription,
+                ...(jsonLdProductImages.length > 0
+                  ? { image: jsonLdProductImages }
+                  : {}),
+                ...(heroStats.minPrice > 0 && effectiveCurrency === 'VND'
+                  ? {
+                      offers: {
+                        '@type': 'AggregateOffer',
+                        priceCurrency: 'VND',
+                        lowPrice: heroStats.minPrice,
+                        highPrice: heroStats.maxPrice,
+                        offerCount: Math.max(1, heroStats.sellerCount),
+                      },
+                    }
+                  : {}),
+                ...(aggregateRating ? { aggregateRating } : {}),
+              }
+            : (itemGroupNode ?? {
+                '@type': 'Product',
+                name: formattedProductName,
+                brand: {
+                  '@type': 'Brand',
+                  name: product.brand,
+                },
+                sku: product.model_key,
+                url: canonicalUrl,
+                description: productDescription,
+                ...(jsonLdProductImages.length > 0
+                  ? { image: jsonLdProductImages }
+                  : {}),
+                // Only with a buyable VND price: a lowPrice of 0 or PCT rate is not a VND offer.
+                ...(currentMinPrice > 0 && effectiveCurrency === 'VND'
+                  ? {
+                      offers: {
+                        '@type': 'AggregateOffer',
+                        priceCurrency: 'VND',
+                        lowPrice: currentMinPrice,
+                        highPrice: marketStats.maxPrice,
+                        // Sellers, like "N nơi bán": one store's several listings of
+                        // the model are one offer to a shopper.
+                        offerCount: sellerCount,
+                      },
+                    }
+                  : {}),
+                ...(aggregateRating ? { aggregateRating } : {}),
+              }),
     ],
   };
 

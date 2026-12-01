@@ -492,6 +492,29 @@ function main() {
     );
   }
 
+  // DOS/Rate#2094: Service detail pages emit @type: 'Service' JSON-LD (without retail sku)
+  // before Product / ProductGroup fallback.
+  const detailPageSrc = readFileSync(
+    new URL('../../app/[locale]/smartphones/[slug]/page.tsx', import.meta.url),
+    'utf8'
+  );
+  const serviceJsonLdMatch = detailPageSrc.match(
+    /isServiceEntity\s*\?\s*\{([\s\S]*?)\}\s*:\s*\(itemGroupNode/
+  );
+  assert.ok(
+    serviceJsonLdMatch,
+    'smartphones/[slug]/page.tsx must branch on isServiceEntity before itemGroupNode/Product JSON-LD'
+  );
+  assert.ok(
+    serviceJsonLdMatch[1]!.includes("'@type': 'Service'"),
+    'Service JSON-LD branch must emit @type: Service'
+  );
+  assert.equal(
+    serviceJsonLdMatch[1]!.includes('sku:'),
+    false,
+    'Service JSON-LD branch must not emit retail product sku'
+  );
+
   // sanitizeOgCardText normalizes NFD Vietnamese/Czech diacritics, strips U+00AD SHY & unmapped codepoints, replaces ₫ and dashes, and strips emojis
   assert.equal(
     sanitizeOgCardText(

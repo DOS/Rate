@@ -15,6 +15,7 @@ import { pickClientMessages } from '../client-messages';
 import type { HeroMerchantSuggestion } from '../hero-merchants';
 import {
   type HeroProductSuggestion,
+  toHeroProductSuggestions,
   withScoringSpecs,
   withoutSpecSheet,
 } from '../hero-products';
@@ -235,6 +236,7 @@ async function testHeroSearchInspector() {
     default: HeroSearchInspector,
     buildHeroCompareItem,
     formatHeroInspectorPriceVnd,
+    resolveHeroItemEntityType,
     resolveHeroMerchantTrustBadge,
     resolveHeroReviewAuthenticityDisplay,
     sanitizeHeroInspectorPriceVnd,
@@ -679,8 +681,313 @@ async function testHeroSearchInspector() {
     }
   }
 
+  // DOS/Rate#2094: entity_type / currency / price_unit preservation, category icons,
+  // category-neutral / active-category href, storage_gb gating, and entity-aware HeroSearchInspector.
+  const { BsPhone } = await import('react-icons/bs');
+  const phoneIconSvg = renderToStaticMarkup(
+    React.createElement(BsPhone, {
+      'aria-hidden': true,
+      className: 'text-muted',
+    })
+  );
+
+  const entitySuggestions = toHeroProductSuggestions([
+    {
+      id: 'svc-bank-1',
+      slug: 'vcb-savings-12m',
+      name: 'Vietcombank Savings 12M',
+      brand: 'Vietcombank',
+      model: 'Savings 12M',
+      model_key: 'vietcombank:savings:12m',
+      min_price: 5.4,
+      merchant_count: 0,
+      storage_gb: 128,
+      entity_type: 'service',
+      metadata: { category_slug: 'bank-savings', currency: 'PCT' },
+      specifications: { category_slug: 'bank-savings' },
+      key_specs: {},
+    } as unknown as HeroProductSuggestion,
+    {
+      id: 'plc-rest-1',
+      slug: 'pho-thin-lo-duc',
+      name: 'Pho Thin Lo Duc',
+      brand: 'Pho Thin',
+      model: 'Pho Thin',
+      model_key: 'pho-thin:lo-duc:standard',
+      min_price: 85_000,
+      merchant_count: 0,
+      storage_gb: 64,
+      entity_type: 'place',
+      price_unit: 'vnd_per_person',
+      metadata: { category_slug: 'restaurants' },
+      specifications: { category_slug: 'restaurants' },
+      key_specs: {},
+    } as unknown as HeroProductSuggestion,
+    {
+      id: 'plc-unpriced-1',
+      slug: 'unpriced-cafe',
+      name: 'Unpriced Cafe',
+      brand: 'Local Cafe',
+      model: 'Local Cafe',
+      model_key: 'local-cafe:standard',
+      min_price: 0,
+      merchant_count: 0,
+      entity_type: 'place',
+      metadata: { category_slug: 'cafes' },
+      specifications: { category_slug: 'cafes' },
+      key_specs: {},
+    } as unknown as HeroProductSuggestion,
+    {
+      id: 'org-dev-1',
+      slug: 'vinhomes-dev',
+      name: 'Vinhomes',
+      brand: 'Vinhomes',
+      model: 'Vinhomes',
+      model_key: 'vinhomes:developer:standard',
+      min_price: 0,
+      merchant_count: 0,
+      storage_gb: 256,
+      entity_type: 'organization',
+      metadata: { category_slug: 'real-estate-developers' },
+      specifications: { category_slug: 'real-estate-developers' },
+      key_specs: {},
+    } as unknown as HeroProductSuggestion,
+  ]);
+
+  assert.equal(entitySuggestions[0]?.entity_type, 'service');
+  assert.equal(entitySuggestions[0]?.currency, 'PCT');
+  assert.equal(entitySuggestions[0]?.storage_gb, null);
+  assert.equal(entitySuggestions[1]?.entity_type, 'place');
+  assert.equal(entitySuggestions[1]?.price_unit, 'vnd_per_person');
+  assert.equal(entitySuggestions[1]?.storage_gb, null);
+  assert.equal(entitySuggestions[3]?.entity_type, 'organization');
+  assert.equal(entitySuggestions[3]?.storage_gb, null);
+
+  const bankCompareItem = buildHeroCompareItem(entitySuggestions[0]!);
+  assert.equal(bankCompareItem.entityType, 'service');
+  assert.equal(bankCompareItem.currency, 'PCT');
+  assert.equal(bankCompareItem.min_price, 5.4);
+  assert.equal(bankCompareItem.categorySlug, 'bank-savings');
+  assert.equal(bankCompareItem.categoryPath, '/bank-savings');
+
+  const orgCompareItem = buildHeroCompareItem({
+    ...entitySuggestions[3]!,
+    min_price: 500_000,
+  });
+  assert.equal(orgCompareItem.entityType, 'organization');
+  assert.equal(orgCompareItem.min_price, 0);
+
+  // Defaulted entity_type='product' still resolves non-product categories accurately.
+  assert.equal(
+    resolveHeroItemEntityType({
+      slug: 'vcb-savings',
+      entity_type: 'product',
+      metadata: { category_slug: 'bank-savings' },
+    }),
+    'service'
+  );
+  assert.equal(
+    resolveHeroItemEntityType({
+      slug: 'pho-thin',
+      entity_type: 'product',
+      metadata: { category_slug: 'restaurants' },
+    }),
+    'place'
+  );
+  assert.equal(
+    resolveHeroItemEntityType({
+      slug: 'vinhomes',
+      entity_type: 'product',
+      metadata: { category_slug: 'real-estate-developers' },
+    }),
+    'organization'
+  );
+
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const fullMessages =
+      locale === 'vi' ? viMessages : locale === 'en' ? enMessages : csMessages;
+    const watchlistShortLabel =
+      fullMessages.watchlist.quickToggleShortUnwatched;
+    const zeroStoresText =
+      locale === 'vi' ? '0 nơi bán' : locale === 'en' ? '0 stores' : '0 obchod';
+
+    // Mixed entity categories -> category-neutral /leaderboard href, PCT + price_unit formatting,
+    // no storage_gb on non-storage items, no "0 stores" on service/place/org.
+    const mixedHtml = renderHero(locale, 'home', {
+      initialProducts: entitySuggestions,
+      initialMerchants: [],
+      initialMode: 'search',
+      initialDropdownOpen: true,
+    });
+    assert.ok(
+      mixedHtml.includes('href="/leaderboard"'),
+      `${locale}: mixed categories use /leaderboard`
+    );
+    assert.equal(
+      mixedHtml.includes('href="/smartphones"'),
+      false,
+      `${locale}: no hardcoded /smartphones`
+    );
+    assert.equal(
+      mixedHtml.includes('128GB'),
+      false,
+      `${locale}: bank-savings suppresses storage_gb`
+    );
+    assert.equal(
+      mixedHtml.includes('64GB'),
+      false,
+      `${locale}: restaurants suppresses storage_gb`
+    );
+    assert.equal(
+      mixedHtml.includes('256GB'),
+      false,
+      `${locale}: organization suppresses storage_gb`
+    );
+    assert.equal(
+      mixedHtml.includes(zeroStoresText),
+      false,
+      `${locale}: no 0 stores on non-retail items`
+    );
+    assert.ok(
+      mixedHtml.includes(
+        locale === 'vi'
+          ? '5.4%/năm'
+          : locale === 'en'
+            ? '5.4%/yr'
+            : '5,4\u00a0%/rok'
+      ),
+      `${locale}: PCT rate formatted with localized yearly suffix`
+    );
+    assert.ok(
+      mixedHtml.includes(
+        locale === 'vi'
+          ? '85.000 ₫/người'
+          : locale === 'en'
+            ? '85.000 ₫/person'
+            : '85\u00a0000\u00a0₫/os.'
+      ),
+      `${locale}: place price_unit formatted cleanly`
+    );
+
+    // Single-category non-smartphone -> active category link, non-phone fallback icon,
+    // and organization suppresses watchlist & price chrome.
+    const orgOnlyHtml = renderHero(locale, 'home', {
+      initialProducts: [entitySuggestions[3]!],
+      initialMerchants: [],
+      initialMode: 'search',
+      initialDropdownOpen: true,
+    });
+    assert.ok(
+      orgOnlyHtml.includes('href="/real-estate-developers"'),
+      `${locale}: single org category links to /real-estate-developers`
+    );
+    assert.equal(
+      orgOnlyHtml.includes(phoneIconSvg),
+      false,
+      `${locale}: org does not render BsPhone icon`
+    );
+    assert.equal(
+      orgOnlyHtml.includes('>-</div>'),
+      false,
+      `${locale}: org hides "-" price`
+    );
+    assert.equal(
+      orgOnlyHtml.includes(`<span>${watchlistShortLabel}</span>`),
+      false,
+      `${locale}: org omits watchlist toggle in hero dropdown`
+    );
+
+    const serviceOnlyHtml = renderHero(locale, 'home', {
+      initialProducts: [entitySuggestions[0]!],
+      initialMerchants: [],
+      initialMode: 'search',
+      initialDropdownOpen: true,
+    });
+    assert.ok(serviceOnlyHtml.includes('href="/bank-savings"'));
+    assert.equal(serviceOnlyHtml.includes(phoneIconSvg), false);
+
+    // Mode 2 inspection card for organization hides bestPriceLabel, and PCT formats properly.
+    const mode2OrgHtml = renderHero(locale, 'home', {
+      initialProducts: [],
+      initialMerchants: [],
+      initialMode: 'inspect',
+      initialInspectResult: {
+        query: 'Vinhomes',
+        matchedType: 'master_product',
+        parsedUrl: parseEcommerceUrlOrQuery('Vinhomes'),
+        masterProduct: {
+          id: 'org-dev-1',
+          slug: 'vinhomes-dev',
+          name: 'Vinhomes',
+          brand: 'Vinhomes',
+          model: 'Vinhomes',
+          min_price: 0,
+          images: [],
+          entity_type: 'organization',
+          metadata: { category_slug: 'real-estate-developers' },
+        } as unknown as UrlInspectionResult['masterProduct'],
+        matchedOffer: null,
+        allOffers: [],
+        discountAnalysis: null,
+        priceHistory: null,
+        reviewSummary: null,
+        merchantProfile: null,
+        suggestions: [],
+      },
+    });
+    assert.equal(
+      mode2OrgHtml.includes(fullMessages.heroSearch.bestPriceLabel),
+      false
+    );
+
+    const mode2PctHtml = renderHero(locale, 'home', {
+      initialProducts: [],
+      initialMerchants: [],
+      initialMode: 'inspect',
+      initialInspectResult: {
+        query: 'Vietcombank Savings 12M',
+        matchedType: 'master_product',
+        parsedUrl: parseEcommerceUrlOrQuery('Vietcombank Savings 12M'),
+        masterProduct: {
+          id: 'svc-bank-1',
+          slug: 'vcb-savings-12m',
+          name: 'Vietcombank Savings 12M',
+          brand: 'Vietcombank',
+          model: 'Savings 12M',
+          min_price: 5.4,
+          images: [],
+          entity_type: 'service',
+          metadata: { category_slug: 'bank-savings', currency: 'PCT' },
+        } as unknown as UrlInspectionResult['masterProduct'],
+        matchedOffer: null,
+        allOffers: [
+          {
+            id: 'o-1',
+            price_current: 5.4,
+            currency: 'PCT',
+            availability: 'in_stock',
+          },
+        ] as unknown as UrlInspectionResult['allOffers'],
+        discountAnalysis: null,
+        priceHistory: null,
+        reviewSummary: null,
+        merchantProfile: null,
+        suggestions: [],
+      },
+    });
+    assert.ok(
+      mode2PctHtml.includes(
+        locale === 'vi'
+          ? '5.4%/năm'
+          : locale === 'en'
+            ? '5.4%/yr'
+            : '5,4\u00a0%/rok'
+      )
+    );
+  }
+
   console.log(
-    'hero-products: withoutSpecSheet, withScoringSpecs, and #1719 HeroSearchInspector passed'
+    'hero-products: withoutSpecSheet, withScoringSpecs, #1719, and #2094 entity-aware HeroSearchInspector passed'
   );
 }
 

@@ -401,6 +401,96 @@ async function main() {
       `${locale}: Organization ProductCard must omit price-drop watchlist toggle`
     );
     assert.ok(orgCardHtml.includes('/real-estate-contractors/coteccons'));
+
+    // DOS/Rate#2094: Unpriced place and service ProductCards show neutral refPrice + "-" instead of retail stock-out copy.
+    const noStockText = (LOCALES[locale] as { saleState: { noStock: string } })
+      .saleState.noStock;
+    const refPriceText = (
+      LOCALES[locale] as { productCard: { refPrice: string } }
+    ).productCard.refPrice;
+
+    for (const [slug, href, categoryPath, entityType] of [
+      [
+        'vinhomes-grand-park',
+        '/real-estate-projects/vinhomes-grand-park',
+        '/real-estate-projects',
+        'place',
+      ],
+      [
+        'vpbank-platinum-card',
+        '/credit-cards/vpbank-platinum-card',
+        '/credit-cards',
+        'service',
+      ],
+    ] as const) {
+      const unpricedCardHtml = renderToStaticMarkup(
+        React.createElement(
+          Provider,
+          { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(ProductCard, {
+            slug,
+            href,
+            categoryPath,
+            name: slug,
+            brand: 'Rate',
+            thumbnail: null,
+            userScore: 4.5,
+            reviewCount: 10,
+            expertScore: null,
+            radarSignal: EMPTY_RADAR_SIGNAL,
+            minPrice: 0,
+            maxPrice: 0,
+            merchantCount: 0,
+            saleState: 'no_stock',
+            entityType,
+          })
+        )
+      );
+      assert.equal(
+        unpricedCardHtml.includes(noStockText),
+        false,
+        `${locale}: unpriced ${entityType} ProductCard must not render "${noStockText}"`
+      );
+      assert.equal(
+        unpricedCardHtml.includes('data-sale-state'),
+        false,
+        `${locale}: unpriced ${entityType} ProductCard must not render retail data-sale-state`
+      );
+      assert.ok(
+        unpricedCardHtml.includes(refPriceText) &&
+          unpricedCardHtml.includes('>-</div>'),
+        `${locale}: unpriced ${entityType} ProductCard must render neutral refPrice + "-"`
+      );
+    }
+
+    const retailNoStockHtml = renderToStaticMarkup(
+      React.createElement(
+        Provider,
+        { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+        React.createElement(ProductCard, {
+          slug: 'iphone-16',
+          href: '/smartphones/iphone-16',
+          categoryPath: '/smartphones',
+          name: 'iPhone 16',
+          brand: 'Apple',
+          thumbnail: null,
+          userScore: 4.7,
+          reviewCount: 12,
+          expertScore: null,
+          radarSignal: EMPTY_RADAR_SIGNAL,
+          minPrice: 0,
+          maxPrice: 0,
+          merchantCount: 0,
+          saleState: 'no_stock',
+          entityType: 'product',
+        })
+      )
+    );
+    assert.ok(
+      retailNoStockHtml.includes(noStockText) &&
+        retailNoStockHtml.includes('data-sale-state="no_stock"'),
+      `${locale}: retail product ProductCard keeps stock-out state`
+    );
   }
 
   // 6. Sidebar relation filter helpers preserve 120-char slugs and uncheck UUIDs (P1-2).
