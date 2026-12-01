@@ -15,7 +15,7 @@ import {
   type RateItemVariant,
 } from '../../lib/rate-api';
 import { createLogger } from '@/lib/logger';
-import { isItemModelOn, sanitizeVariantParam } from './item-model';
+import { sanitizeVariantParam } from './item-model';
 
 const log = createLogger('server.item-api');
 
@@ -137,7 +137,6 @@ export async function resolveApiItemContext(
   slug: string,
   rawVariant?: unknown
 ): Promise<ApiItemContext | null> {
-  if (!isItemModelOn()) return null;
   return orUnavailable('slug', async () => {
     const resolution = await resolveCatalogSlug(slug);
     if (!resolution || resolution.kind === 'unlinked') return null;
@@ -251,7 +250,7 @@ export async function resolveListingItemContext(
   platformItemIds: readonly string[],
   platform?: string | null
 ): Promise<ApiItemContext | 'no_variant' | null> {
-  if (!isItemModelOn() || platformItemIds.length === 0) return null;
+  if (platformItemIds.length === 0) return null;
   const client = getRateClient();
   if (!client) return null;
   // `item_id` is not in the generated types until #1150 lands.
@@ -361,7 +360,6 @@ export async function listApiItems(
   categorySlug: string,
   params: Omit<ItemListParams, 'categoryId'>
 ): Promise<ApiItemListRow[] | null> {
-  if (!isItemModelOn()) return null;
   return orUnavailable('item list', async () => {
     let categoryId: string | null = null;
     if (categorySlug && categorySlug !== 'all') {

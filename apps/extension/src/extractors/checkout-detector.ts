@@ -1,10 +1,11 @@
-import type {
-  CheckoutPriceTrapWarning,
-  ExtensionLookupData,
-  ExtensionOfferItem,
-  ExtractedCartLineItem,
-  ExtractedPageProductSignal,
-  SupportedEcommercePlatform,
+import {
+  CANONICAL_CATEGORY_SLUGS,
+  type CheckoutPriceTrapWarning,
+  type ExtensionLookupData,
+  type ExtensionOfferItem,
+  type ExtractedCartLineItem,
+  type ExtractedPageProductSignal,
+  type SupportedEcommercePlatform,
 } from '../types.js';
 import {
   DEFAULT_API_BASE_URL,
@@ -1256,13 +1257,7 @@ export function sanitizeRateComparisonUrl(
   }
 }
 
-const ALLOWED_COMPARISON_CATEGORIES = new Set([
-  'smartphones',
-  'tablets',
-  'laptops',
-  'smartwatches',
-  'earbuds',
-]);
+const ALLOWED_COMPARISON_CATEGORIES = new Set<string>(CANONICAL_CATEGORY_SLUGS);
 
 function resolveComparisonPageUrl(lookup: ExtensionLookupData): string {
   const rawCategory =

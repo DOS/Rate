@@ -1,3 +1,60 @@
+export const CANONICAL_CATEGORY_SLUGS = [
+  'smartphones',
+  'tablets',
+  'laptops',
+  'smartwatches',
+  'earbuds',
+  'tvs',
+  'air-conditioners',
+  'refrigerators',
+  'washing-machines',
+  'air-purifiers',
+  'bank-savings',
+  'internet-telecom',
+  'supplements',
+  'cosmetics',
+  'mother-baby',
+  'restaurants',
+  'cafes',
+  'hotels',
+  'homestays',
+  'dental-clinics',
+  'gyms-fitness',
+  'spas-aesthetics',
+  'english-centers',
+  'credit-cards',
+  'monitors',
+  'cameras',
+  'vps-hosting',
+  'real-estate-projects',
+  'real-estate-developers',
+  'real-estate-contractors',
+  'property-management',
+] as const;
+
+export type CanonicalCategorySlug = (typeof CANONICAL_CATEGORY_SLUGS)[number];
+
+export type ExtensionEntityType =
+  'product' | 'service' | 'place' | 'organization';
+
+export type ExtensionPriceCurrency = 'VND' | 'PCT';
+
+export const ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
+  'real-estate-developers',
+  'real-estate-contractors',
+  'property-management',
+] as const;
+
+export const STORAGE_VARIANT_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
+  ['smartphones', 'tablets', 'laptops', 'smartwatches'] as const;
+
+export const SERVICE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
+  'bank-savings',
+  'internet-telecom',
+  'credit-cards',
+  'vps-hosting',
+] as const;
+
 export type SupportedEcommercePlatform =
   | 'shopee'
   | 'lazada'
@@ -57,6 +114,7 @@ export interface ExtensionPriceAssessment {
   messageKey?: string;
   /** The values that text interpolates: numbers, or `keyword` as text. */
   messageParams?: Record<string, number | string>;
+  currency?: ExtensionPriceCurrency;
   observedPrice: number | null;
   observedOriginalPrice: number | null;
   claimedDiscountPct: number;
@@ -79,6 +137,7 @@ export interface ExtensionOfferItem {
   id: string;
   platform: string;
   title: string;
+  currency?: ExtensionPriceCurrency | string | null;
   price_current: number;
   price_original: number | null;
   rating_star: number;
@@ -180,8 +239,9 @@ export interface ExtensionLookupData {
     highestEverPrice: number | null;
     currentMinPrice: number | null;
   } | null;
-  categorySlug?:
-    'smartphones' | 'tablets' | 'laptops' | 'smartwatches' | 'earbuds';
+  categorySlug?: CanonicalCategorySlug | null;
+  entityType?: ExtensionEntityType | null;
+  currency?: ExtensionPriceCurrency;
   compareUrl: string | null;
   productDetailUrl: string | null;
   /**
@@ -273,8 +333,7 @@ export interface CheckoutPriceTrapWarning {
 export interface PinnedPriceAlert {
   slug: string;
   productName: string;
-  categorySlug:
-    'smartphones' | 'tablets' | 'laptops' | 'smartwatches' | 'earbuds';
+  categorySlug: CanonicalCategorySlug;
   targetPriceVnd: number;
   bestPriceAtPinVnd: number;
   pinnedAt: string;

@@ -15,7 +15,7 @@ import {
   productCacheTag,
   withRateDataCache,
 } from './cache-tags';
-import { isItemModelOn, planItemRoute, type ItemRoutePlan } from './item-model';
+import { planItemRoute, type ItemRoutePlan } from './item-model';
 
 const log = createLogger('server.item-route');
 
@@ -96,17 +96,16 @@ async function itemCategoryPath(
 }
 
 /**
- * The Item route for a product URL, or null while `RATE_ITEM_MODEL` is off,
- * or while the Item tables are missing (M1+M2 not applied): then the page is
- * exactly as before. The query string is never read, so product pages keep
- * their ISR cache: an Item URL renders its default variant, and `?v=` (which
- * the redirects carry) is applied on the client by the Item page (#1154).
+ * The Item route for a product URL, or null while the Item tables are missing
+ * (M1+M2 not applied): then the page is exactly as before. The query string is
+ * never read, so product pages keep their ISR cache: an Item URL renders its
+ * default variant, and `?v=` (which the redirects carry) is applied on the
+ * client by the Item page (#1154).
  */
 export async function resolveItemRoute(input: {
   slug: string;
   categoryBasePath: string;
 }): Promise<ItemRoutePlan | null> {
-  if (!isItemModelOn()) return null;
   try {
     const resolution = await _getCachedCatalogSlug(input.slug);
     // Variants are read only for a URL that renders: an Item URL, or a

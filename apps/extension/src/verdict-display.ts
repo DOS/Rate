@@ -1,7 +1,8 @@
 import { t, type MessageKey } from './i18n.js';
 import {
-  formatSafeExtensionVnd,
-  MAX_VALID_EXTENSION_VND_PRICE,
+  formatSafeExtensionPrice,
+  isValidExtensionPrice,
+  normalizeExtensionPriceCurrency,
 } from './security-guards.js';
 import type { ExtensionLookupData, ExtensionPriceAssessment } from './types.js';
 
@@ -115,21 +116,23 @@ const MAX_KEYWORD_LENGTH = 64;
  */
 function formatVerdictParam(
   params: Record<string, unknown>,
-  name: string
+  name: string,
+  currency: 'VND' | 'PCT'
 ): string | null {
   if (!Object.prototype.hasOwnProperty.call(params, name)) return null;
   const value = params[name];
   switch (VERDICT_PARAM_KINDS[name]) {
     case 'price': {
-      if (
-        typeof value !== 'number' ||
-        !Number.isFinite(value) ||
-        value <= 0 ||
-        value > MAX_VALID_EXTENSION_VND_PRICE
-      ) {
+      // `minimumPrice` in accessory_price_floor is always a VND floor.
+      const paramCurrency = name === 'minimumPrice' ? 'VND' : currency;
+      if (!isValidExtensionPrice(value, paramCurrency)) {
         return null;
       }
-      const formatted = formatSafeExtensionVnd(value, '', t('langCode'));
+      const formatted = formatSafeExtensionPrice(value, {
+        currency: paramCurrency,
+        fallbackText: '',
+        locale: t('langCode'),
+      });
       return formatted || null;
     }
     case 'pct':
@@ -165,8 +168,9 @@ export interface VerdictTexts {
 export function verdictTexts(
   assessment: Pick<
     ExtensionPriceAssessment,
-    'badgeLabel' | 'explanation' | 'messageKey' | 'messageParams'
-  >
+    'badgeLabel' | 'explanation' | 'messageKey' | 'messageParams' | 'currency'
+  >,
+  currencyOverride?: string | null
 ): VerdictTexts {
   const fallback: VerdictTexts = {
     label:
@@ -182,6 +186,9 @@ export function verdictTexts(
     return fallback;
   }
   const spec = VERDICT_MESSAGES[key]!;
+  const currency = normalizeExtensionPriceCurrency(
+    currencyOverride ?? assessment.currency
+  );
   const rawParams = assessment.messageParams;
   const params: Record<string, unknown> =
     rawParams && typeof rawParams === 'object' && !Array.isArray(rawParams)
@@ -190,7 +197,7 @@ export function verdictTexts(
   const fill = (names: readonly string[]): string[] | null => {
     const values: string[] = [];
     for (const name of names) {
-      const value = formatVerdictParam(params, name);
+      const value = formatVerdictParam(params, name, currency);
       if (value === null) return null;
       values.push(value);
     }

@@ -2,9 +2,12 @@ import {
   parseExtensionObservationV1,
   type ExtensionObservationV1,
 } from '@repo/shared-data/rules';
-import type {
-  ExtractedPageProductSignal,
-  SupportedEcommercePlatform,
+import {
+  ORGANIZATION_CATEGORY_SLUGS,
+  type ExtensionLookupData,
+  type ExtensionPriceCurrency,
+  type ExtractedPageProductSignal,
+  type SupportedEcommercePlatform,
 } from './types.js';
 import { t, type MessageKey } from './i18n.js';
 import {
@@ -22,6 +25,24 @@ export {
 export const DEFAULT_API_BASE_URL = 'https://rate.vn';
 
 export const MAX_VALID_EXTENSION_VND_PRICE = 1_000_000_000;
+export const MAX_VALID_EXTENSION_PCT = 1000;
+
+const ORGANIZATION_CATEGORY_SLUG_SET = new Set<string>(
+  ORGANIZATION_CATEGORY_SLUGS
+);
+
+export function isOrganizationEntity(
+  lookup:
+    Pick<ExtensionLookupData, 'entityType' | 'categorySlug'> | null | undefined
+): boolean {
+  if (!lookup || typeof lookup !== 'object') return false;
+  if (lookup.entityType === 'organization') return true;
+  const slug =
+    typeof lookup.categorySlug === 'string'
+      ? lookup.categorySlug.trim().toLowerCase()
+      : '';
+  return slug !== '' && ORGANIZATION_CATEGORY_SLUG_SET.has(slug);
+}
 
 const ALLOWED_EXTENSION_PLATFORMS: ReadonlySet<SupportedEcommercePlatform> =
   new Set<SupportedEcommercePlatform>([
@@ -581,6 +602,85 @@ function formatCzechDecimalString(fixedAscii: string): string {
   const [intPart = '0', fracPart] = fixedAscii.split('.');
   const groupedInt = groupCzechIntegerString(intPart);
   return fracPart !== undefined ? `${groupedInt},${fracPart}` : groupedInt;
+}
+
+export function normalizeExtensionPriceCurrency(
+  currency?: string | null
+): ExtensionPriceCurrency {
+  return typeof currency === 'string' && currency.trim().toUpperCase() === 'PCT'
+    ? 'PCT'
+    : 'VND';
+}
+
+export function resolveLookupPriceCurrency(
+  lookup:
+    | {
+        currency?: string | null;
+        categorySlug?: string | null;
+        priceAssessment?: { currency?: string | null } | null;
+        matchedOffer?: { currency?: string | null } | null;
+        allOffers?: ReadonlyArray<{ currency?: string | null } | null> | null;
+        topCheaperOffers?: ReadonlyArray<{
+          currency?: string | null;
+        } | null> | null;
+      }
+    | null
+    | undefined
+): ExtensionPriceCurrency {
+  if (!lookup || typeof lookup !== 'object') return 'VND';
+  const explicitCandidates = [
+    lookup.currency,
+    lookup.priceAssessment?.currency,
+    lookup.matchedOffer?.currency,
+    lookup.allOffers?.[0]?.currency,
+    lookup.topCheaperOffers?.[0]?.currency,
+  ];
+  for (const raw of explicitCandidates) {
+    if (typeof raw === 'string' && raw.trim()) {
+      return normalizeExtensionPriceCurrency(raw);
+    }
+  }
+  const cat =
+    typeof lookup.categorySlug === 'string'
+      ? lookup.categorySlug.trim().toLowerCase()
+      : '';
+  return cat === 'bank-savings' ? 'PCT' : 'VND';
+}
+
+export function isValidExtensionPrice(
+  val: unknown,
+  currency?: string | null
+): val is number {
+  if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) {
+    return false;
+  }
+  if (normalizeExtensionPriceCurrency(currency) === 'PCT') {
+    return val <= MAX_VALID_EXTENSION_PCT && roundHalfUpDecimal(val, 2) > 0;
+  }
+  return val <= MAX_VALID_EXTENSION_VND_PRICE && Math.round(val) > 0;
+}
+
+export function formatSafeExtensionPrice(
+  val: number | null | undefined,
+  options: {
+    currency?: string | null;
+    fallbackText?: string;
+    locale?: string;
+  } = {}
+): string {
+  const fallbackText = options.fallbackText ?? t('notAvailable');
+  if (normalizeExtensionPriceCurrency(options.currency) === 'PCT') {
+    if (!isValidExtensionPrice(val, 'PCT')) {
+      return fallbackText;
+    }
+    const rounded = roundHalfUpDecimal(val, 2);
+    if (rounded <= 0) return fallbackText;
+    if (isCzechExtensionLocale(options.locale)) {
+      return `${formatCzechDecimalString(String(rounded))}${CZECH_NBSP}%`;
+    }
+    return `${rounded}%`;
+  }
+  return formatSafeExtensionVnd(val, fallbackText, options.locale);
 }
 
 export function formatSafeExtensionVnd(

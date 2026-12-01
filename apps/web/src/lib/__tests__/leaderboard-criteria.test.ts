@@ -54,6 +54,7 @@ import VersusInteractiveScoreboard, {
   sanitizeVersusPriceVnd,
 } from '../../components/compare/VersusInteractiveScoreboard';
 import DealFinderWorkspace, {
+  buildDealCsvRow,
   buildDealRadarCsvRows,
   buildDealRadarMarkdown,
   buildDealsMarkdown,
@@ -102,15 +103,26 @@ import { discountVerdictCopy } from '../discount-verdict-copy';
 import { compareTarget, parseCompareToken, versusHref } from '../item-compare';
 import type { ItemCatalogRow } from '../item-directory';
 import { NBSP, formatNumber } from '../locale-format';
-import { MAX_VALID_VND_PRICE } from '../rate-domain';
 import {
+  getRatingCriteria,
+  getRatingCriterionLabel,
+} from '@repo/shared-data/rules';
+import {
+  ALL_CANONICAL_CATEGORY_SLUGS,
+  MAX_VALID_VND_PRICE,
+} from '../rate-domain';
+import {
+  categoryCriteriaForSlug,
+  computeCategoryCriteriaScores,
   computeJReviewsCriteriaScores,
   computeProductStandingInCategory,
+  normalizeLeaderboardCriterion,
   rankMasterProductsForLeaderboard,
   scoreMasterProductForLeaderboard,
   sharedScoredCriteria,
   weightedCriteriaScore5,
 } from '../leaderboard-engine';
+import { versusCategoryCriteriaHeadToHead } from '../versus-score';
 import type {
   MasterProduct,
   MerchantOffer,
@@ -1445,6 +1457,8 @@ assert.equal(
   // Trap with valid priceOriginal > priceCurrent preserves 29_990_000
   assert.equal(csvRows1745[3]?.[7], 22_490_000);
   assert.equal(csvRows1745[3]?.[8], 29_990_000);
+  // DOS/Rate#2095: JReviews score in Deal Radar CSV exports on the 5-star scale (9.1 -> 4.6).
+  assert.equal(csvRows1745[0]?.[12], '4.6');
 
   const dealProduct1745: MasterProduct = {
     ...phone('iphone-16-256gb', 4.6, { value: 9.2 }),
@@ -1462,6 +1476,11 @@ assert.equal(
     searchQuery: '',
   });
   const radarIndex1745 = buildRadarIndex(radarPayload1745);
+  assert.equal(
+    buildDealCsvRow(ranked1745[0]!, 'value_hunter', 'https://rate.vn', null)[6],
+    '4.6',
+    'DealFinder CSV exports Expert Score on the 5-star scale (9.1 -> 4.6)'
+  );
 
   for (const locale of ['vi', 'en', 'cs'] as const) {
     const fullMessages = localeCatalogs[locale];
@@ -1512,6 +1531,15 @@ assert.equal(
     assert.ok(
       radarMd.includes(`${formatNumber(29_990_000, locale)} ₫`),
       `${locale}: valid priceOriginal > priceCurrent renders formatted VND`
+    );
+    assert.ok(
+      radarMd.includes(locale === 'cs' ? '★ 4,6' : '★ 4.6'),
+      `${locale}: radar Markdown exports JReviews score as 5-star scale`
+    );
+    assert.doesNotMatch(
+      radarMd,
+      /\/10\b/,
+      `${locale}: radar Markdown must not emit /10 scores`
     );
 
     const dealsMd = buildDealsMarkdown({
@@ -3855,6 +3883,397 @@ test('RTINGS-style UseCaseWeightBar SSR, Official vs Custom Score parity & WCAG 
       compareLaptopsHtml,
       /font-size:0\.75rem/i,
       'Zero 12px (0.75rem) inline text in CompareWorkspace'
+    );
+  }
+});
+
+test('31-category v7/v8 criteria scoring, legacy fallback, LeaderboardExplorer, and VersusInteractiveScoreboard (#2091)', () => {
+  const testDir = path.dirname(fileURLToPath(import.meta.url));
+  const webSrcDir = path.resolve(testDir, '../..');
+
+  // 1. Source hygiene: zero em-dashes or en-dashes in modified engine/UI files.
+  for (const relPath of [
+    'lib/leaderboard-engine.ts',
+    'lib/versus-score.ts',
+    'components/leaderboard/LeaderboardExplorer.tsx',
+    'components/compare/VersusInteractiveScoreboard.tsx',
+  ]) {
+    const src = fs.readFileSync(path.join(webSrcDir, relPath), 'utf8');
+    assert.doesNotMatch(
+      src,
+      /[\u2013\u2014]|&mdash;|&ndash;/,
+      `${relPath} must contain zero em-dashes or en-dashes`
+    );
+  }
+
+  // 2. All 31 canonical categories derive criteria dynamically from getRatingCriteria.
+  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 31);
+  for (const slug of ALL_CANONICAL_CATEGORY_SLUGS) {
+    const expectedKeys = getRatingCriteria(slug).map((c) => c.key);
+    assert.deepEqual(
+      categoryCriteriaForSlug(slug),
+      expectedKeys,
+      `${slug} criteria must match getRatingCriteria`
+    );
+    assert.ok(
+      expectedKeys.length >= 5,
+      `${slug} must expose at least 5 criteria (never [] or ['value'])`
+    );
+  }
+  assert.deepEqual(categoryCriteriaForSlug('monitors'), [
+    'color',
+    'response_time',
+    'brightness',
+    'design',
+    'connectivity',
+    'value',
+  ]);
+  assert.deepEqual(categoryCriteriaForSlug('real-estate-developers'), [
+    'legal_track_record',
+    'delivery_timeliness',
+    'handover_quality',
+    'transparency',
+    'after_sales',
+  ]);
+  assert.deepEqual(categoryCriteriaForSlug('real-estate-contractors'), [
+    'structural_quality',
+    'schedule_adherence',
+    'safety_compliance',
+    'finishing_me',
+    'warranty',
+  ]);
+
+  // 3. normalizeLeaderboardCriterion accepts v7/v8 keys and rejects unknown/proto keys.
+  assert.equal(normalizeLeaderboardCriterion('color'), 'color');
+  assert.equal(
+    normalizeLeaderboardCriterion('  LEGAL_TRACK_RECORD\u0007 '),
+    'legal_track_record'
+  );
+  assert.equal(normalizeLeaderboardCriterion('__proto__'), 'combined');
+  assert.equal(normalizeLeaderboardCriterion('unknown_key'), 'combined');
+
+  // 4. Multi-category score extraction & legacy key fallback.
+  const monitorA = {
+    id: 'mon-a',
+    slug: 'dell-u2723qe',
+    name: 'Dell UltraSharp U2723QE',
+    brand: 'Dell',
+    model: 'U2723QE',
+    rating_score: 4.5,
+    user_rating_weighted: 4.5,
+    authentic_review_count: 14,
+    total_reviews: 14,
+    min_price: 12_990_000,
+    metadata: { category_slug: 'monitors' },
+    criteria_scores: {
+      color: { score: 4.9, writers: 6 },
+      response_time: { score: 4.2, writers: 6 },
+      brightness: { score: 4.4, writers: 6 },
+      design: { score: 4.6, writers: 6 },
+      connectivity: { score: 4.8, writers: 6 },
+      value: { score: 4.3, writers: 6 },
+    },
+  } as unknown as MasterProduct;
+  const monitorB = {
+    ...monitorA,
+    id: 'mon-b',
+    slug: 'lg-27gr95qe',
+    name: 'LG UltraGear 27GR95QE',
+    brand: 'LG',
+    model: '27GR95QE',
+    rating_score: 4.6,
+    user_rating_weighted: 4.6,
+    criteria_scores: {
+      color: { score: 4.4, writers: 6 },
+      response_time: { score: 4.95, writers: 6 },
+      brightness: { score: 4.1, writers: 4 }, // shown (>=3) but not ranked (<5)
+      design: { score: 4.3, writers: 6 },
+      connectivity: { score: 4.4, writers: 6 },
+      value: { score: 4.0, writers: 6 },
+    },
+  } as unknown as MasterProduct;
+
+  const monAScored = scoreMasterProductForLeaderboard(monitorA, 'color');
+  assert.equal(monAScored.categoryCriteria.color, 4.9);
+  assert.equal(monAScored.categoryCriteria.response_time, 4.2);
+  assert.equal(monAScored.categoryCriteria.brightness, 4.4);
+  assert.equal(monAScored.activeScore5, 4.9);
+
+  // Ranking monitors by v7 criterion `color` puts Dell first, and `brightness` excludes <5 writers.
+  const rankedByColor = rankMasterProductsForLeaderboard([monitorB, monitorA], {
+    category: 'monitors',
+    criterion: 'color',
+  });
+  assert.deepEqual(
+    rankedByColor.map((r) => r.slug),
+    ['dell-u2723qe', 'lg-27gr95qe']
+  );
+  const rankedByBrightness = rankMasterProductsForLeaderboard(
+    [monitorB, monitorA],
+    {
+      category: 'monitors',
+      criterion: 'brightness',
+    }
+  );
+  assert.deepEqual(
+    rankedByBrightness.map((r) => r.slug),
+    ['dell-u2723qe']
+  );
+
+  // Legacy key fallback for historical reviews (screen, hardware, pin, dang_tien, earbuds camera->anc).
+  const legacyPhoneScores = computeCategoryCriteriaScores(
+    {
+      id: 'leg-phone',
+      slug: 'legacy-phone',
+      metadata: { category_slug: 'smartphones' },
+      criteria_scores: {
+        screen: { score: 4.6, writers: 4 },
+        hieu_nang: { score: 4.4, writers: 4 },
+        pin: { score: 4.7, writers: 4 },
+        dang_tien: { score: 4.2, writers: 4 },
+      },
+      expert_criteria_scores: {
+        screen: 7, // overridden by community writers >= 3
+        camera: 8.6,
+      },
+    } as unknown as MasterProduct,
+    3
+  );
+  assert.equal(legacyPhoneScores.display, 4.6);
+  assert.equal(legacyPhoneScores.performance, 4.4);
+  assert.equal(legacyPhoneScores.battery, 4.7);
+  assert.equal(legacyPhoneScores.value, 4.2);
+  assert.equal(legacyPhoneScores.camera, 4.3);
+
+  const legacyEarbudsScores = computeCategoryCriteriaScores(
+    {
+      id: 'leg-buds',
+      slug: 'legacy-buds',
+      metadata: { category_slug: 'earbuds' },
+      criteria_scores: {
+        screen: { score: 4.8, writers: 5 },
+        camera: { score: 4.5, writers: 5 },
+      },
+    } as unknown as MasterProduct,
+    5
+  );
+  assert.equal(legacyEarbudsScores.sound, 4.8);
+  assert.equal(legacyEarbudsScores.anc, 4.5);
+  assert.equal(legacyEarbudsScores.display, undefined);
+
+  const legacyRestaurantScores = computeCategoryCriteriaScores(
+    {
+      id: 'leg-rest',
+      slug: 'legacy-rest',
+      metadata: { category_slug: 'restaurants' },
+      criteria_scores: {
+        food_quality: { score: 4.7, writers: 5 },
+        value: { score: 4.3, writers: 5 },
+      },
+    } as unknown as MasterProduct,
+    5
+  );
+  assert.equal(legacyRestaurantScores.food_quality, 4.7);
+  assert.equal(legacyRestaurantScores.price, 4.3);
+
+  // Real Estate Developers (v8 organization criteria) scoring + ranking.
+  const devA = {
+    id: 'dev-a',
+    slug: 'vinhomes-dev',
+    name: 'Vinhomes',
+    brand: 'Vingroup',
+    model: 'Vinhomes',
+    rating_score: 4.4,
+    user_rating_weighted: 4.4,
+    authentic_review_count: 25,
+    total_reviews: 25,
+    min_price: 0,
+    metadata: { category_slug: 'real-estate-developers' },
+    criteria_scores: {
+      legal_track_record: { score: 4.8, writers: 8 },
+      delivery_timeliness: { score: 4.6, writers: 8 },
+      handover_quality: { score: 4.4, writers: 8 },
+      transparency: { score: 4.1, writers: 8 },
+      after_sales: { score: 4.2, writers: 8 },
+    },
+  } as unknown as MasterProduct;
+  const devB = {
+    ...devA,
+    id: 'dev-b',
+    slug: 'masterise-dev',
+    name: 'Masterise Homes',
+    brand: 'Masterise',
+    model: 'Masterise Homes',
+    rating_score: 4.5,
+    user_rating_weighted: 4.5,
+    criteria_scores: {
+      legal_track_record: { score: 4.5, writers: 8 },
+      delivery_timeliness: { score: 4.7, writers: 8 },
+      handover_quality: { score: 4.6, writers: 8 },
+      transparency: { score: 4.3, writers: 8 },
+      after_sales: { score: 4.4, writers: 8 },
+    },
+  } as unknown as MasterProduct;
+  assert.deepEqual(
+    rankMasterProductsForLeaderboard([devB, devA], {
+      category: 'real-estate-developers',
+      criterion: 'legal_track_record',
+    }).map((r) => r.slug),
+    ['vinhomes-dev', 'masterise-dev']
+  );
+
+  // 5. versusCategoryCriteriaHeadToHead across monitors & real-estate-developers.
+  const monScoreA = scoreMasterProductForLeaderboard(monitorA, 'combined');
+  const monScoreB = scoreMasterProductForLeaderboard(monitorB, 'combined');
+  const monHeadToHead = versusCategoryCriteriaHeadToHead(monScoreA, monScoreB);
+  assert.deepEqual(
+    monHeadToHead.map((r) => [r.key, r.winner]),
+    [
+      ['color', 'A'],
+      ['response_time', 'B'],
+      ['brightness', 'A'],
+      ['design', 'A'],
+      ['connectivity', 'A'],
+      ['value', 'A'],
+    ]
+  );
+
+  // 6. LeaderboardExplorer & VersusInteractiveScoreboard SSR across vi/en/cs.
+  const stubRouter: AppRouterInstance = {
+    back: () => {},
+    forward: () => {},
+    refresh: () => {},
+    push: () => {},
+    replace: () => {},
+    prefetch: () => {},
+    bfcacheId: 'test',
+  };
+  const IntlProvider = NextIntlClientProvider as React.ComponentType<{
+    locale: string;
+    messages: Record<string, unknown>;
+    timeZone: string;
+    children?: React.ReactNode;
+  }>;
+
+  const monitorCsv = buildLeaderboardCsvRow(
+    monScoreA as unknown as Parameters<typeof buildLeaderboardCsvRow>[0],
+    1,
+    1,
+    EMPTY_RADAR_SIGNAL,
+    getRatingCriteria('monitors')
+  );
+  assert.equal(monitorCsv[8], '4.9');
+  assert.equal(monitorCsv[9], '4.2');
+  assert.equal(monitorCsv[10], '4.4');
+  assert.equal(monitorCsv[14], '12990000');
+
+  for (const [locale, messages] of [
+    ['vi', viMessages as unknown as Record<string, unknown>],
+    ['en', enMessages as unknown as Record<string, unknown>],
+    ['cs', csMessages as unknown as Record<string, unknown>],
+  ] as const) {
+    const monLbHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: stubRouter },
+        React.createElement(
+          IntlProvider,
+          {
+            locale,
+            messages: pickClientMessages(messages, 'leaderboard'),
+            timeZone: 'Asia/Ho_Chi_Minh',
+          },
+          React.createElement(LeaderboardExplorer, {
+            products: [
+              monitorA as unknown as ItemCatalogRow,
+              monitorB as unknown as ItemCatalogRow,
+            ],
+            locale,
+            initialCategory: 'monitors',
+          })
+        )
+      )
+    );
+    for (const criterion of getRatingCriteria('monitors')) {
+      const label = getRatingCriterionLabel(criterion, locale).replace(
+        /&/g,
+        '&amp;'
+      );
+      assert.ok(
+        monLbHtml.includes(label),
+        `LeaderboardExplorer(${locale}) monitors renders criterion label "${label}"`
+      );
+    }
+    assert.ok(
+      monLbHtml.includes('rate-stars-fill'),
+      `LeaderboardExplorer(${locale}) monitors renders criterion scores with StarRating`
+    );
+
+    const devLbHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: stubRouter },
+        React.createElement(
+          IntlProvider,
+          {
+            locale,
+            messages: pickClientMessages(messages, 'leaderboard'),
+            timeZone: 'Asia/Ho_Chi_Minh',
+          },
+          React.createElement(LeaderboardExplorer, {
+            products: [
+              devA as unknown as ItemCatalogRow,
+              devB as unknown as ItemCatalogRow,
+            ],
+            locale,
+            initialCategory: 'real-estate-developers',
+          })
+        )
+      )
+    );
+    for (const criterion of getRatingCriteria('real-estate-developers')) {
+      const label = getRatingCriterionLabel(criterion, locale).replace(
+        /&/g,
+        '&amp;'
+      );
+      assert.ok(
+        devLbHtml.includes(label),
+        `LeaderboardExplorer(${locale}) real-estate-developers renders "${label}"`
+      );
+    }
+
+    const monVersusHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: stubRouter },
+        React.createElement(
+          IntlProvider,
+          {
+            locale,
+            messages: pickClientMessages(messages, 'compare'),
+            timeZone: 'Asia/Ho_Chi_Minh',
+          },
+          React.createElement(VersusInteractiveScoreboard, {
+            scoreA: monScoreA,
+            scoreB: monScoreB,
+            locale,
+          })
+        )
+      )
+    );
+    for (const criterion of getRatingCriteria('monitors')) {
+      const label = getRatingCriterionLabel(criterion, locale).replace(
+        /&/g,
+        '&amp;'
+      );
+      assert.ok(
+        monVersusHtml.includes(label),
+        `VersusInteractiveScoreboard(${locale}) monitors renders "${label}"`
+      );
+    }
+    assert.ok(
+      monVersusHtml.includes('22') && monVersusHtml.includes('20'),
+      `VersusInteractiveScoreboard(${locale}) monitors renders v7 criterion weights`
     );
   }
 });

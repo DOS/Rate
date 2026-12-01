@@ -1,4 +1,5 @@
 import type {
+  CanonicalCategorySlug,
   ExtensionLookupData,
   ExtensionSettings,
   ExtractedPageProductSignal,
@@ -7,9 +8,12 @@ import type {
 import {
   DEFAULT_API_BASE_URL,
   escapeSafeExternalHref,
+  formatSafeExtensionPrice,
   formatSafeExtensionVnd,
   formatSafeNumber,
+  isOrganizationEntity,
   normalizeAllowedApiBaseUrl,
+  resolveLookupPriceCurrency,
   resolveSafeApiRelativeUrl,
   sanitizeVerdictClassSuffix,
 } from '../security-guards.js';
@@ -54,11 +58,37 @@ import {
 } from './panel-view.js';
 import { verdictTexts } from '../verdict-display.js';
 
-function formatVnd(
+function formatPrice(
   val: number | null | undefined,
+  currency: string | null | undefined,
   locale = t('langCode')
 ): string {
-  return formatSafeExtensionVnd(val, t('notAvailable'), locale);
+  return formatSafeExtensionPrice(val, {
+    currency,
+    fallbackText: t('notAvailable'),
+    locale,
+  });
+}
+
+function resolveStandingScore5(entry: {
+  score5?: number | null;
+  score10?: number | null;
+}): number {
+  if (
+    typeof entry.score5 === 'number' &&
+    Number.isFinite(entry.score5) &&
+    entry.score5 > 0
+  ) {
+    return Math.min(5, Math.max(0, entry.score5));
+  }
+  if (
+    typeof entry.score10 === 'number' &&
+    Number.isFinite(entry.score10) &&
+    entry.score10 > 0
+  ) {
+    return Math.min(5, Math.max(0, entry.score10 / 2));
+  }
+  return 0;
 }
 
 function cleanUrlSegment(raw: unknown, maxCodePoints: number): string {
@@ -79,6 +109,7 @@ interface DealRadarFeedItem {
   platform: string;
   merchantName: string;
   offerUrl: string;
+  currency?: string;
   priceCurrent: number;
   priceOriginal: number | null;
   savingsVsMedianVnd: number;
@@ -91,7 +122,9 @@ interface PriceSpreadFeedItem {
   id: string;
   productSlug: string;
   productName: string;
+  categorySlug?: string;
   productHref: string;
+  currency?: string;
   minPrice: number;
   maxPrice: number;
   spreadVnd: number;
@@ -151,14 +184,24 @@ async function fetchAndRenderDealRadar(
       return;
 
     const uiLocale = t('langCode');
+    const resolveRadarCurrency = (item: {
+      currency?: string;
+      categorySlug?: string;
+    }) =>
+      typeof item.currency === 'string' && item.currency.trim()
+        ? item.currency
+        : item.categorySlug === 'bank-savings'
+          ? 'PCT'
+          : 'VND';
     const sections: string[] = [];
     if (deals.length > 0) {
       sections.push(`
         <div class="card-title"><span aria-hidden="true">🔥 </span>${escapeHtml(t('radarDealsTitle'))}</div>
         ${deals
           .slice(0, 4)
-          .map(
-            (d) => `
+          .map((d) => {
+            const itemCurrency = resolveRadarCurrency(d);
+            return `
             <div class="offer-item">
               <div>
                 <div class="offer-shop">
@@ -167,15 +210,15 @@ async function fetchAndRenderDealRadar(
                   </a>
                 </div>
                 <div class="offer-meta">
-                  ${escapeHtml(String(d.platform ?? '').toUpperCase())} (${contentTextHtml(stripLoneSurrogates(String(d.merchantName ?? '')))}) - ${escapeHtml(t('radarSavings', [formatVnd(d.savingsVsMedianVnd, uiLocale), formatSafeNumber(d.savingsVsMedianPct, { min: 0, max: 100 }, uiLocale)]))}
+                  ${escapeHtml(String(d.platform ?? '').toUpperCase())} (${contentTextHtml(stripLoneSurrogates(String(d.merchantName ?? '')))}) - ${escapeHtml(t('radarSavings', [formatPrice(d.savingsVsMedianVnd, itemCurrency, uiLocale), formatSafeNumber(d.savingsVsMedianPct, { min: 0, max: 100 }, uiLocale)]))}
                 </div>
               </div>
               <a href="${escapeSafeExternalHref(d.offerUrl)}" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:#34d399;">
-                ${formatVnd(d.priceCurrent, uiLocale)}
+                ${formatPrice(d.priceCurrent, itemCurrency, uiLocale)}
               </a>
             </div>
-          `
-          )
+          `;
+          })
           .join('')}
       `);
     }
@@ -184,21 +227,22 @@ async function fetchAndRenderDealRadar(
         <div class="card-title" style="color:#60a5fa;"><span aria-hidden="true">📊 </span>${escapeHtml(t('radarSpreadTitle'))}</div>
         ${spreads
           .slice(0, 2)
-          .map(
-            (s) => `
+          .map((s) => {
+            const itemCurrency = resolveRadarCurrency(s);
+            return `
             <div class="offer-item">
               <div>
                 <div class="offer-shop">${contentTextHtml(stripLoneSurrogates(String(s.productName ?? '')))}</div>
                 <div class="offer-meta" style="color:#93c5fd;">
-                  ${escapeHtml(t('radarSpreadVersus', [String(s.cheapestPlatform ?? '').toUpperCase(), formatVnd(s.minPrice, uiLocale), String(s.priciestPlatform ?? '').toUpperCase(), formatVnd(s.maxPrice, uiLocale)]))}
+                  ${escapeHtml(t('radarSpreadVersus', [String(s.cheapestPlatform ?? '').toUpperCase(), formatPrice(s.minPrice, itemCurrency, uiLocale), String(s.priciestPlatform ?? '').toUpperCase(), formatPrice(s.maxPrice, itemCurrency, uiLocale)]))}
                 </div>
               </div>
               <a href="${escapeSafeExternalHref(s.cheapestOfferUrl)}" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:#60a5fa;">
-                ${escapeHtml(t('radarSpreadAmount', [formatVnd(s.spreadVnd, uiLocale)]))}
+                ${escapeHtml(t('radarSpreadAmount', [formatPrice(s.spreadVnd, itemCurrency, uiLocale)]))}
               </a>
             </div>
-          `
-          )
+          `;
+          })
           .join('')}
       `);
     }
@@ -207,19 +251,20 @@ async function fetchAndRenderDealRadar(
         <div class="card-title" style="color:#f87171;"><span aria-hidden="true">⚠️ </span>${escapeHtml(t('radarTrapsTitle'))}</div>
         ${traps
           .slice(0, 2)
-          .map(
-            (trap) => `
+          .map((trap) => {
+            const itemCurrency = resolveRadarCurrency(trap);
+            return `
             <div class="offer-item">
               <div>
                 <div class="offer-shop">${contentTextHtml(stripLoneSurrogates(String(trap.productName ?? '')))}</div>
                 <div class="offer-meta" style="color:#fca5a5;">
-                  ${escapeHtml(String(trap.platform ?? '').toUpperCase())} - ${escapeHtml(t('radarTrapMarkup', [formatSafeNumber(trap.fakeMarkupPct, { min: 0, max: 10000 }, uiLocale), formatVnd(trap.priceOriginal, uiLocale)]))}
+                  ${escapeHtml(String(trap.platform ?? '').toUpperCase())} - ${escapeHtml(t('radarTrapMarkup', [formatSafeNumber(trap.fakeMarkupPct, { min: 0, max: 10000 }, uiLocale), formatPrice(trap.priceOriginal, itemCurrency, uiLocale)]))}
                 </div>
               </div>
-              <span class="offer-price" style="color:#f87171;">${formatVnd(trap.priceCurrent, uiLocale)}</span>
+              <span class="offer-price" style="color:#f87171;">${formatPrice(trap.priceCurrent, itemCurrency, uiLocale)}</span>
             </div>
-          `
-          )
+          `;
+          })
           .join('')}
       `);
     }
@@ -549,13 +594,58 @@ function renderPanelContent(
 
   const uiLocale = t('langCode');
   const assessment = lookup.priceAssessment;
+  const lookupCurrency = resolveLookupPriceCurrency(lookup);
+  const categoryNameMap: Record<CanonicalCategorySlug, MessageKey> = {
+    smartphones: 'categorySmartphones',
+    tablets: 'categoryTablets',
+    laptops: 'categoryLaptops',
+    smartwatches: 'categorySmartwatches',
+    earbuds: 'categoryEarbuds',
+    tvs: 'categoryTvs',
+    'air-conditioners': 'categoryAirConditioners',
+    refrigerators: 'categoryRefrigerators',
+    'washing-machines': 'categoryWashingMachines',
+    'air-purifiers': 'categoryAirPurifiers',
+    'bank-savings': 'categoryBankSavings',
+    'internet-telecom': 'categoryInternetTelecom',
+    supplements: 'categorySupplements',
+    cosmetics: 'categoryCosmetics',
+    'mother-baby': 'categoryMotherBaby',
+    restaurants: 'categoryRestaurants',
+    cafes: 'categoryCafes',
+    hotels: 'categoryHotels',
+    homestays: 'categoryHomestays',
+    'dental-clinics': 'categoryDentalClinics',
+    'gyms-fitness': 'categoryGymsFitness',
+    'spas-aesthetics': 'categorySpasAesthetics',
+    'english-centers': 'categoryEnglishCenters',
+    'credit-cards': 'categoryCreditCards',
+    monitors: 'categoryMonitors',
+    cameras: 'categoryCameras',
+    'vps-hosting': 'categoryVpsHosting',
+    'real-estate-projects': 'categoryRealEstateProjects',
+    'real-estate-developers': 'categoryRealEstateDevelopers',
+    'real-estate-contractors': 'categoryRealEstateContractors',
+    'property-management': 'categoryPropertyManagement',
+  };
+  const rawCategorySlug = lookup.categorySlug || 'smartphones';
+  const categorySlug: CanonicalCategorySlug =
+    Object.prototype.hasOwnProperty.call(categoryNameMap, rawCategorySlug)
+      ? (rawCategorySlug as CanonicalCategorySlug)
+      : 'smartphones';
+  const isOrganization = isOrganizationEntity({
+    entityType: lookup.entityType,
+    categorySlug,
+  });
   // The verdict in the extension's language (DOS/Rate#1326).
-  const verdict = verdictTexts(assessment);
+  const verdict = verdictTexts(assessment, lookupCurrency);
   const master = lookup.masterProduct;
   const reviews = lookup.reviewSummary;
   const merchant = lookup.merchantProfile;
 
-  const variantButtonsHtml = renderVariantPickerHtml(lookup, uiLocale);
+  const variantButtonsHtml = isOrganization
+    ? ''
+    : renderVariantPickerHtml(lookup, uiLocale);
 
   const keySpecs = master?.key_specs;
   const keySpecsHtml =
@@ -593,7 +683,9 @@ function renderPanelContent(
   const offersList =
     lookup.allOffers.length > 0 ? lookup.allOffers : lookup.topCheaperOffers;
 
-  const offersHtml = renderOffersCardHtml(offersList, uiLocale);
+  const offersHtml = isOrganization
+    ? ''
+    : renderOffersCardHtml(offersList, uiLocale, lookupCurrency);
 
   const reviewHtml = renderReviewCardHtml(reviews, master, uiLocale);
 
@@ -619,39 +711,26 @@ function renderPanelContent(
     `
     : '';
 
-  const historyHtml = lookup.priceHistory
-    ? `
+  const historyHtml =
+    !isOrganization && lookup.priceHistory
+      ? `
       <div class="card">
         <div class="card-title">${escapeHtml(t('historyTitle'))}</div>
         ${buildSvgSparkline(lookup.priceHistory.points)}
         <div class="stats-grid">
           <div class="stat-box">
             <div class="stat-label">${escapeHtml(t('historyLow'))}</div>
-            <div class="stat-val" style="color: #34d399;">${formatVnd(lookup.priceHistory.lowestEverPrice, uiLocale)}</div>
+            <div class="stat-val" style="color: #34d399;">${formatPrice(lookup.priceHistory.lowestEverPrice, lookupCurrency, uiLocale)}</div>
           </div>
           <div class="stat-box">
             <div class="stat-label">${escapeHtml(t('historyHigh'))}</div>
-            <div class="stat-val">${formatVnd(lookup.priceHistory.highestEverPrice, uiLocale)}</div>
+            <div class="stat-val">${formatPrice(lookup.priceHistory.highestEverPrice, lookupCurrency, uiLocale)}</div>
           </div>
         </div>
       </div>
     `
-    : '';
+      : '';
 
-  const categoryNameMap: Record<string, MessageKey> = {
-    smartphones: 'categorySmartphones',
-    tablets: 'categoryTablets',
-    laptops: 'categoryLaptops',
-    smartwatches: 'categorySmartwatches',
-    earbuds: 'categoryEarbuds',
-  };
-  const rawCategorySlug = lookup.categorySlug || 'smartphones';
-  const categorySlug = Object.prototype.hasOwnProperty.call(
-    categoryNameMap,
-    rawCategorySlug
-  )
-    ? rawCategorySlug
-    : 'smartphones';
   const focusLabelMap: Record<string, MessageKey> = {
     combined: 'focusCombined',
     screen: 'focusScreen',
@@ -684,7 +763,7 @@ function renderPanelContent(
           </div>
           <div class="stat-box">
             <div class="stat-label">${escapeHtml(t('leaderboardScore'))}</div>
-            <div class="stat-val" style="color: #34d399;">${formatSafeNumber(overallBadge.score10, { min: 0, max: 10, decimals: 1 }, uiLocale)} / 10</div>
+            <div class="stat-val" style="color: #fbbf24;">★ ${formatSafeNumber(resolveStandingScore5(overallBadge), { min: 0, max: 5, decimals: 1 }, uiLocale)} / 5</div>
           </div>
         </div>
         ${
@@ -693,7 +772,7 @@ function renderPanelContent(
                 ${subBadges
                   .map(
                     (sr) =>
-                      `<span style="font-size: 13px;background:#181c24;border:1px solid #2a2f3a;color:#e5e7eb;padding:3px 7px;border-radius:6px;"><span aria-hidden="true">🏆 </span>#${formatSafeNumber(sr.rank, { min: 1 }, uiLocale)} ${escapeHtml(focusLabel(sr.criterion))} (${formatSafeNumber(sr.score10, { min: 0, max: 10, decimals: 1 }, uiLocale)})</span>`
+                      `<span style="font-size: 13px;background:#181c24;border:1px solid #2a2f3a;color:#e5e7eb;padding:3px 7px;border-radius:6px;"><span aria-hidden="true">🏆 </span>#${formatSafeNumber(sr.rank, { min: 1 }, uiLocale)} ${escapeHtml(focusLabel(sr.criterion))} (★ ${formatSafeNumber(resolveStandingScore5(sr), { min: 0, max: 5, decimals: 1 }, uiLocale)})</span>`
                   )
                   .join('')}
               </div>`
@@ -749,7 +828,7 @@ function renderPanelContent(
     '/watchlist'
   );
 
-  const radarSig = lookup.radarSignal;
+  const radarSig = isOrganization ? null : lookup.radarSignal;
   const radarSpreadPct = Number(radarSig?.spreadPct ?? 0);
   const radarPillHtml = radarSig
     ? radarSig.verdict === 'genuine_deal'
@@ -766,20 +845,26 @@ function renderPanelContent(
     : '';
 
   // Each link once; with no rival the versus slot is simply absent
-  // (DOS/Rate#1299).
-  const actionLinks: PanelActionLink[] = [
-    { href: detailUrl, label: t('linkDetail'), primary: true },
-    { href: compareUrl, label: t('linkCompare') },
-    { href: leaderboardUrl, icon: '🏆', label: t('linkLeaderboard') },
-    ...(versusUrl
-      ? [{ href: versusUrl, icon: '⚔️', label: t('linkVersus') }]
-      : []),
-    { href: inspectUrl, icon: '🔬', label: t('linkInspect') },
-    { href: watchlistUrl, icon: '🔔', label: t('linkWatch') },
-  ];
+  // (DOS/Rate#1299). Organization entities omit compare/versus/watchlist controls.
+  const actionLinks: PanelActionLink[] = isOrganization
+    ? [
+        { href: detailUrl, label: t('linkDetail'), primary: true },
+        { href: leaderboardUrl, icon: '🏆', label: t('linkLeaderboard') },
+        { href: inspectUrl, icon: '🔬', label: t('linkInspect') },
+      ]
+    : [
+        { href: detailUrl, label: t('linkDetail'), primary: true },
+        { href: compareUrl, label: t('linkCompare') },
+        { href: leaderboardUrl, icon: '🏆', label: t('linkLeaderboard') },
+        ...(versusUrl
+          ? [{ href: versusUrl, icon: '⚔️', label: t('linkVersus') }]
+          : []),
+        { href: inspectUrl, icon: '🔬', label: t('linkInspect') },
+        { href: watchlistUrl, icon: '🔔', label: t('linkWatch') },
+      ];
 
   const pinSlug =
-    !sizeUnknown && isValidPinnedProductSlug(master?.slug)
+    !isOrganization && !sizeUnknown && isValidPinnedProductSlug(master?.slug)
       ? cleanUrlSegment(master?.slug, 200)
       : '';
   const liveBestPrice = resolveLookupBestPriceVnd(lookup, signal);
@@ -797,7 +882,19 @@ function renderPanelContent(
       })
     : '';
 
-  root.innerHTML = `
+  const entityName =
+    (sizeUnknown ? lookup.item?.name : master?.name) || signal.title;
+  const summaryCardHtml = isOrganization
+    ? `
+    <div class="card">
+      <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
+        <span class="verdict-pill" style="background:#1e293b;color:#e5e7eb;border:1px solid #334155;">${escapeHtml(t(categoryNameMap[categorySlug] ?? 'categoryFallback'))}</span>
+      </div>
+      <div class="product-name">${contentTextHtml(entityName)}</div>
+      ${renderActionRowsHtml(actionLinks)}
+    </div>
+  `
+    : `
     <div class="card">
       <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
         <span class="verdict-pill verdict-${
@@ -808,21 +905,25 @@ function renderPanelContent(
         }">${contentTextHtml(verdict.label)}</span>
         ${radarPillHtml}
       </div>
-      <div class="product-name">${contentTextHtml((sizeUnknown ? lookup.item?.name : master?.name) || signal.title)}</div>
+      <div class="product-name">${contentTextHtml(entityName)}</div>
       <p style="color: #d1d5db; font-size: 13px;">${contentTextHtml(verdict.explanation)}</p>
       <div class="stats-grid">
         <div class="stat-box">
           <div class="stat-label">${escapeHtml(t('observedPrice'))}</div>
-          <div class="stat-val">${formatVnd(assessment.observedPrice ?? signal.price, uiLocale)}</div>
+          <div class="stat-val">${formatPrice(assessment.observedPrice ?? signal.price, lookupCurrency, uiLocale)}</div>
         </div>
         <div class="stat-box">
           <div class="stat-label">${escapeHtml(t('marketMedian'))}</div>
-          <div class="stat-val">${formatVnd(assessment.marketMedianPrice, uiLocale)}</div>
+          <div class="stat-val">${formatPrice(assessment.marketMedianPrice, lookupCurrency, uiLocale)}</div>
         </div>
       </div>
       ${renderActionRowsHtml(actionLinks)}
       ${pinButtonHtml}
     </div>
+  `;
+
+  root.innerHTML = `
+    ${summaryCardHtml}
     ${leaderboardCardHtml}
     ${variantButtonsHtml}
     ${keySpecsHtml}
@@ -860,7 +961,7 @@ function renderPanelContent(
             slug: pinSlug,
             productName:
               (sizeUnknown ? lookup.item?.name : master?.name) || signal.title,
-            categorySlug: categorySlug as PinnedPriceAlert['categorySlug'],
+            categorySlug,
             targetPriceVnd: targetVnd,
             bestPriceAtPinVnd: latestBest,
             pinnedAt: new Date().toISOString(),

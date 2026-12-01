@@ -21,7 +21,6 @@ import {
   parseBoundedIntParam,
   parseBoundedStringParam,
 } from '@/server/rate/api-handler';
-import { isItemModelOn } from '@/server/rate/item-model';
 
 export const revalidate = 60;
 
@@ -123,7 +122,6 @@ export async function GET(req: NextRequest) {
 
     const compareCategory =
       category === 'all' ? items[0]?.category || 'smartphones' : category;
-    const dedupeByItem = isItemModelOn();
     const seenCompareItemIds = new Set<string>();
     const top3Slugs = pageRanked
       .slice(0, 3)
@@ -131,13 +129,11 @@ export async function GET(req: NextRequest) {
         if (category === 'all' && r.categorySlug !== compareCategory) {
           return false;
         }
-        if (dedupeByItem) {
-          const rawItemId = (r.product as { item_id?: unknown }).item_id;
-          const itemId = typeof rawItemId === 'string' ? rawItemId.trim() : '';
-          if (itemId) {
-            if (seenCompareItemIds.has(itemId)) return false;
-            seenCompareItemIds.add(itemId);
-          }
+        const rawItemId = (r.product as { item_id?: unknown }).item_id;
+        const itemId = typeof rawItemId === 'string' ? rawItemId.trim() : '';
+        if (itemId) {
+          if (seenCompareItemIds.has(itemId)) return false;
+          seenCompareItemIds.add(itemId);
         }
         return Boolean(r.slug);
       })

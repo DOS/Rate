@@ -5,8 +5,9 @@
  * function, so the API never trusts the browser and the browser shows the
  * API's errors on the same fields.
  *
- * The form stays off until DOS-Me ships `rate.submit_community_review` v2:
- * set NEXT_PUBLIC_RATE_REVIEW_FORM_V2=1 to turn it on.
+ * On by default so categories use v7/v8 criteria and
+ * `rate.submit_community_review_v2`; set NEXT_PUBLIC_RATE_REVIEW_FORM_V2=0 to
+ * fall back to the legacy v1 path.
  */
 import {
   MAX_SKIPPED_CRITERIA,
@@ -30,9 +31,9 @@ import {
 
 export const REVIEW_FORM_VERSION = 2;
 
-/** Whether the v2 form and API path are on. Off unless the env says "1". */
+/** Whether the v2 form and API path are on. On by default unless the env says "0". */
 export function isReviewFormV2Enabled(): boolean {
-  return process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 === '1';
+  return process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 !== '0';
 }
 
 export interface CriterionPoints {
