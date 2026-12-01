@@ -522,6 +522,27 @@ function buildBaseRateOpenApiSpec(
               schema: { type: 'string' },
             },
             {
+              name: 'province',
+              in: 'query',
+              description:
+                'Vietnam province or municipality admin code for place categories or `all` (e.g. `ho-chi-minh`, `ha-noi`). Returns 400 for non-place categories other than `all` or with `group=item`.',
+              schema: { type: 'string' },
+            },
+            {
+              name: 'district',
+              in: 'query',
+              description:
+                'Vietnam district admin code within the specified `province` for place categories or `all` (e.g. `quan-1`, `cau-giay`). Requires `province`; returns 400 without `province`, for non-place categories other than `all`, or with `group=item`.',
+              schema: { type: 'string' },
+            },
+            {
+              name: 'sector',
+              in: 'query',
+              description:
+                'Chain sector category slug for `chains` or `all` (e.g. `cafes`, `restaurants`). Returns 400 for categories other than `chains` and `all`, or with `group=item`.',
+              schema: { type: 'string' },
+            },
+            {
               name: 'facets',
               in: 'query',
               description:
@@ -592,7 +613,7 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '400': errorResponse(
-              'Invalid category or price range, or a spec filter the category does not have.'
+              'Invalid category, price range, or location/sector filter, or a spec/location filter the category or group=item does not support.'
             ),
           },
         },

@@ -74,6 +74,80 @@ assert.equal(
   true
 );
 
+// TV slim rows preserve sanitized, bounded display.size_inch and display.resolution
+// across withoutSpecSheet, withScoringSpecs, and toHeroProductSuggestions.
+const longResolution = `4K Ultra HD ${'x'.repeat(100)}`;
+const tvRowWithDisplay = {
+  id: 'tv-2127',
+  slug: 'samsung-qa65qn70h',
+  name: 'Samsung QA65QN70H',
+  brand: 'Samsung',
+  model: 'QA65QN70H',
+  model_key: 'samsung:qa65qn70h:standard',
+  images: [],
+  thumbnail: null,
+  min_price: 20_000_000,
+  merchant_count: 2,
+  rating_score: 4.6,
+  user_rating_weighted: 4.6,
+  average_rating: 4.6,
+  category_id: 'cat-tvs',
+  variant_name: null,
+  key_specs: {},
+  storage_gb: null,
+  metadata: { category_slug: 'tvs' },
+  specifications: {
+    category_slug: 'tvs',
+    display: {
+      size_inch: 65,
+      resolution: `\u0000${longResolution}`,
+      refresh_rate_hz: 120,
+      brightness_nits: 1500,
+    },
+  },
+} as unknown as HeroProductSuggestion & MasterProduct;
+
+const expectedTvDisplay = {
+  size_inch: 65,
+  resolution: longResolution.slice(0, 64),
+};
+assert.deepEqual(
+  (withoutSpecSheet(tvRowWithDisplay).specifications as Record<string, unknown>)
+    .display,
+  expectedTvDisplay
+);
+assert.deepEqual(
+  (withScoringSpecs(tvRowWithDisplay).specifications as Record<string, unknown>)
+    .display,
+  { refresh_rate_hz: 120, ...expectedTvDisplay }
+);
+assert.deepEqual(
+  (
+    toHeroProductSuggestions([tvRowWithDisplay])[0]?.specifications as Record<
+      string,
+      unknown
+    >
+  )?.display,
+  expectedTvDisplay
+);
+
+// TV rows with display.resolution only (no valid size_inch) still preserve resolution.
+const tvResOnly = {
+  ...tvRowWithDisplay,
+  specifications: {
+    category_slug: 'tvs',
+    display: {
+      size_inch: 0,
+      resolution: '8K\u0007',
+    },
+  },
+} as unknown as HeroProductSuggestion & MasterProduct;
+assert.deepEqual(
+  (withoutSpecSheet(tvResOnly).specifications as Record<string, unknown>)
+    .display,
+  { resolution: '8K' }
+);
+
 // The category and watchlist pages hand their client lists slim rows.
 const page = (route: string) =>
   readFileSync(

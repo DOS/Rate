@@ -3,6 +3,9 @@ import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
 import PageShell from '../components/page-shell';
 import ApiPlaygroundClient from '@/components/developers/ApiPlaygroundClient';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { formatNumber } from '@/lib/locale-format';
 import { EMPTY_RATE_PLATFORM_STATS } from '@/lib/rate-api';
 import { getCachedRatePlatformStats } from '@/server/rate';
@@ -360,119 +363,114 @@ export default async function DevelopersPage({
         populatedCategorySlugs={populatedCategorySlugs}
       >
         {/* Hero Header */}
-        <section
-          className="hero-banner rate-surface-dark rate-ink-on-dark border-bottom border-secondary border-opacity-25 py-5 text-white"
-          style={{ background: 'var(--bs-dark)' }}
-        >
-          <div className="container py-3">
-            <div className="row align-items-center g-4">
-              <div className="col-lg-8">
-                <div className="d-inline-flex align-items-center rounded-pill bg-danger bg-opacity-25 border-danger text-light small fw-semibold mb-3 gap-2 border px-3 py-1">
-                  <BsCodeSquare aria-hidden="true" className="text-danger" />
+        <section className="border-b-[1px] border-solid border-border-subtle bg-elevated py-[48px]! text-fg-primary">
+          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <div className="grid grid-cols-1 items-center gap-[24px] lg:grid-cols-12">
+              <div className="lg:col-span-8">
+                <Badge variant="brand" className="mb-[12px] px-[12px] py-[4px]">
+                  <BsCodeSquare
+                    aria-hidden="true"
+                    className="text-ink-primary"
+                  />
                   <span>{t('heroBadge')}</span>
-                </div>
-                <h1 className="display-6 fw-bold mb-3 text-white">
+                </Badge>
+                <h1 className="mb-[12px]! text-[clamp(1.75rem,3vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.02em] text-fg-primary!">
                   {t('heroTitlePrefix')}{' '}
-                  <span className="text-danger">{t('heroTitleHighlight')}</span>
+                  <span className="text-ink-primary">
+                    {t('heroTitleHighlight')}
+                  </span>
                 </h1>
-                <p className="lead text-white-50 mb-4">
-                  {t('heroDescPrefix')} <code>rate.*</code>.{' '}
+                <p className="mb-[20px]! max-w-[740px] text-[17px] leading-[1.6]! text-fg-secondary!">
+                  {t('heroDescPrefix')}{' '}
+                  <code className="font-mono text-ink-primary">rate.*</code>.{' '}
                   {t('heroDescSuffix')}
                 </p>
-                <div className="d-flex flex-wrap gap-2">
-                  <a
-                    href="#playground"
-                    className="btn btn-danger rounded-pill fw-semibold px-4 py-2"
-                  >
-                    {t('btnPlayground')}
-                  </a>
-                  <a
-                    href="#mcp"
-                    className="btn btn-outline-light rounded-pill fw-semibold px-4 py-2"
-                  >
-                    {t('btnMcpDocs')}
-                  </a>
-                  <a
-                    href="/api/v1/rate/openapi.json"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn btn-outline-info rounded-pill fw-semibold px-4 py-2"
-                    // The text ink, so the border reads on the light hero too (#1522).
-                    style={{ borderColor: 'var(--rate-ink-info)' }}
-                  >
-                    {t('btnOpenApiSpec')}
-                  </a>
-                  <a
-                    href="https://github.com/DOS/Rate"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn btn-outline-light rounded-pill fw-medium d-inline-flex align-items-center gap-2 px-4 py-2"
-                  >
-                    <BsGithub aria-hidden="true" /> {t('btnGithubSource')}
-                  </a>
+                <div className="flex flex-wrap gap-[8px]">
+                  <Button variant="primary" wrap asChild>
+                    <a href="#playground">{t('btnPlayground')}</a>
+                  </Button>
+                  <Button variant="outline" wrap asChild>
+                    <a href="#mcp">{t('btnMcpDocs')}</a>
+                  </Button>
+                  <Button variant="outline" wrap asChild>
+                    <a
+                      href="/api/v1/rate/openapi.json"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {t('btnOpenApiSpec')}
+                    </a>
+                  </Button>
+                  <Button variant="outline" wrap asChild>
+                    <a
+                      href="https://github.com/DOS/Rate"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <BsGithub aria-hidden="true" /> {t('btnGithubSource')}
+                    </a>
+                  </Button>
                 </div>
               </div>
 
-              <div className="col-lg-4">
-                <div
-                  className="card rounded-4 p-4 text-white"
-                  style={{
-                    background: 'var(--rate-glass-bg)',
-                    border: '1px solid var(--rate-glass-border)',
-                  }}
-                >
-                  <div className="small text-uppercase text-white-50 fw-bold mb-3">
+              <div className="lg:col-span-4">
+                <Card className="p-[20px]">
+                  <div className="mb-[12px] text-[13px] font-bold tracking-[0.04em] text-fg-secondary uppercase">
                     {t('liveStatsHeader')}
                   </div>
-                  <div className="row g-3">
-                    <div className="col-6">
-                      <div className="small text-white-50">
+                  <div className="grid grid-cols-2 gap-[14px]">
+                    <div>
+                      <div className="text-[13px] text-fg-secondary">
                         {t('statMasterProducts')}
                       </div>
-                      <div className="h4 fw-bold text-warning mb-0">
+                      <div className="rate-tabular text-[22px] font-bold text-ink-warning">
                         {formatNumber(stats.masterProductsCount, locale)}
                       </div>
                     </div>
-                    <div className="col-6">
-                      <div className="small text-white-50">
+                    <div>
+                      <div className="text-[13px] text-fg-secondary">
                         {t('statPriceObservations')}
                       </div>
-                      <div className="h4 fw-bold text-info mb-0">
+                      <div className="rate-tabular text-[22px] font-bold text-ink-info">
                         {formatNumber(stats.priceObservationsCount, locale)}
                       </div>
                     </div>
-                    <div className="col-6">
-                      <div className="small text-white-50">
+                    <div>
+                      <div className="text-[13px] text-fg-secondary">
                         {t('statAiFilteredReviews')}
                       </div>
-                      <div className="h4 fw-bold text-success mb-0">
+                      <div className="rate-tabular text-[22px] font-bold text-ink-success">
                         {formatNumber(stats.totalReviewsCount, locale)}
                       </div>
                     </div>
-                    <div className="col-6">
-                      <div className="small text-white-50">
+                    <div>
+                      <div className="text-[13px] text-fg-secondary">
                         {t('statEcommerceMerchants')}
                       </div>
-                      <div className="h4 fw-bold text-light mb-0">
+                      <div className="rate-tabular text-[22px] font-bold text-fg-primary">
                         {formatNumber(stats.merchantsCount, locale)}
                       </div>
                     </div>
                   </div>
-                </div>
+                </Card>
               </div>
             </div>
           </div>
         </section>
 
         {/* Interactive Playground Section */}
-        <section className="bg-light py-5" id="playground">
-          <div className="container">
-            <div className="mb-4">
-              <span className="badge bg-primary bg-opacity-10 text-primary rounded-pill fw-semibold mb-2 px-3 py-2">
+        <section className="bg-canvas py-[48px]!" id="playground">
+          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <div className="mb-[24px]">
+              <Badge variant="brand" className="mb-[8px]">
                 {t('playgroundBadge')}
-              </span>
-              <h2 className="h3 fw-bold mb-1">{t('playgroundTitle')}</h2>
-              <p className="text-muted mb-0">{t('playgroundSubtitle')}</p>
+              </Badge>
+              <h2 className="mb-[6px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
+                {t('playgroundTitle')}
+              </h2>
+              <p className="mb-[0px]! text-[15px] leading-[1.6]! text-fg-secondary!">
+                {t('playgroundSubtitle')}
+              </p>
             </div>
 
             <ApiPlaygroundClient />
@@ -480,90 +478,84 @@ export default async function DevelopersPage({
         </section>
 
         {/* Rate Shopping MCP Server & /llms.txt Section */}
-        <section className="border-top bg-white py-5" id="mcp">
-          <div className="container">
-            <div className="row align-items-end g-3 mb-4">
-              <div className="col-lg-8">
-                <span className="badge bg-primary bg-opacity-10 text-primary rounded-pill fw-semibold mb-2 px-3 py-2">
+        <section
+          className="border-t-[1px] border-solid border-border-subtle bg-surface py-[48px]!"
+          id="mcp"
+        >
+          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <div className="mb-[24px] grid grid-cols-1 items-end gap-[16px] lg:grid-cols-12">
+              <div className="lg:col-span-8">
+                <Badge variant="info" className="mb-[8px]">
                   {t('mcpBadge')}
-                </span>
-                <h2 className="h3 fw-bold mb-1">{t('mcpTitle')}</h2>
-                <p className="text-muted mb-2">{t('mcpSubtitle')}</p>
-                <p className="small text-secondary mb-0">{t('mcpGuardNote')}</p>
+                </Badge>
+                <h2 className="mb-[6px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
+                  {t('mcpTitle')}
+                </h2>
+                <p className="mb-[8px]! text-[15px] leading-[1.6]! text-fg-secondary!">
+                  {t('mcpSubtitle')}
+                </p>
+                <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+                  {t('mcpGuardNote')}
+                </p>
               </div>
-              <div className="col-lg-4 text-lg-end">
-                <div className="d-flex justify-content-lg-end flex-wrap gap-2">
-                  <a
-                    href="/llms.txt"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn btn-outline-primary rounded-pill fw-medium px-3 py-2"
-                  >
+              <div className="flex flex-wrap gap-[8px] lg:col-span-4 lg:justify-end">
+                <Button variant="outline-primary" size="sm" wrap asChild>
+                  <a href="/llms.txt" target="_blank" rel="noopener noreferrer">
                     {t('mcpBtnLlmsTxt')}
                   </a>
+                </Button>
+                <Button variant="outline" size="sm" wrap asChild>
                   <a
                     href="/.well-known/mcp.json"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="btn btn-outline-dark rounded-pill fw-medium px-3 py-2"
                   >
                     {t('mcpBtnWellKnown')}
                   </a>
-                </div>
+                </Button>
               </div>
             </div>
 
-            <div className="row g-4">
-              <div className="col-lg-7">
-                <h3 className="h5 fw-bold text-dark mb-3">
+            <div className="grid grid-cols-1 gap-[24px] lg:grid-cols-12">
+              <div className="lg:col-span-7">
+                <h3 className="mb-[12px]! text-[18px]! font-bold! text-fg-primary!">
                   {t('mcpToolsHeading')}
                 </h3>
-                <div className="d-flex flex-column gap-2">
+                <div className="flex flex-col gap-[8px]">
                   {MCP_TOOL_KEYS.map((toolKey) => (
-                    <div
-                      key={toolKey}
-                      className="card rounded-4 border bg-white p-3 shadow-sm"
-                    >
-                      <div className="d-flex justify-content-between align-items-center mb-1 flex-wrap gap-2">
-                        <code className="small text-primary fw-bold">
+                    <Card key={toolKey} className="p-[14px]">
+                      <div className="mb-[4px] flex flex-wrap items-center justify-between gap-[8px]">
+                        <code className="font-mono text-[13px] font-bold break-all text-ink-primary">
                           {toolKey}
                         </code>
-                        <span className="badge bg-dark rounded-pill">
-                          {t('mcpReadOnlyBadge')}
-                        </span>
+                        <Badge variant="default">{t('mcpReadOnlyBadge')}</Badge>
                       </div>
-                      <div className="small text-secondary">
+                      <div className="text-[13px] text-fg-secondary">
                         {t(`mcpTools.${toolKey}`)}
                       </div>
-                    </div>
+                    </Card>
                   ))}
                 </div>
               </div>
 
-              <div className="col-lg-5">
-                <h3 className="h5 fw-bold text-dark mb-3">
+              <div className="lg:col-span-5">
+                <h3 className="mb-[12px]! text-[18px]! font-bold! text-fg-primary!">
                   {t('mcpConfigHeading')}
                 </h3>
-                <div className="d-flex flex-column gap-3">
-                  <div className="rounded-3 bg-dark p-3 text-white">
-                    <div className="small fw-semibold text-white-50 mb-2">
+                <div className="flex flex-col gap-[12px]">
+                  <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
+                    <div className="mb-[8px] text-[13px] font-semibold text-fg-secondary">
                       {t('mcpClientConfigLabel')}
                     </div>
-                    <pre
-                      className="font-monospace small text-info mb-0"
-                      style={{ whiteSpace: 'pre-wrap' }}
-                    >
+                    <pre className="mb-[0px] overflow-x-auto font-mono text-[13px] break-words whitespace-pre-wrap text-ink-info">
                       {MCP_CLIENT_CONFIG_SNIPPET}
                     </pre>
                   </div>
-                  <div className="rounded-3 bg-dark p-3 text-white">
-                    <div className="small fw-semibold text-white-50 mb-2">
+                  <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
+                    <div className="mb-[8px] text-[13px] font-semibold text-fg-secondary">
                       {t('mcpCurlConfigLabel')}
                     </div>
-                    <pre
-                      className="font-monospace small text-warning mb-0"
-                      style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
-                    >
+                    <pre className="mb-[0px] overflow-x-auto font-mono text-[13px] break-all whitespace-pre-wrap text-ink-warning">
                       {MCP_JSON_RPC_CURL_SNIPPET}
                     </pre>
                   </div>
@@ -574,71 +566,110 @@ export default async function DevelopersPage({
         </section>
 
         {/* Endpoint Reference Table */}
-        <section className="border-top border-bottom bg-white py-5">
-          <div className="container">
-            <div className="mb-4">
-              <span className="badge bg-success bg-opacity-10 text-success rounded-pill fw-semibold mb-2 px-3 py-2">
+        <section className="border-t-[1px] border-b-[1px] border-solid border-border-subtle bg-surface py-[48px]!">
+          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <div className="mb-[24px]">
+              <Badge variant="success" className="mb-[8px]">
                 {t('endpointsBadge')}
-              </span>
-              <h2 className="h3 fw-bold mb-1">{t('endpointsTitle')}</h2>
-              <p className="text-muted mb-2">{t('endpointsSubtitle')}</p>
-              <p className="text-muted small mb-0">
+              </Badge>
+              <h2 className="mb-[6px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
+                {t('endpointsTitle')}
+              </h2>
+              <p className="mb-[6px]! text-[15px] leading-[1.6]! text-fg-secondary!">
+                {t('endpointsSubtitle')}
+              </p>
+              <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
                 <a
+                  data-slot="link"
                   href="/api/v1/rate/openapi.json"
                   target="_blank"
                   rel="noopener noreferrer"
+                  className="text-ink-primary underline hover:text-brand-hover"
                 >
                   {t('endpointsFullReference')}
                 </a>
               </p>
             </div>
 
-            <div className="table-responsive rounded-4 border shadow-sm">
-              <table className="table-hover mb-0 table align-middle">
-                <thead className="table-light">
+            <div className="overflow-x-auto rounded-[14px] border-[1px] border-solid border-border-subtle bg-surface">
+              <table className="w-full border-collapse text-left text-[13px] text-fg-primary">
+                <thead>
                   <tr>
-                    <th scope="col" style={{ width: '90px' }}>
+                    <th
+                      scope="col"
+                      className="w-[90px] border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary"
+                    >
                       {t('thMethod')}
                     </th>
-                    <th scope="col" style={{ minWidth: '250px' }}>
+                    <th
+                      scope="col"
+                      className="min-w-[250px] border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary"
+                    >
                       {t('thPath')}
                     </th>
-                    <th scope="col" style={{ minWidth: '210px' }}>
+                    <th
+                      scope="col"
+                      className="min-w-[210px] border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary"
+                    >
                       {t('thQueryParams')}
                     </th>
-                    <th scope="col">{t('thDescription')}</th>
-                    <th scope="col" style={{ minWidth: '180px' }}>
+                    <th
+                      scope="col"
+                      className="border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary"
+                    >
+                      {t('thDescription')}
+                    </th>
+                    <th
+                      scope="col"
+                      className="min-w-[180px] border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary"
+                    >
                       {t('thCacheSecurity')}
                     </th>
                   </tr>
                 </thead>
                 <tbody>
                   {apiEndpointsSpec.map((ep) => (
-                    <tr key={`${ep.method} ${ep.path}`}>
-                      <td>
-                        <span
-                          className={`badge rounded-pill px-3 py-2 ${
-                            ep.method === 'GET' ? 'bg-primary' : 'bg-danger'
-                          }`}
+                    <tr
+                      key={`${ep.method} ${ep.path}`}
+                      className="border-b-[1px] border-solid border-border-subtle transition-colors hover:bg-elevated/60"
+                    >
+                      <td
+                        data-label={t('thMethod')}
+                        className="overflow-hidden px-[14px] py-[12px] align-top lg:overflow-visible"
+                      >
+                        <Badge
+                          variant={ep.method === 'GET' ? 'info' : 'danger'}
+                          className="font-mono"
                         >
                           {ep.method}
-                        </span>
+                        </Badge>
                       </td>
-                      <td className="font-monospace fw-bold text-dark small">
+                      <td
+                        data-label={t('thPath')}
+                        className="overflow-hidden px-[14px] py-[12px] align-top font-mono text-[13px] font-bold break-all text-fg-primary lg:overflow-visible"
+                      >
                         {ep.path}
                       </td>
-                      <td className="font-monospace text-muted small">
+                      <td
+                        data-label={t('thQueryParams')}
+                        className="overflow-hidden px-[14px] py-[12px] align-top font-mono text-[13px] break-words text-fg-secondary lg:overflow-visible"
+                      >
                         {ep.queryParams}
                       </td>
-                      <td className="small text-secondary">{ep.summary}</td>
-                      <td>
-                        <div className="small fw-semibold text-dark">
+                      <td
+                        data-label={t('thDescription')}
+                        className="overflow-hidden px-[14px] py-[12px] align-top text-[13px] text-fg-secondary lg:overflow-visible"
+                      >
+                        {ep.summary}
+                      </td>
+                      <td
+                        data-label={t('thCacheSecurity')}
+                        className="overflow-hidden px-[14px] py-[12px] align-top lg:overflow-visible"
+                      >
+                        <div className="text-[13px] font-semibold text-fg-primary">
                           {ep.auth}
                         </div>
-                        <div
-                          className="font-monospace text-muted"
-                          style={{ fontSize: '0.8125rem' }}
-                        >
+                        <div className="font-mono text-[13px] break-words text-fg-muted">
                           {ep.cache}
                         </div>
                       </td>
@@ -651,119 +682,145 @@ export default async function DevelopersPage({
         </section>
 
         {/* 10 Field Groups Zod Specification Reference */}
-        <section className="bg-light py-5">
-          <div className="container">
-            <div className="row align-items-end g-3 mb-4">
-              <div className="col-lg-8">
-                <span className="badge bg-info bg-opacity-10 text-info rounded-pill fw-semibold mb-2 px-3 py-2">
+        <section className="bg-canvas py-[48px]!">
+          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <div className="mb-[24px] grid grid-cols-1 items-end gap-[16px] lg:grid-cols-12">
+              <div className="lg:col-span-8">
+                <Badge variant="info" className="mb-[8px]">
                   {t('schemaBadge')}
-                </span>
-                <h2 className="h3 fw-bold mb-1">{t('schemaTitle')}</h2>
-                <p className="text-muted mb-0">
-                  {t('schemaDescPrefix')} <code>specifications</code> (JSONB){' '}
-                  {t('schemaDescMiddle')} <code>rate.master_products</code>{' '}
+                </Badge>
+                <h2 className="mb-[6px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
+                  {t('schemaTitle')}
+                </h2>
+                <p className="mb-[0px]! text-[15px] leading-[1.6]! text-fg-secondary!">
+                  {t('schemaDescPrefix')}{' '}
+                  <code className="font-mono text-ink-primary">
+                    specifications
+                  </code>{' '}
+                  (JSONB) {t('schemaDescMiddle')}{' '}
+                  <code className="font-mono text-ink-primary">
+                    rate.master_products
+                  </code>{' '}
                   {t('schemaDescSuffix')}
                 </p>
               </div>
-              <div className="col-lg-4 text-lg-end">
-                <Link
-                  href="/compare"
-                  className="btn btn-outline-primary rounded-pill fw-medium px-4"
-                >
-                  {t('btnCompareMatrix')}
-                </Link>
+              <div className="flex lg:col-span-4 lg:justify-end">
+                <Button variant="outline-primary" wrap asChild>
+                  <Link href="/compare">{t('btnCompareMatrix')}</Link>
+                </Button>
               </div>
             </div>
 
-            <div className="row g-3">
+            <div className="grid grid-cols-1 gap-[12px] lg:grid-cols-2">
               {TEN_FIELD_GROUPS.map((group) => (
-                <div key={group.key} className="col-lg-6 col-12">
-                  <div className="card rounded-4 h-100 border bg-white p-3 shadow-sm">
-                    <div className="d-flex justify-content-between align-items-center mb-2">
-                      <div className="d-flex align-items-center gap-2">
-                        <span className="badge bg-dark rounded-pill">
-                          {t('groupOrderBadge', { order: group.order })}
-                        </span>
-                        <span className="fw-bold text-dark">
-                          {t(`groupTitles.${group.key}`)}
-                        </span>
-                      </div>
-                      <code className="small text-primary fw-semibold">
-                        specifications.{group.key}
-                      </code>
+                <Card key={group.key} className="h-full p-[16px]">
+                  <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
+                    <div className="flex flex-wrap items-center gap-[8px]">
+                      <Badge variant="default">
+                        {t('groupOrderBadge', { order: group.order })}
+                      </Badge>
+                      <span className="font-bold text-fg-primary">
+                        {t(`groupTitles.${group.key}`)}
+                      </span>
                     </div>
-                    <div className="small text-muted font-monospace">
-                      {t('standardFieldsPrefix')} {group.fields}
-                    </div>
+                    <code className="font-mono text-[13px] font-semibold break-all text-ink-primary">
+                      specifications.{group.key}
+                    </code>
                   </div>
-                </div>
+                  <div className="font-mono text-[13px] break-words text-fg-secondary">
+                    {t('standardFieldsPrefix')} {group.fields}
+                  </div>
+                </Card>
               ))}
             </div>
           </div>
         </section>
 
         {/* 4-Layer Architecture Overview */}
-        <section className="border-top bg-white py-5">
-          <div className="container">
-            <div className="mb-4 text-center">
-              <span className="badge bg-primary bg-opacity-10 text-primary rounded-pill fw-semibold mb-2 px-3 py-2">
+        <section className="border-t-[1px] border-solid border-border-subtle bg-surface py-[48px]!">
+          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <div className="mb-[24px] text-left sm:text-center">
+              <Badge variant="brand" className="mb-[8px]">
                 {t('layersBadge')}
-              </span>
-              <h2 className="h3 fw-bold mb-2">{t('layersTitle')}</h2>
+              </Badge>
+              <h2 className="mb-[0px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
+                {t('layersTitle')}
+              </h2>
             </div>
 
-            <div className="row g-4">
-              <div className="col-lg-3 col-md-6">
-                <div className="card rounded-4 h-100 border p-4 shadow-sm">
-                  <BsLayers
-                    aria-hidden="true"
-                    className="text-primary fs-2 mb-3"
-                  />
-                  <h3 className="h5 fw-bold">{t('layer1Title')}</h3>
-                  <p className="small text-muted mb-0">
-                    {t('layer1DescPrefix')} <code>React.cache()</code>{' '}
-                    {t('layer1DescSuffix')}
-                  </p>
-                </div>
-              </div>
-              <div className="col-lg-3 col-md-6">
-                <div className="card rounded-4 h-100 border p-4 shadow-sm">
-                  <BsCpu
-                    aria-hidden="true"
-                    className="text-success fs-2 mb-3"
-                  />
-                  <h3 className="h5 fw-bold">{t('layer2Title')}</h3>
-                  <p className="small text-muted mb-0">
-                    {t('layer2DescPrefix')} <code>ProductNormalizer</code>,{' '}
-                    {t('layer2DescMiddle1')} <code>EntityMatcher</code>,{' '}
-                    <code>AiSpecEnricher</code> {t('layer2DescMiddle2')}{' '}
-                    <code>AiReviewAnalyzer</code> {t('layer2DescSuffix')}
-                  </p>
-                </div>
-              </div>
-              <div className="col-lg-3 col-md-6">
-                <div className="card rounded-4 h-100 border p-4 shadow-sm">
-                  <BsShieldLock
-                    aria-hidden="true"
-                    className="text-warning fs-2 mb-3"
-                  />
-                  <h3 className="h5 fw-bold">{t('layer3Title')}</h3>
-                  <p className="small text-muted mb-0">
-                    {t('layer3DescPrefix')} <code>FOR UPDATE SKIP LOCKED</code>{' '}
-                    {t('layer3DescSuffix')}
-                  </p>
-                </div>
-              </div>
-              <div className="col-lg-3 col-md-6">
-                <div className="card rounded-4 h-100 border p-4 shadow-sm">
-                  <BsDatabaseCheck
-                    aria-hidden="true"
-                    className="text-danger fs-2 mb-3"
-                  />
-                  <h3 className="h5 fw-bold">{t('layer4Title')}</h3>
-                  <p className="small text-muted mb-0">{t('layer4Desc')}</p>
-                </div>
-              </div>
+            <div className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-4">
+              <Card className="h-full p-[20px]">
+                <BsLayers
+                  aria-hidden="true"
+                  className="mb-[12px] text-[28px] text-ink-info"
+                />
+                <h3 className="mb-[6px]! text-[18px]! font-bold! text-fg-primary!">
+                  {t('layer1Title')}
+                </h3>
+                <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+                  {t('layer1DescPrefix')}{' '}
+                  <code className="font-mono text-ink-primary">
+                    React.cache()
+                  </code>{' '}
+                  {t('layer1DescSuffix')}
+                </p>
+              </Card>
+              <Card className="h-full p-[20px]">
+                <BsCpu
+                  aria-hidden="true"
+                  className="mb-[12px] text-[28px] text-ink-success"
+                />
+                <h3 className="mb-[6px]! text-[18px]! font-bold! text-fg-primary!">
+                  {t('layer2Title')}
+                </h3>
+                <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+                  {t('layer2DescPrefix')}{' '}
+                  <code className="font-mono text-ink-primary">
+                    ProductNormalizer
+                  </code>
+                  , {t('layer2DescMiddle1')}{' '}
+                  <code className="font-mono text-ink-primary">
+                    EntityMatcher
+                  </code>
+                  ,{' '}
+                  <code className="font-mono text-ink-primary">
+                    AiSpecEnricher
+                  </code>{' '}
+                  {t('layer2DescMiddle2')}{' '}
+                  <code className="font-mono text-ink-primary">
+                    AiReviewAnalyzer
+                  </code>{' '}
+                  {t('layer2DescSuffix')}
+                </p>
+              </Card>
+              <Card className="h-full p-[20px]">
+                <BsShieldLock
+                  aria-hidden="true"
+                  className="mb-[12px] text-[28px] text-ink-warning"
+                />
+                <h3 className="mb-[6px]! text-[18px]! font-bold! text-fg-primary!">
+                  {t('layer3Title')}
+                </h3>
+                <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+                  {t('layer3DescPrefix')}{' '}
+                  <code className="font-mono text-ink-primary">
+                    FOR UPDATE SKIP LOCKED
+                  </code>{' '}
+                  {t('layer3DescSuffix')}
+                </p>
+              </Card>
+              <Card className="h-full p-[20px]">
+                <BsDatabaseCheck
+                  aria-hidden="true"
+                  className="mb-[12px] text-[28px] text-ink-primary"
+                />
+                <h3 className="mb-[6px]! text-[18px]! font-bold! text-fg-primary!">
+                  {t('layer4Title')}
+                </h3>
+                <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+                  {t('layer4Desc')}
+                </p>
+              </Card>
             </div>
           </div>
         </section>

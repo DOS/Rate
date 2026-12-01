@@ -14,6 +14,8 @@
 @source "../../components/compare/CompareQuickToggle.tsx";
 @source "../../components/watchlist/WatchlistQuickToggle.tsx";
 @source "../../components/leaderboard/ProductShareAuditButton.tsx";
+@source "../../components/developers/ApiPlaygroundClient.tsx";
+@source "../../app/[locale]/developers/page.tsx";
 @source "../../app/[locale]/components/navbar/NavbarDarkDynamic.tsx";
 @source not "../../**/__tests__";
 
