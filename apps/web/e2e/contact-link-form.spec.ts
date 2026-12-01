@@ -63,9 +63,11 @@ test('link form starts empty with consent unticked', async ({ page }) => {
   // The live region is mounted before any result so it gets announced.
   await expect(page.getByRole('status')).toBeAttached();
   const form = page.locator('form').filter({ has: consent });
-  for (const value of await form
-    .locator('input.form-control')
-    .evaluateAll((els) => els.map((el) => (el as HTMLInputElement).value))) {
+  const values = await form
+    .locator('input[data-slot="input"]')
+    .evaluateAll((els) => els.map((el) => (el as HTMLInputElement).value));
+  expect(values.length).toBeGreaterThan(0);
+  for (const value of values) {
     expect(value).toBe('');
   }
 });
@@ -82,10 +84,13 @@ test('an accessory link reaches the API and gets a plain answer', async ({
   await expect(status).toContainText('This link was not accepted');
   await expect(status).toContainText('accessory');
   // Alert text must stay readable on the pale alert background (WCAG 1.4.3).
-  const [fg, bg] = await status.locator('.alert').evaluate((el) => {
-    const cs = getComputedStyle(el);
-    return [cs.color, cs.backgroundColor];
-  });
+  const [fg, bg] = await status
+    .locator('div')
+    .first()
+    .evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return [cs.color, cs.backgroundColor];
+    });
   const [l1, l2] = [luminance(fg ?? ''), luminance(bg ?? '')];
   const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
   expect(ratio).toBeGreaterThanOrEqual(4.5);

@@ -24,6 +24,7 @@ import {
 } from '@/server/rate/api-handler';
 import {
   evaluateExtensionPriceVerdict,
+  evaluateInspectListingVerdict,
   lookupExtensionProduct,
 } from '@/server/rate/extension';
 import * as compareRouteStatic from '../compare/route';
@@ -3355,6 +3356,475 @@ async function testLocationAndSectorFilters() {
   );
 }
 
+async function testInspectCategoryPriceFloors() {
+  const prevMasterRows = masterRows;
+  const prevTrustRows = trustViewRows;
+  const prevProductRows = productRows;
+  const prevFlag = process.env.RATE_ITEM_MODEL;
+
+  try {
+    delete process.env.RATE_ITEM_MODEL;
+
+    const makeInspectMaster = (opts: {
+      id: string;
+      slug: string;
+      name: string;
+      categorySlug: string;
+      entityType?: 'product' | 'service' | 'place' | 'organization';
+      minPrice: number;
+      maxPrice: number;
+      currency?: 'VND' | 'PCT';
+    }) => ({
+      id: opts.id,
+      slug: opts.slug,
+      name: opts.name,
+      brand: 'TestBrand',
+      model: opts.name,
+      status: 'published',
+      entity_type: opts.entityType,
+      min_price: opts.minPrice,
+      max_price: opts.maxPrice,
+      merchant_count: 2,
+      specifications: { category_slug: opts.categorySlug },
+      metadata: {
+        category_slug: opts.categorySlug,
+        ...(opts.currency ? { currency: opts.currency } : {}),
+      },
+      key_specs: {},
+    });
+
+    const bankSavingsMaster = makeInspectMaster({
+      id: '90000000-0000-4000-8000-000000000001',
+      slug: 'vcb-savings-2135',
+      name: 'Vietcombank Savings 12M',
+      categorySlug: 'bank-savings',
+      entityType: 'service',
+      minPrice: 5.0,
+      maxPrice: 5.8,
+      currency: 'PCT',
+    });
+    const bankSavingsFallbackMaster = makeInspectMaster({
+      id: '90000000-0000-4000-8000-000000000002',
+      slug: 'acb-savings-2135',
+      name: 'ACB Savings 12M',
+      categorySlug: 'bank-savings',
+      minPrice: 5.2,
+      maxPrice: 5.6,
+      currency: 'PCT',
+    });
+    const vpsMaster = makeInspectMaster({
+      id: '90000000-0000-4000-8000-000000000003',
+      slug: 'vietnix-vps-2135',
+      name: 'Vietnix VPS Basic',
+      categorySlug: 'vps-hosting',
+      entityType: 'service',
+      minPrice: 180_000,
+      maxPrice: 220_000,
+    });
+    const telecomMaster = makeInspectMaster({
+      id: '90000000-0000-4000-8000-000000000004',
+      slug: 'viettel-fiber-2135',
+      name: 'Viettel Home Net 100Mbps',
+      categorySlug: 'internet-telecom',
+      minPrice: 180_000,
+      maxPrice: 210_000,
+    });
+    const supplementMaster = makeInspectMaster({
+      id: '90000000-0000-4000-8000-000000000005',
+      slug: 'blackmores-omega-2135',
+      name: 'Blackmores Fish Oil 1000mg',
+      categorySlug: 'supplements',
+      entityType: 'product',
+      minPrice: 250_000,
+      maxPrice: 320_000,
+    });
+    const cosmeticMaster = makeInspectMaster({
+      id: '90000000-0000-4000-8000-000000000006',
+      slug: 'laroche-sunscreen-2135',
+      name: 'La Roche-Posay Anthelios 50ml',
+      categorySlug: 'cosmetics',
+      entityType: 'product',
+      minPrice: 250_000,
+      maxPrice: 350_000,
+    });
+    const motherBabyMaster = makeInspectMaster({
+      id: '90000000-0000-4000-8000-000000000007',
+      slug: 'huggies-diapers-2135',
+      name: 'Huggies Dry Pants M60',
+      categorySlug: 'mother-baby',
+      entityType: 'product',
+      minPrice: 250_000,
+      maxPrice: 310_000,
+    });
+    const airPurifierMaster = makeInspectMaster({
+      id: '90000000-0000-4000-8000-000000000008',
+      slug: 'xiaomi-purifier-compact-2135',
+      name: 'Xiaomi Smart Air Purifier 4 Compact',
+      categorySlug: 'air-purifiers',
+      entityType: 'product',
+      minPrice: 850_000,
+      maxPrice: 1_190_000,
+    });
+    const chainOrgMaster = makeInspectMaster({
+      id: '90000000-0000-4000-8000-000000000009',
+      slug: 'highlands-chain-2135',
+      name: 'Highlands Coffee Chain',
+      categorySlug: 'chains',
+      entityType: 'organization',
+      minPrice: 0,
+      maxPrice: 0,
+    });
+    const developerOrgMaster = makeInspectMaster({
+      id: '90000000-0000-4000-8000-000000000010',
+      slug: 'vinhomes-dev-2135',
+      name: 'Vinhomes JSC',
+      categorySlug: 'real-estate-developers',
+      minPrice: 0,
+      maxPrice: 0,
+    });
+    const placeMaster = makeInspectMaster({
+      id: '90000000-0000-4000-8000-000000000011',
+      slug: 'the-coffee-house-2135',
+      name: 'The Coffee House District 1',
+      categorySlug: 'cafes',
+      entityType: 'place',
+      minPrice: 45_000,
+      maxPrice: 65_000,
+    });
+    const phoneMaster = makeInspectMaster({
+      id: '90000000-0000-4000-8000-000000000012',
+      slug: 'iphone-16-floor-2135',
+      name: 'Apple iPhone 16 128GB',
+      categorySlug: 'smartphones',
+      entityType: 'product',
+      minPrice: 20_990_000,
+      maxPrice: 22_990_000,
+    });
+
+    masterRows = [
+      bankSavingsMaster,
+      bankSavingsFallbackMaster,
+      vpsMaster,
+      telecomMaster,
+      supplementMaster,
+      cosmeticMaster,
+      motherBabyMaster,
+      airPurifierMaster,
+      chainOrgMaster,
+      developerOrgMaster,
+      placeMaster,
+      phoneMaster,
+    ];
+    trustViewRows = [
+      {
+        id: 'off-bank-1',
+        cluster_id: bankSavingsMaster.id,
+        merchant_id: 'm-bank-1',
+        platform: 'vietcombank',
+        title: 'Vietcombank Savings 12M',
+        currency: 'PCT',
+        price_current: 5.4,
+        price_original: null,
+        stock: 10,
+        url: 'https://rate.vn/bank-savings/vcb-savings-2135',
+        merchant_name: 'Vietcombank',
+        merchant_is_official: true,
+        threat_risk_score: 0,
+      },
+      {
+        id: 'off-vps-1',
+        cluster_id: vpsMaster.id,
+        merchant_id: 'm-vps-1',
+        platform: 'web',
+        title: 'Vietnix VPS Basic',
+        price_current: 180_000,
+        price_original: null,
+        stock: 10,
+        url: 'https://rate.vn/vps-hosting/vietnix-vps-2135',
+        merchant_name: 'Vietnix',
+        merchant_is_official: true,
+        threat_risk_score: 0,
+      },
+      {
+        id: 'off-supp-1',
+        cluster_id: supplementMaster.id,
+        merchant_id: 'm-supp-1',
+        platform: 'shopee',
+        title: 'Blackmores Fish Oil 1000mg',
+        price_current: 250_000,
+        price_original: null,
+        stock: 10,
+        url: 'https://shopee.vn/product/88201679/91000001',
+        merchant_name: 'Blackmores Mall',
+        merchant_is_official: true,
+        threat_risk_score: 5,
+      },
+      {
+        id: 'off-air-1',
+        cluster_id: airPurifierMaster.id,
+        merchant_id: 'm-air-1',
+        platform: 'shopee',
+        title: 'Xiaomi Smart Air Purifier 4 Compact',
+        price_current: 850_000,
+        price_original: null,
+        stock: 10,
+        url: 'https://shopee.vn/product/88201679/91000002',
+        merchant_name: 'Xiaomi Flagship',
+        merchant_is_official: true,
+        threat_risk_score: 5,
+      },
+      {
+        id: 'off-phone-subfloor',
+        cluster_id: phoneMaster.id,
+        merchant_id: 'm-phone-1',
+        platform: 'shopee',
+        title: 'Apple iPhone 16 128GB',
+        price_current: 500_000,
+        price_original: null,
+        stock: 5,
+        url: 'https://shopee.vn/product/88201679/91000003',
+        merchant_name: 'Bait Shop',
+        merchant_is_official: false,
+        threat_risk_score: 40,
+      },
+      {
+        id: 'off-phone-case',
+        cluster_id: phoneMaster.id,
+        merchant_id: 'm-phone-2',
+        platform: 'shopee',
+        title: 'Op lung MagSafe iPhone 16',
+        price_current: 250_000,
+        price_original: null,
+        stock: 5,
+        url: 'https://shopee.vn/product/88201679/91000004',
+        merchant_name: 'Case Shop',
+        merchant_is_official: false,
+        threat_risk_score: 20,
+      },
+      {
+        id: 'off-phone-glass',
+        cluster_id: phoneMaster.id,
+        merchant_id: 'm-phone-3',
+        platform: 'shopee',
+        title: 'Kinh cuong luc iPhone 16',
+        price_current: 150_000,
+        price_original: null,
+        stock: 5,
+        url: 'https://shopee.vn/product/88201679/91000005',
+        merchant_name: 'Glass Shop',
+        merchant_is_official: false,
+        threat_risk_score: 20,
+      },
+    ];
+    productRows = [
+      {
+        id: 'off-supp-1',
+        cluster_id: supplementMaster.id,
+        merchant_id: 'm-supp-1',
+        platform_item_id: '88201679_91000001',
+        availability: 'in_stock',
+      },
+      {
+        id: 'off-air-1',
+        cluster_id: airPurifierMaster.id,
+        merchant_id: 'm-air-1',
+        platform_item_id: '88201679_91000002',
+        availability: 'in_stock',
+      },
+      {
+        id: 'off-phone-subfloor',
+        cluster_id: phoneMaster.id,
+        merchant_id: 'm-phone-1',
+        platform_item_id: '88201679_91000003',
+        availability: 'in_stock',
+      },
+      {
+        id: 'off-phone-case',
+        cluster_id: phoneMaster.id,
+        merchant_id: 'm-phone-2',
+        platform_item_id: '88201679_91000004',
+        availability: 'in_stock',
+      },
+      {
+        id: 'off-phone-glass',
+        cluster_id: phoneMaster.id,
+        merchant_id: 'm-phone-3',
+        platform_item_id: '88201679_91000005',
+        availability: 'in_stock',
+      },
+    ];
+
+    const callInspect = async (query: string, ipSuffix: number) => {
+      const res = await inspectRouteStatic.GET(
+        new NextRequest(`http://localhost/api/v1/rate/inspect?${query}`, {
+          headers: { 'x-forwarded-for': `198.51.100.${ipSuffix}` },
+        })
+      );
+      assert.equal(res.status, 200, query);
+      return (await res.json()) as {
+        ok: boolean;
+        data: {
+          gatekeeper: { isAccessory: boolean; reason: string | null };
+          priceVerdict: { verdict: string; currency?: string };
+        };
+      };
+    };
+
+    const nonAccessoryCases = [
+      {
+        label: 'bank-savings PCT with entity_type',
+        query: `q=${bankSavingsMaster.slug}&price=5.4`,
+        expectedCurrency: 'PCT',
+      },
+      {
+        label: 'bank-savings PCT via categorySlug fallback',
+        query: `q=${bankSavingsFallbackMaster.slug}&price=5.4`,
+        expectedCurrency: 'PCT',
+      },
+      {
+        label: 'vps-hosting 180k VND',
+        query: `q=${vpsMaster.slug}&price=180000`,
+        expectedCurrency: 'VND',
+      },
+      {
+        label: 'internet-telecom 180k VND',
+        query: `q=${telecomMaster.slug}&price=180000`,
+        expectedCurrency: 'VND',
+      },
+      {
+        label: 'supplements 250k VND',
+        query: `q=${supplementMaster.slug}&price=250000`,
+        expectedCurrency: 'VND',
+      },
+      {
+        label: 'cosmetics 250k VND',
+        query: `q=${cosmeticMaster.slug}&price=250000`,
+        expectedCurrency: 'VND',
+      },
+      {
+        label: 'mother-baby 250k VND',
+        query: `q=${motherBabyMaster.slug}&price=250000`,
+        expectedCurrency: 'VND',
+      },
+      {
+        label: 'air-purifiers 850k VND',
+        query: `q=${airPurifierMaster.slug}&price=850000`,
+        expectedCurrency: 'VND',
+      },
+      {
+        label: 'organization chains 150k VND',
+        query: `q=${chainOrgMaster.slug}&price=150000`,
+        expectedCurrency: 'VND',
+      },
+      {
+        label: 'organization real-estate-developers 100 VND',
+        query: `q=${developerOrgMaster.slug}&price=100`,
+        expectedCurrency: 'VND',
+      },
+      {
+        label: 'place cafes 45k VND',
+        query: `q=${placeMaster.slug}&price=45000`,
+        expectedCurrency: 'VND',
+      },
+    ];
+
+    for (let i = 0; i < nonAccessoryCases.length; i += 1) {
+      const c = nonAccessoryCases[i]!;
+      const body = await callInspect(c.query, 130 + i);
+      assert.equal(
+        body.data.gatekeeper.isAccessory,
+        false,
+        `${c.label} must not trigger gatekeeper`
+      );
+      assert.notEqual(
+        body.data.priceVerdict.verdict,
+        'accessory_skip',
+        `${c.label} must not return accessory_skip`
+      );
+      assert.equal(
+        body.data.priceVerdict.currency,
+        c.expectedCurrency,
+        `${c.label} must preserve currency`
+      );
+    }
+
+    // Sub-floor smartphone listing and accessory keywords still trigger accessory_skip.
+    const subFloorPhone = await callInspect(
+      'url=https://shopee.vn/product/88201679/91000003',
+      150
+    );
+    assert.equal(subFloorPhone.data.gatekeeper.isAccessory, true);
+    assert.equal(subFloorPhone.data.priceVerdict.verdict, 'accessory_skip');
+
+    const caseListing = await callInspect(
+      'url=https://shopee.vn/product/88201679/91000004',
+      151
+    );
+    assert.equal(caseListing.data.gatekeeper.isAccessory, true);
+    assert.equal(caseListing.data.priceVerdict.verdict, 'accessory_skip');
+
+    const glassListing = await callInspect(
+      'url=https://shopee.vn/product/88201679/91000005',
+      152
+    );
+    assert.equal(glassListing.data.gatekeeper.isAccessory, true);
+    assert.equal(glassListing.data.priceVerdict.verdict, 'accessory_skip');
+
+    // Direct helper check when categorySlug is null/undefined vs PCT currency or organization entity_type.
+    const nullCatPct = evaluateInspectListingVerdict({
+      inspection: {
+        matchedType: 'not_found',
+        matchedOffer: null,
+        allOffers: [],
+        priceHistory: null,
+      },
+      masterProduct: null,
+      categorySlug: null,
+      currency: 'PCT',
+      url: 'https://rate.vn/inspect?q=unknown',
+      fallbackTitle: 'Savings 5.4%',
+      queryPrice: 5.4,
+      observedPrice: 5.4,
+      observedOriginalPrice: 0,
+    });
+    assert.equal(nullCatPct.gatekeeper.isAccessory, false);
+    assert.notEqual(nullCatPct.priceVerdict.verdict, 'accessory_skip');
+    assert.equal(nullCatPct.priceVerdict.currency, 'PCT');
+
+    const nullCatOrg = evaluateInspectListingVerdict({
+      inspection: {
+        matchedType: 'master_product',
+        matchedOffer: null,
+        allOffers: [],
+        priceHistory: null,
+      },
+      masterProduct: { name: 'Vinhomes JSC', entity_type: 'organization' },
+      categorySlug: undefined,
+      currency: 'VND',
+      url: 'https://rate.vn/chains/vinhomes',
+      fallbackTitle: 'Vinhomes JSC',
+      queryPrice: 100,
+      observedPrice: 100,
+      observedOriginalPrice: 0,
+    });
+    assert.equal(nullCatOrg.entityType, 'organization');
+    assert.equal(nullCatOrg.gatekeeper.isAccessory, false);
+    assert.notEqual(nullCatOrg.priceVerdict.verdict, 'accessory_skip');
+  } finally {
+    masterRows = prevMasterRows;
+    trustViewRows = prevTrustRows;
+    productRows = prevProductRows;
+    if (prevFlag === undefined) {
+      delete process.env.RATE_ITEM_MODEL;
+    } else {
+      process.env.RATE_ITEM_MODEL = prevFlag;
+    }
+  }
+  console.warn(
+    '  ✅ API v1 /inspect category price floor & entityType parity passed (#2135)'
+  );
+}
+
 async function main() {
   console.warn('🧪 API v1 category spec view suite (DOS/Rate#1184)');
   await testProductFilters();
@@ -3371,6 +3841,7 @@ async function main() {
   await testControlCharsUnavailableVerdictsAndItemRouting();
   await testTabletHas5gNullFallback();
   await testLocationAndSectorFilters();
+  await testInspectCategoryPriceFloors();
 }
 
 main().catch((err) => {
