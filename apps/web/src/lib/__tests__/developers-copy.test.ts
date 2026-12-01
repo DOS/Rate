@@ -247,6 +247,28 @@ for (const locale of ['vi', 'cs'] as const) {
   }
 }
 
+// DOS/Rate#2080: developers.ep22Summary and MCP tool copy stay category-agnostic.
+const staleDevelopersCopyRe =
+  /5 categories|5 tech categories|5 ngành hàng|5 kategoriích|5 technologických kategoriích|mẫu máy/i;
+for (const locale of ['vi', 'en', 'cs'] as const) {
+  const dev = messages[locale]!;
+  const mcpTools = dev.mcpTools as Record<string, string>;
+  for (const [label, value] of [
+    ['ep22Summary', dev.ep22Summary as string],
+    ['mcpTools.search_verified_catalog', mcpTools.search_verified_catalog!],
+    [
+      'mcpTools.compare_devices_by_use_case',
+      mcpTools.compare_devices_by_use_case!,
+    ],
+  ] as const) {
+    assert.doesNotMatch(
+      value,
+      staleDevelopersCopyRe,
+      `${locale}.developers.${label} must not contain stale 5-category or device copy: ${value}`
+    );
+  }
+}
+
 assert.equal(
   /[\u2013\u2014]/.test(page),
   false,

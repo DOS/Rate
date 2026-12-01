@@ -551,10 +551,12 @@ function main() {
     ['inspect', 'omnibusScopeProduct'],
     ['merchants', 'mdProductsLine'],
     ['productDetail', 'shareAuditMdTitle'],
+    ['watchlist', 'metaDescription'],
+    ['compare', 'replaceDeviceBtn'],
   ];
 
   const legacyRe =
-    /5 ngành hàng|All 5 Categories|Všech 5 kategorií|chip xử lý|thiết bị|\bdevice\b|\bdevices\b|zařízení|[\u2014\u2013]/i;
+    /5 ngành hàng|5 categories|5 tech categories|All 5 Categories|Všech 5 kategorií|chip xử lý|thiết bị|\bdevice\b|\bdevices\b|zařízení|Đổi máy|[\u2014\u2013]/i;
   const extractPlaceholders = (text: string): string[] =>
     [...text.matchAll(/\{(\w+)[,}]/g)].map((m) => m[1]!).sort();
 
@@ -603,6 +605,7 @@ function main() {
       ['deals', 'metaDescription', 160],
       ['inspect', 'metaTitle', 65],
       ['inspect', 'metaDescription', 160],
+      ['watchlist', 'metaDescription', 160],
     ] as const) {
       const val = msg[ns][key];
       assert.ok(
