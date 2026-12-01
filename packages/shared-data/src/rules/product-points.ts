@@ -617,8 +617,6 @@ const CATEGORY_CRITERION_EXTRA_KEYWORDS: Readonly<
       'aps c',
       'thiếu sáng',
       'màu ảnh',
-      'quay 4k',
-      'chống rung',
       'ibis',
       'dynamic range',
     ],

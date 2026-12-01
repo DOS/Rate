@@ -1287,6 +1287,14 @@ const RATING_CRITERIA_HISTORY: Readonly<
   },
 };
 
+function normalizeCategorySlug(
+  categorySlug: string | null | undefined
+): string {
+  return typeof categorySlug === 'string'
+    ? categorySlug.replace(LOCALE_CONTROL_CHARS_RE, '').trim().toLowerCase()
+    : '';
+}
+
 /**
  * Version a category's criteria list was first written at: v1 for the
  * original categories, v2 for Wave E1/E2, and so on up to v6 for Wave E6.
@@ -1296,11 +1304,7 @@ const RATING_CRITERIA_HISTORY: Readonly<
 function introducedCriteriaVersion(
   categorySlug: string | null | undefined
 ): 1 | 2 | 3 | 4 | 5 | 6 {
-  const raw = categorySlug;
-  const normalized =
-    typeof raw === 'string'
-      ? raw.replace(LOCALE_CONTROL_CHARS_RE, '').trim().toLowerCase()
-      : '';
+  const normalized = normalizeCategorySlug(categorySlug);
   if (V6_RATING_CRITERIA_CATEGORIES.has(normalized)) {
     return RATING_CRITERIA_V6_VERSION;
   }
@@ -1330,11 +1334,7 @@ function introducedCriteriaVersion(
 export function getRatingCriteriaVersion(
   categorySlug: string | null | undefined
 ): 1 | 2 | 3 | 4 | 5 | 6 | 7 {
-  const raw = categorySlug;
-  const normalized =
-    typeof raw === 'string'
-      ? raw.replace(LOCALE_CONTROL_CHARS_RE, '').trim().toLowerCase()
-      : '';
+  const normalized = normalizeCategorySlug(categorySlug);
   if (V7_RATING_CRITERIA_CATEGORIES.has(normalized)) {
     return RATING_CRITERIA_V7_VERSION;
   }
@@ -1363,8 +1363,9 @@ export function getRatingCriteria(
   categorySlug: string | null | undefined,
   version?: number | null
 ): readonly RatingCriterion[] {
-  const slug = hasRatingCriteria(categorySlug)
-    ? (categorySlug as string)
+  const normalized = normalizeCategorySlug(categorySlug);
+  const slug = hasRatingCriteria(normalized)
+    ? normalized
     : DEFAULT_CRITERIA_CATEGORY;
   if (typeof version === 'number') {
     const earlier = ownValue(RATING_CRITERIA_HISTORY, slug);
@@ -1383,11 +1384,12 @@ export function getRatingCriteria(
 export function getRatingCriteriaVersions(
   categorySlug: string | null | undefined
 ): readonly number[] {
-  if (!hasRatingCriteria(categorySlug)) return [];
+  const normalized = normalizeCategorySlug(categorySlug);
+  if (!hasRatingCriteria(normalized)) return [];
   const earlier = Object.keys(
-    ownValue(RATING_CRITERIA_HISTORY, categorySlug) ?? {}
+    ownValue(RATING_CRITERIA_HISTORY, normalized) ?? {}
   ).map(Number);
-  return [...earlier, getRatingCriteriaVersion(categorySlug)].sort(
+  return [...earlier, getRatingCriteriaVersion(normalized)].sort(
     (a, b) => a - b
   );
 }

@@ -380,13 +380,16 @@ export default function ReviewFormV2({
   useEffect(() => {
     if (!draftKey) return;
     try {
-      const saved = parseReviewV2Draft(window.localStorage.getItem(draftKey));
+      const saved = parseReviewV2Draft(
+        window.localStorage.getItem(draftKey),
+        categorySlug ?? null
+      );
       if (saved) setDraft(saved);
     } catch {
       // Storage blocked: the form starts empty.
     }
     setDraftLoaded(true);
-  }, [draftKey]);
+  }, [draftKey, categorySlug]);
 
   useEffect(() => {
     if (!draftLoaded || !draftKey) return;
@@ -620,7 +623,7 @@ export default function ReviewFormV2({
         </div>
         {editSplit && editSplit.dropped.length > 0 && (
           <div
-            className="alert alert-warning small mb-2"
+            className="alert alert-warning text-warning small mb-2"
             role="note"
             data-testid="review-v2-dropped-criteria"
           >

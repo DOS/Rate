@@ -379,6 +379,24 @@ Kết quả: {"ref": 4, "points": [
   {"kind": "pro", "criterion_key": "camera", "body": "Camera ở mức khá", "evidence": "camera is decent"},
   {"kind": "con", "criterion_key": null, "body": "Loa nhỏ", "evidence": "the speaker is quiet"}]}`;
 
+const MONITOR_EXAMPLES = `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "màu sắc chuẩn sRGB để chỉnh ảnh ổn, mà ngồi gần nắng hơi chói khó nhìn. shop đóng gói kỹ"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "color", "body": "Màu sắc chuẩn sRGB, chỉnh ảnh ổn", "evidence": "màu sắc chuẩn sRGB để chỉnh ảnh ổn"},
+  {"kind": "con", "criterion_key": "brightness", "body": "Hơi chói khi dùng gần nắng", "evidence": "ngồi gần nắng hơi chói khó nhìn"}]}
+(Không lấy "shop đóng gói kỹ": đó là chuyện của người bán.)
+Review ref 2: "hàng đẹp lắm, đóng gói cẩn thận, 5 sao cho shop, sẽ ủng hộ tiếp nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "chơi game 144Hz mượt không bóng mờ, nhưng thiếu cổng USB-C truyền hình ảnh"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "response_time", "body": "Chơi game 144Hz mượt, không bóng mờ", "evidence": "chơi game 144Hz mượt không bóng mờ"},
+  {"kind": "con", "criterion_key": "connectivity", "body": "Thiếu cổng USB-C xuất hình", "evidence": "thiếu cổng USB-C truyền hình ảnh"}]}
+Review ref 4: "good monitor for the price, sharp colors but the stand feels wobbly"
+Kết quả: {"ref": 4, "points": [
+  {"kind": "pro", "criterion_key": "value", "body": "Đáng tiền so với giá", "evidence": "good monitor for the price"},
+  {"kind": "pro", "criterion_key": "color", "body": "Màu sắc sắc nét", "evidence": "sharp colors"},
+  {"kind": "con", "criterion_key": "design", "body": "Chân đế hơi lung lay", "evidence": "the stand feels wobbly"}]}`;
+
 /** The cached instruction block of a category (design 2.1). */
 export function reviewAiInstructions(categorySlug: string): string {
   const criteria = getRatingCriteria(categorySlug)
@@ -414,6 +432,7 @@ ${placeExamples}`;
   const rule6 = E3_RETAIL_CATEGORY_SLUGS.has(categorySlug)
     ? '6. Bỏ qua chuyện giao hàng của đơn vị vận chuyển, người bán, khuyến mãi, quà tặng, xu (chỉ xét bao bì của chính sản phẩm nếu thuộc tiêu chí packaging).'
     : '6. Bỏ qua chuyện giao hàng, đóng gói, người bán, khuyến mãi, quà tặng, xu.';
+  const examples = categorySlug === 'monitors' ? MONITOR_EXAMPLES : EXAMPLES;
   return `Bạn đọc review sản phẩm do người mua viết trên sàn thương mại điện tử và rút ra ưu điểm, nhược điểm của chính sản phẩm.
 
 Tiêu chí của ngành hàng này (criterion_key: tên):
@@ -429,7 +448,7 @@ ${rule6}
 7. Không có dòng nào vừa là ưu vừa là nhược. Không lặp ý.
 8. Trả đúng một mục cho mỗi ref nhận được.
 
-${EXAMPLES}`;
+${examples}`;
 }
 
 /** The user message: the reviews with their temporary refs, as JSON. */
@@ -543,10 +562,11 @@ const emptyRejects = (): Record<AiRejectReason, number> => ({
 export function checkReviewPoints(
   reviewText: string,
   categorySlug: string,
-  raw: unknown
+  raw: unknown,
+  criteriaVersion?: number | null
 ): CheckedReview {
   const rejected = emptyRejects();
-  const keys = new Set<string>(getRatingCriteria(categorySlug).map(c => c.key));
+  const keys = new Set<string>(getRatingCriteria(categorySlug, criteriaVersion).map(c => c.key));
   const points: AiPoint[] = [];
   const seen = new Set<string>();
   const perKind = { pro: 0, con: 0 };

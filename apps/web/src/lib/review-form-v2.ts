@@ -296,6 +296,12 @@ export function splitEditCriteria(
     getRatingCriteria(categorySlug).map((c) => c.key)
   );
   const own = getRatingCriteria(categorySlug, criteriaVersion);
+  // In cameras v6, `camera` covered both image and video quality; v7 split
+  // `video` out so `camera` now means image quality only. Treat v6 `camera`
+  // as dropped so video points/stars are not silently relabeled.
+  const canCarry = (key: string) =>
+    current.has(key) &&
+    !(categorySlug === 'cameras' && criteriaVersion === 6 && key === 'camera');
   const out: EditCriteriaSplit = { ratings: {}, points: {}, dropped: [] };
   const droppedByKey = new Map<string, DroppedCriterion>();
   const droppedEntry = (key: string): DroppedCriterion => {
@@ -316,13 +322,13 @@ export function splitEditCriteria(
   for (const [key, value] of Object.entries(criteriaRatings ?? {})) {
     if (typeof value !== 'number' || !Number.isFinite(value)) continue;
     if (value < 1 || value > 5) continue;
-    if (current.has(key)) out.ratings[key] = value;
+    if (canCarry(key)) out.ratings[key] = value;
     else droppedEntry(key).star = value;
   }
   for (const [key, entry] of Object.entries(criterionPoints ?? {})) {
     const pros = [...(entry?.pros ?? [])];
     const cons = [...(entry?.cons ?? [])];
-    if (current.has(key)) out.points[key] = { pros, cons };
+    if (canCarry(key)) out.points[key] = { pros, cons };
     else if (pros.length > 0 || cons.length > 0) {
       const dropped = droppedEntry(key);
       dropped.pros = pros;
@@ -385,29 +391,43 @@ export function reviewV2InputFromDraft(draft: ReviewV2Draft): ReviewV2Input {
 /**
  * A draft read back from browser storage, or null when it is not one: the
  * stored text is the writer's own, but a broken entry must not break the form.
+ * When `categorySlug` is given, keys absent from that category's current
+ * criteria list (e.g. a saved v6 draft restored after v7) are dropped so
+ * they cannot block submission.
  */
-export function parseReviewV2Draft(raw: string | null): ReviewV2Draft | null {
+export function parseReviewV2Draft(
+  raw: string | null,
+  categorySlug?: string | null
+): ReviewV2Draft | null {
   if (!raw) return null;
   try {
     const value = JSON.parse(raw) as Partial<ReviewV2Draft> | null;
     if (!value || typeof value !== 'object') return null;
+    const allowedKeys =
+      categorySlug !== undefined
+        ? new Set<string>(getRatingCriteria(categorySlug).map((c) => c.key))
+        : null;
     const lines = (v: unknown, fallback: string[]): string[] =>
       Array.isArray(v)
         ? v.filter((x): x is string => typeof x === 'string').slice(0, 10)
         : fallback;
     const ratings: Record<string, number | null> = {};
     if (value.ratings && typeof value.ratings === 'object')
-      for (const [k, v] of Object.entries(value.ratings))
+      for (const [k, v] of Object.entries(value.ratings)) {
+        if (allowedKeys && !allowedKeys.has(k)) continue;
         if (
           v === null ||
           (typeof v === 'number' && v >= 1 && v <= 5 && Number.isInteger(v * 2))
         )
           ratings[k] = v;
+      }
     const points: ReviewV2Draft['points'] = {};
     if (value.points && typeof value.points === 'object')
-      for (const [k, v] of Object.entries(value.points))
+      for (const [k, v] of Object.entries(value.points)) {
+        if (allowedKeys && !allowedKeys.has(k)) continue;
         if (v && typeof v === 'object')
           points[k] = { pros: lines(v.pros, []), cons: lines(v.cons, []) };
+      }
     return {
       ratings,
       verdict: typeof value.verdict === 'string' ? value.verdict : '',

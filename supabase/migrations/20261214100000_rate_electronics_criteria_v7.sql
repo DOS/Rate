@@ -25,16 +25,20 @@
 -- Data only: no schema, function or policy change. Idempotent: ON CONFLICT
 -- (criteria_version, category_slug, key) DO UPDATE. One transaction.
 --
--- Verify (each returns 0 rows):
+-- Verify (first query returns 0 rows; second returns 1 row containing 0):
 --   SELECT category_slug FROM rate.rating_criteria WHERE criteria_version = 7
 --     GROUP BY category_slug
 --     HAVING sum(weight) <> 100 OR count(*) FILTER (WHERE required) <> 1;
 --   SELECT count(*) - 47 FROM rate.rating_criteria WHERE criteria_version = 7;
---   -- (expect 47 rows over 7 slugs; the first query lists nothing)
+--   -- (expect 47 rows over 7 slugs; the first query returns nothing and the second returns 0)
 --
--- Rollback (new reviews go back to the previous list; reviews already written
--- with v7 keep their stored version and ratings, so only roll back before the
--- first v7 review, or accept that those reviews lose their label lookup):
+-- Rollback:
+--   Always roll back the deployed web/importer version together with deleting
+--   v7 rows (or pause writes for the 7 categories until app and database
+--   versions match), otherwise the v7 form sends keys that pre-v7 RPCs reject.
+--   Reviews already written with v7 keep their stored version and ratings, so
+--   only delete v7 rows before the first v7 review, or accept that existing v7
+--   reviews lose their label lookup if rolled back:
 --   DELETE FROM rate.rating_criteria WHERE criteria_version = 7;
 -- =============================================================================
 

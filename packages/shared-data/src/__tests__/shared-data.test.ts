@@ -5227,6 +5227,21 @@ function testElectronicsCriteriaV7(): void {
     rules.getRatingCriteria('smartphones', 1)
   );
 
+  // Padded or uppercase category slugs normalize consistently across version and criteria helpers.
+  assert.deepEqual(
+    rules.getRatingCriteria(' MONITORS ', 6),
+    rules.getRatingCriteria('monitors', 6)
+  );
+  assert.deepEqual(rules.getRatingCriteriaVersions(' MONITORS '), [6, 7]);
+  assert.equal(
+    rules.assignPointCriterion('cameras', null, 'Quay 4k rất nét'),
+    'video'
+  );
+  assert.equal(
+    rules.assignPointCriterion('cameras', null, 'Chống rung tốt'),
+    'video'
+  );
+
   // Use-case presets of the rebuilt device categories follow the new lists.
   for (const slug of rules.RATING_DEVICE_CATEGORIES) {
     const keys = new Set(rules.getRatingCriteria(slug).map((cr) => cr.key));

@@ -215,6 +215,21 @@ function main() {
       ?.ratings,
     { value: 4.5 }
   );
+  // Saved pre-v7 draft keys absent from the current category list are pruned on restore.
+  const prunedMonitorDraft = parseReviewV2Draft(
+    JSON.stringify({
+      ratings: { display: 4.5, performance: 4, color: 5, value: 4 },
+      points: {
+        display: { pros: ['Màn đẹp'], cons: [] },
+        color: { pros: ['Màu chuẩn'], cons: [] },
+      },
+    }),
+    'monitors'
+  );
+  assert.deepEqual(prunedMonitorDraft?.ratings, { color: 5, value: 4 });
+  assert.deepEqual(prunedMonitorDraft?.points, {
+    color: { pros: ['Màu chuẩn'], cons: [] },
+  });
 
   // Editing a review written with an older criteria version (DOS/Rate#2065):
   // stars on keys the newest list still has carry over; the rest are listed,
@@ -266,6 +281,19 @@ function main() {
       ['display', 4.5, 'Display & color'],
       ['performance', 4, 'Refresh rate & response'],
     ]
+  );
+  // Cameras: v6 `camera` meant "Image & video quality", so treat it as dropped under v7.
+  const oldCamera = splitEditCriteria(
+    'cameras',
+    { camera: 5, performance: 4, value: 4 },
+    { camera: { pros: ['Quay 4K nét'], cons: [] } },
+    6
+  );
+  assert.deepEqual(oldCamera.ratings, { performance: 4, value: 4 });
+  assert.deepEqual(oldCamera.points, {});
+  assert.deepEqual(
+    oldCamera.dropped.map((d) => [d.key, d.star, d.label?.en, d.pros]),
+    [['camera', 5, 'Image & video quality', ['Quay 4K nét']]]
   );
   // A review of the newest version loses nothing; stars outside 1-5 are not stars.
   const current = splitEditCriteria(
