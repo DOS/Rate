@@ -206,12 +206,7 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
 async function main() {
   console.warn('🧪 Item web data layer suite (DOS/Rate#1153)');
   const flag = await import('../item-model');
-  const {
-    isItemModelOn,
-    planItemRoute,
-    resolveWebItemModelMode,
-    sanitizeVariantParam,
-  } = flag;
+  const { planItemRoute, resolveWebItemModelMode, sanitizeVariantParam } = flag;
 
   // 1. Always-on Item Model: unset/off/unknown resolve to 'item', only nullable_variant opts in.
   assert.equal(resolveWebItemModelMode(undefined), 'item');
@@ -223,11 +218,7 @@ async function main() {
   assert.equal(sanitizeVariantParam(['256GB']), '256gb');
   assert.equal(sanitizeVariantParam('../x'), null);
 
-  // 2. Always-on when env is unset or 'off': isItemModelOn() is true and routes/tags work.
-  delete process.env.RATE_ITEM_MODEL;
-  assert.equal(isItemModelOn(), true);
-  process.env.RATE_ITEM_MODEL = 'off';
-  assert.equal(isItemModelOn(), true);
+  // 2. Always-on when env is unset or 'off': routes and cache tags work unconditionally.
   delete process.env.RATE_ITEM_MODEL;
   const { resolveItemRoute } = await import('../item-route');
   const { resolveRevalidationTargets, productCacheTag } =
@@ -239,6 +230,15 @@ async function main() {
     }),
     { kind: 'redirect', to: '/smartphones/apple-iphone-16?v=128gb' }
   );
+  process.env.RATE_ITEM_MODEL = 'off';
+  assert.deepEqual(
+    await resolveItemRoute({
+      slug: 'apple-iphone-16-128gb',
+      categoryBasePath: '/smartphones',
+    }),
+    { kind: 'redirect', to: '/smartphones/apple-iphone-16?v=128gb' }
+  );
+  delete process.env.RATE_ITEM_MODEL;
   assert.ok(
     resolveRevalidationTargets({
       slugs: ['apple-iphone-16-128gb'],

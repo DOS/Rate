@@ -27,7 +27,6 @@ import {
 } from '@/server/rate/api-handler';
 import type { MasterProduct } from '@/lib/rate-api';
 import { listApiItems } from '@/server/rate/item-api';
-import { isItemModelOn } from '@/server/rate/item-model';
 import { collectServerTiming, timeStep } from '@/lib/server-timing';
 
 export async function OPTIONS() {
@@ -97,7 +96,6 @@ async function answerItemGroup(
   categorySlug: string,
   filterParams: MasterProductFilterParams
 ): Promise<NextResponse | null> {
-  if (!isItemModelOn()) return null;
   const specFilters = [
     filterParams.minRating !== undefined && 'minRating',
     filterParams.ramGb?.length && 'ramGb',

@@ -26,7 +26,6 @@ import {
   getCachedCategorySlugById,
   getCachedItemVariants,
 } from '@/server/rate/item-route';
-import { isItemModelOn } from '@/server/rate/item-model';
 import { resolveVersusPlan } from '@/server/rate/item-compare';
 import { canonicalVersusOrder, inPairOrder } from '@/lib/item-compare';
 import { isMultiPlatformFloor } from '@/lib/deal-radar';
@@ -123,75 +122,71 @@ async function defaultResolveProductTruthCard(
   let product = null;
   let resolvedViaItemModel = false;
 
-  if (isItemModelOn()) {
-    try {
-      const exactRes = await getCachedCatalogSlugResolution(slug);
-      const resolution =
-        exactRes ??
-        (slug !== lowerSlug
-          ? await getCachedCatalogSlugResolution(lowerSlug)
-          : null);
-      if (resolution?.kind === 'item') {
-        resolvedViaItemModel = true;
-        const variants = await getCachedItemVariants(resolution.item);
-        if (variantKey) {
-          const explicitVar = variants.find(
-            (v) => v.variant_key === variantKey
-          );
-          if (!explicitVar) {
-            return null;
-          }
-          product = await getCachedMasterProductBySlug(explicitVar.slug);
-          if (product) {
-            displaySlug = product.slug;
-          }
-        } else {
-          const picked = pickDefaultItemVariant(
-            variants,
-            resolution.item.default_variant_id
-          );
-          if (picked) {
-            product = await getCachedMasterProductBySlug(picked.slug);
-            if (product) {
-              displaySlug = resolution.item.slug;
-              displayNameOverride = resolution.item.name || null;
-              if (variants.length > 1) {
-                itemGroupStats = itemFromStats(variants);
-              }
-            }
-          }
+  try {
+    const exactRes = await getCachedCatalogSlugResolution(slug);
+    const resolution =
+      exactRes ??
+      (slug !== lowerSlug
+        ? await getCachedCatalogSlugResolution(lowerSlug)
+        : null);
+    if (resolution?.kind === 'item') {
+      resolvedViaItemModel = true;
+      const variants = await getCachedItemVariants(resolution.item);
+      if (variantKey) {
+        const explicitVar = variants.find((v) => v.variant_key === variantKey);
+        if (!explicitVar) {
+          return null;
         }
-      } else if (resolution?.kind === 'variant') {
-        resolvedViaItemModel = true;
-        product = await getCachedMasterProductBySlug(resolution.variant.slug);
+        product = await getCachedMasterProductBySlug(explicitVar.slug);
         if (product) {
-          displaySlug = resolution.variant.slug;
-        } else {
-          const variants = await getCachedItemVariants(resolution.item);
-          const fallbackVar = pickDefaultItemVariant(
-            variants,
-            resolution.item.default_variant_id
-          );
-          if (fallbackVar) {
-            product = await getCachedMasterProductBySlug(fallbackVar.slug);
-            if (product) {
-              displaySlug = resolution.item.slug || product.slug;
-              displayNameOverride = resolution.item.name || null;
-              if (variants.length > 1) {
-                itemGroupStats = itemFromStats(variants);
-              }
+          displaySlug = product.slug;
+        }
+      } else {
+        const picked = pickDefaultItemVariant(
+          variants,
+          resolution.item.default_variant_id
+        );
+        if (picked) {
+          product = await getCachedMasterProductBySlug(picked.slug);
+          if (product) {
+            displaySlug = resolution.item.slug;
+            displayNameOverride = resolution.item.name || null;
+            if (variants.length > 1) {
+              itemGroupStats = itemFromStats(variants);
             }
           }
         }
       }
-    } catch (err) {
-      if (!(err instanceof ItemModelUnavailableError)) {
-        throw err;
+    } else if (resolution?.kind === 'variant') {
+      resolvedViaItemModel = true;
+      product = await getCachedMasterProductBySlug(resolution.variant.slug);
+      if (product) {
+        displaySlug = resolution.variant.slug;
+      } else {
+        const variants = await getCachedItemVariants(resolution.item);
+        const fallbackVar = pickDefaultItemVariant(
+          variants,
+          resolution.item.default_variant_id
+        );
+        if (fallbackVar) {
+          product = await getCachedMasterProductBySlug(fallbackVar.slug);
+          if (product) {
+            displaySlug = resolution.item.slug || product.slug;
+            displayNameOverride = resolution.item.name || null;
+            if (variants.length > 1) {
+              itemGroupStats = itemFromStats(variants);
+            }
+          }
+        }
       }
+    }
+  } catch (err) {
+    if (!(err instanceof ItemModelUnavailableError)) {
+      throw err;
     }
   }
 
-  if (!product && !resolvedViaItemModel) {
+  if (!resolvedViaItemModel) {
     if (variantKey) {
       return null;
     }

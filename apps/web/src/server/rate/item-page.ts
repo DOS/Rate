@@ -31,7 +31,6 @@ import {
 } from '@/lib/sale-state';
 import { productImageUrl } from '@/lib/rate-domain-core';
 import { buildLocalizedDisplayNames } from '@/lib/product-display-title';
-import { isItemModelOn } from './item-model';
 import { getCachedCatalogSlugResolution } from './item-route';
 import { ItemModelUnavailableError } from '../../lib/rate-api';
 import { createLogger } from '@/lib/logger';
@@ -257,14 +256,13 @@ export function itemSizePanelBytes(
 
 /**
  * One size's panel data for `/api/v1/rate/item-size/{slug}`, through the same
- * cached readers as the page. Null while `RATE_ITEM_MODEL` is off or the
- * Item tables are missing, and for a slug that is no published size of a
- * published Item (a draft Item, a retired size, a master with no Item).
+ * cached readers as the page. Null when the Item tables are missing, and for a
+ * slug that is no published size of a published Item (a draft Item, a retired
+ * size, a master with no Item).
  */
 export async function loadItemSizePanel(
   variantSlug: string
 ): Promise<ItemSizePanelData | null> {
-  if (!isItemModelOn()) return null;
   let resolution;
   try {
     resolution = await getCachedCatalogSlugResolution(variantSlug);

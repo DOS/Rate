@@ -3,7 +3,6 @@ import {
   EXTENSION_CAPABILITY_MATRIX,
   EXTENSION_PRICE_VERDICTS,
 } from './extension';
-import { isItemModelOn } from './item-model';
 
 export interface OpenApiParameter {
   name: string;
@@ -3224,15 +3223,13 @@ function buildBaseRateOpenApiSpec(
 }
 
 /**
- * The OpenAPI document. The Item model's parameters, fields and schemas are
- * documented only while `RATE_ITEM_MODEL` is on, so with the flag off the
- * document is exactly as before (DOS/Rate#1158).
+ * The OpenAPI document, including the Item model's parameters, fields and schemas (DOS/Rate#1158).
  */
 export function buildRateOpenApiSpec(
   ...args: Parameters<typeof buildBaseRateOpenApiSpec>
 ): RateOpenApiDocument {
   const spec = buildBaseRateOpenApiSpec(...args);
-  return isItemModelOn() ? withItemModelDocs(spec) : spec;
+  return withItemModelDocs(spec);
 }
 
 type JsonObject = Record<string, unknown>;

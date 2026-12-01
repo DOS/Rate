@@ -16,21 +16,18 @@ import {
 } from '@/lib/item-directory';
 import { createLogger } from '@/lib/logger';
 import { RATE_CACHE_TAGS, withRateDataCache } from './cache-tags';
-import { isItemModelOn } from './item-model';
 
-// Directory, leaderboard, facets, stats and sitemap per Item while
-// `RATE_ITEM_MODEL` is on (DOS/Rate#1155). With the flag off, or with the
-// Item tables missing (M1+M2 not applied), every helper here gives back what
-// the caller already had, so pages render exactly as before.
+// Directory, leaderboard, facets, stats and sitemap per Item (DOS/Rate#1155).
+// With the Item tables missing (M1+M2 not applied), every helper here gives back
+// what the caller already had, so pages render as before.
 
 const log = createLogger('server.item-directory');
 
-/** Runs `read` under the Item model; null when it is off or unavailable. */
+/** Runs `read` under the Item model; null when unavailable or failed. */
 export async function whenItemModel<T>(
   what: string,
   read: () => Promise<T>
 ): Promise<T | null> {
-  if (!isItemModelOn()) return null;
   try {
     return await read();
   } catch (err) {
@@ -96,13 +93,6 @@ export interface CatalogItemGroupingResult<T extends MasterProduct> {
 export async function groupCatalogRowsByItemWithStatus<T extends MasterProduct>(
   rows: readonly T[]
 ): Promise<CatalogItemGroupingResult<T>> {
-  if (!isItemModelOn()) {
-    return {
-      rows: rows as Array<T & ItemCatalogRow>,
-      itemModelActive: false,
-      degraded: false,
-    };
-  }
   try {
     const links = await getCachedItemLinks(
       rows.map((r) => r.id).filter(Boolean)
