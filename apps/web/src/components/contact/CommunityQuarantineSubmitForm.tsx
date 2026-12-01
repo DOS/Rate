@@ -4,6 +4,10 @@ import React, { useId, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { Link } from '@/lib/navigation';
 import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import {
   BsCheckCircleFill,
   BsExclamationTriangleFill,
@@ -180,191 +184,213 @@ export default function CommunityQuarantineSubmitForm() {
   };
 
   return (
-    <div className="card rounded-4 p-md-5 border bg-white p-4 shadow-sm">
-      <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-        <div>
-          <span className="badge bg-danger bg-opacity-10 text-danger rounded-pill fw-semibold mb-2 px-3 py-1">
-            {t('quarantineBadge')}
-          </span>
-          <h2 className="h4 fw-bold mb-1">{t('quarantineTitle')}</h2>
-          <p className="text-muted small mb-0">{t('quarantineSubtitle')}</p>
-        </div>
-        <Link
-          href={`/inspect?q=${encodeURIComponent(sanitizeQuarantineTextField(url, 1024))}`}
-          className="btn btn-sm btn-outline-primary rounded-pill fw-semibold px-3"
-        >
-          {t('quarantineOpenInspectBtn')}
-        </Link>
-      </div>
-
-      <form onSubmit={handleSubmit} className="row g-3">
-        <div className="col-md-7">
-          <label
-            className="form-label small fw-bold text-secondary"
-            htmlFor={`${fieldId}-url`}
-          >
-            {t('quarantineUrlLabel')}
-          </label>
-          <input
-            id={`${fieldId}-url`}
-            type="url"
-            required
-            maxLength={1024}
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            className="form-control"
-            placeholder={t('quarantineUrlPlaceholder')}
-          />
-        </div>
-
-        <div className="col-md-5">
-          <label
-            className="form-label small fw-bold text-secondary"
-            htmlFor={`${fieldId}-title`}
-          >
-            {t('quarantineTitleLabel')}
-          </label>
-          <input
-            id={`${fieldId}-title`}
-            type="text"
-            required
-            minLength={3}
-            maxLength={320}
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            className="form-control"
-            placeholder={t('quarantineTitlePlaceholder')}
-          />
-        </div>
-
-        <div className="col-md-4 col-6">
-          <label
-            className="form-label small fw-bold text-secondary"
-            htmlFor={`${fieldId}-current-price`}
-          >
-            {t('quarantineCurrentPriceLabel')}
-          </label>
-          <input
-            id={`${fieldId}-current-price`}
-            type="number"
-            required
-            min={50000}
-            inputMode="numeric"
-            value={currentPrice}
-            onChange={(e) => setCurrentPrice(e.target.value)}
-            className="form-control"
-          />
-        </div>
-
-        <div className="col-md-4 col-6">
-          <label
-            className="form-label small fw-bold text-secondary"
-            htmlFor={`${fieldId}-original-price`}
-          >
-            {t('quarantineOriginalPriceLabel')}
-          </label>
-          <input
-            id={`${fieldId}-original-price`}
-            type="number"
-            min={1000}
-            inputMode="numeric"
-            value={originalPrice}
-            onChange={(e) => setOriginalPrice(e.target.value)}
-            className="form-control"
-            placeholder={t('quarantineOptionalPlaceholder')}
-          />
-        </div>
-
-        <div className="col-md-4">
-          <label
-            className="form-label small fw-bold text-secondary"
-            htmlFor={`${fieldId}-sku`}
-          >
-            {t('quarantineSkuLabel')}
-          </label>
-          <input
-            id={`${fieldId}-sku`}
-            type="text"
-            maxLength={160}
-            value={skuText}
-            onChange={(e) => setSkuText(e.target.value)}
-            className="form-control"
-            placeholder={t('quarantineSkuPlaceholder')}
-          />
-        </div>
-
-        <div className="col-12">
-          <div className="form-check bg-light rounded-3 border p-3 ps-5">
-            <input
-              id="community-quarantine-consent"
-              type="checkbox"
-              required
-              checked={consentGranted}
-              onChange={(e) => setConsentGranted(e.target.checked)}
-              className="form-check-input"
-            />
-            <label
-              htmlFor="community-quarantine-consent"
-              className="form-check-label small text-secondary"
+    <Card>
+      <CardContent className="p-[20px] sm:p-[28px] md:p-[36px]">
+        <div className="mb-[20px] flex flex-wrap items-center justify-between gap-[12px]">
+          <div>
+            <Badge variant="brand" className="mb-[8px]">
+              {t('quarantineBadge')}
+            </Badge>
+            <h2 className="mb-[4px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary! sm:text-[22px]!">
+              {t('quarantineTitle')}
+            </h2>
+            <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+              {t('quarantineSubtitle')}
+            </p>
+          </div>
+          <Button variant="outline-primary" size="sm" wrap asChild>
+            <Link
+              href={`/inspect?q=${encodeURIComponent(sanitizeQuarantineTextField(url, 1024))}`}
             >
-              <strong>{t('quarantineConsentStrong')}</strong>{' '}
-              {t('quarantineConsentText')}
+              {t('quarantineOpenInspectBtn')}
+            </Link>
+          </Button>
+        </div>
+
+        <form
+          onSubmit={handleSubmit}
+          className="grid grid-cols-1 gap-[14px] sm:grid-cols-2 md:grid-cols-12"
+        >
+          <div className="sm:col-span-2 md:col-span-7">
+            <label
+              className="mb-[6px] block text-[13px] font-bold text-fg-secondary"
+              htmlFor={`${fieldId}-url`}
+            >
+              {t('quarantineUrlLabel')}
             </label>
+            <Input
+              id={`${fieldId}-url`}
+              type="url"
+              required
+              maxLength={1024}
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder={t('quarantineUrlPlaceholder')}
+            />
           </div>
-        </div>
 
-        <div className="d-flex align-items-center justify-content-between col-12 flex-wrap gap-3">
-          <div className="small text-muted d-flex align-items-center gap-1">
-            <BsShieldCheck className="text-success fs-5" />
-            <span>{t('quarantineAccessoryNote')}</span>
+          <div className="sm:col-span-2 md:col-span-5">
+            <label
+              className="mb-[6px] block text-[13px] font-bold text-fg-secondary"
+              htmlFor={`${fieldId}-title`}
+            >
+              {t('quarantineTitleLabel')}
+            </label>
+            <Input
+              id={`${fieldId}-title`}
+              type="text"
+              required
+              minLength={3}
+              maxLength={320}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={t('quarantineTitlePlaceholder')}
+            />
           </div>
-          <button
-            type="submit"
-            disabled={isSubmitting}
-            className="btn btn-danger rounded-pill fw-semibold d-inline-flex align-items-center gap-2 px-4 py-2"
-          >
-            <BsSendFill />
-            {isSubmitting
-              ? t('quarantineSubmittingBtn')
-              : t('quarantineSubmitBtn')}
-          </button>
-        </div>
-      </form>
 
-      <div role="status" aria-live="polite">
-        {result && (
-          <div
-            className={`alert rounded-4 mt-4 mb-0 border ${
-              result.accepted
-                ? 'alert-success border-success'
-                : 'alert-warning border-warning'
-            }`}
-          >
-            <div className="d-flex align-items-start gap-2">
-              {result.accepted ? (
-                <BsCheckCircleFill className="text-success fs-4 mt-1 flex-shrink-0" />
-              ) : (
-                <BsExclamationTriangleFill className="text-warning fs-4 mt-1 flex-shrink-0" />
-              )}
-              <div>
-                <div className="fw-bold mb-1">
-                  {result.accepted
-                    ? t('quarantineAcceptedTitle')
-                    : t('quarantineRejectedTitle')}
-                </div>
-                <div className="small mb-1">
-                  {t(`quarantineOutcome.${result.outcome}`)}
-                </div>
-                {result.jobId && (
-                  <div className="small text-muted">
-                    {t('quarantineJobRef', { id: result.jobId })}
-                  </div>
-                )}
-              </div>
+          <div className="md:col-span-4">
+            <label
+              className="mb-[6px] block text-[13px] font-bold text-fg-secondary"
+              htmlFor={`${fieldId}-current-price`}
+            >
+              {t('quarantineCurrentPriceLabel')}
+            </label>
+            <Input
+              id={`${fieldId}-current-price`}
+              type="number"
+              required
+              min={50000}
+              inputMode="numeric"
+              value={currentPrice}
+              onChange={(e) => setCurrentPrice(e.target.value)}
+              className="rate-tabular"
+            />
+          </div>
+
+          <div className="md:col-span-4">
+            <label
+              className="mb-[6px] block text-[13px] font-bold text-fg-secondary"
+              htmlFor={`${fieldId}-original-price`}
+            >
+              {t('quarantineOriginalPriceLabel')}
+            </label>
+            <Input
+              id={`${fieldId}-original-price`}
+              type="number"
+              min={1000}
+              inputMode="numeric"
+              value={originalPrice}
+              onChange={(e) => setOriginalPrice(e.target.value)}
+              className="rate-tabular"
+              placeholder={t('quarantineOptionalPlaceholder')}
+            />
+          </div>
+
+          <div className="sm:col-span-2 md:col-span-4">
+            <label
+              className="mb-[6px] block text-[13px] font-bold text-fg-secondary"
+              htmlFor={`${fieldId}-sku`}
+            >
+              {t('quarantineSkuLabel')}
+            </label>
+            <Input
+              id={`${fieldId}-sku`}
+              type="text"
+              maxLength={160}
+              value={skuText}
+              onChange={(e) => setSkuText(e.target.value)}
+              placeholder={t('quarantineSkuPlaceholder')}
+            />
+          </div>
+
+          <div className="sm:col-span-2 md:col-span-12">
+            <div className="flex items-start gap-[10px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+              <input
+                id="community-quarantine-consent"
+                type="checkbox"
+                required
+                checked={consentGranted}
+                onChange={(e) => setConsentGranted(e.target.checked)}
+                className="mt-[2px] h-[18px] w-[18px] shrink-0 cursor-pointer accent-[var(--rate-brand)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+              />
+              <label
+                htmlFor="community-quarantine-consent"
+                className="cursor-pointer text-[13px] leading-[1.5] text-fg-secondary"
+              >
+                <strong className="font-semibold text-fg-primary">
+                  {t('quarantineConsentStrong')}
+                </strong>{' '}
+                {t('quarantineConsentText')}
+              </label>
             </div>
           </div>
-        )}
-      </div>
-    </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-[12px] sm:col-span-2 md:col-span-12">
+            <div className="flex items-center gap-[6px] text-[13px] text-fg-secondary">
+              <BsShieldCheck
+                className="shrink-0 text-[18px] text-ink-success"
+                aria-hidden="true"
+              />
+              <span>{t('quarantineAccessoryNote')}</span>
+            </div>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={isSubmitting}
+              wrap
+              className="px-[20px]"
+            >
+              <BsSendFill aria-hidden="true" />
+              <span>
+                {isSubmitting
+                  ? t('quarantineSubmittingBtn')
+                  : t('quarantineSubmitBtn')}
+              </span>
+            </Button>
+          </div>
+        </form>
+
+        <div role="status" aria-live="polite">
+          {result && (
+            <div
+              className={`mt-[20px] rounded-[12px] border-[1px] border-solid p-[16px] ${
+                result.accepted
+                  ? 'border-status-good-fg/35 bg-status-good-bg text-status-good-fg'
+                  : 'border-status-warn-fg/35 bg-status-warn-bg text-status-warn-fg'
+              }`}
+            >
+              <div className="flex items-start gap-[10px]">
+                {result.accepted ? (
+                  <BsCheckCircleFill
+                    className="mt-[2px] shrink-0 text-[20px] text-status-good-fg"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <BsExclamationTriangleFill
+                    className="mt-[2px] shrink-0 text-[20px] text-status-warn-fg"
+                    aria-hidden="true"
+                  />
+                )}
+                <div>
+                  <div className="mb-[4px] text-[15px] font-bold">
+                    {result.accepted
+                      ? t('quarantineAcceptedTitle')
+                      : t('quarantineRejectedTitle')}
+                  </div>
+                  <div className="mb-[4px] text-[13px] text-fg-primary">
+                    {t(`quarantineOutcome.${result.outcome}`)}
+                  </div>
+                  {result.jobId && (
+                    <div className="rate-tabular text-[13px] text-fg-secondary">
+                      {t('quarantineJobRef', { id: result.jobId })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </CardContent>
+    </Card>
   );
 }
