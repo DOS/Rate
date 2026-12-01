@@ -5,7 +5,8 @@ import { useLocale, useTranslations } from 'next-intl';
 import ContentText from '@/components/elementary/ContentText';
 import { formatDate } from '@/lib/locale-format';
 import {
-  pointCriterionMessageKey,
+  normalizePointCriterionKey,
+  resolvePointCriterionLabel,
   selectProductPoints,
   type StoredProductPointRow,
 } from '@/lib/product-points-display';
@@ -45,14 +46,15 @@ export default function ProductPointsBlock({
       pointsReviewCount,
     });
     if (!base) return null;
-    if (
-      rawActiveCriterion &&
-      base.availableCriteria.includes(rawActiveCriterion)
-    ) {
+    const normalizedActive = normalizePointCriterionKey(
+      rawActiveCriterion,
+      categorySlug
+    );
+    if (normalizedActive && base.availableCriteria.includes(normalizedActive)) {
       return (
         selectProductPoints(points, {
           categorySlug,
-          criterionKey: rawActiveCriterion,
+          criterionKey: normalizedActive,
           pointsReviewCount,
         }) ?? base
       );
@@ -74,10 +76,10 @@ export default function ProductPointsBlock({
     onSelectCriterion?.(next);
   };
 
-  const labelForCriterion = (key: string): string => {
-    const msgKey = pointCriterionMessageKey(key);
-    return msgKey ? t(msgKey) : key;
-  };
+  const labelForCriterion = (key: string): string =>
+    resolvePointCriterionLabel(key, categorySlug, locale, (msgKey) =>
+      t(msgKey)
+    );
 
   const formattedUpdatedDate = selection.updatedAt
     ? formatDate(selection.updatedAt, locale, {

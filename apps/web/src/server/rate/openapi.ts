@@ -1,4 +1,5 @@
 import 'server-only';
+import { getCategoryFilterSchema } from '@/lib/category-filters';
 import { ALL_CANONICAL_CATEGORY_SLUGS } from '@/lib/rate-domain';
 import {
   EXTENSION_CAPABILITY_MATRIX,
@@ -166,6 +167,25 @@ const VERSUS_OVERALL_SCORE_SOURCE = {
 const RATING_NOTE =
   ' Each product carries `rating_score_5`, the one rating every Rate page shows (the stored Bayesian score at one decimal, null when there is none).';
 
+const CANONICAL_DIRECTORY_SLUGS = Array.from(
+  new Set(
+    ALL_CANONICAL_CATEGORY_SLUGS.map(
+      (slug) => getCategoryFilterSchema(slug).directorySlug
+    )
+  )
+);
+
+const CATEGORY_CRITERIA_SCORES = {
+  type: 'object',
+  description:
+    'Score out of 5 per category-specific v7/v8 criterion (`getRatingCriteria(category)`), from the scores stored for that criterion only; `null` when there is not enough data.',
+  additionalProperties: {
+    type: ['number', 'null'],
+    minimum: 0,
+    maximum: 5,
+  },
+} as const;
+
 const LEADERBOARD_ENTRY = {
   type: 'object',
   additionalProperties: true,
@@ -173,21 +193,40 @@ const LEADERBOARD_ENTRY = {
     slug: { type: 'string' },
     rating_score_5: RATING_SCORE_5,
     criteria_scores: CRITERIA_SCORES,
+    category_criteria_scores: CATEGORY_CRITERIA_SCORES,
+    category_criteria_keys: {
+      type: 'array',
+      items: { type: 'string' },
+      description:
+        "Ordered v7/v8 criterion keys for this item's own category (`getRatingCriteria(category)`).",
+    },
     deal_radar: RADAR_REF,
     radar_signal: RADAR_REF,
   },
 } as const;
 
-/** The `/leaderboard` payload under `data` (DOS/Rate#1377). */
+/** The `/leaderboard` payload under `data` (DOS/Rate#1377, #2115, #2116). */
 const LEADERBOARD_PAYLOAD_PROPERTIES: Record<
   string,
   Record<string, unknown>
 > = {
-  directory: { type: 'string', example: 'tech_electronics' },
+  directory: {
+    type: 'string',
+    enum: [...CANONICAL_DIRECTORY_SLUGS, 'all'],
+    example: 'tech_electronics',
+    description:
+      'Vertical directory slug for the requested category across all 32 canonical categories, or `all` when `category=all`.',
+  },
   category: { type: 'string' },
   criterion: { type: 'string' },
   price_segment: { type: 'string' },
   brand: { type: 'string' },
+  category_criteria_keys: {
+    type: ['array', 'null'],
+    items: { type: 'string' },
+    description:
+      'Ordered v7/v8 criterion keys for the requested category (`null` when `category=all`).',
+  },
   total_matched: { type: 'integer' },
   returned_count: { type: 'integer' },
   compare_top_3_url: { type: ['string', 'null'] },
@@ -794,7 +833,7 @@ function buildBaseRateOpenApiSpec(
         get: {
           operationId: 'getHeadToHeadVersusVerdict',
           summary:
-            'Get programmatic 1v1 Head-to-Head JReviews verdict, 5-criteria scoreboard & price delta',
+            'Get programmatic 1v1 Head-to-Head JReviews verdict, category criteria scoreboard & price delta',
           description:
             'Evaluates two same-category master products (`?pair=<slugA>-vs-<slugB>` or `?slugA=...&slugB=...`) with optional persona/custom 5-criteria weights (`persona`, `w_screen`, `w_performance`, `w_camera`, `w_battery`, `w_value`) and returns the overall winner, picked exactly as the versus page picks it: always by the product rating as shown (`overall_score_5`: `rating_score_5`, or the combined score for a model with no buyer rating yet; `overall_score_source` says which, `buyers` or `expert_criteria`), whatever persona or weights are asked for. `is_tie` is true when both are equal at one decimal; `overall_winner` is then only the tie-break: the higher unrounded score, then the lower price, then the first slug of the canonical pair (so the pick does not depend on the order asked). `margin_10` is the gap between the two on 10, null when only one side has a score. `overall_winner` carries `overall_score_5` and `overall_score_10`, the deciding scores. A persona other than `balanced`/`default`, or any `w_*` weight, adds `persona_result`: the lead under those weights, 0.35 * that rating + 0.65 * the weighted criteria both products have a real score for; it never replaces `overall_winner`. A `w_*` weight changes that one of the persona weights (like the sliders on the page) and scores as custom weights. A page preset (`photography`, `gaming`, `endurance`, `business`, `value_hunter`/`budget`) whose heaviest criterion is not scored on both sides falls back to the default weights; custom weights (`creator`, `gamer`, `traveler`, any `w_*`) fall back only when no criterion is scored on both sides (`applied_persona`, `applied_weights`). `persona_result` is null with the default weights, after a fallback, or when the weights fall on no shared criterion. Also returns the per-criterion head-to-head breakdown, price delta, Deal Radar signals (`deal_radar`), and category-scoped specs.',
           tags: ['Comparison & Watchlist'],
@@ -885,13 +924,26 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description:
-                '1v1 head-to-head JReviews verdict, 5-criteria breakdown, Deal Radar signals (`deal_radar`), and price comparison.',
+                '1v1 head-to-head JReviews verdict, v7/v8 category criteria breakdown (`category_criteria_head_to_head`, `category_criteria_keys`, `category_criteria_scores`), legacy 5-criteria breakdown, Deal Radar signals (`deal_radar`), and price comparison.',
               content: jsonBody({
                 type: 'object',
                 additionalProperties: true,
                 properties: {
                   ok: { type: 'boolean', example: true },
+                  directory: {
+                    type: 'string',
+                    enum: [...CANONICAL_DIRECTORY_SLUGS],
+                    example: 'tech_electronics',
+                    description:
+                      'Vertical directory slug for the compared category across all 32 canonical categories.',
+                  },
                   category: { type: 'string' },
+                  category_criteria_keys: {
+                    type: 'array',
+                    items: { type: 'string' },
+                    description:
+                      'Ordered v7/v8 criterion keys for the compared category (`getRatingCriteria(category)`).',
+                  },
                   versus_pair: { type: 'string' },
                   is_tie: { type: 'boolean' },
                   overall_winner: {
@@ -972,6 +1024,38 @@ function buildBaseRateOpenApiSpec(
                       },
                     },
                   },
+                  category_criteria_head_to_head: {
+                    type: 'array',
+                    description:
+                      'One row per v7/v8 category criterion (`getRatingCriteria(category)`), including the category criterion weight (`weight_pct`) and localized labels (`vi`, `en`, `cs`).',
+                    items: {
+                      type: 'object',
+                      additionalProperties: true,
+                      properties: {
+                        criterion: { type: 'string' },
+                        weight_pct: { type: 'number' },
+                        score_a_5: { type: ['number', 'null'] },
+                        score_a_10: { type: ['number', 'null'] },
+                        score_b_5: { type: ['number', 'null'] },
+                        score_b_10: { type: ['number', 'null'] },
+                        delta_10: { type: ['number', 'null'] },
+                        winner_slug: {
+                          type: ['string', 'null'],
+                          description:
+                            "The winner's slug, `tie`, or null when the criterion was not compared.",
+                        },
+                        label: {
+                          type: 'object',
+                          required: ['vi', 'en', 'cs'],
+                          properties: {
+                            vi: { type: 'string' },
+                            en: { type: 'string' },
+                            cs: { type: 'string' },
+                          },
+                        },
+                      },
+                    },
+                  },
                   deal_radar: {
                     type: 'object',
                     properties: {
@@ -988,6 +1072,7 @@ function buildBaseRateOpenApiSpec(
                       overall_score_5: VERSUS_OVERALL_SCORE_5,
                       overall_score_source: VERSUS_OVERALL_SCORE_SOURCE,
                       criteria_scores: CRITERIA_SCORES,
+                      category_criteria_scores: CATEGORY_CRITERIA_SCORES,
                       deal_radar: RADAR_REF,
                       radar_signal: RADAR_REF,
                     },
@@ -1001,6 +1086,7 @@ function buildBaseRateOpenApiSpec(
                       overall_score_5: VERSUS_OVERALL_SCORE_5,
                       overall_score_source: VERSUS_OVERALL_SCORE_SOURCE,
                       criteria_scores: CRITERIA_SCORES,
+                      category_criteria_scores: CATEGORY_CRITERIA_SCORES,
                       deal_radar: RADAR_REF,
                       radar_signal: RADAR_REF,
                     },
@@ -2535,9 +2621,9 @@ function buildBaseRateOpenApiSpec(
         get: {
           operationId: 'getJReviewsLeaderboard',
           summary:
-            'Get 4-Tier JReviews Dual-Rating & 5-Criteria Leaderboard rankings',
+            'Get 4-Tier JReviews Dual-Rating & Category Criteria Leaderboard rankings',
           description:
-            'Ranks standardized master products within a category (or across all categories). The default `combined` view ranks by the one rating, `rating_score_5` (equal ratings broken by the combined score); other views rank by Verified User score, Expert score, or any of the 5 JReviews sub-criteria (screen, performance, camera, battery, value) with zero affiliate weight.',
+            'Ranks standardized master products within a category (or across all categories). The default `combined` view ranks by the one rating, `rating_score_5` (equal ratings broken by the combined score); other views rank by Verified User score, Expert score, or the legacy 5 JReviews sub-criteria (screen, performance, camera, battery, value) with zero affiliate weight, while each entry also exposes v7/v8 `category_criteria_keys` and `category_criteria_scores` plus the 32-category `directory` slug.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -2814,6 +2900,12 @@ function buildBaseRateOpenApiSpec(
           enum: categorySlugs,
           description:
             '32 canonical product, service, place, and organization categories on Rate.vn.',
+        },
+        CanonicalDirectorySlug: {
+          type: 'string',
+          enum: CANONICAL_DIRECTORY_SLUGS,
+          description:
+            '5 vertical directory slugs covering all 32 canonical Rate.vn categories (`tech_electronics`, `services`, `retail`, `places`, `organizations`).',
         },
         PriceVerdictLevel: {
           type: 'string',
