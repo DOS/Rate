@@ -47,6 +47,9 @@ const HIDE_FAKE_MASTER_ID = '99999999-8888-4777-8666-222222222222';
 const HIDE_FAKE_SLUG = 'samsung-galaxy-s25-256gb';
 const HIDE_FAKE_LISTING_ID = '88888888-7777-4666-8555-111111111111';
 const PHONES_CATEGORY_ID = '77777777-8888-4777-8666-555555555555';
+const DEV_ORG_CATEGORY_ID = '77777777-8888-4777-8666-208220822082';
+const DEV_ORG_MASTER_ID = '99999999-8888-4777-8666-208220822082';
+const DEV_ORG_ITEM_ID = '55555555-8888-4777-8666-208220822082';
 
 const HIDE_FAKE_REVIEW_ROWS = [
   {
@@ -353,7 +356,46 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     );
   }
   if (pathname === '/rest/v1/categories') {
-    return jsonResponse(200, [{ id: PHONES_CATEGORY_ID, slug: 'smartphones' }]);
+    const slugFilter = new URL(url).searchParams.get('slug');
+    const allCats = [
+      { id: PHONES_CATEGORY_ID, slug: 'smartphones' },
+      { id: DEV_ORG_CATEGORY_ID, slug: 'real-estate-developers' },
+    ];
+    const filtered = slugFilter
+      ? allCats.filter((c) => `eq.${c.slug}` === slugFilter)
+      : allCats;
+    return jsonResponse(
+      200,
+      headers.accept?.includes('application/vnd.pgrst.object+json')
+        ? (filtered[0] ?? null)
+        : filtered
+    );
+  }
+  if (
+    pathname === '/rest/v1/master_products' &&
+    new URL(url).searchParams.get('id') === `eq.${DEV_ORG_MASTER_ID}`
+  ) {
+    const orgRow = {
+      id: DEV_ORG_MASTER_ID,
+      item_id: DEV_ORG_ITEM_ID,
+      category_id: DEV_ORG_CATEGORY_ID,
+      slug: 'vinhomes',
+      name: 'Vinhomes',
+      brand: 'Vinhomes',
+      entity_type: 'organization',
+      status: 'published',
+      min_price: 0,
+      max_price: 0,
+      merchant_count: 0,
+      specifications: {},
+      key_specs: {},
+    };
+    return jsonResponse(
+      200,
+      headers.accept?.includes('application/vnd.pgrst.object+json')
+        ? orgRow
+        : [orgRow]
+    );
   }
   if (
     pathname === '/rest/v1/master_products' &&
@@ -682,6 +724,44 @@ async function testReviewsV2() {
   assert.equal(res.status, 400);
   assert.equal((await res.json()).code, 'INVALID_BODY');
   assert.equal(rpcCalls('submit_community_review').length, 0);
+
+  // Flag still off: listing-less / organization items auto-route formVersion 2
+  // to submit_community_review_v2 so they never fail v1's NO_LINKED_LISTING (#2082).
+  calls = [];
+  rpcResponder = () => ({
+    status: 200,
+    json: {
+      id: 'org-v2-stored',
+      item_id: DEV_ORG_ITEM_ID,
+      author_name: 'Resident',
+      rating_star: 5,
+      comment: 'Pháp lý minh bạch, bàn giao đúng tiến độ.',
+      created_at: '2026-12-01T00:00:00Z',
+    },
+  });
+  res = await POST(
+    post(
+      '/api/v1/rate/reviews',
+      {
+        masterProductId: DEV_ORG_MASTER_ID,
+        formVersion: 2,
+        authorName: 'Resident',
+        ratingStar: 5,
+        criteriaRatings: {
+          legal_track_record: 5,
+          delivery_timeliness: 4.5,
+          handover_quality: 4,
+        },
+        verdict: 'Chủ đầu tư bàn giao sổ hồng rõ ràng và tiến độ ổn định.',
+        pros: ['Bàn giao đúng cam kết hợp đồng mua bán'],
+        cons: ['Phí quản lý cao hơn mặt bằng khu vực'],
+      },
+      GOOD_TOKEN
+    ) as Req
+  );
+  assert.equal(res.status, 200);
+  assert.equal(rpcCalls('submit_community_review_v2').length, 1);
+  rpcResponder = () => ({ status: 200, json: { id: 'stored' } });
 
   process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 = '1';
   try {

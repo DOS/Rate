@@ -778,7 +778,7 @@ export async function CategoryCatalogContent({
       const targetMatch = facetGroup?.targets.find(
         (target) =>
           target.slug.toLowerCase() === val.toLowerCase() ||
-          target.id.toLowerCase() === val.toLowerCase()
+          target.item_id.toLowerCase() === val.toLowerCase()
       );
       const nextValues = values.filter(
         (item) => item.toLowerCase() !== val.toLowerCase()

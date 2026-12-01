@@ -35,8 +35,10 @@ interface RelationTypeDefinition {
 
 interface RelatedItemTargetSummary {
   readonly id: string;
+  readonly item_key: string | null;
   readonly slug: string;
   readonly name: string;
+  readonly brand: string | null;
   readonly category_slug: string | null;
   readonly category_name: string | null;
   readonly entity_type: string | null;
@@ -48,12 +50,13 @@ interface RelatedItemTargetSummary {
 }
 
 interface RelatedItemSourceSummary extends RelatedItemTargetSummary {
-  readonly custom_fields: Record<string, unknown> | null;
+  readonly min_price: number | null;
+  readonly max_price: number | null;
 }
 
 interface ForwardItemRelation {
   readonly id: string;
-  readonly relation_type: string;
+  readonly relation_type: RelationTypeCode;
   readonly forward_label_vi: string;
   readonly forward_label_en: string;
   readonly is_clickable_field: boolean;
@@ -62,13 +65,14 @@ interface ForwardItemRelation {
   readonly phase_or_scope: string | null;
   readonly is_primary: boolean;
   readonly sort_order: number;
+  readonly confidence: number | null;
   readonly source_url: string | null;
-  readonly target: RelatedItemTargetSummary;
+  readonly item: RelatedItemTargetSummary;
 }
 
 interface ReverseItemRelation {
   readonly id: string;
-  readonly relation_type: string;
+  readonly relation_type: RelationTypeCode;
   readonly reverse_label_vi: string;
   readonly reverse_label_en: string;
   readonly display_order: number;
@@ -76,15 +80,18 @@ interface ReverseItemRelation {
   readonly phase_or_scope: string | null;
   readonly is_primary: boolean;
   readonly sort_order: number;
+  readonly confidence: number | null;
   readonly source_url: string | null;
-  readonly source: RelatedItemSourceSummary;
+  readonly item: RelatedItemSourceSummary;
 }
 
 interface ReverseItemRelationStats {
-  readonly relation_type: string;
+  readonly relation_type: RelationTypeCode;
   readonly reverse_label_vi: string;
   readonly reverse_label_en: string;
+  readonly display_order: number;
   readonly item_count: number;
+  readonly relation_count: number;
   readonly avg_expert_rating: number | null;
   readonly avg_user_rating: number | null;
   readonly total_authentic_reviews: number;
@@ -97,16 +104,17 @@ interface ItemRelationsPayload {
 }
 
 interface CategoryRelationFacetTarget {
-  readonly id: string;
+  readonly item_id: string;
   readonly slug: string;
   readonly name: string;
   readonly category_slug: string | null;
   readonly expert_rating: number | null;
-  readonly item_count: number;
+  readonly rating_score: number | null;
+  readonly count: number;
 }
 
 interface CategoryRelationFacet {
-  readonly relation_type: string;
+  readonly relation_type: RelationTypeCode;
   readonly forward_label_vi: string;
   readonly forward_label_en: string;
   readonly display_order: number;
@@ -127,13 +135,13 @@ const RELATION_TYPES_CATALOG: Readonly<
     },
     reverseLabel: {
       vi: 'Dự án đã phát triển',
-      en: 'Developed projects',
+      en: 'Developed Projects',
       cs: 'Realizované projekty',
     },
     allowedSourceCategories: ['real-estate-projects'],
     allowedTargetCategories: ['real-estate-developers'],
     isClickableField: true,
-    displayOrder: 10,
+    displayOrder: 1,
   },
   built_by: {
     code: 'built_by',
@@ -144,58 +152,58 @@ const RELATION_TYPES_CATALOG: Readonly<
     },
     reverseLabel: {
       vi: 'Dự án đã thi công',
-      en: 'Constructed projects',
+      en: 'Constructed Projects',
       cs: 'Postavené projekty',
     },
     allowedSourceCategories: ['real-estate-projects'],
     allowedTargetCategories: ['real-estate-contractors'],
     isClickableField: true,
-    displayOrder: 20,
+    displayOrder: 2,
   },
   managed_by: {
     code: 'managed_by',
     forwardLabel: {
-      vi: 'Quản lý vận hành',
-      en: 'Property management',
+      vi: 'Đơn vị quản lý vận hành',
+      en: 'Property Manager',
       cs: 'Správa nemovitosti',
     },
     reverseLabel: {
       vi: 'Dự án đang quản lý',
-      en: 'Managed properties',
+      en: 'Managed Projects',
       cs: 'Spravované projekty',
     },
     allowedSourceCategories: ['real-estate-projects'],
     allowedTargetCategories: ['property-management'],
     isClickableField: true,
-    displayOrder: 30,
+    displayOrder: 3,
   },
   issued_by: {
     code: 'issued_by',
     forwardLabel: {
-      vi: 'Đơn vị phát hành',
-      en: 'Issuer',
+      vi: 'Ngân hàng phát hành',
+      en: 'Issued By',
       cs: 'Vydavatel',
     },
     reverseLabel: {
-      vi: 'Sản phẩm đã phát hành',
-      en: 'Issued products',
-      cs: 'Vydané produkty',
+      vi: 'Sản phẩm tài chính phát hành',
+      en: 'Issued Financial Products',
+      cs: 'Vydané finanční produkty',
     },
     allowedSourceCategories: ['credit-cards', 'bank-savings'],
-    allowedTargetCategories: [],
+    allowedTargetCategories: ['banks'],
     isClickableField: true,
-    displayOrder: 40,
+    displayOrder: 4,
   },
   part_of_chain: {
     code: 'part_of_chain',
     forwardLabel: {
-      vi: 'Thuộc chuỗi',
-      en: 'Part of chain',
+      vi: 'Thuộc chuỗi thương hiệu',
+      en: 'Part of Chain',
       cs: 'Součást řetězce',
     },
     reverseLabel: {
       vi: 'Chi nhánh thuộc chuỗi',
-      en: 'Chain locations',
+      en: 'Chain Branches',
       cs: 'Pobočky řetězce',
     },
     allowedSourceCategories: [
@@ -210,7 +218,7 @@ const RELATION_TYPES_CATALOG: Readonly<
     ],
     allowedTargetCategories: [],
     isClickableField: true,
-    displayOrder: 50,
+    displayOrder: 5,
   },
   made_by: {
     code: 'made_by',
@@ -221,7 +229,7 @@ const RELATION_TYPES_CATALOG: Readonly<
     },
     reverseLabel: {
       vi: 'Sản phẩm của hãng',
-      en: 'Products by brand',
+      en: 'Products by Manufacturer',
       cs: 'Produkty značky',
     },
     allowedSourceCategories: [
@@ -240,7 +248,7 @@ const RELATION_TYPES_CATALOG: Readonly<
     ],
     allowedTargetCategories: [],
     isClickableField: true,
-    displayOrder: 60,
+    displayOrder: 6,
   },
 };
 

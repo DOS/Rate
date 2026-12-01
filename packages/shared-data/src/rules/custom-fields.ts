@@ -162,6 +162,19 @@ function mergeCustomFields(
   return count > 0 ? merged : undefined;
 }
 
+/** Canonical Real Estate project legal status enum codes (DOS/Rate#2082). */
+const REAL_ESTATE_LEGAL_STATUS_CODES = [
+  'pink_book_ready',
+  'pink_book_in_progress',
+  'spa_signed',
+  'construction_permit',
+  'in_review',
+  'fifty_year_ownership',
+] as const;
+
+type RealEstateLegalStatusCode =
+  (typeof REAL_ESTATE_LEGAL_STATUS_CODES)[number];
+
 /** Canonical Real Estate custom_fields keys per category (DOS/Rate#2082). */
 const REAL_ESTATE_CUSTOM_FIELD_KEYS: Readonly<
   Record<
@@ -173,45 +186,43 @@ const REAL_ESTATE_CUSTOM_FIELD_KEYS: Readonly<
   >
 > = {
   'real-estate-projects': [
-    'project_type',
+    'property_type',
     'legal_status',
     'legal_verified_at',
     'total_area_ha',
     'building_density_pct',
     'total_towers',
     'total_units',
-    'parking_ratio',
     'handover_year',
     'management_fee_vnd_m2',
+    'parking_ratio',
     'reference_price_m2_range',
     'official_website',
   ],
   'real-estate-developers': [
     'founded_year',
-    'origin_country',
     'headquarters',
     'stock_ticker',
-    'primary_segments',
+    'origin_type',
+    'primary_segment',
     'delivered_projects_count',
     'official_website',
   ],
   'real-estate-contractors': [
     'specialty',
     'capacity_grade',
-    'certifications',
     'founded_year',
-    'headquarters',
     'stock_ticker',
+    'certifications',
     'official_website',
   ],
   'property-management': [
-    'operation_standard',
+    'operating_standard',
     'active_since_vn',
+    'managed_projects_count',
     'management_fee_range_vnd_m2',
     'has_resident_app',
     'building_certifications',
-    'managed_projects_count',
-    'headquarters',
     'official_website',
   ],
 };
@@ -227,8 +238,10 @@ export {
   MAX_CUSTOM_FIELD_LIST_ITEM_LENGTH,
   MAX_CUSTOM_FIELD_ABS_NUMBER,
   REAL_ESTATE_CUSTOM_FIELD_KEYS,
+  REAL_ESTATE_LEGAL_STATUS_CODES,
   sanitizeCustomFieldKey,
   sanitizeCustomFieldValue,
   sanitizeCustomFields,
   mergeCustomFields,
 };
+export type { RealEstateLegalStatusCode };

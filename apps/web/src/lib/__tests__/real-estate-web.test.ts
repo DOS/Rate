@@ -23,7 +23,11 @@ import {
   isRealEstateCategorySlug,
 } from '../rate-domain-core';
 import { getCategoryFilterSchema } from '../category-filters';
-import { resolveSidebarBrandHeaderKey } from '../sidebar-copy';
+import {
+  applySidebarRelationToggle,
+  resolveSidebarBrandHeaderKey,
+  sanitizeSidebarRelationValues,
+} from '../sidebar-copy';
 import { buildCustomFieldDisplayRows } from '../custom-fields-display';
 import {
   buildOrganizationStructuredData,
@@ -120,28 +124,37 @@ async function main() {
   assert.equal(orgJsonLd.sameAs, 'https://vinhomes.vn/');
   assert.equal(orgJsonLd.foundingDate, '2008');
 
-  // 4. Custom fields formatting across all 4 Real Estate categories.
+  // 4. Custom fields formatting across all 4 Real Estate categories (canonical keys + aliases).
   const projectRows = buildCustomFieldDisplayRows(
     {
-      project_type: 'urban_area',
+      property_type: 'urban_area',
       legal_status: 'pink_book_ready',
-      land_area_ha: 271,
-      construction_density_pct: 22.5,
+      total_area_ha: 271,
+      building_density_pct: 22.5,
       management_fee_vnd_m2: 18000,
     },
     'real-estate-projects',
     'vi'
   );
   assert.equal(projectRows.length, 5);
-  assert.equal(projectRows[0]!.key, 'project_type');
+  assert.equal(projectRows[0]!.key, 'property_type');
   assert.equal(projectRows[0]!.value, 'Khu đô thị');
   assert.equal(projectRows[1]!.key, 'legal_status');
   assert.equal(projectRows[1]!.value, 'Đã có sổ hồng');
   assert.ok(projectRows[2]!.value.includes('ha'));
+  const fiftyYearRows = buildCustomFieldDisplayRows(
+    { legal_status: 'fifty_year_ownership' },
+    'real-estate-projects',
+    'vi'
+  );
+  assert.equal(fiftyYearRows[0]!.value, 'Sở hữu 50 năm');
 
   // 5. RelatedItemsFields & ReverseRelatedItemsSection & ProductCard(organization) SSR.
   for (const locale of ['vi', 'en', 'cs'] as const) {
     const messages = LOCALES[locale] as unknown as Record<string, unknown>;
+    const score45 = locale === 'cs' ? '4,5' : '4.5';
+    const score43 = locale === 'cs' ? '4,3' : '4.3';
+    const score44 = locale === 'cs' ? '4,4' : '4.4';
 
     const forwardHtml = renderToStaticMarkup(
       React.createElement(
@@ -156,21 +169,24 @@ async function main() {
               forward_label_vi: 'Chủ đầu tư',
               forward_label_en: 'Developer',
               is_clickable_field: true,
-              display_order: 10,
+              display_order: 1,
               role_label: null,
               phase_or_scope: null,
               is_primary: true,
               sort_order: 0,
+              confidence: 1,
               source_url: null,
-              target: {
+              item: {
                 id: '22222222-2222-4222-8222-222222222082',
+                item_key: 'real-estate-developers:vinhomes',
                 slug: 'vinhomes',
                 name: 'Vinhomes',
+                brand: 'Vinhomes',
                 category_slug: 'real-estate-developers',
                 category_name: 'Chủ đầu tư',
                 entity_type: 'organization',
                 thumbnail: null,
-                expert_rating: 9.0,
+                expert_rating: 4.5,
                 user_rating_weighted: 4.2,
                 rating_score: 4.3,
                 authentic_review_count: 40,
@@ -179,24 +195,27 @@ async function main() {
             {
               id: 'rel-2',
               relation_type: 'built_by',
-              forward_label_vi: 'Tổng thầu xây dựng',
-              forward_label_en: 'Main contractor',
+              forward_label_vi: 'Nhà thầu xây dựng',
+              forward_label_en: 'Contractor',
               is_clickable_field: true,
-              display_order: 20,
+              display_order: 2,
               role_label: 'Tổng thầu phần thân',
               phase_or_scope: 'Rainbow',
               is_primary: true,
               sort_order: 1,
+              confidence: 0.95,
               source_url: null,
-              target: {
+              item: {
                 id: '33333333-3333-4333-8333-333333332082',
+                item_key: 'real-estate-contractors:coteccons',
                 slug: 'coteccons',
                 name: 'Coteccons',
+                brand: 'Coteccons',
                 category_slug: 'real-estate-contractors',
                 category_name: 'Nhà thầu xây dựng',
                 entity_type: 'organization',
                 thumbnail: null,
-                expert_rating: 8.6,
+                expert_rating: 4.3,
                 user_rating_weighted: 4.1,
                 rating_score: 4.2,
                 authentic_review_count: 15,
@@ -210,12 +229,22 @@ async function main() {
     assert.ok(forwardHtml.includes('/real-estate-contractors/coteccons'));
     assert.ok(forwardHtml.includes('Vinhomes'));
     assert.ok(forwardHtml.includes('Coteccons'));
+    assert.ok(
+      forwardHtml.includes(score45),
+      `${locale}: RelatedItemsFields must preserve 0-5 expert_rating 4.5 without halving`
+    );
+    assert.ok(
+      forwardHtml.includes(score43),
+      `${locale}: RelatedItemsFields must preserve 0-5 expert_rating 4.3 without halving`
+    );
     assert.equal(
       forwardHtml.includes('/10'),
       false,
       `${locale}: RelatedItemsFields must never render /10 scores`
     );
 
+    // Multi-role reverse fixture: same project appears under developed_by AND managed_by ->
+    // portfolio KPI must deduplicate to 1 project and 22 reviews (not 2 projects / 44 reviews!).
     const reverseHtml = renderToStaticMarkup(
       React.createElement(
         Provider,
@@ -228,26 +257,60 @@ async function main() {
               id: 'rev-1',
               relation_type: 'developed_by',
               reverse_label_vi: 'Dự án đã phát triển',
-              reverse_label_en: 'Developed projects',
-              display_order: 10,
+              reverse_label_en: 'Developed Projects',
+              display_order: 1,
               role_label: null,
               phase_or_scope: 'Toàn khu',
               is_primary: true,
               sort_order: 0,
+              confidence: 1,
               source_url: null,
-              source: {
+              item: {
                 id: '11111111-1111-4111-8111-111111112082',
+                item_key: 'real-estate-projects:vinhomes-grand-park',
                 slug: 'vinhomes-grand-park',
                 name: 'Vinhomes Grand Park',
+                brand: 'Vinhomes',
                 category_slug: 'real-estate-projects',
                 category_name: 'Dự án bất động sản',
                 entity_type: 'place',
                 thumbnail: null,
-                expert_rating: 8.8,
+                expert_rating: 4.4,
                 user_rating_weighted: 4.1,
                 rating_score: 4.2,
                 authentic_review_count: 22,
-                custom_fields: { legal_status: 'pink_book_ready' },
+                min_price: 2_400_000_000,
+                max_price: 6_500_000_000,
+              },
+            },
+            {
+              id: 'rev-2',
+              relation_type: 'managed_by',
+              reverse_label_vi: 'Dự án đang quản lý',
+              reverse_label_en: 'Managed Projects',
+              display_order: 3,
+              role_label: 'Ban quản lý',
+              phase_or_scope: 'Toàn khu',
+              is_primary: true,
+              sort_order: 0,
+              confidence: 1,
+              source_url: null,
+              item: {
+                id: '11111111-1111-4111-8111-111111112082',
+                item_key: 'real-estate-projects:vinhomes-grand-park',
+                slug: 'vinhomes-grand-park',
+                name: 'Vinhomes Grand Park',
+                brand: 'Vinhomes',
+                category_slug: 'real-estate-projects',
+                category_name: 'Dự án bất động sản',
+                entity_type: 'place',
+                thumbnail: null,
+                expert_rating: 4.4,
+                user_rating_weighted: 4.1,
+                rating_score: 4.2,
+                authentic_review_count: 22,
+                min_price: 2_400_000_000,
+                max_price: 6_500_000_000,
               },
             },
           ],
@@ -255,11 +318,24 @@ async function main() {
             {
               relation_type: 'developed_by',
               reverse_label_vi: 'Dự án đã phát triển',
-              reverse_label_en: 'Developed projects',
-              item_count: 3,
-              avg_expert_rating: 8.8,
+              reverse_label_en: 'Developed Projects',
+              display_order: 1,
+              item_count: 1,
+              relation_count: 1,
+              avg_expert_rating: 4.4,
               avg_user_rating: 4.1,
-              total_authentic_reviews: 65,
+              total_authentic_reviews: 22,
+            },
+            {
+              relation_type: 'managed_by',
+              reverse_label_vi: 'Dự án đang quản lý',
+              reverse_label_en: 'Managed Projects',
+              display_order: 3,
+              item_count: 1,
+              relation_count: 1,
+              avg_expert_rating: 4.4,
+              avg_user_rating: 4.1,
+              total_authentic_reviews: 22,
             },
           ],
         })
@@ -269,6 +345,15 @@ async function main() {
       reverseHtml.includes('/real-estate-projects/vinhomes-grand-park')
     );
     assert.ok(reverseHtml.includes('Vinhomes Grand Park'));
+    assert.ok(
+      reverseHtml.includes(score44),
+      `${locale}: ReverseRelatedItemsSection must preserve 0-5 expert_rating 4.4 without halving`
+    );
+    assert.equal(
+      reverseHtml.includes('>44<'),
+      false,
+      `${locale}: multi-role KPI must deduplicate authentic_review_count (22, not 44)`
+    );
     assert.equal(
       reverseHtml.includes('/10'),
       false,
@@ -307,8 +392,48 @@ async function main() {
       false,
       `${locale}: Organization ProductCard must hide price history CTA`
     );
+    const watchlistShortLabel = (
+      LOCALES[locale] as { watchlist: { quickToggleShortUnwatched: string } }
+    ).watchlist.quickToggleShortUnwatched;
+    assert.equal(
+      orgCardHtml.includes(`<span>${watchlistShortLabel}</span>`),
+      false,
+      `${locale}: Organization ProductCard must omit price-drop watchlist toggle`
+    );
     assert.ok(orgCardHtml.includes('/real-estate-contractors/coteccons'));
   }
+
+  // 6. Sidebar relation filter helpers preserve 120-char slugs and uncheck UUIDs (P1-2).
+  const longSlug =
+    'cong-ty-co-phan-dau-tu-va-phat-trien-bat-dong-san-sai-gon-binh-duong-thu-duc-viet-nam-group';
+  assert.ok(longSlug.length > 64 && longSlug.length <= 120);
+  const devUuid = '22222222-2222-4222-8222-222222222082';
+  assert.deepEqual(sanitizeSidebarRelationValues(`${longSlug},${devUuid}`), [
+    longSlug,
+    devUuid,
+  ]);
+
+  const relParams = new URLSearchParams(
+    `rel_developed_by=${devUuid.toUpperCase()}`
+  );
+  applySidebarRelationToggle(relParams, 'rel_developed_by', longSlug, devUuid);
+  assert.equal(
+    relParams.get('rel_developed_by'),
+    null,
+    'clicking a target whose UUID is active in URL must uncheck it'
+  );
+  applySidebarRelationToggle(relParams, 'rel_developed_by', longSlug, devUuid);
+  assert.equal(
+    relParams.get('rel_developed_by'),
+    longSlug,
+    'checking a relation target with >64-char slug must preserve full slug up to 120 chars'
+  );
+  applySidebarRelationToggle(relParams, 'rel_developed_by', longSlug, devUuid);
+  assert.equal(
+    relParams.get('rel_developed_by'),
+    null,
+    'clicking the active long slug must uncheck it cleanly'
+  );
 
   console.warn('✅ Real Estate & Related Items web UI suite passed');
 }

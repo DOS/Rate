@@ -804,7 +804,7 @@ for (const slug of E5_PHASE2_ALL) {
   );
   assert.match(
     detailSource,
-    /\{!isOrganization && !isItemGroup && heroStats\.minPrice > 0 && \(\s*<PriceWatchButton/,
+    /\{!isOrganization &&\s+!isItemGroup &&\s+heroStats\.minPrice > 0 && \(\s*<PriceWatchButton/,
     'Hero actions must gate its PriceWatchButton on !isOrganization and !isItemGroup so no page renders duplicates'
   );
   for (const snippet of watchButtons) {

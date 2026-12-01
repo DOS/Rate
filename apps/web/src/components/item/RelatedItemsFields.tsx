@@ -10,12 +10,8 @@ import StarRating from '@/components/elementary/StarRating';
 import {
   isCanonicalCategorySlug,
   normalizeCompareFiveStarRating,
+  resolveCompareExpertRating10,
 } from '@/lib/rate-domain';
-
-function safeExpertScore10(raw: unknown): number | null {
-  const n = typeof raw === 'number' ? raw : Number(raw);
-  return Number.isFinite(n) && n > 0 && n <= 10 ? n : null;
-}
 
 export interface RelatedItemsFieldsProps {
   readonly forward: readonly ForwardItemRelation[];
@@ -24,11 +20,10 @@ export interface RelatedItemsFieldsProps {
 
 function targetHref(rel: ForwardItemRelation): string {
   const cat =
-    rel.target.category_slug &&
-    isCanonicalCategorySlug(rel.target.category_slug)
-      ? rel.target.category_slug
+    rel.item.category_slug && isCanonicalCategorySlug(rel.item.category_slug)
+      ? rel.item.category_slug
       : 'real-estate-developers';
-  return `/${cat}/${encodeURIComponent(rel.target.slug)}`;
+  return `/${cat}/${encodeURIComponent(rel.item.slug)}`;
 }
 
 function resolveRelationLabel(
@@ -103,11 +98,11 @@ export default function RelatedItemsFields({
                 <dd className="d-flex flex-wrap gap-2 mb-0">
                   {entries.map((rel) => {
                     const userStars = normalizeCompareFiveStarRating(
-                      rel.target.rating_score ?? rel.target.user_rating_weighted
+                      rel.item.rating_score ?? rel.item.user_rating_weighted
                     );
-                    const expertScore10 = safeExpertScore10(
-                      rel.target.expert_rating
-                    );
+                    const expertScore10 = resolveCompareExpertRating10({
+                      expert_rating: rel.item.expert_rating,
+                    });
                     const qualifier = [rel.role_label, rel.phase_or_scope]
                       .filter(Boolean)
                       .join(' - ');
@@ -125,7 +120,7 @@ export default function RelatedItemsFields({
                           fontSize: '0.85rem',
                         }}
                       >
-                        <span className="fw-semibold">{rel.target.name}</span>
+                        <span className="fw-semibold">{rel.item.name}</span>
                         {qualifier && (
                           <span
                             style={{
@@ -139,7 +134,7 @@ export default function RelatedItemsFields({
                         {userStars > 0 && (
                           <StarRating
                             value={userStars}
-                            count={rel.target.authentic_review_count}
+                            count={rel.item.authentic_review_count}
                             size="sm"
                           />
                         )}

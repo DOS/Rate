@@ -14,7 +14,11 @@ import {
   pointTokens,
   wordOverlap,
 } from '@repo/shared-data/rules';
-import { fetchAllRows, getRateClient } from '../../lib/rate-api';
+import {
+  RateDataUnavailableError,
+  fetchAllRows,
+  getRateClient,
+} from '../../lib/rate-api';
 import {
   isItemRelationsMissingSchemaError,
   sanitizeRelationUuid,
@@ -506,7 +510,7 @@ export async function getMasterProductPoints(
   );
 
   let parentItemId = sanitizeRelationUuid(itemId);
-  if (!parentItemId && productReviewRows.length === 0) {
+  if (!parentItemId) {
     const masterItemRow = await (
       supabase as unknown as {
         from: (t: string) => {
@@ -528,7 +532,14 @@ export async function getMasterProductPoints(
       .select('item_id')
       .eq('id', cleanId)
       .maybeSingle();
-    if (!masterItemRow.error && masterItemRow.data) {
+    if (masterItemRow.error) {
+      if (!isItemRelationsMissingSchemaError(masterItemRow.error)) {
+        throw new RateDataUnavailableError(
+          `product_points master item lookup for ${cleanId}`,
+          masterItemRow.error
+        );
+      }
+    } else if (masterItemRow.data) {
       parentItemId = sanitizeRelationUuid(masterItemRow.data.item_id);
     }
   }

@@ -549,6 +549,12 @@ export async function runProductPointsDisplaySuite(): Promise<void> {
           { status: 500, headers: { 'Content-Type': 'application/json' } }
         );
       }
+      if (reqUrl.includes('/rest/v1/master_products?')) {
+        return new Response(JSON.stringify({ item_id: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       const bodyRows = reqUrl.includes('/rest/v1/reviews?')
         ? stubPointReviews
         : mixedRows;
@@ -576,7 +582,7 @@ export async function runProductPointsDisplaySuite(): Promise<void> {
     assert.equal(fetchCount, 0);
 
     const serverData = await getMasterProductPoints(MASTER_ID, 'smartphones');
-    assert.equal(fetchCount, 2);
+    assert.equal(fetchCount, 3);
     assert.deepEqual(
       serverData.rows.map((r) => r.id),
       ['ai-pro', 'ai-con']
@@ -697,6 +703,12 @@ export async function runProductPointsDisplaySuite(): Promise<void> {
           : input instanceof URL
             ? input.href
             : input.url;
+      if (reqUrl.includes('/rest/v1/master_products?')) {
+        return new Response(JSON.stringify({ item_id: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       const rowsOut = reqUrl.includes('/rest/v1/reviews?')
         ? largeReviewRows
         : conflictStoredRows;

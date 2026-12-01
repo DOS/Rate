@@ -20,8 +20,10 @@ import {
   RATING_FILTER_OPTIONS,
 } from '@/lib/category-filters';
 import {
+  applySidebarRelationToggle,
   resolveSidebarBrandHeaderKey,
   resolveSidebarKeywordHeaderKey,
+  sanitizeSidebarRelationValues,
 } from '@/lib/sidebar-copy';
 import {
   isCanonicalCategorySlug,
@@ -158,6 +160,8 @@ export function sanitizeSidebarPriceMillion(
   if (!Number.isFinite(million) || million <= 0) return safeFallback;
   return Math.min(safeMax, Math.max(safeMin, million));
 }
+
+export { applySidebarRelationToggle, sanitizeSidebarRelationValues };
 
 export function sanitizeSidebarKeyword(value: unknown): string {
   if (typeof value !== 'string') return '';
@@ -360,6 +364,16 @@ export default function ListSidebarOne({
       } else {
         params.delete(paramKey);
       }
+    });
+  };
+
+  const toggleRelationFilter = (
+    paramKey: string,
+    targetSlug: string,
+    targetItemId: string
+  ) => {
+    updateUrlParams((params) => {
+      applySidebarRelationToggle(params, paramKey, targetSlug, targetItemId);
     });
   };
 
@@ -674,7 +688,7 @@ export default function ListSidebarOne({
                     const paramKey = relationFilterParamName(
                       facet.relation_type
                     );
-                    const activeValues = sanitizeSidebarBrands(
+                    const activeValues = sanitizeSidebarRelationValues(
                       searchParams?.get(paramKey)
                     );
                     const headingKey = `sidebar.rel_${facet.relation_type}`;
@@ -702,13 +716,14 @@ export default function ListSidebarOne({
                                   (v) =>
                                     v.toLowerCase() ===
                                       target.slug.toLowerCase() ||
-                                    v.toLowerCase() === target.id.toLowerCase()
+                                    v.toLowerCase() ===
+                                      target.item_id.toLowerCase()
                                 );
                                 const inputId = `${paramKey}-${target.slug}`;
                                 return (
                                   <div
                                     className="form-checks flex-fill"
-                                    key={target.id}
+                                    key={target.item_id}
                                   >
                                     <input
                                       type="checkbox"
@@ -716,7 +731,11 @@ export default function ListSidebarOne({
                                       id={inputId}
                                       checked={checked}
                                       onChange={() =>
-                                        toggleMultiString(paramKey, target.slug)
+                                        toggleRelationFilter(
+                                          paramKey,
+                                          target.slug,
+                                          target.item_id
+                                        )
                                       }
                                     />
                                     <label
@@ -724,8 +743,8 @@ export default function ListSidebarOne({
                                       htmlFor={inputId}
                                     >
                                       {target.name}
-                                      {target.item_count > 0
-                                        ? ` (${target.item_count})`
+                                      {target.count > 0
+                                        ? ` (${target.count})`
                                         : ''}
                                     </label>
                                   </div>

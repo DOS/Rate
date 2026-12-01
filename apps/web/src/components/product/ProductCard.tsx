@@ -212,6 +212,7 @@ export default function ProductCard({
         <div className="rate-product-card-actions">
           <CompareQuickToggle
             compact
+            includeWatchlist={!isOrganization}
             item={{
               slug: safeSlug,
               name,

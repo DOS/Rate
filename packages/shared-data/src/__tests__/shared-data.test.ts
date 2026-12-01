@@ -5032,11 +5032,11 @@ function main(): void {
   );
   testRelatedItemsAndRealEstateReadiness();
   console.log(
-    '  ✅ [21/21] Related Items, organization entity_type, and 4 Real Estate categories criteria v8 (DOS/Rate#2082) verified'
+    '  ✅ [21/22] Related Items, organization entity_type, and 4 Real Estate categories criteria v8 (DOS/Rate#2082) verified'
   );
   testElectronicsCriteriaV7();
   console.log(
-    '  ✅ [21/21] Electronics criteria v7 from common review-site criteria, versioned lookup for older reviews (DOS/Rate#2065) verified'
+    '  ✅ [22/22] Electronics criteria v7 from common review-site criteria, versioned lookup for older reviews (DOS/Rate#2065) verified'
   );
   console.log('🎉 All @repo/shared-data tests passed!');
 }
@@ -5662,7 +5662,45 @@ function testRelatedItemsAndRealEstateReadiness(): void {
   );
   assert.equal(
     rules.getRelationTypeLabel('built_by', 'reverse', 'en'),
-    'Constructed projects'
+    'Constructed Projects'
+  );
+  assert.deepEqual(
+    rules.RELATION_TYPE_CODES.map(
+      (code) => rules.RELATION_TYPES_CATALOG[code].displayOrder
+    ),
+    [1, 2, 3, 4, 5, 6]
+  );
+  assert.deepEqual(
+    [...rules.RELATION_TYPES_CATALOG.issued_by.allowedTargetCategories],
+    ['banks']
+  );
+  assert.deepEqual(
+    [...rules.REAL_ESTATE_LEGAL_STATUS_CODES],
+    [
+      'pink_book_ready',
+      'pink_book_in_progress',
+      'spa_signed',
+      'construction_permit',
+      'in_review',
+      'fifty_year_ownership',
+    ]
+  );
+  assert.deepEqual(
+    [...rules.REAL_ESTATE_CUSTOM_FIELD_KEYS['real-estate-projects']],
+    [
+      'property_type',
+      'legal_status',
+      'legal_verified_at',
+      'total_area_ha',
+      'building_density_pct',
+      'total_towers',
+      'total_units',
+      'handover_year',
+      'management_fee_vnd_m2',
+      'parking_ratio',
+      'reference_price_m2_range',
+      'official_website',
+    ]
   );
   assert.equal(
     rules.getRelationTypeLabel('managed_by', 'forward', 'cs'),

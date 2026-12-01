@@ -615,26 +615,30 @@ const REAL_ESTATE_LEGAL_STATUS_ENUM: Readonly<Record<string, LocalizedText>> = {
     en: 'Legal review in progress',
     cs: 'Právní schvalování',
   },
+  fifty_year_ownership: {
+    vi: 'Sở hữu 50 năm',
+    en: '50-year ownership',
+    cs: 'Vlastnictví na 50 let',
+  },
 };
 
-const REAL_ESTATE_OWNERSHIP_TYPE_ENUM: Readonly<Record<string, LocalizedText>> =
-  {
-    long_term: {
-      vi: 'Sở hữu lâu dài',
-      en: 'Long-term freehold',
-      cs: 'Trvalé vlastnictví',
-    },
-    '50_years': {
-      vi: 'Sở hữu 50 năm',
-      en: '50-year leasehold',
-      cs: 'Nájem na 50 let',
-    },
-    mixed: {
-      vi: 'Lâu dài / 50 năm theo phân khu',
-      en: 'Mixed tenure',
-      cs: 'Kombinované vlastnictví',
-    },
-  };
+const REAL_ESTATE_ORIGIN_TYPE_ENUM: Readonly<Record<string, LocalizedText>> = {
+  domestic: {
+    vi: 'Trong nước',
+    en: 'Domestic',
+    cs: 'Domácí',
+  },
+  foreign: {
+    vi: 'Nước ngoài',
+    en: 'Foreign',
+    cs: 'Zahraniční',
+  },
+  joint_venture: {
+    vi: 'Liên doanh',
+    en: 'Joint venture',
+    cs: 'Společný podnik',
+  },
+};
 
 const REAL_ESTATE_CAPACITY_GRADE_ENUM: Readonly<Record<string, LocalizedText>> =
   {
@@ -844,39 +848,43 @@ export const CATEGORY_CUSTOM_FIELD_ORDER: Readonly<
     'billing_cycle',
   ],
   'real-estate-projects': [
-    'project_type',
+    'property_type',
     'legal_status',
-    'ownership_type',
-    'land_area_ha',
-    'construction_density_pct',
+    'legal_verified_at',
+    'total_area_ha',
+    'building_density_pct',
+    'total_towers',
     'total_units',
-    'building_count',
     'handover_year',
     'management_fee_vnd_m2',
-    'unit_area_range_m2',
+    'parking_ratio',
+    'reference_price_m2_range',
+    'official_website',
   ],
   'real-estate-developers': [
     'founded_year',
     'headquarters',
     'stock_ticker',
-    'primary_segments',
+    'origin_type',
+    'primary_segment',
     'delivered_projects_count',
     'official_website',
   ],
   'real-estate-contractors': [
-    'founded_year',
-    'headquarters',
-    'stock_ticker',
+    'specialty',
     'capacity_grade',
-    'specialty_scope',
-    'completed_projects_count',
+    'founded_year',
+    'stock_ticker',
+    'certifications',
     'official_website',
   ],
   'property-management': [
-    'founded_year',
-    'headquarters',
-    'operation_standard',
+    'operating_standard',
+    'active_since_vn',
     'managed_projects_count',
+    'management_fee_range_vnd_m2',
+    'has_resident_app',
+    'building_certifications',
     'official_website',
   ],
   cosmetics: [
@@ -1628,11 +1636,11 @@ export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
     },
 
     // Real Estate Projects & Organizations (DOS/Rate#2082)
-    project_type: {
+    property_type: {
       labels: {
         vi: 'Loại hình dự án',
-        en: 'Project type',
-        cs: 'Typ projektu',
+        en: 'Property type',
+        cs: 'Typ nemovitosti',
       },
       kind: 'enum',
       enumMap: REAL_ESTATE_PROJECT_TYPE_ENUM,
@@ -1646,16 +1654,15 @@ export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
       kind: 'enum',
       enumMap: REAL_ESTATE_LEGAL_STATUS_ENUM,
     },
-    ownership_type: {
+    legal_verified_at: {
       labels: {
-        vi: 'Hình thức sở hữu',
-        en: 'Ownership tenure',
-        cs: 'Typ vlastnictví',
+        vi: 'Cập nhật pháp lý',
+        en: 'Legal verification date',
+        cs: 'Datum ověření právního stavu',
       },
-      kind: 'enum',
-      enumMap: REAL_ESTATE_OWNERSHIP_TYPE_ENUM,
+      kind: 'text',
     },
-    land_area_ha: {
+    total_area_ha: {
       labels: {
         vi: 'Tổng diện tích khu đất',
         en: 'Total land area',
@@ -1664,7 +1671,7 @@ export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
       kind: 'number',
       unit: 'ha',
     },
-    construction_density_pct: {
+    building_density_pct: {
       labels: {
         vi: 'Mật độ xây dựng',
         en: 'Building density',
@@ -1673,19 +1680,19 @@ export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
       kind: 'percent',
       higherIsBetter: false,
     },
+    total_towers: {
+      labels: {
+        vi: 'Số tòa tháp / phân khu',
+        en: 'Total towers',
+        cs: 'Počet věží / budov',
+      },
+      kind: 'number',
+    },
     total_units: {
       labels: {
         vi: 'Quy mô căn hộ / sản phẩm',
         en: 'Total units',
         cs: 'Celkový počet jednotek',
-      },
-      kind: 'number',
-    },
-    building_count: {
-      labels: {
-        vi: 'Số tòa tháp / phân khu',
-        en: 'Buildings / towers',
-        cs: 'Počet budov / věží',
       },
       kind: 'number',
     },
@@ -1711,11 +1718,19 @@ export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
       },
       higherIsBetter: false,
     },
-    unit_area_range_m2: {
+    parking_ratio: {
       labels: {
-        vi: 'Diện tích căn hộ',
-        en: 'Unit floor area',
-        cs: 'Plocha jednotek',
+        vi: 'Tỷ lệ chỗ đỗ xe',
+        en: 'Parking ratio',
+        cs: 'Poměr parkovacích míst',
+      },
+      kind: 'text',
+    },
+    reference_price_m2_range: {
+      labels: {
+        vi: 'Khoảng giá tham khảo / m²',
+        en: 'Reference price per m²',
+        cs: 'Orientační cena za m²',
       },
       kind: 'text',
     },
@@ -1743,11 +1758,20 @@ export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
       },
       kind: 'text',
     },
-    primary_segments: {
+    origin_type: {
+      labels: {
+        vi: 'Nguồn gốc doanh nghiệp',
+        en: 'Company origin',
+        cs: 'Původ společnosti',
+      },
+      kind: 'enum',
+      enumMap: REAL_ESTATE_ORIGIN_TYPE_ENUM,
+    },
+    primary_segment: {
       labels: {
         vi: 'Phân khúc chủ lực',
-        en: 'Primary segments',
-        cs: 'Hlavní segmenty',
+        en: 'Primary segment',
+        cs: 'Hlavní segment',
       },
       kind: 'list',
     },
@@ -1760,6 +1784,14 @@ export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
       kind: 'number',
       higherIsBetter: true,
     },
+    specialty: {
+      labels: {
+        vi: 'Hạng mục thi công chính',
+        en: 'Specialty',
+        cs: 'Specializace stavby',
+      },
+      kind: 'list',
+    },
     capacity_grade: {
       labels: {
         vi: 'Chứng chỉ năng lực xây dựng',
@@ -1769,31 +1801,30 @@ export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
       kind: 'enum',
       enumMap: REAL_ESTATE_CAPACITY_GRADE_ENUM,
     },
-    specialty_scope: {
+    certifications: {
       labels: {
-        vi: 'Hạng mục thi công chính',
-        en: 'Specialty scope',
-        cs: 'Specializace stavby',
+        vi: 'Chứng chỉ chuyên môn',
+        en: 'Certifications',
+        cs: 'Certifikace',
       },
       kind: 'list',
     },
-    completed_projects_count: {
-      labels: {
-        vi: 'Số công trình hoàn thành',
-        en: 'Completed projects',
-        cs: 'Dokončené stavby',
-      },
-      kind: 'number',
-      higherIsBetter: true,
-    },
-    operation_standard: {
+    operating_standard: {
       labels: {
         vi: 'Tiêu chuẩn vận hành',
-        en: 'Operation standard',
+        en: 'Operating standard',
         cs: 'Standard správy',
       },
       kind: 'enum',
       enumMap: REAL_ESTATE_OPERATION_STANDARD_ENUM,
+    },
+    active_since_vn: {
+      labels: {
+        vi: 'Hoạt động tại Việt Nam từ',
+        en: 'Active in Vietnam since',
+        cs: 'Působí ve Vietnamu od',
+      },
+      kind: 'text',
     },
     managed_projects_count: {
       labels: {
@@ -1803,6 +1834,31 @@ export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
       },
       kind: 'number',
       higherIsBetter: true,
+    },
+    management_fee_range_vnd_m2: {
+      labels: {
+        vi: 'Khung phí quản lý tham khảo',
+        en: 'Management fee range',
+        cs: 'Rozpětí poplatku za správu',
+      },
+      kind: 'text',
+    },
+    has_resident_app: {
+      labels: {
+        vi: 'Ứng dụng cư dân',
+        en: 'Resident mobile app',
+        cs: 'Aplikace pro obyvatele',
+      },
+      kind: 'boolean',
+      boolLabels: YES_NO_LABELS,
+    },
+    building_certifications: {
+      labels: {
+        vi: 'Chứng nhận quản lý tòa nhà',
+        en: 'Building certifications',
+        cs: 'Certifikace správy budov',
+      },
+      kind: 'list',
     },
     official_website: {
       labels: {
@@ -2031,6 +2087,13 @@ const CUSTOM_FIELD_KEY_ALIASES: Readonly<Record<string, string>> = {
   fridge_style: 'door_style',
   coverage_m2: 'room_area_m2',
   hepa_grade: 'filter_grades',
+  project_type: 'property_type',
+  land_area_ha: 'total_area_ha',
+  construction_density_pct: 'building_density_pct',
+  building_count: 'total_towers',
+  primary_segments: 'primary_segment',
+  specialty_scope: 'specialty',
+  operation_standard: 'operating_standard',
 };
 
 function canonicalAliasKey(key: string): string {

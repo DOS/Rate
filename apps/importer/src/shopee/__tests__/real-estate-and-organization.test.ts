@@ -143,7 +143,7 @@ describe('Real Estate categories & organization entity_type (DOS/Rate#2082)', ()
         explicitSortOrder: 20,
         metadata: {
           custom_fields: {
-            legal_status: 'so_hong_lau_dai',
+            legal_status: 'pink_book_ready',
             total_area_ha: 271,
           },
         },
@@ -161,7 +161,7 @@ describe('Real Estate categories & organization entity_type (DOS/Rate#2082)', ()
     assert.equal(candidate.ram_gb, null);
     assert.equal(candidate.storage_gb, null);
     assert.deepEqual(candidate.specifications.custom_fields, {
-      legal_status: 'so_hong_lau_dai',
+      legal_status: 'pink_book_ready',
       total_area_ha: 271,
     });
   });

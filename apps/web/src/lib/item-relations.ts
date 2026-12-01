@@ -147,7 +147,19 @@ function parseNonNegativeInt(raw: unknown, fallback = 0): number {
 
 function parseOptionalRating(raw: unknown): number | null {
   const n = parseNullableNumber(raw);
-  if (n === null || n <= 0 || n > 10) return null;
+  if (n === null || n <= 0 || n > 5) return null;
+  return n;
+}
+
+function parseOptionalConfidence(raw: unknown): number | null {
+  const n = parseNullableNumber(raw);
+  if (n === null || n < 0 || n > 1) return null;
+  return n;
+}
+
+function parseOptionalPrice(raw: unknown): number | null {
+  const n = parseNullableNumber(raw);
+  if (n === null || n <= 0) return null;
   return n;
 }
 
@@ -159,11 +171,6 @@ function parseEntityType(raw: unknown): EntityType {
   return 'product';
 }
 
-function parseCustomFields(raw: unknown): Record<string, unknown> | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  return raw as Record<string, unknown>;
-}
-
 function normalizeTargetSummary(raw: unknown): RelatedItemTargetSummary | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
@@ -171,13 +178,17 @@ function normalizeTargetSummary(raw: unknown): RelatedItemTargetSummary | null {
   const slug = sanitizeRelationSlug(r.slug);
   const name = cleanText(r.name, 200);
   if (!id || !slug || !name) return null;
+  const itemKey = cleanText(r.item_key, 200) || null;
+  const brand = cleanText(r.brand, 120) || null;
   const categorySlug = sanitizeRelationCategorySlug(r.category_slug) || null;
   const categoryName = cleanText(r.category_name, 120) || null;
   const thumbnail = sanitizeRelationSourceUrl(r.thumbnail);
   return {
     id,
+    item_key: itemKey,
     slug,
     name,
+    brand,
     category_slug: categorySlug,
     category_name: categoryName,
     entity_type: parseEntityType(r.entity_type),
@@ -195,12 +206,14 @@ function normalizeSourceSummary(raw: unknown): RelatedItemSourceSummary | null {
   const r = raw as Record<string, unknown>;
   return {
     ...base,
-    custom_fields: parseCustomFields(r.custom_fields),
+    min_price: parseOptionalPrice(r.min_price),
+    max_price: parseOptionalPrice(r.max_price),
   };
 }
 
 /**
- * Validates and normalizes the JSONB response of `rate.get_item_relations(uuid)`.
+ * Validates and normalizes the JSONB response of `rate.get_item_relations(uuid)`
+ * matching `DOS/DOS.Me#2075` 1:1.
  */
 export function normalizeItemRelationsPayload(
   raw: unknown
@@ -220,10 +233,14 @@ export function normalizeItemRelationsPayload(
     const e = entry as Record<string, unknown>;
     const relType = e.relation_type;
     if (!isRelationTypeCode(relType)) continue;
-    const target = normalizeTargetSummary(e.target);
-    if (!target) continue;
-    const id = sanitizeRelationUuid(e.id) || `${relType}:${target.id}`;
-    const dedupKey = `${relType}:${target.id}:${cleanText(e.phase_or_scope, 80)}`;
+    const item = normalizeTargetSummary(e.item);
+    if (!item) continue;
+    const rawId = sanitizeRelationUuid(e.id);
+    const roleLabel = cleanText(e.role_label, 120) || null;
+    const phaseOrScope = cleanText(e.phase_or_scope, 120) || null;
+    const id = rawId || `${relType}:${item.id}`;
+    const dedupKey =
+      rawId || `${relType}:${item.id}:${roleLabel ?? ''}:${phaseOrScope ?? ''}`;
     if (seenForward.has(dedupKey)) continue;
     seenForward.add(dedupKey);
     const meta = RELATION_TYPES_CATALOG[relType];
@@ -239,12 +256,13 @@ export function normalizeItemRelationsPayload(
           ? e.is_clickable_field
           : meta.isClickableField,
       display_order: parseNonNegativeInt(e.display_order, meta.displayOrder),
-      role_label: cleanText(e.role_label, 120) || null,
-      phase_or_scope: cleanText(e.phase_or_scope, 120) || null,
+      role_label: roleLabel,
+      phase_or_scope: phaseOrScope,
       is_primary: Boolean(e.is_primary),
       sort_order: parseNonNegativeInt(e.sort_order, 0),
+      confidence: parseOptionalConfidence(e.confidence),
       source_url: sanitizeRelationSourceUrl(e.source_url),
-      target,
+      item,
     });
   }
   forward.sort(
@@ -252,7 +270,7 @@ export function normalizeItemRelationsPayload(
       a.display_order - b.display_order ||
       Number(b.is_primary) - Number(a.is_primary) ||
       a.sort_order - b.sort_order ||
-      a.target.name.localeCompare(b.target.name)
+      a.item.name.localeCompare(b.item.name)
   );
 
   const reverse: ReverseItemRelation[] = [];
@@ -262,10 +280,14 @@ export function normalizeItemRelationsPayload(
     const e = entry as Record<string, unknown>;
     const relType = e.relation_type;
     if (!isRelationTypeCode(relType)) continue;
-    const source = normalizeSourceSummary(e.source);
-    if (!source) continue;
-    const id = sanitizeRelationUuid(e.id) || `${relType}:${source.id}`;
-    const dedupKey = `${relType}:${source.id}:${cleanText(e.phase_or_scope, 80)}`;
+    const item = normalizeSourceSummary(e.item);
+    if (!item) continue;
+    const rawId = sanitizeRelationUuid(e.id);
+    const roleLabel = cleanText(e.role_label, 120) || null;
+    const phaseOrScope = cleanText(e.phase_or_scope, 120) || null;
+    const id = rawId || `${relType}:${item.id}`;
+    const dedupKey =
+      rawId || `${relType}:${item.id}:${roleLabel ?? ''}:${phaseOrScope ?? ''}`;
     if (seenReverse.has(dedupKey)) continue;
     seenReverse.add(dedupKey);
     const meta = RELATION_TYPES_CATALOG[relType];
@@ -277,12 +299,13 @@ export function normalizeItemRelationsPayload(
       reverse_label_en:
         cleanText(e.reverse_label_en, 100) || meta.reverseLabel.en,
       display_order: parseNonNegativeInt(e.display_order, meta.displayOrder),
-      role_label: cleanText(e.role_label, 120) || null,
-      phase_or_scope: cleanText(e.phase_or_scope, 120) || null,
+      role_label: roleLabel,
+      phase_or_scope: phaseOrScope,
       is_primary: Boolean(e.is_primary),
       sort_order: parseNonNegativeInt(e.sort_order, 0),
+      confidence: parseOptionalConfidence(e.confidence),
       source_url: sanitizeRelationSourceUrl(e.source_url),
-      source,
+      item,
     });
   }
   reverse.sort(
@@ -290,8 +313,15 @@ export function normalizeItemRelationsPayload(
       a.display_order - b.display_order ||
       Number(b.is_primary) - Number(a.is_primary) ||
       a.sort_order - b.sort_order ||
-      (b.source.rating_score ?? 0) - (a.source.rating_score ?? 0) ||
-      a.source.name.localeCompare(b.source.name)
+      (b.item.expert_rating ??
+        b.item.rating_score ??
+        b.item.user_rating_weighted ??
+        0) -
+        (a.item.expert_rating ??
+          a.item.rating_score ??
+          a.item.user_rating_weighted ??
+          0) ||
+      a.item.name.localeCompare(b.item.name)
   );
 
   const reverseStats: ReverseItemRelationStats[] = [];
@@ -305,13 +335,16 @@ export function normalizeItemRelationsPayload(
     if (itemCount <= 0) continue;
     seenStats.add(relType);
     const meta = RELATION_TYPES_CATALOG[relType];
+    const relationCount = parseNonNegativeInt(e.relation_count, itemCount);
     reverseStats.push({
       relation_type: relType,
       reverse_label_vi:
         cleanText(e.reverse_label_vi, 100) || meta.reverseLabel.vi,
       reverse_label_en:
         cleanText(e.reverse_label_en, 100) || meta.reverseLabel.en,
+      display_order: parseNonNegativeInt(e.display_order, meta.displayOrder),
       item_count: itemCount,
+      relation_count: relationCount > 0 ? relationCount : itemCount,
       avg_expert_rating: parseOptionalRating(e.avg_expert_rating),
       avg_user_rating: parseOptionalRating(e.avg_user_rating),
       total_authentic_reviews: parseNonNegativeInt(
@@ -322,8 +355,9 @@ export function normalizeItemRelationsPayload(
   }
   reverseStats.sort(
     (a, b) =>
+      a.display_order - b.display_order ||
       (getRelationTypeDefinition(a.relation_type)?.displayOrder ?? 999) -
-      (getRelationTypeDefinition(b.relation_type)?.displayOrder ?? 999)
+        (getRelationTypeDefinition(b.relation_type)?.displayOrder ?? 999)
   );
 
   return {
@@ -334,7 +368,8 @@ export function normalizeItemRelationsPayload(
 }
 
 /**
- * Validates and normalizes the JSONB response of `rate.get_category_relation_facets(text)`.
+ * Validates and normalizes the JSONB response of `rate.get_category_relation_facets(text)`
+ * matching `DOS/DOS.Me#2075` 1:1.
  */
 export function normalizeCategoryRelationFacets(
   raw: unknown
@@ -354,28 +389,27 @@ export function normalizeCategoryRelationFacets(
     for (const tRaw of rawTargets) {
       if (!tRaw || typeof tRaw !== 'object' || Array.isArray(tRaw)) continue;
       const t = tRaw as Record<string, unknown>;
-      const id = sanitizeRelationUuid(t.id);
+      const itemId = sanitizeRelationUuid(t.item_id);
       const slug = sanitizeRelationSlug(t.slug);
       const name = cleanText(t.name, 160);
-      const itemCount = parseNonNegativeInt(t.item_count, 0);
-      if (!id || !slug || !name || itemCount <= 0 || seenTargets.has(id)) {
+      const count = parseNonNegativeInt(t.count, 0);
+      if (!itemId || !slug || !name || count <= 0 || seenTargets.has(itemId)) {
         continue;
       }
-      seenTargets.add(id);
+      seenTargets.add(itemId);
       targets.push({
-        id,
+        item_id: itemId,
         slug,
         name,
         category_slug: sanitizeRelationCategorySlug(t.category_slug) || null,
         expert_rating: parseOptionalRating(t.expert_rating),
-        item_count: itemCount,
+        rating_score: parseOptionalRating(t.rating_score),
+        count,
       });
     }
     if (targets.length === 0) continue;
     seenTypes.add(relType);
-    targets.sort(
-      (a, b) => b.item_count - a.item_count || a.name.localeCompare(b.name)
-    );
+    targets.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
     const meta = RELATION_TYPES_CATALOG[relType];
     out.push({
       relation_type: relType,

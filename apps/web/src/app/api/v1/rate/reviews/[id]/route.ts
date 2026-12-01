@@ -408,8 +408,15 @@ export async function PATCH(
 
     const record = rpcData as Record<string, unknown>;
     const masterId = parseUuidParam(record.master_product_id);
-    if (masterId) {
-      await revalidateSubmittedReview(auth.rateClient, auth.userId, masterId);
+    const itemId = parseUuidParam(record.item_id);
+    if (masterId || itemId) {
+      await revalidateSubmittedReview(
+        auth.rateClient,
+        auth.userId,
+        masterId,
+        undefined,
+        itemId
+      );
     }
 
     const review = buildReviewItemFromMutationRecord(record, {
@@ -530,8 +537,15 @@ export async function DELETE(
         ? (rpcData as Record<string, unknown>)
         : {};
     const masterId = parseUuidParam(record.master_product_id);
-    if (masterId) {
-      await revalidateSubmittedReview(auth.rateClient, auth.userId, masterId);
+    const itemId = parseUuidParam(record.item_id);
+    if (masterId || itemId) {
+      await revalidateSubmittedReview(
+        auth.rateClient,
+        auth.userId,
+        masterId,
+        undefined,
+        itemId
+      );
     }
 
     return NextResponse.json(

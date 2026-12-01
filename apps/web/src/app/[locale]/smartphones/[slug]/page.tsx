@@ -75,16 +75,19 @@ import {
   BsBank,
   BsBoxSeam,
   BsBuilding,
+  BsBuildings,
   BsCamera,
   BsCapsule,
   BsCardChecklist,
   BsCheckCircleFill,
+  BsClipboardCheck,
   BsCreditCard2Front,
   BsCupHot,
   BsDisplay,
   BsDroplet,
   BsEarbuds,
   BsForkKnife,
+  BsHammer,
   BsHeartPulse,
   BsHouseHeart,
   BsHospital,
@@ -1454,6 +1457,28 @@ export async function ProductDetailView({
       </div>
     ) : null;
 
+  // Hoist spec/custom-field group counts so the hero jump nav (#specs-section)
+  // and the specs card share the exact same visibility condition (#2082).
+  const specUi = getSpecUiDictionary(locale);
+  const specGroups = buildProductSpecGroups({
+    specs,
+    keySpecs,
+    product,
+    template: specTemplate,
+    ui: specUi,
+    locale,
+  });
+  const customFieldRows = buildCustomFieldDisplayRows(
+    specs?.custom_fields,
+    categorySlug,
+    locale
+  );
+  const hasCustomFields = customFieldRows.length > 0;
+  const totalSpecGroups = specGroups.length + (hasCustomFields ? 1 : 0);
+  const uniqueReversePortfolioCount = new Set(
+    itemRelations.reverse.map((rel) => rel.item.id)
+  ).size;
+
   return (
     <ClientMessages scope="productDetail">
       <PageShell
@@ -1784,19 +1809,22 @@ export async function ProductDetailView({
                 aria-label={t('jumpNavAria')}
                 data-testid="pdv-jump-nav"
               >
-                {(!isPlace || showPlaceDetails) && (
-                  <NavTabLink
-                    href={isPlace ? '#place-details-section' : '#specs-section'}
-                  >
-                    {isOrganization
-                      ? t('jumpNavOrgProfile')
-                      : t('jumpNavSpecs')}
-                  </NavTabLink>
-                )}
-                {itemRelations.reverse.length > 0 && (
+                {(!isPlace || showPlaceDetails) &&
+                  (!isOrganization || totalSpecGroups > 0) && (
+                    <NavTabLink
+                      href={
+                        isPlace ? '#place-details-section' : '#specs-section'
+                      }
+                    >
+                      {isOrganization
+                        ? t('jumpNavOrgProfile')
+                        : t('jumpNavSpecs')}
+                    </NavTabLink>
+                  )}
+                {uniqueReversePortfolioCount > 0 && (
                   <NavTabLink href="#related-portfolio-section">
                     {t('jumpNavRelatedPortfolio', {
-                      count: itemRelations.reverse.length,
+                      count: uniqueReversePortfolioCount,
                     })}
                   </NavTabLink>
                 )}
@@ -2061,25 +2089,6 @@ export async function ProductDetailView({
           last (DOS/Rate#1530). The price strip above keeps the best price in
           the first screen. */}
           {(() => {
-            const specUi = getSpecUiDictionary(locale);
-            // Rows with no value and groups with no row are left out
-            // (DOS/Rate#1186).
-            const specGroups = buildProductSpecGroups({
-              specs,
-              keySpecs,
-              product,
-              template: specTemplate,
-              ui: specUi,
-              locale,
-            });
-            const customFieldRows = buildCustomFieldDisplayRows(
-              specs?.custom_fields,
-              categorySlug,
-              locale
-            );
-            const hasCustomFields = customFieldRows.length > 0;
-            const totalSpecGroups =
-              specGroups.length + (hasCustomFields ? 1 : 0);
             if (isNonRetailEntity && totalSpecGroups === 0) {
               return null;
             }
@@ -2232,6 +2241,10 @@ export async function ProductDetailView({
               productPoints={productPointsData.rows}
               productPointsReviewCount={productPointsData.reviewCount}
               radarSignal={radarSignal}
+              useReviewFormV2={
+                isNonRetailEntity ||
+                (offers.length === 0 && heroStats.minPrice <= 0)
+              }
             />
           </div>
 
@@ -2338,10 +2351,12 @@ export async function ProductDetailView({
                   </h3>
                 </div>
                 <div className="d-flex flex-wrap gap-2">
-                  <Button variant="outline" size="sm" asChild>
-                    <Link href="/deals">{t('dealHub10PlatformsBtn')}</Link>
-                  </Button>
-                  {comboCartHref && (
+                  {!isNonRetailEntity && (
+                    <Button variant="outline" size="sm" asChild>
+                      <Link href="/deals">{t('dealHub10PlatformsBtn')}</Link>
+                    </Button>
+                  )}
+                  {!isNonRetailEntity && comboCartHref && (
                     <Button variant="outline-success" size="sm" asChild>
                       <Link
                         href={comboCartHref}
@@ -2515,6 +2530,14 @@ export async function ProductDetailView({
                                     return <BsCamera {...iconProps} />;
                                   case 'vps-hosting':
                                     return <BsServer {...iconProps} />;
+                                  case 'real-estate-projects':
+                                    return <BsBuildings {...iconProps} />;
+                                  case 'real-estate-developers':
+                                    return <BsBuilding {...iconProps} />;
+                                  case 'real-estate-contractors':
+                                    return <BsHammer {...iconProps} />;
+                                  case 'property-management':
+                                    return <BsClipboardCheck {...iconProps} />;
                                   default:
                                     return <BsPhone {...iconProps} />;
                                 }
@@ -2557,11 +2580,11 @@ export async function ProductDetailView({
                                     }
                                   )}
                                 </span>
-                              ) : (
+                              ) : !isOrganization ? (
                                 <span className="text-muted small">
                                   {t('peerNoPrice')}
                                 </span>
-                              )}
+                              ) : null}
                               {priceDelta !== 0 && (
                                 <Badge
                                   variant={

@@ -9,32 +9,23 @@ import { IntentLink } from '@/components/elementary/IntentLink';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
-import { formatCustomFieldEntry } from '@/lib/custom-fields-display';
 import { formatNumber } from '@/lib/locale-format';
 import {
   isCanonicalCategorySlug,
   normalizeCompareFiveStarRating,
+  resolveCompareExpertRating10,
 } from '@/lib/rate-domain';
 
-function safeExpertScore10(raw: unknown): number | null {
-  const n = typeof raw === 'number' ? raw : Number(raw);
-  return Number.isFinite(n) && n > 0 && n <= 10 ? n : null;
-}
-
-function weightedAverage(
-  stats: readonly ReverseItemRelationStats[],
-  pick: (stat: ReverseItemRelationStats) => number | null
-): number | null {
-  let weightedSum = 0;
-  let weightTotal = 0;
-  for (const stat of stats) {
-    const val = pick(stat);
-    if (val == null || !Number.isFinite(val) || val <= 0) continue;
-    const weight = stat.item_count > 0 ? stat.item_count : 1;
-    weightedSum += val * weight;
-    weightTotal += weight;
+function averagePositive(values: readonly (number | null)[]): number | null {
+  let sum = 0;
+  let count = 0;
+  for (const val of values) {
+    if (val != null && Number.isFinite(val) && val > 0) {
+      sum += val;
+      count += 1;
+    }
   }
-  return weightTotal > 0 ? weightedSum / weightTotal : null;
+  return count > 0 ? sum / count : null;
 }
 
 export interface ReverseRelatedItemsSectionProps {
@@ -46,11 +37,10 @@ export interface ReverseRelatedItemsSectionProps {
 
 function sourceHref(rel: ReverseItemRelation): string {
   const cat =
-    rel.source.category_slug &&
-    isCanonicalCategorySlug(rel.source.category_slug)
-      ? rel.source.category_slug
+    rel.item.category_slug && isCanonicalCategorySlug(rel.item.category_slug)
+      ? rel.item.category_slug
       : 'real-estate-projects';
-  return `/${cat}/${encodeURIComponent(rel.source.slug)}`;
+  return `/${cat}/${encodeURIComponent(rel.item.slug)}`;
 }
 
 function resolveReverseGroupLabel(
@@ -88,35 +78,52 @@ export default function ReverseRelatedItemsSection({
     else grouped.set(rel.relation_type, [rel]);
   }
 
-  const statsByType = new Map<RelationTypeCode, ReverseItemRelationStats>();
-  for (const stat of Array.isArray(reverseStats) ? reverseStats : []) {
-    statsByType.set(stat.relation_type, stat);
+  // Deduplicate portfolio-wide KPIs by unique source item ID across all
+  // relation types so an organization holding multiple roles on the same
+  // project (e.g. developed_by + managed_by) never double-counts that project
+  // or its reviews (#2082).
+  const uniqueItemsById = new Map<string, ReverseItemRelation['item']>();
+  for (const rel of reverse) {
+    if (!uniqueItemsById.has(rel.item.id)) {
+      uniqueItemsById.set(rel.item.id, rel.item);
+    }
   }
-
-  const totalLinkedItems =
-    statsByType.size > 0
-      ? Array.from(statsByType.values()).reduce(
-          (sum, stat) => sum + stat.item_count,
-          0
-        )
-      : reverse.length;
-
-  const totalAuthenticReviews =
-    statsByType.size > 0
-      ? Array.from(statsByType.values()).reduce(
-          (sum, stat) => sum + stat.total_authentic_reviews,
-          0
-        )
-      : reverse.reduce(
-          (sum, rel) => sum + (rel.source.authentic_review_count || 0),
-          0
-        );
+  const uniqueItems = Array.from(uniqueItemsById.values());
 
   const validStats = Array.isArray(reverseStats) ? reverseStats : [];
-  const avgExpertScore10 = safeExpertScore10(
-    weightedAverage(validStats, (s) => s.avg_expert_rating)
+  const singleRoleStat =
+    grouped.size === 1 && validStats.length === 1 ? validStats[0] : undefined;
+
+  const totalLinkedItems =
+    singleRoleStat && singleRoleStat.item_count >= uniqueItems.length
+      ? singleRoleStat.item_count
+      : uniqueItems.length;
+
+  const uniqueReviewSum = uniqueItems.reduce(
+    (sum, item) => sum + (item.authentic_review_count || 0),
+    0
   );
-  const rawAvgUser = weightedAverage(validStats, (s) => s.avg_user_rating);
+  const totalAuthenticReviews =
+    singleRoleStat && singleRoleStat.item_count >= uniqueItems.length
+      ? singleRoleStat.total_authentic_reviews
+      : uniqueReviewSum;
+
+  const rawAvgExpert =
+    singleRoleStat && singleRoleStat.item_count >= uniqueItems.length
+      ? singleRoleStat.avg_expert_rating
+      : averagePositive(uniqueItems.map((item) => item.expert_rating));
+  const avgExpertScore10 = resolveCompareExpertRating10({
+    expert_rating: rawAvgExpert,
+  });
+
+  const rawAvgUser =
+    singleRoleStat && singleRoleStat.item_count >= uniqueItems.length
+      ? singleRoleStat.avg_user_rating
+      : averagePositive(
+          uniqueItems.map(
+            (item) => item.rating_score ?? item.user_rating_weighted
+          )
+        );
   const avgUserStars =
     rawAvgUser != null ? normalizeCompareFiveStarRating(rawAvgUser) : 0;
 
@@ -258,16 +265,11 @@ export default function ReverseRelatedItemsSection({
             <div className="row g-3">
               {items.map((rel) => {
                 const userStars = normalizeCompareFiveStarRating(
-                  rel.source.rating_score ?? rel.source.user_rating_weighted
+                  rel.item.rating_score ?? rel.item.user_rating_weighted
                 );
-                const expertScore10 = safeExpertScore10(
-                  rel.source.expert_rating
-                );
-                const rawLegal = rel.source.custom_fields?.legal_status;
-                const legalBadge =
-                  typeof rawLegal === 'string'
-                    ? formatCustomFieldEntry('legal_status', rawLegal, locale)
-                    : null;
+                const expertScore10 = resolveCompareExpertRating10({
+                  expert_rating: rel.item.expert_rating,
+                });
                 const roleScope = [rel.role_label, rel.phase_or_scope]
                   .filter(Boolean)
                   .join(' - ');
@@ -277,7 +279,7 @@ export default function ReverseRelatedItemsSection({
                     <IntentLink
                       href={sourceHref(rel)}
                       className="d-flex flex-column justify-content-between h-100 rounded-3 p-3 text-decoration-none"
-                      data-testid={`reverse-related-item-${rel.source.slug}`}
+                      data-testid={`reverse-related-item-${rel.item.slug}`}
                       style={{
                         background:
                           'var(--rate-surface-muted, rgba(148,163,184,0.06))',
@@ -287,7 +289,7 @@ export default function ReverseRelatedItemsSection({
                     >
                       <div>
                         <div className="d-flex justify-content-between align-items-start gap-2 mb-1">
-                          <span className="fw-semibold">{rel.source.name}</span>
+                          <span className="fw-semibold">{rel.item.name}</span>
                           <BsArrowUpRight
                             aria-hidden="true"
                             className="shrink-0 mt-1"
@@ -297,16 +299,9 @@ export default function ReverseRelatedItemsSection({
                             }}
                           />
                         </div>
-                        {(roleScope || legalBadge) && (
+                        {roleScope && (
                           <div className="d-flex flex-wrap gap-1 mb-2">
-                            {legalBadge && (
-                              <Badge variant="outline">
-                                {legalBadge.value}
-                              </Badge>
-                            )}
-                            {roleScope && (
-                              <Badge variant="secondary">{roleScope}</Badge>
-                            )}
+                            <Badge variant="secondary">{roleScope}</Badge>
                           </div>
                         )}
                       </div>
@@ -314,7 +309,7 @@ export default function ReverseRelatedItemsSection({
                       <div className="d-flex align-items-center flex-wrap gap-2 mt-1">
                         <StarRating
                           value={userStars > 0 ? userStars : null}
-                          count={rel.source.authentic_review_count}
+                          count={rel.item.authentic_review_count}
                           size="sm"
                         />
                         {expertScore10 != null && (

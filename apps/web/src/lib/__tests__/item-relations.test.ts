@@ -78,25 +78,58 @@ async function main() {
     built_by: [CONTRACTOR_ITEM_ID, 'coteccons'],
   });
 
-  // 4. Payload & facet normalizers (sorting, dedup, unsafe URL stripping).
+  // 4. Payload & facet normalizers (exact DOS/DOS.Me#2075 SQL JSONB shapes,
+  //    sorting, multi-role dedup, rating bounds <= 5, unsafe URL stripping).
   const rawPayload = {
     forward: [
       {
         id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2',
         relation_type: 'built_by',
-        forward_label_vi: 'Tổng thầu xây dựng',
-        forward_label_en: 'Main contractor',
+        forward_label_vi: 'Nhà thầu xây dựng',
+        forward_label_en: 'Contractor',
         is_clickable_field: true,
-        display_order: 20,
+        display_order: 2,
         role_label: 'Tổng thầu phần thân',
         phase_or_scope: 'Phân khu Rainbow',
         is_primary: true,
         sort_order: 1,
+        confidence: 0.95,
         source_url: 'javascript:alert(1)',
-        target: {
+        item: {
           id: CONTRACTOR_ITEM_ID,
+          item_key: 'real-estate-contractors:coteccons',
           slug: 'coteccons',
           name: 'Coteccons',
+          brand: 'Coteccons',
+          category_slug: 'real-estate-contractors',
+          category_name: 'Nhà thầu xây dựng',
+          entity_type: 'organization',
+          thumbnail: null,
+          expert_rating: 4.3,
+          user_rating_weighted: 4.1,
+          rating_score: 4.18,
+          authentic_review_count: 14,
+        },
+      },
+      {
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3',
+        relation_type: 'built_by',
+        forward_label_vi: 'Nhà thầu xây dựng',
+        forward_label_en: 'Contractor',
+        is_clickable_field: true,
+        display_order: 2,
+        role_label: 'Tổng thầu phần móng',
+        phase_or_scope: 'Phân khu Rainbow',
+        is_primary: false,
+        sort_order: 2,
+        confidence: 0.9,
+        source_url: null,
+        item: {
+          id: CONTRACTOR_ITEM_ID,
+          item_key: 'real-estate-contractors:coteccons',
+          slug: 'coteccons',
+          name: 'Coteccons',
+          brand: 'Coteccons',
           category_slug: 'real-estate-contractors',
           category_name: 'Nhà thầu xây dựng',
           entity_type: 'organization',
@@ -113,16 +146,19 @@ async function main() {
         forward_label_vi: 'Chủ đầu tư',
         forward_label_en: 'Developer',
         is_clickable_field: true,
-        display_order: 10,
+        display_order: 1,
         role_label: null,
         phase_or_scope: null,
         is_primary: true,
         sort_order: 0,
+        confidence: 1,
         source_url: 'https://vinhomes.vn/vi/vinhomes-grand-park',
-        target: {
+        item: {
           id: DEV_ITEM_ID,
+          item_key: 'real-estate-developers:vinhomes',
           slug: 'vinhomes',
           name: 'Vinhomes',
+          brand: 'Vinhomes',
           category_slug: 'real-estate-developers',
           category_name: 'Chủ đầu tư bất động sản',
           entity_type: 'organization',
@@ -139,17 +175,20 @@ async function main() {
         id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1',
         relation_type: 'developed_by',
         reverse_label_vi: 'Dự án đã phát triển',
-        reverse_label_en: 'Developed projects',
-        display_order: 10,
+        reverse_label_en: 'Developed Projects',
+        display_order: 1,
         role_label: null,
         phase_or_scope: 'Toàn khu',
         is_primary: true,
         sort_order: 0,
+        confidence: 1,
         source_url: null,
-        source: {
+        item: {
           id: PROJECT_ITEM_A,
+          item_key: 'real-estate-projects:vinhomes-grand-park',
           slug: 'vinhomes-grand-park',
           name: 'Vinhomes Grand Park',
+          brand: 'Vinhomes',
           category_slug: 'real-estate-projects',
           category_name: 'Dự án bất động sản',
           entity_type: 'place',
@@ -158,10 +197,8 @@ async function main() {
           user_rating_weighted: 4.0,
           rating_score: 4.08,
           authentic_review_count: 19,
-          custom_fields: {
-            legal_status: 'pink_book_ready',
-            handover_year: 2022,
-          },
+          min_price: 2_400_000_000,
+          max_price: 6_500_000_000,
         },
       },
     ],
@@ -169,8 +206,10 @@ async function main() {
       {
         relation_type: 'developed_by',
         reverse_label_vi: 'Dự án đã phát triển',
-        reverse_label_en: 'Developed projects',
+        reverse_label_en: 'Developed Projects',
+        display_order: 1,
         item_count: 3,
+        relation_count: 4,
         avg_expert_rating: 4.3,
         avg_user_rating: 4.1,
         total_authentic_reviews: 57,
@@ -179,37 +218,70 @@ async function main() {
   };
 
   const normalized = normalizeItemRelationsPayload(rawPayload);
-  assert.equal(normalized.forward.length, 2);
+  assert.equal(normalized.forward.length, 3);
   assert.equal(normalized.forward[0]!.relation_type, 'developed_by');
-  assert.equal(normalized.forward[0]!.target.slug, 'vinhomes');
+  assert.equal(normalized.forward[0]!.item.slug, 'vinhomes');
+  assert.equal(normalized.forward[0]!.item.brand, 'Vinhomes');
+  assert.equal(normalized.forward[0]!.confidence, 1);
   assert.equal(
     normalized.forward[0]!.source_url,
     'https://vinhomes.vn/vi/vinhomes-grand-park'
   );
   assert.equal(normalized.forward[1]!.relation_type, 'built_by');
+  assert.equal(normalized.forward[1]!.role_label, 'Tổng thầu phần thân');
   assert.equal(normalized.forward[1]!.source_url, null);
+  assert.equal(normalized.forward[2]!.role_label, 'Tổng thầu phần móng');
   assert.equal(normalized.reverse.length, 1);
-  assert.equal(
-    normalized.reverse[0]!.source.custom_fields?.legal_status,
-    'pink_book_ready'
-  );
+  assert.equal(normalized.reverse[0]!.item.slug, 'vinhomes-grand-park');
+  assert.equal(normalized.reverse[0]!.item.min_price, 2_400_000_000);
   assert.equal(normalized.reverse_stats.length, 1);
   assert.equal(normalized.reverse_stats[0]!.item_count, 3);
+  assert.equal(normalized.reverse_stats[0]!.relation_count, 4);
+  assert.equal(normalized.reverse_stats[0]!.display_order, 1);
+
+  // Rating bounds (P3-2): values > 5 (e.g. mistakenly passed 0-10) must drop to null.
+  const outOfRange = normalizeItemRelationsPayload({
+    forward: [
+      {
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9',
+        relation_type: 'developed_by',
+        forward_label_vi: 'Chủ đầu tư',
+        forward_label_en: 'Developer',
+        is_clickable_field: true,
+        display_order: 1,
+        item: {
+          id: DEV_ITEM_ID,
+          slug: 'vinhomes',
+          name: 'Vinhomes',
+          expert_rating: 8.5,
+          user_rating_weighted: 5.5,
+          rating_score: 0,
+          authentic_review_count: 10,
+        },
+      },
+    ],
+    reverse: [],
+    reverse_stats: [],
+  });
+  assert.equal(outOfRange.forward[0]!.item.expert_rating, null);
+  assert.equal(outOfRange.forward[0]!.item.user_rating_weighted, null);
+  assert.equal(outOfRange.forward[0]!.item.rating_score, null);
 
   const normalizedFacets = normalizeCategoryRelationFacets([
     {
       relation_type: 'built_by',
-      forward_label_vi: 'Tổng thầu xây dựng',
-      forward_label_en: 'Main contractor',
-      display_order: 20,
+      forward_label_vi: 'Nhà thầu xây dựng',
+      forward_label_en: 'Contractor',
+      display_order: 2,
       targets: [
         {
-          id: CONTRACTOR_ITEM_ID,
+          item_id: CONTRACTOR_ITEM_ID,
           slug: 'coteccons',
           name: 'Coteccons',
           category_slug: 'real-estate-contractors',
           expert_rating: 4.3,
-          item_count: 5,
+          rating_score: 4.2,
+          count: 5,
         },
       ],
     },
@@ -217,21 +289,25 @@ async function main() {
       relation_type: 'developed_by',
       forward_label_vi: 'Chủ đầu tư',
       forward_label_en: 'Developer',
-      display_order: 10,
+      display_order: 1,
       targets: [
         {
-          id: DEV_ITEM_ID,
+          item_id: DEV_ITEM_ID,
           slug: 'vinhomes',
           name: 'Vinhomes',
           category_slug: 'real-estate-developers',
           expert_rating: 4.5,
-          item_count: 8,
+          rating_score: 4.3,
+          count: 8,
         },
       ],
     },
   ]);
   assert.equal(normalizedFacets.length, 2);
   assert.equal(normalizedFacets[0]!.relation_type, 'developed_by');
+  assert.equal(normalizedFacets[0]!.targets[0]!.item_id, DEV_ITEM_ID);
+  assert.equal(normalizedFacets[0]!.targets[0]!.count, 8);
+  assert.equal(normalizedFacets[0]!.targets[0]!.rating_score, 4.3);
   assert.equal(normalizedFacets[1]!.relation_type, 'built_by');
 
   // 5. Live RPC + relation filter + item-direct community reviews via stubbed fetch.
@@ -249,6 +325,7 @@ async function main() {
     message: string;
   } | null = null;
   let reviewsItemIdMissingSchema = false;
+  let masterProductsOutage = false;
 
   const prevFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -300,15 +377,16 @@ async function main() {
           relation_type: 'developed_by',
           forward_label_vi: 'Chủ đầu tư',
           forward_label_en: 'Developer',
-          display_order: 10,
+          display_order: 1,
           targets: [
             {
-              id: DEV_ITEM_ID,
+              item_id: DEV_ITEM_ID,
               slug: 'vinhomes',
               name: 'Vinhomes',
               category_slug: 'real-estate-developers',
               expert_rating: 4.5,
-              item_count: 8,
+              rating_score: 4.3,
+              count: 8,
             },
           ],
         },
@@ -316,6 +394,10 @@ async function main() {
     }
 
     if (parsed.pathname === '/rest/v1/items') {
+      const idFilter = parsed.searchParams.get('id');
+      if (idFilter === `eq.${ORG_ITEM_ID}`) {
+        return okJson({ id: ORG_ITEM_ID, slug: 'vinhomes' });
+      }
       return okJson([
         { id: DEV_ITEM_ID, slug: 'vinhomes' },
         { id: CONTRACTOR_ITEM_ID, slug: 'coteccons' },
@@ -349,12 +431,28 @@ async function main() {
     }
 
     if (parsed.pathname === '/rest/v1/master_products') {
+      if (masterProductsOutage) {
+        return new Response(
+          JSON.stringify({
+            code: '08006',
+            message: 'connection failure',
+          }),
+          { status: 500, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      const itemIdFilter = parsed.searchParams.get('item_id');
+      if (itemIdFilter === `eq.${ORG_ITEM_ID}`) {
+        return okJson([
+          { id: ORG_MASTER_ID, slug: 'vinhomes-master' },
+          { id: PROD_MASTER_ID, slug: 'vinhomes-variant' },
+        ]);
+      }
       const idFilter = parsed.searchParams.get('id');
       if (idFilter === `eq.${ORG_MASTER_ID}`) {
-        return okJson({ item_id: ORG_ITEM_ID });
+        return okJson({ item_id: ORG_ITEM_ID, slug: 'vinhomes-master' });
       }
       if (idFilter === `eq.${PROD_MASTER_ID}`) {
-        return okJson({ item_id: ORG_ITEM_ID });
+        return okJson({ item_id: ORG_ITEM_ID, slug: 'vinhomes-variant' });
       }
       return okJson(null);
     }
@@ -534,9 +632,10 @@ async function main() {
   try {
     // 5a. Normal RPC reads succeed.
     const rels = await getCachedItemRelations(PROJECT_ITEM_A);
-    assert.equal(rels.forward.length, 2);
+    assert.equal(rels.forward.length, 3);
     assert.equal(rels.reverse.length, 1);
     assert.equal(rels.reverse_stats[0]!.item_count, 3);
+    assert.equal(rels.reverse_stats[0]!.relation_count, 4);
 
     const facets = await getCachedCategoryRelationFacets(
       'real-estate-projects'
@@ -657,6 +756,46 @@ async function main() {
     );
     assert.equal(orgPointsDegraded.rows.length, 1);
     assert.equal(orgPointsDegraded.reviewCount, 0);
+
+    // 5h. Genuine DB outage on master_products.item_id lookup throws RateDataUnavailableError (P1-4).
+    reviewsItemIdMissingSchema = false;
+    masterProductsOutage = true;
+    await assert.rejects(
+      () => getMasterProductPoints(ORG_MASTER_ID, 'real-estate-developers'),
+      (err: unknown) => err instanceof RateDataUnavailableError
+    );
+    masterProductsOutage = false;
+
+    // 5i. Item-direct review cache invalidation resolves item slug + all sibling master tags (P1-1).
+    const { masterReviewCacheTags } =
+      await import('../../server/rate/review-revalidation');
+    const { masterReviewsCacheTag, productCacheTag } =
+      await import('../../server/rate/cache-tags');
+    const { getRateClient } = await import('../rate-api');
+    const rateClient = getRateClient() as unknown as Parameters<
+      typeof masterReviewCacheTags
+    >[0];
+    const itemOnlyTags = await masterReviewCacheTags(
+      rateClient,
+      null,
+      ORG_ITEM_ID
+    );
+    assert.ok(
+      itemOnlyTags.includes(productCacheTag('vinhomes')),
+      'must flush parent item slug tag'
+    );
+    assert.ok(
+      itemOnlyTags.includes(masterReviewsCacheTag(ORG_MASTER_ID)),
+      'must flush sibling master review cache tag'
+    );
+    assert.ok(
+      itemOnlyTags.includes(productCacheTag('vinhomes-master')),
+      'must flush sibling master page cache tag'
+    );
+    assert.ok(
+      itemOnlyTags.includes(masterReviewsCacheTag(PROD_MASTER_ID)),
+      'must flush second sibling master review cache tag'
+    );
   } finally {
     globalThis.fetch = prevFetch;
   }
