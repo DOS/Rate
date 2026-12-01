@@ -1908,6 +1908,180 @@ async function testVersusAndLeaderboardSpecScope() {
       [WATCH_A.slug]
     );
     assert.equal(lbAll.items[0].key_specs.camera, undefined);
+    assert.equal(lbAll.directory, 'all');
+    assert.equal(lbAll.category_criteria_keys, null);
+
+    // Non-phone categories expose accurate directory metadata and v7/v8 category_criteria_scores
+    // while keeping backward-compatible criteria_scores (#2110).
+    const monRowA = {
+      ...phoneShaped(
+        'd7111111-1111-4111-8111-111111111111',
+        'dell-u2723qe-2110',
+        'monitors'
+      ),
+      rating_score: 4.5,
+      user_rating_weighted: 4.5,
+      average_rating: 4.5,
+      total_reviews: 30,
+      criteria_scores: {
+        color: { score: 4.9, writers: 8 },
+        response_time: { score: 4.1, writers: 8 },
+        brightness: { score: 4.6, writers: 8 },
+        value: { score: 4.3, writers: 8 },
+      },
+      metadata: { category_slug: 'monitors' },
+    };
+    const monRowB = {
+      ...phoneShaped(
+        'd7222222-2222-4222-8222-222222222222',
+        'lg-27gp850-2110',
+        'monitors'
+      ),
+      rating_score: 4.6,
+      user_rating_weighted: 4.6,
+      average_rating: 4.6,
+      total_reviews: 30,
+      criteria_scores: {
+        color: { score: 4.3, writers: 8 },
+        response_time: { score: 4.8, writers: 8 },
+        brightness: { score: 4.4, writers: 8 },
+        value: { score: 4.7, writers: 8 },
+      },
+      metadata: { category_slug: 'monitors' },
+    };
+    const acRow = {
+      ...phoneShaped(
+        'd7333333-3333-4333-8333-333333333333',
+        'daikin-ftky-2110',
+        'air-conditioners'
+      ),
+      rating_score: 4.7,
+      user_rating_weighted: 4.7,
+      average_rating: 4.7,
+      total_reviews: 25,
+      criteria_scores: {
+        cooling: { score: 4.8, writers: 7 },
+        energy_efficiency: { score: 4.7, writers: 7 },
+        noise: { score: 4.5, writers: 7 },
+        value: { score: 4.2, writers: 7 },
+      },
+      metadata: { category_slug: 'air-conditioners' },
+    };
+    const bankRow = {
+      ...phoneShaped(
+        'd7444444-4444-4444-8444-444444444444',
+        'vcb-online-2110',
+        'bank-savings'
+      ),
+      rating_score: 4.4,
+      user_rating_weighted: 4.4,
+      average_rating: 4.4,
+      total_reviews: 20,
+      criteria_scores: {
+        interest_rate: { score: 4.6, writers: 6 },
+        price: { score: 4.5, writers: 6 },
+        ease_of_use: { score: 4.3, writers: 6 },
+      },
+      metadata: { category_slug: 'bank-savings' },
+    };
+    const devRowA = {
+      ...phoneShaped(
+        'd7555555-5555-4555-8555-555555555555',
+        'vinhomes-dev-2110',
+        'real-estate-developers'
+      ),
+      rating_score: 4.3,
+      user_rating_weighted: 4.3,
+      average_rating: 4.3,
+      total_reviews: 20,
+      criteria_scores: {
+        legal_track_record: { score: 4.9, writers: 8 },
+        delivery_timeliness: { score: 4.7, writers: 8 },
+        handover_quality: { score: 4.5, writers: 8 },
+      },
+      metadata: { category_slug: 'real-estate-developers' },
+    };
+    const devRowB = {
+      ...phoneShaped(
+        'd7666666-6666-4666-8666-666666666666',
+        'namlong-dev-2110',
+        'real-estate-developers'
+      ),
+      rating_score: 4.6,
+      user_rating_weighted: 4.6,
+      average_rating: 4.6,
+      total_reviews: 20,
+      criteria_scores: {
+        legal_track_record: { score: 4.4, writers: 8 },
+        delivery_timeliness: { score: 4.6, writers: 8 },
+        handover_quality: { score: 4.7, writers: 8 },
+      },
+      metadata: { category_slug: 'real-estate-developers' },
+    };
+
+    catalog = [monRowA, monRowB];
+    const lbMonColorRes = await leaderboard.GET(
+      new NextRequest(
+        'http://localhost/api/v1/rate/leaderboard?category=monitors&criterion=color'
+      )
+    );
+    assert.equal(lbMonColorRes.status, 200);
+    const lbMonColor = await lbMonColorRes.json();
+    assert.equal(lbMonColor.directory, 'tech_electronics');
+    assert.deepEqual(lbMonColor.category_criteria_keys, [
+      'color',
+      'response_time',
+      'brightness',
+      'design',
+      'connectivity',
+      'value',
+    ]);
+    assert.equal(lbMonColor.items[0].slug, monRowA.slug);
+    assert.equal(lbMonColor.items[0].category_criteria_scores.color, 4.9);
+    assert.equal(lbMonColor.items[0].criteria_scores.value, 4.3);
+
+    catalog = [acRow];
+    const lbAcRes = await leaderboard.GET(
+      new NextRequest(
+        'http://localhost/api/v1/rate/leaderboard?category=air-conditioners'
+      )
+    );
+    const lbAc = await lbAcRes.json();
+    assert.equal(lbAc.directory, 'tech_electronics');
+    assert.equal(lbAc.items[0].category_criteria_scores.cooling, 4.8);
+    assert.equal(lbAc.items[0].category_criteria_scores.energy_efficiency, 4.7);
+
+    catalog = [bankRow];
+    const lbBankRes = await leaderboard.GET(
+      new NextRequest(
+        'http://localhost/api/v1/rate/leaderboard?category=bank-savings'
+      )
+    );
+    const lbBank = await lbBankRes.json();
+    assert.equal(lbBank.directory, 'services');
+    assert.equal(lbBank.items[0].category_criteria_scores.interest_rate, 4.6);
+    assert.equal(lbBank.items[0].category_criteria_scores.price, 4.5);
+
+    catalog = [devRowA, devRowB];
+    const lbDevRes = await leaderboard.GET(
+      new NextRequest(
+        'http://localhost/api/v1/rate/leaderboard?category=real-estate-developers&criterion=legal_track_record'
+      )
+    );
+    const lbDev = await lbDevRes.json();
+    assert.equal(lbDev.directory, 'organizations');
+    assert.deepEqual(lbDev.category_criteria_keys, [
+      'legal_track_record',
+      'delivery_timeliness',
+      'handover_quality',
+      'transparency',
+      'after_sales',
+    ]);
+    assert.equal(lbDev.items[0].slug, devRowA.slug);
+    assert.equal(
+      lbDev.items[0].category_criteria_scores.legal_track_record,
+      4.9
+    );
 
     const watchlist = await import('../watchlist/route');
     const SOLD_OUT_WATCHED = {

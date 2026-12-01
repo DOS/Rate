@@ -8,7 +8,9 @@ import {
   getMasterProductOffersBatch,
 } from '@/server/rate';
 import { radarExportFields } from '@/lib/deal-radar';
+import { getCategoryFilterSchema } from '@/lib/category-filters';
 import {
+  categoryCriteriaForSlug,
   comparePositiveMinPrices,
   displayedScore5,
   scoreMasterProductForLeaderboard,
@@ -18,6 +20,7 @@ import {
 import { roundScore } from '@/lib/rating-display';
 import {
   computeVersusResult,
+  versusCategoryCriteriaHeadToHead,
   versusCriteriaHeadToHead,
   type PersonaPresetKey,
 } from '@/lib/versus-score';
@@ -490,37 +493,57 @@ export async function GET(req: NextRequest) {
 
     // A criterion without a real score on both sides has no winner: its
     // scores, delta and winner are null (DOS/Rate#1143).
+    const formatHeadToHeadRow = <TKey extends string>(
+      key: TKey,
+      a5: number | null,
+      b5: number | null,
+      winner: 'A' | 'B' | 'tie' | null,
+      weightPct: number
+    ) => {
+      // On 10 from the criterion stars as shown (one decimal on 5), with
+      // the versus page's criterion winner (DOS/Rate#1647).
+      const a10 = a5 != null ? displayedScore5(a5) * 2 : null;
+      const b10 = b5 != null ? displayedScore5(b5) * 2 : null;
+      const gap10 =
+        winner != null && a10 != null && b10 != null
+          ? roundScore(Math.abs(a10 - b10), 1)
+          : null;
+      return {
+        criterion: key,
+        weight_pct: weightPct,
+        score_a_5: a5,
+        score_a_10: a10,
+        score_b_5: b5,
+        score_b_10: b10,
+        delta_10: gap10 == null ? null : winner === 'B' ? -gap10 : gap10,
+        winner_slug:
+          winner == null
+            ? null
+            : winner === 'A'
+              ? scoreA.slug
+              : winner === 'B'
+                ? scoreB.slug
+                : 'tie',
+      };
+    };
+
     const criteriaHeadToHead = versusCriteriaHeadToHead(scoreA, scoreB).map(
-      ({ key, winner }) => {
-        const a5 = scoreA.criteria[key];
-        const b5 = scoreB.criteria[key];
-        // On 10 from the criterion stars as shown (one decimal on 5), with
-        // the versus page's criterion winner (DOS/Rate#1647).
-        const a10 = a5 != null ? displayedScore5(a5) * 2 : null;
-        const b10 = b5 != null ? displayedScore5(b5) * 2 : null;
-        const gap10 =
-          winner != null && a10 != null && b10 != null
-            ? roundScore(Math.abs(a10 - b10), 1)
-            : null;
-        return {
-          criterion: key,
-          weight_pct: appliedWeights[key],
-          score_a_5: a5,
-          score_a_10: a10,
-          score_b_5: b5,
-          score_b_10: b10,
-          delta_10: gap10 == null ? null : winner === 'B' ? -gap10 : gap10,
-          winner_slug:
-            winner == null
-              ? null
-              : winner === 'A'
-                ? scoreA.slug
-                : winner === 'B'
-                  ? scoreB.slug
-                  : 'tie',
-        };
-      }
+      ({ key, winner }) =>
+        formatHeadToHeadRow(
+          key,
+          scoreA.criteria[key],
+          scoreB.criteria[key],
+          winner,
+          appliedWeights[key]
+        )
     );
+    const categoryCriteriaHeadToHead = versusCategoryCriteriaHeadToHead(
+      scoreA,
+      scoreB
+    ).map(({ key, criterion, aVal, bVal, winner }) => ({
+      ...formatHeadToHeadRow(key, aVal, bVal, winner, criterion.weight),
+      label: criterion.label,
+    }));
 
     const bothPriced =
       Number.isFinite(scoreA.minPrice) &&
@@ -569,11 +592,15 @@ export async function GET(req: NextRequest) {
     const radarSignalA = radarExportFields(rawSignalA);
     const radarSignalB = radarExportFields(rawSignalB);
 
+    const directory = getCategoryFilterSchema(category).directorySlug;
+    const categoryCriteriaKeys = [...categoryCriteriaForSlug(category)];
+
     return NextResponse.json(
       {
         ok: true,
-        directory: 'tech_electronics',
+        directory,
         category,
+        category_criteria_keys: categoryCriteriaKeys,
         // The pair in its canonical order (sides sorted, the order of its
         // one URL) and the other order (DOS/Rate#1367).
         versus_pair: canonicalVersusOrder(scoreA.slug, scoreB.slug).join(
@@ -631,6 +658,7 @@ export async function GET(req: NextRequest) {
           price_delta_percent: priceDeltaPercent,
         },
         criteria_head_to_head: criteriaHeadToHead,
+        category_criteria_head_to_head: categoryCriteriaHeadToHead,
         product_a: {
           slug: scoreA.slug,
           name: scoreA.name,
@@ -653,6 +681,7 @@ export async function GET(req: NextRequest) {
           authentic_review_count: scoreA.authenticReviewCount,
           filtered_noise_review_count: scoreA.filteredNoiseReviewCount,
           criteria_scores: scoreA.criteria,
+          category_criteria_scores: scoreA.categoryCriteria,
           min_price: scoreA.minPrice,
           max_price: scoreA.maxPrice,
           merchant_count: scoreA.merchantCount,
@@ -681,6 +710,7 @@ export async function GET(req: NextRequest) {
           authentic_review_count: scoreB.authenticReviewCount,
           filtered_noise_review_count: scoreB.filteredNoiseReviewCount,
           criteria_scores: scoreB.criteria,
+          category_criteria_scores: scoreB.categoryCriteria,
           min_price: scoreB.minPrice,
           max_price: scoreB.maxPrice,
           merchant_count: scoreB.merchantCount,
