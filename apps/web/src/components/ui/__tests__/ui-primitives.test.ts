@@ -237,6 +237,8 @@ function main() {
     '--color-ink-success: var(--rate-ink-success)',
     '--color-status-info-bg: var(--rate-status-info-bg)',
     '--color-status-info-fg: var(--rate-status-info-fg)',
+    '@source "../../components/product/PlaceDetailsSection.tsx";',
+    '@source "../../components/contact/CommunityQuarantineSubmitForm.tsx";',
   ]) {
     assert.ok(tailwindCss.includes(token), `tailwind.css must expose ${token}`);
   }
@@ -293,11 +295,13 @@ function main() {
     '../../compare/UseCaseWeightBar.tsx',
     '../../compare/VersusInteractiveScoreboard.tsx',
     '../../compare/VersusMatchupSwitcher.tsx',
+    '../../contact/CommunityQuarantineSubmitForm.tsx',
     '../../deals/DealFinderWorkspace.tsx',
     '../../elementary/ExportMenu.tsx',
     '../../home/HeroSearchInspector.tsx',
     '../../radar/RadarBadge.tsx',
     '../../product/PhoneCollapsible.tsx',
+    '../../product/PlaceDetailsSection.tsx',
     '../../product/ProductCard.tsx',
     '../../product/item/ItemLazySizePanel.tsx',
     '../../reviews/JReviewsSection.tsx',

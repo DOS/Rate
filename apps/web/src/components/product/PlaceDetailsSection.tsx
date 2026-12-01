@@ -12,6 +12,9 @@ import {
 import { Link } from '@/lib/navigation';
 import { formatDecimal } from '@/lib/locale-format';
 import { formatScoreFixed } from '@/lib/rating-display';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
 import {
   extractPlaceDisplayFacts,
   formatPlaceLocationBadge,
@@ -68,209 +71,224 @@ export default async function PlaceDetailsSection({
   return (
     <section
       id="place-details-section"
-      className="card border-0 shadow-sm mb-4"
+      className="mb-[24px] py-[0px]!"
       data-testid="place-details-section"
     >
-      <div className="card-body p-4">
-        <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
-          <h2 className="h5 fw-bold mb-0 d-flex align-items-center gap-2">
-            <BsShopWindow className="text-danger" aria-hidden="true" />
-            <span>{t('heading')}</span>
-          </h2>
+      <Card>
+        <CardContent className="p-[20px] sm:p-[24px]">
+          <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
+            <h2 className="mb-[0px]! flex items-center gap-[8px] text-[1.125rem]! leading-[1.35]! font-bold! text-fg-primary!">
+              <BsShopWindow
+                className="shrink-0 text-ink-primary"
+                aria-hidden="true"
+              />
+              <span>{t('heading')}</span>
+            </h2>
 
-          <div className="d-flex flex-wrap align-items-center gap-2">
-            {locationBadge && (
-              <span
-                className="badge rounded-pill text-bg-light border text-dark fw-medium"
-                data-testid="place-location-badge"
-              >
-                <BsGeoAlt className="me-1 text-danger" aria-hidden="true" />
-                {locationBadge}
-              </span>
-            )}
-            {cleanCuisine && (
-              <span
-                className="badge rounded-pill bg-secondary-subtle text-dark fw-medium"
-                data-testid="place-cuisine-badge"
-              >
-                {cleanCuisine}
-              </span>
-            )}
-            {safeStarRating !== null && (
-              <span
-                className="badge rounded-pill bg-warning-subtle text-dark fw-medium"
-                data-testid="place-star-rating-badge"
-              >
-                <BsStarFill className="me-1 text-warning" aria-hidden="true" />
-                {t('starRatingBadge', {
-                  stars: formatDecimal(safeStarRating, locale, 1),
-                })}
-              </span>
-            )}
-            {safeTier && (
-              <span
-                className="badge rounded-pill bg-success-subtle text-success fw-semibold"
-                data-testid="place-price-tier-badge"
-              >
-                {safeTier}
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-[8px]">
+              {locationBadge && (
+                <Badge variant="default" data-testid="place-location-badge">
+                  <BsGeoAlt
+                    className="shrink-0 text-ink-primary"
+                    aria-hidden="true"
+                  />
+                  <span>{locationBadge}</span>
+                </Badge>
+              )}
+              {cleanCuisine && (
+                <Badge variant="secondary" data-testid="place-cuisine-badge">
+                  {cleanCuisine}
+                </Badge>
+              )}
+              {safeStarRating !== null && (
+                <Badge variant="warning" data-testid="place-star-rating-badge">
+                  <BsStarFill
+                    className="shrink-0 text-ink-warning"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {t('starRatingBadge', {
+                      stars: formatDecimal(safeStarRating, locale, 1),
+                    })}
+                  </span>
+                </Badge>
+              )}
+              {safeTier && (
+                <Badge variant="success" data-testid="place-price-tier-badge">
+                  {safeTier}
+                </Badge>
+              )}
+            </div>
           </div>
-        </div>
 
-        <div className="row g-3">
-          {formattedPriceRange && (
-            <div className="col-md-6">
-              <div className="p-3 rounded-3 bg-light h-100">
-                <div className="small text-secondary mb-1">
-                  {t('referencePriceLabel')}
-                </div>
-                <div
-                  className="fw-bold text-danger rate-tabular"
-                  data-testid="place-price-range"
-                >
-                  {formattedPriceRange}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {cleanOpeningHours && (
-            <div className="col-md-6">
-              <div className="p-3 rounded-3 bg-light h-100">
-                <div className="small text-secondary mb-1 d-flex align-items-center gap-1">
-                  <BsClock aria-hidden="true" />
-                  <span>{t('openingHoursLabel')}</span>
-                </div>
-                <div className="fw-medium text-dark" data-testid="place-hours">
-                  {cleanOpeningHours}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {(cleanAddress || coords) && (
-            <div className="col-12">
-              <div className="p-3 rounded-3 bg-light">
-                <div className="small text-secondary mb-1 d-flex align-items-center gap-1">
-                  <BsGeoAlt aria-hidden="true" />
-                  <span>{t('addressLabel')}</span>
-                </div>
-                <div className="d-flex flex-wrap align-items-center justify-content-between gap-2">
-                  {cleanAddress ? (
-                    <span
-                      className="text-dark fw-medium"
-                      data-testid="place-address"
-                    >
-                      {cleanAddress}
-                    </span>
-                  ) : (
-                    <span className="text-secondary small">
-                      {coords ? `${coords.latText}, ${coords.lngText}` : ''}
-                    </span>
-                  )}
-                  {coords && (
-                    <a
-                      href={coords.mapUrl}
-                      target="_blank"
-                      rel="noopener noreferrer nofollow ugc"
-                      className="btn btn-sm btn-outline-primary rounded-pill d-inline-flex align-items-center gap-1"
-                      data-testid="place-map-link"
-                    >
-                      <BsMap aria-hidden="true" />
-                      <span>{t('viewOnMap')}</span>
-                    </a>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {(safePhone || safeWebsite) && (
-            <div className="col-12">
-              <div className="d-flex flex-wrap align-items-center gap-3 pt-1">
-                {safePhone && (
-                  <a
-                    href={safePhone.href}
-                    className="btn btn-sm btn-outline-secondary rounded-pill d-inline-flex align-items-center gap-1"
-                    data-testid="place-phone-link"
-                  >
-                    <BsTelephone aria-hidden="true" />
-                    <span>{safePhone.display}</span>
-                  </a>
-                )}
-                {safeWebsite && (
-                  <a
-                    href={safeWebsite}
-                    target="_blank"
-                    rel="noopener noreferrer nofollow ugc"
-                    className="btn btn-sm btn-outline-secondary rounded-pill d-inline-flex align-items-center gap-1"
-                    data-testid="place-website-link"
-                  >
-                    <BsGlobe aria-hidden="true" />
-                    <span>{safeWebsiteHost ?? t('websiteLabel')}</span>
-                  </a>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {branches.length > 0 && (
-          <div
-            className="mt-4 pt-3 border-top"
-            data-testid="place-branches-section"
-          >
-            <h3 className="h6 fw-bold mb-2 d-flex align-items-center gap-2">
-              <BsBuilding className="text-secondary" aria-hidden="true" />
-              <span>{t('otherBranchesHeading')}</span>
-            </h3>
-            <div className="row g-2">
-              {branches.map((branch) => {
-                const branchLoc = formatPlaceLocationBadge(
-                  branch.district_code,
-                  branch.province_code
-                );
-                const branchAddr = sanitizePlaceText(branch.address, 140);
-                const branchScore =
-                  typeof branch.rating_score === 'number' &&
-                  Number.isFinite(branch.rating_score) &&
-                  branch.rating_score > 0
-                    ? formatScoreFixed(branch.rating_score, 1)
-                    : null;
-                return (
-                  <div key={branch.master_id} className="col-md-6 col-12">
-                    <Link
-                      href={branch.href}
-                      className="d-block p-3 rounded-3 border text-decoration-none bg-white h-100"
-                    >
-                      <div className="d-flex justify-content-between align-items-start gap-2">
-                        <span className="fw-semibold text-dark">
-                          {branch.name}
-                        </span>
-                        {branchScore && (
-                          <span className="badge bg-warning-subtle text-dark flex-shrink-0">
-                            <BsStarFill
-                              className="me-1 text-warning"
-                              aria-hidden="true"
-                            />
-                            {branchScore}
-                          </span>
-                        )}
-                      </div>
-                      {(branchAddr || branchLoc) && (
-                        <div className="small text-secondary text-truncate mt-1">
-                          {branchAddr ?? branchLoc}
-                        </div>
-                      )}
-                    </Link>
+          <div className="grid grid-cols-1 gap-[12px] md:grid-cols-2">
+            {formattedPriceRange && (
+              <div>
+                <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+                  <div className="mb-[4px] text-[13px] text-fg-secondary">
+                    {t('referencePriceLabel')}
                   </div>
-                );
-              })}
-            </div>
+                  <div
+                    className="rate-tabular text-[15px] font-bold text-ink-primary"
+                    data-testid="place-price-range"
+                  >
+                    {formattedPriceRange}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {cleanOpeningHours && (
+              <div>
+                <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+                  <div className="mb-[4px] flex items-center gap-[6px] text-[13px] text-fg-secondary">
+                    <BsClock className="shrink-0" aria-hidden="true" />
+                    <span>{t('openingHoursLabel')}</span>
+                  </div>
+                  <div
+                    className="text-[15px] font-medium text-fg-primary"
+                    data-testid="place-hours"
+                  >
+                    {cleanOpeningHours}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {(cleanAddress || coords) && (
+              <div className="md:col-span-2">
+                <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+                  <div className="mb-[4px] flex items-center gap-[6px] text-[13px] text-fg-secondary">
+                    <BsGeoAlt className="shrink-0" aria-hidden="true" />
+                    <span>{t('addressLabel')}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-[10px]">
+                    {cleanAddress ? (
+                      <span
+                        className="min-w-0 break-words text-[15px] font-medium text-fg-primary"
+                        data-testid="place-address"
+                      >
+                        {cleanAddress}
+                      </span>
+                    ) : (
+                      <span className="rate-tabular text-[13px] text-fg-secondary">
+                        {coords ? `${coords.latText}, ${coords.lngText}` : ''}
+                      </span>
+                    )}
+                    {coords && (
+                      <Button variant="outline-primary" size="sm" wrap asChild>
+                        <a
+                          href={coords.mapUrl}
+                          target="_blank"
+                          rel="noopener noreferrer nofollow ugc"
+                          data-testid="place-map-link"
+                        >
+                          <BsMap aria-hidden="true" />
+                          <span>{t('viewOnMap')}</span>
+                        </a>
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {(safePhone || safeWebsite) && (
+              <div className="md:col-span-2">
+                <div className="flex flex-wrap items-center gap-[12px] pt-[4px]">
+                  {safePhone && (
+                    <Button variant="outline" size="sm" wrap asChild>
+                      <a href={safePhone.href} data-testid="place-phone-link">
+                        <BsTelephone aria-hidden="true" />
+                        <span className="rate-tabular">
+                          {safePhone.display}
+                        </span>
+                      </a>
+                    </Button>
+                  )}
+                  {safeWebsite && (
+                    <Button variant="outline" size="sm" wrap asChild>
+                      <a
+                        href={safeWebsite}
+                        target="_blank"
+                        rel="noopener noreferrer nofollow ugc"
+                        data-testid="place-website-link"
+                      >
+                        <BsGlobe aria-hidden="true" />
+                        <span className="break-all">
+                          {safeWebsiteHost ?? t('websiteLabel')}
+                        </span>
+                      </a>
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
-        )}
-      </div>
+
+          {branches.length > 0 && (
+            <div
+              className="mt-[20px] border-t-[1px] border-solid border-border-subtle pt-[16px]"
+              data-testid="place-branches-section"
+            >
+              <h3 className="mb-[10px]! flex items-center gap-[8px] text-[15px]! leading-[1.4]! font-bold! text-fg-primary!">
+                <BsBuilding
+                  className="shrink-0 text-fg-secondary"
+                  aria-hidden="true"
+                />
+                <span>{t('otherBranchesHeading')}</span>
+              </h3>
+              <div className="grid grid-cols-1 gap-[10px] md:grid-cols-2">
+                {branches.map((branch) => {
+                  const branchLoc = formatPlaceLocationBadge(
+                    branch.district_code,
+                    branch.province_code
+                  );
+                  const branchAddr = sanitizePlaceText(branch.address, 140);
+                  const branchScore =
+                    typeof branch.rating_score === 'number' &&
+                    Number.isFinite(branch.rating_score) &&
+                    branch.rating_score > 0
+                      ? formatScoreFixed(branch.rating_score, 1)
+                      : null;
+                  return (
+                    <div key={branch.master_id}>
+                      <Link
+                        href={branch.href}
+                        data-slot="link"
+                        className="block h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[12px] text-fg-primary no-underline transition-colors hover:border-border-strong hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                      >
+                        <div className="flex items-start justify-between gap-[8px]">
+                          <span className="min-w-0 break-words text-[14px] font-semibold text-fg-primary">
+                            {branch.name}
+                          </span>
+                          {branchScore && (
+                            <Badge
+                              variant="warning"
+                              className="rate-tabular shrink-0"
+                            >
+                              <BsStarFill
+                                className="shrink-0 text-ink-warning"
+                                aria-hidden="true"
+                              />
+                              <span>{branchScore}</span>
+                            </Badge>
+                          )}
+                        </div>
+                        {(branchAddr || branchLoc) && (
+                          <div className="mt-[4px] truncate text-[13px] text-fg-secondary">
+                            {branchAddr ?? branchLoc}
+                          </div>
+                        )}
+                      </Link>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </CardContent>
+      </Card>
     </section>
   );
 }

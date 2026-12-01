@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
 import type { MasterProduct } from '@repo/shared-data';
 import ProductCard from '../../components/product/ProductCard';
+import CommunityQuarantineSubmitForm from '../../components/contact/CommunityQuarantineSubmitForm';
 import { EMPTY_RADAR_SIGNAL } from '../deal-radar';
 import { resolveCompareExpertRating10 } from '../rate-domain';
 import {
@@ -608,9 +609,60 @@ const placeSectionSrc = readFileSync(
   join(webRoot, 'src/components/product/PlaceDetailsSection.tsx'),
   'utf8'
 );
+const quarantineFormSrc = readFileSync(
+  join(webRoot, 'src/components/contact/CommunityQuarantineSubmitForm.tsx'),
+  'utf8'
+);
 assert.equal(/['"]use client['"]/.test(placeSectionSrc), false);
 assert.equal(placeSectionSrc.includes('dangerouslySetInnerHTML'), false);
 assert.equal(/[\u2013\u2014]/.test(placeSectionSrc), false);
+assert.equal(/[\u2013\u2014]/.test(quarantineFormSrc), false);
+
+assert.ok(
+  placeSectionSrc.includes('data-slot="link"') &&
+    placeSectionSrc.includes('py-[0px]!'),
+  'PlaceDetailsSection must guard against unlayered style.scss element overrides'
+);
+
+const legacyBootstrapClassPatterns: Array<[string, RegExp]> = [
+  ['btn-*', /\bbtn-/],
+  ['card-body / card-header', /\bcard-(?:body|header)\b/],
+  [
+    'form-control / form-label / form-check*',
+    /\bform-(?:control|label|check(?:-[a-z]+)?)\b/,
+  ],
+  ['alert*', /\balert(?:-[a-z]+)?\b/],
+  ['rounded-pill / rounded-full', /\brounded-(?:pill|full)\b/],
+  ['badge bg-*', /\bbadge\s+bg-/],
+  ['d-flex / d-inline-flex / d-block', /\bd-(?:inline-)?(?:flex|block)\b/],
+  ['bg-light / bg-white', /\bbg-(?:light|white)\b/],
+  [
+    'text-dark / text-secondary / text-danger / text-muted',
+    /\btext-(?:dark|secondary|danger|muted)\b/,
+  ],
+  ['border-success / border-warning', /\bborder-(?:success|warning)\b/],
+  [
+    'flex-shrink-0 / text-truncate / shadow-sm',
+    /\b(?:flex-shrink-0|text-truncate|shadow-sm)\b/,
+  ],
+  ['fw-* / me-1 / ps-5', /\b(?:fw-(?:bold|semibold|medium)|me-1|ps-5)\b/],
+  [
+    'Bootstrap grid row / col-*',
+    /(?<![-:a-zA-Z0-9_])(?:row|col-(?:lg|md|sm|xl|xxl|\d+))(?![-:a-zA-Z0-9_])/,
+  ],
+];
+for (const [label, src] of [
+  ['PlaceDetailsSection.tsx', placeSectionSrc],
+  ['CommunityQuarantineSubmitForm.tsx', quarantineFormSrc],
+] as const) {
+  for (const [patternName, re] of legacyBootstrapClassPatterns) {
+    assert.doesNotMatch(
+      src,
+      re,
+      `${label} must not contain legacy Bootstrap or pill class (${patternName})`
+    );
+  }
+}
 
 // 9. ProductCard range & saleState guards for places
 const IntlProvider = NextIntlClientProvider as React.ComponentType<{
@@ -834,6 +886,37 @@ assert.equal(
   zeroExpertCardHtml.includes('rate-score-badge-expert'),
   false,
   'ProductCard must hide expert badge when expert_rating is 0'
+);
+
+// 12. DOS/Rate#2134: CommunityQuarantineSubmitForm SSR renders shadcn/ui primitives & a11y
+const quarantineFormHtml = renderToStaticMarkup(
+  React.createElement(
+    IntlProvider,
+    { locale: 'en', messages: localeCatalogs.en, timeZone: 'Asia/Ho_Chi_Minh' },
+    React.createElement(CommunityQuarantineSubmitForm)
+  )
+);
+for (const expectedToken of [
+  'data-slot="card"',
+  'data-slot="card-content"',
+  'data-slot="badge"',
+  'data-slot="button"',
+  'data-slot="input"',
+  'id="community-quarantine-consent"',
+  'for="community-quarantine-consent"',
+  'role="status"',
+  'aria-live="polite"',
+  'rounded-[var(--rate-radius-btn)]',
+]) {
+  assert.ok(
+    quarantineFormHtml.includes(expectedToken),
+    `CommunityQuarantineSubmitForm SSR must include ${expectedToken}`
+  );
+}
+assert.doesNotMatch(
+  quarantineFormHtml,
+  /\b(?:rounded-pill|rounded-full|form-control|form-check|btn-)\b/,
+  'CommunityQuarantineSubmitForm SSR must not render legacy Bootstrap or pill classes'
 );
 
 verifyPlaceDbReaders()
