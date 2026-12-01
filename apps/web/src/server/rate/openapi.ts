@@ -2066,9 +2066,9 @@ function buildBaseRateOpenApiSpec(
         post: {
           operationId: 'submitCommunityReview',
           summary:
-            'Submit a 5-criteria JReviews community review with automated anti-seeding check',
+            'Submit a JReviews community review with automated anti-seeding check',
           description:
-            "Submits a community review for the signed-in user via `rate.submit_community_review`. The review is stored unanalyzed and does not change product scores until it is analyzed; keyword spam is flagged at once. Requires a Supabase access token. The reviewer type is decided by the database; the request cannot claim `expert`. Any failure to store the review is returned as an error. Where review form v2 is enabled, the body must carry `formVersion: 2`, `criteriaRatings` (the category's criteria in half stars), `verdict`, `pros` and `cons` (and optionally `criterionPoints`); it is stored through `rate.submit_community_review_v2`, the star is computed from the criteria, and a field the review breaks comes back as `code: INVALID_REVIEW` with `fieldErrors`.",
+            "Submits a community review for the signed-in user. By default (ReviewFormV2 enabled), the body must carry `formVersion: 2`, `criteriaRatings` (the category's criteria in half stars), `verdict` (20-300 characters after normalization), `pros` (1-5 items) and `cons` (1-5 items), with optional `comment` and `criterionPoints`; it is stored through `rate.submit_community_review_v2`, the star is computed from the criteria, and a field error comes back as `code: INVALID_REVIEW` with `fieldErrors`. When `NEXT_PUBLIC_RATE_REVIEW_FORM_V2=0` is explicitly set, non-listing-less items accept the legacy v1 body (`masterProductId`, `comment`) via `rate.submit_community_review`. Requires a Supabase access token; the reviewer type is decided by the database and cannot claim `expert`.",
           tags: ['Community Reviews & Voting'],
           security: [{ bearerAuth: [] }],
           requestBody: {
@@ -2076,54 +2076,111 @@ function buildBaseRateOpenApiSpec(
             content: {
               'application/json': {
                 schema: {
-                  type: 'object',
-                  required: ['masterProductId', 'comment'],
-                  properties: {
-                    masterProductId: { type: 'string', format: 'uuid' },
-                    authorName: { type: 'string', maxLength: 80 },
-                    ratingStar: { type: 'integer', minimum: 1, maximum: 5 },
-                    comment: { type: 'string', minLength: 15, maxLength: 3000 },
-                    variation: { type: 'string', maxLength: 120 },
-                    criteriaRatings: {
+                  oneOf: [
+                    {
+                      title: 'ReviewFormV2Request',
+                      description:
+                        'Default structured review submission payload (ReviewFormV2).',
                       type: 'object',
-                      description:
-                        'Category criterion scores (1-5 stars; half-stars in review form v2).',
-                      additionalProperties: { type: 'number', nullable: true },
-                    },
-                    formVersion: {
-                      type: 'integer',
-                      enum: [2],
-                      description:
-                        'Set to 2 for structured v2 reviews (default-on path).',
-                    },
-                    verdict: {
-                      type: 'string',
-                      maxLength: 1200,
-                      description: 'Required one-line summary verdict in v2.',
-                    },
-                    pros: {
-                      type: 'array',
-                      items: { type: 'string' },
-                      description: 'Required list of 1-5 pros in v2.',
-                    },
-                    cons: {
-                      type: 'array',
-                      items: { type: 'string' },
-                      description: 'Required list of 1-5 cons in v2.',
-                    },
-                    criterionPoints: {
-                      type: 'object',
-                      description:
-                        'Optional per-criterion pros and cons keyed by criterion slug in v2.',
-                      additionalProperties: {
-                        type: 'object',
-                        properties: {
-                          pros: { type: 'array', items: { type: 'string' } },
-                          cons: { type: 'array', items: { type: 'string' } },
+                      required: [
+                        'masterProductId',
+                        'formVersion',
+                        'criteriaRatings',
+                        'verdict',
+                        'pros',
+                        'cons',
+                      ],
+                      properties: {
+                        masterProductId: { type: 'string', format: 'uuid' },
+                        formVersion: {
+                          type: 'integer',
+                          enum: [2],
+                          description:
+                            'Set to 2 for structured v2 reviews (default-on path).',
+                        },
+                        authorName: { type: 'string', maxLength: 120 },
+                        variation: { type: 'string', maxLength: 200 },
+                        comment: {
+                          type: 'string',
+                          maxLength: 3000,
+                          description: 'Optional extra commentary in v2.',
+                        },
+                        criteriaRatings: {
+                          type: 'object',
+                          description:
+                            'Category criterion scores (1-5 in half-star steps; required criterion must be rated).',
+                          additionalProperties: {
+                            type: 'number',
+                            nullable: true,
+                          },
+                        },
+                        verdict: {
+                          type: 'string',
+                          minLength: 20,
+                          maxLength: 300,
+                          description:
+                            'Required one-line summary verdict in v2 (20-300 characters after normalization; raw input capped at 1200).',
+                        },
+                        pros: {
+                          type: 'array',
+                          minItems: 1,
+                          maxItems: 5,
+                          items: { type: 'string' },
+                          description: 'Required list of 1-5 pros in v2.',
+                        },
+                        cons: {
+                          type: 'array',
+                          minItems: 1,
+                          maxItems: 5,
+                          items: { type: 'string' },
+                          description: 'Required list of 1-5 cons in v2.',
+                        },
+                        criterionPoints: {
+                          type: 'object',
+                          description:
+                            'Optional per-criterion pros and cons keyed by criterion slug in v2.',
+                          additionalProperties: {
+                            type: 'object',
+                            properties: {
+                              pros: {
+                                type: 'array',
+                                items: { type: 'string' },
+                              },
+                              cons: {
+                                type: 'array',
+                                items: { type: 'string' },
+                              },
+                            },
+                          },
                         },
                       },
                     },
-                  },
+                    {
+                      title: 'LegacyReviewV1Request',
+                      description:
+                        'Legacy review submission payload used only when NEXT_PUBLIC_RATE_REVIEW_FORM_V2=0.',
+                      type: 'object',
+                      required: ['masterProductId', 'comment'],
+                      not: { required: ['formVersion'] },
+                      properties: {
+                        masterProductId: { type: 'string', format: 'uuid' },
+                        authorName: { type: 'string', maxLength: 80 },
+                        ratingStar: { type: 'integer', minimum: 1, maximum: 5 },
+                        comment: {
+                          type: 'string',
+                          minLength: 15,
+                          maxLength: 3000,
+                        },
+                        variation: { type: 'string', maxLength: 120 },
+                        criteriaRatings: {
+                          type: 'object',
+                          description:
+                            'Optional legacy category criterion scores (1-5 stars).',
+                          additionalProperties: { type: 'number' },
+                        },
+                      },
+                    },
+                  ],
                 },
               },
             },

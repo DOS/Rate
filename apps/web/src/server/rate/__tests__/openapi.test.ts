@@ -181,24 +181,77 @@ async function main() {
     '/products category parameter description must not claim only hardware or the 5 tech slugs'
   );
 
-  // Declare v2 review submission fields on POST /api/v1/rate/reviews.
-  const reviewsPostSchema = (
-    spec.paths['/api/v1/rate/reviews']?.post?.requestBody?.content[
-      'application/json'
-    ]?.schema as { properties?: Record<string, OpenApiPropertyDoc> } | undefined
-  )?.properties;
+  // Declare v2 review submission fields (required) and optional comment on POST /api/v1/rate/reviews.
+  const reviewsPostOp = spec.paths['/api/v1/rate/reviews']?.post;
+  assert.ok(reviewsPostOp, 'POST /api/v1/rate/reviews must exist');
+  assert.doesNotMatch(
+    reviewsPostOp.summary,
+    /5-criteria|5 criteria|[\u2013\u2014]/i,
+    'POST /api/v1/rate/reviews summary must not hardcode 5-criteria or use em/en-dashes'
+  );
+  const reviewsPostVariants = (
+    reviewsPostOp.requestBody?.content['application/json']?.schema as
+      | {
+          oneOf?: Array<{
+            title?: string;
+            required?: string[];
+            properties?: Record<
+              string,
+              OpenApiPropertyDoc & {
+                minLength?: unknown;
+                minItems?: unknown;
+                maxItems?: unknown;
+              }
+            >;
+          }>;
+        }
+      | undefined
+  )?.oneOf;
+  assert.ok(
+    Array.isArray(reviewsPostVariants) && reviewsPostVariants.length === 2,
+    'POST /api/v1/rate/reviews requestBody must declare v2 and legacy v1 schemas via oneOf'
+  );
+  const v2PostSchema = reviewsPostVariants.find(
+    (s) => s.title === 'ReviewFormV2Request'
+  );
+  assert.ok(v2PostSchema, 'ReviewFormV2Request variant must exist');
+  assert.deepEqual(v2PostSchema.required, [
+    'masterProductId',
+    'formVersion',
+    'criteriaRatings',
+    'verdict',
+    'pros',
+    'cons',
+  ]);
+  assert.equal(v2PostSchema.required?.includes('comment'), false);
+  assert.equal(v2PostSchema.properties?.comment?.minLength, undefined);
+  assert.equal(v2PostSchema.properties?.comment?.maxLength, 3000);
+  assert.equal(v2PostSchema.properties?.verdict?.minLength, 20);
+  assert.equal(v2PostSchema.properties?.verdict?.maxLength, 300);
+  assert.equal(v2PostSchema.properties?.pros?.minItems, 1);
+  assert.equal(v2PostSchema.properties?.pros?.maxItems, 5);
+  assert.equal(v2PostSchema.properties?.cons?.minItems, 1);
+  assert.equal(v2PostSchema.properties?.cons?.maxItems, 5);
   for (const field of [
     'formVersion',
+    'criteriaRatings',
     'verdict',
     'pros',
     'cons',
     'criterionPoints',
+    'comment',
   ] as const) {
     assert.ok(
-      reviewsPostSchema && field in reviewsPostSchema,
-      `POST /api/v1/rate/reviews requestBody schema must declare ${field}`
+      v2PostSchema.properties && field in v2PostSchema.properties,
+      `ReviewFormV2Request schema must declare ${field}`
     );
   }
+  const v1PostSchema = reviewsPostVariants.find(
+    (s) => s.title === 'LegacyReviewV1Request'
+  );
+  assert.ok(v1PostSchema, 'LegacyReviewV1Request variant must exist');
+  assert.deepEqual(v1PostSchema.required, ['masterProductId', 'comment']);
+  assert.equal(v1PostSchema.properties?.comment?.minLength, 15);
 
   console.warn(
     '✅ OpenAPI ReviewItem schema & endpoint references suite passed (#2041, #2080, #2095)'
