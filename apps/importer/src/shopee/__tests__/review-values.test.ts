@@ -579,6 +579,144 @@ async function run() {
     );
   }
 
+  // Criteria versioning (#2105): reviewValueInput and runReviewValuesJob honor
+  // criteria_version for pre-v7/v8 categories alongside v7/v8 reviews.
+  const TVS_CAT = 'c0000000-0000-4000-8000-000000000011';
+  const MON_CAT = 'c0000000-0000-4000-8000-000000000012';
+  const CARD_CAT = 'c0000000-0000-4000-8000-000000000013';
+  const REST_CAT = 'c0000000-0000-4000-8000-000000000014';
+  const versionCats = [
+    { id: TVS_CAT, slug: 'tvs' },
+    { id: MON_CAT, slug: 'monitors' },
+    { id: CARD_CAT, slug: 'credit-cards' },
+    { id: REST_CAT, slug: 'restaurants' },
+  ];
+  const versionMasters = [
+    { id: 'a0000000-0000-4000-8000-000000000011', category_id: TVS_CAT },
+    { id: 'a0000000-0000-4000-8000-000000000012', category_id: MON_CAT },
+    { id: 'a0000000-0000-4000-8000-000000000013', category_id: CARD_CAT },
+    { id: 'a0000000-0000-4000-8000-000000000014', category_id: REST_CAT },
+  ];
+  const versionListings: ValueListingRow[] = [
+    { id: 'l-tv', cluster_id: versionMasters[0]!.id, origin: 'crawl' },
+    { id: 'l-mon', cluster_id: versionMasters[1]!.id, origin: 'crawl' },
+    { id: 'l-card', cluster_id: versionMasters[2]!.id, origin: 'crawl' },
+    { id: 'l-rest', cluster_id: versionMasters[3]!.id, origin: 'crawl' },
+  ];
+  const ratingsFor = (slug: string, version?: number | null) =>
+    Object.fromEntries(getRatingCriteria(slug, version).map(c => [c.key, 4]));
+  const versionReviews: ValueReviewRow[] = [
+    review(901, 'l-tv', {
+      origin: 'community',
+      criteria_version: 2,
+      criteria_ratings: ratingsFor('tvs', 2),
+      verdict: 'Màn hình đẹp, âm thanh rõ, đáng tiền.',
+      images: ['https://cf.shopee.vn/file/tv2.jpg'],
+    }),
+    review(902, 'l-mon', {
+      origin: 'community',
+      criteria_version: 6,
+      criteria_ratings: ratingsFor('monitors', 6),
+      verdict: 'Hiển thị sắc nét, tần số quét mượt.',
+      images: ['https://cf.shopee.vn/file/mon6.jpg'],
+    }),
+    review(903, 'l-card', {
+      origin: 'community',
+      criteria_version: 5,
+      criteria_ratings: ratingsFor('credit-cards', 5),
+      verdict: 'App ngân hàng mượt, duyệt thẻ nhanh, hoàn tiền siêu thị tốt.',
+      images: ['https://cf.shopee.vn/file/card5.jpg'],
+    }),
+    review(904, 'l-mon', {
+      origin: 'community',
+      criteria_version: 7,
+      criteria_ratings: ratingsFor('monitors', 7),
+      verdict: 'Màn hình màu sắc chuẩn, độ sáng cao.',
+      images: ['https://cf.shopee.vn/file/mon7.jpg'],
+    }),
+    review(905, 'l-rest', {
+      origin: 'community',
+      criteria_version: 3,
+      criteria_ratings: ratingsFor('restaurants', 3),
+      verdict: 'Món ăn ngon, giá hợp lý, không gian thiết kế sạch sẽ.',
+      images: ['https://cf.shopee.vn/file/rest3.jpg'],
+    }),
+  ];
+  const versionPoints: ValuePointRow[] = [
+    line(901, 'pro', 'Màn hình sắc nét vượt trội'),
+    line(901, 'con', 'Loa tích hợp hơi nhỏ'),
+    line(901, 'pro', 'Độ phân giải 4K rất nét', 'display'),
+    line(901, 'con', 'Hệ điều hành đôi lúc hơi chậm', 'software'),
+    line(902, 'pro', 'Tấm nền hiển thị sắc nét'),
+    line(902, 'con', 'Chân đế chiếm diện tích bàn'),
+    line(902, 'pro', 'Tấm nền IPS góc nhìn rộng', 'display'),
+    line(902, 'con', 'Phản hồi chuyển động hơi chậm', 'performance'),
+    line(903, 'pro', 'Mở thẻ online rất nhanh gọn'),
+    line(903, 'con', 'Phí thường niên hơi cao'),
+    line(903, 'pro', 'Duyệt hồ sơ trong 24 giờ', 'speed'),
+    line(903, 'con', 'Chi phí duy trì khá cao', 'price'),
+    line(904, 'pro', 'Độ phủ màu sRGB rất chuẩn'),
+    line(904, 'con', 'Cổng kết nối phía sau hơi ít'),
+    line(904, 'pro', 'Màu sắc trung thực khi chỉnh ảnh', 'color'),
+    line(904, 'con', 'Độ sáng HDR ở mức trung bình', 'brightness'),
+    line(905, 'pro', 'Đồ ăn tươi ngon, lên món nhanh'),
+    line(905, 'con', 'Chỗ đậu xe hơi chật vào cuối tuần'),
+    line(905, 'pro', 'Món ăn nêm nếm vừa miệng', 'food_quality'),
+    line(905, 'con', 'Giá cả hơi cao hơn mặt bằng chung', 'price'),
+  ];
+  assert.equal(reviewValueInput(versionReviews[0]!, [], 'tvs').criteriaVersion, 2);
+  assert.equal(
+    reviewValueInput({ ...versionReviews[0]!, criteria_version: undefined }, [], 'tvs')
+      .criteriaVersion,
+    null
+  );
+  const versionedValues = buildReviewValues({
+    reviews: versionReviews,
+    points: versionPoints,
+    listings: versionListings,
+    masters: versionMasters,
+    categories: versionCats,
+  });
+  for (const r of versionReviews) {
+    const scored = versionedValues.get(r.id)!;
+    assert.equal(scored.completeness, 35, `review ${r.id} keeps full completeness`);
+    assert.equal(scored.tier, 'complete', `review ${r.id} stays complete tier`);
+  }
+  const versionedFake = fakeSupabase({
+    reviews: versionReviews,
+    review_points: versionPoints,
+    review_values: [],
+    products: versionListings,
+    master_products: versionMasters.map(m => ({
+      ...m,
+      rating_score: null,
+      rating_weight_sum: 0,
+      criteria_scores: {},
+    })),
+    categories: versionCats,
+  });
+  let selectedReviewColumns = '';
+  const origFrom = versionedFake.client.from.bind(versionedFake.client);
+  (versionedFake.client as unknown as { from: (t: string) => unknown }).from = (table: string) => {
+    const q = origFrom(table) as { select: (cols: string) => unknown };
+    const origSelect = q.select.bind(q);
+    q.select = (cols: string) => {
+      if (table === 'reviews' && !selectedReviewColumns) selectedReviewColumns = cols;
+      return origSelect(cols);
+    };
+    return q;
+  };
+  const versionedJob = await runReviewValuesJob(versionedFake.client, { apply: true });
+  assert.equal(versionedJob.stored, versionReviews.length);
+  assert.match(selectedReviewColumns, /\bcriteria_version\b/);
+  assert.ok(
+    versionedFake.tables.review_values!.every(
+      row =>
+        Number(row.value_score) >= 50 &&
+        (row.value_breakdown as { completeness: number }).completeness === 35
+    )
+  );
+
   console.log(
     '  ✅ inputs, changed values, batches, deadlock retry, V5 check, dry run and apply verified'
   );

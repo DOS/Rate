@@ -741,6 +741,73 @@ export async function runProductPointsDisplaySuite(): Promise<void> {
       rankedPerf?.pros.map((p) => p.id),
       ['writer-omitted-num', 'writer-10h', 'ai-only-20h']
     );
+
+    // Criteria versioning (#2105): getMasterProductPoints forwards
+    // criteria_version to assignPointCriterion so a v6 monitor writer line
+    // under retired `display` marks the matching `display` AI cluster as own words.
+    const v6MonitorStoredRows: StoredProductPointRow[] = [
+      makeRow('mon-v6-display', {
+        method: 'ai',
+        kind: 'pro',
+        criterion_key: 'display',
+        label: 'Tấm nền hiển thị sắc nét',
+        support: 1.5,
+        reviewer_count: 3,
+        has_expert: false,
+        first_seen: '2026-11-01T00:00:00Z',
+        last_seen: '2026-11-01T12:00:00Z',
+        updated_at: conflictStamp,
+      }),
+    ];
+    const v6MonitorReviews = [
+      {
+        id: 'mon-v6-rev',
+        reviewer_type: 'user',
+        helpfulness_weight: 1,
+        criteria_version: 6,
+        created_at: '2026-11-01T06:00:00Z',
+        review_points: [
+          {
+            id: 'mon-v6-rp',
+            kind: 'pro',
+            criterion_key: 'display',
+            body: 'Tấm nền hiển thị sắc nét',
+            method: 'writer',
+            created_at: '2026-11-01T06:00:00Z',
+          },
+        ],
+        review_flags: { include_in_rating: true, verdict: 'authentic' },
+      },
+    ];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const reqUrl =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      if (reqUrl.includes('/rest/v1/master_products?')) {
+        return new Response(JSON.stringify({ item_id: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      const rowsOut = reqUrl.includes('/rest/v1/reviews?')
+        ? v6MonitorReviews
+        : v6MonitorStoredRows;
+      return new Response(JSON.stringify(rowsOut), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Range': `0-${rowsOut.length - 1}/${rowsOut.length}`,
+        },
+      });
+    }) as typeof fetch;
+    const v6MonitorData = await getMasterProductPoints(
+      '44444444-4444-4444-8444-444444444444',
+      'monitors'
+    );
+    assert.equal(v6MonitorData.rows[0]?.has_own_words, true);
   } finally {
     globalThis.fetch = prevFetch;
     if (prevUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;

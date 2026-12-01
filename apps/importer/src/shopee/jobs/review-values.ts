@@ -98,6 +98,7 @@ export interface ValueReviewRow {
   comment: string | null;
   verdict: string | null;
   criteria_ratings: unknown;
+  criteria_version?: number | null;
   images: string[] | null;
   is_verified_buyer: boolean | null;
   upvotes: number | null;
@@ -145,7 +146,7 @@ export interface ReviewValueWrite {
 
 const REVIEW_COLUMNS =
   'id, product_id, origin, reviewer_type, helpfulness_weight, rating_star, rating_exact, ' +
-  'comment, verdict, criteria_ratings, images, is_verified_buyer, upvotes, downvotes, ' +
+  'comment, verdict, criteria_ratings, criteria_version, images, is_verified_buyer, upvotes, downvotes, ' +
   'value_tier, edited_at, review_flags(include_in_rating, verdict, flag_category)';
 
 /** Reviews the job scores: crawled or community, never seed or test data. */
@@ -193,6 +194,7 @@ export function reviewValueInput(
   });
   return {
     categorySlug,
+    criteriaVersion: review.criteria_version ?? null,
     gated: weight === 0 || depth === 'filler',
     depth,
     criteriaRatings: review.criteria_ratings,
