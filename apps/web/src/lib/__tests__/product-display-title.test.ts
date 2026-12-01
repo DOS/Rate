@@ -788,6 +788,27 @@ function runTests() {
     'Tivi Samsung Crystal UHD 55 inch UA55DU7700'
   );
 
+  // Empty model + shorter custom_fields.panel_tech ("QLED") must not strand "Neo" from "Neo QLED" in name
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Tivi Samsung Neo QLED 4K 65 inch QA65QN70H',
+        brand: 'Samsung',
+        model: '',
+        specifications: {
+          category_slug: 'tvs',
+          custom_fields: {
+            panel_tech: 'QLED',
+            resolution: '4K',
+            screen_size_inch: 65,
+          },
+        },
+      },
+      'vi'
+    ),
+    'Tivi Samsung QLED 4K 65 inch QA65QN70H'
+  );
+
   const acNameFallback = {
     name: 'Điều hòa Daikin Inverter 2 chiều 9000 BTU FTKB35YVMV',
     brand: 'Daikin',

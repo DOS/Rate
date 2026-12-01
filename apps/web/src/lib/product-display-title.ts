@@ -778,10 +778,8 @@ function formatTvTitle(
 ): string {
   const cleanName = cleanNameForDescriptors(product);
   const explicitPanelTech = cleanSpecToken(custom.panel_tech);
-  const panelFallback = !explicitPanelTech
-    ? matchFirstRule(cleanName, TV_PANEL_TECH_RULES)
-    : null;
-  const panelTech = explicitPanelTech || panelFallback?.value || '';
+  const panelNameMatch = matchFirstRule(cleanName, TV_PANEL_TECH_RULES);
+  const panelTech = explicitPanelTech || panelNameMatch?.value || '';
 
   const displayRes =
     isPlainRecord(product.specifications) &&
@@ -791,10 +789,8 @@ function formatTvTitle(
   const explicitResolution = normalizeTvResolution(
     custom.resolution ?? displayRes
   );
-  const resolutionFallback = !explicitResolution
-    ? matchFirstRule(cleanName, TV_RESOLUTION_RULES)
-    : null;
-  const resolution = explicitResolution || resolutionFallback?.value || '';
+  const resolutionNameMatch = matchFirstRule(cleanName, TV_RESOLUTION_RULES);
+  const resolution = explicitResolution || resolutionNameMatch?.value || '';
 
   const sizeInch = resolveTvScreenSizeInch(product);
   const sizeToken =
@@ -806,9 +802,11 @@ function formatTvTitle(
 
   const knownTokens = [
     panelTech,
-    panelFallback?.matchedText ?? '',
+    panelNameMatch?.value ?? '',
+    panelNameMatch?.matchedText ?? '',
     resolution,
-    resolutionFallback?.matchedText ?? '',
+    resolutionNameMatch?.value ?? '',
+    resolutionNameMatch?.matchedText ?? '',
     ...(TV_RESOLUTION_SYNONYMS[resolution] ?? []),
     ...(sizeInch !== null
       ? [
