@@ -848,6 +848,36 @@ export type InspectMarkdownTranslator = (
   values?: Record<string, string | number>
 ) => string;
 
+export function buildInspectCsvHeaders(
+  labels: {
+    colMerchant: string;
+    colListingTitle: string;
+    colCurrentPrice: string;
+    colOriginalPrice: string;
+    historicalLowLabel: string;
+    historicalHighLabel: string;
+    colAuditStatus: string;
+  },
+  currency?: 'VND' | 'PCT' | string | null
+): string[] {
+  const priceUnit =
+    typeof currency === 'string' && currency.trim().toUpperCase() === 'PCT'
+      ? '%'
+      : 'VND';
+  return [
+    labels.colMerchant,
+    'Platform',
+    labels.colListingTitle,
+    `${labels.colCurrentPrice} (${priceUnit})`,
+    `${labels.colOriginalPrice} (${priceUnit})`,
+    `${labels.historicalLowLabel} (${priceUnit})`,
+    `${labels.historicalHighLabel} (${priceUnit})`,
+    '10-Platform Price Spread (%)',
+    labels.colAuditStatus,
+    ...RADAR_CSV_HEADERS,
+  ];
+}
+
 export function buildInspectAuditMarkdown(params: {
   queryInput: string;
   origin: string;
@@ -1744,18 +1774,18 @@ export default function DeepInspectWorkspace({
   const handleDownloadInspectCsv = () => {
     if (typeof window === 'undefined' || !result) return;
     const escapeCsv = escapeCsvCell;
-    const headers = [
-      t('colMerchant'),
-      'Platform',
-      t('colListingTitle'),
-      `${t('colCurrentPrice')} (VND)`,
-      `${t('colOriginalPrice')} (VND)`,
-      `${t('historicalLowLabel')} (VND)`,
-      `${t('historicalHighLabel')} (VND)`,
-      '10-Platform Price Spread (%)',
-      t('colAuditStatus'),
-      ...RADAR_CSV_HEADERS,
-    ];
+    const headers = buildInspectCsvHeaders(
+      {
+        colMerchant: t('colMerchant'),
+        colListingTitle: t('colListingTitle'),
+        colCurrentPrice: t('colCurrentPrice'),
+        colOriginalPrice: t('colOriginalPrice'),
+        historicalLowLabel: t('historicalLowLabel'),
+        historicalHighLabel: t('historicalHighLabel'),
+        colAuditStatus: t('colAuditStatus'),
+      },
+      inspectCurrency
+    );
     const offers =
       listedOffers.length > 0
         ? listedOffers

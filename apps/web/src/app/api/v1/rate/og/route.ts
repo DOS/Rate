@@ -49,7 +49,7 @@ import { toFormatLocale } from '@/lib/locale-format';
 import {
   PERSONA_WEIGHTS,
   computeVersusWeightedResult,
-  versusCriteriaHeadToHead,
+  versusCategoryCriteriaHeadToHead,
 } from '@/lib/versus-score';
 import {
   executeComboCartOptimization,
@@ -58,6 +58,7 @@ import {
 import {
   parseOgTruthCardQuery,
   renderOgTruthCardHttpResponse,
+  resolveOgEntityType,
   type ComboTruthCardData,
   type ComboTruthCardPlanSummary,
   type DealsTruthCardData,
@@ -106,7 +107,7 @@ function pickDefaultItemVariant(
   );
 }
 
-async function defaultResolveProductTruthCard(
+export async function defaultResolveProductTruthCard(
   slug: string,
   variantKey?: string | null,
   locale?: string | null
@@ -216,12 +217,7 @@ async function defaultResolveProductTruthCard(
 
   const userScore5 = resolveCompareEffectiveUserRating(product);
   const expertScore10 = resolveCompareExpertRating10(product);
-  const authenticReviews = Math.max(
-    0,
-    Math.floor(
-      Number(product.authentic_review_count ?? product.total_reviews ?? 0) || 0
-    )
-  );
+  const authenticReviews = resolveMasterAuthenticReviewsCount(product);
   const rawFilteredCount =
     filteredCounts instanceof Map
       ? filteredCounts.get(product.id)
@@ -245,6 +241,11 @@ async function defaultResolveProductTruthCard(
         : 'verified';
 
   const productCategorySlug = categoryPath.replace(/^\/+/, '');
+  const entityType = resolveOgEntityType(
+    product.entity_type,
+    productCategorySlug
+  );
+  const isOrganization = entityType === 'organization';
   const currency = resolveListingPriceCurrency({
     categorySlug: productCategorySlug,
     master: product,
@@ -255,6 +256,7 @@ async function defaultResolveProductTruthCard(
     type: 'product',
     slug: displaySlug,
     categoryPath,
+    entityType,
     currency,
     name: formatProductDisplayTitle(
       { ...product, name: displayNameOverride || product.name },
@@ -262,21 +264,33 @@ async function defaultResolveProductTruthCard(
       { categorySlug: productCategorySlug }
     ),
     brand: product.brand,
-    minPriceVnd: marketStats.minPrice,
-    maxPriceVnd: marketStats.maxPrice,
-    sellerCount: marketStats.sellerCount,
+    minPriceVnd: isOrganization ? 0 : marketStats.minPrice,
+    maxPriceVnd: isOrganization ? 0 : marketStats.maxPrice,
+    sellerCount: isOrganization ? 0 : marketStats.sellerCount,
     userScore5,
     expertScore10,
     authenticReviews,
     filteredReviews,
-    radarKind,
-    savingsPct: radarSignal.savingsPct,
-    fakeMarkupPct: radarSignal.fakeMarkupPct,
-    hasFakeSaleTrap: radarSignal.fakeSaleTrap !== null,
+    radarKind: isOrganization ? 'verified' : radarKind,
+    savingsPct: isOrganization ? 0 : radarSignal.savingsPct,
+    fakeMarkupPct: isOrganization ? 0 : radarSignal.fakeMarkupPct,
+    hasFakeSaleTrap: isOrganization ? false : radarSignal.fakeSaleTrap !== null,
   };
 }
 
-async function defaultResolveVersusTruthCard(
+function resolveMasterAuthenticReviewsCount(product: {
+  authentic_review_count?: number | null;
+  total_reviews?: number | null;
+}): number {
+  return Math.max(
+    0,
+    Math.floor(
+      Number(product.authentic_review_count ?? product.total_reviews ?? 0) || 0
+    )
+  );
+}
+
+export async function defaultResolveVersusTruthCard(
   pair: readonly [string, string],
   locale?: string | null
 ): Promise<VersusTruthCardData | null> {
@@ -318,12 +332,22 @@ async function defaultResolveVersusTruthCard(
     return null;
   }
 
+  const catA = getMasterProductCategorySlug(prodA, categorySlugById);
+  const catB = getMasterProductCategorySlug(prodB, categorySlugById);
+  const scoredInputA = withScoringSpecs(prodA);
+  const scoredInputB = withScoringSpecs(prodB);
   const scoreA = scoreMasterProductForLeaderboard(
-    withScoringSpecs(prodA),
+    {
+      ...scoredInputA,
+      metadata: { ...scoredInputA.metadata, category_slug: catA },
+    },
     'combined'
   );
   const scoreB = scoreMasterProductForLeaderboard(
-    withScoringSpecs(prodB),
+    {
+      ...scoredInputB,
+      metadata: { ...scoredInputB.metadata, category_slug: catB },
+    },
     'combined'
   );
   const overall = computeVersusWeightedResult(
@@ -332,13 +356,13 @@ async function defaultResolveVersusTruthCard(
     PERSONA_WEIGHTS.default,
     'default'
   );
-  const criteriaRows = versusCriteriaHeadToHead(scoreA, scoreB);
+  const criteriaRows = versusCategoryCriteriaHeadToHead(scoreA, scoreB);
   const winsA = criteriaRows.filter((r) => r.winner === 'A').length;
   const winsB = criteriaRows.filter((r) => r.winner === 'B').length;
   const statsA = productMarketStats(prodA);
   const statsB = productMarketStats(prodB);
-  const catA = getMasterProductCategorySlug(prodA, categorySlugById);
-  const catB = getMasterProductCategorySlug(prodB, categorySlugById);
+  const entityTypeA = resolveOgEntityType(prodA.entity_type, catA);
+  const entityTypeB = resolveOgEntityType(prodB.entity_type, catB);
 
   return {
     type: 'versus',
@@ -346,6 +370,7 @@ async function defaultResolveVersusTruthCard(
     itemA: {
       slug: prodA.slug,
       categoryPath: `/${catA}`,
+      entityType: entityTypeA,
       currency: resolveListingPriceCurrency({
         categorySlug: catA,
         master: prodA,
@@ -353,13 +378,16 @@ async function defaultResolveVersusTruthCard(
       name: formatProductDisplayTitle(prodA, locale, { categorySlug: catA }),
       brand: prodA.brand,
       score5: overall.finalA,
-      minPriceVnd: statsA.minPrice,
-      sellerCount: statsA.sellerCount,
+      minPriceVnd: entityTypeA === 'organization' ? 0 : statsA.minPrice,
+      sellerCount: entityTypeA === 'organization' ? 0 : statsA.sellerCount,
       criterionWins: winsA,
+      authenticReviews: resolveMasterAuthenticReviewsCount(prodA),
+      expertScore10: resolveCompareExpertRating10(prodA),
     },
     itemB: {
       slug: prodB.slug,
       categoryPath: `/${catB}`,
+      entityType: entityTypeB,
       currency: resolveListingPriceCurrency({
         categorySlug: catB,
         master: prodB,
@@ -367,9 +395,11 @@ async function defaultResolveVersusTruthCard(
       name: formatProductDisplayTitle(prodB, locale, { categorySlug: catB }),
       brand: prodB.brand,
       score5: overall.finalB,
-      minPriceVnd: statsB.minPrice,
-      sellerCount: statsB.sellerCount,
+      minPriceVnd: entityTypeB === 'organization' ? 0 : statsB.minPrice,
+      sellerCount: entityTypeB === 'organization' ? 0 : statsB.sellerCount,
       criterionWins: winsB,
+      authenticReviews: resolveMasterAuthenticReviewsCount(prodB),
+      expertScore10: resolveCompareExpertRating10(prodB),
     },
     winnerSide: overall.tie ? 'tie' : overall.winnerSide,
     scoreDelta: overall.delta,

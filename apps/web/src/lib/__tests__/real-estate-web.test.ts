@@ -5,9 +5,28 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
+import {
+  AppRouterContext,
+  type AppRouterInstance,
+} from 'next/dist/shared/lib/app-router-context.shared-runtime';
+import type { MasterProduct } from '@repo/shared-data';
 import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
+import { pickClientMessages } from '../client-messages';
+import CompareWorkspace, {
+  buildCompareWatchlistEntries,
+  isCompareOrganizationEntity,
+  isComparePlaceEntity,
+  pickLowestPrice,
+  resolveCompareComboCartHref,
+} from '../../components/compare/CompareWorkspace';
+import WatchlistWorkspace, {
+  addProductToLocalWatchlist,
+  computeWatchlistPortfolioStats,
+  isWatchlistOrganizationEntity,
+} from '../../components/watchlist/WatchlistWorkspace';
+import type { WatchlistItem } from '../../components/watchlist/watchlist-store';
 import RelatedItemsFields from '../../components/item/RelatedItemsFields';
 import ReverseRelatedItemsSection from '../../components/item/ReverseRelatedItemsSection';
 import ProductCard from '../../components/product/ProductCard';
@@ -524,6 +543,321 @@ async function main() {
     null,
     'clicking the active long slug must uncheck it cleanly'
   );
+
+  // 7. Organization & Place entity guards in CompareWorkspace and WatchlistWorkspace (DOS/Rate#2109).
+  const stubRouter = {
+    push: () => {},
+    replace: () => {},
+    refresh: () => {},
+    prefetch: async () => {},
+    back: () => {},
+    forward: () => {},
+  } as unknown as AppRouterInstance;
+
+  const orgDevA = {
+    id: 'org-vinhomes',
+    slug: 'vinhomes',
+    name: 'Vinhomes',
+    brand: 'Vingroup',
+    entity_type: 'organization',
+    category_id: null,
+    min_price: 0,
+    max_price: 0,
+    merchant_count: 0,
+    rating_score: 4.4,
+    average_rating: 4.4,
+    user_rating_weighted: 4.4,
+    total_reviews: 25,
+    authentic_review_count: 25,
+    metadata: { category_slug: 'real-estate-developers' },
+    specifications: {},
+    key_specs: {},
+  } as unknown as MasterProduct;
+
+  const orgDevB = {
+    ...orgDevA,
+    id: 'org-masterise',
+    slug: 'masterise-homes',
+    name: 'Masterise Homes',
+    brand: 'Masterise Group',
+    rating_score: 4.2,
+    average_rating: 4.2,
+    user_rating_weighted: 4.2,
+    total_reviews: 14,
+    authentic_review_count: 14,
+  } as unknown as MasterProduct;
+
+  const placeProjA = {
+    ...orgDevA,
+    id: 'place-grand-park',
+    slug: 'vinhomes-grand-park',
+    name: 'Vinhomes Grand Park',
+    entity_type: 'place',
+    min_price: 2_500_000_000,
+    max_price: 4_500_000_000,
+    metadata: { category_slug: 'real-estate-projects' },
+  } as unknown as MasterProduct;
+
+  const placeProjB = {
+    ...placeProjA,
+    id: 'place-global-city',
+    slug: 'the-global-city',
+    name: 'The Global City',
+    min_price: 5_200_000_000,
+    max_price: 8_000_000_000,
+  } as unknown as MasterProduct;
+
+  const phoneA = {
+    ...orgDevA,
+    id: 'phone-a',
+    slug: 'iphone-16',
+    name: 'iPhone 16',
+    brand: 'Apple',
+    entity_type: 'product',
+    min_price: 20_000_000,
+    max_price: 22_000_000,
+    metadata: { category_slug: 'smartphones' },
+  } as unknown as MasterProduct;
+
+  const phoneB = {
+    ...phoneA,
+    id: 'phone-b',
+    slug: 'galaxy-s25',
+    name: 'Galaxy S25',
+    brand: 'Samsung',
+    min_price: 19_000_000,
+    max_price: 21_000_000,
+  } as unknown as MasterProduct;
+
+  assert.equal(isCompareOrganizationEntity(orgDevA), true);
+  assert.equal(isCompareOrganizationEntity(placeProjA), false);
+  assert.equal(isCompareOrganizationEntity(phoneA), false);
+  assert.equal(isComparePlaceEntity(placeProjA), true);
+  assert.equal(isComparePlaceEntity(orgDevA), false);
+  assert.equal(isComparePlaceEntity(phoneA), false);
+
+  assert.equal(
+    resolveCompareComboCartHref([orgDevA, orgDevB], 'real-estate-developers'),
+    null,
+    'CompareWorkspace must suppress comboCartHref for organization categories'
+  );
+  assert.equal(
+    resolveCompareComboCartHref(
+      [placeProjA, placeProjB],
+      'real-estate-projects'
+    ),
+    null,
+    'CompareWorkspace must suppress comboCartHref for place categories'
+  );
+  assert.equal(
+    resolveCompareComboCartHref([phoneA, phoneB], 'smartphones'),
+    '/watchlist?items=iphone-16,galaxy-s25',
+    'CompareWorkspace preserves comboCartHref for retail products'
+  );
+
+  assert.deepEqual(
+    buildCompareWatchlistEntries([orgDevA, orgDevB]),
+    [],
+    'buildCompareWatchlistEntries must omit organization entities instead of creating 10M VND fallbacks'
+  );
+  assert.equal(
+    pickLowestPrice([
+      { ...orgDevA, min_price: 100_000 } as unknown as MasterProduct,
+      { ...orgDevB, min_price: 200_000 } as unknown as MasterProduct,
+    ]),
+    null,
+    'pickLowestPrice must skip organization entities'
+  );
+
+  assert.equal(isWatchlistOrganizationEntity(orgDevA), true);
+  assert.equal(
+    isWatchlistOrganizationEntity(null, '/property-management'),
+    true
+  );
+  assert.equal(isWatchlistOrganizationEntity(placeProjA), false);
+  assert.equal(isWatchlistOrganizationEntity(phoneA), false);
+  assert.deepEqual(
+    addProductToLocalWatchlist(orgDevA),
+    [],
+    'addProductToLocalWatchlist must ignore organization entities'
+  );
+
+  const staleOrgWatchItem: WatchlistItem = {
+    slug: orgDevA.slug,
+    name: orgDevA.name,
+    brand: orgDevA.brand,
+    categoryPath: '/real-estate-developers',
+    thumbnail: null,
+    priceWhenAdded: 0,
+    targetPrice: 10_000_000,
+    addedAt: '2026-12-01T00:00:00.000Z',
+  };
+  const orgOnlyStats = computeWatchlistPortfolioStats(
+    [staleOrgWatchItem],
+    new Map([[orgDevA.slug, orgDevA]]),
+    {}
+  );
+  assert.equal(orgOnlyStats.vndItemCount, 0);
+  assert.equal(orgOnlyStats.totalMinVnd, 0);
+  assert.equal(orgOnlyStats.totalTargetVnd, 0);
+  assert.equal(orgOnlyStats.ratedCount, 1);
+
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const messages = LOCALES[locale] as unknown as Record<string, unknown>;
+    const compareMessages = pickClientMessages(messages, 'compare');
+    const watchlistMessages = pickClientMessages(messages, 'watchlist');
+    const refPriceLabel = (messages.compare as Record<string, string>)
+      .referencePriceLabel!;
+    const watchAllBtnPrefix = (messages.compare as Record<string, string>)
+      .watchAllGroupBtn!.split('(')[0]!
+      .trim();
+
+    const compareOrgHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: stubRouter },
+        React.createElement(
+          Provider,
+          { locale, messages: compareMessages, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(CompareWorkspace, {
+            initialProducts: [orgDevA, orgDevB],
+            catalogCandidates: [orgDevA, orgDevB],
+            initialCategory: 'real-estate-developers',
+            hasExplicitSlugs: true,
+            locale,
+          })
+        )
+      )
+    );
+    assert.equal(
+      compareOrgHtml.includes(refPriceLabel),
+      false,
+      `${locale}: CompareWorkspace organization header must hide retail referencePriceLabel`
+    );
+    assert.equal(
+      compareOrgHtml.includes(watchAllBtnPrefix),
+      false,
+      `${locale}: CompareWorkspace organization compare must hide watchAllGroupBtn`
+    );
+    assert.equal(
+      compareOrgHtml.includes('data-testid="compare-combo-cart-link"'),
+      false,
+      `${locale}: CompareWorkspace organization compare must hide Combo Cart button`
+    );
+
+    const comparePlaceHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: stubRouter },
+        React.createElement(
+          Provider,
+          { locale, messages: compareMessages, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(CompareWorkspace, {
+            initialProducts: [placeProjA, placeProjB],
+            catalogCandidates: [placeProjA, placeProjB],
+            initialCategory: 'real-estate-projects',
+            hasExplicitSlugs: true,
+            locale,
+          })
+        )
+      )
+    );
+    assert.equal(
+      comparePlaceHtml.includes('data-testid="compare-combo-cart-link"'),
+      false,
+      `${locale}: CompareWorkspace place compare must hide Combo Cart button`
+    );
+
+    const watchlistOrgHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: stubRouter },
+        React.createElement(
+          Provider,
+          { locale, messages: watchlistMessages, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(WatchlistWorkspace, {
+            catalogProducts: [orgDevA],
+            locale,
+            initialItems: [staleOrgWatchItem],
+            initialEditingSlug: staleOrgWatchItem.slug,
+          })
+        )
+      )
+    );
+    const wlCopy = messages.watchlist as Record<string, string>;
+    assert.equal(
+      watchlistOrgHtml.includes(wlCopy.editTargetBtn!),
+      false,
+      `${locale}: WatchlistWorkspace must suppress editTargetBtn on organization items`
+    );
+    assert.equal(
+      watchlistOrgHtml.includes(wlCopy.colCurrentLowest!),
+      false,
+      `${locale}: WatchlistWorkspace must suppress retail colCurrentLowest on organization items`
+    );
+    assert.equal(
+      watchlistOrgHtml.includes(wlCopy.colPriceWhenAdded!),
+      false,
+      `${locale}: WatchlistWorkspace must suppress retail colPriceWhenAdded on organization items`
+    );
+    assert.equal(
+      watchlistOrgHtml.includes(wlCopy.priceChartLink!),
+      false,
+      `${locale}: WatchlistWorkspace must suppress priceChartLink on organization items`
+    );
+    assert.equal(
+      watchlistOrgHtml.includes('type="number"'),
+      false,
+      `${locale}: WatchlistWorkspace must suppress inline target editor on organization items`
+    );
+    assert.equal(
+      watchlistOrgHtml.includes(wlCopy.cloudSyncBtn!),
+      false,
+      `${locale}: WatchlistWorkspace must suppress retail cloudSyncBtn when only organization items are loaded`
+    );
+    const orgStripStart = watchlistOrgHtml.indexOf(
+      'data-testid="watchlist-portfolio-strip"'
+    );
+    assert.ok(orgStripStart > -1);
+    const orgStripEnd = watchlistOrgHtml.indexOf(
+      'data-testid="watchlist-unsubscribe-banner"',
+      orgStripStart
+    );
+    const orgStripHtml = watchlistOrgHtml.slice(
+      orgStripStart,
+      orgStripEnd > -1 ? orgStripEnd : orgStripStart + 1200
+    );
+    assert.equal(
+      orgStripHtml.includes('0 ₫'),
+      false,
+      `${locale}: WatchlistWorkspace must not render 0 VND in portfolio strip for organization items`
+    );
+    assert.ok(
+      watchlistOrgHtml.includes(wlCopy.removeFromWatchlistBtn!),
+      `${locale}: WatchlistWorkspace keeps remove button for organization items`
+    );
+
+    const watchlistEmptyOrgCatalogHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: stubRouter },
+        React.createElement(
+          Provider,
+          { locale, messages: watchlistMessages, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(WatchlistWorkspace, {
+            catalogProducts: [orgDevA],
+            locale,
+            initialItems: [],
+          })
+        )
+      )
+    );
+    assert.equal(
+      watchlistEmptyOrgCatalogHtml.includes(orgDevA.name),
+      false,
+      `${locale}: WatchlistWorkspace empty state must exclude organization entities from quick-watch cards`
+    );
+  }
 
   console.warn('✅ Real Estate & Related Items web UI suite passed');
 }

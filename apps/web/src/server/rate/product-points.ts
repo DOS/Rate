@@ -100,10 +100,10 @@ const PRODUCT_POINTS_SELECT =
   'id, master_id, criterion_key, kind, label, support, reviewer_count, has_expert, first_seen, last_seen, method, updated_at';
 
 const COUNTED_POINT_REVIEWS_SELECT =
-  'id, reviewer_type, helpfulness_weight, created_at, platform_created_at, products!inner(cluster_id, origin), review_points!inner(id, kind, criterion_key, body, method, created_at), review_flags(include_in_rating, verdict)';
+  'id, reviewer_type, helpfulness_weight, created_at, platform_created_at, criteria_version, products!inner(cluster_id, origin), review_points!inner(id, kind, criterion_key, body, method, created_at), review_flags(include_in_rating, verdict)';
 
 const COUNTED_ITEM_DIRECT_POINT_REVIEWS_SELECT =
-  'id, reviewer_type, helpfulness_weight, created_at, platform_created_at, review_points!inner(id, kind, criterion_key, body, method, created_at), review_flags(include_in_rating, verdict)';
+  'id, reviewer_type, helpfulness_weight, created_at, platform_created_at, criteria_version, review_points!inner(id, kind, criterion_key, body, method, created_at), review_flags(include_in_rating, verdict)';
 
 function latestPointUpdate(rows: readonly StoredProductPointRow[]): {
   ms: number;
@@ -624,7 +624,8 @@ export async function getMasterProductPoints(
           criterionKey: assignPointCriterion(
             cleanCat,
             pt.criterion_key ?? null,
-            parsed.body
+            parsed.body,
+            rev.criteria_version ?? null
           ),
           comp: comparablePoint(parsed.body),
           tokens: parsed.tokens,

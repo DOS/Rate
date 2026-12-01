@@ -99,10 +99,15 @@ interface ApiSide {
   overall_score_5: number | null;
   overall_score_source: 'buyers' | 'expert_criteria' | null;
   expert_score_10: number | null;
+  criteria_scores: Record<string, number | null>;
+  category_criteria_scores: Record<string, number | null>;
 }
 
 interface VersusBody {
   ok: boolean;
+  directory: string;
+  category: string;
+  category_criteria_keys: string[];
   persona: string;
   applied_persona: string;
   custom_weighted_basis: string;
@@ -132,6 +137,17 @@ interface VersusBody {
     delta_10: number | null;
     winner_slug: string | null;
   }>;
+  category_criteria_head_to_head: Array<{
+    criterion: string;
+    weight_pct: number;
+    score_a_5: number | null;
+    score_a_10: number | null;
+    score_b_5: number | null;
+    score_b_10: number | null;
+    delta_10: number | null;
+    winner_slug: string | null;
+    label: { vi: string; en: string; cs: string };
+  }>;
   product_a: ApiSide;
   product_b: ApiSide;
 }
@@ -139,12 +155,16 @@ interface VersusBody {
 async function main() {
   const { NextRequest } = await import('next/server');
   const { GET } = await import('../versus/route');
-  const { scoreMasterProductForLeaderboard } =
+  const { categoryCriteriaForSlug, scoreMasterProductForLeaderboard } =
     await import('@/lib/leaderboard-engine');
   const { canonicalVersusOrder } = await import('@/lib/item-compare');
   const { displayedScore5 } = await import('@/lib/rating-display');
-  const { PERSONA_WEIGHTS, computeVersusResult, versusCriteriaHeadToHead } =
-    await import('@/lib/versus-score');
+  const {
+    PERSONA_WEIGHTS,
+    computeVersusResult,
+    versusCategoryCriteriaHeadToHead,
+    versusCriteriaHeadToHead,
+  } = await import('@/lib/versus-score');
   type PersonaPresetKey = Parameters<typeof computeVersusResult>[2];
   type CriteriaWeights = Parameters<typeof computeVersusResult>[3];
   type MasterRow = Parameters<typeof scoreMasterProductForLeaderboard>[0];
@@ -642,6 +662,192 @@ async function main() {
     assert.equal(api.persona_result?.score_a_10, 7.8);
     assert.equal(api.persona_result?.score_b_10, 7.8);
     assert.equal(api.persona_result?.is_tie, true);
+  }
+
+  // 11. Non-phone categories expose accurate directory metadata, v7/v8
+  //     category_criteria_scores, and category_criteria_head_to_head parity.
+  {
+    const nonPhoneRow = (
+      slug: string,
+      categorySlug: string,
+      rating: number,
+      criteriaScores: Record<string, { score: number; writers: number }>
+    ): Row => ({
+      ...phone(slug, rating, {}, 8_000_000),
+      metadata: { category_slug: categorySlug },
+      expert_criteria_scores: {},
+      criteria_scores: criteriaScores,
+    });
+
+    const nonPhoneCases: Array<{
+      category: string;
+      expectedDirectory: string;
+      rowA: Row;
+      rowB: Row;
+      expectedWinners: Record<string, string | null>;
+    }> = [
+      {
+        category: 'monitors',
+        expectedDirectory: 'tech_electronics',
+        rowA: nonPhoneRow('mon-a', 'monitors', 4.6, {
+          color: { score: 4.8, writers: 8 },
+          response_time: { score: 4.1, writers: 8 },
+          brightness: { score: 4.5, writers: 8 },
+          design: { score: 4.3, writers: 8 },
+          connectivity: { score: 4.2, writers: 8 },
+          value: { score: 4.4, writers: 8 },
+        }),
+        rowB: nonPhoneRow('mon-b', 'monitors', 4.5, {
+          color: { score: 4.2, writers: 8 },
+          response_time: { score: 4.9, writers: 8 },
+          brightness: { score: 4.5, writers: 8 },
+          design: { score: 4.4, writers: 8 },
+          connectivity: { score: 4.0, writers: 8 },
+          value: { score: 4.6, writers: 8 },
+        }),
+        expectedWinners: {
+          color: 'mon-a',
+          response_time: 'mon-b',
+          brightness: 'tie',
+          design: 'mon-b',
+          connectivity: 'mon-a',
+          value: 'mon-b',
+        },
+      },
+      {
+        category: 'air-conditioners',
+        expectedDirectory: 'tech_electronics',
+        rowA: nonPhoneRow('ac-a', 'air-conditioners', 4.7, {
+          cooling: { score: 4.9, writers: 7 },
+          energy_efficiency: { score: 4.3, writers: 7 },
+          noise: { score: 4.6, writers: 7 },
+          ease_of_use: { score: 4.4, writers: 7 },
+          features: { score: 4.5, writers: 7 },
+          value: { score: 4.2, writers: 7 },
+        }),
+        rowB: nonPhoneRow('ac-b', 'air-conditioners', 4.5, {
+          cooling: { score: 4.4, writers: 7 },
+          energy_efficiency: { score: 4.8, writers: 7 },
+          noise: { score: 4.6, writers: 7 },
+          ease_of_use: { score: 4.2, writers: 7 },
+          features: { score: 4.3, writers: 7 },
+          value: { score: 4.7, writers: 7 },
+        }),
+        expectedWinners: {
+          cooling: 'ac-a',
+          energy_efficiency: 'ac-b',
+          noise: 'tie',
+          ease_of_use: 'ac-a',
+          features: 'ac-a',
+          value: 'ac-b',
+        },
+      },
+      {
+        category: 'bank-savings',
+        expectedDirectory: 'services',
+        rowA: nonPhoneRow('bank-a', 'bank-savings', 4.5, {
+          interest_rate: { score: 4.8, writers: 6 },
+          price: { score: 4.2, writers: 6 },
+          ease_of_use: { score: 4.6, writers: 6 },
+          service_quality: { score: 4.4, writers: 6 },
+          safety: { score: 4.7, writers: 6 },
+        }),
+        rowB: nonPhoneRow('bank-b', 'bank-savings', 4.4, {
+          interest_rate: { score: 4.3, writers: 6 },
+          price: { score: 4.6, writers: 6 },
+          ease_of_use: { score: 4.6, writers: 6 },
+          service_quality: { score: 4.5, writers: 6 },
+          safety: { score: 4.5, writers: 6 },
+        }),
+        expectedWinners: {
+          interest_rate: 'bank-a',
+          price: 'bank-b',
+          ease_of_use: 'tie',
+          service_quality: 'bank-b',
+          safety: 'bank-a',
+        },
+      },
+      {
+        category: 'real-estate-developers',
+        expectedDirectory: 'organizations',
+        rowA: nonPhoneRow('dev-a', 'real-estate-developers', 4.6, {
+          legal_track_record: { score: 4.9, writers: 9 },
+          delivery_timeliness: { score: 4.3, writers: 9 },
+          handover_quality: { score: 4.6, writers: 9 },
+          transparency: { score: 4.7, writers: 9 },
+          after_sales: { score: 4.4, writers: 9 },
+        }),
+        rowB: nonPhoneRow('dev-b', 'real-estate-developers', 4.5, {
+          legal_track_record: { score: 4.4, writers: 9 },
+          delivery_timeliness: { score: 4.8, writers: 9 },
+          handover_quality: { score: 4.6, writers: 9 },
+          transparency: { score: 4.5, writers: 9 },
+          after_sales: { score: 4.6, writers: 9 },
+        }),
+        expectedWinners: {
+          legal_track_record: 'dev-a',
+          delivery_timeliness: 'dev-b',
+          handover_quality: 'tie',
+          transparency: 'dev-a',
+          after_sales: 'dev-b',
+        },
+      },
+    ];
+
+    for (const tc of nonPhoneCases) {
+      const api = await agree(
+        `non-phone ${tc.category}`,
+        tc.rowA,
+        tc.rowB,
+        byDefault
+      );
+      assert.equal(api.directory, tc.expectedDirectory, tc.category);
+      assert.deepEqual(
+        api.category_criteria_keys,
+        [...categoryCriteriaForSlug(tc.category)],
+        `${tc.category} keys`
+      );
+      const scoreA = scoreMasterProductForLeaderboard(
+        tc.rowA as unknown as MasterRow,
+        'combined'
+      );
+      const scoreB = scoreMasterProductForLeaderboard(
+        tc.rowB as unknown as MasterRow,
+        'combined'
+      );
+      const pageRows = versusCategoryCriteriaHeadToHead(scoreA, scoreB);
+      assert.deepEqual(
+        api.category_criteria_head_to_head.map((row) => row.criterion),
+        pageRows.map((row) => row.key),
+        `${tc.category} head-to-head order`
+      );
+      assert.deepEqual(
+        Object.fromEntries(
+          api.category_criteria_head_to_head.map((row) => [
+            row.criterion,
+            row.winner_slug,
+          ])
+        ),
+        tc.expectedWinners,
+        `${tc.category} category criterion winners`
+      );
+      assert.deepEqual(
+        api.product_a.category_criteria_scores,
+        scoreA.categoryCriteria,
+        `${tc.category} product_a category_criteria_scores`
+      );
+      assert.deepEqual(
+        api.product_b.category_criteria_scores,
+        scoreB.categoryCriteria,
+        `${tc.category} product_b category_criteria_scores`
+      );
+      assert.ok(
+        api.category_criteria_head_to_head.every(
+          (row) => row.weight_pct > 0 && Boolean(row.label.en && row.label.vi)
+        ),
+        `${tc.category} head-to-head metadata`
+      );
+    }
   }
 
   // The page itself runs these steps: the final result, the verdict and the

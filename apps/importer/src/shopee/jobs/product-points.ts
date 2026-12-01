@@ -163,6 +163,7 @@ export interface PointReviewRow {
   helpfulness_weight: number | string | null;
   created_at: string | null;
   platform_created_at: string | null;
+  criteria_version?: number | null;
   review_flags:
     | { include_in_rating: boolean | null; verdict: string | null }
     | { include_in_rating: boolean | null; verdict: string | null }[]
@@ -283,6 +284,7 @@ export function buildProductPoints(
       isExpert: review.reviewer_type === 'expert',
       writtenAt: review.platform_created_at ?? review.created_at ?? '',
       method,
+      criteriaVersion: review.criteria_version ?? null,
     });
     linesByMaster.set(masterId, lines);
   }
@@ -361,7 +363,7 @@ export async function runProductPointsJob(
       : parseStrictMasterUuid(options.masterId, '--master');
   const allowedMethods = options.hideAiLines === true ? ['writer'] : ['writer', 'ai'];
   const reviewColumns =
-    'id, product_id, origin, reviewer_type, helpfulness_weight, created_at, platform_created_at, review_flags(include_in_rating, verdict)';
+    'id, product_id, origin, reviewer_type, helpfulness_weight, created_at, platform_created_at, criteria_version, review_flags(include_in_rating, verdict)';
   const pointColumns = 'id, review_id, criterion_key, kind, body, method';
 
   let points: ReviewPointRow[];

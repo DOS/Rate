@@ -67,13 +67,17 @@ import DealFinderWorkspace, {
   sanitizeDealRadarPriceVnd,
 } from '../../components/deals/DealFinderWorkspace';
 import CategoryCatalogToolbar, {
+  buildCatalogCsvHeaders,
   buildCatalogCsvRow,
   buildCatalogItemSlugMap,
+  resolveCatalogCsvCurrencyMode,
   sanitizeCatalogPriceVnd,
 } from '../../components/leaderboard/CategoryCatalogToolbar';
 import LeaderboardExplorer, {
+  buildLeaderboardCsvHeaders,
   buildLeaderboardCsvRow,
   buildLeaderboardItemSlugMap,
+  buildLeaderboardMarkdownHeaders,
   buildLeaderboardMarkdownRow,
   encodeLeaderboardCompareSlug,
   formatLeaderboardDisplayPriceVnd,
@@ -85,8 +89,14 @@ import LeaderboardExplorer, {
   resolveLeaderboardCompareEntries,
   resolveLeaderboardCompareSlugs,
   resolveLeaderboardEffectiveVersusSlugs,
+  resolveLeaderboardExportCurrencyMode,
   sanitizeLeaderboardPriceVnd,
 } from '../../components/leaderboard/LeaderboardExplorer';
+import {
+  resolveBadgeCriterionLabel,
+  sanitizeLeaderboardBadgeEntry,
+} from '../../components/leaderboard/ProductLeaderboardBadges';
+import { buildInspectCsvHeaders } from '../../components/inspect/DeepInspectWorkspace';
 import ProductOffersExplorer from '../../components/leaderboard/ProductOffersExplorer';
 import { pickClientMessages } from '../client-messages';
 import {
@@ -213,20 +223,21 @@ assert.deepEqual(
   []
 );
 
-// Rank chips: a product without criterion data gets only its overall rank,
-// and a criterion with one scored product ranks nothing ("#1 of 1").
+// Rank chips: a product without sub-criterion data gets only overall + user rank
+// (never invented sub-criteria), and a criterion with one scored product ranks nothing ("#1 of 1").
 const badgesFor = (slug: string, list: MasterProduct[]) =>
   computeProductStandingInCategory(
     list.find((p) => p.slug === slug)!,
     list
   ).map((b) => `${b.criterion}#${b.rank}/${b.totalInCategory}`);
-assert.deepEqual(badgesFor('rated-a', peers), ['combined#2/3']);
-assert.deepEqual(badgesFor('scored-b', peers), ['combined#3/3']);
-// With two scored products, the criterion ranks among those two only.
+assert.deepEqual(badgesFor('rated-a', peers), ['combined#2/3', 'user#2/3']);
+assert.deepEqual(badgesFor('scored-b', peers), ['combined#3/3', 'user#3/3']);
+// With two scored products, the v7 category criterion (display via legacy screen alias) ranks among those two only.
 const twoScored = [...peers, phone('scored-d', 4.4, { screen: 8 })];
 assert.deepEqual(badgesFor('scored-b', twoScored), [
   'combined#3/4',
-  'screen#1/2',
+  'display#1/2',
+  'user#3/4',
 ]);
 
 // Weighted criteria: only scored, weighted criteria count; none gives null.
@@ -4276,4 +4287,366 @@ test('31-category v7/v8 criteria scoring, legacy fallback, LeaderboardExplorer, 
       `VersusInteractiveScoreboard(${locale}) monitors renders v7 criterion weights`
     );
   }
+
+  // 7. Issue #2106: Multi-category computeProductStandingInCategory, ProductLeaderboardBadges,
+  // and 5-star + currency-aware CSV/Markdown exports.
+  const monBadgesA = computeProductStandingInCategory(monitorA, [
+    monitorA,
+    monitorB,
+  ]);
+  assert.deepEqual(
+    monBadgesA.map((b) => `${b.criterion}#${b.rank}/${b.totalInCategory}`),
+    ['combined#2/2', 'color#1/2', 'response_time#2/2', 'design#1/2']
+  );
+
+  const tvA = {
+    id: 'tv-a',
+    slug: 'lg-c4-oled',
+    name: 'LG OLED C4',
+    brand: 'LG',
+    model: 'OLED C4',
+    rating_score: 4.8,
+    user_rating_weighted: 4.8,
+    expert_rating: 9.4,
+    min_price: 28_000_000,
+    metadata: { category_slug: 'tvs' },
+    criteria_scores: {
+      display: { score: 4.9, writers: 6 },
+      sound: { score: 4.2, writers: 6 },
+      gaming: { score: 4.8, writers: 6 },
+      software: { score: 4.5, writers: 6 },
+      design: { score: 4.7, writers: 6 },
+      connectivity: { score: 4.3, writers: 6 },
+      value: { score: 4.4, writers: 6 },
+    },
+  } as unknown as MasterProduct;
+  const tvB = {
+    ...tvA,
+    id: 'tv-b',
+    slug: 'samsung-s90d',
+    name: 'Samsung S90D',
+    brand: 'Samsung',
+    model: 'S90D',
+    rating_score: 4.7,
+    user_rating_weighted: 4.7,
+    expert_rating: 9.0,
+    criteria_scores: {
+      display: { score: 4.8, writers: 6 },
+      sound: { score: 4.4, writers: 6 },
+      gaming: { score: 4.6, writers: 6 },
+      software: { score: 4.3, writers: 6 },
+      design: { score: 4.9, writers: 6 },
+      connectivity: { score: 4.5, writers: 6 },
+      value: { score: 4.5, writers: 6 },
+    },
+  } as unknown as MasterProduct;
+  const tvBadgesA = computeProductStandingInCategory(tvA, [tvA, tvB]);
+  assert.deepEqual(
+    tvBadgesA.map((b) => `${b.criterion}#${b.rank}/${b.totalInCategory}`),
+    ['combined#1/2', 'display#1/2', 'sound#2/2', 'gaming#1/2']
+  );
+
+  const devBadgesA = computeProductStandingInCategory(devA, [devA, devB]);
+  assert.deepEqual(
+    devBadgesA.map((b) => `${b.criterion}#${b.rank}/${b.totalInCategory}`),
+    [
+      'combined#2/2',
+      'legal_track_record#1/2',
+      'delivery_timeliness#2/2',
+      'handover_quality#2/2',
+    ]
+  );
+
+  const bankA = {
+    id: 'bank-a',
+    slug: 'vietcombank-savings-12m',
+    name: 'Vietcombank 12M',
+    brand: 'Vietcombank',
+    model: '12M',
+    rating_score: 4.6,
+    user_rating_weighted: 4.6,
+    expert_rating: 8.8,
+    min_price: 5.45,
+    max_price: 5.8,
+    metadata: { category_slug: 'bank-savings', currency: 'PCT' },
+    criteria_scores: {
+      interest_rate: { score: 4.9, writers: 6 },
+      price: { score: 4.8, writers: 6 },
+      ease_of_use: { score: 4.4, writers: 6 },
+      service_quality: { score: 4.7, writers: 6 },
+      safety: { score: 4.5, writers: 6 },
+    },
+  } as unknown as MasterProduct;
+  const bankB = {
+    ...bankA,
+    id: 'bank-b',
+    slug: 'techcombank-savings-12m',
+    name: 'Techcombank 12M',
+    brand: 'Techcombank',
+    model: '12M',
+    rating_score: 4.5,
+    user_rating_weighted: 4.5,
+    expert_rating: 8.4,
+    min_price: 5.2,
+    max_price: 5.6,
+    criteria_scores: {
+      interest_rate: { score: 4.6, writers: 6 },
+      price: { score: 4.7, writers: 6 },
+      ease_of_use: { score: 4.6, writers: 6 },
+      service_quality: { score: 4.8, writers: 6 },
+      safety: { score: 4.4, writers: 6 },
+    },
+  } as unknown as MasterProduct;
+  const bankBadgesA = computeProductStandingInCategory(bankA, [bankA, bankB]);
+  assert.deepEqual(
+    bankBadgesA.map((b) => `${b.criterion}#${b.rank}/${b.totalInCategory}`),
+    ['combined#1/2', 'interest_rate#1/2', 'price#1/2', 'ease_of_use#2/2']
+  );
+
+  // Expert-only peer earns #1 expert badge when >=2 peers have expert_rating.
+  const expertOnlyPeers = [
+    {
+      ...phone('exp-top', 0),
+      user_rating_weighted: 0,
+      rating_score: 0,
+      expert_rating: 9.6,
+    } as unknown as MasterProduct,
+    {
+      ...phone('exp-second', 0),
+      user_rating_weighted: 0,
+      rating_score: 0,
+      expert_rating: 8.8,
+    } as unknown as MasterProduct,
+  ];
+  const expBadges = computeProductStandingInCategory(
+    expertOnlyPeers[0]!,
+    expertOnlyPeers
+  );
+  assert.ok(
+    expBadges.some(
+      (b) => b.criterion === 'expert' && b.rank === 1 && b.score5 === 4.8
+    ),
+    'expert-only top peer receives #1 expert badge with 5-star score'
+  );
+
+  // ProductLeaderboardBadges sanitizer & localized labels across v7/v8 criteria.
+  for (const [cat, crit] of [
+    ['monitors', 'color'],
+    ['tvs', 'gaming'],
+    ['real-estate-developers', 'legal_track_record'],
+    ['bank-savings', 'interest_rate'],
+  ] as const) {
+    const sanitized = sanitizeLeaderboardBadgeEntry({
+      categorySlug: cat,
+      criterion: crit,
+      rank: 1,
+      totalInCategory: 5,
+      score5: 4.9,
+      score10: 9.8,
+    });
+    assert.ok(
+      sanitized,
+      `sanitizeLeaderboardBadgeEntry accepts ${cat}:${crit}`
+    );
+    assert.equal(sanitized?.criterion, crit);
+  }
+  assert.equal(
+    sanitizeLeaderboardBadgeEntry({
+      categorySlug: 'monitors',
+      criterion: 'non_existent_criterion',
+      rank: 1,
+      totalInCategory: 5,
+      score5: 4.5,
+    }),
+    null,
+    'sanitizeLeaderboardBadgeEntry rejects unknown criteria'
+  );
+
+  for (const [locale, messages] of [
+    ['vi', viMessages as unknown as Record<string, unknown>],
+    ['en', enMessages as unknown as Record<string, unknown>],
+    ['cs', csMessages as unknown as Record<string, unknown>],
+  ] as const) {
+    const lbMsgs = (messages as { leaderboard: Record<string, string> })
+      .leaderboard;
+    const baseLabels = {
+      combined: lbMsgs.badgeCombined!,
+      user: lbMsgs.badgeUser!,
+      expert: lbMsgs.badgeExpert!,
+      screen: lbMsgs.badgeScreen!,
+      performance: lbMsgs.badgePerformance!,
+      camera: lbMsgs.badgeCamera!,
+      battery: lbMsgs.badgeBattery!,
+      value: lbMsgs.badgeValue!,
+    };
+    for (const [cat, crit] of [
+      ['monitors', 'color'],
+      ['tvs', 'gaming'],
+      ['real-estate-developers', 'legal_track_record'],
+      ['bank-savings', 'interest_rate'],
+    ] as const) {
+      const critDef = getRatingCriteria(cat).find((c) => c.key === crit)!;
+      assert.equal(
+        resolveBadgeCriterionLabel(
+          { categorySlug: cat, criterion: crit },
+          locale,
+          baseLabels
+        ),
+        getRatingCriterionLabel(critDef, locale)
+      );
+    }
+    assert.equal(
+      resolveBadgeCriterionLabel(
+        { categorySlug: 'smartphones', criterion: 'user' },
+        locale,
+        baseLabels
+      ),
+      lbMsgs.badgeUser
+    );
+    assert.equal(
+      resolveBadgeCriterionLabel(
+        { categorySlug: 'smartphones', criterion: 'screen' },
+        locale,
+        baseLabels
+      ),
+      lbMsgs.badgeScreen
+    );
+  }
+
+  // 5-star & currency-aware exports across LeaderboardExplorer, CategoryCatalogToolbar, and DeepInspectWorkspace.
+  const bankScoredA = scoreMasterProductForLeaderboard(bankA, 'combined');
+  const bankCsvRow = buildLeaderboardCsvRow(
+    bankScoredA as unknown as Parameters<typeof buildLeaderboardCsvRow>[0],
+    1,
+    1,
+    EMPTY_RADAR_SIGNAL,
+    getRatingCriteria('bank-savings')
+  );
+  assert.equal(
+    bankCsvRow[7],
+    '4.4',
+    'Leaderboard CSV exports expert score on 5-star scale (8.8 -> 4.4)'
+  );
+  assert.equal(
+    bankCsvRow[13],
+    '5.45',
+    'Leaderboard CSV preserves PCT decimal rate'
+  );
+  assert.equal(
+    bankCsvRow[bankCsvRow.length - 1],
+    'PCT',
+    'Leaderboard CSV appends PriceCurrency=PCT'
+  );
+
+  const bankMdRowEn = buildLeaderboardMarkdownRow(
+    bankScoredA as unknown as Parameters<typeof buildLeaderboardMarkdownRow>[0],
+    1,
+    1,
+    'N/A',
+    EMPTY_RADAR_SIGNAL,
+    'en'
+  );
+  assert.equal(
+    bankMdRowEn[5],
+    '★ 4.4',
+    'Leaderboard Markdown exports expert score as 5-star scale in en'
+  );
+  assert.equal(bankMdRowEn[6], '5.45%/yr');
+  const bankMdRowCs = buildLeaderboardMarkdownRow(
+    bankScoredA as unknown as Parameters<typeof buildLeaderboardMarkdownRow>[0],
+    1,
+    1,
+    'N/A',
+    EMPTY_RADAR_SIGNAL,
+    'cs'
+  );
+  assert.equal(
+    bankMdRowCs[5],
+    '★ 4,4',
+    'Leaderboard Markdown exports expert score as 5-star scale in cs'
+  );
+
+  const bankMode = resolveLeaderboardExportCurrencyMode(
+    [bankScoredA as unknown as Parameters<typeof buildLeaderboardCsvRow>[0]],
+    'bank-savings'
+  );
+  assert.equal(bankMode, 'PCT');
+  const bankLbCsvHeaders = buildLeaderboardCsvHeaders(
+    getRatingCriteria('bank-savings'),
+    bankMode
+  );
+  assert.ok(bankLbCsvHeaders.includes('ExpertScore5'));
+  assert.ok(!bankLbCsvHeaders.includes('ExpertScore10'));
+  assert.ok(bankLbCsvHeaders.includes('MinPricePCT'));
+  assert.ok(!bankLbCsvHeaders.includes('MinPriceVND'));
+  assert.equal(bankLbCsvHeaders[bankLbCsvHeaders.length - 1], 'PriceCurrency');
+
+  const bankLbMdHeaders = buildLeaderboardMarkdownHeaders(bankMode);
+  assert.equal(bankLbMdHeaders[5], 'Expert Score (/5.0)');
+  assert.equal(bankLbMdHeaders[6], 'Reference Price (PCT)');
+  assert.equal(
+    buildLeaderboardMarkdownHeaders('VND')[6],
+    'Reference Price (VND)'
+  );
+  assert.equal(buildLeaderboardMarkdownHeaders('MIXED')[6], 'Reference Price');
+
+  const vndInspectHeaders = buildInspectCsvHeaders(
+    {
+      colMerchant: 'Merchant',
+      colListingTitle: 'Listing',
+      colCurrentPrice: 'Current price',
+      colOriginalPrice: 'Original price',
+      historicalLowLabel: 'Historical low',
+      historicalHighLabel: 'Historical high',
+      colAuditStatus: 'Audit status',
+    },
+    'VND'
+  );
+  assert.equal(vndInspectHeaders[3], 'Current price (VND)');
+  assert.equal(vndInspectHeaders[6], 'Historical high (VND)');
+
+  const pctInspectHeaders = buildInspectCsvHeaders(
+    {
+      colMerchant: 'Merchant',
+      colListingTitle: 'Listing',
+      colCurrentPrice: 'Current price',
+      colOriginalPrice: 'Original price',
+      historicalLowLabel: 'Historical low',
+      historicalHighLabel: 'Historical high',
+      colAuditStatus: 'Audit status',
+    },
+    'PCT'
+  );
+  assert.equal(pctInspectHeaders[3], 'Current price (%)');
+  assert.equal(pctInspectHeaders[4], 'Original price (%)');
+  assert.equal(pctInspectHeaders[5], 'Historical low (%)');
+  assert.equal(pctInspectHeaders[6], 'Historical high (%)');
+  assert.ok(
+    pctInspectHeaders.every((h) => !h.includes('(VND)')),
+    'Inspect CSV PCT headers must not label PCT rates as (VND)'
+  );
+
+  // Also ensure CategoryCatalogToolbar PCT headers & 5-star cells work cleanly.
+  const bankCatalogMode = resolveCatalogCsvCurrencyMode(
+    [bankA as unknown as ItemCatalogRow],
+    'bank-savings'
+  );
+  assert.equal(bankCatalogMode, 'PCT');
+  const bankCatalogHeaders = buildCatalogCsvHeaders(bankCatalogMode);
+  assert.ok(bankCatalogHeaders.includes('ExpertRating5'));
+  assert.ok(!bankCatalogHeaders.includes('ExpertScore10'));
+  assert.ok(bankCatalogHeaders.includes('MinPricePCT'));
+  assert.ok(bankCatalogHeaders.includes('MaxPricePCT'));
+  assert.ok(!bankCatalogHeaders.includes('MinPriceVND'));
+  assert.ok(!bankCatalogHeaders.includes('MaxPriceVND'));
+  const bankCatalogRow = buildCatalogCsvRow(
+    bankA as unknown as ItemCatalogRow,
+    1,
+    'bank-savings',
+    EMPTY_RADAR_SIGNAL
+  );
+  assert.equal(bankCatalogRow[6], '4.4');
+  assert.equal(bankCatalogRow[9], '5.45');
+  assert.equal(bankCatalogRow[10], '5.8');
+  assert.equal(bankCatalogRow[bankCatalogRow.length - 1], 'PCT');
 });
