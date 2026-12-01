@@ -4,9 +4,15 @@ import { Badge } from '@/components/ui/badge';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain';
 import type {
+  CategoryLeaderboardCriterionKey,
   LeaderboardCriterionKey,
   ProductLeaderboardBadgeInfo,
 } from '@/lib/leaderboard-engine';
+import {
+  getRatingCriteria,
+  getRatingCriterionLabel,
+  isRatingCriterionKey,
+} from '@repo/shared-data/rules';
 import { BsAwardFill, BsTrophyFill } from 'react-icons/bs';
 import { formatRatingValue, roundScore } from '@/lib/rating-display';
 
@@ -44,7 +50,7 @@ const VALID_BADGE_CATEGORIES = new Set<CanonicalCategorySlug>([
   'property-management',
 ]);
 
-const VALID_BADGE_CRITERIA = new Set<LeaderboardCriterionKey>([
+const VALID_BADGE_CRITERIA = new Set<string>([
   'combined',
   'user',
   'expert',
@@ -54,6 +60,15 @@ const VALID_BADGE_CRITERIA = new Set<LeaderboardCriterionKey>([
   'battery',
   'value',
 ]);
+
+function isValidBadgeCriterion(
+  criterion: unknown
+): criterion is CategoryLeaderboardCriterionKey {
+  return (
+    typeof criterion === 'string' &&
+    (VALID_BADGE_CRITERIA.has(criterion) || isRatingCriterionKey(criterion))
+  );
+}
 
 export function sanitizeLeaderboardBadgeEntry(
   rawBadge: unknown
@@ -66,10 +81,7 @@ export function sanitizeLeaderboardBadgeEntry(
   ) {
     return null;
   }
-  if (
-    typeof candidate.criterion !== 'string' ||
-    !VALID_BADGE_CRITERIA.has(candidate.criterion as LeaderboardCriterionKey)
-  ) {
+  if (!isValidBadgeCriterion(candidate.criterion)) {
     return null;
   }
   const rank = Number(candidate.rank);
@@ -91,12 +103,48 @@ export function sanitizeLeaderboardBadgeEntry(
 
   return {
     categorySlug: candidate.categorySlug as CanonicalCategorySlug,
-    criterion: candidate.criterion as LeaderboardCriterionKey,
+    criterion: candidate.criterion,
     rank: safeRank,
     totalInCategory: safeTotal,
     score5: safeScore5,
     score10: safeScore10,
   };
+}
+
+/**
+ * Resolve a localized badge label for overall, user, expert, legacy, or
+ * category-specific v7/v8 criterion keys without adding extra i18n keys.
+ */
+export function resolveBadgeCriterionLabel(
+  badge: Pick<ProductLeaderboardBadgeInfo, 'categorySlug' | 'criterion'>,
+  locale: string,
+  baseLabels: Record<LeaderboardCriterionKey, string>
+): string {
+  if (
+    badge.criterion === 'combined' ||
+    badge.criterion === 'user' ||
+    badge.criterion === 'expert'
+  ) {
+    return baseLabels[badge.criterion];
+  }
+  const categoryMatch = getRatingCriteria(badge.categorySlug).find(
+    (item) => item.key === badge.criterion
+  );
+  if (categoryMatch) {
+    return getRatingCriterionLabel(categoryMatch, locale);
+  }
+  if (Object.prototype.hasOwnProperty.call(baseLabels, badge.criterion)) {
+    return baseLabels[badge.criterion as LeaderboardCriterionKey];
+  }
+  for (const cat of VALID_BADGE_CATEGORIES) {
+    const fallbackMatch = getRatingCriteria(cat).find(
+      (item) => item.key === badge.criterion
+    );
+    if (fallbackMatch) {
+      return getRatingCriterionLabel(fallbackMatch, locale);
+    }
+  }
+  return badge.criterion;
 }
 
 interface ProductLeaderboardBadgesProps {
@@ -188,9 +236,10 @@ export default async function ProductLeaderboardBadges({
       {validBadges.map((b) => {
         const isFirst = b.rank === 1;
         const isCombined = b.criterion === 'combined';
+        const criterionLabel = resolveBadgeCriterionLabel(b, lang, critLabels);
         const titleText = isCombined
           ? `#${b.rank}/${b.totalInCategory} ${catNames[b.categorySlug]}`
-          : `#${b.rank} ${critLabels[b.criterion]}`;
+          : `#${b.rank} ${criterionLabel}`;
 
         return (
           <Badge

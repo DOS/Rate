@@ -14,6 +14,7 @@ import {
 } from '@/lib/locale-format';
 import {
   displayedScore5,
+  expertScore10ToStars5,
   formatExpertStarsText,
   formatScoreFixed,
 } from '@/lib/rating-display';
@@ -292,6 +293,89 @@ export function buildCatalogItemSlugMap(
   return map;
 }
 
+export type CatalogExportCurrencyMode = 'VND' | 'PCT' | 'MIXED';
+
+export function resolveCatalogExportCurrency(
+  p: Pick<
+    MasterProduct,
+    'slug' | 'name' | 'model' | 'category_id' | 'metadata' | 'specifications'
+  >,
+  fallbackCategorySlug?: string | null
+): 'VND' | 'PCT' {
+  const direct = resolveListingPriceCurrency({ master: p });
+  if (direct === 'PCT') return 'PCT';
+  const meta =
+    p.metadata && typeof p.metadata === 'object' && !Array.isArray(p.metadata)
+      ? (p.metadata as Record<string, unknown>)
+      : null;
+  const hasNonEmptyString = (v: unknown) =>
+    typeof v === 'string' && v.trim().length > 0;
+  const hasExplicitMasterCategory = Boolean(
+    hasNonEmptyString(p.category_id) ||
+    hasNonEmptyString(meta?.category_slug) ||
+    hasNonEmptyString(meta?.currency)
+  );
+  if (!hasExplicitMasterCategory && fallbackCategorySlug) {
+    return resolveListingPriceCurrency({
+      categorySlug: fallbackCategorySlug,
+      master: p,
+    });
+  }
+  return direct;
+}
+
+export function resolveCatalogCsvCurrencyMode(
+  products: readonly ItemCatalogRow[],
+  fallbackCategorySlug?: string | null
+): CatalogExportCurrencyMode {
+  if (products.length === 0) {
+    return fallbackCategorySlug
+      ? resolveListingPriceCurrency({ categorySlug: fallbackCategorySlug })
+      : 'VND';
+  }
+  let hasVnd = false;
+  let hasPct = false;
+  for (const p of products) {
+    const cur = resolveCatalogExportCurrency(p, fallbackCategorySlug);
+    if (cur === 'PCT') hasPct = true;
+    else hasVnd = true;
+    if (hasVnd && hasPct) return 'MIXED';
+  }
+  return hasPct ? 'PCT' : 'VND';
+}
+
+export function buildCatalogCsvHeaders(
+  currencyMode: CatalogExportCurrencyMode = 'VND'
+): string[] {
+  const minPriceHeader =
+    currencyMode === 'PCT'
+      ? 'MinPricePCT'
+      : currencyMode === 'MIXED'
+        ? 'MinPrice'
+        : 'MinPriceVND';
+  const maxPriceHeader =
+    currencyMode === 'PCT'
+      ? 'MaxPricePCT'
+      : currencyMode === 'MIXED'
+        ? 'MaxPrice'
+        : 'MaxPriceVND';
+  return [
+    'Rank',
+    'Slug',
+    'Name',
+    'Brand',
+    'Category',
+    'UserRating5',
+    'ExpertRating5',
+    'AuthenticReviewCount',
+    'MerchantCount',
+    minPriceHeader,
+    maxPriceHeader,
+    ...RADAR_CSV_HEADERS,
+    'PriceCurrency',
+  ];
+}
+
 export function buildCatalogCsvRow(
   p: ItemCatalogRow,
   rank: number,
@@ -301,8 +385,8 @@ export function buildCatalogCsvRow(
 ): string[] {
   const rawUser = resolveCompareEffectiveUserRating(p);
   const userRating = rawUser > 0 ? rawUser : null;
-  const expertScore10 = resolveCompareExpertRating10(p);
-  const currency = resolveListingPriceCurrency({ master: p });
+  const expertStars5 = expertScore10ToStars5(resolveCompareExpertRating10(p));
+  const currency = resolveCatalogExportCurrency(p, safeCategorySlug);
   const minPrice = sanitizeCatalogPriceVnd(p.min_price, currency);
   const maxPrice = sanitizeCatalogPriceVnd(p.max_price, currency);
   return [
@@ -312,7 +396,7 @@ export function buildCatalogCsvRow(
     sanitizeCatalogToolbarText(p.brand, '', 80),
     safeCategorySlug,
     userRating != null ? formatScoreFixed(displayedScore5(userRating), 1) : '',
-    expertScore10 != null ? formatScoreFixed(expertScore10, 1) : '',
+    expertStars5 != null ? formatScoreFixed(expertStars5, 1) : '',
     String(
       sanitizeCatalogCount(p.authentic_review_count || p.total_reviews || 0)
     ),
@@ -320,6 +404,7 @@ export function buildCatalogCsvRow(
     minPrice > 0 ? String(minPrice) : '',
     maxPrice > 0 ? String(maxPrice) : '',
     ...radarCsvCells(radar),
+    currency,
   ];
 }
 
@@ -509,20 +594,9 @@ export default function CategoryCatalogToolbar({
 
   const handleDownloadCatalogCsv = () => {
     if (typeof document === 'undefined' || products.length === 0) return;
-    const headers = [
-      'Rank',
-      'Slug',
-      'Name',
-      'Brand',
-      'Category',
-      'UserRating5',
-      'ExpertScore10',
-      'AuthenticReviewCount',
-      'MerchantCount',
-      'MinPriceVND',
-      'MaxPriceVND',
-      ...RADAR_CSV_HEADERS,
-    ];
+    const headers = buildCatalogCsvHeaders(
+      resolveCatalogCsvCurrencyMode(products, safeCategorySlug)
+    );
     const rows = products.map((p, idx) =>
       buildCatalogCsvRow(
         p,

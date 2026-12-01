@@ -116,12 +116,14 @@ async function runCatalogSyncGuardsAndI18nSuite() {
   } = await import('../../app/[locale]/smartphones/page');
   const {
     default: CategoryCatalogToolbar,
+    buildCatalogCsvHeaders,
     buildCatalogCsvRow,
     buildCatalogItemSlugMap,
     buildCatalogJsonProductEntry,
     buildCatalogMarkdown,
     isValidCatalogVersusPair,
     lookupCatalogOwnSlug,
+    resolveCatalogCsvCurrencyMode,
     resolveCatalogExportSlug,
   } = await import('../../components/leaderboard/CategoryCatalogToolbar');
 
@@ -451,6 +453,56 @@ async function runCatalogSyncGuardsAndI18nSuite() {
     EMPTY_RADAR_SIGNAL
   );
   assert.equal(csvRow[1], 'apple-iphone-16');
+  assert.equal(
+    csvRow[6],
+    '4.6',
+    'Catalog CSV exports expert score on 5-star scale (9.1 -> 4.6)'
+  );
+  assert.equal(csvRow[csvRow.length - 1], 'VND');
+
+  const vndCsvHeaders = buildCatalogCsvHeaders('VND');
+  assert.equal(vndCsvHeaders[6], 'ExpertRating5');
+  assert.equal(vndCsvHeaders[9], 'MinPriceVND');
+  assert.equal(vndCsvHeaders[10], 'MaxPriceVND');
+  assert.equal(vndCsvHeaders[vndCsvHeaders.length - 1], 'PriceCurrency');
+
+  const pctCatalogRow = {
+    id: 'r-bank',
+    slug: 'vcb-12m',
+    name: 'Vietcombank 12M',
+    brand: 'Vietcombank',
+    min_price: 5.45,
+    max_price: 5.8,
+    rating_score: 4.6,
+    expert_rating: 8.8,
+    authentic_review_count: 100,
+    merchant_count: 1,
+    metadata: { category_slug: 'bank-savings', currency: 'PCT' },
+  } as unknown as ItemCatalogRow;
+  assert.equal(
+    resolveCatalogCsvCurrencyMode([pctCatalogRow], 'bank-savings'),
+    'PCT'
+  );
+  assert.equal(
+    resolveCatalogCsvCurrencyMode([rowIphone, pctCatalogRow], 'smartphones'),
+    'MIXED'
+  );
+  const pctCsvHeaders = buildCatalogCsvHeaders('PCT');
+  assert.equal(pctCsvHeaders[9], 'MinPricePCT');
+  assert.equal(pctCsvHeaders[10], 'MaxPricePCT');
+  const mixedCsvHeaders = buildCatalogCsvHeaders('MIXED');
+  assert.equal(mixedCsvHeaders[9], 'MinPrice');
+  assert.equal(mixedCsvHeaders[10], 'MaxPrice');
+  const pctCsvRow = buildCatalogCsvRow(
+    pctCatalogRow,
+    1,
+    'bank-savings',
+    EMPTY_RADAR_SIGNAL
+  );
+  assert.equal(pctCsvRow[6], '4.4');
+  assert.equal(pctCsvRow[9], '5.45');
+  assert.equal(pctCsvRow[10], '5.8');
+  assert.equal(pctCsvRow[pctCsvRow.length - 1], 'PCT');
   const jsonEntry = buildCatalogJsonProductEntry(
     rowIphone,
     1,
