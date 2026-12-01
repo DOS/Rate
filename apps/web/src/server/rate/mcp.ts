@@ -115,9 +115,8 @@ import {
 } from './deals';
 import {
   canonicalizeProductUrl,
-  detectAccessoryOrJunk,
   detectPlatformFromInput,
-  evaluateExtensionPriceVerdict,
+  evaluateInspectListingVerdict,
 } from './extension';
 import { resolveWatchlistSlug } from './item-compare';
 import {
@@ -2258,37 +2257,16 @@ async function executeAuditListingUrl(
     }
   );
 
-  const gatekeeper = detectAccessoryOrJunk({
-    title:
-      inspection.matchedOffer?.title || masterProduct?.name || lookupTarget,
+  const { gatekeeper, priceVerdict } = evaluateInspectListingVerdict({
+    inspection,
+    masterProduct,
+    categorySlug: masterCategory,
+    currency: auditCurrency,
     url: lookupTarget,
-    price: observedPrice > 0 ? observedPrice : null,
-  });
-
-  const rawMatchedPrice = parseFiniteDecimalInput(
-    inspection.matchedOffer?.price_current
-  );
-  const matchedOfferHasPositivePrice =
-    Number.isFinite(rawMatchedPrice) &&
-    rawMatchedPrice > 0 &&
-    rawMatchedPrice <= MAX_VALID_VND_PRICE;
-
-  const priceVerdict = evaluateExtensionPriceVerdict({
-    isAccessory: gatekeeper.isAccessory,
-    accessoryReason: gatekeeper.reason,
-    accessoryMessage: gatekeeper.message,
-    isAmbiguousVariant: false,
-    observedPrice: observedPrice > 0 ? observedPrice : null,
-    observedOriginalPrice:
-      observedOriginalPrice > 0 ? observedOriginalPrice : null,
-    offers: inspection.allOffers,
-    observedOfferId:
-      inspection.matchedType === 'product_listing' ||
-      (queryPrice === null && matchedOfferHasPositivePrice)
-        ? (inspection.matchedOffer?.id ?? null)
-        : null,
-    hasLiveObservedPrice: typeof queryPrice === 'number' && queryPrice > 0,
-    priceHistory: inspection.priceHistory,
+    fallbackTitle: lookupTarget,
+    queryPrice,
+    observedPrice,
+    observedOriginalPrice,
   });
 
   const {

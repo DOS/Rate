@@ -11,8 +11,7 @@ import { computeProductRadarSignal } from '@/server/rate/deals';
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 import {
   canonicalizeProductUrl,
-  detectAccessoryOrJunk,
-  evaluateExtensionPriceVerdict,
+  evaluateInspectListingVerdict,
 } from '@/server/rate/extension';
 import {
   PUBLIC_API_CORS_HEADERS,
@@ -22,7 +21,6 @@ import {
   jsonApiError,
   withPublicReviewRisk,
   parseBoundedStringParam,
-  parseFiniteDecimalInput,
   parseOptionalVndPriceParam,
   resolveInspectObservedPrices,
   withPublicOfferReviewRisk,
@@ -100,40 +98,16 @@ export async function GET(request: NextRequest) {
         maxVnd: MAX_VALID_VND_PRICE,
       });
 
-    const gatekeeper = detectAccessoryOrJunk({
-      title: inspection.matchedOffer?.title || masterProduct?.name || rawQuery,
+    const { gatekeeper, priceVerdict } = evaluateInspectListingVerdict({
+      inspection,
+      masterProduct,
+      categorySlug: masterCategorySlug,
+      currency: inspectCurrency,
       url: canonicalUrl || rawQuery,
-      price: observedPrice > 0 ? observedPrice : null,
-    });
-
-    const rawMatchedOfferPrice = parseFiniteDecimalInput(
-      inspection.matchedOffer?.price_current
-    );
-    const matchedOfferHasPositivePrice =
-      Number.isFinite(rawMatchedOfferPrice) &&
-      rawMatchedOfferPrice > 0 &&
-      rawMatchedOfferPrice <= MAX_VALID_VND_PRICE;
-
-    const priceVerdict = evaluateExtensionPriceVerdict({
-      isAccessory: gatekeeper.isAccessory,
-      accessoryReason: gatekeeper.reason,
-      accessoryMessage: gatekeeper.message,
-      isAmbiguousVariant: false,
-      observedPrice: observedPrice > 0 ? observedPrice : null,
-      observedOriginalPrice:
-        observedOriginalPrice > 0 ? observedOriginalPrice : null,
-      offers: inspection.allOffers,
-      // The observed price is the matched listing's: an exact product_listing
-      // URL always identifies its matchedOffer (so an unpriced/sold-out listing
-      // never inherits a genuine_deal verdict from masterMinPrice), whereas a
-      // fallback offer for a slug or keyword only matches when unoverridden and priced.
-      observedOfferId:
-        inspection.matchedType === 'product_listing' ||
-        (queryPrice === null && matchedOfferHasPositivePrice)
-          ? (inspection.matchedOffer?.id ?? null)
-          : null,
-      hasLiveObservedPrice: typeof queryPrice === 'number' && queryPrice > 0,
-      priceHistory: inspection.priceHistory,
+      fallbackTitle: rawQuery,
+      queryPrice,
+      observedPrice,
+      observedOriginalPrice,
     });
     const radarSignal = masterProduct
       ? computeProductRadarSignal(masterProduct, inspection.allOffers)

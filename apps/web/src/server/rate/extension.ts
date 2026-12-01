@@ -34,6 +34,7 @@ import {
   type MerchantOffer,
   type MerchantSummary,
   type ReviewAnalysisSummary,
+  type UrlInspectionResult,
 } from '../../lib/rate-api';
 import { isOfferUnavailable } from '../../lib/product-market-stats';
 import {
@@ -47,6 +48,7 @@ import {
   isServiceCategorySlug,
   resolveListingPriceCurrency,
 } from '../../lib/rate-domain-core';
+import { parseFiniteDecimalInput } from './api-handler';
 import {
   computeProductStandingInCategory,
   type ProductLeaderboardBadgeInfo,
@@ -1469,7 +1471,7 @@ export function doesOfferUrlMatchCandidateIds(
   return false;
 }
 
-function resolveExtensionEntityType(
+export function resolveExtensionEntityType(
   master: Pick<MasterProduct, 'entity_type'> | null | undefined,
   categorySlug: string | null | undefined
 ): ExtensionEntityType {
@@ -1484,6 +1486,85 @@ function resolveExtensionEntityType(
     return 'service';
   }
   return 'product';
+}
+
+/**
+ * Run gatekeeper and 5-level price verdict for inspect and MCP audit callers,
+ * forwarding resolved entityType, categorySlug, and currency.
+ */
+export function evaluateInspectListingVerdict(params: {
+  inspection: Pick<
+    UrlInspectionResult,
+    'matchedType' | 'matchedOffer' | 'allOffers' | 'priceHistory'
+  >;
+  masterProduct: Pick<MasterProduct, 'name' | 'entity_type'> | null;
+  categorySlug?: string | null;
+  currency?: string | null;
+  url: string;
+  fallbackTitle: string;
+  queryPrice: number | null;
+  observedPrice: number;
+  observedOriginalPrice: number;
+}): {
+  entityType: ExtensionEntityType;
+  gatekeeper: ReturnType<typeof detectAccessoryOrJunk>;
+  priceVerdict: ExtensionPriceAssessment;
+} {
+  const {
+    inspection,
+    masterProduct,
+    categorySlug,
+    currency,
+    url,
+    fallbackTitle,
+    queryPrice,
+    observedPrice,
+    observedOriginalPrice,
+  } = params;
+  const entityType = resolveExtensionEntityType(masterProduct, categorySlug);
+  const gatekeeper = detectAccessoryOrJunk({
+    title:
+      inspection.matchedOffer?.title || masterProduct?.name || fallbackTitle,
+    url,
+    price: observedPrice > 0 ? observedPrice : null,
+    categorySlug: categorySlug ?? null,
+    entityType,
+    currency: currency ?? null,
+  });
+
+  const rawMatchedOfferPrice = parseFiniteDecimalInput(
+    inspection.matchedOffer?.price_current
+  );
+  const matchedOfferHasPositivePrice =
+    Number.isFinite(rawMatchedOfferPrice) &&
+    rawMatchedOfferPrice > 0 &&
+    rawMatchedOfferPrice <= MAX_VALID_VND_PRICE;
+
+  const priceVerdict = evaluateExtensionPriceVerdict({
+    isAccessory: gatekeeper.isAccessory,
+    accessoryReason: gatekeeper.reason,
+    accessoryMessage: gatekeeper.message,
+    isAmbiguousVariant: false,
+    observedPrice: observedPrice > 0 ? observedPrice : null,
+    observedOriginalPrice:
+      observedOriginalPrice > 0 ? observedOriginalPrice : null,
+    offers: inspection.allOffers,
+    // The observed price is the matched listing's: an exact product_listing
+    // URL always identifies its matchedOffer (so an unpriced/sold-out listing
+    // never inherits a genuine_deal verdict from masterMinPrice), whereas a
+    // fallback offer for a slug or keyword only matches when unoverridden and priced.
+    observedOfferId:
+      inspection.matchedType === 'product_listing' ||
+      (queryPrice === null && matchedOfferHasPositivePrice)
+        ? (inspection.matchedOffer?.id ?? null)
+        : null,
+    hasLiveObservedPrice: typeof queryPrice === 'number' && queryPrice > 0,
+    priceHistory: inspection.priceHistory,
+    currency: currency ?? null,
+    categorySlug: categorySlug ?? null,
+  });
+
+  return { entityType, gatekeeper, priceVerdict };
 }
 
 /**
