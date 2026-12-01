@@ -662,6 +662,310 @@ function runTests() {
     'Klimatizace Casper 9\u00a0000 BTU SC-09FS33'
   );
 
+  // 13. #2127 Slimmed TV rows retain specifications.display.resolution across all helpers
+  const tvWithDisplayRes = {
+    id: 'tv-2127-res',
+    slug: 'sony-kd-75x85l',
+    model_key: 'sony:kd-75x85l:standard',
+    name: 'Sony KD-75X85L',
+    brand: 'Sony',
+    model: 'KD-75X85L',
+    images: [],
+    thumbnail: null,
+    min_price: 25_000_000,
+    merchant_count: 3,
+    rating_score: 4.5,
+    user_rating_weighted: 4.5,
+    average_rating: 4.5,
+    category_id: 'cat-tvs',
+    variant_name: null,
+    key_specs: {},
+    storage_gb: null,
+    metadata: { category_slug: 'tvs' },
+    specifications: {
+      category_slug: 'tvs',
+      display: {
+        size_inch: 75,
+        resolution: '8K',
+        refresh_rate_hz: 120,
+      },
+    },
+  } as unknown as MasterProduct &
+    Parameters<typeof toHeroProductSuggestions>[0][number];
+  for (const [label, slimmed, expectedDisplay] of [
+    [
+      'withoutSpecSheet',
+      withoutSpecSheet(tvWithDisplayRes),
+      { size_inch: 75, resolution: '8K' },
+    ],
+    [
+      'withScoringSpecs',
+      withScoringSpecs(tvWithDisplayRes),
+      { refresh_rate_hz: 120, size_inch: 75, resolution: '8K' },
+    ],
+    [
+      'toHeroProductSuggestions',
+      toHeroProductSuggestions([tvWithDisplayRes])[0]!,
+      { size_inch: 75, resolution: '8K' },
+    ],
+  ] as const) {
+    assert.deepEqual(
+      (slimmed.specifications as Record<string, unknown>).display,
+      expectedDisplay,
+      `${label} preserves display.resolution and display.size_inch`
+    );
+    assert.equal(
+      formatProductDisplayTitle(slimmed, 'vi'),
+      'Tivi Sony 8K 75 inch KD-75X85L'
+    );
+    assert.equal(
+      formatProductDisplayTitle(slimmed, 'en'),
+      'Sony 8K 75" TV KD-75X85L'
+    );
+    assert.equal(
+      formatProductDisplayTitle(slimmed, 'cs'),
+      'Televize Sony 8K 75" KD-75X85L'
+    );
+  }
+
+  // 14. #2127 Bare model + descriptive name fallback across all 5 appliance categories
+  const tvNameFallbackBare = {
+    name: 'Tivi Samsung Neo QLED 4K 65 inch QA65QN70H',
+    brand: 'Samsung',
+    model: 'QA65QN70H',
+    screen_size_inch: 65,
+    specifications: { category_slug: 'tvs' },
+  };
+  assert.equal(
+    formatProductDisplayTitle(tvNameFallbackBare, 'vi'),
+    'Tivi Samsung Neo QLED 4K 65 inch QA65QN70H'
+  );
+  assert.equal(
+    formatProductDisplayTitle(tvNameFallbackBare, 'en'),
+    'Samsung Neo QLED 4K 65" TV QA65QN70H'
+  );
+  assert.equal(
+    formatProductDisplayTitle(tvNameFallbackBare, 'cs'),
+    'Televize Samsung Neo QLED 4K 65" QA65QN70H'
+  );
+
+  // Model prefixed with brand ("Samsung QA65QN70H") must not duplicate brand
+  assert.equal(
+    formatProductDisplayTitle(
+      { ...tvNameFallbackBare, model: 'Samsung QA65QN70H' },
+      'vi'
+    ),
+    'Tivi Samsung Neo QLED 4K 65 inch QA65QN70H'
+  );
+
+  // Promo noise stripped while descriptors are extracted cleanly (no Smart/AI/Chính hãng)
+  const tvPromoFallback = {
+    name: 'Smart Tivi Samsung Neo QLED AI 4K 65 inch QA65QN70H Chính hãng Giảm sốc',
+    brand: 'Samsung',
+    model: 'QA65QN70H',
+    specifications: { category_slug: 'tvs' },
+  };
+  assert.equal(
+    formatProductDisplayTitle(tvPromoFallback, 'vi'),
+    'Tivi Samsung Neo QLED 4K 65 inch QA65QN70H'
+  );
+  assert.equal(
+    formatProductDisplayTitle({ ...tvPromoFallback, model: '' }, 'vi'),
+    'Tivi Samsung Neo QLED 4K 65 inch QA65QN70H'
+  );
+
+  // Crystal UHD without explicit 4K must not invent 4K from "UHD" in Crystal UHD
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Tivi Samsung Crystal UHD 55 inch UA55DU7700',
+        brand: 'Samsung',
+        model: 'UA55DU7700',
+        specifications: { category_slug: 'tvs' },
+      },
+      'vi'
+    ),
+    'Tivi Samsung Crystal UHD 55 inch UA55DU7700'
+  );
+
+  const acNameFallback = {
+    name: 'Điều hòa Daikin Inverter 2 chiều 9000 BTU FTKB35YVMV',
+    brand: 'Daikin',
+    model: 'FTKB35YVMV',
+    specifications: { category_slug: 'air-conditioners' },
+  };
+  assert.equal(
+    formatProductDisplayTitle(acNameFallback, 'vi'),
+    'Điều hòa Daikin Inverter 2 chiều 9.000 BTU FTKB35YVMV'
+  );
+  assert.equal(
+    formatProductDisplayTitle(acNameFallback, 'en'),
+    'Daikin Inverter 2-way 9,000 BTU Air Conditioner FTKB35YVMV'
+  );
+  assert.equal(
+    formatProductDisplayTitle(acNameFallback, 'cs'),
+    `Klimatizace Daikin Inverter dvoucestná 9${NBSP}000 BTU FTKB35YVMV`
+  );
+
+  // Non-inverter / 1-way negations in name and explicit false custom_fields are respected
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Điều hòa Casper Non-Inverter 1 chiều 9000 BTU SC-09FS33',
+        brand: 'Casper',
+        model: 'SC-09FS33',
+        specifications: { category_slug: 'air-conditioners' },
+      },
+      'vi'
+    ),
+    'Điều hòa Casper 9.000 BTU SC-09FS33'
+  );
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        ...acNameFallback,
+        specifications: {
+          category_slug: 'air-conditioners',
+          custom_fields: { inverter: false, two_way: false, btu: 9000 },
+        },
+      },
+      'vi'
+    ),
+    'Điều hòa Daikin 9.000 BTU FTKB35YVMV'
+  );
+
+  const fridgeNameFallback = {
+    name: 'Tủ lạnh Samsung Inverter 580 lít Side by Side RS64R5301B4',
+    brand: 'Samsung',
+    model: 'RS64R5301B4',
+    specifications: { category_slug: 'refrigerators' },
+  };
+  assert.equal(
+    formatProductDisplayTitle(fridgeNameFallback, 'vi'),
+    'Tủ lạnh Samsung Inverter 580 lít Side by Side RS64R5301B4'
+  );
+  assert.equal(
+    formatProductDisplayTitle(fridgeNameFallback, 'en'),
+    'Samsung Inverter 580L Side-by-Side Refrigerator RS64R5301B4'
+  );
+  assert.equal(
+    formatProductDisplayTitle(fridgeNameFallback, 'cs'),
+    'Lednice Samsung Inverter 580 l Side-by-Side RS64R5301B4'
+  );
+
+  const washerNameFallback = {
+    name: 'Máy giặt cửa trước Panasonic Inverter 9 kg NA-V90FC1WVT',
+    brand: 'Panasonic',
+    model: 'NA-V90FC1WVT',
+    specifications: { category_slug: 'washing-machines' },
+  };
+  assert.equal(
+    formatProductDisplayTitle(washerNameFallback, 'vi'),
+    'Máy giặt cửa trước Panasonic Inverter 9 kg NA-V90FC1WVT'
+  );
+  assert.equal(
+    formatProductDisplayTitle(washerNameFallback, 'en'),
+    'Panasonic Inverter 9 kg Front-Load Washing Machine NA-V90FC1WVT'
+  );
+  assert.equal(
+    formatProductDisplayTitle(washerNameFallback, 'cs'),
+    'Pračka s předním plněním Panasonic Inverter 9 kg NA-V90FC1WVT'
+  );
+
+  const washerDryerFallback = {
+    name: 'Máy giặt sấy LG Inverter 10.5 kg FV1410D4P',
+    brand: 'LG',
+    model: 'FV1410D4P',
+    specifications: { category_slug: 'washing-machines' },
+  };
+  assert.equal(
+    formatProductDisplayTitle(washerDryerFallback, 'vi'),
+    'Máy giặt sấy LG Inverter 10.5 kg FV1410D4P'
+  );
+  assert.equal(
+    formatProductDisplayTitle(washerDryerFallback, 'en'),
+    'LG Inverter 10.5 kg Washer-Dryer Washing Machine FV1410D4P'
+  );
+  assert.equal(
+    formatProductDisplayTitle(washerDryerFallback, 'cs'),
+    'Pračka se sušičkou LG Inverter 10,5 kg FV1410D4P'
+  );
+
+  const purifierNameFallback = {
+    name: 'Máy lọc không khí Xiaomi 48 m² AC-M15-SC',
+    brand: 'Xiaomi',
+    model: 'AC-M15-SC',
+    specifications: { category_slug: 'air-purifiers' },
+  };
+  assert.equal(
+    formatProductDisplayTitle(purifierNameFallback, 'vi'),
+    'Máy lọc không khí Xiaomi 48 m² AC-M15-SC'
+  );
+  assert.equal(
+    formatProductDisplayTitle(purifierNameFallback, 'en'),
+    'Xiaomi 48 m² Air Purifier AC-M15-SC'
+  );
+  assert.equal(
+    formatProductDisplayTitle(purifierNameFallback, 'cs'),
+    'Čistička vzduchu Xiaomi 48 m² AC-M15-SC'
+  );
+
+  // Idempotency across vi/en/cs for fallback fixtures (with model, without model, and without custom_fields)
+  for (const fixture of [
+    tvNameFallbackBare,
+    acNameFallback,
+    fridgeNameFallback,
+    washerNameFallback,
+    washerDryerFallback,
+    purifierNameFallback,
+  ]) {
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const first = formatProductDisplayTitle(fixture, locale);
+      assert.equal(
+        formatProductDisplayTitle({ ...fixture, name: first }, locale),
+        first,
+        `fallback idempotent with model (${locale}): ${first}`
+      );
+      assert.equal(
+        formatProductDisplayTitle(
+          { ...fixture, model: '', name: first },
+          locale
+        ),
+        first,
+        `fallback idempotent without model (${locale}): ${first}`
+      );
+    }
+  }
+
+  // Also verify idempotency when custom_fields are stripped from original fixtures after formatting
+  for (const fixture of allFixtures) {
+    const typed = fixture as {
+      brand?: string;
+      model?: string;
+      specifications?: { category_slug?: string };
+      metadata?: { category_slug?: string };
+    };
+    const categorySlug =
+      typed.specifications?.category_slug ?? typed.metadata?.category_slug;
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const first = formatProductDisplayTitle(fixture, locale);
+      const strippedSecond = formatProductDisplayTitle(
+        {
+          name: first,
+          brand: typed.brand,
+          model: typed.model,
+          category_slug: categorySlug,
+        },
+        locale
+      );
+      assert.equal(
+        strippedSecond,
+        first,
+        `idempotent without custom_fields (${locale}): ${first}`
+      );
+    }
+  }
+
   console.warn('✅ product-display-title suite passed');
 }
 

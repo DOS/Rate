@@ -121,9 +121,9 @@ const searchKeySpecs = (
   };
 };
 
-// Preserve appliance custom_fields (and TV display.size_inch) on slimmed
-// client rows so client-side lists, search, compare, leaderboard, and watchlist
-// can format localized appliance titles without shipping full spec sheets.
+// Preserve appliance custom_fields (and TV display.size_inch / display.resolution)
+// on slimmed client rows so client-side lists, search, compare, leaderboard, and
+// watchlist can format localized appliance titles without shipping full spec sheets.
 function preserveApplianceMetadata<T>(p: {
   metadata: T;
   specifications?: unknown;
@@ -171,19 +171,25 @@ function preserveApplianceSpecifications<T>(
       typeof rawDisplay === 'object' &&
       !Array.isArray(rawDisplay)
     ) {
-      const sizeInch = (rawDisplay as Record<string, unknown>).size_inch;
-      if (
+      const displaySource = rawDisplay as Record<string, unknown>;
+      const sizeInch = displaySource.size_inch;
+      const hasValidSize =
         typeof sizeInch === 'number' &&
         Number.isFinite(sizeInch) &&
-        sizeInch > 0
-      ) {
+        sizeInch > 0;
+      const resolution = sanitizeOptionalSpecText(displaySource.resolution, 64);
+      if (hasValidSize || resolution !== undefined) {
         const existingDisplay =
           out.display &&
           typeof out.display === 'object' &&
           !Array.isArray(out.display)
             ? (out.display as Record<string, unknown>)
             : {};
-        out.display = { ...existingDisplay, size_inch: sizeInch };
+        out.display = {
+          ...existingDisplay,
+          ...(hasValidSize ? { size_inch: sizeInch } : {}),
+          ...(resolution !== undefined ? { resolution } : {}),
+        };
       }
     }
   }
