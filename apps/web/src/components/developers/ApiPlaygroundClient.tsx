@@ -4,6 +4,10 @@ import React, { useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import { formatNumber } from '@/lib/locale-format';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import {
   BsCheck2,
   BsClipboard,
@@ -937,89 +941,94 @@ export default function ApiPlaygroundClient({
   };
 
   return (
-    <div className="card rounded-4 overflow-hidden border bg-white shadow-sm">
-      <div className="card-header bg-dark d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 px-4 py-3 text-white">
-        <div className="d-flex align-items-center flex-wrap gap-2">
-          <BsTerminal aria-hidden="true" className="text-danger fs-5" />
-          <span className="fw-bold">{t('pgHeaderTitle')}</span>
-          <span className="badge bg-success rounded-pill small">
-            {t('pgHeaderBadge')}
+    <Card className="overflow-hidden">
+      <CardHeader className="flex flex-col gap-[12px] border-b-[1px] border-solid border-border-subtle bg-elevated px-[20px] py-[16px] text-fg-primary md:flex-row md:items-center md:justify-between">
+        <div className="flex flex-wrap items-center gap-[8px]">
+          <BsTerminal
+            aria-hidden="true"
+            className="shrink-0 text-[20px] text-ink-primary"
+          />
+          <span className="font-bold text-fg-primary">
+            {t('pgHeaderTitle')}
           </span>
-          <a
-            href="/api/v1/rate/openapi.json"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="badge bg-primary text-decoration-none rounded-pill d-inline-flex align-items-center gap-1"
-          >
-            <BsFileEarmarkCode aria-hidden="true" /> OpenAPI 3.1 JSON
-          </a>
+          <Badge variant="success">{t('pgHeaderBadge')}</Badge>
+          <Badge variant="info" asChild>
+            <a
+              href="/api/v1/rate/openapi.json"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <BsFileEarmarkCode aria-hidden="true" /> OpenAPI 3.1 JSON
+            </a>
+          </Badge>
         </div>
-        <div className="d-flex align-items-center flex-wrap gap-2">
-          <button
+        <div className="flex flex-wrap items-center gap-[8px]">
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
+            wrap
             onClick={handleCopyApiCatalogMarkdown}
             data-testid="copy-api-catalog-md-btn"
-            className="btn btn-sm btn-outline-light rounded-pill py-0"
           >
             {copiedCatalogMd ? t('pgCopyMdDone') : t('pgCopyMdBtn')}
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
+            wrap
             onClick={handleDownloadApiCatalogCsv}
             data-testid="download-api-catalog-csv-btn"
-            className="btn btn-sm btn-outline-info rounded-pill py-0"
           >
             {t('pgExportCsvBtn')}
-          </button>
+          </Button>
         </div>
-      </div>
+      </CardHeader>
 
-      <div className="card-body p-4">
-        {/* Preset Selector Pills */}
-        <div className="mb-3">
+      <CardContent className="p-[20px]">
+        {/* Preset Selector Controls */}
+        <div className="mb-[16px]">
           <div
             id={`${fieldId}-presets`}
-            className="small fw-bold text-uppercase text-muted mb-2"
+            className="mb-[8px] text-[13px] font-bold tracking-[0.04em] text-fg-secondary uppercase"
           >
             {t('pgSelectPresetLabel', { count: presetEndpoints.length })}
           </div>
           {/* The pressed preset is exposed, not only its colour (DOS/Rate#1069). */}
           <div
-            className="d-flex flex-wrap gap-2"
+            className="flex flex-wrap gap-[8px]"
             role="group"
             aria-labelledby={`${fieldId}-presets`}
           >
             {presetEndpoints.map((preset) => {
               const isSelected = matchedPreset?.id === preset.id;
               return (
-                <button
+                <Button
                   key={preset.id}
                   type="button"
+                  variant={isSelected ? 'primary' : 'outline'}
+                  size="sm"
+                  wrap
                   aria-pressed={isSelected}
                   onClick={() => handleSelectPreset(preset)}
-                  className={`btn btn-sm rounded-pill fw-medium px-3 py-2 ${
-                    isSelected ? 'btn-danger' : 'btn-outline-secondary'
-                  }`}
                 >
-                  <span
-                    className={`badge me-2 ${
-                      preset.method === 'POST'
-                        ? 'bg-warning text-dark'
-                        : 'bg-dark'
-                    }`}
+                  <Badge
+                    variant={preset.method === 'POST' ? 'warning' : 'default'}
+                    className="font-mono"
                   >
                     {preset.method}
-                  </span>
+                  </Badge>{' '}
                   {preset.title}
-                </button>
+                </Button>
               );
             })}
           </div>
           {matchedPreset && (
-            <p className="text-muted small mt-2 mb-0">
+            <p className="mt-[8px] mb-[0px] text-[13px] text-fg-secondary">
               <BsLightningChargeFill
                 aria-hidden="true"
-                className="text-warning me-1"
+                className="mr-[4px] inline-block text-ink-warning"
               />
               {matchedPreset.description}
             </p>
@@ -1027,42 +1036,42 @@ export default function ApiPlaygroundClient({
         </div>
 
         {/* Request Bar */}
-        <form onSubmit={handleRunRequest} className="mb-3">
-          <div className="input-group">
+        <form onSubmit={handleRunRequest} className="mb-[16px]">
+          <div className="flex flex-col gap-[8px] sm:flex-row sm:items-stretch">
             <select
               value={customMethod}
               onChange={(e) =>
                 setCustomMethod(e.target.value as 'GET' | 'POST')
               }
-              className="form-select bg-dark fw-bold border-0 text-white"
-              style={{ maxWidth: '105px' }}
+              className="h-10 shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-elevated px-[12px] text-[14px] font-bold text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:w-[105px]"
               aria-label={t('pgHttpMethodAria')}
             >
               <option value="GET">GET</option>
               <option value="POST">POST</option>
             </select>
-            <input
+            <Input
               type="text"
               value={customPath}
               onChange={(e) => setCustomPath(e.target.value)}
-              className="form-control font-monospace bg-light"
+              className="flex-1 font-mono"
               placeholder="/api/v1/rate/products?limit=5"
               aria-label={t('pgEndpointPathAria')}
             />
-            <button
+            <Button
               type="submit"
+              variant="primary"
               disabled={isLoading}
-              className="btn btn-primary fw-semibold d-inline-flex align-items-center gap-2 px-4"
+              className="shrink-0 px-[20px]"
             >
-              <BsPlayFill aria-hidden="true" className="fs-5" />
+              <BsPlayFill aria-hidden="true" className="text-[18px]" />
               {isLoading ? t('pgRunLoading') : t('pgRunBtn')}
-            </button>
+            </Button>
           </div>
 
           {customMethod === 'POST' && (
-            <div className="mt-3">
+            <div className="mt-[12px]">
               <label
-                className="form-label small fw-bold text-uppercase text-muted mb-1"
+                className="mb-[4px] block text-[13px] font-bold tracking-[0.04em] text-fg-secondary uppercase"
                 htmlFor={`${fieldId}-request-body`}
               >
                 {t('pgRequestBodyLabel')}
@@ -1072,7 +1081,7 @@ export default function ApiPlaygroundClient({
                 rows={6}
                 value={requestBody}
                 onChange={(e) => setRequestBody(e.target.value)}
-                className="form-control font-monospace small bg-light"
+                className="w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface p-[12px] font-mono text-[13px] text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
                 placeholder='{"userConsentOptIn": true, ...}'
               />
             </div>
@@ -1080,144 +1089,128 @@ export default function ApiPlaygroundClient({
         </form>
 
         {/* cURL / Fetch / Python Snippet & Telemetry Bar */}
-        <div className="row g-3">
-          <div className="col-lg-5">
-            <div className="rounded-3 bg-dark h-100 p-3 text-white">
-              <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-1">
-                <div className="d-flex align-items-center gap-2">
+        <div className="grid grid-cols-1 gap-[16px] lg:grid-cols-12">
+          <div className="lg:col-span-5">
+            <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px] text-fg-primary">
+              <div className="mb-[10px] flex flex-wrap items-center justify-between gap-[8px]">
+                <div className="flex flex-wrap items-center gap-[8px]">
                   <span
                     id={`${fieldId}-code`}
-                    className="small fw-semibold text-white-50"
+                    className="inline-flex items-center gap-[4px] text-[13px] font-semibold text-fg-secondary"
                   >
-                    <BsCodeSlash aria-hidden="true" className="me-1" />{' '}
-                    {t('pgCodeLabel')}
+                    <BsCodeSlash aria-hidden="true" /> {t('pgCodeLabel')}
                   </span>
                   <div
-                    className="btn-group btn-group-sm"
+                    className="inline-flex flex-wrap gap-[4px]"
                     role="group"
                     aria-labelledby={`${fieldId}-code`}
                   >
-                    <button
+                    <Button
                       type="button"
+                      size="sm"
+                      variant={snippetMode === 'curl' ? 'primary' : 'outline'}
                       aria-pressed={snippetMode === 'curl'}
                       onClick={() => setSnippetMode('curl')}
-                      className={`btn btn-sm py-0 ${
-                        snippetMode === 'curl'
-                          ? 'btn-danger'
-                          : 'btn-outline-secondary text-light'
-                      }`}
                     >
                       cURL
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
+                      size="sm"
+                      variant={snippetMode === 'fetch' ? 'primary' : 'outline'}
                       aria-pressed={snippetMode === 'fetch'}
                       onClick={() => setSnippetMode('fetch')}
-                      className={`btn btn-sm py-0 ${
-                        snippetMode === 'fetch'
-                          ? 'btn-danger'
-                          : 'btn-outline-secondary text-light'
-                      }`}
                     >
                       TS fetch()
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
+                      size="sm"
+                      variant={snippetMode === 'python' ? 'primary' : 'outline'}
                       aria-pressed={snippetMode === 'python'}
                       onClick={() => setSnippetMode('python')}
-                      className={`btn btn-sm py-0 ${
-                        snippetMode === 'python'
-                          ? 'btn-danger'
-                          : 'btn-outline-secondary text-light'
-                      }`}
                     >
                       Python
-                    </button>
+                    </Button>
                   </div>
                 </div>
-                <button
+                <Button
                   type="button"
+                  variant="outline"
+                  size="sm"
                   onClick={handleCopySnippet}
-                  className="btn btn-sm btn-outline-light rounded-pill py-0"
                   data-testid="copy-api-snippet-btn"
                 >
                   {copiedSnippet ? (
                     <>
-                      <BsCheck2 aria-hidden="true" className="me-1" />{' '}
-                      {t('pgCopiedBtn')}
+                      <BsCheck2 aria-hidden="true" /> {t('pgCopiedBtn')}
                     </>
                   ) : (
                     <>
-                      <BsClipboard aria-hidden="true" className="me-1" />{' '}
-                      {t('pgCopyBtn')}
+                      <BsClipboard aria-hidden="true" /> {t('pgCopyBtn')}
                     </>
                   )}
-                </button>
+                </Button>
               </div>
               <pre
-                className="font-monospace small text-warning mb-0"
-                style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
+                data-testid="playground-code-snippet"
+                className="mb-[0px] font-mono text-[13px] break-all whitespace-pre-wrap text-ink-warning"
               >
                 {activeSnippet}
               </pre>
             </div>
           </div>
 
-          <div className="col-lg-7">
-            <div className="rounded-3 bg-dark h-100 p-3 text-white">
-              <div className="d-flex justify-content-between align-items-center border-bottom border-secondary border-opacity-25 mb-2 flex-wrap gap-2 pb-2">
-                <span className="small fw-semibold text-white-50">
+          <div className="lg:col-span-7">
+            <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px] text-fg-primary">
+              <div className="mb-[10px] flex flex-wrap items-center justify-between gap-[8px] border-b-[1px] border-solid border-border-subtle pb-[8px]">
+                <span className="text-[13px] font-semibold text-fg-secondary">
                   {t('pgResponsePayloadTitle')}
                 </span>
-                <div className="d-flex align-items-center flex-wrap gap-2">
+                <div className="flex flex-wrap items-center gap-[8px]">
                   {statusCode !== null && (
-                    <span
-                      className={`badge rounded-pill ${
+                    <Badge
+                      variant={
                         statusCode >= 200 && statusCode < 300
-                          ? 'bg-success'
-                          : 'bg-danger'
-                      }`}
+                          ? 'success'
+                          : 'danger'
+                      }
                     >
                       HTTP {statusCode}
-                    </span>
+                    </Badge>
                   )}
                   {latencyMs !== null && (
-                    <span className="badge bg-secondary rounded-pill">
+                    <Badge variant="secondary" className="rate-tabular">
                       {formatNumber(latencyMs, locale)} ms
-                    </span>
+                    </Badge>
                   )}
-                  <button
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
                     onClick={handleCopyResponseJson}
-                    className="btn btn-sm btn-outline-light rounded-pill py-0"
                     data-testid="copy-api-response-btn"
                   >
                     {copiedResponse ? t('pgCopyJsonDone') : t('pgCopyJsonBtn')}
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
                     onClick={handleDownloadResponseJson}
-                    className="btn btn-sm btn-outline-info rounded-pill py-0"
                     data-testid="download-api-response-btn"
                   >
                     {t('pgDownloadJsonBtn')}
-                  </button>
+                  </Button>
                 </div>
               </div>
-              <pre
-                className="font-monospace small text-info mb-0"
-                style={{
-                  maxHeight: '340px',
-                  overflowY: 'auto',
-                  whiteSpace: 'pre-wrap',
-                }}
-              >
+              <pre className="mb-[0px] max-h-[340px] overflow-y-auto font-mono text-[13px] break-words whitespace-pre-wrap text-ink-info">
                 {displayedResponse}
               </pre>
             </div>
           </div>
         </div>
-      </div>
-    </div>
+      </CardContent>
+    </Card>
   );
 }
