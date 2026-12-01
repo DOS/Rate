@@ -8,7 +8,9 @@ import {
   getMasterProductOffersBatch,
 } from '@/server/rate';
 import { radarExportFields } from '@/lib/deal-radar';
+import { getCategoryFilterSchema } from '@/lib/category-filters';
 import {
+  categoryCriteriaForSlug,
   displayedScore5,
   normalizeLeaderboardCategory,
   normalizeLeaderboardCriterion,
@@ -111,6 +113,8 @@ export async function GET(req: NextRequest) {
         authentic_review_count: r.authenticReviewCount,
         filtered_noise_review_count: r.filteredNoiseReviewCount,
         criteria_scores: r.criteria,
+        category_criteria_scores: r.categoryCriteria,
+        category_criteria_keys: [...categoryCriteriaForSlug(r.categorySlug)],
         min_price: r.minPrice,
         max_price: r.maxPrice,
         merchant_count: r.merchantCount,
@@ -143,12 +147,19 @@ export async function GET(req: NextRequest) {
         ? `/compare?cat=${compareCategory}&slugs=${top3Slugs.map(encodeURIComponent).join(',')}`
         : null;
 
+    const directory =
+      category === 'all'
+        ? 'all'
+        : getCategoryFilterSchema(category).directorySlug;
+
     const payload = {
-      directory: 'tech_electronics',
+      directory,
       category,
       criterion,
       price_segment: priceSegment,
       brand,
+      category_criteria_keys:
+        category === 'all' ? null : [...categoryCriteriaForSlug(category)],
       total_matched: ranked.length,
       returned_count: items.length,
       compare_top_3_url: compareTop3Url,
