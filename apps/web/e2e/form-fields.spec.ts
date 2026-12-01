@@ -31,14 +31,14 @@ for (const path of PAGES) {
     await expect(
       page
         .locator(
-          'input.form-control:not(.border-0):visible, textarea.form-control:not(.border-0):visible'
+          'input[data-slot="input"]:not(.border-0):visible, input.form-control:not(.border-0):visible, textarea.form-control:not(.border-0):visible'
         )
         .first()
     ).toBeVisible();
     const fields = await page.evaluate(() =>
       [
         ...document.querySelectorAll<HTMLElement>(
-          'input.form-control, textarea.form-control'
+          'input[data-slot="input"], input.form-control, textarea.form-control'
         ),
       ]
         .filter((el) => el.getBoundingClientRect().width > 0)
