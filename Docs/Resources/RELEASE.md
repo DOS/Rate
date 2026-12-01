@@ -68,7 +68,7 @@ The promotion that first carries `sin1` (or any later region change) needs these
 
 The build guard is a guardrail against mistakes, not a security boundary. Anyone with production deploy rights on the Vercel project can get past it, for example with `--build-env` values that imitate a Git build or by uploading an edited `vercel.json`. Doing that breaks the rule above. The only hard limit is Vercel RBAC: a Developer role without the "Full Production Deployment" permission can reach production only by merging to `main`. Whether the `metados` team's plan offers that control has not been verified yet.
 
-The Vercel project `metados/rate` is connected to GitHub `DOS/Rate` with production branch `main`; every other branch builds as a Preview. The guard was verified on real Git builds: a `dev` Preview logged `git=github:DOS/Rate@dev -> preview build` and the `main` production build logged `git=github:DOS/Rate@main -> production build from DOS/Rate main`. If a future build logs empty Git variables, production builds of `main` fail and the live site keeps serving the previous deployment; fix the guard before the next promotion.
+The Vercel project `metados/rate` is connected to GitHub `DOS/Rate` with production branch `main`; `dev` builds as a Preview, and `git.deploymentEnabled` in the root `vercel.json` stops every other branch from deploying (#2086). The guard was verified on real Git builds: a `dev` Preview logged `git=github:DOS/Rate@dev -> preview build` and the `main` production build logged `git=github:DOS/Rate@main -> production build from DOS/Rate main`. If a future build logs empty Git variables, production builds of `main` fail and the live site keeps serving the previous deployment; fix the guard before the next promotion.
 
 ## Rollback
 
