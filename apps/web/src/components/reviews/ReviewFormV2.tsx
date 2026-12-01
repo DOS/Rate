@@ -25,6 +25,8 @@ import {
   reviewV2Errors,
   reviewV2InputFromDraft,
   reviewV2Star,
+  splitEditCriteria,
+  type EditCriteriaSplit,
   type ReviewV2Draft,
   type ReviewV2Error,
   type ReviewV2MessageKey,
@@ -298,42 +300,19 @@ function LineList({
 
 function initialDraftFromReview(
   review: ReviewItem,
-  criteria: readonly RatingCriterion[]
+  split: EditCriteriaSplit
 ): ReviewV2Draft {
-  const ratings: Record<string, number | null> = {};
-  const allowedKeys = new Set(criteria.map((c) => c.key));
-  for (const [k, v] of Object.entries(review.criteria_ratings ?? {})) {
-    if (
-      allowedKeys.has(k as RatingCriterion['key']) &&
-      typeof v === 'number' &&
-      Number.isFinite(v) &&
-      v >= 1 &&
-      v <= 5
-    ) {
-      ratings[k] = v;
-    }
-  }
-  const points: Record<string, { pros: string[]; cons: string[] }> = {};
-  for (const [k, entry] of Object.entries(
-    review.writer_criterion_points ?? {}
-  )) {
-    if (!allowedKeys.has(k as RatingCriterion['key'])) continue;
-    points[k] = {
-      pros: [...(entry.pros ?? [])],
-      cons: [...(entry.cons ?? [])],
-    };
-  }
   const verdict = review.writer_verdict ?? '';
   const distinctComment =
     review.comment && review.comment.trim() !== verdict.trim()
       ? review.comment
       : '';
   return {
-    ratings,
+    ratings: { ...split.ratings },
     verdict,
     pros: review.writer_pros?.length ? [...review.writer_pros] : [''],
     cons: review.writer_cons?.length ? [...review.writer_cons] : [''],
-    points,
+    points: split.points,
     comment: distinctComment,
   };
 }
@@ -368,9 +347,23 @@ export default function ReviewFormV2({
       ? `${REVIEW_V2_DRAFT_PREFIX}${masterProductId}`
       : null;
 
+  // A review written with an older criteria version keeps what the newest
+  // list has a key for; the rest is shown, never dropped silently.
+  const editSplit = useMemo(
+    () =>
+      editingReview
+        ? splitEditCriteria(
+            categorySlug ?? null,
+            editingReview.criteria_ratings,
+            editingReview.writer_criterion_points,
+            editingReview.criteria_version
+          )
+        : null,
+    [editingReview, categorySlug]
+  );
   const [draft, setDraft] = useState<ReviewV2Draft>(() =>
-    editingReview
-      ? initialDraftFromReview(editingReview, criteria)
+    editingReview && editSplit
+      ? initialDraftFromReview(editingReview, editSplit)
       : emptyReviewV2Draft()
   );
   const [draftLoaded, setDraftLoaded] = useState(false);
@@ -387,13 +380,16 @@ export default function ReviewFormV2({
   useEffect(() => {
     if (!draftKey) return;
     try {
-      const saved = parseReviewV2Draft(window.localStorage.getItem(draftKey));
+      const saved = parseReviewV2Draft(
+        window.localStorage.getItem(draftKey),
+        categorySlug ?? null
+      );
       if (saved) setDraft(saved);
     } catch {
       // Storage blocked: the form starts empty.
     }
     setDraftLoaded(true);
-  }, [draftKey]);
+  }, [draftKey, categorySlug]);
 
   useEffect(() => {
     if (!draftLoaded || !draftKey) return;
@@ -625,6 +621,29 @@ export default function ReviewFormV2({
             </strong>
           </span>
         </div>
+        {editSplit && editSplit.dropped.length > 0 && (
+          <div
+            className="alert alert-warning text-warning small mb-2"
+            role="note"
+            data-testid="review-v2-dropped-criteria"
+          >
+            <p className="mb-1">{t('v2EditDroppedNotice')}</p>
+            <ul className="mb-0 ps-3">
+              {editSplit.dropped.map((d) => (
+                <li key={d.key} data-testid={`review-v2-dropped-${d.key}`}>
+                  <strong>
+                    {d.label
+                      ? getRatingCriterionLabel({ label: d.label }, locale)
+                      : d.key}
+                  </strong>
+                  {d.star != null && `: ${formatDecimal(d.star, locale, 1)} ★`}
+                  {[...d.pros, ...d.cons].length > 0 &&
+                    ` (${[...d.pros, ...d.cons].join('; ')})`}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {criteria.map((c) => {
           const value = draft.ratings[c.key] ?? null;
           // Skipped on purpose: null; not rated yet: no key at all.

@@ -259,12 +259,16 @@ assert.equal(pctOffer.price_original, 5.1);
 // 5. Criteria v2 version & labels & product-points parity
 assert.equal(RATING_CRITERIA_VERSION, 1);
 assert.equal(RATING_CRITERIA_V2_VERSION, 2);
-assert.equal(getRatingCriteriaVersion('smartphones'), 1);
+assert.equal(getRatingCriteriaVersion('smartphones'), 7);
 for (const slug of [
   ...WAVE_E1_CATEGORY_SLUGS,
   ...WAVE_E2_SERVICE_CATEGORY_SLUGS,
 ]) {
-  assert.equal(getRatingCriteriaVersion(slug), 2, `${slug} uses criteria v2`);
+  assert.equal(
+    getRatingCriteriaVersion(slug),
+    slug === 'tvs' ? 7 : 2,
+    `${slug} uses criteria v2 (tvs: v7 since DOS/Rate#2065)`
+  );
   const criteria = getRatingCriteria(slug);
   assert.ok(criteria && criteria.length >= 4, `${slug} criteria defined`);
   assert.equal(

@@ -66,8 +66,9 @@ for (const slug of E6_ALL) {
 for (const slug of E6_ALL) {
   assert.equal(isCanonicalCategorySlug(slug), true);
   assert.equal(isPlaceCategorySlug(slug), false);
-  assert.equal(getRatingCriteriaVersion(slug), 6);
-  assert.equal(getRatingCriteria(slug).length, 5);
+  // Monitors and cameras were rebuilt at v7 (DOS/Rate#2065); v6 stays readable.
+  assert.equal(getRatingCriteriaVersion(slug), slug === 'vps-hosting' ? 6 : 7);
+  assert.equal(getRatingCriteria(slug, 6).length, 5);
   assert.equal(isCanonicalTrayCategorySlug(slug), true);
   assert.equal(isCategoryVisibleInDirectory(slug, 0), false);
   assert.equal(isCategoryVisibleInDirectory(slug, 0, slug), true);

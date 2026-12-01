@@ -138,6 +138,11 @@ export type PointCriterionMessageKey =
   | 'pointCrit_cleanliness'
   | 'pointCrit_location'
   | 'pointCrit_service'
+  | 'pointCrit_color'
+  | 'pointCrit_brightness'
+  | 'pointCrit_response_time'
+  | 'pointCrit_gaming'
+  | 'pointCrit_video'
   | 'pointCrit_build_quality'
   | 'pointCrit_legal_progress'
   | 'pointCrit_amenities'
@@ -205,6 +210,11 @@ const CRITERION_MESSAGE_KEYS: Readonly<
   cleanliness: 'pointCrit_cleanliness',
   location: 'pointCrit_location',
   service: 'pointCrit_service',
+  color: 'pointCrit_color',
+  brightness: 'pointCrit_brightness',
+  response_time: 'pointCrit_response_time',
+  gaming: 'pointCrit_gaming',
+  video: 'pointCrit_video',
   build_quality: 'pointCrit_build_quality',
   legal_progress: 'pointCrit_legal_progress',
   amenities: 'pointCrit_amenities',

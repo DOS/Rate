@@ -981,9 +981,9 @@ async function testReviewsV2() {
   assert.equal(reviewV2FieldFromRpcDetail(null), null);
   const built = buildReviewV2Submission('smartphones', v2Review);
   assert.ok(built.ok);
-  // (4.5*20 + 4*20 + 5*20 + 4*15 + 3.5*15) / 90 = 4.25
-  assert.equal(built.submission.ratingStar, 4.3);
-  assert.equal(built.submission.criteriaVersion, 1);
+  // (4.5*14 + 4*22 + 5*16 + 4*14 + 3.5*20) / 86 = 4.15
+  assert.equal(built.submission.ratingStar, 4.2);
+  assert.equal(built.submission.criteriaVersion, 7);
   assert.equal(
     buildReviewV2Submission('smartphones', { ...v2Review, verdict: '' }).ok,
     false
