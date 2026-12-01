@@ -30,6 +30,7 @@ export const CANONICAL_CATEGORY_SLUGS = [
   'real-estate-developers',
   'real-estate-contractors',
   'property-management',
+  'chains',
 ] as const;
 
 export type CanonicalCategorySlug = (typeof CANONICAL_CATEGORY_SLUGS)[number];
@@ -43,6 +44,7 @@ export const ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   'real-estate-developers',
   'real-estate-contractors',
   'property-management',
+  'chains',
 ] as const;
 
 export const STORAGE_VARIANT_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =

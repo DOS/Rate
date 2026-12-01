@@ -13,6 +13,18 @@ import {
   getItemIdsByRelationFilters,
 } from '../../lib/item-relations';
 import {
+  getCachedChainBranchCountsBatch,
+  getCachedChainBranches,
+  getCachedChainSectorFacets,
+  getCachedPlaceLocationFacets,
+  getChainBranches,
+  getChainItemIdsBySector,
+  getChainSectorFacets,
+  getPlaceItemIdsByLocation,
+  getPlaceLocationFacets,
+  resolvePublishedChainItemBySlug,
+} from '../../lib/chain-branches';
+import {
   compareMasterProducts as _compareMasterProducts,
   getCategoryDirectoryFacets as _getCategoryDirectoryFacets,
   getCategoryRouteHref,
@@ -111,6 +123,16 @@ export {
   getCachedItemRelations,
   getCachedCategoryRelationFacets,
   getItemIdsByRelationFilters,
+  getCachedChainBranchCountsBatch,
+  getCachedChainBranches,
+  getCachedChainSectorFacets,
+  getCachedPlaceLocationFacets,
+  getChainBranches,
+  getChainItemIdsBySector,
+  getChainSectorFacets,
+  getPlaceItemIdsByLocation,
+  getPlaceLocationFacets,
+  resolvePublishedChainItemBySlug,
 };
 
 import {

@@ -221,19 +221,287 @@ export function sanitizePlaceCoordinates(
   };
 }
 
+function humanizeAdminCode(code: string): string {
+  return code
+    .replace(/[-_]+/g, ' ')
+    .replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
+}
+
+function stripVietnameseDiacritics(input: string): string {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D');
+}
+
+function resolvePlaceAdminLocale(locale?: string | null): 'vi' | 'en' | 'cs' {
+  const cleaned =
+    typeof locale === 'string'
+      ? locale.replace(CONTROL_CHARS_RE, '').trim().toLowerCase()
+      : '';
+  if (cleaned.startsWith('en')) return 'en';
+  if (cleaned.startsWith('cs')) return 'cs';
+  return 'vi';
+}
+
+export const VIETNAM_PROVINCE_LABELS: Readonly<Record<string, string>> = {
+  'ho-chi-minh': 'TP. Hồ Chí Minh',
+  'tp-ho-chi-minh': 'TP. Hồ Chí Minh',
+  'tp-hcm': 'TP. Hồ Chí Minh',
+  tphcm: 'TP. Hồ Chí Minh',
+  hcm: 'TP. Hồ Chí Minh',
+  'ha-noi': 'Hà Nội',
+  hn: 'Hà Nội',
+  'da-nang': 'Đà Nẵng',
+  dn: 'Đà Nẵng',
+  'hai-phong': 'Hải Phòng',
+  'can-tho': 'Cần Thơ',
+  hue: 'Huế',
+  'thua-thien-hue': 'Thừa Thiên Huế',
+  'an-giang': 'An Giang',
+  'ba-ria-vung-tau': 'Bà Rịa - Vũng Tàu',
+  'bac-giang': 'Bắc Giang',
+  'bac-kan': 'Bắc Kạn',
+  'bac-lieu': 'Bạc Liêu',
+  'bac-ninh': 'Bắc Ninh',
+  'ben-tre': 'Bến Tre',
+  'binh-dinh': 'Bình Định',
+  'binh-duong': 'Bình Dương',
+  'binh-phuoc': 'Bình Phước',
+  'binh-thuan': 'Bình Thuận',
+  'ca-mau': 'Cà Mau',
+  'cao-bang': 'Cao Bằng',
+  'dak-lak': 'Đắk Lắk',
+  'dak-nong': 'Đắk Nông',
+  'dien-bien': 'Điện Biên',
+  'dong-nai': 'Đồng Nai',
+  'dong-thap': 'Đồng Tháp',
+  'gia-lai': 'Gia Lai',
+  'ha-giang': 'Hà Giang',
+  'ha-nam': 'Hà Nam',
+  'ha-tinh': 'Hà Tĩnh',
+  'hai-duong': 'Hải Dương',
+  'hau-giang': 'Hậu Giang',
+  'hoa-binh': 'Hòa Bình',
+  'hung-yen': 'Hưng Yên',
+  'khanh-hoa': 'Khánh Hòa',
+  'kien-giang': 'Kiên Giang',
+  'kon-tum': 'Kon Tum',
+  'lai-chau': 'Lai Châu',
+  'lam-dong': 'Lâm Đồng',
+  'lang-son': 'Lạng Sơn',
+  'lao-cai': 'Lào Cai',
+  'long-an': 'Long An',
+  'nam-dinh': 'Nam Định',
+  'nghe-an': 'Nghệ An',
+  'ninh-binh': 'Ninh Bình',
+  'ninh-thuan': 'Ninh Thuận',
+  'phu-tho': 'Phú Thọ',
+  'phu-yen': 'Phú Yên',
+  'quang-binh': 'Quảng Bình',
+  'quang-nam': 'Quảng Nam',
+  'quang-ngai': 'Quảng Ngãi',
+  'quang-ninh': 'Quảng Ninh',
+  'quang-tri': 'Quảng Trị',
+  'soc-trang': 'Sóc Trăng',
+  'son-la': 'Sơn La',
+  'tay-ninh': 'Tây Ninh',
+  'thai-binh': 'Thái Bình',
+  'thai-nguyen': 'Thái Nguyên',
+  'thanh-hoa': 'Thanh Hóa',
+  'tien-giang': 'Tiền Giang',
+  'tra-vinh': 'Trà Vinh',
+  'tuyen-quang': 'Tuyên Quang',
+  'vinh-long': 'Vĩnh Long',
+  'vinh-phuc': 'Vĩnh Phúc',
+  'yen-bai': 'Yên Bái',
+};
+
+const VIETNAM_PROVINCE_EN_OVERRIDES: Readonly<Record<string, string>> = {
+  'ho-chi-minh': 'Ho Chi Minh City',
+  'tp-ho-chi-minh': 'Ho Chi Minh City',
+  'tp-hcm': 'Ho Chi Minh City',
+  tphcm: 'Ho Chi Minh City',
+  hcm: 'Ho Chi Minh City',
+  'ha-noi': 'Hanoi',
+  hn: 'Hanoi',
+  'da-nang': 'Da Nang',
+  dn: 'Da Nang',
+  'can-tho': 'Can Tho',
+  'hai-phong': 'Hai Phong',
+  hue: 'Hue',
+};
+
+export const VIETNAM_DISTRICT_LABELS: Readonly<Record<string, string>> = {
+  'thu-duc': 'TP. Thủ Đức',
+  'binh-thanh': 'Bình Thạnh',
+  'phu-nhuan': 'Phú Nhuận',
+  'go-vap': 'Gò Vấp',
+  'tan-binh': 'Tân Bình',
+  'tan-phu': 'Tân Phú',
+  'binh-tan': 'Bình Tân',
+  'binh-chanh': 'Bình Chánh',
+  'nha-be': 'Nhà Bè',
+  'hoc-mon': 'Hóc Môn',
+  'cu-chi': 'Củ Chi',
+  'can-gio': 'Cần Giờ',
+  'hoan-kiem': 'Hoàn Kiếm',
+  'ba-dinh': 'Ba Đình',
+  'dong-da': 'Đống Đa',
+  'cau-giay': 'Cầu Giấy',
+  'hai-ba-trung': 'Hai Bà Trưng',
+  'tay-ho': 'Tây Hồ',
+  'thanh-xuan': 'Thanh Xuân',
+  'nam-tu-liem': 'Nam Từ Liêm',
+  'bac-tu-liem': 'Bắc Từ Liêm',
+  'ha-dong': 'Hà Đông',
+  'long-bien': 'Long Biên',
+  'hoang-mai': 'Hoàng Mai',
+  'gia-lam': 'Gia Lâm',
+  'dong-anh': 'Đông Anh',
+  'thanh-tri': 'Thanh Trì',
+  'hoai-duc': 'Hoài Đức',
+  'son-tay': 'Sơn Tây',
+  'hai-chau': 'Hải Châu',
+  'son-tra': 'Sơn Trà',
+  'ngu-hanh-son': 'Ngũ Hành Sơn',
+  'thanh-khe': 'Thanh Khê',
+  'lien-chieu': 'Liên Chiểu',
+  'cam-le': 'Cẩm Lệ',
+  'hoa-vang': 'Hòa Vang',
+  'ninh-kieu': 'Ninh Kiều',
+  'cai-rang': 'Cái Răng',
+  'binh-thuy': 'Bình Thủy',
+  'o-mon': 'Ô Môn',
+  'ngo-quyen': 'Ngô Quyền',
+  'le-chan': 'Lê Chân',
+  'hong-bang': 'Hồng Bàng',
+  'hai-an': 'Hải An',
+  'kien-an': 'Kiến An',
+  'duong-kinh': 'Dương Kinh',
+  'do-son': 'Đồ Sơn',
+  'thu-dau-mot': 'Thủ Dầu Một',
+  'di-an': 'Dĩ An',
+  'thuan-an': 'Thuận An',
+  'ben-cat': 'Bến Cát',
+  'tan-uyen': 'Tân Uyên',
+  'bien-hoa': 'Biên Hòa',
+  'long-khanh': 'Long Khánh',
+  'nhon-trach': 'Nhơn Trạch',
+  'long-thanh': 'Long Thành',
+  'nha-trang': 'Nha Trang',
+  'cam-ranh': 'Cam Ranh',
+  'da-lat': 'Đà Lạt',
+  'bao-loc': 'Bảo Lộc',
+  'vung-tau': 'Vũng Tàu',
+  'ba-ria': 'Bà Rịa',
+  'hoi-an': 'Hội An',
+  'tam-ky': 'Tam Kỳ',
+  'phu-quoc': 'Phú Quốc',
+  'rach-gia': 'Rạch Giá',
+  'ha-long': 'Hạ Long',
+  'cam-pha': 'Cẩm Phả',
+  'uong-bi': 'Uông Bí',
+  'mong-cai': 'Móng Cái',
+  'phan-thiet': 'Phan Thiết',
+  'quy-nhon': 'Quy Nhơn',
+  'buon-ma-thuot': 'Buôn Ma Thuột',
+  pleiku: 'Pleiku',
+  vinh: 'Vinh',
+  'thanh-hoa': 'Thanh Hóa',
+  'sam-son': 'Sầm Sơn',
+  'bac-ninh': 'Bắc Ninh',
+  'tu-son': 'Từ Sơn',
+  'thai-nguyen': 'Thái Nguyên',
+  'viet-tri': 'Việt Trì',
+  'nam-dinh': 'Nam Định',
+  'ninh-binh': 'Ninh Bình',
+  'my-tho': 'Mỹ Tho',
+  'tan-an': 'Tân An',
+  'long-xuyen': 'Long Xuyên',
+  'chau-doc': 'Châu Đốc',
+  'ca-mau': 'Cà Mau',
+  'vinh-long': 'Vĩnh Long',
+  'ben-tre': 'Bến Tre',
+  'dong-hoi': 'Đồng Hới',
+  'tuy-hoa': 'Tuy Hòa',
+  'sa-pa': 'Sa Pa',
+  'lao-cai': 'Lào Cai',
+  'phu-ly': 'Phủ Lý',
+  'hung-yen': 'Hưng Yên',
+  'hai-duong': 'Hải Dương',
+  'chi-linh': 'Chí Linh',
+};
+
+export function formatVietnamProvinceLabel(
+  provinceCode?: string | null,
+  locale?: string | null
+): string | null {
+  const clean = sanitizePlaceAdminCode(provinceCode);
+  if (!clean) return null;
+  const lang = resolvePlaceAdminLocale(locale);
+  const viLabel = Object.hasOwn(VIETNAM_PROVINCE_LABELS, clean)
+    ? VIETNAM_PROVINCE_LABELS[clean]!
+    : humanizeAdminCode(clean);
+  if (lang === 'vi') return viLabel;
+  if (Object.hasOwn(VIETNAM_PROVINCE_EN_OVERRIDES, clean)) {
+    const override = VIETNAM_PROVINCE_EN_OVERRIDES[clean]!;
+    if (lang === 'cs' && clean === 'ha-noi') return 'Hanoj';
+    return override;
+  }
+  return stripVietnameseDiacritics(viLabel);
+}
+
+export function formatVietnamDistrictLabel(
+  districtCode?: string | null,
+  locale?: string | null
+): string | null {
+  const clean = sanitizePlaceAdminCode(districtCode);
+  if (!clean) return null;
+  const lang = resolvePlaceAdminLocale(locale);
+  const quanMatch = /^quan-(\d{1,2})$/.exec(clean);
+  if (quanMatch) {
+    return lang === 'vi'
+      ? `Quận ${quanMatch[1]}`
+      : lang === 'cs'
+        ? `Obvod ${quanMatch[1]}`
+        : `District ${quanMatch[1]}`;
+  }
+  const phuongMatch = /^phuong-(\d{1,3})$/.exec(clean);
+  if (phuongMatch) {
+    return lang === 'vi'
+      ? `Phường ${phuongMatch[1]}`
+      : `Ward ${phuongMatch[1]}`;
+  }
+  const viLabel = Object.hasOwn(VIETNAM_DISTRICT_LABELS, clean)
+    ? VIETNAM_DISTRICT_LABELS[clean]!
+    : humanizeAdminCode(clean);
+  return lang === 'vi' ? viLabel : stripVietnameseDiacritics(viLabel);
+}
+
+export function formatPlaceLocationDisplay(
+  districtCode?: string | null,
+  provinceCode?: string | null,
+  locale?: string | null
+): string | null {
+  const district = formatVietnamDistrictLabel(districtCode, locale);
+  const province = formatVietnamProvinceLabel(provinceCode, locale);
+  if (district && province) return `${district}, ${province}`;
+  return province ?? district;
+}
+
 export function formatPlaceLocationBadge(
   districtCode?: string | null,
   provinceCode?: string | null
 ): string | null {
   const cleanDistrict = sanitizePlaceAdminCode(districtCode);
   const cleanProvince = sanitizePlaceAdminCode(provinceCode);
-  const formatCode = (code: string) =>
-    code.replace(/[-_]+/g, ' ').replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
   if (cleanDistrict && cleanProvince) {
-    return `${formatCode(cleanDistrict)}, ${formatCode(cleanProvince)}`;
+    return `${humanizeAdminCode(cleanDistrict)}, ${humanizeAdminCode(cleanProvince)}`;
   }
-  if (cleanProvince) return formatCode(cleanProvince);
-  if (cleanDistrict) return formatCode(cleanDistrict);
+  if (cleanProvince) return humanizeAdminCode(cleanProvince);
+  if (cleanDistrict) return humanizeAdminCode(cleanDistrict);
   return null;
 }
 

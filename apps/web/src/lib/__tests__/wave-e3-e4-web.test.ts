@@ -67,7 +67,7 @@ assert.equal(WAVE_E1_CATEGORY_SLUGS.length, 5);
 assert.equal(WAVE_E2_SERVICE_CATEGORY_SLUGS.length, 2);
 assert.equal(WAVE_E3_CATEGORY_SLUGS.length, 3);
 assert.equal(WAVE_E4_PLACE_CATEGORY_SLUGS.length, 4);
-assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 31);
+assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 32);
 
 for (const slug of WAVE_E3_CATEGORY_SLUGS) {
   assert.equal(isCanonicalCategorySlug(slug), true);
@@ -594,7 +594,7 @@ assert.equal(
   spec.components.schemas.SupportedEcommercePlatform.enum.length,
   22
 );
-assert.equal(spec.components.schemas.CanonicalRateCategorySlug.enum.length, 31);
+assert.equal(spec.components.schemas.CanonicalRateCategorySlug.enum.length, 32);
 assert.ok(MCP_TOOL_DEFINITIONS.length > 0);
 assert.equal(
   (CLIENT_MESSAGE_SCOPES.productDetail as readonly string[]).includes(

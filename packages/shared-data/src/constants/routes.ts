@@ -37,6 +37,7 @@ export const RATE_ROUTES = {
   REAL_ESTATE_DEVELOPERS: '/real-estate-developers',
   REAL_ESTATE_CONTRACTORS: '/real-estate-contractors',
   PROPERTY_MANAGEMENT: '/property-management',
+  CHAINS: '/chains',
   DEALS: '/deals',
   LEADERBOARD: '/leaderboard',
   MERCHANTS: '/merchants',

@@ -15523,8 +15523,8 @@ async function runTests() {
     const { verdictTexts } = await import('./verdict-display.js');
     const { formatCatalogueEntry } = await import('./i18n.js');
 
-    // 1. Exact parity against ALL_CANONICAL_CATEGORY_SLUGS (31 categories) and @repo/shared-data RATE_ROUTES
-    assert.equal(CANONICAL_CATEGORY_SLUGS.length, 31);
+    // 1. Exact parity against ALL_CANONICAL_CATEGORY_SLUGS (32 categories) and @repo/shared-data RATE_ROUTES
+    assert.equal(CANONICAL_CATEGORY_SLUGS.length, 32);
     assert.deepEqual(
       [...CANONICAL_CATEGORY_SLUGS],
       [...ALL_CANONICAL_CATEGORY_SLUGS],
@@ -15572,6 +15572,7 @@ async function runTests() {
       'categoryRealEstateDevelopers',
       'categoryRealEstateContractors',
       'categoryPropertyManagement',
+      'categoryChains',
       'variantPickerTitlePlans',
       'variantPickerTitleOptions',
     ] as const;
@@ -15600,8 +15601,8 @@ async function runTests() {
       );
     }
 
-    // 3. Pinned alerts preserve all 31 canonical categories without coercing to smartphones
-    const pinInputAll31 = ALL_CANONICAL_CATEGORY_SLUGS.map((slug, idx) => ({
+    // 3. Pinned alerts preserve all 32 canonical categories without coercing to smartphones
+    const pinInputAll32 = ALL_CANONICAL_CATEGORY_SLUGS.map((slug, idx) => ({
       slug: `item-${slug}-${idx}`,
       productName: `Item ${slug}`,
       categorySlug: slug,
@@ -15609,12 +15610,12 @@ async function runTests() {
       bestPriceAtPinVnd: 1_600_000,
       pinnedAt: '2026-12-01T00:00:00.000Z',
     }));
-    const sanitizedAll31 = sanitizePinnedAlerts(pinInputAll31);
-    assert.equal(sanitizedAll31.length, 31);
+    const sanitizedAll32 = sanitizePinnedAlerts(pinInputAll32);
+    assert.equal(sanitizedAll32.length, 32);
     for (let i = 0; i < ALL_CANONICAL_CATEGORY_SLUGS.length; i += 1) {
       const slug = ALL_CANONICAL_CATEGORY_SLUGS[i]!;
-      assert.equal(sanitizedAll31[i]!.categorySlug, slug);
-      const renderedPin = renderPinnedAlertsCardHtml([sanitizedAll31[i]!], {
+      assert.equal(sanitizedAll32[i]!.categorySlug, slug);
+      const renderedPin = renderPinnedAlertsCardHtml([sanitizedAll32[i]!], {
         apiBaseUrl: 'https://rate.vn',
         locale: 'en',
       });

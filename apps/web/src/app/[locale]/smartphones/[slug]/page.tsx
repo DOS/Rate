@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import dynamic from 'next/dynamic';
 import { Fragment } from 'react';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
@@ -35,6 +36,7 @@ import ItemLazySizePanel, {
 } from '@/components/product/item/ItemLazySizePanel';
 import { shouldLazyLoadSizes } from '@/lib/item-size-panel';
 import {
+  getCachedChainBranches,
   getCachedMasterProductBySlug,
   getCachedMasterProductExpertCitations,
   getCachedItemRelations,
@@ -98,6 +100,7 @@ import {
   BsServer,
   BsShieldCheck,
   BsShieldExclamation,
+  BsShop,
   BsSmartwatch,
   BsSnow,
   BsStars,
@@ -187,6 +190,11 @@ import ProductSpecsExportToolbar from '@/components/leaderboard/ProductSpecsExpo
 import PlaceDetailsSection from '@/components/product/PlaceDetailsSection';
 import RelatedItemsFields from '@/components/item/RelatedItemsFields';
 import ReverseRelatedItemsSection from '@/components/item/ReverseRelatedItemsSection';
+
+const ChainBranchesSection = dynamic(
+  () => import('@/components/item/ChainBranchesSection')
+);
+import { EMPTY_CHAIN_BRANCHES_PAYLOAD } from '@/lib/chain-branches';
 import { EMPTY_ITEM_RELATIONS } from '@/lib/item-relations';
 import {
   buildOrganizationStructuredData,
@@ -273,6 +281,35 @@ async function foreignCategoryHref(
   );
 }
 
+type ProductDetailTranslator = Awaited<
+  ReturnType<typeof getTranslations<'productDetail'>>
+>;
+
+function resolveEntityMetaDescription(
+  t: ProductDetailTranslator,
+  options: {
+    readonly isOrganization: boolean;
+    readonly hasPrice: boolean;
+    readonly name: string;
+    readonly brand: string;
+    readonly merchantCount: number;
+  }
+): string {
+  if (options.isOrganization) {
+    return t('metaDescOrganization', { name: options.name });
+  }
+  return options.hasPrice
+    ? t('metaDesc', {
+        name: options.name,
+        brand: options.brand,
+        merchantCount: options.merchantCount,
+      })
+    : t('metaDescNoStock', {
+        name: options.name,
+        brand: options.brand,
+      });
+}
+
 export async function generateCategoryProductMetadata(
   params: PageParams,
   categoryBasePath = '/smartphones'
@@ -337,6 +374,9 @@ export async function generateCategoryProductMetadata(
       : (metaPlaceDetail?.price_min ?? 0);
   const hasPrice = metaMinPriceVal > 0;
   const metaCategorySlug = categoryBasePath.replace(/^\/+/, '');
+  const metaIsOrganization =
+    product.entity_type === 'organization' ||
+    isOrganizationCategorySlug(metaCategorySlug);
   const rawName = (isItemGroup ? itemMeta?.name : null) || product.name;
   const name = formatProductDisplayTitle({ ...product, name: rawName }, lang, {
     categorySlug: metaCategorySlug,
@@ -390,13 +430,13 @@ export async function generateCategoryProductMetadata(
       locale
     ),
     description: fitDescription(
-      hasPrice
-        ? t('metaDesc', {
-            name,
-            brand: product.brand,
-            merchantCount: marketStats.sellerCount,
-          })
-        : t('metaDescNoStock', { name, brand: product.brand }),
+      resolveEntityMetaDescription(t, {
+        isOrganization: metaIsOrganization,
+        hasPrice,
+        name,
+        brand: product.brand,
+        merchantCount: marketStats.sellerCount,
+      }),
       locale
     ),
     alternates: {
@@ -405,11 +445,13 @@ export async function generateCategoryProductMetadata(
     openGraph: {
       ...defaultOpenGraph(lang),
       title: t('ogTitle', { name }),
-      description: hasPrice
-        ? t(metaHasUnitSuffix ? 'ogDescCurrency' : 'ogDesc', {
-            minPrice,
-          })
-        : t('ogDescNoStock'),
+      description: metaIsOrganization
+        ? t('ogDescOrganization')
+        : hasPrice
+          ? t(metaHasUnitSuffix ? 'ogDescCurrency' : 'ogDesc', {
+              minPrice,
+            })
+          : t('ogDescNoStock'),
       url: canonicalUrl,
       images: [ogImage],
     },
@@ -536,6 +578,7 @@ export async function ProductDetailView({
       storedProduct.id
     )
   );
+  const isChainEntity = categorySlug === 'chains';
   const itemRelationsRead = expertCitationItemId
     ? timing.time(
         'itemRelations',
@@ -544,6 +587,17 @@ export async function ProductDetailView({
         )
       )
     : Promise.resolve(EMPTY_ITEM_RELATIONS);
+  const chainBranchesRead =
+    isChainEntity && expertCitationItemId
+      ? timing.time(
+          'chainBranches',
+          getCachedChainBranches(expertCitationItemId, {
+            limit: 24,
+            offset: 0,
+            sort: 'rating_desc',
+          }).catch(() => EMPTY_CHAIN_BRANCHES_PAYLOAD)
+        )
+      : Promise.resolve(EMPTY_CHAIN_BRANCHES_PAYLOAD);
   const placeDetailRead = isPlace
     ? timing.time('placeDetail', getCachedMasterPlaceDetail(storedProduct.id))
     : Promise.resolve(null);
@@ -560,6 +614,7 @@ export async function ProductDetailView({
   productPointsRead.catch(() => undefined);
   expertCitationsRead.catch(() => undefined);
   itemRelationsRead.catch(() => undefined);
+  chainBranchesRead.catch(() => undefined);
   // The other variants of this model, linked under the price where the
   // quick-spec cards used to be; Item routes (flag on) keep the #1154 size
   // picker instead. Cached per model and bounded. A failure fails the render
@@ -706,6 +761,7 @@ export async function ProductDetailView({
     productPointsData,
     expertCitations,
     itemRelations,
+    chainBranches,
     priceHistory,
     reviewSummary,
     {
@@ -725,6 +781,7 @@ export async function ProductDetailView({
     productPointsRead,
     expertCitationsRead,
     itemRelationsRead,
+    chainBranchesRead,
     priceHistoryRead,
     reviewSummaryRead,
     competitorsRead,
@@ -875,17 +932,13 @@ export async function ProductDetailView({
     itemRoute?.kind === 'render' ? itemRoute.itemSlug : product.slug
   }`;
 
-  const productDescription =
-    currentMinPrice > 0
-      ? t('metaDesc', {
-          name: formattedProductName,
-          brand: product.brand,
-          merchantCount: sellerCount,
-        })
-      : t('metaDescNoStock', {
-          name: formattedProductName,
-          brand: product.brand,
-        });
+  const productDescription = resolveEntityMetaDescription(t, {
+    isOrganization,
+    hasPrice: currentMinPrice > 0,
+    name: formattedProductName,
+    brand: product.brand,
+    merchantCount: sellerCount,
+  });
   const aggregateRating =
     displayUserRating > 0 && authenticCount > 0
       ? {
@@ -911,17 +964,13 @@ export async function ProductDetailView({
           name: displayName,
           brand: itemPage.item.brand || product.brand,
           canonicalUrl,
-          description:
-            heroStats.minPrice > 0
-              ? t('metaDesc', {
-                  name: displayName,
-                  brand: itemPage.item.brand || product.brand,
-                  merchantCount: heroStats.sellerCount,
-                })
-              : t('metaDescNoStock', {
-                  name: displayName,
-                  brand: itemPage.item.brand || product.brand,
-                }),
+          description: resolveEntityMetaDescription(t, {
+            isOrganization,
+            hasPrice: heroStats.minPrice > 0,
+            name: displayName,
+            brand: itemPage.item.brand || product.brand,
+            merchantCount: heroStats.sellerCount,
+          }),
           images: jsonLdProductImages,
           variants: itemVariants.map((v) => {
             const stats = productMarketStats(v.product);
@@ -1515,7 +1564,7 @@ export async function ProductDetailView({
   ).size;
 
   return (
-    <ClientMessages scope="productDetail">
+    <ClientMessages scope={isChainEntity ? 'chainDetail' : 'productDetail'}>
       <PageShell
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
@@ -1856,12 +1905,25 @@ export async function ProductDetailView({
                         : t('jumpNavSpecs')}
                     </NavTabLink>
                   )}
-                {uniqueReversePortfolioCount > 0 && (
-                  <NavTabLink href="#related-portfolio-section">
-                    {t('jumpNavRelatedPortfolio', {
-                      count: uniqueReversePortfolioCount,
+                {isChainEntity &&
+                (chainBranches.total > 0 ||
+                  chainBranches.branches.length > 0) ? (
+                  <NavTabLink href="#chain-branches-section">
+                    {t('jumpNavChainBranches', {
+                      count: Math.max(
+                        chainBranches.total,
+                        chainBranches.branches.length
+                      ),
                     })}
                   </NavTabLink>
+                ) : (
+                  uniqueReversePortfolioCount > 0 && (
+                    <NavTabLink href="#related-portfolio-section">
+                      {t('jumpNavRelatedPortfolio', {
+                        count: uniqueReversePortfolioCount,
+                      })}
+                    </NavTabLink>
+                  )
                 )}
                 <NavTabLink href="#jreviews-section">
                   {t('jumpNavReviews', { count: authenticCount })}
@@ -2239,14 +2301,29 @@ export async function ProductDetailView({
             );
           })()}
 
-          {itemRelations.reverse.length > 0 && (
+          {(itemRelations.reverse.length > 0 ||
+            itemRelations.reverse_stats.some((s) => s.item_count > 0)) && (
             <ReverseRelatedItemsSection
               reverse={itemRelations.reverse}
               reverseStats={itemRelations.reverse_stats}
               entityName={displayName}
               locale={locale}
+              excludeListRelationTypes={
+                isChainEntity ? ['part_of_chain'] : undefined
+              }
+              mode={isChainEntity ? 'chain' : 'default'}
             />
           )}
+
+          {isChainEntity &&
+            (chainBranches.total > 0 || chainBranches.branches.length > 0) && (
+              <ChainBranchesSection
+                chainSlug={currentItemSlug || product.slug}
+                chainName={displayName}
+                initialData={chainBranches}
+                locale={locale}
+              />
+            )}
 
           {/* JReviews Dual-Rating, AI Review Synthesis & Interactive Voting (Core Product Value) */}
           <div className="mb-5">
@@ -2573,6 +2650,8 @@ export async function ProductDetailView({
                                     return <BsHammer {...iconProps} />;
                                   case 'property-management':
                                     return <BsClipboardCheck {...iconProps} />;
+                                  case 'chains':
+                                    return <BsShop {...iconProps} />;
                                   default:
                                     return <BsPhone {...iconProps} />;
                                 }

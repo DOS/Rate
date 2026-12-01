@@ -105,6 +105,7 @@ export function aiCategoryOpen(slug: string | null | undefined): slug is string 
     slug !== 'real-estate-developers' &&
     slug !== 'real-estate-contractors' &&
     slug !== 'property-management' &&
+    slug !== 'chains' &&
     hasRatingCriteria(slug)
   );
 }
@@ -357,6 +358,14 @@ const CATEGORY_CRITERION_HINTS: Readonly<Record<string, Readonly<Record<string, 
     battery: 'thời lượng pin chụp và quay thực tế, sạc USB-C',
     value: 'đáng tiền hay không so với tầm giá và hệ sinh thái ống kính',
   },
+  chains: {
+    consistency: 'độ đồng đều chất lượng sản phẩm, dịch vụ và không gian giữa các chi nhánh',
+    quality: 'chất lượng cốt lõi của sản phẩm hoặc dịch vụ trên toàn hệ thống chuỗi',
+    service_attitude:
+      'thái độ nhân viên, quy chuẩn phục vụ và chính sách chăm sóc khách hàng chung',
+    value: 'mức giá và quyền lợi hội viên có xứng đáng với chất lượng thương hiệu không',
+    convenience: 'độ phủ chi nhánh nhiều quận tỉnh, giờ mở cửa và sự thuận tiện sử dụng',
+  },
 };
 
 function criterionHint(categorySlug: string, key: string): string | undefined {
@@ -391,6 +400,7 @@ const ORGANIZATION_CATEGORY_SLUGS = new Set([
   'real-estate-developers',
   'real-estate-contractors',
   'property-management',
+  'chains',
 ]);
 const E3_RETAIL_CATEGORY_SLUGS = new Set(['supplements', 'cosmetics', 'mother-baby']);
 
@@ -833,6 +843,18 @@ Review ref 3: "ban quản lý tiếp nhận phản ánh cư dân nhiệt tình v
 Kết quả: {"ref": 3, "points": [
   {"kind": "pro", "criterion_key": "response_attitude", "body": "Tiếp nhận phản ánh cư dân nhiệt tình", "evidence": "tiếp nhận phản ánh cư dân nhiệt tình"},
   {"kind": "pro", "criterion_key": "financial_transparency", "body": "Công khai thu chi quỹ bảo trì", "evidence": "công khai thu chi quỹ bảo trì hàng quý"}]}`,
+  chains: `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "đi nhiều chi nhánh nhưng pha chế giữ vị rất đồng đều, nguyên liệu ổn định, chỉ là giá hơi cao hơn mặt bằng"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "consistency", "body": "Chất lượng pha chế đồng đều giữa các chi nhánh", "evidence": "pha chế giữ vị rất đồng đều"},
+  {"kind": "pro", "criterion_key": "quality", "body": "Nguyên liệu ổn định", "evidence": "nguyên liệu ổn định"},
+  {"kind": "con", "criterion_key": "value", "body": "Mức giá hơi cao hơn mặt bằng", "evidence": "giá hơi cao hơn mặt bằng"}]}
+Review ref 2: "mình rất thích thương hiệu này luôn nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "chi nhánh phủ rộng hầu hết các quận rất tiện ghé, nhưng bộ phận chăm sóc khách hàng phản hồi khiếu nại hơi chậm"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "convenience", "body": "Chi nhánh phủ rộng nhiều quận, tiện ghé", "evidence": "chi nhánh phủ rộng hầu hết các quận rất tiện ghé"},
+  {"kind": "con", "criterion_key": "service_attitude", "body": "Chăm sóc khách hàng phản hồi khiếu nại chậm", "evidence": "phản hồi khiếu nại hơi chậm"}]}`,
 };
 
 /** The cached instruction block of a category (design 2.1). */
@@ -898,7 +920,11 @@ ${serviceExamples}`;
     )
       ? ORGANIZATION_EXAMPLES_BY_CATEGORY[categorySlug]!
       : ORGANIZATION_EXAMPLES_BY_CATEGORY['real-estate-developers']!;
-    return `Bạn đọc review tổ chức và đơn vị bất động sản do khách hàng hoặc cư dân trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính đơn vị này.
+    const orgIntro =
+      categorySlug === 'chains'
+        ? 'Bạn đọc review tổ chức chuỗi thương hiệu do khách hàng trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính chuỗi này.'
+        : 'Bạn đọc review tổ chức và đơn vị bất động sản do khách hàng hoặc cư dân trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính đơn vị này.';
+    return `${orgIntro}
 
 Tiêu chí của danh mục này (criterion_key: tên):
 ${criteria}

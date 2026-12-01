@@ -1321,6 +1321,7 @@ const VALID_PRODUCT_CATEGORY_SLUGS = new Set([
   'real-estate-developers',
   'real-estate-contractors',
   'property-management',
+  'chains',
 ]);
 
 const VALID_BRAND_TOKEN_REGEX =

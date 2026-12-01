@@ -194,6 +194,7 @@ const CATEGORY_DESC_KEYS = {
   'real-estate-developers': 'catDescRealEstateDevelopers',
   'real-estate-contractors': 'catDescRealEstateContractors',
   'property-management': 'catDescPropertyManagement',
+  chains: 'catDescChains',
 } as const;
 
 type KnownCategorySlug = keyof typeof CATEGORY_DESC_KEYS;
@@ -270,6 +271,8 @@ function getCategoryIcon(slug: string) {
       return <BsHammer />;
     case 'property-management':
       return <BsClipboardCheck />;
+    case 'chains':
+      return <BsShop />;
     default:
       return <BsCpu />;
   }

@@ -1182,7 +1182,8 @@ export function toLegacyCriteriaWeights(
       (norm.handover_quality ?? 0) +
       (norm.structural_quality ?? 0) +
       (norm.finishing_me ?? 0) +
-      (norm.security_hygiene ?? 0),
+      (norm.security_hygiene ?? 0) +
+      (norm.consistency ?? 0),
     performance:
       (norm.performance ?? 0) +
       (norm.software ?? 0) +
@@ -1205,7 +1206,8 @@ export function toLegacyCriteriaWeights(
       (norm.delivery_timeliness ?? 0) +
       (norm.schedule_adherence ?? 0) +
       (norm.response_attitude ?? 0) +
-      (norm.maintenance ?? 0),
+      (norm.maintenance ?? 0) +
+      (norm.convenience ?? 0),
     camera:
       (norm.camera ?? 0) +
       (norm.food_quality ?? 0) +

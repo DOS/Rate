@@ -109,6 +109,7 @@ import {
   BsSearch,
   BsServer,
   BsShieldCheck,
+  BsShop,
   BsSmartwatch,
   BsSnow,
   BsStarFill,
@@ -974,6 +975,11 @@ function buildCategoryTabs(t: TranslateFn): ReadonlyArray<{
       slug: 'property-management',
       icon: BsClipboardCheck,
       label: t('tabPropertyManagement'),
+    },
+    {
+      slug: 'chains',
+      icon: BsShop,
+      label: t('tabChains'),
     },
   ];
 }
