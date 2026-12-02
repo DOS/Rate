@@ -139,6 +139,7 @@ import {
   formatPriceVnd,
   hasListingUnitSuffix,
   sanitizeCurrencyPriceValue,
+  formatPlainPercent,
 } from '@/lib/locale-format';
 import { formatStarsText } from '@/lib/rating-display';
 import StarRating from '@/components/elementary/StarRating';
@@ -699,7 +700,7 @@ export function HomeDealRadarBlock({
                         {savingsPct != null && (
                           <span className="rate-radar-tag is-good">
                             {tHome('vsMedianPctBadge', {
-                              pct: formatPlainNumber(savingsPct, locale),
+                              pct: formatPlainPercent(savingsPct, locale),
                             })}
                           </span>
                         )}
@@ -782,7 +783,7 @@ export function HomeDealRadarBlock({
                         {markupPct != null && (
                           <span className="rate-radar-tag is-bad">
                             {tHome('fakeMarkupPctBadge', {
-                              pct: formatPlainNumber(markupPct, locale),
+                              pct: formatPlainPercent(markupPct, locale),
                             })}
                           </span>
                         )}
@@ -850,7 +851,7 @@ export function HomeDealRadarBlock({
                       {spreadPct != null && (
                         <span className="rate-radar-tag is-warn">
                           {tHome('spreadPctBadge', {
-                            pct: formatPlainNumber(spreadPct, locale),
+                            pct: formatPlainPercent(spreadPct, locale),
                           })}
                         </span>
                       )}
@@ -1038,7 +1039,7 @@ export function HomeMerchantCard({
                 {' · '}
               </>
             )}
-            {productCount} {tHome('productsShortUnit')}
+            {tHome('productsShortUnit', { count: productCount })}
           </dd>
           <dd className="rate-merchant-note">
             {followerCount > 0
@@ -1135,7 +1136,7 @@ export function HomeReviewCard({
             <BsCheckCircleFill aria-hidden="true" />
             {confidencePct != null
               ? tHome('authenticConfidenceBadge', {
-                  pct: formatPlainNumber(confidencePct, locale),
+                  pct: formatPlainPercent(confidencePct, locale),
                 })
               : tHome('authenticBadge')}
           </span>
@@ -1902,7 +1903,7 @@ export default async function Home({
                     <BsCheckCircleFill aria-hidden="true" />
                     {tHome('authenticReviewsStatBadge', {
                       count: platformStats.authenticReviewsCount,
-                      pct: formatPlainNumber(
+                      pct: formatPlainPercent(
                         platformStats.authenticRatioPct,
                         locale
                       ),

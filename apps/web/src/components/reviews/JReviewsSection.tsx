@@ -109,6 +109,7 @@ import {
   formatNumber,
   formatPercent,
   formatPlainNumber,
+  formatPlainPercent,
 } from '@/lib/locale-format';
 import {
   displayRating,
@@ -2441,7 +2442,7 @@ export default function JReviewsSection({
                         : 'secondary'
                   }
                   title={t('bayesianConfidenceTooltip', {
-                    pct: formatPlainNumber(
+                    pct: formatPlainPercent(
                       Math.round(liveScores.bayesianConfidence * 100),
                       locale
                     ),
@@ -2669,11 +2670,11 @@ export default function JReviewsSection({
           <BsExclamationTriangle aria-hidden="true" className="shrink-0" />
           <span>
             {t('starAnomalyWarning', {
-              fiveStarPct: formatPlainNumber(
+              fiveStarPct: formatPlainPercent(
                 liveScores.starAnomaly.fiveStarRatioPct,
                 locale
               ),
-              lowEffortPct: formatPlainNumber(
+              lowEffortPct: formatPlainPercent(
                 liveScores.starAnomaly.lowEffortOrSeedingRatioPct,
                 locale
               ),
@@ -2692,7 +2693,7 @@ export default function JReviewsSection({
             <div className="flex flex-wrap gap-2">
               <Badge variant="success">
                 {t('authenticPctBadge', {
-                  pct: formatPlainNumber(
+                  pct: formatPlainPercent(
                     sanitizeJReviewsPercentage(summary.authentic_pct),
                     locale
                   ),
@@ -2700,7 +2701,7 @@ export default function JReviewsSection({
               </Badge>
               <Badge variant="warning">
                 {t('suspiciousPctBadge', {
-                  pct: formatPlainNumber(
+                  pct: formatPlainPercent(
                     sanitizeJReviewsPercentage(summary.suspicious_pct),
                     locale
                   ),
@@ -2708,7 +2709,7 @@ export default function JReviewsSection({
               </Badge>
               <Badge variant="danger">
                 {t('fakePctBadge', {
-                  pct: formatPlainNumber(
+                  pct: formatPlainPercent(
                     sanitizeJReviewsPercentage(summary.fake_pct),
                     locale
                   ),
@@ -2743,7 +2744,7 @@ export default function JReviewsSection({
                 width: `${sanitizeJReviewsPercentage(summary.authentic_pct)}%`,
               }}
               title={t('authenticPctBadge', {
-                pct: formatPlainNumber(
+                pct: formatPlainPercent(
                   sanitizeJReviewsPercentage(summary.authentic_pct),
                   locale
                 ),
@@ -2755,7 +2756,7 @@ export default function JReviewsSection({
                 width: `${sanitizeJReviewsPercentage(summary.suspicious_pct)}%`,
               }}
               title={t('suspiciousPctBadge', {
-                pct: formatPlainNumber(
+                pct: formatPlainPercent(
                   sanitizeJReviewsPercentage(summary.suspicious_pct),
                   locale
                 ),
@@ -2767,7 +2768,7 @@ export default function JReviewsSection({
                 width: `${sanitizeJReviewsPercentage(summary.fake_pct)}%`,
               }}
               title={t('fakePctBadge', {
-                pct: formatPlainNumber(
+                pct: formatPlainPercent(
                   sanitizeJReviewsPercentage(summary.fake_pct),
                   locale
                 ),

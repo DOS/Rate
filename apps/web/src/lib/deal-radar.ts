@@ -343,13 +343,13 @@ export function radarLabel(
       if (loc === 'cs') {
         return `✅ Pod mediánem (-${formatPercent(safeSavingsPct, loc, { digits: 1 })})`;
       }
-      return `✅ Dưới giá trung vị (-${pct}%)`;
+      return `✅ Dưới giá trung vị (-${formatPercent(safeSavingsPct, loc, { digits: 1 })})`;
     }
     if (loc === 'en') return `🔥 Cross-platform low (-${pct}%)`;
     if (loc === 'cs') {
       return `🔥 Minimum napříč obchody (-${formatPercent(safeSavingsPct, loc, { digits: 1 })})`;
     }
-    return `🔥 Đáy giá đa sàn (-${pct}%)`;
+    return `🔥 Đáy giá đa sàn (-${formatPercent(safeSavingsPct, loc, { digits: 1 })})`;
   }
   if (verdict === 'fake_sale_trap') {
     const pct = safeFakeMarkupPct.toFixed(1);
@@ -357,7 +357,7 @@ export function radarLabel(
     if (loc === 'cs') {
       return `🚨 Upozornění na falešnou slevu (+${formatPercent(safeFakeMarkupPct, loc, { digits: 1 })})`;
     }
-    return `🚨 Cảnh báo giảm giá ảo (+${pct}%)`;
+    return `🚨 Cảnh báo giảm giá ảo (+${formatPercent(safeFakeMarkupPct, loc, { digits: 1 })})`;
   }
   if (safeSpreadPct > 0 && safeSpreadPct >= safeMinSpreadPct) {
     const pct = safeSpreadPct.toFixed(1);
@@ -365,7 +365,7 @@ export function radarLabel(
     if (loc === 'cs') {
       return `📊 +${formatPercent(safeSpreadPct, loc, { digits: 1 })} rozdíl mezi e-shopy`;
     }
-    return `📊 Lệch giá +${pct}% đa sàn`;
+    return `📊 Lệch giá +${formatPercent(safeSpreadPct, loc, { digits: 1 })} đa sàn`;
   }
   return '';
 }

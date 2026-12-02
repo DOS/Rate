@@ -1363,10 +1363,10 @@ function main() {
     });
     assert.ok(viMd.includes('1.032.490.000 ₫'));
     assert.ok(viMd.includes('★ 4.85/5.0'));
-    assert.ok(viMd.includes('+14.2% (3.975.000 ₫)'));
+    assert.ok(viMd.includes('+14,2% (3.975.000 ₫)'));
     assert.ok(viMd.includes('| 0 ₫ |'));
-    assert.ok(viMd.includes('🔥 Đáy giá đa sàn (-12.5%)'));
-    assert.ok(viMd.includes('🚨 Cảnh báo giảm giá ảo (+35.0%)'));
+    assert.ok(viMd.includes('🔥 Đáy giá đa sàn (-12,5%)'));
+    assert.ok(viMd.includes('🚨 Cảnh báo giảm giá ảo (+35,0%)'));
 
     const enMd = buildWatchlistPortfolioMarkdown({
       items: mdItems,

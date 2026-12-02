@@ -72,6 +72,7 @@ import {
   hasListingUnitSuffix,
   normalizePriceCurrency,
   toFormatLocale,
+  formatPlainPercent,
 } from '@/lib/locale-format';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
@@ -2200,7 +2201,7 @@ export default function WatchlistWorkspace({
                                     ? 'radarGenuineBadge'
                                     : 'radarBelowMedianBadge',
                                   {
-                                    pct: formatPlainNumber(
+                                    pct: formatPlainPercent(
                                       radarSignal.genuineDeal
                                         .savingsVsMedianPct,
                                       locale
@@ -2219,7 +2220,7 @@ export default function WatchlistWorkspace({
                                 {t('radarFakeBadge', {
                                   platform:
                                     radarSignal.fakeSaleTrap.platform.toUpperCase(),
-                                  pct: formatPlainNumber(
+                                  pct: formatPlainPercent(
                                     radarSignal.fakeSaleTrap.fakeMarkupPct,
                                     locale
                                   ),
@@ -2243,7 +2244,7 @@ export default function WatchlistWorkspace({
                                         ? 'radarSpreadBadgeCurrency'
                                         : 'radarSpreadBadge',
                                       {
-                                        pct: formatPlainNumber(
+                                        pct: formatPlainPercent(
                                           radarSignal.priceSpread.spreadPct,
                                           locale
                                         ),

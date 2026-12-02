@@ -113,6 +113,7 @@ import {
   formatPriceVnd,
   hasListingUnitSuffix,
   sanitizeCurrencyPriceValue,
+  formatPlainPercent,
 } from '@/lib/locale-format';
 import {
   canonicalVersusOrder,
@@ -1833,7 +1834,7 @@ export async function CategoryCatalogContent({
                                   </span>
                                   <span className="rate-radar-tag is-good">
                                     {t('page.vsMedianBadge', {
-                                      pct: formatPlainNumber(
+                                      pct: formatPlainPercent(
                                         g.savingsVsMedianPct,
                                         locale
                                       ),
@@ -1881,7 +1882,7 @@ export async function CategoryCatalogContent({
                                   </span>
                                   <span className="rate-radar-tag is-bad">
                                     {t('page.fakeMarkupBadge', {
-                                      pct: formatPlainNumber(
+                                      pct: formatPlainPercent(
                                         trap.fakeMarkupPct,
                                         locale
                                       ),
@@ -1951,14 +1952,14 @@ export async function CategoryCatalogContent({
                                       <span className="rate-radar-tag is-warn">
                                         {sp.currency === 'PCT'
                                           ? t('page.spreadDiffBadgeCurrency', {
-                                              pct: formatPlainNumber(
+                                              pct: formatPlainPercent(
                                                 sp.spreadPct,
                                                 locale
                                               ),
                                               amount: spreadAmountText,
                                             })
                                           : t('page.spreadDiffBadge', {
-                                              pct: formatPlainNumber(
+                                              pct: formatPlainPercent(
                                                 sp.spreadPct,
                                                 locale
                                               ),

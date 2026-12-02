@@ -98,7 +98,7 @@ import { firstImageUrl, productImageUrl } from '@/lib/rate-domain-core';
 import {
   formatListingPrice,
   formatNumber,
-  formatPlainNumber,
+  formatPlainPercent,
   formatPriceVnd,
   normalizePriceCurrency,
   sanitizeCurrencyPriceValue,
@@ -372,7 +372,7 @@ export function resolveHeroReviewAuthenticityDisplay(
   return {
     hasAnalyzedReviews: true,
     text: copy.formatAuthentic({
-      pct: formatPlainNumber(safePct, locale),
+      pct: formatPlainPercent(safePct, locale),
       total,
     }),
     className: 'fw-bold text-success',

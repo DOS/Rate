@@ -25,6 +25,16 @@ export function toFormatLocale(locale?: string | null): FormatLocale {
 }
 
 const isCs = (locale?: string | null) => toFormatLocale(locale) === 'cs';
+const isVi = (locale?: string | null) => toFormatLocale(locale) === 'vi';
+
+/**
+ * Vietnamese writes the decimal mark as a comma (`92,4`); its thousands
+ * separator is the dot that prices already use (DOS/Rate#2345). Only a plain
+ * `digits.digits` string changes; anything else passes through.
+ */
+function viDecimalComma(text: string): string {
+  return text.replace(/^(-?\d+)\.(\d+)$/, '$1,$2');
+}
 
 const csNumberFormats = new Map<string, Intl.NumberFormat>();
 
@@ -277,6 +287,19 @@ export function formatPlainNumber(
   return formatCs(Number(trimmed), digits, false);
 }
 
+/**
+ * The number inside a percent message (`{pct}%`): `formatPlainNumber`, but
+ * with the Vietnamese decimal comma (`92,4`). en keeps the dot, cs has its
+ * comma already (DOS/Rate#2345).
+ */
+export function formatPlainPercent(
+  value: number | string | null | undefined,
+  locale?: string | null
+): string {
+  const text = formatPlainNumber(value, locale);
+  return isVi(locale) ? viDecimalComma(text) : text;
+}
+
 export interface PercentFormatOptions {
   /** Fixed fraction digits (`toFixed`); omit to print the number as-is. */
   digits?: number;
@@ -289,8 +312,8 @@ export interface PercentFormatOptions {
 
 /**
  * Percent of a value that is already in percent units (13.1 means 13.1 %).
- * vi/en: `${value}%` or `${value.toFixed(digits)}%` exactly as each call site
- * printed it; cs: `13,1 %` with a non-breaking space.
+ * vi: `13,1%` (decimal comma); en: `13.1%`, both as each call site printed it
+ * (`spaced` adds a space); cs: `13,1 %` with a non-breaking space.
  */
 export function formatPercent(
   value: number,
@@ -302,7 +325,7 @@ export function formatPercent(
     return `${formatCs(value, digits ?? null, false)}${NBSP}%`;
   }
   const num = digits == null ? String(value) : value.toFixed(digits);
-  return `${num}${spaced ? ' ' : ''}%`;
+  return `${isVi(locale) ? viDecimalComma(num) : num}${spaced ? ' ' : ''}%`;
 }
 
 export type DateInput = Date | number | string;

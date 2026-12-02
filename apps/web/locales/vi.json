@@ -1965,7 +1965,7 @@
     "dosafeRiskNoData": "Chưa có dữ liệu",
     "flaggedReviewsRatio": "{flagged}/{total} review bị gắn cờ",
     "ratingsAndProductsLabel": "Đánh giá & sản phẩm",
-    "productsShortUnit": "SP",
+    "productsShortUnit": "{count} SP",
     "followersCountText": "{count, number} người theo dõi",
     "periodicMonitoring": "Đang theo dõi định kỳ",
     "lastUpdatedLabel": "Cập nhật lần cuối:",

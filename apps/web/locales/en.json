@@ -1965,7 +1965,7 @@
     "dosafeRiskNoData": "No data yet",
     "flaggedReviewsRatio": "{flagged}/{total} reviews flagged",
     "ratingsAndProductsLabel": "Rating & listings",
-    "productsShortUnit": "items",
+    "productsShortUnit": "{count, plural, one {# item} other {# items}}",
     "followersCountText": "{count, plural, one {# follower} other {# followers}}",
     "periodicMonitoring": "Monitored periodically",
     "lastUpdatedLabel": "Last updated:",

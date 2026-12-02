@@ -689,7 +689,7 @@ async function runCatalogSyncGuardsAndI18nSuite() {
   );
   assert.match(mdPctVi, /\| Giá thấp nhất \(PCT\) \|/);
   assert.doesNotMatch(mdPctVi, /\(VNĐ\)|\(VND\)/);
-  assert.match(mdPctVi, /5\.65%\/năm/);
+  assert.match(mdPctVi, /5,65%\/năm/);
 
   const mdPctEn = buildCatalogMarkdown(
     [pctCatalogRow],
