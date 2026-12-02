@@ -1170,3 +1170,9 @@
     transition: none;
   }
 }
+
+// A spec value (an official website, a long model code) breaks anywhere rather than widening
+// the page on a phone (DOS/Rate#2233).
+.rate-spec-value {
+  overflow-wrap: anywhere;
+}

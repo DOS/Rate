@@ -498,3 +498,13 @@ INSERT INTO rate.review_flags (review_id, verdict, include_in_rating, detector, 
 SELECT id, 'authentic', true, 'e2e-seed', 'v1', 'seed-' || id
 FROM rate.reviews WHERE product_id = 'cccccccc-cccc-4ccc-8ccc-cccccccc1941';
 
+
+-- A real-estate project whose official website is one long unbroken string: at 375px it
+-- must wrap inside its spec row instead of widening the page (DOS/Rate#2233).
+INSERT INTO rate.master_products
+  (id, category_id, brand, model, model_key, name, slug, min_price, max_price, merchant_count, status, entity_type, metadata, specifications, created_at, updated_at)
+VALUES ('22222222-2222-4222-8222-222222222233', (SELECT id FROM rate.categories WHERE slug = 'real-estate-projects'), 'E2E Land', 'Long Website Project',
+  'e2e-land:long-website-project:standard', 'E2E Long Website Project', 'e2e-long-website-project', 0, 0, 0, 'published', 'place',
+  '{"category_slug": "real-estate-projects"}',
+  '{"category_slug": "real-estate-projects", "custom_fields": {"official_website": "https://www.vinhomescentralparkofficialwebsite.vn/du-an/e2e"}}',
+  timestamptz '2026-01-01 00:00:00+00', timestamptz '2026-01-01 00:00:00+00');
