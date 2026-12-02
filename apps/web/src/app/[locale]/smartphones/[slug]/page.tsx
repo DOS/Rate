@@ -1254,12 +1254,12 @@ export async function ProductDetailView({
     emptyText: string;
   }) => (
     <>
-      <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+      <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
         <div>
-          <span className="rate-eyebrow text-muted d-block mb-1">
+          <span className="rate-eyebrow mb-[4px] block! text-fg-secondary!">
             {t('offersEyebrow')}
           </span>
-          <h2 className="h4 fw-bold d-flex align-items-center mb-0 gap-2">
+          <h2 className="m-[0px]! flex items-center gap-[8px] text-[22px]! leading-[1.3]! font-bold! text-fg-primary! sm:text-[24px]!">
             <BsShieldCheck aria-hidden="true" />{' '}
             {t('offersTitle', { count: v.offers.length })}
           </h2>
@@ -1268,7 +1268,7 @@ export async function ProductDetailView({
       </div>
 
       {v.offers.length === 0 ? (
-        <p className="text-muted mb-0">{v.emptyText}</p>
+        <p className="mb-[0px]! text-fg-secondary!">{v.emptyText}</p>
       ) : (
         <ProductOffersExplorer
           productName={v.product.name}
@@ -1620,7 +1620,7 @@ export async function ProductDetailView({
         >
           {t(bayesianTierKey(bayesianSummary))}
           {bayesianSummary.effectiveWeightSum > 0 && (
-            <span className="visually-hidden">
+            <span className="sr-only">
               {' '}
               (
               {t('bayesianConfidencePct', {
@@ -1640,7 +1640,7 @@ export async function ProductDetailView({
     expertRating10 != null ? (
       <div
         className={`rate-pdv-score is-expert${
-          hasCriteriaScores ? '' : ' h-100'
+          hasCriteriaScores ? '' : ' h-full'
         }`}
       >
         <div className="rate-pdv-score-label is-expert">
@@ -1707,33 +1707,47 @@ export async function ProductDetailView({
             __html: serializeSafeJsonLd(structuredDataGraph),
           }}
         />
-        <div className="container py-5">
+        <div className="mx-auto w-full max-w-[1320px] px-[12px] py-[48px] sm:px-[16px]">
           {/* Breadcrumb */}
-          <nav aria-label="breadcrumb" className="mb-4">
-            <ol className="breadcrumb small">
-              <li className="breadcrumb-item">
-                <Link href="/" className="text-decoration-none">
+          <nav aria-label="breadcrumb" className="mb-[24px]">
+            <ol className="m-[0px]! flex list-none! flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
+              <li>
+                <Link
+                  href="/"
+                  data-slot="link"
+                  className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline lg:min-h-0"
+                >
                   {t('breadcrumbHome')}
                 </Link>
               </li>
-              <li className="breadcrumb-item">
-                <Link href={categoryBasePath} className="text-decoration-none">
+              <li aria-hidden="true" className="text-fg-secondary">
+                /
+              </li>
+              <li>
+                <Link
+                  href={categoryBasePath}
+                  data-slot="link"
+                  className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline lg:min-h-0"
+                >
                   {localizedCategoryLabel}
                 </Link>
               </li>
-              <li className="breadcrumb-item active" aria-current="page">
+              <li aria-hidden="true" className="text-fg-secondary">
+                /
+              </li>
+              <li aria-current="page" className="font-semibold text-fg-primary">
                 {displayName}
               </li>
             </ol>
           </nav>
 
           {/* Main Info Section */}
-          <div className="row g-4 mb-5">
+          <div className="mb-[48px] grid grid-cols-1 gap-[24px] lg:grid-cols-12">
             {/* Left: Images */}
-            <div className="col-lg-5 col-12">
-              <div className="card rate-pdv-media-card p-md-4 p-3 text-center">
+            <div className="lg:col-span-5">
+              <Card className="rate-pdv-media-card overflow-hidden p-[16px] text-center md:p-[24px]">
                 <div
-                  className={`rate-pdv-media d-flex align-items-center justify-content-center${
+                  className={`rate-pdv-media flex items-center justify-center${
                     mainImage ? ' is-studio' : ''
                   }`}
                 >
@@ -1750,7 +1764,7 @@ export async function ProductDetailView({
                       fallbackSrcs={heroFallbackImages}
                       alt={displayName}
                       fetchPriority="high"
-                      className="img-fluid rounded-3"
+                      className="h-auto max-w-full rounded-[8px]"
                       fallback={
                         <div className="rate-pdv-noimage">
                           <ImagePlaceholder
@@ -1772,7 +1786,7 @@ export async function ProductDetailView({
                   )}
                 </div>
                 {heroCredit && (
-                  <p className="small text-muted mt-2 mb-0">
+                  <p className="mt-[8px]! mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
                     {t.rich('imageCredit', {
                       author: heroCredit.author,
                       license: heroCredit.license,
@@ -1783,7 +1797,8 @@ export async function ProductDetailView({
                         <a
                           href={heroCredit.sourceUrl}
                           rel="noopener noreferrer"
-                          className="text-muted"
+                          data-slot="link"
+                          className="text-fg-secondary underline hover:text-fg-primary"
                         >
                           {chunks}
                         </a>
@@ -1792,7 +1807,8 @@ export async function ProductDetailView({
                         <a
                           href={heroCredit.licenseUrl}
                           rel="noopener noreferrer license"
-                          className="text-muted"
+                          data-slot="link"
+                          className="text-fg-secondary underline hover:text-fg-primary"
                         >
                           {chunks}
                         </a>
@@ -1800,12 +1816,12 @@ export async function ProductDetailView({
                     })}
                   </p>
                 )}
-              </div>
+              </Card>
             </div>
 
             {/* Right: Overview & Offers Highlights */}
-            <div className="col-lg-7 d-flex flex-column col-12">
-              <p className="rate-product-card-meta rate-pdv-meta mb-1">
+            <div className="flex flex-col lg:col-span-7">
+              <p className="rate-product-card-meta rate-pdv-meta mb-[4px]!">
                 {[
                   formatPlaceBrandLabel(product.brand, locale),
                   product.has_5g ? '5G' : '',
@@ -1820,7 +1836,9 @@ export async function ProductDetailView({
                 )}
               </p>
 
-              <h1 className="h2 fw-bold text-dark mb-2">{displayName}</h1>
+              <h1 className="mt-[0px]! mb-[8px]! text-[26px]! leading-[1.2]! font-bold! tracking-[-0.02em] text-fg-primary! md:text-[32px]!">
+                {displayName}
+              </h1>
               {isOrganization &&
                 (() => {
                   const orgFields = specs?.custom_fields;
@@ -1866,7 +1884,7 @@ export async function ProductDetailView({
                   if (orgMetaParts.length === 0 && !orgWebsite) return null;
                   return (
                     <div
-                      className="d-flex align-items-center flex-wrap gap-2 mb-3"
+                      className="mb-[16px] flex flex-wrap items-center gap-[8px]"
                       data-testid="pdv-organization-meta"
                       style={{
                         fontSize: '0.88rem',
@@ -1881,7 +1899,8 @@ export async function ProductDetailView({
                           href={orgWebsite}
                           target="_blank"
                           rel="noopener noreferrer nofollow"
-                          className="fw-medium text-decoration-none"
+                          data-slot="link"
+                          className="font-medium text-ink-primary no-underline hover:underline"
                         >
                           {t('orgOfficialWebsiteLink')}
                         </a>
@@ -1896,7 +1915,7 @@ export async function ProductDetailView({
               heroStats.sellerCount > 0 ? (
                 <p
                   className={`rate-pdv-price-line ${
-                    hasVariantStrip ? 'mb-2' : 'mb-3'
+                    hasVariantStrip ? 'mb-[8px]!' : 'mb-[16px]!'
                   }`}
                 >
                   {t.rich(
@@ -1917,7 +1936,7 @@ export async function ProductDetailView({
                 heroPlacePriceFormatted && (
                   <p
                     className={`rate-pdv-price-line ${
-                      hasVariantStrip ? 'mb-2' : 'mb-3'
+                      hasVariantStrip ? 'mb-[8px]!' : 'mb-[16px]!'
                     }`}
                   >
                     <strong className="rate-tabular">
@@ -2032,10 +2051,10 @@ export async function ProductDetailView({
             the buyer score is repeated next to the price (DOS/Rate#630). */}
               {displayUserRating > 0 && (
                 <p
-                  className="rate-pdv-hero-score d-flex d-lg-none align-items-center mb-3 gap-1"
+                  className="rate-pdv-hero-score mb-[16px]! flex items-center gap-[4px] min-[992px]:hidden!"
                   data-testid="pdv-hero-score"
                 >
-                  <span className="visually-hidden">
+                  <span className="sr-only">
                     {t('userWeightedScoreLabel')}:
                   </span>
                   <StarRating
@@ -2051,7 +2070,7 @@ export async function ProductDetailView({
               sits under the price, before the scoreboard, so a phone shows it
               in the first screen (DOS/Rate#1517). */}
               <NavTabs
-                className="rate-pdv-jumpnav mb-4"
+                className="rate-pdv-jumpnav mb-[24px]"
                 aria-label={t('jumpNavAria')}
                 data-testid="pdv-jump-nav"
               >
@@ -2108,7 +2127,7 @@ export async function ProductDetailView({
               <div
                 className={`rate-scoreboard-dark rate-surface-dark rate-pdv-board${
                   hasCriteriaScores ? '' : ' is-compact'
-                } mb-4`}
+                } mb-[24px]`}
               >
                 {/* No eyebrow above the board (DOS/Rate#1946): the
                     fake-review note is the InfoTip beside the buyer score. */}
@@ -2152,16 +2171,16 @@ export async function ProductDetailView({
                 )}
 
                 {hasCriteriaScores ? (
-                  <div className="row g-3 align-items-stretch">
+                  <div className="grid grid-cols-1 items-stretch gap-[16px] md:grid-cols-12">
                     {/* Dual Score Boxes */}
-                    <div className="col-md-5 d-flex flex-column col-12 gap-3">
+                    <div className="flex flex-col gap-[16px] md:col-span-5">
                       {userScoreBox}
                       {expertScoreBox}
                     </div>
 
                     {/* 5-Criteria Breakdown Bars */}
-                    <div className="col-md-7 d-flex flex-column justify-content-center col-12">
-                      <div className="rate-pdv-crit h-100">
+                    <div className="flex flex-col justify-center md:col-span-7">
+                      <div className="rate-pdv-crit h-full">
                         {criteria.map((crit) => {
                           const val =
                             crit.score != null
@@ -2183,9 +2202,9 @@ export async function ProductDetailView({
                                   />
                                 </span>
                               </div>
-                              <div className="progress rate-pdv-crit-track">
+                              <div className="rate-pdv-crit-track flex h-[6px] w-full overflow-hidden rounded-[6px]">
                                 <div
-                                  className="progress-bar"
+                                  className="h-full"
                                   role="progressbar"
                                   aria-label={crit.label}
                                   style={{
@@ -2215,23 +2234,15 @@ export async function ProductDetailView({
                     <div
                       className={
                         expertScoreBox
-                          ? 'row g-3 align-items-stretch'
+                          ? 'grid grid-cols-1 items-stretch gap-[16px] sm:grid-cols-2'
                           : 'rate-pdv-compact-scores'
                       }
                     >
-                      <div
-                        className={
-                          expertScoreBox ? 'col-sm-6 col-12' : undefined
-                        }
-                      >
-                        {userScoreBox}
-                      </div>
-                      {expertScoreBox && (
-                        <div className="col-sm-6 col-12">{expertScoreBox}</div>
-                      )}
+                      <div>{userScoreBox}</div>
+                      {expertScoreBox && <div>{expertScoreBox}</div>}
                     </div>
                     <p
-                      className="rate-pdv-crit-empty mt-3 mb-0"
+                      className="rate-pdv-crit-empty mt-[16px]! mb-[0px]!"
                       data-testid="pdv-criteria-empty"
                     >
                       {t('critEmpty')}
@@ -2282,7 +2293,7 @@ export async function ProductDetailView({
                   <CompareQuickToggle
                     compact
                     includeWatchlist={false}
-                    className="ms-lg-auto"
+                    className="lg:ml-auto"
                     item={{
                       slug: product.slug,
                       name: formattedProductName,
@@ -2301,12 +2312,12 @@ export async function ProductDetailView({
               </div>
 
               {itemRelations.forward.length > 0 && (
-                <div className="rate-card mb-4 px-4 pb-3 pt-1">
+                <Card className="mb-[24px] px-[24px] pt-[4px] pb-[16px]">
                   <RelatedItemsFields
                     forward={itemRelations.forward}
                     locale={locale}
                   />
-                </div>
+                </Card>
               )}
 
               {/* Neutral Market Price Reference Strip (De-commercialized per DESIGN.md v3.0) */}
@@ -2375,18 +2386,21 @@ export async function ProductDetailView({
                 ? customFieldsSectionEyebrow(locale)
                 : specUi.sectionEyebrow;
             return (
-              <Card id="specs-section" className="p-md-5 mb-5 p-4 shadow-sm">
-                <div className="d-flex flex-column flex-md-row justify-content-between align-items-md-center mb-4 gap-2">
+              <Card
+                id="specs-section"
+                className="mb-[48px] p-[24px] shadow-xs md:p-[48px]"
+              >
+                <div className="mb-[24px] flex flex-col justify-between gap-[8px] md:flex-row md:items-center">
                   <div>
-                    <span className="rate-eyebrow text-muted d-block mb-1">
+                    <span className="rate-eyebrow mb-[4px] block! text-fg-secondary!">
                       {sectionEyebrow}
                     </span>
-                    <h2 className="h4 fw-bold d-flex align-items-center mb-0 gap-2">
+                    <h2 className="m-[0px]! flex items-center gap-[8px] text-[22px]! leading-[1.3]! font-bold! text-fg-primary! sm:text-[24px]!">
                       <BsCardChecklist aria-hidden="true" />{' '}
                       {specUi.sectionTitle}
                     </h2>
                   </div>
-                  <div className="d-flex align-items-center flex-wrap gap-2">
+                  <div className="flex flex-wrap items-center gap-[8px]">
                     {!isNonRetailEntity && totalSpecGroups > 0 && (
                       <ProductSpecsExportToolbar
                         productName={formattedProductName}
@@ -2406,7 +2420,7 @@ export async function ProductDetailView({
                 </div>
 
                 <PhoneCollapsible
-                  className="row g-4"
+                  className="grid grid-cols-1 gap-[24px] md:grid-cols-2"
                   showMoreLabel={t('specsShowAll')}
                   showLessLabel={t('specsShowLess')}
                   openOnHash="#specs-section"
@@ -2415,19 +2429,20 @@ export async function ProductDetailView({
                   {hasCustomFields && (
                     <div
                       key="custom-fields"
-                      className="col-md-6 col-12"
                       data-testid="custom-fields-spec-card"
                     >
-                      <Card className="h-100 p-4">
-                        <h3 className="h6 fw-bold text-primary mb-3">
+                      <Card className="h-full p-[24px]">
+                        <h3 className="mt-[0px]! mb-[16px]! text-[16px]! leading-[1.35]! font-bold! text-ink-primary!">
                           {customFieldsGroupHeading(locale, categorySlug)}
                         </h3>
-                        <dl className="row small mb-0">
+                        <dl className="mb-[0px]! grid grid-cols-12 gap-x-[16px] gap-y-[12px] text-[13px]">
                           {customFieldRows.map(
                             ({ key, label, value, lang }) => (
                               <Fragment key={key}>
-                                <dt className="text-muted col-5">{label}</dt>
-                                <dd className="fw-medium col-7 rate-spec-value">
+                                <dt className="col-span-5 mb-[0px]! text-fg-secondary">
+                                  {label}
+                                </dt>
+                                <dd className="rate-spec-value col-span-7 mb-[0px]! font-medium text-fg-primary">
                                   <ContentText
                                     text={value}
                                     lang={lang}
@@ -2442,16 +2457,18 @@ export async function ProductDetailView({
                     </div>
                   )}
                   {specGroups.map(({ group, rows }) => (
-                    <div key={group} className="col-md-6 col-12">
-                      <Card className="h-100 p-4">
-                        <h3 className="h6 fw-bold text-primary mb-3">
+                    <div key={group}>
+                      <Card className="h-full p-[24px]">
+                        <h3 className="mt-[0px]! mb-[16px]! text-[16px]! leading-[1.35]! font-bold! text-ink-primary!">
                           {specGroupHeading(specUi, group, specTemplate.has5g)}
                         </h3>
-                        <dl className="row small mb-0">
+                        <dl className="mb-[0px]! grid grid-cols-12 gap-x-[16px] gap-y-[12px] text-[13px]">
                           {rows.map(({ label, value, lang }) => (
                             <Fragment key={label}>
-                              <dt className="text-muted col-5">{label}</dt>
-                              <dd className="fw-medium col-7 rate-spec-value">
+                              <dt className="col-span-5 mb-[0px]! text-fg-secondary">
+                                {label}
+                              </dt>
+                              <dd className="rate-spec-value col-span-7 mb-[0px]! font-medium text-fg-primary">
                                 <ContentText
                                   text={value}
                                   lang={lang}
@@ -2494,7 +2511,7 @@ export async function ProductDetailView({
             )}
 
           {/* JReviews Dual-Rating, AI Review Synthesis & Interactive Voting (Core Product Value) */}
-          <div className="mb-5">
+          <div className="mb-[48px]">
             <JReviewsSection
               masterProductId={product.id}
               categorySlug={
@@ -2549,7 +2566,10 @@ export async function ProductDetailView({
 
           {/* Neutral Merchant Reference & Trust Audit Table */}
           {(!isNonRetailEntity || (!isOrganization && offers.length > 0)) && (
-            <Card id="offers-table" className="p-md-5 mb-5 p-4 shadow-sm">
+            <Card
+              id="offers-table"
+              className="mb-[48px] p-[24px] shadow-xs md:p-[48px]"
+            >
               {isItemGroup
                 ? renderSizePanels('offers', (v) =>
                     renderOffersBody(variantPanelInput(v))
@@ -2569,15 +2589,17 @@ export async function ProductDetailView({
           {!isOrganization && itemPage && itemPage.unknownOffers.length > 0 && (
             <Card
               id="offers-unknown-size"
-              className="p-md-5 mb-5 p-4 shadow-sm"
+              className="mb-[48px] p-[24px] shadow-xs md:p-[48px]"
               data-testid="pdv-unknown-size-offers"
             >
-              <h2 className="h5 fw-bold mb-1">
+              <h2 className="mt-[0px]! mb-[4px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
                 {t('unknownSizeTitle', {
                   count: itemPage.unknownOffers.length,
                 })}
               </h2>
-              <p className="text-muted small mb-3">{t('unknownSizeNote')}</p>
+              <p className="mb-[16px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+                {t('unknownSizeNote')}
+              </p>
               <ProductOffersExplorer
                 productName={displayName}
                 productSlug={itemPage.item.slug}
@@ -2618,19 +2640,19 @@ export async function ProductDetailView({
 
           {/* Related Competitors & 1-Click Head-to-Head Compare */}
           {relatedCompetitors.length > 0 && (
-            <Card className="mt-4 p-4 shadow-sm">
-              <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+            <Card className="mt-[24px] p-[24px] shadow-xs">
+              <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
                 <div className="rate-pdv-wrap-heading">
-                  <Badge variant="brand" className="mb-1">
+                  <Badge variant="brand" className="mb-[4px]">
                     {t('competitorsBadge', {
                       category: localizedCategoryLabel,
                     })}
                   </Badge>
-                  <h3 className="h5 fw-bold mb-0 rate-pdv-wrap-heading">
+                  <h3 className="rate-pdv-wrap-heading m-[0px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
                     {t('competitorsTitle', { name: displayName })}
                   </h3>
                 </div>
-                <div className="d-flex flex-wrap gap-2">
+                <div className="flex flex-wrap gap-[8px]">
                   {!isNonRetailEntity && (
                     <Button variant="outline" size="sm" asChild>
                       <Link href="/deals">{t('dealHub10PlatformsBtn')}</Link>
@@ -2665,7 +2687,7 @@ export async function ProductDetailView({
               </div>
 
               <div
-                className="row g-3"
+                className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-3"
                 data-testid="same-category-value-alternatives"
               >
                 {relatedCompetitors.map((peer) => {
@@ -2726,14 +2748,14 @@ export async function ProductDetailView({
                   );
 
                   return (
-                    <div key={peer.id} className="col-lg-4 col-md-6 col-12">
+                    <div key={peer.id}>
                       <Card
                         tone="elevated"
-                        className="d-flex flex-column h-100 overflow-hidden p-3"
+                        className="flex h-full flex-col overflow-hidden p-[16px]"
                       >
-                        <div className="d-flex align-items-center mb-3 gap-3">
+                        <div className="mb-[16px] flex items-center gap-[12px]">
                           <div
-                            className="rounded-3 d-flex align-items-center justify-content-center flex-shrink-0 border bg-white p-2"
+                            className="flex shrink-0 items-center justify-center rounded-[8px] border border-solid border-border-subtle bg-surface p-[8px]"
                             style={{ width: '68px', height: '68px' }}
                           >
                             {peerThumb ? (
@@ -2757,7 +2779,7 @@ export async function ProductDetailView({
                               (() => {
                                 const iconProps = {
                                   'aria-hidden': true as const,
-                                  className: 'text-muted',
+                                  className: 'text-fg-secondary',
                                 };
                                 switch (categorySlug) {
                                   case 'laptops':
@@ -2834,7 +2856,7 @@ export async function ProductDetailView({
                             )}
                           </div>
                           <div className="rate-pdv-peer-body">
-                            <div className="d-flex align-items-center mb-1 flex-wrap gap-1">
+                            <div className="mb-[4px] flex flex-wrap items-center gap-[4px]">
                               <Badge variant="secondary">
                                 {formatPlaceBrandLabel(peer.brand, locale)}
                               </Badge>
@@ -2850,17 +2872,18 @@ export async function ProductDetailView({
                                 )}
                               />
                             </div>
-                            <h4 className="h6 fw-bold mb-1 rate-pdv-peer-title">
+                            <h4 className="rate-pdv-peer-title mt-[0px]! mb-[4px]! text-[15px]! leading-[1.35]! font-bold! text-fg-primary!">
                               <Link
                                 href={peerDetailHref}
-                                className="text-dark text-decoration-none"
+                                data-slot="link"
+                                className="text-fg-primary no-underline hover:underline"
                               >
                                 {peerDisplayName}
                               </Link>
                             </h4>
-                            <div className="d-flex align-items-center flex-wrap gap-2">
+                            <div className="flex flex-wrap items-center gap-[8px]">
                               {peerPrice > 0 ? (
-                                <span className="text-danger fw-bold small rate-tabular">
+                                <span className="rate-tabular text-[13px] font-bold text-ink-danger">
                                   {formatListingPrice(
                                     peerPrice,
                                     effectiveCurrency,
@@ -2872,7 +2895,7 @@ export async function ProductDetailView({
                                   )}
                                 </span>
                               ) : !isNonRetailEntity ? (
-                                <span className="text-muted small">
+                                <span className="text-[13px] text-fg-secondary">
                                   {t('peerNoPrice')}
                                 </span>
                               ) : null}
@@ -2910,12 +2933,12 @@ export async function ProductDetailView({
                               )}
                             </div>
                             {peerCostPerStar > 0 && (
-                              <div className="text-muted small rate-tabular mt-1">
+                              <div className="rate-tabular mt-[4px] text-[13px] text-fg-secondary">
                                 {t('costPerStarUnit', {
                                   cost: formatNumber(peerCostPerStar, locale),
                                 })}
                                 {costPerStarDelta < 0 && (
-                                  <span className="text-success fw-semibold ms-1">
+                                  <span className="ml-[4px] font-semibold text-ink-success">
                                     {t('betterValueTag')}
                                   </span>
                                 )}
@@ -2924,12 +2947,12 @@ export async function ProductDetailView({
                           </div>
                         </div>
 
-                        <div className="d-flex mt-auto flex-wrap gap-2">
+                        <div className="mt-auto flex flex-wrap gap-[8px]">
                           {peerVersusHref && (
                             <Button
                               variant="outline-primary"
                               size="sm"
-                              className="flex-grow-1"
+                              className="grow"
                               asChild
                             >
                               <IntentLink href={peerVersusHref}>
@@ -2940,9 +2963,7 @@ export async function ProductDetailView({
                           <Button
                             variant="outline"
                             size="sm"
-                            className={
-                              peerVersusHref ? undefined : 'flex-grow-1'
-                            }
+                            className={peerVersusHref ? undefined : 'grow'}
                             asChild
                           >
                             <Link href={peerDetailHref}>{t('detailsBtn')}</Link>
