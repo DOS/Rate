@@ -1,6 +1,16 @@
 import { getTranslations } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
+import { Badge } from '@/components/ui/badge';
+import { Card, CardContent } from '@/components/ui/card';
 import PageShell from './components/page-shell';
+
+const CATEGORY_LINKS = [
+  { href: '/smartphones', key: 'tabSmartphones' },
+  { href: '/laptops', key: 'tabLaptops' },
+  { href: '/tablets', key: 'tabTablets' },
+  { href: '/smartwatches', key: 'tabSmartwatches' },
+  { href: '/earbuds', key: 'tabEarbuds' },
+] as const;
 
 export default async function NotFound() {
   const t = await getTranslations('errors.notFound');
@@ -8,78 +18,51 @@ export default async function NotFound() {
 
   return (
     <PageShell footerTop={false}>
-      <section className="bg-light py-5">
-        <div className="container py-5">
-          <div className="row justify-content-center">
-            <div className="col-lg-8">
-              <div className="card rounded-4 p-md-5 border-0 bg-white p-4 text-center shadow-sm">
-                <div className="mb-3">
-                  <span className="badge bg-danger bg-opacity-10 text-danger rounded-pill fw-semibold px-3 py-2">
+      <section className="bg-canvas py-[48px]! sm:py-[64px]!">
+        <div className="nf-wrap py-[0px]">
+          <div className="mx-auto max-w-[860px]">
+            <Card>
+              <CardContent className="p-[24px] text-center sm:p-[40px] md:p-[48px]">
+                <div className="mb-[12px]">
+                  <Badge variant="brand" className="px-[12px] py-[4px]">
                     404 - Rate.vn Catalog
-                  </span>
+                  </Badge>
                 </div>
-                <h1 className="h2 fw-bold text-dark mb-3">{t('title')}</h1>
-                <p className="text-muted mb-2">{t('description')}</p>
-                <p className="small text-secondary mb-4">{t('solution')}</p>
+                <h1 className="nf-h1 sm:text-[32px]!">{t('title')}</h1>
+                <p className="nf-lead mb-[8px]!">{t('description')}</p>
+                <p className="mb-[24px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+                  {t('solution')}
+                </p>
 
-                <div className="d-flex justify-content-center mb-4 flex-wrap gap-2">
-                  <Link
-                    href="/"
-                    className="btn btn-danger rounded-pill fw-semibold px-4"
-                  >
+                <div className="mb-[24px] flex flex-wrap justify-center gap-[8px]">
+                  <Link data-slot="link" href="/" className="nf-cta">
                     {t('redirect')}
                   </Link>
-                  <Link
-                    href="/compare"
-                    className="btn btn-outline-dark rounded-pill fw-medium px-4"
-                  >
+                  <Link data-slot="link" href="/compare" className="nf-btn-o">
                     {t('compareCta')}
                   </Link>
-                  <Link
-                    href="/merchants"
-                    className="btn btn-outline-secondary rounded-pill fw-medium px-4"
-                  >
+                  <Link data-slot="link" href="/merchants" className="nf-btn-o">
                     {t('merchantsCta')}
                   </Link>
                 </div>
 
                 <nav
                   aria-label={t('searchLabel')}
-                  className="border-top d-flex justify-content-center flex-wrap gap-2 pt-4"
+                  className="nf-nav justify-center pt-[20px]"
                 >
-                  <Link
-                    href="/smartphones"
-                    className="btn btn-sm btn-light rounded-pill px-3"
-                  >
-                    {tCat('tabSmartphones')}
-                  </Link>
-                  <Link
-                    href="/laptops"
-                    className="btn btn-sm btn-light rounded-pill px-3"
-                  >
-                    {tCat('tabLaptops')}
-                  </Link>
-                  <Link
-                    href="/tablets"
-                    className="btn btn-sm btn-light rounded-pill px-3"
-                  >
-                    {tCat('tabTablets')}
-                  </Link>
-                  <Link
-                    href="/smartwatches"
-                    className="btn btn-sm btn-light rounded-pill px-3"
-                  >
-                    {tCat('tabSmartwatches')}
-                  </Link>
-                  <Link
-                    href="/earbuds"
-                    className="btn btn-sm btn-light rounded-pill px-3"
-                  >
-                    {tCat('tabEarbuds')}
-                  </Link>
+                  {CATEGORY_LINKS.map((cat) => (
+                    <Link
+                      key={cat.href}
+                      data-slot="link"
+                      href={cat.href}
+                      className="nf-chip"
+                    >
+                      {tCat(cat.key)}
+                    </Link>
+                  ))}
                 </nav>
-              </div>
-            </div>
+              </CardContent>
+            </Card>
           </div>
         </div>
       </section>

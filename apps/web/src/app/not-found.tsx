@@ -50,24 +50,20 @@ export default function RootNotFound() {
       </head>
       <body>
         {/* The id PageShell gives the one <main> (landmarks.spec.ts). */}
-        <main id="main-content" tabIndex={-1} className="container py-5">
-          <h1 className="h2 fw-bold mb-3">{t.title}</h1>
-          <p className="text-muted">{t.description}</p>
-          <p>
-            <a href="/" className="btn btn-danger rounded-pill px-4">
+        <main id="main-content" tabIndex={-1} className="nf-wrap">
+          <h1 className="nf-h1">{t.title}</h1>
+          <p className="nf-lead">{t.description}</p>
+          <p className="nf-row">
+            <a data-slot="link" href="/" className="nf-cta">
               {t.redirect}
             </a>
           </p>
-          <nav aria-labelledby="nf-cat" className="border-top pt-3">
-            <p id="nf-cat" className="small text-secondary mb-2">
+          <nav aria-labelledby="nf-cat" className="nf-nav">
+            <p id="nf-cat" className="nf-lbl">
               {t.searchLabel}
             </p>
             {CATEGORIES.map(([href, label]) => (
-              <a
-                key={href}
-                href={href}
-                className="btn btn-sm btn-light me-2 mb-2"
-              >
+              <a key={href} data-slot="link" href={href} className="nf-chip">
                 {label}
               </a>
             ))}
