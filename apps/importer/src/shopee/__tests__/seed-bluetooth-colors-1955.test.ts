@@ -139,9 +139,6 @@ test('no non-earbud seed update leaves a profile list in Bluetooth, even over a 
 
 test('a seed update writes design.colors equal to the colors column on every seed (#1955)', () => {
   for (const seed of FLAGSHIP_DEVICES_TO_SEED) {
-    // A seed whose source names no colour (the LG 43UA7350PSB page, DOS/Rate#2190) leaves the
-    // colours alone: the merge never writes an empty list.
-    if (seed.colors.length === 0) continue;
     const update = seedMasterSpecUpdate(
       {
         specifications: { design: { colors: ['Sky Blue'] } },
@@ -149,6 +146,12 @@ test('a seed update writes design.colors equal to the colors column on every see
       },
       seed
     ) as { specifications: ProductSpecifications };
+    if (seed.colors.length === 0) {
+      // A seed whose source names no colour (the LG 43UA7350PSB page, DOS/Rate#2190) leaves
+      // the stored colours unchanged: the merge never writes an empty list.
+      assert.deepEqual(update.specifications.design?.colors, ['Sky Blue'], seed.model_key);
+      continue;
+    }
     assert.deepEqual(update.specifications.design?.colors, seed.colors, seed.model_key);
   }
 });

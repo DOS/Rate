@@ -3670,10 +3670,6 @@ const WAVE_E1_FEATURE_TOKEN_RE =
   /^(?:[248]k|uhd|qhd|fhd|hd|hdr10\+?|\d{3,4}p|[2-6]g|wi-?fi(?:\d+(?:\.\d+)?[a-z]?)?|airplay\d*|bt\d.*|usb\d.*|hdmi(?:\d+(?:\.\d+)?[a-z]?)?|lan\d*|rj\d+|sata\d*|pcie\d*|m\.?2|r32|r410a|r290|r600a|pm1\.?0|pm2\.?5|hepa\d*|h\d{2}|ip\d{1,2}[xk]?|e\d|(?:19|20)\d{2}|\d+%)$/i;
 
 /**
- * Returns true when a Wave E1 title token is a spec, slash-joined spec (such as
- * 9000Btu/1Hp, 220V/50Hz, 300m3/h), or tech feature tag rather than a model SKU.
- */
-/**
  * Samsung Vietnam sells one TV under a model code (`UA65M77H`) and a retail SKU that adds
  * the Vietnam region code `AKXXV` (`UA65M77HAKXXV`). Chains title the same set either way, so
  * the key drops the region code and both spellings reach one master (DOS/Rate#2190). The
@@ -3684,6 +3680,10 @@ export function stripSamsungTvRegionSuffix(sku: string): string {
   return stripped.length >= 6 ? stripped : sku;
 }
 
+/**
+ * Returns true when a Wave E1 title token is a spec, slash-joined spec (such as
+ * 9000Btu/1Hp, 220V/50Hz, 300m3/h), or tech feature tag rather than a model SKU.
+ */
 function isIgnoredWaveE1SkuToken(tok: string): boolean {
   if (!tok.includes('/')) {
     return WAVE_E1_SPEC_ATOM_RE.test(tok) || WAVE_E1_FEATURE_TOKEN_RE.test(tok);

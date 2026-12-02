@@ -347,6 +347,28 @@ test('Samsung Vietnam region code does not split a TV (UA55M77H and UA55M77HAKXX
   );
 });
 
+test('the region-code fold is for TVs only: Samsung monitors keep their key, even one ending KXXV', () => {
+  const cases: ReadonlyArray<readonly [string, string, string]> = [
+    ['Màn hình Samsung 27 inch LS27D700EAEXXV', 'samsung:ls27d700eaexxv:unknown', 'monitors'],
+    ['Màn hình Samsung 24 inch LS24HG320KXXV', 'samsung:ls24hg320kxxv:unknown', 'monitors'],
+    [
+      'Màn hình Samsung Odyssey G4 G40H 25 inch LS25HG400EEXXV',
+      'samsung:odyssey-g4-g40h:unknown',
+      'monitors',
+    ],
+    [
+      'Tủ lạnh Samsung Inverter 305 lít RT31CB56248ASV',
+      'samsung:rt31cb56248asv:unknown',
+      'refrigerators',
+    ],
+  ];
+  for (const [title, key, category] of cases) {
+    const got = normalize(title);
+    assert.equal(got.model_key, key, title);
+    assert.equal(got.category_slug, category, title);
+  }
+});
+
 test('Items group the variants by model; each seed makes a draft spec update', () => {
   const items = flagshipSeedsByItem(ALL);
   assert.equal(items.length, ALL.length, 'one Item per model: appliances are sizeless');
