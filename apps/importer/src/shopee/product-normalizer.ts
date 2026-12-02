@@ -4966,6 +4966,766 @@ export function extractServiceCustomFields(
   return extractor(normalizedTitle);
 }
 
+const MAX_CONSUMABLE_EXTRACTION_TITLE_LEN = 256;
+
+const CONSUMABLE_GIFT_BRACKET_RE =
+  /(?:\(|\[|【)\s{0,2}(?:t[aặ]ng|k[eè]m|qu[aà]|km|khuy[eế]n\s{1,2}m[aã]i|free\s{1,2}gift)[^()[\]【】]{0,120}(?:\)|\]|】)/giu;
+const CONSUMABLE_GIFT_TRAILING_RE =
+  /(?<![\p{L}\d])(?:t[aặ]ng(?:\s{1,2}k[eè]m)?|qu[aà]\s{1,2}t[aặ]ng|k[eè]m\s{1,2}qu[aà]|free\s{1,2}gift)(?![\p{L}\d])/iu;
+
+function stripConsumableGiftClauses(title: string): string {
+  const withoutBrackets = title
+    .replace(CONSUMABLE_GIFT_BRACKET_RE, ' ')
+    .replace(/ {2,}/g, ' ')
+    .trim();
+  const idx = withoutBrackets.search(CONSUMABLE_GIFT_TRAILING_RE);
+  if (idx > 0) {
+    return withoutBrackets.slice(0, idx).trim();
+  }
+  return withoutBrackets;
+}
+
+const CONSUMABLE_ORIGIN_COUNTRY_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:nh[aậ]t\s{1,2}b[aả]n|japan|made\s{1,2}in\s{1,2}(?:japan|jp)|(?:n[oộ]i\s{1,2}[đd][iị]a|h[aà]ng|xu[aấ]t\s{1,2}x[uứ]|nh[aậ]p\s{1,2}kh[aẩ]u|c[uủ]a|t[uừ])\s{1,2}nh[aậ]t)(?![\p{L}\d])/iu,
+    'Japan',
+  ],
+  [
+    /(?<![\p{L}\d])(?:h[aà]n\s{1,2}qu[oố]c|south\s{1,2}korea|korea|made\s{1,2}in\s{1,2}(?:korea|kr)|(?:n[oộ]i\s{1,2}[đd][iị]a|h[aà]ng|xu[aấ]t\s{1,2}x[uứ]|nh[aậ]p\s{1,2}kh[aẩ]u|c[uủ]a|t[uừ])\s{1,2}h[aà]n)(?![\p{L}\d])/iu,
+    'South Korea',
+  ],
+  [
+    /(?<![\p{L}\d])(?:france|made\s{1,2}in\s{1,2}(?:france|fr)|(?:n[oộ]i\s{1,2}[đd][iị]a|h[aà]ng|xu[aấ]t\s{1,2}x[uứ]|nh[aậ]p\s{1,2}kh[aẩ]u|c[uủ]a|t[uừ])\s{1,2}ph[aá]p)(?![\p{L}\d])/iu,
+    'France',
+  ],
+  [
+    /(?<![\p{L}\d])(?:u\.?s\.?a\.?|united\s{1,2}states(?:\s{1,2}of\s{1,2}america)?|hoa\s{1,2}k[yỳ]|made\s{1,2}in\s{1,2}(?:usa|us)|(?:n[oộ]i\s{1,2}[đd][iị]a|h[aà]ng|xu[aấ]t\s{1,2}x[uứ]|nh[aậ]p\s{1,2}kh[aẩ]u|c[uủ]a|t[uừ])\s{1,2}m[yỹ])(?![\p{L}\d])/iu,
+    'USA',
+  ],
+  [
+    /(?<![\p{L}\d])(?:germany|made\s{1,2}in\s{1,2}(?:germany|de)|(?:n[oộ]i\s{1,2}[đd][iị]a|h[aà]ng|xu[aấ]t\s{1,2}x[uứ]|nh[aậ]p\s{1,2}kh[aẩ]u|c[uủ]a|t[uừ])\s{1,2}[đd][uứ]c)(?![\p{L}\d])/iu,
+    'Germany',
+  ],
+  [
+    /(?<![\p{L}\d])(?:australia|made\s{1,2}in\s{1,2}(?:australia|au)|(?:n[oộ]i\s{1,2}[đd][iị]a|h[aà]ng|xu[aấ]t\s{1,2}x[uứ]|nh[aậ]p\s{1,2}kh[aẩ]u|c[uủ]a|t[uừ])\s{1,2}[uú]c)(?![\p{L}\d])/iu,
+    'Australia',
+  ],
+  [
+    /(?<![\p{L}\d])(?:united\s{1,2}kingdom|v[uư][oơ]ng\s{1,2}qu[oố]c\s{1,2}anh|anh\s{1,2}qu[oố]c|england|made\s{1,2}in\s{1,2}(?:uk|gb)|(?:n[oộ]i\s{1,2}[đd][iị]a|h[aà]ng|xu[aấ]t\s{1,2}x[uứ]|nh[aậ]p\s{1,2}kh[aẩ]u|c[uủ]a)\s{1,2}anh)(?![\p{L}\d])/iu,
+    'UK',
+  ],
+  [
+    /(?<![\p{L}\d])(?:th[uụ]y\s{1,2}s[iĩy]|switzerland|swiss|made\s{1,2}in\s{1,2}(?:switzerland|ch))(?![\p{L}\d])/iu,
+    'Switzerland',
+  ],
+  [/(?<![\p{L}\d])new\s{1,2}zealand(?![\p{L}\d])/iu, 'New Zealand'],
+  [/(?<![\p{L}\d])canada(?![\p{L}\d])/iu, 'Canada'],
+  [
+    /(?<![\p{L}\d])(?:th[aá]i\s{1,2}lan|thailand|(?:n[oộ]i\s{1,2}[đd][iị]a|h[aà]ng|xu[aấ]t\s{1,2}x[uứ])\s{1,2}th[aá]i)(?![\p{L}\d])/iu,
+    'Thailand',
+  ],
+  [/(?<![\p{L}\d])(?:h[aà]\s{1,2}lan|netherlands|holland)(?![\p{L}\d])/iu, 'Netherlands'],
+  [
+    /(?<![\p{L}\d])(?:italy|italia|made\s{1,2}in\s{1,2}italy|(?:n[oộ]i\s{1,2}[đd][iị]a|h[aà]ng|xu[aấ]t\s{1,2}x[uứ]|nh[aậ]p\s{1,2}kh[aẩ]u|c[uủ]a)\s{1,2}[yý])(?![\p{L}\d])/iu,
+    'Italy',
+  ],
+  [/(?<![\p{L}\d])(?:t[aâ]y\s{1,2}ban\s{1,2}nha|spain)(?![\p{L}\d])/iu, 'Spain'],
+  [/(?<![\p{L}\d])(?:[đd][aà]i\s{1,2}loan|taiwan)(?![\p{L}\d])/iu, 'Taiwan'],
+  [
+    /(?<![\p{L}\d])(?:trung\s{1,2}qu[oố]c|china|(?:n[oộ]i\s{1,2}[đd][iị]a|h[aà]ng|xu[aấ]t\s{1,2}x[uứ])\s{1,2}trung)(?![\p{L}\d])/iu,
+    'China',
+  ],
+  [/(?<![\p{L}\d])singapore(?![\p{L}\d])/iu, 'Singapore'],
+  [/(?<![\p{L}\d])(?:ba\s{1,2}lan|poland)(?![\p{L}\d])/iu, 'Poland'],
+  [/(?<![\p{L}\d])(?:[đd]an\s{1,2}m[aạ]ch|denmark)(?![\p{L}\d])/iu, 'Denmark'],
+  [/(?<![\p{L}\d])(?:th[uụ]y\s{1,2}[đd]i[eể]n|sweden)(?![\p{L}\d])/iu, 'Sweden'],
+  [/(?<![\p{L}\d])(?:na\s{1,2}uy|norway)(?![\p{L}\d])/iu, 'Norway'],
+  [/(?<![\p{L}\d])(?:[aấ]n\s{1,2}[đd][oộ]|india)(?![\p{L}\d])/iu, 'India'],
+  [/(?<![\p{L}\d])malaysia(?![\p{L}\d])/iu, 'Malaysia'],
+  [/(?<![\p{L}\d])indonesia(?![\p{L}\d])/iu, 'Indonesia'],
+  [
+    /(?<![\p{L}\d])(?:russia|(?:n[oộ]i\s{1,2}[đd][iị]a|h[aà]ng|xu[aấ]t\s{1,2}x[uứ]|nh[aậ]p\s{1,2}kh[aẩ]u|c[uủ]a)\s{1,2}nga)(?![\p{L}\d])/iu,
+    'Russia',
+  ],
+  [
+    /(?<![\p{L}\d])(?:c[oộ]ng\s{1,2}h[oò]a\s{1,2}s[eé]c|czech\s{1,2}republic|czechia)(?![\p{L}\d])/iu,
+    'Czechia',
+  ],
+  [
+    /(?<![\p{L}\d])(?:vi[eệ]t\s{1,2}nam|made\s{1,2}in\s{1,2}(?:viet\s{0,1}nam|vn))(?![\p{L}\d])/iu,
+    'Vietnam',
+  ],
+];
+
+function extractConsumableOriginCountry(title: string): string | undefined {
+  const direct = matchFirstRule(title, CONSUMABLE_ORIGIN_COUNTRY_RULES);
+  if (direct) return direct;
+
+  // Standalone short Vietnamese country tokens ("Pháp", "Mỹ", "Đức", "Úc") require
+  // prefix/suffix disambiguation so compound words like "mỹ phẩm", "giải pháp",
+  // "đạo đức", or "Thủ Đức" never falsely match.
+  for (const m of title.matchAll(/(?<![\p{L}\d])ph[aá]p(?![\p{L}\d])/giu)) {
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    const prefix = title.slice(Math.max(0, start - 16), start);
+    const trailing = title.slice(end, end + 16);
+    if (
+      !/(?:bi[eệ]n|gi[aả]i|ph[uư][oơ]ng|li[eệ]u|lu[aậ]t|hi[eế]n|c[uú]|v[oõ]|ph[eé]p|t[aâ]m)\s{0,2}$/iu.test(
+        prefix
+      ) &&
+      !/^\s{0,2}(?:lu[aậ]t|tr[iị]|s[uư]|thu[aậ]t)(?![\p{L}\d])/iu.test(trailing)
+    ) {
+      return 'France';
+    }
+  }
+
+  for (const m of title.matchAll(/(?<![\p{L}\d])M[ỹĩ](?![\p{L}\d])/gu)) {
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    const prefix = title.slice(Math.max(0, start - 16), start);
+    const trailing = title.slice(end, end + 16);
+    if (
+      !/(?:th[aẩ]m|ho[aà]n|ti[eể]u|m[iĩ]|m[yỹ]|b[oộ])\s{0,2}$/iu.test(prefix) &&
+      !/^\s{0,2}(?:ph[aẩ]m|thu[aậ]t|m[aã]n|v[iị]|mi[eề]u|nh[aâ]n|n[uữ]|l[eệ]|vi[eệ]n|t[aâ]m)(?![\p{L}\d])/iu.test(
+        trailing
+      )
+    ) {
+      return 'USA';
+    }
+  }
+
+  for (const m of title.matchAll(/(?<![\p{L}\d])Đ[uứ]c(?![\p{L}\d])/gu)) {
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    const prefix = title.slice(Math.max(0, start - 16), start);
+    const trailing = title.slice(end, end + 16);
+    if (
+      !/(?:th[uủ]|[đd][aạ]o|c[oô]ng|ph[uú]c|nh[aâ]n|tr[ií]|t[aà]i|qu[aả]ng)\s{0,2}$/iu.test(
+        prefix
+      ) &&
+      !/^\s{0,2}(?:h[aạ]nh|t[ií]nh|ph[uú]c)(?![\p{L}\d])/iu.test(trailing)
+    ) {
+      return 'Germany';
+    }
+  }
+
+  if (/(?<![\p{L}\d])Úc(?![\p{L}\d])/u.test(title)) {
+    return 'Australia';
+  }
+
+  return undefined;
+}
+
+function extractOrderedMatchedTags(
+  title: string,
+  rules: ReadonlyArray<readonly [RegExp, string]>,
+  maxItems = 6
+): string | undefined {
+  const hits: Array<{ index: number; label: string }> = [];
+  const seen = new Set<string>();
+  for (const [pattern, label] of rules) {
+    if (seen.has(label)) continue;
+    const m = title.match(pattern);
+    if (m) {
+      seen.add(label);
+      hits.push({ index: m.index ?? 0, label });
+    }
+  }
+  if (hits.length === 0) return undefined;
+  hits.sort((a, b) => a.index - b.index);
+  return hits
+    .slice(0, maxItems)
+    .map(h => h.label)
+    .join(', ');
+}
+
+function formatBoundedVolumeOrWeight(rawNum: string, rawUnit: string): string | undefined {
+  const unitLower = rawUnit.toLowerCase();
+  const val = parseBoundedNumber(rawNum, 0.1, 10_000);
+  if (val === undefined) return undefined;
+  const normalizedNum = formatNormalizedDecimal(rawNum);
+  if (unitLower === 'ml') {
+    return val >= 1 && val <= 10_000 ? `${normalizedNum}ml` : undefined;
+  }
+  if (unitLower === 'g' || unitLower === 'gr' || unitLower === 'gram' || unitLower === 'grams') {
+    return val >= 0.1 && val <= 10_000 ? `${normalizedNum}g` : undefined;
+  }
+  if (
+    unitLower === 'l' ||
+    unitLower === 'lít' ||
+    unitLower === 'lit' ||
+    unitLower === 'liter' ||
+    unitLower === 'liters' ||
+    unitLower === 'litre' ||
+    unitLower === 'litres'
+  ) {
+    return val >= 0.1 && val <= 20 ? `${normalizedNum}L` : undefined;
+  }
+  if (unitLower === 'kg') {
+    return val >= 0.1 && val <= 50 ? `${normalizedNum}kg` : undefined;
+  }
+  return undefined;
+}
+
+const COSMETICS_PRODUCT_FORM_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:kem\s{1,2}ch[oố]ng\s{1,2}n[aắ]ng|s[uữ]a\s{1,2}ch[oố]ng\s{1,2}n[aắ]ng|gel\s{1,2}ch[oố]ng\s{1,2}n[aắ]ng|x[iị]t\s{1,2}ch[oố]ng\s{1,2}n[aắ]ng|ch[oố]ng\s{1,2}n[aắ]ng|sunscreen|sunblock|sun\s{1,2}(?:cream|fluid|milk|gel))(?![\p{L}\d])/iu,
+    'sunscreen',
+  ],
+  [
+    /(?<![\p{L}\d])(?:n[uư][oơớ]c\s{1,2}t[aẩ]y\s{1,2}trang|d[aầ]u\s{1,2}t[aẩ]y\s{1,2}trang|s[aá]p\s{1,2}t[aẩ]y\s{1,2}trang|t[aẩ]y\s{1,2}trang|micellar\s{1,2}water|cleansing\s{1,2}(?:water|oil|balm)|makeup\s{1,2}remover)(?![\p{L}\d])/iu,
+    'micellar_water',
+  ],
+  [
+    /(?<![\p{L}\d])(?:t[aẩ]y\s{1,2}t[eế]\s{1,2}b[aà]o\s{1,2}ch[eế]t|t[aẩ]y\s{1,2}da\s{1,2}ch[eế]t|exfoliating\s{1,2}scrub|(?:body|face|facial)\s{1,2}scrub|scrub)(?![\p{L}\d])/iu,
+    'scrub',
+  ],
+  [
+    /(?<![\p{L}\d])(?:s[uữ]a\s{1,2}t[aắ]m|gel\s{1,2}t[aắ]m|gel\s{1,2}r[uử]a\s{1,2}m[aặ]t|body\s{1,2}wash|shower\s{1,2}gel)(?![\p{L}\d])/iu,
+    'wash',
+  ],
+  [
+    /(?<![\p{L}\d])(?:s[uữ]a\s{1,2}r[uử]a\s{1,2}m[aặ]t|b[oọ]t\s{1,2}r[uử]a\s{1,2}m[aặ]t|(?:facial|foaming)\s{1,2}cleanser|cleansing\s{1,2}foam|face\s{1,2}wash|cleanser)(?![\p{L}\d])/iu,
+    'cleanser',
+  ],
+  [
+    /(?<![\p{L}\d])(?:m[aặ]t\s{1,2}n[aạ]|sleeping\s{1,2}mask|clay\s{1,2}mask|sheet\s{1,2}mask|mask)(?![\p{L}\d])/iu,
+    'mask',
+  ],
+  [
+    /(?<![\p{L}\d])(?:n[uư][oơớ]c\s{1,2}hoa\s{1,2}h[oồ]ng|n[uư][oơớ]c\s{1,2}c[aâ]n\s{1,2}b[aằ]ng|toner)(?![\p{L}\d])/iu,
+    'toner',
+  ],
+  [/(?<![\p{L}\d])(?:tinh\s{1,2}ch[aấ]t|serum|ampoule|essence)(?![\p{L}\d])/iu, 'serum'],
+  [
+    /(?<![\p{L}\d])(?:s[uữ]a\s{1,2}d[uư][oỡ]ng|d[uư][oỡ]ng\s{1,2}th[eể]|body\s{1,2}lotion|lotion|emulsion)(?![\p{L}\d])/iu,
+    'lotion',
+  ],
+  [
+    /(?<![\p{L}\d])(?:s[aá]p\s{1,2}d[uư][oỡ]ng|son\s{1,2}d[uư][oỡ]ng|lip\s{1,2}balm|balm)(?![\p{L}\d])/iu,
+    'balm',
+  ],
+  [
+    /(?<![\p{L}\d])(?:kem\s{1,2}d[uư][oỡ]ng|kem\s{1,2}m[aắ]t|kem\s{1,2}tr[iị]\s{1,2}m[uụ]n|moisturizer|cream)(?![\p{L}\d])/iu,
+    'cream',
+  ],
+  [/(?<![\p{L}\d])(?:gel\s{1,2}d[uư][oỡ]ng|gel)(?![\p{L}\d])/iu, 'gel'],
+  [/(?<![\p{L}\d])baume(?![\p{L}\d])/iu, 'balm'],
+];
+
+const COSMETICS_SKIN_TYPE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:da\s{1,2}d[aầ]u\s{1,2}m[uụ]n|da\s{1,2}nh[oờ]n\s{1,2}m[uụ]n|da\s{1,2}m[uụ]n|oily\s{1,2}(?:&\s{1,2}|and\s{1,2})?acne[\s-]?prone|acne[\s-]?prone\s{1,2}skin)(?![\p{L}\d])/iu,
+    'da_dau_mun',
+  ],
+  [
+    /(?<![\p{L}\d])(?:da\s{1,2}h[oỗ]n\s{1,2}h[oợ]p|combination\s{1,2}skin)(?![\p{L}\d])/iu,
+    'da_hon_hop',
+  ],
+  [
+    /(?<![\p{L}\d])(?:da\s{1,2}nh[aạ]y\s{1,2}c[aả]m|sensitive\s{1,2}skin)(?![\p{L}\d])/iu,
+    'da_nhay_cam',
+  ],
+  [/(?<![\p{L}\d])(?:da\s{1,2}kh[oô]|dry\s{1,2}skin)(?![\p{L}\d])/iu, 'da_kho'],
+  [/(?<![\p{L}\d])(?:da\s{1,2}d[aầ]u|da\s{1,2}nh[oờ]n|oily\s{1,2}skin)(?![\p{L}\d])/iu, 'da_dau'],
+  [/(?<![\p{L}\d])(?:da\s{1,2}th[uư][oơờ]ng|normal\s{1,2}skin)(?![\p{L}\d])/iu, 'da_thuong'],
+  [
+    /(?<![\p{L}\d])(?:m[oọ]i\s{1,2}lo[aạ]i\s{1,2}da|t[aấ]t\s{1,2}c[aả]\s{1,2}lo[aạ]i\s{1,2}da|all\s{1,2}skin\s{1,2}types?)(?![\p{L}\d])/iu,
+    'moi_loai_da',
+  ],
+];
+
+const COSMETICS_ACTIVE_INGREDIENT_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:vitamin\s{0,2}b5|provitamin\s{0,2}b5|d-?panthenol|panthenol|b5)(?![\p{L}\d])/iu,
+    'Vitamin B5',
+  ],
+  [/(?<![\p{L}\d])(?:niacinamide|vitamin\s{0,2}b3|b3)(?![\p{L}\d])/iu, 'Niacinamide'],
+  [/(?<![\p{L}\d])hyaluronic\s{1,2}acid(?![\p{L}\d])/iu, 'Hyaluronic Acid'],
+  [/(?<![\p{L}\d])HA(?![\p{L}\d])/u, 'Hyaluronic Acid'],
+  [/(?<![\p{L}\d])(?:vitamin\s{0,2}c|vit\s{0,2}c|ascorbic\s{1,2}acid)(?![\p{L}\d])/iu, 'Vitamin C'],
+  [/(?<![\p{L}\d])retinol(?![\p{L}\d])/iu, 'Retinol'],
+  [/(?<![\p{L}\d])tretinoin(?![\p{L}\d])/iu, 'Tretinoin'],
+  [/(?<![\p{L}\d])bakuchiol(?![\p{L}\d])/iu, 'Bakuchiol'],
+  [/(?<![\p{L}\d])(?:bha|salicylic\s{1,2}acid)(?![\p{L}\d])/iu, 'BHA'],
+  [/(?<![\p{L}\d])(?:aha|glycolic\s{1,2}acid|lactic\s{1,2}acid)(?![\p{L}\d])/iu, 'AHA'],
+  [/(?<![\p{L}\d])PHA(?![\p{L}\d])/u, 'PHA'],
+  [/(?<![\p{L}\d])azelaic\s{1,2}acid(?![\p{L}\d])/iu, 'Azelaic Acid'],
+  [/(?<![\p{L}\d])tranexamic\s{1,2}acid(?![\p{L}\d])/iu, 'Tranexamic Acid'],
+  [/(?<![\p{L}\d])(?:alpha[\s-]+)?arbutin(?![\p{L}\d])/iu, 'Alpha Arbutin'],
+  [/(?<![\p{L}\d])ceramides?(?![\p{L}\d])/iu, 'Ceramide'],
+  [/(?<![\p{L}\d])peptides?(?![\p{L}\d])/iu, 'Peptide'],
+  [
+    /(?<![\p{L}\d])(?:centella(?:\s{1,2}asiatica)?|rau\s{1,2}m[aá]|madecassoside)(?![\p{L}\d])/iu,
+    'Centella Asiatica',
+  ],
+  [/(?<![\p{L}\d])zinc\s{1,2}pca(?![\p{L}\d])/iu, 'Zinc PCA'],
+  [/(?<![\p{L}\d])zinc(?!\s{1,2}pca(?![\p{L}\d]))(?![\p{L}\d])/iu, 'Zinc'],
+  [/(?<![\p{L}\d])benzoyl\s{1,2}peroxide(?![\p{L}\d])/iu, 'Benzoyl Peroxide'],
+  [/(?<![\p{L}\d])(?:tea\s{1,2}tree|tr[aà]m\s{1,2}tr[aà])(?![\p{L}\d])/iu, 'Tea Tree'],
+  [/(?<![\p{L}\d])collagen(?![\p{L}\d])/iu, 'Collagen'],
+  [/(?<![\p{L}\d])squalane(?![\p{L}\d])/iu, 'Squalane'],
+  [/(?<![\p{L}\d])vitamin\s{0,2}e(?![\p{L}\d])/iu, 'Vitamin E'],
+];
+
+function extractCosmeticsCustomFields(title: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+  const ownTitle = stripConsumableGiftClauses(title);
+  if (!ownTitle) return fields;
+
+  const productForm = matchFirstRule(ownTitle, COSMETICS_PRODUCT_FORM_RULES);
+  if (productForm) fields.product_form = productForm;
+
+  const volMatch = ownTitle.match(
+    /(?<![\p{L}\d.])(\d{1,4}(?:[.,]\d{1,2})?)\s{0,2}(ml|gr|gram|grams|g|l[ií]t|liters?|litres?|l|kg)(?![\p{L}\d])/iu
+  );
+  if (volMatch?.[1] && volMatch[2]) {
+    const formatted = formatBoundedVolumeOrWeight(volMatch[1], volMatch[2]);
+    if (formatted) fields.volume_ml_g = formatted;
+  }
+
+  const skinType = matchFirstRule(ownTitle, COSMETICS_SKIN_TYPE_RULES);
+  if (skinType) fields.skin_type = skinType;
+
+  const spfMatch = ownTitle.match(
+    /(?<![\p{L}\d])spf\s{0,2}[:=]?\s{0,2}(\d{1,3})(\+)?(?![\p{L}\d])/iu
+  );
+  const paMatch = ownTitle.match(/(?<![\p{L}\d])pa\s{0,2}(\+{1,4})(?![\p{L}\d+])/iu);
+  const spfParts: string[] = [];
+  if (spfMatch?.[1]) {
+    const spfVal = Number.parseInt(spfMatch[1], 10);
+    if (Number.isInteger(spfVal) && spfVal >= 10 && spfVal <= 100) {
+      spfParts.push(`SPF ${spfVal}${spfMatch[2] ? '+' : ''}`);
+    }
+  }
+  if (paMatch?.[1]) {
+    spfParts.push(`PA${paMatch[1]}`);
+  }
+  if (spfParts.length > 0) {
+    fields.spf_pa = spfParts.join(' ');
+  }
+
+  const actives = extractOrderedMatchedTags(ownTitle, COSMETICS_ACTIVE_INGREDIENT_RULES);
+  if (actives) fields.active_ingredients = actives;
+
+  const originCountry = extractConsumableOriginCountry(ownTitle);
+  if (originCountry) fields.origin_country = originCountry;
+
+  return fields;
+}
+
+const MOTHER_BABY_PRODUCT_TYPE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:ti\s{1,2}gi[aả]|ty\s{1,2}gi[aả]|n[uú]m\s{1,2}ti|n[uú]m\s{1,2}ty|pacifier|teat|soother)(?![\p{L}\d])/iu,
+    'pacifier_teat',
+  ],
+  [
+    /(?<![\p{L}\d])(?:b[iì]nh\s{1,2}s[uữ]a|b[iì]nh\s{1,2}t[aậ]p\s{1,2}u[oố]ng|feeding\s{1,2}bottle|baby\s{1,2}bottle)(?![\p{L}\d])/iu,
+    'feeding_bottle',
+  ],
+  [
+    /(?<![\p{L}\d])(?:s[uữ]a\s{1,2}b[oộ]t\s{1,2}pha\s{1,2}s[aẵ]n|s[uữ]a\s{1,2}pha\s{1,2}s[aẵ]n|s[uữ]a\s{1,2}n[uư][oơớ]c|ready[\s-]+to[\s-]+feed|liquid\s{1,2}milk)(?![\p{L}\d])/iu,
+    'liquid_milk',
+  ],
+  [
+    /(?<![\p{L}\d])(?:s[uữ]a\s{1,2}b[oộ]t|s[uữ]a\s{1,2}c[oô]ng\s{1,2}th[uứ]c|s[uữ]a\s{1,2}non|s[uữ]a\s{1,2}b[aầ]u|infant\s{1,2}formula|formula\s{1,2}milk)(?![\p{L}\d])/iu,
+    'formula_milk',
+  ],
+  [
+    /(?<![\p{L}\d])(?:t[aã]\s{1,2}d[aá]n|t[aã]\s{1,2}qu[aầ]n|b[iỉ]m\s{1,2}d[aá]n|b[iỉ]m\s{1,2}qu[aầ]n|t[aã]\s{1,2}b[iỉ]m|mi[eế]ng\s{1,2}l[oó]t\s{1,2}s[oơ]\s{1,2}sinh|t[aã]\s{1,2}l[oó]t|b[iỉ]m|tã|diapers?|nappies|nappy)(?![\p{L}\d])/iu,
+    'diaper',
+  ],
+  [
+    /(?<![\p{L}\d])(?:b[oộ]t\s{1,2}[aă]n\s{1,2}d[aặ]m|ch[aá]o\s{1,2}[aă]n\s{1,2}d[aặ]m|b[aá]nh\s{1,2}[aă]n\s{1,2}d[aặ]m|th[uự]c\s{1,2}ph[aẩ]m\s{1,2}[aă]n\s{1,2}d[aặ]m|[aă]n\s{1,2}d[aặ]m|baby\s{1,2}food|baby\s{1,2}cereal|puree)(?![\p{L}\d])/iu,
+    'baby_food',
+  ],
+];
+
+function extractMotherBabyAgeRangeMonths(title: string): string | undefined {
+  const monthRange = title.match(
+    /(?<![\p{L}\d.])(\d{1,2})\s{0,2}(?:-|đ[eế]n|to)\s{0,2}(\d{1,3})\s{0,2}(?:th[aá]ng|months?|m)(?![\p{L}\d])/iu
+  );
+  if (monthRange?.[1] && monthRange[2]) {
+    const start = Number.parseInt(monthRange[1], 10);
+    const end = Number.parseInt(monthRange[2], 10);
+    if (
+      Number.isInteger(start) &&
+      Number.isInteger(end) &&
+      start >= 0 &&
+      start < end &&
+      end <= 120
+    ) {
+      return `${start}-${end}`;
+    }
+  }
+
+  const monthPlus =
+    title.match(/(?<![\p{L}\d.])(\d{1,2})\s{0,2}\+\s{0,2}(?:th[aá]ng|months?|m)(?![\p{L}\d])/iu) ??
+    title.match(/(?<![\p{L}\d.])(\d{1,2})\s{0,2}(?:th[aá]ng|months?)\s{0,2}\+(?![\p{L}\d])/iu) ??
+    title.match(
+      /(?<![\p{L}\d])(?:t[uừ]|tr[eê]n)\s{1,2}(\d{1,2})\s{0,2}(?:th[aá]ng|months?)(?![\p{L}\d])/iu
+    );
+  if (monthPlus?.[1]) {
+    const n = Number.parseInt(monthPlus[1], 10);
+    if (Number.isInteger(n) && n >= 0 && n <= 120) {
+      return `${n}+`;
+    }
+  }
+
+  const yearRange = title.match(
+    /(?<![\p{L}\d.])(\d{1,2})\s{0,2}(?:-|đ[eế]n|to)\s{0,2}(\d{1,2})\s{0,2}(?:tu[oổ]i|years?|yrs?)(?![\p{L}\d])/iu
+  );
+  if (yearRange?.[1] && yearRange[2]) {
+    const start = Number.parseInt(yearRange[1], 10);
+    const end = Number.parseInt(yearRange[2], 10);
+    if (
+      Number.isInteger(start) &&
+      Number.isInteger(end) &&
+      start >= 1 &&
+      start < end &&
+      end <= 15
+    ) {
+      return `${start * 12}-${end * 12}`;
+    }
+  }
+
+  const yearPlus =
+    title.match(/(?<![\p{L}\d.])(\d{1,2})\s{0,2}\+\s{0,2}(?:tu[oổ]i|years?|yrs?)(?![\p{L}\d])/iu) ??
+    title.match(
+      /(?<![\p{L}\d])(?:t[uừ]|tr[eê]n)\s{1,2}(\d{1,2})\s{0,2}(?:tu[oổ]i|years?|yrs?)(?![\p{L}\d])/iu
+    );
+  if (yearPlus?.[1]) {
+    const n = Number.parseInt(yearPlus[1], 10);
+    if (Number.isInteger(n) && n >= 1 && n <= 15) {
+      return `${n * 12}+`;
+    }
+  }
+
+  const contextualSingle = title.match(
+    /(?<![\p{L}\d])(?:cho\s{1,2}b[eé]|tr[eẻ]|b[eé])\s{1,2}(\d{1,2})\s{0,2}(?:th[aá]ng|months?)(?![\p{L}\d])/iu
+  );
+  if (contextualSingle?.[1]) {
+    const n = Number.parseInt(contextualSingle[1], 10);
+    if (Number.isInteger(n) && n >= 0 && n <= 72) {
+      return `${n} tháng`;
+    }
+  }
+
+  return undefined;
+}
+
+function extractMotherBabyCustomFields(title: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+  const ownTitle = stripConsumableGiftClauses(title);
+  if (!ownTitle) return fields;
+
+  const productType = matchFirstRule(ownTitle, MOTHER_BABY_PRODUCT_TYPE_RULES);
+  if (productType) fields.product_type = productType;
+
+  if (productType !== 'diaper') {
+    const stageMatch = ownTitle.match(
+      /(?<![\p{L}\d])(s[oố]|stage|step)\s{0,2}([0-5])(?![\p{L}\d])/iu
+    );
+    if (stageMatch?.[1] && stageMatch[2]) {
+      const start = stageMatch.index ?? 0;
+      const prefix = ownTitle.slice(Math.max(0, start - 16), start);
+      if (!/(?:h[oộ]p|lon|g[oó]i|b[iị]ch|t[uú]i|th[uù]ng|size|c[oỡ])\s{0,2}$/iu.test(prefix)) {
+        const labelPrefix =
+          stageMatch[1].toLowerCase().startsWith('s') &&
+          !stageMatch[1].toLowerCase().startsWith('st')
+            ? 'Số'
+            : 'Stage';
+        fields.formula_stage = `${labelPrefix} ${stageMatch[2]}`;
+      }
+    }
+  }
+
+  const ageRange = extractMotherBabyAgeRangeMonths(ownTitle);
+  if (ageRange) fields.age_range_months = ageRange;
+
+  const sizeMatch = ownTitle.match(
+    /(?<![\p{L}\d])(?:size|c[oỡ])\s{0,2}[:=]?\s{0,2}(nb|xxxl|xxl|3xl|2xl|xl|xs|s|m|l)(?![\p{L}\d])/iu
+  );
+  if (sizeMatch?.[1]) {
+    fields.weight_or_size = `Size ${sizeMatch[1].toUpperCase()}`;
+  }
+
+  const isDiaper = productType === 'diaper';
+  if (isDiaper) {
+    const diaperCountMatch = ownTitle.match(
+      /(?<![\p{L}\d.])(\d{1,3})\s{0,2}(?:mi[eế]ng|pcs?|pieces?)(?![\p{L}\d])/iu
+    );
+    if (diaperCountMatch?.[1]) {
+      const count = Number.parseInt(diaperCountMatch[1], 10);
+      if (Number.isInteger(count) && count >= 1 && count <= 500) {
+        fields.diaper_count = count;
+      }
+    } else {
+      const shorthandMatch = ownTitle.match(
+        /(?<![\p{L}\d])(NB|XXXL|XXL|3XL|2XL|XL|S|M|L)\s{0,1}(\d{2,3})(?![\p{L}\d])/u
+      );
+      if (shorthandMatch?.[1] && shorthandMatch[2]) {
+        const count = Number.parseInt(shorthandMatch[2], 10);
+        if (Number.isInteger(count) && count >= 10 && count <= 300) {
+          if (!fields.weight_or_size) {
+            fields.weight_or_size = `Size ${shorthandMatch[1]}`;
+          }
+          fields.diaper_count = count;
+        }
+      }
+    }
+  }
+
+  if (!fields.weight_or_size) {
+    for (const m of ownTitle.matchAll(
+      /(?<![\p{L}\d.])(\d{1,4}(?:[.,]\d{1,2})?)\s{0,2}(ml|gr|gram|grams|g|l[ií]t|liters?|litres?|l|kg)(?![\p{L}\d])/giu
+    )) {
+      const start = m.index ?? 0;
+      const end = start + m[0].length;
+      const prefix = ownTitle.slice(Math.max(0, start - 16), start);
+      const trailing = ownTitle.slice(end, end + 8);
+      if (
+        /(?:\d\s{0,2}[-~]\s{0,2}|(?:d[uư][oơớ]i|tr[eê]n|t[uừ]|cho\s{1,2}b[eé])\s{0,2})$/iu.test(
+          prefix
+        ) ||
+        /^\s{0,2}[-~]\s{0,2}\d/iu.test(trailing)
+      ) {
+        continue;
+      }
+      const formatted = formatBoundedVolumeOrWeight(m[1]!, m[2]!);
+      if (formatted) {
+        fields.weight_or_size = formatted;
+        break;
+      }
+    }
+  }
+
+  const originCountry = extractConsumableOriginCountry(ownTitle);
+  if (originCountry) fields.origin_country = originCountry;
+
+  return fields;
+}
+
+const SUPPLEMENTS_DOSAGE_FORM_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:vi[eê]n\s{1,2}s[uủ]i|c\s{1,2}s[uủ]i|effervescent|fizz)(?![\p{L}\d])/iu,
+    'effervescent',
+  ],
+  [
+    /(?<![\p{L}\d])(?:vi[eê]n\s{1,2}nang\s{1,2}m[eề]m|nang\s{1,2}m[eề]m|softgels?)(?![\p{L}\d])/iu,
+    'softgel',
+  ],
+  [/(?<![\p{L}\d])(?:vi[eê]n\s{1,2}nang|capsules?|veggie\s{1,2}caps?)(?![\p{L}\d])/iu, 'capsule'],
+  [
+    /(?<![\p{L}\d])(?:vi[eê]n\s{1,2}n[eé]n|vi[eê]n\s{1,2}nhai|vi[eê]n\s{1,2}ng[aậ]m|tablets?|caplets?|chewables?)(?![\p{L}\d])/iu,
+    'tablet',
+  ],
+  [
+    /(?<![\p{L}\d])(?:k[eẹ]o\s{1,2}d[eẻ]o|vi[eê]n\s{1,2}d[eẻ]o|gumm(?:y|ies))(?![\p{L}\d])/iu,
+    'gummy',
+  ],
+  [
+    /(?<![\p{L}\d])(?:nh[oỏ]\s{1,2}gi[oọ]t|d[aạ]ng\s{1,2}gi[oọ]t|oral\s{1,2}drops|drops)(?![\p{L}\d])/iu,
+    'drops',
+  ],
+  [
+    /(?<![\p{L}\d])(?:d[aạ]ng\s{1,2}x[iị]t|x[iị]t\s{1,2}d[uư][oơớ]i\s{1,2}l[uư][oơỡ]i|oral\s{1,2}spray|spray)(?![\p{L}\d])/iu,
+    'spray',
+  ],
+  [
+    /(?<![\p{L}\d])(?:d[aạ]ng\s{1,2}b[oộ]t|b[oộ]t\s{1,2}pha|b[oộ]t\s{1,2}u[oố]ng|c[oố]m\s{1,2}pha|powder)(?![\p{L}\d])/iu,
+    'powder',
+  ],
+  [
+    /(?<![\p{L}\d])(?:d[aạ]ng\s{1,2}l[oỏ]ng|d[aạ]ng\s{1,2}n[uư][oơớ]c|d[aạ]ng\s{1,2}[oố]ng|n[uư][oơớ]c\s{1,2}u[oố]ng|siro|si-?r[oô]|syrup|liquid)(?![\p{L}\d])/iu,
+    'liquid',
+  ],
+];
+
+const SUPPLEMENTS_KEY_ACTIVE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])(?:omega[\s-]*3|fish\s{1,2}oil|d[aầ]u\s{1,2}c[aá])(?![\p{L}\d])/iu, 'Omega 3'],
+  [/(?<![\p{L}\d])dha(?![\p{L}\d])/iu, 'DHA'],
+  [/(?<![\p{L}\d])epa(?![\p{L}\d])/iu, 'EPA'],
+  [/(?<![\p{L}\d])collagen(?![\p{L}\d])/iu, 'Collagen'],
+  [/(?<![\p{L}\d])(?:vitamin\s{0,2}d3|d3)(?![\p{L}\d])/iu, 'Vitamin D3'],
+  [/(?<![\p{L}\d])(?:vitamin\s{0,2}k2|k2|mk[\s-]?7)(?![\p{L}\d])/iu, 'Vitamin K2'],
+  [/(?<![\p{L}\d])(?:vitamin\s{0,2}c|vit\s{0,2}c)(?![\p{L}\d])/iu, 'Vitamin C'],
+  [/(?<![\p{L}\d])vitamin\s{0,2}e(?![\p{L}\d])/iu, 'Vitamin E'],
+  [/(?<![\p{L}\d])vitamin\s{0,2}b12(?![\p{L}\d])/iu, 'Vitamin B12'],
+  [/(?<![\p{L}\d])vitamin\s{0,2}b6(?![\p{L}\d])/iu, 'Vitamin B6'],
+  [/(?<![\p{L}\d])vitamin\s{0,2}b1(?![\p{L}\d])/iu, 'Vitamin B1'],
+  [
+    /(?<![\p{L}\d])(?:vitamin\s{0,2}nh[oó]m\s{1,2}b|vitamin\s{0,2}b[\s-]?complex|b[\s-]?complex)(?![\p{L}\d])/iu,
+    'Vitamin B-Complex',
+  ],
+  [/(?<![\p{L}\d])vitamin\s{0,2}a(?![\p{L}\d])/iu, 'Vitamin A'],
+  [
+    /(?<![\p{L}\d])(?:multivitamins?|vitamin\s{1,2}t[oổ]ng\s{1,2}h[oợ]p)(?![\p{L}\d])/iu,
+    'Multivitamin',
+  ],
+  [/(?<![\p{L}\d])(?:canxi|calcium)(?![\p{L}\d])/iu, 'Calcium'],
+  [/(?<![\p{L}\d])(?:s[aắ]t|iron)(?![\p{L}\d])/iu, 'Iron'],
+  [/(?<![\p{L}\d])(?:kẽm|zinc)(?![\p{L}\d])/iu, 'Zinc'],
+  [/(?<![\p{L}\d])(?:magie|magnesium)(?![\p{L}\d])/iu, 'Magnesium'],
+  [/(?<![\p{L}\d])glucosamine(?![\p{L}\d])/iu, 'Glucosamine'],
+  [/(?<![\p{L}\d])chondroitin(?![\p{L}\d])/iu, 'Chondroitin'],
+  [/(?<![\p{L}\d])msm(?![\p{L}\d])/iu, 'MSM'],
+  [
+    /(?<![\p{L}\d])(?:probiotics?|men\s{1,2}vi\s{1,2}sinh|l[oợ]i\s{1,2}khu[aẩ]n|lactobacillus)(?![\p{L}\d])/iu,
+    'Probiotics',
+  ],
+  [/(?<![\p{L}\d])(?:coq10|coenzyme\s{1,2}q10)(?![\p{L}\d])/iu, 'CoQ10'],
+  [/(?<![\p{L}\d])lutein(?![\p{L}\d])/iu, 'Lutein'],
+  [/(?<![\p{L}\d])astaxanthin(?![\p{L}\d])/iu, 'Astaxanthin'],
+  [
+    /(?<![\p{L}\d])(?:ginkgo(?:\s{1,2}biloba)?|b[aạ]ch\s{1,2}qu[aả])(?![\p{L}\d])/iu,
+    'Ginkgo Biloba',
+  ],
+  [/(?<![\p{L}\d])(?:curcumin|tinh\s{1,2}b[oộ]t\s{1,2}ngh[eệ])(?![\p{L}\d])/iu, 'Curcumin'],
+  [/(?<![\p{L}\d])(?:spirulina|t[aả]o\s{1,2}xo[aắ]n)(?![\p{L}\d])/iu, 'Spirulina'],
+  [/(?<![\p{L}\d])melatonin(?![\p{L}\d])/iu, 'Melatonin'],
+  [/(?<![\p{L}\d])biotin(?![\p{L}\d])/iu, 'Biotin'],
+  [/(?<![\p{L}\d])glutathione(?![\p{L}\d])/iu, 'Glutathione'],
+  [/(?<![\p{L}\d])whey\s{1,2}protein(?![\p{L}\d])/iu, 'Whey Protein'],
+  [/(?<![\p{L}\d])creatine(?![\p{L}\d])/iu, 'Creatine'],
+  [/(?<![\p{L}\d])(?:silymarin|milk\s{1,2}thistle|k[eế]\s{1,2}s[uữ]a)(?![\p{L}\d])/iu, 'Silymarin'],
+  [/(?<![\p{L}\d])(?:folic\s{1,2}acid|axit\s{1,2}folic|folate)(?![\p{L}\d])/iu, 'Folic Acid'],
+  [/(?<![\p{L}\d])taurine(?![\p{L}\d])/iu, 'Taurine'],
+  [/(?<![\p{L}\d])lysine(?![\p{L}\d])/iu, 'Lysine'],
+];
+
+const SUPPLEMENTS_TARGET_BENEFIT_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:x[uư][oơ]ng\s{1,2}kh[oớ]p|ch[aắ]c\s{1,2}x[uư][oơ]ng|b[oổ]\s{1,2}x[uư][oơ]ng|t[aă]ng\s{1,2}chi[eề]u\s{1,2}cao|ph[aá]t\s{1,2}tri[eể]n\s{1,2}chi[eề]u\s{1,2}cao|bone\s{1,2}(?:&\s{1,2}|and\s{1,2})?joint|joint\s{1,2}(?:support|health)|bone\s{1,2}health)(?![\p{L}\d])/iu,
+    'bone_joint',
+  ],
+  [
+    /(?<![\p{L}\d])(?:t[aă]ng\s{1,2}n[aă]ng\s{1,2}l[uư][oợ]ng|b[oổ]\s{1,2}sung\s{1,2}n[aă]ng\s{1,2}l[uư][oợ]ng|n[aă]ng\s{1,2}l[uư][oợ]ng|s[uứ]c\s{1,2}b[eề]n|gi[aả]m\s{1,2}m[eệ]t\s{1,2}m[oỏ]i|b[oồ]i\s{1,2}b[oổ]\s{1,2}c[oơ]\s{1,2}th[eể]|energy\s{1,2}(?:&\s{1,2}|and\s{1,2})?vitality|energy\s{1,2}support)(?![\p{L}\d])/iu,
+    'energy_vitality',
+  ],
+  [
+    /(?<![\p{L}\d])(?:t[aă]ng\s{1,2}(?:c[uư][oơờ]ng\s{1,2})?(?:s[uứ]c\s{1,2})?[đd][eề]\s{1,2}kh[aá]ng|mi[eễ]n\s{1,2}d[iị]ch|immune\s{1,2}(?:support|system)|immunity)(?![\p{L}\d])/iu,
+    'immunity',
+  ],
+  [
+    /(?<![\p{L}\d])(?:h[eệ]\s{1,2}ti[eê]u\s{1,2}h[oó]a|ti[eê]u\s{1,2}h[oó]a|[đd][uư][oơờ]ng\s{1,2}ru[oộ]t|[đd][aạ]i\s{1,2}tr[aà]ng|d[aạ]\s{1,2}d[aà]y|digestive|gut\s{1,2}health)(?![\p{L}\d])/iu,
+    'digestive_gut',
+  ],
+  [
+    /(?<![\p{L}\d])(?:ho[aạ]t\s{1,2}huy[eế]t\s{1,2}d[uư][oỡ]ng\s{1,2}n[aã]o|d[uư][oỡ]ng\s{1,2}n[aã]o|b[oổ]\s{1,2}n[aã]o|tr[ií]\s{1,2}n[aã]o|t[aă]ng\s{1,2}tr[ií]\s{1,2}nh[oớ]|ng[uủ]\s{1,2}ngon|gi[aấ]c\s{1,2}ng[uủ]|an\s{1,2}th[aầ]n|brain\s{1,2}(?:&\s{1,2}|and\s{1,2})?sleep|memory\s{1,2}support|sleep\s{1,2}support)(?![\p{L}\d])/iu,
+    'brain_sleep',
+  ],
+  [
+    /(?<![\p{L}\d])(?:tim\s{1,2}m[aạ]ch|b[oổ]\s{1,2}tim|th[iị]\s{1,2}l[uự]c|b[oổ]\s{1,2}m[aắ]t|s[aá]ng\s{1,2}m[aắ]t|heart\s{1,2}(?:&\s{1,2}|and\s{1,2})?eye|heart\s{1,2}health|cardiovascular|eye\s{1,2}health|vision\s{1,2}support)(?![\p{L}\d])/iu,
+    'heart_eye',
+  ],
+  [
+    /(?<![\p{L}\d])(?:n[oộ]i\s{1,2}ti[eế]t(?:\s{1,2}t[oố])?|s[uứ]c\s{1,2}kh[oỏ]e\s{1,2}ph[uụ]\s{1,2}n[uữ]|ti[eề]n\s{1,2}m[aã]n\s{1,2}kinh|m[eẹ]\s{1,2}b[aầ]u|thai\s{1,2}k[yỳ]|women'?s\s{1,2}health|prenatal|hormone\s{1,2}balance)(?![\p{L}\d])/iu,
+    'women_hormone',
+  ],
+  [
+    /(?<![\p{L}\d])(?:b[oổ]\s{1,2}gan|gi[aả]i\s{1,2}[đd][oộ]c\s{1,2}gan|h[oỗ]\s{1,2}tr[oợ]\s{1,2}gan|m[aá]t\s{1,2}gan|ch[uứ]c\s{1,2}n[aă]ng\s{1,2}gan|liver\s{1,2}(?:support|detox|health))(?![\p{L}\d])/iu,
+    'liver',
+  ],
+  [
+    /(?<![\p{L}\d])(?:[đd][eẹ]p\s{1,2}da|l[aà]m\s{1,2}[đd][eẹ]p|s[aá]ng\s{1,2}da|tr[aắ]ng\s{1,2}da|ch[oố]ng\s{1,2}l[aã]o\s{1,2}h[oó]a|ng[aă]n\s{1,2}r[uụ]ng\s{1,2}t[oó]c|skin\s{1,2}beauty|anti[\s-]aging)(?![\p{L}\d])/iu,
+    'skin_beauty',
+  ],
+];
+
+function extractSupplementsServingSize(title: string): string | undefined {
+  const dailyRateMatch = title.match(
+    /(?<![\p{L}\d])(\d{1,2})\s{0,2}(vi[eê]n|gi[oọ]t|g[oó]i|[oố]ng|ml|mu[oỗ]ng|th[iì]a|nh[aá]t|capsules?|tablets?|softgels?|gummies|drops?|scoops?)\s{0,2}(?:\/\s{0,2}(?:ng[aà]y|day)|(?:m[oỗ]i|per)\s{1,2}(?:ng[aà]y|day)|daily)(?![\p{L}\d])/iu
+  );
+  if (dailyRateMatch?.[1] && dailyRateMatch[2]) {
+    const n = Number.parseInt(dailyRateMatch[1], 10);
+    if (Number.isInteger(n) && n >= 1 && n <= 20) {
+      const unitLower = dailyRateMatch[2].toLowerCase();
+      const isEnglish = /^(?:capsules?|tablets?|softgels?|gummies|drops?|scoops?)$/.test(unitLower);
+      return isEnglish ? `${n} ${unitLower} daily` : `${n} ${unitLower}/ngày`;
+    }
+  }
+
+  const prefixMatch = title.match(
+    /(?<![\p{L}\d])(?:ng[aà]y(?:\s{1,2}u[oố]ng)?|m[oỗ]i\s{1,2}ng[aà]y(?:\s{1,2}u[oố]ng)?|li[eề]u\s{1,2}d[uù]ng|serving\s{1,2}size)\s{0,2}[:=-]?\s{0,2}(\d{1,2})\s{0,2}(vi[eê]n|gi[oọ]t|g[oó]i|[oố]ng|ml|mu[oỗ]ng|th[iì]a|nh[aá]t|capsules?|tablets?|softgels?|gummies|drops?|scoops?)(?![\p{L}\d])/iu
+  );
+  if (prefixMatch?.[1] && prefixMatch[2]) {
+    const n = Number.parseInt(prefixMatch[1], 10);
+    if (Number.isInteger(n) && n >= 1 && n <= 20) {
+      const unitLower = prefixMatch[2].toLowerCase();
+      const isEnglish = /^(?:capsules?|tablets?|softgels?|gummies|drops?|scoops?)$/.test(unitLower);
+      return isEnglish ? `${n} ${unitLower} daily` : `${n} ${unitLower}/ngày`;
+    }
+  }
+
+  const perDoseMatch = title.match(
+    /(?<![\p{L}\d])(\d{1,2})\s{0,2}(vi[eê]n|gi[oọ]t|g[oó]i|[oố]ng|ml|mu[oỗ]ng|th[iì]a|nh[aá]t|capsules?|tablets?|softgels?|gummies|drops?|scoops?)\s{0,2}\/\s{0,2}(?:l[aầ]n|dose)(?![\p{L}\d])/iu
+  );
+  if (perDoseMatch?.[1] && perDoseMatch[2]) {
+    const n = Number.parseInt(perDoseMatch[1], 10);
+    if (Number.isInteger(n) && n >= 1 && n <= 20) {
+      const unitLower = perDoseMatch[2].toLowerCase();
+      return `${n} ${unitLower}/lần`;
+    }
+  }
+
+  return undefined;
+}
+
+function extractSupplementsCustomFields(title: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+  const ownTitle = stripConsumableGiftClauses(title);
+  if (!ownTitle) return fields;
+
+  const dosageForm = matchFirstRule(ownTitle, SUPPLEMENTS_DOSAGE_FORM_RULES);
+  if (dosageForm) fields.dosage_form = dosageForm;
+
+  const servingSize = extractSupplementsServingSize(ownTitle);
+  if (servingSize) fields.serving_size = servingSize;
+
+  const keyActives = extractOrderedMatchedTags(ownTitle, SUPPLEMENTS_KEY_ACTIVE_RULES);
+  if (keyActives) fields.key_actives = keyActives;
+
+  const targetBenefit = matchFirstRule(ownTitle, SUPPLEMENTS_TARGET_BENEFIT_RULES);
+  if (targetBenefit) fields.target_benefit = targetBenefit;
+
+  const originCountry = extractConsumableOriginCountry(ownTitle);
+  if (originCountry) fields.origin_country = originCountry;
+
+  return fields;
+}
+
+const CONSUMABLE_CUSTOM_FIELD_EXTRACTORS: Readonly<
+  Record<string, (title: string) => ServiceCustomFields>
+> = {
+  cosmetics: extractCosmeticsCustomFields,
+  'mother-baby': extractMotherBabyCustomFields,
+  supplements: extractSupplementsCustomFields,
+};
+
+/**
+ * Extracts deterministic title-based `custom_fields` for Wave E3 consumable
+ * categories (`cosmetics`, `mother-baby`, `supplements`).
+ * Never fabricates `is_otc_safe` from a product title alone.
+ */
+export function extractConsumableCustomFields(
+  categorySlug: string,
+  title: string
+): Record<string, string | number | boolean> {
+  if (typeof title !== 'string' || typeof categorySlug !== 'string') return {};
+  const extractor = Object.hasOwn(CONSUMABLE_CUSTOM_FIELD_EXTRACTORS, categorySlug)
+    ? CONSUMABLE_CUSTOM_FIELD_EXTRACTORS[categorySlug]
+    : undefined;
+  if (!extractor) return {};
+  const normalizedTitle = stripControlChars(title.slice(0, MAX_CONSUMABLE_EXTRACTION_TITLE_LEN * 4))
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_CONSUMABLE_EXTRACTION_TITLE_LEN);
+  if (!normalizedTitle) return {};
+  return extractor(normalizedTitle);
+}
+
 export class ProductNormalizer {
   /**
    * Normalizes raw scraped product, service, or place into canonical master candidate
@@ -7225,10 +7985,16 @@ export class ProductNormalizer {
     const extractedServiceCustomFields = isWaveE2
       ? extractServiceCustomFields(categorySlug, title)
       : undefined;
+    const extractedConsumableCustomFields = isWaveE3
+      ? extractConsumableCustomFields(categorySlug, title)
+      : undefined;
     const extractedTitleCustomFields =
       extractedWaveE1CustomFields ??
       (extractedServiceCustomFields && Object.keys(extractedServiceCustomFields).length > 0
         ? extractedServiceCustomFields
+        : undefined) ??
+      (extractedConsumableCustomFields && Object.keys(extractedConsumableCustomFields).length > 0
+        ? extractedConsumableCustomFields
         : undefined);
     // Deterministic per-category facts the crawler extracted travel in
     // `metadata.custom_fields`; they are stored with the specs so a new master gets

@@ -515,10 +515,7 @@ function main() {
       assert.match(zeroHtml, /data-testid="jreviews-authenticity-empty-note"/);
       assert.ok(zeroHtml.includes(dict.notAvailableShort));
       assert.ok(zeroHtml.includes(dict.blendNoteInsufficientData));
-      assert.doesNotMatch(
-        zeroHtml,
-        /<div[^>]*progress-bar bg-(?:success|warning|danger)/
-      );
+      assert.doesNotMatch(zeroHtml, /<div[^>]*bg-status-(?:good|warn|bad)-fg/);
       assert.doesNotMatch(zeroHtml, /(?:Thực chất|Authentic|Skutečné):\s*100/);
       assert.doesNotMatch(zeroHtml, /(?:Nghi vấn|suspicious|Podezřelé):\s*20/i);
       assert.doesNotMatch(
@@ -546,7 +543,7 @@ function main() {
       positiveHtml,
       /data-testid="jreviews-authenticity-empty-note"/
     );
-    assert.match(positiveHtml, /progress-bar bg-success"[^>]*width:90%/);
+    assert.match(positiveHtml, /bg-status-good-fg"[^>]*width:90%/);
     assert.match(positiveHtml, /(?:Thực chất|Authentic|Skutečné):\s*90/);
   }
 

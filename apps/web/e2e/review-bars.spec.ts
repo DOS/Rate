@@ -8,7 +8,7 @@ test('the review authenticity bar is decorative', async ({ page }) => {
   expect(
     (await page.goto('/smartphones/iphone-16-pro-max-256gb'))?.status()
   ).toBe(200);
-  const bars = page.locator('.progress:has(.progress-bar.bg-success)');
+  const bars = page.locator('[data-testid="review-authenticity-bar"]');
   await expect(bars.first()).toBeAttached();
   for (const bar of await bars.all()) {
     if (await bar.getAttribute('aria-label')) {

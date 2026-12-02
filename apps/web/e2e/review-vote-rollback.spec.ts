@@ -79,7 +79,7 @@ test('a refused vote does not bring back or drop votes on other reviews', async 
     page.evaluate(() => window.localStorage.getItem('rate_review_votes_v1'));
   const helpful = (text: string) =>
     page
-      .locator('div.col-md-6')
+      .locator('[data-testid="review-card"]')
       .filter({ hasText: text })
       .getByRole('button', { name: /Hữu ích \(\d+\)/ });
   const minh = helpful('pin trâu suốt cả ngày');
