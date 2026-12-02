@@ -1,6 +1,5 @@
 import { getLocale, getTranslations } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
-import { Button } from '@/components/ui/button';
 import {
   BsArrowLeftRight,
   BsBell,
@@ -39,18 +38,22 @@ export default async function FooterTop({
 
           <div className="ft-cta-side">
             <div className="ft-cta-actions">
-              <Button variant="primary" wrap asChild className="ft-cta-btn">
-                <IntentLink href="/inspect">
-                  <BsShieldCheck aria-hidden="true" />
-                  {tFooter('bannerInspectCta')}
-                </IntentLink>
-              </Button>
-              <Button variant="outline" wrap asChild className="ft-cta-btn">
-                <IntentLink href="/compare">
-                  <BsArrowLeftRight aria-hidden="true" />
-                  {tFooter('bannerCompareCta')}
-                </IntentLink>
-              </Button>
+              <IntentLink
+                href="/inspect"
+                data-slot="button"
+                className="ft-cta-btn ft-cta-btn-p"
+              >
+                <BsShieldCheck aria-hidden="true" />
+                {tFooter('bannerInspectCta')}
+              </IntentLink>
+              <IntentLink
+                href="/compare"
+                data-slot="button"
+                className="ft-cta-btn ft-cta-btn-o"
+              >
+                <BsArrowLeftRight aria-hidden="true" />
+                {tFooter('bannerCompareCta')}
+              </IntentLink>
             </div>
             <div className="ft-cta-links">
               <IntentLink

@@ -3,7 +3,6 @@ import { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { FiArrowUp } from 'react-icons/fi';
 
-import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
 export default function BackToTop() {
@@ -44,9 +43,9 @@ export default function BackToTop() {
   }, []);
 
   return (
-    <Button
-      variant="primary"
-      size="icon"
+    <button
+      type="button"
+      data-slot="button"
       onClick={scrollToTop}
       className={cn(
         'ft-top',
@@ -56,6 +55,6 @@ export default function BackToTop() {
       aria-label={t('backToTop')}
     >
       <FiArrowUp className="ft-top-icon" aria-hidden="true" />
-    </Button>
+    </button>
   );
 }

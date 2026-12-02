@@ -300,17 +300,11 @@ export default async function FooterDynamic({
                             href={item.href!}
                             target={item.newTab ? '_blank' : undefined}
                             rel="noopener noreferrer"
-                            data-slot="link"
-                            className="ft-lnk"
                           >
                             {item.label}
                           </a>
                         ) : (
-                          <IntentLink
-                            href={item.href!}
-                            data-slot="link"
-                            className="ft-lnk"
-                          >
+                          <IntentLink href={item.href!}>
                             {item.label}
                           </IntentLink>
                         )}
