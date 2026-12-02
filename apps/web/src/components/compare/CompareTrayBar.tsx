@@ -180,21 +180,21 @@ export default function CompareTrayBar({ initialItems }: CompareTrayBarProps) {
 
   return (
     <div
-      className="position-fixed translate-middle-x start-50 bottom-0 mb-3 px-3"
-      style={{ zIndex: 1055, width: '100%', maxWidth: '960px' }}
+      data-testid="compare-tray-bar"
+      className="fixed bottom-[0px] left-1/2 z-[1055] mb-[16px] w-full max-w-[960px] -translate-x-1/2 px-[16px]"
     >
       <Card
-        className="rate-scoreboard-dark rate-ink-on-dark overflow-hidden border-0 text-white shadow-lg"
+        className="rate-scoreboard-dark rate-ink-on-dark overflow-hidden border-[0px] text-fg-primary shadow-xl"
         style={{ background: 'var(--rate-bg-dark-elevated)' }}
       >
-        <div className="px-3 py-2">
-          <div className="d-flex align-items-center justify-content-between flex-wrap gap-2">
-            <div className="d-flex align-items-center gap-2">
+        <div className="px-[16px] py-[8px]">
+          <div className="flex flex-wrap items-center justify-between gap-[8px]">
+            <div className="flex items-center gap-[8px]">
               <Badge variant="danger" className="rate-tabular">
                 {items.length} / {MAX_COMPARE_ITEMS}
               </Badge>
               <span
-                className={`fw-bold small ${collapsed ? 'd-none d-sm-inline' : ''}`}
+                className={`text-[13px] font-bold text-fg-primary ${collapsed ? 'hidden sm:inline' : ''}`}
               >
                 {t('trayTitle')}
               </span>
@@ -206,20 +206,20 @@ export default function CompareTrayBar({ initialItems }: CompareTrayBarProps) {
                 aria-expanded={!collapsed}
                 aria-controls="rate-compare-tray-items"
                 aria-label={collapsed ? t('trayExpand') : t('trayCollapse')}
-                className="ms-1 px-2"
+                className="ml-[4px] px-[8px] text-fg-primary"
               >
                 {collapsed ? (
                   <BsChevronUp aria-hidden="true" />
                 ) : (
                   <BsChevronDown aria-hidden="true" />
                 )}
-                <span className="d-none d-sm-inline">
+                <span className="hidden sm:inline">
                   {collapsed ? t('trayExpand') : t('trayCollapse')}
                 </span>
               </Button>
             </div>
 
-            <div className="d-flex align-items-center justify-content-end flex-wrap gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-[8px]">
               {!collapsed && (
                 <Button
                   type="button"
@@ -241,7 +241,7 @@ export default function CompareTrayBar({ initialItems }: CompareTrayBarProps) {
                   </Link>
                 </Button>
               )}
-              <Button variant="primary" size="sm" asChild className="shadow-sm">
+              <Button variant="primary" size="sm" asChild className="shadow-xs">
                 <Link href={compareHref}>
                   {t('trayCompareNow', { count: items.length })}
                 </Link>
@@ -252,28 +252,18 @@ export default function CompareTrayBar({ initialItems }: CompareTrayBarProps) {
           {!collapsed && (
             <div
               id="rate-compare-tray-items"
-              className="row g-2 border-top border-secondary border-opacity-25 mt-2 pt-2"
+              className="mt-[8px] grid grid-cols-2 gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[8px] md:grid-cols-4"
             >
               {items.map((item) => (
-                <div key={item.slug} className="col-md-3 col-6">
-                  <div
-                    className="d-flex align-items-center rounded-3 position-relative gap-2 p-2"
-                    style={{ background: 'rgba(255,255,255,0.06)' }}
-                  >
-                    <div
-                      className="rounded-2 d-none d-sm-flex align-items-center justify-content-center flex-shrink-0 bg-white"
-                      style={{ width: '40px', height: '40px', padding: '3px' }}
-                    >
+                <div key={item.slug} className="min-w-0">
+                  <div className="relative flex items-center gap-[8px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-[var(--rate-glass-bg)] p-[8px]">
+                    <div className="hidden h-[40px] w-[40px] shrink-0 items-center justify-center rounded-[6px] border-[1px] border-solid border-border-subtle bg-surface p-[3px] sm:flex">
                       <ProductImage
                         loading="lazy"
                         decoding="async"
                         src={item.thumbnail}
                         alt={item.name}
-                        style={{
-                          maxWidth: '100%',
-                          maxHeight: '100%',
-                          objectFit: 'contain',
-                        }}
+                        className="max-h-full max-w-full object-contain"
                         fallback={
                           <ImagePlaceholder
                             category={item.categoryPath}
@@ -282,18 +272,14 @@ export default function CompareTrayBar({ initialItems }: CompareTrayBarProps) {
                         }
                       />
                     </div>
-                    <div className="flex-grow-1 overflow-hidden">
+                    <div className="min-w-0 flex-1 overflow-hidden">
                       <div
-                        className="fw-semibold text-truncate text-white"
-                        style={{ fontSize: '0.8125rem' }}
+                        className="truncate text-[13px] font-semibold text-fg-primary"
                         title={item.name}
                       >
                         {item.name}
                       </div>
-                      <div
-                        className="text-warning fw-bold rate-tabular text-nowrap"
-                        style={{ fontSize: '0.8125rem' }}
-                      >
+                      <div className="rate-tabular text-[13px] font-bold whitespace-nowrap text-ink-warning">
                         {formatCompareTrayPriceDisplay(
                           item.min_price,
                           locale,
@@ -314,7 +300,7 @@ export default function CompareTrayBar({ initialItems }: CompareTrayBarProps) {
                     <button
                       type="button"
                       onClick={() => handleRemove(item.slug)}
-                      className="rate-remove-target btn btn-sm text-light d-inline-flex align-items-center justify-content-center p-0"
+                      className="rate-remove-target inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-[var(--rate-radius-btn)] border-[0px] bg-[transparent] p-[0px] text-[16px] text-fg-primary transition-colors hover:bg-elevated hover:text-ink-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                       title={t('trayRemoveTitle')}
                       aria-label={t('trayRemoveAria', { name: item.name })}
                     >

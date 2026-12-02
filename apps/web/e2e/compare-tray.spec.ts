@@ -21,7 +21,9 @@ test.beforeEach(async ({ page }) => {
 
 const tray = (page: import('@playwright/test').Page) =>
   page
-    .locator('div.position-fixed.bottom-0 :is([data-slot="card"], .card)')
+    .locator(
+      ':is(div.position-fixed.bottom-0, [data-testid="compare-tray-bar"]) :is([data-slot="card"], .card)'
+    )
     .first();
 
 test('compare tray starts collapsed on a phone and expands on tap', async ({

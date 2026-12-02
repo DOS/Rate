@@ -12,6 +12,8 @@
 @source "../../components/elementary/LocaleSwitcher.tsx";
 @source "../../components/elementary/ExportMenu.tsx";
 @source "../../components/compare/CompareQuickToggle.tsx";
+@source "../../components/compare/CompareTrayBar.tsx";
+@source "../../components/home/HeroSearchInspector.tsx";
 @source "../../components/watchlist";
 @source "../../components/leaderboard/ProductShareAuditButton.tsx";
 @source "../../components/developers/ApiPlaygroundClient.tsx";

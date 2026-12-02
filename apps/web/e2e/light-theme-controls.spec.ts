@@ -168,7 +168,9 @@ for (const colorScheme of ['light', 'dark'] as const) {
       }, JSON.stringify(trayItems));
       await page.goto('/deals');
       const tray = page
-        .locator('div.position-fixed.bottom-0 :is([data-slot="card"], .card)')
+        .locator(
+          ':is(div.position-fixed.bottom-0, [data-testid="compare-tray-bar"]) :is([data-slot="card"], .card)'
+        )
         .first();
       await expect(tray.locator('#rate-compare-tray-items')).toBeVisible();
       await settled(page);
