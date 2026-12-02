@@ -3,12 +3,14 @@ import { cache } from 'react';
 import {
   ItemModelUnavailableError,
   RateDataUnavailableError,
+  getItemBySlug as _getItemBySlug,
   getItemVariants as _getItemVariants,
   getRateClient,
   resolveCatalogSlug as _resolveCatalogSlug,
   type RateItem,
 } from '../../lib/rate-api';
 import { createLogger } from '@/lib/logger';
+import { sanitizeRelationSlug } from '@/lib/item-relations';
 import { isCanonicalCategorySlug } from '@/lib/rate-domain-core';
 import {
   RATE_CACHE_TAGS,
@@ -35,9 +37,34 @@ const _getCachedItemVariants = cache((itemId: string, itemSlug: string) =>
   })(itemId)
 );
 
+const DISALLOWED_ITEM_SLUG_REGEX =
+  /^(?:0+|null|undefined|nan|none|infinity|-infinity|true|false|__proto__|constructor|prototype)$/i;
+
+function sanitizeCachedItemSlug(slug: unknown): string {
+  const clean = sanitizeRelationSlug(slug);
+  if (!clean || DISALLOWED_ITEM_SLUG_REGEX.test(clean)) {
+    return '';
+  }
+  return clean;
+}
+
+const _getCachedItemBySlug = cache((cleanSlug: string) =>
+  withRateDataCache(_getItemBySlug, ['rate-item-by-slug', cleanSlug], {
+    revalidate: 300,
+    tags: [RATE_CACHE_TAGS.PRODUCTS, productCacheTag(cleanSlug)],
+  })(cleanSlug)
+);
+
 /** A catalogue slug's Item or variant, cached like the product pages. */
 export function getCachedCatalogSlugResolution(slug: string) {
   return _getCachedCatalogSlug(slug);
+}
+
+/** A published Item by slug, cached with product tags. */
+export function getCachedItemBySlug(slug: string): Promise<RateItem | null> {
+  const cleanSlug = sanitizeCachedItemSlug(slug);
+  if (!cleanSlug) return Promise.resolve(null);
+  return _getCachedItemBySlug(cleanSlug);
 }
 
 export function getCachedItemVariants(item: RateItem) {

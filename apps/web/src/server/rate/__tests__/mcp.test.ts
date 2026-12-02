@@ -38,6 +38,9 @@ import {
   type UrlInspectionResult,
 } from '../../../lib/rate-api';
 import { ALL_CANONICAL_CATEGORY_SLUGS } from '../../../lib/rate-domain';
+import { normalizeChainBranchesPayload } from '../../../lib/chain-branches';
+import { normalizeItemRelationsPayload } from '../../../lib/item-relations';
+import { getCachedItemBySlug } from '../index';
 import type { CrossPlatformDealRadarResponse } from '../deals';
 
 const FIXED_NOW_ISO = '2026-11-22T14:30:00.000Z';
@@ -668,7 +671,7 @@ async function runMcpTestSuite() {
   const listJson = (await listRes.json()) as {
     result: { tools: typeof MCP_TOOL_DEFINITIONS };
   };
-  assert.equal(listJson.result.tools.length, 7);
+  assert.equal(listJson.result.tools.length, 10);
   assert.deepEqual(
     listJson.result.tools.map((t) => t.name),
     [
@@ -679,6 +682,9 @@ async function runMcpTestSuite() {
       'get_genuine_deals',
       'optimize_combo_cart',
       'calculate_effective_price',
+      'get_chain_branches',
+      'get_place_location_facets',
+      'get_item_relations',
     ]
   );
   for (const tool of listJson.result.tools) {
@@ -715,6 +721,41 @@ async function runMcpTestSuite() {
   assert.deepEqual(effPriceSchema.required, ['slug']);
   assert.equal(effPriceSchema.properties.discountPercent?.maximum, 80);
   assert.equal(effPriceSchema.properties.installmentFeePercent?.maximum, 15);
+
+  const chainBranchesSchema = listJson.result.tools.find(
+    (t) => t.name === 'get_chain_branches'
+  )!.inputSchema as {
+    required?: string[];
+    properties: Record<
+      string,
+      { minimum?: number; maximum?: number; enum?: string[] }
+    >;
+  };
+  assert.deepEqual(chainBranchesSchema.required, ['slug']);
+  assert.equal(chainBranchesSchema.properties.limit?.minimum, 1);
+  assert.equal(chainBranchesSchema.properties.limit?.maximum, 50);
+  assert.equal(chainBranchesSchema.properties.offset?.minimum, 0);
+  assert.equal(chainBranchesSchema.properties.offset?.maximum, 500);
+  assert.deepEqual(chainBranchesSchema.properties.sort?.enum, [
+    'rating_desc',
+    'name_asc',
+  ]);
+
+  const placeFacetsSchema = listJson.result.tools.find(
+    (t) => t.name === 'get_place_location_facets'
+  )!.inputSchema as {
+    required?: string[];
+    properties: Record<string, { enum?: string[] }>;
+  };
+  assert.deepEqual(placeFacetsSchema.required, ['category']);
+  assert.equal(placeFacetsSchema.properties.category?.enum?.length, 9);
+
+  const itemRelationsSchema = listJson.result.tools.find(
+    (t) => t.name === 'get_item_relations'
+  )!.inputSchema as {
+    required?: string[];
+  };
+  assert.deepEqual(itemRelationsSchema.required, ['slug']);
 
   // 5. Tool 1: search_verified_catalog (caps <= 10, excludes bait/sold-out, includes citations + freshness)
   const searchRes = await handleMcpHttpPost(
@@ -1457,6 +1498,11 @@ async function runMcpTestSuite() {
     'get_genuine_deals',
     'optimize_combo_cart',
     'calculate_effective_price',
+    'get_chain_branches',
+    'get_place_location_facets',
+    'get_item_relations',
+    'Wave E6',
+    '/api/v1/rate/chains/{slug}/branches',
     '6-axis Review Trust Model v2',
     'anphatpc',
     'availability',
@@ -1741,7 +1787,7 @@ async function runMcpTestSuite() {
   assert.equal(wkJson.url, 'https://rate.vn/api/mcp');
   assert.equal(wkJson.endpoints.mcp, 'https://rate.vn/api/mcp');
   assert.equal(wkJson.endpoints.transport, 'streamable-http');
-  assert.equal(wkJson.tools.length, 7);
+  assert.equal(wkJson.tools.length, 10);
   assert.deepEqual(
     wkJson.tools.map((t) => t.name),
     [
@@ -1752,6 +1798,9 @@ async function runMcpTestSuite() {
       'get_genuine_deals',
       'optimize_combo_cart',
       'calculate_effective_price',
+      'get_chain_branches',
+      'get_place_location_facets',
+      'get_item_relations',
     ]
   );
 
@@ -4406,6 +4455,838 @@ async function runMcpTestSuite() {
   });
   assert.equal(glassKeywordAudit.gatekeeper.is_accessory_or_part, true);
   assert.equal(glassKeywordAudit.price_verdict.verdict, 'accessory_skip');
+
+  // 16. DOS/Rate#2152: get_chain_branches, get_place_location_facets, and get_item_relations
+  const relationsMcpLimiter = new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 100,
+  });
+  const relationsAuditLimiter = new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 100,
+  });
+
+  // 16a. -32602 validation failures
+  const invalidWave6Cases: ReadonlyArray<{
+    label: string;
+    tool: string;
+    args: Record<string, unknown>;
+  }> = [
+    {
+      label: 'get_chain_branches district without province',
+      tool: 'get_chain_branches',
+      args: { slug: 'highlands-coffee', district: 'quan-1' },
+    },
+    {
+      label: 'get_chain_branches malformed province',
+      tool: 'get_chain_branches',
+      args: { slug: 'highlands-coffee', province: 'bad!province' },
+    },
+    {
+      label: 'get_chain_branches malformed district',
+      tool: 'get_chain_branches',
+      args: {
+        slug: 'highlands-coffee',
+        province: 'ho-chi-minh',
+        district: '__proto__',
+      },
+    },
+    {
+      label: 'get_chain_branches malformed slug',
+      tool: 'get_chain_branches',
+      args: { slug: '../bad-slug' },
+    },
+    {
+      label: 'get_chain_branches unsupported sort',
+      tool: 'get_chain_branches',
+      args: { slug: 'highlands-coffee', sort: 'reviews_desc' },
+    },
+    {
+      label: 'get_chain_branches limit over 50',
+      tool: 'get_chain_branches',
+      args: { slug: 'highlands-coffee', limit: 51 },
+    },
+    {
+      label: 'get_chain_branches offset over 500',
+      tool: 'get_chain_branches',
+      args: { slug: 'highlands-coffee', offset: 501 },
+    },
+    {
+      label: 'get_place_location_facets non-place category smartphones',
+      tool: 'get_place_location_facets',
+      args: { category: 'smartphones' },
+    },
+    {
+      label: 'get_place_location_facets non-place category chains',
+      tool: 'get_place_location_facets',
+      args: { category: 'chains' },
+    },
+    {
+      label: 'get_place_location_facets non-place category developers',
+      tool: 'get_place_location_facets',
+      args: { category: 'real-estate-developers' },
+    },
+    {
+      label: 'get_place_location_facets malformed province',
+      tool: 'get_place_location_facets',
+      args: { category: 'cafes', province: 'ha noi!' },
+    },
+    {
+      label: 'get_item_relations disallowed slug',
+      tool: 'get_item_relations',
+      args: { slug: 'constructor' },
+    },
+    {
+      label: 'get_item_relations path traversal slug',
+      tool: 'get_item_relations',
+      args: { slug: 'foo..bar' },
+    },
+  ];
+
+  for (const tc of invalidWave6Cases) {
+    const invalidRes = await handleMcpHttpPost(
+      makeMcpRequest(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: `invalid-2152-${tc.label}`,
+          method: 'tools/call',
+          params: { name: tc.tool, arguments: tc.args },
+        })
+      ),
+      {
+        readers,
+        rateLimiter: relationsMcpLimiter,
+        auditUrlRateLimiter: relationsAuditLimiter,
+      }
+    );
+    const invalidJson = (await invalidRes.json()) as {
+      error?: { code: number; message: string };
+    };
+    assert.equal(invalidJson.error?.code, -32602, tc.label);
+  }
+
+  // 16b. Happy paths via McpDataReaders
+  let capturedChainBranchCall: {
+    chainId: string;
+    provinceCode?: string | null;
+    districtCode?: string | null;
+    sort?: string | null;
+    limit?: number;
+    offset?: number;
+  } | null = null;
+  let capturedFacetsCall: {
+    category: string;
+    province?: string | null;
+  } | null = null;
+  let capturedRelationsItemId = '';
+
+  const highlandsChainItemId = '21520000-0000-4000-8000-000000000001';
+  const projectItemId = '21520000-0000-4000-8000-000000000002';
+  const unlinkedMasterProduct = makeProduct({
+    id: '21520000-0000-4000-8000-000000000003',
+    slug: 'standalone-monitor-2152',
+    name: 'Standalone Monitor 2152',
+    metadata: { category_slug: 'monitors' },
+  });
+  const linkedMasterWithItem = makeProduct({
+    id: '21520000-0000-4000-8000-000000000004',
+    slug: 'vinhomes-grand-park-tower-s1',
+    name: 'Vinhomes Grand Park Tower S1',
+    metadata: { category_slug: 'real-estate-projects' },
+  });
+  (linkedMasterWithItem as { item_id?: string }).item_id = projectItemId;
+
+  const wave6Readers: McpDataReaders = {
+    ...readers,
+    getCachedCategorySlugById: async () =>
+      new Map([['cat-re-projects', 'real-estate-projects']]),
+    resolvePublishedChainItemBySlug: async (slug) =>
+      slug === 'highlands-coffee'
+        ? {
+            id: highlandsChainItemId,
+            slug: 'highlands-coffee',
+            name: 'Highlands Coffee',
+          }
+        : null,
+    getCachedChainBranches: async (chainId, options) => {
+      capturedChainBranchCall = {
+        chainId,
+        provinceCode: options?.provinceCode,
+        districtCode: options?.districtCode,
+        sort: options?.sort,
+        limit: options?.limit,
+        offset: options?.offset,
+      };
+      return normalizeChainBranchesPayload({
+        total: 12,
+        filtered_total: 3,
+        limit: options?.limit ?? 20,
+        offset: options?.offset ?? 0,
+        provinces: [
+          { code: 'ho-chi-minh', count: 8 },
+          { code: 'ha-noi', count: 4 },
+        ],
+        districts: [{ code: 'quan-1', province_code: 'ho-chi-minh', count: 3 }],
+        branches: [
+          {
+            item_id: '21520000-0000-4000-8000-000000000010',
+            slug: 'highlands-coffee-nguyen-hue',
+            name: 'Highlands Coffee Nguyen Hue',
+            category_slug: 'cafes',
+            thumbnail_url: null,
+            rating_score: 4.35,
+            user_rating_weighted: 4.35,
+            authentic_review_count: 42,
+            expert_rating: 4.6,
+            expert_source_count: 3,
+            address: '123 Nguyen Hue, District 1',
+            province_code: 'ho-chi-minh',
+            district_code: 'quan-1',
+            price_min: 39_000,
+            price_max: 69_000,
+            price_tier: 'mid',
+            price_unit: 'per_item',
+            opening_hours: '07:00-22:30',
+            phone: '02812345678',
+            star_rating: null,
+          },
+        ],
+      });
+    },
+    getPlaceLocationFacets: async (category, province) => {
+      capturedFacetsCall = { category, province };
+      if (category === 'homestays') {
+        return { provinces: [], districts: [] };
+      }
+      return {
+        provinces: [
+          { code: 'ho-chi-minh', count: 24 },
+          { code: 'ha-noi', count: 18 },
+        ],
+        districts: [
+          { code: 'quan-1', province_code: 'ho-chi-minh', count: 10 },
+          { code: 'binh-thanh', province_code: 'ho-chi-minh', count: 6 },
+        ],
+      };
+    },
+    getCachedItemBySlug: async (slug) =>
+      slug === 'vinhomes-grand-park'
+        ? {
+            id: projectItemId,
+            item_key: 'real-estate-projects:vinhomes-grand-park',
+            slug: 'vinhomes-grand-park',
+            name: 'Vinhomes Grand Park',
+            brand: 'Vinhomes',
+            model: 'Vinhomes Grand Park',
+            category_id: 'cat-re-projects',
+            default_variant_id: null,
+            min_price: 2_500_000_000,
+            max_price: 8_000_000_000,
+            price_variant_count: 1,
+            merchant_count: 0,
+            listing_count: 0,
+            unknown_variant_listing_count: 0,
+            updated_at: '2026-11-25T10:00:00.000Z',
+          }
+        : null,
+    getCachedMasterProductBySlug: async (slug) => {
+      if (slug === unlinkedMasterProduct.slug) return unlinkedMasterProduct;
+      if (slug === linkedMasterWithItem.slug) return linkedMasterWithItem;
+      return readers.getCachedMasterProductBySlug(slug);
+    },
+    getCachedItemRelations: async (itemId) => {
+      capturedRelationsItemId = itemId;
+      if (itemId !== projectItemId) {
+        return { forward: [], reverse: [], reverse_stats: [] };
+      }
+      return normalizeItemRelationsPayload({
+        forward: [
+          {
+            id: '21520000-0000-4000-8000-000000000101',
+            relation_type: 'developed_by',
+            forward_label_vi: 'Chu dau tu',
+            forward_label_en: 'Developer',
+            is_clickable_field: true,
+            display_order: 1,
+            role_label: 'Primary Developer',
+            phase_or_scope: 'All phases',
+            is_primary: true,
+            sort_order: 1,
+            confidence: 0.98,
+            source_url: 'https://vinhomes.vn/grand-park',
+            item: {
+              id: '21520000-0000-4000-8000-000000000021',
+              item_key: 'real-estate-developers:vinhomes-jsc',
+              slug: 'vinhomes-jsc',
+              name: 'Vinhomes JSC',
+              brand: 'Vinhomes',
+              category_slug: 'real-estate-developers',
+              category_name: 'Real Estate Developers',
+              entity_type: 'organization',
+              thumbnail: null,
+              expert_rating: 4.4,
+              user_rating_weighted: 4.5,
+              rating_score: 4.5,
+              authentic_review_count: 18,
+            },
+          },
+          {
+            id: '21520000-0000-4000-8000-000000000102',
+            relation_type: 'built_by',
+            forward_label_vi: 'Nha thau xay dung',
+            forward_label_en: 'Contractor',
+            is_clickable_field: true,
+            display_order: 2,
+            role_label: null,
+            phase_or_scope: null,
+            is_primary: true,
+            sort_order: 2,
+            confidence: 0.95,
+            source_url: null,
+            item: {
+              id: '21520000-0000-4000-8000-000000000022',
+              item_key: 'real-estate-contractors:coteccons',
+              slug: 'coteccons',
+              name: 'Coteccons',
+              brand: 'Coteccons',
+              category_slug: 'real-estate-contractors',
+              category_name: 'Real Estate Contractors',
+              entity_type: 'organization',
+              thumbnail: null,
+              expert_rating: 4.2,
+              user_rating_weighted: 4.2,
+              rating_score: 4.2,
+              authentic_review_count: 9,
+            },
+          },
+          {
+            id: '21520000-0000-4000-8000-000000000103',
+            relation_type: 'managed_by',
+            forward_label_vi: 'Don vi quan ly van hanh',
+            forward_label_en: 'Property Manager',
+            is_clickable_field: true,
+            display_order: 3,
+            role_label: null,
+            phase_or_scope: null,
+            is_primary: true,
+            sort_order: 3,
+            confidence: 0.92,
+            source_url: null,
+            item: {
+              id: '21520000-0000-4000-8000-000000000023',
+              item_key: 'property-management:vinhomes-management',
+              slug: 'vinhomes-management',
+              name: 'Vinhomes Management',
+              brand: 'Vinhomes',
+              category_slug: 'property-management',
+              category_name: 'Property Management',
+              entity_type: 'organization',
+              thumbnail: null,
+              expert_rating: null,
+              user_rating_weighted: 4.1,
+              rating_score: 4.1,
+              authentic_review_count: 11,
+            },
+          },
+        ],
+        reverse: [
+          {
+            id: '21520000-0000-4000-8000-000000000104',
+            relation_type: 'part_of_chain',
+            reverse_label_vi: 'Chi nhanh thuoc chuoi',
+            reverse_label_en: 'Chain Branches',
+            display_order: 5,
+            role_label: null,
+            phase_or_scope: null,
+            is_primary: true,
+            sort_order: 1,
+            confidence: 0.99,
+            source_url: null,
+            item: {
+              id: '21520000-0000-4000-8000-000000000024',
+              item_key: 'cafes:highlands-grand-park',
+              slug: 'highlands-grand-park',
+              name: 'Highlands Coffee Grand Park',
+              brand: 'Highlands',
+              category_slug: 'cafes',
+              category_name: 'Cafes',
+              entity_type: 'place',
+              thumbnail: null,
+              expert_rating: 4.0,
+              user_rating_weighted: 4.4,
+              rating_score: 4.4,
+              authentic_review_count: 15,
+              min_price: 39_000,
+              max_price: 65_000,
+            },
+          },
+        ],
+        reverse_stats: [
+          {
+            relation_type: 'part_of_chain',
+            reverse_label_vi: 'Chi nhanh thuoc chuoi',
+            reverse_label_en: 'Chain Branches',
+            display_order: 5,
+            item_count: 1,
+            relation_count: 1,
+            avg_expert_rating: 4.0,
+            avg_user_rating: 4.4,
+            total_authentic_reviews: 15,
+          },
+        ],
+      });
+    },
+  };
+
+  // get_chain_branches happy path
+  const chainHappyRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'chain-happy-1',
+        method: 'tools/call',
+        params: {
+          name: 'get_chain_branches',
+          arguments: {
+            slug: 'highlands-coffee',
+            province: 'HO-CHI-MINH',
+            district: 'QUAN-1',
+            sort: 'name_asc',
+            limit: 10,
+            offset: 1,
+          },
+        },
+      })
+    ),
+    {
+      readers: wave6Readers,
+      rateLimiter: relationsMcpLimiter,
+      auditUrlRateLimiter: relationsAuditLimiter,
+    }
+  );
+  const chainHappyJson = (await chainHappyRes.json()) as {
+    result: {
+      isError?: boolean;
+      structuredContent: {
+        ok: boolean;
+        found: boolean;
+        chain: { slug: string; canonical_citation_url: string } | null;
+        branches: Array<{
+          slug: string;
+          bayesian_rating_5: number | null;
+          expert_rating_5: number | null;
+          canonical_citation_url: string;
+        }>;
+        facets: {
+          provinces: Array<{ code: string; count: number }>;
+          districts: Array<{
+            code: string;
+            province_code: string;
+            count: number;
+          }>;
+        };
+        pagination: {
+          total: number;
+          filtered_total: number;
+          limit: number;
+          offset: number;
+          returned_count: number;
+          has_more: boolean;
+        };
+      };
+    };
+  };
+  assert.equal(chainHappyJson.result.isError, undefined);
+  assert.equal(chainHappyJson.result.structuredContent.found, true);
+  assert.equal(
+    chainHappyJson.result.structuredContent.chain?.canonical_citation_url,
+    'https://rate.vn/chains/highlands-coffee'
+  );
+  assert.deepEqual(capturedChainBranchCall, {
+    chainId: highlandsChainItemId,
+    provinceCode: 'ho-chi-minh',
+    districtCode: 'quan-1',
+    sort: 'name_asc',
+    limit: 10,
+    offset: 1,
+  });
+  assert.equal(
+    chainHappyJson.result.structuredContent.branches[0]?.canonical_citation_url,
+    'https://rate.vn/cafes/highlands-coffee-nguyen-hue'
+  );
+  assert.equal(
+    chainHappyJson.result.structuredContent.branches[0]?.bayesian_rating_5,
+    4.4
+  );
+  assert.equal(
+    chainHappyJson.result.structuredContent.branches[0]?.expert_rating_5,
+    4.6
+  );
+  assert.equal(
+    chainHappyJson.result.structuredContent.pagination.has_more,
+    true
+  );
+
+  // get_chain_branches not-found state
+  const chainNotFoundRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'chain-not-found-1',
+        method: 'tools/call',
+        params: {
+          name: 'get_chain_branches',
+          arguments: { slug: 'unknown-chain-2152' },
+        },
+      })
+    ),
+    {
+      readers: wave6Readers,
+      rateLimiter: relationsMcpLimiter,
+      auditUrlRateLimiter: relationsAuditLimiter,
+    }
+  );
+  const chainNotFoundJson = (await chainNotFoundRes.json()) as {
+    result: {
+      isError?: boolean;
+      structuredContent: {
+        found: boolean;
+        slug: string;
+        branches: unknown[];
+        facets: { provinces: unknown[]; districts: unknown[] };
+      };
+    };
+  };
+  assert.equal(chainNotFoundJson.result.isError, undefined);
+  assert.equal(chainNotFoundJson.result.structuredContent.found, false);
+  assert.equal(
+    chainNotFoundJson.result.structuredContent.slug,
+    'unknown-chain-2152'
+  );
+  assert.deepEqual(chainNotFoundJson.result.structuredContent.branches, []);
+  assert.deepEqual(chainNotFoundJson.result.structuredContent.facets, {
+    provinces: [],
+    districts: [],
+  });
+
+  // get_place_location_facets happy path & empty state
+  const facetsHappyRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'facets-happy-1',
+        method: 'tools/call',
+        params: {
+          name: 'get_place_location_facets',
+          arguments: { category: 'cafes', province: 'HO-CHI-MINH' },
+        },
+      })
+    ),
+    {
+      readers: wave6Readers,
+      rateLimiter: relationsMcpLimiter,
+      auditUrlRateLimiter: relationsAuditLimiter,
+    }
+  );
+  const facetsHappyJson = (await facetsHappyRes.json()) as {
+    result: {
+      structuredContent: {
+        ok: boolean;
+        category: string;
+        province: string | null;
+        province_count: number;
+        district_count: number;
+        canonical_citation_url: string;
+      };
+    };
+  };
+  assert.equal(facetsHappyJson.result.structuredContent.ok, true);
+  assert.deepEqual(capturedFacetsCall, {
+    category: 'cafes',
+    province: 'ho-chi-minh',
+  });
+  assert.equal(facetsHappyJson.result.structuredContent.province_count, 2);
+  assert.equal(facetsHappyJson.result.structuredContent.district_count, 2);
+  assert.equal(
+    facetsHappyJson.result.structuredContent.canonical_citation_url,
+    'https://rate.vn/cafes'
+  );
+
+  const facetsEmptyRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'facets-empty-1',
+        method: 'tools/call',
+        params: {
+          name: 'get_place_location_facets',
+          arguments: { category: 'homestays' },
+        },
+      })
+    ),
+    {
+      readers: wave6Readers,
+      rateLimiter: relationsMcpLimiter,
+      auditUrlRateLimiter: relationsAuditLimiter,
+    }
+  );
+  const facetsEmptyJson = (await facetsEmptyRes.json()) as {
+    result: {
+      structuredContent: {
+        province_count: number;
+        district_count: number;
+        provinces: unknown[];
+        districts: unknown[];
+      };
+    };
+  };
+  assert.equal(facetsEmptyJson.result.structuredContent.province_count, 0);
+  assert.equal(facetsEmptyJson.result.structuredContent.district_count, 0);
+
+  // get_item_relations happy path (Item slug)
+  const relHappyRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'rel-happy-1',
+        method: 'tools/call',
+        params: {
+          name: 'get_item_relations',
+          arguments: { slug: 'vinhomes-grand-park' },
+        },
+      })
+    ),
+    {
+      readers: wave6Readers,
+      rateLimiter: relationsMcpLimiter,
+      auditUrlRateLimiter: relationsAuditLimiter,
+    }
+  );
+  const relHappyJson = (await relHappyRes.json()) as {
+    result: {
+      structuredContent: {
+        found: boolean;
+        item: { slug: string; canonical_citation_url: string } | null;
+        outgoing_count: number;
+        incoming_count: number;
+        outgoing_relations: Array<{
+          relation_type: string;
+          relation_label_en: string;
+          target: {
+            slug: string;
+            expert_rating_5: number | null;
+            canonical_citation_url: string;
+          };
+        }>;
+        incoming_relations: Array<{
+          relation_type: string;
+          source: { slug: string; canonical_citation_url: string };
+        }>;
+        incoming_stats: Array<{
+          relation_type: string;
+          avg_expert_rating_5: number | null;
+        }>;
+      };
+    };
+  };
+  assert.equal(relHappyJson.result.structuredContent.found, true);
+  assert.equal(capturedRelationsItemId, projectItemId);
+  assert.equal(
+    relHappyJson.result.structuredContent.item?.canonical_citation_url,
+    'https://rate.vn/real-estate-projects/vinhomes-grand-park'
+  );
+  assert.equal(relHappyJson.result.structuredContent.outgoing_count, 3);
+  assert.equal(relHappyJson.result.structuredContent.incoming_count, 1);
+  assert.equal(
+    relHappyJson.result.structuredContent.outgoing_relations[0]?.relation_type,
+    'developed_by'
+  );
+  assert.equal(
+    relHappyJson.result.structuredContent.outgoing_relations[0]?.target
+      .expert_rating_5,
+    4.4
+  );
+  assert.equal(
+    relHappyJson.result.structuredContent.outgoing_relations[1]?.target
+      .expert_rating_5,
+    4.2
+  );
+  assert.equal(
+    relHappyJson.result.structuredContent.outgoing_relations[2]?.target
+      .expert_rating_5,
+    null
+  );
+  assert.equal(
+    relHappyJson.result.structuredContent.outgoing_relations[0]?.target
+      .canonical_citation_url,
+    'https://rate.vn/real-estate-developers/vinhomes-jsc'
+  );
+  assert.equal(
+    (
+      relHappyJson.result.structuredContent.incoming_relations[0]?.source as {
+        expert_rating_5?: number | null;
+      }
+    )?.expert_rating_5,
+    4
+  );
+  assert.equal(
+    relHappyJson.result.structuredContent.incoming_relations[0]?.source
+      .canonical_citation_url,
+    'https://rate.vn/cafes/highlands-grand-park'
+  );
+  assert.equal(
+    relHappyJson.result.structuredContent.incoming_stats[0]
+      ?.avg_expert_rating_5,
+    4
+  );
+
+  // get_item_relations master fallback (with item_id and without item_id) & not-found
+  const relMasterRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'rel-master-1',
+        method: 'tools/call',
+        params: {
+          name: 'get_item_relations',
+          arguments: { slug: linkedMasterWithItem.slug },
+        },
+      })
+    ),
+    {
+      readers: wave6Readers,
+      rateLimiter: relationsMcpLimiter,
+      auditUrlRateLimiter: relationsAuditLimiter,
+    }
+  );
+  const relMasterJson = (await relMasterRes.json()) as {
+    result: {
+      structuredContent: { found: boolean; outgoing_count: number };
+    };
+  };
+  assert.equal(relMasterJson.result.structuredContent.found, true);
+  assert.equal(relMasterJson.result.structuredContent.outgoing_count, 3);
+
+  const relUnlinkedRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'rel-unlinked-1',
+        method: 'tools/call',
+        params: {
+          name: 'get_item_relations',
+          arguments: { slug: unlinkedMasterProduct.slug },
+        },
+      })
+    ),
+    {
+      readers: wave6Readers,
+      rateLimiter: relationsMcpLimiter,
+      auditUrlRateLimiter: relationsAuditLimiter,
+    }
+  );
+  const relUnlinkedJson = (await relUnlinkedRes.json()) as {
+    result: {
+      structuredContent: {
+        found: boolean;
+        item: { slug: string; canonical_citation_url: string } | null;
+        outgoing_count: number;
+        incoming_count: number;
+        outgoing_relations: unknown[];
+        incoming_relations: unknown[];
+        incoming_stats: unknown[];
+      };
+    };
+  };
+  assert.equal(relUnlinkedJson.result.structuredContent.found, true);
+  assert.equal(
+    relUnlinkedJson.result.structuredContent.item?.canonical_citation_url,
+    'https://rate.vn/monitors/standalone-monitor-2152'
+  );
+  assert.equal(relUnlinkedJson.result.structuredContent.outgoing_count, 0);
+  assert.equal(relUnlinkedJson.result.structuredContent.incoming_count, 0);
+  assert.deepEqual(
+    relUnlinkedJson.result.structuredContent.outgoing_relations,
+    []
+  );
+  assert.deepEqual(
+    relUnlinkedJson.result.structuredContent.incoming_relations,
+    []
+  );
+  assert.deepEqual(relUnlinkedJson.result.structuredContent.incoming_stats, []);
+
+  for (const badItemSlug of ['', '../bad', '__proto__', 'null', '000']) {
+    assert.equal(await getCachedItemBySlug(badItemSlug), null);
+  }
+
+  const relNotFoundRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'rel-not-found-1',
+        method: 'tools/call',
+        params: {
+          name: 'get_item_relations',
+          arguments: { slug: 'nonexistent-item-2152' },
+        },
+      })
+    ),
+    {
+      readers: wave6Readers,
+      rateLimiter: relationsMcpLimiter,
+      auditUrlRateLimiter: relationsAuditLimiter,
+    }
+  );
+  const relNotFoundJson = (await relNotFoundRes.json()) as {
+    result: {
+      structuredContent: {
+        found: boolean;
+        outgoing_relations: unknown[];
+        incoming_relations: unknown[];
+      };
+    };
+  };
+  assert.equal(relNotFoundJson.result.structuredContent.found, false);
+  assert.deepEqual(
+    relNotFoundJson.result.structuredContent.outgoing_relations,
+    []
+  );
+  assert.deepEqual(
+    relNotFoundJson.result.structuredContent.incoming_relations,
+    []
+  );
+
+  // DB error sanitization on new tools
+  const relDbErrRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'rel-db-err-1',
+        method: 'tools/call',
+        params: {
+          name: 'get_item_relations',
+          arguments: { slug: 'vinhomes-grand-park' },
+        },
+      })
+    ),
+    {
+      readers: {
+        ...wave6Readers,
+        getCachedItemRelations: async () => {
+          throw new Error('PGRST501: relation "rate.item_relations" failed');
+        },
+      },
+      rateLimiter: relationsMcpLimiter,
+      auditUrlRateLimiter: relationsAuditLimiter,
+    }
+  );
+  const relDbErrText = await relDbErrRes.text();
+  assert.doesNotMatch(relDbErrText, /PGRST|item_relations/i);
+  assert.equal(
+    (JSON.parse(relDbErrText) as { result: { isError: boolean } }).result
+      .isError,
+    true
+  );
 
   console.warn(
     '  ✅ Rate Shopping MCP Server v1.1.0 (/api/mcp), /llms.txt & /.well-known/mcp.json suite passed (#1896)'
