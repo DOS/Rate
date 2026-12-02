@@ -946,6 +946,11 @@ export function isAccessoryTitle(
   return true;
 }
 
+// A Samsung TV model code in a title: `UA55DU7700`, `QA65QN70H` or the size-first `55U8500H`.
+// Every repetition is bounded.
+const SAMSUNG_TV_CODE_IN_TITLE_RE =
+  /(?<![\p{L}\d])(?:[uq]a\d{2,3}[a-z]{1,2}\d{2,4}[a-z0-9]{0,6}|\d{2,3}(?:qn|ls|du|cu|au|bu|u|m|q|s|d)\d{2,4}[a-z]{0,2})(?![\p{L}\d])/iu;
+
 /**
  * Detect canonical category slug from product title (or optional upstream hint)
  * across all 27 canonical categories.
@@ -1099,6 +1104,9 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
   const tTv = stripServiceMentions(t).toLowerCase();
   if (
     (/(?<![\p{L}\d])tivi(?![\p{L}\d])/iu.test(tTv) ||
+      // A Samsung title that names only the model code ("Samsung AI Crystal 4K 55U8500H",
+      // "Samsung UA55DU7700") is a TV too, not the phone default (DOS/Rate#2277).
+      (/(?<![\p{L}\d])samsung(?![\p{L}\d])/iu.test(tTv) && SAMSUNG_TV_CODE_IN_TITLE_RE.test(tTv)) ||
       /(?<![\p{L}\d])(?:smart|google|android|qled|oled|mini\s*led|4k|8k)\s*tv(?![\p{L}\d])/iu.test(
         tTv
       )) &&
@@ -3671,13 +3679,39 @@ const WAVE_E1_FEATURE_TOKEN_RE =
 
 /**
  * Samsung Vietnam sells one TV under a model code (`UA65M77H`) and a retail SKU that adds
- * the Vietnam region code `AKXXV` (`UA65M77HAKXXV`). Chains title the same set either way, so
- * the key drops the region code and both spellings reach one master (DOS/Rate#2190). The
- * code is dropped only when at least six characters stay, so a short token is never emptied.
+ * the Vietnam region code: `AKXXV`, `KXXV`, `UXXV`, `AUXXV` or a slash (`UA65M77HAKXXV`,
+ * `UA55DU7700UXXV`, `UA55DU7700/XXV`). Chains title the same set any of these ways, so the key
+ * drops the region code and every spelling reaches one master (DOS/Rate#2190, #2277). The code
+ * is dropped only when at least six characters stay, so a short token is never emptied.
  */
 export function stripSamsungTvRegionSuffix(sku: string): string {
-  const stripped = sku.replace(/(?:AK|K)XXV$/i, '');
+  const stripped = sku.replace(/(?:[-/]|A[KU]|[KU])XXV$/i, '');
   return stripped.length >= 6 ? stripped : sku;
+}
+
+// Size-first Samsung TV codes (`55M77H`, `65QN90D`): the letters after the size name the line,
+// which decides the `UA` (LED, Crystal UHD, Mini LED) or `QA` (QLED, Neo QLED, OLED, The Frame)
+// prefix Samsung Vietnam puts on the model code. An unknown line keeps the code as written.
+const SAMSUNG_TV_BARE_CODE_RE = /^(\d{2,3})(QN|LS|Q|S|DU|CU|AU|BU|U|M|D|T)(\d{2,4}[A-Z0-9]{0,6})$/i;
+
+/**
+ * `55M77H` and `UA55M77H` are one Samsung TV: a code that starts with its screen size gets the
+ * `UA` or `QA` prefix of its line (DOS/Rate#2277). A code that already has a prefix is unchanged.
+ */
+export function addSamsungTvCodePrefix(sku: string): string {
+  const match = SAMSUNG_TV_BARE_CODE_RE.exec(sku);
+  if (!match) return sku;
+  const prefix = /^(?:QN|LS|Q|S)$/i.test(match[2]!) ? 'QA' : 'UA';
+  return `${sku === sku.toLowerCase() ? prefix.toLowerCase() : prefix}${sku}`;
+}
+
+/**
+ * Philips lists one air purifier as `AC2220/10` (ordering code with its version) and `AC2220`;
+ * chains write either. The version suffix names a region or colour, not another product, so
+ * the key drops a two-digit one (DOS/Rate#2277). The slash is already a hyphen here.
+ */
+export function stripPhilipsPurifierVersionSuffix(sku: string): string {
+  return sku.replace(/^(AC\d{4})-\d{2}$/i, '$1');
 }
 
 /**
@@ -6960,7 +6994,9 @@ export class ProductNormalizer {
         }
       }
       if (extractedSku && categorySlug === 'tvs' && brand === 'Samsung') {
-        extractedSku = stripSamsungTvRegionSuffix(extractedSku);
+        extractedSku = addSamsungTvCodePrefix(stripSamsungTvRegionSuffix(extractedSku));
+      } else if (extractedSku && categorySlug === 'air-purifiers' && brand === 'Philips') {
+        extractedSku = stripPhilipsPurifierVersionSuffix(extractedSku);
       }
       if (extractedSku) {
         model = extractedSku;

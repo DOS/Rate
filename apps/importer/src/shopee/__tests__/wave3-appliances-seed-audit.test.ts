@@ -25,7 +25,9 @@ import {
 } from '../flagship-seed-sourced-wave3-appliances.js';
 import {
   ProductNormalizer,
+  addSamsungTvCodePrefix,
   detectCategorySlug,
+  stripPhilipsPurifierVersionSuffix,
   stripSamsungTvRegionSuffix,
 } from '../product-normalizer.js';
 import {
@@ -36,12 +38,17 @@ import {
 } from '../publish-predicate.js';
 import { seedMasterSpecUpdate, requiredSpecGroups } from '../jobs/backfill-specs.js';
 
-const TV_KEYS = ['lg:43ua7350psb:unknown', 'samsung:ua55m77h:unknown', 'samsung:ua65m77h:unknown'];
+const TV_KEYS = [
+  'lg:43ua7350psb:unknown',
+  'sony:k-55s25vm2:unknown',
+  'samsung:ua55m77h:unknown',
+  'samsung:ua65m77h:unknown',
+];
 const FRIDGE_KEYS = ['lg:f50bg:unknown', 'lg:f40bg:unknown', 'toshiba:gr-rs696wi-pmv60-ag:unknown'];
 const PURIFIER_KEYS = [
-  'philips:ac0650-10:unknown',
+  'philips:ac0650:unknown',
   'philips:ac2220:unknown',
-  'philips:ac3420-10:unknown',
+  'philips:ac3420:unknown',
 ];
 
 /** Listing titles the chains use today (`rate.products`, 2026-12-02) for these keys. */
@@ -51,6 +58,8 @@ const CENSUS_TITLES: ReadonlyArray<readonly [string, string]> = [
     'Tivi thông minh LG AI 4K 43 Inch 43UA7350PSB/ 50 Inch 50UA7350PSB/ 55 Inch 55UA7350PSB/ 65 Inch 65UA7350PSB - ',
     'lg:43ua7350psb:unknown',
   ],
+  ['Sony Google TV BRAVIA 2 II K-55S25VM2', 'sony:k-55s25vm2:unknown'],
+  ['Google Tivi Sony BRAVIA 2 II LED Nền 4K 55 inch K-55S25VM2', 'sony:k-55s25vm2:unknown'],
   ['Smart AI Tivi Samsung Mini LED 4K 55 Inch UA55M77H', 'samsung:ua55m77h:unknown'],
   ['Smart Tivi MiniLED Samsung Vision AI 4K 55 inch UA55M77HAKXXV', 'samsung:ua55m77h:unknown'],
   ['Smart AI Tivi Samsung Mini LED 4K 65 Inch UA65M77H', 'samsung:ua65m77h:unknown'],
@@ -67,16 +76,14 @@ const CENSUS_TITLES: ReadonlyArray<readonly [string, string]> = [
     'Tủ lạnh Toshiba Inverter 555 lít Side By Side GR-RS696WI-PMV(60)-AG',
     'toshiba:gr-rs696wi-pmv60-ag:unknown',
   ],
-  ['Máy lọc không khí Philips AC0650/10 12W', 'philips:ac0650-10:unknown'],
-  ['Lọc không khí Philips AC0650/10', 'philips:ac0650-10:unknown'],
-  [
-    'Máy lọc không khí Philips AC0650/10 12W màu Trắng - Hàng chính hãng',
-    'philips:ac0650-10:unknown',
-  ],
+  ['Máy lọc không khí Philips AC0650/10 12W', 'philips:ac0650:unknown'],
+  ['Lọc không khí Philips AC0650/10', 'philips:ac0650:unknown'],
+  ['Máy lọc không khí Philips AC0650/10 12W màu Trắng - Hàng chính hãng', 'philips:ac0650:unknown'],
+  ['Máy lọc không khí Philips AC2220/10', 'philips:ac2220:unknown'],
   ['Lọc không khí PHILIPS DTSD 109m2, AC2220', 'philips:ac2220:unknown'],
   ['Máy lọc không khí PHILIPS DTSD 109m2 AC2220', 'philips:ac2220:unknown'],
-  ['Máy lọc không khí tạo ẩm Philips AC3420/10 43W', 'philips:ac3420-10:unknown'],
-  ['Máy lọc không khí Philips AC3420/10 Hàng chính hãng', 'philips:ac3420-10:unknown'],
+  ['Máy lọc không khí tạo ẩm Philips AC3420/10 43W', 'philips:ac3420:unknown'],
+  ['Máy lọc không khí Philips AC3420/10 Hàng chính hãng', 'philips:ac3420:unknown'],
 ];
 
 const ALL = SOURCED_SEEDS_WAVE3_APPLIANCES;
@@ -167,7 +174,7 @@ test('specs parse, every group has a manufacturer https source, nothing syntheti
       assert.doesNotMatch(url, /[\s"'<>]/, where);
       assert.match(
         url,
-        /^https:\/\/(?:www\.(?:lg|samsung|toshiba-lifestyle)\.com|www\.philips\.com\.vn)\//,
+        /^https:\/\/(?:www\.(?:lg|samsung|toshiba-lifestyle)\.com|www\.(?:philips|sony)\.com\.vn)\//,
         `${where}: source is not the manufacturer's Vietnam page`
       );
     }
@@ -277,11 +284,21 @@ test('values stated by the manufacturer pages are carried exactly', () => {
   assert.equal(custom('toshiba:gr-rs696wi-pmv60-ag:unknown').fridge_style, 'side_by_side');
   assert.equal(custom('lg:f50bg:unknown').fridge_style, 'multi_door');
 
+  // Sony K-55S25VM2 (the 55 inch column of the BRAVIA 2 II table, 2026-12-02).
+  const sony = at('sony:k-55s25vm2:unknown').specifications;
+  assert.equal(sony.display?.size_inch, 55);
+  assert.equal(sony.display?.refresh_rate_hz, 50);
+  assert.equal(sony.design?.weight_g, 13200);
+  assert.equal(sony.connectivity?.bluetooth, '5.3');
+  assert.equal(sony.hardware?.chipset, '4K Processor X1');
+  assert.equal(custom('sony:k-55s25vm2:unknown').hdmi_ports, 4);
+  assert.equal(custom('sony:k-55s25vm2:unknown').screen_size_inch, 55);
+
   // Air purifiers: CADR, room size and noise range as the Philips tables state them.
   const expected: ReadonlyArray<readonly [string, number, number, number, number, number]> = [
-    ['philips:ac0650-10:unknown', 170, 44, 12, 19, 49],
+    ['philips:ac0650:unknown', 170, 44, 12, 19, 49],
     ['philips:ac2220:unknown', 420, 109, 28, 13, 45],
-    ['philips:ac3420-10:unknown', 300, 78, 43, 16.5, 51],
+    ['philips:ac3420:unknown', 300, 78, 43, 16.5, 51],
   ];
   for (const [key, cadr, room, watts, low, high] of expected) {
     const p = custom(key);
@@ -291,9 +308,9 @@ test('values stated by the manufacturer pages are carried exactly', () => {
     assert.equal(p.noise_db_min, low, key);
     assert.equal(p.noise_db_max, high, key);
   }
-  assert.equal(at('philips:ac0650-10:unknown').specifications.design?.weight_g, 2200);
+  assert.equal(at('philips:ac0650:unknown').specifications.design?.weight_g, 2200);
   assert.equal(at('philips:ac2220:unknown').specifications.design?.weight_g, 4100);
-  assert.equal(at('philips:ac3420-10:unknown').specifications.design?.weight_g, 6500);
+  assert.equal(at('philips:ac3420:unknown').specifications.design?.weight_g, 6500);
 });
 
 test('no certification code list, no Bluetooth profile list', () => {
@@ -328,6 +345,13 @@ test('Samsung Vietnam region code does not split a TV (UA55M77H and UA55M77HAKXX
   assert.equal(stripSamsungTvRegionSuffix('UA55M77HAKXXV'), 'UA55M77H');
   assert.equal(stripSamsungTvRegionSuffix('ua65m77hakxxv'), 'ua65m77h');
   assert.equal(stripSamsungTvRegionSuffix('QA43Q5FAAKXXV'), 'QA43Q5FA');
+  // The other spellings of the region code (DOS/Rate#2277).
+  assert.equal(stripSamsungTvRegionSuffix('UA55DU7700KXXV'), 'UA55DU7700');
+  assert.equal(stripSamsungTvRegionSuffix('UA55DU7700UXXV'), 'UA55DU7700');
+  assert.equal(stripSamsungTvRegionSuffix('UA55DU7700AUXXV'), 'UA55DU7700');
+  assert.equal(stripSamsungTvRegionSuffix('UA55DU7700-XXV'), 'UA55DU7700');
+  assert.equal(stripSamsungTvRegionSuffix('ua55du7700/xxv'), 'ua55du7700');
+  assert.equal(stripSamsungTvRegionSuffix('UA55DU7700'), 'UA55DU7700');
   assert.equal(stripSamsungTvRegionSuffix('UA55M77H'), 'UA55M77H');
   // Never empties a short token.
   assert.equal(stripSamsungTvRegionSuffix('AKXXV'), 'AKXXV');
@@ -402,4 +426,97 @@ test('the merge keeps what the crawl wrote (price text, spread audit) and adds t
 
 test('no em or en dash in any seed text', () => {
   assert.doesNotMatch(JSON.stringify(ALL), /[–—]/);
+});
+
+test('every spelling of the Samsung region code keys one TV (DOS/Rate#2277)', () => {
+  const key = 'samsung:ua55du7700:unknown';
+  for (const code of [
+    'UA55DU7700',
+    'UA55DU7700KXXV',
+    'UA55DU7700AKXXV',
+    'UA55DU7700UXXV',
+    'UA55DU7700AUXXV',
+    'UA55DU7700/XXV',
+  ]) {
+    const got = normalize(`Smart Tivi Samsung Crystal UHD 4K 55 inch ${code}`);
+    assert.equal(got.model_key, key, code);
+    assert.equal(got.category_slug, 'tvs', code);
+    assert.equal(got.screen_size_inch, 55, code);
+  }
+});
+
+test('a Samsung TV code without the UA or QA prefix keys with it (DOS/Rate#2277)', () => {
+  assert.equal(addSamsungTvCodePrefix('55M77H'), 'UA55M77H');
+  assert.equal(addSamsungTvCodePrefix('55u8500h'), 'ua55u8500h');
+  assert.equal(addSamsungTvCodePrefix('65DU7700'), 'UA65DU7700');
+  assert.equal(addSamsungTvCodePrefix('43T5202'), 'UA43T5202');
+  assert.equal(addSamsungTvCodePrefix('65QN90D'), 'QA65QN90D');
+  assert.equal(addSamsungTvCodePrefix('77S90H'), 'QA77S90H');
+  assert.equal(addSamsungTvCodePrefix('55LS03D'), 'QA55LS03D');
+  assert.equal(addSamsungTvCodePrefix('65Q70D'), 'QA65Q70D');
+  // Already prefixed, or not a Samsung size-first code: unchanged.
+  for (const code of ['UA55M77H', 'QA65QN70H', 'LS27D700EAEXXV', 'RT31CB56248ASV', '55X85L']) {
+    assert.equal(addSamsungTvCodePrefix(code), code);
+  }
+
+  const key = (title: string) => normalize(title).model_key;
+  assert.equal(key('Smart Tivi Samsung Mini LED 4K 55 inch 55M77H'), 'samsung:ua55m77h:unknown');
+  assert.equal(key('Smart Tivi Samsung 4K 55 inch UA55M77H'), 'samsung:ua55m77h:unknown');
+  assert.equal(key('Smart Tivi Samsung Crystal UHD 55U8500H'), 'samsung:ua55u8500h:unknown');
+  assert.equal(key('Smart Tivi Samsung Crystal UHD UA55U8500H'), 'samsung:ua55u8500h:unknown');
+  // Another brand's size-first code is never given Samsung's prefix.
+  assert.equal(key('Smart Tivi Sony 55 inch 55X85L'), 'sony:55x85l:unknown');
+  assert.equal(key('Smart Tivi TCL 55 inch 55P755'), 'tcl:55p755:unknown');
+});
+
+test('a Samsung title that names only the TV model code is a TV, not the phone default', () => {
+  for (const title of [
+    'Samsung AI Crystal 4K 55U8500H',
+    'Samsung UA55DU7700',
+    'Samsung QA65QN90D 65 inch',
+    'Samsung 55M77H Mini LED',
+  ]) {
+    assert.equal(detectCategorySlug(title), 'tvs', title);
+  }
+  // Nothing else Samsung sells reads as a TV.
+  for (const [title, category] of [
+    ['Samsung Galaxy S25 Ultra 12GB 256GB', 'smartphones'],
+    ['Samsung Galaxy A55 5G 8GB 128GB 5000mAh', 'smartphones'],
+    ['Samsung Galaxy Tab S9 FE 128GB', 'tablets'],
+    ['Màn hình Samsung 27 inch LS27D700EAEXXV', 'monitors'],
+    ['Tủ lạnh Samsung Inverter 305 lít RT31CB56248ASV', 'refrigerators'],
+    ['Samsung Galaxy Watch7 44mm', 'smartwatches'],
+  ] as const) {
+    assert.equal(detectCategorySlug(title), category, title);
+  }
+  // Other brands are untouched even with a size-first code.
+  assert.notEqual(detectCategorySlug('Sony 55X85L'), 'tvs');
+});
+
+test('Philips AC2220 and AC2220/10 are one purifier; the version suffix is not part of the key (DOS/Rate#2277)', () => {
+  assert.equal(stripPhilipsPurifierVersionSuffix('AC2220-10'), 'AC2220');
+  assert.equal(stripPhilipsPurifierVersionSuffix('ac0650-10'), 'ac0650');
+  assert.equal(stripPhilipsPurifierVersionSuffix('AC2220'), 'AC2220');
+  assert.equal(stripPhilipsPurifierVersionSuffix('AC2220-10-X'), 'AC2220-10-X');
+  assert.equal(stripPhilipsPurifierVersionSuffix('HP4900-10'), 'HP4900-10');
+  for (const [title, key] of [
+    ['Máy lọc không khí Philips AC2220/10', 'philips:ac2220:unknown'],
+    ['Máy lọc không khí Philips AC2220', 'philips:ac2220:unknown'],
+    ['Máy lọc không khí Philips Series 2000 AC2220/10 lọc 333m3/h', 'philips:ac2220:unknown'],
+    ['Máy lọc không khí Philips AC0650/10', 'philips:ac0650:unknown'],
+    ['Máy lọc không khí Philips AC0650/20', 'philips:ac0650:unknown'],
+    ['Máy lọc không khí Philips AC3420/10', 'philips:ac3420:unknown'],
+  ] as const) {
+    assert.equal(normalize(title).model_key, key, title);
+  }
+  // Only Philips air purifiers: another Philips line keeps the suffix in its code, and
+  // another brand's purifier code is untouched.
+  assert.equal(
+    normalize('Tivi Philips 4K 55 inch 55PUS8008/12').model_key,
+    'philips:55pus8008-12:unknown'
+  );
+  assert.equal(
+    normalize('Máy lọc không khí Sharp FP-J40E/10').model_key,
+    'sharp:fp-j40e-10:unknown'
+  );
 });
