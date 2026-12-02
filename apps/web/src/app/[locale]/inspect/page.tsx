@@ -75,7 +75,7 @@ export default async function InspectPage({
       >
         <Suspense
           fallback={
-            <div className="rate-island-fallback container py-5 text-center">
+            <div className="rate-island-fallback mx-auto w-full max-w-[1320px] px-[12px] py-[48px] text-center text-fg-secondary sm:px-[16px]">
               {t('loading')}
             </div>
           }

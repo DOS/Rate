@@ -909,7 +909,7 @@ async function main() {
     );
     assert.ok(
       inspectOverpricedNewShopHtml.includes(
-        'data-testid="inspect-omnibus-cycle-signal" class="fw-bold mb-1 text-danger"'
+        'data-testid="inspect-omnibus-cycle-signal" class="mb-[4px] font-bold text-ink-danger"'
       ),
       `${locale}: overpriced 31.99M listing renders danger Wait signal, never green Buy-Now`
     );

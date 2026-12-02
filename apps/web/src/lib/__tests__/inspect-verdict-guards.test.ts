@@ -778,7 +778,7 @@ export async function runInspectVerdictGuardsSuite() {
       `${locale}: 2-offer Verdict Card never leaks 1,000 VND`
     );
     assert.equal(
-      twoOfferTableRest.includes('text-decoration-line-through'),
+      twoOfferTableRest.includes('line-through'),
       false,
       `${locale}: Offers Table omits strikethrough when price_original <= price_current`
     );
