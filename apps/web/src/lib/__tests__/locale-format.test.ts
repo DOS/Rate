@@ -104,19 +104,20 @@ assert.equal(formatPlainNumber('6.1', 'cs'), '6,1');
 assert.equal(formatPlainNumber('n/a', 'cs'), 'n/a');
 assert.equal(formatPlainNumber(null, 'cs'), '');
 
-// Percent: vi/en keep each call site's form, cs always has a non-breaking
-// space before % and a decimal comma.
+// Percent: en keeps each call site's form, vi writes the decimal comma
+// (DOS/Rate#2345), cs always has a non-breaking space before % and a comma.
 for (const loc of ['vi', 'en'] as const) {
-  assert.equal(formatPercent(13.1, loc), '13.1%');
-  assert.equal(formatPercent(13.1, loc), `${13.1}%`);
-  assert.equal(formatPercent(-3.2, loc), '-3.2%');
+  const dec = (text: string) => (loc === 'vi' ? text.replace('.', ',') : text);
+  assert.equal(formatPercent(13.1, loc), dec('13.1%'));
+  assert.equal(formatPercent(13.1, loc), dec(`${13.1}%`));
+  assert.equal(formatPercent(-3.2, loc), dec('-3.2%'));
   assert.equal(formatPercent(0, loc), '0%');
-  assert.equal(formatPercent(13.1, loc, { spaced: true }), '13.1 %');
+  assert.equal(formatPercent(13.1, loc, { spaced: true }), dec('13.1 %'));
   assert.equal(
     formatPercent(11.5, loc, { digits: 1 }),
-    (11.5).toFixed(1) + '%'
+    dec((11.5).toFixed(1)) + '%'
   );
-  assert.equal(formatPercent(5, loc, { digits: 1 }), '5.0%');
+  assert.equal(formatPercent(5, loc, { digits: 1 }), dec('5.0%'));
 }
 assert.equal(formatPercent(-13.1, 'cs'), `-13,1${NBSP}%`);
 assert.equal(formatPercent(-3.2, 'cs', { spaced: true }), `-3,2${NBSP}%`);
@@ -259,8 +260,8 @@ assert.deepEqual(radarExplanation(genuineSignal, 'cs')?.values, {
   count: '3',
 });
 
-assert.equal(radarLabel(genuineSignal, 0, 'vi'), '🔥 Đáy giá đa sàn (-13.1%)');
-assert.equal(radarLabel(genuineSignal, 0), '🔥 Đáy giá đa sàn (-13.1%)');
+assert.equal(radarLabel(genuineSignal, 0, 'vi'), '🔥 Đáy giá đa sàn (-13,1%)');
+assert.equal(radarLabel(genuineSignal, 0), '🔥 Đáy giá đa sàn (-13,1%)');
 assert.equal(
   radarLabel(genuineSignal, 0, 'en'),
   '🔥 Cross-platform low (-13.1%)'

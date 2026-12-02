@@ -372,7 +372,12 @@ async function runMarkdownLocaleTests() {
       tVerdict,
     });
     assert.match(offersMd, /\| 90% \| 15\.990\.000 ₫ \| 18\.990\.000 ₫ \|/);
-    assert.match(offersMd, /\*\*500\.000 ₫ \(3\.1%\)\*\*/);
+    assert.match(
+      offersMd,
+      locale === 'vi'
+        ? /\*\*500\.000 ₫ \(3,1%\)\*\*/
+        : /\*\*500\.000 ₫ \(3\.1%\)\*\*/
+    );
 
     const shareMd = buildShareAuditMarkdown({
       name: 'iPhone 16 Pro',

@@ -26,7 +26,7 @@ import {
 import {
   formatNumber,
   formatPercent,
-  formatPlainNumber,
+  formatPlainPercent,
   formatPriceVnd,
 } from '@/lib/locale-format';
 import ContentText from '@/components/elementary/ContentText';
@@ -449,7 +449,7 @@ export default function ProductValueCalculator({
           >
             {includeResale
               ? t('valueCalcIncludeResaleOn', {
-                  pct: formatPlainNumber(metrics.retentionPct, locale),
+                  pct: formatPlainPercent(metrics.retentionPct, locale),
                 })
               : t('valueCalcIncludeResaleOff')}
           </Button>
@@ -526,7 +526,7 @@ export default function ProductValueCalculator({
           <div>
             {includeResale
               ? t('valueCalcCardResaleSubOn', {
-                  pct: formatPlainNumber(metrics.retentionPct, locale),
+                  pct: formatPlainPercent(metrics.retentionPct, locale),
                   brand,
                 })
               : t('valueCalcCardResaleSubOff')}

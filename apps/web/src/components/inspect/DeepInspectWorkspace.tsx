@@ -110,6 +110,7 @@ import {
   formatPlainNumber,
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
+  formatPlainPercent,
 } from '@/lib/locale-format';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
@@ -2573,7 +2574,7 @@ export default function DeepInspectWorkspace({
                               className="max-w-full text-left whitespace-normal"
                             >
                               {t(genuinePillKey, {
-                                pct: formatPlainNumber(
+                                pct: formatPlainPercent(
                                   matchedGenuineDeal.savingsVsMedianPct,
                                   locale
                                 ),
@@ -2605,7 +2606,7 @@ export default function DeepInspectWorkspace({
                             className="max-w-full text-left whitespace-normal"
                           >
                             {t('radarFakePill', {
-                              pct: formatPlainNumber(
+                              pct: formatPlainPercent(
                                 matchedFakeTrap.fakeMarkupPct,
                                 locale
                               ),
@@ -2627,7 +2628,7 @@ export default function DeepInspectWorkspace({
                                   ? 'radarSpreadPillCurrency'
                                   : 'radarSpreadPill',
                                 {
-                                  pct: formatPlainNumber(
+                                  pct: formatPlainPercent(
                                     matchedPriceSpread.spreadPct,
                                     locale
                                   ),
