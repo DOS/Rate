@@ -77,6 +77,7 @@ import LeaderboardExplorer, {
   buildLeaderboardCsvHeaders,
   buildLeaderboardCsvRow,
   buildLeaderboardItemSlugMap,
+  buildLeaderboardJsonItem,
   buildLeaderboardMarkdownHeaders,
   buildLeaderboardMarkdownRow,
   encodeLeaderboardCompareSlug,
@@ -85,10 +86,13 @@ import LeaderboardExplorer, {
   formatLeaderboardShowdownDelta,
   isSameLeaderboardVersusItem,
   leaderboardCompareHref,
+  matchesLeaderboardPriceSegment,
   resolveLeaderboardActiveScoreLabel,
   resolveLeaderboardCompareEntries,
   resolveLeaderboardCompareSlugs,
   resolveLeaderboardEffectiveVersusSlugs,
+  resolveLeaderboardEntityFlags,
+  resolveLeaderboardEntryPriceDisplay,
   resolveLeaderboardExportCurrencyMode,
   sanitizeLeaderboardPriceVnd,
 } from '../../components/leaderboard/LeaderboardExplorer';
@@ -120,6 +124,7 @@ import {
 import {
   ALL_CANONICAL_CATEGORY_SLUGS,
   MAX_VALID_VND_PRICE,
+  type CanonicalCategorySlug,
 } from '../rate-domain';
 import {
   categoryCriteriaForSlug,
@@ -4649,4 +4654,593 @@ test('31-category v7/v8 criteria scoring, legacy fallback, LeaderboardExplorer, 
   assert.equal(bankCatalogRow[9], '5.45');
   assert.equal(bankCatalogRow[10], '5.8');
   assert.equal(bankCatalogRow[bankCatalogRow.length - 1], 'PCT');
+});
+
+test('DOS/Rate#2150: LeaderboardExplorer hides retail price, deals, and watchlist on org/place leaderboards', () => {
+  const stubRouter: AppRouterInstance = {
+    back: () => {},
+    forward: () => {},
+    refresh: () => {},
+    push: () => {},
+    replace: () => {},
+    prefetch: () => {},
+    bfcacheId: 'test',
+  };
+  const IntlProvider = NextIntlClientProvider as React.ComponentType<{
+    locale: string;
+    messages: Record<string, unknown>;
+    timeZone: string;
+    children?: React.ReactNode;
+  }>;
+
+  // 1. Entity predicate helpers & price-segment filtering
+  assert.deepEqual(resolveLeaderboardEntityFlags('chains'), {
+    isOrganization: true,
+    isPlace: false,
+    isNonRetail: true,
+  });
+  assert.deepEqual(resolveLeaderboardEntityFlags('real-estate-developers'), {
+    isOrganization: true,
+    isPlace: false,
+    isNonRetail: true,
+  });
+  assert.deepEqual(resolveLeaderboardEntityFlags('restaurants'), {
+    isOrganization: false,
+    isPlace: true,
+    isNonRetail: true,
+  });
+  assert.deepEqual(resolveLeaderboardEntityFlags('hotels'), {
+    isOrganization: false,
+    isPlace: true,
+    isNonRetail: true,
+  });
+  assert.deepEqual(resolveLeaderboardEntityFlags('smartphones'), {
+    isOrganization: false,
+    isPlace: false,
+    isNonRetail: false,
+  });
+  assert.deepEqual(resolveLeaderboardEntityFlags('bank-savings'), {
+    isOrganization: false,
+    isPlace: false,
+    isNonRetail: false,
+  });
+
+  // Non-retail categories never drop minPrice <= 0 rows regardless of priceSegment
+  for (const seg of ['all', 'under15m', '15to25m', 'over25m'] as const) {
+    assert.equal(
+      matchesLeaderboardPriceSegment('chains', seg, 0, 'VND', 'organization'),
+      true
+    );
+    assert.equal(
+      matchesLeaderboardPriceSegment(
+        'real-estate-developers',
+        seg,
+        0,
+        'VND',
+        'organization'
+      ),
+      true
+    );
+    assert.equal(
+      matchesLeaderboardPriceSegment('restaurants', seg, 0, 'VND', 'place'),
+      true
+    );
+    assert.equal(
+      matchesLeaderboardPriceSegment('hotels', seg, 0, 'VND', 'place'),
+      true
+    );
+  }
+  assert.equal(
+    matchesLeaderboardPriceSegment('smartphones', 'under15m', 0, 'VND'),
+    false
+  );
+  assert.equal(
+    matchesLeaderboardPriceSegment(
+      'smartphones',
+      'under15m',
+      12_000_000,
+      'VND'
+    ),
+    true
+  );
+  assert.equal(
+    matchesLeaderboardPriceSegment('smartphones', '15to25m', 20_000_000, 'VND'),
+    true
+  );
+  assert.equal(
+    matchesLeaderboardPriceSegment('smartphones', 'over25m', 30_000_000, 'VND'),
+    true
+  );
+  assert.equal(
+    matchesLeaderboardPriceSegment('bank-savings', 'under15m', 5.45, 'PCT'),
+    false
+  );
+
+  // 2. Entry price / stores-tracked display resolution across org, place, retail
+  const chainOrg = {
+    id: 'chain-1',
+    slug: 'the-coffee-house-chain',
+    name: 'The Coffee House',
+    brand: 'Seedcom',
+    model: null,
+    entity_type: 'organization',
+    rating_score: 4.3,
+    user_rating_weighted: 4.3,
+    expert_rating: 8.2,
+    authentic_review_count: 42,
+    min_price: 99_000,
+    merchant_count: 3,
+    metadata: { category_slug: 'chains' },
+  } as unknown as ItemCatalogRow;
+
+  const devOrg = {
+    id: 'dev-1',
+    slug: 'vinhomes-developer',
+    name: 'Vinhomes',
+    brand: 'Vingroup',
+    model: null,
+    entity_type: 'organization',
+    rating_score: 4.5,
+    user_rating_weighted: 4.5,
+    expert_rating: 8.6,
+    authentic_review_count: 25,
+    min_price: 0,
+    merchant_count: 0,
+    metadata: { category_slug: 'real-estate-developers' },
+  } as unknown as ItemCatalogRow;
+
+  const unpricedRestaurant = {
+    id: 'rest-1',
+    slug: 'pho-thin-13',
+    name: 'Pho Thin 13',
+    brand: 'Pho Thin',
+    model: null,
+    entity_type: 'place',
+    rating_score: 4.6,
+    user_rating_weighted: 4.6,
+    expert_rating: 8.8,
+    authentic_review_count: 18,
+    min_price: 0,
+    merchant_count: 0,
+    metadata: { category_slug: 'restaurants' },
+  } as unknown as ItemCatalogRow;
+
+  const unpricedHotel = {
+    id: 'hotel-unpriced',
+    slug: 'saigon-heritage-hotel',
+    name: 'Saigon Heritage Hotel',
+    brand: 'Heritage',
+    model: null,
+    entity_type: 'place',
+    rating_score: 4.4,
+    user_rating_weighted: 4.4,
+    expert_rating: 8.4,
+    authentic_review_count: 12,
+    min_price: 0,
+    merchant_count: 0,
+    metadata: { category_slug: 'hotels' },
+  } as unknown as ItemCatalogRow;
+
+  const pricedHotel = {
+    id: 'hotel-priced',
+    slug: 'park-hyatt-saigon',
+    name: 'Park Hyatt Saigon',
+    brand: 'Hyatt',
+    model: null,
+    entity_type: 'place',
+    rating_score: 4.8,
+    user_rating_weighted: 4.8,
+    expert_rating: 9.2,
+    authentic_review_count: 30,
+    min_price: 5_500_000,
+    merchant_count: 0,
+    metadata: { category_slug: 'hotels' },
+  } as unknown as ItemCatalogRow;
+
+  const retailPhone = {
+    id: 'phone-1',
+    slug: 'galaxy-s25-ultra',
+    name: 'Galaxy S25 Ultra',
+    brand: 'Samsung',
+    model: 'S25 Ultra',
+    entity_type: 'product',
+    rating_score: 4.7,
+    user_rating_weighted: 4.7,
+    expert_rating: 9.0,
+    authentic_review_count: 50,
+    min_price: 27_990_000,
+    merchant_count: 4,
+    metadata: { category_slug: 'smartphones' },
+  } as unknown as ItemCatalogRow;
+
+  const bankSavings = {
+    id: 'bank-1',
+    slug: 'vietcombank-savings-12m',
+    name: 'Vietcombank 12M',
+    brand: 'Vietcombank',
+    model: '12M',
+    entity_type: 'service',
+    rating_score: 4.6,
+    user_rating_weighted: 4.6,
+    expert_rating: 8.8,
+    authentic_review_count: 15,
+    min_price: 5.45,
+    merchant_count: 1,
+    metadata: { category_slug: 'bank-savings', currency: 'PCT' },
+  } as unknown as ItemCatalogRow;
+
+  const chainDisplay = resolveLeaderboardEntryPriceDisplay(
+    { product: chainOrg, categorySlug: 'chains' },
+    'en'
+  );
+  assert.equal(chainDisplay.isOrganization, true);
+  assert.equal(chainDisplay.safePrice, 0);
+  assert.equal(chainDisplay.priceText, null);
+  assert.equal(chainDisplay.showStoresTracked, false);
+
+  const restDisplay = resolveLeaderboardEntryPriceDisplay(
+    { product: unpricedRestaurant, categorySlug: 'restaurants' },
+    'en'
+  );
+  assert.equal(restDisplay.isPlace, true);
+  assert.equal(restDisplay.priceText, null);
+  assert.equal(restDisplay.showStoresTracked, false);
+
+  const unpricedHotelDisplay = resolveLeaderboardEntryPriceDisplay(
+    { product: unpricedHotel, categorySlug: 'hotels' },
+    'en'
+  );
+  assert.equal(unpricedHotelDisplay.priceText, null);
+  assert.equal(unpricedHotelDisplay.showStoresTracked, false);
+
+  const pricedHotelDisplay = resolveLeaderboardEntryPriceDisplay(
+    { product: pricedHotel, categorySlug: 'hotels' },
+    'en'
+  );
+  assert.equal(pricedHotelDisplay.priceText, '5.500.000 ₫/night');
+  assert.equal(pricedHotelDisplay.showStoresTracked, false);
+
+  const phoneDisplay = resolveLeaderboardEntryPriceDisplay(
+    { product: retailPhone, categorySlug: 'smartphones' },
+    'en'
+  );
+  assert.equal(phoneDisplay.priceText, '27.990.000 ₫');
+  assert.equal(phoneDisplay.showStoresTracked, true);
+  assert.equal(phoneDisplay.merchantCount, 4);
+
+  const bankDisplay = resolveLeaderboardEntryPriceDisplay(
+    { product: bankSavings, categorySlug: 'bank-savings' },
+    'en'
+  );
+  assert.equal(bankDisplay.priceText, '5.45%/yr');
+  assert.equal(bankDisplay.showStoresTracked, true);
+
+  // 3. Export helpers suppress retail price on org and suppress deal radar on org/place
+  const fakeDealRadarSignal: RadarSignal = {
+    verdict: 'genuine_deal',
+    savingsPct: 18.5,
+    fakeMarkupPct: 0,
+    spreadPct: 12,
+    genuineDeal: {
+      productSlug: 'sample-slug',
+      priceCurrent: 27_990_000,
+      medianPrice: 34_340_000,
+      savingsVsMedianPct: 18.5,
+      merchantCount: 4,
+      platformsCount: 2,
+    } as unknown as CrossPlatformDealRadarItem,
+    priceSpread: null,
+    fakeSaleTrap: null,
+  };
+  const chainScored = scoreMasterProductForLeaderboard(chainOrg, 'combined');
+  const chainCsv = buildLeaderboardCsvRow(
+    chainScored as unknown as Parameters<typeof buildLeaderboardCsvRow>[0],
+    1,
+    1,
+    fakeDealRadarSignal,
+    getRatingCriteria('chains')
+  );
+  assert.equal(
+    chainCsv[8 + getRatingCriteria('chains').length],
+    '',
+    'Organization CSV suppresses stale min_price'
+  );
+  const chainMd = buildLeaderboardMarkdownRow(
+    chainScored as unknown as Parameters<typeof buildLeaderboardMarkdownRow>[0],
+    1,
+    1,
+    'N/A',
+    fakeDealRadarSignal,
+    'en'
+  );
+  assert.equal(chainMd[6], '-');
+  assert.equal(chainMd[7], '-');
+  const chainJson = buildLeaderboardJsonItem(
+    chainScored as unknown as Parameters<typeof buildLeaderboardJsonItem>[0],
+    1,
+    fakeDealRadarSignal
+  );
+  assert.equal(chainJson.minPrice, 0);
+  assert.equal(chainJson.dealRadar.verdict, 'none');
+
+  const restScored = scoreMasterProductForLeaderboard(
+    unpricedRestaurant,
+    'combined'
+  );
+  const restMd = buildLeaderboardMarkdownRow(
+    restScored as unknown as Parameters<typeof buildLeaderboardMarkdownRow>[0],
+    1,
+    1,
+    'N/A',
+    fakeDealRadarSignal,
+    'en'
+  );
+  assert.equal(restMd[6], '-');
+  assert.equal(restMd[7], '-');
+
+  const pricedHotelScored = scoreMasterProductForLeaderboard(
+    pricedHotel,
+    'combined'
+  );
+  const pricedHotelMd = buildLeaderboardMarkdownRow(
+    pricedHotelScored as unknown as Parameters<
+      typeof buildLeaderboardMarkdownRow
+    >[0],
+    1,
+    1,
+    'N/A',
+    fakeDealRadarSignal,
+    'en'
+  );
+  assert.equal(pricedHotelMd[6], '5.500.000 ₫/night');
+  assert.equal(pricedHotelMd[7], '-');
+
+  // 4. SSR checks across vi / en / cs
+  const buildMockDealRadar = (
+    slug: string
+  ): CrossPlatformDealRadarResponse => ({
+    generatedAt: '2026-12-01T00:00:00.000Z',
+    categoryFilter: 'all',
+    totalClustersAnalyzed: 1,
+    totalOffersAnalyzed: 4,
+    totalMerchantsAnalyzed: 4,
+    genuineDeals: [
+      {
+        productSlug: slug,
+        productName: slug,
+        brand: 'Brand',
+        priceCurrent: 27_990_000,
+        medianPrice: 34_340_000,
+        savingsVsMedianPct: 18.5,
+        merchantCount: 4,
+        platformsCount: 2,
+      } as unknown as CrossPlatformDealRadarItem,
+    ],
+    fakeSaleTraps: [],
+    priceSpreadLeaders: [],
+  });
+
+  const renderLeaderboard = (
+    locale: 'vi' | 'en' | 'cs',
+    messages: Record<string, unknown>,
+    initialCategory: CanonicalCategorySlug,
+    products: ItemCatalogRow[],
+    dealRadar?: CrossPlatformDealRadarResponse | null
+  ) =>
+    renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: stubRouter },
+        React.createElement(
+          IntlProvider,
+          {
+            locale,
+            messages: pickClientMessages(messages, 'leaderboard'),
+            timeZone: 'Asia/Ho_Chi_Minh',
+          },
+          React.createElement(LeaderboardExplorer, {
+            products,
+            initialCategory,
+            locale,
+            dealRadar,
+          })
+        )
+      )
+    );
+
+  for (const [locale, rawMessages] of [
+    ['vi', viMessages],
+    ['en', enMessages],
+    ['cs', csMessages],
+  ] as const) {
+    const messages = rawMessages as unknown as Record<string, unknown>;
+    const lbMsgs = (messages as { leaderboard: Record<string, string> })
+      .leaderboard;
+    const compareMsgs = (messages as { compare: Record<string, string> })
+      .compare;
+    const watchlistMsgs = (messages as { watchlist: Record<string, string> })
+      .watchlist;
+
+    // 4a. Organization: chains & real-estate-developers
+    for (const [cat, orgProd] of [
+      ['chains', chainOrg],
+      ['real-estate-developers', devOrg],
+    ] as const) {
+      const orgHtml = renderLeaderboard(
+        locale,
+        messages,
+        cat,
+        [orgProd],
+        buildMockDealRadar(orgProd.slug)
+      );
+      assert.equal(
+        orgHtml.includes(lbMsgs.priceSegmentAria!),
+        false,
+        `${locale} ${cat} hides VND price-segment filter pills`
+      );
+      assert.equal(
+        orgHtml.includes('data-testid="leaderboard-podium-price"'),
+        false,
+        `${locale} ${cat} hides podium retail price`
+      );
+      assert.equal(
+        orgHtml.includes('data-testid="leaderboard-row-price-footer"'),
+        false,
+        `${locale} ${cat} hides row retail price footer`
+      );
+      assert.equal(
+        orgHtml.includes(lbMsgs.storesTrackedSuffix!),
+        false,
+        `${locale} ${cat} hides storesTrackedSuffix`
+      );
+      assert.equal(
+        orgHtml.includes('data-testid="radar-badge"'),
+        false,
+        `${locale} ${cat} hides retail deal radar badges`
+      );
+      assert.equal(
+        orgHtml.includes(watchlistMsgs.quickToggleBtnUnwatched!),
+        false,
+        `${locale} ${cat} hides price-watch bell on CompareQuickToggle`
+      );
+      assert.ok(
+        orgHtml.includes(compareMsgs.quickToggleAddBtn!),
+        `${locale} ${cat} keeps Compare toggle`
+      );
+      assert.ok(
+        orgHtml.includes('rate-stars-fill') &&
+          orgHtml.includes('rate-expert-stars'),
+        `${locale} ${cat} preserves 5-star user and expert scores`
+      );
+    }
+
+    // 4b. Place: unpriced restaurants & unpriced vs reference-priced hotels
+    const restHtml = renderLeaderboard(
+      locale,
+      messages,
+      'restaurants',
+      [unpricedRestaurant],
+      buildMockDealRadar(unpricedRestaurant.slug)
+    );
+    assert.equal(
+      restHtml.includes(lbMsgs.priceSegmentAria!),
+      false,
+      `${locale} restaurants hides VND price-segment pills`
+    );
+    assert.ok(
+      restHtml.includes('Pho Thin 13'),
+      `${locale} restaurants keeps minPrice <= 0 rows`
+    );
+    assert.equal(
+      restHtml.includes('data-testid="leaderboard-podium-price"'),
+      false,
+      `${locale} restaurants hides podium price for unpriced place`
+    );
+    assert.equal(
+      restHtml.includes('data-testid="leaderboard-row-price-footer"'),
+      false,
+      `${locale} restaurants hides row price footer for unpriced place`
+    );
+    assert.equal(
+      restHtml.includes(lbMsgs.storesTrackedSuffix!),
+      false,
+      `${locale} restaurants hides storesTrackedSuffix`
+    );
+    assert.equal(
+      restHtml.includes('data-testid="radar-badge"'),
+      false,
+      `${locale} restaurants hides retail deal radar badge`
+    );
+    assert.ok(
+      restHtml.includes('rate-stars-fill') &&
+        restHtml.includes(compareMsgs.quickToggleAddBtn!),
+      `${locale} restaurants keeps 5-star ratings and compare toggle`
+    );
+
+    const unpricedHotelHtml = renderLeaderboard(locale, messages, 'hotels', [
+      unpricedHotel,
+    ]);
+    assert.equal(
+      unpricedHotelHtml.includes(lbMsgs.priceSegmentAria!),
+      false,
+      `${locale} hotels hides VND price-segment pills`
+    );
+    assert.ok(
+      unpricedHotelHtml.includes('Saigon Heritage Hotel'),
+      `${locale} unpriced hotel stays visible`
+    );
+    assert.equal(
+      unpricedHotelHtml.includes('data-testid="leaderboard-podium-price"'),
+      false
+    );
+    assert.equal(
+      unpricedHotelHtml.includes('data-testid="leaderboard-row-price-footer"'),
+      false
+    );
+
+    const pricedHotelHtml = renderLeaderboard(
+      locale,
+      messages,
+      'hotels',
+      [pricedHotel],
+      buildMockDealRadar(pricedHotel.slug)
+    );
+    assert.ok(
+      pricedHotelHtml.includes('data-testid="leaderboard-podium-price"'),
+      `${locale} reference-priced hotel shows reference price on podium`
+    );
+    assert.ok(
+      pricedHotelHtml.includes('data-testid="leaderboard-row-price-footer"'),
+      `${locale} reference-priced hotel shows reference price on row`
+    );
+    assert.equal(
+      pricedHotelHtml.includes(lbMsgs.storesTrackedSuffix!),
+      false,
+      `${locale} reference-priced hotel without tracked stores omits storesTrackedSuffix`
+    );
+    assert.equal(
+      pricedHotelHtml.includes('data-testid="radar-badge"'),
+      false,
+      `${locale} reference-priced hotel hides retail deal radar badge`
+    );
+
+    // 4c. Retail: smartphones & bank-savings (PCT)
+    const phoneHtml = renderLeaderboard(
+      locale,
+      messages,
+      'smartphones',
+      [retailPhone],
+      buildMockDealRadar(retailPhone.slug)
+    );
+    assert.ok(
+      phoneHtml.includes(lbMsgs.priceSegmentAria!),
+      `${locale} smartphones keeps VND price-segment pills`
+    );
+    assert.ok(
+      phoneHtml.includes('data-testid="leaderboard-podium-price"'),
+      `${locale} smartphones keeps podium price`
+    );
+    assert.ok(
+      phoneHtml.includes('data-testid="leaderboard-row-price-footer"') &&
+        phoneHtml.includes(lbMsgs.storesTrackedSuffix!),
+      `${locale} smartphones keeps row price and storesTrackedSuffix`
+    );
+    assert.ok(
+      phoneHtml.includes(watchlistMsgs.quickToggleBtnUnwatched!),
+      `${locale} smartphones keeps WatchlistQuickToggle`
+    );
+    assert.ok(
+      phoneHtml.includes('data-testid="radar-badge"'),
+      `${locale} smartphones keeps RadarBadge`
+    );
+
+    const bankHtml = renderLeaderboard(locale, messages, 'bank-savings', [
+      bankSavings,
+    ]);
+    assert.ok(
+      bankHtml.includes('data-testid="leaderboard-podium-price"') &&
+        bankHtml.includes('data-testid="leaderboard-row-price-footer"'),
+      `${locale} bank-savings PCT keeps podium and row rate display`
+    );
+  }
 });
