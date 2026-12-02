@@ -1586,9 +1586,10 @@ body .input-group > .input-group-text {
   display: inline-flex;
   flex: none;
 
+  // One svg of five stars per layer (IconSprite StarRow).
   svg {
     flex: none;
-    width: 1em;
+    width: 5em;
     height: 1em;
   }
 }

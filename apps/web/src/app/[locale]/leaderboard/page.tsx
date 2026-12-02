@@ -27,7 +27,7 @@ import PageShell from '../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import LeaderboardExplorer from '@/components/leaderboard/LeaderboardExplorer';
 import ClientMessages from '@/components/providers/ClientMessages';
-import { withScoringSpecs } from '@/lib/hero-products';
+import { withLeaderboardRow } from '@/lib/hero-products';
 import { withFormattedDisplayName } from '@/lib/product-display-title';
 
 // Cached: the page renders the default tab, and LeaderboardExplorer applies
@@ -366,7 +366,7 @@ export default async function LeaderboardPage({ params }: PageProps) {
           {/* Main Interactive 4-Tier Leaderboard Explorer */}
           <section className="container mt-4">
             {(() => {
-              const scoredProducts = products.map(withScoringSpecs);
+              const scoredProducts = products.map(withLeaderboardRow);
               return (
                 <LeaderboardExplorer
                   products={scoredProducts.map((p) =>
