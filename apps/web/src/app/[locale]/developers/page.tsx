@@ -1,4 +1,6 @@
 import type { Metadata } from 'next';
+import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
+import { pageOpenGraph } from '@/lib/seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
 import PageShell from '../components/page-shell';
@@ -36,6 +38,7 @@ export async function generateMetadata({
     alternates: {
       canonical: 'https://rate.vn/developers',
     },
+    openGraph: pageOpenGraph(locale, 'https://rate.vn/developers'),
   };
 }
 
@@ -362,6 +365,14 @@ export default async function DevelopersPage({
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
       >
+        <StaticPageJsonLd
+          locale={locale}
+          type="WebPage"
+          path="/developers"
+          namespace="developers"
+          titleKey="seoTitle"
+          descriptionKey="seoDesc"
+        />
         {/* Hero Header */}
         <section className="border-b-[1px] border-solid border-border-subtle bg-elevated py-[48px]! text-fg-primary">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">

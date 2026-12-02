@@ -1,4 +1,6 @@
 import type { Metadata } from 'next';
+import { pageOpenGraph, staticPageJsonLd } from '@/lib/seo';
+import JsonLd from '@/components/seo/JsonLd';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
 import PageShell from '../components/page-shell';
@@ -19,6 +21,7 @@ export async function generateMetadata({
     title: t('faqSeoTitle'),
     description: t('faqSeoDesc'),
     alternates,
+    openGraph: pageOpenGraph(locale, alternates.canonical),
   };
 }
 
@@ -43,6 +46,19 @@ export default async function FaqPage({
 
   return (
     <PageShell locale={locale}>
+      <JsonLd
+        data={staticPageJsonLd({
+          type: 'FAQPage',
+          path: '/faq',
+          name: t('faqSeoTitle'),
+          description: t('faqSeoDesc'),
+          locale,
+          faq: faqItems.map((item) => ({
+            question: item.q,
+            answer: item.a,
+          })),
+        })}
+      />
       <section
         className="hero-banner rate-surface-dark rate-ink-on-dark border-bottom border-secondary border-opacity-25 py-5 text-white"
         style={{ background: 'var(--bs-dark)' }}
