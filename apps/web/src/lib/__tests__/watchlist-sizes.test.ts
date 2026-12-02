@@ -564,7 +564,7 @@ function main() {
     );
     const labelMatch = openBtnHtml.match(
       new RegExp(
-        `<label for="([^"]+)" class="input-group-text">${escapeRegExp(expectedInputLabel)}</label>`
+        `<label for="([^"]+)"[^>]*>${escapeRegExp(expectedInputLabel)}</label>`
       )
     );
     assert.ok(
@@ -574,7 +574,7 @@ function main() {
     assert.match(
       openBtnHtml,
       new RegExp(
-        `<input id="${escapeRegExp(labelMatch[1])}" type="number"(\\s|/)`
+        `<input\\b[^>]*\\bid="${escapeRegExp(labelMatch[1])}"[^>]*\\btype="number"(\\s|>|/)`
       ),
       `${locale}: PriceWatchButton associates <input type="number"> with <label for>`
     );
@@ -1124,7 +1124,7 @@ function main() {
       assert.match(
         openWsHtml,
         new RegExp(
-          `<input type="number" aria-label="${escapeRegExp(escapeHtmlAttr(expectedInputAria))}"(\\s|/)`
+          `<input\\b[^>]*\\btype="number"[^>]*\\baria-label="${escapeRegExp(escapeHtmlAttr(expectedInputAria))}"(\\s|>|/)`
         ),
         `${locale}: open WatchlistWorkspace names inline <input type="number"> with targetInputLabel + item.name`
       );

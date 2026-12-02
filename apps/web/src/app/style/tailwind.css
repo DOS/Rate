@@ -12,7 +12,7 @@
 @source "../../components/elementary/LocaleSwitcher.tsx";
 @source "../../components/elementary/ExportMenu.tsx";
 @source "../../components/compare/CompareQuickToggle.tsx";
-@source "../../components/watchlist/WatchlistQuickToggle.tsx";
+@source "../../components/watchlist";
 @source "../../components/leaderboard/ProductShareAuditButton.tsx";
 @source "../../components/developers/ApiPlaygroundClient.tsx";
 @source "../../components/auth/RateAuthPortal.tsx";

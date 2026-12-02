@@ -92,6 +92,7 @@ import {
   BsTv,
   BsGraphDownArrow,
   BsExclamationTriangle,
+  BsX,
 } from 'react-icons/bs';
 import type { KeySpecs, ProductSpecifications } from '@repo/shared-data';
 import {
@@ -1259,11 +1260,14 @@ export async function CategoryCatalogContent({
                             <span>{chip.label}</span>
                             <Link
                               href={chip.removeHref}
-                              className="btn-close"
+                              data-slot="link"
+                              className="absolute top-0 right-0 inline-flex h-full w-7 items-center justify-center rounded-[6px] text-fg-secondary no-underline hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                               aria-label={t('page.removeFilterAria', {
                                 label: chip.label,
                               })}
-                            />
+                            >
+                              <BsX size={16} aria-hidden="true" />
+                            </Link>
                           </div>
                         ))}
 
