@@ -1,7 +1,6 @@
 import { getTranslations } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import PageShell from './components/page-shell';
 
@@ -20,7 +19,7 @@ export default async function NotFound() {
   return (
     <PageShell footerTop={false}>
       <section className="bg-canvas py-[48px]! sm:py-[64px]!">
-        <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+        <div className="nf-wrap py-[0px]">
           <div className="mx-auto max-w-[860px]">
             <Card>
               <CardContent className="p-[24px] text-center sm:p-[40px] md:p-[48px]">
@@ -29,42 +28,37 @@ export default async function NotFound() {
                     404 - Rate.vn Catalog
                   </Badge>
                 </div>
-                <h1 className="mt-[0px]! mb-[12px]! text-[26px]! leading-[1.2]! font-bold! text-fg-primary! sm:text-[32px]!">
-                  {t('title')}
-                </h1>
-                <p className="mb-[8px]! text-[16px]! leading-[1.6]! text-fg-secondary!">
-                  {t('description')}
-                </p>
+                <h1 className="nf-h1 sm:text-[32px]!">{t('title')}</h1>
+                <p className="nf-lead mb-[8px]!">{t('description')}</p>
                 <p className="mb-[24px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
                   {t('solution')}
                 </p>
 
                 <div className="mb-[24px] flex flex-wrap justify-center gap-[8px]">
-                  <Button variant="primary" wrap asChild>
-                    <Link href="/">{t('redirect')}</Link>
-                  </Button>
-                  <Button variant="outline" wrap asChild>
-                    <Link href="/compare">{t('compareCta')}</Link>
-                  </Button>
-                  <Button variant="outline" wrap asChild>
-                    <Link href="/merchants">{t('merchantsCta')}</Link>
-                  </Button>
+                  <Link data-slot="link" href="/" className="nf-cta">
+                    {t('redirect')}
+                  </Link>
+                  <Link data-slot="link" href="/compare" className="nf-btn-o">
+                    {t('compareCta')}
+                  </Link>
+                  <Link data-slot="link" href="/merchants" className="nf-btn-o">
+                    {t('merchantsCta')}
+                  </Link>
                 </div>
 
                 <nav
                   aria-label={t('searchLabel')}
-                  className="flex flex-wrap justify-center gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[20px]"
+                  className="nf-nav justify-center pt-[20px]"
                 >
                   {CATEGORY_LINKS.map((cat) => (
-                    <Button
+                    <Link
                       key={cat.href}
-                      variant="outline"
-                      size="sm"
-                      wrap
-                      asChild
+                      data-slot="link"
+                      href={cat.href}
+                      className="nf-chip"
                     >
-                      <Link href={cat.href}>{tCat(cat.key)}</Link>
-                    </Button>
+                      {tCat(cat.key)}
+                    </Link>
                   ))}
                 </nav>
               </CardContent>
