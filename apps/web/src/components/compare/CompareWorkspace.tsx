@@ -4551,9 +4551,11 @@ export default function CompareWorkspace({
       {/* Empty State if 0 products */}
       {products.length === 0 ? (
         <Card className="rate-card p-5 text-center">
-          <h4 className="fw-bold mb-2">
+          {/* h2, not h4: the page title is the only heading above it
+              (DOS/Rate#2310). */}
+          <h2 className="h4 fw-bold mb-2">
             {t('emptyMatrixTitle', { unit: activeCategoryMeta.unitLabel })}
-          </h4>
+          </h2>
           <p className="text-muted mb-4">
             {t('emptyMatrixDesc', { unit: activeCategoryMeta.unitLabel })}
           </p>

@@ -1579,6 +1579,16 @@ Responsiveness Start
     width: 1px;
   }
 
+  /* The header is clipped to 1px here, so its buttons and links must leave
+     the tab order too: focus on a control nobody can see (DOS/Rate#2300). */
+  table thead a,
+  table thead button,
+  table thead input,
+  table thead select,
+  table thead textarea {
+    visibility: hidden;
+  }
+
   table tr {
     border-bottom: 2px solid var(--bs-border-color);
     display: block;
