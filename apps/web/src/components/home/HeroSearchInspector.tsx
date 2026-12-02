@@ -1140,12 +1140,16 @@ export default function HeroSearchInspector({
                           key={item.id}
                           density="compact"
                           tone={idx === activeIndex ? 'active' : 'default'}
+                          // The price and compare buttons wrap under the name on
+                          // a phone instead of overflowing the clipped panel
+                          // (DOS/Rate#2306).
+                          className="flex-wrap"
                         >
                           <Link
                             href={getMasterProductHref(item)}
                             data-slot="link"
                             onClick={() => setIsDropdownOpen(false)}
-                            className="flex min-w-0 flex-1 items-center gap-[16px] text-fg-primary no-underline"
+                            className="flex min-w-0 flex-[1_1_12rem] items-center gap-[16px] text-fg-primary no-underline"
                           >
                             <div className="flex h-[48px] w-[48px] shrink-0 items-center justify-center rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-elevated">
                               {thumb ? (
@@ -1200,7 +1204,7 @@ export default function HeroSearchInspector({
                             </div>
                           </Link>
 
-                          <div className="flex shrink-0 items-center gap-[8px]">
+                          <div className="ml-auto flex shrink-0 items-center gap-[8px]">
                             {showPriceBlock && (
                               <div className="mr-[4px] text-right">
                                 <div

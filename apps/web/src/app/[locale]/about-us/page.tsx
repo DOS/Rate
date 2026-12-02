@@ -4,8 +4,12 @@ import { pageOpenGraph } from '@/lib/seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
 import PageShell from '../components/page-shell';
+import { Badge } from '@/components/ui/badge';
+import { Button, type ButtonProps } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
 import { EMPTY_RATE_PLATFORM_STATS } from '@/lib/rate-api';
 import { getCachedRatePlatformStats } from '@/server/rate';
+import type { IconType } from 'react-icons';
 import {
   BsCheckCircleFill,
   BsCodeSlash,
@@ -40,6 +44,30 @@ export async function generateMetadata({
   };
 }
 
+interface PillarItem {
+  key: string;
+  Icon: IconType;
+  accentClass: string;
+  title: string;
+  desc: string;
+  href: string;
+  linkLabel: string;
+}
+
+interface TransparencyBullet {
+  key: string;
+  Icon: IconType;
+  iconClass: string;
+  label: string;
+  desc: string;
+}
+
+interface QuickLinkItem {
+  href: string;
+  label: string;
+  variant: NonNullable<ButtonProps['variant']>;
+}
+
 export default async function AboutUsPage({
   params,
 }: {
@@ -57,6 +85,98 @@ export default async function AboutUsPage({
     .filter((cat) => cat.productCount > 0)
     .map((cat) => cat.slug);
 
+  const statItems = [
+    {
+      key: 'products',
+      value: stats.masterProductsCount,
+      label: t('aboutStat1Label'),
+      valueClass: 'text-ink-warning',
+    },
+    {
+      key: 'prices',
+      value: stats.priceObservationsCount,
+      label: t('aboutStat2Label'),
+      valueClass: 'text-ink-info',
+    },
+    {
+      key: 'authentic',
+      value: formatPercent(stats.authenticRatioPct, locale),
+      label: t('aboutStat3Label'),
+      valueClass: 'text-ink-success',
+    },
+    {
+      key: 'merchants',
+      value: stats.merchantsCount,
+      label: t('aboutStat4Label'),
+      valueClass: 'text-fg-primary',
+    },
+  ] as const;
+
+  const pillars: readonly PillarItem[] = [
+    {
+      key: 'compare',
+      Icon: BsCpu,
+      accentClass: 'text-ink-primary',
+      title: t('aboutPillar1Title'),
+      desc: t('aboutPillar1Desc'),
+      href: '/compare',
+      linkLabel: t('aboutPillar1Link'),
+    },
+    {
+      key: 'watchlist',
+      Icon: BsGraphUpArrow,
+      accentClass: 'text-ink-success',
+      title: t('aboutPillar2Title'),
+      desc: t('aboutPillar2Desc'),
+      href: '/watchlist',
+      linkLabel: t('aboutPillar2Link'),
+    },
+    {
+      key: 'merchants',
+      Icon: BsShieldCheck,
+      accentClass: 'text-ink-danger',
+      title: t('aboutPillar3Title'),
+      desc: t('aboutPillar3Desc'),
+      href: '/merchants',
+      linkLabel: t('aboutPillar3Link'),
+    },
+  ];
+
+  const bullets: readonly TransparencyBullet[] = [
+    {
+      key: 'bullet1',
+      Icon: BsCheckCircleFill,
+      iconClass: 'text-ink-success',
+      label: t('aboutBullet1Label'),
+      desc: t('aboutBullet1Desc'),
+    },
+    {
+      key: 'bullet2',
+      Icon: BsDatabaseCheck,
+      iconClass: 'text-ink-primary',
+      label: t('aboutBullet2Label'),
+      desc: t('aboutBullet2Desc'),
+    },
+    {
+      key: 'bullet3',
+      Icon: BsCodeSlash,
+      iconClass: 'text-ink-danger',
+      label: t('aboutBullet3Label'),
+      desc: t('aboutBullet3Desc'),
+    },
+  ];
+
+  const quickLinks: readonly QuickLinkItem[] = [
+    {
+      href: '/smartphones',
+      label: t('aboutLinkSmartphones'),
+      variant: 'outline',
+    },
+    { href: '/laptops', label: t('aboutLinkLaptops'), variant: 'outline' },
+    { href: '/tablets', label: t('aboutLinkTablets'), variant: 'outline' },
+    { href: '/faq', label: t('aboutLinkFaq'), variant: 'outline-primary' },
+  ];
+
   return (
     <PageShell locale={locale} populatedCategorySlugs={populatedCategorySlugs}>
       <StaticPageJsonLd
@@ -67,219 +187,157 @@ export default async function AboutUsPage({
         titleKey="aboutSeoTitle"
         descriptionKey="aboutSeoDesc"
       />
-      <section
-        className="hero-banner rate-surface-dark rate-ink-on-dark border-bottom border-secondary border-opacity-25 py-5 text-white"
-        style={{ background: 'var(--bs-dark)' }}
-      >
-        <div className="container py-3">
-          <div className="row align-items-center g-4">
-            <div className="col-lg-8">
-              <span className="badge bg-danger rounded-pill fw-semibold mb-3 px-3 py-2">
+      <section className="hero-banner rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-border-subtle py-[48px]! text-fg-primary sm:py-[60px]!">
+        <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+          <div className="grid grid-cols-1 items-center gap-[24px] lg:grid-cols-12">
+            <div className="lg:col-span-8">
+              <Badge variant="brand" className="mb-[12px] px-[12px] py-[4px]">
                 {t('aboutHeroBadge')}
-              </span>
-              <h1 className="display-6 fw-bold mb-3 text-white">
+              </Badge>
+              <h1 className="mt-[0px]! mb-[12px]! text-[clamp(1.75rem,3vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.02em] text-fg-primary!">
                 {t('aboutHeroTitlePrefix')}{' '}
-                <span className="text-danger">Rate.vn</span>
+                <span className="text-ink-primary">Rate.vn</span>
               </h1>
-              <p className="lead text-white-50 mb-4">{t('aboutHeroDesc')}</p>
-              <div className="d-flex flex-wrap gap-2">
-                <Link
-                  href="/smartphones"
-                  className="btn btn-danger rounded-pill fw-semibold px-4 py-2"
-                >
-                  {t('aboutBtnCatalog')}
-                </Link>
-                <Link
-                  href="/developers"
-                  className="btn btn-outline-light rounded-pill fw-medium px-4 py-2"
-                >
-                  {t('aboutBtnDevs')}
-                </Link>
+              <p className="mb-[20px]! text-[17px]! leading-[1.6]! text-fg-secondary!">
+                {t('aboutHeroDesc')}
+              </p>
+              <div className="flex flex-wrap gap-[8px]">
+                <Button variant="primary" wrap asChild>
+                  <Link href="/smartphones">{t('aboutBtnCatalog')}</Link>
+                </Button>
+                <Button variant="outline" wrap asChild>
+                  <Link href="/developers">{t('aboutBtnDevs')}</Link>
+                </Button>
               </div>
             </div>
 
-            <div className="col-lg-4">
-              <div
-                className="card rounded-4 p-4 text-white"
-                style={{
-                  background: 'var(--rate-glass-bg)',
-                  border: '1px solid var(--rate-glass-border)',
-                }}
-              >
-                <div className="small text-uppercase text-white-50 fw-bold mb-3">
+            <div className="lg:col-span-4">
+              <Card className="p-[20px]">
+                <div className="mb-[12px] text-[13px] font-bold tracking-[0.04em] text-fg-secondary uppercase">
                   {t('aboutStatsTitle')}
                 </div>
-                <div className="row g-3">
-                  <div className="col-6">
-                    <div className="h3 fw-bold text-warning mb-0">
-                      {stats.masterProductsCount}
+                <div className="grid grid-cols-2 gap-[14px]">
+                  {statItems.map((item) => (
+                    <div key={item.key}>
+                      <div
+                        className={`rate-tabular text-[22px] font-bold ${item.valueClass}`}
+                      >
+                        {item.value}
+                      </div>
+                      <div className="text-[13px] text-fg-secondary">
+                        {item.label}
+                      </div>
                     </div>
-                    <div className="small text-white-50">
-                      {t('aboutStat1Label')}
-                    </div>
-                  </div>
-                  <div className="col-6">
-                    <div className="h3 fw-bold text-info mb-0">
-                      {stats.priceObservationsCount}
-                    </div>
-                    <div className="small text-white-50">
-                      {t('aboutStat2Label')}
-                    </div>
-                  </div>
-                  <div className="col-6">
-                    <div className="h3 fw-bold text-success mb-0">
-                      {formatPercent(stats.authenticRatioPct, locale)}
-                    </div>
-                    <div className="small text-white-50">
-                      {t('aboutStat3Label')}
-                    </div>
-                  </div>
-                  <div className="col-6">
-                    <div className="h3 fw-bold text-light mb-0">
-                      {stats.merchantsCount}
-                    </div>
-                    <div className="small text-white-50">
-                      {t('aboutStat4Label')}
-                    </div>
-                  </div>
+                  ))}
                 </div>
-              </div>
+              </Card>
             </div>
           </div>
         </div>
       </section>
 
       {/* 3 Pillars of Verification */}
-      <section className="bg-light py-5">
-        <div className="container">
-          <div className="mb-5 text-center">
-            <h2 className="h3 fw-bold mb-2">{t('aboutPillarsTitle')}</h2>
-            <p className="text-muted mb-0">
-              {t('aboutPillarsDescPrefix')} <code>DOS/Rate</code>{' '}
+      <section className="bg-canvas py-[48px]!">
+        <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+          <div className="mb-[32px] text-center">
+            <h2 className="mt-[0px]! mb-[8px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
+              {t('aboutPillarsTitle')}
+            </h2>
+            <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
+              {t('aboutPillarsDescPrefix')}{' '}
+              <code className="font-mono text-ink-primary">DOS/Rate</code>{' '}
               {t('aboutPillarsDescSuffix')}
             </p>
           </div>
 
-          <div className="row g-4">
-            <div className="col-lg-4">
-              <div className="card rounded-4 h-100 border bg-white p-4 shadow-sm">
-                <BsCpu className="text-primary fs-1 mb-3" />
-                <h3 className="h5 fw-bold mb-2">{t('aboutPillar1Title')}</h3>
-                <p className="text-muted small mb-3">{t('aboutPillar1Desc')}</p>
-                <div className="mt-auto pt-2">
-                  <Link
-                    href="/compare"
-                    className="text-primary small fw-semibold text-decoration-none"
-                  >
-                    {t('aboutPillar1Link')}
-                  </Link>
-                </div>
-              </div>
-            </div>
-
-            <div className="col-lg-4">
-              <div className="card rounded-4 h-100 border bg-white p-4 shadow-sm">
-                <BsGraphUpArrow className="text-success fs-1 mb-3" />
-                <h3 className="h5 fw-bold mb-2">{t('aboutPillar2Title')}</h3>
-                <p className="text-muted small mb-3">{t('aboutPillar2Desc')}</p>
-                <div className="mt-auto pt-2">
-                  <Link
-                    href="/watchlist"
-                    className="text-success small fw-semibold text-decoration-none"
-                  >
-                    {t('aboutPillar2Link')}
-                  </Link>
-                </div>
-              </div>
-            </div>
-
-            <div className="col-lg-4">
-              <div className="card rounded-4 h-100 border bg-white p-4 shadow-sm">
-                <BsShieldCheck className="text-danger fs-1 mb-3" />
-                <h3 className="h5 fw-bold mb-2">{t('aboutPillar3Title')}</h3>
-                <p className="text-muted small mb-3">{t('aboutPillar3Desc')}</p>
-                <div className="mt-auto pt-2">
-                  <Link
-                    href="/merchants"
-                    className="text-danger small fw-semibold text-decoration-none"
-                  >
-                    {t('aboutPillar3Link')}
-                  </Link>
-                </div>
-              </div>
-            </div>
+          <div className="grid grid-cols-1 gap-[20px] lg:grid-cols-3">
+            {pillars.map(
+              ({ key, Icon, accentClass, title, desc, href, linkLabel }) => (
+                <Card key={key} className="h-full">
+                  <CardContent className="flex h-full flex-col p-[24px]">
+                    <Icon
+                      aria-hidden="true"
+                      className={`mb-[12px] text-[32px] ${accentClass}`}
+                    />
+                    <h3 className="mt-[0px]! mb-[8px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
+                      {title}
+                    </h3>
+                    <p className="mb-[16px]! text-[14px]! leading-[1.6]! text-fg-secondary!">
+                      {desc}
+                    </p>
+                    <div className="mt-auto pt-[8px]">
+                      <Link
+                        data-slot="link"
+                        href={href}
+                        className={`text-[14px] font-semibold ${accentClass} no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring`}
+                      >
+                        {linkLabel}
+                      </Link>
+                    </div>
+                  </CardContent>
+                </Card>
+              )
+            )}
           </div>
         </div>
       </section>
 
       {/* Open-Core Transparency Section */}
-      <section className="border-top bg-white py-5">
-        <div className="container">
-          <div className="row align-items-center g-4">
-            <div className="col-lg-7">
-              <span className="badge bg-primary bg-opacity-10 text-primary rounded-pill fw-semibold mb-2 px-3 py-2">
+      <section className="border-t-[1px] border-solid border-border-subtle bg-surface py-[48px]!">
+        <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+          <div className="grid grid-cols-1 items-center gap-[24px] lg:grid-cols-12">
+            <div className="lg:col-span-7">
+              <Badge variant="brand" className="mb-[8px] px-[12px] py-[4px]">
                 {t('aboutOpenCoreBadge')}
-              </span>
-              <h3 className="fw-bold mb-3">{t('aboutOpenCoreTitle')}</h3>
-              <p className="text-muted mb-3">{t('aboutOpenCoreDesc')}</p>
-              <ul className="list-unstyled d-flex flex-column mb-0 gap-2">
-                <li className="d-flex align-items-center small gap-2">
-                  <BsCheckCircleFill className="text-success flex-shrink-0" />
-                  <span>
-                    <strong>{t('aboutBullet1Label')}</strong>{' '}
-                    {t('aboutBullet1Desc')}
-                  </span>
-                </li>
-                <li className="d-flex align-items-center small gap-2">
-                  <BsDatabaseCheck className="text-primary flex-shrink-0" />
-                  <span>
-                    <strong>{t('aboutBullet2Label')}</strong>{' '}
-                    {t('aboutBullet2Desc')}
-                  </span>
-                </li>
-                <li className="d-flex align-items-center small gap-2">
-                  <BsCodeSlash className="text-danger flex-shrink-0" />
-                  <span>
-                    <strong>{t('aboutBullet3Label')}</strong>{' '}
-                    {t('aboutBullet3Desc')}
-                  </span>
-                </li>
+              </Badge>
+              <h2 className="mt-[0px]! mb-[12px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
+                {t('aboutOpenCoreTitle')}
+              </h2>
+              <p className="mb-[16px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
+                {t('aboutOpenCoreDesc')}
+              </p>
+              <ul className="mb-[0px]! flex list-none flex-col gap-[8px] p-[0px]!">
+                {bullets.map(({ key, Icon, iconClass, label, desc }) => (
+                  <li
+                    key={key}
+                    className="flex items-center gap-[8px] text-[14px] leading-[1.5] text-fg-secondary"
+                  >
+                    <Icon
+                      aria-hidden="true"
+                      className={`shrink-0 ${iconClass}`}
+                    />
+                    <span>
+                      <strong className="text-fg-primary">{label}</strong>{' '}
+                      {desc}
+                    </span>
+                  </li>
+                ))}
               </ul>
             </div>
 
-            <div className="col-lg-5">
-              <div className="card rounded-4 bg-light border p-4">
-                <h4 className="h5 fw-bold mb-3">
-                  <BsShop className="text-primary me-2" />
-                  {t('aboutQuickLinksTitle')}
-                </h4>
-                <div className="d-grid gap-2">
-                  <Link
-                    href="/smartphones"
-                    className="btn btn-outline-dark rounded-3 px-3 py-2 text-start"
-                  >
-                    {t('aboutLinkSmartphones')}
-                  </Link>
-                  <Link
-                    href="/laptops"
-                    className="btn btn-outline-dark rounded-3 px-3 py-2 text-start"
-                  >
-                    {t('aboutLinkLaptops')}
-                  </Link>
-                  <Link
-                    href="/tablets"
-                    className="btn btn-outline-dark rounded-3 px-3 py-2 text-start"
-                  >
-                    {t('aboutLinkTablets')}
-                  </Link>
-                  <Link
-                    href="/faq"
-                    className="btn btn-outline-primary rounded-3 px-3 py-2 text-start"
-                  >
-                    {t('aboutLinkFaq')}
-                  </Link>
+            <div className="lg:col-span-5">
+              <Card tone="elevated" className="p-[24px]">
+                <h3 className="mt-[0px]! mb-[12px]! flex items-center gap-[8px] text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
+                  <BsShop
+                    aria-hidden="true"
+                    className="shrink-0 text-ink-primary"
+                  />
+                  <span>{t('aboutQuickLinksTitle')}</span>
+                </h3>
+                <div className="grid grid-cols-1 gap-[8px]">
+                  {quickLinks.map(({ href, label, variant }) => (
+                    <Button
+                      key={href}
+                      variant={variant}
+                      wrap
+                      asChild
+                      className="justify-start text-left"
+                    >
+                      <Link href={href}>{label}</Link>
+                    </Button>
+                  ))}
                 </div>
-              </div>
+              </Card>
             </div>
           </div>
         </div>

@@ -400,7 +400,7 @@ export default function ChainBranchesSection({
               </p>
             </div>
 
-            <div className="flex shrink-0 items-center gap-[8px]">
+            <div className="flex max-w-full shrink-0 items-center gap-[8px]">
               <label
                 htmlFor="chain-branches-sort-select"
                 className="mb-[0px]! text-[13px] font-medium whitespace-nowrap text-fg-secondary"
@@ -410,7 +410,7 @@ export default function ChainBranchesSection({
               <select
                 id="chain-branches-sort-select"
                 data-testid="chain-branches-sort"
-                className="min-h-11 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-elevated px-[12px] py-[6px] text-[13px] font-medium text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:opacity-50 sm:min-h-9"
+                className="min-h-11 max-w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-elevated px-[12px] py-[6px] text-[13px] font-medium text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:opacity-50 sm:min-h-9"
                 value={sort}
                 disabled={loading}
                 onChange={(e) =>

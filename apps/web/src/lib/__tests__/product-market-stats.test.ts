@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import Module from 'node:module';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -80,6 +81,16 @@ async function main() {
 
   // The offer list labels sold-out listings and leaves them out of the price
   // spread, so its cheapest offer matches the stored "from" price.
+  const extMap = (
+    Module as unknown as {
+      _extensions?: Record<string, (mod: { exports: unknown }) => void>;
+    }
+  )._extensions;
+  if (extMap && !extMap['.css']) {
+    extMap['.css'] = (mod) => {
+      mod.exports = {};
+    };
+  }
   const { computeOffersPriceSpreadAudit } =
     await import('../../components/leaderboard/ProductOffersExplorer');
   const offer = (

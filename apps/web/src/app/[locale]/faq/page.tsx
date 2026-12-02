@@ -4,6 +4,9 @@ import JsonLd from '@/components/seo/JsonLd';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
 import PageShell from '../components/page-shell';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
 import { BsQuestionCircleFill, BsShieldCheck } from 'react-icons/bs';
 
 export async function generateMetadata({
@@ -59,68 +62,68 @@ export default async function FaqPage({
           })),
         })}
       />
-      <section
-        className="hero-banner rate-surface-dark rate-ink-on-dark border-bottom border-secondary border-opacity-25 py-5 text-white"
-        style={{ background: 'var(--bs-dark)' }}
-      >
-        <div className="container py-3 text-center">
-          <span className="badge bg-primary rounded-pill fw-semibold mb-3 px-3 py-2">
-            <BsQuestionCircleFill className="me-1" /> {t('faqHeroBadge')}
-          </span>
-          <h1 className="display-6 fw-bold mb-3 text-white">
+      <section className="hero-banner rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-border-subtle py-[48px]! text-fg-primary sm:py-[60px]!">
+        <div className="mx-auto w-full max-w-[1320px] px-[12px] text-center sm:px-[16px]">
+          <Badge variant="brand" className="mb-[12px] px-[12px] py-[4px]">
+            <BsQuestionCircleFill
+              aria-hidden="true"
+              className="text-ink-primary"
+            />
+            <span>{t('faqHeroBadge')}</span>
+          </Badge>
+          <h1 className="mt-[0px]! mb-[12px]! text-[clamp(1.75rem,3vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.02em] text-fg-primary!">
             {t('faqHeroTitle')}
           </h1>
-          <p
-            className="lead text-white-50 mx-auto mb-0"
-            style={{ maxWidth: '720px' }}
-          >
+          <p className="mx-auto mb-[0px]! max-w-[740px] text-[17px]! leading-[1.6]! text-fg-secondary!">
             {t('faqHeroSubtitle')}
           </p>
         </div>
       </section>
 
-      <section className="bg-light py-5">
-        <div className="container">
-          <div className="row justify-content-center">
-            <div className="col-lg-10">
-              <div className="d-flex flex-column gap-3">
-                {faqItems.map((item) => (
-                  <div
-                    key={item.q}
-                    className="card rounded-4 border bg-white p-4 shadow-sm"
-                  >
-                    <h2 className="h5 fw-bold text-dark mb-2">{item.q}</h2>
-                    <p className="text-secondary mb-0">{item.a}</p>
-                  </div>
-                ))}
-              </div>
-
-              <div className="card rounded-4 border-primary border-opacity-25 mt-4 border bg-white p-4 shadow-sm">
-                <div className="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3">
-                  <div>
-                    <h2 className="h5 fw-bold mb-1">
-                      <BsShieldCheck className="text-primary me-2" />
-                      {t('faqCtaTitle')}
+      <section className="bg-canvas py-[48px]!">
+        <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+          <div className="mx-auto max-w-[960px]">
+            <div className="flex flex-col gap-[12px]">
+              {faqItems.map((item) => (
+                <Card key={item.q}>
+                  <CardContent className="p-[24px]">
+                    <h2 className="mt-[0px]! mb-[8px]! text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
+                      {item.q}
                     </h2>
-                    <p className="text-muted small mb-0">{t('faqCtaDesc')}</p>
+                    <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
+                      {item.a}
+                    </p>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+
+            <Card className="mt-[24px] border-ink-primary/25">
+              <CardContent className="p-[24px]">
+                <div className="flex flex-col items-start gap-[16px] md:flex-row md:items-center md:justify-between">
+                  <div className="min-w-0">
+                    <h2 className="mt-[0px]! mb-[4px]! flex items-center gap-[8px] text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
+                      <BsShieldCheck
+                        aria-hidden="true"
+                        className="shrink-0 text-ink-primary"
+                      />
+                      <span>{t('faqCtaTitle')}</span>
+                    </h2>
+                    <p className="mb-[0px]! text-[14px]! leading-[1.6]! text-fg-secondary!">
+                      {t('faqCtaDesc')}
+                    </p>
                   </div>
-                  <div className="d-flex flex-wrap gap-2">
-                    <Link
-                      href="/developers"
-                      className="btn btn-outline-primary rounded-pill fw-medium px-4"
-                    >
-                      {t('faqBtnPlayground')}
-                    </Link>
-                    <Link
-                      href="/contact-us"
-                      className="btn btn-primary rounded-pill fw-medium px-4"
-                    >
-                      {t('faqBtnContact')}
-                    </Link>
+                  <div className="flex flex-wrap gap-[8px]">
+                    <Button variant="outline-primary" wrap asChild>
+                      <Link href="/developers">{t('faqBtnPlayground')}</Link>
+                    </Button>
+                    <Button variant="primary" wrap asChild>
+                      <Link href="/contact-us">{t('faqBtnContact')}</Link>
+                    </Button>
                   </div>
                 </div>
-              </div>
-            </div>
+              </CardContent>
+            </Card>
           </div>
         </div>
       </section>

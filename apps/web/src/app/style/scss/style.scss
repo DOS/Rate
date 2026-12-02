@@ -1579,6 +1579,19 @@ Responsiveness Start
     width: 1px;
   }
 
+  /* The header is clipped to 1px here, so a control inside it would take
+     focus with nothing to see. Reveal the header while focus is inside it
+     (the visually-hidden-focusable pattern) so the focused control shows
+     (DOS/Rate#2300). */
+  table thead:focus-within {
+    clip: auto;
+    height: auto;
+    margin: 0;
+    overflow: visible;
+    position: static;
+    width: auto;
+  }
+
   table tr {
     border-bottom: 2px solid var(--bs-border-color);
     display: block;

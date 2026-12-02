@@ -50,6 +50,17 @@ async function runCoreArchitectureSuite() {
   console.log(
     '🧪 Running Rate.vn Core Architecture & Multi-Category Verification Suite...'
   );
+  const nodeModule = await import('node:module');
+  const extMap = (
+    nodeModule.default as unknown as {
+      _extensions?: Record<string, (mod: { exports: unknown }) => void>;
+    }
+  )._extensions;
+  if (extMap && !extMap['.css']) {
+    extMap['.css'] = (mod) => {
+      mod.exports = { bar: 'bar' };
+    };
+  }
 
   // 1. JReviews logarithmic weight formula
   assert.equal(

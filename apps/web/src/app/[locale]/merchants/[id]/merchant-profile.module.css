@@ -1,0 +1,118 @@
+/* Route-scoped MerchantProfilePage listing table helpers (DOS/Rate#2324)
+   extracted from global tailwind.css while matching style.scss's 992px
+   stacked-row breakpoint and keeping per-listing SSR HTML compact. */
+@layer components {
+  .tbl {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+    font-size: 13px;
+    color: var(--rate-fg-primary);
+  }
+
+  .tbl th {
+    padding: 10px 12px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--rate-fg-primary);
+    border-bottom: 1px solid var(--rate-border-subtle);
+    background-color: var(--rate-bg-elevated);
+  }
+
+  .tbl tbody tr {
+    border-bottom: 1px solid var(--rate-border-subtle);
+    transition: background-color 150ms;
+  }
+
+  .tbl tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .tbl tbody tr:hover {
+    background-color: color-mix(
+      in srgb,
+      var(--rate-bg-elevated) 60%,
+      transparent
+    );
+  }
+
+  .tbl td {
+    padding: 10px 12px;
+    vertical-align: middle;
+  }
+
+  .item {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 12px;
+    text-align: right;
+  }
+
+  .img {
+    width: 52px;
+    height: 52px;
+    flex-shrink: 0;
+    border-radius: 8px;
+    border: 1px solid var(--rate-border-subtle);
+    background-color: var(--bs-white);
+    padding: 4px;
+    object-fit: contain;
+  }
+
+  .m {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+  }
+
+  .lnk {
+    display: inline-flex;
+    min-height: 24px;
+    align-items: center;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--rate-ink-primary);
+    text-decoration: none;
+  }
+
+  .lnk:hover {
+    text-decoration: underline;
+  }
+
+  .acts {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .obs {
+    margin-top: 4px;
+    margin-left: auto;
+    max-width: 280px;
+    font-size: 13px;
+    color: var(--rate-fg-secondary);
+  }
+
+  @media (min-width: 992px) {
+    .item {
+      justify-content: flex-start;
+      text-align: left;
+    }
+
+    .m {
+      justify-content: flex-start;
+    }
+
+    .lnk {
+      min-height: 0;
+    }
+
+    .obs {
+      margin-left: 0;
+    }
+  }
+}

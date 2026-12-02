@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import Module from 'node:module';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import zlib from 'node:zlib';
@@ -14,7 +15,6 @@ import type {
   MerchantOffer,
 } from '../../../lib/rate-domain';
 import PriceHistorySection from '../PriceHistorySection';
-import ProductOffersExplorer from '../../leaderboard/ProductOffersExplorer';
 
 type Locale = 'vi' | 'en' | 'cs';
 
@@ -200,10 +200,31 @@ function makeFixtureData() {
   return { offers, byOffer, history };
 }
 
-function main() {
+async function main() {
   console.warn(
     'PriceHistorySection & ProductOffersExplorer Tailwind CSS v4 suite (DOS/Rate#2267)'
   );
+
+  const extMap = (
+    Module as unknown as {
+      _extensions?: Record<string, (mod: { exports: unknown }) => void>;
+    }
+  )._extensions;
+  if (extMap && !extMap['.css']) {
+    extMap['.css'] = (mod) => {
+      mod.exports = new Proxy(
+        {},
+        {
+          get: (_target, prop) =>
+            typeof prop === 'string' && prop !== '__esModule'
+              ? prop
+              : undefined,
+        }
+      );
+    };
+  }
+  const { default: ProductOffersExplorer } =
+    await import('../../leaderboard/ProductOffersExplorer');
 
   const webSrcDir = join(__dirname, '..', '..', '..');
   const tailwindPath = join(webSrcDir, 'app/style/tailwind.css');
@@ -215,16 +236,29 @@ function main() {
     webSrcDir,
     'components/leaderboard/ProductOffersExplorer.tsx'
   );
+  const offersExplorerCssPath = join(
+    webSrcDir,
+    'components/leaderboard/ProductOffersExplorer.module.css'
+  );
 
   const tailwindSrc = readFileSync(tailwindPath, 'utf8');
   const priceHistorySrc = readFileSync(priceHistoryPath, 'utf8');
   const offersExplorerSrc = readFileSync(offersExplorerPath, 'utf8');
+  const offersExplorerCssSrc = readFileSync(offersExplorerCssPath, 'utf8');
   const selfSrc = readFileSync(__filename, 'utf8');
 
-  // 1. tailwind.css scans both migrated components and defines compact loop classes.
+  // 1. tailwind.css scans both migrated components while ProductOffersExplorer
+  //    table helpers live in its route/component-scoped CSS module (DOS/Rate#2324).
   for (const expectedToken of [
     '@source "../../components/price-history/PriceHistorySection.tsx";',
     '@source "../../components/leaderboard/ProductOffersExplorer.tsx";',
+  ]) {
+    assert.ok(
+      tailwindSrc.includes(expectedToken),
+      `tailwind.css must include ${expectedToken}`
+    );
+  }
+  for (const extractedToken of [
     '.oe-tbl',
     '.oe-m',
     '.oe-badges',
@@ -232,9 +266,24 @@ function main() {
     '.oe-lnk',
     '.oe-acts',
   ]) {
+    assert.equal(
+      tailwindSrc.includes(extractedToken),
+      false,
+      `tailwind.css must not include extracted ${extractedToken}`
+    );
+  }
+  for (const moduleToken of [
+    '.tbl',
+    '.m',
+    '.badges',
+    '.trust',
+    '.lnk',
+    '.acts',
+    '@media (min-width: 1024px)',
+  ]) {
     assert.ok(
-      tailwindSrc.includes(expectedToken),
-      `tailwind.css must include ${expectedToken}`
+      offersExplorerCssSrc.includes(moduleToken),
+      `ProductOffersExplorer.module.css must define ${moduleToken}`
     );
   }
 
@@ -242,6 +291,7 @@ function main() {
   for (const [label, src] of [
     ['PriceHistorySection.tsx', priceHistorySrc],
     ['ProductOffersExplorer.tsx', offersExplorerSrc],
+    ['ProductOffersExplorer.module.css', offersExplorerCssSrc],
     ['tailwind.css', tailwindSrc],
     ['price-history-offers-tailwind.test.ts', selfSrc],
   ] as const) {
@@ -370,8 +420,8 @@ function main() {
       'data-testid="offer-unavailable"',
       'href="#price-history-section"',
       'data-slot="link"',
-      'rate-tap-link',
-      'class="oe-tbl"',
+      'rate-tap-link lnk',
+      'class="tbl"',
       'border-[var(--rate-input-border)]',
     ]) {
       assert.ok(
@@ -479,4 +529,7 @@ function main() {
   );
 }
 
-main();
+main().catch((err: unknown) => {
+  console.error(err);
+  process.exit(1);
+});

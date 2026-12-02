@@ -213,12 +213,12 @@ export function ItemSizeOffers({ data }: { data: ItemSizePanelData }) {
   const displayName = resolveSizePanelName(data.product, locale);
   return (
     <>
-      <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+      <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
         <div>
-          <span className="rate-eyebrow text-muted d-block mb-1">
+          <span className="rate-eyebrow mb-[4px] text-fg-secondary!">
             {t('offersEyebrow')}
           </span>
-          <h2 className="h4 fw-bold d-flex align-items-center mb-0 gap-2">
+          <h2 className="mt-[0px]! mb-[0px]! flex items-center gap-[8px] text-[22px]! leading-[1.35]! font-bold! text-fg-primary!">
             <BsShieldCheck aria-hidden="true" />{' '}
             {t('offersTitle', { count: data.offers.length })}
           </h2>
@@ -226,7 +226,9 @@ export function ItemSizeOffers({ data }: { data: ItemSizePanelData }) {
         <Badge variant="secondary">{t('offersMedianBadge')}</Badge>
       </div>
       {data.offers.length === 0 ? (
-        <p className="text-muted mb-0">{t('noOffersYet')}</p>
+        <p className="mb-[0px]! text-[14px]! leading-[1.5]! text-fg-secondary!">
+          {t('noOffersYet')}
+        </p>
       ) : (
         <ProductOffersExplorer
           productName={displayName}
@@ -316,18 +318,18 @@ export default function ItemLazySizePanel({
   return (
     <div
       key={selected}
-      className={kind === 'strip' ? 'mb-2' : 'py-4'}
+      className={kind === 'strip' ? 'mb-[8px]' : 'py-[24px]'}
       aria-busy={!failed}
       role={failed ? 'alert' : undefined}
     >
-      <p className="text-muted small mb-0">
+      <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
         {failed ? t('sizePanelLoadFailed') : t('sizePanelLoading')}
         {failed && (
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            className="ms-2"
+            className="ml-[8px]"
             onClick={() => setAttempt((n) => n + 1)}
           >
             {t('sizePanelRetry')}

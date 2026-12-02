@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   CATEGORY_CUSTOM_FIELD_ORDER,
+  CUSTOM_FIELD_KEY_ALIASES,
   CUSTOM_FIELD_METADATA,
   buildCustomFieldDisplayRows,
   buildCustomFieldExportRows,
@@ -22,7 +23,7 @@ import {
 } from '../../components/leaderboard/ProductSpecsExportToolbar';
 import type { MasterProduct } from '@repo/shared-data';
 
-const ALL_21_CATEGORIES = [
+const ALL_29_CATEGORIES = [
   'air-conditioners',
   'refrigerators',
   'washing-machines',
@@ -44,15 +45,25 @@ const ALL_21_CATEGORIES = [
   'chains',
   'banks',
   'bank-branches',
+  'restaurants',
+  'cafes',
+  'hotels',
+  'homestays',
+  'dental-clinics',
+  'gyms-fitness',
+  'spas-aesthetics',
+  'english-centers',
 ] as const;
 
 async function main() {
-  console.warn('🧪 Category custom_fields display & compare suite (#1980)');
+  console.warn(
+    '🧪 Category custom_fields display & compare suite (#1980, #2333)'
+  );
 
-  // 1. Dictionary completeness: 21 categories, canonical keys match metadata 1:1, zero em/en-dashes.
-  assert.equal(Object.keys(CATEGORY_CUSTOM_FIELD_ORDER).length, 21);
+  // 1. Dictionary completeness: 29 categories, canonical keys match metadata 1:1, zero em/en-dashes.
+  assert.equal(Object.keys(CATEGORY_CUSTOM_FIELD_ORDER).length, 29);
   const allCanonicalKeys = new Set<string>();
-  for (const slug of ALL_21_CATEGORIES) {
+  for (const slug of ALL_29_CATEGORIES) {
     const keys = CATEGORY_CUSTOM_FIELD_ORDER[slug];
     assert.ok(
       keys && keys.length >= 3,
@@ -66,7 +77,7 @@ async function main() {
       );
     }
   }
-  assert.ok(allCanonicalKeys.size >= 84);
+  assert.ok(allCanonicalKeys.size >= 108);
   assert.equal(
     Object.keys(CUSTOM_FIELD_METADATA).length,
     allCanonicalKeys.size
@@ -89,7 +100,7 @@ async function main() {
     const eyebrow = customFieldsSectionEyebrow(locale);
     assert.ok(eyebrow.length > 0);
     assert.doesNotMatch(eyebrow, /[\u2013\u2014]|&\x6ddash;/);
-    for (const slug of [...ALL_21_CATEGORIES, 'unknown-cat', '']) {
+    for (const slug of [...ALL_29_CATEGORIES, 'unknown-cat', '']) {
       const heading = customFieldsGroupHeading(locale, slug);
       assert.ok(heading.length > 0, `${locale} heading for ${slug}`);
       assert.doesNotMatch(
@@ -1142,6 +1153,490 @@ async function main() {
   assert.equal(bankRows[5]?.value, '1800 588 822');
   assert.equal(bankRows[6]?.value, 'https://techcombank.com');
   assert.equal(bankRows[7]?.value, 'Có');
+
+  // 14. Wave H-L importer parity cross-check & Wave L place formatting (#2333).
+  // Every `fields.<key>` emitted by extractWaveE1CustomFields .. extractPlaceCustomFields
+  // in product-normalizer.ts must resolve to a localized metadata label (never raw fallback).
+  const normalizerSrc = readFileSync(
+    new URL(
+      '../../../../importer/src/shopee/product-normalizer.ts',
+      import.meta.url
+    ),
+    'utf8'
+  );
+  const extractorStart = normalizerSrc.indexOf(
+    'export function extractWaveE1CustomFields('
+  );
+  const extractorEnd = normalizerSrc.indexOf('export class ProductNormalizer');
+  assert.ok(
+    extractorStart >= 0 && extractorEnd > extractorStart,
+    'Expected extractor range in product-normalizer.ts'
+  );
+  const extractorSlice = normalizerSrc.slice(extractorStart, extractorEnd);
+  const emittedKeys = new Set<string>();
+  for (const match of extractorSlice.matchAll(/\bfields\.([a-z0-9_]+)\s*=/g)) {
+    emittedKeys.add(match[1]!);
+  }
+  assert.ok(
+    emittedKeys.size >= 60,
+    `Expected >= 60 emitted keys across Waves E1/H/I/J/L, got ${emittedKeys.size}`
+  );
+  for (const emittedKey of emittedKeys) {
+    const resolvedKey = Object.hasOwn(CUSTOM_FIELD_KEY_ALIASES, emittedKey)
+      ? CUSTOM_FIELD_KEY_ALIASES[emittedKey]!
+      : emittedKey;
+    assert.ok(
+      Object.hasOwn(CUSTOM_FIELD_METADATA, resolvedKey),
+      `Emitted key "${emittedKey}" (resolved: "${resolvedKey}") is missing from CUSTOM_FIELD_METADATA`
+    );
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const label = customFieldLabel(emittedKey, locale);
+      assert.ok(
+        label.trim().length > 0 && !label.includes('_'),
+        `Label for "${emittedKey}" (${locale}) invalid: "${label}"`
+      );
+      assert.doesNotMatch(
+        label,
+        /[\u2013\u2014]|&\x6ddash;/,
+        `Label for "${emittedKey}" (${locale}) must not contain em/en-dash`
+      );
+    }
+  }
+
+  // Wave H & Wave E2 formatting enhancements: duration, formula_stage, skin_type aliases.
+  assert.equal(
+    buildCustomFieldDisplayRows(
+      { duration: '12 tháng' },
+      'internet-telecom',
+      'en'
+    )[0]?.value,
+    '12 months'
+  );
+  assert.equal(
+    buildCustomFieldDisplayRows(
+      { duration: '12 tháng' },
+      'internet-telecom',
+      'cs'
+    )[0]?.value,
+    `12${NBSP}měsíců`
+  );
+  assert.equal(
+    buildCustomFieldDisplayRows(
+      { duration: '7 ngày' },
+      'internet-telecom',
+      'en'
+    )[0]?.value,
+    '7 days'
+  );
+  assert.equal(
+    buildCustomFieldDisplayRows(
+      { formula_stage: 'Số 1' },
+      'mother-baby',
+      'en'
+    )[0]?.value,
+    'Stage 1'
+  );
+  assert.equal(
+    buildCustomFieldDisplayRows(
+      { formula_stage: 'Stage 2' },
+      'mother-baby',
+      'vi'
+    )[0]?.value,
+    'Số 2'
+  );
+  assert.equal(
+    buildCustomFieldDisplayRows(
+      { formula_stage: 'Số 3' },
+      'mother-baby',
+      'cs'
+    )[0]?.value,
+    'Stupeň 3'
+  );
+  assert.equal(
+    buildCustomFieldDisplayRows({ skin_type: 'oily' }, 'cosmetics', 'cs')[0]
+      ?.value,
+    'Mastná pleť'
+  );
+  assert.equal(
+    buildCustomFieldDisplayRows({ skin_type: 'normal' }, 'cosmetics', 'vi')[0]
+      ?.value,
+    'Da thường'
+  );
+
+  // Wave L restaurants: all 11 cuisines, 6 service styles, dietary options, amenities (string & array).
+  for (const cuisine of [
+    'seafood',
+    'vegetarian',
+    'japanese',
+    'korean',
+    'chinese',
+    'thai',
+    'indian',
+    'italian',
+    'western_steak',
+    'hotpot_bbq',
+    'vietnamese',
+  ] as const) {
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const row = buildCustomFieldDisplayRows(
+        { cuisine_type: cuisine },
+        'restaurants',
+        locale
+      )[0];
+      assert.ok(row && row.value !== cuisine && row.lang === undefined);
+    }
+  }
+  for (const style of [
+    'buffet',
+    'omakase',
+    'fine_dining',
+    'fast_casual',
+    'a_la_carte',
+    'street_food',
+  ] as const) {
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const row = buildCustomFieldDisplayRows(
+        { service_style: style },
+        'restaurants',
+        locale
+      )[0];
+      assert.ok(row && row.value !== style && row.lang === undefined);
+    }
+  }
+  const restVi = buildCustomFieldDisplayRows(
+    {
+      amenities: 'Private room, Outdoor seating, Delivery, Wi-Fi',
+      dietary_options: ['Vegetarian', 'Vegan', 'Halal', 'Gluten-free'],
+      service_style: 'buffet',
+      cuisine_type: 'seafood',
+    },
+    'restaurants',
+    'vi'
+  );
+  assert.deepEqual(
+    restVi.map((r) => r.key),
+    ['cuisine_type', 'service_style', 'dietary_options', 'amenities']
+  );
+  assert.equal(restVi[0]?.value, 'Hải sản');
+  assert.equal(restVi[1]?.value, 'Buffet tự chọn');
+  assert.equal(restVi[2]?.value, 'Chay, Thuần chay, Halal, Không gluten');
+  assert.equal(
+    restVi[3]?.value,
+    'Phòng riêng, Chỗ ngồi ngoài trời, Giao hàng, Wi-Fi'
+  );
+  assert.equal(restVi[2]?.lang, undefined);
+  assert.equal(restVi[3]?.lang, undefined);
+  assert.equal(
+    buildCustomFieldDisplayRows(
+      { dietary_options: 'Vegetarian, Vegan, Halal, Gluten-free' },
+      'restaurants',
+      'cs'
+    )[0]?.value,
+    'Vegetariánské, Veganské, Halal, Bezlepkové'
+  );
+
+  // Wave L cafes: styles, drink focus, booleans, 24/7 amenity.
+  for (const style of [
+    'specialty_roastery',
+    'work_study',
+    'tea_milk_tea',
+    'garden_scenic',
+    'bakery_cafe',
+    'pet_cafe',
+  ] as const) {
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const row = buildCustomFieldDisplayRows(
+        { cafe_style: style },
+        'cafes',
+        locale
+      )[0];
+      assert.ok(row && row.value !== style && row.lang === undefined);
+    }
+  }
+  const cafeCs = buildCustomFieldDisplayRows(
+    {
+      cafe_style: 'specialty_roastery',
+      drink_focus: 'Coffee, Matcha, Milk tea, Tea, Bakery',
+      has_wifi: true,
+      has_power_outlets: false,
+      amenities: ['24/7', 'Air conditioning', 'Pet-friendly'],
+    },
+    'cafes',
+    'cs'
+  );
+  assert.equal(cafeCs[0]?.value, 'Výběrová káva a pražírna');
+  assert.equal(
+    cafeCs[1]?.value,
+    'Káva, Matcha, Mléčný čaj, Čaj, Pečivo a zákusky'
+  );
+  assert.equal(cafeCs[2]?.value, 'Ano');
+  assert.equal(cafeCs[3]?.value, 'Ne');
+  assert.equal(
+    cafeCs[4]?.value,
+    'Otevřeno 24/7, Klimatizace, Vhodné pro mazlíčky'
+  );
+  assert.equal(cafeCs[4]?.lang, undefined);
+
+  // Wave L hotels: property_type, hospitality star_rating tier, room_count plurals, amenities.
+  for (const ptype of [
+    'resort',
+    'boutique_hotel',
+    'aparthotel',
+    'business_hotel',
+    'hotel',
+  ] as const) {
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const row = buildCustomFieldDisplayRows(
+        { property_type: ptype },
+        'hotels',
+        locale
+      )[0];
+      assert.ok(row && row.value !== ptype && row.lang === undefined);
+    }
+  }
+  const hotelVi = buildCustomFieldDisplayRows(
+    {
+      property_type: 'resort',
+      star_rating: 5,
+      room_count: 280,
+      amenities:
+        'Swimming pool, Gym, Spa, Breakfast included, Airport shuttle, Beachfront',
+    },
+    'hotels',
+    'vi'
+  );
+  assert.equal(hotelVi[0]?.value, 'Khu nghỉ dưỡng');
+  assert.equal(hotelVi[1]?.label, 'Hạng sao khách sạn');
+  assert.equal(hotelVi[1]?.value, '5 sao');
+  assert.equal(hotelVi[1]?.numericValue, 5);
+  assert.equal(hotelVi[1]?.higherIsBetter, true);
+  assert.equal(hotelVi[2]?.value, '280 phòng');
+  assert.equal(hotelVi[2]?.numericValue, 280);
+  assert.equal(hotelVi[2]?.higherIsBetter, true);
+  assert.equal(
+    hotelVi[3]?.value,
+    'Hồ bơi, Phòng gym, Spa, Bao gồm bữa sáng, Đưa đón sân bay, Giáp biển'
+  );
+  assert.equal(
+    buildCustomFieldDisplayRows({ star_rating: 5 }, 'hotels', 'en')[0]?.value,
+    '5-star'
+  );
+  assert.equal(
+    buildCustomFieldDisplayRows({ star_rating: 5 }, 'hotels', 'cs')[0]?.value,
+    `5${NBSP}hvězdiček`
+  );
+  assert.equal(
+    buildCustomFieldDisplayRows({ star_rating: 4 }, 'hotels', 'cs')[0]?.value,
+    `4${NBSP}hvězdičky`
+  );
+  assert.equal(
+    buildCustomFieldDisplayRows({ star_rating: 1 }, 'hotels', 'cs')[0]?.value,
+    `1${NBSP}hvězdička`
+  );
+  assert.equal(
+    buildCustomFieldDisplayRows({ room_count: 1 }, 'hotels', 'en')[0]?.value,
+    '1 room'
+  );
+  assert.equal(
+    buildCustomFieldDisplayRows({ room_count: 3 }, 'hotels', 'cs')[0]?.value,
+    `3${NBSP}pokoje`
+  );
+  assert.equal(
+    buildCustomFieldDisplayRows({ room_count: 280 }, 'hotels', 'cs')[0]?.value,
+    `280${NBSP}pokojů`
+  );
+
+  // Wave L homestays: lodging_type, bedroom_count, max_guests, amenities.
+  for (const lodging of [
+    'farmstay',
+    'glamping',
+    'villa',
+    'bungalow',
+    'serviced_apartment',
+    'homestay',
+  ] as const) {
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const row = buildCustomFieldDisplayRows(
+        { lodging_type: lodging },
+        'homestays',
+        locale
+      )[0];
+      assert.ok(row && row.value !== lodging && row.lang === undefined);
+    }
+  }
+  const homestayEn = buildCustomFieldDisplayRows(
+    {
+      lodging_type: 'villa',
+      bedroom_count: 4,
+      max_guests: 10,
+      amenities: 'Kitchen, BBQ, Balcony / View, Self check-in',
+    },
+    'homestays',
+    'en'
+  );
+  assert.equal(homestayEn[0]?.value, 'Villa');
+  assert.equal(homestayEn[1]?.value, '4 bedrooms');
+  assert.equal(homestayEn[2]?.value, '10 guests');
+  assert.equal(
+    homestayEn[3]?.value,
+    'Kitchen, BBQ, Balcony / View, Self check-in'
+  );
+  assert.equal(
+    buildCustomFieldDisplayRows(
+      { bedroom_count: 1, max_guests: 1 },
+      'homestays',
+      'en'
+    )
+      .map((r) => r.value)
+      .join(' | '),
+    '1 bedroom | 1 guest'
+  );
+  assert.equal(
+    buildCustomFieldDisplayRows(
+      { bedroom_count: 3, max_guests: 4 },
+      'homestays',
+      'cs'
+    )
+      .map((r) => r.value)
+      .join(' | '),
+    `3${NBSP}ložnice | 4${NBSP}hosté`
+  );
+  assert.equal(
+    buildCustomFieldDisplayRows(
+      { bedroom_count: 5, max_guests: 10 },
+      'homestays',
+      'cs'
+    )
+      .map((r) => r.value)
+      .join(' | '),
+    `5${NBSP}ložnic | 10${NBSP}hostů`
+  );
+
+  // Wave L dental-clinics, gyms-fitness, spas-aesthetics, english-centers.
+  const dentalVi = buildCustomFieldDisplayRows(
+    {
+      facility_type: 'clinic_chain',
+      dental_services:
+        'Implant, Orthodontics, Cosmetic veneers / Crowns, Teeth whitening, General dentistry, Pediatric dentistry',
+      equipment: 'CT Cone Beam 3D, iTero / 3D Scanner, CAD/CAM',
+      amenities: 'Installment plan, Appointment booking, Parking',
+    },
+    'dental-clinics',
+    'vi'
+  );
+  assert.equal(dentalVi[0]?.value, 'Hệ thống phòng khám');
+  assert.equal(
+    dentalVi[1]?.value,
+    'Cấy ghép Implant, Chỉnh nha / Niềng răng, Bọc răng sứ & Dán sứ, Tẩy trắng răng, Nha khoa tổng quát, Nha khoa trẻ em'
+  );
+  assert.equal(
+    dentalVi[2]?.value,
+    'Chụp CT Cone Beam 3D, Máy quét dấu răng iTero 3D, Công nghệ CAD/CAM'
+  );
+  assert.equal(dentalVi[3]?.value, 'Hỗ trợ trả góp, Đặt lịch hẹn, Chỗ đỗ xe');
+  assert.equal(dentalVi[1]?.lang, undefined);
+  assert.equal(dentalVi[2]?.lang, undefined);
+
+  const gymCs = buildCustomFieldDisplayRows(
+    {
+      facility_type: 'boxing_martial_arts',
+      training_programs:
+        'Gym / Strength, Yoga, Pilates, Group classes, Personal training (PT), Boxing / Kickfit',
+      is_24_7: true,
+      facilities:
+        'Swimming pool, Sauna / Steam, Locker & Shower, Parking, InBody scan',
+    },
+    'gyms-fitness',
+    'cs'
+  );
+  assert.equal(gymCs[0]?.value, 'Klub boxu a bojových umění');
+  assert.equal(
+    gymCs[1]?.value,
+    'Posilovna a silový trénink, Jóga, Pilates, Skupinové lekce, Osobní trenér (PT), Box a kickfit'
+  );
+  assert.equal(gymCs[2]?.value, 'Ano');
+  assert.equal(
+    gymCs[3]?.value,
+    'Bazén, Sauna / Pára, Skříňky a sprchy, Parkování, Měření InBody'
+  );
+  assert.equal(gymCs[1]?.lang, undefined);
+  assert.equal(gymCs[3]?.lang, undefined);
+
+  const spaVi = buildCustomFieldDisplayRows(
+    {
+      facility_type: 'aesthetic_hospital',
+      treatments:
+        'Acne & Skincare, Laser & Rejuvenation, Hair removal, Massage & Relaxation, Whitening & Peel, Injectable / Filler / Botox',
+      amenities: ['Private room', 'Sauna / Steam', 'Parking'],
+    },
+    'spas-aesthetics',
+    'vi'
+  );
+  assert.equal(spaVi[0]?.value, 'Bệnh viện thẩm mỹ');
+  assert.equal(
+    spaVi[1]?.value,
+    'Trị mụn & Chăm sóc da, Laser & Trẻ hóa da, Triệt lông, Massage & Thư giãn, Tắm trắng & Peel da, Tiêm thẩm mỹ (Filler / Botox)'
+  );
+  assert.equal(spaVi[2]?.value, 'Phòng riêng, Xông hơi / Sauna, Chỗ đỗ xe');
+
+  const engVi = buildCustomFieldDisplayRows(
+    {
+      exam_tracks:
+        'IELTS, TOEIC, TOEFL, Cambridge, SAT, Communication, Kids & Teens, Business English',
+      delivery_modes: 'In-person, Online, 1-on-1',
+      has_native_teachers: true,
+      target_score: 'IELTS 7.0+',
+    },
+    'english-centers',
+    'vi'
+  );
+  assert.equal(
+    engVi[0]?.value,
+    'Luyện thi IELTS, Luyện thi TOEIC, Luyện thi TOEFL, Chứng chỉ Cambridge, Luyện thi SAT, Tiếng Anh giao tiếp, Tiếng Anh trẻ em & thiếu niên, Tiếng Anh thương mại'
+  );
+  assert.equal(
+    engVi[1]?.value,
+    'Học trực tiếp tại trung tâm, Học trực tuyến (Online), Kèm 1-1'
+  );
+  assert.equal(engVi[2]?.value, 'Có');
+  assert.equal(engVi[3]?.value, 'IELTS 7.0+');
+  assert.equal(engVi[3]?.lang, undefined);
+
+  // CompareWorkspace support for Wave L hotel custom_fields (star_rating & room_count winner direction).
+  const hotelA = {
+    id: 'h1',
+    slug: 'hotel-a',
+    specifications: {
+      category_slug: 'hotels',
+      custom_fields: {
+        property_type: 'hotel',
+        star_rating: 5,
+        room_count: 280,
+      },
+    },
+  } as unknown as MasterProduct;
+  const hotelB = {
+    id: 'h2',
+    slug: 'hotel-b',
+    specifications: {
+      category_slug: 'hotels',
+      custom_fields: {
+        property_type: 'boutique_hotel',
+        star_rating: 4,
+        room_count: 75,
+      },
+    },
+  } as unknown as MasterProduct;
+  const hotelCompare = buildCustomFieldsCompareGroup(
+    [hotelA, hotelB],
+    'hotels',
+    'cs'
+  )!;
+  assert.equal(hotelCompare.title, 'Parametry hotelu a vybavení');
+  const starRow = hotelCompare.rows.find((r) => r.id === 'custom_star_rating')!;
+  assert.equal(starRow.higherIsBetter, true);
+  assert.equal(starRow.renderValue(hotelA), `5${NBSP}hvězdiček`);
+  assert.equal(starRow.renderValue(hotelB), `4${NBSP}hvězdičky`);
 
   console.warn('✅ Category custom_fields display & compare suite passed');
 }

@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import Slider from 'rc-slider';
 import 'rc-slider/assets/index.css';
+import { sliderValueText } from '@/lib/slider-value-text';
 
 export interface RangeSliderProps {
   min?: number;
@@ -11,6 +12,8 @@ export interface RangeSliderProps {
   value?: [number, number];
   defaultValue?: [number, number];
   unitSuffix?: string;
+  /** The unit as spoken for a handle's value text; defaults to `unitSuffix`. */
+  spokenUnit?: string;
   onChange?: (values: [number, number]) => void;
   onChangeComplete?: (values: [number, number]) => void;
 }
@@ -57,6 +60,7 @@ export default function RangeSlider({
   value,
   defaultValue = [20, 80],
   unitSuffix = '',
+  spokenUnit,
   onChange,
   onChangeComplete,
 }: RangeSliderProps) {
@@ -130,6 +134,10 @@ export default function RangeSlider({
           tSidebar('minPriceAria'),
           tSidebar('maxPriceAria'),
         ]}
+        // Read as "2 triệu ₫", not a bare "2" (DOS/Rate#2307).
+        ariaValueTextFormatterForHandle={(v) =>
+          sliderValueText(v, spokenUnit ?? unitSuffix)
+        }
       />
       <div className="mt-[10px] flex items-center justify-between text-[13px] font-medium text-fg-secondary">
         <span>

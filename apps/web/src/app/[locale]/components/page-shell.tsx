@@ -3,6 +3,7 @@ import NavbarDarkDynamic from './navbar/NavbarDarkDynamic';
 import FooterTop from './footer-top';
 import FooterDynamic from './footer/FooterDynamic';
 import BackToTop from './back-to-top';
+import CompareTraySkipLink from '@/components/compare/CompareTraySkipLink';
 
 /** The id the skip link targets; E2E specs select the landmark by it. */
 export const MAIN_CONTENT_ID = 'main-content';
@@ -32,6 +33,10 @@ export default async function PageShell({
     locale: locale ?? (await getLocale()),
     namespace: 'rate.nav',
   });
+  const tCompare = await getTranslations({
+    locale: locale ?? (await getLocale()),
+    namespace: 'compare',
+  });
   return (
     <>
       {/* First focusable element on the page; hidden until it has focus. */}
@@ -41,6 +46,7 @@ export default async function PageShell({
       >
         {tNav('skipToContent')}
       </a>
+      <CompareTraySkipLink label={tCompare('trayJump')} />
       <NavbarDarkDynamic
         links={[]}
         populatedCategorySlugs={populatedCategorySlugs}
