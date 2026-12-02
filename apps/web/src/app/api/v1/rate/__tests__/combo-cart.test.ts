@@ -2010,6 +2010,194 @@ async function main() {
         assert.equal(item.offerCount, 0);
         assert.equal(item.dealRadar, null);
       }
+      assert.equal(
+        directIneligibleRes.data.items.find(
+          (i) => i.requestedSlug === 'vcb-12m-int-6'
+        )?.productHref,
+        '/bank-savings/vcb-12m-int-6'
+      );
+      assert.equal(
+        directIneligibleRes.data.items.find(
+          (i) => i.requestedSlug === 'vinhomes-dev-2142'
+        )?.productHref,
+        '/real-estate-developers/vinhomes-dev-2142'
+      );
+    }
+
+    // P1/P2 regression: VND-defaulted offer rows must not mask bank-savings / PCT
+    // masters, and productHref fallback must use resolvedCategorySlugById + hyphenated slugs.
+    const BANK_VND_OFFER_ID = '66666666-6666-4666-8666-666666666608';
+    const BANK_CAT_ID_ONLY_ID = '66666666-6666-4666-8666-666666666609';
+    itemRows = [];
+    masterRows = [
+      makeMaster(
+        RETAIL_2142_ID,
+        'retail-phone-2142',
+        'Retail Phone 2142',
+        'cat-phone',
+        'smartphones'
+      ),
+      makeMaster(
+        BANK_VND_OFFER_ID,
+        'bidv-12m-vnd-offer-6',
+        'BIDV 12M Savings 6%',
+        'cat-bank',
+        'bank-savings',
+        { min_price: 6, max_price: 6 }
+      ),
+      {
+        id: BANK_CAT_ID_ONLY_ID,
+        slug: 'tcb-12m-catid-only-6',
+        name: 'Techcombank 12M 6%',
+        brand: 'Techcombank',
+        model: '12M',
+        category_id: 'cat-bank',
+        status: 'published',
+        min_price: 6,
+        max_price: 6,
+        merchant_count: 1,
+        metadata: null,
+        specifications: null,
+      },
+    ];
+    trustViewRows = [
+      makeTrustOfferRow({
+        id: 'offer-2142-retail-2',
+        clusterId: RETAIL_2142_ID,
+        merchantId: MERCHANT_2142_A,
+        merchantName: 'CellphoneS',
+        platform: 'cellphones',
+        priceCurrent: 20_000_000,
+        isOfficial: true,
+        dosafeRisk: 5,
+        reviewRisk: 5,
+      }),
+      {
+        ...makeTrustOfferRow({
+          id: 'offer-2142-bank-vnd-default',
+          clusterId: BANK_VND_OFFER_ID,
+          merchantId: MERCHANT_2142_BANK,
+          merchantName: 'BIDV',
+          platform: 'bank',
+          priceCurrent: 6,
+          isOfficial: true,
+          dosafeRisk: 0,
+          reviewRisk: 0,
+        }),
+        currency: 'VND',
+      },
+      makeTrustOfferRow({
+        id: 'offer-2142-bank-omitted-currency',
+        clusterId: BANK_CAT_ID_ONLY_ID,
+        merchantId: MERCHANT_2142_BANK,
+        merchantName: 'Techcombank',
+        platform: 'bank',
+        priceCurrent: 6,
+        isOfficial: true,
+        dosafeRisk: 0,
+        reviewRisk: 0,
+      }),
+    ];
+    syncDerivedProductAndMerchantRows([
+      {
+        id: MERCHANT_2142_A,
+        platform: 'cellphones',
+        name: 'CellphoneS',
+        isOfficial: true,
+        dosafeRisk: 5,
+        reviewRisk: 5,
+        reviewBreakdown: { total_reviews: 30 },
+        followerCount: 100_000,
+      },
+      {
+        id: MERCHANT_2142_BANK,
+        platform: 'bank',
+        name: 'Vietcombank',
+        isOfficial: true,
+        dosafeRisk: 0,
+        reviewRisk: 0,
+        reviewBreakdown: { total_reviews: 30 },
+        followerCount: 100_000,
+      },
+    ]);
+
+    const maskedOfferRouteRes = await GET(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/combo-cart?items=retail-phone-2142,bidv-12m-vnd-offer-6,tcb-12m-catid-only-6',
+        { headers: { 'x-forwarded-for': '203.0.113.95' } }
+      )
+    );
+    assert.equal(maskedOfferRouteRes.status, 200);
+    const maskedOfferRouteJson = (await maskedOfferRouteRes.json()) as {
+      ok: boolean;
+      data: {
+        items: Array<{
+          requestedSlug: string;
+          categorySlug: string | null;
+          productHref: string | null;
+          found: boolean;
+          offerCount: number;
+          dealRadar: unknown;
+        }>;
+        missingSlugs: string[];
+        singleStoreBest: unknown;
+        multiStoreOptimal: unknown;
+        merchantBadges: unknown[];
+      };
+    };
+    assert.equal(maskedOfferRouteJson.ok, true);
+    assert.equal(maskedOfferRouteJson.data.singleStoreBest, null);
+    assert.equal(maskedOfferRouteJson.data.multiStoreOptimal, null);
+    assert.deepEqual(maskedOfferRouteJson.data.merchantBadges, []);
+    assert.deepEqual(maskedOfferRouteJson.data.missingSlugs, [
+      'bidv-12m-vnd-offer-6',
+      'tcb-12m-catid-only-6',
+    ]);
+    for (const badSlug of ['bidv-12m-vnd-offer-6', 'tcb-12m-catid-only-6']) {
+      const summary = maskedOfferRouteJson.data.items.find(
+        (i) => i.requestedSlug === badSlug
+      );
+      assert.equal(summary?.found, false);
+      assert.equal(summary?.offerCount, 0);
+      assert.equal(summary?.dealRadar, null);
+      assert.equal(summary?.categorySlug, 'bank-savings');
+      assert.equal(summary?.productHref, `/bank-savings/${badSlug}`);
+    }
+
+    // Verify resolveComboItemHref accepts hyphenated item categories when
+    // resolved via an item row (e.g. itemCategoryId -> bank-savings).
+    const itemLinkedRes = await executeComboCartOptimization(
+      {
+        items: ['retail-phone-2142', 'tcb-item-slug'],
+      },
+      {
+        resolveWatchlistSlug: async (slug) =>
+          slug === 'tcb-item-slug'
+            ? {
+                variantSlug: 'tcb-12m-catid-only-6',
+                itemSlug: 'tcb-item-slug',
+                itemCategoryId: 'cat-bank',
+                sizeRequired: false,
+              }
+            : null,
+        getCachedMasterProductBySlug: async (slug) =>
+          (masterRows.find((m) => m.slug === slug) as never) ?? null,
+        getMasterProductOffersBatch: async () => new Map(),
+        getCachedMerchantProfileById: async () => null,
+        getCachedCategorySlugById: async () =>
+          new Map([
+            ['cat-phone', 'smartphones'],
+            ['cat-bank', 'bank-savings'],
+          ]),
+      }
+    );
+    assert.equal(itemLinkedRes.ok, true);
+    if (itemLinkedRes.ok) {
+      const linkedBank = itemLinkedRes.data.items.find(
+        (i) => i.requestedSlug === 'tcb-item-slug'
+      );
+      assert.equal(linkedBank?.found, false);
+      assert.equal(linkedBank?.productHref, '/bank-savings/tcb-item-slug');
     }
 
     console.warn('All GET /api/v1/rate/combo-cart tests passed');

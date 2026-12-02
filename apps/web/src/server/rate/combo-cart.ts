@@ -350,11 +350,12 @@ function resolveComboItemHref(
     itemCategoryId: string | null;
     sizeRequired: boolean;
   } | null,
-  itemCategorySlugs: ReadonlyMap<string, CanonicalCategorySlug | false>
+  itemCategorySlugs: ReadonlyMap<string, CanonicalCategorySlug | false>,
+  resolvedCategorySlugById?: ReadonlyMap<string, string>
 ): string {
   const resolvedItemCategory: CanonicalCategorySlug | null = target
     ? target.itemCategoryId === null
-      ? getMasterProductCategorySlug(master)
+      ? getMasterProductCategorySlug(master, resolvedCategorySlugById)
       : (() => {
           const mapped = itemCategorySlugs.get(target.itemCategoryId);
           return typeof mapped === 'string' && isCanonicalCategorySlug(mapped)
@@ -378,9 +379,10 @@ function resolveComboItemHref(
           },
         })
       : null;
-  return candidateItemHref && /^\/[a-z]+\/[^/?#\s]+$/.test(candidateItemHref)
+  return candidateItemHref &&
+    /^\/[a-z0-9-]+\/[^/?#\s]+$/.test(candidateItemHref)
     ? candidateItemHref
-    : getMasterProductHref(master);
+    : getMasterProductHref(master, resolvedCategorySlugById);
 }
 
 function resolveRetiredItemHref(
@@ -891,8 +893,11 @@ export async function executeComboCartOptimization(
       resolveListingPriceCurrency({
         categorySlug,
         master,
-        offers: rawOffers,
       }) === 'PCT' ||
+      rawOffers.some(
+        (offer) =>
+          resolveListingPriceCurrency({ currency: offer.currency }) === 'PCT'
+      ) ||
       isTargetIneligible;
 
     if (isIneligible) {
@@ -914,7 +919,8 @@ export async function executeComboCartOptimization(
         productHref: resolveComboItemHref(
           master,
           entry.target,
-          itemCategorySlugs
+          itemCategorySlugs,
+          resolvedCategorySlugById
         ),
         sizeRequired: Boolean(entry.target?.sizeRequired),
         retiredVariant: false,
@@ -969,7 +975,8 @@ export async function executeComboCartOptimization(
       productHref: resolveComboItemHref(
         master,
         entry.target,
-        itemCategorySlugs
+        itemCategorySlugs,
+        resolvedCategorySlugById
       ),
       sizeRequired: Boolean(entry.target?.sizeRequired),
       retiredVariant: false,
