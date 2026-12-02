@@ -30,6 +30,7 @@ import ExportMenu from '@/components/elementary/ExportMenu';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import { Link, useRouter } from '@/lib/navigation';
 import {
   MAX_VALID_VND_PRICE,
@@ -211,6 +212,26 @@ function inspectRiskToneClasses(tone: MerchantRiskTone): {
         : tone === 'warn'
           ? 'bg-warning'
           : 'bg-danger',
+  };
+}
+
+function inspectRiskTailwindClasses(tone: MerchantRiskTone): {
+  textClass: string;
+  barClass: string;
+} {
+  return {
+    textClass:
+      tone === 'good'
+        ? 'text-ink-success'
+        : tone === 'warn'
+          ? 'text-ink-warning'
+          : 'text-ink-danger',
+    barClass:
+      tone === 'good'
+        ? 'bg-ink-success'
+        : tone === 'warn'
+          ? 'bg-ink-warning'
+          : 'bg-ink-danger',
   };
 }
 
@@ -1579,6 +1600,12 @@ export default function DeepInspectWorkspace({
   const merchant = result?.merchantProfile ?? null;
   const dosafeDisplay = inspectDosafeDisplay(merchant);
   const reviewRiskDisplay = inspectReviewRiskDisplay(merchant);
+  const dosafeTailwind = dosafeDisplay
+    ? inspectRiskTailwindClasses(dosafeDisplay.tone)
+    : null;
+  const reviewRiskTailwind = reviewRiskDisplay
+    ? inspectRiskTailwindClasses(reviewRiskDisplay.tone)
+    : null;
   const reviewTaxonomyDisplay = resolveInspectReviewTaxonomyDisplay(
     reviewSummary,
     locale
@@ -2070,13 +2097,13 @@ export default function DeepInspectWorkspace({
     productHref.replace(`/${master?.slug || ''}`, '') || '/smartphones';
 
   return (
-    <div className="bg-light py-5">
-      <div className="container">
+    <div className="bg-canvas py-[48px]">
+      <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
         {/* Top Hero Inspector Card */}
-        <div className="rate-scoreboard-dark rate-surface-dark p-lg-5 mb-4 p-4">
-          <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+        <div className="rate-scoreboard-dark rate-surface-dark mb-[24px] p-[24px] lg:p-[48px]">
+          <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
             <span className="rate-eyebrow">{t('badge')}</span>
-            <ExportMenu label={t('exportMenu')} className="ms-auto">
+            <ExportMenu label={t('exportMenu')} className="ml-auto">
               {(close) => (
                 <>
                   <button
@@ -2114,18 +2141,26 @@ export default function DeepInspectWorkspace({
             </ExportMenu>
           </div>
 
-          <h1 className="h2 fw-bold mb-2 text-white">{t('title')}</h1>
-          <p className="text-white-50 mb-4">{t('subtitle')}</p>
+          <h1 className="mt-[0px]! mb-[8px]! text-[26px]! leading-[1.2]! font-bold! text-fg-primary! sm:text-[32px]!">
+            {t('title')}
+          </h1>
+          <p className="mb-[24px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
+            {t('subtitle')}
+          </p>
 
-          <form onSubmit={handleFormSubmit} className="row g-2 mb-3">
-            <div className="col-lg-9">
-              <div className="input-group input-group-lg">
-                <span className="input-group-text text-danger border-0 bg-white">
-                  <BsLink45Deg aria-hidden="true" className="fs-4" />
-                </span>
-                <input
+          <form
+            onSubmit={handleFormSubmit}
+            className="mb-[16px] grid grid-cols-1 gap-[8px] lg:grid-cols-12"
+          >
+            <div className="min-w-0 lg:col-span-9">
+              <div className="relative flex items-center">
+                <BsLink45Deg
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-[14px] text-[20px] text-ink-primary"
+                />
+                <Input
                   type="text"
-                  className="form-control text-dark border-0"
+                  className="h-12 pl-[42px] text-[15px]"
                   placeholder={t('inputPlaceholder')}
                   // The sample URL pre-fills it, so the placeholder is never a
                   // visible label (DOS/Rate#1088).
@@ -2135,14 +2170,14 @@ export default function DeepInspectWorkspace({
                 />
               </div>
             </div>
-            <div className="col-lg-3 d-grid">
+            <div className="grid lg:col-span-3">
               <Button
                 type="submit"
                 variant="primary"
                 size="default"
                 wrap
                 disabled={loading}
-                className="w-100"
+                className="min-h-12 w-full"
               >
                 <BsSearch aria-hidden="true" />
                 <span>{loading ? t('inspectingBtn') : t('inspectBtn')}</span>
@@ -2151,8 +2186,10 @@ export default function DeepInspectWorkspace({
           </form>
 
           {/* Sample quick-test pills */}
-          <div className="d-flex align-items-center flex-wrap gap-2 pt-2">
-            <span className="small text-white-50">{t('sampleLabel')}</span>
+          <div className="flex flex-wrap items-center gap-[8px] pt-[8px]">
+            <span className="text-[13px] text-fg-secondary">
+              {t('sampleLabel')}
+            </span>
             {SAMPLE_AUDIT_URLS.map((s) => (
               <Button
                 key={s.label}
@@ -2160,6 +2197,7 @@ export default function DeepInspectWorkspace({
                 variant="outline"
                 size="sm"
                 wrap
+                className="min-h-[44px] sm:min-h-9"
                 onClick={() => handleSelectSample(s.query)}
               >
                 {s.label}
@@ -2169,34 +2207,40 @@ export default function DeepInspectWorkspace({
         </div>
 
         {errorMsg && (
-          <div className="alert alert-danger rounded-4 mb-4 p-4">
-            <BsExclamationTriangleFill aria-hidden="true" className="me-2" />
-            {errorMsg}
+          <div
+            role="alert"
+            className="mb-[24px] flex items-center gap-[8px] rounded-[14px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg p-[20px] text-[14px] font-medium text-status-bad-fg"
+          >
+            <BsExclamationTriangleFill
+              aria-hidden="true"
+              className="shrink-0"
+            />
+            <span>{errorMsg}</span>
           </div>
         )}
 
         {result && (master || merchant) ? (
-          <div className="row g-4">
+          <div className="grid grid-cols-1 gap-[24px] lg:grid-cols-12">
             {/* Left 8 Columns: Price Verdict, Master Product & Cross-Merchant Offers */}
-            <div className="col-lg-8 d-flex flex-column gap-4">
+            <div className="flex min-w-0 flex-col gap-[24px] lg:col-span-8">
               {/* 1. Price & Fake Discount Verdict Card */}
               {showPriceVerdictCard && (
                 <Card
-                  className="p-4 shadow-sm"
+                  className="p-[20px] shadow-xs sm:p-[24px]"
                   data-testid="inspect-price-verdict-card"
                 >
-                  <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-                    <h2 className="h5 fw-bold text-dark d-flex align-items-center mb-0 gap-2">
+                  <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
+                    <h2 className="m-[0px]! flex items-center gap-[8px] text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
                       <BsGraphDownArrow
                         aria-hidden="true"
-                        className="text-danger"
+                        className="shrink-0 text-ink-primary"
                       />
                       <span>{t('verdictTitle')}</span>
                     </h2>
                     {offerImplausiblyLow ? (
                       <Badge
                         variant="warning"
-                        className="text-wrap mw-100 text-start"
+                        className="max-w-full text-left whitespace-normal"
                         data-testid="inspect-implausibly-low"
                         title={t('implausiblyLowTitle')}
                       >
@@ -2206,7 +2250,7 @@ export default function DeepInspectWorkspace({
                     ) : discount?.verdict === 'fake_discount' ? (
                       <Badge
                         variant="danger"
-                        className="text-wrap mw-100 text-start"
+                        className="max-w-full text-left whitespace-normal"
                       >
                         <BsExclamationTriangleFill aria-hidden="true" />
                         {t('fakeSaleWarning')}
@@ -2214,7 +2258,7 @@ export default function DeepInspectWorkspace({
                     ) : discount?.verdict === 'suspicious_discount' ? (
                       <Badge
                         variant="warning"
-                        className="text-wrap mw-100 text-start"
+                        className="max-w-full text-left whitespace-normal"
                       >
                         <BsExclamationTriangleFill aria-hidden="true" />
                         {discountVerdictCopy(tVerdict, discount, locale).label}
@@ -2222,7 +2266,7 @@ export default function DeepInspectWorkspace({
                     ) : discount ? (
                       <Badge
                         variant="success"
-                        className="text-wrap mw-100 text-start"
+                        className="max-w-full text-left whitespace-normal"
                       >
                         <BsCheckCircleFill aria-hidden="true" />
                         {t('genuineDiscountBadge')}
@@ -2230,7 +2274,7 @@ export default function DeepInspectWorkspace({
                     ) : matchedOfferUnavailable ? (
                       <Badge
                         variant="secondary"
-                        className="text-wrap mw-100 text-start"
+                        className="max-w-full text-left whitespace-normal"
                         data-testid="inspect-unavailable"
                         title={tOffers('offersUnavailableTitle')}
                       >
@@ -2241,17 +2285,17 @@ export default function DeepInspectWorkspace({
                     ) : null}
                   </div>
 
-                  <div className="row g-3">
-                    <div className="col-sm-6 col-md-3">
-                      <div className="rounded-3 bg-light h-100 p-3">
-                        <div className="small text-muted mb-1">
+                  <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2 md:grid-cols-4">
+                    <div>
+                      <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+                        <div className="mb-[4px] text-[13px] text-fg-secondary">
                           {t('currentPriceLabel')}
                         </div>
                         <div
-                          className={`h5 fw-bold rate-tabular mb-0 ${
+                          className={`rate-tabular mb-[0px] text-[18px] font-bold ${
                             verdictPrices.currentPriceVnd > 0
-                              ? 'text-danger'
-                              : 'text-muted'
+                              ? 'text-ink-danger'
+                              : 'text-fg-muted'
                           }`}
                         >
                           {formatInspectPriceVndOrDash(
@@ -2263,16 +2307,16 @@ export default function DeepInspectWorkspace({
                       </div>
                     </div>
 
-                    <div className="col-sm-6 col-md-3">
-                      <div className="rounded-3 bg-light h-100 p-3">
-                        <div className="small text-muted mb-1">
+                    <div>
+                      <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+                        <div className="mb-[4px] text-[13px] text-fg-secondary">
                           {t('claimedOriginalLabel')}
                         </div>
                         <div
-                          className={`h6 fw-semibold rate-tabular mb-0 ${
+                          className={`rate-tabular mb-[0px] text-[15px] font-semibold ${
                             verdictPrices.claimedOriginalVnd > 0
-                              ? 'text-secondary text-decoration-line-through'
-                              : 'text-muted'
+                              ? 'text-fg-secondary line-through'
+                              : 'text-fg-muted'
                           }`}
                         >
                           {formatInspectPriceVndOrDash(
@@ -2284,16 +2328,16 @@ export default function DeepInspectWorkspace({
                       </div>
                     </div>
 
-                    <div className="col-sm-6 col-md-3">
-                      <div className="rounded-3 bg-light h-100 p-3">
-                        <div className="small text-muted mb-1">
+                    <div>
+                      <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+                        <div className="mb-[4px] text-[13px] text-fg-secondary">
                           {t('historicalLowLabel')}
                         </div>
                         <div
-                          className={`h6 fw-bold rate-tabular mb-0 ${
+                          className={`rate-tabular mb-[0px] text-[15px] font-bold ${
                             verdictPrices.historicalLowVnd > 0
-                              ? 'text-success'
-                              : 'text-muted'
+                              ? 'text-ink-success'
+                              : 'text-fg-muted'
                           }`}
                         >
                           {formatInspectPriceVndOrDash(
@@ -2305,16 +2349,16 @@ export default function DeepInspectWorkspace({
                       </div>
                     </div>
 
-                    <div className="col-sm-6 col-md-3">
-                      <div className="rounded-3 bg-light h-100 p-3">
-                        <div className="small text-muted mb-1">
+                    <div>
+                      <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+                        <div className="mb-[4px] text-[13px] text-fg-secondary">
                           {t('historicalHighLabel')}
                         </div>
                         <div
-                          className={`h6 fw-bold rate-tabular mb-0 ${
+                          className={`rate-tabular mb-[0px] text-[15px] font-bold ${
                             verdictPrices.historicalHighVnd > 0
-                              ? 'text-dark'
-                              : 'text-muted'
+                              ? 'text-fg-primary'
+                              : 'text-fg-muted'
                           }`}
                         >
                           {formatInspectPriceVndOrDash(
@@ -2329,12 +2373,12 @@ export default function DeepInspectWorkspace({
 
                   {discount?.explanation && (
                     <div
-                      className={`rounded-3 small fw-medium mt-3 p-3 ${
+                      className={`mt-[16px] rounded-[10px] border-[1px] border-solid p-[14px] text-[13px] font-medium ${
                         discount.verdict === 'fake_discount'
-                          ? 'bg-danger bg-opacity-10 text-danger'
+                          ? 'border-status-bad-fg/25 bg-status-bad-bg text-status-bad-fg'
                           : discount.verdict === 'suspicious_discount'
-                            ? 'bg-warning-subtle text-warning-emphasis'
-                            : 'bg-success bg-opacity-10 text-success'
+                            ? 'border-status-warn-fg/25 bg-status-warn-bg text-status-warn-fg'
+                            : 'border-status-good-fg/25 bg-status-good-bg text-status-good-fg'
                       }`}
                     >
                       <strong>
@@ -2350,19 +2394,19 @@ export default function DeepInspectWorkspace({
                   {/* 3-Column EU Omnibus 30-Day Floor Audit & 90-Day Cycle (#1863) */}
                   {inspectOmnibusCopy && inspectOmnibusState && (
                     <div
-                      className="rounded-3 bg-light mt-3 border p-3"
+                      className="mt-[16px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]"
                       data-testid="inspect-omnibus-audit-card"
                     >
-                      <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                      <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
                         <div>
-                          <h3 className="h6 fw-bold text-dark d-flex align-items-center mb-1 gap-2">
+                          <h3 className="mt-[0px]! mb-[4px]! flex items-center gap-[8px] text-[15px]! leading-[1.3]! font-bold! text-fg-primary!">
                             <BsShieldCheck
                               aria-hidden="true"
-                              className="text-danger"
+                              className="shrink-0 text-ink-primary"
                             />
                             <span>{inspectOmnibusCopy.cardTitle}</span>
                           </h3>
-                          <div className="text-muted small">
+                          <div className="text-[13px] text-fg-secondary">
                             {inspectOmnibusState.listingScoped &&
                             explicitMatchedOffer
                               ? (() => {
@@ -2402,20 +2446,20 @@ export default function DeepInspectWorkspace({
                                   ? 'warning'
                                   : 'secondary'
                           }
-                          className="text-wrap mw-100 text-start"
+                          className="max-w-full text-left whitespace-normal"
                         >
                           {inspectOmnibusCopy.statusBadgeText}
                         </Badge>
                       </div>
 
-                      <div className="row g-3 mt-1">
-                        <div className="col-md-4 col-12">
-                          <div className="rounded-3 bg-white h-100 border p-3">
-                            <div className="small text-muted mb-1">
+                      <div className="mt-[12px] grid grid-cols-1 gap-[12px] md:grid-cols-3">
+                        <div>
+                          <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[14px]">
+                            <div className="mb-[4px] text-[13px] text-fg-secondary">
                               {inspectOmnibusCopy.colCurrentTitle}
                             </div>
-                            <div className="d-flex align-items-center mb-1 flex-wrap gap-2">
-                              <span className="h6 fw-bold text-danger rate-tabular mb-0">
+                            <div className="mb-[4px] flex flex-wrap items-center gap-[8px]">
+                              <span className="rate-tabular text-[15px] font-bold text-ink-danger">
                                 {inspectOmnibusCopy.currentPriceText}
                               </span>
                               {inspectOmnibusCopy.claimedBadgeText && (
@@ -2425,72 +2469,64 @@ export default function DeepInspectWorkspace({
                               )}
                             </div>
                             <div
-                              className={
+                              className={`text-[13px] ${
                                 inspectOmnibusCopy.currentSubTone === 'bad'
-                                  ? 'text-danger fw-semibold'
+                                  ? 'font-semibold text-ink-danger'
                                   : inspectOmnibusCopy.currentSubTone === 'good'
-                                    ? 'text-success'
-                                    : 'text-muted'
-                              }
-                              style={{ fontSize: '0.8125rem' }}
+                                    ? 'text-ink-success'
+                                    : 'text-fg-secondary'
+                              }`}
                             >
                               {inspectOmnibusCopy.currentSubText}
                             </div>
                           </div>
                         </div>
 
-                        <div className="col-md-4 col-12">
-                          <div className="rounded-3 bg-white h-100 border p-3">
-                            <div className="small text-muted mb-1">
+                        <div>
+                          <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[14px]">
+                            <div className="mb-[4px] text-[13px] text-fg-secondary">
                               {inspectOmnibusCopy.colFloorTitle}
                             </div>
-                            <div className="h6 fw-bold text-dark rate-tabular mb-1">
+                            <div className="rate-tabular mb-[4px] text-[15px] font-bold text-fg-primary">
                               {inspectOmnibusCopy.floorPriceText}
                             </div>
                             <div
-                              className={
+                              className={`text-[13px] ${
                                 inspectOmnibusCopy.floorDeltaTone === 'good'
-                                  ? 'text-success fw-semibold'
+                                  ? 'font-semibold text-ink-success'
                                   : inspectOmnibusCopy.floorDeltaTone === 'bad'
-                                    ? 'text-danger fw-semibold'
-                                    : 'text-secondary'
-                              }
-                              style={{ fontSize: '0.8125rem' }}
+                                    ? 'font-semibold text-ink-danger'
+                                    : 'text-fg-secondary'
+                              }`}
                             >
                               {inspectOmnibusCopy.floorDeltaText}
                             </div>
                             {inspectOmnibusCopy.floorDisclaimerText && (
-                              <div
-                                className="text-muted mt-1"
-                                style={{ fontSize: '0.8125rem' }}
-                              >
+                              <div className="mt-[4px] text-[13px] text-fg-secondary">
                                 {inspectOmnibusCopy.floorDisclaimerText}
                               </div>
                             )}
                           </div>
                         </div>
 
-                        <div className="col-md-4 col-12">
-                          <div className="rounded-3 bg-white h-100 border p-3">
-                            <div className="small text-muted mb-1">
+                        <div>
+                          <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[14px]">
+                            <div className="mb-[4px] text-[13px] text-fg-secondary">
                               {inspectOmnibusCopy.colCycleTitle}
                             </div>
                             <div
                               data-testid="inspect-omnibus-cycle-signal"
-                              className={`fw-bold mb-1 ${
+                              className={`mb-[4px] font-bold ${
                                 inspectOmnibusCopy.cycleValueTone === 'good'
-                                  ? 'text-success'
+                                  ? 'text-ink-success'
                                   : inspectOmnibusCopy.cycleValueTone === 'bad'
-                                    ? 'text-danger'
-                                    : 'text-dark'
+                                    ? 'text-ink-danger'
+                                    : 'text-fg-primary'
                               }`}
                             >
                               {inspectOmnibusCopy.cycleValueText}
                             </div>
-                            <div
-                              className="text-muted"
-                              style={{ fontSize: '0.8125rem' }}
-                            >
+                            <div className="text-[13px] text-fg-secondary">
                               {inspectOmnibusCopy.cycleSubText}
                             </div>
                           </div>
@@ -2511,21 +2547,22 @@ export default function DeepInspectWorkspace({
                         priceSpreadCurrency
                       ) > 0)) && (
                     <div
-                      className="rounded-3 bg-light mt-3 border p-3"
+                      className="mt-[16px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]"
                       data-testid="inspect-deal-radar-verdict"
                     >
-                      <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                      <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
                         <Badge variant="warning">
                           {t('radarSectionBadge')}
                         </Badge>
                         <Link
                           href="/deals"
-                          className="small fw-semibold text-danger text-decoration-none"
+                          data-slot="link"
+                          className="inline-flex min-h-[44px] items-center text-[13px] font-semibold text-ink-primary no-underline hover:underline sm:min-h-[24px]"
                         >
                           {t('openDealRadarLink')}
                         </Link>
                       </div>
-                      <div className="d-flex align-items-center flex-wrap gap-2">
+                      <div className="flex flex-wrap items-center gap-[8px]">
                         {matchedGenuineDeal &&
                           sanitizeInspectPriceVnd(
                             matchedGenuineDeal.priceCurrent,
@@ -2533,7 +2570,7 @@ export default function DeepInspectWorkspace({
                           ) > 0 && (
                             <Badge
                               variant="success"
-                              className="text-wrap mw-100 text-start"
+                              className="max-w-full text-left whitespace-normal"
                             >
                               {t(genuinePillKey, {
                                 pct: formatPlainNumber(
@@ -2565,7 +2602,7 @@ export default function DeepInspectWorkspace({
                         {matchedFakeTrap && (
                           <Badge
                             variant="danger"
-                            className="text-wrap mw-100 text-start"
+                            className="max-w-full text-left whitespace-normal"
                           >
                             {t('radarFakePill', {
                               pct: formatPlainNumber(
@@ -2583,7 +2620,7 @@ export default function DeepInspectWorkspace({
                           ) > 0 && (
                             <Badge
                               variant="warning"
-                              className="text-wrap mw-100 text-start"
+                              className="max-w-full text-left whitespace-normal"
                             >
                               {t(
                                 priceSpreadCurrency === 'PCT'
@@ -2627,24 +2664,30 @@ export default function DeepInspectWorkspace({
 
               {/* 2. Canonical Master Product Card */}
               {master && (
-                <Card className="p-4 shadow-sm">
-                  <div className="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-3">
-                    <div>
-                      <Badge variant="default" className="mb-2">
+                <Card className="p-[20px] shadow-xs sm:p-[24px]">
+                  <div className="mb-[16px] flex flex-wrap items-start justify-between gap-[12px]">
+                    <div className="min-w-0">
+                      <Badge variant="default" className="mb-[8px]">
                         {t('masterProductSection')}
                       </Badge>
-                      <h3 className="h4 fw-bold text-dark mb-1">
+                      <h3 className="mt-[0px]! mb-[4px]! text-[22px]! leading-[1.25]! font-bold! text-fg-primary!">
                         {formatProductDisplayTitle(master, locale, {
                           categorySlug: inspectCategorySlug,
                         })}
                       </h3>
-                      <div className="small text-muted">
-                        {t('specModelKey')}: <code>{master.model_key}</code> |{' '}
-                        {t('specBrand')}: <strong>{master.brand}</strong>
+                      <div className="text-[13px] text-fg-secondary">
+                        {t('specModelKey')}:{' '}
+                        <code className="rounded-[4px] bg-elevated px-[5px] py-[1px] font-mono text-[12px] text-fg-primary">
+                          {master.model_key}
+                        </code>{' '}
+                        | {t('specBrand')}:{' '}
+                        <strong className="text-fg-primary">
+                          {master.brand}
+                        </strong>
                       </div>
                     </div>
 
-                    <div className="d-flex flex-wrap gap-2">
+                    <div className="flex flex-wrap gap-[8px]">
                       <CompareQuickToggle
                         includeWatchlist={!isOrganization}
                         item={{
@@ -2682,13 +2725,13 @@ export default function DeepInspectWorkspace({
                   </div>
 
                   {/* Quick Key Specs Strip */}
-                  <div className="row g-2 mb-3">
+                  <div className="mb-[16px] grid grid-cols-1 gap-[8px] sm:grid-cols-2 md:grid-cols-3">
                     {chipSpec && (
-                      <div className="col-sm-6 col-md-4">
-                        <div className="rounded-3 bg-light small p-2">
+                      <div>
+                        <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-[13px] text-fg-primary">
                           <BsCpu
                             aria-hidden="true"
-                            className="text-danger me-1"
+                            className="mr-[4px] inline-block text-ink-primary"
                           />
                           <strong>{t('specChip')}:</strong>{' '}
                           <ContentText text={chipSpec} locale={locale} />
@@ -2696,16 +2739,16 @@ export default function DeepInspectWorkspace({
                       </div>
                     )}
                     {(ramSpec || storageSpec) && (
-                      <div className="col-sm-6 col-md-4">
-                        <div className="rounded-3 bg-light small p-2">
+                      <div>
+                        <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-[13px] text-fg-primary">
                           <strong>RAM/ROM:</strong>{' '}
                           {[ramSpec, storageSpec].filter(Boolean).join(' / ')}
                         </div>
                       </div>
                     )}
                     {batterySpec && (
-                      <div className="col-sm-6 col-md-4">
-                        <div className="rounded-3 bg-light small p-2">
+                      <div>
+                        <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-[13px] text-fg-primary">
                           <strong>{t('specBattery')}:</strong>{' '}
                           <ContentText text={batterySpec} locale={locale} />
                         </div>
@@ -2713,8 +2756,8 @@ export default function DeepInspectWorkspace({
                     )}
                   </div>
 
-                  <div className="d-flex justify-content-between align-items-center border-top flex-wrap gap-2 pt-3">
-                    <div className="d-flex align-items-center flex-wrap gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[14px]">
+                    <div className="flex flex-wrap items-center gap-[8px]">
                       <StarRating
                         value={masterUserRating}
                         count={
@@ -2736,7 +2779,13 @@ export default function DeepInspectWorkspace({
                         <RadarBadge signal={radarSignal} />
                       )}
                     </div>
-                    <Button variant="primary" size="sm" wrap asChild>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      wrap
+                      className="min-h-[44px] sm:min-h-9"
+                      asChild
+                    >
                       <Link href={productHref}>
                         <span>{t('viewFullSpecsBtn')}</span>
                         <BsArrowRight aria-hidden="true" />
@@ -2750,26 +2799,54 @@ export default function DeepInspectWorkspace({
               {!isOrganization &&
                 result.allOffers &&
                 result.allOffers.length > 0 && (
-                  <Card className="p-4 shadow-sm">
-                    <h3 className="h5 fw-bold text-dark mb-3">
+                  <Card className="p-[20px] shadow-xs sm:p-[24px]">
+                    <h3 className="mt-[0px]! mb-[14px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
                       {t('offersTableTitle')} ({result.allOffers.length})
                     </h3>
-                    <div className="table-responsive">
-                      <table className="mb-0 table align-middle">
-                        <thead className="table-light">
-                          <tr>
-                            <th>{t('colMerchant')}</th>
-                            <th>{t('colListingTitle')}</th>
-                            <th>{t('colCurrentPrice')}</th>
-                            <th>{t('colOriginalPrice')}</th>
-                            <th>{t('colAction')}</th>
+                    <div className="overflow-x-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface">
+                      <table className="w-full border-collapse text-left text-[13px] text-fg-primary">
+                        <thead>
+                          <tr className="border-b-[1px] border-solid border-border-subtle bg-elevated">
+                            <th
+                              scope="col"
+                              className="px-[12px] py-[10px] text-[13px] font-semibold text-fg-primary"
+                            >
+                              {t('colMerchant')}
+                            </th>
+                            <th
+                              scope="col"
+                              className="px-[12px] py-[10px] text-[13px] font-semibold text-fg-primary"
+                            >
+                              {t('colListingTitle')}
+                            </th>
+                            <th
+                              scope="col"
+                              className="px-[12px] py-[10px] text-[13px] font-semibold text-fg-primary"
+                            >
+                              {t('colCurrentPrice')}
+                            </th>
+                            <th
+                              scope="col"
+                              className="px-[12px] py-[10px] text-[13px] font-semibold text-fg-primary"
+                            >
+                              {t('colOriginalPrice')}
+                            </th>
+                            <th
+                              scope="col"
+                              className="px-[12px] py-[10px] text-[13px] font-semibold text-fg-primary"
+                            >
+                              {t('colAction')}
+                            </th>
                           </tr>
                         </thead>
                         <tbody>
                           {listedOffers.map((offer) => (
-                            <tr key={offer.id}>
-                              <td>
-                                <div className="fw-semibold text-dark">
+                            <tr
+                              key={offer.id}
+                              className="border-b-[1px] border-solid border-border-subtle last:border-b-0"
+                            >
+                              <td className="px-[12px] py-[10px] align-middle">
+                                <div className="font-semibold text-fg-primary">
                                   {offer.merchant?.name ? (
                                     <ContentText
                                       text={offer.merchant.name}
@@ -2781,25 +2858,25 @@ export default function DeepInspectWorkspace({
                                 </div>
                                 <Badge
                                   variant="secondary"
-                                  className="text-uppercase"
+                                  className="mt-[4px] uppercase"
                                 >
                                   {resolveInspectOfferPlatform(offer)}
                                 </Badge>
                               </td>
                               <td
-                                className="small text-muted"
+                                className="px-[12px] py-[10px] align-middle text-[13px] text-fg-secondary"
                                 lang={contentLang(offer.title, locale)}
                               >
                                 {offer.title}
                               </td>
                               <td
-                                className={`fw-bold ${
+                                className={`rate-tabular px-[12px] py-[10px] align-middle font-bold ${
                                   sanitizeInspectPriceVnd(
                                     offer.price_current,
                                     offer.currency ?? inspectCurrency
                                   ) > 0
-                                    ? 'text-danger'
-                                    : 'text-muted'
+                                    ? 'text-ink-danger'
+                                    : 'text-fg-muted'
                                 }`}
                               >
                                 {formatInspectPriceVndOrDash(
@@ -2814,10 +2891,10 @@ export default function DeepInspectWorkspace({
                                   inspectOfferFloorVnd,
                                   offer.currency ?? inspectCurrency
                                 ) && (
-                                  <div className="mt-1">
+                                  <div className="mt-[4px]">
                                     <Badge
                                       variant="warning"
-                                      className="text-wrap mw-100 text-start"
+                                      className="max-w-full text-left whitespace-normal"
                                       data-testid="inspect-offer-implausibly-low"
                                       title={t('implausiblyLowTitle')}
                                     >
@@ -2826,10 +2903,10 @@ export default function DeepInspectWorkspace({
                                   </div>
                                 )}
                                 {isOfferUnavailable(offer) && (
-                                  <div className="mt-1">
+                                  <div className="mt-[4px]">
                                     <Badge
                                       variant="secondary"
-                                      className="text-wrap mw-100 text-start"
+                                      className="max-w-full text-left whitespace-normal"
                                       data-testid="inspect-offer-unavailable"
                                       title={tOffers('offersUnavailableTitle')}
                                     >
@@ -2841,13 +2918,13 @@ export default function DeepInspectWorkspace({
                                 )}
                               </td>
                               <td
-                                className={`small text-muted ${
+                                className={`rate-tabular px-[12px] py-[10px] align-middle text-[13px] text-fg-secondary ${
                                   sanitizeInspectOriginalPriceVnd(
                                     offer.price_original,
                                     offer.price_current,
                                     offer.currency ?? inspectCurrency
                                   ) > 0
-                                    ? 'text-decoration-line-through'
+                                    ? 'line-through'
                                     : ''
                                 }`}
                               >
@@ -2861,12 +2938,13 @@ export default function DeepInspectWorkspace({
                                   offer.currency ?? inspectCurrency
                                 )}
                               </td>
-                              <td>
+                              <td className="px-[12px] py-[10px] align-middle">
                                 {offer.merchant?.id && (
                                   <Button
                                     variant="outline"
                                     size="sm"
                                     wrap
+                                    className="min-h-[44px] sm:min-h-9"
                                     asChild
                                   >
                                     <Link
@@ -2887,22 +2965,25 @@ export default function DeepInspectWorkspace({
             </div>
 
             {/* Right 4 Columns: Merchant Dual Risk Profile & AI Review Taxonomy */}
-            <div className="col-lg-4 d-flex flex-column gap-4">
+            <div className="flex min-w-0 flex-col gap-[24px] lg:col-span-4">
               {merchant && (
-                <Card className="p-4 shadow-sm">
-                  <div className="d-flex align-items-center mb-3 gap-2">
-                    <BsShop aria-hidden="true" className="text-danger fs-4" />
-                    <h3 className="h5 fw-bold text-dark mb-0">
+                <Card className="p-[20px] shadow-xs sm:p-[24px]">
+                  <div className="mb-[16px] flex items-center gap-[8px]">
+                    <BsShop
+                      aria-hidden="true"
+                      className="shrink-0 text-[20px] text-ink-primary"
+                    />
+                    <h3 className="m-[0px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
                       {t('merchantAuditSection')}
                     </h3>
                   </div>
 
-                  <div className="rounded-3 bg-light mb-3 p-3">
-                    <div className="fw-bold text-dark fs-5 mb-1">
+                  <div className="mb-[16px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+                    <div className="mb-[4px] text-[17px] font-bold text-fg-primary">
                       <ContentText text={merchant.name} locale={locale} />
                     </div>
-                    <div className="d-flex align-items-center small text-muted flex-wrap gap-2">
-                      <Badge variant="default" className="text-uppercase">
+                    <div className="flex flex-wrap items-center gap-[8px] text-[13px] text-fg-secondary">
+                      <Badge variant="default" className="uppercase">
                         {merchant.platform}
                       </Badge>
                       {merchant.is_official && (
@@ -2912,25 +2993,29 @@ export default function DeepInspectWorkspace({
                     </div>
                   </div>
 
-                  <div className="mb-3">
-                    <div className="d-flex justify-content-between small mb-1">
-                      <span className="text-muted">{t('dosafeRiskLabel')}</span>
+                  <div className="mb-[16px]">
+                    <div className="mb-[4px] flex justify-between text-[13px]">
+                      <span className="text-fg-secondary">
+                        {t('dosafeRiskLabel')}
+                      </span>
                       {/* No DOSafe score: no number, not 0 (DOS/Rate#1465). */}
                       {dosafeDisplay == null ? (
-                        <span className="text-muted">
+                        <span className="text-fg-secondary">
                           {t('reviewRiskNoData')}
                         </span>
                       ) : (
-                        <strong className={dosafeDisplay.textClass}>
+                        <strong
+                          className={`rate-tabular ${dosafeTailwind?.textClass ?? ''}`}
+                        >
                           {Number(dosafeDisplay.score).toFixed(0)}
                           /100
                         </strong>
                       )}
                     </div>
                     {dosafeDisplay != null && (
-                      <div className="progress" style={{ height: 8 }}>
+                      <div className="h-[8px] w-full overflow-hidden rounded-[6px] bg-elevated">
                         <div
-                          className={`progress-bar ${dosafeDisplay.barClass}`}
+                          className={`h-full rounded-[6px] ${dosafeTailwind?.barClass ?? ''}`}
                           style={{
                             width: `${dosafeDisplay.widthPct}%`,
                           }}
@@ -2939,24 +3024,28 @@ export default function DeepInspectWorkspace({
                     )}
                   </div>
 
-                  <div className="mb-4">
-                    <div className="d-flex justify-content-between small mb-1">
-                      <span className="text-muted">{t('reviewRiskLabel')}</span>
+                  <div className="mb-[24px]">
+                    <div className="mb-[4px] flex justify-between text-[13px]">
+                      <span className="text-fg-secondary">
+                        {t('reviewRiskLabel')}
+                      </span>
                       {/* No analysed reviews: no number (DOS/Rate#1258). */}
                       {reviewRiskDisplay == null ? (
-                        <span className="text-muted">
+                        <span className="text-fg-secondary">
                           {t('reviewRiskNoData')}
                         </span>
                       ) : (
-                        <strong className={reviewRiskDisplay.textClass}>
+                        <strong
+                          className={`rate-tabular ${reviewRiskTailwind?.textClass ?? ''}`}
+                        >
                           {reviewRiskDisplay.score}/100
                         </strong>
                       )}
                     </div>
                     {reviewRiskDisplay != null && (
-                      <div className="progress" style={{ height: 8 }}>
+                      <div className="h-[8px] w-full overflow-hidden rounded-[6px] bg-elevated">
                         <div
-                          className={`progress-bar ${reviewRiskDisplay.barClass}`}
+                          className={`h-full rounded-[6px] ${reviewRiskTailwind?.barClass ?? ''}`}
                           style={{
                             width: `${reviewRiskDisplay.widthPct}%`,
                           }}
@@ -2970,7 +3059,7 @@ export default function DeepInspectWorkspace({
                     size="default"
                     wrap
                     asChild
-                    className="w-100"
+                    className="min-h-[44px] w-full sm:min-h-10"
                   >
                     <Link href={`/merchants/${merchant.id}`}>
                       <BsShieldCheck aria-hidden="true" />
@@ -2981,48 +3070,64 @@ export default function DeepInspectWorkspace({
               )}
 
               {reviewTaxonomyDisplay && (
-                <Card className="p-4 shadow-sm">
-                  <div className="d-flex align-items-center mb-3 gap-2">
+                <Card className="p-[20px] shadow-xs sm:p-[24px]">
+                  <div className="mb-[16px] flex items-center gap-[8px]">
                     <BsShieldExclamation
                       aria-hidden="true"
-                      className="text-danger fs-4"
+                      className="shrink-0 text-[20px] text-ink-primary"
                     />
-                    <h3 className="h5 fw-bold text-dark mb-0">
+                    <h3 className="m-[0px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
                       {t('reviewTaxonomySection')}
                     </h3>
                   </div>
 
                   {reviewTaxonomyDisplay.hasAnalyzedReviews ? (
-                    <div className="d-flex flex-column small gap-2">
-                      <div className="d-flex justify-content-between rounded-3 bg-success bg-opacity-10 text-success fw-semibold p-2">
+                    <div className="flex flex-col gap-[8px] text-[13px]">
+                      <div className="flex items-center justify-between rounded-[10px] border-[1px] border-solid border-status-good-fg/25 bg-status-good-bg p-[10px] font-semibold text-status-good-fg">
                         <span>
-                          <BsCheckCircle aria-hidden="true" className="me-1" />
+                          <BsCheckCircle
+                            aria-hidden="true"
+                            className="mr-[4px] inline-block"
+                          />
                           {t('authenticLabel')}
                         </span>
-                        <span>{reviewTaxonomyDisplay.authenticPctText}</span>
+                        <span className="rate-tabular">
+                          {reviewTaxonomyDisplay.authenticPctText}
+                        </span>
                       </div>
-                      <div className="d-flex justify-content-between rounded-3 bg-warning-subtle text-warning-emphasis p-2">
+                      <div className="flex items-center justify-between rounded-[10px] border-[1px] border-solid border-status-warn-fg/25 bg-status-warn-bg p-[10px] text-status-warn-fg">
                         <span>
-                          <BsCoin aria-hidden="true" className="me-1" />
+                          <BsCoin
+                            aria-hidden="true"
+                            className="mr-[4px] inline-block"
+                          />
                           {t('coinSpamLabel')}
                         </span>
-                        <strong>
+                        <strong className="rate-tabular">
                           {reviewTaxonomyDisplay.suspiciousPctText}
                         </strong>
                       </div>
-                      <div className="d-flex justify-content-between rounded-3 bg-danger bg-opacity-10 text-danger p-2">
+                      <div className="flex items-center justify-between rounded-[10px] border-[1px] border-solid border-status-bad-fg/25 bg-status-bad-bg p-[10px] text-status-bad-fg">
                         <span>
-                          <BsRobot aria-hidden="true" className="me-1" />
+                          <BsRobot
+                            aria-hidden="true"
+                            className="mr-[4px] inline-block"
+                          />
                           {t('seedingFakeLabel')}
                         </span>
-                        <strong>{reviewTaxonomyDisplay.fakePctText}</strong>
+                        <strong className="rate-tabular">
+                          {reviewTaxonomyDisplay.fakePctText}
+                        </strong>
                       </div>
-                      <div className="d-flex justify-content-between rounded-3 bg-secondary bg-opacity-10 text-secondary p-2">
+                      <div className="flex items-center justify-between rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-fg-secondary">
                         <span>
-                          <BsBarChart aria-hidden="true" className="me-1" />
+                          <BsBarChart
+                            aria-hidden="true"
+                            className="mr-[4px] inline-block"
+                          />
                           {t('totalAuditedLabel')}
                         </span>
-                        <strong>
+                        <strong className="rate-tabular text-fg-primary">
                           {formatNumber(
                             reviewTaxonomyDisplay.totalAnalyzed,
                             locale
@@ -3030,7 +3135,7 @@ export default function DeepInspectWorkspace({
                         </strong>
                       </div>
                       {reviewTaxonomyDisplay.aiSummary && (
-                        <div className="rounded-3 bg-light text-muted mt-1 p-2">
+                        <div className="mt-[4px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-fg-secondary">
                           <AnalyzerText
                             text={reviewTaxonomyDisplay.aiSummary}
                           />
@@ -3038,16 +3143,21 @@ export default function DeepInspectWorkspace({
                       )}
                     </div>
                   ) : (
-                    <div className="d-flex flex-column small gap-2">
-                      <div className="rounded-3 bg-light text-muted p-3">
+                    <div className="flex flex-col gap-[8px] text-[13px]">
+                      <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px] text-fg-secondary">
                         {t('reviewRiskNoData')}
                       </div>
-                      <div className="d-flex justify-content-between rounded-3 bg-secondary bg-opacity-10 text-secondary p-2">
+                      <div className="flex items-center justify-between rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-fg-secondary">
                         <span>
-                          <BsBarChart aria-hidden="true" className="me-1" />
+                          <BsBarChart
+                            aria-hidden="true"
+                            className="mr-[4px] inline-block"
+                          />
                           {t('totalAuditedLabel')}
                         </span>
-                        <strong>0</strong>
+                        <strong className="rate-tabular text-fg-primary">
+                          0
+                        </strong>
                       </div>
                     </div>
                   )}
@@ -3057,19 +3167,22 @@ export default function DeepInspectWorkspace({
           </div>
         ) : (
           !loading && (
-            <Card className="p-5 text-center shadow-sm">
-              <h2 className="h4 fw-bold text-dark mb-2">
+            <Card className="p-[32px] text-center shadow-xs sm:p-[48px]">
+              <h2 className="mt-[0px]! mb-[8px]! text-[22px]! leading-[1.25]! font-bold! text-fg-primary!">
                 {t('notFoundTitle')}
               </h2>
-              <p className="text-muted mb-4">{t('notFoundDesc')}</p>
+              <p className="mb-[24px]! text-[14px]! text-fg-secondary!">
+                {t('notFoundDesc')}
+              </p>
               {result?.suggestions && result.suggestions.length > 0 && (
-                <div className="d-flex justify-content-center flex-wrap gap-2">
+                <div className="flex flex-wrap justify-center gap-[8px]">
                   {result.suggestions.map((item) => (
                     <Button
                       key={item.id}
                       variant="outline-primary"
                       size="sm"
                       wrap
+                      className="min-h-[44px] sm:min-h-9"
                       asChild
                     >
                       <Link href={getMasterProductHref(item)}>
