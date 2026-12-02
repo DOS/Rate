@@ -56,6 +56,7 @@
 @source "../../app/[locale]/merchants/[id]/page.tsx";
 @source "../../app/[locale]/privacy-policy/page.tsx";
 @source "../../app/[locale]/register/page.tsx";
+@source "../../app/[locale]/smartphones/page.tsx";
 @source "../../app/[locale]/two-factor-auth/page.tsx";
 @source "../../app/[locale]/components/navbar/NavbarDarkDynamic.tsx";
 @source "../../app/[locale]/components/catalog-sort-dropdown.tsx";
