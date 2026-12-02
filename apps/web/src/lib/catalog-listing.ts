@@ -49,6 +49,7 @@ const CANONICAL_CATEGORY_SLUGS: ReadonlySet<string> =
     'property-management',
     'chains',
     'banks',
+    'bank-branches',
   ]);
 
 /**

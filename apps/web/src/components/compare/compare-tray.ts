@@ -57,6 +57,7 @@ const CANONICAL_TRAY_CATEGORIES = new Set<CanonicalCategorySlug>([
   'property-management',
   'chains',
   'banks',
+  'bank-branches',
 ]);
 
 export const MAX_COMPARE_ITEMS = 4;

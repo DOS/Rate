@@ -50,6 +50,7 @@ const VALID_BADGE_CATEGORIES = new Set<CanonicalCategorySlug>([
   'property-management',
   'chains',
   'banks',
+  'bank-branches',
 ]);
 
 const VALID_BADGE_CRITERIA = new Set<string>([
@@ -204,6 +205,7 @@ export default async function ProductLeaderboardBadges({
     'property-management': t('catPropertyManagement'),
     chains: t('catChains'),
     banks: t('catBanks'),
+    'bank-branches': t('catBankBranches'),
   };
 
   const critLabels: Record<LeaderboardCriterionKey, string> = {

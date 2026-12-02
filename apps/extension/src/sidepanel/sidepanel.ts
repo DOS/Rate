@@ -795,6 +795,7 @@ function renderPanelContent(
     'property-management': 'categoryPropertyManagement',
     chains: 'categoryChains',
     banks: 'categoryBanks',
+    'bank-branches': 'categoryBankBranches',
   };
   const rawCategorySlug = lookup.categorySlug || 'smartphones';
   const categorySlug: CanonicalCategorySlug =

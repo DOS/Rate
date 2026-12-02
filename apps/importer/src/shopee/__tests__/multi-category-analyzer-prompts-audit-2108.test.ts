@@ -312,8 +312,8 @@ describe('DOS/Rate#2108 review-ai-prompt v6-v8 exports, hints, and example align
     assert.equal(getRatingCriteriaVersion('cameras'), 7);
   });
 
-  it('provides criterion hints and valid checkReviewPoints examples across all 34 criteria categories', () => {
-    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 34);
+  it('provides criterion hints and valid checkReviewPoints examples across all 35 criteria categories', () => {
+    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 35);
 
     for (const slug of RATING_CRITERIA_ALL_CATEGORIES) {
       const criteria = getRatingCriteria(slug);
@@ -741,5 +741,39 @@ describe('DOS/Rate#2121 chains organization category parity in AiReviewAnalyzer'
     assert.equal(bankReview.breakdown.gate, 1);
     assert.equal(bankReview.breakdown.context, 1);
     assert.ok(bankReview.breakdown.weight > 0);
+  });
+
+  it('routes bank-branches place reviews cleanly without tech hardware aspect leakage', () => {
+    assert.equal(
+      isShippingOnlyComment(
+        'Giao hàng nhanh, giao dịch viên tư vấn tận tình và có ATM 24/7 tiện rút tiền.',
+        { entityType: 'place', categorySlug: 'bank-branches' }
+      ),
+      false
+    );
+    assert.equal(
+      isShippingOnlyComment('Giao hàng miễn phí, đóng gói cẩn thận.', {
+        entityType: 'place',
+        categorySlug: 'bank-branches',
+      }),
+      true
+    );
+    const branchReview = assessReview6Axes(
+      {
+        id: 'branch-1',
+        rating_star: 5,
+        comment:
+          'Giao hàng hồ sơ nhanh, màn hình lấy số tại quầy dễ nhìn, giao dịch viên hỗ trợ nhiệt tình và có máy CDM nộp tiền nhanh.',
+        author_name: 'Minh',
+      },
+      { entityType: 'place', categorySlug: 'bank-branches' }
+    );
+    assert.equal(branchReview.aspects.battery, undefined);
+    assert.equal(branchReview.aspects.display, undefined);
+    assert.equal(branchReview.aspects.camera, undefined);
+    assert.equal(branchReview.aspects.domain?.routesTo, 'product');
+    assert.equal(branchReview.breakdown.gate, 1);
+    assert.equal(branchReview.breakdown.context, 1);
+    assert.ok(branchReview.breakdown.weight > 0);
   });
 });

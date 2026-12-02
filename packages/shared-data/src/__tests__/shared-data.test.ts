@@ -3949,7 +3949,7 @@ function testWaveE1E2Readiness(): void {
   assert.equal(rules.RATING_CRITERIA_V2_VERSION, 2);
   assert.equal(rules.RATING_CRITERIA_V3_VERSION, 3);
   assert.equal(rules.RATING_CRITERIA_CATEGORIES.length, 6);
-  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 34);
+  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 35);
 
   const expectedWeights: Record<string, Record<string, number>> = {
     tvs: {
@@ -5394,7 +5394,7 @@ function testNonElectronicsCriteriaV8(): void {
     'washing-machines',
   ];
   assert.deepEqual([...rules.V8_RATING_CRITERIA_CATEGORIES].sort(), rebuilt);
-  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 34);
+  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 35);
 
   const expectedPrevVersion: Record<string, number> = {
     services: 1,
@@ -6357,6 +6357,93 @@ function testRelatedItemsAndRealEstateReadiness(): void {
       'Hệ sinh thái đa dạng sản phẩm thẻ tín dụng và tiết kiệm online'
     ),
     'product_ecosystem'
+  );
+
+  // Phase 4B (#2276): Bank Branches & Transaction Offices ('bank-branches') category, custom fields, relation allowlist & v8 criteria.
+  assert.equal(RATE_ROUTES.BANK_BRANCHES, '/bank-branches');
+  assert.equal(rules.RATING_CRITERIA_BANK_BRANCH_VERSION, 8);
+  assert.deepEqual(
+    [...rules.BANK_BRANCH_RATING_CRITERIA_CATEGORIES],
+    ['bank-branches']
+  );
+  assert.equal(rules.getRatingCriteriaVersion('bank-branches'), 8);
+  assert.equal(rules.getRatingCriteriaVersion(' BANK-BRANCHES '), 8);
+  assert.equal(rules.hasRatingCriteria('bank-branches'), true);
+  assert.ok(rules.RATING_CRITERIA_ALL_CATEGORIES.includes('bank-branches'));
+  assert.deepEqual(snap('bank-branches'), [
+    'service_quality:30:-:1',
+    'speed:25:-:0',
+    'convenience:20:-:0',
+    'location:15:-:0',
+    'transparency:10:-:0',
+  ]);
+  const bankBranchCriteria = rules.getRatingCriteria('bank-branches');
+  assert.equal(
+    bankBranchCriteria.reduce((acc, cr) => acc + cr.weight, 0),
+    100
+  );
+  assert.equal(bankBranchCriteria.filter((cr) => cr.required).length, 1);
+  assert.equal(bankBranchCriteria[0]!.key, 'service_quality');
+  assert.equal(bankBranchCriteria[0]!.label.vi, 'Chất lượng phục vụ');
+  assert.equal(bankBranchCriteria[0]!.label.en, 'Service Quality');
+  assert.equal(bankBranchCriteria[1]!.label.vi, 'Tốc độ & Thời gian chờ');
+  assert.equal(bankBranchCriteria[2]!.label.vi, 'Tiện ích & Cơ sở vật chất');
+  assert.equal(bankBranchCriteria[3]!.label.vi, 'Vị trí & Thuận tiện đi lại');
+  assert.equal(bankBranchCriteria[4]!.label.vi, 'Minh bạch tư vấn & Thủ tục');
+  assert.deepEqual(
+    [...rules.getCategorySpecTemplate('bank-branches').groups],
+    ['availability', 'regulatory']
+  );
+  assert.equal(
+    rules.minimumListingPriceVnd(['Vietcombank Sở Giao Dịch'], {
+      categorySlug: 'bank-branches',
+    }),
+    0
+  );
+  assert.deepEqual(
+    [...rules.BANK_BRANCHES_CUSTOM_FIELD_KEYS],
+    ['branch_type', 'atm_24_7', 'cdm_deposit']
+  );
+  assert.deepEqual(
+    [...rules.BANK_BRANCH_TYPE_CODES],
+    ['headquarters', 'branch', 'transaction_office']
+  );
+  assert.equal(
+    rules.RELATION_TYPES_CATALOG.part_of_chain.allowedSourceCategories.length,
+    9
+  );
+  assert.ok(
+    rules.RELATION_TYPES_CATALOG.part_of_chain.allowedSourceCategories.includes(
+      'bank-branches'
+    )
+  );
+  assert.deepEqual(
+    [...rules.RELATION_TYPES_CATALOG.part_of_chain.allowedTargetCategories],
+    ['chains', 'banks']
+  );
+  assert.equal(
+    rules.assignPointCriterion(
+      'bank-branches',
+      null,
+      'Giao dịch viên tư vấn tận tình tại quầy'
+    ),
+    'service_quality'
+  );
+  assert.equal(
+    rules.assignPointCriterion(
+      'bank-branches',
+      null,
+      'Thời gian chờ lấy số rất nhanh, xếp hàng gọn'
+    ),
+    'speed'
+  );
+  assert.equal(
+    rules.assignPointCriterion(
+      'bank-branches',
+      null,
+      'Có máy nộp tiền CDM và ATM 24/7 tiện lợi'
+    ),
+    'convenience'
   );
 }
 

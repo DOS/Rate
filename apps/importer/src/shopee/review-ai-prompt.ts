@@ -379,6 +379,15 @@ const CATEGORY_CRITERION_HINTS: Readonly<Record<string, Readonly<Record<string, 
     service_quality: 'chất lượng phục vụ tại quầy giao dịch, tổng đài CSKH và giải quyết tra soát',
     product_ecosystem: 'sự đa dạng thẻ tín dụng, gửi tiết kiệm, vay và ưu đãi hoàn tiền liên kết',
   },
+  'bank-branches': {
+    service_quality:
+      'thái độ giao dịch viên, chuyên môn tư vấn, giải quyết hồ sơ và hỗ trợ khách hàng tại quầy',
+    speed: 'tốc độ lấy số, thời gian chờ tại quầy, tốc độ xử lý giao dịch và mở tài khoản',
+    convenience: 'giờ mở cửa, hoạt động máy ATM/CDM 24/7, đặt lịch trước và quy trình gọn nhẹ',
+    location: 'vị trí chi nhánh, đường dễ tìm, bãi giữ xe máy và chỗ đậu ô tô',
+    transparency:
+      'công khai biểu phí tại quầy, giải thích rõ lãi suất, điều khoản và không chèo kéo',
+  },
 };
 
 function criterionHint(categorySlug: string, key: string): string | undefined {
@@ -401,6 +410,7 @@ const PLACE_CATEGORY_SLUGS = new Set([
   'spas-aesthetics',
   'english-centers',
   'real-estate-projects',
+  'bank-branches',
 ]);
 const SERVICE_CATEGORY_SLUGS = new Set([
   'services',
@@ -542,6 +552,19 @@ Kết quả: {"ref": 3, "points": [
   {"kind": "pro", "criterion_key": "quality", "body": "Giáo trình bài bản, phòng học rộng mát", "evidence": "giáo trình bài bản, phòng học rộng và mát"},
   {"kind": "pro", "criterion_key": "location", "body": "Lịch học buổi tối linh hoạt", "evidence": "lịch học buổi tối linh hoạt"},
   {"kind": "con", "criterion_key": "location", "body": "Bãi giữ xe hơi chật", "evidence": "bãi giữ xe hơi chật"}]}`,
+  'bank-branches': `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "giao dịch viên tư vấn tận tình, có máy ATM 24/7 và CDM nộp tiền nhanh nhưng giờ cao điểm chờ số hơi lâu"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "service_quality", "body": "Giao dịch viên tư vấn tận tình", "evidence": "giao dịch viên tư vấn tận tình"},
+  {"kind": "pro", "criterion_key": "convenience", "body": "Có ATM 24/7 và CDM nộp tiền nhanh", "evidence": "có máy ATM 24/7 và CDM nộp tiền nhanh"},
+  {"kind": "con", "criterion_key": "speed", "body": "Giờ cao điểm chờ số hơi lâu", "evidence": "giờ cao điểm chờ số hơi lâu"}]}
+Review ref 2: "mình mới ghé chi nhánh ngân hàng này hôm qua nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "chi nhánh ngay mặt tiền dễ tìm, giải thích biểu phí và lãi suất rõ ràng nhưng chỗ gửi xe máy hơi hẹp"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "location", "body": "Chi nhánh mặt tiền dễ tìm", "evidence": "chi nhánh ngay mặt tiền dễ tìm"},
+  {"kind": "pro", "criterion_key": "transparency", "body": "Giải thích biểu phí, lãi suất rõ ràng", "evidence": "giải thích biểu phí và lãi suất rõ ràng"},
+  {"kind": "con", "criterion_key": "location", "body": "Chỗ gửi xe máy hơi hẹp", "evidence": "chỗ gửi xe máy hơi hẹp"}]}`,
 };
 
 const EXAMPLES = `Ví dụ (minh hoạ, không phải review thật):

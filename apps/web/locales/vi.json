@@ -56,7 +56,8 @@
       "real-estate-contractors": "Nhà thầu xây dựng",
       "property-management": "Quản lý vận hành",
       "chains": "Chuỗi thương hiệu",
-      "banks": "Ngân hàng"
+      "banks": "Ngân hàng",
+      "bank-branches": "Chi nhánh NH"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, thuộc hệ sinh thái DOS. So sánh thông số, lịch sử giá thật và đánh giá từ nhiều sàn.",
@@ -112,7 +113,8 @@
         "real-estate-contractors": "Nhà thầu xây dựng",
         "property-management": "Đơn vị quản lý vận hành",
         "chains": "Chuỗi thương hiệu",
-        "banks": "Ngân hàng"
+        "banks": "Ngân hàng",
+        "bank-branches": "Chi nhánh & PGD ngân hàng"
       },
       "bannerTitle": "Tra cứu giá thật và đánh giá đã lọc trước khi đặt mua",
       "bannerDesc": "Dán link sản phẩm Shopee, Lazada, Tiki hoặc đặt mức giá mục tiêu để không bao giờ mua nhầm khuyến mãi ảo.",
@@ -503,7 +505,9 @@
     "catChains": "Chuỗi thương hiệu",
     "catChainsUnit": "chuỗi",
     "catBanks": "Ngân hàng",
-    "catBanksUnit": "ngân hàng"
+    "catBanksUnit": "ngân hàng",
+    "catBankBranches": "Chi nhánh ngân hàng",
+    "catBankBranchesUnit": "chi nhánh"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Điểm tiêu chí từ người review hoặc chuyên gia",
@@ -694,7 +698,9 @@
     "catChains": "Chuỗi thương hiệu",
     "tabChains": "Chuỗi thương hiệu",
     "catBanks": "Ngân hàng",
-    "tabBanks": "Ngân hàng"
+    "tabBanks": "Ngân hàng",
+    "catBankBranches": "Chi nhánh ngân hàng",
+    "tabBankBranches": "Chi nhánh NH"
   },
   "reviews": {
     "reviewsShowMore": "Xem thêm {count} đánh giá",
@@ -1986,7 +1992,8 @@
     "catDescRealEstateContractors": "Đánh giá tổng thầu xây dựng qua chất lượng kết cấu, tiến độ, an toàn và bảo hành",
     "catDescPropertyManagement": "Đánh giá ban quản lý chung cư theo an ninh, minh bạch tài chính và chất lượng bảo trì",
     "catDescChains": "Khám phá đánh giá chất lượng đồng bộ, CSKH và hệ thống chi nhánh chuỗi thương hiệu",
-    "catDescBanks": "Đánh giá ngân hàng tại Việt Nam theo độ an toàn, app ngân hàng số, biểu phí và sản phẩm phát hành"
+    "catDescBanks": "Đánh giá ngân hàng tại Việt Nam theo độ an toàn, app ngân hàng số, biểu phí và sản phẩm phát hành",
+    "catDescBankBranches": "Đánh giá chất lượng phục vụ, tốc độ quầy giao dịch, ATM/CDM 24/7 và vị trí chi nhánh ngân hàng"
   },
   "developers": {
     "seoTitle": "Tài liệu REST API v1 cho nhà phát triển | Rate.vn",
@@ -2479,6 +2486,11 @@
         "titleCount": "Xếp hạng ngân hàng uy tín ({count} ngân hàng) | Rate.vn",
         "titleDefault": "Bảng xếp hạng ngân hàng tại Việt Nam | Rate.vn",
         "description": "Đánh giá các ngân hàng tại Việt Nam theo mức độ an toàn, trải nghiệm app số, minh bạch biểu phí, CSKH và hệ sinh thái thẻ tín dụng - tiết kiệm trên Rate.vn."
+      },
+      "bank-branches": {
+        "titleCount": "Đánh giá chi nhánh & PGD ngân hàng ({count} điểm giao dịch) | Rate.vn",
+        "titleDefault": "Đánh giá chi nhánh & phòng giao dịch ngân hàng | Rate.vn",
+        "description": "Tra cứu và đánh giá chi nhánh, phòng giao dịch ngân hàng theo thái độ phục vụ, tốc độ xử lý, tiện nghi ATM/CDM, vị trí và minh bạch giao dịch trên Rate.vn."
       }
     },
     "sortOptions": {
@@ -2897,6 +2909,13 @@
         "searchPlaceholder": "Tìm tên ngân hàng (Vietcombank, Techcombank, MB, VPBank, Timo)...",
         "presets": {},
         "features": {}
+      },
+      "bank-branches": {
+        "title": "Chi nhánh & PGD ngân hàng",
+        "subtitle": "Đánh giá chất lượng phục vụ, tốc độ xử lý, tiện nghi ATM/CDM và vị trí từng điểm giao dịch",
+        "searchPlaceholder": "Tìm chi nhánh, phòng giao dịch, ngân hàng, quận/huyện...",
+        "presets": {},
+        "features": {}
       }
     },
     "page": {
@@ -3002,6 +3021,7 @@
       "rel_managed_by": "Đơn vị quản lý vận hành",
       "rel_issued_by": "Đơn vị phát hành",
       "rel_part_of_chain": "Hệ thống / Chuỗi",
+      "rel_part_of_bank": "Ngân hàng",
       "rel_made_by": "Thương hiệu sản xuất",
       "sectorHeader": "Lĩnh vực hoạt động",
       "allSectors": "Tất cả chuỗi",

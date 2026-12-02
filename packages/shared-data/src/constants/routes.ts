@@ -39,6 +39,7 @@ export const RATE_ROUTES = {
   PROPERTY_MANAGEMENT: '/property-management',
   CHAINS: '/chains',
   BANKS: '/banks',
+  BANK_BRANCHES: '/bank-branches',
   DEALS: '/deals',
   LEADERBOARD: '/leaderboard',
   MERCHANTS: '/merchants',

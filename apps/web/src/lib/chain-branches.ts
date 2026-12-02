@@ -846,6 +846,7 @@ const _getCachedChainBranchesByKey = cache(
         'rate:item-relations',
         'rate:category:chains',
         'rate:category:banks',
+        'rate:category:bank-branches',
         `rate:item-relations:${cleanItemId}`,
       ]
     )(cleanItemId, provinceKey, districtKey, sort, limit, offset)
@@ -910,7 +911,13 @@ const _getCachedChainBranchCountsBatch = cache((sortedCsv: string) =>
   withSafeChainCache(
     (csv: string) => getChainBranchCountsBatch(csv ? csv.split(',') : []),
     ['rate-chain-branch-counts', sortedCsv],
-    ['rate:products', 'rate:item-relations', 'rate:category:chains']
+    [
+      'rate:products',
+      'rate:item-relations',
+      'rate:category:chains',
+      'rate:category:banks',
+      'rate:category:bank-branches',
+    ]
   )(sortedCsv)
 );
 

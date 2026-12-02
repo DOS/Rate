@@ -614,6 +614,11 @@ const PLACE_KIND_LABELS: Readonly<
     en: 'real estate project',
     cs: 'realitní projekt',
   },
+  'bank-branches': {
+    vi: 'chi nhánh ngân hàng',
+    en: 'bank branch',
+    cs: 'pobočka banky',
+  },
 };
 
 /** A place title stays within 60 characters, as a search result shows it (DOS/Rate#2253). */
@@ -1297,6 +1302,9 @@ export function buildPlaceStructuredData(params: {
   const safeWebsite = detail ? sanitizePlaceWebsiteUrl(detail.website) : null;
   const safeTier = detail ? sanitizePlacePriceTier(detail.price_tier) : null;
   const cleanCuisine = sanitizePlaceText(detail?.cuisine, 160);
+  const cleanOpeningHours = detail
+    ? sanitizePlaceText(detail.opening_hours, 200)
+    : null;
   const aggregateRating = buildPlaceAggregateRating(
     params.ratingValue,
     params.ratingCount
@@ -1335,6 +1343,9 @@ export function buildPlaceStructuredData(params: {
         }
       : {}),
     ...(safePhone ? { telephone: safePhone.display } : {}),
+    ...(cleanOpeningHours && LOCAL_BUSINESS_JSONLD_TYPES.has(schemaType)
+      ? { openingHours: cleanOpeningHours }
+      : {}),
     ...(safeTier ? { priceRange: safeTier } : {}),
     ...(params.categorySlug === 'restaurants' && cleanCuisine
       ? { servesCuisine: cleanCuisine }

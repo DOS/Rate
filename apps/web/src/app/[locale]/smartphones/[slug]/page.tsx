@@ -642,7 +642,7 @@ export async function ProductDetailView({
       )
     : Promise.resolve(EMPTY_ITEM_RELATIONS);
   const chainBranchesRead =
-    isChainEntity && expertCitationItemId
+    (isChainEntity || isBankEntity) && expertCitationItemId
       ? timing.time(
           'chainBranches',
           getCachedChainBranches(expertCitationItemId, {
@@ -1677,7 +1677,13 @@ export async function ProductDetailView({
   const hasCustomFields = customFieldRows.length > 0;
   const totalSpecGroups = specGroups.length + (hasCustomFields ? 1 : 0);
   const uniqueReversePortfolioCount = new Set(
-    itemRelations.reverse.map((rel) => rel.item.id)
+    itemRelations.reverse
+      .filter(
+        (rel) =>
+          !(isChainEntity || isBankEntity) ||
+          rel.relation_type !== 'part_of_chain'
+      )
+      .map((rel) => rel.item.id)
   ).size;
 
   return (
@@ -2057,30 +2063,29 @@ export async function ProductDetailView({
                         : t('jumpNavSpecs')}
                     </NavTabLink>
                   )}
-                {isChainEntity &&
-                (chainBranches.total > 0 ||
-                  chainBranches.branches.length > 0) ? (
-                  <NavTabLink href="#chain-branches-section">
-                    {t('jumpNavChainBranches', {
-                      count: Math.max(
-                        chainBranches.total,
-                        chainBranches.branches.length
-                      ),
-                    })}
+                {uniqueReversePortfolioCount > 0 && (
+                  <NavTabLink href="#related-portfolio-section">
+                    {isBankEntity
+                      ? tBank('jumpNavBankProducts', {
+                          count: uniqueReversePortfolioCount,
+                        })
+                      : t('jumpNavRelatedPortfolio', {
+                          count: uniqueReversePortfolioCount,
+                        })}
                   </NavTabLink>
-                ) : (
-                  uniqueReversePortfolioCount > 0 && (
-                    <NavTabLink href="#related-portfolio-section">
-                      {isBankEntity
-                        ? tBank('jumpNavBankProducts', {
-                            count: uniqueReversePortfolioCount,
-                          })
-                        : t('jumpNavRelatedPortfolio', {
-                            count: uniqueReversePortfolioCount,
-                          })}
-                    </NavTabLink>
-                  )
                 )}
+                {(isChainEntity || isBankEntity) &&
+                  (chainBranches.total > 0 ||
+                    chainBranches.branches.length > 0) && (
+                    <NavTabLink href="#chain-branches-section">
+                      {t('jumpNavChainBranches', {
+                        count: Math.max(
+                          chainBranches.total,
+                          chainBranches.branches.length
+                        ),
+                      })}
+                    </NavTabLink>
+                  )}
                 <NavTabLink href="#jreviews-section">
                   {t('jumpNavReviews', { count: authenticCount })}
                 </NavTabLink>
@@ -2468,13 +2473,13 @@ export async function ProductDetailView({
               entityName={displayName}
               locale={locale}
               excludeListRelationTypes={
-                isChainEntity ? ['part_of_chain'] : undefined
+                isChainEntity || isBankEntity ? ['part_of_chain'] : undefined
               }
               mode={isChainEntity ? 'chain' : isBankEntity ? 'bank' : 'default'}
             />
           )}
 
-          {isChainEntity &&
+          {(isChainEntity || isBankEntity) &&
             (chainBranches.total > 0 || chainBranches.branches.length > 0) && (
               <ChainBranchesSection
                 chainSlug={currentItemSlug || product.slug}
@@ -2816,6 +2821,7 @@ export async function ProductDetailView({
                                   case 'chains':
                                     return <BsShop {...iconProps} />;
                                   case 'banks':
+                                  case 'bank-branches':
                                     return <BsBank {...iconProps} />;
                                   default:
                                     return <BsPhone {...iconProps} />;

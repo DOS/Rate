@@ -279,6 +279,7 @@ const RELATION_TYPES_CATALOG: Readonly<
       'gyms-fitness',
       'spas-aesthetics',
       'english-centers',
+      'bank-branches',
     ],
     allowedTargetCategories: ['chains', 'banks'],
     isClickableField: true,

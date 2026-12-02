@@ -544,6 +544,9 @@
   "categoryBanks": {
     "message": "Banks"
   },
+  "categoryBankBranches": {
+    "message": "Bank branches"
+  },
   "categoryFallback": {
     "message": "Devices"
   },

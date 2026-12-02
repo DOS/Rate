@@ -1517,6 +1517,11 @@ function buildCategoryTabs(t: CompareTranslator): Array<{
       label: t('catBanks'),
       unitLabel: t('catBanksUnit'),
     },
+    {
+      slug: 'bank-branches',
+      label: t('catBankBranches'),
+      unitLabel: t('catBankBranchesUnit'),
+    },
   ];
 }
 

@@ -198,6 +198,7 @@ const CATEGORY_DESC_KEYS = {
   'property-management': 'catDescPropertyManagement',
   chains: 'catDescChains',
   banks: 'catDescBanks',
+  'bank-branches': 'catDescBankBranches',
 } as const;
 
 type KnownCategorySlug = keyof typeof CATEGORY_DESC_KEYS;
@@ -234,6 +235,7 @@ function getCategoryIcon(slug: string) {
       return <BsWind />;
     case 'bank-savings':
     case 'banks':
+    case 'bank-branches':
       return <BsBank />;
     case 'internet-telecom':
       return <BsWifi />;

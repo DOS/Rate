@@ -15523,8 +15523,8 @@ async function runTests() {
     const { verdictTexts } = await import('./verdict-display.js');
     const { formatCatalogueEntry } = await import('./i18n.js');
 
-    // 1. Exact parity against ALL_CANONICAL_CATEGORY_SLUGS (33 categories) and @repo/shared-data RATE_ROUTES
-    assert.equal(CANONICAL_CATEGORY_SLUGS.length, 33);
+    // 1. Exact parity against ALL_CANONICAL_CATEGORY_SLUGS (34 categories) and @repo/shared-data RATE_ROUTES
+    assert.equal(CANONICAL_CATEGORY_SLUGS.length, 34);
     assert.deepEqual(
       [...CANONICAL_CATEGORY_SLUGS],
       [...ALL_CANONICAL_CATEGORY_SLUGS],
@@ -15574,6 +15574,7 @@ async function runTests() {
       'categoryPropertyManagement',
       'categoryChains',
       'categoryBanks',
+      'categoryBankBranches',
       'variantPickerTitlePlans',
       'variantPickerTitleOptions',
     ] as const;
@@ -15602,7 +15603,7 @@ async function runTests() {
       );
     }
 
-    // 3. Pinned alerts preserve all 33 canonical categories without coercing to smartphones
+    // 3. Pinned alerts preserve all 34 canonical categories without coercing to smartphones
     const pinInputAll33 = ALL_CANONICAL_CATEGORY_SLUGS.map((slug, idx) => ({
       slug: `item-${slug}-${idx}`,
       productName: `Item ${slug}`,
@@ -15612,7 +15613,7 @@ async function runTests() {
       pinnedAt: '2026-12-01T00:00:00.000Z',
     }));
     const sanitizedAll33 = sanitizePinnedAlerts(pinInputAll33);
-    assert.equal(sanitizedAll33.length, 33);
+    assert.equal(sanitizedAll33.length, 34);
     for (let i = 0; i < ALL_CANONICAL_CATEGORY_SLUGS.length; i += 1) {
       const slug = ALL_CANONICAL_CATEGORY_SLUGS[i]!;
       assert.equal(sanitizedAll33[i]!.categorySlug, slug);
@@ -16290,7 +16291,7 @@ async function runTests() {
     const { formatCatalogueEntry } = await import('./i18n.js');
 
     // 1. Place and organization entity classification & pinSlug / combo URL guards
-    assert.equal(PLACE_CATEGORY_SLUGS.length, 9);
+    assert.equal(PLACE_CATEGORY_SLUGS.length, 10);
     for (const slug of PLACE_CATEGORY_SLUGS) {
       assert.equal(
         isPlaceEntity({ categorySlug: slug }),

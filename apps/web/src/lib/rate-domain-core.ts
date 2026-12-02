@@ -1324,7 +1324,8 @@ export type CanonicalCategorySlug =
   | 'real-estate-contractors'
   | 'property-management'
   | 'chains'
-  | 'banks';
+  | 'banks'
+  | 'bank-branches';
 
 export const CORE_TECH_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   'smartphones',
@@ -1398,6 +1399,10 @@ export const CHAIN_ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[]
 export const BANK_ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
   ['banks'] as const;
 
+/** Bank branch & transaction office Place category (`entity_type = 'place'`, DOS/Rate#2276). */
+export const BANK_BRANCH_PLACE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
+  ['bank-branches'] as const;
+
 export const ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   ...REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS,
   ...CHAIN_ORGANIZATION_CATEGORY_SLUGS,
@@ -1423,6 +1428,7 @@ export const ALL_CANONICAL_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   ...REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS,
   ...CHAIN_ORGANIZATION_CATEGORY_SLUGS,
   ...BANK_ORGANIZATION_CATEGORY_SLUGS,
+  ...BANK_BRANCH_PLACE_CATEGORY_SLUGS,
 ] as const;
 
 const CANONICAL_CATEGORY_SLUG_SET = new Set<string>(
@@ -1451,6 +1457,9 @@ const WAVE_E6_SERVICE_CATEGORY_SLUG_SET = new Set<string>(
 );
 const REAL_ESTATE_PLACE_CATEGORY_SLUG_SET = new Set<string>(
   REAL_ESTATE_PLACE_CATEGORY_SLUGS
+);
+const BANK_BRANCH_PLACE_CATEGORY_SLUG_SET = new Set<string>(
+  BANK_BRANCH_PLACE_CATEGORY_SLUGS
 );
 const ORGANIZATION_CATEGORY_SLUG_SET = new Set<string>(
   ORGANIZATION_CATEGORY_SLUGS
@@ -1522,12 +1531,19 @@ export function isServiceCategorySlug(value: unknown): boolean {
   );
 }
 
-/** Wave E4, Wave E5, and Real Estate project places: masters with `entity_type = 'place'`. */
+/** Wave E4, Wave E5, Real Estate project, and bank branch places: masters with `entity_type = 'place'`. */
 export function isPlaceCategorySlug(value: unknown): boolean {
   return (
     isWaveE4PlaceCategorySlug(value) ||
     isWaveE5PlaceCategorySlug(value) ||
-    isRealEstatePlaceCategorySlug(value)
+    isRealEstatePlaceCategorySlug(value) ||
+    isBankBranchPlaceCategorySlug(value)
+  );
+}
+
+export function isBankBranchPlaceCategorySlug(value: unknown): boolean {
+  return (
+    typeof value === 'string' && BANK_BRANCH_PLACE_CATEGORY_SLUG_SET.has(value)
   );
 }
 

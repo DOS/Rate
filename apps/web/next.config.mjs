@@ -161,7 +161,7 @@ const nextConfig = {
       // dynamic page slugs stay with the proxy (DOS/Rate#1807).
       {
         source:
-          "/:path((?:_next|_vercel|api|monitoring|sitemap|(?!(?:(?:cs|en|vi)/)?(?:merchants|compare|smartphones|laptops|tablets|smartwatches|earbuds|tvs|air-conditioners|refrigerators|washing-machines|air-purifiers|bank-savings|internet-telecom|supplements|cosmetics|mother-baby|restaurants|cafes|hotels|homestays|dental-clinics|gyms-fitness|spas-aesthetics|english-centers|credit-cards|monitors|cameras|vps-hosting|real-estate-projects|real-estate-developers|real-estate-contractors|property-management|chains|banks)/[a-zA-Z0-9][a-zA-Z0-9_-]*(?:[.][a-zA-Z0-9_-]+)*/?$)[^.]*\\.).*)",
+          "/:path((?:_next|_vercel|api|monitoring|sitemap|(?!(?:(?:cs|en|vi)/)?(?:merchants|compare|smartphones|laptops|tablets|smartwatches|earbuds|tvs|air-conditioners|refrigerators|washing-machines|air-purifiers|bank-savings|internet-telecom|supplements|cosmetics|mother-baby|restaurants|cafes|hotels|homestays|dental-clinics|gyms-fitness|spas-aesthetics|english-centers|credit-cards|monitors|cameras|vps-hosting|real-estate-projects|real-estate-developers|real-estate-contractors|property-management|chains|banks|bank-branches)/[a-zA-Z0-9][a-zA-Z0-9_-]*(?:[.][a-zA-Z0-9_-]+)*/?$)[^.]*\\.).*)",
         headers: [
           {
             key: "Content-Security-Policy",
@@ -214,7 +214,7 @@ const nextConfig = {
       // /:category/:slug.rsc used to escape through the dotted slug rule.
       {
         source:
-          "/:path((?!_next/|_vercel/|api/|(?:[^/]*/)*[^/]*[.]rsc/?$|(?:(?:cs|en|vi)/)?(?:merchants|compare|smartphones|laptops|tablets|smartwatches|earbuds|tvs|air-conditioners|refrigerators|washing-machines|air-purifiers|bank-savings|internet-telecom|supplements|cosmetics|mother-baby|restaurants|cafes|hotels|homestays|dental-clinics|gyms-fitness|spas-aesthetics|english-centers|credit-cards|monitors|cameras|vps-hosting|real-estate-projects|real-estate-developers|real-estate-contractors|property-management|chains|banks)/[a-zA-Z0-9][a-zA-Z0-9_-]*(?:[.][a-zA-Z0-9_-]+)*/?$)(?:[^/]*/)*[^/.]*[.][^/]*)",
+          "/:path((?!_next/|_vercel/|api/|(?:[^/]*/)*[^/]*[.]rsc/?$|(?:(?:cs|en|vi)/)?(?:merchants|compare|smartphones|laptops|tablets|smartwatches|earbuds|tvs|air-conditioners|refrigerators|washing-machines|air-purifiers|bank-savings|internet-telecom|supplements|cosmetics|mother-baby|restaurants|cafes|hotels|homestays|dental-clinics|gyms-fitness|spas-aesthetics|english-centers|credit-cards|monitors|cameras|vps-hosting|real-estate-projects|real-estate-developers|real-estate-contractors|property-management|chains|banks|bank-branches)/[a-zA-Z0-9][a-zA-Z0-9_-]*(?:[.][a-zA-Z0-9_-]+)*/?$)(?:[^/]*/)*[^/.]*[.][^/]*)",
         destination: "/vi/__not-found",
       },
     ]

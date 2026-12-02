@@ -1287,6 +1287,7 @@ async function testSpecMatchesBodies() {
     'property-management',
     'chains',
     'banks',
+    'bank-branches',
     'all',
   ]);
   assert.equal(productCategoryParam.schema.default, 'smartphones');
