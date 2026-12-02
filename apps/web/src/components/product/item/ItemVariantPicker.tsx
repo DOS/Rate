@@ -1,5 +1,6 @@
 'use client';
 
+import { Button } from '@/components/ui/button';
 import { selectVariant, useSelectedVariant } from './selected-variant';
 
 export interface ItemVariantOption {
@@ -27,7 +28,7 @@ export default function ItemVariantPicker({
   return (
     <>
       <div
-        className="rate-pdv-variants d-flex mb-3 flex-wrap gap-2"
+        className="mb-[0px] flex flex-wrap gap-[6px]"
         role="group"
         aria-label={label}
         data-testid="pdv-variant-picker"
@@ -35,24 +36,27 @@ export default function ItemVariantPicker({
         {options.map((option) => {
           const active = option.key === selected;
           return (
-            <button
+            <Button
               key={option.key}
               type="button"
-              className={`btn btn-sm rounded-pill d-flex flex-column align-items-start px-3 py-1 ${
-                active ? 'btn-dark' : 'btn-outline-secondary'
-              }`}
+              variant={active ? 'secondary' : 'outline'}
+              size="sm"
+              wrap
+              className="flex-col items-start gap-[2px] px-[12px] py-[4px] text-left"
               aria-pressed={active}
               data-variant={option.key}
               onClick={() => selectVariant(option.key)}
             >
-              <span className="fw-semibold">{option.label}</span>
-              <span className="small rate-tabular">{option.priceLabel}</span>
-            </button>
+              <span className="font-semibold">{option.label}</span>
+              <span className="rate-tabular text-[13px] font-normal">
+                {option.priceLabel}
+              </span>
+            </Button>
           );
         })}
       </div>
       {/* The price history and offers below switch with the size. */}
-      <span className="visually-hidden" aria-live="polite">
+      <span className="sr-only" aria-live="polite">
         {current ? `${current.label}: ${current.priceLabel}` : ''}
       </span>
     </>

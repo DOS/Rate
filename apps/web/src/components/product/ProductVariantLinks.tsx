@@ -1,3 +1,4 @@
+import { Button } from '@/components/ui/button';
 import { Link } from '@/lib/navigation';
 import type { ProductVariantLink } from '@/lib/product-variant-links';
 
@@ -24,41 +25,46 @@ export default function ProductVariantLinks({
 }) {
   return (
     <nav
-      className="rate-pdv-variants d-flex mb-3 flex-wrap gap-2"
+      className="mb-[0px] flex flex-wrap gap-[6px]"
       aria-label={label}
       data-testid="pdv-variant-links"
     >
       {links.map((link) => {
         const body = (
           <>
-            <span className="fw-semibold">
+            <span className="font-semibold">
               {link.label ?? unknownSizeLabel}
             </span>
-            <span className="small rate-tabular">
+            <span className="rate-tabular text-[13px] font-normal">
               {priceLabel(link.minPrice)}
             </span>
           </>
         );
-        const className =
-          'btn btn-sm rounded-pill d-flex flex-column align-items-start px-3 py-1';
         return link.current ? (
           <span
             key={link.slug}
-            className={`${className} btn-dark`}
+            className="inline-flex min-h-9 max-w-full flex-col items-start justify-center gap-[2px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-fg-primary bg-fg-primary px-[12px] py-[4px] text-left text-[13px] leading-tight font-semibold text-canvas"
             aria-current="page"
             data-variant-slug={link.slug}
           >
             {body}
           </span>
         ) : (
-          <Link
+          <Button
             key={link.slug}
-            href={`${basePath}/${link.slug}`}
-            className={`${className} btn-outline-secondary`}
-            data-variant-slug={link.slug}
+            variant="outline"
+            size="sm"
+            wrap
+            asChild
+            className="flex-col items-start gap-[2px] px-[12px] py-[4px] text-left"
           >
-            {body}
-          </Link>
+            <Link
+              href={`${basePath}/${link.slug}`}
+              data-variant-slug={link.slug}
+            >
+              {body}
+            </Link>
+          </Button>
         );
       })}
     </nav>
