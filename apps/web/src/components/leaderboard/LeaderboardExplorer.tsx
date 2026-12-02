@@ -20,6 +20,8 @@ import {
   MAX_VALID_VND_PRICE,
   getMasterProductCategorySlug,
   isCategoryVisibleInDirectory,
+  isOrganizationCategorySlug,
+  isPlaceCategorySlug,
   normalizeLeaderboardCategory,
   normalizeLeaderboardCriterion,
   resolveListingPriceCurrency,
@@ -213,6 +215,114 @@ export function formatLeaderboardDisplayPriceVnd(
   return safePrice > 0
     ? formatLeaderboardPriceVnd(safePrice, locale, currency, categorySlug)
     : '-';
+}
+
+export function resolveLeaderboardEntityFlags(
+  categorySlug: string | null | undefined,
+  entityType?: string | null
+): {
+  isOrganization: boolean;
+  isPlace: boolean;
+  isNonRetail: boolean;
+} {
+  const isOrganization =
+    entityType === 'organization' || isOrganizationCategorySlug(categorySlug);
+  const isPlace =
+    !isOrganization &&
+    (entityType === 'place' || isPlaceCategorySlug(categorySlug));
+  return {
+    isOrganization,
+    isPlace,
+    isNonRetail: isOrganization || isPlace,
+  };
+}
+
+export interface LeaderboardEntryPriceDisplay {
+  isOrganization: boolean;
+  isPlace: boolean;
+  isNonRetail: boolean;
+  currency: 'VND' | 'PCT';
+  safePrice: number;
+  merchantCount: number;
+  priceText: string | null;
+  showStoresTracked: boolean;
+}
+
+export function resolveLeaderboardEntryPriceDisplay(
+  entry: {
+    readonly product: Pick<
+      ItemCatalogRow,
+      'entity_type' | 'metadata' | 'min_price' | 'merchant_count'
+    >;
+    readonly categorySlug: string;
+  },
+  locale?: string | null
+): LeaderboardEntryPriceDisplay {
+  const flags = resolveLeaderboardEntityFlags(
+    entry.categorySlug,
+    entry.product.entity_type
+  );
+  const currency = resolveListingPriceCurrency({
+    categorySlug: entry.categorySlug,
+    metadata: entry.product.metadata,
+  });
+  const safePrice = flags.isOrganization
+    ? 0
+    : sanitizeLeaderboardPriceVnd(entry.product.min_price, currency);
+  const rawMerchantCount = Number(entry.product.merchant_count);
+  const merchantCount =
+    Number.isFinite(rawMerchantCount) && rawMerchantCount > 0
+      ? Math.trunc(rawMerchantCount)
+      : 0;
+  // Retail categories render their price (or "-" when unpriced) and tracked
+  // store count. Organizations hide all retail pricing; places show only
+  // positive reference prices and >0 store counts (matching ProductCard).
+  const showPrice = flags.isOrganization
+    ? false
+    : flags.isPlace
+      ? safePrice > 0
+      : true;
+  const priceText = showPrice
+    ? formatLeaderboardDisplayPriceVnd(
+        safePrice,
+        locale,
+        currency,
+        entry.categorySlug
+      )
+    : null;
+  const showStoresTracked = flags.isOrganization
+    ? false
+    : flags.isPlace
+      ? safePrice > 0 && merchantCount > 0
+      : true;
+  return {
+    ...flags,
+    currency,
+    safePrice,
+    merchantCount,
+    priceText,
+    showStoresTracked,
+  };
+}
+
+export function matchesLeaderboardPriceSegment(
+  categorySlug: string | null | undefined,
+  priceSegment: LeaderboardPriceSegment,
+  minPrice: number,
+  currency: 'VND' | 'PCT',
+  entityType?: string | null
+): boolean {
+  if (priceSegment === 'all') return true;
+  if (resolveLeaderboardEntityFlags(categorySlug, entityType).isNonRetail) {
+    return true;
+  }
+  if (currency === 'PCT') return false;
+  if (minPrice <= 0) return false;
+  if (priceSegment === 'under15m') return minPrice < 15_000_000;
+  if (priceSegment === '15to25m') {
+    return minPrice >= 15_000_000 && minPrice <= 25_000_000;
+  }
+  return minPrice > 25_000_000;
 }
 
 export function formatLeaderboardShowdownDelta(
@@ -649,14 +759,17 @@ export function buildLeaderboardMarkdownRow(
   locale?: string
 ): string[] {
   const entryCategorySlug = getMasterProductCategorySlug(entry.product);
+  const { isOrganization, isNonRetail } = resolveLeaderboardEntityFlags(
+    entryCategorySlug,
+    entry.product.entity_type
+  );
   const entryCurrency = resolveListingPriceCurrency({
     categorySlug: entryCategorySlug,
     metadata: entry.product.metadata,
   });
-  const safePrice = sanitizeLeaderboardPriceVnd(
-    entry.product.min_price,
-    entryCurrency
-  );
+  const safePrice = isOrganization
+    ? 0
+    : sanitizeLeaderboardPriceVnd(entry.product.min_price, entryCurrency);
   return [
     `#${rank}`,
     sanitizeLeaderboardMarkdownCell(entry.product.name),
@@ -672,7 +785,7 @@ export function buildLeaderboardMarkdownRow(
       entryCurrency,
       entryCategorySlug
     ),
-    radarMarkdownCell(radar, locale),
+    radarMarkdownCell(isNonRetail ? null : radar, locale),
   ];
 }
 
@@ -691,14 +804,17 @@ export function buildLeaderboardCsvRow(
   radar: RadarSignal | null | undefined,
   categoryCriteriaList?: readonly RatingCriterion[]
 ): string[] {
+  const { isOrganization, isNonRetail } = resolveLeaderboardEntityFlags(
+    entry.categorySlug,
+    entry.product.entity_type
+  );
   const currency = resolveListingPriceCurrency({
     categorySlug: entry.categorySlug,
     metadata: entry.product.metadata,
   });
-  const safePrice = sanitizeLeaderboardPriceVnd(
-    entry.product.min_price,
-    currency
-  );
+  const safePrice = isOrganization
+    ? 0
+    : sanitizeLeaderboardPriceVnd(entry.product.min_price, currency);
   const expertStars5 = expertScore10ToStars5(entry.expertScore10);
   const formatCsvCriterionScore = (score: number | null | undefined) =>
     typeof score === 'number' && Number.isFinite(score) && score > 0
@@ -724,7 +840,7 @@ export function buildLeaderboardCsvRow(
     expertStars5 != null ? formatScoreFixed(expertStars5, 1) : '',
     ...criteriaCells,
     safePrice > 0 ? String(safePrice) : '',
-    ...radarCsvCells(radar),
+    ...radarCsvCells(isNonRetail ? null : radar),
     currency,
   ];
 }
@@ -737,11 +853,15 @@ export function buildLeaderboardJsonItem(
   rank: number,
   signal: RadarSignal | null | undefined
 ) {
-  const currency = resolveListingPriceCurrency({ master: entry.product });
-  const minPrice = sanitizeLeaderboardPriceVnd(
-    entry.product.min_price,
-    currency
+  const entryCategorySlug = getMasterProductCategorySlug(entry.product);
+  const { isOrganization, isNonRetail } = resolveLeaderboardEntityFlags(
+    entryCategorySlug,
+    entry.product.entity_type
   );
+  const currency = resolveListingPriceCurrency({ master: entry.product });
+  const minPrice = isOrganization
+    ? 0
+    : sanitizeLeaderboardPriceVnd(entry.product.min_price, currency);
   return {
     rank,
     slug: entry.product.slug,
@@ -759,7 +879,7 @@ export function buildLeaderboardJsonItem(
     currency,
     minPrice,
     minPriceVnd: minPrice,
-    dealRadar: radarExportFields(signal),
+    dealRadar: radarExportFields(isNonRetail ? null : signal),
   };
 }
 
@@ -1073,6 +1193,7 @@ export default function LeaderboardExplorer({
 
   const [priceSegment, setPriceSegment] =
     useState<LeaderboardPriceSegment>('all');
+  const activeEntityFlags = resolveLeaderboardEntityFlags(activeCategory);
   const [selectedBrand, setSelectedBrand] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [weightMode, setWeightMode] =
@@ -1372,17 +1493,16 @@ export default function LeaderboardExplorer({
         item.min_price,
         itemCurrency
       );
-      if (priceSegment !== 'all') {
-        if (itemCurrency === 'PCT') return false;
-        if (minPrice <= 0) return false;
-        if (priceSegment === 'under15m' && minPrice >= 15_000_000) return false;
-        if (
-          priceSegment === '15to25m' &&
-          (minPrice < 15_000_000 || minPrice > 25_000_000)
-        ) {
-          return false;
-        }
-        if (priceSegment === 'over25m' && minPrice <= 25_000_000) return false;
+      if (
+        !matchesLeaderboardPriceSegment(
+          activeCategory,
+          priceSegment,
+          minPrice,
+          itemCurrency,
+          item.entity_type
+        )
+      ) {
+        return false;
       }
 
       if (kw) {
@@ -1467,22 +1587,24 @@ export default function LeaderboardExplorer({
       if (b.authenticCount !== a.authenticCount) {
         return b.authenticCount - a.authenticCount;
       }
-      const priceA = sanitizeLeaderboardPriceVnd(
-        a.product.min_price,
-        resolveListingPriceCurrency({ master: a.product })
-      );
-      const priceB = sanitizeLeaderboardPriceVnd(
-        b.product.min_price,
-        resolveListingPriceCurrency({ master: b.product })
-      );
-      if (priceA > 0 && priceB > 0 && priceA !== priceB) {
-        return priceA - priceB;
-      }
-      if (priceA > 0 && priceB <= 0) {
-        return -1;
-      }
-      if (priceA <= 0 && priceB > 0) {
-        return 1;
+      if (!activeEntityFlags.isOrganization) {
+        const priceA = sanitizeLeaderboardPriceVnd(
+          a.product.min_price,
+          resolveListingPriceCurrency({ master: a.product })
+        );
+        const priceB = sanitizeLeaderboardPriceVnd(
+          b.product.min_price,
+          resolveListingPriceCurrency({ master: b.product })
+        );
+        if (priceA > 0 && priceB > 0 && priceA !== priceB) {
+          return priceA - priceB;
+        }
+        if (priceA > 0 && priceB <= 0) {
+          return -1;
+        }
+        if (priceA <= 0 && priceB > 0) {
+          return 1;
+        }
       }
       return a.product.slug.localeCompare(b.product.slug);
     });
@@ -1490,6 +1612,7 @@ export default function LeaderboardExplorer({
     categoryProducts,
     selectedBrand,
     priceSegment,
+    activeEntityFlags.isOrganization,
     searchQuery,
     activeCriterion,
     activeCategory,
@@ -1670,6 +1793,9 @@ export default function LeaderboardExplorer({
     setActiveCategory(cat);
     setActiveCriterion(crit);
     setSelectedBrand('all');
+    if (resolveLeaderboardEntityFlags(cat).isNonRetail) {
+      setPriceSegment('all');
+    }
     setWeightMode('default');
     setCustomWeights(nextDefaults);
     replaceTabUrl(cat, crit, 'default', nextDefaults, []);
@@ -1689,6 +1815,9 @@ export default function LeaderboardExplorer({
   const applyUrlCategory = useCallback((cat: CanonicalCategorySlug) => {
     setActiveCategory(cat);
     setSelectedBrand('all');
+    if (resolveLeaderboardEntityFlags(cat).isNonRetail) {
+      setPriceSegment('all');
+    }
   }, []);
   const applyUrlCriterion = useCallback(
     (crit: CategoryLeaderboardCriterionKey) => {
@@ -2057,7 +2186,13 @@ export default function LeaderboardExplorer({
 
         {/* Search + Price Segment + Brand Filter Bar */}
         <div className="row g-2 border-top align-items-center pt-3">
-          <div className="col-lg-5 col-md-12">
+          <div
+            className={
+              activeEntityFlags.isNonRetail
+                ? 'col-lg-9 col-md-6'
+                : 'col-lg-5 col-md-12'
+            }
+          >
             <div className="input-group input-group-sm">
               <span className="input-group-text bg-light border-end-0 text-muted">
                 <BsSearch aria-hidden="true" />
@@ -2074,34 +2209,36 @@ export default function LeaderboardExplorer({
             </div>
           </div>
 
-          <div className="col-lg-4 col-md-6">
-            <div
-              className="d-flex flex-wrap gap-1"
-              role="group"
-              aria-label={copy.priceSegmentAria}
-            >
-              {(
-                [
-                  { id: 'all', label: copy.priceAll },
-                  { id: 'under15m', label: copy.priceUnder15 },
-                  { id: '15to25m', label: copy.price15to25 },
-                  { id: 'over25m', label: copy.priceOver25 },
-                ] as const
-              ).map((seg) => (
-                <Button
-                  key={seg.id}
-                  type="button"
-                  variant={priceSegment === seg.id ? 'primary' : 'outline'}
-                  size="sm"
-                  wrap
-                  aria-pressed={priceSegment === seg.id}
-                  onClick={() => setPriceSegment(seg.id)}
-                >
-                  {seg.label}
-                </Button>
-              ))}
+          {!activeEntityFlags.isNonRetail && (
+            <div className="col-lg-4 col-md-6">
+              <div
+                className="d-flex flex-wrap gap-1"
+                role="group"
+                aria-label={copy.priceSegmentAria}
+              >
+                {(
+                  [
+                    { id: 'all', label: copy.priceAll },
+                    { id: 'under15m', label: copy.priceUnder15 },
+                    { id: '15to25m', label: copy.price15to25 },
+                    { id: 'over25m', label: copy.priceOver25 },
+                  ] as const
+                ).map((seg) => (
+                  <Button
+                    key={seg.id}
+                    type="button"
+                    variant={priceSegment === seg.id ? 'primary' : 'outline'}
+                    size="sm"
+                    wrap
+                    aria-pressed={priceSegment === seg.id}
+                    onClick={() => setPriceSegment(seg.id)}
+                  >
+                    {seg.label}
+                  </Button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="col-lg-3 col-md-6">
             <div className="input-group input-group-sm">
@@ -2283,6 +2420,10 @@ export default function LeaderboardExplorer({
                     ? copy.rank2Label
                     : copy.rank3Label;
               const keySpecs = (entry.product.key_specs || {}) as KeySpecs;
+              const podiumPriceDisplay = resolveLeaderboardEntryPriceDisplay(
+                entry,
+                locale
+              );
               const radarSignal = getRadarSignal(
                 radarIndex,
                 entry.product.slug
@@ -2386,11 +2527,13 @@ export default function LeaderboardExplorer({
                               size="sm"
                               emptyLabel={t('expertUnrated')}
                             />
-                            <RadarBadge
-                              signal={radarSignal}
-                              minSpreadPct={Infinity}
-                              style={{ fontSize: '0.8125rem' }}
-                            />
+                            {!podiumPriceDisplay.isNonRetail && (
+                              <RadarBadge
+                                signal={radarSignal}
+                                minSpreadPct={Infinity}
+                                style={{ fontSize: '0.8125rem' }}
+                              />
+                            )}
                           </div>
                         </div>
                       </div>
@@ -2478,17 +2621,21 @@ export default function LeaderboardExplorer({
                       </div>
                     </div>
 
-                    <div className="border-top border-secondary border-opacity-25 d-flex justify-content-between align-items-center flex-wrap gap-2 pt-2">
-                      <span className="small text-white-50 rate-tabular">
-                        {formatLeaderboardDisplayPriceVnd(
-                          entry.product.min_price,
-                          locale,
-                          resolveListingPriceCurrency({
-                            categorySlug: entry.categorySlug,
-                            metadata: entry.product.metadata,
-                          })
-                        )}
-                      </span>
+                    <div
+                      className={`border-top border-secondary border-opacity-25 d-flex align-items-center flex-wrap gap-2 pt-2 ${
+                        podiumPriceDisplay.priceText
+                          ? 'justify-content-between'
+                          : 'justify-content-end'
+                      }`}
+                    >
+                      {podiumPriceDisplay.priceText && (
+                        <span
+                          className="small text-white-50 rate-tabular"
+                          data-testid="leaderboard-podium-price"
+                        >
+                          {podiumPriceDisplay.priceText}
+                        </span>
+                      )}
                       <Button variant="warning" size="sm" wrap asChild>
                         <Link href={entry.productHref}>
                           {copy.viewAuditDetailBtn}
@@ -2618,19 +2765,9 @@ export default function LeaderboardExplorer({
         {rankedEntries.map((entry, idx) => {
           const rank = idx + 1;
           const keySpecs = (entry.product.key_specs || {}) as KeySpecs;
-          const entryCurrency = resolveListingPriceCurrency({
-            categorySlug: entry.categorySlug,
-            metadata: entry.product.metadata,
-          });
-          const safeRowPrice = sanitizeLeaderboardPriceVnd(
-            entry.product.min_price,
-            entryCurrency
-          );
-          const minPriceText = formatLeaderboardDisplayPriceVnd(
-            safeRowPrice,
-            locale,
-            entryCurrency,
-            entry.categorySlug
+          const rowPriceDisplay = resolveLeaderboardEntryPriceDisplay(
+            entry,
+            locale
           );
           const rowRadarSignal = getRadarSignal(radarIndex, entry.product.slug);
 
@@ -2687,10 +2824,12 @@ export default function LeaderboardExplorer({
                             })}
                           </Badge>
                         )}
-                        <RadarBadge
-                          signal={rowRadarSignal}
-                          minSpreadPct={Infinity}
-                        />
+                        {!rowPriceDisplay.isNonRetail && (
+                          <RadarBadge
+                            signal={rowRadarSignal}
+                            minSpreadPct={Infinity}
+                          />
+                        )}
                       </div>
 
                       <h4 className="h6 fw-bold text-dark mb-1">
@@ -2807,22 +2946,31 @@ export default function LeaderboardExplorer({
                         digits={scoreDigits}
                         emptyLabel={t('unratedShort')}
                       />
-                      <div className="small text-secondary rate-tabular">
-                        {minPriceText} ({entry.product.merchant_count || 0}{' '}
-                        {copy.storesTrackedSuffix})
-                      </div>
+                      {(rowPriceDisplay.priceText ||
+                        rowPriceDisplay.showStoresTracked) && (
+                        <div
+                          className="small text-secondary rate-tabular"
+                          data-testid="leaderboard-row-price-footer"
+                        >
+                          {rowPriceDisplay.priceText}
+                          {rowPriceDisplay.showStoresTracked
+                            ? `${rowPriceDisplay.priceText ? ' ' : ''}(${rowPriceDisplay.merchantCount} ${copy.storesTrackedSuffix})`
+                            : ''}
+                        </div>
+                      )}
                     </div>
 
                     <div className="d-flex justify-content-md-end mt-1 flex-wrap gap-1">
                       <CompareQuickToggle
+                        includeWatchlist={!rowPriceDisplay.isOrganization}
                         item={{
                           slug: entry.product.slug,
                           name: entry.product.name,
                           brand: entry.product.brand,
                           categoryPath: entry.categoryPath,
                           thumbnail: entry.thumbnail,
-                          min_price: safeRowPrice,
-                          currency: entryCurrency,
+                          min_price: rowPriceDisplay.safePrice,
+                          currency: rowPriceDisplay.currency,
                         }}
                       />
                       <Button variant="primary" size="sm" wrap asChild>
