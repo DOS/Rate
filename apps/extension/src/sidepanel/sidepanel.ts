@@ -694,8 +694,9 @@ function renderPanelContent(
     !merchant ||
     merchant.trust_score == null ||
     !Number.isFinite(merchant.trust_score);
-  const merchantRiskHtml = merchant
-    ? `
+  const merchantRiskHtml =
+    !isOrganization && merchant
+      ? `
       <div class="card">
         <div class="card-title">${escapeHtml(t('merchantCardTitle'))}</div>
         <div class="stats-grid">
@@ -710,7 +711,7 @@ function renderPanelContent(
         </div>
       </div>
     `
-    : '';
+      : '';
 
   const historyHtml =
     !isOrganization && lookup.priceHistory
@@ -932,12 +933,14 @@ function renderPanelContent(
     ${offersHtml}
     ${reviewHtml}
     ${merchantRiskHtml}
-    <div id="deal-radar-slot"></div>
-    <div id="merchant-trust-slot"></div>
+    ${isOrganization ? '' : '<div id="deal-radar-slot"></div>'}
+    ${isOrganization ? '' : '<div id="merchant-trust-slot"></div>'}
   `;
 
-  void fetchAndRenderDealRadar(settings, categorySlug);
-  void fetchAndRenderMerchantTrustDirectory(settings, signal.platform);
+  if (!isOrganization) {
+    void fetchAndRenderDealRadar(settings, categorySlug);
+    void fetchAndRenderMerchantTrustDirectory(settings, signal.platform);
+  }
 
   if (pinSlug) {
     root
