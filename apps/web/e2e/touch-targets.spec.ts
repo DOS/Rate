@@ -136,3 +136,34 @@ test('the breadcrumb links of a compare page are at least 24px tall', async ({
     expect(height).toBeGreaterThanOrEqual(24);
   }
 });
+
+// WCAG 2.2 target size (24px minimum) on the two pages of the #2232 audit that had 28 and 20
+// links under it: every visible link in the page content of the home page and the leaderboard
+// is at least 24px tall on a phone (DOS/Rate#2244).
+for (const path of ['/', '/leaderboard']) {
+  test(`every link in the content of ${path} is at least 24px tall`, async ({
+    page,
+  }) => {
+    await page.goto(path);
+    await page.waitForLoadState('networkidle');
+    const links = await page.locator('main a:visible').evaluateAll((els) =>
+      els
+        .map((el) => {
+          const rect = el.getBoundingClientRect();
+          return {
+            text: (el.textContent ?? '').trim().slice(0, 30),
+            href: el.getAttribute('href'),
+            cls: String(el.className).slice(0, 50),
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+          };
+        })
+        .filter((l) => l.width > 0 && l.height > 0 && l.text.length > 0)
+    );
+    expect(links.length, `${path} has content links`).toBeGreaterThan(3);
+    expect(
+      links.filter((l) => l.height < 24),
+      `${path}: links under 24px tall`
+    ).toEqual([]);
+  });
+}
