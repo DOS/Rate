@@ -3715,6 +3715,28 @@ export function stripPhilipsPurifierVersionSuffix(sku: string): string {
 }
 
 /**
+ * LG sells one appliance under its model code (`AS60GHWG0`, `FB1209S5W`) and a retail SKU that adds
+ * a dot and the market code (`AS60GHWG0.ABAE`, `FB1209S5W.ABWPEVN`, `F50BG.APZPLVN`). Chains title
+ * the same set either way, so the key drops the market code and both spellings reach one master
+ * (DOS/Rate#2298). Only a dot followed by 3 to 8 letters, and only when at least 5 characters stay.
+ */
+export function stripLgMarketSuffix(sku: string): string {
+  const stripped = sku.replace(/\.[A-Za-z]{3,8}$/u, '');
+  return stripped.length >= 5 && /\d/u.test(stripped) ? stripped : sku;
+}
+
+/**
+ * Sharp lists the colours of one model as `FP-J30E-A/B/P` (the slash is a hyphen by now). The
+ * colour list names no other product, so the key is the first colour's code (`FP-J30E-A`), the
+ * master the plain `FP-J30E-A` titles already reach (DOS/Rate#2298). A code with a single colour
+ * letter (`FP-J30E-B`) is unchanged.
+ */
+export function foldSharpColourList(sku: string): string {
+  const match = /^(.+?-[A-Z])(?:-[A-Z]){1,4}$/u.exec(sku);
+  return match ? match[1]! : sku;
+}
+
+/**
  * Returns true when a Wave E1 title token is a spec, slash-joined spec (such as
  * 9000Btu/1Hp, 220V/50Hz, 300m3/h), or tech feature tag rather than a model SKU.
  */
@@ -7457,6 +7479,10 @@ export class ProductNormalizer {
         extractedSku = addSamsungTvCodePrefix(stripSamsungTvRegionSuffix(extractedSku));
       } else if (extractedSku && categorySlug === 'air-purifiers' && brand === 'Philips') {
         extractedSku = stripPhilipsPurifierVersionSuffix(extractedSku);
+      } else if (extractedSku && brand === 'LG') {
+        extractedSku = stripLgMarketSuffix(extractedSku);
+      } else if (extractedSku && brand === 'Sharp') {
+        extractedSku = foldSharpColourList(extractedSku);
       }
       if (extractedSku) {
         model = extractedSku;
