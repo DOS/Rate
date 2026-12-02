@@ -403,6 +403,161 @@ async function run() {
   );
   assert.equal(deadlocks, 4, 'four attempts, then the run stops');
 
+  // Item scope (#2118): a master with an Item is rated as rate.master_rating_extras
+  // rates it, on every crawled listing of the Item and the Item's own community
+  // reviews; a master without an Item stays on its cluster.
+  const ITEM = 'e0000000-0000-4000-8000-000000000001';
+  const MA = 'a0000000-0000-4000-8000-0000000000a1';
+  const MB = 'a0000000-0000-4000-8000-0000000000b1';
+  const MC = 'a0000000-0000-4000-8000-0000000000c1';
+  const itemListings: ValueListingRow[] = [
+    { id: 'la', cluster_id: MA, origin: 'crawl', item_id: ITEM },
+    { id: 'lb', cluster_id: MB, origin: 'crawl', item_id: ITEM },
+    { id: 'lc', cluster_id: MC, origin: 'crawl', item_id: null },
+    { id: 'lseedItem', cluster_id: MA, origin: 'seed', item_id: ITEM },
+  ];
+  const masterItems = new Map<string, string | null>([
+    [MA, ITEM],
+    [MB, ITEM],
+    [MC, null],
+  ]);
+  const siblingReviews = [
+    review(60, 'la', { rating_star: 5, criteria_ratings: { battery: 4 } }),
+    review(61, 'lb', { rating_star: 3, criteria_ratings: { battery: 4 } }),
+    review(62, 'lc', { rating_star: 4 }),
+    review(63, 'lseedItem', { rating_star: 1 }),
+  ];
+  const direct = (n: number, extra: Partial<ValueReviewRow> = {}): ValueReviewRow =>
+    review(n, 'unused', {
+      product_id: null,
+      item_id: ITEM,
+      origin: 'community',
+      rating_exact: 2,
+      rating_star: 2,
+      criteria_ratings: { battery: 4 },
+      ...extra,
+    });
+
+  // No item-direct review: both variants share the siblings' reviews, whichever
+  // variant a review sits on; the master without an Item keeps its own cluster.
+  const shared = expectedMasterRatings({
+    reviews: siblingReviews,
+    listings: itemListings,
+    values: new Map(),
+    masterItems,
+  });
+  // (12.6 + 5 + 3) / 5 = 4.12; two writers on battery, so no criterion shows.
+  const itemRating = { rating_score: 4.12, rating_weight_sum: 2, criteria_scores: {} };
+  assert.deepEqual(shared.get(MA), itemRating);
+  assert.deepEqual(shared.get(MB), itemRating);
+  // (12.6 + 4) / 4 = 4.15
+  assert.deepEqual(shared.get(MC), {
+    rating_score: 4.15,
+    rating_weight_sum: 1,
+    criteria_scores: {},
+  });
+  // The cluster scope alone (what the check did before) would give 4.4 and 3.9.
+  const clusterOnly = expectedMasterRatings({
+    reviews: siblingReviews,
+    listings: itemListings,
+    values: new Map(),
+  });
+  assert.equal(clusterOnly.get(MA)!.rating_score, 4.4);
+  assert.equal(clusterOnly.get(MB)!.rating_score, 3.9);
+
+  // Item-direct reviews: community, no listing, item_id set. Crawl ones, other
+  // Items', excluded ones and non-users do not count.
+  const withDirect = expectedMasterRatings({
+    reviews: [
+      ...siblingReviews,
+      direct(64),
+      direct(65, { origin: 'crawl', rating_exact: 1, rating_star: 1 }),
+      direct(66, { item_id: 'e0000000-0000-4000-8000-000000000002', rating_exact: 1 }),
+      direct(67, {
+        rating_exact: 1,
+        review_flags: { include_in_rating: false, verdict: 'fake', flag_category: null },
+      }),
+      direct(68, { rating_exact: 1, reviewer_type: 'expert' }),
+    ],
+    listings: itemListings,
+    values: new Map(),
+    masterItems,
+  });
+  // (12.6 + 5 + 3 + 2) / 6 = 3.767; battery has 3 writers and shows 3: (12.6 + 12) / 6 = 4.1.
+  const directRating = {
+    rating_score: 3.767,
+    rating_weight_sum: 3,
+    criteria_scores: { battery: { score: 4.1, weight_sum: 3, writers: 3 } },
+  };
+  assert.deepEqual(withDirect.get(MA), directRating);
+  assert.deepEqual(withDirect.get(MB), directRating);
+  assert.deepEqual(withDirect.get(MC), shared.get(MC), 'the Item does not reach other masters');
+  // A variant with no listing review of its own still takes the Item's rating.
+  const siblingless = expectedMasterRatings({
+    reviews: [direct(69)],
+    listings: itemListings,
+    values: new Map(),
+    masterItems,
+  });
+  assert.deepEqual(
+    [...siblingless.keys()].sort(),
+    [MA, MB],
+    'masters of the Item expect a rating from its direct review'
+  );
+
+  // The job: stored ratings that equal the Item's rating are not stale, and a
+  // wrong one is, whole run or one master.
+  const itemMasterRow = (masterId: string, itemId: string | null, rating: object) => ({
+    id: masterId,
+    category_id: PHONES,
+    item_id: itemId,
+    ...rating,
+  });
+  const itemFakeSeed = (mc: object) => ({
+    reviews: [...siblingReviews, direct(64)],
+    review_points: [],
+    review_values: [],
+    products: itemListings,
+    master_products: [
+      itemMasterRow(MA, ITEM, directRating),
+      itemMasterRow(MB, ITEM, directRating),
+      itemMasterRow(MC, null, mc),
+    ],
+    categories,
+  });
+  const mcRating = { rating_score: 4.15, rating_weight_sum: 1, criteria_scores: {} };
+  const itemFake = fakeSupabase(itemFakeSeed(mcRating));
+  const itemRun = await runReviewValuesJob(itemFake.client);
+  assert.deepEqual(itemRun.staleMasters, [], 'Item masters equal the DB function: 0 stale');
+  assert.equal(itemRun.masters, 3);
+  const itemOne = await runReviewValuesJob(itemFake.client, { masterId: MA });
+  assert.deepEqual(itemOne.staleMasters, [], 'one Item master is read with its siblings');
+  const staleFake = fakeSupabase({
+    ...itemFakeSeed(mcRating),
+    master_products: [
+      itemMasterRow(MA, ITEM, directRating),
+      // MB still holds its cluster-only rating, MC a wrong one.
+      itemMasterRow(MB, ITEM, { rating_score: 3.9, rating_weight_sum: 1, criteria_scores: {} }),
+      itemMasterRow(MC, null, { rating_score: 4.4, rating_weight_sum: 1, criteria_scores: {} }),
+    ],
+  });
+  assert.deepEqual((await runReviewValuesJob(staleFake.client)).staleMasters, [MB, MC]);
+  assert.deepEqual((await runReviewValuesJob(staleFake.client, { masterId: MB })).staleMasters, [
+    MB,
+  ]);
+  // A sibling variant with no review and no listing review of its own is checked too.
+  const quietSibling = fakeSupabase({
+    ...itemFakeSeed(mcRating),
+    products: itemListings.filter(l => l.id !== 'lb'),
+    reviews: [siblingReviews[0]!, direct(64)],
+    master_products: [
+      itemMasterRow(MA, ITEM, { rating_score: 3.92, rating_weight_sum: 2, criteria_scores: {} }),
+      itemMasterRow(MB, ITEM, { rating_score: null, rating_weight_sum: 0, criteria_scores: {} }),
+    ],
+  });
+  // (12.6 + 5 + 2) / 5 = 3.92 for MA and MB alike: only MB's empty row is stale.
+  assert.deepEqual((await runReviewValuesJob(quietSibling.client)).staleMasters, [MB]);
+
   // The job against a fake client.
   const fake = fakeSupabase({
     reviews,
