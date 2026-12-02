@@ -31,6 +31,7 @@ import { withFormattedDisplayName } from '@/lib/product-display-title';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { ListGroup, ListGroupItem } from '@/components/ui/list-group';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import type {
@@ -3810,11 +3811,10 @@ export default function CompareWorkspace({
                     )}
                   </div>
 
-                  <div
+                  <ListGroup
                     id={COMPARE_AUTOCOMPLETE_LIST_ID}
                     role="listbox"
                     aria-labelledby={COMPARE_AUTOCOMPLETE_HEADING_ID}
-                    className="list-group list-group-flush"
                     style={{
                       maxHeight: '340px',
                       overflowY: 'auto',
@@ -3861,88 +3861,91 @@ export default function CompareWorkspace({
                         const rating = getEffectiveRating(item);
 
                         return (
-                          <button
+                          <ListGroupItem
                             key={item.id}
-                            type="button"
-                            role="option"
-                            aria-selected={alreadySelected}
-                            disabled={alreadySelected}
-                            onClick={() => handleSelectCandidate(item)}
-                            className={`list-group-item list-group-item-action d-flex align-items-center justify-content-between gap-3 px-3 py-2 ${
-                              alreadySelected ? 'bg-light opacity-75' : ''
-                            }`}
+                            asChild
+                            divider
+                            tone={alreadySelected ? 'muted' : 'default'}
                           >
-                            <div className="d-flex align-items-center gap-3 overflow-hidden">
-                              <div
-                                className="rounded-3 d-flex align-items-center justify-content-center flex-shrink-0 border bg-white"
-                                style={{
-                                  width: '44px',
-                                  height: '44px',
-                                  padding: '4px',
-                                }}
-                              >
-                                {thumb ? (
-                                  <img
-                                    loading="lazy"
-                                    decoding="async"
-                                    src={thumb}
-                                    alt={item.name}
-                                    style={{
-                                      maxWidth: '100%',
-                                      maxHeight: '100%',
-                                      objectFit: 'contain',
-                                    }}
-                                  />
-                                ) : (
-                                  <span className="small text-muted">SP</span>
-                                )}
-                              </div>
-                              <div className="overflow-hidden text-start">
-                                <div className="fw-bold text-dark text-truncate small">
-                                  {item.name}
-                                </div>
-                                <div className="d-flex align-items-center mt-1 flex-wrap gap-2">
-                                  <span className="rate-spec-pill">
-                                    {item.brand}
-                                  </span>
-                                  <StarRating
-                                    value={rating}
-                                    size="sm"
-                                    emptyLabel={t('unratedShort')}
-                                  />
-                                  {!isItemOrganization && (
-                                    <span
-                                      className="text-secondary fw-semibold rate-tabular"
-                                      style={{ fontSize: '0.8125rem' }}
-                                    >
-                                      {priceFormatted}
-                                    </span>
+                            <button
+                              type="button"
+                              role="option"
+                              aria-selected={alreadySelected}
+                              disabled={alreadySelected}
+                              onClick={() => handleSelectCandidate(item)}
+                            >
+                              <div className="d-flex align-items-center gap-3 overflow-hidden">
+                                <div
+                                  className="rounded-3 d-flex align-items-center justify-content-center flex-shrink-0 border bg-white"
+                                  style={{
+                                    width: '44px',
+                                    height: '44px',
+                                    padding: '4px',
+                                  }}
+                                >
+                                  {thumb ? (
+                                    <img
+                                      loading="lazy"
+                                      decoding="async"
+                                      src={thumb}
+                                      alt={item.name}
+                                      style={{
+                                        maxWidth: '100%',
+                                        maxHeight: '100%',
+                                        objectFit: 'contain',
+                                      }}
+                                    />
+                                  ) : (
+                                    <span className="small text-muted">SP</span>
                                   )}
                                 </div>
+                                <div className="overflow-hidden text-start">
+                                  <div className="fw-bold text-dark text-truncate small">
+                                    {item.name}
+                                  </div>
+                                  <div className="d-flex align-items-center mt-1 flex-wrap gap-2">
+                                    <span className="rate-spec-pill">
+                                      {item.brand}
+                                    </span>
+                                    <StarRating
+                                      value={rating}
+                                      size="sm"
+                                      emptyLabel={t('unratedShort')}
+                                    />
+                                    {!isItemOrganization && (
+                                      <span
+                                        className="text-secondary fw-semibold rate-tabular"
+                                        style={{ fontSize: '0.8125rem' }}
+                                      >
+                                        {priceFormatted}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
                               </div>
-                            </div>
 
-                            <Badge
-                              variant={
-                                alreadySelected
-                                  ? 'secondary'
+                              <Badge
+                                variant={
+                                  alreadySelected
+                                    ? 'secondary'
+                                    : activeReplaceIndex !== null
+                                      ? 'default'
+                                      : 'brand'
+                                }
+                                className="flex-shrink-0"
+                              >
+                                {alreadySelected
+                                  ? t('alreadyComparingBadge')
                                   : activeReplaceIndex !== null
-                                    ? 'default'
-                                    : 'brand'
-                              }
-                              className="flex-shrink-0"
-                            >
-                              {alreadySelected
-                                ? t('alreadyComparingBadge')
-                                : activeReplaceIndex !== null
-                                  ? t('selectReplacementBadge')
-                                  : t('addToCompareBadge')}
-                            </Badge>
-                          </button>
+                                    ? t('selectReplacementBadge')
+                                    : t('addToCompareBadge')}
+                              </Badge>
+                            </button>
+                          </ListGroupItem>
                         );
                       })
                     )}
-                  </div>
+                  </ListGroup>
                 </Card>
               )}
             </div>

@@ -27,10 +27,10 @@ This files table contents are outlined below>>>>>
 Default Style
 ---------------------------------------------------*/
 
-@use'custom';
-@use'product';
-@use'catalog';
-@use'theme';
+@use 'custom';
+@use 'product';
+@use 'catalog';
+@use 'theme';
 
 /* ----------------- Default Style: Typography Styles ----------------------- */
 body {
@@ -64,7 +64,6 @@ p {
   margin-bottom: 15px;
 }
 
-
 a:where(:not([data-slot])) {
   text-decoration: none;
   color: var(--bs-link-color);
@@ -92,8 +91,8 @@ section.min {
 .text-muted {
   color: color-mix(in srgb, var(--bs-dark), transparent 30%) !important;
 }
-.text-primary{
- color: var(--rate-ink-primary) !important;
+.text-primary {
+  color: var(--rate-ink-primary) !important;
 }
 
 .text-sm {
@@ -136,7 +135,7 @@ section.min {
 
   &::after {
     background-color: rgba(255, 255, 255, 0.76);
-    content: "";
+    content: '';
     height: 150px;
     left: -75px;
     position: absolute;
@@ -172,7 +171,7 @@ section.min {
 }
 
 .btn-sm {
-  padding: .25rem 1rem;
+  padding: 0.25rem 1rem;
   height: 40px;
   font-size: 14px;
 }
@@ -422,38 +421,37 @@ section.min {
 .form-control {
   height: 56px;
   font-size: 14px;
-  color: var(--bs-form-color) ;
-  box-shadow: none ;
+  color: var(--bs-form-color);
+  box-shadow: none;
   border: 1px solid #dadfe6 !important;
   background-clip: initial;
 }
-.form-control.border-0{
+.form-control.border-0 {
   border: none !important;
 }
-.form-group.form-border{
+.form-group.form-border {
   .form-control {
     height: 56px;
     font-size: 14px;
-    color: var(--bs-form-color) ;
-    box-shadow: none ;
+    color: var(--bs-form-color);
+    box-shadow: none;
     border: 1px solid #dadfe6 !important;
     background-clip: initial;
-    &:focus{
+    &:focus {
       color: var(--bs-form-color) !important;
       background-color: var(--bs-body-bg) !important;
       border-color: var(--bs-primary-border-subtle) !important;
       outline: 0;
     }
-  } 
+  }
 }
-
 
 .form-control:focus {
   color: var(--bs-form-color) !important;
   background-color: var(--bs-body-bg) !important;
   border-color: var(--bs-primary-border-subtle) !important;
   outline: 0;
-  box-shadow: 0 0 0 0.25rem rgba(13, 110, 253, .25);
+  box-shadow: 0 0 0 0.25rem rgba(13, 110, 253, 0.25);
 }
 
 .form-group label {
@@ -545,12 +543,6 @@ address {
   margin: 0 0 10px;
 }
 
-.dropdown-item {
-  padding: 8px 1rem;
-  font-size: 15.5px;
-}
-
-
 /*------------------- Common Elentns: Margin Extra ----------------------*/
 
 .mt-n3 {
@@ -611,19 +603,23 @@ address {
   }
 }
 
-
 /*---------- Common Elentns: Custom Background Colors ------------*/
 // Keep Bootstrap's --bs-bg-opacity so .bg-opacity-* tints still work.
 .bg-primary {
-  background-color: rgba(var(--bs-primary-rgb), var(--bs-bg-opacity, 1)) !important;
+  background-color: rgba(
+    var(--bs-primary-rgb),
+    var(--bs-bg-opacity, 1)
+  ) !important;
 }
 
 // Keeps Bootstrap's bg-opacity-* working: a solid var(--bs-body-bg) here made
 // every bg-white bg-opacity-10 panel on a dark card an opaque light block.
 .bg-white {
-  background-color: rgba(var(--bs-body-bg-rgb), var(--bs-bg-opacity, 1)) !important;
+  background-color: rgba(
+    var(--bs-body-bg-rgb),
+    var(--bs-bg-opacity, 1)
+  ) !important;
 }
-
 
 /*----------- Common Elentns: Custom List Styles ----------*/
 /*---------- Common Elentns: Info Styles --------------*/
@@ -638,7 +634,7 @@ table.table tr th {
   font-weight: 600;
 }
 
-.table>:not(caption)>*>* {
+.table > :not(caption) > * > * {
   border-bottom-width: inherit;
 }
 
@@ -653,7 +649,11 @@ table.table tr th {
   white-space: nowrap;
   vertical-align: baseline;
   border-radius: 0.3125rem;
-  transition: color 0.15s ease-in-out, background-color 0.15s ease-in-out, border-color 0.15s ease-in-out, box-shadow 0.15s ease-in-out;
+  transition:
+    color 0.15s ease-in-out,
+    background-color 0.15s ease-in-out,
+    border-color 0.15s ease-in-out,
+    box-shadow 0.15s ease-in-out;
 }
 
 /*----------- Common Elentns: Custom Alert Styles ----------*/
@@ -694,26 +694,18 @@ table.table tr th {
 
 /*-------- Common Elentns: video Buttons Styles -------------*/
 
-
 .btn-secondary {
   background: var(--bs-light);
   border-color: var(--bs-border-color);
   color: var(--bs-dark);
-  letter-spacing: .1px;
+  letter-spacing: 0.1px;
 }
 
 .btn.active,
-.btn.show,
 .btn:first-child:active {
   color: var(--bs-white);
   background: var(--bs-primary);
   border-color: var(--bs-primary);
-}
-
-/*------------ Common Elentns: Nav Tabs & Tabs Styles --------------*/
-.nav {
-  display: flex;
-  flex-wrap: wrap;
 }
 
 button.disabled {
@@ -732,7 +724,7 @@ Navbar & Header Styles
 .nav-brand,
 .nav-brand:focus,
 .nav-brand:hover,
-.nav-menu>li>a:where(:not([data-slot])) {
+.nav-menu > li > a:where(:not([data-slot])) {
   color: var(--bs-nav-color);
 }
 
@@ -786,8 +778,8 @@ ul {
   text-decoration: none !important;
 }
 
-.nav-dropdown>li>a,
-.nav-menu>li>a,
+.nav-dropdown > li > a,
+.nav-menu > li > a,
 nav a {
   text-decoration: none;
 }
@@ -816,13 +808,15 @@ nav a:hover {
 }
 
 .nav-toggle:before {
-  content: "";
+  content: '';
   position: absolute;
   width: 24px;
   height: 1px;
   background-color: color-mix(in srgb, var(--bs-nav-color), transparent 30%);
   border-radius: 10px;
-  box-shadow: 0 0.5em 0 0 color-mix(in srgb, var(--bs-nav-color), transparent 10%), 0 1em 0 0 color-mix(in srgb, var(--bs-nav-color), transparent 30%);
+  box-shadow:
+    0 0.5em 0 0 color-mix(in srgb, var(--bs-nav-color), transparent 10%),
+    0 1em 0 0 color-mix(in srgb, var(--bs-nav-color), transparent 30%);
 }
 
 @media (max-width: 991.98px) {
@@ -846,7 +840,7 @@ nav a:hover {
     z-index: 20000;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
-    transition-duration: .8s;
+    transition-duration: 0.8s;
     transition-timing-function: ease;
   }
 }
@@ -944,13 +938,13 @@ nav a:hover {
   }
 }
 
-.nav-menu>li {
+.nav-menu > li {
   float: left;
   text-align: left;
 }
 
 @media (max-width: 991.98px) {
-  .navigation .nav-menu>li {
+  .navigation .nav-menu > li {
     width: 100%;
     position: relative;
     border-top: solid 1px var(--bs-border-color);
@@ -958,20 +952,22 @@ nav a:hover {
 }
 
 @media (max-width: 991.98px) {
-  .navigation .nav-menu>li:last-child {
+  .navigation .nav-menu > li:last-child {
     border-bottom: none;
     padding: 1rem;
   }
 }
 
-.nav-menu+.nav-menu>li:first-child {
+.nav-menu + .nav-menu > li:first-child {
   border-top: none;
 }
 
-.nav-menu>li>a:where(:not([data-slot])) {
+.nav-menu > li > a:where(:not([data-slot])) {
   padding: 11px 12px;
   display: inline-block;
-  transition: color .3s, background .3s;
+  transition:
+    color 0.3s,
+    background 0.3s;
   font-weight: 600;
   letter-spacing: 0.2px;
   text-transform: none;
@@ -990,15 +986,15 @@ nav a:hover {
 }
 
 @media (max-width: 991.98px) {
-  .navigation .nav-menu>li>a:where(:not([data-slot])) {
+  .navigation .nav-menu > li > a:where(:not([data-slot])) {
     height: auto;
     width: 100%;
     padding: 12px 15px 12px 26px;
   }
 }
 @media (max-width: 991.98px) {
-  .navigation .nav-menu>li.active>a {
-   color: var(--rate-crimson-text) !important;
+  .navigation .nav-menu > li.active > a {
+    color: var(--rate-crimson-text) !important;
   }
 }
 @media (max-width: 991.98px) {
@@ -1014,19 +1010,19 @@ nav a:hover {
   }
 }
 
-.nav-menu.nav-menu-social>li {
+.nav-menu.nav-menu-social > li {
   text-align: center;
   border: none !important;
 }
 
 @media (max-width: 991.98px) {
-  .navigation .nav-menu.nav-menu-social>li {
+  .navigation .nav-menu.nav-menu-social > li {
     width: auto;
   }
 }
 
 @media (max-width: 991.98px) {
-  .navigation .nav-menu.nav-menu-social>li>a:where(:not([data-slot])) {
+  .navigation .nav-menu.nav-menu-social > li > a:where(:not([data-slot])) {
     padding: 15px;
   }
 }
@@ -1053,7 +1049,7 @@ nav a:hover {
   left: 100%;
 }
 
-.nav-menu>li .nav-dropdown {
+.nav-menu > li .nav-dropdown {
   border: none;
   padding: 15px;
   background: var(--bs-body-bg);
@@ -1062,7 +1058,7 @@ nav a:hover {
   border-radius: 0.4rem;
 }
 
-.nav-dropdown>li {
+.nav-dropdown > li {
   width: 100%;
   float: left;
   clear: both;
@@ -1070,7 +1066,7 @@ nav a:hover {
   text-align: left;
 }
 
-.nav-dropdown>li>a {
+.nav-dropdown > li > a {
   width: 100%;
   padding: 14px 20px 14px 10px;
   border-bottom: 1px solid var(--bs-border-color);
@@ -1085,59 +1081,56 @@ nav a:hover {
   font-weight: 500;
 }
 
-.nav-dropdown>li:last-child>a {
+.nav-dropdown > li:last-child > a {
   border-bottom: none;
 }
 
-.nav-dropdown>li>a:hover,
-.nav-dropdown>li>a:focus {
+.nav-dropdown > li > a:hover,
+.nav-dropdown > li > a:focus {
   padding-left: 20px;
 }
 
-.nav-dropdown>.focus>a,
-
+.nav-dropdown > .focus > a,
 .nav-dropdown.nav-dropdown-left {
   right: 0;
 }
 
 @media (max-width: 991.98px) {
-  .navigation .nav-dropdown>li>a {
+  .navigation .nav-dropdown > li > a {
     padding: 12px 20px 12px 30px;
   }
 }
 
 @media (max-width: 991.98px) {
-  .navigation .nav-dropdown>li>ul>li>a {
+  .navigation .nav-dropdown > li > ul > li > a {
     padding-left: 50px;
   }
 }
 
 @media (max-width: 991.98px) {
-  .navigation .nav-dropdown>li>ul>li>ul>li>a {
+  .navigation .nav-dropdown > li > ul > li > ul > li > a {
     padding-left: 70px;
   }
 }
 
 @media (max-width: 991.98px) {
-  .navigation .nav-dropdown>li>ul>li>ul>li>ul>li>a {
+  .navigation .nav-dropdown > li > ul > li > ul > li > ul > li > a {
     padding-left: 90px;
   }
 }
 
 @media (max-width: 991.98px) {
-  .navigation .nav-dropdown>li>ul>li>ul>li>ul>li>ul>li>a {
+  .navigation .nav-dropdown > li > ul > li > ul > li > ul > li > ul > li > a {
     padding-left: 110px;
   }
 }
 
 @media (max-width: 991.98px) {
-  .navigation .nav-dropdown>li>a {
+  .navigation .nav-dropdown > li > a {
     color: var(--bs-muted);
   }
 }
 
-.menu__list,
-.navbar,
 nav a {
   position: relative;
 }
@@ -1165,7 +1158,6 @@ nav a:where(:not([data-slot])) {
   z-index: 999;
 }
 
-
 .logo h1 a {
   color: var(--bs-white);
   font-size: 1.3em;
@@ -1173,11 +1165,11 @@ nav a:where(:not([data-slot])) {
 
 .logo span {
   display: block;
-  font-size: .32em;
+  font-size: 0.32em;
   letter-spacing: 4px;
 }
 
-.nav-menu.nav-menu-social>li.list-buttons a:where(:not([data-slot])) {
+.nav-menu.nav-menu-social > li.list-buttons a:where(:not([data-slot])) {
   top: 0px;
   padding: 15px 25px;
   color: var(--bs-white) !important;
@@ -1186,7 +1178,7 @@ nav a:where(:not([data-slot])) {
   background: var(--bs-primary);
 }
 
-.header-fixed .nav-menu.nav-menu-social>li.list-buttons.light a {
+.header-fixed .nav-menu.nav-menu-social > li.list-buttons.light a {
   color: var(--bs-nav-color) !important;
 }
 
@@ -1195,26 +1187,19 @@ nav a:where(:not([data-slot])) {
   position: relative;
 }
 
-.nav-menu.nav-menu-social>li.list-buttons>a:where(:not([data-slot])) {
+.nav-menu.nav-menu-social > li.list-buttons > a:where(:not([data-slot])) {
   display: inline-flex;
   align-items: center;
 }
 
-.nav-dropdown>li:last-child>a {
+.nav-dropdown > li:last-child > a {
   border-bottom: none;
 }
 
-.nav-dropdown>li>a:hover,
-.nav-dropdown>li>a:focus {
+.nav-dropdown > li > a:hover,
+.nav-dropdown > li > a:focus {
   padding-left: 20px;
 }
-
-@media (max-width: 991.98px) {
-  .navigation .col .dropdown-body {
-    padding-left: 1.55rem;
-  }
-}
-
 
 @media (max-width: 991.98px) {
   .navigation .mobLogos img {
@@ -1238,11 +1223,6 @@ nav a:where(:not([data-slot])) {
     list-style: none;
     margin-left: 0rem;
     display: inline-flex;
-
-    .dropdown-menu a {
-      width: auto;
-      height: auto;
-    }
 
     a {
       font-weight: 500;
@@ -1303,56 +1283,7 @@ Intro Banner & Hero Header
   box-shadow: 0 0px 0px 10px rgba(255, 255, 255, 0.2) !important;
 }
 
-/*---------------- Intro Banner & Hero Header: Search Dropdown Button ---------------*/
-.dropdown-item.active,
-.dropdown-item:active {
-  background-color: var(--bs-primary);
-}
-
-.dropdown-toggle.toogleDrops {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  min-height: 2.25rem;
-  padding: 0.4375rem 0.875rem;
-  background: var(--rate-bg-surface);
-  border: 1px solid var(--rate-border-strong);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.25;
-  text-transform: none;
-  border-radius: var(--rate-radius-btn);
-  transition:
-    color 150ms,
-    background-color 150ms,
-    border-color 150ms;
-  color: var(--rate-fg-primary);
-  // Long labels ("Řazení: Výchozí (nedávno aktualizované)") wrap instead of
-  // pushing a 320px page sideways; Bootstrap's toggle is nowrap
-  // (DOS/Rate#1082).
-  max-width: 100%;
-  white-space: normal;
-  text-align: left;
-
-  &::after {
-    flex-shrink: 0;
-  }
-
-  &:hover,
-  &:focus-visible {
-    background-color: var(--rate-bg-elevated);
-    border-color: var(--rate-border-strong);
-    color: var(--rate-fg-primary);
-  }
-}
-
-.dropdown-toggle.toogleDrops.show:after {
-  border-bottom: .3em solid;
-  border-right: .3em solid transparent;
-  border-top: 0;
-  border-left: .3em solid transparent;
-}
-
+/*---------------- Intro Banner & Hero Header: Tag Alert ---------------*/
 .alert.tag-alert {
   border-radius: 6px;
   padding: 5px 28px 5px 10px;
@@ -1372,7 +1303,6 @@ Intro Banner & Hero Header
 }
 
 /*------------------- Intro Banner & Hero Header: Splash Banner  ------------*/
-
 
 /*--------------------------------------------------
 ListingHub Elements Styles
@@ -1452,12 +1382,12 @@ footer {
 
       li {
         list-style: none;
-        margin-top: .75rem;
+        margin-top: 0.75rem;
         display: block;
 
         a {
           color: var(--bs-body-color);
-          font-size: .9rem;
+          font-size: 0.9rem;
           font-weight: 400;
 
           &:hover {
@@ -1669,9 +1599,7 @@ footer {
 Responsiveness Start
 ---------------------------------------------------*/
 
-
 @media (min-width: 768px) {
-
   .container,
   .container-md,
   .container-sm {
@@ -1680,18 +1608,15 @@ Responsiveness Start
 }
 
 @media (min-width: 992px) {
-
   .container,
   .container-lg,
   .container-md,
   .container-sm {
     max-width: 960px;
   }
-
 }
 
 @media (min-width: 992px) {
-
   .inline-top-filter-wrap .container-fluid,
   .header .container-fluid,
   footer .container-fluid {
@@ -1716,20 +1641,29 @@ Responsiveness Start
     animation-duration: 0.5s;
     -webkit-animation-name: slideInDown;
     animation-name: slideInDown;
-    box-shadow: 0 .5rem 2rem -.25rem hsl(224.29deg 100% 16.47% / 10%);
-    -webkit-box-shadow: 0 .5rem 2rem -.25rem hsl(224.29deg 100% 16.47% / 10%);
+    box-shadow: 0 0.5rem 2rem -0.25rem hsl(224.29deg 100% 16.47% / 10%);
+    -webkit-box-shadow: 0 0.5rem 2rem -0.25rem hsl(224.29deg 100% 16.47% / 10%);
   }
 
-  .header.header-light .nav-menu>.active>a:where(:not([data-slot])),
-  .header.header-light .nav-menu>li:focus>a:where(:not([data-slot])),
-  .header.header-light .nav-menu>li:hover>a:where(:not([data-slot])),
-  .header.header-light.header-fixed .nav-menu>.active>a:where(:not([data-slot])),
-  .header.header-light.header-fixed .nav-menu>li:focus>a:where(:not([data-slot])),
-  .header.header-light.header-fixed .nav-menu>li:hover>a:where(:not([data-slot])) {
+  .header.header-light .nav-menu > .active > a:where(:not([data-slot])),
+  .header.header-light .nav-menu > li:focus > a:where(:not([data-slot])),
+  .header.header-light .nav-menu > li:hover > a:where(:not([data-slot])),
+  .header.header-light.header-fixed
+    .nav-menu
+    > .active
+    > a:where(:not([data-slot])),
+  .header.header-light.header-fixed
+    .nav-menu
+    > li:focus
+    > a:where(:not([data-slot])),
+  .header.header-light.header-fixed
+    .nav-menu
+    > li:hover
+    > a:where(:not([data-slot])) {
     color: var(--rate-crimson-text);
   }
-  .nav-dropdown >li:hover > a,
-  .nav-dropdown >li.active >a{
+  .nav-dropdown > li:hover > a,
+  .nav-dropdown > li.active > a {
     color: var(--rate-crimson-text) !important;
   }
   @media (max-width: 991.98px) {
@@ -1753,7 +1687,6 @@ Responsiveness Start
   }
 }
 
-
 @media (min-width: 1024px) {
   .hero-header h1 {
     font-size: 2.8em;
@@ -1761,10 +1694,7 @@ Responsiveness Start
   }
 }
 
-
-
 @media (min-width: 1200px) {
-
   .container,
   .container-lg,
   .container-md,
@@ -1796,11 +1726,9 @@ Responsiveness Start
   .hero-header .subtitle {
     font-size: 20px;
   }
-
 }
 
 @media (min-width: 1400px) {
-
   .container,
   .container-lg,
   .container-md,
@@ -1812,7 +1740,6 @@ Responsiveness Start
 }
 
 @media (min-width: 1500px) {
-
   .h1,
   h1 {
     font-size: 3.4rem;
@@ -1851,9 +1778,7 @@ Responsiveness Start
   .hero-banner {
     padding: 6em 0 6em;
   }
-
 }
-
 
 @media (max-width: 991.98px) {
   .nav-menu.nav-menu-social {
@@ -1886,12 +1811,12 @@ Responsiveness Start
     }
   }
 
-  .nav-menu>li .nav-dropdown {
+  .nav-menu > li .nav-dropdown {
     box-shadow: none;
     padding: 0;
   }
 
-  .nav-menu>li>.nav-dropdown:before {
+  .nav-menu > li > .nav-dropdown:before {
     display: none;
   }
 
@@ -1933,7 +1858,7 @@ Responsiveness Start
   table tr {
     border-bottom: 2px solid var(--bs-border-color);
     display: block;
-    margin-bottom: .625em;
+    margin-bottom: 0.625em;
   }
 
   table td {
@@ -1956,7 +1881,6 @@ Responsiveness Start
 }
 
 @media (max-width: 991px) {
-
   .heroSearch .form-control {
     border: 1px solid var(--bs-border-color) !important;
   }
@@ -1974,7 +1898,6 @@ Responsiveness Start
     border: 1px solid var(--bs-border-color);
     border-radius: 0.375rem;
   }
-
 }
 
 @media (max-width: 767px) {
@@ -2008,13 +1931,9 @@ Responsiveness Start
       margin-right: 38px;
     }
   }
-
 }
 
-
-
 @media (max-width: 600px) {
-
   .nav-brand img {
     max-width: 120px;
     position: relative;
@@ -2024,7 +1943,6 @@ Responsiveness Start
     font-size: 22px;
   }
 }
-
 
 @media (max-width: 575px) {
   .nav-brand {
@@ -2045,22 +1963,21 @@ Responsiveness Start
   }
 }
 
-.header.header-light .nav-menu li:hover > ul{
+.header.header-light .nav-menu li:hover > ul {
   display: block !important;
 }
 
-
-.form-control{
+.form-control {
   border: none !important;
 }
-.top-scroll{
+.top-scroll {
   position: fixed;
   border: 0;
   padding: 0;
   bottom: 10px;
   right: 10px;
-  background-color:var( --bs-primary) ;
-  color: var( --bs-white);
+  background-color: var(--bs-primary);
+  color: var(--bs-white);
   width: 35px;
   height: 35px;
   z-index: 999999;
@@ -2076,24 +1993,25 @@ Responsiveness Start
     height: 44px;
   }
 
-  .backIcon{
-   color: var( --bs-white); 
-   &:hover{
-    color: var( --bs-white);
-   }
+  .backIcon {
+    color: var(--bs-white);
+    &:hover {
+      color: var(--bs-white);
+    }
   }
 }
-.top-scroll:hover{
-  color: var( --bs-white); ;
+.top-scroll:hover {
+  color: var(--bs-white);
 }
 
 .rc-slider-handle {
   border: 2px solid var(--bs-primary) !important;
 }
-.rc-slider-track, .rc-slider-tracks {
+.rc-slider-track,
+.rc-slider-tracks {
   background-color: var(--bs-primary) !important;
 }
-.rc-slider-handle-dragging{
+.rc-slider-handle-dragging {
   box-shadow: 0 0 0 2px var(--bs-primary) !important;
 }
 
@@ -2109,7 +2027,12 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-h1, h2, h3, h4, h5, h6 {
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
   font-family: var(--heading-font-family);
   letter-spacing: -0.02em;
   color: var(--rate-fg-primary);
@@ -2129,7 +2052,10 @@ h1, h2, h3, h4, h5, h6 {
   border: 1px solid var(--rate-border-subtle);
   border-radius: 14px;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+  transition:
+    border-color 0.16s ease,
+    box-shadow 0.16s ease,
+    transform 0.16s ease;
 }
 
 .rate-card-interactive:hover {
@@ -2212,7 +2138,6 @@ h1, h2, h3, h4, h5, h6 {
   color: #f8fafc;
 }
 
-
 /* Visible keyboard focus (WCAG 2.4.7). The template strips outlines and box-shadows
    from .btn and .form-control on :focus; :focus-visible restores a solid ring for
    keyboard users only, so mouse clicks on buttons and links stay unchanged.
@@ -2221,7 +2146,7 @@ a:focus-visible,
 button:focus-visible,
 .btn:focus-visible,
 summary:focus-visible,
-[role="button"]:focus-visible,
+[role='button']:focus-visible,
 [tabindex]:focus-visible {
   outline: 2px solid var(--rate-focus-ring) !important;
   outline-offset: 2px;
@@ -2242,11 +2167,11 @@ textarea:focus-visible {
 .text-truncate:focus-visible {
   outline-offset: -2px;
 }
- @media (max-width: 991.98px) {
-   .navigation .nav-menu > li > a:focus-visible {
+@media (max-width: 991.98px) {
+  .navigation .nav-menu > li > a:focus-visible {
     outline-offset: -2px;
   }
- }
+}
 
 /* One ring only: drop the slider handle's own blue halo. */
 .rc-slider-handle:focus-visible {

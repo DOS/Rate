@@ -1,6 +1,10 @@
 'use client';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { FaChevronDown } from 'react-icons/fa6';
+
+import { Button } from '@/components/ui/button';
 import { Link } from '@/lib/navigation';
+import { cn } from '@/lib/utils';
 
 export interface CatalogSortItem {
   href: string;
@@ -23,12 +27,12 @@ const focusItem = (menu: HTMLElement | null, index: number) => {
 
 /**
  * The catalogue's sort menu, driven by React state instead of Bootstrap's JS
- * bundle (DOS/Rate#1331). Bootstrap's CSS still styles it: `.dropdown-menu.show`
- * opens the menu. Like Bootstrap's dropdown it opens with a click or ArrowDown,
- * moves between items with the arrow keys, Home and End, and closes on a pick,
- * a click outside, Escape (focus returns to the button) or focus leaving it.
- * It is aligned to the button's right edge unless that would cross the
- * viewport's left edge, and never wider than the viewport.
+ * bundle (DOS/Rate#1331) and styled with Tailwind CSS v4 (DOS/Rate#2181).
+ * Opens with a click or ArrowDown, moves between items with the arrow keys,
+ * Home and End, and closes on a pick, a click outside, Escape (focus returns
+ * to the button) or focus leaving it. It is aligned to the button's right edge
+ * unless that would cross the viewport's left edge, and never wider than the
+ * viewport.
  */
 export default function CatalogSortDropdown({
   label,
@@ -94,10 +98,11 @@ export default function CatalogSortDropdown({
       requestAnimationFrame(() => focusItem(menuRef.current, toLast ? -1 : 0));
     }
   };
+
   return (
     <div
       ref={rootRef}
-      className="dropdown d-inline-flex mw-100 p-0"
+      className="relative inline-flex max-w-full p-[0px]!"
       onBlur={(e) => {
         // Only focus moving to another element outside closes it (Tab out).
         // A mouse press moves focus nowhere in Safari (relatedTarget null);
@@ -107,39 +112,56 @@ export default function CatalogSortDropdown({
         if (next && !rootRef.current?.contains(next)) setOpen(false);
       }}
     >
-      <button
+      <Button
         ref={buttonRef}
         type="button"
-        className={`dropdown-toggle toogleDrops${open ? ' show' : ''}`}
+        variant="outline"
+        size="sm"
+        wrap
         id="shortfilter"
+        className="justify-between text-left"
         aria-expanded={open}
         aria-controls={menuId}
         onClick={() => setOpen((v) => !v)}
         onKeyDown={onButtonKeyDown}
       >
-        {label}
-      </button>
+        <span>{label}</span>
+        <FaChevronDown
+          aria-hidden="true"
+          className={cn(
+            'shrink-0 text-[10px] opacity-80 transition-transform duration-150',
+            open && 'rotate-180'
+          )}
+        />
+      </Button>
       <div
         ref={menuRef}
         id={menuId}
-        className={`dropdown-menu dropdown-menu-end border shadow-sm${open ? ' show' : ''}`}
+        className={cn(
+          'dropdown-menu absolute top-full z-[1000] mt-[4px] min-w-[12rem] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface p-[4px] text-left text-fg-primary shadow-[0_10px_25px_rgba(15,23,42,0.18)]',
+          open ? 'show block!' : 'hidden!'
+        )}
         style={
           open
             ? {
-                position: 'absolute',
-                top: '100%',
                 ...(alignStart ? { left: 0 } : { right: 0 }),
                 maxWidth: `calc(100vw - ${2 * EDGE_PX}px)`,
               }
             : undefined
         }
       >
-        <ul className="card rounded-0 list-unstyled mb-0 p-0">
+        <ul className="m-[0px]! flex! list-none flex-col! gap-[2px] p-[0px]!">
           {items.map((item) => (
-            <li key={item.href}>
+            <li key={item.href} className="block! w-full">
               <Link
                 href={item.href}
-                className={`dropdown-item text-wrap ${item.active ? 'active' : ''}`}
+                data-slot="link"
+                className={cn(
+                  'dropdown-item flex min-h-[44px] w-full items-center rounded-[6px] px-3 py-2 text-left text-[14px] leading-snug whitespace-normal no-underline transition-colors sm:min-h-[38px]',
+                  item.active
+                    ? 'bg-brand font-semibold text-brand-fg! hover:bg-brand-hover hover:text-brand-fg! focus-visible:bg-brand-hover focus-visible:text-brand-fg!'
+                    : 'font-normal text-fg-primary! hover:bg-elevated hover:text-fg-primary! focus-visible:bg-elevated focus-visible:text-fg-primary!'
+                )}
                 aria-current={item.active ? 'true' : undefined}
                 onClick={() => setOpen(false)}
               >

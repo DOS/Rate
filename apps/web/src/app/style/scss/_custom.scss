@@ -259,8 +259,7 @@
 // dark, so they keep the light inks.
 :is(.rate-surface-dark, .rate-scoreboard-dark, .rate-ink-on-dark, .bg-dark)
   :is(.bg-white, .bg-light):not([class*='bg-opacity']),
-.rate-ink-on-dark
-  :is(.card, [data-slot='card'], .dropdown-menu):not(.bg-dark, .text-bg-dark) {
+.rate-ink-on-dark :is(.card, [data-slot='card']):not(.bg-dark, .text-bg-dark) {
   --rate-ink-primary: #b42828;
   --rate-ink-success: #146c43;
   --rate-ink-danger: #b02a37;

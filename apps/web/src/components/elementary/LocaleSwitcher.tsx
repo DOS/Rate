@@ -168,6 +168,15 @@ export function formatSwitcherAriaLabel(
   return `${base}: ${code}`;
 }
 
+const optionButtons = (menu: HTMLElement | null) =>
+  Array.from(menu?.querySelectorAll<HTMLButtonElement>('button') ?? []);
+
+const focusOption = (menu: HTMLElement | null, index: number) => {
+  const buttons = optionButtons(menu);
+  if (buttons.length === 0) return;
+  buttons[(index + buttons.length) % buttons.length]?.focus();
+};
+
 export function LocaleSwitcher({
   locale: propLocale,
   className,
@@ -183,6 +192,9 @@ export function LocaleSwitcher({
   const [isOpen, setIsOpen] = useState(false);
   const [, startTransition] = useTransition();
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLUListElement>(null);
+  const menuId = useId();
 
   const pathname = usePathname();
   const router = useRouter();
@@ -199,6 +211,45 @@ export function LocaleSwitcher({
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsOpen(false);
+        triggerRef.current?.focus();
+        return;
+      }
+      const buttons = optionButtons(menuRef.current);
+      const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+      if (at < 0) return;
+      const moves: Record<string, number> = {
+        ArrowDown: at + 1,
+        ArrowUp: at - 1,
+        Home: 0,
+        End: buttons.length - 1,
+      };
+      if (event.key in moves) {
+        event.preventDefault();
+        focusOption(menuRef.current, moves[event.key]!);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [isOpen]);
+
+  const handleTriggerKeyDown = (
+    event: React.KeyboardEvent<HTMLButtonElement>
+  ) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      setIsOpen(true);
+      const toLast = event.key === 'ArrowUp';
+      requestAnimationFrame(() =>
+        focusOption(menuRef.current, toLast ? -1 : 0)
+      );
+    }
+  };
 
   const handleSelect = (nextLocale: string) => {
     setIsOpen(false);
@@ -230,17 +281,22 @@ export function LocaleSwitcher({
 
   return (
     <div
-      className={cn(
-        'position-relative d-inline-flex align-items-center',
-        className
-      )}
+      className={cn('relative inline-flex items-center', className)}
       ref={dropdownRef}
+      onBlur={(event) => {
+        const next = event.relatedTarget as Node | null;
+        if (next && !dropdownRef.current?.contains(next)) {
+          setIsOpen(false);
+        }
+      }}
     >
       <Button
+        ref={triggerRef}
         type="button"
         variant={isDarkHeader ? 'ghost' : 'outline'}
         size="sm"
-        onClick={() => setIsOpen(!isOpen)}
+        onClick={() => setIsOpen((prev) => !prev)}
+        onKeyDown={handleTriggerKeyDown}
         className={cn(
           // Compact switcher sits in the phone header, which must fit 320px
           // (DOS/Rate#809, #1082) with the widest label ("EN" / "CS").
@@ -250,6 +306,7 @@ export function LocaleSwitcher({
             'border-[color:rgba(255,255,255,0.25)] bg-[rgba(255,255,255,0.12)] text-[#ffffff] hover:bg-[rgba(255,255,255,0.2)] hover:text-[#ffffff]'
         )}
         aria-expanded={isOpen}
+        aria-controls={menuId}
         aria-label={formatSwitcherAriaLabel(
           tNav('selectLanguageAria'),
           active.short
@@ -259,22 +316,20 @@ export function LocaleSwitcher({
           {active.flag}
         </span>
         <span className="tracking-[0.03em]">{active.short}</span>
-        <FaChevronDown aria-hidden="true" className="text-[10px] opacity-80" />
+        <FaChevronDown
+          aria-hidden="true"
+          className={cn(
+            'text-[10px] opacity-80 transition-transform duration-150',
+            isOpen && 'rotate-180'
+          )}
+        />
       </Button>
 
       {isOpen && (
         <ul
-          className="dropdown-menu show rounded-3 position-absolute m-0 border p-1"
-          style={{
-            minWidth: '155px',
-            zIndex: 99999,
-            top: 'calc(100% + 6px)',
-            right: 0,
-            left: 'auto',
-            backgroundColor: 'var(--rate-bg-surface)',
-            borderColor: 'var(--rate-border-subtle)',
-            boxShadow: '0 10px 25px rgba(15, 23, 42, 0.18)',
-          }}
+          ref={menuRef}
+          id={menuId}
+          className="absolute top-[calc(100%+6px)] right-0 left-auto z-[99999] m-[0px]! flex! min-w-[155px] list-none flex-col! gap-0.5 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface p-[4px]! text-fg-primary shadow-[0_10px_25px_rgba(15,23,42,0.18)]"
         >
           {routing.locales.map((loc) => {
             const item = localeConfig[loc] || {
@@ -284,19 +339,21 @@ export function LocaleSwitcher({
             };
             const isSelected = loc === currentLocale;
             return (
-              <li key={loc}>
+              <li key={loc} className="block! w-full">
                 <button
                   type="button"
                   aria-pressed={isSelected}
                   onClick={() => handleSelect(loc)}
-                  className={`dropdown-item d-flex align-items-center justify-content-between rounded-2 border-0 px-2 py-2 text-start ${
-                    isSelected ? 'bg-light text-primary fw-bold' : 'text-dark'
-                  }`}
-                  style={{ width: '100%', fontSize: '13px', cursor: 'pointer' }}
+                  className={cn(
+                    'flex min-h-[44px] w-full cursor-pointer items-center justify-between rounded-[6px] border-0 px-2.5 py-2 text-left text-[13px] transition-colors sm:min-h-[36px]',
+                    isSelected
+                      ? 'bg-elevated font-bold text-ink-primary'
+                      : 'bg-[transparent] font-normal text-fg-primary hover:bg-elevated'
+                  )}
                 >
-                  <span className="d-flex align-items-center gap-2">
+                  <span className="inline-flex items-center gap-2">
                     <span
-                      className="d-flex align-items-center"
+                      className="inline-flex items-center"
                       aria-hidden="true"
                     >
                       {item.flag}
@@ -304,7 +361,10 @@ export function LocaleSwitcher({
                     <span>{item.label}</span>
                   </span>
                   {isSelected && (
-                    <span className="text-primary fw-bold" aria-hidden="true">
+                    <span
+                      className="font-bold text-ink-primary"
+                      aria-hidden="true"
+                    >
                       ✓
                     </span>
                   )}
