@@ -345,8 +345,9 @@ function main() {
     '<Button',
     '<Input',
     'rate-surface-dark rate-ink-on-dark',
-    'order-1 flex lg:order-2',
-    'order-2 flex lg:order-1',
+    'order-[1] flex lg:order-[2]',
+    'order-[2] flex lg:order-[1]',
+    'min-h-[24px]!',
     'id="rate-auth-fullname"',
     'id="rate-auth-email"',
     'id="rate-auth-password"',
@@ -371,6 +372,7 @@ function main() {
     ['text-dark / text-muted', /\btext-(?:dark|muted)\b/],
     ['d-flex / d-inline-flex', /\bd-(?:inline-)?flex\b/],
     ['col-lg-*', /\bcol-lg-/],
+    ['Bootstrap order-1 / order-2', /\border-[12]\b/],
     ['hardcoded hex color', /#[0-9a-f]{3,8}/i],
   ] as const) {
     assert.doesNotMatch(
