@@ -5,46 +5,19 @@
  * branch of the same chain that sits abroad, so a gym in Thu Duc, Ho Chi Minh City got the
  * brand "Anytime Fitness Sec-7 Dwarka Delhi". The brand then reaches the catalog card, the
  * brand facet, the 1v1 label and the compare page. These pure helpers let the web layer show
- * the clean brand and let the importer refuse to publish a draft whose brand still names a
- * place outside Vietnam. Plain functions only (no zod, no Supabase), like the rest of `rules`.
+ * the clean brand and let the importer refuse to publish a draft whose brand still carries
+ * such a label. Plain functions only (no zod, no Supabase), like the rest of `rules`.
  *
- * The list is deliberately conservative: a brand is only trimmed when a foreign location
- * follows at least one other word, so a legitimate brand that merely looks like a city
- * ("Singapore Airlines", "Seoul Center") is never touched. Extend `FOREIGN_LOCATION_WORDS`
- * when a sweep finds another pattern.
+ * Deliberately narrow. The only pattern is a sector or locality marker as Indian addresses
+ * write it ("Sec-7", "Sector 15") that is followed by more place words, and the label is
+ * everything from the marker on. A bare city word is never a match: "The Delhi Indian
+ * Restaurant", "Taj Mumbai" and "Nhà hàng Ấn Độ Delhi" are real Vietnamese venues. Callers
+ * apply it to place categories only, never to a product brand.
  */
 
-/**
- * Cities and districts outside Vietnam seen in place-source brand names, as regular
- * expression sources (lower case, ASCII folded). "New Delhi" is matched whole, so the brand
- * is not left ending in "New".
- */
-const FOREIGN_LOCATION_WORDS: readonly string[] = [
-  '(?:new[\\s-]+)?delhi',
-  'dwarka',
-  'mumbai',
-  'bangalore',
-  'bengaluru',
-  'hyderabad',
-  'chennai',
-  'kolkata',
-  'pune',
-  'gurgaon',
-  'gurugram',
-  'noida',
-  'ahmedabad',
-  'jaipur',
-  'lucknow',
-  'chandigarh',
-];
-
-/** A sector or block marker as Indian addresses write it: "Sec-7", "Sector 7", "Sec 7". */
-const SECTOR_MARKER_SOURCE = '(?:sec(?:tor)?)[\\s.-]*\\d{1,3}[a-z]?';
-
-const FOREIGN_LOCATION_RE = new RegExp(
-  `(?<![\\p{L}\\d])(?:${FOREIGN_LOCATION_WORDS.join('|')}|${SECTOR_MARKER_SOURCE})(?![\\p{L}\\d])`,
-  'iu'
-);
+/** "Sec-7", "Sector 15", "Sec 7B", then a separator and at least one more word. */
+const FOREIGN_BRANCH_LABEL_RE =
+  /(?<![\p{L}\d])sec(?:tor)?[\s.-]*\d{1,3}[a-z]?(?=[\s,.-]+[\p{L}])/iu;
 
 const TRAILING_SEPARATORS_RE = /[\s,;:|/\\\-–—()[\]]+$/u;
 
@@ -58,24 +31,23 @@ function brandText(brand: unknown): string | null {
 }
 
 /**
- * The first foreign location word or sector marker in a brand, or null. A match at the very
- * start of the brand is ignored: a brand that is itself a place name is not a branch label.
+ * The foreign branch label in a brand (from the sector marker to the end), or null. A marker
+ * at the very start of the brand is ignored: there is no brand left before it.
  */
-export function foreignLocationInBrand(
+export function foreignBranchLabelInBrand(
   brand: string | null | undefined
 ): string | null {
   const text = brandText(brand);
   if (text === null) return null;
-  const match = FOREIGN_LOCATION_RE.exec(text);
+  const match = FOREIGN_BRANCH_LABEL_RE.exec(text);
   if (!match || match.index === 0) return null;
-  return match[0];
+  return text.slice(match.index);
 }
 
 /**
- * The brand without the foreign branch label: everything from the first foreign location
- * word or sector marker on is dropped ("Anytime Fitness Sec-7 Dwarka Delhi" gives "Anytime
- * Fitness"). A brand with no foreign location, one that would be left with less than two
- * characters, and a non-string come back as they are (trimmed).
+ * The brand without the foreign branch label ("Anytime Fitness Sec-7 Dwarka Delhi" gives
+ * "Anytime Fitness"). A brand with no such label, one that would be left with less than two
+ * characters, and a non-string come back as they are (trimmed; null for a non-string).
  */
 export function cleanPlaceBrand(brand: string): string;
 export function cleanPlaceBrand(brand: null | undefined): null;
@@ -87,15 +59,17 @@ export function cleanPlaceBrand(
 ): string | null {
   const text = brandText(brand);
   if (text === null) return null;
-  const match = FOREIGN_LOCATION_RE.exec(text);
-  if (!match || match.index === 0) return text;
-  const kept = text.slice(0, match.index).replace(TRAILING_SEPARATORS_RE, '');
+  const label = foreignBranchLabelInBrand(text);
+  if (label === null) return text;
+  const kept = text
+    .slice(0, text.length - label.length)
+    .replace(TRAILING_SEPARATORS_RE, '');
   return kept.length >= 2 ? kept : text;
 }
 
-/** True when the brand names a place outside Vietnam (so it is not fit to publish as is). */
-export function brandNamesForeignLocation(
+/** True when the brand carries a foreign branch label (so it is not fit to publish as is). */
+export function brandHasForeignBranchLabel(
   brand: string | null | undefined
 ): boolean {
-  return foreignLocationInBrand(brand) !== null;
+  return foreignBranchLabelInBrand(brand) !== null;
 }

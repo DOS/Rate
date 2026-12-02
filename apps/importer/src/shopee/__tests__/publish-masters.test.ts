@@ -893,7 +893,7 @@ test('crawledPublishBlockers validates Wave E2 services with PCT/VND and no imag
   );
 });
 
-test('crawledPublishBlockers refuses a place whose brand or branch group names a location outside Vietnam (#2200)', () => {
+test('crawledPublishBlockers refuses a place whose brand or branch group carries a foreign branch label (#2200)', () => {
   const gymRow = makeCrawledMaster(
     {
       model_key:
@@ -925,11 +925,11 @@ test('crawledPublishBlockers refuses a place whose brand or branch group names a
     },
   });
   assert.ok(
-    polluted.some(r => r.includes('brand') && r.includes('outside Vietnam')),
+    polluted.some(r => r.includes('brand') && r.includes('foreign branch label')),
     polluted.join('; ')
   );
   assert.ok(
-    polluted.some(r => r.includes('branch_group_key') && r.includes('outside Vietnam')),
+    polluted.some(r => r.includes('branch_group_key') && r.includes('foreign branch label')),
     polluted.join('; ')
   );
 
@@ -947,7 +947,7 @@ test('crawledPublishBlockers refuses a place whose brand or branch group names a
     []
   );
 
-  // A sector marker alone is enough to refuse the brand.
+  // A sector marker with place words after it is refused.
   assert.ok(
     crawledPublishBlockers(
       { ...gymRow, brand: 'Anytime Fitness Sector 15 Noida' },
@@ -957,8 +957,49 @@ test('crawledPublishBlockers refuses a place whose brand or branch group names a
         activeListingCount: 0,
         placeDetail: cleanDetail,
       }
-    ).some(r => r.includes('outside Vietnam'))
+    ).some(r => r.includes('foreign branch label'))
   );
+});
+
+test('crawledPublishBlockers keeps legitimate Indian-named Vietnamese venues publishable (#2200)', () => {
+  const venues: ReadonlyArray<readonly [string, string]> = [
+    ['The Delhi Indian Restaurant', 'the-delhi-indian-restaurant'],
+    ['Little Delhi Indian Restaurant', 'little-delhi-indian-restaurant'],
+    ['Taj Mumbai', 'taj-mumbai'],
+    ['Namaste Pune', 'namaste-pune'],
+    ['Nhà hàng Ấn Độ Delhi', 'nha-hang-an-do-delhi'],
+  ];
+  for (const [brand, group] of venues) {
+    const row = makeCrawledMaster(
+      {
+        model_key: `${group}:${group}-q1:standard`,
+        slug: `${group}-q1`,
+        name: `${brand} Quận 1`,
+        brand,
+        category_id: 'cat-restaurants',
+        entity_type: 'place',
+        images: [],
+        thumbnail: null,
+        specifications: { category_slug: 'restaurants', availability: { status: 'Available' } },
+      },
+      'restaurants'
+    );
+    const blockers = crawledPublishBlockers(row, {
+      categorySlug: 'restaurants',
+      listings: [],
+      activeListingCount: 0,
+      placeDetail: {
+        place_key: `${group}:hcm-q1:le-loi-1`,
+        branch_group_key: group,
+        province_code: 'hcm',
+      },
+    });
+    assert.deepEqual(
+      blockers.filter(r => r.includes('foreign branch label')),
+      [],
+      brand
+    );
+  }
 });
 
 test('crawledPublishBlockers validates Wave E4 places with place_details and zero images/listings', () => {

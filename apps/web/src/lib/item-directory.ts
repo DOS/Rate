@@ -1,6 +1,6 @@
 import type { MasterProduct } from '@repo/shared-data';
 import {
-  brandNamesForeignLocation,
+  brandHasForeignBranchLabel,
   cleanPlaceBrand,
 } from '@repo/shared-data/rules';
 import { isServiceCategorySlug } from './rate-domain-core';
@@ -128,29 +128,36 @@ export function catalogRowSlug(row: {
 }
 
 /**
- * The brand to show on a card, the 1v1 label and the compare page. A place source can label
- * a Vietnamese branch with another branch's name abroad ("Anytime Fitness Sec-7 Dwarka
- * Delhi" on a Thu Duc gym, DOS/Rate#2200): the foreign branch label is dropped. Any other
- * brand comes back unchanged.
+ * The brand to show for a place. A place source can label a Vietnamese branch with another
+ * branch's name abroad ("Anytime Fitness Sec-7 Dwarka Delhi" on a Thu Duc gym,
+ * DOS/Rate#2200): the foreign branch label (a sector marker and the place words after it)
+ * is dropped. Call it for place categories only; a product brand must never go through it.
  */
-export function displayBrand(brand: string): string;
-export function displayBrand(brand: string | null | undefined): string | null;
-export function displayBrand(brand: string | null | undefined): string | null {
+export function displayPlaceBrand(brand: string): string;
+export function displayPlaceBrand(
+  brand: string | null | undefined
+): string | null;
+export function displayPlaceBrand(
+  brand: string | null | undefined
+): string | null {
   return typeof brand === 'string' ? cleanPlaceBrand(brand) : (brand ?? null);
 }
 
 /**
- * Brand facets with one count per grouping key (an Item, or a lone master). A brand that
- * names a location outside Vietnam is left out: the brand filter matches the stored brand
- * exactly, so a cleaned name could not reach it (DOS/Rate#2200).
+ * Brand facets with one count per grouping key (an Item, or a lone master). For a place
+ * category (`placeCategory`), a brand that carries a foreign branch label is left out: the
+ * brand filter matches the stored brand exactly, so a cleaned name could not reach it
+ * (DOS/Rate#2200).
  */
 export function countBrandsByItem(
-  rows: readonly { brand: string; key: string }[]
+  rows: readonly { brand: string; key: string }[],
+  options: { placeCategory?: boolean } = {}
 ): { name: string; count: number }[] {
   const byLower = new Map<string, { name: string; keys: Set<string> }>();
   for (const r of rows) {
     const brand = typeof r.brand === 'string' ? r.brand.trim() : '';
-    if (!brand || !r.key || brandNamesForeignLocation(brand)) continue;
+    if (!brand || !r.key) continue;
+    if (options.placeCategory && brandHasForeignBranchLabel(brand)) continue;
     const lower = brand.toLowerCase();
     const entry = byLower.get(lower);
     if (entry) {

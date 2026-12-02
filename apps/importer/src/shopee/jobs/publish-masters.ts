@@ -40,7 +40,7 @@ import {
   splitModelKey,
   type ProductSpecifications,
 } from '@repo/shared-data';
-import { RATING_DEVICE_CATEGORIES, foreignLocationInBrand } from '@repo/shared-data/rules';
+import { RATING_DEVICE_CATEGORIES, foreignBranchLabelInBrand } from '@repo/shared-data/rules';
 import { FLAGSHIP_DEVICES_TO_SEED, type FlagshipDeviceSeed } from '../flagship-seed-data.js';
 import { fetchByKey, resolveBackfillSupabaseTarget } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
@@ -884,21 +884,22 @@ function collectWaveCrawledBlockers(
       problems.push('place_details missing province_code');
     }
     // A place source can label a Vietnamese branch with another branch's name abroad
-    // ("Anytime Fitness Sec-7 Dwarka Delhi" on a Thu Duc gym, DOS/Rate#2200): never publish it.
-    const foreignInBrand = foreignLocationInBrand(row.brand);
+    // ("Anytime Fitness Sec-7 Dwarka Delhi" on a Thu Duc gym, DOS/Rate#2200): never publish
+    // it. Only a sector-marker tail counts; a bare city word is a real venue ("Taj Mumbai").
+    const foreignInBrand = foreignBranchLabelInBrand(row.brand);
     if (foreignInBrand !== null) {
       problems.push(
-        `brand ${JSON.stringify(row.brand)} names a location outside Vietnam (${JSON.stringify(foreignInBrand)})`
+        `brand ${JSON.stringify(row.brand)} carries a foreign branch label (${JSON.stringify(foreignInBrand)})`
       );
     }
-    const foreignInGroup = foreignLocationInBrand(
+    const foreignInGroup = foreignBranchLabelInBrand(
       typeof detail.branch_group_key === 'string'
         ? detail.branch_group_key.replace(/-/g, ' ')
         : null
     );
     if (foreignInGroup !== null) {
       problems.push(
-        `place_details branch_group_key ${JSON.stringify(detail.branch_group_key)} names a location outside Vietnam (${JSON.stringify(foreignInGroup)})`
+        `place_details branch_group_key ${JSON.stringify(detail.branch_group_key)} carries a foreign branch label (${JSON.stringify(foreignInGroup)})`
       );
     }
     return;

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {
-  brandNamesForeignLocation,
+  brandHasForeignBranchLabel,
   cleanPlaceBrand,
-  foreignLocationInBrand,
+  foreignBranchLabelInBrand,
 } from '../rules/index.js';
 
 function testCleansTheReportedBrand(): void {
@@ -12,83 +12,92 @@ function testCleansTheReportedBrand(): void {
     'Anytime Fitness'
   );
   assert.equal(
-    foreignLocationInBrand('Anytime Fitness Sec-7 Dwarka Delhi'),
-    'Sec-7'
+    foreignBranchLabelInBrand('Anytime Fitness Sec-7 Dwarka Delhi'),
+    'Sec-7 Dwarka Delhi'
   );
   assert.equal(
-    brandNamesForeignLocation('Anytime Fitness Sec-7 Dwarka Delhi'),
+    brandHasForeignBranchLabel('Anytime Fitness Sec-7 Dwarka Delhi'),
     true
   );
 }
 
-function testSectorAndCityVariants(): void {
+function testSectorMarkerVariants(): void {
   const cases: ReadonlyArray<readonly [string, string]> = [
     ['Anytime Fitness Sector 15 Noida', 'Anytime Fitness'],
-    ['Anytime Fitness Sec 7', 'Anytime Fitness'],
-    ['Cult.fit Koramangala Bangalore', 'Cult.fit Koramangala'],
-    ['Gold’s Gym - Andheri Mumbai', 'Gold’s Gym - Andheri'],
-    ['Anytime Fitness, New Delhi', 'Anytime Fitness'],
-    ['  Anytime   Fitness   Dwarka  ', 'Anytime Fitness'],
-    ['Anytime Fitness DWARKA DELHI', 'Anytime Fitness'],
+    ['Anytime Fitness Sec 7 Dwarka', 'Anytime Fitness'],
+    ['Anytime Fitness Sec.7B Gurgaon', 'Anytime Fitness'],
+    ['Anytime Fitness, Sec-62, Noida', 'Anytime Fitness'],
+    ['  Anytime   Fitness   SEC-7   Dwarka  ', 'Anytime Fitness'],
+    ['Gold’s Gym - Sector 18 Noida', 'Gold’s Gym'],
   ];
   for (const [input, expected] of cases) {
     assert.equal(cleanPlaceBrand(input), expected, input);
-    assert.equal(brandNamesForeignLocation(input), true, input);
+    assert.equal(brandHasForeignBranchLabel(input), true, input);
   }
 }
 
-function testLeavesCleanBrandsAlone(): void {
+function testRealVietnamVenuesAreNeverTouched(): void {
+  // A bare city word is no label: these are real Vietnamese venues (PO review of #2217).
+  const brands = [
+    'The Delhi Indian Restaurant',
+    'Little Delhi Indian Restaurant',
+    'Royal Delhi Restaurant',
+    'Taj Mumbai',
+    'Bollywood Mumbai Cafe',
+    'Namaste Pune',
+    'Nhà hàng Ấn Độ Delhi',
+    'Delhi Belly',
+    'Dwarka',
+    'Pune',
+    'Anytime Fitness Hà Nội',
+    'Singapore Airlines',
+    'Seoul Center',
+  ];
+  for (const brand of brands) {
+    assert.equal(cleanPlaceBrand(brand), brand, brand);
+    assert.equal(brandHasForeignBranchLabel(brand), false, brand);
+    assert.equal(foreignBranchLabelInBrand(brand), null, brand);
+  }
+}
+
+function testCleanBrandsAndLookalikesAreLeftAlone(): void {
   const brands = [
     'Anytime Fitness',
     'California Fitness & Yoga',
     'Highlands Coffee',
     "Pizza 4P's",
-    'Singapore Airlines',
-    'Seoul Center',
-    'Hà Nội Sec',
-    'Elite Fitness',
     'Independent',
     'Khác',
-    'Nha khoa Paris',
     'Sector Gym',
-    'Pune',
+    'Samsung Sec 5',
+    'Anytime Fitness Sec 7',
+    'Gym Secure 7 Hanoi',
+    'Sec 7 Gym',
+    'Section 5 Cafe',
   ];
   for (const brand of brands) {
     assert.equal(cleanPlaceBrand(brand), brand, brand);
-    assert.equal(brandNamesForeignLocation(brand), false, brand);
+    assert.equal(brandHasForeignBranchLabel(brand), false, brand);
   }
 }
 
 function testNeverEmptiesABrand(): void {
-  // A brand that is a place name, or would keep under two characters, is returned as is.
-  assert.equal(cleanPlaceBrand('Delhi Belly'), 'Delhi Belly');
-  assert.equal(cleanPlaceBrand('A Delhi'), 'A Delhi');
-  assert.equal(cleanPlaceBrand('Dwarka'), 'Dwarka');
+  assert.equal(cleanPlaceBrand('A Sec-7 Dwarka'), 'A Sec-7 Dwarka');
   assert.equal(cleanPlaceBrand(''), '');
 }
 
 function testNonStrings(): void {
   assert.equal(cleanPlaceBrand(null), null);
   assert.equal(cleanPlaceBrand(undefined), null);
-  assert.equal(foreignLocationInBrand(null), null);
-  assert.equal(brandNamesForeignLocation(undefined), false);
-  assert.equal(brandNamesForeignLocation(42 as unknown as string), false);
-}
-
-function testWordBoundaries(): void {
-  // A foreign word inside a longer word is not a match.
-  assert.equal(
-    cleanPlaceBrand('Anytime Fitness Punedge'),
-    'Anytime Fitness Punedge'
-  );
-  assert.equal(cleanPlaceBrand('Gym Secure 7'), 'Gym Secure 7');
-  assert.equal(brandNamesForeignLocation('Gym Seca 7'), false);
+  assert.equal(foreignBranchLabelInBrand(null), null);
+  assert.equal(brandHasForeignBranchLabel(undefined), false);
+  assert.equal(brandHasForeignBranchLabel(42 as unknown as string), false);
 }
 
 testCleansTheReportedBrand();
-testSectorAndCityVariants();
-testLeavesCleanBrandsAlone();
+testSectorMarkerVariants();
+testRealVietnamVenuesAreNeverTouched();
+testCleanBrandsAndLookalikesAreLeftAlone();
 testNeverEmptiesABrand();
 testNonStrings();
-testWordBoundaries();
 console.log('place-brand tests passed');

@@ -4,7 +4,7 @@ import type { MasterProduct } from '@repo/shared-data';
 import {
   catalogRowSlug,
   countBrandsByItem,
-  displayBrand,
+  displayPlaceBrand,
   groupRowsByItem,
   hasDistinctVariantPrices,
   itemSizeChips,
@@ -199,23 +199,49 @@ function main() {
     ]
   );
 
-  // A brand naming a location outside Vietnam is no facet and is cleaned for display
+  // A place brand carrying a foreign branch label is no facet and is cleaned for display
   // (DOS/Rate#2200: a Thu Duc gym branded "Anytime Fitness Sec-7 Dwarka Delhi").
+  const gymRows = [
+    { brand: 'Anytime Fitness', key: 'item:vo-thi-sau' },
+    { brand: 'Anytime Fitness Sec-7 Dwarka Delhi', key: 'item:thao-dien' },
+  ];
+  assert.deepEqual(countBrandsByItem(gymRows, { placeCategory: true }), [
+    { name: 'Anytime Fitness', count: 1 },
+  ]);
+  // Not a place category: nothing is dropped, whatever the brand looks like.
   assert.deepEqual(
     countBrandsByItem([
-      { brand: 'Anytime Fitness', key: 'item:vo-thi-sau' },
-      { brand: 'Anytime Fitness Sec-7 Dwarka Delhi', key: 'item:thao-dien' },
+      { brand: 'Samsung Sec 5 Store', key: 'item:a' },
+      { brand: 'Samsung Sec 5 Store', key: 'item:b' },
     ]),
-    [{ name: 'Anytime Fitness', count: 1 }]
+    [{ name: 'Samsung Sec 5 Store', count: 2 }]
+  );
+  // A real Indian-named venue stays a facet in a place category.
+  assert.deepEqual(
+    countBrandsByItem(
+      [
+        { brand: 'The Delhi Indian Restaurant', key: 'item:r1' },
+        { brand: 'Taj Mumbai', key: 'item:r2' },
+      ],
+      { placeCategory: true }
+    ),
+    [
+      { name: 'Taj Mumbai', count: 1 },
+      { name: 'The Delhi Indian Restaurant', count: 1 },
+    ]
   );
   assert.equal(
-    displayBrand('Anytime Fitness Sec-7 Dwarka Delhi'),
+    displayPlaceBrand('Anytime Fitness Sec-7 Dwarka Delhi'),
     'Anytime Fitness'
   );
-  assert.equal(displayBrand('Anytime Fitness'), 'Anytime Fitness');
-  assert.equal(displayBrand('Apple'), 'Apple');
-  assert.equal(displayBrand(null), null);
-  assert.equal(displayBrand(undefined), null);
+  assert.equal(displayPlaceBrand('Anytime Fitness'), 'Anytime Fitness');
+  assert.equal(
+    displayPlaceBrand('The Delhi Indian Restaurant'),
+    'The Delhi Indian Restaurant'
+  );
+  assert.equal(displayPlaceBrand('Taj Mumbai'), 'Taj Mumbai');
+  assert.equal(displayPlaceBrand(null), null);
+  assert.equal(displayPlaceBrand(undefined), null);
 
   // Sitemap: one Item URL, dated by its newest variant.
   const slugs = new Map([
