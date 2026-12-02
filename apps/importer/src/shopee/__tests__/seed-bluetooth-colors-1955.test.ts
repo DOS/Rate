@@ -146,6 +146,12 @@ test('a seed update writes design.colors equal to the colors column on every see
       },
       seed
     ) as { specifications: ProductSpecifications };
+    if (seed.colors.length === 0) {
+      // A seed whose source names no colour (the LG 43UA7350PSB page, DOS/Rate#2190) leaves
+      // the stored colours unchanged: the merge never writes an empty list.
+      assert.deepEqual(update.specifications.design?.colors, ['Sky Blue'], seed.model_key);
+      continue;
+    }
     assert.deepEqual(update.specifications.design?.colors, seed.colors, seed.model_key);
   }
 });

@@ -35,6 +35,11 @@ import {
 } from './flagship-seed-sourced-wave2-tablets-laptops.js';
 import { SOURCED_SEEDS_WAVE2_WATCH_OTHER } from './flagship-seed-sourced-wave2-watch-other.js';
 import { SOURCED_SEEDS_WAVE2_PHONES } from './flagship-seed-sourced-wave2-phones.js';
+import {
+  SOURCED_SEEDS_WAVE3_AIR_PURIFIERS,
+  SOURCED_SEEDS_WAVE3_REFRIGERATORS,
+  SOURCED_SEEDS_WAVE3_TVS,
+} from './flagship-seed-sourced-wave3-appliances.js';
 
 /** Distinct chains a draft needs before it may publish. */
 export const MIN_PUBLISH_CHAINS = 2;
@@ -60,6 +65,9 @@ export const SOURCED_SEED_SETS: readonly (readonly FlagshipDeviceSeed[])[] = [
   SOURCED_SEEDS_WAVE2_LAPTOPS,
   SOURCED_SEEDS_WAVE2_WATCH_OTHER,
   SOURCED_SEEDS_WAVE2_PHONES,
+  SOURCED_SEEDS_WAVE3_TVS,
+  SOURCED_SEEDS_WAVE3_REFRIGERATORS,
+  SOURCED_SEEDS_WAVE3_AIR_PURIFIERS,
 ];
 
 /** The minimal seed shape the provenance check reads. */
