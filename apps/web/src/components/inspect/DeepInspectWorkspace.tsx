@@ -35,6 +35,8 @@ import {
   MAX_VALID_VND_PRICE,
   getMasterProductCategorySlug,
   getMasterProductHref,
+  isOrganizationCategorySlug,
+  isPlaceCategorySlug,
   resolveCompareBatteryMah,
   resolveCompareEffectiveUserRating,
   resolveCompareExpertRating10,
@@ -901,6 +903,7 @@ export function buildInspectAuditMarkdown(params: {
   dosafeDisplay: ReturnType<typeof inspectDosafeDisplay>;
   reviewRiskDisplay: ReturnType<typeof inspectReviewRiskDisplay>;
   currency?: string | null;
+  suppressRetailPriceVerdict?: boolean;
 }): string {
   const {
     queryInput,
@@ -923,6 +926,7 @@ export function buildInspectAuditMarkdown(params: {
     dosafeDisplay,
     reviewRiskDisplay,
     currency,
+    suppressRetailPriceVerdict = false,
   } = params;
   const mdCurrency =
     currency ||
@@ -1006,12 +1010,16 @@ export function buildInspectAuditMarkdown(params: {
               ? ` | ${t('mdExpertScore')}: ${formatExpertStarsText(clampedExpertRating10, locale)}`
               : ''
           } ${t('verifiedReviewsCount', { count: safeReviewCount })}`,
-          `- **${t('mdPriceSignal')}:** ${radarMarkdownCell(radarSignal, locale)}`,
+          ...(suppressRetailPriceVerdict
+            ? []
+            : [
+                `- **${t('mdPriceSignal')}:** ${radarMarkdownCell(radarSignal, locale)}`,
+              ]),
         ]
       : []),
-    ...(offerImplausiblyLow
+    ...(!suppressRetailPriceVerdict && offerImplausiblyLow
       ? [`- **${t('mdPriceVerdict')}:** **${t('implausiblyLowBadge')}**`]
-      : matchedOfferUnavailable && !discount
+      : !suppressRetailPriceVerdict && matchedOfferUnavailable && !discount
         ? [
             `- **${t('mdPriceVerdict')}:** **${
               matchedOfferAvailability === 'discontinued'
@@ -1019,26 +1027,30 @@ export function buildInspectAuditMarkdown(params: {
                 : tOffers('offersUnavailableBadge')
             }**`,
           ]
-        : discount
+        : !suppressRetailPriceVerdict && discount
           ? [
               `- **${t('mdPriceVerdict')}:** ${inspectMarkdownPriceVerdict(tVerdict, discount, locale)}`,
             ]
           : []),
-    ...buildInspectMarkdownPriceLines({
-      currentListedPrice,
-      claimedOrigPrice: rawClaimedOrig,
-      histLow,
-      histHigh,
-      locale,
-      currency: mdCurrency,
-      labels: {
-        currentPriceLabel: t('currentPriceLabel'),
-        claimedOriginalLabel: t('claimedOriginalLabel'),
-        historicalLowLabel: t('historicalLowLabel'),
-        historicalHighLabel: t('historicalHighLabel'),
-      },
-    }),
-    ...(matchedGenuineDeal && genuineDealPriceVnd > 0
+    ...(suppressRetailPriceVerdict
+      ? []
+      : buildInspectMarkdownPriceLines({
+          currentListedPrice,
+          claimedOrigPrice: rawClaimedOrig,
+          histLow,
+          histHigh,
+          locale,
+          currency: mdCurrency,
+          labels: {
+            currentPriceLabel: t('currentPriceLabel'),
+            claimedOriginalLabel: t('claimedOriginalLabel'),
+            historicalLowLabel: t('historicalLowLabel'),
+            historicalHighLabel: t('historicalHighLabel'),
+          },
+        })),
+    ...(!suppressRetailPriceVerdict &&
+    matchedGenuineDeal &&
+    genuineDealPriceVnd > 0
       ? [
           `- ${t(genuinePillKey, {
             pct: formatInspectNonNegativePlainNumber(
@@ -1062,7 +1074,7 @@ export function buildInspectAuditMarkdown(params: {
           })}`,
         ]
       : []),
-    ...(matchedFakeTrap
+    ...(!suppressRetailPriceVerdict && matchedFakeTrap
       ? [
           `- ${t('radarFakePill', {
             pct: formatInspectNonNegativePlainNumber(
@@ -1078,7 +1090,7 @@ export function buildInspectAuditMarkdown(params: {
           })}`,
         ]
       : []),
-    ...(matchedPriceSpread && spreadVnd > 0
+    ...(!suppressRetailPriceVerdict && matchedPriceSpread && spreadVnd > 0
       ? [
           `- ${t(
             priceSpreadCurrency === 'PCT'
@@ -1235,6 +1247,92 @@ export function resolveInspectReviewTaxonomyDisplay(
   };
 }
 
+export function resolveInspectEntityFlags(
+  master:
+    | (Pick<NonNullable<UrlInspectionResult['masterProduct']>, 'slug'> & {
+        name?: string | null;
+        model?: string | null;
+        entity_type?: string | null;
+        category_id?: string | null;
+        category_slug?: string | null;
+        metadata?: Record<string, unknown> | null;
+        specifications?: Record<string, unknown> | null;
+      })
+    | null
+    | undefined
+): {
+  categorySlug: string | null;
+  isOrganization: boolean;
+  isPlace: boolean;
+} {
+  if (!master) {
+    return { categorySlug: null, isOrganization: false, isPlace: false };
+  }
+  const categorySlug = getMasterProductCategorySlug(master);
+  const directCategorySlug = master.category_slug;
+  const metadataCategorySlug = master.metadata?.category_slug;
+  const specCategorySlug = master.specifications?.category_slug;
+  const rawCategoryHints = [
+    categorySlug,
+    typeof directCategorySlug === 'string'
+      ? directCategorySlug.trim().toLowerCase()
+      : null,
+    typeof metadataCategorySlug === 'string'
+      ? metadataCategorySlug.trim().toLowerCase()
+      : null,
+    typeof specCategorySlug === 'string'
+      ? specCategorySlug.trim().toLowerCase()
+      : null,
+  ];
+  const isOrganization =
+    master.entity_type === 'organization' ||
+    (master.entity_type !== 'place' &&
+      rawCategoryHints.some((slug) => isOrganizationCategorySlug(slug)));
+  const isPlace =
+    master.entity_type === 'place' ||
+    (!isOrganization &&
+      rawCategoryHints.some((slug) => isPlaceCategorySlug(slug)));
+  return { categorySlug, isOrganization, isPlace };
+}
+
+export function shouldShowInspectPriceVerdictCard(params: {
+  isOrganization: boolean;
+  isPlace: boolean;
+  matchedOffer: UrlInspectionResult['matchedOffer'] | null;
+  priceHistory: UrlInspectionResult['priceHistory'] | null;
+  allOffers?: UrlInspectionResult['allOffers'] | null;
+  verdictPrices: {
+    currentPriceVnd: number;
+  };
+  currency?: string | null;
+}): boolean {
+  const {
+    isOrganization,
+    isPlace,
+    matchedOffer,
+    priceHistory,
+    allOffers,
+    verdictPrices,
+    currency,
+  } = params;
+  if (isOrganization) return false;
+  if (!matchedOffer && !priceHistory) return false;
+  if (!isPlace) return true;
+  const hasMatchedOfferPrice =
+    sanitizeInspectPriceVnd(matchedOffer?.price_current, currency) > 0;
+  const hasAnyOfferPrice = Boolean(
+    Array.isArray(allOffers) &&
+    allOffers.some(
+      (offer) => sanitizeInspectPriceVnd(offer?.price_current, currency) > 0
+    )
+  );
+  return (
+    verdictPrices.currentPriceVnd > 0 ||
+    hasMatchedOfferPrice ||
+    hasAnyOfferPrice
+  );
+}
+
 interface DeepInspectWorkspaceProps {
   initialQuery?: string;
   initialInspection?: UrlInspectionResult | null;
@@ -1328,9 +1426,11 @@ export default function DeepInspectWorkspace({
 
   const master = result?.masterProduct ?? null;
   const matchedRawOffer = result?.matchedOffer ?? null;
-  const inspectCategorySlug = master
-    ? getMasterProductCategorySlug(master)
-    : null;
+  const {
+    categorySlug: inspectCategorySlug,
+    isOrganization,
+    isPlace,
+  } = resolveInspectEntityFlags(master);
   const inspectCurrency = resolveListingPriceCurrency({
     categorySlug: inspectCategorySlug,
     currency:
@@ -1503,8 +1603,20 @@ export default function DeepInspectWorkspace({
     minFloorVnd: inspectOfferFloorVnd,
     currency: inspectCurrency,
   });
-  const watchableMinPriceVnd =
-    safeMasterMinPriceVnd || verdictPrices.currentPriceVnd;
+  const watchableMinPriceVnd = isOrganization
+    ? 0
+    : safeMasterMinPriceVnd || verdictPrices.currentPriceVnd;
+  const showPriceVerdictCard = shouldShowInspectPriceVerdictCard({
+    isOrganization,
+    isPlace,
+    matchedOffer,
+    priceHistory,
+    allOffers: result?.allOffers,
+    verdictPrices,
+    currency: inspectCurrency,
+  });
+  const suppressRetailPriceAudit =
+    isOrganization || (isPlace && !showPriceVerdictCard);
   const rawMerchantTrust = parseInspectFiniteNumber(merchant?.trust_score);
   const safeMerchantTrust =
     rawMerchantTrust == null
@@ -1751,17 +1863,31 @@ export default function DeepInspectWorkspace({
         master,
         masterUserRating,
         masterExpertRating10,
-        radarSignal,
-        offerImplausiblyLow,
-        matchedOfferUnavailable,
+        radarSignal: suppressRetailPriceAudit
+          ? EMPTY_RADAR_SIGNAL
+          : radarSignal,
+        offerImplausiblyLow: suppressRetailPriceAudit
+          ? false
+          : offerImplausiblyLow,
+        matchedOfferUnavailable: suppressRetailPriceAudit
+          ? false
+          : matchedOfferUnavailable,
         matchedOfferAvailability: matchedOffer?.availability,
-        discount,
-        verdictPrices,
+        discount: suppressRetailPriceAudit ? null : discount,
+        verdictPrices: suppressRetailPriceAudit
+          ? {
+              currentPriceVnd: 0,
+              claimedOriginalVnd: 0,
+              historicalLowVnd: 0,
+              historicalHighVnd: 0,
+            }
+          : verdictPrices,
         merchant,
         safeMerchantTrust,
         dosafeDisplay,
         reviewRiskDisplay,
         currency: inspectCurrency,
+        suppressRetailPriceVerdict: suppressRetailPriceAudit,
       });
       await navigator.clipboard.writeText(md);
       setCopiedMd(true);
@@ -2054,8 +2180,11 @@ export default function DeepInspectWorkspace({
             {/* Left 8 Columns: Price Verdict, Master Product & Cross-Merchant Offers */}
             <div className="col-lg-8 d-flex flex-column gap-4">
               {/* 1. Price & Fake Discount Verdict Card */}
-              {(matchedOffer || priceHistory) && (
-                <Card className="p-4 shadow-sm">
+              {showPriceVerdictCard && (
+                <Card
+                  className="p-4 shadow-sm"
+                  data-testid="inspect-price-verdict-card"
+                >
                   <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
                     <h2 className="h5 fw-bold text-dark d-flex align-items-center mb-0 gap-2">
                       <BsGraphDownArrow
@@ -2517,6 +2646,7 @@ export default function DeepInspectWorkspace({
 
                     <div className="d-flex flex-wrap gap-2">
                       <CompareQuickToggle
+                        includeWatchlist={!isOrganization}
                         item={{
                           slug: master.slug,
                           name: formatProductDisplayTitle(master, locale, {
@@ -2532,7 +2662,7 @@ export default function DeepInspectWorkspace({
                           min_price: watchableMinPriceVnd,
                         }}
                       />
-                      {watchableMinPriceVnd > 0 && (
+                      {!isOrganization && watchableMinPriceVnd > 0 && (
                         <PriceWatchButton
                           slug={master.slug}
                           name={formatProductDisplayTitle(master, locale, {
@@ -2602,7 +2732,9 @@ export default function DeepInspectWorkspace({
                         size="sm"
                         emptyLabel={`${t('expertLabel')} ${t('expertNoScore')}`}
                       />
-                      <RadarBadge signal={radarSignal} />
+                      {!suppressRetailPriceAudit && (
+                        <RadarBadge signal={radarSignal} />
+                      )}
                     </div>
                     <Button variant="primary" size="sm" wrap asChild>
                       <Link href={productHref}>
@@ -2615,141 +2747,143 @@ export default function DeepInspectWorkspace({
               )}
 
               {/* 3. Cross-Merchant Offers Table */}
-              {result.allOffers && result.allOffers.length > 0 && (
-                <Card className="p-4 shadow-sm">
-                  <h3 className="h5 fw-bold text-dark mb-3">
-                    {t('offersTableTitle')} ({result.allOffers.length})
-                  </h3>
-                  <div className="table-responsive">
-                    <table className="mb-0 table align-middle">
-                      <thead className="table-light">
-                        <tr>
-                          <th>{t('colMerchant')}</th>
-                          <th>{t('colListingTitle')}</th>
-                          <th>{t('colCurrentPrice')}</th>
-                          <th>{t('colOriginalPrice')}</th>
-                          <th>{t('colAction')}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {listedOffers.map((offer) => (
-                          <tr key={offer.id}>
-                            <td>
-                              <div className="fw-semibold text-dark">
-                                {offer.merchant?.name ? (
-                                  <ContentText
-                                    text={offer.merchant.name}
-                                    locale={locale}
-                                  />
-                                ) : (
-                                  t('unknownShop')
-                                )}
-                              </div>
-                              <Badge
-                                variant="secondary"
-                                className="text-uppercase"
-                              >
-                                {resolveInspectOfferPlatform(offer)}
-                              </Badge>
-                            </td>
-                            <td
-                              className="small text-muted"
-                              lang={contentLang(offer.title, locale)}
-                            >
-                              {offer.title}
-                            </td>
-                            <td
-                              className={`fw-bold ${
-                                sanitizeInspectPriceVnd(
-                                  offer.price_current,
-                                  offer.currency ?? inspectCurrency
-                                ) > 0
-                                  ? 'text-danger'
-                                  : 'text-muted'
-                              }`}
-                            >
-                              {formatInspectPriceVndOrDash(
-                                offer.price_current,
-                                locale,
-                                offer.currency ?? inspectCurrency
-                              )}
-                              {isInspectOfferBait(
-                                offer,
-                                implausibleOfferIds,
-                                plausibilityOffers,
-                                inspectOfferFloorVnd,
-                                offer.currency ?? inspectCurrency
-                              ) && (
-                                <div className="mt-1">
-                                  <Badge
-                                    variant="warning"
-                                    className="text-wrap mw-100 text-start"
-                                    data-testid="inspect-offer-implausibly-low"
-                                    title={t('implausiblyLowTitle')}
-                                  >
-                                    {t('implausiblyLowBadge')}
-                                  </Badge>
-                                </div>
-                              )}
-                              {isOfferUnavailable(offer) && (
-                                <div className="mt-1">
-                                  <Badge
-                                    variant="secondary"
-                                    className="text-wrap mw-100 text-start"
-                                    data-testid="inspect-offer-unavailable"
-                                    title={tOffers('offersUnavailableTitle')}
-                                  >
-                                    {offer.availability === 'discontinued'
-                                      ? tOffers('offersDiscontinuedBadge')
-                                      : tOffers('offersUnavailableBadge')}
-                                  </Badge>
-                                </div>
-                              )}
-                            </td>
-                            <td
-                              className={`small text-muted ${
-                                sanitizeInspectOriginalPriceVnd(
-                                  offer.price_original,
-                                  offer.price_current,
-                                  offer.currency ?? inspectCurrency
-                                ) > 0
-                                  ? 'text-decoration-line-through'
-                                  : ''
-                              }`}
-                            >
-                              {formatInspectPriceVndOrDash(
-                                sanitizeInspectOriginalPriceVnd(
-                                  offer.price_original,
-                                  offer.price_current,
-                                  offer.currency ?? inspectCurrency
-                                ),
-                                locale,
-                                offer.currency ?? inspectCurrency
-                              )}
-                            </td>
-                            <td>
-                              {offer.merchant?.id && (
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  wrap
-                                  asChild
-                                >
-                                  <Link
-                                    href={`/merchants/${offer.merchant.id}`}
-                                  >
-                                    {t('auditShopBtn')}
-                                  </Link>
-                                </Button>
-                              )}
-                            </td>
+              {!isOrganization &&
+                result.allOffers &&
+                result.allOffers.length > 0 && (
+                  <Card className="p-4 shadow-sm">
+                    <h3 className="h5 fw-bold text-dark mb-3">
+                      {t('offersTableTitle')} ({result.allOffers.length})
+                    </h3>
+                    <div className="table-responsive">
+                      <table className="mb-0 table align-middle">
+                        <thead className="table-light">
+                          <tr>
+                            <th>{t('colMerchant')}</th>
+                            <th>{t('colListingTitle')}</th>
+                            <th>{t('colCurrentPrice')}</th>
+                            <th>{t('colOriginalPrice')}</th>
+                            <th>{t('colAction')}</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </Card>
-              )}
+                        </thead>
+                        <tbody>
+                          {listedOffers.map((offer) => (
+                            <tr key={offer.id}>
+                              <td>
+                                <div className="fw-semibold text-dark">
+                                  {offer.merchant?.name ? (
+                                    <ContentText
+                                      text={offer.merchant.name}
+                                      locale={locale}
+                                    />
+                                  ) : (
+                                    t('unknownShop')
+                                  )}
+                                </div>
+                                <Badge
+                                  variant="secondary"
+                                  className="text-uppercase"
+                                >
+                                  {resolveInspectOfferPlatform(offer)}
+                                </Badge>
+                              </td>
+                              <td
+                                className="small text-muted"
+                                lang={contentLang(offer.title, locale)}
+                              >
+                                {offer.title}
+                              </td>
+                              <td
+                                className={`fw-bold ${
+                                  sanitizeInspectPriceVnd(
+                                    offer.price_current,
+                                    offer.currency ?? inspectCurrency
+                                  ) > 0
+                                    ? 'text-danger'
+                                    : 'text-muted'
+                                }`}
+                              >
+                                {formatInspectPriceVndOrDash(
+                                  offer.price_current,
+                                  locale,
+                                  offer.currency ?? inspectCurrency
+                                )}
+                                {isInspectOfferBait(
+                                  offer,
+                                  implausibleOfferIds,
+                                  plausibilityOffers,
+                                  inspectOfferFloorVnd,
+                                  offer.currency ?? inspectCurrency
+                                ) && (
+                                  <div className="mt-1">
+                                    <Badge
+                                      variant="warning"
+                                      className="text-wrap mw-100 text-start"
+                                      data-testid="inspect-offer-implausibly-low"
+                                      title={t('implausiblyLowTitle')}
+                                    >
+                                      {t('implausiblyLowBadge')}
+                                    </Badge>
+                                  </div>
+                                )}
+                                {isOfferUnavailable(offer) && (
+                                  <div className="mt-1">
+                                    <Badge
+                                      variant="secondary"
+                                      className="text-wrap mw-100 text-start"
+                                      data-testid="inspect-offer-unavailable"
+                                      title={tOffers('offersUnavailableTitle')}
+                                    >
+                                      {offer.availability === 'discontinued'
+                                        ? tOffers('offersDiscontinuedBadge')
+                                        : tOffers('offersUnavailableBadge')}
+                                    </Badge>
+                                  </div>
+                                )}
+                              </td>
+                              <td
+                                className={`small text-muted ${
+                                  sanitizeInspectOriginalPriceVnd(
+                                    offer.price_original,
+                                    offer.price_current,
+                                    offer.currency ?? inspectCurrency
+                                  ) > 0
+                                    ? 'text-decoration-line-through'
+                                    : ''
+                                }`}
+                              >
+                                {formatInspectPriceVndOrDash(
+                                  sanitizeInspectOriginalPriceVnd(
+                                    offer.price_original,
+                                    offer.price_current,
+                                    offer.currency ?? inspectCurrency
+                                  ),
+                                  locale,
+                                  offer.currency ?? inspectCurrency
+                                )}
+                              </td>
+                              <td>
+                                {offer.merchant?.id && (
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    wrap
+                                    asChild
+                                  >
+                                    <Link
+                                      href={`/merchants/${offer.merchant.id}`}
+                                    >
+                                      {t('auditShopBtn')}
+                                    </Link>
+                                  </Button>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </Card>
+                )}
             </div>
 
             {/* Right 4 Columns: Merchant Dual Risk Profile & AI Review Taxonomy */}
