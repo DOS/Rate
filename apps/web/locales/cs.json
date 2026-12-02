@@ -2926,6 +2926,8 @@
       "emptySyncingTitle": "Kategorie \"{title}\" čeká na synchronizaci normalizovaných dat",
       "emptyMatchingTitle": "Žádné produkty neodpovídají aktuálním filtrům",
       "emptySyncingDesc": "Standardizovaná šablona parametrů pro {title} ({brands}) je připravena. Zatímco systém sbírá další modely, prozkoumejte Chytré telefony nebo Srovnávací matici.",
+      "emptySyncingDescNoBrands": "Standardizovaná šablona parametrů pro {title} je připravena. Zatímco systém sbírá data pro tuto kategorii, prohlédněte si žebříčky kategorií, které už data mají.",
+      "browseLeaderboardBtn": "Prohlédnout žebříčky kategorií →",
       "emptyMatchingDesc": "Zkuste rozšířit cenové rozpětí nebo uvolnit kritéria filtrů pro zobrazení dalších položek.",
       "resetFiltersBtn": "Obnovit filtry",
       "browseSmartphonesBtn": "Prohlédnout dostupné telefony →",

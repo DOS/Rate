@@ -1483,10 +1483,14 @@ export async function CategoryCatalogContent({
                     </h3>
                     <p className="text-muted mb-3">
                       {facets.totalUnfiltered === 0
-                        ? t('page.emptySyncingDesc', {
-                            title: schema.categoryTitle,
-                            brands: schema.defaultBrands.join(', '),
-                          })
+                        ? schema.defaultBrands.length > 0
+                          ? t('page.emptySyncingDesc', {
+                              title: schema.categoryTitle,
+                              brands: schema.defaultBrands.join(', '),
+                            })
+                          : t('page.emptySyncingDescNoBrands', {
+                              title: schema.categoryTitle,
+                            })
                         : t('page.emptyMatchingDesc')}
                     </p>
                     <div className="d-flex justify-content-center flex-wrap gap-2">
@@ -1497,12 +1501,20 @@ export async function CategoryCatalogContent({
                           </Link>
                         </Button>
                       )}
-                      {categorySlug !== 'smartphones' && (
+                      {facets.totalUnfiltered === 0 ? (
                         <Button variant="primary" size="sm" wrap asChild>
-                          <Link href="/smartphones">
-                            {t('page.browseSmartphonesBtn')}
+                          <Link href="/leaderboard">
+                            {t('page.browseLeaderboardBtn')}
                           </Link>
                         </Button>
+                      ) : (
+                        categorySlug !== 'smartphones' && (
+                          <Button variant="primary" size="sm" wrap asChild>
+                            <Link href="/smartphones">
+                              {t('page.browseSmartphonesBtn')}
+                            </Link>
+                          </Button>
+                        )
                       )}
                       <Button variant="outline" size="sm" wrap asChild>
                         <Link href="/merchants">
