@@ -2,7 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
-import { BsChevronDown, BsChevronUp, BsPhone } from 'react-icons/bs';
+import { BsChevronDown, BsChevronUp } from 'react-icons/bs';
+import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
+import ProductImage from '@/components/elementary/ProductImage';
 import { Link } from '@/lib/navigation';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -262,26 +264,23 @@ export default function CompareTrayBar({ initialItems }: CompareTrayBarProps) {
                       className="rounded-2 d-none d-sm-flex align-items-center justify-content-center flex-shrink-0 bg-white"
                       style={{ width: '40px', height: '40px', padding: '3px' }}
                     >
-                      {item.thumbnail ? (
-                        <img
-                          loading="lazy"
-                          decoding="async"
-                          src={item.thumbnail}
-                          alt={item.name}
-                          style={{
-                            maxWidth: '100%',
-                            maxHeight: '100%',
-                            objectFit: 'contain',
-                          }}
-                        />
-                      ) : (
-                        <span
-                          className="text-muted"
-                          style={{ fontSize: '0.8125rem' }}
-                        >
-                          <BsPhone aria-hidden="true" />
-                        </span>
-                      )}
+                      <ProductImage
+                        loading="lazy"
+                        decoding="async"
+                        src={item.thumbnail}
+                        alt={item.name}
+                        style={{
+                          maxWidth: '100%',
+                          maxHeight: '100%',
+                          objectFit: 'contain',
+                        }}
+                        fallback={
+                          <ImagePlaceholder
+                            category={item.categoryPath}
+                            size="fill"
+                          />
+                        }
+                      />
                     </div>
                     <div className="flex-grow-1 overflow-hidden">
                       <div
