@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  CustomFieldsSchema,
   KeySpecsSchema,
   ProductSpecificationsSchema,
   SUPPORTED_SERVICE_PLATFORMS,
@@ -29,6 +30,7 @@ import {
   WAVE_E6_PRODUCT_CATEGORY_SLUGS,
   WAVE_E6_SERVICE_CATEGORY_SLUGS,
   detectCategorySlug,
+  extractServiceCustomFields,
   isAccessoryTitle,
 } from '../product-normalizer.js';
 import { categoryNeedsAiSpecs, specificationsCompleteForCategory } from '../ai-enrich-guards.js';
@@ -997,5 +999,130 @@ describe('Wave E6 normalization, publish gates, and shipping review guards', () 
       })
     );
     assert.equal(canonKit.model_key, 'canon:eos-r50-kit-rf-s-18-45mm:unknown');
+  });
+
+  it('extracts vps-hosting custom_fields, enforces schema/precedence, and runs ReDoS-safe in linear time', () => {
+    const vpsCases: Array<[string, Record<string, string | number | boolean>]> = [
+      [
+        'Cloud VPS NVMe Nhân Hòa 2 vCPU 4GB RAM 80GB NVMe KVM Unlimited bandwidth',
+        {
+          vcpu: 2,
+          ram_gb: 4,
+          storage_gb: 80,
+          storage_type: 'NVMe',
+          virtualization: 'KVM',
+          bandwidth: 'unlimited',
+        },
+      ],
+      [
+        'Cloud Server BKNS 4 Core 8 GB RAM 1TB SSD VMware 10TB bandwidth',
+        {
+          vcpu: 4,
+          ram_gb: 8,
+          storage_gb: 1024,
+          storage_type: 'SSD',
+          virtualization: 'VMware',
+          bandwidth_tb: 10,
+        },
+      ],
+      [
+        'Thuê VPS Việt Nam HOSTVN OpenVZ 4GB 60GB HDD Unmetered',
+        {
+          ram_gb: 4,
+          storage_gb: 60,
+          storage_type: 'HDD',
+          virtualization: 'OpenVZ',
+          bandwidth: 'unmetered',
+        },
+      ],
+      [
+        'VPS LXC 2 vCPU 4GB 120GB SSD băng thông 5TB',
+        {
+          vcpu: 2,
+          ram_gb: 4,
+          storage_gb: 120,
+          storage_type: 'SSD',
+          virtualization: 'LXC',
+          bandwidth_tb: 5,
+        },
+      ],
+      [
+        'Gói Web Hosting SSD P.A Việt Nam Pro 10GB',
+        {
+          storage_type: 'SSD',
+          storage_gb: 10,
+        },
+      ],
+    ];
+    for (const [title, expected] of vpsCases) {
+      assert.deepEqual(extractServiceCustomFields('vps-hosting', title), expected, title);
+      assert.equal(CustomFieldsSchema.safeParse(expected).success, true, title);
+    }
+
+    // Hosting Unlimited Domains must not falsely populate network bandwidth.
+    assert.deepEqual(
+      extractServiceCustomFields('vps-hosting', 'Web Hosting Unlimited Domains 20GB SSD'),
+      {
+        storage_gb: 20,
+        storage_type: 'SSD',
+      }
+    );
+
+    // Caller metadata.custom_fields always win over title extraction.
+    const vpsMerged = normalizer.normalize(
+      makeListing({
+        platform: 'nhanhoa',
+        categorySlug: 'vps-hosting',
+        title: 'Cloud VPS NVMe Nhân Hòa 2 vCPU 4GB RAM 80GB NVMe KVM',
+        priceMin: 220_000,
+        priceMax: 220_000,
+        metadata: {
+          custom_fields: {
+            vcpu: 4,
+            datacenter_location: 'Hà Nội',
+          },
+        },
+      })
+    );
+    assert.deepEqual(vpsMerged.specifications.custom_fields, {
+      vcpu: 4,
+      datacenter_location: 'Hà Nội',
+      storage_type: 'NVMe',
+      virtualization: 'KVM',
+      ram_gb: 4,
+      storage_gb: 80,
+    });
+    assert.equal(
+      CustomFieldsSchema.safeParse(vpsMerged.specifications.custom_fields).success,
+      true
+    );
+    assert.equal(ProductSpecificationsSchema.safeParse(vpsMerged.specifications).success, true);
+
+    // Linear-time ReDoS guard across all 4 service extractors.
+    const adversarialPayloads = [
+      ' '.repeat(5000),
+      '0'.repeat(5000),
+      `phí thường niên ${' '.repeat(5000)}!`,
+      `hoàn tiền ${' '.repeat(5000)}%`,
+      `lãi suất ${' '.repeat(5000)}%`,
+      `băng thông ${' '.repeat(5000)}TB`,
+      `data ${' '.repeat(5000)}GB/ngày`,
+    ];
+    const start = performance.now();
+    for (const payload of adversarialPayloads) {
+      for (const slug of [
+        'credit-cards',
+        'bank-savings',
+        'vps-hosting',
+        'internet-telecom',
+      ] as const) {
+        extractServiceCustomFields(slug, payload);
+      }
+    }
+    const elapsedMs = performance.now() - start;
+    assert.ok(
+      elapsedMs < 50,
+      `Expected linear extractServiceCustomFields runtime (<50ms), got ${elapsedMs.toFixed(2)}ms`
+    );
   });
 });

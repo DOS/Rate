@@ -23,6 +23,7 @@ import {
   crawledPublishBlockers,
   type CrawledMasterRow,
 } from '../jobs/publish-masters.js';
+import { CustomFieldsSchema } from '@repo/shared-data';
 import {
   CANONICAL_CATEGORY_SLUGS,
   PLACE_CATEGORY_SLUGS,
@@ -34,6 +35,7 @@ import {
   WAVE_E5_PLACE_CATEGORY_SLUGS,
   WAVE_E5_SERVICE_CATEGORY_SLUGS,
   detectCategorySlug,
+  extractServiceCustomFields,
   isAccessoryTitle,
 } from '../product-normalizer.js';
 import {
@@ -967,6 +969,137 @@ describe('Wave E5 Phase 2 (spas-aesthetics, english-centers, credit-cards) readi
         entityType: 'place',
         categorySlug: 'restaurants',
       }),
+      true
+    );
+  });
+
+  it('extracts credit-cards custom_fields with canonical casing, VND bounds, cashback guards, and caller precedence', () => {
+    const cardCases: Array<[string, Record<string, string | number | boolean>]> = [
+      [
+        'Thẻ tín dụng Vietcombank Visa Signature miễn phí thường niên hoàn tiền 5%',
+        {
+          card_network: 'Visa',
+          card_tier: 'Signature',
+          annual_fee_vnd: 0,
+          cashback_rate_pct: 5,
+        },
+      ],
+      [
+        'Thẻ tín dụng VPBank Mastercard Platinum phí thường niên 499k hoàn tiền 1.5%',
+        {
+          card_network: 'Mastercard',
+          card_tier: 'Platinum',
+          annual_fee_vnd: 499_000,
+          cashback_rate_pct: 1.5,
+        },
+      ],
+      [
+        'Thẻ tín dụng ACB Visa Infinite phí thường niên 1.2 triệu cashback 2%',
+        {
+          card_network: 'Visa',
+          card_tier: 'Infinite',
+          annual_fee_vnd: 1_200_000,
+          cashback_rate_pct: 2,
+        },
+      ],
+      [
+        'Thẻ tín dụng Sacombank JCB Gold phí thường niên 990.000đ',
+        {
+          card_network: 'JCB',
+          card_tier: 'Gold',
+          annual_fee_vnd: 990_000,
+        },
+      ],
+      [
+        'Thẻ tín dụng HSBC American Express Titanium phí thường niên 0đ',
+        {
+          card_network: 'Amex',
+          card_tier: 'Titanium',
+          annual_fee_vnd: 0,
+        },
+      ],
+      [
+        'Thẻ tín dụng TPBank NAPAS Classic no annual fee 3% cashback',
+        {
+          card_network: 'NAPAS',
+          card_tier: 'Classic',
+          annual_fee_vnd: 0,
+          cashback_rate_pct: 3,
+        },
+      ],
+      [
+        'Thẻ tín dụng Standard Chartered World Mastercard annual fee 1,500,000 VND',
+        {
+          card_network: 'Mastercard',
+          card_tier: 'World',
+          annual_fee_vnd: 1_500_000,
+        },
+      ],
+    ];
+    for (const [title, expected] of cardCases) {
+      assert.deepEqual(extractServiceCustomFields('credit-cards', title), expected, title);
+      assert.deepEqual(
+        extractServiceCustomFields('credit-cards', title.normalize('NFD')),
+        expected,
+        `${title} (NFD)`
+      );
+      assert.equal(CustomFieldsSchema.safeParse(expected).success, true, title);
+    }
+
+    // False-positive guards: promo cash, first-year-only waiver, 0% installment, >50% cashback, >50M fee.
+    assert.deepEqual(
+      extractServiceCustomFields(
+        'credit-cards',
+        'Thẻ tín dụng Standard Chartered hoàn tiền 500k trả góp 0% miễn phí thường niên năm đầu'
+      ),
+      {}
+    );
+    assert.deepEqual(
+      extractServiceCustomFields(
+        'credit-cards',
+        'Thẻ tín dụng VPBank phí thường niên 999 triệu hoàn tiền 80%'
+      ),
+      {}
+    );
+
+    // Explicit annual fee overrides first-year-only waiver phrasing in same title.
+    assert.deepEqual(
+      extractServiceCustomFields(
+        'credit-cards',
+        'Thẻ tín dụng VPBank Visa Platinum miễn phí thường niên năm đầu, phí thường niên 499k'
+      ),
+      {
+        card_network: 'Visa',
+        card_tier: 'Platinum',
+        annual_fee_vnd: 499_000,
+      }
+    );
+
+    // Normalizer precedence: caller metadata.custom_fields overrides extracted keys and preserves extras.
+    const normalizedCard = normalizer.normalize(
+      createPlace({
+        platform: 'vpbank',
+        categorySlug: 'credit-cards',
+        title: 'Thẻ tín dụng VPBank Visa Platinum phí thường niên 499k hoàn tiền 5%',
+        priceMin: 499_000,
+        priceMax: 499_000,
+        metadata: {
+          custom_fields: {
+            annual_fee_vnd: 0,
+            cashback_cap_vnd: 600_000,
+          },
+        },
+      })
+    );
+    assert.deepEqual(normalizedCard.specifications.custom_fields, {
+      annual_fee_vnd: 0,
+      cashback_cap_vnd: 600_000,
+      card_network: 'Visa',
+      card_tier: 'Platinum',
+      cashback_rate_pct: 5,
+    });
+    assert.equal(
+      CustomFieldsSchema.safeParse(normalizedCard.specifications.custom_fields).success,
       true
     );
   });
