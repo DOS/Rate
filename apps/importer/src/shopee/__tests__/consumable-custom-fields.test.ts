@@ -109,10 +109,25 @@ describe('extractConsumableCustomFields (DOS/Rate#2261)', () => {
       assert.equal(CustomFieldsSchema.safeParse(expected).success, true, title);
     }
 
-    // Compound words like "Mỹ phẩm" and "giải pháp" must not falsely extract USA or France.
+    // Compound words like "Mỹ phẩm" / "giải pháp" and English "My" must not falsely extract USA or France.
     assert.deepEqual(
       extractConsumableCustomFields('cosmetics', 'Mỹ phẩm chính hãng giải pháp chăm sóc da'),
       {}
+    );
+    assert.deepEqual(extractConsumableCustomFields('cosmetics', 'Mặt nạ My Beauty Diary 23ml'), {
+      product_form: 'mask',
+      volume_ml_g: '23ml',
+    });
+    assert.deepEqual(
+      extractConsumableCustomFields(
+        'cosmetics',
+        'Oh My Skin Serum Niacinamide 10% + Zinc PCA 1% 30ml'
+      ),
+      {
+        product_form: 'serum',
+        volume_ml_g: '30ml',
+        active_ingredients: 'Niacinamide, Zinc PCA',
+      }
     );
   });
 
@@ -203,13 +218,24 @@ describe('extractConsumableCustomFields (DOS/Rate#2261)', () => {
       assert.equal(CustomFieldsSchema.safeParse(expected).success, true, title);
     }
 
-    // Non-diaper items with "miếng" or warranty/expiry months must not extract diaper_count or age_range_months.
+    // Non-diaper items with "miếng" or warranty/expiry months must not extract diaper_count or age_range_months,
+    // and unaccented "ta" ("gà ta") or English "My" ("My Baby") must not trigger diaper or USA.
     assert.deepEqual(
       extractConsumableCustomFields('mother-baby', 'Bánh ăn dặm Pigeon 12 miếng HSD 12 tháng'),
       {
         product_type: 'baby_food',
       }
     );
+    assert.deepEqual(
+      extractConsumableCustomFields('mother-baby', 'Bột ăn dặm HiPP vị gà ta cà rốt 250g'),
+      {
+        product_type: 'baby_food',
+        weight_or_size: '250g',
+      }
+    );
+    assert.deepEqual(extractConsumableCustomFields('mother-baby', 'My Baby Lotion 200ml'), {
+      weight_or_size: '200ml',
+    });
   });
 
   it('extracts deterministic supplements custom_fields and never fabricates is_otc_safe', () => {
@@ -283,6 +309,24 @@ describe('extractConsumableCustomFields (DOS/Rate#2261)', () => {
         'Viên uống không kê đơn OTC Pharmaton Energy hộp 30 viên'
       ),
       {}
+    );
+
+    // Unaccented "kem" must not match "kẽm" (Zinc), and /lần must stay /lần rather than becoming /ngày.
+    assert.deepEqual(
+      extractConsumableCustomFields(
+        'supplements',
+        'Viên uống Kẽm Blackmores 2 viên/lần, ngày 2 lần'
+      ),
+      {
+        serving_size: '2 viên/lần',
+        key_actives: 'Zinc',
+      }
+    );
+    assert.deepEqual(
+      extractConsumableCustomFields('supplements', 'Viên uống Vitamin E + kem dưỡng da'),
+      {
+        key_actives: 'Vitamin E',
+      }
     );
   });
 

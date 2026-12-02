@@ -5079,7 +5079,7 @@ function extractConsumableOriginCountry(title: string): string | undefined {
     }
   }
 
-  for (const m of title.matchAll(/(?<![\p{L}\d])M[yỹ](?![\p{L}\d])/gu)) {
+  for (const m of title.matchAll(/(?<![\p{L}\d])M[ỹĩ](?![\p{L}\d])/gu)) {
     const start = m.index ?? 0;
     const end = start + m[0].length;
     const prefix = title.slice(Math.max(0, start - 16), start);
@@ -5260,7 +5260,7 @@ const COSMETICS_ACTIVE_INGREDIENT_RULES: ReadonlyArray<readonly [RegExp, string]
     'Centella Asiatica',
   ],
   [/(?<![\p{L}\d])zinc\s{1,2}pca(?![\p{L}\d])/iu, 'Zinc PCA'],
-  [/(?<![\p{L}\d])zinc(?![\p{L}\d])/iu, 'Zinc'],
+  [/(?<![\p{L}\d])zinc(?!\s{1,2}pca(?![\p{L}\d]))(?![\p{L}\d])/iu, 'Zinc'],
   [/(?<![\p{L}\d])benzoyl\s{1,2}peroxide(?![\p{L}\d])/iu, 'Benzoyl Peroxide'],
   [/(?<![\p{L}\d])(?:tea\s{1,2}tree|tr[aà]m\s{1,2}tr[aà])(?![\p{L}\d])/iu, 'Tea Tree'],
   [/(?<![\p{L}\d])collagen(?![\p{L}\d])/iu, 'Collagen'],
@@ -5332,7 +5332,7 @@ const MOTHER_BABY_PRODUCT_TYPE_RULES: ReadonlyArray<readonly [RegExp, string]> =
     'formula_milk',
   ],
   [
-    /(?<![\p{L}\d])(?:t[aã]\s{1,2}d[aá]n|t[aã]\s{1,2}qu[aầ]n|b[iỉ]m\s{1,2}d[aá]n|b[iỉ]m\s{1,2}qu[aầ]n|t[aã]\s{1,2}b[iỉ]m|mi[eế]ng\s{1,2}l[oó]t\s{1,2}s[oơ]\s{1,2}sinh|t[aã]\s{1,2}l[oó]t|b[iỉ]m|t[aã]|diapers?|nappies|nappy)(?![\p{L}\d])/iu,
+    /(?<![\p{L}\d])(?:t[aã]\s{1,2}d[aá]n|t[aã]\s{1,2}qu[aầ]n|b[iỉ]m\s{1,2}d[aá]n|b[iỉ]m\s{1,2}qu[aầ]n|t[aã]\s{1,2}b[iỉ]m|mi[eế]ng\s{1,2}l[oó]t\s{1,2}s[oơ]\s{1,2}sinh|t[aã]\s{1,2}l[oó]t|b[iỉ]m|tã|diapers?|nappies|nappy)(?![\p{L}\d])/iu,
     'diaper',
   ],
   [
@@ -5565,7 +5565,7 @@ const SUPPLEMENTS_KEY_ACTIVE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   ],
   [/(?<![\p{L}\d])(?:canxi|calcium)(?![\p{L}\d])/iu, 'Calcium'],
   [/(?<![\p{L}\d])(?:s[aắ]t|iron)(?![\p{L}\d])/iu, 'Iron'],
-  [/(?<![\p{L}\d])(?:k[eẽ]m|zinc)(?![\p{L}\d])/iu, 'Zinc'],
+  [/(?<![\p{L}\d])(?:kẽm|zinc)(?![\p{L}\d])/iu, 'Zinc'],
   [/(?<![\p{L}\d])(?:magie|magnesium)(?![\p{L}\d])/iu, 'Magnesium'],
   [/(?<![\p{L}\d])glucosamine(?![\p{L}\d])/iu, 'Glucosamine'],
   [/(?<![\p{L}\d])chondroitin(?![\p{L}\d])/iu, 'Chondroitin'],
@@ -5634,13 +5634,13 @@ const SUPPLEMENTS_TARGET_BENEFIT_RULES: ReadonlyArray<readonly [RegExp, string]>
 ];
 
 function extractSupplementsServingSize(title: string): string | undefined {
-  const rateMatch = title.match(
-    /(?<![\p{L}\d])(\d{1,2})\s{0,2}(vi[eê]n|gi[oọ]t|g[oó]i|[oố]ng|ml|mu[oỗ]ng|th[iì]a|nh[aá]t|capsules?|tablets?|softgels?|gummies|drops?|scoops?)\s{0,2}(?:\/\s{0,2}(?:ng[aà]y|l[aầ]n|day)|(?:m[oỗ]i|per)\s{1,2}(?:ng[aà]y|day)|daily)(?![\p{L}\d])/iu
+  const dailyRateMatch = title.match(
+    /(?<![\p{L}\d])(\d{1,2})\s{0,2}(vi[eê]n|gi[oọ]t|g[oó]i|[oố]ng|ml|mu[oỗ]ng|th[iì]a|nh[aá]t|capsules?|tablets?|softgels?|gummies|drops?|scoops?)\s{0,2}(?:\/\s{0,2}(?:ng[aà]y|day)|(?:m[oỗ]i|per)\s{1,2}(?:ng[aà]y|day)|daily)(?![\p{L}\d])/iu
   );
-  if (rateMatch?.[1] && rateMatch[2]) {
-    const n = Number.parseInt(rateMatch[1], 10);
+  if (dailyRateMatch?.[1] && dailyRateMatch[2]) {
+    const n = Number.parseInt(dailyRateMatch[1], 10);
     if (Number.isInteger(n) && n >= 1 && n <= 20) {
-      const unitLower = rateMatch[2].toLowerCase();
+      const unitLower = dailyRateMatch[2].toLowerCase();
       const isEnglish = /^(?:capsules?|tablets?|softgels?|gummies|drops?|scoops?)$/.test(unitLower);
       return isEnglish ? `${n} ${unitLower} daily` : `${n} ${unitLower}/ngày`;
     }
@@ -5655,6 +5655,17 @@ function extractSupplementsServingSize(title: string): string | undefined {
       const unitLower = prefixMatch[2].toLowerCase();
       const isEnglish = /^(?:capsules?|tablets?|softgels?|gummies|drops?|scoops?)$/.test(unitLower);
       return isEnglish ? `${n} ${unitLower} daily` : `${n} ${unitLower}/ngày`;
+    }
+  }
+
+  const perDoseMatch = title.match(
+    /(?<![\p{L}\d])(\d{1,2})\s{0,2}(vi[eê]n|gi[oọ]t|g[oó]i|[oố]ng|ml|mu[oỗ]ng|th[iì]a|nh[aá]t|capsules?|tablets?|softgels?|gummies|drops?|scoops?)\s{0,2}\/\s{0,2}(?:l[aầ]n|dose)(?![\p{L}\d])/iu
+  );
+  if (perDoseMatch?.[1] && perDoseMatch[2]) {
+    const n = Number.parseInt(perDoseMatch[1], 10);
+    if (Number.isInteger(n) && n >= 1 && n <= 20) {
+      const unitLower = perDoseMatch[2].toLowerCase();
+      return `${n} ${unitLower}/lần`;
     }
   }
 
