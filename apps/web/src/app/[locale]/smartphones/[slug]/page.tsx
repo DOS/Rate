@@ -2623,8 +2623,6 @@ export async function ProductDetailView({
                   const priceDelta = peerPriceDelta(peerPrice, currentMinPrice);
                   const peerThumb = productImageUrl(peer);
                   const peerRating = resolveCompareEffectiveUserRating(peer);
-                  const peerScore10 = peerRating * 2;
-                  const currentScore10 = displayUserRating * 2;
                   const isVndCompetitor =
                     effectiveCurrency === 'VND' &&
                     !isNonRetailEntity &&
@@ -2632,17 +2630,18 @@ export async function ProductDetailView({
                     !isWaveE3CategorySlug(categorySlug) &&
                     !isPlaceCategorySlug(categorySlug) &&
                     !isOrganizationCategorySlug(categorySlug);
-                  const peerCostPerPoint =
-                    isVndCompetitor && peerScore10 > 0 && peerPrice > 0
-                      ? Math.round(peerPrice / peerScore10)
+                  // Per star: the page shows stars, never the 0-10 value.
+                  const peerCostPerStar =
+                    isVndCompetitor && peerRating > 0 && peerPrice > 0
+                      ? Math.round(peerPrice / peerRating)
                       : 0;
-                  const currentCostPerPoint =
-                    isVndCompetitor && currentScore10 > 0
-                      ? Math.round(currentMinPrice / currentScore10)
+                  const currentCostPerStar =
+                    isVndCompetitor && displayUserRating > 0
+                      ? Math.round(currentMinPrice / displayUserRating)
                       : 0;
-                  const costPerPointDelta =
-                    peerCostPerPoint > 0 && currentCostPerPoint > 0
-                      ? peerCostPerPoint - currentCostPerPoint
+                  const costPerStarDelta =
+                    peerCostPerStar > 0 && currentCostPerStar > 0
+                      ? peerCostPerStar - currentCostPerStar
                       : 0;
 
                   const peerDisplayName = formatProductDisplayTitle(
@@ -2834,12 +2833,12 @@ export async function ProductDetailView({
                                 </Badge>
                               )}
                             </div>
-                            {peerCostPerPoint > 0 && (
+                            {peerCostPerStar > 0 && (
                               <div className="text-muted small rate-tabular mt-1">
-                                {t('costPerPointUnit', {
-                                  cost: formatNumber(peerCostPerPoint, locale),
+                                {t('costPerStarUnit', {
+                                  cost: formatNumber(peerCostPerStar, locale),
                                 })}
-                                {costPerPointDelta < 0 && (
+                                {costPerStarDelta < 0 && (
                                   <span className="text-success fw-semibold ms-1">
                                     {t('betterValueTag')}
                                   </span>

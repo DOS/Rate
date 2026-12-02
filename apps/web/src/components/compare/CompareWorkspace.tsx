@@ -85,7 +85,6 @@ import {
   resolveCompareEffectiveUserRating,
   resolveCompareExpertRating5,
   resolveCompareExpertRating5Shown,
-  resolveCompareExpertRating10,
   resolveCompareMemoryScore,
   resolveCompareRamGb,
   resolveCompareStorageGb,
@@ -163,6 +162,7 @@ import {
   displayedScore5,
   formatRatingValue,
   formatScoreFixed,
+  formatStarsText,
   roundScore,
 } from '@/lib/rating-display';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
@@ -4195,7 +4195,7 @@ export default function CompareWorkspace({
                     {customCompareWinner.isTie
                       ? t('customWinnerTie', {
                           preset: activeComparePresetTitle,
-                          score: formatRatingValue(
+                          score: formatStarsText(
                             customCompareWinner.leadScore5,
                             locale,
                             2
@@ -4206,12 +4206,12 @@ export default function CompareWorkspace({
                         ? t('customWinnerSummary', {
                             preset: activeComparePresetTitle,
                             winner: customCompareWinner.leadProduct.name,
-                            score: formatRatingValue(
+                            score: formatStarsText(
                               customCompareWinner.leadScore5,
                               locale,
                               2
                             ),
-                            delta: formatRatingValue(
+                            delta: formatStarsText(
                               customCompareWinner.delta5,
                               locale,
                               2
@@ -4220,7 +4220,7 @@ export default function CompareWorkspace({
                         : t('customWinnerSingle', {
                             preset: activeComparePresetTitle,
                             winner: customCompareWinner.leadProduct.name,
-                            score: formatRatingValue(
+                            score: formatStarsText(
                               customCompareWinner.leadScore5,
                               locale,
                               2
@@ -4283,10 +4283,9 @@ export default function CompareWorkspace({
                         {/* A 0.00 gap is a tie, as on the home page (DOS/Rate#1209). */}
                         {battle.scoreDelta5 > 0.05
                           ? t('scoreDeltaBadge', {
-                              delta: formatDecimal(
+                              delta: formatStarsText(
                                 battle.scoreDelta5,
-                                locale,
-                                1
+                                locale
                               ),
                             })
                           : t('mdRowTie')}
@@ -4631,7 +4630,10 @@ export default function CompareWorkspace({
                       isReplacing: activeReplaceIndex === idx,
                     });
                     const userRating = getEffectiveRating(p);
-                    const expertRating = resolveCompareExpertRating10(p);
+                    // The shown stars, rounded once like the table row (#2203).
+                    const expertShown5 = resolveCompareExpertRating5Shown(p);
+                    const expertRating =
+                      expertShown5 != null ? expertShown5 * 2 : null;
                     const reviewCount =
                       p.authentic_review_count || p.total_reviews || 0;
 

@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 import { computeProductValueMetrics } from '../../components/leaderboard/ProductValueCalculator';
+import { formatStarsText } from '../rating-display';
 
 // DOS/Rate#2188: every rating Rate shows users is stars on a 5-star scale,
 // never a bare number like "6.2" or "6.2/10" (AGENTS.md 0.8). 10-point values
@@ -35,6 +36,14 @@ const CODE_RULES: ReadonlyArray<{ name: string; pattern: RegExp }> = [
     // A bare "/10" denominator in JSX text right after a tag.
     name: 'a "/10" denominator in JSX text',
     pattern: /<\/?[\w.]+[^<>]*>[^<>{}\n]*\s\/\s?10(?![\w/.,-])/,
+  },
+  {
+    // t('x', { score: formatRatingValue(...) }): a bare number in text where a
+    // rating or a gap between ratings belongs (a message that already holds the
+    // star, like valAuthenticReviews, takes `rating`) (DOS/Rate#2194). Use
+    // formatStarsText (`★ 4.8`).
+    name: 'a bare rating passed into message text',
+    pattern: /\b(?:score|delta):\s*formatRatingValue\(/,
   },
   {
     name: 'an "out of 10" phrase',
@@ -116,6 +125,8 @@ const brokenCode: ReadonlyArray<string> = [
   'return <b>{masterExpertRating10}</b>;',
   'const t = `Expert ${expertScore10}`;',
   'const t = "Score: 8 out of 10";',
+  "return t('versusAutoVerdict', { score: formatRatingValue(s, locale) });",
+  'delta: formatRatingValue(gap, locale, 2),',
   "const t = 'Expert /10';",
   'return <small>Expert score /10</small>;',
   'const t = `Điểm 8,4 / 10`;',
@@ -157,6 +168,7 @@ const cleanCode: ReadonlyArray<string> = [
   '// stored as 6.2/10, shown as stars',
   'expert_rating_10: resolveExpertRating10(product),',
   "model: 'AC0650/10',",
+  "return t('versusAutoVerdict', { score: formatStarsText(s, locale) });",
   "chip: 'Apple M4 (9-core CPU / 10-core GPU)',",
   'const scaled = n > 10 ? n / 10 : n;',
   "const x = a ? 'yes' : Math.round(v) / 10;",
@@ -293,5 +305,10 @@ assert.equal(
   }).costPerStar,
   0
 );
+
+// Text-only ratings and gaps read `★ 4.8` (DOS/Rate#2194).
+assert.equal(formatStarsText(4.8, 'vi'), '★ 4.8');
+assert.equal(formatStarsText(0.1, 'en'), '★ 0.1');
+assert.equal(formatStarsText(4.35, 'cs', 2), '★ 4,35');
 
 console.warn('rating-stars-guard.test.ts passed');

@@ -114,3 +114,16 @@ test('the leaderboard, versus and service pages print the stars, not 8.4 or 8.6'
     }
   }
 });
+
+test('versus verdict and banner name stars, not bare scores or 10-point words', async ({
+  page,
+}) => {
+  expect(
+    (await page.goto(`/compare/${TABLET_A}-vs-${TABLET_B}`))?.status()
+  ).toBe(200);
+  const verdict = page.getByTestId('versus-verdict');
+  await expect(verdict).toBeVisible();
+  await expect(verdict).toContainText('★');
+  const text = await page.locator('body').innerText();
+  expect(text).not.toMatch(/10-point|thang 10|per point|\/ pt\b/i);
+});

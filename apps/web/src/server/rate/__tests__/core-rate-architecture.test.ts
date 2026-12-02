@@ -1421,8 +1421,8 @@ async function runCoreArchitectureSuite() {
   );
   assert.ok(
     productDetailValuePeersSrc.includes('same-category-value-alternatives') &&
-      productDetailValuePeersSrc.includes('peerCostPerPoint') &&
-      productDetailValuePeersSrc.includes('costPerPointDelta'),
+      productDetailValuePeersSrc.includes('peerCostPerStar') &&
+      productDetailValuePeersSrc.includes('costPerStarDelta'),
     'ProductDetailView must compute and render Cost-Per-Point comparison for same-category peers (#88)'
   );
   console.log(
@@ -11576,9 +11576,9 @@ async function runCoreArchitectureSuite() {
       byCamera.key === 'versusAutoVerdict'
     ) {
       assert.equal(byDefault.values.winner, 'Model A');
-      assert.equal(byDefault.values.score, '4.9');
+      assert.equal(byDefault.values.score, '★ 4.9');
       assert.equal(byCamera.values.winner, 'Model B');
-      assert.equal(byCamera.values.score, '4.5');
+      assert.equal(byCamera.values.score, '★ 4.5');
     }
     assert.equal(byDefault.weightsLabel, null);
     assert.equal(byCamera.weightsLabel, 'Chụp ảnh / Âm thanh');
@@ -11593,7 +11593,7 @@ async function runCoreArchitectureSuite() {
       }),
       {
         key: 'versusAutoVerdictTie',
-        values: { score: '5.0' },
+        values: { score: '★ 5.0' },
         weightsLabel: null,
       }
     );

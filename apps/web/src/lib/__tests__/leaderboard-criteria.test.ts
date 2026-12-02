@@ -3892,8 +3892,8 @@ test('RTINGS-style UseCaseWeightBar SSR, Official vs Custom Score parity & WCAG 
     assert.ok(
       laptopBannerMatch &&
         laptopBannerMatch[0].includes('Acme ProBook 14') &&
-        /\+0[.,]01/.test(laptopBannerMatch[0]),
-      `CompareWorkspace(${locale}) treats 4.31 vs 4.30 as a +0.01 lead, never an IEEE-754 tie`
+        /★ 0[.,]01/.test(laptopBannerMatch[0]),
+      `CompareWorkspace(${locale}) treats 4.31 vs 4.30 as a ★ 0.01 lead, never an IEEE-754 tie`
     );
     assert.doesNotMatch(
       compareLaptopsHtml,

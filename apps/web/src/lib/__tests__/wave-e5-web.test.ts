@@ -683,7 +683,7 @@ for (const slug of E5_PHASE2_ALL) {
   }
 }
 
-// 9. Deal Radar CSV & JSON exports omit costPerPointVnd for service categories (DOS/Rate#1968).
+// 9. Deal Radar CSV & JSON exports omit costPerStarVnd for service categories (DOS/Rate#1968).
 {
   const rankedDeals = rankProductsForDealFinder(
     [
@@ -762,10 +762,10 @@ for (const slug of E5_PHASE2_ALL) {
   const phone = bySlug.get('iphone-16-256gb')!;
   assert.ok(card && isp && savings && phone);
 
-  assert.equal(buildDealJsonItem(card, null).costPerPointVnd, null);
-  assert.equal(buildDealJsonItem(isp, null).costPerPointVnd, null);
-  assert.equal(buildDealJsonItem(savings, null).costPerPointVnd, null);
-  assert.ok((buildDealJsonItem(phone, null).costPerPointVnd ?? 0) > 0);
+  assert.equal(buildDealJsonItem(card, null).costPerStarVnd, null);
+  assert.equal(buildDealJsonItem(isp, null).costPerStarVnd, null);
+  assert.equal(buildDealJsonItem(savings, null).costPerStarVnd, null);
+  assert.ok((buildDealJsonItem(phone, null).costPerStarVnd ?? 0) > 0);
 
   const cardCsv = buildDealCsvRow(card, 'default', 'https://rate.vn', null);
   const ispCsv = buildDealCsvRow(isp, 'default', 'https://rate.vn', null);

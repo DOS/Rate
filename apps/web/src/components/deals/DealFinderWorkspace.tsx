@@ -243,7 +243,7 @@ export function rankProductsForDealFinder(
       currency: 'VND' | 'PCT';
       personaScore5: number;
       spreadSavingsVnd: number;
-      costPerPointVnd: number;
+      costPerStarVnd: number;
     }
   > = [];
 
@@ -310,11 +310,11 @@ export function rankProductsForDealFinder(
       itemCurrency === 'PCT'
         ? Math.round((maxP - minP) * 100) / 100
         : Math.max(0, maxP - minP);
-    // Per point of the rating the card shows (D3).
-    const ratingScore10 = displayedScore5(item.userScore5) * 2;
-    const costPerPointVnd =
-      itemCurrency !== 'PCT' && ratingScore10 > 0
-        ? Math.round(minP / ratingScore10)
+    // Per star of the rating the card shows (D3).
+    const ratingStars5 = displayedScore5(item.userScore5);
+    const costPerStarVnd =
+      itemCurrency !== 'PCT' && ratingStars5 > 0
+        ? Math.round(minP / ratingStars5)
         : 0;
 
     scored.push({
@@ -323,7 +323,7 @@ export function rankProductsForDealFinder(
       minPrice: minP,
       personaScore5,
       spreadSavingsVnd,
-      costPerPointVnd,
+      costPerStarVnd,
     });
   }
 
@@ -374,9 +374,9 @@ export function buildDealJsonItem(
     minPrice: d.minPrice,
     minPriceVnd: d.minPrice,
     spreadSavingsVnd: d.spreadSavingsVnd,
-    costPerPointVnd: isServiceCategorySlug(d.categorySlug)
+    costPerStarVnd: isServiceCategorySlug(d.categorySlug)
       ? null
-      : d.costPerPointVnd,
+      : d.costPerStarVnd,
     href: d.productHref,
   };
 }
@@ -398,8 +398,8 @@ export function buildDealCsvRow(
     expertStars5 != null ? formatScoreFixed(expertStars5, 1) : '',
     d.minPrice,
     d.spreadSavingsVnd,
-    d.costPerPointVnd > 0 && !isServiceCategorySlug(d.categorySlug)
-      ? d.costPerPointVnd
+    d.costPerStarVnd > 0 && !isServiceCategorySlug(d.categorySlug)
+      ? d.costPerStarVnd
       : '',
     `${origin}${d.productHref}`,
     ...radarCsvCells(signal),
@@ -1047,7 +1047,7 @@ export default function DealFinderWorkspace({
       'Expert Score (/5.0)',
       'Lowest Price (VND)',
       'Spread Savings (VND)',
-      'Cost / JReviews Point (VND)',
+      'Cost / JReviews star (VND)',
       'URL',
       ...RADAR_CSV_HEADERS,
     ];
@@ -1744,11 +1744,11 @@ export default function DealFinderWorkspace({
                             )}{' '}
                             {dealCurrency !== 'PCT' &&
                               !isServiceCategorySlug(deal.categorySlug) &&
-                              deal.costPerPointVnd > 0 && (
+                              deal.costPerStarVnd > 0 && (
                                 <span className="text-secondary small fw-normal">
-                                  {t('costPerPointSub', {
+                                  {t('costPerStarSub', {
                                     cost: formatNumber(
-                                      deal.costPerPointVnd,
+                                      deal.costPerStarVnd,
                                       locale
                                     ),
                                   })}
