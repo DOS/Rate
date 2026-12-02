@@ -5984,6 +5984,7 @@ const ITEM_VARIANT_SELECT =
 type UntypedRateQuery = {
   select: (cols: string) => UntypedRateQuery;
   eq: (col: string, val: unknown) => UntypedRateQuery;
+  contains: (col: string, val: unknown) => UntypedRateQuery;
   or: (filters: string) => UntypedRateQuery;
   is: (col: string, val: null) => UntypedRateQuery;
   in: (col: string, vals: readonly unknown[]) => UntypedRateQuery;
@@ -6097,6 +6098,39 @@ export async function getItemBySlug(slug: string): Promise<RateItem | null> {
     typeof slug === 'string' ? slug.replace(/\p{Cc}+/gu, '').trim() : '';
   if (!isSafeCatalogSlug(clean)) return null;
   return readItem('slug', clean);
+}
+
+/**
+ * The published Item whose `metadata.previous_slugs` lists `slug`: the URL an
+ * Item had before a re-key changed its slug (DOS/Rate#2279). Read only for a
+ * slug nothing else resolves, so live pages never pay for it. Null when no
+ * published Item with published variants claims the slug; when two do, the
+ * most recently updated one wins, so a slug never flips between Items.
+ */
+export async function getItemByPreviousSlug(
+  slug: string
+): Promise<RateItem | null> {
+  const clean =
+    typeof slug === 'string' ? slug.replace(/\p{Cc}+/gu, '').trim() : '';
+  if (!isSafeCatalogSlug(clean)) return null;
+  const { data, error } = await untypedRate()
+    .from('items')
+    .select(ITEM_SELECT)
+    .contains('metadata', { previous_slugs: [clean] })
+    .eq('status', 'published')
+    .order('updated_at', { ascending: false })
+    .limit(1);
+  if (error) {
+    log.error('previous item slug lookup failed', {
+      slug: clean,
+      message: error.message,
+    });
+    throw itemReadError('item', error);
+  }
+  const item = mapItemRow((data ?? [])[0]);
+  // The target must render: an Item with no published variant is a 404 page.
+  if (!item || item.slug === clean) return null;
+  return (await getItemVariants(item.id)).length > 0 ? item : null;
 }
 
 /** A published Item by id. Needs M1+M2 (#1150). */

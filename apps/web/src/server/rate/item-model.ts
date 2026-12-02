@@ -136,6 +136,26 @@ export function planItemRoute(input: {
   };
 }
 
+/**
+ * An Item's old slug (kept in `metadata.previous_slugs` by a re-key) 308s to
+ * the Item's current URL under its own category, never to `?v=`: the old slug
+ * named the whole Item (DOS/Rate#2279).
+ */
+export function planMovedItemRoute(input: {
+  item: RateItem;
+  requestedSlug: string;
+  categoryBasePath: string;
+  /** As `planItemRoute`: the Item's own category path, `false` when it has no catalogue category. */
+  itemCategoryPath?: string | null | false;
+}): ItemRoutePlan {
+  const { item, requestedSlug, categoryBasePath } = input;
+  if (input.itemCategoryPath === false || item.slug === requestedSlug) {
+    return { kind: 'not_found' };
+  }
+  const base = (input.itemCategoryPath || categoryBasePath).replace(/\/+$/, '');
+  return { kind: 'redirect', to: `${base}/${encodeURIComponent(item.slug)}` };
+}
+
 export const ITEM_VARIANT_SLUG_SUFFIX = '-([0-9]+(gb|tb)|standard|unknown)';
 const trailingVariant = new RegExp(ITEM_VARIANT_SLUG_SUFFIX + '$', 'i');
 
