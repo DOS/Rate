@@ -30,6 +30,10 @@ export async function generateMetadata({
     alternates: {
       canonical: 'https://rate.vn/watchlist',
     },
+    // A personal list kept in the browser: a crawler only ever sees the empty
+    // state, so it is not worth indexing. Links on it are still followed
+    // (DOS/Rate#2255).
+    robots: { index: false, follow: true },
   };
 }
 

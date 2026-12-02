@@ -1189,6 +1189,15 @@ async function main() {
       backfilledPathSet.has('/chains'),
       'sitemap must preserve /chains route'
     );
+    // A personal, empty-for-crawlers page is noindex and so not listed (DOS/Rate#2255).
+    assert.ok(
+      !backfilledPathSet.has('/watchlist'),
+      'sitemap must not list /watchlist'
+    );
+    assert.ok(
+      backfilledPathSet.has('/inspect') && backfilledPathSet.has('/compare'),
+      'sitemap must keep the utility pages worth indexing'
+    );
     assert.ok(
       backfilledPathSet.has('/chains/highlands-coffee') &&
         backfilledPathSet.has('/chains/phuc-long'),
