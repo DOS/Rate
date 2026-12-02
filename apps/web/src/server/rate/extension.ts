@@ -2002,7 +2002,8 @@ export async function lookupExtensionProduct(
     matchStatus = 'ambiguous_variant';
   }
 
-  const isOrganization = resolvedEntityType === 'organization';
+  const isNonRetail =
+    resolvedEntityType === 'organization' || resolvedEntityType === 'place';
   const productDetailUrl = itemContext
     ? itemProductPath(
         categoryPath,
@@ -2020,9 +2021,10 @@ export async function lookupExtensionProduct(
       }
     : {};
 
-  // Non-retail organizations do not carry store offers, price history, or
-  // retail discount verdicts: skip those queries and return null assessment.
-  if (isOrganization) {
+  // Non-retail entities (`organization` and `place`) do not carry store
+  // offers, price history, or retail discount verdicts: skip those queries
+  // and return null assessment (`DOS/Rate#2092`, `DOS/Rate#2192`).
+  if (isNonRetail) {
     const [reviews, sameCategoryPeers] = await Promise.all([
       mode === 'full'
         ? getMasterProductReviews(matchedMaster.id)

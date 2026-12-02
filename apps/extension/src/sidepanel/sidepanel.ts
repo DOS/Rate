@@ -11,7 +11,7 @@ import {
   formatSafeExtensionPrice,
   formatSafeExtensionVnd,
   formatSafeNumber,
-  isOrganizationEntity,
+  isNonRetailEntity,
   isPinExcludedEntity,
   normalizeAllowedApiBaseUrl,
   resolveLookupPriceCurrency,
@@ -801,20 +801,20 @@ function renderPanelContent(
     Object.prototype.hasOwnProperty.call(categoryNameMap, rawCategorySlug)
       ? (rawCategorySlug as CanonicalCategorySlug)
       : 'smartphones';
-  const isOrganization = isOrganizationEntity({
+  const isNonRetail = isNonRetailEntity({
     entityType: lookup.entityType,
     categorySlug,
   });
   // The verdict in the extension's language (DOS/Rate#1326).
   const verdict =
-    isOrganization || !assessment
+    isNonRetail || !assessment
       ? { label: '', explanation: '' }
       : verdictTexts(assessment, lookupCurrency);
   const master = lookup.masterProduct;
   const reviews = lookup.reviewSummary;
   const merchant = lookup.merchantProfile;
 
-  const variantButtonsHtml = isOrganization
+  const variantButtonsHtml = isNonRetail
     ? ''
     : renderVariantPickerHtml(lookup, uiLocale);
 
@@ -854,7 +854,7 @@ function renderPanelContent(
   const offersList =
     lookup.allOffers.length > 0 ? lookup.allOffers : lookup.topCheaperOffers;
 
-  const offersHtml = isOrganization
+  const offersHtml = isNonRetail
     ? ''
     : renderOffersCardHtml(offersList, uiLocale, lookupCurrency);
 
@@ -865,7 +865,7 @@ function renderPanelContent(
     merchant.trust_score == null ||
     !Number.isFinite(merchant.trust_score);
   const merchantRiskHtml =
-    !isOrganization && merchant
+    !isNonRetail && merchant
       ? `
       <div class="card">
         <div class="card-title">${escapeHtml(t('merchantCardTitle'))}</div>
@@ -884,7 +884,7 @@ function renderPanelContent(
       : '';
 
   const historyHtml =
-    !isOrganization && lookup.priceHistory
+    !isNonRetail && lookup.priceHistory
       ? `
       <div class="card">
         <div class="card-title">${escapeHtml(t('historyTitle'))}</div>
@@ -1000,7 +1000,7 @@ function renderPanelContent(
     '/watchlist'
   );
 
-  const radarSig = isOrganization ? null : lookup.radarSignal;
+  const radarSig = isNonRetail ? null : lookup.radarSignal;
   const radarSpreadPct = Number(radarSig?.spreadPct ?? 0);
   const radarPillHtml = radarSig
     ? radarSig.verdict === 'genuine_deal'
@@ -1017,8 +1017,9 @@ function renderPanelContent(
     : '';
 
   // Each link once; with no rival the versus slot is simply absent
-  // (DOS/Rate#1299). Organization entities omit compare/versus/watchlist controls.
-  const actionLinks: PanelActionLink[] = isOrganization
+  // (DOS/Rate#1299). Non-retail entities (`organization` and `place`) omit
+  // compare/versus/watchlist controls.
+  const actionLinks: PanelActionLink[] = isNonRetail
     ? [
         { href: detailUrl, label: t('linkDetail'), primary: true },
         { href: leaderboardUrl, icon: '🏆', label: t('linkLeaderboard') },
@@ -1062,7 +1063,7 @@ function renderPanelContent(
   const entityName =
     (sizeUnknown ? lookup.item?.name : master?.name) || signal.title;
   const summaryCardHtml =
-    isOrganization || !assessment
+    isNonRetail || !assessment
       ? `
     <div class="card">
       <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
@@ -1109,11 +1110,11 @@ function renderPanelContent(
     ${offersHtml}
     ${reviewHtml}
     ${merchantRiskHtml}
-    ${isOrganization ? '' : '<div id="deal-radar-slot"></div>'}
-    ${isOrganization ? '' : '<div id="merchant-trust-slot"></div>'}
+    ${isNonRetail ? '' : '<div id="deal-radar-slot"></div>'}
+    ${isNonRetail ? '' : '<div id="merchant-trust-slot"></div>'}
   `;
 
-  if (!isOrganization) {
+  if (!isNonRetail) {
     void fetchAndRenderDealRadar(settings, categorySlug);
     void fetchAndRenderMerchantTrustDirectory(settings, signal.platform);
   }
