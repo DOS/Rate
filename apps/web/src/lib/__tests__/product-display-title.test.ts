@@ -1254,6 +1254,125 @@ function runTests() {
     'Fotoaparát Nikon Z6 Kit 24-70mm'
   );
 
+  // Review regressions: GPU VRAM guard in pairMatch, CPU/GPU vendor+hyphen equivalence, and "+ Kit" / "kèm Kit"
+  const asusTufVramGuard = {
+    name: 'Laptop Gaming ASUS TUF A15 RTX 4060 8GB 512GB',
+    brand: 'ASUS',
+    model: 'TUF A15',
+    specifications: {
+      category_slug: 'laptops',
+      hardware: {
+        ram_gb: 16,
+        storage_gb: 512,
+        gpu: 'RTX 4060 8GB',
+      },
+    },
+  };
+  assert.equal(
+    formatProductDisplayTitle(asusTufVramGuard, 'vi'),
+    'Laptop ASUS TUF A15 RTX 4060 8GB 16GB/512GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(asusTufVramGuard, 'en'),
+    'ASUS TUF A15 RTX 4060 8GB 16GB/512GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(asusTufVramGuard, 'cs'),
+    'Notebook ASUS TUF A15 RTX 4060 8GB 16GB/512GB'
+  );
+
+  const lenovoVramBeforePair = {
+    name: 'Laptop Lenovo LOQ RTX 4060 8GB 1TB 16GB/1TB',
+    brand: 'Lenovo',
+    model: 'LOQ',
+    category_slug: 'laptops',
+  };
+  assert.equal(
+    formatProductDisplayTitle(lenovoVramBeforePair, 'vi'),
+    'Laptop Lenovo LOQ RTX 4060 8GB 1TB 16GB/1TB'
+  );
+
+  const lenovoVendorNorm = {
+    name: 'Laptop Lenovo LOQ 15IAX9 i5 12450HX 8GB/512GB RTX 4060 8GB',
+    brand: 'Lenovo',
+    model: 'LOQ 15IAX9',
+    specifications: {
+      category_slug: 'laptops',
+      hardware: {
+        chipset: 'Intel Core i5-12450HX',
+        gpu: 'NVIDIA GeForce RTX 4060 8GB',
+        ram_gb: 8,
+        storage_gb: 512,
+      },
+    },
+  };
+  assert.equal(
+    formatProductDisplayTitle(lenovoVendorNorm, 'vi'),
+    'Laptop Lenovo LOQ 15IAX9 i5 12450HX RTX 4060 8GB 8GB/512GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(lenovoVendorNorm, 'en'),
+    'Lenovo LOQ 15IAX9 i5 12450HX RTX 4060 8GB 8GB/512GB'
+  );
+
+  const asusCoreUltraNorm = {
+    name: 'Laptop ASUS Zenbook 14 OLED UX3405MA Core Ultra 7 155H 16GB/1TB',
+    brand: 'ASUS',
+    model: 'UX3405MA',
+    specifications: {
+      category_slug: 'laptops',
+      hardware: {
+        chipset: 'Intel Core Ultra 7 155H',
+      },
+    },
+  };
+  assert.equal(
+    formatProductDisplayTitle(asusCoreUltraNorm, 'vi'),
+    'Laptop ASUS Zenbook 14 OLED UX3405MA Core Ultra 7 155H 16GB/1TB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(asusCoreUltraNorm, 'en'),
+    'ASUS Zenbook 14 OLED UX3405MA Core Ultra 7 155H 16GB/1TB'
+  );
+
+  const canonPlusKit = {
+    name: 'Máy ảnh Canon EOS R50 + Kit 18-45mm',
+    brand: 'Canon',
+    model: 'EOS R50',
+    category_slug: 'cameras',
+  };
+  assert.equal(
+    formatProductDisplayTitle(canonPlusKit, 'vi'),
+    'Máy ảnh Canon EOS R50 Kit 18-45mm'
+  );
+  assert.equal(
+    formatProductDisplayTitle(canonPlusKit, 'en'),
+    'Canon EOS R50 Kit 18-45mm'
+  );
+  assert.equal(
+    formatProductDisplayTitle(canonPlusKit, 'cs'),
+    'Fotoaparát Canon EOS R50 Kit 18-45mm'
+  );
+
+  const sonyKemKit = {
+    name: 'Máy ảnh Sony ZV-E10 kèm Kit 16-50mm Chính hãng',
+    brand: 'Sony',
+    model: 'ZV-E10',
+    category_slug: 'cameras',
+  };
+  assert.equal(
+    formatProductDisplayTitle(sonyKemKit, 'vi'),
+    'Máy ảnh Sony ZV-E10 Kit 16-50mm'
+  );
+  assert.equal(
+    formatProductDisplayTitle(sonyKemKit, 'en'),
+    'Sony ZV-E10 Kit 16-50mm'
+  );
+  assert.equal(
+    formatProductDisplayTitle(sonyKemKit, 'cs'),
+    'Fotoaparát Sony ZV-E10 Kit 16-50mm'
+  );
+
   // Strict idempotency (same locale, no model, stripped specs, and cross-locale)
   const computingImagingFixtures = [
     macbookM4Bare,
@@ -1269,6 +1388,12 @@ function runTests() {
     canonKitNoisy,
     nikonLeadingBody,
     nikonPlusLens,
+    asusTufVramGuard,
+    lenovoVramBeforePair,
+    lenovoVendorNorm,
+    asusCoreUltraNorm,
+    canonPlusKit,
+    sonyKemKit,
   ];
   for (const fixture of computingImagingFixtures) {
     const typed = fixture as {

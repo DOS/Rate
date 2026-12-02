@@ -1453,6 +1453,60 @@ function normalizeMonitorResolution(raw: unknown): string {
   return matched?.value ?? clean;
 }
 
+const GPU_VRAM_LOOKBACK_RE =
+  /(?:rtx|gtx|rx|arc|radeon|geforce|vram)\s*[\w-]*\s*$/i;
+
+function isPrecededByGpuModel(text: string, index: number): boolean {
+  return GPU_VRAM_LOOKBACK_RE.test(text.slice(0, index));
+}
+
+const SILICON_VENDOR_PREFIX_RE =
+  /^(?:intel(?:\s+core)?|amd|nvidia(?:\s+geforce)?)\s+/i;
+
+function normalizeHardwareCompare(value: string): string {
+  return value
+    .normalize('NFC')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function hasNormalizedHardwareToken(
+  haystack: string,
+  rawToken: string,
+  brand: string
+): boolean {
+  if (!haystack || !rawToken) return false;
+  const normHaystack = normalizeHardwareCompare(haystack);
+  const withoutBrand = stripLeadingBrand(rawToken, brand) || rawToken;
+  const candidates = new Set<string>([rawToken, withoutBrand]);
+
+  const vendorOnlyStripped = withoutBrand
+    .replace(/^(?:intel|amd|nvidia)\s+/i, '')
+    .trim();
+  if (vendorOnlyStripped) candidates.add(vendorOnlyStripped);
+
+  const vendorSeriesStripped = withoutBrand
+    .replace(SILICON_VENDOR_PREFIX_RE, '')
+    .trim();
+  if (vendorSeriesStripped) candidates.add(vendorSeriesStripped);
+
+  for (const candidate of Array.from(candidates)) {
+    const withoutVram = candidate.replace(/\s+\d{1,2}\s*gb$/i, '').trim();
+    if (withoutVram && withoutVram !== candidate) {
+      candidates.add(withoutVram);
+    }
+  }
+
+  for (const candidate of candidates) {
+    const normCandidate = normalizeHardwareCompare(candidate);
+    if (normCandidate && hasTokenBoundary(normHaystack, normCandidate)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function formatLaptopTitle(
   product: ProductDisplayTitleInput,
   locale: FormatLocale,
@@ -1471,16 +1525,27 @@ function formatLaptopTitle(
     custom.storage_gb ?? hardware?.storage_gb
   );
 
-  const pairMatch =
-    /(?<![\p{L}\d])(?:ram\s*)?(\d{1,3})\s*g(?:b)?(?:\s*ram)?\s*(?:\/|-|\||\s)\s*(?:ssd\s*)?(\d{3,4}\s*g(?:b)?|\d{1,2}\s*t(?:b)?)(?:\s*ssd)?(?![\p{L}\d])/iu.exec(
-      cleanName
-    );
-  const pairRam = pairMatch ? Number.parseInt(pairMatch[1] ?? '', 10) : null;
-  const pairStorage = pairMatch ? parseStorageToGb(pairMatch[2] ?? '') : null;
-  const hasValidPair =
-    pairRam !== null &&
-    VALID_LAPTOP_RAM_GB.has(pairRam) &&
-    pairStorage !== null;
+  const pairRe =
+    /(?<![\p{L}\d])(?:ram\s*)?(\d{1,3})\s*g(?:b)?(?:\s*ram)?\s*(?:\/|-|\||\s)\s*(?:ssd\s*)?(\d{3,4}\s*g(?:b)?|\d{1,2}\s*t(?:b)?)(?:\s*ssd)?(?![\p{L}\d])/giu;
+  let pairMatch: RegExpExecArray | null = null;
+  let pairRam: number | null = null;
+  let pairStorage: number | null = null;
+  let pm: RegExpExecArray | null;
+  while ((pm = pairRe.exec(cleanName)) !== null) {
+    if (isPrecededByGpuModel(cleanName, pm.index)) {
+      pairRe.lastIndex = pm.index + 1;
+      continue;
+    }
+    const candidateRam = Number.parseInt(pm[1] ?? '', 10);
+    const candidateStorage = parseStorageToGb(pm[2] ?? '');
+    if (VALID_LAPTOP_RAM_GB.has(candidateRam) && candidateStorage !== null) {
+      pairMatch = pm;
+      pairRam = candidateRam;
+      pairStorage = candidateStorage;
+      break;
+    }
+  }
+  const hasValidPair = pairMatch !== null;
 
   let ramFallback: MatchedRule<number> | null = null;
   if (!hasValidPair) {
@@ -1488,8 +1553,7 @@ function formatLaptopTitle(
       /(?<![\p{L}\d])(?:ram\s+)?(4|8|12|16|18|24|32|36|48|64|96|128)\s*g(?:b)?(?:\s+ram)?(?![\p{L}\d])/giu;
     let m: RegExpExecArray | null;
     while ((m = ramRe.exec(cleanName)) !== null) {
-      const before = cleanName.slice(0, m.index);
-      if (/(?:rtx|gtx|rx|arc|radeon|geforce|vram)\s*[\w-]*\s*$/i.test(before)) {
+      if (isPrecededByGpuModel(cleanName, m.index)) {
         continue;
       }
       const parsed = Number.parseInt(m[1] ?? '', 10);
@@ -1591,18 +1655,10 @@ function formatLaptopTitle(
   if (model && model.toLowerCase() !== brand.toLowerCase()) {
     parts.push(model);
   }
-  if (
-    chipToken &&
-    !hasTokenBoundary(model, chipToken) &&
-    !hasTokenBoundary(model, rawChipset)
-  ) {
+  if (chipToken && !hasNormalizedHardwareToken(model, rawChipset, brand)) {
     parts.push(chipToken);
   }
-  if (
-    gpuToken &&
-    !hasTokenBoundary(model, gpuToken) &&
-    !hasTokenBoundary(model, rawGpu)
-  ) {
+  if (gpuToken && !hasNormalizedHardwareToken(model, rawGpu, brand)) {
     parts.push(gpuToken);
   }
   if (sizeToken) {
@@ -1742,7 +1798,7 @@ function formatMonitorTitle(
 }
 
 const CAMERA_KIT_RE =
-  /(?<![\p{L}\d])(?:kit(?:\s+lens)?|(?:\+|k[eè]m(?:\s+(?:[oố]ng\s+k[ií]nh|lens))?))\s+((?:[A-Za-z0-9./-]{1,10}\s+){0,2}\d{1,3}(?:[.,]\d+)?(?:\s*-\s*\d{1,3}(?:[.,]\d+)?)?\s*mm(?:\s+(?:f\/?\d+(?:[.,]\d+)?(?:-\d+(?:[.,]\d+)?)?|IS|USM|STM|OSS|VR|PZ|OIS|WR|LM|ED|Macro|APO|DG|DN|DC|VC|Di|HSM|II|III))*)(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d])(?:kit(?:\s+lens)?|(?:\+|k[eè]m(?:\s+(?:[oố]ng\s+k[ií]nh|lens))?)(?:\s+kit(?:\s+lens)?)?)\s+((?:[A-Za-z0-9./-]{1,10}\s+){0,2}\d{1,3}(?:[.,]\d+)?(?:\s*-\s*\d{1,3}(?:[.,]\d+)?)?\s*mm(?:\s+(?:f\/?\d+(?:[.,]\d+)?(?:-\d+(?:[.,]\d+)?)?|IS|USM|STM|OSS|VR|PZ|OIS|WR|LM|ED|Macro|APO|DG|DN|DC|VC|Di|HSM|II|III))*)(?![\p{L}\d])/iu;
 
 const CAMERA_BODY_RE =
   /(?<![\p{L}\d])(?:body(?:\s+only)?|th[aâ]n\s+m[aá]y)(?![\p{L}\d])/iu;
@@ -1759,6 +1815,7 @@ function formatCameraTitle(
   let variantToken = '';
   if (kitMatch && kitMatch[1]) {
     const lensPart = kitMatch[1]
+      .replace(/^kit(?:\s+lens)?\s+/i, '')
       .replace(/\s*mm\b/gi, 'mm')
       .replace(/\s+/g, ' ')
       .trim();
