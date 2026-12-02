@@ -798,7 +798,7 @@ export default function ProductOffersExplorer({
         <Card
           tone="success"
           data-testid="price-spread-audit-banner"
-          className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2 p-3"
+          className="mb-[12px] flex flex-wrap items-center justify-between gap-[8px] p-[12px]"
         >
           {(() => {
             const spreadCurrency = priceSpreadAudit.cheapest.currency;
@@ -812,20 +812,20 @@ export default function ProductOffersExplorer({
                 : formatPriceVnd(val, locale);
             return (
               <>
-                <div className="d-flex align-items-center flex-wrap gap-2">
+                <div className="flex flex-wrap items-center gap-[8px]">
                   <Badge variant="success" className="bg-surface">
                     {t('offersSpreadBadge', {
                       count: priceSpreadAudit.platformCount,
                     })}
                   </Badge>
-                  <strong className="text-dark small">
+                  <strong className="text-[13px] text-fg-primary">
                     {t('offersSpreadSavePrefix')}{' '}
-                    <span className="text-success rate-tabular">
+                    <span className="rate-tabular text-ink-success">
                       {fmtSpreadVal(priceSpreadAudit.spreadVnd)} (
                       {formatPercent(priceSpreadAudit.spreadPct, locale)})
                     </span>{' '}
                     {t('offersSpreadBuyAt')}{' '}
-                    <span className="text-uppercase">
+                    <span className="uppercase">
                       {priceSpreadAudit.cheapest.platform}
                     </span>{' '}
                     (
@@ -834,18 +834,18 @@ export default function ProductOffersExplorer({
                       locale={locale}
                     />
                     ) {t('offersSpreadInsteadOf')}{' '}
-                    <span className="text-uppercase">
+                    <span className="uppercase">
                       {priceSpreadAudit.priciest.platform}
                     </span>
                   </strong>
                 </div>
-                <div className="small rate-tabular text-secondary">
+                <div className="rate-tabular text-[13px] text-fg-secondary">
                   {t('offersSpreadLowLabel')}{' '}
-                  <strong className="text-success">
+                  <strong className="text-ink-success">
                     {fmtSpreadVal(priceSpreadAudit.cheapest.price_current)}
                   </strong>{' '}
                   • {t('offersSpreadHighLabel')}{' '}
-                  <strong className="text-danger">
+                  <strong className="text-ink-danger">
                     {fmtSpreadVal(priceSpreadAudit.priciest.price_current)}
                   </strong>
                 </div>
@@ -856,10 +856,10 @@ export default function ProductOffersExplorer({
       )}
 
       {/* Interactive Filter, Sort & Export Toolbar */}
-      <Card tone="elevated" className="mb-3 p-3">
-        <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+      <Card tone="elevated" className="mb-[12px] p-[12px]">
+        <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
           <div
-            className="d-flex align-items-center flex-wrap gap-1"
+            className="flex flex-wrap items-center gap-[4px]"
             role="group"
             aria-label={t('offersColPlatformMerchant')}
           >
@@ -880,14 +880,14 @@ export default function ProductOffersExplorer({
                 size="sm"
                 aria-pressed={selectedPlatform === plat}
                 onClick={() => setSelectedPlatform(plat)}
-                className="text-uppercase"
+                className="uppercase"
               >
                 {plat} ({count})
               </Button>
             ))}
           </div>
 
-          <div className="d-flex align-items-center flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-[8px]">
             <ExportMenu label={t('exportMenu')}>
               {(close) => (
                 <>
@@ -924,8 +924,8 @@ export default function ProductOffersExplorer({
           </div>
         </div>
 
-        <div className="d-flex justify-content-between align-items-center border-top flex-wrap gap-2 pt-2">
-          <div className="d-flex align-items-center flex-wrap gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[8px]">
+          <div className="flex flex-wrap items-center gap-[8px]">
             <Button
               type="button"
               variant={officialOnly ? 'success' : 'outline-success'}
@@ -956,10 +956,12 @@ export default function ProductOffersExplorer({
             </Button>
           </div>
 
-          <div className="d-flex align-items-center gap-2">
-            <span className="small text-muted">{t('offersSortLabel')}</span>
+          <div className="flex items-center gap-[8px]">
+            <span className="text-[13px] text-fg-secondary">
+              {t('offersSortLabel')}
+            </span>
             <select
-              className="form-select form-select-sm w-auto"
+              className="h-9 w-auto rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-focus-ring"
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as OfferSortKey)}
               aria-label={t('offersSortAria')}
@@ -975,8 +977,10 @@ export default function ProductOffersExplorer({
       </Card>
 
       {filteredOffers.length === 0 ? (
-        <Card className="p-4 text-center">
-          <p className="text-muted small mb-2">{t('offersEmptyFilterText')}</p>
+        <Card className="p-[16px] text-center">
+          <p className="mb-[8px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+            {t('offersEmptyFilterText')}
+          </p>
           <Button
             type="button"
             variant="outline-primary"
@@ -992,17 +996,17 @@ export default function ProductOffersExplorer({
           </Button>
         </Card>
       ) : (
-        <div className="table-responsive">
-          <table className="table-hover mb-0 table align-middle">
-            <thead className="table-light small">
+        <div className="overflow-x-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface">
+          <table className="oe-tbl">
+            <thead>
               <tr>
-                <th scope="col" style={{ width: '25%' }}>
+                <th scope="col" className="w-[25%]">
                   {t('offersColPlatformMerchant')}
                 </th>
                 <th scope="col">{t('offersColListingTitle')}</th>
                 <th scope="col">{t('offersColTrustScore')}</th>
                 <th scope="col">{t('offersColRecordedPrice')}</th>
-                <th scope="col" className="text-end">
+                <th scope="col" className="text-right">
                   {t('offersColAuditSource')}
                 </th>
               </tr>
@@ -1109,17 +1113,21 @@ export default function ProductOffersExplorer({
 
                 return (
                   <tr key={offer.id}>
-                    <td>
-                      <div className="d-flex align-items-center gap-2">
-                        <Badge variant="default" className="text-uppercase">
+                    <td
+                      data-label={t('offersColPlatformMerchant')}
+                      className="overflow-hidden lg:overflow-visible"
+                    >
+                      <div className="oe-m">
+                        <Badge variant="default" className="uppercase">
                           {offer.platform}
                         </Badge>
                         <div>
-                          <div className="fw-semibold small">
+                          <div className="font-semibold">
                             {offer.merchant.id ? (
                               <Link
                                 href={`/merchants/${offer.merchant.id}`}
-                                className="text-dark text-decoration-none rate-tap-link"
+                                data-slot="link"
+                                className="rate-tap-link oe-lnk"
                               >
                                 <ContentText
                                   text={offer.merchant.name}
@@ -1133,7 +1141,7 @@ export default function ProductOffersExplorer({
                               />
                             )}
                           </div>
-                          <div className="d-flex flex-wrap gap-1 mt-1">
+                          <div className="oe-badges">
                             <Badge
                               variant={resolveOfferOriginBadgeVariant(origin)}
                               data-testid="offer-origin-badge"
@@ -1175,34 +1183,32 @@ export default function ProductOffersExplorer({
                       </div>
                     </td>
                     <td
-                      className="small text-truncate"
-                      style={{ maxWidth: '280px' }}
+                      data-label={t('offersColListingTitle')}
+                      className="overflow-hidden break-words text-fg-secondary lg:max-w-[280px] lg:overflow-visible"
                       lang={contentLang(offer.title, locale)}
                     >
                       {offer.title}
                     </td>
-                    <td>
-                      <div className="d-flex flex-column gap-1">
-                        <div>
-                          {offer.merchant.id ? (
-                            <Badge variant={trustBadgeVariant} asChild>
-                              <Link
-                                href={`/merchants/${offer.merchant.id}`}
-                                title={t('offersMerchantTrustTitle')}
-                              >
-                                {trustBadgeText} ↗
-                              </Link>
-                            </Badge>
-                          ) : (
-                            <Badge variant={trustBadgeVariant}>
-                              {trustBadgeText}
-                            </Badge>
-                          )}
-                        </div>
-                        <div
-                          className="text-muted"
-                          style={{ fontSize: '0.8125rem' }}
-                        >
+                    <td
+                      data-label={t('offersColTrustScore')}
+                      className="overflow-hidden lg:overflow-visible"
+                    >
+                      <div className="oe-trust">
+                        {offer.merchant.id ? (
+                          <Badge variant={trustBadgeVariant} asChild>
+                            <Link
+                              href={`/merchants/${offer.merchant.id}`}
+                              title={t('offersMerchantTrustTitle')}
+                            >
+                              {trustBadgeText} ↗
+                            </Link>
+                          </Badge>
+                        ) : (
+                          <Badge variant={trustBadgeVariant}>
+                            {trustBadgeText}
+                          </Badge>
+                        )}
+                        <div className="text-fg-secondary">
                           {/* Every label from the catalogue (DOS/Rate#1269). */}
                           {t('offersScamRiskLabel')}:{' '}
                           {formatOfferRiskScore100(
@@ -1222,17 +1228,18 @@ export default function ProductOffersExplorer({
                         </div>
                       </div>
                     </td>
-                    <td>
-                      <div className="fw-bold text-dark rate-tabular">
-                        {price}
-                      </div>
+                    <td
+                      data-label={t('offersColRecordedPrice')}
+                      className="overflow-hidden lg:overflow-visible"
+                    >
+                      <div className="rate-tabular font-bold">{price}</div>
                       {origPrice && (
-                        <div className="text-muted small text-decoration-line-through rate-tabular">
+                        <div className="rate-tabular text-fg-secondary line-through">
                           {origPrice}
                         </div>
                       )}
                       {discountAnalysis && (
-                        <div className="mt-1">
+                        <div className="mt-[4px]">
                           <Badge variant={discountBadgeVariant} asChild>
                             <a
                               href="#price-history-section"
@@ -1257,9 +1264,12 @@ export default function ProductOffersExplorer({
                         </div>
                       )}
                     </td>
-                    <td className="text-end">
+                    <td
+                      data-label={t('offersColAuditSource')}
+                      className="overflow-hidden text-right lg:overflow-visible"
+                    >
                       {safeOfferUrl && (
-                        <div className="d-inline-flex align-items-center justify-content-end flex-wrap gap-1">
+                        <div className="oe-acts">
                           <Button variant="outline-primary" size="sm" asChild>
                             <Link
                               href={buildExplorerInspectHref(

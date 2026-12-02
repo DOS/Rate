@@ -19,6 +19,8 @@
 @source "../../components/product/PlaceDetailsSection.tsx";
 @source "../../components/reviews/JReviewsSection.tsx";
 @source "../../components/reviews/ReviewFormV2.tsx";
+@source "../../components/price-history/PriceHistorySection.tsx";
+@source "../../components/leaderboard/ProductOffersExplorer.tsx";
 @source "../../components/item";
 @source "../../components/contact/CommunityQuarantineSubmitForm.tsx";
 @source "../../components/inspect/DeepInspectWorkspace.tsx";
@@ -577,6 +579,109 @@
     .ft-col1,
     .ft-col {
       grid-column: span 2 / span 2;
+    }
+  }
+
+  /* Compact ProductOffersExplorer table/row classes (DOS/Rate#2267) keep
+     per-offer SSR HTML compact on product detail pages (58 KB phone budget). */
+  .oe-tbl {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+    font-size: 13px;
+    color: var(--rate-fg-primary);
+  }
+
+  .oe-tbl th {
+    padding: 10px 12px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--rate-fg-primary);
+    border-bottom: 1px solid var(--rate-border-subtle);
+    background-color: var(--rate-bg-elevated);
+  }
+
+  .oe-tbl tbody tr {
+    border-bottom: 1px solid var(--rate-border-subtle);
+    transition: background-color 150ms;
+  }
+
+  .oe-tbl tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .oe-tbl tbody tr:hover {
+    background-color: color-mix(
+      in srgb,
+      var(--rate-bg-elevated) 60%,
+      transparent
+    );
+  }
+
+  .oe-tbl td {
+    padding: 10px 12px;
+    vertical-align: middle;
+  }
+
+  .oe-m {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .oe-badges {
+    margin-top: 4px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px;
+  }
+
+  .oe-trust {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+  }
+
+  .oe-lnk {
+    display: inline-flex;
+    min-height: 24px;
+    align-items: center;
+    color: var(--rate-fg-primary);
+    text-decoration: none;
+  }
+
+  .oe-lnk:hover {
+    color: var(--rate-ink-primary);
+  }
+
+  .oe-acts {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+  }
+
+  @media (min-width: 1024px) {
+    .oe-m {
+      flex-wrap: nowrap;
+      justify-content: flex-start;
+    }
+
+    .oe-badges {
+      justify-content: flex-start;
+    }
+
+    .oe-trust {
+      align-items: flex-start;
+    }
+
+    .oe-lnk {
+      min-height: 0;
     }
   }
 }
