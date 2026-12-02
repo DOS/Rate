@@ -137,6 +137,7 @@ import { NavTabLink, NavTabs } from '@/components/ui/tabs';
 import {
   absoluteUrl,
   buildOgTruthCardImage,
+  productJsonLdImagesOrCard,
   defaultOpenGraph,
   defaultTwitterCard,
   fitTitle,
@@ -1021,7 +1022,18 @@ export async function ProductDetailView({
     usableImageUrls(rawImages).map((src) =>
       deviceImageJsonLd(src, absoluteUrl(src))
     );
-  const jsonLdProductImages = toProductJsonLdImages(product.images);
+  const storedJsonLdImages = toProductJsonLdImages(product.images);
+  // A product with no usable photo still names an image, the share card the
+  // page already serves, so Product rich results are not dropped (DOS/Rate#2251).
+  const jsonLdProductImages = productJsonLdImagesOrCard(
+    storedJsonLdImages,
+    buildOgTruthCardImage({
+      type: 'product',
+      slug: itemRoute?.kind === 'render' ? itemRoute.itemSlug : product.slug,
+      locale: normalizeRateLocale(locale),
+      alt: formattedProductName,
+    }).url
+  );
   const itemGroupNode =
     itemPage && isItemGroup
       ? applyItemRelationsToStructuredDataNode(
@@ -1176,7 +1188,6 @@ export async function ProductDetailView({
                   '@type': 'Brand',
                   name: product.brand,
                 },
-                sku: product.model_key,
                 url: canonicalUrl,
                 description: productDescription,
                 ...(jsonLdProductImages.length > 0
