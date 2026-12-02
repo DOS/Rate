@@ -8,6 +8,8 @@ Object.assign(globalThis, { AsyncLocalStorage });
 // allowance, and a report endpoint that only logs.
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://abc.supabase.co';
+// Every page view is in the report sample unless a test says otherwise (DOS/Rate#2239).
+process.env.CSP_REPORT_SAMPLE_RATE = '1';
 
 async function main() {
   const {
@@ -15,8 +17,13 @@ async function main() {
     buildInlineScriptPolicy,
     buildPageMetaCsp,
     buildReportOnlyCsp,
+    buildReportingEndpoints,
     createCspNonce,
+    cspReportSampleRate,
+    shouldSendCspReports,
     CSP_HEADER,
+    DEFAULT_CSP_REPORT_SAMPLE_RATE,
+    REPORTING_ENDPOINTS_HEADER,
     PAGE_META_CSP,
     STATIC_CSP,
   } = await import('../csp');
@@ -56,6 +63,8 @@ async function main() {
   assert.equal(directive('object-src'), "'none'");
   assert.equal(directive('frame-ancestors'), "'self'");
   assert.equal(directive('report-uri'), '/api/csp-report');
+  // A browser with the Reporting API batches its reports and ignores report-uri.
+  assert.equal(directive('report-to'), 'csp');
   assert.match(
     buildContentSecurityPolicy('x', { dev: true }),
     /script-src 'self' 'nonce-x' 'sha256-[A-Za-z0-9+/=]+' 'strict-dynamic' 'unsafe-eval'/
@@ -76,6 +85,76 @@ async function main() {
   );
   const sent = res.headers.get(CSP_HEADER);
   assert.ok(sent, 'pages carry the report-only policy');
+  // A sampled view names both report groups for the Reporting API (DOS/Rate#2239).
+  assert.equal(
+    res.headers.get(REPORTING_ENDPOINTS_HEADER),
+    'csp="/api/csp-report", csp-inline="/api/csp-report?policy=inline"'
+  );
+  assert.equal(
+    res.headers.get(REPORTING_ENDPOINTS_HEADER),
+    buildReportingEndpoints()
+  );
+  // A view outside the sample carries the same policy with nowhere to report to, and the
+  // nonce is still the first script-src.
+  process.env.CSP_REPORT_SAMPLE_RATE = '0';
+  const unsampled = localeProxy(
+    new NextRequest('https://rate.vn/smartphones', {
+      headers: { host: 'rate.vn', 'x-forwarded-proto': 'https' },
+    })
+  ).headers;
+  process.env.CSP_REPORT_SAMPLE_RATE = '1';
+  const unsampledCsp = unsampled.get(CSP_HEADER) ?? '';
+  assert.match(unsampledCsp, /^default-src 'self'; script-src 'self' 'nonce-/);
+  assert.doesNotMatch(unsampledCsp, /report-uri|report-to/);
+  assert.equal(unsampled.get(REPORTING_ENDPOINTS_HEADER), null);
+  assert.equal(
+    unsampledCsp.replace(/'nonce-[^']+'/, "'nonce-N'"),
+    sent
+      .replace(/'nonce-[^']+'/, "'nonce-N'")
+      .replace(/; report-uri [^,;]+; report-to csp(?=,)/, '')
+      .replace(/; report-uri [^,;]+; report-to csp-inline$/, ''),
+    'the policy itself is the same with or without the report endpoint'
+  );
+
+  // The sample: a share of views, 0 never, 1 always, a bad value the default.
+  assert.equal(DEFAULT_CSP_REPORT_SAMPLE_RATE, 0.1);
+  assert.equal(cspReportSampleRate(undefined), 0.1);
+  assert.equal(cspReportSampleRate(''), 0.1);
+  assert.equal(cspReportSampleRate('abc'), 0.1);
+  assert.equal(cspReportSampleRate('-1'), 0.1);
+  assert.equal(cspReportSampleRate('2'), 0.1);
+  assert.equal(cspReportSampleRate('0'), 0);
+  assert.equal(cspReportSampleRate('0.25'), 0.25);
+  assert.equal(cspReportSampleRate('1'), 1);
+  assert.equal(
+    shouldSendCspReports(0, () => 0),
+    false
+  );
+  assert.equal(
+    shouldSendCspReports(1, () => 0.999),
+    true
+  );
+  assert.equal(
+    shouldSendCspReports(0.1, () => 0.05),
+    true
+  );
+  assert.equal(
+    shouldSendCspReports(0.1, () => 0.1),
+    false
+  );
+  assert.equal(
+    shouldSendCspReports(0.1, () => 0.9),
+    false
+  );
+  assert.equal(
+    shouldSendCspReports(Number.NaN, () => 0),
+    false
+  );
+  let sampled = 0;
+  for (let i = 0; i < 10_000; i += 1) {
+    if (shouldSendCspReports(0.1, () => i / 10_000)) sampled += 1;
+  }
+  assert.equal(sampled, 1000, 'a rate of 0.1 samples a tenth of the views');
   assert.match(
     sent,
     /script-src 'self' 'nonce-[A-Za-z0-9+/=]+' 'sha256-[A-Za-z0-9+/=]+' 'strict-dynamic'/
@@ -93,7 +172,7 @@ async function main() {
   assert.match(policies[0]!, /^default-src 'self'; script-src 'self' 'nonce-/);
   assert.equal(
     policies[1],
-    "script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; report-uri /api/csp-report?policy=inline"
+    "script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; report-uri /api/csp-report?policy=inline; report-to csp-inline"
   );
   const { getScriptNonceFromHeader } = (await import(
     'next/dist/server/app-render/get-script-nonce-from-header' as string
@@ -312,6 +391,7 @@ async function main() {
     await POST(
       new Request('https://rate.vn/api/csp-report', {
         method: 'POST',
+        headers: { 'content-type': 'application/csp-report' },
         body: JSON.stringify({
           'csp-report': {
             'document-uri': 'https://rate.vn/smartphones',
@@ -332,11 +412,12 @@ async function main() {
       await POST(
         new Request('https://rate.vn/api/csp-report', {
           method: 'POST',
+          headers: { 'content-type': 'application/csp-report' },
           body: JSON.stringify({ 'csp-report': report }),
         })
       );
     }
-    // A streamed body with no Content-Length stops being read past 8 KB.
+    // A streamed body with no Content-Length stops being read past 16 KB.
     let pulled = 0;
     const big = new ReadableStream<Uint8Array>({
       pull(controller) {
@@ -353,12 +434,13 @@ async function main() {
       } as RequestInit)
     );
     assert.equal(huge.status, 204);
-    assert.ok(pulled <= 16 * 1024, `read ${pulled} bytes of an oversized body`);
+    assert.ok(pulled <= 32 * 1024, `read ${pulled} bytes of an oversized body`);
     assert.equal(lines.length, before, 'no further log line');
     // The same violation from the measured inline policy is its own line, tagged.
     await POST(
       new Request('https://rate.vn/api/csp-report?policy=inline', {
         method: 'POST',
+        headers: { 'content-type': 'application/csp-report' },
         body: JSON.stringify({
           'csp-report': {
             'document-uri': 'https://rate.vn/smartphones',
@@ -370,6 +452,98 @@ async function main() {
     );
     assert.equal(lines.length, before + 1, 'the inline policy logs apart');
     assert.match(lines[lines.length - 1]!, /"policy":"inline"/);
+
+    // A Reporting API batch (`report-to`, application/reports+json): one POST holds many
+    // reports, each read and de-duplicated like a legacy one (DOS/Rate#2239).
+    const entry = (
+      blockedURL: string,
+      documentURL = 'https://rate.vn/laptops/x?q=1'
+    ) => ({
+      type: 'csp-violation',
+      age: 5,
+      url: documentURL,
+      body: {
+        documentURL,
+        effectiveDirective: 'script-src-elem',
+        blockedURL,
+        sourceFile: 'https://rate.vn/laptops/x',
+        lineNumber: 7,
+        disposition: 'report',
+      },
+    });
+    const post = (
+      body: unknown,
+      type = 'application/reports+json',
+      query = ''
+    ) =>
+      POST(
+        new Request(`https://rate.vn/api/csp-report${query}`, {
+          method: 'POST',
+          headers: { 'content-type': type },
+          body: typeof body === 'string' ? body : JSON.stringify(body),
+        })
+      );
+    const beforeBatch = lines.length;
+    const batch = await post([
+      entry('inline'),
+      entry('inline'), // the same violation 60 times in a page view: one line
+      entry('inline'),
+      entry('eval'),
+      { type: 'deprecation', body: { id: 'x' } }, // another report type
+      null,
+      'text',
+      entry('inline', 'https://evil.example/x'), // another site's page
+    ]);
+    assert.equal(batch.status, 204);
+    assert.equal(
+      lines.length - beforeBatch,
+      2,
+      'inline and eval, once each, in a batch'
+    );
+    assert.match(lines.slice(beforeBatch).join('\n'), /laptops\/x/);
+    assert.doesNotMatch(
+      lines.slice(beforeBatch).join('\n'),
+      /q=1|evil\.example/
+    );
+    // The same batch again: nothing new.
+    await post([entry('inline'), entry('eval')]);
+    assert.equal(
+      lines.length - beforeBatch,
+      2,
+      'a repeated batch is not logged again'
+    );
+    // The batch of the measured inline policy is tagged and logs apart.
+    await post([entry('inline')], 'application/reports+json', '?policy=inline');
+    assert.equal(lines.length - beforeBatch, 3);
+    assert.match(lines[lines.length - 1]!, /"policy":"inline"/);
+    // At most 20 entries of a batch are read.
+    const many = Array.from({ length: 60 }, (_, i) =>
+      entry(`https://cdn.example/${i}.js`, 'https://rate.vn/tvs/y')
+    );
+    const beforeMany = lines.length;
+    await post(many);
+    assert.equal(
+      lines.length - beforeMany,
+      20,
+      'the rest of a long batch is dropped'
+    );
+    // A body of another type answers before it is read.
+    const textRequest = new Request('https://rate.vn/api/csp-report', {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: JSON.stringify([entry('inline', 'https://rate.vn/never')]),
+    });
+    const wrongType = await POST(textRequest);
+    assert.equal(wrongType.status, 204);
+    assert.equal(
+      textRequest.bodyUsed,
+      false,
+      'a text/plain body is never read'
+    );
+    assert.doesNotMatch(lines.join('\n'), /never/);
+    assert.equal((await post('[]')).status, 204);
+    assert.equal((await post('{"x":1}')).status, 204);
+    assert.equal((await post('not json')).status, 204);
   } finally {
     console.error = original;
   }

@@ -424,6 +424,9 @@ try {
     // only fills keys that are absent): default output, local public URL.
     NEXT_OUTPUT: '',
     APP_PUBLIC_URL: 'http://localhost',
+    // Every page view carries the CSP report endpoint, so the header specs read it on any
+    // request; production samples a tenth of the views (DOS/Rate#2239).
+    CSP_REPORT_SAMPLE_RATE: '1',
     // --item-model only; read per request by the web app, set for the build too
     // so both agree. The default run sets nothing here.
     ...(itemModel ? { RATE_ITEM_MODEL: 'nullable_variant' } : {}),

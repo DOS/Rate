@@ -67,8 +67,11 @@ for (const path of ['/inspect', '/smartphones']) {
       // nonce one, so the nonce above is still the first script-src
       // (DOS/Rate#1323).
       expect(policy.split(', ')).toHaveLength(2);
+      expect(res.headers()['reporting-endpoints']).toBe(
+        'csp="/api/csp-report", csp-inline="/api/csp-report?policy=inline"'
+      );
       expect(policy).toMatch(
-        /, script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; report-uri \/api\/csp-report\?policy=inline$/
+        /, script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; report-uri \/api\/csp-report\?policy=inline; report-to csp-inline$/
       );
       const html = await res.text();
       const attrs = [...html.matchAll(/<script[^>]* nonce="([^"]+)"/g)].map(

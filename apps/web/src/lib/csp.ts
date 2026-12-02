@@ -65,6 +65,53 @@ export const PAGE_META_CSP = buildPageMetaCsp({
 export const CSP_REPORT_PATH = '/api/csp-report';
 
 /**
+ * Reporting API endpoint names (`report-to`, `Reporting-Endpoints`). A browser that supports
+ * them sends one batched POST of many violation reports instead of one POST per violation,
+ * and ignores `report-uri` when `report-to` is present; browsers without them keep using
+ * `report-uri` (DOS/Rate#2239).
+ */
+export const CSP_REPORT_GROUP = 'csp';
+export const CSP_INLINE_REPORT_GROUP = 'csp-inline';
+export const REPORTING_ENDPOINTS_HEADER = 'Reporting-Endpoints';
+
+/**
+ * The share of page views that carry a report endpoint (`CSP_REPORT_SAMPLE_RATE`, 0 to 1).
+ * One page view with the strict nonce policy reports every inline script it holds (60 to 80
+ * POSTs, each a function call), so the policy is measured on a sample: the report-only
+ * policy itself is unchanged on every page, only the endpoint is left off when a view is
+ * not sampled (DOS/Rate#2239).
+ */
+export const DEFAULT_CSP_REPORT_SAMPLE_RATE = 0.1;
+
+/** The sample rate of a raw env value: a number from 0 to 1, else the default. */
+export function cspReportSampleRate(raw: string | undefined): number {
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    return DEFAULT_CSP_REPORT_SAMPLE_RATE;
+  }
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 && value <= 1
+    ? value
+    : DEFAULT_CSP_REPORT_SAMPLE_RATE;
+}
+
+/** True when this page view is in the sample (a rate of 0 never is, 1 always is). */
+export function shouldSendCspReports(
+  rate: number,
+  random: () => number = Math.random
+): boolean {
+  if (!(rate > 0)) return false;
+  return rate >= 1 || random() < rate;
+}
+
+/** The `Reporting-Endpoints` header value naming both report groups. */
+export function buildReportingEndpoints(): string {
+  return [
+    `${CSP_REPORT_GROUP}="${CSP_REPORT_PATH}"`,
+    `${CSP_INLINE_REPORT_GROUP}="${CSP_REPORT_PATH}?policy=${CSP_INLINE_POLICY_TAG}"`,
+  ].join(', ');
+}
+
+/**
  * The tag on reports of the measured policy below, as `?policy=` on its report-uri.
  * Reports with no tag are the strict nonce policy's (DOS/Rate#1323).
  */
@@ -92,7 +139,7 @@ function originOf(url: string | undefined): string | null {
 
 export function buildContentSecurityPolicy(
   nonce: string,
-  options: { dev?: boolean; supabaseUrl?: string } = {}
+  options: { dev?: boolean; supabaseUrl?: string; report?: boolean } = {}
 ): string {
   const supabase = originOf(options.supabaseUrl);
   const connect = ["'self'"];
@@ -124,7 +171,9 @@ export function buildContentSecurityPolicy(
     "base-uri 'self'",
     "form-action 'self'",
     "object-src 'none'",
-    `report-uri ${CSP_REPORT_PATH}`,
+    ...(options.report === false
+      ? []
+      : [`report-uri ${CSP_REPORT_PATH}`, `report-to ${CSP_REPORT_GROUP}`]),
   ].join('; ');
 }
 
@@ -135,7 +184,7 @@ export function buildContentSecurityPolicy(
  * whether to enforce it is JOY's decision.
  */
 export function buildInlineScriptPolicy(
-  options: { dev?: boolean } = {}
+  options: { dev?: boolean; report?: boolean } = {}
 ): string {
   const script = ["'self'", "'unsafe-inline'"];
   // React Refresh evaluates code in development.
@@ -143,7 +192,12 @@ export function buildInlineScriptPolicy(
   return [
     `script-src ${script.join(' ')}`,
     "worker-src 'self' blob:",
-    `report-uri ${CSP_REPORT_PATH}?policy=${CSP_INLINE_POLICY_TAG}`,
+    ...(options.report === false
+      ? []
+      : [
+          `report-uri ${CSP_REPORT_PATH}?policy=${CSP_INLINE_POLICY_TAG}`,
+          `report-to ${CSP_INLINE_REPORT_GROUP}`,
+        ]),
   ].join('; ');
 }
 
@@ -155,7 +209,7 @@ export function buildInlineScriptPolicy(
  */
 export function buildReportOnlyCsp(
   nonce: string,
-  options: { dev?: boolean; supabaseUrl?: string } = {}
+  options: { dev?: boolean; supabaseUrl?: string; report?: boolean } = {}
 ): string {
   return `${buildContentSecurityPolicy(nonce, options)}, ${buildInlineScriptPolicy(options)}`;
 }

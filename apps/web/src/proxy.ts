@@ -1,7 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import createMiddleware from 'next-intl/middleware';
 
-import { CSP_HEADER, buildReportOnlyCsp, createCspNonce } from './lib/csp';
+import {
+  CSP_HEADER,
+  REPORTING_ENDPOINTS_HEADER,
+  buildReportOnlyCsp,
+  buildReportingEndpoints,
+  createCspNonce,
+  cspReportSampleRate,
+  shouldSendCspReports,
+} from './lib/csp';
 import { isDevelopment } from './lib/general-helpers';
 import { routing } from './lib/navigation';
 import {
@@ -105,9 +113,16 @@ export function localeProxy(req: NextRequest): NextResponse {
   // reads the report-only header too), and on the response (DOS/Rate#1311). The
   // header also carries the measured inline-script policy, after the nonce one
   // (DOS/Rate#1323).
+  // Only a sample of page views carries a report endpoint: one view reports every inline
+  // script it holds, 60 to 80 POSTs, each a function call (DOS/Rate#2239). The policy is the
+  // same on every view; a view outside the sample just has nowhere to report to.
+  const report = shouldSendCspReports(
+    cspReportSampleRate(process.env.CSP_REPORT_SAMPLE_RATE)
+  );
   const csp = buildReportOnlyCsp(createCspNonce(), {
     dev: isDevelopment(),
     supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
+    report,
   });
   req.headers.set(CSP_HEADER, csp);
   // Next.js reads an enforcing policy before the report-only one, so one sent
@@ -115,6 +130,9 @@ export function localeProxy(req: NextRequest): NextResponse {
   req.headers.delete('content-security-policy');
   const response = intlMiddleware(req);
   response.headers.set(CSP_HEADER, csp);
+  if (report) {
+    response.headers.set(REPORTING_ENDPOINTS_HEADER, buildReportingEndpoints());
+  }
   return response;
 }
 
