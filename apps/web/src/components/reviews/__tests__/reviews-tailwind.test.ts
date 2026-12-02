@@ -273,6 +273,7 @@ function main() {
       'review-delete-btn',
       'review-seller-reply',
       'review-authenticity-bar',
+      'review-card',
       'review-6axis-breakdown',
       'review-report-dialog',
       'review-report-submit-btn',
@@ -284,6 +285,11 @@ function main() {
     }
 
     assert.match(sectionHtml, /data-slot="card"/);
+    assert.equal(
+      (sectionHtml.match(/data-testid="review-card"/g) ?? []).length,
+      6,
+      `${locale}: JReviewsSection must render one data-testid="review-card" per review`
+    );
     assert.match(sectionHtml, /data-slot="button"/);
     assert.match(sectionHtml, /data-slot="badge"/);
     assert.match(sectionHtml, /<a[^>]*data-slot="link"/);

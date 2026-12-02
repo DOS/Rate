@@ -3149,6 +3149,7 @@ export default function JReviewsSection({
                  (DOS/Rate#811). */
               <Card
                 key={rev.id}
+                data-testid="review-card"
                 tone={isFilteredOutReview(rev) ? 'elevated' : 'surface'}
                 className={
                   isFilteredOutReview(rev)
