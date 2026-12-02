@@ -1046,14 +1046,19 @@ describe('Wave E5 Phase 2 (spas-aesthetics, english-centers, credit-cards) readi
       assert.equal(CustomFieldsSchema.safeParse(expected).success, true, title);
     }
 
-    // False-positive guards: promo cash, first-year-only waiver, 0% installment, >50% cashback, >50M fee.
-    assert.deepEqual(
-      extractServiceCustomFields(
-        'credit-cards',
-        'Thẻ tín dụng Standard Chartered hoàn tiền 500k trả góp 0% miễn phí thường niên năm đầu'
-      ),
-      {}
-    );
+    // False-positive guards: promo cash, first-year-only waiver (including 0đ after label), 0% installment, >50% cashback, >50M fee.
+    for (const noFeeWaiverTitle of [
+      'Thẻ tín dụng Standard Chartered hoàn tiền 500k trả góp 0% miễn phí thường niên năm đầu',
+      'Thẻ tín dụng ABC phí thường niên 0đ năm đầu',
+      'Credit card annual fee 0 VND first year',
+      'Credit card annual fee 0 VND for the first year',
+    ]) {
+      assert.equal(
+        extractServiceCustomFields('credit-cards', noFeeWaiverTitle).annual_fee_vnd,
+        undefined,
+        noFeeWaiverTitle
+      );
+    }
     assert.deepEqual(
       extractServiceCustomFields(
         'credit-cards',
@@ -1062,7 +1067,7 @@ describe('Wave E5 Phase 2 (spas-aesthetics, english-centers, credit-cards) readi
       {}
     );
 
-    // Explicit annual fee overrides first-year-only waiver phrasing in same title.
+    // Explicit annual fee or subsequent-year fee overrides first-year-only waiver phrasing in same title.
     assert.deepEqual(
       extractServiceCustomFields(
         'credit-cards',
@@ -1072,6 +1077,25 @@ describe('Wave E5 Phase 2 (spas-aesthetics, english-centers, credit-cards) readi
         card_network: 'Visa',
         card_tier: 'Platinum',
         annual_fee_vnd: 499_000,
+      }
+    );
+    assert.deepEqual(
+      extractServiceCustomFields(
+        'credit-cards',
+        'Thẻ tín dụng ACB Visa phí thường niên 0đ năm đầu, năm sau 1.2 triệu'
+      ),
+      {
+        card_network: 'Visa',
+        annual_fee_vnd: 1_200_000,
+      }
+    );
+    assert.deepEqual(
+      extractServiceCustomFields(
+        'credit-cards',
+        'Thẻ tín dụng Techcombank miễn phí thường niên năm đầu, năm sau 990.000đ'
+      ),
+      {
+        annual_fee_vnd: 990_000,
       }
     );
 

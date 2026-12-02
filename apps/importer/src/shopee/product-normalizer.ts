@@ -4430,37 +4430,81 @@ function parseServiceVndFeeAmount(
   return value >= minNonZero && value <= MAX_ANNUAL_FEE_VND ? value : undefined;
 }
 
+const FIRST_YEAR_WAIVER_TRAILING_RE =
+  /^\s{0,4}(?:cho\s{1,2}|trong\s{1,2}|for\s{1,2}(?:the\s{1,2})?)?(?:n[aă]m\s{1,2}[đd][aầ]u(?:\s{1,2}ti[eê]n)?|first\s{1,2}year|1st\s{1,2}year|year\s{1,2}1)(?![\p{L}\d])/iu;
+
+const SUBSEQUENT_YEAR_FEE_RE =
+  /^\s{0,4}(?:[,;/-]\s{0,4})?(?:(?:t[uừ]\s{1,2})?(?:n[aă]m\s{1,2}(?:sau|th[uứ]\s{1,2}2|2)|sau\s{1,2}[đd][oó]|year\s{1,2}2\+?)|thereafter|afterwards|then)\s{0,4}(?:[:=-]|l[aà]|is)?\s{0,4}(\d{1,3}(?:[.,]\d{3})+|\d{1,9}(?:[.,]\d{1,2})?)\s{0,2}(tri[eệ]u|tr|k|vn[dđ]|[dđ])?(?![\p{L}\d])/iu;
+
+function extractSubsequentAnnualFeeVnd(trailingAfterWaiver: string): number | undefined {
+  const m = trailingAfterWaiver.match(SUBSEQUENT_YEAR_FEE_RE);
+  if (!m?.[1]) return undefined;
+  const fee = parseServiceVndFeeAmount(m[1], m[2]);
+  return fee !== undefined && fee > 0 ? fee : undefined;
+}
+
 function extractCreditCardAnnualFeeVnd(title: string): number | undefined {
-  const explicitAfterLabel = title.match(
-    /(?<![\p{L}\d])(?:ph[ií]\s{1,2}th[uườ][oờ]ng\s{1,2}ni[eê]n|ptn|annual\s{1,2}fee)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(\d{1,3}(?:[.,]\d{3})+|\d{1,9}(?:[.,]\d{1,2})?)\s{0,2}(tri[eệ]u|tr|k|vn[dđ]|[dđ])?(?![\p{L}\d])/iu
-  );
-  if (explicitAfterLabel?.[1]) {
-    const fee = parseServiceVndFeeAmount(explicitAfterLabel[1], explicitAfterLabel[2]);
-    if (fee !== undefined) return fee;
+  for (const m of title.matchAll(
+    /(?<![\p{L}\d])(?:ph[ií]\s{1,2}th[uườ][oờ]ng\s{1,2}ni[eê]n|ptn|annual\s{1,2}fee)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(\d{1,3}(?:[.,]\d{3})+|\d{1,9}(?:[.,]\d{1,2})?)\s{0,2}(tri[eệ]u|tr|k|vn[dđ]|[dđ])?(?![\p{L}\d])/giu
+  )) {
+    if (!m[1]) continue;
+    const fee = parseServiceVndFeeAmount(m[1], m[2]);
+    if (fee === undefined) continue;
+    if (fee === 0) {
+      const end = (m.index ?? 0) + m[0].length;
+      const trailing = title.slice(end, end + 120);
+      const waiverMatch = trailing.match(FIRST_YEAR_WAIVER_TRAILING_RE);
+      if (waiverMatch) {
+        const subsequentFee = extractSubsequentAnnualFeeVnd(trailing.slice(waiverMatch[0].length));
+        if (subsequentFee !== undefined) return subsequentFee;
+        continue;
+      }
+    }
+    return fee;
   }
 
-  const freeWithWaiverCheck =
-    /(?<![\p{L}\d])(?:mi[eễ]n\s{1,2}(?:ph[ií]\s{1,2})?th[uườ][oờ]ng\s{1,2}ni[eê]n|(?:no|zero|free)\s{1,2}annual\s{1,2}fee|(?:ph[ií]\s{1,2}th[uườ][oờ]ng\s{1,2}ni[eê]n|annual\s{1,2}fee)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(?:mi[eễ]n\s{1,2}ph[ií]|free)|0\s{0,2}(?:vn[dđ]|[dđ])\s{1,2}(?:ph[ií]\s{1,2})?th[uườ][oờ]ng\s{1,2}ni[eê]n)(?![\p{L}\d])(?!\s{0,4}(?:n[aă]m\s{1,2}[đd][aầ]u|first\s{1,2}year|year\s{1,2}1)(?![\p{L}\d]))/iu;
-  if (freeWithWaiverCheck.test(title)) {
-    return 0;
+  const freeLabelMatch = title.match(
+    /(?<![\p{L}\d])(?:mi[eễ]n\s{1,2}(?:ph[ií]\s{1,2})?th[uườ][oờ]ng\s{1,2}ni[eê]n|(?:no|zero|free)\s{1,2}annual\s{1,2}fee|(?:ph[ií]\s{1,2}th[uườ][oờ]ng\s{1,2}ni[eê]n|annual\s{1,2}fee)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(?:mi[eễ]n\s{1,2}ph[ií]|free)|0\s{0,2}(?:vn[dđ]|[dđ])\s{1,2}(?:ph[ií]\s{1,2})?th[uườ][oờ]ng\s{1,2}ni[eê]n)(?![\p{L}\d])/iu
+  );
+  if (freeLabelMatch) {
+    const end = (freeLabelMatch.index ?? 0) + freeLabelMatch[0].length;
+    const trailing = title.slice(end, end + 120);
+    const waiverMatch = trailing.match(FIRST_YEAR_WAIVER_TRAILING_RE);
+    if (!waiverMatch) {
+      return 0;
+    }
+    const subsequentFee = extractSubsequentAnnualFeeVnd(trailing.slice(waiverMatch[0].length));
+    if (subsequentFee !== undefined) {
+      return subsequentFee;
+    }
   }
 
-  const explicitBeforeLabel = title.match(
-    /(?<![\p{L}\d])(\d{1,3}(?:[.,]\d{3})+|\d{1,9}(?:[.,]\d{1,2})?)\s{0,2}(tri[eệ]u|tr|k|vn[dđ]|[dđ])\s{0,2}(?:\/\s{0,2}(?:n[aă]m|year|yr)\s{1,2})?(?:ph[ií]\s{1,2}th[uườ][oờ]ng\s{1,2}ni[eê]n|annual\s{1,2}fee)(?![\p{L}\d])/iu
-  );
-  if (explicitBeforeLabel?.[1]) {
-    const prefix = title.slice(
-      Math.max(0, (explicitBeforeLabel.index ?? 0) - 24),
-      explicitBeforeLabel.index ?? 0
-    );
+  for (const m of title.matchAll(
+    /(?<![\p{L}\d])(\d{1,3}(?:[.,]\d{3})+|\d{1,9}(?:[.,]\d{1,2})?)\s{0,2}(tri[eệ]u|tr|k|vn[dđ]|[dđ])\s{0,2}(?:\/\s{0,2}(?:n[aă]m|year|yr)\s{1,2})?(?:ph[ií]\s{1,2}th[uườ][oờ]ng\s{1,2}ni[eê]n|annual\s{1,2}fee)(?![\p{L}\d])/giu
+  )) {
+    if (!m[1]) continue;
+    const start = m.index ?? 0;
+    const prefix = title.slice(Math.max(0, start - 24), start);
     if (
-      !/(?:t[aặ]ng|ho[aà]n|qu[aà]|voucher|h[aạ]n\s{1,2}m[uứ]c|thu\s{1,2}nh[aậ]p)\s{0,4}$/iu.test(
+      /(?:t[aặ]ng|ho[aà]n|qu[aà]|voucher|h[aạ]n\s{1,2}m[uứ]c|thu\s{1,2}nh[aậ]p)\s{0,4}$/iu.test(
         prefix
       )
     ) {
-      const fee = parseServiceVndFeeAmount(explicitBeforeLabel[1], explicitBeforeLabel[2]);
-      if (fee !== undefined) return fee;
+      continue;
     }
+    const fee = parseServiceVndFeeAmount(m[1], m[2]);
+    if (fee === undefined) continue;
+    if (fee === 0) {
+      const end = start + m[0].length;
+      const trailing = title.slice(end, end + 120);
+      const waiverMatch = trailing.match(FIRST_YEAR_WAIVER_TRAILING_RE);
+      if (waiverMatch) {
+        const subsequentFee = extractSubsequentAnnualFeeVnd(trailing.slice(waiverMatch[0].length));
+        if (subsequentFee !== undefined) return subsequentFee;
+        continue;
+      }
+    }
+    return fee;
   }
 
   return undefined;
@@ -4668,18 +4712,54 @@ function extractVpsHostingCustomFields(title: string): ServiceCustomFields {
   const storageBeforeMatch = title.match(
     /(?<![\p{L}\d])(\d{1,5}(?:[.,]\d{1,2})?)\s{0,2}(tb|gb)\s{1,2}(?:nvme|ssd|hdd|storage|disk|[oổ]\s{1,2}c[uứ]ng|dung\s{1,2}l[uượ]ng)(?![\p{L}\d])/iu
   );
-  const storageAfterMatch = !storageBeforeMatch
-    ? title.match(
-        /(?<![\p{L}\d])(?:nvme|ssd|hdd|storage|disk|[oổ]\s{1,2}c[uứ]ng|dung\s{1,2}l[uượ]ng)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(\d{1,5}(?:[.,]\d{1,2})?)\s{0,2}(tb|gb)(?![\p{L}\d])/iu
-      )
-    : null;
-  const storageMatch = storageBeforeMatch ?? storageAfterMatch;
-  if (storageMatch?.[1] && storageMatch[2]) {
-    const storageGb = parseCapacityToGb(storageMatch[1], storageMatch[2]);
+  if (storageBeforeMatch?.[1] && storageBeforeMatch[2]) {
+    const storageGb = parseCapacityToGb(storageBeforeMatch[1], storageBeforeMatch[2]);
     if (storageGb !== undefined && storageGb >= 1 && storageGb <= 65536) {
       fields.storage_gb = storageGb;
-      const start = storageMatch.index ?? 0;
-      consumedSpans.push([start, start + storageMatch[0].length]);
+      const start = storageBeforeMatch.index ?? 0;
+      consumedSpans.push([start, start + storageBeforeMatch[0].length]);
+    }
+  } else {
+    const storageAfterMatch = title.match(
+      /(?<![\p{L}\d])(nvme|ssd|hdd|storage|disk|[oổ]\s{1,2}c[uứ]ng|dung\s{1,2}l[uượ]ng)(\s{0,4}[:=-]\s{0,4}|\s{1,4})(\d{1,5}(?:[.,]\d{1,2})?)\s{0,2}(tb|gb)(?![\p{L}\d])/iu
+    );
+    if (storageAfterMatch?.[1] && storageAfterMatch[3] && storageAfterMatch[4]) {
+      const start = storageAfterMatch.index ?? 0;
+      const end = start + storageAfterMatch[0].length;
+      const storageGb = parseCapacityToGb(storageAfterMatch[3], storageAfterMatch[4]);
+      const isDiskTypePrefix = /^(?:nvme|ssd|hdd)$/i.test(storageAfterMatch[1]);
+      const hasExplicitSep = /[:=-]/.test(storageAfterMatch[2] ?? '');
+      let deferToRamStorageInference = false;
+      if (
+        isDiskTypePrefix &&
+        !hasExplicitSep &&
+        fields.ram_gb === undefined &&
+        storageGb !== undefined &&
+        storageGb <= 128 &&
+        storageAfterMatch[4].toLowerCase() === 'gb'
+      ) {
+        for (const later of title.matchAll(
+          /(?<![\p{L}\d])(\d{1,5}(?:[.,]\d{1,2})?)\s{0,2}(tb|gb)(?![\p{L}\d])/giu
+        )) {
+          const lStart = later.index ?? 0;
+          const lEnd = lStart + later[0].length;
+          if (lStart < end || spansOverlap(lStart, lEnd, consumedSpans)) continue;
+          const laterGb = parseCapacityToGb(later[1]!, later[2]!);
+          if (laterGb !== undefined && laterGb > storageGb) {
+            deferToRamStorageInference = true;
+            break;
+          }
+        }
+      }
+      if (
+        !deferToRamStorageInference &&
+        storageGb !== undefined &&
+        storageGb >= 1 &&
+        storageGb <= 65536
+      ) {
+        fields.storage_gb = storageGb;
+        consumedSpans.push([start, end]);
+      }
     }
   }
 

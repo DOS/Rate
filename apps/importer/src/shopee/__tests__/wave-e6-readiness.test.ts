@@ -1053,6 +1053,31 @@ describe('Wave E6 normalization, publish gates, and shipping review guards', () 
           storage_gb: 10,
         },
       ],
+      [
+        'VPS NVMe 4GB 80GB',
+        {
+          storage_type: 'NVMe',
+          ram_gb: 4,
+          storage_gb: 80,
+        },
+      ],
+      [
+        'VPS SSD 8GB 1TB 10TB bandwidth',
+        {
+          storage_type: 'SSD',
+          ram_gb: 8,
+          storage_gb: 1024,
+          bandwidth_tb: 10,
+        },
+      ],
+      [
+        'VPS NVMe 80GB 10TB bandwidth',
+        {
+          storage_type: 'NVMe',
+          storage_gb: 80,
+          bandwidth_tb: 10,
+        },
+      ],
     ];
     for (const [title, expected] of vpsCases) {
       assert.deepEqual(extractServiceCustomFields('vps-hosting', title), expected, title);
