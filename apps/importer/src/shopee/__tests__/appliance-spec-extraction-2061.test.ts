@@ -42,11 +42,13 @@ test('extracts real Vietnamese retail appliance titles across all 5 Wave E1 cate
     baseProduct({ title: 'Samsung Mini LED 4K AI Smart TV 55M77H' })
   );
   assert.equal(miniLedTv.category_slug, 'tvs');
-  assert.equal(miniLedTv.item_key, 'samsung:55m77h');
-  assert.equal(miniLedTv.model_key, 'samsung:55m77h:unknown');
-  assert.equal(miniLedTv.slug, 'samsung-55m77h');
-  assert.equal(miniLedTv.item_name, 'Samsung 55M77H');
-  assert.equal(miniLedTv.name, 'Samsung 55M77H');
+  // A size-first Samsung code gets the UA prefix of its line, so `55M77H` is the `UA55M77H`
+  // master (DOS/Rate#2277).
+  assert.equal(miniLedTv.item_key, 'samsung:ua55m77h');
+  assert.equal(miniLedTv.model_key, 'samsung:ua55m77h:unknown');
+  assert.equal(miniLedTv.slug, 'samsung-ua55m77h');
+  assert.equal(miniLedTv.item_name, 'Samsung UA55M77H');
+  assert.equal(miniLedTv.name, 'Samsung UA55M77H');
   assert.equal(miniLedTv.screen_size_inch, 55);
   assert.deepEqual(miniLedTv.key_specs, { screen: '55"' });
   assert.deepEqual(miniLedTv.specifications.display, { size_inch: 55 });
