@@ -328,8 +328,37 @@ const SPEC_UI_DICTS: Record<RateLocale, SpecUiDictionary> = {
   },
 };
 
-export function getSpecUiDictionary(locale?: string): SpecUiDictionary {
-  return SPEC_UI_DICTS[normalizeRateLocale(locale)];
+/**
+ * The availability group of a place or organization is its operating status,
+ * not a release date and a list price (DOS/Rate#2196).
+ */
+const NON_RETAIL_AVAILABILITY_HEADING: Record<RateLocale, string> = {
+  vi: 'Trạng thái hoạt động',
+  en: 'Operating status',
+  cs: 'Provozní stav',
+};
+
+const nonRetailDictCache = new Map<RateLocale, SpecUiDictionary>();
+
+export function getSpecUiDictionary(
+  locale?: string,
+  options?: { readonly nonRetail?: boolean }
+): SpecUiDictionary {
+  const lang = normalizeRateLocale(locale);
+  if (!options?.nonRetail) return SPEC_UI_DICTS[lang];
+  let dict = nonRetailDictCache.get(lang);
+  if (!dict) {
+    const base = SPEC_UI_DICTS[lang];
+    dict = {
+      ...base,
+      groups: {
+        ...base.groups,
+        availability: NON_RETAIL_AVAILABILITY_HEADING[lang],
+      },
+    };
+    nonRetailDictCache.set(lang, dict);
+  }
+  return dict;
 }
 
 /**

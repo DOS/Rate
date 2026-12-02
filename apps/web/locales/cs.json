@@ -1616,6 +1616,8 @@
     "competitorsTitle": "Alternativy pro {name}",
     "dealHub10PlatformsBtn": "Slevy z 22 obchodů",
     "compareAllPeersBtn": "{count, plural, =2 {Porovnat oba modely} few {Porovnat všechny # modely} other {Porovnat všech # modelů}} →",
+    "compareAllPeersPlacesBtn": "{count, plural, =2 {Porovnat obě místa} few {Porovnat všechna # místa} other {Porovnat všech # míst}} →",
+    "compareAllPeersOrgsBtn": "{count, plural, =2 {Porovnat obě organizace} few {Porovnat všechny # organizace} other {Porovnat všech # organizací}} →",
     "comboCartBtn": "Sestavit kombinaci",
     "peerNoRating": "není",
     "cheaperByBadge": "O {amount} ₫ levnější",

@@ -1616,6 +1616,8 @@
     "competitorsTitle": "Alternatives to {name}",
     "dealHub10PlatformsBtn": "Deals across 22 stores",
     "compareAllPeersBtn": "{count, plural, =2 {Compare both models} other {Compare all # models}} →",
+    "compareAllPeersPlacesBtn": "{count, plural, =2 {Compare both places} other {Compare all # places}} →",
+    "compareAllPeersOrgsBtn": "{count, plural, =2 {Compare both organizations} other {Compare all # organizations}} →",
     "comboCartBtn": "Build combo cart",
     "peerNoRating": "N/A",
     "cheaperByBadge": "{amount} ₫ cheaper",
