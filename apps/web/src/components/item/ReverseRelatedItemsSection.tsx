@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { useTranslations } from 'next-intl';
+import { useMessages, useTranslations } from 'next-intl';
 import { BsArrowUpRight, BsBuildings, BsChatSquareText } from 'react-icons/bs';
 import type {
   RelatedItemSourceSummary,
@@ -178,7 +178,10 @@ export function formatReverseItemPriceLabel(
 
     const rawMin = hasValidMin ? item.min_price! : null;
     const rawMax = hasValidMax ? item.max_price! : null;
-    if (rawMin === 0 && (rawMax === null || rawMax === 0)) {
+    if (
+      (rawMin === 0 || rawMin === null) &&
+      (rawMax === null || rawMax === 0)
+    ) {
       return { kind: 'annual_fee', formatted: labels.freeAnnualFee };
     }
 
@@ -258,6 +261,29 @@ function resolveReverseCategoryTabLabel(
   return fallbackName || categorySlug;
 }
 
+function readBankDetailString(
+  allMessages: unknown,
+  key: string,
+  fallback: string
+): string {
+  if (allMessages && typeof allMessages === 'object') {
+    const bd = (allMessages as Record<string, unknown>).bankDetail;
+    if (bd && typeof bd === 'object') {
+      const val = (bd as Record<string, unknown>)[key];
+      if (typeof val === 'string' && val) return val;
+    }
+  }
+  return fallback;
+}
+
+function interpolateSingleParam(
+  template: string,
+  param: string,
+  value: string
+): string {
+  return template.replaceAll(`{${param}}`, value);
+}
+
 /**
  * Reverse-relation Track Record KPI strip + clickable portfolio grid rendered on
  * organization detail pages (developers, contractors, property management, chains, banks).
@@ -273,9 +299,57 @@ export default function ReverseRelatedItemsSection({
 }: ReverseRelatedItemsSectionProps) {
   const t = useTranslations('productDetail');
   const tNav = useTranslations('rate.nav');
+  const allMessages = useMessages();
   const [activeCategoryByRelation, setActiveCategoryByRelation] = useState<
     Partial<Record<RelationTypeCode, string | null>>
   >({});
+
+  const bankHeadingTpl = readBankDetailString(
+    allMessages,
+    'relatedTrackRecordBankHeading',
+    locale === 'vi'
+      ? 'Tổng quan hệ sinh thái sản phẩm của {name}'
+      : locale === 'cs'
+        ? 'Přehled finančních produktů banky {name}'
+        : 'Financial product track record for {name}'
+  );
+  const bankProductCountLabel = readBankDetailString(
+    allMessages,
+    'relatedKpiBankProductCountLabel',
+    locale === 'vi'
+      ? 'Sản phẩm phát hành'
+      : locale === 'cs'
+        ? 'Vydané produkty'
+        : 'Issued products'
+  );
+  const allCategoriesLabel = readBankDetailString(
+    allMessages,
+    'relatedAllCategories',
+    locale === 'vi' ? 'Tất cả' : locale === 'cs' ? 'Vše' : 'All'
+  );
+  const annualFeeFreeLabel = readBankDetailString(
+    allMessages,
+    'relatedAnnualFeeFree',
+    locale === 'vi' ? 'Miễn phí' : locale === 'cs' ? 'Zdarma' : 'Free'
+  );
+  const annualFeeTpl = readBankDetailString(
+    allMessages,
+    'relatedAnnualFeeLabel',
+    locale === 'vi'
+      ? 'Phí thường niên: {fee}'
+      : locale === 'cs'
+        ? 'Roční poplatek: {fee}'
+        : 'Annual fee: {fee}'
+  );
+  const interestRateTpl = readBankDetailString(
+    allMessages,
+    'relatedInterestRateLabel',
+    locale === 'vi'
+      ? 'Lãi suất: {rate}'
+      : locale === 'cs'
+        ? 'Úroková sazba: {rate}'
+        : 'Interest rate: {rate}'
+  );
 
   useEffect(() => {
     setActiveCategoryByRelation({});
@@ -352,14 +426,14 @@ export default function ReverseRelatedItemsSection({
     mode === 'chain'
       ? t('relatedTrackRecordChainHeading', { name: entityName })
       : mode === 'bank'
-        ? t('relatedTrackRecordBankHeading', { name: entityName })
+        ? interpolateSingleParam(bankHeadingTpl, 'name', entityName)
         : t('relatedTrackRecordHeading', { name: entityName });
 
   const countLabelText =
     mode === 'chain'
       ? t('relatedKpiBranchCountLabel')
       : mode === 'bank'
-        ? t('relatedKpiBankProductCountLabel')
+        ? bankProductCountLabel
         : t('relatedKpiCountLabel');
 
   const selectCategory = (
@@ -523,21 +597,20 @@ export default function ReverseRelatedItemsSection({
 
             {showCategoryTabs && (
               <div
-                role="tablist"
+                role="group"
                 aria-label={groupTitle}
                 className="d-flex flex-wrap gap-2 mb-3"
                 data-testid={`reverse-relation-tabs-${relationType}`}
               >
                 <Button
+                  type="button"
                   size="sm"
-                  role="tab"
-                  aria-selected={activeCategory === null}
+                  aria-pressed={activeCategory === null}
                   variant={activeCategory === null ? 'primary' : 'outline'}
                   data-testid={`reverse-relation-tab-${relationType}-all`}
                   onClick={() => selectCategory(relationType, null)}
                 >
-                  {t('relatedAllCategories')} (
-                  {formatNumber(items.length, locale)})
+                  {allCategoriesLabel} ({formatNumber(items.length, locale)})
                 </Button>
                 {categoryTabs.map((tab) => {
                   const selected = activeCategory === tab.categorySlug;
@@ -549,9 +622,9 @@ export default function ReverseRelatedItemsSection({
                   return (
                     <Button
                       key={tab.categorySlug}
+                      type="button"
                       size="sm"
-                      role="tab"
-                      aria-selected={selected}
+                      aria-pressed={selected}
                       variant={selected ? 'primary' : 'outline'}
                       data-testid={`reverse-relation-tab-${relationType}-${tab.categorySlug}`}
                       onClick={() =>
@@ -582,7 +655,7 @@ export default function ReverseRelatedItemsSection({
                 const priceInfo = formatReverseItemPriceLabel(
                   rel.item,
                   locale,
-                  { freeAnnualFee: t('relatedAnnualFeeFree') }
+                  { freeAnnualFee: annualFeeFreeLabel }
                 );
                 const itemCatSlug =
                   typeof rel.item.category_slug === 'string'
@@ -647,12 +720,16 @@ export default function ReverseRelatedItemsSection({
                             }}
                           >
                             {priceInfo.kind === 'interest_rate'
-                              ? t('relatedInterestRateLabel', {
-                                  rate: priceInfo.formatted,
-                                })
-                              : t('relatedAnnualFeeLabel', {
-                                  fee: priceInfo.formatted,
-                                })}
+                              ? interpolateSingleParam(
+                                  interestRateTpl,
+                                  'rate',
+                                  priceInfo.formatted
+                                )
+                              : interpolateSingleParam(
+                                  annualFeeTpl,
+                                  'fee',
+                                  priceInfo.formatted
+                                )}
                           </div>
                         )}
                         <div className="d-flex align-items-center flex-wrap gap-2 mt-1">

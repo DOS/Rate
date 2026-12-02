@@ -1855,7 +1855,9 @@
     "relatedKpiReviewsLabel": "Đánh giá xác thực",
     "jumpNavChainBranches": "Chi nhánh ({count})",
     "relatedTrackRecordChainHeading": "Tổng quan uy tín chi nhánh của {name}",
-    "relatedKpiBranchCountLabel": "Chi nhánh trực thuộc",
+    "relatedKpiBranchCountLabel": "Chi nhánh trực thuộc"
+  },
+  "bankDetail": {
     "jumpNavBankProducts": "Sản phẩm tài chính ({count})",
     "relatedTrackRecordBankHeading": "Tổng quan hệ sinh thái sản phẩm của {name}",
     "relatedKpiBankProductCountLabel": "Sản phẩm phát hành",

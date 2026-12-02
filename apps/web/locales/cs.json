@@ -1855,7 +1855,9 @@
     "relatedKpiReviewsLabel": "Ověřené recenze",
     "jumpNavChainBranches": "Pobočky ({count})",
     "relatedTrackRecordChainHeading": "Přehled poboček značky {name}",
-    "relatedKpiBranchCountLabel": "Propojené pobočky",
+    "relatedKpiBranchCountLabel": "Propojené pobočky"
+  },
+  "bankDetail": {
     "jumpNavBankProducts": "Finanční produkty ({count})",
     "relatedTrackRecordBankHeading": "Přehled finančních produktů banky {name}",
     "relatedKpiBankProductCountLabel": "Vydané produkty",

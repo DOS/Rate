@@ -40,7 +40,7 @@ import {
   getMasterProducts,
   type MasterProductFilterParams,
 } from '@/server/rate';
-import { formatBankTypeLabel, sanitizeBankType } from '@/lib/bank-directory';
+import { formatBankTypeLabel, sanitizeBankType } from '@/lib/bank-type-format';
 import {
   EMPTY_PLACE_LOCATION_FACETS,
   intersectItemIdFilters,

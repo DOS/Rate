@@ -582,6 +582,20 @@ async function main() {
     formatted: 'Miễn phí',
   });
 
+  // Null min_price with max_price === 0 also resolves to free annual fee (#2157 review).
+  assert.deepEqual(
+    formatReverseItemPriceLabel(
+      {
+        category_slug: 'credit-cards',
+        min_price: null,
+        max_price: 0,
+      },
+      'vi',
+      { freeAnnualFee: 'Miễn phí' }
+    ),
+    { kind: 'annual_fee', formatted: 'Miễn phí' }
+  );
+
   const paidCardPriceVi = formatReverseItemPriceLabel(
     mixedIssuedRelations[0]!.item,
     'vi',
@@ -610,7 +624,7 @@ async function main() {
     children?: React.ReactNode;
   }>;
 
-  // SSR render of ReverseRelatedItemsSection in vi / en / cs with tabs & price lines
+  // SSR render of ReverseRelatedItemsSection in vi / en / cs with filter buttons & price lines
   for (const [locale, rawMessages] of [
     ['vi', viMessages],
     ['en', enMessages],
@@ -623,7 +637,7 @@ async function main() {
           locale,
           messages: pickClientMessages(
             rawMessages as unknown as Record<string, unknown>,
-            'productDetail'
+            'bankDetail'
           ),
           timeZone: 'Asia/Ho_Chi_Minh',
         },
@@ -649,12 +663,20 @@ async function main() {
       )
     );
     assert.ok(
-      html.includes('data-testid="reverse-relation-tabs-issued_by"'),
-      `${locale} multi-category issued_by must render tablist`
+      html.includes('data-testid="reverse-relation-tabs-issued_by"') &&
+        html.includes('role="group"') &&
+        html.includes('aria-pressed="true"') &&
+        html.includes('aria-pressed="false"'),
+      `${locale} multi-category issued_by must render accessible aria-pressed filter group`
+    );
+    assert.equal(
+      html.includes('role="tablist"') || html.includes('role="tab"'),
+      false,
+      `${locale} filter group must not use partial tablist/tab ARIA roles without tabpanels`
     );
     assert.ok(
       html.includes('data-testid="reverse-relation-tab-issued_by-all"'),
-      `${locale} must render All tab`
+      `${locale} must render All filter button`
     );
     assert.ok(
       html.includes(
@@ -761,7 +783,7 @@ async function main() {
     false
   );
 
-  // 7. Locale parity & zero em/en-dash check across vi/en/cs.
+  // 7. Locale parity, client-isolation & zero em/en-dash check across vi/en/cs.
   for (const [locale, msgs] of [
     ['vi', viMessages],
     ['en', enMessages],
@@ -774,13 +796,13 @@ async function main() {
     assert.ok(msgs.reviews.pointCrit_digital_experience);
     assert.ok(msgs.reviews.pointCrit_fees_transparency);
     assert.ok(msgs.reviews.pointCrit_product_ecosystem);
-    assert.ok(msgs.productDetail.jumpNavBankProducts);
-    assert.ok(msgs.productDetail.relatedTrackRecordBankHeading);
-    assert.ok(msgs.productDetail.relatedKpiBankProductCountLabel);
-    assert.ok(msgs.productDetail.relatedAllCategories);
-    assert.ok(msgs.productDetail.relatedAnnualFeeFree);
-    assert.ok(msgs.productDetail.relatedAnnualFeeLabel);
-    assert.ok(msgs.productDetail.relatedInterestRateLabel);
+    assert.ok(msgs.bankDetail.jumpNavBankProducts);
+    assert.ok(msgs.bankDetail.relatedTrackRecordBankHeading);
+    assert.ok(msgs.bankDetail.relatedKpiBankProductCountLabel);
+    assert.ok(msgs.bankDetail.relatedAllCategories);
+    assert.ok(msgs.bankDetail.relatedAnnualFeeFree);
+    assert.ok(msgs.bankDetail.relatedAnnualFeeLabel);
+    assert.ok(msgs.bankDetail.relatedInterestRateLabel);
     assert.ok(msgs.homePage.catDescBanks);
     assert.ok(msgs.catalog.meta.banks.titleDefault);
     assert.ok(msgs.catalog.schemas.banks.title);
@@ -795,6 +817,53 @@ async function main() {
       `${locale}.json must not contain Unicode em-dash or en-dash`
     );
   }
+
+  // 8. Client-bundle boundary guard: no 'use client' file imports server bank-directory.
+  const webSrcRoot = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '../..'
+  );
+  const clientFilesImportingServerBankDir: string[] = [];
+  const walkClientBoundary = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === '__tests__') continue;
+        walkClientBoundary(fullPath);
+      } else if (/\.(ts|tsx)$/.test(entry.name)) {
+        const src = fs.readFileSync(fullPath, 'utf8');
+        if (
+          /^['"]use client['"]/m.test(src) &&
+          src.includes('bank-directory')
+        ) {
+          clientFilesImportingServerBankDir.push(
+            path.relative(webSrcRoot, fullPath)
+          );
+        }
+      }
+    }
+  };
+  walkClientBoundary(webSrcRoot);
+  assert.deepEqual(
+    clientFilesImportingServerBankDir,
+    [],
+    "'use client' components must import from '@/lib/bank-type-format', never server '@/lib/bank-directory'"
+  );
+
+  // Also ensure bankDetail copy never leaks into generic productDetail client payloads.
+  assert.equal(
+    pickClientMessages(
+      viMessages as unknown as Record<string, unknown>,
+      'productDetail'
+    ).bankDetail,
+    undefined
+  );
+  assert.ok(
+    pickClientMessages(
+      viMessages as unknown as Record<string, unknown>,
+      'bankDetail'
+    ).bankDetail
+  );
 
   console.warn('✅ Banks Directory & Tabbed Issued Products suite passed');
 }

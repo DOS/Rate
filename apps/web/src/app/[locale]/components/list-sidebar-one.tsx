@@ -8,7 +8,7 @@ import React, {
 } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
-import { formatDecimal } from '@/lib/locale-format';
+import { formatDecimal, formatNumber } from '@/lib/locale-format';
 import { BsFunnel, BsStarFill } from 'react-icons/bs';
 import { usePathname, useRouter } from '@/lib/navigation';
 import { startNavigationProgress } from '@/components/elementary/NavigationProgress';
@@ -30,7 +30,7 @@ import {
   sanitizeSidebarAdminCode,
   sanitizeSidebarRelationValues,
 } from '@/lib/sidebar-copy';
-import { formatBankTypeLabel, sanitizeBankType } from '@/lib/bank-directory';
+import { formatBankTypeLabel, sanitizeBankType } from '@/lib/bank-type-format';
 import {
   formatVietnamDistrictLabel,
   formatVietnamProvinceLabel,
@@ -858,7 +858,7 @@ export default function ListSidebarOne({
                               className="btn btn-sm btn-secondary rounded-1 fw-medium full-width"
                               htmlFor={inputId}
                             >
-                              {label} ({facet.bank_count})
+                              {label} ({formatNumber(facet.bank_count, locale)})
                             </label>
                           </div>
                         );

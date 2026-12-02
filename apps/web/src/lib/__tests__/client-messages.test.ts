@@ -55,9 +55,36 @@ function main() {
   assert.ok(Object.keys(shared.compare as object).length > 0);
 
   // A scope adds whole namespaces (and PriceWatchButton keys) on top of the shared subsets,
-  // while keeping /watchlist combo optimizer copy off /smartphones/[slug] HTML (#1883).
+  // while keeping /watchlist combo optimizer copy and server-only meta/og/jumpNav/competitors
+  // strings off /smartphones/[slug] HTML (#1883, #2157).
   const detail = pickClientMessages(en, 'productDetail');
-  assert.deepEqual(detail.productDetail, en.productDetail);
+  const detailPd = detail.productDetail as Record<string, unknown>;
+  assert.equal(
+    detailPd.priceHistoryGenuineDealBadge,
+    en.productDetail?.priceHistoryGenuineDealBadge
+  );
+  assert.equal(
+    detailPd.offersCombinedRiskLabel,
+    en.productDetail?.offersCombinedRiskLabel
+  );
+  assert.equal(
+    detailPd.relatedTrackRecordHeading,
+    en.productDetail?.relatedTrackRecordHeading
+  );
+  assert.equal(
+    Object.keys(detailPd).some(
+      (k) =>
+        k.startsWith('meta') ||
+        k.startsWith('og') ||
+        k.startsWith('jumpNav') ||
+        k.startsWith('competitors')
+    ),
+    false,
+    'server-only meta/og/jumpNav/competitors keys must stay off client productDetail HTML'
+  );
+  assert.equal(detail.bankDetail, undefined);
+  assert.ok(pickClientMessages(en, 'bankDetail').bankDetail);
+  assert.ok(pickClientMessages(en, 'chainDetail').bankDetail);
   assert.equal(
     (detail.watchlist as Record<string, unknown>).btnWatch,
     en.watchlist?.btnWatch

@@ -56,7 +56,7 @@ import {
   computeProductRadarSignal,
 } from '@/server/rate';
 import { computeBayesianRatingSummary } from '@/lib/rate-api';
-import { formatBankTypeLabel } from '@/lib/bank-directory';
+import { formatBankTypeLabel } from '@/lib/bank-type-format';
 import {
   normalizeCompareFiveStarRating,
   resolveCompareEffectiveUserRating,
@@ -525,8 +525,9 @@ export async function ProductDetailView({
   const productSlug =
     renderedSize?.variant.slug ??
     (itemRoute?.kind === 'render' ? itemRoute.variantSlug : slug);
-  const [t, tNav, tSale, storedProduct] = await Promise.all([
+  const [t, tBank, tNav, tSale, storedProduct] = await Promise.all([
     getTranslations({ locale, namespace: 'productDetail' }),
+    getTranslations({ locale, namespace: 'bankDetail' }),
     getTranslations({ locale, namespace: 'rate.nav' }),
     getTranslations({ locale, namespace: 'saleState' }),
     timing.time('product', getCachedMasterProductBySlug(productSlug)),
@@ -1053,8 +1054,9 @@ export async function ProductDetailView({
                 foundingYear:
                   typeof rawFoundingYear === 'number'
                     ? rawFoundingYear
-                    : typeof rawFoundingYear === 'string'
-                      ? Number(rawFoundingYear)
+                    : typeof rawFoundingYear === 'string' &&
+                        rawFoundingYear.trim()
+                      ? Number(rawFoundingYear.trim())
                       : null,
                 headquarters:
                   typeof specs?.custom_fields?.headquarters === 'string'
@@ -1576,7 +1578,15 @@ export async function ProductDetailView({
   ).size;
 
   return (
-    <ClientMessages scope={isChainEntity ? 'chainDetail' : 'productDetail'}>
+    <ClientMessages
+      scope={
+        isChainEntity
+          ? 'chainDetail'
+          : isOrganization
+            ? 'bankDetail'
+            : 'productDetail'
+      }
+    >
       <PageShell
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
@@ -1703,10 +1713,18 @@ export async function ProductDetailView({
                     : null;
                   const rawOrgFounded =
                     orgFields?.founded_year ?? orgFields?.established_year;
+                  const parsedOrgFounded =
+                    typeof rawOrgFounded === 'number'
+                      ? rawOrgFounded
+                      : typeof rawOrgFounded === 'string' &&
+                          rawOrgFounded.trim()
+                        ? Number(rawOrgFounded.trim())
+                        : Number.NaN;
                   const orgFounded =
-                    typeof rawOrgFounded === 'number' ||
-                    (typeof rawOrgFounded === 'string' && rawOrgFounded.trim())
-                      ? String(rawOrgFounded).trim()
+                    Number.isInteger(parsedOrgFounded) &&
+                    parsedOrgFounded >= 1800 &&
+                    parsedOrgFounded <= 2100
+                      ? String(parsedOrgFounded)
                       : null;
                   const orgTicker =
                     typeof orgFields?.stock_ticker === 'string' &&
@@ -1937,7 +1955,7 @@ export async function ProductDetailView({
                   uniqueReversePortfolioCount > 0 && (
                     <NavTabLink href="#related-portfolio-section">
                       {isBankEntity
-                        ? t('jumpNavBankProducts', {
+                        ? tBank('jumpNavBankProducts', {
                             count: uniqueReversePortfolioCount,
                           })
                         : t('jumpNavRelatedPortfolio', {

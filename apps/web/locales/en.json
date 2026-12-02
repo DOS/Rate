@@ -1855,7 +1855,9 @@
     "relatedKpiReviewsLabel": "Authentic reviews",
     "jumpNavChainBranches": "Branches ({count})",
     "relatedTrackRecordChainHeading": "Branch track record summary for {name}",
-    "relatedKpiBranchCountLabel": "Linked branches",
+    "relatedKpiBranchCountLabel": "Linked branches"
+  },
+  "bankDetail": {
     "jumpNavBankProducts": "Financial products ({count})",
     "relatedTrackRecordBankHeading": "Financial product track record for {name}",
     "relatedKpiBankProductCountLabel": "Issued products",
