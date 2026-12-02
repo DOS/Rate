@@ -336,7 +336,7 @@ async function main() {
   for (const token of [
     '<Card',
     '<Button',
-    'bg-[var(--rate-glass-bg)]',
+    'bg-[var(--rate-glass-bg)]!',
     'border-[var(--rate-glass-border)]',
     'border-[var(--rate-input-border)]',
     'bg-surface',
@@ -344,6 +344,8 @@ async function main() {
     'text-fg-secondary',
     'text-ink-info!',
     'focus-visible:outline-focus-ring',
+    'min-h-[44px]',
+    'sm:min-h-9',
     'w-full',
   ]) {
     assert.ok(
@@ -613,7 +615,7 @@ async function main() {
     );
     assert.ok(switcherSameHtml.includes('data-slot="card"'));
     assert.ok(switcherSameHtml.includes('data-slot="button"'));
-    assert.ok(switcherSameHtml.includes('bg-[var(--rate-glass-bg)]'));
+    assert.ok(switcherSameHtml.includes('bg-[var(--rate-glass-bg)]!'));
     assert.ok(switcherSameHtml.includes('border-[var(--rate-glass-border)]'));
     assert.ok(switcherSameHtml.includes('text-ink-info!'));
     assert.ok(!switcherSameHtml.includes('MacBook Pro 14'));

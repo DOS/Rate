@@ -313,7 +313,7 @@ export default function VersusMatchupSwitcher({
   }
 
   return (
-    <Card className="mt-[12px] border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px]">
+    <Card className="mt-[12px] border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)]! p-[16px]">
       <form onSubmit={handleLaunchMatchup}>
         <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
           <div className="flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary">
@@ -332,7 +332,7 @@ export default function VersusMatchupSwitcher({
               aria-label={t('selectDeviceAAria')}
               value={effectiveSlugA}
               onChange={(e) => setSlugA(e.target.value)}
-              className="h-9 w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+              className="min-h-[44px] w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:min-h-9"
             >
               {sameCategoryPeers.map((peer) => {
                 const peerCurrency = resolveListingPriceCurrency({
@@ -369,7 +369,7 @@ export default function VersusMatchupSwitcher({
               aria-label={t('selectDeviceBAria')}
               value={effectiveSlugB}
               onChange={(e) => setSlugB(e.target.value)}
-              className="h-9 w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+              className="min-h-[44px] w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:min-h-9"
             >
               {sameCategoryPeers.map((peer) => {
                 const peerCurrency = resolveListingPriceCurrency({
@@ -408,7 +408,7 @@ export default function VersusMatchupSwitcher({
               size="sm"
               wrap
               disabled={!canLaunchMatchup || !isDifferentFromCurrent}
-              className="w-full"
+              className="min-h-[44px] w-full sm:min-h-9"
             >
               {t('launch1v1Btn')}
             </Button>
