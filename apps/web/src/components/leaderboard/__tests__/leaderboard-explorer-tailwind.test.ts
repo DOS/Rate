@@ -254,7 +254,7 @@ async function main() {
     'Running LeaderboardExplorer Tailwind CSS v4 suite (DOS/Rate#2355)...'
   );
 
-  // 1. @source registration in tailwind.css
+  // 1. @source registration in tailwind.css + progress pruning in bootstrap.scss/style.scss
   const tailwindSrc = readFileSync(
     join(webSrcDir, 'app/style/tailwind.css'),
     'utf8'
@@ -264,6 +264,32 @@ async function main() {
       '@source "../../components/leaderboard/LeaderboardExplorer.tsx";'
     ),
     'tailwind.css must register LeaderboardExplorer.tsx in @source'
+  );
+  assert.ok(
+    tailwindSrc.includes(
+      '@source "../../app/[locale]/smartphones/[slug]/page.tsx";'
+    ),
+    'tailwind.css must preserve smartphones/[slug]/page.tsx in @source'
+  );
+
+  const bootstrapScss = readFileSync(
+    join(webSrcDir, 'app/style/scss/bootstrap.scss'),
+    'utf8'
+  );
+  assert.equal(
+    bootstrapScss.includes("@import 'bootstrap/scss/progress';"),
+    false,
+    "bootstrap.scss must omit @import 'bootstrap/scss/progress';"
+  );
+
+  const styleScss = readFileSync(
+    join(webSrcDir, 'app/style/scss/style.scss'),
+    'utf8'
+  );
+  assert.doesNotMatch(
+    styleScss,
+    /\.progress(?:-bar)?\b/,
+    'style.scss must omit dead .progress / .progress-bar rules'
   );
 
   // 2. Source-level guards: zero dashes, zero legacy Bootstrap, zero bg-card / border-input,
