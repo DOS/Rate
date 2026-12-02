@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import ExportMenu from '@/components/elementary/ExportMenu';
 import { Button } from '@/components/ui/button';
 import { escapeCsvCell } from '@/lib/csv-safe';
@@ -758,7 +758,7 @@ export default function CategoryCatalogToolbar({
               ))}
             </select>
             <Button variant="primary" size="sm" asChild>
-              <Link
+              <IntentLink
                 href={versusHref(
                   effectiveSlugA,
                   effectiveSlugB,
@@ -767,7 +767,7 @@ export default function CategoryCatalogToolbar({
                 data-testid="catalog-1v1-go-btn"
               >
                 {t('toolbar.versusGoBtn')}
-              </Link>
+              </IntentLink>
             </Button>
           </div>
         ) : (

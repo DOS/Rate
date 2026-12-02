@@ -81,6 +81,7 @@ import WatchlistComboOptimizer, {
   type ComboCartApiPayload,
   type ComboCartQueryState,
 } from './WatchlistComboOptimizer';
+import ThumbImage from '@/components/elementary/ThumbImage';
 
 export const MIN_WATCHLIST_QUERY_TARGET_VND = 1_000;
 export const MAX_WATCHLIST_QUERY_TARGET_PCT = 100;
@@ -2017,7 +2018,7 @@ export default function WatchlistWorkspace({
                     5,
                     quickCurrency
                   );
-                  const thumb = productImageUrl(p) || '/img/placeholder.png';
+                  const thumb = productImageUrl(p);
                   const cardDisplayName = formatProductDisplayTitle(p, locale, {
                     categorySlug: quickCategorySlug,
                   });
@@ -2028,17 +2029,12 @@ export default function WatchlistWorkspace({
                         className="d-flex flex-column h-100 p-3"
                       >
                         <div className="d-flex align-items-center mb-3 gap-3">
-                          <img
-                            loading="lazy"
-                            decoding="async"
+                          <ThumbImage
                             src={thumb}
                             alt={cardDisplayName}
+                            category={quickCategorySlug}
                             className="rounded border bg-white p-1"
-                            style={{
-                              width: '64px',
-                              height: '64px',
-                              objectFit: 'contain',
-                            }}
+                            size={64}
                           />
                           <div>
                             <Badge variant="secondary" className="mb-1">
@@ -2164,27 +2160,13 @@ export default function WatchlistWorkspace({
                 >
                   <div className="d-flex justify-content-between align-items-start mb-3 gap-3">
                     <div className="d-flex align-items-center gap-3">
-                      {item.thumbnail ? (
-                        <img
-                          loading="lazy"
-                          decoding="async"
-                          src={item.thumbnail}
-                          alt={itemDisplayName}
-                          className="rounded-3 bg-light border p-2"
-                          style={{
-                            width: '76px',
-                            height: '76px',
-                            objectFit: 'contain',
-                          }}
-                        />
-                      ) : (
-                        <div
-                          className="rounded-3 bg-light d-flex align-items-center justify-content-center text-muted small border"
-                          style={{ width: '76px', height: '76px' }}
-                        >
-                          {t('noImg')}
-                        </div>
-                      )}
+                      <ThumbImage
+                        src={item.thumbnail}
+                        alt={itemDisplayName}
+                        category={item.categoryPath}
+                        className="rounded-3 bg-light border p-2"
+                        size={76}
+                      />
                       <div>
                         <div className="d-flex align-items-center mb-1 flex-wrap gap-2">
                           <Badge variant="secondary">{item.brand}</Badge>

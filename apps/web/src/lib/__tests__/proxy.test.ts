@@ -245,6 +245,52 @@ async function main() {
     );
   }
 
+  // DOS/Rate#2234: the RSC payload of a page is a dotted path (/vi/smartphones.rsc
+  // on Vercel). It must reach the page route, not the /vi/__not-found rewrite,
+  // or every client navigation to that page falls back to a full page load.
+  const rscDataPaths = [
+    '/vi.rsc',
+    '/en.rsc',
+    '/smartphones.rsc',
+    '/vi/smartphones.rsc',
+    '/en/smartphones.rsc',
+    '/cs/leaderboard.rsc',
+    '/vi/cafes.rsc',
+    '/vi/deals.rsc',
+    '/vi/compare.rsc',
+    '/vi/banks.rsc',
+    '/vi/smartphones/apple-iphone-duo.rsc',
+    '/vi/smartphones/nokia-8.1.rsc',
+    '/vi/merchants/anker.vn.rsc',
+    '/vi/cafes.segments/_tree.segment.rsc',
+    '/vi/cafes.segments/_head.segment.rsc',
+    '/vi/smartphones.prefetch.rsc',
+    '/vi/cafes.rsc/',
+  ];
+  for (const p of rscDataPaths) {
+    assert.equal(
+      notFoundRewriteRegex.test(p),
+      false,
+      `${p} (an RSC payload) must not be rewritten to /vi/__not-found`
+    );
+  }
+  // Real missing files keep the 404 rewrite, including ones that merely contain "rsc".
+  for (const p of [
+    '/foo.png',
+    '/ads.txt',
+    '/rsc.txt',
+    '/vi/rsc.png',
+    '/unknown/asset.js',
+    '/foo.rscx',
+    '/a.rsc.png',
+  ]) {
+    assert.equal(
+      notFoundRewriteRegex.test(p),
+      true,
+      `${p} must still rewrite to /vi/__not-found`
+    );
+  }
+
   // Runtime localeProxy behavior on unprefixed dotted dynamic routes.
   for (const [p, cookieLocale, expectedLocale] of [
     ['/merchants/anker.vn', undefined, 'vi'],

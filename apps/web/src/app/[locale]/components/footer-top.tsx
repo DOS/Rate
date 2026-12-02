@@ -21,39 +21,54 @@ export default async function FooterTop({
     // Named by its title, so the band is a region landmark of its own after
     // <main>. h2: it follows whatever level the page ended on (DOS/Rate#764).
     <section
-      className="rate-footer-cta rate-surface-dark py-5"
+      className="rate-footer-cta ft-cta"
       aria-labelledby="rate-footer-cta-title"
     >
-      <div className="container">
-        <div className="row align-items-center justify-content-between g-4">
-          <div className="col-lg-7 col-md-12">
-            <span className="rate-eyebrow mb-2">{tFooter('bannerBadge')}</span>
-            <h2 id="rate-footer-cta-title" className="rate-footer-cta-title">
+      <div className="ft-wrap">
+        <div className="ft-cta-grid">
+          <div className="ft-cta-main">
+            <span className="rate-eyebrow ft-eyebrow">
+              {tFooter('bannerBadge')}
+            </span>
+            <h2 id="rate-footer-cta-title" className="ft-cta-title">
               {tFooter('bannerTitle')}
             </h2>
-            <p className="rate-footer-cta-desc">{tFooter('bannerDesc')}</p>
+            <p className="ft-cta-desc">{tFooter('bannerDesc')}</p>
           </div>
 
-          <div className="col-lg-5 col-md-12">
-            <div className="rate-footer-cta-actions">
-              <IntentLink href="/inspect" className="btn btn-primary fw-semibold">
+          <div className="ft-cta-side">
+            <div className="ft-cta-actions">
+              <IntentLink
+                href="/inspect"
+                data-slot="button"
+                className="ft-cta-btn ft-cta-btn-p"
+              >
                 <BsShieldCheck aria-hidden="true" />
                 {tFooter('bannerInspectCta')}
               </IntentLink>
               <IntentLink
                 href="/compare"
-                className="btn btn-outline-light fw-semibold"
+                data-slot="button"
+                className="ft-cta-btn ft-cta-btn-o"
               >
                 <BsArrowLeftRight aria-hidden="true" />
                 {tFooter('bannerCompareCta')}
               </IntentLink>
             </div>
-            <div className="rate-section-links rate-footer-cta-links">
-              <IntentLink href="/watchlist">
+            <div className="ft-cta-links">
+              <IntentLink
+                href="/watchlist"
+                data-slot="link"
+                className="ft-cta-lnk"
+              >
                 <BsBell aria-hidden="true" />
                 {tFooter('bannerCta')}
               </IntentLink>
-              <IntentLink href="/developers">
+              <IntentLink
+                href="/developers"
+                data-slot="link"
+                className="ft-cta-lnk"
+              >
                 <BsCodeSlash aria-hidden="true" />
                 {tFooter('bannerApiLink')}
               </IntentLink>

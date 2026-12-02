@@ -70,11 +70,17 @@ export const fontInterGreek = localFont({
   variable: '--font-inter-greek',
 });
 
+// No preload for the Latin face (DOS/Rate#2236): a font preload is queued before the
+// stylesheets and its 48 KB shares the connection with them, so on a throttled mobile
+// profile it held the first paint back by about 240 ms. The face is `swap` with an
+// Arial-matched fallback, so text paints at once and the swap does not shift the layout
+// (CLS stays 0). The small Vietnamese face keeps its preload: accented glyphs come from it.
 export const fontInter = localFont({
   src: '../../node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2',
   weight: '400 800',
   style: 'normal',
   display: 'swap',
+  preload: false,
   adjustFontFallback: 'Arial',
   declarations: [
     {

@@ -43,6 +43,14 @@ import ReverseRelatedItemsSection, {
   formatReverseItemPriceLabel,
 } from '../../components/item/ReverseRelatedItemsSection';
 import RelatedItemsFields from '../../components/item/RelatedItemsFields';
+import {
+  buildReverseRelatedTabHistoryUrl,
+  hasReverseRelatedTabParam,
+  mergeReverseRelatedTabSearchParams,
+  parseReverseRelatedTabParam,
+  sanitizeReverseRelatedTab,
+  syncReverseRelatedTabHistory,
+} from '../reverse-related-url';
 import { pickClientMessages } from '../client-messages';
 import viMessages from '../../../locales/vi.json';
 import enMessages from '../../../locales/en.json';
@@ -877,6 +885,290 @@ async function main() {
       'bankDetail'
     ).bankDetail
   );
+
+  // 9. ReverseRelatedItemsSection URL tab sync, Tailwind v4 migration, 5-star UI & >=44px tap targets (DOS/Rate#2222).
+  assert.equal(sanitizeReverseRelatedTab('credit-cards'), 'credit-cards');
+  assert.equal(sanitizeReverseRelatedTab('  BANK-SAVINGS '), 'bank-savings');
+  assert.equal(sanitizeReverseRelatedTab('all'), null);
+  assert.equal(sanitizeReverseRelatedTab('ALL'), null);
+  assert.equal(sanitizeReverseRelatedTab('__proto__'), null);
+  assert.equal(sanitizeReverseRelatedTab('constructor'), null);
+  assert.equal(sanitizeReverseRelatedTab('credit-cards\n'), null);
+  assert.equal(sanitizeReverseRelatedTab('../credit-cards'), null);
+
+  const availableBankTabs = ['credit-cards', 'bank-savings'] as const;
+  assert.equal(
+    parseReverseRelatedTabParam('?tab=CREDIT-CARDS', availableBankTabs),
+    'credit-cards'
+  );
+  assert.equal(
+    parseReverseRelatedTabParam(
+      '?province=ho-chi-minh&tab=bank-savings',
+      availableBankTabs
+    ),
+    'bank-savings'
+  );
+  assert.equal(
+    parseReverseRelatedTabParam('?tab=all', availableBankTabs),
+    null
+  );
+  assert.equal(
+    parseReverseRelatedTabParam('?tab=smartphones', availableBankTabs),
+    null
+  );
+  assert.equal(
+    parseReverseRelatedTabParam('?tab=__proto__', availableBankTabs),
+    null
+  );
+
+  const mergedTabParams = mergeReverseRelatedTabSearchParams(
+    '?province=ho-chi-minh&district=quan-1&utm_source=fb',
+    'credit-cards'
+  );
+  assert.equal(mergedTabParams.get('province'), 'ho-chi-minh');
+  assert.equal(mergedTabParams.get('district'), 'quan-1');
+  assert.equal(mergedTabParams.get('utm_source'), 'fb');
+  assert.equal(mergedTabParams.get('tab'), 'credit-cards');
+
+  assert.equal(
+    buildReverseRelatedTabHistoryUrl(
+      {
+        pathname: '/banks/vietcombank',
+        search: '?province=ho-chi-minh&tab=credit-cards',
+        hash: '#related-portfolio-section',
+      },
+      null
+    ),
+    '/banks/vietcombank?province=ho-chi-minh#related-portfolio-section'
+  );
+
+  const bankReplaceCalls: Array<{
+    state: unknown;
+    url: string | URL | null | undefined;
+  }> = [];
+  const mockBankHistory = {
+    state: { scrollKey: 'bank-vcb' },
+    replaceState: (
+      data: unknown,
+      _unused: string,
+      url?: string | URL | null
+    ) => {
+      bankReplaceCalls.push({ state: data, url });
+    },
+  };
+
+  assert.equal(
+    syncReverseRelatedTabHistory(
+      {
+        pathname: '/banks/vietcombank',
+        search: '?province=ho-chi-minh&district=quan-1',
+        hash: '#related-portfolio-section',
+      },
+      mockBankHistory,
+      null
+    ),
+    false,
+    'default tab with no ?tab param must not trigger redundant replaceState'
+  );
+  assert.equal(bankReplaceCalls.length, 0);
+
+  assert.equal(
+    syncReverseRelatedTabHistory(
+      {
+        pathname: '/banks/vietcombank',
+        search: '?province=ho-chi-minh&district=quan-1',
+        hash: '#related-portfolio-section',
+      },
+      mockBankHistory,
+      'bank-savings'
+    ),
+    true
+  );
+  assert.deepEqual(bankReplaceCalls[0], {
+    state: { scrollKey: 'bank-vcb' },
+    url: '/banks/vietcombank?province=ho-chi-minh&district=quan-1&tab=bank-savings#related-portfolio-section',
+  });
+
+  // Clearing back to default ('all' / null) strips ?tab while keeping unrelated params and hash.
+  assert.equal(
+    syncReverseRelatedTabHistory(
+      {
+        pathname: '/banks/vietcombank',
+        search: '?province=ho-chi-minh&district=quan-1&tab=bank-savings',
+        hash: '#related-portfolio-section',
+      },
+      mockBankHistory,
+      null
+    ),
+    true
+  );
+  assert.deepEqual(bankReplaceCalls[1], {
+    state: { scrollKey: 'bank-vcb' },
+    url: '/banks/vietcombank?province=ho-chi-minh&district=quan-1#related-portfolio-section',
+  });
+
+  // Invalid/default ?tab=all or ?tab=unknown is normalized out via replaceState.
+  assert.equal(
+    syncReverseRelatedTabHistory(
+      {
+        pathname: '/banks/vietcombank',
+        search: '?province=ha-noi&tab=all',
+        hash: '',
+      },
+      mockBankHistory,
+      null
+    ),
+    true
+  );
+  assert.deepEqual(bankReplaceCalls[2], {
+    state: { scrollKey: 'bank-vcb' },
+    url: '/banks/vietcombank?province=ha-noi',
+  });
+  assert.equal(hasReverseRelatedTabParam('?province=ha-noi'), false);
+  assert.equal(
+    hasReverseRelatedTabParam('?province=ha-noi&tab=credit-cards'),
+    true
+  );
+
+  // ISR & hydration guard: banks/[slug]/page.tsx keeps revalidate = 300 without searchParams,
+  // and ReverseRelatedItemsSection avoids useSearchParams.
+  const bankDetailPageSrc = fs.readFileSync(
+    path.join(appLocaleDir, 'banks/[slug]/page.tsx'),
+    'utf8'
+  );
+  assert.ok(bankDetailPageSrc.includes('export const revalidate = 300;'));
+  assert.equal(bankDetailPageSrc.includes('searchParams'), false);
+
+  const tailwindCssSrc = fs.readFileSync(
+    path.join(webRoot, 'src/app/style/tailwind.css'),
+    'utf8'
+  );
+  assert.ok(
+    tailwindCssSrc.includes('@source "../../components/item";'),
+    'tailwind.css must scan components/item for Tailwind CSS v4 utility classes'
+  );
+
+  const reverseSectionSrc = fs.readFileSync(
+    path.join(webRoot, 'src/components/item/ReverseRelatedItemsSection.tsx'),
+    'utf8'
+  );
+  const chainSectionSrc = fs.readFileSync(
+    path.join(webRoot, 'src/components/item/ChainBranchesSection.tsx'),
+    'utf8'
+  );
+  const relatedFieldsSrc = fs.readFileSync(
+    path.join(webRoot, 'src/components/item/RelatedItemsFields.tsx'),
+    'utf8'
+  );
+  const reverseUrlSrc = fs.readFileSync(
+    path.join(webRoot, 'src/lib/reverse-related-url.ts'),
+    'utf8'
+  );
+
+  assert.equal(reverseSectionSrc.includes('useSearchParams'), false);
+  assert.ok(reverseSectionSrc.includes('window.location.search'));
+  assert.ok(reverseSectionSrc.includes('syncReverseRelatedTabHistory'));
+  assert.ok(reverseUrlSrc.includes('replaceState'));
+
+  const legacyBootstrapPatterns: Array<[string, RegExp]> = [
+    ['btn-*', /\bbtn-/],
+    ['card-body / card-header', /\bcard-(?:body|header)\b/],
+    ['form-select*', /\bform-select(?:-[a-z]+)?\b/],
+    ['form-control / form-label', /\bform-(?:control|label)\b/],
+    [
+      'd-flex / d-inline-flex / d-block / d-inline-block',
+      /\bd-(?:inline-)?(?:flex|block)\b/,
+    ],
+    ['flex-column / flex-*-row', /\bflex-(?:column|(?:sm|md|lg|xl)-row)\b/],
+    [
+      'justify-content-* / align-items-*',
+      /\b(?:justify-content|align-items)-[a-z-]+\b/,
+    ],
+    ['fw-* / fs-*', /\b(?:fw-(?:bold|semibold|medium)|fs-\d+)\b/],
+    [
+      'text-truncate / text-nowrap / text-decoration-none',
+      /\b(?:text-truncate|text-nowrap|text-decoration-none)\b/,
+    ],
+    [
+      'text-muted / text-dark / text-secondary / text-danger',
+      /\btext-(?:muted|dark|secondary|danger)\b/,
+    ],
+    [
+      'rounded-2 / rounded-3 / rounded-pill / rounded-full',
+      /\brounded-(?:2|3|pill|full)\b/,
+    ],
+    ['h-100 / small / h4 / h6', /\b(?:h-100|small|h4|h6)\b/],
+    [
+      'Bootstrap spacing mb-0..4 / mt-1..4 / pt-2..3 / p-3..4 / px-3 / py-1 / gap-1..2 / g-2..3',
+      /\b(?:mb-[0-4]|mt-[1-4]|pt-[23]|p-[34]|px-3|py-1|gap-[12]|g-[23])\b/,
+    ],
+    [
+      'Bootstrap grid row / col-*',
+      /(?<![-:a-zA-Z0-9_])(?:row|col-(?:lg|md|sm|xl|xxl|\d+))(?![-:a-zA-Z0-9_])/,
+    ],
+  ];
+
+  for (const [label, src] of [
+    ['ReverseRelatedItemsSection.tsx', reverseSectionSrc],
+    ['ChainBranchesSection.tsx', chainSectionSrc],
+    ['RelatedItemsFields.tsx', relatedFieldsSrc],
+    ['reverse-related-url.ts', reverseUrlSrc],
+  ] as const) {
+    assert.equal(
+      /[\u2013\u2014]/.test(src),
+      false,
+      `${label} must not contain Unicode em-dash or en-dash`
+    );
+  }
+
+  for (const [label, src] of [
+    ['ReverseRelatedItemsSection.tsx', reverseSectionSrc],
+    ['ChainBranchesSection.tsx', chainSectionSrc],
+    ['RelatedItemsFields.tsx', relatedFieldsSrc],
+  ] as const) {
+    assert.ok(
+      src.includes('data-slot="link"'),
+      `${label} must set data-slot="link" on IntentLink cards/pills`
+    );
+    for (const [patternName, re] of legacyBootstrapPatterns) {
+      assert.doesNotMatch(
+        src,
+        re,
+        `${label} must not contain legacy Bootstrap class (${patternName})`
+      );
+    }
+  }
+
+  // >= 44px mobile tap targets (min-h-11) & 5-star UI rule (zero /10 numbers).
+  assert.ok(relatedFieldsSrc.includes('min-h-11'));
+  assert.ok(reverseSectionSrc.includes('min-h-11'));
+  assert.ok(chainSectionSrc.includes('min-h-11'));
+  assert.ok(relatedIssuedHtml.includes('min-h-11'));
+  assert.equal(relatedIssuedHtml.includes('/10'), false);
+
+  const bankRenderHtml = renderToStaticMarkup(
+    React.createElement(
+      Provider,
+      {
+        locale: 'vi',
+        messages: pickClientMessages(
+          viMessages as unknown as Record<string, unknown>,
+          'bankDetail'
+        ),
+        timeZone: 'Asia/Ho_Chi_Minh',
+      },
+      React.createElement(ReverseRelatedItemsSection, {
+        reverse: mixedIssuedRelations,
+        reverseStats: [],
+        entityName: 'Vietcombank',
+        locale: 'vi',
+        mode: 'bank',
+      })
+    )
+  );
+  assert.ok(bankRenderHtml.includes('min-h-11'));
+  assert.ok(bankRenderHtml.includes('data-slot="link"'));
+  assert.equal(bankRenderHtml.includes('/10'), false);
 
   console.warn('✅ Banks Directory & Tabbed Issued Products suite passed');
 }

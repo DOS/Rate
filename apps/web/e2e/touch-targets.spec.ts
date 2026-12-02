@@ -101,3 +101,38 @@ test('the catalog deal-radar link is at least 24px tall', async ({ page }) => {
   const box = await link.boundingBox();
   expect(box!.height).toBeGreaterThanOrEqual(24);
 });
+
+// WCAG 2.2 target size (24px minimum) for the inline links of a detail page on a phone: the
+// breadcrumb was 21px tall, the source link of a review 20px and a store name 17px
+// (DOS/Rate#2235).
+test('breadcrumb and store-name links are at least 24px tall on a detail page', async ({
+  page,
+}) => {
+  await page.goto('/smartphones/iphone-16-pro-max-256gb');
+  const crumbs = page.locator('nav[aria-label="breadcrumb"] a');
+  expect(await crumbs.count()).toBeGreaterThanOrEqual(2);
+  const stores = page.locator('main a[href^="/merchants/"].rate-tap-link');
+  expect(await stores.count()).toBeGreaterThan(0);
+  for (const links of [crumbs, stores]) {
+    for (const height of await links.evaluateAll((els) =>
+      els.map((el) => el.getBoundingClientRect().height)
+    )) {
+      expect(height).toBeGreaterThanOrEqual(24);
+    }
+  }
+});
+
+test('the breadcrumb links of a compare page are at least 24px tall', async ({
+  page,
+}) => {
+  await page.goto(
+    '/compare?slugs=iphone-16-pro-max-256gb,samsung-galaxy-s25-ultra-256gb'
+  );
+  const crumbs = page.locator('nav[aria-label="breadcrumb"] a');
+  expect(await crumbs.count()).toBeGreaterThanOrEqual(2);
+  for (const height of await crumbs.evaluateAll((els) =>
+    els.map((el) => el.getBoundingClientRect().height)
+  )) {
+    expect(height).toBeGreaterThanOrEqual(24);
+  }
+});

@@ -6,6 +6,7 @@ import React, {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { useSearchParams } from 'next/navigation';
@@ -152,6 +153,8 @@ import {
   type ItemCatalogRow,
   type ItemVariantChip,
 } from '@/lib/item-directory';
+import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
+import ProductImage from '@/components/elementary/ProductImage';
 
 export type { LeaderboardCriterionKey, LeaderboardPriceSegment };
 
@@ -885,7 +888,14 @@ export function buildLeaderboardJsonItem(
 }
 
 interface LeaderboardExplorerProps {
+  /**
+   * The rows of the tabs already loaded (the page ships the first tab only);
+   * another tab's rows come from /api/leaderboard-rows when it is opened
+   * (DOS/Rate#2229).
+   */
   readonly products: readonly ItemCatalogRow[];
+  /** Row count of every tab, for the tab labels before their rows load. */
+  readonly categoryCounts?: Readonly<Record<string, number>>;
   readonly dealRadar?: CrossPlatformDealRadarResponse | null;
   readonly locale?: string;
   /** Stored reviews kept out of the rating, per master id (DOS/Rate#1139). */
@@ -1174,11 +1184,25 @@ function TabFromUrl({
   return null;
 }
 
+type CategoryRows = Partial<
+  Record<CanonicalCategorySlug, readonly ItemCatalogRow[]>
+>;
+
+function groupRowsByCategory(rows: readonly ItemCatalogRow[]): CategoryRows {
+  const out: Record<string, ItemCatalogRow[]> = {};
+  for (const row of rows) {
+    const cat = getMasterProductCategorySlug(row);
+    (out[cat] ??= []).push(row);
+  }
+  return out as CategoryRows;
+}
+
 export default function LeaderboardExplorer({
-  products,
+  products: initialProducts,
+  categoryCounts: categoryCountsProp,
   dealRadar,
   locale: localeProp,
-  filteredReviewCounts,
+  filteredReviewCounts: initialFilteredCounts,
   itemSlugBySlug,
   initialCategory = 'smartphones',
   initialWeightMode = 'default',
@@ -1196,6 +1220,73 @@ export default function LeaderboardExplorer({
     useState<CanonicalCategorySlug>(initialCategory);
   const [activeCriterion, setActiveCriterion] =
     useState<CategoryLeaderboardCriterionKey>('combined');
+
+  // Rows per tab: the page's first tab, then each tab as it is opened.
+  const [loadedRows, setLoadedRows] = useState<CategoryRows>(() =>
+    groupRowsByCategory(initialProducts)
+  );
+  const [loadedCounts, setLoadedCounts] =
+    useState<FilteredReviewCountsByMaster>({});
+  const [categoryLoad, setCategoryLoad] = useState<
+    Partial<Record<CanonicalCategorySlug, 'loading' | 'error'>>
+  >({});
+  const rowsRef = useRef(loadedRows);
+  rowsRef.current = loadedRows;
+  const inFlightRef = useRef(new Set<CanonicalCategorySlug>());
+  const products = useMemo(
+    () => Object.values(loadedRows).flat() as ItemCatalogRow[],
+    [loadedRows]
+  );
+  const filteredReviewCounts = useMemo(
+    () => ({ ...initialFilteredCounts, ...loadedCounts }),
+    [initialFilteredCounts, loadedCounts]
+  );
+
+  const loadCategory = useCallback(
+    (cat: CanonicalCategorySlug) => {
+      if (rowsRef.current[cat] !== undefined || inFlightRef.current.has(cat)) {
+        return;
+      }
+      if ((categoryCountsProp?.[cat] ?? 1) === 0) {
+        setLoadedRows((rows) => ({ ...rows, [cat]: [] }));
+        return;
+      }
+      inFlightRef.current.add(cat);
+      setCategoryLoad((s) => ({ ...s, [cat]: 'loading' }));
+      fetch(
+        `/api/leaderboard-rows?category=${encodeURIComponent(cat)}&locale=${encodeURIComponent(locale)}`
+      )
+        .then((res) => {
+          if (!res.ok) throw new Error(`leaderboard rows ${res.status}`);
+          return res.json() as Promise<{
+            rows?: ItemCatalogRow[];
+            filteredReviewCounts?: FilteredReviewCountsByMaster;
+          }>;
+        })
+        .then((payload) => {
+          setLoadedRows((rows) => ({
+            ...rows,
+            [cat]: Array.isArray(payload.rows) ? payload.rows : [],
+          }));
+          if (payload.filteredReviewCounts) {
+            setLoadedCounts((counts) => ({
+              ...counts,
+              ...payload.filteredReviewCounts,
+            }));
+          }
+          setCategoryLoad((s) => {
+            const { [cat]: _done, ...rest } = s;
+            return rest;
+          });
+        })
+        .catch(() => setCategoryLoad((s) => ({ ...s, [cat]: 'error' })))
+        .finally(() => inFlightRef.current.delete(cat));
+    },
+    [categoryCountsProp, locale]
+  );
+  useEffect(() => {
+    loadCategory(activeCategory);
+  }, [activeCategory, loadCategory]);
 
   const [priceSegment, setPriceSegment] =
     useState<LeaderboardPriceSegment>('all');
@@ -1345,12 +1436,18 @@ export default function LeaderboardExplorer({
 
   const categoryCounts = useMemo(() => {
     const map = new Map<CanonicalCategorySlug, number>();
+    if (categoryCountsProp) {
+      for (const [slug, n] of Object.entries(categoryCountsProp)) {
+        map.set(slug as CanonicalCategorySlug, n);
+      }
+      return map;
+    }
     for (const p of products) {
       const cat = getMasterProductCategorySlug(p);
       map.set(cat, (map.get(cat) ?? 0) + 1);
     }
     return map;
-  }, [products]);
+  }, [categoryCountsProp, products]);
 
   // Rows read the category's view of a product, like the product page: no
   // RAM or storage pill for earbuds (DOS/Rate#1166).
@@ -2096,6 +2193,8 @@ export default function LeaderboardExplorer({
                   wrap
                   aria-pressed={isSelected}
                   onClick={() => handleSelectCategory(tab.slug)}
+                  onPointerEnter={() => loadCategory(tab.slug)}
+                  onFocus={() => loadCategory(tab.slug)}
                   className={isSelected ? 'shadow-sm' : undefined}
                 >
                   <tab.icon aria-hidden="true" />
@@ -2115,6 +2214,33 @@ export default function LeaderboardExplorer({
               );
             })}
         </div>
+
+        {loadedRows[activeCategory] === undefined &&
+          (categoryLoad[activeCategory] === 'error' ? (
+            <div
+              className="d-flex align-items-center mb-3 flex-wrap gap-2"
+              role="alert"
+              data-testid="leaderboard-category-error"
+            >
+              <span className="small text-muted">{t('categoryLoadError')}</span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => loadCategory(activeCategory)}
+              >
+                {t('categoryRetry')}
+              </Button>
+            </div>
+          ) : (
+            <p
+              className="small text-muted mb-3"
+              role="status"
+              data-testid="leaderboard-category-loading"
+            >
+              {t('categoryLoading')}
+            </p>
+          ))}
 
         {/* 8-Mode JReviews Ranking Criterion Selector */}
         <div className="mb-3">
@@ -2488,7 +2614,7 @@ export default function LeaderboardExplorer({
                           className="rounded-3 d-flex align-items-center justify-content-center flex-shrink-0 bg-white p-2"
                           style={{ width: 76, height: 76 }}
                         >
-                          <img
+                          <ProductImage
                             loading="lazy"
                             decoding="async"
                             src={entry.thumbnail}
@@ -2498,6 +2624,12 @@ export default function LeaderboardExplorer({
                               maxHeight: '64px',
                               objectFit: 'contain',
                             }}
+                            fallback={
+                              <ImagePlaceholder
+                                category={entry.categorySlug}
+                                size="fill"
+                              />
+                            }
                           />
                         </Link>
                         <div style={{ minWidth: 0 }}>
@@ -2808,7 +2940,7 @@ export default function LeaderboardExplorer({
                       className="bg-light rounded-3 d-flex align-items-center justify-content-center flex-shrink-0 p-2"
                       style={{ width: 72, height: 72 }}
                     >
-                      <img
+                      <ProductImage
                         loading="lazy"
                         decoding="async"
                         src={entry.thumbnail}
@@ -2818,6 +2950,12 @@ export default function LeaderboardExplorer({
                           maxHeight: '58px',
                           objectFit: 'contain',
                         }}
+                        fallback={
+                          <ImagePlaceholder
+                            category={entry.categorySlug}
+                            size="fill"
+                          />
+                        }
                       />
                     </Link>
 

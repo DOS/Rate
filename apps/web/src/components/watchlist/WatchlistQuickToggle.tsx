@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { BsBell, BsBellFill } from 'react-icons/bs';
+import { SpriteIcon } from '@/components/elementary/IconSprite';
 import {
   computeWatchlistTargetPrice,
   getWatchlist,
@@ -184,9 +184,9 @@ export default function WatchlistQuickToggle({
         )}
       >
         {watched ? (
-          <BsBellFill aria-hidden="true" />
+          <SpriteIcon name="bellFill" aria-hidden="true" />
         ) : (
-          <BsBell aria-hidden="true" />
+          <SpriteIcon name="bell" aria-hidden="true" />
         )}
         <span>{shortLabel}</span>
       </Button>

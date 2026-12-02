@@ -328,8 +328,37 @@ const SPEC_UI_DICTS: Record<RateLocale, SpecUiDictionary> = {
   },
 };
 
-export function getSpecUiDictionary(locale?: string): SpecUiDictionary {
-  return SPEC_UI_DICTS[normalizeRateLocale(locale)];
+/**
+ * The availability group of a place or organization is its operating status,
+ * not a release date and a list price (DOS/Rate#2196).
+ */
+const NON_RETAIL_AVAILABILITY_HEADING: Record<RateLocale, string> = {
+  vi: 'Trạng thái hoạt động',
+  en: 'Operating status',
+  cs: 'Provozní stav',
+};
+
+const nonRetailDictCache = new Map<RateLocale, SpecUiDictionary>();
+
+export function getSpecUiDictionary(
+  locale?: string,
+  options?: { readonly nonRetail?: boolean }
+): SpecUiDictionary {
+  const lang = normalizeRateLocale(locale);
+  if (!options?.nonRetail) return SPEC_UI_DICTS[lang];
+  let dict = nonRetailDictCache.get(lang);
+  if (!dict) {
+    const base = SPEC_UI_DICTS[lang];
+    dict = {
+      ...base,
+      groups: {
+        ...base.groups,
+        availability: NON_RETAIL_AVAILABILITY_HEADING[lang],
+      },
+    };
+    nonRetailDictCache.set(lang, dict);
+  }
+  return dict;
 }
 
 /**
@@ -461,6 +490,22 @@ const VI_SPEC_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\bperformance\b/gi, 'hiệu năng'],
   [/\befficiency\b/gi, 'tiết kiệm điện'],
   [/\(photo\/panorama\)/gi, '(ảnh/toàn cảnh)'],
+  // Foldable and dual-screen phones (DOS/Rate#2205).
+  [/\bin the box\b/gi, 'cài sẵn'],
+  [/\binner:/gi, 'Màn trong:'],
+  [/\bouter:/gi, 'màn ngoài:'],
+  [/\bfoldable OLED\b/gi, 'OLED gập'],
+  [/\bwide-angle OLED\b/gi, 'OLED góc rộng'],
+  [/\bnano-texture\b/gi, 'phủ nano-texture'],
+  [/\bon both displays\b/gi, 'trên cả hai màn hình'],
+  [/\bboth\b/gi, 'cả hai'],
+  [/\bup to\b/gi, 'tối đa'],
+  [/\(HDR peak\)/gi, '(HDR tối đa)'],
+  [/\(outdoor peak\)/gi, '(ngoài trời tối đa)'],
+  [/\b(\d+(?:\.\d+)?) nit min\b/gi, '$1 nit tối thiểu'],
+  [/\bwide colou?r\b/gi, 'dải màu rộng'],
+  [/\bcontrast\b/gi, 'độ tương phản'],
+  [/\bApple Pencil \(USB-C\) support\b/gi, 'hỗ trợ Apple Pencil (USB-C)'],
   [/\bOcta-core\b/gi, '8 nhân'],
   [/\bHexa-core\b/gi, '6 nhân'],
   [/\bDeca-core\b/gi, '10 nhân'],
@@ -499,6 +544,9 @@ const UNTRANSLATED_TOKENS = new Set([
   'kw',
   'cd',
   'in',
+  'inch',
+  'inches',
+  'nit',
   'oz',
   'ac',
   'ax',

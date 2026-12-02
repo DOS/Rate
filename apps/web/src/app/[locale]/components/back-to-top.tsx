@@ -1,8 +1,9 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
-
 import { FiArrowUp } from 'react-icons/fi';
+
+import { cn } from '@/lib/utils';
 
 export default function BackToTop() {
   const t = useTranslations('rate.nav');
@@ -44,14 +45,16 @@ export default function BackToTop() {
   return (
     <button
       type="button"
+      data-slot="button"
       onClick={scrollToTop}
-      className={`top-scroll ${
-        scroll ? 'd-flex' : deep ? 'd-flex visually-hidden-focusable' : 'd-none'
-      }`}
+      className={cn(
+        'ft-top',
+        scroll ? 'flex' : deep ? 'flex visually-hidden-focusable' : 'hidden'
+      )}
       title={t('backToTop')}
       aria-label={t('backToTop')}
     >
-      <FiArrowUp className="ti-arrow-up backIcon" aria-hidden="true" />
+      <FiArrowUp className="ft-top-icon" aria-hidden="true" />
     </button>
   );
 }

@@ -205,9 +205,16 @@ const nextConfig = {
       // dynamic page slugs (/merchants/:id, /compare/:versus, /:category/:slug,
       // DOS/Rate#1807) are left alone. Only a dot in the last segment counts:
       // "/a.b/smartphones" still lands on [locale] and gets the shell (status 404).
+      // The RSC payload of a page is a dotted path too: on Vercel a client
+      // navigation or prefetch of /smartphones asks for /vi/smartphones.rsc
+      // (and /vi.rsc, /vi/cafes.segments/_tree.segment.rsc ...). Those were
+      // rewritten to the 404 as well, so every in-app link to a category, the
+      // home page or the leaderboard fell back to a full page load
+      // (DOS/Rate#2234). Anything ending in .rsc is left alone; only
+      // /:category/:slug.rsc used to escape through the dotted slug rule.
       {
         source:
-          "/:path((?!_next/|_vercel/|api/|(?:(?:cs|en|vi)/)?(?:merchants|compare|smartphones|laptops|tablets|smartwatches|earbuds|tvs|air-conditioners|refrigerators|washing-machines|air-purifiers|bank-savings|internet-telecom|supplements|cosmetics|mother-baby|restaurants|cafes|hotels|homestays|dental-clinics|gyms-fitness|spas-aesthetics|english-centers|credit-cards|monitors|cameras|vps-hosting|real-estate-projects|real-estate-developers|real-estate-contractors|property-management|chains|banks)/[a-zA-Z0-9][a-zA-Z0-9_-]*(?:[.][a-zA-Z0-9_-]+)*/?$)(?:[^/]*/)*[^/.]*[.][^/]*)",
+          "/:path((?!_next/|_vercel/|api/|(?:[^/]*/)*[^/]*[.]rsc/?$|(?:(?:cs|en|vi)/)?(?:merchants|compare|smartphones|laptops|tablets|smartwatches|earbuds|tvs|air-conditioners|refrigerators|washing-machines|air-purifiers|bank-savings|internet-telecom|supplements|cosmetics|mother-baby|restaurants|cafes|hotels|homestays|dental-clinics|gyms-fitness|spas-aesthetics|english-centers|credit-cards|monitors|cameras|vps-hosting|real-estate-projects|real-estate-developers|real-estate-contractors|property-management|chains|banks)/[a-zA-Z0-9][a-zA-Z0-9_-]*(?:[.][a-zA-Z0-9_-]+)*/?$)(?:[^/]*/)*[^/.]*[.][^/]*)",
         destination: "/vi/__not-found",
       },
     ]

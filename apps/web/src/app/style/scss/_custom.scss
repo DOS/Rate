@@ -320,11 +320,6 @@
   mix-blend-mode: normal;
 }
 
-.rate-product-card-noimage {
-  font-size: var(--rate-text-min);
-  color: var(--rate-fg-muted);
-}
-
 .rate-product-card-actions {
   position: absolute;
   top: 0.75rem;
@@ -1200,57 +1195,6 @@
   }
 }
 
-// Site-wide pre-footer call to action (FooterTop).
-.rate-footer-cta {
-  background: linear-gradient(135deg, #0b0d11 0%, #131824 60%, #1a1f2e 100%);
-  border-top: 1px solid var(--rate-border-subtle);
-  border-bottom: 1px solid var(--rate-border-subtle);
-}
-
-.rate-footer-cta-title {
-  margin: 0 0 0.5rem;
-  font-size: 1.375rem;
-  font-weight: 700;
-  line-height: 1.35;
-  letter-spacing: -0.02em;
-  color: var(--rate-fg-primary);
-}
-
-.rate-footer-cta-desc {
-  margin: 0;
-  font-size: 0.9375rem;
-  color: var(--rate-fg-secondary);
-}
-
-.rate-footer-cta-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-
-  .btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.625rem 1.125rem;
-  }
-
-  .btn-outline-light {
-    border-color: var(--rate-border-strong);
-  }
-
-  @media (min-width: 992px) {
-    justify-content: flex-end;
-  }
-}
-
-.rate-footer-cta-links {
-  margin-top: 0.875rem;
-
-  @media (min-width: 992px) {
-    justify-content: flex-end;
-  }
-}
-
 // Phones: give radar product names the full row, price and tag go below.
 @media (max-width: 575.98px) {
   .rate-radar-list li,
@@ -1464,13 +1408,6 @@ body .input-group > .input-group-text {
     height: 44px;
     transform: translate(-50%, -50%);
   }
-
-  .footer-widget .footer-menu li a,
-  .rate-footer-cta-links a {
-    display: inline-flex;
-    align-items: center;
-    min-height: 44px;
-  }
 }
 
 // A client-only page body (login, register, inspect) mounts after the
@@ -1591,9 +1528,10 @@ body .input-group > .input-group-text {
   display: inline-flex;
   flex: none;
 
+  // One svg of five stars per layer (IconSprite StarRow).
   svg {
     flex: none;
-    width: 1em;
+    width: 5em;
     height: 1em;
   }
 }
@@ -1638,5 +1576,68 @@ body .input-group > .input-group-text {
 
   .rate-stars-count {
     font-size: 1rem;
+  }
+}
+
+// A tile with the category icon for an entity with no usable image (DOS/Rate#2198): neutral
+// and wordless, so an imageless catalogue reads as designed rather than as missing data.
+.rate-image-placeholder {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--rate-fg-muted);
+  background-color: var(--rate-bg-canvas);
+  border: 1px solid var(--rate-border-subtle);
+  border-radius: 1.25rem;
+  opacity: 0.85;
+}
+
+.rate-image-placeholder-md {
+  width: 5.5rem;
+  height: 5.5rem;
+
+  .rate-image-placeholder-icon {
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+}
+
+.rate-image-placeholder-lg {
+  width: 9rem;
+  height: 9rem;
+  border-radius: 1.75rem;
+
+  .rate-image-placeholder-icon {
+    width: 4rem;
+    height: 4rem;
+  }
+}
+
+// A tile that fills the thumbnail box it sits in (compare, watchlist, deals, leaderboard).
+.rate-image-placeholder-fill {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: inherit;
+  background-color: transparent;
+
+  .rate-image-placeholder-icon {
+    width: 55%;
+    height: 55%;
+    max-width: 2rem;
+    max-height: 2rem;
+  }
+}
+
+// Inline text links on phones and tablets answer taps across at least 24px (WCAG 2.2 target
+// size, 2.5.8): the breadcrumb, a review's source link, a related entity's title and a
+// store name were 17 to 21px tall (DOS/Rate#2235). Padding grows the hit area of the link
+// without moving the surrounding lines.
+@media (max-width: 991.98px) {
+  .breadcrumb-item > a,
+  .rate-rv-source a,
+  .rate-pdv-peer-title a,
+  .rate-tap-link {
+    padding-block: 0.25rem;
   }
 }

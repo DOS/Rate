@@ -288,7 +288,15 @@ for (const [, group, field] of readSpecs) {
   assert.ok(kept?.includes(field!), `specs.${group}.${field} is kept`);
 }
 // The leaderboard and the compare pickers hand their clients scoring rows.
-assert.ok(page('leaderboard').includes('products.map(withScoringSpecs)'));
+// The leaderboard's rows are the slim scoring rows, built in one server module
+// shared by the page and its on-demand rows route (DOS/Rate#2229).
+assert.ok(page('leaderboard').includes('buildLeaderboardCategoryPayload('));
+assert.ok(
+  readFileSync(
+    new URL('../../server/rate/leaderboard-rows.ts', import.meta.url),
+    'utf8'
+  ).includes('formatted.map(withLeaderboardRow)')
+);
 assert.ok(page('compare').includes('catalogCandidates.map(withScoringSpecs)'));
 assert.ok(page('compare/[versus]').includes('directory.map(withScoringSpecs)'));
 

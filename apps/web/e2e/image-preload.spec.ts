@@ -32,8 +32,12 @@ for (const route of [
     const res = await request.get(route);
     expect(res.status()).toBe(200);
     expect(await productImagePreloads(res)).toEqual([]);
-    // The page does render thumbnails, so the check above is not vacuous.
-    expect(await res.text()).toMatch(/<img[^>]+loading="lazy"/);
+    // The page does render thumbnails, or the category tile of an entry with no image
+    // (DOS/Rate#2225: a missing image is a tile, no longer a default `<img>`), so the
+    // check above is not vacuous.
+    expect(await res.text()).toMatch(
+      /<img[^>]+loading="lazy"|class="rate-image-placeholder /
+    );
   });
 }
 

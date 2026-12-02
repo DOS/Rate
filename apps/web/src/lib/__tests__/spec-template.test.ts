@@ -216,7 +216,7 @@ async function testSurfaces() {
   // Compare headings come from the template too: no "5G" heading for a watch.
   assert.match(
     compare,
-    /specGroupHeading\(\s*specDict,\s*group\.id as SpecGroupKey,\s*getCategorySpecTemplate\(activeCategory\)\.has5g\s*\)/
+    /specGroupHeading\(\s*headingDict,\s*group\.id as SpecGroupKey,\s*getCategorySpecTemplate\(activeCategory\)\.has5g\s*\)/
   );
   // The CSV and JSON exports use the same heading as the table.
   assert.match(compare, /\[groupHeading\(group\), row\.label/);

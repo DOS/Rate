@@ -334,8 +334,10 @@
 }
 
 .rate-pdv-noimage {
-  font-size: 0.875rem;
-  color: var(--rate-fg-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem 0;
 }
 
 .rate-pdv-variant-strip {
@@ -1167,4 +1169,10 @@
   .rate-infotip-bubble {
     transition: none;
   }
+}
+
+// A spec value (an official website, a long model code) breaks anywhere rather than widening
+// the page on a phone (DOS/Rate#2233).
+.rate-spec-value {
+  overflow-wrap: anywhere;
 }

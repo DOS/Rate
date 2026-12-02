@@ -10,9 +10,14 @@
   font-weight: 600;
   color: var(--rate-fg-paragraph);
   text-decoration: none;
-  white-space: nowrap;
+  // Never wider than the results header: a 1v1 label with two long brand
+  // names wraps on a phone instead of scrolling the page (DOS/Rate#2199).
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
 
   svg {
+    flex: none;
     color: var(--rate-fg-muted);
   }
 

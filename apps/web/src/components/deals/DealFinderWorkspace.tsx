@@ -67,6 +67,7 @@ import {
 } from '@/lib/rating-display';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
+import ThumbImage from '@/components/elementary/ThumbImage';
 
 interface DealFinderWorkspaceProps {
   readonly products: MasterProduct[];
@@ -1717,17 +1718,12 @@ export default function DealFinderWorkspace({
                       </div>
 
                       <div className="d-flex align-items-center my-2 gap-3">
-                        <img
-                          loading="lazy"
-                          decoding="async"
+                        <ThumbImage
                           src={deal.thumbnail}
                           alt={deal.name}
+                          category={deal.categorySlug}
                           className="rounded-3 flex-shrink-0 border bg-white p-1"
-                          style={{
-                            width: 64,
-                            height: 64,
-                            objectFit: 'contain',
-                          }}
+                          size={64}
                         />
                         <div
                           className="overflow-hidden"
