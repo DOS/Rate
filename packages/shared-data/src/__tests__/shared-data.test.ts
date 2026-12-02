@@ -21,6 +21,11 @@ import {
   STATUS_CODES,
   SEEDING_RISK_MAX_PENALTY,
   seedingRiskPenalty,
+  BANK_BRANCH_TYPE_CODES,
+  BANK_BRANCH_SERVICE_CODES,
+  BANK_BRANCHES_CUSTOM_FIELD_KEYS,
+  type BankBranchServiceCode,
+  type BankBranchTypeCode,
   getPublicClient,
   z,
 } from '../index.js';
@@ -6402,12 +6407,61 @@ function testRelatedItemsAndRealEstateReadiness(): void {
   );
   assert.deepEqual(
     [...rules.BANK_BRANCHES_CUSTOM_FIELD_KEYS],
-    ['branch_type', 'atm_24_7', 'cdm_deposit']
+    [
+      'branch_type',
+      'services',
+      'atm_24_7',
+      'cdm_deposit',
+      'open_saturday',
+      'has_parking',
+    ]
   );
   assert.deepEqual(
     [...rules.BANK_BRANCH_TYPE_CODES],
-    ['headquarters', 'branch', 'transaction_office']
+    [
+      'headquarters',
+      'main_branch',
+      'branch',
+      'transaction_office',
+      'atm_kiosk',
+      'priority_lounge',
+    ]
   );
+  assert.deepEqual(
+    [...rules.BANK_BRANCH_SERVICE_CODES],
+    [
+      'atm',
+      'cdm',
+      'teller',
+      'foreign_exchange',
+      'safe_deposit',
+      'wealth_management',
+      'business_banking',
+      'mortgage',
+    ]
+  );
+  assert.equal(
+    BANK_BRANCHES_CUSTOM_FIELD_KEYS,
+    rules.BANK_BRANCHES_CUSTOM_FIELD_KEYS
+  );
+  assert.equal(BANK_BRANCH_TYPE_CODES, rules.BANK_BRANCH_TYPE_CODES);
+  assert.equal(BANK_BRANCH_SERVICE_CODES, rules.BANK_BRANCH_SERVICE_CODES);
+  assert.equal(
+    sharedDataRoot.BANK_BRANCHES_CUSTOM_FIELD_KEYS,
+    rules.BANK_BRANCHES_CUSTOM_FIELD_KEYS
+  );
+  assert.equal(
+    sharedDataRoot.BANK_BRANCH_TYPE_CODES,
+    rules.BANK_BRANCH_TYPE_CODES
+  );
+  assert.equal(
+    sharedDataRoot.BANK_BRANCH_SERVICE_CODES,
+    rules.BANK_BRANCH_SERVICE_CODES
+  );
+  const sampleBranchType: BankBranchTypeCode = 'priority_lounge';
+  const sampleBranchService: BankBranchServiceCode = 'wealth_management';
+  assert.ok(rules.BANK_BRANCH_TYPE_CODES.includes(sampleBranchType));
+  assert.ok(rules.BANK_BRANCH_SERVICE_CODES.includes(sampleBranchService));
   assert.equal(
     rules.RELATION_TYPES_CATALOG.part_of_chain.allowedSourceCategories.length,
     9

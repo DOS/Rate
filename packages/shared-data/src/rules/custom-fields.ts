@@ -249,20 +249,40 @@ const BANKS_CUSTOM_FIELD_KEYS = [
   'deposit_insurance',
 ] as const;
 
-/** Canonical bank branch classification enum codes (`specifications.custom_fields.branch_type`, DOS/Rate#2276). */
+/** Canonical bank branch classification enum codes (`specifications.custom_fields.branch_type`, DOS/Rate#2276, #2356, #2362). */
 const BANK_BRANCH_TYPE_CODES = [
   'headquarters',
+  'main_branch',
   'branch',
   'transaction_office',
+  'atm_kiosk',
+  'priority_lounge',
 ] as const;
 
 type BankBranchTypeCode = (typeof BANK_BRANCH_TYPE_CODES)[number];
 
-/** Canonical Bank Branches custom_fields keys (DOS/Rate#2276). */
+/** Canonical bank branch service enum codes (`specifications.custom_fields.services`, DOS/Rate#2356, #2362). */
+const BANK_BRANCH_SERVICE_CODES = [
+  'atm',
+  'cdm',
+  'teller',
+  'foreign_exchange',
+  'safe_deposit',
+  'wealth_management',
+  'business_banking',
+  'mortgage',
+] as const;
+
+type BankBranchServiceCode = (typeof BANK_BRANCH_SERVICE_CODES)[number];
+
+/** Canonical Bank Branches custom_fields keys (DOS/Rate#2276, #2356, #2362). */
 const BANK_BRANCHES_CUSTOM_FIELD_KEYS = [
   'branch_type',
+  'services',
   'atm_24_7',
   'cdm_deposit',
+  'open_saturday',
+  'has_parking',
 ] as const;
 
 // One export list: the rules test reads quoted text in export statements as import paths.
@@ -280,10 +300,16 @@ export {
   BANK_TYPE_CODES,
   BANKS_CUSTOM_FIELD_KEYS,
   BANK_BRANCH_TYPE_CODES,
+  BANK_BRANCH_SERVICE_CODES,
   BANK_BRANCHES_CUSTOM_FIELD_KEYS,
   sanitizeCustomFieldKey,
   sanitizeCustomFieldValue,
   sanitizeCustomFields,
   mergeCustomFields,
 };
-export type { BankBranchTypeCode, BankTypeCode, RealEstateLegalStatusCode };
+export type {
+  BankBranchServiceCode,
+  BankBranchTypeCode,
+  BankTypeCode,
+  RealEstateLegalStatusCode,
+};

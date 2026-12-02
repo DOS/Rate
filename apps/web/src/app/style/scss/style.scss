@@ -54,14 +54,9 @@ h6 {
   font-family: var(--heading-font-family);
 }
 
-.p,
 p {
   line-height: 1.8;
   color: var(--paragraphColor);
-}
-
-.form-group {
-  margin-bottom: 15px;
 }
 
 a:where(:not([data-slot])) {
@@ -80,27 +75,8 @@ section {
   padding: 80px 0 80px;
 }
 
-section.min {
-  padding: 50px 0 50px;
-}
-
 .text-muted {
   color: color-mix(in srgb, var(--bs-dark), transparent 30%) !important;
-}
-.text-primary {
-  color: var(--rate-ink-primary) !important;
-}
-
-.text-sm {
-  font-size: 13px;
-}
-
-.text-md {
-  font-size: 14px;
-}
-
-.ps-5 {
-  padding-left: 2.5rem !important;
 }
 
 /* ----------------- Default Style: Opacity ----------------------- */
@@ -149,17 +125,6 @@ section.min {
   }
 }
 
-.btn-primary {
-  --bs-btn-bg: #d4203d;
-  --bs-btn-border-color: #d4203d;
-  --bs-btn-hover-bg: #b1162f;
-  --bs-btn-hover-border-color: #b1162f;
-  --bs-btn-active-bg: #b1162f;
-  --bs-btn-active-border-color: #b1162f;
-  --bs-btn-disabled-bg: #d4203d;
-  --bs-btn-disabled-border-color: #d4203d;
-}
-
 .btn:focus,
 .btn:hover {
   -webkit-box-shadow: none;
@@ -170,247 +135,6 @@ section.min {
   padding: 0.25rem 1rem;
   height: 40px;
   font-size: 14px;
-}
-
-.btn-success {
-  --bs-btn-color: var(--bs-white);
-  --bs-btn-hover-color: var(--bs-white);
-  --bs-btn-active-color: var(--bs-white);
-  --bs-btn-disabled-color: var(--bs-white);
-}
-
-.btn-primary {
-  background: var(--bs-primary);
-  border-color: var(--bs-primary);
-  color: var(--bs-white);
-
-  &:hover {
-    background: var(--bs-primary-bg-dark) !important;
-    border-color: var(--bs-primary-bg-dark) !important;
-    color: var(--bs-white) !important;
-  }
-
-  &:focus {
-    background: var(--bs-primary-bg-dark) !important;
-    border-color: var(--bs-primary-bg-dark) !important;
-    color: var(--bs-white) !important;
-  }
-
-  &:active {
-    background: var(--bs-primary-bg-dark) !important;
-    border-color: var(--bs-primary-bg-dark) !important;
-    color: var(--bs-white) !important;
-  }
-}
-
-.btn-outline-primary {
-  background: var(--bs-body-bg);
-  border-color: var(--bs-primary);
-  color: var(--rate-crimson-text);
-
-  &:hover {
-    background: var(--bs-primary) !important;
-    border-color: var(--bs-primary) !important;
-    color: var(--bs-white) !important;
-  }
-
-  &:focus {
-    background: var(--bs-primary) !important;
-    border-color: var(--bs-primary) !important;
-    color: var(--bs-white) !important;
-  }
-
-  &:active {
-    background: var(--bs-primary) !important;
-    border-color: var(--bs-primary) !important;
-    color: var(--bs-white) !important;
-  }
-}
-
-.btn-success {
-  background: var(--bs-success);
-  border-color: var(--bs-success);
-  color: var(--bs-white);
-
-  &:hover {
-    background: var(--bs-success-bg-dark) !important;
-    border-color: var(--bs-success-bg-dark) !important;
-    color: var(--bs-white) !important;
-  }
-
-  &:focus {
-    background: var(--bs-success-bg-dark) !important;
-    border-color: var(--bs-success-bg-dark) !important;
-    color: var(--bs-white) !important;
-  }
-
-  &:active {
-    background: var(--bs-success-bg-dark) !important;
-    border-color: var(--bs-success-bg-dark) !important;
-    color: var(--bs-white) !important;
-  }
-}
-
-.btn-outline-success {
-  background: var(--bs-body-bg);
-  border-color: var(--bs-success);
-  color: var(--rate-ink-success);
-
-  &:hover {
-    background: var(--bs-success) !important;
-    border-color: var(--bs-success) !important;
-    color: var(--bs-white) !important;
-  }
-
-  &:focus {
-    background: var(--bs-success) !important;
-    border-color: var(--bs-success) !important;
-    color: var(--bs-white) !important;
-  }
-
-  &:active {
-    background: var(--bs-success) !important;
-    border-color: var(--bs-success) !important;
-    color: var(--bs-white) !important;
-  }
-}
-
-.btn-danger {
-  background: var(--bs-danger);
-  border-color: var(--bs-danger);
-  color: var(--bs-white);
-
-  &:hover {
-    background: var(--bs-danger-bg-dark) !important;
-    border-color: var(--bs-danger-bg-dark) !important;
-    color: var(--bs-white) !important;
-  }
-
-  &:focus {
-    background: var(--bs-danger-bg-dark) !important;
-    border-color: var(--bs-danger-bg-dark) !important;
-    color: var(--bs-white) !important;
-  }
-
-  &:active {
-    background: var(--bs-danger-bg-dark) !important;
-    border-color: var(--bs-danger-bg-dark) !important;
-    color: var(--bs-white) !important;
-  }
-}
-
-.btn-outline-danger {
-  background: var(--bs-body-bg);
-  border-color: var(--bs-danger);
-  color: var(--rate-ink-danger);
-
-  &:hover {
-    background: var(--bs-danger) !important;
-    border-color: var(--bs-danger) !important;
-    color: var(--bs-white) !important;
-  }
-
-  &:focus {
-    background: var(--bs-danger) !important;
-    border-color: var(--bs-danger) !important;
-    color: var(--bs-white) !important;
-  }
-
-  &:active {
-    background: var(--bs-danger) !important;
-    border-color: var(--bs-danger) !important;
-    color: var(--bs-white) !important;
-  }
-}
-
-.btn-warning {
-  background: var(--bs-warning);
-  border-color: var(--bs-warning);
-  color: var(--bs-white);
-
-  &:hover {
-    background: var(--bs-warning-bg-dark) !important;
-    border-color: var(--bs-warning-bg-dark) !important;
-    color: var(--bs-white) !important;
-  }
-
-  &:focus {
-    background: var(--bs-warning-bg-dark) !important;
-    border-color: var(--bs-warning-bg-dark) !important;
-    color: var(--bs-white) !important;
-  }
-
-  &:active {
-    background: var(--bs-warning-bg-dark) !important;
-    border-color: var(--bs-warning-bg-dark) !important;
-    color: var(--bs-white) !important;
-  }
-}
-
-.btn-outline-info {
-  background: var(--bs-body-bg);
-  border-color: var(--bs-info);
-  color: var(--rate-ink-info);
-
-  &:hover {
-    background: var(--bs-info) !important;
-    border-color: var(--bs-info) !important;
-    color: var(--bs-white) !important;
-  }
-
-  &:focus {
-    background: var(--bs-info) !important;
-    border-color: var(--bs-info) !important;
-    color: var(--bs-white) !important;
-  }
-
-  &:active {
-    background: var(--bs-info) !important;
-    border-color: var(--bs-info) !important;
-    color: var(--bs-white) !important;
-  }
-}
-
-.btn.btn-dark {
-  color: var(--bs-white);
-  background: var(--bs-dark);
-  border-color: var(--bs-dark);
-
-  &:hover {
-    color: var(--bs-white);
-    border-color: var(--bs-primary-2);
-    background: var(--bs-primary-2);
-  }
-
-  &:focus {
-    color: var(--bs-white);
-    border-color: var(--bs-primary-2);
-    background: var(--bs-primary-2);
-  }
-
-  &:active {
-    color: var(--bs-white);
-    border-color: var(--bs-primary-2);
-    background: var(--bs-primary-2);
-  }
-}
-
-.btn-outline-secondary {
-  background: transparent;
-  border-color: var(--bs-secondary);
-  color: var(--paragraphColor);
-
-  &:hover {
-    background: var(--bs-light) !important;
-    border-color: var(--bs-light) !important;
-    color: var(--rate-crimson-text) !important;
-  }
-
-  &:focus {
-    background: var(--bs-light) !important;
-    border-color: var(--bs-light) !important;
-    color: var(--rate-crimson-text) !important;
-  }
 }
 
 /* ----------------- Default Style: Custom Forms Styles ----------------------- */
@@ -425,22 +149,6 @@ section.min {
 .form-control.border-0 {
   border: none !important;
 }
-.form-group.form-border {
-  .form-control {
-    height: 56px;
-    font-size: 14px;
-    color: var(--bs-form-color);
-    box-shadow: none;
-    border: 1px solid #dadfe6 !important;
-    background-clip: initial;
-    &:focus {
-      color: var(--bs-form-color) !important;
-      background-color: var(--bs-body-bg) !important;
-      border-color: var(--bs-primary-border-subtle) !important;
-      outline: 0;
-    }
-  }
-}
 
 .form-control:focus {
   color: var(--bs-form-color) !important;
@@ -450,24 +158,12 @@ section.min {
   box-shadow: 0 0 0 0.25rem rgba(13, 110, 253, 0.25);
 }
 
-.form-group label {
-  margin-bottom: 5px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--bs-dark);
-  opacity: 0.8;
-}
-
 textarea.form-control {
   height: 150px !important;
 }
 
 .search-wrap {
   border-radius: 12px;
-}
-
-.search-wrap .form-control {
-  height: 40px;
 }
 
 .form-control:focus {
@@ -530,75 +226,7 @@ address {
   margin: 0 0 10px;
 }
 
-/*------------------- Common Elentns: Margin Extra ----------------------*/
-
-.mt-n3 {
-  margin-top: -3rem !important;
-}
-
-/*------------- Common Elentns: Custom Width -------------*/
-
-.start-50 {
-  left: 50% !important;
-}
-
-/*------------ Common Elentns: Custom Avatar ----------------*/
-
-/*------------ Common Elentns: Social Links ---------------*/
-
-/*---------- Common Elentns: Background Settings ---------*/
-
-/*----------- Common Elentns: Card Sedign ------------*/
-
-.card {
-  width: 100%;
-  border: none;
-  overflow: hidden;
-  background-color: var(--bs-card-bg);
-  border-color: var(--bs-border-color);
-
-  .card-header {
-    background: var(--bs-card-header-bg);
-    padding: 0.8rem 1rem;
-    border-color: var(--bs-border-color);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-
-    h4 {
-      font-size: 16px;
-      font-weight: 600;
-      margin: 0;
-    }
-
-    h5 {
-      font-size: 16px;
-      font-weight: 600;
-      margin: 0;
-    }
-
-    h6 {
-      font-size: 16px;
-      font-weight: 600;
-      margin: 0;
-    }
-  }
-
-  .card-body {
-    flex: 1 1 auto;
-    padding: 2rem;
-  }
-}
-
 /*---------- Common Elentns: Custom Background Colors ------------*/
-// Keep Bootstrap's --bs-bg-opacity so .bg-opacity-* tints still work.
-.bg-primary {
-  background-color: rgba(
-    var(--bs-primary-rgb),
-    var(--bs-bg-opacity, 1)
-  ) !important;
-}
-
 // Keeps Bootstrap's bg-opacity-* working: a solid var(--bs-body-bg) here made
 // every bg-white bg-opacity-10 panel on a dark card an opaque light block.
 .bg-white {
@@ -608,8 +236,6 @@ address {
   ) !important;
 }
 
-/*----------- Common Elentns: Custom List Styles ----------*/
-/*---------- Common Elentns: Info Styles --------------*/
 /*--------- Common Elentns: Table Custom Settings -----------*/
 .table tr th,
 .table tr td {
@@ -624,46 +250,6 @@ table.table tr th {
 .table > :not(caption) > * > * {
   border-bottom-width: inherit;
 }
-
-/*----------- Common Elentns: Custom badge Styles ----------*/
-.badge {
-  display: inline-block;
-  padding: 0.5rem 0.75rem;
-  font-size: 0.875rem;
-  font-weight: 500;
-  line-height: 1;
-  text-align: center;
-  white-space: nowrap;
-  vertical-align: baseline;
-  border-radius: 0.3125rem;
-  transition:
-    color 0.15s ease-in-out,
-    background-color 0.15s ease-in-out,
-    border-color 0.15s ease-in-out,
-    box-shadow 0.15s ease-in-out;
-}
-
-/*-------- Common Elentns: video Buttons Styles -------------*/
-
-.btn-secondary {
-  background: var(--bs-light);
-  border-color: var(--bs-border-color);
-  color: var(--bs-dark);
-  letter-spacing: 0.1px;
-}
-
-.btn.active,
-.btn:first-child:active {
-  color: var(--bs-white);
-  background: var(--bs-primary);
-  border-color: var(--bs-primary);
-}
-
-button.disabled {
-  opacity: 0.6;
-}
-
-/*-------------- Common Elentns: BREADCRUMBS STYLES ---------------*/
 
 /*--------------------------------------------------
 Navbar & Header Styles
@@ -1207,95 +793,23 @@ Intro Banner & Hero Header
   font-size: 17px;
 }
 
-/*----------- Intro Banner & Hero Header: Search Style 01 --------*/
-.heroSearch.style-01 {
-  background: var(--bs-body-bg);
-  border-radius: 0.75rem;
-  padding: 0.7rem;
-
-  .form-group {
-    margin: 0px !important;
-  }
-
-  .form-control {
-    height: 40px;
-  }
-}
-
-.heroSearch .single-border {
-  border-left: 1px solid var(--bs-border-color);
-}
-
-/*------------ Intro Banner & Hero Header: Search Style 02 ------------*/
-
-/*---------- Intro Banner & Hero Header: Search Style 03 -----------------*/
-
-.heroSearch.shadow {
-  box-shadow: 0 0px 0px 10px rgba(255, 255, 255, 0.2) !important;
-}
-
-/*------------------- Intro Banner & Hero Header: Splash Banner  ------------*/
-
-/*--------------------------------------------------
-ListingHub Elements Styles
----------------------------------------------------*/
-/*-------------- ListingHub Elements Styles: Listing Item Style ------------------*/
-
-/*-------------- ListingHub Elements Styles: List Category Style ------------------*/
-
-/*------------- ListingHub Elements Styles: Modern Category -----------------*/
-
-/*------------------- ListingHub Elements Styles: Category Style 3 ----------------*/
-
-/*---------- ListingHub Elements Styles: City Styles ------------*/
-
-/*------ Single Listing Design: Calendar ------*/
-
-/*----------------------- Single Listing Design: Single Listing Wrap ----------------------*/
-
-/*----------------------------------------------
-  Inner Page Design 
-----------------------------------------------*/
-/*-------------- Inner Page Design: Blog Page Design ------------*/
-
-/*-------------- Inner Page Design: About Page Design ------------*/
-
-/*-------------- Inner Page Design: Help & Center Page ------------*/
-
-/*------------- Inner Page Design: Shopping Cart Element Design ----- */
-
-/*----------------------------------------------
-  User Dashboard Design 
-----------------------------------------------*/
-
 /*--------------------------------------------------
 Responsiveness Start
 ---------------------------------------------------*/
 
 @media (min-width: 768px) {
-  .container,
-  .container-md,
-  .container-sm {
+  .container {
     max-width: 750px;
   }
 }
 
 @media (min-width: 992px) {
-  .container,
-  .container-lg,
-  .container-md,
-  .container-sm {
+  .container {
     max-width: 960px;
   }
 }
 
 @media (min-width: 992px) {
-  .inline-top-filter-wrap .container-fluid,
-  .header .container-fluid,
-  footer .container-fluid {
-    padding: 0 2rem;
-  }
-
   .hero-header {
     min-height: 650px;
     padding: 7rem 0;
@@ -1353,11 +867,6 @@ Responsiveness Start
     min-height: 650px;
     padding: 120px 0 120px;
   }
-
-  .modal-lg,
-  .modal-xl {
-    --bs-modal-width: 700px;
-  }
 }
 
 @media (min-width: 1024px) {
@@ -1368,11 +877,7 @@ Responsiveness Start
 }
 
 @media (min-width: 1200px) {
-  .container,
-  .container-lg,
-  .container-md,
-  .container-sm,
-  .container-xl {
+  .container {
     max-width: 1170px;
   }
 
@@ -1402,12 +907,7 @@ Responsiveness Start
 }
 
 @media (min-width: 1400px) {
-  .container,
-  .container-lg,
-  .container-md,
-  .container-sm,
-  .container-xl,
-  .container-xxl {
+  .container {
     max-width: 1320px;
   }
 }
@@ -1421,14 +921,6 @@ Responsiveness Start
   .h2,
   h2 {
     font-size: 2.8rem;
-  }
-
-  .fs-1 {
-    font-size: 3.5rem !important;
-  }
-
-  .fs-2 {
-    font-size: 2.2rem !important;
   }
 
   .hero-banner {
@@ -1563,26 +1055,6 @@ Responsiveness Start
   }
 }
 
-@media (max-width: 991px) {
-  .heroSearch .form-control {
-    border: 1px solid var(--bs-border-color) !important;
-  }
-
-  .heroSearch .side-border,
-  .heroSearch .single-border {
-    border: none !important;
-  }
-
-  .heroSearch .mobSearch .form-control {
-    border: none !important;
-  }
-
-  .mobSearch {
-    border: 1px solid var(--bs-border-color);
-    border-radius: 0.375rem;
-  }
-}
-
 @media (max-width: 767px) {
   h1 {
     font-size: 35px;
@@ -1596,15 +1068,6 @@ Responsiveness Start
   .nav-brand img {
     max-width: 135px;
     position: relative;
-  }
-
-  .mobSearch {
-    border: 1px solid var(--bs-border-color);
-    border-radius: 0.375rem;
-  }
-
-  .heroSearch .mobSearch .form-control {
-    border: none !important;
   }
 
   @media (max-width: 991.98px) {
