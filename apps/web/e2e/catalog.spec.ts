@@ -480,3 +480,22 @@ for (const locale of ['vi', 'cs'] as const) {
     }
   });
 }
+
+// DOS/Rate#2199: the quick-compare and 1v1 links wrap instead of widening the
+// page, so a catalog never scrolls sideways on a phone.
+test('catalog results links stay inside a 375px screen (#2199)', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 700 });
+  expect((await page.goto('/smartphones'))?.status()).toBe(200);
+  await page.evaluate(() => document.fonts.ready);
+  const metrics = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    links: Array.from(
+      document.querySelectorAll<HTMLElement>('.rate-results-link')
+    ).map((el) => el.getBoundingClientRect().right),
+  }));
+  expect(metrics.links.length).toBeGreaterThan(0);
+  expect(metrics.scrollWidth).toBeLessThanOrEqual(375);
+  for (const right of metrics.links) expect(right).toBeLessThanOrEqual(375);
+});

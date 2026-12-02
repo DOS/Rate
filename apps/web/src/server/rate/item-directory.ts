@@ -204,12 +204,12 @@ export function getItemBrandFacets(categoryId: string, categorySlug: string) {
   return whenItemModel('brand facets', () =>
     withRateDataCache(
       _getCategoryItemBrandFacets,
-      ['rate-item-brand-facets', categoryId],
+      ['rate-item-brand-facets', categoryId, categorySlug],
       {
         revalidate: 600,
         tags: [RATE_CACHE_TAGS.PRODUCTS, RATE_CACHE_TAGS.CATEGORIES],
       }
-    )(categoryId).then((brands) => ({ brands, categorySlug }))
+    )(categoryId, categorySlug).then((brands) => ({ brands, categorySlug }))
   );
 }
 

@@ -34,7 +34,11 @@ import {
 } from '@/lib/review-cursor';
 import { parseReviewValueTier } from '@/lib/review-value-display';
 import { listingReviewSummary } from '@/lib/analyzer-copy';
-import { countBrandsByItem } from '@/lib/item-directory';
+import {
+  countBrandsByItem,
+  countCatalogEntriesByCategory,
+  displayPlaceBrand,
+} from '@/lib/item-directory';
 import { masterSiblingKeyPrefix } from '@/lib/product-variant-links';
 import {
   buildLocalizedDisplayNames,
@@ -48,6 +52,7 @@ import {
   type ExpertCitationItem,
 } from '@/lib/expert-citations';
 import {
+  brandHasForeignBranchLabel,
   implausiblyLowOfferIds,
   isOfferImplausiblyLowAgainstInStock,
   normalizeOfferId,
@@ -86,6 +91,7 @@ import {
   extractProductKeywordFromUrl,
   firstImageUrl,
   resolveCompareEffectiveUserRating,
+  isPlaceCategorySlug,
 } from './rate-domain-core';
 import {
   isOfferUnavailable,
@@ -389,6 +395,13 @@ export async function getCategoryDirectoryFacets(
     for (const r of rawItems) {
       const trimmed = typeof r.brand === 'string' ? r.brand.trim() : '';
       if (!trimmed) continue;
+      // A place brand carrying a foreign branch label is left out (DOS/Rate#2200).
+      if (
+        isPlaceCategorySlug(cleanCategorySlug) &&
+        brandHasForeignBranchLabel(trimmed)
+      ) {
+        continue;
+      }
       const delta = typeof r.count === 'number' ? Number(r.count) || 0 : 1;
       if (delta <= 0) continue;
       const lower = trimmed.toLowerCase();
@@ -4513,7 +4526,9 @@ export async function getMerchantProfileBase(
       slug: m.slug,
       name: m.name,
       ...(displayNames ? { display_names: displayNames } : {}),
-      brand: m.brand,
+      brand: isPlaceCategorySlug(categorySlug)
+        ? displayPlaceBrand(m.brand)
+        : m.brand,
       category_slug: categorySlug,
       market_min_price: Number(m.min_price || 0),
       market_max_price: Number(m.max_price || 0),
@@ -4846,6 +4861,85 @@ export async function getFilteredReviewCountsByMaster(): Promise<
   return counts;
 }
 
+async function loadCatalogEntryCounts(
+  masterRows: ReadonlyArray<{
+    id: string;
+    slug: string;
+    category_id: string | null;
+    metadata?: Record<string, unknown> | null;
+    specifications?: Record<string, unknown> | null;
+  }>,
+  catSlugById: ReadonlyMap<string, string>,
+  catIdBySlug: ReadonlyMap<string, string>
+): Promise<Map<string, number> | null> {
+  try {
+    const linkRows = (await fetchAllRows(
+      'catalog entry links',
+      (from, to) =>
+        untypedRate()
+          .from('master_products')
+          .select('id, item_id')
+          .eq('status', 'published')
+          .order('id')
+          .range(from, to)
+          .then(
+            throwIfItemSchemaMissing('catalog entry links')
+          ) as unknown as PromiseLike<{
+          data: unknown[] | null;
+          error: { message: string } | null;
+        }>
+    )) as Array<{ id?: unknown; item_id?: unknown }>;
+    const itemIdByMaster = new Map<string, string>();
+    for (const r of linkRows) {
+      const itemId = sanitizeRateEntityId(r.item_id);
+      if (itemId) itemIdByMaster.set(String(r.id ?? ''), itemId);
+    }
+    const linkedIds = Array.from(new Set(itemIdByMaster.values()));
+    const publishedItemIds = new Set<string>();
+    if (linkedIds.length > 0) {
+      const itemRows = (await readInChunks(
+        linkedIds,
+        'catalog entry items',
+        (chunk) =>
+          untypedRate()
+            .from('items')
+            .select('id')
+            .in('id', chunk)
+            .eq('status', 'published')
+            .then(
+              throwIfItemSchemaMissing('catalog entry items')
+            ) as PromiseLike<{
+            data: unknown[] | null;
+            error: { message?: string } | null;
+          }>
+      )) as Array<{ id?: unknown }>;
+      for (const r of itemRows) {
+        const id = sanitizeRateEntityId(r.id);
+        if (id) publishedItemIds.add(id);
+      }
+    }
+    return countCatalogEntriesByCategory(
+      masterRows.map((m) => {
+        const resolvedSlug = getMasterProductCategorySlug(m, catSlugById);
+        return {
+          id: m.id,
+          categoryId:
+            (m.category_id && catSlugById.has(m.category_id)
+              ? m.category_id
+              : null) ?? catIdBySlug.get(resolvedSlug),
+          itemId: itemIdByMaster.get(m.id) ?? null,
+        };
+      }),
+      publishedItemIds
+    );
+  } catch (error) {
+    log.warn('catalog entry counts fell back to variants', {
+      message: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
+}
+
 export async function getRatePlatformStats(): Promise<RatePlatformStats> {
   const supabase = getRateClient();
 
@@ -4969,6 +5063,13 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
     catIdBySlug.set(c.slug, c.id);
   }
 
+  // One count per catalog entry, as the category pages list them (#2202).
+  // Falls back to counting variants when the Item tables cannot be read.
+  const catalogEntriesByCatId = await loadCatalogEntryCounts(
+    masterRows,
+    catSlugById,
+    catIdBySlug
+  );
   const countByCatId = new Map<string, number>();
   const masterSlugById = new Map<string, string>();
   const masterRouteById = new Map<string, string>();
@@ -4986,6 +5087,10 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
         (countByCatId.get(resolvedCatId) || 0) + 1
       );
     }
+  }
+  if (catalogEntriesByCatId) {
+    countByCatId.clear();
+    for (const [catId, n] of catalogEntriesByCatId) countByCatId.set(catId, n);
   }
 
   const prodInfoById = new Map<
@@ -5870,7 +5975,7 @@ function itemReadError(
 }
 
 const ITEM_SELECT =
-  'id, item_key, slug, name, brand, model, category_id, default_variant_id, min_price, max_price, price_variant_count, merchant_count, listing_count, unknown_variant_listing_count, updated_at';
+  'id, item_key, slug, name, brand, model, category_id, default_variant_id, min_price, max_price, price_variant_count, merchant_count, listing_count, unknown_variant_listing_count, updated_at, entity_type';
 const ITEM_VARIANT_SELECT =
   'id, item_id, slug, name, variant_key, variant_name, sort_order, storage_gb, min_price, max_price, merchant_count';
 
@@ -5919,7 +6024,10 @@ function mapItemRow(raw: unknown): RateItem | null {
     item_key: str(r.item_key),
     slug,
     name: str(r.name),
-    brand: str(r.brand),
+    brand:
+      r.entity_type === 'place'
+        ? displayPlaceBrand(str(r.brand))
+        : str(r.brand),
     model: str(r.model),
     category_id: sanitizeRateEntityId(r.category_id) || null,
     default_variant_id: sanitizeRateEntityId(r.default_variant_id) || null,
@@ -6267,7 +6375,8 @@ export async function getItemLinksForMasters(
  * to an Item yet. Needs M1+M2 (#1150).
  */
 export async function getCategoryItemBrandFacets(
-  categoryId: string
+  categoryId: string,
+  categorySlug?: string
 ): Promise<{ name: string; count: number }[]> {
   const cleanId = sanitizeRateEntityId(categoryId);
   if (!cleanId) return [];
@@ -6323,7 +6432,8 @@ export async function getCategoryItemBrandFacets(
             ? `item:${itemId}`
             : `master:${String(r.id ?? '')}`,
       };
-    })
+    }),
+    { placeCategory: isPlaceCategorySlug(categorySlug) }
   );
 }
 

@@ -1,4 +1,8 @@
 import type { MasterProduct } from '@repo/shared-data';
+import {
+  brandHasForeignBranchLabel,
+  cleanPlaceBrand,
+} from '@repo/shared-data/rules';
 import { isServiceCategorySlug } from './rate-domain-core';
 
 // Directory, leaderboard, facets and sitemap per Item (DOS/Rate#1155; design
@@ -123,14 +127,37 @@ export function catalogRowSlug(row: {
   return row.item_slug || row.slug;
 }
 
-/** Brand facets with one count per grouping key (an Item, or a lone master). */
+/**
+ * The brand to show for a place. A place source can label a Vietnamese branch with another
+ * branch's name abroad ("Anytime Fitness Sec-7 Dwarka Delhi" on a Thu Duc gym,
+ * DOS/Rate#2200): the foreign branch label (a sector marker and the place words after it)
+ * is dropped. Call it for place categories only; a product brand must never go through it.
+ */
+export function displayPlaceBrand(brand: string): string;
+export function displayPlaceBrand(
+  brand: string | null | undefined
+): string | null;
+export function displayPlaceBrand(
+  brand: string | null | undefined
+): string | null {
+  return typeof brand === 'string' ? cleanPlaceBrand(brand) : (brand ?? null);
+}
+
+/**
+ * Brand facets with one count per grouping key (an Item, or a lone master). For a place
+ * category (`placeCategory`), a brand that carries a foreign branch label is left out: the
+ * brand filter matches the stored brand exactly, so a cleaned name could not reach it
+ * (DOS/Rate#2200).
+ */
 export function countBrandsByItem(
-  rows: readonly { brand: string; key: string }[]
+  rows: readonly { brand: string; key: string }[],
+  options: { placeCategory?: boolean } = {}
 ): { name: string; count: number }[] {
   const byLower = new Map<string, { name: string; keys: Set<string> }>();
   for (const r of rows) {
     const brand = typeof r.brand === 'string' ? r.brand.trim() : '';
     if (!brand || !r.key) continue;
+    if (options.placeCategory && brandHasForeignBranchLabel(brand)) continue;
     const lower = brand.toLowerCase();
     const entry = byLower.get(lower);
     if (entry) {
@@ -146,6 +173,37 @@ export function countBrandsByItem(
   return Array.from(byLower.values())
     .map((e) => ({ name: e.name, count: e.keys.size }))
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+/**
+ * Catalog entries per category, counted the way a category page lists them:
+ * one per published Item and one per published master whose Item is missing or
+ * not published. Counting variants (256GB, 512GB, savings terms) instead made
+ * the home page say 93 for bank savings where the category page lists 6
+ * (DOS/Rate#2202).
+ */
+export function countCatalogEntriesByCategory(
+  rows: readonly {
+    id: string;
+    categoryId: string | null | undefined;
+    itemId?: string | null;
+  }[],
+  publishedItemIds: ReadonlySet<string>
+): Map<string, number> {
+  const keysByCategory = new Map<string, Set<string>>();
+  for (const row of rows) {
+    if (!row.categoryId || !row.id) continue;
+    const key =
+      row.itemId && publishedItemIds.has(row.itemId)
+        ? `item:${row.itemId}`
+        : `master:${row.id}`;
+    const keys = keysByCategory.get(row.categoryId);
+    if (keys) keys.add(key);
+    else keysByCategory.set(row.categoryId, new Set([key]));
+  }
+  return new Map(
+    Array.from(keysByCategory, ([categoryId, keys]) => [categoryId, keys.size])
+  );
 }
 
 /**

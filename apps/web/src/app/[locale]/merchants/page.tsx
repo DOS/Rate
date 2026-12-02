@@ -150,7 +150,7 @@ export default async function MerchantsDirectoryPage({
               <span className="rate-eyebrow mb-[12px]">
                 {t('dirHeroBadge1')} · {t('dirHeroBadge2')}
               </span>
-              <h1 className="mt-[0px]! mb-[8px]! text-[clamp(1.75rem,3.2vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.025em] text-fg-primary!">
+              <h1 className="mt-[0px]! mb-[8px]! text-[clamp(1.75rem,3.2vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.025em]! text-fg-primary!">
                 {t('dirHeroTitle')}
               </h1>
               <p className="mb-[0px]! max-w-[760px] text-[16px]! leading-[1.6]! text-fg-secondary!">

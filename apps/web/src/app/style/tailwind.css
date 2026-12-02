@@ -17,6 +17,7 @@
 @source "../../components/developers/ApiPlaygroundClient.tsx";
 @source "../../components/auth/RateAuthPortal.tsx";
 @source "../../components/product/PlaceDetailsSection.tsx";
+@source "../../components/item";
 @source "../../components/contact/CommunityQuarantineSubmitForm.tsx";
 @source "../../components/merchants/MerchantDirectoryExplorer.tsx";
 @source "../../app/not-found.tsx";

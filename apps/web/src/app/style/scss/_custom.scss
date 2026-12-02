@@ -320,11 +320,6 @@
   mix-blend-mode: normal;
 }
 
-.rate-product-card-noimage {
-  font-size: var(--rate-text-min);
-  color: var(--rate-fg-muted);
-}
-
 .rate-product-card-actions {
   position: absolute;
   top: 0.75rem;
@@ -1638,5 +1633,39 @@ body .input-group > .input-group-text {
 
   .rate-stars-count {
     font-size: 1rem;
+  }
+}
+
+// A tile with the category icon for an entity with no usable image (DOS/Rate#2198): neutral
+// and wordless, so an imageless catalogue reads as designed rather than as missing data.
+.rate-image-placeholder {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--rate-fg-muted);
+  background-color: var(--rate-bg-canvas);
+  border: 1px solid var(--rate-border-subtle);
+  border-radius: 1.25rem;
+  opacity: 0.85;
+}
+
+.rate-image-placeholder-md {
+  width: 5.5rem;
+  height: 5.5rem;
+
+  .rate-image-placeholder-icon {
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+}
+
+.rate-image-placeholder-lg {
+  width: 9rem;
+  height: 9rem;
+  border-radius: 1.75rem;
+
+  .rate-image-placeholder-icon {
+    width: 4rem;
+    height: 4rem;
   }
 }
