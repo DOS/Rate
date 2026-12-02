@@ -26,9 +26,15 @@ const CODE_RULES: ReadonlyArray<{ name: string; pattern: RegExp }> = [
     pattern: /\}\s*\/\s*10(?:\.0)?(?![\d.]|\s*[*+\-/)])/,
   },
   {
-    // "6.2/10" or "/10" written in a string, a template or JSX text.
+    // "6.2/10" written in a string, a template or JSX text: a number of its
+    // own, not part of a model code (AC0650/10) or a date (31/10/2026).
     name: 'a literal "x/10" rating',
-    pattern: /(?:['"`>]|\d)\s?\/\s?10(?:\.0)?(?=['"`<\s,.)]|$)(?![\d])/,
+    pattern: /(?<![\w/.,-])\d+(?:[.,]\d+)?\s?\/\s?10(?:\.0)?(?![\w/])/,
+  },
+  {
+    // A bare "/10" denominator in JSX text right after a tag.
+    name: 'a "/10" denominator in JSX text',
+    pattern: /<\/?[\w.]+[^<>]*>[^<>{}\n]*\s\/\s?10(?![\w/.,-])/,
   },
   {
     name: 'an "out of 10" phrase',
@@ -61,6 +67,12 @@ const TEXT_RULES: ReadonlyArray<{ name: string; pattern: RegExp }> = [
   { name: '"10 điểm"', pattern: /\b10 điểm\b/i },
 ];
 
+/** One string or single-line template literal. */
+const STRING_LITERAL =
+  /'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\\n]|\\.)*`/g;
+/** "/10" standing on its own (Expert /10), not a model code or a date. */
+const BARE_DENOMINATOR = /(?:^|\s)\/\s?10(?:\.0)?(?![\w/.,-])/;
+
 export function findCodeViolations(source: string): string[] {
   const found: string[] = [];
   const lines = source.split('\n');
@@ -69,6 +81,14 @@ export function findCodeViolations(source: string): string[] {
     // Comments may name the stored scale ("kept 0-10"); they are not shown.
     if (/^(?:\/\/|\/\*|\*)/.test(trimmed)) return;
     const code = line.replace(/\s\/\/.*$/, '');
+    // A bare "/10" denominator inside a string or template literal.
+    for (const literal of code.match(STRING_LITERAL) ?? []) {
+      if (BARE_DENOMINATOR.test(literal.slice(1, -1))) {
+        found.push(
+          `line ${index + 1}: a literal "/10" denominator: ${trimmed.slice(0, 120)}`
+        );
+      }
+    }
     for (const rule of CODE_RULES) {
       if (rule.pattern.test(code)) {
         found.push(`line ${index + 1}: ${rule.name}: ${trimmed.slice(0, 120)}`);
@@ -96,6 +116,9 @@ const brokenCode: ReadonlyArray<string> = [
   'return <b>{masterExpertRating10}</b>;',
   'const t = `Expert ${expertScore10}`;',
   'const t = "Score: 8 out of 10";',
+  "const t = 'Expert /10';",
+  'return <small>Expert score /10</small>;',
+  'const t = `Điểm 8,4 / 10`;',
 ];
 for (const sample of brokenCode) {
   assert.notEqual(
@@ -133,6 +156,11 @@ const cleanCode: ReadonlyArray<string> = [
   'const label = `${score}/100`;',
   '// stored as 6.2/10, shown as stars',
   'expert_rating_10: resolveExpertRating10(product),',
+  "model: 'AC0650/10',",
+  "chip: 'Apple M4 (9-core CPU / 10-core GPU)',",
+  'const scaled = n > 10 ? n / 10 : n;',
+  "const x = a ? 'yes' : Math.round(v) / 10;",
+  "const date = 'Updated 31/10/2026';",
 ];
 for (const sample of cleanCode) {
   assert.deepEqual(

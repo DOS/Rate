@@ -27,7 +27,8 @@ const PAGES: Record<string, { path: string; budget: Budget; photo?: string }> =
     home: {
       path: '/',
       // Bumped from 44 * KB after adding #1937 Wave E5 categories (dental-clinics, gyms-fitness) nav/footer/home i18n strings (CI measured 44.0 KB / 45058 bytes).
-      budget: { html: 46 * KB, js: 353 * KB, css: 48 * KB, prefetch: 4 * KB },
+      // Bumped from 46 * KB after the e2e seed gained a rated service and place for the 5-star rule (#2188): restaurants and vps-hosting are now populated, so the nav lists them (measured 48.1 KB / 49225 bytes).
+      budget: { html: 49 * KB, js: 353 * KB, css: 48 * KB, prefetch: 4 * KB },
     },
     category: {
       path: '/smartphones',
