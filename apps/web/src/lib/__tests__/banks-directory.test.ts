@@ -294,6 +294,19 @@ async function main() {
   assert.equal(formatBankTypeLabel('digital_bank', 'cs'), 'Digitální banka');
   assert.equal(formatBankTypeLabel('invalid', 'vi'), null);
 
+  // Accepts both real SQL RPC `{ bank_type, count }` shape and `{ bank_type, bank_count }`.
+  const normalizedSqlShape = normalizeBankTypeFacets([
+    { bank_type: 'joint_stock', count: 10 },
+    { bank_type: 'state_owned', count: 4 },
+    { bank_type: 'foreign', count: '3' },
+    { bank_type: 'digital_bank', count: 0 },
+  ]);
+  assert.deepEqual(normalizedSqlShape, [
+    { bank_type: 'state_owned', bank_count: 4 },
+    { bank_type: 'joint_stock', bank_count: 10 },
+    { bank_type: 'foreign', bank_count: 3 },
+  ]);
+
   const normalizedFacets = normalizeBankTypeFacets([
     { bank_type: 'joint_stock', bank_count: 14 },
     { bank_type: 'state_owned', bank_count: 4 },
@@ -348,8 +361,8 @@ async function main() {
       if (fn === 'get_bank_type_facets') {
         return {
           data: [
-            { bank_type: 'joint_stock', bank_count: 12 },
-            { bank_type: 'state_owned', bank_count: 4 },
+            { bank_type: 'joint_stock', count: 10 },
+            { bank_type: 'state_owned', count: 4 },
           ],
           error: null,
         };
@@ -372,7 +385,7 @@ async function main() {
   });
   assert.deepEqual(await getBankTypeFacets({ client: validRpcClient }), [
     { bank_type: 'state_owned', bank_count: 4 },
-    { bank_type: 'joint_stock', bank_count: 12 },
+    { bank_type: 'joint_stock', bank_count: 10 },
   ]);
   assert.deepEqual(
     await getBankItemIdsByType('state_owned', { client: validRpcClient }),

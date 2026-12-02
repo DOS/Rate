@@ -90,11 +90,12 @@ export function normalizeBankTypeFacets(raw: unknown): BankTypeFacet[] {
     const rec = row as Record<string, unknown>;
     const cleanType = sanitizeBankType(rec.bank_type);
     if (!cleanType) continue;
+    const rawCountField = rec.bank_count ?? rec.count;
     const rawCount =
-      typeof rec.bank_count === 'number'
-        ? rec.bank_count
-        : typeof rec.bank_count === 'string' && rec.bank_count.trim() !== ''
-          ? Number(rec.bank_count.trim())
+      typeof rawCountField === 'number'
+        ? rawCountField
+        : typeof rawCountField === 'string' && rawCountField.trim() !== ''
+          ? Number(rawCountField.trim())
           : Number.NaN;
     if (!Number.isFinite(rawCount) || rawCount <= 0) continue;
     const safeCount = Math.floor(rawCount);
