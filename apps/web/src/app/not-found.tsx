@@ -50,43 +50,20 @@ export default function RootNotFound() {
       </head>
       <body>
         {/* The id PageShell gives the one <main> (landmarks.spec.ts). */}
-        <main
-          id="main-content"
-          tabIndex={-1}
-          className="mx-auto w-full max-w-[1320px] px-[12px] py-[48px] sm:px-[16px]"
-        >
-          <h1 className="mt-[0px]! mb-[12px]! text-[28px]! leading-[1.2]! font-bold! text-fg-primary!">
-            {t.title}
-          </h1>
-          <p className="mb-[20px]! text-[16px]! leading-[1.6]! text-fg-secondary!">
-            {t.description}
-          </p>
-          <p className="mb-[24px]!">
-            <a
-              data-slot="link"
-              href="/"
-              className="inline-flex h-10 items-center justify-center rounded-[var(--rate-radius-btn)] bg-brand px-[20px] text-[14px] font-semibold text-brand-fg no-underline transition-colors hover:bg-brand-hover hover:text-brand-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-            >
+        <main id="main-content" tabIndex={-1} className="nf-wrap">
+          <h1 className="nf-h1">{t.title}</h1>
+          <p className="nf-lead">{t.description}</p>
+          <p className="nf-row">
+            <a data-slot="link" href="/" className="nf-cta">
               {t.redirect}
             </a>
           </p>
-          <nav
-            aria-labelledby="nf-cat"
-            className="flex flex-wrap items-center gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[16px]"
-          >
-            <p
-              id="nf-cat"
-              className="mb-[4px]! w-full text-[13px]! leading-[1.5]! text-fg-secondary!"
-            >
+          <nav aria-labelledby="nf-cat" className="nf-nav">
+            <p id="nf-cat" className="nf-lbl">
               {t.searchLabel}
             </p>
             {CATEGORIES.map(([href, label]) => (
-              <a
-                key={href}
-                data-slot="link"
-                href={href}
-                className="inline-flex h-9 items-center rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-elevated px-[12px] text-[13px] font-medium text-fg-primary no-underline transition-colors hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-              >
+              <a key={href} data-slot="link" href={href} className="nf-chip">
                 {label}
               </a>
             ))}

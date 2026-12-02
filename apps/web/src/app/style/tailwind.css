@@ -113,4 +113,38 @@
     border: 1px solid var(--rate-border-subtle);
     color: var(--rate-fg-primary);
   }
+
+  /* Compact RootNotFound classes (DOS/Rate#2151) keep root RSC flight payloads
+     small across every route so phone HTML budgets stay green. */
+  .nf-wrap {
+    @apply mx-auto w-full max-w-[1320px] px-[12px] py-[48px] sm:px-[16px];
+  }
+
+  .nf-h1 {
+    @apply mt-[0px]! mb-[12px]! text-[28px]! leading-[1.2]! font-bold! text-fg-primary!;
+  }
+
+  .nf-lead {
+    @apply mb-[20px]! text-[16px]! leading-[1.6]! text-fg-secondary!;
+  }
+
+  .nf-row {
+    @apply mb-[24px]!;
+  }
+
+  .nf-cta {
+    @apply inline-flex h-10 items-center justify-center rounded-[var(--rate-radius-btn)] bg-brand px-[20px] text-[14px] font-semibold text-brand-fg no-underline transition-colors hover:bg-brand-hover hover:text-brand-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring;
+  }
+
+  .nf-nav {
+    @apply flex flex-wrap items-center gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[16px];
+  }
+
+  .nf-lbl {
+    @apply mb-[4px]! w-full text-[13px]! leading-[1.5]! text-fg-secondary!;
+  }
+
+  .nf-chip {
+    @apply inline-flex h-9 items-center rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-elevated px-[12px] text-[13px] font-medium text-fg-primary no-underline transition-colors hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring;
+  }
 }

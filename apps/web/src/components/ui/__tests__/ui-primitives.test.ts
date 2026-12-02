@@ -389,17 +389,41 @@ function main() {
   }
 
   // 8. RootNotFound, Locale NotFound, and ContactUsPage (DOS/Rate#2151): Tailwind + shadcn/ui migration.
-  const rootNotFoundSrc = readFileSync(
-    new URL('../../../app/not-found.tsx', import.meta.url),
-    'utf8'
-  );
-  for (const expectedToken of [
+  for (const expectedCssToken of [
+    '.nf-wrap',
+    '.nf-h1',
+    '.nf-lead',
+    '.nf-row',
+    '.nf-cta',
+    '.nf-nav',
+    '.nf-lbl',
+    '.nf-chip',
     'bg-brand',
     'text-brand-fg',
     'rounded-[var(--rate-radius-btn)]',
     'bg-elevated',
     'text-fg-primary!',
     'text-fg-secondary!',
+  ]) {
+    assert.ok(
+      tailwindCss.includes(expectedCssToken),
+      `tailwind.css must define ${expectedCssToken} for compact RootNotFound`
+    );
+  }
+
+  const rootNotFoundSrc = readFileSync(
+    new URL('../../../app/not-found.tsx', import.meta.url),
+    'utf8'
+  );
+  for (const expectedToken of [
+    'nf-wrap',
+    'nf-h1',
+    'nf-lead',
+    'nf-row',
+    'nf-cta',
+    'nf-nav',
+    'nf-lbl',
+    'nf-chip',
     'data-slot="link"',
   ]) {
     assert.ok(
