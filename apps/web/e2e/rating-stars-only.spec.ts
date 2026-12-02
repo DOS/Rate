@@ -45,6 +45,8 @@ const PAGES: ReadonlyArray<{ name: string; path: string }> = [
   { name: 'phone catalog', path: '/smartphones' },
   { name: 'service', path: '/vps-hosting/e2e-rated-vps' },
   { name: 'place', path: '/restaurants/e2e-rated-restaurant' },
+  { name: 'home', path: '/' },
+  { name: 'deals', path: '/deals' },
 ];
 
 for (const { name, path } of PAGES) {
@@ -126,4 +128,56 @@ test('versus verdict and banner name stars, not bare scores or 10-point words', 
   await expect(verdict).toContainText('★');
   const text = await page.locator('body').innerText();
   expect(text).not.toMatch(/10-point|thang 10|per point|\/ pt\b/i);
+});
+
+// The same pages in Vietnamese, where the Production QA sweep found "điểm
+// thang 10", "điểm JReviews" and "Chênh 0.2 điểm" (DOS/Rate#2194).
+const POINT_WORDS =
+  /thang 10|điểm JReviews|(?:Chênh|Hơn)[^\n]{0,24}\d[.,]\d+[ \u00a0]điểm|\d[.,]\d+[ \u00a0]điểm\b/i;
+
+test.describe('vi', () => {
+  test.use({
+    storageState: {
+      cookies: [
+        {
+          name: 'NEXT_LOCALE',
+          value: 'vi',
+          domain: 'localhost',
+          path: '/',
+          expires: -1,
+          httpOnly: false,
+          secure: false,
+          sameSite: 'Lax',
+        },
+      ],
+      origins: [],
+    },
+  });
+
+  for (const { name, path } of [
+    { name: 'home', path: '/' },
+    { name: 'versus', path: `/compare/${TABLET_A}-vs-${TABLET_B}` },
+    { name: 'deals', path: '/deals' },
+    { name: 'product', path: `/tablets/${TABLET_A}` },
+    { name: 'leaderboard', path: '/leaderboard?cat=tablets' },
+  ]) {
+    test(`${name} page in vi names stars, not points or the 10-point scale`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 900 });
+      expect((await page.goto(path))?.status(), path).toBe(200);
+      await expect(page.locator('html')).toHaveAttribute('lang', 'vi');
+      await page.waitForLoadState('networkidle');
+      const text = await page.locator('body').innerText();
+      expect(text).not.toMatch(TEN_POINT_TEXT);
+      expect(POINT_WORDS.exec(text)?.[0] ?? null).toBeNull();
+    });
+  }
+
+  test('the vi versus verdict names the stars', async ({ page }) => {
+    expect(
+      (await page.goto(`/compare/${TABLET_A}-vs-${TABLET_B}`))?.status()
+    ).toBe(200);
+    await expect(page.getByTestId('versus-verdict')).toContainText('★');
+  });
 });

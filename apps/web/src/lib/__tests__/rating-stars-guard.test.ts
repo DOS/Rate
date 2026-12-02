@@ -46,6 +46,15 @@ const CODE_RULES: ReadonlyArray<{ name: string; pattern: RegExp }> = [
     pattern: /\b(?:score|delta):\s*formatRatingValue\(/,
   },
   {
+    // formatDecimal(battle.scoreDelta5, ...), formatDecimal(x.leadScore5, ...):
+    // a 0-5 rating or gap printed as a bare number (DOS/Rate#2194).
+    name: 'a 0-5 rating or gap passed to a number formatter',
+    // formatScoreFixed is the data formatter of CSV cells (headers say /5.0).
+    pattern: new RegExp(
+      `(?:formatDecimal|formatRatingValue)\\(\\s*[\\w.?]*(?:[Dd]elta\\d*|[Ss]core5|[Rr]ating5)\\b`
+    ),
+  },
+  {
     name: 'an "out of 10" phrase',
     pattern: /\bout of 10\b/i,
   },
@@ -74,6 +83,19 @@ const TEXT_RULES: ReadonlyArray<{ name: string; pattern: RegExp }> = [
   { name: '"10-point"', pattern: /\b10[- ]point\b/i },
   { name: '"10bodový"', pattern: /\b10bod/i },
   { name: '"10 điểm"', pattern: /\b10 điểm\b/i },
+  {
+    // A price per point ("₫ / điểm", "₫ / pt"): a price is per star.
+    name: 'a price per point',
+    pattern:
+      /[₫đ]\s*\/\s*(?:\d[.,]?\d*\s*)?(?:điểm|pts?|points?|bod|b\.)(?![\p{L}])/iu,
+  },
+  {
+    // "{delta} điểm", "{score} pts", "Rozdíl {delta} bodu": a gap or score in
+    // points. A rating is `★ 4.8` (the placeholder carries the star).
+    name: 'a {delta}/{score} placeholder in points',
+    pattern:
+      /\{(?:delta|score|rating)\}\s?(?:điểm|pts?|points?|bodu?|bodů|b\.)(?![\p{L}])|(?:điểm|pts?|points?)\s?\{(?:delta|score)\}/iu,
+  },
 ];
 
 /** One string or single-line template literal. */
@@ -127,6 +149,9 @@ const brokenCode: ReadonlyArray<string> = [
   'const t = "Score: 8 out of 10";',
   "return t('versusAutoVerdict', { score: formatRatingValue(s, locale) });",
   'delta: formatRatingValue(gap, locale, 2),',
+  'delta: formatDecimal(battle.scoreDelta5, locale, 1),',
+  'return `Δ ${formatDecimal(delta5, locale, scoreDigits)}`;',
+  'const s = formatDecimal(customWinner.leadScore5, locale, 2);',
   "const t = 'Expert /10';",
   'return <small>Expert score /10</small>;',
   'const t = `Điểm 8,4 / 10`;',
@@ -146,6 +171,12 @@ const brokenText: ReadonlyArray<string> = [
   'Giá trên mỗi điểm (VND / 1.0 điểm thang 10)',
   'Cena za bod na 10bodové škále',
   'Rated 8 out of 10',
+  'Chênh {delta} điểm',
+  '({cost} ₫ / điểm JReviews)',
+  '{cost} ₫ / 1.0 pt',
+  '{delta} pts apart',
+  'Rozdíl {delta} bodu',
+  'Chênh lệch +{delta} điểm sao tổng',
 ];
 for (const sample of brokenText) {
   assert.notEqual(
@@ -168,6 +199,8 @@ const cleanCode: ReadonlyArray<string> = [
   '// stored as 6.2/10, shown as stars',
   'expert_rating_10: resolveExpertRating10(product),',
   "model: 'AC0650/10',",
+  'return `Δ ${formatStarsText(delta, locale, scoreDigits)}`;',
+  'const key = formatDecimal(price, locale, 1);',
   "return t('versusAutoVerdict', { score: formatStarsText(s, locale) });",
   "chip: 'Apple M4 (9-core CPU / 10-core GPU)',",
   'const scaled = n > 10 ? n / 10 : n;',
@@ -186,6 +219,13 @@ for (const sample of [
   'Trust: {score}/100',
   '★ {rating} / 5.0',
   'Giá trên mỗi sao (VND / 1.0 sao)',
+  'Chênh {delta}',
+  '({cost} ₫ / sao JReviews)',
+  '{cost} ₫ / 1.0 sao',
+  '{delta} apart',
+  'Hơn {delta} ở sao tổng',
+  'Under {preset}: {winner} leads ({score}, {delta} ahead)',
+  'Điểm tin cậy: {score}/100',
 ]) {
   assert.deepEqual(
     findTextViolations(sample),

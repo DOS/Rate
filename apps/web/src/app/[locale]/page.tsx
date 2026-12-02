@@ -133,7 +133,6 @@ import {
 } from '@/lib/merchant-risk-tone';
 import {
   formatDate,
-  formatDecimal,
   formatListingPrice,
   formatNumber,
   formatPlainNumber,
@@ -141,6 +140,7 @@ import {
   hasListingUnitSuffix,
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
+import { formatStarsText } from '@/lib/rating-display';
 import StarRating from '@/components/elementary/StarRating';
 
 // Cached after the first request, refreshed every 5 minutes or when the
@@ -1768,10 +1768,9 @@ export default async function Home({
                             <span>
                               {battle.scoreDelta5 > 0.05
                                 ? tHome('scoreDeltaLabel', {
-                                    delta: formatDecimal(
+                                    delta: formatStarsText(
                                       battle.scoreDelta5,
-                                      locale,
-                                      1
+                                      locale
                                     ),
                                   })
                                 : tHome('scoreTieLabel')}

@@ -129,7 +129,6 @@ import ContentText from '@/components/elementary/ContentText';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import {
-  formatDecimal,
   formatListingPrice,
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
@@ -140,6 +139,7 @@ import {
   formatExpertStarsText,
   formatRatingValue,
   formatScoreFixed,
+  formatStarsText,
   roundScore,
 } from '@/lib/rating-display';
 import {
@@ -343,7 +343,7 @@ export function formatLeaderboardShowdownDelta(
     scoreDigits
   );
   if (delta <= 0) return null;
-  return `Δ ${formatDecimal(delta, locale, scoreDigits)}`;
+  return `Δ ${formatStarsText(delta, locale, scoreDigits)}`;
 }
 
 export function sanitizeLeaderboardMarkdownCell(

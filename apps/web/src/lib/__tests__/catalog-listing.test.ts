@@ -635,7 +635,7 @@ async function runCatalogSyncGuardsAndI18nSuite() {
   );
   assert.match(
     mdVi,
-    /\| 1 \| iPhone 16 \| Apple \| 4\.8\/5\.0 \| ★ 4\.6 \| 1\.200 \| 21\.990\.000 ₫ \|/
+    /\| 1 \| iPhone 16 \| Apple \| ★ 4\.8 \| ★ 4\.6 \| 1\.200 \| 21\.990\.000 ₫ \|/
   );
 
   const mdEnSingle = buildCatalogMarkdown(
@@ -671,7 +671,7 @@ async function runCatalogSyncGuardsAndI18nSuite() {
   );
   assert.ok(
     mdCs.includes(
-      `4,8/5,0 | ★ 4,6 | 1${NBSP}200 | 21${NBSP}990${NBSP}000${NBSP}₫`
+      `★ 4,8 | ★ 4,6 | 1${NBSP}200 | 21${NBSP}990${NBSP}000${NBSP}₫`
     ),
     'Czech Markdown export formats ratings, review counts, and VND prices in cs locale'
   );
