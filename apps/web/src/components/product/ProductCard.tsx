@@ -22,6 +22,8 @@ import {
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
 import { deviceImageSrcSet } from '@/lib/device-images';
+import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
+import ProductImage from '@/components/elementary/ProductImage';
 import { resolveVariantLabelKind } from '@/lib/item-directory';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
@@ -42,6 +44,8 @@ export interface ProductCardProps {
   readonly name: string;
   readonly brand: string;
   readonly thumbnail: string | null;
+  /** Other stored images, tried in order when the thumbnail fails to load (DOS/Rate#2197). */
+  readonly imageFallbacks?: readonly string[];
   /** Short facts shown after the brand, e.g. "8GB RAM", "120Hz". */
   readonly tags?: readonly string[];
   /** Up to three key specs, one per line. */
@@ -139,6 +143,7 @@ export default function ProductCard({
   name,
   brand,
   thumbnail,
+  imageFallbacks,
   tags = [],
   specs = [],
   userScore,
@@ -215,15 +220,24 @@ export default function ProductCard({
             // Pre-sized WebP for local device photos; the card shows them at
             // 132-176 px (DOS/Rate#1332). loading, srcSet and sizes come before
             // src, so an image React creates never starts the JPEG (#1413).
-            <img
+            // A dropped store image gives way to the next stored one, then to the
+            // category tile (#2197).
+            <ProductImage
               loading="lazy"
               srcSet={deviceImageSrcSet(thumbnail) ?? undefined}
               sizes="176px"
               src={thumbnail}
+              fallbackSrcs={imageFallbacks}
               alt=""
+              fallback={
+                <ImagePlaceholder
+                  category={categoryPath}
+                  entityType={entityType}
+                />
+              }
             />
           ) : (
-            <span className="rate-product-card-noimage">{t('noImage')}</span>
+            <ImagePlaceholder category={categoryPath} entityType={entityType} />
           )}
         </Link>
         <div className="rate-product-card-actions">

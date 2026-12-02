@@ -115,7 +115,8 @@ async function main() {
     'renditions are cached as immutable, and that rule comes after /img/:path*'
   );
 
-  // Every <img> that names device renditions sets srcSet (and sizes) before
+  // Every <img> (or <ProductImage>, which renders one and falls back to a placeholder when the
+  // image fails, DOS/Rate#2197) that names device renditions sets srcSet (and sizes) before
   // src, so an image React creates never starts the JPEG first; the product
   // hero names them too, because React puts a preload for a non-lazy <img>
   // into the page payload, and a prefetch of the page applies it: with
@@ -123,7 +124,11 @@ async function main() {
   // (DOS/Rate#1413).
   const webSrc = join(here, '../..');
   const imgTags = (rel: string) =>
-    [...readFileSync(join(webSrc, rel), 'utf8').matchAll(/<img\b[\s\S]*?\/>/g)]
+    [
+      ...readFileSync(join(webSrc, rel), 'utf8').matchAll(
+        /<(?:img|ProductImage)\b[\s\S]*?\/>/g
+      ),
+    ]
       .map((m) => m[0])
       .filter(
         (tag) =>
