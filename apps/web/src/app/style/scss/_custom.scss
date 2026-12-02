@@ -1641,3 +1641,31 @@ body .input-group > .input-group-text {
     padding-block: 0.25rem;
   }
 }
+
+// The same for the home page's link rows (a section's quick links, store names, a store
+// card's profile link, a deal-radar product and a review's product link) and the leaderboard's product links
+// (DOS/Rate#2244). A bank or product card title is clamped to two lines with overflow
+// hidden, which would clip the hit area of a link padded above and below, so its padding
+// sits above the line only, inside a heading that grows up by the same amount.
+@media (max-width: 991.98px) {
+  .rate-section-links a,
+  .rate-merchant-name a,
+  .rate-merchant-foot a,
+  .rate-radar-item-main a {
+    padding-block: 0.25rem;
+  }
+
+  // 0.75rem type: 0.25rem would leave the link at 23px.
+  .rate-review-foot a {
+    padding-block: 0.375rem;
+  }
+
+  .rate-product-card-title {
+    margin-top: -0.25rem;
+    padding-top: 0.25rem;
+
+    a {
+      padding-top: 0.25rem;
+    }
+  }
+}
