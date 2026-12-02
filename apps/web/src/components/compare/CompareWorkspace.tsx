@@ -165,6 +165,9 @@ import {
   formatScoreFixed,
   roundScore,
 } from '@/lib/rating-display';
+import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
+import ProductImage from '@/components/elementary/ProductImage';
+import ThumbImage from '@/components/elementary/ThumbImage';
 
 interface CompareWorkspaceProps {
   initialProducts: MasterProduct[];
@@ -3905,21 +3908,25 @@ export default function CompareWorkspace({
                                     padding: '4px',
                                   }}
                                 >
-                                  {thumb ? (
-                                    <img
-                                      loading="lazy"
-                                      decoding="async"
-                                      src={thumb}
-                                      alt={item.name}
-                                      style={{
-                                        maxWidth: '100%',
-                                        maxHeight: '100%',
-                                        objectFit: 'contain',
-                                      }}
-                                    />
-                                  ) : (
-                                    <span className="small text-muted">SP</span>
-                                  )}
+                                  <ProductImage
+                                    loading="lazy"
+                                    decoding="async"
+                                    src={thumb}
+                                    alt={item.name}
+                                    style={{
+                                      maxWidth: '100%',
+                                      maxHeight: '100%',
+                                      objectFit: 'contain',
+                                    }}
+                                    fallback={
+                                      <ImagePlaceholder
+                                        category={getMasterProductCategorySlug(
+                                          item
+                                        )}
+                                        size="fill"
+                                      />
+                                    }
+                                  />
                                 </div>
                                 <div className="overflow-hidden text-start">
                                   <div className="fw-bold text-dark text-truncate small">
@@ -4290,17 +4297,12 @@ export default function CompareWorkspace({
 
                     <div className="d-flex align-items-center justify-content-between my-2 gap-2">
                       <div className="d-flex align-items-center gap-2 overflow-hidden">
-                        <img
-                          loading="lazy"
-                          decoding="async"
+                        <ThumbImage
                           src={battle.productA.thumbnail}
                           alt={battle.productA.name}
+                          category={battle.productA.categorySlug}
                           className="rounded-2 flex-shrink-0 border bg-white p-1"
-                          style={{
-                            width: 44,
-                            height: 44,
-                            objectFit: 'contain',
-                          }}
+                          size={44}
                         />
                         <div
                           className="overflow-hidden"
@@ -4335,17 +4337,12 @@ export default function CompareWorkspace({
                             size="sm"
                           />
                         </div>
-                        <img
-                          loading="lazy"
-                          decoding="async"
+                        <ThumbImage
                           src={battle.productB.thumbnail}
                           alt={battle.productB.name}
+                          category={battle.productB.categorySlug}
                           className="rounded-2 flex-shrink-0 border bg-white p-1"
-                          style={{
-                            width: 44,
-                            height: 44,
-                            objectFit: 'contain',
-                          }}
+                          size={44}
                         />
                       </div>
                     </div>
@@ -4685,21 +4682,20 @@ export default function CompareWorkspace({
                             className="rounded-3 d-flex align-items-center justify-content-center position-relative mb-2 border bg-white p-2"
                             style={{ height: '148px', width: '148px' }}
                           >
-                            {thumb ? (
-                              <img
-                                src={thumb}
-                                alt={p.name}
-                                style={{
-                                  maxHeight: '132px',
-                                  maxWidth: '132px',
-                                  objectFit: 'contain',
-                                }}
-                              />
-                            ) : (
-                              <div className="text-muted small">
-                                {formatPlaceBrandLabel(p.brand, locale)}
-                              </div>
-                            )}
+                            <ProductImage
+                              src={thumb}
+                              alt={p.name}
+                              style={{
+                                maxHeight: '132px',
+                                maxWidth: '132px',
+                                objectFit: 'contain',
+                              }}
+                              fallback={
+                                <ImagePlaceholder
+                                  category={getMasterProductCategorySlug(p)}
+                                />
+                              }
+                            />
                           </div>
 
                           <span className="rate-spec-pill mb-1">

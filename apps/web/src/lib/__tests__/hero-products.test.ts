@@ -288,7 +288,7 @@ for (const [, group, field] of readSpecs) {
   assert.ok(kept?.includes(field!), `specs.${group}.${field} is kept`);
 }
 // The leaderboard and the compare pickers hand their clients scoring rows.
-assert.ok(page('leaderboard').includes('products.map(withScoringSpecs)'));
+assert.ok(page('leaderboard').includes('products.map(withLeaderboardRow)'));
 assert.ok(page('compare').includes('catalogCandidates.map(withScoringSpecs)'));
 assert.ok(page('compare/[versus]').includes('directory.map(withScoringSpecs)'));
 
