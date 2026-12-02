@@ -2543,7 +2543,7 @@ export default function LeaderboardExplorer({
                       }
                     : {
                         background:
-                          'linear-gradient(135deg, #f97316 0%, #c2410c 100%)',
+                          'linear-gradient(135deg, #c2410c 0%, #9a3412 100%)',
                         color: '#ffffff',
                       };
               const rankLabel =
