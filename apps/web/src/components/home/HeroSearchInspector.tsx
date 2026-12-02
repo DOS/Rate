@@ -107,6 +107,7 @@ import StarRating from '@/components/elementary/StarRating';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { ListGroup, ListGroupItem } from '@/components/ui/list-group';
 
 interface HeroSearchInspectorProps {
   initialProducts: HeroProductSuggestion[];
@@ -1071,7 +1072,7 @@ export default function HeroSearchInspector({
                     </div>
                   </div>
                 ) : (
-                  <div className="list-group list-group-flush">
+                  <ListGroup>
                     {filteredProducts.map((item, idx) => {
                       const keySpecs = (item.key_specs || {}) as KeySpecs;
                       const thumb = productImageUrl(item);
@@ -1132,11 +1133,10 @@ export default function HeroSearchInspector({
                       );
 
                       return (
-                        <div
+                        <ListGroupItem
                           key={item.id}
-                          className={`list-group-item list-group-item-action rounded-3 d-flex align-items-center justify-content-between gap-2 border-0 px-2 py-2 ${
-                            idx === activeIndex ? 'bg-primary-subtle' : ''
-                          }`}
+                          density="compact"
+                          tone={idx === activeIndex ? 'active' : 'default'}
                         >
                           <Link
                             href={getMasterProductHref(item)}
@@ -1238,10 +1238,10 @@ export default function HeroSearchInspector({
                               })}
                             />
                           </div>
-                        </div>
+                        </ListGroupItem>
                       );
                     })}
-                  </div>
+                  </ListGroup>
                 )}
 
                 {filteredMerchants.length > 0 && (

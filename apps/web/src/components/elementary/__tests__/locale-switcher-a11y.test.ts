@@ -125,6 +125,96 @@ assert.match(
   /aria-pressed=\{isSelected\}/,
   'LocaleSwitcher dropdown option buttons expose active state via aria-pressed'
 );
+assert.match(
+  switcherSource,
+  /key === 'Escape'/,
+  'LocaleSwitcher supports Escape to close and restore trigger focus'
+);
+assert.match(
+  switcherSource,
+  /min-h-\[44px\]/,
+  'LocaleSwitcher dropdown option buttons enforce 44px mobile touch targets'
+);
+for (const legacyClass of [
+  'dropdown-menu',
+  'dropdown-item',
+  'd-flex',
+  'd-inline-flex',
+  'position-relative',
+  'position-absolute',
+  'bg-light',
+  'text-primary',
+  'text-dark',
+]) {
+  assert.equal(
+    switcherSource.includes(legacyClass),
+    false,
+    `LocaleSwitcher.tsx must not contain legacy Bootstrap class: ${legacyClass}`
+  );
+}
+
+// Source-level guard on CatalogSortDropdown Tailwind migration & pruned Bootstrap partials (#2181).
+const sortDropdownSource = fs.readFileSync(
+  path.join(webRoot, 'src/app/[locale]/components/catalog-sort-dropdown.tsx'),
+  'utf8'
+);
+assert.match(
+  sortDropdownSource,
+  /<Button\b[\s\S]*id="shortfilter"/,
+  'CatalogSortDropdown trigger uses shadcn Button primitive'
+);
+assert.match(
+  sortDropdownSource,
+  /data-slot="link"/,
+  'CatalogSortDropdown item links opt out of unlayered style.scss link colors via data-slot="link"'
+);
+assert.match(
+  sortDropdownSource,
+  /min-h-\[44px\]/,
+  'CatalogSortDropdown item links enforce 44px mobile touch targets'
+);
+for (const legacySortToken of [
+  'dropdown-toggle',
+  'toogleDrops',
+  'd-inline-flex',
+  'mw-100',
+  'card rounded-0',
+  'list-unstyled',
+]) {
+  assert.equal(
+    sortDropdownSource.includes(legacySortToken),
+    false,
+    `catalog-sort-dropdown.tsx must not contain legacy Bootstrap token: ${legacySortToken}`
+  );
+}
+
+const bootstrapScss = fs.readFileSync(
+  path.join(webRoot, 'src/app/style/scss/bootstrap.scss'),
+  'utf8'
+);
+for (const prunedPartial of [
+  'bootstrap/scss/transitions',
+  'bootstrap/scss/dropdown',
+  'bootstrap/scss/nav',
+  'bootstrap/scss/navbar',
+  'bootstrap/scss/list-group',
+]) {
+  assert.equal(
+    bootstrapScss.includes(`@import '${prunedPartial}'`),
+    false,
+    `bootstrap.scss must prune ${prunedPartial}`
+  );
+}
+
+const smartphonesPageSource = fs.readFileSync(
+  path.join(webRoot, 'src/app/[locale]/smartphones/page.tsx'),
+  'utf8'
+);
+assert.equal(
+  smartphonesPageSource.includes('fade show'),
+  false,
+  'smartphones/page.tsx must not use dead Bootstrap fade show classes'
+);
 
 // Home category cards (apps/web/src/app/[locale]/page.tsx): each whole-card
 // <Link> must derive its accessible name from its visible child content
