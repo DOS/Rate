@@ -464,52 +464,6 @@
   }
 }
 
-// The site footer follows the theme too (DOS/Rate#1461): the design docs
-// keep only the homepage hero, the scoreboards and the extension panel
-// obsidian, and those follow the theme since #1435.
-:root:not([data-bs-theme='dark']) footer.skin-dark-footer {
-  background: var(--rate-bg-elevated);
-  border-top: 1px solid var(--rate-border-subtle);
-
-  .rate-wordmark-light {
-    color: var(--rate-fg-primary);
-  }
-
-  .footer-widget .widget-title {
-    color: var(--rate-fg-primary);
-  }
-
-  .footer-widget ul li a,
-  .footer-widget .footerText p,
-  .contactInfowrap .singleinfo .caps .title,
-  .contactInfowrap .singleinfo .caps .subs {
-    color: var(--rate-fg-secondary);
-  }
-
-  .footer-widget ul li a:hover,
-  .footer-widget ul li a:focus {
-    color: var(--rate-fg-primary);
-  }
-
-  .contactInfowrap .singleinfo .icons {
-    background: rgba(15, 23, 42, 0.05);
-    color: var(--rate-ink-primary);
-  }
-
-  .footer-widget .footerSocialwrap .footersocial li .social-link {
-    background-color: var(--rate-bg-surface);
-    color: var(--rate-fg-primary);
-
-    &:hover,
-    &:focus,
-    &:active {
-      background-color: var(--rate-fg-primary);
-      border-color: var(--rate-fg-primary);
-      color: #ffffff;
-    }
-  }
-}
-
 // Page heroes keep a soft brand wash instead of the dark gradient.
 :root:not([data-bs-theme='dark'])
   :is(.hero-header, .hero-banner).rate-ink-on-dark {

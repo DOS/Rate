@@ -26,6 +26,15 @@ export interface FooterSection {
   links?: readonly FooterSectionLink[];
 }
 
+const FOOTER_HEADING_CLASS =
+  'mt-[0px]! mb-[14px]! text-[13px]! leading-[1.4]! font-semibold! tracking-[0.04em] text-fg-primary! uppercase';
+
+const FOOTER_MENU_LINK_CLASS =
+  'inline-flex min-h-[44px] items-center py-[4px] text-[14px] font-normal text-fg-secondary no-underline transition-colors hover:text-fg-primary focus-visible:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:min-h-0 lg:py-[2px]';
+
+const FOOTER_SOCIAL_LINK_CLASS =
+  'social-link inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface text-[14px] text-fg-primary no-underline transition-colors hover:border-fg-primary hover:bg-fg-primary hover:text-canvas focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:min-h-[40px] lg:min-w-[40px]';
+
 export default async function FooterDynamic({
   sections,
   links: _links,
@@ -176,14 +185,48 @@ export default async function FooterDynamic({
     return null;
   };
 
+  const menuColumns = [
+    {
+      key: 'col1',
+      section: col1,
+      colClass:
+        'col-span-1 md:col-span-4 md:col-start-9 lg:col-span-3 lg:col-start-auto xl:col-span-2',
+    },
+    {
+      key: 'col2',
+      section: col2,
+      colClass: 'col-span-1 md:col-span-4 lg:col-span-3 xl:col-span-2',
+    },
+    {
+      key: 'col3',
+      section: col3,
+      colClass: 'col-span-1 md:col-span-4 lg:col-span-3 xl:col-span-2',
+    },
+  ] as const;
+
+  const trustSignals = [
+    {
+      key: 'risk',
+      Icon: BsShieldCheck,
+      title: tFooter('trustRiskTitle'),
+      subtitle: tFooter('antiSeedingSub'),
+    },
+    {
+      key: 'open',
+      Icon: BsCodeSlash,
+      title: tFooter('trustOpenTitle'),
+      subtitle: tFooter('specGroupsSub'),
+    },
+  ] as const;
+
   return (
-    <footer className="footer skin-dark-footer">
-      <div className="container-fluid">
-        <div className="row">
+    <footer className="skin-dark-footer relative z-[1] border-t-[1px] border-solid border-border-subtle bg-elevated py-[56px] text-[14px] lg:py-[72px] dark:bg-canvas">
+      <div className="w-full px-[12px] sm:px-[16px]">
+        <div className="grid grid-cols-2 gap-x-[24px] gap-y-[32px] md:grid-cols-12">
           {/* Logo + Copy + Social */}
-          <div className="col-md-5 col-lg-12 col-xl-4 col-12">
-            <div className="footer-widget pe-xl-4 mb-5">
-              <div className="footerLogo">
+          <div className="col-span-2 md:col-span-5 lg:col-span-12 xl:col-span-4 xl:pr-[24px]">
+            <div className="footer-widget">
+              <div className="mb-[20px] w-full">
                 {logoUrl ? (
                   <Image
                     src={logoUrl}
@@ -191,28 +234,29 @@ export default async function FooterDynamic({
                     height={0}
                     sizes="100vw"
                     style={{ width: '160px', height: 'auto' }}
-                    className="img-fluid"
+                    className="h-auto max-w-[160px]"
                     alt="Rate.vn Logo"
                   />
                 ) : (
-                  <RateWordmark tone="light" size={30} />
+                  <RateWordmark tone="ink" size={30} />
                 )}
               </div>
-              <div className="footerText">
-                <p>{copy}</p>
-              </div>
-              <div className="footerSocialwrap">
-                <ul className="footersocial">
+              <p className="mb-[0px]! text-[14px]! leading-[1.6]! text-fg-secondary!">
+                {copy}
+              </p>
+              <div className="mt-[16px] w-full">
+                <ul className="m-[0px] flex list-none flex-wrap items-center gap-[10px] p-[0px]">
                   {socialLinks && socialLinks.length > 0 ? (
                     socialLinks
                       .filter((s) => s?.href && s?.label)
                       .map((s, i) => (
-                        <li key={String(s.id) + i}>
+                        <li key={String(s.id) + i} className="inline-block">
                           <a
                             href={s.href!}
                             target={s.newTab ? '_blank' : undefined}
                             rel="noopener noreferrer"
-                            className="social-link"
+                            data-slot="link"
+                            className={FOOTER_SOCIAL_LINK_CLASS}
                             aria-label={s.label!}
                           >
                             {getSocialIcon(s.href) ||
@@ -223,33 +267,36 @@ export default async function FooterDynamic({
                       ))
                   ) : (
                     <>
-                      <li>
+                      <li className="inline-block">
                         <a
                           href="https://github.com/DOS/Rate"
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="social-link"
+                          data-slot="link"
+                          className={FOOTER_SOCIAL_LINK_CLASS}
                           aria-label={tFooter('links.github')}
                         >
-                          <FaGithub />
+                          <FaGithub aria-hidden="true" />
                         </a>
                       </li>
-                      <li>
+                      <li className="inline-block">
                         <IntentLink
                           href="/developers"
-                          className="social-link"
+                          data-slot="link"
+                          className={FOOTER_SOCIAL_LINK_CLASS}
                           aria-label={tFooter('links.developers')}
                         >
-                          <BsCodeSlash />
+                          <BsCodeSlash aria-hidden="true" />
                         </IntentLink>
                       </li>
-                      <li>
+                      <li className="inline-block">
                         <IntentLink
                           href="/merchants"
-                          className="social-link"
+                          data-slot="link"
+                          className={FOOTER_SOCIAL_LINK_CLASS}
                           aria-label={tFooter('links.merchants')}
                         >
-                          <BsShop />
+                          <BsShop aria-hidden="true" />
                         </IntentLink>
                       </li>
                     </>
@@ -259,116 +306,68 @@ export default async function FooterDynamic({
             </div>
           </div>
 
-          {/* Column 1 */}
-          <div className="col-md-4 offset-md-3 col-lg-3 offset-lg-0 col-xl-2 col-6">
-            <div className="footer-widget mb-md-5 mb-lg-0 mb-5">
-              {col1?.title ? (
-                <h2 className="widget-title h4 text-pri">{col1.title}</h2>
-              ) : null}
-              <ul className="footer-menu">
-                {(col1?.links || [])
-                  .filter((l) => l?.href && l?.label)
-                  .map((item, index) => (
-                    <li key={String(item.id ?? index)}>
-                      {item.href!.startsWith('http') ||
-                      item.href!.startsWith('/api/') ? (
-                        <a
-                          href={item.href!}
-                          target={item.newTab ? '_blank' : undefined}
-                          rel="noopener noreferrer"
-                        >
-                          {item.label}
-                        </a>
-                      ) : (
-                        <IntentLink href={item.href!}>{item.label}</IntentLink>
-                      )}
-                    </li>
-                  ))}
-              </ul>
+          {/* Menu Columns */}
+          {menuColumns.map(({ key, section, colClass }) => (
+            <div key={key} className={colClass}>
+              <div className="footer-widget">
+                {section?.title ? (
+                  <h2 className={FOOTER_HEADING_CLASS}>{section.title}</h2>
+                ) : null}
+                <ul className="footer-menu m-[0px] list-none p-[0px]">
+                  {(section?.links || [])
+                    .filter((l) => l?.href && l?.label)
+                    .map((item, index) => (
+                      <li
+                        key={String(item.id ?? index)}
+                        className="m-[0px] block"
+                      >
+                        {item.href!.startsWith('http') ||
+                        item.href!.startsWith('/api/') ? (
+                          <a
+                            href={item.href!}
+                            target={item.newTab ? '_blank' : undefined}
+                            rel="noopener noreferrer"
+                            data-slot="link"
+                            className={FOOTER_MENU_LINK_CLASS}
+                          >
+                            {item.label}
+                          </a>
+                        ) : (
+                          <IntentLink
+                            href={item.href!}
+                            data-slot="link"
+                            className={FOOTER_MENU_LINK_CLASS}
+                          >
+                            {item.label}
+                          </IntentLink>
+                        )}
+                      </li>
+                    ))}
+                </ul>
+              </div>
             </div>
-          </div>
-
-          {/* Column 2 */}
-          <div className="col-md-4 col-lg-3 col-xl-2 col-6">
-            <div className="footer-widget mb-md-5 mb-lg-0 mb-5">
-              {col2?.title ? (
-                <h2 className="widget-title h4">{col2.title}</h2>
-              ) : null}
-              <ul className="footer-menu">
-                {(col2?.links || [])
-                  .filter((l) => l?.href && l?.label)
-                  .map((item, index) => (
-                    <li key={String(item.id ?? index)}>
-                      {item.href!.startsWith('http') ||
-                      item.href!.startsWith('/api/') ? (
-                        <a
-                          href={item.href!}
-                          target={item.newTab ? '_blank' : undefined}
-                          rel="noopener noreferrer"
-                        >
-                          {item.label}
-                        </a>
-                      ) : (
-                        <IntentLink href={item.href!}>{item.label}</IntentLink>
-                      )}
-                    </li>
-                  ))}
-              </ul>
-            </div>
-          </div>
-
-          {/* Column 3 */}
-          <div className="col-md-4 col-lg-3 col-xl-2 col-6">
-            <div className="footer-widget">
-              {col3?.title ? (
-                <h2 className="widget-title h4">{col3.title}</h2>
-              ) : null}
-              <ul className="footer-menu">
-                {(col3?.links || [])
-                  .filter((l) => l?.href && l?.label)
-                  .map((item, index) => (
-                    <li key={String(item.id ?? index)}>
-                      {item.href!.startsWith('http') ||
-                      item.href!.startsWith('/api/') ? (
-                        <a
-                          href={item.href!}
-                          target={item.newTab ? '_blank' : undefined}
-                          rel="noopener noreferrer"
-                        >
-                          {item.label}
-                        </a>
-                      ) : (
-                        <IntentLink href={item.href!}>{item.label}</IntentLink>
-                      )}
-                    </li>
-                  ))}
-              </ul>
-            </div>
-          </div>
+          ))}
 
           {/* Trust signals */}
-          <div className="col-md-4 col-lg-3 col-xl-2 col-6">
+          <div className="col-span-1 md:col-span-4 lg:col-span-3 xl:col-span-2">
             <div className="footer-widget">
-              <h2 className="widget-title h4">{tFooter('trustTitle')}</h2>
-              <div className="contactInfowrap">
-                <div className="singleinfo">
-                  <div className="icons">
-                    <BsShieldCheck />
+              <h2 className={FOOTER_HEADING_CLASS}>{tFooter('trustTitle')}</h2>
+              <div className="flex w-full flex-col gap-[16px]">
+                {trustSignals.map(({ key, Icon, title, subtitle }) => (
+                  <div key={key} className="flex w-full items-start gap-[10px]">
+                    <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[var(--rate-radius-btn)] bg-brand-bg text-[14px] text-ink-primary">
+                      <Icon aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <h3 className="mt-[0px]! mb-[2px]! text-[14px]! leading-[1.4]! font-medium! text-fg-primary!">
+                        {title}
+                      </h3>
+                      <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+                        {subtitle}
+                      </p>
+                    </div>
                   </div>
-                  <div className="caps">
-                    <h3 className="title">{tFooter('trustRiskTitle')}</h3>
-                    <p className="subs">{tFooter('antiSeedingSub')}</p>
-                  </div>
-                </div>
-                <div className="singleinfo">
-                  <div className="icons">
-                    <BsCodeSlash />
-                  </div>
-                  <div className="caps">
-                    <h3 className="title">{tFooter('trustOpenTitle')}</h3>
-                    <p className="subs">{tFooter('specGroupsSub')}</p>
-                  </div>
-                </div>
+                ))}
               </div>
             </div>
           </div>

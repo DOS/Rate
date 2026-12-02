@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { NextIntlClientProvider } from 'next-intl';
 
 import { cn } from '@/lib/utils';
+import BackToTop from '../../../app/[locale]/components/back-to-top';
 import { Badge, badgeVariants } from '../badge';
 import { Button, buttonVariants } from '../button';
 import { Card, CardContent, CardFooter, CardHeader } from '../card';
@@ -247,6 +249,9 @@ function main() {
     '@source "../../app/[locale]/components/catalog-sort-dropdown.tsx";',
     '@source "../../app/[locale]/components/list-sidebar-one.tsx";',
     '@source "../../app/[locale]/components/range-slider.tsx";',
+    '@source "../../app/[locale]/components/footer/FooterDynamic.tsx";',
+    '@source "../../app/[locale]/components/footer-top.tsx";',
+    '@source "../../app/[locale]/components/back-to-top.tsx";',
   ]) {
     assert.ok(tailwindCss.includes(token), `tailwind.css must expose ${token}`);
   }
@@ -326,6 +331,9 @@ function main() {
     '../../../app/[locale]/components/catalog-sort-dropdown.tsx',
     '../../../app/[locale]/components/list-sidebar-one.tsx',
     '../../../app/[locale]/components/range-slider.tsx',
+    '../../../app/[locale]/components/footer/FooterDynamic.tsx',
+    '../../../app/[locale]/components/footer-top.tsx',
+    '../../../app/[locale]/components/back-to-top.tsx',
     '../../../app/[locale]/contact-us/page.tsx',
     '../../../app/[locale]/deals/page.tsx',
     '../../../app/[locale]/developers/page.tsx',
@@ -676,6 +684,159 @@ function main() {
       /(?:^|[\s"'`])list-group(?:-(?:flush|item|item-action))?(?=[\s"'`])/,
       `${rel} must not contain legacy Bootstrap list-group classes`
     );
+  }
+
+  // 11. FooterDynamic, FooterTop, and BackToTop (DOS/Rate#2221): Tailwind v4 + --rate-* tokens, >= 44px mobile touch targets, zero Bootstrap.
+  const backToTopHtml = renderToStaticMarkup(
+    React.createElement(
+      NextIntlClientProvider as React.ComponentType<
+        Omit<
+          React.ComponentProps<typeof NextIntlClientProvider>,
+          'children'
+        > & { children?: React.ReactNode }
+      >,
+      {
+        locale: 'en',
+        timeZone: 'Asia/Ho_Chi_Minh',
+        messages: { rate: { nav: { backToTop: 'Back to top' } } },
+      },
+      React.createElement(BackToTop)
+    )
+  );
+  assert.match(backToTopHtml, /<button\b/);
+  assert.match(backToTopHtml, /data-slot="button"/);
+  assert.match(backToTopHtml, /aria-label="Back to top"/);
+  assert.match(backToTopHtml, /title="Back to top"/);
+  assert.match(backToTopHtml, /\bh-\[44px\]/);
+  assert.match(backToTopHtml, /\bw-\[44px\]/);
+  assert.match(backToTopHtml, /\bhidden\b/);
+  assert.doesNotMatch(
+    backToTopHtml,
+    /\b(?:top-scroll|backIcon|ti-arrow-up|d-flex|d-none|rounded-full)\b/
+  );
+
+  const footerDynamicSrc = readFileSync(
+    new URL(
+      '../../../app/[locale]/components/footer/FooterDynamic.tsx',
+      import.meta.url
+    ),
+    'utf8'
+  );
+  for (const expectedToken of [
+    '<footer',
+    'skin-dark-footer',
+    'footer-widget',
+    'footer-menu',
+    'social-link',
+    'data-slot="link"',
+    'tone="ink"',
+    'bg-elevated',
+    'dark:bg-canvas',
+    'text-fg-primary!',
+    'text-fg-secondary!',
+    'min-h-[44px]',
+    'min-w-[44px]',
+    'focus-visible:outline-focus-ring',
+    'aria-label=',
+  ]) {
+    assert.ok(
+      footerDynamicSrc.includes(expectedToken),
+      `FooterDynamic.tsx must include ${expectedToken}`
+    );
+  }
+
+  const footerTopSrc = readFileSync(
+    new URL('../../../app/[locale]/components/footer-top.tsx', import.meta.url),
+    'utf8'
+  );
+  for (const expectedToken of [
+    '<section',
+    'rate-footer-cta',
+    'aria-labelledby="rate-footer-cta-title"',
+    'id="rate-footer-cta-title"',
+    '<Button',
+    'data-slot="link"',
+    'bg-elevated',
+    'dark:bg-surface',
+    'text-fg-primary!',
+    'text-fg-secondary!',
+    'text-fg-paragraph',
+    'hover:text-ink-primary',
+    'min-h-[44px]',
+    'focus-visible:outline-focus-ring',
+  ]) {
+    assert.ok(
+      footerTopSrc.includes(expectedToken),
+      `footer-top.tsx must include ${expectedToken}`
+    );
+  }
+
+  const backToTopSrc = readFileSync(
+    new URL(
+      '../../../app/[locale]/components/back-to-top.tsx',
+      import.meta.url
+    ),
+    'utf8'
+  );
+  for (const expectedToken of [
+    '<Button',
+    'visually-hidden-focusable',
+    "aria-label={t('backToTop')}",
+    "title={t('backToTop')}",
+    'h-[44px] w-[44px]',
+  ]) {
+    assert.ok(
+      backToTopSrc.includes(expectedToken),
+      `back-to-top.tsx must include ${expectedToken}`
+    );
+  }
+
+  for (const [fileLabel, src] of [
+    ['app/[locale]/components/footer/FooterDynamic.tsx', footerDynamicSrc],
+    ['app/[locale]/components/footer-top.tsx', footerTopSrc],
+    ['app/[locale]/components/back-to-top.tsx', backToTopSrc],
+  ] as const) {
+    for (const [label, re] of [
+      ['btn / btn-*', /(?:^|[\s"'`])btn(?:-|\b)/],
+      [
+        'container / row / g-4',
+        /(?:^|[\s"'`])(?:container(?:-fluid)?|row|g-4)(?=[\s"'`])/,
+      ],
+      [
+        'col-* / offset-*',
+        /(?:^|[\s"'`])(?:col-(?:\d+|md-|lg-|xl-)|offset-(?:md|lg)-)[\w-]*/,
+      ],
+      ['d-flex / d-none / d-inline-flex', /\bd-(?:flex|none|inline-flex)\b/],
+      [
+        'justify-content-* / align-items-*',
+        /\b(?:justify-content|align-items)-[\w-]+/,
+      ],
+      [
+        'Legacy spacing / font / image classes',
+        /\b(?:fw-semibold|pe-xl-4|py-5|mb-2|mb-5|mb-md-5|mb-lg-0|img-fluid|text-pri|text-muted|text-dark|text-white)\b/,
+      ],
+      ['h4 utility class', /(?:^|[\s"'`])h4(?=[\s"'`])/],
+      [
+        'Legacy footer / scroll classes',
+        /\b(?:top-scroll|backIcon|ti-arrow-up|footerLogo|footerText|footerSocialwrap|footersocial|widget-title|contactInfowrap|singleinfo|rate-footer-cta-(?:desc|actions|links))\b/,
+      ],
+      [
+        'Legacy rate-footer-cta-title class',
+        /className="[^"]*\brate-footer-cta-title\b/,
+      ],
+      ['rounded-full / rounded-pill', /\brounded-(?:full|pill)\b/],
+      ['hardcoded hex color', /#[0-9a-f]{3,8}/i],
+    ] as const) {
+      const target =
+        label === 'hardcoded hex color'
+          ? src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+          : src;
+      assert.doesNotMatch(
+        target,
+        re,
+        `${fileLabel} must not contain legacy pattern: ${label}`
+      );
+    }
   }
 
   console.warn('✅ shadcn/ui primitives suite passed');

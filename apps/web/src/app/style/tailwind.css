@@ -26,6 +26,9 @@
 @source "../../app/[locale]/components/catalog-sort-dropdown.tsx";
 @source "../../app/[locale]/components/list-sidebar-one.tsx";
 @source "../../app/[locale]/components/range-slider.tsx";
+@source "../../app/[locale]/components/footer/FooterDynamic.tsx";
+@source "../../app/[locale]/components/footer-top.tsx";
+@source "../../app/[locale]/components/back-to-top.tsx";
 @source not "../../**/__tests__";
 
 @custom-variant dark (&:where([data-bs-theme="dark"], [data-bs-theme="dark"] *));
