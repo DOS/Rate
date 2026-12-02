@@ -147,6 +147,11 @@ assert.ok(!('item_variants' in single));
 
 // The leaderboard page uses the slim row.
 const lbPage = read('../../app/[locale]/leaderboard/page.tsx');
-assert.ok(lbPage.includes('products.map(withLeaderboardRow)'));
+assert.ok(lbPage.includes('buildLeaderboardCategoryPayload('));
+assert.ok(
+  read('../../server/rate/leaderboard-rows.ts').includes(
+    'formatted.map(withLeaderboardRow)'
+  )
+);
 
 console.log('payload-slimming tests passed');

@@ -11,12 +11,14 @@ import {
   BsTrophy,
 } from 'react-icons/bs';
 import { Link } from '@/lib/navigation';
+import { getCrossPlatformDealRadar } from '@/server/rate';
 import {
-  getCachedFilteredReviewCountsByMaster,
-  getCachedMasterProducts,
-  getItemCatalogPage,
-  getCrossPlatformDealRadar,
-} from '@/server/rate';
+  DEFAULT_LEADERBOARD_CATEGORY,
+  buildLeaderboardCategoryPayload,
+  getLeaderboardCategoryProducts,
+  getLeaderboardFilteredCounts,
+} from '@/server/rate/leaderboard-rows';
+import { getMasterProductCategorySlug } from '@/lib/rate-domain-core';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
 import { defaultOpenGraph } from '@/lib/seo';
 import { sumCountsByItemRow } from '@/lib/item-directory';
@@ -27,7 +29,6 @@ import PageShell from '../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import LeaderboardExplorer from '@/components/leaderboard/LeaderboardExplorer';
 import ClientMessages from '@/components/providers/ClientMessages';
-import { withLeaderboardRow } from '@/lib/hero-products';
 import { withFormattedDisplayName } from '@/lib/product-display-title';
 
 // Cached: the page renders the default tab, and LeaderboardExplorer applies
@@ -81,35 +82,14 @@ export default async function LeaderboardPage({ params }: PageProps) {
   });
   const siteUrl = SITE_URL;
 
-  // The 100 best-rated models of each category: one global top 100 could
-  // leave a whole category out of its own leaderboard tab (DOS/Rate#473).
+  // The 100 best-rated models of each category are read here for the counts
+  // and the top 15 ItemList, but only the first tab's rows go to the browser:
+  // the explorer loads another tab's rows when it is opened (DOS/Rate#2229).
   const [productsByCategory, dealRadar, filteredReviewCounts] =
     await Promise.all([
       Promise.all(
         VALID_LEADERBOARD_CATEGORIES.map((categorySlug) =>
-          // RATE_ITEM_MODEL on: the 100 best-rated Items, read past the
-          // first 100 variants so sizes do not crowd a tab (#1155, #1275);
-          // off: null, and the 100 best-rated variants as before.
-          getItemCatalogPage(
-            (offset, limit) =>
-              getCachedMasterProducts({
-                categorySlug,
-                limit,
-                offset,
-                sort: 'rating_desc',
-              }),
-            0,
-            100,
-            'rating_desc'
-          ).then(
-            (items) =>
-              items ??
-              getCachedMasterProducts({
-                categorySlug,
-                limit: 100,
-                sort: 'rating_desc',
-              })
-          )
+          getLeaderboardCategoryProducts(categorySlug)
         )
       ),
       // No fallback: the page is cached, so a null radar would be served for
@@ -120,9 +100,7 @@ export default async function LeaderboardPage({ params }: PageProps) {
       }),
       // Real counts of excluded stored reviews (DOS/Rate#1139). On a read
       // failure no product claims a blocked count, which is still true.
-      getCachedFilteredReviewCountsByMaster().catch(
-        () => ({}) as Record<string, number>
-      ),
+      getLeaderboardFilteredCounts(),
     ]);
   // Back in one best-rated-first list, ordered by the shown rating
   // (displayedScore5) then composite, matching the visible ranking (#1647).
@@ -135,6 +113,22 @@ export default async function LeaderboardPage({ params }: PageProps) {
   );
   const { orderedProducts: products, itemListElements } =
     buildLeaderboardItemListElements(allProducts, siteUrl, itemFilteredCounts);
+
+  // Row count of every tab, for the tab labels, and the first tab's rows.
+  const categoryCounts: Record<string, number> = {};
+  for (const p of products) {
+    const slug = getMasterProductCategorySlug(p);
+    categoryCounts[slug] = (categoryCounts[slug] ?? 0) + 1;
+  }
+  const firstTab = buildLeaderboardCategoryPayload(
+    DEFAULT_LEADERBOARD_CATEGORY,
+    products.filter(
+      (p) => getMasterProductCategorySlug(p) === DEFAULT_LEADERBOARD_CATEGORY
+    ),
+    resolvedLocale,
+    filteredReviewCounts,
+    { namesFormatted: true }
+  );
 
   const copy = {
     kicker: t('kicker'),
@@ -365,19 +359,13 @@ export default async function LeaderboardPage({ params }: PageProps) {
 
           {/* Main Interactive 4-Tier Leaderboard Explorer */}
           <section className="container mt-4">
-            {(() => {
-              const scoredProducts = products.map(withLeaderboardRow);
-              return (
-                <LeaderboardExplorer
-                  products={scoredProducts.map((p) =>
-                    withFormattedDisplayName(p, resolvedLocale)
-                  )}
-                  dealRadar={dealRadar}
-                  filteredReviewCounts={itemFilteredCounts}
-                  locale={resolvedLocale}
-                />
-              );
-            })()}
+            <LeaderboardExplorer
+              products={firstTab.rows}
+              categoryCounts={categoryCounts}
+              dealRadar={dealRadar}
+              filteredReviewCounts={firstTab.filteredReviewCounts}
+              locale={resolvedLocale}
+            />
           </section>
         </div>
 
