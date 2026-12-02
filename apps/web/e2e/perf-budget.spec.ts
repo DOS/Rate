@@ -150,3 +150,19 @@ for (const [name, { path, budget, photo }] of Object.entries(PAGES)) {
       .toEqual([]);
   });
 }
+
+// DOS/Rate#2236: a font preload is queued ahead of the stylesheets and shares the
+// connection with them, so a large one delays the first paint. At most one small face
+// (the Vietnamese subset) is preloaded; the 48 KB Latin face is not.
+test('the document preloads no large font', async ({ request }) => {
+  for (const path of ['/', '/smartphones']) {
+    const html = await (await request.get(path)).text();
+    const preloads = [
+      ...html.matchAll(/<link rel="preload"[^>]*as="font"[^>]*>/g),
+    ].map((m) => m[0]);
+    expect(preloads.length, path).toBeLessThanOrEqual(1);
+    for (const tag of preloads) {
+      expect(tag, path).toMatch(/inter_vietnamese/);
+    }
+  }
+});
