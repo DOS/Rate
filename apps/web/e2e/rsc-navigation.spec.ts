@@ -41,7 +41,12 @@ test('an in-app link to a category navigates without a document load', async ({
   await page.evaluate(() => {
     (window as unknown as { __marker: string }).__marker = 'kept';
   });
-  await page.locator('a[href="/smartphones"]').first().click();
+  // The category card, not the first matching link: that one is in the nav menu, which is
+  // collapsed (not clickable) on a phone and a closed dropdown on desktop.
+  await page
+    .locator('a.rate-category-card[href="/smartphones"]')
+    .first()
+    .click();
   await expect(page).toHaveURL(/\/smartphones$/);
   const marker = await page.evaluate(
     () => (window as unknown as { __marker?: string }).__marker
