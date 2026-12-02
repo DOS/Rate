@@ -56,7 +56,7 @@ export default function StarRating({
         data-testid={testId}
       >
         {emptyLabel ?? t('empty')}
-        {title && <span className="visually-hidden">. {title}</span>}
+        {title && <span className="sr-only">. {title}</span>}
       </span>
     );
   }
@@ -106,7 +106,7 @@ export default function StarRating({
   return (
     <>
       {stars}
-      <span className="visually-hidden">{title}</span>
+      <span className="sr-only">{title}</span>
     </>
   );
 }

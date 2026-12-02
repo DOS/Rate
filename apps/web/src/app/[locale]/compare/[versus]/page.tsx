@@ -327,24 +327,17 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
 
         {/* DESIGN.md v3.0 1v1 Head-to-Head Hero Scoreboard */}
         <section
-          className="rate-surface-dark rate-ink-on-dark"
+          className="rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-[var(--rate-glass-border)] pt-[40px]! pb-[36px]! text-fg-primary"
           style={{
             background:
               'linear-gradient(135deg, #0b0d10 0%, #12161f 55%, #181c26 100%)',
-            color: 'var(--rate-fg-primary)',
-            padding: '40px 0 36px',
-            borderBottom: '1px solid var(--rate-glass-border)',
           }}
         >
-          <div className="container">
-            <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
               <Badge
                 variant="brand"
-                className="text-wrap mw-100 px-3 py-2"
-                style={{
-                  fontSize: '0.8125rem',
-                  fontWeight: 700,
-                }}
+                className="max-w-full px-[16px] py-[8px] text-[13px] font-bold whitespace-normal"
               >
                 {/* 1V1 HEAD-TO-HEAD AUDIT */}
                 {t('versusHeroBadge', { category: catSlug.toUpperCase() })}
@@ -357,11 +350,8 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
               </Button>
             </div>
 
-            <h1
-              className="fw-bold mb-2 text-white"
-              style={{ fontSize: 'clamp(1.5rem, 2.8vw, 2.25rem)' }}
-            >
-              {scoreA.name} <span className="text-danger mx-1">vs</span>{' '}
+            <h1 className="mt-[0px]! mb-[8px]! text-[clamp(1.5rem,2.8vw,2.25rem)]! font-bold! text-fg-primary!">
+              {scoreA.name} <span className="mx-[4px] text-ink-danger">vs</span>{' '}
               {scoreB.name}
             </h1>
 
@@ -382,8 +372,8 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
           </div>
         </section>
 
-        <section className="bg-light py-5">
-          <div className="container">
+        <section className="bg-elevated py-[48px]!">
+          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <CompareWorkspace
               initialProducts={[itemProdA, itemProdB]}
               catalogCandidates={candidateRows}
