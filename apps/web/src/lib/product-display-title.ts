@@ -322,8 +322,8 @@ function resolveCategorySlugByPredicate<T extends string>(
   ];
   for (const candidate of candidates) {
     const clean = normalizeCategorySlug(candidate);
-    if (predicate(clean)) {
-      return clean;
+    if (clean) {
+      return predicate(clean) ? clean : null;
     }
   }
   return null;
@@ -592,22 +592,23 @@ function stripCategoryPhrases(text: string): string {
 }
 
 function cleanModelRemainder(text: string): string {
-  let out = text;
+  let out = text.replace(/\s+/g, ' ').trim();
   for (let i = 0; i < 8; i++) {
     const next = out
-      .replace(/\(\s*[-\u2013\u2014|/,.\s]*\)/g, ' ')
-      .replace(/\(\s*[-\u2013\u2014|/,.\s]+/g, '(')
+      .replace(/\([-\u2013\u2014|/,.\s]*\)/g, ' ')
+      .replace(/\([-\u2013\u2014|/,.\s]+/g, '(')
       .replace(/[-\u2013\u2014|/,.\s]+\)/g, ')')
-      .replace(/(?:\s*\/\s*){2,}/g, ' / ')
-      .replace(/(?:\s*\|\s*){2,}/g, ' | ')
-      .replace(/\s*(?:,\s*){2,}/g, ', ')
+      .replace(/\s*\/\s*(?:\/\s*)+/g, ' / ')
+      .replace(/\s*\|\s*(?:\|\s*)+/g, ' | ')
+      .replace(/\s*,\s*(?:,\s*)+/g, ', ')
       .replace(/,\s*[-\u2013\u2014|/]\s+/g, ', ')
       .replace(/\s*[-\u2013\u2014|/]\s*,/g, ',')
-      .replace(/(?:\s*[-\u2013\u2014]\s+)+[-\u2013\u2014](?=\s|$)/g, ' -')
+      .replace(/(^|\s)[-\u2013\u2014](?: [-\u2013\u2014])+(?=\s|$)/g, '$1-')
       .replace(/\s+/g, ' ')
       .trim()
-      .replace(/^[\s\-\u2013\u2014|/,.:;+]+|[\s\-\u2013\u2014|/,.:;]+$/g, '')
-      .replace(/(?:^|\s+)[+]+$/g, '')
+      .replace(/^[\s\-\u2013\u2014|/,.:;+]+/g, '')
+      .replace(/[\s\-\u2013\u2014|/,.:;]+$/g, '')
+      .replace(/(?:^|\s)[+]+$/g, '')
       .replace(/[\s\-\u2013\u2014|/,.:;]+$/g, '')
       .replace(/\s+/g, ' ')
       .trim();
@@ -2236,6 +2237,9 @@ function formatSmartwatchTitle(
   );
 }
 
+const EARBUDS_ANC_NEGATIVE_RE =
+  /(?<![\p{L}\d])(?:no|without|non|kh[oô]ng(?:\s+c[oó])?|bez)[\s-]+(?:anc|ch[oố]ng\s+[oồ]n\s+ch[uủ]\s+[đd][oộ]ng|active\s+noise\s+cancell?ation)(?![\p{L}\d])/iu;
+
 const EARBUDS_ANC_RE =
   /(?<![\p{L}\d])(?:anc|ch[oố]ng\s+[oồ]n\s+ch[uủ]\s+[đd][oộ]ng|active\s+noise\s+cancell?ation)(?![\p{L}\d])/giu;
 
@@ -2245,7 +2249,8 @@ function formatEarbudsTitle(
   brand: string
 ): string {
   const cleanName = cleanNameForDescriptors(product, false);
-  const ancMatches = cleanName.match(EARBUDS_ANC_RE) ?? [];
+  const ancNegated = EARBUDS_ANC_NEGATIVE_RE.test(cleanName);
+  const ancMatches = !ancNegated ? (cleanName.match(EARBUDS_ANC_RE) ?? []) : [];
   const hasAnc = ancMatches.length > 0;
 
   const knownTokens = [...ancMatches, hasAnc ? 'ANC' : ''].filter(Boolean);

@@ -2020,6 +2020,62 @@ function runTests() {
     'Tablet Apple iPad mini 7 Wi-Fi'
   );
 
+  // Negated ANC ("No ANC", "không ANC", "non-ANC") must never promote to ANC
+  const airpodsNoAnc = {
+    name: 'Tai nghe Apple AirPods 4 (No ANC)',
+    brand: 'Apple',
+    model: 'AirPods 4',
+    category_slug: 'earbuds',
+  };
+  assert.equal(
+    formatProductDisplayTitle(airpodsNoAnc, 'en'),
+    'Apple AirPods 4 (No ANC)'
+  );
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Tai nghe Apple AirPods 4 không ANC',
+        brand: 'Apple',
+        model: 'AirPods 4',
+        category_slug: 'earbuds',
+      },
+      'vi'
+    ),
+    'Tai nghe Apple AirPods 4 không ANC'
+  );
+
+  // Top-level unsupported category_slug (smartphones) must not fall through to stale nested specifications.category_slug
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Apple iPhone 16 Pro Max 256GB',
+        brand: 'Apple',
+        category_slug: 'smartphones',
+        specifications: { category_slug: 'tablets' },
+      },
+      'vi'
+    ),
+    'Apple iPhone 16 Pro Max 256GB'
+  );
+
+  // ReDoS safety guard on pathological repeated separator input
+  const redosStart = performance.now();
+  const redosResult = formatProductDisplayTitle(
+    {
+      name: `Tai nghe Sony WF-1000XM5 ${'-\t\t'.repeat(50)}`,
+      brand: 'Sony',
+      model: 'WF-1000XM5',
+      category_slug: 'earbuds',
+    },
+    'en'
+  );
+  const redosElapsedMs = performance.now() - redosStart;
+  assert.equal(redosResult, 'Sony WF-1000XM5');
+  assert.ok(
+    redosElapsedMs < 50,
+    `Expected ReDoS-safe cleanModelRemainder < 50ms, got ${redosElapsedMs.toFixed(2)}ms`
+  );
+
   // Strict same-locale & cross-locale idempotency across tablets, smartwatches, earbuds
   const consumerElectronicsFixtures = [
     ipadAirNoisy,
@@ -2048,6 +2104,7 @@ function runTests() {
     jblCommaSepPair,
     jblMixedSepPair,
     ipadMiniDoublePlus,
+    airpodsNoAnc,
   ];
   for (const fixture of consumerElectronicsFixtures) {
     const typed = fixture as {
