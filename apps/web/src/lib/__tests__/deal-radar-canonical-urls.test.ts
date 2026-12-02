@@ -923,6 +923,7 @@ async function main() {
   // 7. Non-retail entity exclusion in DealFinderWorkspace (DOS/Rate#2133)
   const nonRetailCategories = [
     'chains',
+    'banks',
     'real-estate-developers',
     'real-estate-contractors',
     'property-management',

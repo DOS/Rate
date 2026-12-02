@@ -88,7 +88,7 @@ async function main() {
   console.warn('🧪 Chains & Place Location Taxonomy suite (DOS/Rate#2104)');
 
   // 1. Canonical 'chains' registration, routes, criteria v8, Organization JSON-LD, custom fields.
-  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 32);
+  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 33);
   assert.deepEqual([...CHAIN_ORGANIZATION_CATEGORY_SLUGS], ['chains']);
   assert.equal(isCanonicalCategorySlug('chains'), true);
   assert.equal(isOrganizationCategorySlug('chains'), true);

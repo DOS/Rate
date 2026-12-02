@@ -55,7 +55,8 @@
       "real-estate-developers": "Developeři",
       "real-estate-contractors": "Stavební firmy",
       "property-management": "Správa nemovitostí",
-      "chains": "Řetězce"
+      "chains": "Řetězce",
+      "banks": "Banky"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, součást ekosystému DOS. Porovnání parametrů, skutečná historie cen a recenze z mnoha obchodů.",
@@ -110,7 +111,8 @@
         "real-estate-developers": "Realitní developeři",
         "real-estate-contractors": "Stavební dodavatelé",
         "property-management": "Správa nemovitostí",
-        "chains": "Řetězce a sítě"
+        "chains": "Řetězce a sítě",
+        "banks": "Banky"
       },
       "bannerTitle": "Ověřte skutečnou cenu a filtrované recenze před nákupem",
       "bannerDesc": "Vložte odkaz na produkt nebo si nastavte cílovou cenu a vyhněte se uměle navýšeným slevám.",
@@ -499,7 +501,9 @@
     "catPropertyManagement": "Správa nemovitostí",
     "catPropertyManagementUnit": "správců",
     "catChains": "Řetězce a sítě",
-    "catChainsUnit": "řetězců"
+    "catChainsUnit": "řetězců",
+    "catBanks": "Banky",
+    "catBanksUnit": "bank"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Hodnocení kritérií od recenzentů nebo expertů",
@@ -685,7 +689,9 @@
     "tabRealEstateContractors": "Dodavatelé",
     "tabPropertyManagement": "Správa nemovitostí",
     "catChains": "Řetězce a sítě",
-    "tabChains": "Řetězce"
+    "tabChains": "Řetězce",
+    "catBanks": "Banky",
+    "tabBanks": "Banky"
   },
   "reviews": {
     "reviewsShowMore": "Zobrazit {count, plural, one {# další recenzi} few {# další recenze} other {# dalších recenzí}}",
@@ -997,7 +1003,10 @@
     "pointCrit_financial_transparency": "Finanční transparentnost",
     "pointCrit_maintenance": "Technická údržba",
     "pointCrit_consistency": "Konzistence poboček",
-    "pointCrit_convenience": "Pokrytí a dostupnost"
+    "pointCrit_convenience": "Pokrytí a dostupnost",
+    "pointCrit_digital_experience": "Aplikace a digitální bankovnictví",
+    "pointCrit_fees_transparency": "Poplatky a transparentnost",
+    "pointCrit_product_ecosystem": "Ekosystém karet a spoření"
   },
   "watchlist": {
     "metaTitle": "Seznam hlídaných cen a upozornění na slevy | Rate.vn",
@@ -1846,7 +1855,14 @@
     "relatedKpiReviewsLabel": "Ověřené recenze",
     "jumpNavChainBranches": "Pobočky ({count})",
     "relatedTrackRecordChainHeading": "Přehled poboček značky {name}",
-    "relatedKpiBranchCountLabel": "Propojené pobočky"
+    "relatedKpiBranchCountLabel": "Propojené pobočky",
+    "jumpNavBankProducts": "Finanční produkty ({count})",
+    "relatedTrackRecordBankHeading": "Přehled finančních produktů banky {name}",
+    "relatedKpiBankProductCountLabel": "Vydané produkty",
+    "relatedAllCategories": "Vše",
+    "relatedAnnualFeeFree": "Zdarma",
+    "relatedAnnualFeeLabel": "Roční poplatek: {fee}",
+    "relatedInterestRateLabel": "Úroková sazba: {rate}"
   },
   "chainBranches": {
     "chainBranchesEyebrow": "Síť poboček",
@@ -1960,7 +1976,8 @@
     "catDescRealEstateDevelopers": "Žebříček developerů podle právní historie, termínů předání a kvality realizací",
     "catDescRealEstateContractors": "Hodnocení stavebních firem podle konstrukce, harmonogramu, bezpečnosti a záruky",
     "catDescPropertyManagement": "Hodnocení správců budov podle bezpečnosti, transparentnosti fondu oprav a údržby",
-    "catDescChains": "Hodnocení řetězců podle konzistence poboček, kvality, zákaznické péče a pokrytí"
+    "catDescChains": "Hodnocení řetězců podle konzistence poboček, kvality, zákaznické péče a pokrytí",
+    "catDescBanks": "Hodnocení bank ve Vietnamu podle bezpečnosti, mobilní aplikace, poplatků a finančních produktů"
   },
   "developers": {
     "seoTitle": "Dokumentace REST API v1 pro vývojáře | Rate.vn",
@@ -2448,6 +2465,11 @@
         "titleCount": "Žebříček značkových řetězců ({count, plural, one {# řetězec} few {# řetězce} other {# řetězců}}) | Rate.vn",
         "titleDefault": "Žebříček značkových řetězců ve Vietnamu | Rate.vn",
         "description": "Hodnocení více-pobočkových řetězců v gastronomii, hotelnictví, klinikách, fitness a vzdělávání na Rate.vn."
+      },
+      "banks": {
+        "titleCount": "Žebříček bank ({count, plural, one {# banka} few {# banky} other {# bank}}) | Rate.vn",
+        "titleDefault": "Žebříček bank ve Vietnamu | Rate.vn",
+        "description": "Srovnejte banky ve Vietnamu podle bezpečnosti, mobilní aplikace, transparentnosti poplatků, péče o klienty a karet nebo spoření na Rate.vn."
       }
     },
     "sortOptions": {
@@ -2859,6 +2881,13 @@
         "searchPlaceholder": "Hledat název řetězce...",
         "presets": {},
         "features": {}
+      },
+      "banks": {
+        "title": "Banky",
+        "subtitle": "Srovnejte banky podle stability, digitální aplikace, poplatků a nabídky karet a spoření",
+        "searchPlaceholder": "Hledat název banky (Vietcombank, Techcombank, MB, VPBank, Timo)...",
+        "presets": {},
+        "features": {}
       }
     },
     "page": {
@@ -2906,9 +2935,11 @@
       "firstPage": "První stránka",
       "removeFilterAria": "Odebrat filtr {label}",
       "chipSector": "Odvětví: {sector}",
+      "chipBankType": "Typ: {type}",
       "chipProvince": "Oblast: {province}",
       "chipDistrict": "Okres: {district}",
-      "chainBranchesTag": "{count, plural, one {# pobočka} few {# pobočky} other {# poboček}}"
+      "chainBranchesTag": "{count, plural, one {# pobočka} few {# pobočky} other {# poboček}}",
+      "bankProductsTag": "{count, plural, one {# finanční produkt} few {# finanční produkty} other {# finančních produktů}}"
     },
     "toolbar": {
       "unratedText": "N/A",
@@ -2963,6 +2994,8 @@
       "rel_made_by": "Výrobce",
       "sectorHeader": "Odvětví",
       "allSectors": "Všechny řetězce",
+      "bankTypeHeader": "Typ banky",
+      "allBankTypes": "Všechny banky",
       "locationProvinceHeader": "Provincie / město",
       "locationDistrictHeader": "Okres / čtvrť",
       "allProvinces": "Všechny provincie",

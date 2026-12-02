@@ -3922,8 +3922,8 @@ test('31-category v7/v8 criteria scoring, legacy fallback, LeaderboardExplorer, 
     );
   }
 
-  // 2. All 32 canonical categories derive criteria dynamically from getRatingCriteria.
-  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 32);
+  // 2. All 33 canonical categories derive criteria dynamically from getRatingCriteria.
+  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 33);
   for (const slug of ALL_CANONICAL_CATEGORY_SLUGS) {
     const expectedKeys = getRatingCriteria(slug).map((c) => c.key);
     assert.deepEqual(
@@ -4679,6 +4679,11 @@ test('DOS/Rate#2150: LeaderboardExplorer hides retail price, deals, and watchlis
     isPlace: false,
     isNonRetail: true,
   });
+  assert.deepEqual(resolveLeaderboardEntityFlags('banks'), {
+    isOrganization: true,
+    isPlace: false,
+    isNonRetail: true,
+  });
   assert.deepEqual(resolveLeaderboardEntityFlags('real-estate-developers'), {
     isOrganization: true,
     isPlace: false,
@@ -4771,6 +4776,22 @@ test('DOS/Rate#2150: LeaderboardExplorer hides retail price, deals, and watchlis
     min_price: 99_000,
     merchant_count: 3,
     metadata: { category_slug: 'chains' },
+  } as unknown as ItemCatalogRow;
+
+  const bankOrg = {
+    id: 'bank-org-1',
+    slug: 'techcombank',
+    name: 'Techcombank',
+    brand: 'Techcombank',
+    model: null,
+    entity_type: 'organization',
+    rating_score: 4.5,
+    user_rating_weighted: 4.5,
+    expert_rating: 8.7,
+    authentic_review_count: 85,
+    min_price: 0,
+    merchant_count: 0,
+    metadata: { category_slug: 'banks' },
   } as unknown as ItemCatalogRow;
 
   const devOrg = {
@@ -5061,9 +5082,10 @@ test('DOS/Rate#2150: LeaderboardExplorer hides retail price, deals, and watchlis
     const watchlistMsgs = (messages as { watchlist: Record<string, string> })
       .watchlist;
 
-    // 4a. Organization: chains & real-estate-developers
+    // 4a. Organization: chains, banks & real-estate-developers
     for (const [cat, orgProd] of [
       ['chains', chainOrg],
+      ['banks', bankOrg],
       ['real-estate-developers', devOrg],
     ] as const) {
       const orgHtml = renderLeaderboard(

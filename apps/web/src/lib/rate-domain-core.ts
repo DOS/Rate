@@ -1323,7 +1323,8 @@ export type CanonicalCategorySlug =
   | 'real-estate-developers'
   | 'real-estate-contractors'
   | 'property-management'
-  | 'chains';
+  | 'chains'
+  | 'banks';
 
 export const CORE_TECH_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   'smartphones',
@@ -1393,9 +1394,14 @@ export const REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategory
 export const CHAIN_ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
   ['chains'] as const;
 
+/** Financial institution organization category (`entity_type = 'organization'`, DOS/Rate#2157). */
+export const BANK_ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
+  ['banks'] as const;
+
 export const ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   ...REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS,
   ...CHAIN_ORGANIZATION_CATEGORY_SLUGS,
+  ...BANK_ORGANIZATION_CATEGORY_SLUGS,
 ] as const;
 
 export const REAL_ESTATE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
@@ -1416,6 +1422,7 @@ export const ALL_CANONICAL_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   ...REAL_ESTATE_PLACE_CATEGORY_SLUGS,
   ...REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS,
   ...CHAIN_ORGANIZATION_CATEGORY_SLUGS,
+  ...BANK_ORGANIZATION_CATEGORY_SLUGS,
 ] as const;
 
 const CANONICAL_CATEGORY_SLUG_SET = new Set<string>(

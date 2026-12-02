@@ -159,6 +159,7 @@ export const VALID_LEADERBOARD_CATEGORIES: readonly CanonicalCategorySlug[] = [
   'real-estate-contractors',
   'property-management',
   'chains',
+  'banks',
 ] as const;
 
 export function normalizeLeaderboardCategory(
@@ -358,7 +359,8 @@ export function leaderboardCriteriaForCategory(
   }
   if (
     categorySlug === 'real-estate-developers' ||
-    categorySlug === 'real-estate-contractors'
+    categorySlug === 'real-estate-contractors' ||
+    categorySlug === 'banks'
   ) {
     return [];
   }

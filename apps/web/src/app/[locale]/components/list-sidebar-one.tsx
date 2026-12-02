@@ -20,6 +20,7 @@ import {
   RATING_FILTER_OPTIONS,
 } from '@/lib/category-filters';
 import {
+  applySidebarBankTypeSelect,
   applySidebarDistrictSelect,
   applySidebarProvinceSelect,
   applySidebarRelationToggle,
@@ -29,6 +30,7 @@ import {
   sanitizeSidebarAdminCode,
   sanitizeSidebarRelationValues,
 } from '@/lib/sidebar-copy';
+import { formatBankTypeLabel, sanitizeBankType } from '@/lib/bank-directory';
 import {
   formatVietnamDistrictLabel,
   formatVietnamProvinceLabel,
@@ -40,6 +42,7 @@ import {
 import {
   isRelationTypeCode,
   relationFilterParamName,
+  type BankTypeFacet,
   type CategoryRelationFacet,
   type ChainSectorFacet,
   type PlaceLocationFacetsPayload,
@@ -54,6 +57,7 @@ export interface ListSidebarOneProps {
   relationFacets?: CategoryRelationFacet[];
   locationFacets?: PlaceLocationFacetsPayload;
   sectorFacets?: ChainSectorFacet[];
+  bankTypeFacets?: BankTypeFacet[];
 }
 
 export function sanitizeSidebarRating(value: unknown): number {
@@ -174,6 +178,7 @@ export function sanitizeSidebarPriceMillion(
 }
 
 export {
+  applySidebarBankTypeSelect,
   applySidebarDistrictSelect,
   applySidebarProvinceSelect,
   applySidebarRelationToggle,
@@ -198,6 +203,7 @@ export default function ListSidebarOne({
   relationFacets = [],
   locationFacets,
   sectorFacets = [],
+  bankTypeFacets = [],
 }: ListSidebarOneProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -244,6 +250,7 @@ export default function ListSidebarOne({
     ? sanitizeSidebarAdminCode(searchParams?.get('district'))
     : null;
   const currentSector = sanitizeSidebarAdminCode(searchParams?.get('sector'));
+  const currentBankType = sanitizeBankType(searchParams?.get('type'));
 
   const sliderMin = schema.priceRangeMillion.min;
   const sliderMax = schema.priceRangeMillion.max;
@@ -420,6 +427,12 @@ export default function ListSidebarOne({
   const handleSectorSelect = (sectorSlug: string | null) => {
     updateUrlParams((params) => {
       applySidebarSectorSelect(params, sectorSlug);
+    });
+  };
+
+  const handleBankTypeSelect = (bankType: string | null) => {
+    updateUrlParams((params) => {
+      applySidebarBankTypeSelect(params, bankType);
     });
   };
 
@@ -784,6 +797,68 @@ export default function ListSidebarOne({
                               htmlFor={inputId}
                             >
                               {label} ({sector.chain_count})
+                            </label>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* 4a-bis. Bank Type Taxonomy Filter (JReviews bank_type filter on /banks) */}
+                {categorySlug === 'banks' && bankTypeFacets.length > 0 && (
+                  <div
+                    className="filter-search-box mb-4"
+                    data-testid="sidebar-bank-type-facets"
+                  >
+                    <div className="filtersearch-title">
+                      <h3 className="lh-base text-uppercase fw-medium mb-2 text-sm">
+                        {t('sidebar.bankTypeHeader')}
+                      </h3>
+                    </div>
+                    <div className="d-flex align-items-center justify-content-start mb-1 flex-wrap gap-2">
+                      <div className="form-checks flex-fill">
+                        <input
+                          type="radio"
+                          className="btn-check"
+                          name="bankTypeFilter"
+                          id="bank-type-all"
+                          checked={!currentBankType}
+                          onChange={() => handleBankTypeSelect(null)}
+                        />
+                        <label
+                          className="btn btn-sm btn-secondary rounded-1 fw-medium full-width"
+                          htmlFor="bank-type-all"
+                        >
+                          {t('sidebar.allBankTypes')}
+                        </label>
+                      </div>
+                      {bankTypeFacets.map((facet) => {
+                        const checked = currentBankType === facet.bank_type;
+                        const label =
+                          formatBankTypeLabel(facet.bank_type, locale) ??
+                          facet.bank_type;
+                        const inputId = `bank-type-${facet.bank_type}`;
+                        return (
+                          <div
+                            className="form-checks flex-fill"
+                            key={facet.bank_type}
+                          >
+                            <input
+                              type="radio"
+                              className="btn-check"
+                              name="bankTypeFilter"
+                              id={inputId}
+                              checked={checked}
+                              onChange={() =>
+                                handleBankTypeSelect(facet.bank_type)
+                              }
+                            />
+                            <label
+                              className="btn btn-sm btn-secondary rounded-1 fw-medium full-width"
+                              htmlFor={inputId}
+                            >
+                              {label} ({facet.bank_count})
                             </label>
                           </div>
                         );

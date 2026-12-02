@@ -56,6 +56,7 @@ import {
   computeProductRadarSignal,
 } from '@/server/rate';
 import { computeBayesianRatingSummary } from '@/lib/rate-api';
+import { formatBankTypeLabel } from '@/lib/bank-directory';
 import {
   normalizeCompareFiveStarRating,
   resolveCompareEffectiveUserRating,
@@ -579,6 +580,7 @@ export async function ProductDetailView({
     )
   );
   const isChainEntity = categorySlug === 'chains';
+  const isBankEntity = categorySlug === 'banks';
   const itemRelationsRead = expertCitationItemId
     ? timing.time(
         'itemRelations',
@@ -1030,28 +1032,38 @@ export async function ProductDetailView({
             ratingCount: authenticCount,
           })
         : isOrganization
-          ? buildOrganizationStructuredData({
-              name: displayName,
-              canonicalUrl,
-              imageUrl: mainImage ? absoluteUrl(mainImage) : null,
-              description: productDescription,
-              officialWebsite:
-                typeof specs?.custom_fields?.official_website === 'string'
-                  ? specs.custom_fields.official_website
-                  : null,
-              foundingYear:
-                typeof specs?.custom_fields?.founded_year === 'number'
-                  ? specs.custom_fields.founded_year
-                  : typeof specs?.custom_fields?.founded_year === 'string'
-                    ? Number(specs.custom_fields.founded_year)
+          ? (() => {
+              const rawFoundingYear =
+                specs?.custom_fields?.founded_year ??
+                specs?.custom_fields?.established_year;
+              return buildOrganizationStructuredData({
+                name: displayName,
+                canonicalUrl,
+                schemaType: isBankEntity ? 'BankOrCreditUnion' : 'Organization',
+                imageUrl: mainImage ? absoluteUrl(mainImage) : null,
+                description: productDescription,
+                officialWebsite:
+                  typeof specs?.custom_fields?.official_website === 'string'
+                    ? specs.custom_fields.official_website
                     : null,
-              headquarters:
-                typeof specs?.custom_fields?.headquarters === 'string'
-                  ? specs.custom_fields.headquarters
-                  : null,
-              ratingValue: displayUserRating,
-              ratingCount: authenticCount,
-            })
+                telephone:
+                  typeof specs?.custom_fields?.hotline === 'string'
+                    ? specs.custom_fields.hotline
+                    : null,
+                foundingYear:
+                  typeof rawFoundingYear === 'number'
+                    ? rawFoundingYear
+                    : typeof rawFoundingYear === 'string'
+                      ? Number(rawFoundingYear)
+                      : null,
+                headquarters:
+                  typeof specs?.custom_fields?.headquarters === 'string'
+                    ? specs.custom_fields.headquarters
+                    : null,
+                ratingValue: displayUserRating,
+                ratingCount: authenticCount,
+              });
+            })()
           : isServiceEntity
             ? {
                 '@type': 'Service',
@@ -1686,11 +1698,15 @@ export async function ProductDetailView({
                     orgFields.headquarters.trim()
                       ? orgFields.headquarters.trim()
                       : null;
+                  const orgBankType = isBankEntity
+                    ? formatBankTypeLabel(orgFields?.bank_type, locale)
+                    : null;
+                  const rawOrgFounded =
+                    orgFields?.founded_year ?? orgFields?.established_year;
                   const orgFounded =
-                    typeof orgFields?.founded_year === 'number' ||
-                    (typeof orgFields?.founded_year === 'string' &&
-                      orgFields.founded_year.trim())
-                      ? String(orgFields.founded_year).trim()
+                    typeof rawOrgFounded === 'number' ||
+                    (typeof rawOrgFounded === 'string' && rawOrgFounded.trim())
+                      ? String(rawOrgFounded).trim()
                       : null;
                   const orgTicker =
                     typeof orgFields?.stock_ticker === 'string' &&
@@ -1698,6 +1714,7 @@ export async function ProductDetailView({
                       ? orgFields.stock_ticker.trim()
                       : null;
                   const orgMetaParts = [
+                    orgBankType,
                     orgHq,
                     orgFounded
                       ? `${t('orgFoundedPrefix')} ${orgFounded}`
@@ -1919,9 +1936,13 @@ export async function ProductDetailView({
                 ) : (
                   uniqueReversePortfolioCount > 0 && (
                     <NavTabLink href="#related-portfolio-section">
-                      {t('jumpNavRelatedPortfolio', {
-                        count: uniqueReversePortfolioCount,
-                      })}
+                      {isBankEntity
+                        ? t('jumpNavBankProducts', {
+                            count: uniqueReversePortfolioCount,
+                          })
+                        : t('jumpNavRelatedPortfolio', {
+                            count: uniqueReversePortfolioCount,
+                          })}
                     </NavTabLink>
                   )
                 )}
@@ -2311,7 +2332,7 @@ export async function ProductDetailView({
               excludeListRelationTypes={
                 isChainEntity ? ['part_of_chain'] : undefined
               }
-              mode={isChainEntity ? 'chain' : 'default'}
+              mode={isChainEntity ? 'chain' : isBankEntity ? 'bank' : 'default'}
             />
           )}
 
@@ -2652,6 +2673,8 @@ export async function ProductDetailView({
                                     return <BsClipboardCheck {...iconProps} />;
                                   case 'chains':
                                     return <BsShop {...iconProps} />;
+                                  case 'banks':
+                                    return <BsBank {...iconProps} />;
                                   default:
                                     return <BsPhone {...iconProps} />;
                                 }

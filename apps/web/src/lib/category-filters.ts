@@ -1427,6 +1427,27 @@ export const CATEGORY_FILTER_SCHEMAS: Record<string, CategoryFilterSchema> = {
     pricePresets: [],
     featureCheckboxes: [],
   },
+
+  banks: {
+    categorySlug: 'banks',
+    directorySlug: 'organizations',
+    directoryName: 'Doanh nghiệp & Tổ chức',
+    categoryTitle: 'Ngân hàng',
+    categorySubtitle:
+      'Đánh giá độ an toàn & uy tín, ứng dụng ngân hàng số, minh bạch biểu phí, chất lượng CSKH và hệ sinh thái sản phẩm của các ngân hàng tại Việt Nam',
+    searchPlaceholder:
+      'Tìm ngân hàng (VD: Vietcombank, Techcombank, ACB, MB Bank)...',
+    defaultBrands: [],
+    ramOptionsGb: [],
+    storageOptionsGb: [],
+    priceRangeMillion: {
+      min: 0,
+      max: 0,
+      step: 1,
+    },
+    pricePresets: [],
+    featureCheckboxes: [],
+  },
 };
 
 const DEFAULT_SMARTPHONE_SCHEMA: CategoryFilterSchema = {

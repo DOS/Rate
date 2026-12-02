@@ -672,6 +672,29 @@ const REAL_ESTATE_OPERATION_STANDARD_ENUM: Readonly<
   },
 };
 
+const BANK_TYPE_ENUM: Readonly<Record<string, LocalizedText>> = {
+  state_owned: {
+    vi: 'Ngân hàng TM Nhà nước (Big4)',
+    en: 'State-owned commercial bank (Big4)',
+    cs: 'Státní komerční banka (Big4)',
+  },
+  joint_stock: {
+    vi: 'Ngân hàng TMCP',
+    en: 'Joint-stock commercial bank',
+    cs: 'Akciová komerční banka',
+  },
+  foreign: {
+    vi: 'Ngân hàng 100% vốn nước ngoài',
+    en: 'Wholly foreign-owned bank',
+    cs: 'Zahraniční banka',
+  },
+  digital_bank: {
+    vi: 'Ngân hàng số',
+    en: 'Digital bank',
+    cs: 'Digitální banka',
+  },
+};
+
 const ORIGIN_COUNTRY_ENUM: Readonly<Record<string, LocalizedText>> = {
   vietnam: { vi: 'Việt Nam', en: 'Vietnam', cs: 'Vietnam' },
   viet_nam: { vi: 'Việt Nam', en: 'Vietnam', cs: 'Vietnam' },
@@ -894,6 +917,16 @@ export const CATEGORY_CUSTOM_FIELD_ORDER: Readonly<
     'primary_segment',
     'stock_ticker',
     'official_website',
+  ],
+  banks: [
+    'bank_type',
+    'bank_code',
+    'stock_ticker',
+    'established_year',
+    'headquarters',
+    'hotline',
+    'official_website',
+    'deposit_insurance',
   ],
   cosmetics: [
     'product_form',
@@ -1876,6 +1909,50 @@ export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
       },
       kind: 'text',
     },
+
+    // Banks (DOS/Rate#2157)
+    bank_type: {
+      labels: {
+        vi: 'Loại hình ngân hàng',
+        en: 'Bank type',
+        cs: 'Typ banky',
+      },
+      kind: 'enum',
+      enumMap: BANK_TYPE_ENUM,
+    },
+    bank_code: {
+      labels: {
+        vi: 'Mã ngân hàng',
+        en: 'Bank code',
+        cs: 'Kód banky',
+      },
+      kind: 'text',
+    },
+    established_year: {
+      labels: {
+        vi: 'Năm thành lập',
+        en: 'Established year',
+        cs: 'Rok založení',
+      },
+      kind: 'text',
+    },
+    hotline: {
+      labels: {
+        vi: 'Tổng đài hỗ trợ',
+        en: 'Customer hotline',
+        cs: 'Zákaznická linka',
+      },
+      kind: 'text',
+    },
+    deposit_insurance: {
+      labels: {
+        vi: 'Bảo hiểm tiền gửi',
+        en: 'Deposit insurance',
+        cs: 'Pojištění vkladů',
+      },
+      kind: 'boolean',
+      boolLabels: YES_NO_LABELS,
+    },
   };
 
 const CATEGORY_GROUP_HEADINGS: Readonly<Record<string, LocalizedText>> = {
@@ -1923,6 +2000,11 @@ const CATEGORY_GROUP_HEADINGS: Readonly<Record<string, LocalizedText>> = {
     vi: 'Hồ sơ chuỗi thương hiệu',
     en: 'Chain brand profile',
     cs: 'Profil řetězce značek',
+  },
+  banks: {
+    vi: 'Hồ sơ ngân hàng',
+    en: 'Bank profile',
+    cs: 'Profil banky',
   },
   cosmetics: {
     vi: 'Thành phần & phù hợp da',
@@ -2567,6 +2649,19 @@ function formatCustomFieldValue(
 
   if (typeof raw === 'number') {
     if (!Number.isFinite(raw)) return null;
+    if (
+      (key === 'established_year' ||
+        key === 'founded_year' ||
+        key === 'handover_year') &&
+      Number.isInteger(raw) &&
+      raw >= 1800 &&
+      raw <= 2100
+    ) {
+      return {
+        value: String(raw),
+        numericValue: raw,
+      };
+    }
     return {
       value: formatLocaleNumber(raw, locale),
       ...(higherIsBetter !== undefined

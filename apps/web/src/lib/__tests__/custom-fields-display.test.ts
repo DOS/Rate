@@ -22,7 +22,7 @@ import {
 } from '../../components/leaderboard/ProductSpecsExportToolbar';
 import type { MasterProduct } from '@repo/shared-data';
 
-const ALL_19_CATEGORIES = [
+const ALL_20_CATEGORIES = [
   'air-conditioners',
   'refrigerators',
   'washing-machines',
@@ -42,15 +42,16 @@ const ALL_19_CATEGORIES = [
   'real-estate-contractors',
   'property-management',
   'chains',
+  'banks',
 ] as const;
 
 async function main() {
   console.warn('🧪 Category custom_fields display & compare suite (#1980)');
 
-  // 1. Dictionary completeness: 19 categories, canonical keys match metadata 1:1, zero em/en-dashes.
-  assert.equal(Object.keys(CATEGORY_CUSTOM_FIELD_ORDER).length, 19);
+  // 1. Dictionary completeness: 20 categories, canonical keys match metadata 1:1, zero em/en-dashes.
+  assert.equal(Object.keys(CATEGORY_CUSTOM_FIELD_ORDER).length, 20);
   const allCanonicalKeys = new Set<string>();
-  for (const slug of ALL_19_CATEGORIES) {
+  for (const slug of ALL_20_CATEGORIES) {
     const keys = CATEGORY_CUSTOM_FIELD_ORDER[slug];
     assert.ok(
       keys && keys.length >= 4,
@@ -64,7 +65,7 @@ async function main() {
       );
     }
   }
-  assert.ok(allCanonicalKeys.size >= 76);
+  assert.ok(allCanonicalKeys.size >= 81);
   assert.equal(
     Object.keys(CUSTOM_FIELD_METADATA).length,
     allCanonicalKeys.size
@@ -87,7 +88,7 @@ async function main() {
     const eyebrow = customFieldsSectionEyebrow(locale);
     assert.ok(eyebrow.length > 0);
     assert.doesNotMatch(eyebrow, /[\u2013\u2014]|&\x6ddash;/);
-    for (const slug of [...ALL_19_CATEGORIES, 'unknown-cat', '']) {
+    for (const slug of [...ALL_20_CATEGORIES, 'unknown-cat', '']) {
       const heading = customFieldsGroupHeading(locale, slug);
       assert.ok(heading.length > 0, `${locale} heading for ${slug}`);
       assert.doesNotMatch(
@@ -1103,6 +1104,43 @@ async function main() {
     )[0]?.value,
     `1-2${NBSP}týdny`
   );
+
+  // Banks custom_fields formatting across all 4 bank_type enum values & 8 fields (#2157)
+  const bankTypePairs = [
+    ['state_owned', 'Ngân hàng TM Nhà nước (Big4)'],
+    ['joint_stock', 'Ngân hàng TMCP'],
+    ['foreign', 'Ngân hàng 100% vốn nước ngoài'],
+    ['digital_bank', 'Ngân hàng số'],
+  ] as const;
+  for (const [code, expectedVi] of bankTypePairs) {
+    assert.equal(
+      buildCustomFieldDisplayRows({ bank_type: code }, 'banks', 'vi')[0]?.value,
+      expectedVi
+    );
+  }
+  const bankRows = buildCustomFieldDisplayRows(
+    {
+      bank_type: 'joint_stock',
+      bank_code: 'TCB',
+      stock_ticker: 'HOSE: TCB',
+      established_year: 1993,
+      headquarters: 'Hà Nội',
+      hotline: '1800 588 822',
+      official_website: 'https://techcombank.com',
+      deposit_insurance: true,
+    },
+    'banks',
+    'vi'
+  );
+  assert.equal(bankRows.length, 8);
+  assert.equal(bankRows[0]?.value, 'Ngân hàng TMCP');
+  assert.equal(bankRows[1]?.value, 'TCB');
+  assert.equal(bankRows[2]?.value, 'HOSE: TCB');
+  assert.equal(bankRows[3]?.value, '1993');
+  assert.equal(bankRows[4]?.value, 'Hà Nội');
+  assert.equal(bankRows[5]?.value, '1800 588 822');
+  assert.equal(bankRows[6]?.value, 'https://techcombank.com');
+  assert.equal(bankRows[7]?.value, 'Có');
 
   console.warn('✅ Category custom_fields display & compare suite passed');
 }

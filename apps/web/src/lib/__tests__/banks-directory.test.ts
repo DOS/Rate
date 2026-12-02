@@ -1,0 +1,805 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'next-intl';
+import {
+  ALL_CANONICAL_CATEGORY_SLUGS,
+  BANK_ORGANIZATION_CATEGORY_SLUGS,
+  ORGANIZATION_CATEGORY_SLUGS,
+  isCanonicalCategorySlug,
+  isOrganizationCategorySlug,
+  isPlaceCategorySlug,
+} from '../rate-domain-core';
+import { getCategoryFilterSchema } from '../category-filters';
+import {
+  BANK_TYPE_CODES,
+  BANKS_CUSTOM_FIELD_KEYS,
+  RELATION_TYPES_CATALOG,
+  getRatingCriteria,
+  getRatingCriteriaVersion,
+  type ReverseItemRelation,
+} from '@repo/shared-data/rules';
+import { RATE_ROUTES } from '@repo/shared-data';
+import { buildOrganizationStructuredData } from '../place-details';
+import { buildCustomFieldDisplayRows } from '../custom-fields-display';
+import {
+  formatBankTypeLabel,
+  getBankItemIdsByType,
+  getBankProductCountsBatch,
+  getBankTypeFacets,
+  normalizeBankTypeFacets,
+  sanitizeBankType,
+  type BankDirectoryClient,
+  type BankDirectoryQuery,
+} from '../bank-directory';
+import { applySidebarBankTypeSelect } from '../sidebar-copy';
+import { RateDataUnavailableError } from '../rate-api';
+import ReverseRelatedItemsSection, {
+  extractReverseGroupCategoryTabs,
+  filterReverseGroupItemsByCategory,
+  formatReverseItemPriceLabel,
+} from '../../components/item/ReverseRelatedItemsSection';
+import RelatedItemsFields from '../../components/item/RelatedItemsFields';
+import { pickClientMessages } from '../client-messages';
+import viMessages from '../../../locales/vi.json';
+import enMessages from '../../../locales/en.json';
+import csMessages from '../../../locales/cs.json';
+
+function makeBankUuid(index: number): string {
+  return `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`;
+}
+
+function makeProductUuid(prefix: string, index: number): string {
+  return `${prefix}-2222-4222-8222-${String(index).padStart(12, '0')}`;
+}
+
+function createBankStubClient(handlers: {
+  rpc?: (
+    fn: string,
+    params?: Record<string, unknown>
+  ) => Promise<{
+    data: unknown;
+    error: { message: string; code?: string; status?: number } | null;
+  }>;
+  from?: (table: string) => BankDirectoryQuery;
+}): BankDirectoryClient {
+  return {
+    rpc(fn, params) {
+      if (handlers.rpc) return handlers.rpc(fn, params);
+      return Promise.resolve({ data: [], error: null });
+    },
+    from(table) {
+      if (handlers.from) return handlers.from(table);
+      throw new Error(`Unexpected table read: ${table}`);
+    },
+  };
+}
+
+function makeStubQuery(
+  exec: (state: {
+    eqs: Record<string, unknown>;
+    ins: Record<string, readonly unknown[]>;
+  }) => Promise<{
+    data: unknown[] | null;
+    error: { message: string; code?: string; status?: number } | null;
+  }>
+): BankDirectoryQuery {
+  const state: {
+    eqs: Record<string, unknown>;
+    ins: Record<string, readonly unknown[]>;
+  } = {
+    eqs: {},
+    ins: {},
+  };
+  const q: BankDirectoryQuery = {
+    select() {
+      return q;
+    },
+    eq(column, value) {
+      state.eqs[column] = value;
+      return q;
+    },
+    in(column, values) {
+      state.ins[column] = values;
+      return q;
+    },
+    order() {
+      return q;
+    },
+    range() {
+      return q;
+    },
+    then(onfulfilled, onrejected) {
+      return exec(state).then(onfulfilled, onrejected);
+    },
+  };
+  return q;
+}
+
+function makeIssuedReverseRel(params: {
+  id: string;
+  slug: string;
+  name: string;
+  categorySlug: 'credit-cards' | 'bank-savings';
+  categoryName: string;
+  minPrice: number;
+  maxPrice: number;
+  rating: number;
+  expertRating: number;
+  reviews: number;
+}): ReverseItemRelation {
+  return {
+    id: params.id,
+    relation_type: 'issued_by',
+    role_label: null,
+    phase_or_scope: null,
+    display_order: 0,
+    is_primary: true,
+    sort_order: 0,
+    confidence: 1,
+    source_url: null,
+    reverse_label_vi: 'Sản phẩm phát hành',
+    reverse_label_en: 'Issued products',
+    item: {
+      id: params.id,
+      slug: params.slug,
+      name: params.name,
+      brand: 'Vietcombank',
+      item_key: `${params.categorySlug}:${params.slug}`,
+      category_slug: params.categorySlug,
+      category_name: params.categoryName,
+      entity_type: 'service',
+      thumbnail: null,
+      rating_score: params.rating,
+      user_rating_weighted: params.rating,
+      expert_rating: params.expertRating,
+      authentic_review_count: params.reviews,
+      min_price: params.minPrice,
+      max_price: params.maxPrice,
+    },
+  };
+}
+
+async function main() {
+  console.warn(
+    '🧪 Banks Directory & Tabbed Issued Products suite (DOS/Rate#2157)'
+  );
+
+  // 1. Canonical 'banks' registration, routes, criteria v8, BankOrCreditUnion JSON-LD, custom fields.
+  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 33);
+  assert.deepEqual([...BANK_ORGANIZATION_CATEGORY_SLUGS], ['banks']);
+  assert.ok(ORGANIZATION_CATEGORY_SLUGS.includes('banks'));
+  assert.equal(isCanonicalCategorySlug('banks'), true);
+  assert.equal(isOrganizationCategorySlug('banks'), true);
+  assert.equal(isPlaceCategorySlug('banks'), false);
+  assert.equal(RATE_ROUTES.BANKS, '/banks');
+  assert.deepEqual(
+    RELATION_TYPES_CATALOG.part_of_chain.allowedTargetCategories,
+    ['chains', 'banks']
+  );
+  assert.deepEqual(
+    [...BANKS_CUSTOM_FIELD_KEYS],
+    [
+      'bank_type',
+      'bank_code',
+      'stock_ticker',
+      'established_year',
+      'headquarters',
+      'hotline',
+      'official_website',
+      'deposit_insurance',
+    ]
+  );
+  assert.deepEqual(
+    [...BANK_TYPE_CODES],
+    ['state_owned', 'joint_stock', 'foreign', 'digital_bank']
+  );
+
+  assert.equal(getRatingCriteriaVersion('banks'), 8);
+  const bankCriteria = getRatingCriteria('banks');
+  assert.deepEqual(
+    bankCriteria.map((c) => c.key),
+    [
+      'safety',
+      'digital_experience',
+      'fees_transparency',
+      'service_quality',
+      'product_ecosystem',
+    ]
+  );
+  assert.equal(
+    bankCriteria.reduce((acc, c) => acc + c.weight, 0),
+    100
+  );
+  assert.deepEqual(
+    bankCriteria.filter((c) => c.required).map((c) => c.key),
+    ['safety']
+  );
+
+  const testDir = path.dirname(fileURLToPath(import.meta.url));
+  const webRoot = path.resolve(testDir, '../../..');
+  const appLocaleDir = path.join(webRoot, 'src/app/[locale]');
+  assert.ok(fs.existsSync(path.join(appLocaleDir, 'banks/page.tsx')));
+  assert.ok(fs.existsSync(path.join(appLocaleDir, 'banks/[slug]/page.tsx')));
+  const nextConfigSrc = fs.readFileSync(
+    path.join(webRoot, 'next.config.mjs'),
+    'utf8'
+  );
+  const proxySrc = fs.readFileSync(path.join(webRoot, 'src/proxy.ts'), 'utf8');
+  assert.ok(nextConfigSrc.includes('|banks'));
+  assert.ok(proxySrc.includes('[bB][aA][nN][kK][sS]'));
+
+  const bankSchema = getCategoryFilterSchema('banks');
+  assert.equal(bankSchema.directorySlug, 'organizations');
+  assert.equal(bankSchema.priceRangeMillion.max, 0);
+
+  const bankJsonLd = buildOrganizationStructuredData({
+    schemaType: 'BankOrCreditUnion',
+    name: 'Ngân hàng TMCP Ngoại thương Việt Nam (Vietcombank)',
+    canonicalUrl: 'https://rate.vn/banks/vietcombank',
+    officialWebsite: 'https://vietcombank.com.vn',
+    foundingYear: 1963,
+    headquarters: 'Hà Nội',
+    telephone: '1900 545 413',
+    ratingValue: 4.5,
+    ratingCount: 180,
+  });
+  assert.equal(bankJsonLd['@type'], 'BankOrCreditUnion');
+  assert.equal(bankJsonLd.foundingDate, '1963');
+  assert.equal(bankJsonLd.telephone, '1900 545 413');
+  assert.equal(bankJsonLd.url, 'https://rate.vn/banks/vietcombank');
+  assert.equal(bankJsonLd.sameAs, 'https://vietcombank.com.vn/');
+
+  const bankCustomRows = buildCustomFieldDisplayRows(
+    {
+      bank_type: 'state_owned',
+      bank_code: 'VCB',
+      stock_ticker: 'HOSE: VCB',
+      established_year: 1963,
+      headquarters: 'Hà Nội',
+      hotline: '1900 545 413',
+      official_website: 'https://vietcombank.com.vn',
+      deposit_insurance: true,
+    },
+    'banks',
+    'vi'
+  );
+  assert.equal(bankCustomRows.length, 8);
+  assert.equal(bankCustomRows[0]?.value, 'Ngân hàng TM Nhà nước (Big4)');
+
+  // 2. bank-directory sanitizers, label formatting & RPC graceful fallbacks.
+  assert.equal(sanitizeBankType('state_owned'), 'state_owned');
+  assert.equal(sanitizeBankType('  DIGITAL_BANK '), 'digital_bank');
+  assert.equal(sanitizeBankType('__proto__'), null);
+  assert.equal(sanitizeBankType('state_owned\n'), null);
+  assert.equal(sanitizeBankType('unknown'), null);
+
+  assert.equal(
+    formatBankTypeLabel('state_owned', 'vi'),
+    'Ngân hàng TM Nhà nước (Big4)'
+  );
+  assert.equal(formatBankTypeLabel('joint_stock', 'vi'), 'Ngân hàng TMCP');
+  assert.equal(
+    formatBankTypeLabel('foreign', 'vi'),
+    'Ngân hàng 100% vốn nước ngoài'
+  );
+  assert.equal(formatBankTypeLabel('digital_bank', 'vi'), 'Ngân hàng số');
+  assert.equal(
+    formatBankTypeLabel('joint_stock', 'en'),
+    'Joint-stock commercial bank'
+  );
+  assert.equal(formatBankTypeLabel('digital_bank', 'cs'), 'Digitální banka');
+  assert.equal(formatBankTypeLabel('invalid', 'vi'), null);
+
+  const normalizedFacets = normalizeBankTypeFacets([
+    { bank_type: 'joint_stock', bank_count: 14 },
+    { bank_type: 'state_owned', bank_count: 4 },
+    { bank_type: '__proto__', bank_count: 99 },
+    { bank_type: 'invalid_type', bank_count: 3 },
+    { bank_type: 'digital_bank', bank_count: 0 },
+  ]);
+  assert.deepEqual(normalizedFacets, [
+    { bank_type: 'state_owned', bank_count: 4 },
+    { bank_type: 'joint_stock', bank_count: 14 },
+  ]);
+
+  const missingRpcClient = createBankStubClient({
+    rpc: async () => ({
+      data: null,
+      error: {
+        message:
+          'Could not find the function rate.get_bank_type_facets in the schema cache',
+        code: 'PGRST202',
+        status: 404,
+      },
+    }),
+  });
+  assert.deepEqual(await getBankTypeFacets({ client: missingRpcClient }), []);
+  assert.deepEqual(
+    await getBankItemIdsByType('joint_stock', { client: missingRpcClient }),
+    []
+  );
+
+  const outageRpcClient = createBankStubClient({
+    rpc: async () => ({
+      data: null,
+      error: {
+        message: 'canceling statement due to statement timeout',
+        code: '57014',
+      },
+    }),
+  });
+  await assert.rejects(
+    () => getBankTypeFacets({ client: outageRpcClient }),
+    RateDataUnavailableError
+  );
+  await assert.rejects(
+    () => getBankItemIdsByType('joint_stock', { client: outageRpcClient }),
+    RateDataUnavailableError
+  );
+
+  const vcbUuid = makeBankUuid(1);
+  const bidvUuid = makeBankUuid(2);
+  const validRpcClient = createBankStubClient({
+    rpc: async (fn, params) => {
+      if (fn === 'get_bank_type_facets') {
+        return {
+          data: [
+            { bank_type: 'joint_stock', bank_count: 12 },
+            { bank_type: 'state_owned', bank_count: 4 },
+          ],
+          error: null,
+        };
+      }
+      if (fn === 'get_bank_item_ids_by_type') {
+        assert.ok(
+          params?.p_bank_type === 'state_owned' ||
+            params?.p_bank_type === 'joint_stock'
+        );
+        if (params?.p_bank_type === 'joint_stock') {
+          return { data: [vcbUuid, bidvUuid], error: null };
+        }
+        return {
+          data: [{ item_id: vcbUuid }, { item_id: bidvUuid }],
+          error: null,
+        };
+      }
+      return { data: [], error: null };
+    },
+  });
+  assert.deepEqual(await getBankTypeFacets({ client: validRpcClient }), [
+    { bank_type: 'state_owned', bank_count: 4 },
+    { bank_type: 'joint_stock', bank_count: 12 },
+  ]);
+  assert.deepEqual(
+    await getBankItemIdsByType('state_owned', { client: validRpcClient }),
+    [vcbUuid, bidvUuid]
+  );
+  assert.deepEqual(
+    await getBankItemIdsByType('joint_stock', { client: validRpcClient }),
+    [vcbUuid, bidvUuid]
+  );
+
+  // 3. getBankProductCountsBatch chunking, deduplication & published financial-category filter.
+  const catBanksId = makeProductUuid('aaaaaaaa', 1);
+  const catCreditCardsId = makeProductUuid('aaaaaaaa', 2);
+  const catBankSavingsId = makeProductUuid('aaaaaaaa', 3);
+  const bankSlugs = Array.from({ length: 25 }, (_, i) => `bank-${i + 1}`);
+  const bankIds = bankSlugs.map((_, i) => makeBankUuid(i + 1));
+  const ccPub1 = makeProductUuid('bbbbbbbb', 1);
+  const savPub1 = makeProductUuid('bbbbbbbb', 2);
+  const savDraft1 = makeProductUuid('bbbbbbbb', 3);
+  const cafePub1 = makeProductUuid('bbbbbbbb', 4);
+  const ccPub2 = makeProductUuid('bbbbbbbb', 5);
+
+  let itemSlugChunksQueried = 0;
+  let relationChunksQueried = 0;
+  const countsClient = createBankStubClient({
+    from(table) {
+      if (table === 'categories') {
+        return makeStubQuery(async () => ({
+          data: [
+            { id: catBanksId, slug: 'banks' },
+            { id: catCreditCardsId, slug: 'credit-cards' },
+            { id: catBankSavingsId, slug: 'bank-savings' },
+          ],
+          error: null,
+        }));
+      }
+      if (table === 'item_relations') {
+        relationChunksQueried += 1;
+        return makeStubQuery(async ({ eqs, ins }) => {
+          assert.equal(eqs.relation_type, 'issued_by');
+          assert.equal(eqs.status, 'published');
+          const targets = (ins.target_item_id ?? []) as string[];
+          const rows: Array<{
+            source_item_id: string;
+            target_item_id: string;
+          }> = [];
+          if (targets.includes(bankIds[0]!)) {
+            rows.push(
+              { source_item_id: ccPub1, target_item_id: bankIds[0]! },
+              { source_item_id: ccPub1, target_item_id: bankIds[0]! },
+              { source_item_id: savPub1, target_item_id: bankIds[0]! },
+              { source_item_id: savDraft1, target_item_id: bankIds[0]! },
+              { source_item_id: cafePub1, target_item_id: bankIds[0]! }
+            );
+          }
+          if (targets.includes(bankIds[24]!)) {
+            rows.push({
+              source_item_id: ccPub2,
+              target_item_id: bankIds[24]!,
+            });
+          }
+          return { data: rows, error: null };
+        });
+      }
+      if (table === 'items') {
+        return makeStubQuery(async ({ eqs, ins }) => {
+          assert.equal(eqs.status, 'published');
+          if (Array.isArray(ins.slug)) {
+            itemSlugChunksQueried += 1;
+            assert.equal(eqs.category_id, catBanksId);
+            const slugs = ins.slug as string[];
+            return {
+              data: slugs.map((slug) => ({
+                id: bankIds[Number(slug.split('-')[1])! - 1]!,
+                slug,
+              })),
+              error: null,
+            };
+          }
+          const categoryIds = (ins.category_id ?? []) as string[];
+          assert.deepEqual(
+            [...categoryIds].sort(),
+            [catCreditCardsId, catBankSavingsId].sort()
+          );
+          const filterIds = (ins.id ?? []) as string[];
+          const validRows = new Map<string, string>([
+            [ccPub1, catCreditCardsId],
+            [savPub1, catBankSavingsId],
+            [ccPub2, catCreditCardsId],
+          ]);
+          return {
+            data: filterIds
+              .filter((id) => validRows.has(id))
+              .map((id) => ({ id, category_id: validRows.get(id)! })),
+            error: null,
+          };
+        });
+      }
+      throw new Error(`Unexpected table ${table}`);
+    },
+  });
+  const counts = await getBankProductCountsBatch(bankSlugs, {
+    client: countsClient,
+  });
+  assert.equal(Object.getPrototypeOf(counts), null);
+  assert.equal(itemSlugChunksQueried, 2);
+  assert.equal(relationChunksQueried, 2);
+  assert.equal(counts['bank-1'], 2);
+  assert.equal(counts['bank-25'], 1);
+  assert.equal(counts['bank-2'], undefined);
+
+  // 4. applySidebarBankTypeSelect toggles or clears ?type=<bank_type>.
+  const bankTypeParams = new URLSearchParams('q=viet&sort=rating_desc');
+  applySidebarBankTypeSelect(bankTypeParams, 'state_owned');
+  assert.equal(
+    bankTypeParams.toString(),
+    'q=viet&sort=rating_desc&type=state_owned'
+  );
+  // Toggling same type clears it cleanly.
+  applySidebarBankTypeSelect(bankTypeParams, 'state_owned');
+  assert.equal(bankTypeParams.toString(), 'q=viet&sort=rating_desc');
+  applySidebarBankTypeSelect(bankTypeParams, 'joint_stock');
+  assert.equal(bankTypeParams.get('type'), 'joint_stock');
+  applySidebarBankTypeSelect(bankTypeParams, null);
+  assert.equal(bankTypeParams.get('type'), null);
+
+  // 5. ReverseRelatedItemsSection category tabs & category-aware price formatting (#2157).
+  const mixedIssuedRelations: ReverseItemRelation[] = [
+    makeIssuedReverseRel({
+      id: 'rel-1',
+      slug: 'vietcombank-visa-signature',
+      name: 'Vietcombank Visa Signature',
+      categorySlug: 'credit-cards',
+      categoryName: 'Thẻ tín dụng',
+      minPrice: 2_900_000,
+      maxPrice: 2_900_000,
+      rating: 4.6,
+      expertRating: 8.9,
+      reviews: 35,
+    }),
+    makeIssuedReverseRel({
+      id: 'rel-2',
+      slug: 'vietcombank-digimi-cashback',
+      name: 'Vietcombank Digimi Cashback',
+      categorySlug: 'credit-cards',
+      categoryName: 'Thẻ tín dụng',
+      minPrice: 0,
+      maxPrice: 0,
+      rating: 4.4,
+      expertRating: 8.4,
+      reviews: 19,
+    }),
+    makeIssuedReverseRel({
+      id: 'rel-3',
+      slug: 'vietcombank-tiet-kiem-thuong',
+      name: 'Tiết kiệm thường Vietcombank',
+      categorySlug: 'bank-savings',
+      categoryName: 'Tiết kiệm',
+      minPrice: 0.1,
+      maxPrice: 4.7,
+      rating: 4.5,
+      expertRating: 8.6,
+      reviews: 48,
+    }),
+  ];
+
+  const tabs = extractReverseGroupCategoryTabs(mixedIssuedRelations);
+  assert.deepEqual(
+    tabs.map((t) => [t.categorySlug, t.count]),
+    [
+      ['credit-cards', 2],
+      ['bank-savings', 1],
+    ]
+  );
+  assert.equal(
+    filterReverseGroupItemsByCategory(mixedIssuedRelations, 'bank-savings')
+      .length,
+    1
+  );
+  assert.equal(
+    filterReverseGroupItemsByCategory(mixedIssuedRelations, 'credit-cards')
+      .length,
+    2
+  );
+  assert.equal(
+    filterReverseGroupItemsByCategory(mixedIssuedRelations, null).length,
+    3
+  );
+
+  // Price label formatting per category
+  const savingsPriceVi = formatReverseItemPriceLabel(
+    mixedIssuedRelations[2]!.item,
+    'vi',
+    { freeAnnualFee: 'Miễn phí' }
+  );
+  assert.equal(savingsPriceVi?.kind, 'interest_rate');
+  assert.equal(savingsPriceVi?.formatted, '0.1% - 4.7%/năm');
+  assert.equal(savingsPriceVi?.formatted.includes('₫'), false);
+
+  const freeCardPriceVi = formatReverseItemPriceLabel(
+    mixedIssuedRelations[1]!.item,
+    'vi',
+    { freeAnnualFee: 'Miễn phí' }
+  );
+  assert.deepEqual(freeCardPriceVi, {
+    kind: 'annual_fee',
+    formatted: 'Miễn phí',
+  });
+
+  const paidCardPriceVi = formatReverseItemPriceLabel(
+    mixedIssuedRelations[0]!.item,
+    'vi',
+    { freeAnnualFee: 'Miễn phí' }
+  );
+  assert.equal(paidCardPriceVi?.kind, 'annual_fee');
+  assert.equal(paidCardPriceVi?.formatted, '2.900.000 ₫/năm');
+
+  assert.equal(
+    formatReverseItemPriceLabel(
+      {
+        category_slug: 'real-estate-projects',
+        min_price: 3_500_000_000,
+        max_price: 5_000_000_000,
+      },
+      'vi',
+      { freeAnnualFee: 'Miễn phí' }
+    ),
+    null
+  );
+
+  const Provider = IntlProvider as React.ComponentType<{
+    locale: string;
+    messages: Record<string, unknown>;
+    timeZone: string;
+    children?: React.ReactNode;
+  }>;
+
+  // SSR render of ReverseRelatedItemsSection in vi / en / cs with tabs & price lines
+  for (const [locale, rawMessages] of [
+    ['vi', viMessages],
+    ['en', enMessages],
+    ['cs', csMessages],
+  ] as const) {
+    const html = renderToStaticMarkup(
+      React.createElement(
+        Provider,
+        {
+          locale,
+          messages: pickClientMessages(
+            rawMessages as unknown as Record<string, unknown>,
+            'productDetail'
+          ),
+          timeZone: 'Asia/Ho_Chi_Minh',
+        },
+        React.createElement(ReverseRelatedItemsSection, {
+          reverse: mixedIssuedRelations,
+          reverseStats: [
+            {
+              relation_type: 'issued_by',
+              reverse_label_vi: 'Sản phẩm phát hành',
+              reverse_label_en: 'Issued products',
+              display_order: 0,
+              item_count: 3,
+              relation_count: 3,
+              avg_user_rating: 4.5,
+              avg_expert_rating: 8.6,
+              total_authentic_reviews: 102,
+            },
+          ],
+          entityName: 'Vietcombank',
+          locale,
+          mode: 'bank',
+        })
+      )
+    );
+    assert.ok(
+      html.includes('data-testid="reverse-relation-tabs-issued_by"'),
+      `${locale} multi-category issued_by must render tablist`
+    );
+    assert.ok(
+      html.includes('data-testid="reverse-relation-tab-issued_by-all"'),
+      `${locale} must render All tab`
+    );
+    assert.ok(
+      html.includes(
+        'data-testid="reverse-relation-tab-issued_by-credit-cards"'
+      ),
+      `${locale} must render credit-cards tab`
+    );
+    assert.ok(
+      html.includes(
+        'data-testid="reverse-relation-tab-issued_by-bank-savings"'
+      ),
+      `${locale} must render bank-savings tab`
+    );
+    assert.ok(
+      html.includes(
+        'data-testid="reverse-related-price-vietcombank-tiet-kiem-thuong"'
+      ),
+      `${locale} must render savings interest rate line`
+    );
+    assert.ok(
+      html.includes('/credit-cards/vietcombank-visa-signature') &&
+        html.includes('/bank-savings/vietcombank-tiet-kiem-thuong')
+    );
+  }
+
+  // Single-category reverse relation omits category tabs.
+  const singleCategoryHtml = renderToStaticMarkup(
+    React.createElement(
+      Provider,
+      {
+        locale: 'vi',
+        messages: pickClientMessages(
+          viMessages as unknown as Record<string, unknown>,
+          'productDetail'
+        ),
+        timeZone: 'Asia/Ho_Chi_Minh',
+      },
+      React.createElement(ReverseRelatedItemsSection, {
+        reverse: [mixedIssuedRelations[0]!, mixedIssuedRelations[1]!],
+        reverseStats: [],
+        entityName: 'Vietcombank',
+        locale: 'vi',
+        mode: 'bank',
+      })
+    )
+  );
+  assert.equal(
+    singleCategoryHtml.includes('reverse-relation-tabs-issued_by'),
+    false,
+    'Single-category reverse group must omit category tabs'
+  );
+
+  // 6. RelatedItemsFields routes issued_by to /banks/[slug] even when category_slug is missing.
+  const relatedIssuedHtml = renderToStaticMarkup(
+    React.createElement(
+      Provider,
+      {
+        locale: 'vi',
+        messages: pickClientMessages(
+          viMessages as unknown as Record<string, unknown>,
+          'productDetail'
+        ),
+        timeZone: 'Asia/Ho_Chi_Minh',
+      },
+      React.createElement(RelatedItemsFields, {
+        locale: 'vi',
+        forward: [
+          {
+            id: 'fwd-issued-1',
+            relation_type: 'issued_by',
+            role_label: null,
+            phase_or_scope: null,
+            display_order: 0,
+            is_primary: true,
+            sort_order: 0,
+            confidence: 1,
+            source_url: null,
+            forward_label_vi: 'Đơn vị phát hành',
+            forward_label_en: 'Issued by',
+            is_clickable_field: true,
+            item: {
+              id: vcbUuid,
+              slug: 'vietcombank',
+              name: 'Vietcombank',
+              brand: 'Vietcombank',
+              item_key: 'banks:vietcombank',
+              category_slug: null,
+              category_name: null,
+              entity_type: 'organization',
+              thumbnail: null,
+              rating_score: 4.5,
+              user_rating_weighted: 4.5,
+              expert_rating: 8.8,
+              authentic_review_count: 180,
+            },
+          },
+        ],
+      })
+    )
+  );
+  assert.ok(relatedIssuedHtml.includes('/banks/vietcombank'));
+  assert.equal(
+    relatedIssuedHtml.includes('/real-estate-developers/vietcombank'),
+    false
+  );
+
+  // 7. Locale parity & zero em/en-dash check across vi/en/cs.
+  for (const [locale, msgs] of [
+    ['vi', viMessages],
+    ['en', enMessages],
+    ['cs', csMessages],
+  ] as const) {
+    assert.ok(msgs.rate.nav.banks);
+    assert.ok(msgs.rate.footer.links.banks);
+    assert.ok(msgs.compare.catBanks && msgs.compare.catBanksUnit);
+    assert.ok(msgs.leaderboard.catBanks && msgs.leaderboard.tabBanks);
+    assert.ok(msgs.reviews.pointCrit_digital_experience);
+    assert.ok(msgs.reviews.pointCrit_fees_transparency);
+    assert.ok(msgs.reviews.pointCrit_product_ecosystem);
+    assert.ok(msgs.productDetail.jumpNavBankProducts);
+    assert.ok(msgs.productDetail.relatedTrackRecordBankHeading);
+    assert.ok(msgs.productDetail.relatedKpiBankProductCountLabel);
+    assert.ok(msgs.productDetail.relatedAllCategories);
+    assert.ok(msgs.productDetail.relatedAnnualFeeFree);
+    assert.ok(msgs.productDetail.relatedAnnualFeeLabel);
+    assert.ok(msgs.productDetail.relatedInterestRateLabel);
+    assert.ok(msgs.homePage.catDescBanks);
+    assert.ok(msgs.catalog.meta.banks.titleDefault);
+    assert.ok(msgs.catalog.schemas.banks.title);
+    assert.ok(msgs.catalog.page.chipBankType);
+    assert.ok(msgs.catalog.page.bankProductsTag);
+    assert.ok(msgs.catalog.sidebar.bankTypeHeader);
+    assert.ok(msgs.catalog.sidebar.allBankTypes);
+    const jsonText = JSON.stringify(msgs);
+    assert.equal(
+      /[\u2013\u2014]/.test(jsonText),
+      false,
+      `${locale}.json must not contain Unicode em-dash or en-dash`
+    );
+  }
+
+  console.warn('✅ Banks Directory & Tabbed Issued Products suite passed');
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

@@ -227,6 +227,28 @@ const REAL_ESTATE_CUSTOM_FIELD_KEYS: Readonly<
   ],
 };
 
+/** Canonical bank classification enum codes (`specifications.custom_fields.bank_type`, DOS/Rate#2157). */
+const BANK_TYPE_CODES = [
+  'state_owned',
+  'joint_stock',
+  'foreign',
+  'digital_bank',
+] as const;
+
+type BankTypeCode = (typeof BANK_TYPE_CODES)[number];
+
+/** Canonical Banks custom_fields keys (DOS/Rate#2157). */
+const BANKS_CUSTOM_FIELD_KEYS = [
+  'bank_type',
+  'bank_code',
+  'stock_ticker',
+  'established_year',
+  'headquarters',
+  'hotline',
+  'official_website',
+  'deposit_insurance',
+] as const;
+
 // One export list: the rules test reads quoted text in export statements as import paths.
 export {
   CUSTOM_FIELD_KEY_RE,
@@ -239,9 +261,11 @@ export {
   MAX_CUSTOM_FIELD_ABS_NUMBER,
   REAL_ESTATE_CUSTOM_FIELD_KEYS,
   REAL_ESTATE_LEGAL_STATUS_CODES,
+  BANK_TYPE_CODES,
+  BANKS_CUSTOM_FIELD_KEYS,
   sanitizeCustomFieldKey,
   sanitizeCustomFieldValue,
   sanitizeCustomFields,
   mergeCustomFields,
 };
-export type { RealEstateLegalStatusCode };
+export type { BankTypeCode, RealEstateLegalStatusCode };

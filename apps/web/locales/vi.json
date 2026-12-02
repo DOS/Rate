@@ -55,7 +55,8 @@
       "real-estate-developers": "Chủ đầu tư",
       "real-estate-contractors": "Nhà thầu xây dựng",
       "property-management": "Quản lý vận hành",
-      "chains": "Chuỗi thương hiệu"
+      "chains": "Chuỗi thương hiệu",
+      "banks": "Ngân hàng"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, thuộc hệ sinh thái DOS. So sánh thông số, lịch sử giá thật và đánh giá từ nhiều sàn.",
@@ -110,7 +111,8 @@
         "real-estate-developers": "Chủ đầu tư bất động sản",
         "real-estate-contractors": "Nhà thầu xây dựng",
         "property-management": "Đơn vị quản lý vận hành",
-        "chains": "Chuỗi thương hiệu"
+        "chains": "Chuỗi thương hiệu",
+        "banks": "Ngân hàng"
       },
       "bannerTitle": "Tra cứu giá thật và đánh giá đã lọc trước khi đặt mua",
       "bannerDesc": "Dán link sản phẩm Shopee, Lazada, Tiki hoặc đặt mức giá mục tiêu để không bao giờ mua nhầm khuyến mãi ảo.",
@@ -499,7 +501,9 @@
     "catPropertyManagement": "Đơn vị quản lý vận hành",
     "catPropertyManagementUnit": "đơn vị vận hành",
     "catChains": "Chuỗi thương hiệu",
-    "catChainsUnit": "chuỗi"
+    "catChainsUnit": "chuỗi",
+    "catBanks": "Ngân hàng",
+    "catBanksUnit": "ngân hàng"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Điểm tiêu chí từ người review hoặc chuyên gia",
@@ -685,7 +689,9 @@
     "tabRealEstateContractors": "Nhà thầu",
     "tabPropertyManagement": "Quản lý vận hành",
     "catChains": "Chuỗi thương hiệu",
-    "tabChains": "Chuỗi thương hiệu"
+    "tabChains": "Chuỗi thương hiệu",
+    "catBanks": "Ngân hàng",
+    "tabBanks": "Ngân hàng"
   },
   "reviews": {
     "reviewsShowMore": "Xem thêm {count} đánh giá",
@@ -997,7 +1003,10 @@
     "pointCrit_financial_transparency": "Minh bạch quỹ bảo trì",
     "pointCrit_maintenance": "Bảo trì kỹ thuật",
     "pointCrit_consistency": "Độ đồng đều chi nhánh",
-    "pointCrit_convenience": "Độ phủ & tiện lợi"
+    "pointCrit_convenience": "Độ phủ & tiện lợi",
+    "pointCrit_digital_experience": "App & ngân hàng số",
+    "pointCrit_fees_transparency": "Biểu phí & minh bạch",
+    "pointCrit_product_ecosystem": "Hệ sinh thái thẻ & tiết kiệm"
   },
   "watchlist": {
     "metaTitle": "Theo dõi giá thật và cảnh báo giảm giá | Rate.vn",
@@ -1846,7 +1855,14 @@
     "relatedKpiReviewsLabel": "Đánh giá xác thực",
     "jumpNavChainBranches": "Chi nhánh ({count})",
     "relatedTrackRecordChainHeading": "Tổng quan uy tín chi nhánh của {name}",
-    "relatedKpiBranchCountLabel": "Chi nhánh trực thuộc"
+    "relatedKpiBranchCountLabel": "Chi nhánh trực thuộc",
+    "jumpNavBankProducts": "Sản phẩm tài chính ({count})",
+    "relatedTrackRecordBankHeading": "Tổng quan hệ sinh thái sản phẩm của {name}",
+    "relatedKpiBankProductCountLabel": "Sản phẩm phát hành",
+    "relatedAllCategories": "Tất cả",
+    "relatedAnnualFeeFree": "Miễn phí",
+    "relatedAnnualFeeLabel": "Phí thường niên: {fee}",
+    "relatedInterestRateLabel": "Lãi suất: {rate}"
   },
   "chainBranches": {
     "chainBranchesEyebrow": "Mạng lưới chi nhánh",
@@ -1960,7 +1976,8 @@
     "catDescRealEstateDevelopers": "Xếp hạng chủ đầu tư theo lịch sử pháp lý, tiến độ bàn giao và chất lượng dự án thực tế",
     "catDescRealEstateContractors": "Đánh giá tổng thầu xây dựng qua chất lượng kết cấu, tiến độ, an toàn và bảo hành",
     "catDescPropertyManagement": "Đánh giá ban quản lý chung cư theo an ninh, minh bạch tài chính và chất lượng bảo trì",
-    "catDescChains": "Khám phá đánh giá chất lượng đồng bộ, CSKH và hệ thống chi nhánh chuỗi thương hiệu"
+    "catDescChains": "Khám phá đánh giá chất lượng đồng bộ, CSKH và hệ thống chi nhánh chuỗi thương hiệu",
+    "catDescBanks": "Đánh giá ngân hàng tại Việt Nam theo độ an toàn, app ngân hàng số, biểu phí và sản phẩm phát hành"
   },
   "developers": {
     "seoTitle": "Tài liệu REST API v1 cho nhà phát triển | Rate.vn",
@@ -2448,6 +2465,11 @@
         "titleCount": "Xếp hạng chuỗi thương hiệu ({count} chuỗi) | Rate.vn",
         "titleDefault": "Xếp hạng chuỗi thương hiệu uy tín tại Việt Nam | Rate.vn",
         "description": "Đánh giá chuỗi F&B, nha khoa, gym, spa, khách sạn và trung tâm theo độ đồng đều chi nhánh, chất lượng cốt lõi và CSKH trên Rate.vn."
+      },
+      "banks": {
+        "titleCount": "Xếp hạng ngân hàng uy tín ({count} ngân hàng) | Rate.vn",
+        "titleDefault": "Bảng xếp hạng ngân hàng tại Việt Nam | Rate.vn",
+        "description": "Đánh giá các ngân hàng tại Việt Nam theo mức độ an toàn, trải nghiệm app số, minh bạch biểu phí, CSKH và hệ sinh thái thẻ tín dụng - tiết kiệm trên Rate.vn."
       }
     },
     "sortOptions": {
@@ -2859,6 +2881,13 @@
         "searchPlaceholder": "Tìm tên chuỗi thương hiệu (cà phê, nhà hàng, nha khoa, gym)...",
         "presets": {},
         "features": {}
+      },
+      "banks": {
+        "title": "Ngân hàng",
+        "subtitle": "So sánh ngân hàng theo an toàn vốn, app số, minh bạch biểu phí và hệ sinh thái thẻ - tiết kiệm",
+        "searchPlaceholder": "Tìm tên ngân hàng (Vietcombank, Techcombank, MB, VPBank, Timo)...",
+        "presets": {},
+        "features": {}
       }
     },
     "page": {
@@ -2906,9 +2935,11 @@
       "firstPage": "Về trang đầu",
       "removeFilterAria": "Bỏ lọc {label}",
       "chipSector": "Lĩnh vực: {sector}",
+      "chipBankType": "Loại hình: {type}",
       "chipProvince": "Khu vực: {province}",
       "chipDistrict": "Quận/huyện: {district}",
-      "chainBranchesTag": "{count} chi nhánh"
+      "chainBranchesTag": "{count} chi nhánh",
+      "bankProductsTag": "{count} sản phẩm tài chính"
     },
     "toolbar": {
       "unratedText": "chưa có",
@@ -2963,6 +2994,8 @@
       "rel_made_by": "Thương hiệu sản xuất",
       "sectorHeader": "Lĩnh vực hoạt động",
       "allSectors": "Tất cả chuỗi",
+      "bankTypeHeader": "Loại hình ngân hàng",
+      "allBankTypes": "Tất cả ngân hàng",
       "locationProvinceHeader": "Tỉnh / thành phố",
       "locationDistrictHeader": "Quận / huyện",
       "allProvinces": "Tất cả tỉnh thành",

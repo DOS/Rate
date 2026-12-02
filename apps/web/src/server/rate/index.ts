@@ -26,6 +26,13 @@ import {
   resolvePublishedChainItemBySlug,
 } from '../../lib/chain-branches';
 import {
+  getBankItemIdsByType,
+  getBankProductCountsBatch,
+  getBankTypeFacets,
+  getCachedBankProductCountsBatch,
+  getCachedBankTypeFacets,
+} from '../../lib/bank-directory';
+import {
   compareMasterProducts as _compareMasterProducts,
   getCategoryDirectoryFacets as _getCategoryDirectoryFacets,
   getCategoryRouteHref,
@@ -135,6 +142,11 @@ export {
   getPlaceItemIdsByLocation,
   getPlaceLocationFacets,
   resolvePublishedChainItemBySlug,
+  getBankItemIdsByType,
+  getBankProductCountsBatch,
+  getBankTypeFacets,
+  getCachedBankProductCountsBatch,
+  getCachedBankTypeFacets,
 };
 
 import {

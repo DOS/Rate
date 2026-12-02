@@ -285,6 +285,7 @@ const SPEC_TEMPLATES: Readonly<Record<string, CategorySpecTemplate>> = {
   'real-estate-contractors': NON_HARDWARE_TEMPLATE,
   'property-management': NON_HARDWARE_TEMPLATE,
   chains: NON_HARDWARE_TEMPLATE,
+  banks: NON_HARDWARE_TEMPLATE,
 };
 
 const normalizeSlug = (categorySlug: unknown): string =>

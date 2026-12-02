@@ -215,7 +215,7 @@ const LEADERBOARD_PAYLOAD_PROPERTIES: Record<
     enum: [...CANONICAL_DIRECTORY_SLUGS, 'all'],
     example: 'tech_electronics',
     description:
-      'Vertical directory slug for the requested category across all 32 canonical categories, or `all` when `category=all`.',
+      'Vertical directory slug for the requested category across all 33 canonical categories, or `all` when `category=all`.',
   },
   category: { type: 'string' },
   criterion: { type: 'string' },
@@ -956,7 +956,7 @@ function buildBaseRateOpenApiSpec(
                     enum: [...CANONICAL_DIRECTORY_SLUGS],
                     example: 'tech_electronics',
                     description:
-                      'Vertical directory slug for the compared category across all 32 canonical categories.',
+                      'Vertical directory slug for the compared category across all 33 canonical categories.',
                   },
                   category: { type: 'string' },
                   category_criteria_keys: {
@@ -2644,7 +2644,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Get 4-Tier JReviews Dual-Rating & Category Criteria Leaderboard rankings',
           description:
-            'Ranks standardized master products within a category (or across all categories). The default `combined` view ranks by the one rating, `rating_score_5` (equal ratings broken by the combined score); other views rank by Verified User score, Expert score, or the legacy 5 JReviews sub-criteria (screen, performance, camera, battery, value) with zero affiliate weight, while each entry also exposes v7/v8 `category_criteria_keys` and `category_criteria_scores` plus the 32-category `directory` slug.',
+            'Ranks standardized master products within a category (or across all categories). The default `combined` view ranks by the one rating, `rating_score_5` (equal ratings broken by the combined score); other views rank by Verified User score, Expert score, or the legacy 5 JReviews sub-criteria (screen, performance, camera, battery, value) with zero affiliate weight, while each entry also exposes v7/v8 `category_criteria_keys` and `category_criteria_scores` plus the 33-category `directory` slug.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -2920,13 +2920,13 @@ function buildBaseRateOpenApiSpec(
           type: 'string',
           enum: categorySlugs,
           description:
-            '32 canonical product, service, place, and organization categories on Rate.vn.',
+            '33 canonical product, service, place, and organization categories on Rate.vn.',
         },
         CanonicalDirectorySlug: {
           type: 'string',
           enum: CANONICAL_DIRECTORY_SLUGS,
           description:
-            '5 vertical directory slugs covering all 32 canonical Rate.vn categories (`tech_electronics`, `services`, `retail`, `places`, `organizations`).',
+            '5 vertical directory slugs covering all 33 canonical Rate.vn categories (`tech_electronics`, `services`, `retail`, `places`, `organizations`).',
         },
         PriceVerdictLevel: {
           type: 'string',

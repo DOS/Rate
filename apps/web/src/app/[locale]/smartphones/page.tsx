@@ -21,6 +21,9 @@ import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import {
+  getBankItemIdsByType,
+  getCachedBankProductCountsBatch,
+  getCachedBankTypeFacets,
   getCachedCategoryDirectoryFacets,
   getCachedCategoryRelationFacets,
   getCachedChainBranchCountsBatch,
@@ -37,6 +40,7 @@ import {
   getMasterProducts,
   type MasterProductFilterParams,
 } from '@/server/rate';
+import { formatBankTypeLabel, sanitizeBankType } from '@/lib/bank-directory';
 import {
   EMPTY_PLACE_LOCATION_FACETS,
   intersectItemIdFilters,
@@ -555,6 +559,7 @@ export async function CategoryCatalogContent({
   const isOrganizationCatalog = isOrganizationCategorySlug(categorySlug);
   const isPlaceCatalog = isPlaceCategorySlug(categorySlug);
   const isChainCatalog = categorySlug === 'chains';
+  const isBankCatalog = categorySlug === 'banks';
   const activeProvince = isPlaceCatalog
     ? sanitizePlaceAdminCode(
         getSingleParam(rawSearch.province).trim().toLowerCase()
@@ -569,6 +574,9 @@ export async function CategoryCatalogContent({
   const activeDistrict = activeProvince ? rawDistrict : null;
   const activeSector = isChainCatalog
     ? sanitizeRelationCategorySlug(getSingleParam(rawSearch.sector)) || null
+    : null;
+  const activeBankType = isBankCatalog
+    ? sanitizeBankType(getSingleParam(rawSearch.type))
     : null;
 
   const visibleSortOptions = isOrganizationCatalog
@@ -588,26 +596,30 @@ export async function CategoryCatalogContent({
     label: t(`sortOptions.${matchedSort ? matchedSort.value : 'default'}`),
   };
 
-  const [relationMatchedItemIds, locationMatchedItemIds, sectorMatchedItemIds] =
-    await Promise.all([
-      hasRelationFilter
-        ? getItemIdsByRelationFilters(activeRelationFilters)
-        : Promise.resolve(undefined),
-      isPlaceCatalog && activeProvince
-        ? getPlaceItemIdsByLocation(
-            categorySlug,
-            activeProvince,
-            activeDistrict
-          )
-        : Promise.resolve(undefined),
-      isChainCatalog && activeSector
-        ? getChainItemIdsBySector(activeSector)
-        : Promise.resolve(undefined),
-    ]);
+  const [
+    relationMatchedItemIds,
+    locationMatchedItemIds,
+    sectorMatchedItemIds,
+    bankTypeMatchedItemIds,
+  ] = await Promise.all([
+    hasRelationFilter
+      ? getItemIdsByRelationFilters(activeRelationFilters)
+      : Promise.resolve(undefined),
+    isPlaceCatalog && activeProvince
+      ? getPlaceItemIdsByLocation(categorySlug, activeProvince, activeDistrict)
+      : Promise.resolve(undefined),
+    isChainCatalog && activeSector
+      ? getChainItemIdsBySector(activeSector)
+      : Promise.resolve(undefined),
+    isBankCatalog && activeBankType
+      ? getBankItemIdsByType(activeBankType).catch(() => [])
+      : Promise.resolve(undefined),
+  ]);
   const combinedItemIds = intersectItemIdFilters(
     relationMatchedItemIds,
     locationMatchedItemIds,
-    sectorMatchedItemIds
+    sectorMatchedItemIds,
+    bankTypeMatchedItemIds
   );
 
   const filterParams: MasterProductFilterParams = {
@@ -648,6 +660,7 @@ export async function CategoryCatalogContent({
     relationFacets,
     locationFacets,
     sectorFacets,
+    bankTypeFacets,
     pageRows,
     categoryDealRadar,
     tNav,
@@ -663,6 +676,9 @@ export async function CategoryCatalogContent({
       : Promise.resolve(EMPTY_PLACE_LOCATION_FACETS),
     isChainCatalog
       ? getCachedChainSectorFacets().catch(() => [])
+      : Promise.resolve([]),
+    isBankCatalog
+      ? getCachedBankTypeFacets().catch(() => [])
       : Promise.resolve([]),
     // RATE_ITEM_MODEL on: one card per Item, so the page is cut after
     // grouping every matching variant (DOS/Rate#1155); off: as before.
@@ -690,16 +706,24 @@ export async function CategoryCatalogContent({
   const placeMasterIds = isPlaceCatalog
     ? products.map((p) => p.id)
     : products.filter((p) => p.entity_type === 'place').map((p) => p.id);
-  const [placeDetailsByMaster, chainBranchCounts] = await Promise.all([
-    placeMasterIds.length > 0
-      ? getCachedMasterPlaceDetailsBatch(placeMasterIds).catch(() => new Map())
-      : Promise.resolve(new Map()),
-    isChainCatalog && products.length > 0
-      ? getCachedChainBranchCountsBatch(
-          products.map((p) => catalogRowSlug(p))
-        ).catch((): Record<string, number> => Object.create(null))
-      : Promise.resolve<Record<string, number>>(Object.create(null)),
-  ]);
+  const [placeDetailsByMaster, chainBranchCounts, bankProductCounts] =
+    await Promise.all([
+      placeMasterIds.length > 0
+        ? getCachedMasterPlaceDetailsBatch(placeMasterIds).catch(
+            () => new Map()
+          )
+        : Promise.resolve(new Map()),
+      isChainCatalog && products.length > 0
+        ? getCachedChainBranchCountsBatch(
+            products.map((p) => catalogRowSlug(p))
+          ).catch((): Record<string, number> => Object.create(null))
+        : Promise.resolve<Record<string, number>>(Object.create(null)),
+      isBankCatalog && products.length > 0
+        ? getCachedBankProductCountsBatch(
+            products.map((p) => catalogRowSlug(p))
+          ).catch((): Record<string, number> => Object.create(null))
+        : Promise.resolve<Record<string, number>>(Object.create(null)),
+    ]);
   const pageHref = (target: number) =>
     buildFilterHref(basePath, rawSearch, {
       page: target > 1 ? String(target) : null,
@@ -883,6 +907,16 @@ export async function CategoryCatalogContent({
       id: 'sector',
       label: t('page.chipSector', { sector: sectorLabel }),
       removeHref: buildFilterHref(basePath, rawSearch, { sector: null }),
+    });
+  }
+
+  if (activeBankType) {
+    const bankTypeLabel =
+      formatBankTypeLabel(activeBankType, locale) ?? activeBankType;
+    activeChips.push({
+      id: 'type',
+      label: t('page.chipBankType', { type: bankTypeLabel }),
+      removeHref: buildFilterHref(basePath, rawSearch, { type: null }),
     });
   }
 
@@ -1093,6 +1127,9 @@ export async function CategoryCatalogContent({
                   {activeSector && (
                     <input type="hidden" name="sector" value={activeSector} />
                   )}
+                  {activeBankType && (
+                    <input type="hidden" name="type" value={activeBankType} />
+                  )}
                   {activeProvince && (
                     <input
                       type="hidden"
@@ -1200,6 +1237,7 @@ export async function CategoryCatalogContent({
                     relationFacets={relationFacets}
                     locationFacets={locationFacets}
                     sectorFacets={sectorFacets}
+                    bankTypeFacets={bankTypeFacets}
                   />
                 </Suspense>
               </div>
@@ -1371,6 +1409,49 @@ export async function CategoryCatalogContent({
                   </div>
                 )}
 
+                {isBankCatalog && bankTypeFacets.length > 0 && (
+                  <div
+                    className="d-flex align-items-center flex-wrap gap-2 mb-4"
+                    data-testid="banks-type-strip"
+                  >
+                    <Button
+                      size="sm"
+                      variant={!activeBankType ? 'primary' : 'outline'}
+                      asChild
+                    >
+                      <Link
+                        href={buildFilterHref(basePath, rawSearch, {
+                          type: null,
+                        })}
+                      >
+                        {t('sidebar.allBankTypes')}
+                      </Link>
+                    </Button>
+                    {bankTypeFacets.map((facet) => {
+                      const active = activeBankType === facet.bank_type;
+                      const label =
+                        formatBankTypeLabel(facet.bank_type, locale) ??
+                        facet.bank_type;
+                      return (
+                        <Button
+                          key={facet.bank_type}
+                          size="sm"
+                          variant={active ? 'primary' : 'outline'}
+                          asChild
+                        >
+                          <Link
+                            href={buildFilterHref(basePath, rawSearch, {
+                              type: active ? null : facet.bank_type,
+                            })}
+                          >
+                            {label} ({formatNumber(facet.bank_count, locale)})
+                          </Link>
+                        </Button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 {(() => {
                   const slimToolbarProducts = products.map(withoutSpecSheet);
                   return (
@@ -1473,11 +1554,30 @@ export async function CategoryCatalogContent({
                         Object.hasOwn(chainBranchCounts, chainSlugKey)
                           ? (chainBranchCounts[chainSlugKey] ?? 0)
                           : 0;
+                      const bankProductCount =
+                        isBankCatalog &&
+                        Object.hasOwn(bankProductCounts, chainSlugKey)
+                          ? (bankProductCounts[chainSlugKey] ?? 0)
+                          : 0;
+                      const bankTypeTag = isBankCatalog
+                        ? formatBankTypeLabel(
+                            specs.custom_fields?.bank_type,
+                            locale
+                          )
+                        : null;
                       const tags = [
                         ...(chainBranchCount > 0
                           ? [
                               t('page.chainBranchesTag', {
                                 count: chainBranchCount,
+                              }),
+                            ]
+                          : []),
+                        ...(bankTypeTag ? [bankTypeTag] : []),
+                        ...(bankProductCount > 0
+                          ? [
+                              t('page.bankProductsTag', {
+                                count: bankProductCount,
                               }),
                             ]
                           : []),

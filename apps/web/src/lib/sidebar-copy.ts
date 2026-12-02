@@ -205,3 +205,19 @@ export function applySidebarSectorSelect(
     params.set('sector', clean);
   }
 }
+
+/**
+ * Selects or clears `?type=<bank_type>` on `/banks`.
+ */
+export function applySidebarBankTypeSelect(
+  params: URLSearchParams,
+  bankType: string | null
+): void {
+  const clean = sanitizeSidebarAdminCode(bankType);
+  const current = sanitizeSidebarAdminCode(params.get('type'));
+  if (!clean || clean === current) {
+    params.delete('type');
+  } else {
+    params.set('type', clean);
+  }
+}

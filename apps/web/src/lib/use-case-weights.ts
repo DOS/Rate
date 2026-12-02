@@ -1207,7 +1207,8 @@ export function toLegacyCriteriaWeights(
       (norm.schedule_adherence ?? 0) +
       (norm.response_attitude ?? 0) +
       (norm.maintenance ?? 0) +
-      (norm.convenience ?? 0),
+      (norm.convenience ?? 0) +
+      (norm.digital_experience ?? 0),
     camera:
       (norm.camera ?? 0) +
       (norm.food_quality ?? 0) +
@@ -1220,14 +1221,16 @@ export function toLegacyCriteriaWeights(
       (norm.legal_track_record ?? 0) +
       (norm.transparency ?? 0) +
       (norm.safety_compliance ?? 0) +
-      (norm.financial_transparency ?? 0),
+      (norm.financial_transparency ?? 0) +
+      (norm.fees_transparency ?? 0),
     battery:
       (norm.battery ?? 0) +
       (norm.energy_efficiency ?? 0) +
       (norm.filter_cost ?? 0) +
       (norm.durability ?? 0) +
       (norm.after_sales ?? 0) +
-      (norm.warranty ?? 0),
+      (norm.warranty ?? 0) +
+      (norm.product_ecosystem ?? 0),
     value: (norm.value ?? 0) + (norm.price ?? 0),
   };
 }
