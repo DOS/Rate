@@ -2345,7 +2345,7 @@ export default function LeaderboardExplorer({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={copy.searchPlaceholder}
-                className="min-h-[44px] pl-[36px] sm:min-h-9"
+                className="min-h-[44px] pl-[36px] placeholder:text-fg-muted! sm:min-h-9"
                 aria-label={copy.searchPlaceholder}
               />
             </div>
@@ -2391,7 +2391,7 @@ export default function LeaderboardExplorer({
               <select
                 value={selectedBrand}
                 onChange={(e) => setSelectedBrand(e.target.value)}
-                className="min-h-[44px] w-full min-w-0 bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus:outline-none sm:min-h-9"
+                className="min-h-[44px] w-full min-w-0 bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus:outline-none focus-visible:outline-none! sm:min-h-9"
                 aria-label={t('brandFilterAria')}
               >
                 <option value="all">{copy.allBrands}</option>

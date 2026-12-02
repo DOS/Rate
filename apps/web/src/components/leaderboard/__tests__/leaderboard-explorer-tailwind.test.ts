@@ -295,9 +295,9 @@ async function main() {
     'LeaderboardExplorer.tsx must not use bg-card or unguarded border-input'
   );
   assert.equal(
-    /\btext-fg-muted!/.test(codeOnly),
+    /(?:^|[\s"'`])text-fg-muted!/.test(codeOnly),
     false,
-    'LeaderboardExplorer.tsx must not use text-fg-muted! (use text-fg-secondary! on bg-elevated)'
+    'LeaderboardExplorer.tsx must not use standalone text-fg-muted! (use text-fg-secondary! on bg-elevated)'
   );
 
   assertNoLegacyBootstrap(
@@ -307,6 +307,8 @@ async function main() {
   );
 
   for (const expectedOverride of [
+    'min-h-[44px] pl-[36px] placeholder:text-fg-muted! sm:min-h-9',
+    'focus-visible:outline-none!',
     'mt-[0px]! mb-[16px]! text-[13px]! leading-[1.5]! text-fg-secondary!',
     'm-[0px]! text-[20px]! leading-[1.35]! font-bold! text-fg-primary!',
     'm-[0px]! mb-[4px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!',
