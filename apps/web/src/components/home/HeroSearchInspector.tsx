@@ -978,7 +978,7 @@ export default function HeroSearchInspector({
                     setIsDropdownOpen(true);
                   }}
                   onKeyDown={handleSearchKeyDown}
-                  className="font-medium"
+                  className="font-medium placeholder:text-fg-muted!"
                   placeholder={t(
                     narrowHint ? 'searchPlaceholderShort' : 'searchPlaceholder'
                   )}
@@ -1320,7 +1320,7 @@ export default function HeroSearchInspector({
                   type="text"
                   value={inspectQuery}
                   onChange={(e) => setInspectQuery(e.target.value)}
-                  className="font-medium"
+                  className="font-medium placeholder:text-fg-muted!"
                   placeholder={t('inspectPlaceholder')}
                   aria-label={t('inspectAriaLabel')}
                 />

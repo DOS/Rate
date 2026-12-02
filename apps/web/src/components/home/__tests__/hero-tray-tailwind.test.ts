@@ -211,6 +211,7 @@ async function main() {
     'bg-elevated',
     'text-fg-primary',
     'text-fg-muted',
+    'placeholder:text-fg-muted!',
     'text-ink-primary',
     'border-border-subtle',
   ]) {
@@ -230,6 +231,7 @@ async function main() {
     "t('trayComboCartBtn'",
     'aria-controls="rate-compare-tray-items"',
     'rate-scoreboard-dark rate-ink-on-dark',
+    'border-[0px]!',
     'rate-remove-target',
     'min-h-[44px] min-w-[44px]',
     'text-fg-primary',
@@ -255,6 +257,15 @@ async function main() {
       `${rel} must target :is(div.position-fixed.bottom-0, [data-testid="compare-tray-bar"]) :is([data-slot="card"], .card)`
     );
   }
+
+  const lightThemeSrc = readFileSync(
+    join(webRoot, 'e2e/light-theme-controls.spec.ts'),
+    'utf8'
+  );
+  assert.ok(
+    lightThemeSrc.includes(':is(button, a, .fw-bold, .font-bold)'),
+    'light-theme-controls.spec.ts must measure .font-bold tray title'
+  );
 
   // 5. Render SSR HTML across vi, en, cs and verify zero legacy classes, tokens, 5-star UI, and compact byte budget.
   const { default: HeroSearchInspector } =
@@ -451,9 +462,11 @@ async function main() {
       `${locale}: CompareTrayBar SSR HTML gzip must stay < 4 KB`
     );
 
-    // Input contract (WCAG >= 3:1 border token) and data-slot contracts.
+    // Input contract (WCAG >= 3:1 border token, dark placeholder override) and data-slot contracts.
     assert.match(heroClosedHtml, /data-slot="input"/);
     assert.match(heroClosedHtml, /border-\[var\(--rate-input-border\)\]/);
+    assert.match(heroClosedHtml, /placeholder:text-fg-muted!/);
+    assert.match(heroInspectHtml, /placeholder:text-fg-muted!/);
     assert.match(heroClosedHtml, /class="[^"]*\bsearch-wrap\b/);
     assert.match(heroOpenHtml, /data-slot="card"/);
     assert.match(heroOpenHtml, /data-slot="list-group"/);

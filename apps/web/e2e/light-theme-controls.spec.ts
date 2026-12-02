@@ -175,7 +175,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await expect(tray.locator('#rate-compare-tray-items')).toBeVisible();
       await settled(page);
       const measures = await contrastOf(
-        tray.locator(':is(button, a, .fw-bold)')
+        tray.locator(':is(button, a, .fw-bold, .font-bold)')
       );
       // Title, collapse, clear, compare and one remove button per item.
       expect(measures.length).toBeGreaterThanOrEqual(5);

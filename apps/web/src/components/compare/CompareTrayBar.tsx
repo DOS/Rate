@@ -184,7 +184,7 @@ export default function CompareTrayBar({ initialItems }: CompareTrayBarProps) {
       className="fixed bottom-[0px] left-1/2 z-[1055] mb-[16px] w-full max-w-[960px] -translate-x-1/2 px-[16px]"
     >
       <Card
-        className="rate-scoreboard-dark rate-ink-on-dark overflow-hidden border-[0px] text-fg-primary shadow-xl"
+        className="rate-scoreboard-dark rate-ink-on-dark overflow-hidden border-[0px]! text-fg-primary shadow-xl"
         style={{ background: 'var(--rate-bg-dark-elevated)' }}
       >
         <div className="px-[16px] py-[8px]">
