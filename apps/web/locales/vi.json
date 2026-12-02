@@ -1882,6 +1882,7 @@
     "chainBranchesShowing": "Hiển thị {from}-{to} / {total} chi nhánh",
     "chainBranchesEmpty": "Không tìm thấy chi nhánh nào khớp khu vực đang chọn.",
     "chainBranchesResetLocation": "Xem tất cả chi nhánh",
+    "chainBranchesClearFilters": "Xóa bộ lọc",
     "chainBranchesPrev": "Trang trước",
     "chainBranchesNext": "Trang sau",
     "chainBranchesPageInfo": "Trang {page} / {totalPages}",

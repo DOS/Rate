@@ -134,7 +134,7 @@ export function renderVariantPickerHtml(
     categorySlug?: ExtensionLookupData['categorySlug'];
     currency?: ExtensionLookupData['currency'];
     priceAssessment?: Pick<
-      ExtensionLookupData['priceAssessment'],
+      NonNullable<ExtensionLookupData['priceAssessment']>,
       'currency'
     > | null;
     matchedOffer?: Pick<ExtensionOfferItem, 'currency'> | null;

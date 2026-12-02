@@ -1882,6 +1882,7 @@
     "chainBranchesShowing": "Zobrazeno {from}-{to} z {total} poboček",
     "chainBranchesEmpty": "Pro vybranou lokalitu nebyly nalezeny žádné pobočky.",
     "chainBranchesResetLocation": "Zobrazit všechny pobočky",
+    "chainBranchesClearFilters": "Vymazat filtry",
     "chainBranchesPrev": "Předchozí",
     "chainBranchesNext": "Další",
     "chainBranchesPageInfo": "Strana {page} z {totalPages}",

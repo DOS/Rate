@@ -14513,7 +14513,7 @@ async function runCoreArchitectureSuite() {
         onCps1177.topCheaperOffers.map((o) => o.id),
         ['tgdd']
       );
-      assert.equal(onCps1177.priceAssessment.marketMinPrice, 3_140_000);
+      assert.equal(onCps1177.priceAssessment!.marketMinPrice, 3_140_000);
 
       // No listing matches: the fallback is the cheapest in-stock offer.
       const unmatched1177 = await lookupExtensionProduct({

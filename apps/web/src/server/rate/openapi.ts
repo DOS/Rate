@@ -1793,7 +1793,7 @@ function buildBaseRateOpenApiSpec(
                       platform: { type: ['string', 'null'] },
                       canonicalUrl: { type: ['string', 'null'] },
                       priceAssessment: {
-                        type: 'object',
+                        type: ['object', 'null'],
                         additionalProperties: true,
                         required: [
                           'verdict',

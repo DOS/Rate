@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import {
+  BsArrowCounterclockwise,
   BsArrowLeft,
   BsArrowRight,
   BsArrowUpRight,
@@ -32,6 +33,16 @@ import {
   normalizeCompareFiveStarRating,
   resolveCompareExpertRating10,
 } from '@/lib/rate-domain';
+import {
+  DEFAULT_CHAIN_BRANCH_PAGE_SIZE,
+  DEFAULT_CHAIN_BRANCH_SORT,
+  hasChainBranchUrlParams,
+  isDefaultChainBranchesUrlState,
+  parseChainBranchesUrlState,
+  sanitizeChainBranchSort,
+  syncChainBranchesHistory,
+  type ChainBranchesUrlState,
+} from '@/lib/chain-branches-url';
 
 export interface ChainBranchesSectionProps {
   readonly chainSlug: string;
@@ -89,6 +100,11 @@ interface BranchRequestState {
   readonly offset: number;
 }
 
+function syncChainBranchesUrl(state: ChainBranchesUrlState): void {
+  if (typeof window === 'undefined') return;
+  syncChainBranchesHistory(window.location, window.history, state);
+}
+
 export default function ChainBranchesSection({
   chainSlug,
   chainName,
@@ -99,7 +115,9 @@ export default function ChainBranchesSection({
   const [data, setData] = useState<ChainBranchesPayload>(initialData);
   const [provinceCode, setProvinceCode] = useState<string | null>(null);
   const [districtCode, setDistrictCode] = useState<string | null>(null);
-  const [sort, setSort] = useState<ChainBranchSortOption>('rating_desc');
+  const [sort, setSort] = useState<ChainBranchSortOption>(
+    DEFAULT_CHAIN_BRANCH_SORT
+  );
   const [offset, setOffset] = useState<number>(0);
   const [pendingRequest, setPendingRequest] =
     useState<BranchRequestState | null>(null);
@@ -107,16 +125,159 @@ export default function ChainBranchesSection({
   const [error, setError] = useState<boolean>(false);
   const abortRef = useRef<AbortController | null>(null);
 
+  const fetchBranches = useCallback(
+    async (
+      next: BranchRequestState,
+      requestPageSize: number,
+      allowOutOfRangeRetry = true
+    ) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      const cleanProvince = next.provinceCode;
+      const cleanDistrict = cleanProvince ? next.districtCode : null;
+      const cleanSort = sanitizeChainBranchSort(next.sort);
+      const cleanOffset = Math.max(0, Math.floor(next.offset));
+      const targetState: BranchRequestState = {
+        provinceCode: cleanProvince,
+        districtCode: cleanDistrict,
+        sort: cleanSort,
+        offset: cleanOffset,
+      };
+
+      // Keep committed filter/page state aligned with `data.branches` until the
+      // response succeeds so failed fetches never desynchronize the UI controls.
+      setPendingRequest(targetState);
+      setLoading(true);
+      setError(false);
+
+      try {
+        const url = buildChainBranchesApiPath(chainSlug, {
+          provinceCode: cleanProvince,
+          districtCode: cleanDistrict,
+          sort: cleanSort,
+          limit: requestPageSize,
+          offset: cleanOffset,
+        });
+        const res = await fetch(url, { signal: controller.signal });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const json = (await res.json()) as {
+          ok?: boolean;
+          data?: ChainBranchesPayload;
+        };
+        if (!json?.ok || !json.data || !Array.isArray(json.data.branches)) {
+          throw new Error('Malformed chain branches response');
+        }
+        if (controller.signal.aborted) return;
+
+        const resolvedLimit =
+          json.data.limit > 0 ? json.data.limit : requestPageSize;
+        const resolvedTotal = Math.max(0, json.data.filtered_total);
+        const totalPages = Math.max(
+          1,
+          Math.ceil(resolvedTotal / resolvedLimit)
+        );
+        if (
+          allowOutOfRangeRetry &&
+          resolvedTotal > 0 &&
+          cleanOffset >= resolvedTotal
+        ) {
+          const lastPageOffset = (totalPages - 1) * resolvedLimit;
+          if (lastPageOffset !== cleanOffset) {
+            await fetchBranches(
+              {
+                provinceCode: cleanProvince,
+                districtCode: cleanDistrict,
+                sort: cleanSort,
+                offset: lastPageOffset,
+              },
+              resolvedLimit,
+              false
+            );
+            return;
+          }
+        }
+
+        const committedPage = Math.min(
+          totalPages,
+          Math.floor(cleanOffset / resolvedLimit) + 1
+        );
+        setData(json.data);
+        setProvinceCode(cleanProvince);
+        setDistrictCode(cleanDistrict);
+        setSort(cleanSort);
+        setOffset(cleanOffset);
+        setPendingRequest(null);
+        setLoading(false);
+        syncChainBranchesUrl({
+          provinceCode: cleanProvince,
+          districtCode: cleanDistrict,
+          sort: cleanSort,
+          page: committedPage,
+        });
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setError(true);
+        }
+      }
+    },
+    [chainSlug]
+  );
+
   useEffect(() => {
+    abortRef.current?.abort();
     setData(initialData);
     setProvinceCode(null);
     setDistrictCode(null);
-    setSort('rating_desc');
+    setSort(DEFAULT_CHAIN_BRANCH_SORT);
     setOffset(0);
     setPendingRequest(null);
     setLoading(false);
     setError(false);
-  }, [chainSlug, initialData]);
+
+    if (
+      typeof window === 'undefined' ||
+      !initialData ||
+      (initialData.total <= 0 && initialData.branches.length === 0)
+    ) {
+      return;
+    }
+
+    const initialPageSize =
+      initialData.limit > 0
+        ? initialData.limit
+        : DEFAULT_CHAIN_BRANCH_PAGE_SIZE;
+    const parsed = parseChainBranchesUrlState(window.location.search, {
+      provinces: initialData.provinces,
+      districts: initialData.districts,
+      total: initialData.total,
+      pageSize: initialPageSize,
+    });
+
+    if (
+      hasChainBranchUrlParams(window.location.search) ||
+      !isDefaultChainBranchesUrlState(parsed)
+    ) {
+      syncChainBranchesUrl(parsed);
+    }
+
+    if (!isDefaultChainBranchesUrlState(parsed)) {
+      void fetchBranches(
+        {
+          provinceCode: parsed.provinceCode,
+          districtCode: parsed.districtCode,
+          sort: parsed.sort,
+          offset: (parsed.page - 1) * initialPageSize,
+        },
+        initialPageSize
+      );
+    }
+  }, [chainSlug, initialData, fetchBranches]);
 
   useEffect(
     () => () => {
@@ -132,106 +293,77 @@ export default function ChainBranchesSection({
     return null;
   }
 
-  const pageSize = data.limit > 0 ? data.limit : 24;
+  const pageSize = data.limit > 0 ? data.limit : DEFAULT_CHAIN_BRANCH_PAGE_SIZE;
   const effectiveDistrict = provinceCode ? districtCode : null;
   const scopedDistricts = filterDistrictsForProvince(
     data.districts,
     provinceCode
   );
-
-  async function fetchBranches(next: BranchRequestState) {
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    const cleanProvince = next.provinceCode;
-    const cleanDistrict = cleanProvince ? next.districtCode : null;
-    const targetState: BranchRequestState = {
-      provinceCode: cleanProvince,
-      districtCode: cleanDistrict,
-      sort: next.sort,
-      offset: next.offset,
-    };
-
-    // Keep committed filter/page state aligned with `data.branches` until the
-    // response succeeds so failed fetches never desynchronize the UI controls.
-    setPendingRequest(targetState);
-    setLoading(true);
-    setError(false);
-
-    try {
-      const url = buildChainBranchesApiPath(chainSlug, {
-        provinceCode: cleanProvince,
-        districtCode: cleanDistrict,
-        sort: next.sort,
-        limit: pageSize,
-        offset: next.offset,
-      });
-      const res = await fetch(url, { signal: controller.signal });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-      const json = (await res.json()) as {
-        ok?: boolean;
-        data?: ChainBranchesPayload;
-      };
-      if (!json?.ok || !json.data || !Array.isArray(json.data.branches)) {
-        throw new Error('Malformed chain branches response');
-      }
-      if (!controller.signal.aborted) {
-        setData(json.data);
-        setProvinceCode(cleanProvince);
-        setDistrictCode(cleanDistrict);
-        setSort(next.sort);
-        setOffset(next.offset);
-        setPendingRequest(null);
-        setLoading(false);
-      }
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      if (!controller.signal.aborted) {
-        setLoading(false);
-        setError(true);
-      }
-    }
-  }
+  const hasActiveFilters =
+    provinceCode !== null ||
+    effectiveDistrict !== null ||
+    sort !== DEFAULT_CHAIN_BRANCH_SORT;
 
   const handleProvinceSelect = (nextProvince: string | null) => {
-    void fetchBranches({
-      provinceCode: nextProvince,
-      districtCode: null,
-      sort,
-      offset: 0,
-    });
+    void fetchBranches(
+      {
+        provinceCode: nextProvince,
+        districtCode: null,
+        sort,
+        offset: 0,
+      },
+      pageSize
+    );
   };
 
   const handleDistrictSelect = (nextDistrict: string | null) => {
     if (!provinceCode) return;
-    void fetchBranches({
-      provinceCode,
-      districtCode: nextDistrict,
-      sort,
-      offset: 0,
-    });
+    void fetchBranches(
+      {
+        provinceCode,
+        districtCode: nextDistrict,
+        sort,
+        offset: 0,
+      },
+      pageSize
+    );
   };
 
   const handleSortChange = (nextSort: ChainBranchSortOption) => {
-    void fetchBranches({
-      provinceCode,
-      districtCode: effectiveDistrict,
-      sort: nextSort,
-      offset: 0,
-    });
+    void fetchBranches(
+      {
+        provinceCode,
+        districtCode: effectiveDistrict,
+        sort: sanitizeChainBranchSort(nextSort),
+        offset: 0,
+      },
+      pageSize
+    );
   };
 
   const handlePageChange = (nextOffset: number) => {
     const bounded = Math.max(0, nextOffset);
-    void fetchBranches({
-      provinceCode,
-      districtCode: effectiveDistrict,
-      sort,
-      offset: bounded,
-    });
+    void fetchBranches(
+      {
+        provinceCode,
+        districtCode: effectiveDistrict,
+        sort,
+        offset: bounded,
+      },
+      pageSize
+    );
+  };
+
+  const handleClearFilters = () => {
+    void fetchBranches(
+      {
+        provinceCode: null,
+        districtCode: null,
+        sort: DEFAULT_CHAIN_BRANCH_SORT,
+        offset: 0,
+      },
+      pageSize
+    );
   };
 
   const totalFiltered = data.filtered_total;
@@ -389,7 +521,7 @@ export default function ChainBranchesSection({
         </div>
       )}
 
-      {/* Status bar & loading indicator */}
+      {/* Status bar, clear-filters action & loading indicator */}
       <div className="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
         <span
           className="small"
@@ -402,15 +534,31 @@ export default function ChainBranchesSection({
             total: formatNumber(totalFiltered, locale),
           })}
         </span>
-        {loading && (
-          <span
-            role="status"
-            className="small fw-medium"
-            style={{ color: 'var(--rate-fg-secondary)' }}
-          >
-            {t('chainBranchesLoading')}
-          </span>
-        )}
+        <div className="d-flex align-items-center flex-wrap gap-2">
+          {loading && (
+            <span
+              role="status"
+              className="small fw-medium"
+              style={{ color: 'var(--rate-fg-secondary)' }}
+            >
+              {t('chainBranchesLoading')}
+            </span>
+          )}
+          {hasActiveFilters && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={loading}
+              data-testid="chain-branches-clear-filters"
+              onClick={handleClearFilters}
+              style={{ minHeight: '44px' }}
+            >
+              <BsArrowCounterclockwise aria-hidden="true" />
+              <span>{t('chainBranchesClearFilters')}</span>
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* Error banner */}
@@ -435,7 +583,8 @@ export default function ChainBranchesSection({
                   districtCode: effectiveDistrict,
                   sort,
                   offset,
-                }
+                },
+                pageSize
               )
             }
           >
@@ -459,12 +608,15 @@ export default function ChainBranchesSection({
           >
             {t('chainBranchesEmpty')}
           </p>
-          {(provinceCode || effectiveDistrict) && (
+          {(hasActiveFilters || currentPage > 1) && (
             <Button
               type="button"
               size="sm"
               variant="outline-primary"
-              onClick={() => handleProvinceSelect(null)}
+              disabled={loading}
+              data-testid="chain-branches-reset-empty"
+              onClick={handleClearFilters}
+              style={{ minHeight: '44px' }}
             >
               {t('chainBranchesResetLocation')}
             </Button>

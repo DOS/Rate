@@ -2829,14 +2829,19 @@ async function fetchAllRowsInChunks<T>(
 export async function getMasterProductPriceHistory(
   masterId: string,
   existingOffers?: MerchantOffer[],
-  /** false skips the all-time low/high reads, for callers using only byOffer. */
-  options: { allTime?: boolean } = {}
+  /**
+   * `allTime: false` skips the all-time low/high reads (for callers using only
+   * `byOffer`). `skipPoints: true` skips the 1000-row `price_history` window
+   * query and returns `points: []` (for pill-mode summary lookups).
+   */
+  options: { allTime?: boolean; skipPoints?: boolean } = {}
 ): Promise<MasterProductPriceHistorySummary> {
   const safeOptions =
     options && typeof options === 'object' && !Array.isArray(options)
       ? options
       : {};
   const allTime = safeOptions.allTime ?? true;
+  const skipPoints = safeOptions.skipPoints ?? false;
   const cleanMasterId = sanitizeRateEntityId(masterId);
   // Bait-price listings far below every other store take no part: no chart
   // points, no market median, no current or all-time low, and no discount
@@ -2914,16 +2919,18 @@ export async function getMasterProductPriceHistory(
     const [windowRows, lowRows, highRows] =
       productIds.length > 0
         ? await Promise.all([
-            readInChunks(productIds, 'price history', (chunk) =>
-              supabase
-                .from('price_history')
-                .select(
-                  'id, product_id, price, price_original, recorded_at, source'
-                )
-                .in('product_id', chunk)
-                .order('recorded_at', { ascending: false })
-                .limit(1000)
-            ),
+            skipPoints
+              ? Promise.resolve([])
+              : readInChunks(productIds, 'price history', (chunk) =>
+                  supabase
+                    .from('price_history')
+                    .select(
+                      'id, product_id, price, price_original, recorded_at, source'
+                    )
+                    .in('product_id', chunk)
+                    .order('recorded_at', { ascending: false })
+                    .limit(1000)
+                ),
             allTime ? extremes(true) : Promise.resolve([]),
             allTime ? extremes(false) : Promise.resolve([]),
           ])
@@ -2991,42 +2998,44 @@ export async function getMasterProductPriceHistory(
 
   // Ensure every active offer with a valid VND price has at least its current price represented
   const nowIso = new Date().toISOString();
-  for (const off of offers) {
-    if (
-      !Number.isFinite(off.price_current) ||
-      off.price_current <= 0 ||
-      off.price_current > MAX_VALID_VND_PRICE
-    ) {
-      continue;
+  if (!skipPoints) {
+    for (const off of offers) {
+      if (
+        !Number.isFinite(off.price_current) ||
+        off.price_current <= 0 ||
+        off.price_current > MAX_VALID_VND_PRICE
+      ) {
+        continue;
+      }
+      const existingList = pricesByOffer.get(off.id);
+      if (!existingList || existingList.length === 0) {
+        const normalizedOrig = normalizeOfferOriginalPrice(
+          off.price_current,
+          off.price_original,
+          off.currency
+        );
+        pricesByOffer.set(off.id, [off.price_current]);
+        points.push({
+          id: -1 * (points.length + 1),
+          product_id: off.id,
+          merchant_name: off.merchant.name,
+          platform: off.platform,
+          is_official: off.merchant.is_official,
+          price: off.price_current,
+          price_original: normalizedOrig,
+          currency: off.currency,
+          recorded_at: nowIso,
+          source: 'live_listing',
+        });
+      }
     }
-    const existingList = pricesByOffer.get(off.id);
-    if (!existingList || existingList.length === 0) {
-      const normalizedOrig = normalizeOfferOriginalPrice(
-        off.price_current,
-        off.price_original,
-        off.currency
-      );
-      pricesByOffer.set(off.id, [off.price_current]);
-      points.push({
-        id: -1 * (points.length + 1),
-        product_id: off.id,
-        merchant_name: off.merchant.name,
-        platform: off.platform,
-        is_official: off.merchant.is_official,
-        price: off.price_current,
-        price_original: normalizedOrig,
-        currency: off.currency,
-        recorded_at: nowIso,
-        source: 'live_listing',
-      });
-    }
-  }
 
-  // Sort all points chronologically
-  points.sort(
-    (a, b) =>
-      new Date(a.recorded_at).getTime() - new Date(b.recorded_at).getTime()
-  );
+    // Sort all points chronologically
+    points.sort(
+      (a, b) =>
+        new Date(a.recorded_at).getTime() - new Date(b.recorded_at).getTime()
+    );
+  }
 
   // Market median across plausible in-stock offers, falling back to plausible
   // unavailable offers only when zero plausible in-stock offers exist (#1697).
@@ -3168,26 +3177,46 @@ export async function getMasterProductPriceHistory(
   > | null = null;
   let highestEverPrice: number | null = null;
 
+  const extremeCandidates = (
+    extremeRows as unknown as RawPriceHistoryRow[]
+  ).flatMap((row) => {
+    const off =
+      offerMap.get(row.product_id) ??
+      offerMap.get(normalizeOfferId(row.product_id));
+    const price = Number(row.price || 0);
+    return off &&
+      Number.isFinite(price) &&
+      price > 0 &&
+      price <= MAX_VALID_VND_PRICE
+      ? [
+          {
+            price,
+            recorded_at: row.recorded_at,
+            merchant_name: off.merchant.name,
+          },
+        ]
+      : [];
+  });
+  const fallbackOfferCandidates =
+    skipPoints && extremeCandidates.length === 0
+      ? offers.flatMap((off) =>
+          Number.isFinite(off.price_current) &&
+          off.price_current > 0 &&
+          off.price_current <= MAX_VALID_VND_PRICE
+            ? [
+                {
+                  price: off.price_current,
+                  recorded_at: nowIso,
+                  merchant_name: off.merchant.name,
+                },
+              ]
+            : []
+        )
+      : [];
   const allTimeCandidates = [
     ...points,
-    ...(extremeRows as unknown as RawPriceHistoryRow[]).flatMap((row) => {
-      const off =
-        offerMap.get(row.product_id) ??
-        offerMap.get(normalizeOfferId(row.product_id));
-      const price = Number(row.price || 0);
-      return off &&
-        Number.isFinite(price) &&
-        price > 0 &&
-        price <= MAX_VALID_VND_PRICE
-        ? [
-            {
-              price,
-              recorded_at: row.recorded_at,
-              merchant_name: off.merchant.name,
-            },
-          ]
-        : [];
-    }),
+    ...extremeCandidates,
+    ...fallbackOfferCandidates,
   ];
   for (const pt of allTimeCandidates) {
     // On equal prices keep the first time it was seen.

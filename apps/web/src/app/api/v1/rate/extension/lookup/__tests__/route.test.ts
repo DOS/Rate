@@ -10,6 +10,13 @@ export async function runExtensionLookupRouteTests(): Promise<void> {
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
 
   let catalogRows: Array<Record<string, unknown>> = [];
+  let trustOfferRows: Array<Record<string, unknown>> = [];
+  let priceHistoryWindowRows: Array<Record<string, unknown>> = [];
+  let priceHistoryLowRows: Array<Record<string, unknown>> = [];
+  let priceHistoryHighRows: Array<Record<string, unknown>> = [];
+  const fetchCalls: Array<{ pathname: string; searchParams: URLSearchParams }> =
+    [];
+
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = new URL(
       typeof input === 'string'
@@ -18,8 +25,30 @@ export async function runExtensionLookupRouteTests(): Promise<void> {
           ? input.href
           : input.url
     );
-    const body =
-      url.pathname === '/rest/v1/rpc/search_master_products' ? catalogRows : [];
+    fetchCalls.push({
+      pathname: url.pathname,
+      searchParams: url.searchParams,
+    });
+    let body: unknown = [];
+    if (url.pathname === '/rest/v1/rpc/search_master_products') {
+      body = catalogRows;
+    } else if (url.pathname === '/rest/v1/v_products_with_merchant_trust') {
+      const from = Number(url.searchParams.get('offset') ?? 0);
+      const size = Number(
+        url.searchParams.get('limit') ?? trustOfferRows.length
+      );
+      body = trustOfferRows.slice(from, from + size);
+    } else if (url.pathname === '/rest/v1/price_history') {
+      const limit = url.searchParams.get('limit');
+      const order = url.searchParams.get('order') || '';
+      if (limit === '1' && order.startsWith('price.asc')) {
+        body = priceHistoryLowRows;
+      } else if (limit === '1' && order.startsWith('price.desc')) {
+        body = priceHistoryHighRows;
+      } else {
+        body = priceHistoryWindowRows;
+      }
+    }
     return new Response(JSON.stringify(body), {
       status: 200,
       headers: { 'content-type': 'application/json', 'content-range': '0-0/*' },
@@ -122,7 +151,8 @@ export async function runExtensionLookupRouteTests(): Promise<void> {
       lookupExtensionProduct,
     } = await import('@/server/rate/extension');
 
-    // Organization entity returns entityType='organization' and suppresses retail compare/versus/history (#2092)
+    // Organization entity returns entityType='organization', priceAssessment=null,
+    // and skips offers / price-history / item-slug / merchant queries (#2092, #2166)
     catalogRows = [
       {
         id: '33333333-3333-4333-8333-333333333001',
@@ -145,12 +175,14 @@ export async function runExtensionLookupRouteTests(): Promise<void> {
         key_specs: {},
       },
     ];
+    fetchCalls.length = 0;
     const orgLookup = await lookupExtensionProduct({
       title: 'Vinhomes',
       mode: 'full',
     });
     assert.equal(orgLookup.entityType, 'organization');
     assert.equal(orgLookup.categorySlug, 'real-estate-developers');
+    assert.equal(orgLookup.priceAssessment, null);
     assert.equal(orgLookup.compareUrl, null);
     assert.equal(orgLookup.versusUrl, null);
     assert.equal(orgLookup.priceHistory, null);
@@ -158,6 +190,7 @@ export async function runExtensionLookupRouteTests(): Promise<void> {
     assert.equal(orgLookup.matchedOffer, null);
     assert.deepEqual(orgLookup.allOffers, []);
     assert.deepEqual(orgLookup.topCheaperOffers, []);
+    assert.equal(orgLookup.merchantProfile, null);
     assert.equal(
       orgLookup.productDetailUrl,
       '/real-estate-developers/vinhomes-jsc'
@@ -166,9 +199,60 @@ export async function runExtensionLookupRouteTests(): Promise<void> {
       orgLookup.leaderboardUrl,
       '/leaderboard?cat=real-estate-developers'
     );
+    const isItemSlugsScanCall = (c: {
+      pathname: string;
+      searchParams: URLSearchParams;
+    }) =>
+      (c.pathname === '/rest/v1/master_products' &&
+        !c.searchParams.has('slug') &&
+        (c.searchParams.get('select') || '').includes('variant_key')) ||
+      (c.pathname === '/rest/v1/items' &&
+        c.searchParams.get('select') === 'id,slug');
+
     assert.equal(
-      orgLookup.priceAssessment.explanation.includes('phiên bản bộ nhớ'),
-      false
+      fetchCalls.some(
+        (c) => c.pathname === '/rest/v1/v_products_with_merchant_trust'
+      ),
+      false,
+      'organization lookup must not query offers trust view'
+    );
+    assert.equal(
+      fetchCalls.some((c) => c.pathname === '/rest/v1/price_history'),
+      false,
+      'organization lookup must not query price_history'
+    );
+    assert.equal(
+      fetchCalls.some(isItemSlugsScanCall),
+      false,
+      'organization lookup must not query getItemSlugsFor item slugs'
+    );
+    assert.equal(
+      fetchCalls.some((c) => c.pathname === '/rest/v1/merchants'),
+      false,
+      'organization lookup must not query merchants'
+    );
+
+    fetchCalls.length = 0;
+    const orgPillRes = await queryLookup(96, 'title=Vinhomes&mode=pill');
+    assert.equal(
+      (orgPillRes.data as Record<string, unknown>).priceAssessment,
+      null
+    );
+    assert.equal(
+      (orgPillRes.data as Record<string, unknown>).entityType,
+      'organization'
+    );
+    assert.equal(
+      fetchCalls.some(
+        (c) =>
+          c.pathname === '/rest/v1/v_products_with_merchant_trust' ||
+          c.pathname === '/rest/v1/products' ||
+          c.pathname === '/rest/v1/price_history' ||
+          c.pathname === '/rest/v1/merchants' ||
+          isItemSlugsScanCall(c)
+      ),
+      false,
+      'organization pill route must perform zero offers/products/price-history/item-slugs/merchants queries'
     );
 
     // PCT currency (bank-savings) returns currency='PCT', entityType='service', and non-VND verdict (#2092)
@@ -204,7 +288,7 @@ export async function runExtensionLookupRouteTests(): Promise<void> {
     assert.equal(pctLookup.entityType, 'service');
     assert.equal(pctLookup.categorySlug, 'bank-savings');
     assert.equal(pctLookup.currency, 'PCT');
-    assert.equal(pctLookup.priceAssessment.currency, 'PCT');
+    assert.equal(pctLookup.priceAssessment?.currency, 'PCT');
 
     // detectAccessoryOrJunk accepts 'place' and 'organization' entityType and PCT prices
     assert.deepEqual(
@@ -267,8 +351,307 @@ export async function runExtensionLookupRouteTests(): Promise<void> {
     assert.equal(pctVerdict.currency, 'PCT');
     assert.equal(pctVerdict.explanation.includes('₫'), false);
 
+    // mode='pill' skips the 1000-row price_history points query while preserving
+    // summary extremes and verdicts; mode='full' fetches full points (#2166)
+    const { getMasterProductPriceHistory } = await import('@/lib/rate-api');
+    const retailOfferIdA = '55555555-5555-4555-8555-555555555011';
+    const retailOfferIdB = '55555555-5555-4555-8555-555555555012';
+    catalogRows = [
+      {
+        ...baseMaster,
+        entity_type: 'product',
+      },
+    ];
+    trustOfferRows = [
+      {
+        id: retailOfferIdA,
+        cluster_id: baseMaster.id,
+        merchant_id: 'm-retail-a',
+        platform: 'cellphones',
+        title: 'Apple iPhone 16 128GB',
+        price_current: 21_990_000,
+        price_original: 23_990_000,
+        currency: 'VND',
+        stock: 10,
+        rating_star: 4.8,
+        rating_count: 100,
+        url: 'https://cellphones.com.vn/iphone-16-128gb.html',
+        merchant_name: 'CellphoneS',
+        merchant_is_official: true,
+        threat_risk_score: 5,
+        dosafe_risk_score: 5,
+        review_risk_score: 5,
+      },
+      {
+        id: retailOfferIdB,
+        cluster_id: baseMaster.id,
+        merchant_id: 'm-retail-b',
+        platform: 'fptshop',
+        title: 'Apple iPhone 16 128GB',
+        price_current: 23_990_000,
+        price_original: null,
+        currency: 'VND',
+        stock: 8,
+        rating_star: 4.7,
+        rating_count: 80,
+        url: 'https://fptshop.com.vn/iphone-16-128gb.html',
+        merchant_name: 'FPT Shop',
+        merchant_is_official: true,
+        threat_risk_score: 5,
+        dosafe_risk_score: 5,
+        review_risk_score: 5,
+      },
+    ];
+    priceHistoryWindowRows = [
+      {
+        id: 101,
+        product_id: retailOfferIdA,
+        price: 21_990_000,
+        price_original: 23_990_000,
+        recorded_at: '2026-11-28T00:00:00.000Z',
+        source: 'crawler',
+      },
+      {
+        id: 102,
+        product_id: retailOfferIdB,
+        price: 23_990_000,
+        price_original: null,
+        recorded_at: '2026-11-29T00:00:00.000Z',
+        source: 'crawler',
+      },
+    ];
+    priceHistoryLowRows = [
+      {
+        id: 99,
+        product_id: retailOfferIdA,
+        price: 19_990_000,
+        price_original: null,
+        recorded_at: '2026-10-01T00:00:00.000Z',
+        source: 'crawler',
+      },
+    ];
+    priceHistoryHighRows = [
+      {
+        id: 100,
+        product_id: retailOfferIdB,
+        price: 25_990_000,
+        price_original: null,
+        recorded_at: '2026-09-20T00:00:00.000Z',
+        source: 'crawler',
+      },
+    ];
+
+    const is1000PointHistoryCall = (c: {
+      pathname: string;
+      searchParams: URLSearchParams;
+    }) =>
+      c.pathname === '/rest/v1/price_history' &&
+      c.searchParams.get('limit') === '1000';
+    const isExtremeHistoryCall = (c: {
+      pathname: string;
+      searchParams: URLSearchParams;
+    }) =>
+      c.pathname === '/rest/v1/price_history' &&
+      c.searchParams.get('limit') === '1';
+
+    // Direct helper check: skipPoints=true vs omitted
+    fetchCalls.length = 0;
+    const skippedSummary = await getMasterProductPriceHistory(
+      baseMaster.id,
+      undefined,
+      { skipPoints: true }
+    );
+    assert.deepEqual(skippedSummary.points, []);
+    assert.equal(skippedSummary.lowestEverPrice, 19_990_000);
+    assert.equal(skippedSummary.highestEverPrice, 25_990_000);
+    assert.equal(skippedSummary.currentMinPrice, 21_990_000);
+    assert.equal(
+      fetchCalls.some(is1000PointHistoryCall),
+      false,
+      'getMasterProductPriceHistory({ skipPoints: true }) must skip 1000-row query'
+    );
+    assert.equal(
+      fetchCalls.some(isExtremeHistoryCall),
+      true,
+      'getMasterProductPriceHistory({ skipPoints: true }) must still fetch extreme bounds'
+    );
+
+    fetchCalls.length = 0;
+    const fullSummary = await getMasterProductPriceHistory(baseMaster.id);
+    assert.equal(fullSummary.points.length, 2);
+    assert.equal(fullSummary.lowestEverPrice, 19_990_000);
+    assert.equal(fullSummary.highestEverPrice, 25_990_000);
+    assert.equal(
+      fetchCalls.some(is1000PointHistoryCall),
+      true,
+      'getMasterProductPriceHistory() default must fetch 1000-row points query'
+    );
+
+    // Pill mode lookup: skips 1000-row query, preserves historicalMinPrice/MaxPrice & verdict
+    fetchCalls.length = 0;
+    const retailPill = await lookupExtensionProduct({
+      title: 'Apple iPhone 16 128GB',
+      price: 20_500_000,
+      mode: 'pill',
+    });
+    assert.equal(retailPill.entityType, 'product');
+    assert.equal(retailPill.priceHistory, null);
+    assert.equal(retailPill.priceAssessment?.verdict, 'genuine_deal');
+    assert.equal(retailPill.priceAssessment?.historicalMinPrice, 19_990_000);
+    assert.equal(retailPill.priceAssessment?.historicalMaxPrice, 25_990_000);
+    assert.equal(
+      fetchCalls.some(is1000PointHistoryCall),
+      false,
+      'mode=pill must skip 1000-row price_history points query'
+    );
+    assert.equal(
+      fetchCalls.some(isExtremeHistoryCall),
+      true,
+      'mode=pill must keep extreme price_history query for verdict bounds'
+    );
+
+    // Full (drawer) mode lookup: fetches 1000-row points and computes identical verdict
+    fetchCalls.length = 0;
+    const retailFull = await lookupExtensionProduct({
+      title: 'Apple iPhone 16 128GB',
+      price: 20_500_000,
+      mode: 'full',
+    });
+    assert.equal(retailFull.entityType, 'product');
+    assert.ok(retailFull.priceHistory);
+    assert.equal(retailFull.priceHistory.points.length, 2);
+    assert.equal(retailFull.priceHistory.lowestEverPrice, 19_990_000);
+    assert.equal(retailFull.priceHistory.highestEverPrice, 25_990_000);
+    assert.equal(retailFull.priceAssessment?.verdict, 'genuine_deal');
+    assert.equal(retailFull.priceAssessment?.historicalMinPrice, 19_990_000);
+    assert.equal(retailFull.priceAssessment?.historicalMaxPrice, 25_990_000);
+    assert.equal(
+      fetchCalls.some(is1000PointHistoryCall),
+      true,
+      'mode=full must fetch 1000-row price_history points query'
+    );
+
+    // Edge cases: unpriced place vs priced place
+    catalogRows = [
+      {
+        id: '66666666-6666-4666-8666-666666666001',
+        slug: 'highlands-coffee-le-loi',
+        name: 'Highlands Coffee Le Loi',
+        brand: 'Highlands Coffee',
+        model: 'Le Loi',
+        status: 'published',
+        entity_type: 'place',
+        storage_gb: null,
+        ram_gb: null,
+        min_price: 0,
+        max_price: 0,
+        merchant_count: 0,
+        total_reviews: 42,
+        authentic_review_count: 38,
+        rating_score: 4.4,
+        specifications: { category_slug: 'cafes' },
+        metadata: { category_slug: 'cafes' },
+        key_specs: {},
+      },
+    ];
+    trustOfferRows = [];
+    priceHistoryWindowRows = [];
+    priceHistoryLowRows = [];
+    priceHistoryHighRows = [];
+    fetchCalls.length = 0;
+    const unpricedPlace = await lookupExtensionProduct({
+      title: 'Highlands Coffee Le Loi',
+      categorySlug: 'cafes',
+      mode: 'pill',
+    });
+    assert.equal(unpricedPlace.entityType, 'place');
+    assert.equal(unpricedPlace.priceAssessment?.verdict, 'insufficient_data');
+    assert.equal(
+      fetchCalls.some((c) => c.pathname === '/rest/v1/price_history'),
+      false,
+      'unpriced place with zero offers skips price_history queries'
+    );
+
+    catalogRows = [
+      {
+        id: '77777777-7777-4777-8777-777777777001',
+        slug: 'fusion-suites-saigon',
+        name: 'Fusion Suites Saigon',
+        brand: 'Fusion',
+        model: 'Suites Saigon',
+        status: 'published',
+        entity_type: 'place',
+        storage_gb: null,
+        ram_gb: null,
+        min_price: 1_500_000,
+        max_price: 2_000_000,
+        merchant_count: 2,
+        total_reviews: 30,
+        authentic_review_count: 27,
+        rating_score: 4.6,
+        specifications: { category_slug: 'hotels' },
+        metadata: { category_slug: 'hotels' },
+        key_specs: {},
+      },
+    ];
+    trustOfferRows = [
+      {
+        id: '77777777-7777-4777-8777-777777777011',
+        cluster_id: '77777777-7777-4777-8777-777777777001',
+        merchant_id: 'm-hotel-1',
+        platform: 'web',
+        title: 'Fusion Suites Saigon',
+        price_current: 1_500_000,
+        price_original: null,
+        currency: 'VND',
+        stock: 5,
+        rating_star: 4.6,
+        rating_count: 20,
+        url: 'https://rate.vn/hotels/fusion-suites-saigon',
+        merchant_name: 'Booking Direct',
+        merchant_is_official: true,
+        threat_risk_score: 5,
+        dosafe_risk_score: 5,
+        review_risk_score: 5,
+      },
+      {
+        id: '77777777-7777-4777-8777-777777777012',
+        cluster_id: '77777777-7777-4777-8777-777777777001',
+        merchant_id: 'm-hotel-2',
+        platform: 'web',
+        title: 'Fusion Suites Saigon',
+        price_current: 2_000_000,
+        price_original: null,
+        currency: 'VND',
+        stock: 5,
+        rating_star: 4.5,
+        rating_count: 10,
+        url: 'https://agoda.com/fusion-suites-saigon',
+        merchant_name: 'Partner OTA',
+        merchant_is_official: false,
+        threat_risk_score: 8,
+        dosafe_risk_score: 8,
+        review_risk_score: 8,
+      },
+    ];
+    fetchCalls.length = 0;
+    const pricedPlace = await lookupExtensionProduct({
+      title: 'Fusion Suites Saigon',
+      categorySlug: 'hotels',
+      price: 1_450_000,
+      mode: 'pill',
+    });
+    assert.equal(pricedPlace.entityType, 'place');
+    assert.equal(pricedPlace.priceAssessment?.verdict, 'genuine_deal');
+    assert.equal(pricedPlace.priceAssessment?.currency, 'VND');
+    assert.equal(
+      fetchCalls.some(is1000PointHistoryCall),
+      false,
+      'priced place in pill mode skips 1000-row price_history points query'
+    );
+
     console.warn(
-      '  ✅ Extension lookup & server guards handle organization, place, PCT currency, and 33 categories (#2092, #2104, #2157)'
+      '  ✅ Extension lookup & server guards handle organization, place, PCT currency, pill skipPoints, and 33 categories (#2092, #2104, #2157, #2166)'
     );
   } finally {
     globalThis.fetch = prevFetch;

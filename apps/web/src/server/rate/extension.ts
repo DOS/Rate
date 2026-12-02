@@ -414,7 +414,7 @@ export interface ExtensionLookupResponse {
   isAccessoryOrPart: boolean;
   accessoryReason: string | null;
   variantCandidates: ExtensionVariantCandidate[];
-  priceAssessment: ExtensionPriceAssessment;
+  priceAssessment: ExtensionPriceAssessment | null;
   masterProduct: MasterProduct | null;
   matchedOffer: ExtensionOffer | null;
   topCheaperOffers: ExtensionOffer[];
@@ -1567,6 +1567,38 @@ export function evaluateInspectListingVerdict(params: {
   return { entityType, gatekeeper, priceVerdict };
 }
 
+function buildFallbackExtensionReviewSummary(
+  master: MasterProduct
+): ReviewAnalysisSummary {
+  const rawTotalRevs =
+    typeof master.total_reviews === 'number' ? master.total_reviews : 0;
+  const totalRevs =
+    Number.isFinite(rawTotalRevs) && rawTotalRevs > 0
+      ? Math.floor(rawTotalRevs)
+      : 0;
+  const rawAuthRevs =
+    typeof master.authentic_review_count === 'number'
+      ? master.authentic_review_count
+      : totalRevs;
+  const authRevs =
+    Number.isFinite(rawAuthRevs) && rawAuthRevs >= 0
+      ? Math.min(totalRevs, Math.floor(rawAuthRevs))
+      : totalRevs;
+  const authPct =
+    totalRevs > 0
+      ? Math.min(100, Math.max(0, Math.round((authRevs / totalRevs) * 100)))
+      : 100;
+  return {
+    total_analyzed: totalRevs,
+    authentic_pct: authPct,
+    suspicious_pct: 0,
+    fake_pct: Math.max(0, 100 - authPct),
+    pros: [],
+    cons: [],
+    ai_summary: null,
+  };
+}
+
 /**
  * Fast-Path Read-Only Lookup for Rate Browser Extension MV3 (`GET /api/v1/rate/extension/lookup`).
  * Strictly Read-Only: Never invokes AI Spec Enricher or mutates `rate.master_products`.
@@ -1970,6 +2002,80 @@ export async function lookupExtensionProduct(
     matchStatus = 'ambiguous_variant';
   }
 
+  const isOrganization = resolvedEntityType === 'organization';
+  const productDetailUrl = itemContext
+    ? itemProductPath(
+        categoryPath,
+        itemContext.item.slug,
+        itemContext.sizeChosen ? itemContext.selected.variant_key : null
+      )
+    : `/${categoryPath}/${encodeURIComponent(matchedMaster.slug)}`;
+  const leaderboardUrl = `/leaderboard?cat=${categoryPath}`;
+  const itemMeta = itemContext
+    ? {
+        item: toApiItem(itemContext.item),
+        selectedVariant: itemContext.sizeChosen
+          ? itemContext.selected.variant_key
+          : null,
+      }
+    : {};
+
+  // Non-retail organizations do not carry store offers, price history, or
+  // retail discount verdicts: skip those queries and return null assessment.
+  if (isOrganization) {
+    const [reviews, sameCategoryPeers] = await Promise.all([
+      mode === 'full'
+        ? getMasterProductReviews(matchedMaster.id)
+        : Promise.resolve([]),
+      getMasterProducts({ categorySlug: categoryPath, limit: 30 }),
+    ]);
+    const leaderboardStandings = computeProductStandingInCategory(
+      matchedMaster,
+      sameCategoryPeers.length > 0 ? sameCategoryPeers : [matchedMaster]
+    );
+    const reviewSummary: ReviewAnalysisSummary | null =
+      mode === 'full'
+        ? await getMasterProductReviewSummary(matchedMaster.id, reviews)
+        : buildFallbackExtensionReviewSummary(matchedMaster);
+    const resolvedLookupCurrency = resolveListingPriceCurrency({
+      categorySlug: categoryPath,
+      currency: params.currency,
+      master: matchedMaster,
+    });
+
+    return {
+      matchStatus,
+      platform,
+      capability,
+      canonicalUrl,
+      detectedStorageGb: hasStorage
+        ? (storageGb ?? matchedMaster.storage_gb ?? null)
+        : null,
+      isAccessoryOrPart: false,
+      accessoryReason: null,
+      variantCandidates,
+      priceAssessment: null,
+      masterProduct: applyCategorySpecTemplate(categoryPath, matchedMaster),
+      matchedOffer: null,
+      topCheaperOffers: [],
+      allOffers: [],
+      merchantProfile: null,
+      reviewSummary,
+      priceHistory: null,
+      categorySlug: categoryPath,
+      entityType: resolvedEntityType,
+      currency: resolvedLookupCurrency,
+      compareUrl: null,
+      productDetailUrl,
+      leaderboardUrl,
+      versusUrl: null,
+      topRivalName: null,
+      leaderboardStandings,
+      radarSignal: null,
+      ...itemMeta,
+    };
+  }
+
   // Fetch offers, price history, and reviews for matched master product
   const offers = await getMasterProductOffers(matchedMaster.id);
   // Without a URL match, fall back to the cheapest plausible in-stock offer,
@@ -1992,7 +2098,9 @@ export async function lookupExtensionProduct(
   }
 
   const [priceHistory, reviews, sameCategoryPeers] = await Promise.all([
-    getMasterProductPriceHistory(matchedMaster.id, offers),
+    getMasterProductPriceHistory(matchedMaster.id, offers, {
+      skipPoints: mode === 'pill',
+    }),
     mode === 'full'
       ? getMasterProductReviews(matchedMaster.id)
       : Promise.resolve([]),
@@ -2118,39 +2226,10 @@ export async function lookupExtensionProduct(
   const topRival =
     sameCategoryPeers.find((peer) => !isSiblingOfMatchedMaster(peer)) || null;
 
-  const rawTotalRevs =
-    typeof matchedMaster.total_reviews === 'number'
-      ? matchedMaster.total_reviews
-      : 0;
-  const totalRevs =
-    Number.isFinite(rawTotalRevs) && rawTotalRevs > 0
-      ? Math.floor(rawTotalRevs)
-      : 0;
-  const rawAuthRevs =
-    typeof matchedMaster.authentic_review_count === 'number'
-      ? matchedMaster.authentic_review_count
-      : totalRevs;
-  const authRevs =
-    Number.isFinite(rawAuthRevs) && rawAuthRevs >= 0
-      ? Math.min(totalRevs, Math.floor(rawAuthRevs))
-      : totalRevs;
-  const authPct =
-    totalRevs > 0
-      ? Math.min(100, Math.max(0, Math.round((authRevs / totalRevs) * 100)))
-      : 100;
-
   const reviewSummary: ReviewAnalysisSummary | null =
     mode === 'full'
       ? await getMasterProductReviewSummary(matchedMaster.id, reviews)
-      : {
-          total_analyzed: totalRevs,
-          authentic_pct: authPct,
-          suspicious_pct: 0,
-          fake_pct: Math.max(0, 100 - authPct),
-          pros: [],
-          cons: [],
-          ai_summary: null,
-        };
+      : buildFallbackExtensionReviewSummary(matchedMaster);
 
   const resolvedLookupCurrency = resolveListingPriceCurrency({
     categorySlug: categoryPath,
@@ -2236,17 +2315,12 @@ export async function lookupExtensionProduct(
         .slice(0, 4)
     : marketOffers.slice(0, 4);
 
-  const isOrganization = resolvedEntityType === 'organization';
   // Only the matched offer's merchant: this public endpoint used to read the
   // whole merchant directory on every lookup.
-  const merchantProfile =
-    !isOrganization && matchedOffer
-      ? ((await getMerchantsList({ ids: [matchedOffer.merchant.id] }))[0] ??
-        null)
-      : null;
-  const radarSignal = isOrganization
-    ? null
-    : computeProductRadarSignal(matchedMaster, offers);
+  const merchantProfile = matchedOffer
+    ? ((await getMerchantsList({ ids: [matchedOffer.merchant.id] }))[0] ?? null)
+    : null;
+  const radarSignal = computeProductRadarSignal(matchedMaster, offers);
 
   // Bait prices are judged among the in-stock listings (falling back to all
   // offers only when zero in-stock offers exist); the flag lets the side panel
@@ -2257,9 +2331,7 @@ export async function lookupExtensionProduct(
     isOfferImplausiblyLowAgainstInStock(o, plausibilityPool, baitIds)
       ? { ...o, implausiblyLow: true }
       : o;
-  const flaggedCheaperOffers = isOrganization
-    ? []
-    : topCheaperOffers.map(flagBait);
+  const flaggedCheaperOffers = topCheaperOffers.map(flagBait);
 
   return {
     matchStatus,
@@ -2276,48 +2348,27 @@ export async function lookupExtensionProduct(
     // The category's spec view, as rate.vn shows it: no earbud screen, RAM,
     // storage or camera, no watch 5G (DOS/Rate#1184).
     masterProduct: applyCategorySpecTemplate(categoryPath, matchedMaster),
-    matchedOffer:
-      !isOrganization && matchedOffer ? flagBait(matchedOffer) : null,
+    matchedOffer: matchedOffer ? flagBait(matchedOffer) : null,
     topCheaperOffers: flaggedCheaperOffers,
-    allOffers: isOrganization
-      ? []
-      : mode === 'full'
-        ? offers.map(flagBait)
-        : flaggedCheaperOffers,
+    allOffers: mode === 'full' ? offers.map(flagBait) : flaggedCheaperOffers,
     merchantProfile,
     reviewSummary,
-    priceHistory: mode === 'full' && !isOrganization ? priceHistory : null,
+    priceHistory: mode === 'full' ? priceHistory : null,
     categorySlug: categoryPath,
     entityType: resolvedEntityType,
     currency: resolvedLookupCurrency,
-    compareUrl: isOrganization
-      ? null
-      : `/compare?cat=${categoryPath}&slugs=${encodeURIComponent(matchedMaster.slug)}`,
-    productDetailUrl: itemContext
-      ? itemProductPath(
-          categoryPath,
-          itemContext.item.slug,
-          itemContext.sizeChosen ? itemContext.selected.variant_key : null
-        )
-      : `/${categoryPath}/${encodeURIComponent(matchedMaster.slug)}`,
-    leaderboardUrl: `/leaderboard?cat=${categoryPath}`,
+    compareUrl: `/compare?cat=${categoryPath}&slugs=${encodeURIComponent(matchedMaster.slug)}`,
+    productDetailUrl,
+    leaderboardUrl,
     // The pair's one canonical URL, sides sorted and mapped to Item slugs
     // when RATE_ITEM_MODEL is on (DOS/Rate#1367, #1765).
-    versusUrl:
-      !isOrganization && topRival
-        ? versusHref(matchedMaster.slug, topRival.slug, itemSlugBySlug)
-        : null,
-    topRivalName: !isOrganization ? topRival?.name || null : null,
+    versusUrl: topRival
+      ? versusHref(matchedMaster.slug, topRival.slug, itemSlugBySlug)
+      : null,
+    topRivalName: topRival?.name || null,
     leaderboardStandings,
     radarSignal,
-    ...(itemContext
-      ? {
-          item: toApiItem(itemContext.item),
-          selectedVariant: itemContext.sizeChosen
-            ? itemContext.selected.variant_key
-            : null,
-        }
-      : {}),
+    ...itemMeta,
   };
 }
 
