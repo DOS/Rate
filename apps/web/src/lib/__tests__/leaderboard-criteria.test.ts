@@ -979,11 +979,11 @@ assert.equal(
     assert.equal(formatLeaderboardShowdownDelta(4.8, 0, 1, locale), null);
     assert.equal(
       formatLeaderboardShowdownDelta(4.8, 4.5, 1, locale),
-      locale === 'cs' ? 'Δ ★ 0,3' : 'Δ ★ 0.3'
+      locale === 'cs' ? '+★ 0,3' : '+★ 0.3'
     );
     assert.equal(
       formatLeaderboardShowdownDelta(4.85, 4.7, 2, locale),
-      locale === 'cs' ? 'Δ ★ 0,15' : 'Δ ★ 0.15'
+      locale === 'cs' ? '+★ 0,15' : '+★ 0.15'
     );
 
     const lbHtml = renderToStaticMarkup(
@@ -1010,11 +1010,11 @@ assert.equal(
     );
     assert.doesNotMatch(
       lbHtml,
-      /Δ[\s\u00a0]*0[.,]0+\b/,
-      `${locale}: no Δ 0.0 / 0.00 on tied showdown`
+      /\+★[\s\u00a0]*0[.,]0+\b/,
+      `${locale}: no +★ 0.0 / 0.00 on tied showdown`
     );
     assert.ok(
-      lbHtml.includes(locale === 'cs' ? 'Δ ★ 0,4' : 'Δ ★ 0.4'),
+      lbHtml.includes(locale === 'cs' ? '+★ 0,4' : '+★ 0.4'),
       `${locale}: non-tied showdown keeps positive delta badge`
     );
 

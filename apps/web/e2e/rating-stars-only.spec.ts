@@ -59,6 +59,8 @@ for (const { name, path } of PAGES) {
 
     const text = await page.locator('body').innerText();
     expect(text).not.toMatch(TEN_POINT_TEXT);
+    // No Greek letter (a Δ gap loads the 19 KB Inter Greek font).
+    expect(text).not.toMatch(/[\u0370-\u03ff]/);
 
     // The stars' accessible names are what screen readers read.
     const labels = await page

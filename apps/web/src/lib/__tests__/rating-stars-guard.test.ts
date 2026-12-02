@@ -55,6 +55,12 @@ const CODE_RULES: ReadonlyArray<{ name: string; pattern: RegExp }> = [
     ),
   },
   {
+    // A Greek letter in a shown string (Δ): it alone makes a page download the
+    // Inter Greek font (19 KB). Write the gap as `+★ 0.3`.
+    name: 'a Greek letter in a string',
+    pattern: /['"`][^'"`\n]*[\u0370-\u03ff][^'"`\n]*['"`]/,
+  },
+  {
     name: 'an "out of 10" phrase',
     pattern: /\bout of 10\b/i,
   },
@@ -151,6 +157,7 @@ const brokenCode: ReadonlyArray<string> = [
   'delta: formatRatingValue(gap, locale, 2),',
   'delta: formatDecimal(battle.scoreDelta5, locale, 1),',
   'return `Δ ${formatDecimal(delta5, locale, scoreDigits)}`;',
+  'return `Δ ${formatStarsText(delta, locale)}`;',
   'const s = formatDecimal(customWinner.leadScore5, locale, 2);',
   "const t = 'Expert /10';",
   'return <small>Expert score /10</small>;',
@@ -199,7 +206,7 @@ const cleanCode: ReadonlyArray<string> = [
   '// stored as 6.2/10, shown as stars',
   'expert_rating_10: resolveExpertRating10(product),',
   "model: 'AC0650/10',",
-  'return `Δ ${formatStarsText(delta, locale, scoreDigits)}`;',
+  'return `+${formatStarsText(delta, locale, scoreDigits)}`;',
   'const key = formatDecimal(price, locale, 1);',
   "return t('versusAutoVerdict', { score: formatStarsText(s, locale) });",
   "chip: 'Apple M4 (9-core CPU / 10-core GPU)',",

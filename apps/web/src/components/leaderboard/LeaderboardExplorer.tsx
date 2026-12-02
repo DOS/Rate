@@ -343,7 +343,8 @@ export function formatLeaderboardShowdownDelta(
     scoreDigits
   );
   if (delta <= 0) return null;
-  return `Δ ${formatStarsText(delta, locale, scoreDigits)}`;
+  // No Greek letter: a Δ alone makes the page load the Inter Greek font.
+  return `+${formatStarsText(delta, locale, scoreDigits)}`;
 }
 
 export function sanitizeLeaderboardMarkdownCell(
