@@ -5242,7 +5242,9 @@ function collectOrderedTagHits(
   offset: number,
   ignoreNegated: boolean,
   blockedLabels?: ReadonlySet<string>,
-  negatedLabelsOut?: Set<string>
+  negatedLabelsOut?: Set<string>,
+  negationPrefixRe: RegExp = PLACE_NEGATION_PREFIX_RE,
+  negationWindow = 28
 ): void {
   if (!text) return;
   for (const [pattern, label] of rules) {
@@ -5261,8 +5263,8 @@ function collectOrderedTagHits(
     for (const m of text.matchAll(globalPattern)) {
       matchedAny = true;
       const start = m.index ?? 0;
-      const prefix = text.slice(Math.max(0, start - 28), start);
-      if (!PLACE_NEGATION_PREFIX_RE.test(prefix)) {
+      const prefix = text.slice(Math.max(0, start - negationWindow), start);
+      if (!negationPrefixRe.test(prefix)) {
         seen.add(label);
         hits.push({ index: offset + start, label });
         matchedNonNegated = true;
@@ -6763,13 +6765,26 @@ function extractOrderedPlaceTags(
   title: string,
   description: string,
   rules: ReadonlyArray<readonly [RegExp, string]>,
-  maxItems = 8
+  maxItems = 8,
+  negationPrefixRe: RegExp = PLACE_NEGATION_PREFIX_RE,
+  negationWindow = 28
 ): string | undefined {
   const hits: Array<{ index: number; label: string }> = [];
   const seen = new Set<string>();
   const negatedInTitle = new Set<string>();
 
-  collectOrderedTagHits(title, rules, seen, hits, 0, true, undefined, negatedInTitle);
+  collectOrderedTagHits(
+    title,
+    rules,
+    seen,
+    hits,
+    0,
+    true,
+    undefined,
+    negatedInTitle,
+    negationPrefixRe,
+    negationWindow
+  );
   collectOrderedTagHits(
     description,
     rules,
@@ -6777,7 +6792,10 @@ function extractOrderedPlaceTags(
     hits,
     MAX_PLACE_EXTRACTION_TITLE_LEN + 1,
     true,
-    negatedInTitle
+    negatedInTitle,
+    undefined,
+    negationPrefixRe,
+    negationWindow
   );
 
   if (hits.length === 0) return undefined;
@@ -7548,6 +7566,184 @@ export function extractPlaceCustomFields(
   const normalizedDesc = preparePlaceText(description, MAX_PLACE_EXTRACTION_DESC_LEN);
   if (!normalizedTitle && !normalizedDesc) return {};
   return extractor(normalizedTitle, normalizedDesc);
+}
+
+const BANK_BRANCH_NEGATION_PREFIX_RE =
+  /(?<![\p{L}\d])(?:kh[oô]ng(?:\s{1,2}(?:c[oó]|nh[aậ]n|m[oở](?:\s{1,2}c[uử]a)?|h[oỗ]\s{1,2}tr[oợ]|cung\s{1,2}c[aấ]p|tri[eể]n\s{1,2}khai|l[aà]m\s{1,2}vi[eệ]c))?|ch[uư]a(?:\s{1,2}(?:c[oó]|h[oỗ]\s{1,2}tr[oợ]|tri[eể]n\s{1,2}khai))?|t[aạ]m\s{1,2}ng[uư]ng|ng[uừ]ng|ng[uư]ng|h[eế]t|thi[eế]u|no|without)\s{1,2}(?:(?:d[iị]ch\s{1,2}v[uụ]|qu[aầ]y|khu\s{1,2}v[uự]c|m[aá]y|c[aâ]y)\s{1,2})?$/iu;
+
+const BANK_BRANCH_PRE_ATM_KIOSK_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?<!(?:tr[uự]c\s{1,2}thu[oộ]c|thu[oộ]c|g[aầ]n|c[aá]ch)\s{1,2})(?:h[oộ]i\s{1,2}s[oở](?:\s{1,2}ch[ií]nh)?|tr[uụ]\s{1,2}s[oở]\s{1,2}ch[ií]nh|headquarters|head\s{1,2}office)(?![\p{L}\d])/iu,
+    'headquarters',
+  ],
+  [
+    /(?<![\p{L}\d])(?<!(?:khu\s{1,2}v[uự]c|qu[aầ]y|d[iị]ch\s{1,2}v[uụ]|g[aầ]n|c[aá]ch)\s{1,2})(?:trung\s{1,2}t[aâ]m\s{1,2}kh[aá]ch\s{1,2}h[aà]ng\s{1,2}[uư]u\s{1,2}ti[eê]n|ph[oò]ng\s{1,2}giao\s{1,2}d[iị]ch\s{1,2}[uư]u\s{1,2}ti[eê]n|ph[oò]ng\s{1,2}kh[aá]ch\s{1,2}h[aà]ng\s{1,2}[uư]u\s{1,2}ti[eê]n|priority\s{1,2}(?:banking\s{1,2})?lounge|private\s{1,2}banking(?:\s{1,2}lounge)?|premier\s{1,2}(?:lounge|cent(?:re|er))|diamond\s{1,2}lounge|signature\s{1,2}lounge|vip\s{1,2}lounge)(?![\p{L}\d])/iu,
+    'priority_lounge',
+  ],
+  [
+    /(?<![\p{L}\d])(?<!(?:g[aầ]n|c[aá]ch|b[eê]n\s{1,2}c[aạ]nh)\s{1,2})(?:ph[oò]ng\s{1,2}giao\s{1,2}d[iị]ch|pgd|transaction\s{1,2}office|sub[\s-]{1,2}branch)(?![\p{L}\d])/iu,
+    'transaction_office',
+  ],
+  [
+    /(?<![\p{L}\d])(?<!(?:tr[uự]c\s{1,2}thu[oộ]c|thu[oộ]c|g[aầ]n|c[aá]ch)\s{1,2})(?:s[oở]\s{1,2}giao\s{1,2}d[iị]ch|chi\s{1,2}nh[aá]nh\s{1,2}(?:ch[ií]nh|trung\s{1,2}t[aâ]m|c[aấ]p\s{1,2}1)|main\s{1,2}branch|flagship\s{1,2}branch)(?![\p{L}\d])/iu,
+    'main_branch',
+  ],
+  [
+    /(?<![\p{L}\d])(?<!(?:tr[uự]c\s{1,2}thu[oộ]c|thu[oộ]c|g[aầ]n|c[aá]ch)\s{1,2})(?:chi\s{1,2}nh[aá]nh|(?<!sub[\s-])branch)(?![\p{L}\d])/iu,
+    'branch',
+  ],
+];
+
+const BANK_BRANCH_ATM_KIOSK_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?<!(?:c[oó]|trang\s{1,2}b[iị]|k[eè]m|g[aầ]n|c[aá]ch|[đd][aặ]t|ngay|\d{1,2})\s{1,2})(?:livebank|autobank|atm\s{1,2}kiosk|kiosk\s{1,2}atm|bu[oồ]ng\s{1,2}atm|tr[aạ]m\s{1,2}atm|[đd]i[eể]m\s{1,2}atm|c[aâ]y\s{1,2}atm|ng[aâ]n\s{1,2}h[aà]ng\s{1,2}t[uự]\s{1,2}[đd][oộ]ng|atm\s{1,2}t[uự]\s{1,2}[đd][oộ]ng|self[\s-]{1,2}service\s{1,2}kiosk)(?![\p{L}\d])/iu,
+    'atm_kiosk',
+  ],
+];
+
+const BANK_BRANCH_UPPERCASE_CN_RE =
+  /(?<![\p{L}\d])CN\.?(?=\s{1,2}(?:[-/]\s{0,2})?(?:\p{Lu}|[0-9]|qu[aậ]n|huy[eệ]n|th[aà]nh\s{1,2}ph[oố]|tp\b))/gu;
+const BANK_BRANCH_CN_GUARD_PREFIX_RE =
+  /(?:T[2-7]|th[uứ]\s{1,2}[2-7]|ch[uủ]\s{1,2}nh[aậ]t|ngh[iỉ]|[đd][eế]n|t[oớ]i|t[uừ]|v[aà]|c[aả]|m[oở]\s{1,2}c[uử]a|tr[uự]c\s{1,2}thu[oộ]c|thu[oộ]c|g[aầ]n|c[aá]ch)\s{0,2}(?:[-,/&]\s{0,2})?$/iu;
+
+function matchBankBranchTypeInText(text: string): string | undefined {
+  if (!text) return undefined;
+  const direct = matchFirstRule(text, BANK_BRANCH_PRE_ATM_KIOSK_RULES);
+  if (direct) return direct;
+  for (const match of text.matchAll(BANK_BRANCH_UPPERCASE_CN_RE)) {
+    const start = match.index ?? 0;
+    const prefix = text.slice(Math.max(0, start - 24), start);
+    if (!BANK_BRANCH_CN_GUARD_PREFIX_RE.test(prefix)) {
+      return 'branch';
+    }
+  }
+  return matchFirstRule(text, BANK_BRANCH_ATM_KIOSK_RULES);
+}
+
+const BANK_BRANCH_SERVICE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:(?:m[aá]y|c[aâ]y|tr[aạ]m|[đd]i[eể]m|bu[oồ]ng)\s{1,2})?atm(?![\p{L}\d])/iu,
+    'atm',
+  ],
+  [
+    /(?<![\p{L}\d])(?:(?:m[aá]y|c[aâ]y)\s{1,2}(?:n[oộ]p|g[uử]i)\s{1,2}ti[eề]n(?:\s{1,2}t[uự]\s{1,2}[đd][oộ]ng)?\s{1,2}cdm|(?:m[aá]y|c[aâ]y)\s{1,2}(?:n[oộ]p|g[uử]i)\s{1,2}ti[eề]n(?:\s{1,2}t[uự]\s{1,2}[đd][oộ]ng)?|cdm(?:\s{1,2}(?:n[oộ]p|g[uử]i)\s{1,2}ti[eề]n)?|cash\s{1,2}deposit\s{1,2}machine|m[aá]y\s{1,2}crm(?:\s{1,2}n[oộ]p\s{1,2}r[uú]t)?)(?![\p{L}\d])/iu,
+    'cdm',
+  ],
+  [
+    /(?<![\p{L}\d])(?:qu[aầ]y\s{1,2}giao\s{1,2}d[iị]ch|giao\s{1,2}d[iị]ch\s{1,2}t[aạ]i\s{1,2}qu[aầ]y|giao\s{1,2}d[iị]ch\s{1,2}vi[eê]n|n[oộ]p\s{1,2}r[uú]t\s{1,2}t[aạ]i\s{1,2}qu[aầ]y|teller(?:\s{1,2}(?:counter|service))?|counter\s{1,2}service|over[\s-]{1,2}the[\s-]{1,2}counter)(?![\p{L}\d])/iu,
+    'teller',
+  ],
+  [
+    /(?<![\p{L}\d])(?:(?:[đd][oổ]i|mua\s{1,2}b[aá]n|thu\s{1,2}[đd][oổ]i|giao\s{1,2}d[iị]ch|chuy[eể]n\s{1,2}ti[eề]n)\s{1,2}ngo[aạ]i\s{1,2}t[eệ]|ngo[aạ]i\s{1,2}h[oố]i|foreign\s{1,2}exchange|currency\s{1,2}exchange|fx\s{1,2}desk|forex)(?![\p{L}\d])/iu,
+    'foreign_exchange',
+  ],
+  [
+    /(?<![\p{L}\d])(?:(?:thu[eê]|g[uử]i)\s{1,2})?(?:t[uủ]\s{1,2})?k[eé]t\s{1,2}s[aắ]t(?:\s{1,2}an\s{1,2}to[aà]n)?|(?<![\p{L}\d])(?:safe|safety)\s{1,2}deposit(?:\s{1,2}box(?:es)?)?(?![\p{L}\d])/iu,
+    'safe_deposit',
+  ],
+  [
+    /(?<![\p{L}\d])(?:qu[aả]n\s{1,2}l[yý]\s{1,2}(?:gia\s{1,2}s[aả]n|t[aà]i\s{1,2}s[aả]n)|t[uư]\s{1,2}v[aấ]n\s{1,2}[đd][aầ]u\s{1,2}t[uư]|kh[aá]ch\s{1,2}h[aà]ng\s{1,2}[uư]u\s{1,2}ti[eê]n|wealth\s{1,2}management|private\s{1,2}banking|priority\s{1,2}banking)(?![\p{L}\d])/iu,
+    'wealth_management',
+  ],
+  [
+    /(?<![\p{L}\d])(?:kh[aá]ch\s{1,2}h[aà]ng\s{1,2}doanh\s{1,2}nghi[eệ]p|khdn|d[iị]ch\s{1,2}v[uụ]\s{1,2}doanh\s{1,2}nghi[eệ]p|t[aà]i\s{1,2}ch[ií]nh\s{1,2}doanh\s{1,2}nghi[eệ]p|business\s{1,2}banking|corporate\s{1,2}banking|sme\s{1,2}banking)(?![\p{L}\d])/iu,
+    'business_banking',
+  ],
+  [
+    /(?<![\p{L}\d])(?:(?:cho\s{1,2})?vay\s{1,2}(?:mua\s{1,2}nh[aà]|b[aấ]t\s{1,2}[đd][oộ]ng\s{1,2}s[aả]n|th[eế]\s{1,2}ch[aấ]p|nh[aà]\s{1,2}[oở])|t[uư]\s{1,2}v[aấ]n\s{1,2}vay\s{1,2}v[oố]n|mortgage(?:\s{1,2}(?:loan|advisory|desk))?|home\s{1,2}loan)(?![\p{L}\d])/iu,
+    'mortgage',
+  ],
+];
+
+const BANK_BRANCH_ATM_24_7_NEGATED_RE =
+  /(?<![\p{L}\d])(?:(?:kh[oô]ng(?:\s{1,2}c[oó])?|ch[uư]a(?:\s{1,2}c[oó])?|no|without)\s{1,2}(?:(?:m[aá]y|c[aâ]y|tr[aạ]m|[đd]i[eể]m|bu[oồ]ng)\s{1,2})?atm(?:\s{1,2}(?:24\s{0,1}\/\s{0,1}7|24\s{0,1}\/\s{0,1}24|24\s{0,1}h|24\s{1,2}gi[oờ]))?|(?:kh[oô]ng(?:\s{1,2}c[oó])?|ch[uư]a(?:\s{1,2}c[oó])?|no|without)\s{1,2}(?:24\s{0,1}\/\s{0,1}7|24\s{0,1}h)\s{1,2}atm|atm\s{1,2}(?:kh[oô]ng\s{1,2}(?:ho[aạ]t\s{1,2}[đd][oộ]ng|m[oở](?:\s{1,2}c[uử]a)?|ch[aạ]y)\s{1,2}(?:24\s{0,1}\/\s{0,1}7|24\s{0,1}\/\s{0,1}24|24\s{0,1}h|24\s{1,2}gi[oờ])|ch[iỉ]\s{1,2}(?:ho[aạ]t\s{1,2}[đd][oộ]ng|m[oở])\s{1,2}gi[oờ]\s{1,2}h[aà]nh\s{1,2}ch[ií]nh))(?![\p{L}\d])/iu;
+const BANK_BRANCH_ATM_24_7_POSITIVE_RE =
+  /(?<![\p{L}\d])(?:atm\s{1,2}(?:(?:ho[aạ]t\s{1,2}[đd][oộ]ng|m[oở](?:\s{1,2}c[uử]a)?|ph[uụ]c\s{1,2}v[uụ])\s{1,2})?(?:24\s{0,1}\/\s{0,1}7|24\s{0,1}\/\s{0,1}24|24\s{0,1}h(?:ours?)?|24\s{1,2}gi[oờ])|(?:24\s{0,1}\/\s{0,1}7|24\s{0,1}\/\s{0,1}24|24\s{0,1}h)\s{1,2}atm)(?![\p{L}\d])/iu;
+
+const BANK_BRANCH_CDM_NEGATED_RE =
+  /(?<![\p{L}\d])(?:kh[oô]ng(?:\s{1,2}c[oó])?|ch[uư]a(?:\s{1,2}c[oó])?|t[aạ]m\s{1,2}ng[uư]ng|ng[uừ]ng|thi[eế]u|no|without)\s{1,2}(?:(?:m[aá]y|c[aâ]y)\s{1,2})?(?:(?:n[oộ]p|g[uử]i)\s{1,2}ti[eề]n(?:\s{1,2}t[uự]\s{1,2}[đd][oộ]ng)?(?:\s{1,2}cdm)?|cdm|cash\s{1,2}deposit\s{1,2}machine)(?![\p{L}\d])/iu;
+const BANK_BRANCH_CDM_POSITIVE_RE =
+  /(?<![\p{L}\d])(?:(?:m[aá]y|c[aâ]y)\s{1,2}(?:n[oộ]p|g[uử]i)\s{1,2}ti[eề]n(?:\s{1,2}t[uự]\s{1,2}[đd][oộ]ng)?(?:\s{1,2}cdm)?|cdm(?:\s{1,2}(?:n[oộ]p|g[uử]i)\s{1,2}ti[eề]n)?|cash\s{1,2}deposit\s{1,2}machine|m[aá]y\s{1,2}crm(?:\s{1,2}n[oộ]p\s{1,2}r[uú]t)?)(?![\p{L}\d])/iu;
+
+const BANK_BRANCH_OPEN_SATURDAY_NEGATED_RE =
+  /(?<![\p{L}\d])(?:(?:kh[oô]ng(?:\s{1,2}(?:l[aà]m\s{1,2}vi[eệ]c|m[oở](?:\s{1,2}c[uử]a)?|giao\s{1,2}d[iị]ch|ph[uụ]c\s{1,2}v[uụ]))?|ngh[iỉ]|[đd][oó]ng\s{1,2}c[uử]a)\s{1,2}(?:v[aà]o\s{1,2})?(?:s[aá]ng\s{1,2}|ng[aà]y\s{1,2})?(?:th[uứ]\s{1,2}(?:7|b[aả]y)|t7)(?!\s{0,1}\/\s{0,1}\d)|(?:th[uứ]\s{1,2}(?:7|b[aả]y)|t7)(?!\s{0,1}\/\s{0,1}\d)\s{0,2}[:=-]?\s{0,2}(?:ngh[iỉ]|[đd][oó]ng\s{1,2}c[uử]a|kh[oô]ng\s{1,2}(?:l[aà]m\s{1,2}vi[eệ]c|m[oở](?:\s{1,2}c[uử]a)?|giao\s{1,2}d[iị]ch))|closed\s{1,2}(?:on\s{1,2})?saturdays?|no\s{1,2}saturday\s{1,2}(?:hours|service)|(?:ch[iỉ]\s{1,2})?(?:l[aà]m\s{1,2}vi[eệ]c|m[oở]\s{1,2}c[uử]a|giao\s{1,2}d[iị]ch)\s{1,2}(?:t[uừ]\s{1,2})?(?:th[uứ]\s{1,2}(?:2|hai)|t2)\s{0,2}(?:-|đ[eế]n|t[oớ]i)\s{0,2}(?:th[uứ]\s{1,2}(?:6|s[aá]u)|t6)(?!\s{0,2}(?:,|v[aà]|\+)\s{0,2}(?:s[aá]ng\s{1,2})?(?:th[uứ]\s{1,2}(?:7|b[aả]y)|t7))|mon(?:day)?\s{0,2}(?:-|to|through)\s{0,2}fri(?:day)?\s{1,2}only)(?![\p{L}\d])/iu;
+const BANK_BRANCH_OPEN_SATURDAY_POSITIVE_RE =
+  /(?<![\p{L}\d])(?<!(?:hotline|cskh|t[oổ]ng\s{1,2}[đd][aà]i|call\s{1,2}center|h[oỗ]\s{1,2}tr[oợ])\s{1,2})(?:(?:c[oó]\s{1,2})?(?:l[aà]m\s{1,2}vi[eệ]c|m[oở](?:\s{1,2}c[uử]a)?|giao\s{1,2}d[iị]ch|ph[uụ]c\s{1,2}v[uụ])(?:\s{1,2}(?:v[aà]o|c[aả]|s[aá]ng|ng[aà]y)){0,2}\s{1,2}(?:th[uứ]\s{1,2}(?:7|b[aả]y)|t7)(?!\s{0,1}\/\s{0,1}\d)|(?:c[aả]|s[aá]ng)\s{1,2}(?:th[uứ]\s{1,2}(?:7|b[aả]y)|t7)(?!\s{0,1}\/\s{0,1}\d)(?=\s{0,2}(?:[:=-]|t[uừ]\s{1,2}\d|\d{1,2}[:h]|m[oở]|l[aà]m|giao|[,.;]|$))|(?<!(?:hotline|cskh|t[oổ]ng\s{1,2}[đd][aà]i|call\s{1,2}center|h[oỗ]\s{1,2}tr[oợ])\s{1,2})(?:th[uứ]\s{1,2}(?:2|hai)|t2)\s{0,2}(?:-|đ[eế]n|t[oớ]i)\s{0,2}(?:th[uứ]\s{1,2}(?:7|b[aả]y)|t7|ch[uủ]\s{1,2}nh[aậ]t|cn)(?!\s{0,1}\/\s{0,1}\d)|open\s{1,2}(?:on\s{1,2})?saturdays?|saturday\s{1,2}(?:hours|service|banking)|mon(?:day)?\s{0,2}(?:-|to|through)\s{0,2}(?:sat(?:urday)?|sun(?:day)?))(?![\p{L}\d])/iu;
+
+const BANK_BRANCH_PARKING_NEGATED_RE =
+  /(?<![\p{L}\d])(?:kh[oô]ng(?:\s{1,2}c[oó])?|ch[uư]a(?:\s{1,2}c[oó])?|h[eế]t|thi[eế]u|no|without)\s{1,2}(?:(?:ch[oỗ]|b[aã]i|h[aầ]m|n[oơ]i|khu\s{1,2}v[uự]c)\s{1,2}(?:[đd][aậo][uũ]|g[uử]i|gi[uữ])\s{1,2}xe(?:\s{1,2}(?:[oô]\s{1,2}t[oô]|xe\s{1,2}m[aá]y))?|b[aã]i\s{1,2}xe|car\s{1,2}parking|parking(?:\s{1,2}(?:lot|space))?)(?![\p{L}\d])/iu;
+const BANK_BRANCH_PARKING_POSITIVE_RE =
+  /(?<![\p{L}\d])(?:(?:ch[oỗ]|b[aã]i|h[aầ]m|khu\s{1,2}v[uự]c)\s{1,2}(?:[đd][aậo][uũ]|g[uử]i|gi[uữ])\s{1,2}xe(?:\s{1,2}(?:[oô]\s{1,2}t[oô]|xe\s{1,2}m[aá]y))?|b[aã]i\s{1,2}xe|h[aầ]m\s{1,2}g[uử]i\s{1,2}xe|(?:free|car|customer)\s{1,2}parking(?:\s{1,2}(?:available|lot|space))?|parking(?:\s{1,2}(?:available|lot|space))?)(?![\p{L}\d])/iu;
+
+/**
+ * Extracts deterministic, ReDoS-safe title/description `custom_fields` for
+ * `BANK_BRANCH_PLACE_CATEGORY_SLUGS` (`bank-branches`).
+ *
+ * Extracts only explicit factual evidence (`branch_type`, `services`, `atm_24_7`,
+ * `cdm_deposit`, `open_saturday`, `has_parking`). Never fabricates SBV licenses,
+ * SWIFT/BIC codes, transaction limits, security grades, or wait-time claims.
+ */
+export function extractBankBranchCustomFields(
+  categorySlug: string,
+  title: string,
+  description?: string
+): Record<string, string | number | boolean> {
+  if (typeof title !== 'string' || typeof categorySlug !== 'string') return {};
+  if (!BANK_BRANCH_PLACE_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug)) return {};
+
+  const normalizedTitle = preparePlaceText(title, MAX_PLACE_EXTRACTION_TITLE_LEN);
+  const normalizedDesc = preparePlaceText(description, MAX_PLACE_EXTRACTION_DESC_LEN);
+  if (!normalizedTitle && !normalizedDesc) return {};
+
+  const fields: ServiceCustomFields = {};
+
+  const branchType =
+    matchBankBranchTypeInText(normalizedTitle) ?? matchBankBranchTypeInText(normalizedDesc);
+  if (branchType) fields.branch_type = branchType;
+
+  const services = extractOrderedPlaceTags(
+    normalizedTitle,
+    normalizedDesc,
+    BANK_BRANCH_SERVICE_RULES,
+    8,
+    BANK_BRANCH_NEGATION_PREFIX_RE,
+    40
+  );
+  if (services) fields.services = services;
+
+  const atm247 = extractPlaceFlag(
+    normalizedTitle,
+    normalizedDesc,
+    BANK_BRANCH_ATM_24_7_NEGATED_RE,
+    BANK_BRANCH_ATM_24_7_POSITIVE_RE
+  );
+  if (atm247 !== undefined) fields.atm_24_7 = atm247;
+
+  const cdmDeposit = extractPlaceFlag(
+    normalizedTitle,
+    normalizedDesc,
+    BANK_BRANCH_CDM_NEGATED_RE,
+    BANK_BRANCH_CDM_POSITIVE_RE
+  );
+  if (cdmDeposit !== undefined) fields.cdm_deposit = cdmDeposit;
+
+  const openSaturday = extractPlaceFlag(
+    normalizedTitle,
+    normalizedDesc,
+    BANK_BRANCH_OPEN_SATURDAY_NEGATED_RE,
+    BANK_BRANCH_OPEN_SATURDAY_POSITIVE_RE
+  );
+  if (openSaturday !== undefined) fields.open_saturday = openSaturday;
+
+  const hasParking = extractPlaceFlag(
+    normalizedTitle,
+    normalizedDesc,
+    BANK_BRANCH_PARKING_NEGATED_RE,
+    BANK_BRANCH_PARKING_POSITIVE_RE
+  );
+  if (hasParking !== undefined) fields.has_parking = hasParking;
+
+  return fields;
 }
 
 export class ProductNormalizer {
@@ -9822,6 +10018,7 @@ export class ProductNormalizer {
     const isWaveE4OrE5Place =
       WAVE_E4_PLACE_CATEGORY_SLUGS.has(categorySlug) ||
       WAVE_E5_PLACE_CATEGORY_SLUGS.has(categorySlug);
+    const isBankBranchPlace = BANK_BRANCH_PLACE_CATEGORY_SLUGS.has(categorySlug);
     const extractedWaveE1CustomFields = isWaveE1
       ? extractWaveE1CustomFields(categorySlug, title, screenSize)
       : undefined;
@@ -9841,6 +10038,9 @@ export class ProductNormalizer {
     const extractedPlaceCustomFields = isWaveE4OrE5Place
       ? extractPlaceCustomFields(categorySlug, title, sanitizedDescription)
       : undefined;
+    const extractedBankBranchCustomFields = isBankBranchPlace
+      ? extractBankBranchCustomFields(categorySlug, title, sanitizedDescription)
+      : undefined;
     const extractedTitleCustomFields =
       extractedWaveE1CustomFields ??
       (extractedServiceCustomFields && Object.keys(extractedServiceCustomFields).length > 0
@@ -9858,6 +10058,9 @@ export class ProductNormalizer {
         : undefined) ??
       (extractedPlaceCustomFields && Object.keys(extractedPlaceCustomFields).length > 0
         ? extractedPlaceCustomFields
+        : undefined) ??
+      (extractedBankBranchCustomFields && Object.keys(extractedBankBranchCustomFields).length > 0
+        ? extractedBankBranchCustomFields
         : undefined);
     // Deterministic per-category facts the crawler extracted travel in
     // `metadata.custom_fields`; they are stored with the specs so a new master gets

@@ -15,6 +15,10 @@ import {
   orderCustomFieldKeys,
 } from '../custom-fields-display';
 import { NBSP } from '../locale-format';
+import {
+  ALL_CANONICAL_CATEGORY_SLUGS,
+  CORE_TECH_CATEGORY_SLUGS,
+} from '../rate-domain-core';
 import { compareRowIsShown } from '../product-spec-rows';
 import { getSpecUiDictionary, specSectionBadge } from '../spec-localizer';
 import {
@@ -60,8 +64,20 @@ async function main() {
     '🧪 Category custom_fields display & compare suite (#1980, #2333)'
   );
 
-  // 1. Dictionary completeness: 29 categories, canonical keys match metadata 1:1, zero em/en-dashes.
-  assert.equal(Object.keys(CATEGORY_CUSTOM_FIELD_ORDER).length, 29);
+  // 1. Dictionary completeness: all non-core-tech canonical categories (29/29), canonical keys match metadata 1:1, zero em/en-dashes.
+  const coreTechSet = new Set<string>(CORE_TECH_CATEGORY_SLUGS);
+  const nonCoreTechCanonical = ALL_CANONICAL_CATEGORY_SLUGS.filter(
+    (slug) => !coreTechSet.has(slug)
+  );
+  assert.deepEqual(
+    [...ALL_29_CATEGORIES].sort(),
+    [...nonCoreTechCanonical].sort(),
+    'ALL_29_CATEGORIES must cover 100% of non-core-tech canonical categories'
+  );
+  assert.equal(
+    Object.keys(CATEGORY_CUSTOM_FIELD_ORDER).length,
+    nonCoreTechCanonical.length
+  );
   const allCanonicalKeys = new Set<string>();
   for (const slug of ALL_29_CATEGORIES) {
     const keys = CATEGORY_CUSTOM_FIELD_ORDER[slug];
@@ -77,7 +93,7 @@ async function main() {
       );
     }
   }
-  assert.ok(allCanonicalKeys.size >= 108);
+  assert.ok(allCanonicalKeys.size >= 111);
   assert.equal(
     Object.keys(CUSTOM_FIELD_METADATA).length,
     allCanonicalKeys.size
@@ -1637,6 +1653,147 @@ async function main() {
   assert.equal(starRow.higherIsBetter, true);
   assert.equal(starRow.renderValue(hotelA), `5${NBSP}hvězdiček`);
   assert.equal(starRow.renderValue(hotelB), `4${NBSP}hvězdičky`);
+
+  // 15. Wave O bank-branches display parity across vi/en/cs (#2356).
+  for (const branchType of [
+    'headquarters',
+    'main_branch',
+    'branch',
+    'transaction_office',
+    'atm_kiosk',
+    'priority_lounge',
+  ] as const) {
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const row = buildCustomFieldDisplayRows(
+        { branch_type: branchType },
+        'bank-branches',
+        locale
+      )[0];
+      assert.ok(
+        row && row.value !== branchType && row.lang === undefined,
+        `bank-branches branch_type=${branchType} (${locale}) must be localized`
+      );
+    }
+  }
+
+  for (const service of [
+    'atm',
+    'cdm',
+    'teller',
+    'foreign_exchange',
+    'safe_deposit',
+    'wealth_management',
+    'business_banking',
+    'mortgage',
+  ] as const) {
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const row = buildCustomFieldDisplayRows(
+        { services: service },
+        'bank-branches',
+        locale
+      )[0];
+      assert.ok(
+        row && row.value !== service && row.lang === undefined,
+        `bank-branches service=${service} (${locale}) must be localized`
+      );
+    }
+  }
+
+  const branchVi = buildCustomFieldDisplayRows(
+    {
+      has_parking: true,
+      open_saturday: false,
+      cdm_deposit: true,
+      atm_24_7: true,
+      services:
+        'atm, cdm, teller, foreign_exchange, safe_deposit, wealth_management, business_banking, mortgage',
+      branch_type: 'priority_lounge',
+    },
+    'bank-branches',
+    'vi'
+  );
+  assert.deepEqual(
+    branchVi.map((r) => r.key),
+    [
+      'branch_type',
+      'services',
+      'atm_24_7',
+      'cdm_deposit',
+      'open_saturday',
+      'has_parking',
+    ]
+  );
+  assert.equal(branchVi[0]?.value, 'Trung tâm khách hàng ưu tiên');
+  assert.equal(
+    branchVi[1]?.value,
+    'Rút tiền ATM, Nộp tiền tự động CDM, Giao dịch tại quầy, Thu đổi ngoại tệ, Thuê két sắt an toàn, Quản lý tài sản & ưu tiên, Khách hàng doanh nghiệp, Vay mua nhà & thế chấp'
+  );
+  assert.equal(branchVi[1]?.lang, undefined);
+  assert.equal(branchVi[2]?.value, 'Có ATM 24/7');
+  assert.equal(branchVi[3]?.value, 'Có máy nộp tiền CDM');
+  assert.equal(branchVi[4]?.value, 'Không');
+  assert.equal(branchVi[5]?.value, 'Có');
+
+  const branchEn = buildCustomFieldDisplayRows(
+    {
+      branch_type: 'atm_kiosk',
+      services: ['atm', 'cdm'],
+      atm_24_7: true,
+      cdm_deposit: false,
+      open_saturday: true,
+      has_parking: false,
+    },
+    'bank-branches',
+    'en'
+  );
+  assert.equal(branchEn[0]?.value, 'ATM / Self-service kiosk');
+  assert.equal(branchEn[1]?.value, 'ATM, Cash deposit (CDM)');
+  assert.equal(branchEn[2]?.value, '24/7 ATM available');
+  assert.equal(branchEn[3]?.value, 'No CDM machine');
+  assert.equal(branchEn[4]?.value, 'Yes');
+  assert.equal(branchEn[5]?.value, 'No');
+
+  const branchCs = buildCustomFieldDisplayRows(
+    {
+      branch_type: 'main_branch',
+      services: 'teller, foreign_exchange',
+      has_atm_24_7: true,
+      has_cdm: false,
+      open_saturday: true,
+      has_parking: true,
+    },
+    'bank-branches',
+    'cs'
+  );
+  assert.deepEqual(
+    branchCs.map((r) => r.key),
+    [
+      'branch_type',
+      'services',
+      'has_atm_24_7',
+      'has_cdm',
+      'open_saturday',
+      'has_parking',
+    ]
+  );
+  assert.equal(branchCs[0]?.value, 'Hlavní pobočka');
+  assert.equal(branchCs[1]?.value, 'Přepážka, Směnárna / Devizy');
+  assert.equal(branchCs[2]?.value, 'Bankomat 24/7 k dispozici');
+  assert.equal(branchCs[3]?.value, 'Bez vkladomatu CDM');
+  assert.equal(branchCs[4]?.value, 'Ano');
+  assert.equal(branchCs[5]?.value, 'Ano');
+  assert.equal(
+    customFieldsGroupHeading('vi', 'bank-branches'),
+    'Thông tin điểm giao dịch'
+  );
+  assert.equal(
+    customFieldsGroupHeading('en', 'bank-branches'),
+    'Branch details'
+  );
+  assert.equal(
+    customFieldsGroupHeading('cs', 'bank-branches'),
+    'Parametry pobočky'
+  );
 
   console.warn('✅ Category custom_fields display & compare suite passed');
 }
