@@ -168,12 +168,14 @@ for (const colorScheme of ['light', 'dark'] as const) {
       }, JSON.stringify(trayItems));
       await page.goto('/deals');
       const tray = page
-        .locator('div.position-fixed.bottom-0 :is([data-slot="card"], .card)')
+        .locator(
+          ':is(div.position-fixed.bottom-0, [data-testid="compare-tray-bar"]) :is([data-slot="card"], .card)'
+        )
         .first();
       await expect(tray.locator('#rate-compare-tray-items')).toBeVisible();
       await settled(page);
       const measures = await contrastOf(
-        tray.locator(':is(button, a, .fw-bold)')
+        tray.locator(':is(button, a, .fw-bold, .font-bold)')
       );
       // Title, collapse, clear, compare and one remove button per item.
       expect(measures.length).toBeGreaterThanOrEqual(5);
