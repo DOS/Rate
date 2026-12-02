@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { CustomFieldsSchema } from '@repo/shared-data';
 import {
   ProductNormalizer,
   detectApplianceBrand,
   detectCategorySlug,
+  extractServiceCustomFields,
   sanitizeWaveE3StructuredBrand,
 } from '../product-normalizer.js';
 import { ShopeeIngestionPipeline, normalizeScrapedProductPrices } from '../shopee-to-supabase.js';
@@ -1770,4 +1772,152 @@ test('DOS/Rate#1953 Round 1 review: guards core-tech/Wave E2 brand hijacks, VN p
     assert.equal(out.brand, tc.brand, tc.title);
     assert.equal(out.model_key, tc.modelKey, tc.title);
   }
+});
+
+test('extractServiceCustomFields extracts bank-savings and internet-telecom custom_fields with caller precedence and schema compliance', () => {
+  const normalizer = new ProductNormalizer();
+
+  // Bank savings: Vietnamese + English titles, tenors, interest rates, online vs counter, NFD parity.
+  const bankCases: Array<[string, Record<string, string | number | boolean>]> = [
+    [
+      'Vietcombank Tiền gửi tiết kiệm trực tuyến 12 tháng lãi suất 5.8%/năm',
+      {
+        tenor_months: 12,
+        tenor_label: '12 tháng',
+        interest_rate_pct: 5.8,
+        account_type: 'online',
+      },
+    ],
+    [
+      'BIDV Tiết kiệm tại quầy 6 tháng 5,6%',
+      {
+        tenor_months: 6,
+        tenor_label: '6 tháng',
+        interest_rate_pct: 5.6,
+        account_type: 'counter',
+      },
+    ],
+    [
+      'Techcombank 12M Online Savings interest rate 5.4% p.a.',
+      {
+        tenor_months: 12,
+        tenor_label: '12 tháng',
+        interest_rate_pct: 5.4,
+        account_type: 'online',
+      },
+    ],
+    [
+      'ACB Tiết kiệm 1 năm tại quầy',
+      {
+        tenor_months: 12,
+        tenor_label: '12 tháng',
+        account_type: 'counter',
+      },
+    ],
+    [
+      'VPBank Tiết kiệm Không kỳ hạn online 0.5%',
+      {
+        tenor_label: 'Không kỳ hạn',
+        interest_rate_pct: 0.5,
+        account_type: 'online',
+      },
+    ],
+  ];
+  for (const [title, expected] of bankCases) {
+    assert.deepEqual(extractServiceCustomFields('bank-savings', title), expected, title);
+    assert.deepEqual(
+      extractServiceCustomFields('bank-savings', title.normalize('NFD')),
+      expected,
+      `${title} (NFD)`
+    );
+    assert.equal(CustomFieldsSchema.safeParse(expected).success, true, title);
+  }
+
+  // Ambiguous online+counter or out-of-range interest rate (>30%) / 100M deposit amount guards.
+  assert.deepEqual(
+    extractServiceCustomFields(
+      'bank-savings',
+      'Tiết kiệm tại quầy và online 3 tháng lãi suất 45% gửi từ 10M'
+    ),
+    {
+      tenor_months: 3,
+      tenor_label: '3 tháng',
+    }
+  );
+
+  // Internet & telecom: speeds, data quotas, billing durations (ignoring promo bonus months).
+  const telecomCases: Array<[string, Record<string, string | number | boolean>]> = [
+    ['VNPT Gói cước Home Net 3 250Mbps 6 tháng', { speed: '250 Mbps', duration: '6 tháng' }],
+    [
+      'FPT Telecom Internet Giga 1Gbps 12 tháng tặng 1 tháng',
+      { speed: '1 Gbps', duration: '12 tháng' },
+    ],
+    ['Viettel Gói cước V120B 2GB/ngày 30 ngày', { data_quota: '2GB/ngày', duration: '30 ngày' }],
+    ['MobiFone Gói cước Data 30GB/tháng 12M', { data_quota: '30GB/tháng', duration: '12 tháng' }],
+    ['Gói cước Unlimited Data 500Mbps', { speed: '500 Mbps', data_quota: 'unlimited' }],
+  ];
+  for (const [title, expected] of telecomCases) {
+    assert.deepEqual(extractServiceCustomFields('internet-telecom', title), expected, title);
+    assert.equal(CustomFieldsSchema.safeParse(expected).success, true, title);
+  }
+
+  // Non-service category returns empty object.
+  assert.deepEqual(extractServiceCustomFields('smartphones', 'iPhone 16 Pro Max 256GB 5G'), {});
+
+  // Integration precedence: explicit metadata.custom_fields always win, while missing/blank keys populate.
+  const bankMerged = normalizer.normalize(
+    baseProduct({
+      platform: 'vietcombank',
+      entityType: 'service',
+      categorySlug: 'bank-savings',
+      url: 'https://www.vietcombank.com.vn/rates',
+      title: 'Vietcombank Tiền gửi tiết kiệm trực tuyến 12 tháng lãi suất 5.8%/năm',
+      priceMin: 5.8,
+      priceMax: 5.8,
+      currency: 'PCT',
+      metadata: {
+        custom_fields: {
+          interest_rate_pct: 6.1,
+          tenor_label: '   ',
+          product_line: 'Phát Lộc Online',
+        },
+      },
+    })
+  );
+  assert.deepEqual(bankMerged.specifications.custom_fields, {
+    interest_rate_pct: 6.1,
+    product_line: 'Phát Lộc Online',
+    tenor_label: '12 tháng',
+    tenor_months: 12,
+    account_type: 'online',
+  });
+  assert.equal(CustomFieldsSchema.safeParse(bankMerged.specifications.custom_fields).success, true);
+
+  const telecomMerged = normalizer.normalize(
+    baseProduct({
+      platform: 'vnpt',
+      entityType: 'service',
+      categorySlug: 'internet-telecom',
+      url: 'https://vnpt.com.vn/goi-cuoc',
+      title: 'VNPT Home Net 3 300Mbps 12 tháng',
+      priceMin: 240_000,
+      priceMax: 240_000,
+      currency: 'VND',
+      metadata: {
+        custom_fields: {
+          speed: '500 Mbps',
+          package_kind: 'fiber',
+        },
+      },
+    })
+  );
+  assert.deepEqual(telecomMerged.specifications.custom_fields, {
+    speed: '500 Mbps',
+    package_kind: 'fiber',
+    duration: '12 tháng',
+  });
+  assert.equal(
+    CustomFieldsSchema.safeParse(telecomMerged.specifications.custom_fields).success,
+    true
+  );
 });

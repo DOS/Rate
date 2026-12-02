@@ -158,6 +158,7 @@ import {
   sanitizeCurrencyPriceValue,
   toFormatLocale,
 } from '@/lib/locale-format';
+import { formatPlaceBrandLabel } from '@/lib/place-details';
 import {
   displayedScore5,
   formatRatingValue,
@@ -3905,7 +3906,10 @@ export default function CompareWorkspace({
                                   </div>
                                   <div className="d-flex align-items-center mt-1 flex-wrap gap-2">
                                     <span className="rate-spec-pill">
-                                      {item.brand}
+                                      {formatPlaceBrandLabel(
+                                        item.brand,
+                                        locale
+                                      )}
                                     </span>
                                     <StarRating
                                       value={rating}
@@ -4671,11 +4675,15 @@ export default function CompareWorkspace({
                                 }}
                               />
                             ) : (
-                              <div className="text-muted small">{p.brand}</div>
+                              <div className="text-muted small">
+                                {formatPlaceBrandLabel(p.brand, locale)}
+                              </div>
                             )}
                           </div>
 
-                          <span className="rate-spec-pill mb-1">{p.brand}</span>
+                          <span className="rate-spec-pill mb-1">
+                            {formatPlaceBrandLabel(p.brand, locale)}
+                          </span>
 
                           <Link
                             href={getMasterProductHref({

@@ -203,6 +203,7 @@ import {
   buildOrganizationStructuredData,
   buildPlaceStructuredData,
   extractPlaceDisplayFacts,
+  formatPlaceBrandLabel,
   formatPlaceReferencePriceRange,
   sanitizePlaceWebsiteUrl,
   serializeSafeJsonLd,
@@ -1700,7 +1701,10 @@ export async function ProductDetailView({
             {/* Right: Overview & Offers Highlights */}
             <div className="col-lg-7 d-flex flex-column col-12">
               <p className="rate-product-card-meta rate-pdv-meta mb-1">
-                {[product.brand, product.has_5g ? '5G' : '']
+                {[
+                  formatPlaceBrandLabel(product.brand, locale),
+                  product.has_5g ? '5G' : '',
+                ]
                   .filter(Boolean)
                   .join(' · ')}
                 {meaningfulVariantName && !isItemGroup && (
@@ -2716,7 +2720,9 @@ export async function ProductDetailView({
                           </div>
                           <div className="rate-pdv-peer-body">
                             <div className="d-flex align-items-center mb-1 flex-wrap gap-1">
-                              <Badge variant="secondary">{peer.brand}</Badge>
+                              <Badge variant="secondary">
+                                {formatPlaceBrandLabel(peer.brand, locale)}
+                              </Badge>
                               <StarRating
                                 value={peerRating}
                                 size="sm"

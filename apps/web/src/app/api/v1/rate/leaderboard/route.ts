@@ -7,7 +7,9 @@ import {
   getMasterProductCategorySlug,
   getMasterProductOffersBatch,
 } from '@/server/rate';
-import { radarExportFields } from '@/lib/deal-radar';
+import { EMPTY_RADAR_SIGNAL, radarExportFields } from '@/lib/deal-radar';
+import type { MerchantOffer } from '@/lib/rate-api';
+import { isNonRetailCategoryOrEntity } from '@/lib/rate-domain';
 import { getCategoryFilterSchema } from '@/lib/category-filters';
 import {
   categoryCriteriaForSlug,
@@ -87,13 +89,28 @@ export async function GET(req: NextRequest) {
     });
 
     const pageRanked = ranked.slice(0, limit);
-    const offersByMasterId = await getMasterProductOffersBatch(
-      pageRanked.map((r) => r.product.id)
-    );
+    const retailMasterIds = pageRanked
+      .filter(
+        (r) =>
+          !isNonRetailCategoryOrEntity(r.categorySlug, r.product.entity_type)
+      )
+      .map((r) => r.product.id);
+    const offersByMasterId =
+      retailMasterIds.length > 0
+        ? await getMasterProductOffersBatch(retailMasterIds)
+        : new Map<string, MerchantOffer[]>();
 
     const items = pageRanked.map((r) => {
-      const offers = offersByMasterId.get(r.product.id) ?? [];
-      const rawSignal = computeProductRadarSignal(r.product, offers);
+      const isNonRetail = isNonRetailCategoryOrEntity(
+        r.categorySlug,
+        r.product.entity_type
+      );
+      const offers = isNonRetail
+        ? []
+        : (offersByMasterId.get(r.product.id) ?? []);
+      const rawSignal = isNonRetail
+        ? EMPTY_RADAR_SIGNAL
+        : computeProductRadarSignal(r.product, offers);
       return {
         rank: r.rank,
         slug: r.slug,

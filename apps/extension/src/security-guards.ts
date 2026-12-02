@@ -83,13 +83,22 @@ export function isPlaceEntity(lookup: EntityClassificationInput): boolean {
 }
 
 /**
+ * Non-retail entities (`organization` and `place`) skip retail price
+ * verdicts, store offers, Deal Radar, price-alert pinning, and Combo Cart
+ * Optimizer links (`DOS/Rate#2092`, `DOS/Rate#2174`, `DOS/Rate#2192`).
+ */
+export function isNonRetailEntity(lookup: EntityClassificationInput): boolean {
+  return isOrganizationEntity(lookup) || isPlaceEntity(lookup);
+}
+
+/**
  * Non-retail entities (`organization` and `place`) are excluded from retail
  * price-alert pinning and Combo Cart Optimizer links (`DOS/Rate#2174`).
  */
 export function isPinExcludedEntity(
   lookup: EntityClassificationInput
 ): boolean {
-  return isOrganizationEntity(lookup) || isPlaceEntity(lookup);
+  return isNonRetailEntity(lookup);
 }
 
 const ALLOWED_EXTENSION_PLATFORMS: ReadonlySet<SupportedEcommercePlatform> =

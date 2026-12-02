@@ -441,12 +441,71 @@ export const VIETNAM_DISTRICT_LABELS: Readonly<Record<string, string>> = {
   'chi-linh': 'Chí Linh',
 };
 
+const compactAdminKey = (code: string): string => code.replace(/[-_]+/g, '');
+
+let compactProvinceIndex: ReadonlyMap<string, string> | null = null;
+let compactDistrictIndex: ReadonlyMap<string, string> | null = null;
+
+function buildCompactIndex(
+  labels: Readonly<Record<string, string>>
+): ReadonlyMap<string, string> {
+  const index = new Map<string, string>();
+  for (const key of Object.keys(labels)) {
+    const compact = compactAdminKey(key);
+    if (!index.has(compact)) index.set(compact, key);
+  }
+  return index;
+}
+
+/**
+ * Importer codes are sometimes written without hyphens (`hanoi`, `danang`,
+ * `bariavungtau`). Resolve them to the hyphenated key the label tables use so
+ * every place surface prints the same Vietnamese name (DOS/Rate#2195).
+ */
+function canonicalProvinceCode(clean: string): string {
+  if (Object.hasOwn(VIETNAM_PROVINCE_LABELS, clean)) return clean;
+  compactProvinceIndex ??= buildCompactIndex(VIETNAM_PROVINCE_LABELS);
+  return compactProvinceIndex.get(compactAdminKey(clean)) ?? clean;
+}
+
+function canonicalDistrictCode(clean: string): string {
+  if (Object.hasOwn(VIETNAM_DISTRICT_LABELS, clean)) return clean;
+  compactDistrictIndex ??= buildCompactIndex(VIETNAM_DISTRICT_LABELS);
+  return compactDistrictIndex.get(compactAdminKey(clean)) ?? clean;
+}
+
+/** `vn` is a country code from the importer, not a province. */
+const NON_PROVINCE_CODES: ReadonlySet<string> = new Set(['vn']);
+
+/** The importer stores `Independent` as the brand of a place with no chain. */
+export const STANDALONE_PLACE_BRAND = 'Independent';
+
+const STANDALONE_PLACE_BRAND_LABELS = {
+  vi: 'Độc lập',
+  en: 'Independent',
+  cs: 'Nezávislé',
+} as const;
+
+/**
+ * Localize the stored brand of a place. `Independent` becomes `Độc lập` (vi) or
+ * `Nezávislé` (cs); every other brand is returned unchanged.
+ */
+export function formatPlaceBrandLabel(
+  brand: string | null | undefined,
+  locale?: string | null
+): string {
+  const raw = typeof brand === 'string' ? brand.trim() : '';
+  if (raw.toLowerCase() !== STANDALONE_PLACE_BRAND.toLowerCase()) return raw;
+  return STANDALONE_PLACE_BRAND_LABELS[resolvePlaceAdminLocale(locale)];
+}
+
 export function formatVietnamProvinceLabel(
   provinceCode?: string | null,
   locale?: string | null
 ): string | null {
-  const clean = sanitizePlaceAdminCode(provinceCode);
-  if (!clean) return null;
+  const sanitized = sanitizePlaceAdminCode(provinceCode);
+  if (!sanitized || NON_PROVINCE_CODES.has(sanitized)) return null;
+  const clean = canonicalProvinceCode(sanitized);
   const lang = resolvePlaceAdminLocale(locale);
   const viLabel = Object.hasOwn(VIETNAM_PROVINCE_LABELS, clean)
     ? VIETNAM_PROVINCE_LABELS[clean]!
@@ -464,10 +523,11 @@ export function formatVietnamDistrictLabel(
   districtCode?: string | null,
   locale?: string | null
 ): string | null {
-  const clean = sanitizePlaceAdminCode(districtCode);
-  if (!clean) return null;
+  const sanitized = sanitizePlaceAdminCode(districtCode);
+  if (!sanitized) return null;
+  const clean = canonicalDistrictCode(sanitized);
   const lang = resolvePlaceAdminLocale(locale);
-  const quanMatch = /^quan-(\d{1,2})$/.exec(clean);
+  const quanMatch = /^(?:quan-|q)(\d{1,2})$/.exec(clean);
   if (quanMatch) {
     return lang === 'vi'
       ? `Quận ${quanMatch[1]}`
@@ -500,8 +560,18 @@ export function formatPlaceLocationDisplay(
 
 export function formatPlaceLocationBadge(
   districtCode?: string | null,
-  provinceCode?: string | null
+  provinceCode?: string | null,
+  locale?: string | null
 ): string | null {
+  // With a locale the badge uses the same localized names as the catalog cards.
+  if (locale) {
+    const localized = formatPlaceLocationDisplay(
+      districtCode,
+      provinceCode,
+      locale
+    );
+    if (localized) return localized;
+  }
   const cleanDistrict = sanitizePlaceAdminCode(districtCode);
   const cleanProvince = sanitizePlaceAdminCode(provinceCode);
   if (cleanDistrict && cleanProvince) {
@@ -1128,7 +1198,8 @@ export function extractPlaceDisplayFacts(options: {
   const locationBadge = placeDetail
     ? formatPlaceLocationBadge(
         placeDetail.district_code,
-        placeDetail.province_code
+        placeDetail.province_code,
+        options.locale
       )
     : null;
   const cleanAddress = sanitizePlaceText(placeDetail?.address, 400);

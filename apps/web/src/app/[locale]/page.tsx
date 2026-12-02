@@ -1645,7 +1645,8 @@ export default async function Home({
                   const homePlaceLoc = homePlaceSummary
                     ? formatPlaceLocationBadge(
                         homePlaceSummary.district_code,
-                        homePlaceSummary.province_code
+                        homePlaceSummary.province_code,
+                        locale
                       )
                     : null;
                   const cardPricing = resolveCardPricePair({

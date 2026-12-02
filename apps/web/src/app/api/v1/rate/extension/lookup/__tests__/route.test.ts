@@ -531,7 +531,10 @@ export async function runExtensionLookupRouteTests(): Promise<void> {
       'mode=full must fetch 1000-row price_history points query'
     );
 
-    // Edge cases: unpriced place vs priced place
+    // Non-retail place fast-path (#2170, #2192): entity_type='place' and place
+    // category slugs (even with entity_type=null) skip offers, price_history,
+    // item slugs, and merchants in both pill and full modes while preserving
+    // masterProduct, reviewSummary, leaderboardStandings, and 5-star ratings.
     catalogRows = [
       {
         id: '66666666-6666-4666-8666-666666666001',
@@ -565,11 +568,33 @@ export async function runExtensionLookupRouteTests(): Promise<void> {
       mode: 'pill',
     });
     assert.equal(unpricedPlace.entityType, 'place');
-    assert.equal(unpricedPlace.priceAssessment?.verdict, 'insufficient_data');
+    assert.equal(unpricedPlace.categorySlug, 'cafes');
+    assert.equal(unpricedPlace.priceAssessment, null);
+    assert.equal(unpricedPlace.radarSignal, null);
+    assert.equal(unpricedPlace.compareUrl, null);
+    assert.equal(unpricedPlace.versusUrl, null);
+    assert.equal(unpricedPlace.priceHistory, null);
+    assert.equal(unpricedPlace.matchedOffer, null);
+    assert.deepEqual(unpricedPlace.allOffers, []);
+    assert.deepEqual(unpricedPlace.topCheaperOffers, []);
+    assert.equal(unpricedPlace.merchantProfile, null);
     assert.equal(
-      fetchCalls.some((c) => c.pathname === '/rest/v1/price_history'),
+      unpricedPlace.productDetailUrl,
+      '/cafes/highlands-coffee-le-loi'
+    );
+    assert.equal(unpricedPlace.leaderboardUrl, '/leaderboard?cat=cafes');
+    assert.equal(unpricedPlace.reviewSummary?.total_analyzed, 42);
+    assert.ok((unpricedPlace.leaderboardStandings?.length ?? 0) > 0);
+    assert.equal(
+      fetchCalls.some(
+        (c) =>
+          c.pathname === '/rest/v1/v_products_with_merchant_trust' ||
+          c.pathname === '/rest/v1/price_history' ||
+          c.pathname === '/rest/v1/merchants' ||
+          isItemSlugsScanCall(c)
+      ),
       false,
-      'unpriced place with zero offers skips price_history queries'
+      'unpriced place in pill mode skips offers, price_history, item slugs, and merchants queries'
     );
 
     catalogRows = [
@@ -614,44 +639,195 @@ export async function runExtensionLookupRouteTests(): Promise<void> {
         dosafe_risk_score: 5,
         review_risk_score: 5,
       },
-      {
-        id: '77777777-7777-4777-8777-777777777012',
-        cluster_id: '77777777-7777-4777-8777-777777777001',
-        merchant_id: 'm-hotel-2',
-        platform: 'web',
-        title: 'Fusion Suites Saigon',
-        price_current: 2_000_000,
-        price_original: null,
-        currency: 'VND',
-        stock: 5,
-        rating_star: 4.5,
-        rating_count: 10,
-        url: 'https://agoda.com/fusion-suites-saigon',
-        merchant_name: 'Partner OTA',
-        merchant_is_official: false,
-        threat_risk_score: 8,
-        dosafe_risk_score: 8,
-        review_risk_score: 8,
-      },
     ];
     fetchCalls.length = 0;
-    const pricedPlace = await lookupExtensionProduct({
+    const pricedPlacePill = await lookupExtensionProduct({
       title: 'Fusion Suites Saigon',
       categorySlug: 'hotels',
       price: 1_450_000,
       mode: 'pill',
     });
-    assert.equal(pricedPlace.entityType, 'place');
-    assert.equal(pricedPlace.priceAssessment?.verdict, 'genuine_deal');
-    assert.equal(pricedPlace.priceAssessment?.currency, 'VND');
+    assert.equal(pricedPlacePill.entityType, 'place');
+    assert.equal(pricedPlacePill.priceAssessment, null);
+    assert.equal(pricedPlacePill.radarSignal, null);
+    assert.equal(pricedPlacePill.compareUrl, null);
+    assert.equal(pricedPlacePill.versusUrl, null);
+    assert.equal(pricedPlacePill.priceHistory, null);
+    assert.equal(pricedPlacePill.matchedOffer, null);
+    assert.deepEqual(pricedPlacePill.allOffers, []);
+    assert.deepEqual(pricedPlacePill.topCheaperOffers, []);
+    assert.equal(pricedPlacePill.merchantProfile, null);
     assert.equal(
-      fetchCalls.some(is1000PointHistoryCall),
+      pricedPlacePill.productDetailUrl,
+      '/hotels/fusion-suites-saigon'
+    );
+    assert.equal(pricedPlacePill.leaderboardUrl, '/leaderboard?cat=hotels');
+    assert.equal(
+      fetchCalls.some(
+        (c) =>
+          c.pathname === '/rest/v1/v_products_with_merchant_trust' ||
+          c.pathname === '/rest/v1/price_history' ||
+          c.pathname === '/rest/v1/merchants' ||
+          isItemSlugsScanCall(c)
+      ),
       false,
-      'priced place in pill mode skips 1000-row price_history points query'
+      'priced place in pill mode skips offers, price_history, item slugs, and merchants queries'
+    );
+
+    fetchCalls.length = 0;
+    const pricedPlaceFull = await lookupExtensionProduct({
+      title: 'Fusion Suites Saigon',
+      categorySlug: 'hotels',
+      price: 1_450_000,
+      mode: 'full',
+    });
+    assert.equal(pricedPlaceFull.entityType, 'place');
+    assert.equal(pricedPlaceFull.priceAssessment, null);
+    assert.equal(pricedPlaceFull.radarSignal, null);
+    assert.equal(pricedPlaceFull.compareUrl, null);
+    assert.equal(pricedPlaceFull.versusUrl, null);
+    assert.equal(pricedPlaceFull.priceHistory, null);
+    assert.deepEqual(pricedPlaceFull.allOffers, []);
+    assert.equal(pricedPlaceFull.merchantProfile, null);
+    assert.ok(pricedPlaceFull.reviewSummary !== null);
+    assert.ok((pricedPlaceFull.leaderboardStandings?.length ?? 0) > 0);
+    assert.equal(
+      fetchCalls.some(
+        (c) =>
+          c.pathname === '/rest/v1/v_products_with_merchant_trust' ||
+          c.pathname === '/rest/v1/price_history' ||
+          c.pathname === '/rest/v1/merchants' ||
+          isItemSlugsScanCall(c)
+      ),
+      false,
+      'priced place in full mode skips offers, price_history, item slugs, and merchants queries'
+    );
+
+    // Place category slugs (`restaurants`, `cafes`, `real-estate-projects`) with entity_type=null
+    for (const slugPlace of [
+      {
+        id: '88888888-8888-4888-8888-888888888001',
+        slug: 'nha-hang-ngon-saigon',
+        name: 'Nha Hang Ngon Saigon',
+        category: 'restaurants',
+        rating: 4.5,
+      },
+      {
+        id: '88888888-8888-4888-8888-888888888002',
+        slug: 'vinhomes-grand-park',
+        name: 'Vinhomes Grand Park',
+        category: 'real-estate-projects',
+        rating: 4.2,
+      },
+    ]) {
+      catalogRows = [
+        {
+          id: slugPlace.id,
+          slug: slugPlace.slug,
+          name: slugPlace.name,
+          brand: 'Rate',
+          model: slugPlace.name,
+          status: 'published',
+          entity_type: null,
+          storage_gb: null,
+          ram_gb: null,
+          min_price: 250_000,
+          max_price: 500_000,
+          merchant_count: 1,
+          total_reviews: 20,
+          authentic_review_count: 18,
+          rating_score: slugPlace.rating,
+          specifications: { category_slug: slugPlace.category },
+          metadata: { category_slug: slugPlace.category },
+          key_specs: {},
+        },
+      ];
+      fetchCalls.length = 0;
+      const slugLookup = await lookupExtensionProduct({
+        title: slugPlace.name,
+        mode: 'full',
+      });
+      assert.equal(slugLookup.entityType, 'place');
+      assert.equal(slugLookup.categorySlug, slugPlace.category);
+      assert.equal(slugLookup.priceAssessment, null);
+      assert.equal(slugLookup.radarSignal, null);
+      assert.equal(slugLookup.compareUrl, null);
+      assert.equal(slugLookup.versusUrl, null);
+      assert.equal(slugLookup.priceHistory, null);
+      assert.deepEqual(slugLookup.allOffers, []);
+      assert.equal(slugLookup.merchantProfile, null);
+      assert.equal(
+        slugLookup.productDetailUrl,
+        `/${slugPlace.category}/${slugPlace.slug}`
+      );
+      assert.equal(
+        slugLookup.leaderboardUrl,
+        `/leaderboard?cat=${slugPlace.category}`
+      );
+      assert.equal(
+        fetchCalls.some(
+          (c) =>
+            c.pathname === '/rest/v1/v_products_with_merchant_trust' ||
+            c.pathname === '/rest/v1/price_history' ||
+            c.pathname === '/rest/v1/merchants' ||
+            isItemSlugsScanCall(c)
+        ),
+        false,
+        `${slugPlace.category} lookup must skip offers, price_history, item slugs, and merchants`
+      );
+    }
+
+    // Route GET check for place category (`cafes` with entity_type=null) verifies
+    // 5-star rating_score_5 and zero retail DB queries
+    catalogRows = [
+      {
+        id: '88888888-8888-4888-8888-888888888003',
+        slug: 'the-coffee-house-nguyen-du',
+        name: 'The Coffee House Nguyen Du',
+        brand: 'The Coffee House',
+        model: 'Nguyen Du',
+        status: 'published',
+        entity_type: null,
+        storage_gb: null,
+        ram_gb: null,
+        min_price: 45_000,
+        max_price: 65_000,
+        merchant_count: 1,
+        total_reviews: 15,
+        authentic_review_count: 14,
+        rating_score: 4.36,
+        specifications: { category_slug: 'cafes' },
+        metadata: { category_slug: 'cafes' },
+        key_specs: {},
+      },
+    ];
+    fetchCalls.length = 0;
+    const placeRouteRes = await queryLookup(
+      97,
+      'title=The+Coffee+House+Nguyen+Du&mode=pill'
+    );
+    const placeRouteData = placeRouteRes.data as Record<string, unknown>;
+    assert.equal(placeRouteData.entityType, 'place');
+    assert.equal(placeRouteData.categorySlug, 'cafes');
+    assert.equal(placeRouteData.priceAssessment, null);
+    assert.equal(placeRouteData.radarSignal, null);
+    assert.equal(placeRouteRes.data.masterProduct?.rating_score_5, 4.4);
+    assert.ok(placeRouteData.reviewSummary !== null);
+    assert.equal(
+      fetchCalls.some(
+        (c) =>
+          c.pathname === '/rest/v1/v_products_with_merchant_trust' ||
+          c.pathname === '/rest/v1/products' ||
+          c.pathname === '/rest/v1/price_history' ||
+          c.pathname === '/rest/v1/merchants' ||
+          isItemSlugsScanCall(c)
+      ),
+      false,
+      'place pill route must perform zero offers/products/price-history/item-slugs/merchants queries'
     );
 
     console.warn(
-      '  ✅ Extension lookup & server guards handle organization, place, PCT currency, pill skipPoints, and 33 categories (#2092, #2104, #2157, #2166)'
+      '  ✅ Extension lookup & server guards handle organization, place, PCT currency, pill skipPoints, and 33 categories (#2092, #2104, #2157, #2166, #2192)'
     );
   } finally {
     globalThis.fetch = prevFetch;

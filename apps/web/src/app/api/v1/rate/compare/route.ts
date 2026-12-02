@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { productRatingScore5 } from '@/lib/rate-domain';
+import {
+  isNonRetailCategoryOrEntity,
+  productRatingScore5,
+} from '@/lib/rate-domain';
+import type { MerchantOffer } from '@/lib/rate-api';
 import {
   getCachedCompareMasterProducts,
   getCachedMasterProductBySlug,
@@ -8,7 +12,7 @@ import {
   getMasterProductOffersBatch,
 } from '@/server/rate';
 import { computeProductRadarSignal } from '@/server/rate/deals';
-import { radarExportFields } from '@/lib/deal-radar';
+import { EMPTY_RADAR_SIGNAL, radarExportFields } from '@/lib/deal-radar';
 import { isOfferUnavailable } from '@/lib/product-market-stats';
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
@@ -187,8 +191,19 @@ export async function GET(request: NextRequest) {
         (entry.variantSlug === null ||
           !returnedSlugSet.has(entry.variantSlug.toLowerCase()))
     );
+    const retailMasterIds = products
+      .filter(
+        (p) =>
+          !isNonRetailCategoryOrEntity(
+            getMasterProductCategorySlug(p),
+            p.entity_type
+          )
+      )
+      .map((p) => p.id);
     const [offersByMasterId, missingFound] = await Promise.all([
-      getMasterProductOffersBatch(products.map((p) => p.id)),
+      retailMasterIds.length > 0
+        ? getMasterProductOffersBatch(retailMasterIds)
+        : Promise.resolve(new Map<string, MerchantOffer[]>()),
       Promise.all(
         missingEntries.map((entry) =>
           entry.variantSlug === null
@@ -216,13 +231,20 @@ export async function GET(request: NextRequest) {
         excluded_cross_category_slugs: excludedCrossCategorySlugs,
         not_found_slugs: notFoundSlugs,
         data: products.map((p) => {
-          const offers = offersByMasterId.get(p.id) ?? [];
+          const isNonRetail = isNonRetailCategoryOrEntity(
+            getMasterProductCategorySlug(p),
+            p.entity_type
+          );
+          const offers = isNonRetail ? [] : (offersByMasterId.get(p.id) ?? []);
+          const radarSignal = isNonRetail
+            ? EMPTY_RADAR_SIGNAL
+            : computeProductRadarSignal(p, offers);
           return {
             // The category's spec view, as /compare shows it (DOS/Rate#1166).
             ...applyCategorySpecTemplate(lockedCategory, p),
             canonical_href: getMasterProductHref(p),
             rating_score_5: productRatingScore5(p),
-            deal_radar: radarExportFields(computeProductRadarSignal(p, offers)),
+            deal_radar: radarExportFields(radarSignal),
             sale_state: saleStateOfMaster(
               p,
               listingCountForSaleState(

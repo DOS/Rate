@@ -19,13 +19,22 @@ import {
 } from './flagship-seed-sourced-wave2-tablets-laptops.js';
 import { SOURCED_SEEDS_WAVE2_WATCH_OTHER } from './flagship-seed-sourced-wave2-watch-other.js';
 import { SOURCED_SEEDS_WAVE2_PHONES } from './flagship-seed-sourced-wave2-phones.js';
+import { SOURCED_SEEDS_WAVE3_APPLIANCES } from './flagship-seed-sourced-wave3-appliances.js';
 
 /**
  * Spec-only device catalog entry. It deliberately carries no listings, prices, merchants,
  * reviews or expert scores: those must come from real crawls and real reviewers, never seed data.
  */
 export interface FlagshipDeviceSeed {
-  categorySlug: 'smartphones' | 'tablets' | 'laptops' | 'smartwatches' | 'earbuds';
+  categorySlug:
+    | 'smartphones'
+    | 'tablets'
+    | 'laptops'
+    | 'smartwatches'
+    | 'earbuds'
+    | 'tvs'
+    | 'refrigerators'
+    | 'air-purifiers';
   brand: string;
   model: string;
   variant_name: string;
@@ -3761,6 +3770,9 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   ...SOURCED_SEEDS_WAVE2_WATCH_OTHER,
   // Wave 2 sourced smartphone seeds (flagship-seed-sourced-wave2-phones.ts, DOS/Rate#2044).
   ...SOURCED_SEEDS_WAVE2_PHONES,
+  // Wave 3 sourced television, refrigerator and air purifier seeds
+  // (flagship-seed-sourced-wave3-appliances.ts, DOS/Rate#2190).
+  ...SOURCED_SEEDS_WAVE3_APPLIANCES,
 ];
 
 /**

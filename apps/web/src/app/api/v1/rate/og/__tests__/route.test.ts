@@ -27,6 +27,7 @@ const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 let stubMasters: StubRow[] = [];
 let stubCategories: Array<{ id: string; slug: string }> = [];
 const unexpectedExternalUrls: string[] = [];
+let merchantOffersFetches = 0;
 
 function jsonRes(body: unknown) {
   return new Response(JSON.stringify(body), {
@@ -76,6 +77,12 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (parsed.pathname === '/rest/v1/categories') {
     return jsonRes(stubCategories);
+  }
+  if (
+    parsed.pathname === '/rest/v1/v_products_with_merchant_trust' ||
+    parsed.pathname === '/rest/v1/products'
+  ) {
+    merchantOffersFetches += 1;
   }
   return jsonRes([]);
 }) as typeof fetch;
@@ -514,6 +521,19 @@ async function main() {
     },
   });
 
+  const pricedRestaurant = makeMasterRow({
+    slug: 'pho-thin-lo-duc',
+    name: 'Pho Thin Lo Duc',
+    brand: 'Pho Thin',
+    entity_type: 'place',
+    metadata: { category_slug: 'restaurants' },
+    rating_score: 4.5,
+    user_rating_weighted: 4.5,
+    min_price: 250_000,
+    max_price: 500_000,
+    merchant_count: 3,
+  });
+
   stubCategories = [{ id: monitorsCatId, slug: 'monitors' }];
   stubMasters = [
     monitorA,
@@ -531,6 +551,7 @@ async function main() {
     vpsUnpriced,
     chainA,
     bankOrgA,
+    pricedRestaurant,
   ];
 
   // Canonical order: dell-u2723qe (A) vs lg-27gr95qe (B) -> Dell wins 1 (response_time), LG wins 5.
@@ -654,6 +675,58 @@ async function main() {
   assert.equal(bankOrgProductCard.categoryPath, '/banks');
   assert.equal(bankOrgProductCard.minPriceVnd, 0);
   assert.equal(bankOrgProductCard.sellerCount, 0);
+
+  // Non-retail org and place entities must skip merchant_offers queries and zero out retail fields (#2191).
+  merchantOffersFetches = 0;
+  const pricedPlaceCard = await defaultResolveProductTruthCard(
+    'pho-thin-lo-duc',
+    null,
+    'vi'
+  );
+  assert.ok(pricedPlaceCard);
+  assert.equal(pricedPlaceCard.entityType, 'place');
+  assert.equal(pricedPlaceCard.minPriceVnd, 0);
+  assert.equal(pricedPlaceCard.maxPriceVnd, 0);
+  assert.equal(pricedPlaceCard.sellerCount, 0);
+  assert.equal(pricedPlaceCard.radarKind, 'verified');
+  assert.equal(pricedPlaceCard.savingsPct, 0);
+  assert.equal(pricedPlaceCard.fakeMarkupPct, 0);
+  assert.equal(pricedPlaceCard.hasFakeSaleTrap, false);
+  assert.equal(
+    merchantOffersFetches,
+    0,
+    'place OG truth card must skip merchant_offers query (#2191)'
+  );
+
+  merchantOffersFetches = 0;
+  const orgSkipOffersCard = await defaultResolveProductTruthCard(
+    'vinhomes-corp',
+    null,
+    'vi'
+  );
+  assert.ok(orgSkipOffersCard);
+  assert.equal(orgSkipOffersCard.entityType, 'organization');
+  assert.equal(orgSkipOffersCard.minPriceVnd, 0);
+  assert.equal(orgSkipOffersCard.sellerCount, 0);
+  assert.equal(orgSkipOffersCard.radarKind, 'verified');
+  assert.equal(
+    merchantOffersFetches,
+    0,
+    'organization OG truth card must skip merchant_offers query (#2191)'
+  );
+
+  merchantOffersFetches = 0;
+  const retailProductCard = await defaultResolveProductTruthCard(
+    'lg-27gr95qe',
+    null,
+    'en'
+  );
+  assert.ok(retailProductCard);
+  assert.equal(retailProductCard.entityType, 'product');
+  assert.ok(
+    merchantOffersFetches > 0,
+    'retail product OG truth card must still query merchant_offers (#2191)'
+  );
 
   // Verify markup rendering across vi/en/cs for organization, unpriced place/service, and v7 monitors.
   const expert5StarOrgCard: ProductTruthCardData = {

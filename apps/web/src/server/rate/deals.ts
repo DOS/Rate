@@ -25,8 +25,7 @@ import {
   sanitizeCurrencyPriceValue,
 } from '../../lib/locale-format';
 import {
-  isOrganizationCategorySlug,
-  isPlaceCategorySlug,
+  isNonRetailCategoryOrEntity,
   resolveListingPriceCurrency,
 } from '../../lib/rate-domain-core';
 import { isOfferUnavailable } from '../../lib/product-market-stats';
@@ -357,13 +356,11 @@ export function computeCrossPlatformDealRadarFromData(
     if (!safeMasterSlug) {
       continue;
     }
-    const categorySlug = getMasterProductCategorySlug(master);
-    if (
-      master.entity_type === 'place' ||
-      master.entity_type === 'organization' ||
-      isPlaceCategorySlug(categorySlug) ||
-      isOrganizationCategorySlug(categorySlug)
-    ) {
+    const categorySlug = getMasterProductCategorySlug(
+      master,
+      options?.categorySlugById
+    );
+    if (isNonRetailCategoryOrEntity(categorySlug, master.entity_type)) {
       continue;
     }
     if (categoryFilter !== 'all' && categorySlug !== categoryFilter) {
@@ -803,20 +800,43 @@ const _getCrossPlatformDealRadarByKey = cache(
   ): Promise<CrossPlatformDealRadarResponse> =>
     withRateDataCache(
       async (cat: CanonicalCategorySlug | 'all', plat: string, lim: number) => {
-        const masters = await getMasterProducts({
-          categorySlug: cat === 'all' ? undefined : cat,
-          limit: Math.max(36, lim * 2),
-        });
+        if (cat !== 'all' && isNonRetailCategoryOrEntity(cat)) {
+          return computeCrossPlatformDealRadarFromData([], {
+            categorySlug: cat,
+            platform: plat,
+            limit: lim,
+          });
+        }
 
-        const [offersByMaster, itemLinks, categorySlugById] = await Promise.all(
-          [
-            getMasterProductOffersBatch(masters.map((m) => m.id)),
-            getCachedItemLinksForMasters(masters.map((m) => m.id)),
-            getCachedCategorySlugById().catch(() => new Map<string, string>()),
-          ]
+        const [masters, categorySlugById] = await Promise.all([
+          getMasterProducts({
+            categorySlug: cat === 'all' ? undefined : cat,
+            limit: Math.max(36, lim * 2),
+          }),
+          getCachedCategorySlugById().catch(() => new Map<string, string>()),
+        ]);
+
+        const retailMasters = masters.filter(
+          (m) =>
+            !isNonRetailCategoryOrEntity(
+              getMasterProductCategorySlug(m, categorySlugById),
+              m.entity_type
+            )
         );
+        const retailMasterIds = retailMasters.map((m) => m.id);
 
-        const clusters = masters.map((master) => ({
+        const [offersByMaster, itemLinks] =
+          retailMasterIds.length > 0
+            ? await Promise.all([
+                getMasterProductOffersBatch(retailMasterIds),
+                getCachedItemLinksForMasters(retailMasterIds),
+              ])
+            : [
+                new Map<string, MerchantOffer[]>(),
+                new Map<string, MasterItemLink>(),
+              ];
+
+        const clusters = retailMasters.map((master) => ({
           master,
           offers: offersByMaster.get(master.id) ?? [],
         }));
