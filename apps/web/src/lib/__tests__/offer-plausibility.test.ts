@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import Module from 'node:module';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
@@ -153,6 +154,16 @@ async function main() {
   process.env[supaAnonEnvKey] =
     process.env[supaAnonEnvKey] || 'stub-public-token';
 
+  const extMap = (
+    Module as unknown as {
+      _extensions?: Record<string, (mod: { exports: unknown }) => void>;
+    }
+  )._extensions;
+  if (extMap && !extMap['.css']) {
+    extMap['.css'] = (mod) => {
+      mod.exports = {};
+    };
+  }
   const { getMasterProductPriceHistory, selectOfferForUrlInspection } =
     await import('../rate-api');
   const ProductOffersExplorerMod =

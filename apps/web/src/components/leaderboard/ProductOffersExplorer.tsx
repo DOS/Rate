@@ -56,6 +56,7 @@ import {
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
+import styles from './ProductOffersExplorer.module.css';
 
 interface ProductOffersExplorerProps {
   readonly productName: string;
@@ -997,7 +998,7 @@ export default function ProductOffersExplorer({
         </Card>
       ) : (
         <div className="overflow-x-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface">
-          <table className="oe-tbl">
+          <table className={styles.tbl}>
             <thead>
               <tr>
                 <th scope="col" className="w-[25%]">
@@ -1117,7 +1118,7 @@ export default function ProductOffersExplorer({
                       data-label={t('offersColPlatformMerchant')}
                       className="overflow-hidden lg:overflow-visible"
                     >
-                      <div className="oe-m">
+                      <div className={styles.m}>
                         <Badge variant="default" className="uppercase">
                           {offer.platform}
                         </Badge>
@@ -1127,7 +1128,11 @@ export default function ProductOffersExplorer({
                               <Link
                                 href={`/merchants/${offer.merchant.id}`}
                                 data-slot="link"
-                                className="rate-tap-link oe-lnk"
+                                className={
+                                  styles.lnk
+                                    ? `rate-tap-link ${styles.lnk}`
+                                    : 'rate-tap-link'
+                                }
                               >
                                 <ContentText
                                   text={offer.merchant.name}
@@ -1141,7 +1146,7 @@ export default function ProductOffersExplorer({
                               />
                             )}
                           </div>
-                          <div className="oe-badges">
+                          <div className={styles.badges}>
                             <Badge
                               variant={resolveOfferOriginBadgeVariant(origin)}
                               data-testid="offer-origin-badge"
@@ -1193,7 +1198,7 @@ export default function ProductOffersExplorer({
                       data-label={t('offersColTrustScore')}
                       className="overflow-hidden lg:overflow-visible"
                     >
-                      <div className="oe-trust">
+                      <div className={styles.trust}>
                         {offer.merchant.id ? (
                           <Badge variant={trustBadgeVariant} asChild>
                             <Link
@@ -1269,7 +1274,7 @@ export default function ProductOffersExplorer({
                       className="overflow-hidden text-right lg:overflow-visible"
                     >
                       {safeOfferUrl && (
-                        <div className="oe-acts">
+                        <div className={styles.acts}>
                           <Button variant="outline-primary" size="sm" asChild>
                             <Link
                               href={buildExplorerInspectHref(

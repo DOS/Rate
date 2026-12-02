@@ -101,7 +101,6 @@ import {
   sanitizeLeaderboardBadgeEntry,
 } from '../../components/leaderboard/ProductLeaderboardBadges';
 import { buildInspectCsvHeaders } from '../../components/inspect/DeepInspectWorkspace';
-import ProductOffersExplorer from '../../components/leaderboard/ProductOffersExplorer';
 import { pickClientMessages } from '../client-messages';
 import {
   EMPTY_RADAR_SIGNAL,
@@ -292,7 +291,20 @@ assert.equal(
 // DOS/Rate#1694: ProductOffersExplorer filter a11y, LeaderboardExplorer active
 // persona labels, localized Deal Radar / verdict Markdown helpers, and
 // zero-row ranked-deals export disabling.
-{
+test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar helpers', async () => {
+  const extMap = (
+    Module as unknown as {
+      _extensions?: Record<string, (mod: { exports: unknown }) => void>;
+    }
+  )._extensions;
+  if (extMap && !extMap['.css']) {
+    extMap['.css'] = (mod) => {
+      mod.exports = {};
+    };
+  }
+  const { default: ProductOffersExplorer } =
+    await import('../../components/leaderboard/ProductOffersExplorer');
+
   const testDir = path.dirname(fileURLToPath(import.meta.url));
   const webSrcDir = path.resolve(testDir, '../..');
 
@@ -756,7 +768,7 @@ assert.equal(
       `${relPath}: expected at least one localized radar/verdict helper call`
     );
   }
-}
+});
 
 // DOS/Rate#1704: Compare headToHeadSummary tie & empty-shell suppression,
 // 0 VND sold-out/unpriced suppression, Leaderboard 1v1 tie delta suppression,

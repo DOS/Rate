@@ -318,6 +318,10 @@ async function main() {
   );
 
   const pagePath = join(webSrcDir, 'app/[locale]/merchants/[id]/page.tsx');
+  const pageCssPath = join(
+    webSrcDir,
+    'app/[locale]/merchants/[id]/merchant-profile.module.css'
+  );
   const tailwindPath = join(webSrcDir, 'app/style/tailwind.css');
   const inspectCopyPath = join(webSrcDir, '../e2e/inspect-copy.spec.ts');
   const riskBadgeSpecPath = join(
@@ -326,14 +330,21 @@ async function main() {
   );
 
   const pageSrc = readFileSync(pagePath, 'utf8');
+  const pageCssSrc = readFileSync(pageCssPath, 'utf8');
   const tailwindSrc = readFileSync(tailwindPath, 'utf8');
   const inspectCopySrc = readFileSync(inspectCopyPath, 'utf8');
   const riskBadgeSpecSrc = readFileSync(riskBadgeSpecPath, 'utf8');
   const selfSrc = readFileSync(__filename, 'utf8');
 
-  // 1. tailwind.css scans merchants/[id]/page.tsx and defines compact .mp-* table helpers.
-  for (const expectedToken of [
-    '@source "../../app/[locale]/merchants/[id]/page.tsx";',
+  // 1. tailwind.css scans merchants/[id]/page.tsx while .mp-* table helpers
+  //    live in route-scoped merchant-profile.module.css (DOS/Rate#2324).
+  assert.ok(
+    tailwindSrc.includes(
+      '@source "../../app/[locale]/merchants/[id]/page.tsx";'
+    ),
+    'tailwind.css must scan merchants/[id]/page.tsx'
+  );
+  for (const extractedToken of [
     '.mp-tbl',
     '.mp-item',
     '.mp-img',
@@ -341,17 +352,33 @@ async function main() {
     '.mp-lnk',
     '.mp-acts',
     '.mp-obs',
+  ]) {
+    assert.equal(
+      tailwindSrc.includes(extractedToken),
+      false,
+      `tailwind.css must not include extracted ${extractedToken}`
+    );
+  }
+  for (const expectedToken of [
+    '.tbl',
+    '.item',
+    '.img',
+    '.m',
+    '.lnk',
+    '.acts',
+    '.obs',
     '@media (min-width: 992px)',
   ]) {
     assert.ok(
-      tailwindSrc.includes(expectedToken),
-      `tailwind.css must include ${expectedToken}`
+      pageCssSrc.includes(expectedToken),
+      `merchant-profile.module.css must include ${expectedToken}`
     );
   }
 
   // 2. Zero em-dashes, en-dashes, or HTML dash entities across touched files.
   for (const [label, src] of [
     ['app/[locale]/merchants/[id]/page.tsx', pageSrc],
+    ['app/[locale]/merchants/[id]/merchant-profile.module.css', pageCssSrc],
     ['app/style/tailwind.css', tailwindSrc],
     ['e2e/inspect-copy.spec.ts', inspectCopySrc],
     ['e2e/merchant-risk-badge.spec.ts', riskBadgeSpecSrc],
@@ -427,6 +454,17 @@ async function main() {
       _load: (req: string, parent: unknown, isMain: boolean) => unknown;
     }
   )._load = function (req: string, parent: unknown, isMain: boolean) {
+    if (req.endsWith('.module.css')) {
+      return new Proxy(
+        {},
+        {
+          get: (_target, prop) =>
+            typeof prop === 'string' && prop !== '__esModule'
+              ? prop
+              : undefined,
+        }
+      );
+    }
     if (req.endsWith('.css') || req.endsWith('.scss')) return {};
     if (req === 'next-intl/server') {
       return {
@@ -541,7 +579,7 @@ async function main() {
         'data-testid="merchant-export-csv-btn"',
         'data-testid="merchant-export-json-btn"',
         'rate-scoreboard-dark rate-surface-dark',
-        'class="mp-tbl"',
+        'class="tbl"',
         'rate-stars',
         'text-ink-success',
         'min-h-[44px]',

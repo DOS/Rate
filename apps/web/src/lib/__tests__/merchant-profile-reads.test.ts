@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import Module from 'node:module';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -154,6 +155,16 @@ async function captureErrorLogs(run: () => Promise<void>): Promise<string[]> {
 
 async function main() {
   console.warn('🧪 merchant profile reads suite (DOS/Rate#1217)');
+  const extMap = (
+    Module as unknown as {
+      _extensions?: Record<string, (mod: { exports: unknown }) => void>;
+    }
+  )._extensions;
+  if (extMap && !extMap['.css']) {
+    extMap['.css'] = (mod) => {
+      mod.exports = {};
+    };
+  }
   const {
     attachMerchantDiscountAnalysis,
     getMerchantProfileBase,
