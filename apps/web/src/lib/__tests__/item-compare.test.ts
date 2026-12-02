@@ -1248,13 +1248,13 @@ async function main() {
   );
   assert.match(
     workspaceHtml1820,
-    /Smartphones\s*<span class="rate-tabular">\(3\)<\/span>/,
-    'Category tab count reflects 3 unique smartphone Items rather than 4 variants'
+    /Smartphones\s*<span class="rate-tabular">\(2\)<\/span>/,
+    'Category chip count is the basket: 3 initial smartphones, two of them variants of one Item, so 2 Items (#2203)'
   );
   assert.match(
     workspaceHtml1820,
-    /Tablets\s*<span class="rate-tabular">\(2\)<\/span>/,
-    'Category tab count reflects 2 unique tablet Items rather than 3 variants'
+    /Tablets\s*<span class="rate-tabular">\(0\)<\/span>/,
+    'A category with nothing in the basket shows 0 even when the catalog has tablets (#2203)'
   );
 
   const compareWorkspaceSrc1820 = readFileSync(
