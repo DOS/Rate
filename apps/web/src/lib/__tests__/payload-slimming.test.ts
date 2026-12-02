@@ -8,7 +8,7 @@ import { NextIntlClientProvider } from 'next-intl';
 import type { MasterProduct } from '@repo/shared-data';
 import viMessages from '../../../locales/vi.json';
 import StarRating from '../../components/elementary/StarRating';
-import IconSprite from '../../components/elementary/IconSprite';
+import { SPRITE_ICON_NAMES } from '../../components/elementary/IconSprite';
 import { withLeaderboardRow, withoutSpecSheet } from '../hero-products';
 
 // DOS/Rate#2204: category pages and the leaderboard shipped 1 to 2.6 MB of HTML.
@@ -37,37 +37,43 @@ const stars = render(
 assert.ok(!stars.includes('<path'), 'stars must not inline the star path');
 assert.equal((stars.match(/<svg/g) ?? []).length, 2);
 assert.equal((stars.match(/<use /g) ?? []).length, 10);
-assert.ok(stars.includes('href="#rate-icon-star"'));
+assert.ok(stars.includes('href="/img/icons.svg?v=1#rate-icon-star"'));
 assert.ok(stars.includes('aria-label="4.2 trên 5 sao, 19 đánh giá"'));
 assert.ok(stars.includes('data-rating="4.2"'));
 assert.match(stars, /style="width:84%"/, 'fill width is rounded');
 assert.ok(stars.length < 1600, `a rating stays small (${stars.length} bytes)`);
 
-// 2. The sprite defines every symbol the pages reference, once.
-const sprite = renderToStaticMarkup(React.createElement(IconSprite));
-const defined = [...sprite.matchAll(/<symbol id="(rate-icon-[A-Za-z]+)"/g)].map(
-  (m) => m[1]
+// 2. The sprite is one cached file, not inlined in every page: it has a symbol
+// for each name the code uses, and nothing else is defined or referenced.
+const spriteFile = fs.readFileSync(
+  path.join(here, '../../../public/img/icons.svg'),
+  'utf8'
 );
-assert.deepEqual(
-  [...defined].sort(),
-  [
-    'rate-icon-bell',
-    'rate-icon-bellFill',
-    'rate-icon-checkLg',
-    'rate-icon-graphUpArrow',
-    'rate-icon-patchCheckFill',
-    'rate-icon-plusLg',
-    'rate-icon-star',
-  ].sort()
-);
-assert.ok(read('../../app/[locale]/layout.tsx').includes('<IconSprite />'));
+const defined = [...spriteFile.matchAll(/<symbol id="rate-icon-([A-Za-z]+)"/g)]
+  .map((m) => m[1])
+  .sort();
+assert.deepEqual(defined, [...SPRITE_ICON_NAMES].sort());
+assert.ok(spriteFile.length < 4_000, 'the sprite stays a small file');
+assert.ok(!read('../../app/[locale]/layout.tsx').includes('IconSprite'));
+const usedNames = new Set<string>();
 for (const rel of [
   '../../components/product/ProductCard.tsx',
   '../../components/compare/CompareQuickToggle.tsx',
   '../../components/watchlist/WatchlistQuickToggle.tsx',
 ]) {
-  assert.ok(!read(rel).includes("from 'react-icons/bs'"), rel);
+  const src = read(rel);
+  assert.ok(!src.includes("from 'react-icons/bs'"), rel);
+  for (const m of src.matchAll(/<SpriteIcon\s+name="([A-Za-z]+)"/g)) {
+    usedNames.add(m[1]!);
+  }
 }
+for (const name of usedNames) {
+  assert.ok(
+    (SPRITE_ICON_NAMES as readonly string[]).includes(name),
+    `${name} is not in the sprite`
+  );
+}
+assert.ok(usedNames.size >= 4);
 
 // 3. Rows for the lists drop what no list reads.
 const row = {
