@@ -516,21 +516,28 @@ function main() {
     }
   }
 
-  // 9. ListSidebarOne & RangeSlider (DOS/Rate#2159): Tailwind + shadcn/ui migration, compact drawer/chips, zero Bootstrap.
+  // 9. ListSidebarOne & RangeSlider (DOS/Rate#2159): Tailwind + shadcn/ui + CSS module migration, zero Bootstrap.
+  const listSidebarCss = readFileSync(
+    new URL(
+      '../../../app/[locale]/components/list-sidebar-one.module.css',
+      import.meta.url
+    ),
+    'utf8'
+  );
   for (const expectedCssToken of [
-    '.sb-drawer',
-    '.sb-head',
-    '.sb-body',
-    '.sb-backdrop',
-    '.sb-trigger',
-    '.sb-h3',
-    '.sb-seg',
-    '.sb-chips',
-    '.sb-chip-lbl',
+    '.drawer',
+    '.head',
+    '.body',
+    '.backdrop',
+    '.trigger',
+    '.h3',
+    '.seg',
+    '.chips',
+    '.chipLbl',
   ]) {
     assert.ok(
-      tailwindCss.includes(expectedCssToken),
-      `tailwind.css must define ${expectedCssToken} for ListSidebarOne`
+      listSidebarCss.includes(expectedCssToken),
+      `list-sidebar-one.module.css must define ${expectedCssToken} for ListSidebarOne`
     );
   }
 
@@ -552,9 +559,9 @@ function main() {
     'data-testid="sidebar-place-location-facets"',
     'data-testid="sidebar-place-province-facets"',
     'data-testid="sidebar-place-district-facets"',
-    'sb-drawer',
-    'sb-seg',
-    'sb-chips',
+    'styles.drawer',
+    'styles.seg',
+    'styles.chips',
   ]) {
     assert.ok(
       listSidebarSrc.includes(expectedToken),

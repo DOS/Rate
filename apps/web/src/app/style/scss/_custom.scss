@@ -1496,24 +1496,6 @@ body .input-group > .input-group-text {
   text-decoration: none;
 }
 
-// The catalog filter panel's title (h2) heads its filter groups (h3). From
-// 992px the panel is an inline sidebar and style.scss hides its header; keep
-// the title for screen readers so the groups still follow an h2.
-@media (min-width: 992px) {
-  .searchingSidebar .offcanvas-header {
-    display: block !important;
-    position: absolute !important;
-    width: 1px !important;
-    height: 1px !important;
-    padding: 0 !important;
-    margin: -1px !important;
-    overflow: hidden !important;
-    clip: rect(0, 0, 0, 0) !important;
-    white-space: nowrap !important;
-    border: 0 !important;
-  }
-}
-
 // The skip link focuses <main> (tabindex -1) so the next Tab starts in the
 // content; the landmark itself is not a control and needs no focus ring.
 #main-content:focus {
@@ -1533,13 +1515,6 @@ body .input-group > .input-group-text {
 
 #main-content {
   scroll-margin-top: 5rem;
-}
-
-// Catalog rating filter: "★ Tất cả" is longer than the old "All" and broke
-// onto two lines in its 45px button; keep every option on one line
-// (DOS/Rate#794).
-.filterFlex .btn {
-  white-space: nowrap;
 }
 
 // Phone header at 320px: brand, icon group and menu toggle need 327px of

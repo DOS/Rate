@@ -47,6 +47,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import styles from './list-sidebar-one.module.css';
 
 export interface ListSidebarOneProps {
   categorySlug?: string;
@@ -208,16 +209,16 @@ function FilterChip({
   label: React.ReactNode;
 }) {
   return (
-    <div className="sb-chip">
+    <div className={styles.chip}>
       <input
         type={type}
-        className="sr-only sb-chip-in"
+        className={styles.chipIn}
         name={name}
         id={id}
         checked={checked}
         onChange={onChange}
       />
-      <label className="sb-chip-lbl" htmlFor={id}>
+      <label className={styles.chipLbl} htmlFor={id}>
         {label}
       </label>
     </div>
@@ -571,14 +572,14 @@ export default function ListSidebarOne({
       <div>
         <div
           ref={drawerRef}
-          className="sb-drawer"
+          className={styles.drawer}
           data-open={drawerOpen ? 'true' : 'false'}
           tabIndex={-1}
           {...(drawerOpen ? { role: 'dialog', 'aria-modal': true } : {})}
           id="filterSlider"
           aria-labelledby="filterSliderTitle"
         >
-          <div className="sb-head">
+          <div className={styles.head}>
             <h2
               id="filterSliderTitle"
               className="mb-[0px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!"
@@ -590,23 +591,23 @@ export default function ListSidebarOne({
               variant="ghost"
               size="icon"
               data-testid="filter-drawer-close"
-              className="h-11 w-11 min-[992px]:hidden"
+              className={styles.closeBtn}
               aria-label={t('sidebar.closeAria')}
               onClick={closeDrawer}
             >
               <BsXLg className="text-[16px]" aria-hidden="true" />
             </Button>
           </div>
-          <div className="sb-body" id="filterSliderLabel">
-            <form className="space-y-[20px]" onSubmit={handleApplyForm}>
+          <div className={styles.body} id="filterSliderLabel">
+            <form className={styles.form} onSubmit={handleApplyForm}>
               {/* 1. Keyword Search Box */}
               <div>
                 {/* Wraps in the 280px sidebar: the badge drops under the
                 title instead of squeezing it onto three lines (#1132). */}
-                <div className="mb-[8px] flex flex-wrap items-center justify-between gap-x-[8px] gap-y-[4px]">
+                <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
                   <h3
                     id={keywordHeaderId}
-                    className="sb-h3 mb-[0px]! whitespace-nowrap"
+                    className={`${styles.h3} mb-[0px]! whitespace-nowrap`}
                   >
                     {t(resolveSidebarKeywordHeaderKey(categorySlug))}
                   </h3>
@@ -627,21 +628,23 @@ export default function ListSidebarOne({
 
               {/* 2. Rating Filter (JReviews Weighted Score) */}
               <div>
-                <h3 className="sb-h3">{t('sidebar.jreviewsRatingHeader')}</h3>
-                <div className="sb-seg">
+                <h3 className={styles.h3}>
+                  {t('sidebar.jreviewsRatingHeader')}
+                </h3>
+                <div className={styles.seg}>
                   {RATING_FILTER_OPTIONS.map((opt) => {
                     const checked = currentMinRating === opt.value;
                     return (
-                      <div className="sb-seg-item" key={opt.id}>
+                      <div className={styles.segItem} key={opt.id}>
                         <input
                           type="radio"
-                          className="sr-only sb-seg-in"
+                          className={styles.segIn}
                           name="ratingsfilter"
                           id={opt.id}
                           checked={checked}
                           onChange={() => handleRatingChange(opt.value)}
                         />
-                        <label className="sb-seg-lbl" htmlFor={opt.id}>
+                        <label className={styles.segLbl} htmlFor={opt.id}>
                           <BsStarFill className="shrink-0" aria-hidden="true" />
                           {opt.value === 0
                             ? t('sidebar.ratingAll')
@@ -657,8 +660,8 @@ export default function ListSidebarOne({
               {/* 3. Directory Categories Switcher (if multiple categories in Directory) */}
               {categories.length > 0 && (
                 <div>
-                  <h3 className="sb-h3">{t('sidebar.categoryHeader')}</h3>
-                  <div className="sb-chips">
+                  <h3 className={styles.h3}>{t('sidebar.categoryHeader')}</h3>
+                  <div className={styles.chips}>
                     {categories.map((cat) => (
                       <FilterChip
                         key={cat.id}
@@ -687,10 +690,10 @@ export default function ListSidebarOne({
               {/* 4. Brands Filter (Multi-select pills) */}
               {schema.defaultBrands.length > 0 && (
                 <div>
-                  <h3 className="sb-h3">
+                  <h3 className={styles.h3}>
                     {t(resolveSidebarBrandHeaderKey(schema.directorySlug))}
                   </h3>
-                  <div className="sb-chips">
+                  <div className={styles.chips}>
                     {schema.defaultBrands.map((brand) => {
                       const checked = currentBrands.some(
                         (b) => b.toLowerCase() === brand.toLowerCase()
@@ -722,8 +725,8 @@ export default function ListSidebarOne({
               {/* 4a. Chain Sector Taxonomy Filter (JReviews sector filter on /chains) */}
               {categorySlug === 'chains' && sectorFacets.length > 0 && (
                 <div data-testid="sidebar-chain-sector-facets">
-                  <h3 className="sb-h3">{t('sidebar.sectorHeader')}</h3>
-                  <div className="sb-chips">
+                  <h3 className={styles.h3}>{t('sidebar.sectorHeader')}</h3>
+                  <div className={styles.chips}>
                     <FilterChip
                       type="radio"
                       name="chainSectorFilter"
@@ -783,8 +786,8 @@ export default function ListSidebarOne({
                       key={facet.relation_type}
                       data-testid={`sidebar-relation-facet-${facet.relation_type}`}
                     >
-                      <h3 className="sb-h3">{heading}</h3>
-                      <div className="sb-chips">
+                      <h3 className={styles.h3}>{heading}</h3>
+                      <div className={styles.chips}>
                         {facet.targets.map((target) => {
                           const checked = activeValues.some(
                             (v) =>
@@ -830,11 +833,11 @@ export default function ListSidebarOne({
                     : [];
                   return (
                     <div data-testid="sidebar-place-location-facets">
-                      <h3 className="sb-h3">
+                      <h3 className={styles.h3}>
                         {t('sidebar.locationProvinceHeader')}
                       </h3>
                       <div
-                        className="sb-chips"
+                        className={styles.chips}
                         data-testid="sidebar-place-province-facets"
                       >
                         <FilterChip
@@ -867,13 +870,13 @@ export default function ListSidebarOne({
 
                       {currentProvince && scopedDistricts.length > 0 && (
                         <div
-                          className="mt-[12px] border-t-[1px] border-solid border-border-subtle pt-[10px]"
+                          className="mt-[12px] border-t-[1px] border-solid border-border-subtle pt-[8px]"
                           data-testid="sidebar-place-district-facets"
                         >
-                          <h4 className="sb-h3">
+                          <h4 className={styles.h3}>
                             {t('sidebar.locationDistrictHeader')}
                           </h4>
-                          <div className="sb-chips">
+                          <div className={styles.chips}>
                             <FilterChip
                               type="radio"
                               name="placeDistrictFilter"
@@ -913,9 +916,9 @@ export default function ListSidebarOne({
               {(schema.pricePresets.length > 0 ||
                 schema.priceRangeMillion.max > 0) && (
                 <div>
-                  <h3 className="sb-h3">{t('sidebar.priceRangeHeader')}</h3>
+                  <h3 className={styles.h3}>{t('sidebar.priceRangeHeader')}</h3>
                   {schema.pricePresets.length > 0 && (
-                    <div className="sb-chips mb-[12px]">
+                    <div className={`${styles.chips} mb-[12px]`}>
                       {schema.pricePresets.map((preset) => {
                         const active =
                           (preset.minVnd
@@ -963,8 +966,8 @@ export default function ListSidebarOne({
               {/* 6. Hardware: RAM Filter */}
               {schema.ramOptionsGb.length > 0 && (
                 <div>
-                  <h3 className="sb-h3">{t('sidebar.ramHeader')}</h3>
-                  <div className="sb-chips">
+                  <h3 className={styles.h3}>{t('sidebar.ramHeader')}</h3>
+                  <div className={styles.chips}>
                     {schema.ramOptionsGb.map((ram) => {
                       const checked = currentRams.includes(ram);
                       const id = `ram-${ram}gb`;
@@ -986,8 +989,8 @@ export default function ListSidebarOne({
               {/* 7. Hardware: Storage (ROM) Filter */}
               {schema.storageOptionsGb.length > 0 && (
                 <div>
-                  <h3 className="sb-h3">{t('sidebar.storageHeader')}</h3>
-                  <div className="sb-chips">
+                  <h3 className={styles.h3}>{t('sidebar.storageHeader')}</h3>
+                  <div className={styles.chips}>
                     {schema.storageOptionsGb.map((rom) => {
                       const checked = currentStorages.includes(rom);
                       const id = `rom-${rom}gb`;
@@ -1009,26 +1012,26 @@ export default function ListSidebarOne({
               {/* 8. 10 Field Groups Feature Checkboxes (Display, Battery, Cellular, Connectivity) */}
               {schema.featureCheckboxes.length > 0 && (
                 <div>
-                  <h3 className="sb-h3">{t('sidebar.featuresHeader')}</h3>
+                  <h3 className={styles.h3}>{t('sidebar.featuresHeader')}</h3>
                   <div className="grid grid-cols-2 gap-[8px]">
                     {schema.featureCheckboxes.map((feat) => {
                       const checked = searchParams?.get(feat.key) === '1';
                       const id = `feat-${feat.key}`;
                       return (
                         <div
-                          className="flex min-h-11 items-center gap-[8px] min-[992px]:min-h-9"
+                          className={styles.featRow}
                           key={feat.key}
                           title={feat.description}
                         >
                           <input
-                            className="h-[16px] w-[16px] shrink-0 cursor-pointer accent-[var(--rate-brand)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                            className={styles.featCheck}
                             type="checkbox"
                             id={id}
                             checked={checked}
                             onChange={() => toggleFeatureCheckbox(feat.key)}
                           />
                           <label
-                            className="cursor-pointer text-[13px] font-medium text-fg-primary select-none"
+                            className="cursor-pointer text-[13px] font-medium text-fg-primary"
                             htmlFor={id}
                           >
                             {feat.label}
@@ -1070,7 +1073,11 @@ export default function ListSidebarOne({
         </div>
       </div>
       {drawerOpen && (
-        <div className="sb-backdrop" onClick={closeDrawer} aria-hidden="true" />
+        <div
+          className={styles.backdrop}
+          onClick={closeDrawer}
+          aria-hidden="true"
+        />
       )}
       <a
         ref={drawerTriggerRef}
@@ -1080,7 +1087,7 @@ export default function ListSidebarOne({
         role="button"
         aria-controls="filterSlider"
         aria-expanded={drawerOpen}
-        className="sb-trigger"
+        className={styles.trigger}
         onClick={(e) => {
           e.preventDefault();
           setDrawerOpen(true);
