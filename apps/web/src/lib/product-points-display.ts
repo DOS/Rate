@@ -309,6 +309,7 @@ const LEGACY_CRITERION_MAP: Readonly<
   'property-management': {},
   chains: {},
   banks: {},
+  'bank-branches': {},
 };
 
 const CRITERION_KEY_RE = /^[a-z_]{2,32}$/;

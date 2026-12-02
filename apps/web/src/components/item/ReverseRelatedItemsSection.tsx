@@ -361,7 +361,16 @@ export default function ReverseRelatedItemsSection({
 
   const validReverse = Array.isArray(reverse) ? reverse : [];
   const validStats = Array.isArray(reverseStats) ? reverseStats : [];
-  const hasPositiveStats = validStats.some((s) => s.item_count > 0);
+  const excludedSet = new Set<RelationTypeCode>(excludeListRelationTypes);
+  const kpiReverse =
+    mode === 'bank'
+      ? validReverse.filter((rel) => !excludedSet.has(rel.relation_type))
+      : validReverse;
+  const kpiStats =
+    mode === 'bank'
+      ? validStats.filter((s) => !excludedSet.has(s.relation_type))
+      : validStats;
+  const hasPositiveStats = kpiStats.some((s) => s.item_count > 0);
 
   const grouped = new Map<RelationTypeCode, ReverseItemRelation[]>();
   for (const rel of validReverse) {
@@ -370,7 +379,6 @@ export default function ReverseRelatedItemsSection({
     else grouped.set(rel.relation_type, [rel]);
   }
 
-  const excludedSet = new Set<RelationTypeCode>(excludeListRelationTypes);
   const visibleGroups = Array.from(grouped.entries()).filter(
     ([relationType]) => !excludedSet.has(relationType)
   );
@@ -379,7 +387,7 @@ export default function ReverseRelatedItemsSection({
   useEffect(() => {
     if (
       typeof window === 'undefined' ||
-      (validReverse.length === 0 && !hasPositiveStats)
+      (kpiReverse.length === 0 && !hasPositiveStats)
     ) {
       setActiveCategoryByRelation({});
       return;
@@ -425,23 +433,26 @@ export default function ReverseRelatedItemsSection({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entityName, reverse, reverseStats, excludeListRelationTypes, mode]);
 
-  if (validReverse.length === 0 && !hasPositiveStats) return null;
+  if (kpiReverse.length === 0 && !hasPositiveStats) return null;
 
   // Deduplicate portfolio-wide KPIs by unique source item ID across all
   // relation types so an organization holding multiple roles on the same
   // project (e.g. developed_by + managed_by) never double-counts that project
-  // or its reviews (#2082).
+  // or its reviews (#2082). For mode === 'bank', exclude part_of_chain
+  // branches from KPIs because branches live in ChainBranchesSection (#2276).
   const uniqueItemsById = new Map<string, ReverseItemRelation['item']>();
-  for (const rel of validReverse) {
+  for (const rel of kpiReverse) {
     if (!uniqueItemsById.has(rel.item.id)) {
       uniqueItemsById.set(rel.item.id, rel.item);
     }
   }
   const uniqueItems = Array.from(uniqueItemsById.values());
 
+  const kpiRelationCount = new Set(kpiReverse.map((rel) => rel.relation_type))
+    .size;
   const singleRoleStat =
-    validStats.length === 1 && (grouped.size === 1 || validReverse.length === 0)
-      ? validStats[0]
+    kpiStats.length === 1 && (kpiRelationCount === 1 || kpiReverse.length === 0)
+      ? kpiStats[0]
       : undefined;
 
   const totalLinkedItems =

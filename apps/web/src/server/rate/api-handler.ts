@@ -24,6 +24,7 @@ import {
   type OfferAvailability,
 } from '@/lib/product-market-stats';
 import {
+  BANK_BRANCH_PLACE_CATEGORY_SLUGS,
   REAL_ESTATE_PLACE_CATEGORY_SLUGS,
   REVIEW_REPORT_REASONS,
   WAVE_E4_PLACE_CATEGORY_SLUGS,
@@ -1338,6 +1339,7 @@ const VALID_PRODUCT_CATEGORY_SLUGS = new Set([
   'property-management',
   'chains',
   'banks',
+  'bank-branches',
 ]);
 
 const VALID_BRAND_TOKEN_REGEX =
@@ -1421,6 +1423,7 @@ export const ALL_PLACE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   ...WAVE_E4_PLACE_CATEGORY_SLUGS,
   ...WAVE_E5_PLACE_CATEGORY_SLUGS,
   ...REAL_ESTATE_PLACE_CATEGORY_SLUGS,
+  ...BANK_BRANCH_PLACE_CATEGORY_SLUGS,
 ] as const;
 
 export interface CatalogLocationSectorFilters {

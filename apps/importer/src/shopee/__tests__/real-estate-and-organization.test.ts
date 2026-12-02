@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  BANK_BRANCH_PLACE_CATEGORY_SLUGS,
   CANONICAL_CATEGORY_SLUGS,
   EXPLICIT_KEY_CATEGORY_SLUGS,
   ORGANIZATION_CATEGORY_SLUGS,
@@ -103,15 +104,24 @@ function createMockDb(handler: (call: DbCall) => Result | undefined) {
 }
 
 describe('Real Estate categories & organization entity_type (DOS/Rate#2082)', () => {
-  it('registers all 4 Real Estate slugs, chains, and banks in canonical, place, organization, and sizeless sets', () => {
-    assert.equal(CANONICAL_CATEGORY_SLUGS.size, 33);
+  it('registers all 4 Real Estate slugs, chains, banks, and bank-branches in canonical, place, organization, and sizeless sets', () => {
+    assert.equal(CANONICAL_CATEGORY_SLUGS.size, 34);
     assert.deepEqual([...REAL_ESTATE_PLACE_CATEGORY_SLUGS], ['real-estate-projects']);
+    assert.deepEqual([...BANK_BRANCH_PLACE_CATEGORY_SLUGS], ['bank-branches']);
     assert.deepEqual([...REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS].sort(), [
       'property-management',
       'real-estate-contractors',
       'real-estate-developers',
     ]);
     assert.equal(PLACE_CATEGORY_SLUGS.has('real-estate-projects'), true);
+    assert.equal(PLACE_CATEGORY_SLUGS.has('bank-branches'), true);
+    assert.equal(CANONICAL_CATEGORY_SLUGS.has('bank-branches'), true);
+    assert.equal(SIZELESS_CATEGORY_SLUGS.has('bank-branches'), true);
+    assert.equal(EXPLICIT_KEY_CATEGORY_SLUGS.has('bank-branches'), true);
+    assert.equal(WAVE_E_CATEGORY_SLUGS.has('bank-branches'), true);
+    assert.equal(ORGANIZATION_CATEGORY_SLUGS.has('bank-branches'), false);
+    assert.equal(detectCategorySlug('Sample Branch', 'bank-branches'), 'bank-branches');
+    assert.equal(isAccessoryTitle('Ốp lưng chi nhánh', 'bank-branches'), false);
     for (const slug of [
       'real-estate-projects',
       'real-estate-developers',
@@ -343,5 +353,72 @@ describe('Real Estate categories & organization entity_type (DOS/Rate#2082)', ()
       projectMissingPlace.some(b => b.includes('place_details')),
       `Expected place_details blocker for real-estate-projects, got ${JSON.stringify(projectMissingPlace)}`
     );
+  });
+
+  it('normalizes bank-branches as entity_type=place and validates place_details publish gate', () => {
+    const branch = normalizer.normalize(
+      makeRealEstateInput({
+        categorySlug: 'bank-branches',
+        title: 'Vietcombank - Chi nhánh Bến Thành',
+        brand: '',
+        explicitModelKey: 'vietcombank:chi-nhanh-ben-thanh:branch',
+        explicitItemName: 'Vietcombank - Chi nhánh Bến Thành',
+        explicitVariantName: 'Chi nhánh',
+        metadata: {
+          custom_fields: {
+            branch_type: 'branch',
+            atm_24_7: true,
+            cdm_deposit: true,
+          },
+        },
+      })
+    );
+    assert.equal(branch.category_slug, 'bank-branches');
+    assert.equal(branch.entity_type, 'place');
+    assert.equal(branch.brand, 'Vietcombank');
+    assert.equal(branch.model_key, 'vietcombank:chi-nhanh-ben-thanh:branch');
+    assert.equal(branch.keyable, true);
+    assert.deepEqual(branch.specifications.custom_fields, {
+      branch_type: 'branch',
+      atm_24_7: true,
+      cdm_deposit: true,
+    });
+
+    const branchDraftRow = {
+      id: '33333333-3333-4333-8333-333333333336',
+      model_key: 'vietcombank:chi-nhanh-ben-thanh:branch',
+      slug: 'vietcombank-chi-nhanh-ben-thanh-branch',
+      name: 'Vietcombank - Chi nhánh Bến Thành',
+      brand: 'Vietcombank',
+      status: 'draft',
+      category_id: '44444444-4444-4444-8444-444444444444',
+      entity_type: 'place',
+      images: [],
+      thumbnail: null,
+      specifications: {
+        category_slug: 'bank-branches',
+        availability: { status: 'Available' },
+      },
+    };
+    const missingPlace = crawledPublishBlockers(branchDraftRow, {
+      categorySlug: 'bank-branches',
+      activeListingCount: 0,
+      listings: [],
+      placeDetail: null,
+    });
+    assert.ok(missingPlace.some(b => b.includes('place_details')));
+
+    const validPlaceBlockers = crawledPublishBlockers(branchDraftRow, {
+      categorySlug: 'bank-branches',
+      activeListingCount: 0,
+      listings: [],
+      placeDetail: {
+        master_id: '33333333-3333-4333-8333-333333333336',
+        place_key: 'vn-ho-chi-minh-vietcombank-ben-thanh',
+        branch_group_key: 'vietcombank-ben-thanh',
+        province_code: 'ho-chi-minh',
+      },
+    });
+    assert.deepEqual(validPlaceBlockers, []);
   });
 });

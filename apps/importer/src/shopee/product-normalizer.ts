@@ -97,7 +97,8 @@ export type CanonicalCategorySlug =
   | 'real-estate-contractors'
   | 'property-management'
   | 'chains'
-  | 'banks';
+  | 'banks'
+  | 'bank-branches';
 
 export const CANONICAL_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
   'smartphones',
@@ -133,6 +134,7 @@ export const CANONICAL_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new 
   'property-management',
   'chains',
   'banks',
+  'bank-branches',
 ]);
 
 export const WAVE_E1_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
@@ -222,6 +224,11 @@ export const BANK_ORGANIZATION_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug
   'banks',
 ]);
 
+/** Bank branches and transaction offices (DOS/Rate#2276): `entity_type = 'place'`. */
+export const BANK_BRANCH_PLACE_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
+  'bank-branches',
+]);
+
 /** Every category whose masters are `entity_type = 'organization'`. */
 export const ORGANIZATION_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
   ...REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS,
@@ -229,20 +236,22 @@ export const ORGANIZATION_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = n
   ...BANK_ORGANIZATION_CATEGORY_SLUGS,
 ]);
 
-/** Every category whose masters are `entity_type = 'place'` (Wave E4, Wave E5, and Real Estate projects). */
+/** Every category whose masters are `entity_type = 'place'` (Wave E4, Wave E5, Real Estate projects, and bank branches). */
 export const PLACE_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
   ...WAVE_E4_PLACE_CATEGORY_SLUGS,
   ...WAVE_E5_PLACE_CATEGORY_SLUGS,
   ...REAL_ESTATE_PLACE_CATEGORY_SLUGS,
+  ...BANK_BRANCH_PLACE_CATEGORY_SLUGS,
 ]);
 
 /**
- * Categories permitted to supply explicit Item/Variant keys (services plus
- * Real Estate projects/organizations) (DOS/Rate#2057, DOS/Rate#2082).
+ * Categories permitted to supply explicit Item/Variant keys (services, Real Estate
+ * projects/organizations, and bank branches) (DOS/Rate#2057, #2082, #2276).
  */
 export const EXPLICIT_KEY_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
   ...EXPLICIT_SERVICE_CATEGORY_SLUGS,
   ...REAL_ESTATE_PLACE_CATEGORY_SLUGS,
+  ...BANK_BRANCH_PLACE_CATEGORY_SLUGS,
   ...ORGANIZATION_CATEGORY_SLUGS,
 ]);
 
@@ -6101,6 +6110,47 @@ export function extractHardwareCustomFields(
   return extractor(normalizedTitle, screenSize);
 }
 
+const BANK_BRAND_TITLE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\bcake\s*by\s*vpbank\b/i, 'Cake by VPBank'],
+  [/\bvietcombank\b|\bvcb\b/i, 'Vietcombank'],
+  [/\bacb\b/i, 'ACB'],
+  [/techcombank|\btcb\b/i, 'Techcombank'],
+  [/\bbidv\b/i, 'BIDV'],
+  [/vietinbank/i, 'VietinBank'],
+  [/\bagribank\b/i, 'Agribank'],
+  [/\bmbbank\b|\bmb\s*bank\b/i, 'MB Bank'],
+  [/tpbank/i, 'TPBank'],
+  [/vpbank/i, 'VPBank'],
+  [/\bvib\b/i, 'VIB'],
+  [/\bhsbc\b/i, 'HSBC'],
+  [/\bshinhan(?:\s*bank)?\b/i, 'Shinhan Bank'],
+  [/\bsacombank\b/i, 'Sacombank'],
+  [/\beximbank\b/i, 'Eximbank'],
+  [/\bhdbank\b|\bhd\s*bank\b/i, 'HDBank'],
+  [/\bocb\b/i, 'OCB'],
+  [/\bmsb\b/i, 'MSB'],
+  [/\bseabank\b|\bsea\s*bank\b/i, 'SeABank'],
+  [/\bstandard\s*chartered\b/i, 'Standard Chartered'],
+  [/\buob\b/i, 'UOB'],
+  [/\bshb\b/i, 'SHB'],
+  [/\blpbank\b|lienvietpostbank/i, 'LPBank'],
+  [/\bnam\s*a\s*bank\b/i, 'Nam A Bank'],
+  [/\bpvcombank\b/i, 'PVcomBank'],
+  [/\bbac\s*a\s*bank\b/i, 'Bac A Bank'],
+  [/\babbank\b/i, 'ABBank'],
+  [/\bvietbank\b/i, 'VietBank'],
+  [/\bbvbank\b|\bban\s*viet\b/i, 'BVBank'],
+  [/\bkienlongbank\b/i, 'KienlongBank'],
+  [/\bpgbank\b/i, 'PGBank'],
+];
+
+function detectBankBrandFromTitle(text: string): string | null {
+  for (const [pattern, label] of BANK_BRAND_TITLE_PATTERNS) {
+    if (pattern.test(text)) return label;
+  }
+  return null;
+}
+
 export class ProductNormalizer {
   /**
    * Normalizes raw scraped product, service, or place into canonical master candidate
@@ -6362,7 +6412,10 @@ export class ProductNormalizer {
           }
         }
       }
-    } else if (REAL_ESTATE_PLACE_CATEGORY_SLUGS.has(categorySlug)) {
+    } else if (
+      REAL_ESTATE_PLACE_CATEGORY_SLUGS.has(categorySlug) ||
+      BANK_BRANCH_PLACE_CATEGORY_SLUGS.has(categorySlug)
+    ) {
       const cleanBrandHint =
         typeof safeRaw.brand === 'string'
           ? stripControlChars(safeRaw.brand)
@@ -6371,7 +6424,11 @@ export class ProductNormalizer {
               .trim()
               .slice(0, 100)
           : '';
-      if (cleanBrandHint) brand = cleanBrandHint;
+      if (cleanBrandHint) {
+        brand = cleanBrandHint;
+      } else if (BANK_BRANCH_PLACE_CATEGORY_SLUGS.has(categorySlug)) {
+        brand = detectBankBrandFromTitle(identityTitle) ?? brand;
+      }
     } else if (PLACE_CATEGORY_SLUGS.has(categorySlug)) {
       if (/\bhighlands\s*coffee\b/i.test(identityTitle)) brand = 'Highlands Coffee';
       else if (/\bthe\s*coffee\s*house\b/i.test(identityTitle)) brand = 'The Coffee House';
@@ -7929,6 +7986,7 @@ export class ProductNormalizer {
     }
     const isRealEstateOrOrg =
       REAL_ESTATE_PLACE_CATEGORY_SLUGS.has(categorySlug) ||
+      BANK_BRANCH_PLACE_CATEGORY_SLUGS.has(categorySlug) ||
       ORGANIZATION_CATEGORY_SLUGS.has(categorySlug);
     const baseBrandModelName =
       isRealEstateOrOrg &&

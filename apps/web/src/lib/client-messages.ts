@@ -59,7 +59,7 @@ export const CLIENT_MESSAGE_SCOPES = {
   productDetail: [...PRODUCT_DETAIL_PICKS],
   // Include paginated branch directory & organization track-record strings only on org detail pages.
   chainDetail: [...PRODUCT_DETAIL_PICKS, 'chainBranches', 'bankDetail'],
-  bankDetail: [...PRODUCT_DETAIL_PICKS, 'bankDetail'],
+  bankDetail: [...PRODUCT_DETAIL_PICKS, 'chainBranches', 'bankDetail'],
   compare: ['compare'],
   deals: ['deals'],
   leaderboard: ['leaderboard'],

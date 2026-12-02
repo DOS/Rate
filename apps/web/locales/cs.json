@@ -56,7 +56,8 @@
       "real-estate-contractors": "Stavební firmy",
       "property-management": "Správa nemovitostí",
       "chains": "Řetězce",
-      "banks": "Banky"
+      "banks": "Banky",
+      "bank-branches": "Pobočky bank"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, součást ekosystému DOS. Porovnání parametrů, skutečná historie cen a recenze z mnoha obchodů.",
@@ -112,7 +113,8 @@
         "real-estate-contractors": "Stavební dodavatelé",
         "property-management": "Správa nemovitostí",
         "chains": "Řetězce a sítě",
-        "banks": "Banky"
+        "banks": "Banky",
+        "bank-branches": "Pobočky bank"
       },
       "bannerTitle": "Ověřte skutečnou cenu a filtrované recenze před nákupem",
       "bannerDesc": "Vložte odkaz na produkt nebo si nastavte cílovou cenu a vyhněte se uměle navýšeným slevám.",
@@ -503,7 +505,9 @@
     "catChains": "Řetězce a sítě",
     "catChainsUnit": "řetězců",
     "catBanks": "Banky",
-    "catBanksUnit": "bank"
+    "catBanksUnit": "bank",
+    "catBankBranches": "Pobočky bank",
+    "catBankBranchesUnit": "poboček"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Hodnocení kritérií od recenzentů nebo expertů",
@@ -694,7 +698,9 @@
     "catChains": "Řetězce a sítě",
     "tabChains": "Řetězce",
     "catBanks": "Banky",
-    "tabBanks": "Banky"
+    "tabBanks": "Banky",
+    "catBankBranches": "Pobočky bank",
+    "tabBankBranches": "Pobočky bank"
   },
   "reviews": {
     "reviewsShowMore": "Zobrazit {count, plural, one {# další recenzi} few {# další recenze} other {# dalších recenzí}}",
@@ -1986,7 +1992,8 @@
     "catDescRealEstateContractors": "Hodnocení stavebních firem podle konstrukce, harmonogramu, bezpečnosti a záruky",
     "catDescPropertyManagement": "Hodnocení správců budov podle bezpečnosti, transparentnosti fondu oprav a údržby",
     "catDescChains": "Hodnocení řetězců podle konzistence poboček, kvality, zákaznické péče a pokrytí",
-    "catDescBanks": "Hodnocení bank ve Vietnamu podle bezpečnosti, mobilní aplikace, poplatků a finančních produktů"
+    "catDescBanks": "Hodnocení bank ve Vietnamu podle bezpečnosti, mobilní aplikace, poplatků a finančních produktů",
+    "catDescBankBranches": "Hodnocení bankovních poboček podle kvality obsluhy, rychlosti, bankomatů 24/7 a lokality"
   },
   "developers": {
     "seoTitle": "Dokumentace REST API v1 pro vývojáře | Rate.vn",
@@ -2479,6 +2486,11 @@
         "titleCount": "Žebříček bank ({count, plural, one {# banka} few {# banky} other {# bank}}) | Rate.vn",
         "titleDefault": "Žebříček bank ve Vietnamu | Rate.vn",
         "description": "Srovnejte banky ve Vietnamu podle bezpečnosti, mobilní aplikace, transparentnosti poplatků, péče o klienty a karet nebo spoření na Rate.vn."
+      },
+      "bank-branches": {
+        "titleCount": "Recenze poboček bank ({count, plural, one {# pobočka} few {# pobočky} other {# poboček}}) | Rate.vn",
+        "titleDefault": "Recenze poboček a obchodních míst bank | Rate.vn",
+        "description": "Porovnejte pobočky bank podle kvality obsluhy, rychlosti vyřízení, bankomatů 24/7, lokality a transparentnosti na Rate.vn."
       }
     },
     "sortOptions": {
@@ -2897,6 +2909,13 @@
         "searchPlaceholder": "Hledat název banky (Vietcombank, Techcombank, MB, VPBank, Timo)...",
         "presets": {},
         "features": {}
+      },
+      "bank-branches": {
+        "title": "Pobočky a pobočková síť bank",
+        "subtitle": "Hodnocení kvality obsluhy, rychlosti vyřízení, bankomatů 24/7 a lokality poboček",
+        "searchPlaceholder": "Hledat pobočku, banku, okres nebo ulici...",
+        "presets": {},
+        "features": {}
       }
     },
     "page": {
@@ -3002,6 +3021,7 @@
       "rel_managed_by": "Správa nemovitostí",
       "rel_issued_by": "Vydavatel",
       "rel_part_of_chain": "Síť",
+      "rel_part_of_bank": "Banka",
       "rel_made_by": "Výrobce",
       "sectorHeader": "Odvětví",
       "allSectors": "Všechny řetězce",

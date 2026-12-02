@@ -1448,6 +1448,27 @@ export const CATEGORY_FILTER_SCHEMAS: Record<string, CategoryFilterSchema> = {
     pricePresets: [],
     featureCheckboxes: [],
   },
+
+  'bank-branches': {
+    categorySlug: 'bank-branches',
+    directorySlug: 'places',
+    directoryName: 'Địa điểm & lưu trú',
+    categoryTitle: 'Chi nhánh & PGD ngân hàng',
+    categorySubtitle:
+      'Đánh giá chất lượng phục vụ, tốc độ xử lý, tiện nghi ATM/CDM, vị trí và minh bạch giao dịch tại chi nhánh và phòng giao dịch ngân hàng',
+    searchPlaceholder:
+      'Tìm chi nhánh, phòng giao dịch, ngân hàng, quận/huyện...',
+    defaultBrands: [],
+    ramOptionsGb: [],
+    storageOptionsGb: [],
+    priceRangeMillion: {
+      min: 0,
+      max: 0,
+      step: 1,
+    },
+    pricePresets: [],
+    featureCheckboxes: [],
+  },
 };
 
 const DEFAULT_SMARTPHONE_SCHEMA: CategoryFilterSchema = {

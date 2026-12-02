@@ -695,6 +695,54 @@ const BANK_TYPE_ENUM: Readonly<Record<string, LocalizedText>> = {
   },
 };
 
+const BANK_BRANCH_TYPE_ENUM: Readonly<Record<string, LocalizedText>> = {
+  headquarters: {
+    vi: 'Hội sở chính',
+    en: 'Headquarters',
+    cs: 'Centrála',
+  },
+  branch: {
+    vi: 'Chi nhánh / Sở giao dịch',
+    en: 'Branch',
+    cs: 'Pobočka',
+  },
+  transaction_office: {
+    vi: 'Phòng giao dịch',
+    en: 'Transaction Office',
+    cs: 'Obchodní místo',
+  },
+};
+
+const ATM_24_7_LABELS: Readonly<{ true: LocalizedText; false: LocalizedText }> =
+  {
+    true: {
+      vi: 'Có ATM 24/7',
+      en: '24/7 ATM available',
+      cs: 'Bankomat 24/7 k dispozici',
+    },
+    false: {
+      vi: 'Không có ATM 24/7',
+      en: 'No 24/7 ATM',
+      cs: 'Bez bankomatu 24/7',
+    },
+  };
+
+const CDM_DEPOSIT_LABELS: Readonly<{
+  true: LocalizedText;
+  false: LocalizedText;
+}> = {
+  true: {
+    vi: 'Có máy nộp tiền CDM',
+    en: 'Cash deposit machine (CDM)',
+    cs: 'Vkladomat (CDM) k dispozici',
+  },
+  false: {
+    vi: 'Không có máy nộp tiền CDM',
+    en: 'No CDM machine',
+    cs: 'Bez vkladomatu CDM',
+  },
+};
+
 const ORIGIN_COUNTRY_ENUM: Readonly<Record<string, LocalizedText>> = {
   vietnam: { vi: 'Việt Nam', en: 'Vietnam', cs: 'Vietnam' },
   viet_nam: { vi: 'Việt Nam', en: 'Vietnam', cs: 'Vietnam' },
@@ -928,6 +976,7 @@ export const CATEGORY_CUSTOM_FIELD_ORDER: Readonly<
     'official_website',
     'deposit_insurance',
   ],
+  'bank-branches': ['branch_type', 'atm_24_7', 'cdm_deposit'],
   cosmetics: [
     'product_form',
     'volume_ml_g',
@@ -1953,6 +2002,35 @@ export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
       kind: 'boolean',
       boolLabels: YES_NO_LABELS,
     },
+
+    // Bank branches (DOS/Rate#2276)
+    branch_type: {
+      labels: {
+        vi: 'Loại điểm giao dịch',
+        en: 'Branch type',
+        cs: 'Typ pobočky',
+      },
+      kind: 'enum',
+      enumMap: BANK_BRANCH_TYPE_ENUM,
+    },
+    atm_24_7: {
+      labels: {
+        vi: 'Cây ATM 24/7',
+        en: '24/7 ATM',
+        cs: 'Bankomat 24/7',
+      },
+      kind: 'boolean',
+      boolLabels: ATM_24_7_LABELS,
+    },
+    cdm_deposit: {
+      labels: {
+        vi: 'Máy nộp tiền CDM',
+        en: 'CDM cash deposit',
+        cs: 'Vkladomat CDM',
+      },
+      kind: 'boolean',
+      boolLabels: CDM_DEPOSIT_LABELS,
+    },
   };
 
 const CATEGORY_GROUP_HEADINGS: Readonly<Record<string, LocalizedText>> = {
@@ -2005,6 +2083,11 @@ const CATEGORY_GROUP_HEADINGS: Readonly<Record<string, LocalizedText>> = {
     vi: 'Hồ sơ ngân hàng',
     en: 'Bank profile',
     cs: 'Profil banky',
+  },
+  'bank-branches': {
+    vi: 'Thông tin điểm giao dịch',
+    en: 'Branch details',
+    cs: 'Parametry pobočky',
   },
   cosmetics: {
     vi: 'Thành phần & phù hợp da',

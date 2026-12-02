@@ -67,6 +67,7 @@ const KIND_BY_CATEGORY: Readonly<Record<string, ImagePlaceholderKind>> = {
   'english-centers': 'education',
   'bank-savings': 'bank',
   banks: 'bank',
+  'bank-branches': 'bank',
   'credit-cards': 'credit-card',
   'internet-telecom': 'telecom',
   'vps-hosting': 'hosting',

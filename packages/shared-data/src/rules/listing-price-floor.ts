@@ -52,6 +52,7 @@ const PLACE_CATEGORY_SLUGS = new Set([
   'spas-aesthetics',
   'english-centers',
   'real-estate-projects',
+  'bank-branches',
 ]);
 const ORGANIZATION_CATEGORY_SLUGS = new Set([
   'real-estate-developers',

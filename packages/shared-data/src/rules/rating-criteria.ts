@@ -182,6 +182,21 @@ const BANK_RATING_CRITERIA_CATEGORIES_SET = new Set<string>(['banks']);
 export const BANK_RATING_CRITERIA_CATEGORIES: ReadonlySet<string> =
   BANK_RATING_CRITERIA_CATEGORIES_SET;
 
+/**
+ * Schema version for Bank Branches & Transaction Offices (`bank-branches`, DOS/Rate#2276).
+ * Uses criteria_version = 8 alongside v8 non-electronics criteria without
+ * clashing with `RATING_CRITERIA_V8_VERSION` or its category set.
+ */
+export const RATING_CRITERIA_BANK_BRANCH_VERSION = 8;
+
+const BANK_BRANCH_RATING_CRITERIA_CATEGORIES_SET = new Set<string>([
+  'bank-branches',
+]);
+
+// Exported as an identifier so the rules-isolation check does not read the strings as module imports.
+export const BANK_BRANCH_RATING_CRITERIA_CATEGORIES: ReadonlySet<string> =
+  BANK_BRANCH_RATING_CRITERIA_CATEGORIES_SET;
+
 const CRITERION_KEYS = [
   'performance',
   'camera',
@@ -1661,6 +1676,49 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       null
     ),
   ],
+  'bank-branches': [
+    c(
+      'service_quality',
+      'Chất lượng phục vụ',
+      'Service Quality',
+      'Kvalita obsluhy',
+      30,
+      null,
+      true
+    ),
+    c(
+      'speed',
+      'Tốc độ & Thời gian chờ',
+      'Speed & Waiting Time',
+      'Rychlost a čekání',
+      25,
+      null
+    ),
+    c(
+      'convenience',
+      'Tiện ích & Cơ sở vật chất',
+      'Facilities & Convenience',
+      'Vybavení a pohodlí',
+      20,
+      null
+    ),
+    c(
+      'location',
+      'Vị trí & Thuận tiện đi lại',
+      'Location & Accessibility',
+      'Poloha a dostupnost',
+      15,
+      null
+    ),
+    c(
+      'transparency',
+      'Minh bạch tư vấn & Thủ tục',
+      'Transparency & Advice',
+      'Transparentnost poradenství',
+      10,
+      null
+    ),
+  ],
 };
 
 // A module constant, so the rules-isolation check does not read the string as an import.
@@ -2533,7 +2591,8 @@ function introducedCriteriaVersion(
   if (
     REAL_ESTATE_RATING_CRITERIA_CATEGORIES.has(normalized) ||
     CHAIN_RATING_CRITERIA_CATEGORIES.has(normalized) ||
-    BANK_RATING_CRITERIA_CATEGORIES.has(normalized)
+    BANK_RATING_CRITERIA_CATEGORIES.has(normalized) ||
+    BANK_BRANCH_RATING_CRITERIA_CATEGORIES.has(normalized)
   ) {
     return RATING_CRITERIA_REAL_ESTATE_VERSION;
   }
@@ -2805,6 +2864,7 @@ const LEGACY_MAP: Readonly<
   'property-management': {},
   chains: {},
   banks: {},
+  'bank-branches': {},
 };
 
 /**
@@ -3294,6 +3354,7 @@ const RATING_USE_CASE_PRESETS: Readonly<
       ...REAL_ESTATE_RATING_CRITERIA_CATEGORIES,
       ...CHAIN_RATING_CRITERIA_CATEGORIES,
       ...BANK_RATING_CRITERIA_CATEGORIES,
+      ...BANK_BRANCH_RATING_CRITERIA_CATEGORIES,
     ].map((slug) => [
       slug,
       [

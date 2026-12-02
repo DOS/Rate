@@ -823,7 +823,12 @@ export default function ListSidebarOne({
                   const activeValues = sanitizeSidebarRelationValues(
                     searchParams?.get(paramKey)
                   );
-                  const headingKey = `sidebar.rel_${facet.relation_type}`;
+                  const headingKey =
+                    categorySlug === 'bank-branches' &&
+                    facet.relation_type === 'part_of_chain' &&
+                    t.has('sidebar.rel_part_of_bank' as never)
+                      ? 'sidebar.rel_part_of_bank'
+                      : `sidebar.rel_${facet.relation_type}`;
                   const heading = t.has(headingKey as never)
                     ? t(headingKey as never)
                     : locale === 'vi'

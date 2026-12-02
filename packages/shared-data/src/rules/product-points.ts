@@ -895,6 +895,40 @@ const CATEGORY_CRITERION_EXTRA_KEYWORDS: Readonly<
     safety: ['bảo mật', 'smart otp', 'sinh trắc học', 'an toàn', 'uy tín'],
     service_quality: ['tổng đài', 'cskh', 'quầy giao dịch', 'nhân viên'],
   },
+  'bank-branches': {
+    service_quality: [
+      'giao dịch viên',
+      'tư vấn',
+      'thái độ',
+      'nhân viên quầy',
+      'hướng dẫn',
+      'hỗ trợ tại quầy',
+    ],
+    speed: [
+      'thời gian chờ',
+      'lấy số',
+      'xếp hàng',
+      'làm thủ tục',
+      'giải ngân',
+      'quầy giao dịch',
+    ],
+    convenience: [
+      'atm',
+      'cdm',
+      'máy nộp tiền',
+      'giữ xe',
+      'chỗ gửi xe',
+      'khu vực chờ',
+    ],
+    location: ['mặt tiền', 'dễ tìm', 'ngã tư', 'trung tâm'],
+    transparency: [
+      'bảo hiểm',
+      'bán chéo',
+      'biểu phí',
+      'tư vấn rõ ràng',
+      'chi phí phát sinh',
+    ],
+  },
 };
 
 /**

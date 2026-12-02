@@ -1123,6 +1123,9 @@ export function buildPlaceStructuredData(params: {
   const safeWebsite = detail ? sanitizePlaceWebsiteUrl(detail.website) : null;
   const safeTier = detail ? sanitizePlacePriceTier(detail.price_tier) : null;
   const cleanCuisine = sanitizePlaceText(detail?.cuisine, 160);
+  const cleanOpeningHours = detail
+    ? sanitizePlaceText(detail.opening_hours, 200)
+    : null;
   const aggregateRating = buildPlaceAggregateRating(
     params.ratingValue,
     params.ratingCount
@@ -1161,6 +1164,9 @@ export function buildPlaceStructuredData(params: {
         }
       : {}),
     ...(safePhone ? { telephone: safePhone.display } : {}),
+    ...(cleanOpeningHours && LOCAL_BUSINESS_JSONLD_TYPES.has(schemaType)
+      ? { openingHours: cleanOpeningHours }
+      : {}),
     ...(safeTier ? { priceRange: safeTier } : {}),
     ...(params.categorySlug === 'restaurants' && cleanCuisine
       ? { servesCuisine: cleanCuisine }
