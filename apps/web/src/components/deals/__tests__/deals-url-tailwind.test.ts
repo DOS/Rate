@@ -1,0 +1,606 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { NextIntlClientProvider } from 'next-intl';
+import type { MasterProduct } from '@repo/shared-data';
+import csMessages from '../../../../locales/cs.json';
+import enMessages from '../../../../locales/en.json';
+import viMessages from '../../../../locales/vi.json';
+import { pickClientMessages } from '../../../lib/client-messages';
+import type { CrossPlatformDealRadarResponse } from '../../../lib/deal-radar';
+import {
+  DEFAULT_DEALS_URL_STATE,
+  DEALS_PAGE_SIZE,
+  MAX_DEALS_SEARCH_QUERY_LENGTH,
+  MAX_DEALS_URL_PAGE,
+  buildDealsUrlHref,
+  hasDealsUrlParams,
+  isDefaultDealsUrlState,
+  mergeDealsSearchParams,
+  parseDealsUrlParams,
+  syncDealsHistory,
+} from '../../../lib/deals-url';
+import DealFinderWorkspace from '../DealFinderWorkspace';
+
+const testDir = path.dirname(fileURLToPath(import.meta.url));
+const webSrcDir = path.resolve(testDir, '../../..');
+
+const IntlProvider = NextIntlClientProvider as React.ComponentType<{
+  locale: string;
+  messages: Record<string, unknown>;
+  timeZone: string;
+  children?: React.ReactNode;
+}>;
+
+const localeCatalogs = {
+  vi: viMessages as unknown as Record<string, unknown>,
+  en: enMessages as unknown as Record<string, unknown>,
+  cs: csMessages as unknown as Record<string, unknown>,
+} as const;
+
+const LEGACY_BOOTSTRAP_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
+  [
+    'btn-* / btn',
+    /(?:^|[\s"'`])btn(?:-(?:sm|primary|secondary|outline-\w+|warning|dark))?(?=[\s"'`]|$)/,
+  ],
+  [
+    'form-control / form-select / form-range',
+    /\bform-(?:control|select|range)\b/,
+  ],
+  [
+    'container / row / col-* / g-*',
+    /(?:^|[\s"'`])(?:container(?:-fluid)?|col-(?:\d+|sm-|md-|lg-|xl-)\w*|row|g-[0-5])(?=[\s"'`]|$)/,
+  ],
+  [
+    'd-flex / d-grid / d-block / d-none',
+    /\bd-(?:inline-)?(?:flex|grid|block|none)\b/,
+  ],
+  [
+    'flex-column / justify-content-* / align-items-*',
+    /\b(?:flex-column|flex-shrink-0|justify-content-\w+|align-items-\w+)\b/,
+  ],
+  [
+    'bg-light / bg-white / bg-*-subtle',
+    /\bbg-(?:light|white|(?:primary|success|warning|danger)-subtle)\b/,
+  ],
+  [
+    'legacy text-* utilities',
+    /\btext-(?:dark|muted|white(?:-50)?|secondary|danger|success|wrap|truncate|decoration-none)\b/,
+  ],
+  [
+    'mw-100 / h-100 / rounded-3 / fw-* / fs-* / small / h3',
+    /\b(?:mw-100|h-100|rounded-3|fw-(?:bold|semibold|normal)|fs-[1-6])\b/,
+  ],
+  [
+    'legacy spacing / border utilities',
+    /(?:^|[\s"'`])(?:me-\d+|py-4|p-[1-5]|p-md-\d+|pt-2|mb-[0-4]|mt-[1-4]|my-2|border-top|border-bottom|border-(?:danger|success)-subtle|h3|small)(?=[\s"'`]|$)/,
+  ],
+  ['hardcoded hex color', /#[0-9a-f]{3,8}/i],
+  ['em/en-dash', /[\u2013\u2014]|&[mn]dash;/i],
+];
+
+function makeDealProduct(
+  overrides: Partial<MasterProduct> & {
+    id: string;
+    slug: string;
+    name: string;
+    brand: string;
+    min_price: number;
+    max_price: number;
+  }
+): MasterProduct {
+  return {
+    model: overrides.name,
+    model_key: overrides.slug,
+    category_id: 'cat-1',
+    specifications: { category_slug: 'smartphones' },
+    status: 'published',
+    average_rating: 4.6,
+    rating_score: 4.6,
+    user_rating_weighted: 4.6,
+    expert_rating: 8.6,
+    jreviews_score: 8.6,
+    total_reviews: 25,
+    merchant_count: 5,
+    thumbnail_url: 'https://rate.vn/img/devices/iphone-16-pro-max-256gb.jpg',
+    created_at: '2026-10-01T00:00:00Z',
+    updated_at: '2026-10-01T00:00:00Z',
+    ...overrides,
+  } as MasterProduct;
+}
+
+function testUrlParserAndSerializer() {
+  // 1. Valid parsing across string, URLSearchParams, and Next.js searchParams Record.
+  assert.deepEqual(
+    parseDealsUrlParams(
+      '?cat=SMARTPHONES&persona=GAMING&saleMode=genuine_sale_drops&sort=price_asc&q=%20iPhone%00%20%2016%20&page=3'
+    ),
+    {
+      cat: 'smartphones',
+      persona: 'gaming',
+      saleMode: 'genuine_sale_drops',
+      sort: 'price_asc',
+      q: 'iPhone 16',
+      page: 3,
+    }
+  );
+
+  assert.deepEqual(
+    parseDealsUrlParams({
+      cat: ['laptops', 'smartphones'],
+      persona: 'endurance',
+      saleMode: 'inflated_presale_warnings',
+      sort: 'spread_desc',
+      q: '  MacBook   Pro ',
+      page: '2',
+    }),
+    {
+      cat: 'laptops',
+      persona: 'endurance',
+      saleMode: 'inflated_presale_warnings',
+      sort: 'spread_desc',
+      q: 'MacBook Pro',
+      page: 2,
+    }
+  );
+
+  // 2. XSS / control chars / prototype-pollution / non-retail categories / invalid bounds fall back cleanly.
+  assert.deepEqual(
+    parseDealsUrlParams(
+      '?cat=__proto__&persona=constructor&saleMode=evil&sort=0x10&q=\u0000\u0007&page=-5'
+    ),
+    DEFAULT_DEALS_URL_STATE
+  );
+  assert.deepEqual(
+    parseDealsUrlParams('?cat=restaurants&page=1.5&sort=unknown'),
+    DEFAULT_DEALS_URL_STATE
+  );
+  assert.deepEqual(
+    parseDealsUrlParams('?cat=banks&page=0x2'),
+    DEFAULT_DEALS_URL_STATE
+  );
+  assert.equal(
+    parseDealsUrlParams(`?q=${'a'.repeat(250)}`).q.length,
+    MAX_DEALS_SEARCH_QUERY_LENGTH
+  );
+  assert.equal(
+    parseDealsUrlParams(`?page=${MAX_DEALS_URL_PAGE + 50}`).page,
+    MAX_DEALS_URL_PAGE
+  );
+  assert.equal(
+    parseDealsUrlParams('?cat=monitors', { validCategories: ['smartphones'] })
+      .cat,
+    'all'
+  );
+
+  // 3. Canonical clean /deals href when defaults apply, preserving unrelated params and hash.
+  assert.equal(buildDealsUrlHref(DEFAULT_DEALS_URL_STATE), '/deals');
+  assert.equal(
+    buildDealsUrlHref({
+      cat: 'all',
+      persona: 'value_hunter',
+      saleMode: 'all',
+      sort: 'best_value',
+      q: '   ',
+      page: 1,
+    }),
+    '/deals'
+  );
+  assert.equal(
+    buildDealsUrlHref(
+      {
+        cat: 'smartphones',
+        persona: 'default',
+        saleMode: 'genuine_sale_drops',
+        sort: 'price_asc',
+        q: '  Apple   Pro ',
+        page: 2,
+      },
+      {
+        currentSearch: '?utm_source=fb&cat=laptops&page=9',
+        hash: '#rate-ranked-deals',
+      }
+    ),
+    '/deals?utm_source=fb&cat=smartphones&persona=default&saleMode=genuine_sale_drops&sort=price_asc&q=Apple+Pro&page=2#rate-ranked-deals'
+  );
+
+  const mergedDefault = mergeDealsSearchParams(
+    '?utm_campaign=tet&cat=smartphones&q=old&page=4',
+    DEFAULT_DEALS_URL_STATE
+  );
+  assert.equal(mergedDefault.toString(), 'utm_campaign=tet');
+  assert.equal(isDefaultDealsUrlState(DEFAULT_DEALS_URL_STATE), true);
+  assert.equal(hasDealsUrlParams('?utm_source=newsletter'), false);
+  assert.equal(hasDealsUrlParams('?saleMode=genuine_sale_drops'), true);
+
+  // 4. Two-way history.replaceState sync: no-op on clean default URL, updates on non-default, cleans on reset.
+  const replaceCalls: Array<{
+    state: unknown;
+    url: string | URL | null | undefined;
+  }> = [];
+  const mockHistory = {
+    state: { scrollY: 120 },
+    replaceState(state: unknown, _unused: string, url?: string | URL | null) {
+      replaceCalls.push({ state, url });
+    },
+  };
+
+  assert.equal(
+    syncDealsHistory(
+      { pathname: '/deals', search: '?utm_source=test', hash: '' },
+      mockHistory,
+      DEFAULT_DEALS_URL_STATE
+    ),
+    false
+  );
+  assert.equal(replaceCalls.length, 0);
+
+  assert.equal(
+    syncDealsHistory(
+      { pathname: '/deals', search: '?utm_source=test', hash: '#list' },
+      mockHistory,
+      { ...DEFAULT_DEALS_URL_STATE, cat: 'smartphones', page: 2 }
+    ),
+    true
+  );
+  assert.deepEqual(replaceCalls[0], {
+    state: { scrollY: 120 },
+    url: '/deals?utm_source=test&cat=smartphones&page=2#list',
+  });
+
+  // Cleaning redundant defaults back to /deals
+  assert.equal(
+    syncDealsHistory(
+      {
+        pathname: '/deals',
+        search: '?cat=all&page=1&sort=best_value',
+        hash: '',
+      },
+      mockHistory,
+      DEFAULT_DEALS_URL_STATE
+    ),
+    true
+  );
+  assert.equal(replaceCalls[1]?.url, '/deals');
+}
+
+function testSsrAcrossLocalesAndUrlInit() {
+  const products: MasterProduct[] = Array.from({ length: 15 }, (_, idx) =>
+    makeDealProduct({
+      id: `p-${idx + 1}`,
+      slug: idx === 0 ? 'iphone-16-pro-max-256gb' : `deal-device-${idx + 1}`,
+      name:
+        idx === 0
+          ? 'iPhone 16 Pro Max 256GB'
+          : idx === 1
+            ? 'ASUS ROG Laptop 16GB'
+            : `Alpha Phone ${idx + 1}`,
+      brand: idx === 1 ? 'ASUS' : 'Apple',
+      specifications: {
+        category_slug: idx === 1 ? 'laptops' : 'smartphones',
+      },
+      min_price: 15_000_000 + idx * 1_000_000,
+      max_price: 17_000_000 + idx * 1_000_000,
+      rating_score: 4.8 - idx * 0.05,
+      expert_rating: 9.0,
+    })
+  );
+
+  const radarPayload: CrossPlatformDealRadarResponse = {
+    generatedAt: '2026-12-02T00:00:00Z',
+    categoryFilter: 'all',
+    totalOffersAnalyzed: 42,
+    totalClustersAnalyzed: 8,
+    totalMerchantsAnalyzed: 5,
+    genuineDeals: [
+      {
+        id: 'g-1',
+        verdict: 'genuine_all_time_low',
+        verdictBadgeVi: 'Thap nhat 22 san',
+        productSlug: 'iphone-16-pro-max-256gb',
+        productName: 'iPhone 16 Pro Max 256GB',
+        brand: 'Apple',
+        categorySlug: 'smartphones',
+        productHref: '/smartphones/iphone-16-pro-max-256gb',
+        imageUrl: null,
+        platform: 'shopee',
+        merchantId: 'm-1',
+        merchantName: 'Apple Flagship Store',
+        isOfficialMall: true,
+        merchantRiskScore: 10,
+        priceCurrent: 15_000_000,
+        priceOriginal: 17_500_000,
+        marketMedianPrice: 17_000_000,
+        marketMinPrice: 15_000_000,
+        marketMaxPrice: 18_500_000,
+        savingsVsMedianVnd: 2_000_000,
+        savingsVsMedianPct: 11.8,
+        marketOfferCount: 4,
+        claimedDiscountPct: 14.3,
+        fakeMarkupPct: 0,
+        jreviewsScore10: 9.0,
+        offerUrl: 'https://shopee.vn/item',
+        explanationVi: 'Gia tot hon trung vi',
+      },
+    ],
+    fakeSaleTraps: [
+      {
+        id: 't-1',
+        verdict: 'inflated_fake_sale',
+        verdictBadgeVi: 'Gia niem yet cao hon trung vi',
+        productSlug: 'deal-device-3',
+        productName: 'Alpha Phone 3',
+        brand: 'Apple',
+        categorySlug: 'smartphones',
+        productHref: '/smartphones/deal-device-3',
+        imageUrl: null,
+        platform: 'lazada',
+        merchantId: 'm-2',
+        merchantName: 'Promo Shop',
+        isOfficialMall: false,
+        merchantRiskScore: 40,
+        priceCurrent: 17_000_000,
+        priceOriginal: 25_000_000,
+        marketMedianPrice: 17_000_000,
+        marketMinPrice: 16_500_000,
+        marketMaxPrice: 18_000_000,
+        savingsVsMedianVnd: 0,
+        savingsVsMedianPct: 0,
+        marketOfferCount: 4,
+        claimedDiscountPct: 32,
+        fakeMarkupPct: 47.1,
+        jreviewsScore10: 8.2,
+        offerUrl: 'https://lazada.vn/item',
+        explanationVi: 'Gia goc nang khong',
+      },
+    ],
+    priceSpreadLeaders: [
+      {
+        id: 's-1',
+        productSlug: 'iphone-16-pro-max-256gb',
+        productName: 'iPhone 16 Pro Max 256GB',
+        brand: 'Apple',
+        categorySlug: 'smartphones',
+        productHref: '/smartphones/iphone-16-pro-max-256gb',
+        imageUrl: null,
+        platformCount: 3,
+        cheapestPlatform: 'shopee',
+        cheapestMerchantName: 'Apple Flagship Store',
+        cheapestOfferUrl: 'https://shopee.vn/item',
+        priciestPlatform: 'tiki',
+        priciestMerchantName: 'Other Store',
+        minPrice: 15_000_000,
+        maxPrice: 18_500_000,
+        medianPrice: 17_000_000,
+        spreadVnd: 3_500_000,
+        spreadPct: 23.3,
+        offerCount: 4,
+        explanationVi: 'Chenh lech gia lon',
+      },
+    ],
+  };
+
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const messages = pickClientMessages(localeCatalogs[locale], 'deals');
+
+    // Default SSR: first 12 cards visible, clean markup, 5-star UI rule, zero Bootstrap.
+    const defaultHtml = renderToStaticMarkup(
+      React.createElement(
+        IntlProvider,
+        { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+        React.createElement(DealFinderWorkspace, {
+          products,
+          dealRadar: radarPayload,
+        })
+      )
+    );
+    assert.ok(defaultHtml.includes('id="rate-ranked-deals"'));
+    assert.equal(
+      defaultHtml.match(/data-testid="deals-copy-md-btn"/g)?.length,
+      1,
+      `${locale}: copy-md button rendered`
+    );
+    assert.ok(
+      defaultHtml.includes('data-slot="input"'),
+      `${locale}: uses shadcn/ui Input`
+    );
+    assert.ok(
+      defaultHtml.includes('data-slot="link"'),
+      `${locale}: styled links include data-slot="link"`
+    );
+    assert.doesNotMatch(
+      defaultHtml,
+      /\b(?:row|col-lg-\d+|col-md-\d+|d-flex|form-control|form-range|bg-white|bg-light|text-dark|text-truncate|rounded-3)\b/,
+      `${locale}: rendered HTML must not contain legacy Bootstrap classes`
+    );
+    assert.doesNotMatch(
+      defaultHtml,
+      /\/10(?:\.0)?\b|\bout of 10\b/i,
+      `${locale}: rendered HTML must preserve 5-star UI rule (no /10 scores)`
+    );
+    assert.doesNotMatch(
+      defaultHtml,
+      /[\u2013\u2014]/,
+      `${locale}: rendered HTML must contain zero em/en-dashes`
+    );
+
+    // Filtered SSR via initialUrlState (cat + saleMode + q + page=2).
+    const filteredHtml = renderToStaticMarkup(
+      React.createElement(
+        IntlProvider,
+        { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+        React.createElement(DealFinderWorkspace, {
+          products,
+          dealRadar: radarPayload,
+          initialUrlState: {
+            cat: 'laptops',
+            saleMode: 'all',
+            q: 'MacBook',
+            page: 1,
+          },
+        })
+      )
+    );
+    assert.doesNotMatch(
+      filteredHtml,
+      /iPhone 16 Pro Max 256GB/,
+      `${locale}: SSR initialUrlState cat=laptops excludes smartphones`
+    );
+
+    // Page 2 SSR shows all 15 (> DEALS_PAGE_SIZE=12) items without clicking Show more.
+    const pagedHtml = renderToStaticMarkup(
+      React.createElement(
+        IntlProvider,
+        { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+        React.createElement(DealFinderWorkspace, {
+          products,
+          dealRadar: radarPayload,
+          initialUrlState: {
+            page: 2,
+          },
+        })
+      )
+    );
+    assert.ok(DEALS_PAGE_SIZE === 12);
+    assert.ok(
+      pagedHtml.includes('Alpha Phone 15'),
+      `${locale}: SSR page=2 renders items past the first 12`
+    );
+  }
+}
+
+function extractSourceClassStrings(src: string): string[] {
+  const classes: string[] = [];
+  for (const match of src.matchAll(/\bclassName\s*=\s*"([^"]*)"/g)) {
+    classes.push(match[1] ?? '');
+  }
+  for (const match of src.matchAll(/\bclassName\s*=\s*\{([^}]*)\}/g)) {
+    const expr = match[1] ?? '';
+    for (const lit of expr.matchAll(/['"`]([^'"`]+)['"`]/g)) {
+      classes.push(lit[1] ?? '');
+    }
+  }
+  return classes;
+}
+
+function testSourceContracts() {
+  const workspaceSrc = readFileSync(
+    path.join(webSrcDir, 'components/deals/DealFinderWorkspace.tsx'),
+    'utf8'
+  );
+  const pageSrc = readFileSync(
+    path.join(webSrcDir, 'app/[locale]/deals/page.tsx'),
+    'utf8'
+  );
+  const dealsUrlSrc = readFileSync(
+    path.join(webSrcDir, 'lib/deals-url.ts'),
+    'utf8'
+  );
+  const tailwindSrc = readFileSync(
+    path.join(webSrcDir, 'app/style/tailwind.css'),
+    'utf8'
+  );
+
+  // @source registration in tailwind.css
+  assert.ok(
+    tailwindSrc.includes(
+      '@source "../../components/deals/DealFinderWorkspace.tsx";'
+    ),
+    'tailwind.css must scan DealFinderWorkspace.tsx'
+  );
+  assert.ok(
+    tailwindSrc.includes('@source "../../app/[locale]/deals/page.tsx";'),
+    'tailwind.css must scan app/[locale]/deals/page.tsx'
+  );
+
+  // SSR searchParams wiring on deals/page.tsx
+  for (const token of [
+    "export const dynamic = 'force-dynamic';",
+    'parseDealsUrlParams',
+    'initialUrlState={initialUrlState}',
+    'mainClassName="bg-canvas"',
+    'min-h-[44px] sm:min-h-9',
+    'text-fg-primary!',
+    'text-fg-secondary!',
+  ]) {
+    assert.ok(pageSrc.includes(token), `deals/page.tsx must include ${token}`);
+  }
+
+  // Two-way URL sync, shadcn/ui primitives, input contrast, and unlayered ! overrides
+  for (const token of [
+    'parseDealsUrlParams',
+    'syncDealsHistory',
+    'FiltersFromUrl',
+    '<Input',
+    'placeholder:text-fg-muted!',
+    'border-[var(--rate-input-border)]',
+    '<Button',
+    '<Badge',
+    '<Card',
+    '<StarRating',
+    '<ExpertStarRating',
+    'data-slot="link"',
+    'min-h-[44px] sm:min-h-9',
+    'mt-[0px]! mb-[0px]!',
+    'list-none!',
+  ]) {
+    assert.ok(
+      workspaceSrc.includes(token),
+      `DealFinderWorkspace.tsx must include ${token}`
+    );
+  }
+
+  // Zero legacy Bootstrap classes, hex colors, or em/en-dashes in migrated files
+  for (const [label, src] of [
+    ['DealFinderWorkspace.tsx', workspaceSrc],
+    ['app/[locale]/deals/page.tsx', pageSrc],
+    ['lib/deals-url.ts', dealsUrlSrc],
+  ] as const) {
+    const checkSrc =
+      label === 'DealFinderWorkspace.tsx'
+        ? src.slice(src.indexOf('function FiltersFromUrl'))
+        : src;
+    const classStrings = extractSourceClassStrings(checkSrc);
+    for (const [patternLabel, re] of LEGACY_BOOTSTRAP_PATTERNS) {
+      if (patternLabel === 'hardcoded hex color') {
+        const stripped = checkSrc
+          .replace(/\/\*[\s\S]*?\*\//g, '')
+          .replace(/\/\/.*$/gm, '');
+        assert.doesNotMatch(
+          stripped,
+          re,
+          `${label} must not contain legacy pattern: ${patternLabel}`
+        );
+      } else if (patternLabel === 'em/en-dash') {
+        assert.doesNotMatch(
+          checkSrc,
+          re,
+          `${label} must not contain legacy pattern: ${patternLabel}`
+        );
+      } else {
+        for (const cls of classStrings) {
+          assert.doesNotMatch(
+            cls,
+            re,
+            `${label} className "${cls}" must not contain legacy pattern: ${patternLabel}`
+          );
+        }
+      }
+    }
+  }
+}
+
+function main() {
+  console.warn(
+    '🧪 Deals URL sync & Tailwind v4 migration suite (DOS/Rate#2318)'
+  );
+  testUrlParserAndSerializer();
+  testSsrAcrossLocalesAndUrlInit();
+  testSourceContracts();
+  console.warn('✅ Deals URL sync & Tailwind v4 migration suite passed');
+}
+
+main();

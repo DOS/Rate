@@ -33,9 +33,11 @@
 @source "../../components/inspect/DeepInspectWorkspace.tsx";
 @source "../../components/merchants/MerchantDirectoryExplorer.tsx";
 @source "../../components/merchants/MerchantShareAuditButton.tsx";
+@source "../../components/deals/DealFinderWorkspace.tsx";
 @source "../../app/not-found.tsx";
 @source "../../app/[locale]/not-found.tsx";
 @source "../../app/[locale]/contact-us/page.tsx";
+@source "../../app/[locale]/deals/page.tsx";
 @source "../../app/[locale]/developers/page.tsx";
 @source "../../app/[locale]/inspect/page.tsx";
 @source "../../app/[locale]/merchants/page.tsx";
