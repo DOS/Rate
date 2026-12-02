@@ -4,6 +4,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ImagePlaceholder from '../../components/elementary/ImagePlaceholder';
 import ProductImage from '../../components/elementary/ProductImage';
+import ThumbImage from '../../components/elementary/ThumbImage';
 import {
   ALL_CANONICAL_CATEGORY_SLUGS,
   type CanonicalCategorySlug,
@@ -146,6 +147,60 @@ function testCardAndDetailNoLongerPrintTheWords() {
   assert.match(detail, /<ProductImage/);
 }
 
+function testThumbImageMarkup() {
+  const withImage = renderToStaticMarkup(
+    React.createElement(ThumbImage, {
+      src: 'https://cdn.example.com/a.png',
+      alt: 'Samsung TV',
+      category: 'tvs',
+      className: 'rounded-2 border bg-white p-1',
+      size: 44,
+    })
+  );
+  assert.match(withImage, /<img[^>]*src="https:\/\/cdn\.example\.com\/a\.png"/);
+  assert.match(withImage, /width:44px;height:44px/);
+  // No image (or an empty string): a same-sized tile with the category icon, no words.
+  for (const src of [null, undefined, '']) {
+    const html = renderToStaticMarkup(
+      React.createElement(ThumbImage, {
+        src,
+        alt: 'Samsung TV',
+        category: 'tvs',
+        className: 'rounded-2 border bg-white p-1',
+        size: 44,
+      })
+    );
+    assert.doesNotMatch(html, /<img/, `src ${String(src)}`);
+    assert.match(html, /data-kind="tv"/);
+    assert.match(html, /rate-image-placeholder-fill/);
+    assert.match(html, /width:44px;height:44px/);
+    assert.doesNotMatch(html, />\s*[^\s<]/);
+  }
+}
+
+function testNoRawThumbnailImgLeftInTheTiles() {
+  const files = [
+    '../../components/compare/CompareTrayBar.tsx',
+    '../../components/compare/CompareWorkspace.tsx',
+    '../../components/watchlist/WatchlistWorkspace.tsx',
+    '../../components/deals/DealFinderWorkspace.tsx',
+    '../../components/leaderboard/LeaderboardExplorer.tsx',
+  ];
+  for (const file of files) {
+    const source = readFileSync(new URL(file, import.meta.url), 'utf8');
+    assert.doesNotMatch(
+      source,
+      /<img\b[^>]*\bsrc=\{(?:thumb|[\w.]*thumbnail)\}/,
+      `${file} renders a raw thumbnail <img>: use ProductImage or ThumbImage (DOS/Rate#2197)`
+    );
+    assert.doesNotMatch(
+      source,
+      /t\('noImg'\)/,
+      `${file} prints a no-image text`
+    );
+  }
+}
+
 console.warn('🧪 image placeholder suite (DOS/Rate#2197, #2198)');
 testEveryCategoryHasItsOwnKind();
 testPathsAndEntityTypeFallback();
@@ -154,4 +209,6 @@ testNextUnfailedImage();
 testPlaceholderMarkup();
 testProductImageServerMarkup();
 testCardAndDetailNoLongerPrintTheWords();
+testThumbImageMarkup();
+testNoRawThumbnailImgLeftInTheTiles();
 console.warn('  ✅ image placeholder suite passed');

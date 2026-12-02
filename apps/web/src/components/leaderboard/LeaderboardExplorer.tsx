@@ -152,6 +152,8 @@ import {
   type ItemCatalogRow,
   type ItemVariantChip,
 } from '@/lib/item-directory';
+import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
+import ProductImage from '@/components/elementary/ProductImage';
 
 export type { LeaderboardCriterionKey, LeaderboardPriceSegment };
 
@@ -2488,7 +2490,7 @@ export default function LeaderboardExplorer({
                           className="rounded-3 d-flex align-items-center justify-content-center flex-shrink-0 bg-white p-2"
                           style={{ width: 76, height: 76 }}
                         >
-                          <img
+                          <ProductImage
                             loading="lazy"
                             decoding="async"
                             src={entry.thumbnail}
@@ -2498,6 +2500,12 @@ export default function LeaderboardExplorer({
                               maxHeight: '64px',
                               objectFit: 'contain',
                             }}
+                            fallback={
+                              <ImagePlaceholder
+                                category={entry.categorySlug}
+                                size="fill"
+                              />
+                            }
                           />
                         </Link>
                         <div style={{ minWidth: 0 }}>
@@ -2808,7 +2816,7 @@ export default function LeaderboardExplorer({
                       className="bg-light rounded-3 d-flex align-items-center justify-content-center flex-shrink-0 p-2"
                       style={{ width: 72, height: 72 }}
                     >
-                      <img
+                      <ProductImage
                         loading="lazy"
                         decoding="async"
                         src={entry.thumbnail}
@@ -2818,6 +2826,12 @@ export default function LeaderboardExplorer({
                           maxHeight: '58px',
                           objectFit: 'contain',
                         }}
+                        fallback={
+                          <ImagePlaceholder
+                            category={entry.categorySlug}
+                            size="fill"
+                          />
+                        }
                       />
                     </Link>
 
