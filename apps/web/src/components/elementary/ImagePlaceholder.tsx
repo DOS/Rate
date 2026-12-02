@@ -1,73 +1,8 @@
+import { imagePlaceholderKind } from '@/lib/image-placeholder';
 import {
-  BsBank,
-  BsBasket,
-  BsBook,
-  BsBoxSeam,
-  BsBuilding,
-  BsBuildings,
-  BsCamera,
-  BsCapsule,
-  BsCreditCard2Front,
-  BsCupHot,
-  BsDiagram3,
-  BsDisplay,
-  BsEarbuds,
-  BsEmojiSmile,
-  BsFlower1,
-  BsHddRack,
-  BsHeartPulse,
-  BsHouseDoor,
-  BsLaptop,
-  BsPersonArmsUp,
-  BsPhone,
-  BsRouter,
-  BsShop,
-  BsSmartwatch,
-  BsSnow,
-  BsTablet,
-  BsTv,
-  BsWind,
-} from 'react-icons/bs';
-import type { IconType } from 'react-icons';
-import {
-  imagePlaceholderKind,
-  type ImagePlaceholderKind,
-} from '@/lib/image-placeholder';
-
-const ICON_BY_KIND: Readonly<Record<ImagePlaceholderKind, IconType>> = {
-  phone: BsPhone,
-  tablet: BsTablet,
-  laptop: BsLaptop,
-  watch: BsSmartwatch,
-  earbuds: BsEarbuds,
-  tv: BsTv,
-  monitor: BsDisplay,
-  camera: BsCamera,
-  'air-conditioner': BsSnow,
-  'air-purifier': BsWind,
-  appliance: BsBoxSeam,
-  cafe: BsCupHot,
-  restaurant: BsShop,
-  hotel: BsBuilding,
-  homestay: BsHouseDoor,
-  clinic: BsHeartPulse,
-  spa: BsFlower1,
-  gym: BsPersonArmsUp,
-  education: BsBook,
-  bank: BsBank,
-  'credit-card': BsCreditCard2Front,
-  telecom: BsRouter,
-  hosting: BsHddRack,
-  'real-estate': BsBuildings,
-  chain: BsDiagram3,
-  supplement: BsCapsule,
-  cosmetics: BsFlower1,
-  baby: BsEmojiSmile,
-  place: BsShop,
-  organization: BsBuildings,
-  service: BsBasket,
-  generic: BsBoxSeam,
-};
+  PLACEHOLDER_ICON_BY_KIND,
+  placeholderIconHref,
+} from '@/lib/image-placeholder-icons';
 
 export interface ImagePlaceholderProps {
   /** Category slug or catalogue path ("/cafes"). */
@@ -83,7 +18,7 @@ export interface ImagePlaceholderProps {
 /**
  * A neutral tile with the category's icon, for an entity with no usable image. Decorative
  * (the entity's name is next to it) and wordless: it must not advertise missing data
- * (DOS/Rate#2198).
+ * (DOS/Rate#2198). The icon is a `<use>` of /img/placeholders.svg, not inline path data.
  */
 export default function ImagePlaceholder({
   category,
@@ -91,14 +26,24 @@ export default function ImagePlaceholder({
   size = 'md',
 }: ImagePlaceholderProps) {
   const kind = imagePlaceholderKind(category, entityType);
-  const Icon = ICON_BY_KIND[kind];
   return (
     <span
       className={`rate-image-placeholder rate-image-placeholder-${size}`}
       data-kind={kind}
       aria-hidden="true"
     >
-      <Icon className="rate-image-placeholder-icon" aria-hidden="true" />
+      <svg
+        className="rate-image-placeholder-icon"
+        stroke="currentColor"
+        fill="currentColor"
+        strokeWidth="0"
+        viewBox="0 0 16 16"
+        height="1em"
+        width="1em"
+        aria-hidden="true"
+      >
+        <use href={placeholderIconHref(PLACEHOLDER_ICON_BY_KIND[kind])} />
+      </svg>
     </span>
   );
 }
