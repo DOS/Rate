@@ -242,24 +242,24 @@ const WATCH_NOISE_PHRASE_PATTERNS: readonly RegExp[] = [
 
 const EARBUDS_CATEGORY_PREFIX_PATTERNS: readonly RegExp[] = [
   new RegExp(
-    `^(?:tai\\s+nghe(?:\\s+(?:bluetooth|kh[oô]ng\\s+d[aâ]y|true\\s+wireless|nh[eé]t\\s+tai|ch[uụ]p\\s+tai|tws)){0,4}|(?:true\\s+wireless|wireless|bluetooth|in[-\\s]*ear|tws)\\s+earbuds|earbuds|bezdr[aá]tov[aá]\\s+sluch[aá]tka|sluch[aá]tka)${RB}`,
+    `^(?:tai\\s+nghe(?:\\s+(?:bluetooth(?:\\s+v?\\d+(?:\\.\\d+)?)?|kh[oô]ng\\s+d[aâ]y|true\\s+wireless|nh[eé]t\\s+tai|ch[uụ]p\\s+tai|tws)){0,4}|(?:true\\s+wireless|wireless|bluetooth(?:\\s+v?\\d+(?:\\.\\d+)?)?|in[-\\s]*ear|tws)\\s+earbuds|earbuds|bezdr[aá]tov[aá]\\s+sluch[aá]tka|sluch[aá]tka)${RB}`,
     'iu'
   ),
 ];
 
 const EARBUDS_NOISE_PHRASE_PATTERNS: readonly RegExp[] = [
   new RegExp(
-    `${LB}tai\\s+nghe(?:\\s+(?:bluetooth|kh[oô]ng\\s+d[aâ]y|true\\s+wireless|nh[eé]t\\s+tai|ch[uụ]p\\s+tai|tws))*${RB}`,
+    `${LB}tai\\s+nghe(?:\\s+(?:bluetooth(?:\\s+v?\\d+(?:\\.\\d+)?)?|kh[oô]ng\\s+d[aâ]y|true\\s+wireless|nh[eé]t\\s+tai|ch[uụ]p\\s+tai|tws))*${RB}`,
     'giu'
   ),
   new RegExp(
-    `${LB}(?:true\\s+wireless|wireless|bluetooth|in[-\\s]*ear|tws)\\s+earbuds${RB}`,
+    `${LB}(?:true\\s+wireless|wireless|bluetooth(?:\\s+v?\\d+(?:\\.\\d+)?)?|in[-\\s]*ear|tws)\\s+earbuds${RB}`,
     'giu'
   ),
   new RegExp(`${LB}bezdr[aá]tov[aá]\\s+sluch[aá]tka${RB}`, 'giu'),
   new RegExp(`${LB}true\\s+wireless${RB}`, 'giu'),
   new RegExp(`${LB}nh[eé]t\\s+tai(?:\\s+kh[oô]ng\\s+d[aâ]y)?${RB}`, 'giu'),
-  new RegExp(`${LB}bluetooth(?:\\s+\\d+(?:\\.\\d+)?)?${RB}`, 'giu'),
+  new RegExp(`${LB}bluetooth(?:\\s+v?\\d+(?:\\.\\d+)?)?${RB}`, 'giu'),
   new RegExp(`${LB}tws${RB}`, 'giu'),
 ];
 
@@ -596,11 +596,18 @@ function cleanModelRemainder(text: string): string {
     .replace(/\(\s*[-\u2013\u2014|/,.\s]*\)/g, ' ')
     .replace(/\(\s*[-\u2013\u2014|/,.\s]+/g, '(')
     .replace(/[-\u2013\u2014|/,.\s]+\)/g, ')')
-    .replace(/\s*\/\s*\/\s*/g, ' / ')
+    .replace(/(?:\s*\/\s*){2,}/g, ' / ')
+    .replace(/(?:\s*\|\s*){2,}/g, ' | ')
+    .replace(/\s*(?:,\s*){2,}/g, ', ')
+    .replace(/,\s*[-\u2013\u2014|/]\s+/g, ', ')
+    .replace(/\s*[-\u2013\u2014|/]\s*,/g, ',')
+    .replace(/(?:\s*[-\u2013\u2014]\s+)+[-\u2013\u2014](?=\s|$)/g, ' -')
     .replace(/\s+/g, ' ')
     .trim();
   out = out
-    .replace(/^[\s\-\u2013\u2014|/,.:;+]+|[\s\-\u2013\u2014|/,.:;+]+$/g, '')
+    .replace(/^[\s\-\u2013\u2014|/,.:;+]+|[\s\-\u2013\u2014|/,.:;]+$/g, '')
+    .replace(/(?:^|\s)[+]+$/g, '')
+    .replace(/[\s\-\u2013\u2014|/,.:;]+$/g, '')
     .trim();
   return out.replace(/\s+/g, ' ').trim();
 }
@@ -998,12 +1005,20 @@ function extractNumberMeasure(
   max: number
 ): MatchedRule<number> | null {
   if (!text) return null;
-  const match = pattern.exec(text);
-  const raw = match?.[1];
-  if (!match || !raw) return null;
-  const num = Number.parseFloat(raw.replace(',', '.'));
-  if (!Number.isFinite(num) || num < min || num > max) return null;
-  return { value: num, matchedText: match[0] };
+  const globalFlags = pattern.flags.includes('g')
+    ? pattern.flags
+    : `${pattern.flags}g`;
+  const globalRe = new RegExp(pattern.source, globalFlags);
+  let match: RegExpExecArray | null;
+  while ((match = globalRe.exec(text)) !== null) {
+    const raw = match[1];
+    if (!raw) continue;
+    const num = Number.parseFloat(raw.replace(',', '.'));
+    if (Number.isFinite(num) && num >= min && num <= max) {
+      return { value: num, matchedText: match[0] };
+    }
+  }
+  return null;
 }
 
 function extractBtuMeasure(text: string): MatchedRule<number> | null {

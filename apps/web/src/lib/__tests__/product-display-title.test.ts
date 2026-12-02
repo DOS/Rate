@@ -1873,6 +1873,114 @@ function runTests() {
     'Sluchátka Sony WF-1000XM5'
   );
 
+  // PR #2184 review regressions: trailing "+" on S10+/S9+, "Bluetooth 5.3" prefix,
+  // out-of-range 22mm before 41.5mm case size, and orphaned separator pairs
+  const galaxyTabS10Plus = {
+    name: 'Samsung Galaxy Tab S10+ 12.4 inch 5G 256GB',
+    brand: 'Samsung',
+    model: 'Galaxy Tab S10+',
+    category_slug: 'tablets',
+  };
+  assert.equal(
+    formatProductDisplayTitle(galaxyTabS10Plus, 'vi'),
+    'Máy tính bảng Samsung Galaxy Tab S10+ 12.4 inch 5G 256GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(galaxyTabS10Plus, 'en'),
+    'Samsung Galaxy Tab S10+ 12.4" 5G 256GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(galaxyTabS10Plus, 'cs'),
+    'Tablet Samsung Galaxy Tab S10+ 12,4" 5G 256GB'
+  );
+
+  const galaxyTabS9Plus = {
+    name: 'Máy tính bảng Samsung Galaxy Tab S9+ 12.4 inch Wi-Fi 256GB Chính hãng',
+    brand: 'Samsung',
+    model: 'Galaxy Tab S9+',
+    category_slug: 'tablets',
+  };
+  assert.equal(
+    formatProductDisplayTitle(galaxyTabS9Plus, 'en'),
+    'Samsung Galaxy Tab S9+ 12.4" Wi-Fi 256GB'
+  );
+
+  const airpodsBt53Prefix = {
+    name: 'Tai nghe Bluetooth 5.3 Apple AirPods 4',
+    brand: 'Apple',
+    model: 'AirPods 4',
+    category_slug: 'earbuds',
+  };
+  assert.equal(
+    formatProductDisplayTitle(airpodsBt53Prefix, 'vi'),
+    'Tai nghe Apple AirPods 4'
+  );
+  assert.equal(
+    formatProductDisplayTitle(airpodsBt53Prefix, 'en'),
+    'Apple AirPods 4'
+  );
+  assert.equal(
+    formatProductDisplayTitle(airpodsBt53Prefix, 'cs'),
+    'Sluchátka Apple AirPods 4'
+  );
+
+  const huaweiWatch22And415 = {
+    name: 'Huawei Watch GT 5 Pro Dây 22mm 41.5mm',
+    brand: 'Huawei',
+    model: 'Watch GT 5 Pro',
+    category_slug: 'smartwatches',
+  };
+  assert.equal(
+    formatProductDisplayTitle(huaweiWatch22And415, 'vi'),
+    'Đồng hồ thông minh Huawei Watch GT 5 Pro Dây 22mm 41.5mm'
+  );
+  assert.equal(
+    formatProductDisplayTitle(huaweiWatch22And415, 'en'),
+    'Huawei Watch GT 5 Pro Dây 22mm 41.5mm'
+  );
+  assert.equal(
+    formatProductDisplayTitle(huaweiWatch22And415, 'cs'),
+    'Chytré hodinky Huawei Watch GT 5 Pro Dây 22mm 41,5mm'
+  );
+
+  const sonyDashSepPair = {
+    name: 'Tai nghe Sony WF-1000XM5 - Bluetooth 5.3 - Black',
+    brand: 'Sony',
+    model: 'WF-1000XM5',
+    category_slug: 'earbuds',
+  };
+  assert.equal(
+    formatProductDisplayTitle(sonyDashSepPair, 'vi'),
+    'Tai nghe Sony WF-1000XM5 - Black'
+  );
+  assert.equal(
+    formatProductDisplayTitle(sonyDashSepPair, 'en'),
+    'Sony WF-1000XM5 - Black'
+  );
+  assert.equal(
+    formatProductDisplayTitle(sonyDashSepPair, 'cs'),
+    'Sluchátka Sony WF-1000XM5 - Black'
+  );
+
+  const jblCommaSepPair = {
+    name: 'Tai nghe JBL Tune Beam 2, True Wireless, Màu đen',
+    brand: 'JBL',
+    model: 'Tune Beam 2',
+    category_slug: 'earbuds',
+  };
+  assert.equal(
+    formatProductDisplayTitle(jblCommaSepPair, 'vi'),
+    'Tai nghe JBL Tune Beam 2, Màu đen'
+  );
+  assert.equal(
+    formatProductDisplayTitle(jblCommaSepPair, 'en'),
+    'JBL Tune Beam 2, Màu đen'
+  );
+  assert.equal(
+    formatProductDisplayTitle(jblCommaSepPair, 'cs'),
+    'Sluchátka JBL Tune Beam 2, Màu đen'
+  );
+
   // Strict same-locale & cross-locale idempotency across tablets, smartwatches, earbuds
   const consumerElectronicsFixtures = [
     ipadAirNoisy,
@@ -1893,6 +2001,12 @@ function runTests() {
     galaxyBuds3Pro,
     airpods4Anc,
     sonyWfXm5,
+    galaxyTabS10Plus,
+    galaxyTabS9Plus,
+    airpodsBt53Prefix,
+    huaweiWatch22And415,
+    sonyDashSepPair,
+    jblCommaSepPair,
   ];
   for (const fixture of consumerElectronicsFixtures) {
     const typed = fixture as {
