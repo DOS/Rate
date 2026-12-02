@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import Module from 'node:module';
+import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider, createTranslator } from 'next-intl';
@@ -747,6 +749,32 @@ async function runCatalogSyncGuardsAndI18nSuite() {
   );
   assert.match(mdVpsEn, /\| Min price \(VND\) \|/);
   assert.match(mdVpsEn, /180\.000 ₫\/mo/);
+
+  // 8. Secondary category compare links use IntentLink so viewport prefetch stays within phone budget (#2257).
+  const webSrcRoot = path.resolve(import.meta.dirname, '../..');
+  const categoryPageSrc = fs.readFileSync(
+    path.join(webSrcRoot, 'app/[locale]/smartphones/page.tsx'),
+    'utf8'
+  );
+  assert.match(
+    categoryPageSrc,
+    /<IntentLink[\s\S]{0,160}buildCatalogQuickCompareHref/,
+    'Category quick-compare link must use IntentLink to avoid unprompted /compare RSC prefetches'
+  );
+  const catalogToolbarSrc = fs.readFileSync(
+    path.join(webSrcRoot, 'components/leaderboard/CategoryCatalogToolbar.tsx'),
+    'utf8'
+  );
+  assert.equal(
+    /<Link[\s>]/.test(catalogToolbarSrc),
+    false,
+    'CategoryCatalogToolbar must use IntentLink instead of plain Link for its 1v1 Go button'
+  );
+  assert.match(
+    catalogToolbarSrc,
+    /<IntentLink[\s\S]{0,220}data-testid="catalog-1v1-go-btn"/,
+    'CategoryCatalogToolbar 1v1 Go button must render as IntentLink'
+  );
 }
 
 runCatalogSyncGuardsAndI18nSuite()

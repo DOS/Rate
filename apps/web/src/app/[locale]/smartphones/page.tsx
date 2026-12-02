@@ -1294,7 +1294,7 @@ export async function CategoryCatalogContent({
                         })}
                       </h2>
                       {quickCompareSlugs.length >= 2 && (
-                        <Link
+                        <IntentLink
                           href={buildCatalogQuickCompareHref(
                             categorySlug,
                             products
@@ -1305,7 +1305,7 @@ export async function CategoryCatalogContent({
                           {quickCompareSlugs.length >= 3
                             ? t('page.quickCompare3')
                             : t('page.quickCompare2')}
-                        </Link>
+                        </IntentLink>
                       )}
                       {versusPairA && versusPairB && (
                         <IntentLink
