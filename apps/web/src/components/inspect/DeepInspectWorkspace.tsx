@@ -2845,7 +2845,10 @@ export default function DeepInspectWorkspace({
                               key={offer.id}
                               className="border-b-[1px] border-solid border-border-subtle last:border-b-0"
                             >
-                              <td className="px-[12px] py-[10px] align-middle">
+                              <td
+                                data-label={t('colMerchant')}
+                                className="overflow-hidden px-[12px] py-[10px] align-middle lg:overflow-visible"
+                              >
                                 <div className="font-semibold text-fg-primary">
                                   {offer.merchant?.name ? (
                                     <ContentText
@@ -2856,21 +2859,25 @@ export default function DeepInspectWorkspace({
                                     t('unknownShop')
                                   )}
                                 </div>
-                                <Badge
-                                  variant="secondary"
-                                  className="mt-[4px] uppercase"
-                                >
-                                  {resolveInspectOfferPlatform(offer)}
-                                </Badge>
+                                <div className="mt-[4px]">
+                                  <Badge
+                                    variant="secondary"
+                                    className="uppercase"
+                                  >
+                                    {resolveInspectOfferPlatform(offer)}
+                                  </Badge>
+                                </div>
                               </td>
                               <td
-                                className="px-[12px] py-[10px] align-middle text-[13px] text-fg-secondary"
+                                data-label={t('colListingTitle')}
+                                className="overflow-hidden px-[12px] py-[10px] align-middle text-[13px] break-words text-fg-secondary lg:overflow-visible"
                                 lang={contentLang(offer.title, locale)}
                               >
                                 {offer.title}
                               </td>
                               <td
-                                className={`rate-tabular px-[12px] py-[10px] align-middle font-bold ${
+                                data-label={t('colCurrentPrice')}
+                                className={`rate-tabular overflow-hidden px-[12px] py-[10px] align-middle font-bold lg:overflow-visible ${
                                   sanitizeInspectPriceVnd(
                                     offer.price_current,
                                     offer.currency ?? inspectCurrency
@@ -2918,7 +2925,8 @@ export default function DeepInspectWorkspace({
                                 )}
                               </td>
                               <td
-                                className={`rate-tabular px-[12px] py-[10px] align-middle text-[13px] text-fg-secondary ${
+                                data-label={t('colOriginalPrice')}
+                                className={`rate-tabular overflow-hidden px-[12px] py-[10px] align-middle text-[13px] text-fg-secondary lg:overflow-visible ${
                                   sanitizeInspectOriginalPriceVnd(
                                     offer.price_original,
                                     offer.price_current,
@@ -2938,7 +2946,10 @@ export default function DeepInspectWorkspace({
                                   offer.currency ?? inspectCurrency
                                 )}
                               </td>
-                              <td className="px-[12px] py-[10px] align-middle">
+                              <td
+                                data-label={t('colAction')}
+                                className="overflow-hidden px-[12px] py-[10px] align-middle lg:overflow-visible"
+                              >
                                 {offer.merchant?.id && (
                                   <Button
                                     variant="outline"

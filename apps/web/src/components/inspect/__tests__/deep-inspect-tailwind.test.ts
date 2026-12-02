@@ -427,6 +427,24 @@ async function main() {
       );
     }
 
+    const inspectMessages = messagesForLocale(locale).inspect;
+    for (const colKey of [
+      'colMerchant',
+      'colListingTitle',
+      'colCurrentPrice',
+      'colOriginalPrice',
+      'colAction',
+    ] as const) {
+      assert.ok(
+        richHtml.includes(`data-label="${inspectMessages[colKey]}"`),
+        `${locale}: Offers Table cells must expose mobile data-label="${inspectMessages[colKey]}"`
+      );
+    }
+    assert.ok(
+      richHtml.includes('line-through'),
+      `${locale}: Offers Table renders line-through when price_original > price_current`
+    );
+
     const visibleRichHtml = richHtml.replace(/<svg[\s\S]*?<\/svg>/g, '');
     assert.equal(
       /\d\/10(?![0-9])/.test(visibleRichHtml) ||
