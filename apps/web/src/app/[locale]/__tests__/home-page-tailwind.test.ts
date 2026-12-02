@@ -437,7 +437,6 @@ async function main() {
     'text-ink-primary',
     'text-fg-primary!',
     'text-fg-secondary!',
-    'text-fg-muted!',
     'py-[48px]!',
     'm-[0px]! list-none! p-[0px]!',
   ]) {
@@ -446,6 +445,11 @@ async function main() {
       `app/[locale]/page.tsx must include ${expectedToken}`
     );
   }
+  assert.equal(
+    pageSrc.includes('text-fg-muted!'),
+    false,
+    'app/[locale]/page.tsx must use text-fg-secondary! instead of text-fg-muted! for WCAG AA contrast on bg-elevated/bg-canvas'
+  );
 
   // 4. Full SSR render across vi, en, cs with compact HTML & preserved landmarks/links/ratings.
   const fixtures = makeHomeFixtures();

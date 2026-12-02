@@ -1388,7 +1388,7 @@ export default async function Home({
                     {tRate('home.catTitleHighlight')}
                   </span>
                 </h2>
-                <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-muted!">
+                <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
                   {tRate('home.catSubtitle')}
                 </p>
               </div>
@@ -1473,7 +1473,7 @@ export default async function Home({
                       {tRate('home.featuredTitleHighlight')}
                     </span>
                   </h2>
-                  <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-muted!">
+                  <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
                     {tRate('home.featuredSubtitle')}
                   </p>
                 </div>
@@ -1762,7 +1762,7 @@ export default async function Home({
                     {tRate('home.merchantTitleHighlight')}
                   </span>
                 </h2>
-                <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-muted!">
+                <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
                   {tRate('home.merchantSubtitle')}
                 </p>
               </div>
@@ -1808,7 +1808,7 @@ export default async function Home({
                       {tRate('home.reviewsTitleHighlight')}
                     </span>
                   </h2>
-                  <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-muted!">
+                  <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
                     {tRate('home.reviewsSubtitle')}
                   </p>
                 </div>
@@ -1863,7 +1863,7 @@ export default async function Home({
                 </span>
                 ?
               </h2>
-              <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-muted!">
+              <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
                 {tRate('home.whySubtitle')}
               </p>
             </div>
