@@ -1970,6 +1970,11 @@ export type Database = {
         Args: { p_run_id: string; p_stats?: Json };
         Returns: boolean;
       };
+      get_bank_item_ids_by_type: {
+        Args: { p_bank_type: string };
+        Returns: string[];
+      };
+      get_bank_type_facets: { Args: never; Returns: Json };
       get_category_brand_facets: {
         Args: { p_category_id: string };
         Returns: {

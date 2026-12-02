@@ -69,7 +69,7 @@ assert.deepEqual(
 assert.deepEqual([...WAVE_E5_SERVICE_CATEGORY_SLUGS], ['credit-cards']);
 assert.equal(WAVE_E2_SERVICE_CATEGORY_SLUGS.length, 2);
 assert.equal(WAVE_E4_PLACE_CATEGORY_SLUGS.length, 4);
-assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 32);
+assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 33);
 for (const slug of [...E5, ...E5_PHASE2_ALL]) {
   assert.ok(ALL_CANONICAL_CATEGORY_SLUGS.includes(slug), `${slug} in ALL`);
 }

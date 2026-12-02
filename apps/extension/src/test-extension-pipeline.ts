@@ -15501,7 +15501,7 @@ async function runTests() {
     );
   }
 
-  // --- DOS/Rate#2092: 32 canonical categories, organization suppression, PCT pricing & 5-star scores ---
+  // --- DOS/Rate#2092: 33 canonical categories, organization suppression, PCT pricing & 5-star scores ---
   {
     const { ALL_CANONICAL_CATEGORY_SLUGS } =
       await import('../../web/src/lib/rate-domain-core.js');
@@ -15523,8 +15523,8 @@ async function runTests() {
     const { verdictTexts } = await import('./verdict-display.js');
     const { formatCatalogueEntry } = await import('./i18n.js');
 
-    // 1. Exact parity against ALL_CANONICAL_CATEGORY_SLUGS (32 categories) and @repo/shared-data RATE_ROUTES
-    assert.equal(CANONICAL_CATEGORY_SLUGS.length, 32);
+    // 1. Exact parity against ALL_CANONICAL_CATEGORY_SLUGS (33 categories) and @repo/shared-data RATE_ROUTES
+    assert.equal(CANONICAL_CATEGORY_SLUGS.length, 33);
     assert.deepEqual(
       [...CANONICAL_CATEGORY_SLUGS],
       [...ALL_CANONICAL_CATEGORY_SLUGS],
@@ -15538,7 +15538,7 @@ async function runTests() {
       );
     }
 
-    // 2. Locale key parity across vi/en/cs for all 32 category names + non-storage variant titles + neutral insufficient_history
+    // 2. Locale key parity across vi/en/cs for all 33 category names + non-storage variant titles + neutral insufficient_history
     const cats2092 = readLocaleCatalogues();
     const expectedCategoryMsgKeys = [
       'categorySmartphones',
@@ -15573,6 +15573,7 @@ async function runTests() {
       'categoryRealEstateContractors',
       'categoryPropertyManagement',
       'categoryChains',
+      'categoryBanks',
       'variantPickerTitlePlans',
       'variantPickerTitleOptions',
     ] as const;
@@ -15601,8 +15602,8 @@ async function runTests() {
       );
     }
 
-    // 3. Pinned alerts preserve all 32 canonical categories without coercing to smartphones
-    const pinInputAll32 = ALL_CANONICAL_CATEGORY_SLUGS.map((slug, idx) => ({
+    // 3. Pinned alerts preserve all 33 canonical categories without coercing to smartphones
+    const pinInputAll33 = ALL_CANONICAL_CATEGORY_SLUGS.map((slug, idx) => ({
       slug: `item-${slug}-${idx}`,
       productName: `Item ${slug}`,
       categorySlug: slug,
@@ -15610,12 +15611,12 @@ async function runTests() {
       bestPriceAtPinVnd: 1_600_000,
       pinnedAt: '2026-12-01T00:00:00.000Z',
     }));
-    const sanitizedAll32 = sanitizePinnedAlerts(pinInputAll32);
-    assert.equal(sanitizedAll32.length, 32);
+    const sanitizedAll33 = sanitizePinnedAlerts(pinInputAll33);
+    assert.equal(sanitizedAll33.length, 33);
     for (let i = 0; i < ALL_CANONICAL_CATEGORY_SLUGS.length; i += 1) {
       const slug = ALL_CANONICAL_CATEGORY_SLUGS[i]!;
-      assert.equal(sanitizedAll32[i]!.categorySlug, slug);
-      const renderedPin = renderPinnedAlertsCardHtml([sanitizedAll32[i]!], {
+      assert.equal(sanitizedAll33[i]!.categorySlug, slug);
+      const renderedPin = renderPinnedAlertsCardHtml([sanitizedAll33[i]!], {
         apiBaseUrl: 'https://rate.vn',
         locale: 'en',
       });
@@ -16184,7 +16185,7 @@ async function runTests() {
         false
       );
 
-      // Also verify suppression on `chains` organization entity
+      // Also verify suppression on `chains` and `banks` organization entities
       activeLocale2092 = 'en';
       activeLookup2092 = {
         ...activeLookup2092,
@@ -16223,6 +16224,39 @@ async function runTests() {
         false
       );
       assert.equal(root2092.innerHTML.includes('88/100'), false);
+
+      activeLookup2092 = {
+        ...activeLookup2092,
+        categorySlug: 'banks',
+        entityType: 'organization',
+        masterProduct: {
+          ...activeLookup2092.masterProduct!,
+          slug: 'vietcombank',
+          name: 'Vietcombank',
+        },
+        productDetailUrl: '/banks/vietcombank',
+        leaderboardUrl: '/leaderboard?cat=banks',
+        leaderboardStandings: [
+          {
+            criterion: 'combined',
+            rank: 1,
+            totalInCategory: 15,
+            score5: 4.4,
+            score10: 8.8,
+            categorySlug: 'banks',
+          },
+        ],
+      };
+      spStorageListeners2092.at(-1)!(
+        { lookup_tab_latest: { newValue: 'refresh-banks' } },
+        'session'
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      assert.ok(root2092.innerHTML.includes('Vietcombank'));
+      assert.equal(radarUrls2092.length, 0);
+      assert.equal(merchantUrls2092.length, 0);
+      assert.equal(root2092.innerHTML.includes('deal-radar-slot'), false);
+      assert.equal(root2092.innerHTML.includes('merchant-trust-slot'), false);
     } finally {
       for (const [key, desc] of savedGlobals2092) {
         if (desc) Object.defineProperty(g2092, key, desc);
@@ -16231,7 +16265,7 @@ async function runTests() {
     }
 
     console.log(
-      '  ✅ [DOS/Rate#2092: 32 canonical categories, organization suppression, PCT pricing & 5-star scores] Verified'
+      '  ✅ [DOS/Rate#2092: 33 canonical categories, organization suppression, PCT pricing & 5-star scores] Verified'
     );
   }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');

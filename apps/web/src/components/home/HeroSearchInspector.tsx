@@ -245,6 +245,7 @@ function renderHeroCategoryIcon(categorySlug: string) {
     case 'air-purifiers':
       return <BsWind {...props} />;
     case 'bank-savings':
+    case 'banks':
       return <BsBank {...props} />;
     case 'internet-telecom':
       return <BsWifi {...props} />;

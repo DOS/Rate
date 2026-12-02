@@ -195,6 +195,7 @@ const CATEGORY_DESC_KEYS = {
   'real-estate-contractors': 'catDescRealEstateContractors',
   'property-management': 'catDescPropertyManagement',
   chains: 'catDescChains',
+  banks: 'catDescBanks',
 } as const;
 
 type KnownCategorySlug = keyof typeof CATEGORY_DESC_KEYS;
@@ -230,6 +231,7 @@ function getCategoryIcon(slug: string) {
     case 'air-purifiers':
       return <BsWind />;
     case 'bank-savings':
+    case 'banks':
       return <BsBank />;
     case 'internet-telecom':
       return <BsWifi />;

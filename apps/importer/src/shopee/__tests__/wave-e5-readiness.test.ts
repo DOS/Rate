@@ -92,7 +92,7 @@ describe('Wave E5 shared-data and prompt contracts', () => {
       'english-centers',
       'spas-aesthetics',
     ]);
-    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 33);
+    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 34);
     for (const slug of WAVE_E5_SLUGS) {
       assert.equal(getRatingCriteriaVersion(slug), 8);
       assert.equal(aiCategoryOpen(slug), true);
@@ -744,6 +744,29 @@ describe('Wave E5 Phase 2 (spas-aesthetics, english-centers, credit-cards) readi
     );
     assert.equal(vpbankSavings.category_slug, 'bank-savings');
     assert.equal(vpbankSavings.brand, 'VPBank');
+
+    for (const [bankPlatform, expectedBrand] of [
+      ['vietinbank', 'VietinBank'],
+      ['agribank', 'Agribank'],
+      ['mbbank', 'MB Bank'],
+      ['ocb', 'OCB'],
+      ['msb', 'MSB'],
+      ['bidv', 'BIDV'],
+      ['hdbank', 'HDBank'],
+    ] as const) {
+      const normalizedSavings = normalizer.normalize(
+        createPlace({
+          platform: bankPlatform,
+          title: 'Kỳ hạn 12 tháng tại quầy',
+          currency: 'PCT',
+          priceMin: 4.8,
+          priceMax: 5.2,
+        })
+      );
+      assert.equal(normalizedSavings.category_slug, 'bank-savings', bankPlatform);
+      assert.equal(normalizedSavings.entity_type, 'service', bankPlatform);
+      assert.equal(normalizedSavings.brand, expectedBrand, bankPlatform);
+    }
   });
 
   it('guards credit-cards order before bank-savings and blocks retail products from Phase 2 categories', () => {

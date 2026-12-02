@@ -1,6 +1,10 @@
-import { useTranslations } from 'next-intl';
+'use client';
+
+import { useEffect, useState } from 'react';
+import { useMessages, useTranslations } from 'next-intl';
 import { BsArrowUpRight, BsBuildings, BsChatSquareText } from 'react-icons/bs';
 import type {
+  RelatedItemSourceSummary,
   RelationTypeCode,
   ReverseItemRelation,
   ReverseItemRelationStats,
@@ -9,7 +13,13 @@ import { IntentLink } from '@/components/elementary/IntentLink';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
-import { formatNumber } from '@/lib/locale-format';
+import { Button } from '@/components/ui/button';
+import {
+  formatListingPrice,
+  formatNumber,
+  formatPercent,
+  sanitizeCurrencyPriceValue,
+} from '@/lib/locale-format';
 import {
   isCanonicalCategorySlug,
   normalizeCompareFiveStarRating,
@@ -34,7 +44,185 @@ export interface ReverseRelatedItemsSectionProps {
   readonly entityName: string;
   readonly locale?: string;
   readonly excludeListRelationTypes?: readonly RelationTypeCode[];
-  readonly mode?: 'default' | 'chain';
+  readonly mode?: 'default' | 'chain' | 'bank';
+}
+
+export interface ReverseCategoryTab {
+  readonly categorySlug: string;
+  readonly count: number;
+  readonly fallbackName: string | null;
+}
+
+export type ReverseFormattedPriceInfo =
+  | { readonly kind: 'interest_rate'; readonly formatted: string }
+  | { readonly kind: 'annual_fee'; readonly formatted: string };
+
+/**
+ * Extracts distinct non-empty source item categories within a reverse relation
+ * group, sorted by item count descending then canonical category slug.
+ */
+export function extractReverseGroupCategoryTabs(
+  items: readonly ReverseItemRelation[]
+): ReverseCategoryTab[] {
+  const byCategory = new Map<
+    string,
+    { count: number; fallbackName: string | null }
+  >();
+  for (const rel of items) {
+    const rawSlug = rel.item.category_slug;
+    const slug =
+      typeof rawSlug === 'string' ? rawSlug.trim().toLowerCase() : '';
+    if (!slug) continue;
+    const existing = byCategory.get(slug);
+    if (existing) {
+      existing.count += 1;
+      if (!existing.fallbackName && rel.item.category_name) {
+        existing.fallbackName = rel.item.category_name;
+      }
+    } else {
+      byCategory.set(slug, {
+        count: 1,
+        fallbackName: rel.item.category_name ?? null,
+      });
+    }
+  }
+  return Array.from(byCategory.entries())
+    .map(([categorySlug, meta]) => ({
+      categorySlug,
+      count: meta.count,
+      fallbackName: meta.fallbackName,
+    }))
+    .sort(
+      (a, b) =>
+        b.count - a.count || a.categorySlug.localeCompare(b.categorySlug)
+    );
+}
+
+/**
+ * Filters a reverse relation group's linked items by selected category tab.
+ */
+export function filterReverseGroupItemsByCategory(
+  items: readonly ReverseItemRelation[],
+  activeCategorySlug: string | null
+): readonly ReverseItemRelation[] {
+  if (!activeCategorySlug) return items;
+  const target = activeCategorySlug.trim().toLowerCase();
+  if (!target) return items;
+  return items.filter(
+    (rel) =>
+      typeof rel.item.category_slug === 'string' &&
+      rel.item.category_slug.trim().toLowerCase() === target
+  );
+}
+
+/**
+ * Formats linked source item pricing by category (`bank-savings` PCT ranges in
+ * `%/năm` without `₫`, `credit-cards` annual fees with `Miễn phí` for 0, and
+ * null for Real Estate / other categories to preserve existing card layout).
+ */
+export function formatReverseItemPriceLabel(
+  item: Pick<
+    RelatedItemSourceSummary,
+    'category_slug' | 'min_price' | 'max_price'
+  >,
+  locale: string | undefined,
+  labels: { readonly freeAnnualFee: string }
+): ReverseFormattedPriceInfo | null {
+  const cat =
+    typeof item.category_slug === 'string'
+      ? item.category_slug.trim().toLowerCase()
+      : '';
+  if (cat === 'bank-savings') {
+    const rawMin =
+      typeof item.min_price === 'number' &&
+      Number.isFinite(item.min_price) &&
+      item.min_price > 0
+        ? sanitizeCurrencyPriceValue(item.min_price, 'PCT')
+        : 0;
+    const rawMax =
+      typeof item.max_price === 'number' &&
+      Number.isFinite(item.max_price) &&
+      item.max_price > 0
+        ? sanitizeCurrencyPriceValue(item.max_price, 'PCT')
+        : 0;
+    if (rawMin > 0 && rawMax > rawMin) {
+      const minPct = formatPercent(rawMin, locale);
+      const maxPct = formatListingPrice(rawMax, 'PCT', locale, {
+        categorySlug: 'bank-savings',
+      });
+      return {
+        kind: 'interest_rate',
+        formatted: `${minPct} - ${maxPct}`,
+      };
+    }
+    const single = rawMin > 0 ? rawMin : rawMax;
+    if (single <= 0) return null;
+    return {
+      kind: 'interest_rate',
+      formatted: formatListingPrice(single, 'PCT', locale, {
+        categorySlug: 'bank-savings',
+      }),
+    };
+  }
+
+  if (cat === 'credit-cards') {
+    const hasValidMin =
+      typeof item.min_price === 'number' &&
+      Number.isFinite(item.min_price) &&
+      item.min_price >= 0;
+    const hasValidMax =
+      typeof item.max_price === 'number' &&
+      Number.isFinite(item.max_price) &&
+      item.max_price >= 0;
+    if (!hasValidMin && !hasValidMax) return null;
+
+    const rawMin = hasValidMin ? item.min_price! : null;
+    const rawMax = hasValidMax ? item.max_price! : null;
+    if (
+      (rawMin === 0 || rawMin === null) &&
+      (rawMax === null || rawMax === 0)
+    ) {
+      return { kind: 'annual_fee', formatted: labels.freeAnnualFee };
+    }
+
+    const min =
+      rawMin != null && rawMin > 0
+        ? sanitizeCurrencyPriceValue(rawMin, 'VND')
+        : 0;
+    const max =
+      rawMax != null && rawMax > 0
+        ? sanitizeCurrencyPriceValue(rawMax, 'VND')
+        : 0;
+    if (rawMin === 0 && max > 0) {
+      return {
+        kind: 'annual_fee',
+        formatted: `${labels.freeAnnualFee} - ${formatListingPrice(max, 'VND', locale, { categorySlug: 'credit-cards' })}`,
+      };
+    }
+    if (min > 0 && max > min) {
+      const minStr = formatListingPrice(min, 'VND', locale, {
+        categorySlug: 'credit-cards',
+        includeUnitSuffix: false,
+      });
+      const maxStr = formatListingPrice(max, 'VND', locale, {
+        categorySlug: 'credit-cards',
+      });
+      return {
+        kind: 'annual_fee',
+        formatted: `${minStr} - ${maxStr}`,
+      };
+    }
+    const single = min > 0 ? min : max;
+    if (single <= 0) return null;
+    return {
+      kind: 'annual_fee',
+      formatted: formatListingPrice(single, 'VND', locale, {
+        categorySlug: 'credit-cards',
+      }),
+    };
+  }
+
+  return null;
 }
 
 function sourceHref(rel: ReverseItemRelation): string {
@@ -59,9 +247,46 @@ function resolveReverseGroupLabel(
   return locale === 'vi' ? fallbackVi : fallbackEn;
 }
 
+function resolveReverseCategoryTabLabel(
+  categorySlug: string,
+  fallbackName: string | null,
+  tNav: ReturnType<typeof useTranslations<'rate.nav'>>
+): string {
+  if (
+    isCanonicalCategorySlug(categorySlug) &&
+    tNav.has(categorySlug as never)
+  ) {
+    return tNav(categorySlug as never);
+  }
+  return fallbackName || categorySlug;
+}
+
+function readBankDetailString(
+  allMessages: unknown,
+  key: string,
+  fallback: string
+): string {
+  if (allMessages && typeof allMessages === 'object') {
+    const bd = (allMessages as Record<string, unknown>).bankDetail;
+    if (bd && typeof bd === 'object') {
+      const val = (bd as Record<string, unknown>)[key];
+      if (typeof val === 'string' && val) return val;
+    }
+  }
+  return fallback;
+}
+
+function interpolateSingleParam(
+  template: string,
+  param: string,
+  value: string
+): string {
+  return template.replaceAll(`{${param}}`, value);
+}
+
 /**
  * Reverse-relation Track Record KPI strip + clickable portfolio grid rendered on
- * organization detail pages (developers, contractors, property management).
+ * organization detail pages (developers, contractors, property management, chains, banks).
  * Every score uses 5-star `<StarRating>` / `<ExpertStarRating>` (Rule 8).
  */
 export default function ReverseRelatedItemsSection({
@@ -73,6 +298,63 @@ export default function ReverseRelatedItemsSection({
   mode = 'default',
 }: ReverseRelatedItemsSectionProps) {
   const t = useTranslations('productDetail');
+  const tNav = useTranslations('rate.nav');
+  const allMessages = useMessages();
+  const [activeCategoryByRelation, setActiveCategoryByRelation] = useState<
+    Partial<Record<RelationTypeCode, string | null>>
+  >({});
+
+  const bankHeadingTpl = readBankDetailString(
+    allMessages,
+    'relatedTrackRecordBankHeading',
+    locale === 'vi'
+      ? 'Tổng quan hệ sinh thái sản phẩm của {name}'
+      : locale === 'cs'
+        ? 'Přehled finančních produktů banky {name}'
+        : 'Financial product track record for {name}'
+  );
+  const bankProductCountLabel = readBankDetailString(
+    allMessages,
+    'relatedKpiBankProductCountLabel',
+    locale === 'vi'
+      ? 'Sản phẩm phát hành'
+      : locale === 'cs'
+        ? 'Vydané produkty'
+        : 'Issued products'
+  );
+  const allCategoriesLabel = readBankDetailString(
+    allMessages,
+    'relatedAllCategories',
+    locale === 'vi' ? 'Tất cả' : locale === 'cs' ? 'Vše' : 'All'
+  );
+  const annualFeeFreeLabel = readBankDetailString(
+    allMessages,
+    'relatedAnnualFeeFree',
+    locale === 'vi' ? 'Miễn phí' : locale === 'cs' ? 'Zdarma' : 'Free'
+  );
+  const annualFeeTpl = readBankDetailString(
+    allMessages,
+    'relatedAnnualFeeLabel',
+    locale === 'vi'
+      ? 'Phí thường niên: {fee}'
+      : locale === 'cs'
+        ? 'Roční poplatek: {fee}'
+        : 'Annual fee: {fee}'
+  );
+  const interestRateTpl = readBankDetailString(
+    allMessages,
+    'relatedInterestRateLabel',
+    locale === 'vi'
+      ? 'Lãi suất: {rate}'
+      : locale === 'cs'
+        ? 'Úroková sazba: {rate}'
+        : 'Interest rate: {rate}'
+  );
+
+  useEffect(() => {
+    setActiveCategoryByRelation({});
+  }, [entityName, reverse]);
+
   const validReverse = Array.isArray(reverse) ? reverse : [];
   const validStats = Array.isArray(reverseStats) ? reverseStats : [];
   const hasPositiveStats = validStats.some((s) => s.item_count > 0);
@@ -140,6 +422,30 @@ export default function ReverseRelatedItemsSection({
   const avgUserStars =
     rawAvgUser != null ? normalizeCompareFiveStarRating(rawAvgUser) : 0;
 
+  const headingText =
+    mode === 'chain'
+      ? t('relatedTrackRecordChainHeading', { name: entityName })
+      : mode === 'bank'
+        ? interpolateSingleParam(bankHeadingTpl, 'name', entityName)
+        : t('relatedTrackRecordHeading', { name: entityName });
+
+  const countLabelText =
+    mode === 'chain'
+      ? t('relatedKpiBranchCountLabel')
+      : mode === 'bank'
+        ? bankProductCountLabel
+        : t('relatedKpiCountLabel');
+
+  const selectCategory = (
+    relationType: RelationTypeCode,
+    categorySlug: string | null
+  ) => {
+    setActiveCategoryByRelation((prev) => ({
+      ...prev,
+      [relationType]: categorySlug,
+    }));
+  };
+
   return (
     <section
       id="related-portfolio-section"
@@ -153,9 +459,7 @@ export default function ReverseRelatedItemsSection({
             {t('relatedTrackRecordEyebrow')}
           </span>
           <h2 id="related-portfolio-heading" className="h4 fw-bold mb-0">
-            {mode === 'chain'
-              ? t('relatedTrackRecordChainHeading', { name: entityName })
-              : t('relatedTrackRecordHeading', { name: entityName })}
+            {headingText}
           </h2>
         </div>
       </div>
@@ -175,11 +479,7 @@ export default function ReverseRelatedItemsSection({
               style={{ fontSize: '0.78rem', color: 'var(--rate-fg-secondary)' }}
             >
               <BsBuildings aria-hidden="true" />
-              <span>
-                {mode === 'chain'
-                  ? t('relatedKpiBranchCountLabel')
-                  : t('relatedKpiCountLabel')}
-              </span>
+              <span>{countLabelText}</span>
             </div>
             <div className="fs-4 fw-bold">
               {formatNumber(totalLinkedItems, locale)}
@@ -273,6 +573,19 @@ export default function ReverseRelatedItemsSection({
           locale,
           t
         );
+        const categoryTabs = extractReverseGroupCategoryTabs(items);
+        const showCategoryTabs = categoryTabs.length >= 2;
+        const requestedTab = activeCategoryByRelation[relationType] ?? null;
+        const activeCategory =
+          showCategoryTabs &&
+          requestedTab &&
+          categoryTabs.some((tab) => tab.categorySlug === requestedTab)
+            ? requestedTab
+            : null;
+        const visibleItems = showCategoryTabs
+          ? filterReverseGroupItemsByCategory(items, activeCategory)
+          : items;
+
         return (
           <div key={relationType} className="mb-3 last:mb-0">
             <h3
@@ -281,8 +594,55 @@ export default function ReverseRelatedItemsSection({
             >
               {groupTitle} ({formatNumber(items.length, locale)})
             </h3>
+
+            {showCategoryTabs && (
+              <div
+                role="group"
+                aria-label={groupTitle}
+                className="d-flex flex-wrap gap-2 mb-3"
+                data-testid={`reverse-relation-tabs-${relationType}`}
+              >
+                <Button
+                  type="button"
+                  size="sm"
+                  aria-pressed={activeCategory === null}
+                  variant={activeCategory === null ? 'primary' : 'outline'}
+                  data-testid={`reverse-relation-tab-${relationType}-all`}
+                  onClick={() => selectCategory(relationType, null)}
+                >
+                  {allCategoriesLabel} ({formatNumber(items.length, locale)})
+                </Button>
+                {categoryTabs.map((tab) => {
+                  const selected = activeCategory === tab.categorySlug;
+                  const tabLabel = resolveReverseCategoryTabLabel(
+                    tab.categorySlug,
+                    tab.fallbackName,
+                    tNav
+                  );
+                  return (
+                    <Button
+                      key={tab.categorySlug}
+                      type="button"
+                      size="sm"
+                      aria-pressed={selected}
+                      variant={selected ? 'primary' : 'outline'}
+                      data-testid={`reverse-relation-tab-${relationType}-${tab.categorySlug}`}
+                      onClick={() =>
+                        selectCategory(
+                          relationType,
+                          selected ? null : tab.categorySlug
+                        )
+                      }
+                    >
+                      {tabLabel} ({formatNumber(tab.count, locale)})
+                    </Button>
+                  );
+                })}
+              </div>
+            )}
+
             <div className="row g-3">
-              {items.map((rel) => {
+              {visibleItems.map((rel) => {
                 const userStars = normalizeCompareFiveStarRating(
                   rel.item.rating_score ?? rel.item.user_rating_weighted
                 );
@@ -292,6 +652,23 @@ export default function ReverseRelatedItemsSection({
                 const roleScope = [rel.role_label, rel.phase_or_scope]
                   .filter(Boolean)
                   .join(' - ');
+                const priceInfo = formatReverseItemPriceLabel(
+                  rel.item,
+                  locale,
+                  { freeAnnualFee: annualFeeFreeLabel }
+                );
+                const itemCatSlug =
+                  typeof rel.item.category_slug === 'string'
+                    ? rel.item.category_slug.trim().toLowerCase()
+                    : '';
+                const categoryBadgeLabel =
+                  showCategoryTabs && itemCatSlug
+                    ? resolveReverseCategoryTabLabel(
+                        itemCatSlug,
+                        rel.item.category_name,
+                        tNav
+                      )
+                    : null;
 
                 return (
                   <div key={rel.id} className="col-12 col-md-6">
@@ -318,22 +695,56 @@ export default function ReverseRelatedItemsSection({
                             }}
                           />
                         </div>
-                        {roleScope && (
+                        {(categoryBadgeLabel || roleScope) && (
                           <div className="d-flex flex-wrap gap-1 mb-2">
-                            <Badge variant="secondary">{roleScope}</Badge>
+                            {categoryBadgeLabel && (
+                              <Badge variant="outline">
+                                {categoryBadgeLabel}
+                              </Badge>
+                            )}
+                            {roleScope && (
+                              <Badge variant="secondary">{roleScope}</Badge>
+                            )}
                           </div>
                         )}
                       </div>
 
-                      <div className="d-flex align-items-center flex-wrap gap-2 mt-1">
-                        <StarRating
-                          value={userStars > 0 ? userStars : null}
-                          count={rel.item.authentic_review_count}
-                          size="sm"
-                        />
-                        {expertScore10 != null && (
-                          <ExpertStarRating score10={expertScore10} size="sm" />
+                      <div>
+                        {priceInfo && (
+                          <div
+                            className="fw-semibold mb-2 rate-tabular"
+                            data-testid={`reverse-related-price-${rel.item.slug}`}
+                            style={{
+                              fontSize: '0.84rem',
+                              color: 'var(--rate-fg-primary)',
+                            }}
+                          >
+                            {priceInfo.kind === 'interest_rate'
+                              ? interpolateSingleParam(
+                                  interestRateTpl,
+                                  'rate',
+                                  priceInfo.formatted
+                                )
+                              : interpolateSingleParam(
+                                  annualFeeTpl,
+                                  'fee',
+                                  priceInfo.formatted
+                                )}
+                          </div>
                         )}
+                        <div className="d-flex align-items-center flex-wrap gap-2 mt-1">
+                          <StarRating
+                            value={userStars > 0 ? userStars : null}
+                            count={rel.item.authentic_review_count}
+                            size="sm"
+                          />
+                          {expertScore10 != null && (
+                            <ExpertStarRating
+                              score10={expertScore10}
+                              size="sm"
+                            />
+                          )}
+                        </div>
                       </div>
                     </IntentLink>
                   </div>

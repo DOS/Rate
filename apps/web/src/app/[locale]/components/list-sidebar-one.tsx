@@ -8,7 +8,7 @@ import React, {
 } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
-import { formatDecimal } from '@/lib/locale-format';
+import { formatDecimal, formatNumber } from '@/lib/locale-format';
 import { BsFunnel, BsStarFill, BsXLg } from 'react-icons/bs';
 import { usePathname, useRouter } from '@/lib/navigation';
 import { startNavigationProgress } from '@/components/elementary/NavigationProgress';
@@ -20,6 +20,7 @@ import {
   RATING_FILTER_OPTIONS,
 } from '@/lib/category-filters';
 import {
+  applySidebarBankTypeSelect,
   applySidebarDistrictSelect,
   applySidebarProvinceSelect,
   applySidebarRelationToggle,
@@ -29,6 +30,7 @@ import {
   sanitizeSidebarAdminCode,
   sanitizeSidebarRelationValues,
 } from '@/lib/sidebar-copy';
+import { formatBankTypeLabel, sanitizeBankType } from '@/lib/bank-type-format';
 import {
   formatVietnamDistrictLabel,
   formatVietnamProvinceLabel,
@@ -40,6 +42,7 @@ import {
 import {
   isRelationTypeCode,
   relationFilterParamName,
+  type BankTypeFacet,
   type CategoryRelationFacet,
   type ChainSectorFacet,
   type PlaceLocationFacetsPayload,
@@ -56,6 +59,7 @@ export interface ListSidebarOneProps {
   relationFacets?: CategoryRelationFacet[];
   locationFacets?: PlaceLocationFacetsPayload;
   sectorFacets?: ChainSectorFacet[];
+  bankTypeFacets?: BankTypeFacet[];
 }
 
 export function sanitizeSidebarRating(value: unknown): number {
@@ -176,6 +180,7 @@ export function sanitizeSidebarPriceMillion(
 }
 
 export {
+  applySidebarBankTypeSelect,
   applySidebarDistrictSelect,
   applySidebarProvinceSelect,
   applySidebarRelationToggle,
@@ -232,6 +237,7 @@ export default function ListSidebarOne({
   relationFacets = [],
   locationFacets,
   sectorFacets = [],
+  bankTypeFacets = [],
 }: ListSidebarOneProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -278,6 +284,7 @@ export default function ListSidebarOne({
     ? sanitizeSidebarAdminCode(searchParams?.get('district'))
     : null;
   const currentSector = sanitizeSidebarAdminCode(searchParams?.get('sector'));
+  const currentBankType = sanitizeBankType(searchParams?.get('type'));
 
   const sliderMin = schema.priceRangeMillion.min;
   const sliderMax = schema.priceRangeMillion.max;
@@ -453,6 +460,12 @@ export default function ListSidebarOne({
   const handleSectorSelect = (sectorSlug: string | null) => {
     updateUrlParams((params) => {
       applySidebarSectorSelect(params, sectorSlug);
+    });
+  };
+
+  const handleBankTypeSelect = (bankType: string | null) => {
+    updateUrlParams((params) => {
+      applySidebarBankTypeSelect(params, bankType);
     });
   };
 
@@ -754,6 +767,41 @@ export default function ListSidebarOne({
                             handleSectorSelect(sector.sector_slug)
                           }
                           label={`${label} (${sector.chain_count})`}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* 4a-bis. Bank Type Taxonomy Filter (JReviews bank_type filter on /banks) */}
+              {categorySlug === 'banks' && bankTypeFacets.length > 0 && (
+                <div data-testid="sidebar-bank-type-facets">
+                  <h3 className={styles.h3}>{t('sidebar.bankTypeHeader')}</h3>
+                  <div className={styles.chips}>
+                    <FilterChip
+                      type="radio"
+                      name="bankTypeFilter"
+                      id="bank-type-all"
+                      checked={!currentBankType}
+                      onChange={() => handleBankTypeSelect(null)}
+                      label={t('sidebar.allBankTypes')}
+                    />
+                    {bankTypeFacets.map((facet) => {
+                      const checked = currentBankType === facet.bank_type;
+                      const label =
+                        formatBankTypeLabel(facet.bank_type, locale) ??
+                        facet.bank_type;
+                      const inputId = `bank-type-${facet.bank_type}`;
+                      return (
+                        <FilterChip
+                          key={facet.bank_type}
+                          type="radio"
+                          name="bankTypeFilter"
+                          id={inputId}
+                          checked={checked}
+                          onChange={() => handleBankTypeSelect(facet.bank_type)}
+                          label={`${label} (${formatNumber(facet.bank_count, locale)})`}
                         />
                       );
                     })}
