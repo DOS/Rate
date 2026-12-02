@@ -492,6 +492,27 @@ function main() {
     );
   }
 
+  // DOS/Rate#2255: the watchlist is a personal list that a crawler sees empty: noindex, but
+  // followable, and not in the sitemap (sitemap-lastmod.test.ts checks the sitemap itself).
+  const watchlistSrc = readFileSync(
+    new URL('../../app/[locale]/watchlist/page.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.match(
+    watchlistSrc,
+    /robots:\s*\{\s*index:\s*false,\s*follow:\s*true\s*\}/,
+    'watchlist metadata must be noindex, follow'
+  );
+  const sitemapSrc = readFileSync(
+    new URL('../../app/sitemap.ts', import.meta.url),
+    'utf8'
+  );
+  assert.doesNotMatch(
+    sitemapSrc,
+    /path:\s*'\/watchlist'/,
+    'the sitemap must not list /watchlist'
+  );
+
   // DOS/Rate#2094: Service detail pages emit @type: 'Service' JSON-LD (without retail sku)
   // before Product / ProductGroup fallback.
   const detailPageSrc = readFileSync(
