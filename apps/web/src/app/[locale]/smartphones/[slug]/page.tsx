@@ -2352,7 +2352,7 @@ export async function ProductDetailView({
                             ({ key, label, value, lang }) => (
                               <Fragment key={key}>
                                 <dt className="text-muted col-5">{label}</dt>
-                                <dd className="fw-medium col-7">
+                                <dd className="fw-medium col-7 rate-spec-value">
                                   <ContentText
                                     text={value}
                                     lang={lang}
@@ -2376,7 +2376,7 @@ export async function ProductDetailView({
                           {rows.map(({ label, value, lang }) => (
                             <Fragment key={label}>
                               <dt className="text-muted col-5">{label}</dt>
-                              <dd className="fw-medium col-7">
+                              <dd className="fw-medium col-7 rate-spec-value">
                                 <ContentText
                                   text={value}
                                   lang={lang}
