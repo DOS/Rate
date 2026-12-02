@@ -5,9 +5,15 @@ import {
   RATING_CRITERION_KEYS,
   applyCategorySpecTemplate,
   getRatingCriteria,
+  getRelationTypeLabel,
   normalizeOfferId,
   plausibleOffers,
+  type ChainBranchesPayload,
+  type ItemRelationsPayload,
+  type PlaceLocationFacetsPayload,
   type RatingCriterionKey,
+  type RelatedItemSourceSummary,
+  type RelatedItemTargetSummary,
 } from '@repo/shared-data/rules';
 import {
   MAX_VALID_VND_PRICE,
@@ -20,6 +26,7 @@ import {
   type MasterProductFilterParams,
   type MasterProductPriceHistorySummary,
   type MerchantOffer,
+  type RateItem,
   type ReviewAnalysisSummary,
   type ReviewItem,
   type UrlInspectionResult,
@@ -44,11 +51,15 @@ import {
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
 import {
+  REAL_ESTATE_PLACE_CATEGORY_SLUGS,
+  WAVE_E4_PLACE_CATEGORY_SLUGS,
+  WAVE_E5_PLACE_CATEGORY_SLUGS,
   isCanonicalCategorySlug,
+  isPlaceCategorySlug,
   productRatingScore5,
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain';
-import { roundScore } from '@/lib/rating-display';
+import { expertScore10ToStars5, roundScore } from '@/lib/rating-display';
 import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
 import {
   COMBO_CART_DEFAULT_MAX_STORES,
@@ -69,9 +80,12 @@ import {
   type SelectedOfferCandidate,
 } from '@/lib/effective-price';
 import {
+  getCachedChainBranches,
   getCachedCompareMasterProducts,
   getCachedFilteredReviewCountsByMaster,
   getCachedInspectProductOrShopUrl,
+  getCachedItemBySlug,
+  getCachedItemRelations,
   getCachedMasterProductBySlug,
   getCachedMasterProductOffers,
   getCachedMasterProductPriceHistory,
@@ -79,9 +93,11 @@ import {
   getCachedMasterProductReviews,
   getCachedMasterProducts,
   getCachedMerchantProfileById,
+  getCachedPlaceLocationFacets,
   getChainItemIdsBySector,
   getMasterProductOffersBatch,
   getPlaceItemIdsByLocation,
+  resolvePublishedChainItemBySlug,
   sanitizeCachedEntityId,
 } from './index';
 import {
@@ -98,7 +114,17 @@ import {
   withPublicOfferReviewRisk,
   withPublicReviewRisk,
 } from './api-handler';
-import { sanitizeRelationCategorySlug } from '@/lib/item-relations';
+import {
+  EMPTY_CHAIN_BRANCHES_PAYLOAD,
+  EMPTY_PLACE_LOCATION_FACETS,
+  type GetChainBranchesOptions,
+  type PublishedChainItemRecord,
+} from '@/lib/chain-branches';
+import {
+  EMPTY_ITEM_RELATIONS,
+  sanitizeRelationCategorySlug,
+  sanitizeRelationSlug,
+} from '@/lib/item-relations';
 import { sanitizePlaceAdminCode } from '@/lib/place-details';
 import {
   deduplicateComboSlugs,
@@ -135,6 +161,9 @@ export const SUPPORTED_MCP_PROTOCOL_VERSIONS = [
 
 export const MAX_MCP_BODY_BYTES = 16_384;
 export const MAX_MCP_RESULT_ITEMS = 10;
+export const DEFAULT_MCP_CHAIN_BRANCH_LIMIT = 20;
+export const MAX_MCP_CHAIN_BRANCH_LIMIT = 50;
+export const MAX_MCP_CHAIN_BRANCH_OFFSET = 500;
 export const MCP_RATE_LIMIT_WINDOW_MS = 60_000;
 export const MCP_RATE_LIMIT_MAX_REQUESTS = 60;
 export const MCP_RETRY_AFTER_SECONDS = 60;
@@ -836,6 +865,118 @@ export const CalculateEffectivePriceInputSchema = z.strictObject({
     ),
 });
 
+const PLACE_CATEGORY_SLUGS_TUPLE = [
+  ...WAVE_E4_PLACE_CATEGORY_SLUGS,
+  ...WAVE_E5_PLACE_CATEGORY_SLUGS,
+  ...REAL_ESTATE_PLACE_CATEGORY_SLUGS,
+] as [string, ...string[]];
+
+export const SUPPORTED_PLACE_CATEGORY_ENUM = z
+  .enum(PLACE_CATEGORY_SLUGS_TUPLE)
+  .refine(
+    (v) => isPlaceCategorySlug(v),
+    `Category must be a valid Place category slug (${PLACE_CATEGORY_SLUGS_TUPLE.join(', ')})`
+  );
+
+export const GetChainBranchesInputSchema = z
+  .strictObject({
+    slug: z
+      .string()
+      .trim()
+      .min(1)
+      .max(120)
+      .refine((v) => isValidSlugToken(v, 120), 'Invalid chain slug')
+      .describe(
+        'Canonical brand chain slug on Rate.vn (for example "highlands-coffee", "the-coffee-house").'
+      ),
+    province: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .refine(
+        (v) => sanitizePlaceAdminCode(v.toLowerCase()) !== null,
+        'Invalid province filter'
+      )
+      .optional()
+      .describe(
+        'Optional Vietnam province or municipality admin slug (for example "ho-chi-minh", "ha-noi", "da-nang").'
+      ),
+    district: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .refine(
+        (v) => sanitizePlaceAdminCode(v.toLowerCase()) !== null,
+        'Invalid district filter'
+      )
+      .optional()
+      .describe(
+        'Optional Vietnam district admin slug within the specified province (requires province, for example "quan-1", "cau-giay").'
+      ),
+    sort: z
+      .enum(['rating_desc', 'name_asc'])
+      .default('rating_desc')
+      .describe(
+        'Sort order for chain branches ("rating_desc" or "name_asc", default "rating_desc").'
+      ),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_MCP_CHAIN_BRANCH_LIMIT)
+      .default(DEFAULT_MCP_CHAIN_BRANCH_LIMIT)
+      .describe('Maximum branches to return (1 to 50, default 20).'),
+    offset: z
+      .number()
+      .int()
+      .min(0)
+      .max(MAX_MCP_CHAIN_BRANCH_OFFSET)
+      .default(0)
+      .describe('Pagination offset (0 to 500, default 0).'),
+  })
+  .superRefine((v, ctx) => {
+    if (v.district !== undefined && v.province === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['district'],
+        message: 'district parameter requires province parameter',
+      });
+    }
+  });
+
+export const GetPlaceLocationFacetsInputSchema = z.strictObject({
+  category: SUPPORTED_PLACE_CATEGORY_ENUM.describe(
+    `Canonical Place category slug (${PLACE_CATEGORY_SLUGS_TUPLE.join(', ')}).`
+  ),
+  province: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .refine(
+      (v) => sanitizePlaceAdminCode(v.toLowerCase()) !== null,
+      'Invalid province filter'
+    )
+    .optional()
+    .describe(
+      'Optional Vietnam province or municipality admin slug to filter district facets (for example "ho-chi-minh", "ha-noi").'
+    ),
+});
+
+export const GetItemRelationsInputSchema = z.strictObject({
+  slug: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .refine((v) => isValidSlugToken(v, 120), 'Invalid item or product slug')
+    .describe(
+      'Canonical Item or product slug on Rate.vn (for example "highlands-coffee", "vinhomes-grand-park").'
+    ),
+});
+
 export type McpToolName =
   | 'search_verified_catalog'
   | 'get_22_store_offers_and_price_truth'
@@ -843,7 +984,10 @@ export type McpToolName =
   | 'audit_listing_url'
   | 'get_genuine_deals'
   | 'optimize_combo_cart'
-  | 'calculate_effective_price';
+  | 'calculate_effective_price'
+  | 'get_chain_branches'
+  | 'get_place_location_facets'
+  | 'get_item_relations';
 
 export interface McpToolAnnotations {
   title: string;
@@ -942,6 +1086,32 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
       'Calculate Effective Price & VN/A Spread'
     ),
   },
+  {
+    name: 'get_chain_branches',
+    title: 'Get Brand Chain Branches & Location Facets',
+    description:
+      'Resolve a published brand chain by slug and return paginated Place branches (limit 1 to 50, offset 0 to 500) with optional province/district filtering, sort (rating_desc or name_asc), 5-star normalized display ratings, province/district branch counts, and canonical branch URLs.',
+    inputSchema: exportToolInputJsonSchema(GetChainBranchesInputSchema),
+    annotations: READ_ONLY_ANNOTATIONS(
+      'Get Brand Chain Branches & Location Facets'
+    ),
+  },
+  {
+    name: 'get_place_location_facets',
+    title: 'Get Place Location Facets',
+    description:
+      'Return Vietnam province and district item counts for a canonical Place category (restaurants, cafes, hotels, homestays, dental-clinics, gyms-fitness, spas-aesthetics, english-centers, real-estate-projects), with optional province filtering.',
+    inputSchema: exportToolInputJsonSchema(GetPlaceLocationFacetsInputSchema),
+    annotations: READ_ONLY_ANNOTATIONS('Get Place Location Facets'),
+  },
+  {
+    name: 'get_item_relations',
+    title: 'Get Item Relations Graph',
+    description:
+      'Resolve a published Item or catalog slug and return outgoing and incoming item_relations (part_of_chain, developed_by, built_by, managed_by, issued_by, made_by) with localized relation labels, 5-star normalized ratings, aggregate reverse stats, and canonical item URLs.',
+    inputSchema: exportToolInputJsonSchema(GetItemRelationsInputSchema),
+    annotations: READ_ONLY_ANNOTATIONS('Get Item Relations Graph'),
+  },
 ] as const;
 
 export interface McpResolvedCompareTarget {
@@ -994,6 +1164,19 @@ export interface McpDataReaders {
     districtCode?: string | null
   ) => Promise<string[]>;
   getChainItemIdsBySector?: (sectorSlug: string) => Promise<string[]>;
+  resolvePublishedChainItemBySlug?: (
+    slug: string
+  ) => Promise<PublishedChainItemRecord | null>;
+  getCachedChainBranches?: (
+    chainItemId: string,
+    options?: GetChainBranchesOptions
+  ) => Promise<ChainBranchesPayload>;
+  getPlaceLocationFacets?: (
+    categorySlug: string,
+    provinceCode?: string | null
+  ) => Promise<PlaceLocationFacetsPayload>;
+  getCachedItemBySlug?: (slug: string) => Promise<RateItem | null>;
+  getCachedItemRelations?: (itemId: string) => Promise<ItemRelationsPayload>;
   nowIso?: () => string;
 }
 
@@ -1061,6 +1244,11 @@ const DEFAULT_MCP_READERS: McpDataReaders = {
   getCachedCategorySlugById,
   getPlaceItemIdsByLocation,
   getChainItemIdsBySector,
+  resolvePublishedChainItemBySlug,
+  getCachedChainBranches,
+  getPlaceLocationFacets: getCachedPlaceLocationFacets,
+  getCachedItemBySlug,
+  getCachedItemRelations,
   nowIso: () => new Date().toISOString(),
 };
 
@@ -3050,6 +3238,459 @@ async function executeCalculateEffectivePrice(
   });
 }
 
+function resolveDisplayFiveStarRating(
+  primaryScore: number | null | undefined,
+  fallbackScore?: number | null
+): number | null {
+  if (
+    typeof primaryScore === 'number' &&
+    Number.isFinite(primaryScore) &&
+    primaryScore > 0
+  ) {
+    return displayedScore5(Math.min(5, primaryScore));
+  }
+  if (
+    typeof fallbackScore === 'number' &&
+    Number.isFinite(fallbackScore) &&
+    fallbackScore > 0
+  ) {
+    return displayedScore5(Math.min(5, fallbackScore));
+  }
+  return null;
+}
+
+function buildCategoryItemCitationUrl(
+  categorySlug: string | null | undefined,
+  itemSlug: string | null | undefined
+): string {
+  const cleanCat =
+    typeof categorySlug === 'string' && isCanonicalCategorySlug(categorySlug)
+      ? categorySlug
+      : null;
+  const cleanSlug =
+    typeof itemSlug === 'string' ? sanitizeRelationSlug(itemSlug) : '';
+  if (cleanCat && cleanSlug) {
+    return buildCanonicalRateUrl(
+      `/${cleanCat}/${encodeURIComponent(cleanSlug)}`
+    );
+  }
+  if (cleanCat) {
+    return buildCanonicalRateUrl(`/${cleanCat}`);
+  }
+  return CANONICAL_RATE_ORIGIN;
+}
+
+async function executeGetChainBranches(
+  rawArgs: z.infer<typeof GetChainBranchesInputSchema>,
+  readers: McpDataReaders
+): Promise<McpToolCallResult> {
+  const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
+  const cleanSlug =
+    sanitizeRelationSlug(rawArgs.slug) || rawArgs.slug.toLowerCase();
+  const provinceCode = rawArgs.province
+    ? sanitizePlaceAdminCode(rawArgs.province.toLowerCase())
+    : null;
+  const districtCode =
+    provinceCode && rawArgs.district
+      ? sanitizePlaceAdminCode(rawArgs.district.toLowerCase())
+      : null;
+
+  const resolveChain =
+    readers.resolvePublishedChainItemBySlug ??
+    DEFAULT_MCP_READERS.resolvePublishedChainItemBySlug!;
+  const chain = await resolveChain(cleanSlug);
+  if (!chain) {
+    return buildToolCallResult({
+      ok: true,
+      tool: 'get_chain_branches',
+      found: false,
+      slug: cleanSlug,
+      chain: null,
+      branches: [],
+      facets: {
+        provinces: [],
+        districts: [],
+      },
+      pagination: {
+        total: 0,
+        filtered_total: 0,
+        limit: rawArgs.limit,
+        offset: rawArgs.offset,
+        returned_count: 0,
+        has_more: false,
+      },
+      filters: {
+        province: provinceCode,
+        district: districtCode,
+        sort: rawArgs.sort,
+      },
+      canonical_citation_url: buildCanonicalRateUrl('/chains'),
+      observed_at: snapshotAt,
+    });
+  }
+
+  const readBranches =
+    readers.getCachedChainBranches ??
+    DEFAULT_MCP_READERS.getCachedChainBranches!;
+  const payload = await readBranches(chain.id, {
+    provinceCode,
+    districtCode,
+    sort: rawArgs.sort,
+    limit: rawArgs.limit,
+    offset: rawArgs.offset,
+  });
+
+  const chainCitationUrl = buildCanonicalRateUrl(
+    `/chains/${encodeURIComponent(chain.slug)}`
+  );
+  const boundedBranches = payload.branches
+    .slice(0, rawArgs.limit)
+    .map((branch) => ({
+      item_id: branch.item_id,
+      slug: sanitizeMcpPublicText(branch.slug, 120),
+      name: sanitizeMcpPublicText(branch.name, 240),
+      category: branch.category_slug,
+      address: branch.address
+        ? sanitizeMcpPublicText(branch.address, 300)
+        : null,
+      province_code: branch.province_code,
+      district_code: branch.district_code,
+      bayesian_rating_5: resolveDisplayFiveStarRating(
+        branch.rating_score,
+        branch.user_rating_weighted
+      ),
+      user_rating_5: resolveDisplayFiveStarRating(branch.user_rating_weighted),
+      expert_rating_5: expertScore10ToStars5(branch.expert_rating),
+      expert_source_count: branch.expert_source_count,
+      authentic_review_count: branch.authentic_review_count,
+      price_min: branch.price_min,
+      price_max: branch.price_max,
+      price_tier: branch.price_tier,
+      price_unit: branch.price_unit,
+      opening_hours: branch.opening_hours
+        ? sanitizeMcpPublicText(branch.opening_hours, 120)
+        : null,
+      phone: branch.phone ? sanitizeMcpPublicText(branch.phone, 40) : null,
+      star_rating: branch.star_rating,
+      canonical_citation_url: buildCategoryItemCitationUrl(
+        branch.category_slug,
+        branch.slug
+      ),
+    }));
+
+  return buildToolCallResult({
+    ok: true,
+    tool: 'get_chain_branches',
+    found: true,
+    slug: chain.slug,
+    chain: {
+      id: chain.id,
+      slug: sanitizeMcpPublicText(chain.slug, 120),
+      name: sanitizeMcpPublicText(chain.name, 240),
+      canonical_citation_url: chainCitationUrl,
+    },
+    branches: boundedBranches,
+    facets: {
+      provinces: payload.provinces,
+      districts: payload.districts,
+    },
+    pagination: {
+      total: payload.total,
+      filtered_total: payload.filtered_total,
+      limit: rawArgs.limit,
+      offset: rawArgs.offset,
+      returned_count: boundedBranches.length,
+      has_more:
+        rawArgs.offset + boundedBranches.length < payload.filtered_total,
+    },
+    filters: {
+      province: provinceCode,
+      district: districtCode,
+      sort: rawArgs.sort,
+    },
+    canonical_citation_url: chainCitationUrl,
+    observed_at: snapshotAt,
+  });
+}
+
+async function executeGetPlaceLocationFacets(
+  rawArgs: z.infer<typeof GetPlaceLocationFacetsInputSchema>,
+  readers: McpDataReaders
+): Promise<McpToolCallResult> {
+  const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
+  const provinceCode = rawArgs.province
+    ? sanitizePlaceAdminCode(rawArgs.province.toLowerCase())
+    : null;
+  const readFacets =
+    readers.getPlaceLocationFacets ??
+    DEFAULT_MCP_READERS.getPlaceLocationFacets!;
+  const facets = await readFacets(rawArgs.category, provinceCode);
+
+  return buildToolCallResult({
+    ok: true,
+    tool: 'get_place_location_facets',
+    category: rawArgs.category,
+    province: provinceCode,
+    provinces: facets.provinces,
+    districts: facets.districts,
+    province_count: facets.provinces.length,
+    district_count: facets.districts.length,
+    canonical_citation_url: buildCanonicalRateUrl(`/${rawArgs.category}`),
+    observed_at: snapshotAt,
+  });
+}
+
+function formatRelatedItemParty(
+  party: RelatedItemTargetSummary | RelatedItemSourceSummary,
+  includePriceRange: boolean
+): Record<string, unknown> {
+  const base: Record<string, unknown> = {
+    id: party.id,
+    slug: sanitizeMcpPublicText(party.slug, 120),
+    name: sanitizeMcpPublicText(party.name, 240),
+    brand: party.brand ? sanitizeMcpPublicText(party.brand, 80) : null,
+    category: party.category_slug,
+    category_name: party.category_name
+      ? sanitizeMcpPublicText(party.category_name, 120)
+      : null,
+    entity_type: party.entity_type,
+    bayesian_rating_5: resolveDisplayFiveStarRating(
+      party.rating_score,
+      party.user_rating_weighted
+    ),
+    user_rating_5: resolveDisplayFiveStarRating(party.user_rating_weighted),
+    expert_rating_5: expertScore10ToStars5(party.expert_rating),
+    authentic_review_count: party.authentic_review_count,
+    canonical_citation_url: buildCategoryItemCitationUrl(
+      party.category_slug,
+      party.slug
+    ),
+  };
+  if (includePriceRange) {
+    const src = party as RelatedItemSourceSummary;
+    base.min_price = src.min_price;
+    base.max_price = src.max_price;
+  }
+  return base;
+}
+
+async function resolveCategorySlugForRateItem(
+  categoryId: string | null,
+  readers: McpDataReaders
+): Promise<string | null> {
+  if (!categoryId) return null;
+  if (readers.getCachedCategorySlugById) {
+    const map = await readers.getCachedCategorySlugById();
+    const mapped = map.get(categoryId);
+    if (mapped && isCanonicalCategorySlug(mapped)) return mapped;
+  }
+  if (readers.getCategorySlugByIdUncached) {
+    const uncached = await readers.getCategorySlugByIdUncached(categoryId);
+    if (uncached && isCanonicalCategorySlug(uncached)) return uncached;
+  }
+  return null;
+}
+
+async function executeGetItemRelations(
+  rawArgs: z.infer<typeof GetItemRelationsInputSchema>,
+  readers: McpDataReaders
+): Promise<McpToolCallResult> {
+  const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
+  const readItemBySlug =
+    readers.getCachedItemBySlug ?? DEFAULT_MCP_READERS.getCachedItemBySlug!;
+
+  let resolvedItem = await readItemBySlug(rawArgs.slug);
+  if (!resolvedItem && rawArgs.slug.toLowerCase() !== rawArgs.slug) {
+    resolvedItem = await readItemBySlug(rawArgs.slug.toLowerCase());
+  }
+
+  let resolvedItemId: string | null = resolvedItem ? resolvedItem.id : null;
+  let itemSummary: Record<string, unknown> | null = null;
+  let citationUrl = CANONICAL_RATE_ORIGIN;
+  let observedAt = snapshotAt;
+
+  if (resolvedItem) {
+    const categorySlug = await resolveCategorySlugForRateItem(
+      resolvedItem.category_id,
+      readers
+    );
+    citationUrl = buildCategoryItemCitationUrl(categorySlug, resolvedItem.slug);
+    observedAt = resolveProductObservedAt(resolvedItem, snapshotAt).observedAt;
+    itemSummary = {
+      id: resolvedItem.id,
+      slug: sanitizeMcpPublicText(resolvedItem.slug, 120),
+      name: sanitizeMcpPublicText(resolvedItem.name, 240),
+      brand: resolvedItem.brand
+        ? sanitizeMcpPublicText(resolvedItem.brand, 80)
+        : null,
+      category: categorySlug,
+      canonical_citation_url: citationUrl,
+    };
+  } else {
+    let targetSlug = rawArgs.slug;
+    let compareItemId: string | null = null;
+    if (readers.resolveCompareTokenTarget) {
+      const resolved = await readers.resolveCompareTokenTarget(rawArgs.slug);
+      if (resolved.variantSlug) targetSlug = resolved.variantSlug;
+      if (resolved.itemId) compareItemId = resolved.itemId;
+    }
+    const storedProduct =
+      await readers.getCachedMasterProductBySlug(targetSlug);
+    if (storedProduct) {
+      const categorySlug = getMasterProductCategorySlug(storedProduct);
+      citationUrl = buildCanonicalRateUrl(getMasterProductHref(storedProduct));
+      observedAt = resolveProductObservedAt(
+        storedProduct,
+        snapshotAt
+      ).observedAt;
+      const rawMasterItemId =
+        compareItemId ??
+        (typeof (storedProduct as { item_id?: unknown }).item_id === 'string'
+          ? ((storedProduct as { item_id?: string }).item_id ?? null)
+          : null);
+      resolvedItemId =
+        rawMasterItemId && rawMasterItemId.trim()
+          ? rawMasterItemId.trim()
+          : null;
+      itemSummary = {
+        id: resolvedItemId ?? storedProduct.id,
+        slug: sanitizeMcpPublicText(storedProduct.slug, 120),
+        name: sanitizeMcpPublicText(storedProduct.name, 240),
+        brand: storedProduct.brand
+          ? sanitizeMcpPublicText(storedProduct.brand, 80)
+          : null,
+        category: categorySlug,
+        canonical_citation_url: citationUrl,
+      };
+    }
+  }
+
+  if (!itemSummary) {
+    return buildToolCallResult({
+      ok: true,
+      tool: 'get_item_relations',
+      found: false,
+      slug: rawArgs.slug,
+      item: null,
+      outgoing_relations: [],
+      incoming_relations: [],
+      incoming_stats: [],
+      outgoing_count: 0,
+      incoming_count: 0,
+      canonical_citation_url: CANONICAL_RATE_ORIGIN,
+      observed_at: snapshotAt,
+    });
+  }
+
+  const readRelations =
+    readers.getCachedItemRelations ??
+    DEFAULT_MCP_READERS.getCachedItemRelations!;
+  const relations = resolvedItemId
+    ? await readRelations(resolvedItemId)
+    : EMPTY_ITEM_RELATIONS;
+
+  const outgoingRelations = relations.forward.map((rel) => {
+    const labelEn = sanitizeMcpPublicText(
+      getRelationTypeLabel(rel.relation_type, 'forward', 'en', {
+        en: rel.forward_label_en,
+        vi: rel.forward_label_vi,
+      }),
+      120
+    );
+    const labelVi = sanitizeMcpPublicText(
+      getRelationTypeLabel(rel.relation_type, 'forward', 'vi', {
+        en: rel.forward_label_en,
+        vi: rel.forward_label_vi,
+      }),
+      120
+    );
+    return {
+      id: rel.id,
+      relation_type: rel.relation_type,
+      relation_label: labelEn || labelVi,
+      relation_label_en: labelEn,
+      relation_label_vi: labelVi,
+      role_label: rel.role_label
+        ? sanitizeMcpPublicText(rel.role_label, 120)
+        : null,
+      phase_or_scope: rel.phase_or_scope
+        ? sanitizeMcpPublicText(rel.phase_or_scope, 120)
+        : null,
+      is_primary: rel.is_primary,
+      confidence: rel.confidence,
+      source_url: sanitizeExternalOfferUrl(rel.source_url),
+      target: formatRelatedItemParty(rel.item, false),
+    };
+  });
+
+  const incomingRelations = relations.reverse.map((rel) => {
+    const labelEn = sanitizeMcpPublicText(
+      getRelationTypeLabel(rel.relation_type, 'reverse', 'en', {
+        en: rel.reverse_label_en,
+        vi: rel.reverse_label_vi,
+      }),
+      120
+    );
+    const labelVi = sanitizeMcpPublicText(
+      getRelationTypeLabel(rel.relation_type, 'reverse', 'vi', {
+        en: rel.reverse_label_en,
+        vi: rel.reverse_label_vi,
+      }),
+      120
+    );
+    return {
+      id: rel.id,
+      relation_type: rel.relation_type,
+      relation_label: labelEn || labelVi,
+      relation_label_en: labelEn,
+      relation_label_vi: labelVi,
+      role_label: rel.role_label
+        ? sanitizeMcpPublicText(rel.role_label, 120)
+        : null,
+      phase_or_scope: rel.phase_or_scope
+        ? sanitizeMcpPublicText(rel.phase_or_scope, 120)
+        : null,
+      is_primary: rel.is_primary,
+      confidence: rel.confidence,
+      source_url: sanitizeExternalOfferUrl(rel.source_url),
+      source: formatRelatedItemParty(rel.item, true),
+    };
+  });
+
+  const incomingStats = relations.reverse_stats.map((stat) => ({
+    relation_type: stat.relation_type,
+    relation_label: sanitizeMcpPublicText(
+      getRelationTypeLabel(stat.relation_type, 'reverse', 'en', {
+        en: stat.reverse_label_en,
+        vi: stat.reverse_label_vi,
+      }),
+      120
+    ),
+    relation_label_en: sanitizeMcpPublicText(stat.reverse_label_en, 120),
+    relation_label_vi: sanitizeMcpPublicText(stat.reverse_label_vi, 120),
+    item_count: stat.item_count,
+    relation_count: stat.relation_count,
+    avg_user_rating_5: resolveDisplayFiveStarRating(stat.avg_user_rating),
+    avg_expert_rating_5: expertScore10ToStars5(stat.avg_expert_rating),
+    total_authentic_reviews: stat.total_authentic_reviews,
+  }));
+
+  return buildToolCallResult({
+    ok: true,
+    tool: 'get_item_relations',
+    found: true,
+    slug: rawArgs.slug,
+    item: itemSummary,
+    outgoing_relations: outgoingRelations,
+    incoming_relations: incomingRelations,
+    incoming_stats: incomingStats,
+    outgoing_count: outgoingRelations.length,
+    incoming_count: incomingRelations.length,
+    canonical_citation_url: citationUrl,
+    observed_at: observedAt,
+  });
+}
+
 class JsonPayloadGuardError extends Error {
   public readonly rpcCode: number;
   constructor(rpcCode: number, message: string) {
@@ -3705,6 +4346,23 @@ export async function handleMcpHttpPost(
       if (!customReaders.getCategorySlugByIdUncached) {
         readers.getCategorySlugByIdUncached = async () => undefined;
       }
+      if (!customReaders.resolvePublishedChainItemBySlug) {
+        readers.resolvePublishedChainItemBySlug = async () => null;
+      }
+      if (!customReaders.getCachedChainBranches) {
+        readers.getCachedChainBranches = async () =>
+          EMPTY_CHAIN_BRANCHES_PAYLOAD;
+      }
+      if (!customReaders.getPlaceLocationFacets) {
+        readers.getPlaceLocationFacets = async () =>
+          EMPTY_PLACE_LOCATION_FACETS;
+      }
+      if (!customReaders.getCachedItemBySlug) {
+        readers.getCachedItemBySlug = async () => null;
+      }
+      if (!customReaders.getCachedItemRelations) {
+        readers.getCachedItemRelations = async () => EMPTY_ITEM_RELATIONS;
+      }
     }
 
     if (method === 'initialize') {
@@ -3996,6 +4654,73 @@ export async function handleMcpHttpPost(
             );
           }
 
+          case 'get_chain_branches': {
+            const parsed = GetChainBranchesInputSchema.safeParse(safeToolArgs);
+            if (!parsed.success) {
+              return jsonRpcErrorResponse(
+                200,
+                requestId,
+                -32602,
+                formatZodIssuesForMcp(parsed.error.issues),
+                undefined,
+                undefined,
+                activeProtocolVersion
+              );
+            }
+            const result = await executeGetChainBranches(parsed.data, readers);
+            return jsonRpcResultResponse(
+              requestId,
+              result as unknown as Record<string, unknown>,
+              activeProtocolVersion
+            );
+          }
+
+          case 'get_place_location_facets': {
+            const parsed =
+              GetPlaceLocationFacetsInputSchema.safeParse(safeToolArgs);
+            if (!parsed.success) {
+              return jsonRpcErrorResponse(
+                200,
+                requestId,
+                -32602,
+                formatZodIssuesForMcp(parsed.error.issues),
+                undefined,
+                undefined,
+                activeProtocolVersion
+              );
+            }
+            const result = await executeGetPlaceLocationFacets(
+              parsed.data,
+              readers
+            );
+            return jsonRpcResultResponse(
+              requestId,
+              result as unknown as Record<string, unknown>,
+              activeProtocolVersion
+            );
+          }
+
+          case 'get_item_relations': {
+            const parsed = GetItemRelationsInputSchema.safeParse(safeToolArgs);
+            if (!parsed.success) {
+              return jsonRpcErrorResponse(
+                200,
+                requestId,
+                -32602,
+                formatZodIssuesForMcp(parsed.error.issues),
+                undefined,
+                undefined,
+                activeProtocolVersion
+              );
+            }
+            const result = await executeGetItemRelations(parsed.data, readers);
+            return jsonRpcResultResponse(
+              requestId,
+              result as unknown as Record<string, unknown>,
+              activeProtocolVersion
+            );
+          }
+
           default:
             return jsonRpcErrorResponse(
               200,
@@ -4118,6 +4843,9 @@ export function buildRateLlmsTxt(): string {
     '5. `get_genuine_deals`: List verified below-median and cross-platform floor deals (`limit <= 10`, optional category/platform/budget filter) with fake strikethrough markups and high-risk sellers filtered out. Deal Radar covers the 19 non-place, non-organization categories and always returns no deals (empty results) for Wave E4, Wave E5, and Real Estate or chain places or organizations (`restaurants`, `cafes`, `hotels`, `homestays`, `dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `real-estate-projects`, `real-estate-developers`, `real-estate-contractors`, `property-management`, `chains`) or any category with no published items yet.',
     '6. `optimize_combo_cart`: Solve exact single-store (Plan A) and bounded multi-store (Plan B, `maxStores` 1..5) combo cart plans across 2 to 5 product or Item slugs, filtering unavailable/bait offers, enforcing retired-variant size selection safety, and auditing merchant-wide `verified_safe` trust badges (`audit_scope`: `merchant_wide` vs `cart_only_unverified`).',
     '7. `calculate_effective_price`: Estimate net cash payable, monthly installment payments, and store trade-in vs self-resale delta after vouchers and card fees on both the cheapest plausible offer (`origin`, `seller_channel`) and the Official VN/A offer (marked `is_reference_estimate: true`).',
+    '8. `get_chain_branches`: Resolve a published brand chain by `slug` and list paginated Place branches (`limit` 1..50 default 20, `offset` 0..500) with optional `province`/`district` filters, `sort` (`rating_desc` | `name_asc`), 5-star normalized display ratings, province/district counts, and canonical branch URLs.',
+    '9. `get_place_location_facets`: Return Vietnam `province` and `district` item counts for any of the 9 Place categories (`restaurants`, `cafes`, `hotels`, `homestays`, `dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `real-estate-projects`), with optional `province` filtering.',
+    '10. `get_item_relations`: Resolve a published Item or catalog slug and return outgoing and incoming `item_relations` (`part_of_chain`, `developed_by`, `built_by`, `managed_by`, `issued_by`, `made_by`) with localized relation labels, 5-star normalized ratings, reverse stats, and canonical item URLs.',
     '',
     '## 22 Tracked Vietnamese Retail Platforms',
     '',
@@ -4133,14 +4861,15 @@ export function buildRateLlmsTxt(): string {
           .map((slug) => `[\`${slug}\`](https://rate.vn/${slug})`)
           .join(', ')}`
     ),
-    '- **Category-Scoped Specification Schema (`specifications` JSON keys)**: Category-scoped spec groups (`availability`, `design`, `display`, `hardware`, `battery`, `camera` with per-lens split, `connectivity`, `cellular`, `multimedia`, `regulatory`) on `smartphones`, `tablets`, and `laptops`; fewer groups on `smartwatches`, `earbuds`, `tvs`, appliances, `monitors`, and `cameras`; `availability` + `regulatory` only on Wave E2/E3/E4/E5, `vps-hosting`, Real Estate, and `chains`.',
+    '- **Category-Scoped Specification Schema (`specifications` JSON keys)**: Category-scoped spec groups (`availability`, `design`, `display`, `hardware`, `battery`, `camera` with per-lens split, `connectivity`, `cellular`, `multimedia`, `regulatory`) on `smartphones`, `tablets`, and `laptops`; fewer groups on `smartwatches`, `earbuds`, `tvs`, appliances, `monitors`, and `cameras`; `availability` + `regulatory` only on Wave E2/E3/E4/E5/E6 services (`vps-hosting`), Real Estate, and `chains`.',
     '- **Price Truth & Anti-Fake-Sale Engine**: Compares live selling prices against recorded historical medians rather than seller-declared strikethrough prices; excludes sold-out/discontinued offers and implausibly low bait/accessory listings from market floors.',
     '- **6-Axis Review Trust Model v2 & Bayesian Rating**: Evaluates `authenticity`, `independence`, `depth`, `reviewer`, `context`, and `community` axes to filter coin-farming spam, duplicate paid seeding, competitor sabotage, and review bombing (`weight = 0`), then computes helpfulness-weighted Bayesian ratings (`k = 3`, prior `4.2`) alongside DOSafe seller scam risk.',
     '',
     '## REST API v1 & Developer Documentation',
     '',
     '- [Developer Portal & Interactive Playground](https://rate.vn/developers): Live REST API v1 playground, category-scoped spec schema docs, and MCP quick-connect snippets.',
-    '- [OpenAPI 3.1.0 Specification](https://rate.vn/api/v1/rate/openapi.json): Full machine-readable specification for `/api/v1/rate/*` endpoints (`/products`, `/products/{slug}`, `/compare`, `/versus`, `/combo-cart`, `/deals`, `/inspect`, `/lookup`, `/leaderboard`, `/merchants`, `/stats`).',
+    '- [OpenAPI 3.1.0 Specification](https://rate.vn/api/v1/rate/openapi.json): Full machine-readable specification for `/api/v1/rate/*` endpoints (`/products`, `/products/{slug}`, `/chains/{slug}/branches`, `/compare`, `/versus`, `/combo-cart`, `/deals`, `/inspect`, `/lookup`, `/leaderboard`, `/merchants`, `/stats`).',
+    '- [Chain Branches API](https://rate.vn/api/v1/rate/chains/highlands-coffee/branches): Paginated, province/district-filterable published Place branches for a Chain Brand Item (`GET /api/v1/rate/chains/{slug}/branches`).',
     '- [Combo Cart Optimizer API](https://rate.vn/api/v1/rate/combo-cart): Solve single-store and bounded multi-store cart splits across 2 to 5 slugs with live merchant-wide `verified_safe` trust badges (`GET /api/v1/rate/combo-cart`).',
     '- [Truth Card OG Image API](https://rate.vn/api/v1/rate/og): Render verified PNG social/OG truth cards for products (`type=product`), head-to-head versus (`type=versus`), and deal radar (`type=deals`) via `GET /api/v1/rate/og`.',
     '- [Deal Hub](https://rate.vn/deals): Cross-platform genuine deals and inflated list-price warnings.',

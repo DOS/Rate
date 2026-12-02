@@ -7,6 +7,7 @@ import {
   getItemCount,
   getItemSlugByVariantSlug,
 } from './item-directory';
+import { getCachedItemBySlug } from './item-route';
 import {
   getCachedItemRelations,
   getCachedCategoryRelationFacets,
@@ -121,6 +122,7 @@ export {
   resolveProductImageUrl,
   stripEcommerceNoiseTokens,
   getCachedItemRelations,
+  getCachedItemBySlug,
   getCachedCategoryRelationFacets,
   getItemIdsByRelationFilters,
   getCachedChainBranchCountsBatch,

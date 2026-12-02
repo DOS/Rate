@@ -3,6 +3,7 @@ import { cache } from 'react';
 import {
   ItemModelUnavailableError,
   RateDataUnavailableError,
+  getItemBySlug as _getItemBySlug,
   getItemVariants as _getItemVariants,
   getRateClient,
   resolveCatalogSlug as _resolveCatalogSlug,
@@ -35,9 +36,21 @@ const _getCachedItemVariants = cache((itemId: string, itemSlug: string) =>
   })(itemId)
 );
 
+const _getCachedItemBySlug = cache((slug: string) =>
+  withRateDataCache(_getItemBySlug, ['rate-item-by-slug', slug], {
+    revalidate: 300,
+    tags: [RATE_CACHE_TAGS.PRODUCTS, productCacheTag(slug)],
+  })(slug)
+);
+
 /** A catalogue slug's Item or variant, cached like the product pages. */
 export function getCachedCatalogSlugResolution(slug: string) {
   return _getCachedCatalogSlug(slug);
+}
+
+/** A published Item by slug, cached with product tags. */
+export function getCachedItemBySlug(slug: string) {
+  return _getCachedItemBySlug(slug);
 }
 
 export function getCachedItemVariants(item: RateItem) {
