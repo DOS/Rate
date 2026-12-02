@@ -135,6 +135,7 @@ import {
 } from '@/components/ui/card';
 import { NavTabLink, NavTabs } from '@/components/ui/tabs';
 import {
+  MAX_TITLE_LENGTH,
   absoluteUrl,
   buildOgTruthCardImage,
   productJsonLdImagesOrCard,
@@ -142,6 +143,7 @@ import {
   defaultTwitterCard,
   fitTitle,
   fitDescription,
+  shortenName,
 } from '@/lib/seo';
 import JReviewsSection from '@/components/reviews/JReviewsSection';
 import PhoneCollapsible from '@/components/product/PhoneCollapsible';
@@ -470,7 +472,8 @@ export async function generateCategoryProductMetadata(
               ]
             : []),
           `${name} | Rate.vn`,
-          name,
+          // A long name keeps its size and storage when it is cut (DOS/Rate#2252).
+          shortenName(name, MAX_TITLE_LENGTH, locale),
         ],
         undefined,
         locale
