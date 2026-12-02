@@ -432,7 +432,7 @@ export default function MerchantShareAuditButton(
   };
 
   return (
-    <div className="d-flex justify-content-center mt-2 flex-wrap gap-2">
+    <div className="mt-[8px] flex flex-wrap justify-center gap-[8px]">
       <Button
         type="button"
         variant="primary"
