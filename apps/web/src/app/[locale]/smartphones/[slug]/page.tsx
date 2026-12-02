@@ -234,7 +234,6 @@ import {
   storeImageSrcSet,
 } from '@/lib/rate-domain-core';
 import {
-  formatDecimal,
   formatListingPrice,
   formatNumber,
   formatPercent,
@@ -1536,7 +1535,12 @@ export async function ProductDetailView({
           className={`rate-pdv-tag is-${bayesianSummary.confidenceTier}`}
           title={
             bayesianSummary.effectiveWeightSum > 0
-              ? `Σw=${formatDecimal(bayesianSummary.effectiveWeightSum, locale, 2)} · c=${formatPercent(Math.round(bayesianSummary.confidenceRatio * 100), locale)}`
+              ? t('bayesianConfidencePct', {
+                  pct: formatPercent(
+                    Math.round(bayesianSummary.confidenceRatio * 100),
+                    locale
+                  ),
+                })
               : undefined
           }
         >
@@ -1544,9 +1548,14 @@ export async function ProductDetailView({
           {bayesianSummary.effectiveWeightSum > 0 && (
             <span className="visually-hidden">
               {' '}
-              (Σw=
-              {formatDecimal(bayesianSummary.effectiveWeightSum, locale, 2)}, c=
-              {Math.round(bayesianSummary.confidenceRatio * 100)}%)
+              (
+              {t('bayesianConfidencePct', {
+                pct: formatPercent(
+                  Math.round(bayesianSummary.confidenceRatio * 100),
+                  locale
+                ),
+              })}
+              )
             </span>
           )}
         </Badge>
