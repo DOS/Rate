@@ -56,7 +56,8 @@
       "real-estate-contractors": "Nhà thầu xây dựng",
       "property-management": "Quản lý vận hành",
       "chains": "Chuỗi thương hiệu",
-      "banks": "Ngân hàng"
+      "banks": "Ngân hàng",
+      "bank-branches": "Chi nhánh NH"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, thuộc hệ sinh thái DOS. So sánh thông số, lịch sử giá thật và đánh giá từ nhiều sàn.",
@@ -112,7 +113,8 @@
         "real-estate-contractors": "Nhà thầu xây dựng",
         "property-management": "Đơn vị quản lý vận hành",
         "chains": "Chuỗi thương hiệu",
-        "banks": "Ngân hàng"
+        "banks": "Ngân hàng",
+        "bank-branches": "Chi nhánh & PGD ngân hàng"
       },
       "bannerTitle": "Tra cứu giá thật và đánh giá đã lọc trước khi đặt mua",
       "bannerDesc": "Dán link sản phẩm Shopee, Lazada, Tiki hoặc đặt mức giá mục tiêu để không bao giờ mua nhầm khuyến mãi ảo.",
@@ -231,13 +233,13 @@
     "swapDevicesTitle": "Đảo chiều vị trí 2 sản phẩm",
     "swapAbBtn": "Đảo chiều A/B",
     "leading1v1Badge": "Dẫn đầu 1v1",
-    "leadingDeltaNote": "(Chênh lệch +{delta} điểm sao tổng)",
+    "leadingDeltaNote": "(Hơn {delta} ở sao tổng)",
     "labScorePending": "Chuyên gia: chưa có",
     "price60dStable": "Giá ổn định",
     "radarRowTitle": "Tín hiệu giá 22 sàn (deal dưới trung vị, giảm giá ảo)",
     "md1v1Heading": "Kết luận so sánh 1v1: {nameA} vs {nameB}",
     "mdLeadingDevice": "Sản phẩm dẫn trước",
-    "mdScoreDelta": "Chênh lệch {delta} điểm",
+    "mdScoreDelta": "Hơn {delta}",
     "mdAuditUrl": "Đường dẫn so sánh",
     "mdColCriterion": "Tiêu chí",
     "mdColAdvantage": "Ưu thế",
@@ -321,8 +323,8 @@
     "rowPriceRange": "Biên độ giá giữa các nguồn",
     "rowMerchantCount": "Số nguồn giá và đánh giá",
     "valSourcesCount": "{count} nguồn",
-    "rowValuePerPoint": "Giá trên mỗi điểm (VND / 1.0 điểm thang 10)",
-    "valPerPoint": "{cost} ₫ / điểm",
+    "rowValuePerPoint": "Giá trên mỗi sao (VND / 1.0 sao)",
+    "valPerPoint": "{cost} ₫ / sao",
     "rowDailyCost2y": "Chi phí sở hữu quy đổi 24 tháng (VND / ngày)",
     "valPerDay": "{cost} ₫ / ngày",
     "rowDisplaySize": "Kích thước màn hình",
@@ -394,7 +396,7 @@
     "popular1v1Eyebrow": "So sánh 1v1 nổi bật ({category})",
     "popular1v1Heading": "Các cặp so sánh được tìm nhiều nhất trong nhóm {category}",
     "viewLeaderboardCategoryBtn": "Xem bảng xếp hạng {category} →",
-    "scoreDeltaBadge": "Chênh {delta} điểm",
+    "scoreDeltaBadge": "Chênh {delta}",
     "loadIntoMatrixBtn": "Đưa vào bảng so sánh",
     "go1v1Btn": "So kè 1v1 →",
     "verdictBadge": "Chấm điểm so sánh ({category})",
@@ -489,7 +491,7 @@
     "officialRateScoreLabel": "Điểm chuẩn Rate.vn",
     "yourCustomScoreLabel": "Điểm theo trọng số bạn chọn",
     "officialScoreKeepNote": "Điểm chuẩn Rate.vn luôn giữ nguyên bên cạnh điểm theo trọng số bạn chọn.",
-    "customWinnerSummary": "Theo {preset}: {winner} dẫn đầu ({score}, hơn +{delta})",
+    "customWinnerSummary": "Theo {preset}: {winner} dẫn đầu ({score}, hơn {delta})",
     "customWinnerSingle": "Theo {preset}: {winner} dẫn đầu ({score}/5)",
     "customWinnerTie": "Theo {preset}: các mẫu dẫn đầu ngang điểm ({score})",
     "catRealEstateProjects": "Dự án bất động sản",
@@ -503,7 +505,9 @@
     "catChains": "Chuỗi thương hiệu",
     "catChainsUnit": "chuỗi",
     "catBanks": "Ngân hàng",
-    "catBanksUnit": "ngân hàng"
+    "catBanksUnit": "ngân hàng",
+    "catBankBranches": "Chi nhánh ngân hàng",
+    "catBankBranchesUnit": "chi nhánh"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Điểm tiêu chí từ người review hoặc chuyên gia",
@@ -694,7 +698,9 @@
     "catChains": "Chuỗi thương hiệu",
     "tabChains": "Chuỗi thương hiệu",
     "catBanks": "Ngân hàng",
-    "tabBanks": "Ngân hàng"
+    "tabBanks": "Ngân hàng",
+    "catBankBranches": "Chi nhánh ngân hàng",
+    "tabBankBranches": "Chi nhánh NH"
   },
   "reviews": {
     "reviewsShowMore": "Xem thêm {count} đánh giá",
@@ -1186,7 +1192,7 @@
     "metaDescription": "Tìm kiếm sản phẩm và dịch vụ đáng tiền nhất theo ngân sách và nhu cầu sử dụng, đã đối chiếu giá giữa các sàn và lọc khuyến mãi ảo trên 22 sàn và đại lý.",
     "pageEyebrow": "Săn deal đã kiểm chứng",
     "pageTitle": "Deal đáng tiền nhất, đã lọc khuyến mãi ảo trên 22 sàn",
-    "pageSubtitle": "Xếp hạng sản phẩm theo chỉ số hiệu suất giá / điểm JReviews và biên độ tiết kiệm giữa các sàn chính hãng. Hỗ trợ xuất Markdown, CSV và JSON.",
+    "pageSubtitle": "Xếp hạng sản phẩm theo chỉ số hiệu suất giá trên mỗi sao JReviews và biên độ tiết kiệm giữa các sàn chính hãng. Hỗ trợ xuất Markdown, CSV và JSON.",
     "leaderboardBtn": "Bảng xếp hạng JReviews",
     "inspectBtn": "Kiểm tra link giảm giá ảo",
     "catAll": "Tất cả ngành hàng",
@@ -1260,7 +1266,7 @@
     "labNoScore": "Chuyên gia: chưa có",
     "spreadSavingsBadge": "Chênh sàn tiết kiệm {amount} ₫",
     "spreadSavingsBadgeCurrency": "Chênh sàn tiết kiệm {amount}",
-    "costPerPointSub": "({cost} ₫ / điểm JReviews)",
+    "costPerStarSub": "({cost} ₫ / sao JReviews)",
     "audit10PlatformsLink": "So sánh giá trên 22 sàn →",
     "radarBadgeGenuine": "🔥 Đáy giá đa sàn (-{pct}%)",
     "radarBadgeBelowMedian": "✅ Dưới giá trung vị (-{pct}%)",
@@ -1624,7 +1630,7 @@
     "comboCartBtn": "Ghép giỏ combo",
     "peerNoRating": "chưa có",
     "cheaperByBadge": "Rẻ hơn {amount} ₫",
-    "costPerPointUnit": "{cost} ₫ / 1.0 điểm",
+    "costPerStarUnit": "{cost} ₫ / 1.0 sao",
     "betterValueTag": "(Tối ưu P/P hơn)",
     "compare1v1Btn": "So sánh 1-1",
     "detailsBtn": "Chi tiết",
@@ -1697,7 +1703,7 @@
     "shareAuditCsvColBrand": "Thương hiệu",
     "shareAuditCsvColModelKey": "Mã mẫu máy",
     "shareAuditCsvColUserScore": "Điểm người dùng (/5.0)",
-    "shareAuditCsvColExpertScore": "Điểm chuyên gia (/10)",
+    "shareAuditCsvColExpertScore": "Điểm chuyên gia (sao, /5.0)",
     "shareAuditCsvColAuthenticReviews": "Đánh giá thật",
     "shareAuditCsvColMinPrice": "Giá thấp nhất (VND)",
     "shareAuditCsvColOfferCount": "Số nguồn đã kiểm tra",
@@ -1723,15 +1729,15 @@
     "valueCalcCsvColDailyCostVnd": "Chi phí mỗi ngày (VND)",
     "valueCalcEyebrow": "Tính giá trị và chi phí sở hữu",
     "valueCalcHeading": "Giá trị so với giá tiền: {name}",
-    "valueCalcSubtitle": "Quy đổi giá thấp nhất đã đối chiếu ({price} ₫) trên mỗi điểm chất lượng ({score}) và chi phí sử dụng thực tế theo ngày.",
+    "valueCalcSubtitle": "Quy đổi giá thấp nhất đã đối chiếu ({price} ₫) trên mỗi sao ({score}) và chi phí sử dụng thực tế theo ngày.",
     "valueCalcNoScoreYet": "chưa có điểm",
     "valueCalcHorizonAria": "Chu kỳ sử dụng",
     "valueCalcMonthsBtn": "{months} tháng",
     "valueCalcIncludeResaleOn": "Có tính thu cũ đổi mới (~{pct}%)",
     "valueCalcIncludeResaleOff": "Không tính bán lại (Khấu hao 100%)",
-    "valueCalcCardCostPerPointTitle": "Chi phí / 1.0 điểm JReviews",
+    "valueCalcCardCostPerPointTitle": "Chi phí / 1.0 sao JReviews",
     "valueCalcNotAvailable": "Chưa có",
-    "valueCalcCardCostPerPointSub": "Cho mỗi 1.0 điểm chất lượng (hiện {score})",
+    "valueCalcCardCostPerPointSub": "Cho mỗi 1.0 sao (hiện {score})",
     "valueCalcCardCostPerPointEmpty": "Chưa đủ dữ liệu điểm JReviews",
     "valueCalcCardDailyCostTitle": "Chi phí thực tế mỗi ngày ({months}T)",
     "valueCalcPerDayUnit": "₫/ngày",
@@ -1929,7 +1935,7 @@
     "popularBattlesTitle": "Các flagship đang được so kè nhiều nhất",
     "leaderboard5CatsBtn": "Bảng xếp hạng",
     "compare10GroupsBtn": "So sánh thông số chuẩn hóa",
-    "scoreDeltaLabel": "Chênh {delta} điểm",
+    "scoreDeltaLabel": "Chênh {delta}",
     "view1v1ScoreBtn": "Xem chấm điểm 1v1",
     "radarHomeBadge": "Tín hiệu giá trên 22 sàn",
     "radarHomeAnalyzed": "Đối chiếu tự động {offers} tin bán của {merchants} gian hàng trên {clusters} cụm sản phẩm",
@@ -1986,7 +1992,8 @@
     "catDescRealEstateContractors": "Đánh giá tổng thầu xây dựng qua chất lượng kết cấu, tiến độ, an toàn và bảo hành",
     "catDescPropertyManagement": "Đánh giá ban quản lý chung cư theo an ninh, minh bạch tài chính và chất lượng bảo trì",
     "catDescChains": "Khám phá đánh giá chất lượng đồng bộ, CSKH và hệ thống chi nhánh chuỗi thương hiệu",
-    "catDescBanks": "Đánh giá ngân hàng tại Việt Nam theo độ an toàn, app ngân hàng số, biểu phí và sản phẩm phát hành"
+    "catDescBanks": "Đánh giá ngân hàng tại Việt Nam theo độ an toàn, app ngân hàng số, biểu phí và sản phẩm phát hành",
+    "catDescBankBranches": "Đánh giá chất lượng phục vụ, tốc độ quầy giao dịch, ATM/CDM 24/7 và vị trí chi nhánh ngân hàng"
   },
   "developers": {
     "seoTitle": "Tài liệu REST API v1 cho nhà phát triển | Rate.vn",
@@ -2479,6 +2486,11 @@
         "titleCount": "Xếp hạng ngân hàng uy tín ({count} ngân hàng) | Rate.vn",
         "titleDefault": "Bảng xếp hạng ngân hàng tại Việt Nam | Rate.vn",
         "description": "Đánh giá các ngân hàng tại Việt Nam theo mức độ an toàn, trải nghiệm app số, minh bạch biểu phí, CSKH và hệ sinh thái thẻ tín dụng - tiết kiệm trên Rate.vn."
+      },
+      "bank-branches": {
+        "titleCount": "Đánh giá chi nhánh & PGD ngân hàng ({count} điểm giao dịch) | Rate.vn",
+        "titleDefault": "Đánh giá chi nhánh & phòng giao dịch ngân hàng | Rate.vn",
+        "description": "Tra cứu và đánh giá chi nhánh, phòng giao dịch ngân hàng theo thái độ phục vụ, tốc độ xử lý, tiện nghi ATM/CDM, vị trí và minh bạch giao dịch trên Rate.vn."
       }
     },
     "sortOptions": {
@@ -2897,6 +2909,13 @@
         "searchPlaceholder": "Tìm tên ngân hàng (Vietcombank, Techcombank, MB, VPBank, Timo)...",
         "presets": {},
         "features": {}
+      },
+      "bank-branches": {
+        "title": "Chi nhánh & PGD ngân hàng",
+        "subtitle": "Đánh giá chất lượng phục vụ, tốc độ xử lý, tiện nghi ATM/CDM và vị trí từng điểm giao dịch",
+        "searchPlaceholder": "Tìm chi nhánh, phòng giao dịch, ngân hàng, quận/huyện...",
+        "presets": {},
+        "features": {}
       }
     },
     "page": {
@@ -3002,6 +3021,7 @@
       "rel_managed_by": "Đơn vị quản lý vận hành",
       "rel_issued_by": "Đơn vị phát hành",
       "rel_part_of_chain": "Hệ thống / Chuỗi",
+      "rel_part_of_bank": "Ngân hàng",
       "rel_made_by": "Thương hiệu sản xuất",
       "sectorHeader": "Lĩnh vực hoạt động",
       "allSectors": "Tất cả chuỗi",

@@ -79,7 +79,6 @@ import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import { useDealRadarIndex } from '@/components/radar/use-deal-radar';
 import {
-  formatDecimal,
   formatListingPrice,
   formatPercent,
   formatPriceVnd,
@@ -88,8 +87,8 @@ import {
 import {
   displayedScore5,
   expertScore10ToStars5,
-  formatRatingValue,
   formatScoreFixed,
+  formatStarsText,
   roundScore,
 } from '@/lib/rating-display';
 
@@ -307,7 +306,7 @@ export default function VersusInteractiveScoreboard({
   const locale = localeProp || hookLocale;
   // A side with no score reads like its stars, not "0.0" (DOS/Rate#1545).
   const summaryScore = (score: number): string =>
-    score > 0 ? formatRatingValue(score, locale) : tStars('empty');
+    score > 0 ? formatStarsText(score, locale) : tStars('empty');
   const useCaseLabelId = useId();
   const slidersPanelId = useId();
   const [weightMode, setWeightMode] =
@@ -747,7 +746,10 @@ export default function VersusInteractiveScoreboard({
           mdTieLine: (score) => t('mdTieLine', { score }),
           valNoReviews: t('valNoReviews'),
           mdLeadingDevice: t('mdLeadingDevice'),
-          mdScoreDelta: (delta) => t('mdScoreDelta', { delta }),
+          mdScoreDelta: (delta) =>
+            t('mdScoreDelta', {
+              delta: formatStarsText(Number(delta), locale),
+            }),
           mdRowWeightedScore: t('mdRowWeightedScore'),
           mdRowTie: t('mdRowTie'),
           expertSourceTag: t('overallSourceExpertBadge'),
@@ -758,7 +760,7 @@ export default function VersusInteractiveScoreboard({
             customWeightedPair.isTie
               ? t('customWinnerTie', {
                   preset: sanitizeVersusMarkdownCell(activePresetTitle),
-                  score: formatRatingValue(
+                  score: formatStarsText(
                     customWeightedPair.leadScore5,
                     locale,
                     2
@@ -769,16 +771,12 @@ export default function VersusInteractiveScoreboard({
                   winner: sanitizeVersusMarkdownCell(
                     customWeightedPair.leadName
                   ),
-                  score: formatRatingValue(
+                  score: formatStarsText(
                     customWeightedPair.leadScore5,
                     locale,
                     2
                   ),
-                  delta: formatRatingValue(
-                    customWeightedPair.delta5,
-                    locale,
-                    2
-                  ),
+                  delta: formatStarsText(customWeightedPair.delta5, locale, 2),
                 })
           }`
         : personaLead
@@ -1152,7 +1150,7 @@ export default function VersusInteractiveScoreboard({
       {/* The verdict names the final winner by the overall stars; the
           picked weights only add their own lead below (DOS/Rate#1647). */}
       <p
-        className="text-white-50 small mb-4"
+        className="mt-[0px]! mb-[24px]! text-[13px]! leading-[1.5]! text-fg-secondary!"
         data-testid="versus-verdict"
         aria-live="polite"
       >
@@ -1167,14 +1165,14 @@ export default function VersusInteractiveScoreboard({
         {verdictExpertNames.length > 0 &&
           ` ${t('versusVerdictExpertSource', { name: verdictExpertNames.join(', ') })}`}
         {personaLead && !customWeightedPair && (
-          <span className="d-block mt-1" data-testid="versus-persona-lead">
+          <span className="mt-[4px] block" data-testid="versus-persona-lead">
             {t(personaLead.key, personaLead.values)}
           </span>
         )}
       </p>
-      <Card className="rate-scoreboard-dark p-3 p-md-4">
+      <Card className="rate-scoreboard-dark p-[16px] text-[13px] md:p-[24px]">
         {/* Top Action & RTINGS-Style Category Use-Case Filter Strip (#1864) */}
-        <div className="border-bottom border-secondary border-opacity-25 mb-3 pb-3">
+        <div className="mb-[16px] border-b border-border-strong pb-[16px]">
           <UseCaseWeightBar
             categorySlug={catSlug}
             availableCriteria={canWeigh ? sharedCategoryCriteria : []}
@@ -1203,44 +1201,39 @@ export default function VersusInteractiveScoreboard({
         </div>
 
         {/* Dynamic 1v1 Official Winner Banner (#1531 D3) */}
-        <div
-          className="rounded-3 d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2 p-3"
-          style={{
-            background:
-              'linear-gradient(90deg, rgba(45, 186, 105, 0.16) 0%, rgba(216, 48, 48, 0.12) 100%)',
-            border: '1px solid rgba(52,211,153,0.35)',
-          }}
-        >
+        <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid border-status-good-fg/35 bg-status-good-bg p-[16px]">
           <div>
-            <Badge variant="success" className="text-wrap mw-100 me-2">
+            <Badge
+              variant="success"
+              className="mr-[8px] max-w-full whitespace-normal"
+            >
               {overallResult.tie ? t('tie1v1Badge') : t('leading1v1Badge')}
             </Badge>
             {hasActiveCustomWeights && (
               <span
-                className="text-white-50 small fw-semibold me-2"
+                className="mr-[8px] font-semibold text-fg-secondary"
                 data-testid="versus-official-score-label"
               >
                 {t('officialRateScoreLabel')}:
               </span>
             )}
             {overallResult.tie ? (
-              <span className="text-white-50 small">
+              <span className="text-fg-secondary">
                 {overallResult.bothScored
                   ? t('tieDeltaNote')
                   : t('valNoReviews')}
               </span>
             ) : (
               <>
-                <strong className="text-white">
+                <strong className="text-[14px] text-fg-primary">
                   {overallResult.winner.name}
                 </strong>
                 {overallResult.delta != null && (
-                  <span className="text-white-50 small ms-2">
+                  <span className="ml-[8px] text-fg-secondary">
                     {t('leadingDeltaNote', {
-                      delta: formatDecimal(
+                      delta: formatStarsText(
                         Number(overallResult.delta),
-                        locale,
-                        1
+                        locale
                       ),
                     })}
                   </span>
@@ -1248,7 +1241,7 @@ export default function VersusInteractiveScoreboard({
               </>
             )}
           </div>
-          <div className="rate-tabular small text-warning fw-bold">
+          <div className="rate-tabular font-bold text-ink-warning">
             {scoreA.brand}: {summaryScore(overallResult.finalA)}
             {sourceSuffix(overallResult.sourceA)} • {scoreB.brand}:{' '}
             {summaryScore(overallResult.finalB)}
@@ -1261,38 +1254,34 @@ export default function VersusInteractiveScoreboard({
           {customWeightedPair && (
             <div
               data-testid="versus-custom-score-banner"
-              className="rounded-3 d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2 p-3"
-              style={{
-                background: 'rgba(245, 158, 11, 0.10)',
-                border: '1px solid rgba(245, 158, 11, 0.45)',
-              }}
+              className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/45 bg-status-warn-bg p-[16px]"
             >
               <div>
                 <Badge
                   variant="warning"
-                  className="text-wrap mw-100 fw-bold me-2"
+                  className="mr-[8px] max-w-full font-bold whitespace-normal"
                 >
                   {t('yourCustomScoreLabel')}
                 </Badge>
-                <span className="small text-white">
+                <span className="text-fg-primary">
                   {customWeightedPair.isTie
                     ? t('customWinnerTie', {
                         preset: activePresetTitle,
-                        score: `★ ${formatRatingValue(
+                        score: formatStarsText(
                           customWeightedPair.leadScore5,
                           locale,
                           2
-                        )}`,
+                        ),
                       })
                     : t('customWinnerSummary', {
                         preset: activePresetTitle,
                         winner: customWeightedPair.leadName,
-                        score: `★ ${formatRatingValue(
+                        score: formatStarsText(
                           customWeightedPair.leadScore5,
                           locale,
                           2
-                        )}`,
-                        delta: formatRatingValue(
+                        ),
+                        delta: formatStarsText(
                           customWeightedPair.delta5,
                           locale,
                           2
@@ -1302,7 +1291,7 @@ export default function VersusInteractiveScoreboard({
               </div>
               <div
                 data-testid="versus-custom-score-stars"
-                className="rate-tabular d-flex align-items-center flex-wrap gap-2 small text-warning fw-bold"
+                className="rate-tabular flex flex-wrap items-center gap-[8px] font-bold text-ink-warning"
               >
                 <span>{scoreA.name}:</span>
                 <StarRating
@@ -1323,15 +1312,16 @@ export default function VersusInteractiveScoreboard({
         </div>
 
         {/* Product Headers */}
-        <div className="row g-3 align-items-center border-bottom border-secondary border-opacity-25 mb-3 pb-3">
-          <div className="col-5">
+        <div className="mb-[16px] grid grid-cols-12 items-center gap-[12px] border-b border-border-strong pb-[16px]">
+          <div className="col-span-5">
             <Link
               href={scoreA.productHref}
-              className="fw-bold text-decoration-none d-block text-white"
+              data-slot="link"
+              className="inline-flex min-h-[24px] items-center text-[16px] font-bold text-fg-primary no-underline transition-colors hover:text-ink-primary"
             >
               {scoreA.name}
             </Link>
-            <div className="d-flex mt-1 flex-wrap gap-2">
+            <div className="mt-[4px] flex flex-wrap gap-[8px]">
               <StarRating value={overallResult.finalA} />
               {expertSourceBadge(overallResult.sourceA, scoreA.name, 'a')}
               <ExpertStarRating
@@ -1341,19 +1331,20 @@ export default function VersusInteractiveScoreboard({
               />
             </div>
           </div>
-          <div className="col-2 text-center">
-            <Badge variant="brand" className="fw-bold px-3 py-2">
+          <div className="col-span-2 text-center">
+            <Badge variant="brand" className="px-[12px] py-[6px] font-bold">
               VS
             </Badge>
           </div>
-          <div className="col-5 text-end">
+          <div className="col-span-5 text-right">
             <Link
               href={scoreB.productHref}
-              className="fw-bold text-decoration-none d-block text-white"
+              data-slot="link"
+              className="inline-flex min-h-[24px] items-center text-[16px] font-bold text-fg-primary no-underline transition-colors hover:text-ink-primary"
             >
               {scoreB.name}
             </Link>
-            <div className="d-flex justify-content-end mt-1 flex-wrap gap-2">
+            <div className="mt-[4px] flex flex-wrap justify-end gap-[8px]">
               <StarRating value={overallResult.finalB} />
               {expertSourceBadge(overallResult.sourceB, scoreB.name, 'b')}
               <ExpertStarRating
@@ -1369,7 +1360,7 @@ export default function VersusInteractiveScoreboard({
             and says so (DOS/Rate#1663). */}
         {expertSourceNotes.length > 0 && (
           <div
-            className="small text-warning mb-3"
+            className="mb-[16px] text-ink-warning"
             data-testid="versus-overall-source-note"
           >
             {expertSourceNotes.map(({ side, note }) => (
@@ -1379,7 +1370,7 @@ export default function VersusInteractiveScoreboard({
         )}
 
         {/* Category-Driven Criteria Dual Progress Bar Comparison Rows */}
-        <div className="small text-white-50 mt-2">
+        <div className="mt-[8px] text-fg-secondary">
           {t('criteriaSourceExpert')}
         </div>
         {categoryCriteriaRows.map((row) => {
@@ -1389,13 +1380,13 @@ export default function VersusInteractiveScoreboard({
           return (
             <div
               key={row.key}
-              className="row align-items-center g-2 border-bottom border-secondary border-opacity-10 py-2"
+              className="grid grid-cols-12 items-center gap-[8px] border-b border-border-subtle py-[8px]"
             >
-              <div className="col-4">
-                <div className="d-flex align-items-center gap-2">
+              <div className="col-span-4">
+                <div className="flex items-center gap-[8px]">
                   <span
-                    className={`rate-tabular fw-bold ${
-                      aWins ? 'text-success' : 'text-white-50'
+                    className={`rate-tabular font-bold ${
+                      aWins ? 'text-ink-success' : 'text-fg-secondary'
                     }`}
                   >
                     <StarRating
@@ -1404,18 +1395,15 @@ export default function VersusInteractiveScoreboard({
                       emptyLabel={noData}
                     />
                     {aWins && (
-                      <span aria-hidden="true" className="ms-1">
+                      <span aria-hidden="true" className="ml-[4px]">
                         ✓
                       </span>
                     )}
                   </span>
-                  <div
-                    className="progress bg-dark d-none d-md-flex flex-grow-1"
-                    style={{ height: 6 }}
-                  >
+                  <div className="hidden h-[6px] flex-1 overflow-hidden rounded-[6px] bg-border-strong/60 md:flex">
                     <div
-                      className={`progress-bar ${
-                        aWins ? 'bg-success' : 'bg-secondary'
+                      className={`h-full ${
+                        aWins ? 'bg-ink-success' : 'bg-fg-muted'
                       }`}
                       style={{
                         width: `${aPct}%`,
@@ -1425,21 +1413,18 @@ export default function VersusInteractiveScoreboard({
                   </div>
                 </div>
               </div>
-              <div className="small text-light fw-semibold col-4 text-center">
+              <div className="col-span-4 text-center font-semibold text-fg-primary">
                 {row.label}{' '}
-                <span className="text-white-50 rate-tabular">
+                <span className="rate-tabular text-fg-secondary">
                   ({formatPercent(row.weightPercent, locale)})
                 </span>
               </div>
-              <div className="col-4 text-end">
-                <div className="d-flex align-items-center justify-content-end gap-2">
-                  <div
-                    className="progress bg-dark d-none d-md-flex justify-content-end flex-grow-1"
-                    style={{ height: 6 }}
-                  >
+              <div className="col-span-4 text-right">
+                <div className="flex items-center justify-end gap-[8px]">
+                  <div className="hidden h-[6px] flex-1 justify-end overflow-hidden rounded-[6px] bg-border-strong/60 md:flex">
                     <div
-                      className={`progress-bar ${
-                        bWins ? 'bg-success' : 'bg-secondary'
+                      className={`h-full ${
+                        bWins ? 'bg-ink-success' : 'bg-fg-muted'
                       }`}
                       style={{
                         width: `${bPct}%`,
@@ -1448,12 +1433,12 @@ export default function VersusInteractiveScoreboard({
                     />
                   </div>
                   <span
-                    className={`rate-tabular fw-bold ${
-                      bWins ? 'text-success' : 'text-white-50'
+                    className={`rate-tabular font-bold ${
+                      bWins ? 'text-ink-success' : 'text-fg-secondary'
                     }`}
                   >
                     {bWins && (
-                      <span aria-hidden="true" className="me-1">
+                      <span aria-hidden="true" className="mr-[4px]">
                         ✓
                       </span>
                     )}
@@ -1472,33 +1457,33 @@ export default function VersusInteractiveScoreboard({
         {/* 1v1 Live Deal Radar & Fake-Sale Trap Comparison Row */}
         <div
           data-testid="versus-radar-row"
-          className="row align-items-center g-2 border-top border-secondary border-opacity-25 mt-2 pt-3"
+          className="mt-[8px] grid grid-cols-12 items-center gap-[8px] border-t border-border-strong pt-[16px]"
         >
-          <div className="col-4">
+          <div className="col-span-4">
             <RadarBadge
               signal={getRadarSignal(radarIndex, scoreA.slug)}
               minSpreadPct={Infinity}
               emptyFallback={
                 <Badge
                   variant="secondary"
-                  className="rate-tabular text-wrap mw-100"
+                  className="rate-tabular max-w-full whitespace-normal"
                 >
                   {t('price60dStable')}
                 </Badge>
               }
             />
           </div>
-          <div className="small text-warning fw-semibold col-4 text-center">
+          <div className="col-span-4 text-center font-semibold text-ink-warning">
             {t('radarRowTitle')}
           </div>
-          <div className="col-4 text-end">
+          <div className="col-span-4 text-right">
             <RadarBadge
               signal={getRadarSignal(radarIndex, scoreB.slug)}
               minSpreadPct={Infinity}
               emptyFallback={
                 <Badge
                   variant="secondary"
-                  className="rate-tabular text-wrap mw-100"
+                  className="rate-tabular max-w-full whitespace-normal"
                 >
                   {t('price60dStable')}
                 </Badge>

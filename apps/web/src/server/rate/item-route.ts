@@ -138,8 +138,8 @@ export async function resolveItemRoute(input: {
     // Variants are read only for a URL that renders: an Item URL, or a
     // single-variant Item sharing its variant's slug.
     const renders =
-      resolution?.kind === 'item' ||
-      (resolution?.kind === 'variant' && resolution.item.slug === input.slug);
+      (resolution?.kind === 'item' || resolution?.kind === 'variant') &&
+      resolution.item.slug === input.slug;
     const variants =
       renders && resolution.item
         ? await getCachedItemVariants(resolution.item)

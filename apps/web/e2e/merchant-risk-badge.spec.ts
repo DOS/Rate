@@ -14,7 +14,7 @@ test('a 4/100 DOSafe store shows no scam warning', async ({ page }) => {
   await expect(badge).not.toHaveClass(/bg-status-bad-bg/);
   const status = page.getByTestId('merchant-scam-status');
   await expect(status).not.toHaveText('Có cảnh báo rủi ro');
-  await expect(status).toHaveClass(/text-success/);
+  await expect(status).toHaveClass(/text-ink-success/);
   // No reviews analysed: no "100%" authentic ratio.
   const summary = page.getByTestId('merchant-review-summary');
   await expect(summary).toHaveText('Chưa có đánh giá để phân tích.');
@@ -28,7 +28,7 @@ test('a 60/100 DOSafe store shows the scam warning', async ({ page }) => {
   await expect(badge).toHaveClass(/bg-status-bad-bg/);
   const status = page.getByTestId('merchant-scam-status');
   await expect(status).toHaveText('Có cảnh báo rủi ro');
-  await expect(status).toHaveClass(/text-danger/);
+  await expect(status).toHaveClass(/text-ink-danger/);
 });
 
 // A store with no DOSafe score (the column's default 0, no metadata score) is
@@ -45,7 +45,7 @@ test('a store with no DOSafe score shows no score and no tone', async ({
   await expect(badge).not.toContainText('/100');
   const status = page.getByTestId('merchant-scam-status');
   await expect(status).toHaveText('Chưa có dữ liệu DOSafe');
-  await expect(status).not.toHaveClass(/text-success/);
+  await expect(status).not.toHaveClass(/text-(?:ink-)?success/);
 });
 
 // The risk pills sit beside the card title in half-width cards; the long

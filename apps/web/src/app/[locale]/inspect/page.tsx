@@ -1,5 +1,7 @@
 import { Suspense } from 'react';
 import type { Metadata } from 'next';
+import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
+import { pageOpenGraph } from '@/lib/seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import {
   getCachedInspectProductOrShopUrl,
@@ -34,6 +36,7 @@ export async function generateMetadata({
     alternates: {
       canonical: 'https://rate.vn/inspect',
     },
+    openGraph: pageOpenGraph(lang, 'https://rate.vn/inspect'),
     // Every query renders its own result page; only the tool itself is a
     // search result (DOS/Rate#746).
     ...(sp.q || sp.url ? { robots: { index: false, follow: true } } : {}),
@@ -73,6 +76,16 @@ export default async function InspectPage({
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
       >
+        {!initialQuery && (
+          <StaticPageJsonLd
+            locale={locale}
+            type="WebPage"
+            path="/inspect"
+            namespace="inspect"
+            titleKey="metaTitle"
+            descriptionKey="metaDescription"
+          />
+        )}
         <Suspense
           fallback={
             <div className="rate-island-fallback mx-auto w-full max-w-[1320px] px-[12px] py-[48px] text-center text-fg-secondary sm:px-[16px]">

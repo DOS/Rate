@@ -979,11 +979,11 @@ assert.equal(
     assert.equal(formatLeaderboardShowdownDelta(4.8, 0, 1, locale), null);
     assert.equal(
       formatLeaderboardShowdownDelta(4.8, 4.5, 1, locale),
-      locale === 'cs' ? 'Δ 0,3' : 'Δ 0.3'
+      locale === 'cs' ? '+★ 0,3' : '+★ 0.3'
     );
     assert.equal(
       formatLeaderboardShowdownDelta(4.85, 4.7, 2, locale),
-      locale === 'cs' ? 'Δ 0,15' : 'Δ 0.15'
+      locale === 'cs' ? '+★ 0,15' : '+★ 0.15'
     );
 
     const lbHtml = renderToStaticMarkup(
@@ -1010,11 +1010,11 @@ assert.equal(
     );
     assert.doesNotMatch(
       lbHtml,
-      /Δ[\s\u00a0]*0[.,]0+\b/,
-      `${locale}: no Δ 0.0 / 0.00 on tied showdown`
+      /\+★[\s\u00a0]*0[.,]0+\b/,
+      `${locale}: no +★ 0.0 / 0.00 on tied showdown`
     );
     assert.ok(
-      lbHtml.includes(locale === 'cs' ? 'Δ 0,4' : 'Δ 0.4'),
+      lbHtml.includes(locale === 'cs' ? '+★ 0,4' : '+★ 0.4'),
       `${locale}: non-tied showdown keeps positive delta badge`
     );
 
@@ -3892,8 +3892,8 @@ test('RTINGS-style UseCaseWeightBar SSR, Official vs Custom Score parity & WCAG 
     assert.ok(
       laptopBannerMatch &&
         laptopBannerMatch[0].includes('Acme ProBook 14') &&
-        /\+0[.,]01/.test(laptopBannerMatch[0]),
-      `CompareWorkspace(${locale}) treats 4.31 vs 4.30 as a +0.01 lead, never an IEEE-754 tie`
+        /★ 0[.,]01/.test(laptopBannerMatch[0]),
+      `CompareWorkspace(${locale}) treats 4.31 vs 4.30 as a ★ 0.01 lead, never an IEEE-754 tie`
     );
     assert.doesNotMatch(
       compareLaptopsHtml,
@@ -3922,8 +3922,8 @@ test('31-category v7/v8 criteria scoring, legacy fallback, LeaderboardExplorer, 
     );
   }
 
-  // 2. All 33 canonical categories derive criteria dynamically from getRatingCriteria.
-  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 33);
+  // 2. All 34 canonical categories derive criteria dynamically from getRatingCriteria.
+  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 34);
   for (const slug of ALL_CANONICAL_CATEGORY_SLUGS) {
     const expectedKeys = getRatingCriteria(slug).map((c) => c.key);
     assert.deepEqual(

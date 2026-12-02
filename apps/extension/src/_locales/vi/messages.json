@@ -544,6 +544,9 @@
   "categoryBanks": {
     "message": "Ngân hàng"
   },
+  "categoryBankBranches": {
+    "message": "Chi nhánh Ngân hàng"
+  },
   "categoryFallback": {
     "message": "Thiết bị"
   },

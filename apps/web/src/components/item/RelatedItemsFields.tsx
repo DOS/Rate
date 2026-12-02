@@ -46,6 +46,16 @@ function resolveRelationLabel(
   locale: string | undefined,
   t: ReturnType<typeof useTranslations<'productDetail'>>
 ): string {
+  if (
+    rel.relation_type === 'part_of_chain' &&
+    rel.item.category_slug === 'banks'
+  ) {
+    return locale === 'vi'
+      ? 'Thuộc ngân hàng'
+      : locale === 'cs'
+        ? 'Banka'
+        : 'Bank';
+  }
   const msgKey = `relatedForward_${rel.relation_type}` as const;
   if (t.has(msgKey as never)) {
     return t(msgKey as never);

@@ -41,6 +41,22 @@ test('a retired variant URL 308s to the Item URL without a size', async ({
   expect(res.headers().location).toMatch(/\/smartphones\/e2e-item-phone$/);
 });
 
+test('an Item slug from before a re-key 308s to the current Item URL', async ({
+  request,
+}) => {
+  const res = await request.get('/smartphones/e2e-item-phone-old', {
+    maxRedirects: 0,
+  });
+  expect(res.status()).toBe(308);
+  expect(res.headers().location).toMatch(/\/smartphones\/e2e-item-phone$/);
+  // The redirect target renders; an unpublished Item's old slug stays a 404.
+  expect((await request.get(ITEM)).status()).toBe(200);
+  const draft = await request.get('/smartphones/e2e-item-draft-old', {
+    maxRedirects: 0,
+  });
+  expect(draft.status()).toBe(404);
+});
+
 test('the Item URL renders and is its own canonical, with or without ?v=', async ({
   request,
 }) => {

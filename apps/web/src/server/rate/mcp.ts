@@ -53,6 +53,7 @@ import {
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
 import {
+  BANK_BRANCH_PLACE_CATEGORY_SLUGS,
   REAL_ESTATE_PLACE_CATEGORY_SLUGS,
   WAVE_E4_PLACE_CATEGORY_SLUGS,
   WAVE_E5_PLACE_CATEGORY_SLUGS,
@@ -280,6 +281,10 @@ export const MCP_SUPPORTED_CATEGORY_GROUPS = [
     label: 'Bank organizations',
     slugs: ['banks'],
   },
+  {
+    label: 'Bank branch places',
+    slugs: ['bank-branches'],
+  },
 ] as const;
 
 export const MCP_SUPPORTED_CATEGORY_COUNT =
@@ -358,6 +363,7 @@ export const SUPPORTED_CATEGORY_ENUM = z.enum([
   'property-management',
   'chains',
   'banks',
+  'bank-branches',
 ]);
 
 const SUPPORTED_PLATFORM_OR_ALL_ENUM = z.enum([
@@ -462,7 +468,7 @@ export const SearchVerifiedCatalogInputSchema = z
         'Model name, series, or chipset keyword (for example "iPhone 16 Pro", "Snapdragon 8 Elite", "Sony WF-1000XM5").'
       ),
     category: SUPPORTED_CATEGORY_ENUM.default('all').describe(
-      'Canonical category filter across the 33 supported categories (tech, Wave E1 appliances, Wave E2/E5/E6 services, Wave E3 retail, Wave E4 and Wave E5 places, Wave E6 hardware, Real Estate places and organizations, brand chains, and bank organizations), or "all". A category with no published items yet returns empty results.'
+      'Canonical category filter across the 34 supported categories (tech, Wave E1 appliances, Wave E2/E5/E6 services, Wave E3 retail, Wave E4 and Wave E5 places, Wave E6 hardware, Real Estate places and organizations, brand chains, bank organizations, and bank branch places), or "all". A category with no published items yet returns empty results.'
     ),
     brand: z
       .string()
@@ -661,7 +667,7 @@ export const CompareDevicesByUseCaseInputSchema = z
       .enum(COMPARE_PERSONA_VALUES)
       .default('balanced')
       .describe(
-        'Preset use-case scoring profile acting on the 5 JReviews criterion keys (up to 5 on tech, 4 without screen on earbuds, screen + value on tvs, screen + performance + value on monitors, performance + camera + battery + value on cameras, performance + value on vps-hosting, value only on other Wave E1-E5 categories where the value slot maps to price on bank-savings, internet-telecom, restaurants, cafes, dental-clinics, spas-aesthetics, credit-cards, and vps-hosting), as well as v7/v8 category criteria keys and category-balanced defaults across all 33 canonical categories.'
+        'Preset use-case scoring profile acting on the 5 JReviews criterion keys (up to 5 on tech, 4 without screen on earbuds, screen + value on tvs, screen + performance + value on monitors, performance + camera + battery + value on cameras, performance + value on vps-hosting, value only on other Wave E1-E5 categories where the value slot maps to price on bank-savings, internet-telecom, restaurants, cafes, dental-clinics, spas-aesthetics, credit-cards, and vps-hosting), as well as v7/v8 category criteria keys and category-balanced defaults across all 34 canonical categories.'
       ),
     weights: z
       .strictObject(COMPARE_WEIGHTS_SHAPE)
@@ -714,7 +720,7 @@ export const AuditListingUrlInputSchema = z.strictObject({
 
 export const GetGenuineDealsInputSchema = z.strictObject({
   category: SUPPORTED_CATEGORY_ENUM.default('all').describe(
-    'Canonical category filter across the 33 supported categories, or "all". Deal Radar covers the 19 non-place, non-organization categories and always returns empty results for Wave E4, Wave E5, and Real Estate, chain, or bank places or organizations (restaurants, cafes, hotels, homestays, dental-clinics, gyms-fitness, spas-aesthetics, english-centers, real-estate-projects, real-estate-developers, real-estate-contractors, property-management, chains, banks), as well as any category with no published items yet.'
+    'Canonical category filter across the 34 supported categories, or "all". Deal Radar covers the 19 non-place, non-organization categories and always returns empty results for Wave E4, Wave E5, and Real Estate, chain, or bank places or organizations (restaurants, cafes, hotels, homestays, dental-clinics, gyms-fitness, spas-aesthetics, english-centers, real-estate-projects, real-estate-developers, real-estate-contractors, property-management, chains, banks, bank-branches), as well as any category with no published items yet.'
   ),
   platform: SUPPORTED_PLATFORM_OR_ALL_ENUM.default('all').describe(
     'Optional filter for one of the 22 tracked retail platforms, or "all".'
@@ -894,6 +900,7 @@ const PLACE_CATEGORY_SLUGS_TUPLE = [
   ...WAVE_E4_PLACE_CATEGORY_SLUGS,
   ...WAVE_E5_PLACE_CATEGORY_SLUGS,
   ...REAL_ESTATE_PLACE_CATEGORY_SLUGS,
+  ...BANK_BRANCH_PLACE_CATEGORY_SLUGS,
 ] as [string, ...string[]];
 
 export const SUPPORTED_PLACE_CATEGORY_ENUM = z
@@ -1092,7 +1099,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     name: 'get_genuine_deals',
     title: 'Get Genuine Multi-Store Floor Deals',
     description:
-      'List verified below-median and cross-platform floor deals across 22 Vietnamese retail platforms (limit <= 10, optional filter across the 33 categories), filtering out sold-out listings, implausibly low bait traps, high-risk sellers, and inflated strikethrough fake sales. Deal Radar covers the 19 non-place, non-organization categories and always returns no deals (empty results) for Wave E4, Wave E5, and Real Estate, chain, or bank places or organizations (restaurants, cafes, hotels, homestays, dental-clinics, gyms-fitness, spas-aesthetics, english-centers, real-estate-projects, real-estate-developers, real-estate-contractors, property-management, chains, banks) or any category with no published items yet.',
+      'List verified below-median and cross-platform floor deals across 22 Vietnamese retail platforms (limit <= 10, optional filter across the 34 categories), filtering out sold-out listings, implausibly low bait traps, high-risk sellers, and inflated strikethrough fake sales. Deal Radar covers the 19 non-place, non-organization categories and always returns no deals (empty results) for Wave E4, Wave E5, and Real Estate, chain, or bank places or organizations (restaurants, cafes, hotels, homestays, dental-clinics, gyms-fitness, spas-aesthetics, english-centers, real-estate-projects, real-estate-developers, real-estate-contractors, property-management, chains, banks, bank-branches) or any category with no published items yet.',
     inputSchema: exportToolInputJsonSchema(GetGenuineDealsInputSchema),
     annotations: READ_ONLY_ANNOTATIONS('Get Genuine Multi-Store Floor Deals'),
   },
@@ -1128,7 +1135,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     name: 'get_place_location_facets',
     title: 'Get Place Location Facets',
     description:
-      'Return Vietnam province and district item counts for a canonical Place category (restaurants, cafes, hotels, homestays, dental-clinics, gyms-fitness, spas-aesthetics, english-centers, real-estate-projects), with optional province filtering.',
+      'Return Vietnam province and district item counts for a canonical Place category (restaurants, cafes, hotels, homestays, dental-clinics, gyms-fitness, spas-aesthetics, english-centers, real-estate-projects, bank-branches), with optional province filtering.',
     inputSchema: exportToolInputJsonSchema(GetPlaceLocationFacetsInputSchema),
     annotations: READ_ONLY_ANNOTATIONS('Get Place Location Facets'),
   },
@@ -4879,7 +4886,7 @@ export function buildRateWellKnownMcpDescriptor(): Record<string, unknown> {
     supportedProtocolVersions: [...SUPPORTED_MCP_PROTOCOL_VERSIONS],
     name: 'io.github.dos/rate-vn',
     serverInfo: MCP_SERVER_INFO,
-    description: `Stateless read-only Streamable HTTP Model Context Protocol (MCP) server for Rate.vn: verified prices across 22 Vietnamese retail platforms and 33 categories (tech, appliances, services, retail, places, monitors, cameras, VPS hosting, Real Estate places and organizations, brand chains, and bank organizations), category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, availability + regulatory on Wave E2/E3/E4/E5/E6 services, Real Estate, chains, and banks), historical fake-discount audits, DOSafe scam risk, 6-axis Review Trust Model v2 scores, multi-store combo cart optimization, and VN/A effective price estimation. ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT}`,
+    description: `Stateless read-only Streamable HTTP Model Context Protocol (MCP) server for Rate.vn: verified prices across 22 Vietnamese retail platforms and 34 categories (tech, appliances, services, retail, places, monitors, cameras, VPS hosting, Real Estate places and organizations, brand chains, bank organizations, and bank branch places), category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, availability + regulatory on Wave E2/E3/E4/E5/E6 services, Real Estate, chains, banks, and bank branches), historical fake-discount audits, DOSafe scam risk, 6-axis Review Trust Model v2 scores, multi-store combo cart optimization, and VN/A effective price estimation. ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT}`,
     transport: 'streamable-http',
     url: `${CANONICAL_RATE_ORIGIN}/api/mcp`,
     endpoints: {
@@ -4930,7 +4937,7 @@ export function buildRateLlmsTxt(): string {
   return [
     '# Rate.vn - Verified Price Truth & 6-Axis Review Trust Platform',
     '',
-    '> Rate.vn is an open-core Vietnamese consumer comparison and anti-fake-discount platform covering 22 retail platforms across 33 categories (5 tech, 5 Wave E1 appliances, 2 Wave E2 services, 3 Wave E3 retail, 4 Wave E4 places, 4 Wave E5 places, 1 Wave E5 service, 2 Wave E6 hardware, 1 Wave E6 service, 1 Real Estate place, 3 Real Estate organizations, 1 chain organization, 1 bank organization), backed by category-scoped specification templates (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, `availability` + `regulatory` on Wave E2/E3/E4/E5/E6 services, Real Estate, chains, and banks), historical price medians, DOSafe scam risk intelligence, and the 6-axis Review Trust Model v2.',
+    '> Rate.vn is an open-core Vietnamese consumer comparison and anti-fake-discount platform covering 22 retail platforms across 34 categories (5 tech, 5 Wave E1 appliances, 2 Wave E2 services, 3 Wave E3 retail, 4 Wave E4 places, 4 Wave E5 places, 1 Wave E5 service, 2 Wave E6 hardware, 1 Wave E6 service, 1 Real Estate place, 3 Real Estate organizations, 1 chain organization, 1 bank organization, 1 bank branch place), backed by category-scoped specification templates (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, `availability` + `regulatory` on Wave E2/E3/E4/E5/E6 services, Real Estate, chains, banks, and bank branches), historical price medians, DOSafe scam risk intelligence, and the 6-axis Review Trust Model v2.',
     '',
     '## Model Context Protocol (MCP) Server',
     '',
@@ -4943,15 +4950,15 @@ export function buildRateLlmsTxt(): string {
     '',
     '### Read-Only MCP Tools (`POST /api/mcp`)',
     '',
-    '1. `search_verified_catalog`: Search normalized products and items across all 33 category slugs (see "33 Canonical Categories" below) with brand, price floor/ceiling (VND, or PCT rates for `bank-savings`), place location (`province`, `district`), chain `sector`, `bankType`, and rating sort (`limit <= 10`). Excludes sold-out and implausibly low bait-price listings. A category with no published items yet returns empty results.',
+    '1. `search_verified_catalog`: Search normalized products and items across all 34 category slugs (see "34 Canonical Categories" below) with brand, price floor/ceiling (VND, or PCT rates for `bank-savings`), place location (`province`, `district`), chain `sector`, `bankType`, and rating sort (`limit <= 10`). Excludes sold-out and implausibly low bait-price listings. A category with no published items yet returns empty results.',
     '2. `get_22_store_offers_and_price_truth`: Fetch verified in-stock offers across all 22 Vietnamese retail platforms, historical floor/median price truth, Deal Radar fake-sale flags, Bayesian rating (`k = 3`, prior `4.2`), and 6-axis Review Trust Model v2 summary for a product slug (`limit <= 10`).',
-    '3. `compare_devices_by_use_case`: Compare 2 to 4 same-category product slugs side-by-side across category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, `availability` + `regulatory` on Wave E2/E3/E4/E5/E6 services, Real Estate, `chains`, and `banks`), verified floor prices, and category JReviews criteria (up to 5 on tech: `screen`, `performance`, `camera`, `battery`, `value` with `earbuds` omitting `screen`; `screen` + `value` on `tvs`; `screen` + `performance` + `value` on `monitors`; `performance` + `camera` + `battery` + `value` on `cameras`; `performance` + `value` on `vps-hosting`; `value` only on other Wave E1-E5 categories, where the `value` slot maps to `price` on `bank-savings`, `internet-telecom`, `restaurants`, `cafes`, `dental-clinics`, `spas-aesthetics`, `credit-cards`, and `vps-hosting`), plus full v7/v8 `category_criteria_scores_5` and `directory` metadata with optional `persona` or custom `weights` acting across category criteria. Returns its insufficient-products error (`ok: false`, `isError: true`) when fewer than two requested slugs resolve.',
+    '3. `compare_devices_by_use_case`: Compare 2 to 4 same-category product slugs side-by-side across category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, `availability` + `regulatory` on Wave E2/E3/E4/E5/E6 services, Real Estate, `chains`, `banks`, and `bank-branches`), verified floor prices, and category JReviews criteria (up to 5 on tech: `screen`, `performance`, `camera`, `battery`, `value` with `earbuds` omitting `screen`; `screen` + `value` on `tvs`; `screen` + `performance` + `value` on `monitors`; `performance` + `camera` + `battery` + `value` on `cameras`; `performance` + `value` on `vps-hosting`; `value` only on other Wave E1-E5 categories, where the `value` slot maps to `price` on `bank-savings`, `internet-telecom`, `restaurants`, `cafes`, `dental-clinics`, `spas-aesthetics`, `credit-cards`, and `vps-hosting`), plus full v7/v8 `category_criteria_scores_5` and `directory` metadata with optional `persona` or custom `weights` acting across category criteria. Returns its insufficient-products error (`ok: false`, `isError: true`) when fewer than two requested slugs resolve.',
     '4. `audit_listing_url`: Inspect a marketplace product URL across the 22 supported Vietnamese stores and return catalog match, 5-level fake-discount verdict, accessory gatekeeper status, and DOSafe + AI review seller risk scores.',
-    '5. `get_genuine_deals`: List verified below-median and cross-platform floor deals (`limit <= 10`, optional category/platform/budget filter) with fake strikethrough markups and high-risk sellers filtered out. Deal Radar covers the 19 non-place, non-organization categories and always returns no deals (empty results) for Wave E4, Wave E5, and Real Estate, chain, or bank places or organizations (`restaurants`, `cafes`, `hotels`, `homestays`, `dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `real-estate-projects`, `real-estate-developers`, `real-estate-contractors`, `property-management`, `chains`, `banks`) or any category with no published items yet.',
+    '5. `get_genuine_deals`: List verified below-median and cross-platform floor deals (`limit <= 10`, optional category/platform/budget filter) with fake strikethrough markups and high-risk sellers filtered out. Deal Radar covers the 19 non-place, non-organization categories and always returns no deals (empty results) for Wave E4, Wave E5, and Real Estate, chain, or bank places or organizations (`restaurants`, `cafes`, `hotels`, `homestays`, `dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `real-estate-projects`, `real-estate-developers`, `real-estate-contractors`, `property-management`, `chains`, `banks`, `bank-branches`) or any category with no published items yet.',
     '6. `optimize_combo_cart`: Solve exact single-store (Plan A) and bounded multi-store (Plan B, `maxStores` 1..5) combo cart plans across 2 to 5 product or Item slugs, filtering unavailable/bait offers, enforcing retired-variant size selection safety, and auditing merchant-wide `verified_safe` trust badges (`audit_scope`: `merchant_wide` vs `cart_only_unverified`).',
     '7. `calculate_effective_price`: Estimate net cash payable, monthly installment payments, and store trade-in vs self-resale delta after vouchers and card fees on both the cheapest plausible offer (`origin`, `seller_channel`) and the Official VN/A offer (marked `is_reference_estimate: true`).',
     '8. `get_chain_branches`: Resolve a published brand chain or bank organization by `slug` (`chains` or `banks`) and list paginated Place branches (`limit` 1..50 default 20, `offset` 0..500) with optional `province`/`district` filters, `sort` (`rating_desc` | `name_asc`), 5-star normalized display ratings, province/district counts, and canonical branch URLs.',
-    '9. `get_place_location_facets`: Return Vietnam `province` and `district` item counts for any of the 9 Place categories (`restaurants`, `cafes`, `hotels`, `homestays`, `dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `real-estate-projects`), with optional `province` filtering.',
+    '9. `get_place_location_facets`: Return Vietnam `province` and `district` item counts for any of the 10 Place categories (`restaurants`, `cafes`, `hotels`, `homestays`, `dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `real-estate-projects`, `bank-branches`), with optional `province` filtering.',
     '10. `get_item_relations`: Resolve a published Item or catalog slug and return outgoing and incoming `item_relations` (`part_of_chain`, `developed_by`, `built_by`, `managed_by`, `issued_by`, `made_by`) with localized relation labels, 5-star normalized ratings, reverse stats, and canonical item URLs.',
     '11. `get_bank_type_facets`: Return canonical `bank_type` classification counts (`state_owned`, `joint_stock`, `foreign`, `digital_bank`) with localized English and Vietnamese labels for published bank organizations on Rate.vn.',
     '',
@@ -4962,14 +4969,14 @@ export function buildRateLlmsTxt(): string {
     '',
     '## Methodology & Data Integrity',
     '',
-    '- **33 Canonical Categories** (for category-filtered tools `search_verified_catalog` and `get_genuine_deals`, a category with no published items yet returns empty results; `compare_devices_by_use_case` returns its insufficient-products error `ok: false` / `isError: true` when fewer than two requested slugs resolve; Deal Radar / `get_genuine_deals` covers the 19 non-place, non-organization categories and always returns empty for Wave E4, Wave E5, and Real Estate, chain, or bank places or organizations):',
+    '- **34 Canonical Categories** (for category-filtered tools `search_verified_catalog` and `get_genuine_deals`, a category with no published items yet returns empty results; `compare_devices_by_use_case` returns its insufficient-products error `ok: false` / `isError: true` when fewer than two requested slugs resolve; Deal Radar / `get_genuine_deals` covers the 19 non-place, non-organization categories and always returns empty for Wave E4, Wave E5, and Real Estate, chain, or bank places or organizations):',
     ...MCP_SUPPORTED_CATEGORY_GROUPS.map(
       (group) =>
         `  - ${group.label} (${group.slugs.length}): ${group.slugs
           .map((slug) => `[\`${slug}\`](https://rate.vn/${slug})`)
           .join(', ')}`
     ),
-    '- **Category-Scoped Specification Schema (`specifications` JSON keys)**: Category-scoped spec groups (`availability`, `design`, `display`, `hardware`, `battery`, `camera` with per-lens split, `connectivity`, `cellular`, `multimedia`, `regulatory`) on `smartphones`, `tablets`, and `laptops`; fewer groups on `smartwatches`, `earbuds`, `tvs`, appliances, `monitors`, and `cameras`; `availability` + `regulatory` only on Wave E2/E3/E4/E5/E6 services (`vps-hosting`), Real Estate, `chains`, and `banks`.',
+    '- **Category-Scoped Specification Schema (`specifications` JSON keys)**: Category-scoped spec groups (`availability`, `design`, `display`, `hardware`, `battery`, `camera` with per-lens split, `connectivity`, `cellular`, `multimedia`, `regulatory`) on `smartphones`, `tablets`, and `laptops`; fewer groups on `smartwatches`, `earbuds`, `tvs`, appliances, `monitors`, and `cameras`; `availability` + `regulatory` only on Wave E2/E3/E4/E5/E6 services (`vps-hosting`), Real Estate, `chains`, `banks`, and `bank-branches`.',
     '- **Price Truth & Anti-Fake-Sale Engine**: Compares live selling prices against recorded historical medians rather than seller-declared strikethrough prices; excludes sold-out/discontinued offers and implausibly low bait/accessory listings from market floors.',
     '- **6-Axis Review Trust Model v2 & Bayesian Rating**: Evaluates `authenticity`, `independence`, `depth`, `reviewer`, `context`, and `community` axes to filter coin-farming spam, duplicate paid seeding, competitor sabotage, and review bombing (`weight = 0`), then computes helpfulness-weighted Bayesian ratings (`k = 3`, prior `4.2`) alongside DOSafe seller scam risk.',
     '',
@@ -4982,7 +4989,7 @@ export function buildRateLlmsTxt(): string {
     '- [Truth Card OG Image API](https://rate.vn/api/v1/rate/og): Render verified PNG social/OG truth cards for products (`type=product`), head-to-head versus (`type=versus`), and deal radar (`type=deals`) via `GET /api/v1/rate/og`.',
     '- [Deal Hub](https://rate.vn/deals): Cross-platform genuine deals and inflated list-price warnings.',
     '- [URL & Fake-Discount Inspector](https://rate.vn/inspect): Verify any listing URL across the 22 supported Vietnamese stores.',
-    '- [Category Leaderboard](https://rate.vn/leaderboard): JReviews dual-rating rankings across all 33 categories (category filters with no published items yet show empty rankings).',
+    '- [Category Leaderboard](https://rate.vn/leaderboard): JReviews dual-rating rankings across all 34 categories (category filters with no published items yet show empty rankings).',
     '- [Open-Core Source Repository](https://github.com/DOS/Rate): Public normalization, scoring, and API verification code.',
     '',
   ].join('\n');

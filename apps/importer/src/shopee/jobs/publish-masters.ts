@@ -45,6 +45,7 @@ import { FLAGSHIP_DEVICES_TO_SEED, type FlagshipDeviceSeed } from '../flagship-s
 import { fetchByKey, resolveBackfillSupabaseTarget } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
 import {
+  BANK_BRANCH_PLACE_CATEGORY_SLUGS,
   ORGANIZATION_CATEGORY_SLUGS,
   REAL_ESTATE_PLACE_CATEGORY_SLUGS,
   UNKEYED_MODEL_SEGMENT,
@@ -89,6 +90,7 @@ export const WAVE_E_ALL_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   ...WAVE_E6_PRODUCT_CATEGORY_SLUGS,
   ...WAVE_E6_SERVICE_CATEGORY_SLUGS,
   ...REAL_ESTATE_PLACE_CATEGORY_SLUGS,
+  ...BANK_BRANCH_PLACE_CATEGORY_SLUGS,
   ...ORGANIZATION_CATEGORY_SLUGS,
 ];
 
@@ -552,7 +554,7 @@ export interface CrawledPublishOptions {
 }
 
 export type CrawledWave =
-  'wave_e1' | 'wave_e2' | 'wave_e3' | 'wave_e4' | 'wave_e5' | 'wave_e6' | 'real_estate';
+  'wave_e1' | 'wave_e2' | 'wave_e3' | 'wave_e4' | 'wave_e5' | 'wave_e6' | 'real_estate' | 'wave_2';
 
 export interface CrawledEligibleMaster {
   readonly id: string;
@@ -777,6 +779,7 @@ function resolveWaveForCategory(categorySlug: string): CrawledWave | null {
     ORGANIZATION_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug)
   )
     return 'real_estate';
+  if (BANK_BRANCH_PLACE_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug)) return 'wave_2';
   return null;
 }
 

@@ -914,6 +914,7 @@ const PLACE_CATEGORIES = new Set<string>([
   'spas-aesthetics',
   'english-centers',
   'real-estate-projects',
+  'bank-branches',
 ]);
 const SERVICE_CATEGORIES = new Set<string>([
   'services',
@@ -1036,6 +1037,9 @@ const CHAINS_MENTION_RE =
 const BANKS_MENTION_RE =
   /(?<![\p{L}\p{N}])(?:ngân\s*hàng|nhà\s*băng|bank(?:s|ing)?|app\s*(?:ngân\s*hàng|số)|mobile\s*banking|ebanking|internet\s*banking|chuyển\s*khoản|chuyển\s*tiền|napas|sinh\s*trắc\s*học|otp|bảo\s*mật|tài\s*khoản|số\s*tài\s*khoản|sao\s*kê|sổ\s*tiết\s*kiệm|tiết\s*kiệm|lãi\s*suất|thẻ\s*tín\s*dụng|thẻ\s*ghi\s*nợ|atm|phòng\s*giao\s*dịch|pgd|chi\s*nhánh|biểu\s*phí|(?<!miễn\s+)phí(?!\s*(?:ship|giao|vận\s*chuyển))|quầy\s*giao\s*dịch|giao\s*dịch\s*viên|tổng\s*đài|cskh|tra\s*soát|khiếu\s*nại|hạn\s*mức|vay\s*(?:vốn|tiêu\s*dùng|mua\s*nhà)|bảo\s*hiểm\s*tiền\s*gửi)(?![\p{L}\p{N}])/iu;
 
+const BANK_BRANCHES_MENTION_RE =
+  /(?<![\p{L}\p{N}])(?:chi\s*nhánh|phòng\s*giao\s*dịch|pgd|sở\s*giao\s*dịch|hội\s*sở|quầy\s*giao\s*dịch|giao\s*dịch\s*viên|gdv|lấy\s*số|bốc\s*số|xếp\s*hàng|thời\s*gian\s*chờ|chờ\s*số|atm|cdm|rút\s*tiền|nộp\s*tiền|mở\s*tài\s*khoản|làm\s*lại\s*thẻ|bảo\s*vệ|bãi\s*gửi\s*xe|gửi\s*xe|đậu\s*xe|đỗ\s*xe|biểu\s*phí|lãi\s*suất|ngân\s*hàng|teller|queue|branch(?:es)?)(?![\p{L}\p{N}])/iu;
+
 const CATEGORY_DOMAIN_MENTION_RE: Readonly<Record<string, RegExp>> = {
   'dental-clinics': DENTAL_CLINIC_MENTION_RE,
   'gyms-fitness': GYM_FITNESS_MENTION_RE,
@@ -1058,6 +1062,7 @@ const CATEGORY_DOMAIN_MENTION_RE: Readonly<Record<string, RegExp>> = {
   'property-management': PROPERTY_MANAGEMENT_MENTION_RE,
   chains: CHAINS_MENTION_RE,
   banks: BANKS_MENTION_RE,
+  'bank-branches': BANK_BRANCHES_MENTION_RE,
 };
 
 // Intrinsic product/packaging feedback for Wave E3 consumables (keeps courier-only remarks excluded).

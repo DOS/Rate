@@ -51,7 +51,7 @@ import {
 } from '@/lib/item-relations';
 import type { CanonicalCategorySlug } from '@/lib/rate-api';
 import { isPlainListing } from '@/lib/catalog-listing';
-import { absoluteUrl, SITE_URL } from '@/lib/seo';
+import { absoluteUrl, pageOpenGraph, SITE_URL } from '@/lib/seo';
 import {
   buildRadarIndex,
   getRadarSignal,
@@ -157,6 +157,7 @@ export async function generateMetadata({
     alternates: {
       canonical: canonicalUrl,
     },
+    openGraph: pageOpenGraph(locale, canonicalUrl),
   };
 }
 
@@ -988,6 +989,11 @@ export async function CategoryCatalogContent({
       {
         '@type': 'ItemList',
         name: categoryLabel,
+        // The whole category, only while no search or filter narrows it: the
+        // exact size of a filtered list is not read (DOS/Rate#2254).
+        ...(activeChips.length === 0 && !q && facets.totalUnfiltered > 0
+          ? { numberOfItems: facets.totalUnfiltered }
+          : {}),
         itemListElement: products.map((item, index) => ({
           '@type': 'ListItem',
           position: (page - 1) * CATALOG_PAGE_SIZE + index + 1,

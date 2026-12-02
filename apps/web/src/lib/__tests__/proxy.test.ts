@@ -137,6 +137,8 @@ async function main() {
     '/en/Cameras/gopro-hero-13.black',
     '/vps-hosting/nhanhoa-cloud-vps.ssd',
     '/cs/Vps-Hosting/hostvn-nvme.v1',
+    '/bank-branches/vietcombank-ho-chi-minh.v1',
+    '/en/Bank-Branches/acb-quan-1.2026',
     '/compare/nokia-7.2-vs-nokia-8.1',
     '/vi/compare/nokia-7.2-vs-nokia-8.1',
     '/en/compare/nokia-7.2-vs-nokia-8.1',

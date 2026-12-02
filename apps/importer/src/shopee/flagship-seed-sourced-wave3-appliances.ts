@@ -12,6 +12,8 @@ import type { FlagshipDeviceSeed } from './flagship-seed-data.js';
  * - LG Vietnam: the product page's "Tat ca thong so" table (TV 43UA7350PSB, refrigerators
  *   F50BG and F40BG).
  * - Samsung Vietnam: the product page's "Thong so ky thuat" table, one page per size.
+ * - Sony Vietnam: the BRAVIA 2 II "Thong so ky thuat" comparison table, the K-55S25VM2 column
+ *   (DOS/Rate#2277; the page answers 403 to a plain request but loads in a browser).
  * - Toshiba Lifestyle Vietnam: the product page's "Thong So Ky Thuat" table.
  * - Philips Vietnam: the "Thong so ky thuat" table of each product page.
  *
@@ -35,6 +37,7 @@ import type { FlagshipDeviceSeed } from './flagship-seed-data.js';
  */
 
 // Manufacturer pages (Vietnam).
+const SONY_K55S25VM2 = 'https://www.sony.com.vn/bravia/products/bravia-2m2/spec?sku=k-55s25vm2';
 const LG_TV_43UA7350 = 'https://www.lg.com/vn/tv-va-loa-thanh/tv-uhd-4k/43ua7350psb/';
 const SS_M77H_55 =
   'https://www.samsung.com/vn/tvs/mini-led-tv/m77h-55-inch-4k-smart-tv-ua55m77hakxxv/';
@@ -52,9 +55,10 @@ const PHILIPS_AC3420 = 'https://www.philips.com.vn/c-p/AC3420_10/pureprotect-wat
 type Specs = FlagshipDeviceSeed['specifications'];
 type KeySpecs = FlagshipDeviceSeed['key_specs'];
 type Sources = Readonly<Record<string, string>>;
-type ApplianceCategory = 'tvs' | 'refrigerators' | 'air-purifiers';
+export type ApplianceCategory =
+  'tvs' | 'refrigerators' | 'air-purifiers' | 'washing-machines' | 'air-conditioners' | 'cameras';
 
-interface SeedInput {
+export interface SeedInput {
   readonly categorySlug: ApplianceCategory;
   readonly brand: string;
   /** The model code as the manufacturer writes it, e.g. `UA55M77H`. */
@@ -79,7 +83,7 @@ function sourcesFor(specifications: Specs, url: string): Sources {
   return out;
 }
 
-function seed(input: SeedInput): FlagshipDeviceSeed {
+export function seed(input: SeedInput): FlagshipDeviceSeed {
   const brandKey = input.brand.toLowerCase();
   return {
     categorySlug: input.categorySlug,
@@ -104,7 +108,7 @@ function seed(input: SeedInput): FlagshipDeviceSeed {
   };
 }
 
-const AVAILABLE: NonNullable<Specs['availability']> = { status: 'Available' };
+export const AVAILABLE: NonNullable<Specs['availability']> = { status: 'Available' };
 
 // ---------------------------------------------------------------------------------------
 // Televisions
@@ -163,6 +167,66 @@ function lg43ua7350psb(): FlagshipDeviceSeed {
       'Smart Tivi LG 43 inch 43UA7350PSB',
       'Smart Tivi 43 Inch LG UHD AI 4K 43UA7350PSB',
       'Tivi thông minh LG AI 4K 43 Inch 43UA7350PSB',
+    ],
+  });
+}
+
+function sonyK55s25vm2(): FlagshipDeviceSeed {
+  return seed({
+    categorySlug: 'tvs',
+    brand: 'Sony',
+    model: 'K-55S25VM2',
+    itemSlug: 'k-55s25vm2',
+    screenSizeInch: 55,
+    url: SONY_K55S25VM2,
+    description:
+      'Google TV Sony BRAVIA 2 II 55 inch (K-55S25VM2), màn hình LCD đèn nền LED, độ phân giải 4K (3840 x 2160), bộ xử lý 4K X1, HDR10 và HLG, Google TV, loa 10 W + 10 W Dolby Atmos và DTS:X, 4 cổng HDMI (eARC), Wi-Fi 6 và Bluetooth 5.3.',
+    colors: ['Đen'],
+    specifications: {
+      category_slug: 'tvs',
+      availability: AVAILABLE,
+      display: {
+        size_inch: 55,
+        type: 'LCD, LED backlight, frame dimming',
+        resolution: '3840 x 2160 (4K Ultra HD)',
+        refresh_rate_hz: 50,
+        features:
+          'HDR10 / HLG, Dynamic Contrast Enhancer, Live Colour, Rich Color Enhancer, 4K X-Reality PRO, Motionflow XR 200 (native 50 Hz), ALLM, 7 picture modes, light sensor',
+      },
+      hardware: { chipset: '4K Processor X1', os: 'Google TV' },
+      multimedia: {
+        loudspeaker: 'Open baffle speakers, full range x 2, 10 W + 10 W',
+        audio_features:
+          'Dolby Audio, Dolby Atmos, DTS Digital Surround, DTS Express, DTS-HD Master Audio, DTS:X',
+      },
+      connectivity: {
+        bluetooth: '5.3',
+        wlan: 'Wi-Fi 6 (2.4 GHz / 5 GHz)',
+        usb: '2 x USB',
+        other:
+          'HDMI x4 (eARC/ARC, ALLM), Ethernet x1, RF input x1, digital audio out x1, Chromecast built-in, Apple AirPlay, Apple HomeKit, BRAVIA Sync',
+      },
+      design: {
+        dimensions: '1227 x 724 x 82 mm without stand; 1227 x 782 x 288 mm with stand',
+        weight_g: 13200,
+        materials: 'Flat bezel, black, T-shaped slim stand',
+        build: 'Weight 13.5 kg with stand, 20 kg packed. VESA 300 x 300 mm. Stand width 1019 mm',
+        colors: ['Đen'],
+      },
+      regulatory: {},
+      custom_fields: {
+        panel_tech: 'LED',
+        resolution: '4K',
+        screen_size_inch: 55,
+        hdmi_ports: 4,
+        tuner: 'DVB-T/T2',
+      },
+    },
+    keySpecs: { screen: '55"', chip: '4K Processor X1' },
+    aliases: [
+      'Sony Google TV BRAVIA 2 II K-55S25VM2',
+      'Google Tivi Sony BRAVIA 2 II LED Nền 4K 55 inch K-55S25VM2',
+      'Smart Tivi Sony Bravia 4K 55 inch K-55S25VM2',
     ],
   });
 }
@@ -381,7 +445,7 @@ function philipsPurifier(input: PhilipsPurifierInput): FlagshipDeviceSeed {
 function philipsAc0650(): FlagshipDeviceSeed {
   return philipsPurifier({
     model: 'AC0650/10',
-    itemSlug: 'ac0650-10',
+    itemSlug: 'ac0650',
     url: PHILIPS_AC0650,
     description:
       'Máy lọc không khí Philips Series 600i AC0650/10, CADR 170 m³/giờ, phòng tối đa 44 m², bộ lọc HEPA NanoProtect giữ 99,97% hạt 0,003 micron, công suất tối đa 12 W, độ ồn 19-49 dB(A), kết nối Wi-Fi 2,4 GHz với ứng dụng Philips Air+.',
@@ -463,7 +527,7 @@ function philipsAc2220(): FlagshipDeviceSeed {
 function philipsAc3420(): FlagshipDeviceSeed {
   return philipsPurifier({
     model: 'AC3420/10',
-    itemSlug: 'ac3420-10',
+    itemSlug: 'ac3420',
     url: PHILIPS_AC3420,
     description:
       'Máy lọc không khí và tạo ẩm 2 trong 1 Philips PureProtect Water Series 3400 AC3420/10, CADR 300 m³/giờ, phòng tối đa 78 m², tạo ẩm 650 ml/giờ, ngăn nước 3,2 lít, cảm biến PM2.5, nhiệt độ và độ ẩm, công suất tối đa 43 W, điều khiển giọng nói Google và Alexa.',
@@ -508,6 +572,7 @@ function philipsAc3420(): FlagshipDeviceSeed {
 
 export const SOURCED_SEEDS_WAVE3_TVS: FlagshipDeviceSeed[] = [
   lg43ua7350psb(),
+  sonyK55s25vm2(),
   samsungM77h({
     inch: 55,
     url: SS_M77H_55,

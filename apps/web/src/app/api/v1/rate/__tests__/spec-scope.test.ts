@@ -155,6 +155,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (pathname === '/rest/v1/items') {
     const from = Number(searchParams.get('offset') ?? 0);
     if (from > 0) return jsonResponse(200, []);
+    // No stored Item lists a previous slug (`metadata` contains filter), DOS/Rate#2290.
+    if (searchParams.get('metadata')) return jsonResponse(200, []);
     const wantedSlugs = postgrestWantedValues(searchParams.get('slug'));
     const wantedIds = postgrestWantedValues(searchParams.get('id'));
     const wantedStatuses = postgrestWantedValues(searchParams.get('status'));
@@ -1285,6 +1287,7 @@ async function testSpecMatchesBodies() {
     'property-management',
     'chains',
     'banks',
+    'bank-branches',
     'all',
   ]);
   assert.equal(productCategoryParam.schema.default, 'smartphones');

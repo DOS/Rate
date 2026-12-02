@@ -50,6 +50,7 @@ const VALID_BADGE_CATEGORIES = new Set<CanonicalCategorySlug>([
   'property-management',
   'chains',
   'banks',
+  'bank-branches',
 ]);
 
 const VALID_BADGE_CRITERIA = new Set<string>([
@@ -204,6 +205,7 @@ export default async function ProductLeaderboardBadges({
     'property-management': t('catPropertyManagement'),
     chains: t('catChains'),
     banks: t('catBanks'),
+    'bank-branches': t('catBankBranches'),
   };
 
   const critLabels: Record<LeaderboardCriterionKey, string> = {
@@ -220,20 +222,8 @@ export default async function ProductLeaderboardBadges({
   const sectionLabel = t('standingLabel');
 
   return (
-    <div
-      className="d-flex align-items-center mt-3 flex-wrap gap-2 pt-3"
-      style={{
-        borderTop: '1px solid var(--rate-glass-border)',
-      }}
-    >
-      <span
-        className="d-inline-flex align-items-center fw-semibold gap-1"
-        style={{
-          fontSize: '0.8125rem',
-          color: 'var(--rate-fg-paragraph)',
-          letterSpacing: '0.02em',
-        }}
-      >
+    <div className="mt-[16px] flex flex-wrap items-center gap-[8px] border-t-[1px] border-solid border-[var(--rate-glass-border)] pt-[16px]">
+      <span className="inline-flex items-center gap-[4px] text-[13px] font-semibold tracking-[0.02em] text-fg-paragraph">
         {sectionLabel}
       </span>
 
@@ -250,7 +240,7 @@ export default async function ProductLeaderboardBadges({
             key={`${b.categorySlug}-${b.criterion}`}
             variant={isFirst ? 'warning' : isCombined ? 'info' : 'success'}
             asChild
-            className="text-wrap mw-100"
+            className="min-h-[24px] max-w-full whitespace-normal"
           >
             <IntentLink
               href={`/leaderboard?cat=${b.categorySlug}&criterion=${b.criterion}`}
@@ -261,13 +251,7 @@ export default async function ProductLeaderboardBadges({
                 <BsAwardFill aria-hidden="true" />
               )}
               <span>{titleText}</span>
-              <span
-                className="rate-tabular"
-                style={{
-                  fontFamily: 'var(--font-mono, monospace)',
-                  fontSize: '0.8125rem',
-                }}
-              >
+              <span className="rate-tabular font-mono text-[13px]">
                 (
                 {formatRatingValue(
                   b.score5,

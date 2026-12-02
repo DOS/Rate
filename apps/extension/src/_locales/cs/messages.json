@@ -544,6 +544,9 @@
   "categoryBanks": {
     "message": "Banky"
   },
+  "categoryBankBranches": {
+    "message": "Pobočky bank"
+  },
   "categoryFallback": {
     "message": "Zařízení"
   },

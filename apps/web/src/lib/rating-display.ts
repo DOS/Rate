@@ -131,6 +131,18 @@ export function expertScore10ToStars5(score10: unknown): number | null {
 }
 
 /**
+ * A 0-5 rating (or a gap between two) for text-only places: `★ 4.8`, never a
+ * bare "4.8" (AGENTS.md 0.8, DOS/Rate#2194).
+ */
+export function formatStarsText(
+  value5: number,
+  locale: string | null | undefined,
+  digits = 1
+): string {
+  return `★ ${formatRatingValue(value5, locale, digits)}`;
+}
+
+/**
  * The star form of an expert score for text-only places (Markdown, share
  * text, OG images): `★ 3.1`. Null when there is no score above 0.
  */

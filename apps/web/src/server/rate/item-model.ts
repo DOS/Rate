@@ -87,6 +87,15 @@ export function planItemRoute(input: {
     /\/+$/,
     ''
   );
+  // An Item asked for by a slug it had before a re-key (`metadata.previous_slugs`,
+  // DOS/Rate#2279): its current URL, without `?v=` (the old slug named the whole
+  // Item). A current Item slug always equals the requested one.
+  if (resolution.kind === 'item' && item.slug !== requestedSlug) {
+    return {
+      kind: 'redirect',
+      to: `${ownBase}/${encodeURIComponent(item.slug)}`,
+    };
+  }
   if (resolution.kind === 'variant' && item.slug !== requestedSlug) {
     const base = ownBase;
     const itemUrl = `${base}/${encodeURIComponent(item.slug)}`;

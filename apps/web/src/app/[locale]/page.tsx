@@ -119,7 +119,7 @@ import {
 import ContentText from '@/components/elementary/ContentText';
 import { contentLang } from '@/lib/content-lang';
 import ClientMessages from '@/components/providers/ClientMessages';
-import { siteJsonLd } from '@/lib/seo';
+import { pageOpenGraph, siteJsonLd } from '@/lib/seo';
 import {
   getMasterProductCategorySlug,
   productImageUrl,
@@ -133,7 +133,6 @@ import {
 } from '@/lib/merchant-risk-tone';
 import {
   formatDate,
-  formatDecimal,
   formatListingPrice,
   formatNumber,
   formatPlainNumber,
@@ -141,6 +140,7 @@ import {
   hasListingUnitSuffix,
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
+import { formatStarsText } from '@/lib/rating-display';
 import StarRating from '@/components/elementary/StarRating';
 
 // Cached after the first request, refreshed every 5 minutes or when the
@@ -160,6 +160,7 @@ export async function generateMetadata({
     alternates: {
       canonical: 'https://rate.vn',
     },
+    openGraph: pageOpenGraph(locale, 'https://rate.vn'),
   };
 }
 
@@ -197,6 +198,7 @@ const CATEGORY_DESC_KEYS = {
   'property-management': 'catDescPropertyManagement',
   chains: 'catDescChains',
   banks: 'catDescBanks',
+  'bank-branches': 'catDescBankBranches',
 } as const;
 
 type KnownCategorySlug = keyof typeof CATEGORY_DESC_KEYS;
@@ -233,6 +235,7 @@ function getCategoryIcon(slug: string) {
       return <BsWind />;
     case 'bank-savings':
     case 'banks':
+    case 'bank-branches':
       return <BsBank />;
     case 'internet-telecom':
       return <BsWifi />;
@@ -1768,10 +1771,9 @@ export default async function Home({
                             <span>
                               {battle.scoreDelta5 > 0.05
                                 ? tHome('scoreDeltaLabel', {
-                                    delta: formatDecimal(
+                                    delta: formatStarsText(
                                       battle.scoreDelta5,
-                                      locale,
-                                      1
+                                      locale
                                     ),
                                   })
                                 : tHome('scoreTieLabel')}

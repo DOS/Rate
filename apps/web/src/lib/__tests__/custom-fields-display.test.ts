@@ -22,7 +22,7 @@ import {
 } from '../../components/leaderboard/ProductSpecsExportToolbar';
 import type { MasterProduct } from '@repo/shared-data';
 
-const ALL_20_CATEGORIES = [
+const ALL_21_CATEGORIES = [
   'air-conditioners',
   'refrigerators',
   'washing-machines',
@@ -43,18 +43,19 @@ const ALL_20_CATEGORIES = [
   'property-management',
   'chains',
   'banks',
+  'bank-branches',
 ] as const;
 
 async function main() {
   console.warn('🧪 Category custom_fields display & compare suite (#1980)');
 
-  // 1. Dictionary completeness: 20 categories, canonical keys match metadata 1:1, zero em/en-dashes.
-  assert.equal(Object.keys(CATEGORY_CUSTOM_FIELD_ORDER).length, 20);
+  // 1. Dictionary completeness: 21 categories, canonical keys match metadata 1:1, zero em/en-dashes.
+  assert.equal(Object.keys(CATEGORY_CUSTOM_FIELD_ORDER).length, 21);
   const allCanonicalKeys = new Set<string>();
-  for (const slug of ALL_20_CATEGORIES) {
+  for (const slug of ALL_21_CATEGORIES) {
     const keys = CATEGORY_CUSTOM_FIELD_ORDER[slug];
     assert.ok(
-      keys && keys.length >= 4,
+      keys && keys.length >= 3,
       `Missing canonical key order for ${slug}`
     );
     for (const k of keys) {
@@ -65,7 +66,7 @@ async function main() {
       );
     }
   }
-  assert.ok(allCanonicalKeys.size >= 81);
+  assert.ok(allCanonicalKeys.size >= 84);
   assert.equal(
     Object.keys(CUSTOM_FIELD_METADATA).length,
     allCanonicalKeys.size
@@ -88,7 +89,7 @@ async function main() {
     const eyebrow = customFieldsSectionEyebrow(locale);
     assert.ok(eyebrow.length > 0);
     assert.doesNotMatch(eyebrow, /[\u2013\u2014]|&\x6ddash;/);
-    for (const slug of [...ALL_20_CATEGORIES, 'unknown-cat', '']) {
+    for (const slug of [...ALL_21_CATEGORIES, 'unknown-cat', '']) {
       const heading = customFieldsGroupHeading(locale, slug);
       assert.ok(heading.length > 0, `${locale} heading for ${slug}`);
       assert.doesNotMatch(

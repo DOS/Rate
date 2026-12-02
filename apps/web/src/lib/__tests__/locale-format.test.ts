@@ -318,22 +318,22 @@ assert.deepEqual(
 assert.deepEqual(versusVerdictCopy(versusInput, 'vi').values, {
   winner: 'A',
   // One decimal, like every rating on the site (DOS/Rate#1470).
-  score: '4.9',
+  score: '★ 4.9',
   expertSuffix: ' (Chuyên gia ★ 4.6)',
 });
 assert.deepEqual(versusVerdictCopy(versusInput, 'en').values, {
   winner: 'A',
-  score: '4.9',
+  score: '★ 4.9',
   expertSuffix: ' (Expert ★ 4.6)',
 });
 assert.deepEqual(versusVerdictCopy(versusInput, 'cs').values, {
   winner: 'A',
-  score: '4,9',
+  score: '★ 4,9',
   expertSuffix: ' (Experti ★ 4,6)',
 });
 assert.deepEqual(
   versusVerdictCopy({ ...versusInput, tie: true }, 'cs').values,
-  { score: '4,9' }
+  { score: '★ 4,9' }
 );
 // Neither model has a score: no "0.0" tie (DOS/Rate#1545).
 assert.equal(
@@ -355,7 +355,7 @@ assert.deepEqual(
   versusPersonaLeadCopy(leadResult, 'a', 'photography', leadLabels, 'cs'),
   {
     key: 'versusPersonaLead',
-    values: { weights: 'Camera / Audio', winner: 'Model B', score: '4,4' },
+    values: { weights: 'Camera / Audio', winner: 'Model B', score: '★ 4,4' },
   }
 );
 assert.deepEqual(
@@ -367,7 +367,7 @@ assert.deepEqual(
   ),
   {
     key: 'versusPersonaTie',
-    values: { weights: 'Custom weights', score: '4.1' },
+    values: { weights: 'Custom weights', score: '★ 4.1' },
   }
 );
 assert.equal(

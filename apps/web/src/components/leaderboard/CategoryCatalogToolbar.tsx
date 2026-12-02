@@ -5,9 +5,9 @@ import { useLocale, useTranslations } from 'next-intl';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import ExportMenu from '@/components/elementary/ExportMenu';
 import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import {
-  formatDecimal,
   formatListingPrice,
   formatNumber,
   sanitizeCurrencyPriceValue,
@@ -17,6 +17,7 @@ import {
   expertScore10ToStars5,
   formatExpertStarsText,
   formatScoreFixed,
+  formatStarsText,
 } from '@/lib/rating-display';
 import {
   MAX_VALID_VND_PRICE,
@@ -45,6 +46,8 @@ import {
 import { catalogRowSlug, type ItemCatalogRow } from '@/lib/item-directory';
 
 const CATALOG_CONTROL_CHARS_RE = /\p{Cc}+/gu;
+const CATALOG_SELECT_CLS =
+  'h-9 w-auto max-w-[190px] min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] text-[14px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring';
 const SAFE_CATALOG_VERSUS_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
 const UNSAFE_CATALOG_VERSUS_SLUG_KEYS = new Set([
   '0',
@@ -528,7 +531,7 @@ export function buildCatalogMarkdown(
       sanitizeCatalogToolbarText(p.name, 'Unknown'),
       sanitizeCatalogToolbarText(p.brand, '-', 80),
       userRating != null
-        ? `${formatDecimal(displayedScore5(userRating), locale, 1)}/${formatDecimal(5, locale, 1)}`
+        ? formatStarsText(displayedScore5(userRating), locale)
         : t('toolbar.unratedText'),
       formatExpertStarsText(expertScore10, locale) ?? t('toolbar.unratedText'),
       formatNumber(authReviews, locale),
@@ -715,8 +718,8 @@ export default function CategoryCatalogToolbar({
   if (products.length === 0) return null;
 
   return (
-    <div className="rate-card rate-catalog-toolbar mb-3">
-      <div className="d-flex justify-content-between align-items-center flex-wrap gap-2">
+    <Card className="rate-catalog-toolbar mb-[16px] px-[16px] py-[14px]">
+      <div className="flex flex-wrap items-center justify-between gap-x-[8px] gap-y-[12px]">
         {effectiveSlugA &&
         effectiveSlugB &&
         isValidCatalogVersusPair(
@@ -724,13 +727,12 @@ export default function CategoryCatalogToolbar({
           effectiveSlugB,
           resolvedItemSlugBySlug
         ) ? (
-          <div className="d-flex align-items-center flex-grow-1 flex-wrap gap-2">
-            <span className="rate-catalog-toolbar-label">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-[8px]">
+            <span className="text-[14px] font-semibold text-fg-primary">
               {t('toolbar.quick1v1Label', { title: safeCategoryTitle })}
             </span>
             <select
-              className="form-select form-select-sm w-auto"
-              style={{ maxWidth: '190px' }}
+              className={CATALOG_SELECT_CLS}
               value={effectiveSlugA}
               onChange={(e) => setSlugA(e.target.value)}
               aria-label={t('toolbar.selectDeviceAAria')}
@@ -741,12 +743,14 @@ export default function CategoryCatalogToolbar({
                 </option>
               ))}
             </select>
-            <span className="rate-catalog-toolbar-vs" aria-hidden="true">
+            <span
+              className="text-[var(--rate-text-min)] font-bold text-fg-muted uppercase"
+              aria-hidden="true"
+            >
               vs
             </span>
             <select
-              className="form-select form-select-sm w-auto"
-              style={{ maxWidth: '190px' }}
+              className={CATALOG_SELECT_CLS}
               value={effectiveSlugB}
               onChange={(e) => setSlugB(e.target.value)}
               aria-label={t('toolbar.selectDeviceBAria')}
@@ -774,7 +778,7 @@ export default function CategoryCatalogToolbar({
           <div />
         )}
 
-        <ExportMenu label={t('toolbar.exportMenu')} className="ms-auto">
+        <ExportMenu label={t('toolbar.exportMenu')} className="ml-auto">
           {(close) => (
             <>
               <button
@@ -810,6 +814,6 @@ export default function CategoryCatalogToolbar({
           )}
         </ExportMenu>
       </div>
-    </div>
+    </Card>
   );
 }

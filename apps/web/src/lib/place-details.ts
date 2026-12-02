@@ -364,6 +364,7 @@ export const VIETNAM_DISTRICT_LABELS: Readonly<Record<string, string>> = {
   'bac-tu-liem': 'Bắc Từ Liêm',
   'ha-dong': 'Hà Đông',
   'long-bien': 'Long Biên',
+  'van-giang': 'Văn Giang',
   'hoang-mai': 'Hoàng Mai',
   'gia-lam': 'Gia Lâm',
   'dong-anh': 'Đông Anh',
@@ -580,6 +581,177 @@ export function formatPlaceLocationBadge(
   if (cleanProvince) return humanizeAdminCode(cleanProvince);
   if (cleanDistrict) return humanizeAdminCode(cleanDistrict);
   return null;
+}
+
+type PlaceLocale = 'vi' | 'en' | 'cs';
+
+/** What one place of a category is called, for titles and descriptions. */
+const PLACE_KIND_LABELS: Readonly<
+  Record<string, Readonly<Record<PlaceLocale, string>>>
+> = {
+  restaurants: { vi: 'nhà hàng', en: 'restaurant', cs: 'restaurace' },
+  cafes: { vi: 'quán cà phê', en: 'cafe', cs: 'kavárna' },
+  hotels: { vi: 'khách sạn', en: 'hotel', cs: 'hotel' },
+  homestays: { vi: 'homestay', en: 'homestay', cs: 'homestay' },
+  'dental-clinics': {
+    vi: 'phòng khám nha khoa',
+    en: 'dental clinic',
+    cs: 'zubní klinika',
+  },
+  'gyms-fitness': { vi: 'phòng tập', en: 'gym', cs: 'posilovna' },
+  'spas-aesthetics': {
+    vi: 'spa và thẩm mỹ viện',
+    en: 'spa and clinic',
+    cs: 'spa a klinika',
+  },
+  'english-centers': {
+    vi: 'trung tâm tiếng Anh',
+    en: 'English center',
+    cs: 'jazyková škola',
+  },
+  'real-estate-projects': {
+    vi: 'dự án bất động sản',
+    en: 'real estate project',
+    cs: 'realitní projekt',
+  },
+  'bank-branches': {
+    vi: 'chi nhánh ngân hàng',
+    en: 'bank branch',
+    cs: 'pobočka banky',
+  },
+};
+
+/** A place title stays within 60 characters, as a search result shows it (DOS/Rate#2253). */
+export const PLACE_TITLE_MAX_LENGTH = 60;
+
+/** The singular noun of a place category, or null for any other category. */
+export function formatPlaceKindLabel(
+  categorySlug: string | null | undefined,
+  locale?: string | null
+): string | null {
+  if (typeof categorySlug !== 'string') return null;
+  if (!Object.hasOwn(PLACE_KIND_LABELS, categorySlug)) return null;
+  return PLACE_KIND_LABELS[categorySlug]![resolvePlaceAdminLocale(locale)];
+}
+
+/**
+ * Title candidates for a place page, longest first, for `fitTitle`:
+ * `<name> - <kind> <district>, <city> | Rate.vn`, then shorter forms, ending
+ * with the bare name (DOS/Rate#2253). The kind and the place names follow the
+ * locale; a place with no kind or location keeps `<name> | Rate.vn`.
+ */
+export function buildPlaceTitleCandidates(options: {
+  readonly name: string;
+  readonly categorySlug: string | null | undefined;
+  readonly districtCode?: string | null;
+  readonly provinceCode?: string | null;
+  readonly locale?: string | null;
+}): string[] {
+  const { name } = options;
+  const lang = resolvePlaceAdminLocale(options.locale);
+  const kind = formatPlaceKindLabel(options.categorySlug, lang);
+  const district = formatVietnamDistrictLabel(options.districtCode, lang);
+  const province = formatVietnamProvinceLabel(options.provinceCode, lang);
+  const location = [district, province].filter(Boolean).join(', ');
+  const joiner = lang === 'en' ? ' in ' : lang === 'cs' ? ', ' : ' ';
+  const tail = (place: string) =>
+    kind ? `${name} - ${kind}${place ? joiner + place : ''}` : null;
+  const candidates = [
+    tail(location),
+    province && district ? tail(province) : null,
+    tail(''),
+  ];
+  const out: string[] = [];
+  for (const full of candidates) {
+    if (full) out.push(`${full} | Rate.vn`);
+  }
+  out.push(`${name} | Rate.vn`, name);
+  return out.filter((c, i) => out.indexOf(c) === i);
+}
+
+const PLACE_STARS_WORD: Readonly<Record<PlaceLocale, string>> = {
+  vi: 'sao',
+  en: 'stars',
+  cs: 'hvězdiček',
+};
+
+/**
+ * The meta and JSON-LD description of a place page: what it is and where,
+ * its star rating when it has reviews, and the review promise. No price or
+ * store wording, and the stored `Independent` brand is never printed
+ * (DOS/Rate#2249).
+ */
+export function buildPlaceDescription(options: {
+  readonly name: string;
+  readonly categorySlug: string | null | undefined;
+  readonly districtCode?: string | null;
+  readonly provinceCode?: string | null;
+  readonly ratingStars?: number | null;
+  readonly ratingCount?: number | null;
+  readonly locale?: string | null;
+}): string {
+  const lang = resolvePlaceAdminLocale(options.locale);
+  const kind = formatPlaceKindLabel(options.categorySlug, lang);
+  const location = formatPlaceLocationDisplay(
+    options.districtCode,
+    options.provinceCode,
+    lang
+  );
+  const stars =
+    typeof options.ratingStars === 'number' &&
+    Number.isFinite(options.ratingStars) &&
+    options.ratingStars > 0 &&
+    typeof options.ratingCount === 'number' &&
+    options.ratingCount > 0
+      ? formatScoreFixed(Math.min(5, options.ratingStars), 1)
+      : null;
+  const shownStars = stars && lang !== 'en' ? stars.replace('.', ',') : stars;
+  const what =
+    kind && location
+      ? lang === 'vi'
+        ? `${options.name}: ${kind} tại ${location}.`
+        : lang === 'en'
+          ? `${options.name}: ${kind} in ${location}.`
+          : `${options.name}: ${kind}, ${location}.`
+      : kind
+        ? `${options.name}: ${kind}.`
+        : `${options.name}.`;
+  const second =
+    lang === 'vi'
+      ? shownStars
+        ? `Đạt ${shownStars}/5 ${PLACE_STARS_WORD.vi} từ đánh giá thật, đã lọc đánh giá ảo, trên Rate.vn.`
+        : 'Đọc đánh giá thật đã lọc đánh giá ảo, xem địa chỉ và thông tin chi tiết trên Rate.vn.'
+      : lang === 'en'
+        ? shownStars
+          ? `Rated ${shownStars}/5 ${PLACE_STARS_WORD.en} from real reviews with fake ones filtered out, on Rate.vn.`
+          : 'Read real reviews with fake ones filtered out, plus the address and details, on Rate.vn.'
+        : shownStars
+          ? `Hodnocení ${shownStars}/5 ${PLACE_STARS_WORD.cs} ze skutečných recenzí bez falešných, na Rate.vn.`
+          : 'Čtěte skutečné recenze bez falešných, adresu a podrobnosti na Rate.vn.';
+  return `${what} ${second}`;
+}
+
+/** Drop trailing district, city and country parts of a street address. */
+function stripAddressTail(
+  address: string,
+  tails: readonly (string | null)[]
+): string {
+  const norm = (v: string) =>
+    stripVietnameseDiacritics(v)
+      .toLowerCase()
+      .replace(/\b(thanh pho|tp\.?|tinh|quan|huyen|thi xa|q\.?)\s+/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  const drop = new Set(
+    [...tails, 'Việt Nam', 'Vietnam', 'VN']
+      .filter((v): v is string => typeof v === 'string' && v.length > 0)
+      .map(norm)
+  );
+  const parts = address.split(',').map((part) => part.trim());
+  while (parts.length > 1 && drop.has(norm(parts[parts.length - 1]!))) {
+    parts.pop();
+  }
+  return parts.join(', ');
 }
 
 export function formatPlaceReferencePriceRange(options: {
@@ -1085,7 +1257,9 @@ export function buildOrganizationStructuredData(params: {
       ? {
           address: {
             '@type': 'PostalAddress',
-            addressLocality: cleanHq,
+            // A free-text headquarters line is a street address; it is not
+            // a locality (DOS/Rate#2250).
+            streetAddress: cleanHq,
             addressCountry: 'VN',
           },
         }
@@ -1113,9 +1287,14 @@ export function buildPlaceStructuredData(params: {
   const schemaType = resolvePlaceJsonLdType(params.categorySlug);
   const cleanName = sanitizePlaceText(params.name, 300) ?? params.name;
   const cleanDescription = sanitizePlaceText(params.description, 1000);
-  const cleanAddress = sanitizePlaceText(detail?.address, 400);
-  const cleanDistrict = sanitizePlaceAdminCode(detail?.district_code);
-  const cleanProvince = sanitizePlaceAdminCode(detail?.province_code);
+  // The names the page shows, not the importer codes (DOS/Rate#2250).
+  // Structured data stays in Vietnamese, the canonical language of the page.
+  const cleanDistrict = formatVietnamDistrictLabel(detail?.district_code, 'vi');
+  const cleanProvince = formatVietnamProvinceLabel(detail?.province_code, 'vi');
+  const rawAddress = sanitizePlaceText(detail?.address, 400);
+  const cleanAddress = rawAddress
+    ? stripAddressTail(rawAddress, [cleanDistrict, cleanProvince])
+    : null;
   const coords = detail
     ? sanitizePlaceCoordinates(detail.geo_lat, detail.geo_lng)
     : null;
@@ -1123,6 +1302,9 @@ export function buildPlaceStructuredData(params: {
   const safeWebsite = detail ? sanitizePlaceWebsiteUrl(detail.website) : null;
   const safeTier = detail ? sanitizePlacePriceTier(detail.price_tier) : null;
   const cleanCuisine = sanitizePlaceText(detail?.cuisine, 160);
+  const cleanOpeningHours = detail
+    ? sanitizePlaceText(detail.opening_hours, 200)
+    : null;
   const aggregateRating = buildPlaceAggregateRating(
     params.ratingValue,
     params.ratingCount
@@ -1161,6 +1343,9 @@ export function buildPlaceStructuredData(params: {
         }
       : {}),
     ...(safePhone ? { telephone: safePhone.display } : {}),
+    ...(cleanOpeningHours && LOCAL_BUSINESS_JSONLD_TYPES.has(schemaType)
+      ? { openingHours: cleanOpeningHours }
+      : {}),
     ...(safeTier ? { priceRange: safeTier } : {}),
     ...(params.categorySlug === 'restaurants' && cleanCuisine
       ? { servesCuisine: cleanCuisine }

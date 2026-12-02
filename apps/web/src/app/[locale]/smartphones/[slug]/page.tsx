@@ -135,12 +135,15 @@ import {
 } from '@/components/ui/card';
 import { NavTabLink, NavTabs } from '@/components/ui/tabs';
 import {
+  MAX_TITLE_LENGTH,
   absoluteUrl,
   buildOgTruthCardImage,
+  productJsonLdImagesOrCard,
   defaultOpenGraph,
   defaultTwitterCard,
   fitTitle,
   fitDescription,
+  shortenName,
 } from '@/lib/seo';
 import JReviewsSection from '@/components/reviews/JReviewsSection';
 import PhoneCollapsible from '@/components/product/PhoneCollapsible';
@@ -204,7 +207,10 @@ import {
   applyItemRelationsToStructuredDataNode,
   buildItemRelationStructuredDataLinks,
   buildOrganizationStructuredData,
+  buildPlaceDescription,
   buildPlaceStructuredData,
+  buildPlaceTitleCandidates,
+  PLACE_TITLE_MAX_LENGTH,
   extractPlaceDisplayFacts,
   formatPlaceBrandLabel,
   formatPlaceReferencePriceRange,
@@ -300,8 +306,11 @@ function resolveEntityMetaDescription(
     readonly name: string;
     readonly brand: string;
     readonly merchantCount: number;
+    /** A place's own description, which never reads as a store listing. */
+    readonly placeDescription?: string | null;
   }
 ): string {
+  if (options.placeDescription) return options.placeDescription;
   if (options.isOrganization) {
     return t('metaDescOrganization', { name: options.name });
   }
@@ -413,29 +422,62 @@ export async function generateCategoryProductMetadata(
     alt: name,
   });
 
+  // A place says what it is and where, not a price (DOS/Rate#2249, #2253).
+  const metaIsPlace = product.entity_type === 'place';
+  const metaStoredRating = resolveStoredRatingScore(product);
+  const placeDescription = metaIsPlace
+    ? buildPlaceDescription({
+        name,
+        categorySlug: metaCategorySlug,
+        districtCode: metaPlaceDetail?.district_code,
+        provinceCode: metaPlaceDetail?.province_code,
+        ratingStars: metaStoredRating,
+        ratingCount: product.authentic_review_count,
+        locale,
+      })
+    : null;
+  const placeTitle = metaIsPlace
+    ? fitTitle(
+        buildPlaceTitleCandidates({
+          name,
+          categorySlug: metaCategorySlug,
+          districtCode: metaPlaceDetail?.district_code,
+          provinceCode: metaPlaceDetail?.province_code,
+          locale,
+        }),
+        PLACE_TITLE_MAX_LENGTH,
+        locale
+      )
+    : null;
+
   return {
     // The product name first; the site name, then the price give way to fit
     // a search result (DOS/Rate#782). No "from 0 ₫" without a price.
-    title: fitTitle(
-      [
-        ...(hasPrice
-          ? [
-              t(metaHasUnitSuffix ? 'metaTitleCurrency' : 'metaTitle', {
-                name,
-                minPrice,
-              }),
-              t(
-                metaHasUnitSuffix ? 'metaTitleShortCurrency' : 'metaTitleShort',
-                { name, minPrice }
-              ),
-            ]
-          : []),
-        `${name} | Rate.vn`,
-        name,
-      ],
-      undefined,
-      locale
-    ),
+    title:
+      placeTitle ??
+      fitTitle(
+        [
+          ...(hasPrice
+            ? [
+                t(metaHasUnitSuffix ? 'metaTitleCurrency' : 'metaTitle', {
+                  name,
+                  minPrice,
+                }),
+                t(
+                  metaHasUnitSuffix
+                    ? 'metaTitleShortCurrency'
+                    : 'metaTitleShort',
+                  { name, minPrice }
+                ),
+              ]
+            : []),
+          `${name} | Rate.vn`,
+          // A long name keeps its size and storage when it is cut (DOS/Rate#2252).
+          shortenName(name, MAX_TITLE_LENGTH, locale),
+        ],
+        undefined,
+        locale
+      ),
     description: fitDescription(
       resolveEntityMetaDescription(t, {
         isOrganization: metaIsOrganization,
@@ -443,6 +485,7 @@ export async function generateCategoryProductMetadata(
         name,
         brand: product.brand,
         merchantCount: marketStats.sellerCount,
+        placeDescription,
       }),
       locale
     ),
@@ -451,14 +494,16 @@ export async function generateCategoryProductMetadata(
     },
     openGraph: {
       ...defaultOpenGraph(lang),
-      title: t('ogTitle', { name }),
-      description: metaIsOrganization
-        ? t('ogDescOrganization')
-        : hasPrice
-          ? t(metaHasUnitSuffix ? 'ogDescCurrency' : 'ogDesc', {
-              minPrice,
-            })
-          : t('ogDescNoStock'),
+      title: placeTitle ?? t('ogTitle', { name }),
+      description: placeDescription
+        ? fitDescription(placeDescription, locale)
+        : metaIsOrganization
+          ? t('ogDescOrganization')
+          : hasPrice
+            ? t(metaHasUnitSuffix ? 'ogDescCurrency' : 'ogDesc', {
+                minPrice,
+              })
+            : t('ogDescNoStock'),
       url: canonicalUrl,
       images: [ogImage],
     },
@@ -597,7 +642,7 @@ export async function ProductDetailView({
       )
     : Promise.resolve(EMPTY_ITEM_RELATIONS);
   const chainBranchesRead =
-    isChainEntity && expertCitationItemId
+    (isChainEntity || isBankEntity) && expertCitationItemId
       ? timing.time(
           'chainBranches',
           getCachedChainBranches(expertCitationItemId, {
@@ -951,6 +996,17 @@ export async function ProductDetailView({
     name: formattedProductName,
     brand: product.brand,
     merchantCount: sellerCount,
+    placeDescription: isPlace
+      ? buildPlaceDescription({
+          name: formattedProductName,
+          categorySlug,
+          districtCode: placeDetail?.district_code,
+          provinceCode: placeDetail?.province_code,
+          ratingStars: displayUserRating,
+          ratingCount: authenticCount,
+          locale,
+        })
+      : null,
   });
   const aggregateRating =
     displayUserRating > 0 && authenticCount > 0
@@ -969,7 +1025,18 @@ export async function ProductDetailView({
     usableImageUrls(rawImages).map((src) =>
       deviceImageJsonLd(src, absoluteUrl(src))
     );
-  const jsonLdProductImages = toProductJsonLdImages(product.images);
+  const storedJsonLdImages = toProductJsonLdImages(product.images);
+  // A product with no usable photo still names an image, the share card the
+  // page already serves, so Product rich results are not dropped (DOS/Rate#2251).
+  const jsonLdProductImages = productJsonLdImagesOrCard(
+    storedJsonLdImages,
+    buildOgTruthCardImage({
+      type: 'product',
+      slug: itemRoute?.kind === 'render' ? itemRoute.itemSlug : product.slug,
+      locale: normalizeRateLocale(locale),
+      alt: formattedProductName,
+    }).url
+  );
   const itemGroupNode =
     itemPage && isItemGroup
       ? applyItemRelationsToStructuredDataNode(
@@ -1124,7 +1191,6 @@ export async function ProductDetailView({
                   '@type': 'Brand',
                   name: product.brand,
                 },
-                sku: product.model_key,
                 url: canonicalUrl,
                 description: productDescription,
                 ...(jsonLdProductImages.length > 0
@@ -1611,7 +1677,13 @@ export async function ProductDetailView({
   const hasCustomFields = customFieldRows.length > 0;
   const totalSpecGroups = specGroups.length + (hasCustomFields ? 1 : 0);
   const uniqueReversePortfolioCount = new Set(
-    itemRelations.reverse.map((rel) => rel.item.id)
+    itemRelations.reverse
+      .filter(
+        (rel) =>
+          !(isChainEntity || isBankEntity) ||
+          rel.relation_type !== 'part_of_chain'
+      )
+      .map((rel) => rel.item.id)
   ).size;
 
   return (
@@ -1991,30 +2063,29 @@ export async function ProductDetailView({
                         : t('jumpNavSpecs')}
                     </NavTabLink>
                   )}
-                {isChainEntity &&
-                (chainBranches.total > 0 ||
-                  chainBranches.branches.length > 0) ? (
-                  <NavTabLink href="#chain-branches-section">
-                    {t('jumpNavChainBranches', {
-                      count: Math.max(
-                        chainBranches.total,
-                        chainBranches.branches.length
-                      ),
-                    })}
+                {uniqueReversePortfolioCount > 0 && (
+                  <NavTabLink href="#related-portfolio-section">
+                    {isBankEntity
+                      ? tBank('jumpNavBankProducts', {
+                          count: uniqueReversePortfolioCount,
+                        })
+                      : t('jumpNavRelatedPortfolio', {
+                          count: uniqueReversePortfolioCount,
+                        })}
                   </NavTabLink>
-                ) : (
-                  uniqueReversePortfolioCount > 0 && (
-                    <NavTabLink href="#related-portfolio-section">
-                      {isBankEntity
-                        ? tBank('jumpNavBankProducts', {
-                            count: uniqueReversePortfolioCount,
-                          })
-                        : t('jumpNavRelatedPortfolio', {
-                            count: uniqueReversePortfolioCount,
-                          })}
-                    </NavTabLink>
-                  )
                 )}
+                {(isChainEntity || isBankEntity) &&
+                  (chainBranches.total > 0 ||
+                    chainBranches.branches.length > 0) && (
+                    <NavTabLink href="#chain-branches-section">
+                      {t('jumpNavChainBranches', {
+                        count: Math.max(
+                          chainBranches.total,
+                          chainBranches.branches.length
+                        ),
+                      })}
+                    </NavTabLink>
+                  )}
                 <NavTabLink href="#jreviews-section">
                   {t('jumpNavReviews', { count: authenticCount })}
                 </NavTabLink>
@@ -2402,13 +2473,13 @@ export async function ProductDetailView({
               entityName={displayName}
               locale={locale}
               excludeListRelationTypes={
-                isChainEntity ? ['part_of_chain'] : undefined
+                isChainEntity || isBankEntity ? ['part_of_chain'] : undefined
               }
               mode={isChainEntity ? 'chain' : isBankEntity ? 'bank' : 'default'}
             />
           )}
 
-          {isChainEntity &&
+          {(isChainEntity || isBankEntity) &&
             (chainBranches.total > 0 || chainBranches.branches.length > 0) && (
               <ChainBranchesSection
                 chainSlug={currentItemSlug || product.slug}
@@ -2623,8 +2694,6 @@ export async function ProductDetailView({
                   const priceDelta = peerPriceDelta(peerPrice, currentMinPrice);
                   const peerThumb = productImageUrl(peer);
                   const peerRating = resolveCompareEffectiveUserRating(peer);
-                  const peerScore10 = peerRating * 2;
-                  const currentScore10 = displayUserRating * 2;
                   const isVndCompetitor =
                     effectiveCurrency === 'VND' &&
                     !isNonRetailEntity &&
@@ -2632,17 +2701,18 @@ export async function ProductDetailView({
                     !isWaveE3CategorySlug(categorySlug) &&
                     !isPlaceCategorySlug(categorySlug) &&
                     !isOrganizationCategorySlug(categorySlug);
-                  const peerCostPerPoint =
-                    isVndCompetitor && peerScore10 > 0 && peerPrice > 0
-                      ? Math.round(peerPrice / peerScore10)
+                  // Per star: the page shows stars, never the 0-10 value.
+                  const peerCostPerStar =
+                    isVndCompetitor && peerRating > 0 && peerPrice > 0
+                      ? Math.round(peerPrice / peerRating)
                       : 0;
-                  const currentCostPerPoint =
-                    isVndCompetitor && currentScore10 > 0
-                      ? Math.round(currentMinPrice / currentScore10)
+                  const currentCostPerStar =
+                    isVndCompetitor && displayUserRating > 0
+                      ? Math.round(currentMinPrice / displayUserRating)
                       : 0;
-                  const costPerPointDelta =
-                    peerCostPerPoint > 0 && currentCostPerPoint > 0
-                      ? peerCostPerPoint - currentCostPerPoint
+                  const costPerStarDelta =
+                    peerCostPerStar > 0 && currentCostPerStar > 0
+                      ? peerCostPerStar - currentCostPerStar
                       : 0;
 
                   const peerDisplayName = formatProductDisplayTitle(
@@ -2751,6 +2821,7 @@ export async function ProductDetailView({
                                   case 'chains':
                                     return <BsShop {...iconProps} />;
                                   case 'banks':
+                                  case 'bank-branches':
                                     return <BsBank {...iconProps} />;
                                   default:
                                     return <BsPhone {...iconProps} />;
@@ -2834,12 +2905,12 @@ export async function ProductDetailView({
                                 </Badge>
                               )}
                             </div>
-                            {peerCostPerPoint > 0 && (
+                            {peerCostPerStar > 0 && (
                               <div className="text-muted small rate-tabular mt-1">
-                                {t('costPerPointUnit', {
-                                  cost: formatNumber(peerCostPerPoint, locale),
+                                {t('costPerStarUnit', {
+                                  cost: formatNumber(peerCostPerStar, locale),
                                 })}
-                                {costPerPointDelta < 0 && (
+                                {costPerStarDelta < 0 && (
                                   <span className="text-success fw-semibold ms-1">
                                     {t('betterValueTag')}
                                   </span>

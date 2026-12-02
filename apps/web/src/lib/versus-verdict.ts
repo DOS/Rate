@@ -2,7 +2,7 @@ import { toFormatLocale, type FormatLocale } from './locale-format';
 import {
   displayedScore5,
   formatExpertStarsText,
-  formatRatingValue,
+  formatStarsText,
 } from './rating-display';
 
 const EXPERT_SUFFIX_LABEL: Record<FormatLocale, string> = {
@@ -66,7 +66,7 @@ export function versusVerdictCopy(
       weightsLabel: input.weightsLabel,
     };
   }
-  const score = formatRatingValue(input.score, locale);
+  const score = formatStarsText(input.score, locale);
   if (input.tie) {
     return {
       key: 'versusAutoVerdictTie',
@@ -150,7 +150,7 @@ export function versusPersonaLeadCopy(
     result.tie || result.winner.slug === slugA ? result.finalA : result.finalB;
   if (!(lead > 0)) return null;
   const weights = labels[persona] ?? labels.custom;
-  const score = formatRatingValue(lead, locale);
+  const score = formatStarsText(lead, locale);
   return result.tie
     ? { key: 'versusPersonaTie', values: { weights, score } }
     : {

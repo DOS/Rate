@@ -129,7 +129,6 @@ import ContentText from '@/components/elementary/ContentText';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import {
-  formatDecimal,
   formatListingPrice,
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
@@ -140,6 +139,7 @@ import {
   formatExpertStarsText,
   formatRatingValue,
   formatScoreFixed,
+  formatStarsText,
   roundScore,
 } from '@/lib/rating-display';
 import {
@@ -343,7 +343,8 @@ export function formatLeaderboardShowdownDelta(
     scoreDigits
   );
   if (delta <= 0) return null;
-  return `Δ ${formatDecimal(delta, locale, scoreDigits)}`;
+  // No Greek letter: a Δ alone makes the page load the Inter Greek font.
+  return `+${formatStarsText(delta, locale, scoreDigits)}`;
 }
 
 export function sanitizeLeaderboardMarkdownCell(
@@ -1116,6 +1117,11 @@ function buildCategoryTabs(t: TranslateFn): ReadonlyArray<{
       slug: 'banks',
       icon: BsBank,
       label: t('tabBanks'),
+    },
+    {
+      slug: 'bank-branches',
+      icon: BsBank,
+      label: t('tabBankBranches'),
     },
   ];
 }
@@ -2642,7 +2648,7 @@ export default function LeaderboardExplorer({
                           <h3 className="h6 fw-bold mb-1 text-white">
                             <Link
                               href={entry.productHref}
-                              className="text-decoration-none text-white"
+                              className="text-decoration-none text-white rate-tap-link"
                             >
                               {entry.product.name}
                             </Link>
@@ -2986,7 +2992,7 @@ export default function LeaderboardExplorer({
                       <h4 className="h6 fw-bold text-dark mb-1">
                         <Link
                           href={entry.productHref}
-                          className="text-dark text-decoration-none"
+                          className="text-dark text-decoration-none rate-tap-link"
                         >
                           {entry.product.name}
                         </Link>

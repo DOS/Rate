@@ -56,7 +56,8 @@
       "real-estate-contractors": "Stavební firmy",
       "property-management": "Správa nemovitostí",
       "chains": "Řetězce",
-      "banks": "Banky"
+      "banks": "Banky",
+      "bank-branches": "Pobočky bank"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, součást ekosystému DOS. Porovnání parametrů, skutečná historie cen a recenze z mnoha obchodů.",
@@ -112,7 +113,8 @@
         "real-estate-contractors": "Stavební dodavatelé",
         "property-management": "Správa nemovitostí",
         "chains": "Řetězce a sítě",
-        "banks": "Banky"
+        "banks": "Banky",
+        "bank-branches": "Pobočky bank"
       },
       "bannerTitle": "Ověřte skutečnou cenu a filtrované recenze před nákupem",
       "bannerDesc": "Vložte odkaz na produkt nebo si nastavte cílovou cenu a vyhněte se uměle navýšeným slevám.",
@@ -231,13 +233,13 @@
     "swapDevicesTitle": "Prohodit pozice obou produktů",
     "swapAbBtn": "Prohodit A/B",
     "leading1v1Badge": "Vítěz 1v1",
-    "leadingDeltaNote": "(Náskok +{delta} b. v celkovém hodnocení)",
+    "leadingDeltaNote": "(Náskok {delta} v celkových hvězdičkách)",
     "labScorePending": "Experti: nedostupné",
     "price60dStable": "Cena stabilní",
     "radarRowTitle": "Cenový signál z 22 obchodů (pod mediánem, falešné slevy)",
     "md1v1Heading": "Verdikt souboje 1v1: {nameA} vs {nameB}",
     "mdLeadingDevice": "Vedoucí produkt",
-    "mdScoreDelta": "Rozdíl {delta} b.",
+    "mdScoreDelta": "Náskok {delta}",
     "mdAuditUrl": "Odkaz na porovnání",
     "mdColCriterion": "Kritérium",
     "mdColAdvantage": "Výhoda",
@@ -321,8 +323,8 @@
     "rowPriceRange": "Cenové rozpětí napříč zdroji",
     "rowMerchantCount": "Počet ověřených zdrojů cen a recenzí",
     "valSourcesCount": "{count, plural, one {# zdroj} few {# zdroje} other {# zdrojů}}",
-    "rowValuePerPoint": "Cena za bod (VND za 1,0 bodu na 10bodové škále)",
-    "valPerPoint": "{cost} ₫ / bod",
+    "rowValuePerPoint": "Cena za hvězdičku (VND za 1,0 hvězdičky)",
+    "valPerPoint": "{cost} ₫ / hvězdička",
     "rowDailyCost2y": "Přepočtené náklady na 24 měsíců (VND / den)",
     "valPerDay": "{cost} ₫ / den",
     "rowDisplaySize": "Úhlopříčka displeje",
@@ -394,7 +396,7 @@
     "popular1v1Eyebrow": "Populární souboje 1v1 ({category})",
     "popular1v1Heading": "Nejvyhledávanější přímé souboje v kategorii {category}",
     "viewLeaderboardCategoryBtn": "Zobrazit žebříček {category} →",
-    "scoreDeltaBadge": "Rozdíl {delta} b.",
+    "scoreDeltaBadge": "Rozdíl {delta}",
     "loadIntoMatrixBtn": "Přidat do tabulky",
     "go1v1Btn": "Souboj 1v1 →",
     "verdictBadge": "Verdikt porovnání ({category})",
@@ -489,7 +491,7 @@
     "officialRateScoreLabel": "Oficiální skóre Rate.vn",
     "yourCustomScoreLabel": "Vaše vlastní skóre",
     "officialScoreKeepNote": "Oficiální skóre Rate.vn zůstává beze změny vedle vašeho vlastního skóre.",
-    "customWinnerSummary": "Podle {preset}: vede {winner} ({score}, náskok +{delta})",
+    "customWinnerSummary": "Podle {preset}: vede {winner} ({score}, náskok {delta})",
     "customWinnerSingle": "Podle {preset}: vede {winner} ({score}/5)",
     "customWinnerTie": "Podle {preset}: vedoucí modely mají shodné skóre ({score})",
     "catRealEstateProjects": "Realitní projekty",
@@ -503,7 +505,9 @@
     "catChains": "Řetězce a sítě",
     "catChainsUnit": "řetězců",
     "catBanks": "Banky",
-    "catBanksUnit": "bank"
+    "catBanksUnit": "bank",
+    "catBankBranches": "Pobočky bank",
+    "catBankBranchesUnit": "poboček"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Hodnocení kritérií od recenzentů nebo expertů",
@@ -694,7 +698,9 @@
     "catChains": "Řetězce a sítě",
     "tabChains": "Řetězce",
     "catBanks": "Banky",
-    "tabBanks": "Banky"
+    "tabBanks": "Banky",
+    "catBankBranches": "Pobočky bank",
+    "tabBankBranches": "Pobočky bank"
   },
   "reviews": {
     "reviewsShowMore": "Zobrazit {count, plural, one {# další recenzi} few {# další recenze} other {# dalších recenzí}}",
@@ -1186,7 +1192,7 @@
     "metaDescription": "Najděte nejvýhodnější produkty a služby podle rozpočtu a způsobu využití, ověřené porovnáním cen napříč obchody a filtrem falešných slev na 22 tržištích.",
     "pageEyebrow": "Ověřené slevy",
     "pageTitle": "Nejvýhodnější nabídky bez falešných slev (22 obchodů)",
-    "pageSubtitle": "Řadí produkty podle poměru cena / skóre JReviews a úspor mezi oficiálními obchody. Podporuje export do Markdown, CSV a JSON.",
+    "pageSubtitle": "Řadí produkty podle ceně za hvězdičku JReviews a úspor mezi oficiálními obchody. Podporuje export do Markdown, CSV a JSON.",
     "leaderboardBtn": "Žebříček JReviews",
     "inspectBtn": "Ověřit odkaz na falešnou slevu",
     "catAll": "Všechny kategorie",
@@ -1260,7 +1266,7 @@
     "labNoScore": "Experti: N/A",
     "spreadSavingsBadge": "Úspora mezi platformami {amount} ₫",
     "spreadSavingsBadgeCurrency": "Úspora mezi platformami {amount}",
-    "costPerPointSub": "({cost} ₫ / bod JReviews)",
+    "costPerStarSub": "({cost} ₫ / hvězdička JReviews)",
     "audit10PlatformsLink": "Porovnat ceny ve 22 obchodech →",
     "radarBadgeGenuine": "🔥 Minimum napříč obchody (-{pct} %)",
     "radarBadgeBelowMedian": "✅ Pod mediánem (-{pct} %)",
@@ -1624,7 +1630,7 @@
     "comboCartBtn": "Sestavit kombinaci",
     "peerNoRating": "není",
     "cheaperByBadge": "O {amount} ₫ levnější",
-    "costPerPointUnit": "{cost} ₫ / 1,0 b.",
+    "costPerStarUnit": "{cost} ₫ / 1,0 hvězdičky",
     "betterValueTag": "(Výhodnější P/P)",
     "compare1v1Btn": "Porovnat 1:1",
     "detailsBtn": "Detail",
@@ -1697,7 +1703,7 @@
     "shareAuditCsvColBrand": "Značka",
     "shareAuditCsvColModelKey": "Model Key",
     "shareAuditCsvColUserScore": "Hodnocení uživatelů (/5,0)",
-    "shareAuditCsvColExpertScore": "Skóre expertů (/10)",
+    "shareAuditCsvColExpertScore": "Skóre expertů (hvězdičky, /5,0)",
     "shareAuditCsvColAuthenticReviews": "Skutečné recenze",
     "shareAuditCsvColMinPrice": "Nejnižší cena (VND)",
     "shareAuditCsvColOfferCount": "Počet ověřených nabídek",
@@ -1723,15 +1729,15 @@
     "valueCalcCsvColDailyCostVnd": "Denní náklady (VND)",
     "valueCalcEyebrow": "Hodnota a náklady na vlastnictví",
     "valueCalcHeading": "Poměr ceny a hodnoty: {name}",
-    "valueCalcSubtitle": "Přepočet nejnižší ověřené ceny ({price} ₫) na bod kvality ({score}) a čisté denní náklady vlastnictví.",
+    "valueCalcSubtitle": "Přepočet nejnižší ověřené ceny ({price} ₫) na hvězdičku ({score}) a čisté denní náklady vlastnictví.",
     "valueCalcNoScoreYet": "bez skóre",
     "valueCalcHorizonAria": "Doba používání",
     "valueCalcMonthsBtn": "{months} měs.",
     "valueCalcIncludeResaleOn": "Zahrnout odprodej (~{pct} %)",
     "valueCalcIncludeResaleOff": "Bez odprodeje (100% odpis)",
-    "valueCalcCardCostPerPointTitle": "Cena / 1,0 bodu JReviews",
+    "valueCalcCardCostPerPointTitle": "Cena / 1,0 hvězdičky JReviews",
     "valueCalcNotAvailable": "N/A",
-    "valueCalcCardCostPerPointSub": "Za 1,0 bodu kvality (nyní {score})",
+    "valueCalcCardCostPerPointSub": "Za 1,0 hvězdičku (nyní {score})",
     "valueCalcCardCostPerPointEmpty": "Nedostatek dat JReviews",
     "valueCalcCardDailyCostTitle": "Čisté denní náklady ({months}M)",
     "valueCalcPerDayUnit": "₫/den",
@@ -1929,7 +1935,7 @@
     "popularBattlesTitle": "Nejčastěji porovnávané vlajkové modely",
     "leaderboard5CatsBtn": "Žebříček",
     "compare10GroupsBtn": "Porovnat standardizované parametry",
-    "scoreDeltaLabel": "Rozdíl {delta} bodu",
+    "scoreDeltaLabel": "Rozdíl {delta}",
     "view1v1ScoreBtn": "Zobrazit souboj 1v1",
     "radarHomeBadge": "Cenové signály z 22 obchodů",
     "radarHomeAnalyzed": "Automatické porovnání {offers, plural, one {# nabídky} other {# nabídek}} od {merchants, plural, one {# prodejce} other {# prodejců}} napříč {clusters, plural, one {# produktovým klastrem} other {# produktovými klastry}}",
@@ -1986,7 +1992,8 @@
     "catDescRealEstateContractors": "Hodnocení stavebních firem podle konstrukce, harmonogramu, bezpečnosti a záruky",
     "catDescPropertyManagement": "Hodnocení správců budov podle bezpečnosti, transparentnosti fondu oprav a údržby",
     "catDescChains": "Hodnocení řetězců podle konzistence poboček, kvality, zákaznické péče a pokrytí",
-    "catDescBanks": "Hodnocení bank ve Vietnamu podle bezpečnosti, mobilní aplikace, poplatků a finančních produktů"
+    "catDescBanks": "Hodnocení bank ve Vietnamu podle bezpečnosti, mobilní aplikace, poplatků a finančních produktů",
+    "catDescBankBranches": "Hodnocení bankovních poboček podle kvality obsluhy, rychlosti, bankomatů 24/7 a lokality"
   },
   "developers": {
     "seoTitle": "Dokumentace REST API v1 pro vývojáře | Rate.vn",
@@ -2479,6 +2486,11 @@
         "titleCount": "Žebříček bank ({count, plural, one {# banka} few {# banky} other {# bank}}) | Rate.vn",
         "titleDefault": "Žebříček bank ve Vietnamu | Rate.vn",
         "description": "Srovnejte banky ve Vietnamu podle bezpečnosti, mobilní aplikace, transparentnosti poplatků, péče o klienty a karet nebo spoření na Rate.vn."
+      },
+      "bank-branches": {
+        "titleCount": "Recenze poboček bank ({count, plural, one {# pobočka} few {# pobočky} other {# poboček}}) | Rate.vn",
+        "titleDefault": "Recenze poboček a obchodních míst bank | Rate.vn",
+        "description": "Porovnejte pobočky bank podle kvality obsluhy, rychlosti vyřízení, bankomatů 24/7, lokality a transparentnosti na Rate.vn."
       }
     },
     "sortOptions": {
@@ -2897,6 +2909,13 @@
         "searchPlaceholder": "Hledat název banky (Vietcombank, Techcombank, MB, VPBank, Timo)...",
         "presets": {},
         "features": {}
+      },
+      "bank-branches": {
+        "title": "Pobočky a pobočková síť bank",
+        "subtitle": "Hodnocení kvality obsluhy, rychlosti vyřízení, bankomatů 24/7 a lokality poboček",
+        "searchPlaceholder": "Hledat pobočku, banku, okres nebo ulici...",
+        "presets": {},
+        "features": {}
       }
     },
     "page": {
@@ -3002,6 +3021,7 @@
       "rel_managed_by": "Správa nemovitostí",
       "rel_issued_by": "Vydavatel",
       "rel_part_of_chain": "Síť",
+      "rel_part_of_bank": "Banka",
       "rel_made_by": "Výrobce",
       "sectorHeader": "Odvětví",
       "allSectors": "Všechny řetězce",

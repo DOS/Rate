@@ -56,7 +56,8 @@
       "real-estate-contractors": "Contractors",
       "property-management": "Property management",
       "chains": "Chains",
-      "banks": "Banks"
+      "banks": "Banks",
+      "bank-branches": "Bank branches"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, part of the DOS ecosystem. Spec comparisons, real price history and reviews from many stores.",
@@ -112,7 +113,8 @@
         "real-estate-contractors": "Construction contractors",
         "property-management": "Property management",
         "chains": "Chain brands",
-        "banks": "Banks"
+        "banks": "Banks",
+        "bank-branches": "Bank branches & offices"
       },
       "bannerTitle": "Check the real price and filtered reviews before you buy",
       "bannerDesc": "Paste any Shopee, Lazada, or Tiki listing link or set a target price alert to avoid inflated fake sales.",
@@ -231,13 +233,13 @@
     "swapDevicesTitle": "Swap positions of the two products",
     "swapAbBtn": "Swap A/B",
     "leading1v1Badge": "1v1 Leader",
-    "leadingDeltaNote": "(+{delta} pts lead on overall stars)",
+    "leadingDeltaNote": "(leads by {delta} on overall stars)",
     "labScorePending": "Expert: pending",
     "price60dStable": "Price stable",
     "radarRowTitle": "22-store price signal (below-median deals, fake sales)",
     "md1v1Heading": "1v1 verdict: {nameA} vs {nameB}",
     "mdLeadingDevice": "Leading product",
-    "mdScoreDelta": "Delta {delta} pts",
+    "mdScoreDelta": "Ahead by {delta}",
     "mdAuditUrl": "Comparison link",
     "mdColCriterion": "Criterion",
     "mdColAdvantage": "Advantage",
@@ -321,8 +323,8 @@
     "rowPriceRange": "Price gap between stores",
     "rowMerchantCount": "Verified price and review sources",
     "valSourcesCount": "{count, plural, one {# source} other {# sources}}",
-    "rowValuePerPoint": "Price per point (VND per 1.0 point on a 10-point scale)",
-    "valPerPoint": "{cost} ₫ / pt",
+    "rowValuePerPoint": "Price per star (VND per 1.0 star)",
+    "valPerPoint": "{cost} ₫ / star",
     "rowDailyCost2y": "24-month ownership cost (VND / day)",
     "valPerDay": "{cost} ₫ / day",
     "rowDisplaySize": "Screen size",
@@ -394,7 +396,7 @@
     "popular1v1Eyebrow": "Featured 1v1 comparisons ({category})",
     "popular1v1Heading": "Most-searched head-to-head matchups in {category}",
     "viewLeaderboardCategoryBtn": "View {category} leaderboard →",
-    "scoreDeltaBadge": "Delta {delta} pts",
+    "scoreDeltaBadge": "Delta {delta}",
     "loadIntoMatrixBtn": "Add to comparison table",
     "go1v1Btn": "1v1 Battle →",
     "verdictBadge": "Head-to-head verdict ({category})",
@@ -489,7 +491,7 @@
     "officialRateScoreLabel": "Rate.vn score",
     "yourCustomScoreLabel": "Your custom score",
     "officialScoreKeepNote": "The official Rate.vn score stays unchanged beside your custom score.",
-    "customWinnerSummary": "Under {preset}: {winner} leads ({score}, +{delta} ahead)",
+    "customWinnerSummary": "Under {preset}: {winner} leads ({score}, {delta} ahead)",
     "customWinnerSingle": "Under {preset}: {winner} leads ({score}/5)",
     "customWinnerTie": "Under {preset}: leading models are tied ({score})",
     "catRealEstateProjects": "Real estate projects",
@@ -503,7 +505,9 @@
     "catChains": "Chain brands",
     "catChainsUnit": "chains",
     "catBanks": "Banks",
-    "catBanksUnit": "banks"
+    "catBanksUnit": "banks",
+    "catBankBranches": "Bank branches",
+    "catBankBranchesUnit": "branches"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Criterion scores from reviewers or experts",
@@ -694,7 +698,9 @@
     "catChains": "Chain brands",
     "tabChains": "Chains",
     "catBanks": "Banks",
-    "tabBanks": "Banks"
+    "tabBanks": "Banks",
+    "catBankBranches": "Bank branches",
+    "tabBankBranches": "Bank branches"
   },
   "reviews": {
     "reviewsShowMore": "Show {count, plural, one {# more review} other {# more reviews}}",
@@ -1186,7 +1192,7 @@
     "metaDescription": "Find the best-value products and services by budget and persona, cross-checked against store prices and fake-discount filters across 22 marketplaces.",
     "pageEyebrow": "Verified deal discovery",
     "pageTitle": "Best-value deals with fake sales filtered out (22 stores)",
-    "pageSubtitle": "Ranks products by Price-to-JReviews Score efficiency and cross-platform arbitrage savings across official stores. Supports Markdown, CSV, and JSON exports.",
+    "pageSubtitle": "Ranks products by price per JReviews star and cross-platform arbitrage savings across official stores. Supports Markdown, CSV, and JSON exports.",
     "leaderboardBtn": "JReviews Leaderboard",
     "inspectBtn": "Check a fake-discount link",
     "catAll": "All categories",
@@ -1260,7 +1266,7 @@
     "labNoScore": "Expert: N/A",
     "spreadSavingsBadge": "Cross-platform savings {amount} ₫",
     "spreadSavingsBadgeCurrency": "Cross-platform savings {amount}",
-    "costPerPointSub": "({cost} ₫ / JReviews pt)",
+    "costPerStarSub": "({cost} ₫ / JReviews star)",
     "audit10PlatformsLink": "Compare prices across 22 stores →",
     "radarBadgeGenuine": "🔥 Cross-platform low (-{pct}%)",
     "radarBadgeBelowMedian": "✅ Below median (-{pct}%)",
@@ -1624,7 +1630,7 @@
     "comboCartBtn": "Build combo cart",
     "peerNoRating": "N/A",
     "cheaperByBadge": "{amount} ₫ cheaper",
-    "costPerPointUnit": "{cost} ₫ / 1.0 pt",
+    "costPerStarUnit": "{cost} ₫ / 1.0 star",
     "betterValueTag": "(Better P/P value)",
     "compare1v1Btn": "Compare side by side",
     "detailsBtn": "Details",
@@ -1697,7 +1703,7 @@
     "shareAuditCsvColBrand": "Brand",
     "shareAuditCsvColModelKey": "Model ID",
     "shareAuditCsvColUserScore": "User score (/5.0)",
-    "shareAuditCsvColExpertScore": "Expert score (/10)",
+    "shareAuditCsvColExpertScore": "Expert score (stars, /5.0)",
     "shareAuditCsvColAuthenticReviews": "Genuine reviews",
     "shareAuditCsvColMinPrice": "Lowest price (VND)",
     "shareAuditCsvColOfferCount": "Checked offer count",
@@ -1723,15 +1729,15 @@
     "valueCalcCsvColDailyCostVnd": "Daily cost (VND)",
     "valueCalcEyebrow": "Value and cost of ownership",
     "valueCalcHeading": "Value for money: {name}",
-    "valueCalcSubtitle": "Converts the lowest checked price ({price} ₫) per quality point ({score}) and net daily ownership cost.",
+    "valueCalcSubtitle": "Converts the lowest checked price ({price} ₫) per star ({score}) and net daily ownership cost.",
     "valueCalcNoScoreYet": "unrated",
     "valueCalcHorizonAria": "Ownership horizon",
     "valueCalcMonthsBtn": "{months} mos",
     "valueCalcIncludeResaleOn": "Include trade-in resale (~{pct}%)",
     "valueCalcIncludeResaleOff": "Exclude resale (100% depreciation)",
-    "valueCalcCardCostPerPointTitle": "Cost / 1.0 JReviews Point",
+    "valueCalcCardCostPerPointTitle": "Cost / 1.0 JReviews star",
     "valueCalcNotAvailable": "N/A",
-    "valueCalcCardCostPerPointSub": "Per 1.0 quality point (now {score})",
+    "valueCalcCardCostPerPointSub": "Per 1.0 star (now {score})",
     "valueCalcCardCostPerPointEmpty": "Insufficient JReviews score data",
     "valueCalcCardDailyCostTitle": "Net daily cost ({months}M)",
     "valueCalcPerDayUnit": "₫/day",
@@ -1929,7 +1935,7 @@
     "popularBattlesTitle": "Most compared flagships right now",
     "leaderboard5CatsBtn": "Leaderboard",
     "compare10GroupsBtn": "Compare standardized specs",
-    "scoreDeltaLabel": "{delta} pts apart",
+    "scoreDeltaLabel": "{delta} apart",
     "view1v1ScoreBtn": "See the 1v1 breakdown",
     "radarHomeBadge": "Price signals across 22 stores",
     "radarHomeAnalyzed": "Automatically cross-checking {offers, plural, one {# listing} other {# listings}} from {merchants, plural, one {# merchant} other {# merchants}} across {clusters, plural, one {# product cluster} other {# product clusters}}",
@@ -1986,7 +1992,8 @@
     "catDescRealEstateContractors": "Evaluate construction contractors by structural quality, schedule, safety, and warranty",
     "catDescPropertyManagement": "Review property managers by security, financial transparency, and maintenance quality",
     "catDescChains": "Compare chain brands by branch consistency, core quality, customer care, and coverage",
-    "catDescBanks": "Compare banks in Vietnam by safety, digital banking app, fee transparency, and issued products"
+    "catDescBanks": "Compare banks in Vietnam by safety, digital banking app, fee transparency, and issued products",
+    "catDescBankBranches": "Compare bank branches and transaction offices by service quality, queue speed, 24/7 ATM/CDM, and location"
   },
   "developers": {
     "seoTitle": "REST API v1 docs for developers | Rate.vn",
@@ -2479,6 +2486,11 @@
         "titleCount": "Bank rankings ({count, plural, one {# bank} other {# banks}}) | Rate.vn",
         "titleDefault": "Bank rankings in Vietnam | Rate.vn",
         "description": "Compare banks in Vietnam by financial safety, mobile app experience, transparent fees, customer care, and credit cards or savings products on Rate.vn."
+      },
+      "bank-branches": {
+        "titleCount": "Bank branch & office reviews ({count, plural, one {# branch} other {# branches}}) | Rate.vn",
+        "titleDefault": "Bank branch & transaction office reviews | Rate.vn",
+        "description": "Compare bank branches and transaction offices by service quality, queue speed, 24/7 ATM/CDM convenience, location, and transparency on Rate.vn."
       }
     },
     "sortOptions": {
@@ -2897,6 +2909,13 @@
         "searchPlaceholder": "Search bank name (Vietcombank, Techcombank, MB, VPBank, Timo)...",
         "presets": {},
         "features": {}
+      },
+      "bank-branches": {
+        "title": "Bank branches & offices",
+        "subtitle": "Compare service quality, counter speed, 24/7 ATM/CDM facilities, and branch location",
+        "searchPlaceholder": "Search branch, transaction office, bank name, district...",
+        "presets": {},
+        "features": {}
       }
     },
     "page": {
@@ -3002,6 +3021,7 @@
       "rel_managed_by": "Property management",
       "rel_issued_by": "Issuer",
       "rel_part_of_chain": "Chain",
+      "rel_part_of_bank": "Bank",
       "rel_made_by": "Manufacturer",
       "sectorHeader": "Business sector",
       "allSectors": "All chains",

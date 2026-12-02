@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { pageOpenGraph } from '@/lib/seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { getCachedCategoryDirectoryFacets } from '@/server/rate';
 import {
@@ -35,6 +36,7 @@ export async function generateMetadata({
     alternates: {
       canonical: canonicalUrl,
     },
+    openGraph: pageOpenGraph(locale, canonicalUrl),
   };
 }
 

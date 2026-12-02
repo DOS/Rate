@@ -70,6 +70,7 @@ const CATEGORY_LINK_IDS = new Set([
   'property-management',
   'chains',
   'banks',
+  'bank-branches',
 ]);
 const EXTRA_NAV_CATEGORY_SLUGS = [
   'tvs',
@@ -100,6 +101,7 @@ const EXTRA_NAV_CATEGORY_SLUGS = [
   'property-management',
   'chains',
   'banks',
+  'bank-branches',
 ] as const;
 // Already reachable from the logo and the price-alert button on desktop.
 const DESKTOP_HIDDEN_LINK_IDS = new Set(['home', 'watchlist']);
