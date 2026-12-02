@@ -149,6 +149,23 @@ describe('extractHardwareCustomFields (DOS/Rate#2268)', () => {
           response_time_ms: 0.5,
         },
       ],
+      [
+        'Màn hình Dell U2723QE 27 inch 4K IPS USB-C (PD) 90W',
+        {
+          size_inch: 27,
+          panel_type: 'IPS',
+          resolution: '4K',
+          usb_c_pd_w: 90,
+        },
+      ],
+      [
+        'Màn hình AC 100-240V 50/60Hz 120Hz 27 inch IPS',
+        {
+          size_inch: 27,
+          panel_type: 'IPS',
+          refresh_rate_hz: 120,
+        },
+      ],
     ];
 
     for (const [title, expected] of cases) {
@@ -314,6 +331,31 @@ describe('extractHardwareCustomFields (DOS/Rate#2268)', () => {
           ibis: false,
         },
       ],
+      [
+        'Sony A7C II non-IBIS body',
+        {
+          ibis: false,
+        },
+      ],
+      [
+        'Sony A7C II non IBIS body',
+        {
+          ibis: false,
+        },
+      ],
+      [
+        'Máy ảnh Canon EOS M50 Mark II Mirrorless EF-M 15-45mm',
+        {
+          camera_type: 'mirrorless',
+          lens_mount: 'EF-M',
+        },
+      ],
+      [
+        'Canon EOS 90D Kit EF-S 18-135mm',
+        {
+          lens_mount: 'EF',
+        },
+      ],
     ];
 
     for (const [title, expected] of cases) {
@@ -353,6 +395,10 @@ describe('extractHardwareCustomFields (DOS/Rate#2268)', () => {
       ),
       {}
     );
+    assert.deepEqual(extractHardwareCustomFields('monitors', 'Man hinh cong nghiep 27 inch'), {
+      size_inch: 27,
+    });
+    assert.deepEqual(extractHardwareCustomFields('monitors', 'Màn hình AC 100-240V 50/60Hz'), {});
     assert.deepEqual(
       extractHardwareCustomFields(
         'monitors',

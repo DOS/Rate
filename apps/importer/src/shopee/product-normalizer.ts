@@ -4126,7 +4126,11 @@ function extractMonitorScreenSizeFromOwnTitle(ownTitle: string): number | null {
 }
 
 function extractMonitorRefreshRateHz(ownTitle: string): number | undefined {
-  for (const match of ownTitle.matchAll(/(?<![\p{L}\d])(\d{2,4})\s{0,2}hz(?![\p{L}\d])/giu)) {
+  const withoutAcMains = ownTitle.replace(
+    /(?<![\p{L}\d])50\s{0,2}[/-]\s{0,2}60\s{0,2}hz(?![\p{L}\d])/giu,
+    ' '
+  );
+  for (const match of withoutAcMains.matchAll(/(?<![\p{L}\d])(\d{2,4})\s{0,2}hz(?![\p{L}\d])/giu)) {
     const hz = Number.parseInt(match[1]!, 10);
     if (Number.isFinite(hz) && hz >= 60 && hz <= 1000) {
       return hz;
@@ -5766,16 +5770,16 @@ const MONITOR_RESPONSE_TIME_RE =
 const MONITOR_CURVED_RADIUS_RE =
   /(?<![\p{L}\d])(?:800|1000|1200|1500|1800|1900|2300|3000|3800)r(?![\p{L}\d])/iu;
 const MONITOR_CURVED_EXPLICIT_RE =
-  /(?<![\p{L}\d])(?:curved|m[aà]n\s{1,2}(?:h[iì]nh\s{1,2})?(?:gaming\s{1,2})?cong|thi[eế]t\s{1,2}k[eế]\s{1,2}cong|[đd][oộ]\s{1,2}cong|si[eê]u\s{1,2}cong)(?!\s{1,2}(?:ngh[eệ]|su[aấ]t|th[aá]i|ty|k[eế]t|usb|hdmi|dp|displayport|s[aạ]c|ngu[oồ]n))(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d])(?:curved|m[aà]n\s{1,2}(?:h[iì]nh\s{1,2})?(?:gaming\s{1,2})?cong|thi[eế]t\s{1,2}k[eế]\s{1,2}cong|[đd][oộ]\s{1,2}cong|si[eê]u\s{1,2}cong)(?!\s{1,2}(?:ngh[eệ]|nghi[eệ]p|su[aấ]t|th[aá]i|ty|k[eế]t|usb|hdmi|dp|displayport|s[aạ]c|ngu[oồ]n))(?![\p{L}\d])/iu;
 const MONITOR_CURVED_STANDALONE_RE = /(?<![\p{L}\d])cong(?![\p{L}\d])/giu;
 const MONITOR_CURVED_FALSE_PREFIX_RE =
   /(?:c[oổ]ng|gia|th[aà]nh|ph[aâ]n|thi|t[aấ]n|t[oổ]ng|ch[oố]ng)\s{0,2}$/iu;
 const MONITOR_CURVED_FALSE_TRAILING_RE =
-  /^\s{0,2}(?:ngh[eệ]|su[aấ]t|th[aá]i|ty|t[aá]c|c[uụ]|b[oố]|khai|ch[uứ]c|k[eế]t|usb|hdmi|dp|displayport|type|s[aạ]c|ngu[oồ]n|v[aà]o|ra|[aâ]m|lan|audio|m[aạ]ng)(?![\p{L}\d])/iu;
+  /^\s{0,2}(?:ngh[eệ]|nghi[eệ]p|su[aấ]t|th[aá]i|ty|t[aá]c|c[uụ]|b[oố]|khai|ch[uứ]c|k[eế]t|usb|hdmi|dp|displayport|type|s[aạ]c|ngu[oồ]n|v[aà]o|ra|[aâ]m|lan|audio|m[aạ]ng)(?![\p{L}\d])/iu;
 const MONITOR_FLAT_RE =
   /(?<![\p{L}\d])(?:m[aà]n\s{1,2}(?:h[iì]nh\s{1,2})?(?:gaming\s{1,2})?ph[aẳ]ng|thi[eế]t\s{1,2}k[eế]\s{1,2}ph[aẳ]ng|flat[\s-]{1,2}(?:screen|monitor|panel|display))(?![\p{L}\d])/iu;
 const MONITOR_USB_C_PD_PREFIX_RE =
-  /(?<![\p{L}\d])(?:(?:usb[\s-]{0,2})?type[\s-]{0,2}c(?:\s{0,2}(?:\(\s{0,2})?(?:pd|power\s{1,2}delivery|s[aạ]c(?:\s{1,2}ng[uư][oợ]c)?))?|usb[\s-]{0,2}c(?:\s{0,2}(?:\(\s{0,2})?(?:pd|power\s{1,2}delivery|s[aạ]c(?:\s{1,2}ng[uư][oợ]c)?))?|power\s{1,2}delivery|pd|s[aạ]c\s{1,2}ng[uư][oợ]c(?:\s{1,2}(?:usb[\s-]{0,2})?type[\s-]{0,2}c|\s{1,2}usb[\s-]{0,2}c)?)\s{0,2}[:=-]?\s{0,2}(\d{2,3})\s{0,2}w(?![\p{L}\d])/giu;
+  /(?<![\p{L}\d])(?:(?:usb[\s-]{0,2})?type[\s-]{0,2}c(?:\s{0,2}(?:\(\s{0,2})?(?:pd|power\s{1,2}delivery|s[aạ]c(?:\s{1,2}ng[uư][oợ]c)?)\s{0,2}\)?)?|usb[\s-]{0,2}c(?:\s{0,2}(?:\(\s{0,2})?(?:pd|power\s{1,2}delivery|s[aạ]c(?:\s{1,2}ng[uư][oợ]c)?)\s{0,2}\)?)?|power\s{1,2}delivery|pd|s[aạ]c\s{1,2}ng[uư][oợ]c(?:\s{1,2}(?:usb[\s-]{0,2})?type[\s-]{0,2}c|\s{1,2}usb[\s-]{0,2}c)?)\s{0,2}[:=-]?\s{0,2}(\d{2,3})\s{0,2}w(?![\p{L}\d])/giu;
 const MONITOR_USB_C_PD_POSTFIX_RE =
   /(?<![\p{L}\d])(\d{2,3})\s{0,2}w\s{0,2}(?:usb[\s-]{0,2}(?:type[\s-]{0,2})?c(?:\s{0,2}pd)?|type[\s-]{0,2}c(?:\s{0,2}pd)?|pd|power\s{1,2}delivery)(?![\p{L}\d])/giu;
 
@@ -5951,7 +5955,11 @@ const CAMERA_LENS_MOUNT_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   ],
   [/(?<![\p{L}\d])(?:ng[aà]m\s{1,2}l|l[\s-]{1,2}mount)(?![\p{L}\d])/iu, 'L-mount'],
   [
-    /(?<![\p{L}\d])(?:ng[aà]m\s{1,2}(?:canon\s{1,2})?ef(?:-?[sm])?|ef(?:-?[sm])?[\s-]{1,2}mount|(?:(?:kit|lens|[oố]ng\s{1,2}k[ií]nh)\s{1,2})?ef(?:-?[sm])?\s{1,2}\d{1,3}(?:-\d{1,3})?\s{0,2}mm)(?![\p{L}\d])/iu,
+    /(?<![\p{L}\d])(?:ng[aà]m\s{1,2}(?:canon\s{1,2})?ef-?m|ef-?m[\s-]{1,2}mount|(?:(?:kit|lens|[oố]ng\s{1,2}k[ií]nh)\s{1,2})?ef-?m\s{1,2}\d{1,3}(?:-\d{1,3})?\s{0,2}mm)(?![\p{L}\d])/iu,
+    'EF-M',
+  ],
+  [
+    /(?<![\p{L}\d])(?:ng[aà]m\s{1,2}(?:canon\s{1,2})?ef(?:-?s)?|ef(?:-?s)?[\s-]{1,2}mount|(?:(?:kit|lens|[oố]ng\s{1,2}k[ií]nh)\s{1,2})?ef(?:-?s)?\s{1,2}\d{1,3}(?:-\d{1,3})?\s{0,2}mm)(?![\p{L}\d])/iu,
     'EF',
   ],
   [/(?<![\p{L}\d])(?:ng[aà]m\s{1,2}g|g[\s-]{1,2}mount)(?![\p{L}\d])/iu, 'G-mount'],
@@ -5976,7 +5984,7 @@ const CAMERA_VIDEO_RES_RANKS: Readonly<Record<string, number>> = {
 const CAMERA_IBIS_PHRASE =
   /(?:ibis|in[\s-]{0,2}body\s{1,2}(?:image\s{1,2})?stabilization|5[\s-]{0,2}axis\s{1,2}(?:in[\s-]{0,2}body\s{1,2})?(?:image\s{1,2})?stabilization|ch[oố]ng\s{1,2}rung\s{1,2}(?:(?:trong\s{1,2})?th[aâ]n\s{1,2}m[aá]y|5\s{1,2}tr[uụ]c|c[aả]m\s{1,2}bi[eế]n))/iu;
 const CAMERA_IBIS_NEGATED_RE = new RegExp(
-  `(?<![\\p{L}\\d])(?:no|without|non[\\s-]{0,2}|kh[oô]ng(?:\\s{1,2}(?:c[oó]|trang\\s{1,2}b[iị]))?)\\s{1,2}${CAMERA_IBIS_PHRASE.source}(?![\\p{L}\\d])`,
+  `(?<![\\p{L}\\d])(?:(?:no|without|kh[oô]ng(?:\\s{1,2}(?:c[oó]|trang\\s{1,2}b[iị]))?)\\s{1,2}|non(?:\\s{1,2}|-\\s{0,1}))${CAMERA_IBIS_PHRASE.source}(?![\\p{L}\\d])`,
   'iu'
 );
 const CAMERA_IBIS_POSITIVE_RE = new RegExp(
