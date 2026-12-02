@@ -637,12 +637,59 @@ async function main() {
   );
   assert.equal(await api.getItemByPreviousSlug('../etc'), null);
   assert.equal(await api.getItemByPreviousSlug('apple-iphone-16'), null);
-  const movedPlan = flag.planMovedItemRoute({
-    item: item,
-    requestedSlug: 'apple-iphone-16',
-    categoryBasePath: '/smartphones',
-  });
-  assert.deepEqual(movedPlan, { kind: 'not_found' }, 'never a loop to itself');
+
+  // The same lookup serves every caller of the catalogue resolution (DOS/Rate#2290): an old
+  // slug resolves to the current Item, whose slug differs from the one asked for.
+  const moved = await api.resolveCatalogSlug('apple-iphone-15');
+  assert.equal(moved?.kind, 'item');
+  assert.equal(moved?.item?.slug, 'apple-iphone-16');
+  assert.equal(await api.resolveCatalogSlug('never-existed'), null);
+  // A live slug resolves as before, and an Item is never moved onto itself.
+  const live = await api.resolveCatalogSlug('apple-iphone-16');
+  assert.equal(live?.kind === 'item' && live.item.slug, 'apple-iphone-16');
+  // Route plan: an Item asked for by an old slug is a redirect, never a render.
+  assert.deepEqual(
+    flag.planItemRoute({
+      resolution: moved,
+      requestedSlug: 'apple-iphone-15',
+      requestedVariant: null,
+      categoryBasePath: '/smartphones',
+      variants: [],
+      itemCategoryPath: null,
+    }),
+    { kind: 'redirect', to: '/smartphones/apple-iphone-16' }
+  );
+  // Compare: an old slug in the basket compares the current Item.
+  const itemCompare = await import('../item-compare');
+  assert.deepEqual(
+    await itemCompare.resolveCompareSlugs(['apple-iphone-15']),
+    await itemCompare.resolveCompareSlugs(['apple-iphone-16']),
+    'a previous slug compares the Item it moved to'
+  );
+  assert.ok(
+    ((await itemCompare.resolveCompareSlugs(['apple-iphone-15'])) ?? [])
+      .length > 0
+  );
+  // Versus: a pair with an old slug redirects to the current pair (one URL per pair).
+  const versus = await itemCompare.resolveVersusPlan(
+    'apple-iphone-15',
+    'legacy-non-colon-phone'
+  );
+  assert.equal(versus?.kind, 'redirect');
+  assert.equal(
+    versus?.kind === 'redirect' && versus.to,
+    '/compare/apple-iphone-16-vs-legacy-non-colon-phone'
+  );
+  const current = await itemCompare.resolveVersusPlan(
+    'apple-iphone-16',
+    'legacy-non-colon-phone'
+  );
+  assert.equal(current?.kind, 'render', 'the current pair renders');
+  // The API's Item context answers with the current Item.
+  const { resolveApiItemContext } = await import('../item-api');
+  const apiContext = await resolveApiItemContext('apple-iphone-15');
+  assert.equal(apiContext?.item.slug, 'apple-iphone-16');
+  assert.equal(await resolveApiItemContext('never-existed'), null);
 
   // The unknown-size group carries its listings' history verdicts (#1281).
   const { loadItemPageContext } = await import('../item-page');

@@ -6277,6 +6277,19 @@ export async function getItemOffers(
 export async function resolveCatalogSlug(
   slug: string
 ): Promise<CatalogSlugResolution | null> {
+  const direct = await resolveCurrentCatalogSlug(slug);
+  if (direct) return direct;
+  // No row carries this slug any more: it may be an Item's slug from before a
+  // re-key, which `metadata.previous_slugs` keeps (DOS/Rate#2279). It resolves
+  // to the current Item, whose `slug` differs from the one asked for: the page
+  // and versus routes redirect to it, the APIs answer with it (DOS/Rate#2290).
+  const moved = await getItemByPreviousSlug(slug);
+  return moved ? { kind: 'item', item: moved, variant: null } : null;
+}
+
+async function resolveCurrentCatalogSlug(
+  slug: string
+): Promise<CatalogSlugResolution | null> {
   const clean =
     typeof slug === 'string' ? slug.replace(/\p{Cc}+/gu, '').trim() : '';
   if (!isSafeCatalogSlug(clean)) return null;
