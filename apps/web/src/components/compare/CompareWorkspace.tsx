@@ -74,7 +74,6 @@ import {
   buildPopular1v1BattlesForCategory,
   getMasterProductCategorySlug,
   getMasterProductHref,
-  isCategoryVisibleInDirectory,
   isOrganizationCategorySlug,
   isPlaceCategorySlug,
   isServiceCategorySlug,
@@ -110,6 +109,7 @@ import {
   MAX_COMPARE_ITEMS,
   setCompareTray,
 } from './compare-tray';
+import { buildCompareCategoryChips } from './category-chips';
 import {
   computeWatchlistTargetPrice,
   upsertWatchlistItem,
@@ -3631,6 +3631,19 @@ export default function CompareWorkspace({
     t('customWeightsActive')
   );
 
+  // Every comparable category gets a chip; the count is the basket's items in
+  // it (0 when empty), not the catalog size (DOS/Rate#2203).
+  const categoryChips = useMemo(
+    () =>
+      buildCompareCategoryChips(
+        categoryTabs,
+        products,
+        (p) => getMasterProductCategorySlug(p),
+        activeCategory
+      ),
+    [categoryTabs, products, activeCategory]
+  );
+
   const watchableProducts = useMemo(
     () => products.filter((p) => !isCompareOrganizationEntity(p)),
     [products]
@@ -3655,36 +3668,20 @@ export default function CompareWorkspace({
             role="group"
             aria-label={t('categoryTabsAria')}
           >
-            {categoryTabs
-              .filter((tab) => {
-                const tabCount = dedupedCatalogCandidates.filter(
-                  (c) => getMasterProductCategorySlug(c) === tab.slug
-                ).length;
-                return isCategoryVisibleInDirectory(
-                  tab.slug,
-                  tabCount,
-                  activeCategory
-                );
-              })
-              .map((tab) => {
-                const isActive = tab.slug === activeCategory;
-                const count = dedupedCatalogCandidates.filter(
-                  (c) => getMasterProductCategorySlug(c) === tab.slug
-                ).length;
-                return (
-                  <Button
-                    key={tab.slug}
-                    type="button"
-                    variant={isActive ? 'secondary' : 'outline'}
-                    size="sm"
-                    wrap
-                    aria-pressed={isActive}
-                    onClick={() => handleSwitchCategoryTab(tab.slug)}
-                  >
-                    {tab.label} <span className="rate-tabular">({count})</span>
-                  </Button>
-                );
-              })}
+            {categoryChips.map((chip) => (
+              <Button
+                key={chip.slug}
+                type="button"
+                variant={chip.isActive ? 'secondary' : 'outline'}
+                size="sm"
+                wrap
+                aria-pressed={chip.isActive}
+                onClick={() => handleSwitchCategoryTab(chip.slug)}
+              >
+                {chip.label}{' '}
+                <span className="rate-tabular">({chip.count})</span>
+              </Button>
+            ))}
           </div>
         </div>
       </Card>
