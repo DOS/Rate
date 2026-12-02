@@ -1528,7 +1528,7 @@ function buildBaseRateOpenApiSpec(
             ),
             '404': errorResponse('Master product not found.'),
             '422': errorResponse(
-              'An Item slug with several sizes (`code: "SIZE_REQUIRED"`), or an account without a confirmed email (`code: "EMAIL_NOT_VERIFIED"`).'
+              'An Item slug with several sizes (`code: "SIZE_REQUIRED"`), an account without a confirmed email (`code: "EMAIL_NOT_VERIFIED"`), or a non-retail place/organization entity (`code: "NON_RETAIL_ENTITY"`).'
             ),
             '429': errorResponse(
               'More than 100 active alerts (`code: "RATE_LIMITED"`).'

@@ -15,6 +15,7 @@ process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
 
 type Row = Record<string, unknown> & { slug: string };
 let masterRows: Row[] = [];
+let merchantOffersFetches = 0;
 
 const jsonResponse = (status: number, json: unknown) =>
   new Response(JSON.stringify(json), {
@@ -30,6 +31,12 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
         ? input.href
         : input.url;
   const parsed = new URL(url);
+  if (
+    parsed.pathname === '/rest/v1/v_products_with_merchant_trust' ||
+    parsed.pathname === '/rest/v1/products'
+  ) {
+    merchantOffersFetches += 1;
+  }
   if (parsed.pathname === '/rest/v1/master_products') {
     const slugFilter = parsed.searchParams.get('slug');
     const wanted = slugFilter?.startsWith('eq.')
@@ -898,6 +905,81 @@ async function main() {
     2,
     'personaResult.winner only in the CSV lead row and the JSON export'
   );
+
+  // Non-retail place & organization pairs must skip merchant_offers queries (#2191).
+  {
+    const nonPhoneEntity = (
+      slug: string,
+      categorySlug: string,
+      entityType: 'place' | 'organization',
+      rating: number,
+      criteriaScores: Record<string, { score: number; writers: number }>
+    ): Row => ({
+      ...phone(slug, rating, {}, 8_000_000),
+      entity_type: entityType,
+      metadata: { category_slug: categorySlug },
+      expert_criteria_scores: {},
+      criteria_scores: criteriaScores,
+    });
+    const placeA = nonPhoneEntity('place-a', 'restaurants', 'place', 4.6, {
+      food_quality: { score: 4.8, writers: 6 },
+      service: { score: 4.5, writers: 6 },
+    });
+    const placeB = nonPhoneEntity('place-b', 'restaurants', 'place', 4.4, {
+      food_quality: { score: 4.4, writers: 6 },
+      service: { score: 4.6, writers: 6 },
+    });
+    const orgA = nonPhoneEntity(
+      'org-a',
+      'real-estate-developers',
+      'organization',
+      4.6,
+      { legal_track_record: { score: 4.8, writers: 8 } }
+    );
+    const orgB = nonPhoneEntity(
+      'org-b',
+      'real-estate-developers',
+      'organization',
+      4.5,
+      { legal_track_record: { score: 4.5, writers: 8 } }
+    );
+    const retailA = phone('retail-a', 4.7, ALL8, 12_000_000);
+    const retailB = phone('retail-b', 4.5, ALL8, 11_000_000);
+    masterRows = [placeA, placeB, orgA, orgB, retailA, retailB];
+
+    for (const pair of ['place-a-vs-place-b', 'org-a-vs-org-b']) {
+      merchantOffersFetches = 0;
+      const res = await GET(
+        new NextRequest(`http://localhost/api/v1/rate/versus?pair=${pair}`)
+      );
+      assert.equal(res.status, 200, pair);
+      const body = (await res.json()) as {
+        ok: boolean;
+        product_a: { radar_signal: { verdict: unknown } };
+        product_b: { radar_signal: { verdict: unknown } };
+      };
+      assert.equal(body.ok, true);
+      assert.equal(body.product_a.radar_signal.verdict, 'none');
+      assert.equal(body.product_b.radar_signal.verdict, 'none');
+      assert.equal(
+        merchantOffersFetches,
+        0,
+        `GET /api/v1/rate/versus (${pair}) must skip merchant_offers query (#2191)`
+      );
+    }
+
+    merchantOffersFetches = 0;
+    const retailRes = await GET(
+      new NextRequest(
+        'http://localhost/api/v1/rate/versus?pair=retail-a-vs-retail-b'
+      )
+    );
+    assert.equal(retailRes.status, 200);
+    assert.ok(
+      merchantOffersFetches > 0,
+      'GET /api/v1/rate/versus for retail pair must query merchant_offers (#2191)'
+    );
+  }
 
   console.log('versus-parity: page and API agree on every case');
 }

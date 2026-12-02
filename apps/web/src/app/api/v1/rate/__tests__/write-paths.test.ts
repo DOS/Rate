@@ -4087,6 +4087,428 @@ async function testEditAndDeleteCommunityReview() {
   );
 }
 
+async function testNonRetailSkipOffersAndWatchlistGuard() {
+  const { NextRequest } = await import('next/server');
+  const { GET: getWatchlist, POST: postWatchlist } =
+    await import('../watchlist/route');
+  const { GET: getProduct } = await import('../products/[slug]/route');
+  const { GET: getLeaderboard } = await import('../leaderboard/route');
+  const { GET: getCompare } = await import('../compare/route');
+  const { getCrossPlatformDealRadar } = await import('@/server/rate/deals');
+
+  const ORG_CAT_ID = '77777777-8888-4777-8666-219100000001';
+  const PLACE_CAT_ID = '77777777-8888-4777-8666-219100000002';
+  const ORG_A_ID = '99999999-8888-4777-8666-219100000011';
+  const ORG_B_ID = '99999999-8888-4777-8666-219100000012';
+  const PLACE_A_ID = '99999999-8888-4777-8666-219100000021';
+  const PLACE_B_ID = '99999999-8888-4777-8666-219100000022';
+
+  const makeRow = (
+    id: string,
+    slug: string,
+    categoryId: string,
+    categorySlug: string,
+    entityType: 'product' | 'place' | 'organization',
+    minPrice = 0
+  ) => ({
+    id,
+    category_id: categoryId,
+    slug,
+    name: slug,
+    brand: 'Brand',
+    model: slug,
+    entity_type: entityType,
+    status: 'published',
+    rating_score: 4.5,
+    user_rating_weighted: 4.5,
+    average_rating: 4.5,
+    expert_rating: 8.6,
+    total_reviews: 24,
+    authentic_review_count: 20,
+    min_price: minPrice,
+    max_price: minPrice,
+    merchant_count: minPrice > 0 ? 2 : 0,
+    metadata: { category_slug: categorySlug },
+    specifications: { category_slug: categorySlug },
+    key_specs: {},
+    thumbnail: null,
+    images: [],
+  });
+
+  const orgA = makeRow(
+    ORG_A_ID,
+    'vinhomes-org-2191',
+    ORG_CAT_ID,
+    'real-estate-developers',
+    'organization'
+  );
+  const orgB = makeRow(
+    ORG_B_ID,
+    'masterise-org-2191',
+    ORG_CAT_ID,
+    'real-estate-developers',
+    'organization'
+  );
+  const placeA = makeRow(
+    PLACE_A_ID,
+    'pho-thin-2191',
+    PLACE_CAT_ID,
+    'restaurants',
+    'place',
+    65_000
+  );
+  const placeB = makeRow(
+    PLACE_B_ID,
+    'bun-cha-2191',
+    PLACE_CAT_ID,
+    'restaurants',
+    'place',
+    55_000
+  );
+  const retailPhone = makeRow(
+    MASTER_ID,
+    'apple-iphone-16-128gb',
+    PHONES_CATEGORY_ID,
+    'smartphones',
+    'product',
+    20_000_000
+  );
+
+  const allMasters = [orgA, orgB, placeA, placeB, retailPhone];
+  const allCats = [
+    { id: PHONES_CATEGORY_ID, slug: 'smartphones' },
+    { id: ORG_CAT_ID, slug: 'real-estate-developers' },
+    { id: PLACE_CAT_ID, slug: 'restaurants' },
+  ];
+
+  const prevFetch = globalThis.fetch;
+  const recorded: Array<{ pathname: string; search: string; body?: unknown }> =
+    [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const rawUrl =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+    const parsed = new URL(rawUrl);
+    const headers: Record<string, string> = {};
+    new Headers(init?.headers).forEach((v, k) => {
+      headers[k.toLowerCase()] = v;
+    });
+    let reqBody: Record<string, unknown> | null = null;
+    if (typeof init?.body === 'string') {
+      try {
+        reqBody = JSON.parse(init.body) as Record<string, unknown>;
+      } catch {
+        reqBody = null;
+      }
+    }
+    recorded.push({
+      pathname: parsed.pathname,
+      search: decodeURIComponent(parsed.search),
+    });
+
+    if (parsed.pathname === '/rest/v1/rpc/search_master_products') {
+      const offset = Number(reqBody?.p_offset ?? 0);
+      if (offset > 0) return jsonResponse(200, []);
+      const cat =
+        typeof reqBody?.p_category_slug === 'string' &&
+        reqBody.p_category_slug !== 'all'
+          ? reqBody.p_category_slug
+          : null;
+      return jsonResponse(
+        200,
+        cat
+          ? allMasters.filter((m) => m.metadata.category_slug === cat)
+          : allMasters
+      );
+    }
+
+    if (parsed.pathname === '/auth/v1/user') {
+      return jsonResponse(200, {
+        ...USER,
+        aud: 'authenticated',
+        role: 'authenticated',
+      });
+    }
+    if (parsed.pathname === '/rest/v1/categories') {
+      const slugFilter = parsed.searchParams.get('slug');
+      const filtered = slugFilter
+        ? allCats.filter((c) => `eq.${c.slug}` === slugFilter)
+        : allCats;
+      return jsonResponse(
+        200,
+        headers.accept?.includes('application/vnd.pgrst.object+json')
+          ? (filtered[0] ?? null)
+          : filtered
+      );
+    }
+    if (parsed.pathname === '/rest/v1/master_products') {
+      const idFilter = parsed.searchParams.get('id');
+      const slugFilter = parsed.searchParams.get('slug');
+      const catFilter = parsed.searchParams.get('category_id');
+      let rows = allMasters;
+      if (idFilter?.startsWith('eq.')) {
+        const wantedId = idFilter.slice(3);
+        rows = rows.filter((r) => r.id === wantedId);
+      } else if (slugFilter?.startsWith('eq.')) {
+        const wanted = slugFilter.slice(3);
+        rows = rows.filter((r) => r.slug === wanted);
+      } else if (slugFilter?.startsWith('in.(') && slugFilter.endsWith(')')) {
+        const wanted = new Set(
+          slugFilter
+            .slice(4, -1)
+            .split(',')
+            .map((s) => s.replace(/^"|"$/g, ''))
+        );
+        rows = rows.filter((r) => wanted.has(r.slug));
+      } else if (catFilter?.startsWith('eq.')) {
+        const wantedCat = catFilter.slice(3);
+        rows = rows.filter((r) => r.category_id === wantedCat);
+      }
+      return jsonResponse(
+        200,
+        headers.accept?.includes('application/vnd.pgrst.object+json')
+          ? (rows[0] ?? null)
+          : rows
+      );
+    }
+    if (parsed.pathname === '/rest/v1/v_products_with_merchant_trust') {
+      const isFirstPage =
+        (!headers.range || headers.range.startsWith('0-')) &&
+        (!parsed.searchParams.get('offset') ||
+          parsed.searchParams.get('offset') === '0');
+      const rows = isFirstPage
+        ? [
+            {
+              id: 'listing-retail-2191',
+              cluster_id: MASTER_ID,
+              merchant_id: 'merchant-2191',
+              platform: 'shopee',
+              url: 'https://shopee.vn/product/1/2',
+              price_current: 20_000_000,
+              price_original: 22_000_000,
+              merchants: {
+                id: 'merchant-2191',
+                name: 'Official Store',
+                platform: 'shopee',
+                is_official: true,
+                review_risk_score: 5,
+              },
+            },
+          ]
+        : [];
+      return new Response(JSON.stringify(rows), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Range': '0-0/1',
+        },
+      });
+    }
+    return new Response(
+      JSON.stringify(
+        headers.accept?.includes('application/vnd.pgrst.object+json')
+          ? null
+          : []
+      ),
+      {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Range': '0-0/*',
+        },
+      }
+    );
+  }) as typeof fetch;
+
+  const offersQueries = () =>
+    recorded.filter(
+      (c) => c.pathname === '/rest/v1/v_products_with_merchant_trust'
+    );
+  const priceHistoryQueries = () =>
+    recorded.filter((c) => c.pathname === '/rest/v1/price_history');
+
+  try {
+    // 1. POST /api/v1/rate/watchlist rejects non-retail org and place with 422 NON_RETAIL_ENTITY before offers or RPC.
+    for (const nonRetailSlug of [orgA.slug, placeA.slug]) {
+      recorded.length = 0;
+      const res = await postWatchlist(
+        post(
+          '/api/v1/rate/watchlist',
+          { slug: nonRetailSlug, targetPrice: 100_000 },
+          GOOD_TOKEN
+        ) as Parameters<typeof postWatchlist>[0]
+      );
+      assert.equal(res.status, 422, `${nonRetailSlug} must return 422`);
+      const payload = (await res.json()) as { ok: boolean; code?: string };
+      assert.equal(payload.ok, false);
+      assert.equal(payload.code, 'NON_RETAIL_ENTITY');
+      assert.equal(
+        offersQueries().length,
+        0,
+        `POST /watchlist (${nonRetailSlug}) must skip offers query`
+      );
+      assert.equal(
+        recorded.filter((c) => c.pathname.startsWith('/rest/v1/rpc/')).length,
+        0,
+        `POST /watchlist (${nonRetailSlug}) must not call upsert_price_alert RPC`
+      );
+    }
+
+    // 2. GET /api/v1/rate/watchlist skips offers for non-retail masters and keeps only retail IDs in mixed batches.
+    recorded.length = 0;
+    const wlNonRetailRes = await getWatchlist(
+      new NextRequest(
+        `http://localhost/api/v1/rate/watchlist?slugs=${orgA.slug},${placeA.slug}`
+      )
+    );
+    assert.equal(wlNonRetailRes.status, 200);
+    const wlNonRetailBody = (await wlNonRetailRes.json()) as {
+      ok: boolean;
+      count: number;
+    };
+    assert.equal(wlNonRetailBody.ok, true);
+    assert.equal(wlNonRetailBody.count, 2);
+    assert.equal(
+      offersQueries().length,
+      0,
+      'GET /watchlist with only org/place slugs must skip offers query'
+    );
+
+    recorded.length = 0;
+    const wlMixedRes = await getWatchlist(
+      new NextRequest(
+        `http://localhost/api/v1/rate/watchlist?slugs=${orgA.slug},${retailPhone.slug}`
+      )
+    );
+    assert.equal(wlMixedRes.status, 200);
+    const mixedOffers = offersQueries();
+    assert.ok(mixedOffers.length >= 1);
+    assert.ok(
+      mixedOffers.every(
+        (q) => q.search.includes(MASTER_ID) && !q.search.includes(ORG_A_ID)
+      ),
+      'GET /watchlist mixed batch must only query offers for retail master IDs'
+    );
+
+    // 3. GET /api/v1/rate/products/[slug] skips offers and price_history for org and place masters, while retail still reads them.
+    for (const nonRetailSlug of [orgA.slug, placeA.slug]) {
+      recorded.length = 0;
+      const prodRes = await getProduct(
+        new NextRequest(
+          `http://localhost/api/v1/rate/products/${nonRetailSlug}`
+        ),
+        { params: Promise.resolve({ slug: nonRetailSlug }) }
+      );
+      assert.equal(prodRes.status, 200);
+      const prodBody = (await prodRes.json()) as {
+        ok: boolean;
+        data: {
+          offers: unknown[];
+          priceHistory: { points: unknown[] };
+          radarSignal: { verdict: unknown };
+        };
+      };
+      assert.equal(prodBody.ok, true);
+      assert.deepEqual(prodBody.data.offers, []);
+      assert.deepEqual(prodBody.data.priceHistory.points, []);
+      assert.equal(prodBody.data.radarSignal.verdict, 'none');
+      assert.equal(offersQueries().length, 0);
+      assert.equal(priceHistoryQueries().length, 0);
+    }
+
+    recorded.length = 0;
+    const retailProdRes = await getProduct(
+      new NextRequest(
+        `http://localhost/api/v1/rate/products/${retailPhone.slug}`
+      ),
+      { params: Promise.resolve({ slug: retailPhone.slug }) }
+    );
+    assert.equal(retailProdRes.status, 200);
+    assert.ok(
+      offersQueries().length > 0 && priceHistoryQueries().length > 0,
+      'GET /products/[slug] for retail phone must still query offers and price_history'
+    );
+
+    // 4. GET /api/v1/rate/leaderboard skips offers for org and place categories.
+    for (const cat of ['real-estate-developers', 'restaurants']) {
+      recorded.length = 0;
+      const lbRes = await getLeaderboard(
+        new NextRequest(
+          `http://localhost/api/v1/rate/leaderboard?category=${cat}`
+        )
+      );
+      assert.equal(lbRes.status, 200);
+      const lbBody = (await lbRes.json()) as { ok: boolean };
+      assert.equal(lbBody.ok, true);
+      assert.equal(
+        offersQueries().length,
+        0,
+        `GET /leaderboard?category=${cat} must skip offers query`
+      );
+    }
+
+    // 5. GET /api/v1/rate/compare skips offers for org and place pairs.
+    for (const slugs of [
+      `${orgA.slug},${orgB.slug}`,
+      `${placeA.slug},${placeB.slug}`,
+    ]) {
+      recorded.length = 0;
+      const cmpRes = await getCompare(
+        new NextRequest(`http://localhost/api/v1/rate/compare?slugs=${slugs}`)
+      );
+      assert.equal(cmpRes.status, 200);
+      const cmpBody = (await cmpRes.json()) as { ok: boolean; count: number };
+      assert.equal(cmpBody.ok, true);
+      assert.equal(cmpBody.count, 2);
+      assert.equal(
+        offersQueries().length,
+        0,
+        `GET /compare?slugs=${slugs} must skip offers query`
+      );
+    }
+
+    // 6. getCrossPlatformDealRadar short-circuits non-retail categories and filters non-retail IDs out of category=all.
+    for (const cat of ['banks', 'chains', 'restaurants'] as const) {
+      recorded.length = 0;
+      const radar = await getCrossPlatformDealRadar({ categorySlug: cat });
+      assert.equal(radar.categoryFilter, cat);
+      assert.equal(radar.totalClustersAnalyzed, 0);
+      assert.deepEqual(radar.genuineDeals, []);
+      assert.deepEqual(radar.fakeSaleTraps, []);
+      assert.deepEqual(radar.priceSpreadLeaders, []);
+      assert.equal(
+        recorded.length,
+        0,
+        `getCrossPlatformDealRadar(${cat}) must short-circuit with zero DB queries`
+      );
+    }
+
+    recorded.length = 0;
+    await getCrossPlatformDealRadar({ categorySlug: 'all', limit: 12 });
+    const allRadarOffers = offersQueries();
+    assert.ok(allRadarOffers.length >= 1);
+    assert.ok(
+      allRadarOffers.every(
+        (q) =>
+          q.search.includes(MASTER_ID) &&
+          !q.search.includes(ORG_A_ID) &&
+          !q.search.includes(PLACE_A_ID)
+      ),
+      'getCrossPlatformDealRadar(all) must exclude org/place master IDs from offers batch'
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+
+  console.log(
+    '  ✅ Non-retail place/organization entities skip offers/price_history across REST routes and reject POST /watchlist with 422 NON_RETAIL_ENTITY (#2191)'
+  );
+}
+
 async function main() {
   console.log('🧪 Public write-path security suite (#155)');
   await testReviews();
@@ -4108,6 +4530,7 @@ async function main() {
   await testExtensionAndInspectBounds();
   await testMerchantCacheRevalidateAndDomainBounds();
   await testLeaderboardAllCategoryCompareUrl();
+  await testNonRetailSkipOffersAndWatchlistGuard();
   testSharedDataClients();
   console.log('✅ Public write-path security suite passed');
 }
