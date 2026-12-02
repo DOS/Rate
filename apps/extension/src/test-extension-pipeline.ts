@@ -17052,6 +17052,584 @@ async function runTests() {
       '  ✅ [DOS/Rate#2174: Place guard on pin/combo & pinned alerts live price refresh] Verified'
     );
   }
+
+  // --- DOS/Rate#2192: Non-retail guard for place entities in content-script pill & sidepanel ---
+  {
+    const { isNonRetailEntity, isPinExcludedEntity, DEFAULT_API_BASE_URL } =
+      await import('./security-guards.js');
+    const { PLACE_CATEGORY_SLUGS, ORGANIZATION_CATEGORY_SLUGS } =
+      await import('./types.js');
+    const { formatCatalogueEntry } = await import('./i18n.js');
+
+    // 1. Shared isNonRetailEntity classification covers both place and organization
+    for (const slug of PLACE_CATEGORY_SLUGS) {
+      assert.equal(
+        isNonRetailEntity({ categorySlug: slug }),
+        true,
+        `${slug} must match isNonRetailEntity`
+      );
+      assert.equal(
+        isPinExcludedEntity({ categorySlug: slug }),
+        true,
+        `${slug} must match isPinExcludedEntity`
+      );
+    }
+    for (const slug of ORGANIZATION_CATEGORY_SLUGS) {
+      assert.equal(isNonRetailEntity({ categorySlug: slug }), true);
+    }
+    assert.equal(
+      isNonRetailEntity({ entityType: 'place', categorySlug: 'smartphones' }),
+      true
+    );
+    assert.equal(
+      isNonRetailEntity({ entity_type: 'place', categorySlug: null }),
+      true
+    );
+    assert.equal(
+      isNonRetailEntity({
+        entityType: 'product',
+        categorySlug: 'smartphones',
+      }),
+      false
+    );
+    assert.equal(
+      isNonRetailEntity({
+        entityType: 'service',
+        categorySlug: 'bank-savings',
+      }),
+      false
+    );
+
+    const cats2192 = readLocaleCatalogues();
+    const g2192 = globalThis as Record<string, unknown>;
+
+    // 2. Content-script Shadow DOM pill suppresses retail verdicts & radar chips on place lookups
+    {
+      const savedCsGlobals = [
+        'window',
+        'document',
+        'MutationObserver',
+        'requestAnimationFrame',
+        'setTimeout',
+        'clearTimeout',
+        'chrome',
+      ].map((k) => [k, Object.getOwnPropertyDescriptor(g2192, k)] as const);
+
+      let csShadowHtml = '';
+      let csTitle = 'Highlands Coffee Le Loi';
+      let csUrl = 'https://shopee.vn/highlands-coffee-le-loi-i.11.22';
+      let csMutationCb: (() => void) | null = null;
+      const csRafQ: Array<() => unknown> = [];
+      const csTimerQ: Array<() => unknown> = [];
+      const flushCs2192 = async () => {
+        while (csTimerQ.length > 0 || csRafQ.length > 0) {
+          while (csTimerQ.length > 0) await csTimerQ.shift()!();
+          while (csRafQ.length > 0) await csRafQ.shift()!();
+        }
+      };
+      let activeCsLookup2192: Record<string, unknown> = {
+        matchStatus: 'canonical_model',
+        isAccessoryOrPart: false,
+        entityType: 'place',
+        categorySlug: 'cafes',
+        priceAssessment: {
+          verdict: 'genuine_deal',
+          badgeLabel: 'Genuine Deal',
+          explanation: 'Deal',
+          cheaperOfferCount: 2,
+          maxSavingsAmount: 20_000,
+          marketMinPrice: 35_000,
+        },
+        masterProduct: { rating_score_5: 4.4 },
+        reviewSummary: { total_analyzed: 42, authentic_pct: 90 },
+        radarSignal: {
+          verdict: 'genuine_deal',
+          savingsPct: 15,
+          fakeMarkupPct: 0,
+          spreadPct: 20,
+          genuineDeal: { verdict: 'genuine_all_time_low' },
+        },
+      };
+      const csShadowRoot = {
+        get innerHTML() {
+          return csShadowHtml;
+        },
+        set innerHTML(v: string) {
+          csShadowHtml = v;
+        },
+        getElementById: () => ({ addEventListener() {} }),
+      };
+      let csHostMounted = false;
+      const csHostEl = {
+        id: '',
+        shadowRoot: null as typeof csShadowRoot | null,
+        attachShadow() {
+          this.shadowRoot = csShadowRoot;
+          return csShadowRoot;
+        },
+        remove() {
+          csHostMounted = false;
+        },
+      };
+
+      try {
+        g2192.window = {
+          location: {
+            get href() {
+              return csUrl;
+            },
+          },
+        };
+        g2192.document = {
+          title: 'Shopee',
+          body: {
+            appendChild() {
+              csHostMounted = true;
+            },
+          },
+          getElementById: (id: string) =>
+            id === 'rate-vn-trust-pill-host' && csHostMounted ? csHostEl : null,
+          createElement: () => csHostEl,
+          querySelectorAll: () => [],
+          querySelector: (sel: string) => {
+            if (sel === 'h1') return { textContent: csTitle };
+            if (sel === '.pqTWkA') return { textContent: '45.000₫' };
+            return null;
+          },
+        };
+        g2192.MutationObserver = class {
+          constructor(cb: () => void) {
+            csMutationCb = cb;
+          }
+          observe() {}
+        };
+        g2192.requestAnimationFrame = (cb: () => unknown) => {
+          csRafQ.push(cb);
+          return csRafQ.length;
+        };
+        g2192.setTimeout = ((cb: () => unknown) => {
+          csTimerQ.push(cb);
+          return csTimerQ.length;
+        }) as unknown;
+        g2192.clearTimeout = () => {};
+        g2192.chrome = {
+          i18n: {
+            getMessage: (key: string, subs?: string | string[]) => {
+              const entry = cats2192.en[key];
+              if (!entry) return '';
+              const list = Array.isArray(subs)
+                ? subs
+                : subs !== undefined
+                  ? [subs]
+                  : [];
+              return formatCatalogueEntry(entry, list);
+            },
+          },
+          runtime: {
+            sendMessage: async () => ({
+              ok: true,
+              data: activeCsLookup2192,
+            }),
+          },
+        };
+
+        await import(
+          new URL('./content/content-script.js?case=2192cs', import.meta.url)
+            .href
+        );
+        await flushCs2192();
+
+        assert.ok(csShadowHtml.includes('Rate.vn'));
+        assert.ok(csShadowHtml.includes('★ </span>4.4'));
+        assert.ok(csShadowHtml.includes('90% genuine'));
+        assert.ok(
+          csShadowHtml.includes(
+            cats2192.en.pillPrompt!.message.replace(/&/g, '&amp;')
+          )
+        );
+        assert.equal(
+          csShadowHtml.includes('class="verdict-badge"'),
+          false,
+          'place entity pill must suppress retail verdict badge'
+        );
+        assert.equal(
+          csShadowHtml.includes('class="radar-chip'),
+          false,
+          'place entity pill must suppress retail Deal Radar chip'
+        );
+        assert.equal(
+          csShadowHtml.includes('35.000'),
+          false,
+          'place entity pill must suppress market low price'
+        );
+        assert.equal(
+          csShadowHtml.includes('20.000'),
+          false,
+          'place entity pill must suppress cheaper savings amount'
+        );
+
+        // Also check place category slug (`restaurants`) with entityType=null
+        csTitle = 'Nha Hang Ngon';
+        csUrl = 'https://shopee.vn/nha-hang-ngon-i.33.44';
+        activeCsLookup2192 = {
+          ...activeCsLookup2192,
+          entityType: null,
+          categorySlug: 'restaurants',
+          masterProduct: { rating_score_5: 4.7 },
+        };
+        csMutationCb!();
+        await flushCs2192();
+        assert.ok(csShadowHtml.includes('★ </span>4.7'));
+        assert.equal(csShadowHtml.includes('class="verdict-badge"'), false);
+        assert.equal(csShadowHtml.includes('class="radar-chip'), false);
+        assert.equal(csShadowHtml.includes('35.000'), false);
+      } finally {
+        for (const [key, desc] of savedCsGlobals) {
+          if (desc) Object.defineProperty(g2192, key, desc);
+          else delete g2192[key];
+        }
+      }
+    }
+
+    // 3. Sidepanel hides retail Deal Radar, variant picker, offers, history, and merchant trust card on place lookups
+    {
+      const savedSpGlobals = ['chrome', 'document', 'fetch'].map(
+        (k) => [k, Object.getOwnPropertyDescriptor(g2192, k)] as const
+      );
+      let spDomReady2192: (() => void) | undefined;
+      const radarUrls2192: string[] = [];
+      const merchantUrls2192: string[] = [];
+      const root2192 = {
+        innerHTML: '',
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      };
+      const spStorageListeners2192: Array<
+        (c: Record<string, unknown>, a: string) => void
+      > = [];
+
+      let activePlaceLookup2192: ExtensionLookupData = {
+        matchStatus: 'canonical_model',
+        platform: 'shopee',
+        canonicalUrl: null,
+        detectedStorageGb: null,
+        isAccessoryOrPart: false,
+        accessoryReason: null,
+        variantCandidates: [
+          {
+            storageGb: null,
+            label: 'Standard',
+            slug: 'nha-hang-ngon-std',
+            minPrice: 200_000,
+            maxPrice: 300_000,
+          },
+          {
+            storageGb: null,
+            label: 'VIP',
+            slug: 'nha-hang-ngon-vip',
+            minPrice: 500_000,
+            maxPrice: 700_000,
+          },
+        ],
+        priceAssessment: {
+          verdict: 'genuine_deal',
+          badgeLabel: 'Genuine Deal',
+          explanation: 'Deal',
+          observedPrice: 250_000,
+          observedOriginalPrice: null,
+          claimedDiscountPct: 0,
+          vsMarketMedianPct: 0,
+          marketMinPrice: 200_000,
+          marketMedianPrice: 250_000,
+          marketMaxPrice: 300_000,
+          historicalMinPrice: 180_000,
+          historicalMaxPrice: 320_000,
+          cheaperOfferCount: 1,
+          maxSavingsAmount: 50_000,
+        },
+        masterProduct: {
+          id: 'mp-place-2192',
+          slug: 'nha-hang-ngon',
+          name: 'Nha Hang Ngon',
+          brand: 'Ngon',
+          model: 'Saigon',
+          storage_gb: null,
+          ram_gb: null,
+          min_price: 200_000,
+          max_price: 300_000,
+          merchant_count: 1,
+          average_rating: 4.6,
+          user_rating_weighted: 4.6,
+          expert_rating: null,
+          authentic_review_count: 18,
+          total_reviews: 20,
+        },
+        matchedOffer: null,
+        topCheaperOffers: [],
+        allOffers: [
+          {
+            id: 'off-place-1',
+            platform: 'shopee',
+            title: 'Nha Hang Ngon',
+            price_current: 250_000,
+            price_original: null,
+            rating_star: 4.6,
+            rating_count: 20,
+            historical_sold: 10,
+            url: 'https://shopee.vn/item-i.1.2',
+            availability: 'in_stock',
+            merchant: {
+              id: 'm-place',
+              name: 'Ngon Direct',
+              is_official: true,
+              risk_score: 5,
+              dosafe_risk_score: 5,
+              review_risk_score: 5,
+            },
+          },
+        ],
+        merchantProfile: {
+          id: 'm-place',
+          name: 'Ngon Direct',
+          is_official: true,
+          trust_score: 88,
+          risk_score: 5,
+          dosafe_risk_score: 5,
+          review_risk_score: 4,
+        },
+        reviewSummary: {
+          total_analyzed: 20,
+          authentic_pct: 90,
+          suspicious_pct: 5,
+          fake_pct: 5,
+          pros: [],
+          cons: [],
+          ai_summary: null,
+        },
+        priceHistory: {
+          lowestEverPrice: 180_000,
+          highestEverPrice: 320_000,
+          currentMinPrice: 200_000,
+          points: [
+            {
+              id: 'p1',
+              product_id: 'mp-place-2192',
+              merchant_name: 'Ngon Direct',
+              platform: 'shopee',
+              price: 250_000,
+              price_original: null,
+              recorded_at: '2026-11-01',
+            },
+            {
+              id: 'p2',
+              product_id: 'mp-place-2192',
+              merchant_name: 'Ngon Direct',
+              platform: 'shopee',
+              price: 200_000,
+              price_original: null,
+              recorded_at: '2026-11-15',
+            },
+          ],
+        },
+        categorySlug: 'restaurants',
+        entityType: 'place',
+        compareUrl: '/compare?cat=restaurants&slugs=nha-hang-ngon',
+        productDetailUrl: '/restaurants/nha-hang-ngon',
+        leaderboardUrl: '/leaderboard?cat=restaurants',
+        leaderboardStandings: [
+          {
+            criterion: 'combined',
+            rank: 1,
+            totalInCategory: 10,
+            score5: 4.6,
+            score10: 9.2,
+            categorySlug: 'restaurants',
+          },
+        ],
+        radarSignal: {
+          verdict: 'genuine_deal',
+          savingsPct: 15,
+          fakeMarkupPct: 0,
+          spreadPct: 20,
+          genuineDeal: { verdict: 'genuine_all_time_low' },
+        },
+      };
+
+      try {
+        g2192.fetch = async (url: unknown) => {
+          const u = String(url);
+          if (u.includes('/api/v1/rate/deals')) radarUrls2192.push(u);
+          if (u.includes('/api/v1/rate/merchants')) merchantUrls2192.push(u);
+          return { ok: true, json: async () => ({ ok: true, data: [] }) };
+        };
+        g2192.chrome = {
+          i18n: {
+            getMessage: (key: string, subs?: string | string[]) => {
+              const entry = cats2192.en[key];
+              if (!entry) return '';
+              const list = Array.isArray(subs)
+                ? subs
+                : subs !== undefined
+                  ? [subs]
+                  : [];
+              return formatCatalogueEntry(entry, list);
+            },
+          },
+          runtime: {
+            sendMessage: async (msg: Record<string, unknown>) => {
+              if (msg.type === 'RATE_SIDEPANEL_FETCH_FULL') {
+                return {
+                  ok: true,
+                  settings: {
+                    apiBaseUrl: DEFAULT_API_BASE_URL,
+                    crowdContributeOptIn: false,
+                  },
+                  signal: {
+                    platform: 'shopee',
+                    canonicalUrl: 'https://shopee.vn/nha-hang-ngon-i.1.2',
+                    externalItemId: '1_2',
+                    externalShopId: '1',
+                    title: 'Nha Hang Ngon',
+                    selectedVariant: null,
+                    price: 250_000,
+                    originalPrice: null,
+                    ratingStar: null,
+                    ratingCount: null,
+                  },
+                  data: activePlaceLookup2192,
+                };
+              }
+              return { ok: false };
+            },
+          },
+          storage: {
+            local: {
+              get: async () => ({
+                apiBaseUrl: DEFAULT_API_BASE_URL,
+                crowdContributeOptIn: false,
+                crowdConsentVersion: 0,
+              }),
+            },
+            onChanged: {
+              addListener: (
+                fn: (c: Record<string, unknown>, a: string) => void
+              ) => spStorageListeners2192.push(fn),
+            },
+          },
+        };
+        g2192.document = {
+          documentElement: { lang: '' },
+          title: '',
+          querySelectorAll: () => [],
+          getElementById: (id: string) =>
+            id === 'panel-root' ? root2192 : null,
+          addEventListener: (ev: string, cb: () => void) => {
+            if (ev === 'DOMContentLoaded') spDomReady2192 = cb;
+          },
+        };
+
+        await import(
+          new URL('./sidepanel/sidepanel.js?case=2192panel', import.meta.url)
+            .href
+        );
+        spDomReady2192!();
+        await new Promise((r) => setTimeout(r, 20));
+
+        const assertPlacePanelSuppressed = (
+          expectedName: string,
+          expectedCatLabel: string,
+          expectedSlug: string,
+          expectedCatSlug: string
+        ) => {
+          assert.ok(root2192.innerHTML.includes(expectedName));
+          assert.ok(root2192.innerHTML.includes(expectedCatLabel));
+          assert.ok(
+            root2192.innerHTML.includes(
+              `href="https://rate.vn/${expectedCatSlug}/${expectedSlug}"`
+            )
+          );
+          assert.ok(
+            root2192.innerHTML.includes(
+              `href="https://rate.vn/leaderboard?cat=${expectedCatSlug}"`
+            )
+          );
+          assert.ok(root2192.innerHTML.includes('★ 4.6 / 5'));
+          assert.equal(
+            root2192.innerHTML.includes('Price You Are Viewing'),
+            false
+          );
+          assert.equal(root2192.innerHTML.includes('Market Median'), false);
+          assert.equal(root2192.innerHTML.includes('Price History'), false);
+          assert.equal(
+            root2192.innerHTML.includes('Store Price Comparison'),
+            false
+          );
+          assert.equal(root2192.innerHTML.includes('variant-btn'), false);
+          assert.equal(root2192.innerHTML.includes('Compare Specs'), false);
+          assert.equal(root2192.innerHTML.includes('Watch Price'), false);
+          assert.equal(
+            root2192.innerHTML.includes('data-pin-alert-toggle'),
+            false
+          );
+          assert.equal(root2192.innerHTML.includes('/compare'), false);
+          assert.equal(root2192.innerHTML.includes('/watchlist'), false);
+          assert.equal(root2192.innerHTML.includes('deal-radar-slot'), false);
+          assert.equal(
+            root2192.innerHTML.includes('merchant-trust-slot'),
+            false
+          );
+          assert.equal(
+            root2192.innerHTML.includes(cats2192.en.merchantCardTitle!.message),
+            false
+          );
+          assert.equal(root2192.innerHTML.includes('88/100'), false);
+          assert.equal(radarUrls2192.length, 0);
+          assert.equal(merchantUrls2192.length, 0);
+        };
+
+        assertPlacePanelSuppressed(
+          'Nha Hang Ngon',
+          'Restaurants',
+          'nha-hang-ngon',
+          'restaurants'
+        );
+
+        // Also check `real-estate-projects` with entityType=null and `cafes`
+        activePlaceLookup2192 = {
+          ...activePlaceLookup2192,
+          entityType: null,
+          categorySlug: 'real-estate-projects',
+          masterProduct: {
+            ...activePlaceLookup2192.masterProduct!,
+            slug: 'vinhomes-grand-park',
+            name: 'Vinhomes Grand Park',
+          },
+          productDetailUrl: '/real-estate-projects/vinhomes-grand-park',
+          leaderboardUrl: '/leaderboard?cat=real-estate-projects',
+        };
+        spStorageListeners2192.at(-1)!(
+          { lookup_tab_latest: { newValue: 'refresh-re-project' } },
+          'session'
+        );
+        await new Promise((r) => setTimeout(r, 20));
+        assertPlacePanelSuppressed(
+          'Vinhomes Grand Park',
+          'Real estate projects',
+          'vinhomes-grand-park',
+          'real-estate-projects'
+        );
+      } finally {
+        for (const [key, desc] of savedSpGlobals) {
+          if (desc) Object.defineProperty(g2192, key, desc);
+          else delete g2192[key];
+        }
+      }
+    }
+
+    console.log(
+      '  ✅ [DOS/Rate#2192: Non-retail place pill suppression & sidepanel retail UI hiding] Verified'
+    );
+  }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
 }
 

@@ -12,7 +12,7 @@ import {
   buildProductSignalSignature,
   formatSafeExtensionPrice,
   formatSafeNumber,
-  isOrganizationEntity,
+  isNonRetailEntity,
   isValidExtensionPrice,
   resolveExtensionMasterRating,
   resolveLookupPriceCurrency,
@@ -92,15 +92,15 @@ function renderShadowTrustPill(
     const uiLocale = t('langCode');
     const assessment = lookup.priceAssessment;
     const lookupCurrency = resolveLookupPriceCurrency(lookup);
-    const isOrganization = isOrganizationEntity(lookup);
+    const isNonRetail = isNonRetailEntity(lookup);
     // The verdict in the extension's language (DOS/Rate#1326).
     const verdict =
-      isOrganization || !assessment
+      isNonRetail || !assessment
         ? { label: '', explanation: '' }
         : verdictTexts(assessment, lookupCurrency);
     // A bait price uses the warning theme, not the neutral one (#1298).
     const theme =
-      isOrganization || !assessment
+      isNonRetail || !assessment
         ? resolvePillTheme('fair_market_price', false)
         : resolvePillTheme(assessment.verdict, assessment.implausiblyLow);
 
@@ -112,13 +112,13 @@ function renderShadowTrustPill(
         : null;
 
     const hasCheaperOffers =
-      !isOrganization &&
+      !isNonRetail &&
       assessment !== null &&
       typeof assessment.cheaperOfferCount === 'number' &&
       Number.isFinite(assessment.cheaperOfferCount) &&
       assessment.cheaperOfferCount > 0;
     const cheaperSummary =
-      isOrganization || !assessment
+      isNonRetail || !assessment
         ? t('pillPrompt')
         : hasCheaperOffers &&
             isValidExtensionPrice(assessment.maxSavingsAmount, lookupCurrency)
@@ -143,7 +143,7 @@ function renderShadowTrustPill(
                 ),
               ])
             : t('pillPrompt');
-    const radarSig = isOrganization ? null : lookup.radarSignal;
+    const radarSig = isNonRetail ? null : lookup.radarSignal;
     const radarSpreadPct = Number(radarSig?.spreadPct ?? 0);
     const radarBadge = radarSig
       ? radarSig.verdict === 'genuine_deal'
