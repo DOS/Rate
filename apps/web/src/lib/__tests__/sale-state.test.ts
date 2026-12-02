@@ -1222,7 +1222,7 @@ async function main() {
     );
     assert.ok(
       omnibusCardHtml.includes(
-        'data-testid="omnibus-cycle-signal" class="fw-bold mb-1 text-success"'
+        'data-testid="omnibus-cycle-signal" class="mb-[4px] font-bold text-ink-success"'
       ),
       `${locale}: 90d cycle renders green buy_now_floor instead of Wait polluted by sold-out history`
     );
