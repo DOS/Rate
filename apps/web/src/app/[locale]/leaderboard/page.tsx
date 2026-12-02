@@ -167,13 +167,7 @@ export default async function LeaderboardPage({ params }: PageProps) {
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
       >
-        <div
-          style={{
-            background: 'var(--rate-bg-canvas)',
-            minHeight: '100vh',
-            paddingBottom: '72px',
-          }}
-        >
+        <div className="min-h-screen bg-canvas pb-[48px]">
           <script
             type="application/ld+json"
             dangerouslySetInnerHTML={{
@@ -183,160 +177,88 @@ export default async function LeaderboardPage({ params }: PageProps) {
 
           {/* DESIGN.md v3.0 Dark Obsidian Hero */}
           <section
-            className="rate-surface-dark rate-ink-on-dark"
+            className="rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-[var(--rate-glass-border)] py-[48px]! text-fg-primary"
             style={{
               background:
                 'linear-gradient(135deg, #0b0d10 0%, #12151a 60%, #191d24 100%)',
-              color: 'var(--rate-fg-primary)',
-              padding: '40px 0 36px',
-              borderBottom: '1px solid var(--rate-glass-border)',
             }}
           >
-            <div className="container">
-              <nav aria-label="breadcrumb" className="mb-3">
-                <ol
-                  className="breadcrumb mb-0"
-                  style={{ fontSize: '13px', background: 'transparent' }}
-                >
-                  <li className="breadcrumb-item">
+            <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+              <nav aria-label="breadcrumb" className="mb-[12px]">
+                <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
+                  <li>
                     <Link
                       href="/"
-                      className="text-decoration-none"
-                      style={{ color: 'var(--rate-fg-secondary)' }}
+                      data-slot="link"
+                      className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline lg:min-h-0"
                     >
                       {copy.home}
                     </Link>
                   </li>
+                  <li aria-hidden="true" className="text-fg-muted">
+                    /
+                  </li>
                   <li
-                    className="breadcrumb-item active"
                     aria-current="page"
-                    style={{ color: 'var(--rate-fg-primary)', fontWeight: 600 }}
+                    className="font-semibold text-fg-primary"
                   >
                     {copy.breadcrumb}
                   </li>
                 </ol>
               </nav>
 
-              <div className="row align-items-center g-4">
-                <div className="col-lg-8">
-                  <div
-                    className="rate-hero-kicker d-inline-flex align-items-center text-wrap mw-100 mb-3 gap-2 px-3 py-1"
-                    style={{
-                      background: 'rgba(216, 48, 48, 0.14)',
-                      border: '1px solid rgba(216, 48, 48, 0.35)',
-                      borderRadius: 'var(--rate-radius-btn)',
-                      color: 'var(--rate-ink-primary)',
-                      fontSize: '0.8125rem',
-                      fontWeight: 700,
-                      letterSpacing: '0.06em',
-                    }}
-                  >
-                    <BsTrophy aria-hidden="true" />
+              <div className="grid grid-cols-1 items-center gap-[24px] lg:grid-cols-12">
+                <div className="lg:col-span-8">
+                  <div className="rate-hero-kicker mb-[12px] inline-flex max-w-full items-center gap-[8px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-ink-primary/25 bg-brand-bg px-[12px] py-[4px] text-[13px] font-bold tracking-[0.04em] whitespace-normal text-ink-primary">
+                    <BsTrophy aria-hidden="true" className="shrink-0" />
                     <span>{copy.kicker}</span>
                   </div>
 
-                  <h1
-                    className="fw-bold mb-2"
-                    style={{
-                      fontSize: 'clamp(1.75rem, 3vw, 2.5rem)',
-                      letterSpacing: '-0.02em',
-                      color: 'var(--rate-fg-primary)',
-                    }}
-                  >
+                  <h1 className="mt-[0px]! mb-[8px]! text-[clamp(1.75rem,3.2vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.025em]! text-fg-primary!">
                     {copy.title}
                   </h1>
-                  <p
-                    className="mb-0"
-                    style={{
-                      color: 'var(--rate-fg-secondary)',
-                      fontSize: '15px',
-                      maxWidth: '740px',
-                      lineHeight: 1.6,
-                    }}
-                  >
+                  <p className="mb-[0px]! max-w-[760px] text-[15px]! leading-[1.6]! text-fg-secondary!">
                     {copy.subtitle}
                   </p>
                 </div>
 
-                <div className="col-lg-4">
-                  <Card
-                    className="p-3"
-                    style={{
-                      background: 'var(--rate-glass-bg)',
-                      border: '1px solid var(--rate-glass-border)',
-                    }}
-                  >
-                    <div className="row g-2 mb-3 text-center">
-                      <div className="col-4">
-                        <div
-                          className="fw-bold"
-                          style={{
-                            fontSize: '20px',
-                            color: 'var(--rate-ink-info)',
-                            fontFamily: 'var(--font-mono, monospace)',
-                          }}
-                        >
+                <div className="lg:col-span-4">
+                  <Card className="border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)]! p-[16px]">
+                    <div className="mb-[12px] grid grid-cols-3 gap-[8px] text-center">
+                      <div>
+                        <div className="rate-tabular font-mono text-[20px] font-bold text-ink-info">
                           {products.length}
                         </div>
-                        <div
-                          style={{
-                            fontSize: '0.8125rem',
-                            color: 'var(--rate-fg-secondary)',
-                          }}
-                        >
+                        <div className="text-[13px] text-fg-secondary">
                           {copy.statProducts}
                         </div>
                       </div>
-                      <div className="col-4">
-                        <div
-                          className="fw-bold"
-                          style={{
-                            fontSize: '20px',
-                            color: 'var(--rate-ink-success)',
-                            fontFamily: 'var(--font-mono, monospace)',
-                          }}
-                        >
+                      <div>
+                        <div className="rate-tabular font-mono text-[20px] font-bold text-ink-success">
                           {populatedCategorySlugs.length > 0
                             ? populatedCategorySlugs.length
                             : 5}
                         </div>
-                        <div
-                          style={{
-                            fontSize: '0.8125rem',
-                            color: 'var(--rate-fg-secondary)',
-                          }}
-                        >
+                        <div className="text-[13px] text-fg-secondary">
                           {copy.statCategories}
                         </div>
                       </div>
-                      <div className="col-4">
-                        <div
-                          className="fw-bold"
-                          style={{
-                            fontSize: '20px',
-                            color: 'var(--rate-ink-warning)',
-                            fontFamily: 'var(--font-mono, monospace)',
-                          }}
-                        >
+                      <div>
+                        <div className="rate-tabular font-mono text-[20px] font-bold text-ink-warning">
                           8
                         </div>
-                        <div
-                          style={{
-                            fontSize: '0.8125rem',
-                            color: 'var(--rate-fg-secondary)',
-                          }}
-                        >
+                        <div className="text-[13px] text-fg-secondary">
                           {copy.statCriteria}
                         </div>
                       </div>
                     </div>
 
-                    <div className="d-flex justify-content-between align-items-center border-top border-secondary border-opacity-25 flex-wrap gap-2 pt-2">
-                      <Badge variant="success" className="text-wrap mw-100">
+                    <div className="flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-[var(--rate-glass-border)] pt-[8px]">
+                      <Badge variant="success" className="whitespace-normal">
                         <BsShieldCheck aria-hidden="true" />
                         {copy.statZeroBias}
                       </Badge>
-                      <div className="d-flex flex-wrap gap-2">
+                      <div className="flex flex-wrap gap-[8px]">
                         <Button variant="outline" size="sm" wrap asChild>
                           <Link href="/compare">
                             <BsArrowLeftRight aria-hidden="true" />
@@ -358,7 +280,7 @@ export default async function LeaderboardPage({ params }: PageProps) {
           </section>
 
           {/* Main Interactive 4-Tier Leaderboard Explorer */}
-          <section className="container mt-4">
+          <section className="mx-auto mt-[24px] w-full max-w-[1320px] px-[12px] py-[0px]! sm:px-[16px]">
             <LeaderboardExplorer
               products={firstTab.rows}
               categoryCounts={categoryCounts}

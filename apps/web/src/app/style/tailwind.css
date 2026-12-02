@@ -27,6 +27,7 @@
 @source "../../components/developers/ApiPlaygroundClient.tsx";
 @source "../../components/auth/RateAuthPortal.tsx";
 @source "../../components/product/PlaceDetailsSection.tsx";
+@source "../../components/product/ProductCard.tsx";
 @source "../../components/product/ProductVariantLinks.tsx";
 @source "../../components/product/item/ItemVariantPicker.tsx";
 @source "../../components/product/item/ItemLazySizePanel.tsx";
@@ -49,6 +50,7 @@
 @source "../../app/[locale]/faq/page.tsx";
 @source "../../app/[locale]/forgot-password/page.tsx";
 @source "../../app/[locale]/inspect/page.tsx";
+@source "../../app/[locale]/leaderboard/page.tsx";
 @source "../../app/[locale]/login/page.tsx";
 @source "../../app/[locale]/merchants/page.tsx";
 @source "../../app/[locale]/merchants/[id]/page.tsx";
