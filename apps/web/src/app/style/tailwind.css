@@ -275,7 +275,7 @@
 
   .sb-trigger:focus-visible {
     outline: 2px solid var(--rate-focus-ring);
-    outline-offset: -2px;
+    outline-offset: -2px !important;
   }
 
   @media (min-width: 992px) {
@@ -285,7 +285,7 @@
   }
 
   .sb-h3 {
-    @apply mt-[0px]! mb-[8px]! text-[13px]! leading-[1.4]! font-semibold! tracking-[0.02em] text-fg-secondary! uppercase;
+    @apply mt-[0px]! mb-[8px]! text-[13px]! leading-[1.4]! font-semibold! tracking-[0.02em]! text-fg-secondary! uppercase;
   }
 
   .sb-seg {
@@ -356,7 +356,7 @@
 
   .sb-chip-lbl {
     display: inline-flex;
-    min-height: 40px;
+    min-height: 44px;
     width: 100%;
     align-items: center;
     justify-content: center;
@@ -376,6 +376,12 @@
       color 150ms,
       background-color 150ms,
       border-color 150ms;
+  }
+
+  @media (min-width: 992px) {
+    .sb-chip-lbl {
+      min-height: 40px;
+    }
   }
 
   .sb-chip-in:not(:checked) + .sb-chip-lbl:hover {

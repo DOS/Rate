@@ -551,6 +551,7 @@ function main() {
     'data-testid="sidebar-chain-sector-facets"',
     'data-testid="sidebar-place-location-facets"',
     'data-testid="sidebar-place-province-facets"',
+    'data-testid="sidebar-place-district-facets"',
     'sb-drawer',
     'sb-seg',
     'sb-chips',

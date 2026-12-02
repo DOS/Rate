@@ -1016,7 +1016,7 @@ export default function ListSidebarOne({
                       const id = `feat-${feat.key}`;
                       return (
                         <div
-                          className="flex min-h-9 items-center gap-[8px]"
+                          className="flex min-h-11 items-center gap-[8px] min-[992px]:min-h-9"
                           key={feat.key}
                           title={feat.description}
                         >
