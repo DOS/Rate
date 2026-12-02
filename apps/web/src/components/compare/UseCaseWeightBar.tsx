@@ -84,7 +84,7 @@ export default function UseCaseWeightBar({
   const sliderCriteria = criteria.filter((c) => availableSet.has(c.key));
   if (presets.length === 0 || sliderCriteria.length === 0) {
     return trailingActions ? (
-      <div className="d-flex justify-content-end align-items-center flex-wrap gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-[8px]">
         {trailingActions}
       </div>
     ) : null;
@@ -139,19 +139,15 @@ export default function UseCaseWeightBar({
 
   return (
     <div data-testid={`${testIdPrefix}-bar`}>
-      <div className="d-flex justify-content-between align-items-center flex-wrap gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-[8px]">
         <div
-          className="d-flex align-items-center flex-wrap gap-2"
+          className="flex flex-wrap items-center gap-[8px]"
           role="group"
           aria-labelledby={groupLabelId}
         >
           <span
             id={groupLabelId}
-            className={
-              isDark
-                ? 'small text-white-50 fw-semibold me-1'
-                : 'small text-muted fw-semibold me-1'
-            }
+            className="mr-[4px] text-[13px] font-semibold text-fg-secondary"
           >
             {copy.groupLabel}
           </span>
@@ -168,7 +164,7 @@ export default function UseCaseWeightBar({
                 aria-pressed={isSelected}
                 data-testid={`${testIdPrefix}-preset-${preset.id}`}
                 onClick={() => onSelectPreset(preset.id)}
-                className={isSelected && !isDark ? 'shadow-sm' : undefined}
+                className={isSelected && !isDark ? 'shadow-xs' : undefined}
               >
                 {resolvePresetLabel(preset.id, preset)}
               </Button>
@@ -196,9 +192,7 @@ export default function UseCaseWeightBar({
             <BsSliders aria-hidden="true" />
             {copy.customizeBtn}
             {mode === 'custom' && (
-              <span className="visually-hidden">
-                {`: ${copy.customActiveBadge}`}
-              </span>
+              <span className="sr-only">{`: ${copy.customActiveBadge}`}</span>
             )}
           </Button>
 
@@ -218,7 +212,7 @@ export default function UseCaseWeightBar({
         </div>
 
         {trailingActions && (
-          <div className="d-flex align-items-center flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-[8px]">
             {trailingActions}
           </div>
         )}
@@ -229,10 +223,9 @@ export default function UseCaseWeightBar({
           role="status"
           aria-live="polite"
           data-testid={`${testIdPrefix}-summary`}
-          className={`small mt-2 ${isDark ? 'text-white-50' : 'text-muted'}`}
-          style={{ fontSize: '0.8125rem' }}
+          className="mt-[8px] text-[0.8125rem] text-fg-secondary"
         >
-          <span className="fw-semibold">{copy.normalizedSummaryPrefix}</span>{' '}
+          <span className="font-semibold">{copy.normalizedSummaryPrefix}</span>{' '}
           <span className="rate-tabular">{weightSummary}</span>
           {!isDefault && copy.officialKeepNote ? (
             <span>{` · ${copy.officialKeepNote}`}</span>
@@ -246,29 +239,28 @@ export default function UseCaseWeightBar({
           data-testid={`${testIdPrefix}-sliders-panel`}
           className={
             isDark
-              ? 'rounded-3 border-secondary border-opacity-25 mt-3 border p-3'
-              : 'rounded-3 bg-light mt-2 border p-3'
+              ? 'mt-[12px] rounded-[10px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px]'
+              : 'mt-[8px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]'
           }
-          style={isDark ? { background: 'rgba(255,255,255,0.04)' } : undefined}
         >
-          <div className="row g-3">
+          <div className="grid grid-cols-1 gap-[16px] sm:grid-cols-2 lg:grid-cols-3">
             {sliderCriteria.map((criterion) => {
               const sliderId = `${reactId}-slider-${criterion.key}`;
               const labelText = resolveCriterionText(criterion.key, criterion);
               const rawVal = normalized.sliderWeights[criterion.key] ?? 0;
               const normPct = normalized.normalizedPercent[criterion.key] ?? 0;
               return (
-                <div key={criterion.key} className="col-lg-4 col-sm-6">
-                  <div className="d-flex justify-content-between align-items-center small fw-semibold mb-1">
+                <div key={criterion.key} className="min-w-0">
+                  <div className="mb-[4px] flex items-center justify-between gap-[8px] text-[13px] font-semibold">
                     <label
                       htmlFor={sliderId}
-                      className={isDark ? 'mb-0 text-white' : 'text-dark mb-0'}
+                      className="mb-[0px]! text-fg-primary"
                     >
                       {labelText}
                     </label>
                     <span
-                      className={`rate-tabular fw-bold ${
-                        isDark ? 'text-warning' : 'text-danger'
+                      className={`rate-tabular font-bold ${
+                        isDark ? 'text-ink-warning' : 'text-ink-danger'
                       }`}
                     >
                       {formatPercent(normPct, locale)}
@@ -285,7 +277,7 @@ export default function UseCaseWeightBar({
                     onChange={(e) =>
                       onUpdateWeight(criterion.key, Number(e.target.value))
                     }
-                    className="form-range"
+                    className="h-9 w-full cursor-pointer accent-brand focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
                   />
                 </div>
               );

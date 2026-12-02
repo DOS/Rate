@@ -36,9 +36,11 @@ interface CustomFieldMeta {
     | 'list'
     | 'country'
     | 'energy_rating'
+    | 'star_tier'
     | 'age_months'
     | 'months';
-  readonly unit?: string | LocalizedText;
+  readonly unit?:
+    string | LocalizedText | ((count: number, locale: RateLocale) => string);
   readonly boolLabels?: Readonly<{
     true: LocalizedText;
     false: LocalizedText;
@@ -330,7 +332,17 @@ const SKIN_TYPE_ENUM: Readonly<Record<string, LocalizedText>> = {
     en: 'Oily skin',
     cs: 'Mastná pleť',
   },
+  oily: {
+    vi: 'Da dầu',
+    en: 'Oily skin',
+    cs: 'Mastná pleť',
+  },
   da_thuong: {
+    vi: 'Da thường',
+    en: 'Normal skin',
+    cs: 'Normální pleť',
+  },
+  normal: {
     vi: 'Da thường',
     en: 'Normal skin',
     cs: 'Normální pleť',
@@ -569,7 +581,7 @@ const BANDWIDTH_ENUM: Readonly<Record<string, LocalizedText>> = {
   },
 };
 
-const REAL_ESTATE_PROJECT_TYPE_ENUM: Readonly<Record<string, LocalizedText>> = {
+const PROPERTY_TYPE_ENUM: Readonly<Record<string, LocalizedText>> = {
   apartment: { vi: 'Chung cư', en: 'Apartment', cs: 'Bytový komplex' },
   urban_area: { vi: 'Khu đô thị', en: 'Urban area', cs: 'Rezidenční čtvrť' },
   townhouse_villa: {
@@ -578,14 +590,441 @@ const REAL_ESTATE_PROJECT_TYPE_ENUM: Readonly<Record<string, LocalizedText>> = {
     cs: 'Řadové domy a vily',
   },
   resort: {
-    vi: 'Nghỉ dưỡng',
-    en: 'Resort property',
-    cs: 'Rekreační komplex',
+    vi: 'Khu nghỉ dưỡng',
+    en: 'Resort',
+    cs: 'Resort',
   },
   officetel_commercial: {
     vi: 'Thương mại & Officetel',
     en: 'Commercial & officetel',
     cs: 'Komerční a officetel',
+  },
+  hotel: { vi: 'Khách sạn', en: 'Hotel', cs: 'Hotel' },
+  boutique_hotel: {
+    vi: 'Khách sạn boutique',
+    en: 'Boutique hotel',
+    cs: 'Butikový hotel',
+  },
+  aparthotel: {
+    vi: 'Căn hộ khách sạn (Aparthotel)',
+    en: 'Aparthotel',
+    cs: 'Aparthotel',
+  },
+  business_hotel: {
+    vi: 'Khách sạn doanh nhân',
+    en: 'Business hotel',
+    cs: 'Byznys hotel',
+  },
+};
+
+const CUISINE_TYPE_ENUM: Readonly<Record<string, LocalizedText>> = {
+  seafood: { vi: 'Hải sản', en: 'Seafood', cs: 'Mořské plody' },
+  vegetarian: { vi: 'Món chay', en: 'Vegetarian', cs: 'Vegetariánská' },
+  japanese: {
+    vi: 'Ẩm thực Nhật Bản',
+    en: 'Japanese',
+    cs: 'Japonská',
+  },
+  korean: { vi: 'Ẩm thực Hàn Quốc', en: 'Korean', cs: 'Korejská' },
+  chinese: { vi: 'Ẩm thực Trung Hoa', en: 'Chinese', cs: 'Čínská' },
+  thai: { vi: 'Ẩm thực Thái Lan', en: 'Thai', cs: 'Thajská' },
+  indian: { vi: 'Ẩm thực Ấn Độ', en: 'Indian', cs: 'Indická' },
+  italian: { vi: 'Ẩm thực Ý', en: 'Italian', cs: 'Italská' },
+  western_steak: {
+    vi: 'Món Âu & Bít tết',
+    en: 'Western & Steakhouse',
+    cs: 'Evropská a steaky',
+  },
+  hotpot_bbq: {
+    vi: 'Lẩu & Nướng BBQ',
+    en: 'Hotpot & BBQ',
+    cs: 'Hotpot a BBQ',
+  },
+  vietnamese: {
+    vi: 'Ẩm thực Việt Nam',
+    en: 'Vietnamese',
+    cs: 'Vietnamská',
+  },
+};
+
+const SERVICE_STYLE_ENUM: Readonly<Record<string, LocalizedText>> = {
+  buffet: { vi: 'Buffet tự chọn', en: 'Buffet', cs: 'Bufet' },
+  omakase: { vi: 'Omakase', en: 'Omakase', cs: 'Omakase' },
+  fine_dining: {
+    vi: 'Ẩm thực cao cấp (Fine dining)',
+    en: 'Fine dining',
+    cs: 'Fine dining',
+  },
+  fast_casual: {
+    vi: 'Ăn nhanh / Fast casual',
+    en: 'Fast casual',
+    cs: 'Fast casual',
+  },
+  a_la_carte: {
+    vi: 'Gọi món (A la carte)',
+    en: 'A la carte',
+    cs: 'À la carte',
+  },
+  street_food: {
+    vi: 'Ẩm thực đường phố',
+    en: 'Street food',
+    cs: 'Street food',
+  },
+};
+
+const DIETARY_OPTIONS_ENUM: Readonly<Record<string, LocalizedText>> = {
+  vegan: { vi: 'Thuần chay', en: 'Vegan', cs: 'Veganské' },
+  vegetarian: { vi: 'Chay', en: 'Vegetarian', cs: 'Vegetariánské' },
+  halal: { vi: 'Halal', en: 'Halal', cs: 'Halal' },
+  gluten_free: { vi: 'Không gluten', en: 'Gluten-free', cs: 'Bezlepkové' },
+};
+
+const PLACE_AMENITY_ENUM: Readonly<Record<string, LocalizedText>> = {
+  private_room: {
+    vi: 'Phòng riêng',
+    en: 'Private room',
+    cs: 'Soukromý salonek',
+  },
+  parking: { vi: 'Chỗ đỗ xe', en: 'Parking', cs: 'Parkování' },
+  air_conditioning: {
+    vi: 'Máy lạnh',
+    en: 'Air conditioning',
+    cs: 'Klimatizace',
+  },
+  outdoor_seating: {
+    vi: 'Chỗ ngồi ngoài trời',
+    en: 'Outdoor seating',
+    cs: 'Venkovní posezení',
+  },
+  delivery: { vi: 'Giao hàng', en: 'Delivery', cs: 'Rozvoz' },
+  wi_fi: { vi: 'Wi-Fi', en: 'Wi-Fi', cs: 'Wi-Fi' },
+  wifi: { vi: 'Wi-Fi', en: 'Wi-Fi', cs: 'Wi-Fi' },
+  '24_7': { vi: 'Mở cửa 24/7', en: '24/7', cs: 'Otevřeno 24/7' },
+  pet_friendly: {
+    vi: 'Cho phép thú cưng',
+    en: 'Pet-friendly',
+    cs: 'Vhodné pro mazlíčky',
+  },
+  swimming_pool: { vi: 'Hồ bơi', en: 'Swimming pool', cs: 'Bazén' },
+  gym: { vi: 'Phòng gym', en: 'Gym', cs: 'Posilovna' },
+  spa: { vi: 'Spa', en: 'Spa', cs: 'Spa' },
+  breakfast_included: {
+    vi: 'Bao gồm bữa sáng',
+    en: 'Breakfast included',
+    cs: 'Snídaně v ceně',
+  },
+  airport_shuttle: {
+    vi: 'Đưa đón sân bay',
+    en: 'Airport shuttle',
+    cs: 'Letištní transfer',
+  },
+  beachfront: { vi: 'Giáp biển', en: 'Beachfront', cs: 'Přímo u pláže' },
+  kitchen: { vi: 'Bếp riêng', en: 'Kitchen', cs: 'Kuchyň' },
+  bbq: { vi: 'Khu nướng BBQ', en: 'BBQ', cs: 'Grilování (BBQ)' },
+  balcony_view: {
+    vi: 'Ban công / Tầm nhìn đẹp',
+    en: 'Balcony / View',
+    cs: 'Balkon / Výhled',
+  },
+  self_check_in: {
+    vi: 'Tự check-in',
+    en: 'Self check-in',
+    cs: 'Samoobslužný check-in',
+  },
+  installment_plan: {
+    vi: 'Hỗ trợ trả góp',
+    en: 'Installment plan',
+    cs: 'Platba na splátky',
+  },
+  appointment_booking: {
+    vi: 'Đặt lịch hẹn',
+    en: 'Appointment booking',
+    cs: 'Objednání předem',
+  },
+  sauna_steam: {
+    vi: 'Xông hơi / Sauna',
+    en: 'Sauna / Steam',
+    cs: 'Sauna / Pára',
+  },
+  locker_shower: {
+    vi: 'Tủ đồ & phòng tắm',
+    en: 'Locker & Shower',
+    cs: 'Skříňky a sprchy',
+  },
+  inbody_scan: {
+    vi: 'Đo chỉ số InBody',
+    en: 'InBody scan',
+    cs: 'Měření InBody',
+  },
+};
+
+const CAFE_STYLE_ENUM: Readonly<Record<string, LocalizedText>> = {
+  specialty_roastery: {
+    vi: 'Cà phê đặc sản & rang xay',
+    en: 'Specialty & roastery',
+    cs: 'Výběrová káva a pražírna',
+  },
+  work_study: {
+    vi: 'Làm việc & học tập',
+    en: 'Work & study friendly',
+    cs: 'Pro práci a studium',
+  },
+  tea_milk_tea: {
+    vi: 'Trà & trà sữa',
+    en: 'Tea & milk tea',
+    cs: 'Čaj a bubble tea',
+  },
+  garden_scenic: {
+    vi: 'Sân vườn & không gian mở',
+    en: 'Garden & scenic',
+    cs: 'Zahrada a výhled',
+  },
+  bakery_cafe: {
+    vi: 'Cà phê & tiệm bánh',
+    en: 'Bakery cafe',
+    cs: 'Kavárna s pekárnou',
+  },
+  pet_cafe: {
+    vi: 'Cà phê thú cưng',
+    en: 'Pet cafe',
+    cs: 'Kavárna se zvířaty',
+  },
+};
+
+const DRINK_FOCUS_ENUM: Readonly<Record<string, LocalizedText>> = {
+  coffee: { vi: 'Cà phê', en: 'Coffee', cs: 'Káva' },
+  matcha: { vi: 'Matcha', en: 'Matcha', cs: 'Matcha' },
+  milk_tea: { vi: 'Trà sữa', en: 'Milk tea', cs: 'Mléčný čaj' },
+  tea: { vi: 'Trà', en: 'Tea', cs: 'Čaj' },
+  bakery: { vi: 'Bánh ngọt', en: 'Bakery', cs: 'Pečivo a zákusky' },
+};
+
+const LODGING_TYPE_ENUM: Readonly<Record<string, LocalizedText>> = {
+  farmstay: {
+    vi: 'Nông trại nghỉ dưỡng (Farmstay)',
+    en: 'Farmstay',
+    cs: 'Farmstay',
+  },
+  glamping: {
+    vi: 'Lều nghỉ dưỡng (Glamping)',
+    en: 'Glamping',
+    cs: 'Glamping',
+  },
+  villa: { vi: 'Biệt thự (Villa)', en: 'Villa', cs: 'Vila' },
+  bungalow: { vi: 'Nhà gỗ (Bungalow)', en: 'Bungalow', cs: 'Bungalov' },
+  serviced_apartment: {
+    vi: 'Căn hộ dịch vụ',
+    en: 'Serviced apartment',
+    cs: 'Servisovaný apartmán',
+  },
+  homestay: { vi: 'Homestay', en: 'Homestay', cs: 'Homestay' },
+};
+
+const FACILITY_TYPE_ENUM: Readonly<Record<string, LocalizedText>> = {
+  hospital: {
+    vi: 'Bệnh viện chuyên khoa',
+    en: 'Specialty hospital',
+    cs: 'Specializovaná nemocnice',
+  },
+  clinic_chain: {
+    vi: 'Hệ thống phòng khám',
+    en: 'Clinic chain',
+    cs: 'Síť klinik',
+  },
+  clinic: {
+    vi: 'Phòng khám nha khoa',
+    en: 'Dental clinic',
+    cs: 'Zubní klinika',
+  },
+  boxing_martial_arts: {
+    vi: 'CLB Boxing & Võ thuật',
+    en: 'Boxing & martial arts gym',
+    cs: 'Klub boxu a bojových umění',
+  },
+  crossfit_functional: {
+    vi: 'Phòng tập CrossFit & Functional',
+    en: 'CrossFit & functional training',
+    cs: 'CrossFit a funkční trénink',
+  },
+  fitness_club: {
+    vi: 'Trung tâm thể hình (Fitness)',
+    en: 'Fitness club',
+    cs: 'Fitness centrum',
+  },
+  yoga_pilates: {
+    vi: 'Studio Yoga & Pilates',
+    en: 'Yoga & Pilates studio',
+    cs: 'Studio jógy a pilates',
+  },
+  aesthetic_hospital: {
+    vi: 'Bệnh viện thẩm mỹ',
+    en: 'Aesthetic hospital',
+    cs: 'Klinika estetické chirurgie',
+  },
+  dermatology_clinic: {
+    vi: 'Phòng khám da liễu',
+    en: 'Dermatology clinic',
+    cs: 'Dermatologická klinika',
+  },
+  aesthetic_center: {
+    vi: 'Thẩm mỹ viện',
+    en: 'Aesthetic center',
+    cs: 'Centrum estetické péče',
+  },
+  day_spa: {
+    vi: 'Spa & Dưỡng sinh',
+    en: 'Day spa',
+    cs: 'Denní lázně (Spa)',
+  },
+};
+
+const DENTAL_SERVICES_ENUM: Readonly<Record<string, LocalizedText>> = {
+  implant: {
+    vi: 'Cấy ghép Implant',
+    en: 'Dental implants',
+    cs: 'Zubní implantáty',
+  },
+  orthodontics: {
+    vi: 'Chỉnh nha / Niềng răng',
+    en: 'Orthodontics',
+    cs: 'Ortodoncie (rovnátka)',
+  },
+  cosmetic_veneers_crowns: {
+    vi: 'Bọc răng sứ & Dán sứ',
+    en: 'Cosmetic veneers / Crowns',
+    cs: 'Fazety a zubní korunky',
+  },
+  teeth_whitening: {
+    vi: 'Tẩy trắng răng',
+    en: 'Teeth whitening',
+    cs: 'Bělení zubů',
+  },
+  general_dentistry: {
+    vi: 'Nha khoa tổng quát',
+    en: 'General dentistry',
+    cs: 'Všeobecná stomatologie',
+  },
+  pediatric_dentistry: {
+    vi: 'Nha khoa trẻ em',
+    en: 'Pediatric dentistry',
+    cs: 'Dětská stomatologie',
+  },
+};
+
+const DENTAL_EQUIPMENT_ENUM: Readonly<Record<string, LocalizedText>> = {
+  ct_cone_beam_3d: {
+    vi: 'Chụp CT Cone Beam 3D',
+    en: 'CT Cone Beam 3D',
+    cs: '3D CBCT rentgen',
+  },
+  itero_3d_scanner: {
+    vi: 'Máy quét dấu răng iTero 3D',
+    en: 'iTero / 3D Scanner',
+    cs: '3D skener iTero',
+  },
+  cad_cam: { vi: 'Công nghệ CAD/CAM', en: 'CAD/CAM', cs: 'CAD/CAM' },
+};
+
+const TRAINING_PROGRAMS_ENUM: Readonly<Record<string, LocalizedText>> = {
+  gym_strength: {
+    vi: 'Gym & Tập tạ',
+    en: 'Gym / Strength',
+    cs: 'Posilovna a silový trénink',
+  },
+  yoga: { vi: 'Yoga', en: 'Yoga', cs: 'Jóga' },
+  pilates: { vi: 'Pilates', en: 'Pilates', cs: 'Pilates' },
+  group_classes: {
+    vi: 'Lớp tập nhóm (Group X)',
+    en: 'Group classes',
+    cs: 'Skupinové lekce',
+  },
+  personal_training_pt: {
+    vi: 'Huấn luyện viên cá nhân (PT)',
+    en: 'Personal training (PT)',
+    cs: 'Osobní trenér (PT)',
+  },
+  boxing_kickfit: {
+    vi: 'Boxing & Kickfit',
+    en: 'Boxing / Kickfit',
+    cs: 'Box a kickfit',
+  },
+};
+
+const SPA_TREATMENTS_ENUM: Readonly<Record<string, LocalizedText>> = {
+  acne_skincare: {
+    vi: 'Trị mụn & Chăm sóc da',
+    en: 'Acne & Skincare',
+    cs: 'Léčba akné a péče o pleť',
+  },
+  laser_rejuvenation: {
+    vi: 'Laser & Trẻ hóa da',
+    en: 'Laser & Rejuvenation',
+    cs: 'Laser a omlazení pleti',
+  },
+  hair_removal: {
+    vi: 'Triệt lông',
+    en: 'Hair removal',
+    cs: 'Odstranění chloupků',
+  },
+  massage_relaxation: {
+    vi: 'Massage & Thư giãn',
+    en: 'Massage & Relaxation',
+    cs: 'Masáže a relaxace',
+  },
+  whitening_peel: {
+    vi: 'Tắm trắng & Peel da',
+    en: 'Whitening & Peel',
+    cs: 'Bělení a chemický peeling',
+  },
+  injectable_filler_botox: {
+    vi: 'Tiêm thẩm mỹ (Filler / Botox)',
+    en: 'Injectable / Filler / Botox',
+    cs: 'Výplně a botox',
+  },
+};
+
+const ENGLISH_EXAM_TRACKS_ENUM: Readonly<Record<string, LocalizedText>> = {
+  ielts: { vi: 'Luyện thi IELTS', en: 'IELTS', cs: 'Příprava na IELTS' },
+  toeic: { vi: 'Luyện thi TOEIC', en: 'TOEIC', cs: 'Příprava na TOEIC' },
+  toefl: { vi: 'Luyện thi TOEFL', en: 'TOEFL', cs: 'Příprava na TOEFL' },
+  cambridge: {
+    vi: 'Chứng chỉ Cambridge',
+    en: 'Cambridge',
+    cs: 'Cambridgeské zkoušky',
+  },
+  sat: { vi: 'Luyện thi SAT', en: 'SAT', cs: 'Příprava na SAT' },
+  communication: {
+    vi: 'Tiếng Anh giao tiếp',
+    en: 'Communication',
+    cs: 'Konverzační angličtina',
+  },
+  kids_teens: {
+    vi: 'Tiếng Anh trẻ em & thiếu niên',
+    en: 'Kids & Teens',
+    cs: 'Angličtina pro děti a mládež',
+  },
+  business_english: {
+    vi: 'Tiếng Anh thương mại',
+    en: 'Business English',
+    cs: 'Obchodní angličtina',
+  },
+};
+
+const ENGLISH_DELIVERY_MODES_ENUM: Readonly<Record<string, LocalizedText>> = {
+  in_person: {
+    vi: 'Học trực tiếp tại trung tâm',
+    en: 'In-person',
+    cs: 'Prezenční výuka',
+  },
+  online: {
+    vi: 'Học trực tuyến (Online)',
+    en: 'Online',
+    cs: 'Online výuka',
+  },
+  '1_on_1': {
+    vi: 'Kèm 1-1',
+    en: '1-on-1',
+    cs: 'Individuální výuka (1 na 1)',
   },
 };
 
@@ -850,7 +1289,7 @@ const ORIGIN_COUNTRY_ENUM: Readonly<Record<string, LocalizedText>> = {
   cong_hoa_sec: { vi: 'Cộng hòa Séc', en: 'Czechia', cs: 'Česko' },
 };
 
-/** Canonical display order for each of the 14 non-place Wave E1-E6 categories. */
+/** Canonical display order for each of the 29 non-core-tech categories. */
 export const CATEGORY_CUSTOM_FIELD_ORDER: Readonly<
   Record<string, readonly string[]>
 > = {
@@ -1018,9 +1457,43 @@ export const CATEGORY_CUSTOM_FIELD_ORDER: Readonly<
     'lens_mount',
     'ibis',
   ],
+  restaurants: [
+    'cuisine_type',
+    'service_style',
+    'dietary_options',
+    'amenities',
+  ],
+  cafes: [
+    'cafe_style',
+    'drink_focus',
+    'has_wifi',
+    'has_power_outlets',
+    'amenities',
+  ],
+  hotels: ['property_type', 'star_rating', 'room_count', 'amenities'],
+  homestays: ['lodging_type', 'bedroom_count', 'max_guests', 'amenities'],
+  'dental-clinics': [
+    'facility_type',
+    'dental_services',
+    'equipment',
+    'amenities',
+  ],
+  'gyms-fitness': [
+    'facility_type',
+    'training_programs',
+    'is_24_7',
+    'facilities',
+  ],
+  'spas-aesthetics': ['facility_type', 'treatments', 'amenities'],
+  'english-centers': [
+    'exam_tracks',
+    'delivery_modes',
+    'has_native_teachers',
+    'target_score',
+  ],
 };
 
-/** Metadata dictionary covering all 76 canonical `custom_fields` keys across Wave E1-E6. */
+/** Metadata dictionary covering all 108 canonical `custom_fields` keys across Waves E1-E6 and H-L. */
 export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
   {
     // Wave E1: Air conditioners
@@ -1725,15 +2198,15 @@ export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
       boolLabels: YES_NO_LABELS,
     },
 
-    // Real Estate Projects & Organizations (DOS/Rate#2082)
+    // Real Estate Projects & Organizations (DOS/Rate#2082) + Hotels (DOS/Rate#2325)
     property_type: {
       labels: {
-        vi: 'Loại hình dự án',
+        vi: 'Loại hình',
         en: 'Property type',
-        cs: 'Typ nemovitosti',
+        cs: 'Typ objektu',
       },
       kind: 'enum',
-      enumMap: REAL_ESTATE_PROJECT_TYPE_ENUM,
+      enumMap: PROPERTY_TYPE_ENUM,
     },
     legal_status: {
       labels: {
@@ -2031,6 +2504,227 @@ export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
       kind: 'boolean',
       boolLabels: CDM_DEPOSIT_LABELS,
     },
+
+    // Wave L: Places (DOS/Rate#2325)
+    cuisine_type: {
+      labels: {
+        vi: 'Loại hình ẩm thực',
+        en: 'Cuisine',
+        cs: 'Kuchyně',
+      },
+      kind: 'enum',
+      enumMap: CUISINE_TYPE_ENUM,
+    },
+    service_style: {
+      labels: {
+        vi: 'Phong cách phục vụ',
+        en: 'Service style',
+        cs: 'Styl obsluhy',
+      },
+      kind: 'enum',
+      enumMap: SERVICE_STYLE_ENUM,
+    },
+    dietary_options: {
+      labels: {
+        vi: 'Chế độ ăn hỗ trợ',
+        en: 'Dietary options',
+        cs: 'Dietní možnosti',
+      },
+      kind: 'enum',
+      enumMap: DIETARY_OPTIONS_ENUM,
+    },
+    amenities: {
+      labels: {
+        vi: 'Tiện ích',
+        en: 'Amenities',
+        cs: 'Vybavení a služby',
+      },
+      kind: 'enum',
+      enumMap: PLACE_AMENITY_ENUM,
+    },
+    cafe_style: {
+      labels: {
+        vi: 'Phong cách quán',
+        en: 'Cafe style',
+        cs: 'Styl kavárny',
+      },
+      kind: 'enum',
+      enumMap: CAFE_STYLE_ENUM,
+    },
+    drink_focus: {
+      labels: {
+        vi: 'Đồ uống chủ đạo',
+        en: 'Signature drinks',
+        cs: 'Hlavní nápoje',
+      },
+      kind: 'enum',
+      enumMap: DRINK_FOCUS_ENUM,
+    },
+    has_wifi: {
+      labels: {
+        vi: 'Wi-Fi',
+        en: 'Wi-Fi',
+        cs: 'Wi-Fi',
+      },
+      kind: 'boolean',
+      boolLabels: YES_NO_LABELS,
+    },
+    has_power_outlets: {
+      labels: {
+        vi: 'Ổ cắm điện',
+        en: 'Power outlets',
+        cs: 'Elektrické zásuvky',
+      },
+      kind: 'boolean',
+      boolLabels: YES_NO_LABELS,
+    },
+    star_rating: {
+      labels: {
+        vi: 'Hạng sao khách sạn',
+        en: 'Hotel star tier',
+        cs: 'Kategorie hotelu (hvězdičky)',
+      },
+      kind: 'star_tier',
+      higherIsBetter: true,
+    },
+    room_count: {
+      labels: {
+        vi: 'Số lượng phòng',
+        en: 'Room count',
+        cs: 'Počet pokojů',
+      },
+      kind: 'number',
+      unit: (count, locale) => formatCountUnit(count, locale, ROOM_COUNT_FORMS),
+      higherIsBetter: true,
+    },
+    lodging_type: {
+      labels: {
+        vi: 'Loại hình lưu trú',
+        en: 'Lodging type',
+        cs: 'Typ ubytování',
+      },
+      kind: 'enum',
+      enumMap: LODGING_TYPE_ENUM,
+    },
+    bedroom_count: {
+      labels: {
+        vi: 'Số phòng ngủ',
+        en: 'Bedrooms',
+        cs: 'Počet ložnic',
+      },
+      kind: 'number',
+      unit: (count, locale) =>
+        formatCountUnit(count, locale, BEDROOM_COUNT_FORMS),
+      higherIsBetter: true,
+    },
+    max_guests: {
+      labels: {
+        vi: 'Sức chứa tối đa',
+        en: 'Max guests',
+        cs: 'Maximální počet hostů',
+      },
+      kind: 'number',
+      unit: (count, locale) => formatCountUnit(count, locale, MAX_GUESTS_FORMS),
+      higherIsBetter: true,
+    },
+    facility_type: {
+      labels: {
+        vi: 'Loại hình cơ sở',
+        en: 'Facility type',
+        cs: 'Typ zařízení',
+      },
+      kind: 'enum',
+      enumMap: FACILITY_TYPE_ENUM,
+    },
+    dental_services: {
+      labels: {
+        vi: 'Dịch vụ nha khoa',
+        en: 'Dental services',
+        cs: 'Stomatologické služby',
+      },
+      kind: 'enum',
+      enumMap: DENTAL_SERVICES_ENUM,
+    },
+    equipment: {
+      labels: {
+        vi: 'Trang thiết bị',
+        en: 'Equipment',
+        cs: 'Přístrojové vybavení',
+      },
+      kind: 'enum',
+      enumMap: DENTAL_EQUIPMENT_ENUM,
+    },
+    training_programs: {
+      labels: {
+        vi: 'Bộ môn & Chương trình tập',
+        en: 'Training programs',
+        cs: 'Tréninkové programy',
+      },
+      kind: 'enum',
+      enumMap: TRAINING_PROGRAMS_ENUM,
+    },
+    is_24_7: {
+      labels: {
+        vi: 'Hoạt động 24/7',
+        en: 'Open 24/7',
+        cs: 'Otevřeno 24/7',
+      },
+      kind: 'boolean',
+      boolLabels: YES_NO_LABELS,
+    },
+    facilities: {
+      labels: {
+        vi: 'Cơ sở vật chất',
+        en: 'Facilities',
+        cs: 'Zázemí a vybavení',
+      },
+      kind: 'enum',
+      enumMap: PLACE_AMENITY_ENUM,
+    },
+    treatments: {
+      labels: {
+        vi: 'Liệu trình nổi bật',
+        en: 'Treatments',
+        cs: 'Nabízené procedury',
+      },
+      kind: 'enum',
+      enumMap: SPA_TREATMENTS_ENUM,
+    },
+    exam_tracks: {
+      labels: {
+        vi: 'Lộ trình & Chứng chỉ',
+        en: 'Exam tracks & courses',
+        cs: 'Zkoušky a kurzy',
+      },
+      kind: 'enum',
+      enumMap: ENGLISH_EXAM_TRACKS_ENUM,
+    },
+    delivery_modes: {
+      labels: {
+        vi: 'Hình thức học',
+        en: 'Delivery modes',
+        cs: 'Forma výuky',
+      },
+      kind: 'enum',
+      enumMap: ENGLISH_DELIVERY_MODES_ENUM,
+    },
+    has_native_teachers: {
+      labels: {
+        vi: 'Giáo viên bản ngữ',
+        en: 'Native teachers',
+        cs: 'Rodilí mluvčí',
+      },
+      kind: 'boolean',
+      boolLabels: YES_NO_LABELS,
+    },
+    target_score: {
+      labels: {
+        vi: 'Mục tiêu đầu ra',
+        en: 'Target score',
+        cs: 'Cílové skóre',
+      },
+      kind: 'text',
+    },
   };
 
 const CATEGORY_GROUP_HEADINGS: Readonly<Record<string, LocalizedText>> = {
@@ -2103,6 +2797,46 @@ const CATEGORY_GROUP_HEADINGS: Readonly<Record<string, LocalizedText>> = {
     vi: 'Công dụng & dạng bào chế',
     en: 'Formulation & benefits',
     cs: 'Složení a účinky',
+  },
+  restaurants: {
+    vi: 'Thông tin ẩm thực & dịch vụ',
+    en: 'Dining & service details',
+    cs: 'Kuchyně a služby',
+  },
+  cafes: {
+    vi: 'Không gian & tiện ích quán',
+    en: 'Cafe style & amenities',
+    cs: 'Styl kavárny a vybavení',
+  },
+  hotels: {
+    vi: 'Thông tin lưu trú & tiện nghi',
+    en: 'Hotel & room details',
+    cs: 'Parametry hotelu a vybavení',
+  },
+  homestays: {
+    vi: 'Thông tin chỗ nghỉ & tiện nghi',
+    en: 'Homestay & lodging details',
+    cs: 'Ubytování a vybavení',
+  },
+  'dental-clinics': {
+    vi: 'Dịch vụ & trang thiết bị nha khoa',
+    en: 'Dental services & equipment',
+    cs: 'Stomatologické služby a vybavení',
+  },
+  'gyms-fitness': {
+    vi: 'Chương trình tập & tiện ích',
+    en: 'Training & facilities',
+    cs: 'Tréninkové programy a zázemí',
+  },
+  'spas-aesthetics': {
+    vi: 'Liệu trình & tiện ích',
+    en: 'Treatments & amenities',
+    cs: 'Procedury a vybavení',
+  },
+  'english-centers': {
+    vi: 'Chương trình & hình thức học',
+    en: 'Programs & learning modes',
+    cs: 'Kurzy a forma výuky',
   },
 };
 
@@ -2259,7 +2993,7 @@ const NON_ENGLISH_PROSE_TOKENS = new Set([
   'ultra',
 ]);
 
-const CUSTOM_FIELD_KEY_ALIASES: Readonly<Record<string, string>> = {
+export const CUSTOM_FIELD_KEY_ALIASES: Readonly<Record<string, string>> = {
   btu: 'capacity_btu',
   cooling_ways: 'two_way',
   fridge_style: 'door_style',
@@ -2336,41 +3070,108 @@ function formatPercentValue(
   return locale === 'cs' ? `${num}${NBSP}%` : `${num}%`;
 }
 
-function formatMonthsUnit(count: number | null, locale: RateLocale): string {
-  if (locale === 'vi') return 'tháng';
-  if (locale === 'en') return count === 1 ? 'month' : 'months';
-  if (count === 1) return 'měsíc';
+interface CountUnitForms {
+  readonly vi: string;
+  readonly enOne: string;
+  readonly enMany: string;
+  readonly csOne: string;
+  readonly csFew: string;
+  readonly csMany: string;
+}
+
+const MONTHS_FORMS: CountUnitForms = {
+  vi: 'tháng',
+  enOne: 'month',
+  enMany: 'months',
+  csOne: 'měsíc',
+  csFew: 'měsíce',
+  csMany: 'měsíců',
+};
+
+const DAYS_FORMS: CountUnitForms = {
+  vi: 'ngày',
+  enOne: 'day',
+  enMany: 'days',
+  csOne: 'den',
+  csFew: 'dny',
+  csMany: 'dní',
+};
+
+const WEEKS_FORMS: CountUnitForms = {
+  vi: 'tuần',
+  enOne: 'week',
+  enMany: 'weeks',
+  csOne: 'týden',
+  csFew: 'týdny',
+  csMany: 'týdnů',
+};
+
+const ROOM_COUNT_FORMS: CountUnitForms = {
+  vi: 'phòng',
+  enOne: 'room',
+  enMany: 'rooms',
+  csOne: 'pokoj',
+  csFew: 'pokoje',
+  csMany: 'pokojů',
+};
+
+const BEDROOM_COUNT_FORMS: CountUnitForms = {
+  vi: 'phòng ngủ',
+  enOne: 'bedroom',
+  enMany: 'bedrooms',
+  csOne: 'ložnice',
+  csFew: 'ložnice',
+  csMany: 'ložnic',
+};
+
+const MAX_GUESTS_FORMS: CountUnitForms = {
+  vi: 'khách',
+  enOne: 'guest',
+  enMany: 'guests',
+  csOne: 'host',
+  csFew: 'hosté',
+  csMany: 'hostů',
+};
+
+function formatCountUnit(
+  count: number | null,
+  locale: RateLocale,
+  forms: CountUnitForms
+): string {
+  if (locale === 'vi') return forms.vi;
+  if (locale === 'en') return count === 1 ? forms.enOne : forms.enMany;
+  if (count === 1) return forms.csOne;
   if (count !== null && count >= 2 && count <= 4 && Number.isInteger(count)) {
-    return 'měsíce';
+    return forms.csFew;
   }
-  return 'měsíců';
+  return forms.csMany;
+}
+
+function formatMonthsUnit(count: number | null, locale: RateLocale): string {
+  return formatCountUnit(count, locale, MONTHS_FORMS);
 }
 
 function formatDaysUnit(count: number | null, locale: RateLocale): string {
-  if (locale === 'vi') return 'ngày';
-  if (locale === 'en') return count === 1 ? 'day' : 'days';
-  if (count === 1) return 'den';
-  if (count !== null && count >= 2 && count <= 4 && Number.isInteger(count)) {
-    return 'dny';
-  }
-  return 'dní';
+  return formatCountUnit(count, locale, DAYS_FORMS);
 }
 
 function formatWeeksUnit(count: number | null, locale: RateLocale): string {
-  if (locale === 'vi') return 'tuần';
-  if (locale === 'en') return count === 1 ? 'week' : 'weeks';
-  if (count === 1) return 'týden';
-  if (count !== null && count >= 2 && count <= 4 && Number.isInteger(count)) {
-    return 'týdny';
-  }
-  return 'týdnů';
+  return formatCountUnit(count, locale, WEEKS_FORMS);
 }
 
-function formatStarsValue(stars: number, locale: RateLocale): string {
+function formatStarCountValue(
+  stars: number,
+  locale: RateLocale,
+  hyphenatedEn: boolean
+): string {
   const num = formatLocaleNumber(stars, locale);
   const sep = locale === 'cs' ? NBSP : ' ';
   if (locale === 'vi') return `${num} sao`;
-  if (locale === 'en') return `${num} ${stars === 1 ? 'star' : 'stars'}`;
+  if (locale === 'en') {
+    return hyphenatedEn
+      ? `${num}-star`
+      : `${num} ${stars === 1 ? 'star' : 'stars'}`;
+  }
   if (stars === 1) return `${num}${sep}hvězdička`;
   if (stars >= 2 && stars <= 4 && Number.isInteger(stars)) {
     return `${num}${sep}hvězdičky`;
@@ -2492,8 +3293,22 @@ function formatEnumItem(
   return { text: rawItem, localized: false };
 }
 
+function finalizeResolvedEnumParts(
+  resolvedParts: ReadonlyArray<{ text: string; localized: boolean }>,
+  locale: RateLocale
+): Omit<CustomFieldDisplayRow, 'key' | 'label'> {
+  const text = resolvedParts.map((p) => p.text).join(', ');
+  const rawOnly = resolvedParts
+    .filter((p) => !p.localized)
+    .map((p) => p.text)
+    .join(', ');
+  const lang = rawOnly ? detectRawStringLang(rawOnly, locale) : undefined;
+  return lang ? { value: text, lang } : { value: text };
+}
+
 const ENERGY_RATING_RE =
   /^(\d+(?:[.,]\d+)?)(?:\s{0,4}(?:sao|stars?|hv[eě]zdi[cč](?:ka|ky|ek)))?$/iu;
+const FORMULA_STAGE_RE = /^(?:s[oố]|stage|step)\s{0,2}([0-5])$/iu;
 const AGE_MONTHS_RANGE_RE =
   /^(\d+(?:[.,]\d+)?)(?:\s{0,4}(?:-|đến|to)\s{0,4}(\d+(?:[.,]\d+)?)|(\+))(?:\s{0,4}(?:tháng|thang|months?|m|měsíc[ůe]?))?$/iu;
 const AGE_MONTHS_SINGLE_RE =
@@ -2543,7 +3358,7 @@ function formatCustomFieldValue(
       ? trimmedStr
       : null;
 
-  if (meta?.kind === 'energy_rating') {
+  if (meta?.kind === 'energy_rating' || meta?.kind === 'star_tier') {
     const numeric =
       typeof raw === 'number'
         ? raw
@@ -2555,7 +3370,7 @@ function formatCustomFieldValue(
           : null;
     if (numeric !== null && Number.isFinite(numeric) && numeric > 0) {
       return {
-        value: formatStarsValue(numeric, locale),
+        value: formatStarCountValue(numeric, locale, meta.kind === 'star_tier'),
         numericValue: numeric,
         higherIsBetter: true,
       };
@@ -2641,9 +3456,11 @@ function formatCustomFieldValue(
       const unitText =
         typeof meta.unit === 'string'
           ? meta.unit
-          : meta.unit
-            ? meta.unit[locale]
-            : '';
+          : typeof meta.unit === 'function'
+            ? meta.unit(num, locale)
+            : meta.unit
+              ? meta.unit[locale]
+              : '';
       const sep = locale === 'cs' ? NBSP : ' ';
       const value = unitText
         ? `${formatLocaleNumber(num, locale)}${sep}${unitText}`
@@ -2701,10 +3518,7 @@ function formatCustomFieldValue(
           formatEnumItem(p, meta.enumMap!, locale)
         );
         if (resolvedParts.some((p) => p.localized)) {
-          const text = resolvedParts.map((p) => p.text).join(', ');
-          const anyRaw = resolvedParts.some((p) => !p.localized);
-          const lang = anyRaw ? detectRawStringLang(text, locale) : undefined;
-          return lang ? { value: text, lang } : { value: text };
+          return finalizeResolvedEnumParts(resolvedParts, locale);
         }
       }
 
@@ -2716,10 +3530,7 @@ function formatCustomFieldValue(
         formatEnumItem(item, meta.enumMap!, locale)
       );
       if (resolvedParts.length === 0) return null;
-      const text = resolvedParts.map((p) => p.text).join(', ');
-      const anyRaw = resolvedParts.some((p) => !p.localized);
-      const lang = anyRaw ? detectRawStringLang(text, locale) : undefined;
-      return lang ? { value: text, lang } : { value: text };
+      return finalizeResolvedEnumParts(resolvedParts, locale);
     }
   }
 
@@ -2753,17 +3564,30 @@ function formatCustomFieldValue(
     };
   }
 
-  // Raw string fallback (including `tenor_label`, `annual_fee_waiver_rule`, `serving_size`, etc.)
+  // Raw string fallback (including `tenor_label`, `duration`, `formula_stage`, `annual_fee_waiver_rule`, `serving_size`, etc.)
   const textOut = trimmedStr ?? raw;
-  if (key === 'tenor_label' && regexSafeStr !== null) {
-    const tenorNorm = normalizeLookupToken(regexSafeStr);
-    if (tenorNorm === 'khong_ky_han' || tenorNorm === 'non_term') {
-      const map: LocalizedText = {
-        vi: 'Không kỳ hạn',
-        en: 'Non-term',
-        cs: 'Bez výpovědní lhůty',
+  if (key === 'formula_stage' && regexSafeStr !== null) {
+    const stageMatch = FORMULA_STAGE_RE.exec(regexSafeStr);
+    if (stageMatch?.[1]) {
+      const stagePrefix: LocalizedText = {
+        vi: 'Số',
+        en: 'Stage',
+        cs: 'Stupeň',
       };
-      return { value: map[locale] };
+      return { value: `${stagePrefix[locale]} ${stageMatch[1]}` };
+    }
+  }
+  if ((key === 'tenor_label' || key === 'duration') && regexSafeStr !== null) {
+    if (key === 'tenor_label') {
+      const tenorNorm = normalizeLookupToken(regexSafeStr);
+      if (tenorNorm === 'khong_ky_han' || tenorNorm === 'non_term') {
+        const map: LocalizedText = {
+          vi: 'Không kỳ hạn',
+          en: 'Non-term',
+          cs: 'Bez výpovědní lhůty',
+        };
+        return { value: map[locale] };
+      }
     }
     const formatTenorUnit = (
       match: RegExpExecArray | null,

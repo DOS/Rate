@@ -13,7 +13,9 @@
 @source "../../components/elementary/ExportMenu.tsx";
 @source "../../components/compare/CompareQuickToggle.tsx";
 @source "../../components/compare/CompareTrayBar.tsx";
+@source "../../components/compare/UseCaseWeightBar.tsx";
 @source "../../components/compare/VersusInteractiveScoreboard.tsx";
+@source "../../components/compare/VersusMatchupSwitcher.tsx";
 @source "../../components/home/HeroSearchInspector.tsx";
 @source "../../components/watchlist";
 @source "../../components/leaderboard/CategoryCatalogToolbar.tsx";
