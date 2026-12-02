@@ -63,6 +63,115 @@ export function fitTitle(
   return `${kept}…`;
 }
 
+// A category word a display title puts before the brand ("Laptop Apple MacBook ...", "Đồng hồ
+// thông minh Apple Watch ..."): the first thing a long name can lose without losing the product.
+const GENERIC_NAME_PREFIX_RE =
+  /^(?:đồng hồ thông minh|smart ?watch|tai nghe(?: không dây)?|laptop|máy tính bảng|tablet|điện thoại(?: thông minh)?|smartphone|màn hình|smart ?tivi|tivi|tủ lạnh|máy giặt|điều hòa|máy lọc không khí|máy ảnh)\s+/iu;
+// A trailing token that tells two variants apart: a size, a storage or a refresh rate.
+const VARIANT_UNIT_TOKEN_RE =
+  /^(?:\d+(?:[.,]\d+)?(?:gb|tb|mm|cm|hz|w|l|kg|"|″)|inch|in)$/iu;
+const BARE_NUMBER_RE = /^\d+(?:[.,]\d+)?$/u;
+
+/**
+ * A product or place name cut to `max` characters for a title (DOS/Rate#2252): a leading
+ * category word goes first; if it is still too long, the head is cut at a word boundary with an
+ * ellipsis and the trailing size or storage ("14 inch", "64GB 49mm") is kept, so two variants
+ * never end up with the same title.
+ */
+export function shortenName(
+  name: string,
+  max: number,
+  locale?: string | null
+): string {
+  const clean =
+    typeof name === 'string'
+      ? name
+          .replace(/\p{Cc}+/gu, ' ')
+          .replace(/\s+/g, (run) => collapseRun(run, locale))
+          .trim()
+      : '';
+  const limit = Number.isFinite(max) ? Math.max(1, Math.floor(max)) : 0;
+  if (clean.length <= limit) return clean;
+  const stripped = clean.replace(GENERIC_NAME_PREFIX_RE, '');
+  const base = stripped.includes(' ') ? stripped : clean;
+  if (base.length <= limit) return base;
+
+  const tokens = base.split(' ');
+  const tail: string[] = [];
+  while (tokens.length > 2 && tail.length < 3) {
+    const last = tokens[tokens.length - 1]!;
+    // A bare number counts only as the size of the unit word after it ("14" before "inch").
+    const sizeOfUnit =
+      BARE_NUMBER_RE.test(last) &&
+      tail[0] !== undefined &&
+      /^(?:inch|in)$/iu.test(tail[0]);
+    if (!VARIANT_UNIT_TOKEN_RE.test(last) && !sizeOfUnit) break;
+    tail.unshift(tokens.pop()!);
+  }
+  let tailText = tail.join(' ');
+  let headBudget = limit - (tailText ? tailText.length + 2 : 1);
+  if (headBudget < 8) {
+    // No room for both: the head, the name, wins.
+    tokens.push(...tail);
+    tailText = '';
+    headBudget = limit - 1;
+  }
+  let head = '';
+  for (const token of tokens) {
+    const next = head ? `${head} ${token}` : token;
+    if (next.length > headBudget) break;
+    head = next;
+  }
+  if (!head) {
+    // One long word: whole code points, as fitTitle cuts.
+    for (const ch of tokens[0] ?? '') {
+      if (head.length + ch.length > headBudget) break;
+      head += ch;
+    }
+  }
+  return `${head.trimEnd()}…${tailText ? ` ${tailText}` : ''}`;
+}
+
+/**
+ * Names joined with " vs " that fit `max` together: each name keeps a share of the room, a short
+ * name gives what it does not use to the long one, and every name is cut with `shortenName`, so
+ * no side of a versus title disappears (DOS/Rate#2252).
+ */
+export function fitNamesTitle(
+  names: readonly string[],
+  max: number = MAX_TITLE_LENGTH,
+  locale?: string | null
+): string {
+  const separator = ' vs ';
+  const clean = names
+    .slice(0, 8)
+    .map((n) => shortenName(n, 1000, locale))
+    .filter(Boolean);
+  if (clean.length === 0) return '';
+  let remaining = Math.max(
+    clean.length,
+    max - separator.length * (clean.length - 1)
+  );
+  const allowed = new Array<number>(clean.length).fill(0);
+  let pending = clean.map((_, i) => i);
+  while (pending.length > 0) {
+    const share = Math.floor(remaining / pending.length);
+    const small = pending.filter((i) => clean[i]!.length <= share);
+    if (small.length === 0) {
+      for (const i of pending) allowed[i] = share;
+      break;
+    }
+    for (const i of small) {
+      allowed[i] = clean[i]!.length;
+      remaining -= clean[i]!.length;
+    }
+    pending = pending.filter((i) => !small.includes(i));
+  }
+  return clean
+    .map((name, i) => shortenName(name, allowed[i]!, locale))
+    .join(separator);
+}
+
 /**
  * A meta description built from names that fits a search result: cut at a
  * word boundary with an ellipsis when long names push it past the limit

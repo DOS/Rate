@@ -1,0 +1,174 @@
+/**
+ * DOS/Rate#2252: a `<title>` is at most 65 characters. A versus title cut as one string lost its
+ * second product and a long name lost the size that told two variants apart; now every side keeps a
+ * share, a cut falls on a word boundary, and the size or storage stays.
+ */
+import assert from 'node:assert/strict';
+import { MAX_TITLE_LENGTH, fitNamesTitle, shortenName } from '../seo';
+import { formatProductDisplayTitle } from '../product-display-title';
+
+function testShortenName() {
+  // A name that fits is untouched.
+  assert.equal(shortenName('Apple iPhone 16', 65), 'Apple iPhone 16');
+  assert.equal(
+    shortenName('  Apple\u0000   iPhone 16 ', 65),
+    'Apple iPhone 16'
+  );
+  // The category word goes first, so the product survives.
+  assert.equal(
+    shortenName('Đồng hồ thông minh Apple Watch Ultra 2 64GB 49mm', 32),
+    'Apple Watch Ultra 2 64GB 49mm'
+  );
+  // Still too long: the head is cut at a word boundary and the size stays.
+  const cut = shortenName(
+    'Laptop Apple MacBook Pro M5 Max Neural Accelerators Extra Long Marketing Words 16 inch',
+    50
+  );
+  assert.ok(cut.length <= 50, cut);
+  assert.ok(cut.endsWith('… 16 inch'), cut);
+  assert.ok(!/\s…/.test(cut), 'no space before the ellipsis');
+  assert.match(cut, /^Apple MacBook Pro M5 Max/);
+  // The storage and the screen both stay.
+  const watch = shortenName(
+    'Apple Watch Ultra 2 Titanium Case Alpine Loop Large Edition 64GB 49mm',
+    40
+  );
+  assert.ok(watch.length <= 40, watch);
+  assert.ok(watch.endsWith('… 64GB 49mm'), watch);
+  // A bare number is part of the name unless it sizes a unit word: "Ultra 2" stays whole.
+  const ultra = shortenName(
+    'Apple Watch Ultra Titanium Case Alpine Loop Large Edition Ultra 2',
+    30
+  );
+  assert.ok(ultra.length <= 30, ultra);
+  assert.ok(!ultra.endsWith('… 2'), ultra);
+  // No room for both head and size: the name wins, still within the limit.
+  const tight = shortenName(
+    'Samsung Galaxy Watch Classic 46mm 64GB 49mm 14 inch',
+    14
+  );
+  assert.ok(tight.length <= 14, tight);
+  assert.ok(tight.endsWith('…'), tight);
+  // One long word is cut by whole code points, never mid-surrogate.
+  const word = shortenName('😀'.repeat(30), 11);
+  assert.ok(word.length <= 11 && word.endsWith('…'), word);
+  assert.doesNotMatch(word, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  // A place name has no size: cut at a word boundary.
+  const place = shortenName(
+    "Henry' Apartment #Luxury 2BR Golf Expo Floor 10th Hanoi Long Bien",
+    40
+  );
+  assert.ok(place.length <= 40 && place.endsWith('…'), place);
+  assert.ok(!/ …$/.test(place));
+}
+
+function testFitNamesTitle() {
+  // Two short names: joined as they are.
+  assert.equal(
+    fitNamesTitle(['iPhone 16', 'Galaxy S25']),
+    'iPhone 16 vs Galaxy S25'
+  );
+  // The two products of the audit: both survive, within the limit.
+  const watch = fitNamesTitle([
+    'Đồng hồ thông minh Apple Watch Ultra 2 64GB 49mm',
+    'Đồng hồ thông minh Huawei Watch Fit 5 Pro',
+  ]);
+  assert.ok(watch.length <= MAX_TITLE_LENGTH, watch);
+  assert.match(watch, /Apple Watch Ultra 2/);
+  assert.match(watch, /Huawei Watch Fit 5/);
+  assert.equal(watch.split(' vs ').length, 2);
+
+  const monitor = fitNamesTitle([
+    'Màn hình Dell Ultrasharp U2424H 23.8 inch Full HD IPS 120Hz',
+    'Màn hình LG 27U631A-BATVQ 27 inch Full HD IPS',
+  ]);
+  assert.ok(monitor.length <= MAX_TITLE_LENGTH, monitor);
+  assert.match(monitor, /Dell Ultrasharp U2424H/);
+  assert.match(monitor, /LG 27U631A-BATVQ/);
+
+  // Long place names: both present, cut at word boundaries.
+  const places = fitNamesTitle([
+    "Henry' Apartment #Luxury 2BR Golf Expo Floor 10th View Panorama Hanoi",
+    "Henry's Apartment #Deluxe 3BR Golf Expo Floor 12th View Panorama Hanoi",
+  ]);
+  assert.ok(places.length <= MAX_TITLE_LENGTH, places);
+  assert.equal(places.split(' vs ').length, 2);
+  for (const side of places.split(' vs ')) assert.ok(side.length > 10, places);
+
+  // A short side gives its unused room to the long one.
+  const lopsided = fitNamesTitle([
+    'iPhone 16',
+    'Samsung Galaxy S25 Ultra Titanium Silverblue Special Collectors Edition 512GB',
+  ]);
+  assert.ok(lopsided.length <= MAX_TITLE_LENGTH, lopsided);
+  assert.ok(
+    lopsided.startsWith('iPhone 16 vs Samsung Galaxy S25 Ultra'),
+    lopsided
+  );
+  // Never longer than the limit, whatever the names.
+  for (const max of [20, 30, 45, 65]) {
+    const t = fitNamesTitle(['A'.repeat(80), 'B'.repeat(80)], max);
+    assert.ok(t.length <= max, `${max}: ${t.length}`);
+  }
+  assert.equal(fitNamesTitle([]), '');
+}
+
+function testLaptopSpecBlobAndVariants() {
+  // The importer's GPU value is a sentence; it must not push the size out of the title.
+  const gpu =
+    '32-core GPU with Neural Accelerators and hardware-accelerated ray tracing; 153GB/s memory bandwidth';
+  const titleOf = (inch: string) => {
+    const display = formatProductDisplayTitle(
+      {
+        name: `Apple MacBook Pro M5 Max ${inch} inch`,
+        brand: 'Apple',
+        model_key: `apple:macbook-pro-m5-max-${inch}-inch:2048gb`,
+        slug: `apple-macbook-pro-m5-max-${inch}-inch`,
+        specifications: {
+          category_slug: 'laptops',
+          hardware: { chipset: 'Apple M5 Max', gpu },
+        },
+      } as never,
+      'vi',
+      { categorySlug: 'laptops' }
+    );
+    return { display, title: shortenName(display, MAX_TITLE_LENGTH, 'vi') };
+  };
+  const a = titleOf('14');
+  const b = titleOf('16');
+  assert.doesNotMatch(a.display, /hardware-accelerated|153GB\/s/);
+  assert.match(a.display, /32-core GPU/);
+  assert.ok(a.title.length <= MAX_TITLE_LENGTH, a.title);
+  assert.notEqual(
+    a.title,
+    b.title,
+    'the 14 and 16 inch pages no longer share a title'
+  );
+  assert.match(a.title, /14 inch/);
+  assert.match(b.title, /16 inch/);
+  // A plain hardware value is unchanged.
+  const plain = formatProductDisplayTitle(
+    {
+      name: 'Asus ROG Strix G16 16 inch',
+      brand: 'Asus',
+      model_key: 'asus:rog-strix-g16:unknown',
+      slug: 'asus-rog-strix-g16',
+      specifications: {
+        category_slug: 'laptops',
+        hardware: {
+          chipset: 'Intel Core i9-14900HX',
+          gpu: 'NVIDIA GeForce RTX 4060, 8GB',
+        },
+      },
+    } as never,
+    'vi',
+    { categorySlug: 'laptops' }
+  );
+  assert.match(plain, /RTX 4060, 8GB/);
+}
+
+console.warn('🧪 title fit suite (DOS/Rate#2252)');
+testShortenName();
+testFitNamesTitle();
+testLaptopSpecBlobAndVariants();
+console.warn('  ✅ title fit suite passed');

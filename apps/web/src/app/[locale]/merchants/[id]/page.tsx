@@ -58,7 +58,13 @@ import ContentText from '@/components/elementary/ContentText';
 import { contentLang } from '@/lib/content-lang';
 import ClientMessages from '@/components/providers/ClientMessages';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
-import { defaultOpenGraph, fitTitle, fitDescription } from '@/lib/seo';
+import {
+  MAX_TITLE_LENGTH,
+  defaultOpenGraph,
+  fitTitle,
+  fitDescription,
+  shortenName,
+} from '@/lib/seo';
 import {
   formatDecimal,
   formatListingPrice,
@@ -491,7 +497,7 @@ export async function generateMetadata({
         `${shortTitle} | Rate.vn`,
         shortTitle,
         `${merchant.name} | Rate.vn`,
-        merchant.name,
+        shortenName(merchant.name, MAX_TITLE_LENGTH, locale),
       ],
       undefined,
       locale

@@ -1762,6 +1762,19 @@ function hasNormalizedHardwareToken(
   return false;
 }
 
+/**
+ * A hardware value the importer stored as a sentence ("32-core GPU with Neural Accelerators
+ * and hardware-accelerated ray tracing; 153GB/s memory bandwidth") is cut to its first clause
+ * for a name, so the size and storage after it stay inside a search-result title
+ * (DOS/Rate#2252). A plain value ("Apple M5 Max", "NVIDIA GeForce RTX 4060, 8GB") is unchanged.
+ */
+export function compactHardwareToken(raw: string): string {
+  return (
+    raw.split(/\s*;\s*|\s+(?:with|featuring|kèm theo|kèm)\s+/iu)[0]?.trim() ??
+    ''
+  );
+}
+
 function formatLaptopTitle(
   product: ProductDisplayTitleInput,
   locale: FormatLocale,
@@ -1800,14 +1813,15 @@ function formatLaptopTitle(
 
   const rawChipset =
     typeof (hardware?.chipset ?? hardware?.cpu) === 'string'
-      ? String(hardware?.chipset ?? hardware?.cpu).trim()
+      ? compactHardwareToken(String(hardware?.chipset ?? hardware?.cpu))
       : '';
   const chipToken =
     rawChipset && !UNKNOWN_BRAND_RE.test(rawChipset)
       ? stripLeadingBrand(rawChipset, brand) || rawChipset
       : '';
 
-  const rawGpu = typeof hardware?.gpu === 'string' ? hardware.gpu.trim() : '';
+  const rawGpu =
+    typeof hardware?.gpu === 'string' ? compactHardwareToken(hardware.gpu) : '';
   const gpuToken =
     rawGpu && !UNKNOWN_BRAND_RE.test(rawGpu)
       ? stripLeadingBrand(rawGpu, brand) || rawGpu
