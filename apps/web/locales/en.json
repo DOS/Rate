@@ -2926,6 +2926,8 @@
       "emptySyncingTitle": "Category \"{title}\" is awaiting normalized product data sync",
       "emptyMatchingTitle": "No products match the current filters",
       "emptySyncingDesc": "The standardized specification template for {title} ({brands}) is ready. While our crawlers index more models for this category, explore smartphones or the comparison matrix.",
+      "emptySyncingDescNoBrands": "The standardized specification template for {title} is ready. While our crawlers index this category, explore the rankings of the categories that already have data.",
+      "browseLeaderboardBtn": "Browse the category rankings →",
       "emptyMatchingDesc": "Try widening the price range or relaxing filter criteria to see more options.",
       "resetFiltersBtn": "Reset filters",
       "browseSmartphonesBtn": "Browse available Smartphones →",

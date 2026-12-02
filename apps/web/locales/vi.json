@@ -2926,6 +2926,8 @@
       "emptySyncingTitle": "Danh mục \"{title}\" đang chờ đồng bộ dữ liệu sản phẩm mới",
       "emptyMatchingTitle": "Không tìm thấy sản phẩm khớp với bộ lọc hiện tại",
       "emptySyncingDesc": "Bộ khung chuẩn hóa thông số cho {title} ({brands}) đã sẵn sàng. Trong lúc chờ đội ngũ crawler nạp thêm dữ liệu danh mục này, bạn có thể khám phá danh mục điện thoại hoặc bảng so sánh.",
+      "emptySyncingDescNoBrands": "Bộ khung chuẩn hóa thông số cho {title} đã sẵn sàng. Trong lúc chờ đội ngũ crawler nạp dữ liệu danh mục này, bạn có thể xem bảng xếp hạng các ngành đã có dữ liệu.",
+      "browseLeaderboardBtn": "Xem bảng xếp hạng các ngành hàng →",
       "emptyMatchingDesc": "Hãy thử nới lỏng khoảng giá hoặc bỏ bớt một vài tiêu chí lọc để xem thêm các lựa chọn khác.",
       "resetFiltersBtn": "Đặt lại bộ lọc",
       "browseSmartphonesBtn": "Xem danh mục điện thoại đang có sẵn →",
