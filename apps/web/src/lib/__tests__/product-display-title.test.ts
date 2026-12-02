@@ -1373,6 +1373,81 @@ function runTests() {
     'Fotoaparát Sony ZV-E10 Kit 16-50mm'
   );
 
+  const asusRogGpuNoVram = {
+    name: 'Laptop ASUS ROG Strix G16 RTX 4060 16GB/512GB',
+    brand: 'ASUS',
+    model: 'ROG Strix G16',
+    category_slug: 'laptops',
+  };
+  assert.equal(
+    formatProductDisplayTitle(asusRogGpuNoVram, 'vi'),
+    'Laptop ASUS ROG Strix G16 RTX 4060 16GB/512GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(asusRogGpuNoVram, 'en'),
+    'ASUS ROG Strix G16 RTX 4060 16GB/512GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        ...asusRogGpuNoVram,
+        name: 'Laptop ASUS ROG Strix G16 RTX 4060 16GB / 512GB',
+      },
+      'vi'
+    ),
+    'Laptop ASUS ROG Strix G16 RTX 4060 16GB/512GB'
+  );
+
+  const sonyPlusLens = {
+    name: 'Máy ảnh Sony A7 IV + Lens 28-70mm',
+    brand: 'Sony',
+    model: 'A7 IV',
+    category_slug: 'cameras',
+  };
+  const sonyPlusLensPass1Vi = formatProductDisplayTitle(sonyPlusLens, 'vi');
+  assert.equal(sonyPlusLensPass1Vi, 'Máy ảnh Sony A7 IV Kit 28-70mm');
+  assert.equal(
+    formatProductDisplayTitle(
+      { ...sonyPlusLens, name: sonyPlusLensPass1Vi },
+      'vi'
+    ),
+    sonyPlusLensPass1Vi
+  );
+  assert.equal(
+    formatProductDisplayTitle(sonyPlusLens, 'en'),
+    'Sony A7 IV Kit 28-70mm'
+  );
+  assert.equal(
+    formatProductDisplayTitle(sonyPlusLens, 'cs'),
+    'Fotoaparát Sony A7 IV Kit 28-70mm'
+  );
+
+  const sonyPlusOngKinh = {
+    name: 'Máy ảnh Sony A7 IV + ống kính 28-70mm',
+    brand: 'Sony',
+    model: 'A7 IV',
+    category_slug: 'cameras',
+  };
+  assert.equal(
+    formatProductDisplayTitle(sonyPlusOngKinh, 'vi'),
+    'Máy ảnh Sony A7 IV Kit 28-70mm'
+  );
+  assert.equal(
+    formatProductDisplayTitle(sonyPlusOngKinh, 'en'),
+    'Sony A7 IV Kit 28-70mm'
+  );
+
+  const canonKemOngKinh = {
+    name: 'Máy ảnh Canon EOS R6 II kèm ống kính 24-105mm',
+    brand: 'Canon',
+    model: 'EOS R6 II',
+    category_slug: 'cameras',
+  };
+  assert.equal(
+    formatProductDisplayTitle(canonKemOngKinh, 'vi'),
+    'Máy ảnh Canon EOS R6 II Kit 24-105mm'
+  );
+
   // Strict idempotency (same locale, no model, stripped specs, and cross-locale)
   const computingImagingFixtures = [
     macbookM4Bare,
@@ -1394,6 +1469,10 @@ function runTests() {
     asusCoreUltraNorm,
     canonPlusKit,
     sonyKemKit,
+    asusRogGpuNoVram,
+    sonyPlusLens,
+    sonyPlusOngKinh,
+    canonKemOngKinh,
   ];
   for (const fixture of computingImagingFixtures) {
     const typed = fixture as {

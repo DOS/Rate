@@ -1532,7 +1532,10 @@ function formatLaptopTitle(
   let pairStorage: number | null = null;
   let pm: RegExpExecArray | null;
   while ((pm = pairRe.exec(cleanName)) !== null) {
-    if (isPrecededByGpuModel(cleanName, pm.index)) {
+    if (
+      !/[/|]|\bram\b|\bssd\b/i.test(pm[0]) &&
+      isPrecededByGpuModel(cleanName, pm.index)
+    ) {
       pairRe.lastIndex = pm.index + 1;
       continue;
     }
@@ -1553,7 +1556,7 @@ function formatLaptopTitle(
       /(?<![\p{L}\d])(?:ram\s+)?(4|8|12|16|18|24|32|36|48|64|96|128)\s*g(?:b)?(?:\s+ram)?(?![\p{L}\d])/giu;
     let m: RegExpExecArray | null;
     while ((m = ramRe.exec(cleanName)) !== null) {
-      if (isPrecededByGpuModel(cleanName, m.index)) {
+      if (!/\bram\b/i.test(m[0]) && isPrecededByGpuModel(cleanName, m.index)) {
         continue;
       }
       const parsed = Number.parseInt(m[1] ?? '', 10);
@@ -1798,7 +1801,7 @@ function formatMonitorTitle(
 }
 
 const CAMERA_KIT_RE =
-  /(?<![\p{L}\d])(?:kit(?:\s+lens)?|(?:\+|k[eè]m(?:\s+(?:[oố]ng\s+k[ií]nh|lens))?)(?:\s+kit(?:\s+lens)?)?)\s+((?:[A-Za-z0-9./-]{1,10}\s+){0,2}\d{1,3}(?:[.,]\d+)?(?:\s*-\s*\d{1,3}(?:[.,]\d+)?)?\s*mm(?:\s+(?:f\/?\d+(?:[.,]\d+)?(?:-\d+(?:[.,]\d+)?)?|IS|USM|STM|OSS|VR|PZ|OIS|WR|LM|ED|Macro|APO|DG|DN|DC|VC|Di|HSM|II|III))*)(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d])(?:kit(?:\s+(?:[oố]ng\s+k[ií]nh|lens))?|(?:\+|k[eè]m)(?:\s+kit)?(?:\s+(?:[oố]ng\s+k[ií]nh|lens))?(?:\s+kit(?:\s+lens)?)?)\s+((?:[A-Za-z0-9./-]{1,10}\s+){0,2}\d{1,3}(?:[.,]\d+)?(?:\s*-\s*\d{1,3}(?:[.,]\d+)?)?\s*mm(?:\s+(?:f\/?\d+(?:[.,]\d+)?(?:-\d+(?:[.,]\d+)?)?|IS|USM|STM|OSS|VR|PZ|OIS|WR|LM|ED|Macro|APO|DG|DN|DC|VC|Di|HSM|II|III))*)(?![\p{L}\d])/iu;
 
 const CAMERA_BODY_RE =
   /(?<![\p{L}\d])(?:body(?:\s+only)?|th[aâ]n\s+m[aá]y)(?![\p{L}\d])/iu;
@@ -1815,7 +1818,7 @@ function formatCameraTitle(
   let variantToken = '';
   if (kitMatch && kitMatch[1]) {
     const lensPart = kitMatch[1]
-      .replace(/^kit(?:\s+lens)?\s+/i, '')
+      .replace(/^(?:(?:kit|lens|[oố]ng\s+k[ií]nh)\s+)+/iu, '')
       .replace(/\s*mm\b/gi, 'mm')
       .replace(/\s+/g, ' ')
       .trim();
