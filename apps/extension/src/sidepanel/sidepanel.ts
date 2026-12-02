@@ -639,7 +639,10 @@ function renderPanelContent(
     categorySlug,
   });
   // The verdict in the extension's language (DOS/Rate#1326).
-  const verdict = verdictTexts(assessment, lookupCurrency);
+  const verdict =
+    isOrganization || !assessment
+      ? { label: '', explanation: '' }
+      : verdictTexts(assessment, lookupCurrency);
   const master = lookup.masterProduct;
   const reviews = lookup.reviewSummary;
   const merchant = lookup.merchantProfile;
@@ -886,8 +889,9 @@ function renderPanelContent(
 
   const entityName =
     (sizeUnknown ? lookup.item?.name : master?.name) || signal.title;
-  const summaryCardHtml = isOrganization
-    ? `
+  const summaryCardHtml =
+    isOrganization || !assessment
+      ? `
     <div class="card">
       <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
         <span class="verdict-pill" style="background:#1e293b;color:#e5e7eb;border:1px solid #334155;">${escapeHtml(t(categoryNameMap[categorySlug] ?? 'categoryFallback'))}</span>
@@ -896,7 +900,7 @@ function renderPanelContent(
       ${renderActionRowsHtml(actionLinks)}
     </div>
   `
-    : `
+      : `
     <div class="card">
       <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
         <span class="verdict-pill verdict-${
