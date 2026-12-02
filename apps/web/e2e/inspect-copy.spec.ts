@@ -102,7 +102,9 @@ for (const [prefix, lang] of [
     await expect(page.locator('html')).toHaveAttribute('lang', lang);
     const badges = (
       await page
-        .locator('.container .badge, .container [data-slot="badge"]')
+        .locator(
+          'main .badge, main [data-slot="badge"], .container .badge, .container [data-slot="badge"]'
+        )
         .allInnerTexts()
     ).join('\n');
     expect(badges).toMatch(/\d+\/100/);
