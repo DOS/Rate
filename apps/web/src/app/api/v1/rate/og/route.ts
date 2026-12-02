@@ -28,13 +28,14 @@ import {
 } from '@/server/rate/item-route';
 import { resolveVersusPlan } from '@/server/rate/item-compare';
 import { canonicalVersusOrder, inPairOrder } from '@/lib/item-compare';
-import { isMultiPlatformFloor } from '@/lib/deal-radar';
+import { EMPTY_RADAR_SIGNAL, isMultiPlatformFloor } from '@/lib/deal-radar';
 import {
   isOfferUnavailable,
   productMarketStats,
 } from '@/lib/product-market-stats';
 import {
   getMasterProductCategorySlug,
+  isNonRetailCategoryOrEntity,
   resolveCompareEffectiveUserRating,
   resolveCompareExpertRating10,
   resolveListingPriceCurrency,
@@ -201,19 +202,33 @@ export async function defaultResolveProductTruthCard(
     return null;
   }
 
-  const [offers, filteredCounts, categorySlugById] = await Promise.all([
-    getCachedMasterProductOffers(product.id),
+  const [filteredCounts, categorySlugById] = await Promise.all([
     getCachedFilteredReviewCountsByMaster().catch(
       (): Record<string, number> => ({})
     ),
     getCachedCategorySlugById().catch(() => new Map<string, string>()),
   ]);
 
-  const inStockOffers = offers.filter((o) => !isOfferUnavailable(o));
-  const radarSignal = computeProductRadarSignal(product, inStockOffers);
   const marketStats = itemGroupStats ?? productMarketStats(product);
   const href = getMasterProductHref(product, categorySlugById);
   const categoryPath = href.split('/').slice(0, 2).join('/') || '/smartphones';
+  const productCategorySlug = categoryPath.replace(/^\/+/, '');
+  const entityType = resolveOgEntityType(
+    product.entity_type,
+    productCategorySlug
+  );
+  const isNonRetail = isNonRetailCategoryOrEntity(
+    productCategorySlug,
+    entityType
+  );
+  const offers = isNonRetail
+    ? []
+    : await getCachedMasterProductOffers(product.id);
+
+  const inStockOffers = offers.filter((o) => !isOfferUnavailable(o));
+  const radarSignal = isNonRetail
+    ? EMPTY_RADAR_SIGNAL
+    : computeProductRadarSignal(product, inStockOffers);
 
   const userScore5 = resolveCompareEffectiveUserRating(product);
   const expertScore10 = resolveCompareExpertRating10(product);
@@ -240,12 +255,6 @@ export async function defaultResolveProductTruthCard(
         ? 'fake_sale_trap'
         : 'verified';
 
-  const productCategorySlug = categoryPath.replace(/^\/+/, '');
-  const entityType = resolveOgEntityType(
-    product.entity_type,
-    productCategorySlug
-  );
-  const isOrganization = entityType === 'organization';
   const currency = resolveListingPriceCurrency({
     categorySlug: productCategorySlug,
     master: product,
@@ -264,17 +273,17 @@ export async function defaultResolveProductTruthCard(
       { categorySlug: productCategorySlug }
     ),
     brand: product.brand,
-    minPriceVnd: isOrganization ? 0 : marketStats.minPrice,
-    maxPriceVnd: isOrganization ? 0 : marketStats.maxPrice,
-    sellerCount: isOrganization ? 0 : marketStats.sellerCount,
+    minPriceVnd: isNonRetail ? 0 : marketStats.minPrice,
+    maxPriceVnd: isNonRetail ? 0 : marketStats.maxPrice,
+    sellerCount: isNonRetail ? 0 : marketStats.sellerCount,
     userScore5,
     expertScore10,
     authenticReviews,
     filteredReviews,
-    radarKind: isOrganization ? 'verified' : radarKind,
-    savingsPct: isOrganization ? 0 : radarSignal.savingsPct,
-    fakeMarkupPct: isOrganization ? 0 : radarSignal.fakeMarkupPct,
-    hasFakeSaleTrap: isOrganization ? false : radarSignal.fakeSaleTrap !== null,
+    radarKind: isNonRetail ? 'verified' : radarKind,
+    savingsPct: isNonRetail ? 0 : radarSignal.savingsPct,
+    fakeMarkupPct: isNonRetail ? 0 : radarSignal.fakeMarkupPct,
+    hasFakeSaleTrap: isNonRetail ? false : radarSignal.fakeSaleTrap !== null,
   };
 }
 

@@ -37,6 +37,7 @@ export {
   isPlaceCategorySlug,
   isRealEstatePlaceCategorySlug,
   isOrganizationCategorySlug,
+  isNonRetailCategoryOrEntity,
   isRealEstateCategorySlug,
   resolveListingPriceCurrency,
   CORE_TECH_CATEGORY_SLUGS,

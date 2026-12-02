@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { MAX_VALID_VND_PRICE } from '@/lib/rate-api';
+import { MAX_VALID_VND_PRICE, type MerchantOffer } from '@/lib/rate-api';
 import {
   computeProductRadarSignal,
   getCachedMasterProductBySlug,
@@ -10,7 +10,7 @@ import {
 } from '@/server/rate';
 import { resolveWatchlistSlug } from '@/server/rate/item-compare';
 import { getCachedCategorySlugById } from '@/server/rate/item-route';
-import { radarExportFields } from '@/lib/deal-radar';
+import { EMPTY_RADAR_SIGNAL, radarExportFields } from '@/lib/deal-radar';
 import { buildLocalizedDisplayNames } from '@/lib/product-display-title';
 import {
   PUBLIC_API_CORS_HEADERS,
@@ -34,6 +34,7 @@ import {
   getMasterProductCategorySlug,
   getMasterProductHref,
   isCanonicalCategorySlug,
+  isNonRetailCategoryOrEntity,
   resolveListingPriceCurrency,
   type CanonicalCategorySlug,
 } from '@/lib/rate-domain-core';
@@ -247,19 +248,34 @@ export async function GET(request: NextRequest) {
           .filter((id): id is string => typeof id === 'string' && id.length > 0)
       )
     );
+    const retailMasterIds = validMasterEntries
+      .filter(
+        ([, master]) =>
+          !isNonRetailCategoryOrEntity(
+            getMasterProductCategorySlug(master),
+            master.entity_type
+          )
+      )
+      .map(([, master]) => master.id);
     const [offersByMaster, itemCategorySlugs] = await Promise.all([
-      getMasterProductOffersBatch(
-        validMasterEntries.map(([, master]) => master.id)
-      ),
+      retailMasterIds.length > 0
+        ? getMasterProductOffersBatch(retailMasterIds)
+        : Promise.resolve(new Map<string, MerchantOffer[]>()),
       resolveWatchlistItemCategorySlugs(itemCategoryIds),
     ]);
 
     const entries = validMasterEntries.map(([slug, master]) => {
       const target = itemTargets.get(slug);
-      const offers = offersByMaster.get(master.id) ?? [];
+      const isNonRetail = isNonRetailCategoryOrEntity(
+        getMasterProductCategorySlug(master),
+        master.entity_type
+      );
+      const offers = isNonRetail ? [] : (offersByMaster.get(master.id) ?? []);
       const { bestOffer, offerPlatforms } = selectBestOfferFromListings(offers);
       const plausibleOfferCount = countPlausibleInStockOffers(offers);
-      const radarSignal = computeProductRadarSignal(master, offers);
+      const radarSignal = isNonRetail
+        ? EMPTY_RADAR_SIGNAL
+        : computeProductRadarSignal(master, offers);
       const { currentMinPrice, currentMaxPrice } =
         // The stored stats every page shows: in stock, no bait prices
         // (DOS/Rate#802, #1141).
@@ -450,10 +466,24 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const itemCategorySlug = getMasterProductCategorySlug(masterProduct);
+    if (
+      isNonRetailCategoryOrEntity(itemCategorySlug, masterProduct.entity_type)
+    ) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            'Price alerts are not supported for non-retail place or organization entities',
+          code: 'NON_RETAIL_ENTITY',
+        },
+        { status: 422, headers: WATCHLIST_CORS_HEADERS }
+      );
+    }
+
     const offers = await getCachedMasterProductOffers(masterProduct.id);
     const { bestOffer, offerPlatforms } = selectBestOfferFromListings(offers);
     const radarSignal = computeProductRadarSignal(masterProduct, offers);
-    const itemCategorySlug = getMasterProductCategorySlug(masterProduct);
     const itemCurrency = resolveListingPriceCurrency({
       categorySlug: itemCategorySlug,
       master: masterProduct,

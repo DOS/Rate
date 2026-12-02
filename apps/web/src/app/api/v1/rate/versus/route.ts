@@ -7,7 +7,9 @@ import {
   getMasterProductCategorySlug,
   getMasterProductOffersBatch,
 } from '@/server/rate';
-import { radarExportFields } from '@/lib/deal-radar';
+import { EMPTY_RADAR_SIGNAL, radarExportFields } from '@/lib/deal-radar';
+import type { MerchantOffer } from '@/lib/rate-api';
+import { isNonRetailCategoryOrEntity } from '@/lib/rate-domain';
 import { getCategoryFilterSchema } from '@/lib/category-filters';
 import {
   categoryCriteriaForSlug,
@@ -573,22 +575,34 @@ export async function GET(req: NextRequest) {
         : plan?.kind === 'redirect'
           ? plan.to
           : null;
+    const isNonRetailA = isNonRetailCategoryOrEntity(
+      getMasterProductCategorySlug(prodA),
+      prodA.entity_type
+    );
+    const isNonRetailB = isNonRetailCategoryOrEntity(
+      getMasterProductCategorySlug(prodB),
+      prodB.entity_type
+    );
+    const retailMasterIds = [
+      ...(isNonRetailA ? [] : [prodA.id]),
+      ...(isNonRetailB ? [] : [prodB.id]),
+    ];
     const [offersByMaster, itemSlugBySlug] = await Promise.all([
-      getMasterProductOffersBatch([prodA.id, prodB.id]),
+      retailMasterIds.length > 0
+        ? getMasterProductOffersBatch(retailMasterIds)
+        : Promise.resolve(new Map<string, MerchantOffer[]>()),
       planCanonicalUrl
         ? Promise.resolve(null)
         : getItemSlugsFor([scoreA.slug, scoreB.slug]),
     ]);
     const resolvedVersusUrl =
       planCanonicalUrl ?? versusHref(scoreA.slug, scoreB.slug, itemSlugBySlug);
-    const rawSignalA = computeProductRadarSignal(
-      prodA,
-      offersByMaster.get(prodA.id) ?? []
-    );
-    const rawSignalB = computeProductRadarSignal(
-      prodB,
-      offersByMaster.get(prodB.id) ?? []
-    );
+    const rawSignalA = isNonRetailA
+      ? EMPTY_RADAR_SIGNAL
+      : computeProductRadarSignal(prodA, offersByMaster.get(prodA.id) ?? []);
+    const rawSignalB = isNonRetailB
+      ? EMPTY_RADAR_SIGNAL
+      : computeProductRadarSignal(prodB, offersByMaster.get(prodB.id) ?? []);
     const radarSignalA = radarExportFields(rawSignalA);
     const radarSignalB = radarExportFields(rawSignalB);
 

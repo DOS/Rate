@@ -8,9 +8,15 @@ import {
   getCachedMasterProductReviewSummary,
 } from '@/server/rate';
 import { computeProductRadarSignal } from '@/server/rate/deals';
+import { EMPTY_RADAR_SIGNAL } from '@/lib/deal-radar';
 import { isOfferUnavailable } from '@/lib/product-market-stats';
+import type {
+  MasterProductPriceHistorySummary,
+  MerchantOffer,
+} from '@/lib/rate-api';
 import {
   getMasterProductCategorySlug,
+  isNonRetailCategoryOrEntity,
   productRatingScore5,
   resolveCompareExpertRating10,
 } from '@/lib/rate-domain';
@@ -90,9 +96,11 @@ export async function GET(request: NextRequest, context: RouteContext) {
       );
     }
 
-    const product = applyCategorySpecTemplate(
-      getMasterProductCategorySlug(storedProduct),
-      storedProduct
+    const categorySlug = getMasterProductCategorySlug(storedProduct);
+    const product = applyCategorySpecTemplate(categorySlug, storedProduct);
+    const isNonRetail = isNonRetailCategoryOrEntity(
+      categorySlug,
+      storedProduct.entity_type
     );
     const citationItemId =
       itemContext?.item.id ??
@@ -100,7 +108,9 @@ export async function GET(request: NextRequest, context: RouteContext) {
         ? ((storedProduct as { item_id?: string }).item_id ?? null)
         : null);
     const [offers, reviews, expertCitations] = await Promise.all([
-      getCachedMasterProductOffers(product.id),
+      isNonRetail
+        ? Promise.resolve<MerchantOffer[]>([])
+        : getCachedMasterProductOffers(product.id),
       getCachedMasterProductReviews(product.id),
       getCachedMasterProductExpertCitations(
         product.slug,
@@ -111,13 +121,27 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
     const [reviewSummary, priceHistory] = await Promise.all([
       getCachedMasterProductReviewSummary(product.id, reviews),
-      getCachedMasterProductPriceHistory(product.id, offers),
+      isNonRetail
+        ? Promise.resolve<MasterProductPriceHistorySummary>({
+            points: [],
+            byOffer: {},
+            lowestEverPrice: null,
+            lowestEverDate: null,
+            lowestEverMerchant: null,
+            highestEverPrice: null,
+            currentMinPrice: null,
+            fakeDiscountCount: 0,
+            genuineDealCount: 0,
+          })
+        : getCachedMasterProductPriceHistory(product.id, offers),
     ]);
     // A sold-out listing's last price is no deal (DOS/Rate#1141).
-    const radarSignal = computeProductRadarSignal(
-      product,
-      offers.filter((o) => !isOfferUnavailable(o))
-    );
+    const radarSignal = isNonRetail
+      ? EMPTY_RADAR_SIGNAL
+      : computeProductRadarSignal(
+          product,
+          offers.filter((o) => !isOfferUnavailable(o))
+        );
 
     return NextResponse.json(
       {
