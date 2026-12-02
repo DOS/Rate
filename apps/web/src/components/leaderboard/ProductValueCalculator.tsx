@@ -34,6 +34,7 @@ import { formatExpertStarsText } from '@/lib/rating-display';
 import StarRating from '@/components/elementary/StarRating';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 
 interface ProductValueCalculatorProps {
   readonly productName: string;
@@ -399,16 +400,16 @@ export default function ProductValueCalculator({
   };
 
   return (
-    <Card className="mb-4 p-4 shadow-sm">
-      <div className="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-3">
+    <Card className="mb-[24px] p-[16px] sm:p-[24px]">
+      <div className="mb-[16px] flex flex-wrap items-start justify-between gap-[12px]">
         <div>
-          <span className="rate-eyebrow text-danger d-block mb-1">
+          <span className="rate-eyebrow mb-[4px] text-ink-primary!">
             {t('valueCalcEyebrow')}
           </span>
-          <h3 className="h5 fw-bold mb-1">
+          <h3 className="mt-[0px]! mb-[4px]! text-lg! leading-[1.3]! font-bold! text-fg-primary!">
             {t('valueCalcHeading', { name: productName })}
           </h3>
-          <p className="text-muted small mb-0">
+          <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
             {t('valueCalcSubtitle', {
               price: formatNumber(metrics.safeMinPrice, locale),
               score:
@@ -419,9 +420,9 @@ export default function ProductValueCalculator({
           </p>
         </div>
 
-        <div className="d-flex align-items-center flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-[8px]">
           <div
-            className="d-inline-flex flex-wrap gap-1"
+            className="inline-flex flex-wrap gap-[4px]"
             role="group"
             aria-label={t('valueCalcHorizonAria')}
           >
@@ -474,95 +475,83 @@ export default function ProductValueCalculator({
         </div>
       </div>
 
-      <div className="row g-3">
-        <div className="col-md-3 col-6">
-          <Card tone="elevated" className="h-100 p-3">
-            <div className="text-muted small mb-1">
-              {t('valueCalcCardCostPerPointTitle')}
-            </div>
-            <div className="h5 fw-bold rate-tabular text-dark mb-1">
-              {metrics.costPerStar > 0
-                ? formatPriceVnd(metrics.costPerStar, locale)
-                : t('valueCalcNotAvailable')}
-            </div>
-            <div className="small text-secondary">
-              {metrics.combined10 > 0
-                ? t('valueCalcCardCostPerPointSub', {
-                    score:
-                      formatExpertStarsText(metrics.combined10, locale) ?? '',
-                  })
-                : t('valueCalcCardCostPerPointEmpty')}
-            </div>
-          </Card>
-        </div>
+      <div className="grid grid-cols-2 gap-[12px] text-[13px] text-fg-secondary md:grid-cols-4">
+        <Card tone="elevated" className="h-full p-[12px] text-fg-secondary">
+          <div className="mb-[4px]">{t('valueCalcCardCostPerPointTitle')}</div>
+          <div className="rate-tabular mb-[4px] text-lg font-bold text-fg-primary">
+            {metrics.costPerStar > 0
+              ? formatPriceVnd(metrics.costPerStar, locale)
+              : t('valueCalcNotAvailable')}
+          </div>
+          <div>
+            {metrics.combined10 > 0
+              ? t('valueCalcCardCostPerPointSub', {
+                  score:
+                    formatExpertStarsText(metrics.combined10, locale) ?? '',
+                })
+              : t('valueCalcCardCostPerPointEmpty')}
+          </div>
+        </Card>
 
-        <div className="col-md-3 col-6">
-          <Card tone="elevated" className="h-100 p-3">
-            <div className="text-muted small mb-1">
-              {t('valueCalcCardDailyCostTitle', { months })}
-            </div>
-            <div className="h5 fw-bold rate-tabular text-danger mb-1">
-              {formatPriceVnd(metrics.dailyCostVnd, locale, {
-                symbol: t('valueCalcPerDayUnit'),
-              })}
-            </div>
-            <div className="small text-secondary rate-tabular">
-              ~
-              {formatPriceVnd(metrics.monthlyCostVnd, locale, {
-                symbol: t('valueCalcPerMonthUnit'),
-              })}
-            </div>
-          </Card>
-        </div>
+        <Card tone="elevated" className="h-full p-[12px] text-fg-secondary">
+          <div className="mb-[4px]">
+            {t('valueCalcCardDailyCostTitle', { months })}
+          </div>
+          <div className="rate-tabular mb-[4px] text-lg font-bold text-ink-danger">
+            {formatPriceVnd(metrics.dailyCostVnd, locale, {
+              symbol: t('valueCalcPerDayUnit'),
+            })}
+          </div>
+          <div className="rate-tabular">
+            ~
+            {formatPriceVnd(metrics.monthlyCostVnd, locale, {
+              symbol: t('valueCalcPerMonthUnit'),
+            })}
+          </div>
+        </Card>
 
-        <div className="col-md-3 col-6">
-          <Card tone="elevated" className="h-100 p-3">
-            <div className="text-muted small mb-1">
-              {t('valueCalcCardResaleTitle', { months })}
-            </div>
-            <div
-              className={`h5 fw-bold rate-tabular mb-1 ${
-                includeResale ? 'text-success' : 'text-muted'
-              }`}
-            >
-              {includeResale
-                ? formatPriceVnd(metrics.estimatedResaleVnd, locale)
-                : t('valueCalcNotAvailable')}
-            </div>
-            <div className="small text-secondary">
-              {includeResale
-                ? t('valueCalcCardResaleSubOn', {
-                    pct: formatPlainNumber(metrics.retentionPct, locale),
-                    brand,
-                  })
-                : t('valueCalcCardResaleSubOff')}
-            </div>
-          </Card>
-        </div>
+        <Card tone="elevated" className="h-full p-[12px] text-fg-secondary">
+          <div className="mb-[4px]">
+            {t('valueCalcCardResaleTitle', { months })}
+          </div>
+          <div
+            className={`rate-tabular mb-[4px] text-lg font-bold ${
+              includeResale ? 'text-ink-success' : 'text-fg-muted'
+            }`}
+          >
+            {includeResale
+              ? formatPriceVnd(metrics.estimatedResaleVnd, locale)
+              : t('valueCalcNotAvailable')}
+          </div>
+          <div>
+            {includeResale
+              ? t('valueCalcCardResaleSubOn', {
+                  pct: formatPlainNumber(metrics.retentionPct, locale),
+                  brand,
+                })
+              : t('valueCalcCardResaleSubOff')}
+          </div>
+        </Card>
 
-        <div className="col-md-3 col-6">
-          <Card tone="elevated" className="h-100 p-3">
-            <div className="text-muted small mb-1">
-              {t('valueCalcCardValueScoreTitle')}
-            </div>
-            <div className="h5 mb-1">
-              <StarRating
-                value={safeValueCriterionScore5}
-                emptyLabel={t('valueCalcNotAvailable')}
-              />
-            </div>
-            <div className="small text-secondary rate-tabular">
-              {metrics.maxSpreadSavingsVnd > 0
-                ? t('valueCalcSpreadSavingsSub', {
-                    amount: formatNumber(metrics.maxSpreadSavingsVnd, locale),
-                  })
-                : t('valueCalcUniformPriceSub')}
-            </div>
-          </Card>
-        </div>
+        <Card tone="elevated" className="h-full p-[12px] text-fg-secondary">
+          <div className="mb-[4px]">{t('valueCalcCardValueScoreTitle')}</div>
+          <div className="mb-[4px]">
+            <StarRating
+              value={safeValueCriterionScore5}
+              emptyLabel={t('valueCalcNotAvailable')}
+            />
+          </div>
+          <div className="rate-tabular">
+            {metrics.maxSpreadSavingsVnd > 0
+              ? t('valueCalcSpreadSavingsSub', {
+                  amount: formatNumber(metrics.maxSpreadSavingsVnd, locale),
+                })
+              : t('valueCalcUniformPriceSub')}
+          </div>
+        </Card>
       </div>
 
-      <div className="border-top mt-3 pt-3">
+      <div className="mt-[16px] border-t border-border-subtle pt-[16px]">
         <Button
           type="button"
           variant={isEffectiveOpen ? 'secondary' : 'outline'}
@@ -580,13 +569,15 @@ export default function ProductValueCalculator({
             tone="elevated"
             id={effectivePanelId}
             data-testid="effective-price-panel"
-            className="mt-3 p-3"
+            className="mt-[12px] p-[16px]"
           >
-            <div className="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
+            <div className="mb-[16px] flex flex-wrap items-start justify-between gap-[8px]">
               <div>
-                <h4 className="h6 fw-bold mb-1">{t('effToggle')}</h4>
+                <h4 className="mt-[0px]! mb-[4px]! text-[1rem]! leading-[1.35]! font-bold! text-fg-primary!">
+                  {t('effToggle')}
+                </h4>
                 {boundOfferSourceMeta && (
-                  <p className="text-muted small mb-0">
+                  <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
                     {boundOfferSourceMeta.merchantName ? (
                       <>
                         <ContentText
@@ -605,7 +596,7 @@ export default function ProductValueCalculator({
 
               {hasDistinctVnaOffer && baseOffers.bestOfficialVnaPriceVnd && (
                 <div
-                  className="d-inline-flex flex-wrap gap-1"
+                  className="inline-flex flex-wrap gap-[4px]"
                   role="group"
                   aria-label={t('effBase')}
                 >
@@ -644,15 +635,15 @@ export default function ProductValueCalculator({
               )}
             </div>
 
-            <div className="row g-3">
-              <div className="col-md-4">
+            <div className="grid grid-cols-1 gap-[12px] md:grid-cols-12">
+              <div className="md:col-span-4">
                 <label
                   htmlFor={basePriceInputId}
-                  className="form-label small fw-semibold mb-1"
+                  className="mb-[4px] block text-[13px] font-semibold text-fg-primary"
                 >
                   {t('effBase')}
                 </label>
-                <input
+                <Input
                   id={basePriceInputId}
                   type="number"
                   min={0}
@@ -660,13 +651,13 @@ export default function ProductValueCalculator({
                   step={10000}
                   value={customBasePriceInput ?? String(boundPriceVnd)}
                   onChange={(e) => setCustomBasePriceInput(e.target.value)}
-                  className="form-control form-control-sm rate-tabular"
+                  className="rate-tabular h-9 border-[var(--rate-input-border)] text-[13px] placeholder:text-fg-muted!"
                 />
               </div>
 
-              <div className="col-md-8">
+              <div className="md:col-span-8">
                 <div
-                  className="d-flex align-items-center flex-wrap gap-2 mb-2"
+                  className="mb-[8px] flex flex-wrap items-center gap-[8px]"
                   role="group"
                   aria-label={t('effDisc')}
                 >
@@ -696,11 +687,11 @@ export default function ProductValueCalculator({
                   <div>
                     <label
                       htmlFor={voucherAmountInputId}
-                      className="form-label small fw-semibold mb-1"
+                      className="mb-[4px] block text-[13px] font-semibold text-fg-primary"
                     >
                       {t('effDisc')} (VND)
                     </label>
-                    <input
+                    <Input
                       id={voucherAmountInputId}
                       type="number"
                       min={0}
@@ -709,20 +700,20 @@ export default function ProductValueCalculator({
                       value={discountAmountInput}
                       placeholder="0"
                       onChange={(e) => setDiscountAmountInput(e.target.value)}
-                      className="form-control form-control-sm rate-tabular"
+                      className="rate-tabular h-9 border-[var(--rate-input-border)] text-[13px] placeholder:text-fg-muted!"
                     />
                   </div>
                 ) : (
-                  <div className="row g-2">
-                    <div className="col-sm-6">
+                  <div className="grid grid-cols-1 gap-[8px] sm:grid-cols-2">
+                    <div>
                       <label
                         htmlFor={voucherPercentInputId}
-                        className="form-label small fw-semibold mb-1"
+                        className="mb-[4px] block text-[13px] font-semibold text-fg-primary"
                       >
                         {t('effDisc')} (0-
                         {formatPercent(MAX_VOUCHER_PERCENT, locale)})
                       </label>
-                      <input
+                      <Input
                         id={voucherPercentInputId}
                         type="number"
                         min={0}
@@ -733,17 +724,17 @@ export default function ProductValueCalculator({
                         onChange={(e) =>
                           setDiscountPercentInput(e.target.value)
                         }
-                        className="form-control form-control-sm rate-tabular"
+                        className="rate-tabular h-9 border-[var(--rate-input-border)] text-[13px] placeholder:text-fg-muted!"
                       />
                     </div>
-                    <div className="col-sm-6">
+                    <div>
                       <label
                         htmlFor={voucherCapInputId}
-                        className="form-label small fw-semibold mb-1"
+                        className="mb-[4px] block text-[13px] font-semibold text-fg-primary"
                       >
                         {t('effCap')}
                       </label>
-                      <input
+                      <Input
                         id={voucherCapInputId}
                         type="number"
                         min={0}
@@ -752,16 +743,16 @@ export default function ProductValueCalculator({
                         value={discountCapInput}
                         placeholder="0"
                         onChange={(e) => setDiscountCapInput(e.target.value)}
-                        className="form-control form-control-sm rate-tabular"
+                        className="rate-tabular h-9 border-[var(--rate-input-border)] text-[13px] placeholder:text-fg-muted!"
                       />
                     </div>
                   </div>
                 )}
               </div>
 
-              <div className="col-12">
-                <div className="border-top pt-3">
-                  <div className="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+              <div className="md:col-span-12">
+                <div className="border-t-[1px] border-solid border-border-subtle pt-[12px]">
+                  <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
                     <Button
                       type="button"
                       variant={tradeInEnabled ? 'secondary' : 'outline'}
@@ -774,7 +765,7 @@ export default function ProductValueCalculator({
                     </Button>
 
                     <div
-                      className="d-flex align-items-center flex-wrap gap-1"
+                      className="flex flex-wrap items-center gap-[4px]"
                       role="group"
                       aria-label={t('effTerm')}
                     >
@@ -800,15 +791,15 @@ export default function ProductValueCalculator({
                   </div>
 
                   {tradeInEnabled && (
-                    <div className="row g-2 mb-3">
-                      <div className="col-md-4">
+                    <div className="mb-[12px] grid grid-cols-1 gap-[8px] md:grid-cols-3">
+                      <div>
                         <label
                           htmlFor={oldBenchmarkInputId}
-                          className="form-label small fw-semibold mb-1"
+                          className="mb-[4px] block text-[13px] font-semibold text-fg-primary"
                         >
                           {t('effOld')}
                         </label>
-                        <input
+                        <Input
                           id={oldBenchmarkInputId}
                           type="number"
                           min={0}
@@ -817,17 +808,17 @@ export default function ProductValueCalculator({
                           value={oldBenchmarkInput}
                           placeholder="0"
                           onChange={(e) => setOldBenchmarkInput(e.target.value)}
-                          className="form-control form-control-sm rate-tabular"
+                          className="rate-tabular h-9 border-[var(--rate-input-border)] text-[13px] placeholder:text-fg-muted!"
                         />
                       </div>
-                      <div className="col-md-4">
+                      <div>
                         <label
                           htmlFor={tradeInBonusInputId}
-                          className="form-label small fw-semibold mb-1"
+                          className="mb-[4px] block text-[13px] font-semibold text-fg-primary"
                         >
                           {t('effBonus')}
                         </label>
-                        <input
+                        <Input
                           id={tradeInBonusInputId}
                           type="number"
                           min={0}
@@ -836,12 +827,12 @@ export default function ProductValueCalculator({
                           value={tradeInBonusInput}
                           placeholder="0"
                           onChange={(e) => setTradeInBonusInput(e.target.value)}
-                          className="form-control form-control-sm rate-tabular"
+                          className="rate-tabular h-9 border-[var(--rate-input-border)] text-[13px] placeholder:text-fg-muted!"
                         />
                       </div>
-                      <div className="col-md-4 d-flex flex-column justify-content-end">
+                      <div className="flex flex-col justify-end">
                         <div
-                          className="d-flex flex-wrap gap-1"
+                          className="flex flex-wrap gap-[4px]"
                           role="group"
                           aria-label={t('effTrade')}
                         >
@@ -879,16 +870,16 @@ export default function ProductValueCalculator({
                   )}
 
                   {installmentTerm !== 'cash' && (
-                    <div className="row g-2 mb-3">
-                      <div className="col-md-4">
+                    <div className="mb-[12px] grid grid-cols-1 gap-[8px] md:grid-cols-3">
+                      <div>
                         <label
                           htmlFor={installmentFeeInputId}
-                          className="form-label small fw-semibold mb-1"
+                          className="mb-[4px] block text-[13px] font-semibold text-fg-primary"
                         >
                           {t('effFee')} (0-
                           {formatPercent(MAX_INSTALLMENT_FEE_PERCENT, locale)})
                         </label>
-                        <input
+                        <Input
                           id={installmentFeeInputId}
                           type="number"
                           min={0}
@@ -898,7 +889,7 @@ export default function ProductValueCalculator({
                           onChange={(e) =>
                             setInstallmentFeeInput(e.target.value)
                           }
-                          className="form-control form-control-sm rate-tabular"
+                          className="rate-tabular h-9 border-[var(--rate-input-border)] text-[13px] placeholder:text-fg-muted!"
                         />
                       </div>
                     </div>
@@ -907,143 +898,132 @@ export default function ProductValueCalculator({
               </div>
             </div>
 
-            <div className="row g-3 mt-1">
-              <div className="col-md-4">
-                <Card className="h-100 p-3">
-                  <div className="text-muted small mb-1">{t('effNet')}</div>
-                  <div
-                    className="h5 fw-bold rate-tabular text-dark mb-1"
-                    data-testid="effective-net-payable"
-                  >
-                    {formatPriceVnd(effectiveResult.netCashPayableVnd, locale)}
+            <div className="mt-[12px] grid grid-cols-1 gap-[12px] md:grid-cols-12">
+              <Card className="h-full p-[12px] md:col-span-4">
+                <div className="mb-[4px] text-[13px] text-fg-secondary">
+                  {t('effNet')}
+                </div>
+                <div
+                  className="rate-tabular mb-[4px] text-[1.125rem] leading-tight font-bold text-fg-primary"
+                  data-testid="effective-net-payable"
+                >
+                  {formatPriceVnd(effectiveResult.netCashPayableVnd, locale)}
+                </div>
+                {effectiveResult.voucherSavingsVnd > 0 && (
+                  <div className="rate-tabular text-[13px] text-fg-secondary">
+                    {t('effDisc')}: -
+                    {formatPriceVnd(effectiveResult.voucherSavingsVnd, locale)}
                   </div>
-                  {effectiveResult.voucherSavingsVnd > 0 && (
-                    <div className="small text-secondary rate-tabular">
-                      {t('effDisc')}: -
-                      {formatPriceVnd(
-                        effectiveResult.voucherSavingsVnd,
-                        locale
-                      )}
-                    </div>
-                  )}
-                </Card>
-              </div>
+                )}
+              </Card>
 
               {tradeInEnabled && effectiveResult.oldDeviceBenchmarkVnd > 0 && (
-                <div className="col-md-4">
-                  <Card className="h-100 p-3">
-                    <div className="text-muted small mb-1">
-                      {t('effStore')} / {t('effSelf')}
-                    </div>
-                    <div className="small text-dark rate-tabular mb-1">
-                      {t('effStore')}:{' '}
-                      {formatPriceVnd(
-                        effectiveResult.storeTradeInCreditVnd,
-                        locale
-                      )}{' '}
-                      / {t('effSelf')}:{' '}
-                      {formatPriceVnd(
-                        effectiveResult.oldDeviceBenchmarkVnd,
-                        locale
-                      )}
-                    </div>
-                    <div
-                      className={`small fw-semibold rate-tabular ${
-                        effectiveResult.selfResaleComparisonDeltaVnd > 0
-                          ? 'text-success'
-                          : effectiveResult.selfResaleComparisonDeltaVnd < 0
-                            ? 'text-warning-emphasis'
-                            : 'text-muted'
-                      }`}
-                    >
-                      {effectiveResult.selfResaleComparisonDeltaVnd === 0
-                        ? `${t('effStore')} = ${t('effSelf')}`
-                        : effectiveResult.netCashPayableVnd === 0 &&
-                            effectiveResult.selfResaleNetPayableVnd === 0
-                          ? `${
-                              effectiveResult.selfResaleComparisonDeltaVnd > 0
-                                ? t('effStore')
-                                : t('effSelf')
-                            }: +${formatPriceVnd(
-                              Math.abs(
-                                effectiveResult.selfResaleComparisonDeltaVnd
+                <Card className="h-full p-[12px] md:col-span-4">
+                  <div className="mb-[4px] text-[13px] text-fg-secondary">
+                    {t('effStore')} / {t('effSelf')}
+                  </div>
+                  <div className="rate-tabular mb-[4px] text-[13px] text-fg-primary">
+                    {t('effStore')}:{' '}
+                    {formatPriceVnd(
+                      effectiveResult.storeTradeInCreditVnd,
+                      locale
+                    )}{' '}
+                    / {t('effSelf')}:{' '}
+                    {formatPriceVnd(
+                      effectiveResult.oldDeviceBenchmarkVnd,
+                      locale
+                    )}
+                  </div>
+                  <div
+                    className={`rate-tabular text-[13px] font-semibold ${
+                      effectiveResult.selfResaleComparisonDeltaVnd > 0
+                        ? 'text-ink-success'
+                        : effectiveResult.selfResaleComparisonDeltaVnd < 0
+                          ? 'text-status-warn-fg'
+                          : 'text-fg-muted'
+                    }`}
+                  >
+                    {effectiveResult.selfResaleComparisonDeltaVnd === 0
+                      ? `${t('effStore')} = ${t('effSelf')}`
+                      : effectiveResult.netCashPayableVnd === 0 &&
+                          effectiveResult.selfResaleNetPayableVnd === 0
+                        ? `${
+                            effectiveResult.selfResaleComparisonDeltaVnd > 0
+                              ? t('effStore')
+                              : t('effSelf')
+                          }: +${formatPriceVnd(
+                            Math.abs(
+                              effectiveResult.selfResaleComparisonDeltaVnd
+                            ),
+                            locale
+                          )}`
+                        : effectiveResult.selfResaleComparisonDeltaVnd > 0
+                          ? `${t('effStore')}: ${t('cheaperByBadge', {
+                              amount: formatNumber(
+                                effectiveResult.selfResaleComparisonDeltaVnd,
+                                locale
                               ),
-                              locale
-                            )}`
-                          : effectiveResult.selfResaleComparisonDeltaVnd > 0
-                            ? `${t('effStore')}: ${t('cheaperByBadge', {
-                                amount: formatNumber(
-                                  effectiveResult.selfResaleComparisonDeltaVnd,
-                                  locale
+                            })}`
+                          : `${t('effSelf')}: ${t('cheaperByBadge', {
+                              amount: formatNumber(
+                                Math.abs(
+                                  effectiveResult.selfResaleComparisonDeltaVnd
                                 ),
-                              })}`
-                            : `${t('effSelf')}: ${t('cheaperByBadge', {
-                                amount: formatNumber(
-                                  Math.abs(
-                                    effectiveResult.selfResaleComparisonDeltaVnd
-                                  ),
-                                  locale
-                                ),
-                              })}`}
-                    </div>
-                  </Card>
-                </div>
+                                locale
+                              ),
+                            })}`}
+                  </div>
+                </Card>
               )}
 
-              <div
+              <Card
                 className={
                   tradeInEnabled && effectiveResult.oldDeviceBenchmarkVnd > 0
-                    ? 'col-md-4'
-                    : 'col-md-8'
+                    ? 'h-full p-[12px] md:col-span-4'
+                    : 'h-full p-[12px] md:col-span-8'
                 }
               >
-                <Card className="h-100 p-3">
-                  <div className="text-muted small mb-1">
-                    {installmentTerm === 'cash'
-                      ? t('effCash')
-                      : `${t('effTerm')} (${t('valueCalcMonthsBtn', {
-                          months: effectiveResult.installmentMonths,
-                        })})`}
+                <div className="mb-[4px] text-[13px] text-fg-secondary">
+                  {installmentTerm === 'cash'
+                    ? t('effCash')
+                    : `${t('effTerm')} (${t('valueCalcMonthsBtn', {
+                        months: effectiveResult.installmentMonths,
+                      })})`}
+                </div>
+                {installmentTerm === 'cash' ? (
+                  <div className="rate-tabular mb-[0px] text-[1.125rem] leading-tight font-bold text-fg-primary">
+                    {formatPriceVnd(effectiveResult.netCashPayableVnd, locale)}
                   </div>
-                  {installmentTerm === 'cash' ? (
-                    <div className="h5 fw-bold rate-tabular text-dark mb-0">
+                ) : (
+                  <>
+                    <div className="rate-tabular mb-[4px] text-[1.125rem] leading-tight font-bold text-ink-danger">
                       {formatPriceVnd(
-                        effectiveResult.netCashPayableVnd,
-                        locale
+                        effectiveResult.monthlyPaymentVnd,
+                        locale,
+                        {
+                          symbol: t('valueCalcPerMonthUnit'),
+                        }
                       )}
                     </div>
-                  ) : (
-                    <>
-                      <div className="h5 fw-bold rate-tabular text-danger mb-1">
-                        {formatPriceVnd(
-                          effectiveResult.monthlyPaymentVnd,
-                          locale,
-                          { symbol: t('valueCalcPerMonthUnit') }
-                        )}
-                      </div>
-                      <div className="small text-secondary rate-tabular">
-                        {t('effFee')}:{' '}
-                        {formatPriceVnd(
-                          effectiveResult.conversionFeeVnd,
-                          locale
-                        )}{' '}
-                        / {t('effTotal')}:{' '}
-                        {formatPriceVnd(effectiveResult.totalPaidVnd, locale)}
-                        {effectiveResult.totalDiffVsCashVnd > 0
-                          ? ` (+${formatPriceVnd(
-                              effectiveResult.totalDiffVsCashVnd,
-                              locale
-                            )})`
-                          : ''}
-                      </div>
-                    </>
-                  )}
-                </Card>
-              </div>
+                    <div className="rate-tabular text-[13px] text-fg-secondary">
+                      {t('effFee')}:{' '}
+                      {formatPriceVnd(effectiveResult.conversionFeeVnd, locale)}{' '}
+                      / {t('effTotal')}:{' '}
+                      {formatPriceVnd(effectiveResult.totalPaidVnd, locale)}
+                      {effectiveResult.totalDiffVsCashVnd > 0
+                        ? ` (+${formatPriceVnd(
+                            effectiveResult.totalDiffVsCashVnd,
+                            locale
+                          )})`
+                        : ''}
+                    </div>
+                  </>
+                )}
+              </Card>
             </div>
 
             <p
-              className="text-muted small mb-0 mt-3"
+              className="mt-[12px]! mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!"
               data-testid="effective-price-disclaimer"
             >
               {t('effNote')}
