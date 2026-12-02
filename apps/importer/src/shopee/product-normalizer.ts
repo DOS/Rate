@@ -4369,6 +4369,603 @@ export function extractWaveE1CustomFields(
   return Object.keys(fields).length > 0 ? fields : undefined;
 }
 
+export type ServiceCustomFieldValue = string | number | boolean;
+export type ServiceCustomFields = Record<string, ServiceCustomFieldValue>;
+
+const CREDIT_CARD_NETWORK_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])visa(?![\p{L}\d])/iu, 'Visa'],
+  [/(?<![\p{L}\d])master\s{0,2}card(?![\p{L}\d])/iu, 'Mastercard'],
+  [/(?<![\p{L}\d])jcb(?![\p{L}\d])/iu, 'JCB'],
+  [/(?<![\p{L}\d])(?:amex|american\s{1,2}express)(?![\p{L}\d])/iu, 'Amex'],
+  [/(?<![\p{L}\d])napas(?![\p{L}\d])/iu, 'NAPAS'],
+];
+
+const CREDIT_CARD_TIER_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])infinite(?![\p{L}\d])/iu, 'Infinite'],
+  [/(?<![\p{L}\d])signature(?![\p{L}\d])/iu, 'Signature'],
+  [/(?<![\p{L}\d])world(?![\p{L}\d])/iu, 'World'],
+  [/(?<![\p{L}\d])platinum(?![\p{L}\d])/iu, 'Platinum'],
+  [/(?<![\p{L}\d])titanium(?![\p{L}\d])/iu, 'Titanium'],
+  [/(?<![\p{L}\d])(?:gold|h[aạ]ng\s{1,2}v[aà]ng)(?![\p{L}\d])/iu, 'Gold'],
+  [/(?<![\p{L}\d])(?:classic|h[aạ]ng\s{1,2}chu[aẩ]n)(?![\p{L}\d])/iu, 'Classic'],
+];
+
+const VPS_STORAGE_TYPE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])nvme(?![\p{L}\d])/iu, 'NVMe'],
+  [/(?<![\p{L}\d])ssd(?![\p{L}\d])/iu, 'SSD'],
+  [/(?<![\p{L}\d])hdd(?![\p{L}\d])/iu, 'HDD'],
+];
+
+const VPS_VIRTUALIZATION_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])kvm(?![\p{L}\d])/iu, 'KVM'],
+  [/(?<![\p{L}\d])vmware(?![\p{L}\d])/iu, 'VMware'],
+  [/(?<![\p{L}\d])openvz(?![\p{L}\d])/iu, 'OpenVZ'],
+  [/(?<![\p{L}\d])lxc(?![\p{L}\d])/iu, 'LXC'],
+];
+
+const MAX_SERVICE_EXTRACTION_TITLE_LEN = 1000;
+const MAX_ANNUAL_FEE_VND = 50_000_000;
+const MIN_NONZERO_ANNUAL_FEE_WITH_UNIT_VND = 1_000;
+const MIN_NONZERO_ANNUAL_FEE_BARE_VND = 10_000;
+const GROUPED_THOUSANDS_RE = /^\d{1,3}(?:[.,]\d{3})+$/;
+
+function parseServiceVndFeeAmount(
+  rawNumber: string,
+  rawUnit: string | undefined
+): number | undefined {
+  const unit = rawUnit ? rawUnit.trim().toLowerCase() : '';
+  const cleaned = rawNumber.trim();
+  if (!cleaned) return undefined;
+
+  let value: number;
+  if (unit === 'k') {
+    const base = GROUPED_THOUSANDS_RE.test(cleaned)
+      ? Number.parseInt(cleaned.replace(/[.,]/g, ''), 10)
+      : Number.parseFloat(cleaned.replace(',', '.'));
+    value = Math.round(base * 1_000);
+  } else if (unit === 'tr' || unit === 'triệu' || unit === 'trieu') {
+    const base = GROUPED_THOUSANDS_RE.test(cleaned)
+      ? Number.parseInt(cleaned.replace(/[.,]/g, ''), 10)
+      : Number.parseFloat(cleaned.replace(',', '.'));
+    value = Math.round(base * 1_000_000);
+  } else if (GROUPED_THOUSANDS_RE.test(cleaned)) {
+    value = Number.parseInt(cleaned.replace(/[.,]/g, ''), 10);
+  } else {
+    const parsed = Number.parseFloat(cleaned.replace(',', '.'));
+    value = Number.isFinite(parsed) ? Math.round(parsed) : Number.NaN;
+  }
+
+  if (!Number.isFinite(value) || !Number.isInteger(value)) return undefined;
+  if (value === 0) return 0;
+  const minNonZero = unit ? MIN_NONZERO_ANNUAL_FEE_WITH_UNIT_VND : MIN_NONZERO_ANNUAL_FEE_BARE_VND;
+  return value >= minNonZero && value <= MAX_ANNUAL_FEE_VND ? value : undefined;
+}
+
+const FIRST_YEAR_WAIVER_TRAILING_RE =
+  /^\s{0,4}(?:cho\s{1,2}|trong\s{1,2}|for\s{1,2}(?:the\s{1,2})?)?(?:n[aă]m\s{1,2}[đd][aầ]u(?:\s{1,2}ti[eê]n)?|first\s{1,2}year|1st\s{1,2}year|year\s{1,2}1)(?![\p{L}\d])/iu;
+
+const SUBSEQUENT_YEAR_FEE_RE =
+  /^\s{0,4}(?:[,;/-]\s{0,4})?(?:(?:t[uừ]\s{1,2})?(?:n[aă]m\s{1,2}(?:sau|th[uứ]\s{1,2}2|2)|sau\s{1,2}[đd][oó]|year\s{1,2}2\+?)|thereafter|afterwards|then)\s{0,4}(?:[:=-]|l[aà]|is)?\s{0,4}(\d{1,3}(?:[.,]\d{3})+|\d{1,9}(?:[.,]\d{1,2})?)\s{0,2}(tri[eệ]u|tr|k|vn[dđ]|[dđ])?(?![\p{L}\d])/iu;
+
+function extractSubsequentAnnualFeeVnd(trailingAfterWaiver: string): number | undefined {
+  const m = trailingAfterWaiver.match(SUBSEQUENT_YEAR_FEE_RE);
+  if (!m?.[1]) return undefined;
+  const fee = parseServiceVndFeeAmount(m[1], m[2]);
+  return fee !== undefined && fee > 0 ? fee : undefined;
+}
+
+function extractCreditCardAnnualFeeVnd(title: string): number | undefined {
+  for (const m of title.matchAll(
+    /(?<![\p{L}\d])(?:ph[ií]\s{1,2}th[uườ][oờ]ng\s{1,2}ni[eê]n|ptn|annual\s{1,2}fee)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(\d{1,3}(?:[.,]\d{3})+|\d{1,9}(?:[.,]\d{1,2})?)\s{0,2}(tri[eệ]u|tr|k|vn[dđ]|[dđ])?(?![\p{L}\d])/giu
+  )) {
+    if (!m[1]) continue;
+    const fee = parseServiceVndFeeAmount(m[1], m[2]);
+    if (fee === undefined) continue;
+    if (fee === 0) {
+      const end = (m.index ?? 0) + m[0].length;
+      const trailing = title.slice(end, end + 120);
+      const waiverMatch = trailing.match(FIRST_YEAR_WAIVER_TRAILING_RE);
+      if (waiverMatch) {
+        const subsequentFee = extractSubsequentAnnualFeeVnd(trailing.slice(waiverMatch[0].length));
+        if (subsequentFee !== undefined) return subsequentFee;
+        continue;
+      }
+    }
+    return fee;
+  }
+
+  const freeLabelMatch = title.match(
+    /(?<![\p{L}\d])(?:mi[eễ]n\s{1,2}(?:ph[ií]\s{1,2})?th[uườ][oờ]ng\s{1,2}ni[eê]n|(?:no|zero|free)\s{1,2}annual\s{1,2}fee|(?:ph[ií]\s{1,2}th[uườ][oờ]ng\s{1,2}ni[eê]n|annual\s{1,2}fee)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(?:mi[eễ]n\s{1,2}ph[ií]|free)|0\s{0,2}(?:vn[dđ]|[dđ])\s{1,2}(?:ph[ií]\s{1,2})?th[uườ][oờ]ng\s{1,2}ni[eê]n)(?![\p{L}\d])/iu
+  );
+  if (freeLabelMatch) {
+    const end = (freeLabelMatch.index ?? 0) + freeLabelMatch[0].length;
+    const trailing = title.slice(end, end + 120);
+    const waiverMatch = trailing.match(FIRST_YEAR_WAIVER_TRAILING_RE);
+    if (!waiverMatch) {
+      return 0;
+    }
+    const subsequentFee = extractSubsequentAnnualFeeVnd(trailing.slice(waiverMatch[0].length));
+    if (subsequentFee !== undefined) {
+      return subsequentFee;
+    }
+  }
+
+  for (const m of title.matchAll(
+    /(?<![\p{L}\d])(\d{1,3}(?:[.,]\d{3})+|\d{1,9}(?:[.,]\d{1,2})?)\s{0,2}(tri[eệ]u|tr|k|vn[dđ]|[dđ])\s{0,2}(?:\/\s{0,2}(?:n[aă]m|year|yr)\s{1,2})?(?:ph[ií]\s{1,2}th[uườ][oờ]ng\s{1,2}ni[eê]n|annual\s{1,2}fee)(?![\p{L}\d])/giu
+  )) {
+    if (!m[1]) continue;
+    const start = m.index ?? 0;
+    const prefix = title.slice(Math.max(0, start - 24), start);
+    if (
+      /(?:t[aặ]ng|ho[aà]n|qu[aà]|voucher|h[aạ]n\s{1,2}m[uứ]c|thu\s{1,2}nh[aậ]p)\s{0,4}$/iu.test(
+        prefix
+      )
+    ) {
+      continue;
+    }
+    const fee = parseServiceVndFeeAmount(m[1], m[2]);
+    if (fee === undefined) continue;
+    if (fee === 0) {
+      const end = start + m[0].length;
+      const trailing = title.slice(end, end + 120);
+      const waiverMatch = trailing.match(FIRST_YEAR_WAIVER_TRAILING_RE);
+      if (waiverMatch) {
+        const subsequentFee = extractSubsequentAnnualFeeVnd(trailing.slice(waiverMatch[0].length));
+        if (subsequentFee !== undefined) return subsequentFee;
+        continue;
+      }
+    }
+    return fee;
+  }
+
+  return undefined;
+}
+
+function extractCreditCardCustomFields(title: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+  const cardNetwork = matchFirstRule(title, CREDIT_CARD_NETWORK_RULES);
+  if (cardNetwork) fields.card_network = cardNetwork;
+  const cardTier = matchFirstRule(title, CREDIT_CARD_TIER_RULES);
+  if (cardTier) fields.card_tier = cardTier;
+  const annualFeeVnd = extractCreditCardAnnualFeeVnd(title);
+  if (annualFeeVnd !== undefined) fields.annual_fee_vnd = annualFeeVnd;
+
+  const cashbackPrefixMatch = title.match(
+    /(?<![\p{L}\d])(?:t[yỷ]\s{1,2}l[eệ]\s{1,2})?(?:ho[aà]n(?:\s{1,2}ti[eề]n)?|cash\s{0,2}back)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(?:(?:l[eê]n\s{1,2})?[đd][eế]n\s{1,2}|t[oố]i\s{1,2}[đd]a\s{1,2}|up\s{1,2}to\s{1,2})?(\d{1,2}(?:[.,]\d{1,2})?)\s{0,2}%/iu
+  );
+  const cashbackSuffixMatch = !cashbackPrefixMatch
+    ? title.match(
+        /(?<![\p{L}\d])(\d{1,2}(?:[.,]\d{1,2})?)\s{0,2}%\s{1,2}(?:ho[aà]n\s{1,2}ti[eề]n|cash\s{0,2}back)(?![\p{L}\d])/iu
+      )
+    : null;
+  const cashbackRatePct = parseBoundedNumber(
+    cashbackPrefixMatch?.[1] ?? cashbackSuffixMatch?.[1],
+    0.01,
+    50
+  );
+  if (cashbackRatePct !== undefined) fields.cashback_rate_pct = cashbackRatePct;
+
+  return fields;
+}
+
+function extractBankSavingsCustomFields(title: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+
+  if (
+    /(?<![\p{L}\d])(?:kh[oô]ng\s{1,2}k[yỳ]\s{1,2}h[aạ]n|non[\s-]+term|no[\s-]+term)(?![\p{L}\d])/iu.test(
+      title
+    )
+  ) {
+    fields.tenor_label = 'Không kỳ hạn';
+  } else {
+    const monthsMatch = title.match(
+      /(?<![\p{L}\d.,%/])(\d{1,3})\s{0,2}(?:th[aá]ng|months?)(?![\p{L}\d])/iu
+    );
+    const yearsMatch = !monthsMatch
+      ? title.match(/(?<![\p{L}\d.,%/])(\d{1,2})\s{0,2}(?:n[aă]m|years?|yr)(?![\p{L}\d])/iu)
+      : null;
+    const shortMonthMatch =
+      !monthsMatch && !yearsMatch
+        ? title.match(/(?<![\p{L}\d.,%/])(\d{1,2})\s{0,2}(?:m|t)(?![\p{L}\d])/iu)
+        : null;
+
+    let tenorMonths: number | undefined;
+    if (monthsMatch?.[1]) {
+      const n = Number.parseInt(monthsMatch[1], 10);
+      if (Number.isInteger(n) && n >= 1 && n <= 120) tenorMonths = n;
+    } else if (yearsMatch?.[1]) {
+      const n = Number.parseInt(yearsMatch[1], 10);
+      if (Number.isInteger(n) && n >= 1 && n <= 10) tenorMonths = n * 12;
+    } else if (shortMonthMatch?.[1]) {
+      const prefix = title.slice(
+        Math.max(0, (shortMonthMatch.index ?? 0) - 20),
+        shortMonthMatch.index ?? 0
+      );
+      if (!/(?:t[uừ]|t[oố]i\s{1,2}thi[eể]u|h[aạ]n\s{1,2}m[uứ]c|t[aặ]ng)\s{0,4}$/iu.test(prefix)) {
+        const n = Number.parseInt(shortMonthMatch[1], 10);
+        if (Number.isInteger(n) && n >= 1 && n <= 60) tenorMonths = n;
+      }
+    }
+
+    if (tenorMonths !== undefined) {
+      fields.tenor_months = tenorMonths;
+      fields.tenor_label = `${tenorMonths} tháng`;
+    } else {
+      const weeksMatch = title.match(
+        /(?<![\p{L}\d.,%/])(\d{1,2})\s{0,2}(?:tu[aầ]n|weeks?)(?![\p{L}\d])/iu
+      );
+      const daysMatch = !weeksMatch
+        ? title.match(/(?<![\p{L}\d.,%/])(\d{1,3})\s{0,2}(?:ng[aà]y|days?)(?![\p{L}\d])/iu)
+        : null;
+      if (weeksMatch?.[1]) {
+        const n = Number.parseInt(weeksMatch[1], 10);
+        if (Number.isInteger(n) && n >= 1 && n <= 52) fields.tenor_label = `${n} tuần`;
+      } else if (daysMatch?.[1]) {
+        const n = Number.parseInt(daysMatch[1], 10);
+        if (Number.isInteger(n) && n >= 1 && n <= 365) fields.tenor_label = `${n} ngày`;
+      }
+    }
+  }
+
+  const labeledRateMatch = title.match(
+    /(?<![\p{L}\d])(?:l[aã]i\s{1,2}su[aấ]t(?:\s{1,2}ti[eế]t\s{1,2}ki[eệ]m)?|interest\s{1,2}rate|rate)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(?:[đd][eế]n\s{1,2}|t[oố]i\s{1,2}[đd]a\s{1,2}|up\s{1,2}to\s{1,2})?(\d{1,2}(?:[.,]\d{1,2})?)\s{0,2}%/iu
+  );
+  const unlabeledRateMatch = !labeledRateMatch
+    ? title.match(/(?<![\p{L}\d])(\d{1,2}(?:[.,]\d{1,2})?)\s{0,2}%/iu)
+    : null;
+  const interestRatePct = parseBoundedNumber(
+    labeledRateMatch?.[1] ?? unlabeledRateMatch?.[1],
+    0.01,
+    30
+  );
+  if (interestRatePct !== undefined) fields.interest_rate_pct = interestRatePct;
+
+  const isOnline = /(?<![\p{L}\d])(?:online|tr[uự]c\s{1,2}tuy[eế]n|e-?banking)(?![\p{L}\d])/iu.test(
+    title
+  );
+  const isCounter =
+    /(?<![\p{L}\d])(?:t[aạ]i\s{1,2}qu[aầ]y|over[\s-]+the[\s-]+counter|counter)(?![\p{L}\d])/iu.test(
+      title
+    );
+  if (isOnline && !isCounter) fields.account_type = 'online';
+  else if (isCounter && !isOnline) fields.account_type = 'counter';
+
+  return fields;
+}
+
+function spansOverlap(
+  aStart: number,
+  aEnd: number,
+  consumed: ReadonlyArray<readonly [number, number]>
+): boolean {
+  return consumed.some(([bStart, bEnd]) => aStart < bEnd && bStart < aEnd);
+}
+
+function parseCapacityToGb(rawNum: string, unitRaw: string): number | undefined {
+  const val = Number.parseFloat(rawNum.replace(',', '.'));
+  if (!Number.isFinite(val) || val <= 0) return undefined;
+  const unit = unitRaw.toLowerCase();
+  if (unit === 'tb') return Math.round(val * 1024 * 1000) / 1000;
+  if (unit === 'mb') return Math.round((val / 1024) * 1000) / 1000;
+  return val;
+}
+
+function extractVpsHostingCustomFields(title: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+  const consumedSpans: Array<[number, number]> = [];
+
+  const vcpuMatch = title.match(
+    /(?<![\p{L}\d])(\d{1,3})\s{0,2}(?:vcpu|cores?|cpu|nh[aâ]n)(?![\p{L}\d])/iu
+  );
+  if (vcpuMatch?.[1]) {
+    const vcpu = Number.parseInt(vcpuMatch[1], 10);
+    if (Number.isInteger(vcpu) && vcpu >= 1 && vcpu <= 256) {
+      fields.vcpu = vcpu;
+    }
+  }
+
+  const storageType = matchFirstRule(title, VPS_STORAGE_TYPE_RULES);
+  if (storageType) fields.storage_type = storageType;
+
+  const virtualization = matchFirstRule(title, VPS_VIRTUALIZATION_RULES);
+  if (virtualization) fields.virtualization = virtualization;
+
+  const bwAfterLabel = title.match(
+    /(?<![\p{L}\d])(?:b[aă]ng\s{1,2}th[oô]ng|bandwidth|transfer|traffic|l[uư]u\s{1,2}l[uượ]ng)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(\d{1,4}(?:[.,]\d{1,2})?)\s{0,2}(tb|gb)(?![\p{L}\d])/iu
+  );
+  const bwBeforeLabel = !bwAfterLabel
+    ? title.match(
+        /(?<![\p{L}\d])(\d{1,4}(?:[.,]\d{1,2})?)\s{0,2}(tb|gb)\s{1,2}(?:b[aă]ng\s{1,2}th[oô]ng|bandwidth|transfer|traffic)(?![\p{L}\d])/iu
+      )
+    : null;
+  const bwMatch = bwAfterLabel ?? bwBeforeLabel;
+  if (bwMatch?.[1] && bwMatch[2]) {
+    const rawVal = parseBoundedNumber(bwMatch[1], 0.01, 100_000);
+    if (rawVal !== undefined) {
+      const tb =
+        bwMatch[2].toLowerCase() === 'gb' ? Math.round((rawVal / 1024) * 1000) / 1000 : rawVal;
+      if (tb > 0 && tb <= 10_000) {
+        fields.bandwidth_tb = tb;
+        const start = bwMatch.index ?? 0;
+        consumedSpans.push([start, start + bwMatch[0].length]);
+      }
+    }
+  }
+
+  if (/(?<![\p{L}\d])unmetered(?![\p{L}\d])/iu.test(title)) {
+    fields.bandwidth = 'unmetered';
+  } else if (
+    /(?<![\p{L}\d])(?:unlimited|kh[oô]ng\s{1,2}gi[oớ]i\s{1,2}h[aạ]n)(?![\p{L}\d])(?!\s{1,2}(?:domains?|t[eê]n\s{1,2}mi[eề]n|websites?|sites?|emails?|databases?|accounts?)(?![\p{L}\d]))/iu.test(
+      title
+    )
+  ) {
+    fields.bandwidth = 'unlimited';
+  }
+
+  const ramBeforeMatch = title.match(
+    /(?<![\p{L}\d])(\d{1,4}(?:[.,]\d{1,2})?)\s{0,2}(gb|mb)\s{1,2}(?:ram|ddr[345]?|ecc)(?![\p{L}\d])/iu
+  );
+  const ramAfterMatch = !ramBeforeMatch
+    ? title.match(
+        /(?<![\p{L}\d])ram(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(\d{1,4}(?:[.,]\d{1,2})?)\s{0,2}(gb|mb)(?![\p{L}\d])/iu
+      )
+    : null;
+  const ramMatch = ramBeforeMatch ?? ramAfterMatch;
+  if (ramMatch?.[1] && ramMatch[2]) {
+    const ramGb = parseCapacityToGb(ramMatch[1], ramMatch[2]);
+    if (ramGb !== undefined && ramGb >= 0.25 && ramGb <= 2048) {
+      fields.ram_gb = ramGb;
+      const start = ramMatch.index ?? 0;
+      consumedSpans.push([start, start + ramMatch[0].length]);
+    }
+  }
+
+  const storageBeforeMatch = title.match(
+    /(?<![\p{L}\d])(\d{1,5}(?:[.,]\d{1,2})?)\s{0,2}(tb|gb)\s{1,2}(?:nvme|ssd|hdd|storage|disk|[oổ]\s{1,2}c[uứ]ng|dung\s{1,2}l[uượ]ng)(?![\p{L}\d])/iu
+  );
+  if (storageBeforeMatch?.[1] && storageBeforeMatch[2]) {
+    const storageGb = parseCapacityToGb(storageBeforeMatch[1], storageBeforeMatch[2]);
+    if (storageGb !== undefined && storageGb >= 1 && storageGb <= 65536) {
+      fields.storage_gb = storageGb;
+      const start = storageBeforeMatch.index ?? 0;
+      consumedSpans.push([start, start + storageBeforeMatch[0].length]);
+    }
+  } else {
+    const storageAfterMatch = title.match(
+      /(?<![\p{L}\d])(nvme|ssd|hdd|storage|disk|[oổ]\s{1,2}c[uứ]ng|dung\s{1,2}l[uượ]ng)(\s{0,4}[:=-]\s{0,4}|\s{1,4})(\d{1,5}(?:[.,]\d{1,2})?)\s{0,2}(tb|gb)(?![\p{L}\d])/iu
+    );
+    if (storageAfterMatch?.[1] && storageAfterMatch[3] && storageAfterMatch[4]) {
+      const start = storageAfterMatch.index ?? 0;
+      const end = start + storageAfterMatch[0].length;
+      const storageGb = parseCapacityToGb(storageAfterMatch[3], storageAfterMatch[4]);
+      const isDiskTypePrefix = /^(?:nvme|ssd|hdd)$/i.test(storageAfterMatch[1]);
+      const hasExplicitSep = /[:=-]/.test(storageAfterMatch[2] ?? '');
+      let deferToRamStorageInference = false;
+      if (
+        isDiskTypePrefix &&
+        !hasExplicitSep &&
+        fields.ram_gb === undefined &&
+        storageGb !== undefined &&
+        storageGb <= 128 &&
+        storageAfterMatch[4].toLowerCase() === 'gb'
+      ) {
+        for (const later of title.matchAll(
+          /(?<![\p{L}\d])(\d{1,5}(?:[.,]\d{1,2})?)\s{0,2}(tb|gb)(?![\p{L}\d])/giu
+        )) {
+          const lStart = later.index ?? 0;
+          const lEnd = lStart + later[0].length;
+          if (lStart < end || spansOverlap(lStart, lEnd, consumedSpans)) continue;
+          const laterGb = parseCapacityToGb(later[1]!, later[2]!);
+          if (laterGb !== undefined && laterGb > storageGb) {
+            deferToRamStorageInference = true;
+            break;
+          }
+        }
+      }
+      if (
+        !deferToRamStorageInference &&
+        storageGb !== undefined &&
+        storageGb >= 1 &&
+        storageGb <= 65536
+      ) {
+        fields.storage_gb = storageGb;
+        consumedSpans.push([start, end]);
+      }
+    }
+  }
+
+  const unlabeledCapacities: Array<{ gb: number; isTb: boolean }> = [];
+  for (const m of title.matchAll(
+    /(?<![\p{L}\d])(\d{1,5}(?:[.,]\d{1,2})?)\s{0,2}(tb|gb)(?![\p{L}\d])/giu
+  )) {
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    if (spansOverlap(start, end, consumedSpans)) continue;
+    const gb = parseCapacityToGb(m[1]!, m[2]!);
+    if (gb !== undefined && gb >= 0.25 && gb <= 65536) {
+      unlabeledCapacities.push({ gb, isTb: m[2]!.toLowerCase() === 'tb' });
+    }
+  }
+
+  if (unlabeledCapacities.length > 0) {
+    const isWebHostingOnly =
+      /(?<![\p{L}\d])(?:web\s{1,2}hosting|wordpress\s{1,2}hosting|hosting)(?![\p{L}\d])/iu.test(
+        title
+      ) &&
+      !/(?<![\p{L}\d])(?:vps|cloud\s{1,2}server|m[aá]y\s{1,2}ch[uủ]\s{1,2}[aả]o|vcpu|ram)(?![\p{L}\d])/iu.test(
+        title
+      );
+
+    if (fields.ram_gb === undefined && fields.storage_gb === undefined) {
+      if (unlabeledCapacities.length >= 2) {
+        const first = unlabeledCapacities[0]!;
+        const second = unlabeledCapacities[1]!;
+        if (first.gb <= 128) fields.ram_gb = first.gb;
+        if (second.gb >= 1) fields.storage_gb = second.gb;
+      } else {
+        const only = unlabeledCapacities[0]!;
+        if (isWebHostingOnly) {
+          if (only.gb >= 1) fields.storage_gb = only.gb;
+        } else if (only.gb <= 128 && !only.isTb) {
+          fields.ram_gb = only.gb;
+        }
+      }
+    } else if (fields.ram_gb !== undefined && fields.storage_gb === undefined) {
+      const candidate = unlabeledCapacities.find(
+        c => c.isTb || c.gb >= (fields.ram_gb as number) || c.gb >= 10
+      );
+      if (candidate && candidate.gb >= 1) fields.storage_gb = candidate.gb;
+    } else if (fields.storage_gb !== undefined && fields.ram_gb === undefined) {
+      const candidate = unlabeledCapacities.find(
+        c => !c.isTb && c.gb <= 128 && c.gb < (fields.storage_gb as number)
+      );
+      if (candidate) fields.ram_gb = candidate.gb;
+    }
+  }
+
+  return fields;
+}
+
+function formatNormalizedDecimal(raw: string): string {
+  const num = Number.parseFloat(raw.replace(',', '.'));
+  return Number.isFinite(num) ? String(num) : raw.replace(',', '.');
+}
+
+function extractInternetTelecomCustomFields(title: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+
+  const speedMatch = title.match(
+    /(?<![\p{L}\d])(\d{1,5}(?:[.,]\d{1,2})?)\s{0,2}(gbps|gb\/s|mbps|mb\/s|kbps|kb\/s)(?![\p{L}\d])/iu
+  );
+  if (speedMatch?.[1] && speedMatch[2]) {
+    const val = parseBoundedNumber(speedMatch[1], 0.1, 100_000);
+    if (val !== undefined) {
+      const unitLower = speedMatch[2].toLowerCase();
+      const canonicalUnit = unitLower.startsWith('g')
+        ? 'Gbps'
+        : unitLower.startsWith('m')
+          ? 'Mbps'
+          : 'Kbps';
+      fields.speed = `${formatNormalizedDecimal(speedMatch[1])} ${canonicalUnit}`;
+    }
+  }
+
+  if (/(?<![\p{L}\d])(?:unmetered\s{1,2}data|data\s{1,2}unmetered)(?![\p{L}\d])/iu.test(title)) {
+    fields.data_quota = 'unmetered';
+  } else if (
+    /(?<![\p{L}\d])(?:unlimited\s{1,2}data|data\s{1,2}(?:unlimited|kh[oô]ng\s{1,2}gi[oớ]i\s{1,2}h[aạ]n)|kh[oô]ng\s{1,2}gi[oớ]i\s{1,2}h[aạ]n\s{1,2}(?:data|l[uư]u\s{1,2}l[uượ]ng))(?![\p{L}\d])/iu.test(
+      title
+    )
+  ) {
+    fields.data_quota = 'unlimited';
+  } else {
+    const quotaPerPeriod = title.match(
+      /(?<![\p{L}\d])(\d{1,4}(?:[.,]\d{1,2})?)\s{0,2}(tb|gb|mb)\s{0,2}\/\s{0,2}(ng[aà]y|days?|th[aá]ng|months?|tu[aầ]n|weeks?)(?![\p{L}\d])/iu
+    );
+    if (quotaPerPeriod?.[1] && quotaPerPeriod[2] && quotaPerPeriod[3]) {
+      const val = parseBoundedNumber(quotaPerPeriod[1], 0.1, 10_000);
+      if (val !== undefined) {
+        const unit = quotaPerPeriod[2].toUpperCase();
+        const pLower = quotaPerPeriod[3].toLowerCase();
+        const period =
+          pLower.startsWith('ng') || pLower.startsWith('day')
+            ? 'ngày'
+            : pLower.startsWith('th') || pLower.startsWith('month')
+              ? 'tháng'
+              : 'tuần';
+        fields.data_quota = `${formatNormalizedDecimal(quotaPerPeriod[1])}${unit}/${period}`;
+      }
+    } else {
+      const dataLabeled =
+        title.match(
+          /(?<![\p{L}\d])data(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(\d{1,4}(?:[.,]\d{1,2})?)\s{0,2}(tb|gb|mb)(?![\p{L}\d])/iu
+        ) ??
+        title.match(
+          /(?<![\p{L}\d])(\d{1,4}(?:[.,]\d{1,2})?)\s{0,2}(tb|gb|mb)\s{1,2}data(?![\p{L}\d])/iu
+        );
+      if (dataLabeled?.[1] && dataLabeled[2]) {
+        const val = parseBoundedNumber(dataLabeled[1], 0.1, 10_000);
+        if (val !== undefined) {
+          fields.data_quota = `${formatNormalizedDecimal(dataLabeled[1])}${dataLabeled[2].toUpperCase()}`;
+        }
+      }
+    }
+  }
+
+  for (const m of title.matchAll(
+    /(?<![\p{L}\d.,%/])(\d{1,3})\s{0,2}(th[aá]ng|months?|n[aă]m|years?|yr|ng[aà]y|days?|tu[aầ]n|weeks?|t|m)(?![\p{L}\d])/giu
+  )) {
+    const start = m.index ?? 0;
+    const prefix = title.slice(Math.max(0, start - 24), start);
+    if (
+      /(?:t[aặ]ng(?:\s{1,2}th[eê]m)?|k[eè]m|mi[eễ]n\s{1,2}ph[ií]|free|\+)\s{0,4}$/iu.test(prefix)
+    ) {
+      continue;
+    }
+    const n = Number.parseInt(m[1]!, 10);
+    const unitLower = m[2]!.toLowerCase();
+    if (unitLower === 'm' || unitLower === 't') {
+      if (n >= 1 && n <= 60) {
+        fields.duration = `${n} tháng`;
+        break;
+      }
+    } else if (unitLower.startsWith('th') || unitLower.startsWith('month')) {
+      if (n >= 1 && n <= 60) {
+        fields.duration = `${n} tháng`;
+        break;
+      }
+    } else if (unitLower === 'năm' || unitLower === 'nam' || unitLower.startsWith('y')) {
+      if (n >= 1 && n <= 10) {
+        fields.duration = `${n * 12} tháng`;
+        break;
+      }
+    } else if (unitLower.startsWith('ng') || unitLower.startsWith('day')) {
+      if (n >= 1 && n <= 365) {
+        fields.duration = `${n} ngày`;
+        break;
+      }
+    } else if (unitLower.startsWith('tu') || unitLower.startsWith('week')) {
+      if (n >= 1 && n <= 52) {
+        fields.duration = `${n} tuần`;
+        break;
+      }
+    }
+  }
+
+  return fields;
+}
+
+const SERVICE_CUSTOM_FIELD_EXTRACTORS: Readonly<
+  Record<string, (title: string) => ServiceCustomFields>
+> = {
+  'credit-cards': extractCreditCardCustomFields,
+  'bank-savings': extractBankSavingsCustomFields,
+  'vps-hosting': extractVpsHostingCustomFields,
+  'internet-telecom': extractInternetTelecomCustomFields,
+};
+
+/**
+ * Extracts deterministic title-based `custom_fields` for financial and service
+ * categories (`credit-cards`, `bank-savings`, `vps-hosting`, `internet-telecom`).
+ */
+export function extractServiceCustomFields(
+  categorySlug: string,
+  title: string
+): Record<string, string | number | boolean> {
+  if (typeof title !== 'string' || typeof categorySlug !== 'string') return {};
+  const extractor = Object.hasOwn(SERVICE_CUSTOM_FIELD_EXTRACTORS, categorySlug)
+    ? SERVICE_CUSTOM_FIELD_EXTRACTORS[categorySlug]
+    : undefined;
+  if (!extractor) return {};
+  const normalizedTitle = stripControlChars(title)
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_SERVICE_EXTRACTION_TITLE_LEN);
+  if (!normalizedTitle) return {};
+  return extractor(normalizedTitle);
+}
+
 export class ProductNormalizer {
   /**
    * Normalizes raw scraped product, service, or place into canonical master candidate
@@ -6625,11 +7222,19 @@ export class ProductNormalizer {
     const extractedWaveE1CustomFields = isWaveE1
       ? extractWaveE1CustomFields(categorySlug, title, screenSize)
       : undefined;
+    const extractedServiceCustomFields = isWaveE2
+      ? extractServiceCustomFields(categorySlug, title)
+      : undefined;
+    const extractedTitleCustomFields =
+      extractedWaveE1CustomFields ??
+      (extractedServiceCustomFields && Object.keys(extractedServiceCustomFields).length > 0
+        ? extractedServiceCustomFields
+        : undefined);
     // Deterministic per-category facts the crawler extracted travel in
     // `metadata.custom_fields`; they are stored with the specs so a new master gets
     // them without a post-ingest write (DOS/Rate#1923). Merged, never replaced, and
     // sanitized to the bounds of `CustomFieldsSchema`. Preserve caller-supplied
-    // `metadata.custom_fields` keys first so extracted Wave E1 fields never consume
+    // `metadata.custom_fields` keys first so extracted title fields never consume
     // `MAX_CUSTOM_FIELDS` capacity needed by caller entries.
     const specCustomFields = sanitizeCustomFields(
       (specifications as Record<string, unknown>).custom_fields
@@ -6647,9 +7252,9 @@ export class ProductNormalizer {
             : undefined
         )
       : specCustomFields;
-    const missingExtractedFields = extractedWaveE1CustomFields
+    const missingExtractedFields = extractedTitleCustomFields
       ? Object.fromEntries(
-          Object.entries(extractedWaveE1CustomFields).filter(
+          Object.entries(extractedTitleCustomFields).filter(
             ([key]) => !preservedCustomFields || !Object.hasOwn(preservedCustomFields, key)
           )
         )
