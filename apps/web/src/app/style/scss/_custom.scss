@@ -184,21 +184,13 @@
   color: var(--rate-fg-primary);
 }
 
-// The template's .bg-white { background-color: var(--bs-body-bg) !important }
-// ignores .bg-opacity-*, so translucent white panels on dark surfaces
-// (watchlist KPIs, auth portal) turned solid white. The attribute selector
-// outranks the template rule even though this partial is loaded first.
-.bg-white[class*='bg-opacity-'] {
-  background-color: rgba(255, 255, 255, var(--bs-bg-opacity, 1)) !important;
-}
-
 // WCAG AA text inks (1.4.3, DOS/Rate#362). Bootstrap's semantic text colors
 // (#198754, #dc3545, #6c757d, #ffc107, #0dcaf0) and the brand red read only
 // 1.5-4.4:1 on the light tints these pages use, so text utilities take the
-// --rate-ink-* tokens instead (style.scss does the same for .text-primary and
-// the .btn-outline-* buttons). Backgrounds (bg-*, *-subtle, bg-opacity-*) keep
-// the brand and Bootstrap colors. Bootstrap's rules are !important too; this
-// file loads after bootstrap.scss, so these win.
+// --rate-ink-* tokens instead (style.scss does the same for .text-primary).
+// Backgrounds (bg-*, *-subtle, bg-opacity-*) keep the brand and Bootstrap
+// colors. Bootstrap's rules are !important too; this file loads after
+// bootstrap.scss, so these win.
 .text-success {
   color: var(--rate-ink-success) !important;
 }
@@ -219,14 +211,12 @@
   color: var(--rate-ink-info) !important;
 }
 
-// Dark chips and buttons outside an obsidian surface (badge bg-dark
-// text-warning) take the light inks, and so do the heroes painted with an
-// inline dark gradient (.rate-ink-on-dark). axe cannot measure text on a
-// gradient (it reports "incomplete", which the E2E gate does not fail on), so
-// these sections have to opt in explicitly.
+// Dark surfaces outside an obsidian container and heroes painted with an
+// inline dark gradient (.rate-ink-on-dark) take the light inks. axe cannot
+// measure text on a gradient (it reports "incomplete", which the E2E gate does
+// not fail on), so these sections have to opt in explicitly.
 .bg-dark,
 .text-bg-dark,
-.btn-dark,
 .rate-ink-on-dark {
   --rate-ink-primary: #ff6b6b;
   --rate-ink-success: #34d399;
@@ -235,22 +225,6 @@
   --rate-ink-warning: #ffc107;
   --rate-ink-info: #0dcaf0;
   --bs-code-color: #a5b4fc;
-}
-
-// style.scss paints outline buttons with the light body color; on a dark
-// ground that put light inks on a light pill. Let the dark ground show through.
-.rate-surface-dark,
-.rate-scoreboard-dark,
-.rate-ink-on-dark,
-.bg-dark,
-.text-bg-dark {
-  .btn-outline-primary,
-  .btn-outline-success,
-  .btn-outline-danger,
-  .btn-outline-info,
-  .btn-outline-secondary {
-    background: transparent;
-  }
 }
 
 // A solid white or light island inside a dark ground (an input group on the
@@ -636,17 +610,6 @@
   color: var(--rate-crimson-text);
   white-space: nowrap;
   transition: gap 0.15s ease;
-}
-
-// Long badge labels (eyebrows, radar headings) must wrap on phones instead
-// of widening the page.
-@media (max-width: 575.98px) {
-  body .badge {
-    max-width: 100%;
-    white-space: normal;
-    line-height: 1.25;
-    text-align: inherit;
-  }
 }
 
 // Home 1v1 showdowns: dark scoreboard with whole-card battle links.
@@ -1352,14 +1315,6 @@ body .input-group > .input-group-text {
         }
       }
     }
-  }
-}
-
-// A column divider only where the columns sit side by side (sm and up).
-@media (min-width: 576px) {
-  .border-end-sm {
-    border-right: var(--bs-border-width) var(--bs-border-style)
-      var(--bs-border-color) !important;
   }
 }
 
