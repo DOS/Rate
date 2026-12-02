@@ -124,6 +124,7 @@ import {
   getMasterProductCategorySlug,
   productImageUrl,
 } from '@/lib/rate-domain-core';
+import { imageCandidates } from '@/lib/image-placeholder';
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 import {
   hasReviewRiskEvidence,
@@ -1685,6 +1686,10 @@ export default async function Home({
                         name={displayName}
                         brand={item.brand}
                         thumbnail={thumb ?? null}
+                        imageFallbacks={imageCandidates(
+                          item.thumbnail,
+                          item.images
+                        ).filter((url) => url !== thumb)}
                         tags={[
                           ...(homePlaceSummary?.price_tier
                             ? [homePlaceSummary.price_tier]

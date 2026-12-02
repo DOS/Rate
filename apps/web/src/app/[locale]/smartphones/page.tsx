@@ -102,6 +102,7 @@ import {
 import ClientMessages from '@/components/providers/ClientMessages';
 import CatalogSortDropdown from '../components/catalog-sort-dropdown';
 import { productImageUrl } from '@/lib/rate-domain-core';
+import { imageCandidates } from '@/lib/image-placeholder';
 import {
   localizeDecimalPoints,
   formatDecimal,
@@ -1687,6 +1688,10 @@ export async function CategoryCatalogContent({
                             })}
                             brand={item.brand}
                             thumbnail={thumb ?? null}
+                            imageFallbacks={imageCandidates(
+                              item.thumbnail,
+                              item.images
+                            ).filter((url) => url !== thumb)}
                             tags={tags}
                             specs={cardSpecs}
                             userScore={effectiveRating}
