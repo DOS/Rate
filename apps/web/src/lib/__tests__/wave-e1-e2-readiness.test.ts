@@ -211,7 +211,7 @@ assert.equal(normalizePriceCurrency('pct'), 'PCT');
 assert.equal(sanitizeCurrencyPriceValue(5.45, 'PCT'), 5.45);
 assert.equal(sanitizeCurrencyPriceValue(5.45, 'VND'), 5);
 assert.equal(formatListingPrice(5.4, 'PCT', 'en'), '5.4%/yr');
-assert.equal(formatListingPrice(5.4, 'PCT', 'vi'), '5.4%/năm');
+assert.equal(formatListingPrice(5.4, 'PCT', 'vi'), '5,4%/năm');
 assert.equal(formatListingPrice(5.4, 'PCT', 'cs'), `5,4${NBSP}%/rok`);
 assert.equal(
   formatListingPrice(5.4, 'PCT', 'en', { includeUnitSuffix: false }),
@@ -1051,7 +1051,7 @@ assert.equal(
     currency: 'PCT',
     categorySlug: 'bank-savings',
   }),
-  '5.45%/năm'
+  '5,45%/năm'
 );
 assert.equal(
   formatOgListingPrice(5.45, 'en', {

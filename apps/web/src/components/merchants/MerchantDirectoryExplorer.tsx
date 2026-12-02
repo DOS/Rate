@@ -69,7 +69,7 @@ import {
   collapseWhitespace,
   formatListingPrice,
   formatNumber,
-  formatPlainNumber,
+  formatPlainPercent,
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
 import StarRating from '@/components/elementary/StarRating';
@@ -1752,7 +1752,7 @@ export default function MerchantDirectoryExplorer({
                           >
                             {t('radarGenuineBadge', {
                               count: rStats.genuineDealCount,
-                              pct: formatPlainNumber(
+                              pct: formatPlainPercent(
                                 rStats.bestSavingsPct,
                                 locale
                               ),

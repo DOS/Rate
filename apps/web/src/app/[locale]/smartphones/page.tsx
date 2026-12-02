@@ -113,6 +113,7 @@ import {
   formatPriceVnd,
   hasListingUnitSuffix,
   sanitizeCurrencyPriceValue,
+  formatPlainPercent,
 } from '@/lib/locale-format';
 import {
   canonicalVersusOrder,
@@ -126,7 +127,10 @@ import {
   resolveTvScreenSizeInch,
   withFormattedDisplayName,
 } from '@/lib/product-display-title';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 
 // Reads searchParams, so it renders per request. The [locale] layout's
 // generateStaticParams would otherwise make it static, and the searchParams
@@ -776,7 +780,7 @@ export async function CategoryCatalogContent({
       ? `${basePath}?category=${categorySlug}`
       : basePath;
 
-  // Build dismissible active filter tags matching grid-layout-01 `.alert.tag-alert`
+  // Build dismissible active filter chips
   const activeChips: ActiveFilterChip[] = [];
 
   if (q) {
@@ -1022,204 +1026,151 @@ export async function CategoryCatalogContent({
         />
 
         {/* Hero Banner (DESIGN.md v2.0 Dark Obsidian + DOS Crimson Glow) */}
-        <div
-          className="hero-banner rate-surface-dark rate-ink-on-dark position-relative overflow-hidden"
-          style={{
-            background:
-              'radial-gradient(circle at 18% 22%, rgba(216, 48, 48, 0.16), transparent 45%), radial-gradient(circle at 82% 18%, rgba(99, 102, 241, 0.14), transparent 42%), linear-gradient(180deg, #0f1113 0%, #141821 100%)',
-            paddingTop: '3.5rem',
-            paddingBottom: '4.5rem',
-            borderBottom: '1px solid var(--rate-glass-border)',
-          }}
-        >
-          <div className="position-relative z-1 rate-catalog-wide">
-            <div className="row justify-content-center align-items-center">
-              <div className="col-xl-12 col-lg-12 col-md-12 col-sm-12">
-                <div className="position-relative mt-2 text-start">
-                  <span className="rate-eyebrow mb-3">
-                    {schema.directoryName} · {schema.categoryTitle}
-                  </span>
-                  <h1
-                    className="fw-bold mb-2 text-white"
-                    style={{
-                      fontSize: 'clamp(1.75rem, 3.2vw, 2.5rem)',
-                      letterSpacing: '-0.025em',
-                    }}
-                  >
-                    {schema.categoryTitle}
-                  </h1>
-                  <p
-                    className="fs-6 mb-0"
-                    style={{
-                      color: 'var(--rate-fg-secondary)',
-                      maxWidth: '760px',
-                    }}
-                  >
-                    {schema.categorySubtitle}
-                  </p>
-                </div>
-              </div>
+        <div className="hero-banner rate-surface-dark rate-ink-on-dark relative overflow-hidden border-b-[1px] border-solid border-[var(--rate-glass-border)] bg-elevated pt-[3.5rem]! pb-[4.5rem]! text-fg-primary">
+          <div className="rate-catalog-wide relative z-1">
+            <div className="mt-[8px] text-left">
+              <span className="rate-eyebrow mb-[12px]">
+                {schema.directoryName} · {schema.categoryTitle}
+              </span>
+              <h1 className="mt-[0px]! mb-[8px]! text-[clamp(1.75rem,3.2vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.025em]! text-fg-primary!">
+                {schema.categoryTitle}
+              </h1>
+              <p className="mb-[0px]! max-w-[760px] text-[16px]! leading-[1.6]! text-fg-secondary!">
+                {schema.categorySubtitle}
+              </p>
             </div>
           </div>
         </div>
 
-        {/* Top Hero Search Bar matching grid-layout-01 `.heroSearch.style-01` */}
-        <div className="position-relative d-flex flex-column mt-n3 z-2">
+        {/* Top Hero Search Bar */}
+        <div className="relative z-2 -mt-[16px] flex flex-col">
           <div className="rate-catalog-wide">
-            <div className="row align-items-center justify-content-center">
-              <div className="col-12">
-                <form
-                  method="GET"
-                  action={basePath}
-                  className="heroSearch style-01 shadow-sm"
-                >
-                  {categorySlug !== defaultCategorySlug && (
-                    <input type="hidden" name="category" value={categorySlug} />
-                  )}
-                  {sortParam !== 'default' && (
-                    <input type="hidden" name="sort" value={sortParam} />
-                  )}
-                  {minRating > 0 && (
-                    <input
-                      type="hidden"
-                      name="rating"
-                      value={String(minRating)}
-                    />
-                  )}
-                  {minPrice > 0 && (
-                    <input
-                      type="hidden"
-                      name="minPrice"
-                      value={String(minPrice)}
-                    />
-                  )}
-                  {maxPrice > 0 && (
-                    <input
-                      type="hidden"
-                      name="maxPrice"
-                      value={String(maxPrice)}
-                    />
-                  )}
-                  {ramGb.length > 0 && (
-                    <input type="hidden" name="ram" value={ramGb.join(',')} />
-                  )}
-                  {storageGb.length > 0 && (
-                    <input
-                      type="hidden"
-                      name="storage"
-                      value={storageGb.join(',')}
-                    />
-                  )}
-                  {has5g && <input type="hidden" name="has5g" value="1" />}
-                  {highRefresh && (
-                    <input type="hidden" name="highRefresh" value="1" />
-                  )}
-                  {bigBattery && (
-                    <input type="hidden" name="bigBattery" value="1" />
-                  )}
-                  {fastCharge && (
-                    <input type="hidden" name="fastCharge" value="1" />
-                  )}
-                  {hasNfc && <input type="hidden" name="hasNfc" value="1" />}
-                  {compactScreen && (
-                    <input type="hidden" name="compactScreen" value="1" />
-                  )}
-                  {activeRelationEntries.map(([relationType, values]) => (
-                    <input
-                      key={relationType}
-                      type="hidden"
-                      name={relationFilterParamName(relationType)}
-                      value={values.join(',')}
-                    />
-                  ))}
-                  {activeSector && (
-                    <input type="hidden" name="sector" value={activeSector} />
-                  )}
-                  {activeBankType && (
-                    <input type="hidden" name="type" value={activeBankType} />
-                  )}
-                  {activeProvince && (
-                    <input
-                      type="hidden"
-                      name="province"
-                      value={activeProvince}
-                    />
-                  )}
-                  {activeDistrict && (
-                    <input
-                      type="hidden"
-                      name="district"
-                      value={activeDistrict}
-                    />
-                  )}
-                  <div className="row gx-lg-2 gx-md-2 gx-3 gy-sm-2 gy-2 align-items-center">
-                    <div className="col-xl-9 col-lg-8 col-md-12">
-                      <div className="row gx-lg-2 gx-md-2 gx-3 gy-sm-2 gy-2">
-                        <div className="col-xl-7 col-lg-7 col-md-12 col-sm-12">
-                          <div className="form-group mb-0">
-                            <div className="mobSearch d-flex align-items-center justify-content-start">
-                              {/* The caption labels the input, not only sits
-                                  next to it (DOS/Rate#1077). */}
-                              <div className="flexStart ps-2">
-                                <label
-                                  htmlFor="catalog-search-q"
-                                  className="fw-semibold text-dark text-nowrap mb-0"
-                                >
-                                  {t('page.searchLabel')}
-                                </label>
-                              </div>
-                              <input
-                                id="catalog-search-q"
-                                type="text"
-                                name="q"
-                                defaultValue={q}
-                                className="form-control fs-6 fw-medium border-0"
-                                placeholder={schema.searchPlaceholder}
-                              />
-                            </div>
-                          </div>
-                        </div>
-                        <div className="col-xl-5 col-lg-5 col-md-12 col-sm-12 single-border">
-                          <div className="form-group mb-0">
-                            <div className="mobSearch d-flex align-items-center justify-content-start">
-                              <div className="flexStart ps-2">
-                                <label
-                                  htmlFor="catalog-search-brands"
-                                  className="fw-semibold text-dark mb-0"
-                                >
-                                  {t('page.brandLabel')}
-                                </label>
-                              </div>
-                              <input
-                                id="catalog-search-brands"
-                                type="text"
-                                name="brands"
-                                defaultValue={activeBrands.join(',')}
-                                className="form-control fs-6 fw-medium border-0"
-                                placeholder="Apple, Samsung, Xiaomi..."
-                              />
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="col-xl-3 col-lg-4 col-md-12 col-sm-12">
-                      <div className="form-group d-flex mb-0 gap-2">
-                        <Button
-                          type="submit"
-                          variant="primary"
-                          size="default"
-                          className="w-100"
-                        >
-                          <BsSearch aria-hidden="true" />
-                          {t('page.searchBtn')}
-                        </Button>
-                      </div>
+            <Card className="p-[12px] shadow-xs">
+              <form method="GET" action={basePath}>
+                {categorySlug !== defaultCategorySlug && (
+                  <input type="hidden" name="category" value={categorySlug} />
+                )}
+                {sortParam !== 'default' && (
+                  <input type="hidden" name="sort" value={sortParam} />
+                )}
+                {minRating > 0 && (
+                  <input
+                    type="hidden"
+                    name="rating"
+                    value={String(minRating)}
+                  />
+                )}
+                {minPrice > 0 && (
+                  <input
+                    type="hidden"
+                    name="minPrice"
+                    value={String(minPrice)}
+                  />
+                )}
+                {maxPrice > 0 && (
+                  <input
+                    type="hidden"
+                    name="maxPrice"
+                    value={String(maxPrice)}
+                  />
+                )}
+                {ramGb.length > 0 && (
+                  <input type="hidden" name="ram" value={ramGb.join(',')} />
+                )}
+                {storageGb.length > 0 && (
+                  <input
+                    type="hidden"
+                    name="storage"
+                    value={storageGb.join(',')}
+                  />
+                )}
+                {has5g && <input type="hidden" name="has5g" value="1" />}
+                {highRefresh && (
+                  <input type="hidden" name="highRefresh" value="1" />
+                )}
+                {bigBattery && (
+                  <input type="hidden" name="bigBattery" value="1" />
+                )}
+                {fastCharge && (
+                  <input type="hidden" name="fastCharge" value="1" />
+                )}
+                {hasNfc && <input type="hidden" name="hasNfc" value="1" />}
+                {compactScreen && (
+                  <input type="hidden" name="compactScreen" value="1" />
+                )}
+                {activeRelationEntries.map(([relationType, values]) => (
+                  <input
+                    key={relationType}
+                    type="hidden"
+                    name={relationFilterParamName(relationType)}
+                    value={values.join(',')}
+                  />
+                ))}
+                {activeSector && (
+                  <input type="hidden" name="sector" value={activeSector} />
+                )}
+                {activeBankType && (
+                  <input type="hidden" name="type" value={activeBankType} />
+                )}
+                {activeProvince && (
+                  <input type="hidden" name="province" value={activeProvince} />
+                )}
+                {activeDistrict && (
+                  <input type="hidden" name="district" value={activeDistrict} />
+                )}
+                <div className="grid grid-cols-1 items-center gap-[8px] lg:grid-cols-12">
+                  <div className="lg:col-span-5">
+                    <div className="flex items-center gap-[8px]">
+                      {/* The caption labels the input, not only sits
+                          next to it (DOS/Rate#1077). */}
+                      <label
+                        htmlFor="catalog-search-q"
+                        className="mb-[0px]! shrink-0 text-[13px] font-semibold whitespace-nowrap text-fg-primary"
+                      >
+                        {t('page.searchLabel')}
+                      </label>
+                      <Input
+                        id="catalog-search-q"
+                        type="text"
+                        name="q"
+                        defaultValue={q}
+                        className="font-medium placeholder:text-fg-muted!"
+                        placeholder={schema.searchPlaceholder}
+                      />
                     </div>
                   </div>
-                </form>
-              </div>
-            </div>
+                  <div className="lg:col-span-4">
+                    <div className="flex items-center gap-[8px]">
+                      <label
+                        htmlFor="catalog-search-brands"
+                        className="mb-[0px]! shrink-0 text-[13px] font-semibold whitespace-nowrap text-fg-primary"
+                      >
+                        {t('page.brandLabel')}
+                      </label>
+                      <Input
+                        id="catalog-search-brands"
+                        type="text"
+                        name="brands"
+                        defaultValue={activeBrands.join(',')}
+                        className="font-medium placeholder:text-fg-muted!"
+                        placeholder="Apple, Samsung, Xiaomi..."
+                      />
+                    </div>
+                  </div>
+                  <div className="lg:col-span-3">
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      size="default"
+                      className="w-full"
+                    >
+                      <BsSearch aria-hidden="true" />
+                      {t('page.searchBtn')}
+                    </Button>
+                  </div>
+                </div>
+              </form>
+            </Card>
           </div>
         </div>
 
@@ -1233,7 +1184,7 @@ export async function CategoryCatalogContent({
               <div className="rate-catalog-sidebar">
                 <Suspense
                   fallback={
-                    <div className="bg-light rounded-4 text-muted small p-4">
+                    <div className="rounded-[12px] bg-elevated p-[24px] text-[13px] text-fg-secondary">
                       {t('page.loadingFilters')}
                     </div>
                   }
@@ -1252,140 +1203,131 @@ export async function CategoryCatalogContent({
 
               {/* Right Listing Grid */}
               <div className="rate-catalog-results">
-                {/* Active Filter Chips matching `.alert.tag-alert` */}
+                {/* Active Filter Chips */}
                 {activeChips.length > 0 && (
-                  <div className="row align-items-start mb-4">
-                    <div className="col-xl-12 col-lg-12 col-md-12">
-                      <div className="d-flex align-items-center justify-content-start flex-wrap gap-2">
-                        {activeChips.map((chip) => (
-                          <div
-                            key={chip.id}
-                            className="alert tag-alert alert-light alert-dismissible mb-0"
-                            role="alert"
-                          >
-                            <span>{chip.label}</span>
-                            <Link
-                              href={chip.removeHref}
-                              data-slot="link"
-                              className="absolute top-0 right-0 inline-flex h-full w-7 items-center justify-center rounded-[6px] text-fg-secondary no-underline hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                              aria-label={t('page.removeFilterAria', {
-                                label: chip.label,
-                              })}
-                            >
-                              <BsX size={16} aria-hidden="true" />
-                            </Link>
-                          </div>
-                        ))}
+                  <div className="mb-[24px] flex flex-wrap items-center justify-start gap-[8px]">
+                    {activeChips.map((chip) => (
+                      <Badge
+                        key={chip.id}
+                        variant="secondary"
+                        className="relative py-[5px] pr-[28px] pl-[10px] font-medium text-fg-primary"
+                      >
+                        <span>{chip.label}</span>
+                        <Link
+                          href={chip.removeHref}
+                          data-slot="link"
+                          className="absolute top-0 right-0 inline-flex h-full w-7 items-center justify-center rounded-[6px] text-fg-secondary no-underline hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                          aria-label={t('page.removeFilterAria', {
+                            label: chip.label,
+                          })}
+                        >
+                          <BsX size={16} aria-hidden="true" />
+                        </Link>
+                      </Badge>
+                    ))}
 
-                        <div className="clearList ms-2">
-                          <Link
-                            href={clearFiltersHref}
-                            className="fw-medium text-primary text-md"
-                          >
-                            {t('page.clearAllBtn')}
-                          </Link>
-                        </div>
-                      </div>
-                    </div>
+                    <Link
+                      href={clearFiltersHref}
+                      data-slot="link"
+                      className="ml-[8px] inline-flex min-h-[24px] items-center text-[14px] font-medium text-ink-primary no-underline hover:underline"
+                    >
+                      {t('page.clearAllBtn')}
+                    </Link>
                   </div>
                 )}
 
                 {/* Results Header + Compare Button + Sort Dropdown */}
-                <div className="row align-items-center justify-content-between g-2 mb-4">
-                  <div className="col-xl-7 col-lg-7 col-md-7 col-sm-12">
-                    <div className="d-flex align-items-center flex-wrap gap-2 gap-md-3">
-                      {/* A polite live region: when a filter changes the list,
-                      the new count is read out (DOS/Rate#2307). */}
-                      <div
-                        role="status"
-                        aria-live="polite"
-                        aria-atomic="true"
-                        data-testid="catalog-results-status"
-                      >
-                        <h2 className="h6 fw-semibold m-0">
-                          {t('page.foundPrefix')}{' '}
-                          <span className="text-primary fw-bold">
-                            {products.length}
-                          </span>{' '}
-                          {t('page.foundSuffix', {
-                            total: facets.totalUnfiltered,
-                          })}
-                        </h2>
-                      </div>
-                      {quickCompareSlugs.length >= 2 && (
-                        <IntentLink
-                          href={buildCatalogQuickCompareHref(
-                            categorySlug,
-                            products
-                          )}
-                          className="rate-results-link"
-                        >
-                          <BsLightningCharge aria-hidden="true" />
-                          {quickCompareSlugs.length >= 3
-                            ? t('page.quickCompare3')
-                            : t('page.quickCompare2')}
-                        </IntentLink>
-                      )}
-                      {versusPairA && versusPairB && (
-                        <IntentLink
-                          href={
-                            versusPairA === products[0] &&
-                            versusPairB === products[1] &&
-                            !lookupCatalogPageOwnSlug(
-                              itemSlugBySlug,
-                              versusPairA.slug
-                            ) &&
-                            !lookupCatalogPageOwnSlug(
-                              itemSlugBySlug,
-                              versusPairB.slug
-                            )
-                              ? versusHref(products[0].slug, products[1].slug)
-                              : versusHref(
-                                  versusPairA.slug,
-                                  versusPairB.slug,
-                                  itemSlugBySlug
-                                )
-                          }
-                          className="rate-results-link"
-                        >
-                          <BsArrowLeftRight aria-hidden="true" />
-                          {t('page.versus1v1Badge', {
-                            brandA: versusPairA.brand,
-                            brandB: versusPairB.brand,
-                          })}
-                        </IntentLink>
-                      )}
+                <div className="mb-[24px] flex flex-col gap-[8px] md:flex-row md:items-center md:justify-between">
+                  <div className="flex flex-wrap items-center gap-[8px] md:gap-[16px]">
+                    {/* A polite live region: when a filter changes the list,
+                    the new count is read out (DOS/Rate#2307). */}
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      aria-atomic="true"
+                      data-testid="catalog-results-status"
+                    >
+                      <h2 className="m-[0px]! text-[16px]! leading-[1.4]! font-semibold! text-fg-primary!">
+                        {t('page.foundPrefix')}{' '}
+                        <span className="font-bold text-ink-primary">
+                          {products.length}
+                        </span>{' '}
+                        {t('page.foundSuffix', {
+                          total: facets.totalUnfiltered,
+                        })}
+                      </h2>
+                    </div>
+                    {quickCompareSlugs.length >= 2 && (
                       <IntentLink
-                        href={`/leaderboard?cat=${categorySlug}`}
+                        href={buildCatalogQuickCompareHref(
+                          categorySlug,
+                          products
+                        )}
                         className="rate-results-link"
                       >
-                        <BsTrophy aria-hidden="true" />
-                        {t('page.leaderboardBadge')}
+                        <BsLightningCharge aria-hidden="true" />
+                        {quickCompareSlugs.length >= 3
+                          ? t('page.quickCompare3')
+                          : t('page.quickCompare2')}
                       </IntentLink>
-                    </div>
+                    )}
+                    {versusPairA && versusPairB && (
+                      <IntentLink
+                        href={
+                          versusPairA === products[0] &&
+                          versusPairB === products[1] &&
+                          !lookupCatalogPageOwnSlug(
+                            itemSlugBySlug,
+                            versusPairA.slug
+                          ) &&
+                          !lookupCatalogPageOwnSlug(
+                            itemSlugBySlug,
+                            versusPairB.slug
+                          )
+                            ? versusHref(products[0].slug, products[1].slug)
+                            : versusHref(
+                                versusPairA.slug,
+                                versusPairB.slug,
+                                itemSlugBySlug
+                              )
+                        }
+                        className="rate-results-link"
+                      >
+                        <BsArrowLeftRight aria-hidden="true" />
+                        {t('page.versus1v1Badge', {
+                          brandA: versusPairA.brand,
+                          brandB: versusPairB.brand,
+                        })}
+                      </IntentLink>
+                    )}
+                    <IntentLink
+                      href={`/leaderboard?cat=${categorySlug}`}
+                      className="rate-results-link"
+                    >
+                      <BsTrophy aria-hidden="true" />
+                      {t('page.leaderboardBadge')}
+                    </IntentLink>
                   </div>
 
-                  <div className="col-xl-5 col-lg-5 col-md-5 col-sm-12">
-                    <div className="text-md-end">
-                      <CatalogSortDropdown
-                        label={t('page.sortByPrefix', {
-                          label: currentSortOption.label,
-                        })}
-                        items={visibleSortOptions.map((opt) => ({
-                          href: buildFilterHref(basePath, rawSearch, {
-                            sort: opt.value === 'default' ? null : opt.value,
-                          }),
-                          label: t(`sortOptions.${opt.value}`),
-                          active: currentSortOption.value === opt.value,
-                        }))}
-                      />
-                    </div>
+                  <div className="shrink-0 md:text-right">
+                    <CatalogSortDropdown
+                      label={t('page.sortByPrefix', {
+                        label: currentSortOption.label,
+                      })}
+                      items={visibleSortOptions.map((opt) => ({
+                        href: buildFilterHref(basePath, rawSearch, {
+                          sort: opt.value === 'default' ? null : opt.value,
+                        }),
+                        label: t(`sortOptions.${opt.value}`),
+                        active: currentSortOption.value === opt.value,
+                      }))}
+                    />
                   </div>
                 </div>
 
                 {isChainCatalog && sectorFacets.length > 0 && (
                   <div
-                    className="d-flex align-items-center flex-wrap gap-2 mb-4"
+                    className="mb-[24px] flex flex-wrap items-center gap-[8px]"
                     data-testid="chains-sector-strip"
                   >
                     <Button
@@ -1431,7 +1373,7 @@ export async function CategoryCatalogContent({
 
                 {isBankCatalog && bankTypeFacets.length > 0 && (
                   <div
-                    className="d-flex align-items-center flex-wrap gap-2 mb-4"
+                    className="mb-[24px] flex flex-wrap items-center gap-[8px]"
                     data-testid="banks-type-strip"
                   >
                     <Button
@@ -1493,15 +1435,18 @@ export async function CategoryCatalogContent({
 
                 {/* Product Cards Grid (DESIGN.md v3.0 Rating & Review-First .rate-card) */}
                 {products.length === 0 ? (
-                  <div className="card rounded-4 bg-light border-0 p-5 text-center shadow-sm">
-                    <h3 className="h5 fw-bold mb-2">
+                  <Card
+                    tone="elevated"
+                    className="p-[32px] text-center shadow-xs sm:p-[48px]"
+                  >
+                    <h3 className="mt-[0px]! mb-[8px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
                       {facets.totalUnfiltered === 0
                         ? t('page.emptySyncingTitle', {
                             title: schema.categoryTitle,
                           })
                         : t('page.emptyMatchingTitle')}
                     </h3>
-                    <p className="text-muted mb-3">
+                    <p className="mb-[16px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
                       {facets.totalUnfiltered === 0
                         ? schema.defaultBrands.length > 0
                           ? t('page.emptySyncingDesc', {
@@ -1513,7 +1458,7 @@ export async function CategoryCatalogContent({
                             })
                         : t('page.emptyMatchingDesc')}
                     </p>
-                    <div className="d-flex justify-content-center flex-wrap gap-2">
+                    <div className="flex flex-wrap justify-center gap-[8px]">
                       {activeChips.length > 0 && (
                         <Button variant="primary" size="sm" wrap asChild>
                           <Link href={clearFiltersHref}>
@@ -1542,7 +1487,7 @@ export async function CategoryCatalogContent({
                         </Link>
                       </Button>
                     </div>
-                  </div>
+                  </Card>
                 ) : (
                   <div className="rate-catalog-grid">
                     {products.map((storedItem) => {
@@ -1740,7 +1685,7 @@ export async function CategoryCatalogContent({
                 )}
                 {(page > 1 || hasNextPage) && (
                   <nav
-                    className="d-flex justify-content-center align-items-center mt-4 flex-wrap gap-2 gap-sm-3"
+                    className="mt-[24px] flex flex-wrap items-center justify-center gap-[8px] sm:gap-[16px]"
                     aria-label={t('page.paginationLabel')}
                   >
                     {page > 1 &&
@@ -1756,7 +1701,7 @@ export async function CategoryCatalogContent({
                           </Link>
                         </Button>
                       ))}
-                    <span className="text-muted small">
+                    <span className="text-[13px] text-fg-secondary">
                       {t('page.pageNumber', { page })}
                     </span>
                     {hasNextPage && (
@@ -1775,12 +1720,12 @@ export async function CategoryCatalogContent({
                     validFakeSaleTraps.length > 0 ||
                     validPriceSpreadLeaders.length > 0) && (
                     <div
-                      className="rate-card rate-home-radar mt-4"
+                      className="rate-card rate-home-radar mt-[24px]"
                       data-testid="category-deal-radar"
                     >
                       <div className="rate-radar-spread-head">
                         <div>
-                          <span className="rate-eyebrow mb-2">
+                          <span className="rate-eyebrow mb-[8px]">
                             {t('page.radarBannerBadge', {
                               title: schema.categoryTitle,
                             })}
@@ -1799,7 +1744,7 @@ export async function CategoryCatalogContent({
 
                       {validGenuineDeals.length > 0 && (
                         <>
-                          <h3 className="rate-radar-list-title is-good mt-3">
+                          <h3 className="rate-radar-list-title is-good mt-[16px]!">
                             <BsGraphDownArrow aria-hidden="true" />
                             {t('page.radarDealsTitle')}
                           </h3>
@@ -1809,11 +1754,11 @@ export async function CategoryCatalogContent({
                                 <div className="rate-radar-item-main">
                                   <Link
                                     href={resolveRadarProductHref(g)}
-                                    className="text-truncate"
+                                    className="truncate"
                                   >
                                     {localizedDealProductName(g, locale)}
                                   </Link>
-                                  <span className="rate-radar-item-meta text-truncate">
+                                  <span className="rate-radar-item-meta truncate">
                                     <span className="rate-radar-platform">
                                       {g.platform}
                                     </span>
@@ -1833,7 +1778,7 @@ export async function CategoryCatalogContent({
                                   </span>
                                   <span className="rate-radar-tag is-good">
                                     {t('page.vsMedianBadge', {
-                                      pct: formatPlainNumber(
+                                      pct: formatPlainPercent(
                                         g.savingsVsMedianPct,
                                         locale
                                       ),
@@ -1847,7 +1792,7 @@ export async function CategoryCatalogContent({
                       )}
                       {validFakeSaleTraps.length > 0 && (
                         <>
-                          <h3 className="rate-radar-list-title is-bad mt-3">
+                          <h3 className="rate-radar-list-title is-bad mt-[16px]!">
                             <BsExclamationTriangle aria-hidden="true" />
                             {t('page.radarTrapsTitle')}
                           </h3>
@@ -1857,11 +1802,11 @@ export async function CategoryCatalogContent({
                                 <div className="rate-radar-item-main">
                                   <Link
                                     href={resolveRadarProductHref(trap)}
-                                    className="text-truncate"
+                                    className="truncate"
                                   >
                                     {localizedDealProductName(trap, locale)}
                                   </Link>
-                                  <span className="rate-radar-item-meta text-truncate">
+                                  <span className="rate-radar-item-meta truncate">
                                     <span className="rate-radar-platform">
                                       {trap.platform}
                                     </span>
@@ -1881,7 +1826,7 @@ export async function CategoryCatalogContent({
                                   </span>
                                   <span className="rate-radar-tag is-bad">
                                     {t('page.fakeMarkupBadge', {
-                                      pct: formatPlainNumber(
+                                      pct: formatPlainPercent(
                                         trap.fakeMarkupPct,
                                         locale
                                       ),
@@ -1906,11 +1851,11 @@ export async function CategoryCatalogContent({
                                 title: schema.categoryTitle,
                               })}
                             </h3>
-                            <span className="rate-radar-item-meta mb-3">
+                            <span className="rate-radar-item-meta mb-[16px]">
                               {t('page.spreadSub')}
                             </span>
                           </div>
-                          <div className="row g-2">
+                          <div className="grid grid-cols-1 gap-[8px]">
                             {validPriceSpreadLeaders.slice(0, 2).map((sp) => {
                               const safeSpread = sanitizeCatalogRadarPriceVnd(
                                 sp.spreadVnd,
@@ -1928,12 +1873,12 @@ export async function CategoryCatalogContent({
                                       )
                                     : formatNumber(safeSpread, locale);
                               return (
-                                <div key={sp.productSlug} className="col-12">
+                                <div key={sp.productSlug}>
                                   <div className="rate-radar-spread-item">
                                     <div className="rate-radar-item-main">
                                       <Link
                                         href={resolveRadarProductHref(sp)}
-                                        className="text-truncate"
+                                        className="truncate"
                                       >
                                         {localizedDealProductName(sp, locale)}
                                       </Link>
@@ -1951,14 +1896,14 @@ export async function CategoryCatalogContent({
                                       <span className="rate-radar-tag is-warn">
                                         {sp.currency === 'PCT'
                                           ? t('page.spreadDiffBadgeCurrency', {
-                                              pct: formatPlainNumber(
+                                              pct: formatPlainPercent(
                                                 sp.spreadPct,
                                                 locale
                                               ),
                                               amount: spreadAmountText,
                                             })
                                           : t('page.spreadDiffBadge', {
-                                              pct: formatPlainNumber(
+                                              pct: formatPlainPercent(
                                                 sp.spreadPct,
                                                 locale
                                               ),

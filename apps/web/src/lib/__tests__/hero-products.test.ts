@@ -602,7 +602,7 @@ async function testHeroSearchInspector() {
       assert.equal(withReviews?.hasAnalyzedReviews, true);
       assert.equal(withReviews?.className, 'fw-bold text-success');
       assert.ok(
-        withReviews?.text.includes(locale === 'cs' ? '91,5' : '91.5'),
+        withReviews?.text.includes(locale === 'en' ? '91.5' : '91,5'),
         `${locale}: authentic pct localized`
       );
 
@@ -933,7 +933,7 @@ async function testHeroSearchInspector() {
     assert.ok(
       mixedHtml.includes(
         locale === 'vi'
-          ? '5.4%/năm'
+          ? '5,4%/năm'
           : locale === 'en'
             ? '5.4%/yr'
             : '5,4\u00a0%/rok'
@@ -1060,7 +1060,7 @@ async function testHeroSearchInspector() {
     assert.ok(
       mode2PctHtml.includes(
         locale === 'vi'
-          ? '5.4%/năm'
+          ? '5,4%/năm'
           : locale === 'en'
             ? '5.4%/yr'
             : '5,4\u00a0%/rok'

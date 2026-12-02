@@ -580,7 +580,7 @@ function main() {
       radarSignal: genuineRadar,
       locale: 'vi',
     }),
-    /- \*\*Price signal:\*\* ✅ Dưới giá trung vị \(-12\.5%\)/
+    /- \*\*Price signal:\*\* ✅ Dưới giá trung vị \(-12,5%\)/
   );
   const enMd = buildJReviewsMarkdown({
     productName: 'iPhone 16 Pro',

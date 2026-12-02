@@ -25,6 +25,7 @@ import { deviceImageSrcSet } from '@/lib/device-images';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
 import ProductImage from '@/components/elementary/ProductImage';
 import { resolveVariantLabelKind } from '@/lib/item-directory';
+import { localizeVariantLabel } from '@/lib/variant-label-locale';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
@@ -208,7 +209,7 @@ export default function ProductCard({
   ].filter(Boolean);
 
   return (
-    <article className="rate-card rate-product-card h-100">
+    <article className="rate-card rate-product-card h-full">
       <div className="rate-product-card-media">
         <Link
           href={href}
@@ -302,7 +303,7 @@ export default function ProductCard({
                 >
                   {spec.icon}
                 </span>
-                <span className="text-truncate">{spec.label}</span>
+                <span className="truncate">{spec.label}</span>
               </li>
             ))}
           </ul>
@@ -310,14 +311,17 @@ export default function ProductCard({
 
         {sizeChips.length > 0 && (
           <ul
-            className="rate-product-card-sizes list-unstyled d-flex flex-wrap gap-1 mb-2"
+            className="rate-product-card-sizes m-[0px]! mb-[8px]! flex list-none flex-wrap gap-[4px] p-[0px]!"
             aria-label={variantChipsAriaLabel}
           >
             {sizeChips.map((chip) => (
               <li key={chip.href}>
                 <Badge variant="outline" asChild>
-                  <Link href={chip.href} aria-label={`${name} ${chip.label}`}>
-                    {chip.label}
+                  <Link
+                    href={chip.href}
+                    aria-label={`${name} ${localizeVariantLabel(chip.label, locale)}`}
+                  >
+                    {localizeVariantLabel(chip.label, locale)}
                   </Link>
                 </Badge>
               </li>
@@ -370,11 +374,13 @@ export default function ProductCard({
                     <div className="rate-product-card-muted">
                       {t('refPrice')}
                     </div>
-                    <div className="rate-product-card-price text-muted">-</div>
+                    <div className="rate-product-card-price text-fg-muted!">
+                      -
+                    </div>
                   </>
                 ) : (
                   <div
-                    className="rate-product-card-muted fw-semibold"
+                    className="rate-product-card-muted font-semibold"
                     data-sale-state={saleState}
                   >
                     {tSale(

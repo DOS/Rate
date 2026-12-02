@@ -590,7 +590,7 @@ async function main() {
     { freeAnnualFee: 'Miễn phí' }
   );
   assert.equal(savingsPriceVi?.kind, 'interest_rate');
-  assert.equal(savingsPriceVi?.formatted, '0.1% - 4.7%/năm');
+  assert.equal(savingsPriceVi?.formatted, '0,1% - 4,7%/năm');
   assert.equal(savingsPriceVi?.formatted.includes('₫'), false);
 
   const freeCardPriceVi = formatReverseItemPriceLabel(

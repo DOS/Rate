@@ -84,10 +84,6 @@ section.min {
   padding: 50px 0 50px;
 }
 
-.alert p {
-  margin: 0;
-}
-
 .text-muted {
   color: color-mix(in srgb, var(--bs-dark), transparent 30%) !important;
 }
@@ -654,42 +650,6 @@ table.table tr th {
     background-color 0.15s ease-in-out,
     border-color 0.15s ease-in-out,
     box-shadow 0.15s ease-in-out;
-}
-
-/*----------- Common Elentns: Custom Alert Styles ----------*/
-.alert {
-  position: relative;
-
-  &.alert-success,
-  &.alert-warning,
-  &.alert-danger,
-  &.alert-info {
-    width: 100%;
-  }
-}
-
-.alert-success {
-  color: var(--bs-success);
-  background-color: var(--bs-success-bg-subtle);
-  border-color: var(--bs-success-border-subtle);
-}
-
-.alert-warning {
-  color: var(--bs-warning);
-  background-color: var(--bs-warning-bg-subtle);
-  border-color: var(--bs-warning-border-subtle);
-}
-
-.alert-danger {
-  color: var(--bs-danger);
-  background-color: var(--bs-danger-bg-subtle);
-  border-color: var(--bs-danger-border-subtle);
-}
-
-.alert-info {
-  color: var(--bs-info);
-  background-color: var(--bs-info-bg-subtle);
-  border-color: var(--bs-info-border-subtle);
 }
 
 /*-------- Common Elentns: video Buttons Styles -------------*/
@@ -1283,18 +1243,6 @@ Intro Banner & Hero Header
   box-shadow: 0 0px 0px 10px rgba(255, 255, 255, 0.2) !important;
 }
 
-/*---------------- Intro Banner & Hero Header: Tag Alert ---------------*/
-.alert.tag-alert {
-  border-radius: 6px;
-  padding: 5px 28px 5px 10px;
-  font-size: 13px;
-  font-weight: 500;
-  margin: 0;
-  background-color: var(--rate-bg-surface);
-  border: 1px solid var(--rate-border-strong);
-  color: var(--rate-fg-primary);
-}
-
 /*------------------- Intro Banner & Hero Header: Splash Banner  ------------*/
 
 /*--------------------------------------------------
@@ -1590,6 +1538,13 @@ Responsiveness Start
     overflow: visible;
     position: static;
     width: auto;
+  }
+
+  /* The card strip above the matrix carries the Replace, Remove and Add
+     controls on phones, so the copies inside the clipped header leave the
+     tab order and the accessibility tree (DOS/Rate#2337). */
+  table thead .rate-compare-head-actions {
+    visibility: hidden;
   }
 
   table tr {

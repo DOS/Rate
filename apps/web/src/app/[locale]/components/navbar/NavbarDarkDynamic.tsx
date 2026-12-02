@@ -363,10 +363,10 @@ export function NavbarDarkDynamic({
   return (
     <>
       <div
-        className={`header header-light ${scroll ? 'header-fixed' : ''} `}
+        className={`header header-light${scroll ? ' header-fixed' : ''}`}
         data-sticky-element=""
       >
-        <div className="container-fluid">
+        <div className="mx-auto w-full px-[12px] sm:px-[16px] lg:px-[32px]">
           {/* Phone vs desktop layout comes from media queries in style.scss
           (992px), not from a JS width class: the server HTML must already
           be right, or the navbar jumps after hydration (DOS/Rate#515). */}
@@ -386,48 +386,48 @@ export function NavbarDarkDynamic({
               logo; more icons pushed the menu button off the screen. The
               hidden ones are all in the menu (DOS/Rate#515). */}
               <div className="mobile_nav">
-                <ul className="d-flex align-items-center gap-2">
-                  <li className="me-1">
+                <ul className="flex items-center gap-[8px]">
+                  <li>
                     <LocaleSwitcher isDarkHeader={false} compact={true} />
                   </li>
                   <li>
                     <IntentLink
                       href="/inspect"
-                      className="d-flex align-items-center text-danger"
+                      className="flex items-center text-ink-danger!"
                       aria-label={tNav('inspect')}
                       onClick={handleNavLinkClick}
                     >
-                      <BsShieldCheck className="me-1" />
+                      <BsShieldCheck aria-hidden="true" />
                     </IntentLink>
                   </li>
-                  <li className="d-none d-sm-block">
+                  <li className="hidden! min-[576px]:block!">
                     <IntentLink
                       href="/compare"
-                      className="d-flex align-items-center text-dark"
+                      className="flex items-center text-fg-primary!"
                       aria-label={tNav('compare')}
                       onClick={handleNavLinkClick}
                     >
-                      <BsArrowLeftRight className="me-1" />
+                      <BsArrowLeftRight aria-hidden="true" />
                     </IntentLink>
                   </li>
-                  <li className="d-none d-sm-block">
+                  <li className="hidden! min-[576px]:block!">
                     <IntentLink
                       href="/watchlist"
-                      className="d-flex align-items-center text-primary"
+                      className="flex items-center text-ink-primary!"
                       aria-label={tNav('watchlist')}
                       onClick={handleNavLinkClick}
                     >
-                      <BsBellFill className="me-1" />
+                      <BsBellFill aria-hidden="true" />
                     </IntentLink>
                   </li>
-                  <li className="d-none d-sm-block">
+                  <li className="hidden! min-[576px]:block!">
                     <IntentLink
                       href="/developers"
-                      className="d-flex align-items-center text-dark"
+                      className="flex items-center text-fg-primary!"
                       aria-label={tNav('developers')}
                       onClick={handleNavLinkClick}
                     >
-                      <BsCodeSlash className="me-1" />
+                      <BsCodeSlash aria-hidden="true" />
                     </IntentLink>
                   </li>
                 </ul>
@@ -452,7 +452,7 @@ export function NavbarDarkDynamic({
                     height={0}
                     sizes="100vw"
                     style={{ width: '140px', height: 'auto' }}
-                    className="img-fluid lightLogo"
+                    className="lightLogo h-auto max-w-full"
                     alt="Rate.vn Logo"
                   />
                 ) : (
@@ -578,7 +578,7 @@ export function NavbarDarkDynamic({
                     key={String(link.id) + link.href}
                     className={
                       DESKTOP_HIDDEN_LINK_IDS.has(String(link.id))
-                        ? 'd-lg-none'
+                        ? 'min-[992px]:hidden!'
                         : undefined
                     }
                   >
@@ -625,17 +625,17 @@ export function NavbarDarkDynamic({
                 );
               })()}
 
-              <ul className="nav-menu nav-menu-social align-to-right d-flex align-items-center mb-0 gap-2">
-                <li className="d-flex align-items-center">
+              <ul className="nav-menu nav-menu-social align-to-right mb-[0px]! flex! flex-wrap items-center gap-[8px] min-[992px]:flex-nowrap">
+                <li className="flex items-center">
                   {/* One icon on desktop, three named choices in the phone
                   menu (DOS/Rate#1435). */}
-                  <ThemeCycleButton className="d-none d-lg-inline-flex" />
-                  <ThemeToggle className="d-lg-none" />
+                  <ThemeCycleButton className="hidden! min-[992px]:inline-flex!" />
+                  <ThemeToggle className="min-[992px]:hidden!" />
                 </li>
-                <li className="d-flex align-items-center">
+                <li className="flex items-center">
                   <LocaleSwitcher isDarkHeader={false} />
                 </li>
-                <li className="list-buttons d-flex align-items-center">
+                <li className="list-buttons flex items-center">
                   <Button variant="primary" size="sm" asChild>
                     <IntentLink href="/watchlist" onClick={handleNavLinkClick}>
                       <BsBellFill aria-hidden="true" className="shrink-0" />
@@ -648,7 +648,7 @@ export function NavbarDarkDynamic({
           </nav>
         </div>
       </div>
-      <div className="clearfix"></div>
+      <div className="clear-both"></div>
     </>
   );
 }

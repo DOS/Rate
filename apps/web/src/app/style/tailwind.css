@@ -27,6 +27,7 @@
 @source "../../components/developers/ApiPlaygroundClient.tsx";
 @source "../../components/auth/RateAuthPortal.tsx";
 @source "../../components/product/PlaceDetailsSection.tsx";
+@source "../../components/product/ProductCard.tsx";
 @source "../../components/product/ProductVariantLinks.tsx";
 @source "../../components/product/item/ItemVariantPicker.tsx";
 @source "../../components/product/item/ItemLazySizePanel.tsx";
@@ -41,6 +42,7 @@
 @source "../../components/deals/DealFinderWorkspace.tsx";
 @source "../../app/not-found.tsx";
 @source "../../app/[locale]/not-found.tsx";
+@source "../../app/[locale]/page.tsx";
 @source "../../app/[locale]/error.tsx";
 @source "../../app/[locale]/about-us/page.tsx";
 @source "../../app/[locale]/contact-us/page.tsx";
@@ -49,11 +51,13 @@
 @source "../../app/[locale]/faq/page.tsx";
 @source "../../app/[locale]/forgot-password/page.tsx";
 @source "../../app/[locale]/inspect/page.tsx";
+@source "../../app/[locale]/leaderboard/page.tsx";
 @source "../../app/[locale]/login/page.tsx";
 @source "../../app/[locale]/merchants/page.tsx";
 @source "../../app/[locale]/merchants/[id]/page.tsx";
 @source "../../app/[locale]/privacy-policy/page.tsx";
 @source "../../app/[locale]/register/page.tsx";
+@source "../../app/[locale]/smartphones/page.tsx";
 @source "../../app/[locale]/two-factor-auth/page.tsx";
 @source "../../app/[locale]/components/navbar/NavbarDarkDynamic.tsx";
 @source "../../app/[locale]/components/catalog-sort-dropdown.tsx";

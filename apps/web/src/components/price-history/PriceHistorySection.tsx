@@ -64,7 +64,7 @@ import {
   formatListingPrice,
   formatNumber,
   formatPercent,
-  formatPlainNumber,
+  formatPlainPercent,
   formatPriceVnd,
   normalizePriceCurrency,
   sanitizeCurrencyPriceValue,
@@ -1823,7 +1823,7 @@ export default function PriceHistorySection({
                       </span>
                       <Badge variant="default" className="ml-[4px]">
                         {t('priceHistoryClaimedPctBadge', {
-                          pct: formatPlainNumber(
+                          pct: formatPlainPercent(
                             oa.claimed_discount_pct,
                             locale
                           ),
