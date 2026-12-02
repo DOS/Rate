@@ -19,12 +19,24 @@ async function holdRsc(page: Page, pattern: string | RegExp) {
   return release;
 }
 
+/**
+ * Waits until NavigationProgress has hydrated and attached its global click
+ * and navigation-start listeners on the document/window.
+ */
+async function waitForNavigationProgressReady(page: Page) {
+  await expect(page.locator('html')).toHaveAttribute(
+    'data-nav-progress-ready',
+    '1'
+  );
+}
+
 test('navigation progress shows during a slow link navigation', async ({
   page,
 }) => {
   const release = await holdRsc(page, `**/smartphones/${SLUG}*`);
   try {
     await page.goto('/smartphones');
+    await waitForNavigationProgressReady(page);
     const bar = page.getByTestId('navigation-progress');
     await expect(bar).toHaveCount(0);
     await page
@@ -49,6 +61,7 @@ test('navigation progress shows for a programmatic search navigation', async ({
   const release = await holdRsc(page, /\/smartphones\?q=/);
   try {
     await page.goto('/');
+    await waitForNavigationProgressReady(page);
     const search = page.locator('form.search-wrap input[type="text"]');
     await search.fill('Galaxy');
     await search.press('Enter');
@@ -67,6 +80,7 @@ test('same-page and external links do not start the progress bar', async ({
   page,
 }) => {
   await page.goto('/smartphones');
+  await waitForNavigationProgressReady(page);
   await page.evaluate(() => {
     const links: Array<[href: string, text: string]> = [
       ['#top', 'hash'],
