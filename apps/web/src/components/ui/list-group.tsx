@@ -31,7 +31,7 @@ function ListGroup({ className, flush, ...props }: ListGroupProps) {
 }
 
 const listGroupItemVariants = cva(
-  'flex min-h-[44px] w-full items-center justify-between text-left text-fg-primary transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring',
+  'flex min-h-[44px] w-full items-center justify-between text-left text-fg-primary transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px]! focus-visible:outline-focus-ring',
   {
     variants: {
       tone: {

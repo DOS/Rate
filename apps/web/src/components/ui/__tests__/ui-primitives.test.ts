@@ -658,6 +658,7 @@ function main() {
   assert.match(listGroupHtml, /data-slot="list-group-item"/);
   assert.match(listGroupHtml, /<button\b/);
   assert.match(listGroupHtml, /\bmin-h-\[44px\]/);
+  assert.match(listGroupHtml, /focus-visible:outline-offset-\[-2px\]!/);
   assert.match(listGroupHtml, /\bbg-brand-bg\b/);
   assert.doesNotMatch(
     listGroupHtml,
