@@ -168,6 +168,11 @@ const LEGACY_CLASS_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
   ],
 ];
 
+const SOURCE_ONLY_LEGACY_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
+  ...LEGACY_CLASS_PATTERNS,
+  ['visually-hidden', /\bvisually-hidden\b/],
+];
+
 function extractHtmlClasses(html: string): string[] {
   const classes: string[] = [];
   for (const match of html.matchAll(/\bclass="([^"]*)"/g)) {
@@ -222,7 +227,7 @@ function main() {
       `${rel} must contain zero em-dashes or en-dashes`
     );
     for (const cls of extractSourceClassStrings(src)) {
-      for (const [label, re] of LEGACY_CLASS_PATTERNS) {
+      for (const [label, re] of SOURCE_ONLY_LEGACY_PATTERNS) {
         assert.doesNotMatch(
           cls,
           re,
@@ -237,6 +242,22 @@ function main() {
   for (const locale of ['vi', 'en', 'cs'] as const) {
     const sectionHtml = renderSection(locale, {
       defaultReportReviewId: '44444444-4444-4444-8444-444444444400',
+      expertCitations: [
+        {
+          id: 'cit-1',
+          sourceSlug: 'rtings',
+          sourceName: 'RTINGS.com',
+          sourceDomain: 'rtings.com',
+          sourceKind: 'lab_benchmark',
+          sourceUrl: 'https://www.rtings.com/phone/reviews/apple/iphone-16-pro',
+          rawScore: 8.2,
+          rawScaleMax: 10,
+          normalizedScore5: 4.1,
+          normalizedScore10: 8.2,
+          testedVariantNote: '256GB',
+          publishedAt: '2026-08-15T00:00:00Z',
+        },
+      ],
     });
 
     for (const testId of [
@@ -264,9 +285,14 @@ function main() {
     assert.match(sectionHtml, /data-slot="card"/);
     assert.match(sectionHtml, /data-slot="button"/);
     assert.match(sectionHtml, /data-slot="badge"/);
+    assert.match(sectionHtml, /<a[^>]*data-slot="link"/);
     assert.match(sectionHtml, /\bgrid-cols-1\b/);
     assert.match(sectionHtml, /\bmd:grid-cols-2\b/);
     assert.match(sectionHtml, /\bbg-status-good-fg\b/);
+    assert.match(sectionHtml, /\blist-disc!/);
+    assert.match(sectionHtml, /\bleading-normal!/);
+    assert.match(sectionHtml, /\bsr-only\b/);
+    assert.match(sectionHtml, /border-\[var\(--rate-input-border\)\]/);
     assert.doesNotMatch(sectionHtml, /\d\s*\/\s*10\b/);
 
     for (const cls of extractHtmlClasses(sectionHtml)) {
@@ -289,7 +315,7 @@ function main() {
     assert.match(formHtml, /data-slot="button"/);
     assert.match(formHtml, /data-slot="input"/);
     for (const cls of extractHtmlClasses(formHtml)) {
-      for (const [label, re] of LEGACY_CLASS_PATTERNS) {
+      for (const [label, re] of SOURCE_ONLY_LEGACY_PATTERNS) {
         assert.doesNotMatch(
           cls,
           re,
@@ -301,6 +327,8 @@ function main() {
     const editFormHtml = renderForm(
       locale,
       makeReview('44444444-4444-4444-8444-444444444409', 1, {
+        criteria_ratings: { thermals: 3, performance: 5 },
+        criteria_version: 1,
         writer_verdict: 'Balanced daily phone with strong display.',
         writer_pros: ['Bright OLED'],
         writer_cons: ['Slow charging'],
@@ -309,6 +337,25 @@ function main() {
     assert.ok(editFormHtml.includes('data-testid="review-edit-form-v2"'));
     assert.ok(editFormHtml.includes('data-testid="review-edit-cancel-btn"'));
     assert.ok(editFormHtml.includes('data-testid="review-edit-submit-btn"'));
+    assert.match(
+      editFormHtml,
+      /<p[^>]*text-status-warn-fg!/,
+      `${locale}: dropped-criteria notice paragraph must override style.scss color`
+    );
+    assert.match(
+      editFormHtml,
+      /<ul[^>]*list-disc!/,
+      `${locale}: dropped-criteria list must override style.scss list-style:none`
+    );
+    const jreviewsSrc = readFileSync(
+      new URL('../JReviewsSection.tsx', import.meta.url),
+      'utf8'
+    );
+    assert.match(
+      jreviewsSrc,
+      /<p className="mb-\[8px\]! text-status-warn-fg!">/,
+      'JReviewsSection delete-confirm prompt must override style.scss paragraph color'
+    );
   }
 
   // 3. Compact SSR HTML size check for /smartphones/[slug] 58 KB phone budget.

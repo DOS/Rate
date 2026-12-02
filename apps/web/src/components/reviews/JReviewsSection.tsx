@@ -2489,7 +2489,7 @@ export default function JReviewsSection({
                     >
                       <span className="rate-rv-hist-label">
                         {star}{' '}
-                        <span className="visually-hidden">
+                        <span className="sr-only">
                           {t('starHistogramTierSuffix', { star })}:{' '}
                         </span>
                         <span className="rate-rv-hist-star" aria-hidden="true">
@@ -2505,7 +2505,7 @@ export default function JReviewsSection({
                       <span className="rate-rv-hist-meta">
                         <span className="font-semibold">
                           {formatNumber(count, locale)}
-                          <span className="visually-hidden">
+                          <span className="sr-only">
                             {' '}
                             {t('starHistogramCountSuffix', { count })},{' '}
                           </span>
@@ -2626,6 +2626,7 @@ export default function JReviewsSection({
                         size="sm"
                       />
                       <a
+                        data-slot="link"
                         href={citation.sourceUrl}
                         target="_blank"
                         rel="noopener noreferrer"
@@ -2807,7 +2808,7 @@ export default function JReviewsSection({
                   {t('prosEmpty')}
                 </div>
               ) : (
-                <ul className="mb-[0px]! list-disc pl-[18px]! text-[13px]! text-fg-secondary!">
+                <ul className="mb-[0px]! list-disc! pl-[18px]! text-[13px]! text-fg-secondary!">
                   {summary.pros.map((pro, idx) => (
                     <li key={idx} className="mb-[4px]">
                       <AnalyzerText text={pro} />
@@ -2825,7 +2826,7 @@ export default function JReviewsSection({
                   {t('consEmpty')}
                 </div>
               ) : (
-                <ul className="mb-[0px]! list-disc pl-[18px]! text-[13px]! text-fg-secondary!">
+                <ul className="mb-[0px]! list-disc! pl-[18px]! text-[13px]! text-fg-secondary!">
                   {summary.cons.map((con, idx) => (
                     <li key={idx} className="mb-[4px]">
                       <AnalyzerText text={con} />
@@ -2923,7 +2924,7 @@ export default function JReviewsSection({
               value={searchKeyword}
               onChange={(e) => setSearchKeyword(e.target.value)}
               placeholder={t('searchReviewsPlaceholder')}
-              className="h-9 w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface px-[12px] text-[13px] text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-focus-ring"
+              className="h-9 w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[12px] text-[13px] text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-focus-ring"
               aria-label={t('searchReviewsAria')}
             />
           </div>
@@ -3291,7 +3292,9 @@ export default function JReviewsSection({
                       className="rounded-[10px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg px-[12px] py-[8px] text-[13px] text-status-warn-fg"
                       data-testid="review-delete-confirm-box"
                     >
-                      <p className="mb-[8px]!">{t('deleteConfirmPrompt')}</p>
+                      <p className="mb-[8px]! text-status-warn-fg!">
+                        {t('deleteConfirmPrompt')}
+                      </p>
                       <div className="flex justify-end gap-[8px]">
                         <Button
                           type="button"
@@ -3504,7 +3507,7 @@ export default function JReviewsSection({
 
                   {/* Review Comment */}
                   <p
-                    className="mb-0! leading-normal whitespace-pre-line text-fg-primary!"
+                    className="mb-0! leading-normal! whitespace-pre-line text-fg-primary!"
                     lang={contentLang(rev.comment, locale)}
                   >
                     {rev.comment || t('emptyCommentPlaceholder')}
@@ -3537,7 +3540,7 @@ export default function JReviewsSection({
                         )}
                       </div>
                       <p
-                        className="mb-0! leading-normal whitespace-pre-line text-fg-primary!"
+                        className="mb-0! leading-normal! whitespace-pre-line text-fg-primary!"
                         lang={contentLang(sellerReply, locale)}
                       >
                         {sellerReply}

@@ -633,8 +633,10 @@ export default function ReviewFormV2({
             role="note"
             data-testid="review-v2-dropped-criteria"
           >
-            <p className="mb-[4px]! text-[13px]!">{t('v2EditDroppedNotice')}</p>
-            <ul className="mb-[0px]! list-disc pl-[18px]!">
+            <p className="mb-[4px]! text-[13px]! text-status-warn-fg!">
+              {t('v2EditDroppedNotice')}
+            </p>
+            <ul className="mb-[0px]! list-disc! pl-[18px]!">
               {editSplit.dropped.map((d) => (
                 <li key={d.key} data-testid={`review-v2-dropped-${d.key}`}>
                   <strong>

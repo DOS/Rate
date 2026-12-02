@@ -160,11 +160,11 @@ function main() {
     const btn5Html = data.slice(btn5Start, btn5End);
     assert.ok(
       !btn5Html.slice(0, btn5Html.indexOf('>')).includes('aria-label='),
-      `${loc}: histogram button relies on DOM text + visually-hidden context (WCAG 2.5.3 Label in Name)`
+      `${loc}: histogram button relies on DOM text + sr-only context (WCAG 2.5.3 Label in Name)`
     );
     assert.ok(
-      btn5Html.includes('class="visually-hidden"'),
-      `${loc}: histogram rows have visually-hidden text alternative`
+      btn5Html.includes('class="sr-only"'),
+      `${loc}: histogram rows have sr-only text alternative`
     );
     assert.match(data, /rate-rv-big-num/, `${loc}: big overall number`);
     assert.match(data, /rate-rv-big-den">\/ 5</, `${loc}: on a 5-star scale`);
