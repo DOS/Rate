@@ -45,10 +45,8 @@ for (const [prefix, lang] of [
     ).toLowerCase();
     expect(navLink.trim().length).toBeGreaterThan(0);
     // The page runs a sample check on load; scan its result panel too.
-    await expect(page.locator('.container h2').first()).toBeVisible();
-    const body = (
-      await page.locator('.container').first().innerText()
-    ).toLowerCase();
+    await expect(page.locator('main h2').first()).toBeVisible();
+    const body = (await page.locator('main').first().innerText()).toLowerCase();
     for (const term of JARGON) {
       expect(hero).not.toContain(term);
       expect(navLink).not.toContain(term);
@@ -80,7 +78,7 @@ for (const [prefix, lang] of [
     for (const key of ['mdQuery', 'mdBuyerScore', 'mdPriceSignal', 'mdLink']) {
       expect(md).toContain(`**${labels[key]}:**`);
     }
-    const body = await page.locator('.container').first().innerText();
+    const body = await page.locator('main').first().innerText();
     expect(body).toContain(`${labels.specModelKey}:`);
     for (const english of [
       'Rate.vn Inspector',
@@ -162,9 +160,7 @@ test('inspect ExportMenu uses shadcn button styling and PriceWatchButton popover
   await page.setViewportSize({ width: 320, height: 640 });
   expect(
     (
-      await page.goto(
-        `/inspect?q=${encodeURIComponent('iPhone 16 Pro Max')}`
-      )
+      await page.goto(`/inspect?q=${encodeURIComponent('iPhone 16 Pro Max')}`)
     )?.status()
   ).toBe(200);
   await expect(page.locator('.rate-stars').first()).toBeVisible();
@@ -196,9 +192,7 @@ test('inspect ExportMenu uses shadcn button styling and PriceWatchButton popover
       left: rect.left,
       right: rect.right,
       width: rect.width,
-      radii: [
-        ...new Set(buttons.map((b) => getComputedStyle(b).borderRadius)),
-      ],
+      radii: [...new Set(buttons.map((b) => getComputedStyle(b).borderRadius))],
       scrollWidth: document.documentElement.scrollWidth,
     };
   });
