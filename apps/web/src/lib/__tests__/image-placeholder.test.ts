@@ -3,6 +3,10 @@ import { readFileSync } from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ImagePlaceholder from '../../components/elementary/ImagePlaceholder';
+import {
+  PLACEHOLDER_ICON_BY_KIND,
+  PLACEHOLDER_SPRITE_URL,
+} from '../image-placeholder-icons';
 import ProductImage from '../../components/elementary/ProductImage';
 import ThumbImage from '../../components/elementary/ThumbImage';
 import {
@@ -99,6 +103,12 @@ function testPlaceholderMarkup() {
   assert.match(html, /data-kind="cafe"/);
   assert.match(html, /aria-hidden="true"/);
   assert.match(html, /<svg/);
+  // The icon is a reference to the cached sprite, not inline path data (DOS/Rate#2204).
+  assert.match(
+    html,
+    /<use href="\/img\/placeholders\.svg\?v=1#rate-ph-cupHot"/
+  );
+  assert.doesNotMatch(html, /<path/);
   // Wordless: no text a card could read as "missing data". A match test, so no tag is ever
   // stripped or left half-stripped: after a closing `>` only whitespace or the next tag follows.
   assert.doesNotMatch(html, />\s*[^\s<]/);
@@ -111,6 +121,26 @@ function testPlaceholderMarkup() {
   );
   assert.match(large, /rate-image-placeholder-lg/);
   assert.match(large, /data-kind="organization"/);
+}
+
+function testPlaceholderSpriteFile() {
+  const file = readFileSync(
+    new URL('../../../public/img/placeholders.svg', import.meta.url),
+    'utf8'
+  );
+  const defined = new Set(
+    [...file.matchAll(/<symbol id="rate-ph-([A-Za-z0-9]+)"/g)].map((m) => m[1])
+  );
+  const used = new Set<string>(Object.values(PLACEHOLDER_ICON_BY_KIND));
+  assert.deepEqual([...defined].sort(), [...used].sort());
+  assert.equal(PLACEHOLDER_SPRITE_URL, '/img/placeholders.svg?v=1');
+  // Every category keeps its own icon: two categories only share one on purpose.
+  const byIcon = new Map<string, string[]>();
+  for (const slug of ALL_CANONICAL_CATEGORY_SLUGS) {
+    const icon = PLACEHOLDER_ICON_BY_KIND[imagePlaceholderKind(slug)];
+    byIcon.set(icon, [...(byIcon.get(icon) ?? []), slug]);
+  }
+  assert.ok(byIcon.size >= 20, `category icons: ${byIcon.size}`);
 }
 
 function testProductImageServerMarkup() {
@@ -207,6 +237,7 @@ testPathsAndEntityTypeFallback();
 testImageCandidates();
 testNextUnfailedImage();
 testPlaceholderMarkup();
+testPlaceholderSpriteFile();
 testProductImageServerMarkup();
 testCardAndDetailNoLongerPrintTheWords();
 testThumbImageMarkup();
