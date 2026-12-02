@@ -13,9 +13,11 @@
 @source "../../components/elementary/ExportMenu.tsx";
 @source "../../components/compare/CompareQuickToggle.tsx";
 @source "../../components/compare/CompareTrayBar.tsx";
+@source "../../components/compare/VersusInteractiveScoreboard.tsx";
 @source "../../components/home/HeroSearchInspector.tsx";
 @source "../../components/watchlist";
 @source "../../components/leaderboard/ProductShareAuditButton.tsx";
+@source "../../components/leaderboard/ProductValueCalculator.tsx";
 @source "../../components/developers/ApiPlaygroundClient.tsx";
 @source "../../components/auth/RateAuthPortal.tsx";
 @source "../../components/product/PlaceDetailsSection.tsx";
