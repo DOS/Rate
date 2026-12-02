@@ -84,6 +84,10 @@ import {
   handleChainBranchesGet,
   parseChainBranchesQueryParams,
 } from '../../server/rate/chain-branches-api';
+import {
+  parseCatalogLocationSectorFilters,
+  resolveCatalogLocationSectorItemIds,
+} from '../../server/rate/api-handler';
 import { buildRateOpenApiSpec } from '../../server/rate/openapi';
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
@@ -516,6 +520,98 @@ async function main() {
     null
   );
 
+  // DOS/Rate#2182: resolvePublishedChainItemBySlug resolves both 'chains' and 'banks' Items
+  // and degrades cleanly when the categories/items schema is missing.
+  const BANK_UUID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const CHAINS_CAT_UUID = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2';
+  const BANKS_CAT_UUID = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc3';
+  const chainsAndBanksClient = makeStubQuery((table, filters) => {
+    if (table === 'categories') {
+      return {
+        data: [
+          { id: CHAINS_CAT_UUID, slug: 'chains' },
+          { id: BANKS_CAT_UUID, slug: 'banks' },
+        ],
+        error: null,
+      };
+    }
+    if (table === 'items') {
+      if (filters.slug === 'highlands-coffee') {
+        return {
+          data: {
+            id: CHAIN_UUID,
+            slug: 'highlands-coffee',
+            name: 'Highlands Coffee',
+            category_id: CHAINS_CAT_UUID,
+          },
+          error: null,
+        };
+      }
+      if (filters.slug === 'vietcombank') {
+        return {
+          data: {
+            id: BANK_UUID,
+            slug: 'vietcombank',
+            name: 'Vietcombank',
+            category_id: BANKS_CAT_UUID,
+          },
+          error: null,
+        };
+      }
+      return {
+        data: {
+          id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+          slug: 'vinhomes',
+          name: 'Vinhomes',
+          category_id: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1',
+        },
+        error: null,
+      };
+    }
+    return { data: [], error: null };
+  });
+  assert.deepEqual(
+    await resolvePublishedChainItemBySlug('highlands-coffee', {
+      client: chainsAndBanksClient,
+    }),
+    {
+      id: CHAIN_UUID,
+      slug: 'highlands-coffee',
+      name: 'Highlands Coffee',
+      categorySlug: 'chains',
+    }
+  );
+  assert.deepEqual(
+    await resolvePublishedChainItemBySlug('vietcombank', {
+      client: chainsAndBanksClient,
+    }),
+    {
+      id: BANK_UUID,
+      slug: 'vietcombank',
+      name: 'Vietcombank',
+      categorySlug: 'banks',
+    }
+  );
+  assert.equal(
+    await resolvePublishedChainItemBySlug('vinhomes', {
+      client: chainsAndBanksClient,
+    }),
+    null
+  );
+  const missingCategorySchemaClient = makeStubQuery(() => ({
+    data: null,
+    error: {
+      code: '42P01',
+      message: 'relation "rate.categories" does not exist',
+    },
+  }));
+  assert.equal(
+    await resolvePublishedChainItemBySlug('vietcombank', {
+      client: missingCategorySchemaClient,
+    }),
+    null
+  );
+
   const validChainClient = makeStubQuery((table, filters) => {
     if (table === 'categories') {
       return {
@@ -634,12 +730,82 @@ async function main() {
   assert.equal(capturedApiReadOpts.districtCode, 'quan-1');
   const okJson = (await okRes.json()) as {
     ok: boolean;
-    chain: { slug: string };
+    chain: { slug: string; category_slug?: string };
     data: { branches: Array<{ slug: string }> };
   };
   assert.equal(okJson.ok, true);
   assert.equal(okJson.chain.slug, 'highlands-coffee');
+  assert.equal(okJson.chain.category_slug, 'chains');
   assert.equal(okJson.data.branches[0]?.slug, 'highlands-dong-khoi');
+
+  const bankBranchesRes = await handleChainBranchesGet(
+    new Request(
+      'https://rate.vn/api/v1/rate/chains/vietcombank/branches?province=ho-chi-minh'
+    ),
+    { params: Promise.resolve({ slug: 'vietcombank' }) },
+    {
+      resolveChain: async (slug) => ({
+        id: BANK_UUID,
+        slug,
+        name: 'Vietcombank',
+        categorySlug: 'banks',
+      }),
+      readBranches: async () => normalizedBranches,
+    }
+  );
+  assert.equal(bankBranchesRes.status, 200);
+  const bankBranchesJson = (await bankBranchesRes.json()) as {
+    ok: boolean;
+    chain: { id: string; slug: string; name: string; category_slug: string };
+  };
+  assert.equal(bankBranchesJson.ok, true);
+  assert.equal(bankBranchesJson.chain.slug, 'vietcombank');
+  assert.equal(bankBranchesJson.chain.category_slug, 'banks');
+
+  // parseCatalogLocationSectorFilters + resolveCatalogLocationSectorItemIds bankType coverage (#2182).
+  assert.deepEqual(
+    parseCatalogLocationSectorFilters('banks', { bankType: ' DIGITAL_BANK ' }),
+    {
+      ok: true,
+      filters: {
+        provinceCode: null,
+        districtCode: null,
+        sectorSlug: null,
+        bankType: 'digital_bank',
+      },
+    }
+  );
+  assert.equal(
+    parseCatalogLocationSectorFilters('all', { bankType: 'state_owned' }).ok,
+    true
+  );
+  assert.equal(
+    parseCatalogLocationSectorFilters('smartphones', {
+      bankType: 'state_owned',
+    }).ok,
+    false
+  );
+  assert.equal(
+    parseCatalogLocationSectorFilters('banks', { bankType: 'invalid_type' }).ok,
+    false
+  );
+  assert.deepEqual(
+    await resolveCatalogLocationSectorItemIds(
+      'all',
+      {
+        provinceCode: 'ho-chi-minh',
+        districtCode: null,
+        sectorSlug: null,
+        bankType: 'state_owned',
+      },
+      {
+        getPlaceItemIdsByLocation: async () => [BANK_UUID, BRANCH_UUID_1],
+        getBankItemIdsByType: async (t) =>
+          t === 'state_owned' ? [BANK_UUID, CHAIN_UUID] : [],
+      }
+    ),
+    [BANK_UUID]
+  );
 
   const openApi = buildRateOpenApiSpec('https://rate.vn');
   assert.ok(

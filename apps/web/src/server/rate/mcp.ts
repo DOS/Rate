@@ -2,12 +2,14 @@ import 'server-only';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
+  BANK_TYPE_CODES,
   RATING_CRITERION_KEYS,
   applyCategorySpecTemplate,
   getRatingCriteria,
   getRelationTypeLabel,
   normalizeOfferId,
   plausibleOffers,
+  type BankTypeFacet,
   type ChainBranchesPayload,
   type ItemRelationsPayload,
   type PlaceLocationFacetsPayload,
@@ -81,6 +83,8 @@ import {
   type SelectedOfferCandidate,
 } from '@/lib/effective-price';
 import {
+  getBankItemIdsByType,
+  getCachedBankTypeFacets,
   getCachedChainBranches,
   getCachedCompareMasterProducts,
   getCachedFilteredReviewCountsByMaster,
@@ -101,6 +105,7 @@ import {
   resolvePublishedChainItemBySlug,
   sanitizeCachedEntityId,
 } from './index';
+import { formatBankTypeLabel, sanitizeBankType } from '@/lib/bank-directory';
 import {
   BoundedSlidingWindowRateLimiter,
   SUPPORTED_PLATFORM_SLUGS,
@@ -520,6 +525,19 @@ export const SearchVerifiedCatalogInputSchema = z
       .describe(
         'Optional chain sector category slug for "chains" or "all" (for example "cafes", "restaurants", "dental-clinics").'
       ),
+    bankType: z
+      .string()
+      .trim()
+      .min(1)
+      .max(32)
+      .refine(
+        (v) => sanitizeBankType(v) !== null,
+        `Invalid bankType filter. Allowed values: ${BANK_TYPE_CODES.join(', ')}`
+      )
+      .optional()
+      .describe(
+        `Optional bank classification filter for "banks" or "all" (${BANK_TYPE_CODES.join(', ')}).`
+      ),
     sort: z
       .enum([
         'default',
@@ -554,6 +572,7 @@ export const SearchVerifiedCatalogInputSchema = z
       province: v.province ?? null,
       district: v.district ?? null,
       sector: v.sector ?? null,
+      bankType: v.bankType ?? null,
     });
     if (!locationCheck.ok) {
       ctx.addIssue({
@@ -893,7 +912,7 @@ export const GetChainBranchesInputSchema = z
       .max(120)
       .refine((v) => isValidSlugToken(v, 120), 'Invalid chain slug')
       .describe(
-        'Canonical brand chain slug on Rate.vn (for example "highlands-coffee", "the-coffee-house").'
+        'Canonical brand chain or bank organization slug on Rate.vn (for example "highlands-coffee", "vietcombank").'
       ),
     province: z
       .string()
@@ -983,6 +1002,8 @@ export const GetItemRelationsInputSchema = z.strictObject({
     ),
 });
 
+export const GetBankTypeFacetsInputSchema = z.strictObject({});
+
 export type McpToolName =
   | 'search_verified_catalog'
   | 'get_22_store_offers_and_price_truth'
@@ -993,7 +1014,8 @@ export type McpToolName =
   | 'calculate_effective_price'
   | 'get_chain_branches'
   | 'get_place_location_facets'
-  | 'get_item_relations';
+  | 'get_item_relations'
+  | 'get_bank_type_facets';
 
 export interface McpToolAnnotations {
   title: string;
@@ -1036,7 +1058,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'search_verified_catalog',
     title: 'Search Verified Catalog',
-    description: `Search normalized products and items across ${MCP_CATEGORY_COVERAGE_TEXT} A category with no published items yet returns empty results. Supports brand, price (VND, or PCT rates for bank-savings), place location (province, district), and chain sector filters, excludes sold-out and bait-price traps from floor prices, and returns canonical_citation_url plus freshness timestamps (max 10 items).`,
+    description: `Search normalized products and items across ${MCP_CATEGORY_COVERAGE_TEXT} A category with no published items yet returns empty results. Supports brand, price (VND, or PCT rates for bank-savings), place location (province, district), chain sector, and bank type (bankType) filters, excludes sold-out and bait-price traps from floor prices, and returns canonical_citation_url plus freshness timestamps (max 10 items).`,
     inputSchema: exportToolInputJsonSchema(SearchVerifiedCatalogInputSchema),
     annotations: READ_ONLY_ANNOTATIONS('Search Verified Catalog'),
   },
@@ -1054,7 +1076,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     name: 'compare_devices_by_use_case',
     title: 'Compare Products by Use Case',
     description:
-      'Compare 2 to 4 same-category product slugs side-by-side across category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, availability + regulatory on Wave E2/E3/E4/E5/E6 services), verified multi-store floor prices, and category JReviews criteria (up to 5 on tech: screen, performance, camera, battery, value with earbuds omitting screen; screen + value on tvs; screen + performance + value on monitors; performance + camera + battery + value on cameras; performance + value on vps-hosting; value only on other Wave E1-E5 categories, where the value slot maps to price on bank-savings, internet-telecom, restaurants, cafes, dental-clinics, spas-aesthetics, credit-cards, and vps-hosting) plus full v7/v8 category criteria keys (category_criteria_scores_5) and directory metadata, with persona or custom overrides across category criteria. Returns an insufficient-products error (ok: false, isError: true) when fewer than two requested slugs resolve.',
+      'Compare 2 to 4 same-category product slugs side-by-side across category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, availability + regulatory on Wave E2/E3/E4/E5/E6 services, Real Estate, chains, and banks), verified multi-store floor prices, and category JReviews criteria (up to 5 on tech: screen, performance, camera, battery, value with earbuds omitting screen; screen + value on tvs; screen + performance + value on monitors; performance + camera + battery + value on cameras; performance + value on vps-hosting; value only on other Wave E1-E5 categories, where the value slot maps to price on bank-savings, internet-telecom, restaurants, cafes, dental-clinics, spas-aesthetics, credit-cards, and vps-hosting) plus full v7/v8 category criteria keys (category_criteria_scores_5) and directory metadata, with persona or custom overrides across category criteria. Returns an insufficient-products error (ok: false, isError: true) when fewer than two requested slugs resolve.',
     inputSchema: exportToolInputJsonSchema(CompareDevicesByUseCaseInputSchema),
     annotations: READ_ONLY_ANNOTATIONS('Compare Products by Use Case'),
   },
@@ -1096,7 +1118,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     name: 'get_chain_branches',
     title: 'Get Brand Chain Branches & Location Facets',
     description:
-      'Resolve a published brand chain by slug and return paginated Place branches (limit 1 to 50, offset 0 to 500) with optional province/district filtering, sort (rating_desc or name_asc), 5-star normalized display ratings, province/district branch counts, and canonical branch URLs.',
+      'Resolve a published brand chain or bank organization by slug and return paginated Place branches (limit 1 to 50, offset 0 to 500) with optional province/district filtering, sort (rating_desc or name_asc), 5-star normalized display ratings, province/district branch counts, and canonical branch URLs.',
     inputSchema: exportToolInputJsonSchema(GetChainBranchesInputSchema),
     annotations: READ_ONLY_ANNOTATIONS(
       'Get Brand Chain Branches & Location Facets'
@@ -1117,6 +1139,14 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
       'Resolve a published Item or catalog slug and return outgoing and incoming item_relations (part_of_chain, developed_by, built_by, managed_by, issued_by, made_by) with localized relation labels, 5-star normalized ratings, aggregate reverse stats, and canonical item URLs.',
     inputSchema: exportToolInputJsonSchema(GetItemRelationsInputSchema),
     annotations: READ_ONLY_ANNOTATIONS('Get Item Relations Graph'),
+  },
+  {
+    name: 'get_bank_type_facets',
+    title: 'Get Bank Type Facets',
+    description:
+      'Return canonical bank_type classification counts (state_owned, joint_stock, foreign, digital_bank) with localized English and Vietnamese labels for published bank organizations on Rate.vn.',
+    inputSchema: exportToolInputJsonSchema(GetBankTypeFacetsInputSchema),
+    annotations: READ_ONLY_ANNOTATIONS('Get Bank Type Facets'),
   },
 ] as const;
 
@@ -1170,6 +1200,8 @@ export interface McpDataReaders {
     districtCode?: string | null
   ) => Promise<string[]>;
   getChainItemIdsBySector?: (sectorSlug: string) => Promise<string[]>;
+  getBankItemIdsByType?: (bankType: string) => Promise<string[]>;
+  getCachedBankTypeFacets?: () => Promise<BankTypeFacet[]>;
   resolvePublishedChainItemBySlug?: (
     slug: string
   ) => Promise<PublishedChainItemRecord | null>;
@@ -1250,6 +1282,8 @@ const DEFAULT_MCP_READERS: McpDataReaders = {
   getCachedCategorySlugById,
   getPlaceItemIdsByLocation,
   getChainItemIdsBySector,
+  getBankItemIdsByType,
+  getCachedBankTypeFacets,
   resolvePublishedChainItemBySlug,
   getCachedChainBranches,
   getPlaceLocationFacets: getCachedPlaceLocationFacets,
@@ -1644,6 +1678,7 @@ async function executeSearchVerifiedCatalog(
     province: rawArgs.province ?? null,
     district: rawArgs.district ?? null,
     sector: rawArgs.sector ?? null,
+    bankType: rawArgs.bankType ?? null,
   });
   if (!locationCheck.ok) {
     return buildToolCallResult(
@@ -1669,6 +1704,9 @@ async function executeSearchVerifiedCatalog(
       getChainItemIdsBySector:
         readers.getChainItemIdsBySector ??
         DEFAULT_MCP_READERS.getChainItemIdsBySector,
+      getBankItemIdsByType:
+        readers.getBankItemIdsByType ??
+        DEFAULT_MCP_READERS.getBankItemIdsByType,
     }
   );
   if (resolvedItemIds !== undefined && resolvedItemIds.length === 0) {
@@ -3346,8 +3384,9 @@ async function executeGetChainBranches(
     offset: rawArgs.offset,
   });
 
+  const chainCategorySlug = chain.categorySlug ?? 'chains';
   const chainCitationUrl = buildCanonicalRateUrl(
-    `/chains/${encodeURIComponent(chain.slug)}`
+    `/${chainCategorySlug}/${encodeURIComponent(chain.slug)}`
   );
   const boundedBranches = payload.branches
     .slice(0, rawArgs.limit)
@@ -3395,6 +3434,7 @@ async function executeGetChainBranches(
       id: chain.id,
       slug: sanitizeMcpPublicText(chain.slug, 120),
       name: sanitizeMcpPublicText(chain.name, 240),
+      category: chainCategorySlug,
       canonical_citation_url: chainCitationUrl,
     },
     branches: boundedBranches,
@@ -3444,6 +3484,34 @@ async function executeGetPlaceLocationFacets(
     province_count: facets.provinces.length,
     district_count: facets.districts.length,
     canonical_citation_url: buildCanonicalRateUrl(`/${rawArgs.category}`),
+    observed_at: snapshotAt,
+  });
+}
+
+async function executeGetBankTypeFacets(
+  readers: McpDataReaders
+): Promise<McpToolCallResult> {
+  const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
+  const readFacets =
+    readers.getCachedBankTypeFacets ??
+    DEFAULT_MCP_READERS.getCachedBankTypeFacets!;
+  const rawFacets = await readFacets();
+  const bankTypes = rawFacets.map((facet) => ({
+    bank_type: facet.bank_type,
+    bank_count: facet.bank_count,
+    label_en: formatBankTypeLabel(facet.bank_type, 'en') ?? facet.bank_type,
+    label_vi: formatBankTypeLabel(facet.bank_type, 'vi') ?? facet.bank_type,
+  }));
+  const totalBanks = bankTypes.reduce((sum, item) => sum + item.bank_count, 0);
+
+  return buildToolCallResult({
+    ok: true,
+    tool: 'get_bank_type_facets',
+    category: 'banks',
+    bank_types: bankTypes,
+    facet_count: bankTypes.length,
+    total_banks: totalBanks,
+    canonical_citation_url: buildCanonicalRateUrl('/banks'),
     observed_at: snapshotAt,
   });
 }
@@ -4375,6 +4443,12 @@ export async function handleMcpHttpPost(
       if (!customReaders.getCachedItemRelations) {
         readers.getCachedItemRelations = async () => EMPTY_ITEM_RELATIONS;
       }
+      if (!customReaders.getBankItemIdsByType) {
+        readers.getBankItemIdsByType = async () => [];
+      }
+      if (!customReaders.getCachedBankTypeFacets) {
+        readers.getCachedBankTypeFacets = async () => [];
+      }
     }
 
     if (method === 'initialize') {
@@ -4733,6 +4807,27 @@ export async function handleMcpHttpPost(
             );
           }
 
+          case 'get_bank_type_facets': {
+            const parsed = GetBankTypeFacetsInputSchema.safeParse(safeToolArgs);
+            if (!parsed.success) {
+              return jsonRpcErrorResponse(
+                200,
+                requestId,
+                -32602,
+                formatZodIssuesForMcp(parsed.error.issues),
+                undefined,
+                undefined,
+                activeProtocolVersion
+              );
+            }
+            const result = await executeGetBankTypeFacets(readers);
+            return jsonRpcResultResponse(
+              requestId,
+              result as unknown as Record<string, unknown>,
+              activeProtocolVersion
+            );
+          }
+
           default:
             return jsonRpcErrorResponse(
               200,
@@ -4848,16 +4943,17 @@ export function buildRateLlmsTxt(): string {
     '',
     '### Read-Only MCP Tools (`POST /api/mcp`)',
     '',
-    '1. `search_verified_catalog`: Search normalized products and items across all 32 category slugs (see "32 Canonical Categories" below) with brand, price floor/ceiling (VND, or PCT rates for `bank-savings`), and rating sort (`limit <= 10`). Excludes sold-out and implausibly low bait-price listings. A category with no published items yet returns empty results.',
+    '1. `search_verified_catalog`: Search normalized products and items across all 33 category slugs (see "33 Canonical Categories" below) with brand, price floor/ceiling (VND, or PCT rates for `bank-savings`), place location (`province`, `district`), chain `sector`, `bankType`, and rating sort (`limit <= 10`). Excludes sold-out and implausibly low bait-price listings. A category with no published items yet returns empty results.',
     '2. `get_22_store_offers_and_price_truth`: Fetch verified in-stock offers across all 22 Vietnamese retail platforms, historical floor/median price truth, Deal Radar fake-sale flags, Bayesian rating (`k = 3`, prior `4.2`), and 6-axis Review Trust Model v2 summary for a product slug (`limit <= 10`).',
-    '3. `compare_devices_by_use_case`: Compare 2 to 4 same-category product slugs side-by-side across category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, `availability` + `regulatory` on Wave E2/E3/E4/E5/E6 services), verified floor prices, and category JReviews criteria (up to 5 on tech: `screen`, `performance`, `camera`, `battery`, `value` with `earbuds` omitting `screen`; `screen` + `value` on `tvs`; `screen` + `performance` + `value` on `monitors`; `performance` + `camera` + `battery` + `value` on `cameras`; `performance` + `value` on `vps-hosting`; `value` only on other Wave E1-E5 categories, where the `value` slot maps to `price` on `bank-savings`, `internet-telecom`, `restaurants`, `cafes`, `dental-clinics`, `spas-aesthetics`, `credit-cards`, and `vps-hosting`), plus full v7/v8 `category_criteria_scores_5` and `directory` metadata with optional `persona` or custom `weights` acting across category criteria. Returns its insufficient-products error (`ok: false`, `isError: true`) when fewer than two requested slugs resolve.',
+    '3. `compare_devices_by_use_case`: Compare 2 to 4 same-category product slugs side-by-side across category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, `availability` + `regulatory` on Wave E2/E3/E4/E5/E6 services, Real Estate, `chains`, and `banks`), verified floor prices, and category JReviews criteria (up to 5 on tech: `screen`, `performance`, `camera`, `battery`, `value` with `earbuds` omitting `screen`; `screen` + `value` on `tvs`; `screen` + `performance` + `value` on `monitors`; `performance` + `camera` + `battery` + `value` on `cameras`; `performance` + `value` on `vps-hosting`; `value` only on other Wave E1-E5 categories, where the `value` slot maps to `price` on `bank-savings`, `internet-telecom`, `restaurants`, `cafes`, `dental-clinics`, `spas-aesthetics`, `credit-cards`, and `vps-hosting`), plus full v7/v8 `category_criteria_scores_5` and `directory` metadata with optional `persona` or custom `weights` acting across category criteria. Returns its insufficient-products error (`ok: false`, `isError: true`) when fewer than two requested slugs resolve.',
     '4. `audit_listing_url`: Inspect a marketplace product URL across the 22 supported Vietnamese stores and return catalog match, 5-level fake-discount verdict, accessory gatekeeper status, and DOSafe + AI review seller risk scores.',
-    '5. `get_genuine_deals`: List verified below-median and cross-platform floor deals (`limit <= 10`, optional category/platform/budget filter) with fake strikethrough markups and high-risk sellers filtered out. Deal Radar covers the 19 non-place, non-organization categories and always returns no deals (empty results) for Wave E4, Wave E5, and Real Estate or chain places or organizations (`restaurants`, `cafes`, `hotels`, `homestays`, `dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `real-estate-projects`, `real-estate-developers`, `real-estate-contractors`, `property-management`, `chains`) or any category with no published items yet.',
+    '5. `get_genuine_deals`: List verified below-median and cross-platform floor deals (`limit <= 10`, optional category/platform/budget filter) with fake strikethrough markups and high-risk sellers filtered out. Deal Radar covers the 19 non-place, non-organization categories and always returns no deals (empty results) for Wave E4, Wave E5, and Real Estate, chain, or bank places or organizations (`restaurants`, `cafes`, `hotels`, `homestays`, `dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `real-estate-projects`, `real-estate-developers`, `real-estate-contractors`, `property-management`, `chains`, `banks`) or any category with no published items yet.',
     '6. `optimize_combo_cart`: Solve exact single-store (Plan A) and bounded multi-store (Plan B, `maxStores` 1..5) combo cart plans across 2 to 5 product or Item slugs, filtering unavailable/bait offers, enforcing retired-variant size selection safety, and auditing merchant-wide `verified_safe` trust badges (`audit_scope`: `merchant_wide` vs `cart_only_unverified`).',
     '7. `calculate_effective_price`: Estimate net cash payable, monthly installment payments, and store trade-in vs self-resale delta after vouchers and card fees on both the cheapest plausible offer (`origin`, `seller_channel`) and the Official VN/A offer (marked `is_reference_estimate: true`).',
-    '8. `get_chain_branches`: Resolve a published brand chain by `slug` and list paginated Place branches (`limit` 1..50 default 20, `offset` 0..500) with optional `province`/`district` filters, `sort` (`rating_desc` | `name_asc`), 5-star normalized display ratings, province/district counts, and canonical branch URLs.',
+    '8. `get_chain_branches`: Resolve a published brand chain or bank organization by `slug` (`chains` or `banks`) and list paginated Place branches (`limit` 1..50 default 20, `offset` 0..500) with optional `province`/`district` filters, `sort` (`rating_desc` | `name_asc`), 5-star normalized display ratings, province/district counts, and canonical branch URLs.',
     '9. `get_place_location_facets`: Return Vietnam `province` and `district` item counts for any of the 9 Place categories (`restaurants`, `cafes`, `hotels`, `homestays`, `dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `real-estate-projects`), with optional `province` filtering.',
     '10. `get_item_relations`: Resolve a published Item or catalog slug and return outgoing and incoming `item_relations` (`part_of_chain`, `developed_by`, `built_by`, `managed_by`, `issued_by`, `made_by`) with localized relation labels, 5-star normalized ratings, reverse stats, and canonical item URLs.',
+    '11. `get_bank_type_facets`: Return canonical `bank_type` classification counts (`state_owned`, `joint_stock`, `foreign`, `digital_bank`) with localized English and Vietnamese labels for published bank organizations on Rate.vn.',
     '',
     '## 22 Tracked Vietnamese Retail Platforms',
     '',
@@ -4881,7 +4977,7 @@ export function buildRateLlmsTxt(): string {
     '',
     '- [Developer Portal & Interactive Playground](https://rate.vn/developers): Live REST API v1 playground, category-scoped spec schema docs, and MCP quick-connect snippets.',
     '- [OpenAPI 3.1.0 Specification](https://rate.vn/api/v1/rate/openapi.json): Full machine-readable specification for `/api/v1/rate/*` endpoints (`/products`, `/products/{slug}`, `/chains/{slug}/branches`, `/compare`, `/versus`, `/combo-cart`, `/deals`, `/inspect`, `/lookup`, `/leaderboard`, `/merchants`, `/stats`).',
-    '- [Chain Branches API](https://rate.vn/api/v1/rate/chains/highlands-coffee/branches): Paginated, province/district-filterable published Place branches for a Chain Brand Item (`GET /api/v1/rate/chains/{slug}/branches`).',
+    '- [Chain Branches API](https://rate.vn/api/v1/rate/chains/highlands-coffee/branches): Paginated, province/district-filterable published Place branches for a published Chain Brand or Bank Item (`GET /api/v1/rate/chains/{slug}/branches`).',
     '- [Combo Cart Optimizer API](https://rate.vn/api/v1/rate/combo-cart): Solve single-store and bounded multi-store cart splits across 2 to 5 slugs with live merchant-wide `verified_safe` trust badges (`GET /api/v1/rate/combo-cart`).',
     '- [Truth Card OG Image API](https://rate.vn/api/v1/rate/og): Render verified PNG social/OG truth cards for products (`type=product`), head-to-head versus (`type=versus`), and deal radar (`type=deals`) via `GET /api/v1/rate/og`.',
     '- [Deal Hub](https://rate.vn/deals): Cross-platform genuine deals and inflated list-price warnings.',

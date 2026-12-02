@@ -6,6 +6,7 @@ import {
   isPlaceCategorySlug,
 } from '@/lib/rate-domain';
 import {
+  BANK_TYPE_CODES,
   EXTENSION_EXTRACTOR_SOURCES,
   EXTENSION_OBSERVATION_LIMITS,
   EXTENSION_STOCK_STATES,
@@ -566,6 +567,16 @@ function buildBaseRateOpenApiSpec(
               schema: { type: 'string' },
             },
             {
+              name: 'bankType',
+              in: 'query',
+              description:
+                'Bank classification filter for `banks` or `all` (`state_owned`, `joint_stock`, `foreign`, `digital_bank`). Returns 400 for invalid values, for categories other than `banks` and `all`, or with `group=item`.',
+              schema: {
+                type: 'string',
+                enum: [...BANK_TYPE_CODES],
+              },
+            },
+            {
               name: 'facets',
               in: 'query',
               description:
@@ -647,7 +658,7 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '400': errorResponse(
-              'Invalid category, price range, or location/sector filter, or a spec/location filter the category or group=item does not support.'
+              'Invalid category, price range, or location/sector/bankType filter, or a spec/location/bankType filter the category or group=item does not support.'
             ),
           },
         },
@@ -958,9 +969,9 @@ function buildBaseRateOpenApiSpec(
         get: {
           operationId: 'getChainBranches',
           summary:
-            'List paginated, location-filterable branches belonging to a Chain Brand',
+            'List paginated, location-filterable branches belonging to a Chain Brand or Bank',
           description:
-            'Queries `rate.get_chain_branches` for published Place branches linked via `part_of_chain` to a published `chains` Item, with nested province/district facet counts, canonical dual-rating blend sorting, and pagination.',
+            'Queries `rate.get_chain_branches` for published Place branches linked via `part_of_chain` to a published `chains` or `banks` Item, with nested province/district facet counts, canonical dual-rating blend sorting, and pagination.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -968,7 +979,7 @@ function buildBaseRateOpenApiSpec(
               in: 'path',
               required: true,
               description:
-                'Published chain Item slug (e.g. `highlands-coffee`).',
+                'Published `chains` or `banks` Item slug (e.g. `highlands-coffee`, `vietcombank`).',
               schema: { type: 'string' },
             },
             {
@@ -1026,10 +1037,47 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description:
-                'Paginated chain branches payload with province and district facet counts.',
+                'Paginated chain or bank branches payload with `chain.category_slug` (`chains` | `banks`) and province/district facet counts.',
+              headers: {
+                'Cache-Control': {
+                  description:
+                    'Edge cache policy (5 min fresh, 10 min stale-while-revalidate).',
+                  schema: {
+                    type: 'string',
+                    example: 'public, s-maxage=300, stale-while-revalidate=600',
+                  },
+                },
+              },
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'chain', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  chain: {
+                    type: 'object',
+                    required: ['id', 'slug', 'name', 'category_slug'],
+                    properties: {
+                      id: { type: 'string', format: 'uuid' },
+                      slug: { type: 'string' },
+                      name: { type: 'string' },
+                      category_slug: {
+                        type: 'string',
+                        enum: ['chains', 'banks'],
+                        description:
+                          'Canonical organization category of the resolved Item (`chains` or `banks`).',
+                      },
+                    },
+                  },
+                  data: { $ref: '#/components/schemas/ChainBranchesPayload' },
+                },
+              }),
             },
-            '400': errorResponse('Invalid chain slug or query parameter.'),
-            '404': errorResponse('Chain not found (`code: "NOT_FOUND"`).'),
+            '400': errorResponse(
+              'Invalid chain or bank slug or query parameter.'
+            ),
+            '404': errorResponse(
+              'Chain or bank not found (`code: "NOT_FOUND"`).'
+            ),
           },
         },
       },
@@ -4394,6 +4442,112 @@ export function withItemModelDocs(
       min_price: { type: 'number' },
       max_price: { type: 'number' },
       merchant_count: { type: 'integer' },
+    },
+  };
+  spec.components.schemas.ChainBranchSummary = {
+    type: 'object',
+    description:
+      'Published Place branch summary linked via `part_of_chain` to a `chains` or `banks` Item.',
+    required: [
+      'item_id',
+      'slug',
+      'name',
+      'category_slug',
+      'thumbnail_url',
+      'rating_score',
+      'user_rating_weighted',
+      'authentic_review_count',
+      'expert_rating',
+      'expert_source_count',
+      'address',
+      'province_code',
+      'district_code',
+      'price_min',
+      'price_max',
+      'price_tier',
+      'price_unit',
+      'opening_hours',
+      'phone',
+      'star_rating',
+    ],
+    properties: {
+      item_id: { type: 'string', format: 'uuid' },
+      slug: { type: 'string' },
+      name: { type: 'string' },
+      category_slug: { type: ['string', 'null'] },
+      thumbnail_url: { type: ['string', 'null'] },
+      rating_score: { type: ['number', 'null'], minimum: 0, maximum: 5 },
+      user_rating_weighted: {
+        type: ['number', 'null'],
+        minimum: 0,
+        maximum: 5,
+      },
+      authentic_review_count: { type: 'integer', minimum: 0 },
+      expert_rating: {
+        type: ['number', 'null'],
+        minimum: 0,
+        maximum: 10,
+        description:
+          'Stored expert rating on a 0-10 scale (`null` when absent). UI surfaces display 5-star ratings.',
+      },
+      expert_source_count: { type: 'integer', minimum: 0 },
+      address: { type: ['string', 'null'] },
+      province_code: { type: ['string', 'null'] },
+      district_code: { type: ['string', 'null'] },
+      price_min: { type: ['number', 'null'] },
+      price_max: { type: ['number', 'null'] },
+      price_tier: { type: ['string', 'null'] },
+      price_unit: { type: ['string', 'null'] },
+      opening_hours: { type: ['string', 'null'] },
+      phone: { type: ['string', 'null'] },
+      star_rating: { type: ['number', 'null'], minimum: 0, maximum: 5 },
+    },
+  };
+  spec.components.schemas.ChainBranchesPayload = {
+    type: 'object',
+    description:
+      'Paginated chain or bank branch directory payload returned under `data` by GET /api/v1/rate/chains/{slug}/branches.',
+    required: [
+      'total',
+      'filtered_total',
+      'limit',
+      'offset',
+      'provinces',
+      'districts',
+      'branches',
+    ],
+    properties: {
+      total: { type: 'integer', minimum: 0 },
+      filtered_total: { type: 'integer', minimum: 0 },
+      limit: { type: 'integer', minimum: 1, maximum: 100 },
+      offset: { type: 'integer', minimum: 0 },
+      provinces: {
+        type: 'array',
+        items: {
+          type: 'object',
+          required: ['code', 'count'],
+          properties: {
+            code: { type: 'string' },
+            count: { type: 'integer', minimum: 0 },
+          },
+        },
+      },
+      districts: {
+        type: 'array',
+        items: {
+          type: 'object',
+          required: ['code', 'province_code', 'count'],
+          properties: {
+            code: { type: 'string' },
+            province_code: { type: 'string' },
+            count: { type: 'integer', minimum: 0 },
+          },
+        },
+      },
+      branches: {
+        type: 'array',
+        items: { $ref: '#/components/schemas/ChainBranchSummary' },
+      },
     },
   };
   return spec;

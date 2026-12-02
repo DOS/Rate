@@ -66,6 +66,7 @@ async function main() {
     isPlaceCategorySlug,
   } = await import('@/lib/rate-domain');
   const {
+    BANK_TYPE_CODES,
     EXTENSION_EXTRACTOR_SOURCES,
     EXTENSION_OBSERVATION_LIMITS,
     EXTENSION_STOCK_STATES,
@@ -232,8 +233,13 @@ async function main() {
     '/products category parameter description must not claim only hardware or the 5 tech slugs'
   );
 
-  // DOS/Rate#2126: OpenAPI documents province, district, and sector filters on /api/v1/rate/products.
-  for (const paramName of ['province', 'district', 'sector'] as const) {
+  // DOS/Rate#2126 & #2182: OpenAPI documents province, district, sector, and bankType filters on /api/v1/rate/products.
+  for (const paramName of [
+    'province',
+    'district',
+    'sector',
+    'bankType',
+  ] as const) {
     const param = productsGet?.parameters?.find((p) => p.name === paramName);
     assert.ok(
       param,
@@ -241,6 +247,9 @@ async function main() {
     );
     assert.equal(param.in, 'query');
     assert.equal(param.schema.type, 'string');
+    if (paramName === 'bankType') {
+      assert.deepEqual(param.schema.enum, [...BANK_TYPE_CODES]);
+    }
     assert.doesNotMatch(
       param.description,
       /[\u2013\u2014]/,
@@ -249,6 +258,92 @@ async function main() {
   }
   const products400Desc = productsGet?.responses['400']?.description ?? '';
   assert.doesNotMatch(products400Desc, /[\u2013\u2014]/);
+
+  // DOS/Rate#2182: /api/v1/rate/chains/{slug}/branches documents both chains and banks slugs.
+  const chainBranchesGet =
+    spec.paths['/api/v1/rate/chains/{slug}/branches']?.get;
+  assert.ok(
+    chainBranchesGet,
+    'GET /api/v1/rate/chains/{slug}/branches must exist'
+  );
+  assert.match(chainBranchesGet.description, /`chains`/);
+  assert.match(chainBranchesGet.description, /`banks`/);
+  const chainSlugParam = chainBranchesGet.parameters?.find(
+    (p) => p.name === 'slug'
+  );
+  assert.match(chainSlugParam?.description ?? '', /`chains` or `banks`/);
+  assert.match(
+    chainBranchesGet.responses['200']?.description ?? '',
+    /chain\.category_slug/
+  );
+  const chainBranches200 = chainBranchesGet.responses['200'];
+  assert.ok(chainBranches200?.headers?.['Cache-Control']);
+  const chainBranches200Schema = chainBranches200?.content?.['application/json']
+    ?.schema as {
+    required?: string[];
+    properties?: {
+      ok?: OpenApiPropertyDoc;
+      chain?: {
+        required?: string[];
+        properties?: Record<string, OpenApiPropertyDoc>;
+      };
+      data?: OpenApiPropertyDoc;
+    };
+  };
+  assert.deepEqual(chainBranches200Schema?.required, ['ok', 'chain', 'data']);
+  assert.equal(chainBranches200Schema?.properties?.ok?.type, 'boolean');
+  assert.deepEqual(chainBranches200Schema?.properties?.chain?.required, [
+    'id',
+    'slug',
+    'name',
+    'category_slug',
+  ]);
+  assert.equal(
+    chainBranches200Schema?.properties?.chain?.properties?.id?.format,
+    'uuid'
+  );
+  assert.equal(
+    chainBranches200Schema?.properties?.chain?.properties?.slug?.type,
+    'string'
+  );
+  assert.equal(
+    chainBranches200Schema?.properties?.chain?.properties?.name?.type,
+    'string'
+  );
+  assert.deepEqual(
+    chainBranches200Schema?.properties?.chain?.properties?.category_slug?.enum,
+    ['chains', 'banks']
+  );
+  assert.equal(
+    chainBranches200Schema?.properties?.data?.$ref,
+    '#/components/schemas/ChainBranchesPayload'
+  );
+  const chainBranchesPayloadSchema = spec.components.schemas
+    .ChainBranchesPayload as {
+    required?: string[];
+    properties?: Record<string, OpenApiPropertyDoc>;
+  };
+  assert.deepEqual(chainBranchesPayloadSchema?.required, [
+    'total',
+    'filtered_total',
+    'limit',
+    'offset',
+    'provinces',
+    'districts',
+    'branches',
+  ]);
+  assert.equal(
+    chainBranchesPayloadSchema?.properties?.branches?.items?.$ref,
+    '#/components/schemas/ChainBranchSummary'
+  );
+  const chainBranchSummarySchema = spec.components.schemas
+    .ChainBranchSummary as {
+    required?: string[];
+    properties?: Record<string, OpenApiPropertyDoc>;
+  };
+  assert.ok(chainBranchSummarySchema?.required?.includes('item_id'));
+  assert.ok(chainBranchSummarySchema?.properties?.rating_score);
+  assert.ok(chainBranchSummarySchema?.properties?.expert_rating);
 
   // Declare v2 review submission fields (required) and optional comment on POST /api/v1/rate/reviews.
   const reviewsPostOp = spec.paths['/api/v1/rate/reviews']?.post;
