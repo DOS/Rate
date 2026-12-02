@@ -2,10 +2,12 @@ import 'server-only';
 import { NextResponse } from 'next/server';
 import { reviewRiskScoreOrNull } from '@/lib/merchant-risk-tone';
 import {
+  BANK_TYPE_CODES,
   getCategorySpecTemplate,
   plausibleMinPrice,
   plausibleOffers,
   specFieldApplies,
+  type BankTypeCode,
 } from '@repo/shared-data/rules';
 import {
   normalizePriceCurrency,
@@ -36,6 +38,7 @@ import {
   getPlaceItemIdsByLocation,
   intersectItemIdFilters,
 } from '@/lib/chain-branches';
+import { getBankItemIdsByType, sanitizeBankType } from '@/lib/bank-directory';
 import { sanitizeRelationCategorySlug } from '@/lib/item-relations';
 import { sanitizePlaceAdminCode } from '@/lib/place-details';
 import {
@@ -1424,6 +1427,7 @@ export interface CatalogLocationSectorFilters {
   readonly provinceCode: string | null;
   readonly districtCode: string | null;
   readonly sectorSlug: string | null;
+  readonly bankType?: BankTypeCode | null;
 }
 
 export type CatalogLocationSectorParseResult =
@@ -1431,8 +1435,9 @@ export type CatalogLocationSectorParseResult =
   | { readonly ok: false; readonly error: string };
 
 /**
- * Validates and normalizes optional `province`, `district`, and `sector` filters
- * against `categorySlug` for `GET /api/v1/rate/products` and MCP `search_verified_catalog`.
+ * Validates and normalizes optional `province`, `district`, `sector`, and
+ * `bankType` filters against `categorySlug` for `GET /api/v1/rate/products`
+ * and MCP `search_verified_catalog`.
  */
 export function parseCatalogLocationSectorFilters(
   categorySlug: string,
@@ -1440,6 +1445,7 @@ export function parseCatalogLocationSectorFilters(
     readonly province?: string | null;
     readonly district?: string | null;
     readonly sector?: string | null;
+    readonly bankType?: string | null;
   }
 ): CatalogLocationSectorParseResult {
   let provinceCode: string | null = null;
@@ -1479,6 +1485,21 @@ export function parseCatalogLocationSectorFilters(
     }
   }
 
+  let bankType: BankTypeCode | null = null;
+  if (typeof raw.bankType === 'string') {
+    const trimmed = trimEdgeControlAndWhitespace(raw.bankType);
+    if (trimmed.length > 0) {
+      const cleaned = sanitizeBankType(trimmed);
+      if (!cleaned) {
+        return {
+          ok: false,
+          error: `Invalid bankType parameter. Allowed values: ${BANK_TYPE_CODES.join(', ')}`,
+        };
+      }
+      bankType = cleaned;
+    }
+  }
+
   if (districtCode && !provinceCode) {
     return {
       ok: false,
@@ -1504,20 +1525,28 @@ export function parseCatalogLocationSectorFilters(
     };
   }
 
+  if (bankType && categorySlug !== 'all' && categorySlug !== 'banks') {
+    return {
+      ok: false,
+      error: `bankType filter is not available for category ${categorySlug}`,
+    };
+  }
+
   return {
     ok: true,
     filters: {
       provinceCode,
       districtCode,
       sectorSlug,
+      bankType,
     },
   };
 }
 
 /**
- * Resolves an intersected item-ID allowlist for active `province`/`district` and/or
- * `sector` filters. Returns `undefined` when no location or sector filter is active,
- * or `[]` when active filters yield zero matching items.
+ * Resolves an intersected item-ID allowlist for active `province`/`district`,
+ * `sector`, and/or `bankType` filters. Returns `undefined` when no filter is
+ * active, or `[]` when active filters yield zero matching items.
  */
 export async function resolveCatalogLocationSectorItemIds(
   categorySlug: string,
@@ -1531,15 +1560,17 @@ export async function resolveCatalogLocationSectorItemIds(
     readonly getChainItemIdsBySector?: (
       sectorSlug: string
     ) => Promise<string[]>;
+    readonly getBankItemIdsByType?: (bankType: string) => Promise<string[]>;
   }
 ): Promise<string[] | undefined> {
-  if (!filters.provinceCode && !filters.sectorSlug) {
+  if (!filters.provinceCode && !filters.sectorSlug && !filters.bankType) {
     return undefined;
   }
 
   const readPlaceIds =
     deps?.getPlaceItemIdsByLocation ?? getPlaceItemIdsByLocation;
   const readChainIds = deps?.getChainItemIdsBySector ?? getChainItemIdsBySector;
+  const readBankIds = deps?.getBankItemIdsByType ?? getBankItemIdsByType;
 
   const locationIdsPromise: Promise<string[] | undefined> = filters.provinceCode
     ? isPlaceCategorySlug(categorySlug)
@@ -1567,9 +1598,14 @@ export async function resolveCatalogLocationSectorItemIds(
     ? readChainIds(filters.sectorSlug)
     : Promise.resolve(undefined);
 
-  const [locationIds, sectorIds] = await Promise.all([
+  const bankTypeIdsPromise: Promise<string[] | undefined> = filters.bankType
+    ? readBankIds(filters.bankType)
+    : Promise.resolve(undefined);
+
+  const [locationIds, sectorIds, bankTypeIds] = await Promise.all([
     locationIdsPromise,
     sectorIdsPromise,
+    bankTypeIdsPromise,
   ]);
-  return intersectItemIdFilters(locationIds, sectorIds);
+  return intersectItemIdFilters(locationIds, sectorIds, bankTypeIds);
 }

@@ -671,7 +671,7 @@ async function runMcpTestSuite() {
   const listJson = (await listRes.json()) as {
     result: { tools: typeof MCP_TOOL_DEFINITIONS };
   };
-  assert.equal(listJson.result.tools.length, 10);
+  assert.equal(listJson.result.tools.length, 11);
   assert.deepEqual(
     listJson.result.tools.map((t) => t.name),
     [
@@ -685,6 +685,7 @@ async function runMcpTestSuite() {
       'get_chain_branches',
       'get_place_location_facets',
       'get_item_relations',
+      'get_bank_type_facets',
     ]
   );
   for (const tool of listJson.result.tools) {
@@ -1501,6 +1502,8 @@ async function runMcpTestSuite() {
     'get_chain_branches',
     'get_place_location_facets',
     'get_item_relations',
+    'get_bank_type_facets',
+    '33 Canonical Categories',
     'Wave E6',
     '/api/v1/rate/chains/{slug}/branches',
     '6-axis Review Trust Model v2',
@@ -1733,7 +1736,9 @@ async function runMcpTestSuite() {
   assert.doesNotMatch(llmsBody, /from every tool|every tool returns/i);
   assert.doesNotMatch(llmsBody, /\b5 (hardware |tech )?categories\b/);
   assert.doesNotMatch(llmsBody, /5 Canonical Categories/);
+  assert.doesNotMatch(llmsBody, /32 category slugs|32 Canonical Categories/);
   assert.doesNotMatch(llmsBody, /across 10-group (hardware )?specs/);
+  assert.ok(llmsBody.includes('`chains`, `banks`'));
   for (const [groupLabel, slugs] of expectedCategoryGroups) {
     assert.ok(
       llmsBody.includes(`  - ${groupLabel} (${slugs.length}): `),
@@ -1788,7 +1793,7 @@ async function runMcpTestSuite() {
   assert.equal(wkJson.url, 'https://rate.vn/api/mcp');
   assert.equal(wkJson.endpoints.mcp, 'https://rate.vn/api/mcp');
   assert.equal(wkJson.endpoints.transport, 'streamable-http');
-  assert.equal(wkJson.tools.length, 10);
+  assert.equal(wkJson.tools.length, 11);
   assert.deepEqual(
     wkJson.tools.map((t) => t.name),
     [
@@ -1802,6 +1807,7 @@ async function runMcpTestSuite() {
       'get_chain_branches',
       'get_place_location_facets',
       'get_item_relations',
+      'get_bank_type_facets',
     ]
   );
 
@@ -3949,6 +3955,7 @@ async function runMcpTestSuite() {
   assert.equal(searchToolProps?.province?.type, 'string');
   assert.equal(searchToolProps?.district?.type, 'string');
   assert.equal(searchToolProps?.sector?.type, 'string');
+  assert.equal(searchToolProps?.bankType?.type, 'string');
 
   const compareToolProps = (
     compareTool.inputSchema as {
@@ -3973,6 +3980,15 @@ async function runMcpTestSuite() {
     ['sector on non-chains category', { category: 'cafes', sector: 'cafes' }],
     ['invalid province', { category: 'cafes', province: 'bad!province' }],
     ['invalid sector', { category: 'chains', sector: 'bad_sector' }],
+    [
+      'bankType on non-banks category',
+      { category: 'smartphones', bankType: 'state_owned' },
+    ],
+    ['invalid bankType', { category: 'banks', bankType: 'invalid_type' }],
+    [
+      'invalid bankType __proto__',
+      { category: 'banks', bankType: '__proto__' },
+    ],
   ] as const) {
     const invalidRes = await handleMcpHttpPost(
       makeMcpRequest(
@@ -4010,6 +4026,14 @@ async function runMcpTestSuite() {
     brand: 'Highlands Coffee',
     specifications: { category_slug: 'chains' },
   });
+  const bankItem = makeProduct({
+    id: '30000000-0000-4000-8000-000000002182',
+    slug: 'vietcombank',
+    name: 'Vietcombank',
+    brand: 'Vietcombank',
+    specifications: { category_slug: 'banks' },
+    metadata: { category_slug: 'banks' },
+  });
   const locReaders: McpDataReaders = {
     ...readers,
     getPlaceItemIdsByLocation: async (cat, prov, dist) => {
@@ -4025,9 +4049,20 @@ async function runMcpTestSuite() {
     },
     getChainItemIdsBySector: async (sectorSlug) =>
       sectorSlug === 'cafes' ? ['cccccccc-3333-4333-8333-ccccccccccc1'] : [],
+    getBankItemIdsByType: async (bankType) =>
+      bankType === 'state_owned'
+        ? ['bbbbbbbb-4444-4444-8444-bbbbbbbbbbb1']
+        : [],
     getCachedMasterProducts: async (params) => {
       capturedLocationParams.push(params);
-      return params?.categorySlug === 'chains' ? [chainItem] : [cafeItem];
+      if (params?.categorySlug === 'chains') return [chainItem];
+      if (
+        params?.categorySlug === 'banks' ||
+        params?.itemIds?.includes('bbbbbbbb-4444-4444-8444-bbbbbbbbbbb1')
+      ) {
+        return [bankItem];
+      }
+      return [cafeItem];
     },
     getCachedMasterProductOffers: async () => [],
   };
@@ -4139,6 +4174,74 @@ async function runMcpTestSuite() {
   assert.equal(emptyLocJson.result.structuredContent.returned_count, 0);
   assert.deepEqual(emptyLocJson.result.structuredContent.items, []);
   assert.equal(capturedLocationParams.length, 2);
+
+  // search_verified_catalog bankType filter on banks and category=all, plus empty fallback
+  const bankSearchRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'mcp-bank-type-1',
+        method: 'tools/call',
+        params: {
+          name: 'search_verified_catalog',
+          arguments: { category: 'banks', bankType: 'STATE_OWNED' },
+        },
+      })
+    ),
+    {
+      readers: locReaders,
+      rateLimiter: limiter,
+      auditUrlRateLimiter: auditLimiter,
+    }
+  );
+  const bankSearchJson = (await bankSearchRes.json()) as {
+    result: {
+      structuredContent: {
+        ok: boolean;
+        items: Array<{ slug: string }>;
+      };
+    };
+  };
+  assert.equal(bankSearchJson.result.structuredContent.ok, true);
+  assert.deepEqual(capturedLocationParams[2]?.itemIds, [
+    'bbbbbbbb-4444-4444-8444-bbbbbbbbbbb1',
+  ]);
+  assert.deepEqual(
+    bankSearchJson.result.structuredContent.items.map((i) => i.slug),
+    ['vietcombank']
+  );
+
+  const bankAllEmptyRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'mcp-bank-type-empty',
+        method: 'tools/call',
+        params: {
+          name: 'search_verified_catalog',
+          arguments: { category: 'all', bankType: 'digital_bank' },
+        },
+      })
+    ),
+    {
+      readers: locReaders,
+      rateLimiter: limiter,
+      auditUrlRateLimiter: auditLimiter,
+    }
+  );
+  const bankAllEmptyJson = (await bankAllEmptyRes.json()) as {
+    result: {
+      structuredContent: {
+        ok: boolean;
+        returned_count: number;
+        items: unknown[];
+      };
+    };
+  };
+  assert.equal(bankAllEmptyJson.result.structuredContent.ok, true);
+  assert.equal(bankAllEmptyJson.result.structuredContent.returned_count, 0);
+  assert.deepEqual(bankAllEmptyJson.result.structuredContent.items, []);
+  assert.equal(capturedLocationParams.length, 3);
 
   // 15. DOS/Rate#2135: audit_listing_url passes categorySlug, entityType, and currency to price floor & verdict
   const floorMcpLimiter = new BoundedSlidingWindowRateLimiter({
@@ -4582,6 +4685,7 @@ async function runMcpTestSuite() {
   let capturedRelationsItemId = '';
 
   const highlandsChainItemId = '21520000-0000-4000-8000-000000000001';
+  const vietcombankItemId = '21820000-0000-4000-8000-000000000001';
   const projectItemId = '21520000-0000-4000-8000-000000000002';
   const unlinkedMasterProduct = makeProduct({
     id: '21520000-0000-4000-8000-000000000003',
@@ -4607,8 +4711,16 @@ async function runMcpTestSuite() {
             id: highlandsChainItemId,
             slug: 'highlands-coffee',
             name: 'Highlands Coffee',
+            categorySlug: 'chains',
           }
-        : null,
+        : slug === 'vietcombank'
+          ? {
+              id: vietcombankItemId,
+              slug: 'vietcombank',
+              name: 'Vietcombank',
+              categorySlug: 'banks',
+            }
+          : null,
     getCachedChainBranches: async (chainId, options) => {
       capturedChainBranchCall = {
         chainId,
@@ -4926,6 +5038,58 @@ async function runMcpTestSuite() {
   assert.equal(
     chainHappyJson.result.structuredContent.pagination.has_more,
     true
+  );
+
+  // get_chain_branches happy path for a bank organization (categorySlug: 'banks')
+  const bankChainHappyRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'chain-bank-happy-1',
+        method: 'tools/call',
+        params: {
+          name: 'get_chain_branches',
+          arguments: {
+            slug: 'vietcombank',
+            province: 'ho-chi-minh',
+          },
+        },
+      })
+    ),
+    {
+      readers: wave6Readers,
+      rateLimiter: relationsMcpLimiter,
+      auditUrlRateLimiter: relationsAuditLimiter,
+    }
+  );
+  const bankChainHappyJson = (await bankChainHappyRes.json()) as {
+    result: {
+      isError?: boolean;
+      structuredContent: {
+        ok: boolean;
+        found: boolean;
+        canonical_citation_url: string;
+        chain: {
+          slug: string;
+          category?: string;
+          canonical_citation_url: string;
+        } | null;
+      };
+    };
+  };
+  assert.equal(bankChainHappyJson.result.isError, undefined);
+  assert.equal(bankChainHappyJson.result.structuredContent.found, true);
+  assert.equal(
+    bankChainHappyJson.result.structuredContent.chain?.category,
+    'banks'
+  );
+  assert.equal(
+    bankChainHappyJson.result.structuredContent.chain?.canonical_citation_url,
+    'https://rate.vn/banks/vietcombank'
+  );
+  assert.equal(
+    bankChainHappyJson.result.structuredContent.canonical_citation_url,
+    'https://rate.vn/banks/vietcombank'
   );
 
   // get_chain_branches not-found state
@@ -5285,6 +5449,168 @@ async function runMcpTestSuite() {
   assert.doesNotMatch(relDbErrText, /PGRST|item_relations/i);
   assert.equal(
     (JSON.parse(relDbErrText) as { result: { isError: boolean } }).result
+      .isError,
+    true
+  );
+
+  // 17. DOS/Rate#2182: get_bank_type_facets validation, happy path, empty fallback, and error sanitization
+  const invalidBankFacetsArgsRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'bank-facets-invalid-args',
+        method: 'tools/call',
+        params: {
+          name: 'get_bank_type_facets',
+          arguments: { unexpected: true },
+        },
+      })
+    ),
+    {
+      readers: wave6Readers,
+      rateLimiter: relationsMcpLimiter,
+      auditUrlRateLimiter: relationsAuditLimiter,
+    }
+  );
+  const invalidBankFacetsArgsJson = (await invalidBankFacetsArgsRes.json()) as {
+    error?: { code: number };
+  };
+  assert.equal(invalidBankFacetsArgsJson.error?.code, -32602);
+
+  const bankFacetsReaders: McpDataReaders = {
+    ...wave6Readers,
+    getCachedBankTypeFacets: async () => [
+      { bank_type: 'state_owned', bank_count: 4 },
+      { bank_type: 'joint_stock', bank_count: 14 },
+      { bank_type: 'foreign', bank_count: 5 },
+      { bank_type: 'digital_bank', bank_count: 3 },
+    ],
+  };
+  const bankFacetsHappyRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'bank-facets-happy',
+        method: 'tools/call',
+        params: {
+          name: 'get_bank_type_facets',
+          arguments: {},
+        },
+      })
+    ),
+    {
+      readers: bankFacetsReaders,
+      rateLimiter: relationsMcpLimiter,
+      auditUrlRateLimiter: relationsAuditLimiter,
+    }
+  );
+  const bankFacetsHappyJson = (await bankFacetsHappyRes.json()) as {
+    result: {
+      isError?: boolean;
+      structuredContent: {
+        ok: boolean;
+        tool: string;
+        category: string;
+        facet_count: number;
+        total_banks: number;
+        canonical_citation_url: string;
+        bank_types: Array<{
+          bank_type: string;
+          bank_count: number;
+          label_en: string;
+          label_vi: string;
+        }>;
+      };
+    };
+  };
+  assert.equal(bankFacetsHappyJson.result.isError, undefined);
+  assert.equal(bankFacetsHappyJson.result.structuredContent.ok, true);
+  assert.equal(
+    bankFacetsHappyJson.result.structuredContent.tool,
+    'get_bank_type_facets'
+  );
+  assert.equal(bankFacetsHappyJson.result.structuredContent.category, 'banks');
+  assert.equal(bankFacetsHappyJson.result.structuredContent.facet_count, 4);
+  assert.equal(bankFacetsHappyJson.result.structuredContent.total_banks, 26);
+  assert.equal(
+    bankFacetsHappyJson.result.structuredContent.canonical_citation_url,
+    'https://rate.vn/banks'
+  );
+  assert.deepEqual(
+    bankFacetsHappyJson.result.structuredContent.bank_types.map(
+      (b) => b.bank_type
+    ),
+    ['state_owned', 'joint_stock', 'foreign', 'digital_bank']
+  );
+  assert.equal(
+    bankFacetsHappyJson.result.structuredContent.bank_types[3]?.label_vi,
+    'Ngân hàng số'
+  );
+
+  // Empty / missing-RPC fallback degrades cleanly
+  const bankFacetsEmptyRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'bank-facets-empty',
+        method: 'tools/call',
+        params: {
+          name: 'get_bank_type_facets',
+          arguments: {},
+        },
+      })
+    ),
+    {
+      readers: wave6Readers,
+      rateLimiter: relationsMcpLimiter,
+      auditUrlRateLimiter: relationsAuditLimiter,
+    }
+  );
+  const bankFacetsEmptyJson = (await bankFacetsEmptyRes.json()) as {
+    result: {
+      isError?: boolean;
+      structuredContent: {
+        ok: boolean;
+        facet_count: number;
+        total_banks: number;
+        bank_types: unknown[];
+      };
+    };
+  };
+  assert.equal(bankFacetsEmptyJson.result.isError, undefined);
+  assert.equal(bankFacetsEmptyJson.result.structuredContent.ok, true);
+  assert.equal(bankFacetsEmptyJson.result.structuredContent.facet_count, 0);
+  assert.equal(bankFacetsEmptyJson.result.structuredContent.total_banks, 0);
+  assert.deepEqual(bankFacetsEmptyJson.result.structuredContent.bank_types, []);
+
+  // DB error sanitization on get_bank_type_facets
+  const bankFacetsErrRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'bank-facets-db-err',
+        method: 'tools/call',
+        params: {
+          name: 'get_bank_type_facets',
+          arguments: {},
+        },
+      })
+    ),
+    {
+      readers: {
+        ...wave6Readers,
+        getCachedBankTypeFacets: async () => {
+          throw new Error('PGRST502: rate.get_bank_type_facets failed');
+        },
+      },
+      rateLimiter: relationsMcpLimiter,
+      auditUrlRateLimiter: relationsAuditLimiter,
+    }
+  );
+  const bankFacetsErrText = await bankFacetsErrRes.text();
+  assert.doesNotMatch(bankFacetsErrText, /PGRST|get_bank_type_facets/i);
+  assert.equal(
+    (JSON.parse(bankFacetsErrText) as { result: { isError: boolean } }).result
       .isError,
     true
   );

@@ -104,6 +104,7 @@ async function answerItemGroup(
     locationFilters.provinceCode && 'province',
     locationFilters.districtCode && 'district',
     locationFilters.sectorSlug && 'sector',
+    locationFilters.bankType && 'bankType',
   ].filter((f): f is string => typeof f === 'string');
   const specFilters = [
     filterParams.minRating !== undefined && 'minRating',
@@ -212,6 +213,7 @@ export async function GET(request: NextRequest) {
         province: sp.get('province'),
         district: sp.get('district'),
         sector: sp.get('sector'),
+        bankType: sp.get('bankType'),
       }
     );
     if (!locationFilterResult.ok) {

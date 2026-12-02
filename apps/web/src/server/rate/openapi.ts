@@ -6,6 +6,7 @@ import {
   isPlaceCategorySlug,
 } from '@/lib/rate-domain';
 import {
+  BANK_TYPE_CODES,
   EXTENSION_EXTRACTOR_SOURCES,
   EXTENSION_OBSERVATION_LIMITS,
   EXTENSION_STOCK_STATES,
@@ -566,6 +567,16 @@ function buildBaseRateOpenApiSpec(
               schema: { type: 'string' },
             },
             {
+              name: 'bankType',
+              in: 'query',
+              description:
+                'Bank classification filter for `banks` or `all` (`state_owned`, `joint_stock`, `foreign`, `digital_bank`). Returns 400 for invalid values, for categories other than `banks` and `all`, or with `group=item`.',
+              schema: {
+                type: 'string',
+                enum: [...BANK_TYPE_CODES],
+              },
+            },
+            {
               name: 'facets',
               in: 'query',
               description:
@@ -647,7 +658,7 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '400': errorResponse(
-              'Invalid category, price range, or location/sector filter, or a spec/location filter the category or group=item does not support.'
+              'Invalid category, price range, or location/sector/bankType filter, or a spec/location/bankType filter the category or group=item does not support.'
             ),
           },
         },
@@ -958,9 +969,9 @@ function buildBaseRateOpenApiSpec(
         get: {
           operationId: 'getChainBranches',
           summary:
-            'List paginated, location-filterable branches belonging to a Chain Brand',
+            'List paginated, location-filterable branches belonging to a Chain Brand or Bank',
           description:
-            'Queries `rate.get_chain_branches` for published Place branches linked via `part_of_chain` to a published `chains` Item, with nested province/district facet counts, canonical dual-rating blend sorting, and pagination.',
+            'Queries `rate.get_chain_branches` for published Place branches linked via `part_of_chain` to a published `chains` or `banks` Item, with nested province/district facet counts, canonical dual-rating blend sorting, and pagination.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -968,7 +979,7 @@ function buildBaseRateOpenApiSpec(
               in: 'path',
               required: true,
               description:
-                'Published chain Item slug (e.g. `highlands-coffee`).',
+                'Published `chains` or `banks` Item slug (e.g. `highlands-coffee`, `vietcombank`).',
               schema: { type: 'string' },
             },
             {
@@ -1026,10 +1037,14 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description:
-                'Paginated chain branches payload with province and district facet counts.',
+                'Paginated chain or bank branches payload with `chain.category_slug` (`chains` | `banks`) and province/district facet counts.',
             },
-            '400': errorResponse('Invalid chain slug or query parameter.'),
-            '404': errorResponse('Chain not found (`code: "NOT_FOUND"`).'),
+            '400': errorResponse(
+              'Invalid chain or bank slug or query parameter.'
+            ),
+            '404': errorResponse(
+              'Chain or bank not found (`code: "NOT_FOUND"`).'
+            ),
           },
         },
       },
