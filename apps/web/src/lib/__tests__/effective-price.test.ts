@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import Module from 'node:module';
 import { readFileSync } from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -6,7 +7,6 @@ import { NextIntlClientProvider } from 'next-intl';
 import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
-import ProductOffersExplorer from '../../components/leaderboard/ProductOffersExplorer';
 import ProductValueCalculator from '../../components/leaderboard/ProductValueCalculator';
 import type { MerchantOffer } from '../rate-api';
 import {
@@ -365,7 +365,20 @@ function testLocaleParityAndZeroDashes(): void {
   }
 }
 
-function testUiSsrIntegration(): void {
+async function testUiSsrIntegration(): Promise<void> {
+  const extMap = (
+    Module as unknown as {
+      _extensions?: Record<string, (mod: { exports: unknown }) => void>;
+    }
+  )._extensions;
+  if (extMap && !extMap['.css']) {
+    extMap['.css'] = (mod) => {
+      mod.exports = {};
+    };
+  }
+  const { default: ProductOffersExplorer } =
+    await import('../../components/leaderboard/ProductOffersExplorer');
+
   const IntlProvider =
     NextIntlClientProvider as unknown as React.ComponentType<{
       locale: string;
@@ -621,15 +634,18 @@ function testUiSsrIntegration(): void {
   assert.ok(noOffersOpenHtml.includes('27.990.000'));
 }
 
-function main(): void {
+async function main(): Promise<void> {
   console.log('🧪 Running effective-price calculator tests...');
   testVoucherMathAndBounds();
   testTradeInAndSelfResaleDelta();
   testInstallmentRealityCheck();
   testOfferSelectionIgnoresBaitAndUnavailable();
   testLocaleParityAndZeroDashes();
-  testUiSsrIntegration();
+  await testUiSsrIntegration();
   console.log('✅ All effective-price calculator tests passed!');
 }
 
-main();
+main().catch((err: unknown) => {
+  console.error(err);
+  process.exit(1);
+});

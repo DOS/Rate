@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import Module from 'node:module';
 import { readFileSync } from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -16,7 +17,6 @@ import NavbarDarkDynamic, {
   type NavbarLinkClickEventLike,
   type NavbarLinkTargetLike,
 } from '../../app/[locale]/components/navbar/NavbarDarkDynamic';
-import { buildOffersMarkdown } from '../../components/leaderboard/ProductOffersExplorer';
 import { buildShareAuditMarkdown } from '../../components/leaderboard/ProductShareAuditButton';
 import { pickClientMessages } from '../client-messages';
 import type { RadarSignal } from '../deal-radar';
@@ -336,158 +336,183 @@ const catalogs = {
   cs: csMessages,
 } as const;
 
-for (const locale of ['vi', 'en'] as const) {
-  const msgs = catalogs[locale];
-  const tDetail = createTranslator({
-    locale,
-    messages: msgs,
-    namespace: 'productDetail',
-  });
-  const tVerdict = createTranslator({
-    locale,
-    messages: msgs,
-    namespace: 'priceVerdict',
-  });
-  const offersMd = buildOffersMarkdown({
-    productName: 'iPhone 16 Pro',
-    offers: mdOffers,
-    byOffer: {},
-    radarSignal: sampleRadarSignal,
-    locale,
-    t: tDetail,
-    tVerdict,
-  });
-  assert.match(offersMd, /\| 90% \| 15\.990\.000 ₫ \| 18\.990\.000 ₫ \|/);
-  assert.match(offersMd, /\*\*500\.000 ₫ \(3\.1%\)\*\*/);
+async function runMarkdownLocaleTests() {
+  const extMap = (
+    Module as unknown as {
+      _extensions?: Record<string, (mod: { exports: unknown }) => void>;
+    }
+  )._extensions;
+  if (extMap && !extMap['.css']) {
+    extMap['.css'] = (mod) => {
+      mod.exports = {};
+    };
+  }
+  const { buildOffersMarkdown } =
+    await import('../../components/leaderboard/ProductOffersExplorer');
 
-  const shareMd = buildShareAuditMarkdown({
-    name: 'iPhone 16 Pro',
-    brand: 'Apple',
-    modelKey: 'apple:iphone-16-pro',
-    userScore5: 4.5,
-    expertScore10: 8.4,
-    authenticReviews: 12,
-    minPriceVnd: 15_990_000,
-    offerCount: 3,
-    keySpecLine: '6.3" OLED, A18 Pro',
-    radarSignal: sampleRadarSignal,
-    url: 'https://rate.vn/smartphones/iphone-16-pro',
-    locale,
-    t: tDetail,
-  });
-  assert.match(shareMd, /★ 4\.50\/5\.0 \(12 /);
-  assert.match(shareMd, /★ 4\.2\b/);
-  assert.doesNotMatch(shareMd, /8\.4/);
-  assert.match(shareMd, /15\.990\.000 ₫ \(3 /);
+  for (const locale of ['vi', 'en'] as const) {
+    const msgs = catalogs[locale];
+    const tDetail = createTranslator({
+      locale,
+      messages: msgs,
+      namespace: 'productDetail',
+    });
+    const tVerdict = createTranslator({
+      locale,
+      messages: msgs,
+      namespace: 'priceVerdict',
+    });
+    const offersMd = buildOffersMarkdown({
+      productName: 'iPhone 16 Pro',
+      offers: mdOffers,
+      byOffer: {},
+      radarSignal: sampleRadarSignal,
+      locale,
+      t: tDetail,
+      tVerdict,
+    });
+    assert.match(offersMd, /\| 90% \| 15\.990\.000 ₫ \| 18\.990\.000 ₫ \|/);
+    assert.match(offersMd, /\*\*500\.000 ₫ \(3\.1%\)\*\*/);
+
+    const shareMd = buildShareAuditMarkdown({
+      name: 'iPhone 16 Pro',
+      brand: 'Apple',
+      modelKey: 'apple:iphone-16-pro',
+      userScore5: 4.5,
+      expertScore10: 8.4,
+      authenticReviews: 12,
+      minPriceVnd: 15_990_000,
+      offerCount: 3,
+      keySpecLine: '6.3" OLED, A18 Pro',
+      radarSignal: sampleRadarSignal,
+      url: 'https://rate.vn/smartphones/iphone-16-pro',
+      locale,
+      t: tDetail,
+    });
+    assert.match(shareMd, /★ 4\.50\/5\.0 \(12 /);
+    assert.match(shareMd, /★ 4\.2\b/);
+    assert.doesNotMatch(shareMd, /8\.4/);
+    assert.match(shareMd, /15\.990\.000 ₫ \(3 /);
+  }
+
+  {
+    const tDetailCs = createTranslator({
+      locale: 'cs',
+      messages: csMessages,
+      namespace: 'productDetail',
+    });
+    const tVerdictCs = createTranslator({
+      locale: 'cs',
+      messages: csMessages,
+      namespace: 'priceVerdict',
+    });
+    const csOffersMd = buildOffersMarkdown({
+      productName: 'iPhone 16 Pro',
+      offers: mdOffers,
+      byOffer: {},
+      radarSignal: sampleRadarSignal,
+      locale: 'cs',
+      t: tDetailCs,
+      tVerdict: tVerdictCs,
+    });
+    assert.ok(
+      csOffersMd.includes(
+        `| SHOPEE | Apple Flagship Store | Yes | 90${NBSP}% | 15${NBSP}990${NBSP}000${NBSP}₫ | 18${NBSP}990${NBSP}000${NBSP}₫ | Stabilní cena |`
+      ),
+      `Unexpected cs offers row: ${csOffersMd}`
+    );
+    assert.ok(
+      csOffersMd.includes(
+        `| LAZADA | Mobile World | No | Důvěryhodnost: zatím bez dat | 16${NBSP}490${NBSP}000${NBSP}₫ | - | Stabilní cena |`
+      ),
+      `Unexpected cs second row: ${csOffersMd}`
+    );
+    assert.ok(
+      csOffersMd.includes(`**500${NBSP}000${NBSP}₫ (3,1${NBSP}%)**`),
+      `Expected Czech spread formatting in: ${csOffersMd}`
+    );
+    assert.ok(
+      csOffersMd.includes(`🔥 Minimum napříč obchody (-13,1${NBSP}%)`),
+      `Expected Czech radar signal in: ${csOffersMd}`
+    );
+    assert.doesNotMatch(
+      csOffersMd,
+      /15\.990\.000|18\.990\.000|500\.000|\(3\.1/
+    );
+
+    const csShareMd = buildShareAuditMarkdown({
+      name: 'iPhone 16 Pro',
+      brand: 'Apple',
+      modelKey: 'apple:iphone-16-pro',
+      userScore5: 4.345,
+      expertScore10: 8.4,
+      authenticReviews: 3,
+      minPriceVnd: 15_990_000,
+      offerCount: 3,
+      keySpecLine: '6.3" OLED, A18 Pro',
+      radarSignal: sampleRadarSignal,
+      url: 'https://rate.vn/smartphones/iphone-16-pro',
+      locale: 'cs',
+      t: tDetailCs,
+    });
+    assert.ok(
+      csShareMd.includes('★ 4,35/5,0 (3 AI-ověřené recenze)'),
+      `Expected Czech decimal comma buyer score in: ${csShareMd}`
+    );
+    assert.ok(
+      csShareMd.includes('★ 4,2'),
+      `Expected Czech decimal comma expert stars in: ${csShareMd}`
+    );
+    assert.ok(
+      csShareMd.includes(
+        `15${NBSP}990${NBSP}000${NBSP}₫ (3 zkontrolované zdroje)`
+      ),
+      `Expected Czech space-grouped VND in: ${csShareMd}`
+    );
+    assert.doesNotMatch(csShareMd, /15\.990\.000|4\.35\/|8\.4\/10/);
+
+    const csFallbackShareMd = buildShareAuditMarkdown({
+      name: 'iPhone 16 Pro',
+      brand: 'Apple',
+      modelKey: 'apple:iphone-16-pro',
+      userScore5: 0,
+      expertScore10: null,
+      authenticReviews: 0,
+      minPriceVnd: 0,
+      offerCount: 0,
+      url: 'https://rate.vn/smartphones/iphone-16-pro',
+      locale: 'cs',
+      t: tDetailCs,
+    });
+    assert.ok(
+      csFallbackShareMd.includes(csMessages.productDetail.shareAuditMdNoReviews)
+    );
+    assert.ok(
+      csFallbackShareMd.includes(csMessages.productDetail.shareAuditMdNoExpert)
+    );
+    assert.ok(
+      csFallbackShareMd.includes(csMessages.productDetail.shareAuditUpdating)
+    );
+  }
 }
 
-{
-  const tDetailCs = createTranslator({
-    locale: 'cs',
-    messages: csMessages,
-    namespace: 'productDetail',
-  });
-  const tVerdictCs = createTranslator({
-    locale: 'cs',
-    messages: csMessages,
-    namespace: 'priceVerdict',
-  });
-  const csOffersMd = buildOffersMarkdown({
-    productName: 'iPhone 16 Pro',
-    offers: mdOffers,
-    byOffer: {},
-    radarSignal: sampleRadarSignal,
-    locale: 'cs',
-    t: tDetailCs,
-    tVerdict: tVerdictCs,
-  });
-  assert.ok(
-    csOffersMd.includes(
-      `| SHOPEE | Apple Flagship Store | Yes | 90${NBSP}% | 15${NBSP}990${NBSP}000${NBSP}₫ | 18${NBSP}990${NBSP}000${NBSP}₫ | Stabilní cena |`
-    ),
-    `Unexpected cs offers row: ${csOffersMd}`
-  );
-  assert.ok(
-    csOffersMd.includes(
-      `| LAZADA | Mobile World | No | Důvěryhodnost: zatím bez dat | 16${NBSP}490${NBSP}000${NBSP}₫ | - | Stabilní cena |`
-    ),
-    `Unexpected cs second row: ${csOffersMd}`
-  );
-  assert.ok(
-    csOffersMd.includes(`**500${NBSP}000${NBSP}₫ (3,1${NBSP}%)**`),
-    `Expected Czech spread formatting in: ${csOffersMd}`
-  );
-  assert.ok(
-    csOffersMd.includes(`🔥 Minimum napříč obchody (-13,1${NBSP}%)`),
-    `Expected Czech radar signal in: ${csOffersMd}`
-  );
-  assert.doesNotMatch(csOffersMd, /15\.990\.000|18\.990\.000|500\.000|\(3\.1/);
+runMarkdownLocaleTests()
+  .then(() => {
+    for (const rel of [
+      '../../components/leaderboard/ProductOffersExplorer.tsx',
+      '../../components/leaderboard/ProductShareAuditButton.tsx',
+    ] as const) {
+      const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
+      assert.doesNotMatch(
+        src,
+        /toLocaleString\s*\(\s*['"]vi-VN['"]/,
+        `${rel} must not hardcode toLocaleString('vi-VN')`
+      );
+    }
 
-  const csShareMd = buildShareAuditMarkdown({
-    name: 'iPhone 16 Pro',
-    brand: 'Apple',
-    modelKey: 'apple:iphone-16-pro',
-    userScore5: 4.345,
-    expertScore10: 8.4,
-    authenticReviews: 3,
-    minPriceVnd: 15_990_000,
-    offerCount: 3,
-    keySpecLine: '6.3" OLED, A18 Pro',
-    radarSignal: sampleRadarSignal,
-    url: 'https://rate.vn/smartphones/iphone-16-pro',
-    locale: 'cs',
-    t: tDetailCs,
+    console.log('focus-trap: ok');
+  })
+  .catch((err: unknown) => {
+    console.error(err);
+    process.exit(1);
   });
-  assert.ok(
-    csShareMd.includes('★ 4,35/5,0 (3 AI-ověřené recenze)'),
-    `Expected Czech decimal comma buyer score in: ${csShareMd}`
-  );
-  assert.ok(
-    csShareMd.includes('★ 4,2'),
-    `Expected Czech decimal comma expert stars in: ${csShareMd}`
-  );
-  assert.ok(
-    csShareMd.includes(
-      `15${NBSP}990${NBSP}000${NBSP}₫ (3 zkontrolované zdroje)`
-    ),
-    `Expected Czech space-grouped VND in: ${csShareMd}`
-  );
-  assert.doesNotMatch(csShareMd, /15\.990\.000|4\.35\/|8\.4\/10/);
-
-  const csFallbackShareMd = buildShareAuditMarkdown({
-    name: 'iPhone 16 Pro',
-    brand: 'Apple',
-    modelKey: 'apple:iphone-16-pro',
-    userScore5: 0,
-    expertScore10: null,
-    authenticReviews: 0,
-    minPriceVnd: 0,
-    offerCount: 0,
-    url: 'https://rate.vn/smartphones/iphone-16-pro',
-    locale: 'cs',
-    t: tDetailCs,
-  });
-  assert.ok(
-    csFallbackShareMd.includes(csMessages.productDetail.shareAuditMdNoReviews)
-  );
-  assert.ok(
-    csFallbackShareMd.includes(csMessages.productDetail.shareAuditMdNoExpert)
-  );
-  assert.ok(
-    csFallbackShareMd.includes(csMessages.productDetail.shareAuditUpdating)
-  );
-}
-
-for (const rel of [
-  '../../components/leaderboard/ProductOffersExplorer.tsx',
-  '../../components/leaderboard/ProductShareAuditButton.tsx',
-] as const) {
-  const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
-  assert.doesNotMatch(
-    src,
-    /toLocaleString\s*\(\s*['"]vi-VN['"]/,
-    `${rel} must not hardcode toLocaleString('vi-VN')`
-  );
-}
-
-console.log('focus-trap: ok');

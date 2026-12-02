@@ -81,6 +81,7 @@ import StarRating from '@/components/elementary/StarRating';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import styles from './merchant-profile.module.css';
 
 // Cached after the first request, refreshed every 5 minutes or when the
 // worker revalidates its cache tags (DOS/Rate#491).
@@ -1348,7 +1349,7 @@ export default async function MerchantProfilePage({
                 </div>
               ) : (
                 <div className="overflow-x-auto rounded-[10px] border border-solid border-border-subtle bg-surface">
-                  <table className="mp-tbl">
+                  <table className={styles.tbl}>
                     <thead>
                       <tr>
                         <th scope="col">{t('colListedProduct')}</th>
@@ -1442,7 +1443,7 @@ export default async function MerchantProfilePage({
                               data-label={t('colListedProduct')}
                               className="overflow-hidden lg:overflow-visible"
                             >
-                              <div className="mp-item">
+                              <div className={styles.item}>
                                 {resolvedImg && (
                                   // A local device photo loads its pre-sized
                                   // WebP, not the full JPEG (DOS/Rate#1500,
@@ -1459,7 +1460,7 @@ export default async function MerchantProfilePage({
                                     src={resolvedImg}
                                     alt={item.title}
                                     lang={contentLang(item.title, locale)}
-                                    className="mp-img"
+                                    className={styles.img}
                                   />
                                 )}
                                 <div className="min-w-0">
@@ -1500,11 +1501,11 @@ export default async function MerchantProfilePage({
                             >
                               {item.master_product && masterProductHref ? (
                                 <div>
-                                  <div className="mp-m">
+                                  <div className={styles.m}>
                                     <Link
                                       href={masterProductHref}
                                       data-slot="link"
-                                      className="mp-lnk"
+                                      className={styles.lnk}
                                     >
                                       {item.master_product.display_names?.[
                                         toFormatLocale(locale)
@@ -1583,7 +1584,7 @@ export default async function MerchantProfilePage({
                                     }
                                   </Badge>
                                   {safeHistoricalMinPrice != null && (
-                                    <div className="mp-obs">
+                                    <div className={styles.obs}>
                                       {t('historicalLowObs', {
                                         price: formatNumber(
                                           safeHistoricalMinPrice,
@@ -1604,7 +1605,7 @@ export default async function MerchantProfilePage({
                               data-label={t('colAuditAndSource')}
                               className="overflow-hidden text-right lg:overflow-visible"
                             >
-                              <div className="mp-acts">
+                              <div className={styles.acts}>
                                 {masterReviewsHref && (
                                   <Button
                                     variant="outline-primary"

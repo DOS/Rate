@@ -4,11 +4,11 @@
  * PostgREST built from the M1+M2 draft in PR #1242.
  */
 import assert from 'node:assert/strict';
+import Module from 'node:module';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
 import enMessages from '../../../../locales/en.json';
-import { ItemSizePriceStrip } from '../../../components/product/item/ItemLazySizePanel';
 import { formatNumber } from '../../../lib/locale-format';
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
@@ -1120,6 +1120,18 @@ async function main() {
     authenticReviews: 0,
     keySpecLine: '6.1" OLED',
   };
+  const extMap = (
+    Module as unknown as {
+      _extensions?: Record<string, (mod: { exports: unknown }) => void>;
+    }
+  )._extensions;
+  if (extMap && !extMap['.css']) {
+    extMap['.css'] = (mod) => {
+      mod.exports = {};
+    };
+  }
+  const { ItemSizePriceStrip } =
+    await import('../../../components/product/item/ItemLazySizePanel');
   const renderStrip = (
     minPrice: number,
     lowestEverPrice: number | null,
