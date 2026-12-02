@@ -437,15 +437,12 @@ function runTests() {
     false
   );
 
-  // 8. Non-appliance categories pass through unchanged
+  // 8. Unsupported categories (smartphones, tablets, smartwatches, earbuds, non-hardware) pass through unchanged
   for (const [catSlug, rawName] of [
     ['smartphones', 'Apple iPhone 16 Pro Max 256GB'],
-    ['laptops', 'Apple MacBook Pro 14 M4'],
     ['tablets', 'iPad Air M2 11 inch'],
     ['smartwatches', 'Apple Watch Series 10'],
     ['earbuds', 'Apple AirPods Pro 2'],
-    ['monitors', 'Dell UltraSharp U2724D'],
-    ['cameras', 'Sony Alpha A6700'],
     ['restaurants', 'Pho Thin Bo Ho'],
     ['bank-savings', 'Vietcombank 12M Online'],
   ] as const) {
@@ -983,6 +980,351 @@ function runTests() {
         strippedSecond,
         first,
         `idempotent without custom_fields (${locale}): ${first}`
+      );
+    }
+  }
+
+  // 15. #2158 Laptops, monitors, and cameras display title normalization across vi/en/cs
+  const macbookM4Bare = {
+    name: 'Apple MacBook Pro 14 M4',
+    brand: 'Apple',
+    model: 'MacBook Pro 14 M4',
+    category_slug: 'laptops',
+  };
+  assert.equal(
+    formatProductDisplayTitle(macbookM4Bare, 'vi'),
+    'Laptop Apple MacBook Pro 14 M4'
+  );
+  assert.equal(
+    formatProductDisplayTitle(macbookM4Bare, 'en'),
+    'Apple MacBook Pro 14 M4'
+  );
+  assert.equal(
+    formatProductDisplayTitle(macbookM4Bare, 'cs'),
+    'Notebook Apple MacBook Pro 14 M4'
+  );
+  assert.deepEqual(buildLocalizedDisplayNames(macbookM4Bare), {
+    vi: 'Laptop Apple MacBook Pro 14 M4',
+    en: 'Apple MacBook Pro 14 M4',
+    cs: 'Notebook Apple MacBook Pro 14 M4',
+  });
+
+  const macbookM4ProSpecs = {
+    name: 'Apple MacBook Pro 14',
+    brand: 'Apple',
+    model: 'MacBook Pro 14',
+    specifications: {
+      category_slug: 'laptops',
+      hardware: {
+        chipset: 'Apple M4 Pro',
+        ram_gb: 16,
+        storage_gb: 512,
+      },
+    },
+  };
+  assert.equal(
+    formatProductDisplayTitle(macbookM4ProSpecs, 'vi'),
+    'Laptop Apple MacBook Pro 14 M4 Pro 16GB/512GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(macbookM4ProSpecs, 'en'),
+    'Apple MacBook Pro 14 M4 Pro 16GB/512GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(macbookM4ProSpecs, 'cs'),
+    'Notebook Apple MacBook Pro 14 M4 Pro 16GB/512GB'
+  );
+
+  const lenovoGamingNoisy = {
+    name: 'Laptop Gaming Lenovo LOQ 15IAX9 i5 12450HX 8GB/512GB RTX 4060 8GB Chính hãng Trả góp 0%',
+    brand: 'Lenovo',
+    model: 'LOQ 15IAX9',
+    category_slug: 'laptops',
+  };
+  assert.equal(
+    formatProductDisplayTitle(lenovoGamingNoisy, 'vi'),
+    'Laptop Lenovo LOQ 15IAX9 i5 12450HX RTX 4060 8GB 8GB/512GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(lenovoGamingNoisy, 'en'),
+    'Lenovo LOQ 15IAX9 i5 12450HX RTX 4060 8GB 8GB/512GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(lenovoGamingNoisy, 'cs'),
+    'Notebook Lenovo LOQ 15IAX9 i5 12450HX RTX 4060 8GB 8GB/512GB'
+  );
+
+  const asusZenbookNoisy = {
+    name: 'Máy tính xách tay ASUS Zenbook 14 OLED UX3405MA 16GB 1TB Giảm sốc',
+    brand: 'ASUS',
+    model: 'UX3405MA',
+    category_slug: 'laptops',
+  };
+  assert.equal(
+    formatProductDisplayTitle(asusZenbookNoisy, 'vi'),
+    'Laptop ASUS Zenbook 14 OLED UX3405MA 16GB/1TB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(asusZenbookNoisy, 'en'),
+    'ASUS Zenbook 14 OLED UX3405MA 16GB/1TB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(asusZenbookNoisy, 'cs'),
+    'Notebook ASUS Zenbook 14 OLED UX3405MA 16GB/1TB'
+  );
+
+  const dellDupBrandInch = {
+    name: 'Laptop Dell Dell XPS 13 9340 13.4 inch 16GB/512GB Chính hãng',
+    brand: 'Dell',
+    model: 'XPS 13 9340',
+    category_slug: 'laptops',
+  };
+  assert.equal(
+    formatProductDisplayTitle(dellDupBrandInch, 'vi'),
+    'Laptop Dell XPS 13 9340 13.4 inch 16GB/512GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(dellDupBrandInch, 'en'),
+    'Dell XPS 13 9340 13.4" 16GB/512GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(dellDupBrandInch, 'cs'),
+    'Notebook Dell XPS 13 9340 13,4" 16GB/512GB'
+  );
+
+  // Monitors across vi/en/cs + deduplication + spec enrichment
+  const dellMonitorNoisy = {
+    name: 'Màn hình máy tính Dell Dell UltraSharp U2724D 27" 27 inch 2K QHD IPS IPS 120 Hz Chính hãng',
+    brand: 'Dell',
+    model: 'U2724D',
+    category_slug: 'monitors',
+  };
+  assert.equal(
+    formatProductDisplayTitle(dellMonitorNoisy, 'vi'),
+    'Màn hình Dell UltraSharp U2724D 27 inch QHD IPS 120Hz'
+  );
+  assert.equal(
+    formatProductDisplayTitle(dellMonitorNoisy, 'en'),
+    'Dell UltraSharp U2724D 27" QHD IPS 120Hz'
+  );
+  assert.equal(
+    formatProductDisplayTitle(dellMonitorNoisy, 'cs'),
+    'Monitor Dell UltraSharp U2724D 27" QHD IPS 120Hz'
+  );
+
+  const lgOledMonitorSpecs = {
+    name: 'LG UltraGear 27GR95QE',
+    brand: 'LG',
+    model: '27GR95QE',
+    specifications: {
+      category_slug: 'monitors',
+      custom_fields: {
+        size_inch: 27,
+        panel_type: 'OLED',
+        resolution: 'QHD',
+        refresh_rate_hz: 240,
+      },
+    },
+  };
+  assert.equal(
+    formatProductDisplayTitle(lgOledMonitorSpecs, 'vi'),
+    'Màn hình LG UltraGear 27GR95QE 27 inch QHD OLED 240Hz'
+  );
+  assert.equal(
+    formatProductDisplayTitle(lgOledMonitorSpecs, 'en'),
+    'LG UltraGear 27GR95QE 27" QHD OLED 240Hz'
+  );
+  assert.equal(
+    formatProductDisplayTitle(lgOledMonitorSpecs, 'cs'),
+    'Monitor LG UltraGear 27GR95QE 27" QHD OLED 240Hz'
+  );
+
+  const samsungSmartMonitor = {
+    name: 'Màn hình Samsung Smart Monitor M8 32 inch 4K UHD',
+    brand: 'Samsung',
+    model: 'M8',
+    category_slug: 'monitors',
+  };
+  assert.equal(
+    formatProductDisplayTitle(samsungSmartMonitor, 'vi'),
+    'Màn hình Samsung Smart Monitor M8 32 inch 4K'
+  );
+  assert.equal(
+    formatProductDisplayTitle(samsungSmartMonitor, 'en'),
+    'Samsung Smart Monitor M8 32" 4K'
+  );
+  assert.equal(
+    formatProductDisplayTitle(samsungSmartMonitor, 'cs'),
+    'Monitor Samsung Smart Monitor M8 32" 4K'
+  );
+
+  const fractionalMonitor = {
+    name: 'Màn hình ASUS ProArt PA248QV 24.1 inch Full HD IPS 75Hz',
+    brand: 'ASUS',
+    model: 'PA248QV',
+    category_slug: 'monitors',
+  };
+  assert.equal(
+    formatProductDisplayTitle(fractionalMonitor, 'vi'),
+    'Màn hình ASUS ProArt PA248QV 24.1 inch Full HD IPS 75Hz'
+  );
+  assert.equal(
+    formatProductDisplayTitle(fractionalMonitor, 'en'),
+    'ASUS ProArt PA248QV 24.1" Full HD IPS 75Hz'
+  );
+  assert.equal(
+    formatProductDisplayTitle(fractionalMonitor, 'cs'),
+    'Monitor ASUS ProArt PA248QV 24,1" Full HD IPS 75Hz'
+  );
+
+  // Cameras across vi/en/cs + Body/Kit normalization
+  const sonyBodyNoisy = {
+    name: 'Máy ảnh không gương lật Sony Alpha A6700 (Body) Chính hãng Giảm sốc',
+    brand: 'Sony',
+    model: 'A6700',
+    category_slug: 'cameras',
+  };
+  assert.equal(
+    formatProductDisplayTitle(sonyBodyNoisy, 'vi'),
+    'Máy ảnh Sony Alpha A6700 Body'
+  );
+  assert.equal(
+    formatProductDisplayTitle(sonyBodyNoisy, 'en'),
+    'Sony Alpha A6700 Body'
+  );
+  assert.equal(
+    formatProductDisplayTitle(sonyBodyNoisy, 'cs'),
+    'Fotoaparát Sony Alpha A6700 Body'
+  );
+
+  const canonKitNoisy = {
+    name: 'Máy ảnh Canon EOS 90D Kit 18-135mm IS USM Trả góp 0%',
+    brand: 'Canon',
+    model: 'EOS 90D',
+    category_slug: 'cameras',
+  };
+  assert.equal(
+    formatProductDisplayTitle(canonKitNoisy, 'vi'),
+    'Máy ảnh Canon EOS 90D Kit 18-135mm IS USM'
+  );
+  assert.equal(
+    formatProductDisplayTitle(canonKitNoisy, 'en'),
+    'Canon EOS 90D Kit 18-135mm IS USM'
+  );
+  assert.equal(
+    formatProductDisplayTitle(canonKitNoisy, 'cs'),
+    'Fotoaparát Canon EOS 90D Kit 18-135mm IS USM'
+  );
+
+  const nikonLeadingBody = {
+    name: 'Body Nikon Z6 II',
+    brand: 'Nikon',
+    model: 'Z6 II',
+    category_slug: 'cameras',
+  };
+  assert.equal(
+    formatProductDisplayTitle(nikonLeadingBody, 'vi'),
+    'Máy ảnh Nikon Z6 II Body'
+  );
+  assert.equal(
+    formatProductDisplayTitle(nikonLeadingBody, 'en'),
+    'Nikon Z6 II Body'
+  );
+  assert.equal(
+    formatProductDisplayTitle(nikonLeadingBody, 'cs'),
+    'Fotoaparát Nikon Z6 II Body'
+  );
+
+  const nikonPlusLens = {
+    name: 'Máy ảnh Nikon Z6 + 24-70mm Chính hãng',
+    brand: 'Nikon',
+    model: 'Z6',
+    category_slug: 'cameras',
+  };
+  assert.equal(
+    formatProductDisplayTitle(nikonPlusLens, 'vi'),
+    'Máy ảnh Nikon Z6 Kit 24-70mm'
+  );
+  assert.equal(
+    formatProductDisplayTitle(nikonPlusLens, 'en'),
+    'Nikon Z6 Kit 24-70mm'
+  );
+  assert.equal(
+    formatProductDisplayTitle(nikonPlusLens, 'cs'),
+    'Fotoaparát Nikon Z6 Kit 24-70mm'
+  );
+
+  // Strict idempotency (same locale, no model, stripped specs, and cross-locale)
+  const computingImagingFixtures = [
+    macbookM4Bare,
+    macbookM4ProSpecs,
+    lenovoGamingNoisy,
+    asusZenbookNoisy,
+    dellDupBrandInch,
+    dellMonitorNoisy,
+    lgOledMonitorSpecs,
+    samsungSmartMonitor,
+    fractionalMonitor,
+    sonyBodyNoisy,
+    canonKitNoisy,
+    nikonLeadingBody,
+    nikonPlusLens,
+  ];
+  for (const fixture of computingImagingFixtures) {
+    const typed = fixture as {
+      brand?: string;
+      model?: string;
+      category_slug?: string;
+      specifications?: { category_slug?: string };
+    };
+    const catSlug = typed.category_slug ?? typed.specifications?.category_slug;
+    const expectedLocalized = buildLocalizedDisplayNames(fixture);
+    if (!expectedLocalized) {
+      throw new Error(`Expected buildLocalizedDisplayNames for ${catSlug}`);
+    }
+    const viTitle: string = expectedLocalized.vi;
+
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const first = formatProductDisplayTitle(fixture, locale);
+      assert.equal(
+        formatProductDisplayTitle({ ...fixture, name: first }, locale),
+        first,
+        `idempotent with model (${locale}): ${first}`
+      );
+      assert.equal(
+        formatProductDisplayTitle(
+          { ...fixture, model: '', name: first },
+          locale
+        ),
+        first,
+        `idempotent without model (${locale}): ${first}`
+      );
+      assert.equal(
+        formatProductDisplayTitle(
+          {
+            name: first,
+            brand: typed.brand,
+            model: typed.model,
+            category_slug: catSlug,
+          },
+          locale
+        ),
+        first,
+        `idempotent without specs (${locale}): ${first}`
+      );
+      // Cross-locale normalization from formatted vi title produces clean en/cs without Vietnamese prefix
+      assert.equal(
+        formatProductDisplayTitle(
+          {
+            name: viTitle,
+            brand: typed.brand,
+            model: typed.model,
+            category_slug: catSlug,
+          },
+          locale
+        ),
+        expectedLocalized[locale],
+        `cross-locale from vi -> ${locale}: ${viTitle}`
       );
     }
   }

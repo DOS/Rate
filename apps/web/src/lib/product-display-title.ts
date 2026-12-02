@@ -18,12 +18,24 @@ export const APPLIANCE_DISPLAY_CATEGORIES = new Set([
   'air-purifiers',
 ]);
 
+export const COMPUTING_IMAGING_DISPLAY_CATEGORIES = new Set([
+  'laptops',
+  'monitors',
+  'cameras',
+]);
+
 export type ApplianceDisplayCategory =
   | 'tvs'
   | 'air-conditioners'
   | 'refrigerators'
   | 'washing-machines'
   | 'air-purifiers';
+
+export type ComputingImagingDisplayCategory =
+  'laptops' | 'monitors' | 'cameras';
+
+export type DisplayTitleCategory =
+  ApplianceDisplayCategory | ComputingImagingDisplayCategory;
 
 export const STANDARD_TV_INCH_SIZES = new Set<number>([
   24, 32, 40, 42, 43, 48, 50, 55, 58, 60, 65, 70, 75, 77, 83, 85, 86, 98, 100,
@@ -95,18 +107,30 @@ const PRECEDED_NON_SIZE_WORDS = new Set([
 const LB = '(?<![A-Za-z0-9\\p{L}])';
 const RB = '(?![A-Za-z0-9\\p{L}])';
 
-const PROMO_PHRASE_PATTERNS: readonly RegExp[] = [
-  new RegExp(`${LB}ch[ií]nh\\s+h[aã]ng${RB}`, 'giu'),
+const RETAIL_PROMO_PHRASE_PATTERNS: readonly RegExp[] = [
+  new RegExp(`${LB}(?:h[aà]ng\\s+)?ch[ií]nh\\s+h[aã]ng${RB}`, 'giu'),
   new RegExp(`${LB}gi[aáả]m\\s+s[oố]c${RB}`, 'giu'),
   new RegExp(`${LB}gi[aá]\\s+s[oố]c${RB}`, 'giu'),
   new RegExp(`${LB}gi[aá]\\s+r[eẻ]${RB}`, 'giu'),
+  new RegExp(`${LB}gi[aá]\\s+t[oố]t${RB}`, 'giu'),
   new RegExp(`${LB}khuy[eế]n\\s+m[aã]i${RB}`, 'giu'),
   new RegExp(`${LB}tr[aả]\\s+g[oó]p\\s+0%`, 'giu'),
   new RegExp(`${LB}freeship${RB}`, 'giu'),
+  new RegExp(`${LB}nguy[eê]n\\s+seal${RB}`, 'giu'),
+  new RegExp(`${LB}full\\s*box${RB}`, 'giu'),
+  new RegExp(`${LB}(?:new|m[oớ]i)\\s+100%`, 'giu'),
+];
+
+const APPLIANCE_NOISE_PATTERNS: readonly RegExp[] = [
   new RegExp(`${LB}smart${RB}`, 'giu'),
   new RegExp(`${LB}android${RB}`, 'giu'),
   new RegExp(`${LB}google${RB}`, 'giu'),
   new RegExp(`${LB}ai${RB}`, 'giu'),
+];
+
+const PROMO_PHRASE_PATTERNS: readonly RegExp[] = [
+  ...RETAIL_PROMO_PHRASE_PATTERNS,
+  ...APPLIANCE_NOISE_PATTERNS,
 ];
 
 const CATEGORY_PREFIX_PATTERNS: readonly RegExp[] = [
@@ -128,6 +152,44 @@ const CATEGORY_PREFIX_PATTERNS: readonly RegExp[] = [
   new RegExp(`^may\\s+loc\\s+khong\\s+khi${RB}`, 'iu'),
   new RegExp(`^čistička\\s+vzduchu${RB}`, 'iu'),
   new RegExp(`^cisticka\\s+vzduchu${RB}`, 'iu'),
+];
+
+const LAPTOP_CATEGORY_PREFIX_PATTERNS: readonly RegExp[] = [
+  new RegExp(
+    `^(?:gaming\\s+)?(?:laptop|m[aá]y\\s+t[ií]nh\\s+x[aá]ch\\s+tay|notebook)(?:\\s+(?:gaming|v[aă]n\\s+ph[oò]ng|[đd][oồ]\\s+h[oọ]a|m[oỏ]ng\\s+nh[eẹ]))?${RB}`,
+    'iu'
+  ),
+];
+
+const LAPTOP_NOISE_PHRASE_PATTERNS: readonly RegExp[] = [
+  new RegExp(`${LB}m[aá]y\\s+t[ií]nh\\s+x[aá]ch\\s+tay${RB}`, 'giu'),
+  new RegExp(`${LB}laptop${RB}`, 'giu'),
+  new RegExp(`${LB}notebook${RB}`, 'giu'),
+];
+
+const MONITOR_CATEGORY_PREFIX_PATTERNS: readonly RegExp[] = [
+  new RegExp(
+    `^(?:gaming\\s+)?(?:m[aà]n\\s+h[iì]nh(?:\\s+(?:m[aá]y\\s+t[ií]nh|gaming|[đd][oồ]\\s+h[oọ]a|v[aă]n\\s+ph[oò]ng|cong))?|monitor(?:\\s+gaming)?)${RB}`,
+    'iu'
+  ),
+];
+
+const MONITOR_NOISE_PHRASE_PATTERNS: readonly RegExp[] = [
+  new RegExp(`${LB}m[aà]n\\s+h[iì]nh\\s+m[aá]y\\s+t[ií]nh${RB}`, 'giu'),
+  new RegExp(`${LB}m[aà]n\\s+h[iì]nh${RB}`, 'giu'),
+  new RegExp(`^monitor${RB}`, 'giu'),
+];
+
+const CAMERA_CATEGORY_PREFIX_PATTERNS: readonly RegExp[] = [
+  new RegExp(
+    `^(?:m[aá]y\\s+[aả]nh(?:\\s+(?:k[yỹ]\\s+thu[aậ]t\\s+s[oố]|kh[oô]ng\\s+g[uư][oơ]ng\\s+l[aậ]t|mirrorless|dslr|compact|du\\s+l[iị]ch))?|fotoapar[aá]t|digital\\s+camera|mirrorless\\s+camera)${RB}`,
+    'iu'
+  ),
+];
+
+const CAMERA_NOISE_PHRASE_PATTERNS: readonly RegExp[] = [
+  new RegExp(`${LB}m[aá]y\\s+[aả]nh${RB}`, 'giu'),
+  new RegExp(`${LB}fotoapar[aá]t${RB}`, 'giu'),
 ];
 
 const CATEGORY_WORD_PATTERNS: readonly RegExp[] = [
@@ -161,10 +223,21 @@ export function isApplianceDisplayCategory(
   return APPLIANCE_DISPLAY_CATEGORIES.has(normalizeCategorySlug(categorySlug));
 }
 
-export function resolveApplianceCategorySlug(
+export function isDisplayTitleCategory(
+  categorySlug: unknown
+): categorySlug is DisplayTitleCategory {
+  const clean = normalizeCategorySlug(categorySlug);
+  return (
+    APPLIANCE_DISPLAY_CATEGORIES.has(clean) ||
+    COMPUTING_IMAGING_DISPLAY_CATEGORIES.has(clean)
+  );
+}
+
+function resolveCategorySlugByPredicate<T extends string>(
   product: ProductDisplayTitleInput | null | undefined,
-  categorySlugOverride?: string | null
-): ApplianceDisplayCategory | null {
+  categorySlugOverride: string | null | undefined,
+  predicate: (slug: string) => slug is T
+): T | null {
   const candidates: unknown[] = [
     categorySlugOverride,
     product?.category_slug,
@@ -177,11 +250,33 @@ export function resolveApplianceCategorySlug(
   ];
   for (const candidate of candidates) {
     const clean = normalizeCategorySlug(candidate);
-    if (isApplianceDisplayCategory(clean)) {
+    if (predicate(clean)) {
       return clean;
     }
   }
   return null;
+}
+
+export function resolveApplianceCategorySlug(
+  product: ProductDisplayTitleInput | null | undefined,
+  categorySlugOverride?: string | null
+): ApplianceDisplayCategory | null {
+  return resolveCategorySlugByPredicate(
+    product,
+    categorySlugOverride,
+    isApplianceDisplayCategory
+  );
+}
+
+export function resolveDisplayTitleCategorySlug(
+  product: ProductDisplayTitleInput | null | undefined,
+  categorySlugOverride?: string | null
+): DisplayTitleCategory | null {
+  return resolveCategorySlugByPredicate(
+    product,
+    categorySlugOverride,
+    isDisplayTitleCategory
+  );
 }
 
 /**
@@ -349,12 +444,23 @@ export function resolveTvScreenSizeInch(
   );
 }
 
-function stripPromoWords(value: string): string {
+function stripPatternList(
+  value: string,
+  patterns: readonly RegExp[],
+  replacement = ' '
+): string {
   let out = value;
-  for (const re of PROMO_PHRASE_PATTERNS) {
-    out = out.replace(re, ' ');
+  for (const re of patterns) {
+    out = out.replace(re, replacement);
   }
   return out.replace(/\s+/g, ' ').trim();
+}
+
+function stripPromoWords(value: string, includeApplianceNoise = true): string {
+  const patterns = includeApplianceNoise
+    ? PROMO_PHRASE_PATTERNS
+    : RETAIL_PROMO_PHRASE_PATTERNS;
+  return stripPatternList(value, patterns, ' ');
 }
 
 function cleanSpecToken(raw: unknown): string {
@@ -395,7 +501,11 @@ function stripLeadingBrand(text: string, brand: string): string {
     `^${escapeRegExp(brand)}(?=$|[\\s\\-_/.,:])[\\s\\-_/.,:]*`,
     'iu'
   );
-  return text.replace(re, '').trim();
+  let out = text.trim();
+  while (re.test(out)) {
+    out = out.replace(re, '').trim();
+  }
+  return out;
 }
 
 function stripCategoryPhrases(text: string): string {
@@ -407,6 +517,77 @@ function stripCategoryPhrases(text: string): string {
     out = out.replace(re, ' ').trim();
   }
   return out.replace(/\s+/g, ' ').trim();
+}
+
+function cleanModelRemainder(text: string): string {
+  let out = text
+    .replace(/\(\s*[-\u2013\u2014|/,.\s]*\)/g, ' ')
+    .replace(/\(\s*[-\u2013\u2014|/,.\s]+/g, '(')
+    .replace(/[-\u2013\u2014|/,.\s]+\)/g, ')')
+    .replace(/\s*\/\s*\/\s*/g, ' / ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  out = out
+    .replace(/^[\s\-\u2013\u2014|/,.:;+]+|[\s\-\u2013\u2014|/,.:;+]+$/g, '')
+    .trim();
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+function cleanComputingImagingSegment(
+  raw: string,
+  brand: string,
+  knownSpecTokens: readonly string[],
+  prefixPatterns: readonly RegExp[],
+  noisePatterns: readonly RegExp[]
+): string {
+  if (!raw) return '';
+  let out = stripPromoWords(raw.normalize('NFC'), false);
+  out = stripPatternList(out, prefixPatterns, '');
+  out = stripPatternList(out, noisePatterns, ' ');
+  out = stripLeadingBrand(out, brand);
+  out = stripPatternList(out, prefixPatterns, '');
+  out = stripLeadingBrand(out, brand);
+  out = stripSpecTokensFromFallback(out, knownSpecTokens);
+  out = stripLeadingBrand(out, brand);
+  out = stripPatternList(out, prefixPatterns, '');
+  out = stripLeadingBrand(out, brand);
+  return cleanModelRemainder(out);
+}
+
+function resolveComputingImagingModelSegment(
+  product: ProductDisplayTitleInput,
+  brand: string,
+  knownSpecTokens: readonly string[],
+  prefixPatterns: readonly RegExp[],
+  noisePatterns: readonly RegExp[]
+): string {
+  const rawName = typeof product.name === 'string' ? product.name.trim() : '';
+  const rawModel =
+    typeof product.model === 'string' &&
+    !UNKNOWN_BRAND_RE.test(product.model.trim())
+      ? product.model.trim()
+      : '';
+
+  const nameRemainder = cleanComputingImagingSegment(
+    rawName,
+    brand,
+    knownSpecTokens,
+    prefixPatterns,
+    noisePatterns
+  );
+  const modelRemainder = cleanComputingImagingSegment(
+    rawModel,
+    brand,
+    knownSpecTokens,
+    prefixPatterns,
+    noisePatterns
+  );
+
+  if (!nameRemainder) return modelRemainder;
+  if (!modelRemainder) return nameRemainder;
+  if (hasTokenBoundary(nameRemainder, modelRemainder)) return nameRemainder;
+  if (hasTokenBoundary(modelRemainder, nameRemainder)) return modelRemainder;
+  return nameRemainder;
 }
 
 function resolveBrand(product: ProductDisplayTitleInput): string {
@@ -712,10 +893,16 @@ const WASHER_STYLE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   ],
 ];
 
-function cleanNameForDescriptors(product: ProductDisplayTitleInput): string {
+function cleanNameForDescriptors(
+  product: ProductDisplayTitleInput,
+  includeApplianceNoise = true
+): string {
   const raw = typeof product.name === 'string' ? product.name.trim() : '';
   if (!raw) return '';
-  return stripPromoWords(raw.normalize('NFC').replace(/\s+/g, ' ').trim());
+  return stripPromoWords(
+    raw.normalize('NFC').replace(/\s+/g, ' ').trim(),
+    includeApplianceNoise
+  );
 }
 
 function matchFirstRule<T>(
@@ -1168,11 +1355,456 @@ function formatAirPurifierTitle(
   return collapseWhitespace(parts.join(' '), locale).trim();
 }
 
+const VALID_LAPTOP_RAM_GB = new Set([
+  4, 8, 12, 16, 18, 24, 32, 36, 48, 64, 96, 128,
+]);
+
+const MONITOR_PANEL_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])qd[\s-]*oled(?![\p{L}\d])/iu, 'QD-OLED'],
+  [/(?<![\p{L}\d])woled(?![\p{L}\d])/iu, 'WOLED'],
+  [/(?<![\p{L}\d])oled(?![\p{L}\d])/iu, 'OLED'],
+  [/(?<![\p{L}\d])(?:qd[\s-]*)?mini[\s-]*led(?![\p{L}\d])/iu, 'Mini LED'],
+  [/(?<![\p{L}\d])nano[\s-]*ips(?![\p{L}\d])/iu, 'Nano IPS'],
+  [/(?<![\p{L}\d])fast[\s-]*ips(?![\p{L}\d])/iu, 'Fast IPS'],
+  [/(?<![\p{L}\d])ips(?![\p{L}\d])/iu, 'IPS'],
+  [/(?<![\p{L}\d])fast[\s-]*va(?![\p{L}\d])/iu, 'Fast VA'],
+  [/(?<![\p{L}\d])va(?![\p{L}\d])/iu, 'VA'],
+  [/(?<![\p{L}\d])tn(?![\p{L}\d])/iu, 'TN'],
+];
+
+const MONITOR_RESOLUTION_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])(?:5k|5120\s*[x×]\s*(?:2880|2160))(?![\p{L}\d])/iu, '5K'],
+  [
+    /(?<![\p{L}\d])(?:4k|ultra[\s-]*hd|uhd|3840\s*[x×]\s*2160|2160p)(?![\p{L}\d])/iu,
+    '4K',
+  ],
+  [/(?<![\p{L}\d])(?:uwqhd|3440\s*[x×]\s*1440)(?![\p{L}\d])/iu, 'UWQHD'],
+  [/(?<![\p{L}\d])(?:wqhd|qhd|2560\s*[x×]\s*1440|1440p)(?![\p{L}\d])/iu, 'QHD'],
+  [/(?<![\p{L}\d])2k(?![\p{L}\d])/iu, '2K'],
+  [
+    /(?<![\p{L}\d])(?:full[\s-]*hd|fhd|1920\s*[x×]\s*1080|1080p)(?![\p{L}\d])/iu,
+    'Full HD',
+  ],
+  [
+    /(?<![\p{L}\d])(?:hd|1366\s*[x×]\s*768|1280\s*[x×]\s*720|720p)(?![\p{L}\d])/iu,
+    'HD',
+  ],
+];
+
+const MONITOR_RESOLUTION_SYNONYMS: Record<string, readonly string[]> = {
+  '5K': ['5K', '5120x2880', '5120 x 2880', '5120x2160', '5120 x 2160'],
+  '4K': ['4K', 'UHD', 'Ultra HD', '3840x2160', '3840 x 2160', '2160p'],
+  UWQHD: ['UWQHD', '3440x1440', '3440 x 1440'],
+  QHD: ['QHD', 'WQHD', '2K', '2560x1440', '2560 x 1440', '1440p'],
+  '2K': ['2K', 'QHD', '1440p'],
+  'Full HD': ['Full HD', 'FHD', '1920x1080', '1920 x 1080', '1080p'],
+  HD: ['HD', '720p'],
+};
+
+const MONITOR_PANEL_SYNONYMS: Record<string, readonly string[]> = {
+  'QD-OLED': ['QD-OLED', 'OLED'],
+  WOLED: ['WOLED', 'OLED'],
+  'Nano IPS': ['Nano IPS', 'IPS'],
+  'Fast IPS': ['Fast IPS', 'IPS'],
+  'Fast VA': ['Fast VA', 'VA'],
+};
+
+function parseStorageToGb(rawToken: string): number | null {
+  const match = /^(\d{1,4})\s*(gb?|tb?)$/i.exec(rawToken.trim());
+  if (!match) return null;
+  const num = Number.parseInt(match[1] ?? '', 10);
+  const unit = (match[2] ?? '').toLowerCase();
+  if (!Number.isFinite(num) || num <= 0) return null;
+  if (unit.startsWith('t')) return num * 1024;
+  return num >= 64 ? num : null;
+}
+
+function formatStorageToken(storageGb: number): string {
+  const rounded = Math.round(storageGb);
+  if (rounded >= 1024 && rounded % 1024 === 0) {
+    return `${rounded / 1024}TB`;
+  }
+  return `${rounded}GB`;
+}
+
+function buildInchSizeVariants(sizeInch: number): string[] {
+  const dot = formatPlainNumber(sizeInch, 'en');
+  const comma = formatPlainNumber(sizeInch, 'cs');
+  const raw = String(sizeInch);
+  const nums = Array.from(new Set([dot, comma, raw]));
+  const variants: string[] = [];
+  for (const n of nums) {
+    variants.push(
+      `${n} inch`,
+      `${n} inches`,
+      `${n} in`,
+      `${n}-inch`,
+      `${n}inch`,
+      `${n}"`
+    );
+  }
+  return variants;
+}
+
+function normalizeMonitorResolution(raw: unknown): string {
+  const clean = cleanSpecToken(raw);
+  if (!clean) return '';
+  const matched = matchFirstRule(clean, MONITOR_RESOLUTION_RULES);
+  return matched?.value ?? clean;
+}
+
+function formatLaptopTitle(
+  product: ProductDisplayTitleInput,
+  locale: FormatLocale,
+  brand: string,
+  custom: CustomFields
+): string {
+  const cleanName = cleanNameForDescriptors(product, false);
+  const hardware =
+    isPlainRecord(product.specifications) &&
+    isPlainRecord(product.specifications.hardware)
+      ? product.specifications.hardware
+      : undefined;
+
+  const explicitRam = toPositiveFinite(custom.ram_gb ?? hardware?.ram_gb);
+  const explicitStorage = toPositiveFinite(
+    custom.storage_gb ?? hardware?.storage_gb
+  );
+
+  const pairMatch =
+    /(?<![\p{L}\d])(?:ram\s*)?(\d{1,3})\s*g(?:b)?(?:\s*ram)?\s*(?:\/|-|\||\s)\s*(?:ssd\s*)?(\d{3,4}\s*g(?:b)?|\d{1,2}\s*t(?:b)?)(?:\s*ssd)?(?![\p{L}\d])/iu.exec(
+      cleanName
+    );
+  const pairRam = pairMatch ? Number.parseInt(pairMatch[1] ?? '', 10) : null;
+  const pairStorage = pairMatch ? parseStorageToGb(pairMatch[2] ?? '') : null;
+  const hasValidPair =
+    pairRam !== null &&
+    VALID_LAPTOP_RAM_GB.has(pairRam) &&
+    pairStorage !== null;
+
+  let ramFallback: MatchedRule<number> | null = null;
+  if (!hasValidPair) {
+    const ramRe =
+      /(?<![\p{L}\d])(?:ram\s+)?(4|8|12|16|18|24|32|36|48|64|96|128)\s*g(?:b)?(?:\s+ram)?(?![\p{L}\d])/giu;
+    let m: RegExpExecArray | null;
+    while ((m = ramRe.exec(cleanName)) !== null) {
+      const before = cleanName.slice(0, m.index);
+      if (/(?:rtx|gtx|rx|arc|radeon|geforce|vram)\s*[\w-]*\s*$/i.test(before)) {
+        continue;
+      }
+      const parsed = Number.parseInt(m[1] ?? '', 10);
+      if (VALID_LAPTOP_RAM_GB.has(parsed)) {
+        ramFallback = { value: parsed, matchedText: m[0] };
+        break;
+      }
+    }
+  }
+
+  let storageFallback: MatchedRule<number> | null = null;
+  if (!hasValidPair) {
+    const storageRe =
+      /(?<![\p{L}\d])(?:ssd\s+)?((?:128|256|512)\s*g(?:b)?|[1248]\s*t(?:b)?)(?:\s+ssd)?(?![\p{L}\d])/iu;
+    const m = storageRe.exec(cleanName);
+    if (m && m[1]) {
+      const parsed = parseStorageToGb(m[1]);
+      if (parsed !== null) {
+        storageFallback = { value: parsed, matchedText: m[0] };
+      }
+    }
+  }
+
+  const ramGb =
+    explicitRam ?? (hasValidPair ? pairRam : (ramFallback?.value ?? null));
+  const storageGb =
+    explicitStorage ??
+    (hasValidPair ? pairStorage : (storageFallback?.value ?? null));
+
+  let memoryToken = '';
+  if (ramGb !== null && storageGb !== null) {
+    memoryToken = `${Math.round(ramGb)}GB/${formatStorageToken(storageGb)}`;
+  } else if (storageGb !== null) {
+    memoryToken = formatStorageToken(storageGb);
+  } else if (ramGb !== null && (explicitRam !== null || ramFallback !== null)) {
+    memoryToken = `${Math.round(ramGb)}GB`;
+  }
+
+  const explicitSizeMatch = extractNumberMeasure(
+    cleanName,
+    /(?<![\p{L}\d])(\d{2}(?:[.,]\d)?)\s*(?:-?\s*(?:inch|inches|in)|")(?![\p{L}\d])/iu,
+    11,
+    18.5
+  );
+  const sizeToken = explicitSizeMatch
+    ? locale === 'vi'
+      ? `${formatPlainNumber(explicitSizeMatch.value, locale)} inch`
+      : `${formatPlainNumber(explicitSizeMatch.value, locale)}"`
+    : '';
+
+  const rawChipset =
+    typeof (hardware?.chipset ?? hardware?.cpu) === 'string'
+      ? String(hardware?.chipset ?? hardware?.cpu).trim()
+      : '';
+  const chipToken =
+    rawChipset && !UNKNOWN_BRAND_RE.test(rawChipset)
+      ? stripLeadingBrand(rawChipset, brand) || rawChipset
+      : '';
+
+  const rawGpu = typeof hardware?.gpu === 'string' ? hardware.gpu.trim() : '';
+  const gpuToken =
+    rawGpu && !UNKNOWN_BRAND_RE.test(rawGpu)
+      ? stripLeadingBrand(rawGpu, brand) || rawGpu
+      : '';
+
+  const knownTokens = [
+    hasValidPair ? (pairMatch?.[0] ?? '') : '',
+    ramFallback?.matchedText ?? '',
+    storageFallback?.matchedText ?? '',
+    explicitSizeMatch?.matchedText ?? '',
+    ...(explicitSizeMatch
+      ? buildInchSizeVariants(explicitSizeMatch.value)
+      : []),
+    ...(ramGb !== null && storageGb !== null
+      ? [
+          `${Math.round(ramGb)}GB/${formatStorageToken(storageGb)}`,
+          `${Math.round(ramGb)}GB / ${formatStorageToken(storageGb)}`,
+          `${Math.round(ramGb)}GB-${formatStorageToken(storageGb)}`,
+          `${Math.round(ramGb)}GB ${formatStorageToken(storageGb)}`,
+        ]
+      : []),
+  ].filter(Boolean);
+
+  const model = resolveComputingImagingModelSegment(
+    product,
+    brand,
+    knownTokens,
+    LAPTOP_CATEGORY_PREFIX_PATTERNS,
+    LAPTOP_NOISE_PHRASE_PATTERNS
+  );
+
+  const parts: string[] = [];
+  if (locale === 'vi') {
+    parts.push('Laptop');
+  } else if (locale === 'cs') {
+    parts.push('Notebook');
+  }
+  if (brand) parts.push(brand);
+  if (model && model.toLowerCase() !== brand.toLowerCase()) {
+    parts.push(model);
+  }
+  if (
+    chipToken &&
+    !hasTokenBoundary(model, chipToken) &&
+    !hasTokenBoundary(model, rawChipset)
+  ) {
+    parts.push(chipToken);
+  }
+  if (
+    gpuToken &&
+    !hasTokenBoundary(model, gpuToken) &&
+    !hasTokenBoundary(model, rawGpu)
+  ) {
+    parts.push(gpuToken);
+  }
+  if (sizeToken) {
+    const sizeNum = formatPlainNumber(explicitSizeMatch!.value, locale);
+    if (!hasMeasureToken(model, sizeNum, 'inch|inches|in|"')) {
+      parts.push(sizeToken);
+    }
+  }
+  if (memoryToken) {
+    pushIfMissing(parts, memoryToken, model);
+  }
+  return collapseWhitespace(parts.join(' '), locale).trim();
+}
+
+function formatMonitorTitle(
+  product: ProductDisplayTitleInput,
+  locale: FormatLocale,
+  brand: string,
+  custom: CustomFields
+): string {
+  const cleanName = cleanNameForDescriptors(product, false);
+  const display =
+    isPlainRecord(product.specifications) &&
+    isPlainRecord(product.specifications.display)
+      ? product.specifications.display
+      : undefined;
+
+  let explicitSize: number | null = null;
+  for (const raw of [
+    custom.size_inch,
+    custom.screen_size_inch,
+    product.screen_size_inch,
+    display?.size_inch,
+  ]) {
+    const parsed = toPositiveFinite(raw);
+    if (parsed !== null && parsed >= 13 && parsed <= 65) {
+      explicitSize = parsed;
+      break;
+    }
+  }
+  const sizeFallback = extractNumberMeasure(
+    cleanName,
+    /(?<![\p{L}\d])(\d{2}(?:[.,]\d)?)\s*(?:-?\s*(?:inch|inches|in)|")(?![\p{L}\d])/iu,
+    13,
+    65
+  );
+  const sizeInch = explicitSize ?? sizeFallback?.value ?? null;
+  const sizeNum = sizeInch !== null ? formatPlainNumber(sizeInch, locale) : '';
+  const sizeToken = sizeNum
+    ? locale === 'vi'
+      ? `${sizeNum} inch`
+      : `${sizeNum}"`
+    : '';
+
+  const explicitPanelRaw = cleanSpecToken(
+    custom.panel_type ?? display?.panel_type ?? display?.type
+  );
+  const explicitPanelMatched = explicitPanelRaw
+    ? (matchFirstRule(explicitPanelRaw, MONITOR_PANEL_RULES)?.value ??
+      explicitPanelRaw)
+    : '';
+  const panelNameMatch = matchFirstRule(cleanName, MONITOR_PANEL_RULES);
+  const panelType = explicitPanelMatched || panelNameMatch?.value || '';
+
+  const explicitResolution = normalizeMonitorResolution(
+    custom.resolution ?? display?.resolution
+  );
+  const resolutionNameMatch = matchFirstRule(
+    cleanName,
+    MONITOR_RESOLUTION_RULES
+  );
+  const resolution = explicitResolution || resolutionNameMatch?.value || '';
+
+  const explicitHz = toPositiveFinite(
+    custom.refresh_rate_hz ?? display?.refresh_rate_hz
+  );
+  const hzFallback = extractNumberMeasure(
+    cleanName,
+    /(?<![\p{L}\d])(\d{2,3})\s*hz(?![\p{L}\d])/iu,
+    50,
+    600
+  );
+  const hzVal =
+    explicitHz !== null && explicitHz >= 50 && explicitHz <= 600
+      ? Math.round(explicitHz)
+      : hzFallback !== null
+        ? Math.round(hzFallback.value)
+        : null;
+  const hzToken = hzVal !== null ? `${hzVal}Hz` : '';
+
+  const knownTokens = [
+    sizeFallback?.matchedText ?? '',
+    ...(sizeInch !== null ? buildInchSizeVariants(sizeInch) : []),
+    panelType,
+    panelNameMatch?.value ?? '',
+    panelNameMatch?.matchedText ?? '',
+    ...(MONITOR_PANEL_SYNONYMS[panelType] ?? []),
+    ...(panelNameMatch
+      ? (MONITOR_PANEL_SYNONYMS[panelNameMatch.value] ?? [])
+      : []),
+    resolution,
+    resolutionNameMatch?.value ?? '',
+    resolutionNameMatch?.matchedText ?? '',
+    ...(MONITOR_RESOLUTION_SYNONYMS[resolution] ?? []),
+    hzToken,
+    hzFallback?.matchedText ?? '',
+    ...(hzVal !== null ? [`${hzVal} Hz`, `${hzVal}Hz`] : []),
+  ].filter(Boolean);
+
+  const model = resolveComputingImagingModelSegment(
+    product,
+    brand,
+    knownTokens,
+    MONITOR_CATEGORY_PREFIX_PATTERNS,
+    MONITOR_NOISE_PHRASE_PATTERNS
+  );
+
+  const parts: string[] = [];
+  if (locale === 'vi') {
+    parts.push('Màn hình');
+  } else if (locale === 'cs') {
+    parts.push('Monitor');
+  }
+  if (brand) parts.push(brand);
+  if (model && model.toLowerCase() !== brand.toLowerCase()) {
+    parts.push(model);
+  }
+  if (sizeToken && !hasMeasureToken(model, sizeNum, 'inch|inches|in|"')) {
+    parts.push(sizeToken);
+  }
+  if (resolution) pushIfMissing(parts, resolution, model);
+  if (panelType) pushIfMissing(parts, panelType, model);
+  if (hzToken && !hasMeasureToken(model, String(hzVal), 'hz')) {
+    parts.push(hzToken);
+  }
+  return collapseWhitespace(parts.join(' '), locale).trim();
+}
+
+const CAMERA_KIT_RE =
+  /(?<![\p{L}\d])(?:kit(?:\s+lens)?|(?:\+|k[eè]m(?:\s+(?:[oố]ng\s+k[ií]nh|lens))?))\s+((?:[A-Za-z0-9./-]{1,10}\s+){0,2}\d{1,3}(?:[.,]\d+)?(?:\s*-\s*\d{1,3}(?:[.,]\d+)?)?\s*mm(?:\s+(?:f\/?\d+(?:[.,]\d+)?(?:-\d+(?:[.,]\d+)?)?|IS|USM|STM|OSS|VR|PZ|OIS|WR|LM|ED|Macro|APO|DG|DN|DC|VC|Di|HSM|II|III))*)(?![\p{L}\d])/iu;
+
+const CAMERA_BODY_RE =
+  /(?<![\p{L}\d])(?:body(?:\s+only)?|th[aâ]n\s+m[aá]y)(?![\p{L}\d])/iu;
+
+function formatCameraTitle(
+  product: ProductDisplayTitleInput,
+  locale: FormatLocale,
+  brand: string
+): string {
+  const cleanName = cleanNameForDescriptors(product, false);
+  const kitMatch = CAMERA_KIT_RE.exec(cleanName);
+  const bodyMatch = !kitMatch ? CAMERA_BODY_RE.exec(cleanName) : null;
+
+  let variantToken = '';
+  if (kitMatch && kitMatch[1]) {
+    const lensPart = kitMatch[1]
+      .replace(/\s*mm\b/gi, 'mm')
+      .replace(/\s+/g, ' ')
+      .trim();
+    variantToken = `Kit ${lensPart}`;
+  } else if (bodyMatch) {
+    variantToken = 'Body';
+  }
+
+  const knownTokens = [
+    kitMatch?.[0] ?? '',
+    bodyMatch?.[0] ?? '',
+    variantToken,
+    'Body Only',
+    'Body',
+    'Thân máy',
+  ].filter(Boolean);
+
+  const model = resolveComputingImagingModelSegment(
+    product,
+    brand,
+    knownTokens,
+    CAMERA_CATEGORY_PREFIX_PATTERNS,
+    CAMERA_NOISE_PHRASE_PATTERNS
+  );
+
+  const parts: string[] = [];
+  if (locale === 'vi') {
+    parts.push('Máy ảnh');
+  } else if (locale === 'cs') {
+    parts.push('Fotoaparát');
+  }
+  if (brand) parts.push(brand);
+  if (model && model.toLowerCase() !== brand.toLowerCase()) {
+    parts.push(model);
+  }
+  if (variantToken) {
+    pushIfMissing(parts, variantToken, model);
+  }
+  return collapseWhitespace(parts.join(' '), locale).trim();
+}
+
 /**
  * Formats a localized display title for appliance categories (`tvs`,
  * `air-conditioners`, `refrigerators`, `washing-machines`, `air-purifiers`)
- * across `vi`, `en`, and `cs`. Non-appliance categories return `product.name`
- * unchanged.
+ * and computing/imaging categories (`laptops`, `monitors`, `cameras`) across
+ * `vi`, `en`, and `cs`. Unsupported categories return `product.name` unchanged.
  */
 export function formatProductDisplayTitle(
   product: ProductDisplayTitleInput | null | undefined,
@@ -1182,7 +1814,7 @@ export function formatProductDisplayTitle(
   const rawName = typeof product?.name === 'string' ? product.name : '';
   if (!product || typeof product !== 'object') return rawName;
 
-  const categorySlug = resolveApplianceCategorySlug(
+  const categorySlug = resolveDisplayTitleCategorySlug(
     product,
     options?.categorySlug
   );
@@ -1209,13 +1841,22 @@ export function formatProductDisplayTitle(
     case 'air-purifiers':
       formatted = formatAirPurifierTitle(product, loc, brand, custom);
       break;
+    case 'laptops':
+      formatted = formatLaptopTitle(product, loc, brand, custom);
+      break;
+    case 'monitors':
+      formatted = formatMonitorTitle(product, loc, brand, custom);
+      break;
+    case 'cameras':
+      formatted = formatCameraTitle(product, loc, brand);
+      break;
   }
   return formatted || rawName;
 }
 
 /**
  * Returns a copy of `product` whose `name` is formatted for `locale` when it
- * belongs to an appliance category, preserving `slug` and `model_key`.
+ * belongs to a supported display category, preserving `slug` and `model_key`.
  */
 export function withFormattedDisplayName<T extends ProductDisplayTitleInput>(
   product: T,
@@ -1228,15 +1869,15 @@ export function withFormattedDisplayName<T extends ProductDisplayTitleInput>(
 }
 
 /**
- * Builds `{ vi, en, cs }` localized display names for appliance rows, or
- * `undefined` when the category is not an appliance (so non-appliance payloads
- * stay unchanged).
+ * Builds `{ vi, en, cs }` localized display names for supported display
+ * categories, or `undefined` when the category is unsupported (so other
+ * payloads stay unchanged).
  */
 export function buildLocalizedDisplayNames(
   product: ProductDisplayTitleInput,
   options?: FormatProductDisplayTitleOptions
 ): LocalizedDisplayNames | undefined {
-  const categorySlug = resolveApplianceCategorySlug(
+  const categorySlug = resolveDisplayTitleCategorySlug(
     product,
     options?.categorySlug
   );
