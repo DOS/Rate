@@ -24,22 +24,18 @@ import {
 } from './place-details';
 import { getRateClient, RateDataUnavailableError } from './rate-api';
 import { firstImageUrl } from './rate-domain-core';
+import {
+  CHAIN_BRANCH_SORT_OPTIONS,
+  DEFAULT_CHAIN_BRANCH_PAGE_SIZE,
+  sanitizeChainBranchSort,
+} from './chain-branches-url';
+
+export { CHAIN_BRANCH_SORT_OPTIONS, sanitizeChainBranchSort };
 
 const log = createLogger('lib.chain-branches');
 
-export const DEFAULT_CHAIN_BRANCHES_LIMIT = 24;
+export const DEFAULT_CHAIN_BRANCHES_LIMIT = DEFAULT_CHAIN_BRANCH_PAGE_SIZE;
 export const MAX_CHAIN_BRANCHES_LIMIT = 100;
-
-export const CHAIN_BRANCH_SORT_OPTIONS: readonly ChainBranchSortOption[] = [
-  'rating_desc',
-  'reviews_desc',
-  'expert_desc',
-  'name_asc',
-];
-
-const VALID_CHAIN_BRANCH_SORT_SET: ReadonlySet<string> = new Set(
-  CHAIN_BRANCH_SORT_OPTIONS
-);
 
 export const EMPTY_CHAIN_BRANCHES_PAYLOAD: ChainBranchesPayload = Object.freeze(
   {
@@ -144,17 +140,6 @@ function clampBranchLimit(raw: unknown): number {
   const n = parseNonNegativeInt(raw, DEFAULT_CHAIN_BRANCHES_LIMIT);
   if (n <= 0) return DEFAULT_CHAIN_BRANCHES_LIMIT;
   return Math.min(MAX_CHAIN_BRANCHES_LIMIT, n);
-}
-
-export function sanitizeChainBranchSort(raw: unknown): ChainBranchSortOption {
-  if (typeof raw !== 'string') return 'rating_desc';
-  const cleaned = raw
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .toLowerCase();
-  return VALID_CHAIN_BRANCH_SORT_SET.has(cleaned)
-    ? (cleaned as ChainBranchSortOption)
-    : 'rating_desc';
 }
 
 function normalizeProvinceFacets(raw: unknown): LocationProvinceFacet[] {

@@ -1864,6 +1864,7 @@
     "chainBranchesShowing": "Showing {from}-{to} of {total} branches",
     "chainBranchesEmpty": "No branches match the selected location.",
     "chainBranchesResetLocation": "Show all branches",
+    "chainBranchesClearFilters": "Clear filters",
     "chainBranchesPrev": "Previous",
     "chainBranchesNext": "Next",
     "chainBranchesPageInfo": "Page {page} of {totalPages}",
