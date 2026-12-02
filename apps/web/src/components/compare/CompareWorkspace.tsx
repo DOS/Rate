@@ -3121,8 +3121,16 @@ export default function CompareWorkspace({
             ? previousReplaceIndex
             : nextProductCount - 1;
         requestAnimationFrame(() => {
-          const triggers = document.querySelectorAll<HTMLElement>(
-            '[data-compare-slot-trigger="replace"]'
+          // A phone shows the card controls and hides the header ones (and the
+          // reverse on desktop), so index among the visible triggers only.
+          const triggers = Array.from(
+            document.querySelectorAll<HTMLElement>(
+              '[data-compare-slot-trigger="replace"]'
+            )
+          ).filter(
+            (el) =>
+              el.getClientRects().length > 0 &&
+              window.getComputedStyle(el).visibility !== 'hidden'
           );
           triggers[targetIdx]?.focus();
         });
@@ -4587,6 +4595,139 @@ export default function CompareWorkspace({
         </Card>
       ) : (
         <Card className="rate-card p-md-4 overflow-hidden p-3">
+          {/* Phone card header (DOS/Rate#2337): the table header is clipped
+              below 992px, so the Replace, Remove and Add controls get their
+              own compact cards here. Desktop keeps the table header. */}
+          <ul
+            className="d-lg-none list-unstyled d-grid mb-3 gap-2 p-0"
+            data-testid="compare-phone-cards"
+            aria-label={t('phoneCardsLabel')}
+          >
+            {products.map((p, idx) => {
+              const cardReplaceA11y = resolveCompareReplaceButtonA11y(t, {
+                productName: p.name,
+                isReplacing: activeReplaceIndex === idx,
+              });
+              const cardReviewCount =
+                p.authentic_review_count || p.total_reviews || 0;
+              return (
+                <li
+                  key={p.id}
+                  data-testid="compare-phone-card"
+                  className="rounded-3 d-flex flex-column gap-2 border bg-white p-2"
+                >
+                  <div className="d-flex align-items-center gap-2">
+                    <div
+                      className="rounded-3 d-flex align-items-center justify-content-center flex-shrink-0 border bg-white p-1"
+                      style={{ height: '64px', width: '64px' }}
+                    >
+                      <ProductImage
+                        src={resolveProductImageUrl(p.slug, productImageUrl(p))}
+                        alt=""
+                        style={{
+                          maxHeight: '56px',
+                          maxWidth: '56px',
+                          objectFit: 'contain',
+                        }}
+                        fallback={
+                          <ImagePlaceholder
+                            category={getMasterProductCategorySlug(p)}
+                          />
+                        }
+                      />
+                    </div>
+                    <div className="flex-grow-1 min-w-0">
+                      <Link
+                        href={getMasterProductHref({
+                          ...p,
+                          slug:
+                            lookupCompareOwnSlug(versusSlugMap, p.slug) ||
+                            catalogRowSlug(p as ItemCatalogRow),
+                          metadata: {
+                            ...(p.metadata &&
+                            typeof p.metadata === 'object' &&
+                            !Array.isArray(p.metadata)
+                              ? p.metadata
+                              : {}),
+                            category_slug: getMasterProductCategorySlug(p),
+                          },
+                        })}
+                        className="fw-bold text-dark text-decoration-none text-break d-block"
+                      >
+                        {p.name}
+                      </Link>
+                      <div className="mt-1">
+                        <StarRating
+                          value={getEffectiveRating(p)}
+                          count={cardReviewCount}
+                          size="sm"
+                          emptyLabel={t('unratedShort')}
+                        />
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveProduct(p.slug)}
+                      className="rate-remove-target btn btn-sm border-0 d-inline-flex align-items-center justify-content-center flex-shrink-0 p-0"
+                      title={t('removeDeviceTitle')}
+                      aria-label={t('removeDeviceAria', { name: p.name })}
+                    >
+                      <span
+                        className="rate-remove-dot rounded-circle d-inline-flex align-items-center justify-content-center"
+                        aria-hidden="true"
+                      >
+                        ×
+                      </span>
+                    </button>
+                  </div>
+                  <Button
+                    type="button"
+                    variant={
+                      cardReplaceA11y.ariaPressed ? 'secondary' : 'outline'
+                    }
+                    size="sm"
+                    wrap
+                    data-compare-slot-trigger="replace"
+                    aria-pressed={cardReplaceA11y.ariaPressed}
+                    aria-label={cardReplaceA11y.ariaLabel}
+                    style={{ minHeight: '44px' }}
+                    onClick={() => handleStartReplace(idx)}
+                    title={t('replaceDeviceTitle', {
+                      unit: activeCategoryMeta.unitLabel,
+                    })}
+                  >
+                    {cardReplaceA11y.visibleLabel}
+                  </Button>
+                </li>
+              );
+            })}
+            {products.length < MAX_COMPARE_ITEMS && (
+              <li data-testid="compare-phone-add-card">
+                <Button
+                  type="button"
+                  variant="outline"
+                  wrap
+                  className="w-100"
+                  data-compare-slot-trigger="add"
+                  style={{ minHeight: '44px' }}
+                  onClick={() => {
+                    clearReplaceMode();
+                    setDropdownOpen(true);
+                    searchInputRef.current?.focus();
+                  }}
+                  title={resolveCompareAddSlotAriaLabel(
+                    t,
+                    activeCategoryMeta.unitLabel
+                  )}
+                >
+                  <span aria-hidden="true">+ </span>
+                  {t('addCategorySlotTitle', {
+                    category: activeCategoryMeta.label,
+                  })}
+                </Button>
+              </li>
+            )}
+          </ul>
           <div className="table-responsive">
             <table className="table-bordered mb-0 table text-center align-middle">
               {/* Product Column Headers */}
@@ -4650,8 +4791,11 @@ export default function CompareWorkspace({
                         style={{ minWidth: '240px' }}
                         className="position-relative bg-white p-3 align-top"
                       >
-                        {/* Top action buttons: Replace & Remove */}
-                        <div className="d-flex justify-content-between align-items-center mb-2">
+                        {/* Top action buttons: Replace & Remove. On phones the
+                            header is clipped; the card strip above the table
+                            carries these controls and this row is hidden there
+                            (DOS/Rate#2337). */}
+                        <div className="rate-compare-head-actions d-flex justify-content-between align-items-center mb-2">
                           <Button
                             type="button"
                             variant={
@@ -4859,7 +5003,7 @@ export default function CompareWorkspace({
                             setDropdownOpen(true);
                             searchInputRef.current?.focus();
                           }}
-                          className="mb-2"
+                          className="rate-compare-head-actions mb-2"
                           style={{
                             width: '52px',
                             height: '52px',
