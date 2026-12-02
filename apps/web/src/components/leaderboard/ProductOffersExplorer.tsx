@@ -1119,7 +1119,7 @@ export default function ProductOffersExplorer({
                             {offer.merchant.id ? (
                               <Link
                                 href={`/merchants/${offer.merchant.id}`}
-                                className="text-dark text-decoration-none"
+                                className="text-dark text-decoration-none rate-tap-link"
                               >
                                 <ContentText
                                   text={offer.merchant.name}
