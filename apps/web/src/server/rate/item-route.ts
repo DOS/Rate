@@ -3,6 +3,7 @@ import { cache } from 'react';
 import {
   ItemModelUnavailableError,
   RateDataUnavailableError,
+  getItemByPreviousSlug as _getItemByPreviousSlug,
   getItemBySlug as _getItemBySlug,
   getItemVariants as _getItemVariants,
   getRateClient,
@@ -17,7 +18,11 @@ import {
   productCacheTag,
   withRateDataCache,
 } from './cache-tags';
-import { planItemRoute, type ItemRoutePlan } from './item-model';
+import {
+  planItemRoute,
+  planMovedItemRoute,
+  type ItemRoutePlan,
+} from './item-model';
 
 const log = createLogger('server.item-route');
 
@@ -28,6 +33,19 @@ const _getCachedCatalogSlug = cache((slug: string) =>
     revalidate: 300,
     tags: [RATE_CACHE_TAGS.PRODUCTS, productCacheTag(slug)],
   })(slug)
+);
+
+// An Item's old slug after a re-key (DOS/Rate#2279). Tagged with the old slug
+// like the reads above, so revalidating it clears a cached miss or redirect.
+const _getCachedItemByPreviousSlug = cache((slug: string) =>
+  withRateDataCache(
+    _getItemByPreviousSlug,
+    ['rate-item-by-previous-slug', slug],
+    {
+      revalidate: 300,
+      tags: [RATE_CACHE_TAGS.PRODUCTS, productCacheTag(slug)],
+    }
+  )(slug)
 );
 
 const _getCachedItemVariants = cache((itemId: string, itemSlug: string) =>
@@ -135,6 +153,19 @@ export async function resolveItemRoute(input: {
 }): Promise<ItemRoutePlan | null> {
   try {
     const resolution = await _getCachedCatalogSlug(input.slug);
+    if (!resolution) {
+      // No row carries this slug: it may be an Item's slug from before a
+      // re-key, which `metadata.previous_slugs` keeps (DOS/Rate#2279).
+      const moved = await _getCachedItemByPreviousSlug(input.slug);
+      if (moved) {
+        return planMovedItemRoute({
+          item: moved,
+          requestedSlug: input.slug,
+          categoryBasePath: input.categoryBasePath,
+          itemCategoryPath: await itemCategoryPath(moved),
+        });
+      }
+    }
     // Variants are read only for a URL that renders: an Item URL, or a
     // single-variant Item sharing its variant's slug.
     const renders =

@@ -62,6 +62,13 @@ SELECT rate.refresh_item_stats(id) FROM rate.items WHERE item_key LIKE 'e2e:%';
 -- would still find it).
 UPDATE rate.items SET status = 'draft' WHERE item_key = 'e2e:item-draft';
 
+-- A re-key changed these Items' slugs; metadata.previous_slugs keeps the old URL
+-- (DOS/Rate#2279). The unpublished Item's old slug must stay a 404.
+UPDATE rate.items SET metadata = metadata || '{"previous_slugs": ["e2e-item-phone-old"]}'::jsonb
+WHERE item_key = 'e2e:item-phone';
+UPDATE rate.items SET metadata = metadata || '{"previous_slugs": ["e2e-item-draft-old"]}'::jsonb
+WHERE item_key = 'e2e:item-draft';
+
 -- A six-size Item (DOS/Rate#1285): above the lazy threshold, so its page renders only the
 -- default size's panels and loads the others from /api/v1/rate/item-size/{slug}. Six
 -- listings per size with ten history points each, so the payload difference shows.
