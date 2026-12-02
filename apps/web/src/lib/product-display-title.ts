@@ -592,24 +592,29 @@ function stripCategoryPhrases(text: string): string {
 }
 
 function cleanModelRemainder(text: string): string {
-  let out = text
-    .replace(/\(\s*[-\u2013\u2014|/,.\s]*\)/g, ' ')
-    .replace(/\(\s*[-\u2013\u2014|/,.\s]+/g, '(')
-    .replace(/[-\u2013\u2014|/,.\s]+\)/g, ')')
-    .replace(/(?:\s*\/\s*){2,}/g, ' / ')
-    .replace(/(?:\s*\|\s*){2,}/g, ' | ')
-    .replace(/\s*(?:,\s*){2,}/g, ', ')
-    .replace(/,\s*[-\u2013\u2014|/]\s+/g, ', ')
-    .replace(/\s*[-\u2013\u2014|/]\s*,/g, ',')
-    .replace(/(?:\s*[-\u2013\u2014]\s+)+[-\u2013\u2014](?=\s|$)/g, ' -')
-    .replace(/\s+/g, ' ')
-    .trim();
-  out = out
-    .replace(/^[\s\-\u2013\u2014|/,.:;+]+|[\s\-\u2013\u2014|/,.:;]+$/g, '')
-    .replace(/(?:^|\s)[+]+$/g, '')
-    .replace(/[\s\-\u2013\u2014|/,.:;]+$/g, '')
-    .trim();
-  return out.replace(/\s+/g, ' ').trim();
+  let out = text;
+  for (let i = 0; i < 8; i++) {
+    const next = out
+      .replace(/\(\s*[-\u2013\u2014|/,.\s]*\)/g, ' ')
+      .replace(/\(\s*[-\u2013\u2014|/,.\s]+/g, '(')
+      .replace(/[-\u2013\u2014|/,.\s]+\)/g, ')')
+      .replace(/(?:\s*\/\s*){2,}/g, ' / ')
+      .replace(/(?:\s*\|\s*){2,}/g, ' | ')
+      .replace(/\s*(?:,\s*){2,}/g, ', ')
+      .replace(/,\s*[-\u2013\u2014|/]\s+/g, ', ')
+      .replace(/\s*[-\u2013\u2014|/]\s*,/g, ',')
+      .replace(/(?:\s*[-\u2013\u2014]\s+)+[-\u2013\u2014](?=\s|$)/g, ' -')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[\s\-\u2013\u2014|/,.:;+]+|[\s\-\u2013\u2014|/,.:;]+$/g, '')
+      .replace(/(?:^|\s+)[+]+$/g, '')
+      .replace(/[\s\-\u2013\u2014|/,.:;]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (next === out) break;
+    out = next;
+  }
+  return out;
 }
 
 function cleanComputingImagingSegment(

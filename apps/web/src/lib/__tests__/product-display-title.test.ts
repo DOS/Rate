@@ -1981,6 +1981,45 @@ function runTests() {
     'Sluchátka JBL Tune Beam 2, Màu đen'
   );
 
+  // Mixed consecutive separators (", - ,") and consecutive trailing standalone "+" ("+ +")
+  const jblMixedSepPair = {
+    name: 'Tai nghe JBL Tune Beam 2, Bluetooth 5.3 - ANC, Black',
+    brand: 'JBL',
+    model: 'Tune Beam 2',
+    category_slug: 'earbuds',
+  };
+  assert.equal(
+    formatProductDisplayTitle(jblMixedSepPair, 'vi'),
+    'Tai nghe JBL Tune Beam 2, Black ANC'
+  );
+  assert.equal(
+    formatProductDisplayTitle(jblMixedSepPair, 'en'),
+    'JBL Tune Beam 2, Black ANC'
+  );
+  assert.equal(
+    formatProductDisplayTitle(jblMixedSepPair, 'cs'),
+    'Sluchátka JBL Tune Beam 2, Black ANC'
+  );
+
+  const ipadMiniDoublePlus = {
+    name: 'iPad mini 7 + Wi-Fi +',
+    brand: 'Apple',
+    model: 'iPad mini 7',
+    category_slug: 'tablets',
+  };
+  assert.equal(
+    formatProductDisplayTitle(ipadMiniDoublePlus, 'vi'),
+    'Máy tính bảng Apple iPad mini 7 Wi-Fi'
+  );
+  assert.equal(
+    formatProductDisplayTitle(ipadMiniDoublePlus, 'en'),
+    'Apple iPad mini 7 Wi-Fi'
+  );
+  assert.equal(
+    formatProductDisplayTitle(ipadMiniDoublePlus, 'cs'),
+    'Tablet Apple iPad mini 7 Wi-Fi'
+  );
+
   // Strict same-locale & cross-locale idempotency across tablets, smartwatches, earbuds
   const consumerElectronicsFixtures = [
     ipadAirNoisy,
@@ -2007,6 +2046,8 @@ function runTests() {
     huaweiWatch22And415,
     sonyDashSepPair,
     jblCommaSepPair,
+    jblMixedSepPair,
+    ipadMiniDoublePlus,
   ];
   for (const fixture of consumerElectronicsFixtures) {
     const typed = fixture as {
