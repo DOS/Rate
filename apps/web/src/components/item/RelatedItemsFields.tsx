@@ -77,97 +77,71 @@ export default function RelatedItemsFields({
 
   return (
     <div
-      className="rate-related-items-fields mt-3 pt-3"
+      className="rate-related-items-fields mt-[12px] border-t-[1px] border-solid border-border-subtle pt-[12px]"
       data-testid="related-items-fields"
-      style={{ borderTop: '1px solid var(--rate-glass-border)' }}
     >
-      <div
-        className="d-flex align-items-center fw-semibold mb-2 gap-2"
-        style={{
-          fontSize: '0.8125rem',
-          color: 'var(--rate-fg-secondary)',
-          letterSpacing: '0.02em',
-        }}
-      >
-        <BsBuildingCheck aria-hidden="true" />
+      <div className="mb-[8px] flex items-center gap-[8px] text-[0.8125rem] font-semibold tracking-[0.02em] text-fg-secondary">
+        <BsBuildingCheck className="shrink-0" aria-hidden="true" />
         <span>{t('relatedEntitiesHeading')}</span>
       </div>
 
-      <dl className="row g-2 mb-0">
+      <dl className="mb-[0px]! flex flex-col gap-[8px]">
         {Array.from(grouped.entries()).map(([relationType, entries]) => {
           const lead = entries[0]!;
           const label = resolveRelationLabel(lead, locale, t);
           return (
-            <div key={relationType} className="col-12">
-              <div className="d-flex flex-column flex-sm-row align-items-sm-center gap-2">
-                <dt
-                  className="fw-medium mb-0 text-nowrap"
-                  style={{
-                    minWidth: '156px',
-                    fontSize: '0.84rem',
-                    color: 'var(--rate-fg-secondary)',
-                  }}
-                >
-                  {label}
-                </dt>
-                <dd className="d-flex flex-wrap gap-2 mb-0">
-                  {entries.map((rel) => {
-                    const userStars = normalizeCompareFiveStarRating(
-                      rel.item.rating_score ?? rel.item.user_rating_weighted
-                    );
-                    const expertScore10 = resolveCompareExpertRating10({
-                      expert_rating: rel.item.expert_rating,
-                    });
-                    const qualifier = [rel.role_label, rel.phase_or_scope]
-                      .filter(Boolean)
-                      .join(' - ');
-                    return (
-                      <IntentLink
-                        key={rel.id}
-                        href={targetHref(rel)}
-                        className="d-inline-flex align-items-center flex-wrap gap-2 rounded-2 px-3 py-1 text-decoration-none"
-                        data-testid={`related-item-link-${rel.relation_type}`}
-                        style={{
-                          background:
-                            'var(--rate-surface-muted, rgba(148,163,184,0.1))',
-                          border: '1px solid var(--rate-glass-border)',
-                          color: 'var(--rate-fg-primary)',
-                          fontSize: '0.85rem',
-                        }}
-                      >
-                        <span className="fw-semibold">{rel.item.name}</span>
-                        {qualifier && (
-                          <span
-                            style={{
-                              fontSize: '0.76rem',
-                              color: 'var(--rate-fg-secondary)',
-                            }}
-                          >
-                            ({qualifier})
-                          </span>
-                        )}
-                        {userStars > 0 && (
-                          <StarRating
-                            value={userStars}
-                            count={rel.item.authentic_review_count}
-                            size="sm"
-                          />
-                        )}
-                        {expertScore10 != null && (
-                          <ExpertStarRating score10={expertScore10} size="sm" />
-                        )}
-                        <BsArrowUpRight
-                          aria-hidden="true"
-                          style={{
-                            fontSize: '0.75rem',
-                            color: 'var(--rate-fg-secondary)',
-                          }}
+            <div
+              key={relationType}
+              className="flex flex-col gap-[8px] sm:flex-row sm:items-center"
+            >
+              <dt className="mb-[0px]! shrink-0 text-[0.84rem] font-medium whitespace-nowrap text-fg-secondary sm:min-w-[156px]">
+                {label}
+              </dt>
+              <dd className="mb-[0px]! flex flex-wrap gap-[8px]">
+                {entries.map((rel) => {
+                  const userStars = normalizeCompareFiveStarRating(
+                    rel.item.rating_score ?? rel.item.user_rating_weighted
+                  );
+                  const expertScore10 = resolveCompareExpertRating10({
+                    expert_rating: rel.item.expert_rating,
+                  });
+                  const qualifier = [rel.role_label, rel.phase_or_scope]
+                    .filter(Boolean)
+                    .join(' - ');
+                  return (
+                    <IntentLink
+                      key={rel.id}
+                      href={targetHref(rel)}
+                      data-slot="link"
+                      data-testid={`related-item-link-${rel.relation_type}`}
+                      className="inline-flex min-h-11 flex-wrap items-center gap-[8px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[6px] text-[0.85rem] text-fg-primary! no-underline! transition-colors hover:border-border-strong hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-9"
+                    >
+                      <span className="font-semibold text-fg-primary">
+                        {rel.item.name}
+                      </span>
+                      {qualifier && (
+                        <span className="text-[13px] text-fg-secondary">
+                          ({qualifier})
+                        </span>
+                      )}
+                      {userStars > 0 && (
+                        <StarRating
+                          value={userStars}
+                          count={rel.item.authentic_review_count}
+                          size="sm"
                         />
-                      </IntentLink>
-                    );
-                  })}
-                </dd>
-              </div>
+                      )}
+                      {expertScore10 != null && (
+                        <ExpertStarRating score10={expertScore10} size="sm" />
+                      )}
+                      <BsArrowUpRight
+                        aria-hidden="true"
+                        className="shrink-0 text-[13px] text-fg-secondary"
+                      />
+                    </IntentLink>
+                  );
+                })}
+              </dd>
             </div>
           );
         })}

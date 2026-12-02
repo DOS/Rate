@@ -1267,7 +1267,7 @@ async function main() {
       sectionSrc.includes('syncChainBranchesHistory')
   );
   assert.ok(sectionSrc.includes('data-testid="chain-branches-clear-filters"'));
-  assert.ok(sectionSrc.includes("minHeight: '44px'"));
+  assert.ok(sectionSrc.includes('min-h-11'));
 
   for (const locale of ['vi', 'en', 'cs'] as const) {
     const cb = (
