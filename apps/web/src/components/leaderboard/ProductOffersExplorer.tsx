@@ -52,7 +52,7 @@ import {
   formatListingPrice,
   formatNumber,
   formatPercent,
-  formatPlainNumber,
+  formatPlainPercent,
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
@@ -447,7 +447,7 @@ export function buildOffersMarkdown(params: {
     ? params.t('offersMdSpreadLine', {
         count: resolvedSpreadAudit.platformCount,
         spreadVnd: formatNumber(resolvedSpreadAudit.spreadVnd, locale),
-        spreadPct: formatPlainNumber(resolvedSpreadAudit.spreadPct, locale),
+        spreadPct: formatPlainPercent(resolvedSpreadAudit.spreadPct, locale),
         cheapestPlatform: sanitizeOffersMarkdownCell(
           resolvedSpreadAudit.cheapest.platform.toUpperCase(),
           locale

@@ -80,6 +80,7 @@ import {
   hasListingUnitSuffix,
   sanitizeCurrencyPriceValue,
   toFormatLocale,
+  formatPlainPercent,
 } from '@/lib/locale-format';
 import {
   expertScore10ToStars5,
@@ -1629,7 +1630,7 @@ export default function DealFinderWorkspace({
                               </span>
                               <span className="rate-radar-tag is-good">
                                 {t('savingsVsMedianBadge', {
-                                  pct: formatPlainNumber(
+                                  pct: formatPlainPercent(
                                     g.savingsVsMedianPct,
                                     locale
                                   ),
@@ -1725,7 +1726,7 @@ export default function DealFinderWorkspace({
                               </span>
                               <span className="rate-radar-tag is-bad">
                                 {t('fakeMarkupBadge', {
-                                  pct: formatPlainNumber(
+                                  pct: formatPlainPercent(
                                     trap.fakeMarkupPct,
                                     locale
                                   ),
@@ -1803,7 +1804,7 @@ export default function DealFinderWorkspace({
                             </span>
                             <span className="rate-radar-tag is-warn">
                               {t('spreadPctBadge', {
-                                pct: formatPlainNumber(s.spreadPct, locale),
+                                pct: formatPlainPercent(s.spreadPct, locale),
                               })}
                             </span>
                           </div>
@@ -1991,7 +1992,7 @@ export default function DealFinderWorkspace({
                                     { categorySlug: deal.categorySlug }
                                   )
                                 : formatPriceVnd(trapOrig, locale),
-                              pct: formatPlainNumber(
+                              pct: formatPlainPercent(
                                 dealSignal.fakeSaleTrap.fakeMarkupPct,
                                 locale
                               ),
@@ -2020,7 +2021,7 @@ export default function DealFinderWorkspace({
                                       { includeUnitSuffix: false }
                                     )
                                   : formatPriceVnd(genuineSavingsVnd, locale),
-                              pct: formatPlainNumber(
+                              pct: formatPlainPercent(
                                 dealSignal.genuineDeal.savingsVsMedianPct,
                                 locale
                               ),

@@ -25,6 +25,7 @@ import { deviceImageSrcSet } from '@/lib/device-images';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
 import ProductImage from '@/components/elementary/ProductImage';
 import { resolveVariantLabelKind } from '@/lib/item-directory';
+import { localizeVariantLabel } from '@/lib/variant-label-locale';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
@@ -316,8 +317,11 @@ export default function ProductCard({
             {sizeChips.map((chip) => (
               <li key={chip.href}>
                 <Badge variant="outline" asChild>
-                  <Link href={chip.href} aria-label={`${name} ${chip.label}`}>
-                    {chip.label}
+                  <Link
+                    href={chip.href}
+                    aria-label={`${name} ${localizeVariantLabel(chip.label, locale)}`}
+                  >
+                    {localizeVariantLabel(chip.label, locale)}
                   </Link>
                 </Badge>
               </li>

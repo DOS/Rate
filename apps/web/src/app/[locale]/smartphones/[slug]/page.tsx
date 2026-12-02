@@ -248,6 +248,7 @@ import {
   formatPercent,
   hasListingUnitSuffix,
 } from '@/lib/locale-format';
+import { localizeVariantLabel } from '@/lib/variant-label-locale';
 import { displayedScore5, expertScore10ToStars5 } from '@/lib/rating-display';
 import { catalogRowSlug } from '@/lib/item-directory';
 import { isParseableVersusPair } from '@/lib/item-compare';
@@ -1969,7 +1970,10 @@ export async function ProductDetailView({
                         const stats = productMarketStats(v.product);
                         return {
                           key: v.variant.variant_key,
-                          label: itemVariantLabel(v.variant),
+                          label: localizeVariantLabel(
+                            itemVariantLabel(v.variant),
+                            locale
+                          ),
                           priceLabel:
                             stats.minPrice > 0
                               ? effectiveHasUnitSuffix

@@ -70,7 +70,7 @@ import {
   formatListingPrice,
   formatNumber,
   formatPercent,
-  formatPlainNumber,
+  formatPlainPercent,
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
   toFormatLocale,
@@ -1117,7 +1117,7 @@ export default async function MerchantProfilePage({
                           </div>
                           <Badge variant="success">
                             {t('vsMedianBadge', {
-                              pct: formatPlainNumber(
+                              pct: formatPlainPercent(
                                 g.savingsVsMedianPct,
                                 locale
                               ),
@@ -1176,7 +1176,7 @@ export default async function MerchantProfilePage({
                           </div>
                           <Badge variant="danger">
                             {t('fakeMarkupBadge', {
-                              pct: formatPlainNumber(
+                              pct: formatPlainPercent(
                                 tItem.fakeMarkupPct,
                                 locale
                               ),
