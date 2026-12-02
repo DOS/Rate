@@ -23,6 +23,8 @@
 @source "../../app/[locale]/contact-us/page.tsx";
 @source "../../app/[locale]/developers/page.tsx";
 @source "../../app/[locale]/components/navbar/NavbarDarkDynamic.tsx";
+@source "../../app/[locale]/components/list-sidebar-one.tsx";
+@source "../../app/[locale]/components/range-slider.tsx";
 @source not "../../**/__tests__";
 
 @custom-variant dark (&:where([data-bs-theme="dark"], [data-bs-theme="dark"] *));

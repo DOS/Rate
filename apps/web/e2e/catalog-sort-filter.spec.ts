@@ -36,23 +36,25 @@ test('the catalog filter drawer opens and closes on a phone', async ({
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/smartphones');
-  const trigger = page.locator('a.filterButtons');
+  const trigger = page.locator('[data-testid="filter-drawer-trigger"]');
   const drawer = page.locator('#filterSlider');
   await trigger.click();
-  await expect(drawer).toHaveClass(/\bshow\b/);
+  await expect(drawer).toHaveAttribute('data-open', 'true');
   await expect(drawer).toBeVisible();
-  await page.locator('#filterSlider .btn-close').click();
-  await expect(drawer).not.toHaveClass(/\bshow\b/);
+  await page
+    .locator('#filterSlider [data-testid="filter-drawer-close"]')
+    .click();
+  await expect(drawer).toHaveAttribute('data-open', 'false');
   await expect(trigger).toBeFocused();
   await trigger.click();
   await page.keyboard.press('Escape');
-  await expect(drawer).not.toHaveClass(/\bshow\b/);
+  await expect(drawer).toHaveAttribute('data-open', 'false');
   // Space opens it as on a button.
   await trigger.focus();
   await page.keyboard.press(' ');
-  await expect(drawer).toHaveClass(/\bshow\b/);
+  await expect(drawer).toHaveAttribute('data-open', 'true');
   await page.keyboard.press('Escape');
-  await expect(drawer).not.toHaveClass(/\bshow\b/);
+  await expect(drawer).toHaveAttribute('data-open', 'false');
   // While open it is a modal dialog and Tab stays inside it.
   await trigger.click();
   await expect(drawer).toHaveAttribute('role', 'dialog');
@@ -71,10 +73,10 @@ test('the catalog filter drawer opens and closes on a phone', async ({
   ).toBe(true);
   // Widening past 992px closes the drawer, so it does not come back later.
   await page.setViewportSize({ width: 1200, height: 844 });
-  await expect(drawer).not.toHaveClass(/\bshow\b/);
+  await expect(drawer).toHaveAttribute('data-open', 'false');
   expect(await pageInert(), 'closing lifts inert').toBe(false);
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(drawer).not.toHaveClass(/\bshow\b/);
+  await expect(drawer).toHaveAttribute('data-open', 'false');
 });
 
 for (const path of [
