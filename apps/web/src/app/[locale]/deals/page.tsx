@@ -23,11 +23,16 @@ import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import DealFinderWorkspace from '@/components/deals/DealFinderWorkspace';
 import ClientMessages from '@/components/providers/ClientMessages';
 import { withFormattedDisplayName } from '@/lib/product-display-title';
+import { parseDealsUrlParams } from '@/lib/deals-url';
 
-export const revalidate = 60;
+// Reads searchParams, so it renders per request. The [locale] layout's
+// generateStaticParams would otherwise make it static, and the searchParams
+// read would then fail with DYNAMIC_SERVER_USAGE (DOS/Rate#491).
+export const dynamic = 'force-dynamic';
 
 interface PageProps {
   params: Promise<{ locale: string }>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }
 
 export async function generateMetadata({
@@ -93,11 +98,14 @@ export async function loadDealsCatalogProducts(
   });
 }
 
-export default async function DealsPage({ params }: PageProps) {
+export default async function DealsPage({ params, searchParams }: PageProps) {
   const { locale } = await params;
   setRequestLocale(locale);
   const lang = normalizeRateLocale(locale);
   const t = await getTranslations({ locale: lang, namespace: 'deals' });
+  const initialUrlState = parseDealsUrlParams(
+    searchParams ? await searchParams : undefined
+  );
   const [products, dealRadar, populatedCategorySlugs] = await Promise.all([
     loadDealsCatalogProducts(),
     getCrossPlatformDealRadar({
@@ -112,7 +120,7 @@ export default async function DealsPage({ params }: PageProps) {
     <ClientMessages scope="deals">
       <PageShell
         locale={locale}
-        mainClassName="bg-light"
+        mainClassName="bg-canvas"
         populatedCategorySlugs={populatedCategorySlugs}
       >
         <StaticPageJsonLd
@@ -123,24 +131,38 @@ export default async function DealsPage({ params }: PageProps) {
           titleKey="metaTitle"
           descriptionKey="metaDescription"
         />
-        <section className="py-4">
-          <div className="container">
-            <Card className="rate-scoreboard-dark rate-surface-dark mb-4 p-4">
-              <div className="d-flex justify-content-between align-items-center flex-wrap gap-3">
+        <section className="bg-canvas py-[24px]!">
+          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <Card className="rate-scoreboard-dark rate-surface-dark mb-[24px] p-[20px] sm:p-[24px]">
+              <div className="flex flex-wrap items-center justify-between gap-[16px]">
                 <div>
-                  <div className="rate-eyebrow mb-2">{t('pageEyebrow')}</div>
-                  <h1 className="h3 fw-bold mb-1 text-white">
+                  <div className="rate-eyebrow mb-[8px]">
+                    {t('pageEyebrow')}
+                  </div>
+                  <h1 className="mt-[0px]! mb-[4px]! text-[24px]! leading-[1.25]! font-bold! text-fg-primary! sm:text-[28px]!">
                     {t('pageTitle')}
                   </h1>
-                  <p className="text-white-50 small mb-0">
+                  <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
                     {t('pageSubtitle')}
                   </p>
                 </div>
-                <div className="d-flex flex-wrap gap-2">
-                  <Button variant="outline" size="sm" wrap asChild>
+                <div className="flex flex-wrap gap-[8px]">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    wrap
+                    className="min-h-[44px] sm:min-h-9"
+                    asChild
+                  >
                     <Link href="/leaderboard">{t('leaderboardBtn')}</Link>
                   </Button>
-                  <Button variant="primary" size="sm" wrap asChild>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    wrap
+                    className="min-h-[44px] sm:min-h-9"
+                    asChild
+                  >
                     <Link href="/inspect">{t('inspectBtn')}</Link>
                   </Button>
                 </div>
@@ -150,6 +172,7 @@ export default async function DealsPage({ params }: PageProps) {
             <DealFinderWorkspace
               products={products.map((p) => withFormattedDisplayName(p, lang))}
               dealRadar={dealRadar}
+              initialUrlState={initialUrlState}
             />
           </div>
         </section>
