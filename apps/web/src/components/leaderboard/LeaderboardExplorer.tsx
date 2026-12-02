@@ -343,7 +343,10 @@ export function formatLeaderboardShowdownDelta(
     scoreDigits
   );
   if (delta <= 0) return null;
-  return `Δ ${formatDecimal(delta, locale, scoreDigits)}`;
+  // A plus sign, not the Greek delta: that one letter made every page with a showdown
+  // download the 19 KB Inter Greek face (DOS/Rate#2236). The badge sits beside the
+  // "#1 vs #2" label, so "+0.3" reads as the lead.
+  return `+${formatDecimal(delta, locale, scoreDigits)}`;
 }
 
 export function sanitizeLeaderboardMarkdownCell(
