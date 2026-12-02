@@ -26,6 +26,8 @@ import ContentText from '@/components/elementary/ContentText';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { cn } from '@/lib/utils';
 import {
   OG_COMBO_SHIPPING_PRESETS,
   SHARE_IMAGE,
@@ -1175,245 +1177,201 @@ export default function WatchlistComboOptimizer({
       );
 
     return (
-      <div className="col-lg-6 col-12">
-        <Card
-          data-testid={
-            isSingle ? 'combo-plan-single-store' : 'combo-plan-multi-store'
-          }
-          className="d-flex flex-column h-100 p-3"
-          style={{
-            borderColor: isMultiWinner
-              ? 'var(--rate-ink-success)'
-              : 'var(--rate-glass-border)',
-          }}
-        >
-          <div className="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
-            <div>
-              <Badge
-                variant={isSingle ? 'outline' : 'success'}
-                className="mb-2"
-              >
-                {isSingle ? t('comboPlanABadge') : t('comboPlanBBadge')}
-              </Badge>
-              <h3 className="h5 fw-bold mb-1 text-white">{title}</h3>
-              <p
-                className="small mb-0"
-                style={{ color: 'var(--rate-fg-secondary)' }}
-              >
-                {subtitle}
-              </p>
-            </div>
-            {plan && (
-              <div className="text-end">
-                <div
-                  className="h4 fw-bold rate-tabular mb-0"
-                  style={{
-                    color: isMultiWinner
-                      ? 'var(--rate-ink-success)'
-                      : 'var(--rate-fg-primary)',
-                  }}
-                >
-                  {formatPriceVnd(plan.totalVnd, locale)}
-                </div>
-                <div
-                  className="small rate-tabular"
-                  style={{ color: 'var(--rate-fg-secondary)' }}
-                >
-                  {t('comboStoresCount', { count: plan.distinctStoreCount })}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {!plan ? (
-            <div
-              className="rounded-3 small mt-auto p-3"
-              style={{
-                backgroundColor: 'var(--rate-glass-bg)',
-                border: '1px solid var(--rate-glass-border)',
-                color: 'var(--rate-fg-secondary)',
-              }}
+      <Card
+        data-testid={
+          isSingle ? 'combo-plan-single-store' : 'combo-plan-multi-store'
+        }
+        className={cn(
+          'flex h-full flex-col p-[16px]',
+          isMultiWinner
+            ? 'border-ink-success'
+            : 'border-[var(--rate-glass-border)]'
+        )}
+      >
+        <div className="mb-[16px] flex flex-wrap items-start justify-between gap-[8px]">
+          <div>
+            <Badge
+              variant={isSingle ? 'outline' : 'success'}
+              className="mb-[8px]"
             >
-              {emptyText}
-            </div>
-          ) : (
-            <>
+              {isSingle ? t('comboPlanABadge') : t('comboPlanBBadge')}
+            </Badge>
+            <h3 className="mt-[0px]! mb-[4px]! text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
+              {title}
+            </h3>
+            <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+              {subtitle}
+            </p>
+          </div>
+          {plan && (
+            <div className="text-right">
               <div
-                className="rounded-3 d-flex justify-content-between align-items-center small rate-tabular mb-3 flex-wrap gap-2 px-3 py-2"
-                style={{
-                  backgroundColor: 'var(--rate-glass-bg)',
-                  border: '1px solid var(--rate-glass-border)',
-                }}
-              >
-                <span>
-                  {t('comboSubtotalLabel')}{' '}
-                  <strong className="text-white">
-                    {formatPriceVnd(plan.itemsSubtotalVnd, locale)}
-                  </strong>
-                </span>
-                <span>
-                  {t('comboShippingLabel')}{' '}
-                  <strong className="text-white">
-                    {formatPriceVnd(plan.shippingVnd, locale)}
-                  </strong>
-                </span>
-                {plan.avgTrustScore !== null && (
-                  <span>
-                    {t('comboAvgTrustLabel')}{' '}
-                    <strong className="text-white">
-                      {formatComboTrustScore(plan.avgTrustScore, locale)}/100
-                    </strong>
-                  </span>
+                className={cn(
+                  'rate-tabular text-[22px] leading-tight font-bold',
+                  isMultiWinner ? 'text-ink-success' : 'text-fg-primary'
                 )}
+              >
+                {formatPriceVnd(plan.totalVnd, locale)}
               </div>
+              <div className="rate-tabular text-[13px] text-fg-secondary">
+                {t('comboStoresCount', { count: plan.distinctStoreCount })}
+              </div>
+            </div>
+          )}
+        </div>
 
-              <div className="d-flex flex-column gap-3">
-                {plan.storeGroups.map((group) => {
-                  const groupTrust = formatComboTrustScore(
-                    group.trustScore,
-                    locale
-                  );
-                  const isVerifiedSafe = Boolean(
-                    group.trustBadge?.verifiedSafe
-                  );
-                  return (
-                    <div
-                      key={`${variant}-${group.storeKey}`}
-                      className="rounded-3 p-3"
-                      style={{
-                        backgroundColor: 'var(--rate-bg-elevated)',
-                        border: '1px solid var(--rate-glass-border)',
-                      }}
-                    >
-                      <div className="d-flex justify-content-between align-items-start mb-2 flex-wrap gap-2">
-                        <div>
-                          <div className="d-flex align-items-center flex-wrap gap-2">
-                            <Badge variant="brand" className="text-uppercase">
-                              {locale !== 'vi' &&
-                              VIETNAMESE_PLATFORMS.has(
-                                group.platform.trim().toLowerCase()
-                              ) ? (
-                                <span lang="vi">
-                                  {displayPlatformLabel(group.platform)}
-                                </span>
-                              ) : (
-                                displayPlatformLabel(group.platform)
-                              )}
+        {!plan ? (
+          <div className="mt-auto rounded-[10px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-[13px] text-fg-secondary">
+            {emptyText}
+          </div>
+        ) : (
+          <>
+            <div className="rate-tabular mb-[16px] flex flex-wrap items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] px-[16px] py-[8px] text-[13px] text-fg-secondary">
+              <span>
+                {t('comboSubtotalLabel')}{' '}
+                <strong className="text-fg-primary">
+                  {formatPriceVnd(plan.itemsSubtotalVnd, locale)}
+                </strong>
+              </span>
+              <span>
+                {t('comboShippingLabel')}{' '}
+                <strong className="text-fg-primary">
+                  {formatPriceVnd(plan.shippingVnd, locale)}
+                </strong>
+              </span>
+              {plan.avgTrustScore !== null && (
+                <span>
+                  {t('comboAvgTrustLabel')}{' '}
+                  <strong className="text-fg-primary">
+                    {formatComboTrustScore(plan.avgTrustScore, locale)}/100
+                  </strong>
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-col gap-[16px]">
+              {plan.storeGroups.map((group) => {
+                const groupTrust = formatComboTrustScore(
+                  group.trustScore,
+                  locale
+                );
+                const isVerifiedSafe = Boolean(group.trustBadge?.verifiedSafe);
+                return (
+                  <div
+                    key={`${variant}-${group.storeKey}`}
+                    className="rounded-[10px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-elevated p-[16px]"
+                  >
+                    <div className="mb-[8px] flex flex-wrap items-start justify-between gap-[8px]">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-[8px]">
+                          <Badge variant="brand" className="uppercase">
+                            {locale !== 'vi' &&
+                            VIETNAMESE_PLATFORMS.has(
+                              group.platform.trim().toLowerCase()
+                            ) ? (
+                              <span lang="vi">
+                                {displayPlatformLabel(group.platform)}
+                              </span>
+                            ) : (
+                              displayPlatformLabel(group.platform)
+                            )}
+                          </Badge>
+                          <span className="font-semibold text-fg-primary">
+                            <ContentText
+                              text={group.merchantName}
+                              locale={locale}
+                            />
+                          </span>
+                          {group.isOfficial && (
+                            <Badge variant="info">
+                              {t('officialMallBadge')}
                             </Badge>
-                            <span className="fw-semibold text-white">
-                              <ContentText
-                                text={group.merchantName}
-                                locale={locale}
-                              />
-                            </span>
-                            {group.isOfficial && (
-                              <Badge variant="info">
-                                {t('officialMallBadge')}
-                              </Badge>
-                            )}
-                            {isVerifiedSafe && (
-                              <Badge
-                                variant="success"
-                                data-testid="combo-verified-safe-badge"
-                              >
-                                <BsShieldCheck aria-hidden="true" />
-                                {t('comboVerifiedSafeBadge')}
-                              </Badge>
-                            )}
-                          </div>
-                          <div
-                            className="small mt-1"
-                            style={{ color: 'var(--rate-fg-secondary)' }}
-                          >
-                            <BsShop aria-hidden="true" className="me-1" />
-                            {groupTrust !== null
-                              ? t('comboStoreTrust', { score: groupTrust })
-                              : t('comboStoreTrustUnknown')}
-                          </div>
-                        </div>
-                        <div className="text-end rate-tabular">
-                          <div className="fw-bold text-white">
-                            {formatPriceVnd(group.storeTotalVnd, locale)}
-                          </div>
-                          {group.shippingVnd > 0 && (
-                            <div
-                              className="small"
-                              style={{ color: 'var(--rate-fg-secondary)' }}
+                          )}
+                          {isVerifiedSafe && (
+                            <Badge
+                              variant="success"
+                              data-testid="combo-verified-safe-badge"
                             >
-                              {t('comboStoreShippingNote', {
-                                price: formatPriceVnd(
-                                  group.shippingVnd,
-                                  locale
-                                ),
-                              })}
-                            </div>
+                              <BsShieldCheck aria-hidden="true" />
+                              {t('comboVerifiedSafeBadge')}
+                            </Badge>
                           )}
                         </div>
+                        <div className="mt-[4px] flex items-center gap-[4px] text-[13px] text-fg-secondary">
+                          <BsShop aria-hidden="true" className="shrink-0" />
+                          {groupTrust !== null
+                            ? t('comboStoreTrust', { score: groupTrust })
+                            : t('comboStoreTrustUnknown')}
+                        </div>
                       </div>
-
-                      <ul className="list-unstyled mb-0 d-flex flex-column gap-2 border-top border-secondary border-opacity-25 pt-2">
-                        {group.items.map((alloc) => {
-                          const safeHref = sanitizeComboOfferHref(
-                            alloc.offerUrl
-                          );
-                          return (
-                            <li
-                              key={`${group.storeKey}-${alloc.itemSlug}-${alloc.offerId}`}
-                              className="d-flex justify-content-between align-items-center flex-wrap gap-2 small"
-                            >
-                              <div style={{ minWidth: 0, maxWidth: '100%' }}>
-                                <div className="fw-medium text-white">
-                                  <ContentText
-                                    text={alloc.itemName}
-                                    locale={locale}
-                                  />
-                                </div>
-                                <div
-                                  className="text-truncate"
-                                  style={{
-                                    color: 'var(--rate-fg-secondary)',
-                                    maxWidth: 'min(340px, 100%)',
-                                  }}
-                                >
-                                  <ContentText
-                                    text={alloc.offerTitle}
-                                    locale={locale}
-                                  />
-                                </div>
-                              </div>
-                              <div className="d-flex align-items-center gap-2 rate-tabular flex-shrink-0">
-                                <span className="fw-semibold text-white">
-                                  {formatPriceVnd(alloc.priceVnd, locale)}
-                                </span>
-                                {safeHref && (
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    wrap
-                                    asChild
-                                  >
-                                    <a
-                                      href={safeHref}
-                                      target="_blank"
-                                      rel="noopener noreferrer nofollow"
-                                    >
-                                      {t('comboBuyAtStoreLink')}
-                                    </a>
-                                  </Button>
-                                )}
-                              </div>
-                            </li>
-                          );
-                        })}
-                      </ul>
+                      <div className="rate-tabular text-right">
+                        <div className="font-bold text-fg-primary">
+                          {formatPriceVnd(group.storeTotalVnd, locale)}
+                        </div>
+                        {group.shippingVnd > 0 && (
+                          <div className="text-[13px] text-fg-secondary">
+                            {t('comboStoreShippingNote', {
+                              price: formatPriceVnd(group.shippingVnd, locale),
+                            })}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  );
-                })}
-              </div>
-            </>
-          )}
-        </Card>
-      </div>
+
+                    <ul className="m-[0px]! flex list-none flex-col gap-[8px] border-t-[1px] border-solid border-border-strong/50 p-[0px] pt-[8px]">
+                      {group.items.map((alloc) => {
+                        const safeHref = sanitizeComboOfferHref(alloc.offerUrl);
+                        return (
+                          <li
+                            key={`${group.storeKey}-${alloc.itemSlug}-${alloc.offerId}`}
+                            className="flex flex-wrap items-center justify-between gap-[8px] text-[13px]"
+                          >
+                            <div className="max-w-full min-w-0">
+                              <div className="font-medium text-fg-primary">
+                                <ContentText
+                                  text={alloc.itemName}
+                                  locale={locale}
+                                />
+                              </div>
+                              <div className="max-w-[min(340px,100%)] truncate text-fg-secondary">
+                                <ContentText
+                                  text={alloc.offerTitle}
+                                  locale={locale}
+                                />
+                              </div>
+                            </div>
+                            <div className="rate-tabular flex shrink-0 items-center gap-[8px]">
+                              <span className="font-semibold text-fg-primary">
+                                {formatPriceVnd(alloc.priceVnd, locale)}
+                              </span>
+                              {safeHref && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  wrap
+                                  asChild
+                                >
+                                  <a
+                                    href={safeHref}
+                                    target="_blank"
+                                    rel="noopener noreferrer nofollow"
+                                  >
+                                    {t('comboBuyAtStoreLink')}
+                                  </a>
+                                </Button>
+                              )}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </Card>
     );
   };
 
@@ -1422,7 +1380,7 @@ export default function WatchlistComboOptimizer({
       aria-labelledby={`${sectionId}-title`}
       aria-busy={loading}
       data-testid="watchlist-combo-optimizer"
-      className="rate-scoreboard-dark rate-surface-dark p-md-4 mb-4 p-3"
+      className="rate-scoreboard-dark rate-surface-dark mb-[24px] p-[16px] md:p-[24px]"
     >
       <Suspense fallback={null}>
         <ComboParamsFromUrl
@@ -1430,21 +1388,21 @@ export default function WatchlistComboOptimizer({
           onUrlState={applyUrlState}
         />
       </Suspense>
-      <div className="d-flex flex-column flex-lg-row justify-content-between align-items-start align-items-lg-center mb-3 gap-3">
+      <div className="mb-[16px] flex flex-col items-start justify-between gap-[16px] lg:flex-row lg:items-center">
         <div>
-          <span className="rate-eyebrow mb-2">{t('comboEyebrow')}</span>
-          <h2 id={`${sectionId}-title`} className="h4 fw-bold mb-1 text-white">
+          <span className="rate-eyebrow mb-[8px]">{t('comboEyebrow')}</span>
+          <h2
+            id={`${sectionId}-title`}
+            className="mt-[0px]! mb-[4px]! text-[22px]! leading-[1.3]! font-bold! text-fg-primary!"
+          >
             {t('comboTitle')}
           </h2>
-          <p
-            className="small mb-0"
-            style={{ color: 'var(--rate-fg-secondary)' }}
-          >
+          <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
             {t('comboSubtitle')}
           </p>
         </div>
 
-        <div className="d-flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-[8px]">
           {selectedSlugs.length > 0 && (
             <Button
               type="button"
@@ -1491,15 +1449,9 @@ export default function WatchlistComboOptimizer({
       </div>
 
       {/* Product Selector Chips & Custom Slug Input */}
-      <div
-        className="rounded-3 mb-3 p-3"
-        style={{
-          backgroundColor: 'var(--rate-glass-bg)',
-          border: '1px solid var(--rate-glass-border)',
-        }}
-      >
-        <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
-          <span className="small fw-semibold text-white">
+      <div className="mb-[16px] rounded-[10px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px]">
+        <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
+          <span className="text-[13px] font-semibold text-fg-primary">
             {t('comboSelectedCountLabel', {
               count: selectedSlugs.length,
               min: COMBO_CART_MIN_ITEMS,
@@ -1507,10 +1459,7 @@ export default function WatchlistComboOptimizer({
             })}
           </span>
           {selectedSlugs.length < COMBO_CART_MIN_ITEMS && (
-            <span
-              className="small"
-              style={{ color: 'var(--rate-ink-warning)' }}
-            >
+            <span className="text-[13px] text-ink-warning">
               {t('comboPickAtLeastTwo')}
             </span>
           )}
@@ -1518,7 +1467,7 @@ export default function WatchlistComboOptimizer({
 
         {selectedSlugs.length > 0 && (
           <div
-            className="d-flex flex-wrap gap-2 mb-3"
+            className="mb-[16px] flex flex-wrap gap-[8px]"
             data-testid="combo-selected-chips"
           >
             {selectedSlugs.map((slug) => {
@@ -1528,22 +1477,14 @@ export default function WatchlistComboOptimizer({
                 <Badge
                   key={slug}
                   variant="brand"
-                  className="text-wrap mw-100 text-start"
+                  className="max-w-full text-left whitespace-normal"
                 >
                   <span>{displayName}</span>
                   <button
                     type="button"
                     onClick={() => handleToggleSlug(slug)}
                     aria-label={`${t('comboRemoveChipAria')}: ${displayName}`}
-                    className="border-0 bg-transparent p-0 d-inline-flex align-items-center justify-content-center rounded-circle"
-                    style={{
-                      width: '24px',
-                      height: '24px',
-                      minWidth: '24px',
-                      minHeight: '24px',
-                      color: 'inherit',
-                      cursor: 'pointer',
-                    }}
+                    className="inline-flex h-6 min-h-6 w-6 min-w-6 cursor-pointer items-center justify-center rounded-[var(--rate-radius-btn)] border-none bg-[transparent] p-[0px] text-current hover:bg-fg-primary/10 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
                   >
                     <BsX aria-hidden="true" />
                   </button>
@@ -1555,17 +1496,16 @@ export default function WatchlistComboOptimizer({
 
         <form
           onSubmit={handleAddCustomSlug}
-          className="row g-2 align-items-end mb-3"
+          className="mb-[16px] grid grid-cols-1 items-end gap-[8px] md:grid-cols-12"
         >
-          <div className="col-md-8 col-12">
+          <div className="md:col-span-8">
             <label
               htmlFor={`${sectionId}-slug-input`}
-              className="form-label small mb-1"
-              style={{ color: 'var(--rate-fg-secondary)' }}
+              className="mb-[4px] block text-[13px] font-medium text-fg-secondary"
             >
               {t('comboInputLabel')}
             </label>
-            <input
+            <Input
               id={`${sectionId}-slug-input`}
               list={`${sectionId}-catalog-datalist`}
               type="text"
@@ -1575,12 +1515,7 @@ export default function WatchlistComboOptimizer({
                 setInputError(null);
               }}
               placeholder={t('comboInputPlaceholder')}
-              className="form-control form-control-sm"
-              style={{
-                backgroundColor: 'var(--rate-bg-elevated)',
-                color: 'var(--rate-fg-primary)',
-                borderColor: 'var(--rate-border-strong)',
-              }}
+              className="h-9 bg-elevated px-[10px] text-[13px]"
             />
             <datalist id={`${sectionId}-catalog-datalist`}>
               {catalogProducts.slice(0, 40).map((p) => (
@@ -1590,14 +1525,14 @@ export default function WatchlistComboOptimizer({
               ))}
             </datalist>
           </div>
-          <div className="col-md-4 col-12 d-grid">
+          <div className="md:col-span-4">
             <Button
               type="submit"
               variant="outline"
               size="sm"
               wrap
               disabled={selectedSlugs.length >= COMBO_CART_MAX_ITEMS}
-              className="w-100"
+              className="w-full"
             >
               <BsPlus aria-hidden="true" />
               {t('comboAddBtn')}
@@ -1608,24 +1543,20 @@ export default function WatchlistComboOptimizer({
         {inputError && (
           <div
             role="alert"
-            className="small mb-2"
-            style={{ color: 'var(--rate-ink-danger)' }}
+            className="mb-[8px] flex items-center gap-[6px] text-[13px] text-ink-danger"
           >
-            <BsExclamationTriangle aria-hidden="true" className="me-1" />
+            <BsExclamationTriangle aria-hidden="true" className="shrink-0" />
             {inputError}
           </div>
         )}
 
         {quickPickCandidates.length > 0 && (
           <div>
-            <div
-              className="small mb-2"
-              style={{ color: 'var(--rate-fg-secondary)' }}
-            >
+            <div className="mb-[8px] text-[13px] text-fg-secondary">
               {t('comboQuickPickLabel')}
             </div>
             <div
-              className="d-flex flex-wrap gap-2"
+              className="flex flex-wrap gap-[8px]"
               role="group"
               aria-label={t('comboQuickPickLabel')}
             >
@@ -1658,35 +1589,32 @@ export default function WatchlistComboOptimizer({
       </div>
 
       {/* Optimizer Controls */}
-      <div className="row g-3 align-items-end mb-3">
-        <div className="col-lg-3 col-sm-6 col-12">
-          <div className="form-check">
-            <input
-              id={`${sectionId}-official-only`}
-              type="checkbox"
-              checked={officialOnly}
-              onChange={(e) =>
-                applyComboUpdate({ officialOnly: e.target.checked })
-              }
-              className="form-check-input"
-            />
-            <label
-              htmlFor={`${sectionId}-official-only`}
-              className="form-check-label small fw-medium text-white"
-            >
-              {t('comboOfficialOnlyLabel')}
-            </label>
-          </div>
+      <div className="mb-[16px] grid grid-cols-1 items-end gap-[16px] sm:grid-cols-2 lg:grid-cols-4">
+        <div className="flex min-h-9 items-center gap-[8px]">
+          <input
+            id={`${sectionId}-official-only`}
+            type="checkbox"
+            checked={officialOnly}
+            onChange={(e) =>
+              applyComboUpdate({ officialOnly: e.target.checked })
+            }
+            className="h-4 w-4 shrink-0 cursor-pointer accent-brand"
+          />
+          <label
+            htmlFor={`${sectionId}-official-only`}
+            className="cursor-pointer text-[13px] font-medium text-fg-primary"
+          >
+            {t('comboOfficialOnlyLabel')}
+          </label>
         </div>
 
-        <div className="col-lg-3 col-sm-6 col-12">
+        <div>
           <label
             htmlFor={`${sectionId}-min-trust`}
-            className="form-label small d-flex justify-content-between mb-1"
-            style={{ color: 'var(--rate-fg-secondary)' }}
+            className="mb-[4px] flex justify-between text-[13px] text-fg-secondary"
           >
             <span>{t('comboMinTrustLabel')}</span>
-            <strong className="text-white rate-tabular">
+            <strong className="rate-tabular text-fg-primary">
               {formatNumber(minTrust, locale)}/100
             </strong>
           </label>
@@ -1700,15 +1628,14 @@ export default function WatchlistComboOptimizer({
             onChange={(e) =>
               applyComboUpdate({ minTrust: clampComboMinTrust(e.target.value) })
             }
-            className="form-range"
+            className="h-9 w-full cursor-pointer accent-brand"
           />
         </div>
 
-        <div className="col-lg-3 col-sm-6 col-12">
+        <div>
           <label
             htmlFor={`${sectionId}-max-stores`}
-            className="form-label small mb-1"
-            style={{ color: 'var(--rate-fg-secondary)' }}
+            className="mb-[4px] block text-[13px] text-fg-secondary"
           >
             {t('comboMaxStoresLabel')}
           </label>
@@ -1720,12 +1647,7 @@ export default function WatchlistComboOptimizer({
                 maxStores: clampComboMaxStores(e.target.value),
               })
             }
-            className="form-select form-select-sm"
-            style={{
-              backgroundColor: 'var(--rate-bg-elevated)',
-              color: 'var(--rate-fg-primary)',
-              borderColor: 'var(--rate-border-strong)',
-            }}
+            className="h-9 w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-elevated px-[10px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
           >
             {[1, 2, 3, 4, 5].map((n) => (
               <option key={n} value={n}>
@@ -1735,15 +1657,14 @@ export default function WatchlistComboOptimizer({
           </select>
         </div>
 
-        <div className="col-lg-3 col-sm-6 col-12">
+        <div>
           <label
             htmlFor={`${sectionId}-shipping-vnd`}
-            className="form-label small mb-1"
-            style={{ color: 'var(--rate-fg-secondary)' }}
+            className="mb-[4px] block text-[13px] text-fg-secondary"
           >
             {t('comboShippingPerStoreLabel')}
           </label>
-          <input
+          <Input
             id={`${sectionId}-shipping-vnd`}
             list={`${sectionId}-shipping-presets`}
             type="text"
@@ -1759,12 +1680,7 @@ export default function WatchlistComboOptimizer({
               });
             }}
             onBlur={() => setShippingDraft(String(shippingVnd))}
-            className="form-control form-control-sm rate-tabular"
-            style={{
-              backgroundColor: 'var(--rate-bg-elevated)',
-              color: 'var(--rate-fg-primary)',
-              borderColor: 'var(--rate-border-strong)',
-            }}
+            className="rate-tabular h-9 bg-elevated px-[10px] text-[13px]"
           />
           <datalist id={`${sectionId}-shipping-presets`}>
             {OG_COMBO_SHIPPING_PRESETS.map((preset) => (
@@ -1781,15 +1697,10 @@ export default function WatchlistComboOptimizer({
           id={`${sectionId}-og-gating-hint`}
           role="status"
           data-testid="combo-og-gating-hint"
-          className="rounded-3 small mb-3 d-flex flex-column gap-2 px-3 py-2"
-          style={{
-            backgroundColor: 'var(--rate-glass-bg)',
-            border: '1px solid var(--rate-ink-warning)',
-            color: 'var(--rate-ink-warning)',
-          }}
+          className="mb-[16px] flex flex-col gap-[8px] rounded-[10px] border-[1px] border-solid border-ink-warning bg-[var(--rate-glass-bg)] px-[16px] py-[8px] text-[13px] text-ink-warning"
         >
           {!ogExport.minTrustValid && (
-            <div className="d-flex align-items-center justify-content-between flex-wrap gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-[8px]">
               <span>{t('comboOgInvalidMinTrustHint', { minTrust })}</span>
               <Button
                 type="button"
@@ -1804,9 +1715,9 @@ export default function WatchlistComboOptimizer({
             </div>
           )}
           {!ogExport.shippingPresetValid && (
-            <div className="d-flex flex-column gap-1">
+            <div className="flex flex-col gap-[4px]">
               <span>{t('comboOgInvalidShippingHint')}</span>
-              <div className="d-flex flex-wrap gap-1">
+              <div className="flex flex-wrap gap-[4px]">
                 {OG_COMBO_SHIPPING_PRESETS.map((preset) => (
                   <Button
                     key={preset}
@@ -1836,13 +1747,8 @@ export default function WatchlistComboOptimizer({
       {/* Results / Loading / Error / Empty States */}
       {selectedSlugs.length < COMBO_CART_MIN_ITEMS ? (
         <div
-          className="rounded-3 small p-3 text-center"
+          className="rounded-[10px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-center text-[13px] text-fg-secondary"
           data-testid="combo-empty-state"
-          style={{
-            backgroundColor: 'var(--rate-glass-bg)',
-            border: '1px solid var(--rate-glass-border)',
-            color: 'var(--rate-fg-secondary)',
-          }}
         >
           {t('comboEmptyPrompt', {
             min: COMBO_CART_MIN_ITEMS,
@@ -1854,12 +1760,7 @@ export default function WatchlistComboOptimizer({
           role="status"
           aria-live="polite"
           data-testid="combo-loading-state"
-          className="rounded-3 small p-4 text-center"
-          style={{
-            backgroundColor: 'var(--rate-glass-bg)',
-            border: '1px solid var(--rate-glass-border)',
-            color: 'var(--rate-fg-primary)',
-          }}
+          className="rounded-[10px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[24px] text-center text-[13px] text-fg-primary"
         >
           {t('comboLoading')}
         </div>
@@ -1867,15 +1768,10 @@ export default function WatchlistComboOptimizer({
         <div
           role="alert"
           data-testid="combo-error-state"
-          className="rounded-3 d-flex justify-content-between align-items-center flex-wrap gap-2 p-3"
-          style={{
-            backgroundColor: 'var(--rate-status-bad-bg)',
-            border: '1px solid var(--rate-ink-danger)',
-            color: 'var(--rate-status-bad-fg)',
-          }}
+          className="flex flex-wrap items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid border-ink-danger bg-status-bad-bg p-[16px] text-status-bad-fg"
         >
-          <span className="small">
-            <BsExclamationTriangle aria-hidden="true" className="me-1" />
+          <span className="flex items-center gap-[6px] text-[13px]">
+            <BsExclamationTriangle aria-hidden="true" className="shrink-0" />
             {fetchError}
           </span>
           <Button
@@ -1896,12 +1792,7 @@ export default function WatchlistComboOptimizer({
                 role="status"
                 aria-live="polite"
                 data-testid="combo-loading-state"
-                className="rounded-3 small mb-2 px-3 py-2"
-                style={{
-                  backgroundColor: 'var(--rate-glass-bg)',
-                  border: '1px solid var(--rate-glass-border)',
-                  color: 'var(--rate-fg-secondary)',
-                }}
+                className="mb-[8px] rounded-[10px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] px-[16px] py-[8px] text-[13px] text-fg-secondary"
               >
                 {t('comboLoading')}
               </div>
@@ -1911,25 +1802,20 @@ export default function WatchlistComboOptimizer({
               <div
                 role="status"
                 data-testid="combo-diagnostics-alert"
-                className="rounded-3 mb-3 p-3"
-                style={{
-                  backgroundColor: 'var(--rate-status-warn-bg)',
-                  border: '1px solid var(--rate-ink-warning)',
-                  color: 'var(--rate-fg-primary)',
-                }}
+                className="mb-[16px] rounded-[10px] border-[1px] border-solid border-ink-warning bg-status-warn-bg p-[16px] text-status-warn-fg"
               >
-                <div
-                  className="small fw-semibold mb-2"
-                  style={{ color: 'var(--rate-ink-warning)' }}
-                >
-                  <BsExclamationTriangle aria-hidden="true" className="me-1" />
+                <div className="mb-[8px] flex items-center gap-[6px] text-[13px] font-semibold text-status-warn-fg">
+                  <BsExclamationTriangle
+                    aria-hidden="true"
+                    className="shrink-0"
+                  />
                   {t('comboDiagnosticsTitle')}
                 </div>
-                <ul className="list-unstyled small mb-0 d-flex flex-column gap-1">
+                <ul className="m-[0px]! flex list-none flex-col gap-[4px] p-[0px] text-[13px]">
                   {uncoveredDetails.map((diag) => (
                     <li
                       key={diag.slug}
-                      className="d-flex align-items-center flex-wrap gap-2"
+                      className="flex flex-wrap items-center gap-[8px]"
                     >
                       <span>
                         {diag.retiredVariant
@@ -1941,7 +1827,8 @@ export default function WatchlistComboOptimizer({
                       {diag.productHref && (
                         <Link
                           href={diag.productHref}
-                          className="small fw-semibold text-white text-decoration-underline"
+                          data-slot="link"
+                          className="text-[13px] font-semibold text-status-warn-fg underline hover:text-fg-primary"
                         >
                           {diag.retiredVariant
                             ? t('comboChooseLiveVariantLink')
@@ -1959,26 +1846,20 @@ export default function WatchlistComboOptimizer({
               result.multiStoreOptimal ||
               !result.diagnostics.searchComplete) && (
               <div
-                className="rounded-3 d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2 px-3 py-2"
+                className={cn(
+                  'mb-[16px] flex flex-wrap items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid px-[16px] py-[8px]',
+                  result.savingsVsSingleStoreVnd > 0
+                    ? 'border-ink-success bg-[var(--rate-score-user-bg)]'
+                    : 'border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)]'
+                )}
                 data-testid="combo-savings-summary"
-                style={{
-                  backgroundColor:
-                    result.savingsVsSingleStoreVnd > 0
-                      ? 'var(--rate-score-user-bg)'
-                      : 'var(--rate-glass-bg)',
-                  border:
-                    result.savingsVsSingleStoreVnd > 0
-                      ? '1px solid var(--rate-ink-success)'
-                      : '1px solid var(--rate-glass-border)',
-                }}
               >
-                <div className="small fw-semibold text-white">
+                <div className="flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary">
                   {result.savingsVsSingleStoreVnd > 0 ? (
                     <>
                       <BsCheckCircle
                         aria-hidden="true"
-                        className="me-1"
-                        style={{ color: 'var(--rate-ink-success)' }}
+                        className="shrink-0 text-ink-success"
                       />
                       {t('comboSavingsDelta', {
                         amount: formatPriceVnd(
@@ -2001,10 +1882,7 @@ export default function WatchlistComboOptimizer({
                   )}
                 </div>
                 {shouldShowComboBoundedSearchNote(result) && (
-                  <span
-                    className="small"
-                    style={{ color: 'var(--rate-fg-secondary)' }}
-                  >
+                  <span className="text-[13px] text-fg-secondary">
                     {t('comboBoundedSearchNote')}
                   </span>
                 )}
@@ -2012,7 +1890,7 @@ export default function WatchlistComboOptimizer({
             )}
 
             {/* Plan A vs Plan B Side by Side */}
-            <div className="row g-3">
+            <div className="grid grid-cols-1 gap-[16px] lg:grid-cols-2">
               {renderPlanCard(result.singleStoreBest, 'single')}
               {renderPlanCard(result.multiStoreOptimal, 'multi')}
             </div>

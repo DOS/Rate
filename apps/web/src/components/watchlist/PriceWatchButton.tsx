@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
+import { BsX } from 'react-icons/bs';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Link } from '@/lib/navigation';
@@ -334,7 +335,7 @@ export default function PriceWatchButton({
   );
 
   return (
-    <div ref={containerRef} className="position-relative d-inline-block">
+    <div ref={containerRef} className="relative inline-block">
       <Button
         ref={triggerBtnRef}
         type="button"
@@ -372,30 +373,29 @@ export default function PriceWatchButton({
         <Card
           ref={popoverRef}
           id={editorId}
-          className="position-absolute p-3 shadow-lg"
-          style={{
-            zIndex: 1050,
-            top: 'calc(100% + 8px)',
-            left: 0,
-            width: 'min(310px, calc(100vw - 2rem))',
-          }}
+          className="absolute top-[calc(100%+8px)] left-0 z-[1050] w-[min(310px,calc(100vw-2rem))] p-[16px] shadow-lg"
         >
-          <div className="d-flex justify-content-between align-items-center mb-2">
-            <strong className="small">{t('editorTitle')}</strong>
-            <button
+          <div className="mb-[8px] flex items-center justify-between gap-[8px]">
+            <strong className="text-[13px] font-semibold text-fg-primary">
+              {t('editorTitle')}
+            </strong>
+            <Button
               type="button"
-              className="btn-close small"
-              style={{ fontSize: '0.65rem' }}
+              variant="ghost"
+              size="icon"
+              className="h-7 w-7 text-fg-secondary hover:text-fg-primary"
               onClick={() => {
                 setShowEditor(false);
                 triggerBtnRef.current?.focus();
               }}
               aria-label={t('closeAria')}
-            />
+            >
+              <BsX size={18} aria-hidden="true" />
+            </Button>
           </div>
-          <p className="text-muted mb-2" style={{ fontSize: '0.8125rem' }}>
+          <p className="mt-[0px]! mb-[8px]! text-[13px]! leading-[1.4]! text-fg-secondary!">
             {t('currentBestPrice')}{' '}
-            <strong className="text-danger">
+            <strong className="text-ink-danger">
               {isPercentCurrency ||
               hasListingUnitSuffix(resolvedCurrency, categoryPath, priceUnit)
                 ? formatListingPrice(
@@ -409,14 +409,14 @@ export default function PriceWatchButton({
           </p>
 
           {!isPercentCurrency && (
-            <div className="d-flex mb-2 flex-wrap gap-1">
+            <div className="mb-[8px] flex flex-wrap gap-[4px]">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 wrap
                 onClick={() => setTargetInput(preset5Pct)}
-                className="flex-fill"
+                className="flex-1"
               >
                 {t('preset5Pct', { price: formatNumber(preset5Pct, locale) })}
               </Button>
@@ -426,7 +426,7 @@ export default function PriceWatchButton({
                 size="sm"
                 wrap
                 onClick={() => setTargetInput(preset10Pct)}
-                className="flex-fill"
+                className="flex-1"
               >
                 {t('preset10Pct', {
                   price: formatNumber(preset10Pct, locale),
@@ -435,8 +435,11 @@ export default function PriceWatchButton({
             </div>
           )}
 
-          <div className="input-group input-group-sm mb-2">
-            <label htmlFor={targetInputId} className="input-group-text">
+          <div className="mb-[8px] flex items-stretch overflow-hidden rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-focus-ring">
+            <label
+              htmlFor={targetInputId}
+              className="mb-[0px]! flex shrink-0 items-center border-r-[1px] border-solid border-border-subtle bg-elevated px-[10px] text-[13px] font-medium text-fg-secondary"
+            >
               {t('targetInputLabel')}
             </label>
             <input
@@ -468,11 +471,11 @@ export default function PriceWatchButton({
                   focusTrigger: () => triggerBtnRef.current?.focus(),
                 });
               }}
-              className="form-control fw-semibold"
+              className="h-9 w-full min-w-0 bg-surface px-[10px] text-[13px] font-semibold text-fg-primary focus:outline-none"
             />
           </div>
 
-          <div className="d-flex justify-content-between align-items-center mt-2 flex-wrap gap-2">
+          <div className="mt-[8px] flex flex-wrap items-center justify-between gap-[8px]">
             {watchedItem ? (
               <Button
                 type="button"
@@ -486,7 +489,8 @@ export default function PriceWatchButton({
             ) : (
               <Link
                 href="/watchlist"
-                className="small text-primary text-decoration-none"
+                data-slot="link"
+                className="text-[13px] font-medium text-ink-primary no-underline hover:underline"
               >
                 {t('viewWatchlistLink')}
               </Link>
@@ -497,7 +501,7 @@ export default function PriceWatchButton({
               size="sm"
               wrap
               onClick={() => handleSave(targetInput)}
-              className="ms-auto"
+              className="ml-auto"
             >
               {t('saveTargetBtn')}
             </Button>

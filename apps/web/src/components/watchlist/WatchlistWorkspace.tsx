@@ -77,6 +77,8 @@ import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { cn } from '@/lib/utils';
 import WatchlistComboOptimizer, {
   type ComboCartApiPayload,
   type ComboCartQueryState,
@@ -1587,18 +1589,20 @@ export default function WatchlistWorkspace({
   };
 
   return (
-    <div className="container py-5">
+    <div className="mx-auto w-full max-w-[1320px] px-[12px] py-[48px] sm:px-[16px]">
       {/* Header Banner (DESIGN.md v3.0 Dark Obsidian Command Header) */}
-      <div className="rate-scoreboard-dark rate-surface-dark p-md-5 mb-4 p-4">
-        <div className="d-flex flex-column flex-lg-row justify-content-between align-items-start align-items-lg-center gap-3">
+      <div className="rate-scoreboard-dark rate-surface-dark mb-[24px] p-[24px] md:p-[48px]">
+        <div className="flex flex-col items-start justify-between gap-[16px] lg:flex-row lg:items-center">
           <div>
-            <span className="rate-eyebrow mb-2">{t('heroBadge')}</span>
-            <h1 className="h2 fw-bold mb-2 text-white">
+            <span className="rate-eyebrow mb-[8px]">{t('heroBadge')}</span>
+            <h1 className="mt-[0px]! mb-[8px]! text-[28px]! leading-[1.25]! font-bold! text-fg-primary! md:text-[32px]!">
               {t('heroTitle', { count: items.length })}
             </h1>
-            <p className="text-white-50 mb-0">{t('heroSubtitle')}</p>
+            <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
+              {t('heroSubtitle')}
+            </p>
           </div>
-          <div className="d-flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-[8px]">
             {items.length > 0 && (
               <>
                 <Button
@@ -1667,55 +1671,37 @@ export default function WatchlistWorkspace({
         {/* Portfolio Value & Savings Summary Strip (#66, #2109) */}
         {items.length > 0 && (
           <div
-            className="row g-3 border-top border-secondary border-opacity-25 mt-3 pt-3"
+            className="mt-[16px] grid grid-cols-2 gap-[16px] border-t-[1px] border-solid border-border-strong/50 pt-[16px] md:grid-cols-12"
             data-testid="watchlist-portfolio-strip"
           >
             {portfolioStats.vndItemCount > 0 && (
               <>
-                <div className="col-md-3 col-6">
-                  <div
-                    className="rounded-3 h-100 p-3"
-                    style={{
-                      background: 'rgba(255,255,255,0.04)',
-                      border: '1px solid rgba(255,255,255,0.08)',
-                    }}
-                  >
-                    <div className="small text-white-50 mb-1">
+                <div className="col-span-1 md:col-span-3">
+                  <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-[var(--rate-glass-bg)] p-[16px]">
+                    <div className="mb-[4px] text-[13px] text-fg-secondary">
                       {t('kpiTotalMinLabel')}
                     </div>
-                    <div className="h5 fw-bold rate-tabular mb-0 text-white">
+                    <div className="rate-tabular text-[20px] leading-tight font-bold text-fg-primary">
                       {formatPriceVnd(portfolioStats.totalMinVnd, locale)}
                     </div>
                   </div>
                 </div>
-                <div className="col-md-3 col-6">
-                  <div
-                    className="rounded-3 h-100 p-3"
-                    style={{
-                      background: 'rgba(255,255,255,0.04)',
-                      border: '1px solid rgba(255,255,255,0.08)',
-                    }}
-                  >
-                    <div className="small text-white-50 mb-1">
+                <div className="col-span-1 md:col-span-3">
+                  <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-[var(--rate-glass-bg)] p-[16px]">
+                    <div className="mb-[4px] text-[13px] text-fg-secondary">
                       {t('kpiTotalTargetLabel')}
                     </div>
-                    <div className="h5 fw-bold rate-tabular text-info mb-0">
+                    <div className="rate-tabular text-[20px] leading-tight font-bold text-ink-info">
                       {formatPriceVnd(portfolioStats.totalTargetVnd, locale)}
                     </div>
                   </div>
                 </div>
-                <div className="col-md-3 col-6">
-                  <div
-                    className="rounded-3 h-100 p-3"
-                    style={{
-                      background: 'rgba(45, 186, 105, 0.1)',
-                      border: '1px solid rgba(45, 186, 105, 0.28)',
-                    }}
-                  >
-                    <div className="small text-white-50 mb-1">
+                <div className="col-span-1 md:col-span-3">
+                  <div className="h-full rounded-[10px] border-[1px] border-solid border-ink-success/30 bg-[var(--rate-score-user-bg)] p-[16px]">
+                    <div className="mb-[4px] text-[13px] text-fg-secondary">
                       {t('kpiSpreadSavingsLabel')}
                     </div>
-                    <div className="h5 fw-bold rate-tabular text-success mb-0">
+                    <div className="rate-tabular text-[20px] leading-tight font-bold text-ink-success">
                       +
                       {formatPriceVnd(
                         portfolioStats.totalSpreadSavingsVnd,
@@ -1731,22 +1717,16 @@ export default function WatchlistWorkspace({
                 <div
                   className={
                     portfolioStats.vndItemCount > 0
-                      ? 'col-md-3 col-6'
-                      : 'col-md-4 col-6'
+                      ? 'col-span-1 md:col-span-3'
+                      : 'col-span-1 md:col-span-4'
                   }
                 >
-                  <div
-                    className="rounded-3 h-100 p-3"
-                    style={{
-                      background: 'rgba(255,255,255,0.04)',
-                      border: '1px solid rgba(255,255,255,0.08)',
-                    }}
-                  >
-                    <div className="small text-white-50 mb-1">
+                  <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-[var(--rate-glass-bg)] p-[16px]">
+                    <div className="mb-[4px] text-[13px] text-fg-secondary">
                       {t('colCurrentLowest')}
                     </div>
                     <div
-                      className="h5 fw-bold rate-tabular mb-0 text-white"
+                      className="rate-tabular text-[20px] leading-tight font-bold text-fg-primary"
                       data-testid="watchlist-pct-current-summary"
                     >
                       {formatWatchlistPctSummaryRange(
@@ -1758,19 +1738,13 @@ export default function WatchlistWorkspace({
                   </div>
                 </div>
                 {portfolioStats.vndItemCount === 0 && (
-                  <div className="col-md-4 col-6">
-                    <div
-                      className="rounded-3 h-100 p-3"
-                      style={{
-                        background: 'rgba(255,255,255,0.04)',
-                        border: '1px solid rgba(255,255,255,0.08)',
-                      }}
-                    >
-                      <div className="small text-white-50 mb-1">
+                  <div className="col-span-1 md:col-span-4">
+                    <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-[var(--rate-glass-bg)] p-[16px]">
+                      <div className="mb-[4px] text-[13px] text-fg-secondary">
                         {t('colTargetPrice')}
                       </div>
                       <div
-                        className="h5 fw-bold rate-tabular text-info mb-0"
+                        className="rate-tabular text-[20px] leading-tight font-bold text-ink-info"
                         data-testid="watchlist-pct-target-summary"
                       >
                         {formatWatchlistPctSummaryRange(
@@ -1788,18 +1762,12 @@ export default function WatchlistWorkspace({
               className={
                 portfolioStats.vndItemCount === 0 &&
                 portfolioStats.pctItemCount > 0
-                  ? 'col-md-4 col-12'
-                  : 'col-md-3 col-6'
+                  ? 'col-span-2 md:col-span-4'
+                  : 'col-span-1 md:col-span-3'
               }
             >
-              <div
-                className="rounded-3 h-100 p-3"
-                style={{
-                  background: 'rgba(255,255,255,0.04)',
-                  border: '1px solid rgba(255,255,255,0.08)',
-                }}
-              >
-                <div className="small text-white-50 mb-1">
+              <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-[var(--rate-glass-bg)] p-[16px]">
+                <div className="mb-[4px] text-[13px] text-fg-secondary">
                   {t('kpiAvgRatingLabel')}
                 </div>
                 <StarRating
@@ -1814,19 +1782,19 @@ export default function WatchlistWorkspace({
         {syncableItems.length > 0 && (
           <form
             onSubmit={handleSyncAllCloudAlerts}
-            className="row g-2 align-items-center border-top border-secondary border-opacity-25 mt-3 pt-3"
+            className="mt-[16px] grid grid-cols-1 items-center gap-[8px] border-t-[1px] border-solid border-border-strong/50 pt-[16px] md:grid-cols-12"
           >
-            <div className="col-md-8 small text-secondary">
+            <div className="text-[13px] text-fg-secondary md:col-span-8">
               {t('cloudExplain')}
             </div>
-            <div className="col-md-4 d-grid">
+            <div className="md:col-span-4">
               <Button
                 type="submit"
                 variant="primary"
                 size="sm"
                 wrap
                 disabled={isSyncingCloud}
-                className="w-100"
+                className="w-full"
               >
                 {isSyncingCloud ? t('cloudSyncingBtn') : t('cloudSyncBtn')}
               </Button>
@@ -1834,14 +1802,18 @@ export default function WatchlistWorkspace({
             {cloudSyncStatus && (
               <div
                 role="status"
-                className={`small fw-medium col-12 mt-1 ${
-                  cloudSyncStatus.ok ? 'text-success' : 'text-warning'
-                }`}
+                className={cn(
+                  'mt-[4px] flex items-center gap-[6px] text-[13px] font-medium md:col-span-12',
+                  cloudSyncStatus.ok ? 'text-ink-success' : 'text-ink-warning'
+                )}
               >
                 {cloudSyncStatus.ok ? (
-                  <BsCheckCircle aria-hidden="true" className="me-1" />
+                  <BsCheckCircle aria-hidden="true" className="shrink-0" />
                 ) : (
-                  <BsExclamationTriangle aria-hidden="true" className="me-1" />
+                  <BsExclamationTriangle
+                    aria-hidden="true"
+                    className="shrink-0"
+                  />
                 )}
                 {cloudSyncStatus.message}
               </div>
@@ -1850,31 +1822,33 @@ export default function WatchlistWorkspace({
         )}
 
         {/* Summary KPI Strip */}
-        <div className="row g-3 border-top border-secondary border-opacity-25 mt-3 pt-3">
-          <div className="col-sm-4 col-12">
-            <div className="rounded-3 bg-opacity-10 bg-white p-3">
-              <div className="small text-white-50">
+        <div className="mt-[16px] grid grid-cols-1 gap-[16px] border-t-[1px] border-solid border-border-strong/50 pt-[16px] sm:grid-cols-3">
+          <div>
+            <div className="rounded-[10px] bg-fg-primary/10 p-[16px]">
+              <div className="text-[13px] text-fg-secondary">
                 {t('statWatchingLabel')}
               </div>
-              <div className="h4 fw-bold mb-0 text-white">
+              <div className="text-[22px] leading-tight font-bold text-fg-primary">
                 {t('statWatchingValue', { count: items.length })}
               </div>
             </div>
           </div>
-          <div className="col-sm-4 col-12">
-            <div className="rounded-3 bg-opacity-10 bg-white p-3">
-              <div className="small text-white-50">{t('statReachedLabel')}</div>
-              <div className="h4 fw-bold text-success mb-0">
+          <div>
+            <div className="rounded-[10px] bg-fg-primary/10 p-[16px]">
+              <div className="text-[13px] text-fg-secondary">
+                {t('statReachedLabel')}
+              </div>
+              <div className="text-[22px] leading-tight font-bold text-ink-success">
                 {t('statReachedValue', { count: reachedCount })}
               </div>
             </div>
           </div>
-          <div className="col-sm-4 col-12">
-            <div className="rounded-3 bg-opacity-10 bg-white p-3">
-              <div className="small text-white-50">
+          <div>
+            <div className="rounded-[10px] bg-fg-primary/10 p-[16px]">
+              <div className="text-[13px] text-fg-secondary">
                 {t('statAntiFakeLabel')}
               </div>
-              <div className="h4 fw-bold text-info mb-0">
+              <div className="text-[22px] leading-tight font-bold text-ink-info">
                 {t('statAntiFakeValue')}
               </div>
             </div>
@@ -1887,38 +1861,41 @@ export default function WatchlistWorkspace({
         <section
           aria-labelledby={`${workspaceId}-unsub-title`}
           data-testid="watchlist-unsubscribe-banner"
-          className="mb-4"
+          className="mb-[24px]"
         >
-          <Card className="p-4 shadow-sm">
-            <div className="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3">
+          <Card className="p-[24px] shadow-xs">
+            <div className="flex flex-col items-start justify-between gap-[16px] md:flex-row md:items-center">
               <div>
                 <h2
                   id={`${workspaceId}-unsub-title`}
-                  className="h5 fw-bold mb-1"
+                  className="mt-[0px]! mb-[4px]! text-[18px]! leading-[1.35]! font-bold! text-fg-primary!"
                 >
                   {t('unsubTitle')}
                 </h2>
                 {unsubBanner.status === 'ready' ||
                 unsubBanner.status === 'submitting' ? (
-                  <p className="text-muted small mb-0">{t('unsubBody')}</p>
+                  <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+                    {t('unsubBody')}
+                  </p>
                 ) : (
                   <div
                     role={
                       unsubBanner.status === 'confirmed' ? 'status' : 'alert'
                     }
                     data-testid="watchlist-unsubscribe-status"
-                    className={`small fw-medium mb-0 ${
+                    className={cn(
+                      'flex items-center gap-[6px] text-[13px] font-medium',
                       unsubBanner.status === 'confirmed'
-                        ? 'text-success'
-                        : 'text-danger'
-                    }`}
+                        ? 'text-ink-success'
+                        : 'text-ink-danger'
+                    )}
                   >
                     {unsubBanner.status === 'confirmed' ? (
-                      <BsCheckCircle aria-hidden="true" className="me-1" />
+                      <BsCheckCircle aria-hidden="true" className="shrink-0" />
                     ) : (
                       <BsExclamationTriangle
                         aria-hidden="true"
-                        className="me-1"
+                        className="shrink-0"
                       />
                     )}
                     {unsubBanner.status === 'confirmed'
@@ -1931,7 +1908,7 @@ export default function WatchlistWorkspace({
                   </div>
                 )}
               </div>
-              <div className="d-flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-[8px]">
                 {(unsubBanner.status === 'ready' ||
                   unsubBanner.status === 'submitting' ||
                   unsubBanner.status === 'error') &&
@@ -1982,15 +1959,14 @@ export default function WatchlistWorkspace({
 
       {/* Empty State with Quick Add Suggestions */}
       {items.length === 0 ? (
-        <Card className="p-md-5 mb-4 p-4 text-center shadow-sm">
-          <div className="display-5 text-secondary mb-3">
+        <Card className="mb-[24px] p-[24px] text-center shadow-xs md:p-[48px]">
+          <div className="mb-[16px] flex justify-center text-[40px] text-fg-secondary">
             <BsBell aria-hidden="true" />
           </div>
-          <h2 className="h5 fw-bold mb-2">{t('emptyTitle')}</h2>
-          <p
-            className="text-muted small mx-auto mb-4"
-            style={{ maxWidth: '560px' }}
-          >
+          <h2 className="mt-[0px]! mb-[8px]! text-[20px]! leading-[1.35]! font-bold! text-fg-primary!">
+            {t('emptyTitle')}
+          </h2>
+          <p className="mx-auto! mt-[0px]! mb-[24px]! max-w-[560px] text-[13px]! leading-[1.6]! text-fg-secondary!">
             {t('emptyDescPrefix')} <strong>“{t('emptyDescBtnName')}”</strong>{' '}
             {t('emptyDescSuffix')}
           </p>
@@ -2001,7 +1977,7 @@ export default function WatchlistWorkspace({
               .slice(0, 3);
             if (quickCatalogProducts.length === 0) return null;
             return (
-              <div className="row g-3 justify-content-center mt-2 text-start">
+              <div className="mt-[8px] grid grid-cols-1 gap-[16px] text-left md:grid-cols-2 lg:grid-cols-3">
                 {quickCatalogProducts.map((p) => {
                   const minP = Number(p.min_price || 0);
                   const quickCategorySlug = getMasterProductCategorySlug(p);
@@ -2023,62 +1999,61 @@ export default function WatchlistWorkspace({
                     categorySlug: quickCategorySlug,
                   });
                   return (
-                    <div key={p.id} className="col-lg-4 col-md-6 col-12">
-                      <Card
-                        tone="elevated"
-                        className="d-flex flex-column h-100 p-3"
-                      >
-                        <div className="d-flex align-items-center mb-3 gap-3">
-                          <ThumbImage
-                            src={thumb}
-                            alt={cardDisplayName}
-                            category={quickCategorySlug}
-                            className="rounded border bg-white p-1"
-                            size={64}
-                          />
-                          <div>
-                            <Badge variant="secondary" className="mb-1">
-                              {p.brand}
-                            </Badge>
-                            <h3 className="h6 fw-bold mb-1">
-                              {cardDisplayName}
-                            </h3>
-                            <div className="text-danger fw-bold small">
-                              {formatWatchlistPrice(
-                                minP,
-                                quickCurrency,
-                                locale,
-                                quickCategorySlug
-                              )}
-                            </div>
+                    <Card
+                      key={p.id}
+                      tone="elevated"
+                      className="flex h-full flex-col p-[16px]"
+                    >
+                      <div className="mb-[16px] flex items-center gap-[16px]">
+                        <ThumbImage
+                          src={thumb}
+                          alt={cardDisplayName}
+                          category={quickCategorySlug}
+                          className="rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface p-[4px]"
+                          size={64}
+                        />
+                        <div>
+                          <Badge variant="secondary" className="mb-[4px]">
+                            {p.brand}
+                          </Badge>
+                          <h3 className="mt-[0px]! mb-[4px]! text-[15px]! leading-[1.4]! font-bold! text-fg-primary!">
+                            {cardDisplayName}
+                          </h3>
+                          <div className="text-[13px] font-bold text-ink-danger">
+                            {formatWatchlistPrice(
+                              minP,
+                              quickCurrency,
+                              locale,
+                              quickCategorySlug
+                            )}
                           </div>
                         </div>
-                        <Button
-                          type="button"
-                          variant="primary"
-                          size="sm"
-                          wrap
-                          onClick={() => handleQuickAddCatalog(p)}
-                          className="w-100 mt-auto"
-                        >
-                          {t(
-                            quickHasUnit
-                              ? 'quickWatch5PctBtnCurrency'
-                              : 'quickWatch5PctBtn',
-                            {
-                              price: quickHasUnit
-                                ? formatListingPrice(
-                                    quickTarget,
-                                    quickCurrency,
-                                    locale,
-                                    { categorySlug: quickCategorySlug }
-                                  )
-                                : formatNumber(quickTarget, locale),
-                            }
-                          )}
-                        </Button>
-                      </Card>
-                    </div>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        wrap
+                        onClick={() => handleQuickAddCatalog(p)}
+                        className="mt-auto w-full"
+                      >
+                        {t(
+                          quickHasUnit
+                            ? 'quickWatch5PctBtnCurrency'
+                            : 'quickWatch5PctBtn',
+                          {
+                            price: quickHasUnit
+                              ? formatListingPrice(
+                                  quickTarget,
+                                  quickCurrency,
+                                  locale,
+                                  { categorySlug: quickCategorySlug }
+                                )
+                              : formatNumber(quickTarget, locale),
+                          }
+                        )}
+                      </Button>
+                    </Card>
                   );
                 })}
               </div>
@@ -2086,7 +2061,7 @@ export default function WatchlistWorkspace({
           })()}
         </Card>
       ) : (
-        <div className="row g-4">
+        <div className="grid grid-cols-1 gap-[24px] lg:grid-cols-2">
           {items.map((item, itemIndex) => {
             const live = productBySlug.get(item.slug);
             const dealInfo = liveDeals[item.slug];
@@ -2152,592 +2127,578 @@ export default function WatchlistWorkspace({
                 : item.name);
 
             return (
-              <div key={item.slug} className="col-lg-6 col-12">
-                <Card
-                  className={`d-flex flex-column h-100 p-4 shadow-sm ${
-                    targetReached ? 'border-success border-2' : ''
-                  }`}
-                >
-                  <div className="d-flex justify-content-between align-items-start mb-3 gap-3">
-                    <div className="d-flex align-items-center gap-3">
-                      <ThumbImage
-                        src={item.thumbnail}
-                        alt={itemDisplayName}
-                        category={item.categoryPath}
-                        className="rounded-3 bg-light border p-2"
-                        size={76}
-                      />
-                      <div>
-                        <div className="d-flex align-items-center mb-1 flex-wrap gap-2">
-                          <Badge variant="secondary">{item.brand}</Badge>
-                          {!isItemOrganization &&
-                            (targetReached ? (
+              <Card
+                key={item.slug}
+                className={cn(
+                  'flex h-full flex-col p-[24px] shadow-xs',
+                  targetReached &&
+                    'border-[2px] border-solid border-ink-success'
+                )}
+              >
+                <div className="mb-[16px] flex items-start justify-between gap-[16px]">
+                  <div className="flex items-center gap-[16px]">
+                    <ThumbImage
+                      src={item.thumbnail}
+                      alt={itemDisplayName}
+                      category={item.categoryPath}
+                      className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[8px]"
+                      size={76}
+                    />
+                    <div>
+                      <div className="mb-[4px] flex flex-wrap items-center gap-[8px]">
+                        <Badge variant="secondary">{item.brand}</Badge>
+                        {!isItemOrganization &&
+                          (targetReached ? (
+                            <Badge
+                              variant="success"
+                              className="max-w-full text-left whitespace-normal"
+                            >
+                              {t('badgeTargetReached')}
+                            </Badge>
+                          ) : (
+                            <Badge
+                              variant="warning"
+                              className="max-w-full text-left whitespace-normal"
+                            >
+                              {t(
+                                itemCurrency === 'PCT'
+                                  ? 'badgeWaitingDropCurrency'
+                                  : 'badgeWaitingDrop',
+                                {
+                                  diff:
+                                    itemCurrency === 'PCT'
+                                      ? formatListingPrice(
+                                          Math.max(0, diffFromTarget),
+                                          itemCurrency,
+                                          locale,
+                                          { includeUnitSuffix: false }
+                                        )
+                                      : formatNumber(
+                                          Math.max(0, diffFromTarget),
+                                          locale
+                                        ),
+                                }
+                              )}
+                            </Badge>
+                          ))}
+                      </div>
+                      {!isItemOrganization &&
+                        (radarSignal.genuineDeal ||
+                          radarSignal.fakeSaleTrap ||
+                          radarSignal.priceSpread) && (
+                          <div
+                            className="mb-[4px] flex flex-wrap items-center gap-[4px]"
+                            data-testid="watchlist-radar-signal"
+                          >
+                            {radarSignal.genuineDeal && (
                               <Badge
                                 variant="success"
-                                className="text-wrap mw-100 text-start"
-                              >
-                                {t('badgeTargetReached')}
-                              </Badge>
-                            ) : (
-                              <Badge
-                                variant="warning"
-                                className="text-wrap mw-100 text-start"
+                                className="max-w-full text-left whitespace-normal"
                               >
                                 {t(
-                                  itemCurrency === 'PCT'
-                                    ? 'badgeWaitingDropCurrency'
-                                    : 'badgeWaitingDrop',
+                                  isMultiPlatformFloor(radarSignal.genuineDeal)
+                                    ? 'radarGenuineBadge'
+                                    : 'radarBelowMedianBadge',
                                   {
-                                    diff:
-                                      itemCurrency === 'PCT'
-                                        ? formatListingPrice(
-                                            Math.max(0, diffFromTarget),
-                                            itemCurrency,
-                                            locale,
-                                            { includeUnitSuffix: false }
-                                          )
-                                        : formatNumber(
-                                            Math.max(0, diffFromTarget),
-                                            locale
-                                          ),
+                                    pct: formatPlainNumber(
+                                      radarSignal.genuineDeal
+                                        .savingsVsMedianPct,
+                                      locale
+                                    ),
+                                    platform:
+                                      radarSignal.genuineDeal.platform.toUpperCase(),
                                   }
                                 )}
                               </Badge>
-                            ))}
-                        </div>
-                        {!isItemOrganization &&
-                          (radarSignal.genuineDeal ||
-                            radarSignal.fakeSaleTrap ||
-                            radarSignal.priceSpread) && (
-                            <div
-                              className="d-flex align-items-center mb-1 flex-wrap gap-1"
-                              data-testid="watchlist-radar-signal"
-                            >
-                              {radarSignal.genuineDeal && (
-                                <Badge
-                                  variant="success"
-                                  className="text-wrap mw-100 text-start"
-                                >
-                                  {t(
-                                    isMultiPlatformFloor(
-                                      radarSignal.genuineDeal
-                                    )
-                                      ? 'radarGenuineBadge'
-                                      : 'radarBelowMedianBadge',
-                                    {
-                                      pct: formatPlainNumber(
-                                        radarSignal.genuineDeal
-                                          .savingsVsMedianPct,
-                                        locale
-                                      ),
-                                      platform:
-                                        radarSignal.genuineDeal.platform.toUpperCase(),
-                                    }
-                                  )}
-                                </Badge>
-                              )}
-                              {radarSignal.fakeSaleTrap && (
-                                <Badge
-                                  variant="danger"
-                                  className="text-wrap mw-100 text-start"
-                                >
-                                  {t('radarFakeBadge', {
-                                    platform:
-                                      radarSignal.fakeSaleTrap.platform.toUpperCase(),
-                                    pct: formatPlainNumber(
-                                      radarSignal.fakeSaleTrap.fakeMarkupPct,
-                                      locale
-                                    ),
-                                  })}
-                                </Badge>
-                              )}
-                              {radarSignal.priceSpread &&
-                                radarSignal.priceSpread.spreadPct >= 3 &&
-                                (() => {
-                                  const spreadCurrency =
-                                    radarSignal.priceSpread.currency ??
-                                    itemCurrency;
-                                  return (
-                                    <Badge
-                                      variant="warning"
-                                      className="text-wrap mw-100 text-start"
-                                      data-testid="watchlist-price-spread-badge"
-                                    >
-                                      {t(
-                                        spreadCurrency === 'PCT'
-                                          ? 'radarSpreadBadgeCurrency'
-                                          : 'radarSpreadBadge',
-                                        {
-                                          pct: formatPlainNumber(
-                                            radarSignal.priceSpread.spreadPct,
-                                            locale
-                                          ),
-                                          vnd:
-                                            spreadCurrency === 'PCT'
-                                              ? formatListingPrice(
-                                                  radarSignal.priceSpread
-                                                    .spreadVnd,
-                                                  spreadCurrency,
-                                                  locale,
-                                                  { includeUnitSuffix: false }
-                                                )
-                                              : formatNumber(
-                                                  radarSignal.priceSpread
-                                                    .spreadVnd,
-                                                  locale
-                                                ),
-                                          cheapest:
-                                            radarSignal.priceSpread.cheapestPlatform.toUpperCase(),
-                                          priciest:
-                                            radarSignal.priceSpread.priciestPlatform.toUpperCase(),
-                                        }
-                                      )}
-                                    </Badge>
-                                  );
-                                })()}
-                            </div>
-                          )}
-                        <h2 className="h5 fw-bold mb-1">
-                          <Link
-                            href={detailHref}
-                            className="text-dark text-decoration-none"
-                          >
-                            {itemDisplayName}
-                          </Link>
-                        </h2>
-                        <div className="text-muted small">
-                          {t('savedDateLabel', {
-                            date: safeAddedDate,
-                          })}
-                        </div>
+                            )}
+                            {radarSignal.fakeSaleTrap && (
+                              <Badge
+                                variant="danger"
+                                className="max-w-full text-left whitespace-normal"
+                              >
+                                {t('radarFakeBadge', {
+                                  platform:
+                                    radarSignal.fakeSaleTrap.platform.toUpperCase(),
+                                  pct: formatPlainNumber(
+                                    radarSignal.fakeSaleTrap.fakeMarkupPct,
+                                    locale
+                                  ),
+                                })}
+                              </Badge>
+                            )}
+                            {radarSignal.priceSpread &&
+                              radarSignal.priceSpread.spreadPct >= 3 &&
+                              (() => {
+                                const spreadCurrency =
+                                  radarSignal.priceSpread.currency ??
+                                  itemCurrency;
+                                return (
+                                  <Badge
+                                    variant="warning"
+                                    className="max-w-full text-left whitespace-normal"
+                                    data-testid="watchlist-price-spread-badge"
+                                  >
+                                    {t(
+                                      spreadCurrency === 'PCT'
+                                        ? 'radarSpreadBadgeCurrency'
+                                        : 'radarSpreadBadge',
+                                      {
+                                        pct: formatPlainNumber(
+                                          radarSignal.priceSpread.spreadPct,
+                                          locale
+                                        ),
+                                        vnd:
+                                          spreadCurrency === 'PCT'
+                                            ? formatListingPrice(
+                                                radarSignal.priceSpread
+                                                  .spreadVnd,
+                                                spreadCurrency,
+                                                locale,
+                                                { includeUnitSuffix: false }
+                                              )
+                                            : formatNumber(
+                                                radarSignal.priceSpread
+                                                  .spreadVnd,
+                                                locale
+                                              ),
+                                        cheapest:
+                                          radarSignal.priceSpread.cheapestPlatform.toUpperCase(),
+                                        priciest:
+                                          radarSignal.priceSpread.priciestPlatform.toUpperCase(),
+                                      }
+                                    )}
+                                  </Badge>
+                                );
+                              })()}
+                          </div>
+                        )}
+                      <h2 className="mt-[0px]! mb-[4px]! text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
+                        <Link
+                          href={detailHref}
+                          data-slot="link"
+                          className="text-fg-primary no-underline hover:text-ink-primary"
+                        >
+                          {itemDisplayName}
+                        </Link>
+                      </h2>
+                      <div className="text-[13px] text-fg-muted">
+                        {t('savedDateLabel', {
+                          date: safeAddedDate,
+                        })}
                       </div>
                     </div>
-
-                    <CompareQuickToggle
-                      includeWatchlist={false}
-                      item={{
-                        slug: item.slug,
-                        name: itemDisplayName,
-                        brand: item.brand,
-                        categoryPath: item.categoryPath,
-                        thumbnail: item.thumbnail,
-                        min_price: currentMin,
-                      }}
-                    />
                   </div>
 
-                  {/* Price Comparison Grid */}
-                  {!isItemOrganization && (
-                    <div className="row g-2 mb-3">
-                      <div className="col-sm-4 col-12">
-                        <div className="rounded-3 bg-light border p-2 text-center">
-                          <div className="small text-muted">
-                            {t('colCurrentLowest')}
-                          </div>
-                          <div className="fw-bold text-danger">
-                            {formatWatchlistPrice(
-                              currentMin,
-                              itemCurrency,
-                              locale,
-                              itemCategorySlug
-                            )}
-                          </div>
-                          <div
-                            className="text-muted"
-                            style={{ fontSize: '0.8125rem' }}
-                          >
-                            {currentMin !== currentMax
-                              ? t(
-                                  itemHasUnit
-                                    ? 'highestPriceSubCurrency'
-                                    : 'highestPriceSub',
-                                  {
-                                    price: itemHasUnit
-                                      ? formatListingPrice(
-                                          currentMax,
-                                          itemCurrency,
-                                          locale,
-                                          { categorySlug: itemCategorySlug }
-                                        )
-                                      : formatNumber(currentMax, locale),
-                                  }
-                                )
-                              : t('sellersCountSub', {
-                                  count:
-                                    sanitizeWatchlistCount(
-                                      dealInfo?.merchant_count ||
-                                        live?.merchant_count
-                                    ) || 1,
-                                })}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="col-sm-4 col-12">
-                        <div className="rounded-3 bg-light border p-2 text-center">
-                          <div className="small text-muted">
-                            {t('colPriceWhenAdded')}
-                          </div>
-                          <div className="fw-semibold text-dark">
-                            {formatWatchlistPrice(
-                              item.priceWhenAdded,
-                              itemCurrency,
-                              locale,
-                              itemCategorySlug
-                            )}
-                          </div>
-                          <div
-                            className={
-                              diffFromAdded < 0
-                                ? 'text-success fw-semibold'
-                                : diffFromAdded > 0
-                                  ? 'text-danger'
-                                  : 'text-muted'
-                            }
-                            style={{ fontSize: '0.8125rem' }}
-                          >
-                            {diffFromAdded === 0
-                              ? t('diffUnchanged')
-                              : diffFromAdded < 0
-                                ? t(
-                                    itemCurrency === 'PCT'
-                                      ? 'diffDroppedCurrency'
-                                      : 'diffDropped',
-                                    {
-                                      diff:
-                                        itemCurrency === 'PCT'
-                                          ? formatListingPrice(
-                                              Math.abs(diffFromAdded),
-                                              itemCurrency,
-                                              locale,
-                                              { includeUnitSuffix: false }
-                                            )
-                                          : formatNumber(
-                                              Math.abs(diffFromAdded),
-                                              locale
-                                            ),
-                                    }
-                                  )
-                                : t(
-                                    itemCurrency === 'PCT'
-                                      ? 'diffIncreasedCurrency'
-                                      : 'diffIncreased',
-                                    {
-                                      diff:
-                                        itemCurrency === 'PCT'
-                                          ? formatListingPrice(
-                                              diffFromAdded,
-                                              itemCurrency,
-                                              locale,
-                                              { includeUnitSuffix: false }
-                                            )
-                                          : formatNumber(diffFromAdded, locale),
-                                    }
-                                  )}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="col-sm-4 col-12">
-                        <div className="rounded-3 bg-primary-subtle border-primary-subtle border p-2 text-center">
-                          <div className="small text-primary-emphasis">
-                            {t('colTargetPrice')}
-                          </div>
-                          <div className="fw-bold text-primary">
-                            ≤{' '}
-                            {formatWatchlistPrice(
-                              item.targetPrice,
-                              itemCurrency,
-                              locale,
-                              itemCategorySlug
-                            )}
-                          </div>
-                          <Button
-                            ref={(el) => {
-                              if (el) {
-                                editBtnRefs.current.set(item.slug, el);
-                              } else {
-                                editBtnRefs.current.delete(item.slug);
-                              }
-                            }}
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            wrap
-                            aria-expanded={isEditing}
-                            aria-controls={inlineEditorId}
-                            aria-label={formatWatchlistTargetControlAriaLabel(
-                              t('editTargetBtn'),
-                              itemDisplayName
-                            )}
-                            onClick={() => {
-                              if (isEditing) {
-                                setEditingSlug(null);
-                                return;
-                              }
-                              setEditingSlug(item.slug);
-                              setEditTarget(
-                                resolveBoundedWatchlistTargetInput(
-                                  item.targetPrice,
-                                  currentMin || item.priceWhenAdded,
-                                  itemCurrency
-                                )
-                              );
-                            }}
-                            className="mt-1"
-                          >
-                            {t('editTargetBtn')}
-                          </Button>
-                        </div>
-                      </div>
-                    </div>
-                  )}
+                  <CompareQuickToggle
+                    includeWatchlist={false}
+                    item={{
+                      slug: item.slug,
+                      name: itemDisplayName,
+                      brand: item.brand,
+                      categoryPath: item.categoryPath,
+                      thumbnail: item.thumbnail,
+                      min_price: currentMin,
+                    }}
+                  />
+                </div>
 
-                  {!isItemOrganization &&
-                    (dealInfo?.size_required ||
-                      sizePicker?.slug === item.slug) && (
-                      <div
-                        className="rounded-3 bg-warning-subtle border-warning-subtle mb-3 border px-3 py-2"
-                        data-testid="watchlist-size-required"
-                      >
-                        <div
-                          className="small fw-semibold mb-1"
-                          id={`size-required-${item.slug}`}
-                        >
-                          {t('sizeRequiredTitle')}
-                        </div>
-                        {sizePickerFailed === item.slug && (
-                          <div className="small mb-1">
-                            {t('sizeRequiredUnavailable')}{' '}
-                            <Link href={detailHref}>
-                              {t('sizeRequiredProductLink')}
-                            </Link>
-                          </div>
-                        )}
-                        {sizePicker?.slug === item.slug ? (
-                          <div
-                            className="d-flex flex-wrap gap-2"
-                            role="group"
-                            aria-labelledby={`size-required-${item.slug}`}
-                          >
-                            {sizePicker.choices.map((choice) => (
-                              <Button
-                                key={choice.slug}
-                                type="button"
-                                variant="outline-primary"
-                                size="sm"
-                                wrap
-                                onClick={() => void chooseSize(item, choice)}
-                              >
-                                {choice.label}
-                                {choice.minPrice > 0 &&
-                                  ` · ${formatWatchlistPrice(choice.minPrice, itemCurrency, locale)}`}
-                              </Button>
-                            ))}
-                          </div>
-                        ) : (
-                          <Button
-                            type="button"
-                            variant="primary"
-                            size="sm"
-                            wrap
-                            onClick={() => openSizePicker(item.slug)}
-                          >
-                            {t('sizeRequiredCta')}
-                          </Button>
+                {/* Price Comparison Grid */}
+                {!isItemOrganization && (
+                  <div className="mb-[16px] grid grid-cols-1 gap-[8px] sm:grid-cols-3">
+                    <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[8px] text-center">
+                      <div className="text-[13px] text-fg-muted">
+                        {t('colCurrentLowest')}
+                      </div>
+                      <div className="font-bold text-ink-danger">
+                        {formatWatchlistPrice(
+                          currentMin,
+                          itemCurrency,
+                          locale,
+                          itemCategorySlug
                         )}
                       </div>
-                    )}
-
-                  {bestOffer && (
-                    <div
-                      className={`rounded-3 d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2 border px-3 py-2 ${
-                        targetReached
-                          ? 'bg-success-subtle border-success-subtle text-success-emphasis'
-                          : 'bg-light text-dark'
-                      }`}
-                    >
-                      <div className="small">
-                        <span className="fw-semibold">
-                          {t('bestOfferPrefix', { count: platformCount })}
-                        </span>{' '}
-                        <Badge variant="default" className="me-1">
-                          {(() => {
-                            const bestOfferPlatform =
-                              resolveWatchlistPlatformDisplay(
-                                bestOffer.platform
-                              );
-                            return (
-                              <ContentText
-                                text={bestOfferPlatform.label}
-                                locale={locale || 'vi'}
-                                lang={
-                                  (locale || 'vi') !== 'vi' &&
-                                  bestOfferPlatform.isVietnamese
-                                    ? 'vi'
-                                    : undefined
-                                }
-                              />
-                            );
-                          })()}
-                        </Badge>
-                        <span className="fw-medium">
-                          <ContentText
-                            text={bestOffer.merchant_name}
-                            locale={locale || 'vi'}
-                          />
-                        </span>{' '}
-                        {bestOffer.is_official_mall && (
-                          <Badge variant="success">
-                            {t('officialMallBadge')}
-                          </Badge>
-                        )}
-                      </div>
-                      {bestOfferSafeUrl && (
-                        <a
-                          href={bestOfferSafeUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="small fw-semibold text-primary text-decoration-none"
-                        >
-                          {t(
-                            itemHasUnit
-                              ? 'openDealLinkCurrency'
-                              : 'openDealLink',
-                            {
-                              price: (() => {
-                                const offerAmount =
-                                  sanitizeWatchlistPrice(
-                                    bestOffer.price,
-                                    itemCurrency
-                                  ) || currentMin;
-                                return itemHasUnit
+                      <div className="text-[13px] text-fg-muted">
+                        {currentMin !== currentMax
+                          ? t(
+                              itemHasUnit
+                                ? 'highestPriceSubCurrency'
+                                : 'highestPriceSub',
+                              {
+                                price: itemHasUnit
                                   ? formatListingPrice(
-                                      offerAmount,
+                                      currentMax,
                                       itemCurrency,
                                       locale,
                                       { categorySlug: itemCategorySlug }
                                     )
-                                  : formatNumber(offerAmount, locale);
-                              })(),
-                            }
-                          )}
-                        </a>
-                      )}
+                                  : formatNumber(currentMax, locale),
+                              }
+                            )
+                          : t('sellersCountSub', {
+                              count:
+                                sanitizeWatchlistCount(
+                                  dealInfo?.merchant_count ||
+                                    live?.merchant_count
+                                ) || 1,
+                            })}
+                      </div>
                     </div>
-                  )}
-
-                  {isEditing && (
-                    <div
-                      id={inlineEditorId}
-                      className="rounded-3 bg-light d-flex align-items-center mb-3 flex-wrap gap-2 border p-3"
-                    >
-                      <input
-                        type="number"
+                    <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[8px] text-center">
+                      <div className="text-[13px] text-fg-muted">
+                        {t('colPriceWhenAdded')}
+                      </div>
+                      <div className="font-semibold text-fg-primary">
+                        {formatWatchlistPrice(
+                          item.priceWhenAdded,
+                          itemCurrency,
+                          locale,
+                          itemCategorySlug
+                        )}
+                      </div>
+                      <div
+                        className={cn(
+                          'text-[13px]',
+                          diffFromAdded < 0
+                            ? 'font-semibold text-ink-success'
+                            : diffFromAdded > 0
+                              ? 'text-ink-danger'
+                              : 'text-fg-muted'
+                        )}
+                      >
+                        {diffFromAdded === 0
+                          ? t('diffUnchanged')
+                          : diffFromAdded < 0
+                            ? t(
+                                itemCurrency === 'PCT'
+                                  ? 'diffDroppedCurrency'
+                                  : 'diffDropped',
+                                {
+                                  diff:
+                                    itemCurrency === 'PCT'
+                                      ? formatListingPrice(
+                                          Math.abs(diffFromAdded),
+                                          itemCurrency,
+                                          locale,
+                                          { includeUnitSuffix: false }
+                                        )
+                                      : formatNumber(
+                                          Math.abs(diffFromAdded),
+                                          locale
+                                        ),
+                                }
+                              )
+                            : t(
+                                itemCurrency === 'PCT'
+                                  ? 'diffIncreasedCurrency'
+                                  : 'diffIncreased',
+                                {
+                                  diff:
+                                    itemCurrency === 'PCT'
+                                      ? formatListingPrice(
+                                          diffFromAdded,
+                                          itemCurrency,
+                                          locale,
+                                          { includeUnitSuffix: false }
+                                        )
+                                      : formatNumber(diffFromAdded, locale),
+                                }
+                              )}
+                      </div>
+                    </div>
+                    <div className="rounded-[10px] border-[1px] border-solid border-ink-primary/25 bg-brand-bg p-[8px] text-center">
+                      <div className="text-[13px] text-ink-primary">
+                        {t('colTargetPrice')}
+                      </div>
+                      <div className="font-bold text-ink-primary">
+                        ≤{' '}
+                        {formatWatchlistPrice(
+                          item.targetPrice,
+                          itemCurrency,
+                          locale,
+                          itemCategorySlug
+                        )}
+                      </div>
+                      <Button
+                        ref={(el) => {
+                          if (el) {
+                            editBtnRefs.current.set(item.slug, el);
+                          } else {
+                            editBtnRefs.current.delete(item.slug);
+                          }
+                        }}
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        wrap
+                        aria-expanded={isEditing}
+                        aria-controls={inlineEditorId}
                         aria-label={formatWatchlistTargetControlAriaLabel(
-                          t('targetInputLabel'),
+                          t('editTargetBtn'),
                           itemDisplayName
                         )}
-                        step={
-                          itemCurrency === 'PCT'
-                            ? 0.05
-                            : editTarget > 0 && editTarget % 10_000 !== 0
-                              ? 1000
-                              : currentMin > 0 && currentMin < 2_000_000
-                                ? 10000
-                                : 100000
-                        }
-                        min={
-                          itemCurrency === 'PCT'
-                            ? MIN_WATCHLIST_TARGET_PRICE_PCT
-                            : editTarget > 0 && editTarget < 10_000
-                              ? MIN_WATCHLIST_QUERY_TARGET_VND
-                              : 10000
-                        }
-                        value={editTarget}
-                        onChange={(e) =>
-                          setEditTarget(Number(e.target.value || 0))
-                        }
-                        onKeyDown={(e) => {
-                          handleWatchlistInlineTargetKeyDown(e, {
-                            saveTarget: () => {
-                              void handleUpdateTarget(item);
-                            },
-                            cancelEdit: () => setEditingSlug(null),
-                            focusEditTrigger: () =>
-                              editBtnRefs.current.get(item.slug)?.focus(),
-                          });
-                        }}
-                        className="form-control form-control-sm fw-semibold"
-                      />
-                      <Button
-                        type="button"
-                        variant="primary"
-                        size="sm"
-                        wrap
-                        onClick={() => void handleUpdateTarget(item)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Escape' && !e.defaultPrevented) {
-                            e.preventDefault();
-                            setEditingSlug(null);
-                            editBtnRefs.current.get(item.slug)?.focus();
-                          }
-                        }}
-                      >
-                        {t('saveBtn')}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        wrap
                         onClick={() => {
-                          setEditingSlug(null);
-                          editBtnRefs.current.get(item.slug)?.focus();
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Escape' && !e.defaultPrevented) {
-                            e.preventDefault();
+                          if (isEditing) {
                             setEditingSlug(null);
-                            editBtnRefs.current.get(item.slug)?.focus();
+                            return;
                           }
+                          setEditingSlug(item.slug);
+                          setEditTarget(
+                            resolveBoundedWatchlistTargetInput(
+                              item.targetPrice,
+                              currentMin || item.priceWhenAdded,
+                              itemCurrency
+                            )
+                          );
                         }}
+                        className="mt-[4px]"
                       >
-                        {t('cancelBtn')}
-                      </Button>
-                    </div>
-                  )}
-
-                  <div className="d-flex justify-content-between align-items-center border-top mt-auto flex-wrap gap-2 pt-2">
-                    <Button
-                      type="button"
-                      variant="outline-primary"
-                      size="sm"
-                      wrap
-                      onClick={() => removeWatchlistItem(item.slug)}
-                    >
-                      {t('removeFromWatchlistBtn')}
-                    </Button>
-                    <div className="d-flex flex-wrap gap-2">
-                      {!isItemOrganization && (
-                        <Button
-                          variant="outline-primary"
-                          size="sm"
-                          wrap
-                          asChild
-                        >
-                          <Link href={`${detailHref}#price-history-section`}>
-                            {t('priceChartLink')}
-                          </Link>
-                        </Button>
-                      )}
-                      <Button variant="primary" size="sm" wrap asChild>
-                        <Link href={detailHref}>
-                          {t('viewBestSellersLink')}
-                        </Link>
+                        {t('editTargetBtn')}
                       </Button>
                     </div>
                   </div>
-                </Card>
-              </div>
+                )}
+
+                {!isItemOrganization &&
+                  (dealInfo?.size_required ||
+                    sizePicker?.slug === item.slug) && (
+                    <div
+                      className="mb-[16px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/25 bg-status-warn-bg px-[16px] py-[8px] text-status-warn-fg"
+                      data-testid="watchlist-size-required"
+                    >
+                      <div
+                        className="mb-[4px] text-[13px] font-semibold"
+                        id={`size-required-${item.slug}`}
+                      >
+                        {t('sizeRequiredTitle')}
+                      </div>
+                      {sizePickerFailed === item.slug && (
+                        <div className="mb-[4px] text-[13px]">
+                          {t('sizeRequiredUnavailable')}{' '}
+                          <Link
+                            href={detailHref}
+                            data-slot="link"
+                            className="font-semibold text-status-warn-fg underline hover:text-fg-primary"
+                          >
+                            {t('sizeRequiredProductLink')}
+                          </Link>
+                        </div>
+                      )}
+                      {sizePicker?.slug === item.slug ? (
+                        <div
+                          className="flex flex-wrap gap-[8px]"
+                          role="group"
+                          aria-labelledby={`size-required-${item.slug}`}
+                        >
+                          {sizePicker.choices.map((choice) => (
+                            <Button
+                              key={choice.slug}
+                              type="button"
+                              variant="outline-primary"
+                              size="sm"
+                              wrap
+                              onClick={() => void chooseSize(item, choice)}
+                            >
+                              {choice.label}
+                              {choice.minPrice > 0 &&
+                                ` · ${formatWatchlistPrice(choice.minPrice, itemCurrency, locale)}`}
+                            </Button>
+                          ))}
+                        </div>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          wrap
+                          onClick={() => openSizePicker(item.slug)}
+                        >
+                          {t('sizeRequiredCta')}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+
+                {bestOffer && (
+                  <div
+                    className={cn(
+                      'mb-[16px] flex flex-wrap items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid px-[16px] py-[8px]',
+                      targetReached
+                        ? 'border-status-good-fg/25 bg-status-good-bg text-status-good-fg'
+                        : 'border-border-subtle bg-elevated text-fg-primary'
+                    )}
+                  >
+                    <div className="flex flex-wrap items-center gap-[4px] text-[13px]">
+                      <span className="font-semibold">
+                        {t('bestOfferPrefix', { count: platformCount })}
+                      </span>{' '}
+                      <Badge variant="default">
+                        {(() => {
+                          const bestOfferPlatform =
+                            resolveWatchlistPlatformDisplay(bestOffer.platform);
+                          return (
+                            <ContentText
+                              text={bestOfferPlatform.label}
+                              locale={locale || 'vi'}
+                              lang={
+                                (locale || 'vi') !== 'vi' &&
+                                bestOfferPlatform.isVietnamese
+                                  ? 'vi'
+                                  : undefined
+                              }
+                            />
+                          );
+                        })()}
+                      </Badge>
+                      <span className="font-medium">
+                        <ContentText
+                          text={bestOffer.merchant_name}
+                          locale={locale || 'vi'}
+                        />
+                      </span>{' '}
+                      {bestOffer.is_official_mall && (
+                        <Badge variant="success">
+                          {t('officialMallBadge')}
+                        </Badge>
+                      )}
+                    </div>
+                    {bestOfferSafeUrl && (
+                      <a
+                        href={bestOfferSafeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-slot="link"
+                        className="text-[13px] font-semibold text-ink-primary no-underline hover:underline"
+                      >
+                        {t(
+                          itemHasUnit ? 'openDealLinkCurrency' : 'openDealLink',
+                          {
+                            price: (() => {
+                              const offerAmount =
+                                sanitizeWatchlistPrice(
+                                  bestOffer.price,
+                                  itemCurrency
+                                ) || currentMin;
+                              return itemHasUnit
+                                ? formatListingPrice(
+                                    offerAmount,
+                                    itemCurrency,
+                                    locale,
+                                    { categorySlug: itemCategorySlug }
+                                  )
+                                : formatNumber(offerAmount, locale);
+                            })(),
+                          }
+                        )}
+                      </a>
+                    )}
+                  </div>
+                )}
+
+                {isEditing && (
+                  <div
+                    id={inlineEditorId}
+                    className="mb-[16px] flex flex-wrap items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]"
+                  >
+                    <Input
+                      type="number"
+                      aria-label={formatWatchlistTargetControlAriaLabel(
+                        t('targetInputLabel'),
+                        itemDisplayName
+                      )}
+                      step={
+                        itemCurrency === 'PCT'
+                          ? 0.05
+                          : editTarget > 0 && editTarget % 10_000 !== 0
+                            ? 1000
+                            : currentMin > 0 && currentMin < 2_000_000
+                              ? 10000
+                              : 100000
+                      }
+                      min={
+                        itemCurrency === 'PCT'
+                          ? MIN_WATCHLIST_TARGET_PRICE_PCT
+                          : editTarget > 0 && editTarget < 10_000
+                            ? MIN_WATCHLIST_QUERY_TARGET_VND
+                            : 10000
+                      }
+                      value={editTarget}
+                      onChange={(e) =>
+                        setEditTarget(Number(e.target.value || 0))
+                      }
+                      onKeyDown={(e) => {
+                        handleWatchlistInlineTargetKeyDown(e, {
+                          saveTarget: () => {
+                            void handleUpdateTarget(item);
+                          },
+                          cancelEdit: () => setEditingSlug(null),
+                          focusEditTrigger: () =>
+                            editBtnRefs.current.get(item.slug)?.focus(),
+                        });
+                      }}
+                      className="h-9 flex-1 font-semibold"
+                    />
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      wrap
+                      onClick={() => void handleUpdateTarget(item)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape' && !e.defaultPrevented) {
+                          e.preventDefault();
+                          setEditingSlug(null);
+                          editBtnRefs.current.get(item.slug)?.focus();
+                        }
+                      }}
+                    >
+                      {t('saveBtn')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      wrap
+                      onClick={() => {
+                        setEditingSlug(null);
+                        editBtnRefs.current.get(item.slug)?.focus();
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape' && !e.defaultPrevented) {
+                          e.preventDefault();
+                          setEditingSlug(null);
+                          editBtnRefs.current.get(item.slug)?.focus();
+                        }
+                      }}
+                    >
+                      {t('cancelBtn')}
+                    </Button>
+                  </div>
+                )}
+
+                <div className="mt-auto flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[8px]">
+                  <Button
+                    type="button"
+                    variant="outline-primary"
+                    size="sm"
+                    wrap
+                    onClick={() => removeWatchlistItem(item.slug)}
+                  >
+                    {t('removeFromWatchlistBtn')}
+                  </Button>
+                  <div className="flex flex-wrap gap-[8px]">
+                    {!isItemOrganization && (
+                      <Button variant="outline-primary" size="sm" wrap asChild>
+                        <Link href={`${detailHref}#price-history-section`}>
+                          {t('priceChartLink')}
+                        </Link>
+                      </Button>
+                    )}
+                    <Button variant="primary" size="sm" wrap asChild>
+                      <Link href={detailHref}>{t('viewBestSellersLink')}</Link>
+                    </Button>
+                  </div>
+                </div>
+              </Card>
             );
           })}
         </div>
