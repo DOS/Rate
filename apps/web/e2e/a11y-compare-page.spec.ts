@@ -1,36 +1,39 @@
 import { expect, test } from '@playwright/test';
 
-// The compare table's header is clipped to 1px on phones, so its controls
-// must not stay focusable (DOS/Rate#2300), and the empty state sits one
+// The compare table's header is clipped to 1px on phones; a control inside it
+// must show while it has focus (DOS/Rate#2300), and the empty state sits one
 // heading level under the page title (DOS/Rate#2310).
 const PAIR =
   '/compare/iphone-16-pro-max-256gb-vs-samsung-galaxy-s25-ultra-256gb';
 
-const visibleHeaderControls = (page: import('@playwright/test').Page) =>
-  page.evaluate(
-    () =>
-      [
-        ...document.querySelectorAll('table thead a, table thead button'),
-      ].filter((el) => getComputedStyle(el).visibility !== 'hidden').length
-  );
-
-test('compare header controls leave the tab order on a phone', async ({
+test('the clipped compare header shows while a control in it has focus', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(PAIR);
   await page.waitForLoadState('networkidle');
-  expect(
-    await page.locator('table thead a, table thead button').count()
-  ).toBeGreaterThan(0);
-  expect(await visibleHeaderControls(page)).toBe(0);
+  const thead = page.locator('table thead').first();
+  const control = thead.locator('a, button').first();
+  expect(await thead.locator('a, button').count()).toBeGreaterThan(0);
+  expect((await thead.boundingBox())?.width ?? 0).toBeLessThanOrEqual(2);
+  await control.focus();
+  // The header opens up and the focused control is inside the screen.
+  await expect
+    .poll(async () => (await thead.boundingBox())?.width ?? 0)
+    .toBeGreaterThan(50);
+  const box = await control.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.x).toBeGreaterThanOrEqual(0);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(390 + 1);
+  await expect(control).toBeFocused();
 });
 
-test('compare header controls stay usable on desktop', async ({ page }) => {
+test('the compare header stays visible on desktop', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(PAIR);
   await page.waitForLoadState('networkidle');
-  expect(await visibleHeaderControls(page)).toBeGreaterThan(0);
+  const thead = page.locator('table thead').first();
+  expect((await thead.boundingBox())?.width ?? 0).toBeGreaterThan(300);
 });
 
 test('the empty compare page never skips a heading level', async ({ page }) => {
