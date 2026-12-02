@@ -334,7 +334,19 @@ export default function ListSidebarOne({
   useEffect(() => {
     if (!drawerOpen) return;
     const drawer = drawerRef.current;
-    drawer?.focus();
+    // The drawer is still visibility:hidden when this effect runs (the
+    // transition starts on the next frame), and a hidden element cannot take
+    // focus: retry per frame until it does, else focus drops to <body> once
+    // the trigger goes inert (DOS/Rate#2302).
+    let focusFrame = 0;
+    let focusTries = 0;
+    const focusDrawer = () => {
+      drawer?.focus();
+      if (drawer && document.activeElement !== drawer && focusTries++ < 12) {
+        focusFrame = requestAnimationFrame(focusDrawer);
+      }
+    };
+    focusFrame = requestAnimationFrame(focusDrawer);
     // aria-modal: the rest of the page is inert while the drawer is open
     // (every sibling along the drawer's path to <body>), and comes back on close.
     const madeInert: Element[] = [];
@@ -388,6 +400,7 @@ export default function ListSidebarOne({
     wide.addEventListener('change', onWide);
     document.addEventListener('keydown', onKeyDown);
     return () => {
+      cancelAnimationFrame(focusFrame);
       for (const el of madeInert) el.removeAttribute('inert');
       wide.removeEventListener('change', onWide);
       document.removeEventListener('keydown', onKeyDown);
@@ -1004,6 +1017,7 @@ export default function ListSidebarOne({
                       step={schema.priceRangeMillion.step}
                       value={priceRange}
                       unitSuffix={t('sidebar.priceMillionUnit')}
+                      spokenUnit={t('sidebar.priceMillionSpoken')}
                       onChange={setPriceRange}
                       onChangeComplete={handlePriceSliderComplete}
                     />

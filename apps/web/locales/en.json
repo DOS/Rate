@@ -2996,6 +2996,7 @@
       "maxPriceAria": "Maximum price",
       "closeAria": "Close filters",
       "priceMillionUnit": "M VND",
+      "priceMillionSpoken": "million VND",
       "organizationHeader": "Organization",
       "rel_developed_by": "Developer",
       "rel_built_by": "Main contractor",
