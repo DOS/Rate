@@ -1,6 +1,15 @@
 import 'server-only';
 import { getCategoryFilterSchema } from '@/lib/category-filters';
-import { ALL_CANONICAL_CATEGORY_SLUGS } from '@/lib/rate-domain';
+import {
+  ALL_CANONICAL_CATEGORY_SLUGS,
+  isOrganizationCategorySlug,
+  isPlaceCategorySlug,
+} from '@/lib/rate-domain';
+import {
+  EXTENSION_EXTRACTOR_SOURCES,
+  EXTENSION_OBSERVATION_LIMITS,
+  EXTENSION_STOCK_STATES,
+} from '@repo/shared-data/rules';
 import {
   EXTENSION_CAPABILITY_MATRIX,
   EXTENSION_PRICE_VERDICTS,
@@ -53,11 +62,23 @@ export interface OpenApiResponse {
     { description: string; schema: { type: string; example?: string | number } }
   >;
   content?: {
-    'application/json': {
+    'application/json'?: {
+      schema: Record<string, unknown>;
+    };
+    'image/png'?: {
       schema: Record<string, unknown>;
     };
   };
 }
+
+const PRICE_CURRENCY_SCHEMA = {
+  type: 'string',
+  enum: ['VND', 'PCT'],
+} as const;
+
+const DEAL_CATEGORY_SLUGS = ALL_CANONICAL_CATEGORY_SLUGS.filter(
+  (slug) => !isPlaceCategorySlug(slug) && !isOrganizationCategorySlug(slug)
+);
 
 const API_ERROR_REF = { $ref: '#/components/schemas/ApiError' } as const;
 const RADAR_REF = {
@@ -414,7 +435,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'List standardized master products with category-scoped spec filters',
           description:
-            'Queries `rate.master_products` with multi-dimensional filtering across category, brand, price range, RAM/storage options, refresh rate, 5G, IP rating, charging wattage, and JReviews weighted score. Each product carries its category spec view (earbuds have no screen, RAM or storage; watches show no 5G). A spec filter the category does not have, such as `has5g` on `smartwatches` or `ramGb` and `compactScreen` on `earbuds`, returns 400. On `all` such a filter keeps only products whose own category has it (`has5g=1` returns 5G phones, tablets and laptops, never watches or earbuds).' +
+            'Queries `rate.master_products` with multi-dimensional filtering across category, brand, price range, RAM/storage options, refresh rate, 5G, IP rating, charging wattage, and JReviews weighted score. Each product carries its category spec view (earbuds have no screen, RAM or storage; watches show no 5G). Percentage-rate categories such as `bank-savings` store `min_price`/`max_price` as percentage points (`PCT`, e.g. `5.4` for `5.4%/yr`, indicated by `metadata.price_currency: "PCT"` or `metadata.currency: "PCT"`), while `VND` is used for currency-priced categories. A spec filter the category does not have, such as `has5g` on `smartwatches` or `ramGb` and `compactScreen` on `earbuds`, returns 400. On `all` such a filter keeps only products whose own category has it (`has5g=1` returns 5G phones, tablets and laptops, never watches or earbuds).' +
             RATING_NOTE,
           tags: ['Products & Specs'],
           parameters: [
@@ -452,13 +473,15 @@ function buildBaseRateOpenApiSpec(
             {
               name: 'minPrice',
               in: 'query',
-              description: 'Minimum current price in VND',
+              description:
+                'Minimum current price bound (positive integer, in VND for currency-priced items; integer lower bound when filtering `min_price` across VND or PCT entries)',
               schema: { type: 'number' },
             },
             {
               name: 'maxPrice',
               in: 'query',
-              description: 'Maximum current price in VND',
+              description:
+                'Maximum current price bound (positive integer, in VND for currency-priced items; integer upper bound when filtering `min_price` across VND or PCT entries)',
               schema: { type: 'number' },
             },
             {
@@ -598,6 +621,17 @@ function buildBaseRateOpenApiSpec(
                       additionalProperties: true,
                       properties: {
                         slug: { type: 'string' },
+                        min_price: { type: ['number', 'null'] },
+                        max_price: { type: ['number', 'null'] },
+                        rating_score_5: RATING_SCORE_5,
+                        metadata: {
+                          type: 'object',
+                          additionalProperties: true,
+                          properties: {
+                            price_currency: PRICE_CURRENCY_SCHEMA,
+                            currency: PRICE_CURRENCY_SCHEMA,
+                          },
+                        },
                         deal_radar: RADAR_REF,
                         sale_state: {
                           $ref: '#/components/schemas/ProductSaleState',
@@ -653,6 +687,9 @@ function buildBaseRateOpenApiSpec(
                         type: 'object',
                         additionalProperties: true,
                         properties: {
+                          min_price: { type: ['number', 'null'] },
+                          max_price: { type: ['number', 'null'] },
+                          rating_score_5: RATING_SCORE_5,
                           sale_state: {
                             $ref: '#/components/schemas/ProductSaleState',
                           },
@@ -698,6 +735,222 @@ function buildBaseRateOpenApiSpec(
             '404': errorResponse(
               'Master product not found (`code: "NOT_FOUND"`).'
             ),
+          },
+        },
+      },
+      '/api/v1/rate/item-size/{slug}': {
+        get: {
+          operationId: 'getItemSizePanel',
+          summary:
+            'Get on-demand price strip, offers, price history, and Deal Radar signal for one Item size',
+          description:
+            'Returns the `ItemSizePanelData` payload for a single published active variant slug of a published Item, loaded on demand when switching sizes on multi-size Item pages. Seller offers apply `withPublicOfferReviewRisk` so unanalyzed sellers carry `review_risk_score: null`. Returns 404 when the slug is not an active published variant of a published Item (retired variants, draft Items, unlinked masters, or when Item tables are unavailable). Cached with `Cache-Control: public, s-maxage=300, stale-while-revalidate=600`.',
+          tags: ['Products & Specs'],
+          parameters: [
+            {
+              name: 'slug',
+              in: 'path',
+              required: true,
+              description:
+                'Published variant slug (1..120 characters, matching `^[a-zA-Z0-9._-]+$`).',
+              schema: { type: 'string', maxLength: 120 },
+            },
+          ],
+          responses: {
+            '200': {
+              description:
+                'Variant size panel payload with product summary, offers, price history, Deal Radar signal, market stats, and sale state.',
+              headers: {
+                'Cache-Control': {
+                  description:
+                    'Edge cache policy (5 min fresh, 10 min stale-while-revalidate).',
+                  schema: {
+                    type: 'string',
+                    example: 'public, s-maxage=300, stale-while-revalidate=600',
+                  },
+                },
+              },
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: { $ref: '#/components/schemas/ItemSizePanelData' },
+                },
+              }),
+            },
+            '400': errorResponse('Invalid product slug.'),
+            '404': errorResponse('Product not found (`code: "NOT_FOUND"`).'),
+            '500': errorResponse('Failed to load the size.'),
+          },
+        },
+      },
+      '/api/v1/rate/og': {
+        get: {
+          operationId: 'getOgTruthCard',
+          summary:
+            'Render dynamic PNG OpenGraph and 4:5 social truth cards for products, versus, deals, and combos',
+          description:
+            'Renders a PNG truth card (`1200x630` for `format=og` or `1080x1350` for `format=social`) using verified catalog, Deal Radar, 1v1 versus, or combo-cart data. Uses strict query parameter validation (`parseOgTruthCardQuery`): unknown keys, duplicate keys, empty values, whitespace/control chars, or query strings exceeding 512 chars (800 chars for `type=combo`) return 400. All ratings render strictly on the 5-star scale. Limited to 60 renders per minute per client IP (counted per server instance).',
+          tags: ['Products & Specs'],
+          parameters: [
+            {
+              name: 'type',
+              in: 'query',
+              required: true,
+              description: 'Truth card entity type to render.',
+              schema: {
+                type: 'string',
+                enum: ['product', 'versus', 'deals', 'combo'],
+              },
+            },
+            {
+              name: 'slug',
+              in: 'query',
+              required: false,
+              description:
+                'Catalog product or Item slug (required when `type=product`, max 120 chars; rejected on other types).',
+              schema: { type: 'string', maxLength: 120 },
+            },
+            {
+              name: 'variant',
+              in: 'query',
+              required: false,
+              description:
+                'Optional variant key (e.g. `256gb`, matching `^[a-z0-9][a-z0-9-]{0,40}$`) allowed only when `type=product`.',
+              schema: { type: 'string', maxLength: 41 },
+            },
+            {
+              name: 'versus',
+              in: 'query',
+              required: false,
+              description:
+                'Canonical 1v1 pair slug `<slugA>-vs-<slugB>` (required when `type=versus`; rejected on other types).',
+              schema: { type: 'string' },
+            },
+            {
+              name: 'items',
+              in: 'query',
+              required: false,
+              description:
+                'Comma-separated list of 2 to 5 unique valid product or Item slugs (required when `type=combo` and rejected on other types).',
+              schema: { type: 'string' },
+            },
+            {
+              name: 'officialOnly',
+              in: 'query',
+              required: false,
+              description:
+                'Restrict combo offers strictly to Official Mall stores (`0` or `1`, default `0`; `type=combo` only).',
+              schema: { type: 'string', enum: ['0', '1'], default: '0' },
+            },
+            {
+              name: 'minTrust',
+              in: 'query',
+              required: false,
+              description:
+                'Minimum merchant trust score (`0..100` in multiples of `5`, default `80`; `type=combo` only).',
+              schema: {
+                type: 'integer',
+                minimum: 0,
+                maximum: 100,
+                default: 80,
+              },
+            },
+            {
+              name: 'maxStores',
+              in: 'query',
+              required: false,
+              description:
+                'Maximum distinct stores allowed in Plan B (`1..5`, default `3`; `type=combo` only).',
+              schema: {
+                type: 'integer',
+                minimum: 1,
+                maximum: 5,
+                default: 3,
+              },
+            },
+            {
+              name: 'shippingVnd',
+              in: 'query',
+              required: false,
+              description:
+                'Estimated shipping cost in VND per distinct store order (`0`, `15000`, `20000`, `25000`, `30000`, `40000`, `50000`, or `100000`; default `0`; `type=combo` only).',
+              schema: { type: 'integer', default: 0 },
+            },
+            {
+              name: 'locale',
+              in: 'query',
+              required: false,
+              description: 'Card display language (`vi`, `en`, or `cs`).',
+              schema: {
+                type: 'string',
+                enum: ['vi', 'en', 'cs'],
+                default: 'vi',
+              },
+            },
+            {
+              name: 'format',
+              in: 'query',
+              required: false,
+              description:
+                'Output aspect ratio (`og` for 1200x630 landscape, `social` for 1080x1350 4:5 portrait).',
+              schema: {
+                type: 'string',
+                enum: ['og', 'social'],
+                default: 'og',
+              },
+            },
+            {
+              name: 'download',
+              in: 'query',
+              required: false,
+              description:
+                'Set to `1` or `true` to return `Content-Disposition: attachment` instead of `inline`.',
+              schema: { type: 'string', enum: ['1', 'true'] },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Rendered PNG truth card image (`image/png`).',
+              headers: {
+                'Cache-Control': {
+                  description:
+                    'Edge and browser cache policy (1 hour fresh, 24 hours stale-while-revalidate).',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'public, s-maxage=3600, stale-while-revalidate=86400',
+                  },
+                },
+                'Content-Disposition': {
+                  description:
+                    'Inline display or attachment download filename.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'inline; filename="rate-truth-card-apple-iphone-16-pro-max.png"',
+                  },
+                },
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing.',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+              },
+              content: {
+                'image/png': {
+                  schema: { type: 'string', format: 'binary' },
+                },
+              },
+            },
+            '400': errorResponse(
+              'Invalid or unsupported OG truth card query parameters.'
+            ),
+            '404': errorResponse('Catalog entity not found for OG truth card.'),
+            '429': rateLimitedResponse(
+              'More than 60 OG card renders per minute from this client IP.'
+            ),
+            '500': errorResponse('Failed to generate OG truth card.'),
           },
         },
       },
@@ -834,6 +1087,7 @@ function buildBaseRateOpenApiSpec(
                       properties: {
                         slug: { type: 'string' },
                         canonical_href: { type: 'string' },
+                        rating_score_5: RATING_SCORE_5,
                         deal_radar: RADAR_REF,
                         sale_state: {
                           $ref: '#/components/schemas/ProductSaleState',
@@ -1635,17 +1889,29 @@ function buildBaseRateOpenApiSpec(
               schema: { type: 'string' },
             },
             {
+              name: 'currency',
+              in: 'query',
+              required: false,
+              description:
+                'Optional listing price currency (`VND` or `PCT`, case-insensitive). When omitted, inferred from the matched product category or offer (e.g. `bank-savings` defaults to `PCT`).',
+              schema: {
+                type: 'string',
+                enum: ['VND', 'PCT'],
+                maxLength: 16,
+              },
+            },
+            {
               name: 'price',
               in: 'query',
               description:
-                'Optional observed live listing price in VND to test against the historical median',
+                'Optional observed live listing price in VND (or percentage rate when `currency=PCT`) to test against the historical median',
               schema: { type: 'number' },
             },
             {
               name: 'originalPrice',
               in: 'query',
               description:
-                'Optional observed strikethrough original price in VND to test for fake-sale markup',
+                'Optional observed strikethrough original price in VND (or percentage rate when `currency=PCT`) to test for fake-sale markup',
               schema: { type: 'number' },
             },
           ],
@@ -1754,15 +2020,53 @@ function buildBaseRateOpenApiSpec(
               schema: { type: 'string' },
             },
             {
+              name: 'category',
+              in: 'query',
+              required: false,
+              description:
+                'Optional canonical category slug (`CanonicalRateCategorySlug`, e.g. `smartphones`, `bank-savings`) used as a pre-lookup hint for accessory price-floor and currency resolution. Alias `categorySlug` is also accepted.',
+              schema: {
+                type: 'string',
+                enum: categorySlugs,
+                maxLength: 64,
+              },
+            },
+            {
+              name: 'categorySlug',
+              in: 'query',
+              required: false,
+              description:
+                'Alias for `category` (canonical category slug hint).',
+              schema: {
+                type: 'string',
+                enum: categorySlugs,
+                maxLength: 64,
+              },
+            },
+            {
+              name: 'currency',
+              in: 'query',
+              required: false,
+              description:
+                'Optional listing price currency (`VND` or `PCT`, case-insensitive). Preserves 2-decimal percentage rates (e.g. `5.45`) when `PCT` or when `category` resolves to a `PCT` category such as `bank-savings`.',
+              schema: {
+                type: 'string',
+                enum: ['VND', 'PCT'],
+                maxLength: 16,
+              },
+            },
+            {
               name: 'price',
               in: 'query',
-              description: 'DOM-extracted current price in VND',
+              description:
+                'DOM-extracted current price in VND (or percentage rate when `currency=PCT`)',
               schema: { type: 'number' },
             },
             {
               name: 'originalPrice',
               in: 'query',
-              description: 'DOM-extracted strikethrough original price in VND',
+              description:
+                'DOM-extracted strikethrough original price in VND (or percentage rate when `currency=PCT`)',
               schema: { type: 'number' },
             },
             {
@@ -1789,9 +2093,41 @@ function buildBaseRateOpenApiSpec(
                     type: 'object',
                     additionalProperties: true,
                     properties: {
-                      matchStatus: { type: 'string' },
+                      matchStatus: {
+                        type: 'string',
+                        enum: [
+                          'exact_listing',
+                          'canonical_model',
+                          'ambiguous_variant',
+                          'accessory_skip',
+                          'not_found',
+                        ],
+                      },
                       platform: { type: ['string', 'null'] },
+                      capability: { type: ['object', 'null'] },
                       canonicalUrl: { type: ['string', 'null'] },
+                      categorySlug: {
+                        type: ['string', 'null'],
+                        enum: [...categorySlugs, null],
+                      },
+                      entityType: {
+                        type: ['string', 'null'],
+                        enum: [
+                          'product',
+                          'service',
+                          'place',
+                          'organization',
+                          null,
+                        ],
+                      },
+                      currency: PRICE_CURRENCY_SCHEMA,
+                      detectedStorageGb: { type: ['integer', 'null'] },
+                      isAccessoryOrPart: { type: 'boolean' },
+                      accessoryReason: { type: ['string', 'null'] },
+                      variantCandidates: {
+                        type: 'array',
+                        items: { type: 'object' },
+                      },
                       priceAssessment: {
                         type: ['object', 'null'],
                         additionalProperties: true,
@@ -1812,7 +2148,7 @@ function buildBaseRateOpenApiSpec(
                           'maxSavingsAmount',
                         ],
                         description:
-                          'Price verdict. `badgeLabel` and `explanation` are Vietnamese; `messageKey` and `messageParams` let a client show the same text in its own language (DOS/Rate#1326).',
+                          'Price verdict, or null for non-retail `organization` lookups. `badgeLabel` and `explanation` are Vietnamese; `messageKey` and `messageParams` let a client show the same text in its own language (DOS/Rate#1326).',
                         properties: {
                           verdict: {
                             $ref: '#/components/schemas/PriceVerdictLevel',
@@ -1839,11 +2175,12 @@ function buildBaseRateOpenApiSpec(
                           messageParams: {
                             type: 'object',
                             description:
-                              'The values the text interpolates: prices in VND and percentages as numbers, plus `keyword` (string) for `accessory_keyword`.',
+                              'The values the text interpolates: prices in VND (or percentage values when `currency=PCT`) and percentages as numbers, plus `keyword` (string) for `accessory_keyword`.',
                             additionalProperties: {
                               oneOf: [{ type: 'number' }, { type: 'string' }],
                             },
                           },
+                          currency: PRICE_CURRENCY_SCHEMA,
                           observedPrice: { type: ['number', 'null'] },
                           observedOriginalPrice: { type: ['number', 'null'] },
                           claimedDiscountPct: { type: 'number' },
@@ -1862,10 +2199,48 @@ function buildBaseRateOpenApiSpec(
                           },
                         },
                       },
-                      masterProduct: { type: ['object', 'null'] },
-                      allOffers: { type: 'array', items: { type: 'object' } },
+                      masterProduct: {
+                        type: ['object', 'null'],
+                        additionalProperties: true,
+                        properties: {
+                          rating_score: { type: ['number', 'null'] },
+                          rating_score_5: RATING_SCORE_5,
+                        },
+                      },
+                      matchedOffer: {
+                        anyOf: [
+                          { $ref: '#/components/schemas/MerchantOffer' },
+                          { type: 'null' },
+                        ],
+                      },
+                      topCheaperOffers: {
+                        type: 'array',
+                        items: { $ref: '#/components/schemas/MerchantOffer' },
+                      },
+                      allOffers: {
+                        type: 'array',
+                        items: { $ref: '#/components/schemas/MerchantOffer' },
+                      },
                       merchantProfile: {
                         anyOf: [MERCHANT_REF, { type: 'null' }],
+                      },
+                      reviewSummary: {
+                        anyOf: [
+                          {
+                            $ref: '#/components/schemas/ReviewAnalysisSummary',
+                          },
+                          { type: 'null' },
+                        ],
+                      },
+                      priceHistory: { type: ['object', 'null'] },
+                      compareUrl: { type: ['string', 'null'] },
+                      productDetailUrl: { type: ['string', 'null'] },
+                      leaderboardUrl: { type: ['string', 'null'] },
+                      versusUrl: { type: ['string', 'null'] },
+                      topRivalName: { type: ['string', 'null'] },
+                      leaderboardStandings: {
+                        type: ['array', 'null'],
+                        items: { type: 'object' },
                       },
                       radarSignal: {
                         anyOf: [RADAR_DETAIL_REF, { type: 'null' }],
@@ -1881,6 +2256,7 @@ function buildBaseRateOpenApiSpec(
             '429': rateLimitedResponse(
               'Per-IP sliding-window rate limit exceeded (max 60 requests/min, counted on each server instance).'
             ),
+            '500': errorResponse('Failed to lookup extension product.'),
           },
         },
       },
@@ -1911,6 +2287,183 @@ function buildBaseRateOpenApiSpec(
             ),
             '429': rateLimitedResponse(
               'Rate limit exceeded: a best-effort per-IP limit of 15 signals/min, counted separately on each server instance. The global cap of 120 crowd jobs/min is reported as a 200 with `jobState: "queue_error"`.'
+            ),
+          },
+        },
+      },
+      '/api/v1/rate/extension/observation': {
+        post: {
+          operationId: 'submitExtensionObservation',
+          summary:
+            'Submit an ExtensionObservation v1 price and stock snapshot to the quarantine table',
+          description:
+            'Accepts a pseudonymous `submitterId` UUID and a strict `ExtensionObservationV1` payload (`schema_version: 1`) from an opted-in browser extension install (`chrome-extension://`, `moz-extension://`, `extension://` origins or non-browser callers without an `http(s)://` `Origin`) and stores it in quarantine via `submit_extension_observation` RPC with a salted HMAC-SHA256 network prefix hash (raw client IPs are never stored). Refuses `http(s)://` web page origins (`403 CROSS_SITE`), non-JSON bodies (`415`), and bodies over 8,192 bytes (`413`). Returns `404 NOT_ENABLED` when `RATE_EXTENSION_OBSERVATIONS` is not `"1"` or `503 OBSERVATIONS_UNAVAILABLE` when secrets or RPCs are unavailable. Rate limited per instance at 60 requests/min per IP (`Retry-After: 60`) and by DB-side per-submitter/per-network hourly limits (`Retry-After: 3600`). Always sets `Cache-Control: no-store`.',
+          tags: ['URL Inspector & Extension MV3'],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['submitterId', 'observation'],
+                  properties: {
+                    submitterId: {
+                      type: 'string',
+                      format: 'uuid',
+                      description:
+                        'Pseudonymous submitter UUID created by POST /api/v1/rate/extension/submitter.',
+                    },
+                    observation: {
+                      $ref: '#/components/schemas/ExtensionObservationV1',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description:
+                'Observation stored in quarantine (`Cache-Control: no-store`).',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'status'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  status: {
+                    type: 'string',
+                    enum: ['quarantined', 'received'],
+                    example: 'quarantined',
+                  },
+                },
+              }),
+            },
+            '400': errorResponse(
+              'Invalid `submitterId` (`code: "INVALID_SUBMITTER"`) or refused `observation` (`code: "INVALID_OBSERVATION"`, with `field` naming the failed validation rule).'
+            ),
+            '403': errorResponse(
+              'Web page `Origin` (`http://` or `https://`) refused (`code: "CROSS_SITE"`).'
+            ),
+            '404': errorResponse(
+              'Extension observations disabled (`code: "NOT_ENABLED"`) or unknown `submitterId` (`code: "UNKNOWN_SUBMITTER"`).'
+            ),
+            '413': errorResponse(
+              'Request body exceeds 8,192 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
+            ),
+            '415': errorResponse(
+              'Unsupported `Content-Type`; send `application/json` (`code: "UNSUPPORTED_MEDIA_TYPE"`).'
+            ),
+            '429': rateLimitedResponse(
+              'Per-IP (60/min) or DB per-submitter/per-network hourly observation limit exceeded.'
+            ),
+            '502': errorResponse(
+              'Database RPC could not store the observation (`code: "PERSIST_FAILED"`).'
+            ),
+            '503': errorResponse(
+              'Observation ingest secrets or RPCs are not configured (`code: "OBSERVATIONS_UNAVAILABLE"`).'
+            ),
+          },
+        },
+      },
+      '/api/v1/rate/extension/submitter': {
+        post: {
+          operationId: 'registerExtensionSubmitter',
+          summary:
+            'Register a pseudonymous submitter UUID for opted-in extension observations',
+          description:
+            'Creates a new pseudonymous `submitterId` UUID for an opted-in browser extension install via `register_extension_submitter` RPC (no request body required). Refuses `http(s)://` web page origins (`403 CROSS_SITE`), disabled feature flags (`404 NOT_ENABLED`), and unconfigured secrets/RPCs (`503 OBSERVATIONS_UNAVAILABLE`). Rate limited at 10 registrations/min per IP (`Retry-After: 60`) and DB-side network/global limits. Always sets `Cache-Control: no-store`.',
+          tags: ['URL Inspector & Extension MV3'],
+          responses: {
+            '200': {
+              description:
+                'Pseudonymous submitter UUID issued (`Cache-Control: no-store`).',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'submitterId'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  submitterId: { type: 'string', format: 'uuid' },
+                },
+              }),
+            },
+            '403': errorResponse(
+              'Web page `Origin` (`http://` or `https://`) refused (`code: "CROSS_SITE"`).'
+            ),
+            '404': errorResponse(
+              'Extension observations are not enabled (`code: "NOT_ENABLED"`).'
+            ),
+            '429': rateLimitedResponse(
+              'Too many submitter registrations (max 10/min per IP or DB limit exceeded).'
+            ),
+            '502': errorResponse(
+              'Could not create or persist a submitter id (`code: "PERSIST_FAILED"`).'
+            ),
+            '503': errorResponse(
+              'Observation ingest secrets or RPCs are not configured (`code: "OBSERVATIONS_UNAVAILABLE"`).'
+            ),
+          },
+        },
+        delete: {
+          operationId: 'deleteExtensionSubmitter',
+          summary:
+            'Delete a pseudonymous submitter and erase all of its quarantined observations',
+          description:
+            'Right-to-erasure endpoint: deletes the `submitterId` and all observations it submitted via `delete_extension_submitter` RPC. Returns `{ ok: true }` idempotently whether or not the id existed. Refuses `http(s)://` web page origins (`403 CROSS_SITE`), non-JSON `Content-Type` (`415`), and payloads over 1,024 bytes (`413`). Rate limited at 10 deletes/min per IP (`Retry-After: 60`). Always sets `Cache-Control: no-store`.',
+          tags: ['URL Inspector & Extension MV3'],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['submitterId'],
+                  properties: {
+                    submitterId: {
+                      type: 'string',
+                      format: 'uuid',
+                      description:
+                        'Pseudonymous submitter UUID to delete along with its observations.',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description:
+                'Submitter and its observations erased (idempotent, `Cache-Control: no-store`).',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                },
+              }),
+            },
+            '400': errorResponse(
+              'Provide `submitterId` as a valid UUID (`code: "INVALID_SUBMITTER"`).'
+            ),
+            '403': errorResponse(
+              'Web page `Origin` (`http://` or `https://`) refused (`code: "CROSS_SITE"`).'
+            ),
+            '404': errorResponse(
+              'Extension observations are not enabled (`code: "NOT_ENABLED"`).'
+            ),
+            '413': errorResponse(
+              'Request body exceeds 1,024 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
+            ),
+            '415': errorResponse(
+              'Unsupported `Content-Type`; send `application/json` (`code: "UNSUPPORTED_MEDIA_TYPE"`).'
+            ),
+            '429': rateLimitedResponse(
+              'Too many submitter delete requests (max 10/min per IP).'
+            ),
+            '502': errorResponse(
+              'Database RPC failed (`code: "PERSIST_FAILED"`).'
+            ),
+            '503': errorResponse(
+              'Observation RPC is unavailable (`code: "OBSERVATIONS_UNAVAILABLE"`).'
             ),
           },
         },
@@ -2627,7 +3180,7 @@ function buildBaseRateOpenApiSpec(
         get: {
           operationId: 'getPlatformStats',
           summary:
-            'Get real-time platform statistics and 5-category model counts',
+            'Get real-time platform statistics and per-category model counts',
           description:
             'Returns live counts of standardized master products, recorded price observations, audited reviews, genuine review percentage, verified merchants, and per-category product counts.',
           tags: ['Platform Telemetry'],
@@ -2751,10 +3304,10 @@ function buildBaseRateOpenApiSpec(
               name: 'category',
               in: 'query',
               description:
-                'Canonical category slug (`smartphones`, `tablets`, `laptops`, `smartwatches`, `earbuds`, or `all`).',
+                'Deal-eligible canonical category slug across all 19 retail product and service categories (or `all`). Alias `cat` is also accepted; place and organization slugs return empty deal lists.',
               schema: {
                 type: 'string',
-                enum: [...categorySlugs, 'all'],
+                enum: [...DEAL_CATEGORY_SLUGS, 'all'],
                 default: 'all',
               },
             },
@@ -2782,7 +3335,70 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Genuine deal radar and fake-sale trap list across 22 retailers.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    additionalProperties: true,
+                    required: [
+                      'generatedAt',
+                      'categoryFilter',
+                      'totalClustersAnalyzed',
+                      'totalOffersAnalyzed',
+                      'totalMerchantsAnalyzed',
+                      'genuineDeals',
+                      'fakeSaleTraps',
+                      'priceSpreadLeaders',
+                    ],
+                    properties: {
+                      generatedAt: { type: 'string', format: 'date-time' },
+                      categoryFilter: {
+                        type: 'string',
+                        enum: [...categorySlugs, 'all'],
+                      },
+                      platformFilter: { type: 'string' },
+                      totalClustersAnalyzed: { type: 'integer' },
+                      totalOffersAnalyzed: { type: 'integer' },
+                      totalMerchantsAnalyzed: { type: 'integer' },
+                      genuineDeals: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          additionalProperties: true,
+                          properties: {
+                            currency: PRICE_CURRENCY_SCHEMA,
+                          },
+                        },
+                      },
+                      fakeSaleTraps: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          additionalProperties: true,
+                          properties: {
+                            currency: PRICE_CURRENCY_SCHEMA,
+                          },
+                        },
+                      },
+                      priceSpreadLeaders: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          additionalProperties: true,
+                          properties: {
+                            currency: PRICE_CURRENCY_SCHEMA,
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              }),
             },
+            '500': errorResponse('Failed to load Cross-Platform Deal Radar.'),
           },
         },
       },
@@ -3106,6 +3722,8 @@ function buildBaseRateOpenApiSpec(
             title: { type: 'string' },
             price_current: { type: 'number' },
             price_original: { type: ['number', 'null'] },
+            currency: PRICE_CURRENCY_SCHEMA,
+            availability: { type: ['string', 'null'] },
             url: { type: 'string' },
             merchant: {
               type: ['object', 'null'],
@@ -3595,6 +4213,154 @@ export function withItemModelDocs(
     };
   }
 
+  spec.components.schemas.ItemSizePanelData = {
+    type: 'object',
+    description:
+      'On-demand variant size panel payload returned by GET /api/v1/rate/item-size/{slug}.',
+    required: [
+      'product',
+      'offers',
+      'priceHistory',
+      'radarSignal',
+      'stats',
+      'saleState',
+      'saleStateKey',
+    ],
+    properties: {
+      product: {
+        type: 'object',
+        required: ['id', 'slug', 'name', 'brand', 'model_key', 'image'],
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          slug: { type: 'string' },
+          name: { type: 'string' },
+          display_names: {
+            type: 'object',
+            additionalProperties: { type: 'string' },
+          },
+          brand: { type: 'string' },
+          model_key: { type: 'string' },
+          image: { type: ['string', 'null'] },
+        },
+      },
+      offers: {
+        type: 'array',
+        items: { $ref: '#/components/schemas/MerchantOffer' },
+      },
+      priceHistory: { type: 'object', additionalProperties: true },
+      radarSignal: RADAR_DETAIL_REF,
+      stats: {
+        type: 'object',
+        required: ['minPrice', 'maxPrice', 'sellerCount'],
+        properties: {
+          minPrice: { type: 'number' },
+          maxPrice: { type: 'number' },
+          sellerCount: { type: 'integer' },
+        },
+      },
+      saleState: { $ref: '#/components/schemas/ProductSaleState' },
+      saleStateKey: { type: ['string', 'null'] },
+    },
+  };
+  spec.components.schemas.ExtensionObservationV1 = {
+    type: 'object',
+    additionalProperties: false,
+    description:
+      'Strict ExtensionObservation v1 snapshot validated by parseExtensionObservationV1 before quarantine storage.',
+    required: [
+      'schema_version',
+      'marketplace',
+      'listing_url',
+      'external_item_id',
+      'external_shop_id',
+      'sku_id',
+      'variant_label',
+      'price_vnd',
+      'list_price_vnd',
+      'stock_state',
+      'stock_qty',
+      'observed_at',
+      'extractor',
+    ],
+    properties: {
+      schema_version: { type: 'integer', enum: [1] },
+      marketplace: { $ref: '#/components/schemas/SupportedEcommercePlatform' },
+      listing_url: {
+        type: 'string',
+        format: 'uri',
+        maxLength: EXTENSION_OBSERVATION_LIMITS.urlMax,
+        description:
+          'HTTPS listing URL on a host belonging to `marketplace`, without query, fragment, semicolon, whitespace, or userinfo.',
+      },
+      external_item_id: {
+        type: 'string',
+        minLength: 1,
+        maxLength: EXTENSION_OBSERVATION_LIMITS.itemIdMax,
+        pattern: '^[A-Za-z0-9_.-]+$',
+      },
+      external_shop_id: {
+        type: ['string', 'null'],
+        minLength: 1,
+        maxLength: EXTENSION_OBSERVATION_LIMITS.idMax,
+        pattern: '^[A-Za-z0-9_.-]+$',
+      },
+      sku_id: {
+        type: ['string', 'null'],
+        minLength: 1,
+        maxLength: EXTENSION_OBSERVATION_LIMITS.idMax,
+        pattern: '^[A-Za-z0-9_.-]+$',
+      },
+      variant_label: {
+        type: ['string', 'null'],
+        minLength: 1,
+        maxLength: EXTENSION_OBSERVATION_LIMITS.variantMax,
+      },
+      price_vnd: {
+        type: 'integer',
+        minimum: EXTENSION_OBSERVATION_LIMITS.priceMin,
+        maximum: EXTENSION_OBSERVATION_LIMITS.priceMax,
+      },
+      list_price_vnd: {
+        type: ['integer', 'null'],
+        minimum: EXTENSION_OBSERVATION_LIMITS.priceMin,
+        maximum: EXTENSION_OBSERVATION_LIMITS.priceMax,
+        description:
+          'Optional strikethrough price in VND; must be >= `price_vnd` when non-null.',
+      },
+      stock_state: {
+        type: 'string',
+        enum: [...EXTENSION_STOCK_STATES],
+      },
+      stock_qty: {
+        type: ['integer', 'null'],
+        minimum: 0,
+        maximum: EXTENSION_OBSERVATION_LIMITS.stockQtyMax,
+      },
+      observed_at: {
+        type: 'string',
+        format: 'date-time',
+        description:
+          'ISO 8601 timestamp with timezone offset (within the past 24 hours and at most 10 minutes ahead of server time).',
+      },
+      extractor: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['source', 'extension_version'],
+        properties: {
+          source: {
+            type: 'string',
+            enum: [...EXTENSION_EXTRACTOR_SOURCES],
+          },
+          extension_version: {
+            type: 'string',
+            minLength: 1,
+            maxLength: EXTENSION_OBSERVATION_LIMITS.extensionVersionMax,
+            pattern: '^[0-9A-Za-z.+-]+$',
+          },
+        },
+      },
+    },
+  };
   spec.components.schemas.RateItem = {
     type: 'object',
     description:
