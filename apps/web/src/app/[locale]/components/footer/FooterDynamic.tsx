@@ -176,14 +176,35 @@ export default async function FooterDynamic({
     return null;
   };
 
+  const menuColumns = [
+    { key: 'col1', section: col1, colClass: 'ft-col1' },
+    { key: 'col2', section: col2, colClass: 'ft-col' },
+    { key: 'col3', section: col3, colClass: 'ft-col' },
+  ] as const;
+
+  const trustSignals = [
+    {
+      key: 'risk',
+      Icon: BsShieldCheck,
+      title: tFooter('trustRiskTitle'),
+      subtitle: tFooter('antiSeedingSub'),
+    },
+    {
+      key: 'open',
+      Icon: BsCodeSlash,
+      title: tFooter('trustOpenTitle'),
+      subtitle: tFooter('specGroupsSub'),
+    },
+  ] as const;
+
   return (
-    <footer className="footer skin-dark-footer">
-      <div className="container-fluid">
-        <div className="row">
+    <footer className="skin-dark-footer ft">
+      <div className="ft-wrap-fluid">
+        <div className="ft-grid">
           {/* Logo + Copy + Social */}
-          <div className="col-md-5 col-lg-12 col-xl-4 col-12">
-            <div className="footer-widget pe-xl-4 mb-5">
-              <div className="footerLogo">
+          <div className="ft-brand">
+            <div className="footer-widget">
+              <div className="ft-logo">
                 {logoUrl ? (
                   <Image
                     src={logoUrl}
@@ -191,18 +212,16 @@ export default async function FooterDynamic({
                     height={0}
                     sizes="100vw"
                     style={{ width: '160px', height: 'auto' }}
-                    className="img-fluid"
+                    className="ft-logo-img"
                     alt="Rate.vn Logo"
                   />
                 ) : (
-                  <RateWordmark tone="light" size={30} />
+                  <RateWordmark tone="ink" size={30} />
                 )}
               </div>
-              <div className="footerText">
-                <p>{copy}</p>
-              </div>
-              <div className="footerSocialwrap">
-                <ul className="footersocial">
+              <p className="ft-copy">{copy}</p>
+              <div className="ft-soc-wrap">
+                <ul className="ft-soc-list">
                   {socialLinks && socialLinks.length > 0 ? (
                     socialLinks
                       .filter((s) => s?.href && s?.label)
@@ -212,7 +231,8 @@ export default async function FooterDynamic({
                             href={s.href!}
                             target={s.newTab ? '_blank' : undefined}
                             rel="noopener noreferrer"
-                            className="social-link"
+                            data-slot="link"
+                            className="social-link ft-soc"
                             aria-label={s.label!}
                           >
                             {getSocialIcon(s.href) ||
@@ -228,28 +248,31 @@ export default async function FooterDynamic({
                           href="https://github.com/DOS/Rate"
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="social-link"
+                          data-slot="link"
+                          className="social-link ft-soc"
                           aria-label={tFooter('links.github')}
                         >
-                          <FaGithub />
+                          <FaGithub aria-hidden="true" />
                         </a>
                       </li>
                       <li>
                         <IntentLink
                           href="/developers"
-                          className="social-link"
+                          data-slot="link"
+                          className="social-link ft-soc"
                           aria-label={tFooter('links.developers')}
                         >
-                          <BsCodeSlash />
+                          <BsCodeSlash aria-hidden="true" />
                         </IntentLink>
                       </li>
                       <li>
                         <IntentLink
                           href="/merchants"
-                          className="social-link"
+                          data-slot="link"
+                          className="social-link ft-soc"
                           aria-label={tFooter('links.merchants')}
                         >
-                          <BsShop />
+                          <BsShop aria-hidden="true" />
                         </IntentLink>
                       </li>
                     </>
@@ -259,116 +282,55 @@ export default async function FooterDynamic({
             </div>
           </div>
 
-          {/* Column 1 */}
-          <div className="col-md-4 offset-md-3 col-lg-3 offset-lg-0 col-xl-2 col-6">
-            <div className="footer-widget mb-md-5 mb-lg-0 mb-5">
-              {col1?.title ? (
-                <h2 className="widget-title h4 text-pri">{col1.title}</h2>
-              ) : null}
-              <ul className="footer-menu">
-                {(col1?.links || [])
-                  .filter((l) => l?.href && l?.label)
-                  .map((item, index) => (
-                    <li key={String(item.id ?? index)}>
-                      {item.href!.startsWith('http') ||
-                      item.href!.startsWith('/api/') ? (
-                        <a
-                          href={item.href!}
-                          target={item.newTab ? '_blank' : undefined}
-                          rel="noopener noreferrer"
-                        >
-                          {item.label}
-                        </a>
-                      ) : (
-                        <IntentLink href={item.href!}>{item.label}</IntentLink>
-                      )}
-                    </li>
-                  ))}
-              </ul>
+          {/* Menu Columns */}
+          {menuColumns.map(({ key, section, colClass }) => (
+            <div key={key} className={colClass}>
+              <div className="footer-widget">
+                {section?.title ? (
+                  <h2 className="ft-hd">{section.title}</h2>
+                ) : null}
+                <ul className="footer-menu ft-menu">
+                  {(section?.links || [])
+                    .filter((l) => l?.href && l?.label)
+                    .map((item, index) => (
+                      <li key={String(item.id ?? index)}>
+                        {item.href!.startsWith('http') ||
+                        item.href!.startsWith('/api/') ? (
+                          <a
+                            href={item.href!}
+                            target={item.newTab ? '_blank' : undefined}
+                            rel="noopener noreferrer"
+                          >
+                            {item.label}
+                          </a>
+                        ) : (
+                          <IntentLink href={item.href!}>
+                            {item.label}
+                          </IntentLink>
+                        )}
+                      </li>
+                    ))}
+                </ul>
+              </div>
             </div>
-          </div>
-
-          {/* Column 2 */}
-          <div className="col-md-4 col-lg-3 col-xl-2 col-6">
-            <div className="footer-widget mb-md-5 mb-lg-0 mb-5">
-              {col2?.title ? (
-                <h2 className="widget-title h4">{col2.title}</h2>
-              ) : null}
-              <ul className="footer-menu">
-                {(col2?.links || [])
-                  .filter((l) => l?.href && l?.label)
-                  .map((item, index) => (
-                    <li key={String(item.id ?? index)}>
-                      {item.href!.startsWith('http') ||
-                      item.href!.startsWith('/api/') ? (
-                        <a
-                          href={item.href!}
-                          target={item.newTab ? '_blank' : undefined}
-                          rel="noopener noreferrer"
-                        >
-                          {item.label}
-                        </a>
-                      ) : (
-                        <IntentLink href={item.href!}>{item.label}</IntentLink>
-                      )}
-                    </li>
-                  ))}
-              </ul>
-            </div>
-          </div>
-
-          {/* Column 3 */}
-          <div className="col-md-4 col-lg-3 col-xl-2 col-6">
-            <div className="footer-widget">
-              {col3?.title ? (
-                <h2 className="widget-title h4">{col3.title}</h2>
-              ) : null}
-              <ul className="footer-menu">
-                {(col3?.links || [])
-                  .filter((l) => l?.href && l?.label)
-                  .map((item, index) => (
-                    <li key={String(item.id ?? index)}>
-                      {item.href!.startsWith('http') ||
-                      item.href!.startsWith('/api/') ? (
-                        <a
-                          href={item.href!}
-                          target={item.newTab ? '_blank' : undefined}
-                          rel="noopener noreferrer"
-                        >
-                          {item.label}
-                        </a>
-                      ) : (
-                        <IntentLink href={item.href!}>{item.label}</IntentLink>
-                      )}
-                    </li>
-                  ))}
-              </ul>
-            </div>
-          </div>
+          ))}
 
           {/* Trust signals */}
-          <div className="col-md-4 col-lg-3 col-xl-2 col-6">
+          <div className="ft-col">
             <div className="footer-widget">
-              <h2 className="widget-title h4">{tFooter('trustTitle')}</h2>
-              <div className="contactInfowrap">
-                <div className="singleinfo">
-                  <div className="icons">
-                    <BsShieldCheck />
+              <h2 className="ft-hd">{tFooter('trustTitle')}</h2>
+              <div className="ft-trust">
+                {trustSignals.map(({ key, Icon, title, subtitle }) => (
+                  <div key={key} className="ft-trust-item">
+                    <div className="ft-trust-icon">
+                      <Icon aria-hidden="true" />
+                    </div>
+                    <div className="ft-trust-body">
+                      <h3 className="ft-trust-title">{title}</h3>
+                      <p className="ft-trust-sub">{subtitle}</p>
+                    </div>
                   </div>
-                  <div className="caps">
-                    <h3 className="title">{tFooter('trustRiskTitle')}</h3>
-                    <p className="subs">{tFooter('antiSeedingSub')}</p>
-                  </div>
-                </div>
-                <div className="singleinfo">
-                  <div className="icons">
-                    <BsCodeSlash />
-                  </div>
-                  <div className="caps">
-                    <h3 className="title">{tFooter('trustOpenTitle')}</h3>
-                    <p className="subs">{tFooter('specGroupsSub')}</p>
-                  </div>
-                </div>
+                ))}
               </div>
             </div>
           </div>

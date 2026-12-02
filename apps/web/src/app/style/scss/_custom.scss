@@ -1195,57 +1195,6 @@
   }
 }
 
-// Site-wide pre-footer call to action (FooterTop).
-.rate-footer-cta {
-  background: linear-gradient(135deg, #0b0d11 0%, #131824 60%, #1a1f2e 100%);
-  border-top: 1px solid var(--rate-border-subtle);
-  border-bottom: 1px solid var(--rate-border-subtle);
-}
-
-.rate-footer-cta-title {
-  margin: 0 0 0.5rem;
-  font-size: 1.375rem;
-  font-weight: 700;
-  line-height: 1.35;
-  letter-spacing: -0.02em;
-  color: var(--rate-fg-primary);
-}
-
-.rate-footer-cta-desc {
-  margin: 0;
-  font-size: 0.9375rem;
-  color: var(--rate-fg-secondary);
-}
-
-.rate-footer-cta-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-
-  .btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.625rem 1.125rem;
-  }
-
-  .btn-outline-light {
-    border-color: var(--rate-border-strong);
-  }
-
-  @media (min-width: 992px) {
-    justify-content: flex-end;
-  }
-}
-
-.rate-footer-cta-links {
-  margin-top: 0.875rem;
-
-  @media (min-width: 992px) {
-    justify-content: flex-end;
-  }
-}
-
 // Phones: give radar product names the full row, price and tag go below.
 @media (max-width: 575.98px) {
   .rate-radar-list li,
@@ -1458,13 +1407,6 @@ body .input-group > .input-group-text {
     width: 44px;
     height: 44px;
     transform: translate(-50%, -50%);
-  }
-
-  .footer-widget .footer-menu li a,
-  .rate-footer-cta-links a {
-    display: inline-flex;
-    align-items: center;
-    min-height: 44px;
   }
 }
 
