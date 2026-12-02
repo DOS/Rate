@@ -1585,7 +1585,9 @@ export async function ProductDetailView({
 
   // Hoist spec/custom-field group counts so the hero jump nav (#specs-section)
   // and the specs card share the exact same visibility condition (#2082).
-  const specUi = getSpecUiDictionary(locale);
+  const specUi = getSpecUiDictionary(locale, {
+    nonRetail: isNonRetailEntity,
+  });
   const specGroups = buildProductSpecGroups({
     specs,
     keySpecs,
@@ -2228,12 +2230,15 @@ export async function ProductDetailView({
                     saleStateKey,
                   })}
 
-              <details className="rate-pdv-devinfo">
-                <summary>{t('devInfoToggle')}</summary>
-                <p>
-                  {t('canonicalModelKeyLabel')} <code>{product.model_key}</code>
-                </p>
-              </details>
+              {!isNonRetailEntity && (
+                <details className="rate-pdv-devinfo">
+                  <summary>{t('devInfoToggle')}</summary>
+                  <p>
+                    {t('canonicalModelKeyLabel')}{' '}
+                    <code>{product.model_key}</code>
+                  </p>
+                </details>
+              )}
             </div>
           </div>
 
@@ -2549,9 +2554,14 @@ export async function ProductDetailView({
                   {currentCompareCount > 0 && compareAllCount >= 2 && (
                     <Button variant="primary" size="sm" asChild>
                       <Link href={compareAllHref}>
-                        {t('compareAllPeersBtn', {
-                          count: compareAllCount,
-                        })}
+                        {t(
+                          isPlace
+                            ? 'compareAllPeersPlacesBtn'
+                            : isOrganization
+                              ? 'compareAllPeersOrgsBtn'
+                              : 'compareAllPeersBtn',
+                          { count: compareAllCount }
+                        )}
                       </Link>
                     </Button>
                   )}
@@ -2765,7 +2775,7 @@ export async function ProductDetailView({
                                     }
                                   )}
                                 </span>
-                              ) : !isOrganization ? (
+                              ) : !isNonRetailEntity ? (
                                 <span className="text-muted small">
                                   {t('peerNoPrice')}
                                 </span>

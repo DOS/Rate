@@ -1616,6 +1616,8 @@
     "competitorsTitle": "Lựa chọn thay thế cho {name}",
     "dealHub10PlatformsBtn": "Xem deal trên 22 sàn",
     "compareAllPeersBtn": "So sánh cả {count} máy →",
+    "compareAllPeersPlacesBtn": "So sánh cả {count} địa điểm →",
+    "compareAllPeersOrgsBtn": "So sánh cả {count} đơn vị →",
     "comboCartBtn": "Ghép giỏ combo",
     "peerNoRating": "chưa có",
     "cheaperByBadge": "Rẻ hơn {amount} ₫",
