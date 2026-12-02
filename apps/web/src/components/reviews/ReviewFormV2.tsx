@@ -5,6 +5,7 @@ import { useLocale, useTranslations } from 'next-intl';
 import { BsExclamationTriangle, BsStarFill, BsX } from 'react-icons/bs';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import {
   REVIEW_CRITERION_POINTS_MAX,
   REVIEW_POINTS_MAX,
@@ -137,7 +138,7 @@ function HalfStarPicker({
       aria-invalid={invalid || undefined}
       aria-required={required || undefined}
       aria-describedby={describedBy}
-      className="d-inline-flex align-items-center"
+      className="inline-flex items-center"
     >
       {[1, 2, 3, 4, 5].map((n) => {
         const fill =
@@ -147,24 +148,20 @@ function HalfStarPicker({
               ? 50
               : 0;
         return (
-          <span
-            key={n}
-            className="position-relative d-inline-block"
-            style={{ width: '1.6rem', height: '1.6rem' }}
-          >
+          <span key={n} className="relative inline-block h-[1.6rem] w-[1.6rem]">
             <BsStarFill
               aria-hidden="true"
-              className="position-absolute top-50 start-50 translate-middle text-secondary opacity-25"
+              className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-fg-muted opacity-25"
               size={20}
             />
             {fill > 0 && (
               <span
                 aria-hidden="true"
-                className="position-absolute top-0 start-0 h-100 overflow-hidden"
+                className="absolute top-0 left-0 h-full overflow-hidden"
                 style={{ width: `${fill}%` }}
               >
                 <BsStarFill
-                  className="position-absolute text-warning top-50 translate-middle"
+                  className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 text-ink-warning"
                   style={{ left: `${(100 * 50) / fill}%` }}
                   size={20}
                 />
@@ -187,7 +184,7 @@ function HalfStarPicker({
                   tabIndex={star === focusable ? 0 : -1}
                   onClick={() => onChange(star)}
                   onKeyDown={handleKey}
-                  className="position-absolute top-0 h-100 border-0 bg-transparent p-0"
+                  className="absolute top-0 h-full cursor-pointer border-[0px] bg-[transparent] p-[0px] focus-visible:outline-2 focus-visible:outline-focus-ring"
                   // The first star has no half below 1: it takes the whole star.
                   style={{
                     left: star === 1 || star % 1 ? 0 : '50%',
@@ -233,18 +230,20 @@ function LineList({
   );
   return (
     <fieldset
-      className="mb-2"
+      className="mb-[8px] border-[0px] p-[0px]"
       aria-describedby={listError ? listErrorId : undefined}
     >
-      <legend className="small fw-semibold mb-1">{label}</legend>
+      <legend className="mb-[4px] text-[13px] font-semibold text-fg-primary">
+        {label}
+      </legend>
       {rows.map((line, index) => {
         const at = checkedIndex[index];
         const error = at == null ? null : errorFor(`${field}.${at}`);
         const errorId = `${baseId}-${index}-err`;
         return (
-          <div key={index} className="mb-1">
-            <div className="d-flex gap-1">
-              <input
+          <div key={index} className="mb-[4px]">
+            <div className="flex items-center gap-[4px]">
+              <Input
                 type="text"
                 value={line}
                 maxLength={200}
@@ -257,7 +256,7 @@ function LineList({
                     rows.map((l, i) => (i === index ? e.target.value : l))
                   )
                 }
-                className={`form-control form-control-sm rounded-3 ${error ? 'is-invalid' : ''}`}
+                className={`h-9 text-[13px] ${error ? 'border-status-bad-fg!' : ''}`}
               />
               {rows.length > 1 && (
                 <Button
@@ -272,7 +271,7 @@ function LineList({
               )}
             </div>
             {error && (
-              <div id={errorId} className="text-danger small">
+              <div id={errorId} className="text-[13px] text-ink-danger">
                 {error}
               </div>
             )}
@@ -280,7 +279,7 @@ function LineList({
         );
       })}
       {listError && (
-        <div id={listErrorId} className="text-danger small">
+        <div id={listErrorId} className="text-[13px] text-ink-danger">
           {listError}
         </div>
       )}
@@ -544,6 +543,8 @@ export default function ReviewFormV2({
   const verdictError = errorFor('verdict');
   const commentError = errorFor('comment');
   const verdictLength = [...draft.verdict.trim()].length;
+  const textareaBaseCls =
+    'w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid bg-surface px-[12px] py-[8px] text-[13px] text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring';
 
   return (
     <form
@@ -552,11 +553,11 @@ export default function ReviewFormV2({
       data-testid={isEditMode ? 'review-edit-form-v2' : 'review-form-v2'}
       className={
         isEditMode
-          ? 'border-primary border-opacity-25 rounded-3 bg-light mt-2 mb-2 border p-3'
-          : 'border-primary border-opacity-25 rounded-4 bg-light mb-4 border p-4'
+          ? 'mt-[8px] mb-[8px] rounded-[12px] border-[1px] border-solid border-ink-primary/25 bg-elevated p-[16px]'
+          : 'mb-[24px] rounded-[14px] border-[1px] border-solid border-ink-primary/25 bg-elevated p-[20px] sm:p-[24px]'
       }
     >
-      <h3 className="h6 fw-bold text-dark mb-3">
+      <h3 className="mt-[0px]! mb-[12px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!">
         {isEditMode
           ? t('editFormHeading', { productName })
           : t('v2FormHeading', { productName })}
@@ -565,56 +566,61 @@ export default function ReviewFormV2({
       {submitError && (
         <div
           role="alert"
-          className="alert alert-danger small rounded-3 mb-3 px-3 py-2"
+          className="mb-[12px] flex items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[12px] py-[8px] text-[13px] font-medium text-status-bad-fg"
         >
-          <BsExclamationTriangle aria-hidden="true" className="me-1" />
-          {submitError}
+          <BsExclamationTriangle aria-hidden="true" className="shrink-0" />
+          <span>{submitError}</span>
         </div>
       )}
 
-      <div className="row g-3 mb-3">
+      <div className="mb-[12px] grid grid-cols-1 gap-[12px] md:grid-cols-2">
         {!isEditMode && (
-          <div className="col-md-6 col-12">
+          <div>
             <label
-              className="form-label small fw-semibold mb-1"
+              className="mb-[4px] block text-[13px] font-semibold text-fg-primary"
               htmlFor={`${fieldId}-author`}
             >
               {t('authorNameLabel')}
             </label>
-            <input
+            <Input
               id={`${fieldId}-author`}
               type="text"
               value={authorName}
               onChange={(e) => setAuthorName(e.target.value)}
               placeholder={t('authorNamePlaceholder')}
-              className="form-control form-control-sm rounded-3"
+              className="h-9 text-[13px]"
               maxLength={80}
             />
           </div>
         )}
-        <div className={isEditMode ? 'col-12' : 'col-md-6 col-12'}>
+        <div className={isEditMode ? 'md:col-span-2' : undefined}>
           <label
-            className="form-label small fw-semibold mb-1"
+            className="mb-[4px] block text-[13px] font-semibold text-fg-primary"
             htmlFor={`${fieldId}-variation`}
           >
             {t('variationLabel')}
           </label>
-          <input
+          <Input
             id={`${fieldId}-variation`}
             type="text"
             value={variation}
             onChange={(e) => setVariation(e.target.value)}
             placeholder={t('variationPlaceholder')}
-            className="form-control form-control-sm rounded-3"
+            className="h-9 text-[13px]"
             maxLength={100}
           />
         </div>
       </div>
 
-      <Card className="mb-3 p-3">
-        <div className="d-flex justify-content-between align-items-center mb-2">
-          <span className="small fw-semibold">{t('v2CriteriaLabel')}</span>
-          <span className="small" data-testid="review-v2-overall">
+      <Card className="mb-[12px] p-[16px]">
+        <div className="mb-[8px] flex items-center justify-between gap-[8px]">
+          <span className="text-[13px] font-semibold text-fg-primary">
+            {t('v2CriteriaLabel')}
+          </span>
+          <span
+            className="text-[13px] text-fg-primary"
+            data-testid="review-v2-overall"
+          >
             {t('v2Overall')}{' '}
             <strong>
               {overall == null ? '-' : formatDecimal(overall, locale, 1)} ★
@@ -623,12 +629,12 @@ export default function ReviewFormV2({
         </div>
         {editSplit && editSplit.dropped.length > 0 && (
           <div
-            className="alert alert-warning text-warning small mb-2"
+            className="mb-[8px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg px-[12px] py-[10px] text-[13px] text-status-warn-fg"
             role="note"
             data-testid="review-v2-dropped-criteria"
           >
-            <p className="mb-1">{t('v2EditDroppedNotice')}</p>
-            <ul className="mb-0 ps-3">
+            <p className="mb-[4px]! text-[13px]!">{t('v2EditDroppedNotice')}</p>
+            <ul className="mb-[0px]! list-disc pl-[18px]!">
               {editSplit.dropped.map((d) => (
                 <li key={d.key} data-testid={`review-v2-dropped-${d.key}`}>
                   <strong>
@@ -656,12 +662,15 @@ export default function ReviewFormV2({
           const pointsOpen = openPoints === c.key && value != null;
           const points = draft.points[c.key] ?? { pros: [], cons: [] };
           return (
-            <div key={c.key} className="border-bottom py-2">
-              <div className="d-flex align-items-center flex-wrap gap-2">
-                <span className="small" style={{ minWidth: '9rem' }}>
+            <div
+              key={c.key}
+              className="border-b-[1px] border-solid border-border-subtle py-[8px]"
+            >
+              <div className="flex flex-wrap items-center gap-[8px]">
+                <span className="min-w-[9rem] text-[13px] text-fg-primary">
                   {label}
                   {c.required && (
-                    <span className="text-danger" aria-hidden="true">
+                    <span className="text-ink-danger" aria-hidden="true">
                       {' '}
                       *
                     </span>
@@ -675,7 +684,7 @@ export default function ReviewFormV2({
                   describedBy={error ? errorId : undefined}
                   onChange={(star) => setRating(c.key, star)}
                 />
-                <span className="small fw-bold" style={{ minWidth: '2rem' }}>
+                <span className="rate-tabular min-w-[2rem] text-[13px] font-bold text-fg-primary">
                   {value == null ? '' : formatDecimal(value, locale, 1)}
                 </span>
                 {!c.required && (
@@ -702,13 +711,13 @@ export default function ReviewFormV2({
                 )}
               </div>
               {error && (
-                <div id={errorId} className="text-danger small">
+                <div id={errorId} className="text-[13px] text-ink-danger">
                   {error}
                 </div>
               )}
               {pointsOpen && (
-                <div className="row g-2 mt-1">
-                  <div className="col-md-6 col-12">
+                <div className="mt-[4px] grid grid-cols-1 gap-[8px] md:grid-cols-2">
+                  <div>
                     <LineList
                       label={`${t('v2Pros')}: ${label}`}
                       field={`points.${c.key}.pros`}
@@ -718,7 +727,7 @@ export default function ReviewFormV2({
                       onChange={(lines) => setPoints(c.key, 'pros', lines)}
                     />
                   </div>
-                  <div className="col-md-6 col-12">
+                  <div>
                     <LineList
                       label={`${t('v2Cons')}: ${label}`}
                       field={`points.${c.key}.cons`}
@@ -734,15 +743,18 @@ export default function ReviewFormV2({
           );
         })}
         {skippedError && (
-          <div id={`${fieldId}-skipped-err`} className="text-danger small mt-1">
+          <div
+            id={`${fieldId}-skipped-err`}
+            className="mt-[4px] text-[13px] text-ink-danger"
+          >
             {skippedError}
           </div>
         )}
       </Card>
 
-      <div className="mb-3">
+      <div className="mb-[12px]">
         <label
-          className="form-label small fw-semibold mb-1"
+          className="mb-[4px] block text-[13px] font-semibold text-fg-primary"
           htmlFor={`${fieldId}-verdict`}
         >
           {t('v2Verdict')}
@@ -758,20 +770,20 @@ export default function ReviewFormV2({
           onChange={(e) =>
             update((prev) => ({ ...prev, verdict: e.target.value }))
           }
-          className={`form-control form-control-sm rounded-3 ${verdictError ? 'is-invalid' : ''}`}
+          className={`${textareaBaseCls} ${verdictError ? 'border-status-bad-fg' : 'border-[var(--rate-input-border)]'}`}
         />
-        <div className="d-flex justify-content-between small">
-          <span id={`${fieldId}-verdict-err`} className="text-danger">
+        <div className="flex justify-between text-[13px]">
+          <span id={`${fieldId}-verdict-err`} className="text-ink-danger">
             {verdictError}
           </span>
-          <span className="text-muted">
+          <span className="text-fg-secondary">
             {verdictLength}/{REVIEW_VERDICT_MAX}
           </span>
         </div>
       </div>
 
-      <div className="row g-3 mb-2">
-        <div className="col-md-6 col-12">
+      <div className="mb-[8px] grid grid-cols-1 gap-[12px] md:grid-cols-2">
+        <div>
           <LineList
             label={t('v2Pros')}
             field="pros"
@@ -781,7 +793,7 @@ export default function ReviewFormV2({
             onChange={(lines) => update((prev) => ({ ...prev, pros: lines }))}
           />
         </div>
-        <div className="col-md-6 col-12">
+        <div>
           <LineList
             label={t('v2Cons')}
             hint={t('v2ConsHint')}
@@ -794,9 +806,9 @@ export default function ReviewFormV2({
         </div>
       </div>
 
-      <div className="mb-3">
+      <div className="mb-[12px]">
         <label
-          className="form-label small fw-semibold mb-1"
+          className="mb-[4px] block text-[13px] font-semibold text-fg-primary"
           htmlFor={`${fieldId}-comment`}
         >
           {t('v2Comment')}
@@ -811,16 +823,19 @@ export default function ReviewFormV2({
           onChange={(e) =>
             update((prev) => ({ ...prev, comment: e.target.value }))
           }
-          className={`form-control form-control-sm rounded-3 ${commentError ? 'is-invalid' : ''}`}
+          className={`${textareaBaseCls} ${commentError ? 'border-status-bad-fg' : 'border-[var(--rate-input-border)]'}`}
         />
         {commentError && (
-          <div id={`${fieldId}-comment-err`} className="text-danger small">
+          <div
+            id={`${fieldId}-comment-err`}
+            className="text-[13px] text-ink-danger"
+          >
             {commentError}
           </div>
         )}
       </div>
 
-      <div className="d-flex justify-content-end gap-2">
+      <div className="flex justify-end gap-[8px]">
         {isEditMode && onCancel && (
           <Button
             type="button"

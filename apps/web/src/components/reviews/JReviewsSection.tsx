@@ -8,6 +8,7 @@ import StarRating from '@/components/elementary/StarRating';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import {
   BsAward,
   BsBarChart,
@@ -422,7 +423,7 @@ function ReviewPhotoStrip({
 
   return (
     <div
-      className="rate-review-photos d-flex flex-wrap gap-2 mb-2"
+      className="rate-review-photos flex flex-wrap gap-2"
       role="group"
       aria-label={t('reviewPhotosAria')}
       data-testid="review-photo-strip"
@@ -539,20 +540,28 @@ function ReportReasonDialog({
         className="rate-report-dialog"
         data-testid="review-report-dialog"
       >
-        <div className="d-flex justify-content-between align-items-center mb-2 gap-2">
-          <h3 id={titleId} className="h6 fw-bold mb-0">
+        <div className="mb-[8px] flex items-center justify-between gap-[8px]">
+          <h3
+            id={titleId}
+            className="mb-[0px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!"
+          >
             {t('reportDialogTitle')}
           </h3>
-          <button
+          <Button
             type="button"
-            className="btn btn-sm btn-outline-dark rounded-circle rate-report-dialog-close"
+            variant="outline"
+            size="icon"
+            className="min-h-11 min-w-11 shrink-0"
             aria-label={t('closeAlertAria')}
             onClick={() => onClose(true)}
           >
             <BsX aria-hidden="true" size={20} />
-          </button>
+          </Button>
         </div>
-        <p id={descId} className="rate-report-dialog-desc small mb-3">
+        <p
+          id={descId}
+          className="rate-report-dialog-desc mb-[12px]! text-[13px]!"
+        >
           {t('reportDialogDesc')}
         </p>
 
@@ -562,11 +571,9 @@ function ReportReasonDialog({
             onSubmit(reviewId, selectedReason);
           }}
         >
-          <fieldset className="m-0 border-0 p-0">
-            <legend className="visually-hidden">
-              {t('reportReasonsLegend')}
-            </legend>
-            <div className="d-flex flex-column gap-2 mb-3">
+          <fieldset className="m-[0px] border-[0px] p-[0px]">
+            <legend className="sr-only">{t('reportReasonsLegend')}</legend>
+            <div className="mb-[12px] flex flex-col gap-[8px]">
               {REVIEW_REPORT_OPTION_COPY.map((opt, idx) => {
                 const inputId = `${dialogId}-opt-${opt.reason}`;
                 const optDescId = `${inputId}-desc`;
@@ -585,20 +592,18 @@ function ReportReasonDialog({
                       checked={isSelected}
                       onChange={() => setSelectedReason(opt.reason)}
                       aria-describedby={optDescId}
-                      className="form-check-input mt-1 flex-shrink-0"
+                      className="relative z-2 mt-[3px] h-[16px] w-[16px] shrink-0 accent-[var(--rate-brand)]"
                     />
-                    <div className="flex-grow-1">
+                    <div className="min-w-0 flex-1">
                       <label
                         htmlFor={inputId}
-                        className="d-block small fw-semibold stretched-link"
-                        style={{ cursor: 'pointer' }}
+                        className="block cursor-pointer text-[13px] font-semibold text-fg-primary after:absolute after:inset-0 after:z-1 after:content-['']"
                       >
                         {t(opt.labelKey)}
                       </label>
                       <span
                         id={optDescId}
-                        className="rate-report-option-desc d-block"
-                        style={{ fontSize: '0.8125rem' }}
+                        className="rate-report-option-desc block text-[13px]"
                       >
                         {t(opt.descKey)}
                       </span>
@@ -609,7 +614,7 @@ function ReportReasonDialog({
             </div>
           </fieldset>
 
-          <div className="d-flex justify-content-end gap-2">
+          <div className="flex justify-end gap-[8px]">
             <Button
               type="button"
               variant="outline"
@@ -2014,17 +2019,22 @@ export default function JReviewsSection({
   );
 
   return (
-    <Card id="jreviews-section" className="p-md-4 p-3 shadow-sm">
+    <Card id="jreviews-section" className="p-[16px] shadow-sm md:p-[24px]">
       {/* Header */}
-      <div className="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center rate-rv-header mb-3 gap-2">
+      <div className="rate-rv-header mb-[12px] flex flex-col items-start justify-between gap-2 md:flex-row md:items-center">
         <div>
-          <h2 className="h4 fw-bold d-flex align-items-center mb-0 gap-2">
-            <BsStarFill aria-hidden="true" className="text-warning" />{' '}
+          <h2 className="mb-0! flex items-center gap-2 text-[1.25rem]! leading-[1.35]! font-bold! text-fg-primary!">
+            <BsStarFill
+              aria-hidden="true"
+              className="shrink-0 text-ink-warning"
+            />{' '}
             {t('sectionHeading')}
           </h2>
-          <p className="text-muted small mb-0">{t('sectionSubtitle')}</p>
+          <p className="mb-0! text-[13px] text-fg-secondary!">
+            {t('sectionSubtitle')}
+          </p>
         </div>
-        <div className="d-flex align-items-center flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <ExportMenu label={t('exportMenu')}>
             {(close) => (
               <>
@@ -2082,38 +2092,46 @@ export default function JReviewsSection({
 
       {submitSuccess && (
         <div
-          className="alert alert-success small rounded-3 d-flex justify-content-between align-items-center mb-4 px-3 py-2"
+          className="mb-[16px] flex items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid border-status-good-fg/35 bg-status-good-bg px-[12px] py-[8px] text-[13px] font-medium text-status-good-fg"
           data-testid="review-mutation-success"
         >
-          <span>
-            <BsCheckCircle aria-hidden="true" className="me-1" />
+          <span className="flex items-center gap-[6px]">
+            <BsCheckCircle aria-hidden="true" className="shrink-0" />
             {submitSuccess}
           </span>
-          <button
+          <Button
             type="button"
-            className="btn-close btn-sm"
+            variant="ghost"
+            size="icon"
+            className="h-9 w-9 shrink-0 text-status-good-fg hover:bg-status-good-fg/10"
             aria-label={t('closeAlertAria')}
             onClick={() => setSubmitSuccess(null)}
-          />
+          >
+            <BsX aria-hidden="true" size={18} />
+          </Button>
         </div>
       )}
 
       {mutationError && (
         <div
           role="alert"
-          className="alert alert-danger small rounded-3 d-flex justify-content-between align-items-center mb-4 px-3 py-2"
+          className="mb-[16px] flex items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[12px] py-[8px] text-[13px] font-medium text-status-bad-fg"
           data-testid="review-mutation-error"
         >
-          <span>
-            <BsExclamationTriangle aria-hidden="true" className="me-1" />
+          <span className="flex items-center gap-[6px]">
+            <BsExclamationTriangle aria-hidden="true" className="shrink-0" />
             {mutationError}
           </span>
-          <button
+          <Button
             type="button"
-            className="btn-close btn-sm"
+            variant="ghost"
+            size="icon"
+            className="h-9 w-9 shrink-0 text-status-bad-fg hover:bg-status-bad-fg/10"
             aria-label={t('closeAlertAria')}
             onClick={() => setMutationError(null)}
-          />
+          >
+            <BsX aria-hidden="true" size={18} />
+          </Button>
         </div>
       )}
 
@@ -2136,104 +2154,104 @@ export default function JReviewsSection({
         <form
           id={writeFormId}
           onSubmit={handleSubmitCommunityReview}
-          className="border-primary border-opacity-25 rounded-4 bg-light mb-4 border p-4"
+          className="mb-[24px] rounded-[14px] border-[1px] border-solid border-ink-primary/25 bg-elevated p-[20px] sm:p-[24px]"
         >
-          <div className="d-flex justify-content-between align-items-center mb-3">
-            <h3 className="h6 fw-bold text-dark mb-0">
+          <div className="mb-[12px] flex items-center justify-between gap-[8px]">
+            <h3 className="mt-[0px]! mb-[0px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!">
               {t('writeFormHeading', { productName })}
             </h3>
             <Badge variant="brand">{t('aiModerationBadge')}</Badge>
           </div>
 
           {submitError && (
-            <div className="alert alert-danger small rounded-3 mb-3 px-3 py-2">
-              <BsExclamationTriangle aria-hidden="true" className="me-1" />
-              {submitError}
+            <div className="mb-[12px] flex items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[12px] py-[8px] text-[13px] font-medium text-status-bad-fg">
+              <BsExclamationTriangle aria-hidden="true" className="shrink-0" />
+              <span>{submitError}</span>
             </div>
           )}
 
-          <div className="row g-3 mb-3">
-            <div className="col-md-6 col-12">
+          <div className="mb-[12px] grid grid-cols-1 gap-[12px] md:grid-cols-2">
+            <div>
               <label
-                className="form-label small fw-semibold mb-1"
+                className="mb-[4px] block text-[13px] font-semibold text-fg-primary"
                 htmlFor={`${fieldId}-author`}
               >
                 {t('authorNameLabel')}
               </label>
-              <input
+              <Input
                 id={`${fieldId}-author`}
                 type="text"
                 value={authorName}
                 onChange={(e) => setAuthorName(e.target.value)}
                 placeholder={t('authorNamePlaceholder')}
-                className="form-control form-control-sm rounded-3"
+                className="h-9 text-[13px]"
                 maxLength={80}
               />
             </div>
-            <div className="col-md-6 col-12">
+            <div>
               <label
-                className="form-label small fw-semibold mb-1"
+                className="mb-[4px] block text-[13px] font-semibold text-fg-primary"
                 htmlFor={`${fieldId}-variation`}
               >
                 {t('variationLabel')}
               </label>
-              <input
+              <Input
                 id={`${fieldId}-variation`}
                 type="text"
                 value={variation}
                 onChange={(e) => setVariation(e.target.value)}
                 placeholder={t('variationPlaceholder')}
-                className="form-control form-control-sm rounded-3"
+                className="h-9 text-[13px]"
                 maxLength={100}
               />
             </div>
           </div>
 
           {/* 5 Criteria Sliders / Star Selectors */}
-          <div className="rounded-3 mb-3 border bg-white p-3">
-            <div className="small fw-semibold text-dark mb-2">
+          <div className="mb-[12px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[12px]">
+            <div className="mb-[8px] text-[13px] font-semibold text-fg-primary">
               {t('rate5CriteriaPrompt')}
             </div>
-            <div className="row g-2">
+            <div className="grid grid-cols-1 gap-[8px] sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5">
               {criteriaMeta.map((crit) => {
                 const score = criteriaScores[crit.key] ?? 5;
                 return (
                   <div
                     key={crit.key}
-                    className="col-lg col-md-4 col-sm-6 col-12"
+                    className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[8px]"
                   >
-                    <div className="rounded-3 bg-light h-100 border p-2">
-                      <div className="small text-muted mb-1">{crit.label}</div>
-                      <div className="d-flex align-items-center justify-content-between">
-                        <div
-                          className="btn-group btn-group-sm"
-                          role="group"
-                          aria-label={crit.label}
-                        >
-                          {[1, 2, 3, 4, 5].map((star) => (
-                            <button
-                              key={star}
-                              type="button"
-                              aria-pressed={star === score}
-                              aria-label={`${crit.label}: ${star}/5 ★`}
-                              onClick={() =>
-                                setCriteriaScores((prev) => ({
-                                  ...prev,
-                                  [crit.key]: star,
-                                }))
-                              }
-                              className={`btn btn-sm px-2 py-0 ${
-                                star <= score
-                                  ? 'btn-warning text-dark'
-                                  : 'btn-outline-secondary'
-                              }`}
-                            >
-                              ★
-                            </button>
-                          ))}
-                        </div>
-                        <span className="fw-bold small ms-1">{score}/5</span>
+                    <div className="mb-[4px] text-[13px] text-fg-secondary">
+                      {crit.label}
+                    </div>
+                    <div className="flex items-center justify-between gap-[4px]">
+                      <div
+                        className="inline-flex items-center gap-[2px]"
+                        role="group"
+                        aria-label={crit.label}
+                      >
+                        {[1, 2, 3, 4, 5].map((star) => (
+                          <Button
+                            key={star}
+                            type="button"
+                            variant={star <= score ? 'warning' : 'outline'}
+                            size="sm"
+                            className="h-7 min-h-[24px] px-[7px] py-[0px]"
+                            aria-pressed={star === score}
+                            aria-label={`${crit.label}: ${star}/5 ★`}
+                            onClick={() =>
+                              setCriteriaScores((prev) => ({
+                                ...prev,
+                                [crit.key]: star,
+                              }))
+                            }
+                          >
+                            ★
+                          </Button>
+                        ))}
                       </div>
+                      <span className="ml-[4px] text-[13px] font-bold text-fg-primary">
+                        {score}/5
+                      </span>
                     </div>
                   </div>
                 );
@@ -2241,9 +2259,9 @@ export default function JReviewsSection({
             </div>
           </div>
 
-          <div className="mb-3">
+          <div className="mb-[12px]">
             <label
-              className="form-label small fw-semibold mb-1"
+              className="mb-[4px] block text-[13px] font-semibold text-fg-primary"
               htmlFor={`${fieldId}-comment`}
             >
               {t('commentLabel')}
@@ -2254,15 +2272,15 @@ export default function JReviewsSection({
               value={comment}
               onChange={(e) => setComment(e.target.value)}
               placeholder={t('commentPlaceholder')}
-              className="form-control form-control-sm rounded-3"
+              className="w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[12px] py-[8px] text-[13px] text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
               required
             />
           </div>
 
-          <div className="d-flex justify-content-between align-items-center">
-            <span className="text-muted small">
+          <div className="flex items-center justify-between gap-[8px]">
+            <span className="text-[13px] text-fg-secondary">
               {t('avg5CriteriaLabel')}{' '}
-              <strong className="text-danger">
+              <strong className="text-ink-primary">
                 {formatRatingValue(
                   Object.values(criteriaScores).reduce((a, b) => a + b, 0) /
                     Object.values(criteriaScores).length,
@@ -2285,17 +2303,21 @@ export default function JReviewsSection({
       )}
 
       {authNotice && (
-        <div className="alert alert-info small rounded-3 d-flex justify-content-between align-items-center mb-4 px-3 py-2">
-          <span>
-            <BsInfoCircle aria-hidden="true" className="me-1" />
+        <div className="mb-[16px] flex items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid border-status-info-fg/35 bg-status-info-bg px-[12px] py-[8px] text-[13px] font-medium text-status-info-fg">
+          <span className="flex items-center gap-[6px]">
+            <BsInfoCircle aria-hidden="true" className="shrink-0" />
             {authNotice}
           </span>
-          <button
+          <Button
             type="button"
-            className="btn-close btn-sm"
+            variant="ghost"
+            size="icon"
+            className="h-9 w-9 shrink-0 text-status-info-fg hover:bg-status-info-fg/10"
             aria-label={t('closeAlertAria')}
             onClick={() => setAuthNotice(null)}
-          />
+          >
+            <BsX aria-hidden="true" size={18} />
+          </Button>
         </div>
       )}
 
@@ -2305,13 +2327,13 @@ export default function JReviewsSection({
           5-star scale, the expert one included (JOY, 2026-12-01). */}
       {hasSummaryData ? (
         <section
-          className="rate-rv-summary mb-3"
+          className="rate-rv-summary mb-[12px]"
           aria-label={t('summaryAria')}
           data-testid="review-summary"
         >
           <div className="rate-rv-summary-main">
             <div className="rate-rv-overall">
-              <div className="rate-rv-big d-flex align-items-baseline gap-1">
+              <div className="rate-rv-big flex items-baseline gap-1">
                 {overallStars != null && (
                   <>
                     <span
@@ -2332,7 +2354,7 @@ export default function JReviewsSection({
                 testId="jreviews-overall-score"
               />
               {effectiveStarCounts.total > 0 && (
-                <div className="rate-rv-count small text-secondary">
+                <div className="rate-rv-count text-[13px] text-fg-secondary">
                   {t('summaryReviewCount', {
                     count: effectiveStarCounts.total,
                   })}
@@ -2394,7 +2416,7 @@ export default function JReviewsSection({
 
               {expertReviewSummary && liveScores.expert != null && (
                 <p
-                  className="rate-rv-expert-note small text-secondary mb-0"
+                  className="rate-rv-expert-note mb-0! text-[13px] text-fg-secondary!"
                   title={expertReviewSummary}
                 >
                   <span lang={contentLang(expertReviewSummary, locale)}>
@@ -2403,12 +2425,12 @@ export default function JReviewsSection({
                 </p>
               )}
               <p
-                className="rate-rv-blend small text-secondary mb-0"
+                className="rate-rv-blend mb-0! text-[13px] text-fg-secondary!"
                 title={t(blendNoteKey(liveScores.blendMode))}
               >
                 {t(blendNoteKey(liveScores.blendMode))}
               </p>
-              <div className="rate-rv-meta d-flex flex-wrap gap-1">
+              <div className="rate-rv-meta flex flex-wrap gap-1">
                 <Badge
                   variant={
                     liveScores.confidenceTier === 'high' ||
@@ -2481,7 +2503,7 @@ export default function JReviewsSection({
                         />
                       </span>
                       <span className="rate-rv-hist-meta">
-                        <span className="fw-semibold">
+                        <span className="font-semibold">
                           {formatNumber(count, locale)}
                           <span className="visually-hidden">
                             {' '}
@@ -2503,14 +2525,11 @@ export default function JReviewsSection({
               columns; no data at all hides the block. */}
           {summaryCriteria.length > 0 && (
             <div className="rate-rv-criteria" data-testid="review-criteria">
-              <p className="rate-rv-criteria-note small text-secondary mb-2">
+              <p className="rate-rv-criteria-note mb-[8px]! text-[13px]! text-fg-secondary!">
                 {t('normalizedByHelpfulnessBadge')}
               </p>
               {availablePointCriteria.size > 0 && (
-                <span
-                  id={`${fieldId}-points-filter-desc`}
-                  className="visually-hidden"
-                >
+                <span id={`${fieldId}-points-filter-desc`} className="sr-only">
                   {t('pointsCriterionHint')}
                 </span>
               )}
@@ -2583,7 +2602,7 @@ export default function JReviewsSection({
                 </span>
               </summary>
               <ul
-                className="list-unstyled mt-2 mb-0 d-flex flex-column gap-2"
+                className="mt-[8px]! mb-[0px]! flex list-none flex-col gap-[8px] pl-[0px]!"
                 data-testid="expert-citations-list"
               >
                 {safeExpertCitations.slice(0, 5).map((citation) => {
@@ -2593,14 +2612,14 @@ export default function JReviewsSection({
                   return (
                     <li
                       key={citation.id}
-                      className="rate-rv-source small"
+                      className="rate-rv-source text-[13px]"
                       data-testid={`expert-citation-row-${citation.sourceSlug}`}
                     >
-                      <span className="fw-semibold text-truncate">
+                      <span className="truncate font-semibold">
                         {citation.sourceName}
                       </span>
                       {monthYear && (
-                        <span className="text-secondary">{monthYear}</span>
+                        <span className="text-fg-secondary">{monthYear}</span>
                       )}
                       <StarRating
                         value={citation.normalizedScore10 / 2}
@@ -2611,7 +2630,7 @@ export default function JReviewsSection({
                         target="_blank"
                         rel="noopener noreferrer"
                         aria-label={`${t('expertSourceLinkLabel')} - ${citation.sourceName}`}
-                        className="text-primary text-decoration-none fw-medium"
+                        className="font-medium text-ink-primary no-underline hover:underline"
                       >
                         {t('expertSourceLinkLabel')}
                         <span aria-hidden="true"> ↗</span>
@@ -2625,7 +2644,7 @@ export default function JReviewsSection({
         </section>
       ) : (
         <p
-          className="rate-rv-empty small text-secondary mb-3"
+          className="rate-rv-empty mb-[12px]! text-[13px]! text-fg-secondary!"
           data-testid="review-summary-empty"
         >
           {t('summaryEmpty')}
@@ -2643,10 +2662,10 @@ export default function JReviewsSection({
 
       {liveScores.starAnomaly.isAnomalous && (
         <div
-          className="alert alert-warning rounded-4 small d-flex align-items-center mb-4 gap-2 px-3 py-2"
+          className="mb-[16px] flex items-center gap-[8px] rounded-[12px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg px-[12px] py-[8px] text-[13px] text-status-warn-fg"
           data-testid="star-distribution-anomaly-alert"
         >
-          <BsExclamationTriangle aria-hidden="true" className="flex-shrink-0" />
+          <BsExclamationTriangle aria-hidden="true" className="shrink-0" />
           <span>
             {t('starAnomalyWarning', {
               fiveStarPct: formatPlainNumber(
@@ -2663,13 +2682,13 @@ export default function JReviewsSection({
       )}
 
       {/* 2. AI Review Synthesis (Pros / Cons / Authenticity Bar) */}
-      <Card tone="elevated" className="mb-4 p-4">
-        <div className="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center mb-3 gap-2">
-          <div className="fw-bold text-dark d-flex align-items-center gap-2">
+      <Card tone="elevated" className="mb-[16px] p-[16px] sm:p-[20px]">
+        <div className="mb-[12px] flex flex-col items-start justify-between gap-2 md:flex-row md:items-center">
+          <div className="flex items-center gap-2 font-bold text-fg-primary">
             <BsRobot aria-hidden="true" /> {t('aiAuthenticityHeading')}
           </div>
           {hasAnalyzedReviews ? (
-            <div className="d-flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2">
               <Badge variant="success">
                 {t('authenticPctBadge', {
                   pct: formatPlainNumber(
@@ -2709,14 +2728,15 @@ export default function JReviewsSection({
             from assistive tech rather than labelled (DOS/Rate#1071). */}
         {hasAnalyzedReviews ? (
           <div
-            className={`progress rounded-pill ${
-              summary.ai_summary || showLegacyProsCons ? 'mb-3' : 'mb-0'
+            className={`flex h-[10px] w-full overflow-hidden rounded-[6px] bg-surface ${
+              summary.ai_summary || showLegacyProsCons
+                ? 'mb-[12px]'
+                : 'mb-[0px]'
             }`}
-            style={{ height: '10px' }}
             aria-hidden="true"
           >
             <div
-              className="progress-bar bg-success"
+              className="h-full bg-status-good-fg"
               style={{
                 width: `${sanitizeJReviewsPercentage(summary.authentic_pct)}%`,
               }}
@@ -2728,7 +2748,7 @@ export default function JReviewsSection({
               })}
             />
             <div
-              className="progress-bar bg-warning"
+              className="h-full bg-status-warn-fg"
               style={{
                 width: `${sanitizeJReviewsPercentage(summary.suspicious_pct)}%`,
               }}
@@ -2740,7 +2760,7 @@ export default function JReviewsSection({
               })}
             />
             <div
-              className="progress-bar bg-danger"
+              className="h-full bg-status-bad-fg"
               style={{
                 width: `${sanitizeJReviewsPercentage(summary.fake_pct)}%`,
               }}
@@ -2754,8 +2774,10 @@ export default function JReviewsSection({
           </div>
         ) : (
           <div
-            className={`small text-muted ${
-              summary.ai_summary || showLegacyProsCons ? 'mb-3' : 'mb-0'
+            className={`text-[13px] text-fg-secondary ${
+              summary.ai_summary || showLegacyProsCons
+                ? 'mb-[12px]'
+                : 'mb-[0px]'
             }`}
             data-testid="jreviews-authenticity-empty-note"
           >
@@ -2764,64 +2786,64 @@ export default function JReviewsSection({
         )}
 
         {summary.ai_summary && (
-          <div
-            className={`rounded-3 small text-dark border bg-white p-3 ${
-              showLegacyProsCons ? 'mb-3' : 'mb-0'
+          <Card
+            className={`p-[12px] text-[13px] ${
+              showLegacyProsCons ? 'mb-[12px]' : 'mb-[0px]'
             }`}
           >
             <strong>{t('aiSummaryPrefix')}</strong>{' '}
             <AnalyzerText text={summary.ai_summary} />
-          </div>
+          </Card>
         )}
 
         {showLegacyProsCons && (
-          <div className="row g-3">
-            <div className="col-md-6 col-12">
-              <div className="rounded-3 h-100 border bg-white p-3">
-                <div className="fw-semibold text-success small mb-2">
-                  {t('prosHeading')}
-                </div>
-                {summary.pros.length === 0 ? (
-                  <div className="text-muted small">{t('prosEmpty')}</div>
-                ) : (
-                  <ul className="small text-secondary mb-0 ps-3">
-                    {summary.pros.map((pro, idx) => (
-                      <li key={idx} className="mb-1">
-                        <AnalyzerText text={pro} />
-                      </li>
-                    ))}
-                  </ul>
-                )}
+          <div className="grid grid-cols-1 gap-[12px] md:grid-cols-2">
+            <Card className="h-full p-[12px]">
+              <div className="mb-[8px] text-[13px] font-semibold text-ink-success">
+                {t('prosHeading')}
               </div>
-            </div>
-            <div className="col-md-6 col-12">
-              <div className="rounded-3 h-100 border bg-white p-3">
-                <div className="fw-semibold text-danger small mb-2">
-                  {t('consHeading')}
+              {summary.pros.length === 0 ? (
+                <div className="text-[13px] text-fg-secondary">
+                  {t('prosEmpty')}
                 </div>
-                {summary.cons.length === 0 ? (
-                  <div className="text-muted small">{t('consEmpty')}</div>
-                ) : (
-                  <ul className="small text-secondary mb-0 ps-3">
-                    {summary.cons.map((con, idx) => (
-                      <li key={idx} className="mb-1">
-                        <AnalyzerText text={con} />
-                      </li>
-                    ))}
-                  </ul>
-                )}
+              ) : (
+                <ul className="mb-[0px]! list-disc pl-[18px]! text-[13px]! text-fg-secondary!">
+                  {summary.pros.map((pro, idx) => (
+                    <li key={idx} className="mb-[4px]">
+                      <AnalyzerText text={pro} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+            <Card className="h-full p-[12px]">
+              <div className="mb-[8px] text-[13px] font-semibold text-ink-danger">
+                {t('consHeading')}
               </div>
-            </div>
+              {summary.cons.length === 0 ? (
+                <div className="text-[13px] text-fg-secondary">
+                  {t('consEmpty')}
+                </div>
+              ) : (
+                <ul className="mb-[0px]! list-disc pl-[18px]! text-[13px]! text-fg-secondary!">
+                  {summary.cons.map((con, idx) => (
+                    <li key={idx} className="mb-[4px]">
+                      <AnalyzerText text={con} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
           </div>
         )}
       </Card>
 
       {/* 3. Filter Tabs, Keyword Search, Star Filter & Sort Controls */}
-      <div className="d-flex flex-column mb-4 gap-3">
-        <div className="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3">
+      <div className="mb-[16px] flex flex-col gap-[12px]">
+        <div className="flex flex-col items-start justify-between gap-[12px] md:flex-row md:items-center">
           {/* Filter toggles, not tabs with panels: a labelled group. */}
           <div
-            className="d-flex flex-wrap gap-2"
+            className="flex flex-wrap gap-2"
             role="group"
             aria-label={t('filterGroupAria')}
           >
@@ -2867,10 +2889,10 @@ export default function JReviewsSection({
             </Button>
           </div>
 
-          <div className="d-flex align-items-center small gap-2">
+          <div className="flex items-center gap-2 text-[13px]">
             <label
               htmlFor="review-sort-select"
-              className="text-muted mb-0 text-nowrap"
+              className="mb-0! whitespace-nowrap text-fg-secondary"
             >
               {t('sortByLabel')}
             </label>
@@ -2878,14 +2900,9 @@ export default function JReviewsSection({
               id="review-sort-select"
               value={sortMode}
               onChange={(e) => setSortMode(e.target.value as SortMode)}
-              className="form-select form-select-sm"
               // Up to 240px, shrinking with the row on a 320px phone
               // (DOS/Rate#809).
-              style={{
-                flex: '0 1 240px',
-                minWidth: 0,
-                borderRadius: 'var(--rate-radius-btn)',
-              }}
+              className="h-9 min-w-0 shrink basis-[240px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-focus-ring"
             >
               <option value="weight_desc">{t('sortMostHelpful')}</option>
               <option value="newest">{t('sortNewest')}</option>
@@ -2898,22 +2915,21 @@ export default function JReviewsSection({
         {/* Keyword Search & Star Filter Bar */}
         <Card
           tone="elevated"
-          className="d-flex flex-column flex-md-row justify-content-between align-items-stretch align-items-md-center gap-2 p-2 px-3"
+          className="flex flex-col items-stretch justify-between gap-2 p-[8px] px-[12px] md:flex-row md:items-center"
         >
-          <div className="flex-grow-1">
+          <div className="min-w-0 flex-1">
             <input
               type="search"
               value={searchKeyword}
               onChange={(e) => setSearchKeyword(e.target.value)}
               placeholder={t('searchReviewsPlaceholder')}
-              className="form-control form-control-sm border-0 bg-white px-3"
-              style={{ borderRadius: 'var(--rate-radius-btn)' }}
+              className="h-9 w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface px-[12px] text-[13px] text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-focus-ring"
               aria-label={t('searchReviewsAria')}
             />
           </div>
-          <div className="d-flex align-items-center flex-wrap gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             <div
-              className="d-flex align-items-center flex-wrap gap-1"
+              className="flex flex-wrap items-center gap-1"
               role="group"
               aria-label={t('starFilterAll')}
             >
@@ -2956,7 +2972,7 @@ export default function JReviewsSection({
                   setSearchKeyword('');
                   handleSelectStarFilter('all');
                 }}
-                className="text-danger"
+                className="text-ink-danger"
               >
                 {t('clearFilterBtn')}
               </Button>
@@ -2966,7 +2982,7 @@ export default function JReviewsSection({
 
         {activeNextCursor && (
           <p
-            className="text-muted small mb-0"
+            className="mb-[0px]! text-[13px]! text-fg-secondary!"
             data-testid="reviews-loaded-scope-note"
           >
             {activeKnownTotalCount != null &&
@@ -2987,10 +3003,10 @@ export default function JReviewsSection({
           role="status"
           aria-live="polite"
           data-testid="star-filter-loading"
-          className="rounded-4 bg-light small text-secondary mb-3 d-flex align-items-center justify-content-center gap-2 border px-3 py-3"
+          className="mb-[12px] flex items-center justify-center gap-[8px] rounded-[14px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[12px] text-[13px] text-fg-secondary"
         >
           <span
-            className="spinner-border spinner-border-sm"
+            className="inline-block h-4 w-4 animate-spin rounded-[50%] border-2 border-current border-r-[transparent]"
             aria-hidden="true"
           />
           <span>{t('loadingStarReviews')}</span>
@@ -3001,7 +3017,7 @@ export default function JReviewsSection({
         <div
           role="alert"
           data-testid="star-filter-error"
-          className="alert alert-warning small rounded-3 d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2 px-3 py-2"
+          className="mb-[12px] flex flex-wrap items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg px-[12px] py-[8px] text-[13px] text-status-warn-fg"
         >
           <span>{starFilterError}</span>
           <Button
@@ -3018,14 +3034,16 @@ export default function JReviewsSection({
 
       {/* 4. Review Cards List */}
       {starFilterLoading ? null : filteredAndSortedReviews.length === 0 ? (
-        <div className="bg-light rounded-4 py-5 text-center">
-          <p className="text-muted mb-0">{t('noMatchingReviews')}</p>
+        <div className="rounded-[14px] bg-elevated py-[40px] text-center">
+          <p className="mb-[0px]! text-[14px]! text-fg-secondary!">
+            {t('noMatchingReviews')}
+          </p>
         </div>
       ) : (
         // Phones show the first three reviews until the reader expands the
         // rest; all stay in the HTML (DOS/Rate#1469).
         <PhoneCollapsible
-          className="row g-3"
+          className="grid grid-cols-1 gap-[12px] md:grid-cols-2"
           showMoreLabel={t('reviewsShowMore', {
             count: filteredAndSortedReviews.length - 3,
           })}
@@ -3124,530 +3142,512 @@ export default function JReviewsSection({
             }
 
             return (
-              <div key={rev.id} className="col-md-6 col-12">
-                {/* Excluded reviews are set apart by background and border,
-                    not opacity, which dropped their text below 4.5:1
-                    (DOS/Rate#811). */}
-                <Card
-                  tone={isFilteredOutReview(rev) ? 'elevated' : 'surface'}
-                  className={
-                    isFilteredOutReview(rev)
-                      ? 'd-flex flex-column justify-content-between h-100 border-danger-subtle p-3'
-                      : 'd-flex flex-column justify-content-between h-100 p-3 shadow-sm'
-                  }
-                >
-                  <div>
-                    {/* Top Row: Author + Role + Star Rating */}
-                    <div className="d-flex justify-content-between align-items-start mb-2 gap-2">
-                      <div className="d-flex align-items-center flex-wrap gap-2">
-                        <span
-                          className="fw-semibold small text-dark"
-                          lang={contentLang(rev.author_name, locale)}
-                        >
-                          {rev.author_name}
-                        </span>
-                        {rev.reviewer_type === 'expert' ? (
-                          <Badge variant="warning">
-                            {t('roleExpertBadge')}
-                          </Badge>
-                        ) : (
-                          <Badge variant="secondary">
-                            {t('roleBuyerBadge')}
-                          </Badge>
-                        )}
-                        {sponsorshipKey && (
-                          <Badge variant="warning">
-                            <BsMegaphone aria-hidden="true" />
-                            {t(sponsorshipKey)}
-                          </Badge>
-                        )}
-                        {assessment.routesTo === 'merchant' && (
-                          <Badge variant="info">
-                            {t('routedToMerchantBadge')}
-                          </Badge>
-                        )}
-                      </div>
-                      <StarRating
-                        value={Math.max(1, Math.min(5, rev.rating_star))}
-                        size="sm"
-                      />
-                    </div>
-
-                    {/* Second Row: Flag Category Badge + JReviews Weight Badge */}
-                    <div className="d-flex align-items-center mb-2 flex-wrap gap-2">
-                      <Badge
-                        variant={flagMeta.variant}
-                        title={flagMeta.description}
+              /* Excluded reviews are set apart by background and border,
+                 not opacity, which dropped their text below 4.5:1
+                 (DOS/Rate#811). */
+              <Card
+                key={rev.id}
+                tone={isFilteredOutReview(rev) ? 'elevated' : 'surface'}
+                className={
+                  isFilteredOutReview(rev)
+                    ? 'flex h-full flex-col justify-between border-status-bad-fg/35 p-[12px]'
+                    : 'flex h-full flex-col justify-between p-[12px] shadow-sm'
+                }
+              >
+                <div className="flex flex-col gap-2 text-[13px]">
+                  {/* Top Row: Author + Role + Star Rating */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className="font-semibold text-fg-primary"
+                        lang={contentLang(rev.author_name, locale)}
                       >
-                        {flagMeta.label}
-                      </Badge>
-                      <Badge
-                        variant={
-                          isZeroWeight
-                            ? 'secondary'
-                            : rev.helpfulness_weight > 1
-                              ? 'brand'
-                              : 'outline'
-                        }
-                        className="rate-tabular"
-                        title={t('ratingWeightTitle')}
-                        data-testid="review-rating-weight"
-                      >
-                        {t('ratingWeightBadge', {
-                          weight: formatDecimal(
-                            rev.helpfulness_weight,
-                            locale,
-                            2
-                          ),
-                        })}
-                      </Badge>
-                      {tierKey && (
-                        <Badge
-                          variant={tier === 'excellent' ? 'brand' : 'default'}
-                          title={t('valueTierTitle')}
-                          data-testid="review-value-tier"
-                        >
-                          {tier === 'excellent' ? (
-                            <BsAward aria-hidden="true" />
-                          ) : (
-                            <BsPatchCheck
-                              aria-hidden="true"
-                              className="text-success"
-                            />
-                          )}
-                          {t(tierKey)}
+                        {rev.author_name}
+                      </span>
+                      {rev.reviewer_type === 'expert' ? (
+                        <Badge variant="warning">{t('roleExpertBadge')}</Badge>
+                      ) : (
+                        <Badge variant="secondary">{t('roleBuyerBadge')}</Badge>
+                      )}
+                      {sponsorshipKey && (
+                        <Badge variant="warning">
+                          <BsMegaphone aria-hidden="true" />
+                          {t(sponsorshipKey)}
                         </Badge>
                       )}
-                      {editedAtIso && (
-                        <Badge
-                          variant="secondary"
-                          title={t('editedAtTitle', {
-                            date: formatDate(editedAtIso, locale, {
-                              timeZone: 'Asia/Ho_Chi_Minh',
-                            }),
-                          })}
-                          data-testid="review-edited-badge"
-                        >
-                          {t('editedBadge')}
+                      {assessment.routesTo === 'merchant' && (
+                        <Badge variant="info">
+                          {t('routedToMerchantBadge')}
                         </Badge>
                       )}
-                      {isOwnReview && (
-                        <div className="ms-auto d-inline-flex align-items-center gap-1">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={isDeletingThis}
-                            aria-expanded={isEditingThis}
-                            onClick={() =>
-                              isEditingThis
-                                ? setEditingReviewId(null)
-                                : startEditingReview(rev)
-                            }
-                            data-testid="review-edit-btn"
-                          >
-                            <BsPencil aria-hidden="true" />
-                            {t('editReviewBtn')}
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline-primary"
-                            size="sm"
-                            disabled={isDeletingThis}
-                            aria-expanded={isConfirmingDelete}
-                            onClick={() => {
-                              setConfirmDeleteReviewId(
-                                isConfirmingDelete ? null : rev.id
-                              );
-                              setMutationError(null);
-                            }}
-                            data-testid="review-delete-btn"
-                          >
-                            <BsTrash aria-hidden="true" />
-                            {t('deleteReviewBtn')}
-                          </Button>
-                        </div>
-                      )}
                     </div>
-
-                    {isConfirmingDelete && (
-                      <div
-                        role="alertdialog"
-                        aria-label={t('deleteConfirmBtn')}
-                        className="alert alert-warning small rounded-3 mb-2 p-2 px-3"
-                        data-testid="review-delete-confirm-box"
-                      >
-                        <p className="mb-2">{t('deleteConfirmPrompt')}</p>
-                        <div className="d-flex justify-content-end gap-2">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={isDeletingThis}
-                            onClick={() => setConfirmDeleteReviewId(null)}
-                            data-testid="review-delete-cancel-btn"
-                          >
-                            {t('cancelEditBtn')}
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="primary"
-                            size="sm"
-                            disabled={isDeletingThis}
-                            onClick={() => void handleConfirmDelete(rev.id)}
-                            data-testid="review-delete-confirm-btn"
-                          >
-                            {isDeletingThis
-                              ? t('deletingReviewBtn')
-                              : t('deleteConfirmBtn')}
-                          </Button>
-                        </div>
-                      </div>
-                    )}
-
-                    {isEditingThis && useV2Editor && (
-                      <ReviewFormV2
-                        key={`edit-${rev.id}`}
-                        masterProductId={masterProductId}
-                        productName={productName}
-                        categorySlug={
-                          cleanReviewCategorySlug ??
-                          effectiveCategorySlug ??
-                          undefined
-                        }
-                        defaultAuthorName={t('defaultAuthorName')}
-                        editingReview={{
-                          ...rev,
-                          criteria_ratings: normalizedRevCriteria as Record<
-                            string,
-                            number
-                          >,
-                        }}
-                        onStored={handleReviewEdited}
-                        onCancel={() => setEditingReviewId(null)}
-                      />
-                    )}
-
-                    {isEditingThis && !useV2Editor && (
-                      <form
-                        onSubmit={(e) => void handleLegacyV1EditSubmit(e, rev)}
-                        data-testid="review-edit-form-v1"
-                        className="border-primary border-opacity-25 rounded-3 bg-light mt-2 mb-2 border p-3"
-                      >
-                        <div className="fw-semibold small mb-2">
-                          {t('editFormHeading', { productName })}
-                        </div>
-                        {editV1Error && (
-                          <div
-                            role="alert"
-                            className="alert alert-danger small rounded-3 mb-2 px-2 py-1"
-                          >
-                            {editV1Error}
-                          </div>
-                        )}
-                        <div className="mb-2">
-                          <div
-                            className="btn-group btn-group-sm"
-                            role="group"
-                            aria-label={t('rate5CriteriaPrompt')}
-                          >
-                            {[1, 2, 3, 4, 5].map((star) => (
-                              <button
-                                key={star}
-                                type="button"
-                                aria-pressed={star === editV1Star}
-                                aria-label={`${star}/5 ★`}
-                                onClick={() => setEditV1Star(star)}
-                                className={`btn btn-sm px-2 py-0 ${
-                                  star <= editV1Star
-                                    ? 'btn-warning text-dark'
-                                    : 'btn-outline-secondary'
-                                }`}
-                              >
-                                ★
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                        <div className="mb-2">
-                          <label
-                            className="form-label small fw-semibold mb-1"
-                            htmlFor={`${fieldId}-edit-var-${rev.id}`}
-                          >
-                            {t('variationLabel')}
-                          </label>
-                          <input
-                            id={`${fieldId}-edit-var-${rev.id}`}
-                            type="text"
-                            value={editV1Variation}
-                            onChange={(e) => setEditV1Variation(e.target.value)}
-                            maxLength={120}
-                            className="form-control form-control-sm rounded-3"
-                          />
-                        </div>
-                        <div className="mb-2">
-                          <label
-                            className="form-label small fw-semibold mb-1"
-                            htmlFor={`${fieldId}-edit-comment-${rev.id}`}
-                          >
-                            {t('commentLabel')}
-                          </label>
-                          <textarea
-                            id={`${fieldId}-edit-comment-${rev.id}`}
-                            rows={3}
-                            value={editV1Comment}
-                            onChange={(e) => setEditV1Comment(e.target.value)}
-                            className="form-control form-control-sm rounded-3"
-                            required
-                          />
-                        </div>
-                        <div className="d-flex justify-content-end gap-2">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={savingV1Edit}
-                            onClick={() => setEditingReviewId(null)}
-                            data-testid="review-edit-cancel-btn"
-                          >
-                            {t('cancelEditBtn')}
-                          </Button>
-                          <Button
-                            type="submit"
-                            variant="primary"
-                            size="sm"
-                            disabled={savingV1Edit}
-                            data-testid="review-edit-submit-btn"
-                          >
-                            {savingV1Edit
-                              ? t('savingEditBtn')
-                              : t('saveEditBtn')}
-                          </Button>
-                        </div>
-                      </form>
-                    )}
-
-                    {/* The writer's own number and what would raise it; the
-                        public sees only the tier (DOS/Rate#1547, D7). */}
-                    {/* A gated review scores 0 with no gaps: its flag says why. */}
-                    {myValue && (myValue.score > 0 || myGaps.length > 0) && (
-                      <div
-                        className="small text-secondary mb-2"
-                        data-testid="my-review-value"
-                      >
-                        {t('myReviewValue', { score: myValue.score })}
-                        {myGaps.length > 0 &&
-                          ` · ${t('myReviewValueGaps', {
-                            gaps: myGaps
-                              .map((gap) => reviewValueGapKey(gap))
-                              .filter((key) => key !== null)
-                              .map((key) => t(key))
-                              .join(', '),
-                          })}`}
-                      </div>
-                    )}
-
-                    {rev.variation && (
-                      <div className="text-muted small mb-2">
-                        {t.rich('variationPrefix', {
-                          variation: rev.variation,
-                          value: (chunks) => (
-                            <span lang={contentLang(rev.variation, locale)}>
-                              {chunks}
-                            </span>
-                          ),
-                        })}
-                      </div>
-                    )}
-
-                    {reviewCriterionBadges.length > 0 && (
-                      <div className="rate-rv-inline-crit mb-2">
-                        {reviewCriterionBadges.map((badge) => (
-                          <span
-                            key={badge.key}
-                            data-testid={`review-criterion-badge-${badge.key}`}
-                            className="rate-rv-inline-item"
-                          >
-                            <span className="rate-rv-inline-label">
-                              {badge.label}
-                            </span>
-                            <span
-                              className="rate-rv-bar is-inline"
-                              aria-hidden="true"
-                            >
-                              <span
-                                className="rate-rv-bar-fill"
-                                style={{
-                                  width: `${Math.min(100, Math.round((badge.score / 5) * 100))}%`,
-                                }}
-                              />
-                            </span>
-                            <strong className="rate-rv-inline-value">
-                              {formatRatingValue(badge.score, locale, 1)}
-                            </strong>
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    {/* Review Comment */}
-                    <p
-                      className="small text-dark lh-base mb-2"
-                      style={{ whiteSpace: 'pre-line' }}
-                      lang={contentLang(rev.comment, locale)}
-                    >
-                      {rev.comment || t('emptyCommentPlaceholder')}
-                    </p>
-
-                    <ReviewPhotoStrip
-                      images={rev.images}
-                      authorLabel={
-                        rev.author_name.trim() || t('roleBuyerBadge')
-                      }
+                    <StarRating
+                      value={Math.max(1, Math.min(5, rev.rating_star))}
+                      size="sm"
                     />
-
-                    {/* Verified Seller Reply */}
-                    {sellerReply && (
-                      <div
-                        className="rounded-3 bg-light small text-dark mb-2 border p-2 px-3"
-                        data-testid="review-seller-reply"
-                      >
-                        <div className="d-flex justify-content-between align-items-center fw-semibold text-primary mb-1 flex-wrap gap-2">
-                          <span className="d-inline-flex align-items-center gap-1">
-                            <BsPatchCheck aria-hidden="true" />
-                            {t('sellerReplyHeading')}
-                          </span>
-                          {sellerReplyDate && (
-                            <span
-                              className="text-muted fw-normal"
-                              style={{ fontSize: '0.75rem' }}
-                              data-testid="review-seller-reply-date"
-                            >
-                              {sellerReplyDate}
-                            </span>
-                          )}
-                        </div>
-                        <p
-                          className="lh-base mb-0"
-                          style={{ whiteSpace: 'pre-line' }}
-                          lang={contentLang(sellerReply, locale)}
-                        >
-                          {sellerReply}
-                        </p>
-                      </div>
-                    )}
-
-                    {/* AI Flag Reason Transparency Note */}
-                    {rev.reason && (
-                      <div className="rounded-3 bg-light small text-secondary mb-2 border p-2">
-                        <strong>{t('aiReasonPrefix')}</strong>{' '}
-                        <AnalyzerText text={rev.reason} />
-                      </div>
-                    )}
-
-                    {/* The 6-factor model's estimate is a reference, not the
-                        weight the rating uses, so it is folded and says so;
-                        the card shows one weight (DOS/Rate#1471, #596). */}
-                    <details className="small text-secondary mb-2">
-                      <summary>{t('weightWhySummary')}</summary>
-                      <p
-                        className="mb-0 mt-1"
-                        data-testid="review-6axis-breakdown"
-                      >
-                        {t('trustModelBadge', {
-                          explanation: weightExplanation,
-                        })}
-                      </p>
-                    </details>
                   </div>
 
-                  {/* Bottom Row: JReviews Vote Bar (Helpful Up / Down / Report) */}
-                  <div className="d-flex justify-content-between align-items-center border-top mt-2 flex-wrap gap-2 pt-2">
-                    <span
-                      className="text-muted"
-                      style={{ fontSize: '0.8125rem' }}
+                  {/* Second Row: Flag Category Badge + JReviews Weight Badge */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge
+                      variant={flagMeta.variant}
+                      title={flagMeta.description}
                     >
-                      {t('isHelpfulPrompt')}
-                    </span>
-                    <div className="d-flex align-items-center flex-wrap gap-1">
-                      <Button
-                        type="button"
-                        variant={myVote === 'up' ? 'success' : 'outline'}
-                        size="sm"
-                        disabled={isPending}
-                        onClick={() => handleVote(rev.id, 'up')}
-                        aria-pressed={myVote === 'up'}
-                        title={t('upvoteTitle')}
+                      {flagMeta.label}
+                    </Badge>
+                    <Badge
+                      variant={
+                        isZeroWeight
+                          ? 'secondary'
+                          : rev.helpfulness_weight > 1
+                            ? 'brand'
+                            : 'outline'
+                      }
+                      className="rate-tabular"
+                      title={t('ratingWeightTitle')}
+                      data-testid="review-rating-weight"
+                    >
+                      {t('ratingWeightBadge', {
+                        weight: formatDecimal(
+                          rev.helpfulness_weight,
+                          locale,
+                          2
+                        ),
+                      })}
+                    </Badge>
+                    {tierKey && (
+                      <Badge
+                        variant={tier === 'excellent' ? 'brand' : 'default'}
+                        title={t('valueTierTitle')}
+                        data-testid="review-value-tier"
                       >
-                        <BsHandThumbsUp aria-hidden="true" />
-                        {t('upvoteBtnLabel', { count: rev.upvotes })}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant={myVote === 'down' ? 'warning' : 'outline'}
-                        size="sm"
-                        disabled={isPending}
-                        onClick={() => handleVote(rev.id, 'down')}
-                        aria-pressed={myVote === 'down'}
-                        title={t('downvoteTitle')}
+                        {tier === 'excellent' ? (
+                          <BsAward aria-hidden="true" />
+                        ) : (
+                          <BsPatchCheck
+                            aria-hidden="true"
+                            className="text-ink-success"
+                          />
+                        )}
+                        {t(tierKey)}
+                      </Badge>
+                    )}
+                    {editedAtIso && (
+                      <Badge
+                        variant="secondary"
+                        title={t('editedAtTitle', {
+                          date: formatDate(editedAtIso, locale, {
+                            timeZone: 'Asia/Ho_Chi_Minh',
+                          }),
+                        })}
+                        data-testid="review-edited-badge"
                       >
-                        <BsHandThumbsDown aria-hidden="true" />
-                        <span className="visually-hidden">
-                          {t('downvoteTitle')}
-                        </span>
-                        ({rev.downvotes})
-                      </Button>
-                      <Button
-                        ref={(node) => {
-                          reportButtonRefs.current[rev.id] = node;
-                        }}
-                        type="button"
-                        variant={
-                          myVote === 'report' ? 'primary' : 'outline-primary'
-                        }
-                        size="sm"
-                        disabled={isPending}
-                        onClick={() => {
-                          if (myVote === 'report') {
-                            void handleVote(rev.id, 'report');
-                          } else {
-                            setReportingReviewId(rev.id);
+                        {t('editedBadge')}
+                      </Badge>
+                    )}
+                    {isOwnReview && (
+                      <div className="ml-auto inline-flex items-center gap-[4px]">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={isDeletingThis}
+                          aria-expanded={isEditingThis}
+                          onClick={() =>
+                            isEditingThis
+                              ? setEditingReviewId(null)
+                              : startEditingReview(rev)
                           }
-                        }}
-                        aria-pressed={myVote === 'report'}
-                        aria-haspopup={
-                          myVote === 'report' ? undefined : 'dialog'
-                        }
-                        aria-expanded={
-                          myVote === 'report'
-                            ? undefined
-                            : reportingReviewId === rev.id
-                        }
-                        aria-controls={
-                          reportingReviewId === rev.id
-                            ? reportDialogId
-                            : undefined
-                        }
-                        title={t('reportTitle')}
-                      >
-                        <BsFlag aria-hidden="true" />
-                        {t('reportBtnLabel', { count: rev.report_count })}
-                      </Button>
-                    </div>
+                          data-testid="review-edit-btn"
+                        >
+                          <BsPencil aria-hidden="true" />
+                          {t('editReviewBtn')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline-primary"
+                          size="sm"
+                          disabled={isDeletingThis}
+                          aria-expanded={isConfirmingDelete}
+                          onClick={() => {
+                            setConfirmDeleteReviewId(
+                              isConfirmingDelete ? null : rev.id
+                            );
+                            setMutationError(null);
+                          }}
+                          data-testid="review-delete-btn"
+                        >
+                          <BsTrash aria-hidden="true" />
+                          {t('deleteReviewBtn')}
+                        </Button>
+                      </div>
+                    )}
                   </div>
-                </Card>
-              </div>
+
+                  {isConfirmingDelete && (
+                    <div
+                      role="alertdialog"
+                      aria-label={t('deleteConfirmBtn')}
+                      className="rounded-[10px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg px-[12px] py-[8px] text-[13px] text-status-warn-fg"
+                      data-testid="review-delete-confirm-box"
+                    >
+                      <p className="mb-[8px]!">{t('deleteConfirmPrompt')}</p>
+                      <div className="flex justify-end gap-[8px]">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={isDeletingThis}
+                          onClick={() => setConfirmDeleteReviewId(null)}
+                          data-testid="review-delete-cancel-btn"
+                        >
+                          {t('cancelEditBtn')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          disabled={isDeletingThis}
+                          onClick={() => void handleConfirmDelete(rev.id)}
+                          data-testid="review-delete-confirm-btn"
+                        >
+                          {isDeletingThis
+                            ? t('deletingReviewBtn')
+                            : t('deleteConfirmBtn')}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {isEditingThis && useV2Editor && (
+                    <ReviewFormV2
+                      key={`edit-${rev.id}`}
+                      masterProductId={masterProductId}
+                      productName={productName}
+                      categorySlug={
+                        cleanReviewCategorySlug ??
+                        effectiveCategorySlug ??
+                        undefined
+                      }
+                      defaultAuthorName={t('defaultAuthorName')}
+                      editingReview={{
+                        ...rev,
+                        criteria_ratings: normalizedRevCriteria as Record<
+                          string,
+                          number
+                        >,
+                      }}
+                      onStored={handleReviewEdited}
+                      onCancel={() => setEditingReviewId(null)}
+                    />
+                  )}
+
+                  {isEditingThis && !useV2Editor && (
+                    <form
+                      onSubmit={(e) => void handleLegacyV1EditSubmit(e, rev)}
+                      data-testid="review-edit-form-v1"
+                      className="rounded-[12px] border-[1px] border-solid border-ink-primary/25 bg-elevated p-[12px]"
+                    >
+                      <div className="mb-[8px] text-[13px] font-semibold text-fg-primary">
+                        {t('editFormHeading', { productName })}
+                      </div>
+                      {editV1Error && (
+                        <div
+                          role="alert"
+                          className="mb-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[8px] py-[4px] text-[13px] text-status-bad-fg"
+                        >
+                          {editV1Error}
+                        </div>
+                      )}
+                      <div className="mb-[8px]">
+                        <div
+                          className="inline-flex items-center gap-[2px]"
+                          role="group"
+                          aria-label={t('rate5CriteriaPrompt')}
+                        >
+                          {[1, 2, 3, 4, 5].map((star) => (
+                            <Button
+                              key={star}
+                              type="button"
+                              variant={
+                                star <= editV1Star ? 'warning' : 'outline'
+                              }
+                              size="sm"
+                              className="h-7 min-h-[24px] px-[7px] py-[0px]"
+                              aria-pressed={star === editV1Star}
+                              aria-label={`${star}/5 ★`}
+                              onClick={() => setEditV1Star(star)}
+                            >
+                              ★
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="mb-[8px]">
+                        <label
+                          className="mb-[4px] block text-[13px] font-semibold text-fg-primary"
+                          htmlFor={`${fieldId}-edit-var-${rev.id}`}
+                        >
+                          {t('variationLabel')}
+                        </label>
+                        <Input
+                          id={`${fieldId}-edit-var-${rev.id}`}
+                          type="text"
+                          value={editV1Variation}
+                          onChange={(e) => setEditV1Variation(e.target.value)}
+                          maxLength={120}
+                          className="h-9 text-[13px]"
+                        />
+                      </div>
+                      <div className="mb-[8px]">
+                        <label
+                          className="mb-[4px] block text-[13px] font-semibold text-fg-primary"
+                          htmlFor={`${fieldId}-edit-comment-${rev.id}`}
+                        >
+                          {t('commentLabel')}
+                        </label>
+                        <textarea
+                          id={`${fieldId}-edit-comment-${rev.id}`}
+                          rows={3}
+                          value={editV1Comment}
+                          onChange={(e) => setEditV1Comment(e.target.value)}
+                          className="w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[12px] py-[8px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+                          required
+                        />
+                      </div>
+                      <div className="flex justify-end gap-[8px]">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={savingV1Edit}
+                          onClick={() => setEditingReviewId(null)}
+                          data-testid="review-edit-cancel-btn"
+                        >
+                          {t('cancelEditBtn')}
+                        </Button>
+                        <Button
+                          type="submit"
+                          variant="primary"
+                          size="sm"
+                          disabled={savingV1Edit}
+                          data-testid="review-edit-submit-btn"
+                        >
+                          {savingV1Edit ? t('savingEditBtn') : t('saveEditBtn')}
+                        </Button>
+                      </div>
+                    </form>
+                  )}
+
+                  {/* The writer's own number and what would raise it; the
+                      public sees only the tier (DOS/Rate#1547, D7). */}
+                  {/* A gated review scores 0 with no gaps: its flag says why. */}
+                  {myValue && (myValue.score > 0 || myGaps.length > 0) && (
+                    <div
+                      className="text-fg-secondary"
+                      data-testid="my-review-value"
+                    >
+                      {t('myReviewValue', { score: myValue.score })}
+                      {myGaps.length > 0 &&
+                        ` · ${t('myReviewValueGaps', {
+                          gaps: myGaps
+                            .map((gap) => reviewValueGapKey(gap))
+                            .filter((key) => key !== null)
+                            .map((key) => t(key))
+                            .join(', '),
+                        })}`}
+                    </div>
+                  )}
+
+                  {rev.variation && (
+                    <div className="text-fg-secondary">
+                      {t.rich('variationPrefix', {
+                        variation: rev.variation,
+                        value: (chunks) => (
+                          <span lang={contentLang(rev.variation, locale)}>
+                            {chunks}
+                          </span>
+                        ),
+                      })}
+                    </div>
+                  )}
+
+                  {reviewCriterionBadges.length > 0 && (
+                    <div className="rate-rv-inline-crit">
+                      {reviewCriterionBadges.map((badge) => (
+                        <span
+                          key={badge.key}
+                          data-testid={`review-criterion-badge-${badge.key}`}
+                          className="rate-rv-inline-item"
+                        >
+                          <span className="rate-rv-inline-label">
+                            {badge.label}
+                          </span>
+                          <span
+                            className="rate-rv-bar is-inline"
+                            aria-hidden="true"
+                          >
+                            <span
+                              className="rate-rv-bar-fill"
+                              style={{
+                                width: `${Math.min(100, Math.round((badge.score / 5) * 100))}%`,
+                              }}
+                            />
+                          </span>
+                          <strong className="rate-rv-inline-value">
+                            {formatRatingValue(badge.score, locale, 1)}
+                          </strong>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Review Comment */}
+                  <p
+                    className="mb-0! leading-normal whitespace-pre-line text-fg-primary!"
+                    lang={contentLang(rev.comment, locale)}
+                  >
+                    {rev.comment || t('emptyCommentPlaceholder')}
+                  </p>
+
+                  <ReviewPhotoStrip
+                    images={rev.images}
+                    authorLabel={rev.author_name.trim() || t('roleBuyerBadge')}
+                  />
+
+                  {/* Verified Seller Reply */}
+                  {sellerReply && (
+                    <Card
+                      tone="elevated"
+                      className="px-[12px] py-[8px]"
+                      data-testid="review-seller-reply"
+                    >
+                      <div className="mb-[4px] flex flex-wrap items-center justify-between gap-2 font-semibold text-ink-primary">
+                        <span className="inline-flex items-center gap-1">
+                          <BsPatchCheck aria-hidden="true" />
+                          {t('sellerReplyHeading')}
+                        </span>
+                        {sellerReplyDate && (
+                          <span
+                            className="text-[12px] font-normal text-fg-secondary"
+                            data-testid="review-seller-reply-date"
+                          >
+                            {sellerReplyDate}
+                          </span>
+                        )}
+                      </div>
+                      <p
+                        className="mb-0! leading-normal whitespace-pre-line text-fg-primary!"
+                        lang={contentLang(sellerReply, locale)}
+                      >
+                        {sellerReply}
+                      </p>
+                    </Card>
+                  )}
+
+                  {/* AI Flag Reason Transparency Note */}
+                  {rev.reason && (
+                    <Card tone="elevated" className="p-[8px] text-fg-secondary">
+                      <strong>{t('aiReasonPrefix')}</strong>{' '}
+                      <AnalyzerText text={rev.reason} />
+                    </Card>
+                  )}
+
+                  {/* The 6-factor model's estimate is a reference, not the
+                      weight the rating uses, so it is folded and says so;
+                      the card shows one weight (DOS/Rate#1471, #596). */}
+                  <details className="text-fg-secondary">
+                    <summary>{t('weightWhySummary')}</summary>
+                    <p
+                      className="mt-[4px]! mb-0! text-fg-secondary!"
+                      data-testid="review-6axis-breakdown"
+                    >
+                      {t('trustModelBadge', {
+                        explanation: weightExplanation,
+                      })}
+                    </p>
+                  </details>
+                </div>
+
+                {/* Bottom Row: JReviews Vote Bar (Helpful Up / Down / Report) */}
+                <div className="mt-[8px] flex flex-wrap items-center justify-between gap-2 border-t-[1px] border-solid border-border-subtle pt-[8px]">
+                  <span className="text-[13px] text-fg-secondary">
+                    {t('isHelpfulPrompt')}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <Button
+                      type="button"
+                      variant={myVote === 'up' ? 'success' : 'outline'}
+                      size="sm"
+                      disabled={isPending}
+                      onClick={() => handleVote(rev.id, 'up')}
+                      aria-pressed={myVote === 'up'}
+                      title={t('upvoteTitle')}
+                    >
+                      <BsHandThumbsUp aria-hidden="true" />
+                      {t('upvoteBtnLabel', { count: rev.upvotes })}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant={myVote === 'down' ? 'warning' : 'outline'}
+                      size="sm"
+                      disabled={isPending}
+                      onClick={() => handleVote(rev.id, 'down')}
+                      aria-pressed={myVote === 'down'}
+                      title={t('downvoteTitle')}
+                    >
+                      <BsHandThumbsDown aria-hidden="true" />
+                      <span className="sr-only">{t('downvoteTitle')}</span>(
+                      {rev.downvotes})
+                    </Button>
+                    <Button
+                      ref={(node) => {
+                        reportButtonRefs.current[rev.id] = node;
+                      }}
+                      type="button"
+                      variant={
+                        myVote === 'report' ? 'primary' : 'outline-primary'
+                      }
+                      size="sm"
+                      disabled={isPending}
+                      onClick={() => {
+                        if (myVote === 'report') {
+                          void handleVote(rev.id, 'report');
+                        } else {
+                          setReportingReviewId(rev.id);
+                        }
+                      }}
+                      aria-pressed={myVote === 'report'}
+                      aria-haspopup={myVote === 'report' ? undefined : 'dialog'}
+                      aria-expanded={
+                        myVote === 'report'
+                          ? undefined
+                          : reportingReviewId === rev.id
+                      }
+                      aria-controls={
+                        reportingReviewId === rev.id
+                          ? reportDialogId
+                          : undefined
+                      }
+                      title={t('reportTitle')}
+                    >
+                      <BsFlag aria-hidden="true" />
+                      {t('reportBtnLabel', { count: rev.report_count })}
+                    </Button>
+                  </div>
+                </div>
+              </Card>
             );
           })}
         </PhoneCollapsible>
       )}
 
       {(activeNextCursor || loadMoreError) && (
-        <div className="d-flex flex-column align-items-center mt-4 gap-2">
+        <div className="mt-[16px] flex flex-col items-center gap-[8px]">
           {loadMoreError && (
             <div
               role="alert"
-              className="alert alert-warning small rounded-3 mb-0 px-3 py-2"
+              className="mb-[0px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg px-[12px] py-[8px] text-[13px] text-status-warn-fg"
             >
               {loadMoreError}
             </div>

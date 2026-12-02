@@ -17,6 +17,8 @@
 @source "../../components/developers/ApiPlaygroundClient.tsx";
 @source "../../components/auth/RateAuthPortal.tsx";
 @source "../../components/product/PlaceDetailsSection.tsx";
+@source "../../components/reviews/JReviewsSection.tsx";
+@source "../../components/reviews/ReviewFormV2.tsx";
 @source "../../components/item";
 @source "../../components/contact/CommunityQuarantineSubmitForm.tsx";
 @source "../../components/merchants/MerchantDirectoryExplorer.tsx";

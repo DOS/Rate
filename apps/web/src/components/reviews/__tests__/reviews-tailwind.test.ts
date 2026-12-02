@@ -1,0 +1,344 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import zlib from 'node:zlib';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { NextIntlClientProvider } from 'next-intl';
+import csMessages from '../../../../locales/cs.json';
+import enMessages from '../../../../locales/en.json';
+import viMessages from '../../../../locales/vi.json';
+import { pickClientMessages } from '../../../lib/client-messages';
+import type { ReviewItem } from '../../../lib/rate-domain';
+import JReviewsSection, { type JReviewsSectionProps } from '../JReviewsSection';
+import ReviewFormV2 from '../ReviewFormV2';
+
+type Locale = 'vi' | 'en' | 'cs';
+
+function makeReview(
+  id: string,
+  index: number,
+  overrides: Partial<ReviewItem> = {}
+): ReviewItem {
+  return {
+    id,
+    author_name: `Buyer ${index + 1}`,
+    rating_star: 5 - (index % 2),
+    comment: 'Solid display, long battery life, and smooth daily performance.',
+    variation: '256GB',
+    created_at: '2026-11-20T10:00:00Z',
+    edited_at: index === 1 ? '2026-11-22T10:00:00Z' : null,
+    reviewer_type: index === 0 ? 'expert' : 'user',
+    upvotes: 2 + index,
+    downvotes: 0,
+    report_count: 0,
+    helpfulness_weight: 1.5,
+    include_in_rating: true,
+    criteria_ratings: {
+      display: 5,
+      battery: 4.5,
+      camera: 4,
+      performance: 5,
+      value: 4,
+    },
+    verdict: 'authentic',
+    fake_probability: 0.05,
+    flag_category: 'authentic',
+    reason: index === 1 ? 'Verified purchase pattern' : null,
+    signals: null,
+    images: [],
+    seller_reply: index === 2 ? 'Thank you for your review!' : null,
+    seller_reply_at: index === 2 ? '2026-11-21T10:00:00Z' : null,
+    ...overrides,
+  };
+}
+
+function getMessages(locale: Locale) {
+  const full =
+    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  return pickClientMessages(
+    full as unknown as Record<string, unknown>,
+    'productDetail'
+  );
+}
+
+function renderSection(
+  locale: Locale,
+  overrides: Partial<JReviewsSectionProps> = {}
+): string {
+  const messages = getMessages(locale);
+  const Provider = NextIntlClientProvider as React.ComponentType<{
+    locale: string;
+    messages: typeof messages;
+    timeZone: string;
+    children?: React.ReactNode;
+  }>;
+  const reviews = Array.from({ length: 6 }, (_, i) =>
+    makeReview(`44444444-4444-4444-8444-44444444440${i}`, i)
+  );
+  const props: JReviewsSectionProps = {
+    masterProductId: '22222222-2222-4222-8222-222222221727',
+    categorySlug: 'smartphones',
+    reviewCategorySlug: 'smartphones',
+    productSlug: 'iphone-16-pro-max-256gb',
+    productName: 'iPhone 16 Pro Max 256GB',
+    averageRating: 4.6,
+    userRatingWeighted: 4.6,
+    ratingScore: 4.6,
+    expertRating: 4.4,
+    authenticReviewCount: 5,
+    ignoredReviewCount: 0,
+    reviews,
+    summary: {
+      total_analyzed: 6,
+      authentic_pct: 90,
+      suspicious_pct: 5,
+      fake_pct: 5,
+      pros: ['Great screen'],
+      cons: ['Expensive'],
+      ai_summary: 'Strong overall.',
+    },
+    initialMyReviewIds: ['44444444-4444-4444-8444-444444444401'],
+    ...overrides,
+  };
+  return renderToStaticMarkup(
+    React.createElement(
+      Provider,
+      { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+      React.createElement(JReviewsSection, props)
+    )
+  );
+}
+
+function renderForm(locale: Locale, editingReview?: ReviewItem): string {
+  const messages = getMessages(locale);
+  const Provider = NextIntlClientProvider as React.ComponentType<{
+    locale: string;
+    messages: typeof messages;
+    timeZone: string;
+    children?: React.ReactNode;
+  }>;
+  return renderToStaticMarkup(
+    React.createElement(
+      Provider,
+      { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+      React.createElement(ReviewFormV2, {
+        masterProductId: '22222222-2222-4222-8222-222222221727',
+        productName: 'iPhone 16 Pro Max 256GB',
+        categorySlug: 'smartphones',
+        defaultAuthorName: 'Tester',
+        editingReview,
+        onCancel: editingReview ? () => {} : undefined,
+        onStored: () => {},
+      })
+    )
+  );
+}
+
+const LEGACY_CLASS_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
+  ['btn-group / btn-close', /\b(?:btn-group|btn-close)(?:-\w+)?\b/],
+  [
+    'btn-* / btn',
+    /(?:^|\s)btn(?:-(?:sm|primary|secondary|outline-\w+|warning|dark))?(?=\s|$)/,
+  ],
+  ['progress / progress-bar', /\bprogress(?:-bar)?\b/],
+  [
+    'col-* / row / g-*',
+    /(?:^|\s)(?:col-(?:\d+|sm-|md-|lg-|xl-)\w*|row|g-[0-5])(?=\s|$)/,
+  ],
+  [
+    'd-flex / d-inline-flex / d-block / d-inline-block',
+    /\bd-(?:inline-)?(?:flex|block|none)\b/,
+  ],
+  [
+    'flex-column / justify-content-* / align-items-*',
+    /\b(?:flex-column|flex-md-row|flex-grow-1|flex-shrink-0|justify-content-\w+|align-items-\w+)\b/,
+  ],
+  ['card-body / alert-*', /\b(?:card-body|alert(?:-\w+)?)\b/],
+  [
+    'form-control / form-select / form-label / form-check-input',
+    /\bform-(?:control|select|label|check-input)\b/,
+  ],
+  [
+    'rounded-pill / rounded-circle / rounded-3 / rounded-4',
+    /\brounded-(?:pill|circle|3|4)\b/,
+  ],
+  [
+    'legacy spacing / typography',
+    /\b(?:fw-(?:bold|semibold|normal)|text-(?:dark|muted|secondary|danger|success|warning|primary|truncate|nowrap)|bg-(?:light|white|dark)|ms-auto|me-1|ps-3|lh-base|h-100|w-100|list-unstyled|spinner-border|stretched-link)\b/,
+  ],
+];
+
+function extractHtmlClasses(html: string): string[] {
+  const classes: string[] = [];
+  for (const match of html.matchAll(/\bclass="([^"]*)"/g)) {
+    classes.push(match[1] ?? '');
+  }
+  return classes;
+}
+
+function extractSourceClassStrings(src: string): string[] {
+  const classes: string[] = [];
+  for (const match of src.matchAll(/\bclassName\s*=\s*"([^"]*)"/g)) {
+    classes.push(match[1] ?? '');
+  }
+  for (const match of src.matchAll(/\bclassName\s*=\s*\{([^}]*)\}/g)) {
+    const expr = match[1] ?? '';
+    for (const lit of expr.matchAll(/['"`]([^'"`]+)['"`]/g)) {
+      classes.push(lit[1] ?? '');
+    }
+  }
+  return classes;
+}
+
+function main() {
+  console.warn('🧪 Reviews Tailwind CSS v4 migration suite (DOS/Rate#2260)');
+
+  // 1. Source files are scanned by tailwind.css and free of Bootstrap classes & em/en-dashes.
+  const tailwindCss = readFileSync(
+    new URL('../../../app/style/tailwind.css', import.meta.url),
+    'utf8'
+  );
+  assert.ok(
+    tailwindCss.includes(
+      '@source "../../components/reviews/JReviewsSection.tsx";'
+    ),
+    'tailwind.css must scan JReviewsSection.tsx'
+  );
+  assert.ok(
+    tailwindCss.includes(
+      '@source "../../components/reviews/ReviewFormV2.tsx";'
+    ),
+    'tailwind.css must scan ReviewFormV2.tsx'
+  );
+
+  for (const rel of [
+    '../JReviewsSection.tsx',
+    '../ReviewFormV2.tsx',
+  ] as const) {
+    const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
+    assert.equal(
+      /[\u2013\u2014]/.test(src),
+      false,
+      `${rel} must contain zero em-dashes or en-dashes`
+    );
+    for (const cls of extractSourceClassStrings(src)) {
+      for (const [label, re] of LEGACY_CLASS_PATTERNS) {
+        assert.doesNotMatch(
+          cls,
+          re,
+          `${rel} className "${cls}" must not contain legacy pattern: ${label}`
+        );
+      }
+    }
+  }
+
+  // 2. Rendered SSR HTML preserves testids, shadcn primitives, Tailwind utilities,
+  //    5-star rule, and zero legacy Bootstrap classes across all locales.
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const sectionHtml = renderSection(locale, {
+      defaultReportReviewId: '44444444-4444-4444-8444-444444444400',
+    });
+
+    for (const testId of [
+      'review-summary',
+      'review-star-histogram',
+      'review-star-histogram-btn-5',
+      'jreviews-overall-score',
+      'jreviews-user-score',
+      'jreviews-expert-score',
+      'review-rating-weight',
+      'review-edited-badge',
+      'review-edit-btn',
+      'review-delete-btn',
+      'review-seller-reply',
+      'review-6axis-breakdown',
+      'review-report-dialog',
+      'review-report-submit-btn',
+    ]) {
+      assert.ok(
+        sectionHtml.includes(`data-testid="${testId}"`),
+        `${locale}: JReviewsSection must preserve data-testid="${testId}"`
+      );
+    }
+
+    assert.match(sectionHtml, /data-slot="card"/);
+    assert.match(sectionHtml, /data-slot="button"/);
+    assert.match(sectionHtml, /data-slot="badge"/);
+    assert.match(sectionHtml, /\bgrid-cols-1\b/);
+    assert.match(sectionHtml, /\bmd:grid-cols-2\b/);
+    assert.match(sectionHtml, /\bbg-status-good-fg\b/);
+    assert.doesNotMatch(sectionHtml, /\d\s*\/\s*10\b/);
+
+    for (const cls of extractHtmlClasses(sectionHtml)) {
+      // PhoneCollapsible renders its own toggle button outside this task's file scope.
+      if (cls.includes('d-md-none d-print-none')) continue;
+      for (const [label, re] of LEGACY_CLASS_PATTERNS) {
+        assert.doesNotMatch(
+          cls,
+          re,
+          `${locale}: rendered JReviewsSection class "${cls}" must not contain ${label}`
+        );
+      }
+    }
+
+    const formHtml = renderForm(locale);
+    assert.ok(formHtml.includes('data-testid="review-form-v2"'));
+    assert.ok(formHtml.includes('data-testid="review-v2-overall"'));
+    assert.ok(formHtml.includes('data-testid="review-v2-submit-btn"'));
+    assert.match(formHtml, /data-slot="card"/);
+    assert.match(formHtml, /data-slot="button"/);
+    assert.match(formHtml, /data-slot="input"/);
+    for (const cls of extractHtmlClasses(formHtml)) {
+      for (const [label, re] of LEGACY_CLASS_PATTERNS) {
+        assert.doesNotMatch(
+          cls,
+          re,
+          `${locale}: rendered ReviewFormV2 class "${cls}" must not contain ${label}`
+        );
+      }
+    }
+
+    const editFormHtml = renderForm(
+      locale,
+      makeReview('44444444-4444-4444-8444-444444444409', 1, {
+        writer_verdict: 'Balanced daily phone with strong display.',
+        writer_pros: ['Bright OLED'],
+        writer_cons: ['Slow charging'],
+      })
+    );
+    assert.ok(editFormHtml.includes('data-testid="review-edit-form-v2"'));
+    assert.ok(editFormHtml.includes('data-testid="review-edit-cancel-btn"'));
+    assert.ok(editFormHtml.includes('data-testid="review-edit-submit-btn"'));
+  }
+
+  // 3. Compact SSR HTML size check for /smartphones/[slug] 58 KB phone budget.
+  const viSectionHtml = renderSection('vi');
+  const rawBytes = Buffer.byteLength(viSectionHtml);
+  const gzipBytes = zlib.gzipSync(viSectionHtml).length;
+  assert.ok(
+    gzipBytes <= 8300,
+    `JReviewsSection SSR HTML gzip (${gzipBytes} B) must stay compact near baseline (8086 B)`
+  );
+
+  // Also measure 20-review loop scaling (typical product page).
+  const manyReviews = Array.from({ length: 20 }, (_, i) =>
+    makeReview(
+      `55555555-5555-4555-8555-5555555555${String(i).padStart(2, '0')}`,
+      i
+    )
+  );
+  const manyHtml = renderSection('vi', { reviews: manyReviews });
+  const manyGzip = zlib.gzipSync(manyHtml).length;
+  assert.ok(
+    manyGzip <= 11500,
+    `20-review JReviewsSection SSR HTML gzip (${manyGzip} B) must remain compact`
+  );
+
+  const viFormHtml = renderForm('vi');
+  console.warn(
+    `SSR HTML metrics -> 6-review JReviewsSection: raw=${rawBytes}B gzip=${gzipBytes}B | 20-review: raw=${Buffer.byteLength(manyHtml)}B gzip=${manyGzip}B | ReviewFormV2: raw=${Buffer.byteLength(viFormHtml)}B gzip=${zlib.gzipSync(viFormHtml).length}B`
+  );
+  console.warn('✅ Reviews Tailwind CSS v4 migration suite passed');
+}
+
+main();
