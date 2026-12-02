@@ -109,6 +109,32 @@ function extractHtmlClasses(html: string): string[] {
   return classes;
 }
 
+function stripTagContent(html: string, tagName: string): string {
+  const lower = html.toLowerCase();
+  const openPrefix = `<${tagName.toLowerCase()}`;
+  const closeToken = `</${tagName.toLowerCase()}>`;
+  let out = '';
+  let cursor = 0;
+  while (cursor < html.length) {
+    const start = lower.indexOf(openPrefix, cursor);
+    if (start === -1) {
+      out += html.slice(cursor);
+      break;
+    }
+    const nextChar = lower[start + openPrefix.length];
+    if (nextChar && nextChar !== '>' && !/\s/.test(nextChar)) {
+      out += html.slice(cursor, start + openPrefix.length);
+      cursor = start + openPrefix.length;
+      continue;
+    }
+    out += html.slice(cursor, start);
+    const end = lower.indexOf(closeToken, start + openPrefix.length);
+    if (end === -1) break;
+    cursor = end + closeToken.length;
+  }
+  return out;
+}
+
 function makeRichMerchant() {
   return {
     id: '11111111-1111-4111-8111-111111111111',
@@ -559,9 +585,10 @@ async function main() {
       }
 
       // 5-star rule: zero /10 scores in visible markup.
-      const visibleRichHtml = richHtml
-        .replace(/<script[\s\S]*?<\/script>/g, '')
-        .replace(/<svg[\s\S]*?<\/svg>/g, '');
+      const visibleRichHtml = stripTagContent(
+        stripTagContent(richHtml, 'script'),
+        'svg'
+      );
       assert.equal(
         /\d\s*\/\s*10(?![0-9])/.test(visibleRichHtml),
         false,
