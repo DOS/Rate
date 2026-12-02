@@ -4,8 +4,9 @@
 //
 // Left out, because no page renders them: accordion, alert, badge, modal, tooltip,
 // popover, carousel, spinners, pagination, toasts, placeholders, transitions, dropdown,
-// nav, navbar, list-group, button-group, close, progress. Add the partial back here
-// before using one of them.
+// nav, navbar, list-group, button-group, close, progress, images, and unused helpers
+// (clearfix, color-bg, colored-links, focus-ring, icon-link, position, ratio, stacks,
+// stretched-link, visually-hidden, vr). Add the partial back here before using one of them.
 
 @layer theme, bootstrap-reboot, components, utilities;
 
@@ -67,7 +68,6 @@ $utilities: map-remove(
   @import 'bootstrap/scss/reboot';
 }
 @import 'bootstrap/scss/type';
-@import 'bootstrap/scss/images';
 @import 'bootstrap/scss/containers';
 @import 'bootstrap/scss/grid';
 @import 'bootstrap/scss/tables';
@@ -75,5 +75,5 @@ $utilities: map-remove(
 @import 'bootstrap/scss/buttons';
 @import 'bootstrap/scss/card';
 @import 'bootstrap/scss/breadcrumb';
-@import 'bootstrap/scss/helpers';
+@import 'bootstrap/scss/helpers/text-truncation';
 @import 'bootstrap/scss/utilities/api';

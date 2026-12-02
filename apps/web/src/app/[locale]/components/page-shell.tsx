@@ -42,7 +42,7 @@ export default async function PageShell({
       {/* First focusable element on the page; hidden until it has focus. */}
       <a
         href={`#${MAIN_CONTENT_ID}`}
-        className="rate-skip-link visually-hidden-focusable"
+        className="rate-skip-link sr-only focus:not-sr-only focus:fixed! focus:top-[12px] focus:left-[12px] focus:z-[1000000] focus:rounded-[var(--rate-radius-btn)] focus:bg-[var(--rate-bg-dark)] focus:px-[16px] focus:py-[10px] focus:font-semibold focus:text-white focus:no-underline"
       >
         {tNav('skipToContent')}
       </a>

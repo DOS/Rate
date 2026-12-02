@@ -11,8 +11,10 @@
 @source "../../components/elementary/ThemeToggle.tsx";
 @source "../../components/elementary/LocaleSwitcher.tsx";
 @source "../../components/elementary/ExportMenu.tsx";
+@source "../../components/elementary/StarRating.tsx";
 @source "../../components/compare/CompareQuickToggle.tsx";
 @source "../../components/compare/CompareTrayBar.tsx";
+@source "../../components/compare/CompareTraySkipLink.tsx";
 @source "../../components/compare/UseCaseWeightBar.tsx";
 @source "../../components/compare/VersusInteractiveScoreboard.tsx";
 @source "../../components/compare/VersusMatchupSwitcher.tsx";
@@ -46,6 +48,7 @@
 @source "../../app/[locale]/page.tsx";
 @source "../../app/[locale]/error.tsx";
 @source "../../app/[locale]/about-us/page.tsx";
+@source "../../app/[locale]/compare/[versus]/page.tsx";
 @source "../../app/[locale]/contact-us/page.tsx";
 @source "../../app/[locale]/deals/page.tsx";
 @source "../../app/[locale]/developers/page.tsx";
@@ -68,6 +71,7 @@
 @source "../../app/[locale]/components/footer/FooterDynamic.tsx";
 @source "../../app/[locale]/components/footer-top.tsx";
 @source "../../app/[locale]/components/back-to-top.tsx";
+@source "../../app/[locale]/components/page-shell.tsx";
 @source not "../../**/__tests__";
 
 @custom-variant dark (&:where([data-bs-theme="dark"], [data-bs-theme="dark"] *));

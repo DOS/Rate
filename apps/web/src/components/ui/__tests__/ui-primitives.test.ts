@@ -819,7 +819,7 @@ function main() {
   for (const expectedToken of [
     '<button',
     'data-slot="button"',
-    'visually-hidden-focusable',
+    'sr-only focus:not-sr-only',
     "aria-label={t('backToTop')}",
     "title={t('backToTop')}",
     "'ft-top'",
