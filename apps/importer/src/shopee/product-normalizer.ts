@@ -5220,6 +5220,48 @@ function extractConsumableOriginCountry(title: string): string | undefined {
   return undefined;
 }
 
+function collectOrderedTagHits(
+  text: string,
+  rules: ReadonlyArray<readonly [RegExp, string]>,
+  seen: Set<string>,
+  hits: Array<{ index: number; label: string }>,
+  offset: number,
+  ignoreNegated: boolean,
+  blockedLabels?: ReadonlySet<string>,
+  negatedLabelsOut?: Set<string>
+): void {
+  if (!text) return;
+  for (const [pattern, label] of rules) {
+    if (seen.has(label) || blockedLabels?.has(label)) continue;
+    if (!ignoreNegated) {
+      const m = text.match(pattern);
+      if (m) {
+        seen.add(label);
+        hits.push({ index: offset + (m.index ?? 0), label });
+      }
+      continue;
+    }
+    const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+    const globalPattern = new RegExp(pattern.source, flags);
+    let matchedAny = false;
+    let matchedNonNegated = false;
+    for (const m of text.matchAll(globalPattern)) {
+      matchedAny = true;
+      const start = m.index ?? 0;
+      const prefix = text.slice(Math.max(0, start - 28), start);
+      if (!PLACE_NEGATION_PREFIX_RE.test(prefix)) {
+        seen.add(label);
+        hits.push({ index: offset + start, label });
+        matchedNonNegated = true;
+        break;
+      }
+    }
+    if (negatedLabelsOut && matchedAny && !matchedNonNegated) {
+      negatedLabelsOut.add(label);
+    }
+  }
+}
+
 function extractOrderedMatchedTags(
   title: string,
   rules: ReadonlyArray<readonly [RegExp, string]>,
@@ -5227,14 +5269,7 @@ function extractOrderedMatchedTags(
 ): string | undefined {
   const hits: Array<{ index: number; label: string }> = [];
   const seen = new Set<string>();
-  for (const [pattern, label] of rules) {
-    if (seen.has(label)) continue;
-    const m = title.match(pattern);
-    if (m) {
-      seen.add(label);
-      hits.push({ index: m.index ?? 0, label });
-    }
-  }
+  collectOrderedTagHits(title, rules, seen, hits, 0, false);
   if (hits.length === 0) return undefined;
   hits.sort((a, b) => a.index - b.index);
   return hits
@@ -6665,6 +6700,841 @@ export function extractRealEstateAndOrgCustomFields(
   const ownTitle = prepareRealEstateAndOrgTitle(title);
   if (!ownTitle) return {};
   return extractor(ownTitle);
+}
+
+const MAX_PLACE_EXTRACTION_TITLE_LEN = 500;
+const MAX_PLACE_EXTRACTION_DESC_LEN = 2000;
+
+const PLACE_PROMO_BRACKET_RE =
+  /(?:\(|\[|【)\s{0,2}(?:t[aặ]ng|k[eè]m|qu[aà]|km|khuy[eế]n\s{1,2}m[aã]i|[uư]u\s{1,2}[đd][aã]i|promo|free\s{1,2}gift)[^()[\]【】]{0,120}(?:\)|\]|】)/giu;
+const PLACE_NEGATION_PREFIX_RE =
+  /(?<![\p{L}\d])(?:kh[oô]ng(?:\s{1,2}(?:c[oó]|nh[aậ]n|m[oở](?:\s{1,2}c[uử]a)?|h[oỗ]\s{1,2}tr[oợ]|b[aả]n\s{1,2}ng[uữ]))?|ch[uư]a(?:\s{1,2}c[oó])?|thi[eế]u|no|without)\s{1,2}$/iu;
+
+function preparePlaceText(raw: string | undefined, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  const normalized = stripControlChars(raw.slice(0, maxLen * 4))
+    .normalize('NFC')
+    .replace(PLACE_PROMO_BRACKET_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+  return normalized;
+}
+
+function findFirstPlaceRule(
+  title: string,
+  description: string,
+  rules: ReadonlyArray<readonly [RegExp, string]>
+): string | undefined {
+  return (
+    (title ? matchFirstRule(title, rules) : undefined) ??
+    (description ? matchFirstRule(description, rules) : undefined)
+  );
+}
+
+function extractPlaceFlag(
+  title: string,
+  description: string,
+  negatedRe: RegExp,
+  positiveRe: RegExp
+): boolean | undefined {
+  for (const text of [title, description]) {
+    if (!text) continue;
+    if (negatedRe.test(text)) return false;
+    if (positiveRe.test(text)) return true;
+  }
+  return undefined;
+}
+
+function extractOrderedPlaceTags(
+  title: string,
+  description: string,
+  rules: ReadonlyArray<readonly [RegExp, string]>,
+  maxItems = 8
+): string | undefined {
+  const hits: Array<{ index: number; label: string }> = [];
+  const seen = new Set<string>();
+  const negatedInTitle = new Set<string>();
+
+  collectOrderedTagHits(title, rules, seen, hits, 0, true, undefined, negatedInTitle);
+  collectOrderedTagHits(
+    description,
+    rules,
+    seen,
+    hits,
+    MAX_PLACE_EXTRACTION_TITLE_LEN + 1,
+    true,
+    negatedInTitle
+  );
+
+  if (hits.length === 0) return undefined;
+  hits.sort((a, b) => a.index - b.index);
+  return hits
+    .slice(0, maxItems)
+    .map(h => h.label)
+    .join(', ');
+}
+
+// Wave E4: Restaurants
+const RESTAURANT_CUISINE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:h[aả]i\s{1,2}s[aả]n|qu[aá]n\s{1,2}[oố]c|[oố]c\s{1,2}(?:bi[eể]n|h[uư][oơ]ng|nh[oồ]i)|seafood)(?![\p{L}\d])/iu,
+    'seafood',
+  ],
+  [
+    /(?<![\p{L}\d])(?:(?:[đd][oồ]\s{1,2}[aă]n|qu[aá]n|nh[aà]\s{1,2}h[aà]ng|m[oó]n|c[oơ]m|l[aẩ]u|buffet|[aă]n|thu[aầ]n)\s{1,2}chay|chay\s{1,2}t[iị]nh|vegetarian|vegan)(?![\p{L}\d])/iu,
+    'vegetarian',
+  ],
+  [
+    /(?<![\p{L}\d])(?:(?:m[oó]n|[aẩ]m\s{1,2}th[uự]c|nh[aà]\s{1,2}h[aà]ng|qu[aá]n)\s{1,2}nh[aậ]t(?:\s{1,2}b[aả]n)?|nh[aậ]t\s{1,2}b[aả]n|japanese|sushi|sashimi|ramen|izakaya|omakase|yakiniku|shabu)(?![\p{L}\d])/iu,
+    'japanese',
+  ],
+  [
+    /(?<![\p{L}\d])(?:(?:m[oó]n|[aẩ]m\s{1,2}th[uự]c|nh[aà]\s{1,2}h[aà]ng|qu[aá]n|n[uư][oớ]ng)\s{1,2}h[aà]n(?:\s{1,2}qu[oố]c)?|h[aà]n\s{1,2}qu[oố]c|korean|kimchi|tokbokki|bibimbap)(?![\p{L}\d])/iu,
+    'korean',
+  ],
+  [
+    /(?<![\p{L}\d])(?:(?:m[oó]n|[aẩ]m\s{1,2}th[uự]c|nh[aà]\s{1,2}h[aà]ng|qu[aá]n)\s{1,2}(?:trung\s{1,2}hoa|hoa)|trung\s{1,2}hoa|dim\s{0,2}sum|cantonese|chinese|sichuan|t[uứ]\s{1,2}xuy[eê]n|v[iị]t\s{1,2}quay\s{1,2}b[aắ]c\s{1,2}kinh)(?![\p{L}\d])/iu,
+    'chinese',
+  ],
+  [
+    /(?<![\p{L}\d])(?:(?:m[oó]n|[aẩ]m\s{1,2}th[uự]c|nh[aà]\s{1,2}h[aà]ng|l[aẩ]u)\s{1,2}th[aá]i(?:\s{1,2}lan)?|th[aá]i\s{1,2}lan|pad\s{1,2}thai|tom\s{1,2}yum|thai\s{1,2}(?:cuisine|food|restaurant))(?![\p{L}\d])/iu,
+    'thai',
+  ],
+  [
+    /(?<![\p{L}\d])(?:(?:m[oó]n|[aẩ]m\s{1,2}th[uự]c|nh[aà]\s{1,2}h[aà]ng)\s{1,2}[aấ]n\s{1,2}[đd][oộ]|[aấ]n\s{1,2}[đd][oộ]|indian(?:\s{1,2}(?:cuisine|food|restaurant))?|tandoori)(?![\p{L}\d])/iu,
+    'indian',
+  ],
+  [
+    /(?<![\p{L}\d])(?:(?:m[oó]n|[aẩ]m\s{1,2}th[uự]c|nh[aà]\s{1,2}h[aà]ng)\s{1,2}[yý]|italian|pizza|pasta|trattoria)(?![\p{L}\d])/iu,
+    'italian',
+  ],
+  [
+    /(?<![\p{L}\d])(?:(?:m[oó]n|[aẩ]m\s{1,2}th[uự]c|nh[aà]\s{1,2}h[aà]ng)\s{1,2}(?:[aâ]u|ph[aá]p)|steakhouse|steak|b[ií]t\s{1,2}t[eế]t|european|french\s{1,2}(?:cuisine|restaurant))(?![\p{L}\d])/iu,
+    'western_steak',
+  ],
+  [
+    /(?<![\p{L}\d])(?:l[aẩ]u(?:\s{1,2}(?:&\s{1,2})?n[uư][oớ]ng)?|n[uư][oớ]ng\s{1,2}(?:bbq|than\s{1,2}hoa|t[aạ]i\s{1,2}b[aà]n|kh[oô]ng\s{1,2}kh[oó]i)|bbq|hotpot|hot\s{1,2}pot)(?![\p{L}\d])/iu,
+    'hotpot_bbq',
+  ],
+  [
+    /(?<![\p{L}\d])(?:(?:m[oó]n|[aẩ]m\s{1,2}th[uự]c|nh[aà]\s{1,2}h[aà]ng)\s{1,2}vi[eệ]t(?:\s{1,2}nam)?|vietnamese(?:\s{1,2}(?:cuisine|food|restaurant))?|ph[oở](?:\s{1,2}(?:b[oò]|g[aà]))?|b[uú]n\s{1,2}(?:ch[aả]|b[oò]|ri[eê]u|[đd][aậ]u)|c[oơ]m\s{1,2}(?:t[aấ]m|ni[eê]u)|b[aá]nh\s{1,2}(?:x[eè]o|cu[oố]n)|g[oỏ]i\s{1,2}cu[oố]n)(?![\p{L}\d])/iu,
+    'vietnamese',
+  ],
+];
+
+const RESTAURANT_SERVICE_STYLE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])(?:buffet|t[uự]\s{1,2}ch[oọ]n)(?![\p{L}\d])/iu, 'buffet'],
+  [/(?<![\p{L}\d])omakase(?![\p{L}\d])/iu, 'omakase'],
+  [/(?<![\p{L}\d])fine[\s-]{1,2}dining(?![\p{L}\d])/iu, 'fine_dining'],
+  [
+    /(?<![\p{L}\d])(?:fast[\s-]{1,2}food|[đd][oồ]\s{1,2}[aă]n\s{1,2}nhanh|th[uứ]c\s{1,2}[aă]n\s{1,2}nhanh|quick\s{1,2}service)(?![\p{L}\d])/iu,
+    'fast_casual',
+  ],
+  [/(?<![\p{L}\d])(?:g[oọ]i\s{1,2}m[oó]n|[aàa]\s{1,2}la\s{1,2}carte)(?![\p{L}\d])/iu, 'a_la_carte'],
+  [/(?<![\p{L}\d])(?:v[iỉ]a\s{1,2}h[eè]|street\s{1,2}food)(?![\p{L}\d])/iu, 'street_food'],
+];
+
+const RESTAURANT_DIETARY_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])(?:thu[aầ]n\s{1,2}chay|vegan)(?![\p{L}\d])/iu, 'Vegan'],
+  [
+    /(?<![\p{L}\d])(?:(?:[đd][oồ]\s{1,2}[aă]n|qu[aá]n|nh[aà]\s{1,2}h[aà]ng|m[oó]n|c[oơ]m|l[aẩ]u|buffet|[aă]n)\s{1,2}chay|chay\s{1,2}t[iị]nh|vegetarian)(?![\p{L}\d])/iu,
+    'Vegetarian',
+  ],
+  [/(?<![\p{L}\d])halal(?![\p{L}\d])/iu, 'Halal'],
+  [/(?<![\p{L}\d])(?:gluten[\s-]{1,2}free|kh[oô]ng\s{1,2}gluten)(?![\p{L}\d])/iu, 'Gluten-free'],
+];
+
+const PLACE_SHARED_AMENITY_RULES = {
+  privateRoom: [
+    /(?<![\p{L}\d])(?:ph[oò]ng\s{1,2}(?:ri[eê]ng|vip)|private\s{1,2}room)(?![\p{L}\d])/iu,
+    'Private room',
+  ] as const,
+  parking: [
+    /(?<![\p{L}\d])(?:(?:ch[oỗ]|b[aã]i)\s{1,2}(?:g[uử]i|gi[uữ]|[đd][oỗ]|[đd][aậ]u)\s{1,2}xe(?:\s{1,2}[oô]\s{1,2}t[oô])?|b[aã]i\s{1,2}xe|parking)(?![\p{L}\d])/iu,
+    'Parking',
+  ] as const,
+  ac: [
+    /(?<![\p{L}\d])(?:m[aá]y\s{1,2}l[aạ]nh|[đd]i[eề]u\s{1,2}h[oò]a|ph[oò]ng\s{1,2}l[aạ]nh|air\s{1,2}conditioning)(?![\p{L}\d])/iu,
+    'Air conditioning',
+  ] as const,
+  outdoor: [
+    /(?<![\p{L}\d])(?:ngo[aà]i\s{1,2}tr[oờ]i|s[aâ]n\s{1,2}v[uư][oờ]n|s[aâ]n\s{1,2}th[uư][oợ]ng|rooftop|outdoor(?:\s{1,2}seating)?)(?![\p{L}\d])/iu,
+    'Outdoor seating',
+  ] as const,
+  wifi: [/(?<![\p{L}\d])wi[\s-]{0,1}fi(?![\p{L}\d])/iu, 'Wi-Fi'] as const,
+  pool: [
+    /(?<![\p{L}\d])(?:h[oồ]\s{1,2}b[oơ]i(?:\s{1,2}(?:ri[eê]ng|v[oô]\s{1,2}c[uự]c))?|b[eể]\s{1,2}b[oơ]i|(?:swimming|infinity)\s{1,2}pool)(?![\p{L}\d])/iu,
+    'Swimming pool',
+  ] as const,
+  sauna: [
+    /(?<![\p{L}\d])(?:x[oô]ng\s{1,2}h[oơ]i|sauna|steam(?:\s{1,2}room)?)(?![\p{L}\d])/iu,
+    'Sauna / Steam',
+  ] as const,
+  petFriendly: [
+    /(?<![\p{L}\d])(?:pet[\s-]{1,2}friendly|cho\s{1,2}mang\s{1,2}th[uú]\s{1,2}c[uư]ng)(?![\p{L}\d])/iu,
+    'Pet-friendly',
+  ] as const,
+};
+
+const RESTAURANT_AMENITY_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  PLACE_SHARED_AMENITY_RULES.privateRoom,
+  PLACE_SHARED_AMENITY_RULES.parking,
+  PLACE_SHARED_AMENITY_RULES.ac,
+  PLACE_SHARED_AMENITY_RULES.outdoor,
+  [
+    /(?<![\p{L}\d])(?:giao\s{1,2}h[aà]ng|ship\s{1,2}[đd][oồ]\s{1,2}[aă]n|delivery)(?![\p{L}\d])/iu,
+    'Delivery',
+  ],
+  PLACE_SHARED_AMENITY_RULES.wifi,
+];
+
+function extractRestaurantCustomFields(title: string, description: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+  const cuisineType = findFirstPlaceRule(title, description, RESTAURANT_CUISINE_RULES);
+  if (cuisineType) fields.cuisine_type = cuisineType;
+
+  const serviceStyle = findFirstPlaceRule(title, description, RESTAURANT_SERVICE_STYLE_RULES);
+  if (serviceStyle) fields.service_style = serviceStyle;
+
+  const dietary = extractOrderedPlaceTags(title, description, RESTAURANT_DIETARY_RULES);
+  if (dietary) fields.dietary_options = dietary;
+
+  const amenities = extractOrderedPlaceTags(title, description, RESTAURANT_AMENITY_RULES);
+  if (amenities) fields.amenities = amenities;
+
+  return fields;
+}
+
+// Wave E4: Cafes
+const CAFE_STYLE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:specialty(?:\s{1,2}coffee)?|roastery|rang\s{1,2}xay|c[aà]\s{1,2}ph[eê]\s{1,2}[đd][aặ]c\s{1,2}s[aả]n|pour\s{1,2}over|hand\s{1,2}brew)(?![\p{L}\d])/iu,
+    'specialty_roastery',
+  ],
+  [
+    /(?<![\p{L}\d])(?:(?:qu[aá]n|cafe|c[aà]\s{1,2}ph[eê])\s{1,2}(?:l[aà]m\s{1,2}vi[eệ]c|h[oọ]c\s{1,2}b[aà]i)|co[\s-]{0,1}working|study\s{1,2}cafe|work\s{1,2}cafe)(?![\p{L}\d])/iu,
+    'work_study',
+  ],
+  [
+    /(?<![\p{L}\d])(?:tr[aà]\s{1,2}s[uữ]a|tr[aà]\s{1,2}chanh|tr[aà]\s{1,2}[đd][aạ]o|tea\s{1,2}house|bubble\s{1,2}tea)(?![\p{L}\d])/iu,
+    'tea_milk_tea',
+  ],
+  [
+    /(?<![\p{L}\d])(?:s[aâ]n\s{1,2}v[uư][oờ]n|rooftop|s[aâ]n\s{1,2}th[uư][oợ]ng|garden\s{1,2}cafe)(?![\p{L}\d])/iu,
+    'garden_scenic',
+  ],
+  [
+    /(?<![\p{L}\d])(?:ti[eệ]m\s{1,2}b[aá]nh|bakery\s{1,2}cafe|pastry\s{1,2}cafe)(?![\p{L}\d])/iu,
+    'bakery_cafe',
+  ],
+  [
+    /(?<![\p{L}\d])(?:(?:cafe|c[aà]\s{1,2}ph[eê])\s{1,2}th[uú]\s{1,2}c[uư]ng|(?:cat|dog|pet)\s{1,2}cafe)(?![\p{L}\d])/iu,
+    'pet_cafe',
+  ],
+];
+
+const CAFE_DRINK_FOCUS_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:c[aà]\s{1,2}ph[eê]|cafe|coffee|espresso|(?<!matcha\s{1,2})latte|cold\s{1,2}brew)(?![\p{L}\d])/iu,
+    'Coffee',
+  ],
+  [/(?<![\p{L}\d])matcha(?![\p{L}\d])/iu, 'Matcha'],
+  [/(?<![\p{L}\d])(?:tr[aà]\s{1,2}s[uữ]a|bubble\s{1,2}tea|boba)(?![\p{L}\d])/iu, 'Milk tea'],
+  [
+    /(?<![\p{L}\d])(?:tr[aà](?!\s{1,2}s[uữ]a)(?:\s{1,2}(?:tr[aá]i\s{1,2}c[aâ]y|hoa|sen|[oô]\s{1,2}long|[đd][aà]o|v[aả]i|[đd][aạ]o|xanh))?|tea(?!\s{1,2}(?:house|shop)))(?![\p{L}\d])/iu,
+    'Tea',
+  ],
+  [
+    /(?<![\p{L}\d])(?:b[aá]nh\s{1,2}ng[oọ]t|pastry|croissant|tiramisu|bakery)(?![\p{L}\d])/iu,
+    'Bakery',
+  ],
+];
+
+const CAFE_WIFI_NEGATED_RE =
+  /(?<![\p{L}\d])(?:kh[oô]ng(?:\s{1,2}c[oó])?|ch[uư]a\s{1,2}c[oó]|no|without)\s{1,2}wi[\s-]{0,1}fi(?![\p{L}\d])/iu;
+const CAFE_WIFI_POSITIVE_RE = /(?<![\p{L}\d])wi[\s-]{0,1}fi(?![\p{L}\d])/iu;
+const CAFE_OUTLETS_NEGATED_RE =
+  /(?<![\p{L}\d])(?:kh[oô]ng(?:\s{1,2}c[oó])?|ch[uư]a\s{1,2}c[oó]|thi[eế]u|no|without)\s{1,2}(?:[oổ]\s{1,2}c[aắ]m|[oổ]\s{1,2}[đd]i[eệ]n|power\s{1,2}outlets?)(?![\p{L}\d])/iu;
+const CAFE_OUTLETS_POSITIVE_RE =
+  /(?<![\p{L}\d])(?:[oổ]\s{1,2}c[aắ]m(?:\s{1,2}[đd]i[eệ]n)?|[oổ]\s{1,2}[đd]i[eệ]n|power\s{1,2}outlets?)(?![\p{L}\d])/iu;
+
+const CAFE_AMENITY_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  PLACE_SHARED_AMENITY_RULES.ac,
+  PLACE_SHARED_AMENITY_RULES.outdoor,
+  PLACE_SHARED_AMENITY_RULES.parking,
+  [
+    /(?<![\p{L}\d])(?:24\s{0,1}\/\s{0,1}7|24\s{0,2}h(?:ours?)?|24\s{1,2}gi[oờ])(?![\p{L}\d])/iu,
+    '24/7',
+  ],
+  PLACE_SHARED_AMENITY_RULES.petFriendly,
+];
+
+function extractCafeCustomFields(title: string, description: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+  const cafeStyle = findFirstPlaceRule(title, description, CAFE_STYLE_RULES);
+  if (cafeStyle) fields.cafe_style = cafeStyle;
+
+  const drinkFocus = extractOrderedPlaceTags(title, description, CAFE_DRINK_FOCUS_RULES);
+  if (drinkFocus) fields.drink_focus = drinkFocus;
+
+  const hasWifi = extractPlaceFlag(title, description, CAFE_WIFI_NEGATED_RE, CAFE_WIFI_POSITIVE_RE);
+  if (hasWifi !== undefined) fields.has_wifi = hasWifi;
+
+  const hasPowerOutlets = extractPlaceFlag(
+    title,
+    description,
+    CAFE_OUTLETS_NEGATED_RE,
+    CAFE_OUTLETS_POSITIVE_RE
+  );
+  if (hasPowerOutlets !== undefined) fields.has_power_outlets = hasPowerOutlets;
+
+  const amenities = extractOrderedPlaceTags(title, description, CAFE_AMENITY_RULES);
+  if (amenities) fields.amenities = amenities;
+
+  return fields;
+}
+
+// Wave E4: Hotels
+const HOTEL_PROPERTY_TYPE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])(?:resort|khu\s{1,2}ngh[iỉ]\s{1,2}d[uư][oỡ]ng)(?![\p{L}\d])/iu, 'resort'],
+  [
+    /(?<![\p{L}\d])(?:boutique\s{1,2}hotel|kh[aá]ch\s{1,2}s[aạ]n\s{1,2}boutique)(?![\p{L}\d])/iu,
+    'boutique_hotel',
+  ],
+  [
+    /(?<![\p{L}\d])(?:aparthotel|c[aă]n\s{1,2}h[oộ]\s{1,2}kh[aá]ch\s{1,2}s[aạ]n|condotel)(?![\p{L}\d])/iu,
+    'aparthotel',
+  ],
+  [
+    /(?<![\p{L}\d])(?:business\s{1,2}hotel|kh[aá]ch\s{1,2}s[aạ]n\s{1,2}doanh\s{1,2}nh[aâ]n)(?![\p{L}\d])/iu,
+    'business_hotel',
+  ],
+  [/(?<![\p{L}\d])(?:kh[aá]ch\s{1,2}s[aạ]n|hotel)(?![\p{L}\d])/iu, 'hotel'],
+];
+
+const HOTEL_STAR_RE =
+  /(?<![\p{L}\d.,/])([1-5])(?:\s{0,2}sao|[\s-]{0,2}stars?|\s{0,2}\*)(?![\p{L}\d])/giu;
+const HOTEL_STAR_REVIEW_PREFIX_RE =
+  /(?:[đd][aá]nh\s{1,2}gi[aá]|review|vote|rating|nh[aậ]n\s{1,2}x[eé]t|[đd]i[eể]m|ch[aấ]m|ph[uụ]c\s{1,2}v[uụ]|ch[aấ]t\s{1,2}l[uư][oợ]ng|d[iị]ch\s{1,2}v[uụ]|tr[eê]n|out\s{1,2}of)\s{0,2}$/iu;
+const HOTEL_STAR_REVIEW_TRAILING_RE = /^\s{0,2}(?:\/|tr[eê]n\s{1,2}5|out\s{1,2}of)/iu;
+const HOTEL_ROOM_COUNT_RE =
+  /(?<![\p{L}\d.])(\d{1,4})\s{0,2}(?:ph[oò]ng(?:\s{1,2}ngh[iỉ])?|rooms?|keys?)(?![\p{L}\d])/giu;
+const HOTEL_ROOM_FALSE_TRAILING_RE =
+  /^\s{0,2}(?:h[oọ]p|t[aắ]m|gym|t[aậ]p|[aă]n|x[oô]ng|ng[uủ]|ch[uứ]c\s{1,2}n[aă]ng|v[eệ]\s{1,2}sinh)(?![\p{L}\d])/iu;
+
+function extractHotelStarRating(text: string): number | undefined {
+  if (!text) return undefined;
+  for (const m of text.matchAll(HOTEL_STAR_RE)) {
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    const prefix = text.slice(Math.max(0, start - 24), start);
+    const trailing = text.slice(end, end + 12);
+    if (HOTEL_STAR_REVIEW_PREFIX_RE.test(prefix) || HOTEL_STAR_REVIEW_TRAILING_RE.test(trailing)) {
+      continue;
+    }
+    const stars = Number.parseInt(m[1] ?? '', 10);
+    if (Number.isInteger(stars) && stars >= 1 && stars <= 5) {
+      return stars;
+    }
+  }
+  return undefined;
+}
+
+function extractHotelRoomCount(text: string): number | undefined {
+  if (!text) return undefined;
+  for (const m of text.matchAll(HOTEL_ROOM_COUNT_RE)) {
+    const end = (m.index ?? 0) + m[0].length;
+    const trailing = text.slice(end, end + 16);
+    if (HOTEL_ROOM_FALSE_TRAILING_RE.test(trailing)) continue;
+    const count = Number.parseInt(m[1] ?? '', 10);
+    if (Number.isInteger(count) && count >= 1 && count <= 5000) {
+      return count;
+    }
+  }
+  return undefined;
+}
+
+const HOTEL_AMENITY_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  PLACE_SHARED_AMENITY_RULES.pool,
+  [/(?<![\p{L}\d])(?:ph[oò]ng\s{1,2}(?:gym|t[aậ]p)|fitness\s{1,2}center)(?![\p{L}\d])/iu, 'Gym'],
+  [/(?<![\p{L}\d])(?:spa|x[oô]ng\s{1,2}h[oơ]i|sauna)(?![\p{L}\d])/iu, 'Spa'],
+  [
+    /(?<![\p{L}\d])(?:bao\s{1,2}g[oồ]m\s{1,2}[aă]n\s{1,2}s[aá]ng|mi[eễ]n\s{1,2}ph[ií]\s{1,2}[aă]n\s{1,2}s[aá]ng|buffet\s{1,2}s[aá]ng|(?:free|included)\s{1,2}breakfast|breakfast\s{1,2}included)(?![\p{L}\d])/iu,
+    'Breakfast included',
+  ],
+  [
+    /(?<![\p{L}\d])(?:[đd][uư]a\s{1,2}[đd][oó]n\s{1,2}s[aâ]n\s{1,2}bay|airport\s{1,2}shuttle)(?![\p{L}\d])/iu,
+    'Airport shuttle',
+  ],
+  PLACE_SHARED_AMENITY_RULES.parking,
+  PLACE_SHARED_AMENITY_RULES.wifi,
+  [
+    /(?<![\p{L}\d])(?:gi[aá]p\s{1,2}bi[eể]n|m[aặ]t\s{1,2}bi[eể]n|b[aã]i\s{1,2}bi[eể]n\s{1,2}ri[eê]ng|beachfront|private\s{1,2}beach)(?![\p{L}\d])/iu,
+    'Beachfront',
+  ],
+];
+
+function extractHotelCustomFields(title: string, description: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+  const propertyType = findFirstPlaceRule(title, description, HOTEL_PROPERTY_TYPE_RULES);
+  if (propertyType) fields.property_type = propertyType;
+
+  const starRating = extractHotelStarRating(title) ?? extractHotelStarRating(description);
+  if (starRating !== undefined) fields.star_rating = starRating;
+
+  const roomCount = extractHotelRoomCount(title) ?? extractHotelRoomCount(description);
+  if (roomCount !== undefined) fields.room_count = roomCount;
+
+  const amenities = extractOrderedPlaceTags(title, description, HOTEL_AMENITY_RULES);
+  if (amenities) fields.amenities = amenities;
+
+  return fields;
+}
+
+// Wave E4: Homestays
+const HOMESTAY_LODGING_TYPE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:farmstay|n[oô]ng\s{1,2}tr[aạ]i\s{1,2}ngh[iỉ]\s{1,2}d[uư][oỡ]ng)(?![\p{L}\d])/iu,
+    'farmstay',
+  ],
+  [/(?<![\p{L}\d])(?:glamping|l[eề]u\s{1,2}ngh[iỉ]\s{1,2}d[uư][oỡ]ng)(?![\p{L}\d])/iu, 'glamping'],
+  [
+    /(?<![\p{L}\d])(?:villa(?:\s{1,2}ngh[iỉ]\s{1,2}d[uư][oỡ]ng)?|bi[eệ]t\s{1,2}th[uự](?:\s{1,2}(?:ngh[iỉ]\s{1,2}d[uư][oỡ]ng|nguy[eê]n\s{1,2}c[aă]n))?)(?![\p{L}\d])/iu,
+    'villa',
+  ],
+  [/(?<![\p{L}\d])(?:bungalow|nh[aà]\s{1,2}g[oỗ])(?![\p{L}\d])/iu, 'bungalow'],
+  [
+    /(?<![\p{L}\d])(?:c[aă]n\s{1,2}h[oộ]\s{1,2}d[iị]ch\s{1,2}v[uụ]|serviced\s{1,2}apartment)(?![\p{L}\d])/iu,
+    'serviced_apartment',
+  ],
+  [/(?<![\p{L}\d])homestay(?![\p{L}\d])/iu, 'homestay'],
+];
+
+const HOMESTAY_BEDROOM_RE =
+  /(?<![\p{L}\d.])(\d{1,2})\s{0,2}(?:ph[oò]ng\s{1,2}ng[uủ]|pn|bedrooms?|br)(?![\p{L}\d])/iu;
+const HOMESTAY_MAX_GUESTS_LABELED_RE =
+  /(?<![\p{L}\d])(?:t[oố]i\s{1,2}[đd]a|s[uứ]c\s{1,2}ch[uứ]a|ph[uù]\s{1,2}h[oợ]p|cho|up\s{1,2}to|max(?:\s{1,2}guests)?|sleeps)\s{0,2}[:=-]?\s{0,2}(\d{1,2})\s{0,2}(?:kh[aá]ch|ng[uư][oờ]i|guests?|pax)(?![\p{L}\d])/iu;
+const HOMESTAY_MAX_GUESTS_UNIT_RE =
+  /(?<![\p{L}\d.])(\d{1,2})\s{0,2}(?:kh[aá]ch|guests?|pax)(?![\p{L}\d])/iu;
+
+function extractHomestayBedroomCount(text: string): number | undefined {
+  if (!text) return undefined;
+  const m = text.match(HOMESTAY_BEDROOM_RE);
+  if (!m?.[1]) return undefined;
+  const count = Number.parseInt(m[1], 10);
+  return Number.isInteger(count) && count >= 1 && count <= 30 ? count : undefined;
+}
+
+function extractHomestayMaxGuests(text: string): number | undefined {
+  if (!text) return undefined;
+  const m = text.match(HOMESTAY_MAX_GUESTS_LABELED_RE) ?? text.match(HOMESTAY_MAX_GUESTS_UNIT_RE);
+  if (!m?.[1]) return undefined;
+  const count = Number.parseInt(m[1], 10);
+  return Number.isInteger(count) && count >= 1 && count <= 50 ? count : undefined;
+}
+
+const HOMESTAY_AMENITY_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:b[eế]p\s{1,2}(?:ri[eê]ng|n[aấ]u\s{1,2}[aă]n)|nh[aà]\s{1,2}b[eế]p|(?:full\s{1,2})?kitchen)(?![\p{L}\d])/iu,
+    'Kitchen',
+  ],
+  [
+    /(?<![\p{L}\d])(?:bbq|ti[eệ]c\s{1,2}n[uư][oớ]ng|b[eế]p\s{1,2}n[uư][oớ]ng)(?![\p{L}\d])/iu,
+    'BBQ',
+  ],
+  PLACE_SHARED_AMENITY_RULES.pool,
+  [
+    /(?<![\p{L}\d])(?:ban\s{1,2}c[oô]ng|view\s{1,2}(?:n[uú]i|bi[eể]n|r[uừ]ng\s{1,2}th[oô]ng|thung\s{1,2}l[uũ]ng|h[oồ])|balcony|(?:mountain|sea|ocean|valley)\s{1,2}view)(?![\p{L}\d])/iu,
+    'Balcony / View',
+  ],
+  PLACE_SHARED_AMENITY_RULES.parking,
+  PLACE_SHARED_AMENITY_RULES.petFriendly,
+  [
+    /(?<![\p{L}\d])(?:t[uự]\s{1,2}check[\s-]{0,1}in|self\s{1,2}check[\s-]{0,1}in|kh[oó]a\s{1,2}th[oô]ng\s{1,2}minh|smart\s{1,2}lock)(?![\p{L}\d])/iu,
+    'Self check-in',
+  ],
+  PLACE_SHARED_AMENITY_RULES.wifi,
+];
+
+function extractHomestayCustomFields(title: string, description: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+  const lodgingType = findFirstPlaceRule(title, description, HOMESTAY_LODGING_TYPE_RULES);
+  if (lodgingType) fields.lodging_type = lodgingType;
+
+  const bedroomCount =
+    extractHomestayBedroomCount(title) ?? extractHomestayBedroomCount(description);
+  if (bedroomCount !== undefined) fields.bedroom_count = bedroomCount;
+
+  const maxGuests = extractHomestayMaxGuests(title) ?? extractHomestayMaxGuests(description);
+  if (maxGuests !== undefined) fields.max_guests = maxGuests;
+
+  const amenities = extractOrderedPlaceTags(title, description, HOMESTAY_AMENITY_RULES);
+  if (amenities) fields.amenities = amenities;
+
+  return fields;
+}
+
+// Wave E5: Dental Clinics
+// Never fabricate Ministry of Health license numbers, sterilization certificates, or doctor credentials.
+const DENTAL_FACILITY_TYPE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:b[eệ]nh\s{1,2}vi[eệ]n\s{1,2}(?:r[aă]ng\s{1,2}h[aà]m\s{1,2}m[aặ]t|nha\s{1,2}khoa)|dental\s{1,2}hospital)(?![\p{L}\d])/iu,
+    'hospital',
+  ],
+  [
+    /(?<![\p{L}\d])(?:h[eệ]\s{1,2}th[oố]ng\s{1,2}nha\s{1,2}khoa|chu[oỗ]i\s{1,2}nha\s{1,2}khoa|dental\s{1,2}chain)(?![\p{L}\d])/iu,
+    'clinic_chain',
+  ],
+  [
+    /(?<![\p{L}\d])(?:ph[oò]ng\s{1,2}kh[aá]m\s{1,2}nha\s{1,2}khoa|nha\s{1,2}khoa|dental\s{1,2}(?:clinic|center|centre))(?![\p{L}\d])/iu,
+    'clinic',
+  ],
+];
+
+const DENTAL_SERVICE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:(?:c[aấ]y\s{1,2}gh[eé]p|tr[oồ]ng\s{1,2}r[aă]ng)\s{1,2}implant|implant)(?![\p{L}\d])/iu,
+    'Implant',
+  ],
+  [
+    /(?<![\p{L}\d])(?:ni[eề]ng\s{1,2}r[aă]ng|ch[iỉ]nh\s{1,2}nha|invisalign|m[aắ]c\s{1,2}c[aà]i|orthodontics?)(?![\p{L}\d])/iu,
+    'Orthodontics',
+  ],
+  [
+    /(?<![\p{L}\d])(?:b[oọ]c\s{1,2}r[aă]ng\s{1,2}s[uứ]|d[aá]n\s{1,2}s[uứ]|r[aă]ng\s{1,2}s[uứ]|veneers?)(?![\p{L}\d])/iu,
+    'Cosmetic veneers / Crowns',
+  ],
+  [
+    /(?<![\p{L}\d])(?:t[aẩ]y\s{1,2}tr[aắ]ng\s{1,2}r[aă]ng|teeth\s{1,2}whitening)(?![\p{L}\d])/iu,
+    'Teeth whitening',
+  ],
+  [
+    /(?<![\p{L}\d])(?:nha\s{1,2}khoa\s{1,2}t[oổ]ng\s{1,2}qu[aá]t|tr[aá]m\s{1,2}r[aă]ng|nh[oổ]\s{1,2}r[aă]ng(?:\s{1,2}kh[oô]n)?|c[aạ]o\s{1,2}v[oô]i|l[aấ]y\s{1,2}cao\s{1,2}r[aă]ng|[đd]i[eề]u\s{1,2}tr[iị]\s{1,2}t[uủ]y|general\s{1,2}dentistry)(?![\p{L}\d])/iu,
+    'General dentistry',
+  ],
+  [
+    /(?<![\p{L}\d])(?:nha\s{1,2}khoa\s{1,2}tr[eẻ]\s{1,2}em|r[aă]ng\s{1,2}tr[eẻ]\s{1,2}em|pediatric\s{1,2}dentistry)(?![\p{L}\d])/iu,
+    'Pediatric dentistry',
+  ],
+];
+
+const DENTAL_EQUIPMENT_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:ct\s{1,2}cone\s{1,2}beam|cone\s{1,2}beam|x[\s-]{0,1}quang\s{1,2}3d|cbct)(?![\p{L}\d])/iu,
+    'CT Cone Beam 3D',
+  ],
+  [
+    /(?<![\p{L}\d])(?:itero|scan\s{1,2}d[aấ]u\s{1,2}r[aă]ng\s{1,2}3d|3d\s{1,2}scanner)(?![\p{L}\d])/iu,
+    'iTero / 3D Scanner',
+  ],
+  [/(?<![\p{L}\d])cad[\s/]{1,2}cam(?![\p{L}\d])/iu, 'CAD/CAM'],
+];
+
+const DENTAL_AMENITY_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:tr[aả]\s{1,2}g[oó]p(?:\s{1,2}0%)?|0%\s{1,2}installment)(?![\p{L}\d])/iu,
+    'Installment plan',
+  ],
+  [
+    /(?<![\p{L}\d])(?:[đd][aặ]t\s{1,2}l[iị]ch(?:\s{1,2}h[eẹ]n)?|appointment)(?![\p{L}\d])/iu,
+    'Appointment booking',
+  ],
+  PLACE_SHARED_AMENITY_RULES.parking,
+];
+
+function extractDentalClinicCustomFields(title: string, description: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+  const facilityType = findFirstPlaceRule(title, description, DENTAL_FACILITY_TYPE_RULES);
+  if (facilityType) fields.facility_type = facilityType;
+
+  const dentalServices = extractOrderedPlaceTags(title, description, DENTAL_SERVICE_RULES);
+  if (dentalServices) fields.dental_services = dentalServices;
+
+  const equipment = extractOrderedPlaceTags(title, description, DENTAL_EQUIPMENT_RULES);
+  if (equipment) fields.equipment = equipment;
+
+  const amenities = extractOrderedPlaceTags(title, description, DENTAL_AMENITY_RULES);
+  if (amenities) fields.amenities = amenities;
+
+  return fields;
+}
+
+// Wave E5: Gyms & Fitness
+const GYM_FACILITY_TYPE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:boxing|kickfit|muay\s{1,2}thai|mma|martial\s{1,2}arts)(?![\p{L}\d])/iu,
+    'boxing_martial_arts',
+  ],
+  [
+    /(?<![\p{L}\d])(?:crossfit|functional\s{1,2}training|hyrox)(?![\p{L}\d])/iu,
+    'crossfit_functional',
+  ],
+  [
+    /(?<![\p{L}\d])(?:ph[oò]ng\s{1,2}(?:t[aậ]p\s{1,2})?(?:gym|th[eể]\s{1,2}h[iì]nh|fitness)|trung\s{1,2}t[aâ]m\s{1,2}(?:th[eể]\s{1,2}h[iì]nh|fitness|gym)|fitness\s{1,2}(?:center|centre|club)|citi\s{0,2}gym|gym|th[eể]\s{1,2}h[iì]nh|fitness)(?![\p{L}\d])/iu,
+    'fitness_club',
+  ],
+  [
+    /(?<![\p{L}\d])(?:(?:studio|ph[oò]ng\s{1,2}t[aậ]p)\s{1,2}(?:yoga|pilates)|yoga\s{1,2}(?:&|v[aà])\s{1,2}pilates|pilates)(?![\p{L}\d])/iu,
+    'yoga_pilates',
+  ],
+];
+
+const GYM_PROGRAM_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:gym|t[aậ]p\s{1,2}t[aạ]|th[eể]\s{1,2}h[iì]nh|strength\s{1,2}training|bodybuilding)(?![\p{L}\d])/iu,
+    'Gym / Strength',
+  ],
+  [/(?<![\p{L}\d])yoga(?![\p{L}\d])/iu, 'Yoga'],
+  [/(?<![\p{L}\d])pilates(?![\p{L}\d])/iu, 'Pilates'],
+  [
+    /(?<![\p{L}\d])(?:group\s{1,2}x|group\s{1,2}class(?:es)?|zumba|aerobic|cycling|l[oớ]p\s{1,2}nh[oó]m)(?![\p{L}\d])/iu,
+    'Group classes',
+  ],
+  [
+    /(?<![\p{L}\d])(?:personal\s{1,2}train(?:er|ing)|hu[aấ]n\s{1,2}luy[eệ]n\s{1,2}vi[eê]n(?:\s{1,2}c[aá]\s{1,2}nh[aâ]n)?|hlv\s{1,2}c[aá]\s{1,2}nh[aâ]n|pt\s{0,2}(?:1[:/-]1|k[eè]m\s{1,2}ri[eê]ng|c[aá]\s{1,2}nh[aâ]n)|(?:c[oó]|t[aậ]p|g[oó]i|thu[eê])\s{1,2}pt|k[eè]m\s{1,2}1[:/-]1)(?![\p{L}\d])/iu,
+    'Personal training (PT)',
+  ],
+  [/(?<![\p{L}\d])(?:boxing|kickfit|muay\s{1,2}thai)(?![\p{L}\d])/iu, 'Boxing / Kickfit'],
+];
+
+const GYM_24_7_NEGATED_RE =
+  /(?<![\p{L}\d])(?:kh[oô]ng(?:\s{1,2}(?:m[oở](?:\s{1,2}c[uử]a)?|ho[aạ]t\s{1,2}[đd][oộ]ng))?|not)\s{1,2}(?:24\s{0,1}\/\s{0,1}7|24\s{0,2}h(?:ours?)?|24\s{1,2}gi[oờ])(?![\p{L}\d])/iu;
+const GYM_24_7_POSITIVE_RE =
+  /(?<![\p{L}\d])(?:24\s{0,1}\/\s{0,1}7|24\s{0,2}h(?:ours?)?|24\s{1,2}gi[oờ])(?![\p{L}\d])/iu;
+
+const GYM_FACILITY_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  PLACE_SHARED_AMENITY_RULES.pool,
+  PLACE_SHARED_AMENITY_RULES.sauna,
+  [
+    /(?<![\p{L}\d])(?:t[uủ]\s{1,2}[đd][oồ]|ph[oò]ng\s{1,2}(?:t[aắ]m|thay\s{1,2}[đd][oồ])|locker|shower)(?![\p{L}\d])/iu,
+    'Locker & Shower',
+  ],
+  PLACE_SHARED_AMENITY_RULES.parking,
+  [/(?<![\p{L}\d])inbody(?![\p{L}\d])/iu, 'InBody scan'],
+];
+
+function extractGymFitnessCustomFields(title: string, description: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+  const facilityType = findFirstPlaceRule(title, description, GYM_FACILITY_TYPE_RULES);
+  if (facilityType) fields.facility_type = facilityType;
+
+  const programs = extractOrderedPlaceTags(title, description, GYM_PROGRAM_RULES);
+  if (programs) fields.training_programs = programs;
+
+  const is247 = extractPlaceFlag(title, description, GYM_24_7_NEGATED_RE, GYM_24_7_POSITIVE_RE);
+  if (is247 !== undefined) fields.is_24_7 = is247;
+
+  const facilities = extractOrderedPlaceTags(title, description, GYM_FACILITY_RULES);
+  if (facilities) fields.facilities = facilities;
+
+  return fields;
+}
+
+// Wave E5: Spas & Aesthetics
+// Never fabricate Ministry of Health licenses, FDA device approvals, or medical staffing.
+const SPA_FACILITY_TYPE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:b[eệ]nh\s{1,2}vi[eệ]n\s{1,2}th[aẩ]m\s{1,2}m[yỹ]|aesthetic\s{1,2}hospital)(?![\p{L}\d])/iu,
+    'aesthetic_hospital',
+  ],
+  [
+    /(?<![\p{L}\d])(?:ph[oò]ng\s{1,2}kh[aá]m\s{1,2}da\s{1,2}li[eễ]u|da\s{1,2}li[eễ]u\s{1,2}th[aẩ]m\s{1,2}m[yỹ]|(?:dermatology|skincare)\s{1,2}clinic)(?![\p{L}\d])/iu,
+    'dermatology_clinic',
+  ],
+  [
+    /(?<![\p{L}\d])(?:th[aẩ]m\s{1,2}m[yỹ]\s{1,2}vi[eệ]n|vi[eệ]n\s{1,2}th[aẩ]m\s{1,2}m[yỹ]|trung\s{1,2}t[aâ]m\s{1,2}th[aẩ]m\s{1,2}m[yỹ]|tmv|aesthetic\s{1,2}center)(?![\p{L}\d])/iu,
+    'aesthetic_center',
+  ],
+  [
+    /(?<![\p{L}\d])(?:(?:day\s{1,2})?spa|d[uư][oỡ]ng\s{1,2}sinh|facial\s{1,2}salon)(?![\p{L}\d])/iu,
+    'day_spa',
+  ],
+];
+
+const SPA_TREATMENT_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:tr[iị]\s{1,2}m[uụ]n|ch[aă]m\s{1,2}s[oó]c\s{1,2}da|l[aấ]y\s{1,2}nh[aâ]n\s{1,2}m[uụ]n|skincare|facial)(?![\p{L}\d])/iu,
+    'Acne & Skincare',
+  ],
+  [
+    /(?<![\p{L}\d])(?:laser|tr[eẻ]\s{1,2}h[oó]a\s{1,2}da|hifu|thermage|ultherapy|pico)(?![\p{L}\d])/iu,
+    'Laser & Rejuvenation',
+  ],
+  [
+    /(?<![\p{L}\d])(?:tri[eệ]t\s{1,2}l[oô]ng|hair\s{1,2}removal|diode\s{1,2}laser)(?![\p{L}\d])/iu,
+    'Hair removal',
+  ],
+  [
+    /(?<![\p{L}\d])(?:massage|m[aá]t\s{1,2}xa|tinh\s{1,2}d[aầ]u|g[oộ]i\s{1,2}[đd][aầ]u\s{1,2}d[uư][oỡ]ng\s{1,2}sinh|b[aấ]m\s{1,2}huy[eệ]t)(?![\p{L}\d])/iu,
+    'Massage & Relaxation',
+  ],
+  [
+    /(?<![\p{L}\d])(?:t[aắ]m\s{1,2}tr[aắ]ng|[uủ]\s{1,2}tr[aắ]ng|peel\s{1,2}da|chemical\s{1,2}peel)(?![\p{L}\d])/iu,
+    'Whitening & Peel',
+  ],
+  [
+    /(?<![\p{L}\d])(?:filler|botox|ti[eê]m\s{1,2}meso|mesotherapy)(?![\p{L}\d])/iu,
+    'Injectable / Filler / Botox',
+  ],
+];
+
+const SPA_AMENITY_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  PLACE_SHARED_AMENITY_RULES.privateRoom,
+  PLACE_SHARED_AMENITY_RULES.sauna,
+  PLACE_SHARED_AMENITY_RULES.parking,
+];
+
+function extractSpaAestheticCustomFields(title: string, description: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+  const facilityType = findFirstPlaceRule(title, description, SPA_FACILITY_TYPE_RULES);
+  if (facilityType) fields.facility_type = facilityType;
+
+  const treatments = extractOrderedPlaceTags(title, description, SPA_TREATMENT_RULES);
+  if (treatments) fields.treatments = treatments;
+
+  const amenities = extractOrderedPlaceTags(title, description, SPA_AMENITY_RULES);
+  if (amenities) fields.amenities = amenities;
+
+  return fields;
+}
+
+// Wave E5: English Centers
+// Never fabricate MOET licenses, exam-board partnerships, or guaranteed score outcomes.
+const ENGLISH_EXAM_TRACK_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])ielts(?![\p{L}\d])/iu, 'IELTS'],
+  [/(?<![\p{L}\d])toeic(?![\p{L}\d])/iu, 'TOEIC'],
+  [/(?<![\p{L}\d])toefl(?![\p{L}\d])/iu, 'TOEFL'],
+  [/(?<![\p{L}\d])(?:cambridge|starters|movers|flyers)(?![\p{L}\d])/iu, 'Cambridge'],
+  [/(?<![\p{L}\d])(?:YLE|KET|PET|FCE)(?![\p{L}\d])/u, 'Cambridge'],
+  [
+    /(?<![\p{L}\d])(?:SAT(?=\s{0,2}(?:\d|[+,/]|prep|exam|luy[eệ]n|kh[oó]a))|(?:luy[eệ]n\s{1,2}thi|kh[oó]a(?:\s{1,2}h[oọ]c)?)\s{1,2}SAT)(?![\p{L}\d])/u,
+    'SAT',
+  ],
+  [
+    /(?<![\p{L}\d])(?:giao\s{1,2}ti[eế]p|ph[aả]n\s{1,2}x[aạ]|english\s{1,2}communication|spoken\s{1,2}english)(?![\p{L}\d])/iu,
+    'Communication',
+  ],
+  [
+    /(?<![\p{L}\d])(?:ti[eế]ng\s{1,2}anh\s{1,2}(?:tr[eẻ]\s{1,2}em|thi[eế]u\s{1,2}nhi|thi[eế]u\s{1,2}ni[eê]n|m[aầ]m\s{1,2}non)|anh\s{1,2}ng[uữ]\s{1,2}(?:tr[eẻ]\s{1,2}em|thi[eế]u\s{1,2}nhi)|english\s{1,2}for\s{1,2}(?:kids|teens|children)|kids\s{1,2}english|junior)(?![\p{L}\d])/iu,
+    'Kids & Teens',
+  ],
+  [
+    /(?<![\p{L}\d])(?:ti[eế]ng\s{1,2}anh\s{1,2}(?:doanh\s{1,2}nghi[eệ]p|th[uư][oơ]ng\s{1,2}m[aạ]i|c[oô]ng\s{1,2}s[oở]|ng[uư][oờ]i\s{1,2}[đd]i\s{1,2}l[aà]m)|business\s{1,2}english)(?![\p{L}\d])/iu,
+    'Business English',
+  ],
+];
+
+const ENGLISH_DELIVERY_MODE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:h[oọ]c\s{1,2}tr[uự]c\s{1,2}ti[eế]p|tr[uự]c\s{1,2}ti[eế]p\s{1,2}t[aạ]i\s{1,2}(?:c[oơ]\s{1,2}s[oở]|trung\s{1,2}t[aâ]m|l[oớ]p)|offline|in[\s-]{1,2}person)(?![\p{L}\d])/iu,
+    'In-person',
+  ],
+  [
+    /(?<!(?:[đd][aặ]t\s{1,2}l[iị]ch|t[uư]\s{1,2}v[aấ]n|[đd][aă]ng\s{1,2}k[yý]|thi\s{1,2}th[uử]|test|book)\s{1,2})(?<![\p{L}\d])(?:(?:h[oọ]c|l[oớ]p)\s{1,2}online|tr[uự]c\s{1,2}tuy[eế]n|online(?:\s{1,2}(?:class(?:es)?|course(?:s)?|learning))?)(?![\p{L}\d])/iu,
+    'Online',
+  ],
+  [
+    /(?<![\p{L}\d])(?:1\s{1,2}k[eè]m\s{1,2}1|1[\s-]{0,1}on[\s-]{0,1}1|one[\s-]{0,1}on[\s-]{0,1}one|h[oọ]c\s{1,2}1[:/-]1)(?![\p{L}\d])/iu,
+    '1-on-1',
+  ],
+];
+
+const ENGLISH_NATIVE_NEGATED_RE =
+  /(?<![\p{L}\d])(?:kh[oô]ng(?:\s{1,2}c[oó])?|ch[uư]a\s{1,2}c[oó]|no|without)\s{1,2}(?:gi[aá]o\s{1,2}vi[eê]n\s{1,2}b[aả]n\s{1,2}ng[uữ]|gi[aả]ng\s{1,2}vi[eê]n\s{1,2}b[aả]n\s{1,2}ng[uữ]|ng[uư][oờ]i\s{1,2}b[aả]n\s{1,2}x[uứ]|native\s{1,2}(?:teachers?|speakers?|instructors?))(?![\p{L}\d])/iu;
+const ENGLISH_NATIVE_POSITIVE_RE =
+  /(?<![\p{L}\d])(?:gi[aá]o\s{1,2}vi[eê]n\s{1,2}b[aả]n\s{1,2}ng[uữ]|gi[aả]ng\s{1,2}vi[eê]n\s{1,2}b[aả]n\s{1,2}ng[uữ]|ng[uư][oờ]i\s{1,2}b[aả]n\s{1,2}x[uứ]|100%\s{1,2}b[aả]n\s{1,2}ng[uữ]|native\s{1,2}(?:english\s{1,2})?(?:teachers?|speakers?|instructors?))(?![\p{L}\d])/iu;
+const ENGLISH_IELTS_TARGET_RE =
+  /(?<![\p{L}\d])(?:(?:m[uụ]c\s{1,2}ti[eê]u|[đd][aầ]u\s{1,2}ra|luy[eệ]n\s{1,2}thi|target|band)\s{1,2}ielts\s{0,2}(\d(?:[.,][05])?\+?)|ielts\s{0,2}(\d(?:[.,][05])?\+))(?![\p{L}\d])/iu;
+const ENGLISH_TOEIC_TARGET_RE =
+  /(?<![\p{L}\d])(?:(?:m[uụ]c\s{1,2}ti[eê]u|[đd][aầ]u\s{1,2}ra|luy[eệ]n\s{1,2}thi|target)\s{1,2}toeic\s{0,2}(\d{3}\+?)|toeic\s{0,2}(\d{3}\+))(?![\p{L}\d])/iu;
+
+function extractEnglishTargetScore(text: string): string | undefined {
+  if (!text) return undefined;
+  const ieltsMatch = text.match(ENGLISH_IELTS_TARGET_RE);
+  const rawIelts = ieltsMatch?.[1] ?? ieltsMatch?.[2];
+  if (rawIelts) {
+    const hasPlus = rawIelts.endsWith('+');
+    const numeric = Number.parseFloat(rawIelts.replace('+', '').replace(',', '.'));
+    if (
+      Number.isFinite(numeric) &&
+      numeric >= 4 &&
+      numeric <= 9 &&
+      Math.abs(numeric * 2 - Math.round(numeric * 2)) < 1e-9
+    ) {
+      return `IELTS ${numeric.toFixed(1)}${hasPlus ? '+' : ''}`;
+    }
+  }
+  const toeicMatch = text.match(ENGLISH_TOEIC_TARGET_RE);
+  const rawToeic = toeicMatch?.[1] ?? toeicMatch?.[2];
+  if (rawToeic) {
+    const hasPlus = rawToeic.endsWith('+');
+    const numeric = Number.parseInt(rawToeic.replace('+', ''), 10);
+    if (Number.isInteger(numeric) && numeric >= 300 && numeric <= 990) {
+      return `TOEIC ${numeric}${hasPlus ? '+' : ''}`;
+    }
+  }
+  return undefined;
+}
+
+function extractEnglishCenterCustomFields(title: string, description: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+  const examTracks = extractOrderedPlaceTags(title, description, ENGLISH_EXAM_TRACK_RULES);
+  if (examTracks) fields.exam_tracks = examTracks;
+
+  const deliveryModes = extractOrderedPlaceTags(title, description, ENGLISH_DELIVERY_MODE_RULES);
+  if (deliveryModes) fields.delivery_modes = deliveryModes;
+
+  const hasNative = extractPlaceFlag(
+    title,
+    description,
+    ENGLISH_NATIVE_NEGATED_RE,
+    ENGLISH_NATIVE_POSITIVE_RE
+  );
+  if (hasNative !== undefined) fields.has_native_teachers = hasNative;
+
+  const targetScore = extractEnglishTargetScore(title) ?? extractEnglishTargetScore(description);
+  if (targetScore) fields.target_score = targetScore;
+
+  return fields;
+}
+
+const PLACE_CUSTOM_FIELD_EXTRACTORS: Readonly<
+  Record<string, (title: string, description: string) => ServiceCustomFields>
+> = {
+  restaurants: extractRestaurantCustomFields,
+  cafes: extractCafeCustomFields,
+  hotels: extractHotelCustomFields,
+  homestays: extractHomestayCustomFields,
+  'dental-clinics': extractDentalClinicCustomFields,
+  'gyms-fitness': extractGymFitnessCustomFields,
+  'spas-aesthetics': extractSpaAestheticCustomFields,
+  'english-centers': extractEnglishCenterCustomFields,
+};
+
+/**
+ * Extracts deterministic, ReDoS-safe title/description `custom_fields` for Wave E4
+ * (`restaurants`, `cafes`, `hotels`, `homestays`) and Wave E5 (`dental-clinics`,
+ * `gyms-fitness`, `spas-aesthetics`, `english-centers`) local place categories.
+ *
+ * Intentionally excludes `real-estate-projects` (`extractRealEstateAndOrgCustomFields`)
+ * and `bank-branches` (handled separately). Never fabricates regulatory licenses,
+ * safety certifications, or unstated compliance booleans.
+ */
+export function extractPlaceCustomFields(
+  categorySlug: string,
+  title: string,
+  description?: string
+): Record<string, string | number | boolean> {
+  if (typeof title !== 'string' || typeof categorySlug !== 'string') return {};
+  const extractor = Object.hasOwn(PLACE_CUSTOM_FIELD_EXTRACTORS, categorySlug)
+    ? PLACE_CUSTOM_FIELD_EXTRACTORS[categorySlug]
+    : undefined;
+  if (!extractor) return {};
+  const normalizedTitle = preparePlaceText(title, MAX_PLACE_EXTRACTION_TITLE_LEN);
+  const normalizedDesc = preparePlaceText(description, MAX_PLACE_EXTRACTION_DESC_LEN);
+  if (!normalizedTitle && !normalizedDesc) return {};
+  return extractor(normalizedTitle, normalizedDesc);
 }
 
 export class ProductNormalizer {
@@ -8936,6 +9806,9 @@ export class ProductNormalizer {
       safeRaw.metadata && typeof safeRaw.metadata === 'object' && !Array.isArray(safeRaw.metadata)
         ? safeRaw.metadata
         : undefined;
+    const isWaveE4OrE5Place =
+      WAVE_E4_PLACE_CATEGORY_SLUGS.has(categorySlug) ||
+      WAVE_E5_PLACE_CATEGORY_SLUGS.has(categorySlug);
     const extractedWaveE1CustomFields = isWaveE1
       ? extractWaveE1CustomFields(categorySlug, title, screenSize)
       : undefined;
@@ -8952,6 +9825,9 @@ export class ProductNormalizer {
       categorySlug === 'real-estate-projects' || isOrganization
         ? extractRealEstateAndOrgCustomFields(categorySlug, title)
         : undefined;
+    const extractedPlaceCustomFields = isWaveE4OrE5Place
+      ? extractPlaceCustomFields(categorySlug, title, sanitizedDescription)
+      : undefined;
     const extractedTitleCustomFields =
       extractedWaveE1CustomFields ??
       (extractedServiceCustomFields && Object.keys(extractedServiceCustomFields).length > 0
@@ -8966,6 +9842,9 @@ export class ProductNormalizer {
       (extractedRealEstateAndOrgCustomFields &&
       Object.keys(extractedRealEstateAndOrgCustomFields).length > 0
         ? extractedRealEstateAndOrgCustomFields
+        : undefined) ??
+      (extractedPlaceCustomFields && Object.keys(extractedPlaceCustomFields).length > 0
+        ? extractedPlaceCustomFields
         : undefined);
     // Deterministic per-category facts the crawler extracted travel in
     // `metadata.custom_fields`; they are stored with the specs so a new master gets
