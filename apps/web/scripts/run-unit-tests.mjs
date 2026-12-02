@@ -1,0 +1,108 @@
+#!/usr/bin/env node
+// Runs every unit test of apps/web: each `src/**/__tests__/*.test.ts(x)` file in
+// its own `tsx` process (DOS/Rate#2218). The list used to be hand-written in the
+// `test` script of package.json, so every PR that added a test edited the same
+// line and conflicted with the others.
+//
+//   pnpm --filter @repo/web test              run every test
+//   pnpm --filter @repo/web test -- seo plural   only files whose path contains a word
+//   pnpm --filter @repo/web test -- --list    print the discovered files and stop
+//
+// e2e specs live in `e2e/` (Playwright) and are never picked up here.
+import { spawnSync } from 'node:child_process';
+import { readdirSync } from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const webRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+const srcRoot = join(webRoot, 'src');
+const TEST_FILE_RE = /\.test\.tsx?$/;
+const out = (text) => process.stdout.write(`${text}\n`);
+
+/** `src/**\/__tests__/*.test.ts(x)` under apps/web, as sorted posix paths. */
+export function discoverUnitTests(root = srcRoot) {
+  const found = [];
+  const walk = (dir, inTests) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === 'node_modules') continue;
+        walk(full, inTests || entry.name === '__tests__');
+      } else if (inTests && TEST_FILE_RE.test(entry.name)) {
+        found.push(relative(webRoot, full).split(sep).join('/'));
+      }
+    }
+  };
+  walk(root, false);
+  return found.sort();
+}
+
+/**
+ * Runs pnpm in apps/web with inherited stdio. `pnpm test` exposes the pnpm
+ * entry file as npm_execpath, which runs under the current node; otherwise the
+ * `pnpm` on PATH is used, through `sh` when it is a shim without a shebang
+ * (ENOEXEC when spawned directly).
+ */
+function runPnpm(args) {
+  const options = { cwd: webRoot, stdio: 'inherit' };
+  const entry = process.env.npm_execpath;
+  if (entry && /pnpm/i.test(entry) && /\.[cm]?js$/.test(entry)) {
+    return spawnSync(process.execPath, [entry, ...args], options);
+  }
+  const direct = spawnSync('pnpm', args, options);
+  if (direct.error?.code !== 'ENOEXEC') return direct;
+  const quoted = args.map((a) => `'${a.replaceAll("'", "'\\''")}'`).join(' ');
+  return spawnSync('sh', ['-c', `pnpm ${quoted}`], options);
+}
+
+function main(argv) {
+  const list = argv.includes('--list');
+  const filters = argv.filter((a) => !a.startsWith('--'));
+  const all = discoverUnitTests();
+  if (all.length === 0) {
+    console.error('No unit tests found under src/**/__tests__.');
+    return 1;
+  }
+  const files =
+    filters.length > 0
+      ? all.filter((f) => filters.some((word) => f.includes(word)))
+      : all;
+  if (list) {
+    out(files.join('\n'));
+    return 0;
+  }
+  if (files.length === 0) {
+    console.error(`No unit test matches: ${filters.join(', ')}`);
+    return 1;
+  }
+
+  const failed = [];
+  for (const [index, file] of files.entries()) {
+    out(`\n[${index + 1}/${files.length}] ${file}`);
+    // tsx lives in @repo/crawlers; its cwd is apps/importer, hence ../web.
+    const result = runPnpm([
+      '--filter',
+      '@repo/crawlers',
+      'exec',
+      'tsx',
+      '--tsconfig',
+      '../web/tsconfig.test.json',
+      `../web/${file}`,
+    ]);
+    if (result.error)
+      console.error(`could not start pnpm: ${result.error.message}`);
+    if (result.status !== 0) failed.push(file);
+  }
+
+  if (failed.length > 0) {
+    console.error(`\n${failed.length} of ${files.length} unit tests failed:`);
+    for (const file of failed) console.error(`  ${file}`);
+    return 1;
+  }
+  out(`\nAll ${files.length} unit tests passed.`);
+  return 0;
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  process.exit(main(process.argv.slice(2)));
+}

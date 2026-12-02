@@ -14,6 +14,7 @@ import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
 import {
   formatListingPrice,
   formatNumber,
@@ -25,6 +26,13 @@ import {
   normalizeCompareFiveStarRating,
   resolveCompareExpertRating10,
 } from '@/lib/rate-domain';
+import {
+  hasReverseRelatedTabParam,
+  parseReverseRelatedTabParam,
+  syncReverseRelatedTabHistory,
+} from '@/lib/reverse-related-url';
+
+const EMPTY_EXCLUDE_RELATION_TYPES: readonly RelationTypeCode[] = [];
 
 function averagePositive(values: readonly (number | null)[]): number | null {
   let sum = 0;
@@ -294,7 +302,7 @@ export default function ReverseRelatedItemsSection({
   reverseStats,
   entityName,
   locale,
-  excludeListRelationTypes = [],
+  excludeListRelationTypes = EMPTY_EXCLUDE_RELATION_TYPES,
   mode = 'default',
 }: ReverseRelatedItemsSectionProps) {
   const t = useTranslations('productDetail');
@@ -351,14 +359,9 @@ export default function ReverseRelatedItemsSection({
         : 'Interest rate: {rate}'
   );
 
-  useEffect(() => {
-    setActiveCategoryByRelation({});
-  }, [entityName, reverse]);
-
   const validReverse = Array.isArray(reverse) ? reverse : [];
   const validStats = Array.isArray(reverseStats) ? reverseStats : [];
   const hasPositiveStats = validStats.some((s) => s.item_count > 0);
-  if (validReverse.length === 0 && !hasPositiveStats) return null;
 
   const grouped = new Map<RelationTypeCode, ReverseItemRelation[]>();
   for (const rel of validReverse) {
@@ -366,6 +369,63 @@ export default function ReverseRelatedItemsSection({
     if (list) list.push(rel);
     else grouped.set(rel.relation_type, [rel]);
   }
+
+  const excludedSet = new Set<RelationTypeCode>(excludeListRelationTypes);
+  const visibleGroups = Array.from(grouped.entries()).filter(
+    ([relationType]) => !excludedSet.has(relationType)
+  );
+
+  // Sync ?tab=<category> after mount so SSR HTML stays on default 'all' (ISR-safe, zero hydration mismatch).
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      (validReverse.length === 0 && !hasPositiveStats)
+    ) {
+      setActiveCategoryByRelation({});
+      return;
+    }
+
+    const groupsWithTabs: Array<{
+      relationType: RelationTypeCode;
+      tabs: ReverseCategoryTab[];
+    }> = [];
+    for (const [relationType, items] of visibleGroups) {
+      const tabs = extractReverseGroupCategoryTabs(items);
+      if (tabs.length >= 2) {
+        groupsWithTabs.push({ relationType, tabs });
+      }
+    }
+
+    const availableSlugs = groupsWithTabs.flatMap((group) =>
+      group.tabs.map((tab) => tab.categorySlug)
+    );
+    const parsedTab = parseReverseRelatedTabParam(
+      window.location.search,
+      availableSlugs
+    );
+
+    if (parsedTab) {
+      const nextState: Partial<Record<RelationTypeCode, string | null>> = {};
+      for (const { relationType, tabs } of groupsWithTabs) {
+        if (tabs.some((tab) => tab.categorySlug === parsedTab)) {
+          nextState[relationType] = parsedTab;
+        }
+      }
+      setActiveCategoryByRelation(nextState);
+    } else {
+      setActiveCategoryByRelation({});
+    }
+
+    if (
+      (groupsWithTabs.length > 0 || mode === 'bank') &&
+      (hasReverseRelatedTabParam(window.location.search) || parsedTab !== null)
+    ) {
+      syncReverseRelatedTabHistory(window.location, window.history, parsedTab);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entityName, reverse, reverseStats, excludeListRelationTypes, mode]);
+
+  if (validReverse.length === 0 && !hasPositiveStats) return null;
 
   // Deduplicate portfolio-wide KPIs by unique source item ID across all
   // relation types so an organization holding multiple roles on the same
@@ -378,11 +438,6 @@ export default function ReverseRelatedItemsSection({
     }
   }
   const uniqueItems = Array.from(uniqueItemsById.values());
-
-  const excludedSet = new Set<RelationTypeCode>(excludeListRelationTypes);
-  const visibleGroups = Array.from(grouped.entries()).filter(
-    ([relationType]) => !excludedSet.has(relationType)
-  );
 
   const singleRoleStat =
     validStats.length === 1 && (grouped.size === 1 || validReverse.length === 0)
@@ -444,316 +499,273 @@ export default function ReverseRelatedItemsSection({
       ...prev,
       [relationType]: categorySlug,
     }));
+    if (typeof window !== 'undefined') {
+      syncReverseRelatedTabHistory(
+        window.location,
+        window.history,
+        categorySlug
+      );
+    }
   };
 
   return (
     <section
       id="related-portfolio-section"
-      className="rate-card mb-4 p-4"
+      className="mb-[24px] py-[0px]!"
       data-testid="reverse-related-items-section"
       aria-labelledby="related-portfolio-heading"
     >
-      <div className="d-flex flex-column flex-md-row justify-content-between align-items-md-center mb-3 gap-2">
-        <div>
-          <span className="rate-eyebrow mb-1 d-inline-block">
-            {t('relatedTrackRecordEyebrow')}
-          </span>
-          <h2 id="related-portfolio-heading" className="h4 fw-bold mb-0">
-            {headingText}
-          </h2>
-        </div>
-      </div>
-
-      {/* Track Record KPI strip */}
-      <div className={visibleGroups.length > 0 ? 'row g-3 mb-4' : 'row g-3'}>
-        <div className="col-6 col-md-3">
-          <div
-            className="h-100 rounded-3 p-3"
-            style={{
-              background: 'var(--rate-surface-muted, rgba(148,163,184,0.08))',
-              border: '1px solid var(--rate-glass-border)',
-            }}
-          >
-            <div
-              className="d-flex align-items-center gap-1 mb-1"
-              style={{ fontSize: '0.78rem', color: 'var(--rate-fg-secondary)' }}
-            >
-              <BsBuildings aria-hidden="true" />
-              <span>{countLabelText}</span>
-            </div>
-            <div className="fs-4 fw-bold">
-              {formatNumber(totalLinkedItems, locale)}
-            </div>
-          </div>
-        </div>
-
-        <div className="col-6 col-md-3">
-          <div
-            className="h-100 rounded-3 p-3"
-            style={{
-              background: 'var(--rate-surface-muted, rgba(148,163,184,0.08))',
-              border: '1px solid var(--rate-glass-border)',
-            }}
-          >
-            <div
-              className="mb-1"
-              style={{ fontSize: '0.78rem', color: 'var(--rate-fg-secondary)' }}
-            >
-              {t('relatedKpiAvgExpertLabel')}
-            </div>
-            {avgExpertScore10 != null ? (
-              <ExpertStarRating score10={avgExpertScore10} size="sm" />
-            ) : (
-              <span
-                className="fw-semibold"
-                style={{ color: 'var(--rate-fg-secondary)' }}
-              >
-                -
+      <Card>
+        <CardContent className="p-[20px] sm:p-[24px]">
+          <div className="mb-[16px] flex flex-col justify-between gap-[8px] md:flex-row md:items-center">
+            <div>
+              <span className="rate-eyebrow mb-[6px]">
+                {t('relatedTrackRecordEyebrow')}
               </span>
-            )}
-          </div>
-        </div>
-
-        <div className="col-6 col-md-3">
-          <div
-            className="h-100 rounded-3 p-3"
-            style={{
-              background: 'var(--rate-surface-muted, rgba(148,163,184,0.08))',
-              border: '1px solid var(--rate-glass-border)',
-            }}
-          >
-            <div
-              className="mb-1"
-              style={{ fontSize: '0.78rem', color: 'var(--rate-fg-secondary)' }}
-            >
-              {t('relatedKpiAvgUserLabel')}
-            </div>
-            {avgUserStars > 0 ? (
-              <StarRating value={avgUserStars} size="sm" />
-            ) : (
-              <span
-                className="fw-semibold"
-                style={{ color: 'var(--rate-fg-secondary)' }}
+              <h2
+                id="related-portfolio-heading"
+                className="mb-[0px]! text-[1.25rem]! leading-[1.3]! font-bold! text-fg-primary!"
               >
-                -
-              </span>
-            )}
+                {headingText}
+              </h2>
+            </div>
           </div>
-        </div>
 
-        <div className="col-6 col-md-3">
+          {/* Track Record KPI strip */}
           <div
-            className="h-100 rounded-3 p-3"
-            style={{
-              background: 'var(--rate-surface-muted, rgba(148,163,184,0.08))',
-              border: '1px solid var(--rate-glass-border)',
-            }}
+            className={
+              visibleGroups.length > 0
+                ? 'mb-[20px] grid grid-cols-2 gap-[12px] md:grid-cols-4'
+                : 'grid grid-cols-2 gap-[12px] md:grid-cols-4'
+            }
           >
-            <div
-              className="d-flex align-items-center gap-1 mb-1"
-              style={{ fontSize: '0.78rem', color: 'var(--rate-fg-secondary)' }}
-            >
-              <BsChatSquareText aria-hidden="true" />
-              <span>{t('relatedKpiReviewsLabel')}</span>
+            <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+              <div className="mb-[4px] flex items-center gap-[6px] text-[13px] text-fg-secondary">
+                <BsBuildings className="shrink-0" aria-hidden="true" />
+                <span>{countLabelText}</span>
+              </div>
+              <div className="rate-tabular text-[1.375rem] leading-[1.2] font-bold text-fg-primary">
+                {formatNumber(totalLinkedItems, locale)}
+              </div>
             </div>
-            <div className="fs-4 fw-bold">
-              {formatNumber(totalAuthenticReviews, locale)}
+
+            <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+              <div className="mb-[4px] text-[13px] text-fg-secondary">
+                {t('relatedKpiAvgExpertLabel')}
+              </div>
+              {avgExpertScore10 != null ? (
+                <ExpertStarRating score10={avgExpertScore10} size="sm" />
+              ) : (
+                <span className="font-semibold text-fg-secondary">-</span>
+              )}
+            </div>
+
+            <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+              <div className="mb-[4px] text-[13px] text-fg-secondary">
+                {t('relatedKpiAvgUserLabel')}
+              </div>
+              {avgUserStars > 0 ? (
+                <StarRating value={avgUserStars} size="sm" />
+              ) : (
+                <span className="font-semibold text-fg-secondary">-</span>
+              )}
+            </div>
+
+            <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+              <div className="mb-[4px] flex items-center gap-[6px] text-[13px] text-fg-secondary">
+                <BsChatSquareText className="shrink-0" aria-hidden="true" />
+                <span>{t('relatedKpiReviewsLabel')}</span>
+              </div>
+              <div className="rate-tabular text-[1.375rem] leading-[1.2] font-bold text-fg-primary">
+                {formatNumber(totalAuthenticReviews, locale)}
+              </div>
             </div>
           </div>
-        </div>
-      </div>
 
-      {/* Linked source items grouped by relation type */}
-      {visibleGroups.map(([relationType, items]) => {
-        const first = items[0]!;
-        const groupTitle = resolveReverseGroupLabel(
-          relationType,
-          first.reverse_label_vi,
-          first.reverse_label_en,
-          locale,
-          t
-        );
-        const categoryTabs = extractReverseGroupCategoryTabs(items);
-        const showCategoryTabs = categoryTabs.length >= 2;
-        const requestedTab = activeCategoryByRelation[relationType] ?? null;
-        const activeCategory =
-          showCategoryTabs &&
-          requestedTab &&
-          categoryTabs.some((tab) => tab.categorySlug === requestedTab)
-            ? requestedTab
-            : null;
-        const visibleItems = showCategoryTabs
-          ? filterReverseGroupItemsByCategory(items, activeCategory)
-          : items;
+          {/* Linked source items grouped by relation type */}
+          {visibleGroups.map(([relationType, items]) => {
+            const first = items[0]!;
+            const groupTitle = resolveReverseGroupLabel(
+              relationType,
+              first.reverse_label_vi,
+              first.reverse_label_en,
+              locale,
+              t
+            );
+            const categoryTabs = extractReverseGroupCategoryTabs(items);
+            const showCategoryTabs = categoryTabs.length >= 2;
+            const requestedTab = activeCategoryByRelation[relationType] ?? null;
+            const activeCategory =
+              showCategoryTabs &&
+              requestedTab &&
+              categoryTabs.some((tab) => tab.categorySlug === requestedTab)
+                ? requestedTab
+                : null;
+            const visibleItems = showCategoryTabs
+              ? filterReverseGroupItemsByCategory(items, activeCategory)
+              : items;
 
-        return (
-          <div key={relationType} className="mb-3 last:mb-0">
-            <h3
-              className="h6 fw-semibold mb-2"
-              style={{ color: 'var(--rate-fg-secondary)' }}
-            >
-              {groupTitle} ({formatNumber(items.length, locale)})
-            </h3>
+            return (
+              <div key={relationType} className="mb-[16px] last:mb-[0px]">
+                <h3 className="mb-[8px]! text-[15px]! leading-[1.4]! font-semibold! text-fg-secondary!">
+                  {groupTitle} ({formatNumber(items.length, locale)})
+                </h3>
 
-            {showCategoryTabs && (
-              <div
-                role="group"
-                aria-label={groupTitle}
-                className="d-flex flex-wrap gap-2 mb-3"
-                data-testid={`reverse-relation-tabs-${relationType}`}
-              >
-                <Button
-                  type="button"
-                  size="sm"
-                  aria-pressed={activeCategory === null}
-                  variant={activeCategory === null ? 'primary' : 'outline'}
-                  data-testid={`reverse-relation-tab-${relationType}-all`}
-                  onClick={() => selectCategory(relationType, null)}
-                >
-                  {allCategoriesLabel} ({formatNumber(items.length, locale)})
-                </Button>
-                {categoryTabs.map((tab) => {
-                  const selected = activeCategory === tab.categorySlug;
-                  const tabLabel = resolveReverseCategoryTabLabel(
-                    tab.categorySlug,
-                    tab.fallbackName,
-                    tNav
-                  );
-                  return (
+                {showCategoryTabs && (
+                  <div
+                    role="group"
+                    aria-label={groupTitle}
+                    className="mb-[14px] flex flex-wrap gap-[8px]"
+                    data-testid={`reverse-relation-tabs-${relationType}`}
+                  >
                     <Button
-                      key={tab.categorySlug}
                       type="button"
                       size="sm"
-                      aria-pressed={selected}
-                      variant={selected ? 'primary' : 'outline'}
-                      data-testid={`reverse-relation-tab-${relationType}-${tab.categorySlug}`}
-                      onClick={() =>
-                        selectCategory(
-                          relationType,
-                          selected ? null : tab.categorySlug
-                        )
-                      }
+                      wrap
+                      className="min-h-11 sm:min-h-9"
+                      aria-pressed={activeCategory === null}
+                      variant={activeCategory === null ? 'primary' : 'outline'}
+                      data-testid={`reverse-relation-tab-${relationType}-all`}
+                      onClick={() => selectCategory(relationType, null)}
                     >
-                      {tabLabel} ({formatNumber(tab.count, locale)})
-                    </Button>
-                  );
-                })}
-              </div>
-            )}
-
-            <div className="row g-3">
-              {visibleItems.map((rel) => {
-                const userStars = normalizeCompareFiveStarRating(
-                  rel.item.rating_score ?? rel.item.user_rating_weighted
-                );
-                const expertScore10 = resolveCompareExpertRating10({
-                  expert_rating: rel.item.expert_rating,
-                });
-                const roleScope = [rel.role_label, rel.phase_or_scope]
-                  .filter(Boolean)
-                  .join(' - ');
-                const priceInfo = formatReverseItemPriceLabel(
-                  rel.item,
-                  locale,
-                  { freeAnnualFee: annualFeeFreeLabel }
-                );
-                const itemCatSlug =
-                  typeof rel.item.category_slug === 'string'
-                    ? rel.item.category_slug.trim().toLowerCase()
-                    : '';
-                const categoryBadgeLabel =
-                  showCategoryTabs && itemCatSlug
-                    ? resolveReverseCategoryTabLabel(
-                        itemCatSlug,
-                        rel.item.category_name,
-                        tNav
+                      {allCategoriesLabel} ({formatNumber(items.length, locale)}
                       )
-                    : null;
-
-                return (
-                  <div key={rel.id} className="col-12 col-md-6">
-                    <IntentLink
-                      href={sourceHref(rel)}
-                      className="d-flex flex-column justify-content-between h-100 rounded-3 p-3 text-decoration-none"
-                      data-testid={`reverse-related-item-${rel.item.slug}`}
-                      style={{
-                        background:
-                          'var(--rate-surface-muted, rgba(148,163,184,0.06))',
-                        border: '1px solid var(--rate-glass-border)',
-                        color: 'var(--rate-fg-primary)',
-                      }}
-                    >
-                      <div>
-                        <div className="d-flex justify-content-between align-items-start gap-2 mb-1">
-                          <span className="fw-semibold">{rel.item.name}</span>
-                          <BsArrowUpRight
-                            aria-hidden="true"
-                            className="shrink-0 mt-1"
-                            style={{
-                              fontSize: '0.8rem',
-                              color: 'var(--rate-fg-secondary)',
-                            }}
-                          />
-                        </div>
-                        {(categoryBadgeLabel || roleScope) && (
-                          <div className="d-flex flex-wrap gap-1 mb-2">
-                            {categoryBadgeLabel && (
-                              <Badge variant="outline">
-                                {categoryBadgeLabel}
-                              </Badge>
-                            )}
-                            {roleScope && (
-                              <Badge variant="secondary">{roleScope}</Badge>
-                            )}
-                          </div>
-                        )}
-                      </div>
-
-                      <div>
-                        {priceInfo && (
-                          <div
-                            className="fw-semibold mb-2 rate-tabular"
-                            data-testid={`reverse-related-price-${rel.item.slug}`}
-                            style={{
-                              fontSize: '0.84rem',
-                              color: 'var(--rate-fg-primary)',
-                            }}
-                          >
-                            {priceInfo.kind === 'interest_rate'
-                              ? interpolateSingleParam(
-                                  interestRateTpl,
-                                  'rate',
-                                  priceInfo.formatted
-                                )
-                              : interpolateSingleParam(
-                                  annualFeeTpl,
-                                  'fee',
-                                  priceInfo.formatted
-                                )}
-                          </div>
-                        )}
-                        <div className="d-flex align-items-center flex-wrap gap-2 mt-1">
-                          <StarRating
-                            value={userStars > 0 ? userStars : null}
-                            count={rel.item.authentic_review_count}
-                            size="sm"
-                          />
-                          {expertScore10 != null && (
-                            <ExpertStarRating
-                              score10={expertScore10}
-                              size="sm"
-                            />
-                          )}
-                        </div>
-                      </div>
-                    </IntentLink>
+                    </Button>
+                    {categoryTabs.map((tab) => {
+                      const selected = activeCategory === tab.categorySlug;
+                      const tabLabel = resolveReverseCategoryTabLabel(
+                        tab.categorySlug,
+                        tab.fallbackName,
+                        tNav
+                      );
+                      return (
+                        <Button
+                          key={tab.categorySlug}
+                          type="button"
+                          size="sm"
+                          wrap
+                          className="min-h-11 sm:min-h-9"
+                          aria-pressed={selected}
+                          variant={selected ? 'primary' : 'outline'}
+                          data-testid={`reverse-relation-tab-${relationType}-${tab.categorySlug}`}
+                          onClick={() =>
+                            selectCategory(
+                              relationType,
+                              selected ? null : tab.categorySlug
+                            )
+                          }
+                        >
+                          {tabLabel} ({formatNumber(tab.count, locale)})
+                        </Button>
+                      );
+                    })}
                   </div>
-                );
-              })}
-            </div>
-          </div>
-        );
-      })}
+                )}
+
+                <div className="grid grid-cols-1 gap-[12px] md:grid-cols-2">
+                  {visibleItems.map((rel) => {
+                    const userStars = normalizeCompareFiveStarRating(
+                      rel.item.rating_score ?? rel.item.user_rating_weighted
+                    );
+                    const expertScore10 = resolveCompareExpertRating10({
+                      expert_rating: rel.item.expert_rating,
+                    });
+                    const roleScope = [rel.role_label, rel.phase_or_scope]
+                      .filter(Boolean)
+                      .join(' - ');
+                    const priceInfo = formatReverseItemPriceLabel(
+                      rel.item,
+                      locale,
+                      { freeAnnualFee: annualFeeFreeLabel }
+                    );
+                    const itemCatSlug =
+                      typeof rel.item.category_slug === 'string'
+                        ? rel.item.category_slug.trim().toLowerCase()
+                        : '';
+                    const categoryBadgeLabel =
+                      showCategoryTabs && itemCatSlug
+                        ? resolveReverseCategoryTabLabel(
+                            itemCatSlug,
+                            rel.item.category_name,
+                            tNav
+                          )
+                        : null;
+
+                    return (
+                      <div key={rel.id}>
+                        <IntentLink
+                          href={sourceHref(rel)}
+                          data-slot="link"
+                          data-testid={`reverse-related-item-${rel.item.slug}`}
+                          className="flex h-full flex-col justify-between rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px] text-fg-primary! no-underline! transition-colors hover:border-border-strong hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                        >
+                          <div>
+                            <div className="mb-[4px] flex items-start justify-between gap-[8px]">
+                              <span className="font-semibold text-fg-primary">
+                                {rel.item.name}
+                              </span>
+                              <BsArrowUpRight
+                                aria-hidden="true"
+                                className="mt-[4px] shrink-0 text-[13px] text-fg-secondary"
+                              />
+                            </div>
+                            {(categoryBadgeLabel || roleScope) && (
+                              <div className="mb-[8px] flex flex-wrap gap-[4px]">
+                                {categoryBadgeLabel && (
+                                  <Badge variant="outline">
+                                    {categoryBadgeLabel}
+                                  </Badge>
+                                )}
+                                {roleScope && (
+                                  <Badge variant="secondary">{roleScope}</Badge>
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          <div>
+                            {priceInfo && (
+                              <div
+                                className="rate-tabular mb-[8px] text-[13px] font-semibold text-fg-primary"
+                                data-testid={`reverse-related-price-${rel.item.slug}`}
+                              >
+                                {priceInfo.kind === 'interest_rate'
+                                  ? interpolateSingleParam(
+                                      interestRateTpl,
+                                      'rate',
+                                      priceInfo.formatted
+                                    )
+                                  : interpolateSingleParam(
+                                      annualFeeTpl,
+                                      'fee',
+                                      priceInfo.formatted
+                                    )}
+                              </div>
+                            )}
+                            <div className="mt-[4px] flex flex-wrap items-center gap-[8px]">
+                              <StarRating
+                                value={userStars > 0 ? userStars : null}
+                                count={rel.item.authentic_review_count}
+                                size="sm"
+                              />
+                              {expertScore10 != null && (
+                                <ExpertStarRating
+                                  score10={expertScore10}
+                                  size="sm"
+                                />
+                              )}
+                            </div>
+                          </div>
+                        </IntentLink>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </CardContent>
+      </Card>
     </section>
   );
 }

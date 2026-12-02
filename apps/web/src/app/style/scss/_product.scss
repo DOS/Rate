@@ -334,8 +334,10 @@
 }
 
 .rate-pdv-noimage {
-  font-size: 0.875rem;
-  color: var(--rate-fg-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem 0;
 }
 
 .rate-pdv-variant-strip {

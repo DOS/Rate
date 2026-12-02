@@ -208,6 +208,8 @@ interface SpecRowDef {
   higherIsBetter?: boolean;
   /** Whether the category's spec template has this row (DOS/Rate#1166). */
   appliesTo?: (template: CategorySpecTemplate) => boolean;
+  /** A row about stores and list prices: hidden for places and organizations. */
+  retailOnly?: boolean;
 }
 
 interface SpecGroupDef {
@@ -1639,6 +1641,7 @@ export function buildSpecGroups(
         },
         {
           id: 'merchant_count',
+          retailOnly: true,
           label: t('rowMerchantCount'),
           renderValue: (p) =>
             t('valSourcesCount', {
@@ -1712,6 +1715,7 @@ export function buildSpecGroups(
         },
         {
           id: 'daily_cost_2y',
+          retailOnly: true,
           label: t('rowDailyCost2y'),
           renderValue: (p) => {
             const catSlug = getMasterProductCategorySlug(p);
@@ -2220,6 +2224,7 @@ export function buildSpecGroups(
         },
         {
           id: 'avail_msrp',
+          retailOnly: true,
           label: t('rowAvailMsrp'),
           renderValue: (p) => {
             const specs = (p.specifications || {}) as ProductSpecifications;
@@ -2274,6 +2279,9 @@ export function filterSpecGroupsForCategory(
   categorySlug: string
 ): SpecGroupDef[] {
   const template = getCategorySpecTemplate(categorySlug);
+  const nonRetail =
+    isPlaceCategorySlug(categorySlug) ||
+    isOrganizationCategorySlug(categorySlug);
   const order = (id: string) =>
     id === 'market_trust' ? -1 : template.groups.indexOf(id as SpecGroupKey);
   return groups
@@ -2281,7 +2289,10 @@ export function filterSpecGroupsForCategory(
     .sort((a, b) => order(a.id) - order(b.id))
     .map((group) => ({
       ...group,
-      rows: group.rows.filter((row) => row.appliesTo?.(template) ?? true),
+      rows: group.rows.filter(
+        (row) =>
+          !(nonRetail && row.retailOnly) && (row.appliesTo?.(template) ?? true)
+      ),
     }))
     .filter((group) => group.rows.length > 0);
 }
@@ -2800,10 +2811,16 @@ export default function CompareWorkspace({
   // A spec group's heading in the page's language, for the table and the
   // exports alike (DOS/Rate#1529); a watch's cellular heading has no "5G"
   // (DOS/Rate#1166).
+  const isNonRetailCategory =
+    isPlaceCategorySlug(activeCategory) ||
+    isOrganizationCategorySlug(activeCategory);
+  const headingDict = isNonRetailCategory
+    ? getSpecUiDictionary(locale, { nonRetail: true })
+    : specDict;
   const groupHeading = (group: { id: string; title: string }) =>
-    group.id in specDict.groups
+    group.id in headingDict.groups
       ? specGroupHeading(
-          specDict,
+          headingDict,
           group.id as SpecGroupKey,
           getCategorySpecTemplate(activeCategory).has5g
         )
@@ -3410,8 +3427,7 @@ export default function CompareWorkspace({
     const productRadarCells = products.map((p) =>
       radarCsvCells(getRadarSignal(radarIndex, p.slug))
     );
-    const rows: string[] = [
-      headers.map(escapeCsvCell).join(','),
+    const radarRows: string[] = [
       [
         t('csvRadarGroupTitle'),
         t('csvRadarVerdictRow'),
@@ -3430,6 +3446,11 @@ export default function CompareWorkspace({
           .map((c) => escapeCsvCell(c))
           .join(',')
       ),
+    ];
+    // The 22-store price signal does not exist for places and organizations.
+    const rows: string[] = [
+      headers.map(escapeCsvCell).join(','),
+      ...(isNonRetailCategory ? [] : radarRows),
     ];
     for (const group of specGroups) {
       for (const row of group.rows) {
@@ -4923,53 +4944,59 @@ export default function CompareWorkspace({
                     )}
                   </tr>
                 )}
-                <tr data-testid="compare-radar-row">
-                  <td className="text-muted small fw-semibold bg-light text-start">
-                    {t('radarRowMatrixTitle')}
-                  </td>
-                  {products.map((p) => {
-                    const sig = getRadarSignal(radarIndex, p.slug);
-                    if (sig.verdict === 'none') {
+                {!isNonRetailCategory && (
+                  <tr data-testid="compare-radar-row">
+                    <td className="text-muted small fw-semibold bg-light text-start">
+                      {t('radarRowMatrixTitle')}
+                    </td>
+                    {products.map((p) => {
+                      const sig = getRadarSignal(radarIndex, p.slug);
+                      if (sig.verdict === 'none') {
+                        return (
+                          <td
+                            key={`radar-${p.id}`}
+                            className="small text-secondary"
+                          >
+                            {t('radarStableMedian')}
+                          </td>
+                        );
+                      }
                       return (
                         <td
                           key={`radar-${p.id}`}
-                          className="small text-secondary"
+                          className={`small fw-semibold ${
+                            sig.verdict === 'genuine_deal'
+                              ? 'bg-success bg-opacity-10 text-success'
+                              : 'bg-danger bg-opacity-10 text-danger'
+                          }`}
                         >
-                          {t('radarStableMedian')}
+                          {sig.verdict === 'genuine_deal'
+                            ? t(
+                                isMultiPlatformFloor(sig.genuineDeal)
+                                  ? 'radarGenuineFloor'
+                                  : 'radarBelowMedian',
+                                {
+                                  pct: formatDecimal(sig.savingsPct, locale, 1),
+                                  platform: (
+                                    sig.genuineDeal?.platform ?? ''
+                                  ).toUpperCase(),
+                                }
+                              )
+                            : t('radarFakeMarkup', {
+                                pct: formatDecimal(
+                                  sig.fakeMarkupPct,
+                                  locale,
+                                  1
+                                ),
+                              })}
                         </td>
                       );
-                    }
-                    return (
-                      <td
-                        key={`radar-${p.id}`}
-                        className={`small fw-semibold ${
-                          sig.verdict === 'genuine_deal'
-                            ? 'bg-success bg-opacity-10 text-success'
-                            : 'bg-danger bg-opacity-10 text-danger'
-                        }`}
-                      >
-                        {sig.verdict === 'genuine_deal'
-                          ? t(
-                              isMultiPlatformFloor(sig.genuineDeal)
-                                ? 'radarGenuineFloor'
-                                : 'radarBelowMedian',
-                              {
-                                pct: formatDecimal(sig.savingsPct, locale, 1),
-                                platform: (
-                                  sig.genuineDeal?.platform ?? ''
-                                ).toUpperCase(),
-                              }
-                            )
-                          : t('radarFakeMarkup', {
-                              pct: formatDecimal(sig.fakeMarkupPct, locale, 1),
-                            })}
-                      </td>
-                    );
-                  })}
-                  {products.length < MAX_COMPARE_ITEMS && (
-                    <td className="bg-light text-muted small">-</td>
-                  )}
-                </tr>
+                    })}
+                    {products.length < MAX_COMPARE_ITEMS && (
+                      <td className="bg-light text-muted small">-</td>
+                    )}
+                  </tr>
+                )}
                 {visibleSpecGroups.map((group) => {
                   const visibleRows = group.rows;
 

@@ -56,6 +56,9 @@ import {
   computeProductRadarSignal,
 } from '@/server/rate';
 import { computeBayesianRatingSummary } from '@/lib/rate-api';
+import { imageCandidates } from '@/lib/image-placeholder';
+import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
+import ProductImage from '@/components/elementary/ProductImage';
 import { formatBankTypeLabel } from '@/lib/bank-type-format';
 import {
   normalizeCompareFiveStarRating,
@@ -920,6 +923,10 @@ export async function ProductDetailView({
 
   const keySpecLine = buildKeySpecLine(product, categorySlug);
   const mainImage = firstImageUrl(product.images);
+  // Other stored images, tried when the hero's CDN copy is gone (DOS/Rate#2197).
+  const heroFallbackImages = imageCandidates(null, product.images).filter(
+    (url) => url !== mainImage
+  );
   // The hero's sized copies: the local WebP renditions of a device photo, or
   // a store CDN's own resized copies (#1413, #1417). The box caps the photo
   // at 350 px tall, 190 px on phones (_product.scss).
@@ -1585,7 +1592,9 @@ export async function ProductDetailView({
 
   // Hoist spec/custom-field group counts so the hero jump nav (#specs-section)
   // and the specs card share the exact same visibility condition (#2082).
-  const specUi = getSpecUiDictionary(locale);
+  const specUi = getSpecUiDictionary(locale, {
+    nonRetail: isNonRetailEntity,
+  });
   const specGroups = buildProductSpecGroups({
     specs,
     keySpecs,
@@ -1661,17 +1670,31 @@ export async function ProductDetailView({
                     // React emits a preload for it into the page payload, which a
                     // prefetch applies too, so it names sized copies (heroSrcSet):
                     // a prefetched page never pulls the full image (#1413, #1417).
-                    <img
+                    <ProductImage
                       srcSet={heroSrcSet}
                       sizes={heroSizes}
                       src={mainImage}
+                      fallbackSrcs={heroFallbackImages}
                       alt={displayName}
                       fetchPriority="high"
                       className="img-fluid rounded-3"
+                      fallback={
+                        <div className="rate-pdv-noimage">
+                          <ImagePlaceholder
+                            category={categorySlug}
+                            entityType={product.entity_type}
+                            size="lg"
+                          />
+                        </div>
+                      }
                     />
                   ) : (
                     <div className="rate-pdv-noimage">
-                      {t('noProductImage')}
+                      <ImagePlaceholder
+                        category={categorySlug}
+                        entityType={product.entity_type}
+                        size="lg"
+                      />
                     </div>
                   )}
                 </div>
@@ -2228,12 +2251,15 @@ export async function ProductDetailView({
                     saleStateKey,
                   })}
 
-              <details className="rate-pdv-devinfo">
-                <summary>{t('devInfoToggle')}</summary>
-                <p>
-                  {t('canonicalModelKeyLabel')} <code>{product.model_key}</code>
-                </p>
-              </details>
+              {!isNonRetailEntity && (
+                <details className="rate-pdv-devinfo">
+                  <summary>{t('devInfoToggle')}</summary>
+                  <p>
+                    {t('canonicalModelKeyLabel')}{' '}
+                    <code>{product.model_key}</code>
+                  </p>
+                </details>
+              )}
             </div>
           </div>
 
@@ -2549,9 +2575,14 @@ export async function ProductDetailView({
                   {currentCompareCount > 0 && compareAllCount >= 2 && (
                     <Button variant="primary" size="sm" asChild>
                       <Link href={compareAllHref}>
-                        {t('compareAllPeersBtn', {
-                          count: compareAllCount,
-                        })}
+                        {t(
+                          isPlace
+                            ? 'compareAllPeersPlacesBtn'
+                            : isOrganization
+                              ? 'compareAllPeersOrgsBtn'
+                              : 'compareAllPeersBtn',
+                          { count: compareAllCount }
+                        )}
                       </Link>
                     </Button>
                   )}
@@ -2765,7 +2796,7 @@ export async function ProductDetailView({
                                     }
                                   )}
                                 </span>
-                              ) : !isOrganization ? (
+                              ) : !isNonRetailEntity ? (
                                 <span className="text-muted small">
                                   {t('peerNoPrice')}
                                 </span>
