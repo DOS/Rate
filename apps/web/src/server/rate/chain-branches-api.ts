@@ -228,6 +228,7 @@ export async function handleChainBranchesGet(
           id: chain.id,
           slug: chain.slug,
           name: chain.name,
+          category_slug: chain.categorySlug ?? 'chains',
         },
         data,
       },

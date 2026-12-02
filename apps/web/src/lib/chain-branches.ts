@@ -494,10 +494,16 @@ export async function getChainItemIdsBySector(
   return normalizeUuidList(data);
 }
 
+export type ChainBranchParentCategorySlug = 'chains' | 'banks';
+
+const CHAIN_BRANCH_PARENT_CATEGORY_SLUGS: readonly ChainBranchParentCategorySlug[] =
+  ['chains', 'banks'];
+
 export interface PublishedChainItemRecord {
   readonly id: string;
   readonly slug: string;
   readonly name: string;
+  readonly categorySlug?: ChainBranchParentCategorySlug;
 }
 
 async function resolveChainsCategoryId(
@@ -526,9 +532,44 @@ async function resolveChainsCategoryId(
   return row ? sanitizeRelationUuid(row.id) : null;
 }
 
+async function resolveChainParentCategories(
+  db: ChainBranchesClient,
+  context: string
+): Promise<Map<string, ChainBranchParentCategorySlug>> {
+  const { data, error } = await db
+    .from('categories')
+    .select('id, slug')
+    .in('slug', CHAIN_BRANCH_PARENT_CATEGORY_SLUGS);
+
+  if (error) {
+    if (isItemRelationsMissingSchemaError(error)) {
+      return new Map();
+    }
+    log.error('chains/banks category lookup failed', {
+      context,
+      code: error.code,
+      message: error.message,
+    });
+    throw new RateDataUnavailableError(context, error);
+  }
+
+  const byId = new Map<string, ChainBranchParentCategorySlug>();
+  for (const row of Array.isArray(data) ? data : []) {
+    if (!row || typeof row !== 'object') continue;
+    const rec = row as Record<string, unknown>;
+    const id = sanitizeRelationUuid(rec.id);
+    const slug =
+      typeof rec.slug === 'string' ? rec.slug.trim().toLowerCase() : '';
+    if (id && (slug === 'chains' || slug === 'banks')) {
+      byId.set(id, slug);
+    }
+  }
+  return byId;
+}
+
 /**
- * Resolves a published Item strictly belonging to canonical category `chains`
- * for `GET /api/v1/rate/chains/[slug]/branches`.
+ * Resolves a published Item belonging to canonical category `chains` or `banks`
+ * for `GET /api/v1/rate/chains/[slug]/branches` and MCP `get_chain_branches`.
  */
 export async function resolvePublishedChainItemBySlug(
   slug: string,
@@ -538,14 +579,14 @@ export async function resolvePublishedChainItemBySlug(
   if (!cleanSlug) return null;
 
   const db = resolveClient(deps);
-  const [itemRes, chainsCategoryId] = await Promise.all([
+  const [itemRes, categorySlugById] = await Promise.all([
     db
       .from('items')
       .select('id, slug, name, category_id')
       .eq('slug', cleanSlug)
       .eq('status', 'published')
       .maybeSingle(),
-    resolveChainsCategoryId(db, 'chains category lookup'),
+    resolveChainParentCategories(db, 'chains/banks category lookup'),
   ]);
 
   if (itemRes.error) {
@@ -561,19 +602,17 @@ export async function resolvePublishedChainItemBySlug(
   }
 
   const itemRow = itemRes.data as Record<string, unknown> | null;
-  if (!itemRow || !chainsCategoryId) return null;
+  if (!itemRow || categorySlugById.size === 0) return null;
 
   const itemId = sanitizeRelationUuid(itemRow.id);
   const resolvedSlug = sanitizeRelationSlug(itemRow.slug);
   const itemCategoryId = sanitizeRelationUuid(itemRow.category_id);
   const name = sanitizePlaceText(itemRow.name, 200);
+  const categorySlug = itemCategoryId
+    ? categorySlugById.get(itemCategoryId)
+    : undefined;
 
-  if (
-    !itemId ||
-    !resolvedSlug ||
-    !itemCategoryId ||
-    itemCategoryId !== chainsCategoryId
-  ) {
+  if (!itemId || !resolvedSlug || !itemCategoryId || !categorySlug) {
     return null;
   }
 
@@ -581,6 +620,7 @@ export async function resolvePublishedChainItemBySlug(
     id: itemId,
     slug: resolvedSlug,
     name: name || resolvedSlug,
+    categorySlug,
   };
 }
 
@@ -805,6 +845,7 @@ const _getCachedChainBranchesByKey = cache(
         'rate:products',
         'rate:item-relations',
         'rate:category:chains',
+        'rate:category:banks',
         `rate:item-relations:${cleanItemId}`,
       ]
     )(cleanItemId, provinceKey, districtKey, sort, limit, offset)

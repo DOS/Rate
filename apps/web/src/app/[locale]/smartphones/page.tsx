@@ -1252,7 +1252,7 @@ export async function CategoryCatalogContent({
                         {activeChips.map((chip) => (
                           <div
                             key={chip.id}
-                            className="alert tag-alert alert-light alert-dismissible fade show mb-0"
+                            className="alert tag-alert alert-light alert-dismissible mb-0"
                             role="alert"
                           >
                             <span>{chip.label}</span>

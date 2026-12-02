@@ -3,8 +3,8 @@
 // blocked the first paint on every page.
 //
 // Left out, because no page renders them: accordion, modal, tooltip, popover,
-// carousel, spinners, pagination, toasts, placeholders. Add the partial back
-// here before using one of them.
+// carousel, spinners, pagination, toasts, placeholders, transitions, dropdown,
+// nav, navbar, list-group. Add the partial back here before using one of them.
 
 @layer theme, bootstrap-reboot, components, utilities;
 
@@ -55,17 +55,12 @@ $utilities: map-remove(
 @import 'bootstrap/scss/tables';
 @import 'bootstrap/scss/forms';
 @import 'bootstrap/scss/buttons';
-@import 'bootstrap/scss/transitions';
-@import 'bootstrap/scss/dropdown';
 @import 'bootstrap/scss/button-group';
-@import 'bootstrap/scss/nav';
-@import 'bootstrap/scss/navbar';
 @import 'bootstrap/scss/card';
 @import 'bootstrap/scss/breadcrumb';
 @import 'bootstrap/scss/badge';
 @import 'bootstrap/scss/alert';
 @import 'bootstrap/scss/progress';
-@import 'bootstrap/scss/list-group';
 @import 'bootstrap/scss/close';
 @import 'bootstrap/scss/helpers';
 @import 'bootstrap/scss/utilities/api';

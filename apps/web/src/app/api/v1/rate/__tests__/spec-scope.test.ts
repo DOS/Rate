@@ -3181,6 +3181,7 @@ async function testLocationAndSectorFilters() {
   const CAFE_Q3_ITEM = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaa3';
   const HOTEL_HCMC_ITEM = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbb1';
   const CHAIN_CAFE_ITEM = 'cccccccc-3333-4333-8333-ccccccccccc1';
+  const BANK_STATE_ITEM = 'eeeeeeee-5555-4555-8555-eeeeeeeeeee1';
   const PHONE_ITEM = 'dddddddd-4444-4444-8444-ddddddddddd1';
 
   const makeCatalogEntity = (
@@ -3217,6 +3218,12 @@ async function testLocationAndSectorFilters() {
     'highlands-coffee',
     'chains'
   );
+  const BANK_STATE_ROW = makeCatalogEntity(
+    '10000000-0000-4000-8000-000000000006',
+    BANK_STATE_ITEM,
+    'vietcombank',
+    'banks'
+  );
   const PHONE_ROW = makeCatalogEntity(
     '10000000-0000-4000-8000-000000000005',
     PHONE_ITEM,
@@ -3225,7 +3232,14 @@ async function testLocationAndSectorFilters() {
   );
 
   try {
-    masterRows = [CAFE_Q1, CAFE_Q3, HOTEL_HCMC, CHAIN_CAFE, PHONE_ROW];
+    masterRows = [
+      CAFE_Q1,
+      CAFE_Q3,
+      HOTEL_HCMC,
+      CHAIN_CAFE,
+      BANK_STATE_ROW,
+      PHONE_ROW,
+    ];
     globalThis.fetch = (async (
       input: RequestInfo | URL,
       init?: RequestInit
@@ -3270,6 +3284,25 @@ async function testLocationAndSectorFilters() {
         }
         return jsonResponse(200, []);
       }
+      if (pathname === '/rest/v1/rpc/get_bank_item_ids_by_type') {
+        calls.push(url);
+        const body =
+          typeof init?.body === 'string'
+            ? (JSON.parse(init.body) as Record<string, unknown>)
+            : {};
+        const bankType = String(body.p_bank_type ?? '');
+        if (bankType === 'state_owned') {
+          return jsonResponse(200, [BANK_STATE_ITEM]);
+        }
+        if (bankType === 'digital_bank') {
+          return jsonResponse(404, {
+            code: 'PGRST202',
+            message:
+              'Could not find the function rate.get_bank_item_ids_by_type in the schema cache',
+          });
+        }
+        return jsonResponse(200, []);
+      }
       return prevFetch(input, init);
     }) as typeof fetch;
 
@@ -3287,6 +3320,11 @@ async function testLocationAndSectorFilters() {
       `category=chains&sector=${'a'.repeat(65)}`,
       'category=cafes&province=ho-chi-minh&group=item',
       'category=chains&sector=cafes&group=item',
+      'category=smartphones&bankType=state_owned',
+      'category=chains&bankType=state_owned',
+      'category=banks&bankType=invalid_type',
+      'category=banks&bankType=__proto__',
+      'category=banks&bankType=state_owned&group=item',
     ]) {
       const { status, body } = await listProducts(invalidQuery);
       assert.equal(status, 400, invalidQuery);
@@ -3346,6 +3384,25 @@ async function testLocationAndSectorFilters() {
 
     // No match returns 200 empty list.
     res = await listProducts('category=cafes&province=da-nang');
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body.data, []);
+
+    // Banks category with bankType, category=all with bankType, and missing-RPC fallback (#2182).
+    res = await listProducts('category=banks&bankType=STATE_OWNED');
+    assert.equal(res.status, 200);
+    assert.deepEqual(
+      res.body.data.map((p: { slug: string }) => p.slug),
+      ['vietcombank']
+    );
+
+    res = await listProducts('category=all&bankType=state_owned');
+    assert.equal(res.status, 200);
+    assert.deepEqual(
+      res.body.data.map((p: { slug: string }) => p.slug),
+      ['vietcombank']
+    );
+
+    res = await listProducts('category=banks&bankType=digital_bank');
     assert.equal(res.status, 200);
     assert.deepEqual(res.body.data, []);
   } finally {

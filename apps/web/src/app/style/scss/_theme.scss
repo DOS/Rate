@@ -65,8 +65,8 @@
 :root[data-bs-theme='dark'] {
   @include rate-dark-tokens;
   color-scheme: dark;
-  // The page canvas and Bootstrap's own surfaces (cards, tables, forms,
-  // dropdowns, list groups) read these.
+  // The page canvas and Bootstrap's own surfaces (cards, tables, forms)
+  // read these.
   --bs-body-bg: #0b0d11;
   --bs-body-bg-rgb: 11, 13, 17;
   --bs-card-bg: #12161f;
@@ -133,8 +133,6 @@
   }
 
   .card,
-  .list-group-item,
-  .dropdown-menu,
   .modal-content {
     background-color: var(--rate-bg-surface);
     color: var(--rate-fg-primary);
@@ -235,10 +233,7 @@
   :is(.rate-surface-dark, .rate-scoreboard-dark, .rate-ink-on-dark, .bg-dark)
     :is(.bg-white, .bg-light):not([class*='bg-opacity']),
   .rate-ink-on-dark
-    :is(.card, [data-slot='card'], .dropdown-menu):not(
-      .bg-dark,
-      .text-bg-dark
-    ) {
+    :is(.card, [data-slot='card']):not(.bg-dark, .text-bg-dark) {
     --rate-ink-primary: #ff6b6b;
     --rate-ink-success: #34d399;
     --rate-ink-danger: #ff6b6b;

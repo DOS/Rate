@@ -8,6 +8,7 @@ import { Badge, badgeVariants } from '../badge';
 import { Button, buttonVariants } from '../button';
 import { Card, CardContent, CardFooter, CardHeader } from '../card';
 import { Input } from '../input';
+import { ListGroup, ListGroupItem } from '../list-group';
 import { NavTabLink, NavTabs } from '../tabs';
 
 function main() {
@@ -243,6 +244,7 @@ function main() {
     '@source "../../app/not-found.tsx";',
     '@source "../../app/[locale]/not-found.tsx";',
     '@source "../../app/[locale]/contact-us/page.tsx";',
+    '@source "../../app/[locale]/components/catalog-sort-dropdown.tsx";',
     '@source "../../app/[locale]/components/list-sidebar-one.tsx";',
     '@source "../../app/[locale]/components/range-slider.tsx";',
   ]) {
@@ -294,6 +296,7 @@ function main() {
     '../badge.tsx',
     '../card.tsx',
     '../input.tsx',
+    '../list-group.tsx',
     '../tabs.tsx',
     '../../auth/RateAuthPortal.tsx',
     '../../developers/ApiPlaygroundClient.tsx',
@@ -628,6 +631,51 @@ function main() {
         `${fileLabel} must not contain legacy pattern: ${label}`
       );
     }
+  }
+
+  // 10. ListGroup / ListGroupItem (DOS/Rate#2181): replace Bootstrap list-group with Tailwind + --rate-* tokens.
+  const listGroupHtml = renderToStaticMarkup(
+    React.createElement(
+      ListGroup,
+      { role: 'listbox' },
+      React.createElement(
+        ListGroupItem,
+        { asChild: true, divider: true },
+        React.createElement(
+          'button',
+          { type: 'button', role: 'option', 'aria-selected': false },
+          'iPhone 16 Pro Max'
+        )
+      ),
+      React.createElement(
+        ListGroupItem,
+        { density: 'compact', tone: 'active' },
+        'Galaxy S25 Ultra'
+      )
+    )
+  );
+  assert.match(listGroupHtml, /data-slot="list-group"/);
+  assert.match(listGroupHtml, /data-slot="list-group-item"/);
+  assert.match(listGroupHtml, /<button\b/);
+  assert.match(listGroupHtml, /\bmin-h-\[44px\]/);
+  assert.match(listGroupHtml, /focus-visible:outline-offset-\[-2px\]!/);
+  assert.match(listGroupHtml, /\bbg-brand-bg\b/);
+  assert.doesNotMatch(
+    listGroupHtml,
+    /class="[^"]*(?:^|\s)(?:list-group|list-group-item|list-group-flush|list-group-item-action|border|p-0|bg-light)(?:\s|")/
+  );
+  assert.doesNotMatch(listGroupHtml, /#[0-9a-f]{3,8}/i);
+
+  for (const rel of [
+    '../../compare/CompareWorkspace.tsx',
+    '../../home/HeroSearchInspector.tsx',
+  ] as const) {
+    const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
+    assert.doesNotMatch(
+      src,
+      /(?:^|[\s"'`])list-group(?:-(?:flush|item|item-action))?(?=[\s"'`])/,
+      `${rel} must not contain legacy Bootstrap list-group classes`
+    );
   }
 
   console.warn('✅ shadcn/ui primitives suite passed');
