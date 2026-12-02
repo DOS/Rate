@@ -1754,11 +1754,11 @@ export async function CategoryCatalogContent({
                                 <div className="rate-radar-item-main">
                                   <Link
                                     href={resolveRadarProductHref(g)}
-                                    className="truncate"
+                                    className="truncate rate-wrap-phone"
                                   >
                                     {localizedDealProductName(g, locale)}
                                   </Link>
-                                  <span className="rate-radar-item-meta truncate">
+                                  <span className="rate-radar-item-meta truncate rate-wrap-phone">
                                     <span className="rate-radar-platform">
                                       {g.platform}
                                     </span>
@@ -1802,11 +1802,11 @@ export async function CategoryCatalogContent({
                                 <div className="rate-radar-item-main">
                                   <Link
                                     href={resolveRadarProductHref(trap)}
-                                    className="truncate"
+                                    className="truncate rate-wrap-phone"
                                   >
                                     {localizedDealProductName(trap, locale)}
                                   </Link>
-                                  <span className="rate-radar-item-meta truncate">
+                                  <span className="rate-radar-item-meta truncate rate-wrap-phone">
                                     <span className="rate-radar-platform">
                                       {trap.platform}
                                     </span>
@@ -1878,7 +1878,7 @@ export async function CategoryCatalogContent({
                                     <div className="rate-radar-item-main">
                                       <Link
                                         href={resolveRadarProductHref(sp)}
-                                        className="truncate"
+                                        className="truncate rate-wrap-phone"
                                       >
                                         {localizedDealProductName(sp, locale)}
                                       </Link>

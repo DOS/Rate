@@ -303,7 +303,7 @@ export default function ProductCard({
                 >
                   {spec.icon}
                 </span>
-                <span className="truncate">{spec.label}</span>
+                <span className="truncate rate-wrap-phone">{spec.label}</span>
               </li>
             ))}
           </ul>

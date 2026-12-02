@@ -2847,7 +2847,7 @@ export default function LeaderboardExplorer({
 
                     <div className="d-flex align-items-center justify-content-between my-2 gap-2">
                       <div className="overflow-hidden" style={{ minWidth: 0 }}>
-                        <div className="small fw-bold text-dark text-truncate">
+                        <div className="small fw-bold text-dark text-truncate rate-wrap-phone">
                           {a.product.name}
                         </div>
                         <StarRating
@@ -2864,7 +2864,7 @@ export default function LeaderboardExplorer({
                         className="overflow-hidden text-end"
                         style={{ minWidth: 0 }}
                       >
-                        <div className="small fw-bold text-dark text-truncate">
+                        <div className="small fw-bold text-dark text-truncate rate-wrap-phone">
                           {b.product.name}
                         </div>
                         <StarRating
