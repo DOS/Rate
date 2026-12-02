@@ -558,6 +558,33 @@ async function run() {
   // (12.6 + 5 + 2) / 5 = 3.92 for MA and MB alike: only MB's empty row is stale.
   assert.deepEqual((await runReviewValuesJob(quietSibling.client)).staleMasters, [MB]);
 
+  // An Item reached only through listings (#2144): its reviewed listing has no
+  // cluster_id, so no master of the Item is in the cluster listings; the master
+  // is still checked.
+  const ITEM2 = 'e0000000-0000-4000-8000-000000000002';
+  const MD = 'a0000000-0000-4000-8000-0000000000d1';
+  const loneSeed = (stored: object) => ({
+    reviews: [review(70, 'lone', { rating_star: 5 })],
+    review_points: [],
+    review_values: [],
+    products: [{ id: 'lone', cluster_id: null, origin: 'crawl', item_id: ITEM2 }],
+    master_products: [itemMasterRow(MD, ITEM2, stored)],
+    categories,
+  });
+  // (12.6 + 5) / 4 = 4.4
+  const loneRating = { rating_score: 4.4, rating_weight_sum: 1, criteria_scores: {} };
+  const loneOk = await runReviewValuesJob(fakeSupabase(loneSeed(loneRating)).client);
+  assert.deepEqual(loneOk.staleMasters, []);
+  assert.equal(
+    loneOk.masters,
+    1,
+    'the master of an Item reached only through a listing is checked'
+  );
+  const loneBad = await runReviewValuesJob(
+    fakeSupabase(loneSeed({ rating_score: null, rating_weight_sum: 0, criteria_scores: {} })).client
+  );
+  assert.deepEqual(loneBad.staleMasters, [MD], 'and a wrong stored rating there is reported');
+
   // The job against a fake client.
   const fake = fakeSupabase({
     reviews,
@@ -902,6 +929,10 @@ function fakeSupabase(seed: Record<string, readonly object[]>) {
       },
       in: (column: string, values: unknown[]) => {
         rows = rows.filter(r => values.includes(r[column]));
+        return builder;
+      },
+      is: (column: string, value: null) => {
+        rows = rows.filter(r => (r[column] ?? null) === value);
         return builder;
       },
       gt: (column: string, value: string) => {
