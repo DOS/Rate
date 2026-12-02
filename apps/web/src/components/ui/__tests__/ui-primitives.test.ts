@@ -237,6 +237,7 @@ function main() {
     '--color-ink-success: var(--rate-ink-success)',
     '--color-status-info-bg: var(--rate-status-info-bg)',
     '--color-status-info-fg: var(--rate-status-info-fg)',
+    '@source "../../components/auth/RateAuthPortal.tsx";',
     '@source "../../components/product/PlaceDetailsSection.tsx";',
     '@source "../../components/contact/CommunityQuarantineSubmitForm.tsx";',
   ]) {
@@ -289,6 +290,7 @@ function main() {
     '../card.tsx',
     '../input.tsx',
     '../tabs.tsx',
+    '../../auth/RateAuthPortal.tsx',
     '../../developers/ApiPlaygroundClient.tsx',
     '../../compare/CompareTrayBar.tsx',
     '../../compare/CompareWorkspace.tsx',
@@ -328,6 +330,55 @@ function main() {
       /[\u2013\u2014]/.test(src),
       false,
       `${rel} must contain zero em-dashes or en-dashes`
+    );
+  }
+
+  // 7. RateAuthPortal (DOS/Rate#2141): Tailwind + shadcn/ui migration, mobile-first order, zero Bootstrap.
+  const authPortalSrc = readFileSync(
+    new URL('../../auth/RateAuthPortal.tsx', import.meta.url),
+    'utf8'
+  );
+  for (const expectedToken of [
+    '<Card',
+    '<CardContent',
+    '<Badge',
+    '<Button',
+    '<Input',
+    'rate-surface-dark rate-ink-on-dark',
+    'order-[1] flex lg:order-[2]',
+    'order-[2] flex lg:order-[1]',
+    'min-h-[24px]!',
+    'id="rate-auth-fullname"',
+    'id="rate-auth-email"',
+    'id="rate-auth-password"',
+    'id="rate-auth-confirm"',
+    'id="rate-auth-otp"',
+    'data-slot="link"',
+    'export function sanitizeAuthRedirectTarget',
+  ]) {
+    assert.ok(
+      authPortalSrc.includes(expectedToken),
+      `RateAuthPortal.tsx must include ${expectedToken}`
+    );
+  }
+  for (const [label, re] of [
+    ['btn-*', /\bbtn-/],
+    ['form-control', /\bform-control\b/],
+    ['form-label', /\bform-label\b/],
+    ['card-body', /\bcard-body\b/],
+    ['rounded-pill / rounded-full', /\brounded-(?:pill|full)\b/],
+    ['alert-danger / alert-success', /\balert-(?:danger|success)\b/],
+    ['bg-light / bg-white / bg-dark', /\bbg-(?:light|white|dark)\b/],
+    ['text-dark / text-muted', /\btext-(?:dark|muted)\b/],
+    ['d-flex / d-inline-flex', /\bd-(?:inline-)?flex\b/],
+    ['col-lg-*', /\bcol-lg-/],
+    ['Bootstrap order-1 / order-2', /\border-[12]\b/],
+    ['hardcoded hex color', /#[0-9a-f]{3,8}/i],
+  ] as const) {
+    assert.doesNotMatch(
+      authPortalSrc,
+      re,
+      `RateAuthPortal.tsx must not contain legacy pattern: ${label}`
     );
   }
 

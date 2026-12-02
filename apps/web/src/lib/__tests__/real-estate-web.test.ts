@@ -24,6 +24,8 @@ import CompareWorkspace, {
 import WatchlistWorkspace, {
   addProductToLocalWatchlist,
   computeWatchlistPortfolioStats,
+  isComboEligibleCatalogProduct,
+  isComboEligibleWatchlistItem,
   isWatchlistOrganizationEntity,
 } from '../../components/watchlist/WatchlistWorkspace';
 import type { WatchlistItem } from '../../components/watchlist/watchlist-store';
@@ -858,6 +860,164 @@ async function main() {
       `${locale}: WatchlistWorkspace empty state must exclude organization entities from quick-watch cards`
     );
   }
+
+  // Combo optimizer eligibility excludes organization, place, and PCT (bank-savings) (#2142)
+  const bankSavingsProd = {
+    id: 'prod-bank-2142',
+    slug: 'vcb-12m-savings-6pct',
+    name: 'Vietcombank 12M 6%',
+    brand: 'Vietcombank',
+    model: '12M',
+    category_id: null,
+    status: 'published',
+    min_price: 6,
+    max_price: 6,
+    merchant_count: 1,
+    metadata: { category_slug: 'bank-savings', currency: 'PCT' },
+    specifications: { category_slug: 'bank-savings' },
+  } as unknown as MasterProduct;
+  const hotelPlaceProd = {
+    id: 'prod-hotel-2142',
+    slug: 'intercon-saigon-hotel',
+    name: 'InterContinental Saigon Hotel',
+    brand: 'IHG',
+    model: null,
+    entity_type: 'place',
+    category_id: null,
+    status: 'published',
+    min_price: 5_000_000,
+    max_price: 8_000_000,
+    merchant_count: 1,
+    metadata: { category_slug: 'hotels' },
+    specifications: { category_slug: 'hotels' },
+  } as unknown as MasterProduct;
+
+  const pctWatchItem: WatchlistItem = {
+    slug: bankSavingsProd.slug,
+    name: bankSavingsProd.name,
+    brand: bankSavingsProd.brand,
+    categoryPath: '/bank-savings',
+    thumbnail: null,
+    priceWhenAdded: 6,
+    targetPrice: 6.5,
+    currency: 'PCT',
+    addedAt: '2026-12-01T00:00:00.000Z',
+  };
+  const pctWatchItemWithoutCurrency: WatchlistItem = {
+    slug: 'acb-12m-54',
+    name: 'ACB 12M 5.4%',
+    brand: 'ACB',
+    categoryPath: '/bank-savings',
+    thumbnail: null,
+    priceWhenAdded: 5.4,
+    targetPrice: 5.8,
+    addedAt: '2026-12-01T00:00:00.000Z',
+  };
+  const hotelWatchItem: WatchlistItem = {
+    slug: hotelPlaceProd.slug,
+    name: hotelPlaceProd.name,
+    brand: hotelPlaceProd.brand,
+    categoryPath: '/hotels',
+    thumbnail: null,
+    priceWhenAdded: 5_000_000,
+    targetPrice: 4_500_000,
+    addedAt: '2026-12-01T00:00:00.000Z',
+  };
+  const retailWatchItem: WatchlistItem = {
+    slug: phoneA.slug,
+    name: phoneA.name,
+    brand: phoneA.brand,
+    categoryPath: '/smartphones',
+    thumbnail: null,
+    priceWhenAdded: 20_000_000,
+    targetPrice: 19_000_000,
+    currency: 'VND',
+    addedAt: '2026-12-01T00:00:00.000Z',
+  };
+
+  assert.equal(
+    isComboEligibleWatchlistItem(pctWatchItem, bankSavingsProd),
+    false
+  );
+  assert.equal(
+    isComboEligibleWatchlistItem(pctWatchItemWithoutCurrency),
+    false
+  );
+  assert.equal(isComboEligibleWatchlistItem(staleOrgWatchItem, orgDevA), false);
+  assert.equal(
+    isComboEligibleWatchlistItem(hotelWatchItem, hotelPlaceProd),
+    false
+  );
+  assert.equal(isComboEligibleWatchlistItem(retailWatchItem, phoneA), true);
+
+  assert.equal(isComboEligibleCatalogProduct(bankSavingsProd), false);
+  assert.equal(isComboEligibleCatalogProduct(orgDevA), false);
+  assert.equal(isComboEligibleCatalogProduct(placeProjA), false);
+  assert.equal(isComboEligibleCatalogProduct(hotelPlaceProd), false);
+  assert.equal(isComboEligibleCatalogProduct(phoneA), true);
+
+  const viMessages = LOCALES.vi as unknown as Record<string, unknown>;
+  const viWatchlistMessages = pickClientMessages(viMessages, 'watchlist');
+  const watchlistComboHtml = renderToStaticMarkup(
+    React.createElement(
+      AppRouterContext.Provider,
+      { value: stubRouter },
+      React.createElement(
+        Provider,
+        {
+          locale: 'vi',
+          messages: viWatchlistMessages,
+          timeZone: 'Asia/Ho_Chi_Minh',
+        },
+        React.createElement(WatchlistWorkspace, {
+          catalogProducts: [
+            bankSavingsProd,
+            orgDevA,
+            hotelPlaceProd,
+            phoneA,
+            phoneB,
+          ],
+          locale: 'vi',
+          initialItems: [pctWatchItem, hotelWatchItem, retailWatchItem],
+        })
+      )
+    )
+  );
+  const comboStart = watchlistComboHtml.indexOf(
+    'data-testid="watchlist-combo-optimizer"'
+  );
+  assert.ok(comboStart > -1);
+  const comboEnd = watchlistComboHtml.indexOf('</section>', comboStart);
+  assert.ok(comboEnd > comboStart);
+  const comboSectionHtml = watchlistComboHtml.slice(comboStart, comboEnd);
+  assert.equal(
+    comboSectionHtml.includes(bankSavingsProd.name),
+    false,
+    'WatchlistComboOptimizer must exclude PCT bank-savings items from quick picks'
+  );
+  assert.equal(
+    comboSectionHtml.includes('6 ₫'),
+    false,
+    'WatchlistComboOptimizer must not format PCT interest rate as VND'
+  );
+  assert.equal(
+    comboSectionHtml.includes(orgDevA.name),
+    false,
+    'WatchlistComboOptimizer must exclude organization items from quick picks'
+  );
+  assert.equal(
+    comboSectionHtml.includes(hotelPlaceProd.name),
+    false,
+    'WatchlistComboOptimizer must exclude place items from quick picks'
+  );
+  assert.ok(
+    comboSectionHtml.includes(phoneA.name),
+    'WatchlistComboOptimizer keeps retail smartphones in quick picks'
+  );
+  assert.ok(
+    comboSectionHtml.includes(phoneB.name),
+    'WatchlistComboOptimizer keeps retail catalog products in quick picks'
+  );
 
   console.warn('✅ Real Estate & Related Items web UI suite passed');
 }

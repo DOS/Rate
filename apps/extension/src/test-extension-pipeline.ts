@@ -15501,7 +15501,7 @@ async function runTests() {
     );
   }
 
-  // --- DOS/Rate#2092: 31 canonical categories, organization suppression, PCT pricing & 5-star scores ---
+  // --- DOS/Rate#2092: 32 canonical categories, organization suppression, PCT pricing & 5-star scores ---
   {
     const { ALL_CANONICAL_CATEGORY_SLUGS } =
       await import('../../web/src/lib/rate-domain-core.js');
@@ -15538,7 +15538,7 @@ async function runTests() {
       );
     }
 
-    // 2. Locale key parity across vi/en/cs for all 31 category names + non-storage variant titles + neutral insufficient_history
+    // 2. Locale key parity across vi/en/cs for all 32 category names + non-storage variant titles + neutral insufficient_history
     const cats2092 = readLocaleCatalogues();
     const expectedCategoryMsgKeys = [
       'categorySmartphones',
@@ -15811,7 +15811,7 @@ async function runTests() {
       assert.ok(tvPickerHtml.includes('Choose the Option You Are Viewing'));
       assert.equal(tvPickerHtml.includes('Storage'), false);
 
-      // 5. Organization detection & sidepanel integration (31 categories, Deal Radar, organization suppression, 5-star scores)
+      // 5. Organization detection & sidepanel integration (32 categories, Deal Radar, organization suppression, 5-star scores)
       assert.equal(
         isOrganizationEntity({
           entityType: 'organization',
@@ -15903,12 +15903,14 @@ async function runTests() {
         },
       };
       const radarUrls2092: string[] = [];
+      const merchantUrls2092: string[] = [];
       const root2092 = {
         innerHTML: '',
         querySelector: () => null,
         querySelectorAll: () => [],
       };
       const radarSlot2092 = { innerHTML: '' };
+      const merchantSlot2092 = { innerHTML: '' };
       const spStorageListeners2092: Array<
         (c: Record<string, unknown>, a: string) => void
       > = [];
@@ -15948,6 +15950,10 @@ async function runTests() {
               },
             }),
           };
+        }
+        if (u.includes('/api/v1/rate/merchants')) {
+          merchantUrls2092.push(u);
+          return { ok: true, json: async () => ({ ok: true, data: [] }) };
         }
         return { ok: true, json: async () => ({ ok: true, data: [] }) };
       };
@@ -16013,6 +16019,7 @@ async function runTests() {
         getElementById: (id: string) => {
           if (id === 'panel-root') return root2092;
           if (id === 'deal-radar-slot') return radarSlot2092;
+          if (id === 'merchant-trust-slot') return merchantSlot2092;
           return null;
         },
         addEventListener: (ev: string, cb: () => void) => {
@@ -16049,13 +16056,23 @@ async function runTests() {
         'Deal Radar query must use category=tvs, never coerce to smartphones'
       );
       assert.ok(
+        merchantUrls2092.some((u) => u.includes('/api/v1/rate/merchants')),
+        'Product lookup must fetch merchant trust directory'
+      );
+      assert.ok(root2092.innerHTML.includes('id="deal-radar-slot"'));
+      assert.ok(root2092.innerHTML.includes('id="merchant-trust-slot"'));
+      assert.ok(
         radarSlot2092.innerHTML.includes('5.4%') &&
           radarSlot2092.innerHTML.includes('0.4%') &&
           !radarSlot2092.innerHTML.includes('₫'),
         'Deal Radar PCT items must format without ₫'
       );
 
-      // Switch rendered entity to organization -> suppress retail price, compare, pin-alert, and watchlist controls
+      // Switch rendered entity to organization -> suppress retail price, compare, pin-alert, watchlist, merchant risk, Deal Radar, and merchant directory
+      radarUrls2092.length = 0;
+      merchantUrls2092.length = 0;
+      radarSlot2092.innerHTML = '';
+      merchantSlot2092.innerHTML = '';
       activeLookup2092 = {
         ...activeLookup2092,
         categorySlug: 'real-estate-developers',
@@ -16066,6 +16083,15 @@ async function runTests() {
           name: 'Vinhomes',
           min_price: 0,
           max_price: 0,
+        },
+        merchantProfile: {
+          id: 'm-org',
+          name: 'Vinhomes Official',
+          is_official: true,
+          trust_score: 88,
+          risk_score: 5,
+          dosafe_risk_score: 5,
+          review_risk_score: 4,
         },
         compareUrl: null,
         versusUrl: null,
@@ -16128,6 +16154,15 @@ async function runTests() {
       assert.equal(root2092.innerHTML.includes('data-pin-alert-toggle'), false);
       assert.equal(root2092.innerHTML.includes('/compare'), false);
       assert.equal(root2092.innerHTML.includes('/watchlist'), false);
+      assert.equal(radarUrls2092.length, 0);
+      assert.equal(merchantUrls2092.length, 0);
+      assert.equal(root2092.innerHTML.includes('deal-radar-slot'), false);
+      assert.equal(root2092.innerHTML.includes('merchant-trust-slot'), false);
+      assert.equal(
+        root2092.innerHTML.includes(cats2092.en.merchantCardTitle!.message),
+        false
+      );
+      assert.equal(root2092.innerHTML.includes('88/100'), false);
 
       // Verify Czech locale rendering for non-smartphones category & 5-star scores
       activeLocale2092 = 'cs';
@@ -16138,6 +16173,54 @@ async function runTests() {
       await new Promise((r) => setTimeout(r, 20));
       assert.ok(root2092.innerHTML.includes('Realitní developeři'));
       assert.ok(root2092.innerHTML.includes('★ 4,6 / 5'));
+      assert.equal(radarUrls2092.length, 0);
+      assert.equal(merchantUrls2092.length, 0);
+      assert.equal(root2092.innerHTML.includes('deal-radar-slot'), false);
+      assert.equal(root2092.innerHTML.includes('merchant-trust-slot'), false);
+      assert.equal(
+        root2092.innerHTML.includes(cats2092.cs.merchantCardTitle!.message),
+        false
+      );
+
+      // Also verify suppression on `chains` organization entity
+      activeLocale2092 = 'en';
+      activeLookup2092 = {
+        ...activeLookup2092,
+        categorySlug: 'chains',
+        entityType: 'organization',
+        masterProduct: {
+          ...activeLookup2092.masterProduct!,
+          slug: 'highlands-coffee',
+          name: 'Highlands Coffee',
+        },
+        productDetailUrl: '/chains/highlands-coffee',
+        leaderboardUrl: '/leaderboard?cat=chains',
+        leaderboardStandings: [
+          {
+            criterion: 'combined',
+            rank: 2,
+            totalInCategory: 12,
+            score5: 4.3,
+            score10: 8.6,
+            categorySlug: 'chains',
+          },
+        ],
+      };
+      spStorageListeners2092.at(-1)!(
+        { lookup_tab_latest: { newValue: 'refresh-chains' } },
+        'session'
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      assert.ok(root2092.innerHTML.includes('Highlands Coffee'));
+      assert.equal(radarUrls2092.length, 0);
+      assert.equal(merchantUrls2092.length, 0);
+      assert.equal(root2092.innerHTML.includes('deal-radar-slot'), false);
+      assert.equal(root2092.innerHTML.includes('merchant-trust-slot'), false);
+      assert.equal(
+        root2092.innerHTML.includes(cats2092.en.merchantCardTitle!.message),
+        false
+      );
+      assert.equal(root2092.innerHTML.includes('88/100'), false);
     } finally {
       for (const [key, desc] of savedGlobals2092) {
         if (desc) Object.defineProperty(g2092, key, desc);
@@ -16146,7 +16229,7 @@ async function runTests() {
     }
 
     console.log(
-      '  ✅ [DOS/Rate#2092: 31 canonical categories, organization suppression, PCT pricing & 5-star scores] Verified'
+      '  ✅ [DOS/Rate#2092: 32 canonical categories, organization suppression, PCT pricing & 5-star scores] Verified'
     );
   }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');

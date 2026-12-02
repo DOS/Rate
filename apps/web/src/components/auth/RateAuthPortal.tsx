@@ -6,6 +6,10 @@ import { useTranslations } from 'next-intl';
 import { Link } from '@/lib/navigation';
 import { getBrowserSupabase } from '@/lib/supabase/browser';
 import { PASSWORD_MIN_LENGTH } from '@/lib/constants';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import {
   BsArrowRight,
   BsBellFill,
@@ -302,352 +306,380 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
           ? copy.forgotSub
           : copy.otpSub;
 
+  const trustFeatures = [
+    {
+      key: 'reviews',
+      Icon: BsStarFill,
+      iconClass: 'bg-brand-bg text-ink-primary',
+      title: copy.feature1Title,
+      desc: copy.feature1Desc,
+    },
+    {
+      key: 'alerts',
+      Icon: BsBellFill,
+      iconClass: 'bg-status-info-bg text-status-info-fg',
+      title: copy.feature2Title,
+      desc: copy.feature2Desc,
+    },
+    {
+      key: 'audit',
+      Icon: BsShieldCheck,
+      iconClass: 'bg-status-good-bg text-status-good-fg',
+      title: copy.feature3Title,
+      desc: copy.feature3Desc,
+    },
+  ] as const;
+
+  const quickLinks = [
+    { href: '/smartphones', label: t('pillSmartphones') },
+    { href: '/laptops', label: t('pillLaptops') },
+    { href: '/merchants', label: t('pillMerchants') },
+    { href: '/watchlist', label: t('pillWatchlist') },
+  ] as const;
+
+  const modeTabs: ReadonlyArray<{
+    id: RateAuthMode;
+    href: string;
+    label: string;
+  }> = [
+    { id: 'login', href: '/login', label: t('tabLogin') },
+    { id: 'register', href: '/register', label: t('tabRegister') },
+    { id: 'two-factor-auth', href: '/two-factor-auth', label: t('tabOtp') },
+    { id: 'forgot-password', href: '/forgot-password', label: t('tabReset') },
+  ];
+
   return (
-    <section className="bg-light py-5">
-      <div className="py-lg-4 container">
-        <div className="row g-4 align-items-stretch">
+    <section className="bg-canvas py-[32px]! sm:py-[48px]!">
+      <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px] lg:py-[16px]">
+        <div className="grid grid-cols-1 items-stretch gap-[24px] lg:grid-cols-12">
           {/* Left Column: Rate.vn Trust & Security Architecture */}
-          <div className="col-lg-6 d-flex order-2 order-lg-1">
-            <div className="card rounded-4 bg-dark p-xl-5 d-flex flex-column justify-content-between w-100 border-0 p-4 text-white shadow-sm">
-              <div>
-                <div className="d-inline-flex align-items-center bg-danger bg-opacity-25 rounded-pill small fw-medium mb-3 gap-2 px-3 py-1 text-white">
-                  <BsShieldLockFill className="text-danger" />
-                  <span>{copy.badge}</span>
-                </div>
-                <h1 className="h2 fw-bold mb-3 text-white">
-                  {copy.trustTitle}
-                </h1>
-                <p className="text-white-50 mb-4">{copy.trustSubtitle}</p>
+          <div className="order-[2] flex lg:order-[1] lg:col-span-6">
+            <Card className="rate-surface-dark rate-ink-on-dark flex w-full flex-col justify-between">
+              <CardContent className="flex h-full flex-col justify-between p-[24px] sm:p-[28px] xl:p-[40px]">
+                <div>
+                  <Badge variant="brand" className="mb-[12px]">
+                    <BsShieldLockFill
+                      className="shrink-0 text-ink-primary"
+                      aria-hidden="true"
+                    />
+                    <span>{copy.badge}</span>
+                  </Badge>
+                  <h1 className="mt-[0px]! mb-[12px]! text-[26px]! leading-[1.2]! font-bold! text-fg-primary! sm:text-[30px]!">
+                    {copy.trustTitle}
+                  </h1>
+                  <p className="mt-[0px]! mb-[24px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
+                    {copy.trustSubtitle}
+                  </p>
 
-                <div className="d-flex flex-column gap-3">
-                  <div className="rounded-3 bg-opacity-10 d-flex align-items-start gap-3 bg-white p-3">
-                    <div className="rounded-3 bg-danger flex-shrink-0 p-2 text-white">
-                      <BsStarFill />
-                    </div>
-                    <div>
-                      <div className="fw-semibold mb-1 text-white">
-                        {copy.feature1Title}
-                      </div>
-                      <div className="small text-white-50">
-                        {copy.feature1Desc}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="rounded-3 bg-opacity-10 d-flex align-items-start gap-3 bg-white p-3">
-                    <div className="rounded-3 bg-primary flex-shrink-0 p-2 text-white">
-                      <BsBellFill />
-                    </div>
-                    <div>
-                      <div className="fw-semibold mb-1 text-white">
-                        {copy.feature2Title}
-                      </div>
-                      <div className="small text-white-50">
-                        {copy.feature2Desc}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="rounded-3 bg-opacity-10 d-flex align-items-start gap-3 bg-white p-3">
-                    <div className="rounded-3 bg-success flex-shrink-0 p-2 text-white">
-                      <BsShieldCheck />
-                    </div>
-                    <div>
-                      <div className="fw-semibold mb-1 text-white">
-                        {copy.feature3Title}
-                      </div>
-                      <div className="small text-white-50">
-                        {copy.feature3Desc}
-                      </div>
-                    </div>
+                  <div className="flex flex-col gap-[12px]">
+                    {trustFeatures.map(
+                      ({ key, Icon, iconClass, title, desc }) => (
+                        <div
+                          key={key}
+                          className="flex items-start gap-[12px] rounded-[12px] border-[1px] border-solid border-border-subtle bg-surface p-[14px]"
+                        >
+                          <div
+                            className={`flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-[8px] ${iconClass}`}
+                          >
+                            <Icon aria-hidden="true" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="mb-[2px] text-[15px] font-semibold text-fg-primary">
+                              {title}
+                            </div>
+                            <div className="text-[13px] leading-[1.5] text-fg-secondary">
+                              {desc}
+                            </div>
+                          </div>
+                        </div>
+                      )
+                    )}
                   </div>
                 </div>
-              </div>
 
-              <div className="border-top border-secondary border-opacity-25 d-flex mt-4 flex-wrap gap-2 pt-3">
-                <Link
-                  href="/smartphones"
-                  className="btn btn-sm btn-outline-light rounded-pill px-3"
-                >
-                  {t('pillSmartphones')}
-                </Link>
-                <Link
-                  href="/laptops"
-                  className="btn btn-sm btn-outline-light rounded-pill px-3"
-                >
-                  {t('pillLaptops')}
-                </Link>
-                <Link
-                  href="/merchants"
-                  className="btn btn-sm btn-outline-light rounded-pill px-3"
-                >
-                  {t('pillMerchants')}
-                </Link>
-                <Link
-                  href="/watchlist"
-                  className="btn btn-sm btn-outline-light rounded-pill px-3"
-                >
-                  {t('pillWatchlist')}
-                </Link>
-              </div>
-            </div>
+                <div className="mt-[24px] flex flex-wrap gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[16px]">
+                  {quickLinks.map((item) => (
+                    <Button
+                      key={item.href}
+                      variant="outline"
+                      size="sm"
+                      wrap
+                      asChild
+                    >
+                      <Link href={item.href}>{item.label}</Link>
+                    </Button>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
           </div>
 
           {/* Right Column: Interactive Supabase Auth Form */}
-          <div className="col-lg-6 d-flex order-1 order-lg-2">
-            <div className="card rounded-4 p-xl-5 w-100 border-0 bg-white p-4 shadow-sm">
-              {/* Mode Switcher Pills */}
-              <div className="d-flex border-bottom mb-4 flex-wrap gap-2 pb-3">
-                <Link
-                  href="/login"
-                  className={`btn btn-sm rounded-pill px-3 ${
-                    mode === 'login'
-                      ? 'btn-danger fw-semibold'
-                      : 'btn-light text-muted'
-                  }`}
-                >
-                  {t('tabLogin')}
-                </Link>
-                <Link
-                  href="/register"
-                  className={`btn btn-sm rounded-pill px-3 ${
-                    mode === 'register'
-                      ? 'btn-danger fw-semibold'
-                      : 'btn-light text-muted'
-                  }`}
-                >
-                  {t('tabRegister')}
-                </Link>
-                <Link
-                  href="/two-factor-auth"
-                  className={`btn btn-sm rounded-pill px-3 ${
-                    mode === 'two-factor-auth'
-                      ? 'btn-danger fw-semibold'
-                      : 'btn-light text-muted'
-                  }`}
-                >
-                  {t('tabOtp')}
-                </Link>
-                <Link
-                  href="/forgot-password"
-                  className={`btn btn-sm rounded-pill px-3 ${
-                    mode === 'forgot-password'
-                      ? 'btn-danger fw-semibold'
-                      : 'btn-light text-muted'
-                  }`}
-                >
-                  {t('tabReset')}
-                </Link>
-              </div>
-
-              <h2 className="h3 fw-bold text-dark mb-2">{headingTitle}</h2>
-              <p className="text-muted small mb-4">{headingSub}</p>
-
-              {errorMessage && (
-                <div
-                  className="alert alert-danger d-flex align-items-center rounded-3 small gap-2 py-2"
-                  role="alert"
-                >
-                  <BsExclamationTriangleFill className="flex-shrink-0" />
-                  <span>{errorMessage}</span>
-                </div>
-              )}
-
-              {successMessage && (
-                <div
-                  className="alert alert-success d-flex align-items-center rounded-3 small gap-2 py-2"
-                  role="status"
-                >
-                  <BsCheckCircleFill className="flex-shrink-0" />
-                  <span>{successMessage}</span>
-                </div>
-              )}
-
-              <form
-                onSubmit={handleSubmit}
-                className="d-flex flex-column gap-3"
-              >
-                {mode === 'register' && (
-                  <div>
-                    <label
-                      htmlFor="rate-auth-fullname"
-                      className="form-label small fw-semibold text-dark"
-                    >
-                      <BsPersonFill className="text-danger me-1" />
-                      {copy.fullNameLabel}
-                    </label>
-                    <input
-                      id="rate-auth-fullname"
-                      type="text"
-                      autoComplete="name"
-                      className="form-control rounded-3"
-                      placeholder={copy.fullNamePlaceholder}
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      required
-                    />
-                  </div>
-                )}
-
-                <div>
-                  <label
-                    htmlFor="rate-auth-email"
-                    className="form-label small fw-semibold text-dark"
-                  >
-                    <BsEnvelopeFill className="text-danger me-1" />
-                    {copy.emailLabel}
-                  </label>
-                  <input
-                    id="rate-auth-email"
-                    type="email"
-                    autoComplete="email"
-                    className="form-control rounded-3"
-                    placeholder={copy.emailPlaceholder}
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    required
-                  />
-                </div>
-
-                {(mode === 'login' || mode === 'register') && (
-                  <div>
-                    <div className="d-flex justify-content-between align-items-center">
-                      <label
-                        htmlFor="rate-auth-password"
-                        className="form-label small fw-semibold text-dark mb-1"
+          <div className="order-[1] flex lg:order-[2] lg:col-span-6">
+            <Card className="w-full">
+              <CardContent className="p-[24px] sm:p-[28px] xl:p-[40px]">
+                {/* Mode Switcher Tabs */}
+                <div className="mb-[20px] flex flex-wrap gap-[8px] border-b-[1px] border-solid border-border-subtle pb-[16px]">
+                  {modeTabs.map((tab) => {
+                    const isActive = mode === tab.id;
+                    return (
+                      <Button
+                        key={tab.id}
+                        variant={isActive ? 'primary' : 'outline'}
+                        size="sm"
+                        wrap
+                        asChild
                       >
-                        <BsLockFill className="text-danger me-1" />
-                        {copy.passwordLabel}
-                      </label>
-                      {mode === 'login' && (
                         <Link
-                          href="/forgot-password"
-                          className="small text-danger text-decoration-none fw-medium"
+                          href={tab.href}
+                          aria-current={isActive ? 'page' : undefined}
                         >
-                          {copy.forgotLink}
+                          {tab.label}
                         </Link>
-                      )}
-                    </div>
-                    <input
-                      id="rate-auth-password"
-                      type="password"
-                      autoComplete={
-                        mode === 'login' ? 'current-password' : 'new-password'
-                      }
-                      className="form-control rounded-3"
-                      placeholder={copy.passwordPlaceholder}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      minLength={PASSWORD_MIN_LENGTH}
-                      required
+                      </Button>
+                    );
+                  })}
+                </div>
+
+                <h2 className="mt-[0px]! mb-[8px]! text-[22px]! leading-[1.3]! font-bold! text-fg-primary! sm:text-[24px]!">
+                  {headingTitle}
+                </h2>
+                <p className="mt-[0px]! mb-[20px]! text-[14px]! leading-[1.5]! text-fg-secondary!">
+                  {headingSub}
+                </p>
+
+                {errorMessage && (
+                  <div
+                    className="mb-[16px] flex items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[12px] py-[10px] text-[13px] font-medium text-status-bad-fg"
+                    role="alert"
+                  >
+                    <BsExclamationTriangleFill
+                      className="shrink-0"
+                      aria-hidden="true"
                     />
+                    <span>{errorMessage}</span>
                   </div>
                 )}
 
-                {mode === 'register' && (
+                {successMessage && (
+                  <div
+                    className="mb-[16px] flex items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-good-fg/35 bg-status-good-bg px-[12px] py-[10px] text-[13px] font-medium text-status-good-fg"
+                    role="status"
+                  >
+                    <BsCheckCircleFill
+                      className="shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>{successMessage}</span>
+                  </div>
+                )}
+
+                <form
+                  onSubmit={handleSubmit}
+                  className="flex flex-col gap-[16px]"
+                >
+                  {mode === 'register' && (
+                    <div>
+                      <label
+                        htmlFor="rate-auth-fullname"
+                        className="mb-[6px] flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary"
+                      >
+                        <BsPersonFill
+                          className="shrink-0 text-ink-primary"
+                          aria-hidden="true"
+                        />
+                        <span>{copy.fullNameLabel}</span>
+                      </label>
+                      <Input
+                        id="rate-auth-fullname"
+                        type="text"
+                        autoComplete="name"
+                        placeholder={copy.fullNamePlaceholder}
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        required
+                      />
+                    </div>
+                  )}
+
                   <div>
                     <label
-                      htmlFor="rate-auth-confirm"
-                      className="form-label small fw-semibold text-dark"
+                      htmlFor="rate-auth-email"
+                      className="mb-[6px] flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary"
                     >
-                      <BsKeyFill className="text-danger me-1" />
-                      {copy.confirmPasswordLabel}
+                      <BsEnvelopeFill
+                        className="shrink-0 text-ink-primary"
+                        aria-hidden="true"
+                      />
+                      <span>{copy.emailLabel}</span>
                     </label>
-                    <input
-                      id="rate-auth-confirm"
-                      type="password"
-                      autoComplete="new-password"
-                      className="form-control rounded-3"
-                      placeholder={copy.confirmPasswordPlaceholder}
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      minLength={PASSWORD_MIN_LENGTH}
+                    <Input
+                      id="rate-auth-email"
+                      type="email"
+                      autoComplete="email"
+                      placeholder={copy.emailPlaceholder}
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
                       required
                     />
                   </div>
-                )}
 
-                {mode === 'two-factor-auth' && (
-                  <div>
-                    <div className="d-flex justify-content-between align-items-center mb-1">
-                      <label
-                        htmlFor="rate-auth-otp"
-                        className="form-label small fw-semibold text-dark mb-0"
-                      >
-                        <BsKeyFill className="text-danger me-1" />
-                        {copy.otpLabel}
-                      </label>
-                      <button
-                        type="button"
-                        onClick={handleSendOtpCode}
-                        disabled={loading || !email.trim()}
-                        className="btn btn-link btn-sm text-danger text-decoration-none fw-medium p-0"
-                      >
-                        {copy.sendMagicOtpBtn}
-                      </button>
+                  {(mode === 'login' || mode === 'register') && (
+                    <div>
+                      <div className="mb-[6px] flex flex-wrap items-center justify-between gap-[8px]">
+                        <label
+                          htmlFor="rate-auth-password"
+                          className="mb-[0px] flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary"
+                        >
+                          <BsLockFill
+                            className="shrink-0 text-ink-primary"
+                            aria-hidden="true"
+                          />
+                          <span>{copy.passwordLabel}</span>
+                        </label>
+                        {mode === 'login' && (
+                          <Link
+                            href="/forgot-password"
+                            data-slot="link"
+                            className="text-[13px] font-medium text-ink-primary no-underline hover:text-brand-hover hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                          >
+                            {copy.forgotLink}
+                          </Link>
+                        )}
+                      </div>
+                      <Input
+                        id="rate-auth-password"
+                        type="password"
+                        autoComplete={
+                          mode === 'login' ? 'current-password' : 'new-password'
+                        }
+                        placeholder={copy.passwordPlaceholder}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        minLength={PASSWORD_MIN_LENGTH}
+                        required
+                      />
                     </div>
-                    <input
-                      id="rate-auth-otp"
-                      type="text"
-                      autoComplete="one-time-code"
-                      inputMode="numeric"
-                      maxLength={8}
-                      className="form-control rounded-3 fw-bold fs-5 letter-spacing-2 text-center"
-                      placeholder={copy.otpPlaceholder}
-                      value={otpToken}
-                      onChange={(e) => setOtpToken(e.target.value)}
-                    />
-                  </div>
-                )}
+                  )}
 
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="btn btn-danger rounded-pill fw-semibold d-flex align-items-center justify-content-center mt-2 gap-2 py-2"
-                >
-                  <span>
-                    {loading
-                      ? copy.submitting
-                      : mode === 'login'
-                        ? copy.loginBtn
-                        : mode === 'register'
-                          ? copy.registerBtn
-                          : mode === 'forgot-password'
-                            ? copy.forgotBtn
-                            : otpToken.trim()
-                              ? copy.otpVerifyBtn
-                              : copy.sendMagicOtpBtn}
-                  </span>
-                  <BsArrowRight />
-                </button>
-              </form>
+                  {mode === 'register' && (
+                    <div>
+                      <label
+                        htmlFor="rate-auth-confirm"
+                        className="mb-[6px] flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary"
+                      >
+                        <BsKeyFill
+                          className="shrink-0 text-ink-primary"
+                          aria-hidden="true"
+                        />
+                        <span>{copy.confirmPasswordLabel}</span>
+                      </label>
+                      <Input
+                        id="rate-auth-confirm"
+                        type="password"
+                        autoComplete="new-password"
+                        placeholder={copy.confirmPasswordPlaceholder}
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        minLength={PASSWORD_MIN_LENGTH}
+                        required
+                      />
+                    </div>
+                  )}
 
-              <div className="border-top d-flex justify-content-between align-items-center small mt-4 flex-wrap gap-2 pt-3">
-                {mode === 'login' ? (
-                  <>
-                    <Link
-                      href="/register"
-                      className="text-dark fw-semibold text-decoration-none"
-                    >
-                      {copy.switchToRegister}
-                    </Link>
-                    <Link
-                      href="/two-factor-auth"
-                      className="text-muted text-decoration-none"
-                    >
-                      {copy.otpLink}
-                    </Link>
-                  </>
-                ) : (
-                  <Link
-                    href="/login"
-                    className="text-dark fw-semibold text-decoration-none"
+                  {mode === 'two-factor-auth' && (
+                    <div>
+                      <div className="mb-[6px] flex flex-wrap items-center justify-between gap-[8px]">
+                        <label
+                          htmlFor="rate-auth-otp"
+                          className="mb-[0px] flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary"
+                        >
+                          <BsKeyFill
+                            className="shrink-0 text-ink-primary"
+                            aria-hidden="true"
+                          />
+                          <span>{copy.otpLabel}</span>
+                        </label>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          wrap
+                          onClick={handleSendOtpCode}
+                          disabled={loading || !email.trim()}
+                          className="h-auto! min-h-[24px]! px-[6px]! py-[4px]! text-[13px]! font-medium text-ink-primary hover:text-brand-hover"
+                        >
+                          {copy.sendMagicOtpBtn}
+                        </Button>
+                      </div>
+                      <Input
+                        id="rate-auth-otp"
+                        type="text"
+                        autoComplete="one-time-code"
+                        inputMode="numeric"
+                        maxLength={8}
+                        className="rate-mono text-center text-[18px] font-bold tracking-[0.2em]"
+                        placeholder={copy.otpPlaceholder}
+                        value={otpToken}
+                        onChange={(e) => setOtpToken(e.target.value)}
+                      />
+                    </div>
+                  )}
+
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    disabled={loading}
+                    wrap
+                    className="mt-[8px] w-full"
                   >
-                    {copy.switchToLogin}
-                  </Link>
-                )}
-              </div>
-            </div>
+                    <span>
+                      {loading
+                        ? copy.submitting
+                        : mode === 'login'
+                          ? copy.loginBtn
+                          : mode === 'register'
+                            ? copy.registerBtn
+                            : mode === 'forgot-password'
+                              ? copy.forgotBtn
+                              : otpToken.trim()
+                                ? copy.otpVerifyBtn
+                                : copy.sendMagicOtpBtn}
+                    </span>
+                    <BsArrowRight aria-hidden="true" />
+                  </Button>
+                </form>
+
+                <div className="mt-[24px] flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[16px] text-[13px]">
+                  {mode === 'login' ? (
+                    <>
+                      <Link
+                        href="/register"
+                        data-slot="link"
+                        className="font-semibold text-fg-primary no-underline hover:text-ink-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                      >
+                        {copy.switchToRegister}
+                      </Link>
+                      <Link
+                        href="/two-factor-auth"
+                        data-slot="link"
+                        className="text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                      >
+                        {copy.otpLink}
+                      </Link>
+                    </>
+                  ) : (
+                    <Link
+                      href="/login"
+                      data-slot="link"
+                      className="font-semibold text-fg-primary no-underline hover:text-ink-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                    >
+                      {copy.switchToLogin}
+                    </Link>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
           </div>
         </div>
       </div>
