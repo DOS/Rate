@@ -2359,11 +2359,7 @@ export default function JReviewsSection({
                       counts.authentic > 0
                         ? t('basedOnAuthenticReviews', {
                             count: counts.authentic,
-                            // The cs decimal comma, as avgScore (DOS/Rate#1411).
-                            weightSum: formatPlainNumber(
-                              liveScores.userWeightSum,
-                              locale
-                            ),
+                            // The cs decimal comma (DOS/Rate#1411).
                             avgScore:
                               liveScores.user != null
                                 ? formatRatingValue(liveScores.user, locale, 2)

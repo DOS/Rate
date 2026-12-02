@@ -75,8 +75,8 @@ function main() {
     ['inspect.verifiedReviewsCount', { count: 3 }, '(3 ověřené recenze)'],
     [
       'reviews.basedOnAuthenticReviews',
-      { count: 1, weightSum: '1', avgScore: '4.75' },
-      'Vypočteno z 1 skutečné recenze (Σw = 1 · Vážený průměr: 4.75).',
+      { count: 1, avgScore: '4.75' },
+      'Vypočteno z 1 skutečné recenze (vážený průměr: 4.75).',
     ],
     [
       'analyzerCopy.summaryDefault',
