@@ -57,9 +57,10 @@ import {
   isCanonicalCategorySlug,
   isPlaceCategorySlug,
   productRatingScore5,
+  resolveCompareExpertRating5Shown,
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain';
-import { expertScore10ToStars5, roundScore } from '@/lib/rating-display';
+import { roundScore } from '@/lib/rating-display';
 import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
 import {
   COMBO_CART_DEFAULT_MAX_STORES,
@@ -3360,7 +3361,9 @@ async function executeGetChainBranches(
         branch.user_rating_weighted
       ),
       user_rating_5: resolveDisplayFiveStarRating(branch.user_rating_weighted),
-      expert_rating_5: expertScore10ToStars5(branch.expert_rating),
+      expert_rating_5: resolveCompareExpertRating5Shown({
+        expert_rating: branch.expert_rating,
+      }),
       expert_source_count: branch.expert_source_count,
       authentic_review_count: branch.authentic_review_count,
       price_min: branch.price_min,
@@ -3459,7 +3462,9 @@ function formatRelatedItemParty(
       party.user_rating_weighted
     ),
     user_rating_5: resolveDisplayFiveStarRating(party.user_rating_weighted),
-    expert_rating_5: expertScore10ToStars5(party.expert_rating),
+    expert_rating_5: resolveCompareExpertRating5Shown({
+      expert_rating: party.expert_rating,
+    }),
     authentic_review_count: party.authentic_review_count,
     canonical_citation_url: buildCategoryItemCitationUrl(
       party.category_slug,
@@ -3671,7 +3676,9 @@ async function executeGetItemRelations(
     item_count: stat.item_count,
     relation_count: stat.relation_count,
     avg_user_rating_5: resolveDisplayFiveStarRating(stat.avg_user_rating),
-    avg_expert_rating_5: expertScore10ToStars5(stat.avg_expert_rating),
+    avg_expert_rating_5: resolveCompareExpertRating5Shown({
+      expert_rating: stat.avg_expert_rating,
+    }),
     total_authentic_reviews: stat.total_authentic_reviews,
   }));
 

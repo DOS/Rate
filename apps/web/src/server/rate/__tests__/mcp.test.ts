@@ -38,6 +38,9 @@ import {
   type UrlInspectionResult,
 } from '../../../lib/rate-api';
 import { ALL_CANONICAL_CATEGORY_SLUGS } from '../../../lib/rate-domain';
+import { normalizeChainBranchesPayload } from '../../../lib/chain-branches';
+import { normalizeItemRelationsPayload } from '../../../lib/item-relations';
+import { getCachedItemBySlug } from '../index';
 import type { CrossPlatformDealRadarResponse } from '../deals';
 
 const FIXED_NOW_ISO = '2026-11-22T14:30:00.000Z';
@@ -4614,7 +4617,7 @@ async function runMcpTestSuite() {
         limit: options?.limit,
         offset: options?.offset,
       };
-      return {
+      return normalizeChainBranchesPayload({
         total: 12,
         filtered_total: 3,
         limit: options?.limit ?? 20,
@@ -4634,7 +4637,7 @@ async function runMcpTestSuite() {
             rating_score: 4.35,
             user_rating_weighted: 4.35,
             authentic_review_count: 42,
-            expert_rating: 9.2,
+            expert_rating: 4.6,
             expert_source_count: 3,
             address: '123 Nguyen Hue, District 1',
             province_code: 'ho-chi-minh',
@@ -4648,7 +4651,7 @@ async function runMcpTestSuite() {
             star_rating: null,
           },
         ],
-      };
+      });
     },
     getPlaceLocationFacets: async (category, province) => {
       capturedFacetsCall = { category, province };
@@ -4696,10 +4699,10 @@ async function runMcpTestSuite() {
       if (itemId !== projectItemId) {
         return { forward: [], reverse: [], reverse_stats: [] };
       }
-      return {
+      return normalizeItemRelationsPayload({
         forward: [
           {
-            id: 'rel-dev-1',
+            id: '21520000-0000-4000-8000-000000000101',
             relation_type: 'developed_by',
             forward_label_vi: 'Chu dau tu',
             forward_label_en: 'Developer',
@@ -4721,14 +4724,14 @@ async function runMcpTestSuite() {
               category_name: 'Real Estate Developers',
               entity_type: 'organization',
               thumbnail: null,
-              expert_rating: 8.8,
+              expert_rating: 4.4,
               user_rating_weighted: 4.5,
               rating_score: 4.5,
               authentic_review_count: 18,
             },
           },
           {
-            id: 'rel-built-1',
+            id: '21520000-0000-4000-8000-000000000102',
             relation_type: 'built_by',
             forward_label_vi: 'Nha thau xay dung',
             forward_label_en: 'Contractor',
@@ -4750,14 +4753,14 @@ async function runMcpTestSuite() {
               category_name: 'Real Estate Contractors',
               entity_type: 'organization',
               thumbnail: null,
-              expert_rating: 8.4,
+              expert_rating: 4.2,
               user_rating_weighted: 4.2,
               rating_score: 4.2,
               authentic_review_count: 9,
             },
           },
           {
-            id: 'rel-mgmt-1',
+            id: '21520000-0000-4000-8000-000000000103',
             relation_type: 'managed_by',
             forward_label_vi: 'Don vi quan ly van hanh',
             forward_label_en: 'Property Manager',
@@ -4788,7 +4791,7 @@ async function runMcpTestSuite() {
         ],
         reverse: [
           {
-            id: 'rel-rev-1',
+            id: '21520000-0000-4000-8000-000000000104',
             relation_type: 'part_of_chain',
             reverse_label_vi: 'Chi nhanh thuoc chuoi',
             reverse_label_en: 'Chain Branches',
@@ -4809,7 +4812,7 @@ async function runMcpTestSuite() {
               category_name: 'Cafes',
               entity_type: 'place',
               thumbnail: null,
-              expert_rating: 8.0,
+              expert_rating: 4.0,
               user_rating_weighted: 4.4,
               rating_score: 4.4,
               authentic_review_count: 15,
@@ -4826,12 +4829,12 @@ async function runMcpTestSuite() {
             display_order: 5,
             item_count: 1,
             relation_count: 1,
-            avg_expert_rating: 8.0,
+            avg_expert_rating: 4.0,
             avg_user_rating: 4.4,
             total_authentic_reviews: 15,
           },
         ],
-      };
+      });
     },
   };
 
@@ -5104,9 +5107,27 @@ async function runMcpTestSuite() {
     4.4
   );
   assert.equal(
+    relHappyJson.result.structuredContent.outgoing_relations[1]?.target
+      .expert_rating_5,
+    4.2
+  );
+  assert.equal(
+    relHappyJson.result.structuredContent.outgoing_relations[2]?.target
+      .expert_rating_5,
+    null
+  );
+  assert.equal(
     relHappyJson.result.structuredContent.outgoing_relations[0]?.target
       .canonical_citation_url,
     'https://rate.vn/real-estate-developers/vinhomes-jsc'
+  );
+  assert.equal(
+    (
+      relHappyJson.result.structuredContent.incoming_relations[0]?.source as {
+        expert_rating_5?: number | null;
+      }
+    )?.expert_rating_5,
+    4
   );
   assert.equal(
     relHappyJson.result.structuredContent.incoming_relations[0]?.source
@@ -5145,6 +5166,58 @@ async function runMcpTestSuite() {
   };
   assert.equal(relMasterJson.result.structuredContent.found, true);
   assert.equal(relMasterJson.result.structuredContent.outgoing_count, 3);
+
+  const relUnlinkedRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'rel-unlinked-1',
+        method: 'tools/call',
+        params: {
+          name: 'get_item_relations',
+          arguments: { slug: unlinkedMasterProduct.slug },
+        },
+      })
+    ),
+    {
+      readers: wave6Readers,
+      rateLimiter: relationsMcpLimiter,
+      auditUrlRateLimiter: relationsAuditLimiter,
+    }
+  );
+  const relUnlinkedJson = (await relUnlinkedRes.json()) as {
+    result: {
+      structuredContent: {
+        found: boolean;
+        item: { slug: string; canonical_citation_url: string } | null;
+        outgoing_count: number;
+        incoming_count: number;
+        outgoing_relations: unknown[];
+        incoming_relations: unknown[];
+        incoming_stats: unknown[];
+      };
+    };
+  };
+  assert.equal(relUnlinkedJson.result.structuredContent.found, true);
+  assert.equal(
+    relUnlinkedJson.result.structuredContent.item?.canonical_citation_url,
+    'https://rate.vn/monitors/standalone-monitor-2152'
+  );
+  assert.equal(relUnlinkedJson.result.structuredContent.outgoing_count, 0);
+  assert.equal(relUnlinkedJson.result.structuredContent.incoming_count, 0);
+  assert.deepEqual(
+    relUnlinkedJson.result.structuredContent.outgoing_relations,
+    []
+  );
+  assert.deepEqual(
+    relUnlinkedJson.result.structuredContent.incoming_relations,
+    []
+  );
+  assert.deepEqual(relUnlinkedJson.result.structuredContent.incoming_stats, []);
+
+  for (const badItemSlug of ['', '../bad', '__proto__', 'null', '000']) {
+    assert.equal(await getCachedItemBySlug(badItemSlug), null);
+  }
 
   const relNotFoundRes = await handleMcpHttpPost(
     makeMcpRequest(
