@@ -1,0 +1,565 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { NextIntlClientProvider } from 'next-intl';
+import {
+  AppRouterContext,
+  type AppRouterInstance,
+} from 'next/dist/shared/lib/app-router-context.shared-runtime';
+import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
+import csMessages from '../../../../locales/cs.json';
+import enMessages from '../../../../locales/en.json';
+import viMessages from '../../../../locales/vi.json';
+import { pickClientMessages } from '../../../lib/client-messages';
+import type { ItemCatalogRow } from '../../../lib/item-directory';
+import LeaderboardExplorer from '../LeaderboardExplorer';
+
+const testDir = dirname(fileURLToPath(import.meta.url));
+const webSrcDir = join(testDir, '..', '..', '..');
+
+const LOCALES = ['vi', 'en', 'cs'] as const;
+type Locale = (typeof LOCALES)[number];
+
+const IntlProvider = NextIntlClientProvider as React.ComponentType<{
+  locale: string;
+  messages: Record<string, unknown>;
+  timeZone: string;
+  children?: React.ReactNode;
+}>;
+
+const mockRouter: AppRouterInstance = {
+  back: () => {},
+  forward: () => {},
+  refresh: () => {},
+  push: () => {},
+  replace: () => {},
+  prefetch: () => {},
+  bfcacheId: 'test-leaderboard-explorer-tailwind',
+};
+
+const LEGACY_BOOTSTRAP_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
+  [
+    'btn / btn-*',
+    /(?:^|\s)btn(?:-(?:primary|secondary|success|danger|warning|info|light|dark|outline-\w+|sm|lg))?(?=\s|$)/,
+  ],
+  ['progress / progress-bar', /(?:^|\s)progress(?:-bar)?(?=\s|$)/],
+  [
+    'badge / card-body / rate-card / alert / input-group*',
+    /(?:^|\s)(?:badge(?:-(?:pill))?|card(?:-(?:body|header|footer))?|rate-card|alert(?:-(?:light|danger|success|warning|info))?|input-group(?:-text|-sm|-lg)?)(?=\s|$)/,
+  ],
+  [
+    'form-control / form-select / form-label',
+    /\bform-(?:control|select(?:-sm|-lg)?|label|check-input)\b/,
+  ],
+  [
+    'container / row / col-* / g-*',
+    /(?:^|\s)(?:container(?:-fluid)?|row|g-[1-5]|col-(?:\d+|sm-|md-|lg-|xl-)[\w-]*)(?=\s|$)/,
+  ],
+  [
+    'd-flex / d-block / d-none / d-grid / d-sm-* / d-lg-*',
+    /\bd-(?:inline-)?(?:flex|grid|block|none)|d-(?:sm|md|lg|xl)-(?:inline-)?(?:flex|block|none)\b/,
+  ],
+  [
+    'flex-column / flex-grow-1 / flex-shrink-0 / justify-content-* / align-items-*',
+    /\b(?:flex-column|flex-md-column|flex-grow-1|flex-shrink-0|justify-content-[\w-]+|align-items-[\w-]+)\b/,
+  ],
+  [
+    'bg-light / bg-white / bg-dark / bg-warning / bg-opacity-*',
+    /\bbg-(?:light|white|dark|primary|danger|success|warning|opacity-\d+)\b/,
+  ],
+  [
+    'text-dark / text-muted / text-secondary / text-white* / text-wrap / text-truncate / text-decoration-*',
+    /\btext-(?:dark|muted|secondary|light|white(?:-50)?|primary|danger|success|warning|info|wrap|truncate|uppercase|start|end|md-end|decoration-(?:none|line-through))\b/,
+  ],
+  [
+    'mw-100 / w-100 / h-100 / rounded-* / shadow-sm',
+    /\b(?:mw-100|w-100|h-100|rounded-(?:circle|pill|3|4)|shadow-sm)\b/,
+  ],
+  [
+    'Bootstrap spacing / heading / font / border utilities',
+    /(?:^|\s)(?:fw-(?:bold|semibold|medium|normal)|h[1-6]|fs-[1-6]|small|lh-sm|ms-(?:auto|[0-5])|me-[0-5]|pe-[0-5]|ps-[0-5]|pt-[0-5]|pb-[0-5]|py-[0-5]|px-[0-5]|p-[0-5]|p-(?:md|lg)-[0-5]|mb-[0-5]|mt-[0-5]|my-[0-5]|border|border-top|border-bottom|border-start-0|border-end-0|border-secondary|border-opacity-\d+)(?=\s|$)/,
+  ],
+];
+
+const SOURCE_AMBIGUOUS_BOOTSTRAP_PATTERNS: ReadonlyArray<
+  readonly [string, RegExp]
+> = [
+  ...LEGACY_BOOTSTRAP_PATTERNS,
+  ['Bootstrap gap-* utility', /(?:^|\s)gap-[1-5](?=\s|$)/],
+];
+
+function fullMessages(locale: Locale) {
+  return locale === 'en'
+    ? enMessages
+    : locale === 'cs'
+      ? csMessages
+      : viMessages;
+}
+
+function extractHtmlClasses(html: string): string[] {
+  const classes: string[] = [];
+  for (const m of html.matchAll(/\bclass="([^"]*)"/g)) {
+    const rawCls = m[1] ?? '';
+    // CompareQuickToggle is an out-of-scope child component not migrated in #2355.
+    if (
+      rawCls === 'd-inline-flex align-items-center flex-wrap gap-1' ||
+      rawCls === 'd-inline-flex align-items-center gap-1'
+    ) {
+      continue;
+    }
+    classes.push(rawCls);
+  }
+  return classes;
+}
+
+function extractSourceClassStrings(src: string): string[] {
+  const classes: string[] = [];
+  for (const m of src.matchAll(/\bclassName\s*=\s*"([^"]*)"/g)) {
+    classes.push(m[1] ?? '');
+  }
+  for (const m of src.matchAll(/\bclassName\s*=\s*\{([^}]*)\}/g)) {
+    const expr = m[1] ?? '';
+    for (const lit of expr.matchAll(/['"`]([^'"`]+)['"`]/g)) {
+      classes.push(lit[1] ?? '');
+    }
+  }
+  return classes;
+}
+
+function stripTagContent(html: string, tagName: string): string {
+  const lower = html.toLowerCase();
+  const openPrefix = `<${tagName.toLowerCase()}`;
+  const closeToken = `</${tagName.toLowerCase()}>`;
+  let out = '';
+  let cursor = 0;
+  while (cursor < html.length) {
+    const start = lower.indexOf(openPrefix, cursor);
+    if (start === -1) {
+      out += html.slice(cursor);
+      break;
+    }
+    const nextChar = lower[start + openPrefix.length];
+    if (nextChar && nextChar !== '>' && !/\s/.test(nextChar)) {
+      out += html.slice(cursor, start + openPrefix.length);
+      cursor = start + openPrefix.length;
+      continue;
+    }
+    out += html.slice(cursor, start);
+    const end = lower.indexOf(closeToken, start + openPrefix.length);
+    if (end === -1) break;
+    cursor = end + closeToken.length;
+  }
+  return out;
+}
+
+function findTagOpenings(src: string, prefix: string): string[] {
+  const out: string[] = [];
+  let cursor = 0;
+  while (cursor < src.length) {
+    const start = src.indexOf(prefix, cursor);
+    if (start === -1) break;
+    const end = src.indexOf('>', start + prefix.length);
+    if (end === -1) break;
+    out.push(src.slice(start, end + 1));
+    cursor = end + 1;
+  }
+  return out;
+}
+
+function assertNoLegacyBootstrap(
+  classes: readonly string[],
+  contextLabel: string,
+  patterns: ReadonlyArray<readonly [string, RegExp]> = LEGACY_BOOTSTRAP_PATTERNS
+) {
+  for (const cls of classes) {
+    for (const [patternLabel, re] of patterns) {
+      assert.doesNotMatch(
+        cls,
+        re,
+        `${contextLabel}: class "${cls}" must not contain legacy Bootstrap pattern: ${patternLabel}`
+      );
+    }
+  }
+}
+
+function assertFiveStarRule(html: string, contextLabel: string) {
+  const visible = stripTagContent(stripTagContent(html, 'script'), 'svg');
+  assert.equal(
+    /\d\s*\/\s*10(?![0-9])/.test(visible),
+    false,
+    `${contextLabel}: rendered HTML must never expose /10 scores`
+  );
+}
+
+function parseHexRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  return [
+    Number.parseInt(clean.slice(0, 2), 16),
+    Number.parseInt(clean.slice(2, 4), 16),
+    Number.parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+function relativeLuminance([r, g, b]: [number, number, number]): number {
+  const channel = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+}
+
+function contrastRatio(
+  fg: [number, number, number],
+  bg: [number, number, number]
+): number {
+  const [hi, lo] = [relativeLuminance(fg), relativeLuminance(bg)].sort(
+    (a, b) => b - a
+  );
+  return (hi! + 0.05) / (lo! + 0.05);
+}
+
+function renderExplorer(
+  locale: Locale,
+  props: React.ComponentProps<typeof LeaderboardExplorer>
+): string {
+  return renderToStaticMarkup(
+    React.createElement(
+      AppRouterContext.Provider,
+      { value: mockRouter },
+      React.createElement(
+        PathnameContext.Provider,
+        { value: '/leaderboard' },
+        React.createElement(
+          IntlProvider,
+          {
+            locale,
+            messages: pickClientMessages(
+              fullMessages(locale) as unknown as Record<string, unknown>,
+              'leaderboard'
+            ),
+            timeZone: 'Asia/Ho_Chi_Minh',
+          },
+          React.createElement(LeaderboardExplorer, props)
+        )
+      )
+    )
+  );
+}
+
+async function main() {
+  console.warn(
+    'Running LeaderboardExplorer Tailwind CSS v4 suite (DOS/Rate#2355)...'
+  );
+
+  // 1. @source registration in tailwind.css
+  const tailwindSrc = readFileSync(
+    join(webSrcDir, 'app/style/tailwind.css'),
+    'utf8'
+  );
+  assert.ok(
+    tailwindSrc.includes(
+      '@source "../../components/leaderboard/LeaderboardExplorer.tsx";'
+    ),
+    'tailwind.css must register LeaderboardExplorer.tsx in @source'
+  );
+
+  // 2. Source-level guards: zero dashes, zero legacy Bootstrap, zero bg-card / border-input,
+  //    zero text-fg-muted! on bg-elevated, heading/paragraph ! overrides, aria-hidden icons,
+  //    and rank-3 badge contrast preservation (#2305 / #2314).
+  const explorerSrc = readFileSync(
+    join(webSrcDir, 'components/leaderboard/LeaderboardExplorer.tsx'),
+    'utf8'
+  );
+  const selfSrc = readFileSync(fileURLToPath(import.meta.url), 'utf8');
+
+  for (const [label, src] of [
+    ['LeaderboardExplorer.tsx', explorerSrc],
+    ['leaderboard-explorer-tailwind.test.ts', selfSrc],
+  ] as const) {
+    assert.equal(
+      /[\u2013\u2014]|&[mn]dash;/i.test(src),
+      false,
+      `${label} must contain zero em-dashes, en-dashes, or HTML dash entities`
+    );
+  }
+
+  const codeOnly = explorerSrc
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/.*$/gm, '');
+  assert.equal(
+    /\bbg-card\b|\bborder-input\b/.test(codeOnly),
+    false,
+    'LeaderboardExplorer.tsx must not use bg-card or unguarded border-input'
+  );
+  assert.equal(
+    /\btext-fg-muted!/.test(codeOnly),
+    false,
+    'LeaderboardExplorer.tsx must not use text-fg-muted! (use text-fg-secondary! on bg-elevated)'
+  );
+
+  assertNoLegacyBootstrap(
+    extractSourceClassStrings(explorerSrc),
+    'LeaderboardExplorer.tsx source',
+    SOURCE_AMBIGUOUS_BOOTSTRAP_PATTERNS
+  );
+
+  for (const expectedOverride of [
+    'mt-[0px]! mb-[16px]! text-[13px]! leading-[1.5]! text-fg-secondary!',
+    'm-[0px]! text-[20px]! leading-[1.35]! font-bold! text-fg-primary!',
+    'm-[0px]! mb-[4px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!',
+    'm-[0px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!',
+    'm-[0px]! flex items-center gap-[8px] text-[18px]! leading-[1.35]! font-bold! text-fg-primary!',
+    'bg-[var(--rate-glass-bg)]!',
+  ]) {
+    assert.ok(
+      explorerSrc.includes(expectedOverride),
+      `LeaderboardExplorer.tsx must include style.scss override ${expectedOverride}`
+    );
+  }
+
+  const bsIconTags = findTagOpenings(explorerSrc, '<Bs');
+  assert.ok(
+    bsIconTags.length >= 14,
+    'LeaderboardExplorer.tsx must render decorative Bs* icons'
+  );
+  for (const tag of bsIconTags) {
+    assert.match(
+      tag,
+      /\baria-hidden="true"/,
+      `Decorative icon ${tag} must carry aria-hidden="true"`
+    );
+  }
+
+  // Rank-3 badge contrast (#2305 / #2314)
+  assert.ok(
+    explorerSrc.includes('linear-gradient(135deg, #c2410c 0%, #9a3412 100%)') &&
+      explorerSrc.includes("color: '#ffffff'"),
+    'LeaderboardExplorer.tsx must preserve #2314 rank-3 badge gradient and white text'
+  );
+  for (const stopHex of ['#c2410c', '#9a3412'] as const) {
+    const ratio = contrastRatio(parseHexRgb('#ffffff'), parseHexRgb(stopHex));
+    assert.ok(
+      ratio >= 4.5,
+      `Rank-3 white text on ${stopHex} must reach >= 4.5:1 (got ${ratio.toFixed(2)}:1)`
+    );
+  }
+
+  // 3. SSR checks across vi / en / cs with retail podium + criteria + 1v1 showdowns + rows.
+  const retailProducts: ItemCatalogRow[] = [
+    {
+      id: 'sm-1',
+      slug: 'iphone-16-pro-max-256gb',
+      item_slug: 'iphone-16-pro-max',
+      name: 'iPhone 16 Pro Max 256GB',
+      brand: 'Apple',
+      category: 'smartphones',
+      metadata: { category_slug: 'smartphones' },
+      min_price: 28_990_000,
+      max_price: 33_990_000,
+      rating_score: 4.9,
+      user_rating_weighted: 4.9,
+      expert_rating: 9.4,
+      authentic_review_count: 120,
+      total_reviews: 125,
+      merchant_count: 6,
+      key_specs: {
+        chip: 'A18 Pro',
+        ram: '8GB',
+        storage: '256GB',
+        battery: '4685mAh',
+      },
+      criteria_scores: {
+        performance: { score: 4.9, writers: 12 },
+        camera: { score: 4.8, writers: 12 },
+        battery: { score: 4.7, writers: 12 },
+        display: { score: 4.9, writers: 12 },
+        value: { score: 4.3, writers: 12 },
+      },
+      expert_criteria_scores: {
+        screen: 4.9,
+        performance: 4.9,
+        camera: 4.8,
+        battery: 4.7,
+        value: 4.3,
+      },
+    } as unknown as ItemCatalogRow,
+    {
+      id: 'sm-2',
+      slug: 'samsung-galaxy-s25-ultra-256gb',
+      item_slug: 'samsung-galaxy-s25-ultra',
+      name: 'Samsung Galaxy S25 Ultra 256GB',
+      brand: 'Samsung',
+      category: 'smartphones',
+      metadata: { category_slug: 'smartphones' },
+      min_price: 26_490_000,
+      max_price: 31_990_000,
+      rating_score: 4.8,
+      user_rating_weighted: 4.8,
+      expert_rating: 9.2,
+      authentic_review_count: 95,
+      total_reviews: 100,
+      merchant_count: 5,
+      key_specs: { chip: 'Snapdragon 8 Elite', ram: '12GB', storage: '256GB' },
+      criteria_scores: {
+        performance: { score: 4.8, writers: 12 },
+        camera: { score: 4.9, writers: 12 },
+        battery: { score: 4.6, writers: 12 },
+        display: { score: 4.9, writers: 12 },
+        value: { score: 4.4, writers: 12 },
+      },
+      expert_criteria_scores: {
+        screen: 4.9,
+        performance: 4.8,
+        camera: 4.9,
+        battery: 4.6,
+        value: 4.4,
+      },
+    } as unknown as ItemCatalogRow,
+    {
+      id: 'sm-3',
+      slug: 'xiaomi-15-ultra-512gb',
+      item_slug: 'xiaomi-15-ultra',
+      name: 'Xiaomi 15 Ultra 512GB',
+      brand: 'Xiaomi',
+      category: 'smartphones',
+      metadata: { category_slug: 'smartphones' },
+      min_price: 24_990_000,
+      max_price: 28_990_000,
+      rating_score: 4.7,
+      user_rating_weighted: 4.7,
+      expert_rating: 9.0,
+      authentic_review_count: 60,
+      total_reviews: 64,
+      merchant_count: 4,
+      key_specs: { chip: 'Snapdragon 8 Elite', ram: '16GB', storage: '512GB' },
+      criteria_scores: {
+        performance: { score: 4.7, writers: 12 },
+        camera: { score: 4.9, writers: 12 },
+        battery: { score: 4.7, writers: 12 },
+        display: { score: 4.8, writers: 12 },
+        value: { score: 4.6, writers: 12 },
+      },
+      expert_criteria_scores: {
+        screen: 4.8,
+        performance: 4.7,
+        camera: 4.9,
+        battery: 4.7,
+        value: 4.6,
+      },
+    } as unknown as ItemCatalogRow,
+    {
+      id: 'sm-4',
+      slug: 'oppo-find-x8-pro-256gb',
+      item_slug: 'oppo-find-x8-pro',
+      name: 'OPPO Find X8 Pro 256GB',
+      brand: 'OPPO',
+      category: 'smartphones',
+      metadata: { category_slug: 'smartphones' },
+      min_price: 21_990_000,
+      max_price: 24_990_000,
+      rating_score: 4.5,
+      user_rating_weighted: 4.5,
+      expert_rating: 8.6,
+      authentic_review_count: 40,
+      total_reviews: 42,
+      merchant_count: 3,
+      key_specs: { chip: 'Dimensity 9400', ram: '12GB', storage: '256GB' },
+      criteria_scores: {
+        performance: { score: 4.6, writers: 12 },
+        camera: { score: 4.7, writers: 12 },
+        battery: { score: 4.8, writers: 12 },
+        display: { score: 4.6, writers: 12 },
+        value: { score: 4.5, writers: 12 },
+      },
+      expert_criteria_scores: {
+        screen: 4.6,
+        performance: 4.6,
+        camera: 4.7,
+        battery: 4.8,
+        value: 4.5,
+      },
+    } as unknown as ItemCatalogRow,
+  ];
+
+  const categoryCounts = {
+    smartphones: 4,
+    laptops: 2,
+    'real-estate-developers': 2,
+  };
+
+  for (const locale of LOCALES) {
+    const html = renderExplorer(locale, {
+      products: retailProducts,
+      categoryCounts,
+      locale,
+      initialCategory: 'smartphones',
+      initialWeightMode: 'gaming',
+      initialShowWeightSliders: true,
+    });
+
+    for (const expectedHook of [
+      'data-slot="card"',
+      'data-slot="badge"',
+      'data-slot="button"',
+      'data-slot="input"',
+      'data-slot="link"',
+      'rate-scoreboard-dark',
+      'rate-eyebrow',
+      'rate-spec-pill',
+      'rate-tap-link',
+      'data-testid="copy-leaderboard-md-btn"',
+      'data-testid="download-leaderboard-csv-btn"',
+      'data-testid="download-leaderboard-json-btn"',
+      'data-testid="leaderboard-weights-bar"',
+      'data-testid="leaderboard-1v1-go-btn"',
+      'data-testid="leaderboard-podium-custom-label"',
+      'data-testid="leaderboard-podium-official-label"',
+      'data-testid="leaderboard-podium-price"',
+      'data-testid="leaderboard-row-official-label"',
+      'data-testid="leaderboard-row-price-footer"',
+      'linear-gradient(135deg, #c2410c 0%, #9a3412 100%)',
+      '#4',
+    ]) {
+      assert.ok(
+        html.includes(expectedHook),
+        `${locale}: LeaderboardExplorer SSR HTML must include ${expectedHook}`
+      );
+    }
+
+    assertNoLegacyBootstrap(
+      extractHtmlClasses(html),
+      `${locale}: LeaderboardExplorer SSR`
+    );
+    assertFiveStarRule(html, `${locale}: LeaderboardExplorer SSR`);
+
+    // Loading state + non-retail category
+    const loadingHtml = renderExplorer(locale, {
+      products: [],
+      categoryCounts,
+      locale,
+      initialCategory: 'real-estate-developers',
+    });
+    assert.ok(
+      loadingHtml.includes('data-testid="leaderboard-category-loading"'),
+      `${locale}: empty non-retail state must render loading status`
+    );
+    assertNoLegacyBootstrap(
+      extractHtmlClasses(loadingHtml),
+      `${locale}: LeaderboardExplorer loading SSR`
+    );
+    assertFiveStarRule(
+      loadingHtml,
+      `${locale}: LeaderboardExplorer loading SSR`
+    );
+  }
+
+  console.warn('  ✅ LeaderboardExplorer Tailwind CSS v4 suite passed');
+}
+
+main().catch((err: unknown) => {
+  console.error(err);
+  process.exit(1);
+});

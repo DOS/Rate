@@ -19,6 +19,7 @@
 @source "../../components/home/HeroSearchInspector.tsx";
 @source "../../components/watchlist";
 @source "../../components/leaderboard/CategoryCatalogToolbar.tsx";
+@source "../../components/leaderboard/LeaderboardExplorer.tsx";
 @source "../../components/leaderboard/ProductLeaderboardBadges.tsx";
 @source "../../components/leaderboard/ProductOffersExplorer.tsx";
 @source "../../components/leaderboard/ProductShareAuditButton.tsx";
