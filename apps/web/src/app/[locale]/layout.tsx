@@ -7,6 +7,7 @@ import {
   setRequestLocale,
 } from 'next-intl/server';
 import { AppProviders } from '@/app/providers';
+import IconSprite from '@/components/elementary/IconSprite';
 import { pickClientMessages } from '@/lib/client-messages';
 import { PAGE_META_CSP } from '@/lib/csp';
 import { fontFaces } from '@/lib/fonts';
@@ -77,6 +78,7 @@ export default async function LocaleLayout({
         <meta httpEquiv="Content-Security-Policy" content={PAGE_META_CSP} />
       </head>
       <body>
+        <IconSprite />
         <NextIntlClientProvider locale={locale} messages={clientMessages}>
           <AppProviders>{children}</AppProviders>
         </NextIntlClientProvider>

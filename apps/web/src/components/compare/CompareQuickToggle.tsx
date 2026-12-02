@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { BsCheckLg, BsPlusLg } from 'react-icons/bs';
+import { SpriteIcon } from '@/components/elementary/IconSprite';
 import {
   type CompareTrayItem,
   getCompareTray,
@@ -182,9 +182,9 @@ export default function CompareQuickToggle({
           )}
         >
           {selected ? (
-            <BsCheckLg aria-hidden="true" />
+            <SpriteIcon name="checkLg" aria-hidden="true" />
           ) : (
-            <BsPlusLg aria-hidden="true" />
+            <SpriteIcon name="plusLg" aria-hidden="true" />
           )}
           <span>{shortLabel}</span>
         </Button>

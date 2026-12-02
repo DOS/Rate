@@ -1,5 +1,4 @@
 import { useLocale, useTranslations } from 'next-intl';
-import { BsStarFill } from 'react-icons/bs';
 import {
   displayRating,
   formatRatingCount,
@@ -7,6 +6,7 @@ import {
   ratingFillPercent,
   ratingTone,
 } from '@/lib/rating-display';
+import { StarRow } from './IconSprite';
 
 export interface StarRatingProps {
   /** A 0-5 rating; 0, null or anything not finite shows the empty state. */
@@ -23,8 +23,6 @@ export interface StarRatingProps {
   readonly className?: string;
   readonly testId?: string;
 }
-
-const STARS = [0, 1, 2, 3, 4];
 
 /**
  * The one way a rating is shown (DOS/Rate#1528): five stars filled to the
@@ -81,17 +79,15 @@ export default function StarRating({
     >
       <span className="rate-stars-icons" aria-hidden="true">
         <span className="rate-stars-track">
-          {STARS.map((i) => (
-            <BsStarFill key={i} />
-          ))}
+          <StarRow />
         </span>
         <span
           className="rate-stars-fill"
-          style={{ width: `${ratingFillPercent(rating, digits)}%` }}
+          style={{
+            width: `${Math.round(ratingFillPercent(rating, digits) * 100) / 100}%`,
+          }}
         >
-          {STARS.map((i) => (
-            <BsStarFill key={i} />
-          ))}
+          <StarRow />
         </span>
       </span>
       <span className="rate-stars-value" aria-hidden="true">

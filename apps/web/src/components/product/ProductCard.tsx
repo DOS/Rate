@@ -1,6 +1,6 @@
 import React from 'react';
 import { useLocale, useTranslations } from 'next-intl';
-import { BsGraphUpArrow, BsPatchCheckFill } from 'react-icons/bs';
+import { SpriteIcon } from '@/components/elementary/IconSprite';
 import type { EntityType } from '@repo/shared-data';
 import { saleStateLabelKey, type SaleState } from '@/lib/sale-state';
 import { Link } from '@/lib/navigation';
@@ -264,7 +264,8 @@ export default function ProductCard({
           <Link href={href}>
             {name}
             {verified && (
-              <BsPatchCheckFill
+              <SpriteIcon
+                name="patchCheckFill"
                 className="rate-product-card-verified"
                 role="img"
                 aria-label={t('verified')}
@@ -415,7 +416,7 @@ export default function ProductCard({
                   href={`/inspect?q=${encodeURIComponent(safeSlug)}`}
                   title={t('priceHistoryTitle')}
                 >
-                  <BsGraphUpArrow aria-hidden="true" />
+                  <SpriteIcon name="graphUpArrow" aria-hidden="true" />
                   <span>{t('priceHistory')}</span>
                 </Link>
               </Button>
