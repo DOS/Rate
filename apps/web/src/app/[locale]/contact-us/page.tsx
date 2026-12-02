@@ -4,7 +4,11 @@ import { Link } from '@/lib/navigation';
 import PageShell from '../components/page-shell';
 import HeroSearchInspector from '@/components/home/HeroSearchInspector';
 import CommunityQuarantineSubmitForm from '@/components/contact/CommunityQuarantineSubmitForm';
+import { Badge } from '@/components/ui/badge';
+import { Button, type ButtonProps } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
 import { getCachedMasterProducts, getCachedMerchantsList } from '@/server/rate';
+import type { IconType } from 'react-icons';
 import {
   BsCodeSquare,
   BsEnvelopeAt,
@@ -47,6 +51,23 @@ export function loadContactHeroProducts(
   return readProducts({ limit: 6 });
 }
 
+interface ContactCardAction {
+  href: string;
+  label: string;
+  variant: NonNullable<ButtonProps['variant']>;
+  external?: boolean;
+  Icon?: IconType;
+}
+
+interface ContactCardItem {
+  key: string;
+  Icon: IconType;
+  iconClass: string;
+  title: string;
+  desc: string;
+  actions: readonly ContactCardAction[];
+}
+
 export default async function ContactUsPage({
   params,
 }: {
@@ -60,141 +81,185 @@ export default async function ContactUsPage({
     getTranslations({ locale, namespace: 'staticPages' }),
   ]);
 
+  const supportCards: readonly ContactCardItem[] = [
+    {
+      key: 'quarantine',
+      Icon: BsShieldExclamation,
+      iconClass: 'text-ink-danger',
+      title: t('contactCard1Title'),
+      desc: t('contactCard1Desc'),
+      actions: [
+        {
+          href: '/smartphones',
+          label: t('contactCard1Btn'),
+          variant: 'outline-primary',
+        },
+      ],
+    },
+    {
+      key: 'merchants',
+      Icon: BsShop,
+      iconClass: 'text-ink-info',
+      title: t('contactCard2Title'),
+      desc: t('contactCard2Desc'),
+      actions: [
+        {
+          href: '/merchants',
+          label: t('contactCard2Btn'),
+          variant: 'outline',
+        },
+      ],
+    },
+    {
+      key: 'developers',
+      Icon: BsCodeSquare,
+      iconClass: 'text-ink-success',
+      title: t('contactCard3Title'),
+      desc: t('contactCard3Desc'),
+      actions: [
+        {
+          href: 'https://github.com/DOS/Rate/issues',
+          label: t('contactCard3GithubBtn'),
+          variant: 'secondary',
+          external: true,
+          Icon: BsGithub,
+        },
+        {
+          href: '/developers',
+          label: t('contactCard3ApiBtn'),
+          variant: 'outline-success',
+        },
+      ],
+    },
+  ];
+
   return (
     <ClientMessages scope="contact">
       <PageShell locale={locale}>
-        <section
-          className="hero-banner rate-surface-dark rate-ink-on-dark border-bottom border-secondary border-opacity-25 py-5 text-white"
-          style={{ background: 'var(--bs-dark)' }}
-        >
-          <div className="container py-3">
-            <div className="row justify-content-center mb-4 text-center">
-              <div className="col-lg-9">
-                <span className="badge bg-danger rounded-pill fw-semibold mb-3 px-3 py-2">
-                  <BsShieldExclamation className="me-1" />{' '}
-                  {t('contactHeroBadge')}
-                </span>
-                <h1 className="display-6 fw-bold mb-3 text-white">
-                  {t('contactHeroTitle')}
-                </h1>
-                <p className="lead text-white-50 mb-0">
-                  {t('contactHeroDesc')}
-                </p>
-              </div>
+        <section className="hero-banner rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-border-subtle py-[48px]! text-fg-primary sm:py-[60px]!">
+          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <div className="mx-auto mb-[24px] max-w-[900px] text-center">
+              <Badge variant="brand" className="mb-[12px] px-[12px] py-[4px]">
+                <BsShieldExclamation
+                  aria-hidden="true"
+                  className="text-ink-primary"
+                />
+                <span>{t('contactHeroBadge')}</span>
+              </Badge>
+              <h1 className="mt-[0px]! mb-[12px]! text-[clamp(1.75rem,3vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.02em] text-fg-primary!">
+                {t('contactHeroTitle')}
+              </h1>
+              <p className="mb-[0px]! text-[17px]! leading-[1.6]! text-fg-secondary!">
+                {t('contactHeroDesc')}
+              </p>
             </div>
 
-            <div className="row justify-content-center">
-              <div className="col-xl-9 col-lg-10">
-                <HeroSearchInspector
-                  initialProducts={toHeroProductSuggestions(products)}
-                  initialMerchants={toHeroMerchantSuggestions(
-                    merchants.slice(0, HERO_MERCHANT_PRELOAD)
-                  )}
-                />
-              </div>
+            <div className="mx-auto max-w-[960px]">
+              <HeroSearchInspector
+                initialProducts={toHeroProductSuggestions(products)}
+                initialMerchants={toHeroMerchantSuggestions(
+                  merchants.slice(0, HERO_MERCHANT_PRELOAD)
+                )}
+              />
             </div>
           </div>
         </section>
 
-        <section className="bg-light py-5">
-          <div className="container">
-            <div className="mb-4">
+        <section className="bg-canvas py-[48px]!">
+          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <div className="mb-[24px]">
               <CommunityQuarantineSubmitForm />
             </div>
 
-            <div className="row g-4">
-              <div className="col-lg-4">
-                <div className="card rounded-4 h-100 border bg-white p-4 shadow-sm">
-                  <BsShieldExclamation className="text-danger fs-1 mb-3" />
-                  <h3 className="h5 fw-bold mb-2">{t('contactCard1Title')}</h3>
-                  <p className="text-muted small mb-3">
-                    {t('contactCard1Desc')}
-                  </p>
-                  <Link
-                    href="/smartphones"
-                    className="btn btn-outline-danger rounded-pill fw-medium mt-auto"
-                  >
-                    {t('contactCard1Btn')}
-                  </Link>
-                </div>
-              </div>
-
-              <div className="col-lg-4">
-                <div className="card rounded-4 h-100 border bg-white p-4 shadow-sm">
-                  <BsShop className="text-primary fs-1 mb-3" />
-                  <h3 className="h5 fw-bold mb-2">{t('contactCard2Title')}</h3>
-                  <p className="text-muted small mb-3">
-                    {t('contactCard2Desc')}
-                  </p>
-                  <Link
-                    href="/merchants"
-                    className="btn btn-outline-primary rounded-pill fw-medium mt-auto"
-                  >
-                    {t('contactCard2Btn')}
-                  </Link>
-                </div>
-              </div>
-
-              <div className="col-lg-4">
-                <div className="card rounded-4 h-100 border bg-white p-4 shadow-sm">
-                  <BsCodeSquare className="text-success fs-1 mb-3" />
-                  <h3 className="h5 fw-bold mb-2">{t('contactCard3Title')}</h3>
-                  <p className="text-muted small mb-3">
-                    {t('contactCard3Desc')}
-                  </p>
-                  <div className="d-flex mt-auto flex-wrap gap-2">
-                    <a
-                      href="https://github.com/DOS/Rate/issues"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn btn-dark rounded-pill fw-medium d-inline-flex align-items-center gap-2 px-3"
-                    >
-                      <BsGithub /> {t('contactCard3GithubBtn')}
-                    </a>
-                    <Link
-                      href="/developers"
-                      className="btn btn-outline-success rounded-pill fw-medium px-3"
-                    >
-                      {t('contactCard3ApiBtn')}
-                    </Link>
-                  </div>
-                </div>
-              </div>
+            <div className="grid grid-cols-1 gap-[20px] lg:grid-cols-3">
+              {supportCards.map(
+                ({ key, Icon, iconClass, title, desc, actions }) => (
+                  <Card key={key} className="h-full">
+                    <CardContent className="flex h-full flex-col p-[24px]">
+                      <Icon
+                        aria-hidden="true"
+                        className={`mb-[12px] text-[32px] ${iconClass}`}
+                      />
+                      <h2 className="mt-[0px]! mb-[8px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
+                        {title}
+                      </h2>
+                      <p className="mb-[16px]! text-[14px]! leading-[1.6]! text-fg-secondary!">
+                        {desc}
+                      </p>
+                      <div className="mt-auto flex flex-wrap gap-[8px]">
+                        {actions.map(
+                          ({
+                            href,
+                            label,
+                            variant,
+                            external,
+                            Icon: ActionIcon,
+                          }) => (
+                            <Button key={href} variant={variant} wrap asChild>
+                              {external ? (
+                                <a
+                                  href={href}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                >
+                                  {ActionIcon ? (
+                                    <ActionIcon aria-hidden="true" />
+                                  ) : null}
+                                  <span>{label}</span>
+                                </a>
+                              ) : (
+                                <Link href={href}>
+                                  {ActionIcon ? (
+                                    <ActionIcon aria-hidden="true" />
+                                  ) : null}
+                                  <span>{label}</span>
+                                </Link>
+                              )}
+                            </Button>
+                          )
+                        )}
+                      </div>
+                    </CardContent>
+                  </Card>
+                )
+              )}
             </div>
 
-            <div className="card rounded-4 mt-4 border bg-white p-4 shadow-sm">
-              <div className="row align-items-center g-3">
-                <div className="col-lg-8">
-                  <div className="d-flex align-items-center gap-3">
-                    <div
-                      className="rounded-circle bg-primary bg-opacity-10 text-primary d-flex align-items-center justify-content-center flex-shrink-0"
-                      style={{ width: '52px', height: '52px' }}
-                    >
-                      <BsEnvelopeAt className="fs-4" />
+            <Card className="mt-[24px]">
+              <CardContent className="p-[24px]">
+                <div className="flex flex-col gap-[16px] lg:flex-row lg:items-center lg:justify-between">
+                  <div className="flex items-start gap-[16px] sm:items-center">
+                    <div className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-[12px] bg-brand-bg text-ink-primary">
+                      <BsEnvelopeAt
+                        aria-hidden="true"
+                        className="text-[22px]"
+                      />
                     </div>
-                    <div>
-                      <h4 className="h5 fw-bold mb-1">
+                    <div className="min-w-0">
+                      <h2 className="mt-[0px]! mb-[4px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
                         {t('contactFooterTitle')}
-                      </h4>
-                      <p className="text-muted small mb-0">
+                      </h2>
+                      <p className="mb-[0px]! text-[14px]! leading-[1.6]! text-fg-secondary!">
                         {t('contactFooterDescPrefix')}{' '}
-                        <code>security@rate.vn</code>{' '}
+                        <code className="font-mono text-ink-primary">
+                          security@rate.vn
+                        </code>{' '}
                         {t('contactFooterDescMiddle')}{' '}
-                        <code>github.com/DOS/Rate</code>.
+                        <code className="font-mono text-ink-primary">
+                          github.com/DOS/Rate
+                        </code>
+                        .
                       </p>
                     </div>
                   </div>
+                  <div className="shrink-0">
+                    <Button variant="primary" wrap asChild>
+                      <Link href="/faq">{t('contactFooterFaqBtn')}</Link>
+                    </Button>
+                  </div>
                 </div>
-                <div className="col-lg-4 text-lg-end">
-                  <Link
-                    href="/faq"
-                    className="btn btn-primary rounded-pill fw-medium px-4"
-                  >
-                    {t('contactFooterFaqBtn')}
-                  </Link>
-                </div>
-              </div>
-            </div>
+              </CardContent>
+            </Card>
           </div>
         </section>
       </PageShell>

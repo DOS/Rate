@@ -240,6 +240,9 @@ function main() {
     '@source "../../components/auth/RateAuthPortal.tsx";',
     '@source "../../components/product/PlaceDetailsSection.tsx";',
     '@source "../../components/contact/CommunityQuarantineSubmitForm.tsx";',
+    '@source "../../app/not-found.tsx";',
+    '@source "../../app/[locale]/not-found.tsx";',
+    '@source "../../app/[locale]/contact-us/page.tsx";',
   ]) {
     assert.ok(tailwindCss.includes(token), `tailwind.css must expose ${token}`);
   }
@@ -317,11 +320,14 @@ function main() {
     '../../../app/[locale]/compare/[versus]/page.tsx',
     '../../../app/[locale]/components/catalog-sort-dropdown.tsx',
     '../../../app/[locale]/components/list-sidebar-one.tsx',
+    '../../../app/[locale]/contact-us/page.tsx',
     '../../../app/[locale]/deals/page.tsx',
     '../../../app/[locale]/developers/page.tsx',
     '../../../app/[locale]/leaderboard/page.tsx',
+    '../../../app/[locale]/not-found.tsx',
     '../../../app/[locale]/smartphones/page.tsx',
     '../../../app/[locale]/page.tsx',
+    '../../../app/not-found.tsx',
     '../../../lib/utils.ts',
     '../../../app/style/tailwind.css',
   ] as const) {
@@ -380,6 +386,99 @@ function main() {
       re,
       `RateAuthPortal.tsx must not contain legacy pattern: ${label}`
     );
+  }
+
+  // 8. RootNotFound, Locale NotFound, and ContactUsPage (DOS/Rate#2151): Tailwind + shadcn/ui migration.
+  const rootNotFoundSrc = readFileSync(
+    new URL('../../../app/not-found.tsx', import.meta.url),
+    'utf8'
+  );
+  for (const expectedToken of [
+    'bg-brand',
+    'text-brand-fg',
+    'rounded-[var(--rate-radius-btn)]',
+    'bg-elevated',
+    'text-fg-primary!',
+    'text-fg-secondary!',
+    'data-slot="link"',
+  ]) {
+    assert.ok(
+      rootNotFoundSrc.includes(expectedToken),
+      `app/not-found.tsx must include ${expectedToken}`
+    );
+  }
+  assert.equal(
+    /components\/ui\//.test(rootNotFoundSrc),
+    false,
+    'app/not-found.tsx must stay ultra-compact without importing shadcn/ui client wrappers'
+  );
+
+  const localeNotFoundSrc = readFileSync(
+    new URL('../../../app/[locale]/not-found.tsx', import.meta.url),
+    'utf8'
+  );
+  for (const expectedToken of [
+    '<Card',
+    '<CardContent',
+    '<Badge',
+    '<Button',
+    'bg-canvas',
+    'text-fg-primary!',
+    'text-fg-secondary!',
+  ]) {
+    assert.ok(
+      localeNotFoundSrc.includes(expectedToken),
+      `app/[locale]/not-found.tsx must include ${expectedToken}`
+    );
+  }
+
+  const contactUsSrc = readFileSync(
+    new URL('../../../app/[locale]/contact-us/page.tsx', import.meta.url),
+    'utf8'
+  );
+  for (const expectedToken of [
+    '<Card',
+    '<CardContent',
+    '<Badge',
+    '<Button',
+    'rate-surface-dark rate-ink-on-dark',
+    'bg-canvas',
+    'text-fg-primary!',
+    'text-fg-secondary!',
+  ]) {
+    assert.ok(
+      contactUsSrc.includes(expectedToken),
+      `app/[locale]/contact-us/page.tsx must include ${expectedToken}`
+    );
+  }
+
+  for (const [fileLabel, src] of [
+    ['app/not-found.tsx', rootNotFoundSrc],
+    ['app/[locale]/not-found.tsx', localeNotFoundSrc],
+    ['app/[locale]/contact-us/page.tsx', contactUsSrc],
+  ] as const) {
+    for (const [label, re] of [
+      ['btn / btn-*', /(?:^|[\s"'])btn(?:-|\b)/],
+      ['rounded-pill / rounded-full', /\brounded-(?:pill|full)\b/],
+      ['card-body', /\bcard-body\b/],
+      ['bg-light / bg-white / bg-dark', /\bbg-(?:light|white|dark)\b/],
+      ['text-dark / text-muted / text-white', /\btext-(?:dark|muted|white)\b/],
+      ['d-flex / d-inline-flex', /\bd-(?:inline-)?flex\b/],
+      [
+        'row / container / col-lg-*',
+        /(?:^|[\s"'])(?:row|container|col-lg-[\w-]+)(?=[\s"'])/,
+      ],
+      ['Bootstrap order-1 / order-2', /\border-[12]\b/],
+      ['hardcoded hex color', /#[0-9a-f]{3,8}/i],
+    ] as const) {
+      const target =
+        label === 'hardcoded hex color' ? src.replace(/\/\/.*$/gm, '') : src;
+      assert.doesNotMatch(
+        target,
+        re,
+        `${fileLabel} must not contain legacy pattern: ${label}`
+      );
+    }
   }
 
   console.warn('✅ shadcn/ui primitives suite passed');

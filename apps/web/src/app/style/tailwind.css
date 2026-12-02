@@ -18,6 +18,9 @@
 @source "../../components/auth/RateAuthPortal.tsx";
 @source "../../components/product/PlaceDetailsSection.tsx";
 @source "../../components/contact/CommunityQuarantineSubmitForm.tsx";
+@source "../../app/not-found.tsx";
+@source "../../app/[locale]/not-found.tsx";
+@source "../../app/[locale]/contact-us/page.tsx";
 @source "../../app/[locale]/developers/page.tsx";
 @source "../../app/[locale]/components/navbar/NavbarDarkDynamic.tsx";
 @source not "../../**/__tests__";
