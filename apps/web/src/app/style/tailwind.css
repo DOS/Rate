@@ -15,6 +15,7 @@
 @source "../../components/watchlist/WatchlistQuickToggle.tsx";
 @source "../../components/leaderboard/ProductShareAuditButton.tsx";
 @source "../../components/developers/ApiPlaygroundClient.tsx";
+@source "../../components/auth/RateAuthPortal.tsx";
 @source "../../components/product/PlaceDetailsSection.tsx";
 @source "../../components/contact/CommunityQuarantineSubmitForm.tsx";
 @source "../../app/[locale]/developers/page.tsx";
