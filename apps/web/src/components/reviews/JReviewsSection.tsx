@@ -2729,6 +2729,7 @@ export default function JReviewsSection({
             from assistive tech rather than labelled (DOS/Rate#1071). */}
         {hasAnalyzedReviews ? (
           <div
+            data-testid="review-authenticity-bar"
             className={`flex h-[10px] w-full overflow-hidden rounded-[6px] bg-surface ${
               summary.ai_summary || showLegacyProsCons
                 ? 'mb-[12px]'

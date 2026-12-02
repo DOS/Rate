@@ -272,6 +272,7 @@ function main() {
       'review-edit-btn',
       'review-delete-btn',
       'review-seller-reply',
+      'review-authenticity-bar',
       'review-6axis-breakdown',
       'review-report-dialog',
       'review-report-submit-btn',
