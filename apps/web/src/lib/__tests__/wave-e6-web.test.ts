@@ -659,7 +659,7 @@ assert.ok(
   );
 }
 
-// 6. Deal Radar omits costPerPointVnd for vps-hosting service rows.
+// 6. Deal Radar omits costPerStarVnd for vps-hosting service rows.
 const ranked = rankProductsForDealFinder(
   [
     {
@@ -690,7 +690,7 @@ const ranked = rankProductsForDealFinder(
 );
 assert.equal(ranked.length, 1);
 const jsonDeal = buildDealJsonItem(ranked[0]!, null);
-assert.equal(jsonDeal.costPerPointVnd, null);
+assert.equal(jsonDeal.costPerStarVnd, null);
 const csvDeal = buildDealCsvRow(ranked[0]!, 'default', 'https://rate.vn', null);
 assert.equal(csvDeal[9], '');
 

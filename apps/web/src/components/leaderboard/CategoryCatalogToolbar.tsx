@@ -7,7 +7,6 @@ import ExportMenu from '@/components/elementary/ExportMenu';
 import { Button } from '@/components/ui/button';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import {
-  formatDecimal,
   formatListingPrice,
   formatNumber,
   sanitizeCurrencyPriceValue,
@@ -17,6 +16,7 @@ import {
   expertScore10ToStars5,
   formatExpertStarsText,
   formatScoreFixed,
+  formatStarsText,
 } from '@/lib/rating-display';
 import {
   MAX_VALID_VND_PRICE,
@@ -528,7 +528,7 @@ export function buildCatalogMarkdown(
       sanitizeCatalogToolbarText(p.name, 'Unknown'),
       sanitizeCatalogToolbarText(p.brand, '-', 80),
       userRating != null
-        ? `${formatDecimal(displayedScore5(userRating), locale, 1)}/${formatDecimal(5, locale, 1)}`
+        ? formatStarsText(displayedScore5(userRating), locale)
         : t('toolbar.unratedText'),
       formatExpertStarsText(expertScore10, locale) ?? t('toolbar.unratedText'),
       formatNumber(authReviews, locale),

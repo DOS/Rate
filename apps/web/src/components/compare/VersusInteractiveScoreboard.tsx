@@ -79,7 +79,6 @@ import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import { useDealRadarIndex } from '@/components/radar/use-deal-radar';
 import {
-  formatDecimal,
   formatListingPrice,
   formatPercent,
   formatPriceVnd,
@@ -88,8 +87,8 @@ import {
 import {
   displayedScore5,
   expertScore10ToStars5,
-  formatRatingValue,
   formatScoreFixed,
+  formatStarsText,
   roundScore,
 } from '@/lib/rating-display';
 
@@ -307,7 +306,7 @@ export default function VersusInteractiveScoreboard({
   const locale = localeProp || hookLocale;
   // A side with no score reads like its stars, not "0.0" (DOS/Rate#1545).
   const summaryScore = (score: number): string =>
-    score > 0 ? formatRatingValue(score, locale) : tStars('empty');
+    score > 0 ? formatStarsText(score, locale) : tStars('empty');
   const useCaseLabelId = useId();
   const slidersPanelId = useId();
   const [weightMode, setWeightMode] =
@@ -747,7 +746,10 @@ export default function VersusInteractiveScoreboard({
           mdTieLine: (score) => t('mdTieLine', { score }),
           valNoReviews: t('valNoReviews'),
           mdLeadingDevice: t('mdLeadingDevice'),
-          mdScoreDelta: (delta) => t('mdScoreDelta', { delta }),
+          mdScoreDelta: (delta) =>
+            t('mdScoreDelta', {
+              delta: formatStarsText(Number(delta), locale),
+            }),
           mdRowWeightedScore: t('mdRowWeightedScore'),
           mdRowTie: t('mdRowTie'),
           expertSourceTag: t('overallSourceExpertBadge'),
@@ -758,7 +760,7 @@ export default function VersusInteractiveScoreboard({
             customWeightedPair.isTie
               ? t('customWinnerTie', {
                   preset: sanitizeVersusMarkdownCell(activePresetTitle),
-                  score: formatRatingValue(
+                  score: formatStarsText(
                     customWeightedPair.leadScore5,
                     locale,
                     2
@@ -769,16 +771,12 @@ export default function VersusInteractiveScoreboard({
                   winner: sanitizeVersusMarkdownCell(
                     customWeightedPair.leadName
                   ),
-                  score: formatRatingValue(
+                  score: formatStarsText(
                     customWeightedPair.leadScore5,
                     locale,
                     2
                   ),
-                  delta: formatRatingValue(
-                    customWeightedPair.delta5,
-                    locale,
-                    2
-                  ),
+                  delta: formatStarsText(customWeightedPair.delta5, locale, 2),
                 })
           }`
         : personaLead
@@ -1237,10 +1235,9 @@ export default function VersusInteractiveScoreboard({
                 {overallResult.delta != null && (
                   <span className="text-white-50 small ms-2">
                     {t('leadingDeltaNote', {
-                      delta: formatDecimal(
+                      delta: formatStarsText(
                         Number(overallResult.delta),
-                        locale,
-                        1
+                        locale
                       ),
                     })}
                   </span>
@@ -1278,21 +1275,21 @@ export default function VersusInteractiveScoreboard({
                   {customWeightedPair.isTie
                     ? t('customWinnerTie', {
                         preset: activePresetTitle,
-                        score: `★ ${formatRatingValue(
+                        score: formatStarsText(
                           customWeightedPair.leadScore5,
                           locale,
                           2
-                        )}`,
+                        ),
                       })
                     : t('customWinnerSummary', {
                         preset: activePresetTitle,
                         winner: customWeightedPair.leadName,
-                        score: `★ ${formatRatingValue(
+                        score: formatStarsText(
                           customWeightedPair.leadScore5,
                           locale,
                           2
-                        )}`,
-                        delta: formatRatingValue(
+                        ),
+                        delta: formatStarsText(
                           customWeightedPair.delta5,
                           locale,
                           2
