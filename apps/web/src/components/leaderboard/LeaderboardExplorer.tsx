@@ -10,6 +10,7 @@ import React, {
 } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
+import { formatPlaceBrandLabel } from '@/lib/place-details';
 import type { IconType } from 'react-icons';
 import { Link } from '@/lib/navigation';
 import { IntentLink } from '@/components/elementary/IntentLink';
@@ -2501,7 +2502,10 @@ export default function LeaderboardExplorer({
                         </Link>
                         <div style={{ minWidth: 0 }}>
                           <div className="small text-white-50 text-uppercase fw-semibold">
-                            {entry.product.brand}
+                            {formatPlaceBrandLabel(
+                              entry.product.brand,
+                              hookLocale
+                            )}
                           </div>
                           <h3 className="h6 fw-bold mb-1 text-white">
                             <Link
@@ -2820,7 +2824,10 @@ export default function LeaderboardExplorer({
                     <div className="flex-grow-1" style={{ minWidth: 0 }}>
                       <div className="d-flex align-items-center mb-1 flex-wrap gap-1">
                         <Badge variant="default" className="text-wrap mw-100">
-                          {entry.product.brand}
+                          {formatPlaceBrandLabel(
+                            entry.product.brand,
+                            hookLocale
+                          )}
                         </Badge>
                         {entry.ignoredCount > 0 && (
                           <Badge variant="danger" className="text-wrap mw-100">

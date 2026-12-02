@@ -242,7 +242,8 @@ export default async function PlaceDetailsSection({
                 {branches.map((branch) => {
                   const branchLoc = formatPlaceLocationBadge(
                     branch.district_code,
-                    branch.province_code
+                    branch.province_code,
+                    locale
                   );
                   const branchAddr = sanitizePlaceText(branch.address, 140);
                   const branchScore =
