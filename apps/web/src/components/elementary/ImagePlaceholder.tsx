@@ -73,8 +73,11 @@ export interface ImagePlaceholderProps {
   /** Category slug or catalogue path ("/cafes"). */
   readonly category?: string | null;
   readonly entityType?: string | null;
-  /** `lg` for the product page's media box. */
-  readonly size?: 'md' | 'lg';
+  /**
+   * `lg` for the product page's media box; `fill` takes the whole box it sits in (a small
+   * thumbnail tile that already has its own border and background).
+   */
+  readonly size?: 'md' | 'lg' | 'fill';
 }
 
 /**
@@ -95,7 +98,7 @@ export default function ImagePlaceholder({
       data-kind={kind}
       aria-hidden="true"
     >
-      <Icon className="rate-image-placeholder-icon" />
+      <Icon className="rate-image-placeholder-icon" aria-hidden="true" />
     </span>
   );
 }

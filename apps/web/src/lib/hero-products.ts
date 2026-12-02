@@ -280,11 +280,37 @@ export type WithoutSpecSheet<T extends MasterProduct> = Omit<
   'description' | 'expert_review_summary'
 > & { description: null; expert_review_summary: null };
 
+/**
+ * `key_specs` without the importer's price audit: no page reads it, and at
+ * about 600 bytes a row it was a third of the leaderboard's client payload
+ * (DOS/Rate#2204).
+ */
+function withoutPriceAudit<T>(keySpecs: T): T {
+  if (
+    !keySpecs ||
+    typeof keySpecs !== 'object' ||
+    Array.isArray(keySpecs) ||
+    !('price_spread_audit' in keySpecs)
+  ) {
+    return keySpecs;
+  }
+  const { price_spread_audit: _audit, ...rest } = keySpecs as Record<
+    string,
+    unknown
+  >;
+  return rest as T;
+}
+
 export function withoutSpecSheet<T extends MasterProduct>(
   p: T
 ): WithoutSpecSheet<T> {
   return {
     ...p,
+    key_specs: withoutPriceAudit(p.key_specs),
+    // The lists that take these rows never show a row's timestamps; empty
+    // values keep the row's type.
+    created_at: '',
+    updated_at: '',
     metadata: preserveApplianceMetadata(p),
     specifications: preserveApplianceSpecifications(
       categorySlugOnly(p.specifications),
@@ -294,6 +320,36 @@ export function withoutSpecSheet<T extends MasterProduct>(
     expert_review_summary: null,
     description: null,
   };
+}
+
+/**
+ * A leaderboard row: withScoringSpecs, plus the two fields the explorer reads
+ * in a smaller form (DOS/Rate#2204). `images` repeated the thumbnail (the first
+ * usable image is all the explorer shows), and an Item's variant chips are read
+ * only for their id and key, to pin a compare link to the variant on the row.
+ */
+export function withLeaderboardRow<T extends MasterProduct>(
+  p: T
+): WithoutSpecSheet<T> {
+  const { item_variants: chips, ...row } = withScoringSpecs(p) as ReturnType<
+    typeof withScoringSpecs<T>
+  > & { item_variants?: readonly { id: string; variant_key: string }[] };
+  return {
+    ...row,
+    images: usableImageUrls(row.images).slice(0, 1),
+    ...(Array.isArray(chips) && chips.length > 1
+      ? {
+          // Display fields the explorer never reads; empty values keep the
+          // chip's type.
+          item_variants: chips.map((chip) => ({
+            id: chip.id,
+            variant_key: chip.variant_key,
+            storage_gb: null,
+            min_price: 0,
+          })),
+        }
+      : {}),
+  } as unknown as WithoutSpecSheet<T>;
 }
 
 /**

@@ -7,8 +7,8 @@ export interface ProductImageProps extends Omit<
   React.ImgHTMLAttributes<HTMLImageElement>,
   'src' | 'srcSet' | 'onError'
 > {
-  /** The first image to show; `srcSet` belongs to it. */
-  readonly src: string;
+  /** The first image to show; `srcSet` belongs to it. Empty or missing: the fallback. */
+  readonly src?: string | null;
   readonly srcSet?: string;
   /** Other stored images of the same entity, tried in order when one fails to load. */
   readonly fallbackSrcs?: readonly string[];
@@ -30,7 +30,10 @@ export default function ProductImage({
 }: ProductImageProps) {
   const [failed, setFailed] = useState<readonly string[]>([]);
   const ref = useRef<HTMLImageElement>(null);
-  const current = nextUnfailedImage([src, ...fallbackSrcs], failed);
+  const current = nextUnfailedImage(
+    [src, ...fallbackSrcs].filter((url): url is string => Boolean(url)),
+    failed
+  );
 
   useEffect(() => {
     const el = ref.current;
