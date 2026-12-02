@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import Module from 'node:module';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,16 +32,6 @@ import MerchantDirectoryExplorer, {
   merchantDirectoryTrustDisplay,
   sanitizeMerchantDirectoryPriceVnd,
 } from '../../components/merchants/MerchantDirectoryExplorer';
-import {
-  MerchantProfilePriceBlock,
-  collectMerchantPageProductSlugs,
-  formatMerchantPagePriceVnd,
-  resolveCanonicalItemSlug,
-  resolveMerchantDosafeRiskScore,
-  resolveMerchantProductHref,
-  resolveMerchantReviewRiskScore,
-  sanitizeMerchantPagePriceVnd,
-} from '../../app/[locale]/merchants/[id]/page';
 import { toPublicMerchantDirectoryPage } from '../../app/[locale]/merchants/page';
 import MerchantShareAuditButton, {
   buildMerchantAuditCsv,
@@ -195,7 +186,7 @@ async function main() {
   await offerSellersWithoutReviewsReadAsNoData();
   await combinedColumnIsNotReviewRisk();
   await publicOffersSayNoneWithoutReviews();
-  merchantPagesRiskPriceAndA11ySuite();
+  await merchantPagesRiskPriceAndA11ySuite();
   await homePageMerchantRadarAndCompareSuite();
   await merchantAuditExportsItemLinksAndRscStrippingSuite();
 
@@ -902,7 +893,23 @@ async function publicOffersSayNoneWithoutReviews() {
 // merchantRiskTone after integer rounding, treat trustScore <= 50 (risk >= 50)
 // as high-risk alert while keeping trustScore >= 80 for highTrustShops, guard
 // 0 VND and > MAX_VALID_VND_PRICE prices, and hide decorative SVG icons.
-function merchantPagesRiskPriceAndA11ySuite() {
+async function merchantPagesRiskPriceAndA11ySuite() {
+  const extMap = (
+    Module as unknown as {
+      _extensions?: Record<string, (mod: { exports: unknown }) => void>;
+    }
+  )._extensions;
+  if (extMap && !extMap['.css']) {
+    extMap['.css'] = (mod) => {
+      mod.exports = {};
+    };
+  }
+  const {
+    MerchantProfilePriceBlock,
+    formatMerchantPagePriceVnd,
+    sanitizeMerchantPagePriceVnd,
+  } = await import('../../app/[locale]/merchants/[id]/page');
+
   // 1. Review risk badge tones + integer rounding (< 20 good, 20-49 warn, >= 50 bad).
   assert.equal(merchantDirectoryReviewRiskDisplay(null), null);
   assert.equal(
@@ -2174,6 +2181,14 @@ async function homePageMerchantRadarAndCompareSuite() {
 // resolve canonical Item links + locale-aware SEO titles on /merchants/[id],
 // and strip internal dosafe_risk_known + baseline scores on /merchants RSC.
 async function merchantAuditExportsItemLinksAndRscStrippingSuite() {
+  const {
+    collectMerchantPageProductSlugs,
+    resolveCanonicalItemSlug,
+    resolveMerchantDosafeRiskScore,
+    resolveMerchantProductHref,
+    resolveMerchantReviewRiskScore,
+  } = await import('../../app/[locale]/merchants/[id]/page');
+
   // 1. Nullable score sanitizer never coerces null / non-finite / radix / control-char inputs to 0.
   for (const invalid of [
     null,

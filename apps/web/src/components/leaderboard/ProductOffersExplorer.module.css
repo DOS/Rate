@@ -1,0 +1,105 @@
+/* Route/component-scoped ProductOffersExplorer table/row classes (DOS/Rate#2324)
+   extracted from global tailwind.css to preserve compact per-offer SSR HTML on
+   product detail pages without counting against unrelated routes' CSS budgets. */
+@layer components {
+  .tbl {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+    font-size: 13px;
+    color: var(--rate-fg-primary);
+  }
+
+  .tbl th {
+    padding: 10px 12px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--rate-fg-primary);
+    border-bottom: 1px solid var(--rate-border-subtle);
+    background-color: var(--rate-bg-elevated);
+  }
+
+  .tbl tbody tr {
+    border-bottom: 1px solid var(--rate-border-subtle);
+    transition: background-color 150ms;
+  }
+
+  .tbl tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .tbl tbody tr:hover {
+    background-color: color-mix(
+      in srgb,
+      var(--rate-bg-elevated) 60%,
+      transparent
+    );
+  }
+
+  .tbl td {
+    padding: 10px 12px;
+    vertical-align: middle;
+  }
+
+  .m {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .badges {
+    margin-top: 4px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px;
+  }
+
+  .trust {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+  }
+
+  .lnk {
+    display: inline-flex;
+    min-height: 24px;
+    align-items: center;
+    color: var(--rate-fg-primary);
+    text-decoration: none;
+  }
+
+  .lnk:hover {
+    color: var(--rate-ink-primary);
+  }
+
+  .acts {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+  }
+
+  @media (min-width: 1024px) {
+    .m {
+      flex-wrap: nowrap;
+      justify-content: flex-start;
+    }
+
+    .badges {
+      justify-content: flex-start;
+    }
+
+    .trust {
+      align-items: flex-start;
+    }
+
+    .lnk {
+      min-height: 0;
+    }
+  }
+}
