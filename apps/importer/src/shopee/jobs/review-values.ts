@@ -60,6 +60,7 @@ import {
 } from '@repo/shared-data/rules';
 import {
   fetchByKey,
+  type KeysetFilter,
   PAGE_ROWS,
   parseStrictMasterUuid,
   resolveBackfillSupabaseTarget,
@@ -563,12 +564,16 @@ async function selectIn<T>(
   columns: string,
   column: string,
   ids: readonly string[],
-  key = 'id'
+  key = 'id',
+  /** Extra filter on the same query, e.g. `q => q.is('product_id', null)`. */
+  refine: KeysetFilter = query => query
 ): Promise<T[]> {
   const rows: T[] = [];
   for (const part of chunks([...new Set(ids)])) {
     rows.push(
-      ...(await fetchByKey<T>(supabase, table, columns, key, query => query.in(column, part)))
+      ...(await fetchByKey<T>(supabase, table, columns, key, query =>
+        refine(query.in(column, part) as never)
+      ))
     );
   }
   return rows;
@@ -689,9 +694,15 @@ async function loadMasterRating(
       listings.map(l => l.id)
     )),
     // The Item's own reviews: no listing, only item_id.
-    ...(
-      await selectIn<ValueReviewRow>(supabase, 'reviews', REVIEW_COLUMNS, 'item_id', itemIds)
-    ).filter(r => !r.product_id),
+    ...(await selectIn<ValueReviewRow>(
+      supabase,
+      'reviews',
+      REVIEW_COLUMNS,
+      'item_id',
+      itemIds,
+      'id',
+      query => (query as { is: (c: string, v: null) => unknown }).is('product_id', null)
+    )),
   ]);
   const stored = await selectIn<StoredValueRow>(
     supabase,
@@ -848,6 +859,8 @@ export async function runReviewValuesJob(
     ...new Set(
       [
         ...masters.map(m => m.item_id),
+        // An Item reached only through listings (cluster_id NULL) has masters too.
+        ...listings.map(l => l.item_id),
         ...reviews.filter(r => !r.product_id).map(r => r.item_id),
       ].filter((id): id is string => !!id)
     ),
