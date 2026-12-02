@@ -1,6 +1,13 @@
 import { HttpUrlSchema } from '@repo/shared-data';
+import {
+  getRelationTypeDefinition,
+  type ForwardItemRelation,
+  type ItemRelationsPayload,
+  type RelationTypeCode,
+} from '@repo/shared-data/rules';
 import { formatHref } from './navigation';
 import { formatListingPrice, type PlacePriceUnit } from './locale-format';
+import { isCanonicalCategorySlug } from './rate-domain-core';
 import { formatScoreFixed } from './rating-display';
 
 export type PlacePriceTier = '$' | '$$' | '$$$' | '$$$$';
@@ -572,9 +579,330 @@ export function resolvePlaceJsonLdType(
   }
 }
 
+export type OrganizationJsonLdType =
+  'Organization' | 'EducationalOrganization' | 'BankOrCreditUnion';
+
+export type ItemRelationsJsonLdInput =
+  ItemRelationsPayload | readonly ForwardItemRelation[] | null | undefined;
+
+interface SchemaOrganizationRef {
+  readonly '@type': 'Organization';
+  readonly name: string;
+  readonly url?: string;
+}
+
+interface SchemaPropertyValueRef {
+  readonly '@type': 'PropertyValue';
+  readonly propertyID: RelationTypeCode;
+  readonly name: string;
+  readonly value: string;
+  readonly url?: string;
+}
+
+const DEFAULT_RATE_BASE_URL = 'https://rate.vn';
+const MAX_JSONLD_RELATIONS = 6;
+const SAFE_RELATION_TARGET_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
+
+const LOCAL_BUSINESS_JSONLD_TYPES: ReadonlySet<string> = new Set([
+  'LocalBusiness',
+  'Restaurant',
+  'CafeOrCoffeeShop',
+  'Hotel',
+  'LodgingBusiness',
+  'Dentist',
+  'ExerciseGym',
+  'DaySpa',
+]);
+
+const ORGANIZATION_JSONLD_TYPES: ReadonlySet<string> = new Set([
+  'Organization',
+  'EducationalOrganization',
+  'BankOrCreditUnion',
+]);
+
+const PLACE_JSONLD_TYPES: ReadonlySet<string> = new Set([
+  ...LOCAL_BUSINESS_JSONLD_TYPES,
+  'Residence',
+  'Place',
+  'ApartmentComplex',
+]);
+
+const RELATION_DEFAULT_TARGET_CATEGORIES: Readonly<
+  Partial<Record<RelationTypeCode, string>>
+> = {
+  part_of_chain: 'chains',
+  developed_by: 'real-estate-developers',
+  built_by: 'real-estate-contractors',
+  managed_by: 'property-management',
+};
+
+/**
+ * Serializes JSON-LD safely for inline `<script type="application/ld+json">`,
+ * escaping HTML tag delimiters and Unicode line separators to prevent XSS.
+ */
+export function serializeSafeJsonLd(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function resolveSafeBaseUrl(baseUrl?: string | null): string {
+  const safe = sanitizePlaceWebsiteUrl(baseUrl);
+  if (!safe) return DEFAULT_RATE_BASE_URL;
+  return safe.replace(/\/+$/, '');
+}
+
+function sanitizeRelationTargetSlug(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.replace(CONTROL_CHARS_RE, '').trim();
+  if (
+    !SAFE_RELATION_TARGET_SLUG_RE.test(cleaned) ||
+    cleaned.includes('..') ||
+    cleaned.endsWith('.') ||
+    UNSAFE_KEYS.has(cleaned.toLowerCase())
+  ) {
+    return null;
+  }
+  return cleaned;
+}
+
+function buildRelationTargetUrl(
+  rel: ForwardItemRelation,
+  cleanBaseUrl: string
+): string | null {
+  const safeSlug = sanitizeRelationTargetSlug(rel.item?.slug);
+  if (!safeSlug) return null;
+  const rawCategory =
+    typeof rel.item?.category_slug === 'string'
+      ? rel.item.category_slug
+          .replace(CONTROL_CHARS_RE, '')
+          .trim()
+          .toLowerCase()
+      : '';
+  const targetCategory = isCanonicalCategorySlug(rawCategory)
+    ? rawCategory
+    : RELATION_DEFAULT_TARGET_CATEGORIES[rel.relation_type];
+  if (!targetCategory) return null;
+  return sanitizePlaceWebsiteUrl(
+    `${cleanBaseUrl}/${targetCategory}/${encodeURIComponent(safeSlug)}`
+  );
+}
+
+function extractForwardRelations(
+  input: ItemRelationsJsonLdInput
+): readonly ForwardItemRelation[] {
+  if (!input) return [];
+  if (Array.isArray(input)) return input;
+  if (
+    typeof input === 'object' &&
+    Array.isArray((input as ItemRelationsPayload).forward)
+  ) {
+    return (input as ItemRelationsPayload).forward;
+  }
+  return [];
+}
+
+function toSingleOrArray<T>(items: readonly T[]): T | T[] | undefined {
+  if (items.length === 0) return undefined;
+  return items.length === 1 ? items[0] : [...items];
+}
+
+function cloneOrgRefs(
+  refs: readonly SchemaOrganizationRef[]
+): SchemaOrganizationRef[] {
+  return refs.map((ref) => ({ ...ref }));
+}
+
+function buildPlaceAggregateRating(
+  rawRatingValue?: number | null,
+  rawRatingCount?: number | null
+): Record<string, unknown> | null {
+  const ratingCount =
+    typeof rawRatingCount === 'number' &&
+    Number.isFinite(rawRatingCount) &&
+    rawRatingCount > 0
+      ? Math.round(rawRatingCount)
+      : 0;
+  const ratingValue =
+    typeof rawRatingValue === 'number' &&
+    Number.isFinite(rawRatingValue) &&
+    rawRatingValue > 0
+      ? Number(formatScoreFixed(rawRatingValue, 1))
+      : 0;
+  if (ratingCount <= 0 || ratingValue <= 0) return null;
+  return {
+    '@type': 'AggregateRating',
+    ratingValue,
+    ratingCount,
+    bestRating: 5,
+    worstRating: 1,
+  };
+}
+
+/**
+ * Builds Schema.org-valid relation properties from `itemRelations` for a given
+ * `@type` node (`LocalBusiness`, `Organization`, `BankOrCreditUnion`,
+ * `EducationalOrganization`, `Residence`, `Service`, `Product`, `ProductGroup`).
+ * Invalid property placements (e.g. `branchOf` on `Organization`, or `brand`/
+ * `parentOrganization` on `Residence`) are never emitted, and outputs are
+ * deduplicated and compactly bounded for SSR HTML budgets.
+ */
+export function buildItemRelationStructuredDataLinks(options: {
+  readonly schemaType: string;
+  readonly itemRelations?: ItemRelationsJsonLdInput;
+  readonly baseUrl?: string | null;
+}): Record<string, unknown> {
+  const forward = extractForwardRelations(options.itemRelations);
+  if (forward.length === 0) return {};
+
+  const schemaType = sanitizePlaceText(options.schemaType, 64);
+  if (!schemaType) return {};
+
+  const cleanBaseUrl = resolveSafeBaseUrl(options.baseUrl);
+  const isLocalBusiness = LOCAL_BUSINESS_JSONLD_TYPES.has(schemaType);
+  const isOrganizationType = ORGANIZATION_JSONLD_TYPES.has(schemaType);
+  const isPlaceType = PLACE_JSONLD_TYPES.has(schemaType);
+  const isServiceType = schemaType === 'Service';
+  const isProductType =
+    schemaType === 'Product' || schemaType === 'ProductGroup';
+
+  const chainOrgRefs: SchemaOrganizationRef[] = [];
+  const providerOrgRefs: SchemaOrganizationRef[] = [];
+  const manufacturerOrgRefs: SchemaOrganizationRef[] = [];
+  const placeProperties: SchemaPropertyValueRef[] = [];
+
+  const seenKeys = new Set<string>();
+  let totalAccepted = 0;
+
+  for (const rel of forward) {
+    if (totalAccepted >= MAX_JSONLD_RELATIONS) break;
+    if (!rel || typeof rel !== 'object' || !rel.item) continue;
+    const targetName = sanitizePlaceText(rel.item.name, 200);
+    if (!targetName) continue;
+
+    const targetId = sanitizePlaceText(rel.item.id, 64) ?? '';
+    const targetSlug = sanitizeRelationTargetSlug(rel.item.slug) ?? '';
+    const dedupKey = `${rel.relation_type}:${targetId || targetSlug || targetName.toLowerCase()}`;
+    if (seenKeys.has(dedupKey)) continue;
+
+    const targetUrl = buildRelationTargetUrl(rel, cleanBaseUrl);
+    const orgRef: SchemaOrganizationRef = {
+      '@type': 'Organization',
+      name: targetName,
+      ...(targetUrl ? { url: targetUrl } : {}),
+    };
+
+    if (rel.relation_type === 'part_of_chain') {
+      if (!isLocalBusiness && !isOrganizationType) continue;
+      seenKeys.add(dedupKey);
+      totalAccepted += 1;
+      chainOrgRefs.push(orgRef);
+      continue;
+    }
+
+    if (
+      rel.relation_type === 'developed_by' ||
+      rel.relation_type === 'built_by' ||
+      rel.relation_type === 'managed_by'
+    ) {
+      if (isPlaceType) {
+        const def = getRelationTypeDefinition(rel.relation_type);
+        const propName =
+          sanitizePlaceText(def?.forwardLabel.en, 80) ??
+          sanitizePlaceText(rel.forward_label_en, 80) ??
+          rel.relation_type;
+        seenKeys.add(dedupKey);
+        totalAccepted += 1;
+        placeProperties.push({
+          '@type': 'PropertyValue',
+          propertyID: rel.relation_type,
+          name: propName,
+          value: targetName,
+          ...(targetUrl ? { url: targetUrl } : {}),
+        });
+      } else if (isServiceType) {
+        seenKeys.add(dedupKey);
+        totalAccepted += 1;
+        providerOrgRefs.push(orgRef);
+      } else if (
+        isProductType &&
+        (rel.relation_type === 'developed_by' ||
+          rel.relation_type === 'built_by')
+      ) {
+        seenKeys.add(dedupKey);
+        totalAccepted += 1;
+        manufacturerOrgRefs.push(orgRef);
+      }
+      continue;
+    }
+
+    if (rel.relation_type === 'issued_by') {
+      if (!isServiceType) continue;
+      seenKeys.add(dedupKey);
+      totalAccepted += 1;
+      providerOrgRefs.push(orgRef);
+      continue;
+    }
+
+    if (rel.relation_type === 'made_by') {
+      if (!isProductType) continue;
+      seenKeys.add(dedupKey);
+      totalAccepted += 1;
+      manufacturerOrgRefs.push(orgRef);
+    }
+  }
+
+  const out: Record<string, unknown> = {};
+  if (chainOrgRefs.length > 0) {
+    if (isLocalBusiness) {
+      out.branchOf = toSingleOrArray(cloneOrgRefs(chainOrgRefs));
+      out.parentOrganization = toSingleOrArray(cloneOrgRefs(chainOrgRefs));
+    } else if (isOrganizationType) {
+      out.parentOrganization = toSingleOrArray(cloneOrgRefs(chainOrgRefs));
+    }
+  }
+  if (placeProperties.length > 0 && isPlaceType) {
+    out.additionalProperty = placeProperties;
+  }
+  if (providerOrgRefs.length > 0 && isServiceType) {
+    out.provider = toSingleOrArray(cloneOrgRefs(providerOrgRefs));
+  }
+  if (manufacturerOrgRefs.length > 0 && isProductType) {
+    out.manufacturer = toSingleOrArray(cloneOrgRefs(manufacturerOrgRefs));
+  }
+  return out;
+}
+
+/**
+ * Merges Schema.org-valid `itemRelations` links onto an existing JSON-LD node
+ * (`Service`, `Product`, `ProductGroup`, `Place`, `Organization`) without
+ * mutating the input node.
+ */
+export function applyItemRelationsToStructuredDataNode(
+  node: Record<string, unknown>,
+  itemRelations?: ItemRelationsJsonLdInput,
+  baseUrl?: string | null
+): Record<string, unknown> {
+  const schemaType = typeof node['@type'] === 'string' ? node['@type'] : '';
+  if (!schemaType) return node;
+  const links = buildItemRelationStructuredDataLinks({
+    schemaType,
+    itemRelations,
+    baseUrl,
+  });
+  if (Object.keys(links).length === 0) return node;
+  return {
+    ...node,
+    ...links,
+  };
+}
+
 export function buildOrganizationStructuredData(params: {
   readonly name: string;
   readonly canonicalUrl: string;
+  readonly schemaType?: OrganizationJsonLdType;
   readonly imageUrl?: string | null;
   readonly description?: string | null;
   readonly officialWebsite?: string | null;
@@ -582,7 +910,12 @@ export function buildOrganizationStructuredData(params: {
   readonly headquarters?: string | null;
   readonly ratingValue?: number | null;
   readonly ratingCount?: number | null;
+  readonly itemRelations?: ItemRelationsJsonLdInput;
+  readonly baseUrl?: string | null;
 }): Record<string, unknown> {
+  const schemaType = params.schemaType ?? 'Organization';
+  const cleanName = sanitizePlaceText(params.name, 300) ?? params.name;
+  const cleanDescription = sanitizePlaceText(params.description, 1000);
   const safeWebsite = sanitizePlaceWebsiteUrl(params.officialWebsite);
   const cleanHq = sanitizePlaceText(params.headquarters, 200);
   const foundingYear =
@@ -592,25 +925,22 @@ export function buildOrganizationStructuredData(params: {
     params.foundingYear <= 2100
       ? String(params.foundingYear)
       : null;
-  const ratingCount =
-    typeof params.ratingCount === 'number' &&
-    Number.isFinite(params.ratingCount) &&
-    params.ratingCount > 0
-      ? Math.round(params.ratingCount)
-      : 0;
-  const ratingValue =
-    typeof params.ratingValue === 'number' &&
-    Number.isFinite(params.ratingValue) &&
-    params.ratingValue > 0
-      ? Number(formatScoreFixed(params.ratingValue, 1))
-      : 0;
+  const aggregateRating = buildPlaceAggregateRating(
+    params.ratingValue,
+    params.ratingCount
+  );
+  const relationLinks = buildItemRelationStructuredDataLinks({
+    schemaType,
+    itemRelations: params.itemRelations,
+    baseUrl: params.baseUrl,
+  });
 
   return {
-    '@type': 'Organization',
-    name: params.name,
+    '@type': schemaType,
+    name: cleanName,
     url: params.canonicalUrl,
     ...(params.imageUrl ? { logo: params.imageUrl } : {}),
-    ...(params.description ? { description: params.description } : {}),
+    ...(cleanDescription ? { description: cleanDescription } : {}),
     ...(foundingYear ? { foundingDate: foundingYear } : {}),
     ...(cleanHq
       ? {
@@ -622,17 +952,8 @@ export function buildOrganizationStructuredData(params: {
         }
       : {}),
     ...(safeWebsite ? { sameAs: safeWebsite } : {}),
-    ...(ratingCount > 0 && ratingValue > 0
-      ? {
-          aggregateRating: {
-            '@type': 'AggregateRating',
-            ratingValue,
-            ratingCount,
-            bestRating: 5,
-            worstRating: 1,
-          },
-        }
-      : {}),
+    ...(aggregateRating ? { aggregateRating } : {}),
+    ...relationLinks,
   };
 }
 
@@ -645,9 +966,13 @@ export function buildPlaceStructuredData(params: {
   readonly placeDetail?: PlaceDetail | null;
   readonly ratingValue?: number | null;
   readonly ratingCount?: number | null;
+  readonly itemRelations?: ItemRelationsJsonLdInput;
+  readonly baseUrl?: string | null;
 }): Record<string, unknown> {
   const detail = params.placeDetail ?? null;
   const schemaType = resolvePlaceJsonLdType(params.categorySlug);
+  const cleanName = sanitizePlaceText(params.name, 300) ?? params.name;
+  const cleanDescription = sanitizePlaceText(params.description, 1000);
   const cleanAddress = sanitizePlaceText(detail?.address, 400);
   const cleanDistrict = sanitizePlaceAdminCode(detail?.district_code);
   const cleanProvince = sanitizePlaceAdminCode(detail?.province_code);
@@ -658,25 +983,22 @@ export function buildPlaceStructuredData(params: {
   const safeWebsite = detail ? sanitizePlaceWebsiteUrl(detail.website) : null;
   const safeTier = detail ? sanitizePlacePriceTier(detail.price_tier) : null;
   const cleanCuisine = sanitizePlaceText(detail?.cuisine, 160);
-  const ratingCount =
-    typeof params.ratingCount === 'number' &&
-    Number.isFinite(params.ratingCount) &&
-    params.ratingCount > 0
-      ? Math.round(params.ratingCount)
-      : 0;
-  const ratingValue =
-    typeof params.ratingValue === 'number' &&
-    Number.isFinite(params.ratingValue) &&
-    params.ratingValue > 0
-      ? Number(formatScoreFixed(params.ratingValue, 1))
-      : 0;
+  const aggregateRating = buildPlaceAggregateRating(
+    params.ratingValue,
+    params.ratingCount
+  );
+  const relationLinks = buildItemRelationStructuredDataLinks({
+    schemaType,
+    itemRelations: params.itemRelations,
+    baseUrl: params.baseUrl,
+  });
 
   return {
     '@type': schemaType,
-    name: params.name,
+    name: cleanName,
     url: params.canonicalUrl,
     ...(params.imageUrl ? { image: params.imageUrl } : {}),
-    ...(params.description ? { description: params.description } : {}),
+    ...(cleanDescription ? { description: cleanDescription } : {}),
     ...(cleanAddress || cleanProvince || cleanDistrict
       ? {
           address: {
@@ -703,17 +1025,8 @@ export function buildPlaceStructuredData(params: {
       ? { servesCuisine: cleanCuisine }
       : {}),
     ...(safeWebsite ? { sameAs: safeWebsite } : {}),
-    ...(ratingCount > 0 && ratingValue > 0
-      ? {
-          aggregateRating: {
-            '@type': 'AggregateRating',
-            ratingValue,
-            ratingCount,
-            bestRating: 5,
-            worstRating: 1,
-          },
-        }
-      : {}),
+    ...(aggregateRating ? { aggregateRating } : {}),
+    ...relationLinks,
   };
 }
 

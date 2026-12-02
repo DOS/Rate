@@ -49,12 +49,17 @@ import { getCategoryFilterSchema } from '../category-filters';
 import { pickClientMessages } from '../client-messages';
 import { buildCustomFieldDisplayRows } from '../custom-fields-display';
 import {
+  applyItemRelationsToStructuredDataNode,
+  buildItemRelationStructuredDataLinks,
   buildOrganizationStructuredData,
+  buildPlaceStructuredData,
   formatPlaceLocationBadge,
   formatPlaceLocationDisplay,
   formatVietnamDistrictLabel,
   formatVietnamProvinceLabel,
+  serializeSafeJsonLd,
 } from '../place-details';
+import { EMPTY_ITEM_RELATIONS } from '../item-relations';
 import {
   ALL_CANONICAL_CATEGORY_SLUGS,
   CHAIN_ORGANIZATION_CATEGORY_SLUGS,
@@ -68,9 +73,12 @@ import {
   applySidebarProvinceSelect,
   applySidebarSectorSelect,
 } from '../sidebar-copy';
+import type { MasterProduct } from '@repo/shared-data';
 import {
   getRatingCriteria,
   getRatingCriteriaVersion,
+  type ForwardItemRelation,
+  type ItemRelationsPayload,
 } from '@repo/shared-data/rules';
 import {
   handleChainBranchesGet,
@@ -1108,8 +1116,444 @@ async function main() {
     );
   }
 
+  // 9. Sitemap per-category versus coverage across all 32 categories (DOS/Rate#2175).
+  {
+    const { buildSitemapVersusEntries } = await import('../../app/sitemap');
+
+    const makeSitemapTestProduct = (
+      categorySlug: string,
+      index: number,
+      ratingScore: number | null
+    ): MasterProduct => ({
+      id: `mp-2175-${categorySlug}-${index}`,
+      slug: `${categorySlug}-entity-${index}`,
+      name: `${categorySlug} Entity ${index}`,
+      brand: `Brand ${index}`,
+      model: `${categorySlug}-${index}`,
+      model_key: `${categorySlug}:entity-${index}`,
+      category_id: `cat-${categorySlug}`,
+      min_price: 1_000_000,
+      max_price: 2_000_000,
+      merchant_count: 3,
+      rating_score: ratingScore,
+      user_rating_weighted: ratingScore,
+      average_rating: ratingScore,
+      authentic_review_count: ratingScore ? 20 - index : 0,
+      total_reviews: ratingScore ? 20 - index : 0,
+      expert_rating: ratingScore ? 8.5 : null,
+      status: 'published',
+      specifications: { category_slug: categorySlug },
+      key_specs: {},
+      metadata: { category_slug: categorySlug },
+      has_5g: false,
+      colors: [],
+      images: [],
+      created_at: '2026-10-01T00:00:00Z',
+      updated_at: '2026-10-15T00:00:00Z',
+    });
+
+    // Seed 2 items in every one of the 32 categories (plus 2 extra in smartphones
+    // and 2 unrated items in 'chains' to verify unrated fallback without starvation).
+    const allCategoryProducts: MasterProduct[] = [];
+    for (const cat of ALL_CANONICAL_CATEGORY_SLUGS) {
+      const scoreA = cat === 'chains' ? null : 4.8;
+      const scoreB = cat === 'chains' ? null : 4.5;
+      allCategoryProducts.push(makeSitemapTestProduct(cat, 1, scoreA));
+      allCategoryProducts.push(makeSitemapTestProduct(cat, 2, scoreB));
+      if (cat === 'smartphones') {
+        allCategoryProducts.push(makeSitemapTestProduct(cat, 3, 4.4));
+        allCategoryProducts.push(makeSitemapTestProduct(cat, 4, 4.3));
+      }
+    }
+
+    const fullVersus = buildSitemapVersusEntries({
+      products: allCategoryProducts,
+      maxPairsPerCategory: 6,
+      maxTotalVersusUrls: 1_000,
+    });
+
+    // Every single one of the 32 categories gets versus coverage.
+    for (const cat of ALL_CANONICAL_CATEGORY_SLUGS) {
+      const catUrls = fullVersus.filter((entry) =>
+        new URL(entry.url).pathname.includes(`${cat}-entity-`)
+      );
+      assert.ok(
+        catUrls.length >= 1,
+        `expected at least 1 versus URL for category ${cat}`
+      );
+      // Category isolation: both sides in each URL must belong to the same category.
+      for (const entry of catUrls) {
+        const versusSegment = new URL(entry.url).pathname.replace(
+          /^\/compare\//,
+          ''
+        );
+        const [sideA, sideB] = versusSegment.split('-vs-');
+        assert.ok(sideA && sideA.startsWith(`${cat}-entity-`), entry.url);
+        assert.ok(sideB && sideB.startsWith(`${cat}-entity-`), entry.url);
+        assert.ok(
+          sideA.toLowerCase() <= sideB.toLowerCase(),
+          `expected canonical sorted order in ${entry.url}`
+        );
+      }
+    }
+
+    // Smartphones with 4 items produces all C(4,2) = 6 pairs (beyond legacy 3-pair limit).
+    const smartphoneVersus = fullVersus.filter((entry) =>
+      new URL(entry.url).pathname.includes('smartphones-entity-')
+    );
+    assert.equal(smartphoneVersus.length, 6);
+
+    // Deterministic ordering across repeated calls.
+    const secondRun = buildSitemapVersusEntries({
+      products: allCategoryProducts,
+      maxPairsPerCategory: 6,
+      maxTotalVersusUrls: 1_000,
+    });
+    assert.deepEqual(
+      fullVersus.map((e) => e.url),
+      secondRun.map((e) => e.url)
+    );
+
+    // Fair round-robin cap: 32 URLs across 32 populated categories gives 1 URL per category.
+    const capped32 = buildSitemapVersusEntries({
+      products: allCategoryProducts,
+      maxPairsPerCategory: 6,
+      maxTotalVersusUrls: 32,
+    });
+    assert.equal(capped32.length, 32);
+    for (const cat of ALL_CANONICAL_CATEGORY_SLUGS) {
+      assert.equal(
+        capped32.filter((entry) =>
+          new URL(entry.url).pathname.includes(`${cat}-entity-`)
+        ).length,
+        1,
+        `capped budget of 32 must allocate 1 fair slot to ${cat}`
+      );
+    }
+
+    // Categories with < 2 items and empty/zero bounds never throw or emit invalid pairs.
+    const singlePerCat = ALL_CANONICAL_CATEGORY_SLUGS.map((cat) =>
+      makeSitemapTestProduct(cat, 1, 4.7)
+    );
+    assert.deepEqual(
+      buildSitemapVersusEntries({
+        products: singlePerCat,
+      }),
+      []
+    );
+    assert.deepEqual(
+      buildSitemapVersusEntries({
+        products: allCategoryProducts,
+        maxTotalVersusUrls: 0,
+      }),
+      []
+    );
+    assert.deepEqual(
+      buildSitemapVersusEntries({
+        products: allCategoryProducts,
+        maxPairsPerCategory: 0,
+      }),
+      []
+    );
+  }
+
+  // 10. Chain/branch (parentOrganization / branchOf), RE developer/contractor JSON-LD & XSS safety (DOS/Rate#2175).
+  {
+    const makeRelation = (
+      overrides: Omit<Partial<ForwardItemRelation>, 'item'> & {
+        relation_type: ForwardItemRelation['relation_type'];
+        item: Partial<ForwardItemRelation['item']> & {
+          id: string;
+          slug: string;
+          name: string;
+        };
+      }
+    ): ForwardItemRelation => ({
+      id: overrides.id ?? `rel-${overrides.relation_type}-${overrides.item.id}`,
+      relation_type: overrides.relation_type,
+      forward_label_vi: overrides.forward_label_vi ?? 'Liên kết',
+      forward_label_en: overrides.forward_label_en ?? 'Related',
+      is_clickable_field: overrides.is_clickable_field ?? true,
+      display_order: overrides.display_order ?? 1,
+      role_label: overrides.role_label ?? null,
+      phase_or_scope: overrides.phase_or_scope ?? null,
+      is_primary: overrides.is_primary ?? true,
+      sort_order: overrides.sort_order ?? 0,
+      confidence: overrides.confidence ?? 1,
+      source_url: overrides.source_url ?? null,
+      item: {
+        id: overrides.item.id,
+        item_key: overrides.item.item_key ?? null,
+        slug: overrides.item.slug,
+        name: overrides.item.name,
+        brand: overrides.item.brand ?? null,
+        category_slug: overrides.item.category_slug ?? null,
+        category_name: overrides.item.category_name ?? null,
+        entity_type: overrides.item.entity_type ?? 'organization',
+        thumbnail: overrides.item.thumbnail ?? null,
+        expert_rating: overrides.item.expert_rating ?? null,
+        user_rating_weighted: overrides.item.user_rating_weighted ?? null,
+        rating_score: overrides.item.rating_score ?? null,
+        authentic_review_count: overrides.item.authentic_review_count ?? 0,
+      },
+    });
+
+    const chainRel = makeRelation({
+      relation_type: 'part_of_chain',
+      forward_label_en: 'Part of Chain',
+      item: {
+        id: CHAIN_UUID,
+        slug: 'highlands-coffee',
+        name: 'Highlands Coffee',
+        category_slug: 'chains',
+      },
+    });
+
+    // LocalBusiness subtypes (CafeOrCoffeeShop, Restaurant, Hotel, Dentist) emit both branchOf and parentOrganization.
+    const cafeJsonLd = buildPlaceStructuredData({
+      name: 'Highlands Coffee Đồng Khởi',
+      categorySlug: 'cafes',
+      canonicalUrl: 'https://rate.vn/cafes/highlands-dong-khoi',
+      ratingValue: 4.5,
+      ratingCount: 18,
+      itemRelations: {
+        forward: [chainRel, chainRel],
+        reverse: [],
+        reverse_stats: [],
+      },
+    });
+    assert.equal(cafeJsonLd['@type'], 'CafeOrCoffeeShop');
+    assert.deepEqual(cafeJsonLd.branchOf, {
+      '@type': 'Organization',
+      name: 'Highlands Coffee',
+      url: 'https://rate.vn/chains/highlands-coffee',
+    });
+    assert.deepEqual(cafeJsonLd.parentOrganization, {
+      '@type': 'Organization',
+      name: 'Highlands Coffee',
+      url: 'https://rate.vn/chains/highlands-coffee',
+    });
+
+    // EducationalOrganization (english-centers) & Organization / BankOrCreditUnion emit parentOrganization only (no branchOf).
+    const eduJsonLd = buildPlaceStructuredData({
+      name: 'ILA Quận 1',
+      categorySlug: 'english-centers',
+      canonicalUrl: 'https://rate.vn/english-centers/ila-quan-1',
+      itemRelations: [
+        makeRelation({
+          relation_type: 'part_of_chain',
+          item: {
+            id: CHAIN_UUID,
+            slug: 'ila-vietnam',
+            name: 'ILA Vietnam',
+            category_slug: 'chains',
+          },
+        }),
+      ],
+    });
+    assert.equal(eduJsonLd['@type'], 'EducationalOrganization');
+    assert.equal('branchOf' in eduJsonLd, false);
+    assert.deepEqual(eduJsonLd.parentOrganization, {
+      '@type': 'Organization',
+      name: 'ILA Vietnam',
+      url: 'https://rate.vn/chains/ila-vietnam',
+    });
+
+    const bankOrgJsonLd = buildOrganizationStructuredData({
+      name: 'Vietcombank HCM',
+      canonicalUrl: 'https://rate.vn/chains/vietcombank-hcm',
+      schemaType: 'BankOrCreditUnion',
+      itemRelations: [chainRel],
+    });
+    assert.equal(bankOrgJsonLd['@type'], 'BankOrCreditUnion');
+    assert.equal('branchOf' in bankOrgJsonLd, false);
+    assert.equal('additionalProperty' in bankOrgJsonLd, false);
+    assert.deepEqual(bankOrgJsonLd.parentOrganization, {
+      '@type': 'Organization',
+      name: 'Highlands Coffee',
+      url: 'https://rate.vn/chains/highlands-coffee',
+    });
+
+    // Real-estate project (Residence) emits additionalProperty for Developer/Contractor/Manager
+    // without invalid branchOf, parentOrganization, brand, manufacturer, founder, organizer, or provider.
+    const reRelations: ItemRelationsPayload = {
+      forward: [
+        makeRelation({
+          relation_type: 'developed_by',
+          forward_label_en: 'Developer',
+          item: {
+            id: '11111111-1111-4111-8111-111111111111',
+            slug: 'vinhomes',
+            name: 'Vinhomes',
+            category_slug: 'real-estate-developers',
+          },
+        }),
+        makeRelation({
+          relation_type: 'built_by',
+          forward_label_en: 'Contractor',
+          item: {
+            id: '22222222-2222-4222-8222-222222222222',
+            slug: 'coteccons',
+            name: 'Coteccons',
+            category_slug: 'real-estate-contractors',
+          },
+        }),
+        makeRelation({
+          relation_type: 'managed_by',
+          forward_label_en: 'Property Manager',
+          item: {
+            id: '33333333-3333-4333-8333-333333333333',
+            slug: 'vinhomes-management',
+            name: 'Vinhomes Management',
+            category_slug: 'property-management',
+          },
+        }),
+        // Even if part_of_chain is erroneously present on Residence, never emit branchOf/parentOrganization.
+        chainRel,
+      ],
+      reverse: [],
+      reverse_stats: [],
+    };
+    const reProjectJsonLd = buildPlaceStructuredData({
+      name: 'Vinhomes Grand Park',
+      categorySlug: 'real-estate-projects',
+      canonicalUrl: 'https://rate.vn/real-estate-projects/vinhomes-grand-park',
+      itemRelations: reRelations,
+    });
+    assert.equal(reProjectJsonLd['@type'], 'Residence');
+    for (const forbiddenProp of [
+      'branchOf',
+      'parentOrganization',
+      'brand',
+      'manufacturer',
+      'founder',
+      'organizer',
+      'provider',
+    ]) {
+      assert.equal(
+        forbiddenProp in reProjectJsonLd,
+        false,
+        `Residence must not emit invalid property ${forbiddenProp}`
+      );
+    }
+    assert.deepEqual(reProjectJsonLd.additionalProperty, [
+      {
+        '@type': 'PropertyValue',
+        propertyID: 'developed_by',
+        name: 'Developer',
+        value: 'Vinhomes',
+        url: 'https://rate.vn/real-estate-developers/vinhomes',
+      },
+      {
+        '@type': 'PropertyValue',
+        propertyID: 'built_by',
+        name: 'Contractor',
+        value: 'Coteccons',
+        url: 'https://rate.vn/real-estate-contractors/coteccons',
+      },
+      {
+        '@type': 'PropertyValue',
+        propertyID: 'managed_by',
+        name: 'Property Manager',
+        value: 'Vinhomes Management',
+        url: 'https://rate.vn/property-management/vinhomes-management',
+      },
+    ]);
+
+    // Service (issued_by) & Product (made_by) nodes link provider / manufacturer cleanly.
+    const serviceJsonLd = applyItemRelationsToStructuredDataNode(
+      { '@type': 'Service', name: 'VPBank StepUp' },
+      [
+        makeRelation({
+          relation_type: 'issued_by',
+          item: {
+            id: '44444444-4444-4444-8444-444444444444',
+            slug: 'vpbank',
+            name: 'VPBank',
+            category_slug: 'banks',
+          },
+        }),
+      ]
+    );
+    assert.deepEqual(serviceJsonLd.provider, {
+      '@type': 'Organization',
+      name: 'VPBank',
+    });
+
+    const productJsonLd = applyItemRelationsToStructuredDataNode(
+      { '@type': 'Product', name: 'iPhone 17 Pro' },
+      [
+        makeRelation({
+          relation_type: 'made_by',
+          item: {
+            id: '55555555-5555-4555-8555-555555555555',
+            slug: 'apple',
+            name: 'Apple',
+            category_slug: 'chains',
+          },
+        }),
+      ]
+    );
+    assert.deepEqual(productJsonLd.manufacturer, {
+      '@type': 'Organization',
+      name: 'Apple',
+      url: 'https://rate.vn/chains/apple',
+    });
+
+    // Missing/empty relations emit zero relation fields, and malformed slugs omit url safely.
+    const emptyCafeJsonLd = buildPlaceStructuredData({
+      name: 'Standalone Cafe',
+      categorySlug: 'cafes',
+      canonicalUrl: 'https://rate.vn/cafes/standalone-cafe',
+      itemRelations: EMPTY_ITEM_RELATIONS,
+    });
+    assert.equal('branchOf' in emptyCafeJsonLd, false);
+    assert.equal('parentOrganization' in emptyCafeJsonLd, false);
+    assert.equal('additionalProperty' in emptyCafeJsonLd, false);
+
+    const xssChainLinks = buildItemRelationStructuredDataLinks({
+      schemaType: 'CafeOrCoffeeShop',
+      itemRelations: [
+        makeRelation({
+          relation_type: 'part_of_chain',
+          item: {
+            id: '66666666-6666-4666-8666-666666666666',
+            slug: '../evil-slug',
+            name: 'Cafe </script><script>alert(1)</script>',
+            category_slug: 'chains',
+          },
+        }),
+        makeRelation({
+          relation_type: 'part_of_chain',
+          item: {
+            id: '77777777-7777-4777-8777-777777777777',
+            slug: 'blank-name',
+            name: '   ',
+            category_slug: 'chains',
+          },
+        }),
+      ],
+    });
+    assert.deepEqual(xssChainLinks.branchOf, {
+      '@type': 'Organization',
+      name: 'Cafe </script><script>alert(1)</script>',
+    });
+    const serialized = serializeSafeJsonLd({
+      '@context': 'https://schema.org',
+      '@graph': [reProjectJsonLd, xssChainLinks],
+    });
+    assert.equal(serialized.includes('</script>'), false);
+    assert.equal(serialized.includes('<'), false);
+    assert.equal(serialized.includes('>'), false);
+    assert.ok(serialized.includes('\\u003c/script\\u003e'));
+    assert.ok(
+      Buffer.byteLength(serialized, 'utf8') < 2048,
+      'compact JSON-LD graph must stay well below perf HTML budget'
+    );
+  }
+
   console.warn(
-    '✅ Chains & Place Location Taxonomy suite passed (DOS/Rate#2104, #2167)'
+    '✅ Chains & Place Location Taxonomy suite passed (DOS/Rate#2104, #2167, #2175)'
   );
 }
 
