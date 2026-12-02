@@ -15,6 +15,9 @@ import {
   getMasterProductCategorySlug,
   getMasterProductHref,
   isCanonicalCategorySlug,
+  isOrganizationCategorySlug,
+  isPlaceCategorySlug,
+  resolveListingPriceCurrency,
   reviewRiskScoreOrNull,
   type CanonicalCategorySlug,
 } from '@/lib/rate-domain-core';
@@ -808,7 +811,7 @@ export async function executeComboCartOptimization(
   const itemCategoryIds = Array.from(
     new Set(
       resolvedTargets
-        .map((r) => r.target?.itemCategoryId)
+        .flatMap((r) => [r.target?.itemCategoryId, r.master?.category_id])
         .filter((id): id is string => typeof id === 'string' && id.length > 0)
     )
   );
@@ -822,6 +825,13 @@ export async function executeComboCartOptimization(
       getCategorySlugByIdUncached: readers?.getCategorySlugByIdUncached,
     }),
   ]);
+
+  const resolvedCategorySlugById = new Map<string, string>();
+  for (const [id, slug] of itemCategorySlugs) {
+    if (typeof slug === 'string') {
+      resolvedCategorySlugById.set(id, slug);
+    }
+  }
 
   const missingSlugs: string[] = [];
   const merchantAuditByInternalKey = new Map<string, AggregatedMerchantAudit>();
@@ -859,6 +869,62 @@ export async function executeComboCartOptimization(
 
     const master = entry.master;
     const rawOffers = offersByMaster.get(master.id) ?? [];
+    const categorySlug = getMasterProductCategorySlug(
+      master,
+      resolvedCategorySlugById
+    );
+    const displayNames = buildLocalizedDisplayNames(master, { categorySlug });
+    const targetCategorySlug = entry.target?.itemCategoryId
+      ? itemCategorySlugs.get(entry.target.itemCategoryId)
+      : undefined;
+    const isTargetIneligible =
+      typeof targetCategorySlug === 'string' &&
+      (isOrganizationCategorySlug(targetCategorySlug) ||
+        isPlaceCategorySlug(targetCategorySlug) ||
+        resolveListingPriceCurrency({ categorySlug: targetCategorySlug }) ===
+          'PCT');
+    const isIneligible =
+      master.entity_type === 'organization' ||
+      master.entity_type === 'place' ||
+      isOrganizationCategorySlug(categorySlug) ||
+      isPlaceCategorySlug(categorySlug) ||
+      resolveListingPriceCurrency({
+        categorySlug,
+        master,
+        offers: rawOffers,
+      }) === 'PCT' ||
+      isTargetIneligible;
+
+    if (isIneligible) {
+      missingSlugs.push(entry.requestedSlug);
+      optimizerItems.push({
+        slug: entry.requestedSlug,
+        name: master.name,
+        offers: [],
+      });
+      itemSummaries.push({
+        requestedSlug: entry.requestedSlug,
+        resolvedSlug: master.slug,
+        itemSlug: entry.target?.itemSlug ?? null,
+        masterProductId: master.id,
+        name: master.name,
+        ...(displayNames ? { displayNames } : {}),
+        brand: master.brand ?? null,
+        categorySlug,
+        productHref: resolveComboItemHref(
+          master,
+          entry.target,
+          itemCategorySlugs
+        ),
+        sizeRequired: Boolean(entry.target?.sizeRequired),
+        retiredVariant: false,
+        found: false,
+        offerCount: 0,
+        dealRadar: null,
+      });
+      continue;
+    }
+
     const publicOffers = rawOffers.map(withPublicOfferReviewRisk);
     const radarSignal = computeProductRadarSignal(master, publicOffers);
 
@@ -890,9 +956,6 @@ export async function executeComboCartOptimization(
       offers: publicOffers,
       implausiblyLowOfferIds: baitIds,
     });
-
-    const categorySlug = getMasterProductCategorySlug(master);
-    const displayNames = buildLocalizedDisplayNames(master, { categorySlug });
 
     itemSummaries.push({
       requestedSlug: entry.requestedSlug,
