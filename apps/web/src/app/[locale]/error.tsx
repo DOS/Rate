@@ -2,8 +2,11 @@
 
 import { useEffect } from 'react';
 import { useTranslations } from 'next-intl';
-import { env } from '@/env.mjs';
 import { BsArrowClockwise, BsHouse } from 'react-icons/bs';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { env } from '@/env.mjs';
 import { Link } from '@/lib/navigation';
 import { isDevelopment } from '@/lib/general-helpers';
 
@@ -32,52 +35,47 @@ export default function Error({ error, reset }: Props) {
     <main
       id="main-content"
       tabIndex={-1}
-      className="bg-light min-vh-100 d-flex align-items-center py-5"
+      className="flex min-h-screen items-center bg-canvas py-[48px]!"
     >
-      <div className="container py-5">
-        <div className="row justify-content-center">
-          <div className="col-lg-7">
-            <div className="card rounded-4 p-md-5 border-0 bg-white p-4 text-center shadow-sm">
-              <div className="mb-3">
-                <span className="badge bg-danger bg-opacity-10 text-danger rounded-pill fw-semibold px-3 py-2">
+      <div className="mx-auto w-full max-w-[1320px] px-[12px] py-[48px] sm:px-[16px]">
+        <div className="mx-auto max-w-[760px]">
+          <Card>
+            <CardContent className="p-[24px] text-center sm:p-[40px] md:p-[48px]">
+              <div className="mb-[12px]">
+                <Badge variant="brand" className="px-[12px] py-[4px]">
                   Rate.vn
-                </span>
+                </Badge>
               </div>
-              <h1 className="h3 fw-bold text-dark mb-2">
+              <h1 className="mt-[0px]! mb-[8px]! text-[24px]! leading-[1.2]! font-bold! text-fg-primary!">
                 {t('somethingWentWrong')}
               </h1>
-              <p className="text-muted mb-4">
+              <p className="mb-[24px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
                 {t('invalidContent')}
                 {isDev ? `: ${error.message}` : null}
               </p>
 
               {isDev && error.stack && (
-                <div className="bg-dark text-light rounded-3 small mb-4 overflow-auto p-3 text-start">
-                  <pre className="mb-0">
+                <div className="mb-[24px] overflow-x-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px] text-left font-mono text-[13px] text-fg-primary">
+                  <pre className="m-[0px]! whitespace-pre-wrap">
                     {error.stack.split('\n').slice(0, 7).join('\n')}
                   </pre>
                 </div>
               )}
 
-              <div className="d-flex justify-content-center flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => reset()}
-                  className="btn btn-danger rounded-pill fw-semibold px-4"
-                >
-                  <BsArrowClockwise aria-hidden="true" className="me-1" />
+              <div className="flex flex-wrap justify-center gap-[8px]">
+                <Button type="button" variant="primary" onClick={() => reset()}>
+                  <BsArrowClockwise aria-hidden="true" />
                   {t('tryAgain')}
-                </button>
-                <Link
-                  href="/"
-                  className="btn btn-outline-dark rounded-pill fw-medium px-4"
-                >
-                  <BsHouse aria-hidden="true" className="me-1" />
-                  {t('goHome')}
-                </Link>
+                </Button>
+                <Button variant="outline" asChild>
+                  <Link href="/">
+                    <BsHouse aria-hidden="true" />
+                    {t('goHome')}
+                  </Link>
+                </Button>
               </div>
-            </div>
-          </div>
+            </CardContent>
+          </Card>
         </div>
       </div>
     </main>

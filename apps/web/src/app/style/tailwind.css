@@ -25,6 +25,9 @@
 @source "../../components/developers/ApiPlaygroundClient.tsx";
 @source "../../components/auth/RateAuthPortal.tsx";
 @source "../../components/product/PlaceDetailsSection.tsx";
+@source "../../components/product/ProductVariantLinks.tsx";
+@source "../../components/product/item/ItemVariantPicker.tsx";
+@source "../../components/product/item/ItemLazySizePanel.tsx";
 @source "../../components/reviews/JReviewsSection.tsx";
 @source "../../components/reviews/ReviewFormV2.tsx";
 @source "../../components/price-history/PriceHistorySection.tsx";
@@ -36,6 +39,7 @@
 @source "../../components/deals/DealFinderWorkspace.tsx";
 @source "../../app/not-found.tsx";
 @source "../../app/[locale]/not-found.tsx";
+@source "../../app/[locale]/error.tsx";
 @source "../../app/[locale]/about-us/page.tsx";
 @source "../../app/[locale]/contact-us/page.tsx";
 @source "../../app/[locale]/deals/page.tsx";
