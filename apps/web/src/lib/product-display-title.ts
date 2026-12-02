@@ -24,6 +24,12 @@ export const COMPUTING_IMAGING_DISPLAY_CATEGORIES = new Set([
   'cameras',
 ]);
 
+export const CONSUMER_ELECTRONICS_DISPLAY_CATEGORIES = new Set([
+  'tablets',
+  'smartwatches',
+  'earbuds',
+]);
+
 export type ApplianceDisplayCategory =
   | 'tvs'
   | 'air-conditioners'
@@ -34,8 +40,13 @@ export type ApplianceDisplayCategory =
 export type ComputingImagingDisplayCategory =
   'laptops' | 'monitors' | 'cameras';
 
+export type ConsumerElectronicsDisplayCategory =
+  'tablets' | 'smartwatches' | 'earbuds';
+
 export type DisplayTitleCategory =
-  ApplianceDisplayCategory | ComputingImagingDisplayCategory;
+  | ApplianceDisplayCategory
+  | ComputingImagingDisplayCategory
+  | ConsumerElectronicsDisplayCategory;
 
 export const STANDARD_TV_INCH_SIZES = new Set<number>([
   24, 32, 40, 42, 43, 48, 50, 55, 58, 60, 65, 70, 75, 77, 83, 85, 86, 98, 100,
@@ -50,6 +61,9 @@ export interface ProductDisplayTitleInput {
   readonly category_id?: string | null;
   readonly category_slug?: string | null;
   readonly screen_size_inch?: number | null;
+  readonly ram_gb?: number | null;
+  readonly storage_gb?: number | null;
+  readonly has_5g?: boolean | null;
   readonly metadata?: Record<string, unknown> | null;
   readonly specifications?: Record<string, unknown> | null;
 }
@@ -119,6 +133,11 @@ const RETAIL_PROMO_PHRASE_PATTERNS: readonly RegExp[] = [
   new RegExp(`${LB}nguy[eê]n\\s+seal${RB}`, 'giu'),
   new RegExp(`${LB}full\\s*box${RB}`, 'giu'),
   new RegExp(`${LB}(?:new|m[oớ]i)\\s+100%`, 'giu'),
+  new RegExp(`${LB}vn\\/a${RB}`, 'giu'),
+  new RegExp(
+    `${LB}(?:b[aả]o\\s+h[aà]nh(?:\\s+ch[ií]nh\\s+h[aã]ng)?(?:\\s+\\d+\\s*(?:th[aá]ng|n[aă]m))?|bh\\s+\\d+\\s*(?:th[aá]ng|n[aă]m))${RB}`,
+    'giu'
+  ),
 ];
 
 const APPLIANCE_NOISE_PATTERNS: readonly RegExp[] = [
@@ -192,6 +211,58 @@ const CAMERA_NOISE_PHRASE_PATTERNS: readonly RegExp[] = [
   new RegExp(`${LB}fotoapar[aá]t${RB}`, 'giu'),
 ];
 
+const TABLET_CATEGORY_PREFIX_PATTERNS: readonly RegExp[] = [
+  new RegExp(
+    `^(?:m[aá]y\\s+t[ií]nh\\s+b[aả]ng|may\\s+tinh\\s+bang|tablety?)${RB}`,
+    'iu'
+  ),
+];
+
+const TABLET_NOISE_PHRASE_PATTERNS: readonly RegExp[] = [
+  new RegExp(`${LB}m[aá]y\\s+t[ií]nh\\s+b[aả]ng${RB}`, 'giu'),
+  new RegExp(`${LB}may\\s+tinh\\s+bang${RB}`, 'giu'),
+  new RegExp(`${LB}tablety?${RB}`, 'giu'),
+];
+
+const WATCH_CATEGORY_PREFIX_PATTERNS: readonly RegExp[] = [
+  new RegExp(
+    `^(?:[đd][oồ]ng\\s+h[oồ](?:\\s+(?:th[oô]ng\\s+minh|th[eể]\\s+thao|[đd][iị]nh\\s+v[iị]))?|dong\\s+ho(?:\\s+(?:thong\\s+minh|the\\s+thao|dinh\\s+vi))?|smart\\s*watch(?:es)?|chytr[eé]\\s+hodinky|hodinky)${RB}`,
+    'iu'
+  ),
+];
+
+const WATCH_NOISE_PHRASE_PATTERNS: readonly RegExp[] = [
+  new RegExp(
+    `${LB}(?:[đd][oồ]ng\\s+h[oồ]\\s+(?:th[oô]ng\\s+minh|th[eể]\\s+thao|[đd][iị]nh\\s+v[iị])|dong\\s+ho\\s+(?:thong\\s+minh|the\\s+thao|dinh\\s+vi))${RB}`,
+    'giu'
+  ),
+  new RegExp(`${LB}smart\\s*watch(?:es)?${RB}`, 'giu'),
+  new RegExp(`${LB}chytr[eé]\\s+hodinky${RB}`, 'giu'),
+];
+
+const EARBUDS_CATEGORY_PREFIX_PATTERNS: readonly RegExp[] = [
+  new RegExp(
+    `^(?:tai\\s+nghe(?:\\s+(?:bluetooth|kh[oô]ng\\s+d[aâ]y|true\\s+wireless|nh[eé]t\\s+tai|ch[uụ]p\\s+tai|tws)){0,4}|(?:true\\s+wireless|wireless|bluetooth|in[-\\s]*ear|tws)\\s+earbuds|earbuds|bezdr[aá]tov[aá]\\s+sluch[aá]tka|sluch[aá]tka)${RB}`,
+    'iu'
+  ),
+];
+
+const EARBUDS_NOISE_PHRASE_PATTERNS: readonly RegExp[] = [
+  new RegExp(
+    `${LB}tai\\s+nghe(?:\\s+(?:bluetooth|kh[oô]ng\\s+d[aâ]y|true\\s+wireless|nh[eé]t\\s+tai|ch[uụ]p\\s+tai|tws))*${RB}`,
+    'giu'
+  ),
+  new RegExp(
+    `${LB}(?:true\\s+wireless|wireless|bluetooth|in[-\\s]*ear|tws)\\s+earbuds${RB}`,
+    'giu'
+  ),
+  new RegExp(`${LB}bezdr[aá]tov[aá]\\s+sluch[aá]tka${RB}`, 'giu'),
+  new RegExp(`${LB}true\\s+wireless${RB}`, 'giu'),
+  new RegExp(`${LB}nh[eé]t\\s+tai(?:\\s+kh[oô]ng\\s+d[aâ]y)?${RB}`, 'giu'),
+  new RegExp(`${LB}bluetooth(?:\\s+\\d+(?:\\.\\d+)?)?${RB}`, 'giu'),
+  new RegExp(`${LB}tws${RB}`, 'giu'),
+];
+
 const CATEGORY_WORD_PATTERNS: readonly RegExp[] = [
   new RegExp(`${LB}air\\s+conditioner${RB}`, 'giu'),
   new RegExp(`${LB}washing\\s+machine${RB}`, 'giu'),
@@ -229,7 +300,8 @@ export function isDisplayTitleCategory(
   const clean = normalizeCategorySlug(categorySlug);
   return (
     APPLIANCE_DISPLAY_CATEGORIES.has(clean) ||
-    COMPUTING_IMAGING_DISPLAY_CATEGORIES.has(clean)
+    COMPUTING_IMAGING_DISPLAY_CATEGORIES.has(clean) ||
+    CONSUMER_ELECTRONICS_DISPLAY_CATEGORIES.has(clean)
   );
 }
 
@@ -1409,14 +1481,14 @@ const MONITOR_PANEL_SYNONYMS: Record<string, readonly string[]> = {
   'Fast VA': ['Fast VA', 'VA'],
 };
 
-function parseStorageToGb(rawToken: string): number | null {
+function parseStorageToGb(rawToken: string, minGb = 64): number | null {
   const match = /^(\d{1,4})\s*(gb?|tb?)$/i.exec(rawToken.trim());
   if (!match) return null;
   const num = Number.parseInt(match[1] ?? '', 10);
   const unit = (match[2] ?? '').toLowerCase();
   if (!Number.isFinite(num) || num <= 0) return null;
   if (unit.startsWith('t')) return num * 1024;
-  return num >= 64 ? num : null;
+  return num >= minGb ? num : null;
 }
 
 function formatStorageToken(storageGb: number): string {
@@ -1425,6 +1497,15 @@ function formatStorageToken(storageGb: number): string {
     return `${rounded / 1024}TB`;
   }
   return `${rounded}GB`;
+}
+
+function formatInchToken(
+  sizeInch: number,
+  locale: FormatLocale
+): { readonly sizeNum: string; readonly sizeToken: string } {
+  const sizeNum = formatPlainNumber(sizeInch, locale);
+  const sizeToken = locale === 'vi' ? `${sizeNum} inch` : `${sizeNum}"`;
+  return { sizeNum, sizeToken };
 }
 
 function buildInchSizeVariants(sizeInch: number): string[] {
@@ -1444,6 +1525,159 @@ function buildInchSizeVariants(sizeInch: number): string[] {
     );
   }
   return variants;
+}
+
+function buildConsumerTechTitle(
+  locale: FormatLocale,
+  prefixes: Partial<Record<FormatLocale, string>>,
+  brand: string,
+  model: string,
+  trailing: readonly string[]
+): string {
+  const parts: string[] = [];
+  const prefix = prefixes[locale];
+  if (prefix) parts.push(prefix);
+  if (brand) parts.push(brand);
+  if (model && model.toLowerCase() !== brand.toLowerCase()) {
+    parts.push(model);
+  }
+  for (const token of trailing) {
+    if (token) parts.push(token);
+  }
+  return collapseWhitespace(parts.join(' '), locale).trim();
+}
+
+interface ResolveMemoryOptions {
+  readonly cleanName: string;
+  readonly explicitRam: number | null;
+  readonly explicitStorage: number | null;
+  readonly validRamGb: ReadonlySet<number>;
+  readonly minStorageGb: number;
+  readonly guardGpuVram: boolean;
+  readonly requireGbSuffix: boolean;
+}
+
+interface ResolvedMemoryResult {
+  readonly memoryToken: string;
+  readonly knownTokens: readonly string[];
+}
+
+function resolveMemoryTokens(
+  options: ResolveMemoryOptions
+): ResolvedMemoryResult {
+  const {
+    cleanName,
+    explicitRam,
+    explicitStorage,
+    validRamGb,
+    minStorageGb,
+    guardGpuVram,
+    requireGbSuffix,
+  } = options;
+  const gbUnit = requireGbSuffix ? 'gb' : 'g(?:b)?';
+  const tbUnit = requireGbSuffix ? 'tb' : 't(?:b)?';
+  const pairRe = new RegExp(
+    `(?<![\\p{L}\\d])(?:ram\\s*)?(\\d{1,3})\\s*${gbUnit}(?:\\s*ram)?\\s*(?:\\/|-|\\||\\s)\\s*(?:ssd\\s*)?(\\d{2,4}\\s*${gbUnit}|\\d{1,2}\\s*${tbUnit})(?:\\s*ssd)?(?![\\p{L}\\d])`,
+    'giu'
+  );
+  let pairMatch: RegExpExecArray | null = null;
+  let pairRam: number | null = null;
+  let pairStorage: number | null = null;
+  let pm: RegExpExecArray | null;
+  while ((pm = pairRe.exec(cleanName)) !== null) {
+    if (
+      guardGpuVram &&
+      !/[/|]|\bram\b|\bssd\b/i.test(pm[0]) &&
+      isPrecededByGpuModel(cleanName, pm.index)
+    ) {
+      pairRe.lastIndex = pm.index + 1;
+      continue;
+    }
+    const candidateRam = Number.parseInt(pm[1] ?? '', 10);
+    const candidateStorage = parseStorageToGb(pm[2] ?? '', minStorageGb);
+    if (validRamGb.has(candidateRam) && candidateStorage !== null) {
+      pairMatch = pm;
+      pairRam = candidateRam;
+      pairStorage = candidateStorage;
+      break;
+    }
+  }
+  const hasValidPair = pairMatch !== null;
+
+  let ramFallback: MatchedRule<number> | null = null;
+  if (!hasValidPair) {
+    const ramChoices = Array.from(validRamGb).join('|');
+    const ramRe = new RegExp(
+      `(?<![\\p{L}\\d])(?:ram\\s+)?(${ramChoices})\\s*${gbUnit}(?:\\s+ram)?(?![\\p{L}\\d])`,
+      'giu'
+    );
+    let m: RegExpExecArray | null;
+    while ((m = ramRe.exec(cleanName)) !== null) {
+      if (
+        guardGpuVram &&
+        !/\bram\b/i.test(m[0]) &&
+        isPrecededByGpuModel(cleanName, m.index)
+      ) {
+        continue;
+      }
+      const parsed = Number.parseInt(m[1] ?? '', 10);
+      if (validRamGb.has(parsed)) {
+        ramFallback = { value: parsed, matchedText: m[0] };
+        break;
+      }
+    }
+  }
+
+  let storageFallback: MatchedRule<number> | null = null;
+  if (!hasValidPair) {
+    const storageSizes =
+      minStorageGb <= 32 ? '32|64|128|256|512' : '128|256|512';
+    const storageRe = new RegExp(
+      `(?<![\\p{L}\\d])(?:ssd\\s+)?((?:${storageSizes})\\s*${gbUnit}|[1248]\\s*${tbUnit})(?:\\s+ssd)?(?![\\p{L}\\d])`,
+      'iu'
+    );
+    const m = storageRe.exec(cleanName);
+    if (m && m[1]) {
+      const parsed = parseStorageToGb(m[1], minStorageGb);
+      if (parsed !== null) {
+        storageFallback = { value: parsed, matchedText: m[0] };
+      }
+    }
+  }
+
+  const ramGb =
+    explicitRam ?? (hasValidPair ? pairRam : (ramFallback?.value ?? null));
+  const storageGb =
+    explicitStorage ??
+    (hasValidPair ? pairStorage : (storageFallback?.value ?? null));
+
+  let memoryToken = '';
+  if (ramGb !== null && storageGb !== null) {
+    memoryToken = `${Math.round(ramGb)}GB/${formatStorageToken(storageGb)}`;
+  } else if (storageGb !== null) {
+    memoryToken = formatStorageToken(storageGb);
+  } else if (ramGb !== null) {
+    memoryToken = `${Math.round(ramGb)}GB`;
+  }
+
+  const knownTokens = [
+    hasValidPair ? (pairMatch?.[0] ?? '') : '',
+    ramFallback?.matchedText ?? '',
+    storageFallback?.matchedText ?? '',
+    ...(ramGb === null && storageGb !== null
+      ? [formatStorageToken(storageGb)]
+      : []),
+    ...(ramGb !== null && storageGb !== null
+      ? [
+          `${Math.round(ramGb)}GB/${formatStorageToken(storageGb)}`,
+          `${Math.round(ramGb)}GB / ${formatStorageToken(storageGb)}`,
+          `${Math.round(ramGb)}GB-${formatStorageToken(storageGb)}`,
+          `${Math.round(ramGb)}GB ${formatStorageToken(storageGb)}`,
+        ]
+      : []),
+  ].filter(Boolean);
+
+  return { memoryToken, knownTokens };
 }
 
 function normalizeMonitorResolution(raw: unknown): string {
@@ -1520,80 +1754,17 @@ function formatLaptopTitle(
       ? product.specifications.hardware
       : undefined;
 
-  const explicitRam = toPositiveFinite(custom.ram_gb ?? hardware?.ram_gb);
-  const explicitStorage = toPositiveFinite(
-    custom.storage_gb ?? hardware?.storage_gb
-  );
-
-  const pairRe =
-    /(?<![\p{L}\d])(?:ram\s*)?(\d{1,3})\s*g(?:b)?(?:\s*ram)?\s*(?:\/|-|\||\s)\s*(?:ssd\s*)?(\d{3,4}\s*g(?:b)?|\d{1,2}\s*t(?:b)?)(?:\s*ssd)?(?![\p{L}\d])/giu;
-  let pairMatch: RegExpExecArray | null = null;
-  let pairRam: number | null = null;
-  let pairStorage: number | null = null;
-  let pm: RegExpExecArray | null;
-  while ((pm = pairRe.exec(cleanName)) !== null) {
-    if (
-      !/[/|]|\bram\b|\bssd\b/i.test(pm[0]) &&
-      isPrecededByGpuModel(cleanName, pm.index)
-    ) {
-      pairRe.lastIndex = pm.index + 1;
-      continue;
-    }
-    const candidateRam = Number.parseInt(pm[1] ?? '', 10);
-    const candidateStorage = parseStorageToGb(pm[2] ?? '');
-    if (VALID_LAPTOP_RAM_GB.has(candidateRam) && candidateStorage !== null) {
-      pairMatch = pm;
-      pairRam = candidateRam;
-      pairStorage = candidateStorage;
-      break;
-    }
-  }
-  const hasValidPair = pairMatch !== null;
-
-  let ramFallback: MatchedRule<number> | null = null;
-  if (!hasValidPair) {
-    const ramRe =
-      /(?<![\p{L}\d])(?:ram\s+)?(4|8|12|16|18|24|32|36|48|64|96|128)\s*g(?:b)?(?:\s+ram)?(?![\p{L}\d])/giu;
-    let m: RegExpExecArray | null;
-    while ((m = ramRe.exec(cleanName)) !== null) {
-      if (!/\bram\b/i.test(m[0]) && isPrecededByGpuModel(cleanName, m.index)) {
-        continue;
-      }
-      const parsed = Number.parseInt(m[1] ?? '', 10);
-      if (VALID_LAPTOP_RAM_GB.has(parsed)) {
-        ramFallback = { value: parsed, matchedText: m[0] };
-        break;
-      }
-    }
-  }
-
-  let storageFallback: MatchedRule<number> | null = null;
-  if (!hasValidPair) {
-    const storageRe =
-      /(?<![\p{L}\d])(?:ssd\s+)?((?:128|256|512)\s*g(?:b)?|[1248]\s*t(?:b)?)(?:\s+ssd)?(?![\p{L}\d])/iu;
-    const m = storageRe.exec(cleanName);
-    if (m && m[1]) {
-      const parsed = parseStorageToGb(m[1]);
-      if (parsed !== null) {
-        storageFallback = { value: parsed, matchedText: m[0] };
-      }
-    }
-  }
-
-  const ramGb =
-    explicitRam ?? (hasValidPair ? pairRam : (ramFallback?.value ?? null));
-  const storageGb =
-    explicitStorage ??
-    (hasValidPair ? pairStorage : (storageFallback?.value ?? null));
-
-  let memoryToken = '';
-  if (ramGb !== null && storageGb !== null) {
-    memoryToken = `${Math.round(ramGb)}GB/${formatStorageToken(storageGb)}`;
-  } else if (storageGb !== null) {
-    memoryToken = formatStorageToken(storageGb);
-  } else if (ramGb !== null && (explicitRam !== null || ramFallback !== null)) {
-    memoryToken = `${Math.round(ramGb)}GB`;
-  }
+  const { memoryToken, knownTokens: memoryKnownTokens } = resolveMemoryTokens({
+    cleanName,
+    explicitRam: toPositiveFinite(custom.ram_gb ?? hardware?.ram_gb),
+    explicitStorage: toPositiveFinite(
+      custom.storage_gb ?? hardware?.storage_gb
+    ),
+    validRamGb: VALID_LAPTOP_RAM_GB,
+    minStorageGb: 64,
+    guardGpuVram: true,
+    requireGbSuffix: false,
+  });
 
   const explicitSizeMatch = extractNumberMeasure(
     cleanName,
@@ -1601,11 +1772,10 @@ function formatLaptopTitle(
     11,
     18.5
   );
-  const sizeToken = explicitSizeMatch
-    ? locale === 'vi'
-      ? `${formatPlainNumber(explicitSizeMatch.value, locale)} inch`
-      : `${formatPlainNumber(explicitSizeMatch.value, locale)}"`
-    : '';
+  const sizeFormatted = explicitSizeMatch
+    ? formatInchToken(explicitSizeMatch.value, locale)
+    : null;
+  const sizeToken = sizeFormatted?.sizeToken ?? '';
 
   const rawChipset =
     typeof (hardware?.chipset ?? hardware?.cpu) === 'string'
@@ -1623,20 +1793,10 @@ function formatLaptopTitle(
       : '';
 
   const knownTokens = [
-    hasValidPair ? (pairMatch?.[0] ?? '') : '',
-    ramFallback?.matchedText ?? '',
-    storageFallback?.matchedText ?? '',
+    ...memoryKnownTokens,
     explicitSizeMatch?.matchedText ?? '',
     ...(explicitSizeMatch
       ? buildInchSizeVariants(explicitSizeMatch.value)
-      : []),
-    ...(ramGb !== null && storageGb !== null
-      ? [
-          `${Math.round(ramGb)}GB/${formatStorageToken(storageGb)}`,
-          `${Math.round(ramGb)}GB / ${formatStorageToken(storageGb)}`,
-          `${Math.round(ramGb)}GB-${formatStorageToken(storageGb)}`,
-          `${Math.round(ramGb)}GB ${formatStorageToken(storageGb)}`,
-        ]
       : []),
   ].filter(Boolean);
 
@@ -1648,32 +1808,76 @@ function formatLaptopTitle(
     LAPTOP_NOISE_PHRASE_PATTERNS
   );
 
-  const parts: string[] = [];
-  if (locale === 'vi') {
-    parts.push('Laptop');
-  } else if (locale === 'cs') {
-    parts.push('Notebook');
-  }
-  if (brand) parts.push(brand);
-  if (model && model.toLowerCase() !== brand.toLowerCase()) {
-    parts.push(model);
-  }
+  const trailing: string[] = [];
   if (chipToken && !hasNormalizedHardwareToken(model, rawChipset, brand)) {
-    parts.push(chipToken);
+    trailing.push(chipToken);
   }
   if (gpuToken && !hasNormalizedHardwareToken(model, rawGpu, brand)) {
-    parts.push(gpuToken);
+    trailing.push(gpuToken);
   }
-  if (sizeToken) {
-    const sizeNum = formatPlainNumber(explicitSizeMatch!.value, locale);
-    if (!hasMeasureToken(model, sizeNum, 'inch|inches|in|"')) {
-      parts.push(sizeToken);
-    }
+  if (
+    sizeToken &&
+    sizeFormatted &&
+    !hasMeasureToken(model, sizeFormatted.sizeNum, 'inch|inches|in|"')
+  ) {
+    trailing.push(sizeToken);
   }
   if (memoryToken) {
-    pushIfMissing(parts, memoryToken, model);
+    pushIfMissing(trailing, memoryToken, model);
   }
-  return collapseWhitespace(parts.join(' '), locale).trim();
+  return buildConsumerTechTitle(
+    locale,
+    { vi: 'Laptop', cs: 'Notebook' },
+    brand,
+    model,
+    trailing
+  );
+}
+
+interface ResolvedInchScreenSize {
+  readonly sizeInch: number | null;
+  readonly sizeNum: string;
+  readonly sizeToken: string;
+  readonly fallbackMatchedText: string;
+}
+
+function resolveInchScreenSize(
+  product: ProductDisplayTitleInput,
+  custom: CustomFields,
+  display: Record<string, unknown> | undefined,
+  cleanName: string,
+  locale: FormatLocale,
+  minInch: number,
+  maxInch: number
+): ResolvedInchScreenSize {
+  let explicitSize: number | null = null;
+  for (const raw of [
+    custom.size_inch,
+    custom.screen_size_inch,
+    product.screen_size_inch,
+    display?.size_inch,
+  ]) {
+    const parsed = toPositiveFinite(raw);
+    if (parsed !== null && parsed >= minInch && parsed <= maxInch) {
+      explicitSize = parsed;
+      break;
+    }
+  }
+  const sizeFallback = extractNumberMeasure(
+    cleanName,
+    /(?<![\p{L}\d])(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:-?\s*(?:inch|inches|in)|")(?![\p{L}\d])/iu,
+    minInch,
+    maxInch
+  );
+  const sizeInch = explicitSize ?? sizeFallback?.value ?? null;
+  const formatted =
+    sizeInch !== null ? formatInchToken(sizeInch, locale) : null;
+  return {
+    sizeInch,
+    sizeNum: formatted?.sizeNum ?? '',
+    sizeToken: formatted?.sizeToken ?? '',
+    fallbackMatchedText: sizeFallback?.matchedText ?? '',
+  };
 }
 
 function formatMonitorTitle(
@@ -1689,32 +1893,8 @@ function formatMonitorTitle(
       ? product.specifications.display
       : undefined;
 
-  let explicitSize: number | null = null;
-  for (const raw of [
-    custom.size_inch,
-    custom.screen_size_inch,
-    product.screen_size_inch,
-    display?.size_inch,
-  ]) {
-    const parsed = toPositiveFinite(raw);
-    if (parsed !== null && parsed >= 13 && parsed <= 65) {
-      explicitSize = parsed;
-      break;
-    }
-  }
-  const sizeFallback = extractNumberMeasure(
-    cleanName,
-    /(?<![\p{L}\d])(\d{2}(?:[.,]\d)?)\s*(?:-?\s*(?:inch|inches|in)|")(?![\p{L}\d])/iu,
-    13,
-    65
-  );
-  const sizeInch = explicitSize ?? sizeFallback?.value ?? null;
-  const sizeNum = sizeInch !== null ? formatPlainNumber(sizeInch, locale) : '';
-  const sizeToken = sizeNum
-    ? locale === 'vi'
-      ? `${sizeNum} inch`
-      : `${sizeNum}"`
-    : '';
+  const { sizeInch, sizeNum, sizeToken, fallbackMatchedText } =
+    resolveInchScreenSize(product, custom, display, cleanName, locale, 13, 65);
 
   const explicitPanelRaw = cleanSpecToken(
     custom.panel_type ?? display?.panel_type ?? display?.type
@@ -1753,7 +1933,7 @@ function formatMonitorTitle(
   const hzToken = hzVal !== null ? `${hzVal}Hz` : '';
 
   const knownTokens = [
-    sizeFallback?.matchedText ?? '',
+    fallbackMatchedText,
     ...(sizeInch !== null ? buildInchSizeVariants(sizeInch) : []),
     panelType,
     panelNameMatch?.value ?? '',
@@ -1779,25 +1959,22 @@ function formatMonitorTitle(
     MONITOR_NOISE_PHRASE_PATTERNS
   );
 
-  const parts: string[] = [];
-  if (locale === 'vi') {
-    parts.push('Màn hình');
-  } else if (locale === 'cs') {
-    parts.push('Monitor');
-  }
-  if (brand) parts.push(brand);
-  if (model && model.toLowerCase() !== brand.toLowerCase()) {
-    parts.push(model);
-  }
+  const trailing: string[] = [];
   if (sizeToken && !hasMeasureToken(model, sizeNum, 'inch|inches|in|"')) {
-    parts.push(sizeToken);
+    trailing.push(sizeToken);
   }
-  if (resolution) pushIfMissing(parts, resolution, model);
-  if (panelType) pushIfMissing(parts, panelType, model);
+  if (resolution) pushIfMissing(trailing, resolution, model);
+  if (panelType) pushIfMissing(trailing, panelType, model);
   if (hzToken && !hasMeasureToken(model, String(hzVal), 'hz')) {
-    parts.push(hzToken);
+    trailing.push(hzToken);
   }
-  return collapseWhitespace(parts.join(' '), locale).trim();
+  return buildConsumerTechTitle(
+    locale,
+    { vi: 'Màn hình', cs: 'Monitor' },
+    brand,
+    model,
+    trailing
+  );
 }
 
 const CAMERA_KIT_RE =
@@ -1844,27 +2021,242 @@ function formatCameraTitle(
     CAMERA_NOISE_PHRASE_PATTERNS
   );
 
-  const parts: string[] = [];
-  if (locale === 'vi') {
-    parts.push('Máy ảnh');
-  } else if (locale === 'cs') {
-    parts.push('Fotoaparát');
-  }
-  if (brand) parts.push(brand);
-  if (model && model.toLowerCase() !== brand.toLowerCase()) {
-    parts.push(model);
-  }
+  const trailing: string[] = [];
   if (variantToken) {
-    pushIfMissing(parts, variantToken, model);
+    pushIfMissing(trailing, variantToken, model);
   }
-  return collapseWhitespace(parts.join(' '), locale).trim();
+  return buildConsumerTechTitle(
+    locale,
+    { vi: 'Máy ảnh', cs: 'Fotoaparát' },
+    brand,
+    model,
+    trailing
+  );
+}
+
+const VALID_TABLET_RAM_GB = new Set([2, 3, 4, 6, 8, 12, 16, 24]);
+
+const TABLET_CONNECTIVITY_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])(?:wi[\s-]*fi\s*(?:\+|&|\/)?\s*)?5g(?![\p{L}\d])/iu, '5G'],
+  [
+    /(?<![\p{L}\d])(?:wi[\s-]*fi\s*(?:\+|&|\/)?\s*)?(?:4g\s*)?lte(?![\p{L}\d])/iu,
+    'LTE',
+  ],
+  [/(?<![\p{L}\d])(?:wi[\s-]*fi\s*(?:\+|&|\/)?\s*)?4g(?![\p{L}\d])/iu, '4G'],
+  [
+    /(?<![\p{L}\d])(?:wi[\s-]*fi\s*(?:\+|&|\/)?\s*)?cellular(?![\p{L}\d])/iu,
+    'Cellular',
+  ],
+  [
+    /(?<![\p{L}\d])wi[\s-]*fi(?:\s+only)?(?!\s*(?:6e?|7)(?![\p{L}\d]))(?![\p{L}\d])/iu,
+    'Wi-Fi',
+  ],
+];
+
+function formatTabletTitle(
+  product: ProductDisplayTitleInput,
+  locale: FormatLocale,
+  brand: string,
+  custom: CustomFields
+): string {
+  const cleanName = cleanNameForDescriptors(product, false);
+  const specs = isPlainRecord(product.specifications)
+    ? product.specifications
+    : undefined;
+  const display = isPlainRecord(specs?.display) ? specs.display : undefined;
+  const hardware = isPlainRecord(specs?.hardware) ? specs.hardware : undefined;
+  const cellular = isPlainRecord(specs?.cellular) ? specs.cellular : undefined;
+
+  const { sizeInch, sizeNum, sizeToken, fallbackMatchedText } =
+    resolveInchScreenSize(product, custom, display, cleanName, locale, 6, 20);
+
+  const connectivityMatch = matchFirstRule(
+    cleanName,
+    TABLET_CONNECTIVITY_RULES
+  );
+  const explicitHas5g =
+    toOptionalBool(custom.has_5g ?? cellular?.has_5g ?? product.has_5g) ===
+    true;
+  const connectivityToken =
+    connectivityMatch?.value ?? (explicitHas5g ? '5G' : '');
+
+  const { memoryToken, knownTokens: memoryKnownTokens } = resolveMemoryTokens({
+    cleanName,
+    explicitRam: toPositiveFinite(
+      custom.ram_gb ?? hardware?.ram_gb ?? product.ram_gb
+    ),
+    explicitStorage: toPositiveFinite(
+      custom.storage_gb ?? hardware?.storage_gb ?? product.storage_gb
+    ),
+    validRamGb: VALID_TABLET_RAM_GB,
+    minStorageGb: 32,
+    guardGpuVram: false,
+    requireGbSuffix: true,
+  });
+
+  const knownTokens = [
+    fallbackMatchedText,
+    ...(sizeInch !== null ? buildInchSizeVariants(sizeInch) : []),
+    connectivityMatch?.matchedText ?? '',
+    connectivityToken,
+    ...memoryKnownTokens,
+  ].filter(Boolean);
+
+  const model = resolveComputingImagingModelSegment(
+    product,
+    brand,
+    knownTokens,
+    TABLET_CATEGORY_PREFIX_PATTERNS,
+    TABLET_NOISE_PHRASE_PATTERNS
+  );
+
+  const trailing: string[] = [];
+  if (sizeToken && !hasMeasureToken(model, sizeNum, 'inch|inches|in|"')) {
+    trailing.push(sizeToken);
+  }
+  if (connectivityToken) {
+    pushIfMissing(trailing, connectivityToken, model);
+  }
+  if (memoryToken) {
+    pushIfMissing(trailing, memoryToken, model);
+  }
+  return buildConsumerTechTitle(
+    locale,
+    { vi: 'Máy tính bảng', cs: 'Tablet' },
+    brand,
+    model,
+    trailing
+  );
+}
+
+const WATCH_CONNECTIVITY_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])gps\s*\+\s*cellular(?![\p{L}\d])/iu, 'GPS + Cellular'],
+  [/(?<![\p{L}\d])gps\s*[+/]\s*lte(?![\p{L}\d])/iu, 'LTE'],
+  [/(?<![\p{L}\d])(?:4g\s*)?lte(?![\p{L}\d])/iu, 'LTE'],
+  [/(?<![\p{L}\d])cellular(?![\p{L}\d])/iu, 'Cellular'],
+  [/(?<![\p{L}\d])4g(?![\p{L}\d])/iu, '4G'],
+  [/(?<![\p{L}\d])gps(?![\p{L}\d])/iu, 'GPS'],
+];
+
+const WATCH_MATERIAL_RE =
+  /(?<![\p{L}\d])(?:(?:v[oỏ]|vi[eề]n|khung)\s+titan(?:ium)?|titanium)(?![\p{L}\d])/iu;
+
+function formatSmartwatchTitle(
+  product: ProductDisplayTitleInput,
+  locale: FormatLocale,
+  brand: string,
+  custom: CustomFields
+): string {
+  const cleanName = cleanNameForDescriptors(product, false);
+
+  const explicitCase = toPositiveFinite(custom.case_size_mm);
+  const validExplicitCase =
+    explicitCase !== null && explicitCase >= 36 && explicitCase <= 56
+      ? explicitCase
+      : null;
+  const caseFallback = extractNumberMeasure(
+    cleanName,
+    /(?<![\p{L}\d])(\d{2}(?:[.,]\d)?)\s*mm(?![\p{L}\d])/iu,
+    36,
+    56
+  );
+  const caseMm = validExplicitCase ?? caseFallback?.value ?? null;
+  const caseNum = caseMm !== null ? formatPlainNumber(caseMm, locale) : '';
+  const caseToken = caseNum ? `${caseNum}mm` : '';
+
+  const connectivityMatch = matchFirstRule(cleanName, WATCH_CONNECTIVITY_RULES);
+  const connectivityToken = connectivityMatch?.value ?? '';
+
+  const materialMatch =
+    brand.toLowerCase() !== 'titan' ? WATCH_MATERIAL_RE.exec(cleanName) : null;
+  const explicitMaterial = cleanSpecToken(custom.case_material);
+  const materialToken =
+    materialMatch || /^titanium$/i.test(explicitMaterial) ? 'Titanium' : '';
+
+  const knownTokens = [
+    caseFallback?.matchedText ?? '',
+    ...(caseMm !== null
+      ? [
+          `${formatPlainNumber(caseMm, 'en')}mm`,
+          `${formatPlainNumber(caseMm, 'en')} mm`,
+          `${formatPlainNumber(caseMm, 'cs')}mm`,
+          `${formatPlainNumber(caseMm, 'cs')} mm`,
+        ]
+      : []),
+    connectivityMatch?.matchedText ?? '',
+    connectivityToken,
+    materialMatch?.[0] ?? '',
+    materialToken,
+  ].filter(Boolean);
+
+  const model = resolveComputingImagingModelSegment(
+    product,
+    brand,
+    knownTokens,
+    WATCH_CATEGORY_PREFIX_PATTERNS,
+    WATCH_NOISE_PHRASE_PATTERNS
+  );
+
+  const trailing: string[] = [];
+  if (caseToken && !hasMeasureToken(model, caseNum, 'mm')) {
+    trailing.push(caseToken);
+  }
+  if (connectivityToken) {
+    pushIfMissing(trailing, connectivityToken, model);
+  }
+  if (materialToken) {
+    pushIfMissing(trailing, materialToken, model);
+  }
+  return buildConsumerTechTitle(
+    locale,
+    { vi: 'Đồng hồ thông minh', cs: 'Chytré hodinky' },
+    brand,
+    model,
+    trailing
+  );
+}
+
+const EARBUDS_ANC_RE =
+  /(?<![\p{L}\d])(?:anc|ch[oố]ng\s+[oồ]n\s+ch[uủ]\s+[đd][oộ]ng|active\s+noise\s+cancell?ation)(?![\p{L}\d])/giu;
+
+function formatEarbudsTitle(
+  product: ProductDisplayTitleInput,
+  locale: FormatLocale,
+  brand: string
+): string {
+  const cleanName = cleanNameForDescriptors(product, false);
+  const ancMatches = cleanName.match(EARBUDS_ANC_RE) ?? [];
+  const hasAnc = ancMatches.length > 0;
+
+  const knownTokens = [...ancMatches, hasAnc ? 'ANC' : ''].filter(Boolean);
+
+  const model = resolveComputingImagingModelSegment(
+    product,
+    brand,
+    knownTokens,
+    EARBUDS_CATEGORY_PREFIX_PATTERNS,
+    EARBUDS_NOISE_PHRASE_PATTERNS
+  );
+
+  const trailing: string[] = [];
+  if (hasAnc) {
+    pushIfMissing(trailing, 'ANC', model);
+  }
+  return buildConsumerTechTitle(
+    locale,
+    { vi: 'Tai nghe', cs: 'Sluchátka' },
+    brand,
+    model,
+    trailing
+  );
 }
 
 /**
  * Formats a localized display title for appliance categories (`tvs`,
- * `air-conditioners`, `refrigerators`, `washing-machines`, `air-purifiers`)
- * and computing/imaging categories (`laptops`, `monitors`, `cameras`) across
- * `vi`, `en`, and `cs`. Unsupported categories return `product.name` unchanged.
+ * `air-conditioners`, `refrigerators`, `washing-machines`, `air-purifiers`),
+ * computing/imaging categories (`laptops`, `monitors`, `cameras`), and consumer
+ * electronics categories (`tablets`, `smartwatches`, `earbuds`) across `vi`,
+ * `en`, and `cs`. Unsupported categories return `product.name` unchanged.
  */
 export function formatProductDisplayTitle(
   product: ProductDisplayTitleInput | null | undefined,
@@ -1909,6 +2301,15 @@ export function formatProductDisplayTitle(
       break;
     case 'cameras':
       formatted = formatCameraTitle(product, loc, brand);
+      break;
+    case 'tablets':
+      formatted = formatTabletTitle(product, loc, brand, custom);
+      break;
+    case 'smartwatches':
+      formatted = formatSmartwatchTitle(product, loc, brand, custom);
+      break;
+    case 'earbuds':
+      formatted = formatEarbudsTitle(product, loc, brand);
       break;
   }
   return formatted || rawName;

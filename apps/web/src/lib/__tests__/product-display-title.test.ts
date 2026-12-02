@@ -437,12 +437,12 @@ function runTests() {
     false
   );
 
-  // 8. Unsupported categories (smartphones, tablets, smartwatches, earbuds, non-hardware) pass through unchanged
+  // 8. Unsupported categories (smartphones, health/beauty, non-hardware) pass through unchanged
   for (const [catSlug, rawName] of [
     ['smartphones', 'Apple iPhone 16 Pro Max 256GB'],
-    ['tablets', 'iPad Air M2 11 inch'],
-    ['smartwatches', 'Apple Watch Series 10'],
-    ['earbuds', 'Apple AirPods Pro 2'],
+    ['supplements', 'Blackmores Fish Oil 1000mg'],
+    ['cosmetics', 'La Roche-Posay Anthelios UVMune 400'],
+    ['mother-baby', 'Aptamil Profutura 800g'],
     ['restaurants', 'Pho Thin Bo Ho'],
     ['bank-savings', 'Vietcombank 12M Online'],
   ] as const) {
@@ -1530,6 +1530,427 @@ function runTests() {
         expectedLocalized[locale],
         `cross-locale from vi -> ${locale}: ${viTitle}`
       );
+    }
+  }
+
+  // 16. #2183 Tablets, smartwatches, and earbuds display title normalization across vi/en/cs
+  const ipadAirNoisy = {
+    name: 'Máy tính bảng Apple iPad Air M2 11 inch Wi-Fi 128GB Chính hãng VN/A Trả góp 0%',
+    brand: 'Apple',
+    model: 'iPad Air M2',
+    category_slug: 'tablets',
+  };
+  assert.equal(
+    formatProductDisplayTitle(ipadAirNoisy, 'vi'),
+    'Máy tính bảng Apple iPad Air M2 11 inch Wi-Fi 128GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(ipadAirNoisy, 'en'),
+    'Apple iPad Air M2 11" Wi-Fi 128GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(ipadAirNoisy, 'cs'),
+    'Tablet Apple iPad Air M2 11" Wi-Fi 128GB'
+  );
+  assert.deepEqual(buildLocalizedDisplayNames(ipadAirNoisy), {
+    vi: 'Máy tính bảng Apple iPad Air M2 11 inch Wi-Fi 128GB',
+    en: 'Apple iPad Air M2 11" Wi-Fi 128GB',
+    cs: 'Tablet Apple iPad Air M2 11" Wi-Fi 128GB',
+  });
+
+  // Does not strip "iPad" or double "Máy tính bảng" when brand is absent
+  const ipadNoBrand = {
+    name: 'Máy tính bảng iPad Air M2 11 inch',
+    category_slug: 'tablets',
+  };
+  assert.equal(
+    formatProductDisplayTitle(ipadNoBrand, 'vi'),
+    'Máy tính bảng iPad Air M2 11 inch'
+  );
+  assert.equal(formatProductDisplayTitle(ipadNoBrand, 'en'), 'iPad Air M2 11"');
+  assert.equal(
+    formatProductDisplayTitle(ipadNoBrand, 'cs'),
+    'Tablet iPad Air M2 11"'
+  );
+
+  const galaxyTabUltra = {
+    name: 'Tablet Samsung Galaxy Tab S10 Ultra 14.6 inch 5G 256GB Nguyên seal',
+    brand: 'Samsung',
+    model: 'Galaxy Tab S10 Ultra',
+    category_slug: 'tablets',
+  };
+  assert.equal(
+    formatProductDisplayTitle(galaxyTabUltra, 'vi'),
+    'Máy tính bảng Samsung Galaxy Tab S10 Ultra 14.6 inch 5G 256GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(galaxyTabUltra, 'en'),
+    'Samsung Galaxy Tab S10 Ultra 14.6" 5G 256GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(galaxyTabUltra, 'cs'),
+    'Tablet Samsung Galaxy Tab S10 Ultra 14,6" 5G 256GB'
+  );
+
+  // 4G tablet must not misparse 4G as 4GB RAM
+  const galaxyTabA94G = {
+    name: 'Máy tính bảng Samsung Galaxy Tab A9 8.7 inch 4G 64GB Chính hãng',
+    brand: 'Samsung',
+    model: 'Galaxy Tab A9',
+    category_slug: 'tablets',
+  };
+  assert.equal(
+    formatProductDisplayTitle(galaxyTabA94G, 'vi'),
+    'Máy tính bảng Samsung Galaxy Tab A9 8.7 inch 4G 64GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(galaxyTabA94G, 'en'),
+    'Samsung Galaxy Tab A9 8.7" 4G 64GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(galaxyTabA94G, 'cs'),
+    'Tablet Samsung Galaxy Tab A9 8,7" 4G 64GB'
+  );
+
+  const xiaomiPadPair = {
+    name: 'Máy tính bảng Xiaomi Pad 7 11.2 inch 8GB/256GB Full box',
+    brand: 'Xiaomi',
+    model: 'Pad 7',
+    category_slug: 'tablets',
+  };
+  assert.equal(
+    formatProductDisplayTitle(xiaomiPadPair, 'vi'),
+    'Máy tính bảng Xiaomi Pad 7 11.2 inch 8GB/256GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(xiaomiPadPair, 'en'),
+    'Xiaomi Pad 7 11.2" 8GB/256GB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(xiaomiPadPair, 'cs'),
+    'Tablet Xiaomi Pad 7 11,2" 8GB/256GB'
+  );
+
+  // Tablet spec fallback (specifications.display + hardware + cellular + top-level columns)
+  const ipadProSpecs = {
+    name: 'Apple Apple iPad Pro M4',
+    brand: 'Apple',
+    model: 'iPad Pro M4',
+    ram_gb: 16,
+    storage_gb: 1024,
+    has_5g: true,
+    specifications: {
+      category_slug: 'tablets',
+      display: { size_inch: 13 },
+    },
+  };
+  assert.equal(
+    formatProductDisplayTitle(ipadProSpecs, 'vi'),
+    'Máy tính bảng Apple iPad Pro M4 13 inch 5G 16GB/1TB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(ipadProSpecs, 'en'),
+    'Apple iPad Pro M4 13" 5G 16GB/1TB'
+  );
+  assert.equal(
+    formatProductDisplayTitle(ipadProSpecs, 'cs'),
+    'Tablet Apple iPad Pro M4 13" 5G 16GB/1TB'
+  );
+
+  // Explicit Wi-Fi in name overrides master has_5g flag
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Apple iPad Pro M4 11 inch Wi-Fi 256GB',
+        brand: 'Apple',
+        model: 'iPad Pro M4',
+        has_5g: true,
+        category_slug: 'tablets',
+      },
+      'en'
+    ),
+    'Apple iPad Pro M4 11" Wi-Fi 256GB'
+  );
+
+  // Cellular & LTE tablet variants
+  const ipadCellular = {
+    name: 'Apple iPad Mini 7 8.3 inch Wi-Fi + Cellular 128GB',
+    brand: 'Apple',
+    model: 'iPad Mini 7',
+    category_slug: 'tablets',
+  };
+  assert.equal(
+    formatProductDisplayTitle(ipadCellular, 'en'),
+    'Apple iPad Mini 7 8.3" Cellular 128GB'
+  );
+
+  const tabFeLte = {
+    name: 'Samsung Galaxy Tab S9 FE 10.9 inch LTE 128GB',
+    brand: 'Samsung',
+    model: 'Galaxy Tab S9 FE',
+    category_slug: 'tablets',
+  };
+  assert.equal(
+    formatProductDisplayTitle(tabFeLte, 'vi'),
+    'Máy tính bảng Samsung Galaxy Tab S9 FE 10.9 inch LTE 128GB'
+  );
+
+  // Smartwatches across vi/en/cs
+  const appleWatch10 = {
+    name: 'Đồng hồ thông minh Apple Watch Series 10 46mm GPS Chính hãng VN/A',
+    brand: 'Apple',
+    model: 'Watch Series 10',
+    category_slug: 'smartwatches',
+  };
+  assert.equal(
+    formatProductDisplayTitle(appleWatch10, 'vi'),
+    'Đồng hồ thông minh Apple Watch Series 10 46mm GPS'
+  );
+  assert.equal(
+    formatProductDisplayTitle(appleWatch10, 'en'),
+    'Apple Watch Series 10 46mm GPS'
+  );
+  assert.equal(
+    formatProductDisplayTitle(appleWatch10, 'cs'),
+    'Chytré hodinky Apple Watch Series 10 46mm GPS'
+  );
+
+  const galaxyWatch7 = {
+    name: 'Đồng hồ thông minh Samsung Galaxy Watch7 44 mm LTE Trả góp 0%',
+    brand: 'Samsung',
+    model: 'Galaxy Watch7',
+    category_slug: 'smartwatches',
+  };
+  assert.equal(
+    formatProductDisplayTitle(galaxyWatch7, 'vi'),
+    'Đồng hồ thông minh Samsung Galaxy Watch7 44mm LTE'
+  );
+  assert.equal(
+    formatProductDisplayTitle(galaxyWatch7, 'en'),
+    'Samsung Galaxy Watch7 44mm LTE'
+  );
+  assert.equal(
+    formatProductDisplayTitle(galaxyWatch7, 'cs'),
+    'Chytré hodinky Samsung Galaxy Watch7 44mm LTE'
+  );
+
+  const garminForerunner = {
+    name: 'Smartwatch Garmin Forerunner 265 46mm Nguyên seal',
+    brand: 'Garmin',
+    model: 'Forerunner 265',
+    category_slug: 'smartwatches',
+  };
+  assert.equal(
+    formatProductDisplayTitle(garminForerunner, 'vi'),
+    'Đồng hồ thông minh Garmin Forerunner 265 46mm'
+  );
+  assert.equal(
+    formatProductDisplayTitle(garminForerunner, 'en'),
+    'Garmin Forerunner 265 46mm'
+  );
+  assert.equal(
+    formatProductDisplayTitle(garminForerunner, 'cs'),
+    'Chytré hodinky Garmin Forerunner 265 46mm'
+  );
+
+  const watchUltraTitanium = {
+    name: 'Đồng hồ thông minh Apple Watch Ultra 2 49mm GPS + Cellular Vỏ Titan Bảo hành 12 tháng',
+    brand: 'Apple',
+    model: 'Watch Ultra 2',
+    category_slug: 'smartwatches',
+  };
+  assert.equal(
+    formatProductDisplayTitle(watchUltraTitanium, 'vi'),
+    'Đồng hồ thông minh Apple Watch Ultra 2 49mm GPS + Cellular Titanium'
+  );
+  assert.equal(
+    formatProductDisplayTitle(watchUltraTitanium, 'en'),
+    'Apple Watch Ultra 2 49mm GPS + Cellular Titanium'
+  );
+  assert.equal(
+    formatProductDisplayTitle(watchUltraTitanium, 'cs'),
+    'Chytré hodinky Apple Watch Ultra 2 49mm GPS + Cellular Titanium'
+  );
+
+  // Strap width 22mm is ignored as case size, while custom_fields.case_size_mm works
+  const watchCaseFallback = {
+    name: 'Garmin Fenix 8 AMOLED 22mm',
+    brand: 'Garmin',
+    model: 'Fenix 8 AMOLED 22mm',
+    specifications: {
+      category_slug: 'smartwatches',
+      custom_fields: { case_size_mm: 47 },
+    },
+  };
+  assert.equal(
+    formatProductDisplayTitle(watchCaseFallback, 'en'),
+    'Garmin Fenix 8 AMOLED 22mm 47mm'
+  );
+
+  // Brand "Titan" is preserved and not stripped as material
+  const titanBrandWatch = {
+    name: 'Đồng hồ thông minh Titan Smart Pro',
+    brand: 'Titan',
+    model: 'Smart Pro',
+    category_slug: 'smartwatches',
+  };
+  assert.equal(
+    formatProductDisplayTitle(titanBrandWatch, 'en'),
+    'Titan Smart Pro'
+  );
+
+  // Earbuds across vi/en/cs
+  const airpodsPro2Noisy = {
+    name: 'Tai nghe Bluetooth True Wireless Apple AirPods Pro 2 USB-C Chính hãng VN/A Bảo hành 12 tháng',
+    brand: 'Apple',
+    model: 'AirPods Pro 2 USB-C',
+    category_slug: 'earbuds',
+  };
+  assert.equal(
+    formatProductDisplayTitle(airpodsPro2Noisy, 'vi'),
+    'Tai nghe Apple AirPods Pro 2 USB-C'
+  );
+  assert.equal(
+    formatProductDisplayTitle(airpodsPro2Noisy, 'en'),
+    'Apple AirPods Pro 2 USB-C'
+  );
+  assert.equal(
+    formatProductDisplayTitle(airpodsPro2Noisy, 'cs'),
+    'Sluchátka Apple AirPods Pro 2 USB-C'
+  );
+
+  const galaxyBuds3Pro = {
+    name: 'Tai nghe nhét tai không dây Samsung Galaxy Buds3 Pro ANC Nguyên seal',
+    brand: 'Samsung',
+    model: 'Galaxy Buds3 Pro',
+    category_slug: 'earbuds',
+  };
+  assert.equal(
+    formatProductDisplayTitle(galaxyBuds3Pro, 'vi'),
+    'Tai nghe Samsung Galaxy Buds3 Pro ANC'
+  );
+  assert.equal(
+    formatProductDisplayTitle(galaxyBuds3Pro, 'en'),
+    'Samsung Galaxy Buds3 Pro ANC'
+  );
+  assert.equal(
+    formatProductDisplayTitle(galaxyBuds3Pro, 'cs'),
+    'Sluchátka Samsung Galaxy Buds3 Pro ANC'
+  );
+
+  const airpods4Anc = {
+    name: 'Tai nghe Apple AirPods 4 Chống ồn chủ động (ANC) Trả góp 0%',
+    brand: 'Apple',
+    model: 'AirPods 4',
+    category_slug: 'earbuds',
+  };
+  assert.equal(
+    formatProductDisplayTitle(airpods4Anc, 'vi'),
+    'Tai nghe Apple AirPods 4 ANC'
+  );
+  assert.equal(
+    formatProductDisplayTitle(airpods4Anc, 'en'),
+    'Apple AirPods 4 ANC'
+  );
+  assert.equal(
+    formatProductDisplayTitle(airpods4Anc, 'cs'),
+    'Sluchátka Apple AirPods 4 ANC'
+  );
+
+  const sonyWfXm5 = {
+    name: 'Tai nghe Sony Sony WF-1000XM5 Bluetooth 5.3 Giảm sốc',
+    brand: 'Sony',
+    model: 'WF-1000XM5',
+    category_slug: 'earbuds',
+  };
+  assert.equal(
+    formatProductDisplayTitle(sonyWfXm5, 'vi'),
+    'Tai nghe Sony WF-1000XM5'
+  );
+  assert.equal(formatProductDisplayTitle(sonyWfXm5, 'en'), 'Sony WF-1000XM5');
+  assert.equal(
+    formatProductDisplayTitle(sonyWfXm5, 'cs'),
+    'Sluchátka Sony WF-1000XM5'
+  );
+
+  // Strict same-locale & cross-locale idempotency across tablets, smartwatches, earbuds
+  const consumerElectronicsFixtures = [
+    ipadAirNoisy,
+    ipadNoBrand,
+    galaxyTabUltra,
+    galaxyTabA94G,
+    xiaomiPadPair,
+    ipadProSpecs,
+    ipadCellular,
+    tabFeLte,
+    appleWatch10,
+    galaxyWatch7,
+    garminForerunner,
+    watchUltraTitanium,
+    watchCaseFallback,
+    titanBrandWatch,
+    airpodsPro2Noisy,
+    galaxyBuds3Pro,
+    airpods4Anc,
+    sonyWfXm5,
+  ];
+  for (const fixture of consumerElectronicsFixtures) {
+    const typed = fixture as {
+      brand?: string;
+      model?: string;
+      category_slug?: string;
+      specifications?: { category_slug?: string };
+    };
+    const catSlug = typed.category_slug ?? typed.specifications?.category_slug;
+    const expectedLocalized = buildLocalizedDisplayNames(fixture);
+    if (!expectedLocalized) {
+      throw new Error(`Expected buildLocalizedDisplayNames for ${catSlug}`);
+    }
+
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const first = formatProductDisplayTitle(fixture, locale);
+      assert.equal(
+        formatProductDisplayTitle({ ...fixture, name: first }, locale),
+        first,
+        `idempotent with model (${locale}): ${first}`
+      );
+      assert.equal(
+        formatProductDisplayTitle(
+          { ...fixture, model: '', name: first },
+          locale
+        ),
+        first,
+        `idempotent without model (${locale}): ${first}`
+      );
+      assert.equal(
+        formatProductDisplayTitle(
+          {
+            name: first,
+            brand: typed.brand,
+            model: typed.model,
+            category_slug: catSlug,
+          },
+          locale
+        ),
+        first,
+        `idempotent without specs (${locale}): ${first}`
+      );
+
+      for (const sourceLocale of ['vi', 'en', 'cs'] as const) {
+        assert.equal(
+          formatProductDisplayTitle(
+            {
+              name: expectedLocalized[sourceLocale],
+              brand: typed.brand,
+              model: typed.model,
+              category_slug: catSlug,
+            },
+            locale
+          ),
+          expectedLocalized[locale],
+          `cross-locale ${sourceLocale} -> ${locale}: ${expectedLocalized[sourceLocale]}`
+        );
+      }
     }
   }
 
