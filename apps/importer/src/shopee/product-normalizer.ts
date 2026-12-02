@@ -6101,6 +6101,439 @@ export function extractHardwareCustomFields(
   return extractor(normalizedTitle, screenSize);
 }
 
+const MAX_REAL_ESTATE_ORG_EXTRACTION_TITLE_LEN = 256;
+
+const REAL_ESTATE_ORG_PROMO_BRACKET_RE =
+  /(?:\(|\[|【)\s{0,2}(?:t[aặ]ng|k[eè]m|qu[aà]|km|khuy[eế]n\s{1,2}m[aã]i|[uư]u\s{1,2}[đd][aã]i|promo|free\s{1,2}gift)[^()[\]【】]{0,120}(?:\)|\]|】)/giu;
+const REAL_ESTATE_ORG_PROMO_TRAILING_RE =
+  /(?<![\p{L}\d])(?:t[aặ]ng(?:\s{1,2}(?:k[eè]m|ngay))?|qu[aà]\s{1,2}t[aặ]ng|k[eè]m\s{1,2}qu[aà]|free\s{1,2}gift|khuy[eế]n\s{1,2}m[aã]i\s{0,2}:)(?![\p{L}\d])/iu;
+
+function prepareRealEstateAndOrgTitle(title: string): string {
+  const normalized = stripControlChars(title.slice(0, MAX_REAL_ESTATE_ORG_EXTRACTION_TITLE_LEN * 4))
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_REAL_ESTATE_ORG_EXTRACTION_TITLE_LEN);
+  if (!normalized) return '';
+  const withoutBrackets = normalized
+    .replace(REAL_ESTATE_ORG_PROMO_BRACKET_RE, ' ')
+    .replace(/ {2,}/g, ' ')
+    .trim();
+  const idx = withoutBrackets.search(REAL_ESTATE_ORG_PROMO_TRAILING_RE);
+  if (idx > 0) {
+    return withoutBrackets.slice(0, idx).trim();
+  }
+  return withoutBrackets;
+}
+
+const REAL_ESTATE_PROPERTY_TYPE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:(?:[đd][aạ]i\s{1,2})?khu\s{1,2}[đd][oô]\s{1,2}th[iị]|k[đd]t|urban\s{1,2}area|township)(?![\p{L}\d])/iu,
+    'urban_area',
+  ],
+  [
+    /(?<![\p{L}\d])(?:khu\s{1,2}ngh[iỉ]\s{1,2}d[uư][oỡ]ng|b[đd]s\s{1,2}ngh[iỉ]\s{1,2}d[uư][oỡ]ng|ngh[iỉ]\s{1,2}d[uư][oỡ]ng|condotel|resort)(?![\p{L}\d])/iu,
+    'resort',
+  ],
+  [
+    /(?<![\p{L}\d])(?:office[\s-]{0,1}tel|shophouse\s{1,2}th[uư][oơ]ng\s{1,2}m[aạ]i|t[oổ]\s{1,2}h[oợ]p\s{1,2}th[uư][oơ]ng\s{1,2}m[aạ]i|trung\s{1,2}t[aâ]m\s{1,2}th[uư][oơ]ng\s{1,2}m[aạ]i|commercial\s{1,2}(?:complex|center|tower))(?![\p{L}\d])/iu,
+    'officetel_commercial',
+  ],
+  [
+    /(?<![\p{L}\d])(?:nh[aà]\s{1,2}ph[oố](?:\s{1,2}li[eề]n\s{1,2}k[eề])?|khu\s{1,2}bi[eệ]t\s{1,2}th[uự]|bi[eệ]t\s{1,2}th[uự]|li[eề]n\s{1,2}k[eề]|townhouses?|villas?)(?![\p{L}\d])/iu,
+    'townhouse_villa',
+  ],
+  [
+    /(?<![\p{L}\d])(?:chung\s{1,2}c[uư]|c[aă]n\s{1,2}h[oộ]\s{1,2}(?:chung\s{1,2}c[uư]|cao\s{1,2}c[aấ]p|h[aạ]ng\s{1,2}sang|d[iị]ch\s{1,2}v[uụ])|(?:d[uự]\s{1,2}[aá]n|khu|t[oò]a|th[aá]p)\s{1,2}c[aă]n\s{1,2}h[oộ]|apartments?|condominiums?|condos?)(?![\p{L}\d])/iu,
+    'apartment',
+  ],
+];
+
+const REAL_ESTATE_LEGAL_STATUS_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:[đd]ang\s{1,2}(?:l[aà]m|ch[oờ]|ho[aà]n\s{1,2}th[iị][eệ]n|c[aấ]p)\s{1,2}s[oổ]\s{1,2}h[oồ]ng|ch[uư]a\s{1,2}c[oó]\s{1,2}s[oổ]\s{1,2}h[oồ]ng|pink\s{1,2}book\s{1,2}in\s{1,2}progress|pending\s{1,2}pink\s{1,2}book)(?![\p{L}\d])/iu,
+    'pink_book_in_progress',
+  ],
+  [
+    /(?<![\p{L}\d])(?:[đd][aã]\s{1,2}c[oó]\s{1,2}s[oổ]\s{1,2}h[oồ]ng|(?<!ch[uư]a\s{1,2})c[oó]\s{1,2}s[oổ]\s{1,2}h[oồ]ng|s[oổ]\s{1,2}h[oồ]ng\s{1,2}(?:l[aâ]u\s{1,2}d[aà]i|ri[eê]ng|trao\s{1,2}tay)|pink\s{1,2}book\s{1,2}(?:ready|issued))(?![\p{L}\d])/iu,
+    'pink_book_ready',
+  ],
+  [
+    /(?<![\p{L}\d])(?:s[oở]\s{1,2}h[uữ]u\s{1,2}50\s{0,2}n[aă]m|50[\s-]{0,2}year\s{1,2}ownership|50\s{1,2}n[aă]m\s{1,2}s[oở]\s{1,2}h[uữ]u)(?![\p{L}\d])/iu,
+    'fifty_year_ownership',
+  ],
+  [
+    /(?<![\p{L}\d])(?:h[oợ]p\s{1,2}[đd][oồ]ng\s{1,2}mua\s{1,2}b[aá]n|h[đd]mb|k[yý]\s{1,2}h[đd]mb|sales\s{1,2}(?:&|and)\s{1,2}purchase\s{1,2}agreement)(?![\p{L}\d])/iu,
+    'spa_signed',
+  ],
+  [
+    /(?<![\p{L}\d])(?:(?:[đd][aã]\s{1,2})?c[oó]\s{1,2}gi[aấ]y\s{1,2}ph[eé]p\s{1,2}x[aâ]y\s{1,2}d[uự]ng|gi[aấ]y\s{1,2}ph[eé]p\s{1,2}x[aâ]y\s{1,2}d[uự]ng|gpxd|construction\s{1,2}permit)(?![\p{L}\d])/iu,
+    'construction_permit',
+  ],
+  [
+    /(?<![\p{L}\d])(?:[đd]ang\s{1,2}ho[aà]n\s{1,2}thi[eệ]n\s{1,2}ph[aá]p\s{1,2}l[yý]|legal\s{1,2}review\s{1,2}in\s{1,2}progress|ph[aá]p\s{1,2}l[yý]\s{1,2}[đd]ang\s{1,2}x[eé]t\s{1,2}duy[eệ]t)(?![\p{L}\d])/iu,
+    'in_review',
+  ],
+];
+
+const REAL_ESTATE_TOTAL_AREA_HA_RE =
+  /(?<![\p{L}\d.])(\d{1,5}(?:[.,]\d{1,3})?)\s{0,2}(?:ha|hecta(?:re)?s?)(?![\p{L}\d])/iu;
+const REAL_ESTATE_DENSITY_RE =
+  /(?<![\p{L}\d])(?:m[aậ]t\s{1,2}[đd][oộ]\s{1,2}(?:x[aâ]y\s{1,2}d[uự]ng|xd)|m[đd]xd|building\s{1,2}density|site\s{1,2}coverage)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(?:ch[iỉ]\s{1,2}|kho[aả]ng\s{1,2})?(\d{1,2}(?:[.,]\d{1,2})?)\s{0,2}%/iu;
+const REAL_ESTATE_TOWERS_UNIT_RE =
+  /(?<![\p{L}\d.])(\d{1,3})\s{0,2}(?:t[oò]a(?:\s{1,2}(?:th[aá]p|c[aă]n\s{1,2}h[oộ]|chung\s{1,2}c[uư]|nh[aà]))?|th[aá]p|blocks?|towers?)(?![\p{L}\d])/giu;
+const REAL_ESTATE_TOWERS_LABEL_RE =
+  /(?<![\p{L}\d])(?:s[oố]\s{1,2}t[oò]a(?:\s{1,2}th[aá]p)?|total\s{1,2}towers?)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(\d{1,3})(?![\p{L}\d])/iu;
+const REAL_ESTATE_TOWERS_FALSE_PREFIX_RE = /(?:t[aầ]ng|floors?|l[aầ]u|s[oố]|n[oô]i)\s{0,2}$/iu;
+const REAL_ESTATE_UNITS_RE =
+  /(?<![\p{L}\d.])(\d{1,3}(?:[.,]\d{3}){1,2}|\d{2,6})\s{0,2}(?:c[aă]n\s{1,2}h[oộ]|c[aă]n|s[aả]n\s{1,2}ph[aẩ]m|n[eề]n|l[oô]\s{1,2}[đd][aấ]t|units?|apartments?|homes?)(?![\p{L}\d])/giu;
+const REAL_ESTATE_HANDOVER_YEAR_RE =
+  /(?<![\p{L}\d])(?:b[aà]n\s{1,2}giao(?:\s{1,2}(?:d[uự]\s{1,2}ki[eế]n|t[uừ]|n[aă]m|v[aà]o))?|handover(?:\s{1,2}(?:year|in|expected))?|expected\s{1,2}completion|completion\s{1,2}year)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(?:(?:qu[yý]\s{1,2}[1-4I]{1,3}|q[1-4]|th[aá]ng\s{1,2}\d{1,2}|t\d{1,2})\s{0,2}(?:[/-]\s{0,2}|n[aă]m\s{1,2})?)?(?:n[aă]m\s{1,2})?(199\d|20[0-4]\d)(?![\p{L}\d])/iu;
+const REAL_ESTATE_MGMT_FEE_RE =
+  /(?<![\p{L}\d])(?:ph[ií]\s{1,2}(?:qu[aả]n\s{1,2}l[yý]|ql)|management\s{1,2}fee|mgmt\s{1,2}fee)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(?:kho[aả]ng\s{1,2})?(\d{1,3}(?:[.,]\d{3}){1,2}|\d{1,6}(?:[.,]\d{1,2})?)\s{0,2}(k|ng[aà]n|ngh[iì]n|vn[dđ]|[dđ])?(?![\p{L}\d])/giu;
+const REAL_ESTATE_PARKING_RATIO_RE =
+  /(?<![\p{L}\d])(?:t[yỷ]\s{1,2}l[eệ]\s{1,2}(?:ch[oỗ]\s{1,2})?[đd][oỗ]\s{1,2}xe|ch[oỗ]\s{1,2}[đd][aậo][uũ]\s{1,2}xe|parking(?:\s{1,2}ratio)?)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(\d{1,2}(?:[.,]\d{1,2})?)\s{0,2}:\s{0,2}(\d{1,2}(?:[.,]\d{1,2})?)(?![\p{L}\d])/iu;
+const REAL_ESTATE_PARKING_PER_UNIT_RE =
+  /(?<![\p{L}\d])(?:t[yỷ]\s{1,2}l[eệ]\s{1,2}(?:ch[oỗ]\s{1,2})?[đd][oỗ]\s{1,2}xe|parking(?:\s{1,2}ratio)?)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(\d{1,2}(?:[.,]\d{1,2})?)\s{0,2}(ch[oỗ]|slots?|spaces?|xe)\s{0,2}\/\s{0,2}(c[aă]n|unit)(?![\p{L}\d])/iu;
+
+function extractRealEstateProjectCustomFields(ownTitle: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+
+  const propertyType = matchFirstRule(ownTitle, REAL_ESTATE_PROPERTY_TYPE_RULES);
+  if (propertyType) fields.property_type = propertyType;
+
+  const legalStatus = matchFirstRule(ownTitle, REAL_ESTATE_LEGAL_STATUS_RULES);
+  if (legalStatus) fields.legal_status = legalStatus;
+
+  const areaMatch = ownTitle.match(REAL_ESTATE_TOTAL_AREA_HA_RE);
+  const totalAreaHa = parseBoundedNumber(areaMatch?.[1], 0.05, 10_000);
+  if (totalAreaHa !== undefined) fields.total_area_ha = totalAreaHa;
+
+  const densityMatch = ownTitle.match(REAL_ESTATE_DENSITY_RE);
+  const densityPct = parseBoundedNumber(densityMatch?.[1], 1, 95);
+  if (densityPct !== undefined) fields.building_density_pct = densityPct;
+
+  for (const match of ownTitle.matchAll(REAL_ESTATE_TOWERS_UNIT_RE)) {
+    const start = match.index ?? 0;
+    const prefix = ownTitle.slice(Math.max(0, start - 16), start);
+    if (REAL_ESTATE_TOWERS_FALSE_PREFIX_RE.test(prefix)) continue;
+    const towers = Number.parseInt(match[1] ?? '', 10);
+    if (Number.isInteger(towers) && towers >= 1 && towers <= 200) {
+      fields.total_towers = towers;
+      break;
+    }
+  }
+  if (fields.total_towers === undefined) {
+    const labelMatch = ownTitle.match(REAL_ESTATE_TOWERS_LABEL_RE);
+    const towers = Number.parseInt(labelMatch?.[1] ?? '', 10);
+    if (Number.isInteger(towers) && towers >= 1 && towers <= 200) {
+      fields.total_towers = towers;
+    }
+  }
+
+  for (const match of ownTitle.matchAll(REAL_ESTATE_UNITS_RE)) {
+    const rawNum = match[1] ?? '';
+    const units = GROUPED_THOUSANDS_RE.test(rawNum)
+      ? Number.parseInt(rawNum.replace(/[.,]/g, ''), 10)
+      : Number.parseInt(rawNum, 10);
+    if (Number.isInteger(units) && units >= 10 && units <= 200_000) {
+      fields.total_units = units;
+      break;
+    }
+  }
+
+  const handoverMatch = ownTitle.match(REAL_ESTATE_HANDOVER_YEAR_RE);
+  if (handoverMatch?.[1]) {
+    const year = Number.parseInt(handoverMatch[1], 10);
+    if (Number.isInteger(year) && year >= 1990 && year <= 2040) {
+      fields.handover_year = year;
+    }
+  }
+
+  for (const match of ownTitle.matchAll(REAL_ESTATE_MGMT_FEE_RE)) {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    const prefix = ownTitle.slice(Math.max(0, start - 20), start);
+    const trailing = ownTitle.slice(end, end + 16);
+    if (/(?:mi[eễ]n|t[aặ]ng|free)\s{0,4}$/iu.test(prefix)) continue;
+    const rawNum = match[1] ?? '';
+    const rawUnit = match[2]?.toLowerCase() ?? '';
+    if (!rawUnit && /^\s{0,2}(?:n[aă]m|th[aá]ng|years?|months?)(?![\p{L}\d])/iu.test(trailing)) {
+      continue;
+    }
+    let fee: number;
+    if (
+      rawUnit === 'k' ||
+      rawUnit === 'ngàn' ||
+      rawUnit === 'ngan' ||
+      rawUnit === 'nghìn' ||
+      rawUnit === 'nghin'
+    ) {
+      const parsed = Number.parseFloat(rawNum.replace(',', '.'));
+      fee = Number.isFinite(parsed) ? Math.round(parsed * 1_000) : NaN;
+    } else if (GROUPED_THOUSANDS_RE.test(rawNum)) {
+      fee = Number.parseInt(rawNum.replace(/[.,]/g, ''), 10);
+    } else {
+      const parsed = Number.parseFloat(rawNum.replace(',', '.'));
+      fee = Number.isFinite(parsed) ? Math.round(parsed) : NaN;
+    }
+    if (Number.isInteger(fee) && fee >= 1_000 && fee <= 200_000) {
+      fields.management_fee_vnd_m2 = fee;
+      break;
+    }
+  }
+
+  const ratioMatch = ownTitle.match(REAL_ESTATE_PARKING_RATIO_RE);
+  if (ratioMatch?.[1] && ratioMatch[2]) {
+    const left = parseBoundedNumber(ratioMatch[1], 0.1, 50);
+    const right = parseBoundedNumber(ratioMatch[2], 0.1, 50);
+    if (left !== undefined && right !== undefined) {
+      fields.parking_ratio = `${left}:${right}`;
+    }
+  } else {
+    const perUnitMatch = ownTitle.match(REAL_ESTATE_PARKING_PER_UNIT_RE);
+    if (perUnitMatch?.[1] && perUnitMatch[2] && perUnitMatch[3]) {
+      const val = parseBoundedNumber(perUnitMatch[1], 0.1, 20);
+      if (val !== undefined) {
+        fields.parking_ratio = `${val} ${perUnitMatch[2].toLowerCase()}/${perUnitMatch[3].toLowerCase()}`;
+      }
+    }
+  }
+
+  return fields;
+}
+
+const ORG_EXCHANGE_TICKER_RE =
+  /(?<![\p{L}\d])(HOSE|HSX|HNX|UPCOM|NYSE|NASDAQ)\s{0,2}:\s{0,2}([A-Z][A-Z0-9]{1,5})(?![\p{L}\d])/giu;
+const ORG_LABELED_TICKER_RE =
+  /(?<![\p{L}\d])(?:m[aã]\s{1,2}(?:ck|ch[uứ]ng\s{1,2}kho[aá]n)|stock\s{1,2}ticker|ticker)\s{0,2}[:=-]\s{0,2}(?:(HOSE|HSX|HNX|UPCOM|NYSE|NASDAQ)\s{0,2}[:\s]\s{0,2})?([A-Z][A-Z0-9]{1,5})(?![\p{L}\d])/giu;
+const ORG_FOUNDED_YEAR_RE =
+  /(?<![\p{L}\d])(?:th[aà]nh\s{1,2}l[aậ]p(?:\s{1,2}n[aă]m)?|founded(?:\s{1,2}in)?|established(?:\s{1,2}in)?|est\.?|since)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(?:n[aă]m\s{1,2})?(19\d{2}|20[0-3]\d)(?![\p{L}\d])/iu;
+const ORG_HEADQUARTERS_RE =
+  /(?<![\p{L}\d])(?:tr[uụ]\s{1,2}s[oở](?:\s{1,2}ch[ií]nh)?|headquarters|hq)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4}(?:t[aạ]i\s{1,2}|[oở]\s{1,2}|in\s{1,2}|at\s{1,2})?)([^\s()[\]【】|;/][^\n\r()[\]【】|;/]{1,79})/iu;
+const ORG_HQ_TRAILING_FIELD_RE =
+  /(?:\s*,\s*|\s+)(?:th[aà]nh\s{1,2}l[aậ]p|founded|established|est\.?(?=\s{0,2}[:=-]?\s{0,2}\d)|since(?=\s{1,2}\d)|m[aã]\s{1,2}(?:ck|nh|ng[aâ]n\s{1,2}h[aà]ng|ch[uứ]ng\s{1,2}kho[aá]n)|stock\s{1,2}ticker|ticker|hose|hsx|hnx|upcom|nyse|nasdaq|hotline|t[oổ]ng\s{1,2}[đd][aà]i|call\s{1,2}center|(?:(?:kh[oô]ng(?:\s{1,2}(?:c[oó]|tham\s{1,2}gia))?|ch[uư]a\s{1,2}tham\s{1,2}gia|no|without)\s{1,2})?(?:b[aả]o\s{1,2}hi[eể]m|bhtg|deposit\s{1,2}insurance)|ti[eê]u\s{1,2}chu[aẩ]n|operating\s{1,2}standard|ngu[oồ]n\s{1,2}g[oố]c|li[eê]n\s{1,2}doanh|joint[\s-]{1,2}venture|trong\s{1,2}n[uư][oơớ]c|n[uư][oơớ]c\s{1,2}ngo[aà]i|domestic(?=\s{1,2}(?:origin|enterprise|company|developer|brand|chain)|$)|foreign(?=\s{1,2}(?:owned|enterprise|company|developer|brand|chain)|$))(?![\p{L}\d])/iu;
+
+function extractOrgStockTicker(ownTitle: string): string | undefined {
+  for (const match of ownTitle.matchAll(ORG_EXCHANGE_TICKER_RE)) {
+    const exchange = match[1]?.toUpperCase();
+    const symbol = match[2];
+    if (exchange && symbol && /^[A-Z][A-Z0-9]{1,5}$/.test(symbol)) {
+      return `${exchange}: ${symbol}`;
+    }
+  }
+  for (const match of ownTitle.matchAll(ORG_LABELED_TICKER_RE)) {
+    const exchange = match[1]?.toUpperCase();
+    const symbol = match[2];
+    if (symbol && /^[A-Z][A-Z0-9]{1,5}$/.test(symbol)) {
+      return exchange ? `${exchange}: ${symbol}` : symbol;
+    }
+  }
+  return undefined;
+}
+
+function extractOrgFoundedYear(ownTitle: string): number | undefined {
+  const match = ownTitle.match(ORG_FOUNDED_YEAR_RE);
+  if (!match?.[1]) return undefined;
+  const year = Number.parseInt(match[1], 10);
+  return Number.isInteger(year) && year >= 1900 && year <= 2030 ? year : undefined;
+}
+
+function extractOrgHeadquarters(ownTitle: string): string | undefined {
+  const match = ownTitle.match(ORG_HEADQUARTERS_RE);
+  const raw = match?.[1];
+  if (!raw) return undefined;
+  const beforeDash = raw.split(/\s+-\s+/)[0] ?? raw;
+  const trailingIdx = beforeDash.search(ORG_HQ_TRAILING_FIELD_RE);
+  const clipped = trailingIdx > 0 ? beforeDash.slice(0, trailingIdx) : beforeDash;
+  const cleaned = clipped
+    .replace(/\s+/g, ' ')
+    .replace(/[,.:;]+$/g, '')
+    .trim();
+  if (cleaned.length < 2 || cleaned.length > 80) return undefined;
+  if (!/\p{L}{2}/u.test(cleaned)) return undefined;
+  if (/^(?:https?:\/\/|www\.)/i.test(cleaned)) return undefined;
+  if (/^(?:1[89]00|02\d|\+84)\b/.test(cleaned)) return undefined;
+  if (/^(?:hose|hsx|hnx|upcom)\s*:/i.test(cleaned)) return undefined;
+  return cleaned;
+}
+
+const BANK_TYPE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:ng[aâ]n\s{1,2}h[aà]ng\s{1,2}(?:thu[aầ]n\s{1,2})?s[oố]|digital\s{1,2}bank|neobank)(?![\p{L}\d])/iu,
+    'digital_bank',
+  ],
+  [
+    /(?<![\p{L}\d])(?:ng[aâ]n\s{1,2}h[aà]ng\s{1,2}(?:100%\s{1,2}v[oố]n\s{1,2})?n[uư][oơớ]c\s{1,2}ngo[aà]i|wholly\s{1,2}foreign[\s-]{1,2}owned\s{1,2}bank|foreign\s{1,2}bank)(?![\p{L}\d])/iu,
+    'foreign',
+  ],
+  [
+    /(?<![\p{L}\d])(?:ng[aâ]n\s{1,2}h[aà]ng\s{1,2}(?:th[uư][oơ]ng\s{1,2}m[aạ]i\s{1,2})?nh[aà]\s{1,2}n[uư][oớ]c|state[\s-]{1,2}owned(?:\s{1,2}commercial)?\s{1,2}bank)(?![\p{L}\d])/iu,
+    'state_owned',
+  ],
+  [
+    /(?<![\p{L}\d])(?:ng[aâ]n\s{1,2}h[aà]ng\s{1,2}(?:th[uư][oơ]ng\s{1,2}m[aạ]i\s{1,2}c[oổ]\s{1,2}ph[aầ]n|tmcp)|joint[\s-]{1,2}stock(?:\s{1,2}commercial)?\s{1,2}bank)(?![\p{L}\d])/iu,
+    'joint_stock',
+  ],
+];
+
+const BANK_CODE_LABELED_RE =
+  /(?<![\p{L}\d])(?:m[aã]\s{1,2}(?:ng[aâ]n\s{1,2}h[aà]ng|nh)|bank\s{1,2}code)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})([A-Z]{2,8})(?![\p{L}\d])/giu;
+const BANK_CODE_ALLOWLIST_RE =
+  /(?<![\p{L}\d])(VCB|TCB|ACB|BIDV|VPB|CTG|MBB|MB|TPB|SHB|STB|HDB|VIB|MSB|OCB|LPB|EIB|SSB|BAB|NAB|ABB|BVB|KLB|NVB|PGB|SGB|VAB|VBB|SCB|HSBC|UOB|CIMB|VBA)(?![\p{L}\d])/gu;
+const BANK_HOTLINE_LABELED_RE =
+  /(?<![\p{L}\d])(?:t[oổ]ng\s{1,2}[đd][aà]i(?:\s{1,2}h[oỗ]\s{1,2}tr[oợ])?|hotline|call\s{1,2}center)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})((?:1[89]00|\+84|02\d)[0-9 .-]{4,14}\d)(?![\p{L}\d])/iu;
+const BANK_HOTLINE_TOLLFREE_RE =
+  /(?<![\p{L}\d.])(1[89]00(?:[\s.-]\d{2,4}){1,2}|1[89]00\d{4,6})(?![\p{L}\d])/u;
+const BANK_DEPOSIT_INSURANCE_NEGATED_RE =
+  /(?<![\p{L}\d])(?:kh[oô]ng(?:\s{1,2}(?:c[oó]|tham\s{1,2}gia))?|ch[uư]a\s{1,2}tham\s{1,2}gia|no|without)\s{1,2}(?:b[aả]o\s{1,2}hi[eể]m\s{1,2}ti[eề]n\s{1,2}g[uử]i|bhtg|deposit\s{1,2}insurance)(?![\p{L}\d])/iu;
+const BANK_DEPOSIT_INSURANCE_POSITIVE_RE =
+  /(?<![\p{L}\d])(?:b[aả]o\s{1,2}hi[eể]m\s{1,2}ti[eề]n\s{1,2}g[uử]i|bhtg|deposit\s{1,2}insurance)(?![\p{L}\d])/iu;
+
+function extractBankCode(ownTitle: string): string | undefined {
+  for (const match of ownTitle.matchAll(BANK_CODE_LABELED_RE)) {
+    const code = match[1];
+    if (code && /^[A-Z]{2,8}$/.test(code)) {
+      return code;
+    }
+  }
+  for (const match of ownTitle.matchAll(BANK_CODE_ALLOWLIST_RE)) {
+    const code = match[1];
+    if (!code) continue;
+    if (code === 'MB') {
+      const start = match.index ?? 0;
+      const prefix = ownTitle.slice(Math.max(0, start - 8), start);
+      if (/\d\s{0,2}$/.test(prefix)) continue;
+    }
+    return code;
+  }
+  return undefined;
+}
+
+function extractBankHotline(ownTitle: string): string | undefined {
+  const rawMatch =
+    ownTitle.match(BANK_HOTLINE_LABELED_RE)?.[1] ?? ownTitle.match(BANK_HOTLINE_TOLLFREE_RE)?.[1];
+  if (!rawMatch) return undefined;
+  const collapsed = rawMatch.replace(/\s+/g, ' ').trim();
+  const digits = collapsed.replace(/\D/g, '');
+  if (/^1[89]00/.test(digits)) {
+    return digits.length >= 8 && digits.length <= 10 ? collapsed : undefined;
+  }
+  return digits.length >= 9 && digits.length <= 12 ? collapsed : undefined;
+}
+
+function extractBankCustomFields(ownTitle: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+
+  const bankType = matchFirstRule(ownTitle, BANK_TYPE_RULES);
+  if (bankType) fields.bank_type = bankType;
+
+  const bankCode = extractBankCode(ownTitle);
+  if (bankCode) fields.bank_code = bankCode;
+
+  const stockTicker = extractOrgStockTicker(ownTitle);
+  if (stockTicker) fields.stock_ticker = stockTicker;
+
+  const establishedYear = extractOrgFoundedYear(ownTitle);
+  if (establishedYear !== undefined) fields.established_year = establishedYear;
+
+  const headquarters = extractOrgHeadquarters(ownTitle);
+  if (headquarters) fields.headquarters = headquarters;
+
+  const hotline = extractBankHotline(ownTitle);
+  if (hotline) fields.hotline = hotline;
+
+  if (BANK_DEPOSIT_INSURANCE_NEGATED_RE.test(ownTitle)) {
+    fields.deposit_insurance = false;
+  } else if (BANK_DEPOSIT_INSURANCE_POSITIVE_RE.test(ownTitle)) {
+    fields.deposit_insurance = true;
+  }
+
+  return fields;
+}
+
+const ORG_ORIGIN_TYPE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])(?:li[eê]n\s{1,2}doanh|joint[\s-]{1,2}venture)(?![\p{L}\d])/iu, 'joint_venture'],
+  [
+    /(?<![\p{L}\d])(?:(?:100%\s{1,2})?(?:v[oố]n\s{1,2})?n[uư][oơớ]c\s{1,2}ngo[aà]i|doanh\s{1,2}nghi[eệ]p\s{1,2}ngo[aạ]i|foreign[\s-]{1,2}(?:owned|enterprise|company|developer|brand|chain)|fdi)(?![\p{L}\d])/iu,
+    'foreign',
+  ],
+  [
+    /(?<![\p{L}\d])(?:(?:ngu[oồ]n\s{1,2}g[oố]c|xu[aấ]t\s{1,2}x[uứ])\s{0,2}[:=-]?\s{0,2}(?:trong\s{1,2}n[uư][oơớ]c|n[oộ]i\s{1,2}[đd][iị]a)|(?:doanh\s{1,2}nghi[eệ]p|th[uư][oơ]ng\s{1,2}hi[eệ]u|chu[oỗ]i|ch[uủ]\s{1,2}[đd][aầ]u\s{1,2}t[uư]|nh[aà]\s{1,2}th[aầ]u)\s{1,2}(?:trong\s{1,2}n[uư][oơớ]c|n[oộ]i\s{1,2}[đd][iị]a)|trong\s{1,2}n[uư][oơớ]c|domestic(?:\s{1,2}(?:origin|enterprise|company|developer|brand|chain))?)(?![\p{L}\d])/iu,
+    'domestic',
+  ],
+];
+
+const ORG_OPERATING_STANDARD_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:ti[eê]u\s{1,2}chu[aẩ]n\s{1,2}(?:v[aậ]n\s{1,2}h[aà]nh\s{1,2})?nh[aậ]t\s{1,2}b[aả]n|chu[aẩ]n\s{1,2}nh[aậ]t|japanese\s{1,2}(?:operating\s{1,2})?standard)(?![\p{L}\d])/iu,
+    'japanese',
+  ],
+  [
+    /(?<![\p{L}\d])(?:ti[eê]u\s{1,2}chu[aẩ]n\s{1,2}(?:v[aậ]n\s{1,2}h[aà]nh\s{1,2})?qu[oố]c\s{1,2}t[eế]|chu[aẩ]n\s{1,2}qu[oố]c\s{1,2}t[eế]|international\s{1,2}(?:operating\s{1,2})?standard)(?![\p{L}\d])/iu,
+    'international',
+  ],
+  [
+    /(?<![\p{L}\d])(?:(?:ti[eê]u\s{1,2}chu[aẩ]n\s{1,2})?cao\s{1,2}c[aấ]p\s{1,2}n[oộ]i\s{1,2}[đd][iị]a|domestic\s{1,2}premium(?:\s{1,2}standard)?)(?![\p{L}\d])/iu,
+    'domestic_premium',
+  ],
+  [
+    /(?<![\p{L}\d])(?:ti[eê]u\s{1,2}chu[aẩ]n\s{1,2}(?:v[aậ]n\s{1,2}h[aà]nh\s{1,2})?n[oộ]i\s{1,2}[đd][iị]a|domestic\s{1,2}standard)(?![\p{L}\d])/iu,
+    'domestic_standard',
+  ],
+];
+
+function extractNonBankOrgCustomFields(ownTitle: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+
+  const foundedYear = extractOrgFoundedYear(ownTitle);
+  if (foundedYear !== undefined) fields.founded_year = foundedYear;
+
+  const headquarters = extractOrgHeadquarters(ownTitle);
+  if (headquarters) fields.headquarters = headquarters;
+
+  const stockTicker = extractOrgStockTicker(ownTitle);
+  if (stockTicker) fields.stock_ticker = stockTicker;
+
+  const originType = matchFirstRule(ownTitle, ORG_ORIGIN_TYPE_RULES);
+  if (originType) fields.origin_type = originType;
+
+  const operatingStandard = matchFirstRule(ownTitle, ORG_OPERATING_STANDARD_RULES);
+  if (operatingStandard) fields.operating_standard = operatingStandard;
+
+  return fields;
+}
+
+const REAL_ESTATE_AND_ORG_CUSTOM_FIELD_EXTRACTORS: Readonly<
+  Record<string, (ownTitle: string) => ServiceCustomFields>
+> = {
+  'real-estate-projects': extractRealEstateProjectCustomFields,
+  banks: extractBankCustomFields,
+  chains: extractNonBankOrgCustomFields,
+  'real-estate-developers': extractNonBankOrgCustomFields,
+  'real-estate-contractors': extractNonBankOrgCustomFields,
+  'property-management': extractNonBankOrgCustomFields,
+};
+
+/**
+ * Extracts deterministic title-based `custom_fields` for `real-estate-projects`
+ * and organization entities (`banks`, `chains`, `real-estate-developers`,
+ * `real-estate-contractors`, `property-management`).
+ */
+export function extractRealEstateAndOrgCustomFields(
+  categorySlug: string,
+  title: string
+): Record<string, string | number | boolean> {
+  if (typeof title !== 'string' || typeof categorySlug !== 'string') return {};
+  const extractor = Object.hasOwn(REAL_ESTATE_AND_ORG_CUSTOM_FIELD_EXTRACTORS, categorySlug)
+    ? REAL_ESTATE_AND_ORG_CUSTOM_FIELD_EXTRACTORS[categorySlug]
+    : undefined;
+  if (!extractor) return {};
+  const ownTitle = prepareRealEstateAndOrgTitle(title);
+  if (!ownTitle) return {};
+  return extractor(ownTitle);
+}
+
 export class ProductNormalizer {
   /**
    * Normalizes raw scraped product, service, or place into canonical master candidate
@@ -8368,6 +8801,10 @@ export class ProductNormalizer {
     const extractedHardwareCustomFields = isWaveE6Product
       ? extractHardwareCustomFields(categorySlug, title, screenSize)
       : undefined;
+    const extractedRealEstateAndOrgCustomFields =
+      categorySlug === 'real-estate-projects' || isOrganization
+        ? extractRealEstateAndOrgCustomFields(categorySlug, title)
+        : undefined;
     const extractedTitleCustomFields =
       extractedWaveE1CustomFields ??
       (extractedServiceCustomFields && Object.keys(extractedServiceCustomFields).length > 0
@@ -8378,6 +8815,10 @@ export class ProductNormalizer {
         : undefined) ??
       (extractedHardwareCustomFields && Object.keys(extractedHardwareCustomFields).length > 0
         ? extractedHardwareCustomFields
+        : undefined) ??
+      (extractedRealEstateAndOrgCustomFields &&
+      Object.keys(extractedRealEstateAndOrgCustomFields).length > 0
+        ? extractedRealEstateAndOrgCustomFields
         : undefined);
     // Deterministic per-category facts the crawler extracted travel in
     // `metadata.custom_fields`; they are stored with the specs so a new master gets
