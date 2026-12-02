@@ -30,6 +30,16 @@ const PRODUCT_DETAIL_PICKS = [
   ...PRICE_WATCH_BUTTON_PICKS,
 ] as const;
 
+// SEO meta, OpenGraph, hero jump-nav, and server-rendered competitor headings
+// in `productDetail` are read solely by Server Components; omitting them from the
+// hydrated client JSON trims ~340+ compressed bytes from every product page HTML (#2157).
+const PRODUCT_DETAIL_SERVER_ONLY_PREFIXES = [
+  'meta',
+  'og',
+  'jumpNav',
+  'competitors',
+] as const;
+
 export const CLIENT_MESSAGE_SCOPES = {
   // Navbar, error boundary, compare tray and the quick compare / watch / price
   // signal controls that appear on most pages.
@@ -47,8 +57,9 @@ export const CLIENT_MESSAGE_SCOPES = {
   contact: ['staticPages.quarantine*', 'heroSearch', 'priceVerdict'],
   catalog: ['catalog.sidebar', 'catalog.toolbar', 'catalog.schemas'],
   productDetail: [...PRODUCT_DETAIL_PICKS],
-  // Include paginated branch directory strings only on chain detail pages.
-  chainDetail: [...PRODUCT_DETAIL_PICKS, 'chainBranches'],
+  // Include paginated branch directory & organization track-record strings only on org detail pages.
+  chainDetail: [...PRODUCT_DETAIL_PICKS, 'chainBranches', 'bankDetail'],
+  bankDetail: [...PRODUCT_DETAIL_PICKS, 'bankDetail'],
   compare: ['compare'],
   deals: ['deals'],
   leaderboard: ['leaderboard'],
@@ -139,7 +150,22 @@ export function pickClientMessages(
             : undefined,
         messages
       );
-      if (value !== undefined) mergeInto(out, path, value);
+      if (value !== undefined) {
+        if (pick === 'productDetail' && isRecord(value)) {
+          const clientOnlyProductDetail = Object.fromEntries(
+            Object.entries(value).filter(
+              ([key]) =>
+                !UNSAFE_MESSAGE_KEYS.has(key) &&
+                !PRODUCT_DETAIL_SERVER_ONLY_PREFIXES.some((prefix) =>
+                  key.startsWith(prefix)
+                )
+            )
+          );
+          mergeInto(out, path, clientOnlyProductDetail);
+        } else {
+          mergeInto(out, path, value);
+        }
+      }
     }
   }
   return out;

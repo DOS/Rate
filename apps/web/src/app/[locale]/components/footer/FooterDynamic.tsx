@@ -83,6 +83,7 @@ export default async function FooterDynamic({
     'real-estate-contractors',
     'property-management',
     'chains',
+    'banks',
   ]
     .filter((slug) => populatedCategorySlugs?.includes(slug))
     .map((slug) => ({

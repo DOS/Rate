@@ -575,15 +575,20 @@ export function resolvePlaceJsonLdType(
 export function buildOrganizationStructuredData(params: {
   readonly name: string;
   readonly canonicalUrl: string;
+  readonly schemaType?: 'Organization' | 'BankOrCreditUnion';
   readonly imageUrl?: string | null;
   readonly description?: string | null;
   readonly officialWebsite?: string | null;
+  readonly telephone?: string | null;
   readonly foundingYear?: number | null;
   readonly headquarters?: string | null;
   readonly ratingValue?: number | null;
   readonly ratingCount?: number | null;
 }): Record<string, unknown> {
   const safeWebsite = sanitizePlaceWebsiteUrl(params.officialWebsite);
+  const safePhone = params.telephone
+    ? sanitizePlacePhone(params.telephone)
+    : null;
   const cleanHq = sanitizePlaceText(params.headquarters, 200);
   const foundingYear =
     typeof params.foundingYear === 'number' &&
@@ -606,7 +611,10 @@ export function buildOrganizationStructuredData(params: {
       : 0;
 
   return {
-    '@type': 'Organization',
+    '@type':
+      params.schemaType === 'BankOrCreditUnion'
+        ? 'BankOrCreditUnion'
+        : 'Organization',
     name: params.name,
     url: params.canonicalUrl,
     ...(params.imageUrl ? { logo: params.imageUrl } : {}),
@@ -621,6 +629,7 @@ export function buildOrganizationStructuredData(params: {
           },
         }
       : {}),
+    ...(safePhone ? { telephone: safePhone.display } : {}),
     ...(safeWebsite ? { sameAs: safeWebsite } : {}),
     ...(ratingCount > 0 && ratingValue > 0
       ? {

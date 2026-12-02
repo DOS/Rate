@@ -169,6 +169,19 @@ const CHAIN_RATING_CRITERIA_CATEGORIES_SET = new Set<string>(['chains']);
 export const CHAIN_RATING_CRITERIA_CATEGORIES: ReadonlySet<string> =
   CHAIN_RATING_CRITERIA_CATEGORIES_SET;
 
+/**
+ * Schema version for Financial Organizations (`banks`, DOS/Rate#2157).
+ * Uses criteria_version = 8 alongside v8 non-electronics criteria without
+ * clashing with `RATING_CRITERIA_V8_VERSION` or its category set.
+ */
+export const RATING_CRITERIA_BANK_VERSION = 8;
+
+const BANK_RATING_CRITERIA_CATEGORIES_SET = new Set<string>(['banks']);
+
+// Exported as an identifier so the rules-isolation check does not read the strings as module imports.
+export const BANK_RATING_CRITERIA_CATEGORIES: ReadonlySet<string> =
+  BANK_RATING_CRITERIA_CATEGORIES_SET;
+
 const CRITERION_KEYS = [
   'performance',
   'camera',
@@ -243,6 +256,9 @@ const CRITERION_KEYS = [
   'maintenance',
   'consistency',
   'convenience',
+  'digital_experience',
+  'fees_transparency',
+  'product_ecosystem',
 ] as const;
 
 export type RatingCriterionKey = (typeof CRITERION_KEYS)[number];
@@ -1602,6 +1618,49 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       null
     ),
   ],
+  banks: [
+    c(
+      'safety',
+      'Độ an toàn & uy tín',
+      'Safety & Reputation',
+      'Bezpečnost a důvěryhodnost',
+      25,
+      null,
+      true
+    ),
+    c(
+      'digital_experience',
+      'App ngân hàng số',
+      'Digital Banking App',
+      'Digitální bankovnictví',
+      25,
+      null
+    ),
+    c(
+      'fees_transparency',
+      'Minh bạch biểu phí',
+      'Fee Transparency',
+      'Transparentnost poplatků',
+      20,
+      null
+    ),
+    c(
+      'service_quality',
+      'Chất lượng CSKH',
+      'Customer Service',
+      'Zákaznický servis',
+      15,
+      null
+    ),
+    c(
+      'product_ecosystem',
+      'Hệ sinh thái sản phẩm',
+      'Product Ecosystem',
+      'Produktový ekosystém',
+      15,
+      null
+    ),
+  ],
 };
 
 // A module constant, so the rules-isolation check does not read the string as an import.
@@ -2473,7 +2532,8 @@ function introducedCriteriaVersion(
   const normalized = normalizeCategorySlug(categorySlug);
   if (
     REAL_ESTATE_RATING_CRITERIA_CATEGORIES.has(normalized) ||
-    CHAIN_RATING_CRITERIA_CATEGORIES.has(normalized)
+    CHAIN_RATING_CRITERIA_CATEGORIES.has(normalized) ||
+    BANK_RATING_CRITERIA_CATEGORIES.has(normalized)
   ) {
     return RATING_CRITERIA_REAL_ESTATE_VERSION;
   }
@@ -2744,6 +2804,7 @@ const LEGACY_MAP: Readonly<
   'real-estate-contractors': {},
   'property-management': {},
   chains: {},
+  banks: {},
 };
 
 /**
@@ -3232,6 +3293,7 @@ const RATING_USE_CASE_PRESETS: Readonly<
       ...V6_RATING_CRITERIA_CATEGORIES,
       ...REAL_ESTATE_RATING_CRITERIA_CATEGORIES,
       ...CHAIN_RATING_CRITERIA_CATEGORIES,
+      ...BANK_RATING_CRITERIA_CATEGORIES,
     ].map((slug) => [
       slug,
       [

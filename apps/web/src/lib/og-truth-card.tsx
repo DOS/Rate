@@ -123,6 +123,9 @@ export function resolveOgOrganizationCategoryLabel(
         ? 'Značkový řetězec'
         : 'Chuỗi thương hiệu';
   }
+  if (catSlug === 'banks') {
+    return locale === 'en' ? 'Bank' : locale === 'cs' ? 'Banka' : 'Ngân hàng';
+  }
   return locale === 'en'
     ? 'Verified organization'
     : locale === 'cs'

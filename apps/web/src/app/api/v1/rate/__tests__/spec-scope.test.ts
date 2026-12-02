@@ -1284,6 +1284,7 @@ async function testSpecMatchesBodies() {
     'real-estate-contractors',
     'property-management',
     'chains',
+    'banks',
     'all',
   ]);
   assert.equal(productCategoryParam.schema.default, 'smartphones');
@@ -3474,6 +3475,15 @@ async function testInspectCategoryPriceFloors() {
       minPrice: 0,
       maxPrice: 0,
     });
+    const bankOrgMaster = makeInspectMaster({
+      id: '90000000-0000-4000-8000-000000000013',
+      slug: 'vietcombank-org-2157',
+      name: 'Vietcombank',
+      categorySlug: 'banks',
+      entityType: 'organization',
+      minPrice: 0,
+      maxPrice: 0,
+    });
     const developerOrgMaster = makeInspectMaster({
       id: '90000000-0000-4000-8000-000000000010',
       slug: 'vinhomes-dev-2135',
@@ -3511,6 +3521,7 @@ async function testInspectCategoryPriceFloors() {
       motherBabyMaster,
       airPurifierMaster,
       chainOrgMaster,
+      bankOrgMaster,
       developerOrgMaster,
       placeMaster,
       phoneMaster,
@@ -3714,6 +3725,11 @@ async function testInspectCategoryPriceFloors() {
       {
         label: 'organization chains 150k VND',
         query: `q=${chainOrgMaster.slug}&price=150000`,
+        expectedCurrency: 'VND',
+      },
+      {
+        label: 'organization banks 150k VND',
+        query: `q=${bankOrgMaster.slug}&price=150000`,
         expectedCurrency: 'VND',
       },
       {

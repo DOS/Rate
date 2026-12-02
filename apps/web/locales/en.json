@@ -55,7 +55,8 @@
       "real-estate-developers": "Developers",
       "real-estate-contractors": "Contractors",
       "property-management": "Property management",
-      "chains": "Chains"
+      "chains": "Chains",
+      "banks": "Banks"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, part of the DOS ecosystem. Spec comparisons, real price history and reviews from many stores.",
@@ -110,7 +111,8 @@
         "real-estate-developers": "Real estate developers",
         "real-estate-contractors": "Construction contractors",
         "property-management": "Property management",
-        "chains": "Chain brands"
+        "chains": "Chain brands",
+        "banks": "Banks"
       },
       "bannerTitle": "Check the real price and filtered reviews before you buy",
       "bannerDesc": "Paste any Shopee, Lazada, or Tiki listing link or set a target price alert to avoid inflated fake sales.",
@@ -499,7 +501,9 @@
     "catPropertyManagement": "Property management",
     "catPropertyManagementUnit": "operators",
     "catChains": "Chain brands",
-    "catChainsUnit": "chains"
+    "catChainsUnit": "chains",
+    "catBanks": "Banks",
+    "catBanksUnit": "banks"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Criterion scores from reviewers or experts",
@@ -685,7 +689,9 @@
     "tabRealEstateContractors": "Contractors",
     "tabPropertyManagement": "Property management",
     "catChains": "Chain brands",
-    "tabChains": "Chains"
+    "tabChains": "Chains",
+    "catBanks": "Banks",
+    "tabBanks": "Banks"
   },
   "reviews": {
     "reviewsShowMore": "Show {count, plural, one {# more review} other {# more reviews}}",
@@ -997,7 +1003,10 @@
     "pointCrit_financial_transparency": "Financial transparency",
     "pointCrit_maintenance": "Technical maintenance",
     "pointCrit_consistency": "Branch consistency",
-    "pointCrit_convenience": "Coverage & convenience"
+    "pointCrit_convenience": "Coverage & convenience",
+    "pointCrit_digital_experience": "App & digital banking",
+    "pointCrit_fees_transparency": "Fees & transparency",
+    "pointCrit_product_ecosystem": "Card & savings ecosystem"
   },
   "watchlist": {
     "metaTitle": "True price watchlist and drop alerts | Rate.vn",
@@ -1848,6 +1857,15 @@
     "relatedTrackRecordChainHeading": "Branch track record summary for {name}",
     "relatedKpiBranchCountLabel": "Linked branches"
   },
+  "bankDetail": {
+    "jumpNavBankProducts": "Financial products ({count})",
+    "relatedTrackRecordBankHeading": "Financial product track record for {name}",
+    "relatedKpiBankProductCountLabel": "Issued products",
+    "relatedAllCategories": "All",
+    "relatedAnnualFeeFree": "Free",
+    "relatedAnnualFeeLabel": "Annual fee: {fee}",
+    "relatedInterestRateLabel": "Interest rate: {rate}"
+  },
   "chainBranches": {
     "chainBranchesEyebrow": "Branch network",
     "chainBranchesHeading": "Branches of {name}",
@@ -1961,7 +1979,8 @@
     "catDescRealEstateDevelopers": "Rank real estate developers by legal track record, on-time handover, and project quality",
     "catDescRealEstateContractors": "Evaluate construction contractors by structural quality, schedule, safety, and warranty",
     "catDescPropertyManagement": "Review property managers by security, financial transparency, and maintenance quality",
-    "catDescChains": "Compare chain brands by branch consistency, core quality, customer care, and coverage"
+    "catDescChains": "Compare chain brands by branch consistency, core quality, customer care, and coverage",
+    "catDescBanks": "Compare banks in Vietnam by safety, digital banking app, fee transparency, and issued products"
   },
   "developers": {
     "seoTitle": "REST API v1 docs for developers | Rate.vn",
@@ -2449,6 +2468,11 @@
         "titleCount": "Chain brand rankings ({count, plural, one {# chain} other {# chains}}) | Rate.vn",
         "titleDefault": "Chain brand rankings in Vietnam | Rate.vn",
         "description": "Compare multi-branch chains across cafes, restaurants, hotels, clinics, gyms, spas, and English centers on Rate.vn."
+      },
+      "banks": {
+        "titleCount": "Bank rankings ({count, plural, one {# bank} other {# banks}}) | Rate.vn",
+        "titleDefault": "Bank rankings in Vietnam | Rate.vn",
+        "description": "Compare banks in Vietnam by financial safety, mobile app experience, transparent fees, customer care, and credit cards or savings products on Rate.vn."
       }
     },
     "sortOptions": {
@@ -2860,6 +2884,13 @@
         "searchPlaceholder": "Search chain brand name...",
         "presets": {},
         "features": {}
+      },
+      "banks": {
+        "title": "Banks",
+        "subtitle": "Compare banks by capital safety, digital banking app, fee transparency, and card/savings ecosystem",
+        "searchPlaceholder": "Search bank name (Vietcombank, Techcombank, MB, VPBank, Timo)...",
+        "presets": {},
+        "features": {}
       }
     },
     "page": {
@@ -2907,9 +2938,11 @@
       "firstPage": "First page",
       "removeFilterAria": "Remove filter {label}",
       "chipSector": "Sector: {sector}",
+      "chipBankType": "Type: {type}",
       "chipProvince": "Area: {province}",
       "chipDistrict": "District: {district}",
-      "chainBranchesTag": "{count, plural, one {# branch} other {# branches}}"
+      "chainBranchesTag": "{count, plural, one {# branch} other {# branches}}",
+      "bankProductsTag": "{count, plural, one {# financial product} other {# financial products}}"
     },
     "toolbar": {
       "unratedText": "N/A",
@@ -2964,6 +2997,8 @@
       "rel_made_by": "Manufacturer",
       "sectorHeader": "Business sector",
       "allSectors": "All chains",
+      "bankTypeHeader": "Bank type",
+      "allBankTypes": "All banks",
       "locationProvinceHeader": "Province / city",
       "locationDistrictHeader": "District",
       "allProvinces": "All provinces",

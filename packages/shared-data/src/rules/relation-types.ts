@@ -180,6 +180,11 @@ interface ChainSectorFacet {
   readonly branch_count: number;
 }
 
+interface BankTypeFacet {
+  readonly bank_type: string;
+  readonly bank_count: number;
+}
+
 const RELATION_FILTER_PARAM_PREFIX = 'rel_';
 
 const RELATION_TYPES_CATALOG: Readonly<
@@ -275,7 +280,7 @@ const RELATION_TYPES_CATALOG: Readonly<
       'spas-aesthetics',
       'english-centers',
     ],
-    allowedTargetCategories: ['chains'],
+    allowedTargetCategories: ['chains', 'banks'],
     isClickableField: true,
     displayOrder: 5,
   },
@@ -419,4 +424,5 @@ export type {
   ChainBranchesPayload,
   PlaceLocationFacetsPayload,
   ChainSectorFacet,
+  BankTypeFacet,
 };

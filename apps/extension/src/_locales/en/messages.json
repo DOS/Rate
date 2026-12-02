@@ -541,6 +541,9 @@
   "categoryChains": {
     "message": "Brand chains"
   },
+  "categoryBanks": {
+    "message": "Banks"
+  },
   "categoryFallback": {
     "message": "Devices"
   },

@@ -56,7 +56,7 @@ const webRoot = join(__dirname, '..', '..', '..');
 const E6_ALL = ['monitors', 'cameras', 'vps-hosting'] as const;
 
 // 1. Canonical slugs, guards, routes, and criteria v6.
-assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 32);
+assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 33);
 assert.deepEqual([...WAVE_E6_PRODUCT_CATEGORY_SLUGS], ['monitors', 'cameras']);
 assert.deepEqual([...WAVE_E6_SERVICE_CATEGORY_SLUGS], ['vps-hosting']);
 for (const slug of E6_ALL) {
@@ -626,18 +626,18 @@ const openApi = buildRateOpenApiSpec();
 const categoryEnum = (
   openApi.components.schemas.CanonicalRateCategorySlug as { enum: string[] }
 ).enum;
-assert.equal(categoryEnum.length, 32);
+assert.equal(categoryEnum.length, 33);
 for (const slug of E6_ALL) {
   assert.ok(categoryEnum.includes(slug));
   assert.ok(SUPPORTED_CATEGORY_ENUM.options.includes(slug));
 }
-assert.equal(MCP_SUPPORTED_CATEGORY_COUNT, 32);
+assert.equal(MCP_SUPPORTED_CATEGORY_COUNT, 33);
 const llmsTxt = buildRateLlmsTxt();
 assert.ok(
   llmsTxt.includes(
-    '`availability` + `regulatory` on Wave E2/E3/E4/E5/E6 services, Real Estate, and chains'
+    '`availability` + `regulatory` on Wave E2/E3/E4/E5/E6 services, Real Estate, chains, and banks'
   ),
-  '/llms.txt spec summary must include vps-hosting and chains'
+  '/llms.txt spec summary must include vps-hosting, chains, and banks'
 );
 
 // ReDoS safety check on adversarial long strings in web fallback detector.

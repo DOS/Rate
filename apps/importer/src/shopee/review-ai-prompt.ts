@@ -106,6 +106,7 @@ export function aiCategoryOpen(slug: string | null | undefined): slug is string 
     slug !== 'real-estate-contractors' &&
     slug !== 'property-management' &&
     slug !== 'chains' &&
+    slug !== 'banks' &&
     hasRatingCriteria(slug)
   );
 }
@@ -230,6 +231,9 @@ const CRITERION_HINTS: Readonly<Record<string, string>> = {
   response_attitude: 'thái độ và tốc độ tiếp nhận, xử lý phản ánh của cư dân',
   financial_transparency: 'minh bạch thu chi phí quản lý và quỹ bảo trì tòa nhà',
   maintenance: 'bảo trì thang máy, máy phát điện và hệ thống kỹ thuật chung',
+  digital_experience: 'tốc độ app ngân hàng số, chuyển khoản 24/7, giao diện và độ ổn định',
+  fees_transparency: 'biểu phí, phí duy trì tài khoản, phí chuyển khoản và điều khoản minh bạch',
+  product_ecosystem: 'sự đa dạng thẻ tín dụng, gửi tiết kiệm, vay và ưu đãi liên kết',
 };
 
 /**
@@ -366,6 +370,15 @@ const CATEGORY_CRITERION_HINTS: Readonly<Record<string, Readonly<Record<string, 
     value: 'mức giá và quyền lợi hội viên có xứng đáng với chất lượng thương hiệu không',
     convenience: 'độ phủ chi nhánh nhiều quận tỉnh, giờ mở cửa và sự thuận tiện sử dụng',
   },
+  banks: {
+    safety: 'độ an toàn vốn, uy tín thương hiệu ngân hàng, bảo mật tài khoản, sinh trắc học và OTP',
+    digital_experience:
+      'tốc độ app ngân hàng số, chuyển khoản 24/7, giao diện và độ ổn định khi bảo trì',
+    fees_transparency:
+      'biểu phí tài khoản, phí chuyển khoản, phí thường niên và độ rõ ràng điều khoản',
+    service_quality: 'chất lượng phục vụ tại quầy giao dịch, tổng đài CSKH và giải quyết tra soát',
+    product_ecosystem: 'sự đa dạng thẻ tín dụng, gửi tiết kiệm, vay và ưu đãi hoàn tiền liên kết',
+  },
 };
 
 function criterionHint(categorySlug: string, key: string): string | undefined {
@@ -401,6 +414,7 @@ const ORGANIZATION_CATEGORY_SLUGS = new Set([
   'real-estate-contractors',
   'property-management',
   'chains',
+  'banks',
 ]);
 const E3_RETAIL_CATEGORY_SLUGS = new Set(['supplements', 'cosmetics', 'mother-baby']);
 
@@ -855,6 +869,18 @@ Review ref 3: "chi nhánh phủ rộng hầu hết các quận rất tiện ghé
 Kết quả: {"ref": 3, "points": [
   {"kind": "pro", "criterion_key": "convenience", "body": "Chi nhánh phủ rộng nhiều quận, tiện ghé", "evidence": "chi nhánh phủ rộng hầu hết các quận rất tiện ghé"},
   {"kind": "con", "criterion_key": "service_attitude", "body": "Chăm sóc khách hàng phản hồi khiếu nại chậm", "evidence": "phản hồi khiếu nại hơi chậm"}]}`,
+  banks: `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "app ngân hàng số chuyển khoản 24/7 nhanh mượt và bảo mật OTP sinh trắc học rất yên tâm, nhưng tổng đài hỗ trợ tra soát hơi chậm"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "digital_experience", "body": "App chuyển khoản 24/7 nhanh và mượt", "evidence": "app ngân hàng số chuyển khoản 24/7 nhanh mượt"},
+  {"kind": "pro", "criterion_key": "safety", "body": "Bảo mật OTP sinh trắc học yên tâm", "evidence": "bảo mật OTP sinh trắc học rất yên tâm"},
+  {"kind": "con", "criterion_key": "service_quality", "body": "Tổng đài hỗ trợ tra soát hơi chậm", "evidence": "tổng đài hỗ trợ tra soát hơi chậm"}]}
+Review ref 2: "mình đang dùng tài khoản của ngân hàng này mấy năm rồi"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "hệ sinh thái thẻ tín dụng và gửi tiết kiệm online đa dạng ưu đãi, chỉ cần lưu ý một số gói tài khoản phát sinh phí ẩn"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "product_ecosystem", "body": "Thẻ tín dụng và tiết kiệm online đa dạng ưu đãi", "evidence": "hệ sinh thái thẻ tín dụng và gửi tiết kiệm online đa dạng ưu đãi"},
+  {"kind": "con", "criterion_key": "fees_transparency", "body": "Một số gói tài khoản có phí ẩn", "evidence": "một số gói tài khoản phát sinh phí ẩn"}]}`,
 };
 
 /** The cached instruction block of a category (design 2.1). */
@@ -923,7 +949,9 @@ ${serviceExamples}`;
     const orgIntro =
       categorySlug === 'chains'
         ? 'Bạn đọc review tổ chức chuỗi thương hiệu do khách hàng trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính chuỗi này.'
-        : 'Bạn đọc review tổ chức và đơn vị bất động sản do khách hàng hoặc cư dân trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính đơn vị này.';
+        : categorySlug === 'banks'
+          ? 'Bạn đọc review tổ chức ngân hàng do khách hàng trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính ngân hàng này.'
+          : 'Bạn đọc review tổ chức và đơn vị bất động sản do khách hàng hoặc cư dân trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính đơn vị này.';
     return `${orgIntro}
 
 Tiêu chí của danh mục này (criterion_key: tên):
