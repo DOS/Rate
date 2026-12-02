@@ -1,4 +1,8 @@
 import type { MasterProduct } from '@repo/shared-data';
+import {
+  brandNamesForeignLocation,
+  cleanPlaceBrand,
+} from '@repo/shared-data/rules';
 import { isServiceCategorySlug } from './rate-domain-core';
 
 // Directory, leaderboard, facets and sitemap per Item (DOS/Rate#1155; design
@@ -123,14 +127,30 @@ export function catalogRowSlug(row: {
   return row.item_slug || row.slug;
 }
 
-/** Brand facets with one count per grouping key (an Item, or a lone master). */
+/**
+ * The brand to show on a card, the 1v1 label and the compare page. A place source can label
+ * a Vietnamese branch with another branch's name abroad ("Anytime Fitness Sec-7 Dwarka
+ * Delhi" on a Thu Duc gym, DOS/Rate#2200): the foreign branch label is dropped. Any other
+ * brand comes back unchanged.
+ */
+export function displayBrand(brand: string): string;
+export function displayBrand(brand: string | null | undefined): string | null;
+export function displayBrand(brand: string | null | undefined): string | null {
+  return typeof brand === 'string' ? cleanPlaceBrand(brand) : (brand ?? null);
+}
+
+/**
+ * Brand facets with one count per grouping key (an Item, or a lone master). A brand that
+ * names a location outside Vietnam is left out: the brand filter matches the stored brand
+ * exactly, so a cleaned name could not reach it (DOS/Rate#2200).
+ */
 export function countBrandsByItem(
   rows: readonly { brand: string; key: string }[]
 ): { name: string; count: number }[] {
   const byLower = new Map<string, { name: string; keys: Set<string> }>();
   for (const r of rows) {
     const brand = typeof r.brand === 'string' ? r.brand.trim() : '';
-    if (!brand || !r.key) continue;
+    if (!brand || !r.key || brandNamesForeignLocation(brand)) continue;
     const lower = brand.toLowerCase();
     const entry = byLower.get(lower);
     if (entry) {

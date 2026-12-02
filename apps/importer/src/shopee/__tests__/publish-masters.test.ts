@@ -893,6 +893,74 @@ test('crawledPublishBlockers validates Wave E2 services with PCT/VND and no imag
   );
 });
 
+test('crawledPublishBlockers refuses a place whose brand or branch group names a location outside Vietnam (#2200)', () => {
+  const gymRow = makeCrawledMaster(
+    {
+      model_key:
+        'anytime-fitness-sec-7-dwarka-delhi:anytime-fitness-thao-dien-18-duong-tran-ngoc-dien:standard',
+      slug: 'anytime-fitness-thao-dien-18-duong-tran-ngoc-dien',
+      name: 'Anytime Fitness Thao Dien - 18 Đường Trần Ngọc Diện, Thủ Đức',
+      brand: 'Anytime Fitness Sec-7 Dwarka Delhi',
+      category_id: 'cat-gyms-fitness',
+      entity_type: 'place',
+      images: [],
+      thumbnail: null,
+      specifications: { category_slug: 'gyms-fitness', availability: { status: 'Available' } },
+    },
+    'gyms-fitness'
+  );
+  const cleanDetail = {
+    place_key: 'anytime-fitness:hcm-thu-duc:tran-ngoc-dien-18',
+    branch_group_key: 'anytime-fitness',
+    province_code: 'hcm',
+  };
+
+  const polluted = crawledPublishBlockers(gymRow, {
+    categorySlug: 'gyms-fitness',
+    listings: [],
+    activeListingCount: 0,
+    placeDetail: {
+      ...cleanDetail,
+      branch_group_key: 'anytime-fitness-sec-7-dwarka-delhi',
+    },
+  });
+  assert.ok(
+    polluted.some(r => r.includes('brand') && r.includes('outside Vietnam')),
+    polluted.join('; ')
+  );
+  assert.ok(
+    polluted.some(r => r.includes('branch_group_key') && r.includes('outside Vietnam')),
+    polluted.join('; ')
+  );
+
+  // The same place with the clean brand and group is publishable.
+  assert.deepEqual(
+    crawledPublishBlockers(
+      { ...gymRow, brand: 'Anytime Fitness' },
+      {
+        categorySlug: 'gyms-fitness',
+        listings: [],
+        activeListingCount: 0,
+        placeDetail: cleanDetail,
+      }
+    ),
+    []
+  );
+
+  // A sector marker alone is enough to refuse the brand.
+  assert.ok(
+    crawledPublishBlockers(
+      { ...gymRow, brand: 'Anytime Fitness Sector 15 Noida' },
+      {
+        categorySlug: 'gyms-fitness',
+        listings: [],
+        activeListingCount: 0,
+        placeDetail: cleanDetail,
+      }
+    ).some(r => r.includes('outside Vietnam'))
+  );
+});
+
 test('crawledPublishBlockers validates Wave E4 places with place_details and zero images/listings', () => {
   const placeRow = makeCrawledMaster(
     {

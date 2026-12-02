@@ -34,7 +34,7 @@ import {
 } from '@/lib/review-cursor';
 import { parseReviewValueTier } from '@/lib/review-value-display';
 import { listingReviewSummary } from '@/lib/analyzer-copy';
-import { countBrandsByItem } from '@/lib/item-directory';
+import { countBrandsByItem, displayBrand } from '@/lib/item-directory';
 import { masterSiblingKeyPrefix } from '@/lib/product-variant-links';
 import {
   buildLocalizedDisplayNames,
@@ -48,6 +48,7 @@ import {
   type ExpertCitationItem,
 } from '@/lib/expert-citations';
 import {
+  brandNamesForeignLocation,
   implausiblyLowOfferIds,
   isOfferImplausiblyLowAgainstInStock,
   normalizeOfferId,
@@ -388,7 +389,8 @@ export async function getCategoryDirectoryFacets(
     const byLower = new Map<string, { name: string; count: number }>();
     for (const r of rawItems) {
       const trimmed = typeof r.brand === 'string' ? r.brand.trim() : '';
-      if (!trimmed) continue;
+      // A brand naming a location outside Vietnam is left out (DOS/Rate#2200).
+      if (!trimmed || brandNamesForeignLocation(trimmed)) continue;
       const delta = typeof r.count === 'number' ? Number(r.count) || 0 : 1;
       if (delta <= 0) continue;
       const lower = trimmed.toLowerCase();
@@ -4513,7 +4515,7 @@ export async function getMerchantProfileBase(
       slug: m.slug,
       name: m.name,
       ...(displayNames ? { display_names: displayNames } : {}),
-      brand: m.brand,
+      brand: displayBrand(m.brand),
       category_slug: categorySlug,
       market_min_price: Number(m.min_price || 0),
       market_max_price: Number(m.max_price || 0),
@@ -5919,7 +5921,7 @@ function mapItemRow(raw: unknown): RateItem | null {
     item_key: str(r.item_key),
     slug,
     name: str(r.name),
-    brand: str(r.brand),
+    brand: displayBrand(str(r.brand)),
     model: str(r.model),
     category_id: sanitizeRateEntityId(r.category_id) || null,
     default_variant_id: sanitizeRateEntityId(r.default_variant_id) || null,

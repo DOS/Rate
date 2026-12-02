@@ -4,6 +4,7 @@ import type { MasterProduct } from '@repo/shared-data';
 import {
   catalogRowSlug,
   countBrandsByItem,
+  displayBrand,
   groupRowsByItem,
   hasDistinctVariantPrices,
   itemSizeChips,
@@ -197,6 +198,24 @@ function main() {
       { name: 'Samsung', count: 1 },
     ]
   );
+
+  // A brand naming a location outside Vietnam is no facet and is cleaned for display
+  // (DOS/Rate#2200: a Thu Duc gym branded "Anytime Fitness Sec-7 Dwarka Delhi").
+  assert.deepEqual(
+    countBrandsByItem([
+      { brand: 'Anytime Fitness', key: 'item:vo-thi-sau' },
+      { brand: 'Anytime Fitness Sec-7 Dwarka Delhi', key: 'item:thao-dien' },
+    ]),
+    [{ name: 'Anytime Fitness', count: 1 }]
+  );
+  assert.equal(
+    displayBrand('Anytime Fitness Sec-7 Dwarka Delhi'),
+    'Anytime Fitness'
+  );
+  assert.equal(displayBrand('Anytime Fitness'), 'Anytime Fitness');
+  assert.equal(displayBrand('Apple'), 'Apple');
+  assert.equal(displayBrand(null), null);
+  assert.equal(displayBrand(undefined), null);
 
   // Sitemap: one Item URL, dated by its newest variant.
   const slugs = new Map([

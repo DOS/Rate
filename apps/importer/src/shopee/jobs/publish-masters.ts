@@ -40,7 +40,7 @@ import {
   splitModelKey,
   type ProductSpecifications,
 } from '@repo/shared-data';
-import { RATING_DEVICE_CATEGORIES } from '@repo/shared-data/rules';
+import { RATING_DEVICE_CATEGORIES, foreignLocationInBrand } from '@repo/shared-data/rules';
 import { FLAGSHIP_DEVICES_TO_SEED, type FlagshipDeviceSeed } from '../flagship-seed-data.js';
 import { fetchByKey, resolveBackfillSupabaseTarget } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
@@ -882,6 +882,24 @@ function collectWaveCrawledBlockers(
     }
     if (!isNonEmptyCleanString(detail.province_code)) {
       problems.push('place_details missing province_code');
+    }
+    // A place source can label a Vietnamese branch with another branch's name abroad
+    // ("Anytime Fitness Sec-7 Dwarka Delhi" on a Thu Duc gym, DOS/Rate#2200): never publish it.
+    const foreignInBrand = foreignLocationInBrand(row.brand);
+    if (foreignInBrand !== null) {
+      problems.push(
+        `brand ${JSON.stringify(row.brand)} names a location outside Vietnam (${JSON.stringify(foreignInBrand)})`
+      );
+    }
+    const foreignInGroup = foreignLocationInBrand(
+      typeof detail.branch_group_key === 'string'
+        ? detail.branch_group_key.replace(/-/g, ' ')
+        : null
+    );
+    if (foreignInGroup !== null) {
+      problems.push(
+        `place_details branch_group_key ${JSON.stringify(detail.branch_group_key)} names a location outside Vietnam (${JSON.stringify(foreignInGroup)})`
+      );
     }
     return;
   }

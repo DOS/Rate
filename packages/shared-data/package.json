@@ -25,7 +25,7 @@
     "build": "tsc",
     "dev": "tsc",
     "lint": "eslint . --max-warnings 0",
-    "test": "tsc && node dist/__tests__/shared-data.test.js && node dist/__tests__/offer-origin.test.js",
+    "test": "tsc && node dist/__tests__/shared-data.test.js && node dist/__tests__/offer-origin.test.js && node dist/__tests__/place-brand.test.js",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
