@@ -98,8 +98,10 @@ function testPlaceholderMarkup() {
   assert.match(html, /data-kind="cafe"/);
   assert.match(html, /aria-hidden="true"/);
   assert.match(html, /<svg/);
-  // Wordless: no text a card could read as "missing data".
-  assert.equal(html.replace(/<[^>]*>/g, '').trim(), '');
+  // Wordless: no text a card could read as "missing data". A match test, so no tag is ever
+  // stripped or left half-stripped: after a closing `>` only whitespace or the next tag follows.
+  assert.doesNotMatch(html, />\s*[^\s<]/);
+  assert.doesNotMatch(html, /^\s*[^\s<]/);
   const large = renderToStaticMarkup(
     React.createElement(ImagePlaceholder, {
       entityType: 'organization',
