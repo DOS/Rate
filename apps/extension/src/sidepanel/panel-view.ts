@@ -24,8 +24,9 @@ import {
   formatSafeExtensionPrice,
   formatSafeExtensionVnd,
   formatSafeNumber,
-  isOrganizationEntity,
+  isPinExcludedEntity,
   MAX_VALID_EXTENSION_VND_PRICE,
+  normalizeExtensionPriceCurrency,
   normalizeFiveStarRating,
   resolveExtensionMasterRating,
   resolveLookupPriceCurrency,
@@ -716,22 +717,58 @@ export function computeDefaultAlertTargetVnd(
   );
 }
 
+function isValidPinnedVndPrice(val: unknown): val is number {
+  return (
+    typeof val === 'number' &&
+    Number.isFinite(val) &&
+    Math.round(val) >= 10_000 &&
+    Math.round(val) <= MAX_VALID_EXTENSION_VND_PRICE
+  );
+}
+
+/**
+ * Resolves the canonical pin-eligible product slug for a lookup result,
+ * excluding non-retail entities (`organization` and `place`), unchosen Item
+ * sizes, and unsafe/invalid slugs (`DOS/Rate#2174`).
+ */
+export function resolvePinEligibleProductSlug(
+  lookup:
+    | (Pick<
+        ExtensionLookupData,
+        'entityType' | 'categorySlug' | 'item' | 'selectedVariant'
+      > & {
+        masterProduct?: Pick<
+          NonNullable<ExtensionLookupData['masterProduct']>,
+          'slug'
+        > | null;
+      })
+    | null
+    | undefined
+): string {
+  if (!lookup || isPinExcludedEntity(lookup)) return '';
+  const sizeUnknown = Boolean(lookup.item) && !lookup.selectedVariant;
+  if (sizeUnknown) return '';
+  const rawSlug =
+    typeof lookup.masterProduct?.slug === 'string'
+      ? stripLoneSurrogates(lookup.masterProduct.slug)
+          .replace(/\p{Cc}+/gu, '')
+          .trim()
+      : '';
+  if (!isValidPinnedProductSlug(rawSlug)) return '';
+  return sliceCodePoints(rawSlug, 200).trim();
+}
+
 export function resolveLookupBestPriceVnd(
   lookup: ExtensionLookupData | null | undefined,
   signal?: Pick<ExtractedPageProductSignal, 'price'> | null
 ): number | null {
   if (
     lookup &&
-    (isOrganizationEntity(lookup) ||
+    (isPinExcludedEntity(lookup) ||
       resolveLookupPriceCurrency(lookup) === 'PCT')
   ) {
     return null;
   }
-  const isValidVnd = (v: unknown): v is number =>
-    typeof v === 'number' &&
-    Number.isFinite(v) &&
-    Math.round(v) >= 10_000 &&
-    Math.round(v) <= MAX_VALID_EXTENSION_VND_PRICE;
 
   if (lookup) {
     const offersSource =
@@ -741,22 +778,29 @@ export function resolveLookupBestPriceVnd(
           ? lookup.topCheaperOffers
           : [];
     const buyable = orderOffersForPanel(offersSource).find(
-      (o) => isOfferBuyable(o) && isValidVnd(o.price_current)
+      (o) =>
+        isOfferBuyable(o) &&
+        (!o.currency ||
+          normalizeExtensionPriceCurrency(o.currency) === 'VND') &&
+        isValidPinnedVndPrice(o.price_current)
     );
-    if (buyable && isValidVnd(buyable.price_current)) {
+    if (buyable && isValidPinnedVndPrice(buyable.price_current)) {
       return Math.round(buyable.price_current);
     }
-    if (isValidVnd(lookup.priceAssessment?.marketMinPrice)) {
+    if (offersSource.length > 0) {
+      return null;
+    }
+    if (isValidPinnedVndPrice(lookup.priceAssessment?.marketMinPrice)) {
       return Math.round(lookup.priceAssessment.marketMinPrice);
     }
-    if (isValidVnd(lookup.masterProduct?.min_price)) {
+    if (isValidPinnedVndPrice(lookup.masterProduct?.min_price)) {
       return Math.round(lookup.masterProduct.min_price);
     }
-    if (isValidVnd(lookup.priceAssessment?.observedPrice)) {
+    if (isValidPinnedVndPrice(lookup.priceAssessment?.observedPrice)) {
       return Math.round(lookup.priceAssessment.observedPrice);
     }
   }
-  if (isValidVnd(signal?.price)) {
+  if (isValidPinnedVndPrice(signal?.price)) {
     return Math.round(signal.price);
   }
   return null;
@@ -793,24 +837,20 @@ function sanitizeSinglePinnedAlert(raw: unknown): PinnedPriceAlert | null {
       : 'smartphones';
 
   const rawTarget = getOwn('targetPriceVnd');
-  if (
-    typeof rawTarget !== 'number' ||
-    !Number.isFinite(rawTarget) ||
-    Math.round(rawTarget) < 10_000 ||
-    Math.round(rawTarget) > MAX_VALID_EXTENSION_VND_PRICE
-  ) {
+  if (!isValidPinnedVndPrice(rawTarget)) {
     return null;
   }
   const targetPriceVnd = Math.round(rawTarget);
 
   const rawBest = getOwn('bestPriceAtPinVnd');
-  const bestPriceAtPinVnd =
-    typeof rawBest === 'number' &&
-    Number.isFinite(rawBest) &&
-    Math.round(rawBest) >= 10_000 &&
-    Math.round(rawBest) <= MAX_VALID_EXTENSION_VND_PRICE
-      ? Math.round(rawBest)
-      : targetPriceVnd;
+  const bestPriceAtPinVnd = isValidPinnedVndPrice(rawBest)
+    ? Math.round(rawBest)
+    : targetPriceVnd;
+
+  const rawCurrent = getOwn('currentPriceVnd');
+  const currentPriceVnd = isValidPinnedVndPrice(rawCurrent)
+    ? Math.round(rawCurrent)
+    : undefined;
 
   const rawPinnedAt = getOwn('pinnedAt');
   let pinnedAt = '1970-01-01T00:00:00.000Z';
@@ -828,6 +868,7 @@ function sanitizeSinglePinnedAlert(raw: unknown): PinnedPriceAlert | null {
     targetPriceVnd,
     bestPriceAtPinVnd,
     pinnedAt,
+    ...(currentPriceVnd !== undefined ? { currentPriceVnd } : {}),
   };
 }
 
@@ -930,7 +971,14 @@ export function buildWatchlistEmailAlertUrl(
   );
 }
 
-export type ComboAlertSlugSource = Pick<PinnedPriceAlert, 'slug'> | string;
+export type ComboAlertSlugSource =
+  | (Pick<PinnedPriceAlert, 'slug'> & {
+      categorySlug?: PinnedPriceAlert['categorySlug'] | string | null;
+      entityType?: ExtensionLookupData['entityType'] | string | null;
+      entity_type?: ExtensionLookupData['entityType'] | string | null;
+      currency?: string | null;
+    })
+  | string;
 
 function isComboCartEligibleSlug(cleanSlug: string): boolean {
   if (!isValidPinnedProductSlug(cleanSlug)) return false;
@@ -944,6 +992,10 @@ function isComboCartEligibleSlug(cleanSlug: string): boolean {
     return false;
   }
   return true;
+}
+
+function getOwnObjectProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
 }
 
 function collectComboEligibleSlugs(
@@ -961,9 +1013,31 @@ function collectComboEligibleSlugs(
     if (typeof item === 'string') {
       rawSlug = item;
     } else if (item && typeof item === 'object' && !Array.isArray(item)) {
-      rawSlug = Object.prototype.hasOwnProperty.call(item, 'slug')
-        ? (item as Record<string, unknown>).slug
-        : undefined;
+      const obj = item as Record<string, unknown>;
+      rawSlug = getOwnObjectProp(obj, 'slug');
+      const rawCategorySlug = getOwnObjectProp(obj, 'categorySlug');
+      const rawEntityType = getOwnObjectProp(obj, 'entityType');
+      const rawEntityTypeSnake = getOwnObjectProp(obj, 'entity_type');
+      const rawCurrency = getOwnObjectProp(obj, 'currency');
+      if (
+        isPinExcludedEntity({
+          entityType: typeof rawEntityType === 'string' ? rawEntityType : null,
+          entity_type:
+            typeof rawEntityTypeSnake === 'string' ? rawEntityTypeSnake : null,
+          categorySlug:
+            typeof rawCategorySlug === 'string' ? rawCategorySlug : null,
+        })
+      ) {
+        continue;
+      }
+      if (
+        (typeof rawCurrency === 'string' &&
+          normalizeExtensionPriceCurrency(rawCurrency) === 'PCT') ||
+        (typeof rawCategorySlug === 'string' &&
+          rawCategorySlug.trim().toLowerCase() === 'bank-savings')
+      ) {
+        continue;
+      }
     }
     if (typeof rawSlug !== 'string') continue;
     const cleanSlug = stripLoneSurrogates(rawSlug)
@@ -1019,11 +1093,137 @@ export function buildWatchlistComboCartUrl(
   );
 }
 
+export function resolvePinnedAlertLivePriceVnd(
+  alert: Pick<
+    PinnedPriceAlert,
+    'slug' | 'bestPriceAtPinVnd' | 'currentPriceVnd'
+  >,
+  livePriceBySlug?: ReadonlyMap<string, number | null>
+): number {
+  const lowerSlug = alert.slug.toLowerCase();
+  if (livePriceBySlug && livePriceBySlug.has(lowerSlug)) {
+    const liveOverride = livePriceBySlug.get(lowerSlug);
+    return isValidPinnedVndPrice(liveOverride)
+      ? Math.round(liveOverride)
+      : alert.bestPriceAtPinVnd;
+  }
+  if (isValidPinnedVndPrice(alert.currentPriceVnd)) {
+    return Math.round(alert.currentPriceVnd);
+  }
+  return alert.bestPriceAtPinVnd;
+}
+
+/**
+ * Returns a new sanitized array of pinned alerts with `currentPriceVnd` updated
+ * from `livePriceBySlug` without mutating input objects. A `null` map value
+ * clears stale `currentPriceVnd` when offers become unavailable; absent slugs
+ * keep their existing state.
+ */
+export function applyLivePricesToPinnedAlerts(
+  existingRaw: unknown,
+  livePriceBySlug: ReadonlyMap<string, number | null>
+): { alerts: PinnedPriceAlert[]; changed: boolean } {
+  const existing = sanitizePinnedAlerts(existingRaw);
+  if (existing.length === 0 || livePriceBySlug.size === 0) {
+    return { alerts: existing, changed: false };
+  }
+  let changed = false;
+  const nextAlerts = existing.map((alert) => {
+    const key = alert.slug.toLowerCase();
+    if (!livePriceBySlug.has(key)) {
+      return alert;
+    }
+    const rawNext = livePriceBySlug.get(key);
+    const nextCurrent = isValidPinnedVndPrice(rawNext)
+      ? Math.round(rawNext)
+      : undefined;
+    if (alert.currentPriceVnd === nextCurrent) {
+      return alert;
+    }
+    changed = true;
+    if (nextCurrent === undefined) {
+      return {
+        slug: alert.slug,
+        productName: alert.productName,
+        categorySlug: alert.categorySlug,
+        targetPriceVnd: alert.targetPriceVnd,
+        bestPriceAtPinVnd: alert.bestPriceAtPinVnd,
+        pinnedAt: alert.pinnedAt,
+      };
+    }
+    return {
+      ...alert,
+      currentPriceVnd: nextCurrent,
+    };
+  });
+  return { alerts: changed ? nextAlerts : existing, changed };
+}
+
+/**
+ * Extracts live VND lowest prices keyed by lowercase product slug from
+ * `GET /api/v1/rate/watchlist?slugs=...` JSON responses.
+ */
+export function extractLivePricesFromWatchlistResponse(
+  json: unknown
+): Map<string, number | null> {
+  const out = new Map<string, number | null>();
+  if (!json || typeof json !== 'object' || Array.isArray(json)) return out;
+  const root = json as Record<string, unknown>;
+  if (getOwnObjectProp(root, 'ok') === false) return out;
+  const rawItems = getOwnObjectProp(root, 'items');
+  if (!rawItems || typeof rawItems !== 'object' || Array.isArray(rawItems)) {
+    return out;
+  }
+  for (const [rawSlug, rawEntry] of Object.entries(
+    rawItems as Record<string, unknown>
+  )) {
+    if (!isValidPinnedProductSlug(rawSlug)) continue;
+    if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+      continue;
+    }
+    const entry = rawEntry as Record<string, unknown>;
+    const bestOffer = getOwnObjectProp(entry, 'best_offer');
+    const currentMin = getOwnObjectProp(entry, 'current_min_price');
+    let resolved: number | null = null;
+    if (
+      bestOffer &&
+      typeof bestOffer === 'object' &&
+      !Array.isArray(bestOffer)
+    ) {
+      const offerObj = bestOffer as Record<string, unknown>;
+      const offerPrice = getOwnObjectProp(offerObj, 'price');
+      const offerCurrency = getOwnObjectProp(offerObj, 'currency');
+      if (
+        (typeof offerCurrency !== 'string' ||
+          normalizeExtensionPriceCurrency(offerCurrency) === 'VND') &&
+        isValidPinnedVndPrice(offerPrice)
+      ) {
+        resolved = Math.round(offerPrice);
+      }
+    } else if (bestOffer === undefined && isValidPinnedVndPrice(currentMin)) {
+      resolved = Math.round(currentMin);
+    }
+    out.set(rawSlug.trim().toLowerCase(), resolved);
+  }
+  return out;
+}
+
 export function renderPinAlertButtonHtml(options: {
   pinnedAlert: PinnedPriceAlert | null;
   defaultTargetVnd: number | null;
+  entityType?: ExtensionLookupData['entityType'] | null;
+  categorySlug?: ExtensionLookupData['categorySlug'] | string | null;
   locale?: string;
 }): string {
+  if (
+    isPinExcludedEntity({
+      entityType: options.entityType ?? null,
+      categorySlug:
+        options.categorySlug ?? options.pinnedAlert?.categorySlug ?? null,
+    })
+  ) {
+    return '';
+  }
   const locale = options.locale ?? t('langCode');
   const existing = options.pinnedAlert;
   const displayTarget = existing?.targetPriceVnd ?? options.defaultTargetVnd;
@@ -1055,7 +1255,7 @@ export function renderPinnedAlertsCardHtml(
   alerts: readonly PinnedPriceAlert[],
   options: {
     apiBaseUrl: string;
-    livePriceBySlug?: ReadonlyMap<string, number>;
+    livePriceBySlug?: ReadonlyMap<string, number | null>;
     locale?: string;
   }
 ): string {
@@ -1065,16 +1265,10 @@ export function renderPinnedAlertsCardHtml(
 
   const rows = safeAlerts
     .map((alert) => {
-      const liveOverride = options.livePriceBySlug?.get(
-        alert.slug.toLowerCase()
+      const livePrice = resolvePinnedAlertLivePriceVnd(
+        alert,
+        options.livePriceBySlug
       );
-      const livePrice =
-        typeof liveOverride === 'number' &&
-        Number.isFinite(liveOverride) &&
-        Math.round(liveOverride) >= 10_000 &&
-        Math.round(liveOverride) <= MAX_VALID_EXTENSION_VND_PRICE
-          ? Math.round(liveOverride)
-          : alert.bestPriceAtPinVnd;
       const hitTarget = livePrice <= alert.targetPriceVnd;
       const productHref = resolveSafeApiRelativeUrl(
         options.apiBaseUrl,

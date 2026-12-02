@@ -12,6 +12,7 @@ import {
   formatSafeExtensionVnd,
   formatSafeNumber,
   isOrganizationEntity,
+  isPinExcludedEntity,
   normalizeAllowedApiBaseUrl,
   resolveLookupPriceCurrency,
   resolveSafeApiRelativeUrl,
@@ -31,12 +32,13 @@ import {
   type MessageKey,
 } from '../i18n.js';
 import {
+  applyLivePricesToPinnedAlerts,
   buildSvgSparkline,
   classifyLookupFailure,
   computeDefaultAlertTargetVnd,
   escapeHtml,
+  extractLivePricesFromWatchlistResponse,
   isLookupWithoutProduct,
-  isValidPinnedProductSlug,
   merchantTrustColor,
   officialBadgeHtml,
   PINNED_ALERTS_STORAGE_KEY,
@@ -50,6 +52,7 @@ import {
   renderReviewCardHtml,
   renderVariantPickerHtml,
   resolveLookupBestPriceVnd,
+  resolvePinEligibleProductSlug,
   sanitizePinnedAlerts,
   togglePinnedAlert,
   type PanelActionLink,
@@ -400,6 +403,12 @@ let pinnedAlertsMutationSeq = 0;
 let pinnedAlertsSaveInFlight = 0;
 let pinnedAlertsHydrationPromise: Promise<void> = Promise.resolve();
 let pinnedAlertsSaveChain: Promise<void> = Promise.resolve();
+let pinnedLivePriceCache = new Map<string, number | null>();
+let pinnedLiveRefreshSeq = 0;
+let lastWatchlistRefreshKey = '';
+let lastWatchlistRefreshAt = 0;
+const WATCHLIST_REFRESH_COOLDOWN_MS = 5_000;
+const WATCHLIST_BATCH_LIMIT = 20;
 let currentRenderedSignal: ExtractedPageProductSignal | null = null;
 let currentRenderedLookup: ExtensionLookupData | null = null;
 let currentRenderedSettings: ExtensionSettings = {
@@ -407,6 +416,29 @@ let currentRenderedSettings: ExtensionSettings = {
   crowdContributeOptIn: false,
   checkoutGuardEnabled: true,
 };
+
+function arePinnedAlertListsEqual(
+  a: readonly PinnedPriceAlert[],
+  b: readonly PinnedPriceAlert[]
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i]!;
+    const right = b[i]!;
+    if (
+      left.slug !== right.slug ||
+      left.productName !== right.productName ||
+      left.categorySlug !== right.categorySlug ||
+      left.targetPriceVnd !== right.targetPriceVnd ||
+      left.bestPriceAtPinVnd !== right.bestPriceAtPinVnd ||
+      left.pinnedAt !== right.pinnedAt ||
+      left.currentPriceVnd !== right.currentPriceVnd
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 function syncPinToggleButtonElement(
   btn: HTMLButtonElement,
@@ -441,11 +473,8 @@ function refreshActivePinButtonInRoot(): void {
   if (!root || typeof root.querySelectorAll !== 'function') return;
   const lookup = currentRenderedLookup;
   if (!lookup || isLookupWithoutProduct(lookup)) return;
-  const sizeUnknown = Boolean(lookup.item) && !lookup.selectedVariant;
-  const rawSlug = !sizeUnknown
-    ? cleanUrlSegment(lookup.masterProduct?.slug, 200)
-    : '';
-  if (!isValidPinnedProductSlug(rawSlug)) return;
+  const rawSlug = resolvePinEligibleProductSlug(lookup);
+  if (!rawSlug) return;
   const liveBest = resolveLookupBestPriceVnd(lookup, currentRenderedSignal);
   const defaultTargetVnd = computeDefaultAlertTargetVnd(liveBest);
   root
@@ -456,11 +485,20 @@ function refreshActivePinButtonInRoot(): void {
 }
 
 function mutatePinnedAlerts(
-  applyFn: (base: PinnedPriceAlert[]) => PinnedPriceAlert[]
+  applyFn: (base: PinnedPriceAlert[]) => PinnedPriceAlert[],
+  options: { skipStorageIfUnchanged?: boolean } = {}
 ): Promise<void> {
+  const prevAlerts = currentPinnedAlerts;
+  const optimisticNext = applyFn(prevAlerts);
+  if (
+    options.skipStorageIfUnchanged &&
+    arePinnedAlertListsEqual(prevAlerts, optimisticNext)
+  ) {
+    return pinnedAlertsSaveChain;
+  }
   pinnedAlertsMutationSeq += 1;
   pinnedAlertsSaveInFlight += 1;
-  currentPinnedAlerts = applyFn(currentPinnedAlerts);
+  currentPinnedAlerts = optimisticNext;
   renderPinnedAlertsSlot();
   refreshActivePinButtonInRoot();
 
@@ -470,6 +508,13 @@ function mutatePinnedAlerts(
         await pinnedAlertsHydrationPromise;
       }
       const nextAlerts = applyFn(lastConfirmedPinnedAlerts);
+      if (
+        options.skipStorageIfUnchanged &&
+        arePinnedAlertListsEqual(lastConfirmedPinnedAlerts, nextAlerts)
+      ) {
+        currentPinnedAlerts = lastConfirmedPinnedAlerts;
+        return;
+      }
       if (
         typeof chrome !== 'undefined' &&
         typeof chrome.storage?.local?.set === 'function'
@@ -495,23 +540,141 @@ function mutatePinnedAlerts(
   return pinnedAlertsSaveChain;
 }
 
+function syncPinnedAlertsFromCurrentLookup(): void {
+  const lookup = currentRenderedLookup;
+  if (!lookup || isLookupWithoutProduct(lookup)) return;
+  const activeSlug = resolvePinEligibleProductSlug(lookup);
+  if (!activeSlug) return;
+  const liveBest = resolveLookupBestPriceVnd(lookup, currentRenderedSignal);
+  const key = activeSlug.toLowerCase();
+  pinnedLivePriceCache.set(key, liveBest);
+  if (!pinnedAlertsHydrated || currentPinnedAlerts.length === 0) return;
+  const singleUpdate = new Map<string, number | null>([[key, liveBest]]);
+  void mutatePinnedAlerts(
+    (base) => applyLivePricesToPinnedAlerts(base, singleUpdate).alerts,
+    { skipStorageIfUnchanged: true }
+  );
+}
+
+async function refreshPinnedAlertsLivePrices(
+  options: { force?: boolean } = {}
+): Promise<void> {
+  if (
+    typeof fetch !== 'function' ||
+    !pinnedAlertsHydrated ||
+    currentPinnedAlerts.length === 0
+  ) {
+    return;
+  }
+  const activeSlugLower =
+    currentRenderedLookup && !isLookupWithoutProduct(currentRenderedLookup)
+      ? resolvePinEligibleProductSlug(currentRenderedLookup).toLowerCase()
+      : '';
+  const hasFreshActiveLookup =
+    activeSlugLower !== '' && pinnedLivePriceCache.has(activeSlugLower);
+  const candidateSlugs: string[] = [];
+  const seenLower = new Set<string>();
+  for (const alert of currentPinnedAlerts) {
+    if (
+      isPinExcludedEntity({ categorySlug: alert.categorySlug }) ||
+      alert.categorySlug === 'bank-savings'
+    ) {
+      continue;
+    }
+    const lower = alert.slug.toLowerCase();
+    if (seenLower.has(lower)) continue;
+    if (hasFreshActiveLookup && lower === activeSlugLower) continue;
+    seenLower.add(lower);
+    candidateSlugs.push(alert.slug);
+  }
+  if (candidateSlugs.length === 0) return;
+
+  const apiBaseAtStart = currentRenderedSettings.apiBaseUrl;
+  const refreshKey = `${apiBaseAtStart}|${candidateSlugs
+    .map((s) => s.toLowerCase())
+    .sort()
+    .join(',')}`;
+  const now = Date.now();
+  if (
+    !options.force &&
+    refreshKey === lastWatchlistRefreshKey &&
+    now - lastWatchlistRefreshAt < WATCHLIST_REFRESH_COOLDOWN_MS
+  ) {
+    return;
+  }
+  lastWatchlistRefreshKey = refreshKey;
+  lastWatchlistRefreshAt = now;
+  const refreshSeq = ++pinnedLiveRefreshSeq;
+
+  const chunks: string[][] = [];
+  for (let i = 0; i < candidateSlugs.length; i += WATCHLIST_BATCH_LIMIT) {
+    chunks.push(candidateSlugs.slice(i, i + WATCHLIST_BATCH_LIMIT));
+  }
+
+  try {
+    const signal =
+      typeof AbortSignal !== 'undefined' &&
+      typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(8_000)
+        : undefined;
+    const batchUpdates = new Map<string, number | null>();
+    await Promise.all(
+      chunks.map(async (chunk) => {
+        const query = chunk
+          .map((s) => encodeSurrogateSafeUriComponent(s, 200))
+          .join(',');
+        const res = await fetch(
+          `${apiBaseAtStart}/api/v1/rate/watchlist?slugs=${query}`,
+          signal ? { signal } : undefined
+        );
+        if (!res.ok) return;
+        const json: unknown = await res.json();
+        const extracted = extractLivePricesFromWatchlistResponse(json);
+        for (const [slugLower, price] of extracted) {
+          batchUpdates.set(slugLower, price);
+        }
+      })
+    );
+    if (
+      refreshSeq !== pinnedLiveRefreshSeq ||
+      currentRenderedSettings.apiBaseUrl !== apiBaseAtStart ||
+      batchUpdates.size === 0
+    ) {
+      return;
+    }
+    const latestActiveLower =
+      currentRenderedLookup && !isLookupWithoutProduct(currentRenderedLookup)
+        ? resolvePinEligibleProductSlug(currentRenderedLookup).toLowerCase()
+        : '';
+    if (latestActiveLower) {
+      batchUpdates.delete(latestActiveLower);
+    }
+    if (batchUpdates.size === 0) return;
+    for (const [slugLower, price] of batchUpdates) {
+      pinnedLivePriceCache.set(slugLower, price);
+    }
+    renderPinnedAlertsSlot();
+    await mutatePinnedAlerts(
+      (base) => applyLivePricesToPinnedAlerts(base, batchUpdates).alerts,
+      { skipStorageIfUnchanged: true }
+    );
+  } catch {
+    // Non-blocking pinned alert live price refresh
+  }
+}
+
 function renderPinnedAlertsSlot(): void {
   const slot = document.getElementById('pinned-alerts-slot');
   if (!slot) return;
 
-  const livePriceBySlug = new Map<string, number>();
+  const livePriceBySlug = new Map<string, number | null>(pinnedLivePriceCache);
   if (currentRenderedLookup && !isLookupWithoutProduct(currentRenderedLookup)) {
-    const sizeUnknown =
-      Boolean(currentRenderedLookup.item) &&
-      !currentRenderedLookup.selectedVariant;
-    const activeSlug = !sizeUnknown
-      ? cleanUrlSegment(currentRenderedLookup.masterProduct?.slug, 200)
-      : '';
-    const liveBest = resolveLookupBestPriceVnd(
-      currentRenderedLookup,
-      currentRenderedSignal
-    );
-    if (isValidPinnedProductSlug(activeSlug) && liveBest !== null) {
+    const activeSlug = resolvePinEligibleProductSlug(currentRenderedLookup);
+    if (activeSlug) {
+      const liveBest = resolveLookupBestPriceVnd(
+        currentRenderedLookup,
+        currentRenderedSignal
+      );
       livePriceBySlug.set(activeSlug.toLowerCase(), liveBest);
     }
   }
@@ -542,12 +705,15 @@ function renderPanelContent(
   signal: ExtractedPageProductSignal | null,
   lookup: ExtensionLookupData | null,
   settings: ExtensionSettings,
-  onSelectVariant: (variantLabel: string) => void
+  onSelectVariant: (variantLabel: string) => void,
+  options: { forceRefreshPinned?: boolean } = {}
 ): void {
   currentRenderedSignal = signal;
   currentRenderedLookup = lookup;
   currentRenderedSettings = settings;
+  syncPinnedAlertsFromCurrentLookup();
   renderPinnedAlertsSlot();
+  void refreshPinnedAlertsLivePrices({ force: options.forceRefreshPinned });
 
   if (!signal) {
     root.innerHTML = `
@@ -869,10 +1035,13 @@ function renderPanelContent(
         { href: watchlistUrl, icon: '🔔', label: t('linkWatch') },
       ];
 
-  const pinSlug =
-    !isOrganization && !sizeUnknown && isValidPinnedProductSlug(master?.slug)
-      ? cleanUrlSegment(master?.slug, 200)
-      : '';
+  const pinSlug = resolvePinEligibleProductSlug({
+    entityType: lookup.entityType,
+    categorySlug,
+    item: lookup.item,
+    selectedVariant: lookup.selectedVariant,
+    masterProduct: master,
+  });
   const liveBestPrice = resolveLookupBestPriceVnd(lookup, signal);
   const defaultTargetVnd = computeDefaultAlertTargetVnd(liveBestPrice);
   const existingPin = pinSlug
@@ -884,6 +1053,8 @@ function renderPanelContent(
     ? renderPinAlertButtonHtml({
         pinnedAlert: existingPin,
         defaultTargetVnd,
+        entityType: lookup.entityType,
+        categorySlug,
         locale: uiLocale,
       })
     : '';
@@ -973,6 +1144,7 @@ function renderPanelContent(
             categorySlug,
             targetPriceVnd: targetVnd,
             bestPriceAtPinVnd: latestBest,
+            currentPriceVnd: latestBest,
             pinnedAt: new Date().toISOString(),
           };
           void mutatePinnedAlerts(
@@ -1045,7 +1217,8 @@ const STALE_FULL_LOOKUP_RETRIES = 1;
 
 async function loadSidePanel(
   selectedVariant?: string,
-  staleRetriesLeft = STALE_FULL_LOOKUP_RETRIES
+  staleRetriesLeft = STALE_FULL_LOOKUP_RETRIES,
+  options: { forceRefreshPinned?: boolean } = {}
 ): Promise<void> {
   const root = document.getElementById('panel-root');
   const chkOptIn = document.getElementById(
@@ -1079,7 +1252,7 @@ async function loadSidePanel(
     if (generation !== panelLoadGeneration) return;
     if (res?.stale) {
       if (staleRetriesLeft > 0) {
-        void loadSidePanel(undefined, staleRetriesLeft - 1);
+        void loadSidePanel(undefined, staleRetriesLeft - 1, options);
       }
       return;
     }
@@ -1166,7 +1339,8 @@ async function loadSidePanel(
       settings,
       (variantLabel) => {
         void loadSidePanel(variantLabel);
-      }
+      },
+      options
     );
   } catch {
     if (generation !== panelLoadGeneration) return;
@@ -1289,6 +1463,10 @@ document.addEventListener('DOMContentLoaded', () => {
   pinnedAlertsMutationSeq = 0;
   pinnedAlertsSaveInFlight = 0;
   pinnedAlertsHydrationPromise = Promise.resolve();
+  pinnedLivePriceCache = new Map();
+  pinnedLiveRefreshSeq = 0;
+  lastWatchlistRefreshKey = '';
+  lastWatchlistRefreshAt = 0;
 
   consentHydrated = !hasLocalStorageGet;
   apiBaseHydrated = !hasLocalStorageGet;
@@ -1326,7 +1504,9 @@ document.addEventListener('DOMContentLoaded', () => {
   renderPinnedAlertsSlot();
 
   btnRefresh?.addEventListener('click', () => {
-    void loadSidePanel();
+    void loadSidePanel(undefined, STALE_FULL_LOOKUP_RETRIES, {
+      forceRefreshPinned: true,
+    });
   });
 
   formQuickInspect?.addEventListener('submit', (e) => {
@@ -1339,6 +1519,29 @@ document.addEventListener('DOMContentLoaded', () => {
   const finishStorageHydration = (
     stored: Record<string, unknown> | undefined
   ) => {
+    if (!apiBaseHydrated) {
+      apiBaseHydrated = true;
+      if (
+        apiBaseMutationSeq === 0 &&
+        apiBaseSaveInFlight === 0 &&
+        stored &&
+        typeof stored.apiBaseUrl === 'string' &&
+        stored.apiBaseUrl.trim()
+      ) {
+        const normalized = normalizeAllowedApiBaseUrl(stored.apiBaseUrl);
+        lastConfirmedApiBaseUrl = normalized;
+        if (!currentRenderedLookup) {
+          currentRenderedSettings = {
+            ...currentRenderedSettings,
+            apiBaseUrl: normalized,
+          };
+        }
+        if (inpApiBase && !inpApiBase.value.trim()) {
+          inpApiBase.value = normalized;
+        }
+      }
+    }
+
     if (!pinnedAlertsHydrated) {
       pinnedAlertsHydrated = true;
       lastConfirmedPinnedAlerts = sanitizePinnedAlerts(
@@ -1346,8 +1549,10 @@ document.addEventListener('DOMContentLoaded', () => {
       );
       if (pinnedAlertsMutationSeq === 0 && pinnedAlertsSaveInFlight === 0) {
         currentPinnedAlerts = lastConfirmedPinnedAlerts;
+        syncPinnedAlertsFromCurrentLookup();
         renderPinnedAlertsSlot();
         refreshActivePinButtonInRoot();
+        void refreshPinnedAlertsLivePrices();
       }
     }
 
@@ -1378,23 +1583,6 @@ document.addEventListener('DOMContentLoaded', () => {
       consentHydrated = true;
       if (optInSaveInFlight === 0 && chkOptIn) {
         chkOptIn.checked = lastConfirmedOptIn;
-      }
-    }
-
-    if (!apiBaseHydrated) {
-      apiBaseHydrated = true;
-      if (
-        apiBaseMutationSeq === 0 &&
-        apiBaseSaveInFlight === 0 &&
-        stored &&
-        typeof stored.apiBaseUrl === 'string' &&
-        stored.apiBaseUrl.trim()
-      ) {
-        const normalized = normalizeAllowedApiBaseUrl(stored.apiBaseUrl);
-        lastConfirmedApiBaseUrl = normalized;
-        if (inpApiBase && !inpApiBase.value.trim()) {
-          inpApiBase.value = normalized;
-        }
       }
     }
   };
@@ -1437,7 +1625,14 @@ document.addEventListener('DOMContentLoaded', () => {
         ...currentRenderedSettings,
         apiBaseUrl: nextApiBase,
       };
+      pinnedLivePriceCache.clear();
+      pinnedLiveRefreshSeq += 1;
+      lastWatchlistRefreshKey = '';
+      lastWatchlistRefreshAt = 0;
       renderPinnedAlertsSlot();
+      if (pinnedAlertsHydrated && currentPinnedAlerts.length > 0) {
+        void refreshPinnedAlertsLivePrices({ force: true });
+      }
       if (apiBaseSaveInFlight === 0) {
         apiBaseMutationSeq += 1;
         if (inpApiBase) {
@@ -1459,6 +1654,7 @@ document.addEventListener('DOMContentLoaded', () => {
         currentPinnedAlerts = incomingPins;
         renderPinnedAlertsSlot();
         refreshActivePinButtonInRoot();
+        void refreshPinnedAlertsLivePrices();
       }
     }
 
@@ -1655,7 +1851,13 @@ document.addEventListener('DOMContentLoaded', () => {
           succeeded ||
           lastConfirmedApiBaseUrl !== lastLoadedPanelApiBaseUrl
         ) {
-          void loadSidePanel();
+          pinnedLivePriceCache.clear();
+          pinnedLiveRefreshSeq += 1;
+          lastWatchlistRefreshKey = '';
+          lastWatchlistRefreshAt = 0;
+          void loadSidePanel(undefined, STALE_FULL_LOOKUP_RETRIES, {
+            forceRefreshPinned: true,
+          });
         }
       }
     }
