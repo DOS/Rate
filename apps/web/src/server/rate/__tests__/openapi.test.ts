@@ -480,6 +480,12 @@ async function main() {
     'deals',
     'combo',
   ]);
+  const ogItemsParam = ogGet.parameters?.find((p) => p.name === 'items');
+  assert.doesNotMatch(
+    ogItemsParam?.description ?? '',
+    /@variant_key|@/,
+    '/og items description must not claim @variant_key pin support'
+  );
   const og200 = ogGet.responses['200'];
   assert.equal(
     og200?.content?.['image/png']?.schema?.format,
@@ -640,7 +646,16 @@ async function main() {
     /`smartphones`, `tablets`, `laptops`, `smartwatches`, `earbuds`, or `all`/
   );
   assert.match(dealsCatParam?.description ?? '', /\b19\b/);
-  assert.ok(dealsGet.responses['200']?.content?.['application/json']?.schema);
+  const deals200DataProps = (
+    dealsGet.responses['200']?.content?.['application/json']?.schema as {
+      properties?: { data?: OpenApiPropertyDoc };
+    }
+  )?.properties?.data?.properties;
+  assert.ok(deals200DataProps, '/deals 200 data properties must exist');
+  assert.deepEqual(deals200DataProps.categoryFilter?.enum, [
+    ...ALL_CANONICAL_CATEGORY_SLUGS,
+    'all',
+  ]);
   assert.ok(dealsGet.responses['500']);
 
   // 6. /api/v1/rate/extension/lookup & /api/v1/rate/inspect currency/category

@@ -833,7 +833,7 @@ function buildBaseRateOpenApiSpec(
               in: 'query',
               required: false,
               description:
-                'Comma-separated list of 2 to 5 unique valid product or Item slugs (supports `@variant_key` pins; required when `type=combo` and rejected on other types).',
+                'Comma-separated list of 2 to 5 unique valid product or Item slugs (required when `type=combo` and rejected on other types).',
               schema: { type: 'string' },
             },
             {
@@ -3357,7 +3357,7 @@ function buildBaseRateOpenApiSpec(
                       generatedAt: { type: 'string', format: 'date-time' },
                       categoryFilter: {
                         type: 'string',
-                        enum: [...DEAL_CATEGORY_SLUGS, 'all'],
+                        enum: [...categorySlugs, 'all'],
                       },
                       platformFilter: { type: 'string' },
                       totalClustersAnalyzed: { type: 'integer' },
