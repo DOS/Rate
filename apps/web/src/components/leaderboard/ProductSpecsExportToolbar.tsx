@@ -447,7 +447,7 @@ export default function ProductSpecsExportToolbar({
   };
 
   return (
-    <div className="d-flex align-items-center flex-wrap gap-2">
+    <div className="flex flex-wrap items-center gap-[8px]">
       <ExportMenu label={t('exportMenu')}>
         {(close) => (
           <>
