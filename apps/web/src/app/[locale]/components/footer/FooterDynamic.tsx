@@ -26,15 +26,6 @@ export interface FooterSection {
   links?: readonly FooterSectionLink[];
 }
 
-const FOOTER_HEADING_CLASS =
-  'mt-[0px]! mb-[14px]! text-[13px]! leading-[1.4]! font-semibold! tracking-[0.04em]! text-fg-primary! uppercase';
-
-const FOOTER_MENU_LINK_CLASS =
-  'inline-flex min-h-[44px] items-center py-[4px] text-[14px] font-normal text-fg-secondary no-underline transition-colors hover:text-fg-primary focus-visible:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:min-h-0 lg:py-[2px]';
-
-const FOOTER_SOCIAL_LINK_CLASS =
-  'social-link inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface text-[14px] text-fg-primary no-underline transition-colors hover:border-fg-primary hover:bg-fg-primary hover:text-canvas focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:min-h-[40px] lg:min-w-[40px]';
-
 export default async function FooterDynamic({
   sections,
   links: _links,
@@ -186,22 +177,9 @@ export default async function FooterDynamic({
   };
 
   const menuColumns = [
-    {
-      key: 'col1',
-      section: col1,
-      colClass:
-        'col-span-1 md:col-span-4 md:col-start-9 lg:col-span-3 lg:col-start-auto xl:col-span-2',
-    },
-    {
-      key: 'col2',
-      section: col2,
-      colClass: 'col-span-1 md:col-span-4 lg:col-span-3 xl:col-span-2',
-    },
-    {
-      key: 'col3',
-      section: col3,
-      colClass: 'col-span-1 md:col-span-4 lg:col-span-3 xl:col-span-2',
-    },
+    { key: 'col1', section: col1, colClass: 'ft-col1' },
+    { key: 'col2', section: col2, colClass: 'ft-col' },
+    { key: 'col3', section: col3, colClass: 'ft-col' },
   ] as const;
 
   const trustSignals = [
@@ -220,13 +198,13 @@ export default async function FooterDynamic({
   ] as const;
 
   return (
-    <footer className="skin-dark-footer relative z-[1] border-t-[1px] border-solid border-border-subtle bg-elevated py-[56px] text-[14px] lg:py-[72px] dark:bg-canvas">
-      <div className="w-full px-[12px] sm:px-[16px]">
-        <div className="grid grid-cols-2 gap-x-[24px] gap-y-[32px] md:grid-cols-12">
+    <footer className="skin-dark-footer ft">
+      <div className="ft-wrap-fluid">
+        <div className="ft-grid">
           {/* Logo + Copy + Social */}
-          <div className="col-span-2 md:col-span-5 lg:col-span-12 xl:col-span-4 xl:pr-[24px]">
+          <div className="ft-brand">
             <div className="footer-widget">
-              <div className="mb-[20px] w-full">
+              <div className="ft-logo">
                 {logoUrl ? (
                   <Image
                     src={logoUrl}
@@ -234,29 +212,27 @@ export default async function FooterDynamic({
                     height={0}
                     sizes="100vw"
                     style={{ width: '160px', height: 'auto' }}
-                    className="h-auto max-w-[160px]"
+                    className="ft-logo-img"
                     alt="Rate.vn Logo"
                   />
                 ) : (
                   <RateWordmark tone="ink" size={30} />
                 )}
               </div>
-              <p className="mb-[0px]! text-[14px]! leading-[1.6]! text-fg-secondary!">
-                {copy}
-              </p>
-              <div className="mt-[16px] w-full">
-                <ul className="m-[0px]! flex list-none flex-wrap items-center gap-[10px] p-[0px]">
+              <p className="ft-copy">{copy}</p>
+              <div className="ft-soc-wrap">
+                <ul className="ft-soc-list">
                   {socialLinks && socialLinks.length > 0 ? (
                     socialLinks
                       .filter((s) => s?.href && s?.label)
                       .map((s, i) => (
-                        <li key={String(s.id) + i} className="inline-block">
+                        <li key={String(s.id) + i}>
                           <a
                             href={s.href!}
                             target={s.newTab ? '_blank' : undefined}
                             rel="noopener noreferrer"
                             data-slot="link"
-                            className={FOOTER_SOCIAL_LINK_CLASS}
+                            className="social-link ft-soc"
                             aria-label={s.label!}
                           >
                             {getSocialIcon(s.href) ||
@@ -267,33 +243,33 @@ export default async function FooterDynamic({
                       ))
                   ) : (
                     <>
-                      <li className="inline-block">
+                      <li>
                         <a
                           href="https://github.com/DOS/Rate"
                           target="_blank"
                           rel="noopener noreferrer"
                           data-slot="link"
-                          className={FOOTER_SOCIAL_LINK_CLASS}
+                          className="social-link ft-soc"
                           aria-label={tFooter('links.github')}
                         >
                           <FaGithub aria-hidden="true" />
                         </a>
                       </li>
-                      <li className="inline-block">
+                      <li>
                         <IntentLink
                           href="/developers"
                           data-slot="link"
-                          className={FOOTER_SOCIAL_LINK_CLASS}
+                          className="social-link ft-soc"
                           aria-label={tFooter('links.developers')}
                         >
                           <BsCodeSlash aria-hidden="true" />
                         </IntentLink>
                       </li>
-                      <li className="inline-block">
+                      <li>
                         <IntentLink
                           href="/merchants"
                           data-slot="link"
-                          className={FOOTER_SOCIAL_LINK_CLASS}
+                          className="social-link ft-soc"
                           aria-label={tFooter('links.merchants')}
                         >
                           <BsShop aria-hidden="true" />
@@ -311,16 +287,13 @@ export default async function FooterDynamic({
             <div key={key} className={colClass}>
               <div className="footer-widget">
                 {section?.title ? (
-                  <h2 className={FOOTER_HEADING_CLASS}>{section.title}</h2>
+                  <h2 className="ft-hd">{section.title}</h2>
                 ) : null}
-                <ul className="footer-menu m-[0px]! list-none p-[0px]">
+                <ul className="footer-menu ft-menu">
                   {(section?.links || [])
                     .filter((l) => l?.href && l?.label)
                     .map((item, index) => (
-                      <li
-                        key={String(item.id ?? index)}
-                        className="m-[0px] block"
-                      >
+                      <li key={String(item.id ?? index)}>
                         {item.href!.startsWith('http') ||
                         item.href!.startsWith('/api/') ? (
                           <a
@@ -328,7 +301,7 @@ export default async function FooterDynamic({
                             target={item.newTab ? '_blank' : undefined}
                             rel="noopener noreferrer"
                             data-slot="link"
-                            className={FOOTER_MENU_LINK_CLASS}
+                            className="ft-lnk"
                           >
                             {item.label}
                           </a>
@@ -336,7 +309,7 @@ export default async function FooterDynamic({
                           <IntentLink
                             href={item.href!}
                             data-slot="link"
-                            className={FOOTER_MENU_LINK_CLASS}
+                            className="ft-lnk"
                           >
                             {item.label}
                           </IntentLink>
@@ -349,22 +322,18 @@ export default async function FooterDynamic({
           ))}
 
           {/* Trust signals */}
-          <div className="col-span-1 md:col-span-4 lg:col-span-3 xl:col-span-2">
+          <div className="ft-col">
             <div className="footer-widget">
-              <h2 className={FOOTER_HEADING_CLASS}>{tFooter('trustTitle')}</h2>
-              <div className="flex w-full flex-col gap-[16px]">
+              <h2 className="ft-hd">{tFooter('trustTitle')}</h2>
+              <div className="ft-trust">
                 {trustSignals.map(({ key, Icon, title, subtitle }) => (
-                  <div key={key} className="flex w-full items-start gap-[10px]">
-                    <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[var(--rate-radius-btn)] bg-brand-bg text-[14px] text-ink-primary">
+                  <div key={key} className="ft-trust-item">
+                    <div className="ft-trust-icon">
                       <Icon aria-hidden="true" />
                     </div>
-                    <div className="min-w-0 flex-1">
-                      <h3 className="mt-[0px]! mb-[2px]! text-[14px]! leading-[1.4]! font-medium! text-fg-primary!">
-                        {title}
-                      </h3>
-                      <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
-                        {subtitle}
-                      </p>
+                    <div className="ft-trust-body">
+                      <h3 className="ft-trust-title">{title}</h3>
+                      <p className="ft-trust-sub">{subtitle}</p>
                     </div>
                   </div>
                 ))}

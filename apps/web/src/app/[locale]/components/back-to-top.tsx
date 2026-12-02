@@ -49,13 +49,13 @@ export default function BackToTop() {
       size="icon"
       onClick={scrollToTop}
       className={cn(
-        'fixed right-[10px] bottom-[10px] z-[999999] h-[44px] w-[44px]',
+        'ft-top',
         scroll ? 'flex' : deep ? 'flex visually-hidden-focusable' : 'hidden'
       )}
       title={t('backToTop')}
       aria-label={t('backToTop')}
     >
-      <FiArrowUp className="text-[16px]" aria-hidden="true" />
+      <FiArrowUp className="ft-top-icon" aria-hidden="true" />
     </Button>
   );
 }

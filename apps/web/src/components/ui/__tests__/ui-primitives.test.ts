@@ -686,7 +686,47 @@ function main() {
     );
   }
 
-  // 11. FooterDynamic, FooterTop, and BackToTop (DOS/Rate#2221): Tailwind v4 + --rate-* tokens, >= 44px mobile touch targets, zero Bootstrap.
+  // 11. FooterDynamic, FooterTop, and BackToTop (DOS/Rate#2221): compact @layer components + --rate-* tokens, >= 44px mobile touch targets, zero Bootstrap.
+  for (const expectedCssToken of [
+    '.ft {',
+    '.ft-wrap-fluid',
+    '.ft-wrap',
+    '.ft-grid',
+    '.ft-hd',
+    '.ft-menu',
+    '.ft-lnk',
+    '.ft-soc',
+    '.ft-cta',
+    '.ft-cta-btn',
+    '.ft-cta-lnk',
+    '.ft-top',
+    'min-height: 44px',
+    'min-width: 44px',
+    'height: 44px !important',
+    'width: 44px !important',
+    'var(--rate-bg-elevated)',
+    'var(--rate-bg-canvas)',
+    'var(--rate-bg-surface)',
+    'var(--rate-fg-primary)',
+    'var(--rate-fg-secondary)',
+    'var(--rate-focus-ring)',
+    'letter-spacing: 0.04em !important',
+    'margin: 0 !important',
+    "[data-bs-theme='dark'] .ft",
+  ]) {
+    assert.ok(
+      tailwindCss.includes(expectedCssToken),
+      `tailwind.css must define ${expectedCssToken}`
+    );
+  }
+  assert.equal(
+    /#[0-9a-f]{3,8}/i.test(
+      tailwindCss.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+    ),
+    false,
+    'tailwind.css must use --rate-* tokens instead of hardcoded hex colors'
+  );
+
   const backToTopHtml = renderToStaticMarkup(
     React.createElement(
       NextIntlClientProvider as React.ComponentType<
@@ -707,8 +747,7 @@ function main() {
   assert.match(backToTopHtml, /data-slot="button"/);
   assert.match(backToTopHtml, /aria-label="Back to top"/);
   assert.match(backToTopHtml, /title="Back to top"/);
-  assert.match(backToTopHtml, /\bh-\[44px\]/);
-  assert.match(backToTopHtml, /\bw-\[44px\]/);
+  assert.match(backToTopHtml, /\bft-top\b/);
   assert.match(backToTopHtml, /\bhidden\b/);
   assert.doesNotMatch(
     backToTopHtml,
@@ -730,15 +769,11 @@ function main() {
     'social-link',
     'data-slot="link"',
     'tone="ink"',
-    'bg-elevated',
-    'dark:bg-canvas',
-    'text-fg-primary!',
-    'text-fg-secondary!',
-    'tracking-[0.04em]!',
-    'm-[0px]!',
-    'min-h-[44px]',
-    'min-w-[44px]',
-    'focus-visible:outline-focus-ring',
+    'className="skin-dark-footer ft"',
+    'className="ft-hd"',
+    'className="footer-menu ft-menu"',
+    'className="ft-lnk"',
+    'className="social-link ft-soc"',
     'aria-label=',
   ]) {
     assert.ok(
@@ -758,14 +793,9 @@ function main() {
     'id="rate-footer-cta-title"',
     '<Button',
     'data-slot="link"',
-    'bg-elevated',
-    'dark:bg-surface',
-    'text-fg-primary!',
-    'text-fg-secondary!',
-    'text-fg-paragraph',
-    'hover:text-ink-primary',
-    'min-h-[44px]',
-    'focus-visible:outline-focus-ring',
+    'className="rate-footer-cta ft-cta"',
+    'className="ft-cta-btn"',
+    'className="ft-cta-lnk"',
   ]) {
     assert.ok(
       footerTopSrc.includes(expectedToken),
@@ -785,7 +815,8 @@ function main() {
     'visually-hidden-focusable',
     "aria-label={t('backToTop')}",
     "title={t('backToTop')}",
-    'h-[44px] w-[44px]',
+    "'ft-top'",
+    'className="ft-top-icon"',
   ]) {
     assert.ok(
       backToTopSrc.includes(expectedToken),
