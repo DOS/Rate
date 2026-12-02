@@ -479,7 +479,7 @@ async function testExtensionLookup() {
   assert.equal(lookup.matchStatus, 'ambiguous_variant');
   assert.equal(lookup.selectedVariant, null);
   // An ambiguous size gets no market verdict.
-  assert.equal(lookup.priceAssessment.verdict, 'insufficient_data');
+  assert.equal(lookup.priceAssessment?.verdict, 'insufficient_data');
 
   // A single-variant Item: its one size is the size.
   variantSet = 'one';

@@ -183,7 +183,7 @@ export interface ExtensionLookupData {
   isAccessoryOrPart: boolean;
   accessoryReason: string | null;
   variantCandidates: ExtensionVariantCandidate[];
-  priceAssessment: ExtensionPriceAssessment;
+  priceAssessment: ExtensionPriceAssessment | null;
   masterProduct: {
     id: string;
     slug: string;

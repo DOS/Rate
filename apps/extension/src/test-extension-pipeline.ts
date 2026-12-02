@@ -16073,10 +16073,12 @@ async function runTests() {
       merchantUrls2092.length = 0;
       radarSlot2092.innerHTML = '';
       merchantSlot2092.innerHTML = '';
+      assert.deepEqual(verdictTexts(null), { label: '', explanation: '' });
       activeLookup2092 = {
         ...activeLookup2092,
         categorySlug: 'real-estate-developers',
         entityType: 'organization',
+        priceAssessment: null,
         masterProduct: {
           ...activeLookup2092.masterProduct!,
           slug: 'vinhomes',

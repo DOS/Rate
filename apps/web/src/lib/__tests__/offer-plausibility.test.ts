@@ -767,7 +767,7 @@ async function main() {
     });
     assert.equal(inStockBaitLookup.matchedOffer?.id, 'bait-1000');
     assert.equal(inStockBaitLookup.matchedOffer?.implausiblyLow, true);
-    assert.equal(inStockBaitLookup.priceAssessment.implausiblyLow, true);
+    assert.equal(inStockBaitLookup.priceAssessment?.implausiblyLow, true);
 
     const inStockRealLookup = await lookupExtensionProduct({
       platform: 'shopee',
@@ -787,10 +787,10 @@ async function main() {
     });
     assert.equal(soldOutBaitLookup.matchedOffer?.id, 'bait-1000');
     assert.equal(soldOutBaitLookup.matchedOffer?.implausiblyLow, true);
-    assert.equal(soldOutBaitLookup.priceAssessment.implausiblyLow, true);
-    assert.equal(soldOutBaitLookup.priceAssessment.marketMedianPrice, null);
+    assert.equal(soldOutBaitLookup.priceAssessment?.implausiblyLow, true);
+    assert.equal(soldOutBaitLookup.priceAssessment?.marketMedianPrice, null);
     assert.equal(
-      soldOutBaitLookup.priceAssessment.messageParams?.marketMedianPrice,
+      soldOutBaitLookup.priceAssessment?.messageParams?.marketMedianPrice,
       3_086_000
     );
   } finally {

@@ -2721,7 +2721,7 @@ async function testControlCharsUnavailableVerdictsAndItemRouting() {
       title: 'Apple iPhone 16 128GB',
       mode: 'pill',
     });
-    assert.equal(offLookup.priceAssessment.verdict, 'fair_market_price');
+    assert.equal(offLookup.priceAssessment?.verdict, 'fair_market_price');
     assert.equal(offLookup.topRivalName, V_S25_256.name);
     assert.equal(
       offLookup.versusUrl,
