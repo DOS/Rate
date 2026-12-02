@@ -142,6 +142,7 @@ import {
 } from '@/lib/locale-format';
 import { formatStarsText } from '@/lib/rating-display';
 import StarRating from '@/components/elementary/StarRating';
+import styles from './home.module.css';
 
 // Cached after the first request, refreshed every 5 minutes or when the
 // worker revalidates its cache tags (DOS/Rate#491).
@@ -595,13 +596,15 @@ export function HomeDealRadarBlock({
 
   return (
     <div
-      className="rate-card rate-home-radar mt-4"
+      className="rate-card rate-home-radar mt-[24px]"
       data-testid="homepage-deal-radar"
     >
       <div className="rate-section-head">
         <div>
-          <span className="rate-eyebrow mb-2">{tHome('radarHomeBadge')}</span>
-          <h3 className="rate-home-radar-title">
+          <span className="rate-eyebrow mb-[8px]">
+            {tHome('radarHomeBadge')}
+          </span>
+          <h3 className="rate-home-radar-title mt-[0px]! mb-[0px]! text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
             {tHome('radarHomeAnalyzed', {
               offers: sanitizeNonNegativeInt(dealRadar.totalOffersAnalyzed),
               merchants: sanitizeNonNegativeInt(
@@ -612,11 +615,11 @@ export function HomeDealRadarBlock({
           </h3>
         </div>
         <div className="rate-section-links">
-          <Link href="/inspect">
+          <Link href="/inspect" data-slot="link">
             <BsShieldCheck aria-hidden="true" />
             {tHome('radarHomeInspectBtn')}
           </Link>
-          <Link href="/deals">
+          <Link href="/deals" data-slot="link">
             {tHome('radarHomeDealHubBtn')}
             <BsArrowRight aria-hidden="true" />
           </Link>
@@ -624,16 +627,16 @@ export function HomeDealRadarBlock({
       </div>
 
       {(genuineDeals.length > 0 || fakeSaleTraps.length > 0) && (
-        <div className="row g-4">
+        <div className="grid grid-cols-1 gap-[24px] lg:grid-cols-2">
           {genuineDeals.length > 0 && (
-            <div className="col-lg-6">
-              <h4 className="rate-radar-list-title is-good">
+            <div>
+              <h4 className="rate-radar-list-title is-good mt-[0px]! mb-[12px]! text-[15px]! leading-[1.4]! font-bold!">
                 <BsGraphDownArrow aria-hidden="true" />
                 {tHome('radarGenuineTitle', {
                   count: genuineDeals.length,
                 })}
               </h4>
-              <ul className="rate-radar-list">
+              <ul className="rate-radar-list m-[0px]! list-none! p-[0px]!">
                 {genuineDeals.slice(0, 3).map((g) => {
                   const gCurrency = g.currency;
                   const gHref = resolveRadarProductHref(g);
@@ -657,10 +660,14 @@ export function HomeDealRadarBlock({
                   return (
                     <li key={g.id}>
                       <div className="rate-radar-item-main">
-                        <Link href={gHref} className="text-truncate">
+                        <Link
+                          href={gHref}
+                          data-slot="link"
+                          className="truncate focus-visible:outline-offset-[-2px]!"
+                        >
                           {localizedDealProductName(g, locale)}
                         </Link>
-                        <span className="rate-radar-item-meta text-truncate">
+                        <span className="rate-radar-item-meta truncate">
                           <span className="rate-radar-platform">
                             {g.platform}
                           </span>
@@ -712,14 +719,14 @@ export function HomeDealRadarBlock({
           )}
 
           {fakeSaleTraps.length > 0 && (
-            <div className="col-lg-6">
-              <h4 className="rate-radar-list-title is-bad">
+            <div>
+              <h4 className="rate-radar-list-title is-bad mt-[0px]! mb-[12px]! text-[15px]! leading-[1.4]! font-bold!">
                 <BsExclamationTriangle aria-hidden="true" />
                 {tHome('radarFakeTitle', {
                   count: fakeSaleTraps.length,
                 })}
               </h4>
-              <ul className="rate-radar-list">
+              <ul className="rate-radar-list m-[0px]! list-none! p-[0px]!">
                 {fakeSaleTraps.slice(0, 3).map((t) => {
                   const tCurrency = t.currency;
                   const tHref = resolveRadarProductHref(t);
@@ -742,10 +749,14 @@ export function HomeDealRadarBlock({
                   return (
                     <li key={t.id}>
                       <div className="rate-radar-item-main">
-                        <Link href={tHref} className="text-truncate">
+                        <Link
+                          href={tHref}
+                          data-slot="link"
+                          className="truncate focus-visible:outline-offset-[-2px]!"
+                        >
                           {localizedDealProductName(t, locale)}
                         </Link>
-                        <span className="rate-radar-item-meta text-truncate">
+                        <span className="rate-radar-item-meta truncate">
                           <span className="rate-radar-platform">
                             {t.platform}
                           </span>
@@ -802,29 +813,30 @@ export function HomeDealRadarBlock({
           className="rate-radar-spread"
         >
           <div className="rate-radar-spread-head">
-            <h4 className="rate-radar-list-title">
+            <h4 className="rate-radar-list-title mt-[0px]! mb-[12px]! text-[15px]! leading-[1.4]! font-bold!">
               <BsArrowLeftRight aria-hidden="true" />
               {tHome('spreadLeadersTitle')}
             </h4>
-            <Link href="/deals">
+            <Link href="/deals" data-slot="link">
               {tHome('viewAllSpreadBtn', {
                 count: priceSpreadLeaders.length,
               })}
               <BsArrowRight aria-hidden="true" />
             </Link>
           </div>
-          <div className="row g-2">
+          <div className="grid grid-cols-1 gap-[8px] md:grid-cols-2 lg:grid-cols-3">
             {priceSpreadLeaders.slice(0, 3).map((s) => {
               const sCurrency = s.currency;
               const spreadVnd = sanitizeHomePriceVnd(s.spreadVnd, sCurrency)!;
               const spreadPct = sanitizePositiveRadarPct(s.spreadPct);
               return (
-                <div key={s.id} className="col-lg-4 col-md-6">
+                <div key={s.id}>
                   <div className="rate-radar-spread-item">
                     <div className="rate-radar-item-main">
                       <Link
                         href={resolveRadarProductHref(s)}
-                        className="text-truncate"
+                        data-slot="link"
+                        className="truncate focus-visible:outline-offset-[-2px]!"
                       >
                         {localizedDealProductName(s, locale)}
                       </Link>
@@ -944,7 +956,7 @@ export function HomeMerchantCard({
         </span>
         <div className="rate-merchant-id">
           <h3 className="rate-merchant-name">
-            <Link href={`/merchants/${merchant.id}`}>
+            <Link href={`/merchants/${merchant.id}`} data-slot="link">
               <ContentText text={merchant.name} locale={locale} />
             </Link>
           </h3>
@@ -1061,7 +1073,7 @@ export function HomeMerchantCard({
         ) : (
           <span />
         )}
-        <Link href={`/merchants/${merchant.id}`}>
+        <Link href={`/merchants/${merchant.id}`} data-slot="link">
           {viewAuditLabel}
           <BsArrowRight aria-hidden="true" />
         </Link>
@@ -1151,11 +1163,15 @@ export function HomeReviewCard({
       <div className="rate-review-foot">
         <BsPhone aria-hidden="true" />
         {rev.masterRouteHref ? (
-          <Link href={rev.masterRouteHref} className="text-truncate">
+          <Link
+            href={rev.masterRouteHref}
+            data-slot="link"
+            className="truncate focus-visible:outline-offset-[-2px]!"
+          >
             <ContentText text={rev.productTitle} locale={locale} />
           </Link>
         ) : (
-          <span className="text-truncate">
+          <span className="truncate">
             <ContentText text={rev.productTitle} locale={locale} />
           </span>
         )}
@@ -1251,211 +1267,106 @@ export default async function Home({
 
         {/* Hero Section with Interactive Autocomplete & E-commerce Link Inspector (DESIGN.md v2.0 Dark Obsidian + DOS Crimson Glow) */}
         <div
-          className="hero-header rate-surface-dark rate-ink-on-dark position-relative overflow-hidden"
-          style={{
-            background:
-              'radial-gradient(circle at 20% 20%, rgba(216, 48, 48, 0.16), transparent 45%), radial-gradient(circle at 80% 15%, rgba(99, 102, 241, 0.14), transparent 42%), linear-gradient(180deg, #0f1113 0%, #141821 100%)',
-            paddingTop: '4.5rem',
-            paddingBottom: '5rem',
-            borderBottom: '1px solid var(--rate-glass-border)',
-          }}
+          className={`hero-header rate-surface-dark rate-ink-on-dark ${styles.hero} relative overflow-hidden`}
         >
-          <div className="position-relative z-1 container">
-            <div className="row justify-content-center align-items-center">
-              <div className="col-xl-10 col-lg-11 col-md-12 col-sm-12">
-                <div className="position-relative mb-4 pt-2 pb-2 text-center">
-                  <div
-                    className="d-inline-flex align-items-center rounded-3 small fw-semibold mb-3 gap-2 px-3 py-2"
-                    style={{
-                      backgroundColor: 'var(--rate-glass-bg)',
-                      border: '1px solid var(--rate-glass-border)',
-                      color: 'var(--rate-fg-primary)',
-                      backdropFilter: 'blur(12px)',
-                    }}
-                  >
-                    <BsShieldCheck
-                      className="text-success"
-                      aria-hidden="true"
-                    />
-                    <span>{tRate('home.heroBadge')}</span>
-                  </div>
-                  <h1
-                    className="fw-bold mb-3 text-white"
-                    style={{
-                      fontSize: 'clamp(2rem, 4.2vw, 3.25rem)',
-                      letterSpacing: '-0.03em',
-                      lineHeight: 1.15,
-                    }}
-                  >
-                    {tRate('home.heroTitlePrefix')}{' '}
-                    <span
-                      className="rounded-3 d-inline-block px-3 py-1"
-                      style={{
-                        background:
-                          'linear-gradient(135deg, rgba(216, 48, 48, 0.22), rgba(225, 29, 72, 0.12))',
-                        border: '1px solid rgba(216, 48, 48, 0.45)',
-                        color: 'var(--rate-crimson-text)',
-                      }}
-                    >
-                      {tRate('home.heroTitleHighlight')}
-                    </span>{' '}
-                    {tRate('home.heroTitleSuffix')}
-                  </h1>
-                  <p
-                    className="fs-5 mb-0"
-                    style={{
-                      color: 'var(--rate-fg-secondary)',
-                      maxWidth: '780px',
-                      margin: '0 auto',
-                    }}
-                  >
-                    {tRate('home.heroSubtitle')}
-                  </p>
-                </div>
+          <div className="relative z-1 mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <div
+              className={`${styles.heroHeaderInner} relative mb-[24px] py-[8px] text-center`}
+            >
+              <div
+                className={`${styles.heroGlass} mb-[12px] inline-flex items-center gap-[8px] rounded-[var(--rate-radius-btn)] px-[12px] py-[8px] text-[13px] font-semibold text-fg-primary`}
+              >
+                <BsShieldCheck
+                  className="text-ink-success"
+                  aria-hidden="true"
+                />
+                <span>{tRate('home.heroBadge')}</span>
               </div>
+              <h1
+                className={`${styles.heroTitle} mt-[0px]! mb-[12px]! font-bold! text-fg-primary!`}
+              >
+                {tRate('home.heroTitlePrefix')}{' '}
+                <span
+                  className={`${styles.heroHighlight} inline-block rounded-[var(--rate-radius-btn)] px-[12px] py-[4px]`}
+                >
+                  {tRate('home.heroTitleHighlight')}
+                </span>{' '}
+                {tRate('home.heroTitleSuffix')}
+              </h1>
+              <p
+                className={`${styles.heroSub} mb-[0px]! text-[20px]! leading-[1.6]! text-fg-secondary!`}
+              >
+                {tRate('home.heroSubtitle')}
+              </p>
             </div>
 
-            <div className="row justify-content-center align-items-center">
-              <div className="col-xl-9 col-lg-10 col-md-12 col-sm-12">
-                <HeroSearchInspector
-                  initialProducts={toHeroProductSuggestions(
-                    // One suggestion per Item (#1155). Its slug stays the
-                    // variant's: compare, watchlist and radar are keyed by it.
-                    gridProducts.map((item) => {
-                      const placeSummary = homePlaceDetailsByMaster.get(
-                        item.id
-                      );
-                      if (!placeSummary) return item;
-                      const placePrice = resolveCardPricePair({
-                        masterMinPrice: item.min_price,
-                        masterMaxPrice: item.max_price,
-                        placeSummary,
-                      });
-                      return {
-                        ...item,
-                        min_price: placePrice.minPrice,
-                        price_unit: placeSummary.price_unit,
-                      };
-                    })
-                  )}
-                  initialMerchants={toHeroMerchantSuggestions(
-                    merchants.slice(0, HERO_MERCHANT_PRELOAD)
-                  )}
-                />
-              </div>
+            <div className="mx-auto max-w-[960px]">
+              <HeroSearchInspector
+                initialProducts={toHeroProductSuggestions(
+                  // One suggestion per Item (#1155). Its slug stays the
+                  // variant's: compare, watchlist and radar are keyed by it.
+                  gridProducts.map((item) => {
+                    const placeSummary = homePlaceDetailsByMaster.get(item.id);
+                    if (!placeSummary) return item;
+                    const placePrice = resolveCardPricePair({
+                      masterMinPrice: item.min_price,
+                      masterMaxPrice: item.max_price,
+                      placeSummary,
+                    });
+                    return {
+                      ...item,
+                      min_price: placePrice.minPrice,
+                      price_unit: placeSummary.price_unit,
+                    };
+                  })
+                )}
+                initialMerchants={toHeroMerchantSuggestions(
+                  merchants.slice(0, HERO_MERCHANT_PRELOAD)
+                )}
+              />
             </div>
 
             {/* Live Platform Telemetry Strip */}
-            <div className="row justify-content-center mt-4 pt-2">
-              <div className="col-xl-9 col-lg-10 col-12">
-                <div className="row g-3 text-center">
-                  <div className="col-md-3 col-6">
-                    <div
-                      className="rounded-4 h-100 p-3 text-white"
-                      style={{
-                        backgroundColor: 'var(--rate-glass-bg)',
-                        border: '1px solid var(--rate-glass-border)',
-                        backdropFilter: 'blur(12px)',
-                        fontVariantNumeric: 'tabular-nums',
-                      }}
-                    >
-                      <div
-                        className="fw-bold fs-4"
-                        style={{
-                          color: 'var(--rate-crimson-text)',
-                          letterSpacing: '-0.02em',
-                        }}
-                      >
-                        {platformStats.masterProductsCount}
-                      </div>
-                      <div
-                        className="small"
-                        style={{ color: 'var(--rate-fg-secondary)' }}
-                      >
-                        {tRate('home.statProducts')}
-                      </div>
-                    </div>
+            <div className="mx-auto mt-[24px] max-w-[960px] pt-[8px]">
+              <div className="grid grid-cols-2 gap-[16px] text-center md:grid-cols-4">
+                <div
+                  className={`${styles.heroGlass} ${styles.statCard} h-full rounded-[14px] p-[16px] text-fg-primary`}
+                >
+                  <div className="text-[24px] font-bold tracking-[-0.02em] text-ink-primary">
+                    {platformStats.masterProductsCount}
                   </div>
-                  <div className="col-md-3 col-6">
-                    <div
-                      className="rounded-4 h-100 p-3 text-white"
-                      style={{
-                        backgroundColor: 'var(--rate-glass-bg)',
-                        border: '1px solid var(--rate-glass-border)',
-                        backdropFilter: 'blur(12px)',
-                        fontVariantNumeric: 'tabular-nums',
-                      }}
-                    >
-                      <div
-                        className="fw-bold fs-4"
-                        style={{
-                          color: 'var(--rate-ink-info)',
-                          letterSpacing: '-0.02em',
-                        }}
-                      >
-                        {platformStats.priceObservationsCount}
-                      </div>
-                      <div
-                        className="small"
-                        style={{ color: 'var(--rate-fg-secondary)' }}
-                      >
-                        {tRate('home.statPricePoints')}
-                      </div>
-                    </div>
+                  <div className="text-[13px] text-fg-secondary">
+                    {tRate('home.statProducts')}
                   </div>
-                  <div className="col-md-3 col-6">
-                    <div
-                      className="rounded-4 h-100 p-3 text-white"
-                      style={{
-                        backgroundColor: 'var(--rate-glass-bg)',
-                        border: '1px solid var(--rate-glass-border)',
-                        backdropFilter: 'blur(12px)',
-                        fontVariantNumeric: 'tabular-nums',
-                      }}
-                    >
-                      <div
-                        className="fw-bold fs-4"
-                        style={{
-                          color: 'var(--rate-ink-success)',
-                          letterSpacing: '-0.02em',
-                        }}
-                      >
-                        {platformStats.totalReviewsCount}
-                      </div>
-                      <div
-                        className="small"
-                        style={{ color: 'var(--rate-fg-secondary)' }}
-                      >
-                        {tRate('home.statReviews')}
-                      </div>
-                    </div>
+                </div>
+                <div
+                  className={`${styles.heroGlass} ${styles.statCard} h-full rounded-[14px] p-[16px] text-fg-primary`}
+                >
+                  <div className="text-[24px] font-bold tracking-[-0.02em] text-ink-info">
+                    {platformStats.priceObservationsCount}
                   </div>
-                  <div className="col-md-3 col-6">
-                    <div
-                      className="rounded-4 h-100 p-3 text-white"
-                      style={{
-                        backgroundColor: 'var(--rate-glass-bg)',
-                        border: '1px solid var(--rate-glass-border)',
-                        backdropFilter: 'blur(12px)',
-                        fontVariantNumeric: 'tabular-nums',
-                      }}
-                    >
-                      <div
-                        className="fw-bold fs-4"
-                        style={{
-                          color: 'var(--rate-fg-primary)',
-                          letterSpacing: '-0.02em',
-                        }}
-                      >
-                        {platformStats.merchantsCount}
-                      </div>
-                      <div
-                        className="small"
-                        style={{ color: 'var(--rate-fg-secondary)' }}
-                      >
-                        {tRate('home.statMerchants')}
-                      </div>
-                    </div>
+                  <div className="text-[13px] text-fg-secondary">
+                    {tRate('home.statPricePoints')}
+                  </div>
+                </div>
+                <div
+                  className={`${styles.heroGlass} ${styles.statCard} h-full rounded-[14px] p-[16px] text-fg-primary`}
+                >
+                  <div className="text-[24px] font-bold tracking-[-0.02em] text-ink-success">
+                    {platformStats.totalReviewsCount}
+                  </div>
+                  <div className="text-[13px] text-fg-secondary">
+                    {tRate('home.statReviews')}
+                  </div>
+                </div>
+                <div
+                  className={`${styles.heroGlass} ${styles.statCard} h-full rounded-[14px] p-[16px] text-fg-primary`}
+                >
+                  <div className="text-[24px] font-bold tracking-[-0.02em] text-fg-primary">
+                    {platformStats.merchantsCount}
+                  </div>
+                  <div className="text-[13px] text-fg-secondary">
+                    {tRate('home.statMerchants')}
                   </div>
                 </div>
               </div>
@@ -1464,27 +1375,29 @@ export default async function Home({
         </div>
 
         {/* Section 1: Live Categories from rate.categories */}
-        <section className="rate-home-categories py-5" id="mains">
-          <div className="container">
+        <section className="rate-home-categories py-[48px]!" id="mains">
+          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="rate-section-head">
               <div>
-                <span className="rate-eyebrow mb-2">
+                <span className="rate-eyebrow mb-[8px]">
                   {tRate('home.catBadge')}
                 </span>
-                <h2 className="sectionHeading h3 fw-semibold mb-1">
+                <h2 className="mt-[0px]! mb-[4px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
                   {tRate('home.catTitlePrefix')}{' '}
-                  <span className="text-primary">
+                  <span className="text-ink-primary">
                     {tRate('home.catTitleHighlight')}
                   </span>
                 </h2>
-                <p className="text-muted mb-0">{tRate('home.catSubtitle')}</p>
+                <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-muted!">
+                  {tRate('home.catSubtitle')}
+                </p>
               </div>
               <div className="rate-section-links">
-                <Link href="/inspect">
+                <Link href="/inspect" data-slot="link">
                   <BsShieldCheck aria-hidden="true" />
                   {tRate('nav.inspect')}
                 </Link>
-                <Link href="/merchants">
+                <Link href="/merchants" data-slot="link">
                   <BsShop aria-hidden="true" />
                   {tRate('nav.merchants')}
                 </Link>
@@ -1502,6 +1415,7 @@ export default async function Home({
                     <Link
                       key={cat.id}
                       href={cat.routeHref}
+                      data-slot="link"
                       className="rate-card rate-card-interactive rate-category-card"
                     >
                       <div className="rate-category-card-top">
@@ -1546,20 +1460,20 @@ export default async function Home({
 
         {/* Section 2: Featured Master Products from rate.master_products */}
         {masterProducts.length > 0 && (
-          <section className="border-top border-bottom bg-white py-5">
-            <div className="container">
+          <section className="border-t-[1px] border-b-[1px] border-solid border-border-subtle bg-surface py-[48px]!">
+            <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
               <div className="rate-section-head">
                 <div>
-                  <span className="rate-eyebrow mb-2">
+                  <span className="rate-eyebrow mb-[8px]">
                     {tRate('home.featuredBadge')}
                   </span>
-                  <h2 className="sectionHeading h3 fw-semibold mb-1">
+                  <h2 className="mt-[0px]! mb-[4px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
                     {tRate('home.featuredTitlePrefix')}{' '}
-                    <span className="text-primary">
+                    <span className="text-ink-primary">
                       {tRate('home.featuredTitleHighlight')}
                     </span>
                   </h2>
-                  <p className="text-muted mb-0">
+                  <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-muted!">
                     {tRate('home.featuredSubtitle')}
                   </p>
                 </div>
@@ -1567,6 +1481,7 @@ export default async function Home({
                   {quickCompareSlugs.length >= 2 && (
                     <Link
                       href={`/compare?cat=smartphones&slugs=${quickCompareSlugs.join(',')}`}
+                      data-slot="link"
                     >
                       <BsArrowLeftRight aria-hidden="true" />
                       {tRate('home.compareSpecsBtn', {
@@ -1574,7 +1489,7 @@ export default async function Home({
                       })}
                     </Link>
                   )}
-                  <Link href="/smartphones">
+                  <Link href="/smartphones" data-slot="link">
                     {tRate('home.viewAllCatalog')} (
                     {platformStats.masterProductsCount})
                     <BsArrowRight aria-hidden="true" />
@@ -1582,7 +1497,7 @@ export default async function Home({
                 </div>
               </div>
 
-              <div className="row g-4">
+              <div className="grid grid-cols-1 gap-[24px] md:grid-cols-2 lg:grid-cols-3">
                 {gridProducts.slice(0, 6).map((storedItem) => {
                   // An earbud card carries no RAM, storage or screen chip
                   // (DOS/Rate#1142).
@@ -1670,7 +1585,7 @@ export default async function Home({
                     : saleStateOfMaster(item);
 
                   return (
-                    <div key={item.id} className="col-lg-4 col-md-6 col-12">
+                    <div key={item.id}>
                       <ProductCard
                         slug={item.slug}
                         href={productHref}
@@ -1732,36 +1647,36 @@ export default async function Home({
 
               {/* Section 2.5: Popular 1v1 Head-to-Head Flagship Showdowns (#58) */}
               {popularHomeBattles.length > 0 && (
-                <div className="rate-scoreboard-dark rate-surface-dark rate-battles mt-5">
+                <div
+                  className={`rate-scoreboard-dark rate-surface-dark rate-battles ${styles.battles}`}
+                >
                   <div className="rate-section-head">
                     <div>
-                      <span className="rate-eyebrow mb-2">
+                      <span className="rate-eyebrow mb-[8px]">
                         {tHome('popularBattlesBadge')}
                       </span>
-                      <h3 className="rate-battles-title">
+                      <h3 className="rate-battles-title mt-[0px]! mb-[0px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
                         {tHome('popularBattlesTitle')}
                       </h3>
                     </div>
                     <div className="rate-section-links">
-                      <Link href="/leaderboard">
+                      <Link href="/leaderboard" data-slot="link">
                         <BsTrophy aria-hidden="true" />
                         {tHome('leaderboard5CatsBtn')}
                       </Link>
-                      <Link href="/compare">
+                      <Link href="/compare" data-slot="link">
                         <BsArrowLeftRight aria-hidden="true" />
                         {tHome('compare10GroupsBtn')}
                       </Link>
                     </div>
                   </div>
 
-                  <div className="row g-3">
+                  <div className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-3">
                     {popularHomeBattles.map((battle) => (
-                      <div
-                        key={battle.versusSlug}
-                        className="col-lg-4 col-md-6"
-                      >
+                      <div key={battle.versusSlug}>
                         <Link
                           href={battle.versusHref}
+                          data-slot="link"
                           className="rate-battle-card"
                         >
                           <div className="rate-battle-meta">
@@ -1796,7 +1711,7 @@ export default async function Home({
                             <span className="rate-battle-vs" aria-hidden="true">
                               VS
                             </span>
-                            <div className="rate-battle-side text-end">
+                            <div className="rate-battle-side text-right">
                               <div className="rate-battle-name">
                                 {battle.productB.name}
                               </div>
@@ -1834,25 +1749,25 @@ export default async function Home({
         )}
 
         {/* Section 3: Merchant Trust Directory Preview (Dual Risk Score) */}
-        <section className="bg-light py-5">
-          <div className="container">
+        <section className="bg-elevated py-[48px]!">
+          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="rate-section-head">
               <div>
-                <span className="rate-eyebrow mb-2">
+                <span className="rate-eyebrow mb-[8px]">
                   {tRate('home.merchantBadge')}
                 </span>
-                <h2 className="sectionHeading h3 fw-semibold mb-1">
+                <h2 className="mt-[0px]! mb-[4px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
                   {tRate('home.merchantTitlePrefix')}{' '}
-                  <span className="text-primary">
+                  <span className="text-ink-primary">
                     {tRate('home.merchantTitleHighlight')}
                   </span>
                 </h2>
-                <p className="text-muted mb-0">
+                <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-muted!">
                   {tRate('home.merchantSubtitle')}
                 </p>
               </div>
               <div className="rate-section-links">
-                <Link href="/merchants">
+                <Link href="/merchants" data-slot="link">
                   {tRate('home.viewAllMerchants')} (
                   {platformStats.merchantsCount}
                   )
@@ -1861,11 +1776,11 @@ export default async function Home({
               </div>
             </div>
 
-            <div className="row g-4">
+            <div className="grid grid-cols-1 gap-[24px] lg:grid-cols-2">
               {merchants
                 .slice(0, HOME_MERCHANT_PREVIEW_COUNT)
                 .map((merchant) => (
-                  <div key={merchant.id} className="col-lg-6 col-12">
+                  <div key={merchant.id}>
                     <HomeMerchantCard
                       merchant={merchant}
                       locale={locale}
@@ -1880,20 +1795,20 @@ export default async function Home({
 
         {/* Section 4: Real Buyer Reviews Audited by AI (Replaces fake ClientOne) */}
         {platformStats.recentReviewsSample.length > 0 && (
-          <section className="bg-white py-5">
-            <div className="container">
+          <section className="bg-surface py-[48px]!">
+            <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
               <div className="rate-section-head">
                 <div>
-                  <span className="rate-eyebrow mb-2">
+                  <span className="rate-eyebrow mb-[8px]">
                     {tRate('home.reviewsBadge')}
                   </span>
-                  <h2 className="sectionHeading h3 fw-semibold mb-1">
+                  <h2 className="mt-[0px]! mb-[4px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
                     {tRate('home.reviewsTitlePrefix')}{' '}
-                    <span className="text-primary">
+                    <span className="text-ink-primary">
                       {tRate('home.reviewsTitleHighlight')}
                     </span>
                   </h2>
-                  <p className="text-muted mb-0">
+                  <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-muted!">
                     {tRate('home.reviewsSubtitle')}
                   </p>
                 </div>
@@ -1919,9 +1834,9 @@ export default async function Home({
                 </div>
               </div>
 
-              <div className="row g-4">
+              <div className="grid grid-cols-1 gap-[24px] md:grid-cols-2 lg:grid-cols-3">
                 {platformStats.recentReviewsSample.map((rev) => (
-                  <div key={rev.id} className="col-lg-4 col-md-6 col-12">
+                  <div key={rev.id}>
                     <HomeReviewCard
                       rev={rev}
                       locale={locale}
@@ -1935,25 +1850,25 @@ export default async function Home({
         )}
 
         {/* Section 5: Core Platform Capabilities (Replaces fake BlogOne) */}
-        <section className="bg-light border-top py-5">
-          <div className="container">
-            <div className="row justify-content-center mb-4">
-              <div className="col-xl-8 col-lg-9 text-center">
-                <span className="rate-eyebrow mb-2">
-                  {tRate('home.whyBadge')}
+        <section className="border-t-[1px] border-solid border-border-subtle bg-elevated py-[48px]!">
+          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <div className="mx-auto mb-[24px] max-w-[960px] text-center">
+              <span className="rate-eyebrow mb-[8px]">
+                {tRate('home.whyBadge')}
+              </span>
+              <h2 className="mt-[0px]! mb-[8px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
+                {tRate('home.whyTitlePrefix')}{' '}
+                <span className="text-ink-primary">
+                  {tRate('home.whyTitleHighlight')}
                 </span>
-                <h2 className="sectionHeading h3 fw-semibold mb-2">
-                  {tRate('home.whyTitlePrefix')}{' '}
-                  <span className="text-primary">
-                    {tRate('home.whyTitleHighlight')}
-                  </span>
-                  ?
-                </h2>
-                <p className="text-muted mb-0">{tRate('home.whySubtitle')}</p>
-              </div>
+                ?
+              </h2>
+              <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-muted!">
+                {tRate('home.whySubtitle')}
+              </p>
             </div>
 
-            <div className="row g-4">
+            <div className="grid grid-cols-1 gap-[24px] md:grid-cols-2 lg:grid-cols-3">
               {(
                 [
                   { n: 1, href: '/compare', icon: <BsCpu /> },
@@ -1961,9 +1876,10 @@ export default async function Home({
                   { n: 3, href: '/merchants', icon: <BsShieldCheck /> },
                 ] as const
               ).map(({ n, href, icon }) => (
-                <div key={n} className="col-lg-4 col-md-6 col-12">
+                <div key={n}>
                   <Link
                     href={href}
+                    data-slot="link"
                     className="rate-card rate-card-interactive rate-category-card"
                   >
                     <div className="rate-category-card-top">

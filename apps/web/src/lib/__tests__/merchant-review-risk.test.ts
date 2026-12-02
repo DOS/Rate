@@ -2157,8 +2157,8 @@ async function homePageMerchantRadarAndCompareSuite() {
   );
   const shieldTags = homePageSrc.match(/<BsShieldCheck[^>]*>/g) ?? [];
   const heroShieldTag =
-    shieldTags.find((tag) => tag.includes('text-success')) ?? '';
-  assert.match(heroShieldTag, /\btext-success\b/);
+    shieldTags.find((tag) => tag.includes('text-ink-success')) ?? '';
+  assert.match(heroShieldTag, /\btext-ink-success\b/);
   assert.match(heroShieldTag, /\baria-hidden="true"/);
   assert.ok(
     homePageSrc.includes('const radarIndex = buildHomeRadarIndex(dealRadar)') &&

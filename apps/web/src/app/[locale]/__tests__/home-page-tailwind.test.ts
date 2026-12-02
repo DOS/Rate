@@ -1,0 +1,673 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import Module from 'node:module';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createTranslator, NextIntlClientProvider } from 'next-intl';
+import {
+  AppRouterContext,
+  type AppRouterInstance,
+} from 'next/dist/shared/lib/app-router-context.shared-runtime';
+import csMessages from '../../../../locales/cs.json';
+import enMessages from '../../../../locales/en.json';
+import viMessages from '../../../../locales/vi.json';
+
+const testDir = dirname(fileURLToPath(import.meta.url));
+const webSrcDir = join(testDir, '..', '..', '..');
+
+const LOCALES = ['vi', 'en', 'cs'] as const;
+type Locale = (typeof LOCALES)[number];
+
+const IntlProvider = NextIntlClientProvider as React.ComponentType<{
+  locale: string;
+  messages: Record<string, unknown>;
+  timeZone: string;
+  children?: React.ReactNode;
+}>;
+
+const mockRouter: AppRouterInstance = {
+  back: () => {},
+  forward: () => {},
+  refresh: () => {},
+  push: () => {},
+  replace: () => {},
+  prefetch: () => {},
+  bfcacheId: 'test-home-page-tailwind',
+};
+
+function messagesForLocale(locale: Locale) {
+  return locale === 'vi'
+    ? viMessages
+    : locale === 'en'
+      ? enMessages
+      : csMessages;
+}
+
+const LEGACY_BOOTSTRAP_PATTERNS: readonly [string, RegExp][] = [
+  [
+    'btn / btn-*',
+    /(?:^|[\s"'`])btn(?:-(?:primary|secondary|outline|sm|lg|danger|success|warning|light|dark))?(?=[\s"'`]|$)/,
+  ],
+  ['badge (Bootstrap class)', /(?:^|[\s"'`])badge(?:-(?:pill))?(?=[\s"'`]|$)/],
+  [
+    'card (Bootstrap class)',
+    /(?:^|[\s"'`])card(?:-(?:body|header|footer))?(?=[\s"'`]|$)/,
+  ],
+  [
+    'alert / alert-*',
+    /(?:^|[\s"'`])alert(?:-(?:danger|success|warning|info))?(?=[\s"'`]|$)/,
+  ],
+  [
+    'container / row / g-*',
+    /(?:^|[\s"'`])(?:container(?:-fluid)?|row|g-[0-5])(?=[\s"'`]|$)/,
+  ],
+  ['col-* grid', /(?:^|[\s"'`])col-(?:\d+|sm-|md-|lg-|xl-)[\w-]*(?=[\s"'`]|$)/],
+  ['d-flex / d-grid / d-block', /\bd-(?:inline-)?(?:flex|grid|none|block)\b/],
+  [
+    'flex-column / justify-content-* / align-items-*',
+    /\b(?:flex-column|justify-content-[\w-]+|align-items-[\w-]+)\b/,
+  ],
+  [
+    'position-relative / position-absolute / position-fixed',
+    /\bposition-(?:relative|absolute|fixed)\b/,
+  ],
+  [
+    'bg-light / bg-white / bg-dark / bg-primary / bg-danger / bg-success / bg-opacity-*',
+    /\bbg-(?:light|white|dark|primary|danger|success|opacity-\d+)\b/,
+  ],
+  [
+    'text-dark / text-muted / text-white* / text-uppercase / text-start / text-end / text-truncate / text-decoration-*',
+    /\btext-(?:dark|muted|white(?:-50)?|light|uppercase|start|end|truncate|decoration-(?:none|line-through)|primary|success|danger|warning|info|secondary)\b/,
+  ],
+  [
+    'w-100 / h-100 / rounded-3 / rounded-4 / rounded-pill / shadow-sm / flex-shrink-0 / list-unstyled',
+    /\b(?:w-100|h-100|rounded-[34]|rounded-pill|shadow-sm|flex-shrink-0|list-unstyled)\b/,
+  ],
+  [
+    'Bootstrap spacing / heading / font / border utilities',
+    /(?:^|[\s"'`])(?:fw-(?:bold|semibold|medium|normal)|fs-[1-6]|display-[1-6]|h[1-6]|lead|small|me-[12]|ms-auto|py-[45]|px-[2-4]|p-[2-5]|p-md-5|pt-2|pb-2|mb-[0-5]|mt-[1-5]|border-(?:0|top|bottom|primary|secondary|opacity-\d+))(?=[\s"'`]|$)/,
+  ],
+];
+
+function assertNoLegacyBootstrap(cls: string, contextLabel: string) {
+  for (const [patternLabel, re] of LEGACY_BOOTSTRAP_PATTERNS) {
+    assert.doesNotMatch(
+      cls,
+      re,
+      `${contextLabel} ("${cls}") must not contain legacy Bootstrap pattern: ${patternLabel}`
+    );
+  }
+}
+
+function extractSourceClassStrings(source: string): string[] {
+  const classes: string[] = [];
+  for (const m of source.matchAll(/className="([^"]+)"/g)) {
+    classes.push(m[1]!);
+  }
+  for (const m of source.matchAll(/className=\{`([^`]+)`\}/g)) {
+    classes.push(m[1]!.replace(/\$\{[^}]+\}/g, ' '));
+  }
+  return classes;
+}
+
+function normalizeOutOfScopeChildClasses(rawCls: string): string | null {
+  // StarRating lives outside app/[locale]/page.tsx scope.
+  if (
+    rawCls === 'd-inline-flex align-items-center flex-wrap gap-1' ||
+    rawCls === 'd-inline-flex align-items-center gap-1' ||
+    rawCls.startsWith('rate-stars')
+  ) {
+    return null;
+  }
+  return rawCls;
+}
+
+function extractHtmlAttrValues(html: string, attrName: string): string[] {
+  const values: string[] = [];
+  const token = ` ${attrName}="`;
+  let idx = 0;
+  while (idx < html.length) {
+    const start = html.indexOf(token, idx);
+    if (start === -1) break;
+    const valStart = start + token.length;
+    const valEnd = html.indexOf('"', valStart);
+    if (valEnd === -1) break;
+    values.push(html.slice(valStart, valEnd));
+    idx = valEnd + 1;
+  }
+  return values;
+}
+
+function extractHeadingLevels(html: string): number[] {
+  const levels: number[] = [];
+  let idx = 0;
+  while (idx < html.length) {
+    const lt = html.indexOf('<h', idx);
+    if (lt === -1) break;
+    const digit = html[lt + 2];
+    const nextChar = html[lt + 3];
+    if (
+      digit !== undefined &&
+      digit >= '1' &&
+      digit <= '6' &&
+      (nextChar === ' ' || nextChar === '>')
+    ) {
+      levels.push(Number(digit));
+    }
+    idx = lt + 2;
+  }
+  return levels;
+}
+
+function assertValidHeadingHierarchy(levels: number[], label: string) {
+  assert.ok(levels.length > 0, `${label}: must render headings`);
+  assert.equal(levels[0], 1, `${label}: first heading must be h1`);
+  for (let i = 1; i < levels.length; i++) {
+    const prev = levels[i - 1]!;
+    const curr = levels[i]!;
+    assert.ok(
+      curr <= prev + 1,
+      `${label}: heading level jumped from h${prev} to h${curr} (${levels.join(', ')})`
+    );
+  }
+}
+
+function extractSvgContexts(
+  html: string
+): { openTag: string; context: string }[] {
+  const results: { openTag: string; context: string }[] = [];
+  let idx = 0;
+  while (idx < html.length) {
+    const start = html.indexOf('<svg', idx);
+    if (start === -1) break;
+    const boundary = html[start + 4];
+    if (boundary === ' ' || boundary === '>') {
+      const end = html.indexOf('>', start);
+      if (end === -1) break;
+      const contextStart = Math.max(0, start - 96);
+      results.push({
+        openTag: html.slice(start, end + 1),
+        context: html.slice(contextStart, start),
+      });
+      idx = end + 1;
+    } else {
+      idx = start + 4;
+    }
+  }
+  return results;
+}
+
+function makeHomeFixtures() {
+  const categories = [
+    'smartphones',
+    'laptops',
+    'tablets',
+    'smartwatches',
+    'earbuds',
+    'tvs',
+    'air-conditioners',
+    'refrigerators',
+    'washing-machines',
+    'air-purifiers',
+    'bank-savings',
+    'internet-telecom',
+    'supplements',
+    'cosmetics',
+    'mother-baby',
+    'restaurants',
+    'cafes',
+    'hotels',
+    'homestays',
+    'dental-clinics',
+    'gyms-fitness',
+    'spas-aesthetics',
+    'english-centers',
+    'credit-cards',
+    'monitors',
+    'cameras',
+    'vps-hosting',
+    'real-estate-projects',
+  ].map((slug, idx) => ({
+    id: `cat-${idx + 1}`,
+    slug,
+    name: slug,
+    routeHref: `/${slug}`,
+    productCount: idx < 18 ? 12 - (idx % 5) : 0,
+  }));
+
+  const products = Array.from({ length: 6 }, (_, i) => ({
+    id: `prod-${i + 1}`,
+    slug: `apple-iphone-${16 - i}-pro-max-256gb`,
+    item_slug: `apple-iphone-${16 - i}-pro-max`,
+    name: `iPhone ${16 - i} Pro Max 256GB`,
+    brand: 'Apple',
+    category_id: 'cat-1',
+    entity_type: 'product',
+    min_price: 25_000_000 + i * 1_000_000,
+    max_price: 28_000_000 + i * 1_000_000,
+    user_rating_weighted: 4.7 - i * 0.1,
+    expert_rating: 9.2 - i * 0.2,
+    authentic_review_count: 120 - i * 10,
+    total_reviews: 130 - i * 10,
+    merchant_count: 8,
+    ram_gb: 8,
+    storage_gb: 256,
+    key_specs: { screen: '6.9" OLED', chip: 'A18 Pro', battery: '4685 mAh' },
+    specifications: { category_slug: 'smartphones' },
+    metadata: {},
+    thumbnail: '/img/devices/apple-iphone-16-pro-max-256gb.jpg',
+    images: [],
+    status: 'published',
+  }));
+
+  const merchants = Array.from({ length: 6 }, (_, i) => ({
+    id: `11111111-1111-4111-8111-11111111110${i}`,
+    name: `Official Store ${i + 1}`,
+    platform: i % 2 === 0 ? 'shopee' : 'lazada',
+    platform_shop_id: `8820167${i}`,
+    is_official: i < 3,
+    trust_score: 88 - i * 5,
+    dosafe_risk_score: 12 + i * 4,
+    review_risk_score: 15 + i * 5,
+    review_risk_breakdown: {
+      total_reviews: 100,
+      seeding_fake_count: i,
+      coin_spam_count: 1,
+      sabotage_or_bombing_count: 0,
+    },
+    rating_star: 4.8,
+    product_count: 150,
+    follower_count: 50000,
+    updated_at: '2026-11-01T00:00:00Z',
+  }));
+
+  const dealRadar = {
+    totalOffersAnalyzed: 420,
+    totalMerchantsAnalyzed: 22,
+    totalClustersAnalyzed: 45,
+    genuineDeals: Array.from({ length: 3 }, (_, i) => ({
+      id: `g-${i}`,
+      productSlug: products[i]!.slug,
+      productName: products[i]!.name,
+      categorySlug: 'smartphones',
+      platform: 'shopee',
+      merchantName: 'Apple Flagship',
+      priceCurrent: 24_000_000,
+      marketMedianPrice: 27_000_000,
+      savingsVsMedianPct: 11,
+    })),
+    fakeSaleTraps: Array.from({ length: 3 }, (_, i) => ({
+      id: `f-${i}`,
+      productSlug: products[i]!.slug,
+      productName: products[i]!.name,
+      categorySlug: 'smartphones',
+      platform: 'lazada',
+      merchantName: 'Trap Shop',
+      priceCurrent: 29_000_000,
+      priceOriginal: 39_000_000,
+      fakeMarkupPct: 34,
+    })),
+    priceSpreadLeaders: Array.from({ length: 3 }, (_, i) => ({
+      id: `s-${i}`,
+      productSlug: products[i]!.slug,
+      productName: products[i]!.name,
+      categorySlug: 'smartphones',
+      cheapestPlatform: 'shopee',
+      priciestPlatform: 'tiki',
+      spreadVnd: 3_500_000,
+      spreadPct: 14,
+    })),
+  };
+
+  const stats = {
+    masterProductsCount: 420,
+    priceObservationsCount: 15800,
+    totalReviewsCount: 3100,
+    merchantsCount: 22,
+    authenticReviewsCount: 2920,
+    authenticRatioPct: 94.2,
+    filteredSeedingCount: 180,
+    categoriesWithCounts: categories,
+    recentReviewsSample: Array.from({ length: 3 }, (_, i) => ({
+      id: `rev-${i}`,
+      author_name: `Buyer ${i + 1}`,
+      rating_star: 5 - (i % 2),
+      comment: 'Great battery life and camera quality for daily use.',
+      include_in_rating: true,
+      flag_category: 'authentic',
+      fake_probability: 0.04,
+      masterRouteHref: `/smartphones/${products[i]!.slug}`,
+      productTitle: products[i]!.name,
+    })),
+  };
+
+  return { products, merchants, dealRadar, stats };
+}
+
+async function main() {
+  console.warn(
+    'Running home page Tailwind CSS v4 migration suite (DOS/Rate#2341)'
+  );
+
+  const pagePath = join(webSrcDir, 'app/[locale]/page.tsx');
+  const homeCssPath = join(webSrcDir, 'app/[locale]/home.module.css');
+  const tailwindPath = join(webSrcDir, 'app/style/tailwind.css');
+
+  const pageSrc = readFileSync(pagePath, 'utf8');
+  const homeCssSrc = readFileSync(homeCssPath, 'utf8');
+  const tailwindSrc = readFileSync(tailwindPath, 'utf8');
+  const selfSrc = readFileSync(__filename, 'utf8');
+
+  // 1. @source registration in tailwind.css & CSS module existence.
+  assert.ok(
+    tailwindSrc.includes('@source "../../app/[locale]/page.tsx";'),
+    'tailwind.css must scan app/[locale]/page.tsx'
+  );
+  for (const token of [
+    '.hero',
+    '.heroHeaderInner',
+    '.heroGlass',
+    '.heroTitle',
+    '.heroHighlight',
+    '.heroSub',
+    '.statCard',
+    '.battles',
+  ]) {
+    assert.ok(
+      homeCssSrc.includes(token),
+      `home.module.css must define ${token}`
+    );
+  }
+
+  // 2. Zero em-dashes, en-dashes, or HTML dash entities across touched files.
+  for (const [label, src] of [
+    ['app/[locale]/page.tsx', pageSrc],
+    ['app/[locale]/home.module.css', homeCssSrc],
+    ['app/style/tailwind.css', tailwindSrc],
+    ['home-page-tailwind.test.ts', selfSrc],
+  ] as const) {
+    assert.equal(
+      /[\u2013\u2014]|&[mn]dash;/i.test(src),
+      false,
+      `${label} must contain zero em-dashes, en-dashes, or HTML dash entities`
+    );
+  }
+
+  // 3. Zero legacy Bootstrap utilities, inline styles, bg-card, border-input, or hex colors in page.tsx.
+  const jsxSrc = pageSrc.slice(
+    pageSrc.indexOf('export function HomeDealRadarBlock')
+  );
+  for (const cls of extractSourceClassStrings(jsxSrc)) {
+    assertNoLegacyBootstrap(cls, 'app/[locale]/page.tsx source className');
+    assert.doesNotMatch(
+      cls,
+      /\bbg-card\b/,
+      `app/[locale]/page.tsx must not use bg-card: "${cls}"`
+    );
+    assert.doesNotMatch(
+      cls,
+      /\bborder-input\b/,
+      `app/[locale]/page.tsx must not use unguarded border-input: "${cls}"`
+    );
+  }
+  assert.equal(
+    jsxSrc.includes('style={{'),
+    false,
+    'app/[locale]/page.tsx must move inline style objects into CSS module / Tailwind'
+  );
+  const codeOnly = jsxSrc
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/.*$/gm, '');
+  assert.doesNotMatch(
+    codeOnly,
+    /#[0-9a-f]{3,8}/i,
+    'app/[locale]/page.tsx JSX must use semantic CSS tokens instead of hardcoded hex colors'
+  );
+
+  for (const expectedToken of [
+    'hero-header rate-surface-dark rate-ink-on-dark',
+    'data-slot="link"',
+    'rate-category-grid',
+    'rate-category-card',
+    'rate-scoreboard-dark rate-surface-dark',
+    'text-ink-success',
+    'text-ink-primary',
+    'text-fg-primary!',
+    'text-fg-secondary!',
+    'text-fg-muted!',
+    'py-[48px]!',
+    'm-[0px]! list-none! p-[0px]!',
+  ]) {
+    assert.ok(
+      pageSrc.includes(expectedToken),
+      `app/[locale]/page.tsx must include ${expectedToken}`
+    );
+  }
+
+  // 4. Full SSR render across vi, en, cs with compact HTML & preserved landmarks/links/ratings.
+  const fixtures = makeHomeFixtures();
+  let activeLocale: Locale = 'vi';
+
+  const origLoad = (
+    Module as unknown as {
+      _load: (req: string, parent: unknown, isMain: boolean) => unknown;
+    }
+  )._load;
+
+  (
+    Module as unknown as {
+      _load: (req: string, parent: unknown, isMain: boolean) => unknown;
+    }
+  )._load = function patchedLoad(
+    req: string,
+    parent: unknown,
+    isMain: boolean
+  ) {
+    if (req.endsWith('.module.css')) {
+      return new Proxy(
+        {},
+        {
+          get: (_target, prop) =>
+            typeof prop === 'string' && prop !== '__esModule'
+              ? prop
+              : undefined,
+        }
+      );
+    }
+    if (req.endsWith('.css') || req.endsWith('.scss')) return {};
+    if (req === 'next-intl/server') {
+      return {
+        setRequestLocale: () => {},
+        getLocale: async () => activeLocale,
+        getTranslations: async (opts?: {
+          locale?: string;
+          namespace?: string;
+        }) => {
+          const loc = (opts?.locale as Locale | undefined) ?? activeLocale;
+          return createTranslator({
+            locale: loc,
+            messages: messagesForLocale(loc) as unknown as Record<
+              string,
+              unknown
+            >,
+            namespace: opts?.namespace as never,
+          });
+        },
+      };
+    }
+    if (
+      req.endsWith('/components/page-shell') ||
+      req === './components/page-shell'
+    ) {
+      return {
+        __esModule: true,
+        default: ({ children }: { children: React.ReactNode }) =>
+          React.createElement('main', { id: 'main-content' }, children),
+      };
+    }
+    if (req === '@/components/providers/ClientMessages') {
+      return {
+        __esModule: true,
+        default: ({ children }: { children: React.ReactNode }) =>
+          React.createElement(
+            IntlProvider,
+            {
+              locale: activeLocale,
+              messages: messagesForLocale(activeLocale) as unknown as Record<
+                string,
+                unknown
+              >,
+              timeZone: 'Asia/Ho_Chi_Minh',
+            },
+            children
+          ),
+      };
+    }
+    if (req === '@/lib/navigation') {
+      return {
+        Link: ({
+          href,
+          children,
+          ...rest
+        }: {
+          href: string;
+          children?: React.ReactNode;
+          [key: string]: unknown;
+        }) => React.createElement('a', { href, ...rest }, children),
+        useRouter: () => mockRouter,
+      };
+    }
+    if (req === '@/components/product/ProductCard') {
+      return {
+        __esModule: true,
+        default: ({
+          name,
+          href,
+          slug,
+        }: {
+          name: string;
+          href: string;
+          slug: string;
+        }) =>
+          React.createElement(
+            'article',
+            { 'data-testid': 'mock-product-card', 'data-slug': slug },
+            React.createElement('a', { href }, name)
+          ),
+      };
+    }
+    if (req === '@/server/rate') {
+      return {
+        getCachedMasterPlaceDetailsBatch: async () => new Map(),
+        getCachedMasterProducts: async () => fixtures.products,
+        getCachedMerchantsList: async () => fixtures.merchants,
+        getCachedRatePlatformStats: async () => fixtures.stats,
+        getCrossPlatformDealRadar: async () => fixtures.dealRadar,
+        groupCatalogRowsByItem: async (rows: unknown[]) => rows,
+      };
+    }
+    return origLoad.call(this, req, parent, isMain);
+  };
+
+  try {
+    const { default: Home, generateMetadata } = await import('../page');
+
+    for (const locale of LOCALES) {
+      activeLocale = locale;
+      const el = await Home({ params: Promise.resolve({ locale }) });
+      const html = renderToStaticMarkup(
+        React.createElement(
+          AppRouterContext.Provider,
+          { value: mockRouter },
+          el
+        )
+      );
+
+      assertValidHeadingHierarchy(extractHeadingLevels(html), `${locale} home`);
+      assert.ok(html.includes('id="main-content"'), `${locale}: main landmark`);
+      assert.ok(
+        html.includes('application/ld+json'),
+        `${locale}: JSON-LD script`
+      );
+      assert.ok(
+        html.includes('hero-header rate-surface-dark rate-ink-on-dark'),
+        `${locale}: hero dark surface classes`
+      );
+      assert.ok(
+        html.includes('data-testid="homepage-deal-radar"'),
+        `${locale}: deal radar block`
+      );
+      assert.ok(
+        html.includes('data-testid="homepage-price-spread-leaders"'),
+        `${locale}: spread leaders block`
+      );
+      assert.ok(
+        html.includes('data-testid="home-merchant-trust-badge"'),
+        `${locale}: merchant trust badge`
+      );
+      assert.ok(
+        html.includes('class="rate-stars'),
+        `${locale}: 5-star StarRating`
+      );
+
+      for (const href of [
+        '/inspect',
+        '/merchants',
+        '/smartphones',
+        '/compare',
+        '/leaderboard',
+        '/deals',
+      ]) {
+        assert.ok(
+          html.includes(`href="${href}"`),
+          `${locale}: must keep link ${href}`
+        );
+      }
+
+      for (const cls of extractHtmlAttrValues(html, 'class')) {
+        const normalized = normalizeOutOfScopeChildClasses(cls);
+        if (normalized !== null) {
+          assertNoLegacyBootstrap(normalized, `${locale} home HTML`);
+        }
+      }
+
+      for (const { openTag, context } of extractSvgContexts(html)) {
+        const hiddenBySelf = openTag.includes('aria-hidden="true"');
+        const hiddenByParent =
+          context.includes('aria-hidden="true"') ||
+          context.includes('rate-stars');
+        assert.ok(
+          hiddenBySelf || hiddenByParent,
+          `${locale}: decorative SVG missing aria-hidden: ${openTag}`
+        );
+      }
+
+      const gzipBytes = zlib.gzipSync(html).length;
+      assert.ok(
+        gzipBytes <= 25 * 1024,
+        `${locale}: home SSR HTML gzip (${gzipBytes} B) exceeded compact 25 KB budget`
+      );
+    }
+
+    const meta = await generateMetadata({
+      params: Promise.resolve({ locale: 'vi' }),
+    });
+    assert.equal(meta.alternates?.canonical, 'https://rate.vn');
+  } finally {
+    (
+      Module as unknown as {
+        _load: (req: string, parent: unknown, isMain: boolean) => unknown;
+      }
+    )._load = origLoad;
+  }
+
+  console.warn('  home page Tailwind CSS v4 migration suite passed');
+}
+
+main().catch((err: unknown) => {
+  console.error(err);
+  process.exit(1);
+});

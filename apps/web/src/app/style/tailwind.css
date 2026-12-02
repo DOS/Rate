@@ -41,6 +41,7 @@
 @source "../../components/deals/DealFinderWorkspace.tsx";
 @source "../../app/not-found.tsx";
 @source "../../app/[locale]/not-found.tsx";
+@source "../../app/[locale]/page.tsx";
 @source "../../app/[locale]/error.tsx";
 @source "../../app/[locale]/about-us/page.tsx";
 @source "../../app/[locale]/contact-us/page.tsx";
