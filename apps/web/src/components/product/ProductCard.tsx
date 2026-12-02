@@ -8,6 +8,7 @@ import CompareQuickToggle from '@/components/compare/CompareQuickToggle';
 import RadarBadge from '@/components/radar/RadarBadge';
 import type { RadarSignal } from '@/lib/deal-radar';
 import { contentLang } from '@/lib/content-lang';
+import { formatPlaceBrandLabel } from '@/lib/place-details';
 import {
   MAX_VALID_VND_PRICE,
   isOrganizationCategorySlug,
@@ -196,7 +197,10 @@ export default function ProductCard({
   const safeReviewCount = sanitizeProductCardCount(reviewCount);
   const safeMerchantCount = sanitizeProductCardCount(merchantCount);
   const safeSlug = sanitizeProductCardSlug(slug);
-  const meta = [brand, ...(Array.isArray(tags) ? tags : [])].filter(Boolean);
+  const meta = [
+    formatPlaceBrandLabel(brand, locale),
+    ...(Array.isArray(tags) ? tags : []),
+  ].filter(Boolean);
 
   return (
     <article className="rate-card rate-product-card h-100">
