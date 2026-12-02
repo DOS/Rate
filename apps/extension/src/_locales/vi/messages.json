@@ -541,6 +541,9 @@
   "categoryChains": {
     "message": "Chuỗi thương hiệu"
   },
+  "categoryBanks": {
+    "message": "Ngân hàng"
+  },
   "categoryFallback": {
     "message": "Thiết bị"
   },

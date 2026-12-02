@@ -651,7 +651,7 @@ export async function runExtensionLookupRouteTests(): Promise<void> {
     );
 
     console.warn(
-      '  ✅ Extension lookup & server guards handle organization, place, PCT currency, pill skipPoints, and 32 categories (#2092, #2104, #2166)'
+      '  ✅ Extension lookup & server guards handle organization, place, PCT currency, pill skipPoints, and 33 categories (#2092, #2104, #2157, #2166)'
     );
   } finally {
     globalThis.fetch = prevFetch;

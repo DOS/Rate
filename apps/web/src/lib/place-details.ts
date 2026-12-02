@@ -638,12 +638,13 @@ const RELATION_DEFAULT_TARGET_CATEGORIES: Readonly<
 
 /**
  * Serializes JSON-LD safely for inline `<script type="application/ld+json">`,
- * escaping HTML tag delimiters and Unicode line separators to prevent XSS.
+ * escaping HTML tag delimiters, ampersands, and Unicode line separators to prevent XSS.
  */
 export function serializeSafeJsonLd(value: unknown): string {
-  return JSON.stringify(value)
+  return (JSON.stringify(value) ?? 'null')
     .replace(/</g, '\\u003c')
     .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
 }
@@ -741,18 +742,44 @@ function buildPlaceAggregateRating(
   };
 }
 
+function normalizeSelfUrlForComparison(rawUrl?: string | null): string | null {
+  const safe = sanitizePlaceWebsiteUrl(rawUrl);
+  if (!safe) return null;
+  return safe.replace(/\/+$/, '').toLowerCase();
+}
+
+function extractTrailingSlugFromUrl(
+  normalizedUrl: string | null
+): string | null {
+  if (!normalizedUrl) return null;
+  try {
+    const pathname = new URL(normalizedUrl).pathname.replace(/\/+$/, '');
+    const segment = pathname.split('/').pop();
+    if (!segment) return null;
+    return (
+      sanitizeRelationTargetSlug(decodeURIComponent(segment))?.toLowerCase() ??
+      null
+    );
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Builds Schema.org-valid relation properties from `itemRelations` for a given
  * `@type` node (`LocalBusiness`, `Organization`, `BankOrCreditUnion`,
  * `EducationalOrganization`, `Residence`, `Service`, `Product`, `ProductGroup`).
  * Invalid property placements (e.g. `branchOf` on `Organization`, or `brand`/
- * `parentOrganization` on `Residence`) are never emitted, and outputs are
- * deduplicated and compactly bounded for SSR HTML budgets.
+ * `parentOrganization` on `Residence`) are never emitted, self-references are
+ * excluded, and outputs are deduplicated per emitted property and bounded for
+ * SSR HTML budgets.
  */
 export function buildItemRelationStructuredDataLinks(options: {
   readonly schemaType: string;
   readonly itemRelations?: ItemRelationsJsonLdInput;
   readonly baseUrl?: string | null;
+  readonly selfUrl?: string | null;
+  readonly selfSlug?: string | null;
 }): Record<string, unknown> {
   const forward = extractForwardRelations(options.itemRelations);
   if (forward.length === 0) return {};
@@ -761,6 +788,11 @@ export function buildItemRelationStructuredDataLinks(options: {
   if (!schemaType) return {};
 
   const cleanBaseUrl = resolveSafeBaseUrl(options.baseUrl);
+  const normalizedSelfUrl = normalizeSelfUrlForComparison(options.selfUrl);
+  const normalizedSelfSlug =
+    sanitizeRelationTargetSlug(options.selfSlug)?.toLowerCase() ??
+    extractTrailingSlugFromUrl(normalizedSelfUrl);
+
   const isLocalBusiness = LOCAL_BUSINESS_JSONLD_TYPES.has(schemaType);
   const isOrganizationType = ORGANIZATION_JSONLD_TYPES.has(schemaType);
   const isPlaceType = PLACE_JSONLD_TYPES.has(schemaType);
@@ -773,7 +805,10 @@ export function buildItemRelationStructuredDataLinks(options: {
   const manufacturerOrgRefs: SchemaOrganizationRef[] = [];
   const placeProperties: SchemaPropertyValueRef[] = [];
 
-  const seenKeys = new Set<string>();
+  const seenChainTargets = new Set<string>();
+  const seenProviderTargets = new Set<string>();
+  const seenManufacturerTargets = new Set<string>();
+  const seenPlaceProperties = new Set<string>();
   let totalAccepted = 0;
 
   for (const rel of forward) {
@@ -782,12 +817,30 @@ export function buildItemRelationStructuredDataLinks(options: {
     const targetName = sanitizePlaceText(rel.item.name, 200);
     if (!targetName) continue;
 
-    const targetId = sanitizePlaceText(rel.item.id, 64) ?? '';
     const targetSlug = sanitizeRelationTargetSlug(rel.item.slug) ?? '';
-    const dedupKey = `${rel.relation_type}:${targetId || targetSlug || targetName.toLowerCase()}`;
-    if (seenKeys.has(dedupKey)) continue;
-
     const targetUrl = buildRelationTargetUrl(rel, cleanBaseUrl);
+    const normalizedTargetUrl = targetUrl
+      ? targetUrl.replace(/\/+$/, '').toLowerCase()
+      : null;
+
+    if (
+      (normalizedSelfUrl &&
+        normalizedTargetUrl &&
+        normalizedTargetUrl === normalizedSelfUrl) ||
+      (!normalizedTargetUrl &&
+        normalizedSelfSlug &&
+        targetSlug &&
+        targetSlug.toLowerCase() === normalizedSelfSlug)
+    ) {
+      continue;
+    }
+
+    const targetIdentityKey = normalizedTargetUrl
+      ? `url:${normalizedTargetUrl}`
+      : targetSlug
+        ? `slug:${targetSlug.toLowerCase()}`
+        : `name:${targetName.toLowerCase()}`;
+
     const orgRef: SchemaOrganizationRef = {
       '@type': 'Organization',
       name: targetName,
@@ -796,7 +849,8 @@ export function buildItemRelationStructuredDataLinks(options: {
 
     if (rel.relation_type === 'part_of_chain') {
       if (!isLocalBusiness && !isOrganizationType) continue;
-      seenKeys.add(dedupKey);
+      if (seenChainTargets.has(targetIdentityKey)) continue;
+      seenChainTargets.add(targetIdentityKey);
       totalAccepted += 1;
       chainOrgRefs.push(orgRef);
       continue;
@@ -808,12 +862,14 @@ export function buildItemRelationStructuredDataLinks(options: {
       rel.relation_type === 'managed_by'
     ) {
       if (isPlaceType) {
+        const propertyDedupKey = `${rel.relation_type}:${targetIdentityKey}`;
+        if (seenPlaceProperties.has(propertyDedupKey)) continue;
         const def = getRelationTypeDefinition(rel.relation_type);
         const propName =
           sanitizePlaceText(def?.forwardLabel.en, 80) ??
           sanitizePlaceText(rel.forward_label_en, 80) ??
           rel.relation_type;
-        seenKeys.add(dedupKey);
+        seenPlaceProperties.add(propertyDedupKey);
         totalAccepted += 1;
         placeProperties.push({
           '@type': 'PropertyValue',
@@ -823,7 +879,8 @@ export function buildItemRelationStructuredDataLinks(options: {
           ...(targetUrl ? { url: targetUrl } : {}),
         });
       } else if (isServiceType) {
-        seenKeys.add(dedupKey);
+        if (seenProviderTargets.has(targetIdentityKey)) continue;
+        seenProviderTargets.add(targetIdentityKey);
         totalAccepted += 1;
         providerOrgRefs.push(orgRef);
       } else if (
@@ -831,7 +888,8 @@ export function buildItemRelationStructuredDataLinks(options: {
         (rel.relation_type === 'developed_by' ||
           rel.relation_type === 'built_by')
       ) {
-        seenKeys.add(dedupKey);
+        if (seenManufacturerTargets.has(targetIdentityKey)) continue;
+        seenManufacturerTargets.add(targetIdentityKey);
         totalAccepted += 1;
         manufacturerOrgRefs.push(orgRef);
       }
@@ -840,7 +898,8 @@ export function buildItemRelationStructuredDataLinks(options: {
 
     if (rel.relation_type === 'issued_by') {
       if (!isServiceType) continue;
-      seenKeys.add(dedupKey);
+      if (seenProviderTargets.has(targetIdentityKey)) continue;
+      seenProviderTargets.add(targetIdentityKey);
       totalAccepted += 1;
       providerOrgRefs.push(orgRef);
       continue;
@@ -848,7 +907,8 @@ export function buildItemRelationStructuredDataLinks(options: {
 
     if (rel.relation_type === 'made_by') {
       if (!isProductType) continue;
-      seenKeys.add(dedupKey);
+      if (seenManufacturerTargets.has(targetIdentityKey)) continue;
+      seenManufacturerTargets.add(targetIdentityKey);
       totalAccepted += 1;
       manufacturerOrgRefs.push(orgRef);
     }
@@ -883,14 +943,18 @@ export function buildItemRelationStructuredDataLinks(options: {
 export function applyItemRelationsToStructuredDataNode(
   node: Record<string, unknown>,
   itemRelations?: ItemRelationsJsonLdInput,
-  baseUrl?: string | null
+  baseUrl?: string | null,
+  selfUrl?: string | null
 ): Record<string, unknown> {
   const schemaType = typeof node['@type'] === 'string' ? node['@type'] : '';
   if (!schemaType) return node;
+  const resolvedSelfUrl =
+    selfUrl ?? (typeof node.url === 'string' ? node.url : null);
   const links = buildItemRelationStructuredDataLinks({
     schemaType,
     itemRelations,
     baseUrl,
+    selfUrl: resolvedSelfUrl,
   });
   if (Object.keys(links).length === 0) return node;
   return {
@@ -906,6 +970,7 @@ export function buildOrganizationStructuredData(params: {
   readonly imageUrl?: string | null;
   readonly description?: string | null;
   readonly officialWebsite?: string | null;
+  readonly telephone?: string | null;
   readonly foundingYear?: number | null;
   readonly headquarters?: string | null;
   readonly ratingValue?: number | null;
@@ -917,6 +982,9 @@ export function buildOrganizationStructuredData(params: {
   const cleanName = sanitizePlaceText(params.name, 300) ?? params.name;
   const cleanDescription = sanitizePlaceText(params.description, 1000);
   const safeWebsite = sanitizePlaceWebsiteUrl(params.officialWebsite);
+  const safePhone = params.telephone
+    ? sanitizePlacePhone(params.telephone)
+    : null;
   const cleanHq = sanitizePlaceText(params.headquarters, 200);
   const foundingYear =
     typeof params.foundingYear === 'number' &&
@@ -933,6 +1001,7 @@ export function buildOrganizationStructuredData(params: {
     schemaType,
     itemRelations: params.itemRelations,
     baseUrl: params.baseUrl,
+    selfUrl: params.canonicalUrl,
   });
 
   return {
@@ -951,6 +1020,7 @@ export function buildOrganizationStructuredData(params: {
           },
         }
       : {}),
+    ...(safePhone ? { telephone: safePhone.display } : {}),
     ...(safeWebsite ? { sameAs: safeWebsite } : {}),
     ...(aggregateRating ? { aggregateRating } : {}),
     ...relationLinks,
@@ -991,6 +1061,7 @@ export function buildPlaceStructuredData(params: {
     schemaType,
     itemRelations: params.itemRelations,
     baseUrl: params.baseUrl,
+    selfUrl: params.canonicalUrl,
   });
 
   return {

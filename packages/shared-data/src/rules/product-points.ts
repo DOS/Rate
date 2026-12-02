@@ -619,6 +619,30 @@ const CRITERION_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
     'gần nhà',
     'rộng khắp',
   ],
+  digital_experience: [
+    'app ngân hàng',
+    'mobile banking',
+    'chuyển khoản nhanh',
+    'quét qr',
+    'giao diện mượt',
+    'ngân hàng số',
+  ],
+  fees_transparency: [
+    'biểu phí',
+    'minh bạch phí',
+    'phí chuyển khoản',
+    'phí duy trì',
+    'phí ẩn',
+    'miễn phí chuyển khoản',
+  ],
+  product_ecosystem: [
+    'hệ sinh thái',
+    'đa dạng sản phẩm',
+    'thẻ tín dụng',
+    'tiết kiệm online',
+    'gói vay',
+    'tích hợp ví',
+  ],
   maintenance: [
     'thang máy',
     'bảo trì',
@@ -866,6 +890,10 @@ const CATEGORY_CRITERION_EXTRA_KEYWORDS: Readonly<
       'mở rộng',
     ],
     ease_of_use: ['bảng điều khiển', 'control panel', 'cpanel', 'triển khai'],
+  },
+  banks: {
+    safety: ['bảo mật', 'smart otp', 'sinh trắc học', 'an toàn', 'uy tín'],
+    service_quality: ['tổng đài', 'cskh', 'quầy giao dịch', 'nhân viên'],
   },
 };
 

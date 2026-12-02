@@ -18,11 +18,26 @@ export interface RelatedItemsFieldsProps {
   readonly locale?: string;
 }
 
+function fallbackTargetCategory(relationType: RelationTypeCode): string {
+  switch (relationType) {
+    case 'issued_by':
+      return 'banks';
+    case 'part_of_chain':
+      return 'chains';
+    case 'built_by':
+      return 'real-estate-contractors';
+    case 'managed_by':
+      return 'property-management';
+    default:
+      return 'real-estate-developers';
+  }
+}
+
 function targetHref(rel: ForwardItemRelation): string {
   const cat =
     rel.item.category_slug && isCanonicalCategorySlug(rel.item.category_slug)
       ? rel.item.category_slug
-      : 'real-estate-developers';
+      : fallbackTargetCategory(rel.relation_type);
   return `/${cat}/${encodeURIComponent(rel.item.slug)}`;
 }
 

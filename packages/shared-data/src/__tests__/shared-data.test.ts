@@ -1920,7 +1920,7 @@ function testRatingCriteriaAndReviewForm(): void {
   );
   assert.equal(rules.getRatingCriterionLabel(sampleCrit, ''), 'Hiệu năng');
   assert.equal(rules.getRatingCriterionLabel(sampleCrit, '   '), 'Hiệu năng');
-  assert.equal(rules.RATING_CRITERION_KEYS.length, 73);
+  assert.equal(rules.RATING_CRITERION_KEYS.length, 76);
   for (const key of rules.RATING_CRITERION_KEYS) {
     assert.equal(rules.isRatingCriterionKey(key), true, key);
   }
@@ -3949,7 +3949,7 @@ function testWaveE1E2Readiness(): void {
   assert.equal(rules.RATING_CRITERIA_V2_VERSION, 2);
   assert.equal(rules.RATING_CRITERIA_V3_VERSION, 3);
   assert.equal(rules.RATING_CRITERIA_CATEGORIES.length, 6);
-  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 33);
+  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 34);
 
   const expectedWeights: Record<string, Record<string, number>> = {
     tvs: {
@@ -4064,6 +4064,13 @@ function testWaveE1E2Readiness(): void {
     'tpbank',
     'hsbc',
     'shinhan',
+    'vietinbank',
+    'agribank',
+    'mbbank',
+    'ocb',
+    'msb',
+    'bidv',
+    'hdbank',
     'nhanhoa',
     'pavietnam',
     'hostvn',
@@ -4083,6 +4090,13 @@ function testWaveE1E2Readiness(): void {
     'tpbank',
     'hsbc',
     'shinhan',
+    'vietinbank',
+    'agribank',
+    'mbbank',
+    'ocb',
+    'msb',
+    'bidv',
+    'hdbank',
   ]) {
     assert.equal(SupportedIngestionPlatformSchema.safeParse(p).success, true);
   }
@@ -4098,6 +4112,13 @@ function testWaveE1E2Readiness(): void {
     'tpbank',
     'hsbc',
     'shinhan',
+    'vietinbank',
+    'agribank',
+    'mbbank',
+    'ocb',
+    'msb',
+    'bidv',
+    'hdbank',
   ]) {
     assert.equal(
       SupportedEcommercePlatformSchema.safeParse(bankPlatform).success,
@@ -4705,7 +4726,7 @@ function testWaveE5Phase2Readiness(): void {
 
 function testWaveE3E4Readiness(): void {
   assert.equal(rules.RATING_CRITERIA_V3_VERSION, 3);
-  assert.equal(rules.RATING_CRITERION_KEYS.length, 73);
+  assert.equal(rules.RATING_CRITERION_KEYS.length, 76);
   const expectedV3Slugs = [
     'supplements',
     'cosmetics',
@@ -5373,7 +5394,7 @@ function testNonElectronicsCriteriaV8(): void {
     'washing-machines',
   ];
   assert.deepEqual([...rules.V8_RATING_CRITERIA_CATEGORIES].sort(), rebuilt);
-  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 33);
+  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 34);
 
   const expectedPrevVersion: Record<string, number> = {
     services: 1,
@@ -6235,7 +6256,7 @@ function testRelatedItemsAndRealEstateReadiness(): void {
   );
   assert.deepEqual(
     [...rules.RELATION_TYPES_CATALOG.part_of_chain.allowedTargetCategories],
-    ['chains']
+    ['chains', 'banks']
   );
   assert.equal(
     rules.assignPointCriterion(
@@ -6252,6 +6273,90 @@ function testRelatedItemsAndRealEstateReadiness(): void {
       'Nhiều chi nhánh tiện lợi, dễ tìm'
     ),
     'convenience'
+  );
+
+  // Phase 3B (#2157): Financial Organizations ('banks') category, custom fields, & v8 criteria.
+  assert.equal(RATE_ROUTES.BANKS, '/banks');
+  assert.equal(rules.RATING_CRITERIA_BANK_VERSION, 8);
+  assert.deepEqual([...rules.BANK_RATING_CRITERIA_CATEGORIES], ['banks']);
+  assert.equal(rules.getRatingCriteriaVersion('banks'), 8);
+  assert.equal(rules.getRatingCriteriaVersion(' BANKS '), 8);
+  assert.equal(rules.hasRatingCriteria('banks'), true);
+  assert.ok(rules.RATING_CRITERIA_ALL_CATEGORIES.includes('banks'));
+  assert.deepEqual(snap('banks'), [
+    'safety:25:-:1',
+    'digital_experience:25:-:0',
+    'fees_transparency:20:-:0',
+    'service_quality:15:-:0',
+    'product_ecosystem:15:-:0',
+  ]);
+  const bankCriteria = rules.getRatingCriteria('banks');
+  assert.equal(
+    bankCriteria.reduce((acc, cr) => acc + cr.weight, 0),
+    100
+  );
+  assert.equal(bankCriteria.filter((cr) => cr.required).length, 1);
+  assert.equal(bankCriteria[0]!.key, 'safety');
+  assert.equal(bankCriteria[0]!.label.vi, 'Độ an toàn & uy tín');
+  assert.equal(bankCriteria[0]!.label.en, 'Safety & Reputation');
+  assert.equal(bankCriteria[1]!.label.vi, 'App ngân hàng số');
+  assert.equal(bankCriteria[2]!.label.vi, 'Minh bạch biểu phí');
+  assert.equal(bankCriteria[3]!.label.vi, 'Chất lượng CSKH');
+  assert.equal(bankCriteria[4]!.label.vi, 'Hệ sinh thái sản phẩm');
+  assert.deepEqual(
+    [...rules.getCategorySpecTemplate('banks').groups],
+    ['availability', 'regulatory']
+  );
+  assert.equal(
+    rules.minimumListingPriceVnd(['Ngân hàng Vietcombank'], {
+      categorySlug: 'banks',
+    }),
+    0
+  );
+  assert.deepEqual(
+    [...rules.BANKS_CUSTOM_FIELD_KEYS],
+    [
+      'bank_type',
+      'bank_code',
+      'stock_ticker',
+      'established_year',
+      'headquarters',
+      'hotline',
+      'official_website',
+      'deposit_insurance',
+    ]
+  );
+  assert.deepEqual(
+    [...rules.BANK_TYPE_CODES],
+    ['state_owned', 'joint_stock', 'foreign', 'digital_bank']
+  );
+  assert.deepEqual(
+    [...rules.RELATION_TYPES_CATALOG.issued_by.allowedTargetCategories],
+    ['banks']
+  );
+  assert.equal(
+    rules.assignPointCriterion(
+      'banks',
+      null,
+      'App ngân hàng số chuyển khoản nhanh và giao diện mượt'
+    ),
+    'digital_experience'
+  );
+  assert.equal(
+    rules.assignPointCriterion(
+      'banks',
+      null,
+      'Biểu phí minh bạch, miễn phí chuyển khoản'
+    ),
+    'fees_transparency'
+  );
+  assert.equal(
+    rules.assignPointCriterion(
+      'banks',
+      null,
+      'Hệ sinh thái đa dạng sản phẩm thẻ tín dụng và tiết kiệm online'
+    ),
+    'product_ecosystem'
   );
 }
 

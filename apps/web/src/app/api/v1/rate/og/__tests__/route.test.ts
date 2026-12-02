@@ -206,6 +206,10 @@ async function main() {
     resolveOgOrganizationCategoryLabel('/chains', 'cs'),
     'Značkový řetězec'
   );
+  assert.equal(resolveOgEntityType(undefined, '/banks'), 'organization');
+  assert.equal(resolveOgOrganizationCategoryLabel('/banks', 'vi'), 'Ngân hàng');
+  assert.equal(resolveOgOrganizationCategoryLabel('/banks', 'en'), 'Bank');
+  assert.equal(resolveOgOrganizationCategoryLabel('/banks', 'cs'), 'Banka');
   assert.equal(
     resolveOgEntityType(undefined, '/real-estate-projects'),
     'place'
@@ -487,6 +491,29 @@ async function main() {
     },
   });
 
+  const bankOrgA = makeMasterRow({
+    slug: 'vietcombank',
+    name: 'Vietcombank',
+    brand: 'Vietcombank',
+    entity_type: 'organization',
+    metadata: { category_slug: 'banks' },
+    rating_score: 4.5,
+    user_rating_weighted: 4.5,
+    expert_rating: 8.8,
+    total_reviews: 120,
+    authentic_review_count: 105,
+    min_price: 0,
+    max_price: 0,
+    merchant_count: 0,
+    criteria_scores: {
+      safety: { score: 4.8, writers: 12 },
+      digital_experience: { score: 4.5, writers: 12 },
+      fees_transparency: { score: 4.2, writers: 12 },
+      service_quality: { score: 4.3, writers: 12 },
+      product_ecosystem: { score: 4.7, writers: 12 },
+    },
+  });
+
   stubCategories = [{ id: monitorsCatId, slug: 'monitors' }];
   stubMasters = [
     monitorA,
@@ -503,6 +530,7 @@ async function main() {
     bankB,
     vpsUnpriced,
     chainA,
+    bankOrgA,
   ];
 
   // Canonical order: dell-u2723qe (A) vs lg-27gr95qe (B) -> Dell wins 1 (response_time), LG wins 5.
@@ -615,6 +643,17 @@ async function main() {
   assert.equal(chainProductCard.entityType, 'organization');
   assert.equal(chainProductCard.minPriceVnd, 0);
   assert.equal(chainProductCard.sellerCount, 0);
+
+  const bankOrgProductCard = await defaultResolveProductTruthCard(
+    'vietcombank',
+    null,
+    'vi'
+  );
+  assert.ok(bankOrgProductCard);
+  assert.equal(bankOrgProductCard.entityType, 'organization');
+  assert.equal(bankOrgProductCard.categoryPath, '/banks');
+  assert.equal(bankOrgProductCard.minPriceVnd, 0);
+  assert.equal(bankOrgProductCard.sellerCount, 0);
 
   // Verify markup rendering across vi/en/cs for organization, unpriced place/service, and v7 monitors.
   const expert5StarOrgCard: ProductTruthCardData = {
@@ -739,11 +778,27 @@ async function main() {
       chainHtml.includes(resolveOgOrganizationCategoryLabel('/chains', locale)),
       `chainProductCard(${locale}) must show localized chains organization label`
     );
+
+    const bankOrgHtml = renderToStaticMarkup(
+      buildOgTruthCardElement(bankOrgProductCard, 'og', locale)
+    );
+    assertHtmlExcludesAll(
+      bankOrgHtml,
+      FORBIDDEN_ORG_RETAIL_TOKENS,
+      `bankOrgProductCard(${locale})`
+    );
+    assert.ok(
+      bankOrgHtml.includes(
+        resolveOgOrganizationCategoryLabel('/banks', locale)
+      ),
+      `bankOrgProductCard(${locale}) must show localized banks organization label`
+    );
   }
 
   // Real PNG rendering across all locales and formats.
   await assertPngRendersCleanly(devProductCard, 'organization-product');
   await assertPngRendersCleanly(chainProductCard, 'organization-chains');
+  await assertPngRendersCleanly(bankOrgProductCard, 'organization-banks');
   await assertPngRendersCleanly(expert5StarOrgCard, 'organization-expert-only');
   await assertPngRendersCleanly(devVersus, 'organization-versus');
   await assertPngRendersCleanly(monVersus, 'monitors-versus');

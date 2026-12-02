@@ -107,7 +107,7 @@ async function main() {
   console.warn('🧪 Chains & Place Location Taxonomy suite (DOS/Rate#2104)');
 
   // 1. Canonical 'chains' registration, routes, criteria v8, Organization JSON-LD, custom fields.
-  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 32);
+  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 33);
   assert.deepEqual([...CHAIN_ORGANIZATION_CATEGORY_SLUGS], ['chains']);
   assert.equal(isCanonicalCategorySlug('chains'), true);
   assert.equal(isOrganizationCategorySlug('chains'), true);
@@ -1116,9 +1116,10 @@ async function main() {
     );
   }
 
-  // 9. Sitemap per-category versus coverage across all 32 categories (DOS/Rate#2175).
+  // 9. Sitemap per-category versus coverage across all canonical categories (DOS/Rate#2175).
   {
     const { buildSitemapVersusEntries } = await import('../../app/sitemap');
+    const totalCategories = ALL_CANONICAL_CATEGORY_SLUGS.length;
 
     const makeSitemapTestProduct = (
       categorySlug: string,
@@ -1152,7 +1153,7 @@ async function main() {
       updated_at: '2026-10-15T00:00:00Z',
     });
 
-    // Seed 2 items in every one of the 32 categories (plus 2 extra in smartphones
+    // Seed 2 items in every canonical category (plus 2 extra in smartphones
     // and 2 unrated items in 'chains' to verify unrated fallback without starvation).
     const allCategoryProducts: MasterProduct[] = [];
     for (const cat of ALL_CANONICAL_CATEGORY_SLUGS) {
@@ -1172,7 +1173,7 @@ async function main() {
       maxTotalVersusUrls: 1_000,
     });
 
-    // Every single one of the 32 categories gets versus coverage.
+    // Every single canonical category gets versus coverage.
     for (const cat of ALL_CANONICAL_CATEGORY_SLUGS) {
       const catUrls = fullVersus.filter((entry) =>
         new URL(entry.url).pathname.includes(`${cat}-entity-`)
@@ -1214,20 +1215,20 @@ async function main() {
       secondRun.map((e) => e.url)
     );
 
-    // Fair round-robin cap: 32 URLs across 32 populated categories gives 1 URL per category.
-    const capped32 = buildSitemapVersusEntries({
+    // Fair round-robin cap: N URLs across N populated categories gives 1 URL per category.
+    const cappedFair = buildSitemapVersusEntries({
       products: allCategoryProducts,
       maxPairsPerCategory: 6,
-      maxTotalVersusUrls: 32,
+      maxTotalVersusUrls: totalCategories,
     });
-    assert.equal(capped32.length, 32);
+    assert.equal(cappedFair.length, totalCategories);
     for (const cat of ALL_CANONICAL_CATEGORY_SLUGS) {
       assert.equal(
-        capped32.filter((entry) =>
+        cappedFair.filter((entry) =>
           new URL(entry.url).pathname.includes(`${cat}-entity-`)
         ).length,
         1,
-        `capped budget of 32 must allocate 1 fair slot to ${cat}`
+        `capped budget of ${totalCategories} must allocate 1 fair slot to ${cat}`
       );
     }
 
@@ -1460,12 +1461,25 @@ async function main() {
       },
     ]);
 
-    // Service (issued_by) & Product (made_by) nodes link provider / manufacturer cleanly.
+    // Service (issued_by + cross-relation dedup) & Product (made_by + cross-relation dedup) nodes.
     const serviceJsonLd = applyItemRelationsToStructuredDataNode(
-      { '@type': 'Service', name: 'VPBank StepUp' },
+      {
+        '@type': 'Service',
+        name: 'VPBank StepUp',
+        url: 'https://rate.vn/credit-cards/vpbank-stepup',
+      },
       [
         makeRelation({
           relation_type: 'issued_by',
+          item: {
+            id: '44444444-4444-4444-8444-444444444444',
+            slug: 'vpbank',
+            name: 'VPBank',
+            category_slug: 'banks',
+          },
+        }),
+        makeRelation({
+          relation_type: 'developed_by',
           item: {
             id: '44444444-4444-4444-8444-444444444444',
             slug: 'vpbank',
@@ -1478,13 +1492,27 @@ async function main() {
     assert.deepEqual(serviceJsonLd.provider, {
       '@type': 'Organization',
       name: 'VPBank',
+      url: 'https://rate.vn/banks/vpbank',
     });
 
     const productJsonLd = applyItemRelationsToStructuredDataNode(
-      { '@type': 'Product', name: 'iPhone 17 Pro' },
+      {
+        '@type': 'Product',
+        name: 'iPhone 17 Pro',
+        url: 'https://rate.vn/smartphones/iphone-17-pro',
+      },
       [
         makeRelation({
           relation_type: 'made_by',
+          item: {
+            id: '55555555-5555-4555-8555-555555555555',
+            slug: 'apple',
+            name: 'Apple',
+            category_slug: 'chains',
+          },
+        }),
+        makeRelation({
+          relation_type: 'built_by',
           item: {
             id: '55555555-5555-4555-8555-555555555555',
             slug: 'apple',
@@ -1499,6 +1527,44 @@ async function main() {
       name: 'Apple',
       url: 'https://rate.vn/chains/apple',
     });
+
+    // Self-reference guard: exact URL self-links and URL-less selfSlug links are excluded,
+    // while same-slug cross-category branch -> chain links remain intact.
+    const selfRefChainJsonLd = buildOrganizationStructuredData({
+      name: 'Highlands Coffee',
+      canonicalUrl: 'https://rate.vn/chains/highlands-coffee',
+      itemRelations: [chainRel],
+    });
+    assert.equal('parentOrganization' in selfRefChainJsonLd, false);
+
+    const sameSlugBranchJsonLd = buildPlaceStructuredData({
+      name: 'Highlands Coffee Flagship',
+      categorySlug: 'cafes',
+      canonicalUrl: 'https://rate.vn/cafes/highlands-coffee',
+      itemRelations: [chainRel],
+    });
+    assert.deepEqual(sameSlugBranchJsonLd.branchOf, {
+      '@type': 'Organization',
+      name: 'Highlands Coffee',
+      url: 'https://rate.vn/chains/highlands-coffee',
+    });
+
+    const urlLessSelfLinks = buildItemRelationStructuredDataLinks({
+      schemaType: 'Product',
+      selfSlug: 'apple',
+      itemRelations: [
+        makeRelation({
+          relation_type: 'made_by',
+          item: {
+            id: '55555555-5555-4555-8555-555555555559',
+            slug: 'apple',
+            name: 'Apple',
+            category_slug: null,
+          },
+        }),
+      ],
+    });
+    assert.equal('manufacturer' in urlLessSelfLinks, false);
 
     // Missing/empty relations emit zero relation fields, and malformed slugs omit url safely.
     const emptyCafeJsonLd = buildPlaceStructuredData({
@@ -1519,7 +1585,7 @@ async function main() {
           item: {
             id: '66666666-6666-4666-8666-666666666666',
             slug: '../evil-slug',
-            name: 'Cafe </script><script>alert(1)</script>',
+            name: 'Cafe & Bar </script><script>alert(1)</script>',
             category_slug: 'chains',
           },
         }),
@@ -1536,7 +1602,7 @@ async function main() {
     });
     assert.deepEqual(xssChainLinks.branchOf, {
       '@type': 'Organization',
-      name: 'Cafe </script><script>alert(1)</script>',
+      name: 'Cafe & Bar </script><script>alert(1)</script>',
     });
     const serialized = serializeSafeJsonLd({
       '@context': 'https://schema.org',
@@ -1545,7 +1611,10 @@ async function main() {
     assert.equal(serialized.includes('</script>'), false);
     assert.equal(serialized.includes('<'), false);
     assert.equal(serialized.includes('>'), false);
+    assert.equal(serialized.includes('&'), false);
     assert.ok(serialized.includes('\\u003c/script\\u003e'));
+    assert.ok(serialized.includes('\\u0026'));
+    assert.equal(serializeSafeJsonLd(undefined), 'null');
     assert.ok(
       Buffer.byteLength(serialized, 'utf8') < 2048,
       'compact JSON-LD graph must stay well below perf HTML budget'

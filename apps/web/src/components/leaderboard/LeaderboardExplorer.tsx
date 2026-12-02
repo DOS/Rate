@@ -1101,6 +1101,11 @@ function buildCategoryTabs(t: TranslateFn): ReadonlyArray<{
       icon: BsShop,
       label: t('tabChains'),
     },
+    {
+      slug: 'banks',
+      icon: BsBank,
+      label: t('tabBanks'),
+    },
   ];
 }
 

@@ -113,6 +113,12 @@ describe('DOS/Rate#2108 multi-category review analyzer & AI batch prompt', () =>
           'Giao hàng nhanh, các chi nhánh phục vụ đồng đều và chính sách bảo hành đổi trả minh bạch.',
         context: { entityType: 'organization', categorySlug: 'chains' },
       },
+      {
+        label: 'banks',
+        comment:
+          'Giao hàng thẻ nhanh, app ngân hàng số chuyển khoản 24/7 mượt và tổng đài CSKH hỗ trợ rõ ràng.',
+        context: { entityType: 'organization', categorySlug: 'banks' },
+      },
     ];
 
     for (const tc of cases) {
@@ -306,8 +312,8 @@ describe('DOS/Rate#2108 review-ai-prompt v6-v8 exports, hints, and example align
     assert.equal(getRatingCriteriaVersion('cameras'), 7);
   });
 
-  it('provides criterion hints and valid checkReviewPoints examples across all 33 criteria categories', () => {
-    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 33);
+  it('provides criterion hints and valid checkReviewPoints examples across all 34 criteria categories', () => {
+    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 34);
 
     for (const slug of RATING_CRITERIA_ALL_CATEGORIES) {
       const criteria = getRatingCriteria(slug);
@@ -701,5 +707,39 @@ describe('DOS/Rate#2121 chains organization category parity in AiReviewAnalyzer'
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
+  });
+
+  it('routes banks organization reviews cleanly without tech hardware aspect leakage', () => {
+    assert.equal(
+      isShippingOnlyComment(
+        'Giao hàng thẻ nhanh, app ngân hàng số chuyển khoản 24/7 mượt và bảo mật OTP tốt.',
+        { entityType: 'organization', categorySlug: 'banks' }
+      ),
+      false
+    );
+    assert.equal(
+      isShippingOnlyComment('Giao hàng miễn phí, đóng gói cẩn thận.', {
+        entityType: 'organization',
+        categorySlug: 'banks',
+      }),
+      true
+    );
+    const bankReview = assessReview6Axes(
+      {
+        id: 'bank-1',
+        rating_star: 5,
+        comment:
+          'Giao hàng thẻ nhanh, màn hình ATM rõ nét, pin điện thoại chạy app ngân hàng số rất mượt và bảo mật OTP tốt.',
+        author_name: 'An',
+      },
+      { categorySlug: 'banks' }
+    );
+    assert.equal(bankReview.aspects.battery, undefined);
+    assert.equal(bankReview.aspects.display, undefined);
+    assert.equal(bankReview.aspects.camera, undefined);
+    assert.equal(bankReview.aspects.domain?.routesTo, 'product');
+    assert.equal(bankReview.breakdown.gate, 1);
+    assert.equal(bankReview.breakdown.context, 1);
+    assert.ok(bankReview.breakdown.weight > 0);
   });
 });

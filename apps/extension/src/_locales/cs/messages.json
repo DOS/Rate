@@ -541,6 +541,9 @@
   "categoryChains": {
     "message": "Řetězce značek"
   },
+  "categoryBanks": {
+    "message": "Banky"
+  },
   "categoryFallback": {
     "message": "Zařízení"
   },

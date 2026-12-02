@@ -96,7 +96,8 @@ export type CanonicalCategorySlug =
   | 'real-estate-developers'
   | 'real-estate-contractors'
   | 'property-management'
-  | 'chains';
+  | 'chains'
+  | 'banks';
 
 export const CANONICAL_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
   'smartphones',
@@ -131,6 +132,7 @@ export const CANONICAL_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new 
   'real-estate-contractors',
   'property-management',
   'chains',
+  'banks',
 ]);
 
 export const WAVE_E1_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
@@ -215,10 +217,16 @@ export const CHAIN_ORGANIZATION_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlu
   'chains',
 ]);
 
+/** Licensed bank and financial issuer organization category (DOS/Rate#2157): `entity_type = 'organization'`. */
+export const BANK_ORGANIZATION_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
+  'banks',
+]);
+
 /** Every category whose masters are `entity_type = 'organization'`. */
 export const ORGANIZATION_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
   ...REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS,
   ...CHAIN_ORGANIZATION_CATEGORY_SLUGS,
+  ...BANK_ORGANIZATION_CATEGORY_SLUGS,
 ]);
 
 /** Every category whose masters are `entity_type = 'place'` (Wave E4, Wave E5, and Real Estate projects). */
@@ -3194,6 +3202,18 @@ const RETAIL_INGESTION_DEFAULT_CATEGORY: Readonly<Record<string, CanonicalCatego
   pharmacity: 'supplements',
 };
 
+const BANK_SAVINGS_DEFAULT_PLATFORMS: ReadonlySet<string> = new Set([
+  'vietcombank',
+  'acb',
+  'vietinbank',
+  'agribank',
+  'mbbank',
+  'ocb',
+  'msb',
+  'bidv',
+  'hdbank',
+]);
+
 /**
  * Bank service platforms added in Wave E5 Phase 2 (DOS/Rate#1968). When no explicit
  * category hint is passed and the title falls through to the phone default, fall back
@@ -4371,7 +4391,7 @@ export class ProductNormalizer {
       );
     const titleDetectedSlug = hasExplicitCategorySlug ? null : detectCategorySlug(title);
     const platformSlugHint: CanonicalCategorySlug | null =
-      safeRaw.platform === 'vietcombank' || safeRaw.platform === 'acb'
+      typeof safeRaw.platform === 'string' && BANK_SAVINGS_DEFAULT_PLATFORMS.has(safeRaw.platform)
         ? titleDetectedSlug === 'credit-cards'
           ? 'credit-cards'
           : 'bank-savings'
@@ -4436,6 +4456,7 @@ export class ProductNormalizer {
       else if (/techcombank|\btcb\b/i.test(identityTitle)) brand = 'Techcombank';
       else if (/\bbidv\b/i.test(identityTitle)) brand = 'BIDV';
       else if (/vietinbank/i.test(identityTitle)) brand = 'VietinBank';
+      else if (/\bagribank\b/i.test(identityTitle)) brand = 'Agribank';
       else if (/\bmbbank\b|\bmb\s*bank\b/i.test(identityTitle)) brand = 'MB Bank';
       else if (/tpbank/i.test(identityTitle)) brand = 'TPBank';
       else if (/vpbank/i.test(identityTitle)) brand = 'VPBank';
@@ -4471,6 +4492,13 @@ export class ProductNormalizer {
       else if (safeRaw.platform === 'tpbank') brand = 'TPBank';
       else if (safeRaw.platform === 'hsbc') brand = 'HSBC';
       else if (safeRaw.platform === 'shinhan') brand = 'Shinhan Bank';
+      else if (safeRaw.platform === 'vietinbank') brand = 'VietinBank';
+      else if (safeRaw.platform === 'agribank') brand = 'Agribank';
+      else if (safeRaw.platform === 'mbbank') brand = 'MB Bank';
+      else if (safeRaw.platform === 'ocb') brand = 'OCB';
+      else if (safeRaw.platform === 'msb') brand = 'MSB';
+      else if (safeRaw.platform === 'bidv') brand = 'BIDV';
+      else if (safeRaw.platform === 'hdbank') brand = 'HDBank';
       else if (safeRaw.platform === 'nhanhoa') brand = 'Nhân Hòa';
       else if (safeRaw.platform === 'pavietnam') brand = 'P.A Việt Nam';
       else if (safeRaw.platform === 'hostvn') brand = 'HOSTVN';

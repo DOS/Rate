@@ -8,6 +8,7 @@ import {
 } from '@/lib/item-compare';
 import { env } from '@/env.mjs';
 import { createLogger, serializeError } from '@/lib/logger';
+import { forEachWithConcurrency } from '@/lib/rate-api';
 import {
   getCachedMasterProducts,
   getCachedSitemapRows,
@@ -37,6 +38,7 @@ export const SITEMAP_MAX_TOTAL_URLS = 50_000;
 export const SITEMAP_MAX_VERSUS_URLS = 1_000;
 export const SITEMAP_MAX_VERSUS_PAIRS_PER_CATEGORY = 10;
 const SITEMAP_CATEGORY_CANDIDATE_FETCH_LIMIT = 20;
+const SITEMAP_BACKFILL_CONCURRENCY = 6;
 const SITEMAP_PER_CATEGORY_PAIR_CANDIDATE_WINDOW = 12;
 
 // Which change time a fixed page carries (DOS/Rate#786): 'catalog' pages show
@@ -633,18 +635,23 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       );
     });
 
-    const extraCategoryBatches =
-      starvedCategories.length > 0
-        ? await Promise.all(
-            starvedCategories.map((cat) =>
-              getCachedMasterProducts({
-                categorySlug: cat,
-                sort: 'rating_desc',
-                limit: SITEMAP_CATEGORY_CANDIDATE_FETCH_LIMIT,
-              }).catch(() => [])
-            )
-          )
-        : [];
+    const extraCategoryBatches: MasterProduct[][] = Array.from(
+      { length: starvedCategories.length },
+      () => []
+    );
+    if (starvedCategories.length > 0) {
+      await forEachWithConcurrency(
+        starvedCategories.map((cat, index) => ({ cat, index })),
+        SITEMAP_BACKFILL_CONCURRENCY,
+        async ({ cat, index }) => {
+          extraCategoryBatches[index] = await getCachedMasterProducts({
+            categorySlug: cat,
+            sort: 'rating_desc',
+            limit: SITEMAP_CATEGORY_CANDIDATE_FETCH_LIMIT,
+          }).catch(() => []);
+        }
+      );
+    }
 
     const candidateProducts: MasterProduct[] = [];
     const seenCandidateKeys = new Set<string>();
