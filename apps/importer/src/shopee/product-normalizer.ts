@@ -4037,6 +4037,94 @@ const TV_RESOLUTION_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/(?<![\p{L}\d])(?:hd|720p)(?![\p{L}\d])/iu, 'HD'],
 ];
 
+const MONITOR_PANEL_TECH_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])qd[\s-]*oled(?![\p{L}\d])/iu, 'QD-OLED'],
+  [/(?<![\p{L}\d])w[\s-]*oled(?![\p{L}\d])/iu, 'WOLED'],
+  [/(?<![\p{L}\d])(?:qd[\s-]*)?mini[\s-]*led(?![\p{L}\d])/iu, 'Mini LED'],
+  [/(?<![\p{L}\d])oled(?![\p{L}\d])/iu, 'OLED'],
+  [/(?<![\p{L}\d])qled(?![\p{L}\d])/iu, 'QLED'],
+  [/(?<![\p{L}\d])(?:ah[\s-]*)?ips(?![\p{L}\d])/iu, 'IPS'],
+  [/(?<![\p{L}\d])va(?![\p{L}\d])/iu, 'VA'],
+  [/(?<![\p{L}\d])tn(?![\p{L}\d])/iu, 'TN'],
+];
+
+const MONITOR_RESOLUTION_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])(?:8k|4320p)(?![\p{L}\d])/iu, '8K'],
+  [/(?<![\p{L}\d])6k(?![\p{L}\d])/iu, '6K'],
+  [/(?<![\p{L}\d])(?:5k|5120\s*[x×]\s*2880)(?![\p{L}\d])/iu, '5K'],
+  [/(?<![\p{L}\d])(?:4k|uhd|ultra[\s-]*hd|2160p|3840\s*[x×]\s*2160)(?![\p{L}\d])/iu, '4K'],
+  [/(?<![\p{L}\d])(?:dqhd|dual[\s-]*qhd|5120\s*[x×]\s*1440)(?![\p{L}\d])/iu, 'DQHD'],
+  [/(?<![\p{L}\d])(?:uwqhd|3440\s*[x×]\s*1440)(?![\p{L}\d])/iu, 'UWQHD'],
+  [/(?<![\p{L}\d])wqhd(?![\p{L}\d])/iu, 'WQHD'],
+  [/(?<![\p{L}\d])(?:qhd|1440p|2560\s*[x×]\s*1440)(?![\p{L}\d])/iu, 'QHD'],
+  [/(?<![\p{L}\d])2k(?![\p{L}\d])/iu, '2K'],
+  [/(?<![\p{L}\d])(?:full[\s-]*hd|fhd|1080p|1920\s*[x×]\s*1080)(?![\p{L}\d])/iu, 'Full HD'],
+  [/(?<![\p{L}\d])(?:hd|720p)(?![\p{L}\d])/iu, 'HD'],
+];
+
+function extractMonitorDisplaySpecs(
+  title: string,
+  screenSize: number | null
+): {
+  display?: NonNullable<ProductSpecifications['display']>;
+  keySpecScreen?: string;
+} {
+  const ownTitle = stripServiceMentions(ownProductPart(title).normalize('NFC'));
+  const type = matchFirstRule(ownTitle, MONITOR_PANEL_TECH_RULES);
+  const resolution = matchFirstRule(ownTitle, MONITOR_RESOLUTION_RULES);
+  let refreshRateHz: number | undefined;
+  for (const match of ownTitle.matchAll(/(?<![\p{L}\d])(\d{2,3})\s*hz(?![\p{L}\d])/giu)) {
+    const hz = Number.parseInt(match[1]!, 10);
+    if (Number.isFinite(hz) && hz >= 60 && hz <= 1000) {
+      refreshRateHz = hz;
+      break;
+    }
+  }
+  const display: NonNullable<ProductSpecifications['display']> = {
+    ...(screenSize !== null ? { size_inch: screenSize } : {}),
+    ...(type ? { type } : {}),
+    ...(resolution ? { resolution } : {}),
+    ...(refreshRateHz !== undefined ? { refresh_rate_hz: refreshRateHz } : {}),
+  };
+  const keySpecScreen =
+    [
+      screenSize !== null ? `${screenSize}"` : undefined,
+      resolution,
+      type,
+      refreshRateHz !== undefined ? `${refreshRateHz}Hz` : undefined,
+    ]
+      .filter(Boolean)
+      .join(' ') || undefined;
+  return {
+    ...(Object.keys(display).length > 0 ? { display } : {}),
+    ...(keySpecScreen ? { keySpecScreen } : {}),
+  };
+}
+
+/**
+ * Rewrites camera kit-lens bundle separators ("+ Lens Kit 18-135mm", "+ 24-70mm",
+ * "Kit Lens 18-45mm") to canonical "Kit ..." before `ownProductPart` so kit combos are
+ * not truncated at `+` like free gifts while still keeping genuine gifts cut cleanly.
+ */
+function normalizeCameraKitPrefix(title: string): string {
+  return title
+    .normalize('NFC')
+    .replace(
+      /(?:\s*\+\s*|\s+kèm\s+)(?:(?:lens|ống\s*kính)\s+kit|kit\s+(?:lens|ống\s*kính)|lens|ống\s*kính|kit)(?=\s|$)/giu,
+      ' Kit'
+    )
+    .replace(
+      /\s*\+\s*(?=(?:[a-z]{1,4}(?:-[a-z0-9]{1,3})?\s+)?\d{1,3}(?:-\d{1,3})?\s*mm(?![\p{L}\d]))/giu,
+      ' Kit '
+    )
+    .replace(
+      /(?<![\p{L}\d])(?:(?:lens|ống\s*kính)\s+kit|kit\s+(?:lens|ống\s*kính))(?![\p{L}\d])/giu,
+      'Kit'
+    )
+    .replace(/ {2,}/g, ' ')
+    .trim();
+}
+
 const FRIDGE_STYLE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/(?<![\p{L}\d])side[\s-]*by[\s-]*side(?![\p{L}\d])/iu, 'side_by_side'],
   [/(?<![\p{L}\d])french[\s-]*door(?![\p{L}\d])/iu, 'french_door'],
@@ -5178,8 +5266,12 @@ export class ProductNormalizer {
       }
       model = tokens.join(' ');
     } else if (WAVE_E6_PRODUCT_CATEGORY_SLUGS.has(categorySlug)) {
+      const preOwnWaveE6Title = withoutLeadingPromoWords(
+        modelTitle.replace(LEADING_PROMO_GROUPS, '').trim(),
+        brand
+      );
       const ownWaveE6Title = ownProductPart(
-        withoutLeadingPromoWords(modelTitle.replace(LEADING_PROMO_GROUPS, '').trim(), brand)
+        categorySlug === 'cameras' ? normalizeCameraKitPrefix(preOwnWaveE6Title) : preOwnWaveE6Title
       );
       const brandAliases: string[] = [];
       if (brand !== 'Khác') {
@@ -5211,9 +5303,9 @@ export class ProductNormalizer {
         const tokens: string[] = [];
         const rawTokens = cleanedE6.split(/\s+/).filter(Boolean);
         const isMonitorSizeTok = (val: string, nextVal?: string): boolean =>
-          /^\d{2}(?:[.,]\d)?(?:"|''|inch)?$/i.test(val) &&
-          (/(?:"|''|inch)$/i.test(val) ||
-            (nextVal !== undefined && /^(?:inch|in)$/i.test(nextVal)));
+          /^\d{2}(?:[.,]\d)?(?:"|''|″|-?inch(?:es)?)?$/i.test(val) &&
+          (/(?:"|''|″|-?inch(?:es)?)$/i.test(val) ||
+            (nextVal !== undefined && /^(?:inch(?:es)?|in)$/i.test(nextVal)));
         const hasUpcomingMonitorModelCode = (startIdx: number): boolean => {
           for (let j = startIdx; j < rawTokens.length; j += 1) {
             const look = rawTokens[j]!.normalize('NFC');
@@ -5231,9 +5323,9 @@ export class ProductNormalizer {
           const normTok = tok.normalize('NFC');
           if (tokens.length >= 6) break;
           if (tokens.length === 0) {
-            // Skip leading bare screen size before model code ("27 inch P2725H", "27inch U2724D").
+            // Skip leading bare screen size before model code ("27 inch P2725H", "27-inch U2724D").
             if (idx + 1 < rawTokens.length && isMonitorSizeTok(normTok, rawTokens[idx + 1])) {
-              if (/^(?:inch|in)$/i.test(rawTokens[idx + 1]!)) idx += 1;
+              if (/^(?:inch(?:es)?|in)$/i.test(rawTokens[idx + 1]!)) idx += 1;
               continue;
             }
             if (/^(?:inch|in)$/i.test(normTok)) continue;
@@ -5242,7 +5334,7 @@ export class ProductNormalizer {
               break;
             }
             if (
-              /^(?:oled|qd-?oled|mini-?led|qled)$/iu.test(normTok) &&
+              /^(?:oled|qd-?oled|w-?oled|mini-?led|qled)$/iu.test(normTok) &&
               !/\d/.test(tokens.join('')) &&
               hasUpcomingMonitorModelCode(idx + 1)
             ) {
@@ -5251,9 +5343,10 @@ export class ProductNormalizer {
               continue;
             }
             if (
-              /^(?:inch|ips|va|tn|oled|qd-?oled|mini-?led|qled|fhd|full|hd|qhd|wqhd|uhd|4k|2k|5k|\d+hz|\d+(?:[.,]\d+)?ms|hdmi|displayport|type-?c|usb-?c|chính|bảo|tặng|kèm|\+|\(|\[|-)$/iu.test(
+              /^(?:inch|ips|va|tn|oled|qd-?oled|w-?oled|mini-?led|qled|fhd|full|hd|qhd|wqhd|uwqhd|dqhd|uhd|4k|2k|5k|6k|8k|\d+hz|\d+(?:[.,]\d+)?ms|hdmi|displayport|type-?c|usb-?c|chính|bảo|tặng|kèm|\+|\(|\[|-)$/iu.test(
                 normTok
-              )
+              ) ||
+              (/^mini$/iu.test(normTok) && /^led$/iu.test(rawTokens[idx + 1] ?? ''))
             ) {
               break;
             }
@@ -5268,15 +5361,22 @@ export class ProductNormalizer {
             /^(?:(?:máy\s*ảnh|may\s*anh)(?:\s+(?:mirrorless|dslr|kỹ\s*thuật\s*số|du\s*lịch|chụp\s*lấy\s*liền|lấy\s*liền|compact|film|chuyên\s*nghiệp|quay\s*vlog)){0,2}|(?:camera\s*(?:hành\s*động|hanh\s*dong|thể\s*thao|the\s*thao|vlog|360)|action\s*cam(?:era)?|máy\s*quay(?:\s+(?:phim|vlog|cầm\s*tay|hành\s*động|360))?))\s+/iu,
             ''
           )
+          .replace(/\(\s*(?:body(?:\s+only)?|thân\s*máy)\s*\)/giu, ' ')
+          .replace(
+            /(?<![\p{L}\d])(?:body(?:\s+only)?|thân\s*máy|mirrorless|dslr)(?![\p{L}\d])/giu,
+            ' '
+          )
+          .replace(/(?<![\p{L}\d])(?:h[aà]ng\s+)?ch[ií]nh\s+h[aã]ng(?![\p{L}\d])/giu, ' ')
+          .replace(/\s+/g, ' ')
           .replace(/^[-:|/,\s]+/, '')
           .trim();
         const tokens: string[] = [];
         for (const tok of cleanedE6.split(/\s+/).filter(Boolean)) {
-          if (tokens.length >= 6) break;
+          if (tokens.length >= 7) break;
           const normTok = tok.normalize('NFC');
           if (tokens.length > 0) {
             if (
-              /^(?:chính|bảo|tặng|kèm|\(|\[|-|4k|8k|full-?frame|aps-?c|\d+(?:[.,]\d+)?mp|hàng|mới)$/iu.test(
+              /^(?:chính|bảo|tặng|kèm|\(|\[|-|\/|4k|8k|full-?frame|aps-?c|\d+(?:[.,]\d+)?mp|hàng|mới)$/iu.test(
                 normTok
               )
             ) {
@@ -6117,13 +6217,16 @@ export class ProductNormalizer {
     ): string | undefined => (iphoneSpecs ? iphoneSpecs[field] : generic);
 
     const hasScreenAxis = !isSizeless || categorySlug === 'tvs' || categorySlug === 'monitors';
-    const ownTitleForScreen = categorySlug === 'tvs' ? ownProductPart(title) : title;
+    const ownTitleForScreen =
+      categorySlug === 'tvs' || categorySlug === 'monitors' ? ownProductPart(title) : title;
     const titleScreenMatch = !hasScreenAxis
       ? null
       : categorySlug === 'tvs'
         ? ownTitleForScreen.match(/\b(\d{2,3}(?:[.,]\d)?)\s*(?:inch(?:es)?|in\b|"|''|″)/i)
         : categorySlug === 'monitors'
-          ? title.match(/\b(\d{2}(?:[.,]\d)?)\s*(?:inch|in\b|"|''|″)/i)
+          ? ownTitleForScreen.match(
+              /\b(\d{2}(?:[.,]\d)?)(?:\s*-\s*inch(?:es)?(?![\p{L}\d])|\s*(?:inch(?:es)?(?![\p{L}\d])|in\b|"|''|″))/iu
+            )
           : title.match(/\b(\d{1,2}(?:[.,]\d)?)\s*(?:inch|in\b|"|''|″)/i);
     const parsedTitleScreen = titleScreenMatch
       ? parseFloat(titleScreenMatch[1].replace(',', '.'))
@@ -6231,6 +6334,9 @@ export class ProductNormalizer {
         ? rawPriceMin
         : 0;
 
+    const monitorDisplaySpecs =
+      categorySlug === 'monitors' ? extractMonitorDisplaySpecs(title, screenSize) : undefined;
+
     const specifications: ProductSpecifications =
       isWaveE2 || isWaveE4 || isOrganization
         ? {
@@ -6249,9 +6355,11 @@ export class ProductNormalizer {
                   : {}),
               },
               ...((isWaveE1 || isWaveE6Product) && colors.length > 0 ? { design: { colors } } : {}),
-              ...((categorySlug === 'tvs' || categorySlug === 'monitors') && screenSize
+              ...(categorySlug === 'tvs' && screenSize
                 ? { display: { size_inch: screenSize } }
-                : {}),
+                : monitorDisplaySpecs?.display
+                  ? { display: monitorDisplaySpecs.display }
+                  : {}),
             }
           : {
               category_slug: categorySlug,
@@ -6437,9 +6545,11 @@ export class ProductNormalizer {
       isWaveE2 || isWaveE3 || isWaveE4 || isOrganization
         ? {}
         : isWaveE1 || isWaveE6Product
-          ? (categorySlug === 'tvs' || categorySlug === 'monitors') && screenSize
+          ? categorySlug === 'tvs' && screenSize
             ? { screen: `${screenSize}"` }
-            : {}
+            : monitorDisplaySpecs?.keySpecScreen
+              ? { screen: monitorDisplaySpecs.keySpecScreen }
+              : {}
           : {
               // Only the size and type a registry entry or the title states (DOS/Rate#1790).
               screen:
