@@ -176,6 +176,37 @@ export function countBrandsByItem(
 }
 
 /**
+ * Catalog entries per category, counted the way a category page lists them:
+ * one per published Item and one per published master whose Item is missing or
+ * not published. Counting variants (256GB, 512GB, savings terms) instead made
+ * the home page say 93 for bank savings where the category page lists 6
+ * (DOS/Rate#2202).
+ */
+export function countCatalogEntriesByCategory(
+  rows: readonly {
+    id: string;
+    categoryId: string | null | undefined;
+    itemId?: string | null;
+  }[],
+  publishedItemIds: ReadonlySet<string>
+): Map<string, number> {
+  const keysByCategory = new Map<string, Set<string>>();
+  for (const row of rows) {
+    if (!row.categoryId || !row.id) continue;
+    const key =
+      row.itemId && publishedItemIds.has(row.itemId)
+        ? `item:${row.itemId}`
+        : `master:${row.id}`;
+    const keys = keysByCategory.get(row.categoryId);
+    if (keys) keys.add(key);
+    else keysByCategory.set(row.categoryId, new Set([key]));
+  }
+  return new Map(
+    Array.from(keysByCategory, ([categoryId, keys]) => [categoryId, keys.size])
+  );
+}
+
+/**
  * Sitemap product entries per Item: one URL per Item (its slug) with the
  * newest `updated_at` over its variants; a master with no Item keeps its own
  * URL. `itemSlugByVariantSlug` maps a variant slug to its Item's slug.
