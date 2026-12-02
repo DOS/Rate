@@ -227,6 +227,43 @@ export function resolveWatchlistUnsubscribeResponseStatus(
   return 'error';
 }
 
+type WatchlistEntityKind = 'organization' | 'place';
+
+function matchesWatchlistEntityKind(
+  kind: WatchlistEntityKind,
+  itemOrProduct:
+    | (Partial<
+        Pick<
+          MasterProduct,
+          'entity_type' | 'metadata' | 'specifications' | 'category_id' | 'slug'
+        >
+      > &
+        Partial<Pick<WatchlistItem, 'categoryPath'>>)
+    | null
+    | undefined,
+  categoryPathFallback?: string | null
+): boolean {
+  const isKindCategory =
+    kind === 'organization' ? isOrganizationCategorySlug : isPlaceCategorySlug;
+  if (!itemOrProduct) {
+    const fallbackSlug = categoryPathFallback
+      ?.replace(/^\/+/, '')
+      .split('/')[0];
+    return isKindCategory(fallbackSlug);
+  }
+  if (itemOrProduct.entity_type === kind) return true;
+  const pathSlug = (itemOrProduct.categoryPath ?? categoryPathFallback)
+    ?.replace(/^\/+/, '')
+    .split('/')[0];
+  if (isKindCategory(pathSlug)) return true;
+  if (typeof itemOrProduct.slug === 'string' && itemOrProduct.slug) {
+    return isKindCategory(
+      getMasterProductCategorySlug(itemOrProduct as MasterProduct)
+    );
+  }
+  return false;
+}
+
 export function isWatchlistOrganizationEntity(
   itemOrProduct:
     | (Partial<
@@ -240,23 +277,42 @@ export function isWatchlistOrganizationEntity(
     | undefined,
   categoryPathFallback?: string | null
 ): boolean {
-  if (!itemOrProduct) {
-    const fallbackSlug = categoryPathFallback
-      ?.replace(/^\/+/, '')
-      .split('/')[0];
-    return isOrganizationCategorySlug(fallbackSlug);
+  return matchesWatchlistEntityKind(
+    'organization',
+    itemOrProduct,
+    categoryPathFallback
+  );
+}
+
+/**
+ * Combo cart optimization models shippable VND multi-store carts, so
+ * organization, place, and PCT-denominated (e.g. bank-savings) entries are excluded.
+ */
+export function isComboEligibleWatchlistItem(
+  item: Pick<WatchlistItem, 'slug' | 'currency' | 'categoryPath'>,
+  liveProd?: MasterProduct | null
+): boolean {
+  if (isWatchlistOrganizationEntity(liveProd ?? null, item.categoryPath)) {
+    return false;
   }
-  if (itemOrProduct.entity_type === 'organization') return true;
-  const pathSlug = (itemOrProduct.categoryPath ?? categoryPathFallback)
-    ?.replace(/^\/+/, '')
-    .split('/')[0];
-  if (isOrganizationCategorySlug(pathSlug)) return true;
-  if (typeof itemOrProduct.slug === 'string' && itemOrProduct.slug) {
-    return isOrganizationCategorySlug(
-      getMasterProductCategorySlug(itemOrProduct as MasterProduct)
-    );
+  if (
+    matchesWatchlistEntityKind('place', liveProd ?? null, item.categoryPath)
+  ) {
+    return false;
   }
-  return false;
+  return resolveWatchlistItemCurrency(item, liveProd) !== 'PCT';
+}
+
+export function isComboEligibleCatalogProduct(product: MasterProduct): boolean {
+  if (isWatchlistOrganizationEntity(product)) return false;
+  if (matchesWatchlistEntityKind('place', product)) return false;
+  return (
+    resolveListingPriceCurrency({
+      categorySlug: getMasterProductCategorySlug(product),
+      master: product,
+      metadata: product.metadata,
+    }) !== 'PCT'
+  );
 }
 
 export function resolveWatchlistItemCurrency(
@@ -1913,25 +1969,10 @@ export default function WatchlistWorkspace({
 
       {/* Multi-Store Combo Cart Optimizer (#1883) */}
       <WatchlistComboOptimizer
-        watchedItems={syncableItems.filter((item) => {
-          const liveProd = productBySlug.get(item.slug);
-          const catSlug =
-            item.categoryPath?.replace(/^\/+/, '').split('/')[0] ?? '';
-          return (
-            liveProd?.entity_type !== 'place' &&
-            !isPlaceCategorySlug(catSlug) &&
-            !(
-              liveProd &&
-              isPlaceCategorySlug(getMasterProductCategorySlug(liveProd))
-            )
-          );
-        })}
-        catalogProducts={catalogProducts.filter(
-          (p) =>
-            !isWatchlistOrganizationEntity(p) &&
-            p.entity_type !== 'place' &&
-            !isPlaceCategorySlug(getMasterProductCategorySlug(p))
+        watchedItems={syncableItems.filter((item) =>
+          isComboEligibleWatchlistItem(item, productBySlug.get(item.slug))
         )}
+        catalogProducts={catalogProducts.filter(isComboEligibleCatalogProduct)}
         locale={locale || 'vi'}
         initialSelectedSlugs={initialComboSlugs}
         initialOptions={initialComboOptions}

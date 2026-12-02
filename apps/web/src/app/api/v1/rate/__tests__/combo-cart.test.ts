@@ -1611,6 +1611,595 @@ async function main() {
     );
     assert.equal(ogMissingRes.status, 404);
 
+    // Non-retail (organization, place) and PCT (bank-savings) exclusion (#2142)
+    categoryRows.push(
+      { id: 'cat-bank', slug: 'bank-savings' },
+      { id: 'cat-dev', slug: 'real-estate-developers' },
+      { id: 'cat-chain', slug: 'chains' },
+      { id: 'cat-hotel', slug: 'hotels' },
+      { id: 'cat-rest', slug: 'restaurants' }
+    );
+
+    const RETAIL_2142_ID = '66666666-6666-4666-8666-666666666601';
+    const BANK_INT_2142_ID = '66666666-6666-4666-8666-666666666602';
+    const BANK_DEC_2142_ID = '66666666-6666-4666-8666-666666666603';
+    const ORG_DEV_2142_ID = '66666666-6666-4666-8666-666666666604';
+    const ORG_CHAIN_2142_ID = '66666666-6666-4666-8666-666666666605';
+    const PLACE_HOTEL_2142_ID = '66666666-6666-4666-8666-666666666606';
+    const PLACE_REST_2142_ID = '66666666-6666-4666-8666-666666666607';
+    const MERCHANT_2142_A = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1';
+    const MERCHANT_2142_BANK = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2';
+
+    itemRows = [];
+    masterRows = [
+      makeMaster(
+        RETAIL_2142_ID,
+        'retail-phone-2142',
+        'Retail Phone 2142',
+        'cat-phone',
+        'smartphones'
+      ),
+      makeMaster(
+        BANK_INT_2142_ID,
+        'vcb-12m-int-6',
+        'VCB 12M Savings 6%',
+        'cat-bank',
+        'bank-savings',
+        { min_price: 6, max_price: 6 }
+      ),
+      makeMaster(
+        BANK_DEC_2142_ID,
+        'acb-12m-dec-54',
+        'ACB 12M Savings 5.4%',
+        'cat-bank',
+        'bank-savings',
+        { min_price: 5.4, max_price: 5.4 }
+      ),
+      makeMaster(
+        ORG_DEV_2142_ID,
+        'vinhomes-dev-2142',
+        'Vinhomes Developer',
+        'cat-dev',
+        'real-estate-developers',
+        { entity_type: 'organization', min_price: 0, max_price: 0 }
+      ),
+      makeMaster(
+        ORG_CHAIN_2142_ID,
+        'highlands-chain-2142',
+        'Highlands Coffee Chain',
+        'cat-chain',
+        'chains',
+        { min_price: 0, max_price: 0 }
+      ),
+      makeMaster(
+        PLACE_HOTEL_2142_ID,
+        'intercon-hotel-2142',
+        'InterContinental Saigon',
+        'cat-hotel',
+        'hotels',
+        { entity_type: 'place', min_price: 5_000_000, max_price: 8_000_000 }
+      ),
+      makeMaster(
+        PLACE_REST_2142_ID,
+        'pizza-4ps-rest-2142',
+        'Pizza 4Ps Le Thanh Ton',
+        'cat-rest',
+        'restaurants',
+        { min_price: 300_000, max_price: 600_000 }
+      ),
+    ];
+    trustViewRows = [
+      makeTrustOfferRow({
+        id: 'offer-2142-retail',
+        clusterId: RETAIL_2142_ID,
+        merchantId: MERCHANT_2142_A,
+        merchantName: 'CellphoneS',
+        platform: 'cellphones',
+        priceCurrent: 20_000_000,
+        isOfficial: true,
+        dosafeRisk: 5,
+        reviewRisk: 5,
+      }),
+      {
+        ...makeTrustOfferRow({
+          id: 'offer-2142-bank-int',
+          clusterId: BANK_INT_2142_ID,
+          merchantId: MERCHANT_2142_BANK,
+          merchantName: 'Vietcombank',
+          platform: 'bank',
+          priceCurrent: 6,
+          isOfficial: true,
+          dosafeRisk: 0,
+          reviewRisk: 0,
+        }),
+        currency: 'PCT',
+      },
+      {
+        ...makeTrustOfferRow({
+          id: 'offer-2142-bank-dec',
+          clusterId: BANK_DEC_2142_ID,
+          merchantId: MERCHANT_2142_BANK,
+          merchantName: 'ACB',
+          platform: 'bank',
+          priceCurrent: 5.4,
+          isOfficial: true,
+          dosafeRisk: 0,
+          reviewRisk: 0,
+        }),
+        currency: 'PCT',
+      },
+      makeTrustOfferRow({
+        id: 'offer-2142-org-dev',
+        clusterId: ORG_DEV_2142_ID,
+        merchantId: MERCHANT_2142_A,
+        merchantName: 'Direct',
+        platform: 'direct',
+        priceCurrent: 1_000_000,
+        isOfficial: true,
+        dosafeRisk: 0,
+        reviewRisk: 0,
+      }),
+      makeTrustOfferRow({
+        id: 'offer-2142-place-hotel',
+        clusterId: PLACE_HOTEL_2142_ID,
+        merchantId: MERCHANT_2142_A,
+        merchantName: 'Booking',
+        platform: 'booking',
+        priceCurrent: 5_000_000,
+        isOfficial: true,
+        dosafeRisk: 0,
+        reviewRisk: 0,
+      }),
+    ];
+    syncDerivedProductAndMerchantRows([
+      {
+        id: MERCHANT_2142_A,
+        platform: 'cellphones',
+        name: 'CellphoneS',
+        isOfficial: true,
+        dosafeRisk: 5,
+        reviewRisk: 5,
+        reviewBreakdown: { total_reviews: 30 },
+        followerCount: 100_000,
+      },
+      {
+        id: MERCHANT_2142_BANK,
+        platform: 'bank',
+        name: 'Vietcombank',
+        isOfficial: true,
+        dosafeRisk: 0,
+        reviewRisk: 0,
+        reviewBreakdown: { total_reviews: 30 },
+        followerCount: 100_000,
+      },
+    ]);
+
+    const mixedRouteRes = await GET(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/combo-cart?items=retail-phone-2142,vcb-12m-int-6,acb-12m-dec-54,vinhomes-dev-2142,intercon-hotel-2142',
+        { headers: { 'x-forwarded-for': '203.0.113.91' } }
+      )
+    );
+    assert.equal(mixedRouteRes.status, 200);
+    const mixedRouteJson = (await mixedRouteRes.json()) as {
+      ok: boolean;
+      data: {
+        items: Array<{
+          requestedSlug: string;
+          found: boolean;
+          offerCount: number;
+          dealRadar: unknown;
+        }>;
+        missingSlugs: string[];
+        uncoveredSlugs: string[];
+        singleStoreBest: unknown;
+        multiStoreOptimal: unknown;
+        cheapestPerItemSubtotalVnd: unknown;
+        merchantBadges: unknown[];
+      };
+    };
+    assert.equal(mixedRouteJson.ok, true);
+    assert.equal(mixedRouteJson.data.singleStoreBest, null);
+    assert.equal(mixedRouteJson.data.multiStoreOptimal, null);
+    assert.equal(mixedRouteJson.data.cheapestPerItemSubtotalVnd, null);
+    assert.deepEqual(mixedRouteJson.data.merchantBadges, []);
+    assert.deepEqual(mixedRouteJson.data.missingSlugs, [
+      'vcb-12m-int-6',
+      'acb-12m-dec-54',
+      'vinhomes-dev-2142',
+      'intercon-hotel-2142',
+    ]);
+    assert.deepEqual(mixedRouteJson.data.uncoveredSlugs, [
+      'vcb-12m-int-6',
+      'acb-12m-dec-54',
+      'vinhomes-dev-2142',
+      'intercon-hotel-2142',
+    ]);
+    const retailSummary2142 = mixedRouteJson.data.items.find(
+      (i) => i.requestedSlug === 'retail-phone-2142'
+    );
+    assert.equal(retailSummary2142?.found, true);
+    assert.equal(retailSummary2142?.offerCount, 1);
+    for (const badSlug of [
+      'vcb-12m-int-6',
+      'acb-12m-dec-54',
+      'vinhomes-dev-2142',
+      'intercon-hotel-2142',
+    ]) {
+      const summary = mixedRouteJson.data.items.find(
+        (i) => i.requestedSlug === badSlug
+      );
+      assert.equal(summary?.found, false, `${badSlug} must have found=false`);
+      assert.equal(summary?.offerCount, 0, `${badSlug} must have offerCount=0`);
+      assert.equal(
+        summary?.dealRadar,
+        null,
+        `${badSlug} must have dealRadar=null`
+      );
+    }
+
+    const catSlugRouteRes = await GET(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/combo-cart?items=vcb-12m-int-6,highlands-chain-2142,pizza-4ps-rest-2142',
+        { headers: { 'x-forwarded-for': '203.0.113.92' } }
+      )
+    );
+    assert.equal(catSlugRouteRes.status, 200);
+    const catSlugRouteJson = (await catSlugRouteRes.json()) as {
+      ok: boolean;
+      data: {
+        items: Array<{
+          requestedSlug: string;
+          found: boolean;
+          offerCount: number;
+          dealRadar: unknown;
+        }>;
+        missingSlugs: string[];
+        singleStoreBest: unknown;
+        multiStoreOptimal: unknown;
+      };
+    };
+    assert.equal(catSlugRouteJson.ok, true);
+    assert.equal(catSlugRouteJson.data.singleStoreBest, null);
+    assert.equal(catSlugRouteJson.data.multiStoreOptimal, null);
+    assert.deepEqual(catSlugRouteJson.data.missingSlugs, [
+      'vcb-12m-int-6',
+      'highlands-chain-2142',
+      'pizza-4ps-rest-2142',
+    ]);
+    for (const item of catSlugRouteJson.data.items) {
+      assert.equal(item.found, false);
+      assert.equal(item.offerCount, 0);
+      assert.equal(item.dealRadar, null);
+    }
+
+    const ogPctComboRes = await ogGet(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/og?type=combo&items=retail-phone-2142,vcb-12m-int-6',
+        { headers: { 'x-forwarded-for': '203.0.113.93' } }
+      )
+    );
+    assert.equal(
+      ogPctComboRes.status,
+      404,
+      'OG combo route must reject PCT bank-savings items with 404'
+    );
+
+    const ogNonRetailComboRes = await ogGet(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/og?type=combo&items=vinhomes-dev-2142,intercon-hotel-2142',
+        { headers: { 'x-forwarded-for': '203.0.113.94' } }
+      )
+    );
+    assert.equal(
+      ogNonRetailComboRes.status,
+      404,
+      'OG combo route must reject organization/place items with 404'
+    );
+
+    const directProfileLookups: string[] = [];
+    const directMastersBySlug = new Map(
+      masterRows.map((m) => [String(m.slug), m])
+    );
+    const directOffersByMasterId = new Map<string, unknown[]>([
+      [
+        BANK_INT_2142_ID,
+        [
+          {
+            ...makeOfferForFanOut(
+              'dir-bank-int',
+              MERCHANT_2142_BANK,
+              'Vietcombank',
+              'bank',
+              6
+            ),
+            currency: 'PCT',
+          },
+        ],
+      ],
+      [
+        BANK_DEC_2142_ID,
+        [
+          {
+            ...makeOfferForFanOut(
+              'dir-bank-dec',
+              MERCHANT_2142_BANK,
+              'ACB',
+              'bank',
+              5.4
+            ),
+            currency: 'PCT',
+          },
+        ],
+      ],
+      [
+        ORG_CHAIN_2142_ID,
+        [
+          makeOfferForFanOut(
+            'dir-chain',
+            MERCHANT_2142_A,
+            'Direct',
+            'direct',
+            50_000
+          ),
+        ],
+      ],
+      [
+        PLACE_REST_2142_ID,
+        [
+          makeOfferForFanOut(
+            'dir-rest',
+            MERCHANT_2142_A,
+            'Direct',
+            'direct',
+            300_000
+          ),
+        ],
+      ],
+    ]);
+
+    const directIneligibleRes = await executeComboCartOptimization(
+      {
+        items: [
+          'vcb-12m-int-6',
+          'acb-12m-dec-54',
+          'vinhomes-dev-2142',
+          'highlands-chain-2142',
+          'pizza-4ps-rest-2142',
+        ],
+        officialOnly: false,
+        minTrust: 0,
+        maxStores: 2,
+        shippingVnd: 30_000,
+      },
+      {
+        resolveWatchlistSlug: async () => null,
+        getCachedMasterProductBySlug: async (slug) =>
+          (directMastersBySlug.get(slug) as never) ?? null,
+        getMasterProductOffersBatch: async () =>
+          directOffersByMasterId as never,
+        getCachedMerchantProfileById: async (merchantId) => {
+          directProfileLookups.push(merchantId);
+          return null;
+        },
+        getCachedCategorySlugById: async () =>
+          new Map([
+            ['cat-bank', 'bank-savings'],
+            ['cat-dev', 'real-estate-developers'],
+            ['cat-chain', 'chains'],
+            ['cat-hotel', 'hotels'],
+            ['cat-rest', 'restaurants'],
+          ]),
+      }
+    );
+    assert.equal(directIneligibleRes.ok, true);
+    if (directIneligibleRes.ok) {
+      assert.equal(directIneligibleRes.data.singleStoreBest, null);
+      assert.equal(directIneligibleRes.data.multiStoreOptimal, null);
+      assert.deepEqual(directIneligibleRes.data.merchantBadges, []);
+      assert.equal(directProfileLookups.length, 0);
+      assert.deepEqual(directIneligibleRes.data.missingSlugs, [
+        'vcb-12m-int-6',
+        'acb-12m-dec-54',
+        'vinhomes-dev-2142',
+        'highlands-chain-2142',
+        'pizza-4ps-rest-2142',
+      ]);
+      for (const item of directIneligibleRes.data.items) {
+        assert.equal(item.found, false);
+        assert.equal(item.offerCount, 0);
+        assert.equal(item.dealRadar, null);
+      }
+      assert.equal(
+        directIneligibleRes.data.items.find(
+          (i) => i.requestedSlug === 'vcb-12m-int-6'
+        )?.productHref,
+        '/bank-savings/vcb-12m-int-6'
+      );
+      assert.equal(
+        directIneligibleRes.data.items.find(
+          (i) => i.requestedSlug === 'vinhomes-dev-2142'
+        )?.productHref,
+        '/real-estate-developers/vinhomes-dev-2142'
+      );
+    }
+
+    // P1/P2 regression: VND-defaulted offer rows must not mask bank-savings / PCT
+    // masters, and productHref fallback must use resolvedCategorySlugById + hyphenated slugs.
+    const BANK_VND_OFFER_ID = '66666666-6666-4666-8666-666666666608';
+    const BANK_CAT_ID_ONLY_ID = '66666666-6666-4666-8666-666666666609';
+    itemRows = [];
+    masterRows = [
+      makeMaster(
+        RETAIL_2142_ID,
+        'retail-phone-2142',
+        'Retail Phone 2142',
+        'cat-phone',
+        'smartphones'
+      ),
+      makeMaster(
+        BANK_VND_OFFER_ID,
+        'bidv-12m-vnd-offer-6',
+        'BIDV 12M Savings 6%',
+        'cat-bank',
+        'bank-savings',
+        { min_price: 6, max_price: 6 }
+      ),
+      {
+        id: BANK_CAT_ID_ONLY_ID,
+        slug: 'tcb-12m-catid-only-6',
+        name: 'Techcombank 12M 6%',
+        brand: 'Techcombank',
+        model: '12M',
+        category_id: 'cat-bank',
+        status: 'published',
+        min_price: 6,
+        max_price: 6,
+        merchant_count: 1,
+        metadata: null,
+        specifications: null,
+      },
+    ];
+    trustViewRows = [
+      makeTrustOfferRow({
+        id: 'offer-2142-retail-2',
+        clusterId: RETAIL_2142_ID,
+        merchantId: MERCHANT_2142_A,
+        merchantName: 'CellphoneS',
+        platform: 'cellphones',
+        priceCurrent: 20_000_000,
+        isOfficial: true,
+        dosafeRisk: 5,
+        reviewRisk: 5,
+      }),
+      {
+        ...makeTrustOfferRow({
+          id: 'offer-2142-bank-vnd-default',
+          clusterId: BANK_VND_OFFER_ID,
+          merchantId: MERCHANT_2142_BANK,
+          merchantName: 'BIDV',
+          platform: 'bank',
+          priceCurrent: 6,
+          isOfficial: true,
+          dosafeRisk: 0,
+          reviewRisk: 0,
+        }),
+        currency: 'VND',
+      },
+      makeTrustOfferRow({
+        id: 'offer-2142-bank-omitted-currency',
+        clusterId: BANK_CAT_ID_ONLY_ID,
+        merchantId: MERCHANT_2142_BANK,
+        merchantName: 'Techcombank',
+        platform: 'bank',
+        priceCurrent: 6,
+        isOfficial: true,
+        dosafeRisk: 0,
+        reviewRisk: 0,
+      }),
+    ];
+    syncDerivedProductAndMerchantRows([
+      {
+        id: MERCHANT_2142_A,
+        platform: 'cellphones',
+        name: 'CellphoneS',
+        isOfficial: true,
+        dosafeRisk: 5,
+        reviewRisk: 5,
+        reviewBreakdown: { total_reviews: 30 },
+        followerCount: 100_000,
+      },
+      {
+        id: MERCHANT_2142_BANK,
+        platform: 'bank',
+        name: 'Vietcombank',
+        isOfficial: true,
+        dosafeRisk: 0,
+        reviewRisk: 0,
+        reviewBreakdown: { total_reviews: 30 },
+        followerCount: 100_000,
+      },
+    ]);
+
+    const maskedOfferRouteRes = await GET(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/combo-cart?items=retail-phone-2142,bidv-12m-vnd-offer-6,tcb-12m-catid-only-6',
+        { headers: { 'x-forwarded-for': '203.0.113.95' } }
+      )
+    );
+    assert.equal(maskedOfferRouteRes.status, 200);
+    const maskedOfferRouteJson = (await maskedOfferRouteRes.json()) as {
+      ok: boolean;
+      data: {
+        items: Array<{
+          requestedSlug: string;
+          categorySlug: string | null;
+          productHref: string | null;
+          found: boolean;
+          offerCount: number;
+          dealRadar: unknown;
+        }>;
+        missingSlugs: string[];
+        singleStoreBest: unknown;
+        multiStoreOptimal: unknown;
+        merchantBadges: unknown[];
+      };
+    };
+    assert.equal(maskedOfferRouteJson.ok, true);
+    assert.equal(maskedOfferRouteJson.data.singleStoreBest, null);
+    assert.equal(maskedOfferRouteJson.data.multiStoreOptimal, null);
+    assert.deepEqual(maskedOfferRouteJson.data.merchantBadges, []);
+    assert.deepEqual(maskedOfferRouteJson.data.missingSlugs, [
+      'bidv-12m-vnd-offer-6',
+      'tcb-12m-catid-only-6',
+    ]);
+    for (const badSlug of ['bidv-12m-vnd-offer-6', 'tcb-12m-catid-only-6']) {
+      const summary = maskedOfferRouteJson.data.items.find(
+        (i) => i.requestedSlug === badSlug
+      );
+      assert.equal(summary?.found, false);
+      assert.equal(summary?.offerCount, 0);
+      assert.equal(summary?.dealRadar, null);
+      assert.equal(summary?.categorySlug, 'bank-savings');
+      assert.equal(summary?.productHref, `/bank-savings/${badSlug}`);
+    }
+
+    // Verify resolveComboItemHref accepts hyphenated item categories when
+    // resolved via an item row (e.g. itemCategoryId -> bank-savings).
+    const itemLinkedRes = await executeComboCartOptimization(
+      {
+        items: ['retail-phone-2142', 'tcb-item-slug'],
+      },
+      {
+        resolveWatchlistSlug: async (slug) =>
+          slug === 'tcb-item-slug'
+            ? {
+                variantSlug: 'tcb-12m-catid-only-6',
+                itemSlug: 'tcb-item-slug',
+                itemCategoryId: 'cat-bank',
+                sizeRequired: false,
+              }
+            : null,
+        getCachedMasterProductBySlug: async (slug) =>
+          (masterRows.find((m) => m.slug === slug) as never) ?? null,
+        getMasterProductOffersBatch: async () => new Map(),
+        getCachedMerchantProfileById: async () => null,
+        getCachedCategorySlugById: async () =>
+          new Map([
+            ['cat-phone', 'smartphones'],
+            ['cat-bank', 'bank-savings'],
+          ]),
+      }
+    );
+    assert.equal(itemLinkedRes.ok, true);
+    if (itemLinkedRes.ok) {
+      const linkedBank = itemLinkedRes.data.items.find(
+        (i) => i.requestedSlug === 'tcb-item-slug'
+      );
+      assert.equal(linkedBank?.found, false);
+      assert.equal(linkedBank?.productHref, '/bank-savings/tcb-item-slug');
+    }
+
     console.warn('All GET /api/v1/rate/combo-cart tests passed');
   } finally {
     globalThis.fetch = origFetch;
