@@ -144,87 +144,86 @@ export default async function MerchantsDirectoryPage({
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
       >
-        <div
-          className="hero-banner rate-surface-dark rate-ink-on-dark position-relative overflow-hidden"
-          style={{
-            background:
-              'radial-gradient(circle at 18% 22%, rgba(216, 48, 48, 0.16), transparent 45%), radial-gradient(circle at 82% 18%, rgba(45, 186, 105, 0.14), transparent 42%), linear-gradient(180deg, #0f1113 0%, #141821 100%)',
-            paddingTop: '3.5rem',
-            paddingBottom: '3.75rem',
-            borderBottom: '1px solid var(--rate-glass-border)',
-          }}
-        >
-          <div className="position-relative z-1 container">
-            <div className="row justify-content-center align-items-center">
-              <div className="col-xl-12 col-lg-12 col-md-12 col-sm-12">
-                <div className="position-relative mt-2 text-start">
-                  <span className="rate-eyebrow mb-3">
-                    {t('dirHeroBadge1')} · {t('dirHeroBadge2')}
-                  </span>
-                  <h1
-                    className="fw-bold mb-2 text-white"
-                    style={{
-                      fontSize: 'clamp(1.75rem, 3.2vw, 2.5rem)',
-                      letterSpacing: '-0.025em',
-                    }}
-                  >
-                    {t('dirHeroTitle')}
-                  </h1>
-                  <p
-                    className="fs-6 mb-0"
-                    style={{
-                      color: 'var(--rate-fg-secondary)',
-                      maxWidth: '760px',
-                    }}
-                  >
-                    {t('dirHeroSubtitle')}
-                  </p>
-                </div>
-              </div>
+        <div className="hero-banner rate-surface-dark rate-ink-on-dark relative overflow-hidden border-b-[1px] border-solid border-[var(--rate-glass-border)] bg-elevated pt-[3.5rem]! pb-[3.75rem]! text-fg-primary">
+          <div className="relative z-1 mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <div className="mt-[8px] text-left">
+              <span className="rate-eyebrow mb-[12px]">
+                {t('dirHeroBadge1')} · {t('dirHeroBadge2')}
+              </span>
+              <h1 className="mt-[0px]! mb-[8px]! text-[clamp(1.75rem,3.2vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.025em] text-fg-primary!">
+                {t('dirHeroTitle')}
+              </h1>
+              <p className="mb-[0px]! max-w-[760px] text-[16px]! leading-[1.6]! text-fg-secondary!">
+                {t('dirHeroSubtitle')}
+              </p>
             </div>
           </div>
         </div>
 
-        <section className="py-5">
-          <div className="container">
-            <nav aria-label="breadcrumb" className="mb-4">
-              <ol className="breadcrumb small mb-0">
-                <li className="breadcrumb-item">
-                  <Link href="/" className="text-decoration-none">
+        <section className="bg-canvas py-[48px]!">
+          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <nav aria-label="breadcrumb" className="mb-[20px]">
+              <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
+                <li>
+                  <Link
+                    href="/"
+                    data-slot="link"
+                    className="text-fg-secondary no-underline hover:text-fg-primary hover:underline"
+                  >
                     {t('breadcrumbHome')}
                   </Link>
                 </li>
-                <li className="breadcrumb-item active" aria-current="page">
+                <li aria-hidden="true" className="text-fg-muted">
+                  /
+                </li>
+                <li aria-current="page" className="font-medium text-fg-primary">
                   {t('breadcrumbMerchants')}
                 </li>
               </ol>
             </nav>
 
             {/* Dual Risk Score Explanation Banner */}
-            <Card tone="elevated" className="mb-4 p-4 shadow-sm">
-              <div className="row g-3 align-items-center">
-                <div className="col-lg-8">
-                  <h2 className="h5 fw-bold d-flex align-items-center mb-1 gap-2">
+            <Card
+              tone="elevated"
+              className="mb-[24px] p-[20px] shadow-xs sm:p-[24px]"
+            >
+              <div className="grid grid-cols-1 items-center gap-[16px] lg:grid-cols-12">
+                <div className="lg:col-span-8">
+                  <h2 className="mt-[0px]! mb-[4px]! flex items-center gap-[8px] text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
                     <BsShieldCheck
                       aria-hidden="true"
-                      className="text-primary"
+                      className="shrink-0 text-ink-primary"
                     />
-                    {t('dualEngineTitle')}
+                    <span>{t('dualEngineTitle')}</span>
                   </h2>
-                  <p className="text-muted small mb-0">
+                  <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
                     {t.rich('dualEngineDesc', {
-                      b: (chunks) => <strong>{chunks}</strong>,
+                      b: (chunks) => (
+                        <strong className="text-fg-primary">{chunks}</strong>
+                      ),
                     })}
                   </p>
                 </div>
-                <div className="col-lg-4 text-lg-end d-flex justify-content-lg-end flex-wrap gap-2">
-                  <Button variant="primary" size="sm" wrap asChild>
+                <div className="flex flex-wrap gap-[8px] lg:col-span-4 lg:justify-end">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    wrap
+                    className="min-h-[44px] sm:min-h-9"
+                    asChild
+                  >
                     <Link href="/inspect">
                       <BsSearch aria-hidden="true" />
                       {t('inspectUrlBtn')}
                     </Link>
                   </Button>
-                  <Button variant="outline-primary" size="sm" wrap asChild>
+                  <Button
+                    variant="outline-primary"
+                    size="sm"
+                    wrap
+                    className="min-h-[44px] sm:min-h-9"
+                    asChild
+                  >
                     <Link href="/smartphones">{t('browseProductsBtn')}</Link>
                   </Button>
                 </div>

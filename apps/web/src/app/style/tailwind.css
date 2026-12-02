@@ -18,10 +18,12 @@
 @source "../../components/auth/RateAuthPortal.tsx";
 @source "../../components/product/PlaceDetailsSection.tsx";
 @source "../../components/contact/CommunityQuarantineSubmitForm.tsx";
+@source "../../components/merchants/MerchantDirectoryExplorer.tsx";
 @source "../../app/not-found.tsx";
 @source "../../app/[locale]/not-found.tsx";
 @source "../../app/[locale]/contact-us/page.tsx";
 @source "../../app/[locale]/developers/page.tsx";
+@source "../../app/[locale]/merchants/page.tsx";
 @source "../../app/[locale]/components/navbar/NavbarDarkDynamic.tsx";
 @source "../../app/[locale]/components/catalog-sort-dropdown.tsx";
 @source "../../app/[locale]/components/list-sidebar-one.tsx";
