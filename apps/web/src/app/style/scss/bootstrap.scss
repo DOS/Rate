@@ -2,8 +2,8 @@
 // (DOS/Rate#1329). The full dist bootstrap.css was about 230 KB raw and
 // blocked the first paint on every page.
 //
-// Left out, because no page renders them: accordion, alert, modal, tooltip, popover,
-// carousel, spinners, pagination, toasts, placeholders, transitions, dropdown,
+// Left out, because no page renders them: accordion, alert, badge, modal, tooltip,
+// popover, carousel, spinners, pagination, toasts, placeholders, transitions, dropdown,
 // nav, navbar, list-group, button-group, close. Add the partial back here
 // before using one of them.
 
@@ -75,7 +75,6 @@ $utilities: map-remove(
 @import 'bootstrap/scss/buttons';
 @import 'bootstrap/scss/card';
 @import 'bootstrap/scss/breadcrumb';
-@import 'bootstrap/scss/badge';
 @import 'bootstrap/scss/progress';
 @import 'bootstrap/scss/helpers';
 @import 'bootstrap/scss/utilities/api';

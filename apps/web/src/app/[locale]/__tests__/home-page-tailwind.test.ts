@@ -363,7 +363,7 @@ async function main() {
   const selfSrc = readFileSync(__filename, 'utf8');
 
   // 1. @source registration in tailwind.css, zero route CSS module (keeps shared chunk under 50 KB budget),
-  //    and unused bootstrap/scss/alert partial removed.
+  //    and unused bootstrap/scss/alert + bootstrap/scss/badge partials removed.
   assert.ok(
     tailwindSrc.includes('@source "../../app/[locale]/page.tsx";'),
     'tailwind.css must scan app/[locale]/page.tsx'
@@ -377,6 +377,11 @@ async function main() {
     bootstrapSrc.includes("@import 'bootstrap/scss/alert';"),
     false,
     'bootstrap.scss must not import unused bootstrap/scss/alert partial'
+  );
+  assert.equal(
+    bootstrapSrc.includes("@import 'bootstrap/scss/badge';"),
+    false,
+    'bootstrap.scss must not import unused bootstrap/scss/badge partial'
   );
 
   // 2. Zero em-dashes, en-dashes, or HTML dash entities across touched files.
