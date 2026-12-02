@@ -55,9 +55,10 @@ const PHILIPS_AC3420 = 'https://www.philips.com.vn/c-p/AC3420_10/pureprotect-wat
 type Specs = FlagshipDeviceSeed['specifications'];
 type KeySpecs = FlagshipDeviceSeed['key_specs'];
 type Sources = Readonly<Record<string, string>>;
-type ApplianceCategory = 'tvs' | 'refrigerators' | 'air-purifiers';
+export type ApplianceCategory =
+  'tvs' | 'refrigerators' | 'air-purifiers' | 'washing-machines' | 'air-conditioners' | 'cameras';
 
-interface SeedInput {
+export interface SeedInput {
   readonly categorySlug: ApplianceCategory;
   readonly brand: string;
   /** The model code as the manufacturer writes it, e.g. `UA55M77H`. */
@@ -82,7 +83,7 @@ function sourcesFor(specifications: Specs, url: string): Sources {
   return out;
 }
 
-function seed(input: SeedInput): FlagshipDeviceSeed {
+export function seed(input: SeedInput): FlagshipDeviceSeed {
   const brandKey = input.brand.toLowerCase();
   return {
     categorySlug: input.categorySlug,
@@ -107,7 +108,7 @@ function seed(input: SeedInput): FlagshipDeviceSeed {
   };
 }
 
-const AVAILABLE: NonNullable<Specs['availability']> = { status: 'Available' };
+export const AVAILABLE: NonNullable<Specs['availability']> = { status: 'Available' };
 
 // ---------------------------------------------------------------------------------------
 // Televisions

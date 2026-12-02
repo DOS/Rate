@@ -20,6 +20,7 @@ import {
 import { SOURCED_SEEDS_WAVE2_WATCH_OTHER } from './flagship-seed-sourced-wave2-watch-other.js';
 import { SOURCED_SEEDS_WAVE2_PHONES } from './flagship-seed-sourced-wave2-phones.js';
 import { SOURCED_SEEDS_WAVE3_APPLIANCES } from './flagship-seed-sourced-wave3-appliances.js';
+import { SOURCED_SEEDS_WAVE4 } from './flagship-seed-sourced-wave4-appliances-cameras.js';
 
 /**
  * Spec-only device catalog entry. It deliberately carries no listings, prices, merchants,
@@ -34,7 +35,10 @@ export interface FlagshipDeviceSeed {
     | 'earbuds'
     | 'tvs'
     | 'refrigerators'
-    | 'air-purifiers';
+    | 'air-purifiers'
+    | 'washing-machines'
+    | 'air-conditioners'
+    | 'cameras';
   brand: string;
   model: string;
   variant_name: string;
@@ -3773,6 +3777,9 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   // Wave 3 sourced television, refrigerator and air purifier seeds
   // (flagship-seed-sourced-wave3-appliances.ts, DOS/Rate#2190).
   ...SOURCED_SEEDS_WAVE3_APPLIANCES,
+  // Wave 4 sourced washing machine, air conditioner and camera seeds
+  // (flagship-seed-sourced-wave4-appliances-cameras.ts, DOS/Rate#2292).
+  ...SOURCED_SEEDS_WAVE4,
 ];
 
 /**
