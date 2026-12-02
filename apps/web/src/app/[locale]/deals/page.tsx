@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
 import type { MasterProduct } from '@repo/shared-data';
@@ -114,6 +115,14 @@ export default async function DealsPage({ params }: PageProps) {
         mainClassName="bg-light"
         populatedCategorySlugs={populatedCategorySlugs}
       >
+        <StaticPageJsonLd
+          locale={locale}
+          type="CollectionPage"
+          path="/deals"
+          namespace="deals"
+          titleKey="metaTitle"
+          descriptionKey="metaDescription"
+        />
         <section className="py-4">
           <div className="container">
             <Card className="rate-scoreboard-dark rate-surface-dark mb-4 p-4">

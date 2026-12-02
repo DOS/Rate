@@ -1,4 +1,6 @@
 import type { Metadata } from 'next';
+import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
+import { pageOpenGraph } from '@/lib/seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
 import {
@@ -47,6 +49,7 @@ export async function generateMetadata({
     alternates: {
       canonical: canonicalUrl,
     },
+    openGraph: pageOpenGraph(locale, canonicalUrl),
   };
 }
 
@@ -144,6 +147,14 @@ export default async function MerchantsDirectoryPage({
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
       >
+        <StaticPageJsonLd
+          locale={locale}
+          type="CollectionPage"
+          path="/merchants"
+          namespace="merchants"
+          titleKey="dirMetaTitle"
+          descriptionKey="dirMetaDesc"
+        />
         <div className="hero-banner rate-surface-dark rate-ink-on-dark relative overflow-hidden border-b-[1px] border-solid border-[var(--rate-glass-border)] bg-elevated pt-[3.5rem]! pb-[3.75rem]! text-fg-primary">
           <div className="relative z-1 mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="mt-[8px] text-left">

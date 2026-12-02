@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { NextRequest } from 'next/server';
 import sharp from 'sharp';
 import {
@@ -15,6 +15,7 @@ import {
   absoluteUrl,
   buildOgTruthCardImage,
   buildOgTruthCardPath,
+  defaultOpenGraph,
   defaultTwitterCard,
   fitDescription,
   fitTitle,
@@ -23,8 +24,10 @@ import {
   isOgComboShippingPreset,
   isValidOgSlug,
   normalizeOgLocale,
+  pageOpenGraph,
   parseOgVersusPair,
   siteJsonLd,
+  staticPageJsonLd,
 } from '../seo';
 import {
   OG_TRUTH_CARD_CACHE_CONTROL,
@@ -32,6 +35,7 @@ import {
   renderOgTruthCardPng,
   sanitizeOgCardText,
 } from '../og-truth-card';
+import { serializeJsonLd } from '../../components/seo/JsonLd';
 import { BoundedSlidingWindowRateLimiter } from '../../server/rate/api-handler';
 import {
   OPTIONS as ogOptions,
@@ -511,6 +515,154 @@ function main() {
     sitemapSrc,
     /path:\s*'\/watchlist'/,
     'the sitemap must not list /watchlist'
+  );
+
+  // DOS/Rate#2254: og:url is the page's canonical on every page that has a canonical.
+  assert.deepEqual(pageOpenGraph('en', 'https://rate.vn/cafes'), {
+    ...defaultOpenGraph('en'),
+    url: 'https://rate.vn/cafes',
+  });
+  assert.equal(pageOpenGraph('xx', 'https://rate.vn/').locale, 'vi_VN');
+  const localeDir = new URL('../../app/[locale]/', import.meta.url);
+  const pageFiles = [
+    new URL('page.tsx', localeDir),
+    ...readdirSync(localeDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => new URL(`${entry.name}/page.tsx`, localeDir)),
+  ].filter((url) => {
+    try {
+      readFileSync(url);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  // The watchlist is noindex (DOS/Rate#2255), so it has no use for an og:url.
+  const withCanonical = pageFiles.filter(
+    (url) =>
+      !url.pathname.endsWith('/watchlist/page.tsx') &&
+      /canonical:/.test(readFileSync(url, 'utf8'))
+  );
+  assert.ok(
+    withCanonical.length > 40,
+    'the guard sees the pages with a canonical'
+  );
+  const missingOgUrl = withCanonical.filter((url) => {
+    const src = readFileSync(url, 'utf8');
+    // Either the helper, or an openGraph block of its own that names a url.
+    return !(
+      /pageOpenGraph\(/.test(src) || /openGraph:\s*\{[^}]*\burl:/s.test(src)
+    );
+  });
+  assert.deepEqual(
+    missingOgUrl.map((url) => url.pathname.split('/[locale]/')[1]),
+    [],
+    'every page with a canonical sets og:url (use pageOpenGraph)'
+  );
+
+  const escaped = serializeJsonLd({
+    t: `</script><b>&${String.fromCharCode(0x2028)}${String.fromCharCode(0x2029)}`,
+  });
+  assert.doesNotMatch(escaped, /[<>&]/);
+  assert.ok(!escaped.includes(String.fromCharCode(0x2028)));
+  assert.ok(!escaped.includes(String.fromCharCode(0x2029)));
+  assert.equal(
+    JSON.parse(escaped).t,
+    `</script><b>&${String.fromCharCode(0x2028)}${String.fromCharCode(0x2029)}`,
+    'escaping keeps the data'
+  );
+
+  // DOS/Rate#2254: the category ItemList states the size of the whole category, and only
+  // while no filter narrows it; the static pages carry JSON-LD.
+  const categoryPageSrc = readFileSync(
+    new URL('../../app/[locale]/smartphones/page.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.match(
+    categoryPageSrc,
+    /activeChips\.length === 0 && !q && facets\.totalUnfiltered > 0\s*\?\s*\{ numberOfItems: facets\.totalUnfiltered \}/,
+    'the category ItemList carries numberOfItems'
+  );
+  for (const [page, marker] of [
+    ['about-us', 'type="AboutPage"'],
+    ['contact-us', 'type="ContactPage"'],
+    ['privacy-policy', 'type="WebPage"'],
+    ['developers', 'type="WebPage"'],
+    ['merchants', 'type="CollectionPage"'],
+    ['deals', 'type="CollectionPage"'],
+    ['inspect', 'type="WebPage"'],
+    ['compare', 'type="WebPage"'],
+    ['faq', "type: 'FAQPage'"],
+  ] as const) {
+    const src = readFileSync(
+      new URL(`../../app/[locale]/${page}/page.tsx`, import.meta.url),
+      'utf8'
+    );
+    assert.ok(src.includes(marker), `${page} must emit ${marker} JSON-LD`);
+  }
+
+  const faqLd = staticPageJsonLd({
+    type: 'FAQPage',
+    path: '/faq',
+    name: 'Hỏi đáp',
+    description: 'Câu hỏi thường gặp',
+    locale: 'vi',
+    faq: [
+      { question: 'Rate.vn là gì?', answer: 'Một trang so sánh giá.' },
+      { question: '  ', answer: 'bỏ' },
+      { question: 'Có miễn phí không?', answer: '' },
+      { question: 'Dữ liệu từ đâu?', answer: 'Từ các cửa hàng.' },
+    ],
+  });
+  assert.equal(faqLd['@type'], 'FAQPage');
+  assert.equal(faqLd.url, 'https://rate.vn/faq');
+  assert.equal(faqLd['@id'], 'https://rate.vn/faq#webpage');
+  assert.deepEqual(faqLd.isPartOf, { '@id': 'https://rate.vn/#website' });
+  assert.deepEqual(faqLd.publisher, { '@id': 'https://rate.vn/#organization' });
+  assert.deepEqual(
+    (faqLd as { mainEntity: unknown }).mainEntity,
+    [
+      {
+        '@type': 'Question',
+        name: 'Rate.vn là gì?',
+        acceptedAnswer: { '@type': 'Answer', text: 'Một trang so sánh giá.' },
+      },
+      {
+        '@type': 'Question',
+        name: 'Dữ liệu từ đâu?',
+        acceptedAnswer: { '@type': 'Answer', text: 'Từ các cửa hàng.' },
+      },
+    ],
+    'an entry without a question or an answer is left out'
+  );
+  // A FAQPage with no usable question is a plain WebPage; other types carry no mainEntity.
+  const emptyFaq = staticPageJsonLd({
+    type: 'FAQPage',
+    path: '/faq',
+    name: 'x',
+    description: 'y',
+    locale: 'en',
+    faq: [{ question: '', answer: '' }],
+  });
+  assert.equal(emptyFaq['@type'], 'WebPage');
+  assert.equal('mainEntity' in emptyFaq, false);
+  const aboutLd = staticPageJsonLd({
+    type: 'AboutPage',
+    path: '/about-us',
+    name: 'About\u0000 us',
+    description: 'a\n  b',
+    locale: 'cs',
+  });
+  assert.equal(aboutLd['@type'], 'AboutPage');
+  assert.equal(aboutLd.name, 'About us');
+  assert.equal(aboutLd.description, 'a b');
+  assert.equal(aboutLd.inLanguage, 'cs');
+  assert.equal(
+    staticPageJsonLd({
+      ...{ type: 'WebPage', path: '/x', name: 'n', description: 'd' },
+      locale: 'zz',
+    }).inLanguage,
+    'vi'
   );
 
   // DOS/Rate#2094: Service detail pages emit @type: 'Service' JSON-LD (without retail sku)

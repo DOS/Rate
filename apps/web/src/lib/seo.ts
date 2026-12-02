@@ -503,3 +503,77 @@ export function defaultOpenGraph(locale: string) {
     images: [SHARE_IMAGE],
   };
 }
+
+/**
+ * A page's own Open Graph block: the shared base fields plus `og:url`, which is the page's
+ * canonical URL (DOS/Rate#2254). Next fills the title and description from the page's own.
+ */
+export function pageOpenGraph(locale: string, url: string) {
+  return { ...defaultOpenGraph(locale), url };
+}
+
+export type StaticPageType =
+  'WebPage' | 'AboutPage' | 'ContactPage' | 'FAQPage' | 'CollectionPage';
+
+export interface FaqEntry {
+  readonly question: string;
+  readonly answer: string;
+}
+
+function cleanJsonLdText(value: unknown, max: number): string {
+  return typeof value === 'string'
+    ? value
+        .replace(/\p{Cc}+/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, max)
+    : '';
+}
+
+/**
+ * JSON-LD for a static or utility page (DOS/Rate#2254): a `WebPage` (or its `AboutPage`,
+ * `ContactPage`, `CollectionPage` or `FAQPage` subtype) that belongs to the site's `WebSite`
+ * and names the `Organization`, by the `@id`s the home page defines. A `FAQPage` lists its
+ * questions as `mainEntity`; an entry with an empty question or answer is left out, and
+ * with none left the page stays a plain `WebPage`.
+ */
+export function staticPageJsonLd(input: {
+  readonly type: StaticPageType;
+  readonly path: string;
+  readonly name: string;
+  readonly description: string;
+  readonly locale: string;
+  readonly faq?: readonly FaqEntry[];
+}) {
+  const locale =
+    input.locale === 'en' || input.locale === 'cs' ? input.locale : 'vi';
+  const url = absoluteUrl(input.path);
+  const questions = (input.faq ?? [])
+    .map((entry) => ({
+      question: cleanJsonLdText(entry.question, 300),
+      answer: cleanJsonLdText(entry.answer, 1000),
+    }))
+    .filter((entry) => entry.question && entry.answer);
+  const type =
+    input.type === 'FAQPage' && questions.length === 0 ? 'WebPage' : input.type;
+  return {
+    '@context': 'https://schema.org',
+    '@type': type,
+    '@id': `${url}#webpage`,
+    url,
+    name: cleanJsonLdText(input.name, 200),
+    description: cleanJsonLdText(input.description, 500),
+    inLanguage: locale,
+    isPartOf: { '@id': `${SITE_URL}/#website` },
+    publisher: { '@id': `${SITE_URL}/#organization` },
+    ...(type === 'FAQPage'
+      ? {
+          mainEntity: questions.map((entry) => ({
+            '@type': 'Question',
+            name: entry.question,
+            acceptedAnswer: { '@type': 'Answer', text: entry.answer },
+          })),
+        }
+      : {}),
+  };
+}
