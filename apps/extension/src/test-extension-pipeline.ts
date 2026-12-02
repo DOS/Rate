@@ -16234,6 +16234,790 @@ async function runTests() {
       '  ✅ [DOS/Rate#2092: 32 canonical categories, organization suppression, PCT pricing & 5-star scores] Verified'
     );
   }
+
+  // --- DOS/Rate#2174: Place exclusion from pin/combo & pinned alerts live price refresh ---
+  {
+    const { PLACE_CATEGORY_SLUGS, ORGANIZATION_CATEGORY_SLUGS } =
+      await import('./types.js');
+    const { isOrganizationEntity, isPinExcludedEntity, isPlaceEntity } =
+      await import('./security-guards.js');
+    const {
+      PINNED_ALERTS_STORAGE_KEY,
+      applyLivePricesToPinnedAlerts,
+      buildWatchlistComboCartUrl,
+      extractLivePricesFromWatchlistResponse,
+      extractValidPinnedComboSlugs,
+      renderPinAlertButtonHtml,
+      renderPinnedAlertsCardHtml,
+      resolveLookupBestPriceVnd,
+      resolvePinEligibleProductSlug,
+      resolvePinnedAlertLivePriceVnd,
+    } = await import('./sidepanel/panel-view.js');
+    const { formatCatalogueEntry } = await import('./i18n.js');
+
+    // 1. Place and organization entity classification & pinSlug / combo URL guards
+    assert.equal(PLACE_CATEGORY_SLUGS.length, 9);
+    for (const slug of PLACE_CATEGORY_SLUGS) {
+      assert.equal(
+        isPlaceEntity({ categorySlug: slug }),
+        true,
+        `${slug} must be classified as place`
+      );
+      assert.equal(
+        isPinExcludedEntity({ categorySlug: slug }),
+        true,
+        `${slug} must be excluded from pin and combo cart`
+      );
+      assert.equal(isOrganizationEntity({ categorySlug: slug }), false);
+    }
+    for (const slug of ORGANIZATION_CATEGORY_SLUGS) {
+      assert.equal(isOrganizationEntity({ categorySlug: slug }), true);
+      assert.equal(isPinExcludedEntity({ categorySlug: slug }), true);
+      assert.equal(isPlaceEntity({ categorySlug: slug }), false);
+    }
+    assert.equal(
+      isPinExcludedEntity({ entityType: 'place', categorySlug: 'smartphones' }),
+      true
+    );
+    assert.equal(
+      isPinExcludedEntity({
+        entity_type: 'place',
+        categorySlug: 'smartphones',
+      }),
+      true
+    );
+    assert.equal(
+      isPinExcludedEntity({
+        entityType: 'product',
+        categorySlug: 'smartphones',
+      }),
+      false
+    );
+
+    const makeLookup2174 = (
+      overrides: Partial<ExtensionLookupData> = {}
+    ): ExtensionLookupData => ({
+      matchStatus: 'exact_listing',
+      platform: 'shopee',
+      canonicalUrl: null,
+      detectedStorageGb: null,
+      isAccessoryOrPart: false,
+      accessoryReason: null,
+      variantCandidates: [],
+      priceAssessment: {
+        verdict: 'fair_market_price',
+        badgeLabel: 'Fair',
+        explanation: 'Fair',
+        observedPrice: 5_000_000,
+        observedOriginalPrice: null,
+        claimedDiscountPct: 0,
+        vsMarketMedianPct: 0,
+        marketMinPrice: 5_000_000,
+        marketMedianPrice: 5_200_000,
+        marketMaxPrice: 5_500_000,
+        historicalMinPrice: 4_900_000,
+        historicalMaxPrice: 5_600_000,
+        cheaperOfferCount: 0,
+        maxSavingsAmount: 0,
+      },
+      masterProduct: {
+        id: 'mp-2174',
+        slug: 'fusion-suites-saigon',
+        name: 'Fusion Suites Saigon',
+        brand: 'Fusion',
+        model: 'Suites',
+        storage_gb: null,
+        ram_gb: null,
+        min_price: 5_000_000,
+        max_price: 6_000_000,
+        merchant_count: 2,
+        average_rating: 4.6,
+        user_rating_weighted: 4.6,
+        expert_rating: null,
+        authentic_review_count: 15,
+        total_reviews: 18,
+      },
+      matchedOffer: null,
+      topCheaperOffers: [],
+      allOffers: [
+        {
+          id: 'off-2174-1',
+          platform: 'shopee',
+          title: 'Fusion Suites Saigon',
+          price_current: 5_000_000,
+          price_original: null,
+          rating_star: 4.6,
+          rating_count: 15,
+          historical_sold: 20,
+          url: 'https://shopee.vn/item-i.1.2',
+          availability: 'in_stock',
+          merchant: {
+            id: 'm-2174',
+            name: 'Direct',
+            is_official: true,
+            risk_score: 5,
+            dosafe_risk_score: 0,
+            review_risk_score: 5,
+          },
+        },
+      ],
+      merchantProfile: null,
+      reviewSummary: null,
+      priceHistory: null,
+      categorySlug: 'hotels',
+      entityType: 'place',
+      compareUrl: null,
+      productDetailUrl: '/hotels/fusion-suites-saigon',
+      ...overrides,
+    });
+
+    const placeLookup = makeLookup2174();
+    assert.equal(resolvePinEligibleProductSlug(placeLookup), '');
+    assert.equal(
+      resolvePinEligibleProductSlug(
+        makeLookup2174({ entityType: 'place', categorySlug: 'smartphones' })
+      ),
+      ''
+    );
+    assert.equal(
+      resolvePinEligibleProductSlug(
+        makeLookup2174({ entityType: null, categorySlug: 'restaurants' })
+      ),
+      ''
+    );
+    assert.equal(
+      resolvePinEligibleProductSlug(
+        makeLookup2174({
+          entityType: 'organization',
+          categorySlug: 'chains',
+        })
+      ),
+      ''
+    );
+    assert.equal(
+      resolveLookupBestPriceVnd(placeLookup, { price: 5_000_000 }),
+      null
+    );
+    assert.equal(
+      renderPinAlertButtonHtml({
+        pinnedAlert: {
+          slug: 'fusion-suites-saigon',
+          productName: 'Fusion Suites Saigon',
+          categorySlug: 'hotels',
+          targetPriceVnd: 4_500_000,
+          bestPriceAtPinVnd: 5_000_000,
+          pinnedAt: '2026-12-01T00:00:00.000Z',
+        },
+        defaultTargetVnd: 4_500_000,
+        entityType: 'place',
+        categorySlug: 'hotels',
+        locale: 'en',
+      }),
+      ''
+    );
+
+    const retailLookup = makeLookup2174({
+      entityType: 'product',
+      categorySlug: 'smartphones',
+      masterProduct: {
+        ...placeLookup.masterProduct!,
+        slug: 'iphone-16-pro-256gb',
+        name: 'iPhone 16 Pro 256GB',
+        min_price: 24_990_000,
+        max_price: 26_990_000,
+      },
+      allOffers: [
+        {
+          ...placeLookup.allOffers[0]!,
+          id: 'off-retail',
+          price_current: 24_500_000,
+        },
+      ],
+    });
+    assert.equal(
+      resolvePinEligibleProductSlug(retailLookup),
+      'iphone-16-pro-256gb'
+    );
+    assert.equal(resolveLookupBestPriceVnd(retailLookup, null), 24_500_000);
+
+    // Build watchlist combo URL excludes place & organization alongside bank-savings
+    const mixedEntityAlerts = [
+      {
+        slug: 'fusion-suites-saigon',
+        productName: 'Fusion Suites Saigon',
+        categorySlug: 'hotels' as const,
+        targetPriceVnd: 4_500_000,
+        bestPriceAtPinVnd: 5_000_000,
+        pinnedAt: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        slug: 'mystery-venue',
+        entityType: 'place' as const,
+      },
+      {
+        slug: 'vinhomes-dev',
+        productName: 'Vinhomes',
+        categorySlug: 'real-estate-developers' as const,
+        targetPriceVnd: 1_000_000,
+        bestPriceAtPinVnd: 1_000_000,
+        pinnedAt: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        slug: 'vcb-12m',
+        productName: 'VCB 12M',
+        categorySlug: 'bank-savings' as const,
+        targetPriceVnd: 1_000_000,
+        bestPriceAtPinVnd: 1_000_000,
+        pinnedAt: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        slug: 'iphone-16-pro-256gb',
+        productName: 'iPhone 16 Pro 256GB',
+        categorySlug: 'smartphones' as const,
+        targetPriceVnd: 24_690_000,
+        bestPriceAtPinVnd: 25_990_000,
+        pinnedAt: '2026-12-01T00:00:00.000Z',
+      },
+    ];
+    assert.deepEqual(extractValidPinnedComboSlugs(mixedEntityAlerts), [
+      'iphone-16-pro-256gb',
+    ]);
+    assert.equal(
+      buildWatchlistComboCartUrl('https://rate.vn', mixedEntityAlerts, 'en'),
+      null,
+      '1 retail + place/organization/bank-savings must return null combo URL'
+    );
+    const withSecondRetail = [
+      ...mixedEntityAlerts,
+      {
+        slug: 'airpods-pro-2-usb-c',
+        productName: 'AirPods Pro 2 USB-C',
+        categorySlug: 'earbuds' as const,
+        targetPriceVnd: 5_200_000,
+        bestPriceAtPinVnd: 5_490_000,
+        pinnedAt: '2026-12-01T00:00:00.000Z',
+      },
+    ];
+    assert.equal(
+      buildWatchlistComboCartUrl('https://rate.vn', withSecondRetail, 'en'),
+      'https://rate.vn/en/watchlist?items=iphone-16-pro-256gb,airpods-pro-2-usb-c'
+    );
+    const mixedCardHtml2174 = renderPinnedAlertsCardHtml(
+      withSecondRetail.filter(
+        (
+          item
+        ): item is Parameters<typeof renderPinnedAlertsCardHtml>[0][number] =>
+          'categorySlug' in item
+      ),
+      { apiBaseUrl: 'https://rate.vn', locale: 'en' }
+    );
+    assert.ok(
+      mixedCardHtml2174.includes('Tối ưu giỏ combo (2 món đã ghim)'),
+      'combo CTA count must exclude place, organization, and bank-savings items'
+    );
+    assert.ok(
+      mixedCardHtml2174.includes(
+        'href="https://rate.vn/en/watchlist?items=iphone-16-pro-256gb,airpods-pro-2-usb-c"'
+      )
+    );
+
+    // 2. Empty / unavailable offers edge cases & pure live price refresh helpers
+    assert.equal(
+      resolveLookupBestPriceVnd(
+        makeLookup2174({
+          entityType: 'product',
+          categorySlug: 'smartphones',
+          allOffers: [],
+          topCheaperOffers: [],
+          masterProduct: {
+            ...placeLookup.masterProduct!,
+            min_price: 0,
+            max_price: 0,
+          },
+          priceAssessment: {
+            ...placeLookup.priceAssessment!,
+            observedPrice: null,
+            marketMinPrice: null,
+            marketMedianPrice: null,
+            marketMaxPrice: null,
+          },
+        }),
+        null
+      ),
+      null,
+      'empty offers with zero/null fallback prices must return null'
+    );
+    assert.equal(
+      resolveLookupBestPriceVnd(
+        makeLookup2174({
+          entityType: 'product',
+          categorySlug: 'smartphones',
+          allOffers: [
+            {
+              ...placeLookup.allOffers[0]!,
+              id: 'off-oos',
+              price_current: 19_000_000,
+              availability: 'out_of_stock',
+            },
+            {
+              ...placeLookup.allOffers[0]!,
+              id: 'off-disc',
+              price_current: 18_500_000,
+              availability: 'discontinued',
+            },
+            {
+              ...placeLookup.allOffers[0]!,
+              id: 'off-bait',
+              price_current: 5_000_000,
+              availability: 'in_stock',
+              implausiblyLow: true,
+            },
+          ],
+        }),
+        { price: 20_000_000 }
+      ),
+      null,
+      'lookup with only out_of_stock/discontinued/bait offers must return null'
+    );
+    assert.equal(
+      resolveLookupBestPriceVnd(
+        makeLookup2174({
+          entityType: 'product',
+          categorySlug: 'smartphones',
+          allOffers: [
+            {
+              ...placeLookup.allOffers[0]!,
+              id: 'off-oos',
+              price_current: 18_000_000,
+              availability: 'out_of_stock',
+            },
+            {
+              ...placeLookup.allOffers[0]!,
+              id: 'off-live',
+              price_current: 23_990_000,
+              availability: 'in_stock',
+            },
+          ],
+        }),
+        null
+      ),
+      23_990_000,
+      'mixed unavailable + in_stock offers must pick lowest buyable offer'
+    );
+
+    // Immutability & drop threshold calculations in applyLivePricesToPinnedAlerts
+    const originalAlert = Object.freeze({
+      slug: 'iphone-16-pro-256gb',
+      productName: 'iPhone 16 Pro 256GB',
+      categorySlug: 'smartphones' as const,
+      targetPriceVnd: 24_690_000,
+      bestPriceAtPinVnd: 25_990_000,
+      pinnedAt: '2026-12-01T00:00:00.000Z',
+    });
+    const originalArray = Object.freeze([originalAlert]);
+    const dropApplied = applyLivePricesToPinnedAlerts(
+      originalArray,
+      new Map<string, number | null>([['iphone-16-pro-256gb', 24_500_000]])
+    );
+    assert.equal(dropApplied.changed, true);
+    assert.equal(dropApplied.alerts[0]?.currentPriceVnd, 24_500_000);
+    assert.equal(dropApplied.alerts[0]?.bestPriceAtPinVnd, 25_990_000);
+    assert.equal(
+      resolvePinnedAlertLivePriceVnd(dropApplied.alerts[0]!),
+      24_500_000
+    );
+    assert.equal(
+      'currentPriceVnd' in originalAlert,
+      false,
+      'caller alert object must never be mutated'
+    );
+
+    const noChange = applyLivePricesToPinnedAlerts(
+      dropApplied.alerts,
+      new Map<string, number | null>([['iphone-16-pro-256gb', 24_500_000]])
+    );
+    assert.equal(noChange.changed, false);
+
+    const clearedOnUnavailable = applyLivePricesToPinnedAlerts(
+      dropApplied.alerts,
+      new Map<string, number | null>([['iphone-16-pro-256gb', null]])
+    );
+    assert.equal(clearedOnUnavailable.changed, true);
+    assert.equal(clearedOnUnavailable.alerts[0]?.currentPriceVnd, undefined);
+    assert.equal(
+      resolvePinnedAlertLivePriceVnd(clearedOnUnavailable.alerts[0]!),
+      25_990_000
+    );
+
+    const parsedWatchlist = extractLivePricesFromWatchlistResponse({
+      ok: true,
+      items: {
+        'airpods-pro-2-usb-c': {
+          best_offer: { price: 4_990_000 },
+          current_min_price: 5_100_000,
+        },
+        'sold-out-item': {
+          best_offer: null,
+          current_min_price: 20_000_000,
+        },
+        '../bad': { best_offer: { price: 100_000 } },
+      },
+    });
+    assert.equal(parsedWatchlist.get('airpods-pro-2-usb-c'), 4_990_000);
+    assert.equal(parsedWatchlist.get('sold-out-item'), null);
+    assert.equal(parsedWatchlist.has('../bad'), false);
+
+    // 3. Sidepanel integration: place pin suppression, live price refresh, out-of-order response guard, and unpin-during-fetch race
+    const g2174 = globalThis as Record<string, unknown>;
+    const savedGlobals2174 = ['chrome', 'document', 'fetch'].map(
+      (k) => [k, Object.getOwnPropertyDescriptor(g2174, k)] as const
+    );
+    const cats2174 = readLocaleCatalogues();
+    try {
+      let spDomReady2174: (() => void) | undefined;
+      let btnRefreshClick2174: (() => void) | undefined;
+      let unpinClick2174: (() => void) | undefined;
+      let activeLookup2174: ExtensionLookupData = placeLookup;
+      const storedLocal2174: Record<string, unknown> = {
+        apiBaseUrl: 'https://rate.vn',
+        crowdContributeOptIn: false,
+        crowdConsentVersion: 0,
+        checkoutGuardEnabled: true,
+        [PINNED_ALERTS_STORAGE_KEY]: [
+          {
+            slug: 'iphone-16-pro-256gb',
+            productName: 'iPhone 16 Pro 256GB',
+            categorySlug: 'smartphones',
+            targetPriceVnd: 24_690_000,
+            bestPriceAtPinVnd: 25_990_000,
+            pinnedAt: '2026-12-01T00:00:00.000Z',
+          },
+          {
+            slug: 'airpods-pro-2-usb-c',
+            productName: 'AirPods Pro 2 USB-C',
+            categorySlug: 'earbuds',
+            targetPriceVnd: 5_200_000,
+            bestPriceAtPinVnd: 5_490_000,
+            pinnedAt: '2026-12-01T00:00:00.000Z',
+          },
+          {
+            slug: 'fusion-suites-saigon',
+            productName: 'Fusion Suites Saigon',
+            categorySlug: 'hotels',
+            targetPriceVnd: 4_500_000,
+            bestPriceAtPinVnd: 5_000_000,
+            pinnedAt: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+      };
+
+      const root2174 = {
+        innerHTML: '',
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      };
+      const pinnedSlot2174 = {
+        innerHTML: '',
+        querySelectorAll: (sel: string) =>
+          sel === '[data-unpin-slug]' &&
+          pinnedSlot2174.innerHTML.includes('airpods-pro-2-usb-c')
+            ? [
+                {
+                  getAttribute: (n: string) =>
+                    n === 'data-unpin-slug' ? 'airpods-pro-2-usb-c' : null,
+                  addEventListener: (ev: string, cb: () => void) => {
+                    if (ev === 'click') unpinClick2174 = cb;
+                  },
+                },
+              ]
+            : [],
+      };
+      const btnRefresh2174 = {
+        addEventListener: (ev: string, cb: () => void) => {
+          if (ev === 'click') btnRefreshClick2174 = cb;
+        },
+      };
+      const storageListeners2174: Array<
+        (c: Record<string, unknown>, a: string) => void
+      > = [];
+
+      const watchlistUrls2174: string[] = [];
+      let watchlistMode: 'auto' | 'manual' = 'auto';
+      const pendingWatchlistResolvers: Array<
+        (res: { ok: boolean; json: () => Promise<unknown> }) => void
+      > = [];
+      const autoAirpodsPrice = 4_990_000;
+
+      g2174.fetch = async (url: unknown) => {
+        const u = String(url);
+        if (u.includes('/api/v1/rate/watchlist')) {
+          watchlistUrls2174.push(u);
+          if (watchlistMode === 'manual') {
+            return await new Promise((resolve) => {
+              pendingWatchlistResolvers.push(resolve);
+            });
+          }
+          return {
+            ok: true,
+            json: async () => ({
+              ok: true,
+              items: {
+                'airpods-pro-2-usb-c': {
+                  best_offer: { price: autoAirpodsPrice },
+                  current_min_price: autoAirpodsPrice,
+                },
+                'iphone-16-pro-256gb': {
+                  best_offer: { price: 25_500_000 },
+                  current_min_price: 25_500_000,
+                },
+              },
+            }),
+          };
+        }
+        return { ok: true, json: async () => ({ ok: true, data: [] }) };
+      };
+
+      g2174.chrome = {
+        i18n: {
+          getMessage: (key: string, subs?: string | string[]) => {
+            const entry = cats2174.en[key];
+            if (!entry) return '';
+            const list = Array.isArray(subs)
+              ? subs
+              : subs !== undefined
+                ? [subs]
+                : [];
+            return formatCatalogueEntry(entry, list);
+          },
+        },
+        runtime: {
+          sendMessage: async (msg: Record<string, unknown>) => {
+            if (msg.type === 'RATE_SIDEPANEL_FETCH_FULL') {
+              return {
+                ok: true,
+                settings: {
+                  apiBaseUrl: 'https://rate.vn',
+                  crowdContributeOptIn: false,
+                  checkoutGuardEnabled: true,
+                },
+                signal: {
+                  platform: 'shopee',
+                  canonicalUrl: 'https://shopee.vn/item-i.1.2',
+                  externalItemId: '2',
+                  externalShopId: '1',
+                  title:
+                    activeLookup2174.masterProduct?.name ?? 'Product Title',
+                  selectedVariant: null,
+                  price: activeLookup2174.allOffers[0]?.price_current ?? null,
+                  originalPrice: null,
+                  ratingStar: null,
+                  ratingCount: null,
+                },
+                data: activeLookup2174,
+              };
+            }
+            return { ok: false };
+          },
+        },
+        storage: {
+          local: {
+            get: async () => ({ ...storedLocal2174 }),
+            set: async (obj: Record<string, unknown>) => {
+              Object.assign(storedLocal2174, obj);
+            },
+          },
+          onChanged: {
+            addListener: (
+              fn: (c: Record<string, unknown>, a: string) => void
+            ) => storageListeners2174.push(fn),
+          },
+        },
+      };
+      g2174.document = {
+        documentElement: { lang: 'en' },
+        title: '',
+        querySelectorAll: () => [],
+        getElementById: (id: string) => {
+          if (id === 'panel-root') return root2174;
+          if (id === 'pinned-alerts-slot') return pinnedSlot2174;
+          if (id === 'btn-refresh') return btnRefresh2174;
+          return null;
+        },
+        addEventListener: (ev: string, cb: () => void) => {
+          if (ev === 'DOMContentLoaded') spDomReady2174 = cb;
+        },
+      };
+
+      await import(
+        new URL('./sidepanel/sidepanel.js?case=2174panel', import.meta.url).href
+      );
+      spDomReady2174!();
+      await new Promise((r) => setTimeout(r, 30));
+
+      // Place entity lookup must NOT render pin button, and combo URL must exclude place item
+      assert.equal(
+        root2174.innerHTML.includes('data-pin-alert-toggle'),
+        false,
+        'place entity must not render Pin Price Alert button in sidepanel'
+      );
+      assert.equal(
+        pinnedSlot2174.innerHTML.includes('data-combo-cart-bridge'),
+        true,
+        '2 retail pinned alerts still build combo cart bridge even when a legacy place alert exists'
+      );
+      assert.ok(
+        pinnedSlot2174.innerHTML.includes(
+          'href="https://rate.vn/en/watchlist?items=iphone-16-pro-256gb,airpods-pro-2-usb-c"'
+        ),
+        'combo cart bridge must exclude place item fusion-suites-saigon'
+      );
+      assert.ok(
+        watchlistUrls2174.some(
+          (u) =>
+            u.includes('airpods-pro-2-usb-c') &&
+            !u.includes('fusion-suites-saigon')
+        ),
+        'watchlist live refresh must query retail slugs and skip place slugs'
+      );
+      assert.ok(
+        pinnedSlot2174.innerHTML.includes('4.990.000 ₫') &&
+          pinnedSlot2174.innerHTML.includes('color:#34d399;'),
+        'watchlist live price drop below target must update pinned alert display and green hit state'
+      );
+
+      // Switch to active retail lookup at 24,500,000 VND (beats target 24,690,000) -> updates active pin & skips redundant watchlist query for active slug
+      watchlistUrls2174.length = 0;
+      activeLookup2174 = retailLookup;
+      btnRefreshClick2174!();
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(
+        root2174.innerHTML.includes('data-pin-alert-toggle="true"'),
+        true,
+        'retail entity must still render pin button'
+      );
+      assert.ok(
+        pinnedSlot2174.innerHTML.includes('24.500.000 ₫'),
+        'active retail lookup live offer must refresh matching pinned alert'
+      );
+      assert.ok(
+        watchlistUrls2174.every((u) => !u.includes('iphone-16-pro-256gb')),
+        'active retail slug covered by lookup should not trigger redundant watchlist query'
+      );
+      const persisted2174 = storedLocal2174[
+        PINNED_ALERTS_STORAGE_KEY
+      ] as PinnedPriceAlert[];
+      assert.equal(
+        persisted2174.find((a) => a.slug === 'iphone-16-pro-256gb')
+          ?.currentPriceVnd,
+        24_500_000
+      );
+      assert.equal(
+        persisted2174.find((a) => a.slug === 'airpods-pro-2-usb-c')
+          ?.currentPriceVnd,
+        4_990_000
+      );
+
+      // Out-of-order in-flight watchlist responses: older response resolving last must be discarded
+      watchlistMode = 'manual';
+      pendingWatchlistResolvers.length = 0;
+      btnRefreshClick2174!();
+      await new Promise((r) => setTimeout(r, 15));
+      btnRefreshClick2174!();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(pendingWatchlistResolvers.length, 2);
+
+      // Resolve newer (2nd) request first with 4,850,000, then stale (1st) request with 5,990,000
+      pendingWatchlistResolvers[1]!({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          items: {
+            'airpods-pro-2-usb-c': { best_offer: { price: 4_850_000 } },
+          },
+        }),
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      pendingWatchlistResolvers[0]!({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          items: {
+            'airpods-pro-2-usb-c': { best_offer: { price: 5_990_000 } },
+          },
+        }),
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.ok(
+        pinnedSlot2174.innerHTML.includes('4.850.000 ₫'),
+        'newer watchlist response must win over stale out-of-order response'
+      );
+      assert.equal(
+        pinnedSlot2174.innerHTML.includes('5.990.000 ₫'),
+        false,
+        'stale out-of-order response must never overwrite newer live price'
+      );
+
+      // Unavailable offer clears stale currentPriceVnd back to baseline
+      watchlistMode = 'auto';
+      activeLookup2174 = {
+        ...retailLookup,
+        allOffers: [
+          {
+            ...retailLookup.allOffers[0]!,
+            availability: 'out_of_stock',
+            price_current: 24_000_000,
+          },
+        ],
+      };
+      btnRefreshClick2174!();
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(
+        pinnedSlot2174.innerHTML.includes('24.500.000 ₫'),
+        false,
+        'unavailable offers must clear stale lower currentPriceVnd'
+      );
+      assert.ok(
+        pinnedSlot2174.innerHTML.includes('25.990.000 ₫'),
+        'clearing stale currentPriceVnd must fall back to bestPriceAtPinVnd'
+      );
+
+      // Unpin while watchlist fetch is in flight must not resurrect unpinned alert
+      watchlistMode = 'manual';
+      pendingWatchlistResolvers.length = 0;
+      btnRefreshClick2174!();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.ok(unpinClick2174);
+      unpinClick2174!();
+      await new Promise((r) => setTimeout(r, 15));
+      pendingWatchlistResolvers[0]!({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          items: {
+            'airpods-pro-2-usb-c': { best_offer: { price: 4_700_000 } },
+          },
+        }),
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      const finalPersisted2174 = storedLocal2174[
+        PINNED_ALERTS_STORAGE_KEY
+      ] as PinnedPriceAlert[];
+      assert.equal(
+        finalPersisted2174.some((a) => a.slug === 'airpods-pro-2-usb-c'),
+        false,
+        'in-flight watchlist response must never resurrect an unpinned alert'
+      );
+    } finally {
+      for (const [key, desc] of savedGlobals2174) {
+        if (desc) Object.defineProperty(g2174, key, desc);
+        else delete g2174[key];
+      }
+    }
+
+    console.log(
+      '  ✅ [DOS/Rate#2174: Place guard on pin/combo & pinned alerts live price refresh] Verified'
+    );
+  }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
 }
 

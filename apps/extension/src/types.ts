@@ -47,6 +47,18 @@ export const ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   'chains',
 ] as const;
 
+export const PLACE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
+  'restaurants',
+  'cafes',
+  'hotels',
+  'homestays',
+  'dental-clinics',
+  'gyms-fitness',
+  'spas-aesthetics',
+  'english-centers',
+  'real-estate-projects',
+] as const;
+
 export const STORAGE_VARIANT_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
   ['smartphones', 'tablets', 'laptops', 'smartwatches'] as const;
 
@@ -339,6 +351,8 @@ export interface PinnedPriceAlert {
   targetPriceVnd: number;
   bestPriceAtPinVnd: number;
   pinnedAt: string;
+  /** Last refreshed live lowest offer price in VND (optional for backward compatibility). */
+  currentPriceVnd?: number;
 }
 
 // Minimal Chrome Extension Manifest V3 Ambient Declarations for strict TS 7.0.2
