@@ -5220,6 +5220,20 @@ function extractConsumableOriginCountry(title: string): string | undefined {
   return undefined;
 }
 
+const GLOBAL_TAG_PATTERN_CACHE = new WeakMap<RegExp, RegExp>();
+
+function getGlobalTagPattern(pattern: RegExp): RegExp {
+  const cached = GLOBAL_TAG_PATTERN_CACHE.get(pattern);
+  if (cached) {
+    cached.lastIndex = 0;
+    return cached;
+  }
+  const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+  const globalPattern = new RegExp(pattern.source, flags);
+  GLOBAL_TAG_PATTERN_CACHE.set(pattern, globalPattern);
+  return globalPattern;
+}
+
 function collectOrderedTagHits(
   text: string,
   rules: ReadonlyArray<readonly [RegExp, string]>,
@@ -5241,8 +5255,7 @@ function collectOrderedTagHits(
       }
       continue;
     }
-    const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
-    const globalPattern = new RegExp(pattern.source, flags);
+    const globalPattern = getGlobalTagPattern(pattern);
     let matchedAny = false;
     let matchedNonNegated = false;
     for (const m of text.matchAll(globalPattern)) {
@@ -7114,9 +7127,9 @@ const HOMESTAY_LODGING_TYPE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
 const HOMESTAY_BEDROOM_RE =
   /(?<![\p{L}\d.])(\d{1,2})\s{0,2}(?:ph[oò]ng\s{1,2}ng[uủ]|pn|bedrooms?|br)(?![\p{L}\d])/iu;
 const HOMESTAY_MAX_GUESTS_LABELED_RE =
-  /(?<![\p{L}\d])(?:t[oố]i\s{1,2}[đd]a|s[uứ]c\s{1,2}ch[uứ]a|ph[uù]\s{1,2}h[oợ]p|cho|up\s{1,2}to|max(?:\s{1,2}guests)?|sleeps)\s{0,2}[:=-]?\s{0,2}(\d{1,2})\s{0,2}(?:kh[aá]ch|ng[uư][oờ]i|guests?|pax)(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d])(?:t[oố]i\s{1,2}[đd]a|s[uứ]c\s{1,2}ch[uứ]a|ph[uù]\s{1,2}h[oợ]p|cho|up\s{1,2}to|max(?:\s{1,2}guests)?|sleeps)\s{0,2}[:=-]?\s{0,2}(\d{1,2})\s{0,2}(?:kh[aá]ch(?!\s{0,2}(?:s[aạ]n|h[aà]ng))|ng[uư][oờ]i|guests?|pax)(?![\p{L}\d])/iu;
 const HOMESTAY_MAX_GUESTS_UNIT_RE =
-  /(?<![\p{L}\d.])(\d{1,2})\s{0,2}(?:kh[aá]ch|guests?|pax)(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d.])(\d{1,2})\s{0,2}(?:kh[aá]ch(?!\s{0,2}(?:s[aạ]n|h[aà]ng))|guests?|pax)(?![\p{L}\d])/iu;
 
 function extractHomestayBedroomCount(text: string): number | undefined {
   if (!text) return undefined;
@@ -7431,7 +7444,7 @@ const ENGLISH_DELIVERY_MODE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
     'In-person',
   ],
   [
-    /(?<!(?:[đd][aặ]t\s{1,2}l[iị]ch|t[uư]\s{1,2}v[aấ]n|[đd][aă]ng\s{1,2}k[yý]|thi\s{1,2}th[uử]|test|book)\s{1,2})(?<![\p{L}\d])(?:(?:h[oọ]c|l[oớ]p)\s{1,2}online|tr[uự]c\s{1,2}tuy[eế]n|online(?:\s{1,2}(?:class(?:es)?|course(?:s)?|learning))?)(?![\p{L}\d])/iu,
+    /(?<!(?:[đd][aặ]t\s{1,2}l[iị]ch|t[uư]\s{1,2}v[aấ]n|[đd][aă]ng\s{1,2}k[yý]|h[oỗ]\s{1,2}tr[oợ]|ki[eể]m\s{1,2}tra|thanh\s{1,2}to[aá]n|thi\s{1,2}th[uử]|test|book)\s{1,2})(?<![\p{L}\d])(?:(?:h[oọ]c|l[oớ]p)\s{1,2}(?:online|tr[uự]c\s{1,2}tuy[eế]n)|tr[uự]c\s{1,2}tuy[eế]n|online(?:\s{1,2}(?:class(?:es)?|course(?:s)?|learning))?)(?![\p{L}\d])/iu,
     'Online',
   ],
   [

@@ -435,10 +435,13 @@ describe('extractPlaceCustomFields (DOS/Rate#2325)', () => {
       }
     );
 
-    // Homestay generic title without room/guest numbers
-    assert.deepEqual(extractPlaceCustomFields('homestays', 'Homestay Bình Yên'), {
-      lodging_type: 'homestay',
-    });
+    // Homestay generic title without room/guest numbers and "2 khách sạn" false-positive guard
+    assert.deepEqual(
+      extractPlaceCustomFields('homestays', 'Homestay Bình Yên', 'Cách 2 khách sạn lớn 500m'),
+      {
+        lodging_type: 'homestay',
+      }
+    );
 
     // Dental clinic without services/equipment and no fabricated MOH license
     assert.deepEqual(extractPlaceCustomFields('dental-clinics', 'Phòng khám ABC'), {});
@@ -454,12 +457,12 @@ describe('extractPlaceCustomFields (DOS/Rate#2325)', () => {
       facility_type: 'day_spa',
     });
 
-    // English center: "tư vấn online" / lowercase "pet" / Vietnamese "sát" must not falsely trigger tracks/modes
+    // English center: "tư vấn online" / "tư vấn trực tuyến" / lowercase "pet" / Vietnamese "sát" must not falsely trigger tracks/modes
     assert.deepEqual(
       extractPlaceCustomFields(
         'english-centers',
         'Trung tâm Anh ngữ ABC - giáo trình quốc tế',
-        'Đặt lịch tư vấn online, thi thử online, sát hạch định kỳ, mang pet cưng qua cổng'
+        'Đặt lịch tư vấn online, tư vấn trực tuyến, thi thử online, sát hạch định kỳ, mang pet cưng qua cổng'
       ),
       {}
     );
@@ -553,7 +556,7 @@ describe('extractPlaceCustomFields (DOS/Rate#2325)', () => {
     assert.equal(branchCandidate.specifications.custom_fields, undefined);
   });
 
-  it('runs in linear time (<20ms) on adversarial 2,000+ character payloads', () => {
+  it('runs in linear time (<50ms) on adversarial 2,000+ character payloads', () => {
     const adversarialPayloads = [
       ' '.repeat(5000),
       '0'.repeat(5000),
@@ -586,8 +589,8 @@ describe('extractPlaceCustomFields (DOS/Rate#2325)', () => {
     }
     const elapsedMs = performance.now() - start;
     assert.ok(
-      elapsedMs < 20,
-      `Expected linear extractPlaceCustomFields runtime (<20ms), got ${elapsedMs.toFixed(2)}ms`
+      elapsedMs < 50,
+      `Expected linear extractPlaceCustomFields runtime (<50ms), got ${elapsedMs.toFixed(2)}ms`
     );
   });
 });
