@@ -34,7 +34,7 @@ import {
 } from '@/lib/review-cursor';
 import { parseReviewValueTier } from '@/lib/review-value-display';
 import { listingReviewSummary } from '@/lib/analyzer-copy';
-import { countBrandsByItem } from '@/lib/item-directory';
+import { countBrandsByItem, displayPlaceBrand } from '@/lib/item-directory';
 import { masterSiblingKeyPrefix } from '@/lib/product-variant-links';
 import {
   buildLocalizedDisplayNames,
@@ -48,6 +48,7 @@ import {
   type ExpertCitationItem,
 } from '@/lib/expert-citations';
 import {
+  brandHasForeignBranchLabel,
   implausiblyLowOfferIds,
   isOfferImplausiblyLowAgainstInStock,
   normalizeOfferId,
@@ -86,6 +87,7 @@ import {
   extractProductKeywordFromUrl,
   firstImageUrl,
   resolveCompareEffectiveUserRating,
+  isPlaceCategorySlug,
 } from './rate-domain-core';
 import {
   isOfferUnavailable,
@@ -389,6 +391,13 @@ export async function getCategoryDirectoryFacets(
     for (const r of rawItems) {
       const trimmed = typeof r.brand === 'string' ? r.brand.trim() : '';
       if (!trimmed) continue;
+      // A place brand carrying a foreign branch label is left out (DOS/Rate#2200).
+      if (
+        isPlaceCategorySlug(cleanCategorySlug) &&
+        brandHasForeignBranchLabel(trimmed)
+      ) {
+        continue;
+      }
       const delta = typeof r.count === 'number' ? Number(r.count) || 0 : 1;
       if (delta <= 0) continue;
       const lower = trimmed.toLowerCase();
@@ -4513,7 +4522,9 @@ export async function getMerchantProfileBase(
       slug: m.slug,
       name: m.name,
       ...(displayNames ? { display_names: displayNames } : {}),
-      brand: m.brand,
+      brand: isPlaceCategorySlug(categorySlug)
+        ? displayPlaceBrand(m.brand)
+        : m.brand,
       category_slug: categorySlug,
       market_min_price: Number(m.min_price || 0),
       market_max_price: Number(m.max_price || 0),
@@ -5870,7 +5881,7 @@ function itemReadError(
 }
 
 const ITEM_SELECT =
-  'id, item_key, slug, name, brand, model, category_id, default_variant_id, min_price, max_price, price_variant_count, merchant_count, listing_count, unknown_variant_listing_count, updated_at';
+  'id, item_key, slug, name, brand, model, category_id, default_variant_id, min_price, max_price, price_variant_count, merchant_count, listing_count, unknown_variant_listing_count, updated_at, entity_type';
 const ITEM_VARIANT_SELECT =
   'id, item_id, slug, name, variant_key, variant_name, sort_order, storage_gb, min_price, max_price, merchant_count';
 
@@ -5919,7 +5930,10 @@ function mapItemRow(raw: unknown): RateItem | null {
     item_key: str(r.item_key),
     slug,
     name: str(r.name),
-    brand: str(r.brand),
+    brand:
+      r.entity_type === 'place'
+        ? displayPlaceBrand(str(r.brand))
+        : str(r.brand),
     model: str(r.model),
     category_id: sanitizeRateEntityId(r.category_id) || null,
     default_variant_id: sanitizeRateEntityId(r.default_variant_id) || null,
@@ -6267,7 +6281,8 @@ export async function getItemLinksForMasters(
  * to an Item yet. Needs M1+M2 (#1150).
  */
 export async function getCategoryItemBrandFacets(
-  categoryId: string
+  categoryId: string,
+  categorySlug?: string
 ): Promise<{ name: string; count: number }[]> {
   const cleanId = sanitizeRateEntityId(categoryId);
   if (!cleanId) return [];
@@ -6323,7 +6338,8 @@ export async function getCategoryItemBrandFacets(
             ? `item:${itemId}`
             : `master:${String(r.id ?? '')}`,
       };
-    })
+    }),
+    { placeCategory: isPlaceCategorySlug(categorySlug) }
   );
 }
 

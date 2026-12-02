@@ -893,6 +893,115 @@ test('crawledPublishBlockers validates Wave E2 services with PCT/VND and no imag
   );
 });
 
+test('crawledPublishBlockers refuses a place whose brand or branch group carries a foreign branch label (#2200)', () => {
+  const gymRow = makeCrawledMaster(
+    {
+      model_key:
+        'anytime-fitness-sec-7-dwarka-delhi:anytime-fitness-thao-dien-18-duong-tran-ngoc-dien:standard',
+      slug: 'anytime-fitness-thao-dien-18-duong-tran-ngoc-dien',
+      name: 'Anytime Fitness Thao Dien - 18 Đường Trần Ngọc Diện, Thủ Đức',
+      brand: 'Anytime Fitness Sec-7 Dwarka Delhi',
+      category_id: 'cat-gyms-fitness',
+      entity_type: 'place',
+      images: [],
+      thumbnail: null,
+      specifications: { category_slug: 'gyms-fitness', availability: { status: 'Available' } },
+    },
+    'gyms-fitness'
+  );
+  const cleanDetail = {
+    place_key: 'anytime-fitness:hcm-thu-duc:tran-ngoc-dien-18',
+    branch_group_key: 'anytime-fitness',
+    province_code: 'hcm',
+  };
+
+  const polluted = crawledPublishBlockers(gymRow, {
+    categorySlug: 'gyms-fitness',
+    listings: [],
+    activeListingCount: 0,
+    placeDetail: {
+      ...cleanDetail,
+      branch_group_key: 'anytime-fitness-sec-7-dwarka-delhi',
+    },
+  });
+  assert.ok(
+    polluted.some(r => r.includes('brand') && r.includes('foreign branch label')),
+    polluted.join('; ')
+  );
+  assert.ok(
+    polluted.some(r => r.includes('branch_group_key') && r.includes('foreign branch label')),
+    polluted.join('; ')
+  );
+
+  // The same place with the clean brand and group is publishable.
+  assert.deepEqual(
+    crawledPublishBlockers(
+      { ...gymRow, brand: 'Anytime Fitness' },
+      {
+        categorySlug: 'gyms-fitness',
+        listings: [],
+        activeListingCount: 0,
+        placeDetail: cleanDetail,
+      }
+    ),
+    []
+  );
+
+  // A sector marker with place words after it is refused.
+  assert.ok(
+    crawledPublishBlockers(
+      { ...gymRow, brand: 'Anytime Fitness Sector 15 Noida' },
+      {
+        categorySlug: 'gyms-fitness',
+        listings: [],
+        activeListingCount: 0,
+        placeDetail: cleanDetail,
+      }
+    ).some(r => r.includes('foreign branch label'))
+  );
+});
+
+test('crawledPublishBlockers keeps legitimate Indian-named Vietnamese venues publishable (#2200)', () => {
+  const venues: ReadonlyArray<readonly [string, string]> = [
+    ['The Delhi Indian Restaurant', 'the-delhi-indian-restaurant'],
+    ['Little Delhi Indian Restaurant', 'little-delhi-indian-restaurant'],
+    ['Taj Mumbai', 'taj-mumbai'],
+    ['Namaste Pune', 'namaste-pune'],
+    ['Nhà hàng Ấn Độ Delhi', 'nha-hang-an-do-delhi'],
+  ];
+  for (const [brand, group] of venues) {
+    const row = makeCrawledMaster(
+      {
+        model_key: `${group}:${group}-q1:standard`,
+        slug: `${group}-q1`,
+        name: `${brand} Quận 1`,
+        brand,
+        category_id: 'cat-restaurants',
+        entity_type: 'place',
+        images: [],
+        thumbnail: null,
+        specifications: { category_slug: 'restaurants', availability: { status: 'Available' } },
+      },
+      'restaurants'
+    );
+    const blockers = crawledPublishBlockers(row, {
+      categorySlug: 'restaurants',
+      listings: [],
+      activeListingCount: 0,
+      placeDetail: {
+        place_key: `${group}:hcm-q1:le-loi-1`,
+        branch_group_key: group,
+        province_code: 'hcm',
+      },
+    });
+    assert.deepEqual(
+      blockers.filter(r => r.includes('foreign branch label')),
+      [],
+      brand
+    );
+  }
+});
+
 test('crawledPublishBlockers validates Wave E4 places with place_details and zero images/listings', () => {
   const placeRow = makeCrawledMaster(
     {
