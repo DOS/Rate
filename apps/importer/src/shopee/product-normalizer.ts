@@ -4068,30 +4068,76 @@ const TV_RESOLUTION_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/(?<![\p{L}\d])(?:hd|720p)(?![\p{L}\d])/iu, 'HD'],
 ];
 
+const MAX_HARDWARE_EXTRACTION_TITLE_LEN = 256;
+
 const MONITOR_PANEL_TECH_RULES: ReadonlyArray<readonly [RegExp, string]> = [
-  [/(?<![\p{L}\d])qd[\s-]*oled(?![\p{L}\d])/iu, 'QD-OLED'],
-  [/(?<![\p{L}\d])w[\s-]*oled(?![\p{L}\d])/iu, 'WOLED'],
-  [/(?<![\p{L}\d])(?:qd[\s-]*)?mini[\s-]*led(?![\p{L}\d])/iu, 'Mini LED'],
+  [/(?<![\p{L}\d])qd[\s-]{0,2}oled(?![\p{L}\d])/iu, 'QD-OLED'],
+  [/(?<![\p{L}\d])w[\s-]{0,2}oled(?![\p{L}\d])/iu, 'WOLED'],
+  [/(?<![\p{L}\d])(?:qd[\s-]{0,2})?mini[\s-]{0,2}led(?![\p{L}\d])/iu, 'Mini LED'],
   [/(?<![\p{L}\d])oled(?![\p{L}\d])/iu, 'OLED'],
   [/(?<![\p{L}\d])qled(?![\p{L}\d])/iu, 'QLED'],
-  [/(?<![\p{L}\d])(?:ah[\s-]*)?ips(?![\p{L}\d])/iu, 'IPS'],
+  [/(?<![\p{L}\d])(?:ah[\s-]{0,2})?ips(?![\p{L}\d])/iu, 'IPS'],
   [/(?<![\p{L}\d])va(?![\p{L}\d])/iu, 'VA'],
   [/(?<![\p{L}\d])tn(?![\p{L}\d])/iu, 'TN'],
 ];
 
 const MONITOR_RESOLUTION_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/(?<![\p{L}\d])(?:8k|4320p)(?![\p{L}\d])/iu, '8K'],
+  [/(?<![\p{L}\d])(?:wuhd|5k2k|5120\s{0,2}[x×]\s{0,2}2160)(?![\p{L}\d])/iu, 'WUHD'],
   [/(?<![\p{L}\d])6k(?![\p{L}\d])/iu, '6K'],
-  [/(?<![\p{L}\d])(?:5k|5120\s*[x×]\s*2880)(?![\p{L}\d])/iu, '5K'],
-  [/(?<![\p{L}\d])(?:4k|uhd|ultra[\s-]*hd|2160p|3840\s*[x×]\s*2160)(?![\p{L}\d])/iu, '4K'],
-  [/(?<![\p{L}\d])(?:dqhd|dual[\s-]*qhd|5120\s*[x×]\s*1440)(?![\p{L}\d])/iu, 'DQHD'],
-  [/(?<![\p{L}\d])(?:uwqhd|3440\s*[x×]\s*1440)(?![\p{L}\d])/iu, 'UWQHD'],
+  [/(?<![\p{L}\d])(?:5k|5120\s{0,2}[x×]\s{0,2}2880)(?![\p{L}\d])/iu, '5K'],
+  [
+    /(?<![\p{L}\d])(?:4k|uhd|ultra[\s-]{0,2}hd|2160p|3840\s{0,2}[x×]\s{0,2}2160)(?![\p{L}\d])/iu,
+    '4K',
+  ],
+  [/(?<![\p{L}\d])(?:dqhd|dual[\s-]{0,2}qhd|5120\s{0,2}[x×]\s{0,2}1440)(?![\p{L}\d])/iu, 'DQHD'],
+  [/(?<![\p{L}\d])(?:uwqhd|3440\s{0,2}[x×]\s{0,2}1440)(?![\p{L}\d])/iu, 'UWQHD'],
   [/(?<![\p{L}\d])wqhd(?![\p{L}\d])/iu, 'WQHD'],
-  [/(?<![\p{L}\d])(?:qhd|1440p|2560\s*[x×]\s*1440)(?![\p{L}\d])/iu, 'QHD'],
+  [/(?<![\p{L}\d])(?:qhd|1440p|2560\s{0,2}[x×]\s{0,2}1440)(?![\p{L}\d])/iu, 'QHD'],
   [/(?<![\p{L}\d])2k(?![\p{L}\d])/iu, '2K'],
-  [/(?<![\p{L}\d])(?:full[\s-]*hd|fhd|1080p|1920\s*[x×]\s*1080)(?![\p{L}\d])/iu, 'Full HD'],
+  [
+    /(?<![\p{L}\d])(?:full[\s-]{0,2}hd|fhd|1080p|1920\s{0,2}[x×]\s{0,2}1080)(?![\p{L}\d])/iu,
+    'Full HD',
+  ],
   [/(?<![\p{L}\d])(?:hd|720p)(?![\p{L}\d])/iu, 'HD'],
 ];
+
+function normalizeHardwareTitle(title: string): string {
+  return stripControlChars(title.slice(0, MAX_HARDWARE_EXTRACTION_TITLE_LEN * 4))
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_HARDWARE_EXTRACTION_TITLE_LEN);
+}
+
+function prepareMonitorOwnTitle(title: string): string {
+  const normalized = normalizeHardwareTitle(title);
+  if (!normalized) return '';
+  return stripServiceMentions(ownProductPart(stripConsumableGiftClauses(normalized)));
+}
+
+function extractMonitorScreenSizeFromOwnTitle(ownTitle: string): number | null {
+  const match = ownTitle.match(
+    /\b(\d{2}(?:[.,]\d)?)(?:\s{0,2}-\s{0,2}inch(?:es)?(?![\p{L}\d])|\s{0,2}(?:inch(?:es)?(?![\p{L}\d])|in\b|"|''|″))/iu
+  );
+  if (!match?.[1]) return null;
+  const parsed = Number.parseFloat(match[1].replace(',', '.'));
+  return Number.isFinite(parsed) && parsed >= 13 && parsed <= 57 ? parsed : null;
+}
+
+function extractMonitorRefreshRateHz(ownTitle: string): number | undefined {
+  const withoutAcMains = ownTitle.replace(
+    /(?<![\p{L}\d])50\s{0,2}[/-]\s{0,2}60\s{0,2}hz(?![\p{L}\d])/giu,
+    ' '
+  );
+  for (const match of withoutAcMains.matchAll(/(?<![\p{L}\d])(\d{2,4})\s{0,2}hz(?![\p{L}\d])/giu)) {
+    const hz = Number.parseInt(match[1]!, 10);
+    if (Number.isFinite(hz) && hz >= 60 && hz <= 1000) {
+      return hz;
+    }
+  }
+  return undefined;
+}
 
 function extractMonitorDisplaySpecs(
   title: string,
@@ -4100,17 +4146,10 @@ function extractMonitorDisplaySpecs(
   display?: NonNullable<ProductSpecifications['display']>;
   keySpecScreen?: string;
 } {
-  const ownTitle = stripServiceMentions(ownProductPart(title).normalize('NFC'));
-  const type = matchFirstRule(ownTitle, MONITOR_PANEL_TECH_RULES);
-  const resolution = matchFirstRule(ownTitle, MONITOR_RESOLUTION_RULES);
-  let refreshRateHz: number | undefined;
-  for (const match of ownTitle.matchAll(/(?<![\p{L}\d])(\d{2,3})\s*hz(?![\p{L}\d])/giu)) {
-    const hz = Number.parseInt(match[1]!, 10);
-    if (Number.isFinite(hz) && hz >= 60 && hz <= 1000) {
-      refreshRateHz = hz;
-      break;
-    }
-  }
+  const ownTitle = prepareMonitorOwnTitle(title);
+  const type = ownTitle ? matchFirstRule(ownTitle, MONITOR_PANEL_TECH_RULES) : undefined;
+  const resolution = ownTitle ? matchFirstRule(ownTitle, MONITOR_RESOLUTION_RULES) : undefined;
+  const refreshRateHz = ownTitle ? extractMonitorRefreshRateHz(ownTitle) : undefined;
   const display: NonNullable<ProductSpecifications['display']> = {
     ...(screenSize !== null ? { size_inch: screenSize } : {}),
     ...(type ? { type } : {}),
@@ -5724,6 +5763,342 @@ export function extractConsumableCustomFields(
     .slice(0, MAX_CONSUMABLE_EXTRACTION_TITLE_LEN);
   if (!normalizedTitle) return {};
   return extractor(normalizedTitle);
+}
+
+const MONITOR_RESPONSE_TIME_RE =
+  /(?<![\p{L}\d.])(\d{1,2}(?:[.,]\d{1,3})?)\s{0,2}ms(?![\p{L}\d])/giu;
+const MONITOR_CURVED_RADIUS_RE =
+  /(?<![\p{L}\d])(?:800|1000|1200|1500|1800|1900|2300|3000|3800)r(?![\p{L}\d])/iu;
+const MONITOR_CURVED_EXPLICIT_RE =
+  /(?<![\p{L}\d])(?:curved|m[aà]n\s{1,2}(?:h[iì]nh\s{1,2})?(?:gaming\s{1,2})?cong|thi[eế]t\s{1,2}k[eế]\s{1,2}cong|[đd][oộ]\s{1,2}cong|si[eê]u\s{1,2}cong)(?!\s{1,2}(?:ngh[eệ]|nghi[eệ]p|su[aấ]t|th[aá]i|ty|k[eế]t|usb|hdmi|dp|displayport|s[aạ]c|ngu[oồ]n))(?![\p{L}\d])/iu;
+const MONITOR_CURVED_STANDALONE_RE = /(?<![\p{L}\d])cong(?![\p{L}\d])/giu;
+const MONITOR_CURVED_FALSE_PREFIX_RE =
+  /(?:c[oổ]ng|gia|th[aà]nh|ph[aâ]n|thi|t[aấ]n|t[oổ]ng|ch[oố]ng)\s{0,2}$/iu;
+const MONITOR_CURVED_FALSE_TRAILING_RE =
+  /^\s{0,2}(?:ngh[eệ]|nghi[eệ]p|su[aấ]t|th[aá]i|ty|t[aá]c|c[uụ]|b[oố]|khai|ch[uứ]c|k[eế]t|usb|hdmi|dp|displayport|type|s[aạ]c|ngu[oồ]n|v[aà]o|ra|[aâ]m|lan|audio|m[aạ]ng)(?![\p{L}\d])/iu;
+const MONITOR_FLAT_RE =
+  /(?<![\p{L}\d])(?:m[aà]n\s{1,2}(?:h[iì]nh\s{1,2})?(?:gaming\s{1,2})?ph[aẳ]ng|thi[eế]t\s{1,2}k[eế]\s{1,2}ph[aẳ]ng|flat[\s-]{1,2}(?:screen|monitor|panel|display))(?![\p{L}\d])/iu;
+const MONITOR_USB_C_PD_PREFIX_RE =
+  /(?<![\p{L}\d])(?:(?:usb[\s-]{0,2})?type[\s-]{0,2}c(?:\s{0,2}(?:\(\s{0,2})?(?:pd|power\s{1,2}delivery|s[aạ]c(?:\s{1,2}ng[uư][oợ]c)?)\s{0,2}\)?)?|usb[\s-]{0,2}c(?:\s{0,2}(?:\(\s{0,2})?(?:pd|power\s{1,2}delivery|s[aạ]c(?:\s{1,2}ng[uư][oợ]c)?)\s{0,2}\)?)?|power\s{1,2}delivery|pd|s[aạ]c\s{1,2}ng[uư][oợ]c(?:\s{1,2}(?:usb[\s-]{0,2})?type[\s-]{0,2}c|\s{1,2}usb[\s-]{0,2}c)?)\s{0,2}[:=-]?\s{0,2}(\d{2,3})\s{0,2}w(?![\p{L}\d])/giu;
+const MONITOR_USB_C_PD_POSTFIX_RE =
+  /(?<![\p{L}\d])(\d{2,3})\s{0,2}w\s{0,2}(?:usb[\s-]{0,2}(?:type[\s-]{0,2})?c(?:\s{0,2}pd)?|type[\s-]{0,2}c(?:\s{0,2}pd)?|pd|power\s{1,2}delivery)(?![\p{L}\d])/giu;
+
+function extractMonitorResponseTimeMs(ownTitle: string): number | undefined {
+  for (const match of ownTitle.matchAll(MONITOR_RESPONSE_TIME_RE)) {
+    const val = parseBoundedNumber(match[1], 0.01, 50);
+    if (val !== undefined) return val;
+  }
+  return undefined;
+}
+
+function extractMonitorCurvedFlag(ownTitle: string): boolean | undefined {
+  if (MONITOR_CURVED_RADIUS_RE.test(ownTitle) || MONITOR_CURVED_EXPLICIT_RE.test(ownTitle)) {
+    return true;
+  }
+  for (const match of ownTitle.matchAll(MONITOR_CURVED_STANDALONE_RE)) {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    const prefix = ownTitle.slice(Math.max(0, start - 16), start);
+    const trailing = ownTitle.slice(end, end + 20);
+    if (
+      !MONITOR_CURVED_FALSE_PREFIX_RE.test(prefix) &&
+      !MONITOR_CURVED_FALSE_TRAILING_RE.test(trailing)
+    ) {
+      return true;
+    }
+  }
+  if (MONITOR_FLAT_RE.test(ownTitle)) {
+    return false;
+  }
+  return undefined;
+}
+
+function extractMonitorUsbCPdWatts(ownTitle: string): number | undefined {
+  for (const pattern of [MONITOR_USB_C_PD_PREFIX_RE, MONITOR_USB_C_PD_POSTFIX_RE]) {
+    for (const match of ownTitle.matchAll(pattern)) {
+      const watts = Number.parseInt(match[1] ?? '', 10);
+      if (Number.isInteger(watts) && watts >= 15 && watts <= 240) {
+        return watts;
+      }
+    }
+  }
+  return undefined;
+}
+
+function extractMonitorCustomFields(
+  normalizedTitle: string,
+  screenSize?: number | null
+): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+  const ownTitle = prepareMonitorOwnTitle(normalizedTitle);
+  if (!ownTitle) return fields;
+
+  const resolvedSize =
+    screenSize === undefined
+      ? extractMonitorScreenSizeFromOwnTitle(ownTitle)
+      : typeof screenSize === 'number' &&
+          Number.isFinite(screenSize) &&
+          screenSize > 0 &&
+          screenSize <= 120
+        ? screenSize
+        : null;
+  if (resolvedSize !== null) {
+    fields.size_inch = resolvedSize;
+  }
+
+  const displaySpecs = extractMonitorDisplaySpecs(normalizedTitle, resolvedSize);
+  if (displaySpecs.display?.type) {
+    fields.panel_type = displaySpecs.display.type;
+  }
+  if (displaySpecs.display?.resolution) {
+    fields.resolution = displaySpecs.display.resolution;
+  }
+  if (displaySpecs.display?.refresh_rate_hz !== undefined) {
+    fields.refresh_rate_hz = displaySpecs.display.refresh_rate_hz;
+  }
+
+  const responseTimeMs = extractMonitorResponseTimeMs(ownTitle);
+  if (responseTimeMs !== undefined) {
+    fields.response_time_ms = responseTimeMs;
+  }
+
+  const curved = extractMonitorCurvedFlag(ownTitle);
+  if (curved !== undefined) {
+    fields.curved = curved;
+  }
+
+  const usbCPdW = extractMonitorUsbCPdWatts(ownTitle);
+  if (usbCPdW !== undefined) {
+    fields.usb_c_pd_w = usbCPdW;
+  }
+
+  return fields;
+}
+
+const CAMERA_TYPE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:m[aá]y\s{1,2}[aả]nh\s{1,2})?(?:ch[uụ]p\s{1,2}l[aấ]y\s{1,2}li[eề]n|instant\s{1,2}cam(?:era)?|instax)(?![\p{L}\d])/iu,
+    'instant',
+  ],
+  [
+    /(?<![\p{L}\d])(?:camera\s{1,2}h[aà]nh\s{1,2}[đd][oộ]ng|m[aá]y\s{1,2}quay\s{1,2}h[aà]nh\s{1,2}[đd][oộ]ng|action[\s-]{0,2}cam(?:era)?|gopro\s{1,2}hero|osmo\s{1,2}action)(?![\p{L}\d])/iu,
+    'action_cam',
+  ],
+  [
+    /(?<![\p{L}\d])(?:camera\s{1,2}360|m[aá]y\s{1,2}quay\s{1,2}360|360[\s-]{0,2}(?:degree\s{1,2})?cam(?:era)?)(?![\p{L}\d])/iu,
+    '360_camera',
+  ],
+  [
+    /(?<![\p{L}\d])(?:m[aá]y\s{1,2}quay\s{1,2}[đd]i[eệ]n\s{1,2}[aả]nh|cinema\s{1,2}cam(?:era)?|cinema\s{1,2}line)(?![\p{L}\d])/iu,
+    'cinema',
+  ],
+  [
+    /(?<![\p{L}\d])(?:kh[oô]ng\s{1,2}g[uư][oơ]ng\s{1,2}l[aậ]t|mirrorless)(?![\p{L}\d])/iu,
+    'mirrorless',
+  ],
+  [/(?<![\p{L}\d])(?:dslr|(?<!kh[oô]ng\s{1,2})g[uư][oơ]ng\s{1,2}l[aậ]t)(?![\p{L}\d])/iu, 'dslr'],
+  [
+    /(?<![\p{L}\d])(?:m[aá]y\s{1,2}[aả]nh\s{1,2})?medium\s{1,2}format(?![\p{L}\d])/iu,
+    'medium_format',
+  ],
+  [
+    /(?<![\p{L}\d])(?:m[aá]y\s{1,2}(?:[aả]nh|quay)\s{1,2}(?:quay\s{1,2})?vlog|vlog(?:ging)?\s{1,2}cam(?:era)?|(?:dji\s{1,2})?osmo\s{1,2}pocket|dji\s{1,2}pocket)(?![\p{L}\d])/iu,
+    'vlog',
+  ],
+  [
+    /(?<![\p{L}\d])(?:m[aá]y\s{1,2}[aả]nh\s{1,2}(?:compact|du\s{1,2}l[iị]ch|b[oỏ]\s{1,2}t[uú]i)|compact\s{1,2}cam(?:era)?|point[\s-]{0,2}(?:&|and)[\s-]{0,2}shoot|compact(?!\s{0,2}flash))(?![\p{L}\d])/iu,
+    'compact',
+  ],
+];
+
+const CAMERA_SENSOR_FORMAT_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])medium\s{1,2}format(?![\p{L}\d])/iu, 'medium_format'],
+  [
+    /(?<![\p{L}\d])(?:full[\s-]{0,2}frame|c[aả]m\s{1,2}bi[eế]n\s{1,2}35\s{0,2}mm)(?![\p{L}\d])/iu,
+    'full_frame',
+  ],
+  [
+    /(?<![\p{L}\d])(?:aps[\s-]{0,2}c|c[aả]m\s{1,2}bi[eế]n\s{1,2}crop|super\s{1,2}35)(?![\p{L}\d])/iu,
+    'aps_c',
+  ],
+  [/(?<![\p{L}\d])(?:micro\s{1,2}four\s{1,2}thirds|m4\/3|mft)(?![\p{L}\d])/iu, 'micro_four_thirds'],
+  [
+    /(?<![\p{L}\d])(?:c[aả]m\s{1,2}bi[eế]n\s{1,2}|sensor\s{1,2})?1\/1\.3[\s-]{0,2}(?:inch(?:es)?|in\b|")(?![\p{L}\d])/iu,
+    '1_1_3_inch',
+  ],
+  [
+    /(?<![\p{L}\d./])(?:(?:c[aả]m\s{1,2}bi[eế]n\s{1,2}|sensor\s{1,2})?1(?:\.0)?[\s-]{0,2}(?:inch(?:es)?|type)|(?:c[aả]m\s{1,2}bi[eế]n|sensor)\s{1,2}1(?:\.0)?\s{0,2}")(?![\p{L}\d])/iu,
+    '1_inch',
+  ],
+];
+
+const CAMERA_LENS_MOUNT_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:ng[aà]m\s{1,2}(?:sony\s{1,2})?f?e|f?e[\s-]{1,2}mount|sony\s{1,2}fe|(?:kit|lens|[oố]ng\s{1,2}k[ií]nh)\s{1,2}(?:fe|e(?:\s{1,2}pz)?)\s{1,2}\d{1,3}(?:-\d{1,3})?\s{0,2}mm)(?![\p{L}\d])/iu,
+    'E-mount',
+  ],
+  [
+    /(?<![\p{L}\d])(?:ng[aà]m\s{1,2}(?:canon\s{1,2})?rf(?:-?s)?|rf(?:-?s)?[\s-]{1,2}mount|(?:(?:kit|lens|[oố]ng\s{1,2}k[ií]nh)\s{1,2})?rf(?:-?s)?\s{1,2}\d{1,3}(?:-\d{1,3})?\s{0,2}mm)(?![\p{L}\d])/iu,
+    'RF',
+  ],
+  [
+    /(?<![\p{L}\d])(?:ng[aà]m\s{1,2}(?:nikon\s{1,2})?z|z[\s-]{1,2}mount|nikkor\s{1,2}z|(?:kit|lens|[oố]ng\s{1,2}k[ií]nh)\s{1,2}z(?:\s{1,2}dx)?\s{1,2}\d{1,3}(?:-\d{1,3})?\s{0,2}mm)(?![\p{L}\d])/iu,
+    'Z-mount',
+  ],
+  [
+    /(?<![\p{L}\d])(?:ng[aà]m\s{1,2}(?:fuji(?:film)?\s{1,2})?x|x[\s-]{1,2}mount|(?:fujinon\s{1,2})?x[fc]\s{1,2}\d{1,3}(?:-\d{1,3})?\s{0,2}mm)(?![\p{L}\d])/iu,
+    'X-mount',
+  ],
+  [
+    /(?<![\p{L}\d])(?:ng[aà]m\s{1,2}(?:mft|m4\/3)|(?:mft|m4\/3)[\s-]{1,2}mount|mft)(?![\p{L}\d])/iu,
+    'MFT',
+  ],
+  [/(?<![\p{L}\d])(?:ng[aà]m\s{1,2}l|l[\s-]{1,2}mount)(?![\p{L}\d])/iu, 'L-mount'],
+  [
+    /(?<![\p{L}\d])(?:ng[aà]m\s{1,2}(?:canon\s{1,2})?ef-?m|ef-?m[\s-]{1,2}mount|(?:(?:kit|lens|[oố]ng\s{1,2}k[ií]nh)\s{1,2})?ef-?m\s{1,2}\d{1,3}(?:-\d{1,3})?\s{0,2}mm)(?![\p{L}\d])/iu,
+    'EF-M',
+  ],
+  [
+    /(?<![\p{L}\d])(?:ng[aà]m\s{1,2}(?:canon\s{1,2})?ef(?:-?s)?|ef(?:-?s)?[\s-]{1,2}mount|(?:(?:kit|lens|[oố]ng\s{1,2}k[ií]nh)\s{1,2})?ef(?:-?s)?\s{1,2}\d{1,3}(?:-\d{1,3})?\s{0,2}mm)(?![\p{L}\d])/iu,
+    'EF',
+  ],
+  [/(?<![\p{L}\d])(?:ng[aà]m\s{1,2}g|g[\s-]{1,2}mount)(?![\p{L}\d])/iu, 'G-mount'],
+];
+
+const CAMERA_MEGAPIXELS_RE =
+  /(?<![\p{L}\d.])(\d{1,3}(?:[.,]\d{1,2})?)\s{0,2}(?:mp|mpx|megapixels?)(?![\p{L}\d])/giu;
+const CAMERA_VIDEO_K_RE =
+  /(?<![\p{L}\d.])(8|6\.2|6|5\.7|5\.3|4|2\.7)k(?:\s{0,2}[/@]?\s{0,2}(\d{2,3})\s{0,2}(?:fps|p)|(\d{2,3}))?(?![\p{L}\d])/giu;
+const CAMERA_VIDEO_FHD_RE =
+  /(?<![\p{L}\d])(?:full[\s-]{0,2}hd|fhd|1080p)(?:\s{0,2}[/@]?\s{0,2}(\d{2,3})\s{0,2}(?:fps|p))?(?![\p{L}\d])/giu;
+const CAMERA_VIDEO_RES_RANKS: Readonly<Record<string, number>> = {
+  '8K': 80,
+  '6.2K': 62,
+  '6K': 60,
+  '5.7K': 57,
+  '5.3K': 53,
+  '4K': 40,
+  '2.7K': 27,
+  'Full HD': 10,
+};
+const CAMERA_IBIS_PHRASE =
+  /(?:ibis|in[\s-]{0,2}body\s{1,2}(?:image\s{1,2})?stabilization|5[\s-]{0,2}axis\s{1,2}(?:in[\s-]{0,2}body\s{1,2})?(?:image\s{1,2})?stabilization|ch[oố]ng\s{1,2}rung\s{1,2}(?:(?:trong\s{1,2})?th[aâ]n\s{1,2}m[aá]y|5\s{1,2}tr[uụ]c|c[aả]m\s{1,2}bi[eế]n))/iu;
+const CAMERA_IBIS_NEGATED_RE = new RegExp(
+  `(?<![\\p{L}\\d])(?:(?:no|without|kh[oô]ng(?:\\s{1,2}(?:c[oó]|trang\\s{1,2}b[iị]))?)\\s{1,2}|non(?:\\s{1,2}|-\\s{0,1}))${CAMERA_IBIS_PHRASE.source}(?![\\p{L}\\d])`,
+  'iu'
+);
+const CAMERA_IBIS_POSITIVE_RE = new RegExp(
+  `(?<![\\p{L}\\d])${CAMERA_IBIS_PHRASE.source}(?![\\p{L}\\d])`,
+  'iu'
+);
+
+function extractCameraMegapixels(ownTitle: string): number | undefined {
+  for (const match of ownTitle.matchAll(CAMERA_MEGAPIXELS_RE)) {
+    const val = parseBoundedNumber(match[1], 1, 400);
+    if (val !== undefined) return val;
+  }
+  return undefined;
+}
+
+function extractCameraVideoResolution(ownTitle: string): string | undefined {
+  let best: { rank: number; fps: number; label: string } | undefined;
+  const consider = (
+    tier: string,
+    rawFps: string | undefined,
+    bareAttached: boolean,
+    end: number
+  ) => {
+    const rank = CAMERA_VIDEO_RES_RANKS[tier] ?? 0;
+    let fps = 0;
+    if (rawFps && !(bareAttached && ownTitle.slice(end).startsWith('-'))) {
+      const parsedFps = Number.parseInt(rawFps, 10);
+      if (Number.isInteger(parsedFps) && parsedFps >= 24 && parsedFps <= 240) {
+        fps = parsedFps;
+      }
+    }
+    const label = fps > 0 ? `${tier} ${fps}fps` : tier;
+    if (!best || rank > best.rank || (rank === best.rank && fps > best.fps)) {
+      best = { rank, fps, label };
+    }
+  };
+
+  for (const match of ownTitle.matchAll(CAMERA_VIDEO_K_RE)) {
+    const tier = `${match[1]!}K`;
+    const end = (match.index ?? 0) + match[0].length;
+    consider(tier, match[2] ?? match[3], Boolean(!match[2] && match[3]), end);
+  }
+  for (const match of ownTitle.matchAll(CAMERA_VIDEO_FHD_RE)) {
+    const end = (match.index ?? 0) + match[0].length;
+    consider('Full HD', match[1], false, end);
+  }
+
+  return best?.label;
+}
+
+function extractCameraIbisFlag(ownTitle: string): boolean | undefined {
+  if (CAMERA_IBIS_NEGATED_RE.test(ownTitle)) {
+    return false;
+  }
+  if (CAMERA_IBIS_POSITIVE_RE.test(ownTitle)) {
+    return true;
+  }
+  return undefined;
+}
+
+function extractCameraCustomFields(normalizedTitle: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+  const ownTitle = stripServiceMentions(
+    ownProductPart(stripConsumableGiftClauses(normalizeCameraKitPrefix(normalizedTitle)))
+  );
+  if (!ownTitle) return fields;
+
+  const cameraType = matchFirstRule(ownTitle, CAMERA_TYPE_RULES);
+  if (cameraType) fields.camera_type = cameraType;
+
+  const sensorFormat = matchFirstRule(ownTitle, CAMERA_SENSOR_FORMAT_RULES);
+  if (sensorFormat) fields.sensor_format = sensorFormat;
+
+  const megapixels = extractCameraMegapixels(ownTitle);
+  if (megapixels !== undefined) fields.megapixels = megapixels;
+
+  const videoResolution = extractCameraVideoResolution(ownTitle);
+  if (videoResolution) fields.video_resolution = videoResolution;
+
+  const lensMount = matchFirstRule(ownTitle, CAMERA_LENS_MOUNT_RULES);
+  if (lensMount) fields.lens_mount = lensMount;
+
+  const ibis = extractCameraIbisFlag(ownTitle);
+  if (ibis !== undefined) fields.ibis = ibis;
+
+  return fields;
+}
+
+const HARDWARE_CUSTOM_FIELD_EXTRACTORS: Readonly<
+  Record<string, (title: string, screenSize?: number | null) => ServiceCustomFields>
+> = {
+  monitors: extractMonitorCustomFields,
+  cameras: extractCameraCustomFields,
+};
+
+/**
+ * Extracts deterministic title-based `custom_fields` for Wave E6 hardware
+ * categories (`monitors`, `cameras`).
+ * For `monitors`, coordinates `size_inch`, `panel_type`, `resolution`, and
+ * `refresh_rate_hz` with `extractMonitorDisplaySpecs`.
+ */
+export function extractHardwareCustomFields(
+  categorySlug: string,
+  title: string,
+  screenSize?: number | null
+): Record<string, string | number | boolean> {
+  if (typeof title !== 'string' || typeof categorySlug !== 'string') return {};
+  const extractor = Object.hasOwn(HARDWARE_CUSTOM_FIELD_EXTRACTORS, categorySlug)
+    ? HARDWARE_CUSTOM_FIELD_EXTRACTORS[categorySlug]
+    : undefined;
+  if (!extractor) return {};
+  const normalizedTitle = normalizeHardwareTitle(title);
+  if (!normalizedTitle) return {};
+  return extractor(normalizedTitle, screenSize);
 }
 
 export class ProductNormalizer {
@@ -7617,31 +7992,33 @@ export class ProductNormalizer {
 
     const hasScreenAxis = !isSizeless || categorySlug === 'tvs' || categorySlug === 'monitors';
     const ownTitleForScreen =
-      categorySlug === 'tvs' || categorySlug === 'monitors' ? ownProductPart(title) : title;
+      categorySlug === 'tvs'
+        ? ownProductPart(title)
+        : categorySlug === 'monitors'
+          ? prepareMonitorOwnTitle(title)
+          : title;
     const titleScreenMatch = !hasScreenAxis
       ? null
       : categorySlug === 'tvs'
         ? ownTitleForScreen.match(/\b(\d{2,3}(?:[.,]\d)?)\s*(?:inch(?:es)?|in\b|"|''|″)/i)
         : categorySlug === 'monitors'
-          ? ownTitleForScreen.match(
-              /\b(\d{2}(?:[.,]\d)?)(?:\s*-\s*inch(?:es)?(?![\p{L}\d])|\s*(?:inch(?:es)?(?![\p{L}\d])|in\b|"|''|″))/iu
-            )
+          ? null
           : title.match(/\b(\d{1,2}(?:[.,]\d)?)\s*(?:inch|in\b|"|''|″)/i);
     const parsedTitleScreen = titleScreenMatch
       ? parseFloat(titleScreenMatch[1].replace(',', '.'))
       : null;
     const titleScreenSize =
-      parsedTitleScreen !== null &&
-      Number.isFinite(parsedTitleScreen) &&
-      (categorySlug === 'tvs'
-        ? parsedTitleScreen >= 20 && parsedTitleScreen <= 120
-        : categorySlug === 'monitors'
-          ? parsedTitleScreen >= 13 && parsedTitleScreen <= 57
-          : parsedTitleScreen >= 0.8 && parsedTitleScreen <= 20)
-        ? parsedTitleScreen
-        : categorySlug === 'tvs'
-          ? extractTvScreenSizeFromModelCode(title)
-          : null;
+      categorySlug === 'monitors'
+        ? extractMonitorScreenSizeFromOwnTitle(ownTitleForScreen)
+        : parsedTitleScreen !== null &&
+            Number.isFinite(parsedTitleScreen) &&
+            (categorySlug === 'tvs'
+              ? parsedTitleScreen >= 20 && parsedTitleScreen <= 120
+              : parsedTitleScreen >= 0.8 && parsedTitleScreen <= 20)
+          ? parsedTitleScreen
+          : categorySlug === 'tvs'
+            ? extractTvScreenSizeFromModelCode(title)
+            : null;
 
     const claimedRamValue = claimable.find(t => t.claimed)?.value ?? null;
     const validClaimedRam =
@@ -7988,6 +8365,9 @@ export class ProductNormalizer {
     const extractedConsumableCustomFields = isWaveE3
       ? extractConsumableCustomFields(categorySlug, title)
       : undefined;
+    const extractedHardwareCustomFields = isWaveE6Product
+      ? extractHardwareCustomFields(categorySlug, title, screenSize)
+      : undefined;
     const extractedTitleCustomFields =
       extractedWaveE1CustomFields ??
       (extractedServiceCustomFields && Object.keys(extractedServiceCustomFields).length > 0
@@ -7995,6 +8375,9 @@ export class ProductNormalizer {
         : undefined) ??
       (extractedConsumableCustomFields && Object.keys(extractedConsumableCustomFields).length > 0
         ? extractedConsumableCustomFields
+        : undefined) ??
+      (extractedHardwareCustomFields && Object.keys(extractedHardwareCustomFields).length > 0
+        ? extractedHardwareCustomFields
         : undefined);
     // Deterministic per-category facts the crawler extracted travel in
     // `metadata.custom_fields`; they are stored with the specs so a new master gets
