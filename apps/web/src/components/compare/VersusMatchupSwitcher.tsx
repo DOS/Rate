@@ -313,33 +313,26 @@ export default function VersusMatchupSwitcher({
   }
 
   return (
-    <Card
-      className="mt-3 p-3"
-      style={{
-        background: 'var(--rate-glass-bg)',
-        border: '1px solid var(--rate-glass-border)',
-      }}
-    >
+    <Card className="mt-[12px] border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px]">
       <form onSubmit={handleLaunchMatchup}>
-        <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
-          <div className="small fw-semibold text-white">
-            <BsLightningCharge aria-hidden="true" className="me-1" />
-            {t('switcherTitle')}
+        <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
+          <div className="flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary">
+            <BsLightningCharge aria-hidden="true" className="shrink-0" />
+            <span>{t('switcherTitle')}</span>
           </div>
-          <span className="small text-white-50">
+          <span className="text-[13px] text-fg-secondary">
             {t('switcherPeerCount', { count: sameCategoryPeers.length })}{' '}
-            <code className="text-info">{categorySlug}</code>
+            <code className="text-ink-info!">{categorySlug}</code>
           </span>
         </div>
 
-        <div className="row g-2 align-items-center">
-          <div className="col-lg-5 col-md-6">
+        <div className="grid grid-cols-1 items-center gap-[8px] md:grid-cols-2 lg:grid-cols-12">
+          <div className="min-w-0 lg:col-span-5">
             <select
               aria-label={t('selectDeviceAAria')}
               value={effectiveSlugA}
               onChange={(e) => setSlugA(e.target.value)}
-              className="form-select form-select-sm"
-              style={{ minWidth: 0 }}
+              className="h-9 w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
             >
               {sameCategoryPeers.map((peer) => {
                 const peerCurrency = resolveListingPriceCurrency({
@@ -371,13 +364,12 @@ export default function VersusMatchupSwitcher({
             </select>
           </div>
 
-          <div className="col-lg-5 col-md-6">
+          <div className="min-w-0 lg:col-span-5">
             <select
               aria-label={t('selectDeviceBAria')}
               value={effectiveSlugB}
               onChange={(e) => setSlugB(e.target.value)}
-              className="form-select form-select-sm"
-              style={{ minWidth: 0 }}
+              className="h-9 w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
             >
               {sameCategoryPeers.map((peer) => {
                 const peerCurrency = resolveListingPriceCurrency({
@@ -409,14 +401,14 @@ export default function VersusMatchupSwitcher({
             </select>
           </div>
 
-          <div className="col-lg-2 d-grid col-12">
+          <div className="md:col-span-2 lg:col-span-2">
             <Button
               type="submit"
               variant="primary"
               size="sm"
               wrap
               disabled={!canLaunchMatchup || !isDifferentFromCurrent}
-              className="w-100"
+              className="w-full"
             >
               {t('launch1v1Btn')}
             </Button>
