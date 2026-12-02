@@ -618,7 +618,7 @@ export default function PriceHistorySection({
       seriesMap.set(oa.product_id, {
         productId: oa.product_id,
         merchantName: oa.merchant_name,
-        color: SERIES_COLORS[i % SERIES_COLORS.length] || '#dc2626',
+        color: SERIES_COLORS[i % SERIES_COLORS.length] ?? SERIES_COLORS[0]!,
         nodes: [],
       });
     });
@@ -631,7 +631,7 @@ export default function PriceHistorySection({
         seriesMap.set(node.pt.product_id, {
           productId: node.pt.product_id,
           merchantName: node.pt.merchant_name,
-          color: '#dc2626',
+          color: SERIES_COLORS[0]!,
           nodes: [node],
         });
       }
@@ -1169,20 +1169,24 @@ export default function PriceHistorySection({
       : chartGeometry?.mapped[chartGeometry.mapped.length - 1] || null;
 
   return (
-    <Card id="price-history-section" className="p-md-5 mb-5 p-4 shadow-sm">
+    <Card
+      id="price-history-section"
+      className="mb-[32px] p-[16px] shadow-xs md:p-[32px]"
+    >
       {/* Header & Summary Badges */}
-      <div className="d-flex flex-column flex-lg-row justify-content-between align-items-start align-items-lg-center mb-4 gap-3">
+      <div className="mb-[16px] flex flex-col items-start justify-between gap-[12px] lg:flex-row lg:items-center">
         <div>
-          <h2 className="h4 fw-bold d-flex align-items-center mb-1 gap-2">
+          <h2 className="mt-[0px]! mb-[4px]! flex items-center gap-[8px] text-[1.25rem]! leading-[1.3]! font-bold! text-fg-primary!">
             <BsGraphUp aria-hidden="true" /> {t('priceHistoryHeading')}
           </h2>
-          <p className="text-muted small mb-0">
-            {t('priceHistorySubtitlePrefix')} <strong>{productName}</strong>{' '}
+          <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+            {t('priceHistorySubtitlePrefix')}{' '}
+            <strong className="text-fg-primary">{productName}</strong>{' '}
             {t('priceHistorySubtitleSuffix')}
           </p>
         </div>
 
-        <div className="d-flex align-items-center flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-[8px]">
           <ExportMenu label={t('exportMenu')}>
             {(close) => (
               <>
@@ -1238,108 +1242,100 @@ export default function PriceHistorySection({
       </div>
 
       {/* 4 KPI Summary Cards */}
-      <div className="row g-3 mb-4">
-        <div className="col-lg-3 col-6">
-          <Card tone="elevated" className="h-100 p-3">
-            <div className="text-muted small mb-1">
-              {t('priceHistoryKpiCurrentMinTitle')}
-            </div>
-            <div className="h5 fw-bold text-danger mb-1">
-              {formatVnd(history.currentMinPrice, locale)}
-            </div>
-            <div className="text-muted" style={{ fontSize: '0.8125rem' }}>
-              {t('priceHistoryKpiCurrentMinSub', {
-                count: offerAnalyses.length,
-              })}
-            </div>
-          </Card>
-        </div>
+      <div className="mb-[16px] grid grid-cols-2 gap-[12px] lg:grid-cols-4">
+        <Card tone="elevated" className="h-full p-[12px]">
+          <div className="mb-[4px] text-[13px] text-fg-secondary">
+            {t('priceHistoryKpiCurrentMinTitle')}
+          </div>
+          <div className="rate-tabular mb-[4px] text-[1.125rem] leading-tight font-bold text-ink-danger">
+            {formatVnd(history.currentMinPrice, locale)}
+          </div>
+          <div className="text-[13px] text-fg-secondary">
+            {t('priceHistoryKpiCurrentMinSub', {
+              count: offerAnalyses.length,
+            })}
+          </div>
+        </Card>
 
-        <div className="col-lg-3 col-6">
-          <Card tone="success" className="h-100 p-3">
-            <div className="text-success-emphasis small mb-1">
-              {t('priceHistoryKpiLowestEverTitle')}
-            </div>
-            <div className="h5 fw-bold text-success mb-1">
-              {formatVnd(history.lowestEverPrice, locale)}
-            </div>
-            <div
-              className="text-success-emphasis"
-              style={{ fontSize: '0.8125rem' }}
-            >
-              {history.lowestEverMerchant ? (
-                <>
-                  <ContentText
-                    text={history.lowestEverMerchant}
-                    locale={locale}
-                  />
-                  {` (${history.lowestEverDate ? formatDateShort(locale, history.lowestEverDate) : ''})`}
-                </>
-              ) : (
-                t('priceHistoryKpiLowestEverDefaultSub')
-              )}
-            </div>
-          </Card>
-        </div>
+        <Card tone="success" className="h-full p-[12px]">
+          <div className="mb-[4px] text-[13px] text-status-good-fg">
+            {t('priceHistoryKpiLowestEverTitle')}
+          </div>
+          <div className="rate-tabular mb-[4px] text-[1.125rem] leading-tight font-bold text-ink-success">
+            {formatVnd(history.lowestEverPrice, locale)}
+          </div>
+          <div className="text-[13px] text-status-good-fg">
+            {history.lowestEverMerchant ? (
+              <>
+                <ContentText
+                  text={history.lowestEverMerchant}
+                  locale={locale}
+                />
+                {` (${history.lowestEverDate ? formatDateShort(locale, history.lowestEverDate) : ''})`}
+              </>
+            ) : (
+              t('priceHistoryKpiLowestEverDefaultSub')
+            )}
+          </div>
+        </Card>
 
-        <div className="col-lg-3 col-6">
-          <Card tone="elevated" className="h-100 p-3">
-            <div className="text-muted small mb-1">
-              {t('priceHistoryKpiHighestEverTitle')}
-            </div>
-            <div className="h5 fw-bold text-dark mb-1">
-              {formatVnd(history.highestEverPrice, locale)}
-            </div>
-            <div className="text-muted" style={{ fontSize: '0.8125rem' }}>
-              {t('priceHistoryKpiHighestEverSub', {
-                count: history.points.length,
-              })}
-            </div>
-          </Card>
-        </div>
+        <Card tone="elevated" className="h-full p-[12px]">
+          <div className="mb-[4px] text-[13px] text-fg-secondary">
+            {t('priceHistoryKpiHighestEverTitle')}
+          </div>
+          <div className="rate-tabular mb-[4px] text-[1.125rem] leading-tight font-bold text-fg-primary">
+            {formatVnd(history.highestEverPrice, locale)}
+          </div>
+          <div className="text-[13px] text-fg-secondary">
+            {t('priceHistoryKpiHighestEverSub', {
+              count: history.points.length,
+            })}
+          </div>
+        </Card>
 
-        <div className="col-lg-3 col-6">
-          <Card
-            tone={history.fakeDiscountCount > 0 ? 'danger' : 'elevated'}
-            className="h-100 p-3"
-          >
-            <div className="text-muted small mb-1">
-              {t('priceHistoryKpiAiAuditTitle')}
-            </div>
-            <div
-              className={`h5 fw-bold mb-1 ${
-                history.fakeDiscountCount > 0
-                  ? 'text-danger'
-                  : hasAuditEvidence
-                    ? 'text-success'
-                    : 'text-muted'
-              }`}
-            >
-              {history.fakeDiscountCount > 0
-                ? t('priceHistoryKpiAiAuditFakeCount', {
-                    count: history.fakeDiscountCount,
-                  })
+        <Card
+          tone={history.fakeDiscountCount > 0 ? 'danger' : 'elevated'}
+          className="h-full p-[12px]"
+        >
+          <div className="mb-[4px] text-[13px] text-fg-secondary">
+            {t('priceHistoryKpiAiAuditTitle')}
+          </div>
+          <div
+            className={`mb-[4px] text-[1.125rem] leading-tight font-bold ${
+              history.fakeDiscountCount > 0
+                ? 'text-ink-danger'
                 : hasAuditEvidence
-                  ? t('priceHistoryKpiAiAuditTransparent')
-                  : t('valueCalcNotAvailable')}
-            </div>
-            <div className="text-muted" style={{ fontSize: '0.8125rem' }}>
-              {t('priceHistoryKpiAiAuditSub')}
-            </div>
-          </Card>
-        </div>
+                  ? 'text-ink-success'
+                  : 'text-fg-secondary'
+            }`}
+          >
+            {history.fakeDiscountCount > 0
+              ? t('priceHistoryKpiAiAuditFakeCount', {
+                  count: history.fakeDiscountCount,
+                })
+              : hasAuditEvidence
+                ? t('priceHistoryKpiAiAuditTransparent')
+                : t('valueCalcNotAvailable')}
+          </div>
+          <div className="text-[13px] text-fg-secondary">
+            {t('priceHistoryKpiAiAuditSub')}
+          </div>
+        </Card>
       </div>
 
       {/* 3-Column EU Omnibus 30-Day Floor Audit & 90-Day Cycle Signal (#1863) */}
       {omnibusCopy && (
         <Card
           tone="elevated"
-          className="p-md-4 mb-4 p-3"
+          className="mb-[16px] p-[12px] md:p-[16px]"
           data-testid="omnibus-price-audit-card"
         >
-          <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-            <h3 className="h6 fw-bold text-dark d-flex align-items-center mb-0 gap-2">
-              <BsCheckCircle aria-hidden="true" className="text-danger" />
+          <div className="mb-[12px] flex flex-wrap items-center justify-between gap-[8px]">
+            <h3 className="mt-[0px]! mb-[0px]! flex items-center gap-[8px] text-[15px]! leading-[1.35]! font-bold! text-fg-primary!">
+              <BsCheckCircle
+                aria-hidden="true"
+                className="shrink-0 text-ink-danger"
+              />
               <span>{omnibusCopy.cardTitle}</span>
             </h3>
             <Badge
@@ -1358,21 +1354,22 @@ export default function PriceHistorySection({
             </Badge>
           </div>
 
-          <div className="row g-3">
+          <div className="grid grid-cols-1 gap-[12px] lg:grid-cols-3">
             {[
               {
                 k: 'cur',
                 title: omnibusCopy.colCurrentTitle,
                 val: omnibusCopy.currentPriceText,
-                valCls: 'h5 fw-bold text-danger rate-tabular mb-0',
+                valCls:
+                  'rate-tabular mb-[0px] text-[1.125rem] leading-tight font-bold text-ink-danger',
                 badge: omnibusCopy.claimedBadgeText,
                 sub: omnibusCopy.currentSubText,
                 subCls:
                   omnibusCopy.currentSubTone === 'bad'
-                    ? 'text-danger fw-semibold'
+                    ? 'font-semibold text-ink-danger'
                     : omnibusCopy.currentSubTone === 'good'
-                      ? 'text-success'
-                      : 'text-muted',
+                      ? 'text-ink-success'
+                      : 'text-fg-secondary',
                 note: null,
                 testId: undefined,
               },
@@ -1380,15 +1377,16 @@ export default function PriceHistorySection({
                 k: 'flr',
                 title: omnibusCopy.colFloorTitle,
                 val: omnibusCopy.floorPriceText,
-                valCls: 'h5 fw-bold text-dark rate-tabular mb-1',
+                valCls:
+                  'rate-tabular mb-[4px] text-[1.125rem] leading-tight font-bold text-fg-primary',
                 badge: null,
                 sub: omnibusCopy.floorDeltaText,
                 subCls:
                   omnibusCopy.floorDeltaTone === 'good'
-                    ? 'text-success fw-semibold'
+                    ? 'font-semibold text-ink-success'
                     : omnibusCopy.floorDeltaTone === 'bad'
-                      ? 'text-danger fw-semibold'
-                      : 'text-secondary',
+                      ? 'font-semibold text-ink-danger'
+                      : 'text-fg-secondary',
                 note: omnibusCopy.floorDisclaimerText,
                 testId: undefined,
               },
@@ -1396,39 +1394,41 @@ export default function PriceHistorySection({
                 k: 'cyc',
                 title: omnibusCopy.colCycleTitle,
                 val: omnibusCopy.cycleValueText,
-                valCls: `fw-bold mb-1 ${
+                valCls: `mb-[4px] font-bold ${
                   omnibusCopy.cycleValueTone === 'good'
-                    ? 'text-success'
+                    ? 'text-ink-success'
                     : omnibusCopy.cycleValueTone === 'bad'
-                      ? 'text-danger'
-                      : 'text-dark'
+                      ? 'text-ink-danger'
+                      : 'text-fg-primary'
                 }`,
                 badge: null,
                 sub: omnibusCopy.cycleSubText,
-                subCls: 'text-muted',
+                subCls: 'text-fg-secondary',
                 note: null,
                 testId: 'omnibus-cycle-signal',
               },
             ].map((col) => (
-              <div key={col.k} className="col-lg-4 col-12">
-                <Card className="h-100 p-3">
-                  <div className="text-muted small mb-1">{col.title}</div>
-                  {col.badge ? (
-                    <div className="d-flex align-items-center mb-1 flex-wrap gap-2">
-                      <span className={col.valCls}>{col.val}</span>
-                      <Badge variant="warning">{col.badge}</Badge>
-                    </div>
-                  ) : (
-                    <div data-testid={col.testId} className={col.valCls}>
-                      {col.val}
-                    </div>
-                  )}
-                  <div className={`small ${col.subCls}`}>{col.sub}</div>
-                  {col.note && (
-                    <div className="small text-muted mt-1">{col.note}</div>
-                  )}
-                </Card>
-              </div>
+              <Card key={col.k} className="h-full p-[12px]">
+                <div className="mb-[4px] text-[13px] text-fg-secondary">
+                  {col.title}
+                </div>
+                {col.badge ? (
+                  <div className="mb-[4px] flex flex-wrap items-center gap-[8px]">
+                    <span className={col.valCls}>{col.val}</span>
+                    <Badge variant="warning">{col.badge}</Badge>
+                  </div>
+                ) : (
+                  <div data-testid={col.testId} className={col.valCls}>
+                    {col.val}
+                  </div>
+                )}
+                <div className={`text-[13px] ${col.subCls}`}>{col.sub}</div>
+                {col.note && (
+                  <div className="mt-[4px] text-[13px] text-fg-secondary">
+                    {col.note}
+                  </div>
+                )}
+              </Card>
             ))}
           </div>
         </Card>
@@ -1436,15 +1436,15 @@ export default function PriceHistorySection({
 
       {/* Controls: Merchant Filter & Time Range. Single-select groups that
           expose the pressed choice, not only its colour (DOS/Rate#1069). */}
-      <div className="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center mb-3 gap-3">
+      <div className="mb-[12px] flex flex-col items-start justify-between gap-[12px] md:flex-row md:items-center">
         <div
-          className="d-flex align-items-center mw-100 flex-wrap gap-2"
+          className="flex max-w-full flex-wrap items-center gap-[8px]"
           role="group"
           aria-labelledby={storeFilterLabelId}
         >
           <span
             id={storeFilterLabelId}
-            className="small text-muted fw-medium me-1"
+            className="mr-[4px] text-[13px] font-medium text-fg-secondary"
           >
             {t('priceHistoryMerchantFilterLabel')}
           </span>
@@ -1464,7 +1464,7 @@ export default function PriceHistorySection({
           </Button>
           {offerAnalyses.map((oa, idx) => {
             const color =
-              SERIES_COLORS[idx % SERIES_COLORS.length] || '#dc2626';
+              SERIES_COLORS[idx % SERIES_COLORS.length] ?? SERIES_COLORS[0]!;
             const isSelected = selectedProductId === oa.product_id;
             return (
               <Button
@@ -1472,7 +1472,7 @@ export default function PriceHistorySection({
                 type="button"
                 variant={isSelected ? 'secondary' : 'outline'}
                 size="sm"
-                className="mw-100"
+                className="max-w-full"
                 aria-pressed={isSelected}
                 onClick={() => {
                   setSelectedProductId(oa.product_id);
@@ -1480,15 +1480,11 @@ export default function PriceHistorySection({
                 }}
               >
                 <span
-                  className="rounded-circle d-inline-block flex-shrink-0"
-                  style={{
-                    width: '8px',
-                    height: '8px',
-                    backgroundColor: color,
-                  }}
+                  className="inline-block h-[8px] w-[8px] shrink-0 rounded-[50%]"
+                  style={{ backgroundColor: color }}
                 />
                 <span
-                  className="text-truncate"
+                  className="truncate"
                   lang={contentLang(oa.merchant_name, locale)}
                 >
                   {oa.merchant_name}
@@ -1499,7 +1495,7 @@ export default function PriceHistorySection({
         </div>
 
         <div
-          className="d-inline-flex flex-wrap gap-1"
+          className="inline-flex flex-wrap gap-[4px]"
           role="group"
           aria-label={t('priceHistoryRangeAria')}
         >
@@ -1529,40 +1525,19 @@ export default function PriceHistorySection({
 
       {/* Interactive SVG Time-Series Chart */}
       {chartGeometry ? (
-        <Card className="mb-4 p-3">
-          <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2 px-2">
-            <div className="d-flex align-items-center small flex-wrap gap-3">
-              <span className="d-inline-flex align-items-center text-dark fw-medium gap-1">
-                <span
-                  style={{
-                    width: '18px',
-                    height: '3px',
-                    backgroundColor: '#dc2626',
-                    display: 'inline-block',
-                  }}
-                />
+        <Card className="mb-[16px] p-[12px]">
+          <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px] px-[8px]">
+            <div className="flex flex-wrap items-center gap-[12px] text-[13px]">
+              <span className="inline-flex items-center gap-[4px] font-medium text-fg-primary">
+                <span className="inline-block h-[3px] w-[18px] bg-ink-danger" />
                 {t('priceHistoryLegendActual')}
               </span>
-              <span className="d-inline-flex align-items-center text-muted gap-1">
-                <span
-                  style={{
-                    width: '18px',
-                    height: '0px',
-                    borderTop: '2px dashed #9ca3af',
-                    display: 'inline-block',
-                  }}
-                />
+              <span className="inline-flex items-center gap-[4px] text-fg-secondary">
+                <span className="inline-block h-0 w-[18px] border-t-2 border-dashed border-fg-muted" />
                 {t('priceHistoryLegendOriginal')}
               </span>
-              <span className="d-inline-flex align-items-center text-success gap-1">
-                <span
-                  style={{
-                    width: '18px',
-                    height: '0px',
-                    borderTop: '2px dotted #16a34a',
-                    display: 'inline-block',
-                  }}
-                />
+              <span className="inline-flex items-center gap-[4px] text-ink-success">
+                <span className="inline-block h-0 w-[18px] border-t-2 border-dotted border-ink-success" />
                 {t('priceHistoryLegendLowest', {
                   price: formatVnd(history.lowestEverPrice, locale),
                 })}
@@ -1581,12 +1556,12 @@ export default function PriceHistorySection({
                     />
                   </strong>
                   :{' '}
-                  <span className="text-danger fw-bold">
+                  <span className="font-bold text-ink-danger">
                     {formatVnd(activeNode.pt.price, locale)}
                   </span>
                   {activeNode.pt.price_original &&
                     activeNode.pt.price_original > activeNode.pt.price && (
-                      <span className="text-muted text-decoration-line-through ms-2">
+                      <span className="ml-[8px] text-fg-secondary line-through">
                         {formatVnd(activeNode.pt.price_original, locale)}
                       </span>
                     )}
@@ -1598,7 +1573,7 @@ export default function PriceHistorySection({
           {/* Scrolls sideways on phones; focusable so keyboard users can scroll it
               (WCAG 2.1.1, axe scrollable-region-focusable). */}
           <div
-            className="table-responsive"
+            className="overflow-x-auto"
             // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrollable region must be focusable
             tabIndex={0}
             role="region"
@@ -1607,8 +1582,8 @@ export default function PriceHistorySection({
             <svg
               ref={chartRef}
               viewBox={`0 0 ${chartGeometry.width} ${chartGeometry.height}`}
-              className="w-100"
-              style={{ minWidth: '580px', maxHeight: '300px' }}
+              fontSize={labelUnits}
+              className="max-h-[300px] w-full min-w-[580px]"
               role="img"
               aria-label={t('priceHistoryChartAria', { name: productName })}
             >
@@ -1620,15 +1595,14 @@ export default function PriceHistorySection({
                     y1={tk.y}
                     x2={chartGeometry.width - chartGeometry.padRight}
                     y2={tk.y}
-                    stroke="#f1f5f9"
+                    stroke="var(--rate-border-subtle)"
                     strokeWidth="1"
                   />
                   <text
                     x={chartGeometry.padLeft - 8}
                     y={tk.y + 4}
                     textAnchor="end"
-                    fontSize={labelUnits}
-                    fill="#64748b"
+                    fill="var(--rate-fg-muted)"
                   >
                     {formatCompactVnd(tk.value, locale)}
                   </text>
@@ -1642,7 +1616,7 @@ export default function PriceHistorySection({
                   y1={chartGeometry.lowestEverY}
                   x2={chartGeometry.width - chartGeometry.padRight}
                   y2={chartGeometry.lowestEverY}
-                  stroke="#16a34a"
+                  stroke="var(--rate-ink-success)"
                   strokeWidth="1.5"
                   strokeDasharray="4 4"
                 />
@@ -1666,7 +1640,7 @@ export default function PriceHistorySection({
                     {origNodes.length >= 2 && (
                       <polyline
                         fill="none"
-                        stroke="#94a3b8"
+                        stroke="var(--rate-fg-muted)"
                         strokeWidth="1.75"
                         strokeDasharray="5 4"
                         points={origPointsAttr}
@@ -1689,7 +1663,7 @@ export default function PriceHistorySection({
                       return (
                         <g
                           key={`${s.productId}-${n.idx}`}
-                          style={{ cursor: 'pointer' }}
+                          className="cursor-pointer"
                           onMouseEnter={() => setActivePointIndex(n.idx)}
                           onClick={() => setActivePointIndex(n.idx)}
                         >
@@ -1700,7 +1674,7 @@ export default function PriceHistorySection({
                                 y1={n.yOriginal}
                                 x2={n.x}
                                 y2={n.yPrice}
-                                stroke="#cbd5e1"
+                                stroke="var(--rate-border-strong)"
                                 strokeWidth="1"
                                 strokeDasharray="2 2"
                               />
@@ -1708,8 +1682,8 @@ export default function PriceHistorySection({
                                 cx={n.x}
                                 cy={n.yOriginal}
                                 r={isHovered ? 5 : 3.5}
-                                fill="#ffffff"
-                                stroke="#94a3b8"
+                                fill="var(--rate-bg-surface)"
+                                stroke="var(--rate-fg-muted)"
                                 strokeWidth="2"
                               />
                             </>
@@ -1719,7 +1693,7 @@ export default function PriceHistorySection({
                             cy={n.yPrice}
                             r={isHovered ? 6.5 : 4.5}
                             fill={s.color}
-                            stroke="#ffffff"
+                            stroke="var(--rate-bg-surface)"
                             strokeWidth="2"
                           />
                         </g>
@@ -1730,195 +1704,186 @@ export default function PriceHistorySection({
               })}
 
               {/* X-Axis Date Labels */}
-              {chartGeometry.mapped.length > 0 &&
-                (chartGeometry.isSingleMoment ? (
-                  <text
-                    x={chartGeometry.padLeft + chartGeometry.plotW / 2}
-                    y={chartGeometry.height - 12}
-                    textAnchor="middle"
-                    fontSize={labelUnits}
-                    fill="#64748b"
-                  >
-                    {formatDateShort(
-                      locale,
-                      chartGeometry.mapped[0]?.pt.recorded_at || ''
-                    )}
-                  </text>
-                ) : (
-                  <>
+              {chartGeometry.mapped.length > 0 && (
+                <g fill="var(--rate-fg-muted)">
+                  {chartGeometry.isSingleMoment ? (
                     <text
-                      x={chartGeometry.mapped[0]?.x ?? chartGeometry.padLeft}
+                      x={chartGeometry.padLeft + chartGeometry.plotW / 2}
                       y={chartGeometry.height - 12}
-                      textAnchor="start"
-                      fontSize={labelUnits}
-                      fill="#64748b"
+                      textAnchor="middle"
                     >
                       {formatDateShort(
                         locale,
                         chartGeometry.mapped[0]?.pt.recorded_at || ''
                       )}
                     </text>
-                    {chartGeometry.mapped.length >= 3 && (
+                  ) : (
+                    <>
                       <text
-                        x={
-                          chartGeometry.mapped[
-                            Math.floor(chartGeometry.mapped.length / 2)
-                          ]?.x ?? chartGeometry.width / 2
-                        }
+                        x={chartGeometry.mapped[0]?.x ?? chartGeometry.padLeft}
                         y={chartGeometry.height - 12}
-                        textAnchor="middle"
-                        fontSize={labelUnits}
-                        fill="#64748b"
+                        textAnchor="start"
                       >
                         {formatDateShort(
                           locale,
-                          chartGeometry.mapped[
-                            Math.floor(chartGeometry.mapped.length / 2)
-                          ]?.pt.recorded_at || ''
+                          chartGeometry.mapped[0]?.pt.recorded_at || ''
                         )}
                       </text>
-                    )}
-                    {chartGeometry.mapped.length >= 2 && (
-                      <text
-                        x={
-                          chartGeometry.mapped[chartGeometry.mapped.length - 1]
-                            ?.x ?? chartGeometry.width - chartGeometry.padRight
-                        }
-                        y={chartGeometry.height - 12}
-                        textAnchor="end"
-                        fontSize={labelUnits}
-                        fill="#64748b"
-                      >
-                        {formatDateShort(
-                          locale,
-                          chartGeometry.mapped[chartGeometry.mapped.length - 1]
-                            ?.pt.recorded_at || ''
-                        )}
-                      </text>
-                    )}
-                  </>
-                ))}
+                      {chartGeometry.mapped.length >= 3 && (
+                        <text
+                          x={
+                            chartGeometry.mapped[
+                              Math.floor(chartGeometry.mapped.length / 2)
+                            ]?.x ?? chartGeometry.width / 2
+                          }
+                          y={chartGeometry.height - 12}
+                          textAnchor="middle"
+                        >
+                          {formatDateShort(
+                            locale,
+                            chartGeometry.mapped[
+                              Math.floor(chartGeometry.mapped.length / 2)
+                            ]?.pt.recorded_at || ''
+                          )}
+                        </text>
+                      )}
+                      {chartGeometry.mapped.length >= 2 && (
+                        <text
+                          x={
+                            chartGeometry.mapped[
+                              chartGeometry.mapped.length - 1
+                            ]?.x ?? chartGeometry.width - chartGeometry.padRight
+                          }
+                          y={chartGeometry.height - 12}
+                          textAnchor="end"
+                        >
+                          {formatDateShort(
+                            locale,
+                            chartGeometry.mapped[
+                              chartGeometry.mapped.length - 1
+                            ]?.pt.recorded_at || ''
+                          )}
+                        </text>
+                      )}
+                    </>
+                  )}
+                </g>
+              )}
             </svg>
           </div>
         </Card>
       ) : (
-        <div className="alert alert-light rounded-4 text-muted small mb-4 border">
+        <div className="mb-[16px] rounded-[14px] border-[1px] border-solid border-border-subtle bg-elevated px-[16px] py-[12px] text-[13px] text-fg-secondary">
           {t('priceHistoryEmptyRange')}
         </div>
       )}
 
       {/* Per-Merchant Fake Discount Detector Cards */}
       <div>
-        <h3 className="h6 fw-bold d-flex align-items-center mb-3 gap-2">
+        <h3 className="mt-[0px]! mb-[12px]! flex items-center gap-[8px] text-[15px]! leading-[1.35]! font-bold! text-fg-primary!">
           <BsSearch aria-hidden="true" />{' '}
           {t('priceHistoryMerchantAuditHeading')}
         </h3>
-        <div className="row g-3">
+        <div className="grid grid-cols-1 gap-[12px] md:grid-cols-2">
           {offerAnalyses.map((oa) => {
             const style = getVerdictBadgeStyle(oa.verdict);
             return (
-              <div key={oa.product_id} className="col-md-6 col-12">
-                <Card className="h-100 p-3">
-                  <div className="d-flex justify-content-between align-items-start mb-2 gap-2">
-                    <div className="d-flex align-items-center flex-wrap gap-2">
-                      <Badge variant="brand" className="text-uppercase">
-                        {oa.platform}
-                      </Badge>
-                      <span className="fw-bold text-dark small">
-                        <ContentText text={oa.merchant_name} locale={locale} />
-                      </span>
-                    </div>
-                    <Badge variant={style.variant}>
-                      <style.icon aria-hidden="true" />
-                      {discountVerdictCopy(tVerdict, oa, locale).label}
+              <Card key={oa.product_id} className="h-full p-[12px]">
+                <div className="mb-[8px] flex items-start justify-between gap-[8px]">
+                  <div className="flex flex-wrap items-center gap-[8px]">
+                    <Badge variant="brand" className="uppercase">
+                      {oa.platform}
                     </Badge>
+                    <span className="text-[13px] font-bold text-fg-primary">
+                      <ContentText text={oa.merchant_name} locale={locale} />
+                    </span>
                   </div>
+                  <Badge variant={style.variant}>
+                    <style.icon aria-hidden="true" />
+                    {discountVerdictCopy(tVerdict, oa, locale).label}
+                  </Badge>
+                </div>
 
-                  <div className="d-flex align-items-baseline mb-2 flex-wrap gap-3">
+                <div className="mb-[8px] flex flex-wrap items-baseline gap-[12px]">
+                  <div>
+                    <span className="text-[13px] text-fg-secondary">
+                      {t('priceHistoryCurrentPriceLabel')}{' '}
+                    </span>
+                    <span className="rate-tabular font-bold text-ink-danger">
+                      {formatVnd(oa.price_current, locale)}
+                    </span>
+                  </div>
+                  {oa.price_original && (
                     <div>
-                      <span className="text-muted small">
-                        {t('priceHistoryCurrentPriceLabel')}{' '}
+                      <span className="text-[13px] text-fg-secondary">
+                        {t('priceHistoryStrikethroughLabel')}{' '}
                       </span>
-                      <span className="fw-bold text-danger">
-                        {formatVnd(oa.price_current, locale)}
+                      <span className="rate-tabular text-[13px] text-fg-secondary line-through">
+                        {formatVnd(oa.price_original, locale)}
                       </span>
+                      <Badge variant="default" className="ml-[4px]">
+                        {t('priceHistoryClaimedPctBadge', {
+                          pct: formatPlainNumber(
+                            oa.claimed_discount_pct,
+                            locale
+                          ),
+                        })}
+                      </Badge>
                     </div>
-                    {oa.price_original && (
-                      <div>
-                        <span className="text-muted small">
-                          {t('priceHistoryStrikethroughLabel')}{' '}
-                        </span>
-                        <span className="text-muted text-decoration-line-through small">
-                          {formatVnd(oa.price_original, locale)}
-                        </span>
-                        <Badge variant="default" className="ms-1">
-                          {t('priceHistoryClaimedPctBadge', {
-                            pct: formatPlainNumber(
-                              oa.claimed_discount_pct,
-                              locale
-                            ),
-                          })}
-                        </Badge>
-                      </div>
-                    )}
-                  </div>
+                  )}
+                </div>
 
-                  <div
-                    className="d-flex text-muted mb-2 flex-wrap gap-3"
-                    style={{ fontSize: '0.8125rem' }}
-                  >
-                    <span>
-                      {t('priceHistoryMedianLabel')}{' '}
-                      <strong>
-                        {formatVnd(oa.historical_median_price, locale)}
-                      </strong>
-                    </span>
-                    <span>
-                      {t('priceHistoryMinLabel')}{' '}
-                      <strong>
-                        {formatVnd(oa.historical_min_price, locale)}
-                      </strong>
-                    </span>
-                    <span>
-                      {t('priceHistoryMaxLabel')}{' '}
-                      <strong>
-                        {formatVnd(oa.historical_max_price, locale)}
-                      </strong>
-                    </span>
-                    {(() => {
-                      const offerOmnibus = omnibusByOffer.get(oa.product_id);
-                      if (
-                        !offerOmnibus ||
-                        offerOmnibus.priorFloorPriceVnd == null ||
-                        (offerOmnibus.windowStatus !==
-                          'omnibus_30d_certified' &&
-                          offerOmnibus.windowStatus !== 'partial_window')
-                      ) {
-                        return null;
-                      }
-                      const floorFormatted = formatVnd(
-                        offerOmnibus.priorFloorPriceVnd,
-                        locale
-                      );
-                      return (
-                        <span className="text-dark fw-medium">
-                          {offerOmnibus.windowStatus === 'omnibus_30d_certified'
-                            ? tOmnibus('oOk')
-                            : tOmnibus('oPart', {
-                                days: offerOmnibus.windowDaysUsed,
-                              })}
-                          {': '}
-                          <strong>{floorFormatted}</strong>
-                        </span>
-                      );
-                    })()}
-                  </div>
+                <div className="mb-[8px] flex flex-wrap gap-[12px] text-[13px] text-fg-secondary">
+                  <span>
+                    {t('priceHistoryMedianLabel')}{' '}
+                    <strong className="text-fg-primary">
+                      {formatVnd(oa.historical_median_price, locale)}
+                    </strong>
+                  </span>
+                  <span>
+                    {t('priceHistoryMinLabel')}{' '}
+                    <strong className="text-fg-primary">
+                      {formatVnd(oa.historical_min_price, locale)}
+                    </strong>
+                  </span>
+                  <span>
+                    {t('priceHistoryMaxLabel')}{' '}
+                    <strong className="text-fg-primary">
+                      {formatVnd(oa.historical_max_price, locale)}
+                    </strong>
+                  </span>
+                  {(() => {
+                    const offerOmnibus = omnibusByOffer.get(oa.product_id);
+                    if (
+                      !offerOmnibus ||
+                      offerOmnibus.priorFloorPriceVnd == null ||
+                      (offerOmnibus.windowStatus !== 'omnibus_30d_certified' &&
+                        offerOmnibus.windowStatus !== 'partial_window')
+                    ) {
+                      return null;
+                    }
+                    const floorFormatted = formatVnd(
+                      offerOmnibus.priorFloorPriceVnd,
+                      locale
+                    );
+                    return (
+                      <span className="font-medium text-fg-primary">
+                        {offerOmnibus.windowStatus === 'omnibus_30d_certified'
+                          ? tOmnibus('oOk')
+                          : tOmnibus('oPart', {
+                              days: offerOmnibus.windowDaysUsed,
+                            })}
+                        {': '}
+                        <strong>{floorFormatted}</strong>
+                      </span>
+                    );
+                  })()}
+                </div>
 
-                  <p className="small text-secondary lh-sm mb-0">
-                    {discountVerdictCopy(tVerdict, oa, locale).explanation}
-                  </p>
-                </Card>
-              </div>
+                <p className="mb-[0px]! text-[13px]! leading-snug! text-fg-secondary!">
+                  {discountVerdictCopy(tVerdict, oa, locale).explanation}
+                </p>
+              </Card>
             );
           })}
         </div>

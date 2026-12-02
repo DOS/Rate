@@ -1190,7 +1190,7 @@ async function main() {
     ),
     false
   );
-  assert.ok(emptyHistoryHtml.includes('text-muted">N/A<'));
+  assert.ok(emptyHistoryHtml.includes('text-fg-secondary">N/A<'));
 
   const populatedHistoryHtml = renderToStaticMarkup(
     React.createElement(
