@@ -422,6 +422,7 @@
     "readReviewsAndScoreBtn": "Read reviews and scores",
     "addSameCategoryTitle": "Add same-category {unit}",
     "addCategorySlotTitle": "Add {category}",
+    "phoneCardsLabel": "Items in this comparison",
     "remainingSlotsSub": "{remaining} same-category slots available",
     "radarRowMatrixTitle": "Price signal across 22 stores (below-median deals and fake sales)",
     "radarStableMedian": "Stable near the market median",
