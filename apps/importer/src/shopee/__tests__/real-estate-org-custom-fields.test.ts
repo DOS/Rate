@@ -292,8 +292,28 @@ describe('extractRealEstateAndOrgCustomFields (DOS/Rate#2275)', () => {
       ),
       {}
     );
+    assert.deepEqual(
+      extractRealEstateAndOrgCustomFields(
+        'real-estate-projects',
+        'Dự án mẫu không có sổ hồng không có sổ hồng lâu dài'
+      ),
+      {}
+    );
+    assert.deepEqual(
+      extractRealEstateAndOrgCustomFields(
+        'real-estate-projects',
+        'Dự án mẫu phí quản lý 2024: 18k/m2'
+      ),
+      {
+        management_fee_vnd_m2: 18000,
+      }
+    );
+    assert.deepEqual(
+      extractRealEstateAndOrgCustomFields('real-estate-projects', 'Dự án mẫu phí quản lý 2024'),
+      {}
+    );
 
-    // Banks false-positive guards: generic abbreviations, bare years, bare tickers, MB storage
+    // Banks false-positive guards: generic abbreviations, bare years, year ranges, bare tickers, MB storage
     assert.deepEqual(
       extractRealEstateAndOrgCustomFields(
         'banks',
@@ -304,23 +324,36 @@ describe('extractRealEstateAndOrgCustomFields (DOS/Rate#2275)', () => {
     assert.deepEqual(
       extractRealEstateAndOrgCustomFields(
         'banks',
-        'Vietcombank Techcombank Est 1880 Founded 2045 HQ: 1900 https://vcb.vn'
+        'Vietcombank Techcombank 1900-2025 1800-1950 Est 1880 Founded 2045 HQ: 1900 https://vcb.vn'
       ),
       {}
     );
+    assert.deepEqual(
+      extractRealEstateAndOrgCustomFields('banks', 'Ngân hàng mẫu 1900-2025 CSKH: 1900 545 413'),
+      {
+        hotline: '1900 545 413',
+      }
+    );
 
-    // Orgs false-positive guards: unprefixed tickers, bare years, promo brackets
+    // Orgs false-positive guards: unprefixed tickers, bare years, promo brackets, operating_standard scope
     assert.deepEqual(
       extractRealEstateAndOrgCustomFields(
         'real-estate-developers',
-        'Vinhomes VIC 2025 [Khuyến mãi: thành lập 2010 HOSE: VHM] https://vinhomes.vn'
+        'Vinhomes VIC 2025 Tiêu chuẩn quốc tế [Khuyến mãi: thành lập 2010 HOSE: VHM] https://vinhomes.vn'
       ),
       {}
     );
     assert.deepEqual(
       extractRealEstateAndOrgCustomFields(
         'chains',
-        'Highlands Coffee 2024 since 1890 https://highlandscoffee.com.vn'
+        'Highlands Coffee 2024 since 1890 Tiêu chuẩn quốc tế https://highlandscoffee.com.vn'
+      ),
+      {}
+    );
+    assert.deepEqual(
+      extractRealEstateAndOrgCustomFields(
+        'real-estate-contractors',
+        'Coteccons Tiêu chuẩn quốc tế Japanese operating standard'
       ),
       {}
     );

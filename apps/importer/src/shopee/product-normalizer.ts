@@ -6155,7 +6155,7 @@ const REAL_ESTATE_LEGAL_STATUS_RULES: ReadonlyArray<readonly [RegExp, string]> =
     'pink_book_in_progress',
   ],
   [
-    /(?<![\p{L}\d])(?:[đd][aã]\s{1,2}c[oó]\s{1,2}s[oổ]\s{1,2}h[oồ]ng|(?<!ch[uư]a\s{1,2})c[oó]\s{1,2}s[oổ]\s{1,2}h[oồ]ng|s[oổ]\s{1,2}h[oồ]ng\s{1,2}(?:l[aâ]u\s{1,2}d[aà]i|ri[eê]ng|trao\s{1,2}tay)|pink\s{1,2}book\s{1,2}(?:ready|issued))(?![\p{L}\d])/iu,
+    /(?<![\p{L}\d])(?:[đd][aã]\s{1,2}c[oó]\s{1,2}s[oổ]\s{1,2}h[oồ]ng|(?<!(?:ch[uư]a|kh[oô]ng)\s{1,2})c[oó]\s{1,2}s[oổ]\s{1,2}h[oồ]ng|(?<!(?:ch[uư]a|kh[oô]ng)\s{1,2}(?:c[oó]\s{1,2})?)s[oổ]\s{1,2}h[oồ]ng\s{1,2}(?:l[aâ]u\s{1,2}d[aà]i|ri[eê]ng|trao\s{1,2}tay)|pink\s{1,2}book\s{1,2}(?:ready|issued))(?![\p{L}\d])/iu,
     'pink_book_ready',
   ],
   [
@@ -6190,7 +6190,7 @@ const REAL_ESTATE_UNITS_RE =
 const REAL_ESTATE_HANDOVER_YEAR_RE =
   /(?<![\p{L}\d])(?:b[aà]n\s{1,2}giao(?:\s{1,2}(?:d[uự]\s{1,2}ki[eế]n|t[uừ]|n[aă]m|v[aà]o))?|handover(?:\s{1,2}(?:year|in|expected))?|expected\s{1,2}completion|completion\s{1,2}year)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(?:(?:qu[yý]\s{1,2}[1-4I]{1,3}|q[1-4]|th[aá]ng\s{1,2}\d{1,2}|t\d{1,2})\s{0,2}(?:[/-]\s{0,2}|n[aă]m\s{1,2})?)?(?:n[aă]m\s{1,2})?(199\d|20[0-4]\d)(?![\p{L}\d])/iu;
 const REAL_ESTATE_MGMT_FEE_RE =
-  /(?<![\p{L}\d])(?:ph[ií]\s{1,2}(?:qu[aả]n\s{1,2}l[yý]|ql)|management\s{1,2}fee|mgmt\s{1,2}fee)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(?:kho[aả]ng\s{1,2})?(\d{1,3}(?:[.,]\d{3}){1,2}|\d{1,6}(?:[.,]\d{1,2})?)\s{0,2}(k|ng[aà]n|ngh[iì]n|vn[dđ]|[dđ])?(?![\p{L}\d])/giu;
+  /(?<![\p{L}\d])(?:ph[ií]\s{1,2}(?:qu[aả]n\s{1,2}l[yý]|ql)|management\s{1,2}fee|mgmt\s{1,2}fee)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(?:(?:n[aă]m\s{1,2})?(?:199\d|20[0-4]\d)\s{0,2}[:=-]\s{0,2})?(?:kho[aả]ng\s{1,2})?(\d{1,3}(?:[.,]\d{3}){1,2}|\d{1,6}(?:[.,]\d{1,2})?)\s{0,2}(k|ng[aà]n|ngh[iì]n|vn[dđ]|[dđ])?(?![\p{L}\d])/giu;
 const REAL_ESTATE_PARKING_RATIO_RE =
   /(?<![\p{L}\d])(?:t[yỷ]\s{1,2}l[eệ]\s{1,2}(?:ch[oỗ]\s{1,2})?[đd][oỗ]\s{1,2}xe|ch[oỗ]\s{1,2}[đd][aậo][uũ]\s{1,2}xe|parking(?:\s{1,2}ratio)?)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(\d{1,2}(?:[.,]\d{1,2})?)\s{0,2}:\s{0,2}(\d{1,2}(?:[.,]\d{1,2})?)(?![\p{L}\d])/iu;
 const REAL_ESTATE_PARKING_PER_UNIT_RE =
@@ -6259,6 +6259,13 @@ function extractRealEstateProjectCustomFields(ownTitle: string): ServiceCustomFi
     const rawNum = match[1] ?? '';
     const rawUnit = match[2]?.toLowerCase() ?? '';
     if (!rawUnit && /^\s{0,2}(?:n[aă]m|th[aá]ng|years?|months?)(?![\p{L}\d])/iu.test(trailing)) {
+      continue;
+    }
+    if (
+      !rawUnit &&
+      /^(?:199\d|20[0-4]\d)$/.test(rawNum) &&
+      !/^\s{0,2}\/\s{0,2}m\s{0,1}[2²]/iu.test(trailing)
+    ) {
       continue;
     }
     let fee: number;
@@ -6382,9 +6389,10 @@ const BANK_CODE_LABELED_RE =
 const BANK_CODE_ALLOWLIST_RE =
   /(?<![\p{L}\d])(VCB|TCB|ACB|BIDV|VPB|CTG|MBB|MB|TPB|SHB|STB|HDB|VIB|MSB|OCB|LPB|EIB|SSB|BAB|NAB|ABB|BVB|KLB|NVB|PGB|SGB|VAB|VBB|SCB|HSBC|UOB|CIMB|VBA)(?![\p{L}\d])/gu;
 const BANK_HOTLINE_LABELED_RE =
-  /(?<![\p{L}\d])(?:t[oổ]ng\s{1,2}[đd][aà]i(?:\s{1,2}h[oỗ]\s{1,2}tr[oợ])?|hotline|call\s{1,2}center)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})((?:1[89]00|\+84|02\d)[0-9 .-]{4,14}\d)(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d])(?:t[oổ]ng\s{1,2}[đd][aà]i(?:\s{1,2}h[oỗ]\s{1,2}tr[oợ])?|hotline|cskh|tel|call\s{1,2}center)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})((?:1[89]00|\+84|02\d)[0-9 .-]{4,14}\d)(?![\p{L}\d])/iu;
 const BANK_HOTLINE_TOLLFREE_RE =
-  /(?<![\p{L}\d.])(1[89]00(?:[\s.-]\d{2,4}){1,2}|1[89]00\d{4,6})(?![\p{L}\d])/u;
+  /(?<![\p{L}\d.])(1[89]00(?:[\s.-]\d{2,4}){1,2}|1[89]00\d{4,6})(?![\p{L}\d])/gu;
+const BANK_YEAR_RANGE_RE = /^(?:18|19)\d{2}\s*-\s*(?:18|19|20)\d{2}$/;
 const BANK_DEPOSIT_INSURANCE_NEGATED_RE =
   /(?<![\p{L}\d])(?:kh[oô]ng(?:\s{1,2}(?:c[oó]|tham\s{1,2}gia))?|ch[uư]a\s{1,2}tham\s{1,2}gia|no|without)\s{1,2}(?:b[aả]o\s{1,2}hi[eể]m\s{1,2}ti[eề]n\s{1,2}g[uử]i|bhtg|deposit\s{1,2}insurance)(?![\p{L}\d])/iu;
 const BANK_DEPOSIT_INSURANCE_POSITIVE_RE =
@@ -6410,16 +6418,30 @@ function extractBankCode(ownTitle: string): string | undefined {
   return undefined;
 }
 
-function extractBankHotline(ownTitle: string): string | undefined {
-  const rawMatch =
-    ownTitle.match(BANK_HOTLINE_LABELED_RE)?.[1] ?? ownTitle.match(BANK_HOTLINE_TOLLFREE_RE)?.[1];
-  if (!rawMatch) return undefined;
+function normalizeMatchedBankHotline(rawMatch: string): string | undefined {
   const collapsed = rawMatch.replace(/\s+/g, ' ').trim();
   const digits = collapsed.replace(/\D/g, '');
   if (/^1[89]00/.test(digits)) {
     return digits.length >= 8 && digits.length <= 10 ? collapsed : undefined;
   }
   return digits.length >= 9 && digits.length <= 12 ? collapsed : undefined;
+}
+
+function extractBankHotline(ownTitle: string): string | undefined {
+  const labeledMatch = ownTitle.match(BANK_HOTLINE_LABELED_RE)?.[1];
+  if (labeledMatch) {
+    const normalized = normalizeMatchedBankHotline(labeledMatch);
+    if (normalized) return normalized;
+  }
+  for (const match of ownTitle.matchAll(BANK_HOTLINE_TOLLFREE_RE)) {
+    const rawMatch = match[1];
+    if (!rawMatch) continue;
+    const collapsed = rawMatch.replace(/\s+/g, ' ').trim();
+    if (BANK_YEAR_RANGE_RE.test(collapsed)) continue;
+    const normalized = normalizeMatchedBankHotline(collapsed);
+    if (normalized) return normalized;
+  }
+  return undefined;
 }
 
 function extractBankCustomFields(ownTitle: string): ServiceCustomFields {
@@ -6483,7 +6505,10 @@ const ORG_OPERATING_STANDARD_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   ],
 ];
 
-function extractNonBankOrgCustomFields(ownTitle: string): ServiceCustomFields {
+function extractNonBankOrgCustomFields(
+  ownTitle: string,
+  includeOperatingStandard: boolean
+): ServiceCustomFields {
   const fields: ServiceCustomFields = {};
 
   const foundedYear = extractOrgFoundedYear(ownTitle);
@@ -6498,8 +6523,10 @@ function extractNonBankOrgCustomFields(ownTitle: string): ServiceCustomFields {
   const originType = matchFirstRule(ownTitle, ORG_ORIGIN_TYPE_RULES);
   if (originType) fields.origin_type = originType;
 
-  const operatingStandard = matchFirstRule(ownTitle, ORG_OPERATING_STANDARD_RULES);
-  if (operatingStandard) fields.operating_standard = operatingStandard;
+  if (includeOperatingStandard) {
+    const operatingStandard = matchFirstRule(ownTitle, ORG_OPERATING_STANDARD_RULES);
+    if (operatingStandard) fields.operating_standard = operatingStandard;
+  }
 
   return fields;
 }
@@ -6509,10 +6536,10 @@ const REAL_ESTATE_AND_ORG_CUSTOM_FIELD_EXTRACTORS: Readonly<
 > = {
   'real-estate-projects': extractRealEstateProjectCustomFields,
   banks: extractBankCustomFields,
-  chains: extractNonBankOrgCustomFields,
-  'real-estate-developers': extractNonBankOrgCustomFields,
-  'real-estate-contractors': extractNonBankOrgCustomFields,
-  'property-management': extractNonBankOrgCustomFields,
+  chains: ownTitle => extractNonBankOrgCustomFields(ownTitle, false),
+  'real-estate-developers': ownTitle => extractNonBankOrgCustomFields(ownTitle, false),
+  'real-estate-contractors': ownTitle => extractNonBankOrgCustomFields(ownTitle, false),
+  'property-management': ownTitle => extractNonBankOrgCustomFields(ownTitle, true),
 };
 
 /**
