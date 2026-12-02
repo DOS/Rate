@@ -143,7 +143,6 @@ import {
 } from '@/lib/locale-format';
 import { formatStarsText } from '@/lib/rating-display';
 import StarRating from '@/components/elementary/StarRating';
-import styles from './home.module.css';
 
 // Cached after the first request, refreshed every 5 minutes or when the
 // worker revalidates its cache tags (DOS/Rate#491).
@@ -1268,35 +1267,35 @@ export default async function Home({
 
         {/* Hero Section with Interactive Autocomplete & E-commerce Link Inspector (DESIGN.md v2.0 Dark Obsidian + DOS Crimson Glow) */}
         <div
-          className={`hero-header rate-surface-dark rate-ink-on-dark ${styles.hero} relative overflow-hidden`}
+          className="hero-header rate-surface-dark rate-ink-on-dark relative overflow-hidden border-b border-[var(--rate-glass-border)] pt-[72px]! pb-[80px]!"
+          style={{
+            background:
+              'radial-gradient(circle at 20% 20%, rgba(216, 48, 48, 0.16), transparent 45%), radial-gradient(circle at 80% 15%, rgba(99, 102, 241, 0.14), transparent 42%), linear-gradient(180deg, #0f1113 0%, #141821 100%)',
+          }}
         >
           <div className="relative z-1 mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
-            <div
-              className={`${styles.heroHeaderInner} relative mb-[24px] py-[8px] text-center`}
-            >
-              <div
-                className={`${styles.heroGlass} mb-[12px] inline-flex items-center gap-[8px] rounded-[var(--rate-radius-btn)] px-[12px] py-[8px] text-[13px] font-semibold text-fg-primary`}
-              >
+            <div className="relative mx-auto mb-[24px] max-w-[1080px] py-[8px] text-center">
+              <div className="mb-[12px] inline-flex items-center gap-[8px] rounded-[var(--rate-radius-btn)] border border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] px-[12px] py-[8px] text-[13px] font-semibold text-fg-primary backdrop-blur-md">
                 <BsShieldCheck
                   className="text-ink-success"
                   aria-hidden="true"
                 />
                 <span>{tRate('home.heroBadge')}</span>
               </div>
-              <h1
-                className={`${styles.heroTitle} mt-[0px]! mb-[12px]! font-bold! text-fg-primary!`}
-              >
+              <h1 className="mt-[0px]! mb-[12px]! text-[clamp(2rem,4.2vw,3.25rem)]! leading-[1.15]! font-bold! tracking-[-0.03em]! text-fg-primary!">
                 {tRate('home.heroTitlePrefix')}{' '}
                 <span
-                  className={`${styles.heroHighlight} inline-block rounded-[var(--rate-radius-btn)] px-[12px] py-[4px]`}
+                  className="inline-block rounded-[var(--rate-radius-btn)] border border-[rgba(216,48,48,0.45)] px-[12px] py-[4px] text-crimson"
+                  style={{
+                    background:
+                      'linear-gradient(135deg, rgba(216, 48, 48, 0.22), rgba(225, 29, 72, 0.12))',
+                  }}
                 >
                   {tRate('home.heroTitleHighlight')}
                 </span>{' '}
                 {tRate('home.heroTitleSuffix')}
               </h1>
-              <p
-                className={`${styles.heroSub} mb-[0px]! text-[20px]! leading-[1.6]! text-fg-secondary!`}
-              >
+              <p className="mx-auto! mb-[0px]! max-w-[780px] text-[20px]! leading-[1.6]! text-fg-secondary!">
                 {tRate('home.heroSubtitle')}
               </p>
             </div>
@@ -1330,9 +1329,7 @@ export default async function Home({
             {/* Live Platform Telemetry Strip */}
             <div className="mx-auto mt-[24px] max-w-[960px] pt-[8px]">
               <div className="grid grid-cols-2 gap-[16px] text-center md:grid-cols-4">
-                <div
-                  className={`${styles.heroGlass} ${styles.statCard} h-full rounded-[14px] p-[16px] text-fg-primary`}
-                >
+                <div className="rate-tabular h-full rounded-[14px] border border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-fg-primary backdrop-blur-md">
                   <div className="text-[24px] font-bold tracking-[-0.02em] text-ink-primary">
                     {platformStats.masterProductsCount}
                   </div>
@@ -1340,9 +1337,7 @@ export default async function Home({
                     {tRate('home.statProducts')}
                   </div>
                 </div>
-                <div
-                  className={`${styles.heroGlass} ${styles.statCard} h-full rounded-[14px] p-[16px] text-fg-primary`}
-                >
+                <div className="rate-tabular h-full rounded-[14px] border border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-fg-primary backdrop-blur-md">
                   <div className="text-[24px] font-bold tracking-[-0.02em] text-ink-info">
                     {platformStats.priceObservationsCount}
                   </div>
@@ -1350,9 +1345,7 @@ export default async function Home({
                     {tRate('home.statPricePoints')}
                   </div>
                 </div>
-                <div
-                  className={`${styles.heroGlass} ${styles.statCard} h-full rounded-[14px] p-[16px] text-fg-primary`}
-                >
+                <div className="rate-tabular h-full rounded-[14px] border border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-fg-primary backdrop-blur-md">
                   <div className="text-[24px] font-bold tracking-[-0.02em] text-ink-success">
                     {platformStats.totalReviewsCount}
                   </div>
@@ -1360,9 +1353,7 @@ export default async function Home({
                     {tRate('home.statReviews')}
                   </div>
                 </div>
-                <div
-                  className={`${styles.heroGlass} ${styles.statCard} h-full rounded-[14px] p-[16px] text-fg-primary`}
-                >
+                <div className="rate-tabular h-full rounded-[14px] border border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-fg-primary backdrop-blur-md">
                   <div className="text-[24px] font-bold tracking-[-0.02em] text-fg-primary">
                     {platformStats.merchantsCount}
                   </div>
@@ -1648,9 +1639,7 @@ export default async function Home({
 
               {/* Section 2.5: Popular 1v1 Head-to-Head Flagship Showdowns (#58) */}
               {popularHomeBattles.length > 0 && (
-                <div
-                  className={`rate-scoreboard-dark rate-surface-dark rate-battles ${styles.battles}`}
-                >
+                <div className="rate-scoreboard-dark rate-surface-dark rate-battles mt-[48px]">
                   <div className="rate-section-head">
                     <div>
                       <span className="rate-eyebrow mb-[8px]">

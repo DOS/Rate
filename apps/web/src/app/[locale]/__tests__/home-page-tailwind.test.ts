@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import Module from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -355,38 +355,35 @@ async function main() {
   const pagePath = join(webSrcDir, 'app/[locale]/page.tsx');
   const homeCssPath = join(webSrcDir, 'app/[locale]/home.module.css');
   const tailwindPath = join(webSrcDir, 'app/style/tailwind.css');
+  const bootstrapPath = join(webSrcDir, 'app/style/scss/bootstrap.scss');
 
   const pageSrc = readFileSync(pagePath, 'utf8');
-  const homeCssSrc = readFileSync(homeCssPath, 'utf8');
   const tailwindSrc = readFileSync(tailwindPath, 'utf8');
+  const bootstrapSrc = readFileSync(bootstrapPath, 'utf8');
   const selfSrc = readFileSync(__filename, 'utf8');
 
-  // 1. @source registration in tailwind.css & CSS module existence.
+  // 1. @source registration in tailwind.css, zero route CSS module (keeps shared chunk under 50 KB budget),
+  //    and unused bootstrap/scss/alert partial removed.
   assert.ok(
     tailwindSrc.includes('@source "../../app/[locale]/page.tsx";'),
     'tailwind.css must scan app/[locale]/page.tsx'
   );
-  for (const token of [
-    '.hero',
-    '.heroHeaderInner',
-    '.heroGlass',
-    '.heroTitle',
-    '.heroHighlight',
-    '.heroSub',
-    '.statCard',
-    '.battles',
-  ]) {
-    assert.ok(
-      homeCssSrc.includes(token),
-      `home.module.css must define ${token}`
-    );
-  }
+  assert.equal(
+    existsSync(homeCssPath),
+    false,
+    'app/[locale]/home.module.css must not exist (avoid inflating shared CSS chunk)'
+  );
+  assert.equal(
+    bootstrapSrc.includes("@import 'bootstrap/scss/alert';"),
+    false,
+    'bootstrap.scss must not import unused bootstrap/scss/alert partial'
+  );
 
   // 2. Zero em-dashes, en-dashes, or HTML dash entities across touched files.
   for (const [label, src] of [
     ['app/[locale]/page.tsx', pageSrc],
-    ['app/[locale]/home.module.css', homeCssSrc],
     ['app/style/tailwind.css', tailwindSrc],
+    ['app/style/scss/bootstrap.scss', bootstrapSrc],
     ['home-page-tailwind.test.ts', selfSrc],
   ] as const) {
     assert.equal(
@@ -396,7 +393,7 @@ async function main() {
     );
   }
 
-  // 3. Zero legacy Bootstrap utilities, inline styles, bg-card, border-input, or hex colors in page.tsx.
+  // 3. Zero legacy Bootstrap utilities, bg-card, border-input, extra inline styles, or hex colors in page.tsx.
   const jsxSrc = pageSrc.slice(
     pageSrc.indexOf('export function HomeDealRadarBlock')
   );
@@ -413,12 +410,35 @@ async function main() {
       `app/[locale]/page.tsx must not use unguarded border-input: "${cls}"`
     );
   }
+  const inlineStyles: string[] = [];
+  let styleSearchIdx = 0;
+  while (styleSearchIdx < jsxSrc.length) {
+    const start = jsxSrc.indexOf('style={{', styleSearchIdx);
+    if (start === -1) break;
+    const end = jsxSrc.indexOf('}}', start);
+    assert.notEqual(end, -1, 'unclosed inline style block in page.tsx');
+    inlineStyles.push(jsxSrc.slice(start, end + 2));
+    styleSearchIdx = end + 2;
+  }
   assert.equal(
-    jsxSrc.includes('style={{'),
-    false,
-    'app/[locale]/page.tsx must move inline style objects into CSS module / Tailwind'
+    inlineStyles.length,
+    2,
+    `app/[locale]/page.tsx must keep only the 2 static hero gradient style props (found ${inlineStyles.length})`
   );
-  const codeOnly = jsxSrc
+  for (const block of inlineStyles) {
+    assert.ok(
+      block.includes('background:') && block.includes('-gradient('),
+      `allowed inline style block must be a static hero gradient: ${block}`
+    );
+  }
+  let codeWithoutAllowedGradients = jsxSrc;
+  for (const block of inlineStyles) {
+    codeWithoutAllowedGradients = codeWithoutAllowedGradients.replace(
+      block,
+      ''
+    );
+  }
+  const codeOnly = codeWithoutAllowedGradients
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/\/\/.*$/gm, '');
   assert.doesNotMatch(
