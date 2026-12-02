@@ -531,7 +531,8 @@ describe('extractPlaceCustomFields (DOS/Rate#2325)', () => {
       target_score: 'IELTS 6.5+',
     });
 
-    // Ensure real-estate-projects and bank-branches remain unaffected by place custom-field extraction.
+    // Ensure real-estate-projects remains unaffected by Wave E4/E5 place extraction,
+    // and bank-branches routes to extractBankBranchCustomFields cleanly.
     const reCandidate = normalizer.normalize(
       makePlaceInput({
         categorySlug: 'real-estate-projects',
@@ -553,7 +554,12 @@ describe('extractPlaceCustomFields (DOS/Rate#2325)', () => {
         brand: 'Vietcombank',
       })
     );
-    assert.equal(branchCandidate.specifications.custom_fields, undefined);
+    assert.deepEqual(branchCandidate.specifications.custom_fields, {
+      branch_type: 'branch',
+      services: 'atm',
+      atm_24_7: true,
+      has_parking: true,
+    });
   });
 
   it('runs in linear time (<50ms) on adversarial 2,000+ character payloads', () => {

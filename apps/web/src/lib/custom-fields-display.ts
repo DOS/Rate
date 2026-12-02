@@ -1140,6 +1140,11 @@ const BANK_BRANCH_TYPE_ENUM: Readonly<Record<string, LocalizedText>> = {
     en: 'Headquarters',
     cs: 'Centrála',
   },
+  main_branch: {
+    vi: 'Chi nhánh chính / Sở giao dịch',
+    en: 'Main branch',
+    cs: 'Hlavní pobočka',
+  },
   branch: {
     vi: 'Chi nhánh / Sở giao dịch',
     en: 'Branch',
@@ -1149,6 +1154,59 @@ const BANK_BRANCH_TYPE_ENUM: Readonly<Record<string, LocalizedText>> = {
     vi: 'Phòng giao dịch',
     en: 'Transaction Office',
     cs: 'Obchodní místo',
+  },
+  atm_kiosk: {
+    vi: 'Điểm ATM / Kiosk tự động',
+    en: 'ATM / Self-service kiosk',
+    cs: 'Bankomat / Samoobslužný kiosek',
+  },
+  priority_lounge: {
+    vi: 'Trung tâm khách hàng ưu tiên',
+    en: 'Priority banking lounge',
+    cs: 'Prémiová pobočka',
+  },
+};
+
+const BANK_BRANCH_SERVICES_ENUM: Readonly<Record<string, LocalizedText>> = {
+  atm: {
+    vi: 'Rút tiền ATM',
+    en: 'ATM',
+    cs: 'Bankomat (ATM)',
+  },
+  cdm: {
+    vi: 'Nộp tiền tự động CDM',
+    en: 'Cash deposit (CDM)',
+    cs: 'Vkladomat (CDM)',
+  },
+  teller: {
+    vi: 'Giao dịch tại quầy',
+    en: 'Teller counter',
+    cs: 'Přepážka',
+  },
+  foreign_exchange: {
+    vi: 'Thu đổi ngoại tệ',
+    en: 'Foreign exchange',
+    cs: 'Směnárna / Devizy',
+  },
+  safe_deposit: {
+    vi: 'Thuê két sắt an toàn',
+    en: 'Safe deposit box',
+    cs: 'Bezpečnostní schránka',
+  },
+  wealth_management: {
+    vi: 'Quản lý tài sản & ưu tiên',
+    en: 'Wealth management',
+    cs: 'Správa majetku',
+  },
+  business_banking: {
+    vi: 'Khách hàng doanh nghiệp',
+    en: 'Business banking',
+    cs: 'Firemní bankovnictví',
+  },
+  mortgage: {
+    vi: 'Vay mua nhà & thế chấp',
+    en: 'Mortgage & home loans',
+    cs: 'Hypotéky a úvěry',
   },
 };
 
@@ -1415,7 +1473,14 @@ export const CATEGORY_CUSTOM_FIELD_ORDER: Readonly<
     'official_website',
     'deposit_insurance',
   ],
-  'bank-branches': ['branch_type', 'atm_24_7', 'cdm_deposit'],
+  'bank-branches': [
+    'branch_type',
+    'services',
+    'atm_24_7',
+    'cdm_deposit',
+    'open_saturday',
+    'has_parking',
+  ],
   cosmetics: [
     'product_form',
     'volume_ml_g',
@@ -1493,7 +1558,7 @@ export const CATEGORY_CUSTOM_FIELD_ORDER: Readonly<
   ],
 };
 
-/** Metadata dictionary covering all 108 canonical `custom_fields` keys across Waves E1-E6 and H-L. */
+/** Metadata dictionary covering all 111 canonical `custom_fields` keys across Waves E1-E6, H-L, and O. */
 export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
   {
     // Wave E1: Air conditioners
@@ -2476,7 +2541,7 @@ export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
       boolLabels: YES_NO_LABELS,
     },
 
-    // Bank branches (DOS/Rate#2276)
+    // Bank branches (DOS/Rate#2276, #2356)
     branch_type: {
       labels: {
         vi: 'Loại điểm giao dịch',
@@ -2485,6 +2550,15 @@ export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
       },
       kind: 'enum',
       enumMap: BANK_BRANCH_TYPE_ENUM,
+    },
+    services: {
+      labels: {
+        vi: 'Dịch vụ tại điểm giao dịch',
+        en: 'Branch services',
+        cs: 'Služby pobočky',
+      },
+      kind: 'enum',
+      enumMap: BANK_BRANCH_SERVICES_ENUM,
     },
     atm_24_7: {
       labels: {
@@ -2503,6 +2577,24 @@ export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
       },
       kind: 'boolean',
       boolLabels: CDM_DEPOSIT_LABELS,
+    },
+    open_saturday: {
+      labels: {
+        vi: 'Làm việc thứ Bảy',
+        en: 'Open Saturdays',
+        cs: 'Otevřeno v sobotu',
+      },
+      kind: 'boolean',
+      boolLabels: YES_NO_LABELS,
+    },
+    has_parking: {
+      labels: {
+        vi: 'Chỗ đỗ xe',
+        en: 'Parking available',
+        cs: 'Parkování',
+      },
+      kind: 'boolean',
+      boolLabels: YES_NO_LABELS,
     },
 
     // Wave L: Places (DOS/Rate#2325)
@@ -3006,6 +3098,8 @@ export const CUSTOM_FIELD_KEY_ALIASES: Readonly<Record<string, string>> = {
   primary_segments: 'primary_segment',
   specialty_scope: 'specialty',
   operation_standard: 'operating_standard',
+  has_atm_24_7: 'atm_24_7',
+  has_cdm: 'cdm_deposit',
 };
 
 function canonicalAliasKey(key: string): string {
