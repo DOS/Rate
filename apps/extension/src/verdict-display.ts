@@ -166,12 +166,22 @@ export interface VerdictTexts {
  * text; callers escape it.
  */
 export function verdictTexts(
-  assessment: Pick<
-    ExtensionPriceAssessment,
-    'badgeLabel' | 'explanation' | 'messageKey' | 'messageParams' | 'currency'
-  >,
+  assessment:
+    | Pick<
+        ExtensionPriceAssessment,
+        | 'badgeLabel'
+        | 'explanation'
+        | 'messageKey'
+        | 'messageParams'
+        | 'currency'
+      >
+    | null
+    | undefined,
   currencyOverride?: string | null
 ): VerdictTexts {
+  if (!assessment || typeof assessment !== 'object') {
+    return { label: '', explanation: '' };
+  }
   const fallback: VerdictTexts = {
     label:
       typeof assessment.badgeLabel === 'string' ? assessment.badgeLabel : '',

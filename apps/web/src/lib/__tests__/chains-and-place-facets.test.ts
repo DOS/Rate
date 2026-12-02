@@ -34,6 +34,17 @@ import {
   type ChainBranchesQuery,
   type GetChainBranchesOptions,
 } from '../chain-branches';
+import {
+  buildChainBranchesHistoryUrl,
+  DEFAULT_CHAIN_BRANCH_SORT,
+  DEFAULT_CHAIN_BRANCHES_URL_STATE,
+  hasChainBranchUrlParams,
+  isDefaultChainBranchesUrlState,
+  mergeChainBranchesSearchParams,
+  parseChainBranchesUrlState,
+  resolveChainBranchesMaxPage,
+  syncChainBranchesHistory,
+} from '../chain-branches-url';
 import { getCategoryFilterSchema } from '../category-filters';
 import { pickClientMessages } from '../client-messages';
 import { buildCustomFieldDisplayRows } from '../custom-fields-display';
@@ -679,6 +690,11 @@ async function main() {
     assert.ok(branchesHtml.includes('/cafes/highlands-dong-khoi'));
     assert.ok(branchesHtml.includes('data-testid="chain-branches-pagination"'));
     assert.equal(
+      branchesHtml.includes('data-testid="chain-branches-clear-filters"'),
+      false,
+      `${locale}: default SSR render hides clear-filters action until a filter is active`
+    );
+    assert.equal(
       branchesHtml.includes('/10'),
       false,
       `${locale}: ChainBranchesSection must follow Rule 8 without /10 leakage`
@@ -849,8 +865,251 @@ async function main() {
     );
   }
 
+  // 11. ChainBranchesSection URL query parsing, validation, replaceState sync, and clear-filters reset (DOS/Rate#2167).
+  const facetProvinces = [
+    { code: 'ho-chi-minh', count: 55 },
+    { code: 'ha-noi', count: 12 },
+  ] as const;
+  const facetDistricts = [
+    { code: 'quan-1', province_code: 'ho-chi-minh', count: 30 },
+    { code: 'quan-3', province_code: 'ho-chi-minh', count: 10 },
+    { code: 'hoan-kiem', province_code: 'ha-noi', count: 12 },
+  ] as const;
+  const parseOpts = {
+    provinces: facetProvinces,
+    districts: facetDistricts,
+    total: 67,
+    pageSize: 24,
+  } as const;
+
+  // Valid params normalize cleanly and preserve bounded page within matching facet.
+  assert.deepEqual(
+    parseChainBranchesUrlState(
+      '?province=HO-CHI-MINH&district=QUAN-1&sort=EXPERT_DESC&page=2',
+      parseOpts
+    ),
+    {
+      provinceCode: 'ho-chi-minh',
+      districtCode: 'quan-1',
+      sort: 'expert_desc',
+      page: 2,
+    }
+  );
+
+  // Unknown province clears both province and district; invalid sort/page fall back safely.
+  assert.deepEqual(
+    parseChainBranchesUrlState(
+      '?province=unknown-city&district=quan-1&sort=evil_sort&page=0',
+      parseOpts
+    ),
+    DEFAULT_CHAIN_BRANCHES_URL_STATE
+  );
+
+  // District without province or belonging to another province is cleared.
+  assert.deepEqual(
+    parseChainBranchesUrlState('?district=quan-1&page=-3', parseOpts),
+    DEFAULT_CHAIN_BRANCHES_URL_STATE
+  );
+  assert.deepEqual(
+    parseChainBranchesUrlState(
+      '?province=ha-noi&district=quan-1&sort=name_asc&page=abc',
+      parseOpts
+    ),
+    {
+      provinceCode: 'ha-noi',
+      districtCode: null,
+      sort: 'name_asc',
+      page: 1,
+    }
+  );
+
+  // Unsafe keys and fractional/non-numeric/overflow pages clamp safely to active facet bounds.
+  assert.deepEqual(
+    parseChainBranchesUrlState(
+      '?province=__proto__&district=constructor&page=1.5',
+      parseOpts
+    ),
+    DEFAULT_CHAIN_BRANCHES_URL_STATE
+  );
+  assert.equal(
+    resolveChainBranchesMaxPage({
+      provinceCode: 'ho-chi-minh',
+      districtCode: 'quan-3',
+      provinces: facetProvinces,
+      districts: facetDistricts,
+      total: 67,
+      pageSize: 24,
+    }),
+    1
+  );
+  assert.deepEqual(
+    parseChainBranchesUrlState(
+      '?province=ho-chi-minh&district=quan-3&page=9',
+      parseOpts
+    ),
+    {
+      provinceCode: 'ho-chi-minh',
+      districtCode: 'quan-3',
+      sort: DEFAULT_CHAIN_BRANCH_SORT,
+      page: 1,
+    }
+  );
+  assert.deepEqual(
+    parseChainBranchesUrlState(
+      '?province=ho-chi-minh&page=999999999999999999999',
+      parseOpts
+    ),
+    {
+      provinceCode: 'ho-chi-minh',
+      districtCode: null,
+      sort: DEFAULT_CHAIN_BRANCH_SORT,
+      page: 3,
+    }
+  );
+
+  // Serialization omits defaults and preserves unrelated query params and hash.
+  const mergedParams = mergeChainBranchesSearchParams(
+    '?utm_source=newsletter&province=ha-noi&district=hoan-kiem&page=3',
+    {
+      provinceCode: 'ho-chi-minh',
+      districtCode: null,
+      sort: 'reviews_desc',
+      page: 1,
+    }
+  );
+  assert.equal(mergedParams.get('utm_source'), 'newsletter');
+  assert.equal(mergedParams.get('province'), 'ho-chi-minh');
+  assert.equal(mergedParams.get('district'), null);
+  assert.equal(mergedParams.get('sort'), 'reviews_desc');
+  assert.equal(mergedParams.get('page'), null);
+
+  assert.equal(
+    buildChainBranchesHistoryUrl(
+      {
+        pathname: '/chains/highlands-coffee',
+        search: '?utm_source=fb&province=ho-chi-minh&sort=name_asc&page=2',
+        hash: '#chain-branches-section',
+      },
+      DEFAULT_CHAIN_BRANCHES_URL_STATE
+    ),
+    '/chains/highlands-coffee?utm_source=fb#chain-branches-section'
+  );
+
+  // replaceState helper preserves history.state, ignores default URLs without branch params,
+  // cleans stale params, and resets cleanly on clear-filters.
+  const replaceCalls: Array<{
+    state: unknown;
+    url: string | URL | null | undefined;
+  }> = [];
+  const mockHistory = {
+    state: { scrollKey: 'abc' },
+    replaceState: (
+      data: unknown,
+      _unused: string,
+      url?: string | URL | null
+    ) => {
+      replaceCalls.push({ state: data, url });
+    },
+  };
+
+  assert.equal(
+    syncChainBranchesHistory(
+      {
+        pathname: '/chains/highlands-coffee',
+        search: '?utm_source=fb',
+        hash: '#chain-branches-section',
+      },
+      mockHistory,
+      DEFAULT_CHAIN_BRANCHES_URL_STATE
+    ),
+    false,
+    'default state with no branch params must not trigger redundant replaceState'
+  );
+  assert.equal(replaceCalls.length, 0);
+
+  assert.equal(
+    syncChainBranchesHistory(
+      {
+        pathname: '/chains/highlands-coffee',
+        search:
+          '?utm_source=fb&province=ho-chi-minh&district=bad&sort=bad&page=1',
+        hash: '#chain-branches-section',
+      },
+      mockHistory,
+      {
+        provinceCode: 'ho-chi-minh',
+        districtCode: null,
+        sort: 'rating_desc',
+        page: 1,
+      }
+    ),
+    true
+  );
+  assert.deepEqual(replaceCalls[0], {
+    state: { scrollKey: 'abc' },
+    url: '/chains/highlands-coffee?utm_source=fb&province=ho-chi-minh#chain-branches-section',
+  });
+
+  // Clear-filters strips all branch query params while keeping unrelated params and hash.
+  assert.equal(
+    syncChainBranchesHistory(
+      {
+        pathname: '/chains/highlands-coffee',
+        search:
+          '?utm_source=fb&province=ho-chi-minh&district=quan-1&sort=expert_desc&page=2',
+        hash: '#chain-branches-section',
+      },
+      mockHistory,
+      DEFAULT_CHAIN_BRANCHES_URL_STATE
+    ),
+    true
+  );
+  assert.deepEqual(replaceCalls[1], {
+    state: { scrollKey: 'abc' },
+    url: '/chains/highlands-coffee?utm_source=fb#chain-branches-section',
+  });
+  assert.equal(hasChainBranchUrlParams('?utm_source=fb'), false);
+  assert.equal(hasChainBranchUrlParams('?utm_source=fb&page=2'), true);
+  assert.equal(
+    isDefaultChainBranchesUrlState(DEFAULT_CHAIN_BRANCHES_URL_STATE),
+    true
+  );
+
+  // ISR & accessibility guard: ChainBranchesSection stays strictly client-side (no useSearchParams),
+  // chains/[slug]/page.tsx keeps revalidate = 300, and locales + >=44px tap target are present.
+  const chainPageSrc = fs.readFileSync(
+    path.join(appLocaleDir, 'chains/[slug]/page.tsx'),
+    'utf8'
+  );
+  assert.ok(chainPageSrc.includes('export const revalidate = 300;'));
+  const sectionSrc = fs.readFileSync(
+    path.resolve(testDir, '../../components/item/ChainBranchesSection.tsx'),
+    'utf8'
+  );
+  assert.equal(sectionSrc.includes('useSearchParams'), false);
+  assert.ok(sectionSrc.includes('window.location.search'));
+  assert.ok(
+    sectionSrc.includes('window.history.replaceState') ||
+      sectionSrc.includes('syncChainBranchesHistory')
+  );
+  assert.ok(sectionSrc.includes('data-testid="chain-branches-clear-filters"'));
+  assert.ok(sectionSrc.includes("minHeight: '44px'"));
+
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const cb = (
+      LOCALES[locale] as unknown as {
+        chainBranches: Record<string, string>;
+      }
+    ).chainBranches;
+    assert.ok(
+      typeof cb.chainBranchesClearFilters === 'string' &&
+        cb.chainBranchesClearFilters.length > 0,
+      `${locale}: chainBranches.chainBranchesClearFilters must be defined`
+    );
+  }
+
   console.warn(
-    '✅ Chains & Place Location Taxonomy suite passed (DOS/Rate#2104)'
+    '✅ Chains & Place Location Taxonomy suite passed (DOS/Rate#2104, #2167)'
   );
 }
 

@@ -94,13 +94,15 @@ function renderShadowTrustPill(
     const lookupCurrency = resolveLookupPriceCurrency(lookup);
     const isOrganization = isOrganizationEntity(lookup);
     // The verdict in the extension's language (DOS/Rate#1326).
-    const verdict = isOrganization
-      ? { label: '', explanation: '' }
-      : verdictTexts(assessment, lookupCurrency);
+    const verdict =
+      isOrganization || !assessment
+        ? { label: '', explanation: '' }
+        : verdictTexts(assessment, lookupCurrency);
     // A bait price uses the warning theme, not the neutral one (#1298).
-    const theme = isOrganization
-      ? resolvePillTheme('fair_market_price', false)
-      : resolvePillTheme(assessment.verdict, assessment.implausiblyLow);
+    const theme =
+      isOrganization || !assessment
+        ? resolvePillTheme('fair_market_price', false)
+        : resolvePillTheme(assessment.verdict, assessment.implausiblyLow);
 
     const trustedRating = resolveExtensionMasterRating(lookup.masterProduct);
     // No share of genuine reviews when none was analysed (#1301).
@@ -111,34 +113,36 @@ function renderShadowTrustPill(
 
     const hasCheaperOffers =
       !isOrganization &&
+      assessment !== null &&
       typeof assessment.cheaperOfferCount === 'number' &&
       Number.isFinite(assessment.cheaperOfferCount) &&
       assessment.cheaperOfferCount > 0;
-    const cheaperSummary = isOrganization
-      ? t('pillPrompt')
-      : hasCheaperOffers &&
-          isValidExtensionPrice(assessment.maxSavingsAmount, lookupCurrency)
-        ? t('pillCheaperAt', [
-            formatSafeNumber(
-              assessment.cheaperOfferCount,
-              { min: 1 },
-              uiLocale
-            ),
-            formatPillPrice(
-              assessment.maxSavingsAmount,
-              lookupCurrency,
-              uiLocale
-            ),
-          ])
-        : isValidExtensionPrice(assessment.marketMinPrice, lookupCurrency)
-          ? t('pillMarketLow', [
+    const cheaperSummary =
+      isOrganization || !assessment
+        ? t('pillPrompt')
+        : hasCheaperOffers &&
+            isValidExtensionPrice(assessment.maxSavingsAmount, lookupCurrency)
+          ? t('pillCheaperAt', [
+              formatSafeNumber(
+                assessment.cheaperOfferCount,
+                { min: 1 },
+                uiLocale
+              ),
               formatPillPrice(
-                assessment.marketMinPrice,
+                assessment.maxSavingsAmount,
                 lookupCurrency,
                 uiLocale
               ),
             ])
-          : t('pillPrompt');
+          : isValidExtensionPrice(assessment.marketMinPrice, lookupCurrency)
+            ? t('pillMarketLow', [
+                formatPillPrice(
+                  assessment.marketMinPrice,
+                  lookupCurrency,
+                  uiLocale
+                ),
+              ])
+            : t('pillPrompt');
     const radarSig = isOrganization ? null : lookup.radarSignal;
     const radarSpreadPct = Number(radarSig?.spreadPct ?? 0);
     const radarBadge = radarSig
