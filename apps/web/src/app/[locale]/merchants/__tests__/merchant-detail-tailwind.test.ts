@@ -595,13 +595,8 @@ async function main() {
         `${locale}: merchant page must never render /10 scores`
       );
 
-      // Zero legacy Bootstrap classes emitted by page.tsx itself
-      // (excluding MerchantShareAuditButton's unmigrated wrapper outside #2273 scope).
-      const pageOnlyHtml = richHtml.replace(
-        '<div class="d-flex justify-content-center mt-2 flex-wrap gap-2">',
-        '<div>'
-      );
-      for (const cls of extractHtmlClasses(pageOnlyHtml)) {
+      // Zero legacy Bootstrap classes emitted across page.tsx and MerchantShareAuditButton.
+      for (const cls of extractHtmlClasses(richHtml)) {
         for (const [patternLabel, re] of LEGACY_BOOTSTRAP_PATTERNS) {
           assert.doesNotMatch(
             cls,
@@ -642,11 +637,7 @@ async function main() {
           emptyHtml.includes(mMsgs.noListingsYet),
         `${locale}: no-data merchant renders unknown tone and empty states`
       );
-      const emptyPageOnlyHtml = emptyHtml.replace(
-        '<div class="d-flex justify-content-center mt-2 flex-wrap gap-2">',
-        '<div>'
-      );
-      for (const cls of extractHtmlClasses(emptyPageOnlyHtml)) {
+      for (const cls of extractHtmlClasses(emptyHtml)) {
         for (const [patternLabel, re] of LEGACY_BOOTSTRAP_PATTERNS) {
           assert.doesNotMatch(
             cls,

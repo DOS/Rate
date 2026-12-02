@@ -1084,7 +1084,7 @@ async function main() {
   );
   assert.equal(calcOffHtml.includes('>0 ₫<'), false);
   assert.equal(calcOffHtml.includes('text-success'), false);
-  assert.ok(calcOffHtml.includes('text-muted">N/A<'));
+  assert.ok(calcOffHtml.includes('text-fg-muted">N/A<'));
 
   // DOS/Rate#1721: PriceHistorySection forwards locale to radarMarkdownCell and
   // hides clean/100%-transparent claims when validPoints and offerAnalyses are empty.
