@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
 process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
@@ -7,10 +10,48 @@ interface OpenApiPropertyDoc {
   type?: unknown;
   format?: unknown;
   maxLength?: unknown;
+  minimum?: unknown;
+  maximum?: unknown;
+  enum?: unknown;
   description?: unknown;
   $ref?: unknown;
   items?: { $ref?: unknown };
   properties?: Record<string, OpenApiPropertyDoc>;
+}
+
+function collectApiV1RateRoutes(
+  dir: string,
+  baseRoute = '/api/v1/rate'
+): Array<{ apiPath: string; methods: string[] }> {
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  const results: Array<{ apiPath: string; methods: string[] }> = [];
+  for (const entry of entries) {
+    if (entry.name === '__tests__') continue;
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      const segment = entry.name.replace(/^\[([^\]]+)\]$/, '{$1}');
+      results.push(
+        ...collectApiV1RateRoutes(fullPath, `${baseRoute}/${segment}`)
+      );
+      continue;
+    }
+    if (entry.isFile() && entry.name === 'route.ts') {
+      const source = fs.readFileSync(fullPath, 'utf8');
+      const methods: string[] = [];
+      for (const match of source.matchAll(
+        /export\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE)\b/g
+      )) {
+        const method = match[1]?.toLowerCase();
+        if (method && !methods.includes(method)) {
+          methods.push(method);
+        }
+      }
+      results.push({ apiPath: baseRoute, methods });
+    }
+  }
+  return results.sort((a, b) =>
+    a.apiPath < b.apiPath ? -1 : a.apiPath > b.apiPath ? 1 : 0
+  );
 }
 
 // DOS/Rate#2041: OpenAPI ReviewItem schema documents edited_at, seller_reply,
@@ -19,7 +60,16 @@ async function main() {
   const { buildRateOpenApiSpec } = await import('@/server/rate/openapi');
   const { toReviewItem } = await import('@/server/rate/review-v2');
   const { getCategoryFilterSchema } = await import('@/lib/category-filters');
-  const { ALL_CANONICAL_CATEGORY_SLUGS } = await import('@/lib/rate-domain');
+  const {
+    ALL_CANONICAL_CATEGORY_SLUGS,
+    isOrganizationCategorySlug,
+    isPlaceCategorySlug,
+  } = await import('@/lib/rate-domain');
+  const {
+    EXTENSION_EXTRACTOR_SOURCES,
+    EXTENSION_OBSERVATION_LIMITS,
+    EXTENSION_STOCK_STATES,
+  } = await import('@repo/shared-data/rules');
 
   const spec = buildRateOpenApiSpec('https://rate.vn');
   const reviewItemSchema = spec.components.schemas.ReviewItem as {
@@ -366,8 +416,332 @@ async function main() {
     'object'
   );
 
+  // DOS/Rate#2173: Full OpenAPI parity across all /api/v1/rate/* routes,
+  // zero em/en-dashes, 19 /deals categories, PCT support, and 5-star rating docs.
+  assert.doesNotMatch(
+    JSON.stringify(spec),
+    /[\u2013\u2014]/,
+    'OpenAPI spec must not contain literal em-dashes or en-dashes anywhere'
+  );
+
+  const apiV1RateDir = fileURLToPath(
+    new URL('../../../app/api/v1/rate', import.meta.url)
+  );
+  const discoveredRoutes = collectApiV1RateRoutes(apiV1RateDir);
+  assert.ok(
+    discoveredRoutes.length >= 29,
+    `Expected at least 29 /api/v1/rate routes, found ${discoveredRoutes.length}`
+  );
+  const documentedV1RatePaths = Object.keys(spec.paths)
+    .filter((p) => p.startsWith('/api/v1/rate/'))
+    .sort();
+  assert.deepEqual(
+    documentedV1RatePaths,
+    discoveredRoutes.map((r) => r.apiPath),
+    'Documented /api/v1/rate/* paths must match actual route.ts files 1:1'
+  );
+  for (const { apiPath, methods } of discoveredRoutes) {
+    const pathEntry = spec.paths[apiPath];
+    assert.ok(pathEntry, `Missing spec.paths entry for ${apiPath}`);
+    for (const method of methods) {
+      assert.ok(
+        pathEntry[method],
+        `Missing HTTP method ${method.toUpperCase()} for ${apiPath}`
+      );
+    }
+  }
+
+  // 1. /api/v1/rate/og
+  const ogGet = spec.paths['/api/v1/rate/og']?.get;
+  assert.ok(ogGet, 'GET /api/v1/rate/og must exist');
+  assert.equal(ogGet.operationId, 'getOgTruthCard');
+  const ogParamNames = new Set((ogGet.parameters ?? []).map((p) => p.name));
+  for (const paramName of [
+    'type',
+    'slug',
+    'variant',
+    'versus',
+    'items',
+    'officialOnly',
+    'minTrust',
+    'maxStores',
+    'shippingVnd',
+    'locale',
+    'format',
+    'download',
+  ]) {
+    assert.ok(ogParamNames.has(paramName), `/og must declare ${paramName}`);
+  }
+  const ogTypeParam = ogGet.parameters?.find((p) => p.name === 'type');
+  assert.equal(ogTypeParam?.required, true);
+  assert.deepEqual(ogTypeParam?.schema.enum, [
+    'product',
+    'versus',
+    'deals',
+    'combo',
+  ]);
+  const ogItemsParam = ogGet.parameters?.find((p) => p.name === 'items');
+  assert.doesNotMatch(
+    ogItemsParam?.description ?? '',
+    /@variant_key|@/,
+    '/og items description must not claim @variant_key pin support'
+  );
+  const og200 = ogGet.responses['200'];
+  assert.equal(
+    og200?.content?.['image/png']?.schema?.format,
+    'binary',
+    '/og 200 response must declare image/png binary content'
+  );
+  assert.ok(og200?.headers?.['Cache-Control']);
+  assert.ok(og200?.headers?.['Content-Disposition']);
+  assert.ok(og200?.headers?.['X-Content-Type-Options']);
+  assert.ok(ogGet.responses['400']);
+  assert.ok(ogGet.responses['404']);
+  assert.ok(ogGet.responses['429']?.headers?.['Retry-After']);
+  assert.ok(ogGet.responses['500']);
+
+  // 2. /api/v1/rate/item-size/{slug}
+  const itemSizeGet = spec.paths['/api/v1/rate/item-size/{slug}']?.get;
+  assert.ok(itemSizeGet, 'GET /api/v1/rate/item-size/{slug} must exist');
+  assert.equal(itemSizeGet.operationId, 'getItemSizePanel');
+  const itemSizeSlugParam = itemSizeGet.parameters?.find(
+    (p) => p.name === 'slug'
+  );
+  assert.equal(itemSizeSlugParam?.in, 'path');
+  assert.equal(itemSizeSlugParam?.required, true);
+  assert.equal(itemSizeSlugParam?.schema.maxLength, 120);
+  const itemSize200 = itemSizeGet.responses['200'];
+  assert.ok(itemSize200?.headers?.['Cache-Control']);
+  const itemSize200DataRef = (
+    itemSize200?.content?.['application/json']?.schema as {
+      properties?: { data?: OpenApiPropertyDoc };
+    }
+  )?.properties?.data?.$ref;
+  assert.equal(itemSize200DataRef, '#/components/schemas/ItemSizePanelData');
+  assert.ok(itemSizeGet.responses['400']);
+  assert.ok(itemSizeGet.responses['404']);
+  assert.ok(itemSizeGet.responses['500']);
+  const itemSizePanelSchema = spec.components.schemas.ItemSizePanelData as {
+    required?: string[];
+    properties?: Record<string, OpenApiPropertyDoc>;
+  };
+  assert.deepEqual(itemSizePanelSchema.required, [
+    'product',
+    'offers',
+    'priceHistory',
+    'radarSignal',
+    'stats',
+    'saleState',
+    'saleStateKey',
+  ]);
+
+  // 3. /api/v1/rate/extension/observation
+  const observationPost =
+    spec.paths['/api/v1/rate/extension/observation']?.post;
+  assert.ok(
+    observationPost,
+    'POST /api/v1/rate/extension/observation must exist'
+  );
+  assert.equal(observationPost.operationId, 'submitExtensionObservation');
+  const obsBodySchema = observationPost.requestBody?.content['application/json']
+    ?.schema as {
+    required?: string[];
+    properties?: Record<string, OpenApiPropertyDoc>;
+  };
+  assert.deepEqual(obsBodySchema.required, ['submitterId', 'observation']);
+  assert.equal(
+    obsBodySchema.properties?.observation?.$ref,
+    '#/components/schemas/ExtensionObservationV1'
+  );
+  for (const statusCode of [
+    '200',
+    '400',
+    '403',
+    '404',
+    '413',
+    '415',
+    '429',
+    '502',
+    '503',
+  ]) {
+    assert.ok(
+      observationPost.responses[statusCode],
+      `/extension/observation must document ${statusCode}`
+    );
+  }
+  const obsV1Schema = spec.components.schemas.ExtensionObservationV1 as {
+    additionalProperties?: unknown;
+    properties?: Record<string, OpenApiPropertyDoc>;
+  };
+  assert.equal(obsV1Schema.additionalProperties, false);
+  assert.equal(
+    obsV1Schema.properties?.listing_url?.maxLength,
+    EXTENSION_OBSERVATION_LIMITS.urlMax
+  );
+  assert.equal(
+    obsV1Schema.properties?.price_vnd?.minimum,
+    EXTENSION_OBSERVATION_LIMITS.priceMin
+  );
+  assert.equal(
+    obsV1Schema.properties?.price_vnd?.maximum,
+    EXTENSION_OBSERVATION_LIMITS.priceMax
+  );
+  assert.deepEqual(obsV1Schema.properties?.stock_state?.enum, [
+    ...EXTENSION_STOCK_STATES,
+  ]);
+  assert.deepEqual(
+    obsV1Schema.properties?.extractor?.properties?.source?.enum,
+    [...EXTENSION_EXTRACTOR_SOURCES]
+  );
+
+  // 4. /api/v1/rate/extension/submitter (POST + DELETE)
+  const submitterPath = spec.paths['/api/v1/rate/extension/submitter'];
+  assert.ok(
+    submitterPath?.post,
+    'POST /api/v1/rate/extension/submitter exists'
+  );
+  assert.ok(
+    submitterPath?.delete,
+    'DELETE /api/v1/rate/extension/submitter exists'
+  );
+  assert.equal(submitterPath.post.operationId, 'registerExtensionSubmitter');
+  assert.equal(submitterPath.delete.operationId, 'deleteExtensionSubmitter');
+  for (const statusCode of ['200', '403', '404', '429', '502', '503']) {
+    assert.ok(
+      submitterPath.post.responses[statusCode],
+      `POST /extension/submitter must document ${statusCode}`
+    );
+  }
+  for (const statusCode of [
+    '200',
+    '400',
+    '403',
+    '404',
+    '413',
+    '415',
+    '429',
+    '502',
+    '503',
+  ]) {
+    assert.ok(
+      submitterPath.delete.responses[statusCode],
+      `DELETE /extension/submitter must document ${statusCode}`
+    );
+  }
+
+  // 5. /api/v1/rate/deals: all 19 deal-eligible categories
+  const dealsGet = spec.paths['/api/v1/rate/deals']?.get;
+  assert.ok(dealsGet, 'GET /api/v1/rate/deals must exist');
+  const expectedDealCategories = ALL_CANONICAL_CATEGORY_SLUGS.filter(
+    (slug) => !isPlaceCategorySlug(slug) && !isOrganizationCategorySlug(slug)
+  );
+  assert.equal(expectedDealCategories.length, 19);
+  const dealsCatParam = dealsGet.parameters?.find((p) => p.name === 'category');
+  assert.deepEqual(dealsCatParam?.schema.enum, [
+    ...expectedDealCategories,
+    'all',
+  ]);
+  assert.doesNotMatch(
+    dealsCatParam?.description ?? '',
+    /`smartphones`, `tablets`, `laptops`, `smartwatches`, `earbuds`, or `all`/
+  );
+  assert.match(dealsCatParam?.description ?? '', /\b19\b/);
+  const deals200DataProps = (
+    dealsGet.responses['200']?.content?.['application/json']?.schema as {
+      properties?: { data?: OpenApiPropertyDoc };
+    }
+  )?.properties?.data?.properties;
+  assert.ok(deals200DataProps, '/deals 200 data properties must exist');
+  assert.deepEqual(deals200DataProps.categoryFilter?.enum, [
+    ...ALL_CANONICAL_CATEGORY_SLUGS,
+    'all',
+  ]);
+  assert.ok(dealsGet.responses['500']);
+
+  // 6. /api/v1/rate/extension/lookup & /api/v1/rate/inspect currency/category
+  const extLookupGet = spec.paths['/api/v1/rate/extension/lookup']?.get;
+  assert.ok(extLookupGet, 'GET /api/v1/rate/extension/lookup must exist');
+  const extCatParam = extLookupGet.parameters?.find(
+    (p) => p.name === 'category'
+  );
+  const extCatAliasParam = extLookupGet.parameters?.find(
+    (p) => p.name === 'categorySlug'
+  );
+  const extCurrencyParam = extLookupGet.parameters?.find(
+    (p) => p.name === 'currency'
+  );
+  assert.deepEqual(extCatParam?.schema.enum, [...ALL_CANONICAL_CATEGORY_SLUGS]);
+  assert.deepEqual(extCatAliasParam?.schema.enum, [
+    ...ALL_CANONICAL_CATEGORY_SLUGS,
+  ]);
+  assert.deepEqual(extCurrencyParam?.schema.enum, ['VND', 'PCT']);
+  const extLookupDataProps = (
+    extLookupGet.responses['200']?.content?.['application/json']?.schema as {
+      properties?: { data?: OpenApiPropertyDoc };
+    }
+  )?.properties?.data?.properties;
+  assert.deepEqual(extLookupDataProps?.currency?.enum, ['VND', 'PCT']);
+  assert.deepEqual(extLookupDataProps?.categorySlug?.enum, [
+    ...ALL_CANONICAL_CATEGORY_SLUGS,
+    null,
+  ]);
+  assert.deepEqual(extLookupDataProps?.priceAssessment?.type, [
+    'object',
+    'null',
+  ]);
+  assert.deepEqual(
+    extLookupDataProps?.priceAssessment?.properties?.currency?.enum,
+    ['VND', 'PCT']
+  );
+  assert.ok(extLookupDataProps?.masterProduct?.properties?.rating_score_5);
+  assert.ok(extLookupGet.responses['500']);
+
+  const inspectGet = spec.paths['/api/v1/rate/inspect']?.get;
+  assert.deepEqual(
+    inspectGet?.parameters?.find((p) => p.name === 'currency')?.schema.enum,
+    ['VND', 'PCT']
+  );
+
+  // 7. /api/v1/rate/products, /products/{slug}, /compare PCT & 5-star rating docs
+  assert.match(productsGet?.description ?? '', /\bPCT\b/);
+  const productsItemProps = (
+    productsGet?.responses['200']?.content?.['application/json']?.schema as {
+      properties?: {
+        data?: { items?: { properties?: Record<string, OpenApiPropertyDoc> } };
+      };
+    }
+  )?.properties?.data?.items?.properties;
+  assert.ok(productsItemProps?.rating_score_5);
+  assert.ok(productsItemProps?.min_price);
+  assert.ok(productsItemProps?.max_price);
+  assert.deepEqual(
+    productsItemProps?.metadata?.properties?.price_currency?.enum,
+    ['VND', 'PCT']
+  );
+
+  const productDetailProps = productDetail200?.properties?.data?.properties;
+  assert.ok(productDetailProps?.product?.properties?.rating_score_5);
+
+  const compareItemProps = (
+    spec.paths['/api/v1/rate/compare']?.get?.responses['200']?.content?.[
+      'application/json'
+    ]?.schema as {
+      properties?: {
+        data?: { items?: { properties?: Record<string, OpenApiPropertyDoc> } };
+      };
+    }
+  )?.properties?.data?.items?.properties;
+  assert.ok(compareItemProps?.rating_score_5);
+
+  const merchantOfferProps = (
+    spec.components.schemas.MerchantOffer as {
+      properties?: Record<string, OpenApiPropertyDoc>;
+    }
+  )?.properties;
+  assert.deepEqual(merchantOfferProps?.currency?.enum, ['VND', 'PCT']);
+
   console.warn(
-    '✅ OpenAPI ReviewItem schema & endpoint references suite passed (#2041, #2080, #2095, #2122)'
+    '✅ OpenAPI ReviewItem schema & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173)'
   );
 }
 

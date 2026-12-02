@@ -4,6 +4,7 @@ import {
 } from '@repo/shared-data/rules';
 import {
   ORGANIZATION_CATEGORY_SLUGS,
+  PLACE_CATEGORY_SLUGS,
   type ExtensionLookupData,
   type ExtensionPriceCurrency,
   type ExtractedPageProductSignal,
@@ -30,18 +31,65 @@ export const MAX_VALID_EXTENSION_PCT = 1000;
 const ORGANIZATION_CATEGORY_SLUG_SET = new Set<string>(
   ORGANIZATION_CATEGORY_SLUGS
 );
+const PLACE_CATEGORY_SLUG_SET = new Set<string>(PLACE_CATEGORY_SLUGS);
+
+export type EntityClassificationInput =
+  | {
+      entityType?: ExtensionLookupData['entityType'] | string | null;
+      entity_type?: ExtensionLookupData['entityType'] | string | null;
+      categorySlug?: ExtensionLookupData['categorySlug'] | string | null;
+    }
+  | null
+  | undefined;
+
+function readOwnNormalizedField(
+  obj: Record<string, unknown>,
+  key: string
+): string {
+  if (!Object.prototype.hasOwnProperty.call(obj, key)) return '';
+  const val = obj[key];
+  return typeof val === 'string' ? val.trim().toLowerCase() : '';
+}
+
+function hasEntityOrCategoryMatch(
+  lookup: EntityClassificationInput,
+  targetEntityType: 'organization' | 'place',
+  categorySet: ReadonlySet<string>
+): boolean {
+  if (!lookup || typeof lookup !== 'object' || Array.isArray(lookup)) {
+    return false;
+  }
+  const obj = lookup as Record<string, unknown>;
+  const entityType =
+    readOwnNormalizedField(obj, 'entityType') ||
+    readOwnNormalizedField(obj, 'entity_type');
+  if (entityType === targetEntityType) return true;
+  const slug = readOwnNormalizedField(obj, 'categorySlug');
+  return slug !== '' && categorySet.has(slug);
+}
 
 export function isOrganizationEntity(
-  lookup:
-    Pick<ExtensionLookupData, 'entityType' | 'categorySlug'> | null | undefined
+  lookup: EntityClassificationInput
 ): boolean {
-  if (!lookup || typeof lookup !== 'object') return false;
-  if (lookup.entityType === 'organization') return true;
-  const slug =
-    typeof lookup.categorySlug === 'string'
-      ? lookup.categorySlug.trim().toLowerCase()
-      : '';
-  return slug !== '' && ORGANIZATION_CATEGORY_SLUG_SET.has(slug);
+  return hasEntityOrCategoryMatch(
+    lookup,
+    'organization',
+    ORGANIZATION_CATEGORY_SLUG_SET
+  );
+}
+
+export function isPlaceEntity(lookup: EntityClassificationInput): boolean {
+  return hasEntityOrCategoryMatch(lookup, 'place', PLACE_CATEGORY_SLUG_SET);
+}
+
+/**
+ * Non-retail entities (`organization` and `place`) are excluded from retail
+ * price-alert pinning and Combo Cart Optimizer links (`DOS/Rate#2174`).
+ */
+export function isPinExcludedEntity(
+  lookup: EntityClassificationInput
+): boolean {
+  return isOrganizationEntity(lookup) || isPlaceEntity(lookup);
 }
 
 const ALLOWED_EXTENSION_PLATFORMS: ReadonlySet<SupportedEcommercePlatform> =

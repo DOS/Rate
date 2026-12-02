@@ -1062,6 +1062,265 @@ async function main() {
         `[${mode ?? 'unset'}] versusSeen must prevent case-insensitive duplicate compare URLs`
       );
     }
+
+    // 2. Starved non-top category backfill + /chains & < 2 item category preservation (DOS/Rate#2175).
+    resetRateClientForTests();
+    const CAT_CHAINS = 'cccccccc-0000-4000-8000-000000000001';
+    const CAT_RE_PROJECTS = 'cccccccc-0000-4000-8000-000000000002';
+    const chainProducts: MasterProduct[] = [
+      makeCatalogProduct({
+        id: 'mp-chain-1',
+        slug: 'highlands-coffee',
+        name: 'Highlands Coffee',
+        brand: 'Highlands',
+        categoryId: CAT_CHAINS,
+        categorySlug: 'chains',
+        minPrice: 0,
+        ratingScore: 4.6,
+        expertRating: 8.6,
+        updatedAt: '2026-10-18T00:00:00Z',
+      }),
+      makeCatalogProduct({
+        id: 'mp-chain-2',
+        slug: 'phuc-long',
+        name: 'Phuc Long',
+        brand: 'Phuc Long',
+        categoryId: CAT_CHAINS,
+        categorySlug: 'chains',
+        minPrice: 0,
+        ratingScore: 4.5,
+        expertRating: 8.4,
+        updatedAt: '2026-10-19T00:00:00Z',
+      }),
+    ];
+    const singleReProject = makeCatalogProduct({
+      id: 'mp-re-1',
+      slug: 'vinhomes-grand-park',
+      name: 'Vinhomes Grand Park',
+      brand: 'Vinhomes',
+      categoryId: CAT_RE_PROJECTS,
+      categorySlug: 'real-estate-projects',
+      minPrice: 0,
+      ratingScore: 4.7,
+      expertRating: 8.8,
+      updatedAt: '2026-10-20T00:00:00Z',
+    });
+    const allSitemapProducts = [
+      ...catalogProducts.slice(1, 4),
+      ...chainProducts,
+      singleReProject,
+    ];
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit
+    ) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url
+      );
+      const query = decodeURIComponent(url.search);
+      const json = (body: unknown) =>
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'content-range': '0-0/*',
+          },
+        });
+      if (Number(url.searchParams.get('offset') ?? 0) > 0) {
+        return json([]);
+      }
+      if (url.pathname === '/rest/v1/categories') {
+        const cats = [
+          { id: CAT_SMARTPHONES, slug: 'smartphones' },
+          { id: CAT_CHAINS, slug: 'chains' },
+          { id: CAT_RE_PROJECTS, slug: 'real-estate-projects' },
+        ];
+        const eqMatch = /slug=eq\.([a-z0-9-]+)/.exec(query);
+        if (eqMatch) {
+          return json(cats.find((c) => c.slug === eqMatch[1]) ?? null);
+        }
+        return json(cats);
+      }
+      if (url.pathname === '/rest/v1/merchants') {
+        return json([]);
+      }
+      if (url.pathname === '/rest/v1/items') {
+        return json([]);
+      }
+      if (url.pathname === '/rest/v1/rpc/search_master_products') {
+        const parsedBody =
+          typeof init?.body === 'string'
+            ? (JSON.parse(init.body) as { p_category_id?: string | null })
+            : {};
+        if (parsedBody.p_category_id === CAT_CHAINS) {
+          return json(chainProducts);
+        }
+        // Global fetch returns smartphones only, starving chains until backfill runs.
+        return json(catalogProducts.slice(1, 4));
+      }
+      if (url.pathname === '/rest/v1/master_products') {
+        if (query.includes('select=slug,item_id')) {
+          return json([]);
+        }
+        return json(
+          allSitemapProducts.map((p) => ({
+            slug: p.slug,
+            name: p.name,
+            model: p.model,
+            category_id: p.category_id,
+            metadata: p.metadata,
+            specifications: p.specifications,
+            updated_at: p.updated_at ?? null,
+          }))
+        );
+      }
+      return json([]);
+    }) as typeof fetch;
+
+    const backfilledEntries = await sitemap();
+    const backfilledPathSet = new Set(
+      backfilledEntries.map((e) => new URL(e.url).pathname)
+    );
+    assert.ok(
+      backfilledPathSet.has('/chains'),
+      'sitemap must preserve /chains route'
+    );
+    assert.ok(
+      backfilledPathSet.has('/chains/highlands-coffee') &&
+        backfilledPathSet.has('/chains/phuc-long'),
+      'sitemap must preserve /chains/[slug] routes'
+    );
+    assert.ok(
+      backfilledPathSet.has('/real-estate-projects') &&
+        backfilledPathSet.has('/real-estate-projects/vinhomes-grand-park'),
+      'sitemap must preserve < 2 item categories without throwing'
+    );
+    assert.ok(
+      backfilledPathSet.has('/compare/highlands-coffee-vs-phuc-long'),
+      'sitemap must backfill starved non-top categories for versus coverage'
+    );
+
+    // 3. Backfill resilience: if one starved category fetch rejects, other categories
+    // and sitemap() still succeed without throwing.
+    resetRateClientForTests();
+    const CAT_BANKS = 'cccccccc-0000-4000-8000-000000000003';
+    const bankProducts: MasterProduct[] = [
+      makeCatalogProduct({
+        id: 'mp-bank-1',
+        slug: 'vietcombank',
+        name: 'Vietcombank',
+        brand: 'Vietcombank',
+        categoryId: CAT_BANKS,
+        categorySlug: 'banks',
+        minPrice: 0,
+        ratingScore: 4.5,
+        expertRating: 8.5,
+        updatedAt: '2026-10-21T00:00:00Z',
+      }),
+      makeCatalogProduct({
+        id: 'mp-bank-2',
+        slug: 'techcombank',
+        name: 'Techcombank',
+        brand: 'Techcombank',
+        categoryId: CAT_BANKS,
+        categorySlug: 'banks',
+        minPrice: 0,
+        ratingScore: 4.6,
+        expertRating: 8.7,
+        updatedAt: '2026-10-22T00:00:00Z',
+      }),
+    ];
+    const partialOutageProducts = [
+      ...catalogProducts.slice(1, 4),
+      ...chainProducts,
+      ...bankProducts,
+    ];
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit
+    ) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url
+      );
+      const query = decodeURIComponent(url.search);
+      const json = (body: unknown) =>
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'content-range': '0-0/*',
+          },
+        });
+      if (Number(url.searchParams.get('offset') ?? 0) > 0) {
+        return json([]);
+      }
+      if (url.pathname === '/rest/v1/categories') {
+        const cats = [
+          { id: CAT_SMARTPHONES, slug: 'smartphones' },
+          { id: CAT_CHAINS, slug: 'chains' },
+          { id: CAT_BANKS, slug: 'banks' },
+        ];
+        const eqMatch = /slug=eq\.([a-z0-9-]+)/.exec(query);
+        if (eqMatch) {
+          return json(cats.find((c) => c.slug === eqMatch[1]) ?? null);
+        }
+        return json(cats);
+      }
+      if (
+        url.pathname === '/rest/v1/merchants' ||
+        url.pathname === '/rest/v1/items'
+      ) {
+        return json([]);
+      }
+      if (url.pathname === '/rest/v1/rpc/search_master_products') {
+        const parsedBody =
+          typeof init?.body === 'string'
+            ? (JSON.parse(init.body) as { p_category_id?: string | null })
+            : {};
+        if (parsedBody.p_category_id === CAT_BANKS) {
+          throw new Error('simulated banks backfill outage');
+        }
+        if (parsedBody.p_category_id === CAT_CHAINS) {
+          return json(chainProducts);
+        }
+        return json(catalogProducts.slice(1, 4));
+      }
+      if (url.pathname === '/rest/v1/master_products') {
+        if (query.includes('select=slug,item_id')) {
+          return json([]);
+        }
+        return json(
+          partialOutageProducts.map((p) => ({
+            slug: p.slug,
+            name: p.name,
+            model: p.model,
+            category_id: p.category_id,
+            metadata: p.metadata,
+            specifications: p.specifications,
+            updated_at: p.updated_at ?? null,
+          }))
+        );
+      }
+      return json([]);
+    }) as typeof fetch;
+
+    const partialOutageEntries = await sitemap();
+    const partialOutagePaths = new Set(
+      partialOutageEntries.map((e) => new URL(e.url).pathname)
+    );
+    assert.ok(
+      partialOutagePaths.has('/banks') &&
+        partialOutagePaths.has('/compare/highlands-coffee-vs-phuc-long'),
+      'sitemap must isolate individual category backfill rejections and succeed'
+    );
   } finally {
     globalThis.fetch = prevFetch;
     if (prevSupabaseUrl === undefined) {

@@ -198,11 +198,14 @@ const ChainBranchesSection = dynamic(
 import { EMPTY_CHAIN_BRANCHES_PAYLOAD } from '@/lib/chain-branches';
 import { EMPTY_ITEM_RELATIONS } from '@/lib/item-relations';
 import {
+  applyItemRelationsToStructuredDataNode,
+  buildItemRelationStructuredDataLinks,
   buildOrganizationStructuredData,
   buildPlaceStructuredData,
   extractPlaceDisplayFacts,
   formatPlaceReferencePriceRange,
   sanitizePlaceWebsiteUrl,
+  serializeSafeJsonLd,
 } from '@/lib/place-details';
 import { pickEffectivePriceCandidates } from '@/lib/effective-price';
 import ClientMessages from '@/components/providers/ClientMessages';
@@ -962,33 +965,36 @@ export async function ProductDetailView({
   const jsonLdProductImages = toProductJsonLdImages(product.images);
   const itemGroupNode =
     itemPage && isItemGroup
-      ? buildItemProductGroupNode({
-          itemKey: itemPage.item.item_key,
-          name: displayName,
-          brand: itemPage.item.brand || product.brand,
-          canonicalUrl,
-          description: resolveEntityMetaDescription(t, {
-            isOrganization,
-            hasPrice: heroStats.minPrice > 0,
+      ? applyItemRelationsToStructuredDataNode(
+          buildItemProductGroupNode({
+            itemKey: itemPage.item.item_key,
             name: displayName,
             brand: itemPage.item.brand || product.brand,
-            merchantCount: heroStats.sellerCount,
+            canonicalUrl,
+            description: resolveEntityMetaDescription(t, {
+              isOrganization,
+              hasPrice: heroStats.minPrice > 0,
+              name: displayName,
+              brand: itemPage.item.brand || product.brand,
+              merchantCount: heroStats.sellerCount,
+            }),
+            images: jsonLdProductImages,
+            variants: itemVariants.map((v) => {
+              const stats = productMarketStats(v.product);
+              const variantImages = toProductJsonLdImages(v.product.images);
+              return {
+                variantKey: v.variant.variant_key,
+                label: itemVariantLabel(v.variant),
+                minPrice: stats.minPrice,
+                maxPrice: stats.maxPrice,
+                sellerCount: stats.sellerCount,
+                ...(variantImages.length > 0 ? { images: variantImages } : {}),
+              };
+            }),
+            aggregateRating,
           }),
-          images: jsonLdProductImages,
-          variants: itemVariants.map((v) => {
-            const stats = productMarketStats(v.product);
-            const variantImages = toProductJsonLdImages(v.product.images);
-            return {
-              variantKey: v.variant.variant_key,
-              label: itemVariantLabel(v.variant),
-              minPrice: stats.minPrice,
-              maxPrice: stats.maxPrice,
-              sellerCount: stats.sellerCount,
-              ...(variantImages.length > 0 ? { images: variantImages } : {}),
-            };
-          }),
-          aggregateRating,
-        })
+          itemRelations
+        )
       : null;
 
   const isServiceEntity =
@@ -1031,6 +1037,7 @@ export async function ProductDetailView({
             placeDetail,
             ratingValue: displayUserRating,
             ratingCount: authenticCount,
+            itemRelations,
           })
         : isOrganization
           ? (() => {
@@ -1064,6 +1071,7 @@ export async function ProductDetailView({
                     : null,
                 ratingValue: displayUserRating,
                 ratingCount: authenticCount,
+                itemRelations,
               });
             })()
           : isServiceEntity
@@ -1096,6 +1104,11 @@ export async function ProductDetailView({
                     }
                   : {}),
                 ...(aggregateRating ? { aggregateRating } : {}),
+                ...buildItemRelationStructuredDataLinks({
+                  schemaType: 'Service',
+                  itemRelations,
+                  selfUrl: canonicalUrl,
+                }),
               }
             : (itemGroupNode ?? {
                 '@type': 'Product',
@@ -1125,6 +1138,11 @@ export async function ProductDetailView({
                     }
                   : {}),
                 ...(aggregateRating ? { aggregateRating } : {}),
+                ...buildItemRelationStructuredDataLinks({
+                  schemaType: 'Product',
+                  itemRelations,
+                  selfUrl: canonicalUrl,
+                }),
               }),
     ],
   };
@@ -1594,10 +1612,7 @@ export async function ProductDetailView({
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{
-            __html: JSON.stringify(structuredDataGraph).replace(
-              /</g,
-              '\\u003c'
-            ),
+            __html: serializeSafeJsonLd(structuredDataGraph),
           }}
         />
         <div className="container py-5">
