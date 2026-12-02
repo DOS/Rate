@@ -120,6 +120,8 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
     case '/rest/v1/rpc/search_master_products':
       return json(catalog);
     case '/rest/v1/items':
+      // No stored Item lists a previous slug (`metadata` contains filter), DOS/Rate#2290.
+      if (q.includes('metadata=cs.')) return json([]);
       if (/slug=eq\.apple-iphone-16(&|$)/.test(q)) return json([itemRow]);
       if (q.includes(`id=eq.${ITEM_ID}`)) return json([itemRow]);
       // The Item list: published only.

@@ -43,7 +43,10 @@ import {
   leaderboardCriteriaForCategory,
 } from '../leaderboard-engine';
 import {
+  buildPlaceDescription,
   buildPlaceStructuredData,
+  buildPlaceTitleCandidates,
+  formatPlaceKindLabel,
   resolvePlaceJsonLdType,
 } from '../place-details';
 import {
@@ -600,7 +603,38 @@ async function main() {
     true
   );
   assert.equal(MCP_SUPPORTED_CATEGORY_COUNT, 34);
-  assert.ok(buildRateLlmsTxt().includes('bank-branches'));
+  const llmsTxt = buildRateLlmsTxt();
+  assert.ok(llmsTxt.includes('bank-branches'));
+  assert.ok(
+    llmsTxt.includes('Real Estate, `chains`, `banks`, and `bank-branches`')
+  );
+
+  assert.equal(
+    formatPlaceKindLabel('bank-branches', 'vi'),
+    'chi nhánh ngân hàng'
+  );
+  assert.equal(formatPlaceKindLabel('bank-branches', 'en'), 'bank branch');
+  assert.equal(formatPlaceKindLabel('bank-branches', 'cs'), 'pobočka banky');
+  assert.ok(
+    buildPlaceTitleCandidates({
+      name: 'Vietcombank CN Bến Thành',
+      categorySlug: 'bank-branches',
+      districtCode: 'quan-1',
+      provinceCode: 'ho-chi-minh',
+      locale: 'vi',
+    })[0]?.includes('chi nhánh ngân hàng')
+  );
+  assert.ok(
+    buildPlaceDescription({
+      name: 'Vietcombank CN Bến Thành',
+      categorySlug: 'bank-branches',
+      districtCode: 'quan-1',
+      provinceCode: 'ho-chi-minh',
+      ratingStars: 4.5,
+      ratingCount: 12,
+      locale: 'vi',
+    }).includes('chi nhánh ngân hàng tại')
+  );
 
   for (const [locale, msgs] of [
     ['vi', viMessages],

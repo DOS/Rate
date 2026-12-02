@@ -2647,7 +2647,7 @@ export default function LeaderboardExplorer({
                           <h3 className="h6 fw-bold mb-1 text-white">
                             <Link
                               href={entry.productHref}
-                              className="text-decoration-none text-white"
+                              className="text-decoration-none text-white rate-tap-link"
                             >
                               {entry.product.name}
                             </Link>
@@ -2991,7 +2991,7 @@ export default function LeaderboardExplorer({
                       <h4 className="h6 fw-bold text-dark mb-1">
                         <Link
                           href={entry.productHref}
-                          className="text-dark text-decoration-none"
+                          className="text-dark text-decoration-none rate-tap-link"
                         >
                           {entry.product.name}
                         </Link>

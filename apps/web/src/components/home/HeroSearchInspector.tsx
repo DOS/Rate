@@ -107,6 +107,7 @@ import StarRating from '@/components/elementary/StarRating';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import { ListGroup, ListGroupItem } from '@/components/ui/list-group';
 
 interface HeroSearchInspectorProps {
@@ -223,7 +224,7 @@ export function resolveHeroItemEntityType(
 }
 
 function renderHeroCategoryIcon(categorySlug: string) {
-  const props = { 'aria-hidden': true as const, className: 'text-muted' };
+  const props = { 'aria-hidden': true as const, className: 'text-fg-muted' };
   switch (categorySlug) {
     case 'smartphones':
       return <BsPhone {...props} />;
@@ -926,9 +927,9 @@ export default function HeroSearchInspector({
   };
 
   return (
-    <div ref={containerRef} className="position-relative text-start">
+    <div ref={containerRef} className="relative text-left">
       {/* Mode Switcher */}
-      <div className="d-flex justify-content-center mb-3 flex-wrap gap-2">
+      <div className="mb-[16px] flex flex-wrap justify-center gap-[8px]">
         <Button
           type="button"
           variant={mode === 'search' ? 'primary' : 'outline'}
@@ -955,17 +956,20 @@ export default function HeroSearchInspector({
 
       {/* Mode 1: Autocomplete Product & Spec Search */}
       {mode === 'search' ? (
-        <div className="position-relative">
+        <div className="relative">
           <form
             onSubmit={handleSearchSubmit}
-            className="search-wrap border bg-white p-2 shadow"
+            className="search-wrap rounded-[12px] border-[1px] border-solid border-border-strong bg-surface p-[8px] shadow-md"
           >
-            <div className="row gx-2 align-items-center m-0">
-              <div className="d-none d-sm-flex align-items-center col-auto ps-2">
-                <BsSearch aria-hidden="true" className="text-primary fs-5" />
+            <div className="flex items-center gap-[8px]">
+              <div className="hidden shrink-0 items-center pl-[8px] sm:flex">
+                <BsSearch
+                  aria-hidden="true"
+                  className="text-[20px] text-ink-primary"
+                />
               </div>
-              <div className="col">
-                <input
+              <div className="min-w-0 flex-1">
+                <Input
                   type="text"
                   value={query}
                   onFocus={() => setIsDropdownOpen(true)}
@@ -975,7 +979,7 @@ export default function HeroSearchInspector({
                     setIsDropdownOpen(true);
                   }}
                   onKeyDown={handleSearchKeyDown}
-                  className="form-control fw-medium rounded-3 border-0 ps-2 shadow-none"
+                  className="font-medium placeholder:text-fg-muted!"
                   placeholder={t(
                     narrowHint ? 'searchPlaceholderShort' : 'searchPlaceholder'
                   )}
@@ -984,7 +988,7 @@ export default function HeroSearchInspector({
                 />
               </div>
               {query && (
-                <div className="col-auto">
+                <div className="shrink-0">
                   <Button
                     type="button"
                     variant="ghost"
@@ -999,7 +1003,7 @@ export default function HeroSearchInspector({
                   </Button>
                 </div>
               )}
-              <div className="col-auto">
+              <div className="shrink-0">
                 <Button type="submit" variant="primary" size="default">
                   {t('searchSubmitBtn')}
                 </Button>
@@ -1009,14 +1013,14 @@ export default function HeroSearchInspector({
 
           {/* Autocomplete Dropdown Panel */}
           {isDropdownOpen && (
-            <Card
-              className="position-absolute start-0 end-0 mt-2 overflow-hidden shadow-lg"
-              style={{ zIndex: 1050 }}
-            >
+            <Card className="absolute inset-x-[0px] z-[1050] mt-[8px] overflow-hidden shadow-xl">
               <CardContent>
                 {isLikelyEcommerceUrl(query) && (
-                  <div className="alert alert-danger d-flex align-items-center justify-content-between rounded-3 mb-3 flex-wrap gap-2 px-3 py-2">
-                    <div className="small">
+                  <div
+                    role="alert"
+                    className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[16px] py-[8px] text-[13px] text-status-bad-fg"
+                  >
+                    <div>
                       <strong>{t('urlDetectedStrong')}</strong>{' '}
                       {t('urlDetectedSub')}
                     </div>
@@ -1029,35 +1033,33 @@ export default function HeroSearchInspector({
                         setIsDropdownOpen(false);
                         void runUrlInspection(query);
                       }}
-                      className="flex-shrink-0"
+                      className="shrink-0"
                     >
                       {t('inspectLinkBtn')}
                     </Button>
                   </div>
                 )}
 
-                <div className="d-flex justify-content-between align-items-center mb-2 px-2">
-                  <span
-                    className="text-muted text-uppercase fw-bold"
-                    style={{ fontSize: '0.8125rem' }}
-                  >
+                <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px] px-[8px]">
+                  <span className="text-[13px] font-bold tracking-[0.02em] text-fg-muted uppercase">
                     {t('normalizedProductsHeader', {
                       count: filteredProducts.length,
                     })}
                   </span>
                   <Link
                     href={heroFilterHref}
+                    data-slot="link"
                     onClick={() => setIsDropdownOpen(false)}
-                    className="text-primary text-decoration-none small fw-semibold"
+                    className="inline-flex min-h-[24px] items-center text-[13px] font-semibold text-ink-primary no-underline hover:underline"
                   >
                     {t('specFilterLink')}
                   </Link>
                 </div>
 
                 {filteredProducts.length === 0 ? (
-                  <div className="text-muted small px-2 py-3">
+                  <div className="px-[8px] py-[16px] text-[13px] text-fg-muted">
                     <div>{t('noMatchPrefix', { query })}</div>
-                    <div className="mt-2">
+                    <div className="mt-[8px]">
                       <Button
                         type="button"
                         variant="outline-primary"
@@ -1141,44 +1143,35 @@ export default function HeroSearchInspector({
                         >
                           <Link
                             href={getMasterProductHref(item)}
+                            data-slot="link"
                             onClick={() => setIsDropdownOpen(false)}
-                            className="d-flex align-items-center text-decoration-none text-dark flex-grow-1 gap-3"
+                            className="flex min-w-0 flex-1 items-center gap-[16px] text-fg-primary no-underline"
                           >
-                            <div
-                              className="rounded-3 bg-light d-flex align-items-center justify-content-center flex-shrink-0 border"
-                              style={{ width: '48px', height: '48px' }}
-                            >
+                            <div className="flex h-[48px] w-[48px] shrink-0 items-center justify-center rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-elevated">
                               {thumb ? (
                                 <img
                                   loading="lazy"
                                   decoding="async"
                                   src={thumb}
                                   alt={itemDisplayName}
-                                  style={{
-                                    maxWidth: '40px',
-                                    maxHeight: '40px',
-                                    objectFit: 'contain',
-                                  }}
+                                  className="max-h-[40px] max-w-[40px] object-contain"
                                 />
                               ) : (
                                 renderHeroCategoryIcon(categorySlug)
                               )}
                             </div>
-                            <div>
-                              <div className="fw-bold small text-dark">
+                            <div className="min-w-0">
+                              <div className="text-[13px] font-bold text-fg-primary">
                                 {itemDisplayName}
                               </div>
-                              <div
-                                className="text-muted d-flex align-items-center flex-wrap gap-2"
-                                style={{ fontSize: '0.8125rem' }}
-                              >
+                              <div className="flex flex-wrap items-center gap-[8px] text-[13px] text-fg-muted">
                                 <Badge variant="secondary">{item.brand}</Badge>
                                 {specTemplate.keySpecs.includes('chip') &&
                                   keySpecs.chip && (
                                     <span>
                                       <BsCpu
                                         aria-hidden="true"
-                                        className="me-1"
+                                        className="mr-[4px] inline"
                                       />
                                       <ContentText
                                         text={keySpecs.chip}
@@ -1192,7 +1185,7 @@ export default function HeroSearchInspector({
                                     <span>
                                       <BsDeviceSsd
                                         aria-hidden="true"
-                                        className="me-1"
+                                        className="mr-[4px] inline"
                                       />
                                       {item.storage_gb}GB
                                     </span>
@@ -1207,23 +1200,20 @@ export default function HeroSearchInspector({
                             </div>
                           </Link>
 
-                          <div className="d-flex align-items-center flex-shrink-0 gap-2">
+                          <div className="flex shrink-0 items-center gap-[8px]">
                             {showPriceBlock && (
-                              <div className="me-1 text-end">
+                              <div className="mr-[4px] text-right">
                                 <div
-                                  className={`fw-bold small ${
+                                  className={`rate-tabular text-[13px] font-bold ${
                                     safeMinPrice > 0
-                                      ? 'text-danger'
-                                      : 'text-muted'
+                                      ? 'text-ink-danger'
+                                      : 'text-fg-muted'
                                   }`}
                                 >
                                   {minPriceLabel}
                                 </div>
                                 {showMerchantsCount && (
-                                  <div
-                                    className="text-muted"
-                                    style={{ fontSize: '0.8125rem' }}
-                                  >
+                                  <div className="rate-tabular text-[13px] text-fg-muted">
                                     {t('merchantsCount', {
                                       count: safeMerchantCount,
                                     })}
@@ -1246,20 +1236,18 @@ export default function HeroSearchInspector({
                 )}
 
                 {filteredMerchants.length > 0 && (
-                  <div className="border-top mt-2 pt-2">
-                    <div className="d-flex justify-content-between align-items-center mb-1 px-2">
-                      <span
-                        className="text-muted text-uppercase fw-bold"
-                        style={{ fontSize: '0.8125rem' }}
-                      >
+                  <div className="mt-[8px] border-t-[1px] border-solid border-border-subtle pt-[8px]">
+                    <div className="mb-[4px] flex flex-wrap items-center justify-between gap-[8px] px-[8px]">
+                      <span className="text-[13px] font-bold text-fg-muted uppercase">
                         {t('merchantsHeader', {
                           count: filteredMerchants.length,
                         })}
                       </span>
                       <Link
                         href="/merchants"
+                        data-slot="link"
                         onClick={() => setIsDropdownOpen(false)}
-                        className="text-primary text-decoration-none small"
+                        className="inline-flex min-h-[24px] items-center text-[13px] text-ink-primary no-underline hover:underline"
                       >
                         {t('viewAllMerchantsLink')}
                       </Link>
@@ -1270,14 +1258,15 @@ export default function HeroSearchInspector({
                         <Link
                           key={m.id}
                           href={`/merchants/${m.id}`}
+                          data-slot="link"
                           onClick={() => setIsDropdownOpen(false)}
-                          className="d-flex align-items-center justify-content-between rounded-3 text-decoration-none text-dark hover-bg-light px-2 py-2"
+                          className="flex min-h-[44px] flex-wrap items-center justify-between gap-[8px] rounded-[var(--rate-radius-btn)] px-[8px] py-[8px] text-fg-primary no-underline transition-colors hover:bg-elevated"
                         >
-                          <div className="d-flex align-items-center gap-2">
-                            <Badge variant="brand" className="text-uppercase">
+                          <div className="flex flex-wrap items-center gap-[8px]">
+                            <Badge variant="brand" className="uppercase">
                               {m.platform}
                             </Badge>
-                            <span className="fw-semibold small">
+                            <span className="text-[13px] font-semibold text-fg-primary">
                               <ContentText text={m.name} locale={locale} />
                             </span>
                             {m.is_official && (
@@ -1286,7 +1275,7 @@ export default function HeroSearchInspector({
                               </Badge>
                             )}
                           </div>
-                          <div className="d-flex align-items-center small gap-2">
+                          <div className="flex flex-wrap items-center gap-[8px] text-[13px]">
                             {trustBadge == null ? (
                               <Badge variant="secondary">
                                 {t('trustBadgeNoData')}
@@ -1296,10 +1285,7 @@ export default function HeroSearchInspector({
                                 {t('trustBadge', { score: trustBadge.score })}
                               </Badge>
                             )}
-                            <span
-                              className="text-muted"
-                              style={{ fontSize: '0.8125rem' }}
-                            >
+                            <span className="text-[13px] text-fg-muted">
                               {knownDosafeRiskScore(m) == null
                                 ? t('scamRiskShortNoData')
                                 : t('scamRiskShort', {
@@ -1321,24 +1307,27 @@ export default function HeroSearchInspector({
         <div>
           <form
             onSubmit={handleInspectSubmit}
-            className="search-wrap border-danger border bg-white p-2 shadow"
+            className="search-wrap rounded-[12px] border-[1px] border-solid border-ink-danger bg-surface p-[8px] shadow-md"
           >
-            <div className="row gx-2 align-items-center m-0">
-              <div className="d-none d-sm-flex align-items-center col-auto ps-2">
-                <BsLink45Deg aria-hidden="true" className="text-danger fs-4" />
+            <div className="flex items-center gap-[8px]">
+              <div className="hidden shrink-0 items-center pl-[8px] sm:flex">
+                <BsLink45Deg
+                  aria-hidden="true"
+                  className="text-[24px] text-ink-danger"
+                />
               </div>
-              <div className="col">
-                <input
+              <div className="min-w-0 flex-1">
+                <Input
                   type="text"
                   value={inspectQuery}
                   onChange={(e) => setInspectQuery(e.target.value)}
-                  className="form-control fw-medium rounded-3 border-0 ps-2 shadow-none"
+                  className="font-medium placeholder:text-fg-muted!"
                   placeholder={t('inspectPlaceholder')}
                   aria-label={t('inspectAriaLabel')}
                 />
               </div>
               {inspectQuery && (
-                <div className="col-auto">
+                <div className="shrink-0">
                   <Button
                     type="button"
                     variant="ghost"
@@ -1354,7 +1343,7 @@ export default function HeroSearchInspector({
                   </Button>
                 </div>
               )}
-              <div className="col-auto">
+              <div className="shrink-0">
                 <Button
                   type="submit"
                   variant="primary"
@@ -1368,11 +1357,8 @@ export default function HeroSearchInspector({
           </form>
 
           {/* Sample One-Click Inspection Chips */}
-          <div className="d-flex align-items-center justify-content-center mt-2 flex-wrap gap-2">
-            <span
-              className="small"
-              style={{ color: 'var(--rate-fg-secondary)' }}
-            >
+          <div className="mt-[8px] flex flex-wrap items-center justify-center gap-[8px]">
+            <span className="text-[13px] text-fg-secondary">
               {t('sampleLinksLabel')}
             </span>
             {SAMPLE_INSPECT_LINKS.map((sample) => (
@@ -1386,7 +1372,7 @@ export default function HeroSearchInspector({
               >
                 <BsLightningChargeFill
                   aria-hidden="true"
-                  className="text-warning"
+                  className="text-ink-warning"
                 />
                 {sample.label}
               </Button>
@@ -1394,24 +1380,26 @@ export default function HeroSearchInspector({
           </div>
 
           {inspectError && (
-            <div className="alert alert-danger rounded-4 mt-3 mb-0">
+            <div
+              role="alert"
+              className="mt-[16px] mb-[0px] rounded-[14px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[16px] py-[12px] text-[14px] font-medium text-status-bad-fg"
+            >
               {inspectError}
             </div>
           )}
 
           {/* Instant URL Inspection Result Card */}
           {inspectResult && (
-            <Card className="mt-3 overflow-hidden shadow-lg">
-              <div
-                className="border-bottom d-flex justify-content-between align-items-center flex-wrap gap-2 px-4 py-3"
-                style={{ backgroundColor: 'var(--rate-bg-elevated)' }}
-              >
-                <div className="d-flex align-items-center gap-2">
+            <Card className="mt-[16px] overflow-hidden shadow-xl">
+              <div className="flex flex-wrap items-center justify-between gap-[8px] border-b-[1px] border-solid border-border-subtle bg-elevated px-[24px] py-[16px]">
+                <div className="flex items-center gap-[8px]">
                   <BsShieldCheck
                     aria-hidden="true"
-                    className="text-success fs-5"
+                    className="text-[20px] text-ink-success"
                   />
-                  <span className="fw-bold">{t('resultCardHeader')}</span>
+                  <span className="font-bold text-fg-primary">
+                    {t('resultCardHeader')}
+                  </span>
                 </div>
                 <Button
                   type="button"
@@ -1423,11 +1411,11 @@ export default function HeroSearchInspector({
                 </Button>
               </div>
 
-              <div className="p-4">
+              <div className="p-[24px]">
                 {inspectResult.masterProduct ? (
-                  <div className="row g-4 align-items-center">
-                    <div className="col-lg-7">
-                      <div className="d-flex align-items-start gap-3">
+                  <div className="grid grid-cols-1 items-center gap-[24px] lg:grid-cols-12">
+                    <div className="min-w-0 lg:col-span-7">
+                      <div className="flex items-start gap-[16px]">
                         {firstImageUrl(inspectResult.masterProduct.images) && (
                           <img
                             src={
@@ -1439,24 +1427,16 @@ export default function HeroSearchInspector({
                               inspectResult.masterProduct,
                               locale
                             )}
-                            className="rounded-3 bg-light flex-shrink-0 border p-2"
-                            style={{
-                              width: '84px',
-                              height: '84px',
-                              objectFit: 'contain',
-                            }}
+                            className="h-[84px] w-[84px] shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-elevated object-contain p-[8px]"
                           />
                         )}
-                        <div>
-                          <div className="d-flex align-items-center mb-1 flex-wrap gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="mb-[4px] flex flex-wrap items-center gap-[8px]">
                             <Badge variant="brand">
                               {inspectResult.masterProduct.brand}
                             </Badge>
                             {inspectResult.parsedUrl.platform && (
-                              <Badge
-                                variant="danger"
-                                className="text-uppercase"
-                              >
+                              <Badge variant="danger" className="uppercase">
                                 {inspectResult.parsedUrl.platform}
                               </Badge>
                             )}
@@ -1495,12 +1475,13 @@ export default function HeroSearchInspector({
                             />
                           </div>
 
-                          <h2 className="h5 fw-bold mb-1">
+                          <h2 className="mt-[0px]! mb-[4px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
                             <Link
                               href={getMasterProductHref(
                                 inspectResult.masterProduct
                               )}
-                              className="text-dark text-decoration-none"
+                              data-slot="link"
+                              className="inline-flex min-h-[24px] items-center text-fg-primary no-underline hover:text-ink-primary"
                             >
                               {formatProductDisplayTitle(
                                 inspectResult.masterProduct,
@@ -1541,11 +1522,11 @@ export default function HeroSearchInspector({
                                 : 0;
                             return (
                               <div
-                                className={`${
+                                className={`rate-tabular mb-[4px] text-[20px] font-bold ${
                                   safeBestPrice > 0
-                                    ? 'text-danger'
-                                    : 'text-muted'
-                                } fw-bold fs-5 mb-1`}
+                                    ? 'text-ink-danger'
+                                    : 'text-fg-muted'
+                                }`}
                               >
                                 {t('bestPriceLabel')}{' '}
                                 {formatHeroInspectorPriceVnd(
@@ -1563,7 +1544,7 @@ export default function HeroSearchInspector({
                                   }
                                 )}
                                 {safeLowestEver > 0 && (
-                                  <span className="text-success small fw-semibold ms-2">
+                                  <span className="ml-[8px] text-[13px] font-semibold text-ink-success">
                                     {t('lowestEverPriceLabel', {
                                       price: formatNumber(
                                         safeLowestEver,
@@ -1577,7 +1558,7 @@ export default function HeroSearchInspector({
                           })()}
 
                           {heroDiscountAnalysis && (
-                            <p className="text-muted small mb-0">
+                            <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-muted!">
                               {
                                 discountVerdictCopy(
                                   tVerdict,
@@ -1591,22 +1572,23 @@ export default function HeroSearchInspector({
                       </div>
                     </div>
 
-                    <div className="col-lg-5">
-                      <Card tone="elevated" className="p-3">
+                    <div className="min-w-0 lg:col-span-5">
+                      <Card tone="elevated" className="p-[16px]">
                         {inspectResult.merchantProfile &&
                           (() => {
                             const trustBadge = resolveHeroMerchantTrustBadge(
                               inspectResult.merchantProfile
                             );
                             return (
-                              <div className="d-flex justify-content-between align-items-center border-bottom mb-2 flex-wrap gap-2 pb-2">
-                                <div className="small">
-                                  <span className="text-muted">
+                              <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px] border-b-[1px] border-solid border-border-subtle pb-[8px]">
+                                <div className="text-[13px]">
+                                  <span className="text-fg-muted">
                                     {t('merchantLabel')}{' '}
                                   </span>
                                   <Link
                                     href={`/merchants/${inspectResult.merchantProfile.id}`}
-                                    className="fw-bold text-dark text-decoration-none"
+                                    data-slot="link"
+                                    className="inline-flex min-h-[24px] items-center font-bold text-fg-primary no-underline hover:text-ink-primary"
                                   >
                                     <ContentText
                                       text={inspectResult.merchantProfile.name}
@@ -1618,7 +1600,7 @@ export default function HeroSearchInspector({
                                     <BsCheckCircleFill
                                       role="img"
                                       aria-label={t('officialMallBadge')}
-                                      className="text-success ms-1"
+                                      className="ml-[4px] inline text-ink-success"
                                     />
                                   )}
                                 </div>
@@ -1651,24 +1633,30 @@ export default function HeroSearchInspector({
                               );
                             if (!reviewAuth) return null;
                             return (
-                              <div className="d-flex justify-content-between align-items-center small mb-3 flex-wrap gap-2">
-                                <span className="text-muted">
+                              <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px] text-[13px]">
+                                <span className="text-fg-muted">
                                   {t('aiReviewAuthLabel')}
                                 </span>
-                                <span className={reviewAuth.className}>
+                                <span
+                                  className={
+                                    reviewAuth.hasAnalyzedReviews
+                                      ? 'font-bold text-ink-success'
+                                      : 'text-fg-muted'
+                                  }
+                                >
                                   {reviewAuth.text}
                                 </span>
                               </div>
                             );
                           })()}
 
-                        <div className="d-flex flex-wrap gap-2">
+                        <div className="flex flex-wrap gap-[8px]">
                           <Button
                             variant="primary"
                             size="sm"
                             wrap
                             asChild
-                            className="flex-grow-1"
+                            className="flex-1"
                           >
                             <Link
                               href={getMasterProductHref(
@@ -1705,10 +1693,10 @@ export default function HeroSearchInspector({
                     </div>
                   </div>
                 ) : inspectResult.merchantProfile ? (
-                  <div className="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3">
+                  <div className="flex flex-col items-start justify-between gap-[16px] md:flex-row md:items-center">
                     <div>
-                      <div className="d-flex align-items-center mb-1 flex-wrap gap-2">
-                        <Badge variant="brand" className="text-uppercase">
+                      <div className="mb-[4px] flex flex-wrap items-center gap-[8px]">
+                        <Badge variant="brand" className="uppercase">
                           {inspectResult.merchantProfile.platform}
                         </Badge>
                         {inspectResult.merchantProfile.is_official && (
@@ -1731,17 +1719,17 @@ export default function HeroSearchInspector({
                           );
                         })()}
                       </div>
-                      <h2 className="h5 fw-bold mb-1">
+                      <h2 className="mt-[0px]! mb-[4px]! flex items-center gap-[8px] text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
                         <BsShop
                           aria-hidden="true"
-                          className="text-primary me-2"
+                          className="shrink-0 text-ink-primary"
                         />
                         <ContentText
                           text={inspectResult.merchantProfile.name}
                           locale={locale}
                         />
                       </h2>
-                      <div className="text-muted small">
+                      <div className="text-[13px] text-fg-muted">
                         {/* No analysed reviews: no review risk number
                             (DOS/Rate#1258). */}
                         {/* No DOSafe score: no number either (DOS/Rate#1465). */}
@@ -1786,16 +1774,16 @@ export default function HeroSearchInspector({
                     </Button>
                   </div>
                 ) : (
-                  <div className="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3">
+                  <div className="flex flex-col items-start justify-between gap-[16px] md:flex-row md:items-center">
                     <div>
-                      <h5 className="fw-bold d-flex align-items-center mb-1 gap-2">
+                      <h5 className="mt-[0px]! mb-[4px]! flex items-center gap-[8px] text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
                         <BsExclamationTriangleFill
                           aria-hidden="true"
-                          className="text-warning"
+                          className="shrink-0 text-ink-warning"
                         />
                         {t('unmatchedHeading')}
                       </h5>
-                      <p className="text-muted small mb-0">
+                      <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-muted!">
                         {t('unmatchedDesc')}
                       </p>
                     </div>

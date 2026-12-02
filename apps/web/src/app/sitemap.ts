@@ -111,7 +111,6 @@ const STATIC_PAGES: Array<{
     changeFrequency: 'daily',
     priority: 0.85,
   },
-  { path: '/watchlist', date: null, changeFrequency: 'daily', priority: 0.8 },
   { path: '/inspect', date: null, changeFrequency: 'daily', priority: 0.85 },
   { path: '/developers', date: null, changeFrequency: 'weekly', priority: 0.8 },
   { path: '/about-us', date: null, changeFrequency: 'monthly', priority: 0.7 },

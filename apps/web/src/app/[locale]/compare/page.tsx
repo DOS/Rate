@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
 import {
@@ -9,7 +10,12 @@ import {
 import { getCachedPopulatedCategorySlugs } from '@/server/rate';
 import { getItemSlugsFor } from '@/server/rate/item-directory';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
-import { defaultOpenGraph, fitTitle, fitDescription } from '@/lib/seo';
+import {
+  defaultOpenGraph,
+  fitTitle,
+  fitDescription,
+  pageOpenGraph,
+} from '@/lib/seo';
 import CompareWorkspace from '@/components/compare/CompareWorkspace';
 import PageShell from '../components/page-shell';
 import ClientMessages from '@/components/providers/ClientMessages';
@@ -72,6 +78,7 @@ export async function generateMetadata({
           ...defaultOpenGraph(lang),
           title: fullTitle,
           description,
+          url: canonicalUrl,
         },
       };
     }
@@ -83,6 +90,7 @@ export async function generateMetadata({
     alternates: {
       canonical: canonicalUrl,
     },
+    openGraph: pageOpenGraph(lang, canonicalUrl),
   };
 }
 
@@ -129,6 +137,16 @@ export default async function ComparePhonesPage({
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
       >
+        {!hasExplicitSlugs && (
+          <StaticPageJsonLd
+            locale={locale}
+            type="WebPage"
+            path="/compare"
+            namespace="compare"
+            titleKey="compareMetaDefaultTitle"
+            descriptionKey="compareMetaDefaultDesc"
+          />
+        )}
         <div
           className="min-vh-100 py-md-5 py-4"
           style={{ backgroundColor: 'var(--rate-bg-canvas)' }}

@@ -788,7 +788,8 @@ test('DOS/Rate#1911: ignores slash-joined spec tokens, preserves slash SKUs, and
       categorySlug: 'tvs' as const,
       title: 'Smart Tivi Samsung 55 inch UA55DU7700/XXV',
       brand: 'Samsung',
-      model: 'UA55DU7700-XXV',
+      // The Vietnam region code is not part of the model (DOS/Rate#2277).
+      model: 'UA55DU7700',
     },
     {
       categorySlug: 'air-conditioners' as const,

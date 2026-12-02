@@ -135,12 +135,15 @@ import {
 } from '@/components/ui/card';
 import { NavTabLink, NavTabs } from '@/components/ui/tabs';
 import {
+  MAX_TITLE_LENGTH,
   absoluteUrl,
   buildOgTruthCardImage,
+  productJsonLdImagesOrCard,
   defaultOpenGraph,
   defaultTwitterCard,
   fitTitle,
   fitDescription,
+  shortenName,
 } from '@/lib/seo';
 import JReviewsSection from '@/components/reviews/JReviewsSection';
 import PhoneCollapsible from '@/components/product/PhoneCollapsible';
@@ -204,7 +207,10 @@ import {
   applyItemRelationsToStructuredDataNode,
   buildItemRelationStructuredDataLinks,
   buildOrganizationStructuredData,
+  buildPlaceDescription,
   buildPlaceStructuredData,
+  buildPlaceTitleCandidates,
+  PLACE_TITLE_MAX_LENGTH,
   extractPlaceDisplayFacts,
   formatPlaceBrandLabel,
   formatPlaceReferencePriceRange,
@@ -300,8 +306,11 @@ function resolveEntityMetaDescription(
     readonly name: string;
     readonly brand: string;
     readonly merchantCount: number;
+    /** A place's own description, which never reads as a store listing. */
+    readonly placeDescription?: string | null;
   }
 ): string {
+  if (options.placeDescription) return options.placeDescription;
   if (options.isOrganization) {
     return t('metaDescOrganization', { name: options.name });
   }
@@ -413,29 +422,62 @@ export async function generateCategoryProductMetadata(
     alt: name,
   });
 
+  // A place says what it is and where, not a price (DOS/Rate#2249, #2253).
+  const metaIsPlace = product.entity_type === 'place';
+  const metaStoredRating = resolveStoredRatingScore(product);
+  const placeDescription = metaIsPlace
+    ? buildPlaceDescription({
+        name,
+        categorySlug: metaCategorySlug,
+        districtCode: metaPlaceDetail?.district_code,
+        provinceCode: metaPlaceDetail?.province_code,
+        ratingStars: metaStoredRating,
+        ratingCount: product.authentic_review_count,
+        locale,
+      })
+    : null;
+  const placeTitle = metaIsPlace
+    ? fitTitle(
+        buildPlaceTitleCandidates({
+          name,
+          categorySlug: metaCategorySlug,
+          districtCode: metaPlaceDetail?.district_code,
+          provinceCode: metaPlaceDetail?.province_code,
+          locale,
+        }),
+        PLACE_TITLE_MAX_LENGTH,
+        locale
+      )
+    : null;
+
   return {
     // The product name first; the site name, then the price give way to fit
     // a search result (DOS/Rate#782). No "from 0 ₫" without a price.
-    title: fitTitle(
-      [
-        ...(hasPrice
-          ? [
-              t(metaHasUnitSuffix ? 'metaTitleCurrency' : 'metaTitle', {
-                name,
-                minPrice,
-              }),
-              t(
-                metaHasUnitSuffix ? 'metaTitleShortCurrency' : 'metaTitleShort',
-                { name, minPrice }
-              ),
-            ]
-          : []),
-        `${name} | Rate.vn`,
-        name,
-      ],
-      undefined,
-      locale
-    ),
+    title:
+      placeTitle ??
+      fitTitle(
+        [
+          ...(hasPrice
+            ? [
+                t(metaHasUnitSuffix ? 'metaTitleCurrency' : 'metaTitle', {
+                  name,
+                  minPrice,
+                }),
+                t(
+                  metaHasUnitSuffix
+                    ? 'metaTitleShortCurrency'
+                    : 'metaTitleShort',
+                  { name, minPrice }
+                ),
+              ]
+            : []),
+          `${name} | Rate.vn`,
+          // A long name keeps its size and storage when it is cut (DOS/Rate#2252).
+          shortenName(name, MAX_TITLE_LENGTH, locale),
+        ],
+        undefined,
+        locale
+      ),
     description: fitDescription(
       resolveEntityMetaDescription(t, {
         isOrganization: metaIsOrganization,
@@ -443,6 +485,7 @@ export async function generateCategoryProductMetadata(
         name,
         brand: product.brand,
         merchantCount: marketStats.sellerCount,
+        placeDescription,
       }),
       locale
     ),
@@ -451,14 +494,16 @@ export async function generateCategoryProductMetadata(
     },
     openGraph: {
       ...defaultOpenGraph(lang),
-      title: t('ogTitle', { name }),
-      description: metaIsOrganization
-        ? t('ogDescOrganization')
-        : hasPrice
-          ? t(metaHasUnitSuffix ? 'ogDescCurrency' : 'ogDesc', {
-              minPrice,
-            })
-          : t('ogDescNoStock'),
+      title: placeTitle ?? t('ogTitle', { name }),
+      description: placeDescription
+        ? fitDescription(placeDescription, locale)
+        : metaIsOrganization
+          ? t('ogDescOrganization')
+          : hasPrice
+            ? t(metaHasUnitSuffix ? 'ogDescCurrency' : 'ogDesc', {
+                minPrice,
+              })
+            : t('ogDescNoStock'),
       url: canonicalUrl,
       images: [ogImage],
     },
@@ -951,6 +996,17 @@ export async function ProductDetailView({
     name: formattedProductName,
     brand: product.brand,
     merchantCount: sellerCount,
+    placeDescription: isPlace
+      ? buildPlaceDescription({
+          name: formattedProductName,
+          categorySlug,
+          districtCode: placeDetail?.district_code,
+          provinceCode: placeDetail?.province_code,
+          ratingStars: displayUserRating,
+          ratingCount: authenticCount,
+          locale,
+        })
+      : null,
   });
   const aggregateRating =
     displayUserRating > 0 && authenticCount > 0
@@ -969,7 +1025,18 @@ export async function ProductDetailView({
     usableImageUrls(rawImages).map((src) =>
       deviceImageJsonLd(src, absoluteUrl(src))
     );
-  const jsonLdProductImages = toProductJsonLdImages(product.images);
+  const storedJsonLdImages = toProductJsonLdImages(product.images);
+  // A product with no usable photo still names an image, the share card the
+  // page already serves, so Product rich results are not dropped (DOS/Rate#2251).
+  const jsonLdProductImages = productJsonLdImagesOrCard(
+    storedJsonLdImages,
+    buildOgTruthCardImage({
+      type: 'product',
+      slug: itemRoute?.kind === 'render' ? itemRoute.itemSlug : product.slug,
+      locale: normalizeRateLocale(locale),
+      alt: formattedProductName,
+    }).url
+  );
   const itemGroupNode =
     itemPage && isItemGroup
       ? applyItemRelationsToStructuredDataNode(
@@ -1124,7 +1191,6 @@ export async function ProductDetailView({
                   '@type': 'Brand',
                   name: product.brand,
                 },
-                sku: product.model_key,
                 url: canonicalUrl,
                 description: productDescription,
                 ...(jsonLdProductImages.length > 0

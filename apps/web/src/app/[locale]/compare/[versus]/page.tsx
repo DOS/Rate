@@ -23,6 +23,7 @@ import {
   buildOgTruthCardImage,
   defaultOpenGraph,
   defaultTwitterCard,
+  fitNamesTitle,
   fitTitle,
   fitDescription,
 } from '@/lib/seo';
@@ -130,7 +131,9 @@ export async function generateMetadata({
     [
       fullTitle,
       t('versusMetaTitleShort', { nameA, nameB }),
-      `${nameA} vs ${nameB}`,
+      // Each name is cut to its own share, so neither side disappears
+      // (DOS/Rate#2252).
+      fitNamesTitle([nameA, nameB], undefined, lang),
     ],
     undefined,
     lang

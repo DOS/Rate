@@ -119,7 +119,7 @@ import {
 import ContentText from '@/components/elementary/ContentText';
 import { contentLang } from '@/lib/content-lang';
 import ClientMessages from '@/components/providers/ClientMessages';
-import { siteJsonLd } from '@/lib/seo';
+import { pageOpenGraph, siteJsonLd } from '@/lib/seo';
 import {
   getMasterProductCategorySlug,
   productImageUrl,
@@ -160,6 +160,7 @@ export async function generateMetadata({
     alternates: {
       canonical: 'https://rate.vn',
     },
+    openGraph: pageOpenGraph(locale, 'https://rate.vn'),
   };
 }
 

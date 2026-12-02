@@ -1,4 +1,6 @@
 import type { Metadata } from 'next';
+import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
+import { pageOpenGraph } from '@/lib/seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
 import PageShell from '../components/page-shell';
@@ -42,6 +44,7 @@ export async function generateMetadata({
     title: t('contactSeoTitle'),
     description: t('contactSeoDesc'),
     alternates,
+    openGraph: pageOpenGraph(locale, alternates.canonical),
   };
 }
 
@@ -136,6 +139,14 @@ export default async function ContactUsPage({
   return (
     <ClientMessages scope="contact">
       <PageShell locale={locale}>
+        <StaticPageJsonLd
+          locale={locale}
+          type="ContactPage"
+          path="/contact-us"
+          namespace="staticPages"
+          titleKey="contactSeoTitle"
+          descriptionKey="contactSeoDesc"
+        />
         <section className="hero-banner rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-border-subtle py-[48px]! text-fg-primary sm:py-[60px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="mx-auto mb-[24px] max-w-[900px] text-center">
