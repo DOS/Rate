@@ -3673,6 +3673,17 @@ const WAVE_E1_FEATURE_TOKEN_RE =
  * Returns true when a Wave E1 title token is a spec, slash-joined spec (such as
  * 9000Btu/1Hp, 220V/50Hz, 300m3/h), or tech feature tag rather than a model SKU.
  */
+/**
+ * Samsung Vietnam sells one TV under a model code (`UA65M77H`) and a retail SKU that adds
+ * the Vietnam region code `AKXXV` (`UA65M77HAKXXV`). Chains title the same set either way, so
+ * the key drops the region code and both spellings reach one master (DOS/Rate#2190). The
+ * code is dropped only when at least six characters stay, so a short token is never emptied.
+ */
+export function stripSamsungTvRegionSuffix(sku: string): string {
+  const stripped = sku.replace(/(?:AK|K)XXV$/i, '');
+  return stripped.length >= 6 ? stripped : sku;
+}
+
 function isIgnoredWaveE1SkuToken(tok: string): boolean {
   if (!tok.includes('/')) {
     return WAVE_E1_SPEC_ATOM_RE.test(tok) || WAVE_E1_FEATURE_TOKEN_RE.test(tok);
@@ -5215,6 +5226,9 @@ export class ProductNormalizer {
           extractedSku = cleanTok.replace(/\//g, '-');
           break;
         }
+      }
+      if (extractedSku && categorySlug === 'tvs' && brand === 'Samsung') {
+        extractedSku = stripSamsungTvRegionSuffix(extractedSku);
       }
       if (extractedSku) {
         model = extractedSku;
