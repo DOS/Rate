@@ -1485,8 +1485,8 @@ for (const locale of LOCALES) {
   );
   assert.ok(
     soldOutZeroReviewHtml.includes(inspectMsgs.reviewRiskNoData!) &&
-      soldOutZeroReviewHtml.includes('text-warning-emphasis') &&
-      soldOutZeroReviewHtml.includes('bg-warning') &&
+      soldOutZeroReviewHtml.includes('text-ink-warning') &&
+      soldOutZeroReviewHtml.includes('bg-ink-warning') &&
       soldOutZeroReviewHtml.includes('42/100'),
     `${locale}: inspect view must show reviewRiskNoData and warning tone for review_risk_score 42`
   );
@@ -1526,15 +1526,18 @@ for (const locale of LOCALES) {
   });
   assert.ok(
     pricedAnalyzedHtml.includes(formatPercent(87.5, locale)) &&
-      pricedAnalyzedHtml.includes('bg-warning-subtle text-warning-emphasis') &&
+      pricedAnalyzedHtml.includes('bg-status-warn-bg') &&
+      pricedAnalyzedHtml.includes('text-status-warn-fg') &&
       !pricedAnalyzedHtml.includes('bg-warning bg-opacity-10') &&
       pricedAnalyzedHtml.includes(watchlistMsgs.btnWatch!),
     `${locale}: analyzed priced inspect view renders percentages, accessible warning contrast, and PriceWatchButton`
   );
 }
 assert.ok(
-  !deepInspectWorkspace.includes('bg-warning bg-opacity-10'),
-  'DeepInspectWorkspace.tsx must use bg-warning-subtle text-warning-emphasis for dark-theme WCAG AA contrast'
+  !deepInspectWorkspace.includes('bg-warning bg-opacity-10') &&
+    deepInspectWorkspace.includes('bg-status-warn-bg') &&
+    deepInspectWorkspace.includes('text-status-warn-fg'),
+  'DeepInspectWorkspace.tsx must use bg-status-warn-bg and text-status-warn-fg for dark-theme WCAG AA contrast'
 );
 
 for (const locale of LOCALES) {
