@@ -44,8 +44,10 @@
  * the run. A master still stale was held by another transaction when its
  * refresh ran (P2 skips a locked master); service_role refreshes it with
  * rate.refresh_master_rating_extras. The CLI exits with code 2 when any is
- * left. Masters are scoped by cluster_id: Items (M1+M2) are not in
- * production; this check needs their scope once they are.
+ * left. The scope is the one of rate.master_rating_extras (#2118): a master
+ * with an Item (item_id) is rated on the Item, that is the crawled listings
+ * of every variant (products.item_id) plus the Item's own community reviews
+ * (product_id NULL, item_id set); a master without one on its cluster_id.
  */
 import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
@@ -89,7 +91,9 @@ type FlagRow = {
 
 export interface ValueReviewRow {
   id: string;
-  product_id: string;
+  /** NULL for an item-direct community review (it has item_id instead). */
+  product_id: string | null;
+  item_id?: string | null;
   origin: string | null;
   reviewer_type: string | null;
   helpfulness_weight: number | string | null;
@@ -121,6 +125,8 @@ export interface ValueListingRow {
   id: string;
   cluster_id: string | null;
   origin: string | null;
+  /** The Item of the listing (products.item_id), NULL before M1+M2 or when unmatched. */
+  item_id?: string | null;
 }
 
 export interface StoredValueRow {
@@ -134,6 +140,13 @@ export interface MasterRatingRow {
   rating_score: number | string | null;
   rating_weight_sum: number | string | null;
   criteria_scores: unknown;
+  /** The master's Item (master_products.item_id), NULL when it has none. */
+  item_id?: string | null;
+}
+
+/** A master as the category lookup and the V5 scope read it. */
+interface MasterScopeRow extends PointMasterRow {
+  item_id?: string | null;
 }
 
 /** One row of rate.store_review_values. */
@@ -147,7 +160,7 @@ export interface ReviewValueWrite {
 const REVIEW_COLUMNS =
   'id, product_id, origin, reviewer_type, helpfulness_weight, rating_star, rating_exact, ' +
   'comment, verdict, criteria_ratings, criteria_version, images, is_verified_buyer, upvotes, downvotes, ' +
-  'value_tier, edited_at, review_flags(include_in_rating, verdict, flag_category)';
+  'value_tier, edited_at, item_id, review_flags(include_in_rating, verdict, flag_category)';
 
 /** Reviews the job scores: crawled or community, never seed or test data. */
 const SCORED_REVIEW_ORIGINS = ['crawl', 'community'];
@@ -184,7 +197,7 @@ export function reviewValueInput(
   });
   const weight = reviewPointWeight({
     id: review.id,
-    product_id: review.product_id,
+    product_id: review.product_id ?? '',
     origin: review.origin,
     reviewer_type: review.reviewer_type,
     helpfulness_weight: review.helpfulness_weight,
@@ -252,7 +265,7 @@ export function buildReviewValues(input: {
         reviewValueInput(
           review,
           linesByReview.get(review.id) ?? [],
-          slugOf.get(review.product_id) ?? null
+          (review.product_id ? slugOf.get(review.product_id) : null) ?? null
         )
       )
     );
@@ -363,26 +376,94 @@ export interface MasterRatingExpected {
 const CRITERION_KEY = /^[a-z_]{2,32}$/;
 const DISALLOWED_CRITERION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+type Eligible = { w: bigint; star: number; criteria: unknown };
+
+/** The rating, weight sum and criteria of one scope's eligible reviews. */
+function ratingOf(eligible: readonly Eligible[]): MasterRatingExpected {
+  const rated = eligible.filter(e => Number.isFinite(e.star) && e.star >= 1 && e.star <= 5);
+  const sumW = rated.reduce((s, e) => s + e.w, 0n);
+  const sumWS = rated.reduce((s, e) => s + e.w * toUnits(e.star, V_UNIT), 0n);
+  const perKey = new Map<string, { writers: number; w: bigint; shown: bigint; ws: bigint }>();
+  for (const e of eligible) {
+    if (!e.criteria || typeof e.criteria !== 'object' || Array.isArray(e.criteria)) continue;
+    for (const [key, value] of Object.entries(e.criteria as Record<string, unknown>)) {
+      if (
+        !CRITERION_KEY.test(key) ||
+        DISALLOWED_CRITERION_KEYS.has(key) ||
+        typeof value !== 'number' ||
+        !Number.isFinite(value) ||
+        value < 1 ||
+        value > 5
+      ) {
+        continue;
+      }
+      const acc = perKey.get(key) ?? { writers: 0, w: 0n, shown: 0n, ws: 0n };
+      acc.writers += 1;
+      acc.w += e.w;
+      acc.shown += e.w < W_UNIT ? e.w : W_UNIT;
+      acc.ws += e.w * toUnits(value, V_UNIT);
+      perKey.set(key, acc);
+    }
+  }
+  const criteria: MasterRatingExpected['criteria_scores'] = {};
+  for (const [key, acc] of perKey) {
+    if (acc.writers < 3 || 2n * acc.shown < 3n * W_UNIT) continue;
+    criteria[key] = {
+      score: bayes(acc.w, acc.ws),
+      weight_sum: weightSum(acc.w),
+      writers: acc.writers,
+    };
+  }
+  return {
+    rating_score: sumW > 0n ? bayes(sumW, sumWS) : null,
+    rating_weight_sum: weightSum(sumW),
+    criteria_scores: criteria,
+  };
+}
+
 /**
- * P2's rating with P6's weight, per master (cluster_id scope): user reviews
- * of crawled listings, crawl or community, with a flag that does not exclude
+ * P2's rating with P6's weight, per master, in the scope of
+ * rate.master_rating_extras: user reviews with a flag that does not exclude
  * them and a weight above 0, each weighing LEAST(3, weight x factor).
+ *   - a master with an Item (`masterItems`) counts the reviews of every crawled
+ *     listing of that Item (products.item_id, whatever the variant) and the
+ *     Item's own community reviews (product_id NULL, item_id set), so sibling
+ *     variants share one rating;
+ *   - any other master counts the reviews of the crawled listings of its
+ *     cluster_id, crawl or community.
+ * `masterItems` maps a master id to its item_id; omitted, every master is
+ * rated on its cluster. A master with no eligible review is absent from the
+ * result (it expects no rating).
  */
 export function expectedMasterRatings(input: {
   reviews: readonly ValueReviewRow[];
   listings: readonly ValueListingRow[];
   values: ReadonlyMap<string, { weightCompleteness: unknown }>;
+  masterItems?: ReadonlyMap<string, string | null>;
 }): Map<string, MasterRatingExpected> {
-  const masterByListing = new Map(
-    input.listings
-      .filter(l => l.origin === 'crawl' && typeof l.cluster_id === 'string' && l.cluster_id)
-      .map(l => [l.id, l.cluster_id as string])
+  const listingById = new Map(
+    input.listings.filter(l => l.origin === 'crawl').map(l => [l.id, l] as const)
   );
-  type Eligible = { w: bigint; star: number; criteria: unknown };
-  const byMaster = new Map<string, Eligible[]>();
+  const byScope = new Map<string, Eligible[]>();
   for (const review of input.reviews) {
-    const masterId = masterByListing.get(review.product_id);
-    if (!masterId) continue;
+    const scopes: string[] = [];
+    if (review.product_id) {
+      const listing = listingById.get(review.product_id);
+      if (!listing) continue;
+      if (typeof listing.cluster_id === 'string' && listing.cluster_id) {
+        scopes.push(`master:${listing.cluster_id}`);
+      }
+      if (typeof listing.item_id === 'string' && listing.item_id) {
+        scopes.push(`item:${listing.item_id}`);
+      }
+    } else if (
+      review.origin === 'community' &&
+      typeof review.item_id === 'string' &&
+      review.item_id
+    ) {
+      scopes.push(`item:${review.item_id}`);
+    }
+    if (scopes.length === 0) continue;
     const flag = flagOf(review);
     const weight = Number(review.helpfulness_weight ?? 0);
     if (
@@ -396,58 +477,36 @@ export function expectedMasterRatings(input: {
       continue;
     }
     const exact = review.rating_exact == null ? null : Number(review.rating_exact);
-    const list = byMaster.get(masterId) ?? [];
     const factor = completenessWeightFactor(input.values.get(review.id)?.weightCompleteness);
     const w = toUnits(Math.min(weight, 3), 100n) * toUnits(factor, V_UNIT);
-    list.push({
+    const eligible: Eligible = {
       // LEAST(3, helpfulness_weight x factor), as reviewRatingWeight, in millionths.
       w: w < 3n * W_UNIT ? w : 3n * W_UNIT,
       star: exact ?? Number(review.rating_star),
       criteria: review.criteria_ratings,
-    });
-    byMaster.set(masterId, list);
+    };
+    for (const scope of scopes) {
+      const list = byScope.get(scope) ?? [];
+      list.push(eligible);
+      byScope.set(scope, list);
+    }
   }
   const out = new Map<string, MasterRatingExpected>();
-  for (const [masterId, eligible] of byMaster) {
-    const rated = eligible.filter(e => Number.isFinite(e.star) && e.star >= 1 && e.star <= 5);
-    const sumW = rated.reduce((s, e) => s + e.w, 0n);
-    const sumWS = rated.reduce((s, e) => s + e.w * toUnits(e.star, V_UNIT), 0n);
-    const perKey = new Map<string, { writers: number; w: bigint; shown: bigint; ws: bigint }>();
-    for (const e of eligible) {
-      if (!e.criteria || typeof e.criteria !== 'object' || Array.isArray(e.criteria)) continue;
-      for (const [key, value] of Object.entries(e.criteria as Record<string, unknown>)) {
-        if (
-          !CRITERION_KEY.test(key) ||
-          DISALLOWED_CRITERION_KEYS.has(key) ||
-          typeof value !== 'number' ||
-          !Number.isFinite(value) ||
-          value < 1 ||
-          value > 5
-        ) {
-          continue;
-        }
-        const acc = perKey.get(key) ?? { writers: 0, w: 0n, shown: 0n, ws: 0n };
-        acc.writers += 1;
-        acc.w += e.w;
-        acc.shown += e.w < W_UNIT ? e.w : W_UNIT;
-        acc.ws += e.w * toUnits(value, V_UNIT);
-        perKey.set(key, acc);
-      }
-    }
-    const criteria: MasterRatingExpected['criteria_scores'] = {};
-    for (const [key, acc] of perKey) {
-      if (acc.writers < 3 || 2n * acc.shown < 3n * W_UNIT) continue;
-      criteria[key] = {
-        score: bayes(acc.w, acc.ws),
-        weight_sum: weightSum(acc.w),
-        writers: acc.writers,
-      };
-    }
-    out.set(masterId, {
-      rating_score: sumW > 0n ? bayes(sumW, sumWS) : null,
-      rating_weight_sum: weightSum(sumW),
-      criteria_scores: criteria,
-    });
+  const itemOf = (masterId: string): string | null => input.masterItems?.get(masterId) ?? null;
+  // A master with an Item is rated on the Item, one without on its cluster.
+  for (const [scope, eligible] of byScope) {
+    if (!scope.startsWith('master:')) continue;
+    const masterId = scope.slice('master:'.length);
+    if (itemOf(masterId) === null) out.set(masterId, ratingOf(eligible));
+  }
+  const byItem = new Map<string, MasterRatingExpected>();
+  for (const masterId of input.masterItems?.keys() ?? []) {
+    const itemId = itemOf(masterId);
+    const eligible = itemId === null ? undefined : byScope.get(`item:${itemId}`);
+    if (itemId === null || !eligible) continue;
+    const rating = byItem.get(itemId) ?? ratingOf(eligible);
+    byItem.set(itemId, rating);
+    out.set(masterId, rating);
   }
   return out;
 }
@@ -583,7 +642,18 @@ export async function storeBatch(
   }
 }
 
-/** The rows a master's rating reads, read again on their own. */
+const LISTING_COLUMNS = 'id, cluster_id, origin, item_id';
+const MASTER_RATING_COLUMNS = 'id, rating_score, rating_weight_sum, criteria_scores, item_id';
+
+const uniqueById = <T extends { id: string }>(rows: readonly T[]): T[] => [
+  ...new Map(rows.map(row => [row.id, row] as const)).values(),
+];
+
+/**
+ * The rows a master's rating reads, read again on their own: the master's
+ * cluster listings, and for a master with an Item every listing of that Item
+ * and the Item's own community reviews (the scope of rate.master_rating_extras).
+ */
 async function loadMasterRating(
   supabase: RateSupabaseClient,
   masterIds: readonly string[]
@@ -591,20 +661,38 @@ async function loadMasterRating(
   rows: MasterRatingRow[];
   expected: Map<string, MasterRatingExpected>;
 }> {
-  const listings = await selectIn<ValueListingRow>(
+  const rows = await selectIn<MasterRatingRow>(
     supabase,
-    'products',
-    'id, cluster_id, origin',
-    'cluster_id',
+    'master_products',
+    MASTER_RATING_COLUMNS,
+    'id',
     masterIds
   );
-  const reviews = await selectIn<ValueReviewRow>(
-    supabase,
-    'reviews',
-    REVIEW_COLUMNS,
-    'product_id',
-    listings.map(l => l.id)
-  );
+  const masterItems = new Map(rows.map(row => [row.id, row.item_id ?? null]));
+  const itemIds = [...new Set([...masterItems.values()].filter((id): id is string => !!id))];
+  const listings = uniqueById([
+    ...(await selectIn<ValueListingRow>(
+      supabase,
+      'products',
+      LISTING_COLUMNS,
+      'cluster_id',
+      masterIds
+    )),
+    ...(await selectIn<ValueListingRow>(supabase, 'products', LISTING_COLUMNS, 'item_id', itemIds)),
+  ]);
+  const reviews = uniqueById([
+    ...(await selectIn<ValueReviewRow>(
+      supabase,
+      'reviews',
+      REVIEW_COLUMNS,
+      'product_id',
+      listings.map(l => l.id)
+    )),
+    // The Item's own reviews: no listing, only item_id.
+    ...(
+      await selectIn<ValueReviewRow>(supabase, 'reviews', REVIEW_COLUMNS, 'item_id', itemIds)
+    ).filter(r => !r.product_id),
+  ]);
   const stored = await selectIn<StoredValueRow>(
     supabase,
     'review_values',
@@ -622,14 +710,7 @@ async function loadMasterRating(
       },
     ])
   );
-  const rows = await selectIn<MasterRatingRow>(
-    supabase,
-    'master_products',
-    'id, rating_score, rating_weight_sum, criteria_scores',
-    'id',
-    masterIds
-  );
-  return { rows, expected: expectedMasterRatings({ reviews, listings, values }) };
+  return { rows, expected: expectedMasterRatings({ reviews, listings, values, masterItems }) };
 }
 
 export interface ReviewValuesResult {
@@ -660,13 +741,9 @@ export async function runReviewValuesJob(
   const scopedListings =
     only === null
       ? null
-      : await selectIn<ValueListingRow>(
-          supabase,
-          'products',
-          'id, cluster_id, origin',
-          'cluster_id',
-          [only]
-        );
+      : await selectIn<ValueListingRow>(supabase, 'products', LISTING_COLUMNS, 'cluster_id', [
+          only,
+        ]);
   const reviews =
     scopedListings === null
       ? await fetchByKey<ValueReviewRow>(supabase, 'reviews', REVIEW_COLUMNS, 'id', query =>
@@ -710,17 +787,17 @@ export async function runReviewValuesJob(
     (await selectIn<ValueListingRow>(
       supabase,
       'products',
-      'id, cluster_id, origin',
+      LISTING_COLUMNS,
       'id',
-      reviews.map(r => r.product_id)
+      reviews.map(r => r.product_id).filter((id): id is string => !!id)
     ));
   const masterIds = [
     ...new Set(listings.map(l => l.cluster_id).filter((id): id is string => !!id)),
   ];
-  const masters = await selectIn<PointMasterRow>(
+  const masters = await selectIn<MasterScopeRow>(
     supabase,
     'master_products',
-    'id, category_id',
+    'id, category_id, item_id',
     'id',
     masterIds
   );
@@ -732,7 +809,9 @@ export async function runReviewValuesJob(
     values,
     stored,
     new Map(reviews.map(r => [r.id, r.value_tier])),
-    new Map(reviews.map(r => [r.id, masterOfListing.get(r.product_id) ?? null])),
+    new Map(
+      reviews.map(r => [r.id, (r.product_id ? masterOfListing.get(r.product_id) : null) ?? null])
+    ),
     new Map(reviews.map(r => [r.id, normalizeEditedAt(r.edited_at)]))
   );
   const batches = batchValues(changed);
@@ -763,16 +842,47 @@ export async function runReviewValuesJob(
     });
   }
   if (apply) for (const row of changed) effective.set(row.id, row.breakdown);
-  const expected = expectedMasterRatings({ reviews, listings, values: effective });
-  const ratedMasters = [...new Set([...expected.keys(), ...masterIds])];
+  // A master with an Item is rated on the Item (#2118): the masters of the Items
+  // these reviews touch are checked too, siblings without a review of their own.
+  const itemIds = [
+    ...new Set(
+      [
+        ...masters.map(m => m.item_id),
+        ...reviews.filter(r => !r.product_id).map(r => r.item_id),
+      ].filter((id): id is string => !!id)
+    ),
+  ];
+  const itemMasters =
+    only === null
+      ? await selectIn<MasterScopeRow>(
+          supabase,
+          'master_products',
+          'id, item_id',
+          'item_id',
+          itemIds
+        )
+      : [];
+  const masterItems = new Map(
+    [...masters, ...itemMasters].map(m => [m.id, m.item_id ?? null] as const)
+  );
+  const expected = expectedMasterRatings({ reviews, listings, values: effective, masterItems });
+  const ratedMasters = [
+    ...new Set([...expected.keys(), ...masterIds, ...itemMasters.map(m => m.id)]),
+  ];
   const current = await selectIn<MasterRatingRow>(
     supabase,
     'master_products',
-    'id, rating_score, rating_weight_sum, criteria_scores',
+    MASTER_RATING_COLUMNS,
     'id',
     ratedMasters
   );
-  const suspects = current.filter(row => !masterRatingMatches(row, expected.get(row.id)));
+  // A one-master run reads that master's listings only, so an Item's other
+  // listings and reviews are missing: its masters are always read again whole.
+  const suspects = current.filter(
+    row =>
+      !masterRatingMatches(row, expected.get(row.id)) ||
+      (only !== null && !!masterItems.get(row.id))
+  );
   let staleMasters: string[] = [];
   if (suspects.length > 0) {
     const again = await loadMasterRating(
