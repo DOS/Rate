@@ -2769,6 +2769,7 @@ export default function LeaderboardExplorer({
             entry,
             locale
           );
+          const entryCurrency = rowPriceDisplay.currency;
           const rowRadarSignal = getRadarSignal(radarIndex, entry.product.slug);
 
           return (
@@ -2970,7 +2971,7 @@ export default function LeaderboardExplorer({
                           categoryPath: entry.categoryPath,
                           thumbnail: entry.thumbnail,
                           min_price: rowPriceDisplay.safePrice,
-                          currency: rowPriceDisplay.currency,
+                          currency: entryCurrency,
                         }}
                       />
                       <Button variant="primary" size="sm" wrap asChild>
