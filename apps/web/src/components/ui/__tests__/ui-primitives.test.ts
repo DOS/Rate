@@ -734,6 +734,8 @@ function main() {
     'dark:bg-canvas',
     'text-fg-primary!',
     'text-fg-secondary!',
+    'tracking-[0.04em]!',
+    'm-[0px]!',
     'min-h-[44px]',
     'min-w-[44px]',
     'focus-visible:outline-focus-ring',

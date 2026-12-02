@@ -27,7 +27,7 @@ export interface FooterSection {
 }
 
 const FOOTER_HEADING_CLASS =
-  'mt-[0px]! mb-[14px]! text-[13px]! leading-[1.4]! font-semibold! tracking-[0.04em] text-fg-primary! uppercase';
+  'mt-[0px]! mb-[14px]! text-[13px]! leading-[1.4]! font-semibold! tracking-[0.04em]! text-fg-primary! uppercase';
 
 const FOOTER_MENU_LINK_CLASS =
   'inline-flex min-h-[44px] items-center py-[4px] text-[14px] font-normal text-fg-secondary no-underline transition-colors hover:text-fg-primary focus-visible:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:min-h-0 lg:py-[2px]';
@@ -245,7 +245,7 @@ export default async function FooterDynamic({
                 {copy}
               </p>
               <div className="mt-[16px] w-full">
-                <ul className="m-[0px] flex list-none flex-wrap items-center gap-[10px] p-[0px]">
+                <ul className="m-[0px]! flex list-none flex-wrap items-center gap-[10px] p-[0px]">
                   {socialLinks && socialLinks.length > 0 ? (
                     socialLinks
                       .filter((s) => s?.href && s?.label)
@@ -313,7 +313,7 @@ export default async function FooterDynamic({
                 {section?.title ? (
                   <h2 className={FOOTER_HEADING_CLASS}>{section.title}</h2>
                 ) : null}
-                <ul className="footer-menu m-[0px] list-none p-[0px]">
+                <ul className="footer-menu m-[0px]! list-none p-[0px]">
                   {(section?.links || [])
                     .filter((l) => l?.href && l?.label)
                     .map((item, index) => (
