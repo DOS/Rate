@@ -115,7 +115,7 @@ export default function RangeSlider({
   };
 
   return (
-    <div className="searchBar-single-wrap mt-2">
+    <div className="mt-[8px]">
       <Slider
         range
         min={safeMin}
@@ -131,18 +131,19 @@ export default function RangeSlider({
           tSidebar('maxPriceAria'),
         ]}
       />
-      <div
-        className="d-flex justify-content-between align-items-center small fw-medium text-muted"
-        style={{ marginTop: 10 }}
-      >
+      <div className="mt-[10px] flex items-center justify-between text-[13px] font-medium text-fg-secondary">
         <span>
           {tSidebar('rangeFrom')}{' '}
-          <strong className="text-dark">{activeRange[0]}</strong>
+          <strong className="font-semibold! text-fg-primary! tabular-nums">
+            {activeRange[0]}
+          </strong>
           {unitSuffix ? ` ${unitSuffix}` : ''}
         </span>
         <span>
           {tSidebar('rangeTo')}{' '}
-          <strong className="text-dark">{activeRange[1]}</strong>
+          <strong className="font-semibold! text-fg-primary! tabular-nums">
+            {activeRange[1]}
+          </strong>
           {unitSuffix ? ` ${unitSuffix}` : ''}
         </span>
       </div>

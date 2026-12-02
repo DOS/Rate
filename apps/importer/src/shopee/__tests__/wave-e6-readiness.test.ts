@@ -5,6 +5,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  KeySpecsSchema,
+  ProductSpecificationsSchema,
   SUPPORTED_SERVICE_PLATFORMS,
   SupportedEcommercePlatformSchema,
   SupportedServicePlatformSchema,
@@ -405,8 +407,13 @@ describe('Wave E6 normalization, publish gates, and shipping review guards', () 
     assert.equal(monitor.ram_gb, null);
     assert.equal(monitor.has_5g, false);
     assert.equal(monitor.screen_size_inch, 27);
-    assert.equal(monitor.key_specs.screen, '27"');
-    assert.equal(monitor.specifications.display?.size_inch, 27);
+    assert.equal(monitor.key_specs.screen, '27" 2K IPS 120Hz');
+    assert.deepEqual(monitor.specifications.display, {
+      size_inch: 27,
+      type: 'IPS',
+      resolution: '2K',
+      refresh_rate_hz: 120,
+    });
     assert.equal(monitor.keyable, true);
 
     const camera = normalizer.normalize(
@@ -538,7 +545,7 @@ describe('Wave E6 normalization, publish gates, and shipping review guards', () 
     );
     assert.equal(fuji.category_slug, 'cameras');
     assert.equal(fuji.brand, 'Fujifilm');
-    assert.equal(fuji.model_key, 'fujifilm:x-t5-body:unknown');
+    assert.equal(fuji.model_key, 'fujifilm:x-t5:unknown');
   });
 
   it('supports Wave E6 categories in publish-masters --crawled mode', () => {
@@ -784,5 +791,211 @@ describe('Wave E6 normalization, publish gates, and shipping review guards', () 
       isAccessoryTitle(payload, 'cameras');
     }
     assert.ok(performance.now() - start < 50, 'linear ReDoS budget for #1982 patterns');
+  });
+
+  it('extracts monitor display specs (refresh rate, panel type, resolution, 27-inch, ownProductPart) and schema-validates', () => {
+    const cases: Array<{
+      title: string;
+      expectedModelKey?: string;
+      expectedDisplay: {
+        size_inch?: number;
+        type?: string;
+        resolution?: string;
+        refresh_rate_hz?: number;
+      };
+      expectedScreenKey: string;
+    }> = [
+      {
+        title: 'Màn hình Dell 27-inch U2724D 2K IPS 120Hz',
+        expectedModelKey: 'dell:u2724d:unknown',
+        expectedDisplay: { size_inch: 27, type: 'IPS', resolution: '2K', refresh_rate_hz: 120 },
+        expectedScreenKey: '27" 2K IPS 120Hz',
+      },
+      {
+        title: 'Màn hình gaming ASUS TUF Gaming VG27AQ3A 27-inch QHD IPS 180Hz',
+        expectedModelKey: 'asus:tuf-gaming-vg27aq3a:unknown',
+        expectedDisplay: { size_inch: 27, type: 'IPS', resolution: 'QHD', refresh_rate_hz: 180 },
+        expectedScreenKey: '27" QHD IPS 180Hz',
+      },
+      {
+        title: 'Màn hình cong Samsung Odyssey G5 32 inch VA 165Hz WQHD',
+        expectedDisplay: { size_inch: 32, type: 'VA', resolution: 'WQHD', refresh_rate_hz: 165 },
+        expectedScreenKey: '32" WQHD VA 165Hz',
+      },
+      {
+        title: 'BenQ ZOWIE XL2546K 24.5 inch TN FHD 240Hz',
+        expectedDisplay: {
+          size_inch: 24.5,
+          type: 'TN',
+          resolution: 'Full HD',
+          refresh_rate_hz: 240,
+        },
+        expectedScreenKey: '24.5" Full HD TN 240Hz',
+      },
+      {
+        title: 'Màn hình MSI MPG 321URX QD-OLED 32-inch UHD 240Hz',
+        expectedDisplay: {
+          size_inch: 32,
+          type: 'QD-OLED',
+          resolution: '4K',
+          refresh_rate_hz: 240,
+        },
+        expectedScreenKey: '32" 4K QD-OLED 240Hz',
+      },
+      {
+        title: 'Màn hình LG UltraGear 27GS95QE 27 inch WOLED QHD 240Hz',
+        expectedDisplay: {
+          size_inch: 27,
+          type: 'WOLED',
+          resolution: 'QHD',
+          refresh_rate_hz: 240,
+        },
+        expectedScreenKey: '27" QHD WOLED 240Hz',
+      },
+      {
+        title: 'ASUS ProArt PA32UCX 32 inch 4K Mini LED',
+        expectedDisplay: { size_inch: 32, type: 'Mini LED', resolution: '4K' },
+        expectedScreenKey: '32" 4K Mini LED',
+      },
+      {
+        title: 'Màn hình ASUS ROG Strix OLED XG27ACDNG 27 inch QHD 360Hz',
+        expectedDisplay: {
+          size_inch: 27,
+          type: 'OLED',
+          resolution: 'QHD',
+          refresh_rate_hz: 360,
+        },
+        expectedScreenKey: '27" QHD OLED 360Hz',
+      },
+      {
+        title: 'Màn hình LG 24MR400-B 24 inch Full HD IPS 144Hz',
+        expectedDisplay: {
+          size_inch: 24,
+          type: 'IPS',
+          resolution: 'Full HD',
+          refresh_rate_hz: 144,
+        },
+        expectedScreenKey: '24" Full HD IPS 144Hz',
+      },
+    ];
+
+    for (const c of cases) {
+      const normalized = normalizer.normalize(makeListing({ title: c.title, priceMin: 9_990_000 }));
+      assert.equal(normalized.category_slug, 'monitors', c.title);
+      if (c.expectedModelKey) {
+        assert.equal(normalized.model_key, c.expectedModelKey, c.title);
+      }
+      assert.equal(normalized.screen_size_inch, c.expectedDisplay.size_inch ?? null, c.title);
+      assert.deepEqual(normalized.specifications.display, c.expectedDisplay, c.title);
+      assert.equal(normalized.key_specs.screen, c.expectedScreenKey, c.title);
+      assert.equal(
+        ProductSpecificationsSchema.safeParse(normalized.specifications).success,
+        true,
+        c.title
+      );
+      assert.equal(KeySpecsSchema.safeParse(normalized.key_specs).success, true, c.title);
+    }
+
+    // Gift/promo clauses must not pollute monitor screen size or display specs
+    const monitorWithGiftScreen = normalizer.normalize(
+      makeListing({
+        title: 'Màn hình Dell UltraSharp U2724D tặng kèm màn phụ 15.6 inch OLED 60Hz',
+        priceMin: 9_490_000,
+      })
+    );
+    assert.equal(monitorWithGiftScreen.category_slug, 'monitors');
+    assert.equal(monitorWithGiftScreen.screen_size_inch, null);
+    assert.equal(monitorWithGiftScreen.specifications.display, undefined);
+    assert.equal(monitorWithGiftScreen.key_specs.screen, undefined);
+
+    const monitor27WithGift = normalizer.normalize(
+      makeListing({
+        title: 'Màn hình Dell UltraSharp U2724D 27-inch IPS 120Hz tặng túi 14 inch 60Hz',
+        priceMin: 9_490_000,
+      })
+    );
+    assert.equal(monitor27WithGift.screen_size_inch, 27);
+    assert.deepEqual(monitor27WithGift.specifications.display, {
+      size_inch: 27,
+      type: 'IPS',
+      refresh_rate_hz: 120,
+    });
+    assert.equal(monitor27WithGift.key_specs.screen, '27" IPS 120Hz');
+  });
+
+  it('normalizes camera Body vs + Lens Kit variants consistently without splitting identical bodies', () => {
+    const bodyVariants = [
+      'Máy ảnh Sony Alpha A6700',
+      'Máy ảnh Sony Alpha A6700 Body',
+      'Máy ảnh Sony Alpha A6700 Body Chính hãng',
+      'Máy ảnh Sony Alpha A6700 (Body Only) Chính hãng',
+      'Máy ảnh Sony Alpha A6700 + Pin dự phòng',
+      'Máy ảnh Sony Alpha A6700 tặng dây đeo Canon',
+    ];
+    for (const title of bodyVariants) {
+      const normalized = normalizer.normalize(makeListing({ title, priceMin: 34_990_000 }));
+      assert.equal(normalized.category_slug, 'cameras', title);
+      assert.equal(normalized.brand, 'Sony', title);
+      assert.equal(normalized.model, 'Alpha A6700', title);
+      assert.equal(normalized.model_key, 'sony:alpha-a6700:unknown', title);
+      assert.equal(normalized.variant_key, 'unknown', title);
+    }
+
+    const kit18135Variants = [
+      'Máy ảnh Sony Alpha A6700 + Lens Kit 18-135mm Chính hãng',
+      'Máy ảnh Sony Alpha A6700 Kit 18-135mm Chính hãng',
+      'Máy ảnh Sony Alpha A6700 Kit Lens 18-135mm',
+      'Máy ảnh Sony Alpha A6700 + Lens Kit 18-135mm tặng thẻ nhớ 64GB',
+    ];
+    for (const title of kit18135Variants) {
+      const normalized = normalizer.normalize(makeListing({ title, priceMin: 43_990_000 }));
+      assert.equal(normalized.category_slug, 'cameras', title);
+      assert.equal(normalized.brand, 'Sony', title);
+      assert.equal(normalized.model, 'Alpha A6700 Kit 18-135mm', title);
+      assert.equal(normalized.model_key, 'sony:alpha-a6700-kit-18-135mm:unknown', title);
+    }
+
+    const a7ivBody = normalizer.normalize(
+      makeListing({ title: 'Máy ảnh Sony A7 IV Body Chính hãng', priceMin: 52_990_000 })
+    );
+    const a7ivKitPlus = normalizer.normalize(
+      makeListing({ title: 'Máy ảnh Sony A7 IV + Lens 28-70mm Chính hãng', priceMin: 56_990_000 })
+    );
+    const a7ivKitPlain = normalizer.normalize(
+      makeListing({ title: 'Máy ảnh Sony A7 IV Kit 28-70mm', priceMin: 56_990_000 })
+    );
+    assert.equal(a7ivBody.model_key, 'sony:a7-iv:unknown');
+    assert.equal(a7ivKitPlus.model_key, 'sony:a7-iv-kit-28-70mm:unknown');
+    assert.equal(a7ivKitPlain.model_key, 'sony:a7-iv-kit-28-70mm:unknown');
+
+    const nikonBody = normalizer.normalize(
+      makeListing({ title: 'Nikon Z6 III Mirrorless Body', priceMin: 61_990_000 })
+    );
+    const nikonKit = normalizer.normalize(
+      makeListing({ title: 'Hàng chính hãng Nikon Z6 III Kit 24-70mm f/4', priceMin: 74_990_000 })
+    );
+    const nikonZ6Plus = normalizer.normalize(
+      makeListing({ title: 'Nikon Z6 + 24-70mm', priceMin: 39_990_000 })
+    );
+    assert.equal(nikonBody.model_key, 'nikon:z6-iii:unknown');
+    assert.equal(nikonKit.model_key, 'nikon:z6-iii-kit-24-70mm-f4:unknown');
+    assert.equal(nikonZ6Plus.model_key, 'nikon:z6-kit-24-70mm:unknown');
+
+    const fujiBare = normalizer.normalize(
+      makeListing({ title: 'Máy ảnh Fujifilm X-T5', priceMin: 41_990_000 })
+    );
+    const fujiBody = normalizer.normalize(
+      makeListing({ title: 'Máy ảnh Fuji X-T5 Body Chính hãng', priceMin: 41_990_000 })
+    );
+    assert.equal(fujiBare.model_key, 'fujifilm:x-t5:unknown');
+    assert.equal(fujiBody.model_key, 'fujifilm:x-t5:unknown');
+
+    const canonKit = normalizer.normalize(
+      makeListing({
+        title: 'Máy ảnh Mirrorless Canon EOS R50 Kit RF-S 18-45mm',
+        priceMin: 18_990_000,
+      })
+    );
+    assert.equal(canonKit.model_key, 'canon:eos-r50-kit-rf-s-18-45mm:unknown');
   });
 });
