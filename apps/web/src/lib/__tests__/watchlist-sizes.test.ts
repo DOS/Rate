@@ -18,6 +18,7 @@ import { pickClientMessages } from '../client-messages';
 import { EMPTY_RADAR_SIGNAL, type RadarSignal } from '../deal-radar';
 import { NBSP } from '../locale-format';
 import { isSizeRequiredAnswer, watchlistSizeChoices } from '../watchlist-sizes';
+import { formatProductDisplayTitle } from '../product-display-title';
 import {
   clearCompareTray,
   getCompareTray,
@@ -1026,8 +1027,12 @@ function main() {
         'watchlist'
       );
       const visibleEditBtn = fullMessages.watchlist.editTargetBtn;
-      const expectedEditAria = `${visibleEditBtn}: ${watchedLaptop.name}`;
-      const expectedInputAria = `${fullMessages.watchlist.targetInputLabel}: ${watchedLaptop.name}`;
+      const expectedLiveName = formatProductDisplayTitle(
+        laptopCatalogRow,
+        locale
+      );
+      const expectedEditAria = `${visibleEditBtn}: ${expectedLiveName}`;
+      const expectedInputAria = `${fullMessages.watchlist.targetInputLabel}: ${expectedLiveName}`;
 
       assert.equal(
         isAxeLabelContainedInName(visibleEditBtn, expectedEditAria),
@@ -1149,9 +1154,10 @@ function main() {
           )
         )
       );
+      const expectedFallbackEditAria = `${visibleEditBtn}: ${spacedItem.name}`;
       const spacedCtrlMatch = spacedOpenHtml.match(
         new RegExp(
-          `<button\\b[^>]*aria-expanded="true"[^>]*aria-controls="([^"]+)"[^>]*aria-label="${escapeRegExp(escapeHtmlAttr(expectedEditAria))}"[^>]*>`
+          `<button\\b[^>]*aria-expanded="true"[^>]*aria-controls="([^"]+)"[^>]*aria-label="${escapeRegExp(escapeHtmlAttr(expectedFallbackEditAria))}"[^>]*>`
         )
       );
       assert.ok(spacedCtrlMatch?.[1]);

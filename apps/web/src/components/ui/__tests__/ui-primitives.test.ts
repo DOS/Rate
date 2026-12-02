@@ -243,6 +243,8 @@ function main() {
     '@source "../../app/not-found.tsx";',
     '@source "../../app/[locale]/not-found.tsx";',
     '@source "../../app/[locale]/contact-us/page.tsx";',
+    '@source "../../app/[locale]/components/list-sidebar-one.tsx";',
+    '@source "../../app/[locale]/components/range-slider.tsx";',
   ]) {
     assert.ok(tailwindCss.includes(token), `tailwind.css must expose ${token}`);
   }
@@ -320,6 +322,7 @@ function main() {
     '../../../app/[locale]/compare/[versus]/page.tsx',
     '../../../app/[locale]/components/catalog-sort-dropdown.tsx',
     '../../../app/[locale]/components/list-sidebar-one.tsx',
+    '../../../app/[locale]/components/range-slider.tsx',
     '../../../app/[locale]/contact-us/page.tsx',
     '../../../app/[locale]/deals/page.tsx',
     '../../../app/[locale]/developers/page.tsx',
@@ -502,7 +505,123 @@ function main() {
       ['hardcoded hex color', /#[0-9a-f]{3,8}/i],
     ] as const) {
       const target =
-        label === 'hardcoded hex color' ? src.replace(/\/\/.*$/gm, '') : src;
+        label === 'hardcoded hex color'
+          ? src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+          : src;
+      assert.doesNotMatch(
+        target,
+        re,
+        `${fileLabel} must not contain legacy pattern: ${label}`
+      );
+    }
+  }
+
+  // 9. ListSidebarOne & RangeSlider (DOS/Rate#2159): Tailwind + shadcn/ui + CSS module migration, zero Bootstrap.
+  const listSidebarCss = readFileSync(
+    new URL(
+      '../../../app/[locale]/components/list-sidebar-one.module.css',
+      import.meta.url
+    ),
+    'utf8'
+  );
+  for (const expectedCssToken of [
+    '.drawer',
+    '.head',
+    '.body',
+    '.backdrop',
+    '.trigger',
+    '.h3',
+    '.seg',
+    '.chips',
+    '.chipLbl',
+  ]) {
+    assert.ok(
+      listSidebarCss.includes(expectedCssToken),
+      `list-sidebar-one.module.css must define ${expectedCssToken} for ListSidebarOne`
+    );
+  }
+
+  const listSidebarSrc = readFileSync(
+    new URL(
+      '../../../app/[locale]/components/list-sidebar-one.tsx',
+      import.meta.url
+    ),
+    'utf8'
+  );
+  for (const expectedToken of [
+    '<Input',
+    '<Button',
+    '<Badge',
+    'data-slot="link"',
+    'data-testid="filter-drawer-close"',
+    'data-testid="filter-drawer-trigger"',
+    'data-testid="sidebar-chain-sector-facets"',
+    'data-testid="sidebar-place-location-facets"',
+    'data-testid="sidebar-place-province-facets"',
+    'data-testid="sidebar-place-district-facets"',
+    'styles.drawer',
+    'styles.seg',
+    'styles.chips',
+  ]) {
+    assert.ok(
+      listSidebarSrc.includes(expectedToken),
+      `list-sidebar-one.tsx must include ${expectedToken}`
+    );
+  }
+
+  const rangeSliderSrc = readFileSync(
+    new URL(
+      '../../../app/[locale]/components/range-slider.tsx',
+      import.meta.url
+    ),
+    'utf8'
+  );
+  for (const expectedToken of [
+    'text-fg-secondary',
+    'text-fg-primary!',
+    'tabular-nums',
+  ]) {
+    assert.ok(
+      rangeSliderSrc.includes(expectedToken),
+      `range-slider.tsx must include ${expectedToken}`
+    );
+  }
+
+  for (const [fileLabel, src] of [
+    ['app/[locale]/components/list-sidebar-one.tsx', listSidebarSrc],
+    ['app/[locale]/components/range-slider.tsx', rangeSliderSrc],
+  ] as const) {
+    for (const [label, re] of [
+      ['btn / btn-*', /(?:^|[\s"'`])btn(?:-|\b)/],
+      [
+        'form-control / form-check* / form-group / form-border',
+        /\bform-(?:control|checks?|group|border)\b/,
+      ],
+      ['offcanvas* / largeshow', /\b(?:offcanvas(?:-[\w-]+)?|largeshow)\b/],
+      [
+        'rounded-1 / rounded-pill / rounded-full',
+        /\brounded-(?:1|pill|full)\b/,
+      ],
+      ['d-flex / d-grid / d-lg-none', /\bd-(?:flex|grid|lg-none)\b/],
+      [
+        'justify-content-* / align-items-*',
+        /\b(?:justify-content|align-items)-[\w-]+/,
+      ],
+      [
+        'text-dark / text-muted / fw-medium / full-width',
+        /\b(?:text-dark|text-muted|fw-medium|full-width)\b/,
+      ],
+      [
+        'row / col-*',
+        /(?:^|[\s"'`])(?:row|col-(?:\d+|md-|lg-|xl-)[\w-]*)(?=[\s"'`])/,
+      ],
+      ['Bootstrap order-1 / order-2', /\border-[12]\b/],
+      ['hardcoded hex color', /#[0-9a-f]{3,8}/i],
+    ] as const) {
+      const target =
+        label === 'hardcoded hex color'
+          ? src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+          : src;
       assert.doesNotMatch(
         target,
         re,
