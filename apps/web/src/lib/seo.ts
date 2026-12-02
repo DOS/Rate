@@ -450,6 +450,17 @@ export function buildOgTruthCardImage(
   };
 }
 
+/**
+ * The images of a Product node, or the share card's URL when the product has
+ * no usable photo, so Product rich results are not dropped (DOS/Rate#2251).
+ */
+export function productJsonLdImagesOrCard<T>(
+  images: readonly T[],
+  cardImageUrl: string
+): (T | string)[] {
+  return images.length > 0 ? [...images] : [cardImageUrl];
+}
+
 export function defaultTwitterCard(
   image:
     | {
