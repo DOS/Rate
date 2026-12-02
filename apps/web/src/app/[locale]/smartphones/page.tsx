@@ -1294,15 +1294,24 @@ export async function CategoryCatalogContent({
                 <div className="row align-items-center justify-content-between g-2 mb-4">
                   <div className="col-xl-7 col-lg-7 col-md-7 col-sm-12">
                     <div className="d-flex align-items-center flex-wrap gap-2 gap-md-3">
-                      <h2 className="h6 fw-semibold m-0">
-                        {t('page.foundPrefix')}{' '}
-                        <span className="text-primary fw-bold">
-                          {products.length}
-                        </span>{' '}
-                        {t('page.foundSuffix', {
-                          total: facets.totalUnfiltered,
-                        })}
-                      </h2>
+                      {/* A polite live region: when a filter changes the list,
+                      the new count is read out (DOS/Rate#2307). */}
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        aria-atomic="true"
+                        data-testid="catalog-results-status"
+                      >
+                        <h2 className="h6 fw-semibold m-0">
+                          {t('page.foundPrefix')}{' '}
+                          <span className="text-primary fw-bold">
+                            {products.length}
+                          </span>{' '}
+                          {t('page.foundSuffix', {
+                            total: facets.totalUnfiltered,
+                          })}
+                        </h2>
+                      </div>
                       {quickCompareSlugs.length >= 2 && (
                         <IntentLink
                           href={buildCatalogQuickCompareHref(
