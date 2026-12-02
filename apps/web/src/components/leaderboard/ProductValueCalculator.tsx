@@ -143,9 +143,11 @@ export function computeProductValueMetrics({
         ? safeUser5 * 2
         : (safeExpert10 ?? 0);
   const combined10 = rawCombined10 > 0 ? Number(rawCombined10.toFixed(2)) : 0;
-  const costPerPoint10 =
+  // Price per star: the page shows stars on a 5-star scale, so the cost is per
+  // 1.0 star (combined10 / 2), never per point of the stored 0-10 value.
+  const costPerStar =
     safeMinPrice > 0 && combined10 > 0
-      ? Math.round(safeMinPrice / combined10)
+      ? Math.round(safeMinPrice / (combined10 / 2))
       : 0;
 
   const safeMonths: HorizonMonths =
@@ -166,7 +168,7 @@ export function computeProductValueMetrics({
     safeMinPrice,
     safeMaxPrice,
     combined10,
-    costPerPoint10,
+    costPerStar,
     retentionPct: Math.round(retentionRatio * 100),
     estimatedResaleVnd,
     netOwnershipCostVnd,
@@ -479,8 +481,8 @@ export default function ProductValueCalculator({
               {t('valueCalcCardCostPerPointTitle')}
             </div>
             <div className="h5 fw-bold rate-tabular text-dark mb-1">
-              {metrics.costPerPoint10 > 0
-                ? formatPriceVnd(metrics.costPerPoint10, locale)
+              {metrics.costPerStar > 0
+                ? formatPriceVnd(metrics.costPerStar, locale)
                 : t('valueCalcNotAvailable')}
             </div>
             <div className="small text-secondary">

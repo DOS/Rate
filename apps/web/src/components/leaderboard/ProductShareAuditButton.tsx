@@ -25,6 +25,7 @@ import {
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
 import {
+  expertScore10ToStars5,
   formatExpertStarsText,
   formatScoreFixed,
   roundScore,
@@ -389,12 +390,14 @@ export default function ProductShareAuditButton({
       t('shareAuditCsvColKeySpecs'),
       ...(radarSignal ? RADAR_CSV_HEADERS : []),
     ];
+    // Users read the CSV too: the expert score is in stars, like the page.
+    const expertStars5 = expertScore10ToStars5(safeExpertScore10);
     const row = [
       safeName,
       safeBrand,
       safeModelKey,
       safeUserScore5 > 0 ? formatScoreFixed(safeUserScore5, 2) : '',
-      safeExpertScore10 != null ? formatScoreFixed(safeExpertScore10, 1) : '',
+      expertStars5 != null ? formatScoreFixed(expertStars5, 1) : '',
       safeAuthenticReviews,
       safeMinPriceVnd > 0 ? safeMinPriceVnd : '',
       safeOfferCount,

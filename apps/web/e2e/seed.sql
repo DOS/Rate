@@ -508,3 +508,30 @@ VALUES ('22222222-2222-4222-8222-222222222233', (SELECT id FROM rate.categories 
   '{"category_slug": "real-estate-projects"}',
   '{"category_slug": "real-estate-projects", "custom_fields": {"official_website": "https://www.vinhomescentralparkofficialwebsite.vn/du-an/e2e"}}',
   timestamptz '2026-01-01 00:00:00+00', timestamptz '2026-01-01 00:00:00+00');
+
+-- Rated entities for the 5-star rule (DOS/Rate#2188). Expert scores are stored
+-- on 0-5 and resolved to 0-10 for the API (3.1 -> 6.2, 4.2 -> 8.4, 4.3 -> 8.6),
+-- and shown as stars only, so any "6.2" or "/10" on a page is a leak. They are
+-- separate models (two tablets, a service, a place), dated 2026-01-01 so they
+-- sort below the home page's newest cards: no other spec's product, leaderboard
+-- rank or page size changes.
+INSERT INTO rate.master_products
+  (id, category_id, brand, model, model_key, name, slug, min_price, max_price, merchant_count,
+   user_rating_weighted, authentic_review_count, expert_rating, status, metadata, created_at, updated_at)
+VALUES
+  ('22222222-2222-4222-8222-222222222187', NULL, 'E2E Tab', 'Rated Tablet A', 'e2e_tab_rated_tablet_a',
+   'E2E Rated Tablet A', 'e2e-rated-tablet-a', 0, 0, 0, 2.4, 14, 3.1, 'published',
+   '{"category_slug": "tablets"}',
+   timestamptz '2026-01-01 00:00:00+00', timestamptz '2026-01-01 00:00:00+00'),
+  ('22222222-2222-4222-8222-222222222186', NULL, 'E2E Tab', 'Rated Tablet B', 'e2e_tab_rated_tablet_b',
+   'E2E Rated Tablet B', 'e2e-rated-tablet-b', 0, 0, 0, 2.8, 21, 4.2, 'published',
+   '{"category_slug": "tablets"}',
+   timestamptz '2026-01-01 00:00:00+00', timestamptz '2026-01-01 00:00:00+00'),
+  ('22222222-2222-4222-8222-222222222188', NULL, 'E2E Cloud', 'Rated VPS', 'e2e_cloud_rated_vps',
+   'E2E Rated VPS', 'e2e-rated-vps', 0, 0, 0, 2.6, 12, 4.3, 'published',
+   '{"category_slug": "vps-hosting"}',
+   timestamptz '2026-01-01 00:00:00+00', timestamptz '2026-01-01 00:00:00+00'),
+  ('22222222-2222-4222-8222-222222222189', NULL, 'E2E Kitchen', 'Rated Restaurant', 'e2e_kitchen_rated_restaurant',
+   'E2E Rated Restaurant', 'e2e-rated-restaurant', 0, 0, 0, 2.2, 9, 3.1, 'published',
+   '{"category_slug": "restaurants"}',
+   timestamptz '2026-01-01 00:00:00+00', timestamptz '2026-01-01 00:00:00+00');

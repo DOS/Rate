@@ -11397,7 +11397,7 @@ async function runCoreArchitectureSuite() {
       includeResale: true,
     });
     assert.equal(invalidMinMetrics.safeMinPrice, 0);
-    assert.equal(invalidMinMetrics.costPerPoint10, 0);
+    assert.equal(invalidMinMetrics.costPerStar, 0);
 
     // 118c. rankProductsForDealFinder: malformed rows and out-of-range prices are guarded
     const basePeer = mockPeers[0]!;

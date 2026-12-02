@@ -1673,18 +1673,17 @@ export function buildSpecGroups(
             const min = sanitizeComparePriceVnd(p.min_price, pCurrency);
             if (min <= 0) return '-';
             const u = getEffectiveRating(p) > 0 ? getEffectiveRating(p) : null;
-            const exp5 = resolveCompareExpertRating5(p);
-            const e = exp5 != null ? exp5 * 2 : null;
-            const combined10 =
+            const e = resolveCompareExpertRating5(p);
+            const combined5 =
               u != null && e != null
-                ? u * 2 * 0.6 + e * 0.4
+                ? u * 0.6 + e * 0.4
                 : u != null
-                  ? u * 2
+                  ? u
                   : (e ?? 0);
-            if (combined10 <= 0) return '-';
-            const costPerPt = Math.round(min / combined10);
+            if (combined5 <= 0) return '-';
+            const costPerStar = Math.round(min / combined5);
             return t('valPerPoint', {
-              cost: formatNumber(costPerPt, locale),
+              cost: formatNumber(costPerStar, locale),
             });
           },
           numericValue: (p) => {
@@ -1704,15 +1703,14 @@ export function buildSpecGroups(
             const min = sanitizeComparePriceVnd(p.min_price, pCurrency);
             if (min <= 0) return null;
             const u = getEffectiveRating(p) > 0 ? getEffectiveRating(p) : null;
-            const exp5 = resolveCompareExpertRating5(p);
-            const e = exp5 != null ? exp5 * 2 : null;
-            const combined10 =
+            const e = resolveCompareExpertRating5(p);
+            const combined5 =
               u != null && e != null
-                ? u * 2 * 0.6 + e * 0.4
+                ? u * 0.6 + e * 0.4
                 : u != null
-                  ? u * 2
+                  ? u
                   : (e ?? 0);
-            return combined10 > 0 ? Math.round(min / combined10) : null;
+            return combined5 > 0 ? Math.round(min / combined5) : null;
           },
           higherIsBetter: false,
         },
