@@ -1779,8 +1779,11 @@ for (const locale of LOCALES) {
     assert.ok(!inspectMd.includes('/5.0'));
     assert.ok(!/\d\.\d{3}\.\d{3}/.test(inspectMd));
   } else {
-    assert.ok(inspectMd.includes('★ 4.35/5.0'));
-    assert.ok(inspectMd.includes('★ 4.3'));
+    // vi writes ratings with a decimal comma too (DOS/Rate#2413), en keeps the dot.
+    assert.ok(
+      inspectMd.includes(locale === 'vi' ? '★ 4,35/5,0' : '★ 4.35/5.0')
+    );
+    assert.ok(inspectMd.includes(locale === 'vi' ? '★ 4,3' : '★ 4.3'));
     assert.ok(inspectMd.includes('25.000.000 ₫'));
     assert.ok(inspectMd.includes('29.990.000 ₫'));
     assert.ok(inspectMd.includes('4.562.500 ₫'));

@@ -3292,8 +3292,8 @@ async function testMerchantCacheRevalidateAndDomainBounds() {
   );
   assert.ok(!copy.explanation.includes('Infinity'), copy.explanation);
   assert.ok(!copy.explanation.includes('∞'), copy.explanation);
-  assert.ok(copy.explanation.includes('"claimed":0'), copy.explanation);
-  assert.ok(copy.explanation.includes('"real":0'), copy.explanation);
+  assert.ok(copy.explanation.includes('"claimed":"0"'), copy.explanation);
+  assert.ok(copy.explanation.includes('"real":"0"'), copy.explanation);
 
   console.log(
     '  ✅ Merchant cache key deduplication, revalidate path/token guards, and compare/verdict bounds verified (#584)'

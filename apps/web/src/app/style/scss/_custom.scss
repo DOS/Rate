@@ -1474,6 +1474,15 @@ body .form-control.form-control:not(.border-0) {
   color: var(--rate-fg-primary);
 }
 
+// A rating inside a badge that brings its own ground takes the badge's ink: the
+// expert badge keeps its light tint in the dark theme, and the leaderboard
+// standing badges tint per status. The page ink on those grounds measured 1.06:1
+// in dark mode on /vps-hosting and /internet-telecom (DOS/Rate#2415).
+.rate-score-badge-expert .rate-stars-value,
+.rate-badge-stars .rate-stars-value {
+  color: inherit;
+}
+
 .rate-stars-count {
   color: var(--rate-fg-secondary);
   font-weight: 400;

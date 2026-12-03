@@ -1,9 +1,9 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { useTranslations } from 'next-intl';
+import { useLocale, useTranslations } from 'next-intl';
 import Slider from 'rc-slider';
 import 'rc-slider/assets/index.css';
-import { sliderValueText } from '@/lib/slider-value-text';
+import { formatSliderNumber, sliderValueText } from '@/lib/slider-value-text';
 
 export interface RangeSliderProps {
   min?: number;
@@ -65,6 +65,7 @@ export default function RangeSlider({
   onChangeComplete,
 }: RangeSliderProps) {
   const tSidebar = useTranslations('catalog.sidebar');
+  const locale = useLocale();
   const {
     min: safeMin,
     max: safeMax,
@@ -136,21 +137,21 @@ export default function RangeSlider({
         ]}
         // Read as "2 triệu ₫", not a bare "2" (DOS/Rate#2307).
         ariaValueTextFormatterForHandle={(v) =>
-          sliderValueText(v, spokenUnit ?? unitSuffix)
+          sliderValueText(v, spokenUnit ?? unitSuffix, locale)
         }
       />
       <div className="mt-[10px] flex items-center justify-between text-[13px] font-medium text-fg-secondary">
         <span>
           {tSidebar('rangeFrom')}{' '}
           <strong className="font-semibold! text-fg-primary! tabular-nums">
-            {activeRange[0]}
+            {formatSliderNumber(activeRange[0], locale)}
           </strong>
           {unitSuffix ? ` ${unitSuffix}` : ''}
         </span>
         <span>
           {tSidebar('rangeTo')}{' '}
           <strong className="font-semibold! text-fg-primary! tabular-nums">
-            {activeRange[1]}
+            {formatSliderNumber(activeRange[1], locale)}
           </strong>
           {unitSuffix ? ` ${unitSuffix}` : ''}
         </span>
