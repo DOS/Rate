@@ -53,15 +53,19 @@ const API_VALUE_FLAGS = new Set([
 ]);
 
 /**
- * True when a GraphQL document contains at least one operation or shorthand
- * query block and no top-level `mutation` or `subscription` operation.
+ * True when a GraphQL document contains at least one top-level selection block,
+ * balanced braces and parentheses, and no top-level `mutation` or
+ * `subscription` operation.
  */
 function isReadOnlyGraphql(doc) {
   if (typeof doc !== 'string' || !doc.trim()) return false;
-  const stripped = doc
-    .replace(/"""[\s\S]*?"""/g, ' ')
-    .replace(/"(?:\\.|[^"\\])*"/g, ' ')
-    .replace(/#[^\r\n]*/g, ' ');
+  // Single-pass strip ensures block strings (including escaped `\"""`) precede
+  // single-line strings and `#` comments are stripped in the same scan so an
+  // unmatched `"` in a comment cannot pair with a quote on a later line.
+  const stripped = doc.replace(
+    /"""(?:\\"""|[\s\S])*?"""|"(?:\\.|[^"\\\r\n])*"|#[^\r\n]*/g,
+    ' '
+  );
   if (!stripped.trim()) return false;
 
   let braceDepth = 0;
@@ -73,18 +77,19 @@ function isReadOnlyGraphql(doc) {
       if (braceDepth === 0 && parenDepth === 0) sawOperationOrBlock = true;
       braceDepth += 1;
     } else if (token === '}') {
-      braceDepth = Math.max(0, braceDepth - 1);
+      if (braceDepth === 0) return false;
+      braceDepth -= 1;
     } else if (token === '(') {
       parenDepth += 1;
     } else if (token === ')') {
-      parenDepth = Math.max(0, parenDepth - 1);
+      if (parenDepth === 0) return false;
+      parenDepth -= 1;
     } else if (braceDepth === 0 && parenDepth === 0) {
       const lower = token.toLowerCase();
       if (lower === 'mutation' || lower === 'subscription') return false;
-      if (lower === 'query') sawOperationOrBlock = true;
     }
   }
-  return sawOperationOrBlock;
+  return sawOperationOrBlock && braceDepth === 0 && parenDepth === 0;
 }
 
 function extractGraphqlQueries(queries, input) {
@@ -104,9 +109,22 @@ function extractGraphqlQueries(queries, input) {
 function isRetryableApiArgs(args, input) {
   let method = null;
   let hasBodyOrFields = false;
+  let hasInputFlag = false;
+  let hasFileInput = false;
   let endpoint = null;
   const queries = [];
   let stopFlags = false;
+
+  const recordField = (val, isTypedField) => {
+    hasBodyOrFields = true;
+    // `-F` / `--field` interpret `@<path>` as file reads, which cannot be
+    // inspected from argv.
+    if (isTypedField && val.startsWith('query=@')) return false;
+    if (val.startsWith('query=')) {
+      queries.push(val.slice('query='.length));
+    }
+    return true;
+  };
 
   for (let i = 1; i < args.length; i += 1) {
     const arg = args[i];
@@ -140,37 +158,36 @@ function isRetryableApiArgs(args, input) {
         arg === '--raw-field' ||
         arg === '--field'
       ) {
-        hasBodyOrFields = true;
-        const val = args[++i];
-        if (typeof val === 'string' && val.startsWith('query=')) {
-          queries.push(val.slice('query='.length));
+        if (i + 1 >= args.length || typeof args[i + 1] !== 'string') {
+          return false;
         }
+        const val = args[++i];
+        if (!recordField(val, arg === '-F' || arg === '--field')) return false;
         continue;
       }
       if ((arg.startsWith('-f') || arg.startsWith('-F')) && arg.length > 2) {
-        hasBodyOrFields = true;
-        const val = arg.slice(2);
-        if (val.startsWith('query=')) {
-          queries.push(val.slice('query='.length));
-        }
+        if (!recordField(arg.slice(2), arg.startsWith('-F'))) return false;
         continue;
       }
       if (arg.startsWith('--raw-field=') || arg.startsWith('--field=')) {
-        hasBodyOrFields = true;
         const val = arg.slice(arg.indexOf('=') + 1);
-        if (val.startsWith('query=')) {
-          queries.push(val.slice('query='.length));
-        }
+        if (!recordField(val, arg.startsWith('--field='))) return false;
         continue;
       }
 
       if (arg === '--input') {
+        if (i + 1 >= args.length || typeof args[i + 1] !== 'string') {
+          return false;
+        }
         hasBodyOrFields = true;
-        i += 1;
+        hasInputFlag = true;
+        if (args[++i] !== '-') hasFileInput = true;
         continue;
       }
       if (arg.startsWith('--input=')) {
         hasBodyOrFields = true;
+        hasInputFlag = true;
+        if (arg.slice('--input='.length) !== '-') hasFileInput = true;
         continue;
       }
 
@@ -184,6 +201,10 @@ function isRetryableApiArgs(args, input) {
   }
 
   if (endpoint === 'graphql') {
+    if (hasFileInput) return false;
+    // When `--input` is combined with `-f query=...`, `gh api` sends `--input`
+    // as the body; fail closed so stdin mutations cannot hide behind `-f`.
+    if (hasInputFlag && queries.length > 0) return false;
     if (method !== null && method !== 'POST' && method !== 'GET') return false;
     const docs = extractGraphqlQueries(queries, input);
     return docs.length > 0 && docs.every(isReadOnlyGraphql);

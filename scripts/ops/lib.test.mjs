@@ -187,6 +187,129 @@ test('isRetryableGhArgs distinguishes GraphQL queries from mutations (flags and 
   assert.equal(isRetryableGhArgs(['api', 'graphql']), false);
 });
 
+test('isRetryableGhArgs hardens GraphQL comment/delimiter parsing and @file/--input handling', () => {
+  // Unmatched quotes in `#` comments must not mask a later mutation.
+  assert.equal(
+    isRetryableGhArgs([
+      'api',
+      'graphql',
+      '-f',
+      'query=# comment with unmatched " quote\nmutation { deleteThing { id } } # "',
+    ]),
+    false
+  );
+  assert.equal(
+    isRetryableGhArgs([
+      'api',
+      'graphql',
+      '-f',
+      'query=# comment with "unmatched\nquery { viewer { login } }',
+    ]),
+    true
+  );
+
+  // Escaped triple-quotes (`\"""`) inside block strings must not end the block early.
+  assert.equal(
+    isRetryableGhArgs([
+      'api',
+      'graphql',
+      '-f',
+      'query=fragment F on Query { field(arg: """hello \\""" world""") } mutation M { deleteThing(note: """bye""") { id } }',
+    ]),
+    false
+  );
+  assert.equal(
+    isRetryableGhArgs([
+      'api',
+      'graphql',
+      '-f',
+      'query=query { a(x: """hello \\""" world""", y: """""", z: """a " b""") }',
+    ]),
+    true
+  );
+
+  // Require at least one top-level `{ ... }` selection block and balanced delimiters.
+  for (const invalidDoc of [
+    'query',
+    'query Viewer',
+    'query { viewer { login }',
+    'query viewer { login } }',
+    'query ($a: Int { viewer { login } }',
+    'query $a: Int) { viewer { login } }',
+  ]) {
+    assert.equal(
+      isRetryableGhArgs(['api', 'graphql', '-f', `query=${invalidDoc}`]),
+      false,
+      invalidDoc
+    );
+  }
+
+  // `-F` / `--field` treat `@<path>` as a file read, which cannot be inspected.
+  for (const args of [
+    ['api', 'graphql', '-F', 'query=@mutation.graphql'],
+    ['api', 'graphql', '--field', 'query=@query.graphql'],
+    ['api', 'graphql', '--field=query=@{}'],
+    ['api', 'graphql', '-Fquery=@foo.gql'],
+    ['api', 'graphql', '-F'],
+    ['api', 'graphql', '-f'],
+    ['api', 'graphql', '--input'],
+  ]) {
+    assert.equal(isRetryableGhArgs(args), false, args.join(' '));
+  }
+
+  // `-f` / `--raw-field` sends a literal string, so read-only queries still pass.
+  assert.equal(
+    isRetryableGhArgs(['api', 'graphql', '-f', 'query={ viewer { login } }']),
+    true
+  );
+
+  // `--input <path>` other than `-` fails closed even if `input` is provided.
+  assert.equal(
+    isRetryableGhArgs(
+      ['api', 'graphql', '--input', 'query.graphql'],
+      JSON.stringify({ query: '{ viewer { login } }' })
+    ),
+    false
+  );
+  assert.equal(
+    isRetryableGhArgs(
+      ['api', 'graphql', '--input=query.graphql'],
+      JSON.stringify({ query: '{ viewer { login } }' })
+    ),
+    false
+  );
+  assert.equal(
+    isRetryableGhArgs(
+      ['api', 'graphql', '--input', '-'],
+      JSON.stringify({ query: 'query { viewer { login } }' })
+    ),
+    true
+  );
+  assert.equal(
+    isRetryableGhArgs(
+      ['api', 'graphql', '--input', '-'],
+      JSON.stringify({ query: 'mutation { deleteThing { id } }' })
+    ),
+    false
+  );
+  // Combining `--input -` with `-f query=...` fails closed so stdin mutations
+  // cannot hide behind `-f`.
+  assert.equal(
+    isRetryableGhArgs(
+      ['api', 'graphql', '--input', '-', '-f', 'query={ viewer { login } }'],
+      JSON.stringify({ query: 'mutation { deleteThing { id } }' })
+    ),
+    false
+  );
+  assert.equal(
+    isRetryableGhArgs(
+      ['api', 'graphql', '--input=-', '-f', 'query={ viewer { login } }'],
+      JSON.stringify({ query: '{ viewer { login } }' })
+    ),
+    false
+  );
+});
+
 test('gh retries transient 502 on retryable calls and returns success', () => {
   let attempts = 0;
   const result = gh(['project', 'item-edit', '--id', 'ITEM_1'], {
