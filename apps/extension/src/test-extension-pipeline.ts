@@ -11531,7 +11531,7 @@ async function runTests() {
         assert.ok(revHtml.includes('1250'));
         const vTexts = verdictTexts(verdictInput1839);
         assert.ok(vTexts.explanation.includes('15.990.000 ₫'));
-        assert.ok(vTexts.label.includes('10.3%'));
+        assert.ok(vTexts.label.includes(loc === 'vi' ? '10,3%' : '10.3%'));
       }
 
       g.chrome = { i18n: makeI18n('cs') };
