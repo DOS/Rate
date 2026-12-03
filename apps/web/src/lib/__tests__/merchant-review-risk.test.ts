@@ -930,15 +930,15 @@ async function merchantPagesRiskPriceAndA11ySuite() {
     );
   }
   for (const [raw, expectedScore, expectedTone, expectedCls] of [
-    [0, 0, 'good', 'bg-success-subtle text-success'],
-    [16, 16, 'good', 'bg-success-subtle text-success'],
-    [' 16 ', 16, 'good', 'bg-success-subtle text-success'],
-    [19.4, 19, 'good', 'bg-success-subtle text-success'],
-    [19.5, 20, 'warn', 'bg-warning-subtle text-warning-emphasis'],
-    [41, 41, 'warn', 'bg-warning-subtle text-warning-emphasis'],
-    [49.4, 49, 'warn', 'bg-warning-subtle text-warning-emphasis'],
-    [49.5, 50, 'bad', 'bg-danger-subtle text-danger'],
-    [140, 100, 'bad', 'bg-danger-subtle text-danger'],
+    [0, 0, 'good', 'bg-status-good-bg text-status-good-fg'],
+    [16, 16, 'good', 'bg-status-good-bg text-status-good-fg'],
+    [' 16 ', 16, 'good', 'bg-status-good-bg text-status-good-fg'],
+    [19.4, 19, 'good', 'bg-status-good-bg text-status-good-fg'],
+    [19.5, 20, 'warn', 'bg-status-warn-bg text-status-warn-fg'],
+    [41, 41, 'warn', 'bg-status-warn-bg text-status-warn-fg'],
+    [49.4, 49, 'warn', 'bg-status-warn-bg text-status-warn-fg'],
+    [49.5, 50, 'bad', 'bg-status-bad-bg text-status-bad-fg'],
+    [140, 100, 'bad', 'bg-status-bad-bg text-status-bad-fg'],
   ] as const) {
     assert.deepEqual(
       merchantDirectoryReviewRiskDisplay({
@@ -982,16 +982,16 @@ async function merchantPagesRiskPriceAndA11ySuite() {
     );
   }
   for (const [raw, score, tier, badgeClass] of [
-    [100, 100, 'high', 'bg-success text-white'],
-    [80, 80, 'high', 'bg-success text-white'],
-    [' 80 ', 80, 'high', 'bg-success text-white'],
-    [79.6, 80, 'high', 'bg-success text-white'],
-    [79, 79, 'moderate', 'bg-warning text-dark'],
-    [51, 51, 'moderate', 'bg-warning text-dark'],
-    [50.5, 51, 'moderate', 'bg-warning text-dark'],
-    [50.4, 50, 'risk', 'bg-danger text-white'],
-    [50, 50, 'risk', 'bg-danger text-white'],
-    [0, 0, 'risk', 'bg-danger text-white'],
+    [100, 100, 'high', 'bg-status-good-bg text-status-good-fg'],
+    [80, 80, 'high', 'bg-status-good-bg text-status-good-fg'],
+    [' 80 ', 80, 'high', 'bg-status-good-bg text-status-good-fg'],
+    [79.6, 80, 'high', 'bg-status-good-bg text-status-good-fg'],
+    [79, 79, 'moderate', 'bg-status-warn-bg text-status-warn-fg'],
+    [51, 51, 'moderate', 'bg-status-warn-bg text-status-warn-fg'],
+    [50.5, 51, 'moderate', 'bg-status-warn-bg text-status-warn-fg'],
+    [50.4, 50, 'risk', 'bg-status-bad-bg text-status-bad-fg'],
+    [50, 50, 'risk', 'bg-status-bad-bg text-status-bad-fg'],
+    [0, 0, 'risk', 'bg-status-bad-bg text-status-bad-fg'],
   ] as const) {
     assert.deepEqual(
       merchantDirectoryTrustDisplay(raw),
