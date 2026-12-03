@@ -67,48 +67,79 @@ function main() {
     );
   }
 
-  // 1. bootstrap.scss omits bootstrap/scss/card and removes unused utilities.
+  // 1. bootstrap.scss retains only :root variables and reboot, omitting all component/layout/utility partials.
   assert.equal(
     bootstrapScss.includes("'bootstrap/scss/card'"),
     false,
     'bootstrap.scss must omit bootstrap/scss/card'
   );
+  const newlyPrunedPartials = [
+    'bootstrap/scss/utilities',
+    'bootstrap/scss/type',
+    'bootstrap/scss/containers',
+    'bootstrap/scss/grid',
+    'bootstrap/scss/tables',
+    'bootstrap/scss/forms',
+    'bootstrap/scss/buttons',
+    'bootstrap/scss/helpers/text-truncation',
+    'bootstrap/scss/utilities/api',
+  ] as const;
+  for (const partial of newlyPrunedPartials) {
+    assert.equal(
+      bootstrapScss.includes(`'${partial}'`) ||
+        bootstrapScss.includes(`"${partial}"`),
+      false,
+      `bootstrap.scss must omit ${partial}`
+    );
+  }
+  assert.equal(
+    bootstrapScss.includes('$utilities'),
+    false,
+    'bootstrap.scss must omit $utilities map-remove block'
+  );
+
+  const importedBootstrapPartials = [
+    ...bootstrapScss.matchAll(
+      /@import\s+['"]bootstrap\/scss\/([^'"]+)['"]\s*;/g
+    ),
+  ].map((m) => m[1] ?? '');
+  assert.deepEqual(
+    importedBootstrapPartials,
+    [
+      'functions',
+      'variables',
+      'variables-dark',
+      'maps',
+      'mixins',
+      'root',
+      'reboot',
+    ],
+    'bootstrap.scss must import ONLY functions, variables, variables-dark, maps, mixins, root, and reboot'
+  );
+
   const topComment = bootstrapScss.slice(
     0,
     bootstrapScss.indexOf('@layer theme')
   );
-  assert.match(
-    topComment,
-    /\bcard\b/,
-    'bootstrap.scss left-out header comment must document card'
-  );
-
-  const mapRemoveBlock =
-    bootstrapScss.match(/\$utilities:\s*map-remove\(([\s\S]*?)\);/)?.[1] ?? '';
-  for (const utilityName of [
-    'border-opacity',
-    'font-size',
-    'line-height',
-    'padding-end',
+  for (const documentedPartial of [
+    'card',
+    'type',
+    'containers',
+    'grid',
+    'tables',
+    'forms',
+    'buttons',
+    'text-truncation',
+    'utilities',
   ]) {
-    assert.ok(
-      mapRemoveBlock.includes(`'${utilityName}'`),
-      `bootstrap.scss $utilities map-remove must exclude '${utilityName}'`
+    assert.match(
+      topComment,
+      new RegExp(`\\b${documentedPartial}\\b`),
+      `bootstrap.scss left-out header comment must document ${documentedPartial}`
     );
   }
 
-  // Verify alphabetical ordering inside $utilities map-remove.
-  const removedKeys = [...mapRemoveBlock.matchAll(/'([a-z-]+)'/g)].map(
-    (m) => m[1] ?? ''
-  );
-  const sortedKeys = [...removedKeys].sort((a, b) => a.localeCompare(b));
-  assert.deepEqual(
-    removedKeys,
-    sortedKeys,
-    'bootstrap.scss $utilities map-remove keys must remain alphabetically sorted'
-  );
-
-  // 2. Compile bootstrap.scss and confirm pruned classes are absent from compiled CSS.
+  // 2. Compile bootstrap.scss and confirm :root --bs- vars + reboot only (zero component/layout/utility classes).
   const compiledBootstrap = sass.compile(bootstrapScssPath, {
     style: 'compressed',
     loadPaths: [join(webRoot, 'node_modules')],
@@ -119,6 +150,16 @@ function main() {
     compiledBootstrap.css.length > 5000,
     'compiled bootstrap.scss must be non-empty'
   );
+  assert.match(
+    compiledBootstrap.css,
+    /:root[\s\S]*--bs-/,
+    'compiled bootstrap.scss must emit :root --bs- custom properties'
+  );
+  assert.match(
+    compiledBootstrap.css,
+    /@layer bootstrap-reboot\{[\s\S]*box-sizing:border-box/,
+    'compiled bootstrap.scss must emit @layer bootstrap-reboot rules'
+  );
   assert.doesNotMatch(
     compiledBootstrap.css,
     /(?:^|[},])\.card(?:-(?:body|header|footer|title|subtitle|text|link|img|group))?(?=[{.,:[ >~+])/,
@@ -128,6 +169,11 @@ function main() {
     compiledBootstrap.css,
     /(?:^|[},])\.(?:border-opacity-\d+|fs-[1-6]|lh-(?:1|sm|base|lg)|pe-(?:(?:sm|md|lg|xl|xxl)-)?(?:[0-5]|auto))(?=[{.,:[ >~+])/,
     'compiled bootstrap.scss must not emit pruned utility classes'
+  );
+  assert.doesNotMatch(
+    compiledBootstrap.css,
+    /(?:^|[},])\.(?:container(?:-fluid|-sm|-md|-lg|-xl|-xxl)?|row|col-|btn(?:-|$|[.{,: ])|form-control|form-check|table(?:-|$|[.{,: ])|text-truncate|d-flex)/,
+    'compiled bootstrap.scss must not emit .container, .row, .col-, .btn, .form-control, .form-check, .table, .text-truncate, or .d-flex selectors'
   );
 
   // 3. Zero non-test apps/web/src/ usages of Bootstrap .card and pruned utilities.
