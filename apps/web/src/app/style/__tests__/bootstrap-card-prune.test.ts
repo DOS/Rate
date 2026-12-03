@@ -8,6 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const bootstrapScssPath = join(here, '../scss/bootstrap.scss');
 const customScssPath = join(here, '../scss/_custom.scss');
 const styleScssPath = join(here, '../scss/style.scss');
+const tailwindCssPath = join(here, '../tailwind.css');
 const webRoot = join(here, '../../../..');
 const webSrcDir = join(webRoot, 'src');
 
@@ -52,12 +53,14 @@ function main() {
 
   const bootstrapScss = readFileSync(bootstrapScssPath, 'utf8');
   const customScss = readFileSync(customScssPath, 'utf8');
+  const tailwindCss = readFileSync(tailwindCssPath, 'utf8');
   const selfSrc = readFileSync(__filename, 'utf8');
 
   // 0. Zero em-dashes or en-dashes in touched files.
   for (const [label, src] of [
     ['bootstrap.scss', bootstrapScss],
     ['_custom.scss', customScss],
+    ['tailwind.css', tailwindCss],
     ['bootstrap-card-prune.test.ts', selfSrc],
   ] as const) {
     assert.equal(
@@ -66,6 +69,13 @@ function main() {
       `${label} must contain zero em-dashes or en-dashes`
     );
   }
+
+  assert.ok(
+    tailwindCss.includes(
+      '@source "../../components/product/PhoneCollapsible.tsx";'
+    ),
+    'tailwind.css must register PhoneCollapsible.tsx via @source'
+  );
 
   // 1. bootstrap.scss retains only :root variables and reboot, omitting all component/layout/utility partials.
   assert.equal(
@@ -176,9 +186,28 @@ function main() {
     'compiled bootstrap.scss must not emit .container, .row, .col-, .btn, .form-control, .form-check, .table, .text-truncate, or .d-flex selectors'
   );
 
-  // 3. Zero non-test apps/web/src/ usages of Bootstrap .card and pruned utilities.
+  // 3. Zero non-test apps/web/src/ usages of Bootstrap .card and pruned Bootstrap utilities/components.
   const bannedClassTokenRe =
-    /(?:^|\s)(?:card(?:-(?:body|header|footer|title|subtitle|text|link|img(?:-(?:top|bottom|overlay))?|group))?|border-opacity-\d+|fs-[1-6]|lh-(?:1|sm|base|lg)|pe-(?:(?:sm|md|lg|xl|xxl)-)?(?:[0-5]|auto))(?=\s|$)/;
+    /^(?:card(?:-(?:body|header|footer|title|subtitle|text|link|img(?:-(?:top|bottom|overlay))?|group))?|border-opacity-\d+|fs-[1-6]|lh-(?:1|sm|base|lg)|pe-(?:(?:sm|md|lg|xl|xxl)-)?(?:[0-5]|auto))$/;
+  const bannedBootstrapTokens = new Set([
+    'd-md-none',
+    'd-print-none',
+    'd-none',
+    'd-block',
+    'd-flex',
+    'd-inline',
+    'd-inline-flex',
+    'w-100',
+    'h-100',
+    'text-truncate',
+    'table-light',
+    'table-responsive',
+    'form-control',
+    'form-check',
+    'form-check-input',
+    'btn-sm',
+    'rounded-pill',
+  ]);
   const bannedUtilityTokenRe =
     /\b(?:border-opacity-\d+|fs-[1-6]|lh-(?:1|sm|base|lg)|pe-(?:(?:sm|md|lg|xl|xxl)-)?(?:[0-5]|auto))\b/;
 
@@ -194,11 +223,23 @@ function main() {
       `${rel} must not use pruned Bootstrap utilities (border-opacity-*, fs-*, lh-*, pe-*)`
     );
     for (const cls of extractSourceClassStrings(src)) {
-      assert.doesNotMatch(
-        cls,
-        bannedClassTokenRe,
-        `${rel} className "${cls}" must not use Bootstrap .card or pruned utilities`
-      );
+      const tokens = cls
+        .replace(/\$\{[^}]+\}/g, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+      for (const token of tokens) {
+        assert.equal(
+          bannedBootstrapTokens.has(token),
+          false,
+          `${rel} className "${cls}" must not use pruned Bootstrap token "${token}"`
+        );
+        assert.doesNotMatch(
+          token,
+          bannedClassTokenRe,
+          `${rel} className "${cls}" must not use Bootstrap .card or pruned utility "${token}"`
+        );
+      }
     }
   }
 
