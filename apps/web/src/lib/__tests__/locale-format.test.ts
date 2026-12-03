@@ -252,7 +252,11 @@ assert.deepEqual(radarExplanation(genuineSignal, 'vi')?.values, {
   platform: 'SHOPEE',
   count: '3',
 });
-assert.equal(radarExplanation(genuineSignal, 'en')?.values.pct, '13.1');
+const enDeal = radarExplanation(genuineSignal, 'en');
+assert.equal(enDeal?.key, 'radarExplanationGenuineDeal');
+if (enDeal?.key === 'radarExplanationGenuineDeal') {
+  assert.equal(enDeal.values.pct, '13.1');
+}
 assert.deepEqual(radarExplanation(genuineSignal, 'cs')?.values, {
   savings: `1${NBSP}550${NBSP}000`,
   pct: '13,1',
