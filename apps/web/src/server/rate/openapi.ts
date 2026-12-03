@@ -3330,8 +3330,22 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Get real-time platform statistics and per-category model counts',
           description:
-            'Returns live counts of standardized master products, recorded price observations, audited reviews, genuine review percentage, verified merchants, and per-category product counts.',
+            'Returns live counts of standardized master products, recorded price observations, audited reviews, genuine review percentage, verified merchants, and per-category product counts. Each `recentReviewsSample` entry includes `product_display_name` localized for the requested `?locale=` (`vi`, `en`, or `cs`, defaulting to `vi`) alongside raw `productTitle`.',
           tags: ['Platform Telemetry'],
+          parameters: [
+            {
+              name: 'locale',
+              in: 'query',
+              required: false,
+              description:
+                'Optional display language (`vi`, `en`, or `cs`; defaults to `vi`) for the additive `product_display_name` field on `recentReviewsSample` items while keeping raw `productTitle` unchanged.',
+              schema: {
+                type: 'string',
+                enum: ['vi', 'en', 'cs'],
+                default: 'vi',
+              },
+            },
+          ],
           responses: {
             '200': {
               description: 'Live platform telemetry object.',
