@@ -33,6 +33,7 @@ import {
   getCachedCatalogSlugResolution,
   getCachedItemVariants,
 } from '@/server/rate/item-route';
+import { parseApiDisplayLocale, withApiDisplayName } from '../display-name';
 
 const ITEM_RESOLVER_SLUG_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,159}$/;
 
@@ -150,6 +151,7 @@ export async function OPTIONS() {
 export async function GET(request: NextRequest) {
   try {
     const sp = request.nextUrl.searchParams;
+    const locale = parseApiDisplayLocale(request);
     const slugs = parseCompareSlugsParam(sp.get('slugs'), 4);
 
     if (slugs.length === 0) {
@@ -231,28 +233,33 @@ export async function GET(request: NextRequest) {
         excluded_cross_category_slugs: excludedCrossCategorySlugs,
         not_found_slugs: notFoundSlugs,
         data: products.map((p) => {
+          const categorySlug = getMasterProductCategorySlug(p);
           const isNonRetail = isNonRetailCategoryOrEntity(
-            getMasterProductCategorySlug(p),
+            categorySlug,
             p.entity_type
           );
           const offers = isNonRetail ? [] : (offersByMasterId.get(p.id) ?? []);
           const radarSignal = isNonRetail
             ? EMPTY_RADAR_SIGNAL
             : computeProductRadarSignal(p, offers);
-          return {
-            // The category's spec view, as /compare shows it (DOS/Rate#1166).
-            ...applyCategorySpecTemplate(lockedCategory, p),
-            canonical_href: getMasterProductHref(p),
-            rating_score_5: productRatingScore5(p),
-            deal_radar: radarExportFields(radarSignal),
-            sale_state: saleStateOfMaster(
-              p,
-              listingCountForSaleState(
-                offers.length,
-                offers.filter((o) => !isOfferUnavailable(o)).length
-              )
-            ),
-          };
+          return withApiDisplayName(
+            {
+              // The category's spec view, as /compare shows it (DOS/Rate#1166).
+              ...applyCategorySpecTemplate(lockedCategory, p),
+              canonical_href: getMasterProductHref(p),
+              rating_score_5: productRatingScore5(p),
+              deal_radar: radarExportFields(radarSignal),
+              sale_state: saleStateOfMaster(
+                p,
+                listingCountForSaleState(
+                  offers.length,
+                  offers.filter((o) => !isOfferUnavailable(o)).length
+                )
+              ),
+            },
+            locale,
+            { categorySlug }
+          );
         }),
       },
       {

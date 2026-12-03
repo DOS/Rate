@@ -3,6 +3,7 @@ import { getTranslations, setRequestLocale } from 'next-intl/server';
 import {
   getCachedMasterProducts,
   getCachedPopulatedCategorySlugs,
+  getMasterProductCategorySlug,
 } from '@/server/rate';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import PageShell from '../components/page-shell';
@@ -70,7 +71,9 @@ export default async function WatchlistPage({
       >
         <WatchlistWorkspace
           catalogProducts={slimCatalogProducts.map((p) =>
-            withFormattedDisplayName(p, locale)
+            withFormattedDisplayName(p, locale, {
+              categorySlug: getMasterProductCategorySlug(p),
+            })
           )}
           locale={locale}
         />

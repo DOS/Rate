@@ -15,6 +15,8 @@ import {
 } from '@/lib/chain-branches';
 import { createLogger, serializeError } from '@/lib/logger';
 import { sanitizePlaceAdminCode } from '@/lib/place-details';
+import { formatProductDisplayTitle } from '@/lib/product-display-title';
+import { normalizeRateLocale } from '@/lib/rate-i18n';
 import {
   PUBLIC_API_CORS_HEADERS,
   jsonApiError,
@@ -193,6 +195,7 @@ export async function handleChainBranchesGet(
     }
 
     const url = new URL(request.url);
+    const locale = normalizeRateLocale(url.searchParams.get('locale'));
     const parsed = parseChainBranchesQueryParams(url.searchParams);
     if (!parsed.ok) {
       return jsonApiError(
@@ -221,6 +224,23 @@ export async function handleChainBranchesGet(
       offset: parsed.params.offset,
     });
 
+    const chainCategorySlug = chain.categorySlug ?? 'chains';
+    const localizedData = {
+      ...data,
+      branches: data.branches.map((branch) => ({
+        ...branch,
+        display_name: formatProductDisplayTitle(
+          {
+            name: branch.name,
+            slug: branch.slug,
+            category_slug: branch.category_slug,
+          },
+          locale,
+          { categorySlug: branch.category_slug }
+        ),
+      })),
+    };
+
     return NextResponse.json(
       {
         ok: true,
@@ -228,9 +248,18 @@ export async function handleChainBranchesGet(
           id: chain.id,
           slug: chain.slug,
           name: chain.name,
-          category_slug: chain.categorySlug ?? 'chains',
+          display_name: formatProductDisplayTitle(
+            {
+              name: chain.name,
+              slug: chain.slug,
+              category_slug: chainCategorySlug,
+            },
+            locale,
+            { categorySlug: chainCategorySlug }
+          ),
+          category_slug: chainCategorySlug,
         },
-        data,
+        data: localizedData,
       },
       {
         status: 200,

@@ -213,11 +213,10 @@ async function main() {
     'utf8'
   );
   for (const expectedSource of [
-    '@source "../../app/[locale]/compare/[versus]/page.tsx";',
-    '@source "../../app/[locale]/components/page-shell.tsx";',
-    '@source "../../app/[locale]/components/back-to-top.tsx";',
-    '@source "../../components/compare/CompareTraySkipLink.tsx";',
-    '@source "../../components/elementary/StarRating.tsx";',
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
   ]) {
     assert.ok(
       tailwindCss.includes(expectedSource),

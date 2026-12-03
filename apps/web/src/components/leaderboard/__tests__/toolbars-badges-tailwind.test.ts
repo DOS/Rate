@@ -161,16 +161,16 @@ async function main() {
     'Running toolbars, leaderboard badges & merchant share button Tailwind CSS v4 suite (DOS/Rate#2320)...'
   );
 
-  // 1. Verify @source entries in tailwind.css for all 4 migrated components.
+  // 1. Verify @source directory globs in tailwind.css.
   const tailwindCss = readFileSync(
     join(webSrcDir, 'app/style/tailwind.css'),
     'utf8'
   );
   for (const sourceLine of [
-    '@source "../../components/leaderboard/CategoryCatalogToolbar.tsx";',
-    '@source "../../components/leaderboard/ProductLeaderboardBadges.tsx";',
-    '@source "../../components/leaderboard/ProductSpecsExportToolbar.tsx";',
-    '@source "../../components/merchants/MerchantShareAuditButton.tsx";',
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
   ]) {
     assert.ok(
       tailwindCss.includes(sourceLine),

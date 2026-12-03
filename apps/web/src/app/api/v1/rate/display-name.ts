@@ -11,9 +11,12 @@ import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
  * Rate locale (`vi`, `en`, or `cs`), defaulting safely to `'vi'`.
  */
 export function parseApiDisplayLocale(
-  request: NextRequest
+  request: Request | NextRequest
 ): SupportedRateLocale {
-  const fromNextUrl = request.nextUrl?.searchParams?.get('locale');
+  const fromNextUrl =
+    'nextUrl' in request
+      ? request.nextUrl?.searchParams?.get('locale')
+      : undefined;
   if (fromNextUrl !== undefined) {
     return normalizeRateLocale(fromNextUrl);
   }

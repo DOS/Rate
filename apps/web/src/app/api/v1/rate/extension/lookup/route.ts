@@ -18,6 +18,7 @@ import {
   withPublicOfferReviewRisk,
   rateLimitExceededResponse,
 } from '@/server/rate/api-handler';
+import { parseApiDisplayLocale, withApiDisplayName } from '../../display-name';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -64,6 +65,7 @@ export async function GET(request: NextRequest) {
     }
 
     const sp = request.nextUrl.searchParams;
+    const locale = parseApiDisplayLocale(request);
     const platform = parseBoundedStringParam(sp.get('platform'), 32);
     const externalId = parseBoundedStringParam(sp.get('externalId'), 128);
     const shopId = parseBoundedStringParam(sp.get('shopId'), 120);
@@ -127,13 +129,24 @@ export async function GET(request: NextRequest) {
         data: {
           ...result,
           masterProduct: result.masterProduct
-            ? {
-                ...result.masterProduct,
-                rating_score:
-                  resolveStoredRatingScore(result.masterProduct) || null,
-                rating_score_5: productRatingScore5(result.masterProduct),
-              }
+            ? withApiDisplayName(
+                {
+                  ...result.masterProduct,
+                  rating_score:
+                    resolveStoredRatingScore(result.masterProduct) || null,
+                  rating_score_5: productRatingScore5(result.masterProduct),
+                },
+                locale,
+                { categorySlug: result.categorySlug }
+              )
             : null,
+          ...(result.item
+            ? {
+                item: withApiDisplayName(result.item, locale, {
+                  categorySlug: result.categorySlug,
+                }),
+              }
+            : {}),
           // A seller with no analysed review has no review risk (#1258,
           // #1376), on the store card and on every offer alike.
           matchedOffer: result.matchedOffer

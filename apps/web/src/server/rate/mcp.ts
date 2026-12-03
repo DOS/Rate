@@ -53,6 +53,11 @@ import {
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
 import {
+  formatProductDisplayTitle,
+  type ProductDisplayTitleInput,
+} from '@/lib/product-display-title';
+import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
+import {
   BANK_BRANCH_PLACE_CATEGORY_SLUGS,
   REAL_ESTATE_PLACE_CATEGORY_SLUGS,
   WAVE_E4_PLACE_CATEGORY_SLUGS,
@@ -462,6 +467,15 @@ function isSupportedRetailOrRateInspectionUrl(rawUrl: string): boolean {
   return false;
 }
 
+const MCP_LOCALE_FIELD = z
+  .string()
+  .trim()
+  .max(32)
+  .optional()
+  .describe(
+    'Optional display language (`vi`, `en`, or `cs`; defaults to `vi`) for the additive `display_name` field while keeping raw `name` unchanged.'
+  );
+
 export const SearchVerifiedCatalogInputSchema = z
   .strictObject({
     query: z
@@ -568,6 +582,7 @@ export const SearchVerifiedCatalogInputSchema = z
       .max(MAX_MCP_RESULT_ITEMS)
       .default(5)
       .describe('Maximum results to return (1 to 10, default 5).'),
+    locale: MCP_LOCALE_FIELD,
   })
   .superRefine((v, ctx) => {
     if (
@@ -620,6 +635,7 @@ export const GetStoreOffersAndPriceTruthInputSchema = z.strictObject({
     .max(MAX_MCP_RESULT_ITEMS)
     .default(MAX_MCP_RESULT_ITEMS)
     .describe('Maximum verified in-stock offers to return (1 to 10).'),
+  locale: MCP_LOCALE_FIELD,
 });
 
 const COMPARE_PERSONA_VALUES = [
@@ -681,6 +697,7 @@ export const CompareDevicesByUseCaseInputSchema = z
       .describe(
         'Optional custom weight overrides (0 to 100) accepting any canonical v7/v8 RatingCriterionKey for the locked category (plus legacy screen/camera/value aliases).'
       ),
+    locale: MCP_LOCALE_FIELD,
   })
   .refine(
     (v) => new Set(v.slugs.map((s) => s.toLowerCase())).size >= 2,
@@ -722,6 +739,7 @@ export const AuditListingUrlInputSchema = z.strictObject({
     .describe(
       'Optional strikethrough original price or rate declared by the seller (VND or PCT).'
     ),
+  locale: MCP_LOCALE_FIELD,
 });
 
 export const GetGenuineDealsInputSchema = z.strictObject({
@@ -753,6 +771,7 @@ export const GetGenuineDealsInputSchema = z.strictObject({
     .max(MAX_MCP_RESULT_ITEMS)
     .default(MAX_MCP_RESULT_ITEMS)
     .describe('Maximum genuine deals to return (1 to 10, default 10).'),
+  locale: MCP_LOCALE_FIELD,
 });
 
 export const OptimizeComboCartInputSchema = z
@@ -803,6 +822,7 @@ export const OptimizeComboCartInputSchema = z
       .describe(
         'Estimated shipping fee in VND applied once per distinct store order (0 to 500000, default 0).'
       ),
+    locale: MCP_LOCALE_FIELD,
   })
   .refine(
     (v) => deduplicateComboSlugs(v.items).length >= COMBO_CART_MIN_ITEMS,
@@ -900,6 +920,7 @@ export const CalculateEffectivePriceInputSchema = z.strictObject({
     .describe(
       'Card conversion / installment fee percentage (0 to 15, ignored when installmentTerm is "cash").'
     ),
+  locale: MCP_LOCALE_FIELD,
 });
 
 const PLACE_CATEGORY_SLUGS_TUPLE = [
@@ -973,6 +994,7 @@ export const GetChainBranchesInputSchema = z
       .max(MAX_MCP_CHAIN_BRANCH_OFFSET)
       .default(0)
       .describe('Pagination offset (0 to 500, default 0).'),
+    locale: MCP_LOCALE_FIELD,
   })
   .superRefine((v, ctx) => {
     if (v.district !== undefined && v.province === undefined) {
@@ -1013,6 +1035,7 @@ export const GetItemRelationsInputSchema = z.strictObject({
     .describe(
       'Canonical Item or product slug on Rate.vn (for example "highlands-coffee", "vinhomes-grand-park").'
     ),
+  locale: MCP_LOCALE_FIELD,
 });
 
 export const GetBankTypeFacetsInputSchema = z.strictObject({});
@@ -1449,6 +1472,17 @@ function sanitizeMcpPublicText(raw: unknown, maxLength = 320): string {
     : cleaned;
 }
 
+function sanitizeMcpDisplayName(
+  product: ProductDisplayTitleInput | null | undefined,
+  locale: SupportedRateLocale,
+  categorySlug?: string | null
+): string {
+  return sanitizeMcpPublicText(
+    formatProductDisplayTitle(product, locale, { categorySlug }),
+    240
+  );
+}
+
 function isSafeExternalHttpUrlWithMax(
   rawUrl: string,
   maxLength = 2048
@@ -1682,6 +1716,7 @@ async function executeSearchVerifiedCatalog(
   rawArgs: z.infer<typeof SearchVerifiedCatalogInputSchema>,
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
+  const locale = normalizeRateLocale(rawArgs.locale);
   const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
   const categoryUrl =
     rawArgs.category === 'all'
@@ -1798,6 +1833,7 @@ async function executeSearchVerifiedCatalog(
     return {
       slug: sanitizeMcpPublicText(scoped.slug, 120),
       name: sanitizeMcpPublicText(scoped.name, 240),
+      display_name: sanitizeMcpDisplayName(scoped, locale, category),
       brand: sanitizeMcpPublicText(scoped.brand, 80),
       category,
       currency,
@@ -1887,6 +1923,7 @@ async function executeGetStoreOffersAndPriceTruth(
   rawArgs: z.infer<typeof GetStoreOffersAndPriceTruthInputSchema>,
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
+  const locale = normalizeRateLocale(rawArgs.locale);
   const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
   const limit = Math.min(rawArgs.limit, MAX_MCP_RESULT_ITEMS);
 
@@ -2096,6 +2133,7 @@ async function executeGetStoreOffersAndPriceTruth(
     product: {
       slug: sanitizeMcpPublicText(product.slug, 120),
       name: sanitizeMcpPublicText(product.name, 240),
+      display_name: sanitizeMcpDisplayName(product, locale, category),
       brand: sanitizeMcpPublicText(product.brand, 80),
       category,
       sale_state: saleStateOfMaster(
@@ -2156,6 +2194,7 @@ async function executeCompareDevicesByUseCase(
   rawArgs: z.infer<typeof CompareDevicesByUseCaseInputSchema>,
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
+  const locale = normalizeRateLocale(rawArgs.locale);
   const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
   const resolveToken =
     readers.resolveCompareTokenTarget ?? defaultResolveCompareTokenTarget;
@@ -2388,6 +2427,7 @@ async function executeCompareDevicesByUseCase(
     return {
       slug: sanitizeMcpPublicText(scoped.slug, 120),
       name: sanitizeMcpPublicText(scoped.name, 240),
+      display_name: sanitizeMcpDisplayName(scoped, locale, lockedCategory),
       brand: sanitizeMcpPublicText(scoped.brand, 80),
       category: lockedCategory,
       currency: deviceCurrency,
@@ -2466,6 +2506,7 @@ async function executeAuditListingUrl(
   rawArgs: z.infer<typeof AuditListingUrlInputSchema>,
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
+  const locale = normalizeRateLocale(rawArgs.locale);
   const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
   // Canonicalize tracking query params / fragments BEFORE cache lookup so
   // affiliate parameters (?sp_atk=, ?utm_*, ?fbclid=) never bypass withRateDataCache.
@@ -2611,6 +2652,7 @@ async function executeAuditListingUrl(
     return {
       slug: sanitizeMcpPublicText(scoped.slug, 120),
       name: sanitizeMcpPublicText(scoped.name, 240),
+      display_name: sanitizeMcpDisplayName(scoped, locale, cat),
       brand: sanitizeMcpPublicText(scoped.brand, 80),
       category: cat,
       canonical_citation_url: buildCanonicalRateUrl(
@@ -2640,6 +2682,11 @@ async function executeAuditListingUrl(
       ? {
           slug: sanitizeMcpPublicText(masterProduct.slug, 120),
           name: sanitizeMcpPublicText(masterProduct.name, 240),
+          display_name: sanitizeMcpDisplayName(
+            masterProduct,
+            locale,
+            getMasterProductCategorySlug(masterProduct)
+          ),
           brand: sanitizeMcpPublicText(masterProduct.brand, 80),
           category: getMasterProductCategorySlug(masterProduct),
           currency: auditCurrency,
@@ -2719,6 +2766,7 @@ async function executeGetGenuineDeals(
   rawArgs: z.infer<typeof GetGenuineDealsInputSchema>,
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
+  const locale = normalizeRateLocale(rawArgs.locale);
   const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
   const limit = Math.min(rawArgs.limit, MAX_MCP_RESULT_ITEMS);
 
@@ -2743,32 +2791,46 @@ async function executeGetGenuineDeals(
       return true;
     })
     .slice(0, limit)
-    .map((deal) => ({
-      id: sanitizeMcpPublicText(deal.id, 128),
-      verdict: deal.verdict,
-      product_slug: sanitizeMcpPublicText(deal.productSlug, 120),
-      product_name: sanitizeMcpPublicText(deal.productName, 240),
-      brand: sanitizeMcpPublicText(deal.brand, 80),
-      category: deal.categorySlug,
-      platform: sanitizeMcpPublicText(deal.platform, 32).toLowerCase(),
-      merchant_id: sanitizeMcpPublicText(deal.merchantId, 128),
-      merchant_name: sanitizeMcpPublicText(deal.merchantName, 160),
-      is_official_mall: Boolean(deal.isOfficialMall),
-      merchant_risk_score: deal.merchantRiskScore,
-      price_current_vnd: deal.priceCurrent,
-      price_original_vnd: deal.priceOriginal,
-      market_median_price_vnd: deal.marketMedianPrice,
-      market_min_price_vnd: deal.marketMinPrice,
-      market_max_price_vnd: deal.marketMaxPrice,
-      savings_vs_median_vnd: deal.savingsVsMedianVnd,
-      savings_vs_median_pct: deal.savingsVsMedianPct,
-      market_offer_count: deal.marketOfferCount,
-      jreviews_score_10: deal.jreviewsScore10,
-      offer_url: sanitizeExternalOfferUrl(deal.offerUrl),
-      canonical_citation_url: buildCanonicalRateUrl(deal.productHref),
-      price_observed_at: radarObservedAt,
-      observed_at: radarObservedAt,
-    }));
+    .map((deal) => {
+      const rawDisplayName =
+        deal.displayNames?.[locale] ||
+        formatProductDisplayTitle(
+          {
+            name: deal.productName,
+            brand: deal.brand,
+            category_slug: deal.categorySlug,
+          },
+          locale,
+          { categorySlug: deal.categorySlug }
+        );
+      return {
+        id: sanitizeMcpPublicText(deal.id, 128),
+        verdict: deal.verdict,
+        product_slug: sanitizeMcpPublicText(deal.productSlug, 120),
+        product_name: sanitizeMcpPublicText(deal.productName, 240),
+        display_name: sanitizeMcpPublicText(rawDisplayName, 240),
+        brand: sanitizeMcpPublicText(deal.brand, 80),
+        category: deal.categorySlug,
+        platform: sanitizeMcpPublicText(deal.platform, 32).toLowerCase(),
+        merchant_id: sanitizeMcpPublicText(deal.merchantId, 128),
+        merchant_name: sanitizeMcpPublicText(deal.merchantName, 160),
+        is_official_mall: Boolean(deal.isOfficialMall),
+        merchant_risk_score: deal.merchantRiskScore,
+        price_current_vnd: deal.priceCurrent,
+        price_original_vnd: deal.priceOriginal,
+        market_median_price_vnd: deal.marketMedianPrice,
+        market_min_price_vnd: deal.marketMinPrice,
+        market_max_price_vnd: deal.marketMaxPrice,
+        savings_vs_median_vnd: deal.savingsVsMedianVnd,
+        savings_vs_median_pct: deal.savingsVsMedianPct,
+        market_offer_count: deal.marketOfferCount,
+        jreviews_score_10: deal.jreviewsScore10,
+        offer_url: sanitizeExternalOfferUrl(deal.offerUrl),
+        canonical_citation_url: buildCanonicalRateUrl(deal.productHref),
+        price_observed_at: radarObservedAt,
+        observed_at: radarObservedAt,
+      };
+    });
 
   return buildToolCallResult({
     ok: true,
@@ -2860,6 +2922,7 @@ function formatMcpComboPlan(
     allocations: plan.allocations.map((alloc) => ({
       item_slug: sanitizeMcpPublicText(alloc.itemSlug, 160),
       item_name: sanitizeMcpPublicText(alloc.itemName, 240),
+      display_name: sanitizeMcpPublicText(alloc.display_name, 240),
       offer_id: sanitizeMcpPublicText(alloc.offerId, 128),
       offer_title: sanitizeMcpPublicText(alloc.offerTitle, 280),
       offer_url: sanitizeExternalOfferUrl(alloc.offerUrl),
@@ -2903,6 +2966,7 @@ function formatMcpComboPlan(
       items: group.items.map((alloc) => ({
         item_slug: sanitizeMcpPublicText(alloc.itemSlug, 160),
         item_name: sanitizeMcpPublicText(alloc.itemName, 240),
+        display_name: sanitizeMcpPublicText(alloc.display_name, 240),
         offer_id: sanitizeMcpPublicText(alloc.offerId, 128),
         offer_title: sanitizeMcpPublicText(alloc.offerTitle, 280),
         offer_url: sanitizeExternalOfferUrl(alloc.offerUrl),
@@ -2916,6 +2980,7 @@ async function executeOptimizeComboCart(
   rawArgs: z.infer<typeof OptimizeComboCartInputSchema>,
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
+  const locale = normalizeRateLocale(rawArgs.locale);
   const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
   const dedupedInputItems = deduplicateComboSlugs(rawArgs.items);
   const comboReaders: ComboCartDataReaders = {
@@ -2944,6 +3009,7 @@ async function executeOptimizeComboCart(
       minTrust: rawArgs.minTrust,
       maxStores: rawArgs.maxStores,
       shippingVnd: rawArgs.shippingVndPerOrder,
+      locale,
     },
     comboReaders
   );
@@ -3001,6 +3067,7 @@ async function executeOptimizeComboCart(
         ? sanitizeMcpPublicText(item.itemSlug, 160)
         : null,
       name: sanitizeMcpPublicText(item.name, 240),
+      display_name: sanitizeMcpPublicText(item.display_name, 240),
       brand: item.brand ? sanitizeMcpPublicText(item.brand, 80) : null,
       category: item.categorySlug,
       size_required: item.sizeRequired,
@@ -3015,6 +3082,10 @@ async function executeOptimizeComboCart(
     };
   });
 
+  const displayNameBySlug = new Map(
+    data.items.map((item) => [item.requestedSlug, item.display_name])
+  );
+
   return buildToolCallResult({
     ok: true,
     tool: 'optimize_combo_cart',
@@ -3024,6 +3095,7 @@ async function executeOptimizeComboCart(
       min_trust: data.query.minTrust,
       max_stores: data.query.maxStores,
       shipping_vnd_per_order: data.query.shippingVnd,
+      locale: data.query.locale,
     },
     canonical_citation_url: canonicalCitationUrl,
     observed_at: snapshotAt,
@@ -3060,6 +3132,10 @@ async function executeOptimizeComboCart(
       item_diagnostics: data.diagnostics.itemDiagnostics.map((diag) => ({
         slug: sanitizeMcpPublicText(diag.slug, 160),
         name: sanitizeMcpPublicText(diag.name, 240),
+        display_name: sanitizeMcpPublicText(
+          displayNameBySlug.get(diag.slug) ?? diag.name,
+          240
+        ),
         total_offers: diag.totalOffers,
         in_stock_valid_offers: diag.inStockValidOffers,
         bait_excluded_count: diag.baitExcludedCount,
@@ -3137,6 +3213,7 @@ async function executeCalculateEffectivePrice(
   rawArgs: z.infer<typeof CalculateEffectivePriceInputSchema>,
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
+  const locale = normalizeRateLocale(rawArgs.locale);
   const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
   let resolvedSlug = rawArgs.slug;
   let unresolvedVariantPin = false;
@@ -3242,6 +3319,7 @@ async function executeCalculateEffectivePrice(
     product: {
       slug: sanitizeMcpPublicText(product.slug, 120),
       name: sanitizeMcpPublicText(product.name, 240),
+      display_name: sanitizeMcpDisplayName(product, locale, category),
       brand: sanitizeMcpPublicText(product.brand, 80),
       category,
       canonical_citation_url: productCitationUrl,
@@ -3341,6 +3419,7 @@ async function executeGetChainBranches(
   rawArgs: z.infer<typeof GetChainBranchesInputSchema>,
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
+  const locale = normalizeRateLocale(rawArgs.locale);
   const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
   const cleanSlug =
     sanitizeRelationSlug(rawArgs.slug) || rawArgs.slug.toLowerCase();
@@ -3407,6 +3486,11 @@ async function executeGetChainBranches(
       item_id: branch.item_id,
       slug: sanitizeMcpPublicText(branch.slug, 120),
       name: sanitizeMcpPublicText(branch.name, 240),
+      display_name: sanitizeMcpDisplayName(
+        { name: branch.name, category_slug: branch.category_slug },
+        locale,
+        branch.category_slug
+      ),
       category: branch.category_slug,
       address: branch.address
         ? sanitizeMcpPublicText(branch.address, 300)
@@ -3447,6 +3531,11 @@ async function executeGetChainBranches(
       id: chain.id,
       slug: sanitizeMcpPublicText(chain.slug, 120),
       name: sanitizeMcpPublicText(chain.name, 240),
+      display_name: sanitizeMcpDisplayName(
+        { name: chain.name, category_slug: chainCategorySlug },
+        locale,
+        chainCategorySlug
+      ),
       category: chainCategorySlug,
       canonical_citation_url: chainCitationUrl,
     },
@@ -3531,12 +3620,22 @@ async function executeGetBankTypeFacets(
 
 function formatRelatedItemParty(
   party: RelatedItemTargetSummary | RelatedItemSourceSummary,
-  includePriceRange: boolean
+  includePriceRange: boolean,
+  locale: SupportedRateLocale
 ): Record<string, unknown> {
   const base: Record<string, unknown> = {
     id: party.id,
     slug: sanitizeMcpPublicText(party.slug, 120),
     name: sanitizeMcpPublicText(party.name, 240),
+    display_name: sanitizeMcpDisplayName(
+      {
+        name: party.name,
+        brand: party.brand,
+        category_slug: party.category_slug,
+      },
+      locale,
+      party.category_slug
+    ),
     brand: party.brand ? sanitizeMcpPublicText(party.brand, 80) : null,
     category: party.category_slug,
     category_name: party.category_name
@@ -3586,6 +3685,7 @@ async function executeGetItemRelations(
   rawArgs: z.infer<typeof GetItemRelationsInputSchema>,
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
+  const locale = normalizeRateLocale(rawArgs.locale);
   const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
   const readItemBySlug =
     readers.getCachedItemBySlug ?? DEFAULT_MCP_READERS.getCachedItemBySlug!;
@@ -3611,6 +3711,15 @@ async function executeGetItemRelations(
       id: resolvedItem.id,
       slug: sanitizeMcpPublicText(resolvedItem.slug, 120),
       name: sanitizeMcpPublicText(resolvedItem.name, 240),
+      display_name: sanitizeMcpDisplayName(
+        {
+          name: resolvedItem.name,
+          brand: resolvedItem.brand,
+          category_slug: categorySlug,
+        },
+        locale,
+        categorySlug
+      ),
       brand: resolvedItem.brand
         ? sanitizeMcpPublicText(resolvedItem.brand, 80)
         : null,
@@ -3647,6 +3756,11 @@ async function executeGetItemRelations(
         id: resolvedItemId ?? storedProduct.id,
         slug: sanitizeMcpPublicText(storedProduct.slug, 120),
         name: sanitizeMcpPublicText(storedProduct.name, 240),
+        display_name: sanitizeMcpDisplayName(
+          storedProduct,
+          locale,
+          categorySlug
+        ),
         brand: storedProduct.brand
           ? sanitizeMcpPublicText(storedProduct.brand, 80)
           : null,
@@ -3710,7 +3824,7 @@ async function executeGetItemRelations(
       is_primary: rel.is_primary,
       confidence: rel.confidence,
       source_url: sanitizeExternalOfferUrl(rel.source_url),
-      target: formatRelatedItemParty(rel.item, false),
+      target: formatRelatedItemParty(rel.item, false, locale),
     };
   });
 
@@ -3744,7 +3858,7 @@ async function executeGetItemRelations(
       is_primary: rel.is_primary,
       confidence: rel.confidence,
       source_url: sanitizeExternalOfferUrl(rel.source_url),
-      source: formatRelatedItemParty(rel.item, true),
+      source: formatRelatedItemParty(rel.item, true, locale),
     };
   });
 
@@ -4956,6 +5070,8 @@ export function buildRateLlmsTxt(): string {
     '',
     '### Read-Only MCP Tools (`POST /api/mcp`)',
     '',
+    'The 9 product-bearing tools (`search_verified_catalog`, `get_22_store_offers_and_price_truth`, `compare_devices_by_use_case`, `audit_listing_url`, `get_genuine_deals`, `optimize_combo_cart`, `calculate_effective_price`, `get_chain_branches`, `get_item_relations`) accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and return an additive canonical `display_name` while keeping raw `name` unchanged.',
+    '',
     '1. `search_verified_catalog`: Search normalized products and items across all 36 category slugs (see "36 Canonical Categories" below) with brand, price floor/ceiling (VND, or PCT rates for `bank-savings`), place location (`province`, `district`), chain `sector`, `bankType`, and rating sort (`limit <= 10`). Excludes sold-out and implausibly low bait-price listings. A category with no published items yet returns empty results.',
     '2. `get_22_store_offers_and_price_truth`: Fetch verified in-stock offers across all 22 Vietnamese retail platforms, historical floor/median price truth, Deal Radar fake-sale flags, Bayesian rating (`k = 3`, prior `4.2`), and 6-axis Review Trust Model v2 summary for a product slug (`limit <= 10`).',
     '3. `compare_devices_by_use_case`: Compare 2 to 4 same-category product slugs side-by-side across category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, `availability` + `regulatory` on Wave E2/E3/E4/E5/E6 services, Real Estate, `chains`, `banks`, `bank-branches`, `hosting-providers`, and `telecom-providers`), verified floor prices, and category JReviews criteria (up to 5 on tech: `screen`, `performance`, `camera`, `battery`, `value` with `earbuds` omitting `screen`; `screen` + `value` on `tvs`; `screen` + `performance` + `value` on `monitors`; `performance` + `camera` + `battery` + `value` on `cameras`; `performance` + `value` on `vps-hosting`; `value` only on other Wave E1-E5 categories, where the `value` slot maps to `price` on `bank-savings`, `internet-telecom`, `restaurants`, `cafes`, `dental-clinics`, `spas-aesthetics`, `credit-cards`, and `vps-hosting`), plus full v7/v8 `category_criteria_scores_5` and `directory` metadata with optional `persona` or custom `weights` acting across category criteria. Returns its insufficient-products error (`ok: false`, `isError: true`) when fewer than two requested slugs resolve.',
@@ -4988,11 +5104,12 @@ export function buildRateLlmsTxt(): string {
     '',
     '## REST API v1 & Developer Documentation',
     '',
+    '- Localized Display Names (`?locale=vi|en|cs`): Product-bearing REST API v1 endpoints accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and return additive canonical `display_name` while keeping raw `name` unchanged.',
     '- [Developer Portal & Interactive Playground](https://rate.vn/developers): Live REST API v1 playground, category-scoped spec schema docs, and MCP quick-connect snippets.',
-    '- [OpenAPI 3.1.0 Specification](https://rate.vn/api/v1/rate/openapi.json): Full machine-readable specification for `/api/v1/rate/*` endpoints (`/products`, `/products/{slug}`, `/chains/{slug}/branches`, `/compare`, `/versus`, `/combo-cart`, `/deals`, `/inspect`, `/lookup`, `/leaderboard`, `/merchants`, `/stats`).',
+    '- [OpenAPI 3.1.0 Specification](https://rate.vn/api/v1/rate/openapi.json): Full machine-readable specification for `/api/v1/rate/*` endpoints (`/products`, `/products/{slug}`, `/item-size/{slug}`, `/chains/{slug}/branches`, `/compare`, `/versus`, `/combo-cart`, `/deals`, `/inspect`, `/lookup`, `/watchlist`, `/extension/lookup`, `/leaderboard`, `/merchants`, `/merchants/{id}`, `/stats`), including optional `?locale=vi|en|cs` for additive canonical `display_name` while keeping raw `name` unchanged.',
     '- [Chain Branches API](https://rate.vn/api/v1/rate/chains/highlands-coffee/branches): Paginated, province/district-filterable published Place branches for a published Chain Brand or Bank Item (`GET /api/v1/rate/chains/{slug}/branches`).',
     '- [Combo Cart Optimizer API](https://rate.vn/api/v1/rate/combo-cart): Solve single-store and bounded multi-store cart splits across 2 to 5 slugs with live merchant-wide `verified_safe` trust badges (`GET /api/v1/rate/combo-cart`).',
-    '- [Truth Card OG Image API](https://rate.vn/api/v1/rate/og): Render verified PNG social/OG truth cards for products (`type=product`), head-to-head versus (`type=versus`), and deal radar (`type=deals`) via `GET /api/v1/rate/og`.',
+    '- [Truth Card OG Image API](https://rate.vn/api/v1/rate/og): Render verified PNG social/OG truth cards for products (`type=product`), head-to-head versus (`type=versus`), deal radar (`type=deals`), and Combo Cart Optimizer (`type=combo` with `items`), with optional `?locale=vi|en|cs`, via `GET /api/v1/rate/og`.',
     '- [Deal Hub](https://rate.vn/deals): Cross-platform genuine deals and inflated list-price warnings.',
     '- [URL & Fake-Discount Inspector](https://rate.vn/inspect): Verify any listing URL across the 22 supported Vietnamese stores.',
     '- [Category Leaderboard](https://rate.vn/leaderboard): JReviews dual-rating rankings across all 36 categories (category filters with no published items yet show empty rankings).',

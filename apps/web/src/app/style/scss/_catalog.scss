@@ -36,23 +36,6 @@
   > div {
     row-gap: 0.75rem;
   }
-
-  .form-select {
-    font-size: 0.875rem;
-  }
-}
-
-.rate-catalog-toolbar-label {
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: var(--rate-fg-primary);
-}
-
-.rate-catalog-toolbar-vs {
-  font-size: var(--rate-text-min);
-  font-weight: 700;
-  text-transform: uppercase;
-  color: var(--rate-fg-muted);
 }
 
 // Native disclosure menu for developer exports (Markdown, CSV, JSON).
@@ -158,7 +141,7 @@
   }
 }
 
-// From 992px the filter panel is inline (style.scss .offcanvas.largeshow).
+// From 992px the filter panel sits inline in the sidebar.
 // Keep it under the sticky navbar while the results scroll, and let it
 // scroll on its own when it is taller than the window. top clears the
 // ~73px navbar, as #main-content's 5rem scroll-margin-top does. Scroll

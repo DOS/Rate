@@ -30,7 +30,7 @@ export async function OPTIONS() {
 }
 
 /**
- * GET /api/v1/rate/combo-cart?items=slug1,slug2,...&officialOnly=0|1&minTrust=80&maxStores=3&shippingVnd=0
+ * GET /api/v1/rate/combo-cart?items=slug1,slug2,...&officialOnly=0|1&minTrust=80&maxStores=3&shippingVnd=0&locale=vi|en|cs
  * Resolves 2 to 5 master product or Item slugs, runs single-store and bounded
  * multi-store combo cart optimization, and evaluates live verified safe merchant badges.
  */

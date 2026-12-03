@@ -3,81 +3,11 @@
 @import 'tailwindcss/theme.css' layer(theme);
 @import 'tailwindcss/utilities.css' layer(utilities) source(none);
 
-/* Incremental Bootstrap -> Tailwind migration (DOS/Rate#1986): scan only
-   shadcn/ui primitives and migrated components so legacy Bootstrap files do
-   not emit duplicate grid/spacing/shadow CSS against the 48 KB phone budget.
-   Add new directories or files here as pages migrate. */
-@source "../../components/ui";
-@source "../../components/elementary/ThemeToggle.tsx";
-@source "../../components/elementary/LocaleSwitcher.tsx";
-@source "../../components/elementary/ExportMenu.tsx";
-@source "../../components/elementary/StarRating.tsx";
-@source "../../components/elementary/ThumbImage.tsx";
-@source "../../components/compare/CompareQuickToggle.tsx";
-@source "../../components/compare/CompareTrayBar.tsx";
-@source "../../components/compare/CompareTraySkipLink.tsx";
-@source "../../components/compare/CompareWorkspace.tsx";
-@source "../../components/compare/UseCaseWeightBar.tsx";
-@source "../../components/compare/VersusInteractiveScoreboard.tsx";
-@source "../../components/compare/VersusMatchupSwitcher.tsx";
-@source "../../components/home/HeroSearchInspector.tsx";
-@source "../../components/watchlist";
-@source "../../components/leaderboard/CategoryCatalogToolbar.tsx";
-@source "../../components/leaderboard/LeaderboardExplorer.tsx";
-@source "../../components/leaderboard/ProductLeaderboardBadges.tsx";
-@source "../../components/leaderboard/ProductOffersExplorer.tsx";
-@source "../../components/leaderboard/ProductShareAuditButton.tsx";
-@source "../../components/leaderboard/ProductSpecsExportToolbar.tsx";
-@source "../../components/leaderboard/ProductValueCalculator.tsx";
-@source "../../components/developers/ApiPlaygroundClient.tsx";
-@source "../../components/auth/RateAuthPortal.tsx";
-@source "../../components/product/PhoneCollapsible.tsx";
-@source "../../components/product/PlaceDetailsSection.tsx";
-@source "../../components/product/ProductCard.tsx";
-@source "../../components/product/ProductVariantLinks.tsx";
-@source "../../components/product/item/ItemVariantPicker.tsx";
-@source "../../components/product/item/ItemLazySizePanel.tsx";
-@source "../../components/reviews/AnalyzerText.tsx";
-@source "../../components/reviews/JReviewsSection.tsx";
-@source "../../components/reviews/ReviewFormV2.tsx";
-@source "../../components/price-history/PriceHistorySection.tsx";
-@source "../../components/item";
-@source "../../components/contact/CommunityQuarantineSubmitForm.tsx";
-@source "../../components/inspect/DeepInspectWorkspace.tsx";
-@source "../../components/merchants/MerchantDirectoryExplorer.tsx";
-@source "../../components/merchants/MerchantShareAuditButton.tsx";
-@source "../../components/deals/DealFinderWorkspace.tsx";
-@source "../../app/not-found.tsx";
-@source "../../app/[locale]/not-found.tsx";
-@source "../../app/[locale]/page.tsx";
-@source "../../app/[locale]/error.tsx";
-@source "../../app/[locale]/about-us/page.tsx";
-@source "../../app/[locale]/compare/page.tsx";
-@source "../../app/[locale]/compare/[versus]/page.tsx";
-@source "../../app/[locale]/contact-us/page.tsx";
-@source "../../app/[locale]/deals/page.tsx";
-@source "../../app/[locale]/developers/page.tsx";
-@source "../../app/[locale]/faq/page.tsx";
-@source "../../app/[locale]/forgot-password/page.tsx";
-@source "../../app/[locale]/inspect/page.tsx";
-@source "../../app/[locale]/leaderboard/page.tsx";
-@source "../../app/[locale]/login/page.tsx";
-@source "../../app/[locale]/merchants/page.tsx";
-@source "../../app/[locale]/merchants/[id]/page.tsx";
-@source "../../app/[locale]/privacy-policy/page.tsx";
-@source "../../app/[locale]/register/page.tsx";
-@source "../../app/[locale]/smartphones/page.tsx";
-@source "../../app/[locale]/smartphones/[slug]/page.tsx";
-@source "../../app/[locale]/two-factor-auth/page.tsx";
-@source "../../app/[locale]/components/navbar/NavbarDarkDynamic.tsx";
-@source "../../app/[locale]/components/catalog-sort-dropdown.tsx";
-@source "../../app/[locale]/components/list-sidebar-one.tsx";
-@source "../../app/[locale]/components/range-slider.tsx";
-@source "../../app/[locale]/components/footer/FooterDynamic.tsx";
-@source "../../app/[locale]/components/footer-top.tsx";
-@source "../../app/[locale]/components/back-to-top.tsx";
-@source "../../app/[locale]/components/page-shell.tsx";
+/* Scan all web components and app routes now that 100% of TSX files use Tailwind CSS v4. */
+@source "../../components";
+@source "../../app";
 @source not "../../**/__tests__";
+@source not "../../app/style";
 
 @custom-variant dark (&:where([data-bs-theme="dark"], [data-bs-theme="dark"] *));
 

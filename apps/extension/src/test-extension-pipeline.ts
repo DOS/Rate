@@ -4831,11 +4831,12 @@ async function runTests() {
       },
       { user_rating_weighted: 4.6, average_rating: 4.5 }
     );
-    assert.ok(filled.includes('★ 4.6 / 5'));
+    assert.ok(filled.includes('★ 4,6 / 5'));
     assert.ok(filled.includes('85% (40 đánh giá)'));
     assert.equal(ratingStarText(0), null);
     assert.equal(ratingStarText(null), null);
-    assert.equal(ratingStarText(4.75), '★ 4.8');
+    assert.equal(ratingStarText(4.75), '★ 4,8');
+    assert.equal(ratingStarText(4.75, 'en'), '★ 4.8');
     console.log('  ✅ [Empty reviews and unknown ratings (#1301)] Verified');
   }
 
@@ -6503,13 +6504,16 @@ async function runTests() {
         `formatSafeNumber(${val})`
       );
       if (expectedNum > 0) {
-        assert.equal(ratingStarText(val), `★ ${expectedText}`);
+        assert.equal(
+          ratingStarText(val),
+          `★ ${expectedText.replace('.', ',')}`
+        );
       }
     }
-    assert.equal(ratingStarText(4.35), '★ 4.4');
-    assert.equal(ratingStarText(4.05), '★ 4.1');
-    assert.equal(ratingStarText(4.55), '★ 4.6');
-    assert.equal(ratingStarText(4.249), '★ 4.2');
+    assert.equal(ratingStarText(4.35), '★ 4,4');
+    assert.equal(ratingStarText(4.05), '★ 4,1');
+    assert.equal(ratingStarText(4.55), '★ 4,6');
+    assert.equal(ratingStarText(4.249), '★ 4,2');
 
     // Source priority: rating_score_5 ?? rating_score ?? user_rating_weighted ?? average_rating
     assert.equal(
@@ -6577,7 +6581,7 @@ async function runTests() {
       },
       { rating_score: 4.35, user_rating_weighted: 4.1, average_rating: 4.1 }
     );
-    assert.ok(reviewCard435.includes('★ 4.4 / 5'));
+    assert.ok(reviewCard435.includes('★ 4,4 / 5'));
     const pillSource = fs.readFileSync(
       path.resolve(__dirname, 'content/content-script.ts'),
       'utf8'
@@ -11323,11 +11327,11 @@ async function runTests() {
       );
       assert.equal(
         formatSafeNumber(4.5, { min: 0, max: 5, decimals: 1 }, loc),
-        '4.5'
+        loc?.startsWith('vi') ? '4,5' : '4.5'
       );
       assert.equal(
         formatSafeNumber(8.8, { min: 0, max: 10, decimals: 1 }, loc),
-        '8.8'
+        loc?.startsWith('vi') ? '8,8' : '8.8'
       );
       assert.equal(formatSafeNumber(1250, { min: 0 }, loc), '1250');
     }
@@ -11532,15 +11536,16 @@ async function runTests() {
         assert.ok(varHtml.includes('data-variant="256GB - 4.5G"'));
         const vnd1839 = loc === 'vi' ? '15.990.000 ₫' : '15,990,000 ₫';
         assert.ok(varHtml.includes(`(${vnd1839})`));
-        assert.equal(ratingStarText(4.5), '★ 4.5');
+        const star1839 = loc === 'vi' ? '4,5' : '4.5';
+        assert.equal(ratingStarText(4.5), `★ ${star1839}`);
         const offHtml = renderOffersCardHtml(offers1839);
         assert.ok(offHtml.includes(vnd1839));
-        assert.ok(offHtml.includes('★ 4.5'));
+        assert.ok(offHtml.includes(`★ ${star1839}`));
         assert.ok(offHtml.includes('href="https://shopee.vn/item-i.88.99"'));
         const revHtml = renderReviewCardHtml(reviewSummary1839, {
           rating_score_5: 4.5,
         });
-        assert.ok(revHtml.includes('★ 4.5 / 5'));
+        assert.ok(revHtml.includes(`★ ${star1839} / 5`));
         assert.ok(revHtml.includes('1250'));
         const vTexts = verdictTexts(verdictInput1839);
         assert.ok(vTexts.explanation.includes(vnd1839));
@@ -11730,7 +11735,7 @@ async function runTests() {
             .href
         );
         await flushPill1839();
-        assert.ok(shadowHtml1839.includes('4.5 (91% thật)'));
+        assert.ok(shadowHtml1839.includes('4,5 (91% thật)'));
         assert.ok(shadowHtml1839.includes('(-1.500.000 ₫)'));
 
         activeLocale1839 = 'en';
@@ -12070,8 +12075,10 @@ async function runTests() {
             trustSlot1839.innerHTML.includes('Důvěra 93/100')
         );
 
-        // Switch to vi and en: dot-grouped VND and dot-decimal scores remain intact.
+        // Switch to vi and en: dot-grouped VND stays, scores take the locale's
+        // decimal sign (comma in vi, dot in en; DOS/Rate#2425).
         for (const loc of ['vi', 'en'] as const) {
+          const dec = (n: string) => (loc === 'vi' ? n.replace('.', ',') : n);
           activePanelLocale = loc;
           storageListeners1839.at(-1)!(
             { lookup_tab_latest: { newValue: loc } },
@@ -12081,10 +12088,10 @@ async function runTests() {
           const grouped1839 = (dotted: string) =>
             loc === 'vi' ? dotted : dotted.replace(/\./g, ',');
           assert.ok(root1839.innerHTML.includes(grouped1839('15.990.000 ₫')));
-          assert.ok(root1839.innerHTML.includes('★ 4.4 / 5'));
-          assert.ok(root1839.innerHTML.includes('(★ 4.3)'));
+          assert.ok(root1839.innerHTML.includes(`★ ${dec('4.4')} / 5`));
+          assert.ok(root1839.innerHTML.includes(`(★ ${dec('4.3')})`));
           assert.equal(root1839.innerHTML.includes('/ 10'), false);
-          assert.ok(root1839.innerHTML.includes('★ 4.5 / 5'));
+          assert.ok(root1839.innerHTML.includes(`★ ${dec('4.5')} / 5`));
           assert.ok(
             radarSlot1839.innerHTML.includes(grouped1839('13.990.000 ₫'))
           );
@@ -15652,7 +15659,7 @@ async function runTests() {
     const NBSP2092 = '\u00A0';
     assert.equal(
       formatSafeExtensionPrice(5.4, { currency: 'PCT', locale: 'vi' }),
-      '5.4%'
+      '5,4%'
     );
     assert.equal(
       formatSafeExtensionPrice(5.4, { currency: 'PCT', locale: 'en' }),

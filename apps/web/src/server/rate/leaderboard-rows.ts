@@ -93,7 +93,9 @@ export function buildLeaderboardCategoryPayload(
 ): LeaderboardCategoryPayload {
   const formatted = options.namesFormatted
     ? products
-    : products.map((p) => withFormattedDisplayName(p, locale));
+    : products.map((p) =>
+        withFormattedDisplayName(p, locale, { categorySlug: category })
+      );
   return {
     category,
     rows: formatted.map(withLeaderboardRow) as MasterProduct[],

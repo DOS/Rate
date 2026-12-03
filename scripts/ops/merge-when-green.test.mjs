@@ -12,6 +12,7 @@ import {
   BLOCKED_POLLS,
   decide,
   evaluateChecks,
+  IGNORED_CHECKS,
   ignoredRequired,
   latestRuns,
   MAX_LINE,
@@ -145,6 +146,52 @@ test('an --ignore that hides a required check is refused', () => {
     ['task-claim']
   );
   assert.deepEqual(ignoredRequired(['task-claim'], ['E2E (Playwright)']), []);
+});
+
+test('ignores a completed failing Dependabot check run by default', () => {
+  assert.deepEqual(
+    evaluateChecks([...green, run('Dependabot', 'completed', 'failure')]),
+    { state: 'passed' }
+  );
+  assert.deepEqual(
+    evaluateChecks([
+      ...green,
+      run('Dependabot', 'completed', 'failure'),
+      run('CI', 'completed', 'failure', 2),
+    ]),
+    { state: 'failed', failed: ['CI'] }
+  );
+  assert.deepEqual(
+    evaluateChecks([...green, run('Dependabot', 'completed', 'failure')], [], {
+      ignore: [],
+    }),
+    { state: 'failed', failed: ['Dependabot'] }
+  );
+});
+
+test('fails closed when Dependabot is required in rulesets or --require', () => {
+  assert.deepEqual(
+    evaluateChecks([...green, run('Dependabot', 'completed', 'failure')], [], {
+      required: ['Dependabot'],
+    }),
+    { state: 'pending', pending: ['Dependabot'] }
+  );
+  assert.deepEqual(
+    evaluateChecks([...green, run('Dependabot', 'completed', 'success')], [], {
+      required: ['Dependabot'],
+    }),
+    { state: 'pending', pending: ['Dependabot'] }
+  );
+  assert.deepEqual(ignoredRequired(['Dependabot'], IGNORED_CHECKS), [
+    'Dependabot',
+  ]);
+  assert.deepEqual(
+    ignoredRequired(
+      ['Typecheck & Build Monorepo', 'Dependabot'],
+      ['Dependabot']
+    ),
+    ['Dependabot']
+  );
 });
 
 test('reads the required check names from the branch rules', () => {
@@ -564,7 +611,15 @@ test('the lint timeout defaults to three minutes and takes a positive override',
  * A fake GitHub for mergeWhenGreen: a green squash PR into dev, a clock that
  * moves only when told, and a record of every write (DOS/Rate#1513).
  */
-function fakeGitHub({ mergeableState = 'clean', onCommits, onRules } = {}) {
+function fakeGitHub({
+  mergeableState = 'clean',
+  checkRuns = [
+    { id: 1, name: 'build', status: 'completed', conclusion: 'success' },
+  ],
+  rules = [],
+  onCommits,
+  onRules,
+} = {}) {
   let clock = 0;
   const writes = [];
   const pr = {
@@ -587,15 +642,13 @@ function fakeGitHub({ mergeableState = 'clean', onCommits, onRules } = {}) {
       if (url.endsWith('/status')) return { statuses: [] };
       if (url.includes('/rules/branches/')) {
         onRules?.(() => (clock += 1_000));
-        return [];
+        return rules;
       }
       return pr;
     },
     ghPaginated: (url) => {
       if (url.includes('/check-runs')) {
-        return [
-          { id: 1, name: 'build', status: 'completed', conclusion: 'success' },
-        ];
+        return checkRuns;
       }
       onCommits?.(() => (clock += 1_000));
       return [{ message: 'fix(web): a thing' }];
@@ -697,4 +750,71 @@ test('a merge waits for a slow lint, and a rejection it reports writes nothing',
     assert.match(result.message, /commitlint rejects the squash header/);
     assert.deepEqual(rejected.writes, []);
   }
+});
+
+test('mergeWhenGreen ignores failing Dependabot unless required by ruleset or --require', async () => {
+  const { io, writes } = fakeGitHub({
+    checkRuns: [
+      { id: 1, name: 'build', status: 'completed', conclusion: 'success' },
+      { id: 2, name: 'Dependabot', status: 'completed', conclusion: 'failure' },
+    ],
+  });
+  const okResult = await mergeWhenGreen({
+    number: 41,
+    timeoutMs: 500,
+    intervalMs: 10,
+    lint: lintOk,
+    io,
+  });
+  assert.deepEqual(okResult, { ok: true, message: 'PR 41 MERGED merged-sha' });
+  assert.deepEqual(writes, [
+    'repos/DOS/Rate/pulls/41/merge',
+    'repos/DOS/Rate/git/refs/heads/feat/x',
+  ]);
+
+  const rulesetBlocked = fakeGitHub({
+    checkRuns: [
+      { id: 1, name: 'build', status: 'completed', conclusion: 'success' },
+      { id: 2, name: 'Dependabot', status: 'completed', conclusion: 'failure' },
+    ],
+    rules: [
+      {
+        type: 'required_status_checks',
+        parameters: { required_status_checks: [{ context: 'Dependabot' }] },
+      },
+    ],
+  });
+  const refused = await mergeWhenGreen({
+    number: 41,
+    ignore: ['Dependabot'],
+    timeoutMs: 500,
+    intervalMs: 10,
+    lint: lintOk,
+    io: rulesetBlocked.io,
+  });
+  assert.equal(refused.ok, false);
+  assert.match(
+    refused.message,
+    /cannot --ignore required check\(s\) Dependabot/
+  );
+  assert.deepEqual(rulesetBlocked.writes, []);
+
+  const requireFlagBlocked = fakeGitHub({
+    checkRuns: [
+      { id: 1, name: 'build', status: 'completed', conclusion: 'success' },
+      { id: 2, name: 'Dependabot', status: 'completed', conclusion: 'failure' },
+    ],
+    onRules: (tick) => tick(),
+  });
+  const timedOut = await mergeWhenGreen({
+    number: 41,
+    required: ['Dependabot'],
+    timeoutMs: 500,
+    intervalMs: 10,
+    lint: lintOk,
+    io: requireFlagBlocked.io,
+  });
+  assert.equal(timedOut.ok, false);
+  assert.match(timedOut.message, /waiting on Dependabot/);
+  assert.deepEqual(requireFlagBlocked.writes, []);
 });

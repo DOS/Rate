@@ -3,44 +3,22 @@
 [data-bs-theme='light'] {
   --bs-body-bg: #f8fafc;
   --bs-white: #ffffff;
-  --bs-body-bg-rgb: 248, 250, 252;
-  --bs-card-bg: #ffffff;
   --bs-body-color: #0f172a;
   --paragraphColor: #334155;
   --bs-muted: #475569;
-  --bs-muted-2: #64748b;
-  --bs-body-color-rgb: 15, 23, 42;
-  --bs-dark-text: #0f172a;
   --bs-primary: #d83030;
-  --bs-light: #f1f5f9;
-  --bs-light-gray: rgba(255, 255, 255, 0.78);
   --bs-dark: #0f1113;
-  --bs-primary-rgb: 216, 48, 48;
-  --bs-light-rgb: 241, 245, 249;
-  --bs-dark-rgb: 15, 17, 19;
-  --bs-primary-2: #0f1113;
-  --bs-primary-text-emphasis: #b42828;
   --bs-primary-bg-subtle: #fff1f2;
-  --bs-primary-bg-dark: #b42828;
-  --bs-primary-border-subtle: #ffe4e6;
-  --bs-danger-bg-subtle: #fff1f2;
   --headingColor: #0f172a;
   --bs-link-color: #0f172a;
   --bs-link-color-rgb: 15, 23, 42;
   --bs-link-hover-color: #d83030;
   --bs-link-hover-color-rgb: 216, 48, 48;
-  --bs-link-decoration: none;
   --bs-code-color: #4f46e5;
-  // style.scss's .form-control reads this; it was never defined, so input text
-  // inherited the surrounding color (white text in white inputs on dark heroes).
-  // Inputs keep the light body background everywhere, so the ink stays dark.
-  --bs-form-color: #0f172a;
   --bs-highlight-color: #0f172a;
   --bs-highlight-bg: #fef3c7;
   --bs-border-color: #e2e8f0;
-  --bs-border-color-translucent: rgba(15, 23, 42, 0.08);
   --bs-nav-color: #0f172a;
-  --bs-dashboard-bg: #0f1113;
 
   // Rate.vn v3.0 Semantic Tokens
   --rate-bg-canvas: #f8fafc;
@@ -175,7 +153,6 @@
   // Element rules in style.scss read these Bootstrap/template variables directly
   --paragraphColor: #cbd5e1;
   --bs-body-color: #f8fafc;
-  --bs-body-color-rgb: 248, 250, 252;
   --bs-link-color: #f8fafc;
   --bs-link-color-rgb: 248, 250, 252;
   --bs-link-hover-color: #ff6b6b;
@@ -485,8 +462,8 @@
   }
 }
 
-// Home category directory grid: explicit 1/2/3/4 columns (never Bootstrap's
-// equal-width `.col-xl`, which collapsed 27+ items into 9 narrow columns).
+// Home category directory grid: explicit 1/2/3/4 columns (never equal-width
+// auto-columns, which collapsed 27+ items into 9 narrow columns).
 .rate-category-grid {
   display: grid;
   grid-template-columns: repeat(1, minmax(0, 1fr));
@@ -1160,36 +1137,6 @@
   }
 }
 
-// style.scss ends with a template leftover, `.form-control { border: none
-// !important }`, that erased every text field's outline; on light cards the
-// field then matched the card and could not be seen (login, contact, deals
-// search, review form, input-group searches). Only `border-0` fields (pill
-// searches) stay borderless; input-group halves keep three sides and drop the
-// shared seam. Doubled class: outranks the template's .form-group.form-border.
-body .form-control.form-control:not(.border-0) {
-  border: 1px solid var(--rate-input-border) !important;
-  // Obsidian on the dark theme (_theme.scss), white everywhere else.
-  background-color: var(--rate-input-bg, #fff);
-
-  &.border-start-0 {
-    border-left-width: 0 !important;
-  }
-
-  &.border-end-0 {
-    border-right-width: 0 !important;
-  }
-
-  &:focus {
-    border-color: var(--rate-brand) !important;
-    box-shadow: 0 0 0 3px rgba(216, 48, 48, 0.18);
-  }
-
-  &:disabled,
-  &[readonly] {
-    background-color: #f1f5f9;
-  }
-}
-
 // Desktop navbar categories dropdown (DOS/Rate#611). The toggle matches the
 // template's nav links; below lg the toggle hides and the catalogue links
 // list inline in the phone menu like any other link.
@@ -1341,8 +1288,8 @@ body .form-control.form-control:not(.border-0) {
   min-height: 100vh;
 }
 
-// Skip link (DOS/Rate#764): .visually-hidden-focusable hides it until it has
-// focus; then it shows above the sticky navbar instead of pushing it down.
+// Skip link (DOS/Rate#764): hidden until it has focus, then shows above the
+// sticky navbar instead of pushing it down.
 .rate-skip-link:focus {
   position: fixed !important;
   top: 0.75rem;

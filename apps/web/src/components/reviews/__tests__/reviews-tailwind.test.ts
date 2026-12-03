@@ -203,18 +203,17 @@ function main() {
     new URL('../../../app/style/tailwind.css', import.meta.url),
     'utf8'
   );
-  assert.ok(
-    tailwindCss.includes(
-      '@source "../../components/reviews/JReviewsSection.tsx";'
-    ),
-    'tailwind.css must scan JReviewsSection.tsx'
-  );
-  assert.ok(
-    tailwindCss.includes(
-      '@source "../../components/reviews/ReviewFormV2.tsx";'
-    ),
-    'tailwind.css must scan ReviewFormV2.tsx'
-  );
+  for (const expectedSource of [
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
+  ]) {
+    assert.ok(
+      tailwindCss.includes(expectedSource),
+      `tailwind.css must include ${expectedSource}`
+    );
+  }
 
   for (const rel of [
     '../JReviewsSection.tsx',
