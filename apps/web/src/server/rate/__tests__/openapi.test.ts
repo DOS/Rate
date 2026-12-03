@@ -271,6 +271,7 @@ async function main() {
   );
   assert.match(chainBranchesGet.description, /`chains`/);
   assert.match(chainBranchesGet.description, /`banks`/);
+  assert.match(chainBranchesGet.description, /display_name/);
   const chainSlugParam = chainBranchesGet.parameters?.find(
     (p) => p.name === 'slug'
   );
@@ -313,6 +314,10 @@ async function main() {
     chainBranches200Schema?.properties?.chain?.properties?.name?.type,
     'string'
   );
+  assert.equal(
+    chainBranches200Schema?.properties?.chain?.properties?.display_name?.type,
+    'string'
+  );
   assert.deepEqual(
     chainBranches200Schema?.properties?.chain?.properties?.category_slug?.enum,
     ['chains', 'banks']
@@ -345,6 +350,10 @@ async function main() {
     properties?: Record<string, OpenApiPropertyDoc>;
   };
   assert.ok(chainBranchSummarySchema?.required?.includes('item_id'));
+  assert.equal(
+    chainBranchSummarySchema?.properties?.display_name?.type,
+    'string'
+  );
   assert.ok(chainBranchSummarySchema?.properties?.rating_score);
   assert.ok(chainBranchSummarySchema?.properties?.expert_rating);
 
@@ -846,12 +855,15 @@ async function main() {
     '/api/v1/rate/compare',
     '/api/v1/rate/deals',
     '/api/v1/rate/leaderboard',
+    '/api/v1/rate/stats',
     '/api/v1/rate/versus',
     '/api/v1/rate/watchlist',
     '/api/v1/rate/combo-cart',
+    '/api/v1/rate/merchants/{id}',
     '/api/v1/rate/lookup',
     '/api/v1/rate/inspect',
     '/api/v1/rate/extension/lookup',
+    '/api/v1/rate/chains/{slug}/branches',
   ] as const) {
     const op = spec.paths[apiPath]?.get;
     assert.ok(op, `GET ${apiPath} must exist`);
@@ -862,6 +874,18 @@ async function main() {
     assert.deepEqual(localeParam.schema.enum, ['vi', 'en', 'cs']);
     assert.equal(localeParam.schema.default, 'vi');
   }
+
+  const statsGet = spec.paths['/api/v1/rate/stats']?.get;
+  assert.ok(statsGet, 'GET /api/v1/rate/stats must exist');
+  assert.match(statsGet.description, /product_display_name/);
+  assert.match(statsGet.description, /recentReviewsSample/);
+  assert.doesNotMatch(statsGet.description, /[\u2013\u2014]/);
+  const statsLocaleParam = statsGet.parameters?.find(
+    (p) => p.name === 'locale'
+  );
+  assert.ok(statsLocaleParam, '/api/v1/rate/stats must declare locale param');
+  assert.match(statsLocaleParam.description, /product_display_name/);
+  assert.doesNotMatch(statsLocaleParam.description, /[\u2013\u2014]/);
 
   assert.equal(productsItemProps?.display_name?.type, 'string');
   assert.equal(
@@ -921,6 +945,47 @@ async function main() {
     inspectionResultProps?.suggestions?.items?.properties?.display_name?.type,
     'string'
   );
+
+  const merchantById200Data = spec.paths['/api/v1/rate/merchants/{id}']?.get
+    ?.responses['200']?.content?.['application/json']?.schema as
+    | {
+        properties?: {
+          data?: {
+            allOf?: Array<{
+              $ref?: string;
+              properties?: {
+                listings?: OpenApiPropertyDoc;
+              };
+            }>;
+          };
+        };
+      }
+    | undefined;
+  const merchantListingsBranch =
+    merchantById200Data?.properties?.data?.allOf?.find((branch) =>
+      Boolean(branch.properties?.listings)
+    );
+  const merchantMasterProps =
+    merchantListingsBranch?.properties?.listings?.items?.properties
+      ?.master_product?.properties;
+  assert.ok(
+    merchantMasterProps,
+    '/api/v1/rate/merchants/{id} listings[].master_product properties must exist'
+  );
+  assert.deepEqual(
+    merchantListingsBranch?.properties?.listings?.items?.properties
+      ?.master_product?.type,
+    ['object', 'null']
+  );
+  assert.equal(merchantMasterProps.name?.type, 'string');
+  assert.equal(merchantMasterProps.display_name?.type, 'string');
+  assert.equal(merchantMasterProps.display_names?.type, 'object');
+  assert.equal(merchantMasterProps.slug?.type, 'string');
+  assert.equal(merchantMasterProps.brand?.type, 'string');
+  assert.equal(merchantMasterProps.category_slug?.type, 'string');
+  assert.equal(merchantMasterProps.market_min_price?.type, 'number');
+  assert.equal(merchantMasterProps.market_max_price?.type, 'number');
+  assert.equal(merchantMasterProps.merchant_count?.type, 'integer');
 
   // 9. DOS/Rate#2456: /api/v1/rate/combo-cart OpenAPI schema and runtime #2451 parity
   const comboCartGet = spec.paths['/api/v1/rate/combo-cart']?.get;
@@ -1112,7 +1177,7 @@ async function main() {
   }
 
   console.warn(
-    '✅ OpenAPI ReviewItem schema & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456)'
+    '✅ OpenAPI ReviewItem schema & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467)'
   );
 }
 

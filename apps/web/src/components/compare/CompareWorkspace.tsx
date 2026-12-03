@@ -1085,6 +1085,31 @@ export function applyCompareItemLookupOutcomes(
   return { confirmed, nextRetryAt };
 }
 
+export type CompareProductTitleInput = MasterProduct & {
+  readonly display_name?: string | null;
+};
+
+/**
+ * Prefers the API-supplied localized `display_name` when present, falling back
+ * to `withFormattedDisplayName` for server-hydrated or mock records.
+ */
+export function withResolvedCompareDisplayName<
+  T extends CompareProductTitleInput,
+>(
+  product: T,
+  locale?: string | null,
+  options?: Parameters<typeof withFormattedDisplayName>[2]
+): T {
+  const apiDisplayName =
+    typeof product.display_name === 'string' ? product.display_name.trim() : '';
+  if (apiDisplayName) {
+    return apiDisplayName === product.name
+      ? product
+      : { ...product, name: apiDisplayName };
+  }
+  return withFormattedDisplayName(product, locale, options);
+}
+
 /** A retry render can join an existing lookup. Only its owner may settle it. */
 export function startCompareItemLookup(
   slug: string,
@@ -2914,6 +2939,7 @@ export default function CompareWorkspace({
   // so a candidate that joins the comparison has its sheet read from the
   // products API; the exports wait for it.
   const fullRowsRef = useRef(new Map<string, MasterProduct>());
+  const fullRowsLocaleRef = useRef(toFormatLocale(locale));
   const [specsLoading, setSpecsLoading] = useState(false);
   useEffect(() => {
     for (const p of initialProducts) fullRowsRef.current.set(p.slug, p);
@@ -2922,7 +2948,13 @@ export default function CompareWorkspace({
     for (const p of remoteResults ?? []) fullRowsRef.current.set(p.slug, p);
   }, [remoteResults]);
   useEffect(() => {
+    const requestLocale = toFormatLocale(locale);
     const known = fullRowsRef.current;
+    if (fullRowsLocaleRef.current !== requestLocale) {
+      fullRowsLocaleRef.current = requestLocale;
+      known.clear();
+      for (const p of initialProducts) known.set(p.slug, p);
+    }
     if (
       storedProducts.some((p) => known.has(p.slug) && known.get(p.slug) !== p)
     ) {
@@ -2937,10 +2969,12 @@ export default function CompareWorkspace({
     let cancelled = false;
     void Promise.all(
       missing.map((slug) =>
-        fetch(`/api/v1/rate/products/${encodeURIComponent(slug)}`)
+        fetch(
+          `/api/v1/rate/products/${encodeURIComponent(slug)}?locale=${encodeURIComponent(requestLocale)}`
+        )
           .then((res) => (res.ok ? res.json() : null))
           .then((json: unknown) =>
-            productFromProductAnswer<MasterProduct>(json, slug)
+            productFromProductAnswer<CompareProductTitleInput>(json, slug)
           )
           .catch(() => null)
       )
@@ -2948,7 +2982,12 @@ export default function CompareWorkspace({
       if (cancelled) return;
       for (const row of rows) {
         if (row) {
-          known.set(row.slug, withFormattedDisplayName(row, locale));
+          known.set(
+            row.slug,
+            withResolvedCompareDisplayName(row, locale, {
+              categorySlug: getMasterProductCategorySlug(row),
+            })
+          );
         }
       }
       if (rows.some(Boolean)) {
@@ -2961,7 +3000,7 @@ export default function CompareWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [storedProducts, locale]);
+  }, [storedProducts, locale, initialProducts]);
 
   // Sync local products state when server initialProducts prop updates (e.g. Back/Forward navigation)
   useEffect(() => {
@@ -3251,13 +3290,13 @@ export default function CompareWorkspace({
       setIsSearching(true);
       try {
         const res = await fetch(
-          `/api/v1/rate/products?category=${encodeURIComponent(activeCategory)}&q=${encodeURIComponent(q)}&limit=8`,
+          `/api/v1/rate/products?category=${encodeURIComponent(activeCategory)}&q=${encodeURIComponent(q)}&limit=8&locale=${encodeURIComponent(toFormatLocale(locale))}`,
           { signal: controller.signal }
         );
         if (res.ok) {
           const json = (await res.json()) as {
             ok: boolean;
-            data?: MasterProduct[];
+            data?: CompareProductTitleInput[];
           };
           if (json.ok && Array.isArray(json.data)) {
             setRemoteResults(
@@ -3267,7 +3306,7 @@ export default function CompareWorkspace({
                     getMasterProductCategorySlug(item) === activeCategory
                 )
                 .map((item) =>
-                  withFormattedDisplayName(item, locale, {
+                  withResolvedCompareDisplayName(item, locale, {
                     categorySlug: activeCategory,
                   })
                 )

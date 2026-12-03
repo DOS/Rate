@@ -31,60 +31,72 @@ import {
 } from '@/lib/locale-format';
 import { resolveListingPriceCurrency } from '@/lib/rate-domain';
 import { toFormatLocale } from '@/lib/locale-format';
+import type { SupportedRateLocale } from '@/lib/rate-i18n';
 
-function resolveSizePanelName(
+export function resolveSizePanelName(
   product: ItemSizePanelData['product'],
   locale: string
 ): string {
-  return product.display_names?.[toFormatLocale(locale)] ?? product.name;
+  return (
+    product.display_name?.trim() ||
+    product.display_names?.[toFormatLocale(locale)]?.trim() ||
+    product.name
+  );
 }
 
 export type ItemSizePanelKind = 'strip' | 'history' | 'offers';
 
-// The request in flight per size, shared by the size's three panels. It is
-// dropped once settled, so a later pick reads fresh data (the route itself is
-// cached for 5 minutes).
+// The request in flight per size and locale, shared by the size's three panels.
+// It is dropped once settled, so a later pick reads fresh data (the route
+// itself is cached for 5 minutes).
 const inFlight = new Map<string, Promise<ItemSizePanelData>>();
 
-function loadSize(slug: string): Promise<ItemSizePanelData> {
-  let load = inFlight.get(slug);
+function loadSize(slug: string, locale: string): Promise<ItemSizePanelData> {
+  const key = `${slug}\0${toFormatLocale(locale)}`;
+  let load = inFlight.get(key);
   if (!load) {
-    load = fetch(itemSizePanelPath(slug))
+    load = fetch(itemSizePanelPath(slug, locale))
       .then((res) => (res.ok ? res.json() : Promise.reject(res.status)))
       .then((json: { ok?: boolean; data?: ItemSizePanelData }) =>
         json?.ok && json.data ? json.data : Promise.reject('no data')
       );
-    const settle = () => inFlight.delete(slug);
+    const settle = () => inFlight.delete(key);
     load.then(settle, settle);
-    inFlight.set(slug, load);
+    inFlight.set(key, load);
   }
   return load;
 }
 
 function useSizePanel(
   slug: string | undefined,
-  attempt: number
+  attempt: number,
+  locale: string
 ): {
   data: ItemSizePanelData | null;
   failed: boolean;
 } {
+  const resolvedLocale: SupportedRateLocale = toFormatLocale(locale);
   const [state, setState] = useState<{
     slug?: string;
+    locale?: SupportedRateLocale;
     data: ItemSizePanelData | null;
     failed: boolean;
   }>({ data: null, failed: false });
   useEffect(() => {
     if (!slug) return;
     let live = true;
-    loadSize(slug).then(
-      (data) => live && setState({ slug, data, failed: false }),
-      () => live && setState({ slug, data: null, failed: true })
+    loadSize(slug, resolvedLocale).then(
+      (data) =>
+        live && setState({ slug, locale: resolvedLocale, data, failed: false }),
+      () =>
+        live &&
+        setState({ slug, locale: resolvedLocale, data: null, failed: true })
     );
     return () => {
       live = false;
     };
-  }, [slug, attempt]);
-  return state.slug === slug
+  }, [slug, attempt, resolvedLocale]);
+  return state.slug === slug && state.locale === resolvedLocale
     ? { data: state.data, failed: state.failed }
     : { data: null, failed: false };
 }
@@ -302,12 +314,14 @@ export default function ItemLazySizePanel({
   context: ItemSizeStripContext;
 }) {
   const t = useTranslations('productDetail');
+  const locale = useLocale();
   const selected = useSelectedVariant(Object.keys(slugs), defaultKey);
   const lazy = selected !== defaultKey;
   const [attempt, setAttempt] = useState(0);
   const { data, failed } = useSizePanel(
     lazy ? slugs[selected] : undefined,
-    attempt
+    attempt,
+    locale
   );
   if (!lazy) return <Fragment key={defaultKey}>{defaultNode}</Fragment>;
   if (data) {

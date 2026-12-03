@@ -122,8 +122,12 @@ export async function generateMetadata({
   const canonicalUrl = plan
     ? `https://rate.vn${plan.canonical}`
     : `https://rate.vn/compare/${canonicalVersusSlug}`;
-  const nameA = formatProductDisplayTitle(a, lang);
-  const nameB = formatProductDisplayTitle(b, lang);
+  const nameA = formatProductDisplayTitle(a, lang, {
+    categorySlug: getMasterProductCategorySlug(a),
+  });
+  const nameB = formatProductDisplayTitle(b, lang, {
+    categorySlug: getMasterProductCategorySlug(b),
+  });
   const fullTitle = t('versusMetaTitle', { nameA, nameB });
   // Both names first; the fixed text, then the site name, give way to fit a
   // search result (DOS/Rate#777). The share card keeps the full title.
@@ -287,11 +291,13 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
   ]);
   const itemProdA = withFormattedDisplayName(
     attachVersusItemSlug(prodA, itemSlugBySlug),
-    lang
+    lang,
+    { categorySlug: getMasterProductCategorySlug(prodA) }
   );
   const itemProdB = withFormattedDisplayName(
     attachVersusItemSlug(prodB, itemSlugBySlug),
-    lang
+    lang,
+    { categorySlug: getMasterProductCategorySlug(prodB) }
   );
   const catSlug = getMasterProductCategorySlug(itemProdA);
   const scoreA = scoreMasterProductForLeaderboard(itemProdA, 'combined');
@@ -301,7 +307,12 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
   // its full sheet from the page the selection navigates to (DOS/Rate#1515).
   const scoredDirectory = directory.map(withScoringSpecs);
   const candidateRows = scoredDirectory.map((p) =>
-    attachVersusItemSlug(withFormattedDisplayName(p, lang), itemSlugBySlug)
+    attachVersusItemSlug(
+      withFormattedDisplayName(p, lang, {
+        categorySlug: getMasterProductCategorySlug(p),
+      }),
+      itemSlugBySlug
+    )
   );
 
   // Summary ItemList: each item links to its product page, which carries the

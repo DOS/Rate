@@ -111,11 +111,35 @@ import {
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
   formatPlainPercent,
+  toFormatLocale,
 } from '@/lib/locale-format';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 
 const INSPECT_CONTROL_CHARS_RE = /\p{Cc}+/gu;
+
+export type InspectProductTitleInput = Parameters<
+  typeof formatProductDisplayTitle
+>[0] & {
+  readonly display_name?: string | null;
+};
+
+/**
+ * Prefers the API-supplied localized `display_name` when present, falling back
+ * to `formatProductDisplayTitle` for server-hydrated or mock records.
+ */
+export function resolveInspectProductDisplayName(
+  product: InspectProductTitleInput | null | undefined,
+  locale?: string | null,
+  options?: Parameters<typeof formatProductDisplayTitle>[2]
+): string {
+  const apiDisplayName =
+    typeof product?.display_name === 'string'
+      ? product.display_name.trim()
+      : '';
+  if (apiDisplayName) return apiDisplayName;
+  return formatProductDisplayTitle(product, locale, options);
+}
 
 export function sanitizeInspectQuery(rawQuery: unknown, maxLen = 512): string {
   if (typeof rawQuery !== 'string') return '';
@@ -950,10 +974,13 @@ export function buildInspectAuditMarkdown(params: {
     currency,
     suppressRetailPriceVerdict = false,
   } = params;
+  const masterCategorySlug = master
+    ? getMasterProductCategorySlug(master)
+    : null;
   const mdCurrency =
     currency ||
     resolveListingPriceCurrency({
-      categorySlug: master ? getMasterProductCategorySlug(master) : null,
+      categorySlug: masterCategorySlug,
       metadata: master?.metadata,
     });
   const cleanQuery = sanitizeInspectQuery(queryInput);
@@ -1022,7 +1049,7 @@ export function buildInspectAuditMarkdown(params: {
     `- **${t('mdQuery')}:** \`${cleanQuery}\``,
     ...(master
       ? [
-          `- **${t('mdProduct')}:** ${sanitizeInspectMarkdownInline(formatProductDisplayTitle(master, locale), '-', locale)} (\`${sanitizeInspectMarkdownCodeSpan(master.model_key)}\`)`,
+          `- **${t('mdProduct')}:** ${sanitizeInspectMarkdownInline(resolveInspectProductDisplayName(master, locale, { categorySlug: masterCategorySlug }), '-', locale)} (\`${sanitizeInspectMarkdownCodeSpan(master.model_key)}\`)`,
           `- **${t('mdBuyerScore')}:** ${
             hasShownUserRating
               ? `★ ${formatPlainDecimal(formatScoreFixed(clampedUserRating, 2), locale)}/${formatDecimal(5, locale, 1)}`
@@ -1390,7 +1417,7 @@ export default function DeepInspectWorkspace({
     setErrorMsg(null);
     try {
       const res = await fetch(
-        `/api/v1/rate/inspect?q=${encodeURIComponent(clean)}`
+        `/api/v1/rate/inspect?q=${encodeURIComponent(clean)}&locale=${encodeURIComponent(toFormatLocale(locale))}`
       );
       const payload = (await res.json()) as {
         ok?: boolean;
@@ -2675,7 +2702,7 @@ export default function DeepInspectWorkspace({
                         {t('masterProductSection')}
                       </Badge>
                       <h3 className="mt-[0px]! mb-[4px]! text-[22px]! leading-[1.25]! font-bold! text-fg-primary!">
-                        {formatProductDisplayTitle(master, locale, {
+                        {resolveInspectProductDisplayName(master, locale, {
                           categorySlug: inspectCategorySlug,
                         })}
                       </h3>
@@ -2696,9 +2723,13 @@ export default function DeepInspectWorkspace({
                         includeWatchlist={!isOrganization}
                         item={{
                           slug: master.slug,
-                          name: formatProductDisplayTitle(master, locale, {
-                            categorySlug: inspectCategorySlug,
-                          }),
+                          name: resolveInspectProductDisplayName(
+                            master,
+                            locale,
+                            {
+                              categorySlug: inspectCategorySlug,
+                            }
+                          ),
                           brand: master.brand,
                           categoryPath: productCategoryPath,
                           currency: inspectCurrency,
@@ -2712,9 +2743,13 @@ export default function DeepInspectWorkspace({
                       {!isOrganization && watchableMinPriceVnd > 0 && (
                         <PriceWatchButton
                           slug={master.slug}
-                          name={formatProductDisplayTitle(master, locale, {
-                            categorySlug: inspectCategorySlug,
-                          })}
+                          name={resolveInspectProductDisplayName(
+                            master,
+                            locale,
+                            {
+                              categorySlug: inspectCategorySlug,
+                            }
+                          )}
                           brand={master.brand}
                           categoryPath={productCategoryPath}
                           currency={inspectCurrency}
@@ -3207,7 +3242,9 @@ export default function DeepInspectWorkspace({
                         }
                       >
                         {formatInspectSuggestionLabel(
-                          formatProductDisplayTitle(item, locale),
+                          resolveInspectProductDisplayName(item, locale, {
+                            categorySlug: getMasterProductCategorySlug(item),
+                          }),
                           item.min_price,
                           locale,
                           resolveListingPriceCurrency({

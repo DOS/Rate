@@ -55,7 +55,7 @@
     flex-shrink: 0;
     border-radius: 8px;
     border: 1px solid var(--rate-border-subtle);
-    background-color: var(--bs-white);
+    background-color: #ffffff;
     padding: 4px;
     object-fit: contain;
   }

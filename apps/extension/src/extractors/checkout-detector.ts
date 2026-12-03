@@ -21,6 +21,7 @@ import {
   parseVndPriceText,
   sanitizeProductUrl,
 } from './ecommerce-detector.js';
+import { resolveExtensionMasterDisplayName } from '../i18n.js';
 
 export const MAX_CART_LINE_ITEMS = 5;
 export const CHECKOUT_MIN_SAVINGS_VND = 200_000;
@@ -1385,7 +1386,9 @@ export function evaluateCheckoutItemTrap(
 
   const displayTitle =
     sliceCodePoints(
-      stripLoneSurrogates(lookup.masterProduct?.name || item.title).trim(),
+      stripLoneSurrogates(
+        resolveExtensionMasterDisplayName(lookup.masterProduct) || item.title
+      ).trim(),
       200
     ) || item.title;
 
