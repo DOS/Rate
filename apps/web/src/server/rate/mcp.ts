@@ -2796,6 +2796,7 @@ async function executeGetGenuineDeals(
         deal.displayNames?.[locale] ||
         formatProductDisplayTitle(
           {
+            slug: deal.productSlug,
             name: deal.productName,
             brand: deal.brand,
             category_slug: deal.categorySlug,
@@ -3487,7 +3488,11 @@ async function executeGetChainBranches(
       slug: sanitizeMcpPublicText(branch.slug, 120),
       name: sanitizeMcpPublicText(branch.name, 240),
       display_name: sanitizeMcpDisplayName(
-        { name: branch.name, category_slug: branch.category_slug },
+        {
+          slug: branch.slug,
+          name: branch.name,
+          category_slug: branch.category_slug,
+        },
         locale,
         branch.category_slug
       ),
@@ -3532,7 +3537,11 @@ async function executeGetChainBranches(
       slug: sanitizeMcpPublicText(chain.slug, 120),
       name: sanitizeMcpPublicText(chain.name, 240),
       display_name: sanitizeMcpDisplayName(
-        { name: chain.name, category_slug: chainCategorySlug },
+        {
+          slug: chain.slug,
+          name: chain.name,
+          category_slug: chainCategorySlug,
+        },
         locale,
         chainCategorySlug
       ),
@@ -3629,6 +3638,7 @@ function formatRelatedItemParty(
     name: sanitizeMcpPublicText(party.name, 240),
     display_name: sanitizeMcpDisplayName(
       {
+        slug: party.slug,
         name: party.name,
         brand: party.brand,
         category_slug: party.category_slug,
@@ -3713,6 +3723,7 @@ async function executeGetItemRelations(
       name: sanitizeMcpPublicText(resolvedItem.name, 240),
       display_name: sanitizeMcpDisplayName(
         {
+          slug: resolvedItem.slug,
           name: resolvedItem.name,
           brand: resolvedItem.brand,
           category_slug: categorySlug,

@@ -22,6 +22,7 @@ import { SOURCED_SEEDS_WAVE2_PHONES } from './flagship-seed-sourced-wave2-phones
 import { SOURCED_SEEDS_WAVE3_APPLIANCES } from './flagship-seed-sourced-wave3-appliances.js';
 import { SOURCED_SEEDS_WAVE4 } from './flagship-seed-sourced-wave4-appliances-cameras.js';
 import { SOURCED_SEEDS_WAVE4B } from './flagship-seed-sourced-wave4b-appliances.js';
+import { SOURCED_SEEDS_WAVE5_TVS_MONITORS } from './flagship-seed-sourced-wave5-tvs-monitors.js';
 
 /**
  * Spec-only device catalog entry. It deliberately carries no listings, prices, merchants,
@@ -3785,6 +3786,9 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   // Wave 4b sourced refrigerator, washing machine, air conditioner and air purifier seeds for
   // the top-gap keys (flagship-seed-sourced-wave4b-appliances.ts, DOS/Rate#2435).
   ...SOURCED_SEEDS_WAVE4B,
+  // Wave 5 sourced television and monitor seeds
+  // (flagship-seed-sourced-wave5-tvs-monitors.ts, DOS/Rate#2432).
+  ...SOURCED_SEEDS_WAVE5_TVS_MONITORS,
 ];
 
 /**

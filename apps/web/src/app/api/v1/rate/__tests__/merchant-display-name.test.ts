@@ -32,9 +32,9 @@ const EXPECTED_TV_DISPLAY_NAMES = {
 } as const;
 
 const TV_FALLBACK_DISPLAY_NAMES = {
-  vi: 'Tivi LG 55 inch OLED55C4PSA',
-  en: 'LG 55" TV OLED55C4PSA',
-  cs: 'Televize LG 55" OLED55C4PSA',
+  vi: 'Tivi LG OLED 55 inch OLED55C4PSA',
+  en: 'LG OLED 55" TV OLED55C4PSA',
+  cs: 'Televize LG OLED 55" OLED55C4PSA',
 } as const;
 
 const jsonResponse = (status: number, body: unknown) =>
