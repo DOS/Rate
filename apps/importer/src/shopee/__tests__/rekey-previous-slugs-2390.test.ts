@@ -149,17 +149,20 @@ function elevenFixture(): FakeDb {
   // Merge targets (published masters that already hold the new key).
   db.addMaster('samsung:ua55m77h:unknown', { listings: 1 });
   db.addMaster('samsung:ua65m77h:unknown', { listings: 1 });
+  db.addMaster('samsung:qa43q5fa:unknown', { listings: 1 });
   db.addMaster('lg:as60ghwg0:unknown', { listings: 2 });
   db.addMaster('lg:fb1209s5w:unknown', { listings: 1 });
   db.addMaster('sharp:fp-j30e-a:unknown', { listings: 2 });
   // The masters to re-key, with their listings.
+  // Listing counts as the Rate Services dry run (47039433664) found them: four masters have
+  // none, and the job must still move them and record their previous_slugs.
   const listings: Record<string, number> = {
     'samsung:55m77h:unknown': 1,
-    'samsung:ua55m77hakxxv:unknown': 1,
-    'samsung:ua65m77hakxxv:unknown': 1,
-    'samsung:55u8500h:unknown': 1,
-    'samsung:ua55m1ehakxxv:unknown': 1,
-    'samsung:qa43q5faakxxv:unknown': 2,
+    'samsung:ua55m77hakxxv:unknown': 0,
+    'samsung:ua65m77hakxxv:unknown': 0,
+    'samsung:55u8500h:unknown': 0,
+    'samsung:ua55m1ehakxxv:unknown': 0,
+    'samsung:qa43q5faakxxv:unknown': 1,
     'philips:ac0650-10:unknown': 4,
     'philips:ac3420-10:unknown': 2,
     'lg:as60ghwg0abae:unknown': 2,
@@ -278,10 +281,23 @@ test('the 11 keys: dry run plans everything and writes nothing', async () => {
   assert.equal(db.writes.length, 0);
   assert.equal(result.plan.blocked.length, 0);
   const statuses = result.plan.pairs.map(p => p.status);
-  assert.equal(statuses.filter(s => s === 'rename').length, 5);
-  assert.equal(statuses.filter(s => s === 'merge').length, 6);
+  assert.equal(statuses.filter(s => s === 'rename').length, 4);
+  assert.equal(statuses.filter(s => s === 'merge').length, 7);
   const text = formatRekeyPlan(result.plan);
   assert.match(text, /RENAME samsung:55u8500h:unknown -> samsung:ua55u8500h:unknown/);
+  // All 11 are listed explicitly, the zero-listing ones too, with their listing count.
+  for (const [i, pair] of REKEY_PAIRS_2278_2311.entries()) {
+    assert.ok(
+      text.includes(`[${i + 1}/11] `) && text.includes(`${pair.oldKey} -> ${pair.newKey}`),
+      pair.oldKey
+    );
+  }
+  assert.match(
+    text,
+    /\[2\/11\] MERGE samsung:ua55m77hakxxv:unknown -> samsung:ua55m77h:unknown\n {2}listings on the old master: 0\n/
+  );
+  assert.match(text, /\[4\/11\] RENAME samsung:55u8500h[^\n]*\n {2}listings on the old master: 0/);
+  assert.match(text, /pairs: 11 \(rename 4, merge 7, repair 0, noop 0, blocked 0\)/);
   assert.match(text, /MERGE sharp:fp-j30e-a-b-p:unknown -> sharp:fp-j30e-a:unknown/);
   assert.match(text, /previous_slugs \[\] -> \["samsung-55u8500h"\]/);
   assert.match(text, new RegExp(`planned row writes: ${result.plan.rows}; blocked pairs: 0`));

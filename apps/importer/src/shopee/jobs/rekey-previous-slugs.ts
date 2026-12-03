@@ -257,6 +257,8 @@ export interface RekeyPairPlan {
   readonly pair: RekeyPair;
   readonly status: RekeyPairStatus;
   readonly reason?: string;
+  /** Listings on the old master, printed even when 0 (a zero-listing master is still re-keyed). */
+  readonly listings?: number;
   readonly steps: readonly RekeyStep[];
 }
 
@@ -366,6 +368,7 @@ export async function planPair(
 
   const old = oldMaster!;
   const oldItem = old.item_id ? await store.findItemById(old.item_id) : null;
+  const oldListings = await store.countListings(old.id);
 
   if (!newMaster) {
     // Rename in place.
@@ -420,7 +423,7 @@ export async function planPair(
       fromSlug: old.slug,
       toSlug: newMasterSlug,
     });
-    return { pair, status: 'rename', steps };
+    return { pair, status: 'rename', steps, listings: oldListings };
   }
 
   // Merge into the master that already holds the new key.
@@ -446,7 +449,7 @@ export async function planPair(
       previousSlugsAfter: after,
     });
   }
-  const listings = await store.countListings(old.id);
+  const listings = oldListings;
   if (listings > 0) {
     steps.push({
       kind: 'move_listings',
@@ -484,7 +487,7 @@ export async function planPair(
   if (listings > 0 || alerts > 0 || archiveMaster || archiveItem) {
     steps.push({ kind: 'refresh_stats', rows: 0, masterId: newMaster.id, itemId: survivor.id });
   }
-  return { pair, status: steps.length === 0 ? 'noop' : 'merge', steps };
+  return { pair, status: steps.length === 0 ? 'noop' : 'merge', steps, listings: oldListings };
 }
 
 export async function planRekey(
@@ -512,8 +515,11 @@ export async function planRekey(
 /** The dry-run text: every planned row change, per pair. */
 export function formatRekeyPlan(plan: RekeyPlan): string {
   const lines: string[] = [];
-  for (const p of plan.pairs) {
-    lines.push(`${p.status.toUpperCase()} ${p.pair.oldKey} -> ${p.pair.newKey}`);
+  plan.pairs.forEach((p, index) => {
+    lines.push(
+      `[${index + 1}/${plan.pairs.length}] ${p.status.toUpperCase()} ${p.pair.oldKey} -> ${p.pair.newKey}`
+    );
+    if (p.listings !== undefined) lines.push(`  listings on the old master: ${p.listings}`);
     if (p.reason) lines.push(`  reason: ${p.reason}`);
     for (const step of p.steps) {
       switch (step.kind) {
@@ -558,7 +564,11 @@ export function formatRekeyPlan(plan: RekeyPlan): string {
       }
     }
     if (p.steps.length === 0 && p.status !== 'blocked') lines.push('  nothing to do');
-  }
+  });
+  const counts = (status: RekeyPairStatus) => plan.pairs.filter(p => p.status === status).length;
+  lines.push(
+    `pairs: ${plan.pairs.length} (rename ${counts('rename')}, merge ${counts('merge')}, repair ${counts('repair')}, noop ${counts('noop')}, blocked ${counts('blocked')})`
+  );
   lines.push(`planned row writes: ${plan.rows}; blocked pairs: ${plan.blocked.length}`);
   return lines.join('\n');
 }
