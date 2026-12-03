@@ -1427,7 +1427,7 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
           .eq('cluster_id', masterId)
           .order('id')
           .range(from, from + 999);
-        if (error) throw new Error(`read products: ${error.message}`);
+        if (error) throw new Error(`read products: ${describeDbError(error)}`);
         const rows = (data ?? []) as unknown as SnapshotListing[];
         for (const row of rows) {
           out.push({ id: row.id, cluster_id: row.cluster_id, item_id: row.item_id });
@@ -1444,7 +1444,7 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
           .eq('master_product_id', masterId)
           .order('id')
           .range(from, from + 999);
-        if (error) throw new Error(`read price_alerts: ${error.message}`);
+        if (error) throw new Error(`read price_alerts: ${describeDbError(error)}`);
         const rows = (data ?? []) as unknown as SnapshotAlert[];
         for (const row of rows) out.push({ id: row.id, master_product_id: row.master_product_id });
         if (rows.length < 1000) return out;
