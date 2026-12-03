@@ -2313,9 +2313,21 @@ function formatEarbudsTitle(
   );
 }
 
-const MAX_CONSUMABLE_INPUT_LEN = 10_000;
+const MAX_CONSUMABLE_INPUT_LEN = 1_024;
 const MAX_CONSUMABLE_MODEL_LEN = 200;
 const MAX_CONSUMABLE_SERVING_LEN = 40;
+
+function cleanConsumableName(product: ProductDisplayTitleInput): string {
+  const raw =
+    typeof product.name === 'string'
+      ? product.name.trim().slice(0, MAX_CONSUMABLE_INPUT_LEN)
+      : '';
+  if (!raw) return '';
+  return stripPromoWords(
+    raw.normalize('NFC').replace(/\s+/g, ' ').trim(),
+    false
+  );
+}
 
 type ConsumableMeasureUnitGroup = 'ml' | 'g' | 'l' | 'kg';
 
@@ -2436,12 +2448,12 @@ function resolveConsumableModelSegment(
 ): string {
   const rawName =
     typeof product.name === 'string'
-      ? product.name.slice(0, MAX_CONSUMABLE_INPUT_LEN).trim()
+      ? product.name.trim().slice(0, MAX_CONSUMABLE_INPUT_LEN)
       : '';
   const rawModel =
     typeof product.model === 'string' &&
     !UNKNOWN_BRAND_RE.test(product.model.trim())
-      ? product.model.slice(0, MAX_CONSUMABLE_INPUT_LEN).trim()
+      ? product.model.trim().slice(0, MAX_CONSUMABLE_INPUT_LEN)
       : '';
 
   const nameRemainder = cleanConsumableSegment(
@@ -2908,10 +2920,7 @@ function formatCosmeticsTitle(
   brand: string,
   custom: CustomFields
 ): string {
-  const cleanName = cleanNameForDescriptors(product, false).slice(
-    0,
-    MAX_CONSUMABLE_INPUT_LEN
-  );
+  const cleanName = cleanConsumableName(product);
 
   const explicitFormCode =
     COSMETICS_FORM_CODE_ALIASES[
@@ -3182,10 +3191,7 @@ function formatSupplementsTitle(
   brand: string,
   custom: CustomFields
 ): string {
-  const cleanName = cleanNameForDescriptors(product, false).slice(
-    0,
-    MAX_CONSUMABLE_INPUT_LEN
-  );
+  const cleanName = cleanConsumableName(product);
 
   const explicitDosageCode =
     SUPPLEMENTS_DOSAGE_CODE_ALIASES[
@@ -3533,10 +3539,7 @@ function formatMotherBabyTitle(
   brand: string,
   custom: CustomFields
 ): string {
-  const cleanName = cleanNameForDescriptors(product, false).slice(
-    0,
-    MAX_CONSUMABLE_INPUT_LEN
-  );
+  const cleanName = cleanConsumableName(product);
 
   const explicitTypeCode =
     MOTHER_BABY_TYPE_CODE_ALIASES[

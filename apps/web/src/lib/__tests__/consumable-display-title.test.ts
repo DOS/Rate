@@ -593,7 +593,9 @@ function runTests() {
     `Expected linear ReDoS-safe consumable formatting (< 50ms), got ${elapsedMs.toFixed(2)}ms`
   );
 
-  console.warn('✅ consumable-display-title suite passed');
+  console.warn(
+    `✅ consumable-display-title suite passed (ReDoS check: ${elapsedMs.toFixed(2)}ms)`
+  );
 }
 
 runTests();
