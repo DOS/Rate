@@ -22,7 +22,7 @@ import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-import { formatNumber } from '@/lib/locale-format';
+import { formatNumber, toFormatLocale } from '@/lib/locale-format';
 import {
   formatPlaceLocationDisplay,
   formatPlaceReferencePriceRange,
@@ -45,11 +45,31 @@ import {
   type ChainBranchesUrlState,
 } from '@/lib/chain-branches-url';
 
+export type ChainBranchWithDisplayName = ChainBranchSummary & {
+  readonly display_name?: string | null;
+};
+
+export type ChainBranchesPayloadWithDisplayName = Omit<
+  ChainBranchesPayload,
+  'branches'
+> & {
+  readonly branches: readonly ChainBranchWithDisplayName[];
+};
+
 export interface ChainBranchesSectionProps {
   readonly chainSlug: string;
   readonly chainName: string;
-  readonly initialData: ChainBranchesPayload;
+  readonly initialData: ChainBranchesPayloadWithDisplayName;
   readonly locale?: string;
+}
+
+export function resolveChainBranchDisplayName(branch: {
+  readonly name: string;
+  readonly display_name?: string | null;
+}): string {
+  const trimmed =
+    typeof branch.display_name === 'string' ? branch.display_name.trim() : '';
+  return trimmed || branch.name;
 }
 
 export function filterDistrictsForProvince(
@@ -68,6 +88,7 @@ export function buildChainBranchesApiPath(
     readonly sort: ChainBranchSortOption;
     readonly limit: number;
     readonly offset: number;
+    readonly locale?: string | null;
   }
 ): string {
   const params = new URLSearchParams();
@@ -80,6 +101,9 @@ export function buildChainBranchesApiPath(
   params.set('sort', options.sort);
   params.set('limit', String(options.limit));
   params.set('offset', String(options.offset));
+  if (options.locale != null && String(options.locale).trim() !== '') {
+    params.set('locale', toFormatLocale(options.locale));
+  }
   return `/api/v1/rate/chains/${encodeURIComponent(chainSlug)}/branches?${params.toString()}`;
 }
 
@@ -113,7 +137,8 @@ export default function ChainBranchesSection({
   locale,
 }: ChainBranchesSectionProps) {
   const t = useTranslations('chainBranches');
-  const [data, setData] = useState<ChainBranchesPayload>(initialData);
+  const [data, setData] =
+    useState<ChainBranchesPayloadWithDisplayName>(initialData);
   const [provinceCode, setProvinceCode] = useState<string | null>(null);
   const [districtCode, setDistrictCode] = useState<string | null>(null);
   const [sort, setSort] = useState<ChainBranchSortOption>(
@@ -160,6 +185,7 @@ export default function ChainBranchesSection({
           sort: cleanSort,
           limit: requestPageSize,
           offset: cleanOffset,
+          locale,
         });
         const res = await fetch(url, { signal: controller.signal });
         if (!res.ok) {
@@ -167,7 +193,7 @@ export default function ChainBranchesSection({
         }
         const json = (await res.json()) as {
           ok?: boolean;
-          data?: ChainBranchesPayload;
+          data?: ChainBranchesPayloadWithDisplayName;
         };
         if (!json?.ok || !json.data || !Array.isArray(json.data.branches)) {
           throw new Error('Malformed chain branches response');
@@ -227,7 +253,7 @@ export default function ChainBranchesSection({
         }
       }
     },
-    [chainSlug]
+    [chainSlug, locale]
   );
 
   useEffect(() => {
@@ -625,7 +651,7 @@ export default function ChainBranchesSection({
               className={`grid grid-cols-1 gap-[12px] md:grid-cols-2${loading ? ' opacity-50' : ''}`}
               data-testid="chain-branches-grid"
             >
-              {data.branches.map((branch: ChainBranchSummary) => {
+              {data.branches.map((branch: ChainBranchWithDisplayName) => {
                 const locationDisplay = formatPlaceLocationDisplay(
                   branch.district_code,
                   branch.province_code,
@@ -674,7 +700,7 @@ export default function ChainBranchesSection({
                             </span>
                             <div className="min-w-0">
                               <div className="truncate rate-wrap-phone font-semibold text-fg-primary">
-                                {branch.name}
+                                {resolveChainBranchDisplayName(branch)}
                               </div>
                               {locationDisplay && (
                                 <div className="flex items-center gap-[4px] text-[13px] text-fg-secondary">

@@ -719,7 +719,7 @@ async function main() {
       assert.ok(html.includes(`9,5${NBSP}%`));
       assert.ok(html.includes('2 obchody'));
     } else {
-      assert.ok(html.includes('2.470.000 ₫'));
+      assert.ok(html.includes(loc === 'vi' ? '2.470.000 ₫' : '2,470,000 ₫'));
       assert.ok(html.includes(loc === 'vi' ? '9,5%' : '9.5%'));
     }
     const svgs = html.match(/<svg\b[^>]*>/g) ?? [];

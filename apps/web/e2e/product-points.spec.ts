@@ -97,7 +97,7 @@ for (const [locale, expectedHeadings, expectedMeta, expectedMention] of [
   [
     'en',
     ['Pros', 'Cons'],
-    /^Updated 31\/10\/2026 · from 18 reviews$/,
+    /^Updated Oct 31, 2026 · from 18 reviews$/,
     '· 18 people',
   ],
   [

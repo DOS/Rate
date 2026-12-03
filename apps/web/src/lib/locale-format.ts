@@ -1,9 +1,12 @@
 // Locale-aware number, price, percent and date formatting for page text
 // (DOS/Rate#1369).
 //
-// Vietnamese and English pages keep the exact strings they printed before
-// this module existed: VND grouping through `toLocaleString('vi-VN')`,
-// decimals through `toFixed`, dates through `toLocaleDateString('vi-VN')`.
+// Vietnamese pages keep the exact strings they printed before this module
+// existed: VND grouping through `toLocaleString('vi-VN')`, decimals through
+// `toFixed`, dates through `toLocaleDateString('vi-VN')`.
+// English pages use standard English formats (DOS/Rate#2441): comma thousands
+// (`2,690,000 ₫`), a dot for decimals, and an unambiguous month-name date
+// (`Dec 3, 2026`) instead of the Vietnamese day-first `3/12/2026`.
 // Czech pages get the Czech form from Intl cs-CZ: a non-breaking space as the
 // thousands separator, a decimal comma, a non-breaking space before `%` and
 // `₫`, and `29. 10. 2026` for dates.
@@ -26,6 +29,7 @@ export function toFormatLocale(locale?: string | null): FormatLocale {
 
 const isCs = (locale?: string | null) => toFormatLocale(locale) === 'cs';
 const isVi = (locale?: string | null) => toFormatLocale(locale) === 'vi';
+const isEn = (locale?: string | null) => toFormatLocale(locale) === 'en';
 
 /**
  * Vietnamese writes the decimal mark as a comma (`92,4`); its thousands
@@ -75,9 +79,11 @@ function formatCs(
 /**
  * Grouped integer or plain number, e.g. a price without its currency sign,
  * a follower count or a budget inside a message.
- * vi/en: `value.toLocaleString('vi-VN')` (`1.550.000`); cs: `1 550 000`.
+ * vi: `value.toLocaleString('vi-VN')` (`1.550.000`); en: `1,550,000`;
+ * cs: `1 550 000`.
  */
 export function formatNumber(value: number, locale?: string | null): string {
+  if (isEn(locale)) return value.toLocaleString('en-US');
   if (isCs(locale)) {
     if (!Number.isFinite(value)) return value.toLocaleString('cs-CZ');
     return value.toLocaleString('cs-CZ', { maximumFractionDigits: 3 });
@@ -92,7 +98,7 @@ export interface PriceFormatOptions {
 
 /**
  * Price in VND with its sign.
- * vi/en: `${value.toLocaleString('vi-VN')} ₫` (`1.550.000 ₫`);
+ * vi: `${value.toLocaleString('vi-VN')} ₫` (`1.550.000 ₫`); en: `1,550,000 ₫`;
  * cs: `1 550 000 ₫` with non-breaking spaces.
  */
 export function formatPriceVnd(
@@ -357,9 +363,46 @@ export function formatPercent(
 
 export type DateInput = Date | number | string;
 
+const DATE_FIELDS = [
+  'weekday',
+  'era',
+  'year',
+  'month',
+  'day',
+  'hour',
+  'minute',
+  'second',
+  'dayPeriod',
+  'dateStyle',
+  'timeStyle',
+] as const;
+
+/**
+ * The English form of a date's options: standard English writes a month name
+ * (`Dec 3, 2026`), never the ambiguous numeric `12/03/2026`. No date field
+ * asked for gives the default `Dec 3, 2026`; a numeric or 2-digit month becomes
+ * the short month name, and a 2-digit day loses its zero. A time that was
+ * asked for keeps its fields (en-US prints `2:30 PM`).
+ */
+function englishDateOptions(
+  options?: Intl.DateTimeFormatOptions
+): Intl.DateTimeFormatOptions {
+  const given = options ?? {};
+  if (!DATE_FIELDS.some((field) => given[field] !== undefined)) {
+    return { ...given, year: 'numeric', month: 'short', day: 'numeric' };
+  }
+  const next = { ...given };
+  if (next.month === 'numeric' || next.month === '2-digit') {
+    next.month = 'short';
+  }
+  if (next.day === '2-digit') next.day = 'numeric';
+  return next;
+}
+
 /**
  * Calendar date.
- * vi/en: `toLocaleDateString('vi-VN', options)` (`29/10/2026`);
+ * vi: `toLocaleDateString('vi-VN', options)` (`29/10/2026`);
+ * en: `toLocaleDateString('en-US', ...)` with a month name (`Oct 29, 2026`);
  * cs: `toLocaleDateString('cs-CZ', options)` (`29. 10. 2026`).
  * An invalid date prints `Invalid Date`, as `toLocaleDateString` does.
  */
@@ -369,6 +412,15 @@ export function formatDate(
   options?: Intl.DateTimeFormatOptions
 ): string {
   const date = value instanceof Date ? value : new Date(value);
+  if (isEn(locale)) {
+    const opts = englishDateOptions(options);
+    const hasTime = ['hour', 'minute', 'second', 'timeStyle'].some(
+      (field) => opts[field as keyof Intl.DateTimeFormatOptions] !== undefined
+    );
+    return hasTime
+      ? date.toLocaleString('en-US', opts)
+      : date.toLocaleDateString('en-US', opts);
+  }
   return date.toLocaleDateString(isCs(locale) ? 'cs-CZ' : 'vi-VN', options);
 }
 
