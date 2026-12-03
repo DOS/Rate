@@ -36,6 +36,13 @@ export const CONSUMABLE_DISPLAY_CATEGORIES = new Set([
   'mother-baby',
 ]);
 
+export const SERVICE_DISPLAY_CATEGORIES = new Set([
+  'bank-savings',
+  'internet-telecom',
+  'credit-cards',
+  'vps-hosting',
+]);
+
 export type ApplianceDisplayCategory =
   | 'tvs'
   | 'air-conditioners'
@@ -52,11 +59,15 @@ export type ConsumerElectronicsDisplayCategory =
 export type ConsumableDisplayCategory =
   'cosmetics' | 'supplements' | 'mother-baby';
 
+export type ServiceDisplayCategory =
+  'bank-savings' | 'internet-telecom' | 'credit-cards' | 'vps-hosting';
+
 export type DisplayTitleCategory =
   | ApplianceDisplayCategory
   | ComputingImagingDisplayCategory
   | ConsumerElectronicsDisplayCategory
-  | ConsumableDisplayCategory;
+  | ConsumableDisplayCategory
+  | ServiceDisplayCategory;
 
 export const STANDARD_TV_INCH_SIZES = new Set<number>([
   24, 32, 40, 42, 43, 48, 50, 55, 58, 60, 65, 70, 75, 77, 83, 85, 86, 98, 100,
@@ -310,6 +321,12 @@ export function isConsumableDisplayCategory(
   return CONSUMABLE_DISPLAY_CATEGORIES.has(normalizeCategorySlug(categorySlug));
 }
 
+export function isServiceDisplayCategory(
+  categorySlug: unknown
+): categorySlug is ServiceDisplayCategory {
+  return SERVICE_DISPLAY_CATEGORIES.has(normalizeCategorySlug(categorySlug));
+}
+
 export function isDisplayTitleCategory(
   categorySlug: unknown
 ): categorySlug is DisplayTitleCategory {
@@ -318,7 +335,8 @@ export function isDisplayTitleCategory(
     APPLIANCE_DISPLAY_CATEGORIES.has(clean) ||
     COMPUTING_IMAGING_DISPLAY_CATEGORIES.has(clean) ||
     CONSUMER_ELECTRONICS_DISPLAY_CATEGORIES.has(clean) ||
-    CONSUMABLE_DISPLAY_CATEGORIES.has(clean)
+    CONSUMABLE_DISPLAY_CATEGORIES.has(clean) ||
+    SERVICE_DISPLAY_CATEGORIES.has(clean)
   );
 }
 
@@ -593,10 +611,12 @@ function stripLeadingBrand(text: string, brand: string): string {
     'iu'
   );
   let out = text.normalize('NFC').trim();
-  while (re.test(out)) {
-    out = out.replace(re, '').trim();
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(out)) !== null) {
+    if (!match[0]) break;
+    out = out.slice(match[0].length).trimStart();
   }
-  return out;
+  return out.trim();
 }
 
 function stripCategoryPhrases(text: string): string {
@@ -3703,13 +3723,529 @@ function formatMotherBabyTitle(
   );
 }
 
+const MAX_SERVICE_INPUT_LEN = 1_024;
+const MAX_SERVICE_MODEL_LEN = 200;
+const MAX_SERVICE_OUTPUT_LEN = 260;
+
+function boundServiceText(
+  raw: unknown,
+  maxLen = MAX_SERVICE_INPUT_LEN
+): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim().slice(0, maxLen);
+  if (!trimmed) return '';
+  return trimmed.normalize('NFC').replace(/\s+/g, ' ').trim();
+}
+
+function cleanServiceRemainder(text: string): string {
+  if (!text) return '';
+  return text
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[\s\-|/,.:;+]+/g, '')
+    .replace(/[\s\-|/,.:;]+$/g, '')
+    .trim();
+}
+
+function buildServiceTitleBase(
+  product: ProductDisplayTitleInput,
+  brand: string,
+  fallbackLine?: unknown
+): string {
+  const rawName = boundServiceText(product.name);
+  const rawModel =
+    typeof product.model === 'string' &&
+    !UNKNOWN_BRAND_RE.test(product.model.trim())
+      ? boundServiceText(product.model)
+      : '';
+  const rawFallback =
+    typeof fallbackLine === 'string' &&
+    !UNKNOWN_BRAND_RE.test(fallbackLine.trim())
+      ? boundServiceText(fallbackLine, 128)
+      : '';
+
+  const nameRemainder = cleanServiceRemainder(
+    stripLeadingBrand(rawName, brand)
+  );
+  const modelRemainder = cleanServiceRemainder(
+    stripLeadingBrand(rawModel, brand)
+  );
+  const fallbackRemainder = cleanServiceRemainder(
+    stripLeadingBrand(rawFallback, brand)
+  );
+  const body = nameRemainder || modelRemainder || fallbackRemainder;
+
+  if (!body) return brand;
+  if (brand && !hasTokenBoundary(body, brand)) {
+    return `${brand} ${body}`;
+  }
+  return body;
+}
+
+function finalizeServiceTitle(
+  base: string,
+  trailing: readonly string[],
+  locale: FormatLocale
+): string {
+  const boundedBase =
+    trailing.length > 0
+      ? clipBoundedText(base, MAX_SERVICE_MODEL_LEN)
+      : clipBoundedText(base, MAX_SERVICE_OUTPUT_LEN);
+  const parts = boundedBase ? [boundedBase, ...trailing] : [...trailing];
+  const joined = collapseWhitespace(
+    parts.filter(Boolean).join(' '),
+    locale
+  ).trim();
+  return clipBoundedText(joined, MAX_SERVICE_OUTPUT_LEN);
+}
+
+type BankSavingsChannelCode = 'online' | 'counter';
+
+const BANK_SAVINGS_CHANNEL_LABELS: Readonly<
+  Record<BankSavingsChannelCode, Readonly<Record<FormatLocale, string>>>
+> = {
+  online: {
+    vi: 'Online',
+    en: 'Online',
+    cs: 'Online',
+  },
+  counter: {
+    vi: 'Tại quầy',
+    en: 'Over-the-counter',
+    cs: 'Na pobočce',
+  },
+};
+
+const BANK_SAVINGS_CHANNEL_ALIASES: Readonly<
+  Record<string, BankSavingsChannelCode>
+> = {
+  online: 'online',
+  truc_tuyen: 'online',
+  gui_truc_tuyen: 'online',
+  ebanking: 'online',
+  e_banking: 'online',
+  counter: 'counter',
+  tai_quay: 'counter',
+  over_the_counter: 'counter',
+  otc: 'counter',
+  na_pobocce: 'counter',
+};
+
+const BANK_CHANNEL_ONLINE_PRESENCE_RE =
+  /(?<![\p{L}\d])(?:online|tr[uự]c\s{1,2}tuy[eế]n|e-?banking)(?![\p{L}\d])/iu;
+const BANK_CHANNEL_COUNTER_PRESENCE_RE =
+  /(?<![\p{L}\d])(?:t[aạ]i\s{1,2}qu[aầ]y|over[\s-]{1,2}the[\s-]{1,2}counter|counter|na\s{1,2}pobo[čc]ce)(?![\p{L}\d])/iu;
+
+function parseBankTermMonths(
+  product: ProductDisplayTitleInput,
+  custom: CustomFields
+): number | null {
+  const metaTerm = isPlainRecord(product.metadata)
+    ? product.metadata.term_months
+    : undefined;
+  for (const candidate of [custom.tenor_months, custom.term_months, metaTerm]) {
+    const parsed = toPositiveFinite(candidate);
+    if (
+      parsed !== null &&
+      Number.isInteger(parsed) &&
+      parsed >= 1 &&
+      parsed <= 120
+    ) {
+      return parsed;
+    }
+  }
+  if (typeof custom.tenor_label === 'string') {
+    const clean = boundServiceText(custom.tenor_label, 64);
+    const monthsMatch = /^(\d{1,3})\s{0,2}(?:th[aá]ng|months?|m)$/iu.exec(
+      clean
+    );
+    if (monthsMatch?.[1]) {
+      const n = Number.parseInt(monthsMatch[1], 10);
+      if (Number.isInteger(n) && n >= 1 && n <= 120) return n;
+    }
+    const yearsMatch = /^(\d{1,2})\s{0,2}(?:n[aă]m|years?|yrs?)$/iu.exec(clean);
+    if (yearsMatch?.[1]) {
+      const n = Number.parseInt(yearsMatch[1], 10) * 12;
+      if (Number.isInteger(n) && n >= 1 && n <= 120) return n;
+    }
+  }
+  return null;
+}
+
+function formatBankTermMonthsToken(
+  months: number,
+  locale: FormatLocale
+): string {
+  if (locale === 'vi') return `${months} tháng`;
+  if (locale === 'en') {
+    return `${months} ${months === 1 ? 'month' : 'months'}`;
+  }
+  if (months === 1) return '1 měsíc';
+  if (months >= 2 && months <= 4) return `${months} měsíce`;
+  return `${months} měsíců`;
+}
+
+function hasBankTermMonthsToken(text: string, months: number): boolean {
+  if (!text) return false;
+  const norm = text.normalize('NFC');
+  const monthRe = new RegExp(
+    `(?<![\\p{L}\\d.])${months}\\s{0,2}(?:th[aá]ng|months?|m[eě]s[ií]c(?:[uů]m|[uů]|e)?|m|t)(?![\\p{L}\\d])`,
+    'iu'
+  );
+  if (monthRe.test(norm)) return true;
+  if (months % 12 === 0) {
+    const years = months / 12;
+    const yearRe = new RegExp(
+      `(?<![\\p{L}\\d.])${years}\\s{0,2}(?:n[aă]m|years?|yrs?|rok[uy]?|let)(?![\\p{L}\\d])`,
+      'iu'
+    );
+    if (yearRe.test(norm)) return true;
+  }
+  return false;
+}
+
+function formatBankSavingsTitle(
+  product: ProductDisplayTitleInput,
+  locale: FormatLocale,
+  brand: string,
+  custom: CustomFields
+): string {
+  const base = buildServiceTitleBase(product, brand, custom.product_line);
+  if (!base) return '';
+
+  const termMonths = parseBankTermMonths(product, custom);
+  const channelCode =
+    BANK_SAVINGS_CHANNEL_ALIASES[
+      normalizeConsumableLookupKey(custom.account_type ?? custom.channel)
+    ];
+
+  const trailing: string[] = [];
+  if (termMonths !== null && !hasBankTermMonthsToken(base, termMonths)) {
+    trailing.push(formatBankTermMonthsToken(termMonths, locale));
+  }
+  if (channelCode) {
+    const alreadyPresent =
+      channelCode === 'online'
+        ? BANK_CHANNEL_ONLINE_PRESENCE_RE.test(base)
+        : BANK_CHANNEL_COUNTER_PRESENCE_RE.test(base);
+    if (!alreadyPresent) {
+      trailing.push(BANK_SAVINGS_CHANNEL_LABELS[channelCode][locale]);
+    }
+  }
+
+  return finalizeServiceTitle(base, trailing, locale);
+}
+
+const TELECOM_SPEED_STR_RE =
+  /^(\d{1,6}(?:[.,]\d{1,2})?)\s{0,2}(gbps|gb\/s|mbps|mb\/s|kbps|kb\/s)$/iu;
+
+function resolveTelecomDownloadMbps(custom: CustomFields): number | null {
+  const explicitMbps = toPositiveFinite(custom.download_mbps);
+  if (explicitMbps !== null && explicitMbps >= 1 && explicitMbps <= 1_000_000) {
+    return explicitMbps;
+  }
+  if (typeof custom.speed === 'string') {
+    const clean = boundServiceText(custom.speed, 64);
+    const match = TELECOM_SPEED_STR_RE.exec(clean);
+    if (match?.[1] && match[2]) {
+      const val = toPositiveFinite(match[1]);
+      if (val === null) return null;
+      const unitLower = match[2].toLowerCase();
+      if (unitLower.startsWith('g')) {
+        const mbps = Math.round(val * 1000 * 1000) / 1000;
+        return mbps >= 1 && mbps <= 1_000_000 ? mbps : null;
+      }
+      if (unitLower.startsWith('m')) {
+        return val >= 1 && val <= 1_000_000 ? val : null;
+      }
+      const mbps = Math.round((val / 1000) * 1000) / 1000;
+      return mbps >= 1 && mbps <= 1_000_000 ? mbps : null;
+    }
+  }
+  return null;
+}
+
+function formatTelecomSpeedToken(mbps: number, locale: FormatLocale): string {
+  if (mbps >= 1000 && mbps % 1000 === 0) {
+    return `${formatPlainNumber(mbps / 1000, locale)}Gbps`;
+  }
+  return `${formatPlainNumber(mbps, locale)}Mbps`;
+}
+
+function hasServiceMeasureToken(
+  text: string,
+  numVariants: readonly string[],
+  unitPattern: string
+): boolean {
+  if (!text || numVariants.length === 0) return false;
+  const escaped = Array.from(new Set(numVariants.filter(Boolean))).map((n) =>
+    escapeRegExp(n)
+  );
+  if (escaped.length === 0) return false;
+  const re = new RegExp(
+    `(?<![\\p{L}\\d.])(?:${escaped.join('|')})\\s{0,2}(?:${unitPattern})(?![\\p{L}\\d])`,
+    'iu'
+  );
+  return re.test(text.normalize('NFC'));
+}
+
+function buildNumberFormatVariants(num: number): string[] {
+  const en = formatPlainNumber(num, 'en');
+  const cs = formatPlainNumber(num, 'cs');
+  const groupedDot = Number.isInteger(num) ? num.toLocaleString('vi-VN') : en;
+  const groupedComma = Number.isInteger(num) ? num.toLocaleString('en-US') : en;
+  return Array.from(new Set([String(num), en, cs, groupedDot, groupedComma]));
+}
+
+function hasTelecomSpeedToken(text: string, mbps: number): boolean {
+  if (!text) return false;
+  if (
+    hasServiceMeasureToken(text, buildNumberFormatVariants(mbps), 'mbps|mb\\/s')
+  ) {
+    return true;
+  }
+  if (mbps >= 1000) {
+    const gbps = Math.round((mbps / 1000) * 1000) / 1000;
+    if (
+      hasServiceMeasureToken(
+        text,
+        buildNumberFormatVariants(gbps),
+        'gbps|gb\\/s'
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function formatInternetTelecomTitle(
+  product: ProductDisplayTitleInput,
+  locale: FormatLocale,
+  brand: string,
+  custom: CustomFields
+): string {
+  const base = buildServiceTitleBase(product, brand, custom.package_code);
+  if (!base) return '';
+
+  const downloadMbps = resolveTelecomDownloadMbps(custom);
+  const trailing: string[] = [];
+  if (downloadMbps !== null && !hasTelecomSpeedToken(base, downloadMbps)) {
+    trailing.push(formatTelecomSpeedToken(downloadMbps, locale));
+  }
+
+  return finalizeServiceTitle(base, trailing, locale);
+}
+
+type CreditCardNetworkCode = 'Visa' | 'Mastercard' | 'JCB' | 'Amex' | 'NAPAS';
+type CreditCardTierCode =
+  | 'Classic'
+  | 'Gold'
+  | 'Titanium'
+  | 'Platinum'
+  | 'Signature'
+  | 'World'
+  | 'Infinite';
+
+const CREDIT_CARD_NETWORK_ALIASES: Readonly<
+  Record<string, CreditCardNetworkCode>
+> = {
+  visa: 'Visa',
+  mastercard: 'Mastercard',
+  master_card: 'Mastercard',
+  jcb: 'JCB',
+  amex: 'Amex',
+  american_express: 'Amex',
+  napas: 'NAPAS',
+};
+
+const CREDIT_CARD_NETWORK_PRESENCE_RE: Readonly<
+  Record<CreditCardNetworkCode, RegExp>
+> = {
+  Visa: /(?<![\p{L}\d])visa(?![\p{L}\d])/iu,
+  Mastercard: /(?<![\p{L}\d])master\s{0,2}card(?![\p{L}\d])/iu,
+  JCB: /(?<![\p{L}\d])jcb(?![\p{L}\d])/iu,
+  Amex: /(?<![\p{L}\d])(?:amex|american\s{1,2}express)(?![\p{L}\d])/iu,
+  NAPAS: /(?<![\p{L}\d])napas(?![\p{L}\d])/iu,
+};
+
+const CREDIT_CARD_TIER_ALIASES: Readonly<Record<string, CreditCardTierCode>> = {
+  classic: 'Classic',
+  hang_chuan: 'Classic',
+  gold: 'Gold',
+  hang_vang: 'Gold',
+  titanium: 'Titanium',
+  platinum: 'Platinum',
+  signature: 'Signature',
+  world: 'World',
+  infinite: 'Infinite',
+};
+
+const CREDIT_CARD_TIER_PRESENCE_RE: Readonly<
+  Record<CreditCardTierCode, RegExp>
+> = {
+  Classic: /(?<![\p{L}\d])(?:classic|h[aạ]ng\s{1,2}chu[aẩ]n)(?![\p{L}\d])/iu,
+  Gold: /(?<![\p{L}\d])(?:gold|h[aạ]ng\s{1,2}v[aà]ng)(?![\p{L}\d])/iu,
+  Titanium: /(?<![\p{L}\d])titanium(?![\p{L}\d])/iu,
+  Platinum: /(?<![\p{L}\d])platinum(?![\p{L}\d])/iu,
+  Signature: /(?<![\p{L}\d])signature(?![\p{L}\d])/iu,
+  World: /(?<![\p{L}\d])world(?![\p{L}\d])/iu,
+  Infinite: /(?<![\p{L}\d])infinite(?![\p{L}\d])/iu,
+};
+
+function formatCreditCardsTitle(
+  product: ProductDisplayTitleInput,
+  locale: FormatLocale,
+  brand: string,
+  custom: CustomFields
+): string {
+  const base = buildServiceTitleBase(product, brand);
+  if (!base) return '';
+
+  const network =
+    CREDIT_CARD_NETWORK_ALIASES[
+      normalizeConsumableLookupKey(custom.card_network)
+    ];
+  const tier =
+    CREDIT_CARD_TIER_ALIASES[normalizeConsumableLookupKey(custom.card_tier)];
+
+  const trailing: string[] = [];
+  if (network && !CREDIT_CARD_NETWORK_PRESENCE_RE[network].test(base)) {
+    trailing.push(network);
+  }
+  if (tier && !CREDIT_CARD_TIER_PRESENCE_RE[tier].test(base)) {
+    trailing.push(tier);
+  }
+
+  return finalizeServiceTitle(base, trailing, locale);
+}
+
+function normalizeVpsStorageType(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const clean = normalizeConsumableLookupKey(raw);
+  if (!clean) return '';
+  if (clean.includes('nvme')) return 'NVMe';
+  if (clean.includes('ssd')) return 'SSD';
+  if (clean.includes('hdd')) return 'HDD';
+  return '';
+}
+
+function hasVpsVcpuToken(text: string, vcpu: number): boolean {
+  if (!text) return false;
+  const re = new RegExp(
+    `(?<![\\p{L}\\d.])${vcpu}\\s{0,2}(?:vcpu|cores?|cpu|nh[aâ]n)(?![\\p{L}\\d])`,
+    'iu'
+  );
+  return re.test(text.normalize('NFC'));
+}
+
+function hasVpsRamToken(
+  text: string,
+  ramGb: number,
+  storageGb: number | null
+): boolean {
+  if (!text) return false;
+  const norm = text.normalize('NFC');
+  const variants = buildNumberFormatVariants(ramGb)
+    .map((n) => escapeRegExp(n))
+    .join('|');
+  const explicitRamRe = new RegExp(
+    `(?<![\\p{L}\\d.])(?:(?:${variants})\\s{0,2}(?:gb|mb)\\s{0,2}(?:ram|ddr[345]?|ecc)|ram\\s{0,2}[:=-]?\\s{0,2}(?:${variants})\\s{0,2}(?:gb|mb))(?![\\p{L}\\d])`,
+    'iu'
+  );
+  if (explicitRamRe.test(norm)) return true;
+  if (ramGb < 1) {
+    const mb = Math.round(ramGb * 1024);
+    if (hasServiceMeasureToken(norm, buildNumberFormatVariants(mb), 'mb')) {
+      return true;
+    }
+  }
+  if (storageGb === null || ramGb !== storageGb) {
+    const gbVariants = buildNumberFormatVariants(ramGb)
+      .map((n) => escapeRegExp(n))
+      .join('|');
+    const standaloneRe = new RegExp(
+      `(?<![\\p{L}\\d.])(?:${gbVariants})\\s{0,2}gb(?!\\s{0,2}(?:bandwidth|transfer|traffic))(?![\\p{L}\\d])`,
+      'iu'
+    );
+    if (standaloneRe.test(norm)) return true;
+  }
+  return false;
+}
+
+function hasVpsStorageToken(text: string, storageGb: number): boolean {
+  if (!text) return false;
+  const norm = text.normalize('NFC');
+  if (
+    hasServiceMeasureToken(norm, buildNumberFormatVariants(storageGb), 'gb')
+  ) {
+    return true;
+  }
+  if (storageGb >= 1024 && storageGb % 1024 === 0) {
+    const tb = storageGb / 1024;
+    if (hasServiceMeasureToken(norm, buildNumberFormatVariants(tb), 'tb')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function formatVpsHostingTitle(
+  product: ProductDisplayTitleInput,
+  locale: FormatLocale,
+  brand: string,
+  custom: CustomFields
+): string {
+  const base = buildServiceTitleBase(product, brand);
+  if (!base) return '';
+
+  const rawVcpu = toPositiveFinite(custom.vcpu);
+  const vcpu =
+    rawVcpu !== null &&
+    Number.isInteger(rawVcpu) &&
+    rawVcpu >= 1 &&
+    rawVcpu <= 256
+      ? rawVcpu
+      : null;
+
+  const rawRam = toPositiveFinite(custom.ram_gb);
+  const ramGb =
+    rawRam !== null && rawRam >= 0.25 && rawRam <= 2048 ? rawRam : null;
+
+  const rawStorage = toPositiveFinite(custom.storage_gb);
+  const storageGb =
+    rawStorage !== null && rawStorage >= 1 && rawStorage <= 65536
+      ? rawStorage
+      : null;
+  const storageType = normalizeVpsStorageType(custom.storage_type);
+
+  const trailing: string[] = [];
+  if (vcpu !== null && !hasVpsVcpuToken(base, vcpu)) {
+    trailing.push(`${vcpu} vCPU`);
+  }
+  if (ramGb !== null && !hasVpsRamToken(base, ramGb, storageGb)) {
+    trailing.push(`${formatPlainNumber(ramGb, locale)}GB RAM`);
+  }
+  if (storageGb !== null && !hasVpsStorageToken(base, storageGb)) {
+    const cap =
+      storageGb >= 1024 && storageGb % 1024 === 0
+        ? `${formatPlainNumber(storageGb / 1024, locale)}TB`
+        : `${formatPlainNumber(storageGb, locale)}GB`;
+    trailing.push(storageType ? `${cap} ${storageType}` : cap);
+  }
+
+  return finalizeServiceTitle(base, trailing, locale);
+}
+
 /**
  * Formats a localized display title for appliance categories (`tvs`,
  * `air-conditioners`, `refrigerators`, `washing-machines`, `air-purifiers`),
  * computing/imaging categories (`laptops`, `monitors`, `cameras`), consumer
- * electronics categories (`tablets`, `smartwatches`, `earbuds`), and
- * consumable categories (`cosmetics`, `supplements`, `mother-baby`) across
- * `vi`, `en`, and `cs`. Unsupported categories return `product.name` unchanged.
+ * electronics categories (`tablets`, `smartwatches`, `earbuds`), consumable
+ * categories (`cosmetics`, `supplements`, `mother-baby`), and service
+ * categories (`bank-savings`, `internet-telecom`, `credit-cards`,
+ * `vps-hosting`) across `vi`, `en`, and `cs`. Unsupported categories return
+ * `product.name` unchanged.
  */
 export function formatProductDisplayTitle(
   product: ProductDisplayTitleInput | null | undefined,
@@ -3772,6 +4308,18 @@ export function formatProductDisplayTitle(
       break;
     case 'mother-baby':
       formatted = formatMotherBabyTitle(product, loc, brand, custom);
+      break;
+    case 'bank-savings':
+      formatted = formatBankSavingsTitle(product, loc, brand, custom);
+      break;
+    case 'internet-telecom':
+      formatted = formatInternetTelecomTitle(product, loc, brand, custom);
+      break;
+    case 'credit-cards':
+      formatted = formatCreditCardsTitle(product, loc, brand, custom);
+      break;
+    case 'vps-hosting':
+      formatted = formatVpsHostingTitle(product, loc, brand, custom);
       break;
   }
   return formatted || rawName;
