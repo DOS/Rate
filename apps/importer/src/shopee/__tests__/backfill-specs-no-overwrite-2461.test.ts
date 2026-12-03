@@ -192,7 +192,8 @@ test('a master that already holds every value is a noop: not planned, counted or
   );
   assert.equal(first.writes.length, 2);
   const filled = (id: string) => {
-    const { updated_at: _at, ...columns } = first.writes.find(w => w.id === id)!.payload;
+    const payload = first.writes.find(w => w.id === id)!.payload;
+    const columns = Object.fromEntries(Object.entries(payload).filter(([k]) => k !== 'updated_at'));
     return { id, ...columns };
   };
 
