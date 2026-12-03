@@ -150,7 +150,7 @@ export function handleScopedPriceWatchPopoverEscape(
   return handlePriceWatchPopoverEscape(event, actions);
 }
 
-export const PRICE_WATCH_POPOVER_EDGE_GAP = 8;
+const PRICE_WATCH_POPOVER_EDGE_GAP = 8;
 
 export function computeClampedPriceWatchPopoverLeft(params: {
   readonly containerLeft: number;

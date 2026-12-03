@@ -44,7 +44,7 @@ import {
   resolveListingPriceCurrency,
 } from './rate-domain-core';
 
-export const TOTAL_TRACKED_PLATFORMS = 22;
+const TOTAL_TRACKED_PLATFORMS = 22;
 
 export const OG_TRUTH_CARD_CACHE_CONTROL =
   'public, s-maxage=3600, stale-while-revalidate=86400';
@@ -63,7 +63,7 @@ const MAX_OG_COMBO_VND_PRICE =
 const SAFE_OG_GLYPH_DISALLOWED_RE =
   /[^\u0020-\u007E\u00A1-\u00AC\u00AE-\u0113\u0116-\u012B\u012E-\u0137\u0139-\u013E\u0141-\u0148\u014A-\u014D\u0150-\u017E\u018F\u0192\u01A0-\u01A1\u01AF-\u01B0\u01CD-\u01CE\u01E4-\u01E9\u0218-\u021B\u0237\u1E20-\u1E21\u1E80-\u1E85\u1E9E\u1EA0-\u1EF9\u2022\u2026]/gu;
 
-export type ProductTruthRadarBadgeKind =
+type ProductTruthRadarBadgeKind =
   'multi_platform_floor' | 'below_median' | 'fake_sale_trap' | 'verified';
 
 export function resolveOgEntityType(
@@ -169,7 +169,7 @@ export interface ProductTruthCardData {
   readonly hasFakeSaleTrap: boolean;
 }
 
-export interface VersusTruthCardSide {
+interface VersusTruthCardSide {
   readonly slug: string;
   readonly categoryPath?: string;
   readonly entityType?: EntityType | null;
@@ -193,7 +193,7 @@ export interface VersusTruthCardData {
   readonly scoreDelta: string | null;
 }
 
-export interface DealsTruthCardHighlight {
+interface DealsTruthCardHighlight {
   readonly name: string;
   readonly categorySlug?: string;
   readonly categoryPath?: string;
@@ -212,7 +212,7 @@ export interface DealsTruthCardData {
   readonly topDeals: readonly DealsTruthCardHighlight[];
 }
 
-export interface ComboTruthCardItem {
+interface ComboTruthCardItem {
   readonly slug: string;
   readonly name: string;
 }
@@ -309,7 +309,7 @@ export function sanitizeOgCardText(value: unknown, maxLength = 120): string {
   return `${cut.trimEnd()}…`;
 }
 
-export function sanitizeOgFileToken(raw: unknown): string {
+function sanitizeOgFileToken(raw: unknown): string {
   if (typeof raw !== 'string') return 'rate-card';
   return (
     raw
@@ -2623,7 +2623,7 @@ export function buildOgTruthCardElement(
   return renderDealsCardElement(card, locale, isPortrait);
 }
 
-export function createOgTruthCardResponse(
+function createOgTruthCardResponse(
   card: OgTruthCardData,
   options?: {
     readonly format?: OgTruthCardFormat;

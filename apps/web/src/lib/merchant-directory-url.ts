@@ -5,7 +5,7 @@ import {
   type MerchantDirectoryFilters,
 } from './merchant-directory';
 
-export const MERCHANT_DIRECTORY_URL_PARAM_KEYS = [
+const MERCHANT_DIRECTORY_URL_PARAM_KEYS = [
   'q',
   'platform',
   'official',

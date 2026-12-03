@@ -499,9 +499,7 @@ function getUntypedRelationClient(): UntypedRelationClient {
  * Degrades cleanly to `EMPTY_ITEM_RELATIONS` when Phase 1A (`DOS/DOS.Me#2074`)
  * has not been migrated yet, and throws `RateDataUnavailableError` on genuine DB outages.
  */
-export async function getItemRelations(
-  itemId: string
-): Promise<ItemRelationsPayload> {
+async function getItemRelations(itemId: string): Promise<ItemRelationsPayload> {
   const cleanItemId = sanitizeRelationUuid(itemId);
   if (!cleanItemId) return EMPTY_ITEM_RELATIONS;
 
@@ -529,7 +527,7 @@ export async function getItemRelations(
  * Uncached reader for `rate.get_category_relation_facets(p_category_slug)`.
  * Degrades cleanly to `[]` when Phase 1A has not been migrated yet.
  */
-export async function getCategoryRelationFacets(
+async function getCategoryRelationFacets(
   categorySlug: string
 ): Promise<CategoryRelationFacet[]> {
   const cleanSlug = sanitizeRelationCategorySlug(categorySlug);

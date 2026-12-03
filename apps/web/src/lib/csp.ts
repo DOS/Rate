@@ -62,7 +62,7 @@ export const PAGE_META_CSP = buildPageMetaCsp({
   dev: process.env.NODE_ENV === 'development',
   preview: process.env.VERCEL_ENV === 'preview',
 });
-export const CSP_REPORT_PATH = '/api/csp-report';
+const CSP_REPORT_PATH = '/api/csp-report';
 
 /**
  * Reporting API endpoint names (`report-to`, `Reporting-Endpoints`). A browser that supports
@@ -70,8 +70,8 @@ export const CSP_REPORT_PATH = '/api/csp-report';
  * and ignores `report-uri` when `report-to` is present; browsers without them keep using
  * `report-uri` (DOS/Rate#2239).
  */
-export const CSP_REPORT_GROUP = 'csp';
-export const CSP_INLINE_REPORT_GROUP = 'csp-inline';
+const CSP_REPORT_GROUP = 'csp';
+const CSP_INLINE_REPORT_GROUP = 'csp-inline';
 export const REPORTING_ENDPOINTS_HEADER = 'Reporting-Endpoints';
 
 /**

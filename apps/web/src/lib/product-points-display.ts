@@ -14,8 +14,8 @@ import {
 export const PRODUCT_POINTS_OVERALL_MAX = PRODUCT_POINTS_MAX;
 export const PRODUCT_POINTS_CRITERION_MAX = PRODUCT_CRITERION_POINTS_MAX;
 
-export type ProductPointMethod = 'ai' | 'code';
-export type ProductPointKind = 'pro' | 'con';
+type ProductPointMethod = 'ai' | 'code';
+type ProductPointKind = 'pro' | 'con';
 
 /** Row shape read from `rate.product_points`. */
 export interface StoredProductPointRow {
@@ -36,7 +36,7 @@ export interface StoredProductPointRow {
 }
 
 /** Validated, normalized point ready for ranking and rendering. */
-export interface DisplayProductPoint {
+interface DisplayProductPoint {
   id: string;
   criterionKey: string | null;
   kind: ProductPointKind;
@@ -370,7 +370,7 @@ function normalizeCleanCategorySlug(
  * Returns all criterion keys for a strict category across its current and
  * historical criteria versions (`getRatingCriteriaVersions`).
  */
-export function getCategoryCriterionKeysWithHistory(
+function getCategoryCriterionKeysWithHistory(
   categorySlug: string | null | undefined
 ): Set<string> {
   const cleanCat = normalizeCleanCategorySlug(categorySlug);
@@ -564,7 +564,7 @@ function normalizeRow(
  * writer-authored points before AI-only points, then higher decayed support,
  * more distinct writers, expert-backed, newer `last_seen`, then stable id.
  */
-export function compareProductPoints(
+function compareProductPoints(
   a: DisplayProductPoint,
   b: DisplayProductPoint
 ): number {

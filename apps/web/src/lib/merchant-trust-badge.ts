@@ -4,11 +4,11 @@ import {
   reviewRiskScoreOrNull,
 } from './rate-domain-core';
 
-export const VERIFIED_SAFE_MAX_DOSAFE_RISK = 15;
-export const VERIFIED_SAFE_MAX_REVIEW_RISK = 20;
-export const VERIFIED_SAFE_MIN_TRUST_SCORE = 85;
+const VERIFIED_SAFE_MAX_DOSAFE_RISK = 15;
+const VERIFIED_SAFE_MAX_REVIEW_RISK = 20;
+const VERIFIED_SAFE_MIN_TRUST_SCORE = 85;
 
-export type MerchantTrustBadgeReason =
+type MerchantTrustBadgeReason =
   | 'dosafe_low_risk'
   | 'review_risk_clean'
   | 'review_risk_unmeasured'
@@ -39,7 +39,7 @@ export interface MerchantTrustBadgeInput {
   fakeDiscountCount?: number | null;
 }
 
-export interface MerchantTrustBadgeSignals {
+interface MerchantTrustBadgeSignals {
   dosafeRiskScore: number | null;
   reviewRiskScore: number | null;
   combinedTrustScore: number | null;

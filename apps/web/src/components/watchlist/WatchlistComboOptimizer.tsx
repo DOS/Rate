@@ -215,7 +215,7 @@ export function parseComboCartItemsQueryParam(raw: unknown): string[] {
   return unique;
 }
 
-export function clampComboMinTrust(raw: unknown): number {
+function clampComboMinTrust(raw: unknown): number {
   const num =
     typeof raw === 'number'
       ? raw
@@ -229,7 +229,7 @@ export function clampComboMinTrust(raw: unknown): number {
   return clamped === 0 ? 0 : clamped;
 }
 
-export function clampComboMaxStores(raw: unknown): number {
+function clampComboMaxStores(raw: unknown): number {
   const num =
     typeof raw === 'number'
       ? raw
@@ -245,7 +245,7 @@ export function clampComboMaxStores(raw: unknown): number {
   );
 }
 
-export function clampComboShippingVnd(raw: unknown): number {
+function clampComboShippingVnd(raw: unknown): number {
   const num =
     typeof raw === 'number'
       ? raw

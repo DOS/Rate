@@ -12,9 +12,9 @@ import {
 export type RatingTone = 'good' | 'fair' | 'poor';
 
 /** At or above this the stars are green. */
-export const RATING_GOOD_MIN = 4.0;
+const RATING_GOOD_MIN = 4.0;
 /** At or above this (and below good) the stars are orange; below, red. */
-export const RATING_FAIR_MIN = 3.0;
+const RATING_FAIR_MIN = 3.0;
 
 /** A finite rating above 0, kept within 0-5; anything else is no rating. */
 export function displayRating(value: unknown): number | null {

@@ -55,7 +55,7 @@ export interface ApiItem {
 }
 
 /** A public variant of an Item. */
-export interface ApiItemVariant {
+interface ApiItemVariant {
   id: string;
   slug: string;
   name: string;
@@ -93,7 +93,7 @@ export function toApiItem(item: RateItem): ApiItem {
   };
 }
 
-export function toApiItemVariant(variant: RateItemVariant): ApiItemVariant {
+function toApiItemVariant(variant: RateItemVariant): ApiItemVariant {
   return {
     id: variant.id,
     slug: variant.slug,

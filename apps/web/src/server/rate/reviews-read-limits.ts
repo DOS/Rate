@@ -21,13 +21,13 @@ export const REVIEWS_GET_LIMIT_PER_MINUTE = 60;
 export const REVIEWS_CURSOR_LIMIT_PER_MINUTE = 20;
 export const REVIEWS_CURSOR_GLOBAL_LIMIT_PER_MINUTE = 300;
 
-export const reviewsGetRateLimiter = new BoundedSlidingWindowRateLimiter({
+const reviewsGetRateLimiter = new BoundedSlidingWindowRateLimiter({
   windowMs: 60_000,
   maxRequests: REVIEWS_GET_LIMIT_PER_MINUTE,
   maxBuckets: 5_000,
 });
 
-export const reviewsCursorRateLimiter = new BoundedSlidingWindowRateLimiter({
+const reviewsCursorRateLimiter = new BoundedSlidingWindowRateLimiter({
   windowMs: 60_000,
   maxRequests: REVIEWS_CURSOR_LIMIT_PER_MINUTE,
   maxBuckets: 5_000,

@@ -267,7 +267,7 @@ export function parseComboCartQuery(
   };
 }
 
-export interface WatchlistSlugTarget {
+interface WatchlistSlugTarget {
   variantSlug: string;
   itemSlug: string;
   itemCategoryId: string | null;
@@ -563,7 +563,7 @@ function accumulateMerchantSignals(
   }
 }
 
-export type MerchantBadgeAuditScope = 'merchant_wide' | 'cart_only_unverified';
+type MerchantBadgeAuditScope = 'merchant_wide' | 'cart_only_unverified';
 
 export interface ComboCartApiMerchantBadge extends MerchantTrustBadgeResult {
   storeKey: string;
@@ -595,7 +595,7 @@ export interface ComboCartApiPlan extends Omit<
   storeGroups: ComboCartApiStoreGroup[];
 }
 
-export interface ComboCartItemSummary {
+interface ComboCartItemSummary {
   requestedSlug: string;
   resolvedSlug: string | null;
   itemSlug: string | null;
@@ -612,7 +612,7 @@ export interface ComboCartItemSummary {
   dealRadar: ReturnType<typeof radarExportFields> | null;
 }
 
-export interface ComboCartOrchestrationData {
+interface ComboCartOrchestrationData {
   query: ParsedComboCartQuery;
   items: ComboCartItemSummary[];
   missingSlugs: string[];

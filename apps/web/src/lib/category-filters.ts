@@ -16,14 +16,14 @@ export type ProductSortOption =
   | 'merchants_desc'
   | 'newest';
 
-export interface PricePresetOption {
+interface PricePresetOption {
   id: string;
   label: string;
   minVnd?: number;
   maxVnd?: number;
 }
 
-export interface SpecFeatureOption {
+interface SpecFeatureOption {
   key:
     | 'has5g'
     | 'highRefresh'

@@ -10,7 +10,7 @@ import {
   type FormatLocale,
 } from './locale-format';
 
-export const APPLIANCE_DISPLAY_CATEGORIES = new Set([
+const APPLIANCE_DISPLAY_CATEGORIES = new Set([
   'tvs',
   'air-conditioners',
   'refrigerators',
@@ -18,13 +18,13 @@ export const APPLIANCE_DISPLAY_CATEGORIES = new Set([
   'air-purifiers',
 ]);
 
-export const COMPUTING_IMAGING_DISPLAY_CATEGORIES = new Set([
+const COMPUTING_IMAGING_DISPLAY_CATEGORIES = new Set([
   'laptops',
   'monitors',
   'cameras',
 ]);
 
-export const CONSUMER_ELECTRONICS_DISPLAY_CATEGORIES = new Set([
+const CONSUMER_ELECTRONICS_DISPLAY_CATEGORIES = new Set([
   'tablets',
   'smartwatches',
   'earbuds',
@@ -43,17 +43,16 @@ export const SERVICE_DISPLAY_CATEGORIES = new Set([
   'vps-hosting',
 ]);
 
-export type ApplianceDisplayCategory =
+type ApplianceDisplayCategory =
   | 'tvs'
   | 'air-conditioners'
   | 'refrigerators'
   | 'washing-machines'
   | 'air-purifiers';
 
-export type ComputingImagingDisplayCategory =
-  'laptops' | 'monitors' | 'cameras';
+type ComputingImagingDisplayCategory = 'laptops' | 'monitors' | 'cameras';
 
-export type ConsumerElectronicsDisplayCategory =
+type ConsumerElectronicsDisplayCategory =
   'tablets' | 'smartwatches' | 'earbuds';
 
 export type ConsumableDisplayCategory =
@@ -69,7 +68,7 @@ export type DisplayTitleCategory =
   | ConsumableDisplayCategory
   | ServiceDisplayCategory;
 
-export const STANDARD_TV_INCH_SIZES = new Set<number>([
+const STANDARD_TV_INCH_SIZES = new Set<number>([
   24, 32, 40, 42, 43, 48, 50, 55, 58, 60, 65, 70, 75, 77, 83, 85, 86, 98, 100,
   110, 115,
 ]);
@@ -316,12 +315,6 @@ function normalizeCategorySlug(raw: unknown): string {
   );
 }
 
-export function isApplianceDisplayCategory(
-  categorySlug: unknown
-): categorySlug is ApplianceDisplayCategory {
-  return APPLIANCE_DISPLAY_CATEGORIES.has(normalizeCategorySlug(categorySlug));
-}
-
 export function isConsumableDisplayCategory(
   categorySlug: unknown
 ): categorySlug is ConsumableDisplayCategory {
@@ -369,17 +362,6 @@ function resolveCategorySlugByPredicate<T extends string>(
     }
   }
   return null;
-}
-
-export function resolveApplianceCategorySlug(
-  product: ProductDisplayTitleInput | null | undefined,
-  categorySlugOverride?: string | null
-): ApplianceDisplayCategory | null {
-  return resolveCategorySlugByPredicate(
-    product,
-    categorySlugOverride,
-    isApplianceDisplayCategory
-  );
 }
 
 export function resolveDisplayTitleCategorySlug(
@@ -1875,7 +1857,7 @@ function hasNormalizedHardwareToken(
  * for a name, so the size and storage after it stay inside a search-result title
  * (DOS/Rate#2252). A plain value ("Apple M5 Max", "NVIDIA GeForce RTX 4060, 8GB") is unchanged.
  */
-export function compactHardwareToken(raw: string): string {
+function compactHardwareToken(raw: string): string {
   return (
     raw.split(/\s*;\s*|\s+(?:with|featuring|kèm theo|kèm)\s+/iu)[0]?.trim() ??
     ''

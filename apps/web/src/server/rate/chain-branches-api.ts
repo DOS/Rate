@@ -41,7 +41,7 @@ const VALID_CHAIN_SORTS: ReadonlySet<string> = new Set(
 );
 const MAX_CHAIN_BRANCH_OFFSET = 100_000;
 
-export interface ChainBranchesQueryParams {
+interface ChainBranchesQueryParams {
   readonly provinceCode: string | null;
   readonly districtCode: string | null;
   readonly sort: ChainBranchSortOption;
@@ -49,7 +49,7 @@ export interface ChainBranchesQueryParams {
   readonly offset: number;
 }
 
-export function sanitizeChainPathSlug(rawSlug: unknown): string | null {
+function sanitizeChainPathSlug(rawSlug: unknown): string | null {
   if (typeof rawSlug !== 'string') return null;
   const cleaned = trimEdgeControlAndWhitespace(
     rawSlug.replace(/\p{Cc}+/gu, '')

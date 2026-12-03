@@ -17,7 +17,7 @@ const listGroupVariants = cva('m-[0px]! flex flex-col p-[0px]!', {
   },
 });
 
-export type ListGroupProps = React.ComponentProps<'div'> &
+type ListGroupProps = React.ComponentProps<'div'> &
   VariantProps<typeof listGroupVariants>;
 
 function ListGroup({ className, flush, ...props }: ListGroupProps) {
@@ -61,7 +61,7 @@ const listGroupItemVariants = cva(
   }
 );
 
-export type ListGroupItemProps = React.ComponentProps<'div'> &
+type ListGroupItemProps = React.ComponentProps<'div'> &
   VariantProps<typeof listGroupItemVariants> & {
     asChild?: boolean;
   };

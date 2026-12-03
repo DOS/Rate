@@ -860,7 +860,7 @@ function sanitizeInspectNullableScore100(value: unknown): number | null {
   return clamped === 0 ? 0 : clamped;
 }
 
-export type InspectMarkdownKey =
+type InspectMarkdownKey =
   | 'title'
   | 'mdQuery'
   | 'mdProduct'

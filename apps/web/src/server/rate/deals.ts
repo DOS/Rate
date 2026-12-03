@@ -125,7 +125,7 @@ export interface CrossPlatformDealRadarResponse {
 }
 
 /** Offers needed before a deal can be called the multi-platform floor. */
-export const MIN_OFFERS_FOR_ALL_TIME_LOW = 3;
+const MIN_OFFERS_FOR_ALL_TIME_LOW = 3;
 
 function computeMedian(values: number[], currency?: string | null): number {
   const valid = values

@@ -6,7 +6,7 @@
  * The Supabase client loads on the first call, when the user writes, so pages
  * that only read do not ship it (DOS/Rate#756).
  */
-export const MAX_BROWSER_ACCESS_TOKEN_LENGTH = 16_384;
+const MAX_BROWSER_ACCESS_TOKEN_LENGTH = 16_384;
 
 export function sanitizeBrowserAccessToken(rawToken: unknown): string | null {
   if (typeof rawToken !== 'string') return null;
