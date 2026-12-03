@@ -56,10 +56,106 @@ export interface ArenaMemoryVariant {
   ramGb: number | null;
 }
 
-const ARENA_STORAGE_REGEX = /(\d+(?:\.\d+)?)\s*(GB|TB)(?!\s*RAM)/gi;
-// A RAM group, including the slash form of several options (`8GB/12GB RAM`, `8/12GB RAM`).
-const ARENA_RAM_GROUP_REGEX =
-  /\d+(?:\.\d+)?(?:\s*GB)?(?:\s*\/\s*\d+(?:\.\d+)?(?:\s*GB)?)*\s*GB\s*RAM/gi;
+const ARENA_STORAGE_REGEX = /(?<!\d)(\d+(?:\.\d+)?)\s*(GB|TB)(?!\s*RAM)/gi;
+
+function isAsciiDigitCode(code: number): boolean {
+  return code >= 0x30 && code <= 0x39;
+}
+
+function isAsciiSpaceCode(code: number): boolean {
+  return code === 0x20 || (code >= 0x09 && code <= 0x0d) || code === 0xa0;
+}
+
+/**
+ * Reads an unsigned decimal (`\d+(?:\.\d+)?`) ending at `end` (exclusive),
+ * or returns null when `end` is not preceded by a valid decimal.
+ */
+function readDecimalBackwards(
+  text: string,
+  end: number,
+  minStart: number
+): { start: number; value: number } | null {
+  let i = end;
+  while (i > minStart && isAsciiDigitCode(text.charCodeAt(i - 1))) i--;
+  if (i === end) return null;
+  if (i > minStart + 1 && text.charCodeAt(i - 1) === 0x2e /* . */) {
+    const dotPos = i - 1;
+    let j = dotPos;
+    while (j > minStart && isAsciiDigitCode(text.charCodeAt(j - 1))) j--;
+    if (j < dotPos) {
+      i = j;
+    }
+  }
+  const value = Number(text.slice(i, end));
+  return Number.isFinite(value) ? { start: i, value } : null;
+}
+
+/**
+ * Linear-time replacement for `/\d+(?:\.\d+)?(?:\s*GB)?(?:\s*\/\s*\d+(?:\.\d+)?(?:\s*GB)?)*\s*GB\s*RAM/gi`.
+ * Anchors on each `GB RAM` suffix and scans backwards once per segment without backtracking.
+ */
+function extractAndStripRamGroups(segment: string): { rams: number[]; storageText: string } {
+  const rams: number[] = [];
+  const spans: Array<{ start: number; end: number }> = [];
+  const suffixRe = /gb\s*ram/gi;
+  let minStart = 0;
+  let match: RegExpExecArray | null;
+  while ((match = suffixRe.exec(segment)) !== null) {
+    const matchEnd = match.index + match[0].length;
+    let pos = match.index;
+    while (pos > minStart && isAsciiSpaceCode(segment.charCodeAt(pos - 1))) pos--;
+    // Handle optional `GB` immediately before `GB RAM` (matches original `(?:\s*GB)?\s*GB\s*RAM`).
+    let firstNum = readDecimalBackwards(segment, pos, minStart);
+    if (!firstNum && pos - minStart >= 2 && segment.slice(pos - 2, pos).toLowerCase() === 'gb') {
+      let beforeGb = pos - 2;
+      while (beforeGb > minStart && isAsciiSpaceCode(segment.charCodeAt(beforeGb - 1))) beforeGb--;
+      firstNum = readDecimalBackwards(segment, beforeGb, minStart);
+    }
+    if (!firstNum) {
+      minStart = matchEnd;
+      continue;
+    }
+    let groupStart = firstNum.start;
+    const groupNums = [firstNum.value];
+    while (true) {
+      let cur = groupStart;
+      while (cur > minStart && isAsciiSpaceCode(segment.charCodeAt(cur - 1))) cur--;
+      if (cur <= minStart || segment.charCodeAt(cur - 1) !== 0x2f /* / */) break;
+      cur--;
+      while (cur > minStart && isAsciiSpaceCode(segment.charCodeAt(cur - 1))) cur--;
+      if (cur - minStart >= 2 && segment.slice(cur - 2, cur).toLowerCase() === 'gb') {
+        let beforeGb = cur - 2;
+        while (beforeGb > minStart && isAsciiSpaceCode(segment.charCodeAt(beforeGb - 1))) {
+          beforeGb--;
+        }
+        const numBeforeGb = readDecimalBackwards(segment, beforeGb, minStart);
+        if (numBeforeGb) {
+          groupStart = numBeforeGb.start;
+          groupNums.push(numBeforeGb.value);
+          continue;
+        }
+      }
+      const numBeforeSlash = readDecimalBackwards(segment, cur, minStart);
+      if (!numBeforeSlash) break;
+      groupStart = numBeforeSlash.start;
+      groupNums.push(numBeforeSlash.value);
+    }
+    for (let k = groupNums.length - 1; k >= 0; k--) {
+      rams.push(groupNums[k]!);
+    }
+    spans.push({ start: groupStart, end: matchEnd });
+    minStart = matchEnd;
+  }
+  if (spans.length === 0) return { rams, storageText: segment };
+  let storageText = '';
+  let cursor = 0;
+  for (const span of spans) {
+    storageText += segment.slice(cursor, span.start) + ' ';
+    cursor = span.end;
+  }
+  storageText += segment.slice(cursor);
+  return { rams, storageText };
+}
 
 /**
  * Splits a memory line (`128GB 8GB RAM, 256GB 8GB RAM, 256GB 12GB RAM`) into storage
@@ -71,10 +167,8 @@ export function parseArenaMemoryVariants(memRaw: string): ArenaMemoryVariant[] {
   const ramsByStorage = new Map<number, Set<number | null>>();
   for (const segment of memRaw.slice(0, 2000).split(/[,;\n]/)) {
     // Every RAM figure of the segment; its numbers are never read as storage.
-    const rams = new Set<number>();
-    for (const group of segment.match(ARENA_RAM_GROUP_REGEX) ?? []) {
-      for (const n of group.match(/\d+(?:\.\d+)?/g) ?? []) rams.add(Number(n));
-    }
+    const { rams: extractedRams, storageText } = extractAndStripRamGroups(segment);
+    const rams = new Set<number>(extractedRams);
     const ramValues = [...rams];
     const ram =
       ramValues.length === 1 && Number.isInteger(ramValues[0]) && ramValues[0]! >= 1
@@ -82,7 +176,6 @@ export function parseArenaMemoryVariants(memRaw: string): ArenaMemoryVariant[] {
           ? ramValues[0]!
           : null
         : null;
-    const storageText = segment.replace(ARENA_RAM_GROUP_REGEX, ' ');
     for (const m of storageText.matchAll(ARENA_STORAGE_REGEX)) {
       const val = m[2]?.toUpperCase() === 'TB' ? Number(m[1]) * 1024 : Number(m[1]);
       if (!Number.isInteger(val) || val < 1 || val > 65536) continue;
@@ -335,28 +428,30 @@ export function parseGsmArenaHtmlToSpecs(
 
   // Display parsing
   const sizeMatch = (d['displaysize'] || pa['screen size'] || '').match(
-    /(\d+(?:\.\d+)?)\s*(?:inches|inch|in\b|")/i
+    /(?<!\d)(\d+(?:\.\d+)?)\s*(?:inches|inch|in\b|")/i
   );
   const screenSizeInch = toBoundedNumber(sizeMatch ? Number(sizeMatch[1]) : null, 0.5, 120) ?? null;
-  const refreshMatch = (d['displaytype'] || pa['refresh rate'] || '').match(/(\d+)\s*Hz/i);
+  const refreshMatch = (d['displaytype'] || pa['refresh rate'] || '').match(/(?<!\d)(\d+)\s*Hz/i);
   const refreshRateHz = toBoundedNumber(
     refreshMatch ? Number(refreshMatch[1]) : null,
     1,
     1000,
     true
   );
-  const ppiMatch = (d['displayresolution'] || pa['pixel density'] || '').match(/~?(\d+)\s*ppi/i);
+  const ppiMatch = (d['displayresolution'] || pa['pixel density'] || '').match(
+    /(?<!\d)(\d+)\s*ppi/i
+  );
   const ppi = toBoundedNumber(ppiMatch ? Number(ppiMatch[1]) : null, 10, 2000, true);
 
   // Hardware & memory parsing (`256GB 12GB RAM, 512GB 16GB RAM`)
   const memRaw = d['internalmemory'] || `${pa['internal storage'] || ''} ${pa['ram'] || ''}`.trim();
-  const ramMatches = Array.from(memRaw.matchAll(/(\d+(?:\.\d+)?)\s*GB\s*RAM/gi))
+  const ramMatches = Array.from(memRaw.matchAll(/(?<!\d)(\d+(?:\.\d+)?)\s*GB\s*RAM/gi))
     .map(m => {
       const val = Number(m[1]);
       return Number.isInteger(val) ? toBoundedNumber(val, 1, 2048, true) : undefined;
     })
     .filter((v): v is number => v !== undefined);
-  const storageMatches = Array.from(memRaw.matchAll(/(\d+(?:\.\d+)?)\s*(GB|TB)(?!\s*RAM)/gi))
+  const storageMatches = Array.from(memRaw.matchAll(ARENA_STORAGE_REGEX))
     .map(m => {
       const val = m[2]?.toUpperCase() === 'TB' ? Number(m[1]) * 1024 : Number(m[1]);
       return Number.isInteger(val) ? toBoundedNumber(val, 1, 65536, true) : undefined;
@@ -382,8 +477,8 @@ export function parseGsmArenaHtmlToSpecs(
     toBoundedNumber(batMatch ? Number(batMatch[1]) : null, 10, 200000, true) ?? null;
   const chargingRaw = d['batcharging'] || pa['charging'] || batRaw;
   const fastChargeMatch =
-    chargingRaw.match(/(\d+(?:\.\d+)?)\s*W\s*wired/i) ||
-    chargingRaw.match(/(\d+(?:\.\d+)?)\s*W\b/i);
+    chargingRaw.match(/(?<!\d)(\d+(?:\.\d+)?)\s*W\s*wired/i) ||
+    chargingRaw.match(/(?<!\d)(\d+(?:\.\d+)?)\s*W\b/i);
   const fastChargingW = toBoundedNumber(
     fastChargeMatch ? Number(fastChargeMatch[1]) : null,
     1,
@@ -391,7 +486,7 @@ export function parseGsmArenaHtmlToSpecs(
   );
 
   // Weight parsing
-  const weightMatch = (d['weight'] || pa['weight'] || '').match(/(\d+(?:\.\d+)?)\s*g\b/i);
+  const weightMatch = (d['weight'] || pa['weight'] || '').match(/(?<!\d)(\d+(?:\.\d+)?)\s*g\b/i);
   const weightG = toBoundedNumber(weightMatch ? Number(weightMatch[1]) : null, 1, 25000);
 
   // Resistance parsing
