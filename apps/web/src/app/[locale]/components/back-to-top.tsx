@@ -49,7 +49,11 @@ export default function BackToTop() {
       onClick={scrollToTop}
       className={cn(
         'ft-top',
-        scroll ? 'flex' : deep ? 'flex visually-hidden-focusable' : 'hidden'
+        scroll
+          ? 'flex'
+          : deep
+            ? 'flex sr-only focus:not-sr-only focus:fixed! focus:h-[44px]! focus:w-[44px]!'
+            : 'hidden'
       )}
       title={t('backToTop')}
       aria-label={t('backToTop')}

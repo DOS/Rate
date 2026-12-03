@@ -34,7 +34,7 @@ const marked: Array<[string, RegExp]> = [
   ],
   [
     '../../components/leaderboard/LeaderboardExplorer.tsx',
-    /small fw-bold text-dark text-truncate rate-wrap-phone/,
+    /truncate rate-wrap-phone text-\[13px\] font-bold text-fg-primary/,
   ],
 ];
 for (const [file, re] of marked) {

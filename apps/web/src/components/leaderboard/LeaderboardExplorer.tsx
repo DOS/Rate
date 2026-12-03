@@ -18,6 +18,7 @@ import { IntentLink } from '@/components/elementary/IntentLink';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import {
   MAX_VALID_VND_PRICE,
   getMasterProductCategorySlug,
@@ -2032,20 +2033,20 @@ export default function LeaderboardExplorer({
       case 'display':
       case 'color':
       case 'brightness':
-        return <BsDisplay aria-hidden="true" className="text-danger" />;
+        return <BsDisplay aria-hidden="true" className="text-ink-danger" />;
       case 'performance':
       case 'response_time':
       case 'gaming':
       case 'speed':
       case 'thermals':
-        return <BsCpu aria-hidden="true" className="text-danger" />;
+        return <BsCpu aria-hidden="true" className="text-ink-danger" />;
       case 'camera':
       case 'video':
-        return <BsCameraFill aria-hidden="true" className="text-danger" />;
+        return <BsCameraFill aria-hidden="true" className="text-ink-danger" />;
       case 'battery':
       case 'energy_efficiency':
         return (
-          <BsBatteryCharging aria-hidden="true" className="text-success" />
+          <BsBatteryCharging aria-hidden="true" className="text-ink-success" />
         );
       case 'value':
       case 'price':
@@ -2053,7 +2054,7 @@ export default function LeaderboardExplorer({
       case 'rewards':
       case 'financial_transparency':
       case 'filter_cost':
-        return <BsGem aria-hidden="true" className="text-info" />;
+        return <BsGem aria-hidden="true" className="text-ink-info" />;
       case 'safety':
       case 'security_hygiene':
       case 'safety_compliance':
@@ -2064,9 +2065,11 @@ export default function LeaderboardExplorer({
       case 'transparency':
       case 'reliability':
       case 'warranty':
-        return <BsShieldCheck aria-hidden="true" className="text-primary" />;
+        return (
+          <BsShieldCheck aria-hidden="true" className="text-ink-primary" />
+        );
       default:
-        return <BsAwardFill aria-hidden="true" className="text-warning" />;
+        return <BsAwardFill aria-hidden="true" className="text-ink-warning" />;
     }
   };
 
@@ -2078,17 +2081,17 @@ export default function LeaderboardExplorer({
     {
       key: 'combined',
       label: copy.critLabels.combined,
-      icon: <BsTrophyFill aria-hidden="true" className="text-warning" />,
+      icon: <BsTrophyFill aria-hidden="true" className="text-ink-warning" />,
     },
     {
       key: 'user',
       label: copy.critLabels.user,
-      icon: <BsStarFill aria-hidden="true" className="text-warning" />,
+      icon: <BsStarFill aria-hidden="true" className="text-ink-warning" />,
     },
     {
       key: 'expert',
       label: copy.critLabels.expert,
-      icon: <BsShieldCheck aria-hidden="true" className="text-primary" />,
+      icon: <BsShieldCheck aria-hidden="true" className="text-ink-primary" />,
     },
     ...activeCategoryCriteria
       .filter((criterion) => scoredCriteria.includes(criterion.key))
@@ -2109,19 +2112,19 @@ export default function LeaderboardExplorer({
         />
       </Suspense>
       {/* 1. Directory -> 5-Category Hierarchy & Criterion Control Panel */}
-      <Card className="mb-4 p-3 p-md-4 shadow-sm">
-        <div className="d-flex justify-content-between align-items-center border-bottom mb-3 flex-wrap gap-2 pb-3">
-          <div className="d-flex align-items-center flex-wrap gap-2">
-            <Badge variant="default" className="text-wrap mw-100">
+      <Card className="mb-[24px] p-[16px] shadow-xs md:p-[24px]">
+        <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px] border-b-[1px] border-solid border-border-subtle pb-[16px]">
+          <div className="flex flex-wrap items-center gap-[8px]">
+            <Badge variant="default" className="max-w-full whitespace-normal">
               <BsFolder2Open aria-hidden="true" />
               {copy.dirLabel}
             </Badge>
-            <span className="small text-muted fw-semibold">
+            <span className="text-[13px] font-semibold text-fg-secondary">
               {copy.chooseCategory}
             </span>
           </div>
 
-          <div className="d-flex align-items-center flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-[8px]">
             <Button
               type="button"
               variant="outline"
@@ -2175,7 +2178,7 @@ export default function LeaderboardExplorer({
             panels); the pressed one is exposed, not only its colour
             (DOS/Rate#1067). */}
         <div
-          className="d-flex mb-4 flex-wrap gap-2"
+          className="mb-[24px] flex flex-wrap gap-[8px]"
           role="group"
           aria-label={t('categoryTabsAria')}
         >
@@ -2201,17 +2204,16 @@ export default function LeaderboardExplorer({
                   onClick={() => handleSelectCategory(tab.slug)}
                   onPointerEnter={() => loadCategory(tab.slug)}
                   onFocus={() => loadCategory(tab.slug)}
-                  className={isSelected ? 'shadow-sm' : undefined}
+                  className={isSelected ? 'shadow-xs' : undefined}
                 >
                   <tab.icon aria-hidden="true" />
                   <span>{tab.label}</span>
                   <Badge
                     variant={isSelected ? 'brand' : 'default'}
-                    className="rate-tabular px-2 py-0"
-                    style={
+                    className={
                       isSelected
-                        ? { backgroundColor: 'var(--rate-bg-surface)' }
-                        : undefined
+                        ? 'rate-tabular bg-surface px-[8px] py-[0px]'
+                        : 'rate-tabular px-[8px] py-[0px]'
                     }
                   >
                     {count}
@@ -2224,11 +2226,13 @@ export default function LeaderboardExplorer({
         {loadedRows[activeCategory] === undefined &&
           (categoryLoad[activeCategory] === 'error' ? (
             <div
-              className="d-flex align-items-center mb-3 flex-wrap gap-2"
+              className="mb-[16px] flex flex-wrap items-center gap-[8px]"
               role="alert"
               data-testid="leaderboard-category-error"
             >
-              <span className="small text-muted">{t('categoryLoadError')}</span>
+              <span className="text-[13px] text-fg-secondary">
+                {t('categoryLoadError')}
+              </span>
               <Button
                 type="button"
                 variant="outline"
@@ -2240,7 +2244,7 @@ export default function LeaderboardExplorer({
             </div>
           ) : (
             <p
-              className="small text-muted mb-3"
+              className="mt-[0px]! mb-[16px]! text-[13px]! leading-[1.5]! text-fg-secondary!"
               role="status"
               data-testid="leaderboard-category-loading"
             >
@@ -2249,15 +2253,15 @@ export default function LeaderboardExplorer({
           ))}
 
         {/* 8-Mode JReviews Ranking Criterion Selector */}
-        <div className="mb-3">
+        <div className="mb-[16px]">
           <div
             id="leaderboard-criterion-label"
-            className="small text-muted fw-semibold mb-2"
+            className="mb-[8px] text-[13px] font-semibold text-fg-secondary"
           >
             {copy.chooseCriterion}
           </div>
           <div
-            className="d-flex flex-wrap gap-2"
+            className="flex flex-wrap gap-[8px]"
             role="group"
             aria-labelledby="leaderboard-criterion-label"
           >
@@ -2280,7 +2284,7 @@ export default function LeaderboardExplorer({
                   }}
                   className={
                     isSelected && !hasActivePersonaWeights
-                      ? 'shadow-sm'
+                      ? 'shadow-xs'
                       : undefined
                   }
                 >
@@ -2294,7 +2298,7 @@ export default function LeaderboardExplorer({
 
         {/* 3. RTINGS-Style Category Use-Case Presets & Normalized Weight Sliders (#1864) */}
         {hasScoredCriteria && (
-          <div className="border-top mb-3 pt-3">
+          <div className="mb-[16px] border-t-[1px] border-solid border-border-subtle pt-[16px]">
             <UseCaseWeightBar
               categorySlug={activeCategory}
               availableCriteria={scoredCategoryCriteria}
@@ -2323,34 +2327,34 @@ export default function LeaderboardExplorer({
         )}
 
         {/* Search + Price Segment + Brand Filter Bar */}
-        <div className="row g-2 border-top align-items-center pt-3">
+        <div className="grid grid-cols-1 items-center gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[16px] md:grid-cols-2 lg:grid-cols-12">
           <div
             className={
               activeEntityFlags.isNonRetail
-                ? 'col-lg-9 col-md-6'
-                : 'col-lg-5 col-md-12'
+                ? 'lg:col-span-9'
+                : 'md:col-span-2 lg:col-span-5'
             }
           >
-            <div className="input-group input-group-sm">
-              <span className="input-group-text bg-light border-end-0 text-muted">
-                <BsSearch aria-hidden="true" />
-              </span>
-              <input
+            <div className="relative flex items-center">
+              <BsSearch
+                aria-hidden="true"
+                className="pointer-events-none absolute left-[12px] text-[14px] text-fg-muted"
+              />
+              <Input
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={copy.searchPlaceholder}
-                className="form-control bg-light border-start-0"
-                style={{ minWidth: 0 }}
+                className="min-h-[44px] pl-[36px] placeholder:text-fg-muted! sm:min-h-9"
                 aria-label={copy.searchPlaceholder}
               />
             </div>
           </div>
 
           {!activeEntityFlags.isNonRetail && (
-            <div className="col-lg-4 col-md-6">
+            <div className="lg:col-span-4">
               <div
-                className="d-flex flex-wrap gap-1"
+                className="flex flex-wrap gap-[4px]"
                 role="group"
                 aria-label={copy.priceSegmentAria}
               >
@@ -2378,17 +2382,16 @@ export default function LeaderboardExplorer({
             </div>
           )}
 
-          <div className="col-lg-3 col-md-6">
-            <div className="input-group input-group-sm">
-              <span className="input-group-text bg-light text-muted">
-                <BsFunnel aria-hidden="true" className="me-1" />{' '}
-                {t('brandFilterLabel')}
+          <div className="lg:col-span-3">
+            <div className="flex items-stretch overflow-hidden rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-focus-ring">
+              <span className="flex shrink-0 items-center gap-[6px] border-r-[1px] border-solid border-border-subtle bg-elevated px-[10px] text-[13px] font-medium text-fg-secondary">
+                <BsFunnel aria-hidden="true" />
+                <span>{t('brandFilterLabel')}</span>
               </span>
               <select
                 value={selectedBrand}
                 onChange={(e) => setSelectedBrand(e.target.value)}
-                className="form-select"
-                style={{ minWidth: 0 }}
+                className="min-h-[44px] w-full min-w-0 bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus:outline-none focus-visible:outline-none! sm:min-h-9"
                 aria-label={t('brandFilterAria')}
               >
                 <option value="all">{copy.allBrands}</option>
@@ -2404,18 +2407,17 @@ export default function LeaderboardExplorer({
 
         {/* Interactive Same-Category 1v1 Matchup Picker (Issue #67) */}
         {rankedEntries.length >= 2 && effectiveVersusA && effectiveVersusB && (
-          <div className="border-top mt-3 pt-3">
-            <div className="row g-2 align-items-center">
-              <div className="col-lg-4 col-md-12">
-                <div className="small fw-semibold text-dark">
-                  <BsLightningCharge aria-hidden="true" className="me-1" />
-                  {t('quick1v1PickerLabel')}
+          <div className="mt-[16px] border-t-[1px] border-solid border-border-subtle pt-[16px]">
+            <div className="grid grid-cols-1 items-center gap-[8px] md:grid-cols-12">
+              <div className="md:col-span-12 lg:col-span-4">
+                <div className="flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary">
+                  <BsLightningCharge aria-hidden="true" className="shrink-0" />
+                  <span>{t('quick1v1PickerLabel')}</span>
                 </div>
               </div>
-              <div className="col-lg-3 col-md-5">
+              <div className="md:col-span-5 lg:col-span-3">
                 <select
-                  className="form-select form-select-sm"
-                  style={{ minWidth: 0 }}
+                  className="min-h-[44px] w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:min-h-9"
                   value={effectiveVersusA}
                   onChange={(e) => setVersusSlugA(e.target.value)}
                   aria-label={t('selectDeviceAAria')}
@@ -2447,10 +2449,9 @@ export default function LeaderboardExplorer({
                     ))}
                 </select>
               </div>
-              <div className="col-lg-3 col-md-5">
+              <div className="md:col-span-5 lg:col-span-3">
                 <select
-                  className="form-select form-select-sm"
-                  style={{ minWidth: 0 }}
+                  className="min-h-[44px] w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:min-h-9"
                   value={effectiveVersusB}
                   onChange={(e) => setVersusSlugB(e.target.value)}
                   aria-label={t('selectDeviceBAria')}
@@ -2484,7 +2485,7 @@ export default function LeaderboardExplorer({
                     })}
                 </select>
               </div>
-              <div className="col-lg-2 col-md-2">
+              <div className="md:col-span-2 lg:col-span-2">
                 {effectiveVersusA &&
                   effectiveVersusB &&
                   isValidLeaderboardVersusPair(
@@ -2497,7 +2498,7 @@ export default function LeaderboardExplorer({
                       size="sm"
                       wrap
                       asChild
-                      className="w-100"
+                      className="w-full"
                     >
                       <Link
                         href={versusHref(
@@ -2520,18 +2521,26 @@ export default function LeaderboardExplorer({
 
       {/* 2. Top 3 Podium (.rate-scoreboard-dark) */}
       {rankedEntries.length > 0 && (
-        <Card className="rate-scoreboard-dark p-lg-5 mb-4 p-3 p-md-4">
-          <div className="d-flex justify-content-between align-items-center mb-4 flex-wrap gap-2">
-            <div className="d-flex align-items-center gap-2">
-              <BsTrophyFill aria-hidden="true" className="text-warning fs-4" />
-              <h2 className="h4 fw-bold mb-0 text-white">{copy.podiumTitle}</h2>
+        <Card className="rate-scoreboard-dark mb-[24px] p-[16px] md:p-[24px] lg:p-[48px]">
+          <div className="mb-[24px] flex flex-wrap items-center justify-between gap-[8px]">
+            <div className="flex items-center gap-[8px]">
+              <BsTrophyFill
+                aria-hidden="true"
+                className="shrink-0 text-[24px] text-ink-warning"
+              />
+              <h2 className="m-[0px]! text-[20px]! leading-[1.35]! font-bold! text-fg-primary!">
+                {copy.podiumTitle}
+              </h2>
             </div>
-            <Badge variant="warning" className="text-wrap mw-100 fw-bold">
+            <Badge
+              variant="warning"
+              className="max-w-full font-bold whitespace-normal"
+            >
               {activeScoreLabel}
             </Badge>
           </div>
 
-          <div className="row g-4 align-items-stretch">
+          <div className="grid grid-cols-1 items-stretch gap-[24px] md:grid-cols-2 lg:grid-cols-3">
             {rankedEntries.slice(0, 3).map((entry, idx) => {
               const rankBadgeStyle =
                 idx === 0
@@ -2568,38 +2577,36 @@ export default function LeaderboardExplorer({
               );
 
               return (
-                <div
-                  key={entry.product.id}
-                  className="col-lg-4 col-md-6 col-12"
-                >
+                <div key={entry.product.id}>
                   <Card
-                    className="d-flex flex-column justify-content-between h-100 p-3 p-md-4"
-                    style={{
-                      background:
-                        idx === 0
-                          ? 'rgba(245, 158, 11, 0.10)'
-                          : 'rgba(255, 255, 255, 0.05)',
-                      border:
-                        idx === 0
-                          ? '1.5px solid rgba(245, 158, 11, 0.55)'
-                          : '1px solid var(--rate-glass-border)',
-                    }}
+                    className={
+                      idx === 0
+                        ? 'flex h-full flex-col justify-between p-[16px] md:p-[24px]'
+                        : 'flex h-full flex-col justify-between border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)]! p-[16px] md:p-[24px]'
+                    }
+                    style={
+                      idx === 0
+                        ? {
+                            background: 'rgba(245, 158, 11, 0.10)',
+                            border: '1.5px solid rgba(245, 158, 11, 0.55)',
+                          }
+                        : undefined
+                    }
                   >
                     <div>
-                      <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+                      <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
                         <Badge
                           variant="default"
-                          className="fw-bold rate-tabular text-wrap mw-100 border-0"
+                          className="rate-tabular max-w-full border-0 font-bold whitespace-normal"
                           style={rankBadgeStyle}
                         >
                           <BsTrophy aria-hidden="true" />
                           {rankLabel}
                         </Badge>
-                        <div className="text-end">
+                        <div className="text-right">
                           {hasActivePersonaWeights && (
                             <div
-                              className="text-warning fw-semibold mb-1"
-                              style={{ fontSize: '0.8125rem' }}
+                              className="mb-[4px] text-[0.8125rem] font-semibold text-ink-warning"
                               data-testid="leaderboard-podium-custom-label"
                             >
                               {copy.yourCustomScoreLabel}
@@ -2614,22 +2621,18 @@ export default function LeaderboardExplorer({
                         </div>
                       </div>
 
-                      <div className="d-flex align-items-center mb-3 gap-3">
+                      <div className="mb-[16px] flex items-center gap-[12px]">
                         <Link
                           href={entry.productHref}
-                          className="rounded-3 d-flex align-items-center justify-content-center flex-shrink-0 bg-white p-2"
-                          style={{ width: 76, height: 76 }}
+                          data-slot="link"
+                          className="flex h-[72px] w-[72px] shrink-0 items-center justify-center rounded-[10px] bg-surface p-[8px]"
                         >
                           <ProductImage
                             loading="lazy"
                             decoding="async"
                             src={entry.thumbnail}
                             alt={entry.product.name}
-                            style={{
-                              maxWidth: '100%',
-                              maxHeight: '64px',
-                              objectFit: 'contain',
-                            }}
+                            className="max-h-full max-w-full object-contain"
                             fallback={
                               <ImagePlaceholder
                                 category={entry.categorySlug}
@@ -2638,26 +2641,26 @@ export default function LeaderboardExplorer({
                             }
                           />
                         </Link>
-                        <div style={{ minWidth: 0 }}>
-                          <div className="small text-white-50 text-uppercase fw-semibold">
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-semibold text-fg-secondary uppercase">
                             {formatPlaceBrandLabel(
                               entry.product.brand,
                               hookLocale
                             )}
                           </div>
-                          <h3 className="h6 fw-bold mb-1 text-white">
+                          <h3 className="m-[0px]! mb-[4px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!">
                             <Link
                               href={entry.productHref}
-                              className="text-decoration-none text-white rate-tap-link"
+                              data-slot="link"
+                              className="rate-tap-link text-fg-primary! no-underline"
                             >
                               {entry.product.name}
                             </Link>
                           </h3>
-                          <div className="d-flex align-items-center flex-wrap gap-1">
+                          <div className="flex flex-wrap items-center gap-[4px]">
                             {hasActivePersonaWeights && (
                               <span
-                                className="text-white-50 fw-semibold me-1"
-                                style={{ fontSize: '0.8125rem' }}
+                                className="mr-[4px] text-[0.8125rem] font-semibold text-fg-secondary"
                                 data-testid="leaderboard-podium-official-label"
                               >
                                 {copy.officialRateScoreLabel}:
@@ -2678,7 +2681,6 @@ export default function LeaderboardExplorer({
                               <RadarBadge
                                 signal={radarSignal}
                                 minSpreadPct={Infinity}
-                                style={{ fontSize: '0.8125rem' }}
                               />
                             )}
                           </div>
@@ -2687,14 +2689,8 @@ export default function LeaderboardExplorer({
 
                       {/* Mini Category-Driven Criteria Bars */}
                       {hasShownCriteria && (
-                        <div
-                          className="rounded-3 mb-3 p-2 px-3"
-                          style={{ background: 'var(--rate-glass-bg)' }}
-                        >
-                          <div
-                            className="text-white-50 mb-1"
-                            style={{ fontSize: '0.75rem' }}
-                          >
+                        <div className="mb-[16px] rounded-[10px] bg-[var(--rate-glass-bg)] px-[12px] py-[8px]">
+                          <div className="mb-[4px] text-[0.8125rem] text-fg-secondary">
                             {t('criteriaSourceExpert')}
                           </div>
                           {activeCategoryCriteria
@@ -2712,12 +2708,9 @@ export default function LeaderboardExplorer({
                               return (
                                 <div
                                   key={criterion.key}
-                                  className="mb-1 last:mb-0"
+                                  className="mb-[4px] last:mb-[0px]"
                                 >
-                                  <div
-                                    className="d-flex justify-content-between align-items-center text-white-50 flex-wrap gap-1"
-                                    style={{ fontSize: '0.8125rem' }}
-                                  >
+                                  <div className="flex flex-wrap items-center justify-between gap-[4px] text-[0.8125rem] text-fg-secondary">
                                     <span>{label}</span>
                                     <StarRating
                                       value={val}
@@ -2727,16 +2720,9 @@ export default function LeaderboardExplorer({
                                     />
                                   </div>
                                   {val != null && (
-                                    <div
-                                      className="progress rounded-pill"
-                                      style={{
-                                        height: 4,
-                                        backgroundColor:
-                                          'rgba(255,255,255,0.12)',
-                                      }}
-                                    >
+                                    <div className="h-[6px] overflow-hidden rounded-[6px] bg-border-strong/60">
                                       <div
-                                        className="progress-bar bg-warning"
+                                        className="h-full bg-ink-warning"
                                         style={{ width: `${pct}%` }}
                                       />
                                     </div>
@@ -2747,11 +2733,11 @@ export default function LeaderboardExplorer({
                         </div>
                       )}
 
-                      <div className="d-flex mb-3 flex-wrap gap-1">
+                      <div className="mb-[16px] flex flex-wrap gap-[4px]">
                         {keySpecs.chip && (
                           <Badge
                             variant="secondary"
-                            className="text-wrap mw-100"
+                            className="max-w-full whitespace-normal"
                           >
                             <ContentText text={keySpecs.chip} locale={locale} />
                           </Badge>
@@ -2759,7 +2745,7 @@ export default function LeaderboardExplorer({
                         {keySpecs.ram && (
                           <Badge
                             variant="secondary"
-                            className="rate-tabular text-wrap mw-100"
+                            className="rate-tabular max-w-full whitespace-normal"
                           >
                             {keySpecs.ram}
                             {keySpecs.storage ? ` / ${keySpecs.storage}` : ''}
@@ -2769,15 +2755,15 @@ export default function LeaderboardExplorer({
                     </div>
 
                     <div
-                      className={`border-top border-secondary border-opacity-25 d-flex align-items-center flex-wrap gap-2 pt-2 ${
+                      className={`flex flex-wrap items-center gap-[8px] border-t-[1px] border-solid border-[var(--rate-glass-border)] pt-[8px] ${
                         podiumPriceDisplay.priceText
-                          ? 'justify-content-between'
-                          : 'justify-content-end'
+                          ? 'justify-between'
+                          : 'justify-end'
                       }`}
                     >
                       {podiumPriceDisplay.priceText && (
                         <span
-                          className="small text-white-50 rate-tabular"
+                          className="rate-tabular text-[13px] text-fg-secondary"
                           data-testid="leaderboard-podium-price"
                         >
                           {podiumPriceDisplay.priceText}
@@ -2799,11 +2785,13 @@ export default function LeaderboardExplorer({
 
       {/* 2.5. Top 1v1 Head-to-Head Battles among Current Leaderboard */}
       {showdownPairs.length > 0 && top3Compare.length >= 2 && (
-        <Card className="rate-card p-md-4 mb-4 p-3 shadow-sm">
-          <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+        <Card className="mb-[24px] p-[16px] shadow-xs md:p-[24px]">
+          <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
             <div>
-              <div className="rate-eyebrow mb-1">{t('showdownsEyebrow')}</div>
-              <h3 className="h6 fw-bold text-dark mb-0">
+              <div className="rate-eyebrow mb-[4px]">
+                {t('showdownsEyebrow')}
+              </div>
+              <h3 className="m-[0px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!">
                 {t('showdownsHeading')}
               </h3>
             </div>
@@ -2820,7 +2808,7 @@ export default function LeaderboardExplorer({
             </Button>
           </div>
 
-          <div className="row g-3">
+          <div className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-3">
             {showdownPairs.map(({ iA, iB, a, b, vHref }) => {
               const deltaBadge = formatLeaderboardShowdownDelta(
                 a.activeScore5,
@@ -2829,12 +2817,12 @@ export default function LeaderboardExplorer({
                 locale
               );
               return (
-                <div key={vHref} className="col-lg-4 col-md-6">
+                <div key={vHref}>
                   <Card
                     tone="elevated"
-                    className="d-flex flex-column justify-content-between h-100 p-3"
+                    className="flex h-full flex-col justify-between p-[16px]"
                   >
-                    <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-1">
+                    <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[4px]">
                       <Badge variant="default" className="rate-tabular">
                         #{iA + 1} vs #{iB + 1}
                       </Badge>
@@ -2845,9 +2833,9 @@ export default function LeaderboardExplorer({
                       )}
                     </div>
 
-                    <div className="d-flex align-items-center justify-content-between my-2 gap-2">
-                      <div className="overflow-hidden" style={{ minWidth: 0 }}>
-                        <div className="small fw-bold text-dark text-truncate rate-wrap-phone">
+                    <div className="my-[8px] flex items-center justify-between gap-[8px]">
+                      <div className="min-w-0 overflow-hidden">
+                        <div className="truncate rate-wrap-phone text-[13px] font-bold text-fg-primary">
                           {a.product.name}
                         </div>
                         <StarRating
@@ -2857,14 +2845,11 @@ export default function LeaderboardExplorer({
                           emptyLabel={t('unratedShort')}
                         />
                       </div>
-                      <Badge variant="secondary" className="flex-shrink-0">
+                      <Badge variant="secondary" className="shrink-0">
                         VS
                       </Badge>
-                      <div
-                        className="overflow-hidden text-end"
-                        style={{ minWidth: 0 }}
-                      >
-                        <div className="small fw-bold text-dark text-truncate rate-wrap-phone">
+                      <div className="min-w-0 overflow-hidden text-right">
+                        <div className="truncate rate-wrap-phone text-[13px] font-bold text-fg-primary">
                           {b.product.name}
                         </div>
                         <StarRating
@@ -2876,13 +2861,13 @@ export default function LeaderboardExplorer({
                       </div>
                     </div>
 
-                    <div className="border-top mt-2 pt-2 text-end">
+                    <div className="mt-[8px] border-t-[1px] border-solid border-border-subtle pt-[8px] text-right">
                       <Button
                         variant="secondary"
                         size="sm"
                         wrap
                         asChild
-                        className="w-100"
+                        className="w-full"
                       >
                         <IntentLink href={vHref}>
                           <BsArrowLeftRight aria-hidden="true" />
@@ -2899,16 +2884,19 @@ export default function LeaderboardExplorer({
       )}
 
       {/* 3. Full Ranked Leaderboard List (#1 .. #N) */}
-      <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-        <h3 className="h5 fw-bold text-dark d-flex align-items-center mb-0 gap-2">
-          <BsAwardFill aria-hidden="true" className="text-danger" />
+      <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
+        <h3 className="m-[0px]! flex items-center gap-[8px] text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
+          <BsAwardFill
+            aria-hidden="true"
+            className="shrink-0 text-ink-danger"
+          />
           <span>
             {copy.fullTableTitle} ({rankedEntries.length})
           </span>
         </h3>
       </div>
 
-      <div className="d-flex flex-column gap-3">
+      <div className="flex flex-col gap-[16px]">
         {rankedEntries.map((entry, idx) => {
           const rank = idx + 1;
           const keySpecs = (entry.product.key_specs || {}) as KeySpecs;
@@ -2922,40 +2910,35 @@ export default function LeaderboardExplorer({
           return (
             <Card
               key={entry.product.id}
-              className="rate-card p-md-4 p-3 shadow-sm"
+              className="p-[16px] shadow-xs md:p-[24px]"
             >
-              <div className="row g-3 align-items-center">
+              <div className="grid grid-cols-1 items-center gap-[16px] md:grid-cols-12">
                 {/* Rank + Image + Product Identity */}
-                <div className="col-lg-5 col-md-12">
-                  <div className="d-flex align-items-center gap-3">
+                <div className="md:col-span-12 lg:col-span-5">
+                  <div className="flex items-center gap-[16px]">
                     <div
-                      className={`rounded-circle d-flex align-items-center justify-content-center fw-bold rate-tabular flex-shrink-0 ${
+                      className={`rate-tabular flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-[50%] font-bold ${
                         rank === 1
-                          ? 'bg-warning text-dark fs-5'
+                          ? 'border-[1px] border-solid border-status-warn-fg/40 bg-status-warn-bg text-[18px] text-status-warn-fg'
                           : rank <= 3
-                            ? 'bg-dark fs-5 text-white'
-                            : 'bg-light text-secondary border'
+                            ? 'bg-fg-primary text-[18px] text-canvas'
+                            : 'border-[1px] border-solid border-border-subtle bg-elevated text-[14px] text-fg-secondary'
                       }`}
-                      style={{ width: 44, height: 44 }}
                     >
                       #{rank}
                     </div>
 
                     <Link
                       href={entry.productHref}
-                      className="bg-light rounded-3 d-flex align-items-center justify-content-center flex-shrink-0 p-2"
-                      style={{ width: 72, height: 72 }}
+                      data-slot="link"
+                      className="flex h-[72px] w-[72px] shrink-0 items-center justify-center rounded-[10px] bg-elevated p-[8px]"
                     >
                       <ProductImage
                         loading="lazy"
                         decoding="async"
                         src={entry.thumbnail}
                         alt={entry.product.name}
-                        style={{
-                          maxWidth: '100%',
-                          maxHeight: '58px',
-                          objectFit: 'contain',
-                        }}
+                        className="max-h-full max-w-full object-contain"
                         fallback={
                           <ImagePlaceholder
                             category={entry.categorySlug}
@@ -2965,16 +2948,22 @@ export default function LeaderboardExplorer({
                       />
                     </Link>
 
-                    <div className="flex-grow-1" style={{ minWidth: 0 }}>
-                      <div className="d-flex align-items-center mb-1 flex-wrap gap-1">
-                        <Badge variant="default" className="text-wrap mw-100">
+                    <div className="min-w-0 flex-1">
+                      <div className="mb-[4px] flex flex-wrap items-center gap-[4px]">
+                        <Badge
+                          variant="default"
+                          className="max-w-full whitespace-normal"
+                        >
                           {formatPlaceBrandLabel(
                             entry.product.brand,
                             hookLocale
                           )}
                         </Badge>
                         {entry.ignoredCount > 0 && (
-                          <Badge variant="danger" className="text-wrap mw-100">
+                          <Badge
+                            variant="danger"
+                            className="max-w-full whitespace-normal"
+                          >
                             <BsShieldCheck aria-hidden="true" />
                             {t('blockedSpamCount', {
                               count: entry.ignoredCount,
@@ -2989,16 +2978,17 @@ export default function LeaderboardExplorer({
                         )}
                       </div>
 
-                      <h4 className="h6 fw-bold text-dark mb-1">
+                      <h4 className="m-[0px]! mb-[4px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!">
                         <Link
                           href={entry.productHref}
-                          className="text-dark text-decoration-none rate-tap-link"
+                          data-slot="link"
+                          className="rate-tap-link text-fg-primary! no-underline"
                         >
                           {entry.product.name}
                         </Link>
                       </h4>
 
-                      <div className="d-flex flex-wrap gap-1">
+                      <div className="flex flex-wrap gap-[4px]">
                         {keySpecs.chip && (
                           <span className="rate-spec-pill">
                             <ContentText text={keySpecs.chip} locale={locale} />
@@ -3024,12 +3014,12 @@ export default function LeaderboardExplorer({
                 </div>
 
                 {/* 5-Criteria JReviews Breakdown */}
-                <div className="col-lg-4 col-md-7">
-                  <div className="rounded-3 bg-light border p-2 px-3">
-                    <div className="d-flex align-items-center mb-2 flex-wrap gap-2">
+                <div className="md:col-span-7 lg:col-span-4">
+                  <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[8px]">
+                    <div className="mb-[8px] flex flex-wrap items-center gap-[8px]">
                       {hasActivePersonaWeights && (
                         <span
-                          className="small text-muted fw-semibold"
+                          className="text-[13px] font-semibold text-fg-secondary"
                           data-testid="leaderboard-row-official-label"
                         >
                           {copy.officialRateScoreLabel}:
@@ -3047,7 +3037,7 @@ export default function LeaderboardExplorer({
                         emptyLabel={t('expertUnrated')}
                       />
                     </div>
-                    <div className="row g-1 small">
+                    <div className="grid grid-cols-1 gap-[4px] text-[13px] sm:grid-cols-2">
                       {activeCategoryCriteria
                         .filter((criterion) =>
                           shownCriteria.includes(criterion.key)
@@ -3064,15 +3054,14 @@ export default function LeaderboardExplorer({
                           return (
                             <div
                               key={criterion.key}
-                              className="d-flex justify-content-between align-items-center col-sm-6 col-12 flex-wrap gap-1 pe-2"
+                              className="flex flex-wrap items-center justify-between gap-[4px] pr-[8px]"
                             >
                               <span
                                 className={
                                   isActiveCrit
-                                    ? 'text-danger fw-semibold'
-                                    : 'text-muted'
+                                    ? 'text-[0.8125rem] font-semibold text-ink-danger'
+                                    : 'text-[0.8125rem] text-fg-secondary'
                                 }
-                                style={{ fontSize: '0.8125rem' }}
                               >
                                 {label}:
                               </span>
@@ -3090,10 +3079,10 @@ export default function LeaderboardExplorer({
                 </div>
 
                 {/* Active Criterion Score + Reference Price + Quick Actions */}
-                <div className="col-lg-3 col-md-5 text-md-end">
-                  <div className="d-flex flex-md-column justify-content-between align-items-center align-items-md-end gap-2">
+                <div className="md:col-span-5 md:text-right lg:col-span-3">
+                  <div className="flex flex-wrap items-center justify-between gap-[8px] md:flex-col md:items-end">
                     <div>
-                      <div className="small text-muted">
+                      <div className="text-[13px] text-fg-secondary">
                         {hasActivePersonaWeights
                           ? `${copy.yourCustomScoreLabel} (${activeScoreLabel})`
                           : activeScoreLabel}
@@ -3106,7 +3095,7 @@ export default function LeaderboardExplorer({
                       {(rowPriceDisplay.priceText ||
                         rowPriceDisplay.showStoresTracked) && (
                         <div
-                          className="small text-secondary rate-tabular"
+                          className="rate-tabular text-[13px] text-fg-secondary"
                           data-testid="leaderboard-row-price-footer"
                         >
                           {rowPriceDisplay.priceText}
@@ -3117,7 +3106,7 @@ export default function LeaderboardExplorer({
                       )}
                     </div>
 
-                    <div className="d-flex justify-content-md-end mt-1 flex-wrap gap-1">
+                    <div className="mt-[4px] flex flex-wrap gap-[4px] md:justify-end">
                       <CompareQuickToggle
                         includeWatchlist={!rowPriceDisplay.isOrganization}
                         item={{

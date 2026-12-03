@@ -5,13 +5,23 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'next-intl';
-import { RATE_ROUTES } from '@repo/shared-data';
 import {
+  BANK_BRANCH_SERVICE_CODES as ROOT_BANK_BRANCH_SERVICE_CODES,
+  BANK_BRANCH_TYPE_CODES as ROOT_BANK_BRANCH_TYPE_CODES,
+  BANK_BRANCHES_CUSTOM_FIELD_KEYS as ROOT_BANK_BRANCHES_CUSTOM_FIELD_KEYS,
+  RATE_ROUTES,
+  type BankBranchServiceCode as RootBankBranchServiceCode,
+  type BankBranchTypeCode as RootBankBranchTypeCode,
+} from '@repo/shared-data';
+import {
+  BANK_BRANCH_SERVICE_CODES,
   BANK_BRANCH_TYPE_CODES,
   BANK_BRANCHES_CUSTOM_FIELD_KEYS,
   RELATION_TYPES_CATALOG,
   getRatingCriteria,
   getRatingCriteriaVersion,
+  type BankBranchServiceCode,
+  type BankBranchTypeCode,
   type ChainBranchesPayload,
   type ForwardItemRelation,
   type ReverseItemRelation,
@@ -132,18 +142,63 @@ async function main() {
     isNonRetail: true,
   });
 
-  // 3. Custom fields formatting across branch_type enum & atm_24_7/cdm_deposit booleans
+  // 3. Custom fields formatting & 1:1 parity across shared-data, importer, and custom-fields-display.ts
   assert.deepEqual(
     [...BANK_BRANCH_TYPE_CODES],
-    ['headquarters', 'branch', 'transaction_office']
+    [
+      'headquarters',
+      'main_branch',
+      'branch',
+      'transaction_office',
+      'atm_kiosk',
+      'priority_lounge',
+    ]
+  );
+  assert.deepEqual(
+    [...BANK_BRANCH_SERVICE_CODES],
+    [
+      'atm',
+      'cdm',
+      'teller',
+      'foreign_exchange',
+      'safe_deposit',
+      'wealth_management',
+      'business_banking',
+      'mortgage',
+    ]
   );
   assert.deepEqual(
     [...BANK_BRANCHES_CUSTOM_FIELD_KEYS],
-    ['branch_type', 'atm_24_7', 'cdm_deposit']
+    [
+      'branch_type',
+      'services',
+      'atm_24_7',
+      'cdm_deposit',
+      'open_saturday',
+      'has_parking',
+    ]
   );
+  assert.equal(ROOT_BANK_BRANCH_TYPE_CODES, BANK_BRANCH_TYPE_CODES);
+  assert.equal(ROOT_BANK_BRANCH_SERVICE_CODES, BANK_BRANCH_SERVICE_CODES);
+  assert.equal(
+    ROOT_BANK_BRANCHES_CUSTOM_FIELD_KEYS,
+    BANK_BRANCHES_CUSTOM_FIELD_KEYS
+  );
+  const rootBranchTypeSample: RootBankBranchTypeCode = 'priority_lounge';
+  const rulesBranchTypeSample: BankBranchTypeCode = rootBranchTypeSample;
+  const rootServiceSample: RootBankBranchServiceCode = 'wealth_management';
+  const rulesServiceSample: BankBranchServiceCode = rootServiceSample;
+  assert.ok(BANK_BRANCH_TYPE_CODES.includes(rulesBranchTypeSample));
+  assert.ok(BANK_BRANCH_SERVICE_CODES.includes(rulesServiceSample));
 
   const branchTypeChecks = [
     ['headquarters', 'Hội sở chính', 'Headquarters', 'Centrála'],
+    [
+      'main_branch',
+      'Chi nhánh chính / Sở giao dịch',
+      'Main branch',
+      'Hlavní pobočka',
+    ],
     ['branch', 'Chi nhánh / Sở giao dịch', 'Branch', 'Pobočka'],
     [
       'transaction_office',
@@ -151,7 +206,23 @@ async function main() {
       'Transaction Office',
       'Obchodní místo',
     ],
+    [
+      'atm_kiosk',
+      'Điểm ATM / Kiosk tự động',
+      'ATM / Self-service kiosk',
+      'Bankomat / Samoobslužný kiosek',
+    ],
+    [
+      'priority_lounge',
+      'Trung tâm khách hàng ưu tiên',
+      'Priority banking lounge',
+      'Prémiová pobočka',
+    ],
   ] as const;
+  assert.deepEqual(
+    branchTypeChecks.map(([code]) => code),
+    [...BANK_BRANCH_TYPE_CODES]
+  );
   for (const [code, viVal, enVal, csVal] of branchTypeChecks) {
     assert.equal(
       buildCustomFieldDisplayRows(
@@ -179,32 +250,189 @@ async function main() {
     );
   }
 
+  for (const code of BANK_BRANCH_TYPE_CODES) {
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const row = buildCustomFieldDisplayRows(
+        { branch_type: code },
+        'bank-branches',
+        locale
+      )[0];
+      assert.ok(
+        row && row.value !== code && row.lang === undefined,
+        `bank-branches branch_type=${code} (${locale}) must be localized`
+      );
+    }
+  }
+
+  for (const serviceCode of BANK_BRANCH_SERVICE_CODES) {
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const row = buildCustomFieldDisplayRows(
+        { services: serviceCode },
+        'bank-branches',
+        locale
+      )[0];
+      assert.ok(
+        row && row.value !== serviceCode && row.lang === undefined,
+        `bank-branches services=${serviceCode} (${locale}) must be localized`
+      );
+    }
+  }
+
   const branchRowsVi = buildCustomFieldDisplayRows(
     {
-      branch_type: 'transaction_office',
-      atm_24_7: true,
+      has_parking: true,
+      open_saturday: false,
       cdm_deposit: true,
+      atm_24_7: true,
+      services: [...BANK_BRANCH_SERVICE_CODES],
+      branch_type: 'transaction_office',
     },
     'bank-branches',
     'vi'
   );
-  assert.equal(branchRowsVi.length, 3);
+  assert.deepEqual(
+    branchRowsVi.map((r) => r.key),
+    [...BANK_BRANCHES_CUSTOM_FIELD_KEYS]
+  );
   assert.equal(branchRowsVi[0]?.value, 'Phòng giao dịch');
-  assert.equal(branchRowsVi[1]?.value, 'Có ATM 24/7');
-  assert.equal(branchRowsVi[2]?.value, 'Có máy nộp tiền CDM');
+  assert.equal(
+    branchRowsVi[1]?.value,
+    'Rút tiền ATM, Nộp tiền tự động CDM, Giao dịch tại quầy, Thu đổi ngoại tệ, Thuê két sắt an toàn, Quản lý tài sản & ưu tiên, Khách hàng doanh nghiệp, Vay mua nhà & thế chấp'
+  );
+  assert.equal(branchRowsVi[2]?.value, 'Có ATM 24/7');
+  assert.equal(branchRowsVi[3]?.value, 'Có máy nộp tiền CDM');
+  assert.equal(branchRowsVi[4]?.value, 'Không');
+  assert.equal(branchRowsVi[5]?.value, 'Có');
 
   const branchRowsEn = buildCustomFieldDisplayRows(
     {
-      branch_type: 'branch',
-      atm_24_7: true,
+      has_parking: false,
+      open_saturday: true,
       cdm_deposit: true,
+      atm_24_7: true,
+      services: [...BANK_BRANCH_SERVICE_CODES],
+      branch_type: 'branch',
     },
     'bank-branches',
     'en'
   );
+  assert.deepEqual(
+    branchRowsEn.map((r) => r.key),
+    [...BANK_BRANCHES_CUSTOM_FIELD_KEYS]
+  );
   assert.equal(branchRowsEn[0]?.value, 'Branch');
-  assert.equal(branchRowsEn[1]?.value, '24/7 ATM available');
-  assert.equal(branchRowsEn[2]?.value, 'Cash deposit machine (CDM)');
+  assert.equal(
+    branchRowsEn[1]?.value,
+    'ATM, Cash deposit (CDM), Teller counter, Foreign exchange, Safe deposit box, Wealth management, Business banking, Mortgage & home loans'
+  );
+  assert.equal(branchRowsEn[2]?.value, '24/7 ATM available');
+  assert.equal(branchRowsEn[3]?.value, 'Cash deposit machine (CDM)');
+  assert.equal(branchRowsEn[4]?.value, 'Yes');
+  assert.equal(branchRowsEn[5]?.value, 'No');
+
+  // Verify 1:1 source parity across packages/shared-data, apps/web/src/lib/custom-fields-display.ts, and apps/importer/src/shopee/product-normalizer.ts
+  const parityTestDir = path.dirname(fileURLToPath(import.meta.url));
+  const parityWebRoot = path.resolve(parityTestDir, '../../..');
+  const parityRepoRoot = path.resolve(parityWebRoot, '../..');
+  const displaySrc = fs.readFileSync(
+    path.join(parityWebRoot, 'src/lib/custom-fields-display.ts'),
+    'utf8'
+  );
+  const displayOrderBlock = displaySrc.match(
+    /'bank-branches':\s*\[([\s\S]*?)\]/
+  )?.[1];
+  assert.ok(
+    displayOrderBlock,
+    'custom-fields-display.ts must define bank-branches key order'
+  );
+  assert.deepEqual(
+    [...displayOrderBlock.matchAll(/'([a-z0-9_]+)'/g)].map((m) => m[1]),
+    [...BANK_BRANCHES_CUSTOM_FIELD_KEYS]
+  );
+
+  const displayBranchTypeBlock = displaySrc.match(
+    /const BANK_BRANCH_TYPE_ENUM[\s\S]*?=\s*\{([\s\S]*?)\n\};/
+  )?.[1];
+  assert.ok(
+    displayBranchTypeBlock,
+    'custom-fields-display.ts must define BANK_BRANCH_TYPE_ENUM'
+  );
+  assert.deepEqual(
+    [...displayBranchTypeBlock.matchAll(/^\s{2}([a-z0-9_]+):\s*\{/gm)].map(
+      (m) => m[1]
+    ),
+    [...BANK_BRANCH_TYPE_CODES]
+  );
+
+  const displayServicesBlock = displaySrc.match(
+    /const BANK_BRANCH_SERVICES_ENUM[\s\S]*?=\s*\{([\s\S]*?)\n\};/
+  )?.[1];
+  assert.ok(
+    displayServicesBlock,
+    'custom-fields-display.ts must define BANK_BRANCH_SERVICES_ENUM'
+  );
+  assert.deepEqual(
+    [...displayServicesBlock.matchAll(/^\s{2}([a-z0-9_]+):\s*\{/gm)].map(
+      (m) => m[1]
+    ),
+    [...BANK_BRANCH_SERVICE_CODES]
+  );
+
+  const normalizerSrc = fs.readFileSync(
+    path.join(parityRepoRoot, 'apps/importer/src/shopee/product-normalizer.ts'),
+    'utf8'
+  );
+  const preAtmKioskBlock = normalizerSrc.match(
+    /const BANK_BRANCH_PRE_ATM_KIOSK_RULES[\s\S]*?=\s*\[([\s\S]*?)\n\];/
+  )?.[1];
+  const atmKioskBlock = normalizerSrc.match(
+    /const BANK_BRANCH_ATM_KIOSK_RULES[\s\S]*?=\s*\[([\s\S]*?)\n\];/
+  )?.[1];
+  assert.ok(
+    preAtmKioskBlock && atmKioskBlock,
+    'product-normalizer.ts must define bank-branch type rules'
+  );
+  const normalizerBranchTypes = new Set(
+    [
+      ...preAtmKioskBlock.matchAll(/^\s*'([a-z0-9_]+)',$/gm),
+      ...atmKioskBlock.matchAll(/^\s*'([a-z0-9_]+)',$/gm),
+    ].map((m) => m[1])
+  );
+  assert.deepEqual(
+    [...normalizerBranchTypes].sort(),
+    [...BANK_BRANCH_TYPE_CODES].sort()
+  );
+
+  const normalizerServicesBlock = normalizerSrc.match(
+    /const BANK_BRANCH_SERVICE_RULES[\s\S]*?=\s*\[([\s\S]*?)\n\];/
+  )?.[1];
+  assert.ok(
+    normalizerServicesBlock,
+    'product-normalizer.ts must define BANK_BRANCH_SERVICE_RULES'
+  );
+  assert.deepEqual(
+    [...normalizerServicesBlock.matchAll(/^\s*'([a-z0-9_]+)',$/gm)].map(
+      (m) => m[1]
+    ),
+    [...BANK_BRANCH_SERVICE_CODES]
+  );
+
+  const extractorFnBlock = normalizerSrc.match(
+    /export function extractBankBranchCustomFields\([\s\S]*?\n\}/
+  )?.[0];
+  assert.ok(
+    extractorFnBlock,
+    'product-normalizer.ts must define extractBankBranchCustomFields'
+  );
+  const extractorKeys = new Set(
+    [...extractorFnBlock.matchAll(/\bfields\.([a-z0-9_]+)\s*=/g)].map(
+      (m) => m[1]
+    )
+  );
+  assert.deepEqual(
+    [...extractorKeys].sort(),
+    [...BANK_BRANCHES_CUSTOM_FIELD_KEYS].sort()
+  );
 
   // 4. LocalBusiness JSON-LD with address, geo, openingHours, branchOf, parentOrganization -> /banks/[slug]
   assert.equal(resolvePlaceJsonLdType('bank-branches'), 'LocalBusiness');

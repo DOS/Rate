@@ -29,7 +29,7 @@ export default function CompareTraySkipLink({
   return (
     <a
       href={`#${targetId}`}
-      className="rate-skip-link visually-hidden-focusable"
+      className="rate-skip-link sr-only focus:not-sr-only focus:fixed! focus:top-[12px] focus:left-[12px] focus:z-[1000000] focus:rounded-[var(--rate-radius-btn)] focus:bg-[var(--rate-bg-dark)] focus:px-[16px] focus:py-[10px] focus:font-semibold focus:text-white focus:no-underline"
       data-testid="compare-tray-skip-link"
       onClick={(event) => {
         // The hash alone would leave focus where it was in some browsers.
