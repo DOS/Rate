@@ -2613,9 +2613,9 @@ function buildParsedConsumableMeasure(
 }
 
 const CONSUMABLE_EXACT_MEASURE_RE =
-  /^(\d{1,4}(?:[.,]\d{1,2})?)\s{0,2}(ml|gr|grams?|g|l[ií]t|liters?|litres?|l|kg)$/iu;
+  /^(\d{1,4}(?:[.,]\d{1,2})?)\s{0,2}(ml|grams?|gr|g|litres?|liters?|l[ií]t|lit|l|kg)$/iu;
 const CONSUMABLE_INLINE_MEASURE_RE =
-  /(?<![\p{L}\d.])(\d{1,4}(?:[.,]\d{1,2})?)\s{0,2}(ml|gr|grams?|g|l[ií]t|liters?|litres?|l|kg)(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d.])(\d{1,4}(?:[.,]\d{1,2})?)\s{0,2}(ml|grams?|gr|g|litres?|liters?|l[ií]t|lit|l|kg)(?![\p{L}\d])/iu;
 
 function parseConsumableMeasure(
   raw: unknown,
@@ -2659,13 +2659,13 @@ function extractConsumableMeasure(
 
 const CONSUMABLE_UNIT_PATTERNS: Record<ConsumableMeasureUnitGroup, string> = {
   ml: 'ml',
-  g: 'g|gr|grams?',
-  l: 'l|l[ií]t|lit|liters?|litres?',
+  g: 'grams?|gr|g',
+  l: 'litres?|liters?|l[ií]t|lit|l',
   kg: 'kg',
 };
 
 const CONSUMABLE_CONTAINER_UNITS_PATTERN =
-  '(?:lon|h[oộ]p|g[oó]i|t[uú]i|b[iị]ch|chai|h[uũ]|tu[yý]p|can|box|pack)';
+  '(?:lon|h[oộ]p|l[oọ]|g[oó]i|t[uú]i|b[iị]ch|chai|h[uũ]|tu[yý]p|v[iỉ]|can|box|pack|bottle|jar)';
 
 function getEquivalentConsumableMeasures(
   measure: ParsedConsumableMeasure
@@ -3050,6 +3050,9 @@ function hasPaToken(text: string, paPluses: string): boolean {
   return re.test(text.normalize('NFC'));
 }
 
+const COSMETICS_FACE_MASK_RE =
+  /(?<![\p{L}\d])(?:kh[aẩ]u\s+trang|medical\s+mask|surgical\s+mask)(?![\p{L}\d])/iu;
+
 function formatCosmeticsTitle(
   product: ProductDisplayTitleInput,
   locale: FormatLocale,
@@ -3057,15 +3060,21 @@ function formatCosmeticsTitle(
   custom: CustomFields
 ): string {
   const cleanName = cleanConsumableName(product);
+  const isFaceMask = COSMETICS_FACE_MASK_RE.test(cleanName);
 
   const explicitFormCode = lookupOwn(
     COSMETICS_FORM_CODE_ALIASES,
     normalizeConsumableLookupKey(custom.product_form)
   );
-  const fallbackFormCode = !explicitFormCode
-    ? matchFirstRule(cleanName, COSMETICS_FORM_RULES)?.value
-    : undefined;
-  const formCode = explicitFormCode ?? fallbackFormCode;
+  const fallbackFormCode =
+    !explicitFormCode && !isFaceMask
+      ? matchFirstRule(cleanName, COSMETICS_FORM_RULES)?.value
+      : undefined;
+  const formCode =
+    isFaceMask &&
+    (explicitFormCode === 'sunscreen' || explicitFormCode === 'mask')
+      ? undefined
+      : (explicitFormCode ?? fallbackFormCode);
 
   const parsedCustomSpf = parseSpfPa(custom.spf_pa);
   const parsedNameSpf = parseSpfPa(cleanName);
@@ -3314,11 +3323,136 @@ function extractSupplementsServingSize(text: string): string {
   return '';
 }
 
+const SUPPLEMENTS_CONTAINER_UNITS_PATTERN =
+  '(?:lon|h[oộ]p|l[oọ]|chai|g[oó]i|t[uú]i|b[iị]ch|h[uũ]|tu[yý]p|v[iỉ]|th[uù]ng|can|box(?:es)?|bottles?|packs?|jars?|tubes?|vials?|ampoules?|sachets?|pouches?|blisters?)';
+
+const SUPPLEMENTS_EXACT_CONTAINER_UNIT_RE = new RegExp(
+  `^${SUPPLEMENTS_CONTAINER_UNITS_PATTERN}$`,
+  'iu'
+);
+
+const SUPPLEMENTS_CONTAINER_PREFIX_RE =
+  /^(?:l[oọ]|h[oộ]p|chai|g[oó]i|t[uú]i|[oố]ng|v[iỉ]|h[uũ]|tu[yý]p|b[iị]ch|lon|th[uù]ng|box(?:es)?|bottles?|packs?|jars?|cans?|tubes?|vials?|ampoules?|sachets?|pouches?|blisters?|tins?|tubs?)(?:\s+of\s+|\s*[:-]\s*|\s+)(.+)$/iu;
+
+const SUPPLEMENTS_COUNT_UNITS_PATTERN =
+  '(?:vi[eê]n|g[oó]i|[oố]ng|gi[oọ]t|mu[oỗ]ng|th[iì]a|nh[aá]t|v[iỉ]|t[uú]i|h[oộ]p|l[oọ]|chai|capsules?|caps?|tablets?|tabs?|softgels?|sgs?|gumm(?:y|ies)|lozenges?|chews?|drops?|scoops?|pcs?|pieces?|count|ct|ks)';
+
+const SUPPLEMENTS_TRAILING_COUNT_MARKER_RE =
+  /(?:[-/+]|(?<![\p{L}\d])(?:vitamin|omega|coq|b|d3?|k2?|c|e))$/iu;
+
+/**
+ * Builds a regex to strip a known serving size token along with any attached
+ * packaging container suffix (such as `/hộp`, `/lọ`, `/chai`, `/gói`, `/túi`),
+ * preventing orphaned container fragments in the formatted title.
+ */
+function buildServingSizeStripPattern(servingSize: string): RegExp | null {
+  const norm = servingSize
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*\/\s*/g, '/')
+    .trim();
+  if (!norm || norm.length > MAX_CONSUMABLE_SERVING_LEN) return null;
+
+  const slashIdx = norm.lastIndexOf('/');
+  const base =
+    slashIdx > 0 &&
+    SUPPLEMENTS_EXACT_CONTAINER_UNIT_RE.test(norm.slice(slashIdx + 1))
+      ? norm.slice(0, slashIdx).trim()
+      : norm;
+
+  const patternBody = base
+    .split('/')
+    .map((part) => escapeRegExp(part).replace(/\s+/g, '\\s{0,2}'))
+    .join('\\s{0,2}\\/\\s{0,2}');
+
+  return new RegExp(
+    `(?<![A-Za-z0-9\\p{L}.])(?:${patternBody})(?:\\s{0,2}\\/\\s{0,2}${SUPPLEMENTS_CONTAINER_UNITS_PATTERN})?(?![A-Za-z0-9\\p{L}])`,
+    'giu'
+  );
+}
+
+/**
+ * Extracts the bare numeric count from a package serving size so a redundant
+ * trailing bare count on the model name can be stripped before appending the
+ * full serving size token. Daily/per-dose rates are excluded.
+ */
+function extractServingCountForBareStrip(servingSize: string): string {
+  const norm = servingSize
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*\/\s*/g, '/')
+    .trim();
+  if (!norm) return '';
+  if (/(?:\/(?:ng[aà]y|day|l[aầ]n|dose)|daily)(?![\p{L}\d])/iu.test(norm)) {
+    return '';
+  }
+  const containerMatch = SUPPLEMENTS_CONTAINER_PREFIX_RE.exec(norm);
+  const core = (containerMatch?.[1] ?? norm).trim();
+  const match = new RegExp(
+    `^(\\d{1,4})\\s{0,2}${SUPPLEMENTS_COUNT_UNITS_PATTERN}(?:\\s*\\/\\s*${SUPPLEMENTS_CONTAINER_UNITS_PATTERN})?$`,
+    'iu'
+  ).exec(core);
+  if (match?.[1]) return match[1];
+  if (containerMatch && /^\d{1,4}$/.test(core)) return core;
+  return '';
+}
+
+/**
+ * Strips a redundant trailing bare count `<N>` from a supplement model segment
+ * unless it is immediately preceded by a nutrient/code marker or operator.
+ */
+function stripTrailingBareSupplementCount(
+  model: string,
+  count: string
+): string {
+  if (!model || !count || !/^\d{1,4}$/.test(count)) return model;
+  const suffixRe = new RegExp(`\\s+${escapeRegExp(count)}$`);
+  const match = suffixRe.exec(model);
+  if (!match) return model;
+  const prefix = model.slice(0, match.index).trimEnd();
+  if (!prefix) return model;
+  if (SUPPLEMENTS_TRAILING_COUNT_MARKER_RE.test(prefix)) return model;
+  return cleanConsumableModelRemainder(prefix) || model;
+}
+
 function hasServingSizeToken(text: string, servingSize: string): boolean {
   if (!text || !servingSize) return false;
   const normText = text.normalize('NFC').replace(/\s*\/\s*/g, '/');
-  const normToken = servingSize.normalize('NFC').replace(/\s*\/\s*/g, '/');
-  return hasTokenBoundary(normText, normToken);
+  const normToken = servingSize
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*\/\s*/g, '/')
+    .trim();
+  if (hasTokenBoundary(normText, normToken)) return true;
+
+  const containerMatch = SUPPLEMENTS_CONTAINER_PREFIX_RE.exec(normToken);
+  if (containerMatch?.[1]) {
+    const core = containerMatch[1].trim();
+    if (core && hasTokenBoundary(normText, core)) return true;
+
+    const countUnitMatch =
+      /^(\d{1,5})(?:\s+([A-Za-z\p{L}][A-Za-z0-9\p{L}\s/.-]*))?$/u.exec(core);
+    if (countUnitMatch?.[1]) {
+      const count = escapeRegExp(countUnitMatch[1]);
+      const unit = countUnitMatch[2]?.trim();
+      if (unit) {
+        const unitPat = escapeRegExp(unit).replace(/\s+/g, '\\s{0,2}');
+        const re = new RegExp(
+          `(?<![A-Za-z0-9\\p{L}])${count}\\s{0,2}${unitPat}(?![A-Za-z0-9\\p{L}])`,
+          'iu'
+        );
+        if (re.test(normText)) return true;
+      } else {
+        const bareCountWithUnitRe = new RegExp(
+          `(?<![A-Za-z0-9\\p{L}])${count}\\s{0,2}${SUPPLEMENTS_COUNT_UNITS_PATTERN}(?![A-Za-z0-9\\p{L}])`,
+          'iu'
+        );
+        if (bareCountWithUnitRe.test(normText)) return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 function formatSupplementsTitle(
@@ -3346,14 +3480,24 @@ function formatSupplementsTitle(
   const servingVariants = servingSize
     ? [servingSize, servingSize.replace(/\//g, ' / ')]
     : [];
+  const servingStripRe = servingSize
+    ? buildServingSizeStripPattern(servingSize)
+    : null;
 
-  const model = resolveConsumableModelSegment(
+  let model = resolveConsumableModelSegment(
     product,
     brand,
     servingVariants,
     SUPPLEMENTS_CATEGORY_PREFIX_PATTERNS,
-    []
+    servingStripRe ? [servingStripRe] : []
   );
+
+  const bareCount = servingSize
+    ? extractServingCountForBareStrip(servingSize)
+    : '';
+  if (servingSize && bareCount && !hasServingSizeToken(model, servingSize)) {
+    model = stripTrailingBareSupplementCount(model, bareCount);
+  }
 
   const prefixLabel = dosageCode
     ? SUPPLEMENTS_DOSAGE_LABELS[dosageCode][locale]
@@ -3590,15 +3734,16 @@ const FORMULA_STAGE_FOLLOWING_DISQUALIFIERS =
 function hasFormulaStageToken(text: string, digit: string): boolean {
   if (!text || !digit) return false;
   const norm = text.normalize('NFC');
+  const escapedDigit = escapeRegExp(digit);
   const explicitRe = new RegExp(
-    `(?<![\\p{L}\\d])(?:s[oố]|stage|step|stupe[nň])\\s*${digit}(?![\\p{L}\\d])`,
+    `(?<![\\p{L}\\d])(?:s[oố]|stage|step|stupe[nň])\\s*${escapedDigit}(?![\\p{L}\\d])`,
     'iu'
   );
   if (explicitRe.test(norm)) return true;
 
-  if (digit >= '1' && digit <= '4') {
+  if (/^[1-4]$/.test(digit)) {
     const standaloneRe = new RegExp(
-      `(?:^|(?<![\\p{L}\\d.,/-])[\\p{L}][A-Za-z0-9\\p{L}]{0,31}\\+?\\s+)${digit}(?![A-Za-z0-9\\p{L}])(?![.,]\\d)(?!\\s*[-~]\\s*\\d)(?!\\s*\\+)(?!\\s*\\/\\s*\\d)(?!\\s{0,2}${FORMULA_STAGE_FOLLOWING_DISQUALIFIERS}(?![A-Za-z0-9\\p{L}]))`,
+      `(?:^|(?<![\\p{L}\\d.,/-])(?!trong\\s+)[\\p{L}][A-Za-z0-9\\p{L}]{0,31}\\+?\\s+)${escapedDigit}(?![A-Za-z0-9\\p{L}])(?![.,]\\d)(?!\\s*[-~]\\s*\\d)(?!\\s*\\+)(?!\\s*\\/\\s*\\d)(?!\\s{0,2}${FORMULA_STAGE_FOLLOWING_DISQUALIFIERS}(?![A-Za-z0-9\\p{L}]))`,
       'iu'
     );
     return standaloneRe.test(norm);
