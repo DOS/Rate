@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { formatProductDisplayTitle } from '@/lib/product-display-title';
 import { getCachedMerchantProfileById } from '@/server/rate';
 import {
@@ -28,7 +28,7 @@ type RouteContext = {
  */
 export async function GET(request: Request, context: RouteContext) {
   try {
-    const locale = parseApiDisplayLocale(request as NextRequest);
+    const locale = parseApiDisplayLocale(request);
     const { id } = await context.params;
     const cleanId = (id ?? '').trim();
     if (

@@ -1,4 +1,4 @@
-import { NextResponse, type NextRequest } from 'next/server';
+import { NextResponse } from 'next/server';
 import { loadItemSizePanel } from '@/server/rate/item-page';
 import {
   PUBLIC_API_CORS_HEADERS,
@@ -28,7 +28,7 @@ type RouteContext = { params: Promise<{ slug: string }> };
  */
 export async function GET(request: Request, context: RouteContext) {
   try {
-    const locale = parseApiDisplayLocale(request as NextRequest);
+    const locale = parseApiDisplayLocale(request);
     const { slug } = await context.params;
     const cleanSlug = (slug ?? '').trim();
     if (
