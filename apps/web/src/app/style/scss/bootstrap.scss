@@ -1,12 +1,14 @@
-// Bootstrap 5.3 built from source with only the parts the site renders
-// (DOS/Rate#1329). The full dist bootstrap.css was about 230 KB raw and
-// blocked the first paint on every page.
+// Bootstrap 5.3 built from source with only CSS custom properties (:root) and
+// reboot (DOS/Rate#1329, DOS/Rate#2417). The full dist bootstrap.css was about
+// 230 KB raw and blocked the first paint on every page.
 //
-// Left out, because no page renders them: accordion, alert, badge, breadcrumb, card, modal,
-// tooltip, popover, carousel, spinners, pagination, toasts, placeholders, transitions,
-// dropdown, nav, navbar, list-group, button-group, close, progress, images, and unused
-// helpers (clearfix, color-bg, colored-links, focus-ring, icon-link, position, ratio,
-// stacks, stretched-link, visually-hidden, vr). Add the partial back here before using one of them.
+// Omitted partials (handled by Tailwind CSS v4, shadcn/ui, or _custom.scss):
+// accordion, alert, badge, breadcrumb, button-group, buttons, card, carousel,
+// close, containers, dropdown, forms, grid, helpers (including text-truncation,
+// clearfix, color-bg, colored-links, focus-ring, icon-link, position, ratio,
+// stacks, stretched-link, visually-hidden, vr), images, list-group, modal, nav,
+// navbar, pagination, placeholders, popover, progress, spinners, tables, toasts,
+// tooltip, transitions, type, utilities, utilities/api.
 
 @layer theme, bootstrap-reboot, components, utilities;
 
@@ -15,67 +17,7 @@
 @import 'bootstrap/scss/variables-dark';
 @import 'bootstrap/scss/maps';
 @import 'bootstrap/scss/mixins';
-@import 'bootstrap/scss/utilities';
-
-// Utility groups no page uses. Remove a name from this list before using one
-// of its classes (for example .float-end or .object-fit-cover).
-$utilities: map-remove(
-  $utilities,
-  'align-content',
-  'align-self',
-  'border-opacity',
-  'bottom',
-  'column-gap',
-  'end',
-  'flex',
-  'float',
-  'focus-ring',
-  'font-family',
-  'font-size',
-  'font-style',
-  'gradient',
-  'line-height',
-  'link-offset',
-  'link-opacity',
-  'link-underline',
-  'link-underline-opacity',
-  'max-height',
-  'min-viewport-width',
-  'negative-margin',
-  'negative-margin-bottom',
-  'negative-margin-end',
-  'negative-margin-start',
-  'negative-margin-x',
-  'negative-margin-y',
-  'object-fit',
-  'order',
-  'overflow-y',
-  'padding-end',
-  'pointer-events',
-  'rounded-bottom',
-  'rounded-end',
-  'rounded-start',
-  'rounded-top',
-  'row-gap',
-  'text-opacity',
-  'top',
-  'translate-middle',
-  'user-select',
-  'viewport-height',
-  'viewport-width',
-  'visibility',
-  'word-wrap'
-);
-
 @import 'bootstrap/scss/root';
 @layer bootstrap-reboot {
   @import 'bootstrap/scss/reboot';
 }
-@import 'bootstrap/scss/type';
-@import 'bootstrap/scss/containers';
-@import 'bootstrap/scss/grid';
-@import 'bootstrap/scss/tables';
-@import 'bootstrap/scss/forms';
-@import 'bootstrap/scss/buttons';
-@import 'bootstrap/scss/helpers/text-truncation';
-@import 'bootstrap/scss/utilities/api';

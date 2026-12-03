@@ -21,9 +21,6 @@ const workspace = readFileSync(
   'utf8'
 );
 assert.equal(/<h4[^>]*>\s*\{t\('emptyMatrixTitle'/.test(workspace), false);
-assert.match(
-  workspace,
-  /<h2 className="h4 fw-bold mb-2">\s*\{t\('emptyMatrixTitle'/
-);
+assert.match(workspace, /<h2[^>]*>\s*\{t\('emptyMatrixTitle'/);
 
 console.log('a11y compare page: ok');

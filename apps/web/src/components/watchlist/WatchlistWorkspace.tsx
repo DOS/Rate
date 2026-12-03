@@ -67,7 +67,7 @@ import {
   formatListingPrice,
   formatNumber,
   formatPercent,
-  formatPlainNumber,
+  formatPlainDecimal,
   formatPriceVnd,
   hasListingUnitSuffix,
   normalizePriceCurrency,
@@ -896,7 +896,7 @@ export function buildWatchlistPortfolioMarkdown(params: {
       : []),
     t('mdAvgRating', {
       rating: avgPortfolioRating2d
-        ? `${formatPlainNumber(avgPortfolioRating2d, locale)}/${formatDecimal(5, locale, 1)}`
+        ? `${formatPlainDecimal(avgPortfolioRating2d, locale)}/${formatDecimal(5, locale, 1)}`
         : t('mdNoRating'),
     }),
     ``,

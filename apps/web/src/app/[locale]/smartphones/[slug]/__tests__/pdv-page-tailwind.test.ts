@@ -901,9 +901,8 @@ async function main() {
         `${locale}: PDV must never render unscaled 10-point expert score 8.4`
       );
 
-      // Zero legacy Bootstrap classes in rendered HTML (skip PhoneCollapsible's own toggle).
+      // Zero legacy Bootstrap classes in rendered HTML.
       for (const cls of extractHtmlClasses(richHtml)) {
-        if (cls.includes('d-md-none d-print-none')) continue;
         assertNoLegacyBootstrap(cls, `${locale} rendered PDV class`);
       }
 
@@ -925,7 +924,6 @@ async function main() {
         `${locale}: compact PDV must render pdv-single-variant-chip`
       );
       for (const cls of extractHtmlClasses(compactHtml)) {
-        if (cls.includes('d-md-none d-print-none')) continue;
         assertNoLegacyBootstrap(cls, `${locale} compact PDV class`);
       }
 

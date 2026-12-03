@@ -51,14 +51,14 @@ assert.equal(expertScore10ToStars5(-1), null);
 assert.equal(expertScore10ToStars5(null), null);
 assert.equal(expertScore10ToStars5(undefined), null);
 assert.equal(expertScore10ToStars5(Number.NaN), null);
-assert.equal(formatExpertStarsText(6.2, 'vi'), '★ 3.1');
+assert.equal(formatExpertStarsText(6.2, 'vi'), '★ 3,1');
 assert.equal(formatExpertStarsText(6.2, 'en'), '★ 3.1');
 assert.equal(formatExpertStarsText(6.2, 'cs'), '★ 3,1');
 assert.equal(formatExpertStarsText(0, 'vi'), null);
 
 // The component renders stars with the label, and no 10-point number.
 for (const [locale, label, stars, aria, forbidden] of [
-  ['vi', 'Chuyên gia', '3.1', '3.1 trên 5 sao', ['6.2', '/10']],
+  ['vi', 'Chuyên gia', '3.1', '3,1 trên 5 sao', ['6,2', '6.2', '/10']],
   ['en', 'Expert', '3.1', '3.1 out of 5 stars', ['6.2', '/10']],
   ['cs', 'Experti', '3,1', '3,1 z 5 hvězdiček', ['6,2', '/10']],
 ] as const) {

@@ -16,6 +16,7 @@
 @source "../../components/compare/CompareQuickToggle.tsx";
 @source "../../components/compare/CompareTrayBar.tsx";
 @source "../../components/compare/CompareTraySkipLink.tsx";
+@source "../../components/compare/CompareWorkspace.tsx";
 @source "../../components/compare/UseCaseWeightBar.tsx";
 @source "../../components/compare/VersusInteractiveScoreboard.tsx";
 @source "../../components/compare/VersusMatchupSwitcher.tsx";
@@ -30,6 +31,7 @@
 @source "../../components/leaderboard/ProductValueCalculator.tsx";
 @source "../../components/developers/ApiPlaygroundClient.tsx";
 @source "../../components/auth/RateAuthPortal.tsx";
+@source "../../components/product/PhoneCollapsible.tsx";
 @source "../../components/product/PlaceDetailsSection.tsx";
 @source "../../components/product/ProductCard.tsx";
 @source "../../components/product/ProductVariantLinks.tsx";

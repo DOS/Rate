@@ -366,7 +366,7 @@ export function resolveHeroReviewAuthenticityDisplay(
     return {
       hasAnalyzedReviews: false,
       text: copy.emptyLabel,
-      className: 'text-muted',
+      className: 'text-fg-secondary',
     };
   }
   const rawPct = toOptionalFiniteScore(reviewSummary.authentic_pct);
@@ -377,7 +377,7 @@ export function resolveHeroReviewAuthenticityDisplay(
       pct: formatPlainPercent(safePct, locale),
       total,
     }),
-    className: 'fw-bold text-success',
+    className: 'font-bold text-ink-success',
   };
 }
 
@@ -1643,13 +1643,7 @@ export default function HeroSearchInspector({
                                 <span className="text-fg-muted">
                                   {t('aiReviewAuthLabel')}
                                 </span>
-                                <span
-                                  className={
-                                    reviewAuth.hasAnalyzedReviews
-                                      ? 'font-bold text-ink-success'
-                                      : 'text-fg-muted'
-                                  }
-                                >
+                                <span className={reviewAuth.className}>
                                   {reviewAuth.text}
                                 </span>
                               </div>

@@ -681,7 +681,7 @@ function samsungLs27d700eaexxv(): FlagshipDeviceSeed {
       custom_fields: {
         size_inch: 27,
         panel_type: 'IPS',
-        resolution: '4K',
+        resolution: '4K UHD',
         refresh_rate_hz: 60,
         response_time_ms: 5,
       },

@@ -303,8 +303,6 @@ function main() {
     assert.doesNotMatch(sectionHtml, /\d\s*\/\s*10\b/);
 
     for (const cls of extractHtmlClasses(sectionHtml)) {
-      // PhoneCollapsible renders its own toggle button outside this task's file scope.
-      if (cls.includes('d-md-none d-print-none')) continue;
       for (const [label, re] of LEGACY_CLASS_PATTERNS) {
         assert.doesNotMatch(
           cls,

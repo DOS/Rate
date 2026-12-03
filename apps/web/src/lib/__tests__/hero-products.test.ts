@@ -14,11 +14,13 @@ import viMessages from '../../../locales/vi.json';
 import { pickClientMessages } from '../client-messages';
 import type { HeroMerchantSuggestion } from '../hero-merchants';
 import {
+  DISPLAY_TITLE_CUSTOM_FIELD_KEYS,
   type HeroProductSuggestion,
   toHeroProductSuggestions,
   withScoringSpecs,
   withoutSpecSheet,
 } from '../hero-products';
+import { formatProductDisplayTitle } from '../product-display-title';
 import {
   MAX_VALID_VND_PRICE,
   parseEcommerceUrlOrQuery,
@@ -589,7 +591,7 @@ async function testHeroSearchInspector() {
       assert.deepEqual(zeroReviews, {
         hasAnalyzedReviews: false,
         text: fullMessages.starRating.empty,
-        className: 'text-muted',
+        className: 'text-fg-secondary',
       });
       const withReviews = resolveHeroReviewAuthenticityDisplay(
         { total_analyzed: 12, authentic_pct: 91.5 },
@@ -600,7 +602,7 @@ async function testHeroSearchInspector() {
         }
       );
       assert.equal(withReviews?.hasAnalyzedReviews, true);
-      assert.equal(withReviews?.className, 'fw-bold text-success');
+      assert.equal(withReviews?.className, 'font-bold text-ink-success');
       assert.ok(
         withReviews?.text.includes(locale === 'en' ? '91.5' : '91,5'),
         `${locale}: authentic pct localized`
@@ -1068,8 +1070,668 @@ async function testHeroSearchInspector() {
     );
   }
 
+  // DOS/Rate#2406: preserve only allowlisted display-title custom_fields and
+  // structured title specs across all 18 display-title categories while
+  // stripping heavy fields and non-display categories.
+  assert.equal(Object.keys(DISPLAY_TITLE_CUSTOM_FIELD_KEYS).length, 18);
+
+  const makeDisplayRow = (
+    id: string,
+    overrides: Record<string, unknown>
+  ): MasterProduct & HeroProductSuggestion =>
+    ({
+      id,
+      slug: id,
+      name: id,
+      brand: 'Brand',
+      model: 'Model',
+      model_key: `brand:${id}:standard`,
+      variant_name: null,
+      key_specs: { chip: 'Chip', price_spread_audit: { spread_pct: 5 } },
+      storage_gb: null,
+      images: ['https://cdn.rate.vn/p.jpg'],
+      thumbnail: 'https://cdn.rate.vn/p.jpg',
+      min_price: 1_000_000,
+      merchant_count: 2,
+      rating_score: 4.5,
+      user_rating_weighted: 4.5,
+      average_rating: 4.5,
+      category_id: `cat-${id}`,
+      entity_type: 'product',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-02T00:00:00Z',
+      description: 'Long description',
+      expert_review_summary: 'Long expert review',
+      spec_provenance: { display: 'registry' },
+      metadata: { category_slug: 'smartphones' },
+      specifications: { category_slug: 'smartphones' },
+      ...overrides,
+    }) as unknown as MasterProduct & HeroProductSuggestion;
+
+  const displayTitleCases: Array<{
+    readonly label: string;
+    readonly row: MasterProduct & HeroProductSuggestion;
+    readonly expectedSpecCustom?: Record<string, unknown>;
+    readonly expectedMetaCustom?: Record<string, unknown>;
+    readonly strippedCustomKeys: readonly string[];
+  }> = [
+    {
+      label: 'tvs',
+      row: makeDisplayRow('tv-case', {
+        name: 'Samsung QA65QN70H',
+        brand: 'Samsung',
+        model: 'QA65QN70H',
+        screen_size_inch: 65,
+        metadata: {
+          category_slug: 'tvs',
+          custom_fields: {
+            panel_tech: 'Neo QLED',
+            warranty_notes: 'Heavy warranty prose',
+          },
+        },
+        specifications: {
+          category_slug: 'tvs',
+          custom_fields: {
+            resolution: '4K',
+            screen_size_inch: 65,
+            hdr_formats: ['HDR10+', 'HLG'],
+          },
+          display: { size_inch: 65, resolution: '4K', brightness_nits: 1500 },
+        },
+      }),
+      expectedMetaCustom: { panel_tech: 'Neo QLED' },
+      expectedSpecCustom: { screen_size_inch: 65, resolution: '4K' },
+      strippedCustomKeys: ['warranty_notes', 'hdr_formats'],
+    },
+    {
+      label: 'air-conditioners',
+      row: makeDisplayRow('ac-case', {
+        name: 'Daikin FTKY25WMVMV',
+        brand: 'Daikin',
+        model: 'FTKY25WMVMV',
+        specifications: {
+          category_slug: 'air-conditioners',
+          custom_fields: {
+            inverter: true,
+            cooling_ways: '2_way',
+            btu: 9000,
+            refrigerant: 'R32',
+            features: ['Streamer', 'Mold Proof'],
+          },
+        },
+      }),
+      expectedSpecCustom: {
+        inverter: true,
+        cooling_ways: '2_way',
+        btu: 9000,
+      },
+      strippedCustomKeys: ['refrigerant', 'features'],
+    },
+    {
+      label: 'refrigerators',
+      row: makeDisplayRow('fridge-case', {
+        name: 'Toshiba GR-RF610WE',
+        brand: 'Toshiba',
+        model: 'GR-RF610WE',
+        specifications: {
+          category_slug: 'refrigerators',
+          custom_fields: {
+            inverter: true,
+            capacity_liters: 511,
+            fridge_style: 'multidoor',
+            energy_kwh_year: 410,
+          },
+        },
+      }),
+      expectedSpecCustom: {
+        inverter: true,
+        capacity_liters: 511,
+        fridge_style: 'multidoor',
+      },
+      strippedCustomKeys: ['energy_kwh_year'],
+    },
+    {
+      label: 'washing-machines',
+      row: makeDisplayRow('washer-case', {
+        name: 'LG FV1410S4P',
+        brand: 'LG',
+        model: 'FV1410S4P',
+        specifications: {
+          category_slug: 'washing-machines',
+          custom_fields: {
+            inverter: true,
+            capacity_kg: 10,
+            drum_type: 'front_load',
+            spin_rpm: 1400,
+          },
+        },
+      }),
+      expectedSpecCustom: {
+        inverter: true,
+        capacity_kg: 10,
+        drum_type: 'front_load',
+      },
+      strippedCustomKeys: ['spin_rpm'],
+    },
+    {
+      label: 'air-purifiers',
+      row: makeDisplayRow('purifier-case', {
+        name: 'Sharp FP-J40E-W',
+        brand: 'Sharp',
+        model: 'FP-J40E-W',
+        specifications: {
+          category_slug: 'air-purifiers',
+          custom_fields: {
+            coverage_m2: 30,
+            hepa_grade: 'HEPA H13',
+          },
+        },
+      }),
+      expectedSpecCustom: { coverage_m2: 30 },
+      strippedCustomKeys: ['hepa_grade'],
+    },
+    {
+      label: 'laptops',
+      row: makeDisplayRow('laptop-case', {
+        name: 'Apple MacBook Pro 14',
+        brand: 'Apple',
+        model: 'MacBook Pro 14',
+        storage_gb: 512,
+        metadata: { category_slug: 'laptops' },
+        specifications: {
+          category_slug: 'laptops',
+          custom_fields: {
+            ram_gb: 16,
+            storage_gb: 512,
+            port_summary: '3x Thunderbolt 4, HDMI, SDXC',
+          },
+          hardware: {
+            chipset: 'Apple M4 Pro',
+            gpu: '16-core GPU',
+            ram_gb: 16,
+            storage_gb: 512,
+            ram_type: 'Unified Memory',
+          },
+        },
+      }),
+      expectedSpecCustom: { ram_gb: 16, storage_gb: 512 },
+      strippedCustomKeys: ['port_summary'],
+    },
+    {
+      label: 'monitors',
+      row: makeDisplayRow('monitor-case', {
+        name: 'LG UltraGear 27GR95QE',
+        brand: 'LG',
+        model: '27GR95QE',
+        screen_size_inch: 27,
+        metadata: { category_slug: 'monitors' },
+        specifications: {
+          category_slug: 'monitors',
+          custom_fields: {
+            size_inch: 27,
+            panel_type: 'OLED',
+            resolution: 'QHD',
+            refresh_rate_hz: 240,
+            vesa_mount: '100x100',
+          },
+          display: {
+            size_inch: 27,
+            panel_type: 'OLED',
+            resolution: 'QHD',
+            refresh_rate_hz: 240,
+            color_gamut: '98.5% DCI-P3',
+          },
+        },
+      }),
+      expectedSpecCustom: {
+        size_inch: 27,
+        panel_type: 'OLED',
+        resolution: 'QHD',
+        refresh_rate_hz: 240,
+      },
+      strippedCustomKeys: ['vesa_mount'],
+    },
+    {
+      label: 'cameras',
+      row: makeDisplayRow('camera-case', {
+        name: 'Máy ảnh Sony Alpha A6700 (Body) Chính hãng',
+        brand: 'Sony',
+        model: 'A6700',
+        metadata: { category_slug: 'cameras' },
+        specifications: {
+          category_slug: 'cameras',
+          custom_fields: {
+            sensor_mp: 26,
+            mount: 'Sony E',
+          },
+        },
+      }),
+      strippedCustomKeys: ['sensor_mp', 'mount'],
+    },
+    {
+      label: 'tablets',
+      row: makeDisplayRow('tablet-case', {
+        name: 'Apple iPad Pro M4',
+        brand: 'Apple',
+        model: 'iPad Pro M4',
+        screen_size_inch: 13,
+        storage_gb: 1024,
+        metadata: { category_slug: 'tablets' },
+        specifications: {
+          category_slug: 'tablets',
+          custom_fields: {
+            size_inch: 13,
+            has_5g: true,
+            ram_gb: 16,
+            storage_gb: 1024,
+            stylus_support: 'Apple Pencil Pro',
+          },
+          display: { size_inch: 13, brightness_nits: 1600 },
+          hardware: { ram_gb: 16, storage_gb: 1024, chipset: 'Apple M4' },
+          cellular: { has_5g: true, bands_5g: 'n77/n78' },
+        },
+      }),
+      expectedSpecCustom: {
+        size_inch: 13,
+        has_5g: true,
+        ram_gb: 16,
+        storage_gb: 1024,
+      },
+      strippedCustomKeys: ['stylus_support'],
+    },
+    {
+      label: 'smartwatches',
+      row: makeDisplayRow('watch-case', {
+        name: 'Garmin Fenix 8 AMOLED',
+        brand: 'Garmin',
+        model: 'Fenix 8 AMOLED',
+        metadata: { category_slug: 'smartwatches' },
+        specifications: {
+          category_slug: 'smartwatches',
+          custom_fields: {
+            case_size_mm: 47,
+            case_material: 'titanium',
+            water_resistance_atm: 10,
+          },
+        },
+      }),
+      expectedSpecCustom: {
+        case_size_mm: 47,
+        case_material: 'titanium',
+      },
+      strippedCustomKeys: ['water_resistance_atm'],
+    },
+    {
+      label: 'earbuds',
+      row: makeDisplayRow('earbuds-case', {
+        name: 'Tai nghe Bluetooth Apple AirPods Pro 2 USB-C Chính hãng',
+        brand: 'Apple',
+        model: 'AirPods Pro 2 USB-C',
+        metadata: { category_slug: 'earbuds' },
+        specifications: {
+          category_slug: 'earbuds',
+          custom_fields: {
+            driver_size_mm: 11,
+            anc_depth_db: 48,
+          },
+        },
+      }),
+      strippedCustomKeys: ['driver_size_mm', 'anc_depth_db'],
+    },
+    {
+      label: 'cosmetics',
+      row: makeDisplayRow('cosmetics-case', {
+        name: 'La Roche-Posay Anthelios UVMune 400',
+        brand: 'La Roche-Posay',
+        model: 'Anthelios UVMune 400',
+        metadata: {
+          category_slug: 'cosmetics',
+          custom_fields: {
+            product_form: 'sunscreen',
+            key_actives: ['Mexoryl 400', 'Thermal Spring Water'],
+          },
+        },
+        specifications: {
+          category_slug: 'cosmetics',
+          custom_fields: {
+            spf_pa: 'SPF 50+ PA++++',
+            volume_ml_g: '50ml',
+            active_ingredients: 'Aqua, Alcohol Denat, Diisopropyl Sebacate',
+            target_benefit: 'Broad spectrum UV protection',
+          },
+        },
+      }),
+      expectedMetaCustom: { product_form: 'sunscreen' },
+      expectedSpecCustom: { spf_pa: 'SPF 50+ PA++++', volume_ml_g: '50ml' },
+      strippedCustomKeys: [
+        'key_actives',
+        'active_ingredients',
+        'target_benefit',
+      ],
+    },
+    {
+      label: 'supplements',
+      row: makeDisplayRow('supplements-case', {
+        name: 'Blackmores Omega 3 Fish Oil 1000mg',
+        brand: 'Blackmores',
+        model: 'Omega 3 Fish Oil 1000mg',
+        metadata: { category_slug: 'supplements' },
+        specifications: {
+          category_slug: 'supplements',
+          custom_fields: {
+            dosage_form: 'softgel',
+            serving_size: '2 viên/ngày',
+            active_ingredients: 'EPA 180mg, DHA 120mg',
+            target_benefit: 'Heart & brain support',
+          },
+        },
+      }),
+      expectedSpecCustom: {
+        dosage_form: 'softgel',
+        serving_size: '2 viên/ngày',
+      },
+      strippedCustomKeys: ['active_ingredients', 'target_benefit'],
+    },
+    {
+      label: 'mother-baby',
+      row: makeDisplayRow('mother-baby-case', {
+        name: 'Merries First Premium',
+        brand: 'Merries',
+        model: 'First Premium',
+        metadata: { category_slug: 'mother-baby' },
+        specifications: {
+          category_slug: 'mother-baby',
+          custom_fields: {
+            product_type: 'diaper',
+            weight_or_size: 'L',
+            diaper_count: 54,
+            origin_country: 'Japan',
+          },
+        },
+      }),
+      expectedSpecCustom: {
+        product_type: 'diaper',
+        weight_or_size: 'L',
+        diaper_count: 54,
+      },
+      strippedCustomKeys: ['origin_country'],
+    },
+    {
+      label: 'bank-savings',
+      row: makeDisplayRow('bank-savings-case', {
+        name: 'Vietcombank Tiết kiệm Phát Lộc',
+        brand: 'Vietcombank',
+        model: 'Phát Lộc',
+        entity_type: 'service',
+        min_price: 5.4,
+        metadata: {
+          category_slug: 'bank-savings',
+          currency: 'PCT',
+          term_months: 12,
+        },
+        specifications: {
+          category_slug: 'bank-savings',
+          custom_fields: {
+            tenor_months: 12,
+            account_type: 'online',
+            min_deposit_vnd: 1_000_000,
+            early_withdrawal_rule: 'Non-term rate applied',
+          },
+        },
+      }),
+      expectedSpecCustom: { tenor_months: 12, account_type: 'online' },
+      strippedCustomKeys: ['min_deposit_vnd', 'early_withdrawal_rule'],
+    },
+    {
+      label: 'internet-telecom',
+      row: makeDisplayRow('telecom-case', {
+        name: 'FPT Telecom Internet Giga',
+        brand: 'FPT Telecom',
+        model: 'Internet Giga',
+        entity_type: 'service',
+        metadata: { category_slug: 'internet-telecom' },
+        specifications: {
+          category_slug: 'internet-telecom',
+          custom_fields: {
+            download_mbps: 1000,
+            package_code: 'Giga',
+            modem_included: 'Wi-Fi 6',
+          },
+        },
+      }),
+      expectedSpecCustom: { package_code: 'Giga', download_mbps: 1000 },
+      strippedCustomKeys: ['modem_included'],
+    },
+    {
+      label: 'credit-cards',
+      row: makeDisplayRow('issuer-offer-case', {
+        name: 'VPBank StepUp',
+        brand: 'VPBank',
+        model: 'StepUp',
+        entity_type: 'service',
+        metadata: { category_slug: 'credit-cards' },
+        specifications: {
+          category_slug: 'credit-cards',
+          custom_fields: {
+            card_network: 'visa',
+            card_tier: 'platinum',
+            annual_fee_waiver_rule: 'Waived when spending 100M VND/year',
+            cashback_cap_vnd: 600_000,
+            min_income_vnd: 10_000_000,
+          },
+        },
+      }),
+      expectedSpecCustom: { card_network: 'visa', card_tier: 'platinum' },
+      strippedCustomKeys: [
+        'annual_fee_waiver_rule',
+        'cashback_cap_vnd',
+        'min_income_vnd',
+      ],
+    },
+    {
+      label: 'vps-hosting',
+      row: makeDisplayRow('vps-case', {
+        name: 'Vietnix VPS SSD Giá Rẻ 1',
+        brand: 'Vietnix',
+        model: 'VPS SSD 1',
+        entity_type: 'service',
+        metadata: { category_slug: 'vps-hosting' },
+        specifications: {
+          category_slug: 'vps-hosting',
+          custom_fields: {
+            vcpu: 2,
+            ram_gb: 4,
+            storage_gb: 40,
+            storage_type: 'NVMe',
+            bandwidth_tb: 10,
+          },
+        },
+      }),
+      expectedSpecCustom: {
+        vcpu: 2,
+        ram_gb: 4,
+        storage_gb: 40,
+        storage_type: 'NVMe',
+      },
+      strippedCustomKeys: ['bandwidth_tb'],
+    },
+  ];
+
+  for (const testCase of displayTitleCases) {
+    const slimmedRows = [
+      ['withoutSpecSheet', withoutSpecSheet(testCase.row)],
+      ['withScoringSpecs', withScoringSpecs(testCase.row)],
+      [
+        'toHeroProductSuggestions',
+        toHeroProductSuggestions([testCase.row])[0]!,
+      ],
+    ] as const;
+
+    for (const [helperName, slimmed] of slimmedRows) {
+      for (const locale of ['vi', 'en', 'cs'] as const) {
+        assert.equal(
+          formatProductDisplayTitle(slimmed, locale),
+          formatProductDisplayTitle(testCase.row, locale),
+          `${testCase.label}/${helperName}/${locale} display title parity`
+        );
+      }
+
+      const slimSpecs = slimmed.specifications as Record<string, unknown>;
+      const slimMeta = slimmed.metadata as Record<string, unknown>;
+      assert.deepEqual(
+        slimSpecs.custom_fields,
+        testCase.expectedSpecCustom,
+        `${testCase.label}/${helperName} specs.custom_fields allowlist`
+      );
+      assert.deepEqual(
+        slimMeta.custom_fields,
+        testCase.expectedMetaCustom,
+        `${testCase.label}/${helperName} metadata.custom_fields allowlist`
+      );
+      for (const bannedKey of testCase.strippedCustomKeys) {
+        assert.equal(
+          Object.hasOwn(
+            (slimSpecs.custom_fields as Record<string, unknown>) ?? {},
+            bannedKey
+          ),
+          false,
+          `${testCase.label}/${helperName} strips ${bannedKey} from specs.custom_fields`
+        );
+        assert.equal(
+          Object.hasOwn(
+            (slimMeta.custom_fields as Record<string, unknown>) ?? {},
+            bannedKey
+          ),
+          false,
+          `${testCase.label}/${helperName} strips ${bannedKey} from metadata.custom_fields`
+        );
+      }
+    }
+  }
+
+  // Bank savings metadata.term_months is preserved when present without custom_fields
+  const bankMetaTermRow = makeDisplayRow('bank-meta-term', {
+    name: 'Techcombank Tiết kiệm',
+    brand: 'Techcombank',
+    model: 'Tiết kiệm',
+    entity_type: 'service',
+    metadata: {
+      category_slug: 'bank-savings',
+      currency: 'PCT',
+      term_months: 6,
+      internal_note: 'drop me',
+    },
+    specifications: { category_slug: 'bank-savings' },
+  });
+  for (const slimmed of [
+    withoutSpecSheet(bankMetaTermRow),
+    withScoringSpecs(bankMetaTermRow),
+    toHeroProductSuggestions([bankMetaTermRow])[0]!,
+  ]) {
+    assert.deepEqual(slimmed.metadata, {
+      category_slug: 'bank-savings',
+      term_months: 6,
+    });
+    assert.equal(
+      formatProductDisplayTitle(slimmed, 'vi'),
+      formatProductDisplayTitle(bankMetaTermRow, 'vi')
+    );
+  }
+
+  // Hardware title specs (display/hardware/cellular) stay intact even without custom_fields
+  const hardwareOnlySpecRows = [
+    makeDisplayRow('laptop-hw-only', {
+      name: 'Apple MacBook Pro 14',
+      brand: 'Apple',
+      model: 'MacBook Pro 14',
+      metadata: { category_slug: 'laptops' },
+      specifications: {
+        category_slug: 'laptops',
+        hardware: {
+          chipset: 'Apple M4 Pro',
+          gpu: '16-core GPU',
+          ram_gb: 24,
+          storage_gb: 1024,
+          ram_type: 'Unified Memory',
+        },
+        battery: { capacity_mah: 6000 },
+      },
+    }),
+    makeDisplayRow('monitor-disp-only', {
+      name: 'LG UltraGear 27GR95QE',
+      brand: 'LG',
+      model: '27GR95QE',
+      metadata: { category_slug: 'monitors' },
+      specifications: {
+        category_slug: 'monitors',
+        display: {
+          size_inch: 27,
+          panel_type: 'OLED',
+          resolution: 'QHD',
+          refresh_rate_hz: 240,
+          brightness_nits: 1000,
+        },
+      },
+    }),
+    makeDisplayRow('tablet-spec-only', {
+      name: 'Apple iPad Pro M4',
+      brand: 'Apple',
+      model: 'iPad Pro M4',
+      storage_gb: 512,
+      metadata: { category_slug: 'tablets' },
+      specifications: {
+        category_slug: 'tablets',
+        display: { size_inch: 13, brightness_nits: 1600 },
+        hardware: { ram_gb: 16, storage_gb: 512, chipset: 'Apple M4' },
+        cellular: { has_5g: true, bands_5g: 'n77/n78' },
+      },
+    }),
+  ];
+  for (const hwRow of hardwareOnlySpecRows) {
+    for (const slimmed of [
+      withoutSpecSheet(hwRow),
+      withScoringSpecs(hwRow),
+      toHeroProductSuggestions([hwRow])[0]!,
+    ]) {
+      for (const locale of ['vi', 'en', 'cs'] as const) {
+        assert.equal(
+          formatProductDisplayTitle(slimmed, locale),
+          formatProductDisplayTitle(hwRow, locale)
+        );
+      }
+    }
+  }
+
+  // Non-display categories (smartphones, restaurants) keep bare { category_slug }
+  for (const nonDisplaySlug of ['smartphones', 'restaurants'] as const) {
+    const nonDisplayRow = makeDisplayRow(`non-display-${nonDisplaySlug}`, {
+      entity_type: nonDisplaySlug === 'restaurants' ? 'place' : 'product',
+      metadata: {
+        category_slug: nonDisplaySlug,
+        custom_fields: { active_ingredients: 'Secret', product_form: 'serum' },
+      },
+      specifications: {
+        category_slug: nonDisplaySlug,
+        custom_fields: {
+          annual_fee_waiver_rule: 'Secret',
+          resolution: '4K',
+        },
+      },
+    });
+    for (const slimmed of [
+      withoutSpecSheet(nonDisplayRow),
+      withScoringSpecs(nonDisplayRow),
+      toHeroProductSuggestions([nonDisplayRow])[0]!,
+    ]) {
+      assert.deepEqual(slimmed.metadata, { category_slug: nonDisplaySlug });
+      assert.deepEqual(slimmed.specifications, {
+        category_slug: nonDisplaySlug,
+      });
+    }
+  }
+
   console.log(
-    'hero-products: withoutSpecSheet, withScoringSpecs, #1719, and #2094 entity-aware HeroSearchInspector passed'
+    'hero-products: withoutSpecSheet, withScoringSpecs, #1719, #2094, and #2406 display-title preservation passed'
   );
 }
 

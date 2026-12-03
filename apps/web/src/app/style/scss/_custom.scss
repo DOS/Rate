@@ -199,24 +199,10 @@
   color: var(--rate-ink-danger) !important;
 }
 
-.text-secondary {
-  color: var(--rate-ink-secondary) !important;
-}
-
-.text-warning {
-  color: var(--rate-ink-warning) !important;
-}
-
-.text-info {
-  color: var(--rate-ink-info) !important;
-}
-
 // Dark surfaces outside an obsidian container and heroes painted with an
 // inline dark gradient (.rate-ink-on-dark) take the light inks. axe cannot
 // measure text on a gradient (it reports "incomplete", which the E2E gate does
 // not fail on), so these sections have to opt in explicitly.
-.bg-dark,
-.text-bg-dark,
 .rate-ink-on-dark {
   --rate-ink-primary: #ff6b6b;
   --rate-ink-success: #34d399;
@@ -229,11 +215,8 @@
 
 // A solid white or light island inside a dark ground (an input group on the
 // inspect scoreboard, the hero search box, its result and suggestion cards)
-// goes back to the dark inks. Translucent bg-white bg-opacity-* panels stay
-// dark, so they keep the light inks.
-:is(.rate-surface-dark, .rate-scoreboard-dark, .rate-ink-on-dark, .bg-dark)
-  :is(.bg-white, .bg-light):not([class*='bg-opacity']),
-.rate-ink-on-dark :is(.card, [data-slot='card']):not(.bg-dark, .text-bg-dark) {
+// goes back to the dark inks.
+.rate-ink-on-dark [data-slot='card'] {
   --rate-ink-primary: #b42828;
   --rate-ink-success: #146c43;
   --rate-ink-danger: #b02a37;
@@ -1207,11 +1190,6 @@ body .form-control.form-control:not(.border-0) {
   }
 }
 
-// The icon half of an input group matches the field's outline.
-body .input-group > .input-group-text {
-  border-color: var(--rate-input-border);
-}
-
 // Desktop navbar categories dropdown (DOS/Rate#611). The toggle matches the
 // template's nav links; below lg the toggle hides and the catalogue links
 // list inline in the phone menu like any other link.
@@ -1412,10 +1390,6 @@ body .input-group > .input-group-text {
   .navigation .mobile_nav ul {
     gap: 0.25rem !important;
   }
-
-  .navigation .mobile_nav ul > li.me-1 {
-    margin-right: 0 !important;
-  }
 }
 
 // Forced colours replace the background and text colours that mark a pressed
@@ -1498,6 +1472,15 @@ body .input-group > .input-group-text {
 .rate-stars-value {
   font-weight: 700;
   color: var(--rate-fg-primary);
+}
+
+// A rating inside a badge that brings its own ground takes the badge's ink: the
+// expert badge keeps its light tint in the dark theme, and the leaderboard
+// standing badges tint per status. The page ink on those grounds measured 1.06:1
+// in dark mode on /vps-hosting and /internet-telecom (DOS/Rate#2415).
+.rate-score-badge-expert .rate-stars-value,
+.rate-badge-stars .rate-stars-value {
+  color: inherit;
 }
 
 .rate-stars-count {

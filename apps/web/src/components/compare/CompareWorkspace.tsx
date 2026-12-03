@@ -31,6 +31,7 @@ import { withFormattedDisplayName } from '@/lib/product-display-title';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import { ListGroup, ListGroupItem } from '@/components/ui/list-group';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
 import { IntentLink } from '@/components/elementary/IntentLink';
@@ -151,6 +152,7 @@ import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import {
   formatDecimal,
+  formatDecimalMachine,
   formatListingPrice,
   formatNumber,
   formatPriceVnd,
@@ -160,6 +162,7 @@ import {
 import { formatPlaceBrandLabel } from '@/lib/place-details';
 import {
   displayedScore5,
+  formatRatingAttr,
   formatRatingValue,
   formatScoreFixed,
   formatStarsText,
@@ -1592,7 +1595,7 @@ export function buildSpecGroups(
           renderValue: (p) => {
             const exp5 = resolveCompareExpertRating5Shown(p);
             return exp5 != null
-              ? `${expertPrefix} ${formatRatingValue(exp5, locale, 1)} / ${formatDecimal(5, locale, 1)}`
+              ? `${expertPrefix} ${formatRatingAttr(exp5, locale, 1)} / ${formatDecimalMachine(5, locale, 1)}`
               : '-';
           },
           // On screen the cell is stars (rendered below); this text only
@@ -3664,16 +3667,29 @@ export default function CompareWorkspace({
     [products, activeCategory]
   );
 
+  const switchInputCls =
+    "relative h-[24px] w-[44px] shrink-0 cursor-pointer appearance-none rounded-[9999px] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface transition-colors before:absolute before:top-[3px] before:left-[3px] before:h-[16px] before:w-[16px] before:rounded-[50%] before:bg-fg-secondary before:transition-transform before:content-[''] checked:border-brand checked:bg-brand checked:before:translate-x-[20px] checked:before:bg-brand-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring";
+  const removeBtnCls =
+    'inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-[var(--rate-radius-btn)] border-[0px] bg-[transparent] p-[0px] text-fg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring';
+  const removeDotCls =
+    'rate-remove-dot inline-flex h-[24px] w-[24px] items-center justify-center rounded-[50%] text-[14px] leading-none';
+  const tdBaseCls =
+    'border-[1px] border-solid border-border-subtle px-[12px] py-[10px] align-middle text-[13px]';
+  const tdLabelCls = `${tdBaseCls} bg-elevated text-left! font-semibold text-fg-secondary`;
+  const tdEmptyCls = `${tdBaseCls} bg-elevated text-fg-secondary`;
+  const tdWinnerCls = `${tdBaseCls} bg-status-good-bg font-bold text-status-good-fg`;
+  const tdDangerCls = `${tdBaseCls} bg-status-bad-bg font-semibold text-status-bad-fg`;
+
   const controlsBlock = (
     <>
       {/* 5-Category Lock Switcher Bar */}
-      <Card className="rate-card mb-3 p-3">
-        <div className="d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-2">
-          <div className="small fw-semibold text-secondary">
+      <Card className="rate-card mb-[16px] p-[16px]">
+        <div className="flex flex-col justify-between gap-[8px] lg:flex-row lg:items-center">
+          <div className="text-[13px] font-semibold text-fg-secondary">
             {t('categoryLockLabel')}
           </div>
           <div
-            className="d-flex flex-wrap gap-2"
+            className="flex flex-wrap gap-[8px]"
             // Single-select buttons, not tabs: there are no panels (DOS/Rate#1067).
             role="group"
             aria-label={t('categoryTabsAria')}
@@ -3685,6 +3701,7 @@ export default function CompareWorkspace({
                 variant={chip.isActive ? 'secondary' : 'outline'}
                 size="sm"
                 wrap
+                className="min-h-[44px] sm:min-h-9"
                 aria-pressed={chip.isActive}
                 onClick={() => handleSwitchCategoryTab(chip.slug)}
               >
@@ -3697,11 +3714,11 @@ export default function CompareWorkspace({
       </Card>
 
       {/* Top Interactive Autocomplete Search & Control Bar */}
-      <Card className="rate-card p-md-4 mb-4 p-3">
-        <div className="row g-3 align-items-center">
+      <Card className="rate-card mb-[24px] p-[16px] md:p-[24px]">
+        <div className="grid grid-cols-1 items-center gap-[16px] lg:grid-cols-12">
           {/* Autocomplete Input */}
           <div
-            className="col-lg-6"
+            className="min-w-0 lg:col-span-6"
             ref={searchBoxRef}
             onBlur={(e) => {
               const box = searchBoxRef.current;
@@ -3719,7 +3736,7 @@ export default function CompareWorkspace({
           >
             <label
               htmlFor="compare-autocomplete-input"
-              className="form-label fw-bold small text-uppercase text-muted mb-1"
+              className="mb-[6px] block text-[13px] font-bold tracking-[0.02em] text-fg-secondary uppercase"
             >
               {activeReplaceIndex !== null && products[activeReplaceIndex]
                 ? t('replacingDeviceLabel', {
@@ -3732,22 +3749,14 @@ export default function CompareWorkspace({
                     max: MAX_COMPARE_ITEMS,
                   })}
             </label>
-            <div className="position-relative">
-              <div className="d-flex align-items-center gap-2">
-                <div
-                  className="input-group flex-grow-1"
-                  style={{ minWidth: 0 }}
-                >
-                  <span
-                    className="input-group-text bg-light border-end-0 ps-3"
-                    style={{
-                      borderTopLeftRadius: 'var(--rate-radius-btn)',
-                      borderBottomLeftRadius: 'var(--rate-radius-btn)',
-                    }}
-                  >
-                    <BsSearch aria-hidden="true" />
-                  </span>
-                  <input
+            <div className="relative">
+              <div className="flex items-center gap-[8px]">
+                <div className="relative flex min-w-0 flex-1 items-center">
+                  <BsSearch
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-[12px] text-[14px] text-fg-muted"
+                  />
+                  <Input
                     ref={searchInputRef}
                     id="compare-autocomplete-input"
                     type="text"
@@ -3801,12 +3810,7 @@ export default function CompareWorkspace({
                           })
                     }
                     disabled={autocompleteA11y.disabled}
-                    className="form-control bg-light border-start-0 py-2"
-                    style={{
-                      borderTopRightRadius: 'var(--rate-radius-btn)',
-                      borderBottomRightRadius: 'var(--rate-radius-btn)',
-                      minWidth: 0,
-                    }}
+                    className="min-h-[44px] pl-[36px]! placeholder:text-fg-muted! sm:min-h-10"
                   />
                 </div>
                 {activeReplaceIndex !== null && (
@@ -3815,6 +3819,7 @@ export default function CompareWorkspace({
                     variant="outline"
                     size="sm"
                     wrap
+                    className="min-h-[44px] sm:min-h-9"
                     onClick={() => {
                       const previousReplaceIndex = activeReplaceIndex;
                       dismissAutocomplete();
@@ -3831,15 +3836,12 @@ export default function CompareWorkspace({
 
               {/* Autocomplete Suggestions Dropdown */}
               {autocompleteA11y.ariaExpanded && (
-                <Card
-                  className="position-absolute mt-2 w-100 overflow-hidden shadow-lg"
-                  style={{ zIndex: 1050 }}
-                >
+                <Card className="absolute z-[1050] mt-[8px] w-full overflow-hidden shadow-lg">
                   <div
                     id={COMPARE_AUTOCOMPLETE_HEADING_ID}
-                    className="bg-light border-bottom d-flex justify-content-between align-items-center px-3 py-2"
+                    className="flex items-center justify-between gap-[8px] border-b-[1px] border-solid border-border-subtle bg-elevated px-[16px] py-[8px]"
                   >
-                    <span className="small fw-semibold text-muted">
+                    <span className="text-[13px] font-semibold text-fg-secondary">
                       {searchQuery.trim()
                         ? t('searchResultsFor', {
                             category: activeCategoryMeta.label,
@@ -3858,17 +3860,14 @@ export default function CompareWorkspace({
                     id={COMPARE_AUTOCOMPLETE_LIST_ID}
                     role="listbox"
                     aria-labelledby={COMPARE_AUTOCOMPLETE_HEADING_ID}
-                    style={{
-                      maxHeight: '340px',
-                      overflowY: 'auto',
-                    }}
+                    className="max-h-[340px] overflow-y-auto"
                   >
                     {suggestions.length === 0 ? (
                       <div
                         role="option"
                         aria-disabled="true"
                         aria-selected="false"
-                        className="text-muted small p-4 text-center"
+                        className="p-[24px] text-center text-[13px] text-fg-secondary"
                       >
                         {t('noMatchingDevices', {
                           unit: activeCategoryMeta.unitLabel,
@@ -3917,25 +3916,14 @@ export default function CompareWorkspace({
                               disabled={alreadySelected}
                               onClick={() => handleSelectCandidate(item)}
                             >
-                              <div className="d-flex align-items-center gap-3 overflow-hidden">
-                                <div
-                                  className="rounded-3 d-flex align-items-center justify-content-center flex-shrink-0 border bg-white"
-                                  style={{
-                                    width: '44px',
-                                    height: '44px',
-                                    padding: '4px',
-                                  }}
-                                >
+                              <div className="flex min-w-0 items-center gap-[12px] overflow-hidden">
+                                <div className="flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[4px]">
                                   <ProductImage
                                     loading="lazy"
                                     decoding="async"
                                     src={thumb}
                                     alt={item.name}
-                                    style={{
-                                      maxWidth: '100%',
-                                      maxHeight: '100%',
-                                      objectFit: 'contain',
-                                    }}
+                                    className="max-h-full max-w-full object-contain"
                                     fallback={
                                       <ImagePlaceholder
                                         category={getMasterProductCategorySlug(
@@ -3946,11 +3934,11 @@ export default function CompareWorkspace({
                                     }
                                   />
                                 </div>
-                                <div className="overflow-hidden text-start">
-                                  <div className="fw-bold text-dark text-truncate small">
+                                <div className="min-w-0 overflow-hidden text-left">
+                                  <div className="truncate text-[13px] font-bold text-fg-primary">
                                     {item.name}
                                   </div>
-                                  <div className="d-flex align-items-center mt-1 flex-wrap gap-2">
+                                  <div className="mt-[4px] flex flex-wrap items-center gap-[8px]">
                                     <span className="rate-spec-pill">
                                       {formatPlaceBrandLabel(
                                         item.brand,
@@ -3963,10 +3951,7 @@ export default function CompareWorkspace({
                                       emptyLabel={t('unratedShort')}
                                     />
                                     {!isItemOrganization && (
-                                      <span
-                                        className="text-secondary fw-semibold rate-tabular"
-                                        style={{ fontSize: '0.8125rem' }}
-                                      >
+                                      <span className="rate-tabular text-[13px] font-semibold text-fg-secondary">
                                         {priceFormatted}
                                       </span>
                                     )}
@@ -3982,7 +3967,7 @@ export default function CompareWorkspace({
                                       ? 'default'
                                       : 'brand'
                                 }
-                                className="flex-shrink-0"
+                                className="shrink-0"
                               >
                                 {alreadySelected
                                   ? t('alreadyComparingBadge')
@@ -4002,35 +3987,35 @@ export default function CompareWorkspace({
           </div>
 
           {/* Comparison Mode Toggles & Share Button */}
-          <div className="col-lg-6">
-            <div className="d-flex align-items-center justify-content-lg-end pt-lg-3 flex-wrap gap-2">
-              <div className="form-check form-switch mb-0">
+          <div className="min-w-0 lg:col-span-6">
+            <div className="flex flex-wrap items-center gap-[8px] lg:justify-end lg:pt-[16px]">
+              <div className="flex min-h-[44px] items-center gap-[8px] sm:min-h-[24px]">
                 <input
                   id="toggle-diff-only"
                   type="checkbox"
-                  className="form-check-input"
+                  className={switchInputCls}
                   checked={showDiffOnly}
                   onChange={(e) => setShowDiffOnly(e.target.checked)}
                 />
                 <label
                   htmlFor="toggle-diff-only"
-                  className="form-check-label small fw-semibold"
+                  className="flex min-h-[44px] cursor-pointer items-center text-[13px] font-semibold text-fg-primary select-none sm:min-h-[24px]"
                 >
                   {t('showDiffOnlyToggle')}
                 </label>
               </div>
 
-              <div className="form-check form-switch mb-0">
+              <div className="flex min-h-[44px] items-center gap-[8px] sm:min-h-[24px]">
                 <input
                   id="toggle-highlight-winners"
                   type="checkbox"
-                  className="form-check-input"
+                  className={switchInputCls}
                   checked={highlightWinners}
                   onChange={(e) => setHighlightWinners(e.target.checked)}
                 />
                 <label
                   htmlFor="toggle-highlight-winners"
-                  className="form-check-label small fw-semibold"
+                  className="flex min-h-[44px] cursor-pointer items-center text-[13px] font-semibold text-fg-primary select-none sm:min-h-[24px]"
                 >
                   {t('highlightWinnersToggle')}
                 </label>
@@ -4041,6 +4026,7 @@ export default function CompareWorkspace({
                 variant="outline"
                 size="sm"
                 wrap
+                className="min-h-[44px] sm:min-h-9"
                 onClick={handleCopyShareLink}
               >
                 {copiedLink ? t('copiedLinkToast') : t('copyCompareLinkBtn')}
@@ -4053,6 +4039,7 @@ export default function CompareWorkspace({
                     variant="outline-primary"
                     size="sm"
                     wrap
+                    className="min-h-[44px] sm:min-h-9"
                     onClick={handleCopyMarkdownReport}
                     disabled={specsLoading}
                   >
@@ -4065,6 +4052,7 @@ export default function CompareWorkspace({
                     variant="outline"
                     size="sm"
                     wrap
+                    className="min-h-[44px] sm:min-h-9"
                     onClick={handleDownloadCompareCsv}
                     disabled={specsLoading}
                     data-testid="compare-export-csv-btn"
@@ -4076,6 +4064,7 @@ export default function CompareWorkspace({
                     variant="outline"
                     size="sm"
                     wrap
+                    className="min-h-[44px] sm:min-h-9"
                     onClick={handleDownloadCompareJson}
                     disabled={specsLoading}
                     data-testid="compare-export-json-btn"
@@ -4093,7 +4082,13 @@ export default function CompareWorkspace({
                   products[1].slug,
                   versusSlugMap
                 ) && (
-                  <Button variant="secondary" size="sm" wrap asChild>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    wrap
+                    className="min-h-[44px] sm:min-h-9"
+                    asChild
+                  >
                     <Link
                       href={versusHref(
                         products[0].slug,
@@ -4113,6 +4108,7 @@ export default function CompareWorkspace({
                     variant="outline"
                     size="sm"
                     wrap
+                    className="min-h-[44px] sm:min-h-9"
                     onClick={handleWatchAllCompared}
                   >
                     {watchedAllToast
@@ -4124,7 +4120,13 @@ export default function CompareWorkspace({
                 )}
 
               {comboCartHref && (
-                <Button variant="outline-success" size="sm" wrap asChild>
+                <Button
+                  variant="outline-success"
+                  size="sm"
+                  wrap
+                  className="min-h-[44px] sm:min-h-9"
+                  asChild
+                >
                   <Link
                     href={comboCartHref}
                     prefetch={false}
@@ -4140,8 +4142,8 @@ export default function CompareWorkspace({
 
         {/* Quick Preset Chips strictly from Same Category */}
         {categoryLockedCandidates.length >= 2 && (
-          <div className="d-flex align-items-center border-top mt-3 flex-wrap gap-2 pt-3">
-            <span className="small text-muted fw-medium me-1">
+          <div className="mt-[16px] flex flex-wrap items-center gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[16px]">
+            <span className="mr-[4px] text-[13px] font-medium text-fg-secondary">
               {t('quickAddSameCategory', {
                 unit: activeCategoryMeta.unitLabel,
               })}
@@ -4159,6 +4161,7 @@ export default function CompareWorkspace({
                   variant="outline"
                   size="sm"
                   wrap
+                  className="min-h-[44px] sm:min-h-9"
                   disabled={products.length >= MAX_COMPARE_ITEMS}
                   onClick={() => handleSelectCandidate(c)}
                 >
@@ -4172,7 +4175,7 @@ export default function CompareWorkspace({
       {/* RTINGS-style Use-Case Presets & Custom Weight Sliders (#1864) */}
       {canWeighCompare && (
         <Card
-          className="rate-card p-md-4 mb-4 p-3"
+          className="rate-card mb-[24px] p-[16px] md:p-[24px]"
           data-testid="compare-use-case-card"
         >
           <UseCaseWeightBar
@@ -4202,16 +4205,16 @@ export default function CompareWorkspace({
             {hasActiveCompareWeights && customCompareWinner && (
               <div
                 data-testid="compare-custom-winner-banner"
-                className="rounded-3 bg-light d-flex justify-content-between align-items-center mt-3 flex-wrap gap-2 border p-3"
+                className="mt-[16px] flex flex-wrap items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]"
               >
                 <div>
                   <Badge
                     variant="default"
-                    className="text-wrap mw-100 fw-semibold me-2"
+                    className="mr-[8px] max-w-full font-semibold whitespace-normal"
                   >
                     {t('yourCustomScoreLabel')}
                   </Badge>
-                  <span className="small text-dark fw-medium">
+                  <span className="text-[13px] font-medium text-fg-primary">
                     {customCompareWinner.isTie
                       ? t('customWinnerTie', {
                           preset: activeComparePresetTitle,
@@ -4260,21 +4263,27 @@ export default function CompareWorkspace({
     <>
       {/* Popular 1v1 Head-to-Head Battles Hub for Active Category */}
       {popularBattles.length > 0 && (
-        <Card className="rate-card p-md-4 mb-4 p-3">
-          <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+        <Card className="rate-card mb-[24px] p-[16px] md:p-[24px]">
+          <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
             <div>
-              <div className="rate-eyebrow mb-1">
+              <div className="rate-eyebrow mb-[4px]">
                 {t('popular1v1Eyebrow', {
                   category: activeCategoryMeta.label,
                 })}
               </div>
-              <h2 className="h6 fw-bold text-dark mb-0">
+              <h2 className="mt-[0px]! mb-[0px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!">
                 {t('popular1v1Heading', {
                   category: activeCategoryMeta.label,
                 })}
               </h2>
             </div>
-            <Button variant="outline" size="sm" wrap asChild>
+            <Button
+              variant="outline"
+              size="sm"
+              wrap
+              className="min-h-[44px] sm:min-h-9"
+              asChild
+            >
               <IntentLink href={`/leaderboard?cat=${activeCategory}`}>
                 {t('viewLeaderboardCategoryBtn', {
                   category: activeCategoryMeta.label,
@@ -4283,22 +4292,25 @@ export default function CompareWorkspace({
             </Button>
           </div>
 
-          <div className="row g-3">
+          <div className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-3">
             {popularBattles.map((battle) => (
-              <div key={battle.versusSlug} className="col-lg-4 col-md-6">
+              <div key={battle.versusSlug} className="min-w-0">
                 <Card
                   tone="elevated"
-                  className="d-flex flex-column justify-content-between h-100 p-3"
+                  className="flex h-full flex-col justify-between p-[16px]"
                 >
                   <div>
-                    <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-1">
-                      <Badge variant="default" className="text-wrap mw-100">
+                    <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[4px]">
+                      <Badge
+                        variant="default"
+                        className="max-w-full whitespace-normal"
+                      >
                         #{battle.productA.rank} vs #{battle.productB.rank}{' '}
                         {activeCategoryMeta.label}
                       </Badge>
                       <Badge
                         variant="danger"
-                        className="rate-tabular text-wrap mw-100"
+                        className="rate-tabular max-w-full whitespace-normal"
                       >
                         {/* A 0.00 gap is a tie, as on the home page (DOS/Rate#1209). */}
                         {battle.scoreDelta5 > 0.05
@@ -4312,20 +4324,17 @@ export default function CompareWorkspace({
                       </Badge>
                     </div>
 
-                    <div className="d-flex align-items-center justify-content-between my-2 gap-2">
-                      <div className="d-flex align-items-center gap-2 overflow-hidden">
+                    <div className="my-[8px] flex items-center justify-between gap-[8px]">
+                      <div className="flex min-w-0 flex-1 items-center gap-[8px] overflow-hidden">
                         <ThumbImage
                           src={battle.productA.thumbnail}
                           alt={battle.productA.name}
                           category={battle.productA.categorySlug}
-                          className="rounded-2 flex-shrink-0 border bg-white p-1"
+                          className="shrink-0 rounded-[8px] border-[1px] border-solid border-border-subtle bg-surface p-[4px]"
                           size={44}
                         />
-                        <div
-                          className="overflow-hidden"
-                          style={{ minWidth: 0 }}
-                        >
-                          <div className="small fw-bold text-dark text-truncate">
+                        <div className="min-w-0 overflow-hidden">
+                          <div className="truncate text-[13px] font-bold text-fg-primary">
                             {battle.productA.name}
                           </div>
                           <StarRating
@@ -4336,16 +4345,13 @@ export default function CompareWorkspace({
                         </div>
                       </div>
 
-                      <Badge variant="secondary" className="flex-shrink-0">
+                      <Badge variant="secondary" className="shrink-0">
                         VS
                       </Badge>
 
-                      <div className="d-flex align-items-center gap-2 overflow-hidden text-end">
-                        <div
-                          className="overflow-hidden"
-                          style={{ minWidth: 0 }}
-                        >
-                          <div className="small fw-bold text-dark text-truncate">
+                      <div className="flex min-w-0 flex-1 items-center justify-end gap-[8px] overflow-hidden text-right">
+                        <div className="min-w-0 overflow-hidden">
+                          <div className="truncate text-[13px] font-bold text-fg-primary">
                             {battle.productB.name}
                           </div>
                           <StarRating
@@ -4358,19 +4364,20 @@ export default function CompareWorkspace({
                           src={battle.productB.thumbnail}
                           alt={battle.productB.name}
                           category={battle.productB.categorySlug}
-                          className="rounded-2 flex-shrink-0 border bg-white p-1"
+                          className="shrink-0 rounded-[8px] border-[1px] border-solid border-border-subtle bg-surface p-[4px]"
                           size={44}
                         />
                       </div>
                     </div>
                   </div>
 
-                  <div className="d-flex justify-content-between align-items-center border-top mt-2 flex-wrap gap-2 pt-2">
+                  <div className="mt-[8px] flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[8px]">
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
                       wrap
+                      className="min-h-[44px] sm:min-h-9"
                       onClick={() =>
                         syncSelection(
                           [battle.productA.product, battle.productB.product],
@@ -4380,7 +4387,13 @@ export default function CompareWorkspace({
                     >
                       {t('loadIntoMatrixBtn')}
                     </Button>
-                    <Button variant="secondary" size="sm" wrap asChild>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      wrap
+                      className="min-h-[44px] sm:min-h-9"
+                      asChild
+                    >
                       <IntentLink
                         href={versusHref(
                           battle.productA.slug,
@@ -4406,20 +4419,29 @@ export default function CompareWorkspace({
     <>
       {/* Automated Head-to-Head 10-Group Verdict Summary Card */}
       {headToHeadSummary && (
-        <Card className="rate-scoreboard-dark p-md-4 mb-4 p-3 shadow-sm">
-          <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-            <div className="d-flex align-items-center flex-wrap gap-2">
-              <Badge variant="success" className="text-wrap mw-100 fw-semibold">
+        <Card className="rate-scoreboard-dark mb-[24px] p-[16px] shadow-xs md:p-[24px]">
+          <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
+            <div className="flex flex-wrap items-center gap-[8px]">
+              <Badge
+                variant="success"
+                className="max-w-full font-semibold whitespace-normal"
+              >
                 {t('verdictBadge', { category: activeCategoryMeta.label })}
               </Badge>
-              <span className="fw-bold text-white">
+              <span className="font-bold text-fg-primary">
                 {t('verdictSummaryHeading', {
                   count: products.length,
                   category: activeCategoryMeta.label,
                 })}
               </span>
             </div>
-            <Button variant="outline" size="sm" wrap asChild>
+            <Button
+              variant="outline"
+              size="sm"
+              wrap
+              className="min-h-[44px] sm:min-h-9"
+              asChild
+            >
               <Link href={`/${activeCategory}`}>
                 {t('viewAllCategoryBtn', {
                   category: activeCategoryMeta.label,
@@ -4427,23 +4449,14 @@ export default function CompareWorkspace({
               </Link>
             </Button>
           </div>
-          <div className="row g-3">
+          <div className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-4">
             {headToHeadSummary.bestRated && (
-              <div className="col-lg-3 col-md-6">
-                <div
-                  className="rounded-3 h-100 p-3"
-                  style={{
-                    backgroundColor: 'var(--rate-glass-bg)',
-                    border: '1px solid var(--rate-glass-border)',
-                  }}
-                >
-                  <div
-                    className="small fw-bold mb-1"
-                    style={{ color: 'var(--rate-ink-success)' }}
-                  >
+              <div className="min-w-0">
+                <div className="h-full rounded-[10px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px]">
+                  <div className="mb-[4px] text-[13px] font-bold text-ink-success">
                     {t('verdictHighestRatedTitle')}
                   </div>
-                  <div className="fw-bold text-truncate text-white">
+                  <div className="truncate font-bold text-fg-primary">
                     {headToHeadSummary.bestRated.name}
                   </div>
                   <StarRating
@@ -4455,24 +4468,15 @@ export default function CompareWorkspace({
               </div>
             )}
             {headToHeadSummary.highestMemory && (
-              <div className="col-lg-3 col-md-6">
-                <div
-                  className="rounded-3 h-100 p-3"
-                  style={{
-                    backgroundColor: 'var(--rate-glass-bg)',
-                    border: '1px solid var(--rate-glass-border)',
-                  }}
-                >
-                  <div
-                    className="small fw-bold mb-1"
-                    style={{ color: 'var(--rate-ink-expert)' }}
-                  >
+              <div className="min-w-0">
+                <div className="h-full rounded-[10px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px]">
+                  <div className="mb-[4px] text-[13px] font-bold text-[var(--rate-ink-expert)]">
                     {t('verdictTopHardwareTitle')}
                   </div>
-                  <div className="fw-bold text-truncate text-white">
+                  <div className="truncate font-bold text-fg-primary">
                     {headToHeadSummary.highestMemory.name}
                   </div>
-                  <div className="small text-white-50 rate-tabular">
+                  <div className="rate-tabular text-[13px] text-fg-secondary">
                     {(() => {
                       const ram = resolveCompareRamGb(
                         headToHeadSummary.highestMemory
@@ -4493,24 +4497,15 @@ export default function CompareWorkspace({
               </div>
             )}
             {headToHeadSummary.bestBattery && (
-              <div className="col-lg-3 col-md-6">
-                <div
-                  className="rounded-3 h-100 p-3"
-                  style={{
-                    backgroundColor: 'var(--rate-glass-bg)',
-                    border: '1px solid var(--rate-glass-border)',
-                  }}
-                >
-                  <div
-                    className="small fw-bold mb-1"
-                    style={{ color: 'var(--rate-ink-warning)' }}
-                  >
+              <div className="min-w-0">
+                <div className="h-full rounded-[10px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px]">
+                  <div className="mb-[4px] text-[13px] font-bold text-ink-warning">
                     {t('verdictBestBatteryTitle')}
                   </div>
-                  <div className="fw-bold text-truncate text-white">
+                  <div className="truncate font-bold text-fg-primary">
                     {headToHeadSummary.bestBattery.name}
                   </div>
-                  <div className="small text-white-50 rate-tabular">
+                  <div className="rate-tabular text-[13px] text-fg-secondary">
                     {(() => {
                       const mah = resolveCompareBatteryMah(
                         headToHeadSummary.bestBattery
@@ -4524,24 +4519,15 @@ export default function CompareWorkspace({
               </div>
             )}
             {headToHeadSummary.lowestPrice && (
-              <div className="col-lg-3 col-md-6">
-                <div
-                  className="rounded-3 h-100 p-3"
-                  style={{
-                    backgroundColor: 'var(--rate-glass-bg)',
-                    border: '1px solid var(--rate-glass-border)',
-                  }}
-                >
-                  <div
-                    className="small fw-bold mb-1"
-                    style={{ color: 'var(--rate-fg-secondary)' }}
-                  >
+              <div className="min-w-0">
+                <div className="h-full rounded-[10px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px]">
+                  <div className="mb-[4px] text-[13px] font-bold text-fg-secondary">
                     {t('verdictLowestPriceTitle')}
                   </div>
-                  <div className="fw-bold text-truncate text-white">
+                  <div className="truncate font-bold text-fg-primary">
                     {headToHeadSummary.lowestPrice.name}
                   </div>
-                  <div className="small text-white-50 rate-tabular">
+                  <div className="rate-tabular text-[13px] text-fg-secondary">
                     {(() => {
                       const lp = headToHeadSummary.lowestPrice;
                       const lpCat = getMasterProductCategorySlug(lp);
@@ -4570,28 +4556,34 @@ export default function CompareWorkspace({
     <>
       {/* Empty State if 0 products */}
       {products.length === 0 ? (
-        <Card className="rate-card p-5 text-center">
+        <Card className="rate-card p-[32px] text-center sm:p-[48px]">
           {/* h2, not h4: the page title is the only heading above it
               (DOS/Rate#2310). */}
-          <h2 className="h4 fw-bold mb-2">
+          <h2 className="mt-[0px]! mb-[8px]! text-[22px]! leading-[1.35]! font-bold! text-fg-primary!">
             {t('emptyMatrixTitle', { unit: activeCategoryMeta.unitLabel })}
           </h2>
-          <p className="text-muted mb-4">
+          <p className="mt-[0px]! mb-[24px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
             {t('emptyMatrixDesc', { unit: activeCategoryMeta.unitLabel })}
           </p>
-          <div className="d-flex justify-content-center flex-wrap gap-2">
+          <div className="flex flex-wrap justify-center gap-[8px]">
             {categoryLockedCandidates.slice(0, 3).map((c) => (
               <Button
                 key={c.slug}
                 type="button"
                 variant="secondary"
                 wrap
+                className="min-h-[44px] sm:min-h-9"
                 onClick={() => handleSelectCandidate(c)}
               >
                 {t('addDeviceQuickBtn', { name: c.name })}
               </Button>
             ))}
-            <Button variant="outline" wrap asChild>
+            <Button
+              variant="outline"
+              wrap
+              className="min-h-[44px] sm:min-h-9"
+              asChild
+            >
               <Link href={`/${activeCategory}`}>
                 {t('viewCategoryCatalogBtn', {
                   category: activeCategoryMeta.label,
@@ -4601,12 +4593,12 @@ export default function CompareWorkspace({
           </div>
         </Card>
       ) : (
-        <Card className="rate-card p-md-4 overflow-hidden p-3">
+        <Card className="rate-card overflow-hidden p-[16px] md:p-[24px]">
           {/* Phone card header (DOS/Rate#2337): the table header is clipped
               below 992px, so the Replace, Remove and Add controls get their
               own compact cards here. Desktop keeps the table header. */}
           <ul
-            className="d-lg-none list-unstyled d-grid mb-3 gap-2 p-0"
+            className="m-[0px]! mb-[16px]! grid! list-none! gap-[8px] p-[0px]! min-[992px]:hidden!"
             data-testid="compare-phone-cards"
             aria-label={t('phoneCardsLabel')}
           >
@@ -4621,21 +4613,14 @@ export default function CompareWorkspace({
                 <li
                   key={p.id}
                   data-testid="compare-phone-card"
-                  className="rounded-3 d-flex flex-column gap-2 border bg-white p-2"
+                  className="flex flex-col gap-[8px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[8px]"
                 >
-                  <div className="d-flex align-items-center gap-2">
-                    <div
-                      className="rounded-3 d-flex align-items-center justify-content-center flex-shrink-0 border bg-white p-1"
-                      style={{ height: '64px', width: '64px' }}
-                    >
+                  <div className="flex items-center gap-[8px]">
+                    <div className="flex h-[64px] w-[64px] shrink-0 items-center justify-center rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[4px]">
                       <ProductImage
                         src={resolveProductImageUrl(p.slug, productImageUrl(p))}
                         alt=""
-                        style={{
-                          maxHeight: '56px',
-                          maxWidth: '56px',
-                          objectFit: 'contain',
-                        }}
+                        className="max-h-[56px] max-w-[56px] object-contain"
                         fallback={
                           <ImagePlaceholder
                             category={getMasterProductCategorySlug(p)}
@@ -4643,7 +4628,7 @@ export default function CompareWorkspace({
                         }
                       />
                     </div>
-                    <div className="flex-grow-1 min-w-0">
+                    <div className="min-w-0 flex-1">
                       <Link
                         href={getMasterProductHref({
                           ...p,
@@ -4659,11 +4644,12 @@ export default function CompareWorkspace({
                             category_slug: getMasterProductCategorySlug(p),
                           },
                         })}
-                        className="fw-bold text-dark text-decoration-none text-break d-block"
+                        data-slot="link"
+                        className="block break-words font-bold text-fg-primary no-underline hover:text-crimson"
                       >
                         {p.name}
                       </Link>
-                      <div className="mt-1">
+                      <div className="mt-[4px]">
                         <StarRating
                           value={getEffectiveRating(p)}
                           count={cardReviewCount}
@@ -4675,14 +4661,11 @@ export default function CompareWorkspace({
                     <button
                       type="button"
                       onClick={() => handleRemoveProduct(p.slug)}
-                      className="rate-remove-target btn btn-sm border-0 d-inline-flex align-items-center justify-content-center flex-shrink-0 p-0"
+                      className={`rate-remove-target ${removeBtnCls}`}
                       title={t('removeDeviceTitle')}
                       aria-label={t('removeDeviceAria', { name: p.name })}
                     >
-                      <span
-                        className="rate-remove-dot rounded-circle d-inline-flex align-items-center justify-content-center"
-                        aria-hidden="true"
-                      >
+                      <span className={removeDotCls} aria-hidden="true">
                         ×
                       </span>
                     </button>
@@ -4694,10 +4677,10 @@ export default function CompareWorkspace({
                     }
                     size="sm"
                     wrap
+                    className="min-h-[44px]"
                     data-compare-slot-trigger="replace"
                     aria-pressed={cardReplaceA11y.ariaPressed}
                     aria-label={cardReplaceA11y.ariaLabel}
-                    style={{ minHeight: '44px' }}
                     onClick={() => handleStartReplace(idx)}
                     title={t('replaceDeviceTitle', {
                       unit: activeCategoryMeta.unitLabel,
@@ -4714,9 +4697,8 @@ export default function CompareWorkspace({
                   type="button"
                   variant="outline"
                   wrap
-                  className="w-100"
+                  className="min-h-[44px] w-full"
                   data-compare-slot-trigger="add"
-                  style={{ minHeight: '44px' }}
                   onClick={() => {
                     clearReplaceMode();
                     setDropdownOpen(true);
@@ -4735,25 +4717,19 @@ export default function CompareWorkspace({
               </li>
             )}
           </ul>
-          <div className="table-responsive">
-            <table className="table-bordered mb-0 table text-center align-middle">
+          <div className="overflow-x-auto">
+            <table className="mb-[0px]! w-full border-collapse text-center align-middle">
               {/* Product Column Headers */}
-              <thead className="table-light">
+              <thead className="bg-elevated">
                 <tr>
-                  <th
-                    style={{ width: '230px', minWidth: '200px' }}
-                    className="bg-light p-3 text-start align-middle"
-                  >
-                    <div className="rate-eyebrow mb-2">
+                  <th className="w-[230px] min-w-[200px] border-[1px] border-solid border-border-subtle bg-elevated p-[12px] text-left align-middle">
+                    <div className="rate-eyebrow mb-[8px]">
                       {activeCategoryMeta.label}
                     </div>
-                    <div className="fw-bold text-dark mb-1">
+                    <div className="mb-[4px] font-bold text-fg-primary">
                       {t('matrixHeaderTitle')}
                     </div>
-                    <div
-                      className="text-muted fw-normal"
-                      style={{ fontSize: '0.8125rem' }}
-                    >
+                    <div className="text-[13px] font-normal text-fg-secondary">
                       {t('matrixHeaderSubtitle', {
                         count: products.length,
                         unit: activeCategoryMeta.unitLabel,
@@ -4795,14 +4771,13 @@ export default function CompareWorkspace({
                     return (
                       <th
                         key={p.id}
-                        style={{ minWidth: '240px' }}
-                        className="position-relative bg-white p-3 align-top"
+                        className="relative min-w-[240px] border-[1px] border-solid border-border-subtle bg-surface p-[12px] align-top"
                       >
                         {/* Top action buttons: Replace & Remove. On phones the
                             header is clipped; the card strip above the table
                             carries these controls and this row is hidden there
                             (DOS/Rate#2337). */}
-                        <div className="rate-compare-head-actions d-flex justify-content-between align-items-center mb-2">
+                        <div className="rate-compare-head-actions mb-[8px] flex items-center justify-between gap-[8px]">
                           <Button
                             type="button"
                             variant={
@@ -4822,32 +4797,22 @@ export default function CompareWorkspace({
                           <button
                             type="button"
                             onClick={() => handleRemoveProduct(p.slug)}
-                            className="rate-remove-target btn btn-sm border-0 d-inline-flex align-items-center justify-content-center p-0"
+                            className={`rate-remove-target ${removeBtnCls}`}
                             title={t('removeDeviceTitle')}
                             aria-label={t('removeDeviceAria', { name: p.name })}
                           >
-                            <span
-                              className="rate-remove-dot rounded-circle d-inline-flex align-items-center justify-content-center"
-                              aria-hidden="true"
-                            >
+                            <span className={removeDotCls} aria-hidden="true">
                               ×
                             </span>
                           </button>
                         </div>
 
-                        <div className="d-flex flex-column align-items-center">
-                          <div
-                            className="rounded-3 d-flex align-items-center justify-content-center position-relative mb-2 border bg-white p-2"
-                            style={{ height: '148px', width: '148px' }}
-                          >
+                        <div className="flex flex-col items-center">
+                          <div className="relative mb-[8px] flex h-[148px] w-[148px] items-center justify-center rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[8px]">
                             <ProductImage
                               src={thumb}
                               alt={p.name}
-                              style={{
-                                maxHeight: '132px',
-                                maxWidth: '132px',
-                                objectFit: 'contain',
-                              }}
+                              className="max-h-[132px] max-w-[132px] object-contain"
                               fallback={
                                 <ImagePlaceholder
                                   category={getMasterProductCategorySlug(p)}
@@ -4856,7 +4821,7 @@ export default function CompareWorkspace({
                             />
                           </div>
 
-                          <span className="rate-spec-pill mb-1">
+                          <span className="rate-spec-pill mb-[4px]">
                             {formatPlaceBrandLabel(p.brand, locale)}
                           </span>
 
@@ -4875,15 +4840,16 @@ export default function CompareWorkspace({
                                 category_slug: getMasterProductCategorySlug(p),
                               },
                             })}
-                            className="fw-bold text-dark text-decoration-none h6 mb-2"
+                            data-slot="link"
+                            className="mb-[8px] text-[16px] font-bold text-fg-primary no-underline hover:text-crimson"
                           >
                             {p.name}
                           </Link>
 
                           {/* Core Rating Badges First (Per DESIGN.md v3.0) */}
-                          <div className="d-flex justify-content-center align-items-center mb-2 flex-wrap gap-1">
+                          <div className="mb-[8px] flex flex-wrap items-center justify-center gap-[4px]">
                             {hasActiveCompareWeights && (
-                              <span className="small text-secondary fw-semibold w-100">
+                              <span className="w-full text-[13px] font-semibold text-fg-secondary">
                                 {t('officialRateScoreLabel')}
                               </span>
                             )}
@@ -4918,10 +4884,10 @@ export default function CompareWorkspace({
                               return (
                                 <div
                                   data-testid="compare-col-custom-score"
-                                  className={`rounded-3 rate-tabular small fw-semibold mb-2 border px-2 py-1 ${
+                                  className={`rate-tabular mb-[8px] rounded-[10px] border-[1px] border-solid px-[8px] py-[4px] text-[13px] font-semibold ${
                                     isCustomWinner
-                                      ? 'bg-success bg-opacity-10 border-success text-success'
-                                      : 'bg-light text-dark'
+                                      ? 'border-status-good-fg/30 bg-status-good-bg text-status-good-fg'
+                                      : 'border-border-subtle bg-elevated text-fg-primary'
                                   }`}
                                 >
                                   {t('yourCustomScoreLabel')}:{' '}
@@ -4935,7 +4901,10 @@ export default function CompareWorkspace({
                                     t('criterionNoData')
                                   )}
                                   {isCustomWinner && (
-                                    <Badge variant="success" className="ms-1">
+                                    <Badge
+                                      variant="success"
+                                      className="ml-[4px]"
+                                    >
                                       {t('bestBadge')}
                                     </Badge>
                                   )}
@@ -4945,16 +4914,16 @@ export default function CompareWorkspace({
 
                           {/* Neutral Reference Price */}
                           {!isColOrganization && (
-                            <div className="text-secondary small fw-semibold rate-tabular mb-2">
+                            <div className="rate-tabular mb-[8px] text-[13px] font-semibold text-fg-secondary">
                               {t('referencePriceLabel')}{' '}
-                              <strong className="text-dark">
+                              <strong className="text-fg-primary">
                                 {minPriceFormatted}
                               </strong>
                             </div>
                           )}
 
                           <div
-                            className="mb-2"
+                            className="mb-[8px]"
                             data-testid="compare-radar-signal"
                           >
                             <RadarBadge
@@ -4963,7 +4932,7 @@ export default function CompareWorkspace({
                             />
                           </div>
 
-                          <div className="d-flex mt-1 gap-2">
+                          <div className="mt-[4px] flex gap-[8px]">
                             <Button variant="secondary" size="sm" wrap asChild>
                               <Link
                                 href={`${getMasterProductHref({
@@ -4995,11 +4964,8 @@ export default function CompareWorkspace({
 
                   {/* Empty Add-Device Slot Column if fewer than 4 products */}
                   {products.length < MAX_COMPARE_ITEMS && (
-                    <th
-                      style={{ minWidth: '210px', width: '220px' }}
-                      className="bg-light p-3 align-middle"
-                    >
-                      <div className="d-flex flex-column align-items-center justify-content-center py-4">
+                    <th className="w-[220px] min-w-[210px] border-[1px] border-solid border-border-subtle bg-elevated p-[12px] align-middle">
+                      <div className="flex flex-col items-center justify-center py-[24px]">
                         <Button
                           type="button"
                           variant="outline"
@@ -5010,12 +4976,7 @@ export default function CompareWorkspace({
                             setDropdownOpen(true);
                             searchInputRef.current?.focus();
                           }}
-                          className="rate-compare-head-actions mb-2"
-                          style={{
-                            width: '52px',
-                            height: '52px',
-                            fontSize: '24px',
-                          }}
+                          className="rate-compare-head-actions mb-[8px] h-[52px] w-[52px] text-[24px]"
                           title={resolveCompareAddSlotAriaLabel(
                             t,
                             activeCategoryMeta.unitLabel
@@ -5027,15 +4988,12 @@ export default function CompareWorkspace({
                         >
                           <span aria-hidden="true">+</span>
                         </Button>
-                        <div className="fw-bold small text-dark mb-1">
+                        <div className="mb-[4px] text-[13px] font-bold text-fg-primary">
                           {t('addCategorySlotTitle', {
                             category: activeCategoryMeta.label,
                           })}
                         </div>
-                        <div
-                          className="text-muted fw-normal"
-                          style={{ fontSize: '0.8125rem' }}
-                        >
+                        <div className="text-[13px] font-normal text-fg-secondary">
                           {t('remainingSlotsSub', {
                             remaining: MAX_COMPARE_ITEMS - products.length,
                           })}
@@ -5049,9 +5007,9 @@ export default function CompareWorkspace({
               <tbody>
                 {hasActiveCompareWeights && (
                   <tr data-testid="compare-custom-score-row">
-                    <td className="text-dark small fw-semibold bg-light text-start">
+                    <td className={`${tdLabelCls} text-fg-primary!`}>
                       <div>{t('yourCustomScoreLabel')}</div>
-                      <div className="text-muted fw-normal">
+                      <div className="font-normal text-fg-secondary">
                         {activeComparePresetTitle}
                       </div>
                     </td>
@@ -5068,12 +5026,12 @@ export default function CompareWorkspace({
                       return (
                         <td
                           key={`custom-score-${p.id}`}
-                          className={`small rate-tabular ${
+                          className={`rate-tabular ${
                             isCustomWinner
-                              ? 'bg-success bg-opacity-10 fw-bold text-success'
+                              ? tdWinnerCls
                               : customVal !== null
-                                ? 'fw-semibold text-dark'
-                                : 'text-secondary'
+                                ? `${tdBaseCls} font-semibold text-fg-primary`
+                                : `${tdBaseCls} text-fg-secondary`
                           }`}
                         >
                           {customVal !== null ? (
@@ -5086,7 +5044,7 @@ export default function CompareWorkspace({
                             t('criterionNoData')
                           )}
                           {isCustomWinner && (
-                            <Badge variant="success" className="ms-1">
+                            <Badge variant="success" className="ml-[4px]">
                               {t('bestBadge')}
                             </Badge>
                           )}
@@ -5094,22 +5052,20 @@ export default function CompareWorkspace({
                       );
                     })}
                     {products.length < MAX_COMPARE_ITEMS && (
-                      <td className="bg-light text-muted small">-</td>
+                      <td className={tdEmptyCls}>-</td>
                     )}
                   </tr>
                 )}
                 {!isNonRetailCategory && (
                   <tr data-testid="compare-radar-row">
-                    <td className="text-muted small fw-semibold bg-light text-start">
-                      {t('radarRowMatrixTitle')}
-                    </td>
+                    <td className={tdLabelCls}>{t('radarRowMatrixTitle')}</td>
                     {products.map((p) => {
                       const sig = getRadarSignal(radarIndex, p.slug);
                       if (sig.verdict === 'none') {
                         return (
                           <td
                             key={`radar-${p.id}`}
-                            className="small text-secondary"
+                            className={`${tdBaseCls} text-fg-secondary`}
                           >
                             {t('radarStableMedian')}
                           </td>
@@ -5118,11 +5074,11 @@ export default function CompareWorkspace({
                       return (
                         <td
                           key={`radar-${p.id}`}
-                          className={`small fw-semibold ${
+                          className={
                             sig.verdict === 'genuine_deal'
-                              ? 'bg-success bg-opacity-10 text-success'
-                              : 'bg-danger bg-opacity-10 text-danger'
-                          }`}
+                              ? tdWinnerCls
+                              : tdDangerCls
+                          }
                         >
                           {sig.verdict === 'genuine_deal'
                             ? t(
@@ -5147,7 +5103,7 @@ export default function CompareWorkspace({
                       );
                     })}
                     {products.length < MAX_COMPARE_ITEMS && (
-                      <td className="bg-light text-muted small">-</td>
+                      <td className={tdEmptyCls}>-</td>
                     )}
                   </tr>
                 )}
@@ -5163,9 +5119,15 @@ export default function CompareWorkspace({
 
                   return (
                     <React.Fragment key={group.id}>
-                      <tr className="table-secondary fw-bold text-start">
-                        <td colSpan={totalCols} className="px-3 py-2">
-                          <group.icon aria-hidden="true" className="me-2" />
+                      <tr className="bg-elevated text-left! font-bold">
+                        <td
+                          colSpan={totalCols}
+                          className="border-[1px] border-solid border-border-subtle bg-elevated px-[16px] py-[10px] text-left! text-[14px] font-bold text-fg-primary"
+                        >
+                          <group.icon
+                            aria-hidden="true"
+                            className="mr-[8px] inline-block align-[-2px]"
+                          />
                           {groupTitle}
                         </td>
                       </tr>
@@ -5196,7 +5158,7 @@ export default function CompareWorkspace({
 
                         return (
                           <tr key={row.id}>
-                            <td className="text-muted small fw-medium bg-light text-start">
+                            <td className={`${tdLabelCls} font-medium`}>
                               {row.label}
                             </td>
                             {products.map((p) => {
@@ -5209,11 +5171,11 @@ export default function CompareWorkspace({
                               return (
                                 <td
                                   key={`${row.id}-${p.id}`}
-                                  className={`small ${
+                                  className={
                                     isWinner
-                                      ? 'bg-success bg-opacity-10 fw-bold text-success'
-                                      : 'text-dark'
-                                  }`}
+                                      ? tdWinnerCls
+                                      : `${tdBaseCls} text-fg-primary`
+                                  }
                                 >
                                   {/* Screen-only cells: stars for both the
                                   buyer and the expert rating; exports keep
@@ -5260,7 +5222,10 @@ export default function CompareWorkspace({
                                     />
                                   )}
                                   {isWinner && (
-                                    <Badge variant="success" className="ms-1">
+                                    <Badge
+                                      variant="success"
+                                      className="ml-[4px]"
+                                    >
                                       {t('bestBadge')}
                                     </Badge>
                                   )}
@@ -5268,7 +5233,7 @@ export default function CompareWorkspace({
                               );
                             })}
                             {products.length < MAX_COMPARE_ITEMS && (
-                              <td className="bg-light text-muted small">-</td>
+                              <td className={tdEmptyCls}>-</td>
                             )}
                           </tr>
                         );
@@ -5291,7 +5256,7 @@ export default function CompareWorkspace({
     return (
       <div>
         {matrixBlock}
-        <div className="mt-4">{controlsBlock}</div>
+        <div className="mt-[24px]">{controlsBlock}</div>
         {popularBlock}
       </div>
     );

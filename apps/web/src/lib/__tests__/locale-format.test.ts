@@ -13,6 +13,7 @@ import {
   collapseWhitespace,
   formatDate,
   formatDecimal,
+  formatDecimalMachine,
   formatNumber,
   formatPercent,
   formatPlainNumber,
@@ -67,10 +68,17 @@ const decimals: Array<[number, number]> = [
   [1234.5, 1],
   [0.05, 1],
 ];
-for (const loc of ['vi', 'en'] as const) {
-  for (const [v, d] of decimals) {
-    assert.equal(formatDecimal(v, loc, d), v.toFixed(d));
-  }
+for (const [v, d] of decimals) {
+  assert.equal(formatDecimal(v, 'en', d), v.toFixed(d));
+  // vi has the decimal comma too (DOS/Rate#2413).
+  assert.equal(formatDecimal(v, 'vi', d), v.toFixed(d).replace('.', ','));
+  // The machine form keeps the dot on vi/en, the comma on cs.
+  assert.equal(formatDecimalMachine(v, 'vi', d), v.toFixed(d));
+  assert.equal(formatDecimalMachine(v, 'en', d), v.toFixed(d));
+  assert.equal(
+    formatDecimalMachine(v, 'cs', d),
+    v.toFixed(d).replace('.', ',')
+  );
 }
 for (const [v, d] of decimals) {
   assert.equal(formatDecimal(v, 'cs', d), v.toFixed(d).replace('.', ','));
@@ -209,7 +217,7 @@ assert.equal(
   'explainFake:' +
     JSON.stringify({
       original: `${(23_990_000).toLocaleString('vi-VN')} ₫`,
-      claimed: 18.2,
+      claimed: '18,2',
       max: '22.000.000 ₫',
       median: '20.000.000 ₫',
     })
@@ -303,7 +311,7 @@ assert.deepEqual(
 );
 assert.deepEqual(weightExplanationCopy(breakdown, 'vi'), {
   key: 'weightExplanationFiller',
-  values: { weight: '1.25' },
+  values: { weight: '1,25' },
 });
 assert.deepEqual(weightExplanationCopy(breakdown, 'cs'), {
   key: 'weightExplanationFiller',
@@ -324,8 +332,8 @@ assert.deepEqual(
 assert.deepEqual(versusVerdictCopy(versusInput, 'vi').values, {
   winner: 'A',
   // One decimal, like every rating on the site (DOS/Rate#1470).
-  score: '★ 4.9',
-  expertSuffix: ' (Chuyên gia ★ 4.6)',
+  score: '★ 4,9',
+  expertSuffix: ' (Chuyên gia ★ 4,6)',
 });
 assert.deepEqual(versusVerdictCopy(versusInput, 'en').values, {
   winner: 'A',
@@ -373,7 +381,7 @@ assert.deepEqual(
   ),
   {
     key: 'versusPersonaTie',
-    values: { weights: 'Custom weights', score: '★ 4.1' },
+    values: { weights: 'Custom weights', score: '★ 4,1' },
   }
 );
 assert.equal(

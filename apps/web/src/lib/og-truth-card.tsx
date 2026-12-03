@@ -25,8 +25,8 @@ import { isValidComboSlugToken } from './combo-cart-links';
 import {
   formatNumber,
   formatPercent,
+  formatPlainDecimal,
   formatPlainPercent,
-  localizeDecimalPoints,
   resolveListingUnitSuffix,
   sanitizeCurrencyPriceValue,
 } from './locale-format';
@@ -667,10 +667,13 @@ function formatComboSnapshotStamp(iso: string): string {
   return `${vnHm} VN (${utcHm} UTC) ${vnDate}`;
 }
 
-function formatOgScore5(score: number, locale: OgTruthCardLocale): string {
+export function formatOgScore5(
+  score: number,
+  locale: OgTruthCardLocale
+): string {
   const shown = displayedScore5(score);
   if (shown <= 0) return '';
-  return localizeDecimalPoints(formatScoreFixed(shown, 1), locale);
+  return formatPlainDecimal(formatScoreFixed(shown, 1), locale);
 }
 
 interface OgCopyDict {
@@ -2273,7 +2276,7 @@ function renderComboPlanBox(params: {
     plan &&
     typeof plan.avgTrustScore === 'number' &&
     Number.isFinite(plan.avgTrustScore)
-      ? localizeDecimalPoints(
+      ? formatPlainDecimal(
           Number.isInteger(plan.avgTrustScore)
             ? String(plan.avgTrustScore)
             : plan.avgTrustScore.toFixed(1),

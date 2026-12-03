@@ -759,11 +759,11 @@ async function main() {
       `devProductCard(${locale})`
     );
     assert.ok(
-      devHtml.includes(locale === 'cs' ? '4,4 / 5' : '4.4 / 5'),
+      devHtml.includes(locale === 'en' ? '4.4 / 5' : '4,4 / 5'),
       `devProductCard(${locale}) must show 5-star user score`
     );
     assert.ok(
-      devHtml.includes(locale === 'cs' ? '4,3 / 5' : '4.3 / 5'),
+      devHtml.includes(locale === 'en' ? '4.3 / 5' : '4,3 / 5'),
       `devProductCard(${locale}) must show halved 5-star expert score (8.6 -> 4.3 / 5)`
     );
     assert.ok(
@@ -780,7 +780,7 @@ async function main() {
       `contractorOrgCard(${locale})`
     );
     assert.ok(
-      contractorHtml.includes(locale === 'cs' ? '3,1 / 5' : '3.1 / 5'),
+      contractorHtml.includes(locale === 'en' ? '3.1 / 5' : '3,1 / 5'),
       `contractorOrgCard(${locale}) must halve expertScore10 6.2 -> 3.1 / 5`
     );
 

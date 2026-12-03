@@ -250,7 +250,7 @@ async function main() {
     }
   }
 
-  // 2. Verify bootstrap.scss omits images and full helpers, keeping only helpers/text-truncation.
+  // 2. Verify bootstrap.scss omits images, full helpers, and helpers/text-truncation.
   const bootstrapScss = readFileSync(
     join(webSrcDir, 'app/style/scss/bootstrap.scss'),
     'utf8'
@@ -265,9 +265,10 @@ async function main() {
     false,
     'bootstrap.scss must omit full bootstrap/scss/helpers bundle'
   );
-  assert.ok(
+  assert.equal(
     bootstrapScss.includes("@import 'bootstrap/scss/helpers/text-truncation';"),
-    'bootstrap.scss must keep bootstrap/scss/helpers/text-truncation for CompareWorkspace'
+    false,
+    'bootstrap.scss must omit bootstrap/scss/helpers/text-truncation'
   );
   for (const unusedHelper of [
     'clearfix',
