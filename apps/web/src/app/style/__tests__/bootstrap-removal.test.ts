@@ -7,6 +7,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = join(here, '../../../..');
 const webSrcDir = join(webRoot, 'src');
 const scssDir = join(here, '../scss');
+const bootstrapScssPath = join(scssDir, 'bootstrap.scss');
 const packageJsonPath = join(webRoot, 'package.json');
 const nextConfigPath = join(webRoot, 'next.config.mjs');
 
@@ -45,12 +46,14 @@ function main() {
 
   const packageJsonRaw = readFileSync(packageJsonPath, 'utf8');
   const nextConfigRaw = readFileSync(nextConfigPath, 'utf8');
+  const bootstrapScssRaw = readFileSync(bootstrapScssPath, 'utf8');
   const selfSrc = readFileSync(fileURLToPath(import.meta.url), 'utf8');
 
   // 0. Zero em-dashes or en-dashes across touched files.
   for (const [label, src] of [
     ['apps/web/package.json', packageJsonRaw],
     ['apps/web/next.config.mjs', nextConfigRaw],
+    ['bootstrap.scss', bootstrapScssRaw],
     ['bootstrap-removal.test.ts', selfSrc],
   ] as const) {
     assert.equal(
@@ -59,6 +62,14 @@ function main() {
       `${label} must contain zero em-dashes or en-dashes`
     );
   }
+
+  // 0b. Keep bootstrap.scss raw size under the tightened post-pruning cap
+  //     (DOS/Rate#2523: 8,026 B -> 7,805 B after pruning 8 unreferenced :root --bs-* defs).
+  const bootstrapRawBytes = Buffer.byteLength(bootstrapScssRaw, 'utf8');
+  assert.ok(
+    bootstrapRawBytes <= 7900,
+    `bootstrap.scss raw size (${bootstrapRawBytes} B) must stay <= 7,900 B (before 8,026 B -> after 7,805 B)`
+  );
 
   // 1. apps/web/package.json has zero bootstrap dependency in dependencies or devDependencies.
   const pkg = JSON.parse(packageJsonRaw) as {
@@ -156,10 +167,24 @@ function main() {
     referencedBsVars.size > 0,
     'expected at least one var(--bs-*) reference in apps/web/src'
   );
+  // Active --bs-* definitions upper bound (DOS/Rate#2523: 26 -> 16).
+  // The 10 pruned vars (--bs-white, --bs-primary, --bs-secondary, --bs-dark,
+  // --bs-primary-bg-subtle, --bs-link-color, --bs-link-hover-color,
+  // --bs-border-color, --bs-nav-color, --bs-muted) were migrated to native
+  // --rate-* tokens or explicit values in _custom.scss and style.scss.
+  assert.ok(
+    definedBsVars.size <= 16,
+    `active --bs-* definitions (${definedBsVars.size}) must stay <= 16 (26 -> 16 after DOS/Rate#2523)`
+  );
   for (const [varName, files] of referencedBsVars.entries()) {
     assert.ok(
       definedBsVars.has(varName),
       `${varName} referenced in ${files.join(', ')} must be defined in apps/web/src/app/style/scss/*.scss`
+    );
+    assert.deepEqual(
+      files,
+      ['src/app/style/scss/bootstrap.scss'],
+      `${varName} must only be referenced inside bootstrap.scss reboot (found in ${files.join(', ')})`
     );
   }
 
