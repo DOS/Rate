@@ -47,6 +47,10 @@ const LG_F50BG = 'https://www.lg.com/vn/tu-lanh/tu-lanh-french-door/f50bg/';
 const LG_F40BG = 'https://www.lg.com/vn/tu-lanh/tu-lanh-french-door/f40bg/';
 const TOSHIBA_RS696 =
   'https://www.toshiba-lifestyle.com/vn/refrigerator/side-by-side/toshiba-smart-refrigerator-555l-gr-rs696wi-pmv-60-ag';
+const SS_S70D_27 =
+  'https://www.samsung.com/vn/monitors/high-resolution/viewfinity-s7-27-inch-uhd-hdr10-easysetupstand-ls27d700eaexxv/';
+const SS_RT31CB56248ASV =
+  'https://www.samsung.com/vn/refrigerators/top-mount-freezer/rt5300c-top-mount-freezer-bespoke-305l-rt31cb56248asv/';
 const PHILIPS_AC0650 = 'https://www.philips.com.vn/c-p/AC0650_10/600i-series-air-purifier';
 const PHILIPS_AC2220 =
   'https://www.philips.com.vn/c-p/AC2220_10/cobra-pureprotect-quiet-2200-series';
@@ -56,7 +60,13 @@ type Specs = FlagshipDeviceSeed['specifications'];
 type KeySpecs = FlagshipDeviceSeed['key_specs'];
 type Sources = Readonly<Record<string, string>>;
 export type ApplianceCategory =
-  'tvs' | 'refrigerators' | 'air-purifiers' | 'washing-machines' | 'air-conditioners' | 'cameras';
+  | 'tvs'
+  | 'refrigerators'
+  | 'air-purifiers'
+  | 'washing-machines'
+  | 'air-conditioners'
+  | 'monitors'
+  | 'cameras';
 
 export interface SeedInput {
   readonly categorySlug: ApplianceCategory;
@@ -358,6 +368,50 @@ function lgFridge(input: LgFridgeInput): FlagshipDeviceSeed {
   });
 }
 
+/** Samsung Bespoke 305 L top-freezer (DOS/Rate#2383), the "Thong so ky thuat" table of the Vietnam page. */
+function samsungRt31cb56248asv(): FlagshipDeviceSeed {
+  return seed({
+    categorySlug: 'refrigerators',
+    brand: 'Samsung',
+    model: 'RT31CB56248ASV',
+    itemSlug: 'rt31cb56248asv',
+    screenSizeInch: null,
+    url: SS_RT31CB56248ASV,
+    description:
+      'Tủ lạnh Samsung Bespoke AI ngăn đông trên RT31CB56248ASV, dung tích sử dụng 305 lít (ngăn đông 68 lít, ngăn mát 237 lít), máy nén Digital Inverter, công nghệ No Frost và làm lạnh đa chiều Multi Flow, ngăn đông mềm Optimal Fresh+, kết nối Wi-Fi, môi chất lạnh R-600a, màu Trắng Thạch Anh/Xanh Navy.',
+    colors: ['Trắng Thạch Anh/Xanh Navy'],
+    specifications: {
+      category_slug: 'refrigerators',
+      availability: AVAILABLE,
+      design: {
+        dimensions: '600 x 1715 x 647 mm (width x height x depth)',
+        materials: 'Tempered glass shelves',
+        build:
+          'Recess handle, internal control panel, 3 tempered glass shelves, 4 door bins, 1 vegetable drawer, egg tray, LED light, deodorizing filter, twist ice maker. Packed 638 x 1810 x 683 mm, 62.5 kg packed',
+        colors: ['Trắng Thạch Anh/Xanh Navy'],
+      },
+      connectivity: { wlan: 'Wi-Fi' },
+      regulatory: {},
+      custom_fields: {
+        inverter: true,
+        capacity_liters: 305,
+        freezer_liters: 68,
+        fresh_food_liters: 237,
+        fridge_style: 'top_freezer',
+        refrigerant: 'R600a',
+        energy_label: '5 sao',
+        weight_kg: 57,
+      },
+    },
+    keySpecs: {},
+    aliases: [
+      'Tủ lạnh Samsung Inverter 305 lít RT31CB56248ASV',
+      'Tủ lạnh Samsung Bespoke AI Inverter 305 lít RT31CB56248ASV',
+      'Tủ lạnh Samsung Inverter Bespoke 305 lít RT31CB56248ASV',
+    ],
+  });
+}
+
 function toshibaGrRs696(): FlagshipDeviceSeed {
   return seed({
     categorySlug: 'refrigerators',
@@ -591,6 +645,57 @@ export const SOURCED_SEEDS_WAVE3_TVS: FlagshipDeviceSeed[] = [
   }),
 ];
 
+// ---------------------------------------------------------------------------------------
+// Monitors (Samsung Vietnam product page)
+// ---------------------------------------------------------------------------------------
+
+/** Samsung ViewFinity S7 S70D 27" (DOS/Rate#2383), the "Thong so ky thuat" table of the Vietnam page. */
+function samsungLs27d700eaexxv(): FlagshipDeviceSeed {
+  return seed({
+    categorySlug: 'monitors',
+    brand: 'Samsung',
+    model: 'LS27D700EAEXXV',
+    itemSlug: 'ls27d700eaexxv',
+    screenSizeInch: 27,
+    url: SS_S70D_27,
+    description:
+      'Màn hình Samsung ViewFinity S7 S70D 27 inch phẳng, tấm nền IPS, độ phân giải 4K UHD (3840 x 2160), tần số quét tối đa 60 Hz, thời gian phản hồi 5 ms, độ sáng 350 cd/m2, HDR10, 1,07 tỷ màu, phủ 99% sRGB, chân đế Easy Setup, 1 cổng HDMI 2.0 và 1 cổng DisplayPort 1.2.',
+    colors: [],
+    specifications: {
+      category_slug: 'monitors',
+      availability: AVAILABLE,
+      display: {
+        size_inch: 27,
+        type: 'IPS, flat, active display 596.736 x 335.664 mm',
+        resolution: '3840 x 2160 (4K UHD)',
+        refresh_rate_hz: 60,
+        features:
+          'HDR10, brightness 350 cd/m2 (280 cd/m2 minimum), max 1.07 billion colors, 99% sRGB (typ), contrast 1000:1 (typ), viewing angle 178/178 degrees, response time 5 ms, Eye Saver Mode, Flicker Free, Picture-in-Picture, Picture-by-Picture, Adaptive Picture, factory calibration',
+      },
+      connectivity: {
+        other: 'HDMI 2.0 x1 (HDCP 2.2), DisplayPort 1.2 x1 (HDCP 2.2), headphone jack',
+      },
+      multimedia: {},
+      design: { build: 'Flat panel, Easy Setup stand' },
+      regulatory: {},
+      custom_fields: {
+        size_inch: 27,
+        panel_type: 'IPS',
+        resolution: '4K',
+        refresh_rate_hz: 60,
+        response_time_ms: 5,
+      },
+    },
+    keySpecs: { screen: '27"' },
+    aliases: [
+      'Màn hình Samsung 27 inch LS27D700EAEXXV',
+      'Màn hình Samsung LS27D700EAEXXV 27 inch 4K IPS',
+    ],
+  });
+}
+
+export const SOURCED_SEEDS_WAVE3_MONITORS: FlagshipDeviceSeed[] = [samsungLs27d700eaexxv()];
+
 export const SOURCED_SEEDS_WAVE3_REFRIGERATORS: FlagshipDeviceSeed[] = [
   lgFridge({
     model: 'F50BG',
@@ -615,6 +720,7 @@ export const SOURCED_SEEDS_WAVE3_REFRIGERATORS: FlagshipDeviceSeed[] = [
     kwhPerYear: 506,
   }),
   toshibaGrRs696(),
+  samsungRt31cb56248asv(),
 ];
 
 export const SOURCED_SEEDS_WAVE3_AIR_PURIFIERS: FlagshipDeviceSeed[] = [
@@ -627,4 +733,5 @@ export const SOURCED_SEEDS_WAVE3_APPLIANCES: FlagshipDeviceSeed[] = [
   ...SOURCED_SEEDS_WAVE3_TVS,
   ...SOURCED_SEEDS_WAVE3_REFRIGERATORS,
   ...SOURCED_SEEDS_WAVE3_AIR_PURIFIERS,
+  ...SOURCED_SEEDS_WAVE3_MONITORS,
 ];
