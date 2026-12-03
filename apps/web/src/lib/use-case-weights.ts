@@ -1208,7 +1208,11 @@ export function toLegacyCriteriaWeights(
       (norm.response_attitude ?? 0) +
       (norm.maintenance ?? 0) +
       (norm.convenience ?? 0) +
-      (norm.digital_experience ?? 0),
+      (norm.digital_experience ?? 0) +
+      (norm.uptime_reliability ?? 0) +
+      (norm.support_quality ?? 0) +
+      (norm.network_speed ?? 0) +
+      (norm.customer_service ?? 0),
     camera:
       (norm.camera ?? 0) +
       (norm.food_quality ?? 0) +
@@ -1222,7 +1226,9 @@ export function toLegacyCriteriaWeights(
       (norm.transparency ?? 0) +
       (norm.safety_compliance ?? 0) +
       (norm.financial_transparency ?? 0) +
-      (norm.fees_transparency ?? 0),
+      (norm.fees_transparency ?? 0) +
+      (norm.security_features ?? 0) +
+      (norm.pricing_transparency ?? 0),
     battery:
       (norm.battery ?? 0) +
       (norm.energy_efficiency ?? 0) +
@@ -1230,8 +1236,10 @@ export function toLegacyCriteriaWeights(
       (norm.durability ?? 0) +
       (norm.after_sales ?? 0) +
       (norm.warranty ?? 0) +
-      (norm.product_ecosystem ?? 0),
-    value: (norm.value ?? 0) + (norm.price ?? 0),
+      (norm.product_ecosystem ?? 0) +
+      (norm.coverage_infrastructure ?? 0) +
+      (norm.equipment_ecosystem ?? 0),
+    value: (norm.value ?? 0) + (norm.price ?? 0) + (norm.pricing_value ?? 0),
   };
 }
 

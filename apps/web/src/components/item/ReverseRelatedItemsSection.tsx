@@ -52,7 +52,8 @@ export interface ReverseRelatedItemsSectionProps {
   readonly entityName: string;
   readonly locale?: string;
   readonly excludeListRelationTypes?: readonly RelationTypeCode[];
-  readonly mode?: 'default' | 'chain' | 'bank';
+  readonly mode?:
+    'default' | 'chain' | 'bank' | 'hosting_provider' | 'telecom_provider';
 }
 
 export interface ReverseCategoryTab {
@@ -63,7 +64,8 @@ export interface ReverseCategoryTab {
 
 export type ReverseFormattedPriceInfo =
   | { readonly kind: 'interest_rate'; readonly formatted: string }
-  | { readonly kind: 'annual_fee'; readonly formatted: string };
+  | { readonly kind: 'annual_fee'; readonly formatted: string }
+  | { readonly kind: 'monthly_price'; readonly formatted: string };
 
 /**
  * Extracts distinct non-empty source item categories within a reverse relation
@@ -230,14 +232,59 @@ export function formatReverseItemPriceLabel(
     };
   }
 
+  if (cat === 'vps-hosting' || cat === 'internet-telecom') {
+    const min =
+      typeof item.min_price === 'number' &&
+      Number.isFinite(item.min_price) &&
+      item.min_price > 0
+        ? sanitizeCurrencyPriceValue(item.min_price, 'VND')
+        : 0;
+    const max =
+      typeof item.max_price === 'number' &&
+      Number.isFinite(item.max_price) &&
+      item.max_price > 0
+        ? sanitizeCurrencyPriceValue(item.max_price, 'VND')
+        : 0;
+    if (min > 0 && max > min) {
+      const minStr = formatListingPrice(min, 'VND', locale, {
+        categorySlug: cat,
+        includeUnitSuffix: false,
+      });
+      const maxStr = formatListingPrice(max, 'VND', locale, {
+        categorySlug: cat,
+      });
+      return {
+        kind: 'monthly_price',
+        formatted: `${minStr} - ${maxStr}`,
+      };
+    }
+    const single = min > 0 ? min : max;
+    if (single <= 0) return null;
+    return {
+      kind: 'monthly_price',
+      formatted: formatListingPrice(single, 'VND', locale, {
+        categorySlug: cat,
+      }),
+    };
+  }
+
   return null;
 }
 
-function sourceHref(rel: ReverseItemRelation): string {
+function sourceHref(
+  rel: ReverseItemRelation,
+  mode: ReverseRelatedItemsSectionProps['mode']
+): string {
+  const fallbackCat =
+    mode === 'hosting_provider'
+      ? 'vps-hosting'
+      : mode === 'telecom_provider'
+        ? 'internet-telecom'
+        : 'real-estate-projects';
   const cat =
     rel.item.category_slug && isCanonicalCategorySlug(rel.item.category_slug)
       ? rel.item.category_slug
-      : 'real-estate-projects';
+      : fallbackCat;
   return `/${cat}/${encodeURIComponent(rel.item.slug)}`;
 }
 
@@ -357,6 +404,42 @@ export default function ReverseRelatedItemsSection({
       : locale === 'cs'
         ? 'Úroková sazba: {rate}'
         : 'Interest rate: {rate}'
+  );
+  const monthlyPriceTpl = readBankDetailString(
+    allMessages,
+    'relatedMonthlyPriceLabel',
+    locale === 'vi'
+      ? 'Giá cước: {price}'
+      : locale === 'cs'
+        ? 'Cena: {price}'
+        : 'Price: {price}'
+  );
+  const hostingHeadingTpl = readBankDetailString(
+    allMessages,
+    'relatedTrackRecordHostingHeading',
+    locale === 'vi'
+      ? 'Tổng quan dịch vụ hosting & cloud của {name}'
+      : locale === 'cs'
+        ? 'Přehled hostingových a cloudových tarifů {name}'
+        : 'Hosting & cloud plans for {name}'
+  );
+  const telecomHeadingTpl = readBankDetailString(
+    allMessages,
+    'relatedTrackRecordTelecomHeading',
+    locale === 'vi'
+      ? 'Tổng quan gói cước viễn thông của {name}'
+      : locale === 'cs'
+        ? 'Přehled telekomunikačních tarifů {name}'
+        : 'Telecom & internet plans for {name}'
+  );
+  const servicePlanCountLabel = readBankDetailString(
+    allMessages,
+    'relatedKpiServicePlanCountLabel',
+    locale === 'vi'
+      ? 'Gói dịch vụ cung cấp'
+      : locale === 'cs'
+        ? 'Poskytované služby'
+        : 'Services provided'
   );
 
   const validReverse = Array.isArray(reverse) ? reverse : [];
@@ -493,14 +576,20 @@ export default function ReverseRelatedItemsSection({
       ? t('relatedTrackRecordChainHeading', { name: entityName })
       : mode === 'bank'
         ? interpolateSingleParam(bankHeadingTpl, 'name', entityName)
-        : t('relatedTrackRecordHeading', { name: entityName });
+        : mode === 'hosting_provider'
+          ? interpolateSingleParam(hostingHeadingTpl, 'name', entityName)
+          : mode === 'telecom_provider'
+            ? interpolateSingleParam(telecomHeadingTpl, 'name', entityName)
+            : t('relatedTrackRecordHeading', { name: entityName });
 
   const countLabelText =
     mode === 'chain'
       ? t('relatedKpiBranchCountLabel')
       : mode === 'bank'
         ? bankProductCountLabel
-        : t('relatedKpiCountLabel');
+        : mode === 'hosting_provider' || mode === 'telecom_provider'
+          ? servicePlanCountLabel
+          : t('relatedKpiCountLabel');
 
   const selectCategory = (
     relationType: RelationTypeCode,
@@ -705,7 +794,7 @@ export default function ReverseRelatedItemsSection({
                     return (
                       <div key={rel.id}>
                         <IntentLink
-                          href={sourceHref(rel)}
+                          href={sourceHref(rel, mode)}
                           data-slot="link"
                           data-testid={`reverse-related-item-${rel.item.slug}`}
                           className="flex h-full flex-col justify-between rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px] text-fg-primary! no-underline! transition-colors hover:border-border-strong hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
@@ -746,11 +835,17 @@ export default function ReverseRelatedItemsSection({
                                       'rate',
                                       priceInfo.formatted
                                     )
-                                  : interpolateSingleParam(
-                                      annualFeeTpl,
-                                      'fee',
-                                      priceInfo.formatted
-                                    )}
+                                  : priceInfo.kind === 'monthly_price'
+                                    ? interpolateSingleParam(
+                                        monthlyPriceTpl,
+                                        'price',
+                                        priceInfo.formatted
+                                      )
+                                    : interpolateSingleParam(
+                                        annualFeeTpl,
+                                        'fee',
+                                        priceInfo.formatted
+                                      )}
                               </div>
                             )}
                             <div className="mt-[4px] flex flex-wrap items-center gap-[8px]">

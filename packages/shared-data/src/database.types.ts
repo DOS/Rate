@@ -2009,6 +2009,19 @@ export type Database = {
         Returns: string[];
       };
       get_chain_sector_facets: { Args: never; Returns: Json };
+      get_hosting_provider_item_ids_by_type: {
+        Args: { p_provider_type: string };
+        Returns: {
+          item_id: string;
+        }[];
+      };
+      get_hosting_provider_type_facets: {
+        Args: never;
+        Returns: {
+          item_count: number;
+          provider_type: string;
+        }[];
+      };
       get_item_relations: { Args: { p_item_id: string }; Returns: Json };
       get_place_item_ids_by_location: {
         Args: {
@@ -2021,6 +2034,19 @@ export type Database = {
       get_place_location_facets: {
         Args: { p_category_slug: string; p_province_code?: string };
         Returns: Json;
+      };
+      get_telecom_provider_item_ids_by_type: {
+        Args: { p_provider_type: string };
+        Returns: {
+          item_id: string;
+        }[];
+      };
+      get_telecom_provider_type_facets: {
+        Args: never;
+        Returns: {
+          item_count: number;
+          provider_type: string;
+        }[];
       };
       heartbeat_crawl_job: {
         Args: { p_claim_token: string; p_extend?: string; p_id: string };
@@ -2134,6 +2160,17 @@ export type Database = {
           review_id: string;
           value_breakdown: Json;
           value_score: number;
+        }[];
+      };
+      published_provider_types_by_category: {
+        Args: {
+          p_allowlist: string[];
+          p_category_slug: string;
+          p_field_key: string;
+        };
+        Returns: {
+          item_id: string;
+          provider_type: string;
         }[];
       };
       purge_completed_crawl_jobs: {

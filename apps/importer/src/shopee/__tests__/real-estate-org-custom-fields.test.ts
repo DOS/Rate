@@ -259,6 +259,30 @@ describe('extractRealEstateAndOrgCustomFields (DOS/Rate#2275)', () => {
           operating_standard: 'domestic_standard',
         },
       ],
+      [
+        'hosting-providers',
+        'VinaHost - vn_hosting_vps thành lập 2008 Trụ sở chính: TP. Hồ Chí Minh SLA 99.9% Tier 3 IPv6 Support 24/7',
+        {
+          founded_year: 2008,
+          headquarters_city: 'TP. Hồ Chí Minh',
+          hosting_provider_type: 'vn_hosting_vps',
+          sla_uptime_pct: 99.9,
+          tier3_datacenter: true,
+          ipv6_support: true,
+          support_24_7: true,
+        },
+      ],
+      [
+        'telecom-providers',
+        'Viettel Telecom - Full-service Carrier thành lập 2004 Trụ sở: Hà Nội Hotline: 1800 8098 ASN: AS7552',
+        {
+          founded_year: 2004,
+          headquarters_city: 'Hà Nội',
+          telecom_provider_type: 'full_service_carrier',
+          hotline: '1800 8098',
+          asn_number: 'AS7552',
+        },
+      ],
     ];
 
     for (const [slug, title, expected] of cases) {
@@ -466,6 +490,8 @@ describe('extractRealEstateAndOrgCustomFields (DOS/Rate#2275)', () => {
     const slugs = [
       'real-estate-projects',
       'banks',
+      'hosting-providers',
+      'telecom-providers',
       'chains',
       'real-estate-developers',
       'real-estate-contractors',

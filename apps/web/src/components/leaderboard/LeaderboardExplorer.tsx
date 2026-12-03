@@ -1124,6 +1124,16 @@ function buildCategoryTabs(t: TranslateFn): ReadonlyArray<{
       icon: BsBank,
       label: t('tabBankBranches'),
     },
+    {
+      slug: 'hosting-providers',
+      icon: BsServer,
+      label: t('tabHostingProviders'),
+    },
+    {
+      slug: 'telecom-providers',
+      icon: BsWifi,
+      label: t('tabTelecomProviders'),
+    },
   ];
 }
 

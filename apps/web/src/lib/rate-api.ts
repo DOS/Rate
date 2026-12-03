@@ -5237,6 +5237,8 @@ export interface UrlInspectionResult {
   merchantProfile: MerchantSummary | null;
   suggestions: MasterProduct[];
   radarSignal?: import('./deal-radar').RadarSignal | null;
+  /** Canonical Item URL by master id, for masters that have an Item (#2384). */
+  canonicalHrefs?: Record<string, string>;
 }
 
 const PLATFORM_ITEM_ID_PREFIX: Partial<

@@ -1576,11 +1576,10 @@ body .input-group > .input-group-text {
 }
 
 // Inline text links on phones and tablets answer taps across at least 24px (WCAG 2.2 target
-// size, 2.5.8): the breadcrumb, a review's source link, a related entity's title and a
+// size, 2.5.8): a review's source link, a related entity's title and a
 // store name were 17 to 21px tall (DOS/Rate#2235). Padding grows the hit area of the link
 // without moving the surrounding lines.
 @media (max-width: 991.98px) {
-  .breadcrumb-item > a,
   .rate-rv-source a,
   .rate-pdv-peer-title a,
   .rate-tap-link {

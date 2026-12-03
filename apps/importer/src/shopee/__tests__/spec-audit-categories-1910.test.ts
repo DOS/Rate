@@ -53,6 +53,8 @@ const KNOWN_NON_DEVICE_TEMPLATES = [
   'chains',
   'banks',
   'bank-branches',
+  'hosting-providers',
+  'telecom-providers',
 ];
 
 /** A keyset-paged stand-in for the audit's master_products read. */

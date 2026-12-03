@@ -251,6 +251,7 @@ function renderHeroCategoryIcon(categorySlug: string) {
     case 'bank-branches':
       return <BsBank {...props} />;
     case 'internet-telecom':
+    case 'telecom-providers':
       return <BsWifi {...props} />;
     case 'supplements':
       return <BsCapsule {...props} />;
@@ -281,6 +282,7 @@ function renderHeroCategoryIcon(categorySlug: string) {
     case 'cameras':
       return <BsCamera {...props} />;
     case 'vps-hosting':
+    case 'hosting-providers':
       return <BsServer {...props} />;
     case 'real-estate-projects':
       return <BsBuildings {...props} />;

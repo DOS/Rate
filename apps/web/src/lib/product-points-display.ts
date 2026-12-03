@@ -171,7 +171,16 @@ export type PointCriterionMessageKey =
   | 'pointCrit_convenience'
   | 'pointCrit_digital_experience'
   | 'pointCrit_fees_transparency'
-  | 'pointCrit_product_ecosystem';
+  | 'pointCrit_product_ecosystem'
+  | 'pointCrit_uptime_reliability'
+  | 'pointCrit_support_quality'
+  | 'pointCrit_pricing_value'
+  | 'pointCrit_security_features'
+  | 'pointCrit_network_speed'
+  | 'pointCrit_coverage_infrastructure'
+  | 'pointCrit_customer_service'
+  | 'pointCrit_pricing_transparency'
+  | 'pointCrit_equipment_ecosystem';
 
 const CRITERION_MESSAGE_KEYS: Readonly<
   Record<RatingCriterionKey, PointCriterionMessageKey>
@@ -252,6 +261,15 @@ const CRITERION_MESSAGE_KEYS: Readonly<
   digital_experience: 'pointCrit_digital_experience',
   fees_transparency: 'pointCrit_fees_transparency',
   product_ecosystem: 'pointCrit_product_ecosystem',
+  uptime_reliability: 'pointCrit_uptime_reliability',
+  support_quality: 'pointCrit_support_quality',
+  pricing_value: 'pointCrit_pricing_value',
+  security_features: 'pointCrit_security_features',
+  network_speed: 'pointCrit_network_speed',
+  coverage_infrastructure: 'pointCrit_coverage_infrastructure',
+  customer_service: 'pointCrit_customer_service',
+  pricing_transparency: 'pointCrit_pricing_transparency',
+  equipment_ecosystem: 'pointCrit_equipment_ecosystem',
 };
 
 const LEGACY_CRITERION_MAP: Readonly<
@@ -310,6 +328,8 @@ const LEGACY_CRITERION_MAP: Readonly<
   chains: {},
   banks: {},
   'bank-branches': {},
+  'hosting-providers': {},
+  'telecom-providers': {},
 };
 
 const CRITERION_KEY_RE = /^[a-z_]{2,32}$/;

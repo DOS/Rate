@@ -119,6 +119,18 @@ describe('DOS/Rate#2108 multi-category review analyzer & AI batch prompt', () =>
           'Giao hàng thẻ nhanh, app ngân hàng số chuyển khoản 24/7 mượt và tổng đài CSKH hỗ trợ rõ ràng.',
         context: { entityType: 'organization', categorySlug: 'banks' },
       },
+      {
+        label: 'hosting-providers',
+        comment:
+          'Giao hàng hóa đơn nhanh, uptime datacenter Tier-3 ổn định và ticket hỗ trợ kỹ thuật phản hồi lẹ.',
+        context: { entityType: 'organization', categorySlug: 'hosting-providers' },
+      },
+      {
+        label: 'telecom-providers',
+        comment:
+          'Giao hàng thiết bị nhanh, tốc độ mạng cáp quang ổn định và tổng đài hỗ trợ bảo trì nhiệt tình.',
+        context: { entityType: 'organization', categorySlug: 'telecom-providers' },
+      },
     ];
 
     for (const tc of cases) {
@@ -312,8 +324,8 @@ describe('DOS/Rate#2108 review-ai-prompt v6-v8 exports, hints, and example align
     assert.equal(getRatingCriteriaVersion('cameras'), 7);
   });
 
-  it('provides criterion hints and valid checkReviewPoints examples across all 35 criteria categories', () => {
-    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 35);
+  it('provides criterion hints and valid checkReviewPoints examples across all 37 criteria categories', () => {
+    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 37);
 
     for (const slug of RATING_CRITERIA_ALL_CATEGORIES) {
       const criteria = getRatingCriteria(slug);
@@ -775,5 +787,64 @@ describe('DOS/Rate#2121 chains organization category parity in AiReviewAnalyzer'
     assert.equal(branchReview.breakdown.gate, 1);
     assert.equal(branchReview.breakdown.context, 1);
     assert.ok(branchReview.breakdown.weight > 0);
+  });
+
+  it('routes hosting-providers and telecom-providers organization reviews cleanly without tech hardware aspect leakage', () => {
+    assert.equal(
+      isShippingOnlyComment(
+        'Giao hàng hợp đồng nhanh, uptime Tier-3 ổn định và ticket hỗ trợ 24/7 rất lẹ.',
+        { entityType: 'organization', categorySlug: 'hosting-providers' }
+      ),
+      false
+    );
+    assert.equal(
+      isShippingOnlyComment(
+        'Giao hàng modem nhanh, tốc độ cáp quang ổn định và phủ sóng 5G rộng khắp.',
+        { entityType: 'organization', categorySlug: 'telecom-providers' }
+      ),
+      false
+    );
+    assert.equal(
+      isShippingOnlyComment('Giao hàng miễn phí, đóng gói cẩn thận.', {
+        entityType: 'organization',
+        categorySlug: 'hosting-providers',
+      }),
+      true
+    );
+    const hostingReview = assessReview6Axes(
+      {
+        id: 'hosting-provider-1',
+        rating_star: 5,
+        comment:
+          'Giao hàng hóa đơn nhanh, màn hình quản trị dễ dùng, uptime datacenter Tier-3 ổn định 99.9% và backup tự động yên tâm.',
+        author_name: 'Huy',
+      },
+      { entityType: 'organization', categorySlug: 'hosting-providers' }
+    );
+    assert.equal(hostingReview.aspects.battery, undefined);
+    assert.equal(hostingReview.aspects.display, undefined);
+    assert.equal(hostingReview.aspects.camera, undefined);
+    assert.equal(hostingReview.aspects.domain?.routesTo, 'product');
+    assert.equal(hostingReview.breakdown.gate, 1);
+    assert.equal(hostingReview.breakdown.context, 1);
+    assert.ok(hostingReview.breakdown.weight > 0);
+
+    const telecomReview = assessReview6Axes(
+      {
+        id: 'telecom-provider-1',
+        rating_star: 5,
+        comment:
+          'Giao hàng SIM nhanh, pin modem dự phòng ổn, tốc độ mạng cáp quang và độ trễ latency rất thấp.',
+        author_name: 'Linh',
+      },
+      { entityType: 'organization', categorySlug: 'telecom-providers' }
+    );
+    assert.equal(telecomReview.aspects.battery, undefined);
+    assert.equal(telecomReview.aspects.display, undefined);
+    assert.equal(telecomReview.aspects.camera, undefined);
+    assert.equal(telecomReview.aspects.domain?.routesTo, 'product');
+    assert.equal(telecomReview.breakdown.gate, 1);
+    assert.equal(telecomReview.breakdown.context, 1);
+    assert.ok(telecomReview.breakdown.weight > 0);
   });
 });

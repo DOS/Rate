@@ -454,7 +454,7 @@ for (const score of [0, 4, 11, 14, 19]) {
     {
       score,
       tone: 'good',
-      badgeClass: 'bg-success-subtle text-success',
+      badgeClass: 'bg-status-good-bg text-status-good-fg',
       statusKey: 'scamStatusClean',
     },
     `/merchants DOSafe ${score} must render clean`
@@ -469,7 +469,7 @@ for (const score of [20, 35, 49]) {
     {
       score,
       tone: 'warn',
-      badgeClass: 'bg-warning-subtle text-warning-emphasis',
+      badgeClass: 'bg-status-warn-bg text-status-warn-fg',
       statusKey: 'scamStatusCaution',
     },
     `/merchants DOSafe ${score} must render caution`
@@ -484,7 +484,7 @@ for (const score of [50, 60, 100]) {
     {
       score,
       tone: 'bad',
-      badgeClass: 'bg-danger-subtle text-danger',
+      badgeClass: 'bg-status-bad-bg text-status-bad-fg',
       statusKey: 'scamStatusAlert',
     },
     `/merchants DOSafe ${score} must render alert`
