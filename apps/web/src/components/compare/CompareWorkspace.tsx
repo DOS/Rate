@@ -3668,7 +3668,7 @@ export default function CompareWorkspace({
   const switchInputCls =
     "relative h-[24px] w-[44px] shrink-0 cursor-pointer appearance-none rounded-[9999px] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface transition-colors before:absolute before:top-[3px] before:left-[3px] before:h-[16px] before:w-[16px] before:rounded-[50%] before:bg-fg-secondary before:transition-transform before:content-[''] checked:border-brand checked:bg-brand checked:before:translate-x-[20px] checked:before:bg-brand-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring";
   const removeBtnCls =
-    'rate-remove-target inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-[var(--rate-radius-btn)] border-[0px] bg-[transparent] p-[0px] text-fg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring';
+    'inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-[var(--rate-radius-btn)] border-[0px] bg-[transparent] p-[0px] text-fg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring';
   const removeDotCls =
     'rate-remove-dot inline-flex h-[24px] w-[24px] items-center justify-center rounded-[50%] text-[14px] leading-none';
   const tdBaseCls =
@@ -3808,7 +3808,7 @@ export default function CompareWorkspace({
                           })
                     }
                     disabled={autocompleteA11y.disabled}
-                    className="min-h-[44px] bg-elevated! pl-[36px]! placeholder:text-fg-muted! sm:min-h-10"
+                    className="min-h-[44px] pl-[36px]! placeholder:text-fg-muted! sm:min-h-10"
                   />
                 </div>
                 {activeReplaceIndex !== null && (
@@ -3987,7 +3987,7 @@ export default function CompareWorkspace({
           {/* Comparison Mode Toggles & Share Button */}
           <div className="min-w-0 lg:col-span-6">
             <div className="flex flex-wrap items-center gap-[8px] lg:justify-end lg:pt-[16px]">
-              <div className="flex min-h-[24px] items-center gap-[8px]">
+              <div className="flex min-h-[44px] items-center gap-[8px] sm:min-h-[24px]">
                 <input
                   id="toggle-diff-only"
                   type="checkbox"
@@ -3997,13 +3997,13 @@ export default function CompareWorkspace({
                 />
                 <label
                   htmlFor="toggle-diff-only"
-                  className="cursor-pointer text-[13px] font-semibold text-fg-primary select-none"
+                  className="flex min-h-[44px] cursor-pointer items-center text-[13px] font-semibold text-fg-primary select-none sm:min-h-[24px]"
                 >
                   {t('showDiffOnlyToggle')}
                 </label>
               </div>
 
-              <div className="flex min-h-[24px] items-center gap-[8px]">
+              <div className="flex min-h-[44px] items-center gap-[8px] sm:min-h-[24px]">
                 <input
                   id="toggle-highlight-winners"
                   type="checkbox"
@@ -4013,7 +4013,7 @@ export default function CompareWorkspace({
                 />
                 <label
                   htmlFor="toggle-highlight-winners"
-                  className="cursor-pointer text-[13px] font-semibold text-fg-primary select-none"
+                  className="flex min-h-[44px] cursor-pointer items-center text-[13px] font-semibold text-fg-primary select-none sm:min-h-[24px]"
                 >
                   {t('highlightWinnersToggle')}
                 </label>
@@ -4659,7 +4659,7 @@ export default function CompareWorkspace({
                     <button
                       type="button"
                       onClick={() => handleRemoveProduct(p.slug)}
-                      className={removeBtnCls}
+                      className={`rate-remove-target ${removeBtnCls}`}
                       title={t('removeDeviceTitle')}
                       aria-label={t('removeDeviceAria', { name: p.name })}
                     >
@@ -4795,7 +4795,7 @@ export default function CompareWorkspace({
                           <button
                             type="button"
                             onClick={() => handleRemoveProduct(p.slug)}
-                            className={removeBtnCls}
+                            className={`rate-remove-target ${removeBtnCls}`}
                             title={t('removeDeviceTitle')}
                             aria-label={t('removeDeviceAria', { name: p.name })}
                           >

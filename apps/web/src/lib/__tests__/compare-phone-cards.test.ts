@@ -14,14 +14,14 @@ const strip = workspace.slice(
     '<ul',
     workspace.indexOf('data-testid="compare-phone-cards"')
   ),
-  workspace.indexOf('<div className="table-responsive">')
+  workspace.indexOf('<div className="overflow-x-auto">')
 );
 assert.ok(strip.length > 200, 'the phone card strip exists before the table');
 
 assert.match(
   strip,
-  /d-lg-none/,
-  'the strip shows below the lg breakpoint only'
+  /min-\[992px\]:hidden!/,
+  'the strip shows below the 992px breakpoint only'
 );
 assert.match(strip, /handleRemoveProduct\(p\.slug\)/, 'cards remove a product');
 assert.match(strip, /handleStartReplace\(idx\)/, 'cards start a replace');
@@ -33,7 +33,11 @@ assert.match(
   'add card has a cap'
 );
 assert.match(strip, /rate-remove-target/, 'remove keeps the 44px hit area');
-assert.match(strip, /minHeight: '44px'/, 'replace and add answer taps at 44px');
+assert.equal(
+  strip.match(/min-h-\[44px\]/g)?.length,
+  2,
+  'replace and add answer taps at 44px'
+);
 assert.match(strip, /<StarRating/, 'ratings are stars');
 assert.equal(
   /\/\s*10|toFixed\(1\)/.test(strip),
@@ -58,7 +62,7 @@ assert.match(
 
 // The desktop table header still carries its own controls.
 const thead = workspace.slice(
-  workspace.indexOf('<thead className="table-light">'),
+  workspace.indexOf('<thead className="bg-elevated">'),
   workspace.indexOf('</thead>')
 );
 assert.match(thead, /handleStartReplace\(idx\)/);
