@@ -1660,3 +1660,19 @@ body .input-group > .input-group-text {
     }
   }
 }
+
+// Phone text wrapping (DOS/Rate#2346): a one-line ellipsis hides the part of a
+// spec value, product name or branch name that tells items apart, and a phone
+// has no hover to show the tooltip. Below the md breakpoint these lines wrap
+// (three lines at most); from md up they keep their one-line ellipsis.
+@media (max-width: 767.98px) {
+  .rate-wrap-phone.rate-wrap-phone {
+    display: -webkit-box !important;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    white-space: normal !important;
+    overflow: hidden !important;
+    text-overflow: clip !important;
+    overflow-wrap: anywhere;
+  }
+}

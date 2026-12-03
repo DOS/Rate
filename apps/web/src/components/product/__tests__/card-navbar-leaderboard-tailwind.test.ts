@@ -478,7 +478,7 @@ async function main() {
         'class="rate-product-card-body"',
         'class="rate-product-card-title"',
         'class="rate-product-card-specs"',
-        'class="truncate"',
+        'class="truncate rate-wrap-phone"',
         'rate-product-card-sizes',
         'list-none',
         'data-slot="badge"',

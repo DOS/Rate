@@ -663,11 +663,11 @@ export function HomeDealRadarBlock({
                         <Link
                           href={gHref}
                           data-slot="link"
-                          className="truncate focus-visible:outline-offset-[-2px]!"
+                          className="truncate rate-wrap-phone focus-visible:outline-offset-[-2px]!"
                         >
                           {localizedDealProductName(g, locale)}
                         </Link>
-                        <span className="rate-radar-item-meta truncate">
+                        <span className="rate-radar-item-meta truncate rate-wrap-phone">
                           <span className="rate-radar-platform">
                             {g.platform}
                           </span>
@@ -752,11 +752,11 @@ export function HomeDealRadarBlock({
                         <Link
                           href={tHref}
                           data-slot="link"
-                          className="truncate focus-visible:outline-offset-[-2px]!"
+                          className="truncate rate-wrap-phone focus-visible:outline-offset-[-2px]!"
                         >
                           {localizedDealProductName(t, locale)}
                         </Link>
-                        <span className="rate-radar-item-meta truncate">
+                        <span className="rate-radar-item-meta truncate rate-wrap-phone">
                           <span className="rate-radar-platform">
                             {t.platform}
                           </span>
@@ -836,7 +836,7 @@ export function HomeDealRadarBlock({
                       <Link
                         href={resolveRadarProductHref(s)}
                         data-slot="link"
-                        className="truncate focus-visible:outline-offset-[-2px]!"
+                        className="truncate rate-wrap-phone focus-visible:outline-offset-[-2px]!"
                       >
                         {localizedDealProductName(s, locale)}
                       </Link>
@@ -1166,12 +1166,12 @@ export function HomeReviewCard({
           <Link
             href={rev.masterRouteHref}
             data-slot="link"
-            className="truncate focus-visible:outline-offset-[-2px]!"
+            className="truncate rate-wrap-phone focus-visible:outline-offset-[-2px]!"
           >
             <ContentText text={rev.productTitle} locale={locale} />
           </Link>
         ) : (
-          <span className="truncate">
+          <span className="truncate rate-wrap-phone">
             <ContentText text={rev.productTitle} locale={locale} />
           </span>
         )}

@@ -673,7 +673,7 @@ export default function ChainBranchesSection({
                               )}
                             </span>
                             <div className="min-w-0">
-                              <div className="truncate font-semibold text-fg-primary">
+                              <div className="truncate rate-wrap-phone font-semibold text-fg-primary">
                                 {branch.name}
                               </div>
                               {locationDisplay && (
@@ -682,7 +682,7 @@ export default function ChainBranchesSection({
                                     aria-hidden="true"
                                     className="shrink-0"
                                   />
-                                  <span className="truncate">
+                                  <span className="truncate rate-wrap-phone">
                                     {locationDisplay}
                                   </span>
                                 </div>
@@ -697,7 +697,7 @@ export default function ChainBranchesSection({
 
                         {branch.address && (
                           <p
-                            className="mb-[8px]! truncate text-[13px]! leading-[1.4]! text-fg-secondary!"
+                            className="mb-[8px]! truncate rate-wrap-phone text-[13px]! leading-[1.4]! text-fg-secondary!"
                             title={branch.address}
                           >
                             {branch.address}
