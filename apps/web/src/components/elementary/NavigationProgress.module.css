@@ -5,8 +5,8 @@
   z-index: 2000;
   height: 3px;
   width: 0;
-  background: var(--bs-danger, #dc3545);
-  box-shadow: 0 0 6px var(--bs-danger, #dc3545);
+  background: var(--rate-brand, #d83030);
+  box-shadow: 0 0 6px var(--rate-brand, #d83030);
   pointer-events: none;
   animation: grow 8s cubic-bezier(0.1, 0.8, 0.2, 1) forwards;
 }

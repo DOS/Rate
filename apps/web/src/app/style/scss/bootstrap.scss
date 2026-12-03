@@ -28,16 +28,11 @@
   --bs-white: #fff;
   --bs-primary: #0d6efd;
   --bs-secondary: #6c757d;
-  --bs-danger: #dc3545;
   --bs-dark: #212529;
   --bs-primary-bg-subtle: #cfe2ff;
   --bs-body-color: #212529;
-  --bs-body-color-rgb: 33, 37, 41;
   --bs-body-bg: #fff;
-  --bs-body-bg-rgb: 255, 255, 255;
-  --bs-emphasis-color: #000;
   --bs-secondary-color: rgba(33, 37, 41, 0.75);
-  --bs-tertiary-bg: #f8f9fa;
   --bs-heading-color: inherit;
   --bs-link-color: #0d6efd;
   --bs-link-color-rgb: 13, 110, 253;
@@ -47,9 +42,7 @@
   --bs-highlight-color: #212529;
   --bs-highlight-bg: #fff3cd;
   --bs-border-width: 1px;
-  --bs-border-style: solid;
   --bs-border-color: #dee2e6;
-  --bs-border-radius: 0.375rem;
 }
 
 @layer bootstrap-reboot {
