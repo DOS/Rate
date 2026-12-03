@@ -76,13 +76,13 @@ const OLD_SLUGS = [
 ];
 const items: Row[] = [
   item(A, 'live-phone'),
-  item(B, 'survivor', {
-    metadata: { previous_slugs: OLD_SLUGS },
-    updated_at: '2026-12-02T00:00:00Z',
-  }),
   item(C, 'older-survivor', {
     metadata: { previous_slugs: ['twice-claimed'] },
     updated_at: '2026-11-01T00:00:00Z',
+  }),
+  item(B, 'survivor', {
+    metadata: { previous_slugs: OLD_SLUGS },
+    updated_at: '2026-12-02T00:00:00Z',
   }),
   item(D, 'archived-dup', { status: 'archived' }),
   item(E, 'no-variants'),
@@ -241,7 +241,7 @@ async function main() {
   //    itself (an Item listing its own current slug).
   assert.equal(await resolveCatalogSlug('never-existed'), null);
   assert.equal(await resolveCatalogSlug('../etc'), null);
-  items[1]!.metadata = {
+  items[2]!.metadata = {
     previous_slugs: [...OLD_SLUGS, 'survivor'],
   };
   const self = await resolveCatalogSlug('survivor');
