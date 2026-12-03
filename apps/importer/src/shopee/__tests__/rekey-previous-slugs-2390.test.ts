@@ -15,6 +15,7 @@ import {
   validateRekeyPairs,
   type ItemRow,
   type MasterRow,
+  type RekeyReferences,
   type RekeyStore,
 } from '../jobs/rekey-previous-slugs.js';
 
@@ -22,10 +23,12 @@ interface Listing {
   id: string;
   cluster_id: string;
   item_id: string | null;
+  variant_source: 'auto' | 'manual';
 }
 interface Alert {
   id: string;
   master_product_id: string;
+  client_fingerprint: string;
 }
 
 /** A stand-in for the rate schema: masters, items, listings and alerts, with a write log. */
@@ -37,12 +40,36 @@ class FakeDb {
   writes: string[] = [];
   refreshed: Array<[string, string]> = [];
   failAfterWrites: number | null = null;
+  /** Rows the merge does not move, by master id (place_details etc.) or Item id (reviews). */
+  masterRefs = new Map<string, Partial<RekeyReferences>>();
+  itemRefs = new Map<string, Partial<RekeyReferences>>();
   private n = 0;
+
+  /** A further master (variant) on an existing master's Item. */
+  addSibling(of: MasterRow, modelKey: string): MasterRow {
+    const sibling: MasterRow = {
+      id: `master-${++this.n}`,
+      model_key: modelKey,
+      slug: slugStemFromKey(modelKey),
+      status: 'published',
+      item_id: of.item_id,
+      metadata: null,
+    };
+    this.masters.push(sibling);
+    return sibling;
+  }
 
   /** A published master with its own Item (key, slug and Item slug follow the key). */
   addMaster(
     modelKey: string,
-    opts: { listings?: number; alerts?: number; itemMeta?: Record<string, unknown> } = {}
+    opts: {
+      listings?: number;
+      manualListings?: number;
+      alerts?: number;
+      /** One alert per fingerprint (overrides `alerts`). */
+      fingerprints?: string[];
+      itemMeta?: Record<string, unknown>;
+    } = {}
   ): MasterRow {
     const stem = slugStemFromKey(modelKey);
     const [brand, model] = modelKey.split(':');
@@ -68,10 +95,29 @@ class FakeDb {
     };
     this.masters.push(master);
     for (let i = 0; i < (opts.listings ?? 0); i++) {
-      this.listings.push({ id: `listing-${++this.n}`, cluster_id: master.id, item_id: item.id });
+      this.listings.push({
+        id: `listing-${++this.n}`,
+        cluster_id: master.id,
+        item_id: item.id,
+        variant_source: 'auto',
+      });
     }
-    for (let i = 0; i < (opts.alerts ?? 0); i++) {
-      this.alerts.push({ id: `alert-${++this.n}`, master_product_id: master.id });
+    for (let i = 0; i < (opts.manualListings ?? 0); i++) {
+      this.listings.push({
+        id: `listing-${++this.n}`,
+        cluster_id: master.id,
+        item_id: item.id,
+        variant_source: 'manual',
+      });
+    }
+    const fingerprints =
+      opts.fingerprints ?? Array.from({ length: opts.alerts ?? 0 }, () => `fp-${++this.n}`);
+    for (const fingerprint of fingerprints) {
+      this.alerts.push({
+        id: `alert-${++this.n}`,
+        master_product_id: master.id,
+        client_fingerprint: fingerprint,
+      });
     }
     return master;
   }
@@ -101,11 +147,42 @@ class FakeDb {
       findItemById: async id => this.items.find(i => i.id === id) ?? null,
       findItemByKey: async k => this.items.find(i => i.item_key === k) ?? null,
       findItemBySlug: async s => this.items.find(i => i.slug === s) ?? null,
+      findItemsWithPreviousSlug: async slug =>
+        this.items.filter(i => {
+          const prev = i.metadata?.previous_slugs;
+          return Array.isArray(prev) && prev.includes(slug);
+        }),
       countListings: async id => this.listings.filter(l => l.cluster_id === id).length,
+      countManualListings: async id =>
+        this.listings.filter(l => l.cluster_id === id && l.variant_source === 'manual').length,
       countAlerts: async id => this.alerts.filter(a => a.master_product_id === id).length,
-      updateItem: async (id, p, expectedKey) => {
+      countAlertCollisions: async (from, to) => {
+        const taken = new Set(
+          this.alerts.filter(a => a.master_product_id === to).map(a => a.client_fingerprint)
+        );
+        return this.alerts.filter(
+          a => a.master_product_id === from && taken.has(a.client_fingerprint)
+        ).length;
+      },
+      countMastersOfItem: async (itemId, except) =>
+        this.masters.filter(m => m.item_id === itemId && m.id !== except).length,
+      countReferences: async (masterId, itemId) => ({
+        placeDetails: 0,
+        itemReviews: 0,
+        itemRelations: 0,
+        productPoints: 0,
+        reviewPoints: 0,
+        ...this.masterRefs.get(masterId),
+        ...(itemId ? this.itemRefs.get(itemId) : undefined),
+      }),
+      updateItem: async (id, p, expectedKey, guard) => {
         const row = this.items.find(i => i.id === id && i.item_key === expectedKey);
         if (!row) return 0;
+        if (guard?.previousSlugs) {
+          const live = row.metadata?.previous_slugs;
+          const liveSlugs = Array.isArray(live) ? (live as string[]) : [];
+          if (JSON.stringify(liveSlugs) !== JSON.stringify(guard.previousSlugs)) return 0;
+        }
         this.guard(`items:${id}`);
         patch(row, p);
         return 1;
@@ -120,12 +197,22 @@ class FakeDb {
       moveListings: async (from, to, toItem) => {
         const rows = this.listings.filter(l => l.cluster_id === from);
         if (rows.length > 0) this.guard(`listings:${from}`);
-        for (const l of rows) Object.assign(l, { cluster_id: to, item_id: toItem });
+        // The sync trigger puts manual listings back, but RETURNING still counts them.
+        for (const l of rows) {
+          if (l.variant_source !== 'manual') Object.assign(l, { cluster_id: to, item_id: toItem });
+        }
         return rows.length;
       },
       moveAlerts: async (from, to) => {
         const rows = this.alerts.filter(a => a.master_product_id === from);
         if (rows.length > 0) this.guard(`alerts:${from}`);
+        // UNIQUE (master_product_id, client_fingerprint): one collision fails the whole UPDATE.
+        const taken = new Set(
+          this.alerts.filter(a => a.master_product_id === to).map(a => a.client_fingerprint)
+        );
+        if (rows.some(a => taken.has(a.client_fingerprint))) {
+          throw new Error('duplicate key value violates unique constraint (price_alerts)');
+        }
         for (const a of rows) a.master_product_id = to;
         return rows.length;
       },
@@ -362,6 +449,7 @@ test('a rows change after the plan stops the run', async () => {
     id: 'late',
     cluster_id: db.master('lg:as60ghwg0abae:unknown').id,
     item_id: null,
+    variant_source: 'auto',
   });
   await assert.rejects(
     runRekey({ ...store, countListings: async () => 2 }, { pairs, apply: true, expect: plan.rows }),
@@ -392,6 +480,26 @@ test('a run that stops midway is finished by re-running it', async () => {
   await runRekey(store, { pairs, apply: true, expect: resumed.rows });
   assert.equal((await planRekey(store, pairs)).rows, 0);
   assert.deepEqual(db.item('lg:as60ghwg0').metadata?.previous_slugs, ['lg-as60ghwg0abae']);
+});
+
+test('a run that stops after the archives still refreshes the survivor when resumed', async () => {
+  const db = new FakeDb();
+  const target = db.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  db.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+  const store = db.store();
+  const pairs = [{ oldKey: 'lg:as60ghwg0abae:unknown', newKey: 'lg:as60ghwg0:unknown' }];
+  const plan = await planRekey(store, pairs);
+  db.failAfterWrites = plan.rows; // every row is written; the refresh never ran
+  await runRekey(store, { pairs, apply: true, expect: plan.rows });
+  db.refreshed.length = 0; // pretend the outage hit right before refresh_stats
+  const resumed = await planRekey(store, pairs);
+  assert.equal(resumed.rows, 0);
+  assert.deepEqual(
+    resumed.pairs[0]!.steps.map(s => s.kind),
+    ['refresh_stats']
+  );
+  await runRekey(store, { pairs, apply: true, expect: 0 });
+  assert.deepEqual(db.refreshed, [[target.id, db.item('lg:as60ghwg0').id]]);
 });
 
 test('blocked pairs abort the whole run before any write', async () => {
@@ -474,4 +582,172 @@ test('args: strict flags, --apply needs --expect, pair validation', () => {
   assert.throws(() => parseRekeyArgs(['--pairs', 'a:b:c=a:b:c']), /same/);
   assert.throws(() => parseRekeyArgs(['--pairs', 'a:b:c=a:b:d,a:b:c=a:b:e']), /repeated/);
   assert.throws(() => parseRekeyArgs(['--pairs', 'a:b:c=a:b:d,a:b:d=a:b:e']), /chained/);
+});
+
+const LG_PAIR = [{ oldKey: 'lg:as60ghwg0abae:unknown', newKey: 'lg:as60ghwg0:unknown' }];
+
+async function blockedReason(db: FakeDb, pairs = LG_PAIR): Promise<string> {
+  const plan = await planRekey(db.store(), pairs);
+  assert.equal(plan.pairs[0]!.status, 'blocked', plan.pairs[0]!.reason ?? '');
+  await assert.rejects(runRekey(db.store(), { pairs, apply: true, expect: plan.rows }), /blocked/);
+  assert.equal(db.writes.length, 0);
+  return plan.pairs[0]!.reason!;
+}
+
+test('P1-1: price alerts that would collide on (master, fingerprint) block the merge', async () => {
+  const db = new FakeDb();
+  db.addMaster('lg:as60ghwg0:unknown', { fingerprints: ['fp-a', 'fp-b'] });
+  db.addMaster('lg:as60ghwg0abae:unknown', { fingerprints: ['fp-b', 'fp-c'] });
+  assert.match(await blockedReason(db), /1 price alert\(s\) would collide/);
+  // Without a shared fingerprint the move goes through.
+  const ok = new FakeDb();
+  const target = ok.addMaster('lg:as60ghwg0:unknown', { fingerprints: ['fp-a'] });
+  ok.addMaster('lg:as60ghwg0abae:unknown', { fingerprints: ['fp-c'] });
+  const plan = await planRekey(ok.store(), LG_PAIR);
+  await runRekey(ok.store(), { pairs: LG_PAIR, apply: true, expect: plan.rows });
+  assert.equal(ok.alerts.filter(a => a.master_product_id === target.id).length, 2);
+});
+
+test('P1-2: the old Item previous_slugs move to the survivor too', async () => {
+  const db = new FakeDb();
+  db.addMaster('lg:as60ghwg0:unknown', { listings: 1, itemMeta: { previous_slugs: ['lg-keep'] } });
+  db.addMaster('lg:as60ghwg0abae:unknown', {
+    listings: 1,
+    itemMeta: { previous_slugs: ['lg-older', 'lg-oldest'] },
+  });
+  const store = db.store();
+  const plan = await planRekey(store, LG_PAIR);
+  await runRekey(store, { pairs: LG_PAIR, apply: true, expect: plan.rows });
+  assert.deepEqual(db.item('lg:as60ghwg0').metadata?.previous_slugs, [
+    'lg-keep',
+    'lg-as60ghwg0abae',
+    'lg-older',
+    'lg-oldest',
+  ]);
+});
+
+test('P1-3: an old Item with a sibling master blocks both rename and merge', async () => {
+  const merge = new FakeDb();
+  merge.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  const oldMaster = merge.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+  merge.addSibling(oldMaster, 'lg:as60ghwg0abae:white');
+  assert.match(await blockedReason(merge), /has 1 other master\(s\)/);
+
+  const rename = new FakeDb();
+  const old = rename.addMaster('samsung:55u8500h:unknown', { listings: 1 });
+  rename.addSibling(old, 'samsung:55u8500h:black');
+  const pairs = [{ oldKey: 'samsung:55u8500h:unknown', newKey: 'samsung:ua55u8500h:unknown' }];
+  assert.match(await blockedReason(rename, pairs), /has 1 other master\(s\)/);
+});
+
+test('P2-4: an unpublished survivor master or Item blocks the pair', async () => {
+  const draftMaster = new FakeDb();
+  const target = draftMaster.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  draftMaster.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+  draftMaster.masters = draftMaster.masters.map(m =>
+    m.id === target.id ? { ...m, status: 'draft' } : m
+  );
+  assert.match(await blockedReason(draftMaster), /must both be published/);
+
+  const draftItem = new FakeDb();
+  draftItem.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  draftItem.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+  draftItem.items = draftItem.items.map(i =>
+    i.item_key === 'lg:as60ghwg0' ? { ...i, status: 'draft' } : i
+  );
+  assert.match(await blockedReason(draftItem), /must both be published/);
+});
+
+test('P2-5: manual listings block the merge; a trigger that undoes the move aborts it', async () => {
+  const db = new FakeDb();
+  db.addMaster('lg:as60ghwg0:unknown');
+  db.addMaster('lg:as60ghwg0abae:unknown', { listings: 1, manualListings: 1 });
+  assert.match(await blockedReason(db), /1 listing\(s\) have variant_source 'manual'/);
+
+  // Planning saw none, but the trigger puts one back during the move: abort before archiving.
+  const late = new FakeDb();
+  late.addMaster('lg:as60ghwg0:unknown');
+  const old = late.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+  late.listings[0]!.variant_source = 'manual';
+  const store = { ...late.store(), countManualListings: async () => 0 };
+  const plan = await planRekey(store, LG_PAIR);
+  await assert.rejects(
+    runRekey(store, { pairs: LG_PAIR, apply: true, expect: plan.rows }),
+    /1 listing\(s\) stayed on the old master/
+  );
+  assert.equal(late.master('lg:as60ghwg0abae:unknown').status, 'published');
+  assert.equal(late.listings[0]!.cluster_id, old.id);
+});
+
+test('P2-7: apply without expect throws in runRekey itself', async () => {
+  const db = new FakeDb();
+  db.addMaster('samsung:55u8500h:unknown');
+  const pairs = [{ oldKey: 'samsung:55u8500h:unknown', newKey: 'samsung:ua55u8500h:unknown' }];
+  await assert.rejects(runRekey(db.store(), { pairs, apply: true }), /apply needs expect/);
+  assert.equal(db.writes.length, 0);
+});
+
+test('P2-8: a slug already claimed elsewhere blocks the pair', async () => {
+  const held = new FakeDb();
+  held.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  held.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+  held.addMaster('lg:other:unknown', { itemMeta: { previous_slugs: ['lg-as60ghwg0abae'] } });
+  assert.match(await blockedReason(held), /already in previous_slugs of published Item lg:other/);
+
+  const taken = new FakeDb();
+  taken.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  const oldMaster = taken.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+  const stray = taken.addMaster('lg:stray:unknown');
+  // The old master's own slug differs from its key stem; another published master owns the stem.
+  taken.masters = taken.masters.map(m =>
+    m.id === oldMaster.id
+      ? { ...m, slug: 'lg-custom-old' }
+      : m.id === stray.id
+        ? { ...m, slug: 'lg-as60ghwg0abae' }
+        : m
+  );
+  assert.match(await blockedReason(taken), /slug of published master lg:stray:unknown/);
+});
+
+test('P2-9: rows a merge does not move block it', async () => {
+  const cases: Array<[string, Partial<RekeyReferences>, RegExp]> = [
+    ['place_details', { placeDetails: 2 }, /2 place_details/],
+    ['item reviews', { itemReviews: 3 }, /3 Item-direct review\(s\)/],
+    ['item_relations', { itemRelations: 1 }, /1 item_relations/],
+  ];
+  for (const [label, refs, pattern] of cases) {
+    const db = new FakeDb();
+    db.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+    const old = db.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+    db.masterRefs.set(old.id, refs);
+    assert.match(await blockedReason(db), pattern, label);
+  }
+  // Derived data (product_points, review_points) is recomputed: it does not block.
+  const derived = new FakeDb();
+  derived.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  const old = derived.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+  derived.masterRefs.set(old.id, { productPoints: 4, reviewPoints: 2 });
+  assert.equal((await planRekey(derived.store(), LG_PAIR)).pairs[0]!.status, 'merge');
+});
+
+test('P3: previous_slugs changed by another writer after the plan stops the write', async () => {
+  const db = new FakeDb();
+  db.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  db.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+  const store = db.store();
+  const survivor = db.item('lg:as60ghwg0');
+  const plan = await planRekey(store, LG_PAIR);
+  // Another writer touches previous_slugs between the plan and the write.
+  const racing: RekeyStore = {
+    ...store,
+    updateItem: async (...args) => {
+      Object.assign(survivor, { metadata: { previous_slugs: ['someone-elses'] } });
+      return store.updateItem(...args);
+    },
+  };
+  await assert.rejects(
+    runRekey(racing, { pairs: LG_PAIR, apply: true, expect: plan.rows }),
+    /item_previous_slugs changed 0 row\(s\), not 1/
+  );
+  assert.deepEqual(survivor.metadata?.previous_slugs, ['someone-elses']);
 });

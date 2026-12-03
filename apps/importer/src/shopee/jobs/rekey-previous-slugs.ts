@@ -168,16 +168,45 @@ export interface ItemRow {
   readonly metadata: Record<string, unknown> | null;
 }
 
+/** Rows that point at the old master or Item. The first three block a merge. */
+export interface RekeyReferences {
+  readonly placeDetails: number;
+  readonly itemReviews: number;
+  readonly itemRelations: number;
+  /** Derived data of the archived master; reported, recomputed from the survivor. */
+  readonly productPoints: number;
+  readonly reviewPoints: number;
+}
+
 export interface RekeyStore {
   findMasterByKey(modelKey: string): Promise<MasterRow | null>;
   findItemById(id: string): Promise<ItemRow | null>;
   findItemByKey(itemKey: string): Promise<ItemRow | null>;
   findItemBySlug(slug: string): Promise<ItemRow | null>;
   findMasterBySlug(slug: string): Promise<MasterRow | null>;
+  /** Published or not, Items whose `previous_slugs` already hold `slug`. */
+  findItemsWithPreviousSlug(slug: string): Promise<ItemRow[]>;
   countListings(masterId: string): Promise<number>;
+  /** Listings of the master with `variant_source = 'manual'`: the trigger never moves them. */
+  countManualListings(masterId: string): Promise<number>;
   countAlerts(masterId: string): Promise<number>;
-  /** Each write returns the number of rows it changed. */
-  updateItem(id: string, patch: Record<string, unknown>, expectedKey: string): Promise<number>;
+  /** Alerts on `fromMasterId` whose `client_fingerprint` already has an alert on `toMasterId`. */
+  countAlertCollisions(fromMasterId: string, toMasterId: string): Promise<number>;
+  /** Other masters (variants) that hang on the Item. */
+  countMastersOfItem(itemId: string, exceptMasterId: string): Promise<number>;
+  /** Rows that reference the old master or Item and that a merge does not move. */
+  countReferences(masterId: string, itemId: string | null): Promise<RekeyReferences>;
+  /**
+   * Each write returns the number of rows it changed (0 when a guard no longer holds).
+   * `guard.previousSlugs`: the write only happens while the Item still carries exactly that
+   * `previous_slugs` array (the one the plan read).
+   */
+  updateItem(
+    id: string,
+    patch: Record<string, unknown>,
+    expectedKey: string,
+    guard?: { readonly previousSlugs?: readonly string[] }
+  ): Promise<number>;
   updateMaster(id: string, patch: Record<string, unknown>, expectedKey: string): Promise<number>;
   moveListings(fromMasterId: string, toMasterId: string, toItemId: string): Promise<number>;
   moveAlerts(fromMasterId: string, toMasterId: string): Promise<number>;
@@ -322,6 +351,32 @@ async function liveSlugOwner(
 }
 
 /**
+ * A slug about to join `previous_slugs` must resolve to nothing else: not the live slug of
+ * another Item (`liveSlugOwner`), not already in another published Item's `previous_slugs`
+ * (two Items would claim the redirect), and not the slug of a published master.
+ */
+async function slugConflict(
+  store: RekeyStore,
+  slug: string,
+  allowedItemIds: readonly string[],
+  allowedMasterIds: readonly string[]
+): Promise<string | null> {
+  const live = await liveSlugOwner(store, slug, allowedItemIds);
+  if (live) return `slug ${slug} is the live slug of Item ${live.item_key}`;
+  const holders = (await store.findItemsWithPreviousSlug(slug)).filter(
+    i => i.status === 'published' && !allowedItemIds.includes(i.id)
+  );
+  if (holders.length > 0) {
+    return `slug ${slug} is already in previous_slugs of published Item ${holders[0]!.item_key}`;
+  }
+  const master = await store.findMasterBySlug(slug);
+  if (master && master.status === 'published' && !allowedMasterIds.includes(master.id)) {
+    return `slug ${slug} is the slug of published master ${master.model_key}`;
+  }
+  return null;
+}
+
+/**
  * `pending` holds the `previous_slugs` an earlier pair of the same run already plans for an
  * Item, so two pairs that merge into one Item build on each other instead of overwriting.
  */
@@ -347,8 +402,11 @@ export async function planPair(
     const before = currentPrevious(survivor);
     const after = appendPreviousSlugs(before, [oldStem], survivor.slug);
     if (SAME(before, after)) return { pair, status: 'noop', steps: [] };
-    const owner = await liveSlugOwner(store, oldStem, [survivor.id]);
-    if (owner) return blocked(pair, `slug ${oldStem} is the live slug of Item ${owner.item_key}`);
+    if (newMaster.status !== 'published' || survivor.status !== 'published') {
+      return blocked(pair, `survivor master and Item ${pair.newKey} must both be published`);
+    }
+    const conflict = await slugConflict(store, oldStem, [survivor.id], [newMaster.id]);
+    if (conflict) return blocked(pair, conflict);
     return {
       pair,
       status: 'repair',
@@ -393,12 +451,24 @@ export async function planPair(
     if (masterSlugOwner && masterSlugOwner.id !== old.id) {
       return blocked(pair, `master slug ${newMasterSlug} is already taken`);
     }
-    const oldSlugs = [old.slug, oldItem.slug, oldStem].filter(s => s !== newItemSlug);
-    for (const slug of oldSlugs) {
-      const owner = await liveSlugOwner(store, slug, [oldItem.id]);
-      if (owner) return blocked(pair, `slug ${slug} is the live slug of Item ${owner.item_key}`);
+    if (!keepItem) {
+      // The Item changes key and slug for every master on it: a sibling variant would keep its
+      // old model_key under a renamed Item and 404.
+      const siblings = await store.countMastersOfItem(oldItem.id, old.id);
+      if (siblings > 0) {
+        return blocked(
+          pair,
+          `Item ${oldItem.item_key} has ${siblings} other master(s): re-key them together, by hand`
+        );
+      }
     }
     const before = currentPrevious(oldItem);
+    const oldSlugs = [old.slug, oldItem.slug, oldStem].filter(s => s !== newItemSlug);
+    for (const slug of oldSlugs) {
+      if (before.includes(slug)) continue;
+      const conflict = await slugConflict(store, slug, [oldItem.id], [old.id]);
+      if (conflict) return blocked(pair, conflict);
+    }
     const after = appendPreviousSlugs(before, oldSlugs, newItemSlug);
     const steps: RekeyStep[] = [];
     if (!keepItem || newItemSlug !== oldItem.slug || !SAME(before, after)) {
@@ -429,14 +499,68 @@ export async function planPair(
   // Merge into the master that already holds the new key.
   const survivor = newMaster.item_id ? await store.findItemById(newMaster.item_id) : null;
   if (!survivor) return blocked(pair, `master ${pair.newKey} has no Item`);
-  const oldSlugs = [old.slug, oldItem?.slug ?? '', oldStem].filter(s => s && s !== survivor.slug);
-  const allowed = [survivor.id, ...(oldItem ? [oldItem.id] : [])];
+  if (newMaster.status !== 'published' || survivor.status !== 'published') {
+    return blocked(pair, `survivor master and Item ${pair.newKey} must both be published`);
+  }
+  const listings = oldListings;
+  const alerts = await store.countAlerts(old.id);
+  const archiveMaster = old.status !== 'archived';
+  const archiveItem = Boolean(
+    oldItem && oldItem.id !== survivor.id && oldItem.status !== 'archived'
+  );
+  // A merge that already finished (old rows archived, nothing left to move) only refreshes.
+  const pendingMerge = archiveMaster || archiveItem || listings > 0 || alerts > 0;
+  if (pendingMerge) {
+    if (archiveItem) {
+      const siblings = await store.countMastersOfItem(oldItem!.id, old.id);
+      if (siblings > 0) {
+        return blocked(
+          pair,
+          `Item ${oldItem!.item_key} has ${siblings} other master(s): archiving it would 404 them`
+        );
+      }
+    }
+    const manual = await store.countManualListings(old.id);
+    if (manual > 0) {
+      return blocked(
+        pair,
+        `${manual} listing(s) have variant_source 'manual': the trigger would not move them`
+      );
+    }
+    if (alerts > 0) {
+      const collisions = await store.countAlertCollisions(old.id, newMaster.id);
+      if (collisions > 0) {
+        return blocked(
+          pair,
+          `${collisions} price alert(s) would collide on (master_product_id, client_fingerprint): resolve them first`
+        );
+      }
+    }
+    const refs = await store.countReferences(old.id, oldItem ? oldItem.id : null);
+    const stuck = [
+      refs.placeDetails > 0 ? `${refs.placeDetails} place_details` : '',
+      refs.itemReviews > 0 ? `${refs.itemReviews} Item-direct review(s)` : '',
+      refs.itemRelations > 0 ? `${refs.itemRelations} item_relations` : '',
+    ].filter(Boolean);
+    if (stuck.length > 0) {
+      return blocked(pair, `rows that a merge does not move: ${stuck.join(', ')}`);
+    }
+  }
+  const before = currentPrevious(survivor);
+  // The old Item's own previous_slugs move to the survivor too, or their URLs would 404.
+  const oldSlugs = [
+    old.slug,
+    oldItem?.slug ?? '',
+    oldStem,
+    ...(oldItem ? currentPrevious(oldItem) : []),
+  ].filter(slug => slug && slug !== survivor.slug);
+  const allowedItems = [survivor.id, ...(oldItem ? [oldItem.id] : [])];
   for (const slug of oldSlugs) {
-    const owner = await liveSlugOwner(store, slug, allowed);
-    if (owner) return blocked(pair, `slug ${slug} is the live slug of Item ${owner.item_key}`);
+    if (before.includes(slug)) continue;
+    const conflict = await slugConflict(store, slug, allowedItems, [old.id, newMaster.id]);
+    if (conflict) return blocked(pair, conflict);
   }
   const steps: RekeyStep[] = [];
-  const before = currentPrevious(survivor);
   const after = appendPreviousSlugs(before, oldSlugs, survivor.slug);
   if (!SAME(before, after)) {
     steps.push({
@@ -449,7 +573,6 @@ export async function planPair(
       previousSlugsAfter: after,
     });
   }
-  const listings = oldListings;
   if (listings > 0) {
     steps.push({
       kind: 'move_listings',
@@ -459,7 +582,6 @@ export async function planPair(
       toItemId: survivor.id,
     });
   }
-  const alerts = await store.countAlerts(old.id);
   if (alerts > 0) {
     steps.push({
       kind: 'move_alerts',
@@ -468,10 +590,6 @@ export async function planPair(
       toMasterId: newMaster.id,
     });
   }
-  const archiveMaster = old.status !== 'archived';
-  const archiveItem = Boolean(
-    oldItem && oldItem.id !== survivor.id && oldItem.status !== 'archived'
-  );
   if (archiveMaster) {
     steps.push({
       kind: 'archive_master',
@@ -484,10 +602,14 @@ export async function planPair(
   if (archiveItem) {
     steps.push({ kind: 'archive_item', rows: 1, itemId: oldItem!.id, itemKey: oldItem!.item_key });
   }
-  if (listings > 0 || alerts > 0 || archiveMaster || archiveItem) {
-    steps.push({ kind: 'refresh_stats', rows: 0, masterId: newMaster.id, itemId: survivor.id });
-  }
-  return { pair, status: steps.length === 0 ? 'noop' : 'merge', steps, listings: oldListings };
+  // Always last, so a run resumed after an outage still refreshes the survivor.
+  steps.push({ kind: 'refresh_stats', rows: 0, masterId: newMaster.id, itemId: survivor.id });
+  return {
+    pair,
+    status: steps.every(step => step.rows === 0) ? 'noop' : 'merge',
+    steps,
+    listings: oldListings,
+  };
 }
 
 export async function planRekey(
@@ -603,7 +725,8 @@ async function applyStep(store: RekeyStore, pair: RekeyPair, step: RekeyStep): P
           metadataMerge: { previous_slugs: step.previousSlugsAfter },
           updated_at: nowIso,
         },
-        step.fromKey
+        step.fromKey,
+        { previousSlugs: step.previousSlugsBefore }
       );
       checkRows(step, changed);
       return changed;
@@ -612,7 +735,8 @@ async function applyStep(store: RekeyStore, pair: RekeyPair, step: RekeyStep): P
       const changed = await store.updateItem(
         step.itemId,
         { metadataMerge: { previous_slugs: step.previousSlugsAfter }, updated_at: nowIso },
-        step.itemKey
+        step.itemKey,
+        { previousSlugs: step.previousSlugsBefore }
       );
       checkRows(step, changed);
       return changed;
@@ -634,6 +758,13 @@ async function applyStep(store: RekeyStore, pair: RekeyPair, step: RekeyStep): P
     case 'move_listings': {
       const changed = await store.moveListings(step.fromMasterId, step.toMasterId, step.toItemId);
       checkRows(step, changed);
+      // RETURNING also counts a row a trigger put back: nothing may stay on the old master.
+      const left = await store.countListings(step.fromMasterId);
+      if (left > 0) {
+        throw new Error(
+          `${left} listing(s) stayed on the old master after the move (a trigger put them back): stopping before the archive`
+        );
+      }
       return changed;
     }
     case 'move_alerts': {
@@ -680,6 +811,9 @@ export async function runRekey(store: RekeyStore, args: RekeyArgs): Promise<Reke
     throw new Error(
       `--expect ${args.expect} does not match the plan (${plan.rows} row write(s)): nothing written`
     );
+  }
+  if (args.apply && args.expect === undefined) {
+    throw new Error('apply needs expect (the number of rows the plan writes): nothing written');
   }
   if (!args.apply) return { dryRun: true, plan, written: 0 };
   if (plan.blocked.length > 0) {
@@ -729,6 +863,44 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
     row ? { ...row, metadata: asRecord(row.metadata) } : null;
   const normalizeItem = (row: ItemRow | null): ItemRow | null =>
     row ? { ...row, metadata: asRecord(row.metadata) } : null;
+  const countWhere = async (
+    table: string,
+    filters: ReadonlyArray<readonly [string, string]>
+  ): Promise<number> => {
+    let query = supabase.from(table).select('*', { count: 'exact', head: true });
+    for (const [column, value] of filters) query = query.eq(column, value);
+    const { count: n, error } = await query;
+    if (error) throw new Error(`count ${table}: ${error.message}`);
+    return n ?? 0;
+  };
+  const countAny = async (
+    table: string,
+    columns: readonly string[],
+    id: string
+  ): Promise<number> => {
+    const { count: n, error } = await supabase
+      .from(table)
+      .select('*', { count: 'exact', head: true })
+      .or(columns.map(column => `${column}.eq.${id}`).join(','));
+    if (error) throw new Error(`count ${table}: ${error.message}`);
+    return n ?? 0;
+  };
+  /** Every value of `column` for the master's alerts, paged past the 1000-row API cap. */
+  const alertFingerprints = async (masterId: string): Promise<string[]> => {
+    const out: string[] = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await supabase
+        .from('price_alerts')
+        .select('client_fingerprint')
+        .eq('master_product_id', masterId)
+        .order('id')
+        .range(from, from + 999);
+      if (error) throw new Error(`read price_alerts: ${error.message}`);
+      const rows = (data ?? []) as unknown as Array<{ client_fingerprint: string | null }>;
+      for (const row of rows) if (row.client_fingerprint) out.push(row.client_fingerprint);
+      if (rows.length < 1000) return out;
+    }
+  };
   const count = async (table: string, column: string, id: string): Promise<number> => {
     const { count: n, error } = await supabase
       .from(table)
@@ -742,13 +914,22 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
     id: string,
     patch: Record<string, unknown>,
     keyColumn: 'item_key' | 'model_key',
-    expectedKey: string
+    expectedKey: string,
+    guard?: { readonly previousSlugs?: readonly string[] }
   ): Promise<number> => {
-    const row =
-      table === 'items'
-        ? await one<ItemRow>('items', ITEM_COLUMNS, 'id', id)
-        : await one<MasterRow>('master_products', MASTER_COLUMNS, 'id', id);
+    const row = await one<(ItemRow | MasterRow) & { updated_at: string | null }>(
+      table,
+      `${table === 'items' ? ITEM_COLUMNS : MASTER_COLUMNS}, updated_at`,
+      'id',
+      id
+    );
     if (!row) return 0;
+    if (guard?.previousSlugs) {
+      // The plan read these previous_slugs; if another writer changed them since, stop.
+      const live = asRecord(row.metadata)?.previous_slugs;
+      const liveSlugs = Array.isArray(live) ? live.filter(v => typeof v === 'string') : [];
+      if (!SAME(liveSlugs as string[], guard.previousSlugs as string[])) return 0;
+    }
     // `metadataMerge` keys join the row's current metadata; nothing in it is dropped.
     const { metadataMerge, ...columns } = patch;
     const payload: Record<string, unknown> = { ...columns };
@@ -758,13 +939,14 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
         ...(metadataMerge as Record<string, unknown>),
       };
     }
-    // Optimistic guard: the row must still carry the key the plan read.
-    const { data, error } = await supabase
-      .from(table)
-      .update(payload)
-      .eq('id', id)
-      .eq(keyColumn, expectedKey)
-      .select('id');
+    // Optimistic guard: the row must still carry the key the plan read and must not have been
+    // written since this read (updated_at), so a concurrent metadata change is never clobbered.
+    let query = supabase.from(table).update(payload).eq('id', id).eq(keyColumn, expectedKey);
+    query =
+      row.updated_at === null
+        ? query.is('updated_at', null)
+        : query.eq('updated_at', row.updated_at);
+    const { data, error } = await query.select('id');
     if (error) throw new Error(`update ${table} ${id}: ${error.message}`);
     return Array.isArray(data) ? data.length : 0;
   };
@@ -787,9 +969,64 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
     async findItemBySlug(slug) {
       return normalizeItem(await one<ItemRow>('items', ITEM_COLUMNS, 'slug', slug));
     },
+    async findItemsWithPreviousSlug(slug) {
+      const { data, error } = await supabase
+        .from('items')
+        .select(ITEM_COLUMNS)
+        .contains('metadata', { previous_slugs: [slug] });
+      if (error) throw new Error(`read items by previous_slugs: ${error.message}`);
+      return ((data ?? []) as unknown as ItemRow[]).map(row => normalizeItem(row)!);
+    },
     countListings: id => count('products', 'cluster_id', id),
+    countManualListings: id =>
+      countWhere('products', [
+        ['cluster_id', id],
+        ['variant_source', 'manual'],
+      ]),
     countAlerts: id => count('price_alerts', 'master_product_id', id),
-    updateItem: (id, patch, expectedKey) => patchRow('items', id, patch, 'item_key', expectedKey),
+    async countAlertCollisions(fromMasterId, toMasterId) {
+      const [from, to] = await Promise.all([
+        alertFingerprints(fromMasterId),
+        alertFingerprints(toMasterId),
+      ]);
+      const taken = new Set(to);
+      return from.filter(fingerprint => taken.has(fingerprint)).length;
+    },
+    async countMastersOfItem(itemId, exceptMasterId) {
+      const { count: n, error } = await supabase
+        .from('master_products')
+        .select('id', { count: 'exact', head: true })
+        .eq('item_id', itemId)
+        .neq('id', exceptMasterId);
+      if (error) throw new Error(`count master_products of item: ${error.message}`);
+      return n ?? 0;
+    },
+    async countReferences(masterId, itemId) {
+      const [placeDetails, productPoints, reviewPoints] = await Promise.all([
+        count('place_details', 'master_id', masterId),
+        count('product_points', 'master_id', masterId),
+        count('review_points', 'cluster_id', masterId),
+      ]);
+      let itemReviews = 0;
+      let itemRelations = 0;
+      if (itemId) {
+        const { count: n, error } = await supabase
+          .from('reviews')
+          .select('id', { count: 'exact', head: true })
+          .eq('item_id', itemId)
+          .is('product_id', null);
+        if (error) throw new Error(`count reviews: ${error.message}`);
+        itemReviews = n ?? 0;
+        itemRelations = await countAny(
+          'item_relations',
+          ['source_item_id', 'target_item_id'],
+          itemId
+        );
+      }
+      return { placeDetails, itemReviews, itemRelations, productPoints, reviewPoints };
+    },
+    updateItem: (id, patch, expectedKey, guard) =>
+      patchRow('items', id, patch, 'item_key', expectedKey, guard),
     updateMaster: (id, patch, expectedKey) =>
       patchRow('master_products', id, patch, 'model_key', expectedKey),
     async moveListings(fromMasterId, toMasterId, toItemId) {
