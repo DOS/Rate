@@ -1,0 +1,499 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { NextIntlClientProvider } from 'next-intl';
+import {
+  AppRouterContext,
+  type AppRouterInstance,
+} from 'next/dist/shared/lib/app-router-context.shared-runtime';
+import type { MasterProduct } from '@repo/shared-data';
+import csMessages from '../../../../locales/cs.json';
+import enMessages from '../../../../locales/en.json';
+import viMessages from '../../../../locales/vi.json';
+import { pickClientMessages } from '../../../lib/client-messages';
+import CompareWorkspace from '../CompareWorkspace';
+
+type Locale = 'vi' | 'en' | 'cs';
+
+const LEGACY_BOOTSTRAP_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
+  [
+    'btn / btn-*',
+    /(?:^|\s)btn(?:-(?:primary|secondary|success|danger|warning|dark|outline-\w+|sm|lg))?(?=\s|$)/,
+  ],
+  [
+    'card-body / alert / alert-*',
+    /\b(?:card-body|alert(?:-(?:light|danger|success|warning|info))?)\b/,
+  ],
+  [
+    'form-control / form-select / form-label / form-check* / form-switch / form-range',
+    /\bform-(?:control|select|label|check|check-input|check-label|switch|range)\b/,
+  ],
+  ['input-group / input-group-text', /\binput-group(?:-text)?\b/],
+  [
+    'table / table-bordered / table-responsive / table-light / table-secondary',
+    /(?:^|\s)table(?:-(?:bordered|responsive|light|secondary|dark|striped|hover|sm))?(?=\s|$)/,
+  ],
+  ['list-unstyled', /\blist-unstyled\b/],
+  [
+    'container / row / g-*',
+    /(?:^|\s)(?:container(?:-fluid)?|row|g-[0-5])(?=\s|$)/,
+  ],
+  ['col-* grid', /(?:^|\s)col-(?:\d+|sm-|md-|lg-|xl-)[\w-]*(?=\s|$)/],
+  [
+    'd-flex / d-inline-flex / d-grid / d-block / d-none',
+    /\bd-(?:inline-)?(?:flex|grid|block|none)\b|\bd-(?:sm|md|lg|xl)-(?:none|block|flex|grid)\b/,
+  ],
+  [
+    'flex-column / justify-content-* / align-items-* / flex-grow-1 / flex-shrink-0',
+    /\b(?:flex-column|flex-md-row|flex-lg-row|flex-grow-1|flex-shrink-0|justify-content-[\w-]+|align-items-[\w-]+)\b/,
+  ],
+  [
+    'bg-light / bg-white / bg-dark / bg-success / bg-danger / bg-warning / bg-secondary / bg-opacity-*',
+    /\bbg-(?:light|white|dark|success|danger|warning|secondary|opacity-\d+)\b/,
+  ],
+  [
+    'text-dark / text-muted / text-secondary / text-danger / text-success / text-warning* / text-info / text-white* / text-light / text-wrap / text-start / text-end / text-break / text-truncate / text-uppercase / text-decoration-*',
+    /\btext-(?:dark|muted|secondary|danger|success|warning(?:-emphasis)?|info|white(?:-50)?|light|wrap|start|end|break|truncate|uppercase|decoration-(?:none|line-through))\b/,
+  ],
+  [
+    'mw-100 / w-100 / h-100 / rounded-* / shadow-sm / visually-hidden',
+    /\b(?:mw-100|w-100|h-100|rounded-(?:circle|pill|full|2|3|4)|shadow-sm|visually-hidden)\b/,
+  ],
+  [
+    'Bootstrap spacing / heading / font utilities',
+    /(?:^|\s)(?:fw-(?:bold|semibold|medium|normal)|h[1-6]|small|ms-[0-5]|me-[0-5]|ps-[0-5]|pe-[0-5]|pt-[0-5]|pb-[0-5]|py-[0-5]|px-[0-5]|p-[0-5]|p-md-[0-5]|mb-[0-5]|mt-[0-5]|my-[0-5]|mx-[0-5]|gap-[0-5])(?=\s|$)/,
+  ],
+  [
+    'border-top / border-bottom / border-start / border-end / border-0 / border-secondary / border-success / border-danger / border-opacity-*',
+    /\bborder-(?:top|bottom|start|end|0|secondary|success|danger|opacity-\d+)\b/,
+  ],
+  ['position-*', /\bposition-(?:relative|absolute|fixed|sticky)\b/],
+  ['rate-product-card', /\brate-product-card\b/],
+];
+
+const stubRouter: AppRouterInstance = {
+  back: () => {},
+  forward: () => {},
+  refresh: () => {},
+  push: () => {},
+  replace: () => {},
+  prefetch: () => {},
+  bfcacheId: 'test-2404',
+};
+
+const Provider = NextIntlClientProvider as React.ComponentType<{
+  locale: string;
+  messages: Record<string, unknown>;
+  timeZone: string;
+  children?: React.ReactNode;
+}>;
+
+function stripTagContent(html: string, tagName: string): string {
+  const openToken = `<${tagName}`;
+  const closeToken = `</${tagName}>`;
+  let cursor = 0;
+  let out = '';
+  while (cursor < html.length) {
+    const start = html.indexOf(openToken, cursor);
+    if (start === -1) {
+      out += html.slice(cursor);
+      break;
+    }
+    const nextChar = html[start + openToken.length] ?? '';
+    if (
+      nextChar !== '>' &&
+      nextChar !== ' ' &&
+      nextChar !== '\n' &&
+      nextChar !== '\t' &&
+      nextChar !== '/'
+    ) {
+      out += html.slice(cursor, start + openToken.length);
+      cursor = start + openToken.length;
+      continue;
+    }
+    out += html.slice(cursor, start);
+    const end = html.indexOf(closeToken, start);
+    if (end === -1) break;
+    cursor = end + closeToken.length;
+  }
+  return out;
+}
+
+function extractHtmlClasses(html: string): string[] {
+  const classes: string[] = [];
+  for (const match of html.matchAll(/\bclass="([^"]*)"/g)) {
+    classes.push(match[1] ?? '');
+  }
+  return classes;
+}
+
+function extractSourceClassStrings(src: string): string[] {
+  const classes: string[] = [];
+  for (const match of src.matchAll(/\bclassName\s*=\s*"([^"]*)"/g)) {
+    classes.push(match[1] ?? '');
+  }
+  for (const match of src.matchAll(/\bclassName\s*=\s*\{([^}]*)\}/g)) {
+    const expr = match[1] ?? '';
+    for (const lit of expr.matchAll(/['"`]([^'"`]+)['"`]/g)) {
+      classes.push(lit[1] ?? '');
+    }
+  }
+  for (const match of src.matchAll(/\b\w+Cls\s*=\s*['"`]([^'"`]+)['"`]/g)) {
+    classes.push(match[1] ?? '');
+  }
+  return classes;
+}
+
+function assertCleanClasses(
+  classStrings: readonly string[],
+  context: string
+): void {
+  for (const cls of classStrings) {
+    for (const [patternLabel, re] of LEGACY_BOOTSTRAP_PATTERNS) {
+      assert.doesNotMatch(
+        cls,
+        re,
+        `${context}: class "${cls}" must not contain Bootstrap/legacy pattern: ${patternLabel}`
+      );
+    }
+  }
+}
+
+function collectTagOpenings(html: string, tagName: string): string[] {
+  const tags: string[] = [];
+  const token = `<${tagName}`;
+  let cursor = 0;
+  while (cursor < html.length) {
+    const idx = html.indexOf(token, cursor);
+    if (idx === -1) break;
+    const nextChar = html[idx + token.length] ?? '';
+    if (
+      nextChar !== ' ' &&
+      nextChar !== '>' &&
+      nextChar !== '/' &&
+      nextChar !== '\n' &&
+      nextChar !== '\t'
+    ) {
+      cursor = idx + token.length;
+      continue;
+    }
+    const end = html.indexOf('>', idx);
+    if (end === -1) break;
+    tags.push(html.slice(idx, end + 1));
+    cursor = end + 1;
+  }
+  return tags;
+}
+
+function readAttr(tagOpening: string, attrName: string): string | null {
+  const marker = `${attrName}="`;
+  const idx = tagOpening.indexOf(marker);
+  if (idx === -1) return null;
+  const valStart = idx + marker.length;
+  const end = tagOpening.indexOf('"', valStart);
+  if (end === -1) return null;
+  return tagOpening.slice(valStart, end);
+}
+
+function messagesFor(locale: Locale) {
+  const full =
+    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  return pickClientMessages(
+    full as unknown as Record<string, unknown>,
+    'compare'
+  );
+}
+
+function makePhone(
+  slug: string,
+  name: string,
+  brand: string,
+  ratingScore: number,
+  expertRating10: number,
+  minPrice: number,
+  batteryMah: number
+): MasterProduct {
+  return {
+    id: `id-${slug}`,
+    slug,
+    name,
+    brand,
+    model: name,
+    category_id: 'smartphones',
+    rating_score: ratingScore,
+    user_rating_weighted: ratingScore,
+    expert_rating: expertRating10,
+    authentic_review_count: 24,
+    total_reviews: 28,
+    min_price: minPrice,
+    max_price: minPrice + 1_000_000,
+    merchant_count: 3,
+    thumbnail_url: null,
+    metadata: { category_slug: 'smartphones' },
+    key_specs: {
+      ram_gb: 8,
+      storage_gb: 256,
+      battery_mah: batteryMah,
+      display_size_inch: 6.7,
+      chipset: 'A18 Pro',
+      has_5g: true,
+    },
+    specifications: {
+      battery: { capacity_mah: batteryMah },
+      performance: { ram_gb: 8, storage_gb: 256, soc: 'A18 Pro' },
+    },
+    criteria_scores: {
+      display: { score: 4.7, writers: 5 },
+      performance: { score: 4.8, writers: 5 },
+      camera: { score: 4.6, writers: 5 },
+      battery: { score: 4.4, writers: 5 },
+      value: { score: 4.2, writers: 5 },
+    },
+  } as unknown as MasterProduct;
+}
+
+function main() {
+  console.warn('CompareWorkspace Tailwind CSS v4 suite (DOS/Rate#2404)');
+
+  const webSrcDir = join(__dirname, '..', '..', '..');
+  const tailwindPath = join(webSrcDir, 'app/style/tailwind.css');
+  const workspacePath = join(
+    webSrcDir,
+    'components/compare/CompareWorkspace.tsx'
+  );
+
+  const tailwindSrc = readFileSync(tailwindPath, 'utf8');
+  const workspaceSrc = readFileSync(workspacePath, 'utf8');
+  const selfSrc = readFileSync(__filename, 'utf8');
+
+  // 1. tailwind.css registers CompareWorkspace.tsx in @source.
+  const expectedSource =
+    '@source "../../components/compare/CompareWorkspace.tsx";';
+  assert.ok(
+    tailwindSrc.includes(expectedSource),
+    `tailwind.css must include ${expectedSource}`
+  );
+  assert.ok(
+    tailwindSrc.includes(
+      '@source "../../components/compare/CompareTraySkipLink.tsx";\n@source "../../components/compare/CompareWorkspace.tsx";\n@source "../../components/compare/UseCaseWeightBar.tsx";'
+    ),
+    'tailwind.css must list CompareWorkspace.tsx alphabetically inside components/compare'
+  );
+
+  // 2. Zero em-dashes, en-dashes, or HTML dash entities.
+  for (const [label, src] of [
+    ['CompareWorkspace.tsx', workspaceSrc],
+    ['tailwind.css', tailwindSrc],
+    ['compare-workspace-tailwind.test.ts', selfSrc],
+  ] as const) {
+    assert.equal(
+      /[\u2013\u2014]|&[mn]dash;/i.test(src),
+      false,
+      `${label} must contain zero em-dashes, en-dashes, or HTML dash entities`
+    );
+  }
+
+  // 3. Entire CompareWorkspace.tsx contains ZERO Bootstrap utility/component classes.
+  assertCleanClasses(
+    extractSourceClassStrings(workspaceSrc),
+    'CompareWorkspace.tsx source'
+  );
+  assert.doesNotMatch(
+    workspaceSrc,
+    /\brate-product-card\b/,
+    'CompareWorkspace.tsx must not reference rate-product-card'
+  );
+
+  const jsxSection = workspaceSrc.slice(
+    workspaceSrc.indexOf('const switchInputCls')
+  );
+  const codeOnlyJsx = jsxSection
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/.*$/gm, '');
+  assert.doesNotMatch(
+    codeOnlyJsx,
+    /#[0-9a-f]{3,8}/i,
+    'CompareWorkspace.tsx JSX must use semantic CSS tokens instead of hardcoded hex colors'
+  );
+  assert.doesNotMatch(
+    codeOnlyJsx,
+    /\btext-\[(?:[0-9]|1[0-2])px\]/,
+    'CompareWorkspace.tsx JSX must keep font sizes >= 13px'
+  );
+
+  for (const token of [
+    '<Card',
+    '<Button',
+    '<Badge',
+    '<Input',
+    'placeholder:text-fg-muted!',
+    'data-slot="link"',
+    'min-[992px]:hidden!',
+    'rate-remove-target',
+    'rate-remove-dot',
+    'rate-compare-head-actions',
+    'rate-scoreboard-dark',
+  ]) {
+    assert.ok(
+      workspaceSrc.includes(token),
+      `CompareWorkspace.tsx must include ${token}`
+    );
+  }
+
+  // 4. Multi-locale SSR checks across vi, en, cs.
+  const phoneA = makePhone(
+    'e2e-rated-phone-a',
+    'Rated Phone A',
+    'Apple',
+    4.6,
+    6.2,
+    25_990_000,
+    4685
+  );
+  const phoneB = makePhone(
+    'e2e-rated-phone-b',
+    'Rated Phone B',
+    'Samsung',
+    4.4,
+    8.4,
+    23_990_000,
+    5000
+  );
+
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const messages = messagesFor(locale);
+    const html = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: stubRouter },
+        React.createElement(
+          Provider,
+          { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(CompareWorkspace, {
+            initialProducts: [phoneA, phoneB],
+            catalogCandidates: [phoneA, phoneB],
+            initialCategory: 'smartphones',
+            hasExplicitSlugs: true,
+            locale,
+          })
+        )
+      )
+    );
+
+    assertCleanClasses(
+      extractHtmlClasses(html),
+      `${locale}: CompareWorkspace rendered HTML`
+    );
+
+    // Switches: input[type="checkbox"] + matching <label for="...">
+    const inputs = collectTagOpenings(html, 'input');
+    const labels = collectTagOpenings(html, 'label');
+    for (const switchId of ['toggle-diff-only', 'toggle-highlight-winners']) {
+      const cb = inputs.find((tag) => readAttr(tag, 'id') === switchId);
+      assert.ok(cb, `${locale}: switch #${switchId} must render`);
+      assert.equal(readAttr(cb, 'type'), 'checkbox');
+      assert.ok(
+        labels.some((l) => readAttr(l, 'for') === switchId),
+        `${locale}: switch #${switchId} must have matching <label for>`
+      );
+    }
+
+    // Autocomplete input uses shadcn <Input> with label association and no border-0
+    const searchInput = inputs.find(
+      (tag) => readAttr(tag, 'id') === 'compare-autocomplete-input'
+    );
+    assert.ok(searchInput, `${locale}: compare-autocomplete-input must render`);
+    assert.equal(readAttr(searchInput, 'data-slot'), 'input');
+    assert.doesNotMatch(readAttr(searchInput, 'class') ?? '', /\bborder-0\b/);
+    assert.ok(
+      labels.some((l) => readAttr(l, 'for') === 'compare-autocomplete-input'),
+      `${locale}: compare-autocomplete-input must have matching <label for>`
+    );
+
+    // Table accessibility & phone card strip
+    assert.ok(html.includes('<table'), `${locale}: must render <table>`);
+    assert.ok(html.includes('<thead'), `${locale}: must render <thead>`);
+    assert.ok(html.includes('<tbody'), `${locale}: must render <tbody>`);
+    assert.ok(html.includes('<th'), `${locale}: must render <th> headers`);
+    assert.ok(
+      html.includes('data-testid="compare-phone-cards"'),
+      `${locale}: must render compare-phone-cards`
+    );
+    assert.ok(
+      html.includes('data-testid="compare-phone-card"'),
+      `${locale}: must render compare-phone-card`
+    );
+    assert.ok(
+      html.includes('data-testid="compare-phone-add-card"'),
+      `${locale}: must render compare-phone-add-card`
+    );
+    assert.ok(
+      html.includes('data-testid="compare-radar-row"'),
+      `${locale}: must render compare-radar-row`
+    );
+    assert.ok(
+      html.includes('rate-remove-target') && html.includes('rate-remove-dot'),
+      `${locale}: must preserve 44x44 touch target and 24px dot`
+    );
+    assert.ok(
+      html.includes('data-slot="link"'),
+      `${locale}: must include data-slot="link"`
+    );
+
+    // 5-star expert ratings, never bare /10 numbers
+    const expectedStarA = locale === 'cs' ? '3,1' : '3.1';
+    const expectedStarB = locale === 'cs' ? '4,2' : '4.2';
+    assert.ok(
+      html.includes(`data-rating="${expectedStarA}"`),
+      `${locale}: 6.2/10 expert rating must display as ${expectedStarA} stars`
+    );
+    assert.ok(
+      html.includes(`data-rating="${expectedStarB}"`),
+      `${locale}: 8.4/10 expert rating must display as ${expectedStarB} stars`
+    );
+    const visible = stripTagContent(stripTagContent(html, 'svg'), 'script');
+    assert.doesNotMatch(
+      visible,
+      /(?<![\d/.,])\d+(?:[.,]\d+)?\s*\/\s*10(?![\d/])|out of 10\b|10-point/i,
+      `${locale}: must never show bare /10 ratings`
+    );
+    assert.doesNotMatch(
+      visible,
+      /(?<![\d.])(?:6[.,]2|8[.,]4)(?![\d%])/,
+      `${locale}: must never print raw 10-point values 6.2 or 8.4`
+    );
+
+    // Empty state check
+    const emptyHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: stubRouter },
+        React.createElement(
+          Provider,
+          { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(CompareWorkspace, {
+            initialProducts: [],
+            catalogCandidates: [phoneA, phoneB],
+            initialCategory: 'smartphones',
+            hasExplicitSlugs: true,
+            locale,
+          })
+        )
+      )
+    );
+    assertCleanClasses(
+      extractHtmlClasses(emptyHtml),
+      `${locale}: CompareWorkspace empty state`
+    );
+    assert.ok(
+      emptyHtml.includes('<h2'),
+      `${locale}: empty state must use <h2>`
+    );
+  }
+
+  console.warn('CompareWorkspace Tailwind CSS v4 suite passed');
+}
+
+main();
