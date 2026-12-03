@@ -58,4 +58,17 @@ assert.doesNotMatch(
   /safe(?:Savings|Markup|Spread)Pct = formatPlainNumber\(/
 );
 
+// Radar note and inspect pills: the percent value takes the vi decimal comma.
+const detailCopy = read('../product-detail-copy.ts');
+assert.doesNotMatch(detailCopy, /formatPlainNumber/);
+assert.match(
+  detailCopy,
+  /return formatPlainPercent\(Math\.min\(num, max\), locale\);/
+);
+const inspect = read('../../components/inspect/DeepInspectWorkspace.tsx');
+assert.match(
+  inspect,
+  /function formatInspectNonNegativePercent[\s\S]*?return formatPlainPercent\(safe, locale\);/
+);
+
 console.log('vi-server-percent: ok');
