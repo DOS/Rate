@@ -52,6 +52,7 @@ import {
   SOURCED_SEEDS_WAVE4B_REFRIGERATORS,
   SOURCED_SEEDS_WAVE4B_WASHERS,
 } from './flagship-seed-sourced-wave4b-appliances.js';
+import {
   SOURCED_SEEDS_WAVE5_MONITORS,
   SOURCED_SEEDS_WAVE5_TVS,
 } from './flagship-seed-sourced-wave5-tvs-monitors.js';
