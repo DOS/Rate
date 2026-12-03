@@ -14886,7 +14886,7 @@ async function runCoreArchitectureSuite() {
       marketMedianPrice: 21_000_000,
       vsMarketMedianPct: 9.5,
     });
-    assert.equal(above.badgeLabel, 'Cao hơn thị trường +9.5%');
+    assert.equal(above.badgeLabel, 'Cao hơn thị trường +9,5%');
 
     const fake = judge1326({
       observedPrice: 21_500_000,
@@ -14901,7 +14901,7 @@ async function runCoreArchitectureSuite() {
       marketMedianPrice: 21_000_000,
       histMax: 22_000_000,
     });
-    assert.ok(fake.explanation.includes('(-17.3%)'));
+    assert.ok(fake.explanation.includes('(-17,3%)'));
 
     const noHistory = judge1326({ observedPrice: 21_000_000, offers: [] });
     assert.equal(noHistory.messageKey, 'insufficient_history');

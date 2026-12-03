@@ -13,6 +13,7 @@ import {
 } from './place-details';
 import { createLogger } from '@/lib/logger';
 import {
+  formatPlainPercent,
   normalizePriceCurrency,
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
@@ -3098,7 +3099,9 @@ export async function getMasterProductPriceHistory(
         : Math.max(histMedian, marketMedianPrice);
 
     const fmtHistVal = (val: number) =>
-      off.currency === 'PCT' ? `${val}%` : `${val.toLocaleString('vi-VN')} ₫`;
+      off.currency === 'PCT'
+        ? `${formatPlainPercent(val, 'vi')}%`
+        : `${val.toLocaleString('vi-VN')} ₫`;
     const priceCurrent = off.price_current;
     const normalizedOrig = normalizeOfferOriginalPrice(
       priceCurrent,
@@ -3135,12 +3138,12 @@ export async function getMasterProductPriceHistory(
       ) {
         verdict = 'fake_discount';
         badgeLabel = 'Cảnh báo giảm giá ảo';
-        explanation = `Gian hàng niêm yết giá gạch ngang ${fmtHistVal(priceOriginal)} (-${claimedDiscountPct}%), nhưng giá bán thực tế lịch sử chưa từng vượt ${fmtHistVal(histMax)} (trung vị: ${fmtHistVal(histMedian)}).`;
+        explanation = `Gian hàng niêm yết giá gạch ngang ${fmtHistVal(priceOriginal)} (-${formatPlainPercent(claimedDiscountPct, 'vi')}%), nhưng giá bán thực tế lịch sử chưa từng vượt ${fmtHistVal(histMax)} (trung vị: ${fmtHistVal(histMedian)}).`;
         fakeDiscountCount += 1;
       } else if (claimedDiscountPct - realDiscountVsMedianPct >= 6) {
         verdict = 'suspicious_discount';
         badgeLabel = 'Nghi nâng giá gốc';
-        explanation = `Mức giảm công bố (-${claimedDiscountPct}%) cao hơn đáng kể so với mức giảm thực tế (-${Math.max(0, realDiscountVsMedianPct)}%) khi đối chiếu lịch sử giá (${fmtHistVal(histMedian)}).`;
+        explanation = `Mức giảm công bố (-${formatPlainPercent(claimedDiscountPct, 'vi')}%) cao hơn đáng kể so với mức giảm thực tế (-${formatPlainPercent(Math.max(0, realDiscountVsMedianPct), 'vi')}%) khi đối chiếu lịch sử giá (${fmtHistVal(histMedian)}).`;
         fakeDiscountCount += 1;
       } else if (
         !offerUnavailable &&
@@ -3148,7 +3151,7 @@ export async function getMasterProductPriceHistory(
       ) {
         verdict = 'genuine_deal';
         badgeLabel = 'Giảm giá thật';
-        explanation = `Giá hiện tại thấp hơn ${Math.max(realDiscountVsMedianPct, claimedDiscountPct)}% so với mức trung vị lịch sử (${fmtHistVal(histMedian)}).`;
+        explanation = `Giá hiện tại thấp hơn ${formatPlainPercent(Math.max(realDiscountVsMedianPct, claimedDiscountPct), 'vi')}% so với mức trung vị lịch sử (${fmtHistVal(histMedian)}).`;
         genuineDealCount += 1;
       }
     } else if (
