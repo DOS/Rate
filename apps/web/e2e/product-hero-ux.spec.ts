@@ -48,10 +48,10 @@ test('hero removes duplicate CTAs, aligns seller counts, collapses empty boxes, 
   await expect(board.locator('.rate-pdv-crit')).toHaveCount(0);
   await expect(page.getByTestId('pdv-criteria-empty')).toBeVisible();
 
-  // 0 verified reviews: user score prints 4.9 cleanly without (0).
+  // 0 verified reviews: user score prints 4,9 cleanly without (0).
   const userScore = page.getByTestId('pdv-user-score');
   await expect(userScore).toBeVisible();
-  await expect(userScore.locator('.rate-stars-value')).toHaveText('4.9');
+  await expect(userScore.locator('.rate-stars-value')).toHaveText('4,9');
   await expect(userScore.locator('.rate-stars-count')).toHaveCount(0);
 
   // Actions row has strictly 3 focused controls and no duplicate Specs / Compare links.
@@ -121,7 +121,8 @@ test('hero removes duplicate CTAs, aligns seller counts, collapses empty boxes, 
   // Leaderboard standing label renders no duplicate trophy icon beside the #1 badge.
   const standingLink = board.locator('a[href^="/leaderboard?cat="]').first();
   await expect(standingLink).toBeVisible();
-  await expect(standingLink.locator('svg')).toHaveCount(1);
+  // One trophy or award icon: the stars of the standing's rating are svgs too (#2415).
+  await expect(standingLink.locator(':scope > svg')).toHaveCount(1);
   const standingLabel = standingLink.locator(
     'xpath=preceding-sibling::span[1]'
   );
@@ -170,7 +171,9 @@ test('desktop navbar uses sentence case, lower PDV uses unified 8px buttons, and
       return {
         selector,
         count: buttons.length,
-        radii: [...new Set(buttons.map((el) => getComputedStyle(el).borderRadius))],
+        radii: [
+          ...new Set(buttons.map((el) => getComputedStyle(el).borderRadius)),
+        ],
       };
     });
   });
@@ -281,7 +284,7 @@ for (const viewport of [
       );
     }
     const heroScore = page.getByTestId('pdv-hero-score');
-    await expect(heroScore.locator('.rate-stars-value')).toHaveText('4.9');
+    await expect(heroScore.locator('.rate-stars-value')).toHaveText('4,9');
     await expect(heroScore.locator('.rate-stars-count')).toHaveCount(0);
   });
 }

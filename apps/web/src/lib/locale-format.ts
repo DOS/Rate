@@ -254,7 +254,8 @@ export interface DecimalFormatOptions {
 
 /**
  * Fixed-digit decimal such as a rating or a screen size.
- * vi/en: `value.toFixed(digits)` (`4.92`, `5.0`); cs: `4,92`, `5,0`.
+ * en: `value.toFixed(digits)` (`4.92`, `5.0`); vi and cs use the decimal comma
+ * (`4,92`, `5,0`). Use `formatDecimalMachine` for an attribute that code parses.
  */
 export function formatDecimal(
   value: number,
@@ -263,6 +264,21 @@ export function formatDecimal(
   options: DecimalFormatOptions = {}
 ): string {
   if (isCs(locale)) return formatCs(value, digits, options.grouping ?? false);
+  const text = value.toFixed(digits);
+  return isVi(locale) ? viDecimalComma(text) : text;
+}
+
+/**
+ * `formatDecimal` as it was before vi got the comma: a dot on vi/en, a comma
+ * on cs. For `data-*` attributes that tests and scripts read back with
+ * `Number()`; never for text a visitor reads.
+ */
+export function formatDecimalMachine(
+  value: number,
+  locale: string | null | undefined,
+  digits: number
+): string {
+  if (isCs(locale)) return formatCs(value, digits, false);
   return value.toFixed(digits);
 }
 
@@ -298,6 +314,17 @@ export function formatPlainPercent(
 ): string {
   const text = formatPlainNumber(value, locale);
   return isVi(locale) ? viDecimalComma(text) : text;
+}
+
+/**
+ * A plain decimal that a visitor reads (a score such as `4.35`): like
+ * `formatPlainNumber`, with the Vietnamese decimal comma (`4,35`).
+ */
+export function formatPlainDecimal(
+  value: number | string | null | undefined,
+  locale?: string | null
+): string {
+  return formatPlainPercent(value, locale);
 }
 
 export interface PercentFormatOptions {

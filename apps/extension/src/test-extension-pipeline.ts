@@ -3927,7 +3927,7 @@ async function runTests() {
         weight: '0x5' as unknown as number,
         explanationVi: '',
       }),
-      { key: 'weightExplanationSeeding', values: { weight: '0.00' } },
+      { key: 'weightExplanationSeeding', values: { weight: '0,00' } },
       'weightExplanationCopy must reject hex weight literals'
     );
     assert.equal(
@@ -3984,7 +3984,7 @@ async function runTests() {
     );
     assert.equal(verdictCopy.label, 'labelFake:{}');
     assert.equal(
-      verdictCopy.explanation.includes('"claimed":0'),
+      verdictCopy.explanation.includes('"claimed":"0"'),
       true,
       'discountVerdictCopy must reject hex claimed_discount_pct literals'
     );

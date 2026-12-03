@@ -13,12 +13,12 @@ test('the product scoreboard shows the buyer score as stars with a count', async
   const score = page.getByTestId('pdv-user-score');
   await expect(score).toBeVisible();
   await expect(score).toHaveAttribute('role', 'img');
-  // "4.6 trên 5 sao, 6 đánh giá": one label for screen readers.
+  // "4,6 trên 5 sao, 6 đánh giá": one label for screen readers.
   await expect(score).toHaveAttribute(
     'aria-label',
-    /^\d\.\d trên 5 sao, [\d.]+ đánh giá$/
+    /^\d,\d trên 5 sao, [\d.]+ đánh giá$/
   );
-  await expect(score.locator('.rate-stars-value')).toHaveText(/^\d\.\d$/);
+  await expect(score.locator('.rate-stars-value')).toHaveText(/^\d,\d$/);
   await expect(score.locator('.rate-stars-count')).toHaveText(/^\([\d.]+\)$/);
   // The band colour follows the printed value.
   const value = Number(await score.getAttribute('data-rating'));

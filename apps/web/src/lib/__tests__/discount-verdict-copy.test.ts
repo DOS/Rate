@@ -232,7 +232,7 @@ function main() {
       assert.ok(copy.floorDeltaText.includes(`-1,1${NBSP}%`));
       assert.ok(copy.floorDeltaText.includes(`300${NBSP}000${NBSP}₫`));
     } else {
-      assert.ok(copy.floorDeltaText.includes('-1.1%'));
+      assert.ok(copy.floorDeltaText.includes(loc === 'vi' ? '-1,1%' : '-1.1%'));
       assert.ok(copy.floorDeltaText.includes('300.000 ₫'));
     }
   }

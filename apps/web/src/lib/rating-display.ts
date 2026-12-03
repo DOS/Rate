@@ -2,7 +2,11 @@
 // fractional fill, the value at one decimal and the count in parentheses.
 // The value itself is never changed here, only rounded for display.
 
-import { formatDecimal, toFormatLocale } from './locale-format';
+import {
+  formatDecimal,
+  formatDecimalMachine,
+  toFormatLocale,
+} from './locale-format';
 
 /** The colour band of a rating: green, orange or red stars. */
 export type RatingTone = 'good' | 'fair' | 'poor';
@@ -101,6 +105,18 @@ export function formatRatingValue(
   digits = 1
 ): string {
   return formatDecimal(shownValue(value, digits), locale, digits);
+}
+
+/**
+ * The same value for a `data-rating` attribute that tests and scripts read
+ * back: `4.6` on vi and en, `4,6` on cs. Never shown to a visitor.
+ */
+export function formatRatingAttr(
+  value: number,
+  locale: string | null | undefined,
+  digits = 1
+): string {
+  return formatDecimalMachine(shownValue(value, digits), locale, digits);
 }
 
 /**

@@ -1,5 +1,6 @@
 import { getTranslations } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
+import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain';
@@ -14,7 +15,7 @@ import {
   isRatingCriterionKey,
 } from '@repo/shared-data/rules';
 import { BsAwardFill, BsTrophyFill } from 'react-icons/bs';
-import { formatRatingValue, roundScore } from '@/lib/rating-display';
+import { roundScore } from '@/lib/rating-display';
 
 const VALID_BADGE_CATEGORIES = new Set<CanonicalCategorySlug>([
   'smartphones',
@@ -255,15 +256,13 @@ export default async function ProductLeaderboardBadges({
                 <BsAwardFill aria-hidden="true" />
               )}
               <span>{titleText}</span>
-              <span className="rate-tabular font-mono text-[13px]">
-                (
-                {formatRatingValue(
-                  b.score5,
-                  lang,
-                  b.criterion === 'combined' ? 1 : 2
-                )}
-                ) ↗
-              </span>
+              <StarRating
+                value={b.score5}
+                size="sm"
+                digits={b.criterion === 'combined' ? 1 : 2}
+                className="rate-badge-stars"
+              />
+              <span aria-hidden="true">↗</span>
             </IntentLink>
           </Badge>
         );

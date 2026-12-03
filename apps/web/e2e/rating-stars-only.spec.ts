@@ -29,7 +29,7 @@ const TEN_POINT_VALUES = ['6.2', '8.4', '8.6'];
 
 /** True when the text holds `value` as a number of its own ("6.2", not "26.25" or "6.2%"). */
 const printsNumber = (text: string, value: string) =>
-  new RegExp(`(?<![\\d.])${value.replace('.', '\\.')}(?![\\d%])`).test(text);
+  new RegExp(`(?<![\\d.,])${value.replace('.', '[.,]')}(?![\\d%])`).test(text);
 
 const TABLET_A = 'e2e-rated-tablet-a';
 const TABLET_B = 'e2e-rated-tablet-b';

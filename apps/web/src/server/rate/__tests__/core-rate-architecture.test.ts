@@ -10313,7 +10313,7 @@ async function runCoreArchitectureSuite() {
     );
     assert.match(
       vCopy900.explanation,
-      /"claimed":0/,
+      /"claimed":"0"/,
       'discountVerdictCopy must not coerce boolean claimed_discount_pct to 1'
     );
 
@@ -11587,9 +11587,9 @@ async function runCoreArchitectureSuite() {
       byCamera.key === 'versusAutoVerdict'
     ) {
       assert.equal(byDefault.values.winner, 'Model A');
-      assert.equal(byDefault.values.score, '★ 4.9');
+      assert.equal(byDefault.values.score, '★ 4,9');
       assert.equal(byCamera.values.winner, 'Model B');
-      assert.equal(byCamera.values.score, '★ 4.5');
+      assert.equal(byCamera.values.score, '★ 4,5');
     }
     assert.equal(byDefault.weightsLabel, null);
     assert.equal(byCamera.weightsLabel, 'Chụp ảnh / Âm thanh');
@@ -11604,7 +11604,7 @@ async function runCoreArchitectureSuite() {
       }),
       {
         key: 'versusAutoVerdictTie',
-        values: { score: '★ 5.0' },
+        values: { score: '★ 5,0' },
         weightsLabel: null,
       }
     );
@@ -13305,7 +13305,7 @@ async function runCoreArchitectureSuite() {
     assert.equal(formatPriceHistoryVnd(18_990_000.4), '18.990.000 ₫');
     assert.equal(formatPriceHistoryVnd(-500), '-');
     assert.equal(formatPriceHistoryVnd(9_000_000_000), '-');
-    assert.equal(formatCompactPriceHistoryVnd(18_500_000), '18.5tr');
+    assert.equal(formatCompactPriceHistoryVnd(18_500_000), '18,5tr');
     assert.equal(formatCompactPriceHistoryVnd(450_000), '450k');
     assert.equal(formatCompactPriceHistoryVnd(-100), '0');
     assert.equal(sanitizePriceHistoryCount(14.8), 15);
