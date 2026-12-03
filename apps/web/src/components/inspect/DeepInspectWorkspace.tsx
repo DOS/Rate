@@ -974,10 +974,13 @@ export function buildInspectAuditMarkdown(params: {
     currency,
     suppressRetailPriceVerdict = false,
   } = params;
+  const masterCategorySlug = master
+    ? getMasterProductCategorySlug(master)
+    : null;
   const mdCurrency =
     currency ||
     resolveListingPriceCurrency({
-      categorySlug: master ? getMasterProductCategorySlug(master) : null,
+      categorySlug: masterCategorySlug,
       metadata: master?.metadata,
     });
   const cleanQuery = sanitizeInspectQuery(queryInput);
@@ -1046,7 +1049,7 @@ export function buildInspectAuditMarkdown(params: {
     `- **${t('mdQuery')}:** \`${cleanQuery}\``,
     ...(master
       ? [
-          `- **${t('mdProduct')}:** ${sanitizeInspectMarkdownInline(resolveInspectProductDisplayName(master, locale), '-', locale)} (\`${sanitizeInspectMarkdownCodeSpan(master.model_key)}\`)`,
+          `- **${t('mdProduct')}:** ${sanitizeInspectMarkdownInline(resolveInspectProductDisplayName(master, locale, { categorySlug: masterCategorySlug }), '-', locale)} (\`${sanitizeInspectMarkdownCodeSpan(master.model_key)}\`)`,
           `- **${t('mdBuyerScore')}:** ${
             hasShownUserRating
               ? `★ ${formatPlainDecimal(formatScoreFixed(clampedUserRating, 2), locale)}/${formatDecimal(5, locale, 1)}`
@@ -3239,7 +3242,9 @@ export default function DeepInspectWorkspace({
                         }
                       >
                         {formatInspectSuggestionLabel(
-                          resolveInspectProductDisplayName(item, locale),
+                          resolveInspectProductDisplayName(item, locale, {
+                            categorySlug: getMasterProductCategorySlug(item),
+                          }),
                           item.min_price,
                           locale,
                           resolveListingPriceCurrency({
