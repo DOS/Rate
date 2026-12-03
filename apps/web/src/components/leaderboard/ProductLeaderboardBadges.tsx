@@ -14,7 +14,7 @@ import {
   isRatingCriterionKey,
 } from '@repo/shared-data/rules';
 import { BsAwardFill, BsTrophyFill } from 'react-icons/bs';
-import { formatRatingValue, roundScore } from '@/lib/rating-display';
+import { formatStarsText, roundScore } from '@/lib/rating-display';
 
 const VALID_BADGE_CATEGORIES = new Set<CanonicalCategorySlug>([
   'smartphones',
@@ -157,6 +157,19 @@ interface ProductLeaderboardBadgesProps {
   locale?: string;
 }
 
+/**
+ * The score in a standing pill: stars, never a bare number (AGENTS.md 0.8),
+ * with the locale's decimal sign (`★ 4,13` vi, `★ 4.13` en). The combined
+ * score shows one decimal, a criterion score two.
+ */
+export function formatStandingScore(
+  score5: number,
+  locale: string | null | undefined,
+  criterion: string
+): string {
+  return formatStarsText(score5, locale, criterion === 'combined' ? 1 : 2);
+}
+
 export default async function ProductLeaderboardBadges({
   badges,
   locale,
@@ -256,13 +269,7 @@ export default async function ProductLeaderboardBadges({
               )}
               <span>{titleText}</span>
               <span className="rate-tabular font-mono text-[13px]">
-                (
-                {formatRatingValue(
-                  b.score5,
-                  lang,
-                  b.criterion === 'combined' ? 1 : 2
-                )}
-                ) ↗
+                ({formatStandingScore(b.score5, lang, b.criterion)}) ↗
               </span>
             </IntentLink>
           </Badge>

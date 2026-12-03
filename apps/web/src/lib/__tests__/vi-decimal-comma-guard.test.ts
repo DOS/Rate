@@ -13,6 +13,8 @@ import viMessages from '../../../locales/vi.json';
 import RadarBadge from '../../components/radar/RadarBadge';
 import StarRating from '../../components/elementary/StarRating';
 import type { RadarSignal } from '../deal-radar';
+import { formatStandingScore } from '../../components/leaderboard/ProductLeaderboardBadges';
+import { buildCustomFieldDisplayRows } from '../custom-fields-display';
 import { discountVerdictCopy } from '../discount-verdict-copy';
 import { formatDecimal, formatDecimalMachine } from '../locale-format';
 import { formatRatingAttr, formatRatingValue } from '../rating-display';
@@ -181,5 +183,48 @@ assert.deepEqual(
   [],
   `vi.json decimals written with a dot:\n${real.join('\n')}`
 );
+
+// 6. The standing pill score is stars with the locale's decimal sign, never a
+// bare number (DOS/Rate#2425).
+assert.equal(formatStandingScore(4.13, 'vi', 'service_quality'), '★ 4,13');
+assert.equal(formatStandingScore(4.13, 'en', 'service_quality'), '★ 4.13');
+assert.equal(formatStandingScore(4.13, 'cs', 'service_quality'), '★ 4,13');
+assert.equal(formatStandingScore(4.26, 'vi', 'combined'), '★ 4,3');
+assert.equal(formatStandingScore(4.26, 'en', 'combined'), '★ 4.3');
+
+// 7. The chain profile card has vi/en/cs labels for its keys, and the internal
+// slug is not a row (DOS/Rate#2425).
+const chainFields = {
+  branch_count: 3,
+  primary_sector: 'Trung tâm Anh ngữ',
+  provinces: ['TP.HCM'],
+  sectors: ['Trung tâm Anh ngữ'],
+  sector_slug: 'english-centers',
+};
+const chainLabels = (locale: string) =>
+  buildCustomFieldDisplayRows(chainFields, 'chains', locale).map(
+    (row) => row.label
+  );
+assert.deepEqual(chainLabels('vi'), [
+  'Số chi nhánh',
+  'Ngành chính',
+  'Ngành hoạt động',
+  'Tỉnh thành',
+]);
+assert.deepEqual(chainLabels('en'), [
+  'Branch count',
+  'Primary sector',
+  'Sectors',
+  'Provinces',
+]);
+assert.deepEqual(chainLabels('cs'), [
+  'Počet poboček',
+  'Hlavní odvětví',
+  'Odvětví',
+  'Kraje a města',
+]);
+for (const label of chainLabels('vi')) {
+  assert.doesNotMatch(label, /Branch|sector|Provinces|slug/i);
+}
 
 console.log('vi-decimal-comma-guard tests passed');
