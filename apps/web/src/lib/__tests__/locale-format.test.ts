@@ -23,8 +23,8 @@ import {
 } from '../locale-format';
 
 // DOS/Rate#1369: Czech pages get Czech number and date forms, while the
-// Vietnamese and English output stays byte-identical to the expressions the
-// call sites used before.
+// Vietnamese output stays byte-identical to the expressions the call sites used
+// before. DOS/Rate#2441: English uses standard English number and date formats.
 
 // Locale normalization: anything unknown falls back to vi.
 assert.equal(toFormatLocale('cs'), 'cs');
@@ -35,9 +35,9 @@ assert.equal(toFormatLocale(''), 'vi');
 assert.equal(toFormatLocale(null), 'vi');
 assert.equal(toFormatLocale(undefined), 'vi');
 
-// Prices and grouped numbers: vi and en equal the old expressions.
+// Prices and grouped numbers: vi (and an unknown locale) equal the old expressions.
 const prices = [1_550_000, 21_990_000, 0, -1_550_000, 999, 1000, 12.5];
-for (const loc of ['vi', 'en', undefined, 'xx'] as const) {
+for (const loc of ['vi', undefined, 'xx'] as const) {
   for (const p of prices) {
     assert.equal(formatNumber(p, loc), p.toLocaleString('vi-VN'));
     assert.equal(formatPriceVnd(p, loc), `${p.toLocaleString('vi-VN')} ₫`);
@@ -45,7 +45,20 @@ for (const loc of ['vi', 'en', undefined, 'xx'] as const) {
   assert.equal(formatNumber(Number.NaN, loc), 'NaN');
 }
 assert.equal(formatPriceVnd(1_550_000, 'vi'), '1.550.000 ₫');
-assert.equal(formatPriceVnd(1_550_000, 'en'), '1.550.000 ₫');
+// en: comma thousands, dot decimals (DOS/Rate#2441).
+for (const loc of ['en', 'en-US', 'EN'] as const) {
+  for (const p of prices) {
+    assert.equal(formatNumber(p, loc), p.toLocaleString('en-US'));
+    assert.equal(formatPriceVnd(p, loc), `${p.toLocaleString('en-US')} ₫`);
+  }
+}
+assert.equal(formatPriceVnd(1_550_000, 'en'), '1,550,000 ₫');
+assert.equal(formatPriceVnd(2_690_000, 'en'), '2,690,000 ₫');
+assert.equal(formatNumber(12.5, 'en'), '12.5');
+assert.equal(formatNumber(-1_550_000, 'en'), '-1,550,000');
+assert.equal(formatNumber(999, 'en'), '999');
+assert.equal(formatPriceVnd(0, 'en'), '0 ₫');
+assert.equal(formatNumber(Number.NaN, 'en'), 'NaN');
 assert.equal(
   formatPriceVnd(1_550_000, 'cs'),
   `1${NBSP}550${NBSP}000${NBSP}₫`,
@@ -133,13 +146,18 @@ assert.equal(formatPercent(60, 'cs'), `60${NBSP}%`);
 assert.equal(formatPercent(0, 'cs'), `0${NBSP}%`);
 assert.equal(formatPercent(5, 'cs', { digits: 1 }), `5,0${NBSP}%`);
 
-// Dates: vi/en equal toLocaleDateString('vi-VN'), cs has the Czech form.
+// Dates: vi equals toLocaleDateString('vi-VN'), cs has the Czech form, en has
+// an unambiguous month name (DOS/Rate#2441).
 const date = new Date(2026, 9, 29);
-for (const loc of ['vi', 'en'] as const) {
+for (const loc of ['vi', undefined] as const) {
   assert.equal(formatDate(date, loc), date.toLocaleDateString('vi-VN'));
   assert.equal(formatDate(date, loc), '29/10/2026');
   assert.equal(formatDate(date.getTime(), loc), '29/10/2026');
 }
+assert.equal(formatDate(date, 'en'), 'Oct 29, 2026');
+assert.equal(formatDate(date.getTime(), 'en'), 'Oct 29, 2026');
+assert.equal(formatDate(new Date(2026, 11, 3), 'en'), 'Dec 3, 2026');
+assert.equal(formatDate(new Date(2026, 10, 2), 'en'), 'Nov 2, 2026');
 // ICU decides the spaces in the Czech date (plain or non-breaking), so the
 // check compares with Intl itself and then with the digits and dots.
 const noSpace = (text: string) => text.replace(/\s/g, '');
@@ -165,6 +183,36 @@ assert.equal(
   new Date(iso).toLocaleDateString('cs-CZ', opts)
 );
 assert.equal(noSpace(formatDate(iso, 'cs', opts)), '17.10.2026');
+// en: a numeric or 2-digit month becomes the month name, so `12/03/2026` (read
+// as March 12 by one half of the readers) never appears.
+assert.equal(formatDate(iso, 'en', opts), 'Oct 17, 2026');
+assert.equal(
+  formatDate(iso, 'en', { timeZone: 'Asia/Ho_Chi_Minh' }),
+  'Oct 17, 2026'
+);
+assert.equal(
+  formatDate(iso, 'en', { month: 'long', day: 'numeric', year: 'numeric' }),
+  'October 17, 2026',
+  'an explicit month name is kept'
+);
+// With a time: the English 12-hour clock, after the date.
+assert.equal(
+  formatDate(iso, 'en', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZone: 'Asia/Ho_Chi_Minh',
+  }).replace(/\s/g, ' '),
+  'Oct 17, 2026, 10:00 AM'
+);
+assert.doesNotMatch(formatDate(date, 'en'), /\d+\/\d+\/\d+/);
+assert.equal(
+  formatDate('not a date', 'en'),
+  'Invalid Date',
+  'An invalid date still prints Invalid Date'
+);
 assert.equal(
   formatDate('not a date', 'vi'),
   new Date('not a date').toLocaleDateString('vi-VN'),

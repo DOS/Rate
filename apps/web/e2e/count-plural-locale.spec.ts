@@ -9,17 +9,17 @@ const CASES = [
   {
     path: '/smartphones/samsung-galaxy-s25-ultra-256gb',
     cs: /^Od 26\s490\s000\s₫ · 1 prodejce$/,
-    en: /^From 26\.490\.000\s₫ · 1 seller$/,
+    en: /^From 26,490,000\s₫ · 1 seller$/,
   },
   {
     path: '/smartphones/iphone-16-pro-max-256gb',
     cs: /^Od 28\s990\s000\s₫ · 2 prodejci$/,
-    en: /^From 28\.990\.000\s₫ · 2 sellers$/,
+    en: /^From 28,990,000\s₫ · 2 sellers$/,
   },
   {
     path: '/smartphones/e2e-bait-price-phone',
     cs: /^Od 3\s030\s000\s₫ · 4 prodejci$/,
-    en: /^From 3\.030\.000\s₫ · 4 sellers$/,
+    en: /^From 3,030,000\s₫ · 4 sellers$/,
   },
 ];
 

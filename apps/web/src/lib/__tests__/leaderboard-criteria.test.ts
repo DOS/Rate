@@ -143,6 +143,16 @@ import type {
   OfferDiscountAnalysis,
 } from '../rate-api';
 
+/** `19,990,000 ₫` (en, DOS/Rate#2441), `19.990.000 ₫` (vi), `19 990 000 ₫` (cs, non-breaking). */
+const localizedPrice19990000 = (locale: string): RegExp =>
+  new RegExp(
+    locale === 'en'
+      ? '19,990,000 ₫'
+      : locale === 'vi'
+        ? '19\\.990\\.000 ₫'
+        : '19\u00a0990\u00a0000\u00a0₫'
+  );
+
 // Per-criterion scores are real or null, never derived from the star rating
 // (DOS/Rate#1143): a well-rated product used to score 5.00 on every
 // criterion, so rankings tied and "#1 Màn hình" chips were invented.
@@ -973,7 +983,7 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
     assert.equal(formatComparePriceVnd(-500, locale), '-');
     assert.match(
       formatComparePriceVnd(19_990_000, locale),
-      /19[\s.\u00a0]990[\s.\u00a0]000[\s\u00a0]₫/
+      localizedPrice19990000(locale)
     );
 
     assert.equal(formatLeaderboardDisplayPriceVnd(0, locale), '-');
@@ -981,7 +991,7 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
     assert.equal(formatLeaderboardDisplayPriceVnd(-500, locale), '-');
     assert.match(
       formatLeaderboardDisplayPriceVnd(19_990_000, locale),
-      /19[\s.\u00a0]990[\s.\u00a0]000[\s\u00a0]₫/
+      localizedPrice19990000(locale)
     );
 
     assert.equal(formatLeaderboardShowdownDelta(4.64, 4.56, 1, locale), null);
@@ -1623,7 +1633,11 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
     );
     assert.ok(
       strikeMatches[0]?.[1]?.includes(
-        locale === 'cs' ? '29\u00a0990\u00a0000' : '29.990.000'
+        locale === 'cs'
+          ? '29\u00a0990\u00a0000'
+          : locale === 'en'
+            ? '29,990,000'
+            : '29.990.000'
       ),
       `${locale}: single <s> shows 29,990,000 VND`
     );
@@ -4930,14 +4944,14 @@ test('DOS/Rate#2150: LeaderboardExplorer hides retail price, deals, and watchlis
     { product: pricedHotel, categorySlug: 'hotels' },
     'en'
   );
-  assert.equal(pricedHotelDisplay.priceText, '5.500.000 ₫/night');
+  assert.equal(pricedHotelDisplay.priceText, '5,500,000 ₫/night');
   assert.equal(pricedHotelDisplay.showStoresTracked, false);
 
   const phoneDisplay = resolveLeaderboardEntryPriceDisplay(
     { product: retailPhone, categorySlug: 'smartphones' },
     'en'
   );
-  assert.equal(phoneDisplay.priceText, '27.990.000 ₫');
+  assert.equal(phoneDisplay.priceText, '27,990,000 ₫');
   assert.equal(phoneDisplay.showStoresTracked, true);
   assert.equal(phoneDisplay.merchantCount, 4);
 
@@ -5025,7 +5039,7 @@ test('DOS/Rate#2150: LeaderboardExplorer hides retail price, deals, and watchlis
     fakeDealRadarSignal,
     'en'
   );
-  assert.equal(pricedHotelMd[6], '5.500.000 ₫/night');
+  assert.equal(pricedHotelMd[6], '5,500,000 ₫/night');
   assert.equal(pricedHotelMd[7], '-');
 
   // 4. SSR checks across vi / en / cs

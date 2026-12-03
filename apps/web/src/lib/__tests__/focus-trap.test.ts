@@ -371,12 +371,20 @@ async function runMarkdownLocaleTests() {
       t: tDetail,
       tVerdict,
     });
-    assert.match(offersMd, /\| 90% \| 15\.990\.000 ₫ \| 18\.990\.000 ₫ \|/);
+    // en groups with commas (DOS/Rate#2441), vi with dots.
+    const vndRx = (dotted: string) =>
+      locale === 'vi' ? dotted : dotted.replace(/\\\./g, ',');
+    assert.match(
+      offersMd,
+      new RegExp(
+        `\\| 90% \\| ${vndRx('15\\.990\\.000')} ₫ \\| ${vndRx('18\\.990\\.000')} ₫ \\|`
+      )
+    );
     assert.match(
       offersMd,
       locale === 'vi'
         ? /\*\*500\.000 ₫ \(3,1%\)\*\*/
-        : /\*\*500\.000 ₫ \(3\.1%\)\*\*/
+        : /\*\*500,000 ₫ \(3\.1%\)\*\*/
     );
 
     const shareMd = buildShareAuditMarkdown({
@@ -401,7 +409,10 @@ async function runMarkdownLocaleTests() {
     );
     assert.match(shareMd, locale === 'vi' ? /★ 4,2\b/ : /★ 4\.2\b/);
     assert.doesNotMatch(shareMd, /8\.4/);
-    assert.match(shareMd, /15\.990\.000 ₫ \(3 /);
+    assert.match(
+      shareMd,
+      locale === 'vi' ? /15\.990\.000 ₫ \(3 / : /15,990,000 ₫ \(3 /
+    );
   }
 
   {

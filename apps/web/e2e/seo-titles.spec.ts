@@ -68,9 +68,13 @@ for (const locale of ['vi', 'en', 'cs']) {
       }
       if (route.endsWith('e2e-medium-name-phone')) {
         expect(title.startsWith('E2E Galaxy Z Flip7'), title).toBe(true);
-        // Czech groups with a no-break space (#1369).
+        // Czech groups with a no-break space (#1369); en with commas (#2441).
         expect(title).toMatch(
-          locale === 'cs' ? /29\s990\s000/ : /29\.990\.000/
+          locale === 'cs'
+            ? /29\s990\s000/
+            : locale === 'en'
+              ? /29,990,000/
+              : /29\.990\.000/
         );
       }
       // Compare titles keep both product names (DOS/Rate#777).
