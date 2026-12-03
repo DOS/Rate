@@ -846,6 +846,7 @@ async function main() {
     '/api/v1/rate/compare',
     '/api/v1/rate/deals',
     '/api/v1/rate/leaderboard',
+    '/api/v1/rate/stats',
     '/api/v1/rate/versus',
     '/api/v1/rate/watchlist',
     '/api/v1/rate/combo-cart',
@@ -863,6 +864,18 @@ async function main() {
     assert.deepEqual(localeParam.schema.enum, ['vi', 'en', 'cs']);
     assert.equal(localeParam.schema.default, 'vi');
   }
+
+  const statsGet = spec.paths['/api/v1/rate/stats']?.get;
+  assert.ok(statsGet, 'GET /api/v1/rate/stats must exist');
+  assert.match(statsGet.description, /product_display_name/);
+  assert.match(statsGet.description, /recentReviewsSample/);
+  assert.doesNotMatch(statsGet.description, /[\u2013\u2014]/);
+  const statsLocaleParam = statsGet.parameters?.find(
+    (p) => p.name === 'locale'
+  );
+  assert.ok(statsLocaleParam, '/api/v1/rate/stats must declare locale param');
+  assert.match(statsLocaleParam.description, /product_display_name/);
+  assert.doesNotMatch(statsLocaleParam.description, /[\u2013\u2014]/);
 
   assert.equal(productsItemProps?.display_name?.type, 'string');
   assert.equal(

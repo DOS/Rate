@@ -1,9 +1,11 @@
 import { NextResponse } from 'next/server';
+import { resolveRecentReviewProductTitle } from '@/lib/rate-api';
 import { getCachedRatePlatformStats } from '@/server/rate';
 import {
   PUBLIC_API_CORS_HEADERS,
   jsonApiError,
 } from '@/server/rate/api-handler';
+import { parseApiDisplayLocale } from '../display-name';
 
 export async function OPTIONS() {
   return new NextResponse(null, {
@@ -16,14 +18,22 @@ export async function OPTIONS() {
  * GET /api/v1/rate/stats
  * Returns live Rate.vn platform telemetry, category counts, and recent AI-audited buyer reviews.
  */
-export async function GET() {
+export async function GET(request?: Request) {
   try {
+    const locale = request ? parseApiDisplayLocale(request) : 'vi';
     const stats = await getCachedRatePlatformStats();
+    const localizedStats = {
+      ...stats,
+      recentReviewsSample: stats.recentReviewsSample.map((rev) => ({
+        ...rev,
+        product_display_name: resolveRecentReviewProductTitle(rev, locale),
+      })),
+    };
 
     return NextResponse.json(
       {
         ok: true,
-        data: stats,
+        data: localizedStats,
       },
       {
         status: 200,
