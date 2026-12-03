@@ -750,6 +750,12 @@ function stripSpecTokensFromFallback(
   return out.replace(/\s+/g, ' ').trim();
 }
 
+function cleanModelSegmentWithFallback(candidate: string): string {
+  const trimmed = candidate.trim();
+  if (!trimmed) return '';
+  return cleanModelRemainder(trimmed) || trimmed;
+}
+
 function resolveModelSegment(
   product: ProductDisplayTitleInput,
   brand: string,
@@ -759,7 +765,7 @@ function resolveModelSegment(
     typeof product.model === 'string' ? product.model.trim() : '';
   if (explicitModel && !UNKNOWN_BRAND_RE.test(explicitModel)) {
     const withoutBrand = stripLeadingBrand(explicitModel, brand);
-    return withoutBrand || explicitModel;
+    return cleanModelSegmentWithFallback(withoutBrand || explicitModel);
   }
 
   const rawName = typeof product.name === 'string' ? product.name.trim() : '';
@@ -777,9 +783,9 @@ function resolveModelSegment(
 
   if (!remainder) {
     const withoutBrand = stripLeadingBrand(rawName, brand);
-    return withoutBrand || rawName;
+    return cleanModelSegmentWithFallback(withoutBrand || rawName);
   }
-  return remainder;
+  return cleanModelSegmentWithFallback(remainder);
 }
 
 function resolveDoorStyleLabel(
@@ -1100,6 +1106,50 @@ function resolveInverterWithFallback(
   return INVERTER_POSITIVE_RE.test(cleanName);
 }
 
+/**
+ * Infers TV panel technology from a TV model code, name, or slug when explicit
+ * specifications and word-boundary panel tokens are absent.
+ */
+export function inferTvPanelTechFromModelCode(
+  code: string | null | undefined,
+  brand: string
+): string {
+  if (typeof code !== 'string') return '';
+  const trimmed = code.trim();
+  if (!trimmed) return '';
+
+  if (/(?:^|[^A-Z])(?:\d{2,3})?QNED\d/i.test(trimmed)) return 'QNED';
+  if (/(?:^|[^A-Z])OLED\d{2,3}[A-Z]/i.test(trimmed)) return 'OLED';
+  if (/(?:^|[^A-Z])\d{2,3}NANO\d/i.test(trimmed)) return 'NanoCell';
+
+  const cleanBrand = brand.trim();
+  const prefixMatch = /^Q[AN](\d{2,3})/i.exec(trimmed);
+  const isSamsungOrQaQn =
+    /^samsung$/i.test(cleanBrand) ||
+    Boolean(
+      (!cleanBrand || UNKNOWN_BRAND_RE.test(cleanBrand)) &&
+      prefixMatch &&
+      STANDARD_TV_INCH_SIZES.has(Number(prefixMatch[1]))
+    );
+
+  if (isSamsungOrQaQn) {
+    const neoMatch = /\bQ[AN](\d{2,3})QN\d/i.exec(trimmed);
+    if (neoMatch && STANDARD_TV_INCH_SIZES.has(Number(neoMatch[1]))) {
+      return 'Neo QLED';
+    }
+    const oledMatch = /\bQA(\d{2,3})S\d{2}/i.exec(trimmed);
+    if (oledMatch && STANDARD_TV_INCH_SIZES.has(Number(oledMatch[1]))) {
+      return 'OLED';
+    }
+    const qledMatch = /\bQA(\d{2,3})Q\d/i.exec(trimmed);
+    if (qledMatch && STANDARD_TV_INCH_SIZES.has(Number(qledMatch[1]))) {
+      return 'QLED';
+    }
+  }
+
+  return '';
+}
+
 function formatTvTitle(
   product: ProductDisplayTitleInput,
   locale: FormatLocale,
@@ -1109,7 +1159,14 @@ function formatTvTitle(
   const cleanName = cleanNameForDescriptors(product);
   const explicitPanelTech = cleanSpecToken(custom.panel_tech);
   const panelNameMatch = matchFirstRule(cleanName, TV_PANEL_TECH_RULES);
-  const panelTech = explicitPanelTech || panelNameMatch?.value || '';
+  const inferredPanelTech =
+    !explicitPanelTech && !panelNameMatch
+      ? ([product.model, product.name, product.slug]
+          .map((code) => inferTvPanelTechFromModelCode(code, brand))
+          .find(Boolean) ?? '')
+      : '';
+  const panelTech =
+    explicitPanelTech || panelNameMatch?.value || inferredPanelTech;
 
   const displayRes =
     isPlainRecord(product.specifications) &&
