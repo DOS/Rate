@@ -12,6 +12,7 @@ import {
   extractSelectedVariantFromDom,
   flattenJsonLdEntities,
   isJsonLdProductEntity,
+  isUsefulTitleSpecSegment,
   parseVndPriceText,
   sanitizeProductUrl,
 } from './extractors/ecommerce-detector.js';
@@ -17629,6 +17630,178 @@ async function runTests() {
 
     console.log(
       '  ✅ [DOS/Rate#2192: Non-retail place pill suppression & sidepanel retail UI hiding] Verified'
+    );
+  }
+
+  // Verify DOS/Rate#2372: Multi-category spec segments preserved in cleanExtractedProductTitle
+  {
+    assert.equal(
+      cleanExtractedProductTitle(
+        'Smart Tivi Samsung QLED | 65 inch | 120Hz | 4K | Điện Máy Xanh'
+      ),
+      'Smart Tivi Samsung QLED 65 inch 120Hz 4K',
+      'TV spec segments (inch, Hz, 4K) must be preserved while platform suffix is stripped'
+    );
+    assert.equal(
+      cleanExtractedProductTitle(
+        'Máy lạnh Daikin | 1.5 HP | 12000 BTU | Inverter | Nguyễn Kim'
+      ),
+      'Máy lạnh Daikin 1.5 HP 12000 BTU Inverter',
+      'AC spec segments (HP, BTU, Inverter) must be preserved'
+    );
+    assert.equal(
+      cleanExtractedProductTitle('Tủ lạnh Toshiba | 417 lít | Inverter'),
+      'Tủ lạnh Toshiba 417 lít Inverter',
+      'Refrigerator spec segments (lit, Inverter) must be preserved'
+    );
+    assert.equal(
+      cleanExtractedProductTitle('Máy giặt LG AI DD | 10 kg'),
+      'Máy giặt LG AI DD 10 kg',
+      'Washer spec segment (kg) must be preserved'
+    );
+    assert.equal(
+      cleanExtractedProductTitle('Máy lọc không khí Xiaomi | 400 m3/h'),
+      'Máy lọc không khí Xiaomi 400 m3/h',
+      'Air purifier CADR segment (m3/h) must be preserved'
+    );
+    assert.equal(
+      cleanExtractedProductTitle(
+        'Màn hình LG UltraGear | 27 inch | 180Hz | QHD | GearVN'
+      ),
+      'Màn hình LG UltraGear 27 inch 180Hz QHD',
+      'Monitor spec segments (inch, Hz, QHD) must be preserved'
+    );
+    assert.equal(
+      cleanExtractedProductTitle('Máy ảnh Sony Alpha A6700 | 24.2MP'),
+      'Máy ảnh Sony Alpha A6700 24.2MP',
+      'Camera sensor resolution segment (MP) must be preserved'
+    );
+    assert.equal(
+      cleanExtractedProductTitle(
+        'Kem chống nắng La Roche-Posay | 50ml | SPF50+ PA++++'
+      ),
+      'Kem chống nắng La Roche-Posay 50ml SPF50+ PA++++',
+      'Cosmetics volume and sun protection segments must be preserved'
+    );
+    assert.equal(
+      cleanExtractedProductTitle('Vitamin C DHC | 60 viên | 1000mg'),
+      'Vitamin C DHC 60 viên 1000mg',
+      'Supplement count and dosage segments must be preserved'
+    );
+    assert.equal(
+      cleanExtractedProductTitle('iPhone 16 Pro | 256GB'),
+      'iPhone 16 Pro 256GB',
+      'Smartphone storage segment (GB) must be preserved'
+    );
+
+    // Boilerplate and price rejection
+    assert.equal(
+      cleanExtractedProductTitle(
+        'Tai nghe Sony WH-1000XM5 | Chính hãng | Trả góp 0% | Bảo hành 24 tháng | Giá rẻ 15.990.000₫ | Giao nhanh 2h'
+      ),
+      'Tai nghe Sony WH-1000XM5',
+      'Promo, warranty, shipping, and price boilerplate segments must all be dropped'
+    );
+
+    // Direct helper coverage across additional units, boundaries, NFD->NFC, and rejections
+    for (const validSeg of [
+      '2TB',
+      '512 MB',
+      '27 in',
+      '65"',
+      '8K',
+      'WQHD',
+      'FHD',
+      'UHD',
+      'OLED',
+      'QLED',
+      'Neo QLED',
+      'Mini LED',
+      'AMOLED',
+      'IPS',
+      'VA',
+      '1.5 ngựa',
+      '300 lit',
+      '417L',
+      '400 m³/h',
+      '1200W',
+      '50mm',
+      '200g',
+      '500 mcg',
+      '2000 IU',
+      '30 gói',
+      '50 miếng',
+      '48 tã',
+      'Small 50ml',
+      '417 l\u0069\u0301t',
+    ]) {
+      assert.equal(
+        isUsefulTitleSpecSegment(validSeg),
+        true,
+        `Expected useful spec segment to be accepted: ${validSeg}`
+      );
+    }
+
+    for (const invalidSeg of [
+      '',
+      '   ',
+      'a'.repeat(49),
+      '15.990.000₫',
+      '15.990.000đ',
+      '15.990.000 VND',
+      '15990000 vnđ',
+      'In màu tốc độ cao',
+      'May giat va say',
+      'Ch\u0069\u0301nh h\u0061\u0303ng',
+      'Giá tốt',
+      'Giá sốc',
+      'Giảm giá 50%',
+      'Ưu đãi đặc biệt',
+      'Khuyến mãi lớn',
+      'Freeship toàn quốc',
+      'Miễn phí vận chuyển',
+      'Mua ngay',
+      'Đặt trước',
+      'Hàng mới về',
+      'Quà tặng kèm',
+      'Tặng kèm bao da',
+      'Nhập khẩu 50ml',
+      'Nhà thuốc Long Châu',
+      'Cửa hàng chính thức',
+      'Official Store',
+      'Shopee Mall',
+    ]) {
+      assert.equal(
+        isUsefulTitleSpecSegment(invalidSeg),
+        false,
+        `Expected non-spec/boilerplate segment to be rejected: ${invalidSeg}`
+      );
+    }
+
+    // Cap kept post-pipe spec segments at 5
+    assert.equal(
+      cleanExtractedProductTitle(
+        'TV Pro | 65 inch | 120Hz | 4K | QLED | Mini LED | 256GB'
+      ),
+      'TV Pro 65 inch 120Hz 4K QLED Mini LED',
+      'At most 5 post-pipe spec segments should be kept'
+    );
+
+    // ReDoS linear-time guard on adversarial repeated pipe strings
+    const adversarialRepeatedPipes = `Product${' | Chính hãng 256GB 120Hz giá rẻ'.repeat(200)}`;
+    const redosStartMs = performance.now();
+    const adversarialResult = cleanExtractedProductTitle(
+      adversarialRepeatedPipes
+    );
+    const redosElapsedMs = performance.now() - redosStartMs;
+    assert.equal(adversarialResult, 'Product');
+    assert.ok(
+      redosElapsedMs < 20,
+      `Adversarial repeated pipe input took ${redosElapsedMs.toFixed(2)}ms (must be < 20ms)`
+    );
+
+    console.log(
+      '  ✅ [DOS/Rate#2372: Multi-category title spec segment preservation] Verified'
     );
   }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
