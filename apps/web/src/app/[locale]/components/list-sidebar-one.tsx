@@ -22,6 +22,7 @@ import {
 import {
   applySidebarBankTypeSelect,
   applySidebarDistrictSelect,
+  applySidebarProviderTypeSelect,
   applySidebarProvinceSelect,
   applySidebarRelationToggle,
   applySidebarSectorSelect,
@@ -31,6 +32,12 @@ import {
   sanitizeSidebarRelationValues,
 } from '@/lib/sidebar-copy';
 import { formatBankTypeLabel, sanitizeBankType } from '@/lib/bank-type-format';
+import {
+  formatHostingProviderTypeLabel,
+  formatTelecomProviderTypeLabel,
+  sanitizeHostingProviderType,
+  sanitizeTelecomProviderType,
+} from '@/lib/service-provider-type-format';
 import {
   formatVietnamDistrictLabel,
   formatVietnamProvinceLabel,
@@ -45,7 +52,9 @@ import {
   type BankTypeFacet,
   type CategoryRelationFacet,
   type ChainSectorFacet,
+  type HostingProviderTypeFacet,
   type PlaceLocationFacetsPayload,
+  type TelecomProviderTypeFacet,
 } from '@repo/shared-data/rules';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -60,6 +69,8 @@ export interface ListSidebarOneProps {
   locationFacets?: PlaceLocationFacetsPayload;
   sectorFacets?: ChainSectorFacet[];
   bankTypeFacets?: BankTypeFacet[];
+  hostingProviderTypeFacets?: HostingProviderTypeFacet[];
+  telecomProviderTypeFacets?: TelecomProviderTypeFacet[];
 }
 
 export function sanitizeSidebarRating(value: unknown): number {
@@ -238,6 +249,8 @@ export default function ListSidebarOne({
   locationFacets,
   sectorFacets = [],
   bankTypeFacets = [],
+  hostingProviderTypeFacets = [],
+  telecomProviderTypeFacets = [],
 }: ListSidebarOneProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -285,6 +298,12 @@ export default function ListSidebarOne({
     : null;
   const currentSector = sanitizeSidebarAdminCode(searchParams?.get('sector'));
   const currentBankType = sanitizeBankType(searchParams?.get('type'));
+  const currentHostingProviderType = sanitizeHostingProviderType(
+    searchParams?.get('type')
+  );
+  const currentTelecomProviderType = sanitizeTelecomProviderType(
+    searchParams?.get('type')
+  );
 
   const sliderMin = schema.priceRangeMillion.min;
   const sliderMax = schema.priceRangeMillion.max;
@@ -479,6 +498,12 @@ export default function ListSidebarOne({
   const handleBankTypeSelect = (bankType: string | null) => {
     updateUrlParams((params) => {
       applySidebarBankTypeSelect(params, bankType);
+    });
+  };
+
+  const handleProviderTypeSelect = (providerType: string | null) => {
+    updateUrlParams((params) => {
+      applySidebarProviderTypeSelect(params, providerType);
     });
   };
 
@@ -821,6 +846,98 @@ export default function ListSidebarOne({
                   </div>
                 </div>
               )}
+
+              {/* 4a-ter. Hosting Provider Type Filter (/hosting-providers) */}
+              {categorySlug === 'hosting-providers' &&
+                hostingProviderTypeFacets.length > 0 && (
+                  <div data-testid="sidebar-hosting-provider-type-facets">
+                    <h3 className={styles.h3}>
+                      {t('sidebar.hostingProviderTypeHeader')}
+                    </h3>
+                    <div className={styles.chips}>
+                      <FilterChip
+                        type="radio"
+                        name="hostingProviderTypeFilter"
+                        id="hosting-provider-type-all"
+                        checked={!currentHostingProviderType}
+                        onChange={() => handleProviderTypeSelect(null)}
+                        label={t('sidebar.allHostingProviderTypes')}
+                      />
+                      {hostingProviderTypeFacets.map((facet) => {
+                        const checked =
+                          currentHostingProviderType ===
+                          facet.hosting_provider_type;
+                        const label =
+                          formatHostingProviderTypeLabel(
+                            facet.hosting_provider_type,
+                            locale
+                          ) ?? facet.hosting_provider_type;
+                        const inputId = `hosting-provider-type-${facet.hosting_provider_type}`;
+                        return (
+                          <FilterChip
+                            key={facet.hosting_provider_type}
+                            type="radio"
+                            name="hostingProviderTypeFilter"
+                            id={inputId}
+                            checked={checked}
+                            onChange={() =>
+                              handleProviderTypeSelect(
+                                facet.hosting_provider_type
+                              )
+                            }
+                            label={`${label} (${formatNumber(facet.provider_count, locale)})`}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+              {/* 4a-quater. Telecom Provider Type Filter (/telecom-providers) */}
+              {categorySlug === 'telecom-providers' &&
+                telecomProviderTypeFacets.length > 0 && (
+                  <div data-testid="sidebar-telecom-provider-type-facets">
+                    <h3 className={styles.h3}>
+                      {t('sidebar.telecomProviderTypeHeader')}
+                    </h3>
+                    <div className={styles.chips}>
+                      <FilterChip
+                        type="radio"
+                        name="telecomProviderTypeFilter"
+                        id="telecom-provider-type-all"
+                        checked={!currentTelecomProviderType}
+                        onChange={() => handleProviderTypeSelect(null)}
+                        label={t('sidebar.allTelecomProviderTypes')}
+                      />
+                      {telecomProviderTypeFacets.map((facet) => {
+                        const checked =
+                          currentTelecomProviderType ===
+                          facet.telecom_provider_type;
+                        const label =
+                          formatTelecomProviderTypeLabel(
+                            facet.telecom_provider_type,
+                            locale
+                          ) ?? facet.telecom_provider_type;
+                        const inputId = `telecom-provider-type-${facet.telecom_provider_type}`;
+                        return (
+                          <FilterChip
+                            key={facet.telecom_provider_type}
+                            type="radio"
+                            name="telecomProviderTypeFilter"
+                            id={inputId}
+                            checked={checked}
+                            onChange={() =>
+                              handleProviderTypeSelect(
+                                facet.telecom_provider_type
+                              )
+                            }
+                            label={`${label} (${formatNumber(facet.provider_count, locale)})`}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
               {/* 4b. Related-Item Partner Facets (e.g. Developer, Contractor, Management, #2082) */}
               {Array.isArray(relationFacets) &&

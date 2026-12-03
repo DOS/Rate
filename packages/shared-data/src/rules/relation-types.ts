@@ -13,6 +13,7 @@ const RELATION_CODES = [
   'issued_by',
   'part_of_chain',
   'made_by',
+  'provided_by',
 ] as const;
 
 type RelationTypeCode = (typeof RELATION_CODES)[number];
@@ -185,6 +186,16 @@ interface BankTypeFacet {
   readonly bank_count: number;
 }
 
+interface HostingProviderTypeFacet {
+  readonly hosting_provider_type: string;
+  readonly provider_count: number;
+}
+
+interface TelecomProviderTypeFacet {
+  readonly telecom_provider_type: string;
+  readonly provider_count: number;
+}
+
 const RELATION_FILTER_PARAM_PREFIX = 'rel_';
 
 const RELATION_TYPES_CATALOG: Readonly<
@@ -315,6 +326,23 @@ const RELATION_TYPES_CATALOG: Readonly<
     isClickableField: true,
     displayOrder: 6,
   },
+  provided_by: {
+    code: 'provided_by',
+    forwardLabel: {
+      vi: 'Nhà cung cấp dịch vụ',
+      en: 'Service Provider',
+      cs: 'Poskytovatel',
+    },
+    reverseLabel: {
+      vi: 'Gói dịch vụ đang cung cấp',
+      en: 'Services Provided',
+      cs: 'Poskytované služby',
+    },
+    allowedSourceCategories: ['vps-hosting', 'internet-telecom'],
+    allowedTargetCategories: ['hosting-providers', 'telecom-providers'],
+    isClickableField: true,
+    displayOrder: 7,
+  },
 };
 
 const REAL_ESTATE_RELATION_FILTER_TYPES: readonly RelationTypeCode[] = [
@@ -426,4 +454,6 @@ export type {
   PlaceLocationFacetsPayload,
   ChainSectorFacet,
   BankTypeFacet,
+  HostingProviderTypeFacet,
+  TelecomProviderTypeFacet,
 };

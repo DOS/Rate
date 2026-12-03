@@ -410,6 +410,7 @@ export const SUPPORTED_SERVICE_PLATFORMS = [
   'hostvn',
   'bkns',
   'longvan',
+  'vinahost',
 ] as const;
 
 export const SupportedServicePlatformSchema = z.enum(

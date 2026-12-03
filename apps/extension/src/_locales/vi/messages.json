@@ -547,6 +547,12 @@
   "categoryBankBranches": {
     "message": "Chi nhánh Ngân hàng"
   },
+  "categoryHostingProviders": {
+    "message": "Nhà cung cấp Hosting & Cloud"
+  },
+  "categoryTelecomProviders": {
+    "message": "Nhà mạng & Viễn thông"
+  },
   "categoryFallback": {
     "message": "Thiết bị"
   },

@@ -50,6 +50,8 @@ const CANONICAL_CATEGORY_SLUGS: ReadonlySet<string> =
     'chains',
     'banks',
     'bank-branches',
+    'hosting-providers',
+    'telecom-providers',
   ]);
 
 /**

@@ -1340,6 +1340,8 @@ const VALID_PRODUCT_CATEGORY_SLUGS = new Set([
   'chains',
   'banks',
   'bank-branches',
+  'hosting-providers',
+  'telecom-providers',
 ]);
 
 const VALID_BRAND_TOKEN_REGEX =

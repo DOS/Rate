@@ -207,17 +207,28 @@ export function applySidebarSectorSelect(
 }
 
 /**
- * Selects or clears `?type=<bank_type>` on `/banks`.
+ * Selects or clears `?type=<provider_type>` on `/banks`, `/hosting-providers`,
+ * or `/telecom-providers`.
  */
-export function applySidebarBankTypeSelect(
+export function applySidebarProviderTypeSelect(
   params: URLSearchParams,
-  bankType: string | null
+  providerType: string | null
 ): void {
-  const clean = sanitizeSidebarAdminCode(bankType);
+  const clean = sanitizeSidebarAdminCode(providerType);
   const current = sanitizeSidebarAdminCode(params.get('type'));
   if (!clean || clean === current) {
     params.delete('type');
   } else {
     params.set('type', clean);
   }
+}
+
+/**
+ * Selects or clears `?type=<bank_type>` on `/banks`.
+ */
+export function applySidebarBankTypeSelect(
+  params: URLSearchParams,
+  bankType: string | null
+): void {
+  applySidebarProviderTypeSelect(params, bankType);
 }

@@ -200,6 +200,8 @@ const CATEGORY_DESC_KEYS = {
   chains: 'catDescChains',
   banks: 'catDescBanks',
   'bank-branches': 'catDescBankBranches',
+  'hosting-providers': 'catDescHostingProviders',
+  'telecom-providers': 'catDescTelecomProviders',
 } as const;
 
 type KnownCategorySlug = keyof typeof CATEGORY_DESC_KEYS;
@@ -239,6 +241,7 @@ function getCategoryIcon(slug: string) {
     case 'bank-branches':
       return <BsBank />;
     case 'internet-telecom':
+    case 'telecom-providers':
       return <BsWifi />;
     case 'supplements':
       return <BsCapsule />;
@@ -269,6 +272,7 @@ function getCategoryIcon(slug: string) {
     case 'cameras':
       return <BsCamera />;
     case 'vps-hosting':
+    case 'hosting-providers':
       return <BsServer />;
     case 'real-estate-projects':
       return <BsBuildings />;

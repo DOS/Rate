@@ -57,7 +57,9 @@
       "property-management": "Správa nemovitostí",
       "chains": "Řetězce",
       "banks": "Banky",
-      "bank-branches": "Pobočky bank"
+      "bank-branches": "Pobočky bank",
+      "hosting-providers": "Hosting a cloud",
+      "telecom-providers": "Operátoři"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, součást ekosystému DOS. Porovnání parametrů, skutečná historie cen a recenze z mnoha obchodů.",
@@ -114,7 +116,9 @@
         "property-management": "Správa nemovitostí",
         "chains": "Řetězce a sítě",
         "banks": "Banky",
-        "bank-branches": "Pobočky bank"
+        "bank-branches": "Pobočky bank",
+        "hosting-providers": "Poskytovatelé hostingu a cloudu",
+        "telecom-providers": "Telekomunikační operátoři"
       },
       "bannerTitle": "Ověřte skutečnou cenu a filtrované recenze před nákupem",
       "bannerDesc": "Vložte odkaz na produkt nebo si nastavte cílovou cenu a vyhněte se uměle navýšeným slevám.",
@@ -512,7 +516,11 @@
     "catBanks": "Banky",
     "catBanksUnit": "bank",
     "catBankBranches": "Pobočky bank",
-    "catBankBranchesUnit": "poboček"
+    "catBankBranchesUnit": "poboček",
+    "catHostingProviders": "Poskytovatelé hostingu a cloudu",
+    "catHostingProvidersUnit": "poskytovatelů",
+    "catTelecomProviders": "Telekomunikační operátoři",
+    "catTelecomProvidersUnit": "operátorů"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Hodnocení kritérií od recenzentů nebo expertů",
@@ -705,7 +713,11 @@
     "catBanks": "Banky",
     "tabBanks": "Banky",
     "catBankBranches": "Pobočky bank",
-    "tabBankBranches": "Pobočky bank"
+    "tabBankBranches": "Pobočky bank",
+    "catHostingProviders": "Hosting a cloud",
+    "tabHostingProviders": "Hosting a cloud",
+    "catTelecomProviders": "Operátoři",
+    "tabTelecomProviders": "Operátoři"
   },
   "reviews": {
     "reviewsShowMore": "Zobrazit {count, plural, one {# další recenzi} few {# další recenze} other {# dalších recenzí}}",
@@ -1020,7 +1032,16 @@
     "pointCrit_convenience": "Pokrytí a dostupnost",
     "pointCrit_digital_experience": "Aplikace a digitální bankovnictví",
     "pointCrit_fees_transparency": "Poplatky a transparentnost",
-    "pointCrit_product_ecosystem": "Ekosystém karet a spoření"
+    "pointCrit_product_ecosystem": "Ekosystém karet a spoření",
+    "pointCrit_uptime_reliability": "Dostupnost a SLA",
+    "pointCrit_support_quality": "Podpora 24/7",
+    "pointCrit_pricing_value": "Cena a prodloužení",
+    "pointCrit_security_features": "Zabezpečení a zálohy",
+    "pointCrit_network_speed": "Rychlost sítě",
+    "pointCrit_coverage_infrastructure": "Pokrytí a infrastruktura",
+    "pointCrit_customer_service": "Instalace a podpora",
+    "pointCrit_pricing_transparency": "Transparentnost cen",
+    "pointCrit_equipment_ecosystem": "Zařízení a ekosystém"
   },
   "watchlist": {
     "metaTitle": "Seznam hlídaných cen a upozornění na slevy | Rate.vn",
@@ -1872,7 +1893,9 @@
     "relatedKpiReviewsLabel": "Ověřené recenze",
     "jumpNavChainBranches": "Pobočky ({count})",
     "relatedTrackRecordChainHeading": "Přehled poboček značky {name}",
-    "relatedKpiBranchCountLabel": "Propojené pobočky"
+    "relatedKpiBranchCountLabel": "Propojené pobočky",
+    "relatedForward_provided_by": "Poskytovatel",
+    "relatedReverse_provided_by": "Poskytované služby"
   },
   "bankDetail": {
     "jumpNavBankProducts": "Finanční produkty ({count})",
@@ -1881,7 +1904,12 @@
     "relatedAllCategories": "Vše",
     "relatedAnnualFeeFree": "Zdarma",
     "relatedAnnualFeeLabel": "Roční poplatek: {fee}",
-    "relatedInterestRateLabel": "Úroková sazba: {rate}"
+    "relatedInterestRateLabel": "Úroková sazba: {rate}",
+    "jumpNavServicePlans": "Tarify a služby ({count})",
+    "relatedTrackRecordHostingHeading": "Přehled hostingových a cloudových tarifů {name}",
+    "relatedTrackRecordTelecomHeading": "Přehled telekomunikačních tarifů {name}",
+    "relatedKpiServicePlanCountLabel": "Poskytované služby",
+    "relatedMonthlyPriceLabel": "Cena: {price}"
   },
   "chainBranches": {
     "chainBranchesEyebrow": "Síť poboček",
@@ -1998,7 +2026,9 @@
     "catDescPropertyManagement": "Hodnocení správců budov podle bezpečnosti, transparentnosti fondu oprav a údržby",
     "catDescChains": "Hodnocení řetězců podle konzistence poboček, kvality, zákaznické péče a pokrytí",
     "catDescBanks": "Hodnocení bank ve Vietnamu podle bezpečnosti, mobilní aplikace, poplatků a finančních produktů",
-    "catDescBankBranches": "Hodnocení bankovních poboček podle kvality obsluhy, rychlosti, bankomatů 24/7 a lokality"
+    "catDescBankBranches": "Hodnocení bankovních poboček podle kvality obsluhy, rychlosti, bankomatů 24/7 a lokality",
+    "catDescHostingProviders": "Hodnocení poskytovatelů hostingu, VPS a cloudu podle SLA, výkonu infrastruktury, podpory 24/7 a zabezpečení",
+    "catDescTelecomProviders": "Hodnocení telekomunikačních operátorů podle rychlosti sítě, pokrytí, servisu a transparentnosti cen"
   },
   "developers": {
     "seoTitle": "Dokumentace REST API v1 pro vývojáře | Rate.vn",
@@ -2496,6 +2526,16 @@
         "titleCount": "Recenze poboček bank ({count, plural, one {# pobočka} few {# pobočky} other {# poboček}}) | Rate.vn",
         "titleDefault": "Recenze poboček a obchodních míst bank | Rate.vn",
         "description": "Porovnejte pobočky bank podle kvality obsluhy, rychlosti vyřízení, bankomatů 24/7, lokality a transparentnosti na Rate.vn."
+      },
+      "hosting-providers": {
+        "titleCount": "Žebříček poskytovatelů hostingu a cloudu ({count, plural, one {# poskytovatel} few {# poskytovatelé} other {# poskytovatelů}}) | Rate.vn",
+        "titleDefault": "Žebříček poskytovatelů hostingu a cloudu | Rate.vn",
+        "description": "Porovnejte poskytovatele hostingu, VPS a cloudu podle dostupnosti SLA, výkonu infrastruktury, podpory 24/7 a zabezpečení na Rate.vn."
+      },
+      "telecom-providers": {
+        "titleCount": "Žebříček telekomunikačních operátorů ({count, plural, one {# operátor} few {# operátoři} other {# operátorů}}) | Rate.vn",
+        "titleDefault": "Žebříček telekomunikačních operátorů a ISP | Rate.vn",
+        "description": "Porovnejte telekomunikační operátory a ISP podle rychlosti sítě, pokrytí infrastruktury, kvality servisu a transparentnosti cen na Rate.vn."
       }
     },
     "sortOptions": {
@@ -2921,6 +2961,20 @@
         "searchPlaceholder": "Hledat pobočku, banku, okres nebo ulici...",
         "presets": {},
         "features": {}
+      },
+      "hosting-providers": {
+        "title": "Poskytovatelé hostingu a cloudu",
+        "subtitle": "Porovnejte dostupnost SLA, výkon infrastruktury, podporu 24/7, transparentnost cen a zabezpečení",
+        "searchPlaceholder": "Hledat poskytovatele (Viettel IDC, VNPT Cloud, FPT, AZDIGI, VinaHost, AWS)...",
+        "presets": {},
+        "features": {}
+      },
+      "telecom-providers": {
+        "title": "Telekomunikační operátoři",
+        "subtitle": "Porovnejte rychlost sítě, pokrytí infrastruktury, servis, transparentnost cen a zařízení",
+        "searchPlaceholder": "Hledat operátora (Viettel Telecom, VNPT, FPT Telecom, MobiFone, Wintel)...",
+        "presets": {},
+        "features": {}
       }
     },
     "page": {
@@ -2974,7 +3028,8 @@
       "chipProvince": "Oblast: {province}",
       "chipDistrict": "Okres: {district}",
       "chainBranchesTag": "{count, plural, one {# pobočka} few {# pobočky} other {# poboček}}",
-      "bankProductsTag": "{count, plural, one {# finanční produkt} few {# finanční produkty} other {# finančních produktů}}"
+      "bankProductsTag": "{count, plural, one {# finanční produkt} few {# finanční produkty} other {# finančních produktů}}",
+      "providerServicesTag": "{count, plural, one {# tarif} few {# tarify} other {# tarifů}}"
     },
     "toolbar": {
       "unratedText": "N/A",
@@ -3036,7 +3091,12 @@
       "locationProvinceHeader": "Provincie / město",
       "locationDistrictHeader": "Okres / čtvrť",
       "allProvinces": "Všechny provincie",
-      "allDistricts": "Všechny okresy"
+      "allDistricts": "Všechny okresy",
+      "rel_provided_by": "Poskytovatel",
+      "hostingProviderTypeHeader": "Typ poskytovatele",
+      "allHostingProviderTypes": "Všichni poskytovatelé",
+      "telecomProviderTypeHeader": "Typ operátora",
+      "allTelecomProviderTypes": "Všichni operátoři"
     }
   },
   "heroSearch": {

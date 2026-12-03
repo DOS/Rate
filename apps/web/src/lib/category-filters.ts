@@ -1264,7 +1264,14 @@ export const CATEGORY_FILTER_SCHEMAS: Record<string, CategoryFilterSchema> = {
     categorySubtitle:
       'So sánh hiệu năng, uptime, tốc độ mạng và SSD NVMe, hỗ trợ kỹ thuật và giá cước theo tháng',
     searchPlaceholder: 'Tìm Cloud VPS Nhân Hòa, P.A Việt Nam, HOSTVN, BKNS...',
-    defaultBrands: ['Nhân Hòa', 'P.A Việt Nam', 'HOSTVN', 'BKNS', 'Long Vân'],
+    defaultBrands: [
+      'Nhân Hòa',
+      'P.A Việt Nam',
+      'HOSTVN',
+      'BKNS',
+      'Long Vân',
+      'VinaHost',
+    ],
     ramOptionsGb: [],
     storageOptionsGb: [],
     priceRangeMillion: {
@@ -1458,6 +1465,48 @@ export const CATEGORY_FILTER_SCHEMAS: Record<string, CategoryFilterSchema> = {
       'Đánh giá chất lượng phục vụ, tốc độ xử lý, tiện nghi ATM/CDM, vị trí và minh bạch giao dịch tại chi nhánh và phòng giao dịch ngân hàng',
     searchPlaceholder:
       'Tìm chi nhánh, phòng giao dịch, ngân hàng, quận/huyện...',
+    defaultBrands: [],
+    ramOptionsGb: [],
+    storageOptionsGb: [],
+    priceRangeMillion: {
+      min: 0,
+      max: 0,
+      step: 1,
+    },
+    pricePresets: [],
+    featureCheckboxes: [],
+  },
+
+  'hosting-providers': {
+    categorySlug: 'hosting-providers',
+    directorySlug: 'organizations',
+    directoryName: 'Doanh nghiệp & Tổ chức',
+    categoryTitle: 'Nhà cung cấp Hosting & Cloud',
+    categorySubtitle:
+      'Đánh giá độ ổn định SLA, hiệu năng hạ tầng, hỗ trợ kỹ thuật 24/7, minh bạch gia hạn và bảo mật của các nhà cung cấp hosting, VPS & cloud',
+    searchPlaceholder:
+      'Tìm nhà cung cấp (VD: Viettel IDC, VNPT Cloud, FPT Smart Cloud, AZDIGI, VinaHost, AWS)...',
+    defaultBrands: [],
+    ramOptionsGb: [],
+    storageOptionsGb: [],
+    priceRangeMillion: {
+      min: 0,
+      max: 0,
+      step: 1,
+    },
+    pricePresets: [],
+    featureCheckboxes: [],
+  },
+
+  'telecom-providers': {
+    categorySlug: 'telecom-providers',
+    directorySlug: 'organizations',
+    directoryName: 'Doanh nghiệp & Tổ chức',
+    categoryTitle: 'Nhà mạng & Viễn thông',
+    categorySubtitle:
+      'Đánh giá tốc độ đường truyền, vùng phủ sóng hạ tầng, lắp đặt bảo trì, minh bạch giá cước và hệ sinh thái thiết bị của các nhà mạng Việt Nam',
+    searchPlaceholder:
+      'Tìm nhà mạng (VD: Viettel Telecom, VNPT, FPT Telecom, MobiFone, Wintel)...',
     defaultBrands: [],
     ramOptionsGb: [],
     storageOptionsGb: [],

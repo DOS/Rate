@@ -94,7 +94,7 @@ describe('Wave E5 shared-data and prompt contracts', () => {
       'english-centers',
       'spas-aesthetics',
     ]);
-    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 35);
+    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 37);
     for (const slug of WAVE_E5_SLUGS) {
       assert.equal(getRatingCriteriaVersion(slug), 8);
       assert.equal(aiCategoryOpen(slug), true);

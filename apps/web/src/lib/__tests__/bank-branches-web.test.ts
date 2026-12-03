@@ -87,7 +87,7 @@ async function main() {
   );
 
   // 1. Canonical registration, Place classification, routes, & part_of_chain source allowlist
-  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 34);
+  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 36);
   assert.deepEqual([...BANK_BRANCH_PLACE_CATEGORY_SLUGS], ['bank-branches']);
   assert.equal(isCanonicalCategorySlug('bank-branches'), true);
   assert.equal(isPlaceCategorySlug('bank-branches'), true);
@@ -830,11 +830,13 @@ async function main() {
     }).ok,
     true
   );
-  assert.equal(MCP_SUPPORTED_CATEGORY_COUNT, 34);
+  assert.equal(MCP_SUPPORTED_CATEGORY_COUNT, 36);
   const llmsTxt = buildRateLlmsTxt();
   assert.ok(llmsTxt.includes('bank-branches'));
   assert.ok(
-    llmsTxt.includes('Real Estate, `chains`, `banks`, and `bank-branches`')
+    llmsTxt.includes(
+      'Real Estate, `chains`, `banks`, `bank-branches`, `hosting-providers`, and `telecom-providers`'
+    )
   );
 
   assert.equal(

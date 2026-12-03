@@ -57,7 +57,9 @@
       "property-management": "Quản lý vận hành",
       "chains": "Chuỗi thương hiệu",
       "banks": "Ngân hàng",
-      "bank-branches": "Chi nhánh NH"
+      "bank-branches": "Chi nhánh NH",
+      "hosting-providers": "Hosting & cloud",
+      "telecom-providers": "Nhà mạng & viễn thông"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, thuộc hệ sinh thái DOS. So sánh thông số, lịch sử giá thật và đánh giá từ nhiều sàn.",
@@ -114,7 +116,9 @@
         "property-management": "Đơn vị quản lý vận hành",
         "chains": "Chuỗi thương hiệu",
         "banks": "Ngân hàng",
-        "bank-branches": "Chi nhánh & PGD ngân hàng"
+        "bank-branches": "Chi nhánh & PGD ngân hàng",
+        "hosting-providers": "Nhà cung cấp hosting & cloud",
+        "telecom-providers": "Nhà mạng & viễn thông"
       },
       "bannerTitle": "Tra cứu giá thật và đánh giá đã lọc trước khi đặt mua",
       "bannerDesc": "Dán link sản phẩm Shopee, Lazada, Tiki hoặc đặt mức giá mục tiêu để không bao giờ mua nhầm khuyến mãi ảo.",
@@ -512,7 +516,11 @@
     "catBanks": "Ngân hàng",
     "catBanksUnit": "ngân hàng",
     "catBankBranches": "Chi nhánh ngân hàng",
-    "catBankBranchesUnit": "chi nhánh"
+    "catBankBranchesUnit": "chi nhánh",
+    "catHostingProviders": "Nhà cung cấp hosting & cloud",
+    "catHostingProvidersUnit": "nhà cung cấp",
+    "catTelecomProviders": "Nhà mạng & viễn thông",
+    "catTelecomProvidersUnit": "nhà mạng"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Điểm tiêu chí từ người review hoặc chuyên gia",
@@ -705,7 +713,11 @@
     "catBanks": "Ngân hàng",
     "tabBanks": "Ngân hàng",
     "catBankBranches": "Chi nhánh ngân hàng",
-    "tabBankBranches": "Chi nhánh NH"
+    "tabBankBranches": "Chi nhánh NH",
+    "catHostingProviders": "Hosting & cloud",
+    "tabHostingProviders": "Hosting & cloud",
+    "catTelecomProviders": "Nhà mạng & viễn thông",
+    "tabTelecomProviders": "Nhà mạng & viễn thông"
   },
   "reviews": {
     "reviewsShowMore": "Xem thêm {count} đánh giá",
@@ -1020,7 +1032,16 @@
     "pointCrit_convenience": "Độ phủ & tiện lợi",
     "pointCrit_digital_experience": "App & ngân hàng số",
     "pointCrit_fees_transparency": "Biểu phí & minh bạch",
-    "pointCrit_product_ecosystem": "Hệ sinh thái thẻ & tiết kiệm"
+    "pointCrit_product_ecosystem": "Hệ sinh thái thẻ & tiết kiệm",
+    "pointCrit_uptime_reliability": "Độ ổn định & SLA",
+    "pointCrit_support_quality": "Hỗ trợ kỹ thuật 24/7",
+    "pointCrit_pricing_value": "Giá cả & gia hạn",
+    "pointCrit_security_features": "Bảo mật & sao lưu",
+    "pointCrit_network_speed": "Tốc độ đường truyền",
+    "pointCrit_coverage_infrastructure": "Vùng phủ sóng & hạ tầng",
+    "pointCrit_customer_service": "Lắp đặt & CSKH",
+    "pointCrit_pricing_transparency": "Minh bạch giá cước",
+    "pointCrit_equipment_ecosystem": "Thiết bị & hệ sinh thái"
   },
   "watchlist": {
     "metaTitle": "Theo dõi giá thật và cảnh báo giảm giá | Rate.vn",
@@ -1872,7 +1893,9 @@
     "relatedKpiReviewsLabel": "Đánh giá xác thực",
     "jumpNavChainBranches": "Chi nhánh ({count})",
     "relatedTrackRecordChainHeading": "Tổng quan uy tín chi nhánh của {name}",
-    "relatedKpiBranchCountLabel": "Chi nhánh trực thuộc"
+    "relatedKpiBranchCountLabel": "Chi nhánh trực thuộc",
+    "relatedForward_provided_by": "Nhà cung cấp dịch vụ",
+    "relatedReverse_provided_by": "Gói dịch vụ đang cung cấp"
   },
   "bankDetail": {
     "jumpNavBankProducts": "Sản phẩm tài chính ({count})",
@@ -1881,7 +1904,12 @@
     "relatedAllCategories": "Tất cả",
     "relatedAnnualFeeFree": "Miễn phí",
     "relatedAnnualFeeLabel": "Phí thường niên: {fee}",
-    "relatedInterestRateLabel": "Lãi suất: {rate}"
+    "relatedInterestRateLabel": "Lãi suất: {rate}",
+    "jumpNavServicePlans": "Gói dịch vụ ({count})",
+    "relatedTrackRecordHostingHeading": "Tổng quan dịch vụ hosting & cloud của {name}",
+    "relatedTrackRecordTelecomHeading": "Tổng quan gói cước viễn thông của {name}",
+    "relatedKpiServicePlanCountLabel": "Gói dịch vụ cung cấp",
+    "relatedMonthlyPriceLabel": "Giá cước: {price}"
   },
   "chainBranches": {
     "chainBranchesEyebrow": "Mạng lưới chi nhánh",
@@ -1998,7 +2026,9 @@
     "catDescPropertyManagement": "Đánh giá ban quản lý chung cư theo an ninh, minh bạch tài chính và chất lượng bảo trì",
     "catDescChains": "Khám phá đánh giá chất lượng đồng bộ, CSKH và hệ thống chi nhánh chuỗi thương hiệu",
     "catDescBanks": "Đánh giá ngân hàng tại Việt Nam theo độ an toàn, app ngân hàng số, biểu phí và sản phẩm phát hành",
-    "catDescBankBranches": "Đánh giá chất lượng phục vụ, tốc độ quầy giao dịch, ATM/CDM 24/7 và vị trí chi nhánh ngân hàng"
+    "catDescBankBranches": "Đánh giá chất lượng phục vụ, tốc độ quầy giao dịch, ATM/CDM 24/7 và vị trí chi nhánh ngân hàng",
+    "catDescHostingProviders": "Đánh giá nhà cung cấp hosting, VPS & cloud theo độ ổn định SLA, hiệu năng, hỗ trợ 24/7 và bảo mật",
+    "catDescTelecomProviders": "Đánh giá nhà mạng & ISP viễn thông theo tốc độ mạng, vùng phủ hạ tầng, CSKH và minh bạch giá cước"
   },
   "developers": {
     "seoTitle": "Tài liệu REST API v1 cho nhà phát triển | Rate.vn",
@@ -2496,6 +2526,16 @@
         "titleCount": "Đánh giá chi nhánh & PGD ngân hàng ({count} điểm giao dịch) | Rate.vn",
         "titleDefault": "Đánh giá chi nhánh & phòng giao dịch ngân hàng | Rate.vn",
         "description": "Tra cứu và đánh giá chi nhánh, phòng giao dịch ngân hàng theo thái độ phục vụ, tốc độ xử lý, tiện nghi ATM/CDM, vị trí và minh bạch giao dịch trên Rate.vn."
+      },
+      "hosting-providers": {
+        "titleCount": "Xếp hạng nhà cung cấp hosting & cloud ({count} đơn vị) | Rate.vn",
+        "titleDefault": "Xếp hạng nhà cung cấp hosting & cloud uy tín | Rate.vn",
+        "description": "Đánh giá nhà cung cấp hosting, VPS và cloud theo độ ổn định SLA, hiệu năng hạ tầng, hỗ trợ 24/7, minh bạch gia hạn và bảo mật trên Rate.vn."
+      },
+      "telecom-providers": {
+        "titleCount": "Xếp hạng nhà mạng & viễn thông ({count} nhà mạng) | Rate.vn",
+        "titleDefault": "Bảng xếp hạng nhà mạng & viễn thông tại Việt Nam | Rate.vn",
+        "description": "Đánh giá nhà mạng và ISP tại Việt Nam theo tốc độ mạng, vùng phủ hạ tầng, bảo trì CSKH, minh bạch giá cước và hệ sinh thái thiết bị trên Rate.vn."
       }
     },
     "sortOptions": {
@@ -2921,6 +2961,20 @@
         "searchPlaceholder": "Tìm chi nhánh, phòng giao dịch, ngân hàng, quận/huyện...",
         "presets": {},
         "features": {}
+      },
+      "hosting-providers": {
+        "title": "Nhà cung cấp hosting & cloud",
+        "subtitle": "Đánh giá độ ổn định SLA, hiệu năng hạ tầng, hỗ trợ kỹ thuật 24/7, minh bạch gia hạn và bảo mật",
+        "searchPlaceholder": "Tìm nhà cung cấp (Viettel IDC, VNPT Cloud, FPT, AZDIGI, VinaHost, AWS)...",
+        "presets": {},
+        "features": {}
+      },
+      "telecom-providers": {
+        "title": "Nhà mạng & viễn thông",
+        "subtitle": "Đánh giá tốc độ mạng, vùng phủ sóng hạ tầng, lắp đặt bảo trì, minh bạch hợp đồng và hệ sinh thái thiết bị",
+        "searchPlaceholder": "Tìm nhà mạng (Viettel Telecom, VNPT, FPT Telecom, MobiFone, Wintel)...",
+        "presets": {},
+        "features": {}
       }
     },
     "page": {
@@ -2974,7 +3028,8 @@
       "chipProvince": "Khu vực: {province}",
       "chipDistrict": "Quận/huyện: {district}",
       "chainBranchesTag": "{count} chi nhánh",
-      "bankProductsTag": "{count} sản phẩm tài chính"
+      "bankProductsTag": "{count} sản phẩm tài chính",
+      "providerServicesTag": "{count} gói dịch vụ"
     },
     "toolbar": {
       "unratedText": "chưa có",
@@ -3036,7 +3091,12 @@
       "locationProvinceHeader": "Tỉnh / thành phố",
       "locationDistrictHeader": "Quận / huyện",
       "allProvinces": "Tất cả tỉnh thành",
-      "allDistricts": "Tất cả quận huyện"
+      "allDistricts": "Tất cả quận huyện",
+      "rel_provided_by": "Nhà cung cấp dịch vụ",
+      "hostingProviderTypeHeader": "Phân loại nhà cung cấp",
+      "allHostingProviderTypes": "Tất cả nhà cung cấp",
+      "telecomProviderTypeHeader": "Phân loại nhà mạng",
+      "allTelecomProviderTypes": "Tất cả nhà mạng"
     }
   },
   "heroSearch": {

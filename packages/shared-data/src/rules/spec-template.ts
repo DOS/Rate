@@ -287,6 +287,8 @@ const SPEC_TEMPLATES: Readonly<Record<string, CategorySpecTemplate>> = {
   chains: NON_HARDWARE_TEMPLATE,
   banks: NON_HARDWARE_TEMPLATE,
   'bank-branches': NON_HARDWARE_TEMPLATE,
+  'hosting-providers': NON_HARDWARE_TEMPLATE,
+  'telecom-providers': NON_HARDWARE_TEMPLATE,
 };
 
 const normalizeSlug = (categorySlug: unknown): string =>

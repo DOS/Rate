@@ -28,19 +28,30 @@ import {
   getCachedCategoryRelationFacets,
   getCachedChainBranchCountsBatch,
   getCachedChainSectorFacets,
+  getCachedHostingProviderTypeFacets,
   getCachedMasterPlaceDetailsBatch,
   getCachedMasterProducts,
   getCachedPlaceLocationFacets,
+  getCachedProviderServiceCountsBatch,
   getCachedRatePlatformStats,
+  getCachedTelecomProviderTypeFacets,
   getChainItemIdsBySector,
+  getHostingProviderItemIdsByType,
   getItemCatalogPage,
   getItemIdsByRelationFilters,
   getPlaceItemIdsByLocation,
   getCrossPlatformDealRadar,
   getMasterProducts,
+  getTelecomProviderItemIdsByType,
   type MasterProductFilterParams,
 } from '@/server/rate';
 import { formatBankTypeLabel, sanitizeBankType } from '@/lib/bank-type-format';
+import {
+  formatHostingProviderTypeLabel,
+  formatTelecomProviderTypeLabel,
+  sanitizeHostingProviderType,
+  sanitizeTelecomProviderType,
+} from '@/lib/service-provider-type-format';
 import {
   EMPTY_PLACE_LOCATION_FACETS,
   intersectItemIdFilters,
@@ -567,6 +578,8 @@ export async function CategoryCatalogContent({
   const isPlaceCatalog = isPlaceCategorySlug(categorySlug);
   const isChainCatalog = categorySlug === 'chains';
   const isBankCatalog = categorySlug === 'banks';
+  const isHostingProviderCatalog = categorySlug === 'hosting-providers';
+  const isTelecomProviderCatalog = categorySlug === 'telecom-providers';
   const activeProvince = isPlaceCatalog
     ? sanitizePlaceAdminCode(
         getSingleParam(rawSearch.province).trim().toLowerCase()
@@ -585,6 +598,14 @@ export async function CategoryCatalogContent({
   const activeBankType = isBankCatalog
     ? sanitizeBankType(getSingleParam(rawSearch.type))
     : null;
+  const activeHostingProviderType = isHostingProviderCatalog
+    ? sanitizeHostingProviderType(getSingleParam(rawSearch.type))
+    : null;
+  const activeTelecomProviderType = isTelecomProviderCatalog
+    ? sanitizeTelecomProviderType(getSingleParam(rawSearch.type))
+    : null;
+  const activeTypeFilter =
+    activeBankType ?? activeHostingProviderType ?? activeTelecomProviderType;
 
   const visibleSortOptions = isOrganizationCatalog
     ? SORT_OPTIONS.filter(
@@ -608,6 +629,8 @@ export async function CategoryCatalogContent({
     locationMatchedItemIds,
     sectorMatchedItemIds,
     bankTypeMatchedItemIds,
+    hostingProviderTypeMatchedItemIds,
+    telecomProviderTypeMatchedItemIds,
   ] = await Promise.all([
     hasRelationFilter
       ? getItemIdsByRelationFilters(activeRelationFilters)
@@ -621,12 +644,24 @@ export async function CategoryCatalogContent({
     isBankCatalog && activeBankType
       ? getBankItemIdsByType(activeBankType).catch(() => [])
       : Promise.resolve(undefined),
+    isHostingProviderCatalog && activeHostingProviderType
+      ? getHostingProviderItemIdsByType(activeHostingProviderType).catch(
+          () => []
+        )
+      : Promise.resolve(undefined),
+    isTelecomProviderCatalog && activeTelecomProviderType
+      ? getTelecomProviderItemIdsByType(activeTelecomProviderType).catch(
+          () => []
+        )
+      : Promise.resolve(undefined),
   ]);
   const combinedItemIds = intersectItemIdFilters(
     relationMatchedItemIds,
     locationMatchedItemIds,
     sectorMatchedItemIds,
-    bankTypeMatchedItemIds
+    bankTypeMatchedItemIds,
+    hostingProviderTypeMatchedItemIds,
+    telecomProviderTypeMatchedItemIds
   );
 
   const filterParams: MasterProductFilterParams = {
@@ -668,6 +703,8 @@ export async function CategoryCatalogContent({
     locationFacets,
     sectorFacets,
     bankTypeFacets,
+    hostingProviderTypeFacets,
+    telecomProviderTypeFacets,
     pageRows,
     categoryDealRadar,
     tNav,
@@ -686,6 +723,12 @@ export async function CategoryCatalogContent({
       : Promise.resolve([]),
     isBankCatalog
       ? getCachedBankTypeFacets().catch(() => [])
+      : Promise.resolve([]),
+    isHostingProviderCatalog
+      ? getCachedHostingProviderTypeFacets().catch(() => [])
+      : Promise.resolve([]),
+    isTelecomProviderCatalog
+      ? getCachedTelecomProviderTypeFacets().catch(() => [])
       : Promise.resolve([]),
     // RATE_ITEM_MODEL on: one card per Item, so the page is cut after
     // grouping every matching variant (DOS/Rate#1155); off: as before.
@@ -713,24 +756,33 @@ export async function CategoryCatalogContent({
   const placeMasterIds = isPlaceCatalog
     ? products.map((p) => p.id)
     : products.filter((p) => p.entity_type === 'place').map((p) => p.id);
-  const [placeDetailsByMaster, chainBranchCounts, bankProductCounts] =
-    await Promise.all([
-      placeMasterIds.length > 0
-        ? getCachedMasterPlaceDetailsBatch(placeMasterIds).catch(
-            () => new Map()
-          )
-        : Promise.resolve(new Map()),
-      isChainCatalog && products.length > 0
-        ? getCachedChainBranchCountsBatch(
-            products.map((p) => catalogRowSlug(p))
-          ).catch((): Record<string, number> => Object.create(null))
-        : Promise.resolve<Record<string, number>>(Object.create(null)),
-      isBankCatalog && products.length > 0
-        ? getCachedBankProductCountsBatch(
-            products.map((p) => catalogRowSlug(p))
-          ).catch((): Record<string, number> => Object.create(null))
-        : Promise.resolve<Record<string, number>>(Object.create(null)),
-    ]);
+  const [
+    placeDetailsByMaster,
+    chainBranchCounts,
+    bankProductCounts,
+    providerServiceCounts,
+  ] = await Promise.all([
+    placeMasterIds.length > 0
+      ? getCachedMasterPlaceDetailsBatch(placeMasterIds).catch(() => new Map())
+      : Promise.resolve(new Map()),
+    isChainCatalog && products.length > 0
+      ? getCachedChainBranchCountsBatch(
+          products.map((p) => catalogRowSlug(p))
+        ).catch((): Record<string, number> => Object.create(null))
+      : Promise.resolve<Record<string, number>>(Object.create(null)),
+    isBankCatalog && products.length > 0
+      ? getCachedBankProductCountsBatch(
+          products.map((p) => catalogRowSlug(p))
+        ).catch((): Record<string, number> => Object.create(null))
+      : Promise.resolve<Record<string, number>>(Object.create(null)),
+    (isHostingProviderCatalog || isTelecomProviderCatalog) &&
+    products.length > 0
+      ? getCachedProviderServiceCountsBatch(
+          isHostingProviderCatalog ? 'hosting-providers' : 'telecom-providers',
+          products.map((p) => catalogRowSlug(p))
+        ).catch((): Record<string, number> => Object.create(null))
+      : Promise.resolve<Record<string, number>>(Object.create(null)),
+  ]);
   const pageHref = (target: number) =>
     buildFilterHref(basePath, rawSearch, {
       page: target > 1 ? String(target) : null,
@@ -927,6 +979,28 @@ export async function CategoryCatalogContent({
     });
   }
 
+  if (activeHostingProviderType) {
+    const hostingTypeLabel =
+      formatHostingProviderTypeLabel(activeHostingProviderType, locale) ??
+      activeHostingProviderType;
+    activeChips.push({
+      id: 'type',
+      label: t('page.chipBankType', { type: hostingTypeLabel }),
+      removeHref: buildFilterHref(basePath, rawSearch, { type: null }),
+    });
+  }
+
+  if (activeTelecomProviderType) {
+    const telecomTypeLabel =
+      formatTelecomProviderTypeLabel(activeTelecomProviderType, locale) ??
+      activeTelecomProviderType;
+    activeChips.push({
+      id: 'type',
+      label: t('page.chipBankType', { type: telecomTypeLabel }),
+      removeHref: buildFilterHref(basePath, rawSearch, { type: null }),
+    });
+  }
+
   if (activeProvince) {
     activeChips.push({
       id: 'province',
@@ -1109,8 +1183,8 @@ export async function CategoryCatalogContent({
                 {activeSector && (
                   <input type="hidden" name="sector" value={activeSector} />
                 )}
-                {activeBankType && (
-                  <input type="hidden" name="type" value={activeBankType} />
+                {activeTypeFilter && (
+                  <input type="hidden" name="type" value={activeTypeFilter} />
                 )}
                 {activeProvince && (
                   <input type="hidden" name="province" value={activeProvince} />
@@ -1197,6 +1271,8 @@ export async function CategoryCatalogContent({
                     locationFacets={locationFacets}
                     sectorFacets={sectorFacets}
                     bankTypeFacets={bankTypeFacets}
+                    hostingProviderTypeFacets={hostingProviderTypeFacets}
+                    telecomProviderTypeFacets={telecomProviderTypeFacets}
                   />
                 </Suspense>
               </div>
@@ -1414,6 +1490,112 @@ export async function CategoryCatalogContent({
                   </div>
                 )}
 
+                {isHostingProviderCatalog &&
+                  hostingProviderTypeFacets.length > 0 && (
+                    <div
+                      className="mb-[24px] flex flex-wrap items-center gap-[8px]"
+                      data-testid="hosting-providers-type-strip"
+                    >
+                      <Button
+                        size="sm"
+                        variant={
+                          !activeHostingProviderType ? 'primary' : 'outline'
+                        }
+                        asChild
+                      >
+                        <Link
+                          href={buildFilterHref(basePath, rawSearch, {
+                            type: null,
+                          })}
+                        >
+                          {t('sidebar.allHostingProviderTypes')}
+                        </Link>
+                      </Button>
+                      {hostingProviderTypeFacets.map((facet) => {
+                        const active =
+                          activeHostingProviderType ===
+                          facet.hosting_provider_type;
+                        const label =
+                          formatHostingProviderTypeLabel(
+                            facet.hosting_provider_type,
+                            locale
+                          ) ?? facet.hosting_provider_type;
+                        return (
+                          <Button
+                            key={facet.hosting_provider_type}
+                            size="sm"
+                            variant={active ? 'primary' : 'outline'}
+                            asChild
+                          >
+                            <Link
+                              href={buildFilterHref(basePath, rawSearch, {
+                                type: active
+                                  ? null
+                                  : facet.hosting_provider_type,
+                              })}
+                            >
+                              {label} (
+                              {formatNumber(facet.provider_count, locale)})
+                            </Link>
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                {isTelecomProviderCatalog &&
+                  telecomProviderTypeFacets.length > 0 && (
+                    <div
+                      className="mb-[24px] flex flex-wrap items-center gap-[8px]"
+                      data-testid="telecom-providers-type-strip"
+                    >
+                      <Button
+                        size="sm"
+                        variant={
+                          !activeTelecomProviderType ? 'primary' : 'outline'
+                        }
+                        asChild
+                      >
+                        <Link
+                          href={buildFilterHref(basePath, rawSearch, {
+                            type: null,
+                          })}
+                        >
+                          {t('sidebar.allTelecomProviderTypes')}
+                        </Link>
+                      </Button>
+                      {telecomProviderTypeFacets.map((facet) => {
+                        const active =
+                          activeTelecomProviderType ===
+                          facet.telecom_provider_type;
+                        const label =
+                          formatTelecomProviderTypeLabel(
+                            facet.telecom_provider_type,
+                            locale
+                          ) ?? facet.telecom_provider_type;
+                        return (
+                          <Button
+                            key={facet.telecom_provider_type}
+                            size="sm"
+                            variant={active ? 'primary' : 'outline'}
+                            asChild
+                          >
+                            <Link
+                              href={buildFilterHref(basePath, rawSearch, {
+                                type: active
+                                  ? null
+                                  : facet.telecom_provider_type,
+                              })}
+                            >
+                              {label} (
+                              {formatNumber(facet.provider_count, locale)})
+                            </Link>
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  )}
+
                 {(() => {
                   const slimToolbarProducts = products.map(withoutSpecSheet);
                   return (
@@ -1542,6 +1724,23 @@ export async function CategoryCatalogContent({
                             locale
                           )
                         : null;
+                      const providerServiceCount =
+                        (isHostingProviderCatalog ||
+                          isTelecomProviderCatalog) &&
+                        Object.hasOwn(providerServiceCounts, chainSlugKey)
+                          ? (providerServiceCounts[chainSlugKey] ?? 0)
+                          : 0;
+                      const providerTypeTag = isHostingProviderCatalog
+                        ? formatHostingProviderTypeLabel(
+                            specs.custom_fields?.hosting_provider_type,
+                            locale
+                          )
+                        : isTelecomProviderCatalog
+                          ? formatTelecomProviderTypeLabel(
+                              specs.custom_fields?.telecom_provider_type,
+                              locale
+                            )
+                          : null;
                       const tags = [
                         ...(chainBranchCount > 0
                           ? [
@@ -1555,6 +1754,14 @@ export async function CategoryCatalogContent({
                           ? [
                               t('page.bankProductsTag', {
                                 count: bankProductCount,
+                              }),
+                            ]
+                          : []),
+                        ...(providerTypeTag ? [providerTypeTag] : []),
+                        ...(providerServiceCount > 0
+                          ? [
+                              t('page.providerServicesTag', {
+                                count: providerServiceCount,
                               }),
                             ]
                           : []),
