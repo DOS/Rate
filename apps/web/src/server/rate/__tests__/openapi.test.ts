@@ -1204,8 +1204,177 @@ async function main() {
     );
   }
 
+  // 10. DOS/Rate#2547: MerchantRecentReviewItem, RecentReviewSampleItem, and PlatformStatsPayload schemas
+  const resolveComponentRef = (ref: unknown) => {
+    assert.equal(typeof ref, 'string');
+    const prefix = '#/components/schemas/';
+    assert.ok(
+      (ref as string).startsWith(prefix),
+      `Expected component $ref starting with ${prefix}, got ${String(ref)}`
+    );
+    const schemaName = (ref as string).slice(prefix.length);
+    const resolved = spec.components.schemas[schemaName];
+    assert.ok(resolved, `Missing referenced component schema ${schemaName}`);
+    return resolved as {
+      type?: unknown;
+      additionalProperties?: unknown;
+      required?: string[];
+      properties?: Record<string, OpenApiPropertyDoc>;
+    };
+  };
+
+  const merchantById200ReviewsRef = (
+    merchantListingsBranch?.properties as
+      { recent_reviews?: OpenApiPropertyDoc } | undefined
+  )?.recent_reviews?.items?.$ref;
+  assert.equal(
+    merchantById200ReviewsRef,
+    '#/components/schemas/MerchantRecentReviewItem'
+  );
+  const merchantRecentReviewSchema = resolveComponentRef(
+    merchantById200ReviewsRef
+  );
+  assert.equal(merchantRecentReviewSchema.type, 'object');
+  assert.equal(merchantRecentReviewSchema.additionalProperties, true);
+  assert.ok(
+    merchantRecentReviewSchema.required?.includes('product_title'),
+    'MerchantRecentReviewItem must require product_title'
+  );
+  assert.ok(
+    merchantRecentReviewSchema.required?.includes('product_display_name'),
+    'MerchantRecentReviewItem must require product_display_name'
+  );
+  const merchantRevProps = merchantRecentReviewSchema.properties ?? {};
+  assert.equal(merchantRevProps.product_id?.type, 'string');
+  assert.equal(merchantRevProps.product_id?.format, 'uuid');
+  assert.equal(merchantRevProps.product_title?.type, 'string');
+  assert.equal(merchantRevProps.product_display_name?.type, 'string');
+  assert.equal(merchantRevProps.product_display_names?.type, 'object');
+  assert.deepEqual(merchantRevProps.master_slug?.type, ['string', 'null']);
+  assert.deepEqual(merchantRevProps.master_category_slug?.type, [
+    'string',
+    'null',
+  ]);
+  assert.equal(merchantRevProps.helpfulness_weight?.type, 'number');
+  assert.equal(merchantRevProps.include_in_rating?.type, 'boolean');
+  assert.deepEqual(merchantRevProps.verdict?.enum, [
+    'authentic',
+    'suspicious',
+    'fake',
+    'unanalyzed',
+    null,
+  ]);
+  assert.equal(merchantRevProps.flag_category?.type, 'string');
+  assert.deepEqual(merchantRevProps.signals?.type, ['object', 'null']);
+  assert.deepEqual(merchantRevProps.value_tier?.enum, [
+    'basic',
+    'complete',
+    'excellent',
+    null,
+  ]);
+  assert.equal(merchantRevProps.trust_assessment?.type, 'object');
+
+  const stats200Schema = statsGet.responses['200']?.content?.[
+    'application/json'
+  ]?.schema as
+    | {
+        type?: unknown;
+        required?: string[];
+        properties?: {
+          ok?: OpenApiPropertyDoc & { const?: unknown };
+          data?: OpenApiPropertyDoc;
+        };
+      }
+    | undefined;
+  assert.equal(stats200Schema?.type, 'object');
+  assert.deepEqual(stats200Schema?.required, ['ok', 'data']);
+  assert.equal(stats200Schema?.properties?.ok?.type, 'boolean');
+  assert.equal(stats200Schema?.properties?.ok?.const, true);
+  assert.equal(
+    stats200Schema?.properties?.data?.$ref,
+    '#/components/schemas/PlatformStatsPayload'
+  );
+
+  const platformStatsSchema = resolveComponentRef(
+    stats200Schema?.properties?.data?.$ref
+  );
+  assert.equal(platformStatsSchema.type, 'object');
+  assert.equal(platformStatsSchema.additionalProperties, true);
+  assert.deepEqual(platformStatsSchema.required, [
+    'masterProductsCount',
+    'listingsCount',
+    'merchantsCount',
+    'priceObservationsCount',
+    'totalReviewsCount',
+    'authenticReviewsCount',
+    'filteredSeedingCount',
+    'authenticRatioPct',
+    'categoriesWithCounts',
+    'recentReviewsSample',
+  ]);
+  const statsProps = platformStatsSchema.properties ?? {};
+  assert.equal(statsProps.masterProductsCount?.type, 'integer');
+  assert.equal(statsProps.authenticRatioPct?.type, 'number');
+  assert.equal(statsProps.categoriesWithCounts?.type, 'array');
+  const categoryCountItemProps =
+    statsProps.categoriesWithCounts?.items?.properties;
+  assert.ok(categoryCountItemProps, 'categoriesWithCounts item props required');
+  assert.equal(categoryCountItemProps.id?.format, 'uuid');
+  assert.equal(categoryCountItemProps.productCount?.type, 'integer');
+  assert.equal(categoryCountItemProps.routeHref?.type, 'string');
+  assert.equal(statsProps.recentReviewsSample?.type, 'array');
+  assert.equal(
+    statsProps.recentReviewsSample?.items?.$ref,
+    '#/components/schemas/RecentReviewSampleItem'
+  );
+
+  const recentSampleSchema = resolveComponentRef(
+    statsProps.recentReviewsSample?.items?.$ref
+  );
+  assert.equal(recentSampleSchema.type, 'object');
+  assert.equal(recentSampleSchema.additionalProperties, true);
+  assert.ok(
+    recentSampleSchema.required?.includes('productTitle'),
+    'RecentReviewSampleItem must require productTitle'
+  );
+  assert.ok(
+    recentSampleSchema.required?.includes('product_display_name'),
+    'RecentReviewSampleItem must require product_display_name'
+  );
+  const sampleProps = recentSampleSchema.properties ?? {};
+  assert.equal(sampleProps.productTitle?.type, 'string');
+  assert.equal(sampleProps.product_display_name?.type, 'string');
+  assert.equal(sampleProps.productDisplayNames?.type, 'object');
+  assert.deepEqual(sampleProps.masterSlug?.type, ['string', 'null']);
+  assert.deepEqual(sampleProps.masterId?.type, ['string', 'null']);
+  assert.equal(sampleProps.masterId?.format, 'uuid');
+  assert.deepEqual(sampleProps.masterRouteHref?.type, ['string', 'null']);
+  assert.equal(sampleProps.helpfulness_weight?.type, 'number');
+  assert.equal(sampleProps.include_in_rating?.type, 'boolean');
+  assert.deepEqual(sampleProps.verdict?.enum, [
+    'authentic',
+    'suspicious',
+    'fake',
+    'unanalyzed',
+    null,
+  ]);
+  assert.deepEqual(sampleProps.signals?.type, ['object', 'null']);
+  assert.equal(sampleProps.trust_assessment?.type, 'object');
+
+  for (const schemaName of [
+    'MerchantRecentReviewItem',
+    'RecentReviewSampleItem',
+    'PlatformStatsPayload',
+  ] as const) {
+    assert.doesNotMatch(
+      JSON.stringify(spec.components.schemas[schemaName]),
+      /[\u2013\u2014]/,
+      `${schemaName} schema must not contain em/en-dashes`
+    );
+  }
+
   console.warn(
-    '✅ OpenAPI ReviewItem schema & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467)'
+    '✅ OpenAPI ReviewItem schema & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547)'
   );
 }
 
