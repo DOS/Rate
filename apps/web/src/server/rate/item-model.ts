@@ -54,6 +54,14 @@ export type ItemRoutePlan =
       variants: readonly RateItemVariant[];
     };
 
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
 /**
  * What a product URL does under the Item model (Q1):
  * - an old variant slug 308s to `/{category}/{item-slug}?v={variant_key}`,
@@ -83,9 +91,8 @@ export function planItemRoute(input: {
   // An Item lives under its own category: `/tablets/<phone-item>` and an old
   // variant URL under another category 308 there (design doc 5.1,
   // DOS/Rate#1281). Without a category the requested one is kept.
-  const ownBase = (input.itemCategoryPath || categoryBasePath).replace(
-    /\/+$/,
-    ''
+  const ownBase = trimTrailingSlashes(
+    input.itemCategoryPath || categoryBasePath
   );
   // An Item asked for by a slug it had before a re-key (`metadata.previous_slugs`,
   // DOS/Rate#2279): its current URL, without `?v=` (the old slug named the whole
@@ -107,7 +114,7 @@ export function planItemRoute(input: {
         : `${itemUrl}?v=${encodeURIComponent(resolution.variant.variant_key)}`,
     };
   }
-  if (ownBase !== categoryBasePath.replace(/\/+$/, '')) {
+  if (ownBase !== trimTrailingSlashes(categoryBasePath)) {
     // The server never reads `?v=`, so a wrong-category Item URL keeps the
     // size it names only when it was an old variant slug.
     const keepSize = resolution.kind === 'variant' && !resolution.retired;

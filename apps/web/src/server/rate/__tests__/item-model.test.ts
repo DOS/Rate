@@ -1252,6 +1252,85 @@ async function main() {
   ))
     assert.match(iconTag, /\baria-hidden="true"/);
 
+  // DOS/Rate#2584: planItemRoute trailing-slash normalization parity and
+  // linear-time handling on 50,000-char adversarial category paths.
+  assert.equal(
+    planItemRoute({
+      ...base,
+      categoryBasePath: '/smartphones///',
+      itemCategoryPath: '/smartphones/',
+      resolution: { kind: 'item', item, variant: null },
+      requestedSlug: 'apple-iphone-16',
+      requestedVariant: null,
+    }).kind,
+    'render',
+    'equivalent trailing-slash category paths must render without redirect'
+  );
+  assert.deepEqual(
+    planItemRoute({
+      ...base,
+      categoryBasePath: '/smartphones///',
+      itemCategoryPath: '/tablets///',
+      resolution: { kind: 'item', item, variant: null },
+      requestedSlug: 'apple-iphone-16',
+      requestedVariant: null,
+    }),
+    { kind: 'redirect', to: '/tablets/apple-iphone-16' },
+    'itemCategoryPath trailing slashes must be stripped cleanly'
+  );
+  assert.deepEqual(
+    planItemRoute({
+      ...base,
+      categoryBasePath: '/smartphones///',
+      itemCategoryPath: null,
+      resolution: {
+        kind: 'variant',
+        item,
+        variant: variants[0]!,
+        retired: false,
+      },
+      requestedSlug: 'apple-iphone-16-128gb',
+      requestedVariant: null,
+    }),
+    { kind: 'redirect', to: '/smartphones/apple-iphone-16?v=128gb' },
+    'categoryBasePath trailing slashes must be stripped cleanly'
+  );
+  assert.deepEqual(
+    planItemRoute({
+      ...base,
+      categoryBasePath: '///',
+      itemCategoryPath: '/smartphones///',
+      resolution: { kind: 'item', item, variant: null },
+      requestedSlug: 'apple-iphone-16',
+      requestedVariant: null,
+    }),
+    { kind: 'redirect', to: '/smartphones/apple-iphone-16' }
+  );
+
+  const adversarialPaths = [
+    `${'/'.repeat(49_999)}a`,
+    `a${'/'.repeat(49_999)}`,
+    `/smartphones${'/'.repeat(49_988)}`,
+    '/'.repeat(50_000),
+  ];
+  for (const adv of adversarialPaths) {
+    const t0 = performance.now();
+    const res = planItemRoute({
+      ...base,
+      categoryBasePath: adv,
+      itemCategoryPath: adv,
+      resolution: { kind: 'item', item, variant: null },
+      requestedSlug: 'apple-iphone-16',
+      requestedVariant: null,
+    });
+    const elapsedMs = performance.now() - t0;
+    assert.equal(res.kind, 'render');
+    assert.ok(
+      elapsedMs < 50,
+      `planItemRoute adversarial path took ${elapsedMs.toFixed(2)}ms (expected < 50ms)`
+    );
+  }
+
   console.warn('✅ Item web data layer suite passed');
 }
 
