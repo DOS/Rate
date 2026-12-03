@@ -10,12 +10,13 @@
 //
 // e2e specs live in `e2e/` (Playwright) and are never picked up here.
 import { spawnSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const webRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const srcRoot = join(webRoot, 'src');
+const sharedDataRoot = join(webRoot, '..', '..', 'packages', 'shared-data');
 const TEST_FILE_RE = /\.test\.tsx?$/;
 const out = (text) => process.stdout.write(`${text}\n`);
 
@@ -35,6 +36,37 @@ export function discoverUnitTests(root = srcRoot) {
   };
   walk(root, false);
   return found.sort();
+}
+
+/**
+ * Why `packages/shared-data/dist` needs a rebuild, or `null` when it is fresh
+ * (DOS/Rate#2378). dist is gitignored and the tests import `@repo/shared-data`
+ * from it, so a checkout whose dist predates a shared-data change fails with
+ * missing exports. Stale = dist missing, or any file under `src/` (or the
+ * package's `tsconfig.json` / `package.json`) newer than `dist/index.js`.
+ * A stat walk: milliseconds when fresh.
+ */
+export function sharedDataStaleReason(root = sharedDataRoot) {
+  const marker = join(root, 'dist', 'index.js');
+  if (!existsSync(marker)) return 'dist/index.js is missing';
+  const builtAt = statSync(marker).mtimeMs;
+  let newest = null;
+  const consider = (file) => {
+    const at = statSync(file).mtimeMs;
+    if (at > builtAt && (!newest || at > newest.at)) newest = { file, at };
+  };
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else consider(full);
+    }
+  };
+  if (existsSync(join(root, 'src'))) walk(join(root, 'src'));
+  for (const name of ['tsconfig.json', 'package.json']) {
+    if (existsSync(join(root, name))) consider(join(root, name));
+  }
+  return newest ? `${relative(root, newest.file)} is newer than dist` : null;
 }
 
 /**
@@ -74,6 +106,19 @@ function main(argv) {
   if (files.length === 0) {
     console.error(`No unit test matches: ${filters.join(', ')}`);
     return 1;
+  }
+
+  const stale = sharedDataStaleReason();
+  if (stale) {
+    out(`@repo/shared-data dist is stale (${stale}); rebuilding it first.`);
+    const build = runPnpm(['--filter', '@repo/shared-data', 'build']);
+    if (build.status !== 0) {
+      console.error(
+        'Could not rebuild @repo/shared-data; fix the build above or run ' +
+          '`pnpm --filter @repo/shared-data build` and retry.'
+      );
+      return 1;
+    }
   }
 
   const failed = [];
