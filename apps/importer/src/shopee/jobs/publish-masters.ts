@@ -30,7 +30,9 @@
  *                          match n. A dry run with --expect fails (exit 1) on mismatch.
  *   Unknown, repeated or `--flag=value` arguments fail.
  *
- * Never writes listings, merchants, reviews, prices, specs, images or `rate.items`.
+ * Never writes listings, merchants, reviews, prices, specs or images. After each publish it calls
+ * the database function `refresh_item_stats` for the master's Item (DOS/Rate#2530), which is the
+ * only way this job touches `rate.items`.
  */
 import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
@@ -372,6 +374,33 @@ export interface PublishMastersOptions {
 }
 
 /**
+ * DOS/Rate#2530: publishing flips a master from draft to published, and `refresh_item_stats`
+ * prices an Item only from its PUBLISHED variants. The Item is created, and its stats first
+ * refreshed, while the variant is still a draft, so without this call a freshly published
+ * Item keeps `min_price = 0` and `price_variant_count = 0` until some later ingest touches it.
+ * A failed refresh is logged, never thrown: the publish already happened and the repair job
+ * (`refresh-item-rollups.ts`) picks the Item up.
+ */
+export async function refreshItemRollupAfterPublish(
+  supabase: RateSupabaseClient,
+  itemId: unknown,
+  modelKey: string
+): Promise<boolean> {
+  if (typeof itemId !== 'string' || itemId === '') return false;
+  if (typeof (supabase as { rpc?: unknown }).rpc !== 'function') return false;
+  const { error } = await supabase.rpc('refresh_item_stats', { p_item_id: itemId });
+  if (error) {
+    logger.warn(
+      'publish.item_stats_rpc_warn',
+      `${modelKey}: published, but refresh_item_stats failed for Item ${itemId}: ${error.message}`,
+      { modelKey, itemId, code: error.code }
+    );
+    return false;
+  }
+  return true;
+}
+
+/**
  * Plans with reads only, checks `expect`, then writes. Any blocker or a plan of the wrong
  * size stops the run before its first write.
  */
@@ -469,7 +498,7 @@ export async function publishSeedMastersWith(
       .eq('status', 'draft')
       .eq('slug', seed.slug)
       .eq('thumbnail', seed.images[0]!)
-      .select('id');
+      .select('id, item_id');
     if (error) throw new Error(`Failed to publish ${seed.model_key}: ${error.message}`);
     if (!Array.isArray(data) || data.length !== 1) {
       throw new Error(
@@ -481,6 +510,11 @@ export async function publishSeedMastersWith(
       modelKey: seed.model_key,
       id,
     });
+    await refreshItemRollupAfterPublish(
+      supabase,
+      (data[0] as { item_id?: unknown }).item_id,
+      seed.model_key
+    );
   }
   return { planned: plannedKeys, alreadyPublished, published };
 }
@@ -1324,7 +1358,7 @@ export async function runCrawledPublish(
     if ((item.wave === 'wave_e1' || item.wave === 'wave_e3') && item.thumbnail !== null) {
       updateQuery = updateQuery.eq('thumbnail', item.thumbnail);
     }
-    const { data, error } = await updateQuery.select('id');
+    const { data, error } = await updateQuery.select('id, item_id');
     if (error) {
       throw new Error(`Failed to publish ${item.model_key}: ${error.message}`);
     }
@@ -1339,6 +1373,11 @@ export async function runCrawledPublish(
       id: item.id,
       categorySlug: item.categorySlug,
     });
+    await refreshItemRollupAfterPublish(
+      supabase,
+      (data[0] as { item_id?: unknown }).item_id,
+      item.model_key
+    );
   }
 
   return {

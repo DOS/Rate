@@ -3,21 +3,42 @@
  * `previous_slugs` on the surviving Item. All database access here is an in-memory stand-in.
  */
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import {
   REKEY_PAIRS_2278_2311,
   appendPreviousSlugs,
+  buildRekeySnapshot,
+  buildRevertPlan,
+  createFileSnapshotWriter,
   formatRekeyPlan,
+  formatRevertPlan,
   parseRekeyArgs,
+  parseRekeySnapshot,
   planRekey,
-  runRekey,
+  runRekey as runRekeyWithDeps,
   slugStemFromKey,
   validateRekeyPairs,
   type ItemRow,
   type MasterRow,
-  type RekeyReferences,
+  type RekeyArgs,
+  type RekeySnapshot,
   type RekeyStore,
+  type RekeyReferences,
+  type SnapshotWriter,
 } from '../jobs/rekey-previous-slugs.js';
+
+/** An apply needs a snapshot writer; the older tests keep it in memory and look at it in #2460. */
+const memorySnapshots: RekeySnapshot[] = [];
+const memoryWriter: SnapshotWriter = async snapshot => {
+  memorySnapshots.push(snapshot);
+  return `memory://rekey-${memorySnapshots.length}.json`;
+};
+function runRekey(store: RekeyStore, args: RekeyArgs) {
+  return runRekeyWithDeps(store, args, { writeSnapshot: memoryWriter });
+}
 
 interface Listing {
   id: string;
@@ -157,6 +178,14 @@ class FakeDb {
         this.listings.filter(l => l.cluster_id === id && l.variant_source === 'manual').length,
       countItemListings: async id => this.listings.filter(l => l.item_id === id).length,
       countAlerts: async id => this.alerts.filter(a => a.master_product_id === id).length,
+      listListings: async id =>
+        this.listings
+          .filter(l => l.cluster_id === id)
+          .map(l => ({ id: l.id, cluster_id: l.cluster_id, item_id: l.item_id })),
+      listAlerts: async id =>
+        this.alerts
+          .filter(a => a.master_product_id === id)
+          .map(a => ({ id: a.id, master_product_id: a.master_product_id })),
       countAlertCollisions: async (from, to) => {
         const taken = new Set(
           this.alerts.filter(a => a.master_product_id === to).map(a => a.client_fingerprint)
@@ -453,7 +482,15 @@ test('a rows change after the plan stops the run', async () => {
     variant_source: 'auto',
   });
   await assert.rejects(
-    runRekey({ ...store, countListings: async () => 2 }, { pairs, apply: true, expect: plan.rows }),
+    runRekey(
+      {
+        ...store,
+        countListings: async () => 2,
+        // The snapshot sees the two planned listings; the step then finds the late third.
+        listListings: async id => (await store.listListings(id)).slice(0, 2),
+      },
+      { pairs, apply: true, expect: plan.rows }
+    ),
     /move_listings changed 3 row\(s\), not 2/
   );
   assert.equal(target.status, 'published');
@@ -777,4 +814,387 @@ test('Item-level rows are not checked when the old and surviving master share on
   const plan = await planRekey(db.store(), LG_PAIR);
   assert.equal(plan.pairs[0]!.status, 'merge', plan.pairs[0]!.reason ?? '');
   assert.equal(old.item_id, target.item_id);
+});
+
+/* ------------------------------------------------------------------------------------------ */
+/* DOS/Rate#2460: pre-apply snapshot and --revert                                             */
+/* ------------------------------------------------------------------------------------------ */
+
+const RENAME_PAIR = [{ oldKey: 'philips:ac0650-10:unknown', newKey: 'philips:ac0650:unknown' }];
+const MERGE_PAIR = [{ oldKey: 'lg:as60ghwg0abae:unknown', newKey: 'lg:as60ghwg0:unknown' }];
+
+function mergeFixture(): FakeDb {
+  const db = new FakeDb();
+  db.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  db.addMaster('lg:as60ghwg0abae:unknown', {
+    listings: 2,
+    alerts: 2,
+    itemMeta: { previous_slugs: ['lg-as60-old'], other: 'kept' },
+  });
+  return db;
+}
+
+test('#2460 snapshot of a merge: ids that move, prior statuses, keys, slugs, previous_slugs', async () => {
+  const db = mergeFixture();
+  const store = db.store();
+  const plan = await planRekey(store, MERGE_PAIR);
+  const oldMaster = db.master('lg:as60ghwg0abae:unknown');
+  const survivor = db.master('lg:as60ghwg0:unknown');
+  const oldItem = db.item('lg:as60ghwg0abae');
+  const listingIds = db.listings.filter(l => l.cluster_id === oldMaster.id).map(l => l.id);
+  const alertIds = db.alerts.filter(a => a.master_product_id === oldMaster.id).map(a => a.id);
+
+  const snapshot = await buildRekeySnapshot(store, plan, new Date('2026-12-03T10:15:00.000Z'));
+  assert.equal(snapshot.version, 1);
+  assert.equal(snapshot.createdAt, '2026-12-03T10:15:00.000Z');
+  assert.equal(snapshot.plannedRows, plan.rows);
+  assert.equal(snapshot.pairs.length, 1);
+  const pair = snapshot.pairs[0]!;
+  assert.deepEqual(
+    pair.listings,
+    listingIds.map(id => ({ id, cluster_id: oldMaster.id, item_id: oldItem.id }))
+  );
+  assert.deepEqual(
+    pair.alerts,
+    alertIds.map(id => ({ id, master_product_id: oldMaster.id }))
+  );
+  const snapOld = pair.masters.find(m => m.id === oldMaster.id)!;
+  assert.deepEqual(
+    { key: snapOld.model_key, slug: snapOld.slug, status: snapOld.status },
+    { key: 'lg:as60ghwg0abae:unknown', slug: 'lg-as60ghwg0abae', status: 'published' }
+  );
+  assert.equal(pair.masters.find(m => m.id === survivor.id)!.status, 'published');
+  const snapOldItem = pair.items.find(i => i.id === oldItem.id)!;
+  assert.deepEqual(
+    {
+      key: snapOldItem.item_key,
+      slug: snapOldItem.slug,
+      status: snapOldItem.status,
+      previous: snapOldItem.previous_slugs,
+    },
+    {
+      key: 'lg:as60ghwg0abae',
+      slug: 'lg-as60ghwg0abae',
+      status: 'published',
+      previous: ['lg-as60-old'],
+    }
+  );
+  // Survivor Item is in the snapshot too, with its previous_slugs before the write (none).
+  assert.deepEqual(pair.items.find(i => i.id === survivor.item_id)!.previous_slugs, []);
+  assert.deepEqual(pair.steps, plan.pairs[0]!.steps);
+});
+
+test('#2460 snapshot of a rename: no listings or alerts move, keys and slugs are recorded', async () => {
+  const db = new FakeDb();
+  db.addMaster('philips:ac0650-10:unknown', { listings: 4, itemMeta: { previous_slugs: ['x'] } });
+  const store = db.store();
+  const plan = await planRekey(store, RENAME_PAIR);
+  const snapshot = await buildRekeySnapshot(store, plan);
+  const pair = snapshot.pairs[0]!;
+  assert.equal(pair.status, 'rename');
+  assert.deepEqual(pair.listings, []);
+  assert.deepEqual(pair.alerts, []);
+  assert.equal(pair.masters.length, 1);
+  assert.equal(pair.masters[0]!.model_key, 'philips:ac0650-10:unknown');
+  assert.equal(pair.items[0]!.item_key, 'philips:ac0650-10');
+  assert.deepEqual(pair.items[0]!.previous_slugs, ['x']);
+});
+
+test('#2460 apply writes the snapshot first and returns its path', async () => {
+  const db = mergeFixture();
+  const store = db.store();
+  const plan = await planRekey(store, MERGE_PAIR);
+  const order: string[] = [];
+  const result = await runRekeyWithDeps(
+    {
+      ...store,
+      updateItem: async (...a) => {
+        order.push('write');
+        return store.updateItem(...a);
+      },
+    },
+    { pairs: MERGE_PAIR, apply: true, expect: plan.rows },
+    {
+      writeSnapshot: async snapshot => {
+        order.push('snapshot');
+        assert.equal(db.writes.length, 0, 'no row may change before the snapshot exists');
+        assert.equal(snapshot.plannedRows, plan.rows);
+        return '/tmp/rekey-x.json';
+      },
+    }
+  );
+  assert.equal(result.snapshotPath, '/tmp/rekey-x.json');
+  assert.equal(order[0], 'snapshot');
+  assert.ok(order.includes('write'));
+});
+
+test('#2460 a snapshot that cannot be written aborts the apply before any write', async () => {
+  const db = mergeFixture();
+  const store = db.store();
+  const plan = await planRekey(store, MERGE_PAIR);
+  await assert.rejects(
+    runRekeyWithDeps(
+      store,
+      { pairs: MERGE_PAIR, apply: true, expect: plan.rows },
+      {
+        writeSnapshot: async () => {
+          throw new Error('ENOSPC: no space left on device');
+        },
+      }
+    ),
+    /snapshot could not be written, nothing changed: ENOSPC/
+  );
+  assert.deepEqual(db.writes, []);
+  // No writer at all is the same: an apply without a snapshot never starts.
+  await assert.rejects(
+    runRekeyWithDeps(store, { pairs: MERGE_PAIR, apply: true, expect: plan.rows }),
+    /apply needs a snapshot writer/
+  );
+  assert.deepEqual(db.writes, []);
+});
+
+test('#2460 a dry run writes no snapshot', async () => {
+  const db = mergeFixture();
+  let called = false;
+  const result = await runRekeyWithDeps(
+    db.store(),
+    { pairs: MERGE_PAIR, apply: false },
+    {
+      writeSnapshot: async () => {
+        called = true;
+        return 'never';
+      },
+    }
+  );
+  assert.equal(called, false);
+  assert.equal(result.snapshotPath, undefined);
+});
+
+test('#2460 a plan that writes no rows needs no snapshot', async () => {
+  const db = new FakeDb();
+  db.addMaster('philips:ac0650:unknown', {
+    listings: 1,
+    itemMeta: { previous_slugs: ['philips-ac0650-10'] },
+  });
+  const result = await runRekeyWithDeps(
+    db.store(),
+    { pairs: RENAME_PAIR, apply: true, expect: 0 },
+    {
+      writeSnapshot: async () => {
+        throw new Error('must not be called');
+      },
+    }
+  );
+  assert.equal(result.plan.rows, 0);
+  assert.equal(result.snapshotPath, undefined);
+});
+
+test('#2460 listing counts that drift after the plan abort the snapshot (and the run)', async () => {
+  const db = mergeFixture();
+  const store = db.store();
+  const plan = await planRekey(store, MERGE_PAIR);
+  const oldId = db.master('lg:as60ghwg0abae:unknown').id;
+  const drifted: RekeyStore = {
+    ...store,
+    listListings: async id => [
+      ...(await store.listListings(id)),
+      { id: 'late-listing', cluster_id: oldId, item_id: null },
+    ],
+  };
+  await assert.rejects(
+    runRekeyWithDeps(
+      drifted,
+      { pairs: MERGE_PAIR, apply: true, expect: plan.rows },
+      { writeSnapshot: memoryWriter }
+    ),
+    /snapshot could not be written, nothing changed: snapshot: 3 listing\(s\)/
+  );
+  assert.deepEqual(db.writes, []);
+});
+
+test('#2460 file writer: creates the folder, reads back, never overwrites', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'rekey-2460-'));
+  try {
+    const db = mergeFixture();
+    const plan = await planRekey(db.store(), MERGE_PAIR);
+    const snapshot = await buildRekeySnapshot(
+      db.store(),
+      plan,
+      new Date('2026-12-03T10:15:00.123Z')
+    );
+    const target = path.join(dir, 'nested', 'purge-backup');
+    const write = createFileSnapshotWriter(target);
+    const file = await write(snapshot);
+    assert.equal(path.basename(file), 'rekey-2026-12-03T10-15-00-123Z.json');
+    assert.deepEqual(
+      JSON.parse(await readFile(file, 'utf8')),
+      JSON.parse(JSON.stringify(snapshot))
+    );
+    assert.deepEqual(await readdir(target), ['rekey-2026-12-03T10-15-00-123Z.json']);
+    await assert.rejects(write(snapshot), /EEXIST/);
+    // A folder that cannot exist (a file sits where it must go) is a failed write.
+    const blocker = path.join(dir, 'blocker');
+    await writeFile(blocker, 'x');
+    await assert.rejects(createFileSnapshotWriter(path.join(blocker, 'sub'))(snapshot));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('#2460 revert plan of a merge: reverse order, ids, prior statuses; writes nothing', async () => {
+  const db = mergeFixture();
+  const store = db.store();
+  const plan = await planRekey(store, MERGE_PAIR);
+  await runRekey(store, { pairs: MERGE_PAIR, apply: true, expect: plan.rows });
+  const snapshot = memorySnapshots[memorySnapshots.length - 1]!;
+  const writesBefore = db.writes.length;
+  const revert = buildRevertPlan(parseRekeySnapshot(JSON.parse(JSON.stringify(snapshot))));
+  assert.equal(db.writes.length, writesBefore);
+  const text = formatRevertPlan(revert, snapshot);
+  const oldMaster = db.master('lg:as60ghwg0abae:unknown');
+  const survivor = db.master('lg:as60ghwg0:unknown');
+  const lines = text.split('\n').slice(2, -1);
+  // Reverse of: previous_slugs, listings, alerts, archive master, archive item, refresh.
+  assert.deepEqual(
+    lines.map(l => l.trim().split(/[ (:]/)[0]),
+    ['refresh_master_market_stats', 'items', 'master_products', 'price_alerts', 'products', 'items']
+  );
+  assert.match(lines[1]!, /lg:as60ghwg0abae: status archived -> published/);
+  assert.match(
+    lines[2]!,
+    /lg:as60ghwg0abae:unknown: status archived -> published; metadata\.rekeyed_into removed/
+  );
+  assert.ok(lines[3]!.includes(`2 alert(s) master_product_id ${survivor.id} -> ${oldMaster.id}`));
+  assert.ok(lines[4]!.includes('2 listing(s) back to their snapshot cluster_id/item_id'));
+  assert.ok(lines[4]!.includes(`"cluster_id":"${oldMaster.id}"`));
+  assert.match(lines[5]!, /previous_slugs \["lg-as60ghwg0abae","lg-as60-old"\] -> \[\]/);
+  assert.match(text, /rows a revert would write: 7/);
+});
+
+test('#2460 revert plan of a rename restores key, slug, previous_slugs and drops the marker', async () => {
+  const db = new FakeDb();
+  db.addMaster('philips:ac0650-10:unknown', { listings: 1, itemMeta: { previous_slugs: ['x'] } });
+  const store = db.store();
+  const plan = await planRekey(store, RENAME_PAIR);
+  const snapshot = await buildRekeySnapshot(store, plan);
+  const revert = buildRevertPlan(snapshot);
+  const text = formatRevertPlan(revert);
+  assert.match(
+    text,
+    /master_products\(.*\): model_key philips:ac0650:unknown -> philips:ac0650-10:unknown; slug philips-ac0650 -> philips-ac0650-10; metadata\.rekeyed_from removed/
+  );
+  assert.match(
+    text,
+    /item_key philips:ac0650 -> philips:ac0650-10; slug philips-ac0650 -> philips-ac0650-10; previous_slugs \["x","philips-ac0650-10"\] -> \["x"\]/
+  );
+  // Reverse order: master back first, then the Item.
+  assert.ok(text.indexOf('master_products(') < text.indexOf('items('));
+  assert.match(text, /rows a revert would write: 2/);
+});
+
+test('#2460 snapshot parse rejects files that are not re-key snapshots', () => {
+  assert.throws(() => parseRekeySnapshot(null), /not a re-key snapshot/);
+  assert.throws(() => parseRekeySnapshot({ version: 2 }), /not a re-key snapshot/);
+  const head = { version: 1, issue: 'DOS/Rate#2460', createdAt: '2026-12-03T10:00:00Z' };
+  assert.throws(
+    () => parseRekeySnapshot({ ...head, plannedRows: 1, pairs: [{}] }),
+    /pairs\[0\] is malformed/
+  );
+  assert.throws(
+    () => parseRekeySnapshot({ ...head, createdAt: 'yesterday', plannedRows: 1, pairs: [] }),
+    /createdAt is not a date/
+  );
+  assert.throws(
+    () => parseRekeySnapshot({ ...head, plannedRows: -1, pairs: [] }),
+    /plannedRows is not a whole number/
+  );
+});
+
+test('#2460 snapshot parse rejects unknown step kinds and malformed entries', async () => {
+  const db = mergeFixture();
+  const store = db.store();
+  const snapshot = await buildRekeySnapshot(store, await planRekey(store, MERGE_PAIR));
+  // A loosely typed copy the test corrupts on purpose.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const clone = (): any => JSON.parse(JSON.stringify(snapshot));
+  assert.doesNotThrow(() => parseRekeySnapshot(clone()));
+
+  const unknownKind = clone();
+  unknownKind.pairs[0].steps[0] = { kind: 'delete_everything', rows: 1 };
+  assert.throws(
+    () => parseRekeySnapshot(unknownKind),
+    /steps\[0\] has an unknown kind "delete_everything"/
+  );
+
+  const noKind = clone();
+  delete noKind.pairs[0].steps[0].kind;
+  assert.throws(() => parseRekeySnapshot(noKind), /unknown kind undefined/);
+
+  const badField = clone();
+  const move = badField.pairs[0].steps.find((x: { kind: string }) => x.kind === 'move_listings');
+  move.toItemId = 42;
+  assert.throws(() => parseRekeySnapshot(badField), /\(move_listings\) has a bad toItemId/);
+
+  const badRows = clone();
+  badRows.pairs[0].steps[0].rows = 'many';
+  assert.throws(() => parseRekeySnapshot(badRows), /has a bad rows/);
+
+  const badSlugs = clone();
+  const prev = badSlugs.pairs[0].steps.find(
+    (x: { kind: string }) => x.kind === 'item_previous_slugs'
+  );
+  prev.previousSlugsAfter = ['ok', 7];
+  assert.throws(() => parseRekeySnapshot(badSlugs), /bad previousSlugsAfter/);
+
+  for (const [list, patch, message] of [
+    ['masters', { id: 5 }, /masters\[0\] is malformed/],
+    ['items', { previous_slugs: 'x' }, /items\[0\] is malformed/],
+    ['listings', { cluster_id: 3 }, /listings\[0\] is malformed/],
+    ['alerts', { master_product_id: null }, /alerts\[0\] is malformed/],
+  ] as const) {
+    const bad = clone();
+    Object.assign(bad.pairs[0][list][0], patch);
+    assert.throws(() => parseRekeySnapshot(bad), message);
+  }
+  const badStatus = clone();
+  badStatus.pairs[0].status = 'obliterate';
+  assert.throws(() => parseRekeySnapshot(badStatus), /pairs\[0\] is malformed/);
+});
+
+test('#2460 the snapshot path is announced right after it is written, before any row write', async () => {
+  const db = mergeFixture();
+  const store = db.store();
+  const plan = await planRekey(store, MERGE_PAIR);
+  const lines: string[] = [];
+  await runRekeyWithDeps(
+    store,
+    { pairs: MERGE_PAIR, apply: true, expect: plan.rows },
+    {
+      writeSnapshot: async () => '/x/purge-backup/rekey-1.json',
+      announce: line => {
+        assert.equal(db.writes.length, 0, 'announced before the first write');
+        lines.push(line);
+      },
+    }
+  );
+  assert.deepEqual(lines, ['snapshot: /x/purge-backup/rekey-1.json']);
+});
+
+test('#2460 args: --revert stands alone, --snapshot-dir needs --apply', () => {
+  assert.deepEqual(parseRekeyArgs(['--revert', 'purge-backup/rekey-x.json']), {
+    pairs: [],
+    apply: false,
+    revert: 'purge-backup/rekey-x.json',
+  });
+  assert.throws(() => parseRekeyArgs(['--revert', 'a.json', '--apply']), /takes no other flag/);
+  assert.throws(
+    () => parseRekeyArgs(['--revert', 'a.json', '--pairs', 'a:b:c=a:b:d']),
+    /takes no other flag/
+  );
+  assert.throws(() => parseRekeyArgs(['--revert']), /needs a value/);
+  assert.throws(() => parseRekeyArgs(['--snapshot-dir', 'x']), /only goes with --apply/);
+  assert.equal(
+    parseRekeyArgs(['--apply', '--expect', '3', '--snapshot-dir', 'out']).snapshotDir,
+    'out'
+  );
 });
