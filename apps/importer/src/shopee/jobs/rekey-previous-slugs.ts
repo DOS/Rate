@@ -861,6 +861,27 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+/**
+ * A PostgREST error as text. A HEAD request (the `count` reads) gets no body on a 400, so
+ * `message` can be empty: the status, code, details and hint say what failed (DOS/Rate#2511).
+ */
+export function describeDbError(error: {
+  message?: string | null;
+  code?: string | null;
+  details?: string | null;
+  hint?: string | null;
+  status?: number | null;
+}): string {
+  const parts = [
+    error.message?.trim() ?? '',
+    error.status ? `HTTP ${error.status}` : '',
+    error.code ? `code ${error.code}` : '',
+    error.details?.trim() ? `details: ${error.details.trim()}` : '',
+    error.hint?.trim() ? `hint: ${error.hint.trim()}` : '',
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join('; ') : 'no error detail returned by the API';
+}
+
 export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeyStore {
   const one = async <T>(
     table: string,
@@ -869,7 +890,7 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
     value: string
   ): Promise<T | null> => {
     const { data, error } = await supabase.from(table).select(columns).eq(column, value).limit(2);
-    if (error) throw new Error(`read ${table} by ${column}: ${error.message}`);
+    if (error) throw new Error(`read ${table} by ${column}: ${describeDbError(error)}`);
     const rows = (data ?? []) as unknown as T[];
     if (rows.length > 1) throw new Error(`${table} has more than one row with ${column} ${value}`);
     return rows[0] ?? null;
@@ -884,8 +905,8 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
   ): Promise<number> => {
     let query = supabase.from(table).select('*', { count: 'exact', head: true });
     for (const [column, value] of filters) query = query.eq(column, value);
-    const { count: n, error } = await query;
-    if (error) throw new Error(`count ${table}: ${error.message}`);
+    const { count: n, error, status } = await query;
+    if (error) throw new Error(`count ${table}: ${describeDbError({ ...error, status })}`);
     return n ?? 0;
   };
   const countAny = async (
@@ -893,11 +914,15 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
     columns: readonly string[],
     id: string
   ): Promise<number> => {
-    const { count: n, error } = await supabase
+    const {
+      count: n,
+      error,
+      status,
+    } = await supabase
       .from(table)
       .select('*', { count: 'exact', head: true })
       .or(columns.map(column => `${column}.eq.${id}`).join(','));
-    if (error) throw new Error(`count ${table}: ${error.message}`);
+    if (error) throw new Error(`count ${table}: ${describeDbError({ ...error, status })}`);
     return n ?? 0;
   };
   /** Every value of `column` for the master's alerts, paged past the 1000-row API cap. */
@@ -910,18 +935,21 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
         .eq('master_product_id', masterId)
         .order('id')
         .range(from, from + 999);
-      if (error) throw new Error(`read price_alerts: ${error.message}`);
+      if (error) throw new Error(`read price_alerts: ${describeDbError(error)}`);
       const rows = (data ?? []) as unknown as Array<{ client_fingerprint: string | null }>;
       for (const row of rows) if (row.client_fingerprint) out.push(row.client_fingerprint);
       if (rows.length < 1000) return out;
     }
   };
+  // Counts select `*`, never a column name: place_details has no `id` (its key is master_id),
+  // and a HEAD request to a missing column fails with an empty 400 (DOS/Rate#2511).
   const count = async (table: string, column: string, id: string): Promise<number> => {
-    const { count: n, error } = await supabase
-      .from(table)
-      .select('id', { count: 'exact', head: true })
-      .eq(column, id);
-    if (error) throw new Error(`count ${table}: ${error.message}`);
+    const {
+      count: n,
+      error,
+      status,
+    } = await supabase.from(table).select('*', { count: 'exact', head: true }).eq(column, id);
+    if (error) throw new Error(`count ${table}: ${describeDbError({ ...error, status })}`);
     return n ?? 0;
   };
   const patchRow = async (
@@ -935,7 +963,7 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
     const row = await one<(ItemRow | MasterRow) & { updated_at: string | null }>(
       table,
       `${table === 'items' ? ITEM_COLUMNS : MASTER_COLUMNS}, updated_at`,
-      'id',
+      '*',
       id
     );
     if (!row) return 0;
@@ -962,7 +990,7 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
         ? query.is('updated_at', null)
         : query.eq('updated_at', row.updated_at);
     const { data, error } = await query.select('id');
-    if (error) throw new Error(`update ${table} ${id}: ${error.message}`);
+    if (error) throw new Error(`update ${table} ${id}: ${describeDbError(error)}`);
     return Array.isArray(data) ? data.length : 0;
   };
 
@@ -989,7 +1017,7 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
         .from('items')
         .select(ITEM_COLUMNS)
         .contains('metadata', { previous_slugs: [slug] });
-      if (error) throw new Error(`read items by previous_slugs: ${error.message}`);
+      if (error) throw new Error(`read items by previous_slugs: ${describeDbError(error)}`);
       return ((data ?? []) as unknown as ItemRow[]).map(row => normalizeItem(row)!);
     },
     countListings: id => count('products', 'cluster_id', id),
@@ -1011,10 +1039,10 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
     async countMastersOfItem(itemId, exceptMasterId) {
       const { count: n, error } = await supabase
         .from('master_products')
-        .select('id', { count: 'exact', head: true })
+        .select('*', { count: 'exact', head: true })
         .eq('item_id', itemId)
         .neq('id', exceptMasterId);
-      if (error) throw new Error(`count master_products of item: ${error.message}`);
+      if (error) throw new Error(`count master_products of item: ${describeDbError(error)}`);
       return n ?? 0;
     },
     async countReferences(masterId, itemId) {
@@ -1028,10 +1056,10 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
       if (itemId) {
         const { count: n, error } = await supabase
           .from('reviews')
-          .select('id', { count: 'exact', head: true })
+          .select('*', { count: 'exact', head: true })
           .eq('item_id', itemId)
           .is('product_id', null);
-        if (error) throw new Error(`count reviews: ${error.message}`);
+        if (error) throw new Error(`count reviews: ${describeDbError(error)}`);
         itemReviews = n ?? 0;
         itemRelations = await countAny(
           'item_relations',
@@ -1051,7 +1079,7 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
         .update({ cluster_id: toMasterId, item_id: toItemId, updated_at: new Date().toISOString() })
         .eq('cluster_id', fromMasterId)
         .select('id');
-      if (error) throw new Error(`move listings: ${error.message}`);
+      if (error) throw new Error(`move listings: ${describeDbError(error)}`);
       return Array.isArray(data) ? data.length : 0;
     },
     async moveAlerts(fromMasterId, toMasterId) {
@@ -1060,14 +1088,15 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
         .update({ master_product_id: toMasterId, updated_at: new Date().toISOString() })
         .eq('master_product_id', fromMasterId)
         .select('id');
-      if (error) throw new Error(`move alerts: ${error.message}`);
+      if (error) throw new Error(`move alerts: ${describeDbError(error)}`);
       return Array.isArray(data) ? data.length : 0;
     },
     async refreshStats(masterId, itemId) {
       const market = await supabase.rpc('refresh_master_market_stats', { p_master_id: masterId });
-      if (market.error) throw new Error(`refresh_master_market_stats: ${market.error.message}`);
+      if (market.error)
+        throw new Error(`refresh_master_market_stats: ${describeDbError(market.error)}`);
       const item = await supabase.rpc('refresh_item_stats', { p_item_id: itemId });
-      if (item.error) throw new Error(`refresh_item_stats: ${item.error.message}`);
+      if (item.error) throw new Error(`refresh_item_stats: ${describeDbError(item.error)}`);
     },
   };
 }
