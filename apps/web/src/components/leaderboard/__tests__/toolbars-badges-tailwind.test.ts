@@ -1,3 +1,4 @@
+import { formatRatingValue } from '../../../lib/rating-display';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import Module from 'node:module';
@@ -418,7 +419,7 @@ async function main() {
           IntlProvider,
           {
             locale,
-            messages: {},
+            messages: { starRating: fullMessages.starRating },
             timeZone: 'Asia/Ho_Chi_Minh',
           },
           badgesElement
@@ -428,8 +429,10 @@ async function main() {
         'border-[var(--rate-glass-border)]',
         'data-slot="badge"',
         'min-h-[24px]',
-        'rate-tabular',
-        'font-mono',
+        'rate-badge-stars',
+        'role="img"',
+        `data-rating="${formatRatingValue(4.8, locale, 1)}"`,
+        `data-rating="${formatRatingValue(4.65, locale, 2)}"`,
         '#1/24',
         '#2',
         'aria-hidden="true"',
@@ -439,7 +442,18 @@ async function main() {
           `${locale}: ProductLeaderboardBadges SSR HTML must include ${expected}`
         );
       }
-      assert.doesNotMatch(badgesHtml, /\bstyle="/);
+      // The standing shows stars with its value, never a bare number (#2415):
+      // every number sits inside a star rating's own value span.
+      assert.equal(
+        /font-mono/.test(badgesHtml),
+        false,
+        `${locale}: the standing badge must not print a bare score chip`
+      );
+      // The star fill's width is the only inline style.
+      assert.doesNotMatch(
+        badgesHtml.replace(/style="width:[\d.]+%"/g, ''),
+        /\bstyle="/
+      );
       assertNoLegacyBootstrap(
         extractHtmlClasses(badgesHtml),
         `${locale}: ProductLeaderboardBadges`
