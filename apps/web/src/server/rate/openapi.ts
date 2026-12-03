@@ -2755,7 +2755,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Get detailed merchant audit profile, seeding breakdown & active listings',
           description:
-            'Fetches a single merchant by UUID, slug, or `platform_shop_id` along with its active marketplace listings and AI review seeding distribution. `risk_score` is the combined risk; `review_risk_score` is only the part measured on reviews, null for a store with no analysed review.',
+            'Fetches a single merchant by UUID, slug, or `platform_shop_id` along with its active marketplace listings (including localized `master_product.display_name` when `?locale=` is given) and AI review seeding distribution. `risk_score` is the combined risk; `review_risk_score` is only the part measured on reviews, null for a store with no analysed review.',
           tags: ['Merchants & Dual Risk Score'],
           parameters: [
             {
@@ -2765,6 +2765,7 @@ function buildBaseRateOpenApiSpec(
               description: 'Merchant UUID, shop_slug, or platform_shop_id',
               schema: { type: 'string' },
             },
+            DISPLAY_LOCALE_PARAM,
           ],
           responses: {
             '200': {
@@ -2781,7 +2782,56 @@ function buildBaseRateOpenApiSpec(
                         properties: {
                           listings: {
                             type: 'array',
-                            items: { type: 'object' },
+                            items: {
+                              type: 'object',
+                              additionalProperties: true,
+                              properties: {
+                                id: { type: 'string', format: 'uuid' },
+                                platform: { type: 'string' },
+                                platform_item_id: { type: 'string' },
+                                title: { type: 'string' },
+                                price_current: { type: 'number' },
+                                price_original: { type: ['number', 'null'] },
+                                currency: {
+                                  type: 'string',
+                                  enum: ['VND', 'PCT'],
+                                },
+                                stock: { type: 'integer' },
+                                historical_sold: { type: 'integer' },
+                                historical_sold_display: {
+                                  type: ['string', 'null'],
+                                },
+                                rating_star: { type: 'number' },
+                                rating_count: { type: 'integer' },
+                                url: { type: 'string' },
+                                image: { type: ['string', 'null'] },
+                                availability: { type: ['string', 'null'] },
+                                master_product: {
+                                  type: ['object', 'null'],
+                                  additionalProperties: true,
+                                  properties: {
+                                    id: { type: 'string', format: 'uuid' },
+                                    slug: { type: 'string' },
+                                    name: { type: 'string' },
+                                    display_name: DISPLAY_NAME_SCHEMA,
+                                    display_names: {
+                                      type: 'object',
+                                      additionalProperties: {
+                                        type: 'string',
+                                      },
+                                    },
+                                    brand: { type: 'string' },
+                                    category_slug: { type: 'string' },
+                                    market_min_price: { type: 'number' },
+                                    market_max_price: { type: 'number' },
+                                    merchant_count: { type: 'integer' },
+                                  },
+                                },
+                                discount_analysis: {
+                                  type: ['object', 'null'],
+                                },
+                              },
+                            },
                           },
                           recent_reviews: {
                             type: 'array',

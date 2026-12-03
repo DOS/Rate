@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { formatProductDisplayTitle } from '@/lib/product-display-title';
 import { getCachedMerchantProfileById } from '@/server/rate';
 import {
   PUBLIC_API_CORS_HEADERS,
   withPublicReviewRisk,
   jsonApiError,
 } from '@/server/rate/api-handler';
+import { parseApiDisplayLocale } from '../../display-name';
 
 export async function OPTIONS() {
   return new NextResponse(null, {
@@ -21,9 +23,12 @@ type RouteContext = {
  * GET /api/v1/rate/merchants/[id]
  * Returns detailed Merchant Trust Profile, Dual Risk Breakdown, Listings with Fake Discount verdicts,
  * and recent buyer reviews with AI flags.
+ * Accepts optional `?locale=vi|en|cs` (defaults to `vi`) to attach additive `display_name`
+ * on each listing's `master_product` without mutating cached profile data or raw `name`.
  */
-export async function GET(_request: NextRequest, context: RouteContext) {
+export async function GET(request: Request, context: RouteContext) {
   try {
+    const locale = parseApiDisplayLocale(request as NextRequest);
     const { id } = await context.params;
     const cleanId = (id ?? '').trim();
     if (
@@ -52,10 +57,35 @@ export async function GET(_request: NextRequest, context: RouteContext) {
       );
     }
 
+    const publicProfile = withPublicReviewRisk(profile);
+    const localizedProfile = {
+      ...publicProfile,
+      listings: publicProfile.listings.map((listing) => {
+        const mp = listing.master_product;
+        if (!mp) {
+          return listing;
+        }
+        const displayName =
+          mp.display_names?.[locale] ||
+          formatProductDisplayTitle(
+            { name: mp.name, brand: mp.brand },
+            locale,
+            { categorySlug: mp.category_slug }
+          );
+        return {
+          ...listing,
+          master_product: {
+            ...mp,
+            display_name: displayName,
+          },
+        };
+      }),
+    };
+
     return NextResponse.json(
       {
         ok: true,
-        data: withPublicReviewRisk(profile),
+        data: localizedProfile,
       },
       {
         status: 200,
