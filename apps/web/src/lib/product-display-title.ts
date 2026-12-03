@@ -4037,8 +4037,8 @@ function formatInternetTelecomTitle(
   return finalizeServiceTitle(base, trailing, locale);
 }
 
-type CreditCardNetworkCode = 'Visa' | 'Mastercard' | 'JCB' | 'Amex' | 'NAPAS';
-type CreditCardTierCode =
+type IssuerNetworkLabel = 'Visa' | 'Mastercard' | 'JCB' | 'Amex' | 'NAPAS';
+type BankTierLabel =
   | 'Classic'
   | 'Gold'
   | 'Titanium'
@@ -4047,9 +4047,7 @@ type CreditCardTierCode =
   | 'World'
   | 'Infinite';
 
-const CREDIT_CARD_NETWORK_ALIASES: Readonly<
-  Record<string, CreditCardNetworkCode>
-> = {
+const ISSUER_NETWORK_LABELS: Readonly<Record<string, IssuerNetworkLabel>> = {
   visa: 'Visa',
   mastercard: 'Mastercard',
   master_card: 'Mastercard',
@@ -4059,17 +4057,16 @@ const CREDIT_CARD_NETWORK_ALIASES: Readonly<
   napas: 'NAPAS',
 };
 
-const CREDIT_CARD_NETWORK_PRESENCE_RE: Readonly<
-  Record<CreditCardNetworkCode, RegExp>
-> = {
-  Visa: /(?<![\p{L}\d])visa(?![\p{L}\d])/iu,
-  Mastercard: /(?<![\p{L}\d])master\s{0,2}card(?![\p{L}\d])/iu,
-  JCB: /(?<![\p{L}\d])jcb(?![\p{L}\d])/iu,
-  Amex: /(?<![\p{L}\d])(?:amex|american\s{1,2}express)(?![\p{L}\d])/iu,
-  NAPAS: /(?<![\p{L}\d])napas(?![\p{L}\d])/iu,
-};
+const ISSUER_NETWORK_PRESENCE_RE: Readonly<Record<IssuerNetworkLabel, RegExp>> =
+  {
+    Visa: /(?<![\p{L}\d])visa(?![\p{L}\d])/iu,
+    Mastercard: /(?<![\p{L}\d])master\s{0,2}card(?![\p{L}\d])/iu,
+    JCB: /(?<![\p{L}\d])jcb(?![\p{L}\d])/iu,
+    Amex: /(?<![\p{L}\d])(?:amex|american\s{1,2}express)(?![\p{L}\d])/iu,
+    NAPAS: /(?<![\p{L}\d])napas(?![\p{L}\d])/iu,
+  };
 
-const CREDIT_CARD_TIER_ALIASES: Readonly<Record<string, CreditCardTierCode>> = {
+const BANK_TIER_LABELS: Readonly<Record<string, BankTierLabel>> = {
   classic: 'Classic',
   hang_chuan: 'Classic',
   gold: 'Gold',
@@ -4081,9 +4078,7 @@ const CREDIT_CARD_TIER_ALIASES: Readonly<Record<string, CreditCardTierCode>> = {
   infinite: 'Infinite',
 };
 
-const CREDIT_CARD_TIER_PRESENCE_RE: Readonly<
-  Record<CreditCardTierCode, RegExp>
-> = {
+const BANK_TIER_PRESENCE_RE: Readonly<Record<BankTierLabel, RegExp>> = {
   Classic: /(?<![\p{L}\d])(?:classic|h[aạ]ng\s{1,2}chu[aẩ]n)(?![\p{L}\d])/iu,
   Gold: /(?<![\p{L}\d])(?:gold|h[aạ]ng\s{1,2}v[aà]ng)(?![\p{L}\d])/iu,
   Titanium: /(?<![\p{L}\d])titanium(?![\p{L}\d])/iu,
@@ -4093,7 +4088,7 @@ const CREDIT_CARD_TIER_PRESENCE_RE: Readonly<
   Infinite: /(?<![\p{L}\d])infinite(?![\p{L}\d])/iu,
 };
 
-function formatCreditCardsTitle(
+function formatIssuerOfferTitle(
   product: ProductDisplayTitleInput,
   locale: FormatLocale,
   brand: string,
@@ -4103,17 +4098,14 @@ function formatCreditCardsTitle(
   if (!base) return '';
 
   const network =
-    CREDIT_CARD_NETWORK_ALIASES[
-      normalizeConsumableLookupKey(custom.card_network)
-    ];
-  const tier =
-    CREDIT_CARD_TIER_ALIASES[normalizeConsumableLookupKey(custom.card_tier)];
+    ISSUER_NETWORK_LABELS[normalizeConsumableLookupKey(custom.card_network)];
+  const tier = BANK_TIER_LABELS[normalizeConsumableLookupKey(custom.card_tier)];
 
   const trailing: string[] = [];
-  if (network && !CREDIT_CARD_NETWORK_PRESENCE_RE[network].test(base)) {
+  if (network && !ISSUER_NETWORK_PRESENCE_RE[network].test(base)) {
     trailing.push(network);
   }
-  if (tier && !CREDIT_CARD_TIER_PRESENCE_RE[tier].test(base)) {
+  if (tier && !BANK_TIER_PRESENCE_RE[tier].test(base)) {
     trailing.push(tier);
   }
 
@@ -4316,7 +4308,7 @@ export function formatProductDisplayTitle(
       formatted = formatInternetTelecomTitle(product, loc, brand, custom);
       break;
     case 'credit-cards':
-      formatted = formatCreditCardsTitle(product, loc, brand, custom);
+      formatted = formatIssuerOfferTitle(product, loc, brand, custom);
       break;
     case 'vps-hosting':
       formatted = formatVpsHostingTitle(product, loc, brand, custom);
