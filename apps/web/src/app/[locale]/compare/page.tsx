@@ -57,7 +57,11 @@ export async function generateMetadata({
     );
     if (compared.length >= 2) {
       const names = compared
-        .map((p) => formatProductDisplayTitle(p, lang))
+        .map((p) =>
+          formatProductDisplayTitle(p, lang, {
+            categorySlug: getMasterProductCategorySlug(p),
+          })
+        )
         .join(' vs ');
       const fullTitle = t('compareMetaTitleWithNames', { names });
       const description = fitDescription(

@@ -19,55 +19,100 @@ const SSR_DISPLAY_NAME_FILES = [
   'app/[locale]/watchlist/page.tsx',
 ] as const;
 
-function extractWithFormattedDisplayNameCalls(source: string): string[] {
+const COMPARE_METADATA_FILES = new Set<string>([
+  'app/[locale]/compare/page.tsx',
+  'app/[locale]/compare/[versus]/page.tsx',
+]);
+
+const FORMAT_DISPLAY_TITLE_CALL_SITE_FILES = [
+  'app/[locale]/compare/page.tsx',
+  'app/[locale]/compare/[versus]/page.tsx',
+  'components/watchlist/WatchlistComboOptimizer.tsx',
+  'components/watchlist/WatchlistWorkspace.tsx',
+  'app/[locale]/page.tsx',
+  'app/[locale]/smartphones/page.tsx',
+  'app/[locale]/smartphones/[slug]/page.tsx',
+  'app/api/v1/rate/og/route.ts',
+  'app/api/v1/rate/versus/route.ts',
+  'app/api/v1/rate/leaderboard/route.ts',
+  'app/api/v1/rate/watchlist/route.ts',
+  'app/api/v1/rate/merchants/[id]/route.ts',
+  'server/rate/combo-cart.ts',
+] as const;
+
+function skipCommentOrString(source: string, index: number): number | null {
+  const ch = source[index];
+  if (ch === "'" || ch === '"' || ch === '`') {
+    for (let i = index + 1; i < source.length; i += 1) {
+      if (source[i] === '\\') {
+        i += 1;
+        continue;
+      }
+      if (source[i] === ch) return i;
+    }
+    return source.length - 1;
+  }
+  if (ch === '/' && source[index + 1] === '/') {
+    const nl = source.indexOf('\n', index + 2);
+    return nl === -1 ? source.length - 1 : nl;
+  }
+  if (ch === '/' && source[index + 1] === '*') {
+    const close = source.indexOf('*/', index + 2);
+    return close === -1 ? source.length - 1 : close + 1;
+  }
+  return null;
+}
+
+function extractCallExpressions(source: string, fnName: string): string[] {
   const calls: string[] = [];
-  const token = 'withFormattedDisplayName(';
-  let index = 0;
+  const token = `${fnName}(`;
 
-  while (index < source.length) {
-    const start = source.indexOf(token, index);
-    if (start === -1) break;
+  for (let i = 0; i < source.length; i += 1) {
+    const skippedTo = skipCommentOrString(source, i);
+    if (skippedTo !== null) {
+      i = skippedTo;
+      continue;
+    }
 
-    const lineStart = source.lastIndexOf('\n', start) + 1;
-    const prefix = source.slice(lineStart, start);
+    if (
+      !source.startsWith(token, i) ||
+      (i > 0 && /[A-Za-z0-9_$]/.test(source[i - 1] ?? ''))
+    ) {
+      continue;
+    }
+
+    const lineStart = source.lastIndexOf('\n', i) + 1;
+    const prefix = source.slice(lineStart, i);
     if (
       prefix.includes('import ') ||
       prefix.includes('export function ') ||
       prefix.includes('function ')
     ) {
-      index = start + token.length;
+      i += token.length - 1;
       continue;
     }
 
     let depth = 0;
-    let end = start + token.length - 1;
-    let quote: string | null = null;
-    for (let i = end; i < source.length; i += 1) {
-      const ch = source[i];
-      if (quote) {
-        if (ch === '\\') {
-          i += 1;
-          continue;
-        }
-        if (ch === quote) quote = null;
+    let end = i + token.length - 1;
+    for (let j = end; j < source.length; j += 1) {
+      const innerSkip = skipCommentOrString(source, j);
+      if (innerSkip !== null) {
+        j = innerSkip;
         continue;
       }
-      if (ch === "'" || ch === '"' || ch === '`') {
-        quote = ch;
-        continue;
-      }
+      const ch = source[j];
       if (ch === '(') depth += 1;
       else if (ch === ')') {
         depth -= 1;
         if (depth === 0) {
-          end = i;
+          end = j;
           break;
         }
       }
     }
 
-    calls.push(source.slice(start, end + 1));
-    index = end + 1;
+    calls.push(source.slice(i, end + 1));
+    i = end;
   }
 
   return calls;
@@ -197,7 +242,7 @@ async function main() {
       `${relPath} must not contain em-dashes or en-dashes`
     );
 
-    const calls = extractWithFormattedDisplayNameCalls(source);
+    const calls = extractCallExpressions(source, 'withFormattedDisplayName');
     assert.ok(
       calls.length > 0,
       `${relPath} must have at least one withFormattedDisplayName( call`
@@ -206,14 +251,52 @@ async function main() {
     for (const call of calls) {
       assert.match(
         call,
-        /\{\s*categorySlug\s*:/,
+        /\{[\s\S]*\bcategorySlug\b\s*:/,
         `${relPath} call must pass { categorySlug: ... }: ${call}`
+      );
+    }
+
+    if (COMPARE_METADATA_FILES.has(relPath)) {
+      const formatCalls = extractCallExpressions(
+        source,
+        'formatProductDisplayTitle'
+      );
+      assert.ok(
+        formatCalls.length > 0,
+        `${relPath} must have at least one formatProductDisplayTitle( call in generateMetadata`
+      );
+      for (const call of formatCalls) {
+        assert.match(
+          call,
+          /\{[\s\S]*\bcategorySlug\b\s*:/,
+          `${relPath} formatProductDisplayTitle call must pass { categorySlug: ... }: ${call}`
+        );
+      }
+    }
+  }
+
+  for (const relPath of FORMAT_DISPLAY_TITLE_CALL_SITE_FILES) {
+    const fullPath = path.join(webSrcDir, relPath);
+    const source = readFileSync(fullPath, 'utf8');
+    const formatCalls = extractCallExpressions(
+      source,
+      'formatProductDisplayTitle'
+    );
+    assert.ok(
+      formatCalls.length > 0,
+      `${relPath} must have at least one formatProductDisplayTitle( call`
+    );
+    for (const call of formatCalls) {
+      assert.match(
+        call,
+        /\{[\s\S]*\bcategorySlug\b(?:\s*:|\s*[,}])/,
+        `${relPath} formatProductDisplayTitle call must pass { categorySlug }: ${call}`
       );
     }
   }
 
   console.warn(
-    'Passed leaderboard-rows-display-name and SSR categorySlug source-contract tests (#2491)'
+    'Passed leaderboard-rows-display-name and SSR categorySlug source-contract tests (#2491, #2496)'
   );
 }
 

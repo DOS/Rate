@@ -122,8 +122,12 @@ export async function generateMetadata({
   const canonicalUrl = plan
     ? `https://rate.vn${plan.canonical}`
     : `https://rate.vn/compare/${canonicalVersusSlug}`;
-  const nameA = formatProductDisplayTitle(a, lang);
-  const nameB = formatProductDisplayTitle(b, lang);
+  const nameA = formatProductDisplayTitle(a, lang, {
+    categorySlug: getMasterProductCategorySlug(a),
+  });
+  const nameB = formatProductDisplayTitle(b, lang, {
+    categorySlug: getMasterProductCategorySlug(b),
+  });
   const fullTitle = t('versusMetaTitle', { nameA, nameB });
   // Both names first; the fixed text, then the site name, give way to fit a
   // search result (DOS/Rate#777). The share card keeps the full title.
