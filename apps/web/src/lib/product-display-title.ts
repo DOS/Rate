@@ -647,25 +647,29 @@ function repairUnclosedModelParenthesis(text: string): string {
   return `${text.slice(0, lastOpen + 1 + suffixLen)})${after.slice(suffixLen)}`;
 }
 
+const TRAILING_MODEL_PUNCT_RE =
+  /(?<![\s\-\u2013\u2014|/,.:;])[\s\-\u2013\u2014|/,.:;]+$/g;
+
 function cleanModelRemainder(text: string): string {
   let out = text.replace(/\s+/g, ' ').trim();
   for (let i = 0; i < 8; i++) {
     const next = out
       .replace(/\([-\u2013\u2014|/,.\s]*\)/g, ' ')
       .replace(/\([-\u2013\u2014|/,.\s]+/g, '(')
-      .replace(/[-\u2013\u2014|/,.\s]+\)/g, ')')
-      .replace(/\s*\/\s*(?:\/\s*)+/g, ' / ')
-      .replace(/\s*\|\s*(?:\|\s*)+/g, ' | ')
-      .replace(/\s*,\s*(?:,\s*)+/g, ', ')
-      .replace(/,\s*[-\u2013\u2014|/]\s+/g, ', ')
-      .replace(/\s*[-\u2013\u2014|/]\s*,/g, ',')
+      .replace(/(?<![-\u2013\u2014|/,.\s])[-\u2013\u2014|/,.\s]+\)/g, ')')
+      .replace(/\s+/g, ' ')
+      .replace(/ ?\/(?: ?\/)+ ?/g, ' / ')
+      .replace(/ ?\|(?: ?\|)+ ?/g, ' | ')
+      .replace(/ ?,(?: ?,)+ ?/g, ', ')
+      .replace(/, ?[-\u2013\u2014|/] /g, ', ')
+      .replace(/ ?[-\u2013\u2014|/] ?,/g, ',')
       .replace(/(^|\s)[-\u2013\u2014](?: [-\u2013\u2014])+(?=\s|$)/g, '$1-')
       .replace(/\s+/g, ' ')
       .trim()
       .replace(/^[\s\-\u2013\u2014|/,.:;+]+/g, '')
-      .replace(/[\s\-\u2013\u2014|/,.:;]+$/g, '')
+      .replace(TRAILING_MODEL_PUNCT_RE, '')
       .replace(/(?:^|\s)[+]+$/g, '')
-      .replace(/[\s\-\u2013\u2014|/,.:;]+$/g, '')
+      .replace(TRAILING_MODEL_PUNCT_RE, '')
       .replace(/\s+/g, ' ')
       .trim();
     if (next === out) break;
@@ -1864,8 +1868,9 @@ function hasNormalizedHardwareToken(
   if (vendorSeriesStripped) candidates.add(vendorSeriesStripped);
 
   for (const candidate of Array.from(candidates)) {
-    const withoutVram = candidate.replace(/\s+\d{1,2}\s*gb$/i, '').trim();
-    if (withoutVram && withoutVram !== candidate) {
+    const normalized = candidate.replace(/\s+/g, ' ').trim();
+    const withoutVram = normalized.replace(/ \d{1,2} ?gb$/i, '').trim();
+    if (withoutVram && withoutVram !== normalized) {
       candidates.add(withoutVram);
     }
   }
@@ -2217,11 +2222,11 @@ function formatCameraTitle(
 
   let variantToken = '';
   if (kitMatch && kitMatch[1]) {
-    const lensPart = kitMatch[1]
+    const normalizedKit = kitMatch[1]
       .replace(/^(?:(?:kit|lens|[oố]ng\s+k[ií]nh)\s+)+/iu, '')
-      .replace(/\s*mm\b/gi, 'mm')
       .replace(/\s+/g, ' ')
       .trim();
+    const lensPart = normalizedKit.replace(/ ?mm\b/gi, 'mm');
     variantToken = `Kit ${lensPart}`;
   } else if (bodyMatch) {
     variantToken = 'Body';
@@ -3378,14 +3383,24 @@ const SUPPLEMENTS_EN_FORM_PRESENCE_RE: Readonly<
 
 const SUPPLEMENTS_GENERIC_PILL_PREFIX_RE = /^vi[eê]n\s+u[oố]ng(?![\p{L}\d])/iu;
 
+/**
+ * Collapses whitespace around `/` separators in linear time without regexes.
+ */
+function normalizeSlashSpacing(text: string): string {
+  return text
+    .split('/')
+    .map((part) => part.trim())
+    .join('/');
+}
+
 function parseServingSize(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  const clean = raw
-    .slice(0, MAX_CONSUMABLE_SERVING_LEN * 2)
-    .normalize('NFC')
-    .replace(/\s+/g, ' ')
-    .replace(/\s*\/\s*/g, '/')
-    .trim();
+  const clean = normalizeSlashSpacing(
+    raw
+      .slice(0, MAX_CONSUMABLE_SERVING_LEN * 2)
+      .normalize('NFC')
+      .replace(/\s+/g, ' ')
+  );
   if (!clean || clean.length > MAX_CONSUMABLE_SERVING_LEN) return '';
   if (!/\d/.test(clean)) return '';
   if (!/^[A-Za-z0-9\p{L}\s/.,+-]+$/u.test(clean)) return '';
@@ -3445,11 +3460,9 @@ const SUPPLEMENTS_TRAILING_COUNT_MARKER_RE =
  * preventing orphaned container fragments in the formatted title.
  */
 function buildServingSizeStripPattern(servingSize: string): RegExp | null {
-  const norm = servingSize
-    .normalize('NFC')
-    .replace(/\s+/g, ' ')
-    .replace(/\s*\/\s*/g, '/')
-    .trim();
+  const norm = normalizeSlashSpacing(
+    servingSize.normalize('NFC').replace(/\s+/g, ' ')
+  );
   if (!norm || norm.length > MAX_CONSUMABLE_SERVING_LEN) return null;
 
   const slashIdx = norm.lastIndexOf('/');
@@ -3476,11 +3489,9 @@ function buildServingSizeStripPattern(servingSize: string): RegExp | null {
  * full serving size token. Daily/per-dose rates are excluded.
  */
 function extractServingCountForBareStrip(servingSize: string): string {
-  const norm = servingSize
-    .normalize('NFC')
-    .replace(/\s+/g, ' ')
-    .replace(/\s*\/\s*/g, '/')
-    .trim();
+  const norm = normalizeSlashSpacing(
+    servingSize.normalize('NFC').replace(/\s+/g, ' ')
+  );
   if (!norm) return '';
   if (/(?:\/(?:ng[aà]y|day|l[aầ]n|dose)|daily)(?![\p{L}\d])/iu.test(norm)) {
     return '';
@@ -3516,12 +3527,10 @@ function stripTrailingBareSupplementCount(
 
 function hasServingSizeToken(text: string, servingSize: string): boolean {
   if (!text || !servingSize) return false;
-  const normText = text.normalize('NFC').replace(/\s*\/\s*/g, '/');
-  const normToken = servingSize
-    .normalize('NFC')
-    .replace(/\s+/g, ' ')
-    .replace(/\s*\/\s*/g, '/')
-    .trim();
+  const normText = normalizeSlashSpacing(text.normalize('NFC'));
+  const normToken = normalizeSlashSpacing(
+    servingSize.normalize('NFC').replace(/\s+/g, ' ')
+  );
   if (hasTokenBoundary(normText, normToken)) return true;
 
   const containerMatch = SUPPLEMENTS_CONTAINER_PREFIX_RE.exec(normToken);
@@ -3855,9 +3864,9 @@ function parseClothingOrDiaperSize(
   raw: unknown
 ): { readonly sizeCode: string; readonly token: string } | null {
   if (typeof raw !== 'string') return null;
-  const clean = raw.slice(0, 24).normalize('NFC').trim();
+  const clean = raw.slice(0, 24).normalize('NFC').replace(/\s+/g, ' ').trim();
   const match =
-    /^(?:size|c[oỡ])?\s*[:=]?\s*(nb|xxxl|xxl|3xl|2xl|xl|xs|s|m|l)$/iu.exec(
+    /^(?:(?:size|c[oỡ])(?: ?[:=] ?| )?)?(nb|xxxl|xxl|3xl|2xl|xl|xs|s|m|l)$/iu.exec(
       clean
     );
   if (!match?.[1]) return null;
@@ -4135,7 +4144,7 @@ function cleanServiceRemainder(text: string): string {
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/^[\s\-|/,.:;+]+/g, '')
-    .replace(/[\s\-|/,.:;]+$/g, '')
+    .replace(/(?<![\s\-|/,.:;])[\s\-|/,.:;]+$/g, '')
     .trim();
 }
 

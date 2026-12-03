@@ -3742,6 +3742,281 @@ function runTests() {
     }
   }
 
+  // 23. ReDoS hardening parity and 50,000-char linear-time benchmarks (#2557)
+  // 23a. Normal parity: cleanModelRemainder repeated delimiters & paren cleanup
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Dell XPS 13 // OLED || Touch , , 2024 ( , - )',
+        brand: 'Dell',
+        category_slug: 'laptops',
+      },
+      'en'
+    ),
+    'Dell XPS 13 / OLED | Touch, 2024'
+  );
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Lenovo ThinkPad X1 (Gen 12 - )',
+        brand: 'Lenovo',
+        category_slug: 'laptops',
+      },
+      'en'
+    ),
+    'Lenovo ThinkPad X1 (Gen 12)'
+  );
+
+  // 23b. Normal parity: GPU VRAM suffix deduping (single/multi-space)
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'ASUS ROG Strix G16 RTX 4060',
+        brand: 'ASUS',
+        category_slug: 'laptops',
+        specifications: {
+          category_slug: 'laptops',
+          hardware: { gpu: 'NVIDIA GeForce RTX 4060   8 GB' },
+        },
+      },
+      'en'
+    ),
+    'ASUS ROG Strix G16 RTX 4060'
+  );
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Acer Nitro 5 RTX 4050',
+        brand: 'Acer',
+        category_slug: 'laptops',
+        specifications: {
+          category_slug: 'laptops',
+          hardware: { gpu: 'RTX 4050 6GB' },
+        },
+      },
+      'en'
+    ),
+    'Acer Nitro 5 RTX 4050'
+  );
+
+  // 23c. Normal parity: Camera kit lens mm spacing normalization
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Canon EOS R50 Kit 18-45   mm f/4.5-6.3 IS STM',
+        brand: 'Canon',
+        category_slug: 'cameras',
+      },
+      'en'
+    ),
+    'Canon EOS R50 Kit 18-45mm f/4.5-6.3 IS STM'
+  );
+
+  // 23d. Normal parity: Supplements serving size slash normalization
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Blackmores Bio C 1000mg 60 viên / hộp',
+        brand: 'Blackmores',
+        category_slug: 'supplements',
+        specifications: {
+          category_slug: 'supplements',
+          custom_fields: {
+            serving_size: '60 viên / hộp',
+          },
+        },
+      },
+      'vi'
+    ),
+    'Blackmores Bio C 1000mg 60 viên/hộp'
+  );
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Ostelin Vitamin D3 1 viên / ngày',
+        brand: 'Ostelin',
+        category_slug: 'supplements',
+      },
+      'vi'
+    ),
+    'Ostelin Vitamin D3 1 viên/ngày'
+  );
+
+  // 23e. Normal parity: Mother-baby clothing/diaper size parsing
+  for (const [rawSize, expectedToken] of [
+    ['size:XL', 'Size XL'],
+    ['sizeXL', 'Size XL'],
+    ['cỡ: L', 'Size L'],
+    ['XL', 'Size XL'],
+    ['size   XXL', 'Size XXL'],
+  ] as const) {
+    assert.equal(
+      formatProductDisplayTitle(
+        {
+          name: 'Huggies Dry Pants',
+          brand: 'Huggies',
+          category_slug: 'mother-baby',
+          specifications: {
+            category_slug: 'mother-baby',
+            custom_fields: {
+              product_type: 'diaper',
+              weight_or_size: rawSize,
+            },
+          },
+        },
+        'en'
+      ),
+      `Huggies Dry Pants Diaper ${expectedToken}`
+    );
+  }
+
+  // 23f. Adversarial 50,000-char linear-time checks (< 50 ms each)
+  const spaces50k = ' '.repeat(50_000);
+  const aSpacesX50k = `a${spaces50k}x`;
+  const slashes50k = '/'.repeat(50_000);
+  const pipes50k = '|'.repeat(50_000);
+  const commas50k = ','.repeat(50_000);
+  const dashes50k = '-'.repeat(50_000);
+  const sizeSpacesXl50k = `size${spaces50k}xl`;
+
+  const adversarialCases: ReadonlyArray<readonly [string, () => string]> = [
+    [
+      'laptops cleanModelRemainder spaces50k',
+      () =>
+        formatProductDisplayTitle(
+          { name: spaces50k, brand: 'Dell', category_slug: 'laptops' },
+          'en'
+        ),
+    ],
+    [
+      'laptops cleanModelRemainder aSpacesX50k',
+      () =>
+        formatProductDisplayTitle(
+          { name: aSpacesX50k, brand: 'Dell', category_slug: 'laptops' },
+          'en'
+        ),
+    ],
+    [
+      'laptops cleanModelRemainder slashes50k',
+      () =>
+        formatProductDisplayTitle(
+          { name: slashes50k, brand: 'Dell', category_slug: 'laptops' },
+          'en'
+        ),
+    ],
+    [
+      'laptops cleanModelRemainder pipes50k',
+      () =>
+        formatProductDisplayTitle(
+          { name: pipes50k, brand: 'Dell', category_slug: 'laptops' },
+          'en'
+        ),
+    ],
+    [
+      'laptops cleanModelRemainder commas50k',
+      () =>
+        formatProductDisplayTitle(
+          { name: commas50k, brand: 'Dell', category_slug: 'laptops' },
+          'en'
+        ),
+    ],
+    [
+      'laptops cleanModelRemainder dashes50k',
+      () =>
+        formatProductDisplayTitle(
+          { name: dashes50k, brand: 'Dell', category_slug: 'laptops' },
+          'en'
+        ),
+    ],
+    [
+      'laptops hasNormalizedHardwareToken aSpacesX50k',
+      () =>
+        formatProductDisplayTitle(
+          {
+            name: 'ASUS VivoBook 15',
+            brand: 'ASUS',
+            category_slug: 'laptops',
+            specifications: {
+              category_slug: 'laptops',
+              hardware: { gpu: aSpacesX50k },
+            },
+          },
+          'en'
+        ),
+    ],
+    [
+      'cameras formatCameraTitle spaces50k before mm',
+      () =>
+        formatProductDisplayTitle(
+          {
+            name: `Canon EOS R50 Kit 18-45${spaces50k}mm`,
+            brand: 'Canon',
+            category_slug: 'cameras',
+          },
+          'en'
+        ),
+    ],
+    [
+      'supplements normalizeSlashSpacing slashes50k & spaces50k',
+      () =>
+        formatProductDisplayTitle(
+          {
+            name: `Blackmores Vitamin C ${slashes50k}`,
+            brand: 'Blackmores',
+            category_slug: 'supplements',
+            specifications: {
+              category_slug: 'supplements',
+              custom_fields: {
+                serving_size: `60 viên${spaces50k}/${spaces50k}hộp`,
+              },
+            },
+          },
+          'vi'
+        ),
+    ],
+    [
+      'mother-baby parseClothingOrDiaperSize sizeSpacesXl50k',
+      () =>
+        formatProductDisplayTitle(
+          {
+            name: `Huggies Dry Pants ${spaces50k}`,
+            brand: 'Huggies',
+            category_slug: 'mother-baby',
+            specifications: {
+              category_slug: 'mother-baby',
+              custom_fields: {
+                product_type: 'diaper',
+                weight_or_size: sizeSpacesXl50k,
+              },
+            },
+          },
+          'en'
+        ),
+    ],
+    [
+      'bank-savings cleanServiceRemainder aSpacesX50k',
+      () =>
+        formatProductDisplayTitle(
+          {
+            name: `Vietcombank ${aSpacesX50k}`,
+            brand: 'Vietcombank',
+            category_slug: 'bank-savings',
+          },
+          'vi'
+        ),
+    ],
+  ];
+
+  for (const [label, fn] of adversarialCases) {
+    const startMs = performance.now();
+    fn();
+    const elapsedMs = performance.now() - startMs;
+    assert.ok(
+      elapsedMs < 50,
+      `Expected ${label} to run in < 50 ms, took ${elapsedMs.toFixed(1)} ms`
+    );
+  }
+
   console.warn('✅ product-display-title suite passed');
 }
 
