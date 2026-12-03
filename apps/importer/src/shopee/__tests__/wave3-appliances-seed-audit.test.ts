@@ -379,7 +379,7 @@ test('the Samsung LS27D700EAEXXV monitor and RT31CB56248ASV fridge resolve throu
   assert.deepEqual(custom('samsung:ls27d700eaexxv:unknown'), {
     size_inch: 27,
     panel_type: 'IPS',
-    resolution: '4K',
+    resolution: '4K UHD',
     refresh_rate_hz: 60,
     response_time_ms: 5,
   });
