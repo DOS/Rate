@@ -25,6 +25,7 @@ import {
   resolveInspectObservedPrices,
   withPublicOfferReviewRisk,
 } from '@/server/rate/api-handler';
+import { parseApiDisplayLocale, withApiDisplayName } from '../display-name';
 
 export async function OPTIONS() {
   return new NextResponse(null, {
@@ -45,6 +46,7 @@ export async function GET(request: NextRequest) {
       return inspectRateLimitResponse(PUBLIC_API_CORS_HEADERS);
     }
     const sp = request.nextUrl.searchParams;
+    const locale = parseApiDisplayLocale(request);
     const rawQuery = parseBoundedStringParam(
       sp.get('q') || sp.get('url'),
       1024
@@ -64,7 +66,14 @@ export async function GET(request: NextRequest) {
       ? getMasterProductCategorySlug(inspection.masterProduct)
       : undefined;
     const masterProduct = inspection.masterProduct
-      ? applyCategorySpecTemplate(masterCategorySlug!, inspection.masterProduct)
+      ? withApiDisplayName(
+          applyCategorySpecTemplate(
+            masterCategorySlug!,
+            inspection.masterProduct
+          ),
+          locale,
+          { categorySlug: masterCategorySlug }
+        )
       : null;
     const inspectCurrency = resolveListingPriceCurrency({
       categorySlug: masterCategorySlug,
@@ -82,9 +91,14 @@ export async function GET(request: NextRequest) {
       undefined,
       inspectCurrency
     );
-    const suggestions = inspection.suggestions.map((p) =>
-      applyCategorySpecTemplate(getMasterProductCategorySlug(p), p)
-    );
+    const suggestions = inspection.suggestions.map((p) => {
+      const categorySlug = getMasterProductCategorySlug(p);
+      return withApiDisplayName(
+        applyCategorySpecTemplate(categorySlug, p),
+        locale,
+        { categorySlug }
+      );
+    });
     const canonicalUrl = canonicalizeProductUrl(rawQuery);
     const { observedPrice, observedOriginalPrice } =
       resolveInspectObservedPrices({

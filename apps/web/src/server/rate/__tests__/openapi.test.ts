@@ -15,7 +15,10 @@ interface OpenApiPropertyDoc {
   enum?: unknown;
   description?: unknown;
   $ref?: unknown;
-  items?: { $ref?: unknown };
+  items?: {
+    $ref?: unknown;
+    properties?: Record<string, OpenApiPropertyDoc>;
+  };
   properties?: Record<string, OpenApiPropertyDoc>;
 }
 
@@ -835,8 +838,86 @@ async function main() {
   )?.properties;
   assert.deepEqual(merchantOfferProps?.currency?.enum, ['VND', 'PCT']);
 
+  // 8. DOS/Rate#2444: Optional locale query param & additive display_name schema fields across v1 endpoints
+  for (const apiPath of [
+    '/api/v1/rate/products',
+    '/api/v1/rate/products/{slug}',
+    '/api/v1/rate/compare',
+    '/api/v1/rate/deals',
+    '/api/v1/rate/leaderboard',
+    '/api/v1/rate/versus',
+    '/api/v1/rate/watchlist',
+    '/api/v1/rate/lookup',
+    '/api/v1/rate/inspect',
+    '/api/v1/rate/extension/lookup',
+  ] as const) {
+    const op = spec.paths[apiPath]?.get;
+    assert.ok(op, `GET ${apiPath} must exist`);
+    const localeParam = op.parameters?.find((p) => p.name === 'locale');
+    assert.ok(localeParam, `${apiPath} must declare optional locale parameter`);
+    assert.equal(localeParam.in, 'query');
+    assert.notEqual(localeParam.required, true);
+    assert.deepEqual(localeParam.schema.enum, ['vi', 'en', 'cs']);
+    assert.equal(localeParam.schema.default, 'vi');
+  }
+
+  assert.equal(productsItemProps?.display_name?.type, 'string');
+  assert.equal(
+    productDetailProps?.product?.properties?.display_name?.type,
+    'string'
+  );
+  assert.equal(compareItemProps?.display_name?.type, 'string');
+  assert.equal(leaderboardItemProps?.display_name?.type, 'string');
+  assert.equal(
+    versus200Props.overall_winner?.properties?.display_name?.type,
+    'string'
+  );
+  assert.equal(
+    versus200Props.product_a?.properties?.display_name?.type,
+    'string'
+  );
+  assert.equal(
+    versus200Props.product_b?.properties?.display_name?.type,
+    'string'
+  );
+  assert.equal(
+    extLookupDataProps?.masterProduct?.properties?.display_name?.type,
+    'string'
+  );
+  assert.equal(
+    deals200DataProps.genuineDeals?.items?.properties?.display_name?.type,
+    'string'
+  );
+  assert.equal(
+    deals200DataProps.fakeSaleTraps?.items?.properties?.display_name?.type,
+    'string'
+  );
+  assert.equal(
+    deals200DataProps.priceSpreadLeaders?.items?.properties?.display_name?.type,
+    'string'
+  );
+  const watchlistItemProps = (
+    spec.components.schemas.WatchlistItem as {
+      properties?: Record<string, OpenApiPropertyDoc>;
+    }
+  )?.properties;
+  assert.equal(watchlistItemProps?.display_name?.type, 'string');
+  const inspectionResultProps = (
+    spec.components.schemas.InspectionResult as {
+      properties?: Record<string, OpenApiPropertyDoc>;
+    }
+  )?.properties;
+  assert.equal(
+    inspectionResultProps?.masterProduct?.properties?.display_name?.type,
+    'string'
+  );
+  assert.equal(
+    inspectionResultProps?.suggestions?.items?.properties?.display_name?.type,
+    'string'
+  );
+
   console.warn(
-    '✅ OpenAPI ReviewItem schema & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173)'
+    '✅ OpenAPI ReviewItem schema & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444)'
   );
 }
 
