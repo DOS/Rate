@@ -17829,6 +17829,120 @@ async function runTests() {
       '  ✅ [DOS/Rate#2372: Multi-category title spec segment preservation] Verified'
     );
   }
+  // Verify DOS/Rate#2565: linear-time Czech integer grouping & cs parity
+  {
+    const {
+      formatSafeExtensionPrice,
+      formatSafeExtensionVnd,
+      formatSafeNumber,
+      groupCzechIntegerString,
+    } = await import('./security-guards.js');
+    const { formatDecimal, formatPriceVnd } =
+      await import('../../web/src/lib/locale-format.js');
+    const NBSP = '\u00A0';
+
+    assert.equal(groupCzechIntegerString('0'), '0');
+    assert.equal(groupCzechIntegerString('-0'), '-0');
+    assert.equal(groupCzechIntegerString('999'), '999');
+    assert.equal(groupCzechIntegerString('-999'), '-999');
+    assert.equal(groupCzechIntegerString('1000'), `1${NBSP}000`);
+    assert.equal(groupCzechIntegerString('-1000'), `-1${NBSP}000`);
+    assert.equal(groupCzechIntegerString('12345'), `12${NBSP}345`);
+    assert.equal(groupCzechIntegerString('1234567'), `1${NBSP}234${NBSP}567`);
+    assert.equal(groupCzechIntegerString('-1234567'), `-1${NBSP}234${NBSP}567`);
+    for (const nonInt of ['', '-', 'abc', '12.34']) {
+      assert.equal(groupCzechIntegerString(nonInt), nonInt);
+    }
+
+    for (const [val, expected] of [
+      [0, '0'],
+      [999, '999'],
+      [1000, `1${NBSP}000`],
+      [12345, `12${NBSP}345`],
+      [1234567, `1${NBSP}234${NBSP}567`],
+      [-1234567, `-1${NBSP}234${NBSP}567`],
+    ] as const) {
+      assert.equal(
+        formatSafeNumber(val, { min: -10_000_000, max: 10_000_000 }, 'cs'),
+        expected
+      );
+      assert.equal(
+        formatSafeNumber(val, { min: -10_000_000, max: 10_000_000 }, 'cs'),
+        formatDecimal(val, 'cs', 0, { grouping: true })
+      );
+    }
+
+    for (const [val, decimals, expected] of [
+      [9.5, 1, '9,5'],
+      [999.25, 2, '999,25'],
+      [1000.5, 1, `1${NBSP}000,5`],
+      [1234567.89, 2, `1${NBSP}234${NBSP}567,89`],
+      [-1234.5, 1, `-1${NBSP}234,5`],
+      [-1234567.89, 2, `-1${NBSP}234${NBSP}567,89`],
+    ] as const) {
+      assert.equal(
+        formatSafeNumber(
+          val,
+          { decimals, min: -10_000_000, max: 10_000_000 },
+          'cs'
+        ),
+        expected
+      );
+      assert.equal(
+        formatSafeNumber(
+          val,
+          { decimals, min: -10_000_000, max: 10_000_000 },
+          'cs'
+        ),
+        formatDecimal(val, 'cs', decimals, { grouping: true })
+      );
+    }
+
+    for (const [vndVal, expected] of [
+      [999, `999${NBSP}₫`],
+      [1000, `1${NBSP}000${NBSP}₫`],
+      [1234567, `1${NBSP}234${NBSP}567${NBSP}₫`],
+    ] as const) {
+      assert.equal(formatSafeExtensionVnd(vndVal, 'N/A', 'cs'), expected);
+      assert.equal(
+        formatSafeExtensionPrice(vndVal, { currency: 'VND', locale: 'cs' }),
+        expected
+      );
+      assert.equal(
+        formatSafeExtensionVnd(vndVal, 'N/A', 'cs'),
+        formatPriceVnd(vndVal, 'cs')
+      );
+    }
+
+    assert.equal(
+      formatSafeExtensionPrice(9.5, { currency: 'PCT', locale: 'cs' }),
+      `9,5${NBSP}%`
+    );
+    assert.equal(
+      formatSafeExtensionPrice(1000, { currency: 'PCT', locale: 'cs' }),
+      `1${NBSP}000${NBSP}%`
+    );
+
+    // Linear-time ReDoS timing guard on 50,000-digit positive and negative inputs
+    const hugeDigits = '9'.repeat(50_000);
+    const hugeNegative = `-${hugeDigits}`;
+    const redosStartMs = performance.now();
+    const groupedPositive = groupCzechIntegerString(hugeDigits);
+    const groupedNegative = groupCzechIntegerString(hugeNegative);
+    const redosElapsedMs = performance.now() - redosStartMs;
+    assert.ok(groupedPositive.startsWith(`99${NBSP}999`));
+    assert.ok(groupedPositive.endsWith(`${NBSP}999`));
+    assert.equal(groupedPositive.length, 50_000 + Math.floor((50_000 - 1) / 3));
+    assert.equal(groupedNegative, `-${groupedPositive}`);
+    assert.ok(
+      redosElapsedMs < 50,
+      `50,000-digit groupCzechIntegerString took ${redosElapsedMs.toFixed(2)}ms (must be < 50ms)`
+    );
+
+    console.log(
+      '  ✅ [DOS/Rate#2565: Linear-time Czech integer grouping & cs parity] Verified'
+    );
+  }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
 }
 
