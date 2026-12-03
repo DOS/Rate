@@ -1,4 +1,4 @@
-import { formatRatingValue } from '../../../lib/rating-display';
+import { formatRatingAttr } from '../../../lib/rating-display';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import Module from 'node:module';
@@ -431,8 +431,8 @@ async function main() {
         'min-h-[24px]',
         'rate-badge-stars',
         'role="img"',
-        `data-rating="${formatRatingValue(4.8, locale, 1)}"`,
-        `data-rating="${formatRatingValue(4.65, locale, 2)}"`,
+        `data-rating="${formatRatingAttr(4.8, locale, 1)}"`,
+        `data-rating="${formatRatingAttr(4.65, locale, 2)}"`,
         '#1/24',
         '#2',
         'aria-hidden="true"',

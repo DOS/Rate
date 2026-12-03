@@ -31,6 +31,8 @@ import {
 import type { MasterProduct } from '@/lib/rate-api';
 import { listApiItems } from '@/server/rate/item-api';
 import { collectServerTiming, timeStep } from '@/lib/server-timing';
+import type { SupportedRateLocale } from '@/lib/rate-i18n';
+import { parseApiDisplayLocale, withApiDisplayName } from '../display-name';
 
 export async function OPTIONS() {
   return new NextResponse(null, {
@@ -98,7 +100,8 @@ const ITEM_GROUP_SORTS = new Set([
 async function answerItemGroup(
   categorySlug: string,
   filterParams: MasterProductFilterParams,
-  locationFilters: CatalogLocationSectorFilters
+  locationFilters: CatalogLocationSectorFilters,
+  locale: SupportedRateLocale
 ): Promise<NextResponse | null> {
   const locationAndSectorFilters = [
     locationFilters.provinceCode && 'province',
@@ -154,7 +157,14 @@ async function answerItemGroup(
       group: 'item',
       count: rows.length,
       offset: filterParams.offset ?? 0,
-      data: rows,
+      data: rows.map((row) =>
+        withApiDisplayName(row, locale, {
+          categorySlug:
+            categorySlug !== 'all'
+              ? categorySlug
+              : getMasterProductCategorySlug(row),
+        })
+      ),
     },
     {
       status: 200,
@@ -197,6 +207,7 @@ const VALID_PRODUCT_SORTS = new Set<
 export async function GET(request: NextRequest) {
   try {
     const sp = request.nextUrl.searchParams;
+    const locale = parseApiDisplayLocale(request);
     const filterBounds = parseProductsFilterBounds(sp);
     if (!filterBounds) {
       return jsonApiError(
@@ -298,7 +309,8 @@ export async function GET(request: NextRequest) {
       const itemResponse = await answerItemGroup(
         categorySlug,
         filterParams,
-        locationFilters
+        locationFilters,
+        locale
       );
       if (itemResponse) return itemResponse;
     }
@@ -372,18 +384,25 @@ export async function GET(request: NextRequest) {
         offset,
         data: products.map((p) => {
           const offers = offersByMasterId.get(p.id) ?? [];
-          return {
-            ...applyCategorySpecTemplate(getMasterProductCategorySlug(p), p),
-            rating_score_5: productRatingScore5(p),
-            deal_radar: radarExportFields(computeProductRadarSignal(p, offers)),
-            sale_state: saleStateOfMaster(
-              p,
-              listingCountForSaleState(
-                offers.length,
-                offers.filter((o) => !isOfferUnavailable(o)).length
-              )
-            ),
-          };
+          const pCategorySlug = getMasterProductCategorySlug(p);
+          return withApiDisplayName(
+            {
+              ...applyCategorySpecTemplate(pCategorySlug, p),
+              rating_score_5: productRatingScore5(p),
+              deal_radar: radarExportFields(
+                computeProductRadarSignal(p, offers)
+              ),
+              sale_state: saleStateOfMaster(
+                p,
+                listingCountForSaleState(
+                  offers.length,
+                  offers.filter((o) => !isOfferUnavailable(o)).length
+                )
+              ),
+            },
+            locale,
+            { categorySlug: pCategorySlug }
+          );
         }),
         ...(facets ? { facets } : {}),
       },
