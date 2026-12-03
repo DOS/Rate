@@ -2,23 +2,14 @@
 :root,
 [data-bs-theme='light'] {
   --bs-body-bg: #f8fafc;
-  --bs-white: #ffffff;
   --bs-body-color: #0f172a;
   --paragraphColor: #334155;
-  --bs-muted: #475569;
-  --bs-primary: #d83030;
-  --bs-dark: #0f1113;
-  --bs-primary-bg-subtle: #fff1f2;
   --headingColor: #0f172a;
-  --bs-link-color: #0f172a;
   --bs-link-color-rgb: 15, 23, 42;
-  --bs-link-hover-color: #d83030;
   --bs-link-hover-color-rgb: 216, 48, 48;
   --bs-code-color: #4f46e5;
   --bs-highlight-color: #0f172a;
   --bs-highlight-bg: #fef3c7;
-  --bs-border-color: #e2e8f0;
-  --bs-nav-color: #0f172a;
 
   // Rate.vn v3.0 Semantic Tokens
   --rate-bg-canvas: #f8fafc;
@@ -28,6 +19,7 @@
   --rate-bg-dark-elevated: #161b26;
   --rate-border-subtle: #e2e8f0;
   --rate-border-strong: #cbd5e1;
+  --rate-border-divider: #e2e8f0;
   // Text field outline: 3.3:1 on white, the WCAG 1.4.11 minimum for a control.
   --rate-input-border: #868e9c;
   --rate-border-dark: rgba(255, 255, 255, 0.09);
@@ -68,6 +60,7 @@
   --rate-status-info-fg: #0a6c7d;
   --rate-status-info-bg: #e0f2fe;
   --rate-brand-bg: #fff1f2;
+  --rate-brand-bg-subtle: #fff1f2;
   --rate-score-star-bg: #fffbeb;
   // Rating stars by band (DOS/Rate#1528): at least 3:1 on white and #f1f5f9.
   --rate-star-good: #15803d;
@@ -150,12 +143,10 @@
   --rate-ink-warning: #ffc107;
   --rate-ink-info: #0dcaf0;
   --headingColor: #f8fafc;
-  // Element rules in style.scss read these Bootstrap/template variables directly
+  // Element rules in style.scss and bootstrap.scss read these variables
   --paragraphColor: #cbd5e1;
   --bs-body-color: #f8fafc;
-  --bs-link-color: #f8fafc;
   --bs-link-color-rgb: 248, 250, 252;
-  --bs-link-hover-color: #ff6b6b;
   --bs-link-hover-color-rgb: 255, 107, 107;
   background-color: var(--rate-bg-canvas);
   color: var(--rate-fg-primary);
@@ -1149,7 +1140,7 @@
   font-weight: 600;
   line-height: 1;
   letter-spacing: 0.2px;
-  color: var(--bs-nav-color);
+  color: var(--rate-fg-primary);
   background: none;
   border: 0;
 
@@ -1229,12 +1220,12 @@
       box-shadow: none;
 
       > li {
-        border-top: solid 1px var(--bs-border-color);
+        border-top: solid 1px var(--rate-border-divider);
 
         > a {
           padding: 12px 15px 12px 26px;
           border-bottom: 0;
-          color: var(--bs-nav-color);
+          color: var(--rate-fg-primary);
           font-size: 13px;
           font-weight: 600;
         }
@@ -1255,8 +1246,8 @@
 .rate-remove-dot {
   width: 24px;
   height: 24px;
-  border: var(--bs-border-width) solid var(--bs-secondary);
-  color: var(--bs-secondary);
+  border: 1px solid #6c757d;
+  color: #6c757d;
   transition:
     background-color 0.15s ease,
     color 0.15s ease;
@@ -1264,8 +1255,8 @@
 
 .rate-remove-target:hover .rate-remove-dot,
 .rate-remove-target:focus-visible .rate-remove-dot {
-  background-color: var(--bs-secondary);
-  color: var(--bs-white);
+  background-color: #6c757d;
+  color: #ffffff;
 }
 
 @media (max-width: 991.98px) {
