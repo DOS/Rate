@@ -8,6 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const styleDir = join(here, '..');
 const bootstrapScssPath = join(here, '../scss/bootstrap.scss');
 const customScssPath = join(here, '../scss/_custom.scss');
+const themeScssPath = join(here, '../scss/_theme.scss');
 const styleScssPath = join(here, '../scss/style.scss');
 const tailwindCssPath = join(here, '../tailwind.css');
 const webRoot = join(here, '../../../..');
@@ -68,6 +69,7 @@ function main() {
 
   const bootstrapScss = readFileSync(bootstrapScssPath, 'utf8');
   const customScss = readFileSync(customScssPath, 'utf8');
+  const themeScss = readFileSync(themeScssPath, 'utf8');
   const tailwindCss = readFileSync(tailwindCssPath, 'utf8');
   const selfSrc = readFileSync(__filename, 'utf8');
 
@@ -75,6 +77,7 @@ function main() {
   for (const [label, src] of [
     ['bootstrap.scss', bootstrapScss],
     ['_custom.scss', customScss],
+    ['_theme.scss', themeScss],
     ['tailwind.css', tailwindCss],
     ['bootstrap-card-prune.test.ts', selfSrc],
   ] as const) {
@@ -166,7 +169,7 @@ function main() {
     );
   }
 
-  // 2. Compile bootstrap.scss standalone and confirm lean :root --bs- vars + reboot only (< 5,300 B vs 5,372 B / 12,155 B baseline).
+  // 2. Compile bootstrap.scss standalone and confirm lean :root --rate- vars + reboot only (<= 5,050 B vs 5,175 B / 12,155 B baseline).
   const compiledBootstrap = sass.compile(bootstrapScssPath, {
     style: 'compressed',
   });
@@ -179,18 +182,18 @@ function main() {
     'compiled bootstrap.scss must be non-empty'
   );
   assert.ok(
-    compiledBootstrapBytes < 5300,
-    `compiled bootstrap.scss (${compiledBootstrapBytes} B) must stay under 5,300 B (before 5,372 B, baseline 12,155 B)`
+    compiledBootstrapBytes <= 5050,
+    `compiled bootstrap.scss (${compiledBootstrapBytes} B) must stay <= 5,050 B (before 5,175 B -> after 4,951 B, baseline 12,155 B)`
   );
   assert.match(
     compiledBootstrap.css,
-    /:root\{[\s\S]*--bs-/,
-    'compiled bootstrap.scss must emit :root --bs- custom properties'
+    /:root\{[\s\S]*--rate-/,
+    'compiled bootstrap.scss must emit :root --rate- custom properties'
   );
   assert.doesNotMatch(
     compiledBootstrap.css,
-    /--bs-(?:blue|indigo|purple|pink|red|orange|yellow|green|teal|cyan|gray-\d+|breakpoint-|btn-|form-)/,
-    'compiled bootstrap.scss must omit unused Bootstrap :root palette/breakpoint/form/button variables'
+    /--bs-/,
+    'compiled bootstrap.scss must emit zero --bs- custom properties or var(--bs-*) references'
   );
   assert.match(
     compiledBootstrap.css,
@@ -213,29 +216,21 @@ function main() {
     'compiled bootstrap.scss must not emit .container, .row, .col-, .btn, .form-control, .form-check, .table, .text-truncate, or .d-flex selectors'
   );
 
-  // 2b. Every var(--bs-*) referenced across non-test apps/web/src/app/style/** has a matching definition.
-  const definedBsVars = new Set<string>();
-  const referencedBsVars = new Map<string, string[]>();
+  // 2b. Zero --bs-* definitions or var(--bs-*) references across non-test apps/web/src/app/style/**.
+  const remainingBsVars = new Map<string, string[]>();
   for (const styleFile of collectStyleFiles(styleDir)) {
     const src = readFileSync(styleFile, 'utf8');
     const rel = relative(webRoot, styleFile);
-    for (const m of src.matchAll(/(--bs-[a-zA-Z0-9_-]+)\s*:/g)) {
-      if (m[1]) definedBsVars.add(m[1]);
-    }
-    for (const m of src.matchAll(/var\(\s*(--bs-[a-zA-Z0-9_-]+)/g)) {
-      const name = m[1];
-      if (!name) continue;
-      const list = referencedBsVars.get(name) ?? [];
-      if (!list.includes(rel)) list.push(rel);
-      referencedBsVars.set(name, list);
+    const matches = [...src.matchAll(/--bs-[a-zA-Z0-9_-]+/g)].map((m) => m[0]);
+    if (matches.length > 0) {
+      remainingBsVars.set(rel, matches);
     }
   }
-  for (const [varName, files] of referencedBsVars.entries()) {
-    assert.ok(
-      definedBsVars.has(varName),
-      `${varName} referenced in ${files.join(', ')} must be defined in bootstrap.scss or style partials`
-    );
-  }
+  assert.deepEqual(
+    [...remainingBsVars.entries()],
+    [],
+    `zero --bs-* definitions or var(--bs-*) references may remain in apps/web/src/app/style/**: ${JSON.stringify([...remainingBsVars.entries()])}`
+  );
 
   // 3. Zero non-test apps/web/src/ usages of Bootstrap .card and pruned Bootstrap utilities/components.
   const bannedClassTokenRe =
@@ -345,14 +340,24 @@ function main() {
     );
   }
 
-  // 5. Compiled _custom.scss and style.scss omit pruned _custom.scss selectors and keep [data-slot='card'] & .rate-ink-on-dark.
+  // 5. Compiled _custom.scss and style.scss omit pruned _custom.scss selectors, emit zero --bs-*, and keep [data-slot='card'] & .rate-ink-on-dark.
   const compiledCustom = sass.compile(customScssPath, { style: 'compressed' });
+  assert.doesNotMatch(
+    compiledCustom.css,
+    /--bs-/,
+    'compiled _custom.scss must emit zero --bs- custom properties'
+  );
   assert.doesNotMatch(
     compiledCustom.css,
     /\.btn-dark|\.btn-outline-primary|\.btn-outline-success|\.btn-outline-danger|\.btn-outline-info|\.btn-outline-secondary|\.border-end-sm|\.bg-white\[class\*=bg-opacity-\]|body \.badge|\.form-control|\.border-start-0|\.border-end-0/,
     'compiled _custom.scss must omit all pruned _custom.scss selectors'
   );
   const compiledStyle = sass.compile(styleScssPath, { style: 'compressed' });
+  assert.doesNotMatch(
+    compiledStyle.css,
+    /--bs-/,
+    'compiled style.scss must emit zero --bs- custom properties'
+  );
   assert.doesNotMatch(
     compiledStyle.css,
     /\.btn-outline-success|\.btn-outline-info|\.border-end-sm|\.bg-white\[class\*=bg-opacity-\]|body \.badge|\.form-control|\.border-start-0|\.border-end-0/,
