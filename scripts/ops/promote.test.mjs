@@ -42,6 +42,45 @@ test('the PR number is the trailing one; an issue number stays in the title', ()
   });
 });
 
+test('releasedPrs handles trailing whitespace, multi-space separators, duplicates, merges, and unnumbered commits', () => {
+  const released = releasedPrs([
+    commit('feat(ops): trim trailing spaces (#123)   \t '),
+    commit('fix(ops): multi-space before pr   \t  (#124)'),
+    commit('feat(ops): duplicate entry (#123)'),
+    commit('Merge branch main into dev (#125)', 2),
+    commit('chore: plain unnumbered commit   '),
+    commit('   (#126)   '),
+  ]);
+  assert.deepEqual(released, {
+    prs: [
+      { number: 123, title: 'feat(ops): trim trailing spaces' },
+      { number: 124, title: 'fix(ops): multi-space before pr' },
+      { number: 126, title: '' },
+    ],
+    unnumbered: 1,
+  });
+});
+
+test('releasedPrs runs in linear time on adversarial 50,000-space subjects', () => {
+  const adversarialSubjects = [
+    commit(' '.repeat(50_000)),
+    commit(`fix(ops): prefix${' '.repeat(50_000)}`),
+    commit(`fix(ops): pr${' '.repeat(50_000)}(#999)${' '.repeat(50_000)}`),
+  ];
+  const start = performance.now();
+  const released = releasedPrs(adversarialSubjects);
+  const elapsedMs = performance.now() - start;
+
+  assert.deepEqual(released, {
+    prs: [{ number: 999, title: 'fix(ops): pr' }],
+    unnumbered: 2,
+  });
+  assert.ok(
+    elapsedMs < 50,
+    `expected < 50 ms on 50,000-space inputs, took ${elapsedMs.toFixed(2)} ms`
+  );
+});
+
 test('the body lists the PRs, the rest and the merge rule', () => {
   const body = promotionBody(
     { prs: [{ number: 830, title: 'feat(web): health' }], unnumbered: 2 },
