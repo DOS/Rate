@@ -63,7 +63,7 @@ import {
 } from '../product-normalizer.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 import {
-  isLatinScriptName,
+  hasLatinLetters,
   resolveProvinceCodeFromAddress,
   UNRESOLVED_PLACE_PROVINCE,
 } from '../place-province.js';
@@ -900,9 +900,9 @@ function collectWaveCrawledBlockers(
           : 'place_details province_code is unresolved ("vn"): resolve the province first'
       );
     }
-    if (!isLatinScriptName(row.name)) {
+    if (!hasLatinLetters(row.name)) {
       problems.push(
-        `name ${JSON.stringify(row.name)} is not in Latin script: keep it in review until a Vietnamese or English name is set`
+        `name ${JSON.stringify(row.name)} has no Latin letters: keep it in review until a Vietnamese or English name is set`
       );
     }
     // A place source can label a Vietnamese branch with another branch's name abroad

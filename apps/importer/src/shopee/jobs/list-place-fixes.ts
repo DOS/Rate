@@ -4,7 +4,7 @@
  * - province: `province_code = 'vn'` (unresolved). The proposal is the province the stored
  *   address names (`resolveProvinceCodeFromAddress`), or none when the address names no
  *   province or two (the source must be checked).
- * - name: a name in Japanese, Chinese, Korean, Thai, Cyrillic or Arabic script. The proposal is
+ * - name: a name with no Latin letter (Japanese, Chinese, Korean, Thai, Cyrillic or Arabic only; a name that mixes in a Latin part passes). The proposal is
  *   to take the master out of publication (back to review) until a Vietnamese or English name
  *   is set; this job never invents a name.
  *
@@ -20,7 +20,7 @@ import dotenv from 'dotenv';
 import { resolveBackfillSupabaseTarget } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
 import {
-  isLatinScriptName,
+  hasLatinLetters,
   resolveProvinceCodeFromAddress,
   UNRESOLVED_PLACE_PROVINCE,
 } from '../place-province.js';
@@ -52,7 +52,7 @@ export function proposePlaceFixes(rows: readonly PlaceFixInput[]): PlaceFixPropo
   for (const row of rows) {
     const provinceProblem =
       row.provinceCode.trim() === '' || row.provinceCode === UNRESOLVED_PLACE_PROVINCE;
-    const nameProblem = !isLatinScriptName(row.name);
+    const nameProblem = !hasLatinLetters(row.name);
     if (!provinceProblem && !nameProblem) continue;
     const proposedProvince = provinceProblem ? resolveProvinceCodeFromAddress(row.address) : null;
     const actions: string[] = [];
@@ -63,7 +63,8 @@ export function proposePlaceFixes(rows: readonly PlaceFixInput[]): PlaceFixPropo
           : 'province not in the address: check the source'
       );
     }
-    if (nameProblem) actions.push('non-Latin name: back to review until a vi/en name is set');
+    if (nameProblem)
+      actions.push('name with no Latin letters: back to review until a vi/en name is set');
     out.push({
       slug: row.slug,
       name: row.name,

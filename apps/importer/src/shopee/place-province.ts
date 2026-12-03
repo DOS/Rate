@@ -1,53 +1,85 @@
 /**
- * Province and name rules for places (DOS/Rate#2534). Pure, no database access.
+ * Province and name rules for places (DOS/Rate#2533, #2534). Pure, no database access.
  *
- * - `resolveProvinceCodeFromAddress`: the province code (the codes `rate.place_details` already
- *   stores: `hcm`, `hanoi`, `danang`, ...) a Vietnamese or English address names, or null when
- *   it names none or more than one. Accents are folded, so "Hồ Chí Minh" and "Ho Chi Minh" match.
- * - `isLatinScriptName`: false for a name written in Japanese, Chinese, Korean, Thai, Cyrillic
- *   or Arabic script. A place with such a name is not published (a visitor would see no
- *   Vietnamese or English name).
+ * `resolveProvinceCodeFromAddress` returns the province code (the codes `rate.place_details`
+ * already stores: `hcm`, `hanoi`, `danang`, ...) that the TAIL of an address names. Only the
+ * last two segments (split on commas, after the country and a postal code are dropped) are read,
+ * and a segment counts only when it IS a province name, optionally prefixed by "Thành phố",
+ * "TP.", "Tỉnh" or suffixed by "city": a street called "Xa lộ Hà Nội" or "Đường Đà Nẵng" does
+ * not name a province. Accents are folded. Two different provinces in the tail give null.
  */
 
 /** The province code of a place whose province was not resolved. */
 export const UNRESOLVED_PLACE_PROVINCE = 'vn';
 
-const PROVINCE_PATTERNS: ReadonlyArray<readonly [code: string, pattern: RegExp]> = [
-  ['hcm', /\b(?:ho chi minh|hcmc|tp\.? ?hcm|tphcm)\b/],
-  ['hanoi', /\b(?:ha noi|hanoi)\b/],
-  ['danang', /\b(?:da nang|danang)\b/],
-  ['haiphong', /\bhai phong\b/],
-  ['cantho', /\bcan tho\b/],
-  ['dongnai', /\bdong nai\b/],
-  ['lamdong', /\b(?:lam dong|da lat|dalat)\b/],
-  ['khanhhoa', /\b(?:khanh hoa|nha trang)\b/],
-  ['laocai', /\b(?:lao cai|sa pa|sapa)\b/],
-  ['quangnam', /\b(?:quang nam|hoi an)\b/],
-  ['binhduong', /\bbinh duong\b/],
-  ['kiengiang', /\b(?:kien giang|phu quoc)\b/],
-  ['bariavungtau', /\b(?:ba ria|vung tau)\b/],
-  ['hung-yen', /\bhung yen\b/],
+/** Province code -> the folded names a whole address segment can carry. */
+const PROVINCE_NAMES: ReadonlyArray<readonly [code: string, names: readonly string[]]> = [
+  ['hcm', ['ho chi minh', 'hcm', 'hcmc', 'tphcm']],
+  ['hanoi', ['ha noi', 'hanoi']],
+  ['danang', ['da nang', 'danang']],
+  ['haiphong', ['hai phong']],
+  ['cantho', ['can tho']],
+  ['dongnai', ['dong nai']],
+  ['lamdong', ['lam dong', 'da lat', 'dalat']],
+  ['khanhhoa', ['khanh hoa', 'nha trang']],
+  ['laocai', ['lao cai', 'sa pa', 'sapa']],
+  ['quangnam', ['quang nam', 'hoi an']],
+  ['binhduong', ['binh duong']],
+  ['kiengiang', ['kien giang', 'phu quoc']],
+  ['bariavungtau', ['ba ria vung tau', 'ba ria', 'vung tau']],
+  ['hung-yen', ['hung yen']],
 ];
 
 const fold = (text: string): string =>
-  text.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/gi, 'd').toLowerCase().replace(/\s+/g, ' ');
+  text
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
 
-/** The province an address names, or null when it names none or two different ones. */
-export function resolveProvinceCodeFromAddress(address: string | null | undefined): string | null {
-  if (!address || address.trim() === '') return null;
-  const folded = fold(address);
-  const hits = PROVINCE_PATTERNS.filter(([, pattern]) => pattern.test(folded)).map(
-    ([code]) => code
-  );
-  return hits.length === 1 ? hits[0]! : null;
+const COUNTRY_SEGMENT = /^(?:viet ?nam|vietnam|vn)$/;
+const LEADING_ADMIN_WORD = /^(?:thanh pho|tp\.?|t\.p\.?|tinh)\s*/;
+const TRAILING_ADMIN_WORD = /\s*(?:city|province)$/;
+
+function segmentName(segment: string): string {
+  return segment
+    .replace(/[\d\s]+$/, '') // a postal code after the name ("Hà Nội 100000")
+    .replace(LEADING_ADMIN_WORD, '')
+    .replace(TRAILING_ADMIN_WORD, '')
+    .replace(/[.\s]+$/, '')
+    .trim();
 }
 
-/** Japanese, Chinese, Korean, Thai, Cyrillic and Arabic scripts. */
-const NON_LATIN_SCRIPT_RE = /[Ѐ-ӿ؀-ۿ฀-๿぀-ヿ㐀-䶿一-鿿가-힯]/u;
+/** The province the tail of an address names, or null when it names none or two. */
+export function resolveProvinceCodeFromAddress(address: string | null | undefined): string | null {
+  if (!address || address.trim() === '') return null;
+  const segments = fold(address)
+    .split(',')
+    .map(s => s.trim())
+    .filter(s => s !== '' && !/^\d+$/.test(s) && !COUNTRY_SEGMENT.test(s));
+  const hits = new Set<string>();
+  for (const segment of segments.slice(-2)) {
+    const name = segmentName(segment);
+    if (name === '') continue;
+    for (const [code, names] of PROVINCE_NAMES) {
+      if (names.includes(name)) hits.add(code);
+    }
+  }
+  return hits.size === 1 ? [...hits][0]! : null;
+}
 
-/** False when the name has any CJK, Thai, Cyrillic or Arabic character. */
-export function isLatinScriptName(name: string | null | undefined): boolean {
-  return typeof name === 'string' && name.trim() !== '' && !NON_LATIN_SCRIPT_RE.test(name);
+/** A letter of the Latin alphabet, accented ones (Vietnamese) included. */
+const LATIN_LETTER_RE = /\p{Script=Latin}/u;
+
+/**
+ * True when the name has at least one Latin letter. A name that mixes Latin and CJK ("Hotel 小川
+ * Saigon") has a Vietnamese or English part and passes; "イースティン・グランド・ホテル" or
+ * "いからし歯科", with no Latin letter, does not.
+ */
+export function hasLatinLetters(name: string | null | undefined): boolean {
+  return typeof name === 'string' && LATIN_LETTER_RE.test(name);
 }
 
 /**

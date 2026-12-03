@@ -1,11 +1,11 @@
 /**
- * DOS/Rate#2534: a place is published only with a resolved province and a Latin-script name.
+ * DOS/Rate#2534: a place is published only with a resolved province and a name with a Latin letter.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   effectiveProvinceCode,
-  isLatinScriptName,
+  hasLatinLetters,
   resolveProvinceCodeFromAddress,
 } from '../place-province.js';
 import { listPlaceFixesWith, proposePlaceFixes } from '../jobs/list-place-fixes.js';
@@ -26,13 +26,28 @@ test('an address that names Hồ Chí Minh resolves to hcm, with or without acce
     resolveProvinceCodeFromAddress('Cote 400, Vườn Quốc Gia Ba Vì, Huyện Ba Vì, Hà Nội, Việt Nam'),
     'hanoi'
   );
+  assert.equal(resolveProvinceCodeFromAddress('1 Lê Lợi, Quận 1, TP. Hồ Chí Minh'), 'hcm');
+  assert.equal(
+    resolveProvinceCodeFromAddress(
+      'Số 13 ngõ 19 phố Liễu Giai, Quận Ba Đình, Hà Nội, Việt Nam, 100000'
+    ),
+    'hanoi'
+  );
   assert.equal(resolveProvinceCodeFromAddress('12 Trần Phú, Nha Trang'), 'khanhhoa');
+});
+
+test('a street named after a city is not the city: only the address tail counts', () => {
+  assert.equal(resolveProvinceCodeFromAddress('Xa lộ Hà Nội, Thủ Đức'), null);
+  assert.equal(resolveProvinceCodeFromAddress('Đường Đà Nẵng, Quận Ngô Quyền'), null);
+  assert.equal(resolveProvinceCodeFromAddress('12 Hai Phong Street, District 3'), null);
+  assert.equal(resolveProvinceCodeFromAddress('Xa lộ Hà Nội, Thủ Đức, Hồ Chí Minh'), 'hcm');
+  assert.equal(effectiveProvinceCode('vn', 'Xa lộ Hà Nội, Thủ Đức'), 'vn');
 });
 
 test('an address with no province, or two different ones, resolves to nothing', () => {
   assert.equal(resolveProvinceCodeFromAddress('522 Vinh Khanh Street'), null);
   assert.equal(resolveProvinceCodeFromAddress('19-23 Lam Son Square, District 1'), null);
-  assert.equal(resolveProvinceCodeFromAddress('Hà Nội to Hồ Chí Minh road'), null);
+  assert.equal(resolveProvinceCodeFromAddress('Hà Nội, Hồ Chí Minh'), null);
   assert.equal(resolveProvinceCodeFromAddress(null), null);
   assert.equal(resolveProvinceCodeFromAddress('  '), null);
 });
@@ -44,13 +59,14 @@ test('a stated province stays; vn is replaced only when the address names one', 
   assert.equal(effectiveProvinceCode('', null), 'vn');
 });
 
-test('a Japanese-only name is not Latin script; Vietnamese and English names are', () => {
-  assert.equal(isLatinScriptName('イースティン・グランド・ホテル・サイゴン'), false);
-  assert.equal(isLatinScriptName('いからし歯科'), false);
-  assert.equal(isLatinScriptName('Khách sạn Mường Thanh Grand Hà Nội'), true);
-  assert.equal(isLatinScriptName('Adora Ben Thanh Hotel'), true);
-  assert.equal(isLatinScriptName('Hotel 小川 Saigon'), false);
-  assert.equal(isLatinScriptName(''), false);
+test('a name with no Latin letter fails; Vietnamese, English and mixed names pass', () => {
+  assert.equal(hasLatinLetters('イースティン・グランド・ホテル・サイゴン'), false);
+  assert.equal(hasLatinLetters('いからし歯科'), false);
+  assert.equal(hasLatinLetters('Khách sạn Mường Thanh Grand Hà Nội'), true);
+  assert.equal(hasLatinLetters('Adora Ben Thanh Hotel'), true);
+  assert.equal(hasLatinLetters('Hotel 小川 Saigon'), true);
+  assert.equal(hasLatinLetters('12345'), false);
+  assert.equal(hasLatinLetters(''), false);
 });
 
 const placeRow = {
@@ -95,13 +111,13 @@ test('the publish gate blocks a place with a Japanese-only name and passes a cle
     { ...placeRow, name: 'ウィンザー・プラザ・ホテル' } as never,
     { categorySlug: 'hotels', placeDetail: detail() }
   );
-  assert.ok(japanese.some(r => r.includes('not in Latin script')));
+  assert.ok(japanese.some(r => r.includes('no Latin letters')));
   const clean = crawledPublishBlockers(placeRow as never, {
     categorySlug: 'hotels',
     placeDetail: detail(),
   });
   assert.ok(
-    !clean.some(r => r.includes('Latin script') || r.includes('unresolved')),
+    !clean.some(r => r.includes('Latin letters') || r.includes('unresolved')),
     clean.join('|')
   );
 });
