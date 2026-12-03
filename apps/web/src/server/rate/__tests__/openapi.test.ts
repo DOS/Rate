@@ -271,6 +271,7 @@ async function main() {
   );
   assert.match(chainBranchesGet.description, /`chains`/);
   assert.match(chainBranchesGet.description, /`banks`/);
+  assert.match(chainBranchesGet.description, /display_name/);
   const chainSlugParam = chainBranchesGet.parameters?.find(
     (p) => p.name === 'slug'
   );
@@ -313,6 +314,10 @@ async function main() {
     chainBranches200Schema?.properties?.chain?.properties?.name?.type,
     'string'
   );
+  assert.equal(
+    chainBranches200Schema?.properties?.chain?.properties?.display_name?.type,
+    'string'
+  );
   assert.deepEqual(
     chainBranches200Schema?.properties?.chain?.properties?.category_slug?.enum,
     ['chains', 'banks']
@@ -345,6 +350,10 @@ async function main() {
     properties?: Record<string, OpenApiPropertyDoc>;
   };
   assert.ok(chainBranchSummarySchema?.required?.includes('item_id'));
+  assert.equal(
+    chainBranchSummarySchema?.properties?.display_name?.type,
+    'string'
+  );
   assert.ok(chainBranchSummarySchema?.properties?.rating_score);
   assert.ok(chainBranchSummarySchema?.properties?.expert_rating);
 
@@ -854,6 +863,7 @@ async function main() {
     '/api/v1/rate/lookup',
     '/api/v1/rate/inspect',
     '/api/v1/rate/extension/lookup',
+    '/api/v1/rate/chains/{slug}/branches',
   ] as const) {
     const op = spec.paths[apiPath]?.get;
     assert.ok(op, `GET ${apiPath} must exist`);

@@ -999,7 +999,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'List paginated, location-filterable branches belonging to a Chain Brand or Bank',
           description:
-            'Queries `rate.get_chain_branches` for published Place branches linked via `part_of_chain` to a published `chains` or `banks` Item, with nested province/district facet counts, canonical dual-rating blend sorting, and pagination.',
+            'Queries `rate.get_chain_branches` for published Place branches linked via `part_of_chain` to a published `chains` or `banks` Item, with nested province/district facet counts, canonical dual-rating blend sorting, pagination, and additive locale-aware `display_name` on `chain` and each branch item (via optional `?locale=vi|en|cs`, keeping raw `name` unchanged).',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -1061,11 +1061,12 @@ function buildBaseRateOpenApiSpec(
               description: 'Pagination offset (>= 0).',
               schema: { type: 'integer', minimum: 0, default: 0 },
             },
+            DISPLAY_LOCALE_PARAM,
           ],
           responses: {
             '200': {
               description:
-                'Paginated chain or bank branches payload with `chain.category_slug` (`chains` | `banks`) and province/district facet counts.',
+                'Paginated chain or bank branches payload with `chain.category_slug` (`chains` | `banks`), additive `display_name` fields, and province/district facet counts.',
               headers: {
                 'Cache-Control': {
                   description:
@@ -1088,6 +1089,7 @@ function buildBaseRateOpenApiSpec(
                       id: { type: 'string', format: 'uuid' },
                       slug: { type: 'string' },
                       name: { type: 'string' },
+                      display_name: DISPLAY_NAME_SCHEMA,
                       category_slug: {
                         type: 'string',
                         enum: ['chains', 'banks'],
@@ -4617,6 +4619,7 @@ export function withItemModelDocs(
       item_id: { type: 'string', format: 'uuid' },
       slug: { type: 'string' },
       name: { type: 'string' },
+      display_name: DISPLAY_NAME_SCHEMA,
       category_slug: { type: ['string', 'null'] },
       thumbnail_url: { type: ['string', 'null'] },
       rating_score: { type: ['number', 'null'], minimum: 0, maximum: 5 },
