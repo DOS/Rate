@@ -1530,12 +1530,54 @@ async function runMcpTestSuite() {
     '/merchants/{id}',
     '/watchlist',
     '/extension/lookup',
+    'product_display_name',
+    'recentReviewsSample',
+    'recent_reviews',
+    '`chain` and `data.branches[]`',
   ]) {
     assert.ok(
       llmsBody.includes(expectedFragment),
       `/llms.txt must mention ${expectedFragment}`
     );
   }
+  const llmsLines = llmsBody.split('\n');
+  const localizedDisplayNamesLine = llmsLines.find((line) =>
+    line.startsWith('- Localized Display Names (`?locale=vi|en|cs`):')
+  );
+  assert.ok(
+    localizedDisplayNamesLine,
+    '/llms.txt must include Localized Display Names line'
+  );
+  assert.match(localizedDisplayNamesLine, /display_name/);
+  assert.match(localizedDisplayNamesLine, /product_display_name/);
+  assert.match(localizedDisplayNamesLine, /\/stats.*recentReviewsSample/);
+  assert.match(
+    localizedDisplayNamesLine,
+    /\/merchants\/\{id\}.*recent_reviews/
+  );
+  assert.doesNotMatch(localizedDisplayNamesLine, /[\u2013\u2014]/);
+
+  const openApiLine = llmsLines.find((line) =>
+    line.startsWith('- [OpenAPI 3.1.0 Specification]')
+  );
+  assert.ok(openApiLine, '/llms.txt must include OpenAPI 3.1.0 line');
+  assert.match(openApiLine, /display_name/);
+  assert.match(openApiLine, /product_display_name/);
+  assert.match(openApiLine, /\/stats.*recentReviewsSample/);
+  assert.match(openApiLine, /\/merchants\/\{id\}.*recent_reviews/);
+  assert.doesNotMatch(openApiLine, /[\u2013\u2014]/);
+
+  const chainBranchesLine = llmsLines.find((line) =>
+    line.startsWith('- [Chain Branches API]')
+  );
+  assert.ok(
+    chainBranchesLine,
+    '/llms.txt must include Chain Branches API line'
+  );
+  assert.match(chainBranchesLine, /\?locale=vi\|en\|cs/);
+  assert.match(chainBranchesLine, /display_name/);
+  assert.match(chainBranchesLine, /`chain` and `data\.branches\[\]`/);
+  assert.doesNotMatch(chainBranchesLine, /[\u2013\u2014]/);
   const llmsTxtDirect = buildRateLlmsTxt();
   assert.equal(llmsTxtDirect, llmsBody);
   assert.equal(
