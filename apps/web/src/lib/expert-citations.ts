@@ -65,9 +65,15 @@ export function isExpertCitationsMissingSchemaError(
   );
 }
 
+const OWN_HOSTS = new Set(['rate.vn', 'www.rate.vn']);
+const LOCALE_PREFIX_REGEX = /^\/(?:vi|en|cs)(?=\/|$)/;
+
 /**
  * Accepts only valid `http:` or `https:` citation URLs with a non-empty host
- * and no embedded credentials or control characters.
+ * and no embedded credentials or control characters. A link to rate.vn
+ * itself loses a stored locale prefix (`/vi/cafes/x` -> `/cafes/x`): the
+ * site serves unprefixed paths and answers a prefixed one with a redirect
+ * (DOS/Rate#2380).
  */
 export function sanitizeCitationUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
@@ -80,6 +86,10 @@ export function sanitizeCitationUrl(raw: unknown): string | null {
     }
     if (!parsed.hostname || parsed.username || parsed.password) {
       return null;
+    }
+    if (OWN_HOSTS.has(parsed.hostname.toLowerCase())) {
+      const stripped = parsed.pathname.replace(LOCALE_PREFIX_REGEX, '');
+      parsed.pathname = stripped === '' ? '/' : stripped;
     }
     return parsed.toString();
   } catch {

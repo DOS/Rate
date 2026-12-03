@@ -5,8 +5,10 @@ import { sitemapRowsByItem } from '@/lib/item-directory';
 import {
   getItemBrandFacets,
   getItemCount,
+  getCachedItemLinksForMasters,
   getItemSlugByVariantSlug,
 } from './item-directory';
+import { canonicalizeBranchSiblingHrefs } from '../../lib/place-details';
 import { getCachedItemBySlug } from './item-route';
 import {
   getCachedItemRelations,
@@ -413,11 +415,32 @@ export function getCachedMasterPlaceDetail(masterId: string) {
   return _getCachedMasterPlaceDetailById(cleanId);
 }
 
+// Branch links go to each branch's Item page; a master slug would only be
+// redirected there (DOS/Rate#2380). A failed Item read keeps the master links.
+async function _getPlaceBranchSiblingsWithItemHrefs(
+  branchGroupKey: string,
+  excludeMasterId: string
+) {
+  const siblings = await _getPlaceBranchSiblings(
+    branchGroupKey,
+    excludeMasterId
+  );
+  if (siblings.length === 0) return siblings;
+  try {
+    const links = await getCachedItemLinksForMasters(
+      siblings.map((b) => b.master_id)
+    );
+    return canonicalizeBranchSiblingHrefs(siblings, links);
+  } catch {
+    return siblings;
+  }
+}
+
 const _getCachedPlaceBranchSiblingsByKey = cache(
   (branchGroupKey: string, excludeMasterId: string) =>
     withRateDataCache(
-      _getPlaceBranchSiblings,
-      ['rate-place-branch-siblings', branchGroupKey, excludeMasterId],
+      _getPlaceBranchSiblingsWithItemHrefs,
+      ['rate-place-branch-siblings-v2', branchGroupKey, excludeMasterId],
       { revalidate: 300, tags: [RATE_CACHE_TAGS.PRODUCTS] }
     )(branchGroupKey, excludeMasterId)
 );
