@@ -102,6 +102,7 @@ import {
   formatPriceVnd,
   normalizePriceCurrency,
   sanitizeCurrencyPriceValue,
+  toFormatLocale,
 } from '@/lib/locale-format';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
@@ -381,6 +382,29 @@ export function resolveHeroReviewAuthenticityDisplay(
   };
 }
 
+export type HeroProductTitleInput = Parameters<
+  typeof formatProductDisplayTitle
+>[0] & {
+  readonly display_name?: string | null;
+};
+
+/**
+ * Prefers the API-supplied localized `display_name` when present, falling back
+ * to `formatProductDisplayTitle` for server-hydrated or mock records.
+ */
+export function resolveHeroProductDisplayName(
+  product: HeroProductTitleInput | null | undefined,
+  locale?: string | null,
+  options?: Parameters<typeof formatProductDisplayTitle>[2]
+): string {
+  const apiDisplayName =
+    typeof product?.display_name === 'string'
+      ? product.display_name.trim()
+      : '';
+  if (apiDisplayName) return apiDisplayName;
+  return formatProductDisplayTitle(product, locale, options);
+}
+
 export function buildHeroCompareItem(
   item: HeroProductSuggestion,
   thumb?: string | null,
@@ -401,7 +425,7 @@ export function buildHeroCompareItem(
   });
   return {
     slug: item.slug,
-    name: formatProductDisplayTitle(item, locale, { categorySlug }),
+    name: resolveHeroProductDisplayName(item, locale, { categorySlug }),
     brand: item.brand,
     thumbnail: resolvedThumb ?? null,
     min_price:
@@ -776,7 +800,7 @@ export default function HeroSearchInspector({
     return initialProducts
       .filter((item) => {
         const keySpecs = (item.key_specs || {}) as KeySpecs;
-        const displayName = formatProductDisplayTitle(item, locale);
+        const displayName = resolveHeroProductDisplayName(item, locale);
         const haystacks = [
           displayName,
           item.name,
@@ -842,7 +866,7 @@ export default function HeroSearchInspector({
 
     try {
       const resp = await fetch(
-        `/api/v1/rate/lookup?q=${encodeURIComponent(cleaned)}`
+        `/api/v1/rate/lookup?q=${encodeURIComponent(cleaned)}&locale=${encodeURIComponent(toFormatLocale(locale))}`
       );
       const json = await resp.json();
       if (!resp.ok || !json.ok) {
@@ -1131,7 +1155,7 @@ export default function HeroSearchInspector({
                         item.average_rating
                       );
 
-                      const itemDisplayName = formatProductDisplayTitle(
+                      const itemDisplayName = resolveHeroProductDisplayName(
                         item,
                         locale,
                         { categorySlug }
@@ -1429,7 +1453,7 @@ export default function HeroSearchInspector({
                                 inspectResult.masterProduct.images
                               ) ?? undefined
                             }
-                            alt={formatProductDisplayTitle(
+                            alt={resolveHeroProductDisplayName(
                               inspectResult.masterProduct,
                               locale
                             )}
@@ -1489,7 +1513,7 @@ export default function HeroSearchInspector({
                               data-slot="link"
                               className="inline-flex min-h-[24px] items-center text-fg-primary no-underline hover:text-ink-primary"
                             >
-                              {formatProductDisplayTitle(
+                              {resolveHeroProductDisplayName(
                                 inspectResult.masterProduct,
                                 locale
                               )}
