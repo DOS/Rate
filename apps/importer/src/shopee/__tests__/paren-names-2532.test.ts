@@ -13,7 +13,7 @@ import {
 } from '../product-normalizer.js';
 
 const normalizer = new ProductNormalizer();
-const normalize = (title: string, categorySlug: string) =>
+const normalize = (title: string, categorySlug: string, extra: Record<string, unknown> = {}) =>
   normalizer.normalize({
     categorySlug,
     itemId: '1',
@@ -31,6 +31,7 @@ const normalize = (title: string, categorySlug: string) =>
     models: [],
     attributes: [],
     shop: { shopId: '2' },
+    ...extra,
   } as unknown as Parameters<ProductNormalizer['normalize']>[0]);
 
 test('helpers: the colour code leaves the key and the parenthesis stays closed', () => {
@@ -112,6 +113,7 @@ test('refrigerators and washers: one model keys once, whatever colour code the t
 });
 
 test('FPT Telecom plans keep the plan name without the cut parenthesis', () => {
+  // Without an explicit key (a title the crawler gives no plan key): name and key follow the title.
   const cases: ReadonlyArray<readonly [string, string, string]> = [
     [
       'FPT Combo Lux500 (Internet + Truyền hình)',
@@ -124,9 +126,64 @@ test('FPT Telecom plans keep the plan name without the cut parenthesis', () => {
       'fpt-telecom:super300-biz-plus:unknown',
     ],
   ];
-  for (const [title, name] of cases.map(([t, n]) => [t, n] as const)) {
+  for (const [title, name, key] of cases) {
     const result = normalize(title, 'internet-telecom');
     assert.equal(result.name, name, title);
+    assert.equal(result.model_key, key, title);
     assert.doesNotMatch(result.name, /\(/, title);
+  }
+});
+
+test('the 8 cut FPT masters carry explicit keys, so their keys do not move', () => {
+  // Production: all 8 have model_key fpt-telecom:internet:<plan> under the Item
+  // fpt-telecom:internet, a shape only an explicit key gives (the title path gives
+  // fpt-telecom:<plan>:unknown). The crawler's explicit key wins over the model, so only the
+  // name changes and no re-key is needed.
+  const plans: ReadonlyArray<readonly [string, string, string]> = [
+    [
+      'FPT Combo F-Game (Internet + Game)',
+      'fpt-telecom:internet:combo-f-game',
+      'FPT Telecom Combo F-Game',
+    ],
+    [
+      'FPT Combo GIGA-V.VIP (Internet + Truyền hình)',
+      'fpt-telecom:internet:combo-giga-vvip',
+      'FPT Telecom Combo GIGA-V.VIP',
+    ],
+    [
+      'FPT Combo Lux500 (Internet + Truyền hình)',
+      'fpt-telecom:internet:combo-lux500',
+      'FPT Telecom Combo Lux500',
+    ],
+    [
+      'FPT Combo Lux800 (Internet + Truyền hình)',
+      'fpt-telecom:internet:combo-lux800',
+      'FPT Telecom Combo Lux800',
+    ],
+    [
+      'FPT Combo META-V.VIP (Internet + Truyền hình)',
+      'fpt-telecom:internet:combo-meta-vvip',
+      'FPT Telecom Combo META-V.VIP',
+    ],
+    [
+      'FPT Combo SKY-V.VIP (Internet + Truyền hình)',
+      'fpt-telecom:internet:combo-sky-vvip',
+      'FPT Telecom Combo SKY-V.VIP',
+    ],
+    [
+      'FPT Super300 Biz Plus (300Mbps + IP Tĩnh)',
+      'fpt-telecom:internet:super300-biz-plus',
+      'FPT Telecom Super300 Biz Plus',
+    ],
+    [
+      'FPT Super500 Biz Plus (500Mbps + IP Tĩnh)',
+      'fpt-telecom:internet:super500-biz-plus',
+      'FPT Telecom Super500 Biz Plus',
+    ],
+  ];
+  for (const [title, explicitModelKey, name] of plans) {
+    const result = normalize(title, 'internet-telecom', { explicitModelKey });
+    assert.equal(result.model_key, explicitModelKey, title);
+    assert.equal(result.name, name, title);
   }
 });
