@@ -21,6 +21,7 @@ import ApiPlaygroundClient, {
 } from '@/components/developers/ApiPlaygroundClient';
 import { pickClientMessages } from '@/lib/client-messages';
 import { formatNumber } from '@/lib/locale-format';
+import { MCP_TOOL_DEFINITIONS } from '@/server/rate/mcp';
 
 // The /developers API table and spec group cards read their access, cache
 // and title text from the messages, so the Czech and Vietnamese pages are
@@ -141,12 +142,17 @@ const mcpToolKeys = [
   'get_genuine_deals',
   'optimize_combo_cart',
   'calculate_effective_price',
+  'get_chain_branches',
+  'get_place_location_facets',
+  'get_item_relations',
+  'get_bank_type_facets',
 ] as const;
 
 const mcpFlatKeys = [
   'btnMcpDocs',
   'authPublicMcp',
   'cacheNoStoreMcp',
+  'ep10Params',
   'ep20Params',
   'ep20Summary',
   'ep21Params',
@@ -157,6 +163,10 @@ const mcpFlatKeys = [
   'ep23Summary',
   'ep24Params',
   'ep24Summary',
+  'ep25Params',
+  'ep25Summary',
+  'pgPreset14Title',
+  'pgPreset14Desc',
   'mcpBadge',
   'mcpTitle',
   'mcpSubtitle',
@@ -170,6 +180,28 @@ const mcpFlatKeys = [
   'mcpCurlConfigLabel',
 ] as const;
 
+const canonicalMcpToolNames = MCP_TOOL_DEFINITIONS.map((t) => t.name);
+assert.deepEqual(
+  [...mcpToolKeys],
+  canonicalMcpToolNames,
+  'developers-copy.test.ts mcpToolKeys must match MCP_TOOL_DEFINITIONS 1-to-1 in order'
+);
+const pageMcpToolKeysMatch = page.match(
+  /const MCP_TOOL_KEYS = \[([\s\S]*?)\] as const;/
+);
+assert.ok(
+  pageMcpToolKeysMatch,
+  'developers/page.tsx must define const MCP_TOOL_KEYS = [...] as const;'
+);
+const pageMcpToolKeys = [
+  ...pageMcpToolKeysMatch[1]!.matchAll(/'([a-z0-9_]+)'/g),
+].map((m) => m[1]);
+assert.deepEqual(
+  pageMcpToolKeys,
+  canonicalMcpToolNames,
+  'developers/page.tsx MCP_TOOL_KEYS must match MCP_TOOL_DEFINITIONS.map((t) => t.name) 1-to-1'
+);
+
 const enDevTopKeys = Object.keys(messages.en!).sort();
 for (const locale of ['vi', 'en', 'cs'] as const) {
   const dev = messages[locale]!;
@@ -179,8 +211,28 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
     `${locale}.developers top-level key parity`
   );
   assert.ok(
-    String(dev.mcpToolsHeading ?? '').startsWith('7 '),
-    `${locale}.developers.mcpToolsHeading must advertise 7 tools`
+    String(dev.mcpToolsHeading ?? '').startsWith('11 '),
+    `${locale}.developers.mcpToolsHeading must advertise 11 tools`
+  );
+  assert.ok(
+    String(dev.ep20Summary ?? '').includes('11 '),
+    `${locale}.developers.ep20Summary must mention 11 tools`
+  );
+  for (const localeParamKey of [
+    'ep10Params',
+    'ep23Params',
+    'ep24Params',
+    'ep25Params',
+  ] as const) {
+    assert.ok(
+      String(dev[localeParamKey] ?? '').includes('locale'),
+      `${locale}.developers.${localeParamKey} must document locale parameter`
+    );
+  }
+  assert.ok(
+    String(dev.ep24Params ?? '').includes('combo') &&
+      String(dev.ep24Params ?? '').includes('items'),
+    `${locale}.developers.ep24Params must document combo and items`
   );
   for (const k of mcpFlatKeys) {
     const val = dev[k];
@@ -227,6 +279,9 @@ for (const locale of ['vi', 'cs'] as const) {
     'ep22Summary',
     'ep23Summary',
     'ep24Summary',
+    'ep25Summary',
+    'pgPreset14Title',
+    'pgPreset14Desc',
     'mcpTitle',
     'mcpSubtitle',
     'mcpGuardNote',
@@ -279,6 +334,7 @@ for (const expectedPageToken of [
   "'/.well-known/mcp.json'",
   "'/llms.txt'",
   "'/api/v1/rate/combo-cart'",
+  "'/api/v1/rate/item-size/[slug]'",
   "'/api/v1/rate/og'",
   't(`mcpTools.${toolKey}`)',
   'https://rate.vn/api/mcp',
@@ -899,13 +955,39 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
     ['cURL'],
     `${locale}: custom path keeps cURL snippet mode pill pressed`
   );
-  for (let i = 1; i <= 13; i++) {
+  for (let i = 1; i <= 14; i++) {
     assert.equal(
       editedPathHtml.includes(String(messages[locale]![`pgPreset${i}Desc`])),
       false,
       `${locale}: custom path clears stale preset ${i} description`
     );
   }
+
+  // Built-in combo-cart preset renders pressed pill and pgPreset14Desc.
+  const comboCartPresetHtml = renderToStaticMarkup(
+    React.createElement(
+      IntlProvider,
+      { locale, messages: clientScoped, timeZone: 'Asia/Ho_Chi_Minh' },
+      React.createElement(ApiPlaygroundClient, {
+        initialMethod: 'GET',
+        initialPath:
+          '/api/v1/rate/combo-cart?items=apple-iphone-16-128gb,apple-iphone-16-plus-256gb&locale=vi',
+      })
+    )
+  );
+  const expectedPreset14Label =
+    `GET ${String(messages[locale]!.pgPreset14Title)}`
+      .replace(/\s+/g, ' ')
+      .trim();
+  assert.deepEqual(
+    getPressedButtonLabelsInGroup(comboCartPresetHtml, 'presets'),
+    [expectedPreset14Label],
+    `${locale}: combo-cart preset presses the combo-cart preset pill`
+  );
+  assert.ok(
+    comboCartPresetHtml.includes(String(messages[locale]!.pgPreset14Desc)),
+    `${locale}: combo-cart preset renders pgPreset14Desc`
+  );
 
   // Edited customMethod (POST on GET preset path): 0 preset pills pressed, cURL snippet mode pill pressed.
   const editedMethodHtml = renderToStaticMarkup(
