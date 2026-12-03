@@ -1,26 +1,33 @@
 /**
  * Variant facts a name states that a trigram match cannot tell apart (DOS/Rate#2535): the pack
- * size and stage of a formula, the connectivity and case material of a watch. "Nestlé NAN Optipro
- * Plus số 2 6HMO 400g" and "... số 4 6HMO 800g" are 95% alike to pg_trgm, and so are a GPS and a
- * cellular watch; the matcher must not link a listing to a master that names another value.
+ * size and stage of a formula, the connectivity and case material of an Apple Watch. "Nestlé NAN
+ * Optipro Plus số 2 6HMO 400g" and "... số 4 6HMO 800g" are 95% alike to pg_trgm, and so are a
+ * GPS and a cellular Apple Watch; the matcher must not link a listing to a master that names
+ * another value. The scope is what Production proved: other brands and categories are untouched.
  */
 
 export interface VariantAttributes {
   /** Pack sizes in g or ml (`1.5kg` is 1500). */
   readonly packs: ReadonlySet<number>;
-  /** Formula stage: `số 2`, `step 2`, `stage 2`, `2+` (`0+` is 0). */
+  /** Formula stage from a real token: `số 2`, `step 2`, `stage 2`, `bước 2`, `0+`, `2+`. */
   readonly stage: string | null;
-  /** `cellular` for cellular, LTE, 4G, 5G or eSIM, else null (GPS, Bluetooth and Wi-Fi are the base). */
+  /** `cellular` when the name says cellular, LTE, 4G, 5G or eSIM and does not name GPS. */
   readonly connectivity: 'cellular' | null;
-  /** `titanium` or `steel` for a case that is not the aluminium base, else null. */
-  readonly material: 'titanium' | 'steel' | null;
+  /** `titanium` for a titanium case beside cellular, else null. */
+  readonly material: 'titanium' | null;
 }
 
 const PACK_RE = /(?<![\p{L}\d.,])(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l)(?![\p{L}\d])/giu;
-const STAGE_RE = /(?<![\p{L}\d])(?:(?:số|so|step|stage|bước)\s*(\d)|(\d)\s*\+)(?![\p{L}\d])/iu;
+// A word token ("số 2", "stage 2") or a glued "N+" ("0+", "2+"); never "2 + 1" or "2+1" (a promo).
+const STAGE_RE =
+  /(?<![\p{L}\d])(?:(?:số|so|step|stage|bước)\s*(\d)(?![\p{L}\d])|(\d)\+(?![\p{L}\d]))/iu;
 const CELLULAR_RE = /(?<![\p{L}\d])(?:cellular|lte|4g|5g|esim|e-sim)(?![\p{L}\d])/iu;
+const GPS_RE = /(?<![\p{L}\d])gps(?![\p{L}\d])/iu;
 const TITANIUM_RE = /(?<![\p{L}\d])(?:titan|titanium)(?![\p{L}\d])/iu;
-const STEEL_RE = /(?<![\p{L}\d])(?:stainless|thép\s+không\s+gỉ|inox)(?![\p{L}\d])/iu;
+const FORMULA_RE = /(?<![\p{L}\d])(?:sữa|sua|milk|formula)(?![\p{L}\d])/iu;
+const APPLE_WATCH_RE = /^\s*apple\s+watch(?![\p{L}])/iu;
+/** Two packs within this ratio are one pack with a rounded label (800 g and 850 g). */
+const PACK_LABEL_TOLERANCE = 0.08;
 
 /** Reads the variant facts a name states. A fact the name leaves out is absent, not guessed. */
 export function readVariantAttributes(name: string): VariantAttributes {
@@ -34,20 +41,27 @@ export function readVariantAttributes(name: string): VariantAttributes {
     packs.add(Math.round(unit === 'kg' || unit === 'l' ? value * 1000 : value));
   }
   const stageMatch = STAGE_RE.exec(text);
+  // "GPS + Cellular" offers both options: it states no connectivity (DOS/Rate#1422).
+  const cellular = CELLULAR_RE.test(text) && !GPS_RE.test(text);
   return {
     packs,
     stage: stageMatch ? (stageMatch[1] ?? stageMatch[2] ?? null) : null,
-    connectivity: CELLULAR_RE.test(text) ? 'cellular' : null,
-    material: TITANIUM_RE.test(text) ? 'titanium' : STEEL_RE.test(text) ? 'steel' : null,
+    connectivity: cellular ? 'cellular' : null,
+    material: cellular && TITANIUM_RE.test(text) ? 'titanium' : null,
   };
 }
 
+function samePack(a: number, b: number): boolean {
+  return Math.abs(a - b) / Math.max(a, b) <= PACK_LABEL_TOLERANCE;
+}
+
 /**
- * The variant facts on which two names of one category disagree. Mother-baby names disagree on
- * pack size and stage when both state one; smartwatch names disagree on connectivity and case
- * material when exactly one of them departs from the base (a cellular watch is not the GPS one
- * a name without the word stands for). Other categories have no such fact here: their keys carry
- * it (storage, RAM, a 5G suffix). An empty list means the names may be the same product.
+ * The variant facts on which two names of one category disagree. Formula names (mother-baby
+ * names with "sữa", "milk" or "formula") disagree on pack size, unless a pack is a label away
+ * from the other's, and on stage, when both state one. Apple Watch names disagree on
+ * connectivity and case material when exactly one of them departs from the base. Everything else
+ * (other watch brands, other categories) keys through its own rules. An empty list means the
+ * names may be the same product.
  */
 export function conflictingVariantAttributes(
   a: string,
@@ -55,17 +69,17 @@ export function conflictingVariantAttributes(
   categorySlug: string | null | undefined
 ): string[] {
   const conflicts: string[] = [];
-  if (categorySlug === 'mother-baby') {
+  if (categorySlug === 'mother-baby' && FORMULA_RE.test(a) && FORMULA_RE.test(b)) {
     const left = readVariantAttributes(a);
     const right = readVariantAttributes(b);
     if (left.packs.size > 0 && right.packs.size > 0) {
-      const shared = [...left.packs].some(pack => right.packs.has(pack));
+      const shared = [...left.packs].some(l => [...right.packs].some(r => samePack(l, r)));
       if (!shared) conflicts.push('pack');
     }
     if (left.stage !== null && right.stage !== null && left.stage !== right.stage) {
       conflicts.push('stage');
     }
-  } else if (categorySlug === 'smartwatches') {
+  } else if (categorySlug === 'smartwatches' && APPLE_WATCH_RE.test(a) && APPLE_WATCH_RE.test(b)) {
     const left = readVariantAttributes(a);
     const right = readVariantAttributes(b);
     if (left.connectivity !== right.connectivity) conflicts.push('connectivity');

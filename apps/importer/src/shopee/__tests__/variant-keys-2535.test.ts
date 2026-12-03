@@ -46,9 +46,11 @@ test('readVariantAttributes: pack, stage, connectivity and material', () => {
   // A network is not a pack: "5G" is not 5 g, and "256GB" is storage.
   assert.equal(readVariantAttributes('Apple Watch 5G 42mm').packs.size, 0);
   assert.equal(readVariantAttributes('Galaxy S24 256GB').packs.size, 0);
-  assert.equal(readVariantAttributes('Galaxy Watch8 LTE 44mm').connectivity, 'cellular');
-  assert.equal(readVariantAttributes('Galaxy Watch8 Bluetooth 44mm').connectivity, null);
-  assert.equal(readVariantAttributes('Apple Watch Viền Titan 42mm').material, 'titanium');
+  assert.equal(readVariantAttributes('Apple Watch 5G 42mm').connectivity, 'cellular');
+  assert.equal(readVariantAttributes('Apple Watch Bluetooth 42mm').connectivity, null);
+  assert.equal(readVariantAttributes('Apple Watch GPS + Cellular 42mm').connectivity, null);
+  assert.equal(readVariantAttributes('Apple Watch Viền Titan Cellular 42mm').material, 'titanium');
+  assert.equal(readVariantAttributes('Apple Watch Viền Titan 42mm').material, null);
 });
 
 test('formula names of another stage or pack conflict; the same name does not', () => {
@@ -311,4 +313,39 @@ test('Tier 2 does not link a cellular watch to the GPS master', async () => {
     candidateFor('Apple Watch Series 12 GPS 42mm Milanese Loop', 'smartwatches')
   );
   assert.deepEqual(base, { masterId: 'master-gps', isNew: false });
+});
+
+test('the guard stays out of the way: promo text, label drift, other brands, GPS + Cellular', () => {
+  const formula = (a: string, b: string) => conflictingVariantAttributes(a, b, 'mother-baby');
+  // A promo is not a stage: "2 + 1", "2+1" and "Mua 2 + tặng" state none.
+  assert.equal(readVariantAttributes('Sữa Aptamil Mua 2 + 1 tặng quà').stage, null);
+  assert.equal(readVariantAttributes('Sữa Aptamil 2+1 hộp 800g').stage, null);
+  assert.deepEqual(formula('Sữa Aptamil Mua 2 + 1 tặng quà', 'Sữa Aptamil số 3 800g'), []);
+  assert.equal(readVariantAttributes('Sữa Similac Total Protection 2+ 800g').stage, '2');
+  // Label drift is one pack: 800 g and 850 g, 380 g and 400 g; 800 g and 900 g are two.
+  assert.deepEqual(formula('Sữa NAN số 2 800g', 'Sữa NAN số 2 850g'), []);
+  assert.deepEqual(formula('Sữa Similac 0+ 380g', 'Sữa Similac 0+ 400g'), []);
+  assert.deepEqual(formula('Sữa Similac 0+ 800g', 'Sữa Similac 0+ 900g'), ['pack']);
+  // Not a formula (nappies, wipes): no stage or pack rule.
+  assert.deepEqual(formula('Khăn ướt Bobby 80g số 1', 'Khăn ướt Bobby 400g số 2'), []);
+  // Other brands' watches, whatever the words: their keys and seeds decide.
+  const watch = (a: string, b: string) => conflictingVariantAttributes(a, b, 'smartwatches');
+  assert.deepEqual(watch('Garmin Forerunner 265 LTE', 'Garmin Forerunner 265'), []);
+  assert.deepEqual(watch('Huawei Watch GT 5 Titanium', 'Huawei Watch GT 5'), []);
+  assert.deepEqual(watch('Samsung Galaxy Watch8 LTE 44mm', 'Samsung Galaxy Watch8 44mm'), []);
+  assert.deepEqual(watch('Samsung Galaxy Watch Ultra Titanium', 'Samsung Galaxy Watch Ultra'), []);
+  // A seed master named "GPS + Cellular" does not block a plain Apple Watch title.
+  assert.deepEqual(
+    watch('Apple Watch Series 11 42mm', 'Apple Watch Series 11 GPS + Cellular 42mm'),
+    []
+  );
+  assert.deepEqual(
+    watch('Apple Watch Series 11 GPS 42mm', 'Apple Watch Series 11 GPS + Cellular 42mm'),
+    []
+  );
+  // A titanium case without cellular is not a qualifier (the normalizer reads it as a size phrase).
+  assert.deepEqual(
+    watch('Apple Watch Series 10 46mm Titanium Case', 'Apple Watch Series 10 46mm'),
+    []
+  );
 });
