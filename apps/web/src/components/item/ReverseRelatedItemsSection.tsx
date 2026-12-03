@@ -271,11 +271,20 @@ export function formatReverseItemPriceLabel(
   return null;
 }
 
-function sourceHref(rel: ReverseItemRelation): string {
+function sourceHref(
+  rel: ReverseItemRelation,
+  mode: ReverseRelatedItemsSectionProps['mode']
+): string {
+  const fallbackCat =
+    mode === 'hosting_provider'
+      ? 'vps-hosting'
+      : mode === 'telecom_provider'
+        ? 'internet-telecom'
+        : 'real-estate-projects';
   const cat =
     rel.item.category_slug && isCanonicalCategorySlug(rel.item.category_slug)
       ? rel.item.category_slug
-      : 'real-estate-projects';
+      : fallbackCat;
   return `/${cat}/${encodeURIComponent(rel.item.slug)}`;
 }
 
@@ -785,7 +794,7 @@ export default function ReverseRelatedItemsSection({
                     return (
                       <div key={rel.id}>
                         <IntentLink
-                          href={sourceHref(rel)}
+                          href={sourceHref(rel, mode)}
                           data-slot="link"
                           data-testid={`reverse-related-item-${rel.item.slug}`}
                           className="flex h-full flex-col justify-between rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px] text-fg-primary! no-underline! transition-colors hover:border-border-strong hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"

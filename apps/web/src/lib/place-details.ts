@@ -911,9 +911,26 @@ function sanitizeRelationTargetSlug(raw: unknown): string | null {
   return cleaned;
 }
 
+function fallbackRelationTargetCategory(
+  relationType: RelationTypeCode,
+  sourceCategorySlug?: string | null
+): string | undefined {
+  if (relationType === 'provided_by') {
+    const cleanSource =
+      typeof sourceCategorySlug === 'string'
+        ? sourceCategorySlug.replace(CONTROL_CHARS_RE, '').trim().toLowerCase()
+        : '';
+    return cleanSource === 'internet-telecom'
+      ? 'telecom-providers'
+      : 'hosting-providers';
+  }
+  return RELATION_DEFAULT_TARGET_CATEGORIES[relationType];
+}
+
 function buildRelationTargetUrl(
   rel: ForwardItemRelation,
-  cleanBaseUrl: string
+  cleanBaseUrl: string,
+  sourceCategorySlug?: string | null
 ): string | null {
   const safeSlug = sanitizeRelationTargetSlug(rel.item?.slug);
   if (!safeSlug) return null;
@@ -926,7 +943,7 @@ function buildRelationTargetUrl(
       : '';
   const targetCategory = isCanonicalCategorySlug(rawCategory)
     ? rawCategory
-    : RELATION_DEFAULT_TARGET_CATEGORIES[rel.relation_type];
+    : fallbackRelationTargetCategory(rel.relation_type, sourceCategorySlug);
   if (!targetCategory) return null;
   return sanitizePlaceWebsiteUrl(
     `${cleanBaseUrl}/${targetCategory}/${encodeURIComponent(safeSlug)}`
@@ -1022,6 +1039,7 @@ export function buildItemRelationStructuredDataLinks(options: {
   readonly baseUrl?: string | null;
   readonly selfUrl?: string | null;
   readonly selfSlug?: string | null;
+  readonly sourceCategorySlug?: string | null;
 }): Record<string, unknown> {
   const forward = extractForwardRelations(options.itemRelations);
   if (forward.length === 0) return {};
@@ -1060,7 +1078,11 @@ export function buildItemRelationStructuredDataLinks(options: {
     if (!targetName) continue;
 
     const targetSlug = sanitizeRelationTargetSlug(rel.item.slug) ?? '';
-    const targetUrl = buildRelationTargetUrl(rel, cleanBaseUrl);
+    const targetUrl = buildRelationTargetUrl(
+      rel,
+      cleanBaseUrl,
+      options.sourceCategorySlug
+    );
     const normalizedTargetUrl = targetUrl
       ? targetUrl.replace(/\/+$/, '').toLowerCase()
       : null;
@@ -1189,7 +1211,8 @@ export function applyItemRelationsToStructuredDataNode(
   node: Record<string, unknown>,
   itemRelations?: ItemRelationsJsonLdInput,
   baseUrl?: string | null,
-  selfUrl?: string | null
+  selfUrl?: string | null,
+  sourceCategorySlug?: string | null
 ): Record<string, unknown> {
   const schemaType = typeof node['@type'] === 'string' ? node['@type'] : '';
   if (!schemaType) return node;
@@ -1200,6 +1223,7 @@ export function applyItemRelationsToStructuredDataNode(
     itemRelations,
     baseUrl,
     selfUrl: resolvedSelfUrl,
+    sourceCategorySlug,
   });
   if (Object.keys(links).length === 0) return node;
   return {
@@ -1317,6 +1341,7 @@ export function buildPlaceStructuredData(params: {
     itemRelations: params.itemRelations,
     baseUrl: params.baseUrl,
     selfUrl: params.canonicalUrl,
+    sourceCategorySlug: params.categorySlug,
   });
 
   return {

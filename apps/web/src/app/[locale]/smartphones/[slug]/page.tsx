@@ -1192,6 +1192,7 @@ export async function ProductDetailView({
                   schemaType: 'Service',
                   itemRelations,
                   selfUrl: canonicalUrl,
+                  sourceCategorySlug: categorySlug,
                 }),
               }
             : (itemGroupNode ?? {
@@ -1225,6 +1226,7 @@ export async function ProductDetailView({
                   schemaType: 'Product',
                   itemRelations,
                   selfUrl: canonicalUrl,
+                  sourceCategorySlug: categorySlug,
                 }),
               }),
     ],

@@ -38,7 +38,8 @@ const PAGES: Record<string, { path: string; budget: Budget; photo?: string }> =
     product: {
       path: '/smartphones/iphone-16-pro-max-256gb',
       // Bumped from 56 * KB after adding #1924/#1925/#1926 review UI i18n strings (CI measured 56.1 KB / 57473 bytes).
-      budget: { html: 58 * KB, js: 388 * KB, css: 48 * KB, prefetch: 8 * KB },
+      // Bumped js from 388 * KB after adding #2382 Wave 3 categories, provided_by relation, and v8 criteria to shared domain bundles (CI run 47035086630 measured 389.0 KB).
+      budget: { html: 58 * KB, js: 395 * KB, css: 48 * KB, prefetch: 8 * KB },
     },
     merchant: {
       path: '/merchants/11111111-1111-4111-8111-111111111111',

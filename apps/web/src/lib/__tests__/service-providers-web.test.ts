@@ -48,6 +48,7 @@ import {
   ORGANIZATION_CATEGORY_SLUGS,
   TELECOM_PROVIDER_ORGANIZATION_CATEGORY_SLUGS,
   getCategoryRouteHref,
+  getMasterProductCategorySlug,
   isCanonicalCategorySlug,
   isNonRetailCategoryOrEntity,
   isOrganizationCategorySlug,
@@ -267,6 +268,27 @@ async function main() {
       '[tT][eE][lL][eE][cC][oO][mM]-[pP][rR][oO][vV][iI][dD][eE][rR][sS]'
     )
   );
+  const catalogPageSrc = fs.readFileSync(
+    path.join(appLocaleDir, 'smartphones/page.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    catalogPageSrc.includes('activeHostingProviderType') &&
+      catalogPageSrc.includes('activeTelecomProviderType') &&
+      catalogPageSrc.includes(
+        '<input type="hidden" name="type" value={activeTypeFilter}'
+      )
+  );
+  assert.equal(
+    getMasterProductCategorySlug({
+      name: 'VinaHost Cloud VPS SSD 2GB',
+      slug: 'vinahost-cloud-vps-ssd-2gb',
+    }),
+    'vps-hosting'
+  );
+  assert.ok(
+    getCategoryFilterSchema('vps-hosting').defaultBrands.includes('VinaHost')
+  );
 
   // 2. Custom fields parity across vi / en / cs & JSON-LD Organization + Service.provider
   assert.deepEqual(
@@ -380,6 +402,51 @@ async function main() {
       '@type': 'Organization',
       name: 'VinaHost',
       url: 'https://rate.vn/hosting-providers/vinahost',
+    },
+  });
+
+  // Defensive JSON-LD fallback for provided_by when rel.item.category_slug is absent
+  const telecomFallbackLinks = buildItemRelationStructuredDataLinks({
+    schemaType: 'Service',
+    sourceCategorySlug: 'internet-telecom',
+    selfUrl: 'https://rate.vn/internet-telecom/viettel-home-net',
+    itemRelations: [
+      {
+        id: 'rel-prov-fallback',
+        relation_type: 'provided_by',
+        role_label: null,
+        phase_or_scope: null,
+        display_order: 0,
+        is_primary: true,
+        sort_order: 0,
+        confidence: 1,
+        source_url: null,
+        forward_label_vi: 'Nhà cung cấp dịch vụ',
+        forward_label_en: 'Service Provider',
+        is_clickable_field: true,
+        item: {
+          id: makeProviderUuid('bbbb1111', 2),
+          slug: 'viettel-telecom',
+          name: 'Viettel Telecom',
+          brand: 'Viettel',
+          item_key: 'telecom-providers:viettel-telecom',
+          category_slug: '',
+          category_name: '',
+          entity_type: 'organization',
+          thumbnail: null,
+          rating_score: 4.5,
+          user_rating_weighted: 4.5,
+          expert_rating: 8.7,
+          authentic_review_count: 88,
+        },
+      },
+    ],
+  });
+  assert.deepEqual(telecomFallbackLinks, {
+    provider: {
+      '@type': 'Organization',
+      name: 'Viettel Telecom',
+      url: 'https://rate.vn/telecom-providers/viettel-telecom',
     },
   });
 
@@ -829,6 +896,73 @@ async function main() {
     if (loc === 'en') assert.ok(revHtml.includes('/mo'));
     if (loc === 'cs') assert.ok(revHtml.includes('/měs.'));
   }
+
+  // Defensive ReverseRelatedItemsSection sourceHref fallback when item.category_slug is absent
+  const fallbackHostingRevHtml = renderToStaticMarkup(
+    React.createElement(
+      Provider,
+      {
+        locale: 'vi',
+        messages: pickClientMessages(
+          viMessages as unknown as Record<string, unknown>,
+          'bankDetail'
+        ),
+        timeZone: 'Asia/Ho_Chi_Minh',
+      },
+      React.createElement(ReverseRelatedItemsSection, {
+        reverse: [
+          {
+            ...reversePlans[0]!,
+            item: {
+              ...reversePlans[0]!.item,
+              category_slug: '',
+            },
+          },
+        ],
+        reverseStats: [],
+        entityName: 'VinaHost',
+        locale: 'vi',
+        mode: 'hosting_provider',
+      })
+    )
+  );
+  assert.ok(fallbackHostingRevHtml.includes('/vps-hosting/vinahost-vps-ssd-1'));
+  assert.equal(fallbackHostingRevHtml.includes('real-estate-projects'), false);
+
+  const fallbackTelecomRevHtml = renderToStaticMarkup(
+    React.createElement(
+      Provider,
+      {
+        locale: 'en',
+        messages: pickClientMessages(
+          enMessages as unknown as Record<string, unknown>,
+          'bankDetail'
+        ),
+        timeZone: 'Asia/Ho_Chi_Minh',
+      },
+      React.createElement(ReverseRelatedItemsSection, {
+        reverse: [
+          {
+            ...reversePlans[0]!,
+            item: {
+              ...reversePlans[0]!.item,
+              slug: 'fpt-fiber-1gbps',
+              name: 'FPT Fiber 1Gbps',
+              category_slug: '',
+            },
+          },
+        ],
+        reverseStats: [],
+        entityName: 'FPT Telecom',
+        locale: 'en',
+        mode: 'telecom_provider',
+      })
+    )
+  );
+  assert.ok(
+    fallbackTelecomRevHtml.includes('/internet-telecom/fpt-fiber-1gbps')
+  );
+  assert.equal(fallbackTelecomRevHtml.includes('real-estate-projects'), false);
 
   console.warn('✅ Service Providers web suite passed!');
 }

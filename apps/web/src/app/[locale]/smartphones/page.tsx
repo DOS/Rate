@@ -604,6 +604,8 @@ export async function CategoryCatalogContent({
   const activeTelecomProviderType = isTelecomProviderCatalog
     ? sanitizeTelecomProviderType(getSingleParam(rawSearch.type))
     : null;
+  const activeTypeFilter =
+    activeBankType ?? activeHostingProviderType ?? activeTelecomProviderType;
 
   const visibleSortOptions = isOrganizationCatalog
     ? SORT_OPTIONS.filter(
@@ -1181,8 +1183,8 @@ export async function CategoryCatalogContent({
                 {activeSector && (
                   <input type="hidden" name="sector" value={activeSector} />
                 )}
-                {activeBankType && (
-                  <input type="hidden" name="type" value={activeBankType} />
+                {activeTypeFilter && (
+                  <input type="hidden" name="type" value={activeTypeFilter} />
                 )}
                 {activeProvince && (
                   <input type="hidden" name="province" value={activeProvince} />

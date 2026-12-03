@@ -1264,7 +1264,14 @@ export const CATEGORY_FILTER_SCHEMAS: Record<string, CategoryFilterSchema> = {
     categorySubtitle:
       'So sánh hiệu năng, uptime, tốc độ mạng và SSD NVMe, hỗ trợ kỹ thuật và giá cước theo tháng',
     searchPlaceholder: 'Tìm Cloud VPS Nhân Hòa, P.A Việt Nam, HOSTVN, BKNS...',
-    defaultBrands: ['Nhân Hòa', 'P.A Việt Nam', 'HOSTVN', 'BKNS', 'Long Vân'],
+    defaultBrands: [
+      'Nhân Hòa',
+      'P.A Việt Nam',
+      'HOSTVN',
+      'BKNS',
+      'Long Vân',
+      'VinaHost',
+    ],
     ramOptionsGb: [],
     storageOptionsGb: [],
     priceRangeMillion: {
