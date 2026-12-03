@@ -170,7 +170,7 @@ async function main() {
     );
   }
 
-  // 3. Zero legacy Bootstrap 5 patterns or hardcoded hex colors in migrated JSX.
+  // 3. Zero legacy Bootstrap 5 patterns or hardcoded hex colors across HeroSearchInspector.tsx (helpers + JSX) and CompareTrayBar.tsx JSX.
   const heroJsx = heroSrc.slice(
     heroSrc.indexOf('export default function HeroSearchInspector')
   );
@@ -178,25 +178,30 @@ async function main() {
     traySrc.indexOf('export default function CompareTrayBar')
   );
   for (const [fileLabel, src] of [
-    ['HeroSearchInspector.tsx (JSX)', heroJsx],
+    ['HeroSearchInspector.tsx', heroSrc],
     ['CompareTrayBar.tsx (JSX)', trayJsx],
   ] as const) {
+    const codeOnly = src
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '');
     for (const [patternLabel, re] of LEGACY_BOOTSTRAP_PATTERNS) {
       assert.doesNotMatch(
-        src,
+        codeOnly,
         re,
         `${fileLabel} must not contain legacy Bootstrap pattern: ${patternLabel}`
       );
     }
-    const codeOnly = src
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/\/\/.*$/gm, '');
     assert.doesNotMatch(
       codeOnly,
       /#[0-9a-f]{3,8}/i,
       `${fileLabel} must use semantic CSS tokens instead of hardcoded hex colors`
     );
   }
+  assert.doesNotMatch(
+    heroSrc,
+    /\b(?:text-muted|fw-bold|text-success)\b/,
+    'HeroSearchInspector.tsx must not contain stray text-muted, fw-bold, or text-success Bootstrap classes'
+  );
 
   // Verify shadcn/ui primitives, data-slot="link", search-wrap, and CompareTrayBar contracts in source.
   for (const expectedHeroToken of [

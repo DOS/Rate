@@ -589,7 +589,7 @@ async function testHeroSearchInspector() {
       assert.deepEqual(zeroReviews, {
         hasAnalyzedReviews: false,
         text: fullMessages.starRating.empty,
-        className: 'text-muted',
+        className: 'text-fg-secondary',
       });
       const withReviews = resolveHeroReviewAuthenticityDisplay(
         { total_analyzed: 12, authentic_pct: 91.5 },
@@ -600,7 +600,7 @@ async function testHeroSearchInspector() {
         }
       );
       assert.equal(withReviews?.hasAnalyzedReviews, true);
-      assert.equal(withReviews?.className, 'fw-bold text-success');
+      assert.equal(withReviews?.className, 'font-bold text-ink-success');
       assert.ok(
         withReviews?.text.includes(locale === 'en' ? '91.5' : '91,5'),
         `${locale}: authentic pct localized`
