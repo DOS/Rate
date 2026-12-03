@@ -633,11 +633,11 @@ async function runCatalogSyncGuardsAndI18nSuite() {
   );
   assert.match(
     mdVi,
-    /\| # \| Tên mục \| Hãng \| Điểm người mua \(\/5\.0\) \| Điểm chuyên gia \(sao, thang 5\) \| Đánh giá thật \| Giá thấp nhất \(VNĐ\) \| Tín hiệu giá \|/
+    /\| # \| Tên mục \| Hãng \| Điểm người mua \(\/5,0\) \| Điểm chuyên gia \(sao, thang 5\) \| Đánh giá thật \| Giá thấp nhất \(VNĐ\) \| Tín hiệu giá \|/
   );
   assert.match(
     mdVi,
-    /\| 1 \| iPhone 16 \| Apple \| ★ 4\.8 \| ★ 4\.6 \| 1\.200 \| 21\.990\.000 ₫ \|/
+    /\| 1 \| iPhone 16 \| Apple \| ★ 4,8 \| ★ 4,6 \| 1\.200 \| 21\.990\.000 ₫ \|/
   );
 
   const mdEnSingle = buildCatalogMarkdown(

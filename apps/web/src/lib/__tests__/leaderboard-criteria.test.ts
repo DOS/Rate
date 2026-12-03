@@ -991,11 +991,11 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
     assert.equal(formatLeaderboardShowdownDelta(4.8, 0, 1, locale), null);
     assert.equal(
       formatLeaderboardShowdownDelta(4.8, 4.5, 1, locale),
-      locale === 'cs' ? '+★ 0,3' : '+★ 0.3'
+      locale === 'en' ? '+★ 0.3' : '+★ 0,3'
     );
     assert.equal(
       formatLeaderboardShowdownDelta(4.85, 4.7, 2, locale),
-      locale === 'cs' ? '+★ 0,15' : '+★ 0.15'
+      locale === 'en' ? '+★ 0.15' : '+★ 0,15'
     );
 
     const lbHtml = renderToStaticMarkup(
@@ -1026,7 +1026,7 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
       `${locale}: no +★ 0.0 / 0.00 on tied showdown`
     );
     assert.ok(
-      lbHtml.includes(locale === 'cs' ? '+★ 0,4' : '+★ 0.4'),
+      lbHtml.includes(locale === 'en' ? '+★ 0.4' : '+★ 0,4'),
       `${locale}: non-tied showdown keeps positive delta badge`
     );
 
@@ -1561,7 +1561,7 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
       `${locale}: valid priceOriginal > priceCurrent renders formatted VND`
     );
     assert.ok(
-      radarMd.includes(locale === 'cs' ? '★ 4,6' : '★ 4.6'),
+      radarMd.includes(locale === 'en' ? '★ 4.6' : '★ 4,6'),
       `${locale}: radar Markdown exports JReviews score as 5-star scale`
     );
     assert.doesNotMatch(

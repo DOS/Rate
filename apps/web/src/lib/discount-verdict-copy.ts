@@ -2,10 +2,9 @@ import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain-core';
 import type { OfferDiscountAnalysis } from '@/lib/rate-api';
 import {
   formatListingPrice,
-  formatPlainNumber,
+  formatPlainPercent,
   normalizePriceCurrency,
   sanitizeCurrencyPriceValue,
-  toFormatLocale,
 } from '@/lib/locale-format';
 
 // rate-api builds `badge_label` / `explanation` in Vietnamese only. The UI
@@ -67,10 +66,10 @@ const toSafePct = (pct: number | null | undefined) => {
     : 0;
 };
 
-// Percent arguments stay numbers on vi/en (the message prints them with
-// `String`), and get a decimal comma on cs (DOS/Rate#1369).
-const pctArg = (pct: number, locale?: string | null): number | string =>
-  toFormatLocale(locale) === 'cs' ? formatPlainNumber(pct, locale) : pct;
+// Percent arguments get the locale's decimal separator: a comma on vi and cs,
+// a dot on en (DOS/Rate#1369, DOS/Rate#2413).
+const pctArg = (pct: number, locale?: string | null): string =>
+  formatPlainPercent(pct, locale);
 
 export function discountVerdictCopy(
   t: VerdictTranslator,

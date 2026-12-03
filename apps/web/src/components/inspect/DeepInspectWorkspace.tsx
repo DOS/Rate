@@ -107,7 +107,7 @@ import {
   formatListingPrice,
   formatNumber,
   formatPercent,
-  formatPlainNumber,
+  formatPlainDecimal,
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
   formatPlainPercent,
@@ -1025,7 +1025,7 @@ export function buildInspectAuditMarkdown(params: {
           `- **${t('mdProduct')}:** ${sanitizeInspectMarkdownInline(formatProductDisplayTitle(master, locale), '-', locale)} (\`${sanitizeInspectMarkdownCodeSpan(master.model_key)}\`)`,
           `- **${t('mdBuyerScore')}:** ${
             hasShownUserRating
-              ? `★ ${formatPlainNumber(formatScoreFixed(clampedUserRating, 2), locale)}/${formatDecimal(5, locale, 1)}`
+              ? `★ ${formatPlainDecimal(formatScoreFixed(clampedUserRating, 2), locale)}/${formatDecimal(5, locale, 1)}`
               : t('userNoScore')
           }${
             hasShownExpertRating10
