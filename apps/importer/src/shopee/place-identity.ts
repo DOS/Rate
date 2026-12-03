@@ -13,6 +13,8 @@
  * Pure: no database access. The merge plan job and the ingest duplicate warning both use it.
  */
 
+import { resolveProvinceCodeFromAddress, UNRESOLVED_PLACE_PROVINCE } from './place-province.js';
+
 export interface PlaceIdentityRow {
   readonly id: string;
   readonly modelKey: string;
@@ -26,7 +28,7 @@ export interface PlaceIdentityRow {
 }
 
 /** The province code of a place whose province was not resolved. */
-export const UNRESOLVED_PROVINCE_CODE = 'vn';
+export const UNRESOLVED_PROVINCE_CODE = UNRESOLVED_PLACE_PROVINCE;
 
 const foldForIdentity = (text: string | null | undefined): string =>
   (text ?? '')
@@ -121,6 +123,20 @@ export function planPlaceDuplicateMerges(rows: readonly PlaceIdentityRow[]): Pla
       continue;
     }
     const geohashes = new Set(members.map(m => m.geohash7).filter((g): g is string => !!g));
+    // No member has a resolved province: the same text could be two cities. Merge only when the
+    // address names a province or every member carries the same geohash.
+    if (provinces.size === 0) {
+      const sameGeohash = geohashes.size === 1 && members.every(m => !!m.geohash7);
+      const addressProvince = members.some(m => resolveProvinceCodeFromAddress(m.address) !== null);
+      if (!sameGeohash && !addressProvince) {
+        skipped.push({
+          identity,
+          slugs,
+          reason: 'no resolved province, the address names none and the geohashes do not match',
+        });
+        continue;
+      }
+    }
     if (geohashes.size > 1) {
       skipped.push({
         identity,

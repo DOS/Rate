@@ -10,6 +10,7 @@ import {
   planPlaceDuplicateMerges,
   type PlaceIdentityRow,
 } from '../place-identity.js';
+import { resolveProvinceCodeFromAddress } from '../place-province.js';
 import { warnPlaceIdentityDuplicates } from '../place-identity-db.js';
 import { assertNoArgs, planPlaceMergesWith } from '../jobs/plan-place-merges.js';
 import type { RateSupabaseClient } from '../types.js';
@@ -18,11 +19,11 @@ const ADDR = '15 Đồng Khởi, Bến Nghé, Quận 1, Thành phố Hồ Chí M
 
 function place(over: Partial<PlaceIdentityRow> & { id: string }): PlaceIdentityRow {
   return {
-    modelKey: `place:adora-hotel:${over.provinceCode ?? 'hcm-q1'}-${over.id}`,
-    slug: `adora-hotel-${over.provinceCode ?? 'hcm-q1'}-${over.id}`,
+    modelKey: `place:adora-hotel:${over.provinceCode ?? 'hcm'}-${over.id}`,
+    slug: `adora-hotel-${over.provinceCode ?? 'hcm'}-${over.id}`,
     name: 'Adora Ben Thanh Hotel',
     categoryId: 'cat-hotels',
-    provinceCode: 'hcm-q1',
+    provinceCode: 'hcm',
     address: ADDR,
     geohash7: null,
     createdAt: '2026-11-01T00:00:00Z',
@@ -41,7 +42,7 @@ test('identity ignores case and punctuation and needs both a name and an address
 });
 
 test('same name and address with province vn and a real province is one place, the located one stays', () => {
-  const located = place({ id: 'a1', provinceCode: 'hcm-q1', createdAt: '2026-11-02T00:00:00Z' });
+  const located = place({ id: 'a1', provinceCode: 'hcm', createdAt: '2026-11-02T00:00:00Z' });
   const copy = place({ id: 'b2', provinceCode: 'vn', createdAt: '2026-11-01T00:00:00Z' });
   assert.deepEqual(
     findPlaceIdentityMatches(copy, [located, copy]).map(r => r.id),
@@ -93,11 +94,11 @@ test('the same text in another category, without an address, or with two geohash
 
 test('two resolved provinces at one address are skipped, not merged', () => {
   const plan = planPlaceDuplicateMerges([
-    place({ id: 'e1', provinceCode: 'hcm-q1' }),
+    place({ id: 'e1', provinceCode: 'hcm' }),
     place({ id: 'e2', provinceCode: 'hanoi' }),
   ]);
   assert.deepEqual(plan.pairs, []);
-  assert.match(plan.skipped[0]!.reason, /two resolved provinces: hanoi, hcm-q1/);
+  assert.match(plan.skipped[0]!.reason, /two resolved provinces: hanoi, hcm/);
 });
 
 test('three masters at one address merge into one survivor, oldest resolved first', () => {
@@ -194,4 +195,68 @@ test('ingest warns about a same name and address twin and never throws', async (
     },
   } as unknown as RateSupabaseClient;
   assert.deepEqual(await warnPlaceIdentityDuplicates(broken, 'h2', ADDR), []);
+});
+
+test('a group where no member has a resolved province merges only with proof of one place', () => {
+  const unresolved = (id: string, over: Partial<PlaceIdentityRow> = {}) =>
+    place({ id, provinceCode: 'vn', address: '12 Nguyen Trai', ...over });
+  // Same text, province vn on both, nothing to tell the cities apart: skipped.
+  const skipped = planPlaceDuplicateMerges([unresolved('i1'), unresolved('i2')]);
+  assert.deepEqual(skipped.pairs, []);
+  assert.match(skipped.skipped[0]!.reason, /no resolved province/);
+  // The address names a province: one place.
+  const named = planPlaceDuplicateMerges([
+    unresolved('i3', { address: '12 Nguyễn Trãi, Hà Nội' }),
+    unresolved('i4', { address: '12 nguyễn trãi, hà nội' }),
+  ]);
+  assert.equal(named.pairs.length, 1);
+  // Every member has the same geohash: one place.
+  const geo = planPlaceDuplicateMerges([
+    unresolved('i5', { geohash7: 'w3gvk1e' }),
+    unresolved('i6', { geohash7: 'w3gvk1e' }),
+  ]);
+  assert.equal(geo.pairs.length, 1);
+  // One geohash only on a member of two: not proof.
+  const half = planPlaceDuplicateMerges([
+    unresolved('i7', { geohash7: 'w3gvk1e' }),
+    unresolved('i8'),
+  ]);
+  assert.deepEqual(half.pairs, []);
+});
+
+test('the plan job skips the same name and address in two different provinces', async () => {
+  const hcm = place({ id: 'j1', provinceCode: 'hcm' });
+  const hanoi = place({ id: 'j2', provinceCode: 'hanoi' });
+  const report = await planPlaceMergesWith(
+    fakeClient([master(hcm), master(hanoi)], [hcm, hanoi].map(detail))
+  );
+  assert.deepEqual(report.pairs, []);
+  assert.deepEqual(report.rekeyArgs, []);
+  assert.match(report.skipped[0]!.reason, /two resolved provinces: hanoi, hcm/);
+});
+
+test('province from an address reads the tail only: a street named after a city is not the city', () => {
+  assert.equal(
+    resolveProvinceCodeFromAddress('253, Nguyễn Văn Trỗi, Phú Nhuận, Hồ Chí Minh, Việt Nam'),
+    'hcm'
+  );
+  assert.equal(
+    resolveProvinceCodeFromAddress(
+      'Số 13 ngõ 19 phố Liễu Giai, Quận Ba Đình, Hà Nội, Việt Nam, 100000'
+    ),
+    'hanoi'
+  );
+  assert.equal(
+    resolveProvinceCodeFromAddress('208 Nguyễn Hữu Cảnh, Quận Bình Thạnh, TP. Hồ Chí Minh'),
+    'hcm'
+  );
+  assert.equal(resolveProvinceCodeFromAddress('12 Trần Phú, Nha Trang'), 'khanhhoa');
+  assert.equal(resolveProvinceCodeFromAddress('1 Lê Lợi, Quận 1, Ho Chi Minh City'), 'hcm');
+  assert.equal(resolveProvinceCodeFromAddress('Xa lộ Hà Nội, Thủ Đức'), null);
+  assert.equal(resolveProvinceCodeFromAddress('Xa lộ Hà Nội, Thủ Đức, Hồ Chí Minh'), 'hcm');
+  assert.equal(resolveProvinceCodeFromAddress('Đường Đà Nẵng, Quận Ngô Quyền'), null);
+  assert.equal(resolveProvinceCodeFromAddress('12 Hai Phong Street, District 3'), null);
+  assert.equal(resolveProvinceCodeFromAddress('Hà Nội, Hồ Chí Minh'), null);
+  assert.equal(resolveProvinceCodeFromAddress('522 Vinh Khanh Street'), null);
+  assert.equal(resolveProvinceCodeFromAddress(null), null);
 });
