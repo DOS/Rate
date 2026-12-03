@@ -1559,6 +1559,9 @@ export function canonicalizeBranchSiblingHrefs<T extends PlaceBranchSibling>(
 ): T[] {
   return siblings.map((branch) => {
     const link = links.get(branch.master_id);
+    // The category comes from the branch href's first segment
+    // (`/{category}/{slug}`). An href of any other shape (no leading slash,
+    // a single segment) gives no category, so the branch keeps its href.
     const category = /^\/([^/?#]+)\//.exec(branch.href)?.[1] ?? null;
     if (!link || !category) return branch;
     const variant =

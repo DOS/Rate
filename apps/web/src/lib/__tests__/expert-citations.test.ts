@@ -72,6 +72,24 @@ async function main() {
     'https://www.rate.vn/leaderboard?cat=tvs'
   );
   assert.equal(sanitizeCitationUrl('https://rate.vn/cs'), 'https://rate.vn/');
+  // The locale prefix is matched case-insensitively (DOS/Rate#2389).
+  assert.equal(
+    sanitizeCitationUrl('https://rate.vn/VI/cafes/x'),
+    'https://rate.vn/cafes/x'
+  );
+  assert.equal(
+    sanitizeCitationUrl('https://www.rate.vn/En/leaderboard'),
+    'https://www.rate.vn/leaderboard'
+  );
+  // A doubled slash after the prefix collapses to one.
+  assert.equal(
+    sanitizeCitationUrl('https://rate.vn/vi//cafes/x'),
+    'https://rate.vn/cafes/x'
+  );
+  assert.equal(
+    sanitizeCitationUrl('https://rate.vn/vi///'),
+    'https://rate.vn/'
+  );
   assert.equal(
     sanitizeCitationUrl('https://rate.vn/vietnam/reviews'),
     'https://rate.vn/vietnam/reviews'

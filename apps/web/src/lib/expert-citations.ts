@@ -66,7 +66,8 @@ export function isExpertCitationsMissingSchemaError(
 }
 
 const OWN_HOSTS = new Set(['rate.vn', 'www.rate.vn']);
-const LOCALE_PREFIX_REGEX = /^\/(?:vi|en|cs)(?=\/|$)/;
+// Case-insensitive like the locale matcher in src/proxy.ts (`/VI/x` too).
+const LOCALE_PREFIX_REGEX = /^\/(?:vi|en|cs)(?=\/|$)/i;
 
 /**
  * Accepts only valid `http:` or `https:` citation URLs with a non-empty host
@@ -88,7 +89,10 @@ export function sanitizeCitationUrl(raw: unknown): string | null {
       return null;
     }
     if (OWN_HOSTS.has(parsed.hostname.toLowerCase())) {
-      const stripped = parsed.pathname.replace(LOCALE_PREFIX_REGEX, '');
+      // `/vi//x` would otherwise become the protocol-relative-looking `//x`.
+      const stripped = parsed.pathname
+        .replace(LOCALE_PREFIX_REGEX, '')
+        .replace(/^\/{2,}/, '/');
       parsed.pathname = stripped === '' ? '/' : stripped;
     }
     return parsed.toString();

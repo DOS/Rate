@@ -72,4 +72,15 @@ const sameOut = canonicalizeBranchSiblingHrefs(
 assert.equal(sameOut[0], same);
 assert.deepEqual(canonicalizeBranchSiblingHrefs([], new Map()), []);
 
+// DOS/Rate#2389: an href that is not `/{category}/{slug}` gives no category,
+// so the branch keeps its master href instead of getting a guessed one.
+for (const href of ['cafes/odd-shape', '/just-one-segment', '', '//x']) {
+  const odd = { ...branch('m6', 'odd-shape'), href };
+  const oddOut = canonicalizeBranchSiblingHrefs(
+    [odd],
+    new Map([['m6', single]])
+  );
+  assert.equal(oddOut[0], odd, `href ${JSON.stringify(href)} is kept`);
+}
+
 console.log('place-branch-item-hrefs: ok');
