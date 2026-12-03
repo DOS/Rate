@@ -14,7 +14,7 @@ const COPY = {
   },
   en: {
     radar:
-      /^1\.500\.000 ₫ below the median of 2 listings \(-4\.9%\) at Apple Flagship Store \(SHOPEE\)\.$/,
+      /^1,500,000 ₫ below the median of 2 listings \(-4\.9%\) at Apple Flagship Store \(SHOPEE\)\.$/,
     tier: /^(High|Medium|Low) confidence|^Few verified samples|^Not enough verified samples/,
   },
   cs: {

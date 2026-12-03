@@ -227,7 +227,7 @@ assert.equal(
   formatListingPrice(195_000, 'VND', 'en', {
     categorySlug: 'internet-telecom',
   }),
-  '195.000 ₫/mo'
+  '195,000 ₫/mo'
 );
 assert.equal(
   formatListingPrice(195_000, 'VND', 'cs', {
@@ -1079,7 +1079,7 @@ assert.equal(
     currency: 'VND',
     categorySlug: 'internet-telecom',
   }),
-  '195.000 VND/mo'
+  '195,000 VND/mo'
 );
 assert.equal(
   formatOgListingPrice(195_000, 'cs', {

@@ -748,7 +748,7 @@ async function runCatalogSyncGuardsAndI18nSuite() {
     'vps-hosting'
   );
   assert.match(mdVpsEn, /\| Min price \(VND\) \|/);
-  assert.match(mdVpsEn, /180\.000 ₫\/mo/);
+  assert.match(mdVpsEn, /180,000 ₫\/mo/);
 
   // 8. Secondary category compare links use IntentLink so viewport prefetch stays within phone budget (#2257).
   const webSrcRoot = path.resolve(import.meta.dirname, '../..');

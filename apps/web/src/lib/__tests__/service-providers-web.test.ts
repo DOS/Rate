@@ -809,7 +809,7 @@ async function main() {
   );
   assert.deepEqual(telecomRangeEn, {
     kind: 'monthly_price',
-    formatted: '165.000 ₫ - 250.000 ₫/mo',
+    formatted: '165,000 ₫ - 250,000 ₫/mo',
   });
   const vpsCs = formatReverseItemPriceLabel(
     { category_slug: 'vps-hosting', min_price: 200_000, max_price: 200_000 },

@@ -233,7 +233,9 @@ function main() {
       assert.ok(copy.floorDeltaText.includes(`300${NBSP}000${NBSP}₫`));
     } else {
       assert.ok(copy.floorDeltaText.includes(loc === 'vi' ? '-1,1%' : '-1.1%'));
-      assert.ok(copy.floorDeltaText.includes('300.000 ₫'));
+      assert.ok(
+        copy.floorDeltaText.includes(loc === 'vi' ? '300.000 ₫' : '300,000 ₫')
+      );
     }
   }
 
@@ -262,7 +264,7 @@ function main() {
   );
   assert.equal(bumpEnCopy.statusBadgeTone, 'bad');
   assert.equal(bumpEnCopy.floorDeltaTone, 'bad');
-  assert.ok(bumpEnCopy.floorDeltaText.includes('+200.000 ₫'));
+  assert.ok(bumpEnCopy.floorDeltaText.includes('+200,000 ₫'));
   assert.ok(bumpEnCopy.floorDeltaText.includes('+0.8%'));
 
   // 4. Strict < 30d window honesty: 18 days of history never claims 30d Omnibus
