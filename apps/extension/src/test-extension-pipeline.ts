@@ -2411,6 +2411,7 @@ async function runTests() {
   );
 
   const {
+    formatSafeExtensionPrice,
     formatSafeExtensionVnd,
     sanitizeVerdictClassSuffix,
     filterValidSparklinePrices,
@@ -2421,6 +2422,15 @@ async function runTests() {
   assert.equal(
     formatSafeExtensionVnd(28_990_000),
     `${(28_990_000).toLocaleString('vi-VN')} ₫`
+  );
+  assert.equal(
+    formatSafeExtensionVnd(28_990_000, 'N/A', 'en'),
+    '28,990,000 ₫',
+    'en popup prices use standard English grouping (DOS/Rate#2441)'
+  );
+  assert.equal(
+    formatSafeExtensionPrice(2_690_000, { locale: 'en-US' }),
+    '2,690,000 ₫'
   );
   assert.equal(
     formatSafeExtensionVnd(Number.POSITIVE_INFINITY),
@@ -5321,7 +5331,7 @@ async function runTests() {
       assert.deepEqual(verdictTexts(above), {
         label: 'Above market +9.5%',
         explanation:
-          'The price shown (23.000.000 ₫) is about 9.5% above the market median (21.000.000 ₫), but the store shows no inflated list price.',
+          'The price shown (23,000,000 ₫) is about 9.5% above the market median (21,000,000 ₫), but the store shows no inflated list price.',
       });
       assert.equal(verdictTexts(fake).label, 'Fake discount alert');
       assert.ok(verdictTexts(fake).explanation.includes('(-17.3%)'));
@@ -11299,9 +11309,10 @@ async function runTests() {
       'en-US',
       'de',
     ] as const) {
+      // en groups with commas like the site (DOS/Rate#2441), vi and others with dots.
       assert.equal(
         formatSafeExtensionVnd(15_990_000, 'N/A', loc),
-        '15.990.000 ₫'
+        loc === 'en' || loc === 'en-US' ? '15,990,000 ₫' : '15.990.000 ₫'
       );
       assert.equal(
         formatSafeExtensionVnd(15_990_000, 'N/A', loc),
@@ -11519,10 +11530,11 @@ async function runTests() {
         g.chrome = { i18n: makeI18n(loc) };
         const varHtml = renderVariantPickerHtml(variantLookup);
         assert.ok(varHtml.includes('data-variant="256GB - 4.5G"'));
-        assert.ok(varHtml.includes('(15.990.000 ₫)'));
+        const vnd1839 = loc === 'vi' ? '15.990.000 ₫' : '15,990,000 ₫';
+        assert.ok(varHtml.includes(`(${vnd1839})`));
         assert.equal(ratingStarText(4.5), '★ 4.5');
         const offHtml = renderOffersCardHtml(offers1839);
-        assert.ok(offHtml.includes('15.990.000 ₫'));
+        assert.ok(offHtml.includes(vnd1839));
         assert.ok(offHtml.includes('★ 4.5'));
         assert.ok(offHtml.includes('href="https://shopee.vn/item-i.88.99"'));
         const revHtml = renderReviewCardHtml(reviewSummary1839, {
@@ -11531,7 +11543,7 @@ async function runTests() {
         assert.ok(revHtml.includes('★ 4.5 / 5'));
         assert.ok(revHtml.includes('1250'));
         const vTexts = verdictTexts(verdictInput1839);
-        assert.ok(vTexts.explanation.includes('15.990.000 ₫'));
+        assert.ok(vTexts.explanation.includes(vnd1839));
         assert.ok(vTexts.label.includes(loc === 'vi' ? '10,3%' : '10.3%'));
       }
 
@@ -11727,7 +11739,7 @@ async function runTests() {
         while (timers1839.length) timers1839.shift()!();
         await flushPill1839();
         assert.ok(shadowHtml1839.includes('4.5 (91% genuine)'));
-        assert.ok(shadowHtml1839.includes('(-1.500.000 ₫)'));
+        assert.ok(shadowHtml1839.includes('(-1,500,000 ₫)'));
 
         activeLocale1839 = 'cs';
         h1Title1839 = 'iPhone 16 Pro 1TB';
@@ -12066,12 +12078,16 @@ async function runTests() {
             'session'
           );
           await settle1839();
-          assert.ok(root1839.innerHTML.includes('15.990.000 ₫'));
+          const grouped1839 = (dotted: string) =>
+            loc === 'vi' ? dotted : dotted.replace(/\./g, ',');
+          assert.ok(root1839.innerHTML.includes(grouped1839('15.990.000 ₫')));
           assert.ok(root1839.innerHTML.includes('★ 4.4 / 5'));
           assert.ok(root1839.innerHTML.includes('(★ 4.3)'));
           assert.equal(root1839.innerHTML.includes('/ 10'), false);
           assert.ok(root1839.innerHTML.includes('★ 4.5 / 5'));
-          assert.ok(radarSlot1839.innerHTML.includes('13.990.000 ₫'));
+          assert.ok(
+            radarSlot1839.innerHTML.includes(grouped1839('13.990.000 ₫'))
+          );
           assert.ok(trustSlot1839.innerHTML.includes('1250'));
         }
       }
@@ -16918,7 +16934,7 @@ async function runTests() {
         'watchlist live refresh must query retail slugs and skip place slugs'
       );
       assert.ok(
-        pinnedSlot2174.innerHTML.includes('4.990.000 ₫') &&
+        pinnedSlot2174.innerHTML.includes('4,990,000 ₫') &&
           pinnedSlot2174.innerHTML.includes('color:#34d399;'),
         'watchlist live price drop below target must update pinned alert display and green hit state'
       );
@@ -16934,7 +16950,7 @@ async function runTests() {
         'retail entity must still render pin button'
       );
       assert.ok(
-        pinnedSlot2174.innerHTML.includes('24.500.000 ₫'),
+        pinnedSlot2174.innerHTML.includes('24,500,000 ₫'),
         'active retail lookup live offer must refresh matching pinned alert'
       );
       assert.ok(
@@ -16986,11 +17002,11 @@ async function runTests() {
       });
       await new Promise((r) => setTimeout(r, 20));
       assert.ok(
-        pinnedSlot2174.innerHTML.includes('4.850.000 ₫'),
+        pinnedSlot2174.innerHTML.includes('4,850,000 ₫'),
         'newer watchlist response must win over stale out-of-order response'
       );
       assert.equal(
-        pinnedSlot2174.innerHTML.includes('5.990.000 ₫'),
+        pinnedSlot2174.innerHTML.includes('5,990,000 ₫'),
         false,
         'stale out-of-order response must never overwrite newer live price'
       );
@@ -17010,12 +17026,12 @@ async function runTests() {
       btnRefreshClick2174!();
       await new Promise((r) => setTimeout(r, 30));
       assert.equal(
-        pinnedSlot2174.innerHTML.includes('24.500.000 ₫'),
+        pinnedSlot2174.innerHTML.includes('24,500,000 ₫'),
         false,
         'unavailable offers must clear stale lower currentPriceVnd'
       );
       assert.ok(
-        pinnedSlot2174.innerHTML.includes('25.990.000 ₫'),
+        pinnedSlot2174.innerHTML.includes('25,990,000 ₫'),
         'clearing stale currentPriceVnd must fall back to bestPriceAtPinVnd'
       );
 

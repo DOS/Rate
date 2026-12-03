@@ -527,8 +527,8 @@ async function testUiSsrIntegration(): Promise<void> {
   );
   assert.ok(calcOpenHtml.includes('data-testid="effective-price-panel"'));
   assert.ok(calcOpenHtml.includes('data-testid="effective-price-disclaimer"'));
-  assert.ok(calcOpenHtml.includes('Official VN/A (29.990.000'));
-  assert.ok(calcOpenHtml.includes('26.500.000'));
+  assert.ok(calcOpenHtml.includes('Official VN/A (29,990,000'));
+  assert.ok(calcOpenHtml.includes('26,500,000'));
 
   // Verify vi and cs SSR rendering & localization
   const calcViHtml = renderToStaticMarkup(
@@ -631,7 +631,7 @@ async function testUiSsrIntegration(): Promise<void> {
       })
     )
   );
-  assert.ok(noOffersOpenHtml.includes('27.990.000'));
+  assert.ok(noOffersOpenHtml.includes('27,990,000'));
 }
 
 async function main(): Promise<void> {

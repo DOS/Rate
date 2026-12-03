@@ -221,7 +221,7 @@ assert.equal(
     priceUnit: 'vnd_per_night_ref',
     locale: 'en',
   }),
-  '1.200.000 ₫ - 2.500.000 ₫/night'
+  '1,200,000 ₫ - 2,500,000 ₫/night'
 );
 
 // 5. Place sanitization & JSON-LD
@@ -726,8 +726,8 @@ const pricedPlaceCardHtml = renderToStaticMarkup(
     })
   )
 );
-assert.equal(pricedPlaceCardHtml.includes('150.000 ₫/person'), true);
-assert.equal(pricedPlaceCardHtml.includes('350.000 ₫/person'), true);
+assert.equal(pricedPlaceCardHtml.includes('150,000 ₫/person'), true);
+assert.equal(pricedPlaceCardHtml.includes('350,000 ₫/person'), true);
 
 // 10. CodeRabbit regression checks: card pairing, up-to-only place price, empty facts, brand apostrophe, target floor
 assert.deepEqual(
@@ -771,7 +771,7 @@ const upToOnlyPlaceCardHtml = renderToStaticMarkup(
     })
   )
 );
-assert.equal(upToOnlyPlaceCardHtml.includes('350.000 ₫/person'), true);
+assert.equal(upToOnlyPlaceCardHtml.includes('350,000 ₫/person'), true);
 assert.equal(upToOnlyPlaceCardHtml.includes('data-sale-state'), false);
 
 assert.equal(

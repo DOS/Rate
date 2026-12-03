@@ -110,7 +110,7 @@ const MAX_KEYWORD_LENGTH = 64;
 
 /**
  * Formats one verdict parameter in the active catalogue language: VND prices
- * through `formatSafeExtensionVnd` (Czech NBSP grouping under `cs`, `vi-VN`
+ * through `formatSafeExtensionVnd` (Czech NBSP grouping under `cs`, `en-US` commas under `en`, `vi-VN`
  * dots otherwise) and percentages with a decimal comma under `cs`. Returns
  * `null` when the value is missing or out of bounds.
  */

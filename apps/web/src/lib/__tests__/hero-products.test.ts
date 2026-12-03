@@ -947,7 +947,7 @@ async function testHeroSearchInspector() {
         locale === 'vi'
           ? '85.000 ₫/người'
           : locale === 'en'
-            ? '85.000 ₫/person'
+            ? '85,000 ₫/person'
             : '85\u00a0000\u00a0₫/os.'
       ),
       `${locale}: place price_unit formatted cleanly`

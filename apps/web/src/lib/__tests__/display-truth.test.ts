@@ -1784,9 +1784,12 @@ for (const locale of LOCALES) {
       inspectMd.includes(locale === 'vi' ? '★ 4,35/5,0' : '★ 4.35/5.0')
     );
     assert.ok(inspectMd.includes(locale === 'vi' ? '★ 4,3' : '★ 4.3'));
-    assert.ok(inspectMd.includes('25.000.000 ₫'));
-    assert.ok(inspectMd.includes('29.990.000 ₫'));
-    assert.ok(inspectMd.includes('4.562.500 ₫'));
+    // en groups with commas (DOS/Rate#2441), vi with dots.
+    const vnd = (dotted: string) =>
+      locale === 'vi' ? dotted : dotted.replace(/\./g, ',');
+    assert.ok(inspectMd.includes(`${vnd('25.000.000')} ₫`));
+    assert.ok(inspectMd.includes(`${vnd('29.990.000')} ₫`));
+    assert.ok(inspectMd.includes(`${vnd('4.562.500')} ₫`));
     // vi writes the percent value with a decimal comma (DOS/Rate#2376), en keeps the dot.
     const pct = (value: string) =>
       locale === 'vi' ? value.replace('.', ',') : value;
@@ -1943,8 +1946,8 @@ for (const locale of LOCALES) {
     assert.ok(directoryMd.includes(`1${NBSP}120`));
     assert.ok(!directoryMd.includes('1.250'));
   } else {
-    assert.ok(directoryMd.includes('1.250'));
-    assert.ok(directoryMd.includes('1.120'));
+    assert.ok(directoryMd.includes(locale === 'vi' ? '1.250' : '1,250'));
+    assert.ok(directoryMd.includes(locale === 'vi' ? '1.120' : '1,120'));
   }
   if (locale !== 'en') {
     for (const leakedEn of [
