@@ -108,6 +108,10 @@ const MCP_TOOL_KEYS = [
   'get_genuine_deals',
   'optimize_combo_cart',
   'calculate_effective_price',
+  'get_chain_branches',
+  'get_place_location_facets',
+  'get_item_relations',
+  'get_bank_type_facets',
 ] as const;
 
 const MCP_CLIENT_CONFIG_SNIPPET = [
@@ -176,6 +180,22 @@ export default async function DevelopersPage({
       cache: 's-maxage=60, stale-while-revalidate=300',
       queryParams: t('ep2Params'),
       summary: t('ep2Summary'),
+    },
+    {
+      method: 'GET',
+      path: '/api/v1/rate/item-size/[slug]',
+      auth: t('authPublic'),
+      cache: 's-maxage=300, stale-while-revalidate=600',
+      queryParams: t('ep25Params'),
+      summary: t('ep25Summary'),
+    },
+    {
+      method: 'GET',
+      path: '/api/v1/rate/chains/[slug]/branches',
+      auth: t('authPublic'),
+      cache: 's-maxage=300, stale-while-revalidate=600',
+      queryParams: t('ep26Params'),
+      summary: t('ep26Summary'),
     },
     {
       method: 'GET',

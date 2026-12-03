@@ -1498,6 +1498,10 @@ export const CATEGORY_CUSTOM_FIELD_ORDER: Readonly<
     'primary_segment',
     'stock_ticker',
     'official_website',
+    'branch_count',
+    'primary_sector',
+    'sectors',
+    'provinces',
   ],
   banks: [
     'bank_type',
@@ -1613,6 +1617,14 @@ export const CATEGORY_CUSTOM_FIELD_ORDER: Readonly<
     'target_score',
   ],
 };
+
+/**
+ * Keys that identify a row for code, not for a reader: an internal slug is
+ * never a spec row (DOS/Rate#2425).
+ */
+const INTERNAL_CUSTOM_FIELD_KEYS: ReadonlySet<string> = new Set([
+  'sector_slug',
+]);
 
 /** Metadata dictionary covering all 111 canonical `custom_fields` keys across Waves E1-E6, H-L, and O. */
 export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
@@ -2456,6 +2468,39 @@ export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
         vi: 'Phân khúc chủ lực',
         en: 'Primary segment',
         cs: 'Hlavní segment',
+      },
+      kind: 'list',
+    },
+    // Chain brand profile keys written by the chain rollup (DOS/Rate#2425).
+    branch_count: {
+      labels: {
+        vi: 'Số chi nhánh',
+        en: 'Branch count',
+        cs: 'Počet poboček',
+      },
+      kind: 'number',
+    },
+    primary_sector: {
+      labels: {
+        vi: 'Ngành chính',
+        en: 'Primary sector',
+        cs: 'Hlavní odvětví',
+      },
+      kind: 'text',
+    },
+    sectors: {
+      labels: {
+        vi: 'Ngành hoạt động',
+        en: 'Sectors',
+        cs: 'Odvětví',
+      },
+      kind: 'list',
+    },
+    provinces: {
+      labels: {
+        vi: 'Tỉnh thành',
+        en: 'Provinces',
+        cs: 'Kraje a města',
       },
       kind: 'list',
     },
@@ -3902,6 +3947,7 @@ export function buildCustomFieldDisplayRows(
   const orderedKeys = orderCustomFieldKeys(Object.keys(safe), categorySlug);
   const rows: CustomFieldDisplayRow[] = [];
   for (const key of orderedKeys) {
+    if (INTERNAL_CUSTOM_FIELD_KEYS.has(key)) continue;
     const row = formatCustomFieldEntry(key, safe[key], lang);
     if (row) rows.push(row);
   }

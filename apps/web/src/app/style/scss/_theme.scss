@@ -55,7 +55,6 @@
   // Element rules in style.scss read these Bootstrap/template variables
   --paragraphColor: #cbd5e1;
   --bs-body-color: #f8fafc;
-  --bs-body-color-rgb: 248, 250, 252;
   --bs-link-color: #f8fafc;
   --bs-link-color-rgb: 248, 250, 252;
   --bs-link-hover-color: #ff6b6b;
@@ -65,32 +64,16 @@
 :root[data-bs-theme='dark'] {
   @include rate-dark-tokens;
   color-scheme: dark;
-  // The page canvas and Bootstrap's own surfaces (cards, tables, forms)
-  // read these.
+  // The page canvas and Bootstrap's own surfaces read these.
   --bs-body-bg: #0b0d11;
-  --bs-body-bg-rgb: 11, 13, 17;
-  --bs-card-bg: #12161f;
-  --bs-secondary-bg: #181d29;
-  --bs-secondary-bg-rgb: 24, 29, 41;
-  --bs-tertiary-bg: #12161f;
-  --bs-tertiary-bg-rgb: 18, 22, 31;
-  --bs-emphasis-color: #ffffff;
   --bs-secondary-color: #a3b0c2;
   --bs-heading-color: #f8fafc;
-  --bs-dark-text: #f8fafc;
   --bs-muted: #a3b0c2;
-  --bs-muted-2: #8b97a8;
   --bs-nav-color: #f8fafc;
-  --bs-form-color: #f8fafc;
   --bs-border-color: rgba(255, 255, 255, 0.12);
-  --bs-border-color-translucent: rgba(255, 255, 255, 0.1);
   --bs-highlight-color: #f8fafc;
   --bs-highlight-bg: rgba(245, 158, 11, 0.25);
   --bs-primary-bg-subtle: rgba(216, 48, 48, 0.16);
-  --bs-primary-border-subtle: rgba(216, 48, 48, 0.35);
-  --bs-danger-bg-subtle: rgba(216, 48, 48, 0.16);
-  --bs-primary-text-emphasis: #ff8a8a;
-  --bs-light-gray: rgba(255, 255, 255, 0.12);
 }
 
 :root:not([data-bs-theme='dark']) {
@@ -212,7 +195,6 @@
   --headingColor: #0f172a;
   --paragraphColor: #334155;
   --bs-body-color: #0f172a;
-  --bs-body-color-rgb: 15, 23, 42;
   --bs-link-color: #0f172a;
   --bs-link-color-rgb: 15, 23, 42;
   --bs-link-hover-color: #d83030;
