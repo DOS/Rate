@@ -362,12 +362,19 @@ async function main() {
   const bootstrapSrc = readFileSync(bootstrapPath, 'utf8');
   const selfSrc = readFileSync(__filename, 'utf8');
 
-  // 1. @source registration in tailwind.css, zero route CSS module (keeps shared chunk under 50 KB budget),
+  // 1. @source directory globs in tailwind.css, zero route CSS module (keeps shared chunk under 50 KB budget),
   //    and unused bootstrap/scss/alert + bootstrap/scss/badge partials removed.
-  assert.ok(
-    tailwindSrc.includes('@source "../../app/[locale]/page.tsx";'),
-    'tailwind.css must scan app/[locale]/page.tsx'
-  );
+  for (const expectedSource of [
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
+  ]) {
+    assert.ok(
+      tailwindSrc.includes(expectedSource),
+      `tailwind.css must include ${expectedSource}`
+    );
+  }
   assert.equal(
     existsSync(homeCssPath),
     false,

@@ -85,12 +85,17 @@ function main() {
     );
   }
 
-  assert.ok(
-    tailwindCss.includes(
-      '@source "../../components/product/PhoneCollapsible.tsx";'
-    ),
-    'tailwind.css must register PhoneCollapsible.tsx via @source'
-  );
+  for (const expectedSource of [
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
+  ]) {
+    assert.ok(
+      tailwindCss.includes(expectedSource),
+      `tailwind.css must include ${expectedSource}`
+    );
+  }
 
   // 1. bootstrap.scss retains only :root variables and reboot, omitting all component/layout/utility partials.
   assert.equal(

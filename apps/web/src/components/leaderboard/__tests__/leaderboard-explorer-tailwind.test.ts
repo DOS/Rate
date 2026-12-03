@@ -259,18 +259,17 @@ async function main() {
     join(webSrcDir, 'app/style/tailwind.css'),
     'utf8'
   );
-  assert.ok(
-    tailwindSrc.includes(
-      '@source "../../components/leaderboard/LeaderboardExplorer.tsx";'
-    ),
-    'tailwind.css must register LeaderboardExplorer.tsx in @source'
-  );
-  assert.ok(
-    tailwindSrc.includes(
-      '@source "../../app/[locale]/smartphones/[slug]/page.tsx";'
-    ),
-    'tailwind.css must preserve smartphones/[slug]/page.tsx in @source'
-  );
+  for (const expectedSource of [
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
+  ]) {
+    assert.ok(
+      tailwindSrc.includes(expectedSource),
+      `tailwind.css must include ${expectedSource}`
+    );
+  }
 
   const bootstrapScss = readFileSync(
     join(webSrcDir, 'app/style/scss/bootstrap.scss'),

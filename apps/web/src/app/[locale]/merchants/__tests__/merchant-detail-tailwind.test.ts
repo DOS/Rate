@@ -336,14 +336,19 @@ async function main() {
   const riskBadgeSpecSrc = readFileSync(riskBadgeSpecPath, 'utf8');
   const selfSrc = readFileSync(__filename, 'utf8');
 
-  // 1. tailwind.css scans merchants/[id]/page.tsx while .mp-* table helpers
+  // 1. tailwind.css scans components and app directory globs while .mp-* table helpers
   //    live in route-scoped merchant-profile.module.css (DOS/Rate#2324).
-  assert.ok(
-    tailwindSrc.includes(
-      '@source "../../app/[locale]/merchants/[id]/page.tsx";'
-    ),
-    'tailwind.css must scan merchants/[id]/page.tsx'
-  );
+  for (const expectedSource of [
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
+  ]) {
+    assert.ok(
+      tailwindSrc.includes(expectedSource),
+      `tailwind.css must include ${expectedSource}`
+    );
+  }
   for (const extractedToken of [
     '.mp-tbl',
     '.mp-item',

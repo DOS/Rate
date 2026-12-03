@@ -1043,10 +1043,17 @@ async function main() {
     path.join(webRoot, 'src/app/style/tailwind.css'),
     'utf8'
   );
-  assert.ok(
-    tailwindCssSrc.includes('@source "../../components/item";'),
-    'tailwind.css must scan components/item for Tailwind CSS v4 utility classes'
-  );
+  for (const expectedSource of [
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
+  ]) {
+    assert.ok(
+      tailwindCssSrc.includes(expectedSource),
+      `tailwind.css must include ${expectedSource}`
+    );
+  }
 
   const reverseSectionSrc = fs.readFileSync(
     path.join(webRoot, 'src/components/item/ReverseRelatedItemsSection.tsx'),

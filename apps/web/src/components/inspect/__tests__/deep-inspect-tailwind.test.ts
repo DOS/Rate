@@ -173,17 +173,18 @@ async function main() {
   const pageSrc = readFileSync(pagePath, 'utf8');
   const tailwindSrc = readFileSync(tailwindPath, 'utf8');
 
-  // 1. tailwind.css scans both inspect entry files.
-  assert.ok(
-    tailwindSrc.includes(
-      '@source "../../components/inspect/DeepInspectWorkspace.tsx";'
-    ),
-    'tailwind.css must scan DeepInspectWorkspace.tsx'
-  );
-  assert.ok(
-    tailwindSrc.includes('@source "../../app/[locale]/inspect/page.tsx";'),
-    'tailwind.css must scan app/[locale]/inspect/page.tsx'
-  );
+  // 1. tailwind.css scans components and app directory globs.
+  for (const expectedSource of [
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
+  ]) {
+    assert.ok(
+      tailwindSrc.includes(expectedSource),
+      `tailwind.css must include ${expectedSource}`
+    );
+  }
 
   // 2. Zero em-dashes, en-dashes, or HTML dash entities.
   for (const [label, src] of [

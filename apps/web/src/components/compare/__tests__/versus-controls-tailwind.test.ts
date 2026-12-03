@@ -258,10 +258,12 @@ async function main() {
   const switcherSrc = readFileSync(switcherPath, 'utf8');
   const selfSrc = readFileSync(__filename, 'utf8');
 
-  // 1. tailwind.css registers both migrated components in @source.
+  // 1. tailwind.css registers directory-level @source globs covering both components.
   for (const expectedSource of [
-    '@source "../../components/compare/UseCaseWeightBar.tsx";',
-    '@source "../../components/compare/VersusMatchupSwitcher.tsx";',
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
   ]) {
     assert.ok(
       tailwindSrc.includes(expectedSource),
