@@ -16,6 +16,7 @@
 @source "../../components/compare/CompareQuickToggle.tsx";
 @source "../../components/compare/CompareTrayBar.tsx";
 @source "../../components/compare/CompareTraySkipLink.tsx";
+@source "../../components/compare/CompareWorkspace.tsx";
 @source "../../components/compare/UseCaseWeightBar.tsx";
 @source "../../components/compare/VersusInteractiveScoreboard.tsx";
 @source "../../components/compare/VersusMatchupSwitcher.tsx";

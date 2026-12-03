@@ -1,0 +1,55 @@
+/**
+ * A star rating inside a badge takes the badge's ink (DOS/Rate#2415). The expert
+ * badge keeps its light tint in the dark theme, so the page ink (near white in
+ * dark mode) on it measured 1.06:1 on /vps-hosting and /internet-telecom.
+ */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const styleDir = join(
+  dirname(fileURLToPath(import.meta.url)),
+  '../../../app/style/scss'
+);
+const custom = readFileSync(join(styleDir, '_custom.scss'), 'utf8');
+const style = readFileSync(join(styleDir, 'style.scss'), 'utf8');
+
+function luminance(hex: string): number {
+  const channel = (i: number) => {
+    const c = Number.parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2);
+}
+function contrast(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi! + 0.05) / (lo! + 0.05);
+}
+
+// 1. The value inherits the badge ink, after the page-ink default.
+const defaultRule = custom.indexOf('.rate-stars-value {');
+const badgeRule = custom.search(
+  /\.rate-score-badge-expert \.rate-stars-value,\s*\.rate-badge-stars \.rate-stars-value\s*\{\s*color:\s*inherit;/
+);
+assert.ok(defaultRule >= 0, 'the default .rate-stars-value rule exists');
+assert.ok(
+  badgeRule > defaultRule,
+  'a rating inside a badge inherits the badge ink, declared after the page-ink default'
+);
+
+// 2. The expert badge's own ink clears 4.5:1 on its ground; the page's dark ink does not.
+const block = style.match(/\.rate-score-badge-expert\s*\{([^}]*)\}/)?.[1] ?? '';
+const ink = block.match(/\bcolor:\s*(#[0-9a-f]{6})/i)?.[1];
+const ground = block.match(/background-color:\s*(#[0-9a-f]{6})/i)?.[1];
+assert.ok(ink && ground, 'the expert badge declares a literal ink and ground');
+assert.ok(
+  contrast(ink!, ground!) >= 4.5,
+  `expert badge ink ${ink} on ${ground} must reach 4.5:1`
+);
+assert.ok(
+  contrast('#f8fafc', ground!) < 3,
+  'the dark-theme page ink on the badge ground is the failure the rule prevents'
+);
+
+console.warn('badge stars ink suite passed');

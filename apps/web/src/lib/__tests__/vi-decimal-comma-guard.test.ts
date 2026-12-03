@@ -13,7 +13,6 @@ import viMessages from '../../../locales/vi.json';
 import RadarBadge from '../../components/radar/RadarBadge';
 import StarRating from '../../components/elementary/StarRating';
 import type { RadarSignal } from '../deal-radar';
-import { formatStandingScore } from '../../components/leaderboard/ProductLeaderboardBadges';
 import { buildCustomFieldDisplayRows } from '../custom-fields-display';
 import { discountVerdictCopy } from '../discount-verdict-copy';
 import { formatDecimal, formatDecimalMachine } from '../locale-format';
@@ -184,15 +183,7 @@ assert.deepEqual(
   `vi.json decimals written with a dot:\n${real.join('\n')}`
 );
 
-// 6. The standing pill score is stars with the locale's decimal sign, never a
-// bare number (DOS/Rate#2425).
-assert.equal(formatStandingScore(4.13, 'vi', 'service_quality'), '★ 4,13');
-assert.equal(formatStandingScore(4.13, 'en', 'service_quality'), '★ 4.13');
-assert.equal(formatStandingScore(4.13, 'cs', 'service_quality'), '★ 4,13');
-assert.equal(formatStandingScore(4.26, 'vi', 'combined'), '★ 4,3');
-assert.equal(formatStandingScore(4.26, 'en', 'combined'), '★ 4.3');
-
-// 7. The chain profile card has vi/en/cs labels for its keys, and the internal
+// 6. The chain profile card has vi/en/cs labels for its keys, and the internal
 // slug is not a row (DOS/Rate#2425).
 const chainFields = {
   branch_count: 3,

@@ -1,5 +1,6 @@
 import { getTranslations } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
+import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain';
@@ -14,7 +15,7 @@ import {
   isRatingCriterionKey,
 } from '@repo/shared-data/rules';
 import { BsAwardFill, BsTrophyFill } from 'react-icons/bs';
-import { formatStarsText, roundScore } from '@/lib/rating-display';
+import { roundScore } from '@/lib/rating-display';
 
 const VALID_BADGE_CATEGORIES = new Set<CanonicalCategorySlug>([
   'smartphones',
@@ -157,19 +158,6 @@ interface ProductLeaderboardBadgesProps {
   locale?: string;
 }
 
-/**
- * The score in a standing pill: stars, never a bare number (AGENTS.md 0.8),
- * with the locale's decimal sign (`★ 4,13` vi, `★ 4.13` en). The combined
- * score shows one decimal, a criterion score two.
- */
-export function formatStandingScore(
-  score5: number,
-  locale: string | null | undefined,
-  criterion: string
-): string {
-  return formatStarsText(score5, locale, criterion === 'combined' ? 1 : 2);
-}
-
 export default async function ProductLeaderboardBadges({
   badges,
   locale,
@@ -268,9 +256,13 @@ export default async function ProductLeaderboardBadges({
                 <BsAwardFill aria-hidden="true" />
               )}
               <span>{titleText}</span>
-              <span className="rate-tabular font-mono text-[13px]">
-                ({formatStandingScore(b.score5, lang, b.criterion)}) ↗
-              </span>
+              <StarRating
+                value={b.score5}
+                size="sm"
+                digits={b.criterion === 'combined' ? 1 : 2}
+                className="rate-badge-stars"
+              />
+              <span aria-hidden="true">↗</span>
             </IntentLink>
           </Badge>
         );
