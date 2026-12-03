@@ -5230,6 +5230,39 @@ function testRetailPlatformsAndCustomFields1923(): void {
     rules.sanitizeCustomFields({ '---': 'x', empty: '' }),
     undefined
   );
+  assert.equal(rules.sanitizeCustomFieldKey('___skin_type___'), 'skin_type');
+  assert.equal(rules.sanitizeCustomFieldKey('---___---'), null);
+  assert.equal(
+    rules.sanitizeCustomFieldKey('a'.repeat(63) + '---b'),
+    'a'.repeat(63)
+  );
+  assert.equal(
+    rules.sanitizeCustomFieldKey('a'.repeat(63) + '_b'),
+    'a'.repeat(63)
+  );
+  const adversarialStart = performance.now();
+  assert.equal(rules.sanitizeCustomFieldKey('_'.repeat(50000) + '!'), null);
+  assert.equal(
+    rules.sanitizeCustomFieldKey('a' + '_'.repeat(50000) + '!'),
+    'a'
+  );
+  assert.equal(
+    rules.sanitizeCustomFieldKey('a' + '_'.repeat(50000) + 'b'),
+    'a'
+  );
+  assert.deepEqual(
+    rules.sanitizeCustomFields({
+      ['_'.repeat(50000) + '!']: 'dropped',
+      ['a' + '_'.repeat(50000) + '!']: 'kept',
+    }),
+    { a: 'kept' }
+  );
+  const adversarialElapsedMs = performance.now() - adversarialStart;
+  assert.equal(
+    adversarialElapsedMs < 50,
+    true,
+    `sanitizeCustomFieldKey adversarial input took ${adversarialElapsedMs.toFixed(2)}ms`
+  );
   const negZeroSanitized = rules.sanitizeCustomFields({ neg_zero: -0 });
   assert.equal(Object.is(negZeroSanitized?.neg_zero, 0), true);
   const negZeroMerged = rules.mergeCustomFields(undefined, { neg_zero: -0 });

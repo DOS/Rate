@@ -19,7 +19,35 @@
 const FOREIGN_BRANCH_LABEL_RE =
   /(?<![\p{L}\d])sec(?:tor)?[\s.-]*\d{1,3}[a-z]?(?=[\s,.-]+[\p{L}])/iu;
 
-const TRAILING_SEPARATORS_RE = /[\s,;:|/\\\-–—()[\]]+$/u;
+const TRAILING_SEPARATOR_CHARS = new Set([
+  ',',
+  ';',
+  ':',
+  '|',
+  '/',
+  '\\',
+  '-',
+  '\u2013',
+  '\u2014',
+  '(',
+  ')',
+  '[',
+  ']',
+]);
+const SINGLE_WHITESPACE_RE = /^\s$/u;
+
+/** Strips trailing Unicode whitespace and punctuation separators in O(n) time. */
+function trimTrailingSeparators(value: string): string {
+  let end = value.length;
+  while (end > 0) {
+    const ch = value.charAt(end - 1);
+    if (!TRAILING_SEPARATOR_CHARS.has(ch) && !SINGLE_WHITESPACE_RE.test(ch)) {
+      break;
+    }
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
 
 function collapse(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
@@ -61,9 +89,9 @@ export function cleanPlaceBrand(
   if (text === null) return null;
   const label = foreignBranchLabelInBrand(text);
   if (label === null) return text;
-  const kept = text
-    .slice(0, text.length - label.length)
-    .replace(TRAILING_SEPARATORS_RE, '');
+  const kept = trimTrailingSeparators(
+    text.slice(0, text.length - label.length)
+  );
   return kept.length >= 2 ? kept : text;
 }
 
