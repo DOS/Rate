@@ -3294,6 +3294,454 @@ function runTests() {
     }
   }
 
+  // 19. Verbose laptop chipset/GPU compaction & unclosed parenthesis fixes (#2551)
+  const macbookM4ProLive = {
+    name: 'Apple MacBook Pro M4 Pro 14 inch 512GB',
+    brand: 'Apple',
+    model: 'MacBook Pro M4 Pro',
+    category_slug: 'laptops',
+    specifications: {
+      category_slug: 'laptops',
+      hardware: {
+        chipset: 'Apple M4 Pro (3 nm)',
+        gpu: 'Apple M4 Pro 16-core GPU (273GB/s unified memory bandwidth)',
+        ram_gb: 24,
+        storage_gb: 512,
+      },
+    },
+  };
+  assert.deepEqual(buildLocalizedDisplayNames(macbookM4ProLive), {
+    vi: 'Laptop Apple MacBook Pro M4 Pro 16-core GPU 14 inch 24GB/512GB',
+    en: 'Apple MacBook Pro M4 Pro 16-core GPU 14" 24GB/512GB',
+    cs: 'Notebook Apple MacBook Pro M4 Pro 16-core GPU 14" 24GB/512GB',
+  });
+
+  // Without explicit model field on the same live MacBook M4 Pro record
+  assert.deepEqual(
+    buildLocalizedDisplayNames({ ...macbookM4ProLive, model: '' }),
+    {
+      vi: 'Laptop Apple MacBook Pro M4 Pro 16-core GPU 14 inch 24GB/512GB',
+      en: 'Apple MacBook Pro M4 Pro 16-core GPU 14" 24GB/512GB',
+      cs: 'Notebook Apple MacBook Pro M4 Pro 16-core GPU 14" 24GB/512GB',
+    }
+  );
+
+  // Chipset absent from model must still deduplicate redundant chip prefix from gpuToken
+  const macbookChipNotInModel = {
+    name: 'Apple MacBook Pro 14',
+    brand: 'Apple',
+    model: 'MacBook Pro 14',
+    category_slug: 'laptops',
+    specifications: {
+      category_slug: 'laptops',
+      hardware: {
+        chipset: 'Apple M4 Pro (3 nm)',
+        gpu: 'Apple M4 Pro 16-core GPU (273GB/s unified memory bandwidth)',
+        ram_gb: 24,
+        storage_gb: 512,
+      },
+    },
+  };
+  assert.deepEqual(buildLocalizedDisplayNames(macbookChipNotInModel), {
+    vi: 'Laptop Apple MacBook Pro 14 M4 Pro 16-core GPU 24GB/512GB',
+    en: 'Apple MacBook Pro 14 M4 Pro 16-core GPU 24GB/512GB',
+    cs: 'Notebook Apple MacBook Pro 14 M4 Pro 16-core GPU 24GB/512GB',
+  });
+
+  // M5 Max 32-core GPU deduplication
+  const macbookM5MaxLive = {
+    name: 'Apple MacBook Pro M5 Max 16 inch 2TB',
+    brand: 'Apple',
+    model: 'MacBook Pro M5 Max',
+    category_slug: 'laptops',
+    specifications: {
+      category_slug: 'laptops',
+      hardware: {
+        chipset: 'Apple M5 Max (3 nm)',
+        gpu: 'Apple M5 Max 32-core GPU (546GB/s unified memory bandwidth)',
+        ram_gb: 64,
+        storage_gb: 2048,
+      },
+    },
+  };
+  assert.deepEqual(buildLocalizedDisplayNames(macbookM5MaxLive), {
+    vi: 'Laptop Apple MacBook Pro M5 Max 32-core GPU 16 inch 64GB/2TB',
+    en: 'Apple MacBook Pro M5 Max 32-core GPU 16" 64GB/2TB',
+    cs: 'Notebook Apple MacBook Pro M5 Max 32-core GPU 16" 64GB/2TB',
+  });
+
+  // Asus Zenbook S 14: compact Lunar Lake NPU parenthetical, redundant Processor, and Xe2 cores
+  const zenbookS14Live = {
+    name: 'Asus Zenbook S 14 1TB',
+    brand: 'Asus',
+    category_slug: 'laptops',
+    specifications: {
+      category_slug: 'laptops',
+      hardware: {
+        chipset:
+          'Intel Core Ultra 7 Processor 258V (Lunar Lake, 47 TOPS Intel AI Boost NPU)',
+        gpu: 'Intel Arc 140V GPU (8 Xe2 cores)',
+        ram_gb: 32,
+        storage_gb: 1024,
+      },
+    },
+  };
+  assert.deepEqual(buildLocalizedDisplayNames(zenbookS14Live), {
+    vi: 'Laptop Asus Zenbook S 14 Intel Core Ultra 7 258V Intel Arc 140V GPU 32GB/1TB',
+    en: 'Asus Zenbook S 14 Intel Core Ultra 7 258V Intel Arc 140V GPU 32GB/1TB',
+    cs: 'Notebook Asus Zenbook S 14 Intel Core Ultra 7 258V Intel Arc 140V GPU 32GB/1TB',
+  });
+
+  // Plain GPU/CPU values and non-matching GPU names (GeForce RTX 4060, Ryzen 7) remain intact
+  const plainLaptopHardware = {
+    name: 'Asus ROG Strix G16 16 inch',
+    brand: 'Asus',
+    model: 'ROG Strix G16',
+    category_slug: 'laptops',
+    specifications: {
+      category_slug: 'laptops',
+      hardware: {
+        chipset: 'AMD Ryzen 7 Processor 7840HS (Zen 4 (Phoenix))',
+        gpu: 'NVIDIA GeForce RTX 4060, 8GB',
+        ram_gb: 16,
+        storage_gb: 512,
+      },
+    },
+  };
+  assert.equal(
+    formatProductDisplayTitle(plainLaptopHardware, 'vi'),
+    'Laptop Asus ROG Strix G16 AMD Ryzen 7 7840HS NVIDIA GeForce RTX 4060, 8GB 16 inch 16GB/512GB'
+  );
+
+  // Long (>120 char) and deeply nested (4-level) parenthetical annotations + ReDoS-safe runtime
+  const deepLongLaptopHardware = {
+    name: 'Apple MacBook Pro M4 Max 16 inch 1TB',
+    brand: 'Apple',
+    model: 'MacBook Pro M4 Max',
+    category_slug: 'laptops',
+    specifications: {
+      category_slug: 'laptops',
+      hardware: {
+        chipset:
+          'Apple M4 Max (3 nm TSMC N3E process (level 2 (level 3 (level 4 deep technical specification exceeding one hundred twenty characters with extra words and numbers 1234567890))))',
+        gpu: 'Apple M4 Max 40-core GPU (546GB/s unified memory bandwidth (level 2 (level 3 (level 4 hardware-accelerated ray tracing and dynamic caching exceeding 120 chars total))))',
+        ram_gb: 48,
+        storage_gb: 1024,
+      },
+    },
+  };
+  assert.deepEqual(buildLocalizedDisplayNames(deepLongLaptopHardware), {
+    vi: 'Laptop Apple MacBook Pro M4 Max 40-core GPU 16 inch 48GB/1TB',
+    en: 'Apple MacBook Pro M4 Max 40-core GPU 16" 48GB/1TB',
+    cs: 'Notebook Apple MacBook Pro M4 Max 40-core GPU 16" 48GB/1TB',
+  });
+
+  // Pathological whitespace / nested paren inputs complete in linear time (< 50ms)
+  const laptopRedosStart = performance.now();
+  const spacesOnly = formatProductDisplayTitle(
+    {
+      name: 'Apple MacBook Pro M4 Pro 14 inch',
+      brand: 'Apple',
+      model: 'MacBook Pro M4 Pro',
+      category_slug: 'laptops',
+      specifications: {
+        category_slug: 'laptops',
+        hardware: {
+          chipset: ' '.repeat(50_000),
+          gpu: `a${' '.repeat(50_000)}x`,
+        },
+      },
+    },
+    'en'
+  );
+  const deepNestedParens = formatProductDisplayTitle(
+    {
+      name: 'Apple MacBook Pro M4 Pro 14 inch',
+      brand: 'Apple',
+      model: 'MacBook Pro M4 Pro',
+      category_slug: 'laptops',
+      specifications: {
+        category_slug: 'laptops',
+        hardware: {
+          chipset: `${'(a('.repeat(5_000)}b${')'.repeat(5_000)}`,
+          gpu: `M4 Pro 16-core GPU (${'x'.repeat(20_000)})`,
+        },
+      },
+    },
+    'en'
+  );
+  const laptopRedosElapsedMs = performance.now() - laptopRedosStart;
+  assert.equal(spacesOnly, 'Apple MacBook Pro M4 Pro a x 14"');
+  assert.equal(deepNestedParens, 'Apple MacBook Pro M4 Pro 16-core GPU 14"');
+  assert.ok(
+    laptopRedosElapsedMs < 50,
+    `Expected linear-time laptop hardware compaction (< 50ms), got ${laptopRedosElapsedMs.toFixed(2)}ms`
+  );
+
+  // Appliance SKUs with unclosed trailing parentheses
+  const applianceUnclosedParenFixtures = [
+    {
+      name: 'Aqua AQR-S633XA(SL',
+      brand: 'Aqua',
+      model: 'AQR-S633XA(SL',
+      category_slug: 'refrigerators',
+      expectedModel: 'AQR-S633XA(SL)',
+      expectedVi: 'Tủ lạnh Aqua AQR-S633XA(SL)',
+      expectedEn: 'Aqua Refrigerator AQR-S633XA(SL)',
+      expectedCs: 'Lednice Aqua AQR-S633XA(SL)',
+    },
+    {
+      name: 'Aqua AQR-T160FA(GG',
+      brand: 'Aqua',
+      model: 'AQR-T160FA(GG',
+      category_slug: 'refrigerators',
+      expectedModel: 'AQR-T160FA(GG)',
+      expectedVi: 'Tủ lạnh Aqua AQR-T160FA(GG)',
+      expectedEn: 'Aqua Refrigerator AQR-T160FA(GG)',
+      expectedCs: 'Lednice Aqua AQR-T160FA(GG)',
+    },
+    {
+      name: 'Aqua AQR-D100FA(PS',
+      brand: 'Aqua',
+      model: 'AQR-D100FA(PS',
+      category_slug: 'refrigerators',
+      expectedModel: 'AQR-D100FA(PS)',
+      expectedVi: 'Tủ lạnh Aqua AQR-D100FA(PS)',
+      expectedEn: 'Aqua Refrigerator AQR-D100FA(PS)',
+      expectedCs: 'Lednice Aqua AQR-D100FA(PS)',
+    },
+    {
+      name: 'Aqua AQR-T225FA(LB',
+      brand: 'Aqua',
+      model: 'AQR-T225FA(LB',
+      category_slug: 'refrigerators',
+      expectedModel: 'AQR-T225FA(LB)',
+      expectedVi: 'Tủ lạnh Aqua AQR-T225FA(LB)',
+      expectedEn: 'Aqua Refrigerator AQR-T225FA(LB)',
+      expectedCs: 'Lednice Aqua AQR-T225FA(LB)',
+    },
+    {
+      name: 'Aqua AQR-M570XA(FS',
+      brand: 'Aqua',
+      model: 'AQR-M570XA(FS',
+      category_slug: 'refrigerators',
+      expectedModel: 'AQR-M570XA(FS)',
+      expectedVi: 'Tủ lạnh Aqua AQR-M570XA(FS)',
+      expectedEn: 'Aqua Refrigerator AQR-M570XA(FS)',
+      expectedCs: 'Lednice Aqua AQR-M570XA(FS)',
+    },
+    {
+      name: 'Toshiba GR-RT236WE-PMV(68',
+      brand: 'Toshiba',
+      model: 'GR-RT236WE-PMV(68',
+      category_slug: 'refrigerators',
+      expectedModel: 'GR-RT236WE-PMV(68)',
+      expectedVi: 'Tủ lạnh Toshiba GR-RT236WE-PMV(68)',
+      expectedEn: 'Toshiba Refrigerator GR-RT236WE-PMV(68)',
+      expectedCs: 'Lednice Toshiba GR-RT236WE-PMV(68)',
+    },
+    {
+      name: 'Aqua AQR-M535XA(WGB',
+      brand: 'Aqua',
+      model: 'AQR-M535XA(WGB',
+      category_slug: 'refrigerators',
+      expectedModel: 'AQR-M535XA(WGB)',
+      expectedVi: 'Tủ lạnh Aqua AQR-M535XA(WGB)',
+      expectedEn: 'Aqua Refrigerator AQR-M535XA(WGB)',
+      expectedCs: 'Lednice Aqua AQR-M535XA(WGB)',
+    },
+    {
+      name: 'Toshiba AW-DM1100PV(KK',
+      brand: 'Toshiba',
+      model: 'AW-DM1100PV(KK',
+      category_slug: 'washing-machines',
+      expectedModel: 'AW-DM1100PV(KK)',
+      expectedVi: 'Máy giặt Toshiba AW-DM1100PV(KK)',
+      expectedEn: 'Toshiba Washing Machine AW-DM1100PV(KK)',
+      expectedCs: 'Pračka Toshiba AW-DM1100PV(KK)',
+    },
+    {
+      name: 'Toshiba TW-T21BU140UWV(MG',
+      brand: 'Toshiba',
+      model: 'TW-T21BU140UWV(MG',
+      category_slug: 'washing-machines',
+      expectedModel: 'TW-T21BU140UWV(MG)',
+      expectedVi: 'Máy giặt Toshiba TW-T21BU140UWV(MG)',
+      expectedEn: 'Toshiba Washing Machine TW-T21BU140UWV(MG)',
+      expectedCs: 'Pračka Toshiba TW-T21BU140UWV(MG)',
+    },
+    {
+      name: 'Aqua AWM72-316K(S',
+      brand: 'Aqua',
+      model: 'AWM72-316K(S',
+      category_slug: 'washing-machines',
+      expectedModel: 'AWM72-316K(S)',
+      expectedVi: 'Máy giặt Aqua AWM72-316K(S)',
+      expectedEn: 'Aqua Washing Machine AWM72-316K(S)',
+      expectedCs: 'Pračka Aqua AWM72-316K(S)',
+    },
+  ] as const;
+
+  for (const item of applianceUnclosedParenFixtures) {
+    assert.deepEqual(buildLocalizedDisplayNames(item), {
+      vi: item.expectedVi,
+      en: item.expectedEn,
+      cs: item.expectedCs,
+    });
+    // Also when model is omitted and SKU comes from name
+    assert.deepEqual(buildLocalizedDisplayNames({ ...item, model: '' }), {
+      vi: item.expectedVi,
+      en: item.expectedEn,
+      cs: item.expectedCs,
+    });
+    // Already-balanced parentheses stay unchanged
+    assert.equal(
+      formatProductDisplayTitle(
+        {
+          ...item,
+          name: `${item.brand} ${item.expectedModel}`,
+          model: item.expectedModel,
+        },
+        'vi'
+      ),
+      item.expectedVi
+    );
+  }
+
+  // Appliance SKU with specs + unclosed parenthesis
+  const aquaInverterFridge = {
+    name: 'Tủ lạnh Aqua Inverter 549 lít Side by Side AQR-S633XA(SL',
+    brand: 'Aqua',
+    model: '',
+    category_slug: 'refrigerators',
+    specifications: {
+      category_slug: 'refrigerators',
+      custom_fields: {
+        inverter: true,
+        capacity_liters: 549,
+        door_style: 'side_by_side',
+      },
+    },
+  };
+  assert.deepEqual(buildLocalizedDisplayNames(aquaInverterFridge), {
+    vi: 'Tủ lạnh Aqua Inverter 549 lít Side by Side AQR-S633XA(SL)',
+    en: 'Aqua Inverter 549L Side-by-Side Refrigerator AQR-S633XA(SL)',
+    cs: 'Lednice Aqua Inverter 549 l Side-by-Side AQR-S633XA(SL)',
+  });
+
+  // Internet-telecom: strip truncated prose clause vs close complete speed token
+  const telecomTruncatedFixtures = [
+    ['FPT Telecom Combo META-V.VIP (Internet', 'FPT Telecom Combo META-V.VIP'],
+    ['FPT Telecom Combo SKY-V.VIP (Internet', 'FPT Telecom Combo SKY-V.VIP'],
+    ['FPT Telecom Combo GIGA-V.VIP (Internet', 'FPT Telecom Combo GIGA-V.VIP'],
+    ['FPT Telecom Combo Lux800 (Internet', 'FPT Telecom Combo Lux800'],
+    ['FPT Telecom Combo Lux500 (Internet', 'FPT Telecom Combo Lux500'],
+    ['FPT Telecom Combo F-Game (Internet Game', 'FPT Telecom Combo F-Game'],
+  ] as const;
+
+  for (const [rawName, expectedName] of telecomTruncatedFixtures) {
+    assert.deepEqual(
+      buildLocalizedDisplayNames({
+        name: rawName,
+        brand: 'FPT Telecom',
+        category_slug: 'internet-telecom',
+      }),
+      {
+        vi: expectedName,
+        en: expectedName,
+        cs: expectedName,
+      }
+    );
+  }
+
+  const fptSuper500Biz = {
+    name: 'FPT Telecom Super500 Biz Plus (500Mbps',
+    brand: 'FPT Telecom',
+    category_slug: 'internet-telecom',
+    specifications: {
+      category_slug: 'internet-telecom',
+      custom_fields: {
+        download_mbps: 500,
+      },
+    },
+  };
+  assert.deepEqual(buildLocalizedDisplayNames(fptSuper500Biz), {
+    vi: 'FPT Telecom Super500 Biz Plus (500Mbps)',
+    en: 'FPT Telecom Super500 Biz Plus (500Mbps)',
+    cs: 'FPT Telecom Super500 Biz Plus (500Mbps)',
+  });
+
+  const fptSuper300Biz = {
+    name: 'FPT Telecom Super300 Biz Plus (300Mbps',
+    brand: 'FPT Telecom',
+    category_slug: 'internet-telecom',
+    specifications: {
+      category_slug: 'internet-telecom',
+      custom_fields: {
+        download_mbps: 300,
+      },
+    },
+  };
+  assert.deepEqual(buildLocalizedDisplayNames(fptSuper300Biz), {
+    vi: 'FPT Telecom Super300 Biz Plus (300Mbps)',
+    en: 'FPT Telecom Super300 Biz Plus (300Mbps)',
+    cs: 'FPT Telecom Super300 Biz Plus (300Mbps)',
+  });
+
+  // Balanced internet-telecom parenthesis remains untouched
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'FPT Telecom Combo F-Game (Internet Game)',
+        brand: 'FPT Telecom',
+        category_slug: 'internet-telecom',
+      },
+      'vi'
+    ),
+    'FPT Telecom Combo F-Game (Internet Game)'
+  );
+
+  // Idempotency across all #2551 fixtures
+  for (const fixture of [
+    macbookM4ProLive,
+    macbookChipNotInModel,
+    macbookM5MaxLive,
+    zenbookS14Live,
+    plainLaptopHardware,
+    aquaInverterFridge,
+    fptSuper500Biz,
+    fptSuper300Biz,
+  ]) {
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const first = formatProductDisplayTitle(fixture, locale);
+      assert.equal(
+        formatProductDisplayTitle({ ...fixture, name: first }, locale),
+        first,
+        `#2551 idempotent with model (${locale}): ${first}`
+      );
+      assert.equal(
+        formatProductDisplayTitle(
+          { ...fixture, model: '', name: first },
+          locale
+        ),
+        first,
+        `#2551 idempotent without model (${locale}): ${first}`
+      );
+      assert.equal(
+        formatProductDisplayTitle(
+          {
+            name: first,
+            brand: fixture.brand,
+            category_slug: fixture.category_slug,
+          },
+          locale
+        ),
+        first,
+        `#2551 idempotent without specs (${locale}): ${first}`
+      );
+    }
+  }
+
   console.warn('✅ product-display-title suite passed');
 }
 
