@@ -55,6 +55,8 @@ const SS_G3_27 = `${SS}monitors/full-hd-1080p/essential-monitor-g3-g32h-27-inch-
 const SS_G30_24 = `${SS}monitors/gaming/odyssey-g3-g30h-24-inch-200hz-fhd-ls24hg300eexxv/`;
 const LG_65QNED70 = 'https://www.lg.com/vn/tv-va-loa-thanh/tv-qned-mini-led/65qned70bsa/';
 const LG_65QNED80 = 'https://www.lg.com/vn/tv-va-loa-thanh/qned-evo/65qned80bsa/';
+// The LG page for this key is titled "75NU855BPSB" (suffix B); the Production key and the seed
+// keep BPSA, the code the listings carry. The specs are the page's for the 75NU855 model.
 const LG_75NU855 = 'https://www.lg.com/vn/tv-va-loa-thanh/tv-nano-uhd-4k/75nu855bpsa/';
 const LG_27U631A =
   'https://www.lg.com/vn/man-hinh-may-tinh/man-hinh-pho-thong-full-hd-qhd/27u631a-b/';
