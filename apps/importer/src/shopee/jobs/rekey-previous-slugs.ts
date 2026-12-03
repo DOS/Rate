@@ -189,6 +189,8 @@ export interface RekeyStore {
   countListings(masterId: string): Promise<number>;
   /** Listings of the master with `variant_source = 'manual'`: the trigger never moves them. */
   countManualListings(masterId: string): Promise<number>;
+  /** Listings with `item_id` = the Item, whatever their `cluster_id` (including NULL). */
+  countItemListings(itemId: string): Promise<number>;
   countAlerts(masterId: string): Promise<number>;
   /** Alerts on `fromMasterId` whose `client_fingerprint` already has an alert on `toMasterId`. */
   countAlertCollisions(fromMasterId: string, toMasterId: string): Promise<number>;
@@ -519,6 +521,15 @@ export async function planPair(
           `Item ${oldItem!.item_key} has ${siblings} other master(s): archiving it would 404 them`
         );
       }
+      // Listings on the Item without a cluster_id are neither moved nor counted: archiving the
+      // Item would hide them.
+      const onItem = await store.countItemListings(oldItem!.id);
+      if (onItem > listings) {
+        return blocked(
+          pair,
+          `Item ${oldItem!.item_key} has ${onItem - listings} listing(s) outside the old master (cluster_id empty): archiving it would hide them`
+        );
+      }
     }
     const manual = await store.countManualListings(old.id);
     if (manual > 0) {
@@ -536,7 +547,11 @@ export async function planPair(
         );
       }
     }
-    const refs = await store.countReferences(old.id, oldItem ? oldItem.id : null);
+    // Item-level rows already on the surviving Item are not touched by the merge.
+    const refs = await store.countReferences(
+      old.id,
+      oldItem && oldItem.id !== survivor.id ? oldItem.id : null
+    );
     const stuck = [
       refs.placeDetails > 0 ? `${refs.placeDetails} place_details` : '',
       refs.itemReviews > 0 ? `${refs.itemReviews} Item-direct review(s)` : '',
@@ -983,6 +998,7 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
         ['cluster_id', id],
         ['variant_source', 'manual'],
       ]),
+    countItemListings: id => count('products', 'item_id', id),
     countAlerts: id => count('price_alerts', 'master_product_id', id),
     async countAlertCollisions(fromMasterId, toMasterId) {
       const [from, to] = await Promise.all([

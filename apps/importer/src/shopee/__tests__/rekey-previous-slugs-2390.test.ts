@@ -21,7 +21,7 @@ import {
 
 interface Listing {
   id: string;
-  cluster_id: string;
+  cluster_id: string | null;
   item_id: string | null;
   variant_source: 'auto' | 'manual';
 }
@@ -155,6 +155,7 @@ class FakeDb {
       countListings: async id => this.listings.filter(l => l.cluster_id === id).length,
       countManualListings: async id =>
         this.listings.filter(l => l.cluster_id === id && l.variant_source === 'manual').length,
+      countItemListings: async id => this.listings.filter(l => l.item_id === id).length,
       countAlerts: async id => this.alerts.filter(a => a.master_product_id === id).length,
       countAlertCollisions: async (from, to) => {
         const taken = new Set(
@@ -750,4 +751,30 @@ test('P3: previous_slugs changed by another writer after the plan stops the writ
     /item_previous_slugs changed 0 row\(s\), not 1/
   );
   assert.deepEqual(survivor.metadata?.previous_slugs, ['someone-elses']);
+});
+
+test('listings on the old Item without a cluster_id block the merge (archiving would hide them)', async () => {
+  const db = new FakeDb();
+  db.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  const old = db.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+  db.listings.push({
+    id: 'orphan',
+    cluster_id: null,
+    item_id: old.item_id,
+    variant_source: 'auto',
+  });
+  assert.match(await blockedReason(db), /1 listing\(s\) outside the old master/);
+  // Once the orphan is attached to the master, the same pair plans normally.
+  db.listings.find(l => l.id === 'orphan')!.cluster_id = old.id;
+  assert.equal((await planRekey(db.store(), LG_PAIR)).pairs[0]!.status, 'merge');
+});
+
+test('Item-level rows are not checked when the old and surviving master share one Item', async () => {
+  const db = new FakeDb();
+  const target = db.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  const old = db.addSibling(target, 'lg:as60ghwg0abae:unknown');
+  db.itemRefs.set(target.item_id!, { itemReviews: 5, itemRelations: 2 });
+  const plan = await planRekey(db.store(), LG_PAIR);
+  assert.equal(plan.pairs[0]!.status, 'merge', plan.pairs[0]!.reason ?? '');
+  assert.equal(old.item_id, target.item_id);
 });
