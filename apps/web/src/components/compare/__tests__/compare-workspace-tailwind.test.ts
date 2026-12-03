@@ -268,19 +268,18 @@ function main() {
   const workspaceSrc = readFileSync(workspacePath, 'utf8');
   const selfSrc = readFileSync(__filename, 'utf8');
 
-  // 1. tailwind.css registers CompareWorkspace.tsx in @source.
-  const expectedSource =
-    '@source "../../components/compare/CompareWorkspace.tsx";';
-  assert.ok(
-    tailwindSrc.includes(expectedSource),
-    `tailwind.css must include ${expectedSource}`
-  );
-  assert.ok(
-    tailwindSrc.includes(
-      '@source "../../components/compare/CompareTraySkipLink.tsx";\n@source "../../components/compare/CompareWorkspace.tsx";\n@source "../../components/compare/UseCaseWeightBar.tsx";'
-    ),
-    'tailwind.css must list CompareWorkspace.tsx alphabetically inside components/compare'
-  );
+  // 1. tailwind.css registers directory-level @source globs covering CompareWorkspace.tsx.
+  for (const expectedSource of [
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
+  ]) {
+    assert.ok(
+      tailwindSrc.includes(expectedSource),
+      `tailwind.css must include ${expectedSource}`
+    );
+  }
 
   // 2. Zero em-dashes, en-dashes, or HTML dash entities.
   for (const [label, src] of [

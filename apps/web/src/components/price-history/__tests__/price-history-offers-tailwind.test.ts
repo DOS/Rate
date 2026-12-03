@@ -247,11 +247,13 @@ async function main() {
   const offersExplorerCssSrc = readFileSync(offersExplorerCssPath, 'utf8');
   const selfSrc = readFileSync(__filename, 'utf8');
 
-  // 1. tailwind.css scans both migrated components while ProductOffersExplorer
+  // 1. tailwind.css scans components and app directory globs while ProductOffersExplorer
   //    table helpers live in its route/component-scoped CSS module (DOS/Rate#2324).
   for (const expectedToken of [
-    '@source "../../components/price-history/PriceHistorySection.tsx";',
-    '@source "../../components/leaderboard/ProductOffersExplorer.tsx";',
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
   ]) {
     assert.ok(
       tailwindSrc.includes(expectedToken),

@@ -118,18 +118,18 @@ async function main() {
     );
   }
 
-  // 1. tailwind.css registers compare/page.tsx adjacent to compare/[versus]/page.tsx.
-  const compareSource = '@source "../../app/[locale]/compare/page.tsx";';
-  const versusSource =
-    '@source "../../app/[locale]/compare/[versus]/page.tsx";';
-  assert.ok(
-    tailwindCss.includes(compareSource),
-    `tailwind.css must include ${compareSource}`
-  );
-  assert.ok(
-    tailwindCss.includes(`${compareSource}\n${versusSource}`),
-    'tailwind.css must list compare/page.tsx right before compare/[versus]/page.tsx'
-  );
+  // 1. tailwind.css registers directory-level @source globs covering compare/page.tsx and compare/[versus]/page.tsx.
+  for (const expectedSource of [
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
+  ]) {
+    assert.ok(
+      tailwindCss.includes(expectedSource),
+      `tailwind.css must include ${expectedSource}`
+    );
+  }
 
   // 2. compare/page.tsx has zero Bootstrap layout/breadcrumb classes.
   const pageClassStrings = extractSourceClassStrings(comparePageSrc);

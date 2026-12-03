@@ -389,12 +389,17 @@ async function main() {
     join(webSrcDir, 'app/style/tailwind.css'),
     'utf8'
   );
-  assert.ok(
-    tailwindCss.includes(
-      '@source "../../app/[locale]/smartphones/[slug]/page.tsx";'
-    ),
-    'tailwind.css must scan app/[locale]/smartphones/[slug]/page.tsx'
-  );
+  for (const expectedSource of [
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
+  ]) {
+    assert.ok(
+      tailwindCss.includes(expectedSource),
+      `tailwind.css must include ${expectedSource}`
+    );
+  }
 
   const pageSource = readFileSync(
     join(webSrcDir, 'app/[locale]/smartphones/[slug]/page.tsx'),

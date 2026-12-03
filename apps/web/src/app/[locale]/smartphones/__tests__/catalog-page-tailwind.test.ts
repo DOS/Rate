@@ -397,12 +397,12 @@ async function main() {
   const sliderSrc = readFileSync(sliderPath, 'utf8');
   const selfSrc = readFileSync(__filename, 'utf8');
 
-  // 1. @source registration in tailwind.css.
+  // 1. @source directory globs in tailwind.css.
   for (const expectedSource of [
-    '@source "../../app/[locale]/smartphones/page.tsx";',
-    '@source "../../app/[locale]/components/list-sidebar-one.tsx";',
-    '@source "../../app/[locale]/components/catalog-sort-dropdown.tsx";',
-    '@source "../../components/leaderboard/CategoryCatalogToolbar.tsx";',
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
   ]) {
     assert.ok(
       tailwindSrc.includes(expectedSource),
