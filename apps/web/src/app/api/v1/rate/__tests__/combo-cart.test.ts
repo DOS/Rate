@@ -7,6 +7,7 @@ import {
   deduplicateComboSlugs,
   executeComboCartOptimization,
   isSafeComboSlugToken,
+  parseComboCartQuery,
 } from '@/server/rate/combo-cart';
 import * as comboCartRouteModule from '../combo-cart/route';
 import { GET as ogGet } from '../og/route';
@@ -23,6 +24,7 @@ const categoryRows: Array<Record<string, unknown>> = [
   { id: 'cat-phone', slug: 'smartphones' },
   { id: 'cat-earbud', slug: 'earbuds' },
   { id: 'cat-watch', slug: 'smartwatches' },
+  { id: 'cat-tv', slug: 'tvs' },
 ];
 let trustViewRows: Array<Record<string, unknown>> = [];
 let productRows: Array<Record<string, unknown>> = [];
@@ -2200,6 +2202,260 @@ async function main() {
       );
       assert.equal(linkedBank?.found, false);
       assert.equal(linkedBank?.productHref, '/bank-savings/tcb-item-slug');
+    }
+
+    // 14. DOS/Rate#2451: Additive localized display_name across vi, en, cs & fallback to 'vi'
+    const parsedDefaultLocale = parseComboCartQuery(
+      new URLSearchParams('items=samsung-qa65qn70h,lg-oled55c4psa')
+    );
+    assert.equal(parsedDefaultLocale.ok, true);
+    if (parsedDefaultLocale.ok) {
+      assert.equal(parsedDefaultLocale.value.locale, 'vi');
+    }
+    const parsedNormalizedLocale = parseComboCartQuery(
+      new URLSearchParams(
+        'items=samsung-qa65qn70h,lg-oled55c4psa&locale= EN-US '
+      )
+    );
+    assert.equal(parsedNormalizedLocale.ok, true);
+    if (parsedNormalizedLocale.ok) {
+      assert.equal(parsedNormalizedLocale.value.locale, 'en');
+    }
+    const parsedInvalidLocale = parseComboCartQuery(
+      new URLSearchParams('items=samsung-qa65qn70h,lg-oled55c4psa&locale=fr-FR')
+    );
+    assert.equal(parsedInvalidLocale.ok, true);
+    if (parsedInvalidLocale.ok) {
+      assert.equal(parsedInvalidLocale.value.locale, 'vi');
+    }
+
+    const MASTER_TV_SAMSUNG_ID = '55555555-5555-4555-8555-555555552451';
+    const MASTER_TV_LG_ID = '55555555-5555-4555-8555-555555552452';
+    const TV_MERCHANT_SINGLE_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
+    const TV_MERCHANT_SPLIT_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2';
+
+    masterRows.push(
+      makeMaster(
+        MASTER_TV_SAMSUNG_ID,
+        'samsung-qa65qn70h',
+        'Samsung QA65QN70H',
+        'cat-tv',
+        'tvs',
+        {
+          brand: 'Samsung',
+          model: 'QA65QN70H',
+          screen_size_inch: 65,
+          specifications: {
+            category_slug: 'tvs',
+            custom_fields: {
+              panel_tech: 'Neo QLED',
+              resolution: '4K',
+              screen_size_inch: 65,
+            },
+          },
+        }
+      ),
+      makeMaster(
+        MASTER_TV_LG_ID,
+        'lg-oled55c4psa',
+        'LG OLED55C4PSA',
+        'cat-tv',
+        'tvs',
+        {
+          brand: 'LG',
+          model: 'OLED55C4PSA',
+          screen_size_inch: 55,
+          specifications: {
+            category_slug: 'tvs',
+            custom_fields: {
+              panel_tech: 'OLED',
+              resolution: '4K',
+              screen_size_inch: 55,
+            },
+          },
+        }
+      )
+    );
+    trustViewRows.push(
+      makeTrustOfferRow({
+        id: 'off-tv-s-single',
+        clusterId: MASTER_TV_SAMSUNG_ID,
+        merchantId: TV_MERCHANT_SINGLE_ID,
+        merchantName: 'Dien May Xanh',
+        platform: 'dienmayxanh',
+        priceCurrent: 26_000_000,
+        isOfficial: true,
+        dosafeRisk: 5,
+        reviewRisk: 8,
+        threatRisk: 8,
+      }),
+      makeTrustOfferRow({
+        id: 'off-tv-l-single',
+        clusterId: MASTER_TV_LG_ID,
+        merchantId: TV_MERCHANT_SINGLE_ID,
+        merchantName: 'Dien May Xanh',
+        platform: 'dienmayxanh',
+        priceCurrent: 30_000_000,
+        isOfficial: true,
+        dosafeRisk: 5,
+        reviewRisk: 8,
+        threatRisk: 8,
+      }),
+      makeTrustOfferRow({
+        id: 'off-tv-s-split',
+        clusterId: MASTER_TV_SAMSUNG_ID,
+        merchantId: TV_MERCHANT_SPLIT_ID,
+        merchantName: 'Nguyen Kim Official',
+        platform: 'nguyenkim',
+        priceCurrent: 24_500_000,
+        isOfficial: true,
+        dosafeRisk: 5,
+        reviewRisk: 8,
+        threatRisk: 8,
+      })
+    );
+    syncDerivedProductAndMerchantRows([
+      {
+        id: TV_MERCHANT_SINGLE_ID,
+        platform: 'dienmayxanh',
+        name: 'Dien May Xanh',
+        isOfficial: true,
+        dosafeRisk: 5,
+        reviewRisk: 8,
+        reviewBreakdown: { total_reviews: 25 },
+        followerCount: 150000,
+      },
+      {
+        id: TV_MERCHANT_SPLIT_ID,
+        platform: 'nguyenkim',
+        name: 'Nguyen Kim Official',
+        isOfficial: true,
+        dosafeRisk: 5,
+        reviewRisk: 8,
+        reviewBreakdown: { total_reviews: 25 },
+        followerCount: 120000,
+      },
+    ]);
+
+    const expectedTvTitles = {
+      vi: {
+        samsung: 'Tivi Samsung Neo QLED 4K 65 inch QA65QN70H',
+        lg: 'Tivi LG OLED 4K 55 inch OLED55C4PSA',
+      },
+      en: {
+        samsung: 'Samsung Neo QLED 4K 65" TV QA65QN70H',
+        lg: 'LG OLED 4K 55" TV OLED55C4PSA',
+      },
+      cs: {
+        samsung: 'Televize Samsung Neo QLED 4K 65" QA65QN70H',
+        lg: 'Televize LG OLED 4K 55" OLED55C4PSA',
+      },
+    } as const;
+
+    const localeCases: Array<{
+      querySuffix: string;
+      expectedLocale: 'vi' | 'en' | 'cs';
+      ipSuffix: number;
+    }> = [
+      { querySuffix: '', expectedLocale: 'vi', ipSuffix: 1 },
+      { querySuffix: '&locale=vi', expectedLocale: 'vi', ipSuffix: 2 },
+      { querySuffix: '&locale=en', expectedLocale: 'en', ipSuffix: 3 },
+      { querySuffix: '&locale=cs', expectedLocale: 'cs', ipSuffix: 4 },
+      { querySuffix: '&locale=fr-FR', expectedLocale: 'vi', ipSuffix: 5 },
+    ];
+
+    for (const testCase of localeCases) {
+      const res = await GET(
+        new NextRequest(
+          `http://localhost/api/v1/rate/combo-cart?items=samsung-qa65qn70h,lg-oled55c4psa&shippingVnd=0${testCase.querySuffix}`,
+          { headers: { 'x-forwarded-for': `203.0.114.${testCase.ipSuffix}` } }
+        )
+      );
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as {
+        ok: boolean;
+        data: {
+          query: { locale: string };
+          items: Array<{
+            requestedSlug: string;
+            name: string;
+            display_name: string;
+          }>;
+          singleStoreBest: {
+            allocations: Array<{
+              itemSlug: string;
+              itemName: string;
+              display_name: string;
+            }>;
+            storeGroups: Array<{
+              items: Array<{
+                itemSlug: string;
+                itemName: string;
+                display_name: string;
+              }>;
+            }>;
+          } | null;
+          multiStoreOptimal: {
+            allocations: Array<{
+              itemSlug: string;
+              itemName: string;
+              display_name: string;
+            }>;
+            storeGroups: Array<{
+              items: Array<{
+                itemSlug: string;
+                itemName: string;
+                display_name: string;
+              }>;
+            }>;
+          } | null;
+        };
+      };
+      assert.equal(body.ok, true);
+      assert.equal(body.data.query.locale, testCase.expectedLocale);
+
+      const expectedSamsung = expectedTvTitles[testCase.expectedLocale].samsung;
+      const expectedLg = expectedTvTitles[testCase.expectedLocale].lg;
+
+      const samsungItem = body.data.items.find(
+        (i) => i.requestedSlug === 'samsung-qa65qn70h'
+      );
+      const lgItem = body.data.items.find(
+        (i) => i.requestedSlug === 'lg-oled55c4psa'
+      );
+      assert.equal(samsungItem?.name, 'Samsung QA65QN70H');
+      assert.equal(samsungItem?.display_name, expectedSamsung);
+      assert.equal(lgItem?.name, 'LG OLED55C4PSA');
+      assert.equal(lgItem?.display_name, expectedLg);
+
+      assert.ok(body.data.singleStoreBest);
+      assert.ok(body.data.multiStoreOptimal);
+
+      for (const plan of [
+        body.data.singleStoreBest,
+        body.data.multiStoreOptimal,
+      ]) {
+        const samsungAlloc = plan.allocations.find(
+          (a) => a.itemSlug === 'samsung-qa65qn70h'
+        );
+        const lgAlloc = plan.allocations.find(
+          (a) => a.itemSlug === 'lg-oled55c4psa'
+        );
+        assert.equal(samsungAlloc?.itemName, 'Samsung QA65QN70H');
+        assert.equal(samsungAlloc?.display_name, expectedSamsung);
+        assert.equal(lgAlloc?.itemName, 'LG OLED55C4PSA');
+        assert.equal(lgAlloc?.display_name, expectedLg);
+
+        const basketLines = plan.storeGroups.flatMap((g) => g.items);
+        const samsungLine = basketLines.find(
+          (l) => l.itemSlug === 'samsung-qa65qn70h'
+        );
+        const lgLine = basketLines.find((l) => l.itemSlug === 'lg-oled55c4psa');
+        assert.equal(samsungLine?.itemName, 'Samsung QA65QN70H');
+        assert.equal(samsungLine?.display_name, expectedSamsung);
+        assert.equal(lgLine?.itemName, 'LG OLED55C4PSA');
+        assert.equal(lgLine?.display_name, expectedLg);
+      }
     }
 
     console.warn('All GET /api/v1/rate/combo-cart tests passed');
