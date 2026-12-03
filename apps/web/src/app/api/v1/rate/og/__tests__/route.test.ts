@@ -13,9 +13,12 @@ import {
   renderOgTruthCardPng,
   resolveOgEntityType,
   resolveOgOrganizationCategoryLabel,
+  type ComboTruthCardData,
   type ProductTruthCardData,
   type VersusTruthCardData,
 } from '@/lib/og-truth-card';
+import { formatProductDisplayTitle } from '@/lib/product-display-title';
+import { BoundedSlidingWindowRateLimiter } from '@/server/rate/api-handler';
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
 process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
@@ -26,6 +29,9 @@ const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 let stubMasters: StubRow[] = [];
 let stubCategories: Array<{ id: string; slug: string }> = [];
+let stubTrustOffers: Array<Record<string, unknown>> = [];
+let stubProducts: Array<Record<string, unknown>> = [];
+let stubMerchants: Array<Record<string, unknown>> = [];
 const unexpectedExternalUrls: string[] = [];
 let merchantOffersFetches = 0;
 
@@ -78,11 +84,71 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (parsed.pathname === '/rest/v1/categories') {
     return jsonRes(stubCategories);
   }
-  if (
-    parsed.pathname === '/rest/v1/v_products_with_merchant_trust' ||
-    parsed.pathname === '/rest/v1/products'
-  ) {
+  if (parsed.pathname === '/rest/v1/v_products_with_merchant_trust') {
     merchantOffersFetches += 1;
+    const offset = Number(parsed.searchParams.get('offset') ?? 0);
+    if (offset > 0) return jsonRes([]);
+    const wantedClusters = parseSlugFilter(
+      parsed.searchParams.get('cluster_id')
+    );
+    const wantedMerchants = parseSlugFilter(
+      parsed.searchParams.get('merchant_id')
+    );
+    return jsonRes(
+      stubTrustOffers.filter((row) => {
+        if (
+          wantedClusters &&
+          !wantedClusters.includes(String(row.cluster_id ?? ''))
+        ) {
+          return false;
+        }
+        if (
+          wantedMerchants &&
+          !wantedMerchants.includes(String(row.merchant_id ?? ''))
+        ) {
+          return false;
+        }
+        return true;
+      })
+    );
+  }
+  if (parsed.pathname === '/rest/v1/products') {
+    merchantOffersFetches += 1;
+    const offset = Number(parsed.searchParams.get('offset') ?? 0);
+    if (offset > 0) return jsonRes([]);
+    const wantedClusters = parseSlugFilter(
+      parsed.searchParams.get('cluster_id')
+    );
+    const wantedMerchants = parseSlugFilter(
+      parsed.searchParams.get('merchant_id')
+    );
+    return jsonRes(
+      stubProducts.filter((row) => {
+        if (
+          wantedClusters &&
+          !wantedClusters.includes(String(row.cluster_id ?? ''))
+        ) {
+          return false;
+        }
+        if (
+          wantedMerchants &&
+          !wantedMerchants.includes(String(row.merchant_id ?? ''))
+        ) {
+          return false;
+        }
+        return true;
+      })
+    );
+  }
+  if (parsed.pathname === '/rest/v1/merchants') {
+    const wantedIds = parseSlugFilter(parsed.searchParams.get('id'));
+    return jsonRes(
+      wantedIds
+        ? stubMerchants.filter((row) =>
+            wantedIds.includes(String(row.id ?? ''))
+          )
+        : stubMerchants
+    );
   }
   return jsonRes([]);
 }) as typeof fetch;
@@ -156,7 +222,7 @@ const FORBIDDEN_ORG_RETAIL_TOKENS = [
 ];
 
 async function assertPngRendersCleanly(
-  card: ProductTruthCardData | VersusTruthCardData,
+  card: ProductTruthCardData | VersusTruthCardData | ComboTruthCardData,
   label: string
 ) {
   for (const locale of ['vi', 'en', 'cs'] as const) {
@@ -184,8 +250,13 @@ async function assertPngRendersCleanly(
 async function main() {
   console.warn('🧪 OG truth cards v7/v8 criteria & entity types suite');
 
-  const { GET, defaultResolveProductTruthCard, defaultResolveVersusTruthCard } =
-    await import('../route');
+  const {
+    GET,
+    defaultResolveComboTruthCard,
+    defaultResolveProductTruthCard,
+    defaultResolveVersusTruthCard,
+    handleOgTruthCardRequest,
+  } = await import('../route');
 
   // 1. resolveOgEntityType classifies explicit entityType & category fallback.
   assert.equal(
@@ -908,6 +979,278 @@ async function main() {
   const monMeta = await sharp(monBytes).metadata();
   assert.equal(monMeta.width, OG_TRUTH_CARD_WIDTH);
   assert.equal(monMeta.height, OG_TRUTH_CARD_HEIGHT);
+
+  // Combo OG truth cards localize item display_name across vi, en, cs, and omitted locale (#2466).
+  const comboMerchantA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+  const comboMerchantB = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2';
+  stubTrustOffers = [
+    {
+      id: 'combo-offer-1',
+      cluster_id: tvA.id,
+      merchant_id: comboMerchantA,
+      platform: 'cellphones',
+      platform_item_id: 'cp-tv-1',
+      title: 'CellphoneS LG OLED C4 55 inch',
+      price_current: 28_990_000,
+      price_original: 32_990_000,
+      stock: 5,
+      historical_sold: 40,
+      rating_star: 4.9,
+      rating_count: 80,
+      url: 'https://cellphones.com.vn/lg-oled-c4',
+      merchant_name: 'CellphoneS',
+      merchant_is_official: true,
+      merchant_location: 'TP.HCM',
+      threat_risk_score: 5,
+      threat_source: 'dosafe',
+      dosafe_risk_score: 5,
+      review_risk_score: 5,
+      review_risk_breakdown: { total_reviews: 25 },
+      availability: 'in_stock',
+    },
+    {
+      id: 'combo-offer-2',
+      cluster_id: acA.id,
+      merchant_id: comboMerchantA,
+      platform: 'cellphones',
+      platform_item_id: 'cp-ac-1',
+      title: 'CellphoneS Daikin Inverter FTKZ25',
+      price_current: 13_490_000,
+      price_original: 15_490_000,
+      stock: 5,
+      historical_sold: 30,
+      rating_star: 4.8,
+      rating_count: 60,
+      url: 'https://cellphones.com.vn/daikin-ftkz25',
+      merchant_name: 'CellphoneS',
+      merchant_is_official: true,
+      merchant_location: 'TP.HCM',
+      threat_risk_score: 5,
+      threat_source: 'dosafe',
+      dosafe_risk_score: 5,
+      review_risk_score: 5,
+      review_risk_breakdown: { total_reviews: 25 },
+      availability: 'in_stock',
+    },
+    {
+      id: 'combo-offer-3',
+      cluster_id: tvA.id,
+      merchant_id: comboMerchantB,
+      platform: 'tiki',
+      platform_item_id: 'tk-tv-1',
+      title: 'Tiki Trading LG OLED C4 55 inch',
+      price_current: 26_990_000,
+      price_original: 32_990_000,
+      stock: 5,
+      historical_sold: 50,
+      rating_star: 4.9,
+      rating_count: 100,
+      url: 'https://tiki.vn/lg-oled-c4',
+      merchant_name: 'Tiki Trading',
+      merchant_is_official: true,
+      merchant_location: 'TP.HCM',
+      threat_risk_score: 5,
+      threat_source: 'dosafe',
+      dosafe_risk_score: 5,
+      review_risk_score: 5,
+      review_risk_breakdown: { total_reviews: 30 },
+      availability: 'in_stock',
+    },
+  ];
+  stubProducts = stubTrustOffers.map((row) => ({
+    id: row.id,
+    cluster_id: row.cluster_id,
+    merchant_id: row.merchant_id,
+    platform: row.platform,
+    platform_item_id: row.platform_item_id,
+    title: row.title,
+    price_current: row.price_current,
+    price_original: row.price_original,
+    stock: row.stock,
+    historical_sold: row.historical_sold,
+    rating_star: row.rating_star,
+    rating_count: row.rating_count,
+    url: row.url,
+    availability: row.availability,
+  }));
+  stubMerchants = [
+    {
+      id: comboMerchantA,
+      platform: 'cellphones',
+      platform_shop_id: 'shop-cp',
+      name: 'CellphoneS',
+      slug: null,
+      url: 'https://cellphones.com.vn',
+      is_official: true,
+      rating_star: 4.9,
+      follower_count: 100_000,
+      location: 'TP.HCM',
+      risk_score: 5,
+      review_risk_score: 5,
+      review_risk_breakdown: { total_reviews: 25 },
+      metadata: { dosafe_risk_score: 5 },
+      metadata_dosafe_risk_score: 5,
+    },
+    {
+      id: comboMerchantB,
+      platform: 'tiki',
+      platform_shop_id: 'shop-tk',
+      name: 'Tiki Trading',
+      slug: null,
+      url: 'https://tiki.vn',
+      is_official: true,
+      rating_star: 4.9,
+      follower_count: 100_000,
+      location: 'TP.HCM',
+      risk_score: 5,
+      review_risk_score: 5,
+      review_risk_breakdown: { total_reviews: 30 },
+      metadata: { dosafe_risk_score: 5 },
+      metadata_dosafe_risk_score: 5,
+    },
+  ];
+
+  const expectedTvTitles = {
+    vi: formatProductDisplayTitle(tvA, 'vi', { categorySlug: 'tvs' }),
+    en: formatProductDisplayTitle(tvA, 'en', { categorySlug: 'tvs' }),
+    cs: formatProductDisplayTitle(tvA, 'cs', { categorySlug: 'tvs' }),
+  };
+  const expectedAcTitles = {
+    vi: formatProductDisplayTitle(acA, 'vi', {
+      categorySlug: 'air-conditioners',
+    }),
+    en: formatProductDisplayTitle(acA, 'en', {
+      categorySlug: 'air-conditioners',
+    }),
+    cs: formatProductDisplayTitle(acA, 'cs', {
+      categorySlug: 'air-conditioners',
+    }),
+  };
+
+  // Sanity check: test items have distinct localized titles that differ from raw master names.
+  assert.notEqual(expectedTvTitles.vi, String(tvA.name));
+  assert.notEqual(expectedTvTitles.en, String(tvA.name));
+  assert.notEqual(expectedTvTitles.cs, String(tvA.name));
+  assert.notEqual(expectedTvTitles.vi, expectedTvTitles.en);
+  assert.notEqual(expectedTvTitles.en, expectedTvTitles.cs);
+  assert.notEqual(expectedAcTitles.vi, String(acA.name));
+  assert.notEqual(expectedAcTitles.en, String(acA.name));
+  assert.notEqual(expectedAcTitles.cs, String(acA.name));
+  assert.notEqual(expectedAcTitles.vi, expectedAcTitles.en);
+  assert.notEqual(expectedAcTitles.en, expectedAcTitles.cs);
+
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const comboCard = await defaultResolveComboTruthCard({
+      type: 'combo',
+      items: ['lg-c4-oled', 'daikin-ftkz25'],
+      officialOnly: false,
+      minTrust: 0,
+      maxStores: 3,
+      shippingVnd: 30_000,
+      locale,
+      format: 'og',
+      download: false,
+    });
+    assert.ok(comboCard, `comboCard(${locale}) must resolve`);
+    assert.equal(comboCard.type, 'combo');
+    assert.deepEqual(
+      comboCard.items.map((item) => item.name),
+      [expectedTvTitles[locale], expectedAcTitles[locale]],
+      `defaultResolveComboTruthCard(${locale}) must resolve canonical localized display_name`
+    );
+    assert.ok(comboCard.singleStoreBest);
+    assert.ok(comboCard.multiStoreOptimal);
+    assert.ok(comboCard.savingsVsSingleStoreVnd > 0);
+
+    const comboHtml = renderToStaticMarkup(
+      buildOgTruthCardElement(comboCard, 'og', locale)
+    );
+    const expectedItemsLine = `${expectedTvTitles[locale]} + ${expectedAcTitles[locale]}`;
+    const rawItemsLine = `${String(tvA.name)} + ${String(acA.name)}`;
+    assert.ok(
+      comboHtml.includes(expectedItemsLine.replaceAll('"', '&quot;')),
+      `comboCard(${locale}) rendered SVG/HTML must contain localized items line "${expectedItemsLine}"`
+    );
+    assert.equal(
+      comboHtml.includes(rawItemsLine),
+      false,
+      `comboCard(${locale}) rendered SVG/HTML must not fall back to raw items line "${rawItemsLine}"`
+    );
+
+    await assertPngRendersCleanly(comboCard, `combo-${locale}`);
+  }
+
+  const comboLimiter = new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 60,
+    maxBuckets: 100,
+  });
+
+  for (const [queryLocale, expectedLocale] of [
+    ['vi', 'vi'],
+    ['en', 'en'],
+    ['cs', 'cs'],
+    [null, 'vi'],
+  ] as const) {
+    let capturedComboCard: ComboTruthCardData | null = null;
+    const url = new URL('https://rate.vn/api/v1/rate/og');
+    url.searchParams.set('type', 'combo');
+    url.searchParams.set('items', 'lg-c4-oled,daikin-ftkz25');
+    url.searchParams.set('shippingVnd', '30000');
+    if (queryLocale !== null) {
+      url.searchParams.set('locale', queryLocale);
+    }
+
+    const res = await handleOgTruthCardRequest(
+      new NextRequest(url.toString(), {
+        headers: { 'x-forwarded-for': '203.0.113.220' },
+      }),
+      {
+        resolveProduct: defaultResolveProductTruthCard,
+        resolveVersus: defaultResolveVersusTruthCard,
+        resolveDeals: async () => {
+          throw new Error('Unexpected resolveDeals call in combo test');
+        },
+        resolveCombo: async (q) => {
+          assert.equal(q.locale, expectedLocale);
+          capturedComboCard = await defaultResolveComboTruthCard(q);
+          return capturedComboCard;
+        },
+        rateLimiter: comboLimiter,
+      }
+    );
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'image/png');
+    assert.ok(capturedComboCard);
+    const resolvedCombo: ComboTruthCardData = capturedComboCard;
+    assert.deepEqual(
+      resolvedCombo.items.map((item) => item.name),
+      [expectedTvTitles[expectedLocale], expectedAcTitles[expectedLocale]],
+      `handleOgTruthCardRequest(locale=${String(queryLocale)}) must resolve ${expectedLocale} localized display_name`
+    );
+    const bytes = Buffer.from(await res.arrayBuffer());
+    assert.ok(bytes.subarray(0, 8).equals(PNG_MAGIC));
+    const meta = await sharp(bytes).metadata();
+    assert.equal(meta.format, 'png');
+    assert.equal(meta.width, OG_TRUTH_CARD_WIDTH);
+    assert.equal(meta.height, OG_TRUTH_CARD_HEIGHT);
+  }
+
+  for (const [idx, suffix] of ['&locale=en', '&locale=cs', ''].entries()) {
+    const comboGetRes = await GET(
+      new NextRequest(
+        `https://rate.vn/api/v1/rate/og?type=combo&items=lg-c4-oled,daikin-ftkz25${suffix}`,
+        { headers: { 'x-forwarded-for': `203.0.113.${230 + idx}` } }
+      )
+    );
+    assert.equal(comboGetRes.status, 200);
+    assert.equal(comboGetRes.headers.get('content-type'), 'image/png');
+    const comboGetBytes = Buffer.from(await comboGetRes.arrayBuffer());
+    assert.ok(comboGetBytes.subarray(0, 8).equals(PNG_MAGIC));
+    const comboGetMeta = await sharp(comboGetBytes).metadata();
+    assert.equal(comboGetMeta.width, OG_TRUTH_CARD_WIDTH);
+    assert.equal(comboGetMeta.height, OG_TRUTH_CARD_HEIGHT);
+  }
 
   assert.deepEqual(
     unexpectedExternalUrls,
