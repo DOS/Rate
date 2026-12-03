@@ -2617,6 +2617,375 @@ function runTests() {
     }
   }
 
+  // 17. Mother & Baby formula display title cleanup (#2522)
+  const motherBaby2522Fixtures = [
+    {
+      product: {
+        name: 'Nestlé NAN Sữa bột OPTIPRO PLUS 1 800g/lon với 5HMO Sản Xuất',
+        brand: 'Nestlé NAN',
+        category_slug: 'mother-baby',
+        specifications: {
+          category_slug: 'mother-baby',
+          custom_fields: {
+            product_type: 'formula_milk',
+            formula_stage: '1',
+            weight_or_size: '800g',
+          },
+        },
+      },
+      expected: {
+        vi: 'Sữa bột Nestlé NAN OPTIPRO PLUS 1 với 5HMO Sản Xuất 800g',
+        en: 'Nestlé NAN OPTIPRO PLUS 1 với 5HMO Sản Xuất Infant Formula 800g',
+        cs: 'Kojenecké mléko Nestlé NAN OPTIPRO PLUS 1 với 5HMO Sản Xuất 800g',
+      },
+    },
+    {
+      product: {
+        name: 'Friso Sữa Bột Frisolac Gold 3 800g',
+        brand: 'Friso',
+        category_slug: 'mother-baby',
+        specifications: {
+          category_slug: 'mother-baby',
+          custom_fields: {
+            product_type: 'formula_milk',
+            formula_stage: '3',
+            weight_or_size: '800g',
+          },
+        },
+      },
+      expected: {
+        vi: 'Sữa bột Friso Frisolac Gold 3 800g',
+        en: 'Friso Frisolac Gold 3 Infant Formula 800g',
+        cs: 'Kojenecké mléko Friso Frisolac Gold 3 800g',
+      },
+    },
+    {
+      product: {
+        name: 'Nestlé NAN Sữa Optipro Plus số 3 6HMO 1.5kg',
+        brand: 'Nestlé NAN',
+        category_slug: 'mother-baby',
+        specifications: {
+          category_slug: 'mother-baby',
+          custom_fields: {
+            product_type: 'formula_milk',
+            formula_stage: '3',
+            weight_or_size: '1500g',
+          },
+        },
+      },
+      expected: {
+        vi: 'Sữa bột Nestlé NAN Optipro Plus 6HMO Số 3 1500g',
+        en: 'Nestlé NAN Optipro Plus 6HMO Infant Formula Stage 3 1500g',
+        cs: 'Kojenecké mléko Nestlé NAN Optipro Plus 6HMO Stupeň 3 1500g',
+      },
+    },
+    {
+      product: {
+        name: 'Nestlé NAN Sữa Optipro Plus số 3 6HMO 1.5kg',
+        brand: 'Nestlé NAN',
+        category_slug: 'mother-baby',
+        specifications: {
+          category_slug: 'mother-baby',
+          custom_fields: {
+            product_type: 'formula_milk',
+            formula_stage: '3',
+            weight_or_size: '1.5kg',
+          },
+        },
+      },
+      expected: {
+        vi: 'Sữa bột Nestlé NAN Optipro Plus 6HMO Số 3 1.5kg',
+        en: 'Nestlé NAN Optipro Plus 6HMO Infant Formula Stage 3 1.5kg',
+        cs: 'Kojenecké mléko Nestlé NAN Optipro Plus 6HMO Stupeň 3 1,5kg',
+      },
+    },
+    {
+      product: {
+        name: 'Nestlé NAN Sữa Optipro Plus số 4 6HMO 800g',
+        brand: 'Nestlé NAN',
+        category_slug: 'mother-baby',
+        specifications: {
+          category_slug: 'mother-baby',
+          custom_fields: {
+            product_type: 'formula_milk',
+            formula_stage: '4',
+            weight_or_size: '800g',
+          },
+        },
+      },
+      expected: {
+        vi: 'Sữa bột Nestlé NAN Optipro Plus 6HMO Số 4 800g',
+        en: 'Nestlé NAN Optipro Plus 6HMO Infant Formula Stage 4 800g',
+        cs: 'Kojenecké mléko Nestlé NAN Optipro Plus 6HMO Stupeň 4 800g',
+      },
+    },
+    {
+      product: {
+        name: 'Nestlé NAN Sữa bột SUPREMEPRO 1 800g nhập khẩu Đức với 5HMO',
+        brand: 'Nestlé NAN',
+        category_slug: 'mother-baby',
+        specifications: {
+          category_slug: 'mother-baby',
+          custom_fields: {
+            product_type: 'formula_milk',
+            formula_stage: '1',
+            weight_or_size: '800g',
+          },
+        },
+      },
+      expected: {
+        vi: 'Sữa bột Nestlé NAN SUPREMEPRO 1 nhập khẩu Đức với 5HMO 800g',
+        en: 'Nestlé NAN SUPREMEPRO 1 nhập khẩu Đức với 5HMO Infant Formula 800g',
+        cs: 'Kojenecké mléko Nestlé NAN SUPREMEPRO 1 nhập khẩu Đức với 5HMO 800g',
+      },
+    },
+  ] as const;
+
+  for (const { product, expected } of motherBaby2522Fixtures) {
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const formatted = formatProductDisplayTitle(product, locale);
+      assert.equal(
+        formatted,
+        expected[locale],
+        `mother-baby #2522 (${locale}): ${product.name}`
+      );
+      assert.equal(
+        formatProductDisplayTitle({ ...product, name: formatted }, locale),
+        formatted,
+        `mother-baby #2522 idempotent (${locale}): ${formatted}`
+      );
+    }
+  }
+
+  // Container suffix stripping across packaging units while preserving unrelated internal slashes
+  for (const unit of [
+    'lon',
+    'hộp',
+    'gói',
+    'túi',
+    'bịch',
+    'chai',
+    'hũ',
+    'tuýp',
+    'can',
+    'box',
+    'pack',
+  ]) {
+    assert.equal(
+      formatProductDisplayTitle(
+        {
+          name: `Sữa bột Abbott Ensure Gold 850g/${unit} hương vani`,
+          brand: 'Abbott',
+          category_slug: 'mother-baby',
+          specifications: {
+            category_slug: 'mother-baby',
+            custom_fields: {
+              product_type: 'formula_milk',
+              weight_or_size: '850g',
+            },
+          },
+        },
+        'vi'
+      ),
+      'Sữa bột Abbott Ensure Gold hương vani 850g'
+    );
+  }
+
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Sữa bột Abbott Grow Gold 3+ D3/K2 900g / Vị Vani',
+        brand: 'Abbott',
+        category_slug: 'mother-baby',
+        specifications: {
+          category_slug: 'mother-baby',
+          custom_fields: {
+            product_type: 'formula_milk',
+            weight_or_size: '900g',
+          },
+        },
+      },
+      'vi'
+    ),
+    'Sữa bột Abbott Grow Gold 3+ D3/K2 / Vị Vani 900g'
+  );
+
+  // Equivalent kg <-> g and l <-> ml deduplication (2.5kg <-> 2500g, 1.5L <-> 1500ml)
+  for (const [locale, expectedWeight] of [
+    ['vi', '2.5kg'],
+    ['en', '2.5kg'],
+    ['cs', '2,5kg'],
+  ] as const) {
+    assert.equal(
+      formatProductDisplayTitle(
+        {
+          name: 'Sữa bột Nestlé NAN Optipro Plus 4 2500g',
+          brand: 'Nestlé NAN',
+          category_slug: 'mother-baby',
+          specifications: {
+            category_slug: 'mother-baby',
+            custom_fields: {
+              product_type: 'formula_milk',
+              formula_stage: '4',
+              weight_or_size: '2.5kg',
+            },
+          },
+        },
+        locale
+      ),
+      locale === 'vi'
+        ? `Sữa bột Nestlé NAN Optipro Plus 4 ${expectedWeight}`
+        : locale === 'en'
+          ? `Nestlé NAN Optipro Plus 4 Infant Formula ${expectedWeight}`
+          : `Kojenecké mléko Nestlé NAN Optipro Plus 4 ${expectedWeight}`
+    );
+  }
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Sữa bột Nestlé NAN Optipro Plus 4 2.5kg/túi',
+        brand: 'Nestlé NAN',
+        category_slug: 'mother-baby',
+        specifications: {
+          category_slug: 'mother-baby',
+          custom_fields: {
+            product_type: 'formula_milk',
+            formula_stage: '4',
+            weight_or_size: '2500g',
+          },
+        },
+      },
+      'vi'
+    ),
+    'Sữa bột Nestlé NAN Optipro Plus 4 2500g'
+  );
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Sữa pha sẵn Nestlé NAN 1,5L',
+        brand: 'Nestlé NAN',
+        category_slug: 'mother-baby',
+        specifications: {
+          category_slug: 'mother-baby',
+          custom_fields: {
+            product_type: 'liquid_milk',
+            weight_or_size: '1500ml',
+          },
+        },
+      },
+      'vi'
+    ),
+    'Sữa pha sẵn Nestlé NAN 1500ml'
+  );
+
+  // Stage detection edge cases: Ensure Gold still gets stage 1; 5HMO/6HMO and age/unit numbers do not
+  for (const [locale, expectedTitle] of [
+    ['vi', 'Sữa bột Abbott Ensure Gold Số 1 850g'],
+    ['en', 'Abbott Ensure Gold Infant Formula Stage 1 850g'],
+    ['cs', 'Kojenecké mléko Abbott Ensure Gold Stupeň 1 850g'],
+  ] as const) {
+    assert.equal(
+      formatProductDisplayTitle(
+        {
+          name: 'Sữa bột Abbott Ensure Gold 850g',
+          brand: 'Abbott',
+          model: 'Ensure Gold',
+          category_slug: 'mother-baby',
+          specifications: {
+            category_slug: 'mother-baby',
+            custom_fields: {
+              product_type: 'formula_milk',
+              formula_stage: '1',
+              weight_or_size: '850g',
+            },
+          },
+        },
+        locale
+      ),
+      expectedTitle
+    );
+  }
+
+  // 5HMO / 6HMO must not be inferred as stage 5/6 when formula_stage is unset
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Nestlé NAN Sữa bột Optipro Plus 5HMO 6HMO 800g',
+        brand: 'Nestlé NAN',
+        category_slug: 'mother-baby',
+        specifications: {
+          category_slug: 'mother-baby',
+          custom_fields: {
+            product_type: 'formula_milk',
+            weight_or_size: '800g',
+          },
+        },
+      },
+      'vi'
+    ),
+    'Sữa bột Nestlé NAN Optipro Plus 5HMO 6HMO 800g'
+  );
+
+  // Age/unit/qualifier digits (1 tuổi, 1+, 2 trong 1, 1 hộp) must not suppress formula_stage
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Sữa bột Abbott Grow 1+ (1 - 3 tuổi) 900g',
+        brand: 'Abbott',
+        category_slug: 'mother-baby',
+        specifications: {
+          category_slug: 'mother-baby',
+          custom_fields: {
+            product_type: 'formula_milk',
+            formula_stage: '3',
+            weight_or_size: '900g',
+          },
+        },
+      },
+      'vi'
+    ),
+    'Sữa bột Abbott Grow 1+ (1 - 3 tuổi) Số 3 900g'
+  );
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Sữa bột Nestlé NAN 1 HMO 800g',
+        brand: 'Nestlé NAN',
+        category_slug: 'mother-baby',
+        specifications: {
+          category_slug: 'mother-baby',
+          custom_fields: {
+            product_type: 'formula_milk',
+            formula_stage: '1',
+            weight_or_size: '800g',
+          },
+        },
+      },
+      'vi'
+    ),
+    'Sữa bột Nestlé NAN 1 HMO Số 1 800g'
+  );
+
+  // Preserve legitimate Vietnamese compound milk qualifiers like "Sữa non"
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Sữa non ILDONG 100g',
+        brand: 'ILDONG',
+        category_slug: 'mother-baby',
+        specifications: {
+          category_slug: 'mother-baby',
+          custom_fields: {
+            product_type: 'formula_milk',
+            weight_or_size: '100g',
+          },
+        },
+      },
+      'vi'
+    ),
+    'Sữa bột ILDONG Sữa non 100g'
+  );
+
   console.warn('✅ product-display-title suite passed');
 }
 
