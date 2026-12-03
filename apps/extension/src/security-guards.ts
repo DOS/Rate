@@ -646,6 +646,19 @@ function isCzechExtensionLocale(locale: unknown): boolean {
   return primary === 'cs';
 }
 
+function isVietnameseExtensionLocale(locale: unknown): boolean {
+  if (typeof locale !== 'string') return false;
+  const primary = locale.trim().slice(0, 32).toLowerCase().split(/[-_]/)[0];
+  return primary === 'vi';
+}
+
+/** Vietnamese writes the decimal sign as a comma: `4,8`, `17,6%` (DOS/Rate#2425). */
+function formatVietnameseDecimalString(fixedAscii: string): string {
+  return /^-?\d+\.\d+$/.test(fixedAscii)
+    ? fixedAscii.replace('.', ',')
+    : fixedAscii;
+}
+
 function groupCzechIntegerString(intStr: string): string {
   if (!/^-?\d+$/.test(intStr)) return intStr;
   const negative = intStr.startsWith('-');
@@ -734,6 +747,9 @@ export function formatSafeExtensionPrice(
     if (rounded <= 0) return fallbackText;
     if (isCzechExtensionLocale(options.locale)) {
       return `${formatCzechDecimalString(String(rounded))}${CZECH_NBSP}%`;
+    }
+    if (isVietnameseExtensionLocale(options.locale)) {
+      return `${formatVietnameseDecimalString(String(rounded))}%`;
     }
     return `${rounded}%`;
   }
@@ -857,8 +873,11 @@ export function formatSafeNumber(
   ) {
     const decimals = Math.min(6, Math.floor(safeOpts.decimals));
     const fixed = roundHalfUpDecimal(clamped, decimals).toFixed(decimals);
-    return isCzechExtensionLocale(effectiveLocale)
-      ? formatCzechDecimalString(fixed)
+    if (isCzechExtensionLocale(effectiveLocale)) {
+      return formatCzechDecimalString(fixed);
+    }
+    return isVietnameseExtensionLocale(effectiveLocale)
+      ? formatVietnameseDecimalString(fixed)
       : fixed;
   }
   const roundedInt = String(roundHalfUpDecimal(clamped, 0));
