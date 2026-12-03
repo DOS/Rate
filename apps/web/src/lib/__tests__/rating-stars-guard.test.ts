@@ -353,8 +353,8 @@ assert.equal(
   0
 );
 
-// Text-only ratings and gaps read `★ 4.8` (DOS/Rate#2194).
-assert.equal(formatStarsText(4.8, 'vi'), '★ 4.8');
+// Text-only ratings and gaps read `★ 4.8` (`★ 4,8` on vi and cs) (DOS/Rate#2194, #2413).
+assert.equal(formatStarsText(4.8, 'vi'), '★ 4,8');
 assert.equal(formatStarsText(0.1, 'en'), '★ 0.1');
 assert.equal(formatStarsText(4.35, 'cs', 2), '★ 4,35');
 

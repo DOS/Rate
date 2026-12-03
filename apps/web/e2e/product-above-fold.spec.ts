@@ -29,7 +29,7 @@ for (const viewport of [
         viewport.height
       );
     }
-    await expect(page.getByTestId('pdv-hero-score')).toContainText(/\d\.\d/);
+    await expect(page.getByTestId('pdv-hero-score')).toContainText(/\d[.,]\d/);
   });
 }
 
