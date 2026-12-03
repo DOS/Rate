@@ -963,7 +963,7 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
     const row = await one<(ItemRow | MasterRow) & { updated_at: string | null }>(
       table,
       `${table === 'items' ? ITEM_COLUMNS : MASTER_COLUMNS}, updated_at`,
-      '*',
+      'id',
       id
     );
     if (!row) return 0;

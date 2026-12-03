@@ -40,7 +40,9 @@ function fakeSupabase(rejections: Rejection[]): RateSupabaseClient {
     const check = (names: string[], via: string) => {
       for (const raw of names) {
         const name = raw.trim();
-        if (!name || name === '*') continue;
+        if (!name) continue;
+        // `*` is a select list only: as a filter or order column PostgREST answers 400.
+        if (name === '*' && via === 'select') continue;
         if (!columns || !columns.includes(name)) {
           rejections.push({ table, column: name, via });
           bad ??= name;
@@ -67,7 +69,19 @@ function fakeSupabase(rejections: Rejection[]): RateSupabaseClient {
         .split(',')
         .map(part => part.split('.')[0]!)
     );
-    for (const op of ['range', 'limit', 'update']) builder[op] = () => builder;
+    for (const op of ['range', 'limit']) builder[op] = () => builder;
+    // An update's payload names columns too.
+    builder.update = (payload: Record<string, unknown>) => {
+      check(Object.keys(payload), 'update');
+      return builder;
+    };
+    // A read finds one row (so patchRow goes on to update it); a count has no body.
+    const row = Object.fromEntries(
+      (columns ?? []).map(column => [
+        column,
+        column === 'updated_at' || column === 'metadata' ? null : 'x',
+      ])
+    );
     builder.then = (resolve: (value: unknown) => unknown) =>
       resolve(
         bad
@@ -81,7 +95,7 @@ function fakeSupabase(rejections: Rejection[]): RateSupabaseClient {
               },
               status: 400,
             }
-          : { data: [], count: 0, error: null }
+          : { data: head ? null : [row], count: 0, error: null }
       );
     return builder;
   };
@@ -103,12 +117,39 @@ async function everyRead(store: RekeyStore): Promise<void> {
   await store.countMastersOfItem('i1', 'm1');
   await store.countReferences('m1', 'i1');
   await store.countReferences('m1', null);
+  // patchRow reads the row by id, then updates it guarded by its key and updated_at.
+  assert.equal(
+    await store.updateItem('i1', { slug: 's', metadataMerge: { previous_slugs: ['a'] } }, 'a:b', {
+      previousSlugs: [],
+    }),
+    1
+  );
+  assert.equal(
+    await store.updateMaster(
+      'm1',
+      { status: 'archived', metadataMerge: { rekeyed_into: 'k' } },
+      'a:b:c'
+    ),
+    1
+  );
+  assert.equal(await store.moveListings('m1', 'm2', 'i2'), 1);
+  assert.equal(await store.moveAlerts('m1', 'm2'), 1);
+  await store.refreshStats('m1', 'i1');
 }
 
 test('every read and count of the job selects and filters columns that exist', async () => {
   const rejections: Rejection[] = [];
   await everyRead(createSupabaseRekeyStore(fakeSupabase(rejections)));
   assert.deepEqual(rejections, []);
+});
+
+test('the fake rejects `*` as a filter column but allows it in a select list', async () => {
+  const rejections: Rejection[] = [];
+  const query = fakeSupabase(rejections).from('items') as unknown as {
+    select: (c: string) => { eq: (c: string, v: string) => unknown };
+  };
+  query.select('*').eq('*', 'x');
+  assert.deepEqual(rejections, [{ table: 'items', column: '*', via: 'eq' }]);
 });
 
 test('the fake rejects a column a table lacks (select id on place_details, as before the fix)', async () => {
