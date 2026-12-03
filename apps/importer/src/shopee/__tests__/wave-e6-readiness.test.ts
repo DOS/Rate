@@ -64,11 +64,11 @@ function makeListing(overrides: Partial<ShopeeProduct> & { title: string }): Sho
 
 describe('Wave E6 shared-data, category sets, and AI guard contracts', () => {
   it('registers monitors, cameras, and vps-hosting across canonical categories', () => {
-    assert.equal(CANONICAL_CATEGORY_SLUGS.size, 34);
+    assert.equal(CANONICAL_CATEGORY_SLUGS.size, 36);
     assert.deepEqual([...WAVE_E6_PRODUCT_CATEGORY_SLUGS].sort(), ['cameras', 'monitors']);
     assert.deepEqual([...WAVE_E6_SERVICE_CATEGORY_SLUGS], ['vps-hosting']);
     assert.equal(RATING_CRITERIA_V6_VERSION, 6);
-    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 35);
+    assert.equal(RATING_CRITERIA_ALL_CATEGORIES.length, 37);
     assert.deepEqual([...V6_RATING_CRITERIA_CATEGORIES].sort(), [
       'cameras',
       'monitors',
@@ -91,7 +91,7 @@ describe('Wave E6 shared-data, category sets, and AI guard contracts', () => {
     assert.equal(SERVICE_CATEGORY_SLUGS.has('cameras'), false);
 
     assert.equal(SupportedEcommercePlatformSchema.options.length, 22);
-    for (const host of ['nhanhoa', 'pavietnam', 'hostvn', 'bkns', 'longvan'] as const) {
+    for (const host of ['nhanhoa', 'pavietnam', 'hostvn', 'bkns', 'longvan', 'vinahost'] as const) {
       assert.ok((SUPPORTED_SERVICE_PLATFORMS as readonly string[]).includes(host));
       assert.equal(SupportedServicePlatformSchema.safeParse(host).success, true);
     }
@@ -211,6 +211,7 @@ describe('Wave E6 category detection precision and anti-hijacking guards', () =>
       ['Thuê VPS Việt Nam HOSTVN KVM 4GB', 'vps-hosting'],
       ['Máy chủ ảo Cloud Server BKNS gói Standard', 'vps-hosting'],
       ['WordPress Hosting Long Vân NVMe tốc độ cao', 'vps-hosting'],
+      ['Thuê Cloud VPS VinaHost SSD NVMe 2 vCPU 4GB RAM', 'vps-hosting'],
     ];
     for (const [title, expected] of positiveCases) {
       assert.equal(detectCategorySlug(title), expected, `Expected "${title}" -> ${expected}`);
@@ -453,6 +454,7 @@ describe('Wave E6 normalization, publish gates, and shipping review guards', () 
       ['hostvn', 'HOSTVN'],
       ['bkns', 'BKNS'],
       ['longvan', 'Long Vân'],
+      ['vinahost', 'VinaHost'],
     ];
     for (const [platform, expectedBrand] of hostPairs) {
       const normalized = normalizer.normalize(

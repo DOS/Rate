@@ -104,3 +104,47 @@ SELECT ('27e00000-0000-4000-8000-0000000b' || lpad((g * 10 + l)::text, 4, '0')):
 FROM generate_series(1, 6) AS g, generate_series(1, 6) AS l, generate_series(1, 10) AS d;
 
 SELECT rate.refresh_item_stats(id) FROM rate.items WHERE item_key = 'e2e:item-big';
+
+-- previous_slugs redirects (DOS/Rate#2402). `e2e:item-merge` is the survivor of a merge: it
+-- lists four slugs it answers for after the re-key.
+--   e2e-item-merge-old   a plain rename of its own slug
+--   e2e-item-merge-dup   the slug of `e2e:item-merge-dup`, a duplicate Item archived by the
+--                        merge (its row and its archived variant keep the slug)
+--   e2e-item-phone       the LIVE slug of another Item, and
+--   e2e-item-phone-128gb a LIVE variant slug of that Item: both stay where they are, the
+--                        live slug wins over previous_slugs
+INSERT INTO rate.master_products (id, brand, model, model_key, name, slug, category_id, status,
+                                  storage_gb, min_price, max_price, merchant_count)
+VALUES
+  ('17e00000-0000-4000-8000-0000000e0064', 'E2E', 'Item Merge', 'e2e:item-merge:64gb',
+   'E2E Item Merge 64GB', 'e2e-item-merge-64gb', 'c0000000-0000-4000-8000-000000000001',
+   'published', 64, 5990000, 5990000, 1),
+  ('17e00000-0000-4000-8000-0000000e0128', 'E2E', 'Item Merge', 'e2e:item-merge:128gb',
+   'E2E Item Merge 128GB', 'e2e-item-merge-128gb', 'c0000000-0000-4000-8000-000000000001',
+   'published', 128, 6990000, 6990000, 1),
+  ('17e00000-0000-4000-8000-0000000e0d64', 'E2E', 'Item Merge Dup', 'e2e:item-merge-dup:64gb',
+   'E2E Item Merge Dup 64GB', 'e2e-item-merge-dup-64gb', 'c0000000-0000-4000-8000-000000000001',
+   'published', 64, 5890000, 5890000, 1)
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO rate.products (id, merchant_id, platform, platform_item_id, title, brand,
+                           category_id, price_current, url, cluster_id)
+VALUES
+  ('27e00000-0000-4000-8000-0000000e0064', '11111111-1111-4111-8111-111111111111', 'shopee',
+   'e2e_item_merge_64', 'E2E Item Merge 64GB', 'E2E', 'c0000000-0000-4000-8000-000000000001',
+   5990000, 'https://shopee.vn/e2e-item-merge-64', '17e00000-0000-4000-8000-0000000e0064'),
+  ('27e00000-0000-4000-8000-0000000e0128', '11111111-1111-4111-8111-111111111111', 'shopee',
+   'e2e_item_merge_128', 'E2E Item Merge 128GB', 'E2E', 'c0000000-0000-4000-8000-000000000001',
+   6990000, 'https://shopee.vn/e2e-item-merge-128', '17e00000-0000-4000-8000-0000000e0128')
+ON CONFLICT (id) DO NOTHING;
+
+UPDATE rate.items
+SET metadata = metadata || '{"previous_slugs": ["e2e-item-merge-old", "e2e-item-merge-dup", "e2e-item-phone", "e2e-item-phone-128gb"]}'::jsonb
+WHERE item_key = 'e2e:item-merge';
+SELECT rate.refresh_item_stats(id) FROM rate.items WHERE item_key = 'e2e:item-merge';
+
+-- The merge archived the duplicate: its variant, then the Item. Nothing refreshes it
+-- afterwards, so it stays archived with its slug on the row.
+UPDATE rate.master_products SET status = 'archived'
+WHERE id = '17e00000-0000-4000-8000-0000000e0d64';
+UPDATE rate.items SET status = 'archived' WHERE item_key = 'e2e:item-merge-dup';

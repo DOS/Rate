@@ -149,9 +149,7 @@ export default function CompareQuickToggle({
       itemName: item?.name,
     });
     return (
-      <div
-        className={`d-inline-flex align-items-center gap-1 ${className}`.trim()}
-      >
+      <div className={cn('inline-flex items-center gap-[4px]', className)}>
         {includeWatchlist && (
           <WatchlistQuickToggle
             compact
@@ -204,7 +202,7 @@ export default function CompareQuickToggle({
   });
 
   return (
-    <div className="d-inline-flex align-items-center flex-wrap gap-1">
+    <div className="inline-flex flex-wrap items-center gap-[4px]">
       {includeWatchlist && (
         <WatchlistQuickToggle
           item={{

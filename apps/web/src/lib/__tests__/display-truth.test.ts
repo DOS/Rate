@@ -454,7 +454,7 @@ for (const score of [0, 4, 11, 14, 19]) {
     {
       score,
       tone: 'good',
-      badgeClass: 'bg-success-subtle text-success',
+      badgeClass: 'bg-status-good-bg text-status-good-fg',
       statusKey: 'scamStatusClean',
     },
     `/merchants DOSafe ${score} must render clean`
@@ -469,7 +469,7 @@ for (const score of [20, 35, 49]) {
     {
       score,
       tone: 'warn',
-      badgeClass: 'bg-warning-subtle text-warning-emphasis',
+      badgeClass: 'bg-status-warn-bg text-status-warn-fg',
       statusKey: 'scamStatusCaution',
     },
     `/merchants DOSafe ${score} must render caution`
@@ -484,7 +484,7 @@ for (const score of [50, 60, 100]) {
     {
       score,
       tone: 'bad',
-      badgeClass: 'bg-danger-subtle text-danger',
+      badgeClass: 'bg-status-bad-bg text-status-bad-fg',
       statusKey: 'scamStatusAlert',
     },
     `/merchants DOSafe ${score} must render alert`
@@ -1784,9 +1784,12 @@ for (const locale of LOCALES) {
     assert.ok(inspectMd.includes('25.000.000 ₫'));
     assert.ok(inspectMd.includes('29.990.000 ₫'));
     assert.ok(inspectMd.includes('4.562.500 ₫'));
-    assert.ok(inspectMd.includes('-13.1%'));
-    assert.ok(inspectMd.includes('+24.5%'));
-    assert.ok(inspectMd.includes('+18.25%'));
+    // vi writes the percent value with a decimal comma (DOS/Rate#2376), en keeps the dot.
+    const pct = (value: string) =>
+      locale === 'vi' ? value.replace('.', ',') : value;
+    assert.ok(inspectMd.includes(`${pct('-13.1')}%`));
+    assert.ok(inspectMd.includes(`${pct('+24.5')}%`));
+    assert.ok(inspectMd.includes(`${pct('+18.25')}%`));
   }
 
   // 2. PriceHistorySection Copy Markdown across vi, en, cs

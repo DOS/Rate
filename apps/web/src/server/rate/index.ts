@@ -5,8 +5,11 @@ import { sitemapRowsByItem } from '@/lib/item-directory';
 import {
   getItemBrandFacets,
   getItemCount,
+  getCachedItemLinksForMasters,
   getItemSlugByVariantSlug,
 } from './item-directory';
+import { buildCanonicalMasterHrefs } from '../../lib/item-page';
+import { canonicalizeBranchSiblingHrefs } from '../../lib/place-details';
 import { getCachedItemBySlug } from './item-route';
 import {
   getCachedItemRelations,
@@ -32,6 +35,16 @@ import {
   getCachedBankProductCountsBatch,
   getCachedBankTypeFacets,
 } from '../../lib/bank-directory';
+import {
+  getCachedHostingProviderTypeFacets,
+  getCachedProviderServiceCountsBatch,
+  getCachedTelecomProviderTypeFacets,
+  getHostingProviderItemIdsByType,
+  getHostingProviderTypeFacets,
+  getProviderServiceCountsBatch,
+  getTelecomProviderItemIdsByType,
+  getTelecomProviderTypeFacets,
+} from '../../lib/service-provider-directory';
 import {
   compareMasterProducts as _compareMasterProducts,
   getCategoryDirectoryFacets as _getCategoryDirectoryFacets,
@@ -147,6 +160,14 @@ export {
   getBankTypeFacets,
   getCachedBankProductCountsBatch,
   getCachedBankTypeFacets,
+  getCachedHostingProviderTypeFacets,
+  getCachedProviderServiceCountsBatch,
+  getCachedTelecomProviderTypeFacets,
+  getHostingProviderItemIdsByType,
+  getHostingProviderTypeFacets,
+  getProviderServiceCountsBatch,
+  getTelecomProviderItemIdsByType,
+  getTelecomProviderTypeFacets,
 };
 
 import {
@@ -413,11 +434,36 @@ export function getCachedMasterPlaceDetail(masterId: string) {
   return _getCachedMasterPlaceDetailById(cleanId);
 }
 
+// Branch links go to each branch's Item page; a master slug would only be
+// redirected there (DOS/Rate#2380). A failed Item read keeps the master links.
+async function _getPlaceBranchSiblingsWithItemHrefs(
+  branchGroupKey: string,
+  excludeMasterId: string
+) {
+  const siblings = await _getPlaceBranchSiblings(
+    branchGroupKey,
+    excludeMasterId
+  );
+  if (siblings.length === 0) return siblings;
+  try {
+    const links = await getCachedItemLinksForMasters(
+      siblings.map((b) => b.master_id)
+    );
+    return canonicalizeBranchSiblingHrefs(siblings, links);
+  } catch (error) {
+    log.warn('branch item link lookup failed, keeping master hrefs', {
+      branchGroupKey,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return siblings;
+  }
+}
+
 const _getCachedPlaceBranchSiblingsByKey = cache(
   (branchGroupKey: string, excludeMasterId: string) =>
     withRateDataCache(
-      _getPlaceBranchSiblings,
-      ['rate-place-branch-siblings', branchGroupKey, excludeMasterId],
+      _getPlaceBranchSiblingsWithItemHrefs,
+      ['rate-place-branch-siblings-v2', branchGroupKey, excludeMasterId],
       { revalidate: 300, tags: [RATE_CACHE_TAGS.PRODUCTS] }
     )(branchGroupKey, excludeMasterId)
 );
@@ -1012,8 +1058,35 @@ const _getCachedInspectionByKey = cache(async (query: string) => {
     : scopeInspectionProducts(cached);
 });
 
-export function getCachedInspectProductOrShopUrl(rawQuery: string) {
-  return _getCachedInspectionByKey(sanitizeCachedInspectQuery(rawQuery));
+export async function getCachedInspectProductOrShopUrl(rawQuery: string) {
+  const inspection = await _getCachedInspectionByKey(
+    sanitizeCachedInspectQuery(rawQuery)
+  );
+  // The "view specs" button and the suggestion buttons link the Item page
+  // directly, not a master slug that redirects to it (DOS/Rate#2384). Read
+  // outside the 2 minute inspection entry so it does not change its key; a
+  // failed Item read keeps the master links.
+  const masters = [
+    ...(inspection.masterProduct ? [inspection.masterProduct] : []),
+    ...inspection.suggestions,
+  ];
+  if (masters.length === 0) return inspection;
+  try {
+    const links = await getCachedItemLinksForMasters(masters.map((m) => m.id));
+    const canonicalHrefs = buildCanonicalMasterHrefs(
+      masters.map((m) => ({
+        id: m.id,
+        slug: m.slug,
+        categorySlug: getMasterProductCategorySlug(m),
+      })),
+      links
+    );
+    return Object.keys(canonicalHrefs).length > 0
+      ? { ...inspection, canonicalHrefs }
+      : inspection;
+  } catch {
+    return inspection;
+  }
 }
 
 // A product URL only needs its category, so only category_slug is kept from

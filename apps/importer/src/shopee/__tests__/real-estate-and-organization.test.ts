@@ -13,12 +13,14 @@ import {
   BANK_BRANCH_PLACE_CATEGORY_SLUGS,
   CANONICAL_CATEGORY_SLUGS,
   EXPLICIT_KEY_CATEGORY_SLUGS,
+  HOSTING_PROVIDER_ORGANIZATION_CATEGORY_SLUGS,
   ORGANIZATION_CATEGORY_SLUGS,
   PLACE_CATEGORY_SLUGS,
   ProductNormalizer,
   REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS,
   REAL_ESTATE_PLACE_CATEGORY_SLUGS,
   SIZELESS_CATEGORY_SLUGS,
+  TELECOM_PROVIDER_ORGANIZATION_CATEGORY_SLUGS,
   detectCategorySlug,
   isAccessoryTitle,
 } from '../product-normalizer.js';
@@ -104,10 +106,12 @@ function createMockDb(handler: (call: DbCall) => Result | undefined) {
 }
 
 describe('Real Estate categories & organization entity_type (DOS/Rate#2082)', () => {
-  it('registers all 4 Real Estate slugs, chains, banks, and bank-branches in canonical, place, organization, and sizeless sets', () => {
-    assert.equal(CANONICAL_CATEGORY_SLUGS.size, 34);
+  it('registers all 4 Real Estate slugs, chains, banks, bank-branches, hosting-providers, and telecom-providers in canonical, place, organization, and sizeless sets', () => {
+    assert.equal(CANONICAL_CATEGORY_SLUGS.size, 36);
     assert.deepEqual([...REAL_ESTATE_PLACE_CATEGORY_SLUGS], ['real-estate-projects']);
     assert.deepEqual([...BANK_BRANCH_PLACE_CATEGORY_SLUGS], ['bank-branches']);
+    assert.deepEqual([...HOSTING_PROVIDER_ORGANIZATION_CATEGORY_SLUGS], ['hosting-providers']);
+    assert.deepEqual([...TELECOM_PROVIDER_ORGANIZATION_CATEGORY_SLUGS], ['telecom-providers']);
     assert.deepEqual([...REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS].sort(), [
       'property-management',
       'real-estate-contractors',
@@ -420,5 +424,85 @@ describe('Real Estate categories & organization entity_type (DOS/Rate#2082)', ()
       },
     });
     assert.deepEqual(validPlaceBlockers, []);
+  });
+
+  it('normalizes hosting-providers and telecom-providers as organization with explicitModelKey and publish readiness', () => {
+    for (const slug of ['hosting-providers', 'telecom-providers'] as const) {
+      assert.equal(ORGANIZATION_CATEGORY_SLUGS.has(slug), true, slug);
+      assert.equal(CANONICAL_CATEGORY_SLUGS.has(slug), true, slug);
+      assert.equal(SIZELESS_CATEGORY_SLUGS.has(slug), true, slug);
+      assert.equal(EXPLICIT_KEY_CATEGORY_SLUGS.has(slug), true, slug);
+      assert.equal(WAVE_E_CATEGORY_SLUGS.has(slug), true, slug);
+      assert.equal(detectCategorySlug('Provider', slug), slug);
+      assert.equal(isAccessoryTitle('Ốp lưng nhà cung cấp', slug), false);
+    }
+
+    const hostingOrg = normalizer.normalize(
+      makeRealEstateInput({
+        categorySlug: 'hosting-providers',
+        title: 'VinaHost vn_hosting_vps Thành lập 2008 Trụ sở TP.HCM SLA 99.9% Tier-3 IPv6 24/7',
+        brand: 'VinaHost',
+        explicitModelKey: 'provider:vinahost:hosting',
+        explicitItemName: 'VinaHost',
+        explicitVariantName: 'Nhà cung cấp',
+      })
+    );
+    assert.equal(hostingOrg.category_slug, 'hosting-providers');
+    assert.equal(hostingOrg.entity_type, 'organization');
+    assert.equal(hostingOrg.model_key, 'provider:vinahost:hosting');
+    assert.equal(hostingOrg.specifications.custom_fields?.hosting_provider_type, 'vn_hosting_vps');
+    assert.equal(hostingOrg.specifications.custom_fields?.founded_year, 2008);
+    assert.equal(hostingOrg.specifications.custom_fields?.sla_uptime_pct, 99.9);
+    assert.equal(hostingOrg.specifications.custom_fields?.tier3_datacenter, true);
+    assert.equal(hostingOrg.specifications.custom_fields?.ipv6_support, true);
+    assert.equal(hostingOrg.specifications.custom_fields?.support_24_7, true);
+
+    const telecomOrg = normalizer.normalize(
+      makeRealEstateInput({
+        categorySlug: 'telecom-providers',
+        title:
+          'Viettel Telecom full_service_carrier Thành lập 1989 Trụ sở Hà Nội Hotline 18008168 AS7552',
+        brand: 'Viettel Telecom',
+        explicitModelKey: 'provider:viettel-telecom:telecom',
+        explicitItemName: 'Viettel Telecom',
+        explicitVariantName: 'Nhà mạng',
+      })
+    );
+    assert.equal(telecomOrg.category_slug, 'telecom-providers');
+    assert.equal(telecomOrg.entity_type, 'organization');
+    assert.equal(telecomOrg.model_key, 'provider:viettel-telecom:telecom');
+    assert.equal(
+      telecomOrg.specifications.custom_fields?.telecom_provider_type,
+      'full_service_carrier'
+    );
+    assert.equal(telecomOrg.specifications.custom_fields?.founded_year, 1989);
+    assert.equal(telecomOrg.specifications.custom_fields?.hotline, '18008168');
+    assert.equal(telecomOrg.specifications.custom_fields?.asn_number, 'AS7552');
+
+    const orgDraft = {
+      id: '33333333-3333-4333-8333-333333333339',
+      model_key: 'provider:vinahost:hosting',
+      slug: 'vinahost',
+      name: 'VinaHost',
+      brand: 'VinaHost',
+      status: 'draft',
+      category_id: '44444444-4444-4444-8444-444444444449',
+      entity_type: 'organization',
+      images: [],
+      thumbnail: null,
+      specifications: {
+        category_slug: 'hosting-providers',
+        availability: { status: 'Available' },
+      },
+    };
+    assert.deepEqual(
+      crawledPublishBlockers(orgDraft, {
+        categorySlug: 'hosting-providers',
+        activeListingCount: 0,
+        listings: [],
+        placeDetail: null,
+      }),
+      []
+    );
   });
 });

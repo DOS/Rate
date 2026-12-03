@@ -1134,6 +1134,42 @@ const BANK_TYPE_ENUM: Readonly<Record<string, LocalizedText>> = {
   },
 };
 
+const HOSTING_PROVIDER_TYPE_ENUM: Readonly<Record<string, LocalizedText>> = {
+  vn_hosting_vps: {
+    vi: 'Hosting & VPS nội địa',
+    en: 'Vietnam Hosting & VPS',
+    cs: 'Vietnamský hosting a VPS',
+  },
+  vn_enterprise_cloud: {
+    vi: 'Cloud doanh nghiệp & IDC VN',
+    en: 'Vietnam Enterprise Cloud & IDC',
+    cs: 'Vietnamský firemní cloud a IDC',
+  },
+  global_cloud: {
+    vi: 'Cloud quốc tế (Hyperscaler)',
+    en: 'Global Cloud (Hyperscaler)',
+    cs: 'Globální cloud (Hyperscaler)',
+  },
+};
+
+const TELECOM_PROVIDER_TYPE_ENUM: Readonly<Record<string, LocalizedText>> = {
+  full_service_carrier: {
+    vi: 'Nhà mạng tích hợp (Cáp quang + Di động)',
+    en: 'Full-service Carrier (Fiber + Mobile)',
+    cs: 'Plnohodnotný operátor (Optika + Mobil)',
+  },
+  fixed_isp: {
+    vi: 'ISP Internet cố định',
+    en: 'Fixed Internet ISP',
+    cs: 'Poskytovatel pevného internetu',
+  },
+  mobile_mvno: {
+    vi: 'Mạng di động ảo (MVNO)',
+    en: 'Mobile MVNO',
+    cs: 'Virtuální mobilní operátor (MVNO)',
+  },
+};
+
 const BANK_BRANCH_TYPE_ENUM: Readonly<Record<string, LocalizedText>> = {
   headquarters: {
     vi: 'Hội sở chính',
@@ -1480,6 +1516,26 @@ export const CATEGORY_CUSTOM_FIELD_ORDER: Readonly<
     'cdm_deposit',
     'open_saturday',
     'has_parking',
+  ],
+  'hosting-providers': [
+    'hosting_provider_type',
+    'founded_year',
+    'headquarters_city',
+    'datacenter_locations',
+    'sla_uptime_pct',
+    'tier3_datacenter',
+    'ipv6_support',
+    'support_24_7',
+    'official_website',
+  ],
+  'telecom-providers': [
+    'telecom_provider_type',
+    'founded_year',
+    'headquarters_city',
+    'service_lines',
+    'hotline',
+    'asn_number',
+    'official_website',
   ],
   cosmetics: [
     'product_form',
@@ -2597,6 +2653,94 @@ export const CUSTOM_FIELD_METADATA: Readonly<Record<string, CustomFieldMeta>> =
       boolLabels: YES_NO_LABELS,
     },
 
+    // Hosting & Cloud Providers & Telecom Providers (DOS/Rate#2382)
+    hosting_provider_type: {
+      labels: {
+        vi: 'Phân loại nhà cung cấp',
+        en: 'Provider classification',
+        cs: 'Typ poskytovatele',
+      },
+      kind: 'enum',
+      enumMap: HOSTING_PROVIDER_TYPE_ENUM,
+    },
+    telecom_provider_type: {
+      labels: {
+        vi: 'Phân loại nhà mạng',
+        en: 'Carrier classification',
+        cs: 'Typ operátora',
+      },
+      kind: 'enum',
+      enumMap: TELECOM_PROVIDER_TYPE_ENUM,
+    },
+    headquarters_city: {
+      labels: {
+        vi: 'Trụ sở chính',
+        en: 'Headquarters city',
+        cs: 'Sídlo',
+      },
+      kind: 'text',
+    },
+    datacenter_locations: {
+      labels: {
+        vi: 'Vị trí Datacenter',
+        en: 'Datacenter locations',
+        cs: 'Lokality datových center',
+      },
+      kind: 'list',
+    },
+    sla_uptime_pct: {
+      labels: {
+        vi: 'Cam kết Uptime (SLA)',
+        en: 'Uptime SLA',
+        cs: 'Garantovaná dostupnost (SLA)',
+      },
+      kind: 'percent',
+      higherIsBetter: true,
+    },
+    tier3_datacenter: {
+      labels: {
+        vi: 'Datacenter chuẩn Tier 3',
+        en: 'Tier 3 Datacenter',
+        cs: 'Datové centrum Tier 3',
+      },
+      kind: 'boolean',
+      boolLabels: YES_NO_LABELS,
+    },
+    ipv6_support: {
+      labels: {
+        vi: 'Hỗ trợ IPv6',
+        en: 'IPv6 support',
+        cs: 'Podpora IPv6',
+      },
+      kind: 'boolean',
+      boolLabels: YES_NO_LABELS,
+    },
+    support_24_7: {
+      labels: {
+        vi: 'Hỗ trợ kỹ thuật 24/7',
+        en: '24/7 technical support',
+        cs: 'Technická podpora 24/7',
+      },
+      kind: 'boolean',
+      boolLabels: YES_NO_LABELS,
+    },
+    service_lines: {
+      labels: {
+        vi: 'Mảng dịch vụ chính',
+        en: 'Service lines',
+        cs: 'Hlavní služby',
+      },
+      kind: 'list',
+    },
+    asn_number: {
+      labels: {
+        vi: 'Mã ASN mạng',
+        en: 'Network ASN',
+        cs: 'Číslo ASN',
+      },
+      kind: 'text',
+    },
+
     // Wave L: Places (DOS/Rate#2325)
     cuisine_type: {
       labels: {
@@ -2874,6 +3018,16 @@ const CATEGORY_GROUP_HEADINGS: Readonly<Record<string, LocalizedText>> = {
     vi: 'Thông tin điểm giao dịch',
     en: 'Branch details',
     cs: 'Parametry pobočky',
+  },
+  'hosting-providers': {
+    vi: 'Hồ sơ nhà cung cấp Hosting & Cloud',
+    en: 'Hosting & Cloud provider profile',
+    cs: 'Profil poskytovatele hostingu a cloudu',
+  },
+  'telecom-providers': {
+    vi: 'Hồ sơ nhà mạng & Viễn thông',
+    en: 'Telecom & ISP provider profile',
+    cs: 'Profil telekomunikačního operátora',
   },
   cosmetics: {
     vi: 'Thành phần & phù hợp da',

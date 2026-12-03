@@ -147,37 +147,52 @@ export default async function ComparePhonesPage({
             descriptionKey="compareMetaDefaultDesc"
           />
         )}
-        <div
-          className="min-vh-100 py-md-5 py-4"
-          style={{ backgroundColor: 'var(--rate-bg-canvas)' }}
-        >
-          <div className="container">
+        <div className="min-h-screen bg-canvas py-[24px] md:py-[48px]">
+          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             {/* Header & Breadcrumb */}
-            <div className="d-flex align-items-end justify-content-between mb-4 flex-wrap gap-3">
+            <div className="mb-[24px] flex flex-wrap items-end justify-between gap-[16px]">
               <div>
-                <nav aria-label="breadcrumb">
-                  <ol className="breadcrumb small mb-2">
-                    <li className="breadcrumb-item">
-                      <Link href="/" className="text-decoration-none">
+                <nav aria-label="breadcrumb" className="mb-[8px]">
+                  <ol className="m-[0px]! flex list-none! flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
+                    <li>
+                      <Link
+                        href="/"
+                        data-slot="link"
+                        className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:min-h-0"
+                      >
                         {t('breadcrumbHome')}
                       </Link>
                     </li>
-                    <li className="breadcrumb-item">
+                    <li aria-hidden="true" className="text-fg-muted">
+                      /
+                    </li>
+                    <li>
                       <Link
                         href={`/${activeCategory}`}
-                        className="text-decoration-none"
+                        data-slot="link"
+                        className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:min-h-0"
                       >
                         {t('breadcrumbCatalog')}
                       </Link>
                     </li>
-                    <li className="breadcrumb-item active" aria-current="page">
+                    <li aria-hidden="true" className="text-fg-muted">
+                      /
+                    </li>
+                    <li
+                      aria-current="page"
+                      className="font-semibold text-fg-primary"
+                    >
                       {t('breadcrumbCompare')}
                     </li>
                   </ol>
                 </nav>
-                <div className="rate-eyebrow mb-2">{t('pageEyebrow')}</div>
-                <h1 className="h2 fw-bold mb-1">{t('pageTitle')}</h1>
-                <p className="text-muted mb-0">{t('pageSubtitle')}</p>
+                <div className="rate-eyebrow mb-[8px]">{t('pageEyebrow')}</div>
+                <h1 className="mt-[0px]! mb-[4px]! text-[26px]! leading-[1.2]! font-bold! tracking-[-0.02em] text-fg-primary! md:text-[32px]!">
+                  {t('pageTitle')}
+                </h1>
+                <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
+                  {t('pageSubtitle')}
+                </p>
               </div>
             </div>
 

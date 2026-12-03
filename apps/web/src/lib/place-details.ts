@@ -7,6 +7,7 @@ import {
 } from '@repo/shared-data/rules';
 import { formatHref } from './navigation';
 import { formatListingPrice, type PlacePriceUnit } from './locale-format';
+import { resolveCanonicalItemTarget } from './item-page';
 import { isCanonicalCategorySlug } from './rate-domain-core';
 import { formatScoreFixed } from './rating-display';
 
@@ -911,9 +912,26 @@ function sanitizeRelationTargetSlug(raw: unknown): string | null {
   return cleaned;
 }
 
+function fallbackRelationTargetCategory(
+  relationType: RelationTypeCode,
+  sourceCategorySlug?: string | null
+): string | undefined {
+  if (relationType === 'provided_by') {
+    const cleanSource =
+      typeof sourceCategorySlug === 'string'
+        ? sourceCategorySlug.replace(CONTROL_CHARS_RE, '').trim().toLowerCase()
+        : '';
+    return cleanSource === 'internet-telecom'
+      ? 'telecom-providers'
+      : 'hosting-providers';
+  }
+  return RELATION_DEFAULT_TARGET_CATEGORIES[relationType];
+}
+
 function buildRelationTargetUrl(
   rel: ForwardItemRelation,
-  cleanBaseUrl: string
+  cleanBaseUrl: string,
+  sourceCategorySlug?: string | null
 ): string | null {
   const safeSlug = sanitizeRelationTargetSlug(rel.item?.slug);
   if (!safeSlug) return null;
@@ -926,7 +944,7 @@ function buildRelationTargetUrl(
       : '';
   const targetCategory = isCanonicalCategorySlug(rawCategory)
     ? rawCategory
-    : RELATION_DEFAULT_TARGET_CATEGORIES[rel.relation_type];
+    : fallbackRelationTargetCategory(rel.relation_type, sourceCategorySlug);
   if (!targetCategory) return null;
   return sanitizePlaceWebsiteUrl(
     `${cleanBaseUrl}/${targetCategory}/${encodeURIComponent(safeSlug)}`
@@ -1022,6 +1040,7 @@ export function buildItemRelationStructuredDataLinks(options: {
   readonly baseUrl?: string | null;
   readonly selfUrl?: string | null;
   readonly selfSlug?: string | null;
+  readonly sourceCategorySlug?: string | null;
 }): Record<string, unknown> {
   const forward = extractForwardRelations(options.itemRelations);
   if (forward.length === 0) return {};
@@ -1060,7 +1079,11 @@ export function buildItemRelationStructuredDataLinks(options: {
     if (!targetName) continue;
 
     const targetSlug = sanitizeRelationTargetSlug(rel.item.slug) ?? '';
-    const targetUrl = buildRelationTargetUrl(rel, cleanBaseUrl);
+    const targetUrl = buildRelationTargetUrl(
+      rel,
+      cleanBaseUrl,
+      options.sourceCategorySlug
+    );
     const normalizedTargetUrl = targetUrl
       ? targetUrl.replace(/\/+$/, '').toLowerCase()
       : null;
@@ -1138,7 +1161,10 @@ export function buildItemRelationStructuredDataLinks(options: {
       continue;
     }
 
-    if (rel.relation_type === 'issued_by') {
+    if (
+      rel.relation_type === 'issued_by' ||
+      rel.relation_type === 'provided_by'
+    ) {
       if (!isServiceType) continue;
       if (seenProviderTargets.has(targetIdentityKey)) continue;
       seenProviderTargets.add(targetIdentityKey);
@@ -1186,7 +1212,8 @@ export function applyItemRelationsToStructuredDataNode(
   node: Record<string, unknown>,
   itemRelations?: ItemRelationsJsonLdInput,
   baseUrl?: string | null,
-  selfUrl?: string | null
+  selfUrl?: string | null,
+  sourceCategorySlug?: string | null
 ): Record<string, unknown> {
   const schemaType = typeof node['@type'] === 'string' ? node['@type'] : '';
   if (!schemaType) return node;
@@ -1197,6 +1224,7 @@ export function applyItemRelationsToStructuredDataNode(
     itemRelations,
     baseUrl,
     selfUrl: resolvedSelfUrl,
+    sourceCategorySlug,
   });
   if (Object.keys(links).length === 0) return node;
   return {
@@ -1314,6 +1342,7 @@ export function buildPlaceStructuredData(params: {
     itemRelations: params.itemRelations,
     baseUrl: params.baseUrl,
     selfUrl: params.canonicalUrl,
+    sourceCategorySlug: params.categorySlug,
   });
 
   return {
@@ -1506,4 +1535,47 @@ export function resolveCardPricePair(options: {
     maxPrice: mMax,
     fromPlace: false,
   };
+}
+
+/** The slice of a master's Item link that a branch href needs. */
+export interface BranchItemLink {
+  readonly item: { readonly slug: string };
+  readonly variants: ReadonlyArray<{
+    readonly id: string;
+    readonly slug: string;
+    readonly variant_key: string | null;
+  }>;
+}
+
+/**
+ * Points each branch link at the branch's Item (`/{category}/{item-slug}`,
+ * plus `?v=` for a multi-variant Item) instead of its master slug, which the
+ * site answers with a permanent redirect (DOS/Rate#2380). A branch without an
+ * Item link keeps its href.
+ */
+export function canonicalizeBranchSiblingHrefs<T extends PlaceBranchSibling>(
+  siblings: readonly T[],
+  links: ReadonlyMap<string, BranchItemLink>
+): T[] {
+  return siblings.map((branch) => {
+    const link = links.get(branch.master_id);
+    // The category comes from the branch href's first segment
+    // (`/{category}/{slug}`). An href of any other shape (no leading slash,
+    // a single segment) gives no category, so the branch keeps its href.
+    const category = /^\/([^/?#]+)\//.exec(branch.href)?.[1] ?? null;
+    if (!link || !category) return branch;
+    const variant =
+      link.variants.find((v) => v.id === branch.master_id) ??
+      link.variants.find((v) => v.slug === branch.slug);
+    const target = resolveCanonicalItemTarget({
+      slug: branch.slug,
+      categorySlug: category,
+      itemSlug: link.item.slug,
+      variantKey: variant?.variant_key ?? null,
+      variantCount: link.variants.length,
+    });
+    return target.href === branch.href
+      ? branch
+      : { ...branch, href: target.href };
+  });
 }

@@ -57,7 +57,9 @@
       "property-management": "Property management",
       "chains": "Chains",
       "banks": "Banks",
-      "bank-branches": "Bank branches"
+      "bank-branches": "Bank branches",
+      "hosting-providers": "Hosting providers",
+      "telecom-providers": "Telecom providers"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, part of the DOS ecosystem. Spec comparisons, real price history and reviews from many stores.",
@@ -114,7 +116,9 @@
         "property-management": "Property management",
         "chains": "Chain brands",
         "banks": "Banks",
-        "bank-branches": "Bank branches & offices"
+        "bank-branches": "Bank branches & offices",
+        "hosting-providers": "Hosting & cloud providers",
+        "telecom-providers": "Telecom & ISP providers"
       },
       "bannerTitle": "Check the real price and filtered reviews before you buy",
       "bannerDesc": "Paste any Shopee, Lazada, or Tiki listing link or set a target price alert to avoid inflated fake sales.",
@@ -512,7 +516,11 @@
     "catBanks": "Banks",
     "catBanksUnit": "banks",
     "catBankBranches": "Bank branches",
-    "catBankBranchesUnit": "branches"
+    "catBankBranchesUnit": "branches",
+    "catHostingProviders": "Hosting & cloud providers",
+    "catHostingProvidersUnit": "providers",
+    "catTelecomProviders": "Telecom & ISP providers",
+    "catTelecomProvidersUnit": "providers"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Criterion scores from reviewers or experts",
@@ -705,7 +713,11 @@
     "catBanks": "Banks",
     "tabBanks": "Banks",
     "catBankBranches": "Bank branches",
-    "tabBankBranches": "Bank branches"
+    "tabBankBranches": "Bank branches",
+    "catHostingProviders": "Hosting & cloud",
+    "tabHostingProviders": "Hosting providers",
+    "catTelecomProviders": "Telecom & ISP",
+    "tabTelecomProviders": "Telecom providers"
   },
   "reviews": {
     "reviewsShowMore": "Show {count, plural, one {# more review} other {# more reviews}}",
@@ -1020,7 +1032,16 @@
     "pointCrit_convenience": "Coverage & convenience",
     "pointCrit_digital_experience": "App & digital banking",
     "pointCrit_fees_transparency": "Fees & transparency",
-    "pointCrit_product_ecosystem": "Card & savings ecosystem"
+    "pointCrit_product_ecosystem": "Card & savings ecosystem",
+    "pointCrit_uptime_reliability": "Uptime & SLA",
+    "pointCrit_support_quality": "24/7 tech support",
+    "pointCrit_pricing_value": "Pricing & renewal",
+    "pointCrit_security_features": "Security & backups",
+    "pointCrit_network_speed": "Network speed",
+    "pointCrit_coverage_infrastructure": "Coverage & infrastructure",
+    "pointCrit_customer_service": "Support & maintenance",
+    "pointCrit_pricing_transparency": "Pricing transparency",
+    "pointCrit_equipment_ecosystem": "Equipment ecosystem"
   },
   "watchlist": {
     "metaTitle": "True price watchlist and drop alerts | Rate.vn",
@@ -1872,7 +1893,9 @@
     "relatedKpiReviewsLabel": "Authentic reviews",
     "jumpNavChainBranches": "Branches ({count})",
     "relatedTrackRecordChainHeading": "Branch track record summary for {name}",
-    "relatedKpiBranchCountLabel": "Linked branches"
+    "relatedKpiBranchCountLabel": "Linked branches",
+    "relatedForward_provided_by": "Service provider",
+    "relatedReverse_provided_by": "Services provided"
   },
   "bankDetail": {
     "jumpNavBankProducts": "Financial products ({count})",
@@ -1881,7 +1904,12 @@
     "relatedAllCategories": "All",
     "relatedAnnualFeeFree": "Free",
     "relatedAnnualFeeLabel": "Annual fee: {fee}",
-    "relatedInterestRateLabel": "Interest rate: {rate}"
+    "relatedInterestRateLabel": "Interest rate: {rate}",
+    "jumpNavServicePlans": "Service plans ({count})",
+    "relatedTrackRecordHostingHeading": "Hosting & cloud plans for {name}",
+    "relatedTrackRecordTelecomHeading": "Telecom & internet plans for {name}",
+    "relatedKpiServicePlanCountLabel": "Services provided",
+    "relatedMonthlyPriceLabel": "Price: {price}"
   },
   "chainBranches": {
     "chainBranchesEyebrow": "Branch network",
@@ -1998,7 +2026,9 @@
     "catDescPropertyManagement": "Review property managers by security, financial transparency, and maintenance quality",
     "catDescChains": "Compare chain brands by branch consistency, core quality, customer care, and coverage",
     "catDescBanks": "Compare banks in Vietnam by safety, digital banking app, fee transparency, and issued products",
-    "catDescBankBranches": "Compare bank branches and transaction offices by service quality, queue speed, 24/7 ATM/CDM, and location"
+    "catDescBankBranches": "Compare bank branches and transaction offices by service quality, queue speed, 24/7 ATM/CDM, and location",
+    "catDescHostingProviders": "Compare hosting, VPS & cloud providers by uptime SLA, infrastructure performance, 24/7 support, and security",
+    "catDescTelecomProviders": "Compare telecom & ISP carriers by network speed, infrastructure coverage, support, and pricing transparency"
   },
   "developers": {
     "seoTitle": "REST API v1 docs for developers | Rate.vn",
@@ -2496,6 +2526,16 @@
         "titleCount": "Bank branch & office reviews ({count, plural, one {# branch} other {# branches}}) | Rate.vn",
         "titleDefault": "Bank branch & transaction office reviews | Rate.vn",
         "description": "Compare bank branches and transaction offices by service quality, queue speed, 24/7 ATM/CDM convenience, location, and transparency on Rate.vn."
+      },
+      "hosting-providers": {
+        "titleCount": "Hosting & cloud provider rankings ({count, plural, one {# provider} other {# providers}}) | Rate.vn",
+        "titleDefault": "Hosting & cloud provider rankings in Vietnam | Rate.vn",
+        "description": "Compare hosting, VPS, and cloud providers by uptime SLA, infrastructure performance, 24/7 support, renewal pricing, and security on Rate.vn."
+      },
+      "telecom-providers": {
+        "titleCount": "Telecom & ISP provider rankings ({count, plural, one {# carrier} other {# carriers}}) | Rate.vn",
+        "titleDefault": "Telecom & ISP provider rankings in Vietnam | Rate.vn",
+        "description": "Compare telecom and ISP carriers by network speed, infrastructure coverage, maintenance support, pricing transparency, and equipment on Rate.vn."
       }
     },
     "sortOptions": {
@@ -2921,6 +2961,20 @@
         "searchPlaceholder": "Search branch, transaction office, bank name, district...",
         "presets": {},
         "features": {}
+      },
+      "hosting-providers": {
+        "title": "Hosting & cloud providers",
+        "subtitle": "Compare uptime SLA, infrastructure performance, 24/7 support, renewal pricing, and security",
+        "searchPlaceholder": "Search provider (Viettel IDC, VNPT Cloud, FPT, AZDIGI, VinaHost, AWS)...",
+        "presets": {},
+        "features": {}
+      },
+      "telecom-providers": {
+        "title": "Telecom & ISP providers",
+        "subtitle": "Compare network speed, infrastructure coverage, maintenance support, pricing transparency, and equipment",
+        "searchPlaceholder": "Search carrier (Viettel Telecom, VNPT, FPT Telecom, MobiFone, Wintel)...",
+        "presets": {},
+        "features": {}
       }
     },
     "page": {
@@ -2974,7 +3028,8 @@
       "chipProvince": "Area: {province}",
       "chipDistrict": "District: {district}",
       "chainBranchesTag": "{count, plural, one {# branch} other {# branches}}",
-      "bankProductsTag": "{count, plural, one {# financial product} other {# financial products}}"
+      "bankProductsTag": "{count, plural, one {# financial product} other {# financial products}}",
+      "providerServicesTag": "{count, plural, one {# service plan} other {# service plans}}"
     },
     "toolbar": {
       "unratedText": "N/A",
@@ -3036,7 +3091,12 @@
       "locationProvinceHeader": "Province / city",
       "locationDistrictHeader": "District",
       "allProvinces": "All provinces",
-      "allDistricts": "All districts"
+      "allDistricts": "All districts",
+      "rel_provided_by": "Service provider",
+      "hostingProviderTypeHeader": "Provider classification",
+      "allHostingProviderTypes": "All hosting providers",
+      "telecomProviderTypeHeader": "Carrier classification",
+      "allTelecomProviderTypes": "All telecom providers"
     }
   },
   "heroSearch": {

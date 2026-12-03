@@ -2,11 +2,11 @@
 // (DOS/Rate#1329). The full dist bootstrap.css was about 230 KB raw and
 // blocked the first paint on every page.
 //
-// Left out, because no page renders them: accordion, alert, badge, modal, tooltip,
-// popover, carousel, spinners, pagination, toasts, placeholders, transitions, dropdown,
-// nav, navbar, list-group, button-group, close, progress, images, and unused helpers
-// (clearfix, color-bg, colored-links, focus-ring, icon-link, position, ratio, stacks,
-// stretched-link, visually-hidden, vr). Add the partial back here before using one of them.
+// Left out, because no page renders them: accordion, alert, badge, breadcrumb, card, modal,
+// tooltip, popover, carousel, spinners, pagination, toasts, placeholders, transitions,
+// dropdown, nav, navbar, list-group, button-group, close, progress, images, and unused
+// helpers (clearfix, color-bg, colored-links, focus-ring, icon-link, position, ratio,
+// stacks, stretched-link, visually-hidden, vr). Add the partial back here before using one of them.
 
 @layer theme, bootstrap-reboot, components, utilities;
 
@@ -23,6 +23,7 @@ $utilities: map-remove(
   $utilities,
   'align-content',
   'align-self',
+  'border-opacity',
   'bottom',
   'column-gap',
   'end',
@@ -30,8 +31,10 @@ $utilities: map-remove(
   'float',
   'focus-ring',
   'font-family',
+  'font-size',
   'font-style',
   'gradient',
+  'line-height',
   'link-offset',
   'link-opacity',
   'link-underline',
@@ -47,6 +50,7 @@ $utilities: map-remove(
   'object-fit',
   'order',
   'overflow-y',
+  'padding-end',
   'pointer-events',
   'rounded-bottom',
   'rounded-end',
@@ -73,7 +77,5 @@ $utilities: map-remove(
 @import 'bootstrap/scss/tables';
 @import 'bootstrap/scss/forms';
 @import 'bootstrap/scss/buttons';
-@import 'bootstrap/scss/card';
-@import 'bootstrap/scss/breadcrumb';
 @import 'bootstrap/scss/helpers/text-truncation';
 @import 'bootstrap/scss/utilities/api';

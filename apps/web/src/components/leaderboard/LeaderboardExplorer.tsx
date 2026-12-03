@@ -1124,6 +1124,16 @@ function buildCategoryTabs(t: TranslateFn): ReadonlyArray<{
       icon: BsBank,
       label: t('tabBankBranches'),
     },
+    {
+      slug: 'hosting-providers',
+      icon: BsServer,
+      label: t('tabHostingProviders'),
+    },
+    {
+      slug: 'telecom-providers',
+      icon: BsWifi,
+      label: t('tabTelecomProviders'),
+    },
   ];
 }
 
@@ -2835,7 +2845,7 @@ export default function LeaderboardExplorer({
 
                     <div className="my-[8px] flex items-center justify-between gap-[8px]">
                       <div className="min-w-0 overflow-hidden">
-                        <div className="truncate text-[13px] font-bold text-fg-primary">
+                        <div className="truncate rate-wrap-phone text-[13px] font-bold text-fg-primary">
                           {a.product.name}
                         </div>
                         <StarRating
@@ -2849,7 +2859,7 @@ export default function LeaderboardExplorer({
                         VS
                       </Badge>
                       <div className="min-w-0 overflow-hidden text-right">
-                        <div className="truncate text-[13px] font-bold text-fg-primary">
+                        <div className="truncate rate-wrap-phone text-[13px] font-bold text-fg-primary">
                           {b.product.name}
                         </div>
                         <StarRating

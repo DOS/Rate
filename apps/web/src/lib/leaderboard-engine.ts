@@ -161,6 +161,8 @@ export const VALID_LEADERBOARD_CATEGORIES: readonly CanonicalCategorySlug[] = [
   'chains',
   'banks',
   'bank-branches',
+  'hosting-providers',
+  'telecom-providers',
 ] as const;
 
 export function normalizeLeaderboardCategory(
@@ -362,7 +364,9 @@ export function leaderboardCriteriaForCategory(
     categorySlug === 'real-estate-developers' ||
     categorySlug === 'real-estate-contractors' ||
     categorySlug === 'banks' ||
-    categorySlug === 'bank-branches'
+    categorySlug === 'bank-branches' ||
+    categorySlug === 'hosting-providers' ||
+    categorySlug === 'telecom-providers'
   ) {
     return [];
   }

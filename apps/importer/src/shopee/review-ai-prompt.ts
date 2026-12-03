@@ -107,6 +107,8 @@ export function aiCategoryOpen(slug: string | null | undefined): slug is string 
     slug !== 'property-management' &&
     slug !== 'chains' &&
     slug !== 'banks' &&
+    slug !== 'hosting-providers' &&
+    slug !== 'telecom-providers' &&
     hasRatingCriteria(slug)
   );
 }
@@ -234,6 +236,18 @@ const CRITERION_HINTS: Readonly<Record<string, string>> = {
   digital_experience: 'tốc độ app ngân hàng số, chuyển khoản 24/7, giao diện và độ ổn định',
   fees_transparency: 'biểu phí, phí duy trì tài khoản, phí chuyển khoản và điều khoản minh bạch',
   product_ecosystem: 'sự đa dạng thẻ tín dụng, gửi tiết kiệm, vay và ưu đãi liên kết',
+  uptime_reliability: 'cam kết SLA, uptime thực tế, độ ổn định hạ tầng và trung tâm dữ liệu Tier-3',
+  support_quality: 'hỗ trợ kỹ thuật 24/7 qua ticket, hotline, livechat và tốc độ xử lý sự cố',
+  pricing_value: 'giá cước vCPU/RAM/SSD, khuyến mãi ban đầu và mức độ minh bạch khi gia hạn',
+  security_features:
+    'chống DDoS, sao lưu snapshot định kỳ, tường lửa, chứng chỉ TLS và hỗ trợ IPv6',
+  network_speed: 'tốc độ tải xuống/tải lên, độ trễ ping và chất lượng đường truyền thực tế',
+  coverage_infrastructure:
+    'phạm vi phủ sóng 4G/5G, hạ tầng cáp quang quốc gia và tuyến cáp biển quốc tế',
+  customer_service: 'quy trình lắp đặt, bảo trì đường truyền, tổng đài và thái độ kỹ thuật viên',
+  pricing_transparency: 'giá gói cước hàng tháng, điều khoản cam kết hợp đồng và phụ phí ẩn',
+  equipment_ecosystem:
+    'chất lượng modem/router Wi-Fi 6, mesh, truyền hình IPTV, eSIM và ứng dụng quản lý',
 };
 
 /**
@@ -388,6 +402,26 @@ const CATEGORY_CRITERION_HINTS: Readonly<Record<string, Readonly<Record<string, 
     transparency:
       'công khai biểu phí tại quầy, giải thích rõ lãi suất, điều khoản và không chèo kéo',
   },
+  'hosting-providers': {
+    uptime_reliability:
+      'tỷ lệ uptime thực tế, cam kết SLA bồi thường, mức độ ổn định ít downtime và chuẩn datacenter',
+    performance: 'tốc độ CPU, ổ cứng NVMe, TTFB, băng thông trong nước và quốc tế của các gói',
+    support_quality:
+      'phản hồi hỗ trợ kỹ thuật 24/7 qua ticket/hotline/livechat và chuyên môn xử lý',
+    pricing_value: 'giá trên từng đơn vị tài nguyên vCPU/RAM, ưu đãi và minh bạch chi phí gia hạn',
+    security_features: 'bảo vệ chống DDoS, chính sách backup tự động, IPv6 và chứng chỉ bảo mật',
+  },
+  'telecom-providers': {
+    network_speed:
+      'tốc độ download/upload và độ trễ latency đo kiểm thực tế trên cáp quang cố định và di động',
+    coverage_infrastructure:
+      'vùng phủ sóng 4G/5G, hạ tầng cáp quang và độ ổn định khi đứt cáp quang biển',
+    customer_service: 'thời gian lắp đặt mới, bảo trì sửa chữa sự cố mạng và hỗ trợ tổng đài CSKH',
+    pricing_transparency:
+      'minh bạch giá cước hàng tháng, hợp đồng cam kết thời hạn, phí lắp đặt và thiết bị',
+    equipment_ecosystem:
+      'chất lượng modem/router Wi-Fi 6/Mesh đi kèm, gói combo truyền hình, eSIM và app nhà mạng',
+  },
 };
 
 function criterionHint(categorySlug: string, key: string): string | undefined {
@@ -425,6 +459,8 @@ const ORGANIZATION_CATEGORY_SLUGS = new Set([
   'property-management',
   'chains',
   'banks',
+  'hosting-providers',
+  'telecom-providers',
 ]);
 const E3_RETAIL_CATEGORY_SLUGS = new Set(['supplements', 'cosmetics', 'mother-baby']);
 
@@ -904,6 +940,31 @@ Review ref 3: "hệ sinh thái thẻ tín dụng và gửi tiết kiệm online 
 Kết quả: {"ref": 3, "points": [
   {"kind": "pro", "criterion_key": "product_ecosystem", "body": "Thẻ tín dụng và tiết kiệm online đa dạng ưu đãi", "evidence": "hệ sinh thái thẻ tín dụng và gửi tiết kiệm online đa dạng ưu đãi"},
   {"kind": "con", "criterion_key": "fees_transparency", "body": "Một số gói tài khoản có phí ẩn", "evidence": "một số gói tài khoản phát sinh phí ẩn"}]}`,
+  'hosting-providers': `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "uptime thực tế gần như tuyệt đối suốt nửa năm, NVMe và băng thông rất nhanh nhưng giá gia hạn năm sau hơi cao"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "uptime_reliability", "body": "Uptime ổn định suốt nửa năm", "evidence": "uptime thực tế gần như tuyệt đối suốt nửa năm"},
+  {"kind": "pro", "criterion_key": "performance", "body": "Ổ NVMe và băng thông rất nhanh", "evidence": "NVMe và băng thông rất nhanh"},
+  {"kind": "con", "criterion_key": "pricing_value", "body": "Giá gia hạn năm sau hơi cao", "evidence": "giá gia hạn năm sau hơi cao"}]}
+Review ref 2: "mình đang dùng dịch vụ bên nhà cung cấp này cho công ty"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "ticket hỗ trợ kỹ thuật trực 24/7 phản hồi nhanh, có sẵn backup tự động và chống DDoS ổn"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "support_quality", "body": "Hỗ trợ kỹ thuật 24/7 phản hồi nhanh", "evidence": "ticket hỗ trợ kỹ thuật trực 24/7 phản hồi nhanh"},
+  {"kind": "pro", "criterion_key": "security_features", "body": "Có backup tự động và chống DDoS ổn", "evidence": "có sẵn backup tự động và chống DDoS ổn"}]}`,
+  'telecom-providers': `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "tốc độ cáp quang tải xuống rất nhanh, sóng 5G phủ rộng nhưng khi đứt cáp biển quốc tế hơi chậm"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "network_speed", "body": "Tốc độ cáp quang tải xuống rất nhanh", "evidence": "tốc độ cáp quang tải xuống rất nhanh"},
+  {"kind": "pro", "criterion_key": "coverage_infrastructure", "body": "Sóng 5G phủ rộng", "evidence": "sóng 5G phủ rộng"},
+  {"kind": "con", "criterion_key": "coverage_infrastructure", "body": "Băng thông quốc tế chậm khi đứt cáp biển", "evidence": "đứt cáp biển quốc tế hơi chậm"}]}
+Review ref 2: "mình dùng nhà mạng này mấy năm rồi nha"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "kỹ thuật lắp đặt nhanh trong ngày, modem Wi-Fi 6 phát ổn nhưng hủy hợp đồng trước hạn có phí phạt hơi cao"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "customer_service", "body": "Kỹ thuật lắp đặt nhanh trong ngày", "evidence": "kỹ thuật lắp đặt nhanh trong ngày"},
+  {"kind": "pro", "criterion_key": "equipment_ecosystem", "body": "Modem Wi-Fi 6 phát ổn", "evidence": "modem Wi-Fi 6 phát ổn"},
+  {"kind": "con", "criterion_key": "pricing_transparency", "body": "Phí phạt hủy hợp đồng trước hạn hơi cao", "evidence": "hủy hợp đồng trước hạn có phí phạt hơi cao"}]}`,
 };
 
 /** The cached instruction block of a category (design 2.1). */
@@ -974,7 +1035,11 @@ ${serviceExamples}`;
         ? 'Bạn đọc review tổ chức chuỗi thương hiệu do khách hàng trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính chuỗi này.'
         : categorySlug === 'banks'
           ? 'Bạn đọc review tổ chức ngân hàng do khách hàng trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính ngân hàng này.'
-          : 'Bạn đọc review tổ chức và đơn vị bất động sản do khách hàng hoặc cư dân trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính đơn vị này.';
+          : categorySlug === 'hosting-providers'
+            ? 'Bạn đọc review nhà cung cấp dịch vụ hosting, VPS và cloud do khách hàng trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính đơn vị này.'
+            : categorySlug === 'telecom-providers'
+              ? 'Bạn đọc review nhà mạng viễn thông và ISP do khách hàng trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính nhà mạng này.'
+              : 'Bạn đọc review tổ chức và đơn vị bất động sản do khách hàng hoặc cư dân trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính đơn vị này.';
     return `${orgIntro}
 
 Tiêu chí của danh mục này (criterion_key: tên):

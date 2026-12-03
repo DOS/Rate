@@ -20,6 +20,7 @@ import { FLAGSHIP_DEVICES_TO_SEED, flagshipSeedsByItem } from '../flagship-seed-
 import {
   SOURCED_SEEDS_WAVE3_AIR_PURIFIERS,
   SOURCED_SEEDS_WAVE3_APPLIANCES,
+  SOURCED_SEEDS_WAVE3_MONITORS,
   SOURCED_SEEDS_WAVE3_REFRIGERATORS,
   SOURCED_SEEDS_WAVE3_TVS,
 } from '../flagship-seed-sourced-wave3-appliances.js';
@@ -44,7 +45,14 @@ const TV_KEYS = [
   'samsung:ua55m77h:unknown',
   'samsung:ua65m77h:unknown',
 ];
-const FRIDGE_KEYS = ['lg:f50bg:unknown', 'lg:f40bg:unknown', 'toshiba:gr-rs696wi-pmv60-ag:unknown'];
+const FRIDGE_KEYS = [
+  'lg:f50bg:unknown',
+  'lg:f40bg:unknown',
+  'toshiba:gr-rs696wi-pmv60-ag:unknown',
+  'samsung:rt31cb56248asv:unknown',
+];
+// DOS/Rate#2383: the two models the Rate-Services Wave 3 backfill dry-run rejected.
+const MONITOR_KEYS = ['samsung:ls27d700eaexxv:unknown'];
 const PURIFIER_KEYS = [
   'philips:ac0650:unknown',
   'philips:ac2220:unknown',
@@ -53,6 +61,8 @@ const PURIFIER_KEYS = [
 
 /** Listing titles the chains use today (`rate.products`, 2026-12-02) for these keys. */
 const CENSUS_TITLES: ReadonlyArray<readonly [string, string]> = [
+  ['Màn hình Samsung 27 inch LS27D700EAEXXV', 'samsung:ls27d700eaexxv:unknown'],
+  ['Tủ lạnh Samsung Inverter 305 lít RT31CB56248ASV', 'samsung:rt31cb56248asv:unknown'],
   ['Smart Tivi 43 Inch LG UHD AI 4K 43UA7350PSB', 'lg:43ua7350psb:unknown'],
   [
     'Tivi thông minh LG AI 4K 43 Inch 43UA7350PSB/ 50 Inch 50UA7350PSB/ 55 Inch 55UA7350PSB/ 65 Inch 65UA7350PSB - ',
@@ -121,6 +131,11 @@ test('there are exactly the planned model keys, in three categories', () => {
     SOURCED_SEEDS_WAVE3_AIR_PURIFIERS.map(s => s.model_key),
     PURIFIER_KEYS
   );
+  assert.deepEqual(
+    SOURCED_SEEDS_WAVE3_MONITORS.map(s => s.model_key),
+    MONITOR_KEYS
+  );
+  for (const seed of SOURCED_SEEDS_WAVE3_MONITORS) assert.equal(seed.categorySlug, 'monitors');
   for (const seed of SOURCED_SEEDS_WAVE3_TVS) assert.equal(seed.categorySlug, 'tvs');
   for (const seed of SOURCED_SEEDS_WAVE3_REFRIGERATORS) {
     assert.equal(seed.categorySlug, 'refrigerators');
@@ -128,7 +143,10 @@ test('there are exactly the planned model keys, in three categories', () => {
   for (const seed of SOURCED_SEEDS_WAVE3_AIR_PURIFIERS) {
     assert.equal(seed.categorySlug, 'air-purifiers');
   }
-  assert.equal(ALL.length, TV_KEYS.length + FRIDGE_KEYS.length + PURIFIER_KEYS.length);
+  assert.equal(
+    ALL.length,
+    TV_KEYS.length + FRIDGE_KEYS.length + PURIFIER_KEYS.length + MONITOR_KEYS.length
+  );
 });
 
 test('model_key and slug are unique across every seed set, and nothing is seeded twice', () => {
@@ -337,8 +355,49 @@ test('the normalizer keys every alias and census title to its seed', () => {
     assert.equal(got.model_key, key, `census title "${title}"`);
   }
   const covered = new Set(CENSUS_TITLES.map(([, key]) => key));
-  for (const key of [...TV_KEYS, ...FRIDGE_KEYS, ...PURIFIER_KEYS])
+  for (const key of [...TV_KEYS, ...FRIDGE_KEYS, ...PURIFIER_KEYS, ...MONITOR_KEYS])
     assert.ok(covered.has(key), key);
+});
+
+test('the Samsung LS27D700EAEXXV monitor and RT31CB56248ASV fridge resolve through the seed lookup (DOS/Rate#2383)', () => {
+  const by = new Map(ALL.map(s => [s.model_key, s]));
+  const at = (key: string) => by.get(key)!;
+  const custom = (key: string) => at(key).specifications.custom_fields ?? {};
+  for (const key of ['samsung:ls27d700eaexxv:unknown', 'samsung:rt31cb56248asv:unknown']) {
+    assert.ok(isSourcedSeedModelKey(key), `${key} is a sourced seed key`);
+    assert.ok(
+      FLAGSHIP_DEVICES_TO_SEED.some(seed => seed.model_key === key),
+      `${key} is seeded`
+    );
+    assert.deepEqual(unsourcedSpecGroups(at(key)), [], `${key}: every group cites a page`);
+  }
+  const monitor = at('samsung:ls27d700eaexxv:unknown');
+  assert.equal(monitor.categorySlug, 'monitors');
+  assert.equal(monitor.screen_size_inch, 27);
+  assert.equal(monitor.specifications.display?.resolution, '3840 x 2160 (4K UHD)');
+  assert.equal(monitor.specifications.display?.refresh_rate_hz, 60);
+  assert.deepEqual(custom('samsung:ls27d700eaexxv:unknown'), {
+    size_inch: 27,
+    panel_type: 'IPS',
+    resolution: '4K',
+    refresh_rate_hz: 60,
+    response_time_ms: 5,
+  });
+  const fridge = custom('samsung:rt31cb56248asv:unknown');
+  assert.equal(fridge.capacity_liters, 305);
+  assert.equal(fridge.freezer_liters, 68);
+  assert.equal(fridge.fresh_food_liters, 237);
+  assert.equal(fridge.fridge_style, 'top_freezer');
+  assert.equal(fridge.weight_kg, 57);
+  for (const seed of ALL.filter(
+    s => MONITOR_KEYS.includes(s.model_key) || s.model_key === 'samsung:rt31cb56248asv:unknown'
+  )) {
+    assert.match(
+      Object.values(seed.sources ?? {})[0] ?? '',
+      /^https:\/\/www\.samsung\.com\/vn\//,
+      seed.model_key
+    );
+  }
 });
 
 test('Samsung Vietnam region code does not split a TV (UA55M77H and UA55M77HAKXXV are one key)', () => {

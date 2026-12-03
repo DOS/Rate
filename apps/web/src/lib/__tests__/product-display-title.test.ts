@@ -437,14 +437,11 @@ function runTests() {
     false
   );
 
-  // 8. Unsupported categories (smartphones, health/beauty, non-hardware) pass through unchanged
+  // 8. Unsupported categories (smartphones, places) pass through unchanged
   for (const [catSlug, rawName] of [
     ['smartphones', 'Apple iPhone 16 Pro Max 256GB'],
-    ['supplements', 'Blackmores Fish Oil 1000mg'],
-    ['cosmetics', 'La Roche-Posay Anthelios UVMune 400'],
-    ['mother-baby', 'Aptamil Profutura 800g'],
     ['restaurants', 'Pho Thin Bo Ho'],
-    ['bank-savings', 'Vietcombank 12M Online'],
+    ['hotels', 'JW Marriott Hanoi'],
   ] as const) {
     for (const locale of ['vi', 'en', 'cs'] as const) {
       assert.equal(
@@ -458,6 +455,22 @@ function runTests() {
     assert.equal(
       buildLocalizedDisplayNames({ name: rawName, category_slug: catSlug }),
       undefined
+    );
+  }
+
+  // Bare consumable & service names without custom_fields remain unchanged while producing localized map
+  for (const [catSlug, rawName] of [
+    ['supplements', 'Blackmores Fish Oil 1000mg'],
+    ['cosmetics', 'La Roche-Posay Anthelios UVMune 400'],
+    ['mother-baby', 'Aptamil Profutura 800g'],
+    ['bank-savings', 'Vietcombank 12M Online'],
+    ['internet-telecom', 'VNPT Home Net 3 250Mbps'],
+    ['credit-cards', 'Vietcombank Visa Signature'],
+    ['vps-hosting', 'Cloud VPS NVMe 2 vCPU 4GB RAM'],
+  ] as const) {
+    assert.deepEqual(
+      buildLocalizedDisplayNames({ name: rawName, category_slug: catSlug }),
+      { vi: rawName, en: rawName, cs: rawName }
     );
   }
 

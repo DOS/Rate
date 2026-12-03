@@ -39,6 +39,7 @@ import {
 import { isOfferUnavailable } from '../../lib/product-market-stats';
 import {
   formatListingPrice,
+  formatPlainPercent,
   sanitizeCurrencyPriceValue,
 } from '../../lib/locale-format';
 import {
@@ -1155,7 +1156,7 @@ export function evaluateExtensionPriceVerdict(params: {
     return {
       verdict: 'inflated_fake_sale',
       badgeLabel: 'Cảnh báo giảm giá ảo',
-      explanation: `Gian hàng treo giá gạch ngang ${fmtExtPrice(effectiveOriginalPrice)} (-${claimedDiscountPct}%), nhưng giá bán thực tế (${fmtExtPrice(effectivePrice)}) vẫn cao hơn hoặc ngang trung vị thị trường (${fmtExtPrice(marketMedianPrice)}) và vượt đỉnh lịch sử (${fmtExtPrice(histMax)}).`,
+      explanation: `Gian hàng treo giá gạch ngang ${fmtExtPrice(effectiveOriginalPrice)} (-${formatPlainPercent(claimedDiscountPct, 'vi')}%), nhưng giá bán thực tế (${fmtExtPrice(effectivePrice)}) vẫn cao hơn hoặc ngang trung vị thị trường (${fmtExtPrice(marketMedianPrice)}) và vượt đỉnh lịch sử (${fmtExtPrice(histMax)}).`,
       messageKey: 'fake_discount',
       messageParams: {
         originalPrice: effectiveOriginalPrice,
@@ -1238,8 +1239,8 @@ export function evaluateExtensionPriceVerdict(params: {
   if (vsMarketMedianPct >= 6) {
     return {
       verdict: 'above_market',
-      badgeLabel: `Cao hơn thị trường +${vsMarketMedianPct}%`,
-      explanation: `Giá đang xem (${fmtExtPrice(effectivePrice)}) cao hơn trung vị thị trường (${fmtExtPrice(marketMedianPrice)}) khoảng ${vsMarketMedianPct}%, nhưng shop không treo giá gạch ngang khống.`,
+      badgeLabel: `Cao hơn thị trường +${formatPlainPercent(vsMarketMedianPct, 'vi')}%`,
+      explanation: `Giá đang xem (${fmtExtPrice(effectivePrice)}) cao hơn trung vị thị trường (${fmtExtPrice(marketMedianPrice)}) khoảng ${formatPlainPercent(vsMarketMedianPct, 'vi')}%, nhưng shop không treo giá gạch ngang khống.`,
       messageKey: 'above_market',
       messageParams: { effectivePrice, marketMedianPrice, vsMarketMedianPct },
       currency: offerCurrency,

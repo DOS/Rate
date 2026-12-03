@@ -547,6 +547,12 @@
   "categoryBankBranches": {
     "message": "Pobočky bank"
   },
+  "categoryHostingProviders": {
+    "message": "Poskytovatelé hostingu a cloudu"
+  },
+  "categoryTelecomProviders": {
+    "message": "Telekomunikační operátoři"
+  },
   "categoryFallback": {
     "message": "Zařízení"
   },

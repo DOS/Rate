@@ -1503,7 +1503,7 @@ async function runMcpTestSuite() {
     'get_place_location_facets',
     'get_item_relations',
     'get_bank_type_facets',
-    '34 Canonical Categories',
+    '36 Canonical Categories',
     'Wave E6',
     '/api/v1/rate/chains/{slug}/branches',
     '6-axis Review Trust Model v2',
@@ -1562,6 +1562,10 @@ async function runMcpTestSuite() {
     ['Chain organizations', ['chains']],
     ['Bank organizations', ['banks']],
     ['Bank branch places', ['bank-branches']],
+    [
+      'Service provider organizations',
+      ['hosting-providers', 'telecom-providers'],
+    ],
   ];
   assert.deepEqual(
     MCP_SUPPORTED_CATEGORY_GROUPS.map((g) => [g.label, [...g.slugs]]),
@@ -1570,9 +1574,9 @@ async function runMcpTestSuite() {
   const enumCategories = SUPPORTED_CATEGORY_ENUM.options.filter(
     (c) => c !== 'all'
   );
-  assert.equal(enumCategories.length, 34);
-  assert.equal(SUPPORTED_CATEGORY_ENUM.options.length, 35);
-  assert.equal(MCP_SUPPORTED_CATEGORY_COUNT, 34);
+  assert.equal(enumCategories.length, 36);
+  assert.equal(SUPPORTED_CATEGORY_ENUM.options.length, 37);
+  assert.equal(MCP_SUPPORTED_CATEGORY_COUNT, 36);
   assert.deepEqual(
     MCP_SUPPORTED_CATEGORY_GROUPS.flatMap((g) => [...g.slugs]),
     enumCategories,
@@ -1594,7 +1598,7 @@ async function runMcpTestSuite() {
     ['MCP_SERVER_INSTRUCTIONS', MCP_SERVER_INSTRUCTIONS],
     ['search_verified_catalog description', searchTool.description],
   ] as const) {
-    assert.match(text, /34 categories/, `${label} must say 34 categories`);
+    assert.match(text, /36 categories/, `${label} must say 36 categories`);
     assert.doesNotMatch(
       text,
       /\b5 (device |hardware |tech )?categories\b/,
@@ -1621,7 +1625,7 @@ async function runMcpTestSuite() {
   assert.match(MCP_SERVER_INSTRUCTIONS, /compare_devices_by_use_case/);
   assert.match(MCP_SERVER_INSTRUCTIONS, /ok: false, isError: true/);
   assert.match(MCP_SERVER_INSTRUCTIONS, /fewer than two requested slugs/);
-  assert.match(dealsTool.description, /34 categories/);
+  assert.match(dealsTool.description, /36 categories/);
   assert.match(
     dealsTool.description,
     /19 non-place, non-organization categories/
@@ -1685,7 +1689,7 @@ async function runMcpTestSuite() {
   ]);
   assert.match(
     searchSchemaFor19.properties.category?.description ?? '',
-    /34 supported categories/
+    /36 supported categories/
   );
   const dealsSchemaFor19 = dealsTool.inputSchema as {
     properties: Record<string, { enum?: string[]; description?: string }>;
@@ -1721,12 +1725,12 @@ async function runMcpTestSuite() {
     /maps to price on bank-savings, internet-telecom, restaurants, cafes, dental-clinics, spas-aesthetics, credit-cards, and vps-hosting/
   );
 
-  assert.match(llmsBody, /across 34 categories/);
+  assert.match(llmsBody, /across 36 categories/);
   assert.match(
     llmsBody,
     /`value` slot maps to `price` on `bank-savings`, `internet-telecom`, `restaurants`, `cafes`, `dental-clinics`, `spas-aesthetics`, `credit-cards`, and `vps-hosting`/
   );
-  assert.match(llmsBody, /\*\*34 Canonical Categories\*\*/);
+  assert.match(llmsBody, /\*\*36 Canonical Categories\*\*/);
   assert.match(llmsBody, /no published items yet returns empty results/);
   assert.match(llmsBody, /for category-filtered tools/);
   assert.match(llmsBody, /`ok: false`.*`isError: true`/);
@@ -1739,7 +1743,11 @@ async function runMcpTestSuite() {
   assert.doesNotMatch(llmsBody, /5 Canonical Categories/);
   assert.doesNotMatch(llmsBody, /32 category slugs|32 Canonical Categories/);
   assert.doesNotMatch(llmsBody, /across 10-group (hardware )?specs/);
-  assert.ok(llmsBody.includes('`chains`, `banks`, `bank-branches`'));
+  assert.ok(
+    llmsBody.includes(
+      '`chains`, `banks`, `bank-branches`, `hosting-providers`, and `telecom-providers`'
+    )
+  );
   for (const [groupLabel, slugs] of expectedCategoryGroups) {
     assert.ok(
       llmsBody.includes(`  - ${groupLabel} (${slugs.length}): `),
@@ -1773,7 +1781,7 @@ async function runMcpTestSuite() {
     endpoints: { mcp: string; transport: string };
     tools: Array<{ name: string; description: string }>;
   };
-  assert.match(wkJson.description, /34 categories/);
+  assert.match(wkJson.description, /36 categories/);
   assert.match(wkJson.description, /category-scoped specs/);
   assert.match(wkJson.description, /category-filtered tools/);
   assert.match(wkJson.description, /compare_devices_by_use_case/);
@@ -3965,7 +3973,7 @@ async function runMcpTestSuite() {
   ).properties;
   assert.match(
     compareToolProps?.persona?.description ?? '',
-    /all 34 canonical categories/
+    /all 36 canonical categories/
   );
   assert.doesNotMatch(
     compareToolProps?.persona?.description ?? '',

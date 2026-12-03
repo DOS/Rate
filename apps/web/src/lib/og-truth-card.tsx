@@ -25,6 +25,7 @@ import { isValidComboSlugToken } from './combo-cart-links';
 import {
   formatNumber,
   formatPercent,
+  formatPlainPercent,
   localizeDecimalPoints,
   resolveListingUnitSuffix,
   sanitizeCurrencyPriceValue,
@@ -125,6 +126,20 @@ export function resolveOgOrganizationCategoryLabel(
   }
   if (catSlug === 'banks') {
     return locale === 'en' ? 'Bank' : locale === 'cs' ? 'Banka' : 'Ngân hàng';
+  }
+  if (catSlug === 'hosting-providers') {
+    return locale === 'en'
+      ? 'Hosting & Cloud provider'
+      : locale === 'cs'
+        ? 'Poskytovatel hostingu a cloudu'
+        : 'Nhà cung cấp Hosting & Cloud';
+  }
+  if (catSlug === 'telecom-providers') {
+    return locale === 'en'
+      ? 'Telecom & ISP provider'
+      : locale === 'cs'
+        ? 'Telekomunikační operátor'
+        : 'Nhà mạng & Viễn thông';
   }
   return locale === 'en'
     ? 'Verified organization'
@@ -1261,14 +1276,11 @@ function renderProductCardElement(
 
   const savingsPctStr =
     data.savingsPct > 0
-      ? localizeDecimalPoints(clampSafePct(data.savingsPct).toFixed(1), locale)
+      ? formatPlainPercent(clampSafePct(data.savingsPct).toFixed(1), locale)
       : '';
   const fakeMarkupStr =
     data.fakeMarkupPct > 0
-      ? localizeDecimalPoints(
-          clampSafePct(data.fakeMarkupPct).toFixed(1),
-          locale
-        )
+      ? formatPlainPercent(clampSafePct(data.fakeMarkupPct).toFixed(1), locale)
       : '';
 
   const headerEyebrow = isOrganization
@@ -2155,7 +2167,7 @@ function renderDealsCardElement(
             </div>
           ) : (
             dealsToShow.map((deal, idx) => {
-              const pctStr = localizeDecimalPoints(
+              const pctStr = formatPlainPercent(
                 clampSafePct(deal.savingsPct).toFixed(1),
                 locale
               );
@@ -2437,7 +2449,7 @@ function renderComboCardElement(
   );
   const savingsPctStr =
     data.savingsVsSingleStorePct > 0
-      ? localizeDecimalPoints(
+      ? formatPlainPercent(
           clampSafePct(data.savingsVsSingleStorePct).toFixed(1),
           locale
         )

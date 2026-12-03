@@ -40,6 +40,8 @@ export const RATE_ROUTES = {
   CHAINS: '/chains',
   BANKS: '/banks',
   BANK_BRANCHES: '/bank-branches',
+  HOSTING_PROVIDERS: '/hosting-providers',
+  TELECOM_PROVIDERS: '/telecom-providers',
   DEALS: '/deals',
   LEADERBOARD: '/leaderboard',
   MERCHANTS: '/merchants',

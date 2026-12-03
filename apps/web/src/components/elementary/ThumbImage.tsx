@@ -36,7 +36,7 @@ export default function ThumbImage({
       style={{ width: size, height: size, objectFit: 'contain' }}
       fallback={
         <span
-          className={`${className} d-inline-flex align-items-center justify-content-center`}
+          className={`${className ? `${className} ` : ''}inline-flex items-center justify-center`}
           style={{ width: size, height: size }}
         >
           <ImagePlaceholder

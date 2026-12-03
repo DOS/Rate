@@ -60,6 +60,8 @@ const ORGANIZATION_CATEGORY_SLUGS = new Set([
   'property-management',
   'chains',
   'banks',
+  'hosting-providers',
+  'telecom-providers',
 ]);
 const SMALL_APPLIANCE_CATEGORY_SLUGS = new Set(['air-purifiers']);
 const RETAIL_CONSUMABLE_CATEGORY_SLUGS = new Set([

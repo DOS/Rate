@@ -1270,6 +1270,70 @@ export function extractRatingFromJsonLd(aggRaw: unknown): {
   return { ratingStar, ratingCount };
 }
 
+const TITLE_SPEC_SEGMENT_INPUT_MAX_CODE_POINTS = 128;
+const TITLE_SPEC_SEGMENT_MAX_LENGTH = 48;
+const MAX_KEPT_TITLE_SPEC_SEGMENTS = 5;
+
+const TITLE_BOILERPLATE_SEGMENT_RE =
+  /(?:^|[^\p{L}])(?:ch\u00ednh h\u00e3ng|gi\u00e1 r\u1ebb|gi\u00e1 t\u1ed1t|gi\u00e1 s\u1ed1c|tr\u1ea3 g\u00f3p|gi\u1ea3m gi\u00e1|\u01b0u \u0111\u00e3i|khuy\u1ebfn m\u00e3i|freeship|mi\u1ec5n ph\u00ed|giao nhanh|b\u1ea3o h\u00e0nh|mua ngay|\u0111\u1eb7t tr\u01b0\u1edbc|h\u00e0ng m\u1edbi|qu\u00e0 t\u1eb7ng|t\u1eb7ng k\u00e8m|nh\u1eadp kh\u1ea9u|nh\u00e0 thu\u1ed1c|c\u1eeda h\u00e0ng|official store|mall)(?:$|[^\p{L}])/iu;
+
+const TITLE_SPEC_CASE_INSENSITIVE_PATTERNS: readonly RegExp[] = [
+  // Storage and memory
+  /(?:^|[^\p{L}\d])\d{1,6}(?:[.,]\d{1,2})? ?(?:GB|TB|MB)(?:$|[^\p{L}\d])/iu,
+  // Display size (inch, numeric-prefixed "in", or quote mark) and refresh rate
+  /(?:^|[^\p{L}\d])\d{1,4}(?:[.,]\d{1,2})? ?(?:inch|in)(?:$|[^\p{L}\d])/iu,
+  /(?:^|[^\p{L}\d])\d{1,4}(?:[.,]\d{1,2})?"(?:$|[^\p{L}\d])/u,
+  /(?:^|[^\p{L}\d])\d{1,4}(?:[.,]\d{1,2})? ?Hz(?:$|[^\p{L}\d])/iu,
+  // Display resolution and panel keywords
+  /(?:^|[^\p{L}\d])(?:[48]K|WQHD|QHD|FHD|UHD|Neo QLED|Mini LED|AMOLED|QLED|OLED|IPS)(?:$|[^\p{L}\d])/iu,
+  // Home appliances (capacity, power, cooling, airflow)
+  /(?:^|[^\p{L}\d])\d{1,6}(?:[.,]\d{1,3})? ?(?:HP|BTU|ng\u1ef1a|l[i\u00ed]t|L|kg|m[3\u00b3]\/h|W)(?:$|[^\p{L}\d])/iu,
+  /(?:^|[^\p{L}\d])inverter(?:$|[^\p{L}\d])/iu,
+  // Camera, cosmetics, and consumables
+  /(?:^|[^\p{L}\d])\d{1,6}(?:[.,]\d{1,2})? ?(?:MP|mm|ml|mcg|mg|IU|g|vi\u00ean|g\u00f3i|mi\u1ebfng|t\u00e3)(?:$|[^\p{L}\d])/iu,
+  /(?:^|[^\p{L}\d])SPF ?\d{1,3}\+?(?: PA\+{1,4})?(?:$|[^\p{L}\d])/iu,
+];
+
+// Keep "VA" case-sensitive so unaccented Vietnamese "va" ("and") is not matched.
+const TITLE_SPEC_VA_PANEL_RE = /(?:^|[^\p{L}\d])VA(?:$|[^\p{L}\d])/u;
+
+/**
+ * Returns true if a post-pipe product title segment contains useful technical
+ * or pack-size specifications rather than promotional, store, or price boilerplate.
+ */
+export function isUsefulTitleSpecSegment(segment: string): boolean {
+  if (typeof segment !== 'string') return false;
+  const bounded = sliceCodePoints(
+    stripLoneSurrogates(segment),
+    TITLE_SPEC_SEGMENT_INPUT_MAX_CODE_POINTS
+  )
+    .normalize('NFC')
+    .replace(/[\p{Cc}\s]+/gu, ' ')
+    .trim();
+  if (!bounded || bounded.length > TITLE_SPEC_SEGMENT_MAX_LENGTH) {
+    return false;
+  }
+
+  // Reject price strings (currency symbols or trailing currency markers).
+  if (
+    bounded.includes('\u20ab') ||
+    /(?:^|[^\p{L}])vn[d\u0111](?:$|[^\p{L}])/iu.test(bounded) ||
+    /\d\s?\u0111(?:$|[^\p{L}])/iu.test(bounded)
+  ) {
+    return false;
+  }
+
+  // Reject promotional, store, shipping, and warranty boilerplate phrases.
+  if (TITLE_BOILERPLATE_SEGMENT_RE.test(bounded)) {
+    return false;
+  }
+
+  return (
+    TITLE_SPEC_CASE_INSENSITIVE_PATTERNS.some((re) => re.test(bounded)) ||
+    TITLE_SPEC_VA_PANEL_RE.test(bounded)
+  );
+}
+
 export function cleanExtractedProductTitle(rawTitle: string): string {
   if (typeof rawTitle !== 'string') return '';
   // Bound code points and collapse whitespace first so suffix matching stays strictly O(N).
@@ -1296,10 +1360,13 @@ export function cleanExtractedProductTitle(rawTitle: string): string {
   if (pipeSegments.length === 0) return '';
 
   const keptSegments: string[] = [pipeSegments[0]!];
+  let keptSpecCount = 0;
   for (let i = 1; i < pipeSegments.length; i++) {
+    if (keptSpecCount >= MAX_KEPT_TITLE_SPEC_SEGMENTS) break;
     const seg = pipeSegments[i]!;
-    if (/\b\d+\s*(?:GB|TB)\b/i.test(seg)) {
+    if (isUsefulTitleSpecSegment(seg)) {
       keptSegments.push(seg);
+      keptSpecCount += 1;
     }
   }
 

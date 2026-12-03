@@ -30,6 +30,19 @@ export const CONSUMER_ELECTRONICS_DISPLAY_CATEGORIES = new Set([
   'earbuds',
 ]);
 
+export const CONSUMABLE_DISPLAY_CATEGORIES = new Set([
+  'cosmetics',
+  'supplements',
+  'mother-baby',
+]);
+
+export const SERVICE_DISPLAY_CATEGORIES = new Set([
+  'bank-savings',
+  'internet-telecom',
+  'credit-cards',
+  'vps-hosting',
+]);
+
 export type ApplianceDisplayCategory =
   | 'tvs'
   | 'air-conditioners'
@@ -43,10 +56,18 @@ export type ComputingImagingDisplayCategory =
 export type ConsumerElectronicsDisplayCategory =
   'tablets' | 'smartwatches' | 'earbuds';
 
+export type ConsumableDisplayCategory =
+  'cosmetics' | 'supplements' | 'mother-baby';
+
+export type ServiceDisplayCategory =
+  'bank-savings' | 'internet-telecom' | 'credit-cards' | 'vps-hosting';
+
 export type DisplayTitleCategory =
   | ApplianceDisplayCategory
   | ComputingImagingDisplayCategory
-  | ConsumerElectronicsDisplayCategory;
+  | ConsumerElectronicsDisplayCategory
+  | ConsumableDisplayCategory
+  | ServiceDisplayCategory;
 
 export const STANDARD_TV_INCH_SIZES = new Set<number>([
   24, 32, 40, 42, 43, 48, 50, 55, 58, 60, 65, 70, 75, 77, 83, 85, 86, 98, 100,
@@ -76,6 +97,13 @@ export type LocalizedDisplayNames = Readonly<Record<FormatLocale, string>>;
 
 const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
   Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
+function lookupOwn<T>(
+  table: Readonly<Record<string, T>>,
+  key: string
+): T | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
 
 const UNIT_SUFFIX_BLACKLIST = new Set([
   'hz',
@@ -294,6 +322,18 @@ export function isApplianceDisplayCategory(
   return APPLIANCE_DISPLAY_CATEGORIES.has(normalizeCategorySlug(categorySlug));
 }
 
+export function isConsumableDisplayCategory(
+  categorySlug: unknown
+): categorySlug is ConsumableDisplayCategory {
+  return CONSUMABLE_DISPLAY_CATEGORIES.has(normalizeCategorySlug(categorySlug));
+}
+
+export function isServiceDisplayCategory(
+  categorySlug: unknown
+): categorySlug is ServiceDisplayCategory {
+  return SERVICE_DISPLAY_CATEGORIES.has(normalizeCategorySlug(categorySlug));
+}
+
 export function isDisplayTitleCategory(
   categorySlug: unknown
 ): categorySlug is DisplayTitleCategory {
@@ -301,7 +341,9 @@ export function isDisplayTitleCategory(
   return (
     APPLIANCE_DISPLAY_CATEGORIES.has(clean) ||
     COMPUTING_IMAGING_DISPLAY_CATEGORIES.has(clean) ||
-    CONSUMER_ELECTRONICS_DISPLAY_CATEGORIES.has(clean)
+    CONSUMER_ELECTRONICS_DISPLAY_CATEGORIES.has(clean) ||
+    CONSUMABLE_DISPLAY_CATEGORIES.has(clean) ||
+    SERVICE_DISPLAY_CATEGORIES.has(clean)
   );
 }
 
@@ -557,27 +599,31 @@ function normalizeTvResolution(raw: unknown): string {
 }
 
 function hasTokenBoundary(haystack: string, token: string): boolean {
-  const cleanToken = token.trim();
-  if (!cleanToken || !haystack) return false;
+  const cleanToken = token.normalize('NFC').trim();
+  const normHaystack = haystack ? haystack.normalize('NFC') : '';
+  if (!cleanToken || !normHaystack) return false;
   const normalizedToken = escapeRegExp(cleanToken).replace(/\s+/g, '\\s+');
   const re = new RegExp(
     `(?<![A-Za-z0-9\\p{L}])${normalizedToken}(?![A-Za-z0-9\\p{L}])`,
     'iu'
   );
-  return re.test(haystack);
+  return re.test(normHaystack);
 }
 
 function stripLeadingBrand(text: string, brand: string): string {
-  if (!text || !brand) return text;
+  const cleanBrand = brand ? brand.normalize('NFC').trim() : '';
+  if (!text || !cleanBrand) return text;
   const re = new RegExp(
-    `^${escapeRegExp(brand)}(?=$|[\\s\\-_/.,:])[\\s\\-_/.,:]*`,
+    `^${escapeRegExp(cleanBrand)}(?=$|[\\s\\-_/.,:])[\\s\\-_/.,:]*`,
     'iu'
   );
-  let out = text.trim();
-  while (re.test(out)) {
-    out = out.replace(re, '').trim();
+  let out = text.normalize('NFC').trim();
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(out)) !== null) {
+    if (!match[0]) break;
+    out = out.slice(match[0].length).trimStart();
   }
-  return out;
+  return out.trim();
 }
 
 function stripCategoryPhrases(text: string): string {
@@ -676,8 +722,11 @@ function resolveComputingImagingModelSegment(
 }
 
 function resolveBrand(product: ProductDisplayTitleInput): string {
-  const raw = typeof product.brand === 'string' ? product.brand.trim() : '';
-  if (!raw || UNKNOWN_BRAND_RE.test(raw)) return '';
+  const raw =
+    typeof product.brand === 'string'
+      ? product.brand.normalize('NFC').replace(/\s+/g, ' ').trim()
+      : '';
+  if (!raw || raw.length > 120 || UNKNOWN_BRAND_RE.test(raw)) return '';
   return raw;
 }
 
@@ -685,8 +734,9 @@ function stripSpecTokensFromFallback(
   text: string,
   tokensToStrip: readonly string[]
 ): string {
-  let out = text;
+  let out = text.normalize('NFC');
   const sortedTokens = [...tokensToStrip]
+    .map((t) => t.normalize('NFC').trim())
     .filter(Boolean)
     .sort((a, b) => b.length - a.length);
   for (const tok of sortedTokens) {
@@ -798,7 +848,7 @@ function resolveDoorStyleLabel(
       cs: 'mini',
     },
   };
-  return map[key]?.[locale] ?? '';
+  return lookupOwn(map, key)?.[locale] ?? '';
 }
 
 function resolveWashingStyleLabel(
@@ -1087,7 +1137,7 @@ function formatTvTitle(
     resolution,
     resolutionNameMatch?.value ?? '',
     resolutionNameMatch?.matchedText ?? '',
-    ...(TV_RESOLUTION_SYNONYMS[resolution] ?? []),
+    ...(lookupOwn(TV_RESOLUTION_SYNONYMS, resolution) ?? []),
     ...(sizeInch !== null
       ? [
           `${sizeInch} inch`,
@@ -1973,14 +2023,14 @@ function formatMonitorTitle(
     panelType,
     panelNameMatch?.value ?? '',
     panelNameMatch?.matchedText ?? '',
-    ...(MONITOR_PANEL_SYNONYMS[panelType] ?? []),
+    ...(lookupOwn(MONITOR_PANEL_SYNONYMS, panelType) ?? []),
     ...(panelNameMatch
-      ? (MONITOR_PANEL_SYNONYMS[panelNameMatch.value] ?? [])
+      ? (lookupOwn(MONITOR_PANEL_SYNONYMS, panelNameMatch.value) ?? [])
       : []),
     resolution,
     resolutionNameMatch?.value ?? '',
     resolutionNameMatch?.matchedText ?? '',
-    ...(MONITOR_RESOLUTION_SYNONYMS[resolution] ?? []),
+    ...(lookupOwn(MONITOR_RESOLUTION_SYNONYMS, resolution) ?? []),
     hzToken,
     hzFallback?.matchedText ?? '',
     ...(hzVal !== null ? [`${hzVal} Hz`, `${hzVal}Hz`] : []),
@@ -2290,12 +2340,1916 @@ function formatEarbudsTitle(
   );
 }
 
+const MAX_CONSUMABLE_INPUT_LEN = 1_024;
+const MAX_CONSUMABLE_MODEL_LEN = 200;
+const MAX_CONSUMABLE_SERVING_LEN = 40;
+
+function cleanConsumableName(product: ProductDisplayTitleInput): string {
+  const raw =
+    typeof product.name === 'string'
+      ? product.name.trim().slice(0, MAX_CONSUMABLE_INPUT_LEN)
+      : '';
+  if (!raw) return '';
+  return stripPromoWords(
+    raw.normalize('NFC').replace(/\s+/g, ' ').trim(),
+    false
+  );
+}
+
+type ConsumableMeasureUnitGroup = 'ml' | 'g' | 'l' | 'kg';
+
+interface ParsedConsumableMeasure {
+  readonly formatted: string;
+  readonly numVariants: readonly string[];
+  readonly unitGroup: ConsumableMeasureUnitGroup;
+  readonly matchedText: string;
+}
+
+interface ParsedSpfPa {
+  readonly spfVal: number | null;
+  readonly spfPlus: boolean;
+  readonly spfToken: string;
+  readonly paPluses: string;
+  readonly paToken: string;
+  readonly matchedSpfText: string;
+  readonly matchedPaText: string;
+}
+
+function normalizeConsumableLookupKey(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .slice(0, 128)
+    .trim()
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+function clipBoundedText(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  let cut = '';
+  for (const ch of text) {
+    if (cut.length + ch.length > maxLen) break;
+    cut += ch;
+  }
+  const space = cut.lastIndexOf(' ');
+  return (space > maxLen / 2 ? cut.slice(0, space) : cut).trim();
+}
+
+function cleanConsumableModelRemainder(text: string): string {
+  let out = text.replace(/\s+/g, ' ').trim();
+  for (let i = 0; i < 4; i++) {
+    const next = out
+      .replace(/\(\s*[-|/,.\s]{0,12}\)/g, ' ')
+      .replace(/\(\s*[-|/,.\s]{1,12}/g, '(')
+      .replace(/(?<![-|/,.\s])[-|/,.\s]{1,12}\)/g, ')')
+      .replace(/ ?\/ ?(?:\/ ?){1,8}/g, ' / ')
+      .replace(/ ?\| ?(?:\| ?){1,8}/g, ' | ')
+      .replace(/ ?, ?(?:, ?){1,8}/g, ', ')
+      .replace(/, ?[-|/] ?/g, ', ')
+      .replace(/ ?[-|/] ?,/g, ',')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[\s\-|/,.:;+]+/g, '')
+      .replace(/(?<![\s\-|/,.:;])[\s\-|/,.:;]+$/g, '')
+      .replace(/(?:^|\s)[+]{1,8}$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+function stripStandaloneBrand(text: string, brand: string): string {
+  const cleanBrand = brand ? brand.normalize('NFC').trim() : '';
+  if (!text || cleanBrand.length < 2 || cleanBrand.length > 120) return text;
+  const escaped = escapeRegExp(cleanBrand).replace(/\s+/g, '\\s+');
+  const re = new RegExp(
+    `(?<![A-Za-z0-9\\p{L}])${escaped}(?![A-Za-z0-9\\p{L}])`,
+    'giu'
+  );
+  return text.normalize('NFC').replace(re, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function cleanConsumableSegment(
+  raw: string,
+  brand: string,
+  knownSpecTokens: readonly string[],
+  prefixPatterns: readonly RegExp[],
+  noisePatterns: readonly RegExp[],
+  stripMidBrand = true
+): string {
+  if (!raw) return '';
+  let out = stripPromoWords(
+    raw.slice(0, MAX_CONSUMABLE_INPUT_LEN).normalize('NFC'),
+    false
+  );
+  out = stripPatternList(out, prefixPatterns, '');
+  out = stripPatternList(out, noisePatterns, ' ');
+  out = stripLeadingBrand(out, brand);
+  out = stripPatternList(out, prefixPatterns, '');
+  out = stripLeadingBrand(out, brand);
+  out = stripSpecTokensFromFallback(out, knownSpecTokens);
+  out = stripLeadingBrand(out, brand);
+  out = stripPatternList(out, prefixPatterns, '');
+  out = stripLeadingBrand(out, brand);
+  if (stripMidBrand) {
+    out = stripStandaloneBrand(out, brand);
+  }
+  return clipBoundedText(
+    cleanConsumableModelRemainder(out),
+    MAX_CONSUMABLE_MODEL_LEN
+  );
+}
+
+function resolveConsumableModelSegment(
+  product: ProductDisplayTitleInput,
+  brand: string,
+  knownSpecTokens: readonly string[],
+  prefixPatterns: readonly RegExp[],
+  noisePatterns: readonly RegExp[]
+): string {
+  const rawName =
+    typeof product.name === 'string'
+      ? product.name.trim().slice(0, MAX_CONSUMABLE_INPUT_LEN)
+      : '';
+  const rawModel =
+    typeof product.model === 'string' &&
+    !UNKNOWN_BRAND_RE.test(product.model.trim())
+      ? product.model.trim().slice(0, MAX_CONSUMABLE_INPUT_LEN)
+      : '';
+
+  const nameRemainder = cleanConsumableSegment(
+    rawName,
+    brand,
+    knownSpecTokens,
+    prefixPatterns,
+    noisePatterns
+  );
+  const modelRemainder = cleanConsumableSegment(
+    rawModel,
+    brand,
+    knownSpecTokens,
+    prefixPatterns,
+    noisePatterns
+  );
+
+  if (!nameRemainder) return modelRemainder;
+  if (!modelRemainder) return nameRemainder;
+  if (hasTokenBoundary(nameRemainder, modelRemainder)) return nameRemainder;
+  if (hasTokenBoundary(modelRemainder, nameRemainder)) return modelRemainder;
+  return nameRemainder;
+}
+
+function formatNormalizedMeasureNumber(rawNum: string): string {
+  const clean = rawNum.replace(',', '.');
+  const num = Number.parseFloat(clean);
+  if (!Number.isFinite(num) || num <= 0) return '';
+  return Number.isInteger(num)
+    ? String(num)
+    : clean.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+}
+
+function buildParsedConsumableMeasure(
+  rawNum: string,
+  rawUnit: string,
+  locale: FormatLocale,
+  matchedText: string
+): ParsedConsumableMeasure | null {
+  const cleanNum = formatNormalizedMeasureNumber(rawNum);
+  if (!cleanNum) return null;
+  const val = Number.parseFloat(cleanNum);
+  const unitLower = rawUnit.toLowerCase();
+
+  let unitGroup: ConsumableMeasureUnitGroup | null = null;
+  let canonicalUnit = '';
+  if (unitLower === 'ml') {
+    if (val < 1 || val > 10_000) return null;
+    unitGroup = 'ml';
+    canonicalUnit = 'ml';
+  } else if (
+    unitLower === 'g' ||
+    unitLower === 'gr' ||
+    unitLower === 'gram' ||
+    unitLower === 'grams'
+  ) {
+    if (val < 0.1 || val > 10_000) return null;
+    unitGroup = 'g';
+    canonicalUnit = 'g';
+  } else if (
+    unitLower === 'l' ||
+    unitLower === 'lít' ||
+    unitLower === 'lit' ||
+    unitLower === 'liter' ||
+    unitLower === 'liters' ||
+    unitLower === 'litre' ||
+    unitLower === 'litres'
+  ) {
+    if (val < 0.1 || val > 50) return null;
+    unitGroup = 'l';
+    canonicalUnit = 'L';
+  } else if (unitLower === 'kg') {
+    if (val < 0.1 || val > 50) return null;
+    unitGroup = 'kg';
+    canonicalUnit = 'kg';
+  }
+  if (!unitGroup) return null;
+
+  const localizedNum = formatPlainNumber(cleanNum, locale);
+  const numVariants = Array.from(
+    new Set([cleanNum, cleanNum.replace('.', ','), localizedNum])
+  );
+  return {
+    formatted: `${localizedNum}${canonicalUnit}`,
+    numVariants,
+    unitGroup,
+    matchedText,
+  };
+}
+
+const CONSUMABLE_EXACT_MEASURE_RE =
+  /^(\d{1,4}(?:[.,]\d{1,2})?)\s{0,2}(ml|gr|grams?|g|l[ií]t|liters?|litres?|l|kg)$/iu;
+const CONSUMABLE_INLINE_MEASURE_RE =
+  /(?<![\p{L}\d.])(\d{1,4}(?:[.,]\d{1,2})?)\s{0,2}(ml|gr|grams?|g|l[ií]t|liters?|litres?|l|kg)(?![\p{L}\d])/iu;
+
+function parseConsumableMeasure(
+  raw: unknown,
+  locale: FormatLocale
+): ParsedConsumableMeasure | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.slice(0, 32).normalize('NFC').trim();
+  const match = CONSUMABLE_EXACT_MEASURE_RE.exec(trimmed);
+  if (!match?.[1] || !match[2]) return null;
+  return buildParsedConsumableMeasure(match[1], match[2], locale, match[0]);
+}
+
+function extractConsumableMeasure(
+  text: string,
+  locale: FormatLocale
+): ParsedConsumableMeasure | null {
+  if (!text) return null;
+  const globalRe = new RegExp(
+    CONSUMABLE_INLINE_MEASURE_RE.source,
+    `${CONSUMABLE_INLINE_MEASURE_RE.flags}g`
+  );
+  let m: RegExpExecArray | null;
+  while ((m = globalRe.exec(text)) !== null) {
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    const prefix = text.slice(Math.max(0, start - 16), start);
+    const trailing = text.slice(end, end + 8);
+    if (
+      /(?:\d\s{0,2}[-~]\s{0,2}|(?:d[uư][oơớ]i|tr[eê]n|t[uừ]|cho\s{1,2}b[eé])\s{0,2})$/iu.test(
+        prefix
+      ) ||
+      /^\s{0,2}[-~]\s{0,2}\d/iu.test(trailing)
+    ) {
+      continue;
+    }
+    const parsed = buildParsedConsumableMeasure(m[1]!, m[2]!, locale, m[0]);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+const CONSUMABLE_UNIT_PATTERNS: Record<ConsumableMeasureUnitGroup, string> = {
+  ml: 'ml',
+  g: 'g|gr|grams?',
+  l: 'l|l[ií]t|lit|liters?|litres?',
+  kg: 'kg',
+};
+
+function buildConsumableMeasureKnownTokens(
+  measure: ParsedConsumableMeasure
+): string[] {
+  const unitLists: Record<ConsumableMeasureUnitGroup, readonly string[]> = {
+    ml: ['ml', ' ml'],
+    g: ['g', ' g', 'gr', ' gr', 'gram', ' gram', 'grams'],
+    l: ['L', ' L', 'l', ' l', 'lít', ' lít', 'lit', ' liter', ' liters'],
+    kg: ['kg', ' kg'],
+  };
+  const out: string[] = [measure.matchedText];
+  for (const num of measure.numVariants) {
+    for (const suffix of unitLists[measure.unitGroup]) {
+      out.push(`${num}${suffix}`);
+    }
+  }
+  return out;
+}
+
+function hasConsumableMeasureToken(
+  text: string,
+  measure: ParsedConsumableMeasure
+): boolean {
+  if (!text) return false;
+  const unitPat = CONSUMABLE_UNIT_PATTERNS[measure.unitGroup];
+  const norm = text.normalize('NFC');
+  return measure.numVariants.some((num) => hasMeasureToken(norm, num, unitPat));
+}
+
+function buildConsumableLocalizedTitle(
+  locale: FormatLocale,
+  prefixLabel: string,
+  shouldPrependPrefix: boolean,
+  brand: string,
+  model: string,
+  enSuffixLabel: string,
+  shouldAppendEnSuffix: boolean,
+  trailing: readonly string[]
+): string {
+  const parts: string[] = [];
+  if (
+    (locale === 'vi' || locale === 'cs') &&
+    shouldPrependPrefix &&
+    prefixLabel
+  ) {
+    parts.push(prefixLabel);
+  }
+  if (brand) parts.push(brand);
+  if (model && model.toLowerCase() !== brand.toLowerCase()) {
+    parts.push(model);
+  }
+  if (locale === 'en' && shouldAppendEnSuffix && enSuffixLabel) {
+    parts.push(enSuffixLabel);
+  }
+  for (const token of trailing) {
+    if (token) parts.push(token);
+  }
+  return collapseWhitespace(parts.join(' '), locale).trim();
+}
+
+type CosmeticsProductFormCode =
+  | 'sunscreen'
+  | 'micellar_water'
+  | 'cleanser'
+  | 'serum'
+  | 'mask'
+  | 'toner'
+  | 'lotion'
+  | 'scrub'
+  | 'balm'
+  | 'gel'
+  | 'cream'
+  | 'wash';
+
+const COSMETICS_FORM_LABELS: Readonly<
+  Record<CosmeticsProductFormCode, Readonly<Record<FormatLocale, string>>>
+> = {
+  sunscreen: { vi: 'Kem chống nắng', en: 'Sunscreen', cs: 'Opalovací krém' },
+  micellar_water: {
+    vi: 'Nước tẩy trang',
+    en: 'Micellar Water',
+    cs: 'Micelární voda',
+  },
+  cleanser: {
+    vi: 'Sữa rửa mặt',
+    en: 'Cleanser',
+    cs: 'Čisticí přípravek',
+  },
+  serum: { vi: 'Serum', en: 'Serum', cs: 'Sérum' },
+  mask: { vi: 'Mặt nạ', en: 'Mask', cs: 'Pleťová maska' },
+  toner: { vi: 'Toner', en: 'Toner', cs: 'Tonikum' },
+  lotion: { vi: 'Sữa dưỡng', en: 'Lotion', cs: 'Pleťové mléko' },
+  scrub: { vi: 'Tẩy tế bào chết', en: 'Exfoliating Scrub', cs: 'Peeling' },
+  balm: { vi: 'Sáp dưỡng', en: 'Balm', cs: 'Balzám' },
+  gel: { vi: 'Gel dưỡng', en: 'Gel', cs: 'Gel' },
+  cream: { vi: 'Kem dưỡng', en: 'Cream', cs: 'Krém' },
+  wash: { vi: 'Sữa tắm', en: 'Wash', cs: 'Mycí gel' },
+};
+
+const COSMETICS_FORM_CODE_ALIASES: Readonly<
+  Record<string, CosmeticsProductFormCode>
+> = {
+  sunscreen: 'sunscreen',
+  sunblock: 'sunscreen',
+  kem_chong_nang: 'sunscreen',
+  opalovaci_krem: 'sunscreen',
+  micellar_water: 'micellar_water',
+  nuoc_tay_trang: 'micellar_water',
+  micelarni_voda: 'micellar_water',
+  cleanser: 'cleanser',
+  facial_cleanser: 'cleanser',
+  sua_rua_mat: 'cleanser',
+  cistici_pripravek: 'cleanser',
+  cistici_gel: 'cleanser',
+  serum: 'serum',
+  tinh_chat: 'serum',
+  tinh_chat_serum: 'serum',
+  mask: 'mask',
+  mat_na: 'mask',
+  pletova_maska: 'mask',
+  toner: 'toner',
+  nuoc_can_bang: 'toner',
+  nuoc_can_bang_toner: 'toner',
+  nuoc_hoa_hong: 'toner',
+  tonikum: 'toner',
+  lotion: 'lotion',
+  sua_duong: 'lotion',
+  sua_duong_lotion: 'lotion',
+  pletove_mleko: 'lotion',
+  scrub: 'scrub',
+  exfoliating_scrub: 'scrub',
+  tay_te_bao_chet: 'scrub',
+  peeling: 'scrub',
+  balm: 'balm',
+  sap_duong: 'balm',
+  balzam: 'balm',
+  gel: 'gel',
+  gel_duong: 'gel',
+  cream: 'cream',
+  kem_duong: 'cream',
+  krem: 'cream',
+  wash: 'wash',
+  sua_tam: 'wash',
+  gel_rua_mat_sua_tam: 'wash',
+  myci_gel: 'wash',
+};
+
+const COSMETICS_FORM_RULES: ReadonlyArray<
+  readonly [RegExp, CosmeticsProductFormCode]
+> = [
+  [
+    /(?<![\p{L}\d])(?:kem\s+ch[oố]ng\s+n[aắ]ng|s[uữ]a\s+ch[oố]ng\s+n[aắ]ng|gel\s+ch[oố]ng\s+n[aắ]ng|x[iị]t\s+ch[oố]ng\s+n[aắ]ng|ch[oố]ng\s+n[aắ]ng|opalovac[ií]\s+kr[eé]m|sunscreen|sunblock|sun\s+(?:cream|fluid|milk|gel))(?![\p{L}\d])/iu,
+    'sunscreen',
+  ],
+  [
+    /(?<![\p{L}\d])(?:n[uư][oơớ]c\s+t[aẩ]y\s+trang|d[aầ]u\s+t[aẩ]y\s+trang|s[aá]p\s+t[aẩ]y\s+trang|t[aẩ]y\s+trang|micel[aá]rn[ií]\s+voda|micellar\s+water|cleansing\s+(?:water|oil|balm)|makeup\s+remover)(?![\p{L}\d])/iu,
+    'micellar_water',
+  ],
+  [
+    /(?<![\p{L}\d])(?:t[aẩ]y\s+t[eế]\s+b[aà]o\s+ch[eế]t|t[aẩ]y\s+da\s+ch[eế]t|exfoliating\s+scrub|(?:body|face|facial)\s+scrub|scrub|peeling)(?![\p{L}\d])/iu,
+    'scrub',
+  ],
+  [
+    /(?<![\p{L}\d])(?:s[uữ]a\s+t[aắ]m|gel\s+t[aắ]m|gel\s+r[uử]a\s+m[aặ]t|body\s+wash|shower\s+gel|myc[ií]\s+gel)(?![\p{L}\d])/iu,
+    'wash',
+  ],
+  [
+    /(?<![\p{L}\d])(?:s[uữ]a\s+r[uử]a\s+m[aặ]t|b[oọ]t\s+r[uử]a\s+m[aặ]t|[čc]istic[ií]\s+p[rř][ií]pravek|[čc]istic[ií]\s+gel|(?:facial|foaming)\s+cleanser|cleansing\s+foam|face\s+wash|cleanser)(?![\p{L}\d])/iu,
+    'cleanser',
+  ],
+  [
+    /(?<![\p{L}\d])(?:m[aặ]t\s+n[aạ]|ple[tť]ov[aá]\s+maska|sleeping\s+mask|clay\s+mask|sheet\s+mask|mask)(?![\p{L}\d])/iu,
+    'mask',
+  ],
+  [
+    /(?<![\p{L}\d])(?:n[uư][oơớ]c\s+hoa\s+h[oồ]ng|n[uư][oơớ]c\s+c[aâ]n\s+b[aằ]ng|tonikum|toner)(?![\p{L}\d])/iu,
+    'toner',
+  ],
+  [
+    /(?<![\p{L}\d])(?:tinh\s+ch[aấ]t|s[eé]rum|ampoule|essence)(?![\p{L}\d])/iu,
+    'serum',
+  ],
+  [
+    /(?<![\p{L}\d])(?:s[uữ]a\s+d[uư][oỡ]ng|d[uư][oỡ]ng\s+th[eể]|ple[tť]ov[eé]\s+ml[eé]ko|body\s+lotion|lotion|emulsion)(?![\p{L}\d])/iu,
+    'lotion',
+  ],
+  [
+    /(?<![\p{L}\d])(?:s[aá]p\s+d[uư][oỡ]ng|son\s+d[uư][oỡ]ng|balz[aá]m|lip\s+balm|balm)(?![\p{L}\d])/iu,
+    'balm',
+  ],
+  [
+    /(?<![\p{L}\d])(?:kem\s+d[uư][oỡ]ng|kem\s+m[aắ]t|kem\s+tr[iị]\s+m[uụ]n|kr[eé]m|moisturizer|cream)(?![\p{L}\d])/iu,
+    'cream',
+  ],
+  [/(?<![\p{L}\d])(?:gel\s+d[uư][oỡ]ng|gel)(?![\p{L}\d])/iu, 'gel'],
+  [/(?<![\p{L}\d])baume(?![\p{L}\d])/iu, 'balm'],
+];
+
+const COSMETICS_CATEGORY_PREFIX_PATTERNS: readonly RegExp[] = [
+  new RegExp(
+    `^(?:kem\\s+ch[oố]ng\\s+n[aắ]ng|s[uữ]a\\s+ch[oố]ng\\s+n[aắ]ng|gel\\s+ch[oố]ng\\s+n[aắ]ng|x[iị]t\\s+ch[oố]ng\\s+n[aắ]ng|opalovac[ií]\\s+kr[eé]m|sunscreen|sunblock)${RB}`,
+    'iu'
+  ),
+  new RegExp(
+    `^(?:n[uư][oơớ]c\\s+t[aẩ]y\\s+trang|d[aầ]u\\s+t[aẩ]y\\s+trang|s[aá]p\\s+t[aẩ]y\\s+trang|micel[aá]rn[ií]\\s+voda|micellar\\s+water)${RB}`,
+    'iu'
+  ),
+  new RegExp(
+    `^(?:t[aẩ]y\\s+t[eế]\\s+b[aà]o\\s+ch[eế]t|t[aẩ]y\\s+da\\s+ch[eế]t|exfoliating\\s+scrub|peeling)${RB}`,
+    'iu'
+  ),
+  new RegExp(
+    `^(?:s[uữ]a\\s+r[uử]a\\s+m[aặ]t|b[oọ]t\\s+r[uử]a\\s+m[aặ]t|gel\\s+r[uử]a\\s+m[aặ]t|[čc]istic[ií]\\s+p[rř][ií]pravek|[čc]istic[ií]\\s+gel|facial\\s+cleanser|cleanser)${RB}`,
+    'iu'
+  ),
+  new RegExp(
+    `^(?:s[uữ]a\\s+t[aắ]m|gel\\s+t[aắ]m|body\\s+wash|shower\\s+gel|myc[ií]\\s+gel)${RB}`,
+    'iu'
+  ),
+  new RegExp(`^(?:m[aặ]t\\s+n[aạ]|ple[tť]ov[aá]\\s+maska|mask)${RB}`, 'iu'),
+  new RegExp(
+    `^(?:n[uư][oơớ]c\\s+hoa\\s+h[oồ]ng|n[uư][oơớ]c\\s+c[aâ]n\\s+b[aằ]ng(?:\\s*\\(toner\\))?|tonikum|toner)${RB}`,
+    'iu'
+  ),
+  new RegExp(
+    `^(?:tinh\\s+ch[aấ]t(?:\\s*\\(serum\\))?|s[eé]rum|serum)${RB}`,
+    'iu'
+  ),
+  new RegExp(
+    `^(?:s[uữ]a\\s+d[uư][oỡ]ng(?:\\s*\\(lotion\\))?|d[uư][oỡ]ng\\s+th[eể]|ple[tť]ov[eé]\\s+ml[eé]ko|lotion)${RB}`,
+    'iu'
+  ),
+  new RegExp(`^(?:s[aá]p\\s+d[uư][oỡ]ng|balz[aá]m|balm)${RB}`, 'iu'),
+  new RegExp(
+    `^(?:kem\\s+d[uư][oỡ]ng(?:\\s+[aẩ]m)?|kem\\s+m[aắ]t|kr[eé]m|cream)${RB}`,
+    'iu'
+  ),
+  new RegExp(`^(?:gel\\s+d[uư][oỡ]ng(?:\\s+[aẩ]m)?|gel)${RB}`, 'iu'),
+];
+
+const COSMETICS_EN_FORM_PRESENCE_RE: Readonly<
+  Record<CosmeticsProductFormCode, RegExp>
+> = {
+  sunscreen:
+    /(?<![\p{L}\d])(?:sunscreen|sunblock|sun\s+(?:cream|fluid|milk|gel))(?![\p{L}\d])/iu,
+  micellar_water:
+    /(?<![\p{L}\d])(?:micellar\s+water|cleansing\s+(?:water|oil|balm)|makeup\s+remover)(?![\p{L}\d])/iu,
+  cleanser:
+    /(?<![\p{L}\d])(?:cleanser|cleansing\s+foam|face\s+wash)(?![\p{L}\d])/iu,
+  serum: /(?<![\p{L}\d])(?:serum|ampoule|essence)(?![\p{L}\d])/iu,
+  mask: /(?<![\p{L}\d])mask(?![\p{L}\d])/iu,
+  toner: /(?<![\p{L}\d])toner(?![\p{L}\d])/iu,
+  lotion: /(?<![\p{L}\d])(?:lotion|emulsion)(?![\p{L}\d])/iu,
+  scrub: /(?<![\p{L}\d])scrub(?![\p{L}\d])/iu,
+  balm: /(?<![\p{L}\d])(?:balm|baume)(?![\p{L}\d])/iu,
+  gel: /(?<![\p{L}\d])gel(?![\p{L}\d])/iu,
+  cream: /(?<![\p{L}\d])(?:cream|moisturizer)(?![\p{L}\d])/iu,
+  wash: /(?<![\p{L}\d])(?:wash|shower\s+gel)(?![\p{L}\d])/iu,
+};
+
+function parseSpfPa(raw: unknown): ParsedSpfPa | null {
+  if (typeof raw !== 'string') return null;
+  const clean = raw.slice(0, 64).normalize('NFC').trim();
+  if (!clean) return null;
+
+  const spfMatch =
+    /(?<![\p{L}\d])spf\s*[:=]?\s*(\d{1,3})(\+)?(?![\p{L}\d+])/iu.exec(clean);
+  let spfVal: number | null = null;
+  let spfPlus = false;
+  let spfToken = '';
+  let matchedSpfText = '';
+  if (spfMatch?.[1]) {
+    const parsed = Number.parseInt(spfMatch[1], 10);
+    if (Number.isInteger(parsed) && parsed >= 2 && parsed <= 100) {
+      spfVal = parsed;
+      spfPlus = Boolean(spfMatch[2]);
+      spfToken = `SPF ${parsed}${spfPlus ? '+' : ''}`;
+      matchedSpfText = spfMatch[0];
+    }
+  }
+
+  const paMatch = /(?<![\p{L}\d])pa\s*[:=]?\s*(\+{1,4})(?![\p{L}\d+])/iu.exec(
+    clean
+  );
+  const paPluses = paMatch?.[1] ?? '';
+  const paToken = paPluses ? `PA${paPluses}` : '';
+  const matchedPaText = paMatch?.[0] ?? '';
+
+  if (!spfToken && !paToken) return null;
+  return {
+    spfVal,
+    spfPlus,
+    spfToken,
+    paPluses,
+    paToken,
+    matchedSpfText,
+    matchedPaText,
+  };
+}
+
+function hasSpfToken(text: string, spfVal: number, spfPlus: boolean): boolean {
+  if (!text) return false;
+  const plusPart = spfPlus ? '\\+' : '';
+  const re = new RegExp(
+    `(?<![\\p{L}\\d])spf\\s*[:=]?\\s*${spfVal}${plusPart}(?![\\p{L}\\d+])`,
+    'iu'
+  );
+  return re.test(text.normalize('NFC'));
+}
+
+function hasPaToken(text: string, paPluses: string): boolean {
+  if (!text || !paPluses) return false;
+  const re = new RegExp(
+    `(?<![\\p{L}\\d])pa\\s*[:=]?\\s*\\+{${paPluses.length}}(?![\\p{L}\\d+])`,
+    'iu'
+  );
+  return re.test(text.normalize('NFC'));
+}
+
+function formatCosmeticsTitle(
+  product: ProductDisplayTitleInput,
+  locale: FormatLocale,
+  brand: string,
+  custom: CustomFields
+): string {
+  const cleanName = cleanConsumableName(product);
+
+  const explicitFormCode = lookupOwn(
+    COSMETICS_FORM_CODE_ALIASES,
+    normalizeConsumableLookupKey(custom.product_form)
+  );
+  const fallbackFormCode = !explicitFormCode
+    ? matchFirstRule(cleanName, COSMETICS_FORM_RULES)?.value
+    : undefined;
+  const formCode = explicitFormCode ?? fallbackFormCode;
+
+  const parsedCustomSpf = parseSpfPa(custom.spf_pa);
+  const parsedNameSpf = parseSpfPa(cleanName);
+  const spfVal = parsedCustomSpf?.spfVal ?? parsedNameSpf?.spfVal ?? null;
+  const spfPlus =
+    parsedCustomSpf?.spfVal !== null && parsedCustomSpf?.spfVal !== undefined
+      ? parsedCustomSpf.spfPlus
+      : (parsedNameSpf?.spfPlus ?? false);
+  const spfToken = parsedCustomSpf?.spfToken || parsedNameSpf?.spfToken || '';
+  const paPluses = parsedCustomSpf?.paPluses || parsedNameSpf?.paPluses || '';
+  const paToken = parsedCustomSpf?.paToken || parsedNameSpf?.paToken || '';
+
+  const parsedMeasure =
+    parseConsumableMeasure(custom.volume_ml_g, locale) ??
+    extractConsumableMeasure(cleanName, locale);
+
+  const knownTokens = [
+    parsedNameSpf?.matchedSpfText ?? '',
+    parsedNameSpf?.matchedPaText ?? '',
+    spfToken,
+    paToken,
+    ...(spfVal !== null
+      ? [
+          `SPF${spfVal}${spfPlus ? '+' : ''}`,
+          `SPF ${spfVal}${spfPlus ? '+' : ''}`,
+        ]
+      : []),
+    ...(parsedMeasure ? buildConsumableMeasureKnownTokens(parsedMeasure) : []),
+  ].filter(Boolean);
+
+  const model = resolveConsumableModelSegment(
+    product,
+    brand,
+    knownTokens,
+    COSMETICS_CATEGORY_PREFIX_PATTERNS,
+    []
+  );
+
+  const formLabel = formCode ? COSMETICS_FORM_LABELS[formCode][locale] : '';
+  const shouldPrependPrefix =
+    Boolean(formLabel) && !hasTokenBoundary(model, formLabel);
+  const shouldAppendEnSuffix =
+    Boolean(formCode) &&
+    Boolean(formLabel) &&
+    !COSMETICS_EN_FORM_PRESENCE_RE[formCode!].test(model);
+
+  const trailing: string[] = [];
+  if (spfToken && (spfVal === null || !hasSpfToken(model, spfVal, spfPlus))) {
+    trailing.push(spfToken);
+  }
+  if (paToken && !hasPaToken(model, paPluses)) {
+    trailing.push(paToken);
+  }
+  if (parsedMeasure && !hasConsumableMeasureToken(model, parsedMeasure)) {
+    trailing.push(parsedMeasure.formatted);
+  }
+
+  return buildConsumableLocalizedTitle(
+    locale,
+    formLabel,
+    shouldPrependPrefix,
+    brand,
+    model,
+    formLabel,
+    shouldAppendEnSuffix,
+    trailing
+  );
+}
+
+type SupplementsDosageFormCode =
+  | 'effervescent'
+  | 'softgel'
+  | 'capsule'
+  | 'tablet'
+  | 'liquid'
+  | 'gummy'
+  | 'powder'
+  | 'drops'
+  | 'spray';
+
+const SUPPLEMENTS_DOSAGE_LABELS: Readonly<
+  Record<SupplementsDosageFormCode, Readonly<Record<FormatLocale, string>>>
+> = {
+  effervescent: {
+    vi: 'Viên sủi',
+    en: 'Effervescent Tablet',
+    cs: 'Šumivá tableta',
+  },
+  softgel: { vi: 'Viên nang mềm', en: 'Softgel', cs: 'Měkká tobolka' },
+  capsule: { vi: 'Viên nang', en: 'Capsule', cs: 'Kapsle' },
+  tablet: { vi: 'Viên nén', en: 'Tablet', cs: 'Tableta' },
+  liquid: { vi: 'Dạng lỏng', en: 'Liquid', cs: 'Tekutá forma' },
+  gummy: { vi: 'Kẹo dẻo', en: 'Gummy', cs: 'Žvýkací bonbóny' },
+  powder: { vi: 'Dạng bột', en: 'Powder', cs: 'Prášek' },
+  drops: { vi: 'Dạng nhỏ giọt', en: 'Drops', cs: 'Kapky' },
+  spray: { vi: 'Dạng xịt', en: 'Spray', cs: 'Sprej' },
+};
+
+const SUPPLEMENTS_DOSAGE_CODE_ALIASES: Readonly<
+  Record<string, SupplementsDosageFormCode>
+> = {
+  effervescent: 'effervescent',
+  effervescent_tablet: 'effervescent',
+  vien_sui: 'effervescent',
+  sumiva_tableta: 'effervescent',
+  softgel: 'softgel',
+  vien_nang_mem: 'softgel',
+  mekka_tobolka: 'softgel',
+  capsule: 'capsule',
+  vien_nang: 'capsule',
+  kapsle: 'capsule',
+  tablet: 'tablet',
+  vien_nen: 'tablet',
+  tableta: 'tablet',
+  liquid: 'liquid',
+  dang_long: 'liquid',
+  dang_long_siro: 'liquid',
+  tekuta_forma: 'liquid',
+  gummy: 'gummy',
+  keo_deo: 'gummy',
+  zvykaci_bonbony: 'gummy',
+  powder: 'powder',
+  dang_bot: 'powder',
+  prasek: 'powder',
+  drops: 'drops',
+  dang_nho_giot: 'drops',
+  kapky: 'drops',
+  spray: 'spray',
+  dang_xit: 'spray',
+  sprej: 'spray',
+};
+
+const SUPPLEMENTS_DOSAGE_RULES: ReadonlyArray<
+  readonly [RegExp, SupplementsDosageFormCode]
+> = [
+  [
+    /(?<![\p{L}\d])(?:vi[eê]n\s+s[uủ]i|c\s+s[uủ]i|[šs]umiv[aá]\s+tableta|effervescent(?:\s+tablet)?)(?![\p{L}\d])/iu,
+    'effervescent',
+  ],
+  [
+    /(?<![\p{L}\d])(?:vi[eê]n\s+nang\s+m[eề]m|nang\s+m[eề]m|m[eě]kk[aá]\s+tobolka|softgels?)(?![\p{L}\d])/iu,
+    'softgel',
+  ],
+  [
+    /(?<![\p{L}\d])(?:vi[eê]n\s+nang|kapsle|capsules?|veggie\s+caps?)(?![\p{L}\d])/iu,
+    'capsule',
+  ],
+  [
+    /(?<![\p{L}\d])(?:vi[eê]n\s+n[eé]n|vi[eê]n\s+nhai|vi[eê]n\s+ng[aậ]m|tableta|tablets?|caplets?|chewables?)(?![\p{L}\d])/iu,
+    'tablet',
+  ],
+  [
+    /(?<![\p{L}\d])(?:k[eẹ]o\s+d[eẻ]o|vi[eê]n\s+d[eẻ]o|[žz]v[yý]kac[ií]\s+bonb[oó]ny|gumm(?:y|ies))(?![\p{L}\d])/iu,
+    'gummy',
+  ],
+  [
+    /(?<![\p{L}\d])(?:d[aạ]ng\s+nh[oỏ]\s+gi[oọ]t|nh[oỏ]\s+gi[oọ]t|d[aạ]ng\s+gi[oọ]t|kapky|oral\s+drops|drops)(?![\p{L}\d])/iu,
+    'drops',
+  ],
+  [
+    /(?<![\p{L}\d])(?:d[aạ]ng\s+x[iị]t|x[iị]t\s+d[uư][oơớ]i\s+l[uư][oơỡ]i|sprej|oral\s+spray|spray)(?![\p{L}\d])/iu,
+    'spray',
+  ],
+  [
+    /(?<![\p{L}\d])(?:d[aạ]ng\s+b[oộ]t|b[oộ]t\s+pha|b[oộ]t\s+u[oố]ng|c[oố]m\s+pha|pr[aá][šs]ek|powder)(?![\p{L}\d])/iu,
+    'powder',
+  ],
+  [
+    /(?<![\p{L}\d])(?:d[aạ]ng\s+l[oỏ]ng|d[aạ]ng\s+n[uư][oơớ]c|d[aạ]ng\s+[oố]ng|n[uư][oơớ]c\s+u[oố]ng|tekut[aá]\s+forma|siro|syrup|liquid)(?![\p{L}\d])/iu,
+    'liquid',
+  ],
+];
+
+const SUPPLEMENTS_CATEGORY_PREFIX_PATTERNS: readonly RegExp[] = [
+  new RegExp(
+    `^(?:th[uự]c\\s+ph[aẩ]m\\s+b[aả]o\\s+v[eệ]\\s+s[uứ]c\\s+kh[oỏ]e|th[uự]c\\s+ph[aẩ]m\\s+ch[uứ]c\\s+n[aă]ng|th[uự]c\\s+ph[aẩ]m\\s+b[oổ]\\s+sung|tpbvsk|tpcn|dietary\\s+supplement|dopln[eě]k\\s+stravy)${RB}`,
+    'iu'
+  ),
+  new RegExp(
+    `^(?:vi[eê]n\\s+u[oố]ng|vi[eê]n\\s+s[uủ]i|vi[eê]n\\s+nang\\s+m[eề]m|vi[eê]n\\s+nang|vi[eê]n\\s+n[eé]n|k[eẹ]o\\s+d[eẻ]o|d[aạ]ng\\s+l[oỏ]ng(?:\\s*\\/\\s*siro)?|d[aạ]ng\\s+b[oộ]t|d[aạ]ng\\s+nh[oỏ]\\s+gi[oọ]t|d[aạ]ng\\s+x[iị]t)${RB}`,
+    'iu'
+  ),
+  new RegExp(
+    `^(?:[šs]umiv[aá]\\s+tableta|m[eě]kk[aá]\\s+tobolka|kapsle|tableta|tekut[aá]\\s+forma|[žz]v[yý]kac[ií]\\s+bonb[oó]ny|pr[aá][šs]ek|kapky|sprej)${RB}`,
+    'iu'
+  ),
+];
+
+const SUPPLEMENTS_EN_FORM_PRESENCE_RE: Readonly<
+  Record<SupplementsDosageFormCode, RegExp>
+> = {
+  effervescent: /(?<![\p{L}\d])effervescent(?![\p{L}\d])/iu,
+  softgel: /(?<![\p{L}\d])softgels?(?![\p{L}\d])/iu,
+  capsule: /(?<![\p{L}\d])(?:capsules?|veggie\s+caps?)(?![\p{L}\d])/iu,
+  tablet: /(?<![\p{L}\d])(?:tablets?|caplets?|chewables?)(?![\p{L}\d])/iu,
+  liquid: /(?<![\p{L}\d])(?:liquid|syrup)(?![\p{L}\d])/iu,
+  gummy: /(?<![\p{L}\d])gumm(?:y|ies)(?![\p{L}\d])/iu,
+  powder: /(?<![\p{L}\d])powder(?![\p{L}\d])/iu,
+  drops: /(?<![\p{L}\d])drops(?![\p{L}\d])/iu,
+  spray: /(?<![\p{L}\d])spray(?![\p{L}\d])/iu,
+};
+
+const SUPPLEMENTS_GENERIC_PILL_PREFIX_RE = /^vi[eê]n\s+u[oố]ng(?![\p{L}\d])/iu;
+
+function parseServingSize(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const clean = raw
+    .slice(0, MAX_CONSUMABLE_SERVING_LEN * 2)
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*\/\s*/g, '/')
+    .trim();
+  if (!clean || clean.length > MAX_CONSUMABLE_SERVING_LEN) return '';
+  if (!/\d/.test(clean)) return '';
+  if (!/^[A-Za-z0-9\p{L}\s/.,+-]+$/u.test(clean)) return '';
+  return clean;
+}
+
+function extractSupplementsServingSize(text: string): string {
+  if (!text) return '';
+  const dailyMatch =
+    /(?<![\p{L}\d])(\d{1,2})\s{0,2}(vi[eê]n|gi[oọ]t|g[oó]i|[oố]ng|ml|mu[oỗ]ng|th[iì]a|nh[aá]t|capsules?|tablets?|softgels?|gummies|drops?|scoops?)\s{0,2}(?:\/\s{0,2}(?:ng[aà]y|day)|daily)(?![\p{L}\d])/iu.exec(
+      text
+    );
+  if (dailyMatch?.[1] && dailyMatch[2]) {
+    const n = Number.parseInt(dailyMatch[1], 10);
+    if (Number.isInteger(n) && n >= 1 && n <= 20) {
+      const unitLower = dailyMatch[2].toLowerCase();
+      const isEnglish =
+        /^(?:capsules?|tablets?|softgels?|gummies|drops?|scoops?)$/.test(
+          unitLower
+        );
+      return isEnglish ? `${n} ${unitLower} daily` : `${n} ${unitLower}/ngày`;
+    }
+  }
+  const perDoseMatch =
+    /(?<![\p{L}\d])(\d{1,2})\s{0,2}(vi[eê]n|gi[oọ]t|g[oó]i|[oố]ng|ml|mu[oỗ]ng|th[iì]a|nh[aá]t|capsules?|tablets?|softgels?|gummies|drops?|scoops?)\s{0,2}\/\s{0,2}(?:l[aầ]n|dose)(?![\p{L}\d])/iu.exec(
+      text
+    );
+  if (perDoseMatch?.[1] && perDoseMatch[2]) {
+    const n = Number.parseInt(perDoseMatch[1], 10);
+    if (Number.isInteger(n) && n >= 1 && n <= 20) {
+      return `${n} ${perDoseMatch[2].toLowerCase()}/lần`;
+    }
+  }
+  return '';
+}
+
+function hasServingSizeToken(text: string, servingSize: string): boolean {
+  if (!text || !servingSize) return false;
+  const normText = text.normalize('NFC').replace(/\s*\/\s*/g, '/');
+  const normToken = servingSize.normalize('NFC').replace(/\s*\/\s*/g, '/');
+  return hasTokenBoundary(normText, normToken);
+}
+
+function formatSupplementsTitle(
+  product: ProductDisplayTitleInput,
+  locale: FormatLocale,
+  brand: string,
+  custom: CustomFields
+): string {
+  const cleanName = cleanConsumableName(product);
+
+  const explicitDosageCode = lookupOwn(
+    SUPPLEMENTS_DOSAGE_CODE_ALIASES,
+    normalizeConsumableLookupKey(custom.dosage_form)
+  );
+  const fallbackDosageCode = !explicitDosageCode
+    ? matchFirstRule(cleanName, SUPPLEMENTS_DOSAGE_RULES)?.value
+    : undefined;
+  const dosageCode = explicitDosageCode ?? fallbackDosageCode;
+  const hadGenericViPillPrefix =
+    !dosageCode && SUPPLEMENTS_GENERIC_PILL_PREFIX_RE.test(cleanName);
+
+  const servingSize =
+    parseServingSize(custom.serving_size) ||
+    extractSupplementsServingSize(cleanName);
+  const servingVariants = servingSize
+    ? [servingSize, servingSize.replace(/\//g, ' / ')]
+    : [];
+
+  const model = resolveConsumableModelSegment(
+    product,
+    brand,
+    servingVariants,
+    SUPPLEMENTS_CATEGORY_PREFIX_PATTERNS,
+    []
+  );
+
+  const prefixLabel = dosageCode
+    ? SUPPLEMENTS_DOSAGE_LABELS[dosageCode][locale]
+    : hadGenericViPillPrefix && locale === 'vi'
+      ? 'Viên uống'
+      : '';
+  const shouldPrependPrefix =
+    Boolean(prefixLabel) && !hasTokenBoundary(model, prefixLabel);
+  const enSuffixLabel = dosageCode
+    ? SUPPLEMENTS_DOSAGE_LABELS[dosageCode].en
+    : '';
+  const shouldAppendEnSuffix =
+    Boolean(dosageCode) &&
+    Boolean(enSuffixLabel) &&
+    !SUPPLEMENTS_EN_FORM_PRESENCE_RE[dosageCode!].test(model);
+
+  const trailing: string[] = [];
+  if (servingSize && !hasServingSizeToken(model, servingSize)) {
+    trailing.push(servingSize);
+  }
+
+  return buildConsumableLocalizedTitle(
+    locale,
+    prefixLabel,
+    shouldPrependPrefix,
+    brand,
+    model,
+    enSuffixLabel,
+    shouldAppendEnSuffix,
+    trailing
+  );
+}
+
+type MotherBabyProductTypeCode =
+  | 'formula_milk'
+  | 'liquid_milk'
+  | 'diaper'
+  | 'feeding_bottle'
+  | 'pacifier_teat'
+  | 'baby_food';
+
+const MOTHER_BABY_TYPE_LABELS: Readonly<
+  Record<MotherBabyProductTypeCode, Readonly<Record<FormatLocale, string>>>
+> = {
+  formula_milk: {
+    vi: 'Sữa bột',
+    en: 'Infant Formula',
+    cs: 'Kojenecké mléko',
+  },
+  liquid_milk: {
+    vi: 'Sữa pha sẵn',
+    en: 'Ready-to-Feed Milk',
+    cs: 'Tekuté kojenecké mléko',
+  },
+  diaper: { vi: 'Tã bỉm', en: 'Diaper', cs: 'Plenky' },
+  feeding_bottle: {
+    vi: 'Bình sữa',
+    en: 'Feeding Bottle',
+    cs: 'Kojenecká láhev',
+  },
+  pacifier_teat: {
+    vi: 'Ti giả & Núm ti',
+    en: 'Pacifier & Teat',
+    cs: 'Dudlík a savička',
+  },
+  baby_food: {
+    vi: 'Thực phẩm ăn dặm',
+    en: 'Baby Food',
+    cs: 'Dětská výživa',
+  },
+};
+
+const MOTHER_BABY_TYPE_CODE_ALIASES: Readonly<
+  Record<string, MotherBabyProductTypeCode>
+> = {
+  formula_milk: 'formula_milk',
+  sua_bot_cong_thuc: 'formula_milk',
+  sua_bot: 'formula_milk',
+  infant_formula: 'formula_milk',
+  kojenecke_mleko: 'formula_milk',
+  kojenecka_vyziva: 'formula_milk',
+  liquid_milk: 'liquid_milk',
+  sua_pha_san: 'liquid_milk',
+  ready_to_feed_milk: 'liquid_milk',
+  tekute_kojenecke_mleko: 'liquid_milk',
+  diaper: 'diaper',
+  ta_bim: 'diaper',
+  plenky: 'diaper',
+  feeding_bottle: 'feeding_bottle',
+  binh_sua: 'feeding_bottle',
+  kojenecka_lahev: 'feeding_bottle',
+  pacifier_teat: 'pacifier_teat',
+  ti_gia_num_ti: 'pacifier_teat',
+  dudlik_a_savicka: 'pacifier_teat',
+  baby_food: 'baby_food',
+  thuc_pham_an_dam: 'baby_food',
+  an_dam: 'baby_food',
+  detska_vyziva: 'baby_food',
+};
+
+const MOTHER_BABY_TYPE_RULES: ReadonlyArray<
+  readonly [RegExp, MotherBabyProductTypeCode]
+> = [
+  [
+    /(?<![\p{L}\d])(?:ti\s+gi[aả]|ty\s+gi[aả]|n[uú]m\s+ti|n[uú]m\s+ty|dudl[ií]k(?:\s+a\s+savi[čc]ka)?|pacifier|teat|soother)(?![\p{L}\d])/iu,
+    'pacifier_teat',
+  ],
+  [
+    /(?<![\p{L}\d])(?:b[iì]nh\s+s[uữ]a|b[iì]nh\s+t[aậ]p\s+u[oố]ng|kojeneck[aá]\s+l[aá]hev|feeding\s+bottle|baby\s+bottle)(?![\p{L}\d])/iu,
+    'feeding_bottle',
+  ],
+  [
+    /(?<![\p{L}\d])(?:s[uữ]a\s+b[oộ]t\s+pha\s+s[aẵ]n|s[uữ]a\s+pha\s+s[aẵ]n|s[uữ]a\s+n[uư][oơớ]c|tekut[eé]\s+kojeneck[eé]\s+ml[eé]ko|ready[\s-]+to[\s-]+feed(?:\s+milk)?|liquid\s+milk)(?![\p{L}\d])/iu,
+    'liquid_milk',
+  ],
+  [
+    /(?<![\p{L}\d])(?:s[uữ]a\s+b[oộ]t(?:\s+c[oô]ng\s+th[uứ]c)?|s[uữ]a\s+c[oô]ng\s+th[uứ]c|s[uữ]a\s+non|s[uữ]a\s+b[aầ]u|kojeneck[eé]\s+ml[eé]ko|kojeneck[aá]\s+v[yý][žz]iva|infant\s+formula|formula\s+milk)(?![\p{L}\d])/iu,
+    'formula_milk',
+  ],
+  [
+    /(?<![\p{L}\d])(?:t[aã]\s+d[aá]n|t[aã]\s+qu[aầ]n|b[iỉ]m\s+d[aá]n|b[iỉ]m\s+qu[aầ]n|t[aã]\s+b[iỉ]m|mi[eế]ng\s+l[oó]t\s+s[oơ]\s+sinh|t[aã]\s+l[oó]t|b[iỉ]m|tã|plenky|diapers?|nappies|nappy)(?![\p{L}\d])/iu,
+    'diaper',
+  ],
+  [
+    /(?<![\p{L}\d])(?:b[oộ]t\s+[aă]n\s+d[aặ]m|ch[aá]o\s+[aă]n\s+d[aặ]m|b[aá]nh\s+[aă]n\s+d[aặ]m|th[uự]c\s+ph[aẩ]m\s+[aă]n\s+d[aặ]m|[aă]n\s+d[aặ]m|d[eě]tsk[aá]\s+v[yý][žz]iva|baby\s+food|baby\s+cereal|puree)(?![\p{L}\d])/iu,
+    'baby_food',
+  ],
+];
+
+const MOTHER_BABY_CATEGORY_PREFIX_PATTERNS: readonly RegExp[] = [
+  new RegExp(
+    `^(?:ti\\s+gi[aả]\\s*&\\s*n[uú]m\\s+ti|ti\\s+gi[aả]|ty\\s+gi[aả]|n[uú]m\\s+ti|n[uú]m\\s+ty|dudl[ií]k(?:\\s+a\\s+savi[čc]ka)?|pacifier\\s*&\\s*teat|pacifier)${RB}`,
+    'iu'
+  ),
+  new RegExp(
+    `^(?:b[iì]nh\\s+s[uữ]a|b[iì]nh\\s+t[aậ]p\\s+u[oố]ng|kojeneck[aá]\\s+l[aá]hev|feeding\\s+bottle)${RB}`,
+    'iu'
+  ),
+  new RegExp(
+    `^(?:s[uữ]a\\s+b[oộ]t\\s+pha\\s+s[aẵ]n|s[uữ]a\\s+pha\\s+s[aẵ]n|tekut[eé]\\s+kojeneck[eé]\\s+ml[eé]ko|ready[\\s-]+to[\\s-]+feed(?:\\s+milk)?)${RB}`,
+    'iu'
+  ),
+  new RegExp(
+    `^(?:s[uữ]a\\s+b[oộ]t(?:\\s+c[oô]ng\\s+th[uứ]c)?|s[uữ]a\\s+c[oô]ng\\s+th[uứ]c|kojeneck[eé]\\s+ml[eé]ko|kojeneck[aá]\\s+v[yý][žz]iva|infant\\s+formula|formula\\s+milk)${RB}`,
+    'iu'
+  ),
+  new RegExp(
+    `^(?:t[aã]\\s+d[aá]n|t[aã]\\s+qu[aầ]n|b[iỉ]m\\s+d[aá]n|b[iỉ]m\\s+qu[aầ]n|t[aã]\\s+b[iỉ]m|b[iỉ]m|tã|plenky|diapers?)${RB}`,
+    'iu'
+  ),
+  new RegExp(
+    `^(?:b[oộ]t\\s+[aă]n\\s+d[aặ]m|ch[aá]o\\s+[aă]n\\s+d[aặ]m|b[aá]nh\\s+[aă]n\\s+d[aặ]m|th[uự]c\\s+ph[aẩ]m\\s+[aă]n\\s+d[aặ]m|d[eě]tsk[aá]\\s+v[yý][žz]iva|baby\\s+food)${RB}`,
+    'iu'
+  ),
+];
+
+const MOTHER_BABY_EN_TYPE_PRESENCE_RE: Readonly<
+  Record<MotherBabyProductTypeCode, RegExp>
+> = {
+  formula_milk:
+    /(?<![\p{L}\d])(?:infant\s+formula|formula\s+milk)(?![\p{L}\d])/iu,
+  liquid_milk:
+    /(?<![\p{L}\d])(?:ready[\s-]+to[\s-]+feed|liquid\s+milk)(?![\p{L}\d])/iu,
+  diaper: /(?<![\p{L}\d])(?:diapers?|nappies|nappy)(?![\p{L}\d])/iu,
+  feeding_bottle:
+    /(?<![\p{L}\d])(?:feeding\s+bottle|baby\s+bottle)(?![\p{L}\d])/iu,
+  pacifier_teat: /(?<![\p{L}\d])(?:pacifier|teat|soother)(?![\p{L}\d])/iu,
+  baby_food: /(?<![\p{L}\d])(?:baby\s+food|baby\s+cereal)(?![\p{L}\d])/iu,
+};
+
+const MOTHER_BABY_VI_SUBTYPE_PREFIX_RULES: Readonly<
+  Partial<
+    Record<MotherBabyProductTypeCode, ReadonlyArray<readonly [RegExp, string]>>
+  >
+> = {
+  diaper: [
+    [/^t[aã]\s+qu[aầ]n(?![\p{L}\d])/iu, 'Tã quần'],
+    [/^t[aã]\s+d[aá]n(?![\p{L}\d])/iu, 'Tã dán'],
+    [/^b[iỉ]m\s+qu[aầ]n(?![\p{L}\d])/iu, 'Bỉm quần'],
+    [/^b[iỉ]m\s+d[aá]n(?![\p{L}\d])/iu, 'Bỉm dán'],
+  ],
+  baby_food: [
+    [/^b[oộ]t\s+[aă]n\s+d[aặ]m(?![\p{L}\d])/iu, 'Bột ăn dặm'],
+    [/^ch[aá]o\s+[aă]n\s+d[aặ]m(?![\p{L}\d])/iu, 'Cháo ăn dặm'],
+    [/^b[aá]nh\s+[aă]n\s+d[aặ]m(?![\p{L}\d])/iu, 'Bánh ăn dặm'],
+  ],
+  pacifier_teat: [
+    [/^n[uú]m\s+t[iy](?![\p{L}\d])/iu, 'Núm ti'],
+    [/^t[iy]\s+gi[aả](?![\p{L}\d])/iu, 'Ti giả'],
+  ],
+};
+
+function parseFormulaStageDigit(raw: unknown): string {
+  if (typeof raw === 'number') {
+    return Number.isInteger(raw) && raw >= 0 && raw <= 5 ? String(raw) : '';
+  }
+  if (typeof raw !== 'string') return '';
+  const clean = raw.slice(0, 24).normalize('NFC').trim();
+  const match = /^(?:s[oố]|stage|step|stupe[nň])?\s*([0-5])$/iu.exec(clean);
+  return match?.[1] ?? '';
+}
+
+function extractFormulaStageFromText(
+  text: string
+): { readonly digit: string; readonly matchedText: string } | null {
+  if (!text) return null;
+  const re =
+    /(?<![\p{L}\d])(?:s[oố]|stage|step|stupe[nň])\s{0,2}([0-5])(?![\p{L}\d])/giu;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const start = m.index ?? 0;
+    const prefix = text.slice(Math.max(0, start - 16), start);
+    if (
+      /(?:h[oộ]p|lon|g[oó]i|b[iị]ch|t[uú]i|th[uù]ng|size|c[oỡ])\s{0,2}$/iu.test(
+        prefix
+      )
+    ) {
+      continue;
+    }
+    if (m[1]) return { digit: m[1], matchedText: m[0] };
+  }
+  return null;
+}
+
+function formatFormulaStageToken(digit: string, locale: FormatLocale): string {
+  if (!digit) return '';
+  const prefix = locale === 'vi' ? 'Số' : locale === 'en' ? 'Stage' : 'Stupeň';
+  return `${prefix} ${digit}`;
+}
+
+function hasFormulaStageToken(text: string, digit: string): boolean {
+  if (!text || !digit) return false;
+  const re = new RegExp(
+    `(?<![\\p{L}\\d])(?:s[oố]|stage|step|stupe[nň])\\s*${digit}(?![\\p{L}\\d])`,
+    'iu'
+  );
+  return re.test(text.normalize('NFC'));
+}
+
+function parseClothingOrDiaperSize(
+  raw: unknown
+): { readonly sizeCode: string; readonly token: string } | null {
+  if (typeof raw !== 'string') return null;
+  const clean = raw.slice(0, 24).normalize('NFC').trim();
+  const match =
+    /^(?:size|c[oỡ])?\s*[:=]?\s*(nb|xxxl|xxl|3xl|2xl|xl|xs|s|m|l)$/iu.exec(
+      clean
+    );
+  if (!match?.[1]) return null;
+  const code = match[1].toUpperCase();
+  return { sizeCode: code, token: `Size ${code}` };
+}
+
+function parseDiaperCount(raw: unknown): number | null {
+  const parsed = toPositiveFinite(raw);
+  if (parsed === null || !Number.isInteger(parsed)) return null;
+  if (parsed < 1 || parsed > 2000) return null;
+  return parsed;
+}
+
+function extractDiaperCountFromText(
+  text: string
+): { readonly count: number; readonly matchedText: string } | null {
+  if (!text) return null;
+  const explicitMatch =
+    /(?<![\p{L}\d.])(\d{1,3})\s{0,2}(?:mi[eế]ng|pcs?|pieces?|ks)(?![\p{L}\d])/iu.exec(
+      text
+    );
+  if (explicitMatch?.[1]) {
+    const n = Number.parseInt(explicitMatch[1], 10);
+    if (Number.isInteger(n) && n >= 1 && n <= 500) {
+      return { count: n, matchedText: explicitMatch[0] };
+    }
+  }
+  return null;
+}
+
+function extractDiaperShorthand(text: string): {
+  readonly sizeCode: string;
+  readonly count: number;
+  readonly matchedText: string;
+} | null {
+  if (!text) return null;
+  const match =
+    /(?<![\p{L}\d])(NB|XXXL|XXL|3XL|2XL|XL|S|M|L)\s{0,1}(\d{2,3})(?![\p{L}\d])/u.exec(
+      text
+    );
+  if (!match?.[1] || !match[2]) return null;
+  const count = Number.parseInt(match[2], 10);
+  if (!Number.isInteger(count) || count < 10 || count > 300) return null;
+  return { sizeCode: match[1], count, matchedText: match[0] };
+}
+
+function hasDiaperSizeToken(text: string, sizeCode: string): boolean {
+  if (!text || !sizeCode) return false;
+  const re = new RegExp(
+    `(?<![\\p{L}\\d])(?:size|c[oỡ])\\s*[:=]?\\s*${escapeRegExp(sizeCode)}(?![\\p{L}\\d])`,
+    'iu'
+  );
+  return re.test(text.normalize('NFC'));
+}
+
+function hasDiaperShorthandToken(
+  text: string,
+  sizeCode: string | null,
+  count: number | null
+): boolean {
+  if (!text || !sizeCode || count === null) return false;
+  const re = new RegExp(
+    `(?<![\\p{L}\\d])${escapeRegExp(sizeCode)}\\s*${count}(?![\\p{L}\\d])`,
+    'iu'
+  );
+  return re.test(text.normalize('NFC'));
+}
+
+function formatMotherBabyTitle(
+  product: ProductDisplayTitleInput,
+  locale: FormatLocale,
+  brand: string,
+  custom: CustomFields
+): string {
+  const cleanName = cleanConsumableName(product);
+
+  const explicitTypeCode = lookupOwn(
+    MOTHER_BABY_TYPE_CODE_ALIASES,
+    normalizeConsumableLookupKey(custom.product_type)
+  );
+  const fallbackTypeCode = !explicitTypeCode
+    ? matchFirstRule(cleanName, MOTHER_BABY_TYPE_RULES)?.value
+    : undefined;
+  const typeCode = explicitTypeCode ?? fallbackTypeCode;
+
+  const isDiaper = typeCode === 'diaper';
+  const stageFromCustom = !isDiaper
+    ? parseFormulaStageDigit(custom.formula_stage)
+    : '';
+  const stageFromName =
+    !isDiaper && !stageFromCustom
+      ? extractFormulaStageFromText(cleanName)
+      : null;
+  const stageDigit = stageFromCustom || stageFromName?.digit || '';
+  const stageToken = formatFormulaStageToken(stageDigit, locale);
+
+  const sizeFromCustom = parseClothingOrDiaperSize(custom.weight_or_size);
+  const measureFromCustom = !sizeFromCustom
+    ? parseConsumableMeasure(custom.weight_or_size, locale)
+    : null;
+  const sizeFromNameMatch =
+    !sizeFromCustom && !measureFromCustom
+      ? /(?<![\p{L}\d])(?:size|c[oỡ])\s{0,2}[:=]?\s{0,2}(nb|xxxl|xxl|3xl|2xl|xl|xs|s|m|l)(?![\p{L}\d])/iu.exec(
+          cleanName
+        )
+      : null;
+  const sizeFromName = sizeFromNameMatch?.[1]
+    ? {
+        sizeCode: sizeFromNameMatch[1].toUpperCase(),
+        token: `Size ${sizeFromNameMatch[1].toUpperCase()}`,
+        matchedText: sizeFromNameMatch[0],
+      }
+    : null;
+
+  const shorthand = isDiaper ? extractDiaperShorthand(cleanName) : null;
+  const countFromCustom = parseDiaperCount(custom.diaper_count);
+  const countFromName =
+    isDiaper && countFromCustom === null
+      ? extractDiaperCountFromText(cleanName)
+      : null;
+  const diaperCount =
+    countFromCustom ?? countFromName?.count ?? shorthand?.count ?? null;
+
+  const effectiveSize =
+    sizeFromCustom ??
+    (sizeFromName
+      ? { sizeCode: sizeFromName.sizeCode, token: sizeFromName.token }
+      : shorthand
+        ? { sizeCode: shorthand.sizeCode, token: `Size ${shorthand.sizeCode}` }
+        : null);
+
+  const effectiveMeasure = !effectiveSize
+    ? (measureFromCustom ?? extractConsumableMeasure(cleanName, locale))
+    : null;
+
+  const diaperCountToken =
+    diaperCount !== null
+      ? locale === 'vi'
+        ? `${diaperCount} miếng`
+        : locale === 'en'
+          ? `${diaperCount} pcs`
+          : `${diaperCount} ks`
+      : '';
+
+  const knownTokens = [
+    stageFromName?.matchedText ?? '',
+    ...(stageDigit
+      ? [
+          `Số ${stageDigit}`,
+          `Stage ${stageDigit}`,
+          `Step ${stageDigit}`,
+          `Stupeň ${stageDigit}`,
+        ]
+      : []),
+    sizeFromName?.matchedText ?? '',
+    ...(effectiveSize
+      ? [`Size ${effectiveSize.sizeCode}`, `Cỡ ${effectiveSize.sizeCode}`]
+      : []),
+    ...(effectiveMeasure
+      ? buildConsumableMeasureKnownTokens(effectiveMeasure)
+      : []),
+    countFromName?.matchedText ?? '',
+    ...(diaperCount !== null
+      ? [
+          `${diaperCount} miếng`,
+          `${diaperCount} pcs`,
+          `${diaperCount} pieces`,
+          `${diaperCount} ks`,
+        ]
+      : []),
+    shorthand?.matchedText ?? '',
+  ].filter(Boolean);
+
+  const model = resolveConsumableModelSegment(
+    product,
+    brand,
+    knownTokens,
+    MOTHER_BABY_CATEGORY_PREFIX_PATTERNS,
+    []
+  );
+
+  let prefixLabel = typeCode ? MOTHER_BABY_TYPE_LABELS[typeCode][locale] : '';
+  if (locale === 'vi' && typeCode) {
+    const viRules = MOTHER_BABY_VI_SUBTYPE_PREFIX_RULES[typeCode];
+    if (viRules) {
+      const subtype = matchFirstRule(cleanName, viRules);
+      if (subtype) prefixLabel = subtype.value;
+    }
+  }
+  const shouldPrependPrefix =
+    Boolean(prefixLabel) && !hasTokenBoundary(model, prefixLabel);
+  const enSuffixLabel = typeCode ? MOTHER_BABY_TYPE_LABELS[typeCode].en : '';
+  const shouldAppendEnSuffix =
+    Boolean(typeCode) &&
+    Boolean(enSuffixLabel) &&
+    !MOTHER_BABY_EN_TYPE_PRESENCE_RE[typeCode!].test(model);
+
+  const shorthandLockedInModel = hasDiaperShorthandToken(
+    model,
+    effectiveSize?.sizeCode ?? null,
+    diaperCount
+  );
+
+  const trailing: string[] = [];
+  if (stageToken && !hasFormulaStageToken(model, stageDigit)) {
+    trailing.push(stageToken);
+  }
+  if (
+    effectiveSize &&
+    !shorthandLockedInModel &&
+    !hasDiaperSizeToken(model, effectiveSize.sizeCode)
+  ) {
+    trailing.push(effectiveSize.token);
+  }
+  if (effectiveMeasure && !hasConsumableMeasureToken(model, effectiveMeasure)) {
+    trailing.push(effectiveMeasure.formatted);
+  }
+  if (
+    diaperCountToken &&
+    diaperCount !== null &&
+    !shorthandLockedInModel &&
+    !hasMeasureToken(model, String(diaperCount), 'mi[eế]ng|pcs?|pieces?|ks')
+  ) {
+    trailing.push(diaperCountToken);
+  }
+
+  return buildConsumableLocalizedTitle(
+    locale,
+    prefixLabel,
+    shouldPrependPrefix,
+    brand,
+    model,
+    enSuffixLabel,
+    shouldAppendEnSuffix,
+    trailing
+  );
+}
+
+const MAX_SERVICE_INPUT_LEN = 1_024;
+const MAX_SERVICE_MODEL_LEN = 200;
+const MAX_SERVICE_OUTPUT_LEN = 260;
+
+function boundServiceText(
+  raw: unknown,
+  maxLen = MAX_SERVICE_INPUT_LEN
+): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim().slice(0, maxLen);
+  if (!trimmed) return '';
+  return trimmed.normalize('NFC').replace(/\s+/g, ' ').trim();
+}
+
+function cleanServiceRemainder(text: string): string {
+  if (!text) return '';
+  return text
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[\s\-|/,.:;+]+/g, '')
+    .replace(/[\s\-|/,.:;]+$/g, '')
+    .trim();
+}
+
+function buildServiceTitleBase(
+  product: ProductDisplayTitleInput,
+  brand: string,
+  fallbackLine?: unknown
+): string {
+  const rawName = boundServiceText(product.name);
+  const rawModel =
+    typeof product.model === 'string' &&
+    !UNKNOWN_BRAND_RE.test(product.model.trim())
+      ? boundServiceText(product.model)
+      : '';
+  const rawFallback =
+    typeof fallbackLine === 'string' &&
+    !UNKNOWN_BRAND_RE.test(fallbackLine.trim())
+      ? boundServiceText(fallbackLine, 128)
+      : '';
+
+  const nameRemainder = cleanServiceRemainder(
+    stripLeadingBrand(rawName, brand)
+  );
+  const modelRemainder = cleanServiceRemainder(
+    stripLeadingBrand(rawModel, brand)
+  );
+  const fallbackRemainder = cleanServiceRemainder(
+    stripLeadingBrand(rawFallback, brand)
+  );
+  const body = nameRemainder || modelRemainder || fallbackRemainder;
+
+  if (!body) return brand;
+  if (brand && !hasTokenBoundary(body, brand)) {
+    return `${brand} ${body}`;
+  }
+  return body;
+}
+
+function finalizeServiceTitle(
+  base: string,
+  trailing: readonly string[],
+  locale: FormatLocale
+): string {
+  const boundedBase =
+    trailing.length > 0
+      ? clipBoundedText(base, MAX_SERVICE_MODEL_LEN)
+      : clipBoundedText(base, MAX_SERVICE_OUTPUT_LEN);
+  const parts = boundedBase ? [boundedBase, ...trailing] : [...trailing];
+  const joined = collapseWhitespace(
+    parts.filter(Boolean).join(' '),
+    locale
+  ).trim();
+  return clipBoundedText(joined, MAX_SERVICE_OUTPUT_LEN);
+}
+
+type BankSavingsChannelCode = 'online' | 'counter';
+
+const BANK_SAVINGS_CHANNEL_LABELS: Readonly<
+  Record<BankSavingsChannelCode, Readonly<Record<FormatLocale, string>>>
+> = {
+  online: {
+    vi: 'Online',
+    en: 'Online',
+    cs: 'Online',
+  },
+  counter: {
+    vi: 'Tại quầy',
+    en: 'Over-the-counter',
+    cs: 'Na pobočce',
+  },
+};
+
+const BANK_SAVINGS_CHANNEL_ALIASES: Readonly<
+  Record<string, BankSavingsChannelCode>
+> = {
+  online: 'online',
+  truc_tuyen: 'online',
+  gui_truc_tuyen: 'online',
+  ebanking: 'online',
+  e_banking: 'online',
+  counter: 'counter',
+  tai_quay: 'counter',
+  over_the_counter: 'counter',
+  otc: 'counter',
+  na_pobocce: 'counter',
+};
+
+const BANK_CHANNEL_ONLINE_PRESENCE_RE =
+  /(?<![\p{L}\d])(?:online|tr[uự]c\s{1,2}tuy[eế]n|e-?banking)(?![\p{L}\d])/iu;
+const BANK_CHANNEL_COUNTER_PRESENCE_RE =
+  /(?<![\p{L}\d])(?:t[aạ]i\s{1,2}qu[aầ]y|over[\s-]{1,2}the[\s-]{1,2}counter|counter|na\s{1,2}pobo[čc]ce)(?![\p{L}\d])/iu;
+
+function parseBankTermMonths(
+  product: ProductDisplayTitleInput,
+  custom: CustomFields
+): number | null {
+  const metaTerm = isPlainRecord(product.metadata)
+    ? product.metadata.term_months
+    : undefined;
+  for (const candidate of [custom.tenor_months, custom.term_months, metaTerm]) {
+    const parsed = toPositiveFinite(candidate);
+    if (
+      parsed !== null &&
+      Number.isInteger(parsed) &&
+      parsed >= 1 &&
+      parsed <= 120
+    ) {
+      return parsed;
+    }
+  }
+  if (typeof custom.tenor_label === 'string') {
+    const clean = boundServiceText(custom.tenor_label, 64);
+    const monthsMatch = /^(\d{1,3})\s{0,2}(?:th[aá]ng|months?|m)$/iu.exec(
+      clean
+    );
+    if (monthsMatch?.[1]) {
+      const n = Number.parseInt(monthsMatch[1], 10);
+      if (Number.isInteger(n) && n >= 1 && n <= 120) return n;
+    }
+    const yearsMatch = /^(\d{1,2})\s{0,2}(?:n[aă]m|years?|yrs?)$/iu.exec(clean);
+    if (yearsMatch?.[1]) {
+      const n = Number.parseInt(yearsMatch[1], 10) * 12;
+      if (Number.isInteger(n) && n >= 1 && n <= 120) return n;
+    }
+  }
+  return null;
+}
+
+function formatBankTermMonthsToken(
+  months: number,
+  locale: FormatLocale
+): string {
+  if (locale === 'vi') return `${months} tháng`;
+  if (locale === 'en') {
+    return `${months} ${months === 1 ? 'month' : 'months'}`;
+  }
+  if (months === 1) return '1 měsíc';
+  if (months >= 2 && months <= 4) return `${months} měsíce`;
+  return `${months} měsíců`;
+}
+
+function hasBankTermMonthsToken(text: string, months: number): boolean {
+  if (!text) return false;
+  const norm = text.normalize('NFC');
+  const monthRe = new RegExp(
+    `(?<![\\p{L}\\d.])${months}\\s{0,2}(?:th[aá]ng|months?|m[eě]s[ií]c(?:[uů]m|[uů]|e)?|m|t)(?![\\p{L}\\d])`,
+    'iu'
+  );
+  if (monthRe.test(norm)) return true;
+  if (months % 12 === 0) {
+    const years = months / 12;
+    const yearRe = new RegExp(
+      `(?<![\\p{L}\\d.])${years}\\s{0,2}(?:n[aă]m|years?|yrs?|rok[uy]?|let)(?![\\p{L}\\d])`,
+      'iu'
+    );
+    if (yearRe.test(norm)) return true;
+  }
+  return false;
+}
+
+function formatBankSavingsTitle(
+  product: ProductDisplayTitleInput,
+  locale: FormatLocale,
+  brand: string,
+  custom: CustomFields
+): string {
+  const base = buildServiceTitleBase(product, brand, custom.product_line);
+  if (!base) return '';
+
+  const termMonths = parseBankTermMonths(product, custom);
+  const channelCode = lookupOwn(
+    BANK_SAVINGS_CHANNEL_ALIASES,
+    normalizeConsumableLookupKey(custom.account_type ?? custom.channel)
+  );
+
+  const trailing: string[] = [];
+  if (termMonths !== null && !hasBankTermMonthsToken(base, termMonths)) {
+    trailing.push(formatBankTermMonthsToken(termMonths, locale));
+  }
+  if (channelCode) {
+    const alreadyPresent =
+      channelCode === 'online'
+        ? BANK_CHANNEL_ONLINE_PRESENCE_RE.test(base)
+        : BANK_CHANNEL_COUNTER_PRESENCE_RE.test(base);
+    if (!alreadyPresent) {
+      trailing.push(BANK_SAVINGS_CHANNEL_LABELS[channelCode][locale]);
+    }
+  }
+
+  return finalizeServiceTitle(base, trailing, locale);
+}
+
+const TELECOM_SPEED_STR_RE =
+  /^(\d{1,6}(?:[.,]\d{1,2})?)\s{0,2}(gbps|gb\/s|mbps|mb\/s|kbps|kb\/s)$/iu;
+
+function resolveTelecomDownloadMbps(custom: CustomFields): number | null {
+  const explicitMbps = toPositiveFinite(custom.download_mbps);
+  if (explicitMbps !== null && explicitMbps >= 1 && explicitMbps <= 1_000_000) {
+    return explicitMbps;
+  }
+  if (typeof custom.speed === 'string') {
+    const clean = boundServiceText(custom.speed, 64);
+    const match = TELECOM_SPEED_STR_RE.exec(clean);
+    if (match?.[1] && match[2]) {
+      const val = toPositiveFinite(match[1]);
+      if (val === null) return null;
+      const unitLower = match[2].toLowerCase();
+      if (unitLower.startsWith('g')) {
+        const mbps = Math.round(val * 1000 * 1000) / 1000;
+        return mbps >= 1 && mbps <= 1_000_000 ? mbps : null;
+      }
+      if (unitLower.startsWith('m')) {
+        return val >= 1 && val <= 1_000_000 ? val : null;
+      }
+      const mbps = Math.round((val / 1000) * 1000) / 1000;
+      return mbps >= 1 && mbps <= 1_000_000 ? mbps : null;
+    }
+  }
+  return null;
+}
+
+function formatTelecomSpeedToken(mbps: number, locale: FormatLocale): string {
+  if (mbps >= 1000 && mbps % 1000 === 0) {
+    return `${formatPlainNumber(mbps / 1000, locale)}Gbps`;
+  }
+  return `${formatPlainNumber(mbps, locale)}Mbps`;
+}
+
+function hasServiceMeasureToken(
+  text: string,
+  numVariants: readonly string[],
+  unitPattern: string
+): boolean {
+  if (!text || numVariants.length === 0) return false;
+  const escaped = Array.from(new Set(numVariants.filter(Boolean))).map((n) =>
+    escapeRegExp(n)
+  );
+  if (escaped.length === 0) return false;
+  const re = new RegExp(
+    `(?<![\\p{L}\\d.])(?:${escaped.join('|')})\\s{0,2}(?:${unitPattern})(?![\\p{L}\\d])`,
+    'iu'
+  );
+  return re.test(text.normalize('NFC'));
+}
+
+function buildNumberFormatVariants(num: number): string[] {
+  const en = formatPlainNumber(num, 'en');
+  const cs = formatPlainNumber(num, 'cs');
+  const groupedDot = Number.isInteger(num) ? num.toLocaleString('vi-VN') : en;
+  const groupedComma = Number.isInteger(num) ? num.toLocaleString('en-US') : en;
+  return Array.from(new Set([String(num), en, cs, groupedDot, groupedComma]));
+}
+
+function hasTelecomSpeedToken(text: string, mbps: number): boolean {
+  if (!text) return false;
+  if (
+    hasServiceMeasureToken(text, buildNumberFormatVariants(mbps), 'mbps|mb\\/s')
+  ) {
+    return true;
+  }
+  if (mbps >= 1000) {
+    const gbps = Math.round((mbps / 1000) * 1000) / 1000;
+    if (
+      hasServiceMeasureToken(
+        text,
+        buildNumberFormatVariants(gbps),
+        'gbps|gb\\/s'
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function formatInternetTelecomTitle(
+  product: ProductDisplayTitleInput,
+  locale: FormatLocale,
+  brand: string,
+  custom: CustomFields
+): string {
+  const base = buildServiceTitleBase(product, brand, custom.package_code);
+  if (!base) return '';
+
+  const downloadMbps = resolveTelecomDownloadMbps(custom);
+  const trailing: string[] = [];
+  if (downloadMbps !== null && !hasTelecomSpeedToken(base, downloadMbps)) {
+    trailing.push(formatTelecomSpeedToken(downloadMbps, locale));
+  }
+
+  return finalizeServiceTitle(base, trailing, locale);
+}
+
+type IssuerNetworkLabel = 'Visa' | 'Mastercard' | 'JCB' | 'Amex' | 'NAPAS';
+type BankTierLabel =
+  | 'Classic'
+  | 'Gold'
+  | 'Titanium'
+  | 'Platinum'
+  | 'Signature'
+  | 'World'
+  | 'Infinite';
+
+const ISSUER_NETWORK_LABELS: Readonly<Record<string, IssuerNetworkLabel>> = {
+  visa: 'Visa',
+  mastercard: 'Mastercard',
+  master_card: 'Mastercard',
+  jcb: 'JCB',
+  amex: 'Amex',
+  american_express: 'Amex',
+  napas: 'NAPAS',
+};
+
+const ISSUER_NETWORK_PRESENCE_RE: Readonly<Record<IssuerNetworkLabel, RegExp>> =
+  {
+    Visa: /(?<![\p{L}\d])visa(?![\p{L}\d])/iu,
+    Mastercard: /(?<![\p{L}\d])master\s{0,2}card(?![\p{L}\d])/iu,
+    JCB: /(?<![\p{L}\d])jcb(?![\p{L}\d])/iu,
+    Amex: /(?<![\p{L}\d])(?:amex|american\s{1,2}express)(?![\p{L}\d])/iu,
+    NAPAS: /(?<![\p{L}\d])napas(?![\p{L}\d])/iu,
+  };
+
+const BANK_TIER_LABELS: Readonly<Record<string, BankTierLabel>> = {
+  classic: 'Classic',
+  hang_chuan: 'Classic',
+  gold: 'Gold',
+  hang_vang: 'Gold',
+  titanium: 'Titanium',
+  platinum: 'Platinum',
+  signature: 'Signature',
+  world: 'World',
+  infinite: 'Infinite',
+};
+
+const BANK_TIER_PRESENCE_RE: Readonly<Record<BankTierLabel, RegExp>> = {
+  Classic: /(?<![\p{L}\d])(?:classic|h[aạ]ng\s{1,2}chu[aẩ]n)(?![\p{L}\d])/iu,
+  Gold: /(?<![\p{L}\d])(?:gold|h[aạ]ng\s{1,2}v[aà]ng)(?![\p{L}\d])/iu,
+  Titanium: /(?<![\p{L}\d])titanium(?![\p{L}\d])/iu,
+  Platinum: /(?<![\p{L}\d])platinum(?![\p{L}\d])/iu,
+  Signature: /(?<![\p{L}\d])signature(?![\p{L}\d])/iu,
+  World: /(?<![\p{L}\d])world(?![\p{L}\d])/iu,
+  Infinite: /(?<![\p{L}\d])infinite(?![\p{L}\d])/iu,
+};
+
+function formatIssuerOfferTitle(
+  product: ProductDisplayTitleInput,
+  locale: FormatLocale,
+  brand: string,
+  custom: CustomFields
+): string {
+  const base = buildServiceTitleBase(product, brand);
+  if (!base) return '';
+
+  const network = lookupOwn(
+    ISSUER_NETWORK_LABELS,
+    normalizeConsumableLookupKey(custom.card_network)
+  );
+  const tier = lookupOwn(
+    BANK_TIER_LABELS,
+    normalizeConsumableLookupKey(custom.card_tier)
+  );
+
+  const trailing: string[] = [];
+  if (network && !ISSUER_NETWORK_PRESENCE_RE[network].test(base)) {
+    trailing.push(network);
+  }
+  if (tier && !BANK_TIER_PRESENCE_RE[tier].test(base)) {
+    trailing.push(tier);
+  }
+
+  return finalizeServiceTitle(base, trailing, locale);
+}
+
+function normalizeVpsStorageType(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const clean = normalizeConsumableLookupKey(raw);
+  if (!clean) return '';
+  if (clean.includes('nvme')) return 'NVMe';
+  if (clean.includes('ssd')) return 'SSD';
+  if (clean.includes('hdd')) return 'HDD';
+  return '';
+}
+
+function hasVpsVcpuToken(text: string, vcpu: number): boolean {
+  if (!text) return false;
+  const re = new RegExp(
+    `(?<![\\p{L}\\d.])${vcpu}\\s{0,2}(?:vcpu|cores?|cpu|nh[aâ]n)(?![\\p{L}\\d])`,
+    'iu'
+  );
+  return re.test(text.normalize('NFC'));
+}
+
+function hasVpsRamToken(
+  text: string,
+  ramGb: number,
+  storageGb: number | null
+): boolean {
+  if (!text) return false;
+  const norm = text.normalize('NFC');
+  const variants = buildNumberFormatVariants(ramGb)
+    .map((n) => escapeRegExp(n))
+    .join('|');
+  const explicitRamRe = new RegExp(
+    `(?<![\\p{L}\\d.])(?:(?:${variants})\\s{0,2}(?:gb|mb)\\s{0,2}(?:ram|ddr[345]?|ecc)|ram\\s{0,2}[:=-]?\\s{0,2}(?:${variants})\\s{0,2}(?:gb|mb))(?![\\p{L}\\d])`,
+    'iu'
+  );
+  if (explicitRamRe.test(norm)) return true;
+  if (ramGb < 1) {
+    const mb = Math.round(ramGb * 1024);
+    if (hasServiceMeasureToken(norm, buildNumberFormatVariants(mb), 'mb')) {
+      return true;
+    }
+  }
+  if (storageGb === null || ramGb !== storageGb) {
+    const gbVariants = buildNumberFormatVariants(ramGb)
+      .map((n) => escapeRegExp(n))
+      .join('|');
+    const standaloneRe = new RegExp(
+      `(?<![\\p{L}\\d.])(?:${gbVariants})\\s{0,2}gb(?!\\s{0,2}(?:bandwidth|transfer|traffic))(?![\\p{L}\\d])`,
+      'iu'
+    );
+    if (standaloneRe.test(norm)) return true;
+  }
+  return false;
+}
+
+function hasVpsStorageToken(text: string, storageGb: number): boolean {
+  if (!text) return false;
+  const norm = text.normalize('NFC');
+  if (
+    hasServiceMeasureToken(norm, buildNumberFormatVariants(storageGb), 'gb')
+  ) {
+    return true;
+  }
+  if (storageGb >= 1024 && storageGb % 1024 === 0) {
+    const tb = storageGb / 1024;
+    if (hasServiceMeasureToken(norm, buildNumberFormatVariants(tb), 'tb')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function formatVpsHostingTitle(
+  product: ProductDisplayTitleInput,
+  locale: FormatLocale,
+  brand: string,
+  custom: CustomFields
+): string {
+  const base = buildServiceTitleBase(product, brand);
+  if (!base) return '';
+
+  const rawVcpu = toPositiveFinite(custom.vcpu);
+  const vcpu =
+    rawVcpu !== null &&
+    Number.isInteger(rawVcpu) &&
+    rawVcpu >= 1 &&
+    rawVcpu <= 256
+      ? rawVcpu
+      : null;
+
+  const rawRam = toPositiveFinite(custom.ram_gb);
+  const ramGb =
+    rawRam !== null && rawRam >= 0.25 && rawRam <= 2048 ? rawRam : null;
+
+  const rawStorage = toPositiveFinite(custom.storage_gb);
+  const storageGb =
+    rawStorage !== null && rawStorage >= 1 && rawStorage <= 65536
+      ? rawStorage
+      : null;
+  const storageType = normalizeVpsStorageType(custom.storage_type);
+
+  const trailing: string[] = [];
+  if (vcpu !== null && !hasVpsVcpuToken(base, vcpu)) {
+    trailing.push(`${vcpu} vCPU`);
+  }
+  if (ramGb !== null && !hasVpsRamToken(base, ramGb, storageGb)) {
+    trailing.push(`${formatPlainNumber(ramGb, locale)}GB RAM`);
+  }
+  if (storageGb !== null && !hasVpsStorageToken(base, storageGb)) {
+    const cap =
+      storageGb >= 1024 && storageGb % 1024 === 0
+        ? `${formatPlainNumber(storageGb / 1024, locale)}TB`
+        : `${formatPlainNumber(storageGb, locale)}GB`;
+    trailing.push(storageType ? `${cap} ${storageType}` : cap);
+  }
+
+  return finalizeServiceTitle(base, trailing, locale);
+}
+
 /**
  * Formats a localized display title for appliance categories (`tvs`,
  * `air-conditioners`, `refrigerators`, `washing-machines`, `air-purifiers`),
- * computing/imaging categories (`laptops`, `monitors`, `cameras`), and consumer
- * electronics categories (`tablets`, `smartwatches`, `earbuds`) across `vi`,
- * `en`, and `cs`. Unsupported categories return `product.name` unchanged.
+ * computing/imaging categories (`laptops`, `monitors`, `cameras`), consumer
+ * electronics categories (`tablets`, `smartwatches`, `earbuds`), consumable
+ * categories (`cosmetics`, `supplements`, `mother-baby`), and service
+ * categories (`bank-savings`, `internet-telecom`, `credit-cards`,
+ * `vps-hosting`) across `vi`, `en`, and `cs`. Unsupported categories return
+ * `product.name` unchanged.
  */
 export function formatProductDisplayTitle(
   product: ProductDisplayTitleInput | null | undefined,
@@ -2349,6 +4303,27 @@ export function formatProductDisplayTitle(
       break;
     case 'earbuds':
       formatted = formatEarbudsTitle(product, loc, brand);
+      break;
+    case 'cosmetics':
+      formatted = formatCosmeticsTitle(product, loc, brand, custom);
+      break;
+    case 'supplements':
+      formatted = formatSupplementsTitle(product, loc, brand, custom);
+      break;
+    case 'mother-baby':
+      formatted = formatMotherBabyTitle(product, loc, brand, custom);
+      break;
+    case 'bank-savings':
+      formatted = formatBankSavingsTitle(product, loc, brand, custom);
+      break;
+    case 'internet-telecom':
+      formatted = formatInternetTelecomTitle(product, loc, brand, custom);
+      break;
+    case 'credit-cards':
+      formatted = formatIssuerOfferTitle(product, loc, brand, custom);
+      break;
+    case 'vps-hosting':
+      formatted = formatVpsHostingTitle(product, loc, brand, custom);
       break;
   }
   return formatted || rawName;

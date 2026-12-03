@@ -216,10 +216,10 @@ export function merchantDirectoryDosafeDisplay(
     tone,
     badgeClass:
       tone === 'good'
-        ? 'bg-success-subtle text-success'
+        ? 'bg-status-good-bg text-status-good-fg'
         : tone === 'warn'
-          ? 'bg-warning-subtle text-warning-emphasis'
-          : 'bg-danger-subtle text-danger',
+          ? 'bg-status-warn-bg text-status-warn-fg'
+          : 'bg-status-bad-bg text-status-bad-fg',
     statusKey:
       tone === 'good'
         ? 'scamStatusClean'
@@ -265,10 +265,10 @@ export function merchantDirectoryReviewRiskDisplay(
     tone,
     badgeClass:
       tone === 'good'
-        ? 'bg-success-subtle text-success'
+        ? 'bg-status-good-bg text-status-good-fg'
         : tone === 'warn'
-          ? 'bg-warning-subtle text-warning-emphasis'
-          : 'bg-danger-subtle text-danger',
+          ? 'bg-status-warn-bg text-status-warn-fg'
+          : 'bg-status-bad-bg text-status-bad-fg',
   };
 }
 
@@ -281,12 +281,24 @@ export function merchantDirectoryTrustDisplay(trustScore: unknown): {
   if (rawTrust == null) return null;
   const score = Math.min(100, Math.max(0, Math.round(rawTrust)));
   if (score >= 80) {
-    return { score, tier: 'high', badgeClass: 'bg-success text-white' };
+    return {
+      score,
+      tier: 'high',
+      badgeClass: 'bg-status-good-bg text-status-good-fg',
+    };
   }
   if (score > 50) {
-    return { score, tier: 'moderate', badgeClass: 'bg-warning text-dark' };
+    return {
+      score,
+      tier: 'moderate',
+      badgeClass: 'bg-status-warn-bg text-status-warn-fg',
+    };
   }
-  return { score, tier: 'risk', badgeClass: 'bg-danger text-white' };
+  return {
+    score,
+    tier: 'risk',
+    badgeClass: 'bg-status-bad-bg text-status-bad-fg',
+  };
 }
 
 export function sanitizeMerchantDirectoryPriceVnd(

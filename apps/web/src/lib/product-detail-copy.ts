@@ -1,7 +1,7 @@
 import { MAX_VALID_VND_PRICE } from './rate-domain-core';
 import type { BayesianRatingSummary } from './rate-api';
 import type { RadarSignal } from './deal-radar';
-import { formatNumber, formatPlainNumber } from './locale-format';
+import { formatNumber, formatPlainPercent } from './locale-format';
 
 // rate-api and the deal radar build `tierLabelVi` / `explanationVi` in
 // Vietnamese only. The product page rebuilds them from the structured fields
@@ -108,7 +108,7 @@ const safePctString = (
 ): string => {
   const num = parseDecimalDetailNumber(value);
   if (!Number.isFinite(num) || num <= 0) return '0';
-  return formatPlainNumber(Math.min(num, max), locale);
+  return formatPlainPercent(Math.min(num, max), locale);
 };
 
 const offerCountString = (value: unknown): string | null => {

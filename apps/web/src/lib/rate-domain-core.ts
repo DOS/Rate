@@ -1325,7 +1325,9 @@ export type CanonicalCategorySlug =
   | 'property-management'
   | 'chains'
   | 'banks'
-  | 'bank-branches';
+  | 'bank-branches'
+  | 'hosting-providers'
+  | 'telecom-providers';
 
 export const CORE_TECH_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   'smartphones',
@@ -1403,10 +1405,20 @@ export const BANK_ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] 
 export const BANK_BRANCH_PLACE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
   ['bank-branches'] as const;
 
+/** Hosting & Cloud provider organization category (`entity_type = 'organization'`, DOS/Rate#2382). */
+export const HOSTING_PROVIDER_ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
+  ['hosting-providers'] as const;
+
+/** Telecom & ISP provider organization category (`entity_type = 'organization'`, DOS/Rate#2382). */
+export const TELECOM_PROVIDER_ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
+  ['telecom-providers'] as const;
+
 export const ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   ...REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS,
   ...CHAIN_ORGANIZATION_CATEGORY_SLUGS,
   ...BANK_ORGANIZATION_CATEGORY_SLUGS,
+  ...HOSTING_PROVIDER_ORGANIZATION_CATEGORY_SLUGS,
+  ...TELECOM_PROVIDER_ORGANIZATION_CATEGORY_SLUGS,
 ] as const;
 
 export const REAL_ESTATE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
@@ -1429,6 +1441,8 @@ export const ALL_CANONICAL_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   ...CHAIN_ORGANIZATION_CATEGORY_SLUGS,
   ...BANK_ORGANIZATION_CATEGORY_SLUGS,
   ...BANK_BRANCH_PLACE_CATEGORY_SLUGS,
+  ...HOSTING_PROVIDER_ORGANIZATION_CATEGORY_SLUGS,
+  ...TELECOM_PROVIDER_ORGANIZATION_CATEGORY_SLUGS,
 ] as const;
 
 const CANONICAL_CATEGORY_SLUG_SET = new Set<string>(
@@ -1846,7 +1860,7 @@ export function getMasterProductCategorySlug(
     );
   if (
     !isNonVpsHostingItem &&
-    /(?<![\p{L}\d])(?:cloud[\s-]{0,2}vps|vps[\s-]{0,2}(?:hosting|kvm|nvme|ssd|cloud|giá[\s-]{0,2}rẻ|gia[\s-]{0,2}re|việt[\s-]{0,2}nam|viet[\s-]{0,2}nam|vn|pro|tier|plan|gói|goi|vm\d{1,3}|linux|windows|cao[\s-]{0,2}cấp|cao[\s-]{0,2}cap|chuyên[\s-]{0,2}nghiệp|chuyen[\s-]{0,2}nghiep|starter|basic|standard|business|enterprise|gpu|storage|nhanhoa|nh[aâ]n[\s-]{0,2}h[oò]a|pavietnam|p\.?[\s-]{0,2}a\.?[\s-]{0,2}vi[eệ]t[\s-]{0,2}nam|hostvn|bkns|longvan|long[\s-]{0,2}v[aâ]n|\d{1,3}(?:[\s-]{0,2}(?:vcpu|core|gb))?)|thuê[\s-]{0,2}vps|thue[\s-]{0,2}vps|gói[\s-]{0,2}vps|goi[\s-]{0,2}vps|máy[\s-]{0,2}chủ[\s-]{0,2}ảo|may[\s-]{0,2}chu[\s-]{0,2}ao|cloud[\s-]{0,2}server|thuê[\s-]{0,2}máy[\s-]{0,2}chủ|thue[\s-]{0,2}may[\s-]{0,2}chu|dedicated[\s-]{0,2}server|(?:web|wordpress|ssd|nvme|cloud|business|reseller|linux|windows|seo|email)[\s-]{0,2}hosting|thuê[\s-]{0,2}hosting|thue[\s-]{0,2}hosting|gói[\s-]{0,2}hosting|goi[\s-]{0,2}hosting|chỗ[\s-]{0,2}đặt[\s-]{0,2}máy[\s-]{0,2}chủ|cho[\s-]{0,2}dat[\s-]{0,2}may[\s-]{0,2}chu|colocation)(?![\p{L}\d])/iu.test(
+    /(?<![\p{L}\d])(?:cloud[\s-]{0,2}vps|vps[\s-]{0,2}(?:hosting|kvm|nvme|ssd|cloud|giá[\s-]{0,2}rẻ|gia[\s-]{0,2}re|việt[\s-]{0,2}nam|viet[\s-]{0,2}nam|vn|pro|tier|plan|gói|goi|vm\d{1,3}|linux|windows|cao[\s-]{0,2}cấp|cao[\s-]{0,2}cap|chuyên[\s-]{0,2}nghiệp|chuyen[\s-]{0,2}nghiep|starter|basic|standard|business|enterprise|gpu|storage|nhanhoa|nh[aâ]n[\s-]{0,2}h[oò]a|pavietnam|p\.?[\s-]{0,2}a\.?[\s-]{0,2}vi[eệ]t[\s-]{0,2}nam|hostvn|bkns|longvan|long[\s-]{0,2}v[aâ]n|vinahost|\d{1,3}(?:[\s-]{0,2}(?:vcpu|core|gb))?)|thuê[\s-]{0,2}vps|thue[\s-]{0,2}vps|gói[\s-]{0,2}vps|goi[\s-]{0,2}vps|máy[\s-]{0,2}chủ[\s-]{0,2}ảo|may[\s-]{0,2}chu[\s-]{0,2}ao|cloud[\s-]{0,2}server|thuê[\s-]{0,2}máy[\s-]{0,2}chủ|thue[\s-]{0,2}may[\s-]{0,2}chu|dedicated[\s-]{0,2}server|(?:web|wordpress|ssd|nvme|cloud|business|reseller|linux|windows|seo|email)[\s-]{0,2}hosting|thuê[\s-]{0,2}hosting|thue[\s-]{0,2}hosting|gói[\s-]{0,2}hosting|goi[\s-]{0,2}hosting|chỗ[\s-]{0,2}đặt[\s-]{0,2}máy[\s-]{0,2}chủ|cho[\s-]{0,2}dat[\s-]{0,2}may[\s-]{0,2}chu|colocation)(?![\p{L}\d])/iu.test(
       haystack
     )
   ) {

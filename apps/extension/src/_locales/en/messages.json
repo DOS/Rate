@@ -547,6 +547,12 @@
   "categoryBankBranches": {
     "message": "Bank branches"
   },
+  "categoryHostingProviders": {
+    "message": "Hosting & Cloud Providers"
+  },
+  "categoryTelecomProviders": {
+    "message": "Telecom & ISP Providers"
+  },
   "categoryFallback": {
     "message": "Devices"
   },
