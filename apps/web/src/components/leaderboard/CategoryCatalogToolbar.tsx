@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import ExportMenu from '@/components/elementary/ExportMenu';
+import { trimOuterChars } from '@/components/trim-chars';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { escapeCsvCell } from '@/lib/csv-safe';
@@ -227,13 +228,12 @@ export function sanitizeCatalogDownloadSlug(
   fallback = 'catalog'
 ): string {
   if (typeof value !== 'string') return fallback;
-  const slug = value
+  const normalized = value
     .replace(CATALOG_CONTROL_CHARS_RE, '')
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 80);
+    .replace(/[^a-z0-9._-]+/g, '-');
+  const slug = trimOuterChars(normalized, '-').slice(0, 80);
   return slug || fallback;
 }
 
