@@ -4475,6 +4475,89 @@ async function runTests() {
     for (const bad of [null, undefined, '', 'soon', '-5', '1.5']) {
       assert.equal(parseRetryAfterSeconds(bad, now), null, String(bad));
     }
+
+    // Parameterized options (#2590): defaults [0, 600] vs observation-client bounds.
+    const obsRetryOptions = {
+      minSeconds: 1,
+      maxSeconds: 3600,
+      maxLength: 128,
+    };
+    assert.equal(parseRetryAfterSeconds('0', now), 0);
+    assert.equal(parseRetryAfterSeconds('0', now, obsRetryOptions), 1);
+    assert.equal(parseRetryAfterSeconds('60', now, obsRetryOptions), 60);
+    assert.equal(
+      parseRetryAfterSeconds('9999', now),
+      MAX_RATE_LIMIT_COOLDOWN_SECONDS
+    );
+    assert.equal(parseRetryAfterSeconds('9999', now, obsRetryOptions), 3600);
+    assert.equal(parseRetryAfterSeconds('1200', now, obsRetryOptions), 1200);
+
+    // maxLength applies after trimming; default allows arbitrary length.
+    assert.equal(
+      parseRetryAfterSeconds('1'.repeat(129), now),
+      MAX_RATE_LIMIT_COOLDOWN_SECONDS
+    );
+    assert.equal(
+      parseRetryAfterSeconds('1'.repeat(129), now, obsRetryOptions),
+      null
+    );
+    assert.equal(
+      parseRetryAfterSeconds('1'.repeat(128), now, obsRetryOptions),
+      3600
+    );
+    assert.equal(
+      parseRetryAfterSeconds(`  ${'9'.repeat(128)}  `, now, obsRetryOptions),
+      3600
+    );
+    assert.equal(
+      parseRetryAfterSeconds(`  ${'9'.repeat(129)}  `, now, obsRetryOptions),
+      null
+    );
+
+    // Past and future HTTP dates across both option sets.
+    assert.equal(
+      parseRetryAfterSeconds(
+        'Fri, 30 Oct 2026 09:00:00 GMT',
+        now,
+        obsRetryOptions
+      ),
+      1
+    );
+    assert.equal(
+      parseRetryAfterSeconds(
+        'Fri, 30 Oct 2026 10:01:30 GMT',
+        now,
+        obsRetryOptions
+      ),
+      90
+    );
+    assert.equal(
+      parseRetryAfterSeconds('Fri, 30 Oct 2026 10:30:00 GMT', now),
+      MAX_RATE_LIMIT_COOLDOWN_SECONDS
+    );
+    assert.equal(
+      parseRetryAfterSeconds(
+        'Fri, 30 Oct 2026 10:30:00 GMT',
+        now,
+        obsRetryOptions
+      ),
+      1800
+    );
+    assert.equal(
+      parseRetryAfterSeconds(
+        'Fri, 30 Oct 2026 12:00:00 GMT',
+        now,
+        obsRetryOptions
+      ),
+      3600
+    );
+    for (const bad of [null, undefined, '', 'soon', '-5', '1.5']) {
+      assert.equal(
+        parseRetryAfterSeconds(bad, now, obsRetryOptions),
+        null,
+        `obs:${String(bad)}`
+      );
+    }
     assert.equal(rateLimitedUntilMs('60', now), now + 60_000);
     assert.equal(
       rateLimitedUntilMs(null, now),
