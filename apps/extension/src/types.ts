@@ -208,6 +208,7 @@ export interface ExtensionLookupData {
     id: string;
     slug: string;
     name: string;
+    display_name?: string;
     brand: string;
     model: string;
     storage_gb: number | null;
