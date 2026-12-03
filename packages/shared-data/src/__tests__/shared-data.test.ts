@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { performance } from 'node:perf_hooks';
 import * as sharedDataRoot from '../index.js';
 import {
   SHARED_DATA_VERSION,
@@ -5378,6 +5379,10 @@ function main(): void {
   console.log(
     '  ✅ [23/23] Non-electronics criteria v8 from common review-site criteria, versioned lookup for older reviews (DOS/Rate#2070) verified'
   );
+  testRulesRegexRedosHardening();
+  console.log(
+    '  ✅ [24/24] Rules ReDoS hardening parity and 50k linear-time checks (DOS/Rate#2570) verified'
+  );
   console.log('🎉 All @repo/shared-data tests passed!');
 }
 
@@ -6678,6 +6683,186 @@ function testRelatedItemsAndRealEstateReadiness(): void {
     ),
     'network_speed'
   );
+}
+
+function assertUnderMs(label: string, maxMs: number, fn: () => void): void {
+  const start = performance.now();
+  fn();
+  const elapsed = performance.now() - start;
+  assert.ok(
+    elapsed < maxMs,
+    `${label} exceeded ${maxMs} ms budget (took ${elapsed.toFixed(2)} ms)`
+  );
+}
+
+function testRulesRegexRedosHardening(): void {
+  // 1. Parity checks for reviewDepth trailing punctuation & battery measurements.
+  assert.equal(rules.reviewDepth({ comment: '   ...,,,!!!   ' }), 'stars_only');
+  assert.equal(
+    rules.reviewDepth({ comment: 'Rất hài lòng...!! ' }),
+    'platform_label'
+  );
+  assert.equal(
+    rules.reviewDepth({ comment: 'SOT: khoảng 8h, pin ổn định dùng cả ngày' }),
+    'expert_depth'
+  );
+  assert.equal(
+    rules.reviewDepth({
+      comment: 'Dùng liên tục 6 giờ với wifi và 4g vẫn mát máy',
+    }),
+    'expert_depth'
+  );
+  assert.equal(
+    rules.reviewDepth({
+      comment: 'Sạc 20 % lên 100 % mất 45 phút, pin khỏe lắm',
+    }),
+    'expert_depth'
+  );
+  assert.equal(
+    rules.reviewDepth({ comment: 'SOT 1 sao vì giao chậm quá' }),
+    'low_effort'
+  );
+
+  // 2. Parity checks for hasReviewScoreClaim and scopeLlmReviewSummary.
+  for (const claim of [
+    '4,8 sao',
+    '90% người mua',
+    '4.8 trên 5',
+    'điểm: 4,8',
+    'đạt là 9/10',
+    'rated is 4.7',
+    'score:4.5',
+    '1.000.000 người mua đánh giá',
+    '1,000,000 buyers',
+  ]) {
+    assert.equal(hasReviewScoreClaim(claim), true, claim);
+    assert.equal(scopeLlmReviewSummary(claim), null, claim);
+  }
+  for (const ok of [
+    'Pin còn 90% sau 1 năm.',
+    'Có 2 điểm trừ: nóng và nặng.',
+    'Giao hàng ngày 5/10 đúng hẹn.',
+    'Sản phẩm dùng mượt, ổn định.',
+  ]) {
+    assert.equal(hasReviewScoreClaim(ok), false, ok);
+    assert.equal(
+      scopeLlmReviewSummary(ok),
+      `${LLM_REVIEW_SUMMARY_PREFIX}${ok}`,
+      ok
+    );
+  }
+
+  // 3. Parity checks for spec-template 5G stripping.
+  const stripTech = (technology: string) =>
+    (
+      rules.applyCategorySpecTemplate('smartwatches', {
+        specifications: { cellular: { technology } },
+      }).specifications as { cellular: { technology?: string } }
+    ).cellular.technology;
+  assert.equal(stripTech('LTE / 5G / GSM'), 'LTE / GSM');
+  assert.equal(stripTech('LTE(5G RedCap)'), 'LTE');
+  assert.equal(stripTech('  - LTE - (5G) - ( '), 'LTE');
+  assert.equal(stripTech('--- 5G ---'), undefined);
+  assert.equal(stripTech('LTE (Cat 4) / 5G'), 'LTE (Cat 4)');
+  assert.equal(stripTech('HSPA, LTE-A, 5G SA/NSA/Sub6'), 'HSPA, LTE-A');
+
+  // 4. Adversarial 50,000-character linear-time timing tests (< 50 ms each).
+  const N = 50_000;
+  const BUDGET_MS = 50;
+
+  // reviewDepth
+  assertUnderMs('reviewDepth a_spaces_x', BUDGET_MS, () => {
+    assert.equal(
+      rules.reviewDepth({ comment: `a${' '.repeat(N)}x` }),
+      'low_effort'
+    );
+  });
+  assertUnderMs('reviewDepth trailing_punct_interleaved', BUDGET_MS, () => {
+    assert.equal(
+      rules.reviewDepth({ comment: `a${'.! '.repeat(17_000)}x` }),
+      'low_effort'
+    );
+  });
+  assertUnderMs('reviewDepth sot_spaces_x', BUDGET_MS, () => {
+    assert.equal(
+      rules.reviewDepth({ comment: `SOT${' '.repeat(N)}x` }),
+      'low_effort'
+    );
+  });
+  assertUnderMs('reviewDepth dung_lien_tuc_spaces_x', BUDGET_MS, () => {
+    assert.equal(
+      rules.reviewDepth({ comment: `dùng liên tục${' '.repeat(N)}x` }),
+      'low_effort'
+    );
+  });
+  assertUnderMs('reviewDepth sac_50_spaces_x', BUDGET_MS, () => {
+    assert.equal(
+      rules.reviewDepth({ comment: `sạc 50${' '.repeat(N)}x` }),
+      'expert_depth'
+    );
+  });
+  assertUnderMs('reviewDepth pin_spaces_x', BUDGET_MS, () => {
+    assert.equal(
+      rules.reviewDepth({ comment: `pin${' '.repeat(N)}x` }),
+      'expert_depth'
+    );
+  });
+  assertUnderMs('reviewDepth digits', BUDGET_MS, () => {
+    assert.equal(rules.reviewDepth({ comment: '9'.repeat(N) }), 'low_effort');
+  });
+
+  // hasReviewScoreClaim & scopeLlmReviewSummary
+  assertUnderMs('hasReviewScoreClaim digits', BUDGET_MS, () => {
+    assert.equal(hasReviewScoreClaim('9'.repeat(N)), false);
+  });
+  assertUnderMs('hasReviewScoreClaim digits_spaces_x', BUDGET_MS, () => {
+    assert.equal(hasReviewScoreClaim(`90${' '.repeat(N)}x`), false);
+  });
+  assertUnderMs('hasReviewScoreClaim diem_spaces_x', BUDGET_MS, () => {
+    assert.equal(hasReviewScoreClaim(`điểm${' '.repeat(N)}x`), false);
+  });
+  assertUnderMs('hasReviewScoreClaim dat_spaces_x', BUDGET_MS, () => {
+    assert.equal(hasReviewScoreClaim(`đạt${' '.repeat(N)}x`), false);
+  });
+  assertUnderMs('hasReviewScoreClaim pct_spaces_x', BUDGET_MS, () => {
+    assert.equal(hasReviewScoreClaim(`90%${' '.repeat(N)}x`), false);
+  });
+  assertUnderMs('hasReviewScoreClaim out_of_spaces_x', BUDGET_MS, () => {
+    assert.equal(hasReviewScoreClaim(`4.8 trên${' '.repeat(N)}x`), false);
+  });
+  assertUnderMs('hasReviewScoreClaim grouped_thousand_dots', BUDGET_MS, () => {
+    assert.equal(hasReviewScoreClaim('1.000.'.repeat(8_000)), false);
+  });
+  assertUnderMs('scopeLlmReviewSummary diem_spaces_x', BUDGET_MS, () => {
+    assert.ok(scopeLlmReviewSummary(`điểm${' '.repeat(N)}x`) !== null);
+  });
+
+  // applyCategorySpecTemplate (spec-template)
+  assertUnderMs('spec-template spaces', BUDGET_MS, () => {
+    assert.equal(stripTech(' '.repeat(N)), ' '.repeat(N));
+  });
+  assertUnderMs('spec-template fiveg_spaces', BUDGET_MS, () => {
+    assert.equal(stripTech(`5G${' '.repeat(N)}`), undefined);
+  });
+  assertUnderMs('spec-template fiveg_sa_spaces_x', BUDGET_MS, () => {
+    assert.equal(stripTech(`5G SA${' '.repeat(N)}x`), 'x');
+  });
+  assertUnderMs('spec-template unclosed_paren_spaces', BUDGET_MS, () => {
+    assert.equal(stripTech(`(${' '.repeat(N)}`), `(${' '.repeat(N)}`);
+  });
+  assertUnderMs('spec-template unclosed_paren_5g_spaces', BUDGET_MS, () => {
+    assert.equal(stripTech(`(5G${' '.repeat(N)}`), undefined);
+  });
+  assertUnderMs('spec-template unclosed_paren_repeated_5g', BUDGET_MS, () => {
+    const repeated = `(${'5G '.repeat(16_000)}x`;
+    assert.equal(stripTech(repeated), '( x');
+  });
+  assertUnderMs('spec-template trailing_parens_hyphens', BUDGET_MS, () => {
+    assert.equal(stripTech(`5G x${'(- '.repeat(17_000)}`), 'x');
+  });
+  assertUnderMs('spec-template hyphens', BUDGET_MS, () => {
+    assert.equal(stripTech('-'.repeat(N)), '-'.repeat(N));
+  });
 }
 
 main();
