@@ -6,6 +6,7 @@ import {
 import { isVietnamese } from './content-lang';
 import { NBSP } from './locale-format';
 import { type RateLocale, normalizeRateLocale } from './rate-i18n';
+import { trimOuterChars } from './string-trim';
 
 export interface CustomFieldDisplayRow {
   readonly key: string;
@@ -3327,16 +3328,18 @@ function ownRecord<T>(
 const MAX_DISPLAY_REGEX_INPUT_LEN = 500;
 
 function normalizeLookupToken(raw: string): string {
-  return raw
-    .trim()
-    .slice(0, MAX_DISPLAY_REGEX_INPUT_LEN)
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .replace(/Đ/g, 'D')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '');
+  return trimOuterChars(
+    raw
+      .trim()
+      .slice(0, MAX_DISPLAY_REGEX_INPUT_LEN)
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'D')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_'),
+    '_'
+  );
 }
 
 function formatLocaleNumber(value: number, locale: RateLocale): string {

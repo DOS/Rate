@@ -1,0 +1,346 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { ForwardItemRelation } from '@repo/shared-data/rules';
+import {
+  buildComboTruthCardFilename,
+  sanitizeSlugFileToken,
+} from '../combo-cart-links';
+import { formatCustomFieldEntry } from '../custom-fields-display';
+import { resolveVariantLabelKind } from '../item-directory';
+import { resolveOgEntityType } from '../og-truth-card';
+import { buildItemRelationStructuredDataLinks } from '../place-details';
+import { formatProductDisplayTitle } from '../product-display-title';
+import { trimOuterChars, trimTrailingChars } from '../string-trim';
+
+const LIB_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
+
+function measureMs(fn: () => void): number {
+  const start = performance.now();
+  fn();
+  return performance.now() - start;
+}
+
+function makeChainRelation(
+  id: string,
+  slug: string,
+  name: string,
+  categorySlug: string
+): ForwardItemRelation {
+  return {
+    id: `rel-${id}`,
+    relation_type: 'part_of_chain',
+    forward_label_vi: 'Thuộc chuỗi',
+    forward_label_en: 'Part of chain',
+    is_clickable_field: true,
+    display_order: 1,
+    role_label: null,
+    phase_or_scope: null,
+    is_primary: true,
+    sort_order: 0,
+    confidence: 1,
+    source_url: null,
+    item: {
+      id,
+      item_key: slug,
+      slug,
+      name,
+      brand: null,
+      category_slug: categorySlug,
+      category_name: null,
+      entity_type: null,
+      thumbnail: null,
+      expert_rating: null,
+      user_rating_weighted: null,
+      rating_score: null,
+      authentic_review_count: 0,
+    },
+  };
+}
+
+function runTests() {
+  // 1. Exact behavioral parity for trimOuterChars and trimTrailingChars.
+  const outerCases: readonly [string, string, string][] = [
+    ['', '/', ''],
+    ['/', '/', ''],
+    ['///', '/', ''],
+    ['abc', '/', 'abc'],
+    ['///abc///', '/', 'abc'],
+    ['///a/b/c///', '/', 'a/b/c'],
+    [' /abc/ ', '/', ' /abc/ '],
+    ['__a_b__', '_', 'a_b'],
+    ['___', '_', ''],
+    [' _a_ ', '_', ' _a_ '],
+    ['---foo-bar---', '-', 'foo-bar'],
+    ['---', '-', ''],
+    [' -foo- ', '-', ' -foo- '],
+    ['abc', '', 'abc'],
+    ['abc', '--', 'abc'],
+  ];
+  for (const [input, ch, expected] of outerCases) {
+    assert.equal(
+      trimOuterChars(input, ch),
+      expected,
+      `trimOuterChars(${JSON.stringify(input)}, ${JSON.stringify(ch)})`
+    );
+  }
+
+  const trailingCases: readonly [string, string, string][] = [
+    ['', '/', ''],
+    ['/', '/', ''],
+    ['///', '/', ''],
+    ['https://rate.vn', '/', 'https://rate.vn'],
+    ['https://rate.vn///', '/', 'https://rate.vn'],
+    ['///a/b///', '/', '///a/b'],
+    ['https://rate.vn/ ', '/', 'https://rate.vn/ '],
+    ['combo-a---', '-', 'combo-a'],
+    ['---', '-', ''],
+    ['-a-', '-', '-a'],
+    ['abc', '', 'abc'],
+    ['abc', '//', 'abc'],
+  ];
+  for (const [input, ch, expected] of trailingCases) {
+    assert.equal(
+      trimTrailingChars(input, ch),
+      expected,
+      `trimTrailingChars(${JSON.stringify(input)}, ${JSON.stringify(ch)})`
+    );
+  }
+
+  // 2. Exported helpers from the 6 modified lib modules preserve behavior.
+  assert.equal(resolveVariantLabelKind('///vps-hosting/plan///'), 'plans');
+  assert.equal(resolveVariantLabelKind('///smartphones///'), 'storage');
+  assert.equal(resolveVariantLabelKind('///cafes///'), 'options');
+  assert.equal(resolveVariantLabelKind('///'), 'storage');
+
+  assert.equal(
+    buildComboTruthCardFilename(['---iphone-16---', 'airpods---'], 'social'),
+    'rate-truth-card-combo-iphone-16-airpods-4x5.png'
+  );
+  assert.equal(
+    buildComboTruthCardFilename(['---'], 'og'),
+    'rate-truth-card-combo.png'
+  );
+  assert.equal(
+    sanitizeSlugFileToken('---hello---world---', 'rate-card'),
+    'hello-world'
+  );
+  assert.equal(sanitizeSlugFileToken('---', 'rate-card'), 'rate-card');
+  assert.equal(
+    sanitizeSlugFileToken(`${'a'.repeat(79)}-b`, 'rate-card'),
+    'a'.repeat(79)
+  );
+  assert.equal(
+    resolveOgEntityType(undefined, '///banks/savings///'),
+    'organization'
+  );
+
+  const twoWayRow = formatCustomFieldEntry('two_way', '___2_way___', 'en');
+  assert.ok(twoWayRow);
+  assert.equal(twoWayRow.value, '2-way (cooling & heating)');
+
+  const relationLinks = buildItemRelationStructuredDataLinks({
+    schemaType: 'LocalBusiness',
+    baseUrl: 'https://rate.vn///',
+    selfUrl: 'https://rate.vn/restaurants/pho-thin///',
+    itemRelations: [
+      makeChainRelation(
+        '11111111-1111-4111-8111-111111111111',
+        'pho-thin',
+        'Pho Thin',
+        'restaurants'
+      ),
+      makeChainRelation(
+        '22222222-2222-4222-8222-222222222222',
+        'golden-gate',
+        'Golden Gate',
+        'chains'
+      ),
+    ],
+  });
+  assert.deepEqual(relationLinks, {
+    branchOf: {
+      '@type': 'Organization',
+      name: 'Golden Gate',
+      url: 'https://rate.vn/chains/golden-gate',
+    },
+    parentOrganization: {
+      '@type': 'Organization',
+      name: 'Golden Gate',
+      url: 'https://rate.vn/chains/golden-gate',
+    },
+  });
+
+  const fridgeTitle = formatProductDisplayTitle(
+    {
+      name: 'Samsung RT38CG6584B1SV',
+      brand: 'Samsung',
+      model: 'RT38CG6584B1SV',
+      category_slug: '///refrigerators///',
+      specifications: {
+        custom_fields: {
+          door_style: '__top_freezer__',
+        },
+      },
+    },
+    'en'
+  );
+  assert.equal(fridgeTitle, 'Samsung Top-Freezer Refrigerator RT38CG6584B1SV');
+
+  const washerTitle = formatProductDisplayTitle(
+    {
+      name: 'LG FV1410S4P',
+      brand: 'LG',
+      model: 'FV1410S4P',
+      category_slug: '///washing-machines///',
+      specifications: {
+        custom_fields: {
+          drum_type: '__front_load__',
+        },
+      },
+    },
+    'en'
+  );
+  assert.equal(washerTitle, 'LG Front-Load Washing Machine FV1410S4P');
+
+  const cosmeticTitle = formatProductDisplayTitle(
+    {
+      name: 'La Roche-Posay Anthelios',
+      brand: 'La Roche-Posay',
+      model: 'Anthelios',
+      category_slug: '///cosmetics///',
+      specifications: {
+        custom_fields: {
+          product_form: '__sunscreen__',
+        },
+      },
+    },
+    'en'
+  );
+  assert.equal(cosmeticTitle, 'La Roche-Posay Anthelios Sunscreen');
+
+  // 3. 50,000-char adversarial ReDoS inputs must complete in < 50ms.
+  const N = 50_000;
+  for (const ch of ['/', '_', '-']) {
+    const prefix = `${ch.repeat(N)}a`;
+    const suffix = `a${ch.repeat(N)}`;
+    const mid = `a${ch.repeat(N)}a`;
+    const all = ch.repeat(N);
+
+    const elapsed = measureMs(() => {
+      assert.equal(trimOuterChars(prefix, ch), 'a');
+      assert.equal(trimOuterChars(suffix, ch), 'a');
+      assert.equal(trimOuterChars(mid, ch), mid);
+      assert.equal(trimOuterChars(all, ch), '');
+      assert.equal(trimTrailingChars(prefix, ch), prefix);
+      assert.equal(trimTrailingChars(suffix, ch), 'a');
+      assert.equal(trimTrailingChars(mid, ch), mid);
+      assert.equal(trimTrailingChars(all, ch), '');
+    });
+    assert.ok(
+      elapsed < 50,
+      `trim helpers on 50k '${ch}' inputs took ${elapsed.toFixed(2)}ms`
+    );
+  }
+
+  const slashAdversarial = `a${'/'.repeat(N)}a`;
+  const dashAdversarial = `${'-'.repeat(N)}a`;
+  const underscoreAdversarial = `a${'_'.repeat(N)}a`;
+  const hugeBaseUrl = `https://rate.vn${'/'.repeat(N)}`;
+  const hugeSelfUrl = `https://rate.vn/restaurants/pho-thin${'/'.repeat(N)}`;
+
+  const moduleElapsed = measureMs(() => {
+    assert.equal(resolveVariantLabelKind(slashAdversarial), 'options');
+    assert.equal(sanitizeSlugFileToken(dashAdversarial, 'rate-card'), 'a');
+    assert.equal(
+      buildComboTruthCardFilename([dashAdversarial], 'og'),
+      'rate-truth-card-combo-a.png'
+    );
+    assert.equal(
+      formatCustomFieldEntry('two_way', underscoreAdversarial, 'en')?.value,
+      underscoreAdversarial
+    );
+    assert.equal(
+      formatProductDisplayTitle(
+        {
+          name: 'Test Item',
+          brand: 'Brand',
+          model: 'M1',
+          category_slug: slashAdversarial,
+          specifications: {
+            custom_fields: {
+              door_style: underscoreAdversarial,
+              drum_type: underscoreAdversarial,
+              product_form: underscoreAdversarial,
+            },
+          },
+        },
+        'en'
+      ),
+      'Test Item'
+    );
+    assert.deepEqual(
+      buildItemRelationStructuredDataLinks({
+        schemaType: 'LocalBusiness',
+        baseUrl: hugeBaseUrl,
+        selfUrl: hugeSelfUrl,
+        itemRelations: [
+          makeChainRelation(
+            '33333333-3333-4333-8333-333333333333',
+            'golden-gate',
+            'Golden Gate',
+            'chains'
+          ),
+        ],
+      }),
+      {
+        branchOf: {
+          '@type': 'Organization',
+          name: 'Golden Gate',
+          url: 'https://rate.vn/chains/golden-gate',
+        },
+        parentOrganization: {
+          '@type': 'Organization',
+          name: 'Golden Gate',
+          url: 'https://rate.vn/chains/golden-gate',
+        },
+      }
+    );
+  });
+  assert.ok(
+    moduleElapsed < 50,
+    `module helpers on 50k adversarial inputs took ${moduleElapsed.toFixed(2)}ms`
+  );
+
+  // 4. Regression guard: the 6 modified files must not contain those vulnerable trim regexes.
+  const modifiedFiles = [
+    'place-details.ts',
+    'custom-fields-display.ts',
+    'item-directory.ts',
+    'combo-cart-links.ts',
+    'og-truth-card.tsx',
+    'product-display-title.ts',
+  ];
+  const forbiddenSnippets = [
+    '/^-+|-+$/g',
+    '/-+$/g',
+    '/^\\/+|\\/+$/g',
+    '/^_+|_+$/g',
+    '/\\/+$/',
+  ];
+  for (const filename of modifiedFiles) {
+    const source = readFileSync(join(LIB_DIR, filename), 'utf8');
+    for (const snippet of forbiddenSnippets) {
+      assert.equal(
+        source.includes(snippet),
+        false,
+        `${filename} must not contain vulnerable trim regex ${snippet}`
+      );
+    }
+  }
+
+  console.warn('string-trim-redos tests passed');
+}
+
+runTests();
