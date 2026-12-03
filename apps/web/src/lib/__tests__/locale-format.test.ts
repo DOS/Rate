@@ -247,11 +247,12 @@ assert.deepEqual(
 );
 assert.deepEqual(radarExplanation(genuineSignal, 'vi')?.values, {
   savings: '1.550.000',
-  pct: '13.1',
+  pct: '13,1',
   merchant: 'Shop',
   platform: 'SHOPEE',
   count: '3',
 });
+assert.equal(radarExplanation(genuineSignal, 'en')?.values.pct, '13.1');
 assert.deepEqual(radarExplanation(genuineSignal, 'cs')?.values, {
   savings: `1${NBSP}550${NBSP}000`,
   pct: '13,1',
