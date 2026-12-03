@@ -34,6 +34,7 @@ import {
   sanitizeHttpUrlList,
   type ItemMatchResult,
 } from './entity-matcher.js';
+import { effectiveProvinceCode } from './place-province.js';
 import { resolveItemModelMode, type ItemModelMode } from './item-model-flag.js';
 import { AiSpecEnricher, type AiSpecEnricherConfig } from './ai-spec-enricher.js';
 import { AiReviewAnalyzer, type ReviewInputItem } from './ai-review-analyzer.js';
@@ -1672,7 +1673,8 @@ export async function upsertPlaceDetails(
     geo_lng: parsed.geoLng ?? null,
     geohash7: parsed.geohash7 ?? null,
     address: parsed.address ?? null,
-    province_code: parsed.provinceCode,
+    // DOS/Rate#2534: an unresolved province ("vn") is resolved from the address when it names one.
+    province_code: effectiveProvinceCode(parsed.provinceCode, parsed.address),
     district_code: parsed.districtCode ?? null,
     price_min: parsed.priceMin ?? null,
     price_max: parsed.priceMax ?? null,
