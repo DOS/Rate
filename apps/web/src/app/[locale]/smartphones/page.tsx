@@ -90,6 +90,7 @@ import ListSidebarOne from '../components/list-sidebar-one';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import ContentText from '@/components/elementary/ContentText';
 import CategoryCatalogToolbar from '@/components/leaderboard/CategoryCatalogToolbar';
+import JsonLd from '@/components/seo/JsonLd';
 import {
   BsArrowLeftRight,
   BsArrowRight,
@@ -1092,12 +1093,7 @@ export async function CategoryCatalogContent({
         locale={locale}
         populatedCategorySlugs={populatedExtraCategories}
       >
-        <script
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{
-            __html: JSON.stringify(structuredData).replace(/</g, '\\u003c'),
-          }}
-        />
+        <JsonLd data={structuredData} />
 
         {/* Hero Banner (DESIGN.md v2.0 Dark Obsidian + DOS Crimson Glow) */}
         <div className="hero-banner rate-surface-dark rate-ink-on-dark relative overflow-hidden border-b-[1px] border-solid border-[var(--rate-glass-border)] bg-elevated pt-[3.5rem]! pb-[4.5rem]! text-fg-primary">

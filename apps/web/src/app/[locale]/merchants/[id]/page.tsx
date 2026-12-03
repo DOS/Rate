@@ -58,6 +58,7 @@ import { isOfferUnavailable } from '@/lib/product-market-stats';
 import ContentText from '@/components/elementary/ContentText';
 import { contentLang } from '@/lib/content-lang';
 import ClientMessages from '@/components/providers/ClientMessages';
+import JsonLd from '@/components/seo/JsonLd';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import {
   MAX_TITLE_LENGTH,
@@ -658,12 +659,7 @@ export default async function MerchantProfilePage({
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
       >
-        <script
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{
-            __html: JSON.stringify(merchantJsonLd).replace(/</g, '\\u003c'),
-          }}
-        />
+        <JsonLd data={merchantJsonLd} />
 
         <section className="bg-canvas py-[48px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
