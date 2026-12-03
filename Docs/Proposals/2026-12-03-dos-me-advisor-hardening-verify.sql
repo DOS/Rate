@@ -24,7 +24,7 @@ WHERE to_regprocedure(f.sig) IS NOT NULL
 -- V3 fn_sync_master_product_stats without a fixed search_path; expect 0
 SELECT count(*) FROM pg_proc
 WHERE oid = to_regprocedure('rate.fn_sync_master_product_stats()')
-  AND coalesce(proconfig, '{}') <> ARRAY['search_path=""'];
+  AND NOT (coalesce(proconfig, '{}') && ARRAY['search_path=""', 'search_path=']);
 
 -- V4 the duplicate index is still there next to its twin; expect 0
 SELECT count(*) FROM (SELECT 1) x
