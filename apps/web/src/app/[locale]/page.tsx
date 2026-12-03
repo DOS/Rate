@@ -120,6 +120,7 @@ import {
 import ContentText from '@/components/elementary/ContentText';
 import { contentLang } from '@/lib/content-lang';
 import ClientMessages from '@/components/providers/ClientMessages';
+import JsonLd from '@/components/seo/JsonLd';
 import { pageOpenGraph, siteJsonLd } from '@/lib/seo';
 import {
   getMasterProductCategorySlug,
@@ -1262,14 +1263,7 @@ export default async function Home({
         locale={locale}
         populatedCategorySlugs={populatedExtraCategories}
       >
-        <script
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{
-            __html: JSON.stringify(
-              siteJsonLd(locale, tRate('seo.siteDescription'))
-            ).replace(/</g, '\\u003c'),
-          }}
-        />
+        <JsonLd data={siteJsonLd(locale, tRate('seo.siteDescription'))} />
 
         {/* Hero Section with Interactive Autocomplete & E-commerce Link Inspector (DESIGN.md v2.0 Dark Obsidian + DOS Crimson Glow) */}
         <div
