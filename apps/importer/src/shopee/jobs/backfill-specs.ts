@@ -160,6 +160,8 @@ export interface BackfillSpecsResult {
   /** Items whose specs the seeds set (RATE_ITEM_MODEL on only; 0 otherwise). */
   readonly itemsUpdated: number;
   readonly skipped: number;
+  /** Masters whose planned write changes no field: neither counted nor written (DOS/Rate#2461). */
+  readonly noop: number;
   readonly totalAudited: number;
 }
 
@@ -180,8 +182,52 @@ export function withoutVariantKeySpecs(keySpecs: Record<string, unknown>): Recor
 }
 
 /**
+ * Whether a value states nothing: null, undefined, a blank string, a non-finite number, an
+ * empty list or an empty object. `false` and `0` are values (a Wi-Fi iPad has_5g `false`).
+ */
+export function isEmptySpecValue(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value === 'string') return value.trim().length === 0;
+  if (typeof value === 'number') return !Number.isFinite(value);
+  if (Array.isArray(value)) return value.length === 0;
+  if (typeof value === 'object') return Object.keys(value as object).length === 0;
+  return false;
+}
+
+/**
+ * The payload minus every column whose new value is empty while the stored one is not: a
+ * backfill fills, it never erases (DOS/Rate#2461). `updated_at` passes through.
+ */
+export function withoutEmptyOverwrites(
+  stored: Record<string, unknown> | null | undefined,
+  payload: Record<string, unknown>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(payload)) {
+    if (key !== 'updated_at' && isEmptySpecValue(value) && !isEmptySpecValue(stored?.[key])) {
+      continue;
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+/** Two leaves are the same when both say nothing, or print the same (10.9 and "10.9"). */
+function sameSpecLeaf(a: unknown, b: unknown): boolean {
+  if (isEmptySpecValue(a) && isEmptySpecValue(b)) return true;
+  if (
+    (typeof a === 'number' || typeof a === 'string') &&
+    (typeof b === 'number' || typeof b === 'string')
+  ) {
+    return String(a) === String(b);
+  }
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
  * The leaf paths an update changes on a stored row, with their old and new values
- * ("specifications.battery.capacity_mah: 5200 -> 5000"), for the dry-run log.
+ * ("specifications.battery.capacity_mah: 5200 -> 5000"), for the dry-run log. An empty list
+ * means the update changes nothing: a `noop`, not an update (DOS/Rate#2461).
  */
 export function specUpdateChanges(
   stored: Record<string, unknown> | null | undefined,
@@ -201,7 +247,7 @@ export function specUpdateChanges(
   }
   const show = (v: unknown) => (v === undefined ? '(none)' : JSON.stringify(v));
   return [...new Set([...before.keys(), ...after.keys()])]
-    .filter(path => JSON.stringify(before.get(path)) !== JSON.stringify(after.get(path)))
+    .filter(path => !sameSpecLeaf(before.get(path), after.get(path)))
     .sort()
     .map(path => `${path}: ${show(before.get(path))} -> ${show(after.get(path))}`);
 }
@@ -884,12 +930,14 @@ export async function runMasterSpecsBackfillWith(
 
   // Plan: reads only.
   // Typed as a plain string: the client then reads rows as records, not a parsed column union.
-  // A scoped run also reads the image and category columns, so its diff covers every write.
-  const lookupColumns: string = scoped
-    ? 'id, category_id, key_specs, specifications, variant_name, description, ram_gb, storage_gb, screen_size_inch, battery_mah, has_5g, colors, images, thumbnail'
-    : 'id, key_specs, specifications, variant_name, description, ram_gb, storage_gb, screen_size_inch, battery_mah, has_5g, colors';
+  // Both runs read every column a write sets, so an empty new value never erases a stored one
+  // and a write that changes nothing is a noop (DOS/Rate#2461).
+  const lookupColumns: string =
+    'id, category_id, key_specs, specifications, variant_name, description, ram_gb, storage_gb, screen_size_inch, battery_mah, has_5g, colors, images, thumbnail';
   const catalogModelKeys = new Set<string>(allSeeds.map(d => d.model_key));
   const seedWrites: SeedWrite[] = [];
+  // Masters whose planned write changes no field (DOS/Rate#2461).
+  const noopKeys: string[] = [];
   // Seeds with no master row in an unscoped run: never inserted there (DOS/Rate#1739).
   const insertsSkippedKeys: string[] = [];
   for (const device of seeds) {
@@ -923,16 +971,26 @@ export async function runMasterSpecsBackfillWith(
         row as { specifications?: unknown; key_specs?: unknown },
         device
       );
-      const payload = {
+      const fullPayload = {
         ...specFields,
         ...specUpdate,
         ...(categoryId ? { category_id: categoryId } : {}),
       };
+      // A backfill fills: an empty seed value never replaces a stored one, `false` included
+      // (DOS/Rate#2461). A seed that retracts fields replaces on purpose, so it keeps its write.
+      const payload = device.retract_spec_fields
+        ? fullPayload
+        : withoutEmptyOverwrites(row, fullPayload);
+      const fieldChanges = specUpdateChanges(row, withoutTimestamp(payload));
+      if (fieldChanges.length === 0) {
+        noopKeys.push(device.model_key);
+        continue;
+      }
       // A replaced seed shows exactly what it changes, so a dry-run can be checked against
       // the expected diff before an apply (DOS/Rate#1459). A scoped run shows it for every
       // row, over everything the update writes (DOS/Rate#1464).
       const changes = scoped
-        ? specUpdateChanges(row, withoutTimestamp(payload))
+        ? fieldChanges
         : device.retract_spec_fields
           ? specUpdateChanges(row, specUpdate)
           : undefined;
@@ -1009,10 +1067,15 @@ export async function runMasterSpecsBackfillWith(
     if (typeof row.id !== 'string' || !row.id.trim() || /\p{Cc}/u.test(row.id)) {
       throw new Error(`Master product ${modelKey} has no usable id: stopped before any write`);
     }
-    const update = canonicalMasterUpdate(
-      row as { specifications?: unknown; key_specs?: unknown },
-      entry
+    const update = withoutEmptyOverwrites(
+      row,
+      canonicalMasterUpdate(row as { specifications?: unknown; key_specs?: unknown }, entry)
     );
+    const updateChanges = specUpdateChanges(row, update);
+    if (updateChanges.length === 0) {
+      noopKeys.push(modelKey);
+      continue;
+    }
     masterWrites.push({
       kind: 'canonical-update',
       id: row.id,
@@ -1023,7 +1086,7 @@ export async function runMasterSpecsBackfillWith(
             '(unnamed)'
           : '(unnamed)',
       payload: { ...update, updated_at: new Date().toISOString() },
-      changes: specUpdateChanges(row, update),
+      changes: updateChanges,
     });
   }
 
@@ -1036,7 +1099,18 @@ export async function runMasterSpecsBackfillWith(
       model_key?: unknown;
       key_specs?: unknown;
       specifications?: unknown;
-    }>(supabase, 'master_products', 'id, name, model_key, key_specs, specifications', 'id');
+      ram_gb?: unknown;
+      storage_gb?: unknown;
+      screen_size_inch?: unknown;
+      battery_mah?: unknown;
+      has_5g?: unknown;
+      colors?: unknown;
+    }>(
+      supabase,
+      'master_products',
+      'id, name, model_key, key_specs, specifications, ram_gb, storage_gb, screen_size_inch, battery_mah, has_5g, colors',
+      'id'
+    );
 
     for (const m of masters || []) {
       if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
@@ -1062,18 +1136,23 @@ export async function runMasterSpecsBackfillWith(
         : undefined;
 
       if (canonicalEntry) {
+        const update = withoutEmptyOverwrites(
+          m as Record<string, unknown>,
+          canonicalMasterUpdate(
+            m as { specifications?: unknown; key_specs?: unknown },
+            canonicalEntry
+          )
+        );
+        if (specUpdateChanges(m as Record<string, unknown>, update).length === 0) {
+          noopKeys.push(safeModelKey);
+          continue;
+        }
         masterWrites.push({
           kind: 'canonical-update',
           id: safeMasterId,
           modelKey: safeModelKey,
           name: safeName,
-          payload: {
-            ...canonicalMasterUpdate(
-              m as { specifications?: unknown; key_specs?: unknown },
-              canonicalEntry
-            ),
-            updated_at: new Date().toISOString(),
-          },
+          payload: { ...update, updated_at: new Date().toISOString() },
         });
       } else if (apply && enricher.isConfigured()) {
         masterWrites.push({ kind: 'ai-enrich', id: safeMasterId, name: safeName });
@@ -1119,6 +1198,15 @@ export async function runMasterSpecsBackfillWith(
       'backfill.unscoped_insert_skipped',
       `${insertsSkippedKeys.length} seed(s) with no master row left out: an unscoped run never inserts; use --only <keys> --insert-missing --apply --expect <n> --expect-inserts <i> (${insertsSkippedKeys.join(', ')})`,
       { modelKeys: insertsSkippedKeys }
+    );
+  }
+
+  // A master whose write changes no field is reported, not planned, counted or written.
+  if (noopKeys.length > 0) {
+    logger.info(
+      'backfill.noop',
+      `${noopKeys.length} master(s) already hold every value the backfill would write: noop, no write`,
+      { noop: noopKeys.length, modelKeys: noopKeys.slice(0, 50) }
     );
   }
 
@@ -1277,7 +1365,7 @@ export async function runMasterSpecsBackfillWith(
   const totalAudited = await auditMasterSpecs(supabase, scoped ? { scope: options.only! } : {});
   logger.info(
     'backfill.completed',
-    `SPEC CATALOG SYNC COMPLETE [mode=${apply ? 'APPLY' : 'DRY-RUN'}]: ${catalogUpdated} updated, ${catalogInserted} inserted as draft, ${insertsSkippedKeys.length} seed insert(s) left out, ${skipped} skipped; ${totalAudited} master products audited against their category's Field Groups${scoped ? ' (only the named masters can fail a scoped run)' : ''}.`,
+    `SPEC CATALOG SYNC COMPLETE [mode=${apply ? 'APPLY' : 'DRY-RUN'}]: ${catalogUpdated} updated, ${catalogInserted} inserted as draft, ${insertsSkippedKeys.length} seed insert(s) left out, ${noopKeys.length} noop, ${skipped} skipped; ${totalAudited} master products audited against their category's Field Groups${scoped ? ' (only the named masters can fail a scoped run)' : ''}.`,
     {
       apply,
       catalogUpdated,
@@ -1285,6 +1373,7 @@ export async function runMasterSpecsBackfillWith(
       insertsSkipped: insertsSkippedKeys.length,
       itemsUpdated,
       skipped,
+      noop: noopKeys.length,
       totalAudited,
     }
   );
@@ -1297,6 +1386,7 @@ export async function runMasterSpecsBackfillWith(
     insertsSkipped: insertsSkippedKeys.length,
     itemsUpdated,
     skipped,
+    noop: noopKeys.length,
     totalAudited,
   };
 }
