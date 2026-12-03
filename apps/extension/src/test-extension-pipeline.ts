@@ -17943,6 +17943,115 @@ async function runTests() {
       '  ✅ [DOS/Rate#2565: Linear-time Czech integer grouping & cs parity] Verified'
     );
   }
+  // Verify DOS/Rate#2576: linear-time ReDoS hardening in ecommerce-detector & checkout-detector
+  {
+    const {
+      sanitizeAnPhatItemId,
+      trimOuterSlashes,
+      trimTrailingSlugSeparators,
+    } = await import('./extractors/ecommerce-detector.js');
+    const { looksLikePiiText, trimTrailingEmailPunctuation } =
+      await import('./extractors/checkout-detector.js');
+
+    const slashSamples: Array<[string, string]> = [
+      ['', ''],
+      ['/', ''],
+      ['///', ''],
+      ['abc', 'abc'],
+      ['/abc', 'abc'],
+      ['abc/', 'abc'],
+      ['/abc/def/', 'abc/def'],
+      ['///a/b///', 'a/b'],
+      [' /a/ ', ' /a/ '],
+    ];
+    for (const [input, expected] of slashSamples) {
+      assert.equal(trimOuterSlashes(input), expected);
+    }
+
+    const separatorSamples: Array<[string, string]> = [
+      ['', ''],
+      ['-', ''],
+      ['_', ''],
+      ['---___', ''],
+      ['abc', 'abc'],
+      ['-abc', '-abc'],
+      ['abc-', 'abc'],
+      ['abc_', 'abc'],
+      ['abc-_--_', 'abc'],
+      ['a-b_c', 'a-b_c'],
+    ];
+    for (const [input, expected] of separatorSamples) {
+      assert.equal(trimTrailingSlugSeparators(input), expected);
+    }
+
+    const emailPunctSamples: Array<[string, string]> = [
+      ['', ''],
+      ['example.com', 'example.com'],
+      ['example.com).!?', 'example.com'],
+      ['test.vn"\',;:', 'test.vn'],
+      ['domain.org<>[]{}()', 'domain.org'],
+      ['...!!!???', ''],
+      ['4.4GHz', '4.4GHz'],
+    ];
+    for (const [input, expected] of emailPunctSamples) {
+      assert.equal(trimTrailingEmailPunctuation(input), expected);
+    }
+    assert.equal(looksLikePiiText('Contact <buyer@example.com>.!'), true);
+    assert.equal(looksLikePiiText('Laptop Core i5-1235U@4.4GHz'), false);
+
+    assert.equal(
+      sanitizeAnPhatItemId('///laptop-asus-rog/strix///'),
+      'ap-laptop-asus-rog_2fstrix'
+    );
+    assert.equal(sanitizeAnPhatItemId('///'), '');
+
+    const hugeSlashPrefix = `/${'a'.repeat(50_000)}`;
+    const hugeSlashAdversarial = `a${'/'.repeat(50_000)}x`;
+    const hugeAllSlashes = '/'.repeat(50_000);
+    const hugeHyphenAdversarial = `a${'-'.repeat(50_000)}x`;
+    const hugeUnderscoreAdversarial = `${'_'.repeat(50_000)}x`;
+    const hugeAltSep = `${'-_'.repeat(25_000)}`;
+    const hugeParenAdversarial = `${'('.repeat(50_000)}x`;
+    const hugeDotAdversarial = `${'.'.repeat(50_000)}a`;
+
+    const redosStartMs = performance.now();
+    assert.equal(trimOuterSlashes(hugeSlashPrefix).length, 50_000);
+    assert.equal(trimOuterSlashes(hugeSlashAdversarial), hugeSlashAdversarial);
+    assert.equal(trimOuterSlashes(hugeAllSlashes), '');
+    assert.equal(
+      trimTrailingSlugSeparators(hugeHyphenAdversarial),
+      hugeHyphenAdversarial
+    );
+    assert.equal(
+      trimTrailingSlugSeparators(hugeUnderscoreAdversarial),
+      hugeUnderscoreAdversarial
+    );
+    assert.equal(trimTrailingSlugSeparators(hugeAltSep), '');
+    assert.equal(
+      trimTrailingEmailPunctuation(hugeParenAdversarial),
+      hugeParenAdversarial
+    );
+    assert.equal(
+      trimTrailingEmailPunctuation(hugeDotAdversarial),
+      hugeDotAdversarial
+    );
+    assert.ok(sanitizeAnPhatItemId(hugeSlashPrefix).startsWith('ap-aaaa'));
+    assert.ok(sanitizeAnPhatItemId(hugeSlashAdversarial).startsWith('ap-a_2f'));
+    assert.match(
+      sanitizeAnPhatItemId(hugeHyphenAdversarial),
+      /^ap-a-[0-9a-f]{10}$/
+    );
+    assert.equal(looksLikePiiText(`a@${hugeParenAdversarial}`), false);
+    const redosElapsedMs = performance.now() - redosStartMs;
+    assert.ok(
+      redosElapsedMs < 50,
+      `50,000-char ReDoS guard suite took ${redosElapsedMs.toFixed(2)}ms (must be < 50ms)`
+    );
+
+    console.log(
+      '  ✅ [DOS/Rate#2576: Linear-time ReDoS hardening in ecommerce-detector & checkout-detector] Verified'
+    );
+  }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
 }
 
