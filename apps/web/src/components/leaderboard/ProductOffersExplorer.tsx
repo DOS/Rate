@@ -111,7 +111,7 @@ export function offerTrustBadgeVariant(
   return 'danger';
 }
 
-export function hasPositiveOfferPrice(price: unknown): boolean {
+function hasPositiveOfferPrice(price: unknown): boolean {
   const num = typeof price === 'number' ? price : Number(price);
   return Number.isFinite(num) && num > 0 && num <= MAX_VALID_VND_PRICE;
 }
@@ -472,7 +472,7 @@ export function buildOffersMarkdown(params: {
   ].join('\n');
 }
 
-export function resolveOfferOriginBadgeVariant(
+function resolveOfferOriginBadgeVariant(
   origin: ProductOrigin
 ): NonNullable<BadgeProps['variant']> {
   if (origin === 'official_vna') return 'info';
@@ -480,7 +480,7 @@ export function resolveOfferOriginBadgeVariant(
   return 'secondary';
 }
 
-export function resolveSellerChannelBadgeVariant(
+function resolveSellerChannelBadgeVariant(
   channel: SellerChannel
 ): NonNullable<BadgeProps['variant']> {
   if (channel === 'authorized_vat') return 'success';

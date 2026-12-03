@@ -19,7 +19,7 @@ const VALID_CHAIN_BRANCH_SORT_SET: ReadonlySet<string> = new Set(
   CHAIN_BRANCH_SORT_OPTIONS
 );
 
-export const CHAIN_BRANCH_URL_PARAM_KEYS = [
+const CHAIN_BRANCH_URL_PARAM_KEYS = [
   'province',
   'district',
   'sort',

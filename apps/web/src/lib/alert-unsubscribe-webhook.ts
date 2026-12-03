@@ -3,7 +3,7 @@ import { isIP } from 'node:net';
 import { BoundedSlidingWindowRateLimiter } from '@/server/rate/api-handler';
 
 export const MAX_UNSUBSCRIBE_BODY_BYTES = 4_096;
-export const WEBHOOK_DNS_TIMEOUT_MS = 3_000;
+const WEBHOOK_DNS_TIMEOUT_MS = 3_000;
 const UNSUBSCRIBE_RATE_LIMIT_WINDOW_MS = 60_000;
 const UNSUBSCRIBE_RATE_LIMIT_MAX_REQUESTS = 20;
 

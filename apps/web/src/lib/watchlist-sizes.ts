@@ -4,7 +4,7 @@
 // with 422 `SIZE_REQUIRED`, until a size is chosen. Pure, for the client.
 
 /** A size as `/api/v1/rate/products/{slug}` lists it under `variants`. */
-export interface WatchlistSizeVariant {
+interface WatchlistSizeVariant {
   slug: string;
   name: string;
   variant_key: string;

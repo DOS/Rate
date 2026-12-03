@@ -10,7 +10,7 @@ export const DEALS_PAGE_SIZE = 12;
 export const MAX_DEALS_SEARCH_QUERY_LENGTH = 120;
 export const MAX_DEALS_URL_PAGE = 100;
 
-export const DEALS_URL_PARAM_KEYS = [
+const DEALS_URL_PARAM_KEYS = [
   'cat',
   'persona',
   'saleMode',
@@ -19,7 +19,7 @@ export const DEALS_URL_PARAM_KEYS = [
   'page',
 ] as const;
 
-export const DEALS_PERSONA_KEYS = [
+const DEALS_PERSONA_KEYS = [
   'default',
   'value_hunter',
   'photography',
@@ -29,13 +29,13 @@ export const DEALS_PERSONA_KEYS = [
 
 export type DealsPersonaKey = (typeof DEALS_PERSONA_KEYS)[number];
 
-export const DEALS_SALE_MODES: readonly SeasonalSaleFilterMode[] = [
+const DEALS_SALE_MODES: readonly SeasonalSaleFilterMode[] = [
   'all',
   'genuine_sale_drops',
   'inflated_presale_warnings',
 ];
 
-export const DEALS_SORT_OPTIONS = [
+const DEALS_SORT_OPTIONS = [
   'best_value',
   'rating_desc',
   'price_asc',
@@ -45,10 +45,10 @@ export const DEALS_SORT_OPTIONS = [
 
 export type DealsSortOption = (typeof DEALS_SORT_OPTIONS)[number];
 
-export const DEFAULT_DEALS_CATEGORY: CanonicalCategorySlug | 'all' = 'all';
-export const DEFAULT_DEALS_PERSONA: DealsPersonaKey = 'value_hunter';
-export const DEFAULT_DEALS_SALE_MODE: SeasonalSaleFilterMode = 'all';
-export const DEFAULT_DEALS_SORT: DealsSortOption = 'best_value';
+const DEFAULT_DEALS_CATEGORY: CanonicalCategorySlug | 'all' = 'all';
+const DEFAULT_DEALS_PERSONA: DealsPersonaKey = 'value_hunter';
+const DEFAULT_DEALS_SALE_MODE: SeasonalSaleFilterMode = 'all';
+const DEFAULT_DEALS_SORT: DealsSortOption = 'best_value';
 
 export interface DealsUrlState {
   readonly cat: CanonicalCategorySlug | 'all';
@@ -148,7 +148,7 @@ function isAllowedCategory(
  * Normalizes and validates the `/deals` `cat` parameter, allowing `'all'` or
  * retail/service canonical category slugs while rejecting place/org slugs.
  */
-export function sanitizeDealsCategory(
+function sanitizeDealsCategory(
   raw: unknown,
   options?: Pick<ParseDealsUrlOptions, 'validCategories'>
 ): CanonicalCategorySlug | 'all' {
@@ -176,7 +176,7 @@ export function sanitizeDealsCategory(
  * Normalizes and validates the `/deals` `persona` parameter, falling back to
  * `'value_hunter'` when missing or unrecognized.
  */
-export function sanitizeDealsPersona(raw: unknown): DealsPersonaKey {
+function sanitizeDealsPersona(raw: unknown): DealsPersonaKey {
   const cleaned = cleanScalarToken(raw);
   if (!cleaned || UNSAFE_PARAM_VALUES.has(cleaned)) {
     return DEFAULT_DEALS_PERSONA;
@@ -190,7 +190,7 @@ export function sanitizeDealsPersona(raw: unknown): DealsPersonaKey {
  * Normalizes and validates the `/deals` `saleMode` parameter, falling back to
  * `'all'` when missing or unrecognized.
  */
-export function sanitizeDealsSaleMode(raw: unknown): SeasonalSaleFilterMode {
+function sanitizeDealsSaleMode(raw: unknown): SeasonalSaleFilterMode {
   const cleaned = cleanScalarToken(raw);
   if (!cleaned || UNSAFE_PARAM_VALUES.has(cleaned)) {
     return DEFAULT_DEALS_SALE_MODE;
@@ -204,7 +204,7 @@ export function sanitizeDealsSaleMode(raw: unknown): SeasonalSaleFilterMode {
  * Normalizes and validates the `/deals` `sort` parameter, falling back to
  * `'best_value'` when missing or unrecognized.
  */
-export function sanitizeDealsSort(raw: unknown): DealsSortOption {
+function sanitizeDealsSort(raw: unknown): DealsSortOption {
   const cleaned = cleanScalarToken(raw);
   if (!cleaned || UNSAFE_PARAM_VALUES.has(cleaned)) {
     return DEFAULT_DEALS_SORT;
@@ -218,7 +218,7 @@ export function sanitizeDealsSort(raw: unknown): DealsSortOption {
  * Strips control characters, collapses repeated whitespace, and clamps `/deals`
  * search queries to `MAX_DEALS_SEARCH_QUERY_LENGTH`.
  */
-export function sanitizeDealsSearchQuery(raw: unknown): string {
+function sanitizeDealsSearchQuery(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   return raw
     .replace(/\p{Cc}+/gu, ' ')
@@ -230,10 +230,7 @@ export function sanitizeDealsSearchQuery(raw: unknown): string {
 /**
  * Parses and bounds the 1-based `/deals` `page` number.
  */
-export function sanitizeDealsPage(
-  raw: unknown,
-  maxPage = MAX_DEALS_URL_PAGE
-): number {
+function sanitizeDealsPage(raw: unknown, maxPage = MAX_DEALS_URL_PAGE): number {
   const safeMax =
     typeof maxPage === 'number' && Number.isFinite(maxPage) && maxPage >= 1
       ? Math.floor(maxPage)

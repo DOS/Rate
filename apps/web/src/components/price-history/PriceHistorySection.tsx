@@ -226,7 +226,7 @@ export function sanitizePriceHistoryMarkdownCell(
   return cleaned || fallback;
 }
 
-export type PriceHistoryMarkdownKey =
+type PriceHistoryMarkdownKey =
   | 'priceHistoryMdHeading'
   | 'priceHistoryMdCurrentLowest'
   | 'priceHistoryMdAllTimeLowest'

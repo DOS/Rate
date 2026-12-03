@@ -20,7 +20,7 @@ const UNSAFE_COMBO_SLUG_TOKENS = new Set([
   ),
 ]);
 
-export const COMBO_LINK_MAX_ITEMS = 5;
+const COMBO_LINK_MAX_ITEMS = 5;
 
 /**
  * Validates a product or Item slug for safe `/watchlist?items=...` linking.

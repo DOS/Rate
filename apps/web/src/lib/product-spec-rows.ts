@@ -11,7 +11,7 @@ import {
 } from './spec-localizer';
 import { localizeDecimalPoints } from './locale-format';
 
-export interface ProductSpecRow {
+interface ProductSpecRow {
   label: string;
   value: string;
   /** The value's language when it is not the page's (DOS/Rate#1371). */

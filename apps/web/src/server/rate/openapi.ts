@@ -56,7 +56,7 @@ export interface OpenApiOperation {
   responses: Record<string, OpenApiResponse>;
 }
 
-export interface OpenApiResponse {
+interface OpenApiResponse {
   description: string;
   headers?: Record<
     string,
@@ -4304,9 +4304,7 @@ const propertiesOf = (schema: JsonObject | null): JsonObject | null =>
     : null;
 
 /** Adds the Item model's API v1 surface to the document (design doc 5.2). */
-export function withItemModelDocs(
-  spec: RateOpenApiDocument
-): RateOpenApiDocument {
+function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
   const list = spec.paths['/api/v1/rate/products']?.get;
   if (list) {
     const params = list.parameters ?? [];

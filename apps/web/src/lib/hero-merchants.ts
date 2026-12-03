@@ -32,7 +32,7 @@ export const MAX_HERO_MERCHANTS = 50;
 const DISALLOWED_HERO_MERCHANT_ID_REGEX =
   /^(?:null|undefined|nan|none|infinity|-infinity|true|false|__proto__|constructor|prototype)$/i;
 
-export function sanitizeMerchantText(value: unknown, maxLen: number): string {
+function sanitizeMerchantText(value: unknown, maxLen: number): string {
   if (typeof value !== 'string') return '';
   return value
     .replace(/\p{Cc}+/gu, '')

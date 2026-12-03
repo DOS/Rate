@@ -12,7 +12,7 @@ const RADAR_ENDPOINT = '/api/v1/rate/deals?category=all&limit=50';
 let radarRequest: Promise<CrossPlatformDealRadarResponse | null> | null = null;
 
 /** One network request per page load, shared by every client consumer. */
-export function fetchDealRadar(): Promise<CrossPlatformDealRadarResponse | null> {
+function fetchDealRadar(): Promise<CrossPlatformDealRadarResponse | null> {
   if (!radarRequest) {
     radarRequest = fetch(RADAR_ENDPOINT)
       .then((res) => (res.ok ? res.json() : null))

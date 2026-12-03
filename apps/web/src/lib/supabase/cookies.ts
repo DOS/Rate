@@ -6,7 +6,7 @@ export interface CookieRecord {
   value: string;
 }
 
-export interface CookieWriteOptions {
+interface CookieWriteOptions {
   [key: string]: unknown;
 }
 
@@ -20,7 +20,7 @@ export interface CookieAdapter {
   ): void;
 }
 
-export function supabasePublicEnv(): { url: string; anonKey: string } | null {
+function supabasePublicEnv(): { url: string; anonKey: string } | null {
   const rawUrl =
     process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL || '';
   const rawAnonKey =

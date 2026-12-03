@@ -33,34 +33,34 @@ const DAY_MS = 86_400_000;
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
 
 /** Full days required before certifying EU Omnibus Article 6a 30-day prior floor. */
-export const OMNIBUS_WINDOW_DAYS = 30;
+const OMNIBUS_WINDOW_DAYS = 30;
 /** Minimum distinct observed day buckets required to certify a 30-day floor. */
-export const MIN_OMNIBUS_OBSERVATION_DAYS = 3;
+const MIN_OMNIBUS_OBSERVATION_DAYS = 3;
 /** Maximum allowed gap (in days) inside the 30-day window before withholding certification. */
-export const MAX_OMNIBUS_BLACKOUT_GAP_DAYS = 18;
+const MAX_OMNIBUS_BLACKOUT_GAP_DAYS = 18;
 /** Maximum duration (in days) of a new trailing price change treated as the current sale event. */
-export const MAX_CURRENT_EVENT_TAIL_DAYS = 7;
+const MAX_CURRENT_EVENT_TAIL_DAYS = 7;
 
 /** Reference lookback window for Buy-Now vs Wait percentile analysis. */
-export const CYCLE_90D_WINDOW_DAYS = 90;
+const CYCLE_90D_WINDOW_DAYS = 90;
 /** Minimum distinct observed days required to emit a 90-day percentile call. */
-export const MIN_CYCLE_90D_POINTS = 5;
+const MIN_CYCLE_90D_POINTS = 5;
 /** Minimum observed span (in days) required to emit a 90-day percentile call. */
-export const MIN_CYCLE_90D_SPAN_DAYS = 14;
+const MIN_CYCLE_90D_SPAN_DAYS = 14;
 /** <= P15 marks the 90-day floor zone ("Buy now"). */
-export const CYCLE_BUY_NOW_MAX_PERCENTILE = 15;
+const CYCLE_BUY_NOW_MAX_PERCENTILE = 15;
 /** P16..P70 marks stable fair-market pricing; > P70 marks elevated ("Wait for sale"). */
-export const CYCLE_FAIR_MARKET_MAX_PERCENTILE = 70;
+const CYCLE_FAIR_MARKET_MAX_PERCENTILE = 70;
 /** Minimum relative 90d price spread (1%) required before calling Buy-Now or Wait. */
-export const MIN_CYCLE_90D_RELATIVE_SPREAD = 0.01;
+const MIN_CYCLE_90D_RELATIVE_SPREAD = 0.01;
 
-export type OmnibusWindowStatus =
+type OmnibusWindowStatus =
   | 'omnibus_30d_certified'
   | 'partial_window'
   | 'blackout_gap'
   | 'insufficient_history';
 
-export type OmnibusAuditVerdict =
+type OmnibusAuditVerdict =
   | 'fake_strikethrough_above_floor'
   | 'exaggerated_strikethrough'
   | 'verified_omnibus_reduction'
@@ -68,7 +68,7 @@ export type OmnibusAuditVerdict =
   | 'at_or_above_30d_floor'
   | 'unverified_window';
 
-export type Cycle90dSignalKind =
+type Cycle90dSignalKind =
   'buy_now_floor' | 'fair_market' | 'above_recent_floor' | 'insufficient_data';
 
 export type SeasonalSaleFilterMode =
@@ -118,7 +118,7 @@ export interface EvaluateOmnibusPriceAuditParams {
   readonly referenceTimestampMs?: number | null;
 }
 
-export interface Cycle90dEvaluation {
+interface Cycle90dEvaluation {
   readonly signal: Cycle90dSignalKind;
   readonly percentile: number | null;
   readonly topPercentileDisplay: number | null;
@@ -152,7 +152,7 @@ export interface OmnibusPriceAuditResult {
   readonly currency?: 'VND' | 'PCT';
 }
 
-export type OmnibusVerdictMessageKey =
+type OmnibusVerdictMessageKey =
   | 'oTitle'
   | 'oOk'
   | 'oPart'

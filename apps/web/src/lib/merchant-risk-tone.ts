@@ -5,8 +5,8 @@
  */
 export type MerchantRiskTone = 'good' | 'warn' | 'bad';
 
-export const MERCHANT_RISK_CLEAN_BELOW = 20;
-export const MERCHANT_RISK_ALERT_FROM = 50;
+const MERCHANT_RISK_CLEAN_BELOW = 20;
+const MERCHANT_RISK_ALERT_FROM = 50;
 
 export function merchantRiskTone(score: unknown): MerchantRiskTone {
   const n = typeof score === 'number' ? score : Number(score);
