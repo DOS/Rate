@@ -9,6 +9,7 @@ import {
   toFormatLocale,
   type FormatLocale,
 } from './locale-format';
+import { trimOuterChars } from './string-trim';
 
 const APPLIANCE_DISPLAY_CATEGORIES = new Set([
   'tvs',
@@ -306,13 +307,7 @@ function escapeRegExp(value: string): string {
 
 function normalizeCategorySlug(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return (
-    raw
-      .trim()
-      .toLowerCase()
-      .replace(/^\/+|\/+$/g, '')
-      .split('/')[0] ?? ''
-  );
+  return trimOuterChars(raw.trim().toLowerCase(), '/').split('/')[0] ?? '';
 }
 
 export function isConsumableDisplayCategory(
@@ -802,19 +797,25 @@ function resolveModelSegment(
   return cleanModelSegmentWithFallback(remainder);
 }
 
+function normalizeUnderscoreLookupKey(raw: string): string {
+  return trimOuterChars(
+    raw
+      .trim()
+      .toLowerCase()
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/[^a-z0-9]+/g, '_'),
+    '_'
+  );
+}
+
 function resolveDoorStyleLabel(
   rawStyle: unknown,
   locale: FormatLocale
 ): string {
   if (typeof rawStyle !== 'string') return '';
-  const key = rawStyle
-    .trim()
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '');
+  const key = normalizeUnderscoreLookupKey(rawStyle);
 
   const map: Record<string, Record<FormatLocale, string>> = {
     side_by_side: {
@@ -877,14 +878,7 @@ function resolveWashingStyleLabel(
 ): string {
   const rawDrum =
     typeof custom.drum_type === 'string'
-      ? custom.drum_type
-          .trim()
-          .toLowerCase()
-          .normalize('NFKD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .replace(/đ/g, 'd')
-          .replace(/[^a-z0-9]+/g, '_')
-          .replace(/^_+|_+$/g, '')
+      ? normalizeUnderscoreLookupKey(custom.drum_type)
       : '';
   const isWasherDryer =
     toOptionalBool(custom.washer_dryer) === true || rawDrum === 'washer_dryer';
@@ -2521,15 +2515,7 @@ interface ParsedSpfPa {
 
 function normalizeConsumableLookupKey(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return raw
-    .slice(0, 128)
-    .trim()
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '');
+  return normalizeUnderscoreLookupKey(raw.slice(0, 128));
 }
 
 function clipBoundedText(text: string, maxLen: number): string {

@@ -21,7 +21,10 @@ import {
   COMBO_CART_MAX_SHIPPING_VND,
   COMBO_CART_MIN_ITEMS,
 } from './combo-cart-optimizer';
-import { isValidComboSlugToken } from './combo-cart-links';
+import {
+  isValidComboSlugToken,
+  sanitizeSlugFileToken,
+} from './combo-cart-links';
 import {
   formatNumber,
   formatPercent,
@@ -310,18 +313,7 @@ export function sanitizeOgCardText(value: unknown, maxLength = 120): string {
 }
 
 function sanitizeOgFileToken(raw: unknown): string {
-  if (typeof raw !== 'string') return 'rate-card';
-  return (
-    raw
-      .replace(/\p{Cc}+/gu, '')
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 80)
-      .replace(/-+$/g, '') || 'rate-card'
-  );
+  return sanitizeSlugFileToken(raw, 'rate-card');
 }
 
 const STRICT_NON_NEG_INT_RE = /^(?:0|[1-9]\d{0,6})$/;
