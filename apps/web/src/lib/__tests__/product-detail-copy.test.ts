@@ -167,6 +167,19 @@ function main() {
     assert.equal(sanitizedDealExp.values.platform, 'SHOPEE');
   }
 
+  // The percent in the radar note takes the vi decimal comma (DOS/Rate#2376).
+  const viDealExp = radarExplanation(
+    {
+      verdict: 'genuine_deal',
+      genuineDeal: { ...signal.genuineDeal!, savingsVsMedianPct: 4.9 },
+      fakeSaleTrap: null,
+    },
+    'vi'
+  );
+  if (viDealExp?.key === 'radarExplanationGenuineDeal') {
+    assert.equal(viDealExp.values.pct, '4,9');
+  }
+
   // spec-localizer control-char stripping & length cap (#854)
   assert.equal(localizeSpecValue('\u0000\u0007', 'vi'), '-');
   assert.equal(localizeSpecValue('Quad\u0000Camera', 'vi'), 'Cụm 4 camera');

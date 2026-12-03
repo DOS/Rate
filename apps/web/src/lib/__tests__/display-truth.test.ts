@@ -1784,9 +1784,12 @@ for (const locale of LOCALES) {
     assert.ok(inspectMd.includes('25.000.000 ₫'));
     assert.ok(inspectMd.includes('29.990.000 ₫'));
     assert.ok(inspectMd.includes('4.562.500 ₫'));
-    assert.ok(inspectMd.includes('-13.1%'));
-    assert.ok(inspectMd.includes('+24.5%'));
-    assert.ok(inspectMd.includes('+18.25%'));
+    // vi writes the percent value with a decimal comma (DOS/Rate#2376), en keeps the dot.
+    const pct = (value: string) =>
+      locale === 'vi' ? value.replace('.', ',') : value;
+    assert.ok(inspectMd.includes(`${pct('-13.1')}%`));
+    assert.ok(inspectMd.includes(`${pct('+24.5')}%`));
+    assert.ok(inspectMd.includes(`${pct('+18.25')}%`));
   }
 
   // 2. PriceHistorySection Copy Markdown across vi, en, cs

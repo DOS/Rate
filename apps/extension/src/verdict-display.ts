@@ -136,11 +136,11 @@ function formatVerdictParam(
       return formatted || null;
     }
     case 'pct':
-      // vi and en print the server's decimal point; Czech writes a comma, as
-      // the site does (DOS/Rate#1326). The catalogue's own language decides,
+      // en prints the server's decimal point; Czech and Vietnamese write a comma,
+      // as the site does (DOS/Rate#1326, #2376). The catalogue's own language decides,
       // so nothing is read from the browser.
       return typeof value === 'number' && Number.isFinite(value)
-        ? t('langCode') === 'cs'
+        ? t('langCode') === 'cs' || t('langCode') === 'vi'
           ? String(value).replace('.', ',')
           : String(value)
         : null;

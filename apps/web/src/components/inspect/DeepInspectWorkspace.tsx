@@ -789,13 +789,13 @@ export function buildInspectMarkdownPriceLines(params: {
   return out;
 }
 
-function formatInspectNonNegativePlainNumber(
+function formatInspectNonNegativePercent(
   value: unknown,
   locale?: string | null
 ): string {
   const num = parseInspectFiniteNumber(value);
   const safe = num != null && num > 0 ? num : 0;
-  return formatPlainNumber(safe, locale);
+  return formatPlainPercent(safe, locale);
 }
 
 function sanitizeInspectMarkdownInline(
@@ -1075,7 +1075,7 @@ export function buildInspectAuditMarkdown(params: {
     genuineDealPriceVnd > 0
       ? [
           `- ${t(genuinePillKey, {
-            pct: formatInspectNonNegativePlainNumber(
+            pct: formatInspectNonNegativePercent(
               matchedGenuineDeal.savingsVsMedianPct,
               locale
             ),
@@ -1099,7 +1099,7 @@ export function buildInspectAuditMarkdown(params: {
     ...(!suppressRetailPriceVerdict && matchedFakeTrap
       ? [
           `- ${t('radarFakePill', {
-            pct: formatInspectNonNegativePlainNumber(
+            pct: formatInspectNonNegativePercent(
               matchedFakeTrap.fakeMarkupPct,
               locale
             ),
@@ -1119,7 +1119,7 @@ export function buildInspectAuditMarkdown(params: {
               ? 'radarSpreadPillCurrency'
               : 'radarSpreadPill',
             {
-              pct: formatInspectNonNegativePlainNumber(
+              pct: formatInspectNonNegativePercent(
                 matchedPriceSpread.spreadPct,
                 locale
               ),

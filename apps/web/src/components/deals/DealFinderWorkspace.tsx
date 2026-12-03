@@ -75,7 +75,6 @@ import { escapeCsvCell } from '@/lib/csv-safe';
 import {
   formatListingPrice,
   formatNumber,
-  formatPlainNumber,
   formatPriceVnd,
   hasListingUnitSuffix,
   sanitizeCurrencyPriceValue,
@@ -573,7 +572,7 @@ export function buildDealRadarMarkdown(params: {
       const safeCurrent = sanitizeDealRadarPriceVnd(g.priceCurrent, gCur);
       const safeMedian = sanitizeDealRadarPriceVnd(g.marketMedianPrice, gCur);
       const safeSavings = sanitizeDealRadarPriceVnd(g.savingsVsMedianVnd, gCur);
-      const safeSavingsPct = formatPlainNumber(g.savingsVsMedianPct, locale);
+      const safeSavingsPct = formatPlainPercent(g.savingsVsMedianPct, locale);
       return `| ${sanitizeDealFinderMarkdownCell(localizedDealProductName(g, locale))} | ${sanitizeDealFinderMarkdownCell(g.platform.toUpperCase())} (${sanitizeDealFinderMarkdownCell(g.merchantName)}) | ${safeCurrent != null ? `**${fmtG(safeCurrent)}**` : '-'} | ${fmtG(safeMedian)} | ${safeSavings != null ? `-${fmtG(safeSavings, false)} (-${safeSavingsPct}%)` : '-'} | ${formatExpertStarsText(g.jreviewsScore10, locale) ?? t('noScore')} |`;
     }),
     '',
@@ -602,7 +601,7 @@ export function buildDealRadarMarkdown(params: {
         trap.marketMedianPrice,
         tCur
       );
-      const safeMarkupPct = formatPlainNumber(trap.fakeMarkupPct, locale);
+      const safeMarkupPct = formatPlainPercent(trap.fakeMarkupPct, locale);
       return `| ${sanitizeDealFinderMarkdownCell(localizedDealProductName(trap, locale))} | ${sanitizeDealFinderMarkdownCell(trap.platform.toUpperCase())} (${sanitizeDealFinderMarkdownCell(trap.merchantName)}) | ${fmtT(safeCurrent)} | ${fmtT(claimedOrig)} | ${fmtT(safeMedian)} | **+${safeMarkupPct}%** |`;
     }),
     '',
@@ -625,7 +624,7 @@ export function buildDealRadarMarkdown(params: {
       const safeMin = sanitizeDealRadarPriceVnd(s.minPrice, sCur);
       const safeMax = sanitizeDealRadarPriceVnd(s.maxPrice, sCur);
       const safeSpread = sanitizeDealRadarPriceVnd(s.spreadVnd, sCur);
-      const safeSpreadPct = formatPlainNumber(s.spreadPct, locale);
+      const safeSpreadPct = formatPlainPercent(s.spreadPct, locale);
       return `| ${sanitizeDealFinderMarkdownCell(localizedDealProductName(s, locale))} | ${sanitizeDealFinderMarkdownCell(s.cheapestPlatform.toUpperCase())} (${sanitizeDealFinderMarkdownCell(s.cheapestMerchantName)}) | ${sanitizeDealFinderMarkdownCell(s.priciestPlatform.toUpperCase())} (${sanitizeDealFinderMarkdownCell(s.priciestMerchantName)}) | ${safeMin != null ? `**${fmtS(safeMin)}**` : '-'} | ${fmtS(safeMax)} | ${safeSpread != null ? `**-${fmtS(safeSpread, false)} (${safeSpreadPct}%)**` : '-'} |`;
     }),
   ];

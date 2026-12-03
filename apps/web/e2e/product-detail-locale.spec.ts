@@ -9,7 +9,7 @@ const PRODUCT = '/smartphones/iphone-16-pro-max-256gb';
 const COPY = {
   vi: {
     radar:
-      /^Rẻ hơn giá trung vị của 2 tin bán 1\.500\.000 ₫ \(-4\.9%\) tại Apple Flagship Store \(SHOPEE\)\.$/,
+      /^Rẻ hơn giá trung vị của 2 tin bán 1\.500\.000 ₫ \(-4,9%\) tại Apple Flagship Store \(SHOPEE\)\.$/,
     tier: /^(Độ tin cậy|Ít mẫu kiểm chứng|Chưa đủ mẫu kiểm chứng)/,
   },
   en: {

@@ -22,6 +22,7 @@ import {
 } from '../../lib/deal-radar';
 import {
   formatListingPrice,
+  formatPlainPercent,
   sanitizeCurrencyPriceValue,
 } from '../../lib/locale-format';
 import {
@@ -570,7 +571,7 @@ export function computeCrossPlatformDealRadarFromData(
         cheapestOfferUrl: cheapestOffer.url,
         priciestPlatform: priciestOffer.platform,
         priciestMerchantName: priciestOffer.merchant.name,
-        explanationVi: `Chênh lệch ${fmtOfferPrice(spreadVnd)} (${spreadPct}%) giữa ${cheapestOffer.platform.toUpperCase()} (${fmtOfferPrice(marketMinPrice)}) và ${priciestOffer.platform.toUpperCase()} (${fmtOfferPrice(marketMaxPrice)}).`,
+        explanationVi: `Chênh lệch ${fmtOfferPrice(spreadVnd)} (${formatPlainPercent(spreadPct, 'vi')}%) giữa ${cheapestOffer.platform.toUpperCase()} (${fmtOfferPrice(marketMinPrice)}) và ${priciestOffer.platform.toUpperCase()} (${fmtOfferPrice(marketMaxPrice)}).`,
       });
     }
 
@@ -649,7 +650,7 @@ export function computeCrossPlatformDealRadarFromData(
         claimedDiscountPct,
         fakeMarkupPct: 0,
         jreviewsScore10,
-        explanationVi: `Rẻ hơn giá trung vị của ${validOffers.length} tin bán ${fmtOfferPrice(savingsVsMedianVnd)} (-${savingsVsMedianPct}%) tại ${bestOffer.merchant.name} (${bestOffer.platform.toUpperCase()}).`,
+        explanationVi: `Rẻ hơn giá trung vị của ${validOffers.length} tin bán ${fmtOfferPrice(savingsVsMedianVnd)} (-${formatPlainPercent(savingsVsMedianPct, 'vi')}%) tại ${bestOffer.merchant.name} (${bestOffer.platform.toUpperCase()}).`,
       });
     }
 
@@ -691,7 +692,7 @@ export function computeCrossPlatformDealRadarFromData(
         const candidateTrap: CrossPlatformDealRadarItem = {
           id: `trap-${safeMasterSlug}-${off.platform}-${off.id}`,
           verdict: 'inflated_fake_sale',
-          verdictBadgeVi: `⚠️ Nâng giá gốc +${fakeMarkupPct}%`,
+          verdictBadgeVi: `⚠️ Nâng giá gốc +${formatPlainPercent(fakeMarkupPct, 'vi')}%`,
           productSlug: safeMasterSlug,
           ...canonicalItemFields,
           productName: master.name,
@@ -722,7 +723,7 @@ export function computeCrossPlatformDealRadarFromData(
           claimedDiscountPct,
           fakeMarkupPct,
           jreviewsScore10,
-          explanationVi: `Gian hàng treo giá gốc gạch ngang ${fmtOfferPrice(validOrig)} (cao hơn trung vị thị trường +${fakeMarkupPct}%) để tạo cảm giác giảm ${claimedDiscountPct}%, nhưng giá thực bán cao hơn đáy thị trường ${fmtOfferPrice(trapOverFloor)}.`,
+          explanationVi: `Gian hàng treo giá gốc gạch ngang ${fmtOfferPrice(validOrig)} (cao hơn trung vị thị trường +${formatPlainPercent(fakeMarkupPct, 'vi')}%) để tạo cảm giác giảm ${formatPlainPercent(claimedDiscountPct, 'vi')}%, nhưng giá thực bán cao hơn đáy thị trường ${fmtOfferPrice(trapOverFloor)}.`,
         };
 
         if (
