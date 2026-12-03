@@ -2093,9 +2093,12 @@ export default function DeepInspectWorkspace({
   const batterySpec =
     keySpecs.battery ||
     (resolvedBatteryMah ? `${resolvedBatteryMah} mAh` : null);
-  const productHref = master ? getMasterProductHref(master) : '/smartphones';
+  const masterHref = master ? getMasterProductHref(master) : '/smartphones';
   const productCategoryPath =
-    productHref.replace(`/${master?.slug || ''}`, '') || '/smartphones';
+    masterHref.replace(`/${master?.slug || ''}`, '') || '/smartphones';
+  // The Item page itself, not a master slug that redirects to it (#2384).
+  const productHref =
+    (master && result?.canonicalHrefs?.[master.id]) || masterHref;
 
   return (
     <div className="bg-canvas py-[48px]">
@@ -3197,7 +3200,12 @@ export default function DeepInspectWorkspace({
                       className="min-h-[44px] sm:min-h-9"
                       asChild
                     >
-                      <Link href={getMasterProductHref(item)}>
+                      <Link
+                        href={
+                          result.canonicalHrefs?.[item.id] ??
+                          getMasterProductHref(item)
+                        }
+                      >
                         {formatInspectSuggestionLabel(
                           formatProductDisplayTitle(item, locale),
                           item.min_price,

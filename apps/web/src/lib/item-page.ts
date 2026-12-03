@@ -804,3 +804,41 @@ export function buildItemProductGroupNode(input: {
       : {}),
   };
 }
+
+export interface MasterItemLinkLike {
+  readonly item: { readonly slug: string };
+  readonly variants: ReadonlyArray<{
+    readonly id: string;
+    readonly slug: string;
+    readonly variant_key: string | null;
+  }>;
+}
+
+/**
+ * Canonical Item URL by master id for masters that have a published Item
+ * link, so a page that only holds master rows (the /inspect result and its
+ * suggestions) can link the Item page directly instead of a master slug the
+ * site answers with a permanent redirect (DOS/Rate#2384). A master without a
+ * link is absent: the caller keeps its own master href.
+ */
+export function buildCanonicalMasterHrefs(
+  masters: ReadonlyArray<{ id: string; slug: string; categorySlug: string }>,
+  links: ReadonlyMap<string, MasterItemLinkLike>
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const master of masters) {
+    const link = links.get(master.id);
+    if (!link) continue;
+    const variant =
+      link.variants.find((v) => v.id === master.id) ??
+      link.variants.find((v) => v.slug === master.slug);
+    out[master.id] = resolveCanonicalItemTarget({
+      slug: master.slug,
+      categorySlug: master.categorySlug,
+      itemSlug: link.item.slug,
+      variantKey: variant?.variant_key ?? null,
+      variantCount: link.variants.length,
+    }).href;
+  }
+  return out;
+}
