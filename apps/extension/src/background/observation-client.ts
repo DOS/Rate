@@ -8,6 +8,7 @@
  * for a send in flight, and two product pages never register two ids.
  */
 import type { ExtensionObservationV1 } from '@repo/shared-data/rules';
+import { parseRetryAfterSeconds } from '../rate-limit.js';
 
 export interface ObservationStorage {
   get(key: string): Promise<Record<string, unknown>>;
@@ -37,6 +38,11 @@ export const HOLD_UNTIL_KEY = 'observationHoldUntil';
 export const OBSERVATION_DEFAULT_HOLD_SECONDS = 60;
 export const OBSERVATION_OFF_HOLD_SECONDS = 3600;
 const MAX_HOLD_SECONDS = 3600;
+const OBSERVATION_RETRY_AFTER_OPTIONS = {
+  minSeconds: 1,
+  maxSeconds: MAX_HOLD_SECONDS,
+  maxLength: 128,
+} as const;
 const MAX_PENDING_ERASURES = 20;
 const TIMEOUT_MS = 8_000;
 
@@ -69,23 +75,6 @@ export function normalizeObservationOrigin(raw: string): string {
   } catch {
     return trimmed.toLowerCase();
   }
-}
-
-function parseRetryAfterSeconds(
-  header: string | null,
-  nowMs: number
-): number | null {
-  if (typeof header !== 'string') return null;
-  const value = header.trim();
-  if (!value || value.length > 128) return null;
-  if (/^\d+$/.test(value)) {
-    return Math.min(Math.max(Number(value), 1), MAX_HOLD_SECONDS);
-  }
-  if (!/[a-z]/i.test(value)) return null;
-  const dateMs = Date.parse(value);
-  if (!Number.isFinite(dateMs)) return null;
-  const seconds = Math.ceil((dateMs - nowMs) / 1000);
-  return Math.min(Math.max(seconds, 1), MAX_HOLD_SECONDS);
 }
 
 function asRecord(raw: unknown): SubmitterRecord | null {
@@ -171,7 +160,8 @@ export class ObservationClient {
   private async holdFor(apiBaseUrl: string, res: Response): Promise<void> {
     const retryAfter = parseRetryAfterSeconds(
       res.headers.get('Retry-After'),
-      this.deps.now()
+      this.deps.now(),
+      OBSERVATION_RETRY_AFTER_OPTIONS
     );
     if (res.status === 429) {
       await this.hold(
@@ -250,7 +240,8 @@ export class ObservationClient {
         if (res.status === 200 || res.status === 400) continue;
         const retryAfter = parseRetryAfterSeconds(
           res.headers.get('Retry-After'),
-          this.deps.now()
+          this.deps.now(),
+          OBSERVATION_RETRY_AFTER_OPTIONS
         );
         if (res.status === 404) {
           await this.hold(
@@ -302,7 +293,8 @@ export class ObservationClient {
         // NOT_ENABLED: the routes are off; ask again in an hour (or Retry-After).
         const retryAfter = parseRetryAfterSeconds(
           res.headers.get('Retry-After'),
-          this.deps.now()
+          this.deps.now(),
+          OBSERVATION_RETRY_AFTER_OPTIONS
         );
         await this.hold(apiBaseUrl, retryAfter ?? OBSERVATION_OFF_HOLD_SECONDS);
       } else {
@@ -360,7 +352,8 @@ export class ObservationClient {
           } else if (code === 'NOT_ENABLED') {
             const retryAfter = parseRetryAfterSeconds(
               res.headers.get('Retry-After'),
-              this.deps.now()
+              this.deps.now(),
+              OBSERVATION_RETRY_AFTER_OPTIONS
             );
             await this.hold(
               apiBaseUrl,

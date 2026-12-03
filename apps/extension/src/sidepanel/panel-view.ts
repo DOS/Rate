@@ -74,7 +74,7 @@ export function buildSvgSparkline(
   `;
 }
 
-export function isVariantCandidateActive(
+function isVariantCandidateActive(
   lookup: Pick<ExtensionLookupData, 'detectedStorageGb' | 'selectedVariant'> & {
     matchStatus?: ExtensionLookupData['matchStatus'];
   },
@@ -178,7 +178,7 @@ type PanelOffer = Pick<
   'id' | 'price_current' | 'availability' | 'implausiblyLow'
 >;
 
-export function isOfferSoldOut(offer: PanelOffer): boolean {
+function isOfferSoldOut(offer: PanelOffer): boolean {
   return (
     offer.availability === 'out_of_stock' ||
     offer.availability === 'discontinued'
@@ -186,7 +186,7 @@ export function isOfferSoldOut(offer: PanelOffer): boolean {
 }
 
 /** Whether the row is a price someone can buy at now (DOS/Rate#1297). */
-export function isOfferBuyable(offer: PanelOffer): boolean {
+function isOfferBuyable(offer: PanelOffer): boolean {
   return !isOfferSoldOut(offer) && !offer.implausiblyLow;
 }
 
@@ -512,7 +512,7 @@ export function renderNotFoundHtml(
     `;
 }
 
-export type LookupFailureKind = 'rate_limited' | 'server' | 'network' | 'other';
+type LookupFailureKind = 'rate_limited' | 'server' | 'network' | 'other';
 
 /** `null` status: the request never got an answer (DOS/Rate#1300). */
 export function classifyLookupFailure(
@@ -600,7 +600,7 @@ export function renderActionRowsHtml(links: PanelActionLink[]): string {
   return rows.join('\n      ');
 }
 
-export type MerchantTrustColor = '#34d399' | '#fbbf24' | '#f87171' | '#9ca3af';
+type MerchantTrustColor = '#34d399' | '#fbbf24' | '#f87171' | '#9ca3af';
 
 /**
  * Resolves the side panel trust score colour from canonical rate.vn merchant
@@ -660,8 +660,8 @@ export const MAX_PINNED_ALERTS = 50;
 export const PINNED_ALERTS_STORAGE_KEY = 'pinnedAlerts';
 export const EXTENSION_COMBO_MAX_ITEMS = 5;
 export const EXTENSION_COMBO_MIN_ITEMS = 2;
-export const MAX_COMBO_SLUG_LENGTH = 120;
-export const MAX_COMBO_QUERY_ITEMS_LENGTH = 1000;
+const MAX_COMBO_SLUG_LENGTH = 120;
+const MAX_COMBO_QUERY_ITEMS_LENGTH = 1000;
 
 const UNSAFE_COMBO_SLUG_TOKENS = new Set([
   '0',
@@ -690,7 +690,7 @@ const ALLOWED_PIN_CATEGORIES = new Set<PinnedPriceAlert['categorySlug']>(
 const RESERVED_PIN_SLUGS =
   /^(?:__proto__|constructor|prototype|toString|valueOf|null|undefined|nan|infinity|-infinity|true|false|0+)$/i;
 
-export function isValidPinnedProductSlug(raw: unknown): raw is string {
+function isValidPinnedProductSlug(raw: unknown): raw is string {
   if (typeof raw !== 'string') return false;
   const cleaned = stripLoneSurrogates(raw)
     .replace(/\p{Cc}+/gu, '')
@@ -929,7 +929,7 @@ export function removePinnedAlertBySlug(
   return existing.filter((a) => a.slug.toLowerCase() !== targetLower);
 }
 
-export function resolveExtensionUrlLocalePrefix(
+function resolveExtensionUrlLocalePrefix(
   rawLocale = t('langCode')
 ): 'vi' | 'en' | 'cs' {
   if (typeof rawLocale !== 'string') return 'vi';
@@ -971,7 +971,7 @@ export function buildWatchlistEmailAlertUrl(
   );
 }
 
-export type ComboAlertSlugSource =
+type ComboAlertSlugSource =
   | (Pick<PinnedPriceAlert, 'slug'> & {
       categorySlug?: PinnedPriceAlert['categorySlug'] | string | null;
       entityType?: ExtensionLookupData['entityType'] | string | null;
