@@ -7,6 +7,7 @@ import {
 } from '@repo/shared-data/rules';
 import { formatHref } from './navigation';
 import { formatListingPrice, type PlacePriceUnit } from './locale-format';
+import { resolveCanonicalItemTarget } from './item-page';
 import { isCanonicalCategorySlug } from './rate-domain-core';
 import { formatScoreFixed } from './rating-display';
 
@@ -1506,4 +1507,44 @@ export function resolveCardPricePair(options: {
     maxPrice: mMax,
     fromPlace: false,
   };
+}
+
+/** The slice of a master's Item link that a branch href needs. */
+export interface BranchItemLink {
+  readonly item: { readonly slug: string };
+  readonly variants: ReadonlyArray<{
+    readonly id: string;
+    readonly slug: string;
+    readonly variant_key: string | null;
+  }>;
+}
+
+/**
+ * Points each branch link at the branch's Item (`/{category}/{item-slug}`,
+ * plus `?v=` for a multi-variant Item) instead of its master slug, which the
+ * site answers with a permanent redirect (DOS/Rate#2380). A branch without an
+ * Item link keeps its href.
+ */
+export function canonicalizeBranchSiblingHrefs<T extends PlaceBranchSibling>(
+  siblings: readonly T[],
+  links: ReadonlyMap<string, BranchItemLink>
+): T[] {
+  return siblings.map((branch) => {
+    const link = links.get(branch.master_id);
+    const category = /^\/([^/?#]+)\//.exec(branch.href)?.[1] ?? null;
+    if (!link || !category) return branch;
+    const variant =
+      link.variants.find((v) => v.id === branch.master_id) ??
+      link.variants.find((v) => v.slug === branch.slug);
+    const target = resolveCanonicalItemTarget({
+      slug: branch.slug,
+      categorySlug: category,
+      itemSlug: link.item.slug,
+      variantKey: variant?.variant_key ?? null,
+      variantCount: link.variants.length,
+    });
+    return target.href === branch.href
+      ? branch
+      : { ...branch, href: target.href };
+  });
 }

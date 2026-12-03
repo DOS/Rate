@@ -61,6 +61,25 @@ async function main() {
     sanitizeCitationUrl('  http://www.notebookcheck.net/review.html  '),
     'http://www.notebookcheck.net/review.html'
   );
+  // DOS/Rate#2380: a stored own-site URL drops its locale prefix; other
+  // hosts and paths are left alone.
+  assert.equal(
+    sanitizeCitationUrl('https://rate.vn/vi/cafes/the-coffee-house#places'),
+    'https://rate.vn/cafes/the-coffee-house#places'
+  );
+  assert.equal(
+    sanitizeCitationUrl('https://www.rate.vn/en/leaderboard?cat=tvs'),
+    'https://www.rate.vn/leaderboard?cat=tvs'
+  );
+  assert.equal(sanitizeCitationUrl('https://rate.vn/cs'), 'https://rate.vn/');
+  assert.equal(
+    sanitizeCitationUrl('https://rate.vn/vietnam/reviews'),
+    'https://rate.vn/vietnam/reviews'
+  );
+  assert.equal(
+    sanitizeCitationUrl('https://vinhomes.vn/vi/vinhomes-central-park'),
+    'https://vinhomes.vn/vi/vinhomes-central-park'
+  );
   for (const badUrl of [
     'javascript:alert(1)',
     'JAVASCRIPT:void(0)',
