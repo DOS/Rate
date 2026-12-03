@@ -104,9 +104,11 @@ export default async function LeaderboardPage({ params }: PageProps) {
     ]);
   // Back in one best-rated-first list, ordered by the shown rating
   // (displayedScore5) then composite, matching the visible ranking (#1647).
-  const allProducts = productsByCategory
-    .flat()
-    .map((p) => withFormattedDisplayName(p, resolvedLocale));
+  const allProducts = productsByCategory.flat().map((p) =>
+    withFormattedDisplayName(p, resolvedLocale, {
+      categorySlug: getMasterProductCategorySlug(p),
+    })
+  );
   const itemFilteredCounts = sumCountsByItemRow(
     allProducts,
     filteredReviewCounts

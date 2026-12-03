@@ -7,7 +7,10 @@ import {
   getRequestedComparison,
   parseCompareSlugs,
 } from '@/server/rate/compare-selection';
-import { getCachedPopulatedCategorySlugs } from '@/server/rate';
+import {
+  getCachedPopulatedCategorySlugs,
+  getMasterProductCategorySlug,
+} from '@/server/rate';
 import { getItemSlugsFor } from '@/server/rate/item-directory';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import {
@@ -201,12 +204,16 @@ export default async function ComparePhonesPage({
               return (
                 <CompareWorkspace
                   initialProducts={initialProducts.map((p) =>
-                    withFormattedDisplayName(p, lang)
+                    withFormattedDisplayName(p, lang, {
+                      categorySlug: getMasterProductCategorySlug(p),
+                    })
                   )}
                   // Ranking fields only: an added product gets its full
                   // sheet from the page the selection navigates to (#1515).
                   catalogCandidates={scoredCandidates.map((p) =>
-                    withFormattedDisplayName(p, lang)
+                    withFormattedDisplayName(p, lang, {
+                      categorySlug: getMasterProductCategorySlug(p),
+                    })
                   )}
                   initialCategory={activeCategory}
                   hasExplicitSlugs={hasExplicitSlugs}
