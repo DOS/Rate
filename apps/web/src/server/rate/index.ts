@@ -431,7 +431,11 @@ async function _getPlaceBranchSiblingsWithItemHrefs(
       siblings.map((b) => b.master_id)
     );
     return canonicalizeBranchSiblingHrefs(siblings, links);
-  } catch {
+  } catch (error) {
+    log.warn('branch item link lookup failed, keeping master hrefs', {
+      branchGroupKey,
+      error: error instanceof Error ? error.message : String(error),
+    });
     return siblings;
   }
 }
