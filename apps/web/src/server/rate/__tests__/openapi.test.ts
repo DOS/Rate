@@ -1373,8 +1373,247 @@ async function main() {
     );
   }
 
+  // 11. DOS/Rate#2552: Strict OpenAPI 3.1.0 (JSON Schema 2020-12) compliance guards
+  assert.equal(spec.openapi, '3.1.0');
+
+  const nullablePaths: string[] = [];
+  const bareObjectPaths: string[] = [];
+  const emptyPropsObjectPaths: string[] = [];
+  const arrayWithoutItemsPaths: string[] = [];
+  const unresolvedRefPaths: string[] = [];
+  const booleanExclusiveBoundPaths: string[] = [];
+
+  const schemaHasType = (typeVal: unknown, target: string): boolean =>
+    typeVal === target || (Array.isArray(typeVal) && typeVal.includes(target));
+
+  const walkOpenApiNode = (node: unknown, nodePath: string): void => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      node.forEach((item, index) =>
+        walkOpenApiNode(item, `${nodePath}[${index}]`)
+      );
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    if ('nullable' in obj) {
+      nullablePaths.push(nodePath);
+    }
+    if (schemaHasType(obj.type, 'object')) {
+      const hasStructure =
+        'properties' in obj ||
+        'additionalProperties' in obj ||
+        '$ref' in obj ||
+        'anyOf' in obj ||
+        'oneOf' in obj ||
+        'allOf' in obj;
+      if (!hasStructure) {
+        bareObjectPaths.push(nodePath);
+      }
+      if (
+        'properties' in obj &&
+        obj.properties &&
+        typeof obj.properties === 'object' &&
+        !Array.isArray(obj.properties) &&
+        Object.keys(obj.properties as Record<string, unknown>).length === 0 &&
+        !('additionalProperties' in obj)
+      ) {
+        emptyPropsObjectPaths.push(nodePath);
+      }
+    }
+    if (schemaHasType(obj.type, 'array') && !('items' in obj)) {
+      arrayWithoutItemsPaths.push(nodePath);
+    }
+    if (typeof obj.$ref === 'string') {
+      const prefix = '#/components/schemas/';
+      if (obj.$ref.startsWith(prefix)) {
+        const schemaName = obj.$ref.slice(prefix.length);
+        if (!(schemaName in spec.components.schemas)) {
+          unresolvedRefPaths.push(`${nodePath} (${obj.$ref})`);
+        }
+      }
+    }
+    if (
+      typeof obj.exclusiveMinimum === 'boolean' ||
+      typeof obj.exclusiveMaximum === 'boolean'
+    ) {
+      booleanExclusiveBoundPaths.push(nodePath);
+    }
+    for (const [key, value] of Object.entries(obj)) {
+      walkOpenApiNode(value, `${nodePath}.${key}`);
+    }
+  };
+
+  walkOpenApiNode(spec, 'spec');
+
+  assert.deepEqual(
+    nullablePaths,
+    [],
+    `OpenAPI 3.1.0 forbids nullable keyword; found at: ${nullablePaths.join(', ')}`
+  );
+  assert.deepEqual(
+    bareObjectPaths,
+    [],
+    `Bare untyped object schemas are forbidden; found at: ${bareObjectPaths.join(', ')}`
+  );
+  assert.deepEqual(
+    emptyPropsObjectPaths,
+    [],
+    `Empty properties object schemas without additionalProperties are forbidden; found at: ${emptyPropsObjectPaths.join(', ')}`
+  );
+  assert.deepEqual(
+    arrayWithoutItemsPaths,
+    [],
+    `Array schemas must declare items; found at: ${arrayWithoutItemsPaths.join(', ')}`
+  );
+  assert.deepEqual(
+    unresolvedRefPaths,
+    [],
+    `All $ref targets must exist in components.schemas; unresolved: ${unresolvedRefPaths.join(', ')}`
+  );
+  assert.deepEqual(
+    booleanExclusiveBoundPaths,
+    [],
+    `OpenAPI 3.1.0 requires numeric exclusiveMinimum/exclusiveMaximum; found boolean at: ${booleanExclusiveBoundPaths.join(', ')}`
+  );
+
+  // Verify newly added OpenAPI 3.1.0 component schemas and endpoint references.
+  const expectedNewSchemas = [
+    'RateCategoryItem',
+    'CategoryDirectoryFacets',
+    'VersusPriceComparison',
+    'VersusCriteriaWeights',
+    'VersusPersonaResult',
+    'ExtensionVariantCandidate',
+    'ProductLeaderboardStanding',
+    'ParsedProductUrl',
+    'PriceHistoryPoint',
+    'OfferDiscountAnalysis',
+    'MasterProductPriceHistorySummary',
+    'WatchlistBestOffer',
+    'PlatformCapability',
+    'MerchantRiskBreakdown',
+    'CrossPlatformDealRadarItem',
+    'CrossPlatformPriceSpreadItem',
+  ] as const;
+
+  for (const schemaName of expectedNewSchemas) {
+    const component = spec.components.schemas[schemaName] as
+      | {
+          type?: unknown;
+          properties?: Record<string, OpenApiPropertyDoc>;
+        }
+      | undefined;
+    assert.ok(component, `components.schemas.${schemaName} must exist`);
+    assert.equal(component.type, 'object');
+    assert.ok(
+      component.properties && Object.keys(component.properties).length > 0,
+      `components.schemas.${schemaName} must declare non-empty properties`
+    );
+    assert.doesNotMatch(
+      JSON.stringify(component),
+      /[\u2013\u2014]/,
+      `${schemaName} schema must not contain em/en-dashes`
+    );
+  }
+
+  const products200Props = (
+    productsGet?.responses['200']?.content?.['application/json']?.schema as
+      { properties?: Record<string, OpenApiPropertyDoc> } | undefined
+  )?.properties;
+  assert.equal(
+    products200Props?.facets?.$ref,
+    '#/components/schemas/CategoryDirectoryFacets'
+  );
+  assert.equal(
+    versus200Props.price_comparison?.$ref,
+    '#/components/schemas/VersusPriceComparison'
+  );
+  assert.equal(
+    versus200Props.weights?.$ref,
+    '#/components/schemas/VersusCriteriaWeights'
+  );
+  assert.equal(
+    versus200Props.applied_weights?.$ref,
+    '#/components/schemas/VersusCriteriaWeights'
+  );
+  assert.deepEqual(
+    (versus200Props.persona_result as { anyOf?: unknown[] } | undefined)?.anyOf,
+    [{ $ref: '#/components/schemas/VersusPersonaResult' }, { type: 'null' }]
+  );
+  assert.deepEqual(
+    (extLookupDataProps?.capability as { anyOf?: unknown[] } | undefined)
+      ?.anyOf,
+    [{ $ref: '#/components/schemas/PlatformCapability' }, { type: 'null' }]
+  );
+  assert.equal(
+    extLookupDataProps?.variantCandidates?.items?.$ref,
+    '#/components/schemas/ExtensionVariantCandidate'
+  );
+  assert.equal(
+    extLookupDataProps?.leaderboardStandings?.items?.$ref,
+    '#/components/schemas/ProductLeaderboardStanding'
+  );
+  assert.equal(
+    inspectionResultProps?.parsedUrl?.$ref,
+    '#/components/schemas/ParsedProductUrl'
+  );
+  assert.deepEqual(
+    (inspectionResultProps?.matchedOffer as { anyOf?: unknown[] } | undefined)
+      ?.anyOf,
+    [{ $ref: '#/components/schemas/MerchantOffer' }, { type: 'null' }]
+  );
+  assert.equal(
+    inspectionResultProps?.allOffers?.items?.$ref,
+    '#/components/schemas/MerchantOffer'
+  );
+  assert.deepEqual(
+    (
+      inspectionResultProps?.discountAnalysis as
+        { anyOf?: unknown[] } | undefined
+    )?.anyOf,
+    [{ $ref: '#/components/schemas/OfferDiscountAnalysis' }, { type: 'null' }]
+  );
+  assert.deepEqual(
+    (inspectionResultProps?.priceHistory as { anyOf?: unknown[] } | undefined)
+      ?.anyOf,
+    [
+      { $ref: '#/components/schemas/MasterProductPriceHistorySummary' },
+      { type: 'null' },
+    ]
+  );
+
+  // Verify ExtensionQuarantineIngestPayload and PATCH /reviews/{id} use OpenAPI 3.1.0 type arrays instead of nullable.
+  const quarantineProps = (
+    spec.components.schemas.ExtensionQuarantineIngestPayload as {
+      properties?: Record<string, OpenApiPropertyDoc>;
+    }
+  ).properties;
+  assert.deepEqual(quarantineProps?.externalShopId?.type, ['string', 'null']);
+  assert.deepEqual(quarantineProps?.selectedVariant?.type, ['string', 'null']);
+  assert.deepEqual(quarantineProps?.originalPrice?.type, ['integer', 'null']);
+  assert.deepEqual(quarantineProps?.ratingStar?.type, ['number', 'null']);
+  assert.deepEqual(quarantineProps?.ratingCount?.type, ['integer', 'null']);
+
+  const reviewsPatchProps = spec.paths['/api/v1/rate/reviews/{id}']?.patch
+    ?.requestBody?.content['application/json']?.schema?.properties as
+    | Record<
+        string,
+        OpenApiPropertyDoc & { additionalProperties?: OpenApiPropertyDoc }
+      >
+    | undefined;
+  assert.deepEqual(
+    reviewsPatchProps?.criteriaRatings?.additionalProperties?.type,
+    ['number', 'null']
+  );
+  assert.deepEqual(reviewsPatchProps?.criterionPoints?.type, [
+    'object',
+    'null',
+  ]);
+  assert.deepEqual(reviewsPatchProps?.comment?.type, ['string', 'null']);
+  assert.deepEqual(reviewsPatchProps?.variation?.type, ['string', 'null']);
+
   console.warn(
-    '✅ OpenAPI ReviewItem schema & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547)'
+    '✅ OpenAPI ReviewItem schema & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552)'
   );
 }
 
