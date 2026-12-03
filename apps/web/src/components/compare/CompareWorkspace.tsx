@@ -2982,7 +2982,12 @@ export default function CompareWorkspace({
       if (cancelled) return;
       for (const row of rows) {
         if (row) {
-          known.set(row.slug, withResolvedCompareDisplayName(row, locale));
+          known.set(
+            row.slug,
+            withResolvedCompareDisplayName(row, locale, {
+              categorySlug: getMasterProductCategorySlug(row),
+            })
+          );
         }
       }
       if (rows.some(Boolean)) {

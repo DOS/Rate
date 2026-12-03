@@ -800,7 +800,9 @@ export default function HeroSearchInspector({
     return initialProducts
       .filter((item) => {
         const keySpecs = (item.key_specs || {}) as KeySpecs;
-        const displayName = resolveHeroProductDisplayName(item, locale);
+        const displayName = resolveHeroProductDisplayName(item, locale, {
+          categorySlug: getMasterProductCategorySlug(item),
+        });
         const haystacks = [
           displayName,
           item.name,
@@ -1455,7 +1457,12 @@ export default function HeroSearchInspector({
                             }
                             alt={resolveHeroProductDisplayName(
                               inspectResult.masterProduct,
-                              locale
+                              locale,
+                              {
+                                categorySlug: getMasterProductCategorySlug(
+                                  inspectResult.masterProduct
+                                ),
+                              }
                             )}
                             className="h-[84px] w-[84px] shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-elevated object-contain p-[8px]"
                           />
@@ -1515,7 +1522,12 @@ export default function HeroSearchInspector({
                             >
                               {resolveHeroProductDisplayName(
                                 inspectResult.masterProduct,
-                                locale
+                                locale,
+                                {
+                                  categorySlug: getMasterProductCategorySlug(
+                                    inspectResult.masterProduct
+                                  ),
+                                }
                               )}
                             </Link>
                           </h2>
