@@ -191,6 +191,14 @@ export default async function DevelopersPage({
     },
     {
       method: 'GET',
+      path: '/api/v1/rate/chains/[slug]/branches',
+      auth: t('authPublic'),
+      cache: 's-maxage=300, stale-while-revalidate=600',
+      queryParams: t('ep26Params'),
+      summary: t('ep26Summary'),
+    },
+    {
+      method: 'GET',
       path: '/api/v1/rate/compare',
       auth: t('authPublic'),
       cache: 's-maxage=60, stale-while-revalidate=300',
