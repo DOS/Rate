@@ -1518,12 +1518,30 @@ async function runMcpTestSuite() {
     'cellular',
     'multimedia',
     'regulatory',
+    '9 product-bearing tools',
+    'display_name',
+    '`locale` (`vi`, `en`, `cs`; defaults to `vi`)',
+    'while keeping raw `name` unchanged',
+    '?locale=vi|en|cs',
+    'type=combo',
+    'Combo Cart Optimizer',
+    '/item-size/{slug}',
+    '/merchants/{id}',
+    '/watchlist',
+    '/extension/lookup',
   ]) {
     assert.ok(
       llmsBody.includes(expectedFragment),
       `/llms.txt must mention ${expectedFragment}`
     );
   }
+  const llmsTxtDirect = buildRateLlmsTxt();
+  assert.equal(llmsTxtDirect, llmsBody);
+  assert.equal(
+    /[\u2013\u2014]/.test(llmsTxtDirect),
+    false,
+    'buildRateLlmsTxt() must contain zero em-dashes or en-dashes'
+  );
 
   // 11b. 33-category coverage in server instructions, tool text and /llms.txt (#1927, #1937, #1968, #1976, #2082, #2104, #2157)
   const expectedCategoryGroups: ReadonlyArray<
