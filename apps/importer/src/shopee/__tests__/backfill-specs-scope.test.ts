@@ -377,6 +377,7 @@ test('an unscoped backfill updates masters only and never inserts a seed (#1739)
       insertsSkipped: 1,
       itemsUpdated: 0,
       skipped: 2,
+      noop: 0,
       totalAudited: 0,
     }
   );
@@ -587,7 +588,8 @@ test('parseBackfillSpecsArgs reads --expect-inserts (#1739)', () => {
 // The three published canonical masters #1803 found out of reach of a scoped run (DOS/Rate#1804).
 const CANONICAL = ['apple:iphone-15:128gb', 'apple:iphone-16:128gb', 'apple:iphone-16-plus:256gb'];
 // The full master list read of an unscoped run.
-const FULL_LIST_COLUMNS = 'id, name, model_key, key_specs, specifications';
+const FULL_LIST_COLUMNS =
+  'id, name, model_key, key_specs, specifications, ram_gb, storage_gb, screen_size_inch, battery_mah, has_5g, colors';
 
 /** The canonical masters as Production held them before #1758: template values. */
 function canonicalExisting(): Record<string, Record<string, unknown>> {
@@ -1097,7 +1099,7 @@ test('--audit-only rejects --apply in either order and never executes apply: tru
   }
 });
 
-test('backfill preserves has_5g=null on dual-variant tablets and false/true on Wi-Fi tablets and 5G phones (#2027)', async () => {
+test('backfill never nulls a stored has_5g: dual-variant tablets keep it, Wi-Fi tablets and 5G phones keep false/true (#2027, #2461)', async () => {
   const dualTabletKey = 'apple:ipad-air-m4-11:128gb';
   const wifiTabletKey = 'xiaomi:pad-7-pro:256gb';
   const phone5gKey = 'apple:iphone-17e:256gb';
@@ -1129,7 +1131,7 @@ test('backfill preserves has_5g=null on dual-variant tablets and false/true on W
       expect: 3,
     })
   );
-  assert.match(text, /has_5g: false -> null/);
+  assert.doesNotMatch(text, /has_5g: false -> null/, 'a stored false is never planned as null');
 
   const live = mockClient(existing);
   const { result } = await captureLogs(() =>
@@ -1141,7 +1143,11 @@ test('backfill preserves has_5g=null on dual-variant tablets and false/true on W
   );
   assert.equal(result.catalogUpdated, 3);
   const byId = new Map(live.writes().map(w => [w.filters[0]![1], w.payload!]));
-  assert.equal(byId.get('m-dual-tablet')?.has_5g, null);
+  assert.equal(
+    Object.hasOwn(byId.get('m-dual-tablet')!, 'has_5g'),
+    false,
+    'the empty seed value is left out of the write, so the stored false stays'
+  );
   assert.equal(
     (byId.get('m-dual-tablet')?.specifications as ProductSpecifications)?.cellular?.has_5g,
     undefined
