@@ -165,6 +165,8 @@ const mcpFlatKeys = [
   'ep24Summary',
   'ep25Params',
   'ep25Summary',
+  'ep26Params',
+  'ep26Summary',
   'pgPreset14Title',
   'pgPreset14Desc',
   'mcpBadge',
@@ -219,14 +221,31 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
     `${locale}.developers.ep20Summary must mention 11 tools`
   );
   for (const localeParamKey of [
+    'ep1Params',
+    'ep2Params',
+    'ep3Params',
+    'ep4Params',
+    'ep5Params',
+    'ep6Params',
     'ep10Params',
+    'ep11Params',
+    'ep15Params',
+    'ep17Params',
+    'ep18Params',
     'ep23Params',
     'ep24Params',
     'ep25Params',
+    'ep26Params',
   ] as const) {
+    const val = String(dev[localeParamKey] ?? '');
     assert.ok(
-      String(dev[localeParamKey] ?? '').includes('locale'),
+      val.includes('locale'),
       `${locale}.developers.${localeParamKey} must document locale parameter`
+    );
+    assert.equal(
+      /[\u2013\u2014]/.test(val),
+      false,
+      `${locale}.developers.${localeParamKey} must contain zero em-dashes or en-dashes`
     );
   }
   assert.ok(
@@ -280,6 +299,7 @@ for (const locale of ['vi', 'cs'] as const) {
     'ep23Summary',
     'ep24Summary',
     'ep25Summary',
+    'ep26Summary',
     'pgPreset14Title',
     'pgPreset14Desc',
     'mcpTitle',
@@ -335,6 +355,9 @@ for (const expectedPageToken of [
   "'/llms.txt'",
   "'/api/v1/rate/combo-cart'",
   "'/api/v1/rate/item-size/[slug]'",
+  "'/api/v1/rate/chains/[slug]/branches'",
+  "t('ep26Params')",
+  "t('ep26Summary')",
   "'/api/v1/rate/og'",
   't(`mcpTools.${toolKey}`)',
   'https://rate.vn/api/mcp',
