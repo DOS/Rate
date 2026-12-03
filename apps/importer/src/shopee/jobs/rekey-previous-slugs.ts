@@ -949,31 +949,150 @@ export interface RevertPlan {
   readonly rows: number;
 }
 
-/** A snapshot file back into a typed value; anything that is not one throws. */
+const PAIR_STATUSES: readonly string[] = ['rename', 'merge', 'repair', 'noop', 'blocked'];
+
+type FieldKind = 'string' | 'number' | 'strings';
+
+/** Fields (and their types) each step kind carries; an unknown kind is rejected. */
+const STEP_FIELDS: Record<RekeyStep['kind'], Record<string, FieldKind>> = {
+  item_rename: {
+    itemId: 'string',
+    fromKey: 'string',
+    toKey: 'string',
+    fromSlug: 'string',
+    toSlug: 'string',
+    previousSlugsBefore: 'strings',
+    previousSlugsAfter: 'strings',
+  },
+  item_previous_slugs: {
+    itemId: 'string',
+    itemKey: 'string',
+    slug: 'string',
+    previousSlugsBefore: 'strings',
+    previousSlugsAfter: 'strings',
+  },
+  master_rename: {
+    masterId: 'string',
+    fromKey: 'string',
+    toKey: 'string',
+    fromSlug: 'string',
+    toSlug: 'string',
+  },
+  move_listings: {
+    rows: 'number',
+    fromMasterId: 'string',
+    toMasterId: 'string',
+    toItemId: 'string',
+  },
+  move_alerts: { rows: 'number', fromMasterId: 'string', toMasterId: 'string' },
+  archive_master: { masterId: 'string', modelKey: 'string', intoKey: 'string' },
+  archive_item: { itemId: 'string', itemKey: 'string' },
+  refresh_stats: { masterId: 'string', itemId: 'string' },
+};
+
+function fieldMatches(value: unknown, kind: FieldKind): boolean {
+  if (kind === 'string') return typeof value === 'string' && value.length > 0;
+  if (kind === 'number') return Number.isSafeInteger(value) && (value as number) >= 0;
+  return Array.isArray(value) && value.every(v => typeof v === 'string');
+}
+
+function nullableString(value: unknown): boolean {
+  return value === null || typeof value === 'string';
+}
+
+function expectEntries(
+  where: string,
+  list: unknown[],
+  check: (entry: Record<string, unknown>) => boolean
+): void {
+  list.forEach((entry, index) => {
+    const record = asRecord(entry);
+    if (!record || !check(record))
+      throw new Error(`re-key snapshot: ${where}[${index}] is malformed`);
+  });
+}
+
+/**
+ * A snapshot file back into a typed value. Anything that is not one throws: wrong version,
+ * a malformed master, Item, listing or alert entry, an unknown step kind, or a step whose
+ * fields are missing or of the wrong type.
+ */
 export function parseRekeySnapshot(raw: unknown): RekeySnapshot {
   const obj = asRecord(raw);
   if (!obj || obj.version !== 1 || obj.issue !== 'DOS/Rate#2460') {
     throw new Error('not a re-key snapshot (version 1, DOS/Rate#2460)');
   }
-  if (typeof obj.createdAt !== 'string' || typeof obj.plannedRows !== 'number') {
-    throw new Error('re-key snapshot: createdAt or plannedRows missing');
+  if (typeof obj.createdAt !== 'string' || !Number.isFinite(Date.parse(obj.createdAt))) {
+    throw new Error('re-key snapshot: createdAt is not a date');
+  }
+  if (!fieldMatches(obj.plannedRows, 'number')) {
+    throw new Error('re-key snapshot: plannedRows is not a whole number');
   }
   if (!Array.isArray(obj.pairs)) throw new Error('re-key snapshot: pairs missing');
-  for (const pair of obj.pairs) {
+  obj.pairs.forEach((pair, index) => {
     const p = asRecord(pair);
+    const at = `pairs[${index}]`;
     if (
       !p ||
       typeof p.oldKey !== 'string' ||
       typeof p.newKey !== 'string' ||
+      typeof p.status !== 'string' ||
+      !PAIR_STATUSES.includes(p.status) ||
       !Array.isArray(p.masters) ||
       !Array.isArray(p.items) ||
       !Array.isArray(p.listings) ||
       !Array.isArray(p.alerts) ||
       !Array.isArray(p.steps)
     ) {
-      throw new Error('re-key snapshot: a pair is malformed');
+      throw new Error(`re-key snapshot: ${at} is malformed`);
     }
-  }
+    expectEntries(
+      `${at}.masters`,
+      p.masters,
+      m =>
+        ['id', 'model_key', 'slug', 'status'].every(k => typeof m[k] === 'string') &&
+        nullableString(m.item_id) &&
+        nullableString(m.rekeyed_from) &&
+        nullableString(m.rekeyed_into)
+    );
+    expectEntries(
+      `${at}.items`,
+      p.items,
+      i =>
+        ['id', 'item_key', 'slug', 'status'].every(k => typeof i[k] === 'string') &&
+        fieldMatches(i.previous_slugs, 'strings')
+    );
+    expectEntries(
+      `${at}.listings`,
+      p.listings,
+      l => typeof l.id === 'string' && nullableString(l.cluster_id) && nullableString(l.item_id)
+    );
+    expectEntries(
+      `${at}.alerts`,
+      p.alerts,
+      a => typeof a.id === 'string' && typeof a.master_product_id === 'string'
+    );
+    p.steps.forEach((step, stepIndex) => {
+      const record = asRecord(step);
+      const kind = record?.kind;
+      if (typeof kind !== 'string' || !Object.hasOwn(STEP_FIELDS, kind)) {
+        throw new Error(
+          `re-key snapshot: ${at}.steps[${stepIndex}] has an unknown kind ${JSON.stringify(kind)}`
+        );
+      }
+      const fields = STEP_FIELDS[kind as RekeyStep['kind']];
+      for (const [field, type] of Object.entries(fields)) {
+        if (!fieldMatches(record![field], type)) {
+          throw new Error(
+            `re-key snapshot: ${at}.steps[${stepIndex}] (${kind}) has a bad ${field}`
+          );
+        }
+      }
+      if (!Number.isSafeInteger(record!.rows) || (record!.rows as number) < 0) {
+        throw new Error(`re-key snapshot: ${at}.steps[${stepIndex}] (${kind}) has a bad rows`);
+      }
+    });
+  });
   return obj as unknown as RekeySnapshot;
 }
 
@@ -1089,6 +1208,8 @@ export interface RekeyResult {
 export interface RekeyDeps {
   /** Required by an apply that writes rows: no snapshot, no write. */
   readonly writeSnapshot?: SnapshotWriter;
+  /** Told the snapshot path right after it is written, before the first row write. */
+  readonly announce?: (line: string) => void;
 }
 
 function checkRows(step: RekeyStep, changed: number): void {
@@ -1227,6 +1348,7 @@ export async function runRekey(
       );
     }
     logger.info('rekey.snapshot', `snapshot written: ${snapshotPath}`);
+    deps.announce?.(`snapshot: ${snapshotPath}`);
   }
   let written = 0;
   for (const pairPlan of plan.pairs) {
@@ -1353,7 +1475,7 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
     const row = await one<(ItemRow | MasterRow) & { updated_at: string | null }>(
       table,
       `${table === 'items' ? ITEM_COLUMNS : MASTER_COLUMNS}, updated_at`,
-      '*',
+      'id',
       id
     );
     if (!row) return 0;
@@ -1540,6 +1662,7 @@ export async function rekeyPreviousSlugs(args: RekeyArgs): Promise<RekeyResult> 
   const store = createSupabaseRekeyStore(await createRateSupabaseClientFromEnv());
   return runRekey(store, args, {
     writeSnapshot: createFileSnapshotWriter(args.snapshotDir ?? DEFAULT_SNAPSHOT_DIR),
+    announce: line => process.stdout.write(`${line}\n`),
   });
 }
 
@@ -1564,7 +1687,6 @@ if (isDirectExecution) {
     }
     const result = await rekeyPreviousSlugs(args);
     process.stdout.write(`${formatRekeyPlan(result.plan)}\n`);
-    if (result.snapshotPath) process.stdout.write(`snapshot: ${result.snapshotPath}\n`);
     process.stdout.write(
       `${result.dryRun ? 'dry run: nothing written (add --apply --expect <rows> to write)' : `applied: ${result.written} row(s) written`}\n`
     );

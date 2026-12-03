@@ -1095,17 +1095,89 @@ test('#2460 revert plan of a rename restores key, slug, previous_slugs and drops
 test('#2460 snapshot parse rejects files that are not re-key snapshots', () => {
   assert.throws(() => parseRekeySnapshot(null), /not a re-key snapshot/);
   assert.throws(() => parseRekeySnapshot({ version: 2 }), /not a re-key snapshot/);
+  const head = { version: 1, issue: 'DOS/Rate#2460', createdAt: '2026-12-03T10:00:00Z' };
   assert.throws(
-    () =>
-      parseRekeySnapshot({
-        version: 1,
-        issue: 'DOS/Rate#2460',
-        createdAt: 'x',
-        plannedRows: 1,
-        pairs: [{}],
-      }),
-    /a pair is malformed/
+    () => parseRekeySnapshot({ ...head, plannedRows: 1, pairs: [{}] }),
+    /pairs\[0\] is malformed/
   );
+  assert.throws(
+    () => parseRekeySnapshot({ ...head, createdAt: 'yesterday', plannedRows: 1, pairs: [] }),
+    /createdAt is not a date/
+  );
+  assert.throws(
+    () => parseRekeySnapshot({ ...head, plannedRows: -1, pairs: [] }),
+    /plannedRows is not a whole number/
+  );
+});
+
+test('#2460 snapshot parse rejects unknown step kinds and malformed entries', async () => {
+  const db = mergeFixture();
+  const store = db.store();
+  const snapshot = await buildRekeySnapshot(store, await planRekey(store, MERGE_PAIR));
+  // A loosely typed copy the test corrupts on purpose.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const clone = (): any => JSON.parse(JSON.stringify(snapshot));
+  assert.doesNotThrow(() => parseRekeySnapshot(clone()));
+
+  const unknownKind = clone();
+  unknownKind.pairs[0].steps[0] = { kind: 'delete_everything', rows: 1 };
+  assert.throws(
+    () => parseRekeySnapshot(unknownKind),
+    /steps\[0\] has an unknown kind "delete_everything"/
+  );
+
+  const noKind = clone();
+  delete noKind.pairs[0].steps[0].kind;
+  assert.throws(() => parseRekeySnapshot(noKind), /unknown kind undefined/);
+
+  const badField = clone();
+  const move = badField.pairs[0].steps.find((x: { kind: string }) => x.kind === 'move_listings');
+  move.toItemId = 42;
+  assert.throws(() => parseRekeySnapshot(badField), /\(move_listings\) has a bad toItemId/);
+
+  const badRows = clone();
+  badRows.pairs[0].steps[0].rows = 'many';
+  assert.throws(() => parseRekeySnapshot(badRows), /has a bad rows/);
+
+  const badSlugs = clone();
+  const prev = badSlugs.pairs[0].steps.find(
+    (x: { kind: string }) => x.kind === 'item_previous_slugs'
+  );
+  prev.previousSlugsAfter = ['ok', 7];
+  assert.throws(() => parseRekeySnapshot(badSlugs), /bad previousSlugsAfter/);
+
+  for (const [list, patch, message] of [
+    ['masters', { id: 5 }, /masters\[0\] is malformed/],
+    ['items', { previous_slugs: 'x' }, /items\[0\] is malformed/],
+    ['listings', { cluster_id: 3 }, /listings\[0\] is malformed/],
+    ['alerts', { master_product_id: null }, /alerts\[0\] is malformed/],
+  ] as const) {
+    const bad = clone();
+    Object.assign(bad.pairs[0][list][0], patch);
+    assert.throws(() => parseRekeySnapshot(bad), message);
+  }
+  const badStatus = clone();
+  badStatus.pairs[0].status = 'obliterate';
+  assert.throws(() => parseRekeySnapshot(badStatus), /pairs\[0\] is malformed/);
+});
+
+test('#2460 the snapshot path is announced right after it is written, before any row write', async () => {
+  const db = mergeFixture();
+  const store = db.store();
+  const plan = await planRekey(store, MERGE_PAIR);
+  const lines: string[] = [];
+  await runRekeyWithDeps(
+    store,
+    { pairs: MERGE_PAIR, apply: true, expect: plan.rows },
+    {
+      writeSnapshot: async () => '/x/purge-backup/rekey-1.json',
+      announce: line => {
+        assert.equal(db.writes.length, 0, 'announced before the first write');
+        lines.push(line);
+      },
+    }
+  );
+  assert.deepEqual(lines, ['snapshot: /x/purge-backup/rekey-1.json']);
 });
 
 test('#2460 args: --revert stands alone, --snapshot-dir needs --apply', () => {
