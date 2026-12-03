@@ -52,28 +52,24 @@
   --rate-ink-info: #0dcaf0;
   --bs-code-color: #a5b4fc;
   --headingColor: #f8fafc;
-  // Element rules in style.scss read these Bootstrap/template variables
+  // Element rules in style.scss and bootstrap.scss read these variables
   --paragraphColor: #cbd5e1;
   --bs-body-color: #f8fafc;
-  --bs-link-color: #f8fafc;
   --bs-link-color-rgb: 248, 250, 252;
-  --bs-link-hover-color: #ff6b6b;
   --bs-link-hover-color-rgb: 255, 107, 107;
 }
 
 :root[data-bs-theme='dark'] {
   @include rate-dark-tokens;
   color-scheme: dark;
-  // The page canvas and Bootstrap's own surfaces read these.
+  --rate-border-divider: rgba(255, 255, 255, 0.12);
+  --rate-brand-bg-subtle: rgba(216, 48, 48, 0.16);
+  // The page canvas and Bootstrap's reboot rules read these.
   --bs-body-bg: #0b0d11;
   --bs-secondary-color: #a3b0c2;
   --bs-heading-color: #f8fafc;
-  --bs-muted: #a3b0c2;
-  --bs-nav-color: #f8fafc;
-  --bs-border-color: rgba(255, 255, 255, 0.12);
   --bs-highlight-color: #f8fafc;
   --bs-highlight-bg: rgba(245, 158, 11, 0.25);
-  --bs-primary-bg-subtle: rgba(216, 48, 48, 0.16);
 }
 
 :root:not([data-bs-theme='dark']) {
@@ -195,9 +191,7 @@
   --headingColor: #0f172a;
   --paragraphColor: #334155;
   --bs-body-color: #0f172a;
-  --bs-link-color: #0f172a;
   --bs-link-color-rgb: 15, 23, 42;
-  --bs-link-hover-color: #d83030;
   --bs-link-hover-color-rgb: 216, 48, 48;
 }
 

@@ -2399,6 +2399,7 @@ type ConsumableMeasureUnitGroup = 'ml' | 'g' | 'l' | 'kg';
 
 interface ParsedConsumableMeasure {
   readonly formatted: string;
+  readonly numericValue: number;
   readonly numVariants: readonly string[];
   readonly unitGroup: ConsumableMeasureUnitGroup;
   readonly matchedText: string;
@@ -2604,6 +2605,7 @@ function buildParsedConsumableMeasure(
   );
   return {
     formatted: `${localizedNum}${canonicalUnit}`,
+    numericValue: val,
     numVariants,
     unitGroup,
     matchedText,
@@ -2662,6 +2664,66 @@ const CONSUMABLE_UNIT_PATTERNS: Record<ConsumableMeasureUnitGroup, string> = {
   kg: 'kg',
 };
 
+const CONSUMABLE_CONTAINER_UNITS_PATTERN =
+  '(?:lon|h[oộ]p|g[oó]i|t[uú]i|b[iị]ch|chai|h[uũ]|tu[yý]p|can|box|pack)';
+
+function getEquivalentConsumableMeasures(
+  measure: ParsedConsumableMeasure
+): ReadonlyArray<{
+  readonly unitGroup: ConsumableMeasureUnitGroup;
+  readonly numVariants: readonly string[];
+}> {
+  const equivalents: Array<{
+    readonly unitGroup: ConsumableMeasureUnitGroup;
+    readonly numVariants: readonly string[];
+  }> = [{ unitGroup: measure.unitGroup, numVariants: measure.numVariants }];
+
+  const val = measure.numericValue;
+  if (
+    (measure.unitGroup === 'g' || measure.unitGroup === 'ml') &&
+    val >= 1000
+  ) {
+    const scaled = formatNormalizedMeasureNumber(
+      String(Number((val / 1000).toFixed(4)))
+    );
+    if (scaled) {
+      equivalents.push({
+        unitGroup: measure.unitGroup === 'g' ? 'kg' : 'l',
+        numVariants: Array.from(new Set([scaled, scaled.replace('.', ',')])),
+      });
+    }
+  } else if (measure.unitGroup === 'kg' || measure.unitGroup === 'l') {
+    const scaledVal = Number((val * 1000).toFixed(3));
+    if (scaledVal >= 1 && scaledVal <= 50_000) {
+      const scaled = formatNormalizedMeasureNumber(String(scaledVal));
+      if (scaled) {
+        equivalents.push({
+          unitGroup: measure.unitGroup === 'kg' ? 'g' : 'ml',
+          numVariants: Array.from(new Set([scaled, scaled.replace('.', ',')])),
+        });
+      }
+    }
+  }
+
+  return equivalents;
+}
+
+function buildConsumableMeasureStripPattern(
+  measure: ParsedConsumableMeasure
+): RegExp {
+  const branches = getEquivalentConsumableMeasures(measure).map(
+    ({ unitGroup, numVariants }) => {
+      const numPat = numVariants.map((n) => escapeRegExp(n)).join('|');
+      const unitPat = CONSUMABLE_UNIT_PATTERNS[unitGroup];
+      return `(?:${numPat})\\s{0,2}(?:${unitPat})`;
+    }
+  );
+  return new RegExp(
+    `(?<![A-Za-z0-9\\p{L}.])(?:${branches.join('|')})(?:\\s{0,2}\\/\\s{0,2}${CONSUMABLE_CONTAINER_UNITS_PATTERN})?(?![A-Za-z0-9\\p{L}])`,
+    'giu'
+  );
+}
+
 function buildConsumableMeasureKnownTokens(
   measure: ParsedConsumableMeasure
 ): string[] {
@@ -2671,13 +2733,17 @@ function buildConsumableMeasureKnownTokens(
     l: ['L', ' L', 'l', ' l', 'lít', ' lít', 'lit', ' liter', ' liters'],
     kg: ['kg', ' kg'],
   };
-  const out: string[] = [measure.matchedText];
-  for (const num of measure.numVariants) {
-    for (const suffix of unitLists[measure.unitGroup]) {
-      out.push(`${num}${suffix}`);
+  const out = new Set<string>([measure.matchedText]);
+  for (const { unitGroup, numVariants } of getEquivalentConsumableMeasures(
+    measure
+  )) {
+    for (const num of numVariants) {
+      for (const suffix of unitLists[unitGroup]) {
+        out.add(`${num}${suffix}`);
+      }
     }
   }
-  return out;
+  return Array.from(out);
 }
 
 function hasConsumableMeasureToken(
@@ -2685,9 +2751,13 @@ function hasConsumableMeasureToken(
   measure: ParsedConsumableMeasure
 ): boolean {
   if (!text) return false;
-  const unitPat = CONSUMABLE_UNIT_PATTERNS[measure.unitGroup];
   const norm = text.normalize('NFC');
-  return measure.numVariants.some((num) => hasMeasureToken(norm, num, unitPat));
+  return getEquivalentConsumableMeasures(measure).some(
+    ({ unitGroup, numVariants }) => {
+      const unitPat = CONSUMABLE_UNIT_PATTERNS[unitGroup];
+      return numVariants.some((num) => hasMeasureToken(norm, num, unitPat));
+    }
+  );
 }
 
 function buildConsumableLocalizedTitle(
@@ -3031,7 +3101,7 @@ function formatCosmeticsTitle(
     brand,
     knownTokens,
     COSMETICS_CATEGORY_PREFIX_PATTERNS,
-    []
+    parsedMeasure ? [buildConsumableMeasureStripPattern(parsedMeasure)] : []
   );
 
   const formLabel = formCode ? COSMETICS_FORM_LABELS[formCode][locale] : '';
@@ -3514,13 +3584,27 @@ function formatFormulaStageToken(digit: string, locale: FormatLocale): string {
   return `${prefix} ${digit}`;
 }
 
+const FORMULA_STAGE_FOLLOWING_DISQUALIFIERS =
+  '(?:hmo|g|gr|grams?|kg|mg|mcg|iu|ml|l|l[ií]t|lit|liters?|litres?|th[aá]ng|tu[oổ]i|n[aă]m|ng[aà]y|m|y|months?|years?|days?|m[eě]s[ií]c[uů]?|rok[uy]?|let|h[oộ]p|lon|g[oó]i|t[uú]i|b[iị]ch|chai|h[uũ]|tu[yý]p|can|box|pack|mi[eế]ng|pcs?|pieces?|ks|vi[eê]n|trong)';
+
 function hasFormulaStageToken(text: string, digit: string): boolean {
   if (!text || !digit) return false;
-  const re = new RegExp(
+  const norm = text.normalize('NFC');
+  const explicitRe = new RegExp(
     `(?<![\\p{L}\\d])(?:s[oố]|stage|step|stupe[nň])\\s*${digit}(?![\\p{L}\\d])`,
     'iu'
   );
-  return re.test(text.normalize('NFC'));
+  if (explicitRe.test(norm)) return true;
+
+  if (digit >= '1' && digit <= '4') {
+    const standaloneRe = new RegExp(
+      `(?:^|(?<![\\p{L}\\d.,/-])[\\p{L}][A-Za-z0-9\\p{L}]{0,31}\\+?\\s+)${digit}(?![A-Za-z0-9\\p{L}])(?![.,]\\d)(?!\\s*[-~]\\s*\\d)(?!\\s*\\+)(?!\\s*\\/\\s*\\d)(?!\\s{0,2}${FORMULA_STAGE_FOLLOWING_DISQUALIFIERS}(?![A-Za-z0-9\\p{L}]))`,
+      'iu'
+    );
+    return standaloneRe.test(norm);
+  }
+
+  return false;
 }
 
 function parseClothingOrDiaperSize(
@@ -3598,6 +3682,11 @@ function hasDiaperShorthandToken(
   );
   return re.test(text.normalize('NFC'));
 }
+
+const FORMULA_REDUNDANT_SUA_POWDER_RE =
+  /(?<![\p{L}\d])(?:s[uữ]a\s+b[oộ]t(?:\s+c[oô]ng\s+th[uứ]c)?|s[uữ]a\s+c[oô]ng\s+th[uứ]c)(?![\p{L}\d])/giu;
+const FORMULA_LEADING_SUA_RE =
+  /^s[uữ]a\s+(?!(?:non|b[aầ]u|chua|t[uư][oơ]i|d[eê]|h[aạ]t|g[aạ]o|m[aá]t|[đd][aặ]c|[đd][aậ]u|n[uư][oơớ]c|t[aắ]m|r[uử]a)(?![\p{L}\d]))/iu;
 
 function formatMotherBabyTitle(
   product: ProductDisplayTitleInput,
@@ -3704,13 +3793,26 @@ function formatMotherBabyTitle(
     shorthand?.matchedText ?? '',
   ].filter(Boolean);
 
-  const model = resolveConsumableModelSegment(
+  const measureNoisePatterns = effectiveMeasure
+    ? [buildConsumableMeasureStripPattern(effectiveMeasure)]
+    : [];
+
+  let model = resolveConsumableModelSegment(
     product,
     brand,
     knownTokens,
     MOTHER_BABY_CATEGORY_PREFIX_PATTERNS,
-    []
+    measureNoisePatterns
   );
+  if (typeCode === 'formula_milk' && model) {
+    const cleanedFormulaModel = model
+      .replace(FORMULA_REDUNDANT_SUA_POWDER_RE, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(FORMULA_LEADING_SUA_RE, '')
+      .trim();
+    model = cleanConsumableModelRemainder(cleanedFormulaModel) || model;
+  }
 
   let prefixLabel = typeCode ? MOTHER_BABY_TYPE_LABELS[typeCode][locale] : '';
   if (locale === 'vi' && typeCode) {

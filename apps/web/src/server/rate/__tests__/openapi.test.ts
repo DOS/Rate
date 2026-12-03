@@ -987,6 +987,34 @@ async function main() {
   assert.equal(merchantMasterProps.market_max_price?.type, 'number');
   assert.equal(merchantMasterProps.merchant_count?.type, 'integer');
 
+  const merchantByIdGet = spec.paths['/api/v1/rate/merchants/{id}']?.get;
+  assert.ok(merchantByIdGet, 'GET /api/v1/rate/merchants/{id} must exist');
+  assert.match(merchantByIdGet.description, /\?locale=vi\|en\|cs/);
+  assert.match(merchantByIdGet.description, /listings\[\]\.master_product/);
+  assert.match(merchantByIdGet.description, /display_name/);
+  assert.match(merchantByIdGet.description, /recent_reviews\[\]/);
+  assert.match(merchantByIdGet.description, /product_display_name/);
+  assert.match(merchantByIdGet.description, /product_title/);
+  assert.doesNotMatch(merchantByIdGet.description, /[\u2013\u2014]/);
+  const merchantLocaleParam = merchantByIdGet.parameters?.find(
+    (p) => p.name === 'locale'
+  );
+  assert.ok(
+    merchantLocaleParam,
+    '/api/v1/rate/merchants/{id} must declare locale param'
+  );
+  assert.match(merchantLocaleParam.description, /listings\[\]\.master_product/);
+  assert.match(merchantLocaleParam.description, /display_name/);
+  assert.match(merchantLocaleParam.description, /recent_reviews\[\]/);
+  assert.match(merchantLocaleParam.description, /product_display_name/);
+  assert.match(merchantLocaleParam.description, /product_title/);
+  assert.doesNotMatch(merchantLocaleParam.description, /[\u2013\u2014]/);
+  const merchant200Desc = merchantByIdGet.responses['200']?.description ?? '';
+  assert.match(merchant200Desc, /display_name/);
+  assert.match(merchant200Desc, /product_display_name/);
+  assert.match(merchant200Desc, /recent_reviews/);
+  assert.doesNotMatch(merchant200Desc, /[\u2013\u2014]/);
+
   // 9. DOS/Rate#2456: /api/v1/rate/combo-cart OpenAPI schema and runtime #2451 parity
   const comboCartGet = spec.paths['/api/v1/rate/combo-cart']?.get;
   assert.ok(comboCartGet, 'GET /api/v1/rate/combo-cart must exist');

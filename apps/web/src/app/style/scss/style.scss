@@ -34,8 +34,8 @@ Default Style
 
 /* ----------------- Default Style: Typography Styles ----------------------- */
 body {
-  background: var(--bs-body-bg);
-  color: var(--bs-body-color);
+  background: var(--rate-bg-canvas);
+  color: var(--rate-fg-primary);
   font-size: 16px;
   font-family: var(--body-font-family);
   margin: 0;
@@ -61,13 +61,13 @@ p {
 
 a:where(:not([data-slot])) {
   text-decoration: none;
-  color: var(--bs-link-color);
+  color: var(--rate-fg-primary);
   cursor: pointer;
 
   &:hover,
   &:focus {
     text-decoration: none;
-    color: var(--bs-link-hover-color);
+    color: var(--rate-crimson-text);
   }
 }
 
@@ -81,7 +81,7 @@ section {
 }
 
 ::placeholder {
-  color: color-mix(in srgb, var(--bs-dark), transparent 30%);
+  color: color-mix(in srgb, var(--rate-bg-dark), transparent 30%);
 }
 
 /*--------------------------------------------------
@@ -108,7 +108,7 @@ Navbar & Header Styles
 .nav-brand:focus,
 .nav-brand:hover,
 .nav-menu > li > a:where(:not([data-slot])) {
-  color: var(--bs-nav-color);
+  color: var(--rate-fg-primary);
 }
 
 .nav-dropdown,
@@ -194,11 +194,11 @@ nav a:hover {
   position: absolute;
   width: 24px;
   height: 1px;
-  background-color: color-mix(in srgb, var(--bs-nav-color), transparent 30%);
+  background-color: color-mix(in srgb, var(--rate-fg-primary), transparent 30%);
   border-radius: 10px;
   box-shadow:
-    0 0.5em 0 0 color-mix(in srgb, var(--bs-nav-color), transparent 10%),
-    0 1em 0 0 color-mix(in srgb, var(--bs-nav-color), transparent 30%);
+    0 0.5em 0 0 color-mix(in srgb, var(--rate-fg-primary), transparent 10%),
+    0 1em 0 0 color-mix(in srgb, var(--rate-fg-primary), transparent 30%);
 }
 
 @media (max-width: 991.98px) {
@@ -218,7 +218,7 @@ nav a:hover {
     top: 0;
     left: -400px;
     position: fixed;
-    background-color: var(--bs-body-bg);
+    background-color: var(--rate-bg-canvas);
     z-index: 20000;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
@@ -283,7 +283,7 @@ nav a:hover {
   color: var(--rate-crimson-text);
   font-size: 13px;
   cursor: pointer;
-  background: var(--bs-primary-bg-subtle);
+  background: var(--rate-brand-bg-subtle);
   border-radius: 50%;
   text-align: center;
   line-height: 30px;
@@ -329,7 +329,7 @@ nav a:hover {
   .navigation .nav-menu > li {
     width: 100%;
     position: relative;
-    border-top: solid 1px var(--bs-border-color);
+    border-top: solid 1px var(--rate-border-divider);
   }
 }
 
@@ -363,7 +363,7 @@ nav a:hover {
 }
 
 .nav-menu.nav-menu-social li a:where(:not([data-slot])) {
-  color: var(--bs-nav-color);
+  color: var(--rate-fg-primary);
   padding: 7px 12px 7px;
 }
 
@@ -434,7 +434,7 @@ nav a:hover {
 .nav-menu > li .nav-dropdown {
   border: none;
   padding: 15px;
-  background: var(--bs-body-bg);
+  background: var(--rate-bg-canvas);
   box-shadow: 0px 0px 2px 0px rgb(185 199 210 / 45%);
   -webkit-box-shadow: 0px 0px 2px 0px rgb(185 199 210 / 45%);
   border-radius: 0.4rem;
@@ -451,10 +451,10 @@ nav a:hover {
 .nav-dropdown > li > a {
   width: 100%;
   padding: 14px 20px 14px 10px;
-  border-bottom: 1px solid var(--bs-border-color);
+  border-bottom: 1px solid var(--rate-border-divider);
 
   float: left;
-  color: var(--bs-nav-color);
+  color: var(--rate-fg-primary);
   -webkit-transition: all 0.3s ease 0s;
   -moz-transition: all 0.3s ease 0s;
   -o-transition: all 0.3s ease 0s;
@@ -508,7 +508,7 @@ nav a:hover {
 
 @media (max-width: 991.98px) {
   .navigation .nav-dropdown > li > a {
-    color: var(--bs-muted);
+    color: var(--rate-fg-secondary);
   }
 }
 
@@ -527,14 +527,14 @@ nav a:where(:not([data-slot])) {
 }
 
 .header {
-  background: var(--bs-body-bg);
+  background: var(--rate-bg-canvas);
   position: relative;
   padding: 13px 0;
   z-index: 999;
 }
 
 .logo h1 a {
-  color: var(--bs-white);
+  color: #ffffff;
   font-size: 1.3em;
 }
 
@@ -547,14 +547,14 @@ nav a:where(:not([data-slot])) {
 .nav-menu.nav-menu-social > li.list-buttons a:where(:not([data-slot])) {
   top: 0px;
   padding: 15px 25px;
-  color: var(--bs-white) !important;
+  color: var(--rate-brand-fg) !important;
   border-radius: var(--rate-radius-btn);
   position: relative;
-  background: var(--bs-primary);
+  background: var(--rate-brand);
 }
 
 .header-fixed .nav-menu.nav-menu-social > li.list-buttons.light a {
-  color: var(--bs-nav-color) !important;
+  color: var(--rate-fg-primary) !important;
 }
 
 .nav-brand img {
@@ -642,7 +642,7 @@ Responsiveness Start
   }
 
   .header.header-fixed {
-    background: var(--bs-body-bg);
+    background: var(--rate-bg-canvas);
     position: fixed;
     z-index: 999;
     width: 100%;
@@ -837,13 +837,13 @@ Responsiveness Start
   }
 
   table tr {
-    border-bottom: 2px solid var(--bs-border-color);
+    border-bottom: 2px solid var(--rate-border-divider);
     display: block;
     margin-bottom: 0.625em;
   }
 
   table td {
-    border-bottom: 1px solid var(--bs-border-color);
+    border-bottom: 1px solid var(--rate-border-divider);
     display: block;
     text-align: right;
   }
@@ -912,14 +912,14 @@ Responsiveness Start
 }
 
 .rc-slider-handle {
-  border: 2px solid var(--bs-primary) !important;
+  border: 2px solid var(--rate-brand) !important;
 }
 .rc-slider-track,
 .rc-slider-tracks {
-  background-color: var(--bs-primary) !important;
+  background-color: var(--rate-brand) !important;
 }
 .rc-slider-handle-dragging {
-  box-shadow: 0 0 0 2px var(--bs-primary) !important;
+  box-shadow: 0 0 0 2px var(--rate-brand) !important;
 }
 
 /* ==========================================================================
