@@ -7,6 +7,7 @@ import * as sass from 'sass';
 const here = dirname(fileURLToPath(import.meta.url));
 const scssDir = join(here, '../scss');
 const styleScssPath = join(scssDir, 'style.scss');
+const catalogScssPath = join(scssDir, '_catalog.scss');
 const customScssPath = join(scssDir, '_custom.scss');
 const productScssPath = join(scssDir, '_product.scss');
 const themeScssPath = join(scssDir, '_theme.scss');
@@ -40,6 +41,7 @@ function main() {
   );
 
   const styleScss = readFileSync(styleScssPath, 'utf8');
+  const catalogScss = readFileSync(catalogScssPath, 'utf8');
   const customScss = readFileSync(customScssPath, 'utf8');
   const productScss = readFileSync(productScssPath, 'utf8');
   const themeScss = readFileSync(themeScssPath, 'utf8');
@@ -111,6 +113,7 @@ function main() {
     ['.modal-xl', /\.modal-xl\b/],
     ['.fs-1', /\.fs-1\b/],
     ['.fs-2', /\.fs-2\b/],
+    ['.nav-dropdown-left', /\.nav-dropdown-left\b/],
   ];
 
   for (const [label, pattern] of prunedSelectors) {
@@ -121,7 +124,22 @@ function main() {
     );
   }
 
-  // 1b. Pruned dead selectors in _custom.scss, _product.scss, and _theme.scss stay omitted.
+  // 1b. Pruned dead selectors in _catalog.scss, _custom.scss, _product.scss, and _theme.scss stay omitted.
+  const prunedCatalogSelectors: ReadonlyArray<readonly [string, RegExp]> = [
+    ['.form-select', /\.form-select\b/],
+    ['.rate-catalog-toolbar-label', /\.rate-catalog-toolbar-label\b/],
+    ['.rate-catalog-toolbar-vs', /\.rate-catalog-toolbar-vs\b/],
+    ['.offcanvas', /\.offcanvas\b/],
+    ['.largeshow', /\.largeshow\b/],
+  ];
+  for (const [label, pattern] of prunedCatalogSelectors) {
+    assert.doesNotMatch(
+      catalogScss,
+      pattern,
+      `_catalog.scss must not reintroduce pruned selector ${label}`
+    );
+  }
+
   const prunedCustomSelectors: ReadonlyArray<readonly [string, RegExp]> = [
     ['.text-secondary', /\.text-secondary\b/],
     ['.text-warning', /\.text-warning\b/],
@@ -131,6 +149,13 @@ function main() {
     ['.input-group', /\.input-group\b/],
     ['.input-group-text', /\.input-group-text\b/],
     ['.me-1', /\.me-1\b/],
+    ['.col-xl', /\.col-xl\b/],
+    ['.form-group', /\.form-group\b/],
+    ['.form-border', /\.form-border\b/],
+    ['.form-control', /\.form-control\b/],
+    ['.border-start-0', /\.border-start-0\b/],
+    ['.border-end-0', /\.border-end-0\b/],
+    ['.visually-hidden-focusable', /\.visually-hidden-focusable\b/],
   ];
   for (const [label, pattern] of prunedCustomSelectors) {
     assert.doesNotMatch(
@@ -222,10 +247,18 @@ function main() {
     ['.hero-banner rule', /^\.hero-banner\s*\{/m],
     ['.hero-header rule', /^\.hero-header\s*\{/m],
     ['table thead:focus-within', /table\s+thead:focus-within\s*\{/],
+    [
+      'table thead .rate-compare-head-actions',
+      /table\s+thead\s+\.rate-compare-head-actions\s*\{/,
+    ],
     ['.rate-card rule', /^\.rate-card\s*\{/m],
     ['.rate-scoreboard-dark rule', /^\.rate-scoreboard-dark\s*\{/m],
     ['.rate-wordmark rule', /^\.rate-wordmark\s*\{/m],
+    ['.rate-wordmark-ink rule', /^\.rate-wordmark-ink\s*\{/m],
+    ['.rate-wordmark-light rule', /^\.rate-wordmark-light\s*\{/m],
     ['.rc-slider-handle rule', /^\.rc-slider-handle\s*\{/m],
+    ['.rc-slider-track rule', /^\.rc-slider-track,/m],
+    ['.rc-slider-handle-dragging rule', /^\.rc-slider-handle-dragging\s*\{/m],
     [':focus-visible rule', /:focus-visible\s*\{/],
   ];
 
@@ -234,6 +267,19 @@ function main() {
       styleScss,
       pattern,
       `style.scss must preserve active rule ${label}`
+    );
+  }
+
+  for (const [label, pattern] of [
+    ['.rate-results-link', /^\.rate-results-link\s*\{/m],
+    ['.rate-catalog-toolbar', /^\.rate-catalog-toolbar\s*\{/m],
+    ['.rate-export-menu', /^\.rate-export-menu\s*\{/m],
+    ['.rate-catalog-grid', /^\.rate-catalog-grid\s*\{/m],
+  ] as const) {
+    assert.match(
+      catalogScss,
+      pattern,
+      `_catalog.scss must preserve active rule ${label}`
     );
   }
 
@@ -258,7 +304,7 @@ function main() {
 
   // 3. Guard against non-test source files introducing references to pruned-only utility/template tokens.
   const bannedSourceTokens =
-    /\b(?:btn-(?:primary|success|outline-primary|outline-success|danger|outline-danger|warning|outline-info|dark|outline-dark|light|outline-light|outline-secondary|secondary|info|sm)|form-group|form-border|form-check(?:-input|-label)?|form-select|input-group(?:-text)?|mt-n3|start-50|bg-primary|bg-info|bg-(?:primary|danger|success|warning|info|secondary)-subtle|text-(?:dark|body|black|body-secondary|black-50|light|white-50|sm|md|truncate)|link-dark|text-bg-(?:light|warning|info)|border-(?:light|white)|modal-(?:content|lg|xl)|mobSearch|single-border|side-border|style-01|container-(?:sm|md|lg|xl|xxl|fluid)|inline-top-filter-wrap|fs-[12]|ps-5|me-1|table-light|spinner-border|rounded-pill|rate-pdv-variants|rate-report-dialog-close|rate-pdv-score-(?:value|sub))\b/;
+    /\b(?:btn-(?:primary|success|outline-primary|outline-success|danger|outline-danger|warning|outline-info|dark|outline-dark|light|outline-light|outline-secondary|secondary|info|sm)|form-group|form-border|form-check(?:-input|-label)?|form-select|input-group(?:-text)?|mt-n3|start-50|bg-primary|bg-info|bg-(?:primary|danger|success|warning|info|secondary)-subtle|text-(?:dark|body|black|body-secondary|black-50|light|white-50|sm|md|truncate)|link-dark|text-bg-(?:light|warning|info)|border-(?:light|white|start-0|end-0)|modal-(?:content|lg|xl)|mobSearch|single-border|side-border|style-01|container-(?:sm|md|lg|xl|xxl|fluid)|col-xl|inline-top-filter-wrap|fs-[12]|ps-5|me-1|table-light|spinner-border|rounded-pill|visually-hidden-focusable|offcanvas|largeshow|nav-dropdown-left|rate-catalog-toolbar-label|rate-catalog-toolbar-vs|rate-pdv-variants|rate-report-dialog-close|rate-pdv-score-(?:value|sub))\b/;
 
   for (const filePath of collectFiles(webSrcDir, {
     excludeTests: true,
@@ -292,7 +338,7 @@ function main() {
   );
   assert.doesNotMatch(
     compiled.css,
-    /spinner-border|\.heroSearch|\.mobSearch|\.single-border|\.side-border|\.form-group|\.form-check|\.mt-n3|\.start-50|\.card-header|\.card-body|\.text-sm|\.text-md|\.text-muted|\.text-truncate|\.ps-5|\.me-1|\.modal-lg|\.modal-xl|\.modal-content|\.fs-1|\.fs-2|\.inline-top-filter-wrap|\.container-fluid|\.container(?=[{.,:[ >~+])|\.btn(?=[{.,:[ >~+])|\.btn-sm|\.btn-light|\.btn-outline-dark|\.btn-outline-light|\.bg-white(?=[{.,:[ >~+])|\.table(?=[{.,:[ >~+])|\.table-light|\.rate-pdv-variants|\.rate-report-dialog-close|\.rate-pdv-score-value|\.rate-pdv-score-sub/,
+    /spinner-border|\.heroSearch|\.mobSearch|\.single-border|\.side-border|\.form-group|\.form-border|\.form-control|\.form-select|\.form-check|\.mt-n3|\.start-50|\.card-header|\.card-body|\.text-sm|\.text-md|\.text-muted|\.text-truncate|\.ps-5|\.me-1|\.border-start-0|\.border-end-0|\.col-xl|\.modal-lg|\.modal-xl|\.modal-content|\.fs-1|\.fs-2|\.inline-top-filter-wrap|\.container-fluid|\.container(?=[{.,:[ >~+])|\.btn(?=[{.,:[ >~+])|\.btn-sm|\.btn-light|\.btn-outline-dark|\.btn-outline-light|\.bg-white(?=[{.,:[ >~+])|\.table(?=[{.,:[ >~+])|\.table-light|\.visually-hidden-focusable|\.offcanvas|\.largeshow|\.nav-dropdown-left|\.rate-catalog-toolbar-label|\.rate-catalog-toolbar-vs|\.rate-pdv-variants|\.rate-report-dialog-close|\.rate-pdv-score-value|\.rate-pdv-score-sub/,
     'compiled CSS must omit pruned selectors'
   );
 

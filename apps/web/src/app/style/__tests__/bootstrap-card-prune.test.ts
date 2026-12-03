@@ -305,6 +305,12 @@ function main() {
     ['.btn-outline-secondary', /\.btn-outline-secondary\b/],
     ['body .badge', /\bbody\s+\.badge\b/],
     ['.border-end-sm', /\.border-end-sm\b/],
+    [
+      'body .form-control.form-control:not(.border-0)',
+      /body\s+\.form-control\.form-control:not\(\.border-0\)/,
+    ],
+    ['.border-start-0', /\.border-start-0\b/],
+    ['.border-end-0', /\.border-end-0\b/],
   ];
   for (const [label, re] of prunedCustomPatterns) {
     assert.doesNotMatch(
@@ -321,10 +327,6 @@ function main() {
     ['.rate-scoreboard-dark rule', /\.rate-scoreboard-dark\s*\{/],
     ['.rate-product-card rule', /^\.rate-product-card\s*\{/m],
     ['.rate-category-card rule', /^\.rate-category-card\s*\{/m],
-    [
-      '.form-control border rule',
-      /body\s+\.form-control\.form-control:not\(\.border-0\)/,
-    ],
     ['.rate-stars-sm rule', /^\.rate-stars-sm\s*\{/m],
     ['.rate-stars-md rule', /^\.rate-stars-md\s*\{/m],
     ['.rate-stars-lg rule', /^\.rate-stars-lg\s*\{/m],
@@ -347,13 +349,13 @@ function main() {
   const compiledCustom = sass.compile(customScssPath, { style: 'compressed' });
   assert.doesNotMatch(
     compiledCustom.css,
-    /\.btn-dark|\.btn-outline-primary|\.btn-outline-success|\.btn-outline-danger|\.btn-outline-info|\.btn-outline-secondary|\.border-end-sm|\.bg-white\[class\*=bg-opacity-\]|body \.badge/,
+    /\.btn-dark|\.btn-outline-primary|\.btn-outline-success|\.btn-outline-danger|\.btn-outline-info|\.btn-outline-secondary|\.border-end-sm|\.bg-white\[class\*=bg-opacity-\]|body \.badge|\.form-control|\.border-start-0|\.border-end-0/,
     'compiled _custom.scss must omit all pruned _custom.scss selectors'
   );
   const compiledStyle = sass.compile(styleScssPath, { style: 'compressed' });
   assert.doesNotMatch(
     compiledStyle.css,
-    /\.btn-outline-success|\.btn-outline-info|\.border-end-sm|\.bg-white\[class\*=bg-opacity-\]|body \.badge/,
+    /\.btn-outline-success|\.btn-outline-info|\.border-end-sm|\.bg-white\[class\*=bg-opacity-\]|body \.badge|\.form-control|\.border-start-0|\.border-end-0/,
     'compiled style.scss must omit _custom.scss-only pruned selectors'
   );
   assert.match(
