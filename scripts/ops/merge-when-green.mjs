@@ -29,8 +29,17 @@ import {
   sleep,
 } from './lib.mjs';
 
-/** Bot reviews that report late or never finish and gate nothing. */
-export const IGNORED_CHECKS = ['DOS Code Review', 'CodeRabbit'];
+/**
+ * Non-gating bot checks ignored by default:
+ * - 'DOS Code Review', 'CodeRabbit': bot reviews that report late or never finish.
+ * - 'Dependabot': GitHub's scheduled dependabot-updates updater attaches
+ *   background Dependabot check runs to default branch `dev` HEAD commits and
+ *   fails when pinned packages report `update_not_possible`, blocking
+ *   promote.mjs (dev -> main) even though Dependabot is not a PR or ruleset
+ *   check. `ignoredRequired` still fails closed if a repository ever marks
+ *   Dependabot as required in branch rulesets.
+ */
+export const IGNORED_CHECKS = ['DOS Code Review', 'CodeRabbit', 'Dependabot'];
 const PASSING = new Set(['success', 'skipped', 'neutral']);
 const PROTECTED_BRANCHES = new Set(['main', 'dev', 'master']);
 /** Polls a green but `blocked` PR gets before it is reported as blocked. */

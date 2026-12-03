@@ -1,10 +1,11 @@
-import { NextResponse } from 'next/server';
+import { NextResponse, type NextRequest } from 'next/server';
 import { loadItemSizePanel } from '@/server/rate/item-page';
 import {
   PUBLIC_API_CORS_HEADERS,
   jsonApiError,
   withPublicOfferReviewRisk,
 } from '@/server/rate/api-handler';
+import { parseApiDisplayLocale } from '../../display-name';
 
 // Cached via `withRateDataCache` inside `loadItemSizePanel` and edge
 // `Cache-Control` (5 min fresh, 10 min stale-while-revalidate). Dynamic route
@@ -25,8 +26,9 @@ type RouteContext = { params: Promise<{ slug: string }> };
  * many sizes (DOS/Rate#1285): its price strip data, history and offers. Only
  * while `RATE_ITEM_MODEL` is on; 404 otherwise.
  */
-export async function GET(_request: Request, context: RouteContext) {
+export async function GET(request: Request, context: RouteContext) {
   try {
+    const locale = parseApiDisplayLocale(request as NextRequest);
     const { slug } = await context.params;
     const cleanSlug = (slug ?? '').trim();
     if (
@@ -48,11 +50,20 @@ export async function GET(_request: Request, context: RouteContext) {
         { status: 404, headers: PUBLIC_API_CORS_HEADERS }
       );
     }
+    const displayName =
+      data.product.display_names?.[locale] ?? data.product.name;
     return NextResponse.json(
       {
         ok: true,
         // A seller with no analysed review has no review risk (#1376).
-        data: { ...data, offers: data.offers.map(withPublicOfferReviewRisk) },
+        data: {
+          ...data,
+          product: {
+            ...data.product,
+            display_name: displayName,
+          },
+          offers: data.offers.map(withPublicOfferReviewRisk),
+        },
       },
       {
         status: 200,

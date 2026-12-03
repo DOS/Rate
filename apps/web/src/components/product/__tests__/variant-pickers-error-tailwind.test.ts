@@ -209,18 +209,23 @@ async function main() {
     'Running variant pickers, lazy size panel & error boundary Tailwind CSS v4 suite (DOS/Rate#2331)...'
   );
 
-  // 1. Source files are scanned in tailwind.css, free of dashes/hex/legacy Bootstrap.
+  // 1. Source directories are scanned in tailwind.css, free of dashes/hex/legacy Bootstrap.
   const tailwindSrc = readFileSync(
     join(webSrcDir, 'app/style/tailwind.css'),
     'utf8'
   );
-  for (const relPath of TARGET_FILES) {
-    const sourceTag = `@source "../../${relPath}";`;
+  for (const sourceTag of [
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
+  ]) {
     assert.ok(
       tailwindSrc.includes(sourceTag),
       `tailwind.css must include ${sourceTag}`
     );
-
+  }
+  for (const relPath of TARGET_FILES) {
     const src = readFileSync(join(webSrcDir, relPath), 'utf8');
     assert.equal(
       /[\u2013\u2014]|&[mn]dash;/i.test(src),

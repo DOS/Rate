@@ -240,18 +240,10 @@ function main() {
     '--color-ink-success: var(--rate-ink-success)',
     '--color-status-info-bg: var(--rate-status-info-bg)',
     '--color-status-info-fg: var(--rate-status-info-fg)',
-    '@source "../../components/auth/RateAuthPortal.tsx";',
-    '@source "../../components/product/PlaceDetailsSection.tsx";',
-    '@source "../../components/contact/CommunityQuarantineSubmitForm.tsx";',
-    '@source "../../app/not-found.tsx";',
-    '@source "../../app/[locale]/not-found.tsx";',
-    '@source "../../app/[locale]/contact-us/page.tsx";',
-    '@source "../../app/[locale]/components/catalog-sort-dropdown.tsx";',
-    '@source "../../app/[locale]/components/list-sidebar-one.tsx";',
-    '@source "../../app/[locale]/components/range-slider.tsx";',
-    '@source "../../app/[locale]/components/footer/FooterDynamic.tsx";',
-    '@source "../../app/[locale]/components/footer-top.tsx";',
-    '@source "../../app/[locale]/components/back-to-top.tsx";',
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
   ]) {
     assert.ok(tailwindCss.includes(token), `tailwind.css must expose ${token}`);
   }

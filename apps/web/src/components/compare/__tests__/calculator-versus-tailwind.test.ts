@@ -253,10 +253,12 @@ function main() {
   const versusSrc = readFileSync(versusPath, 'utf8');
   const selfSrc = readFileSync(__filename, 'utf8');
 
-  // 1. tailwind.css scans both migrated components.
+  // 1. tailwind.css scans components and app directory globs.
   for (const expectedSource of [
-    '@source "../../components/leaderboard/ProductValueCalculator.tsx";',
-    '@source "../../components/compare/VersusInteractiveScoreboard.tsx";',
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
   ]) {
     assert.ok(
       tailwindSrc.includes(expectedSource),

@@ -200,18 +200,23 @@ async function main() {
     'Running ProductCard, NavbarDarkDynamic & LeaderboardPage Tailwind CSS v4 suite (DOS/Rate#2340)...'
   );
 
-  // 1. Verify @source registrations in tailwind.css, zero dashes, zero legacy Bootstrap in source.
+  // 1. Verify @source directory globs in tailwind.css, zero dashes, zero legacy Bootstrap in source.
   const tailwindSrc = readFileSync(
     join(webSrcDir, 'app/style/tailwind.css'),
     'utf8'
   );
-  for (const relPath of TARGET_FILES) {
-    const sourceTag = `@source "../../${relPath}";`;
+  for (const sourceTag of [
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
+  ]) {
     assert.ok(
       tailwindSrc.includes(sourceTag),
       `tailwind.css must include ${sourceTag}`
     );
-
+  }
+  for (const relPath of TARGET_FILES) {
     const src = readFileSync(join(webSrcDir, relPath), 'utf8');
     assert.equal(
       /[\u2013\u2014]|&[mn]dash;/i.test(src),
