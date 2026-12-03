@@ -213,11 +213,10 @@ async function main() {
     'utf8'
   );
   for (const expectedSource of [
-    '@source "../../app/[locale]/compare/[versus]/page.tsx";',
-    '@source "../../app/[locale]/components/page-shell.tsx";',
-    '@source "../../app/[locale]/components/back-to-top.tsx";',
-    '@source "../../components/compare/CompareTraySkipLink.tsx";',
-    '@source "../../components/elementary/StarRating.tsx";',
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
   ]) {
     assert.ok(
       tailwindCss.includes(expectedSource),
@@ -250,7 +249,7 @@ async function main() {
     }
   }
 
-  // 2. Verify bootstrap.scss omits images and full helpers, keeping only helpers/text-truncation.
+  // 2. Verify bootstrap.scss omits images, full helpers, and helpers/text-truncation.
   const bootstrapScss = readFileSync(
     join(webSrcDir, 'app/style/scss/bootstrap.scss'),
     'utf8'
@@ -265,9 +264,10 @@ async function main() {
     false,
     'bootstrap.scss must omit full bootstrap/scss/helpers bundle'
   );
-  assert.ok(
+  assert.equal(
     bootstrapScss.includes("@import 'bootstrap/scss/helpers/text-truncation';"),
-    'bootstrap.scss must keep bootstrap/scss/helpers/text-truncation for CompareWorkspace'
+    false,
+    'bootstrap.scss must omit bootstrap/scss/helpers/text-truncation'
   );
   for (const unusedHelper of [
     'clearfix',

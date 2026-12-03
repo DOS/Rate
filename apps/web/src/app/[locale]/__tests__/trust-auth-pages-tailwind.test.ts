@@ -165,14 +165,19 @@ async function main() {
     'utf8'
   );
 
-  // 1. All 7 target pages are scanned in tailwind.css, zero em/en dashes, zero legacy classes in source.
-  for (const relPath of TARGET_PAGES) {
-    const sourceTag = `@source "../../${relPath}";`;
+  // 1. All 7 target pages are covered by tailwind.css directory globs, zero em/en dashes, zero legacy classes in source.
+  for (const sourceTag of [
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
+  ]) {
     assert.ok(
       tailwindSrc.includes(sourceTag),
       `tailwind.css must include ${sourceTag}`
     );
-
+  }
+  for (const relPath of TARGET_PAGES) {
     const src = readFileSync(join(webSrcDir, relPath), 'utf8');
     assert.equal(
       /[\u2013\u2014]|&[mn]dash;/i.test(src),

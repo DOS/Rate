@@ -31,10 +31,6 @@
   --bs-link-hover-color-rgb: 216, 48, 48;
   --bs-link-decoration: none;
   --bs-code-color: #4f46e5;
-  // style.scss's .form-control reads this; it was never defined, so input text
-  // inherited the surrounding color (white text in white inputs on dark heroes).
-  // Inputs keep the light body background everywhere, so the ink stays dark.
-  --bs-form-color: #0f172a;
   --bs-highlight-color: #0f172a;
   --bs-highlight-bg: #fef3c7;
   --bs-border-color: #e2e8f0;
@@ -199,24 +195,10 @@
   color: var(--rate-ink-danger) !important;
 }
 
-.text-secondary {
-  color: var(--rate-ink-secondary) !important;
-}
-
-.text-warning {
-  color: var(--rate-ink-warning) !important;
-}
-
-.text-info {
-  color: var(--rate-ink-info) !important;
-}
-
 // Dark surfaces outside an obsidian container and heroes painted with an
 // inline dark gradient (.rate-ink-on-dark) take the light inks. axe cannot
 // measure text on a gradient (it reports "incomplete", which the E2E gate does
 // not fail on), so these sections have to opt in explicitly.
-.bg-dark,
-.text-bg-dark,
 .rate-ink-on-dark {
   --rate-ink-primary: #ff6b6b;
   --rate-ink-success: #34d399;
@@ -229,11 +211,8 @@
 
 // A solid white or light island inside a dark ground (an input group on the
 // inspect scoreboard, the hero search box, its result and suggestion cards)
-// goes back to the dark inks. Translucent bg-white bg-opacity-* panels stay
-// dark, so they keep the light inks.
-:is(.rate-surface-dark, .rate-scoreboard-dark, .rate-ink-on-dark, .bg-dark)
-  :is(.bg-white, .bg-light):not([class*='bg-opacity']),
-.rate-ink-on-dark :is(.card, [data-slot='card']):not(.bg-dark, .text-bg-dark) {
+// goes back to the dark inks.
+.rate-ink-on-dark [data-slot='card'] {
   --rate-ink-primary: #b42828;
   --rate-ink-success: #146c43;
   --rate-ink-danger: #b02a37;
@@ -502,8 +481,8 @@
   }
 }
 
-// Home category directory grid: explicit 1/2/3/4 columns (never Bootstrap's
-// equal-width `.col-xl`, which collapsed 27+ items into 9 narrow columns).
+// Home category directory grid: explicit 1/2/3/4 columns (never equal-width
+// auto-columns, which collapsed 27+ items into 9 narrow columns).
 .rate-category-grid {
   display: grid;
   grid-template-columns: repeat(1, minmax(0, 1fr));
@@ -1177,41 +1156,6 @@
   }
 }
 
-// style.scss ends with a template leftover, `.form-control { border: none
-// !important }`, that erased every text field's outline; on light cards the
-// field then matched the card and could not be seen (login, contact, deals
-// search, review form, input-group searches). Only `border-0` fields (pill
-// searches) stay borderless; input-group halves keep three sides and drop the
-// shared seam. Doubled class: outranks the template's .form-group.form-border.
-body .form-control.form-control:not(.border-0) {
-  border: 1px solid var(--rate-input-border) !important;
-  // Obsidian on the dark theme (_theme.scss), white everywhere else.
-  background-color: var(--rate-input-bg, #fff);
-
-  &.border-start-0 {
-    border-left-width: 0 !important;
-  }
-
-  &.border-end-0 {
-    border-right-width: 0 !important;
-  }
-
-  &:focus {
-    border-color: var(--rate-brand) !important;
-    box-shadow: 0 0 0 3px rgba(216, 48, 48, 0.18);
-  }
-
-  &:disabled,
-  &[readonly] {
-    background-color: #f1f5f9;
-  }
-}
-
-// The icon half of an input group matches the field's outline.
-body .input-group > .input-group-text {
-  border-color: var(--rate-input-border);
-}
-
 // Desktop navbar categories dropdown (DOS/Rate#611). The toggle matches the
 // template's nav links; below lg the toggle hides and the catalogue links
 // list inline in the phone menu like any other link.
@@ -1363,8 +1307,8 @@ body .input-group > .input-group-text {
   min-height: 100vh;
 }
 
-// Skip link (DOS/Rate#764): .visually-hidden-focusable hides it until it has
-// focus; then it shows above the sticky navbar instead of pushing it down.
+// Skip link (DOS/Rate#764): hidden until it has focus, then shows above the
+// sticky navbar instead of pushing it down.
 .rate-skip-link:focus {
   position: fixed !important;
   top: 0.75rem;
@@ -1411,10 +1355,6 @@ body .input-group > .input-group-text {
 
   .navigation .mobile_nav ul {
     gap: 0.25rem !important;
-  }
-
-  .navigation .mobile_nav ul > li.me-1 {
-    margin-right: 0 !important;
   }
 }
 

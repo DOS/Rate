@@ -139,34 +139,29 @@ function main() {
     join(webSrcDir, 'app/style/tailwind.css'),
     'utf8'
   );
+  for (const sourceDirective of [
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
+  ]) {
+    assert.ok(
+      tailwindCss.includes(sourceDirective),
+      `tailwind.css must include ${sourceDirective}`
+    );
+  }
+
   const targets = [
-    [
-      'ThumbImage.tsx',
-      'components/elementary/ThumbImage.tsx',
-      '@source "../../components/elementary/ThumbImage.tsx";',
-    ],
-    [
-      'AnalyzerText.tsx',
-      'components/reviews/AnalyzerText.tsx',
-      '@source "../../components/reviews/AnalyzerText.tsx";',
-    ],
-    [
-      'CompareQuickToggle.tsx',
-      'components/compare/CompareQuickToggle.tsx',
-      '@source "../../components/compare/CompareQuickToggle.tsx";',
-    ],
+    ['ThumbImage.tsx', 'components/elementary/ThumbImage.tsx'],
+    ['AnalyzerText.tsx', 'components/reviews/AnalyzerText.tsx'],
+    ['CompareQuickToggle.tsx', 'components/compare/CompareQuickToggle.tsx'],
     [
       'MerchantDirectoryExplorer.tsx',
       'components/merchants/MerchantDirectoryExplorer.tsx',
-      '@source "../../components/merchants/MerchantDirectoryExplorer.tsx";',
     ],
   ] as const;
 
-  for (const [label, relPath, sourceDirective] of targets) {
-    assert.ok(
-      tailwindCss.includes(sourceDirective),
-      `tailwind.css must scan ${label} via ${sourceDirective}`
-    );
+  for (const [label, relPath] of targets) {
     const src = readFileSync(join(webSrcDir, relPath), 'utf8');
     assert.equal(
       /[\u2013\u2014]/.test(src),

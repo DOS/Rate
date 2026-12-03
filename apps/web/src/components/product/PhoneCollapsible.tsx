@@ -72,7 +72,7 @@ export default function PhoneCollapsible({
         type="button"
         variant="outline"
         size="default"
-        className="d-md-none d-print-none mt-3 w-100"
+        className="mt-4 w-full md:hidden print:hidden"
         aria-expanded={open}
         aria-controls={id}
         onClick={toggle}

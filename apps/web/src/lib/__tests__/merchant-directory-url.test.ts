@@ -233,14 +233,17 @@ function main() {
 
   assert.ok(pageSrc.includes('export const revalidate = 300;'));
   assert.ok(pageSrc.includes('withPublicReviewRisk'));
-  assert.ok(
-    tailwindSrc.includes(
-      '@source "../../components/merchants/MerchantDirectoryExplorer.tsx";'
-    )
-  );
-  assert.ok(
-    tailwindSrc.includes('@source "../../app/[locale]/merchants/page.tsx";')
-  );
+  for (const expectedSource of [
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
+  ]) {
+    assert.ok(
+      tailwindSrc.includes(expectedSource),
+      `tailwind.css must include ${expectedSource}`
+    );
+  }
 
   for (const token of [
     'parseMerchantDirectoryUrlState',

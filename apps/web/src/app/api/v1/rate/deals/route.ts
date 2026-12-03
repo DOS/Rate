@@ -1,10 +1,11 @@
-import { NextResponse } from 'next/server';
+import { NextResponse, type NextRequest } from 'next/server';
 import { getCrossPlatformDealRadar } from '../../../../../server/rate/deals';
 import type { CanonicalCategorySlug } from '../../../../../lib/rate-api';
 import {
   isOrganizationCategorySlug,
   isPlaceCategorySlug,
 } from '../../../../../lib/rate-domain-core';
+import { localizedDealProductName } from '@/lib/product-display-title';
 import {
   PUBLIC_API_CORS_HEADERS,
   SUPPORTED_PLATFORM_SLUGS,
@@ -12,6 +13,7 @@ import {
   parseBoundedIntParam,
   parseBoundedStringParam,
 } from '@/server/rate/api-handler';
+import { parseApiDisplayLocale } from '../display-name';
 
 const VALID_CATEGORIES = new Set<CanonicalCategorySlug>([
   'smartphones',
@@ -47,6 +49,7 @@ export async function OPTIONS() {
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
+    const locale = parseApiDisplayLocale(request as NextRequest);
     const rawCat = (
       parseBoundedStringParam(
         searchParams.get('category') || searchParams.get('cat'),
@@ -76,11 +79,27 @@ export async function GET(request: Request) {
       platform,
       limit,
     });
+    const attachDisplayName = <
+      T extends {
+        readonly productName: string;
+        readonly displayNames?: Partial<Record<'vi' | 'en' | 'cs', string>>;
+      },
+    >(
+      item: T
+    ): T & { display_name: string } => ({
+      ...item,
+      display_name: localizedDealProductName(item, locale),
+    });
 
     return NextResponse.json(
       {
         ok: true,
-        data: radar,
+        data: {
+          ...radar,
+          genuineDeals: radar.genuineDeals.map(attachDisplayName),
+          fakeSaleTraps: radar.fakeSaleTraps.map(attachDisplayName),
+          priceSpreadLeaders: radar.priceSpreadLeaders.map(attachDisplayName),
+        },
       },
       {
         status: 200,

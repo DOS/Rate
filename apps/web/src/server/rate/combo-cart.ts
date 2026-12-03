@@ -22,7 +22,11 @@ import {
   type CanonicalCategorySlug,
 } from '@/lib/rate-domain-core';
 import { radarExportFields } from '@/lib/deal-radar';
-import { buildLocalizedDisplayNames } from '@/lib/product-display-title';
+import {
+  buildLocalizedDisplayNames,
+  formatProductDisplayTitle,
+} from '@/lib/product-display-title';
+import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
 import {
   COMBO_CART_DEFAULT_MAX_STORES,
   COMBO_CART_DEFAULT_MIN_TRUST,
@@ -37,6 +41,7 @@ import {
   type ComboCartDiagnostics,
   type ComboCartItemInput,
   type ComboCartPlan,
+  type ComboCartSelectedAllocation,
   type ComboCartStoreGroup,
 } from '@/lib/combo-cart-optimizer';
 import {
@@ -118,6 +123,7 @@ export interface ParsedComboCartQuery {
   minTrust: number;
   maxStores: number;
   shippingVnd: number;
+  locale: SupportedRateLocale;
 }
 
 export function parseComboCartQuery(
@@ -246,6 +252,8 @@ export function parseComboCartQuery(
     }
   }
 
+  const locale = normalizeRateLocale(searchParams.get('locale'));
+
   return {
     ok: true,
     value: {
@@ -254,6 +262,7 @@ export function parseComboCartQuery(
       minTrust,
       maxStores,
       shippingVnd,
+      locale,
     },
   };
 }
@@ -566,11 +575,23 @@ export interface ComboCartApiMerchantBadge extends MerchantTrustBadgeResult {
   cartFakeDiscountCount: number;
 }
 
-export interface ComboCartApiStoreGroup extends ComboCartStoreGroup {
+export interface ComboCartApiSelectedAllocation extends ComboCartSelectedAllocation {
+  display_name: string;
+}
+
+export interface ComboCartApiStoreGroup extends Omit<
+  ComboCartStoreGroup,
+  'items'
+> {
+  items: ComboCartApiSelectedAllocation[];
   trustBadge: ComboCartApiMerchantBadge;
 }
 
-export interface ComboCartApiPlan extends Omit<ComboCartPlan, 'storeGroups'> {
+export interface ComboCartApiPlan extends Omit<
+  ComboCartPlan,
+  'allocations' | 'storeGroups'
+> {
+  allocations: ComboCartApiSelectedAllocation[];
   storeGroups: ComboCartApiStoreGroup[];
 }
 
@@ -580,6 +601,7 @@ export interface ComboCartItemSummary {
   itemSlug: string | null;
   masterProductId: string | null;
   name: string;
+  display_name: string;
   brand: string | null;
   categorySlug: CanonicalCategorySlug | null;
   productHref: string | null;
@@ -622,17 +644,35 @@ function groupLookupKey(
   return group.merchantId ? `id:${group.merchantId}` : group.storeKey;
 }
 
+function enrichComboAllocation(
+  alloc: ComboCartSelectedAllocation,
+  displayNameByRequestedSlug: ReadonlyMap<string, string>
+): ComboCartApiSelectedAllocation {
+  return {
+    ...alloc,
+    display_name:
+      displayNameByRequestedSlug.get(alloc.itemSlug) ?? alloc.itemName,
+  };
+}
+
 function attachTrustBadgesToPlan(
   plan: ComboCartPlan | null,
-  badgesByInternalKey: ReadonlyMap<string, ComboCartApiMerchantBadge>
+  badgesByInternalKey: ReadonlyMap<string, ComboCartApiMerchantBadge>,
+  displayNameByRequestedSlug: ReadonlyMap<string, string>
 ): ComboCartApiPlan | null {
   if (!plan) return null;
   return {
     ...plan,
+    allocations: plan.allocations.map((alloc) =>
+      enrichComboAllocation(alloc, displayNameByRequestedSlug)
+    ),
     storeGroups: plan.storeGroups.map((group) => {
+      const items = group.items.map((alloc) =>
+        enrichComboAllocation(alloc, displayNameByRequestedSlug)
+      );
       const found = badgesByInternalKey.get(groupLookupKey(group));
       if (found) {
-        return { ...group, trustBadge: found };
+        return { ...group, items, trustBadge: found };
       }
       const fallbackBadge = evaluateMerchantTrustBadge({
         risk_score: group.riskScore,
@@ -642,6 +682,7 @@ function attachTrustBadgesToPlan(
       });
       return {
         ...group,
+        items,
         trustBadge: {
           ...fallbackBadge,
           storeKey: group.storeKey,
@@ -658,7 +699,7 @@ function attachTrustBadgesToPlan(
 }
 
 function normalizeQueryOptions(
-  input: ParsedComboCartQuery
+  input: Omit<ParsedComboCartQuery, 'locale'> & { locale?: string | null }
 ): { ok: true; value: ParsedComboCartQuery } | { ok: false; error: string } {
   if (!Array.isArray(input.items)) {
     return {
@@ -713,6 +754,7 @@ function normalizeQueryOptions(
       minTrust: minTrust === 0 ? 0 : minTrust,
       maxStores,
       shippingVnd: shippingVnd === 0 ? 0 : shippingVnd,
+      locale: normalizeRateLocale(input.locale),
     },
   };
 }
@@ -729,6 +771,7 @@ export async function executeComboCartOptimization(
     minTrust?: number;
     maxStores?: number;
     shippingVnd?: number;
+    locale?: string | null;
   },
   readers?: ComboCartDataReaders
 ): Promise<ComboCartOrchestrationResult> {
@@ -738,6 +781,7 @@ export async function executeComboCartOptimization(
     minTrust: input.minTrust ?? COMBO_CART_DEFAULT_MIN_TRUST,
     maxStores: input.maxStores ?? COMBO_CART_DEFAULT_MAX_STORES,
     shippingVnd: input.shippingVnd ?? COMBO_CART_DEFAULT_SHIPPING_VND,
+    locale: input.locale,
   });
   if (!normalized.ok) {
     return {
@@ -753,6 +797,7 @@ export async function executeComboCartOptimization(
     minTrust,
     maxStores,
     shippingVnd,
+    locale,
   } = normalized.value;
 
   const resolveWatchlistSlugFn =
@@ -839,10 +884,12 @@ export async function executeComboCartOptimization(
   const merchantAuditByInternalKey = new Map<string, AggregatedMerchantAudit>();
   const optimizerItems: ComboCartItemInput[] = [];
   const itemSummaries: ComboCartItemSummary[] = [];
+  const displayNameByRequestedSlug = new Map<string, string>();
 
   for (const entry of resolvedTargets) {
     if (!entry.master) {
       missingSlugs.push(entry.requestedSlug);
+      displayNameByRequestedSlug.set(entry.requestedSlug, entry.requestedSlug);
       optimizerItems.push({
         slug: entry.requestedSlug,
         name: entry.requestedSlug,
@@ -854,6 +901,7 @@ export async function executeComboCartOptimization(
         itemSlug: entry.target?.itemSlug ?? null,
         masterProductId: null,
         name: entry.requestedSlug,
+        display_name: entry.requestedSlug,
         brand: null,
         categorySlug: null,
         productHref:
@@ -876,6 +924,10 @@ export async function executeComboCartOptimization(
       resolvedCategorySlugById
     );
     const displayNames = buildLocalizedDisplayNames(master, { categorySlug });
+    const displayName = formatProductDisplayTitle(master, locale, {
+      categorySlug,
+    });
+    displayNameByRequestedSlug.set(entry.requestedSlug, displayName);
     const targetCategorySlug = entry.target?.itemCategoryId
       ? itemCategorySlugs.get(entry.target.itemCategoryId)
       : undefined;
@@ -913,6 +965,7 @@ export async function executeComboCartOptimization(
         itemSlug: entry.target?.itemSlug ?? null,
         masterProductId: master.id,
         name: master.name,
+        display_name: displayName,
         ...(displayNames ? { displayNames } : {}),
         brand: master.brand ?? null,
         categorySlug,
@@ -969,6 +1022,7 @@ export async function executeComboCartOptimization(
       itemSlug: entry.target?.itemSlug ?? null,
       masterProductId: master.id,
       name: master.name,
+      display_name: displayName,
       ...(displayNames ? { displayNames } : {}),
       brand: master.brand ?? null,
       categorySlug,
@@ -1100,11 +1154,13 @@ export async function executeComboCartOptimization(
 
   const singleStoreBest = attachTrustBadgesToPlan(
     optimization.singleStoreBest,
-    badgesByInternalKey
+    badgesByInternalKey,
+    displayNameByRequestedSlug
   );
   const multiStoreOptimal = attachTrustBadgesToPlan(
     optimization.multiStoreOptimal,
-    badgesByInternalKey
+    badgesByInternalKey,
+    displayNameByRequestedSlug
   );
 
   return {

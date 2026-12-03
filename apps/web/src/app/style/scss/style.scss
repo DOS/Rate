@@ -75,142 +75,13 @@ section {
   padding: 80px 0 80px;
 }
 
-.text-muted {
-  color: color-mix(in srgb, var(--bs-dark), transparent 30%) !important;
-}
-
-/* ----------------- Default Style: Opacity ----------------------- */
-
-/* ----------------- Default Style: Animation ----------------------- */
-@keyframes spinner-border {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-/* ----------------- Default Style: Buttons Styles ----------------------- */
-.btn {
-  padding: 10px 20px;
-  height: 56px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  -webkit-transition: all ease 0.4s;
-  -o-transition: all ease 0.4s;
-  transition: all ease 0.4s;
-  border-radius: var(--rate-radius-btn);
-  overflow: hidden;
-  animation-delay: 0.7s;
-  animation-duration: 0.5s;
-  position: relative;
-
-  &::after {
-    background-color: rgba(255, 255, 255, 0.76);
-    content: '';
-    height: 150px;
-    left: -75px;
-    position: absolute;
-    top: -35px;
-    transform: rotate(35deg);
-    transition: all 1600ms cubic-bezier(0.19, 1, 0.22, 1);
-    width: 40px;
-    opacity: 0;
-  }
-
-  &:hover:after {
-    left: 120%;
-    transition: all 1300ms cubic-bezier(0.19, 1, 0.22, 1);
-    opacity: 0.25;
-  }
-}
-
-.btn:focus,
-.btn:hover {
-  -webkit-box-shadow: none;
-  box-shadow: none;
-}
-
-.btn-sm {
-  padding: 0.25rem 1rem;
-  height: 40px;
-  font-size: 14px;
-}
-
 /* ----------------- Default Style: Custom Forms Styles ----------------------- */
-.form-control {
-  height: 56px;
-  font-size: 14px;
-  color: var(--bs-form-color);
-  box-shadow: none;
-  border: 1px solid #dadfe6 !important;
-  background-clip: initial;
-}
-.form-control.border-0 {
-  border: none !important;
-}
-
-.form-control:focus {
-  color: var(--bs-form-color) !important;
-  background-color: var(--bs-body-bg) !important;
-  border-color: var(--bs-primary-border-subtle) !important;
-  outline: 0;
-  box-shadow: 0 0 0 0.25rem rgba(13, 110, 253, 0.25);
-}
-
-textarea.form-control {
-  height: 150px !important;
-}
-
 .search-wrap {
   border-radius: 12px;
 }
 
-.form-control:focus {
-  box-shadow: none;
-}
-
-.form-control::placeholder {
-  color: color-mix(in srgb, var(--bs-dark), transparent 30%);
-  opacity: 1;
-  /* Firefox */
-}
-
-.form-control::placeholder,
-.form-control::-ms-input-placeholder {
-  color: color-mix(in srgb, var(--bs-dark), transparent 30%);
-}
-
-.fw-bold ::placeholder,
-.fw-bold::placeholder {
-  font-weight: 600;
-}
-
 ::placeholder {
   color: color-mix(in srgb, var(--bs-dark), transparent 30%);
-}
-
-.form-check {
-  min-height: 0.8rem;
-  padding-left: 1.7rem;
-}
-
-.form-check-input {
-  width: 1.1rem;
-  height: 1.1rem;
-  margin-top: 0.19em;
-  margin-left: -1.7rem !important;
-}
-
-.form-check-input:checked {
-  background-color: var(--bs-primary);
-  border-color: var(--bs-primary);
-}
-
-.form-check-input:focus {
-  border-color: var(--bs-primary-bg-subtle);
-  outline: 0;
-  box-shadow: 0 0 0 0.25rem var(--bs-primary-bg-subtle);
 }
 
 /*--------------------------------------------------
@@ -224,31 +95,6 @@ dt,
 dd,
 address {
   margin: 0 0 10px;
-}
-
-/*---------- Common Elentns: Custom Background Colors ------------*/
-// Keeps Bootstrap's bg-opacity-* working: a solid var(--bs-body-bg) here made
-// every bg-white bg-opacity-10 panel on a dark card an opaque light block.
-.bg-white {
-  background-color: rgba(
-    var(--bs-body-bg-rgb),
-    var(--bs-bg-opacity, 1)
-  ) !important;
-}
-
-/*--------- Common Elentns: Table Custom Settings -----------*/
-.table tr th,
-.table tr td {
-  padding: 14px 15px;
-  vertical-align: middle;
-}
-
-table.table tr th {
-  font-weight: 600;
-}
-
-.table > :not(caption) > * > * {
-  border-bottom-width: inherit;
 }
 
 /*--------------------------------------------------
@@ -288,8 +134,7 @@ ul {
   font-family: inherit;
 }
 
-.nav-toggle,
-.navigation-hidden .nav-header {
+.nav-toggle {
   display: none;
 }
 
@@ -627,8 +472,7 @@ nav a:hover {
   padding-left: 20px;
 }
 
-.nav-dropdown > .focus > a,
-.nav-dropdown.nav-dropdown-left {
+.nav-dropdown > .focus > a {
   right: 0;
 }
 
@@ -675,12 +519,6 @@ nav a {
 @media (max-width: 991.98px) {
   .navigation .mobile_nav ul li a {
     padding: 0.6rem 0.8rem;
-  }
-}
-
-@media (max-width: 991.98px) {
-  .navigation .col {
-    flex: 1 0 100%;
   }
 }
 
@@ -797,18 +635,6 @@ Intro Banner & Hero Header
 Responsiveness Start
 ---------------------------------------------------*/
 
-@media (min-width: 768px) {
-  .container {
-    max-width: 750px;
-  }
-}
-
-@media (min-width: 992px) {
-  .container {
-    max-width: 960px;
-  }
-}
-
 @media (min-width: 992px) {
   .hero-header {
     min-height: 650px;
@@ -877,16 +703,10 @@ Responsiveness Start
 }
 
 @media (min-width: 1200px) {
-  .container {
-    max-width: 1170px;
-  }
-
-  .h1,
   h1 {
     font-size: 3rem;
   }
 
-  .h2,
   h2 {
     font-size: 2.5rem;
   }
@@ -906,19 +726,11 @@ Responsiveness Start
   }
 }
 
-@media (min-width: 1400px) {
-  .container {
-    max-width: 1320px;
-  }
-}
-
 @media (min-width: 1500px) {
-  .h1,
   h1 {
     font-size: 3.4rem;
   }
 
-  .h2,
   h2 {
     font-size: 2.8rem;
   }
@@ -987,12 +799,6 @@ Responsiveness Start
 
   table {
     border: 0;
-  }
-
-  .table tr th,
-  .table tr td {
-    padding: 12px 10px;
-    vertical-align: middle;
   }
 
   table caption {
@@ -1103,10 +909,6 @@ Responsiveness Start
 
 .header.header-light .nav-menu li:hover > ul {
   display: block !important;
-}
-
-.form-control {
-  border: none !important;
 }
 
 .rc-slider-handle {
@@ -1244,12 +1046,11 @@ h6 {
 }
 
 /* Visible keyboard focus (WCAG 2.4.7). The template strips outlines and box-shadows
-   from .btn and .form-control on :focus; :focus-visible restores a solid ring for
+   from links and buttons on :focus; :focus-visible restores a solid ring for
    keyboard users only, so mouse clicks on buttons and links stay unchanged.
    !important beats the template's nested `outline: 0` rules. */
 a:focus-visible,
 button:focus-visible,
-.btn:focus-visible,
 summary:focus-visible,
 [role='button']:focus-visible,
 [tabindex]:focus-visible {
@@ -1257,9 +1058,6 @@ summary:focus-visible,
   outline-offset: 2px;
 }
 
-.form-control:focus-visible,
-.form-select:focus-visible,
-.form-check-input:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
@@ -1267,11 +1065,8 @@ textarea:focus-visible {
   outline-offset: 1px;
 }
 
-/* Links that fill a clipping box (text-truncate rows, the 320px mobile drawer)
+/* Links that fill a clipping box (the 320px mobile drawer)
    would lose the outer ring; draw it inside instead. */
-.text-truncate:focus-visible {
-  outline-offset: -2px;
-}
 @media (max-width: 991.98px) {
   .navigation .nav-menu > li > a:focus-visible {
     outline-offset: -2px;
@@ -1283,15 +1078,8 @@ textarea:focus-visible {
   box-shadow: none !important;
 }
 
-/* Buttons use a small corner radius, never a pill (JOY, 2026-10-18).
-   Bootstrap's .rounded-pill is !important, so match it on .btn. */
-.btn.rounded-pill {
-  border-radius: var(--rate-radius-btn) !important;
-}
-
-/* Nested small text (code or small inside .small) never drops below the 13px floor. */
+/* Nested small text (code or small inside small) never drops below the 13px floor. */
 small,
-.small,
 code,
 kbd {
   font-size: max(0.875em, var(--rate-text-min));

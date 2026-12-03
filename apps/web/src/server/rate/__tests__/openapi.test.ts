@@ -15,7 +15,10 @@ interface OpenApiPropertyDoc {
   enum?: unknown;
   description?: unknown;
   $ref?: unknown;
-  items?: { $ref?: unknown };
+  items?: {
+    $ref?: unknown;
+    properties?: Record<string, OpenApiPropertyDoc>;
+  };
   properties?: Record<string, OpenApiPropertyDoc>;
 }
 
@@ -835,8 +838,281 @@ async function main() {
   )?.properties;
   assert.deepEqual(merchantOfferProps?.currency?.enum, ['VND', 'PCT']);
 
+  // 8. DOS/Rate#2444 & #2456: Optional locale query param & additive display_name schema fields across v1 endpoints
+  for (const apiPath of [
+    '/api/v1/rate/products',
+    '/api/v1/rate/products/{slug}',
+    '/api/v1/rate/item-size/{slug}',
+    '/api/v1/rate/compare',
+    '/api/v1/rate/deals',
+    '/api/v1/rate/leaderboard',
+    '/api/v1/rate/versus',
+    '/api/v1/rate/watchlist',
+    '/api/v1/rate/combo-cart',
+    '/api/v1/rate/lookup',
+    '/api/v1/rate/inspect',
+    '/api/v1/rate/extension/lookup',
+  ] as const) {
+    const op = spec.paths[apiPath]?.get;
+    assert.ok(op, `GET ${apiPath} must exist`);
+    const localeParam = op.parameters?.find((p) => p.name === 'locale');
+    assert.ok(localeParam, `${apiPath} must declare optional locale parameter`);
+    assert.equal(localeParam.in, 'query');
+    assert.notEqual(localeParam.required, true);
+    assert.deepEqual(localeParam.schema.enum, ['vi', 'en', 'cs']);
+    assert.equal(localeParam.schema.default, 'vi');
+  }
+
+  assert.equal(productsItemProps?.display_name?.type, 'string');
+  assert.equal(
+    productDetailProps?.product?.properties?.display_name?.type,
+    'string'
+  );
+  assert.equal(
+    itemSizePanelSchema.properties?.product?.properties?.display_name?.type,
+    'string'
+  );
+  assert.equal(compareItemProps?.display_name?.type, 'string');
+  assert.equal(leaderboardItemProps?.display_name?.type, 'string');
+  assert.equal(
+    versus200Props.overall_winner?.properties?.display_name?.type,
+    'string'
+  );
+  assert.equal(
+    versus200Props.product_a?.properties?.display_name?.type,
+    'string'
+  );
+  assert.equal(
+    versus200Props.product_b?.properties?.display_name?.type,
+    'string'
+  );
+  assert.equal(
+    extLookupDataProps?.masterProduct?.properties?.display_name?.type,
+    'string'
+  );
+  assert.equal(
+    deals200DataProps.genuineDeals?.items?.properties?.display_name?.type,
+    'string'
+  );
+  assert.equal(
+    deals200DataProps.fakeSaleTraps?.items?.properties?.display_name?.type,
+    'string'
+  );
+  assert.equal(
+    deals200DataProps.priceSpreadLeaders?.items?.properties?.display_name?.type,
+    'string'
+  );
+  const watchlistItemProps = (
+    spec.components.schemas.WatchlistItem as {
+      properties?: Record<string, OpenApiPropertyDoc>;
+    }
+  )?.properties;
+  assert.equal(watchlistItemProps?.display_name?.type, 'string');
+  const inspectionResultProps = (
+    spec.components.schemas.InspectionResult as {
+      properties?: Record<string, OpenApiPropertyDoc>;
+    }
+  )?.properties;
+  assert.equal(
+    inspectionResultProps?.masterProduct?.properties?.display_name?.type,
+    'string'
+  );
+  assert.equal(
+    inspectionResultProps?.suggestions?.items?.properties?.display_name?.type,
+    'string'
+  );
+
+  // 9. DOS/Rate#2456: /api/v1/rate/combo-cart OpenAPI schema and runtime #2451 parity
+  const comboCartGet = spec.paths['/api/v1/rate/combo-cart']?.get;
+  assert.ok(comboCartGet, 'GET /api/v1/rate/combo-cart must exist');
+  const comboCart200DataProps = (
+    comboCartGet.responses['200']?.content?.['application/json']?.schema as {
+      properties?: { data?: OpenApiPropertyDoc };
+    }
+  )?.properties?.data?.properties;
+  assert.ok(
+    comboCart200DataProps,
+    '/combo-cart 200 data properties must exist'
+  );
+  assert.equal(comboCart200DataProps.query?.properties?.locale?.type, 'string');
+  assert.deepEqual(comboCart200DataProps.query?.properties?.locale?.enum, [
+    'vi',
+    'en',
+    'cs',
+  ]);
+  assert.equal(
+    comboCart200DataProps.items?.items?.properties?.display_name?.type,
+    'string'
+  );
+  const comboAllocProps = (
+    spec.components.schemas.ComboCartSelectedAllocation as {
+      properties?: Record<string, OpenApiPropertyDoc>;
+    }
+  )?.properties;
+  assert.equal(comboAllocProps?.display_name?.type, 'string');
+  const comboPlanProps = (
+    spec.components.schemas.ComboCartPlan as {
+      properties?: Record<string, OpenApiPropertyDoc>;
+    }
+  )?.properties;
+  assert.equal(
+    comboPlanProps?.allocations?.items?.$ref,
+    '#/components/schemas/ComboCartSelectedAllocation'
+  );
+  assert.equal(
+    comboPlanProps?.storeGroups?.items?.$ref,
+    '#/components/schemas/ComboCartStoreGroup'
+  );
+  const comboStoreGroupProps = (
+    spec.components.schemas.ComboCartStoreGroup as {
+      properties?: Record<string, OpenApiPropertyDoc>;
+    }
+  )?.properties;
+  assert.equal(
+    comboStoreGroupProps?.items?.items?.$ref,
+    '#/components/schemas/ComboCartSelectedAllocation'
+  );
+
+  const { executeComboCartOptimization } =
+    await import('@/server/rate/combo-cart');
+  const { formatProductDisplayTitle } =
+    await import('@/lib/product-display-title');
+  const comboTvA = {
+    id: '11111111-1111-4111-8111-111111112456',
+    slug: 'samsung-qa65qn70h',
+    name: 'Samsung QA65QN70H',
+    brand: 'Samsung',
+    model: 'QA65QN70H',
+    status: 'published',
+    min_price: 25_000_000,
+    max_price: 26_000_000,
+    merchant_count: 1,
+    screen_size_inch: 65,
+    specifications: {
+      category_slug: 'tvs',
+      custom_fields: {
+        panel_tech: 'Neo QLED',
+        resolution: '4K',
+        screen_size_inch: 65,
+      },
+    },
+    key_specs: {},
+  };
+  const comboTvB = {
+    id: '22222222-2222-4222-8222-222222222456',
+    slug: 'lg-oled55c4psa',
+    name: 'LG OLED55C4PSA',
+    brand: 'LG',
+    model: 'OLED55C4PSA',
+    status: 'published',
+    min_price: 29_000_000,
+    max_price: 30_000_000,
+    merchant_count: 1,
+    screen_size_inch: 55,
+    specifications: {
+      category_slug: 'tvs',
+      custom_fields: {
+        panel_tech: 'OLED',
+        resolution: '4K',
+        screen_size_inch: 55,
+      },
+    },
+    key_specs: {},
+  };
+  const comboResult = await executeComboCartOptimization(
+    {
+      items: [comboTvA.slug, comboTvB.slug],
+      locale: 'en',
+    },
+    {
+      resolveWatchlistSlug: async () => null,
+      getCachedMasterProductBySlug: async (slug) =>
+        slug === comboTvA.slug
+          ? (comboTvA as never)
+          : slug === comboTvB.slug
+            ? (comboTvB as never)
+            : null,
+      getMasterProductOffersBatch: async () =>
+        new Map([
+          [
+            comboTvA.id,
+            [
+              {
+                id: 'offer-2456-a',
+                platform: 'dienmayxanh',
+                title: comboTvA.name,
+                price_current: 25_000_000,
+                price_original: null,
+                url: 'https://www.dienmayxanh.com/tivi/a',
+                availability: 'in_stock',
+                merchant: {
+                  id: 'm-2456',
+                  name: 'Dien May Xanh',
+                  platform: 'dienmayxanh',
+                  is_official: true,
+                  risk_score: 5,
+                  dosafe_risk_score: 5,
+                  review_risk_score: 5,
+                  review_risk_breakdown: { total_reviews: 20 },
+                },
+              } as never,
+            ],
+          ],
+          [
+            comboTvB.id,
+            [
+              {
+                id: 'offer-2456-b',
+                platform: 'dienmayxanh',
+                title: comboTvB.name,
+                price_current: 29_000_000,
+                price_original: null,
+                url: 'https://www.dienmayxanh.com/tivi/b',
+                availability: 'in_stock',
+                merchant: {
+                  id: 'm-2456',
+                  name: 'Dien May Xanh',
+                  platform: 'dienmayxanh',
+                  is_official: true,
+                  risk_score: 5,
+                  dosafe_risk_score: 5,
+                  review_risk_score: 5,
+                  review_risk_breakdown: { total_reviews: 20 },
+                },
+              } as never,
+            ],
+          ],
+        ]),
+      getCachedMerchantProfileById: async () => ({ listings: [] }),
+      getCachedCategorySlugById: async () => new Map(),
+    }
+  );
+  assert.equal(comboResult.ok, true);
+  if (comboResult.ok) {
+    assert.equal(comboResult.data.query.locale, 'en');
+    const expectedA = formatProductDisplayTitle(comboTvA, 'en');
+    const expectedB = formatProductDisplayTitle(comboTvB, 'en');
+    assert.equal(comboResult.data.items[0]?.name, comboTvA.name);
+    assert.equal(comboResult.data.items[0]?.display_name, expectedA);
+    assert.equal(comboResult.data.items[1]?.name, comboTvB.name);
+    assert.equal(comboResult.data.items[1]?.display_name, expectedB);
+    assert.ok(comboResult.data.singleStoreBest);
+    assert.equal(
+      comboResult.data.singleStoreBest.allocations[0]?.display_name,
+      expectedA
+    );
+    assert.equal(
+      comboResult.data.singleStoreBest.storeGroups[0]?.items[0]?.display_name,
+      expectedA
+    );
+    assert.equal(
+      comboResult.data.singleStoreBest.storeGroups[0]?.items[1]?.display_name,
+      expectedB
+    );
+  }
+
   console.warn(
-    '✅ OpenAPI ReviewItem schema & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173)'
+    '✅ OpenAPI ReviewItem schema & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456)'
   );
 }
 

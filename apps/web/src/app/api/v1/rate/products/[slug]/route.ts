@@ -32,6 +32,7 @@ import {
   buildApiItemFields,
   resolveApiItemContext,
 } from '@/server/rate/item-api';
+import { parseApiDisplayLocale, withApiDisplayName } from '../../display-name';
 
 type RouteContext = {
   params: Promise<{ slug: string }>;
@@ -60,6 +61,7 @@ export async function OPTIONS() {
  */
 export async function GET(request: NextRequest, context: RouteContext) {
   try {
+    const locale = parseApiDisplayLocale(request);
     const { slug } = await context.params;
     const cleanSlug = (slug ?? '').trim();
     if (
@@ -148,17 +150,21 @@ export async function GET(request: NextRequest, context: RouteContext) {
         ok: true,
         data: {
           // Why there is no price, when there is none (DOS/Rate#1188).
-          product: {
-            ...product,
-            rating_score_5: productRatingScore5(product),
-            sale_state: saleStateOfMaster(
-              product,
-              listingCountForSaleState(
-                offers.length,
-                offers.filter((o) => !isOfferUnavailable(o)).length
-              )
-            ),
-          },
+          product: withApiDisplayName(
+            {
+              ...product,
+              rating_score_5: productRatingScore5(product),
+              sale_state: saleStateOfMaster(
+                product,
+                listingCountForSaleState(
+                  offers.length,
+                  offers.filter((o) => !isOfferUnavailable(o)).length
+                )
+              ),
+            },
+            locale,
+            { categorySlug }
+          ),
           // A seller with no analysed review has no review risk (#1376).
           offers: offers.map(withPublicOfferReviewRisk),
           priceHistory,

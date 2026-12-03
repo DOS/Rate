@@ -5,7 +5,12 @@ import { fileURLToPath } from 'node:url';
 import * as sass from 'sass';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const styleScssPath = join(here, '../scss/style.scss');
+const scssDir = join(here, '../scss');
+const styleScssPath = join(scssDir, 'style.scss');
+const catalogScssPath = join(scssDir, '_catalog.scss');
+const customScssPath = join(scssDir, '_custom.scss');
+const productScssPath = join(scssDir, '_product.scss');
+const themeScssPath = join(scssDir, '_theme.scss');
 const webRoot = join(here, '../../../..');
 const webSrcDir = join(webRoot, 'src');
 const webE2eDir = join(webRoot, 'e2e');
@@ -31,9 +36,15 @@ function collectFiles(
 }
 
 function main() {
-  console.warn('Testing style.scss dead template CSS pruning (DOS/Rate#2363)');
+  console.warn(
+    'Testing style.scss and partial dead template CSS pruning (DOS/Rate#2363, #2418)'
+  );
 
   const styleScss = readFileSync(styleScssPath, 'utf8');
+  const catalogScss = readFileSync(catalogScssPath, 'utf8');
+  const customScss = readFileSync(customScssPath, 'utf8');
+  const productScss = readFileSync(productScssPath, 'utf8');
+  const themeScss = readFileSync(themeScssPath, 'utf8');
 
   // 1. Pruned dead ListingHub / unused Bootstrap selectors must stay out of style.scss.
   const prunedSelectors: ReadonlyArray<readonly [string, RegExp]> = [
@@ -41,9 +52,16 @@ function main() {
     ['.form-group', /\.form-group\b/],
     ['section.min', /\bsection\.min\b/],
     ['.text-primary', /\.text-primary\b/],
+    ['.text-muted', /\.text-muted\b/],
     ['.text-sm', /\.text-sm\b/],
     ['.text-md', /\.text-md\b/],
+    ['.text-truncate', /\.text-truncate\b/],
     ['.ps-5', /\.ps-5\b/],
+    ['@keyframes spinner-border', /@keyframes\s+spinner-border\b/],
+    ['.btn', /^\.btn(?=[{.,:[ >~+\s])/m],
+    ['.btn-sm', /\.btn-sm\b/],
+    ['.btn:focus-visible', /\.btn:focus-visible\b/],
+    ['.btn.rounded-pill', /\.btn\.rounded-pill\b/],
     ['.btn-primary', /\.btn-primary\b/],
     ['.btn-success', /\.btn-success\b/],
     ['.btn-outline-primary', /\.btn-outline-primary\b/],
@@ -58,6 +76,11 @@ function main() {
     ['.btn.active', /\.btn\.active\b/],
     ['button.disabled', /\bbutton\.disabled\b/],
     ['.form-border', /\.form-border\b/],
+    ['.form-control', /\.form-control\b/],
+    ['.form-select', /\.form-select\b/],
+    ['.form-check', /\.form-check\b/],
+    ['.form-check-input', /\.form-check-input\b/],
+    ['.fw-bold', /\.fw-bold\b/],
     ['.search-wrap .form-control', /\.search-wrap\s+\.form-control\b/],
     ['.mt-n3', /\.mt-n3\b/],
     ['.start-50', /\.start-50\b/],
@@ -65,23 +88,32 @@ function main() {
     ['.card-header', /\.card-header\b/],
     ['.card-body', /\.card-body\b/],
     ['.bg-primary', /\.bg-primary\b/],
+    ['.bg-white', /\.bg-white\b/],
+    ['.table', /(?:^|\s)(?:table)?\.table(?=[{.,:[ >~+\s])/m],
     ['.badge', /(?:^|\s)\.badge\s*\{/m],
     ['.heroSearch', /\.heroSearch\b/],
     ['.mobSearch', /\.mobSearch\b/],
     ['.single-border', /\.single-border\b/],
     ['.side-border', /\.side-border\b/],
     ['.style-01', /\.style-01\b/],
+    ['.container', /\.container\b/],
     ['.container-sm', /\.container-sm\b/],
     ['.container-md', /\.container-md\b/],
     ['.container-lg', /\.container-lg\b/],
     ['.container-xl', /\.container-xl\b/],
     ['.container-xxl', /\.container-xxl\b/],
     ['.container-fluid', /\.container-fluid\b/],
+    ['.h1', /\.h1\b/],
+    ['.h2', /\.h2\b/],
+    ['.small', /(?:^|\s|,\s*)\.small(?=[,\s{])/m],
+    ['.navigation-hidden', /\.navigation-hidden\b/],
+    ['.navigation .col', /\.navigation\s+\.col\b/],
     ['.inline-top-filter-wrap', /\.inline-top-filter-wrap\b/],
     ['.modal-lg', /\.modal-lg\b/],
     ['.modal-xl', /\.modal-xl\b/],
     ['.fs-1', /\.fs-1\b/],
     ['.fs-2', /\.fs-2\b/],
+    ['.nav-dropdown-left', /\.nav-dropdown-left\b/],
   ];
 
   for (const [label, pattern] of prunedSelectors) {
@@ -92,35 +124,142 @@ function main() {
     );
   }
 
-  // 2. Essential base rules, active Bootstrap/compare controls, navbar, hero, and .rate-* rules remain intact.
+  // 1b. Pruned dead selectors in _catalog.scss, _custom.scss, _product.scss, and _theme.scss stay omitted.
+  const prunedCatalogSelectors: ReadonlyArray<readonly [string, RegExp]> = [
+    ['.form-select', /\.form-select\b/],
+    ['.rate-catalog-toolbar-label', /\.rate-catalog-toolbar-label\b/],
+    ['.rate-catalog-toolbar-vs', /\.rate-catalog-toolbar-vs\b/],
+    ['.offcanvas', /\.offcanvas\b/],
+    ['.largeshow', /\.largeshow\b/],
+  ];
+  for (const [label, pattern] of prunedCatalogSelectors) {
+    assert.doesNotMatch(
+      catalogScss,
+      pattern,
+      `_catalog.scss must not reintroduce pruned selector ${label}`
+    );
+  }
+
+  const prunedCustomSelectors: ReadonlyArray<readonly [string, RegExp]> = [
+    ['.text-secondary', /\.text-secondary\b/],
+    ['.text-warning', /\.text-warning\b/],
+    ['.text-info', /\.text-info\b/],
+    ['.bg-dark', /\.bg-dark\b/],
+    ['.text-bg-dark', /\.text-bg-dark\b/],
+    ['.input-group', /\.input-group\b/],
+    ['.input-group-text', /\.input-group-text\b/],
+    ['.me-1', /\.me-1\b/],
+    ['.col-xl', /\.col-xl\b/],
+    ['.form-group', /\.form-group\b/],
+    ['.form-border', /\.form-border\b/],
+    ['.form-control', /\.form-control\b/],
+    ['.border-start-0', /\.border-start-0\b/],
+    ['.border-end-0', /\.border-end-0\b/],
+    ['.visually-hidden-focusable', /\.visually-hidden-focusable\b/],
+  ];
+  for (const [label, pattern] of prunedCustomSelectors) {
+    assert.doesNotMatch(
+      customScss,
+      pattern,
+      `_custom.scss must not reintroduce pruned selector ${label}`
+    );
+  }
+
+  const prunedProductSelectors: ReadonlyArray<readonly [string, RegExp]> = [
+    ['.rate-pdv-score-value', /\.rate-pdv-score-value\b/],
+    ['.rate-pdv-score-sub', /\.rate-pdv-score-sub\b/],
+    ['.rate-pdv-variants', /\.rate-pdv-variants\b/],
+    ['.btn-outline-secondary', /\.btn-outline-secondary\b/],
+    ['.rate-report-dialog-close', /\.rate-report-dialog-close\b/],
+    ['.form-check-input', /\.form-check-input\b/],
+  ];
+  for (const [label, pattern] of prunedProductSelectors) {
+    assert.doesNotMatch(
+      productScss,
+      pattern,
+      `_product.scss must not reintroduce pruned selector ${label}`
+    );
+  }
+
+  const prunedThemeSelectors: ReadonlyArray<readonly [string, RegExp]> = [
+    ['.bg-white', /\.bg-white\b/],
+    ['.bg-light', /\.bg-light\b/],
+    ['.bg-dark', /\.bg-dark\b/],
+    ['.bg-info', /\.bg-info\b/],
+    ['.bg-primary-subtle', /\.bg-primary-subtle\b/],
+    ['.bg-danger-subtle', /\.bg-danger-subtle\b/],
+    ['.bg-success-subtle', /\.bg-success-subtle\b/],
+    ['.bg-warning-subtle', /\.bg-warning-subtle\b/],
+    ['.bg-info-subtle', /\.bg-info-subtle\b/],
+    ['.bg-secondary-subtle', /\.bg-secondary-subtle\b/],
+    ['.text-bg-light', /\.text-bg-light\b/],
+    ['.text-bg-dark', /\.text-bg-dark\b/],
+    ['.text-bg-warning', /\.text-bg-warning\b/],
+    ['.text-bg-info', /\.text-bg-info\b/],
+    ['.text-dark', /\.text-dark\b/],
+    ['.text-body', /\.text-body\b/],
+    ['.text-black', /\.text-black\b/],
+    ['.link-dark', /\.link-dark\b/],
+    ['.text-muted', /\.text-muted\b/],
+    ['.text-body-secondary', /\.text-body-secondary\b/],
+    ['.text-black-50', /\.text-black-50\b/],
+    ['.text-light', /\.text-light\b/],
+    ['.text-white-50', /\.text-white-50\b/],
+    ['.border-top', /\.border-top\b/],
+    ['.border-bottom', /\.border-bottom\b/],
+    ['.border-start', /\.border-start\b/],
+    ['.border-end', /\.border-end\b/],
+    ['.border-light', /\.border-light\b/],
+    ['.border-white', /\.border-white\b/],
+    ['.card', /(?:^|\s)\.card(?=[{.,:[ >~+\s])/m],
+    ['.modal-content', /\.modal-content\b/],
+    ['.table', /\.table\b/],
+    ['.table-light', /\.table-light\b/],
+    ['.form-control', /\.form-control\b/],
+    ['.form-select', /\.form-select\b/],
+    ['.btn-light', /\.btn-light\b/],
+    ['.btn-outline-dark', /\.btn-outline-dark\b/],
+    ['.btn-dark', /\.btn-dark\b/],
+    ['.btn-outline-primary', /\.btn-outline-primary\b/],
+    ['.btn-outline-danger', /\.btn-outline-danger\b/],
+    ['.btn-warning', /\.btn-warning\b/],
+    ['.btn-outline-light', /\.btn-outline-light\b/],
+  ];
+  for (const [label, pattern] of prunedThemeSelectors) {
+    assert.doesNotMatch(
+      themeScss,
+      pattern,
+      `_theme.scss must not reintroduce pruned selector ${label}`
+    );
+  }
+
+  // 2. Essential base rules, active table/compare controls, navbar, hero, and .rate-* rules remain intact.
   const requiredPatterns: ReadonlyArray<readonly [string, RegExp]> = [
     ['body rule', /^body\s*\{/m],
     ['p rule', /^p\s*\{/m],
     ['section rule', /^section\s*\{/m],
-    ['@keyframes spinner-border', /@keyframes\s+spinner-border\b/],
     ['::placeholder rule', /::placeholder\s*\{/],
-    ['.btn rule', /^\.btn\s*\{/m],
-    ['.btn-sm rule', /^\.btn-sm\s*\{/m],
-    ['.form-control rule', /^\.form-control\s*\{/m],
-    ['.form-check-input rule', /^\.form-check-input\s*\{/m],
     ['.search-wrap rule', /^\.search-wrap\s*\{/m],
-    ['.text-muted rule', /^\.text-muted\s*\{/m],
-    ['.bg-white rule', /^\.bg-white\s*\{/m],
-    ['.table rule', /\.table\s+tr\s+th/],
     ['.header rule', /^\.header\s*\{/m],
     ['.navigation rule', /^\.navigation\s*\{/m],
     ['.nav-menu rule', /^\.nav-menu\s*\{/m],
     ['.mobile_nav rule', /\.mobile_nav\s+ul\s*\{/],
     ['.hero-banner rule', /^\.hero-banner\s*\{/m],
     ['.hero-header rule', /^\.hero-header\s*\{/m],
-    ['.container rule', /\.container\s*\{/],
     ['table thead:focus-within', /table\s+thead:focus-within\s*\{/],
+    [
+      'table thead .rate-compare-head-actions',
+      /table\s+thead\s+\.rate-compare-head-actions\s*\{/,
+    ],
     ['.rate-card rule', /^\.rate-card\s*\{/m],
     ['.rate-scoreboard-dark rule', /^\.rate-scoreboard-dark\s*\{/m],
     ['.rate-wordmark rule', /^\.rate-wordmark\s*\{/m],
+    ['.rate-wordmark-ink rule', /^\.rate-wordmark-ink\s*\{/m],
+    ['.rate-wordmark-light rule', /^\.rate-wordmark-light\s*\{/m],
     ['.rc-slider-handle rule', /^\.rc-slider-handle\s*\{/m],
+    ['.rc-slider-track rule', /^\.rc-slider-track,/m],
+    ['.rc-slider-handle-dragging rule', /^\.rc-slider-handle-dragging\s*\{/m],
     [':focus-visible rule', /:focus-visible\s*\{/],
-    ['.btn.rounded-pill rule', /^\.btn\.rounded-pill\s*\{/m],
   ];
 
   for (const [label, pattern] of requiredPatterns) {
@@ -131,9 +270,41 @@ function main() {
     );
   }
 
+  for (const [label, pattern] of [
+    ['.rate-results-link', /^\.rate-results-link\s*\{/m],
+    ['.rate-catalog-toolbar', /^\.rate-catalog-toolbar\s*\{/m],
+    ['.rate-export-menu', /^\.rate-export-menu\s*\{/m],
+    ['.rate-catalog-grid', /^\.rate-catalog-grid\s*\{/m],
+  ] as const) {
+    assert.match(
+      catalogScss,
+      pattern,
+      `_catalog.scss must preserve active rule ${label}`
+    );
+  }
+
+  for (const [label, pattern] of [
+    [':root[data-bs-theme=dark]', /:root\[data-bs-theme='dark'\]\s*\{/],
+    ['.rate-theme-toggle', /^\.rate-theme-toggle\s*\{/m],
+    [
+      '.rate-ink-on-dark [data-slot=card]',
+      /\.rate-ink-on-dark\s+\[data-slot='card'\]/,
+    ],
+    [
+      '.rate-product-card-media-link img',
+      /\.rate-product-card-media-link\s+img\s*\{/,
+    ],
+  ] as const) {
+    assert.match(
+      themeScss,
+      pattern,
+      `_theme.scss must preserve active rule ${label}`
+    );
+  }
+
   // 3. Guard against non-test source files introducing references to pruned-only utility/template tokens.
   const bannedSourceTokens =
-    /\b(?:btn-(?:primary|success|outline-primary|outline-success|danger|outline-danger|warning|outline-info|dark|outline-secondary|secondary)|form-group|form-border|mt-n3|start-50|bg-primary|mobSearch|single-border|side-border|style-01|container-(?:sm|md|lg|xl|xxl|fluid)|inline-top-filter-wrap|modal-(?:lg|xl)|fs-[12]|text-(?:sm|md)|ps-5)\b/;
+    /\b(?:btn-(?:primary|success|outline-primary|outline-success|danger|outline-danger|warning|outline-info|dark|outline-dark|light|outline-light|outline-secondary|secondary|info|sm)|form-group|form-border|form-check(?:-input|-label)?|form-select|input-group(?:-text)?|mt-n3|start-50|bg-primary|bg-info|bg-(?:primary|danger|success|warning|info|secondary)-subtle|text-(?:dark|body|black|body-secondary|black-50|light|white-50|sm|md|truncate)|link-dark|text-bg-(?:light|warning|info)|border-(?:light|white|start-0|end-0)|modal-(?:content|lg|xl)|mobSearch|single-border|side-border|style-01|container-(?:sm|md|lg|xl|xxl|fluid)|col-xl|inline-top-filter-wrap|fs-[12]|ps-5|me-1|table-light|spinner-border|rounded-pill|visually-hidden-focusable|offcanvas|largeshow|nav-dropdown-left|rate-catalog-toolbar-label|rate-catalog-toolbar-vs|rate-pdv-variants|rate-report-dialog-close|rate-pdv-score-(?:value|sub))\b/;
 
   for (const filePath of collectFiles(webSrcDir, {
     excludeTests: true,
@@ -160,19 +331,18 @@ function main() {
 
   // 4. Verify style.scss compiles cleanly with Sass and omits pruned selectors.
   const compiled = sass.compile(styleScssPath, { style: 'compressed' });
+  const compiledBytes = Buffer.byteLength(compiled.css, 'utf8');
   assert.ok(
-    compiled.css.length > 10000,
-    'compiled style.scss must be non-empty'
+    compiledBytes > 10000 && compiledBytes < 70000,
+    `compiled style.scss (${compiledBytes} B) must stay non-empty and under pruned ceiling`
   );
   assert.doesNotMatch(
     compiled.css,
-    /\.heroSearch|\.mobSearch|\.single-border|\.side-border|\.form-group|\.mt-n3|\.start-50|\.card-header|\.card-body|\.text-sm|\.text-md|\.ps-5|\.modal-lg|\.modal-xl|\.fs-1|\.fs-2|\.inline-top-filter-wrap|\.container-fluid/,
-    'compiled CSS must omit style.scss-only pruned selectors'
+    /spinner-border|\.heroSearch|\.mobSearch|\.single-border|\.side-border|\.form-group|\.form-border|\.form-control|\.form-select|\.form-check|\.mt-n3|\.start-50|\.card-header|\.card-body|\.text-sm|\.text-md|\.text-muted|\.text-truncate|\.ps-5|\.me-1|\.border-start-0|\.border-end-0|\.col-xl|\.modal-lg|\.modal-xl|\.modal-content|\.fs-1|\.fs-2|\.inline-top-filter-wrap|\.container-fluid|\.container(?=[{.,:[ >~+])|\.btn(?=[{.,:[ >~+])|\.btn-sm|\.btn-light|\.btn-outline-dark|\.btn-outline-light|\.bg-white(?=[{.,:[ >~+])|\.table(?=[{.,:[ >~+])|\.table-light|\.visually-hidden-focusable|\.offcanvas|\.largeshow|\.nav-dropdown-left|\.rate-catalog-toolbar-label|\.rate-catalog-toolbar-vs|\.rate-pdv-variants|\.rate-report-dialog-close|\.rate-pdv-score-value|\.rate-pdv-score-sub/,
+    'compiled CSS must omit pruned selectors'
   );
 
-  console.warn(
-    `style-scss-prune: ok (compiled compressed ${Buffer.byteLength(compiled.css, 'utf8')} B)`
-  );
+  console.warn(`style-scss-prune: ok (compiled compressed ${compiledBytes} B)`);
 }
 
 main();

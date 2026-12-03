@@ -505,16 +505,17 @@ function testSourceContracts() {
   );
 
   // @source registration in tailwind.css
-  assert.ok(
-    tailwindSrc.includes(
-      '@source "../../components/deals/DealFinderWorkspace.tsx";'
-    ),
-    'tailwind.css must scan DealFinderWorkspace.tsx'
-  );
-  assert.ok(
-    tailwindSrc.includes('@source "../../app/[locale]/deals/page.tsx";'),
-    'tailwind.css must scan app/[locale]/deals/page.tsx'
-  );
+  for (const expectedSource of [
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
+  ]) {
+    assert.ok(
+      tailwindSrc.includes(expectedSource),
+      `tailwind.css must include ${expectedSource}`
+    );
+  }
 
   // SSR searchParams wiring on deals/page.tsx
   for (const token of [

@@ -5624,6 +5624,502 @@ async function runMcpTestSuite() {
     true
   );
 
+  // 17. DOS/Rate#2451: Additive localized display_name across MCP tools (vi, en, cs, missing/invalid fallback)
+  for (const toolName of [
+    'search_verified_catalog',
+    'get_22_store_offers_and_price_truth',
+    'compare_devices_by_use_case',
+    'audit_listing_url',
+    'get_genuine_deals',
+    'optimize_combo_cart',
+    'calculate_effective_price',
+    'get_chain_branches',
+    'get_item_relations',
+  ] as const) {
+    const def = MCP_TOOL_DEFINITIONS.find((t) => t.name === toolName);
+    assert.ok(def, `Expected tool definition for ${toolName}`);
+    const schema = def.inputSchema as {
+      required?: string[];
+      additionalProperties?: boolean;
+      properties?: Record<string, { type?: string }>;
+    };
+    assert.equal(schema.additionalProperties, false);
+    assert.equal(schema.properties?.locale?.type, 'string');
+    assert.equal(
+      schema.required?.includes('locale') ?? false,
+      false,
+      `${toolName} locale must remain optional for backwards compatibility`
+    );
+  }
+
+  const tvSamsungProduct = makeProduct({
+    id: '11111111-1111-4111-8111-000000002451',
+    slug: 'samsung-qa65qn70h',
+    name: 'Samsung QA65QN70H',
+    brand: 'Samsung',
+    model: 'QA65QN70H',
+    min_price: 24_500_000,
+    max_price: 27_990_000,
+    screen_size_inch: 65,
+    specifications: {
+      category_slug: 'tvs',
+      custom_fields: {
+        panel_tech: 'Neo QLED',
+        resolution: '4K',
+        screen_size_inch: 65,
+      },
+    },
+    metadata: { category_slug: 'tvs' },
+    key_specs: {},
+  });
+  const tvLgProduct = makeProduct({
+    id: '11111111-1111-4111-8111-000000002452',
+    slug: 'lg-oled55c4psa',
+    name: 'LG OLED55C4PSA',
+    brand: 'LG',
+    model: 'OLED55C4PSA',
+    min_price: 29_500_000,
+    max_price: 32_990_000,
+    screen_size_inch: 55,
+    specifications: {
+      category_slug: 'tvs',
+      custom_fields: {
+        panel_tech: 'OLED',
+        resolution: '4K',
+        screen_size_inch: 55,
+      },
+    },
+    metadata: { category_slug: 'tvs' },
+    key_specs: {},
+  });
+  const tvSamsungOffers: MerchantOffer[] = [
+    makeOffer({
+      id: 'offer-tv-samsung-dmx',
+      platform: 'dienmayxanh',
+      title: 'Tivi Samsung Neo QLED QA65QN70H',
+      price_current: 24_500_000,
+      price_original: 29_990_000,
+      url: 'https://www.dienmayxanh.com/tivi/samsung-qa65qn70h',
+      merchant: {
+        id: 'merchant-dmx-2451',
+        name: 'Dien May Xanh',
+        platform: 'dienmayxanh',
+        is_official: true,
+        rating_star: 4.9,
+        follower_count: 100_000,
+        location: 'Ho Chi Minh City',
+        risk_score: 5,
+        dosafe_risk_score: 5,
+        review_risk_score: 8,
+        review_risk_breakdown: { total_reviews: 25 },
+      },
+    }),
+  ];
+  const tvLgOffers: MerchantOffer[] = [
+    makeOffer({
+      id: 'offer-tv-lg-dmx',
+      platform: 'dienmayxanh',
+      title: 'Tivi LG OLED55C4PSA',
+      price_current: 29_500_000,
+      price_original: 34_990_000,
+      url: 'https://www.dienmayxanh.com/tivi/lg-oled55c4psa',
+      merchant: {
+        id: 'merchant-dmx-2451',
+        name: 'Dien May Xanh',
+        platform: 'dienmayxanh',
+        is_official: true,
+        rating_star: 4.9,
+        follower_count: 100_000,
+        location: 'Ho Chi Minh City',
+        risk_score: 5,
+        dosafe_risk_score: 5,
+        review_risk_score: 8,
+        review_risk_breakdown: { total_reviews: 25 },
+      },
+    }),
+  ];
+
+  const baseDisplayReaders = createMockReaders();
+  const displayNameReaders: McpDataReaders = {
+    ...baseDisplayReaders,
+    resolveCompareTokenTarget: async (rawToken) => {
+      const lower = rawToken.trim().toLowerCase();
+      if (lower === tvSamsungProduct.slug) {
+        return {
+          variantSlug: tvSamsungProduct.slug,
+          itemId: 'item-tv-samsung',
+        };
+      }
+      if (lower === tvLgProduct.slug) {
+        return { variantSlug: tvLgProduct.slug, itemId: 'item-tv-lg' };
+      }
+      return baseDisplayReaders.resolveCompareTokenTarget!(rawToken);
+    },
+    getCachedMasterProducts: async () => [tvSamsungProduct, tvLgProduct],
+    getCachedMasterProductBySlug: async (slug) => {
+      if (slug === tvSamsungProduct.slug) return tvSamsungProduct;
+      if (slug === tvLgProduct.slug) return tvLgProduct;
+      return baseDisplayReaders.getCachedMasterProductBySlug(slug);
+    },
+    getCachedCompareMasterProducts: async () => [tvSamsungProduct, tvLgProduct],
+    getCachedMasterProductOffers: async (masterId) => {
+      if (masterId === tvSamsungProduct.id) return tvSamsungOffers;
+      if (masterId === tvLgProduct.id) return tvLgOffers;
+      return baseDisplayReaders.getCachedMasterProductOffers(masterId);
+    },
+    getCachedMerchantProfileById: async (merchantId) => ({
+      id: merchantId,
+      name: 'Dien May Xanh',
+      platform: 'dienmayxanh',
+      is_official: true,
+      risk_score: 5,
+      dosafe_risk_score: 5,
+      review_risk_score: 8,
+      review_risk_breakdown: { total_reviews: 25 },
+      listings: [],
+    }),
+    getCachedInspectProductOrShopUrl:
+      async (): Promise<UrlInspectionResult> => ({
+        query: 'https://www.dienmayxanh.com/tivi/samsung-qa65qn70h',
+        matchedType: 'product_listing',
+        parsedUrl: parseEcommerceUrlOrQuery(
+          'https://www.dienmayxanh.com/tivi/samsung-qa65qn70h'
+        ),
+        masterProduct: tvSamsungProduct,
+        matchedOffer: tvSamsungOffers[0]!,
+        allOffers: tvSamsungOffers,
+        discountAnalysis: null,
+        priceHistory: null,
+        reviewSummary: null,
+        merchantProfile: null,
+        suggestions: [tvLgProduct],
+      }),
+    getCrossPlatformDealRadar:
+      async (): Promise<CrossPlatformDealRadarResponse> => ({
+        generatedAt: FIXED_NOW_ISO,
+        categoryFilter: 'tvs',
+        platformFilter: 'all',
+        totalClustersAnalyzed: 2,
+        totalOffersAnalyzed: 2,
+        totalMerchantsAnalyzed: 1,
+        genuineDeals: [
+          {
+            id: 'deal-tv-samsung',
+            verdict: 'best_market_deal',
+            verdictBadgeVi: 'Giá Tốt Nhất Hiện Có',
+            productSlug: tvSamsungProduct.slug,
+            productName: tvSamsungProduct.name,
+            displayNames: {
+              vi: 'Tivi Samsung Neo QLED 4K 65 inch QA65QN70H',
+              en: 'Samsung Neo QLED 4K 65" TV QA65QN70H',
+              cs: 'Televize Samsung Neo QLED 4K 65" QA65QN70H',
+            },
+            brand: 'Samsung',
+            categorySlug: 'tvs',
+            productHref: '/tvs/samsung-qa65qn70h',
+            imageUrl: null,
+            platform: 'dienmayxanh',
+            merchantId: 'merchant-dmx-2451',
+            merchantName: 'Dien May Xanh',
+            isOfficialMall: true,
+            merchantRiskScore: 5,
+            offerUrl: 'https://www.dienmayxanh.com/tivi/samsung-qa65qn70h',
+            priceCurrent: 24_500_000,
+            priceOriginal: 29_990_000,
+            marketMedianPrice: 27_000_000,
+            marketMinPrice: 24_500_000,
+            marketMaxPrice: 28_500_000,
+            savingsVsMedianVnd: 2_500_000,
+            savingsVsMedianPct: 9.3,
+            marketOfferCount: 3,
+            claimedDiscountPct: 18,
+            fakeMarkupPct: 0,
+            jreviewsScore10: 9.0,
+            explanationVi: 'Below market median',
+          },
+        ],
+        fakeSaleTraps: [],
+        priceSpreadLeaders: [],
+      }),
+    getCachedItemRelations: async () => ({
+      ...normalizeItemRelationsPayload({
+        forward: [
+          {
+            id: 'rel-tv-brand',
+            relation_type: 'made_by',
+            role_label: null,
+            phase_or_scope: null,
+            is_primary: true,
+            confidence: 0.99,
+            source_url: null,
+            item: {
+              id: 'item-lg-oled',
+              slug: tvLgProduct.slug,
+              name: tvLgProduct.name,
+              brand: 'LG',
+              category_slug: 'tvs',
+              category_name: 'TVs',
+              entity_type: 'product',
+              rating_score: 4.5,
+              user_rating_weighted: 4.5,
+              expert_rating: 9.0,
+              authentic_review_count: 10,
+            },
+          },
+        ],
+        reverse: [],
+        reverse_stats: [],
+      }),
+    }),
+  };
+
+  const displayMcpLimiter = new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 200,
+    maxBuckets: 50,
+  });
+  const displayAuditLimiter = new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 100,
+    maxBuckets: 50,
+  });
+
+  const expectedSamsungByLocale = {
+    vi: 'Tivi Samsung Neo QLED 4K 65 inch QA65QN70H',
+    en: 'Samsung Neo QLED 4K 65" TV QA65QN70H',
+    cs: 'Televize Samsung Neo QLED 4K 65" QA65QN70H',
+  } as const;
+  const expectedLgByLocale = {
+    vi: 'Tivi LG OLED 4K 55 inch OLED55C4PSA',
+    en: 'LG OLED 4K 55" TV OLED55C4PSA',
+    cs: 'Televize LG OLED 4K 55" OLED55C4PSA',
+  } as const;
+
+  const callMcpDisplayTool = async (
+    name: string,
+    args: Record<string, unknown>
+  ) => {
+    const res = await handleMcpHttpPost(
+      makeMcpRequest(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: `display-${name}-${String(args.locale ?? 'omitted')}`,
+          method: 'tools/call',
+          params: { name, arguments: args },
+        })
+      ),
+      {
+        readers: displayNameReaders,
+        rateLimiter: displayMcpLimiter,
+        auditUrlRateLimiter: displayAuditLimiter,
+      }
+    );
+    assert.equal(res.status, 200);
+    return (await res.json()) as {
+      result: {
+        isError?: boolean;
+        structuredContent: Record<string, unknown>;
+      };
+    };
+  };
+
+  for (const [localeArg, expectedLoc] of [
+    [undefined, 'vi'],
+    ['vi', 'vi'],
+    ['en', 'en'],
+    ['cs', 'cs'],
+    ['fr-FR', 'vi'],
+  ] as const) {
+    const withLocale = <T extends Record<string, unknown>>(base: T) =>
+      localeArg === undefined ? base : { ...base, locale: localeArg };
+    const expectedSamsung = expectedSamsungByLocale[expectedLoc];
+    const expectedLg = expectedLgByLocale[expectedLoc];
+
+    const searchBody = await callMcpDisplayTool(
+      'search_verified_catalog',
+      withLocale({ category: 'tvs' })
+    );
+    const searchItems = searchBody.result.structuredContent.items as Array<{
+      name: string;
+      display_name: string;
+    }>;
+    assert.equal(searchItems[0]?.name, 'Samsung QA65QN70H');
+    assert.equal(searchItems[0]?.display_name, expectedSamsung);
+    assert.equal(searchItems[1]?.name, 'LG OLED55C4PSA');
+    assert.equal(searchItems[1]?.display_name, expectedLg);
+
+    const offersBody = await callMcpDisplayTool(
+      'get_22_store_offers_and_price_truth',
+      withLocale({ slug: tvSamsungProduct.slug })
+    );
+    const offerProduct = offersBody.result.structuredContent.product as {
+      name: string;
+      display_name: string;
+    };
+    assert.equal(offerProduct.name, 'Samsung QA65QN70H');
+    assert.equal(offerProduct.display_name, expectedSamsung);
+
+    const compareBody = await callMcpDisplayTool(
+      'compare_devices_by_use_case',
+      withLocale({ slugs: [tvSamsungProduct.slug, tvLgProduct.slug] })
+    );
+    const comparedDevices = compareBody.result.structuredContent
+      .devices as Array<{
+      name: string;
+      display_name: string;
+    }>;
+    assert.equal(comparedDevices[0]?.name, 'Samsung QA65QN70H');
+    assert.equal(comparedDevices[0]?.display_name, expectedSamsung);
+    assert.equal(comparedDevices[1]?.name, 'LG OLED55C4PSA');
+    assert.equal(comparedDevices[1]?.display_name, expectedLg);
+
+    const auditBody = await callMcpDisplayTool(
+      'audit_listing_url',
+      withLocale({
+        url: 'https://www.dienmayxanh.com/tivi/samsung-qa65qn70h',
+      })
+    );
+    const matchedProduct = auditBody.result.structuredContent
+      .matched_product as {
+      name: string;
+      display_name: string;
+    };
+    const auditSuggestions = auditBody.result.structuredContent
+      .suggestions as Array<{
+      name: string;
+      display_name: string;
+    }>;
+    assert.equal(matchedProduct.name, 'Samsung QA65QN70H');
+    assert.equal(matchedProduct.display_name, expectedSamsung);
+    assert.equal(auditSuggestions[0]?.name, 'LG OLED55C4PSA');
+    assert.equal(auditSuggestions[0]?.display_name, expectedLg);
+
+    const dealsBody = await callMcpDisplayTool(
+      'get_genuine_deals',
+      withLocale({ category: 'tvs' })
+    );
+    const mcpDeals = dealsBody.result.structuredContent.deals as Array<{
+      product_name: string;
+      display_name: string;
+    }>;
+    assert.equal(mcpDeals[0]?.product_name, 'Samsung QA65QN70H');
+    assert.equal(mcpDeals[0]?.display_name, expectedSamsung);
+
+    const comboBody = await callMcpDisplayTool(
+      'optimize_combo_cart',
+      withLocale({ items: [tvSamsungProduct.slug, tvLgProduct.slug] })
+    );
+    const comboSC = comboBody.result.structuredContent as {
+      query: { locale: string };
+      items: Array<{ name: string; display_name: string }>;
+      single_store_best: {
+        allocations: Array<{ item_name: string; display_name: string }>;
+        store_groups: Array<{
+          items: Array<{ item_name: string; display_name: string }>;
+        }>;
+      } | null;
+      diagnostics: {
+        item_diagnostics: Array<{ name: string; display_name: string }>;
+      };
+    };
+    assert.equal(comboSC.query.locale, expectedLoc);
+    assert.equal(comboSC.items[0]?.name, 'Samsung QA65QN70H');
+    assert.equal(comboSC.items[0]?.display_name, expectedSamsung);
+    assert.equal(comboSC.items[1]?.name, 'LG OLED55C4PSA');
+    assert.equal(comboSC.items[1]?.display_name, expectedLg);
+    assert.equal(
+      comboSC.single_store_best?.allocations[0]?.item_name,
+      'Samsung QA65QN70H'
+    );
+    assert.equal(
+      comboSC.single_store_best?.allocations[0]?.display_name,
+      expectedSamsung
+    );
+    assert.equal(
+      comboSC.single_store_best?.store_groups[0]?.items[0]?.item_name,
+      'Samsung QA65QN70H'
+    );
+    assert.equal(
+      comboSC.single_store_best?.store_groups[0]?.items[0]?.display_name,
+      expectedSamsung
+    );
+    assert.equal(
+      comboSC.diagnostics.item_diagnostics[0]?.display_name,
+      expectedSamsung
+    );
+
+    const effBody = await callMcpDisplayTool(
+      'calculate_effective_price',
+      withLocale({ slug: tvSamsungProduct.slug })
+    );
+    const effProduct = effBody.result.structuredContent.product as {
+      name: string;
+      display_name: string;
+    };
+    assert.equal(effProduct.name, 'Samsung QA65QN70H');
+    assert.equal(effProduct.display_name, expectedSamsung);
+  }
+
+  // Verify get_item_relations attaches sanitized additive display_name too
+  const tvRelEn = await callMcpDisplayTool('get_item_relations', {
+    slug: tvSamsungProduct.slug,
+    locale: 'en',
+  });
+  const tvRelItem = tvRelEn.result.structuredContent.item as {
+    name: string;
+    display_name: string;
+  };
+  assert.equal(tvRelItem.name, 'Samsung QA65QN70H');
+  assert.equal(tvRelItem.display_name, expectedSamsungByLocale.en);
+
+  // Verify sanitization caps display_name at 240 chars and strips control chars
+  const noisyTv = makeProduct({
+    id: '11111111-1111-4111-8111-000000002453',
+    slug: 'noisy-tv-2451',
+    name: `Samsung\u0007 ${'X'.repeat(300)}`,
+    brand: 'Samsung',
+    metadata: { category_slug: 'smartphones' },
+  });
+  const noisyRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'display-sanitize-2451',
+        method: 'tools/call',
+        params: {
+          name: 'get_22_store_offers_and_price_truth',
+          arguments: { slug: noisyTv.slug, locale: 'en' },
+        },
+      })
+    ),
+    {
+      readers: {
+        ...displayNameReaders,
+        resolveCompareTokenTarget: async () => ({
+          variantSlug: noisyTv.slug,
+          itemId: null,
+        }),
+        getCachedMasterProductBySlug: async () => noisyTv,
+      },
+      rateLimiter: displayMcpLimiter,
+      auditUrlRateLimiter: displayAuditLimiter,
+    }
+  );
+  const noisyJson = (await noisyRes.json()) as {
+    result: {
+      structuredContent: {
+        product: { display_name: string };
+      };
+    };
+  };
+  assert.ok(
+    noisyJson.result.structuredContent.product.display_name.length <= 240
+  );
+  assert.equal(
+    /\p{Cc}/u.test(noisyJson.result.structuredContent.product.display_name),
+    false
+  );
+
   console.warn(
     '  ✅ Rate Shopping MCP Server v1.1.0 (/api/mcp), /llms.txt & /.well-known/mcp.json suite passed (#1896)'
   );

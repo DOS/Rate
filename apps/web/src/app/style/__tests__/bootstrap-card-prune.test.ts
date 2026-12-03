@@ -5,11 +5,27 @@ import { fileURLToPath } from 'node:url';
 import * as sass from 'sass';
 
 const here = dirname(fileURLToPath(import.meta.url));
+const styleDir = join(here, '..');
 const bootstrapScssPath = join(here, '../scss/bootstrap.scss');
 const customScssPath = join(here, '../scss/_custom.scss');
 const styleScssPath = join(here, '../scss/style.scss');
+const tailwindCssPath = join(here, '../tailwind.css');
 const webRoot = join(here, '../../../..');
 const webSrcDir = join(webRoot, 'src');
+
+function collectStyleFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === '__tests__' || entry.name === 'node_modules') continue;
+      out.push(...collectStyleFiles(full));
+    } else if (/\.(scss|css)$/.test(entry.name)) {
+      out.push(full);
+    }
+  }
+  return out;
+}
 
 function collectFiles(
   dir: string,
@@ -52,12 +68,14 @@ function main() {
 
   const bootstrapScss = readFileSync(bootstrapScssPath, 'utf8');
   const customScss = readFileSync(customScssPath, 'utf8');
+  const tailwindCss = readFileSync(tailwindCssPath, 'utf8');
   const selfSrc = readFileSync(__filename, 'utf8');
 
   // 0. Zero em-dashes or en-dashes in touched files.
   for (const [label, src] of [
     ['bootstrap.scss', bootstrapScss],
     ['_custom.scss', customScss],
+    ['tailwind.css', tailwindCss],
     ['bootstrap-card-prune.test.ts', selfSrc],
   ] as const) {
     assert.equal(
@@ -67,57 +85,117 @@ function main() {
     );
   }
 
-  // 1. bootstrap.scss omits bootstrap/scss/card and removes unused utilities.
+  for (const expectedSource of [
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
+  ]) {
+    assert.ok(
+      tailwindCss.includes(expectedSource),
+      `tailwind.css must include ${expectedSource}`
+    );
+  }
+
+  // 1. bootstrap.scss retains only :root variables and reboot, omitting all component/layout/utility partials.
   assert.equal(
     bootstrapScss.includes("'bootstrap/scss/card'"),
     false,
     'bootstrap.scss must omit bootstrap/scss/card'
   );
+  const newlyPrunedPartials = [
+    'bootstrap/scss/utilities',
+    'bootstrap/scss/type',
+    'bootstrap/scss/containers',
+    'bootstrap/scss/grid',
+    'bootstrap/scss/tables',
+    'bootstrap/scss/forms',
+    'bootstrap/scss/buttons',
+    'bootstrap/scss/helpers/text-truncation',
+    'bootstrap/scss/utilities/api',
+  ] as const;
+  for (const partial of newlyPrunedPartials) {
+    assert.equal(
+      bootstrapScss.includes(`'${partial}'`) ||
+        bootstrapScss.includes(`"${partial}"`),
+      false,
+      `bootstrap.scss must omit ${partial}`
+    );
+  }
+  assert.equal(
+    bootstrapScss.includes('$utilities'),
+    false,
+    'bootstrap.scss must omit $utilities map-remove block'
+  );
+
+  const importedBootstrapPartials = [
+    ...bootstrapScss.matchAll(
+      /@import\s+['"]bootstrap\/scss\/([^'"]+)['"]\s*;/g
+    ),
+  ].map((m) => m[1] ?? '');
+  assert.deepEqual(
+    importedBootstrapPartials,
+    [],
+    'bootstrap.scss must contain zero @import "bootstrap/scss/*" imports'
+  );
+  assert.equal(
+    /bootstrap\/scss/.test(bootstrapScss),
+    false,
+    'bootstrap.scss must not reference bootstrap/scss'
+  );
+
   const topComment = bootstrapScss.slice(
     0,
     bootstrapScss.indexOf('@layer theme')
   );
-  assert.match(
-    topComment,
-    /\bcard\b/,
-    'bootstrap.scss left-out header comment must document card'
-  );
-
-  const mapRemoveBlock =
-    bootstrapScss.match(/\$utilities:\s*map-remove\(([\s\S]*?)\);/)?.[1] ?? '';
-  for (const utilityName of [
-    'border-opacity',
-    'font-size',
-    'line-height',
-    'padding-end',
+  for (const documentedPartial of [
+    'card',
+    'type',
+    'containers',
+    'grid',
+    'tables',
+    'forms',
+    'buttons',
+    'text-truncation',
+    'utilities',
   ]) {
-    assert.ok(
-      mapRemoveBlock.includes(`'${utilityName}'`),
-      `bootstrap.scss $utilities map-remove must exclude '${utilityName}'`
+    assert.match(
+      topComment,
+      new RegExp(`\\b${documentedPartial}\\b`),
+      `bootstrap.scss left-out header comment must document ${documentedPartial}`
     );
   }
 
-  // Verify alphabetical ordering inside $utilities map-remove.
-  const removedKeys = [...mapRemoveBlock.matchAll(/'([a-z-]+)'/g)].map(
-    (m) => m[1] ?? ''
-  );
-  const sortedKeys = [...removedKeys].sort((a, b) => a.localeCompare(b));
-  assert.deepEqual(
-    removedKeys,
-    sortedKeys,
-    'bootstrap.scss $utilities map-remove keys must remain alphabetically sorted'
-  );
-
-  // 2. Compile bootstrap.scss and confirm pruned classes are absent from compiled CSS.
+  // 2. Compile bootstrap.scss standalone and confirm lean :root --bs- vars + reboot only (< 6,000 B vs 12,155 B baseline).
   const compiledBootstrap = sass.compile(bootstrapScssPath, {
     style: 'compressed',
-    loadPaths: [join(webRoot, 'node_modules')],
-    quietDeps: true,
-    silenceDeprecations: ['import'],
   });
+  const compiledBootstrapBytes = Buffer.byteLength(
+    compiledBootstrap.css,
+    'utf8'
+  );
   assert.ok(
-    compiledBootstrap.css.length > 5000,
+    compiledBootstrapBytes > 3000,
     'compiled bootstrap.scss must be non-empty'
+  );
+  assert.ok(
+    compiledBootstrapBytes < 6000,
+    `compiled bootstrap.scss (${compiledBootstrapBytes} B) must stay under 6,000 B (baseline 12,155 B)`
+  );
+  assert.match(
+    compiledBootstrap.css,
+    /:root\{[\s\S]*--bs-/,
+    'compiled bootstrap.scss must emit :root --bs- custom properties'
+  );
+  assert.doesNotMatch(
+    compiledBootstrap.css,
+    /--bs-(?:blue|indigo|purple|pink|red|orange|yellow|green|teal|cyan|gray-\d+|breakpoint-|btn-|form-)/,
+    'compiled bootstrap.scss must omit unused Bootstrap :root palette/breakpoint/form/button variables'
+  );
+  assert.match(
+    compiledBootstrap.css,
+    /@layer bootstrap-reboot\{[\s\S]*box-sizing:border-box/,
+    'compiled bootstrap.scss must emit @layer bootstrap-reboot rules'
   );
   assert.doesNotMatch(
     compiledBootstrap.css,
@@ -129,10 +207,58 @@ function main() {
     /(?:^|[},])\.(?:border-opacity-\d+|fs-[1-6]|lh-(?:1|sm|base|lg)|pe-(?:(?:sm|md|lg|xl|xxl)-)?(?:[0-5]|auto))(?=[{.,:[ >~+])/,
     'compiled bootstrap.scss must not emit pruned utility classes'
   );
+  assert.doesNotMatch(
+    compiledBootstrap.css,
+    /(?:^|[},])\.(?:container(?:-fluid|-sm|-md|-lg|-xl|-xxl)?|row|col-|btn(?:-|$|[.{,: ])|form-control|form-check|table(?:-|$|[.{,: ])|text-truncate|d-flex)/,
+    'compiled bootstrap.scss must not emit .container, .row, .col-, .btn, .form-control, .form-check, .table, .text-truncate, or .d-flex selectors'
+  );
 
-  // 3. Zero non-test apps/web/src/ usages of Bootstrap .card and pruned utilities.
+  // 2b. Every var(--bs-*) referenced across non-test apps/web/src/app/style/** has a matching definition.
+  const definedBsVars = new Set<string>();
+  const referencedBsVars = new Map<string, string[]>();
+  for (const styleFile of collectStyleFiles(styleDir)) {
+    const src = readFileSync(styleFile, 'utf8');
+    const rel = relative(webRoot, styleFile);
+    for (const m of src.matchAll(/(--bs-[a-zA-Z0-9_-]+)\s*:/g)) {
+      if (m[1]) definedBsVars.add(m[1]);
+    }
+    for (const m of src.matchAll(/var\(\s*(--bs-[a-zA-Z0-9_-]+)/g)) {
+      const name = m[1];
+      if (!name) continue;
+      const list = referencedBsVars.get(name) ?? [];
+      if (!list.includes(rel)) list.push(rel);
+      referencedBsVars.set(name, list);
+    }
+  }
+  for (const [varName, files] of referencedBsVars.entries()) {
+    assert.ok(
+      definedBsVars.has(varName),
+      `${varName} referenced in ${files.join(', ')} must be defined in bootstrap.scss or style partials`
+    );
+  }
+
+  // 3. Zero non-test apps/web/src/ usages of Bootstrap .card and pruned Bootstrap utilities/components.
   const bannedClassTokenRe =
-    /(?:^|\s)(?:card(?:-(?:body|header|footer|title|subtitle|text|link|img(?:-(?:top|bottom|overlay))?|group))?|border-opacity-\d+|fs-[1-6]|lh-(?:1|sm|base|lg)|pe-(?:(?:sm|md|lg|xl|xxl)-)?(?:[0-5]|auto))(?=\s|$)/;
+    /^(?:card(?:-(?:body|header|footer|title|subtitle|text|link|img(?:-(?:top|bottom|overlay))?|group))?|border-opacity-\d+|fs-[1-6]|lh-(?:1|sm|base|lg)|pe-(?:(?:sm|md|lg|xl|xxl)-)?(?:[0-5]|auto))$/;
+  const bannedBootstrapTokens = new Set([
+    'd-md-none',
+    'd-print-none',
+    'd-none',
+    'd-block',
+    'd-flex',
+    'd-inline',
+    'd-inline-flex',
+    'w-100',
+    'h-100',
+    'text-truncate',
+    'table-light',
+    'table-responsive',
+    'form-control',
+    'form-check',
+    'form-check-input',
+    'btn-sm',
+    'rounded-pill',
+  ]);
   const bannedUtilityTokenRe =
     /\b(?:border-opacity-\d+|fs-[1-6]|lh-(?:1|sm|base|lg)|pe-(?:(?:sm|md|lg|xl|xxl)-)?(?:[0-5]|auto))\b/;
 
@@ -148,11 +274,23 @@ function main() {
       `${rel} must not use pruned Bootstrap utilities (border-opacity-*, fs-*, lh-*, pe-*)`
     );
     for (const cls of extractSourceClassStrings(src)) {
-      assert.doesNotMatch(
-        cls,
-        bannedClassTokenRe,
-        `${rel} className "${cls}" must not use Bootstrap .card or pruned utilities`
-      );
+      const tokens = cls
+        .replace(/\$\{[^}]+\}/g, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+      for (const token of tokens) {
+        assert.equal(
+          bannedBootstrapTokens.has(token),
+          false,
+          `${rel} className "${cls}" must not use pruned Bootstrap token "${token}"`
+        );
+        assert.doesNotMatch(
+          token,
+          bannedClassTokenRe,
+          `${rel} className "${cls}" must not use Bootstrap .card or pruned utility "${token}"`
+        );
+      }
     }
   }
 
@@ -167,6 +305,12 @@ function main() {
     ['.btn-outline-secondary', /\.btn-outline-secondary\b/],
     ['body .badge', /\bbody\s+\.badge\b/],
     ['.border-end-sm', /\.border-end-sm\b/],
+    [
+      'body .form-control.form-control:not(.border-0)',
+      /body\s+\.form-control\.form-control:not\(\.border-0\)/,
+    ],
+    ['.border-start-0', /\.border-start-0\b/],
+    ['.border-end-0', /\.border-end-0\b/],
   ];
   for (const [label, re] of prunedCustomPatterns) {
     assert.doesNotMatch(
@@ -183,10 +327,6 @@ function main() {
     ['.rate-scoreboard-dark rule', /\.rate-scoreboard-dark\s*\{/],
     ['.rate-product-card rule', /^\.rate-product-card\s*\{/m],
     ['.rate-category-card rule', /^\.rate-category-card\s*\{/m],
-    [
-      '.form-control border rule',
-      /body\s+\.form-control\.form-control:not\(\.border-0\)/,
-    ],
     ['.rate-stars-sm rule', /^\.rate-stars-sm\s*\{/m],
     ['.rate-stars-md rule', /^\.rate-stars-md\s*\{/m],
     ['.rate-stars-lg rule', /^\.rate-stars-lg\s*\{/m],
@@ -209,13 +349,13 @@ function main() {
   const compiledCustom = sass.compile(customScssPath, { style: 'compressed' });
   assert.doesNotMatch(
     compiledCustom.css,
-    /\.btn-dark|\.btn-outline-primary|\.btn-outline-success|\.btn-outline-danger|\.btn-outline-info|\.btn-outline-secondary|\.border-end-sm|\.bg-white\[class\*=bg-opacity-\]|body \.badge/,
+    /\.btn-dark|\.btn-outline-primary|\.btn-outline-success|\.btn-outline-danger|\.btn-outline-info|\.btn-outline-secondary|\.border-end-sm|\.bg-white\[class\*=bg-opacity-\]|body \.badge|\.form-control|\.border-start-0|\.border-end-0/,
     'compiled _custom.scss must omit all pruned _custom.scss selectors'
   );
   const compiledStyle = sass.compile(styleScssPath, { style: 'compressed' });
   assert.doesNotMatch(
     compiledStyle.css,
-    /\.btn-outline-success|\.btn-outline-info|\.border-end-sm|\.bg-white\[class\*=bg-opacity-\]|body \.badge/,
+    /\.btn-outline-success|\.btn-outline-info|\.border-end-sm|\.bg-white\[class\*=bg-opacity-\]|body \.badge|\.form-control|\.border-start-0|\.border-end-0/,
     'compiled style.scss must omit _custom.scss-only pruned selectors'
   );
   assert.match(

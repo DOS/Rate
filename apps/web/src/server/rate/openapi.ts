@@ -189,6 +189,25 @@ const VERSUS_OVERALL_SCORE_SOURCE = {
 const RATING_NOTE =
   ' Each product carries `rating_score_5`, the one rating every Rate page shows (the stored Bayesian score at one decimal, null when there is none).';
 
+const DISPLAY_LOCALE_PARAM: OpenApiParameter = {
+  name: 'locale',
+  in: 'query',
+  required: false,
+  description:
+    'Optional display language (`vi`, `en`, or `cs`; defaults to `vi`) for the additive `display_name` field while keeping raw `name` unchanged.',
+  schema: {
+    type: 'string',
+    enum: ['vi', 'en', 'cs'],
+    default: 'vi',
+  },
+};
+
+const DISPLAY_NAME_SCHEMA = {
+  type: 'string',
+  description:
+    'Localized human-readable product title for the requested `?locale=` (`vi`, `en`, or `cs`, defaulting to `vi`). Raw `name` stays unchanged.',
+} as const;
+
 const CANONICAL_DIRECTORY_SLUGS = Array.from(
   new Set(
     ALL_CANONICAL_CATEGORY_SLUGS.map(
@@ -213,6 +232,8 @@ const LEADERBOARD_ENTRY = {
   additionalProperties: true,
   properties: {
     slug: { type: 'string' },
+    name: { type: 'string' },
+    display_name: DISPLAY_NAME_SCHEMA,
     rating_score_5: RATING_SCORE_5,
     criteria_scores: CRITERIA_SCORES,
     category_criteria_scores: CATEGORY_CRITERIA_SCORES,
@@ -613,6 +634,7 @@ function buildBaseRateOpenApiSpec(
               description: 'Pagination offset (0-100000)',
               schema: { type: 'number', default: 0 },
             },
+            DISPLAY_LOCALE_PARAM,
           ],
           responses: {
             '200': {
@@ -632,6 +654,8 @@ function buildBaseRateOpenApiSpec(
                       additionalProperties: true,
                       properties: {
                         slug: { type: 'string' },
+                        name: { type: 'string' },
+                        display_name: DISPLAY_NAME_SCHEMA,
                         min_price: { type: ['number', 'null'] },
                         max_price: { type: ['number', 'null'] },
                         rating_score_5: RATING_SCORE_5,
@@ -681,6 +705,7 @@ function buildBaseRateOpenApiSpec(
                 'Canonical product slug or model_key (e.g. apple-iphone-16-128gb)',
               schema: { type: 'string' },
             },
+            DISPLAY_LOCALE_PARAM,
           ],
           responses: {
             '200': {
@@ -698,6 +723,8 @@ function buildBaseRateOpenApiSpec(
                         type: 'object',
                         additionalProperties: true,
                         properties: {
+                          name: { type: 'string' },
+                          display_name: DISPLAY_NAME_SCHEMA,
                           min_price: { type: ['number', 'null'] },
                           max_price: { type: ['number', 'null'] },
                           rating_score_5: RATING_SCORE_5,
@@ -766,6 +793,7 @@ function buildBaseRateOpenApiSpec(
                 'Published variant slug (1..120 characters, matching `^[a-zA-Z0-9._-]+$`).',
               schema: { type: 'string', maxLength: 120 },
             },
+            DISPLAY_LOCALE_PARAM,
           ],
           responses: {
             '200': {
@@ -1099,6 +1127,7 @@ function buildBaseRateOpenApiSpec(
                 'Comma-separated list of up to 4 canonical product slugs',
               schema: { type: 'string' },
             },
+            DISPLAY_LOCALE_PARAM,
           ],
           responses: {
             '200': {
@@ -1134,6 +1163,8 @@ function buildBaseRateOpenApiSpec(
                       additionalProperties: true,
                       properties: {
                         slug: { type: 'string' },
+                        name: { type: 'string' },
+                        display_name: DISPLAY_NAME_SCHEMA,
                         canonical_href: { type: 'string' },
                         rating_score_5: RATING_SCORE_5,
                         deal_radar: RADAR_REF,
@@ -1243,6 +1274,7 @@ function buildBaseRateOpenApiSpec(
               description: 'Optional custom value criterion weight (0..100).',
               schema: { type: 'number' },
             },
+            DISPLAY_LOCALE_PARAM,
           ],
           responses: {
             '200': {
@@ -1275,6 +1307,8 @@ function buildBaseRateOpenApiSpec(
                     properties: {
                       side: { type: 'string', enum: ['A', 'B'] },
                       slug: { type: 'string' },
+                      name: { type: 'string' },
+                      display_name: DISPLAY_NAME_SCHEMA,
                       overall_score_5: VERSUS_OVERALL_SCORE_5,
                       overall_score_source: VERSUS_OVERALL_SCORE_SOURCE,
                       overall_score_10: { type: ['number', 'null'] },
@@ -1391,6 +1425,8 @@ function buildBaseRateOpenApiSpec(
                     additionalProperties: true,
                     properties: {
                       slug: { type: 'string' },
+                      name: { type: 'string' },
+                      display_name: DISPLAY_NAME_SCHEMA,
                       rating_score_5: RATING_SCORE_5,
                       overall_score_5: VERSUS_OVERALL_SCORE_5,
                       overall_score_source: VERSUS_OVERALL_SCORE_SOURCE,
@@ -1405,6 +1441,8 @@ function buildBaseRateOpenApiSpec(
                     additionalProperties: true,
                     properties: {
                       slug: { type: 'string' },
+                      name: { type: 'string' },
+                      display_name: DISPLAY_NAME_SCHEMA,
                       rating_score_5: RATING_SCORE_5,
                       overall_score_5: VERSUS_OVERALL_SCORE_5,
                       overall_score_source: VERSUS_OVERALL_SCORE_SOURCE,
@@ -1440,6 +1478,7 @@ function buildBaseRateOpenApiSpec(
                 'Comma-separated list of up to 20 watched product slugs (none: an empty `items`)',
               schema: { type: 'string' },
             },
+            DISPLAY_LOCALE_PARAM,
           ],
           responses: {
             '200': {
@@ -1732,6 +1771,7 @@ function buildBaseRateOpenApiSpec(
                 'Estimated shipping cost in VND per distinct store order (`0..500000`, default `0`).',
               schema: { type: 'integer', default: 0 },
             },
+            DISPLAY_LOCALE_PARAM,
           ],
           responses: {
             '200': {
@@ -1766,6 +1806,10 @@ function buildBaseRateOpenApiSpec(
                           minTrust: { type: 'number' },
                           maxStores: { type: 'integer' },
                           shippingVnd: { type: 'integer' },
+                          locale: {
+                            type: 'string',
+                            enum: ['vi', 'en', 'cs'],
+                          },
                         },
                       },
                       items: {
@@ -1781,6 +1825,7 @@ function buildBaseRateOpenApiSpec(
                               format: 'uuid',
                             },
                             name: { type: 'string' },
+                            display_name: DISPLAY_NAME_SCHEMA,
                             brand: { type: ['string', 'null'] },
                             categorySlug: { type: ['string', 'null'] },
                             productHref: { type: ['string', 'null'] },
@@ -1893,6 +1938,7 @@ function buildBaseRateOpenApiSpec(
                 'Alternative to `q`: an e-commerce product or shop URL. Read only when `q` is absent.',
               schema: { type: 'string' },
             },
+            DISPLAY_LOCALE_PARAM,
           ],
           responses: {
             '200': {
@@ -1962,6 +2008,7 @@ function buildBaseRateOpenApiSpec(
                 'Optional observed strikethrough original price in VND (or percentage rate when `currency=PCT`) to test for fake-sale markup',
               schema: { type: 'number' },
             },
+            DISPLAY_LOCALE_PARAM,
           ],
           responses: {
             '200': {
@@ -2128,6 +2175,7 @@ function buildBaseRateOpenApiSpec(
                 default: 'full',
               },
             },
+            DISPLAY_LOCALE_PARAM,
           ],
           responses: {
             '200': {
@@ -2251,6 +2299,8 @@ function buildBaseRateOpenApiSpec(
                         type: ['object', 'null'],
                         additionalProperties: true,
                         properties: {
+                          name: { type: 'string' },
+                          display_name: DISPLAY_NAME_SCHEMA,
                           rating_score: { type: ['number', 'null'] },
                           rating_score_5: RATING_SCORE_5,
                         },
@@ -3315,6 +3365,7 @@ function buildBaseRateOpenApiSpec(
                 default: 20,
               },
             },
+            DISPLAY_LOCALE_PARAM,
           ],
           responses: {
             '200': {
@@ -3378,6 +3429,7 @@ function buildBaseRateOpenApiSpec(
                 default: 12,
               },
             },
+            DISPLAY_LOCALE_PARAM,
           ],
           responses: {
             '200': {
@@ -3417,6 +3469,8 @@ function buildBaseRateOpenApiSpec(
                           type: 'object',
                           additionalProperties: true,
                           properties: {
+                            productName: { type: 'string' },
+                            display_name: DISPLAY_NAME_SCHEMA,
                             currency: PRICE_CURRENCY_SCHEMA,
                           },
                         },
@@ -3427,6 +3481,8 @@ function buildBaseRateOpenApiSpec(
                           type: 'object',
                           additionalProperties: true,
                           properties: {
+                            productName: { type: 'string' },
+                            display_name: DISPLAY_NAME_SCHEMA,
                             currency: PRICE_CURRENCY_SCHEMA,
                           },
                         },
@@ -3437,6 +3493,8 @@ function buildBaseRateOpenApiSpec(
                           type: 'object',
                           additionalProperties: true,
                           properties: {
+                            productName: { type: 'string' },
+                            display_name: DISPLAY_NAME_SCHEMA,
                             currency: PRICE_CURRENCY_SCHEMA,
                           },
                         },
@@ -3866,6 +3924,7 @@ function buildBaseRateOpenApiSpec(
                 'The product page in its own category (e.g. `/laptops/<slug>`), for a link that never takes a 308 hop.',
             },
             name: { type: 'string' },
+            display_name: DISPLAY_NAME_SCHEMA,
             brand: { type: 'string' },
             current_min_price: { type: 'number' },
             current_max_price: { type: 'number' },
@@ -3900,7 +3959,14 @@ function buildBaseRateOpenApiSpec(
               ],
             },
             parsedUrl: { type: 'object' },
-            masterProduct: { type: ['object', 'null'] },
+            masterProduct: {
+              type: ['object', 'null'],
+              additionalProperties: true,
+              properties: {
+                name: { type: 'string' },
+                display_name: DISPLAY_NAME_SCHEMA,
+              },
+            },
             matchedOffer: { type: ['object', 'null'] },
             allOffers: { type: 'array', items: { type: 'object' } },
             discountAnalysis: { type: ['object', 'null'] },
@@ -3912,7 +3978,17 @@ function buildBaseRateOpenApiSpec(
               ],
             },
             merchantProfile: { anyOf: [MERCHANT_REF, { type: 'null' }] },
-            suggestions: { type: 'array', items: { type: 'object' } },
+            suggestions: {
+              type: 'array',
+              items: {
+                type: 'object',
+                additionalProperties: true,
+                properties: {
+                  name: { type: 'string' },
+                  display_name: DISPLAY_NAME_SCHEMA,
+                },
+              },
+            },
             radarSignal: { anyOf: [RADAR_DETAIL_REF, { type: 'null' }] },
           },
         },
@@ -4026,6 +4102,7 @@ function buildBaseRateOpenApiSpec(
           properties: {
             itemSlug: { type: 'string' },
             itemName: { type: 'string' },
+            display_name: DISPLAY_NAME_SCHEMA,
             offerId: { type: 'string' },
             offerTitle: { type: 'string' },
             offerUrl: { type: 'string' },
@@ -4282,6 +4359,7 @@ export function withItemModelDocs(
           id: { type: 'string', format: 'uuid' },
           slug: { type: 'string' },
           name: { type: 'string' },
+          display_name: DISPLAY_NAME_SCHEMA,
           display_names: {
             type: 'object',
             additionalProperties: { type: 'string' },
@@ -4418,6 +4496,7 @@ export function withItemModelDocs(
       item_key: { type: 'string', example: 'apple:iphone-16' },
       slug: { type: 'string', example: 'apple-iphone-16' },
       name: { type: 'string' },
+      display_name: DISPLAY_NAME_SCHEMA,
       brand: { type: 'string' },
       model: { type: 'string' },
       category_id: { type: ['string', 'null'], format: 'uuid' },

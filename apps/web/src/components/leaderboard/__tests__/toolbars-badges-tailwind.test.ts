@@ -1,4 +1,4 @@
-import { formatRatingValue } from '../../../lib/rating-display';
+import { formatRatingAttr } from '../../../lib/rating-display';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import Module from 'node:module';
@@ -161,16 +161,16 @@ async function main() {
     'Running toolbars, leaderboard badges & merchant share button Tailwind CSS v4 suite (DOS/Rate#2320)...'
   );
 
-  // 1. Verify @source entries in tailwind.css for all 4 migrated components.
+  // 1. Verify @source directory globs in tailwind.css.
   const tailwindCss = readFileSync(
     join(webSrcDir, 'app/style/tailwind.css'),
     'utf8'
   );
   for (const sourceLine of [
-    '@source "../../components/leaderboard/CategoryCatalogToolbar.tsx";',
-    '@source "../../components/leaderboard/ProductLeaderboardBadges.tsx";',
-    '@source "../../components/leaderboard/ProductSpecsExportToolbar.tsx";',
-    '@source "../../components/merchants/MerchantShareAuditButton.tsx";',
+    '@source "../../components";',
+    '@source "../../app";',
+    '@source not "../../**/__tests__";',
+    '@source not "../../app/style";',
   ]) {
     assert.ok(
       tailwindCss.includes(sourceLine),
@@ -431,8 +431,8 @@ async function main() {
         'min-h-[24px]',
         'rate-badge-stars',
         'role="img"',
-        `data-rating="${formatRatingValue(4.8, locale, 1)}"`,
-        `data-rating="${formatRatingValue(4.65, locale, 2)}"`,
+        `data-rating="${formatRatingAttr(4.8, locale, 1)}"`,
+        `data-rating="${formatRatingAttr(4.65, locale, 2)}"`,
         '#1/24',
         '#2',
         'aria-hidden="true"',
