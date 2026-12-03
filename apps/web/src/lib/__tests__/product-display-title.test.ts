@@ -2986,6 +2986,314 @@ function runTests() {
     'Sữa bột ILDONG Sữa non 100g'
   );
 
+  // 18. Supplements & Cosmetics display title fixes (#2545) and #2522 P2 hardenings
+  // 18a. Supplements orphaned container suffix (/hop, /lo, /chai, /goi, /tui) stripped cleanly while preserving D3/K2
+  const livespoAmpoules = {
+    name: 'Dạng lỏng Livespo Colon 20 ống/hộp',
+    brand: 'Livespo',
+    category_slug: 'supplements',
+    specifications: {
+      category_slug: 'supplements',
+      custom_fields: {
+        dosage_form: 'liquid',
+        serving_size: '20 ống',
+      },
+    },
+  };
+  assert.deepEqual(buildLocalizedDisplayNames(livespoAmpoules), {
+    vi: 'Dạng lỏng Livespo Colon 20 ống',
+    en: 'Livespo Colon Liquid 20 ống',
+    cs: 'Tekutá forma Livespo Colon 20 ống',
+  });
+
+  for (const [rawSuffix, servingSize] of [
+    ['30 gói/hộp', '30 gói'],
+    ['60 viên/lọ', '60 viên'],
+    ['100 viên/chai', '100 viên'],
+    ['30 gói/túi', '30 gói'],
+  ] as const) {
+    const prod = {
+      name: `Viên uống Livespo Navax D3/K2 ${rawSuffix}`,
+      brand: 'Livespo',
+      category_slug: 'supplements',
+      specifications: {
+        category_slug: 'supplements',
+        custom_fields: {
+          serving_size: servingSize,
+        },
+      },
+    };
+    assert.deepEqual(buildLocalizedDisplayNames(prod), {
+      vi: `Viên uống Livespo Navax D3/K2 ${servingSize}`,
+      en: `Livespo Navax D3/K2 ${servingSize}`,
+      cs: `Livespo Navax D3/K2 ${servingSize}`,
+    });
+  }
+
+  // 18b. Supplements container-prefixed serving_size does not duplicate core count+unit
+  const now120 = {
+    name: 'Viên nang mềm NOW Vitamin D3 5000 IU 120 Viên',
+    brand: 'NOW',
+    category_slug: 'supplements',
+    specifications: {
+      category_slug: 'supplements',
+      custom_fields: {
+        dosage_form: 'softgel',
+        serving_size: 'Lọ 120 Viên',
+      },
+    },
+  };
+  assert.deepEqual(buildLocalizedDisplayNames(now120), {
+    vi: 'Viên nang mềm NOW Vitamin D3 5000 IU 120 Viên',
+    en: 'NOW Vitamin D3 5000 IU 120 Viên Softgel',
+    cs: 'Měkká tobolka NOW Vitamin D3 5000 IU 120 Viên',
+  });
+
+  const blackmores90 = {
+    name: 'Blackmores Evening Primrose Oil 90 viên',
+    brand: 'Blackmores',
+    category_slug: 'supplements',
+    specifications: {
+      category_slug: 'supplements',
+      custom_fields: {
+        dosage_form: 'capsule',
+        serving_size: 'Chai 90 viên',
+      },
+    },
+  };
+  assert.deepEqual(buildLocalizedDisplayNames(blackmores90), {
+    vi: 'Viên nang Blackmores Evening Primrose Oil 90 viên',
+    en: 'Blackmores Evening Primrose Oil 90 viên Capsule',
+    cs: 'Kapsle Blackmores Evening Primrose Oil 90 viên',
+  });
+
+  const kirkland200 = {
+    name: 'Kirkland Signature Fish Oil 200 Viên',
+    brand: 'Kirkland Signature',
+    category_slug: 'supplements',
+    specifications: {
+      category_slug: 'supplements',
+      custom_fields: {
+        dosage_form: 'softgel',
+        serving_size: 'Hộp 200 Viên',
+      },
+    },
+  };
+  assert.deepEqual(buildLocalizedDisplayNames(kirkland200), {
+    vi: 'Viên nang mềm Kirkland Signature Fish Oil 200 Viên',
+    en: 'Kirkland Signature Fish Oil 200 Viên Softgel',
+    cs: 'Měkká tobolka Kirkland Signature Fish Oil 200 Viên',
+  });
+
+  const bottleOf90 = {
+    name: 'NOW Foods Vitamin D3 90 Softgels',
+    brand: 'NOW Foods',
+    category_slug: 'supplements',
+    specifications: {
+      category_slug: 'supplements',
+      custom_fields: {
+        dosage_form: 'softgel',
+        serving_size: 'Bottle of 90',
+      },
+    },
+  };
+  assert.deepEqual(buildLocalizedDisplayNames(bottleOf90), {
+    vi: 'Viên nang mềm NOW Foods Vitamin D3 90 Softgels',
+    en: 'NOW Foods Vitamin D3 90 Softgels',
+    cs: 'Měkká tobolka NOW Foods Vitamin D3 90 Softgels',
+  });
+
+  // 18c. Supplements redundant trailing bare count stripped before appending serving_size
+  const berocca10 = {
+    name: 'Viên sủi Berocca Performance bổ sung vitamin và khoáng chất 10',
+    brand: 'Berocca',
+    category_slug: 'supplements',
+    specifications: {
+      category_slug: 'supplements',
+      custom_fields: {
+        dosage_form: 'effervescent',
+        serving_size: '10 viên',
+      },
+    },
+  };
+  assert.deepEqual(buildLocalizedDisplayNames(berocca10), {
+    vi: 'Viên sủi Berocca Performance bổ sung vitamin và khoáng chất 10 viên',
+    en: 'Berocca Performance bổ sung vitamin và khoáng chất Effervescent Tablet 10 viên',
+    cs: 'Šumivá tableta Berocca Performance bổ sung vitamin và khoáng chất 10 viên',
+  });
+
+  const kudos30 = {
+    name: 'Viên uống Kudos Giảm Căng Thẳng 30',
+    brand: 'Kudos',
+    category_slug: 'supplements',
+    specifications: {
+      category_slug: 'supplements',
+      custom_fields: {
+        serving_size: '30 viên',
+      },
+    },
+  };
+  assert.deepEqual(buildLocalizedDisplayNames(kudos30), {
+    vi: 'Viên uống Kudos Giảm Căng Thẳng 30 viên',
+    en: 'Kudos Giảm Căng Thẳng 30 viên',
+    cs: 'Kudos Giảm Căng Thẳng 30 viên',
+  });
+
+  const blackmores50 = {
+    name: 'Viên uống Blackmores Multivitamin for men 50',
+    brand: 'Blackmores',
+    category_slug: 'supplements',
+    specifications: {
+      category_slug: 'supplements',
+      custom_fields: {
+        dosage_form: 'tablet',
+        serving_size: '50 viên',
+      },
+    },
+  };
+  assert.deepEqual(buildLocalizedDisplayNames(blackmores50), {
+    vi: 'Viên nén Blackmores Multivitamin for men 50 viên',
+    en: 'Blackmores Multivitamin for men Tablet 50 viên',
+    cs: 'Tableta Blackmores Multivitamin for men 50 viên',
+  });
+
+  // Negative cases for trailing bare count stripping (nutrient/code markers & punctuation)
+  for (const [name, brand, servingSize, expectedModel] of [
+    ['NOW Vitamin 20-B', 'NOW', '20 viên', 'Vitamin 20-B'],
+    ['Blackmores Omega 3', 'Blackmores', '3 viên', 'Omega 3'],
+    ['NOW Vitamin B12', 'NOW', '12 viên', 'Vitamin B12'],
+    ['NOW CoQ 10', 'NOW', '10 viên', 'CoQ 10'],
+    ['Blackmores Vitamin D3 30', 'Blackmores', '30 viên', 'Vitamin D3 30'],
+    ['NOW Vitamin K2 10', 'NOW', '10 viên', 'Vitamin K2 10'],
+    ['NOW Vitamin C 50', 'NOW', '50 viên', 'Vitamin C 50'],
+    ['NOW Vitamin E 50', 'NOW', '50 viên', 'Vitamin E 50'],
+    ['NOW Formula - 10', 'NOW', '10 viên', 'Formula - 10'],
+    ['NOW Formula / 10', 'NOW', '10 viên', 'Formula / 10'],
+    ['NOW Formula + 10', 'NOW', '10 viên', 'Formula + 10'],
+  ] as const) {
+    assert.equal(
+      formatProductDisplayTitle(
+        {
+          name,
+          brand,
+          category_slug: 'supplements',
+          specifications: {
+            category_slug: 'supplements',
+            custom_fields: { serving_size: servingSize },
+          },
+        },
+        'vi'
+      ),
+      `${brand} ${expectedModel} ${servingSize}`
+    );
+  }
+
+  // 18d. Cosmetics face masks must not be misclassified as sunscreen
+  const anTamMask = {
+    name: 'An Tâm Khẩu Trang Vải Chống Nắng Tia UV',
+    brand: 'An Tâm',
+    category_slug: 'cosmetics',
+  };
+  assert.deepEqual(buildLocalizedDisplayNames(anTamMask), {
+    vi: 'An Tâm Khẩu Trang Vải Chống Nắng Tia UV',
+    en: 'An Tâm Khẩu Trang Vải Chống Nắng Tia UV',
+    cs: 'An Tâm Khẩu Trang Vải Chống Nắng Tia UV',
+  });
+
+  for (const maskPhrase of ['Medical Mask', 'Surgical Mask'] as const) {
+    const faceMask = {
+      name: `An Tâm ${maskPhrase} Chống Nắng`,
+      brand: 'An Tâm',
+      category_slug: 'cosmetics',
+    };
+    assert.deepEqual(buildLocalizedDisplayNames(faceMask), {
+      vi: `An Tâm ${maskPhrase} Chống Nắng`,
+      en: `An Tâm ${maskPhrase} Chống Nắng`,
+      cs: `An Tâm ${maskPhrase} Chống Nắng`,
+    });
+  }
+
+  // 18e. #2522 P2 hardenings: `trong 1` in formula stage + longer unit aliases
+  const formulaTrong1 = {
+    name: 'Sữa bột Abbott Similac 2 trong 1 800g',
+    brand: 'Abbott',
+    category_slug: 'mother-baby',
+    specifications: {
+      category_slug: 'mother-baby',
+      custom_fields: {
+        product_type: 'formula_milk',
+        formula_stage: '1',
+        weight_or_size: '800g',
+      },
+    },
+  };
+  assert.deepEqual(buildLocalizedDisplayNames(formulaTrong1), {
+    vi: 'Sữa bột Abbott Similac 2 trong 1 Số 1 800g',
+    en: 'Abbott Similac 2 trong 1 Infant Formula Stage 1 800g',
+    cs: 'Kojenecké mléko Abbott Similac 2 trong 1 Stupeň 1 800g',
+  });
+
+  const formulaLongUnits = {
+    name: 'Sữa bột Nestlé NAN Optipro 1.5 litres',
+    brand: 'Nestlé NAN',
+    category_slug: 'mother-baby',
+    specifications: {
+      category_slug: 'mother-baby',
+      custom_fields: {
+        product_type: 'liquid_milk',
+        weight_or_size: '1.5L',
+      },
+    },
+  };
+  assert.deepEqual(buildLocalizedDisplayNames(formulaLongUnits), {
+    vi: 'Sữa pha sẵn Nestlé NAN Optipro 1.5L',
+    en: 'Nestlé NAN Optipro Ready-to-Feed Milk 1.5L',
+    cs: 'Tekuté kojenecké mléko Nestlé NAN Optipro 1,5L',
+  });
+
+  const formulaGramsUnit = {
+    name: 'Sữa bột Abbott Ensure Gold 850 grams',
+    brand: 'Abbott',
+    category_slug: 'mother-baby',
+    specifications: {
+      category_slug: 'mother-baby',
+      custom_fields: {
+        product_type: 'formula_milk',
+        weight_or_size: '850g',
+      },
+    },
+  };
+  assert.deepEqual(buildLocalizedDisplayNames(formulaGramsUnit), {
+    vi: 'Sữa bột Abbott Ensure Gold 850g',
+    en: 'Abbott Ensure Gold Infant Formula 850g',
+    cs: 'Kojenecké mléko Abbott Ensure Gold 850g',
+  });
+
+  // Idempotency across vi/en/cs for #2545 fixtures
+  for (const fixture of [
+    livespoAmpoules,
+    now120,
+    blackmores90,
+    kirkland200,
+    bottleOf90,
+    berocca10,
+    kudos30,
+    blackmores50,
+    anTamMask,
+    formulaTrong1,
+    formulaLongUnits,
+    formulaGramsUnit,
+  ]) {
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const first = formatProductDisplayTitle(fixture, locale);
+      assert.equal(
+        formatProductDisplayTitle({ ...fixture, name: first }, locale),
+        first,
+        `#2545 idempotent (${locale}): ${first}`
+      );
+    }
+  }
+
   console.warn('✅ product-display-title suite passed');
 }
 
