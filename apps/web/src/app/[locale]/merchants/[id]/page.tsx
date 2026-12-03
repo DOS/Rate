@@ -9,6 +9,7 @@ import { Link } from '@/lib/navigation';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import {
   isCanonicalCategorySlug,
+  resolveMerchantReviewProductTitle,
   resolveProductImageUrl,
 } from '@/lib/rate-api';
 import {
@@ -1216,6 +1217,10 @@ export default async function MerchantProfilePage({
                 <div className="grid grid-cols-1 gap-[16px] md:grid-cols-2">
                   {merchant.recent_reviews.slice(0, 12).map((rev) => {
                     const isAuthentic = rev.include_in_rating;
+                    const revProductTitle = resolveMerchantReviewProductTitle(
+                      rev,
+                      locale
+                    );
                     const revProductHref = rev.master_slug
                       ? resolveMerchantProductHref({
                           categorySlug: rev.master_category_slug,
@@ -1277,14 +1282,14 @@ export default async function MerchantProfilePage({
                                   className="inline-flex min-h-[24px] items-center text-[13px] text-ink-primary no-underline hover:underline lg:min-h-0"
                                 >
                                   <ContentText
-                                    text={rev.product_title}
+                                    text={revProductTitle}
                                     locale={locale}
                                   />
                                 </Link>
                               ) : (
                                 <div className="text-[13px] text-fg-secondary">
                                   <ContentText
-                                    text={rev.product_title}
+                                    text={revProductTitle}
                                     locale={locale}
                                   />
                                 </div>

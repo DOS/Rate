@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { formatProductDisplayTitle } from '@/lib/product-display-title';
+import { resolveMerchantReviewProductTitle } from '@/lib/rate-api';
 import { getCachedMerchantProfileById } from '@/server/rate';
 import {
   PUBLIC_API_CORS_HEADERS,
@@ -24,7 +25,8 @@ type RouteContext = {
  * Returns detailed Merchant Trust Profile, Dual Risk Breakdown, Listings with Fake Discount verdicts,
  * and recent buyer reviews with AI flags.
  * Accepts optional `?locale=vi|en|cs` (defaults to `vi`) to attach additive `display_name`
- * on each listing's `master_product` without mutating cached profile data or raw `name`.
+ * on each listing's `master_product` and `product_display_name` on each entry in `recent_reviews`
+ * without mutating cached profile data or raw `name` / `product_title`.
  */
 export async function GET(request: Request, context: RouteContext) {
   try {
@@ -80,6 +82,10 @@ export async function GET(request: Request, context: RouteContext) {
           },
         };
       }),
+      recent_reviews: publicProfile.recent_reviews.map((rev) => ({
+        ...rev,
+        product_display_name: resolveMerchantReviewProductTitle(rev, locale),
+      })),
     };
 
     return NextResponse.json(

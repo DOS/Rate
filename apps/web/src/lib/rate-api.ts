@@ -3310,10 +3310,26 @@ export interface MerchantProfileDetail extends MerchantSummary {
     ReviewItem & {
       product_id: string;
       product_title: string;
+      product_display_names?: LocalizedDisplayNames;
       master_slug: string | null;
       master_category_slug: string | null;
     }
   >;
+}
+
+/**
+ * Resolves the localized product display title for a merchant recent review entry,
+ * falling back to the raw listing `product_title` when absent or blank.
+ */
+export function resolveMerchantReviewProductTitle(
+  rev: {
+    product_title: string;
+    product_display_names?: LocalizedDisplayNames | null;
+  },
+  locale?: string | null
+): string {
+  const loc = toFormatLocale(locale);
+  return rev.product_display_names?.[loc]?.trim() || rev.product_title;
 }
 
 export interface RatePlatformStats {
@@ -4647,6 +4663,9 @@ export async function getMerchantProfileBase(
       id: r.id,
       product_id: r.product_id,
       product_title: prod?.title || 'Sản phẩm niêm yết',
+      ...(prod?.master_product?.display_names
+        ? { product_display_names: prod.master_product.display_names }
+        : {}),
       master_slug: prod?.master_product?.slug || null,
       master_category_slug: prod?.master_product?.category_slug || null,
       author_name: r.author_name || 'Khách hàng',
