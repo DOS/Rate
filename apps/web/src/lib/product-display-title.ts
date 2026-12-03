@@ -98,6 +98,13 @@ export type LocalizedDisplayNames = Readonly<Record<FormatLocale, string>>;
 const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
   Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 
+function lookupOwn<T>(
+  table: Readonly<Record<string, T>>,
+  key: string
+): T | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
 const UNIT_SUFFIX_BLACKLIST = new Set([
   'hz',
   'khz',
@@ -841,7 +848,7 @@ function resolveDoorStyleLabel(
       cs: 'mini',
     },
   };
-  return map[key]?.[locale] ?? '';
+  return lookupOwn(map, key)?.[locale] ?? '';
 }
 
 function resolveWashingStyleLabel(
@@ -1130,7 +1137,7 @@ function formatTvTitle(
     resolution,
     resolutionNameMatch?.value ?? '',
     resolutionNameMatch?.matchedText ?? '',
-    ...(TV_RESOLUTION_SYNONYMS[resolution] ?? []),
+    ...(lookupOwn(TV_RESOLUTION_SYNONYMS, resolution) ?? []),
     ...(sizeInch !== null
       ? [
           `${sizeInch} inch`,
@@ -2016,14 +2023,14 @@ function formatMonitorTitle(
     panelType,
     panelNameMatch?.value ?? '',
     panelNameMatch?.matchedText ?? '',
-    ...(MONITOR_PANEL_SYNONYMS[panelType] ?? []),
+    ...(lookupOwn(MONITOR_PANEL_SYNONYMS, panelType) ?? []),
     ...(panelNameMatch
-      ? (MONITOR_PANEL_SYNONYMS[panelNameMatch.value] ?? [])
+      ? (lookupOwn(MONITOR_PANEL_SYNONYMS, panelNameMatch.value) ?? [])
       : []),
     resolution,
     resolutionNameMatch?.value ?? '',
     resolutionNameMatch?.matchedText ?? '',
-    ...(MONITOR_RESOLUTION_SYNONYMS[resolution] ?? []),
+    ...(lookupOwn(MONITOR_RESOLUTION_SYNONYMS, resolution) ?? []),
     hzToken,
     hzFallback?.matchedText ?? '',
     ...(hzVal !== null ? [`${hzVal} Hz`, `${hzVal}Hz`] : []),
@@ -2942,10 +2949,10 @@ function formatCosmeticsTitle(
 ): string {
   const cleanName = cleanConsumableName(product);
 
-  const explicitFormCode =
-    COSMETICS_FORM_CODE_ALIASES[
-      normalizeConsumableLookupKey(custom.product_form)
-    ];
+  const explicitFormCode = lookupOwn(
+    COSMETICS_FORM_CODE_ALIASES,
+    normalizeConsumableLookupKey(custom.product_form)
+  );
   const fallbackFormCode = !explicitFormCode
     ? matchFirstRule(cleanName, COSMETICS_FORM_RULES)?.value
     : undefined;
@@ -3213,10 +3220,10 @@ function formatSupplementsTitle(
 ): string {
   const cleanName = cleanConsumableName(product);
 
-  const explicitDosageCode =
-    SUPPLEMENTS_DOSAGE_CODE_ALIASES[
-      normalizeConsumableLookupKey(custom.dosage_form)
-    ];
+  const explicitDosageCode = lookupOwn(
+    SUPPLEMENTS_DOSAGE_CODE_ALIASES,
+    normalizeConsumableLookupKey(custom.dosage_form)
+  );
   const fallbackDosageCode = !explicitDosageCode
     ? matchFirstRule(cleanName, SUPPLEMENTS_DOSAGE_RULES)?.value
     : undefined;
@@ -3561,10 +3568,10 @@ function formatMotherBabyTitle(
 ): string {
   const cleanName = cleanConsumableName(product);
 
-  const explicitTypeCode =
-    MOTHER_BABY_TYPE_CODE_ALIASES[
-      normalizeConsumableLookupKey(custom.product_type)
-    ];
+  const explicitTypeCode = lookupOwn(
+    MOTHER_BABY_TYPE_CODE_ALIASES,
+    normalizeConsumableLookupKey(custom.product_type)
+  );
   const fallbackTypeCode = !explicitTypeCode
     ? matchFirstRule(cleanName, MOTHER_BABY_TYPE_RULES)?.value
     : undefined;
@@ -3914,10 +3921,10 @@ function formatBankSavingsTitle(
   if (!base) return '';
 
   const termMonths = parseBankTermMonths(product, custom);
-  const channelCode =
-    BANK_SAVINGS_CHANNEL_ALIASES[
-      normalizeConsumableLookupKey(custom.account_type ?? custom.channel)
-    ];
+  const channelCode = lookupOwn(
+    BANK_SAVINGS_CHANNEL_ALIASES,
+    normalizeConsumableLookupKey(custom.account_type ?? custom.channel)
+  );
 
   const trailing: string[] = [];
   if (termMonths !== null && !hasBankTermMonthsToken(base, termMonths)) {
@@ -4097,9 +4104,14 @@ function formatIssuerOfferTitle(
   const base = buildServiceTitleBase(product, brand);
   if (!base) return '';
 
-  const network =
-    ISSUER_NETWORK_LABELS[normalizeConsumableLookupKey(custom.card_network)];
-  const tier = BANK_TIER_LABELS[normalizeConsumableLookupKey(custom.card_tier)];
+  const network = lookupOwn(
+    ISSUER_NETWORK_LABELS,
+    normalizeConsumableLookupKey(custom.card_network)
+  );
+  const tier = lookupOwn(
+    BANK_TIER_LABELS,
+    normalizeConsumableLookupKey(custom.card_tier)
+  );
 
   const trailing: string[] = [];
   if (network && !ISSUER_NETWORK_PRESENCE_RE[network].test(base)) {

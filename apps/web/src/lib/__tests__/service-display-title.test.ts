@@ -610,6 +610,52 @@ function runTests() {
     'Vietcombank Tiết kiệm'
   );
 
+  // Prototype-property lookup guards (no TypeError on constructor/toString/valueOf/hasOwnProperty/__proto__)
+  for (const protoKey of [
+    'constructor',
+    'toString',
+    'valueOf',
+    'hasOwnProperty',
+    '__proto__',
+  ] as const) {
+    assert.equal(
+      formatProductDisplayTitle(
+        {
+          name: 'VPBank Card',
+          brand: 'VPBank',
+          category_slug: 'credit-cards',
+          specifications: {
+            category_slug: 'credit-cards',
+            custom_fields: {
+              card_network: protoKey,
+              card_tier: protoKey,
+            },
+          },
+        },
+        'vi'
+      ),
+      'VPBank Card'
+    );
+    assert.equal(
+      formatProductDisplayTitle(
+        {
+          name: 'Vietcombank Tiết kiệm',
+          brand: 'Vietcombank',
+          category_slug: 'bank-savings',
+          specifications: {
+            category_slug: 'bank-savings',
+            custom_fields: {
+              channel: protoKey,
+              account_type: protoKey,
+            },
+          },
+        },
+        'en'
+      ),
+      'Vietcombank Tiết kiệm'
+    );
+  }
+
   // Code-point-safe output clipping (<= 260 chars, never splits surrogate pairs)
   const emojiLongOut = formatProductDisplayTitle(
     {
