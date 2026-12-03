@@ -46,6 +46,10 @@ import {
   SOURCED_SEEDS_WAVE4_CAMERAS,
   SOURCED_SEEDS_WAVE4_WASHERS,
 } from './flagship-seed-sourced-wave4-appliances-cameras.js';
+import {
+  SOURCED_SEEDS_WAVE5_MONITORS,
+  SOURCED_SEEDS_WAVE5_TVS,
+} from './flagship-seed-sourced-wave5-tvs-monitors.js';
 
 /** Distinct chains a draft needs before it may publish. */
 export const MIN_PUBLISH_CHAINS = 2;
@@ -78,6 +82,8 @@ export const SOURCED_SEED_SETS: readonly (readonly FlagshipDeviceSeed[])[] = [
   SOURCED_SEEDS_WAVE4_WASHERS,
   SOURCED_SEEDS_WAVE4_AIR_CONDITIONERS,
   SOURCED_SEEDS_WAVE4_CAMERAS,
+  SOURCED_SEEDS_WAVE5_TVS,
+  SOURCED_SEEDS_WAVE5_MONITORS,
 ];
 
 /** The minimal seed shape the provenance check reads. */
