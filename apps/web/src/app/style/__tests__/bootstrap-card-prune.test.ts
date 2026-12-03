@@ -5,12 +5,27 @@ import { fileURLToPath } from 'node:url';
 import * as sass from 'sass';
 
 const here = dirname(fileURLToPath(import.meta.url));
+const styleDir = join(here, '..');
 const bootstrapScssPath = join(here, '../scss/bootstrap.scss');
 const customScssPath = join(here, '../scss/_custom.scss');
 const styleScssPath = join(here, '../scss/style.scss');
 const tailwindCssPath = join(here, '../tailwind.css');
 const webRoot = join(here, '../../../..');
 const webSrcDir = join(webRoot, 'src');
+
+function collectStyleFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === '__tests__' || entry.name === 'node_modules') continue;
+      out.push(...collectStyleFiles(full));
+    } else if (/\.(scss|css)$/.test(entry.name)) {
+      out.push(full);
+    }
+  }
+  return out;
+}
 
 function collectFiles(
   dir: string,
@@ -115,16 +130,13 @@ function main() {
   ].map((m) => m[1] ?? '');
   assert.deepEqual(
     importedBootstrapPartials,
-    [
-      'functions',
-      'variables',
-      'variables-dark',
-      'maps',
-      'mixins',
-      'root',
-      'reboot',
-    ],
-    'bootstrap.scss must import ONLY functions, variables, variables-dark, maps, mixins, root, and reboot'
+    [],
+    'bootstrap.scss must contain zero @import "bootstrap/scss/*" imports'
+  );
+  assert.equal(
+    /bootstrap\/scss/.test(bootstrapScss),
+    false,
+    'bootstrap.scss must not reference bootstrap/scss'
   );
 
   const topComment = bootstrapScss.slice(
@@ -149,21 +161,31 @@ function main() {
     );
   }
 
-  // 2. Compile bootstrap.scss and confirm :root --bs- vars + reboot only (zero component/layout/utility classes).
+  // 2. Compile bootstrap.scss standalone and confirm lean :root --bs- vars + reboot only (< 6,000 B vs 12,155 B baseline).
   const compiledBootstrap = sass.compile(bootstrapScssPath, {
     style: 'compressed',
-    loadPaths: [join(webRoot, 'node_modules')],
-    quietDeps: true,
-    silenceDeprecations: ['import'],
   });
+  const compiledBootstrapBytes = Buffer.byteLength(
+    compiledBootstrap.css,
+    'utf8'
+  );
   assert.ok(
-    compiledBootstrap.css.length > 5000,
+    compiledBootstrapBytes > 3000,
     'compiled bootstrap.scss must be non-empty'
+  );
+  assert.ok(
+    compiledBootstrapBytes < 6000,
+    `compiled bootstrap.scss (${compiledBootstrapBytes} B) must stay under 6,000 B (baseline 12,155 B)`
   );
   assert.match(
     compiledBootstrap.css,
-    /:root[\s\S]*--bs-/,
+    /:root\{[\s\S]*--bs-/,
     'compiled bootstrap.scss must emit :root --bs- custom properties'
+  );
+  assert.doesNotMatch(
+    compiledBootstrap.css,
+    /--bs-(?:blue|indigo|purple|pink|red|orange|yellow|green|teal|cyan|gray-\d+|breakpoint-|btn-|form-)/,
+    'compiled bootstrap.scss must omit unused Bootstrap :root palette/breakpoint/form/button variables'
   );
   assert.match(
     compiledBootstrap.css,
@@ -185,6 +207,30 @@ function main() {
     /(?:^|[},])\.(?:container(?:-fluid|-sm|-md|-lg|-xl|-xxl)?|row|col-|btn(?:-|$|[.{,: ])|form-control|form-check|table(?:-|$|[.{,: ])|text-truncate|d-flex)/,
     'compiled bootstrap.scss must not emit .container, .row, .col-, .btn, .form-control, .form-check, .table, .text-truncate, or .d-flex selectors'
   );
+
+  // 2b. Every var(--bs-*) referenced across non-test apps/web/src/app/style/** has a matching definition.
+  const definedBsVars = new Set<string>();
+  const referencedBsVars = new Map<string, string[]>();
+  for (const styleFile of collectStyleFiles(styleDir)) {
+    const src = readFileSync(styleFile, 'utf8');
+    const rel = relative(webRoot, styleFile);
+    for (const m of src.matchAll(/(--bs-[a-zA-Z0-9_-]+)\s*:/g)) {
+      if (m[1]) definedBsVars.add(m[1]);
+    }
+    for (const m of src.matchAll(/var\(\s*(--bs-[a-zA-Z0-9_-]+)/g)) {
+      const name = m[1];
+      if (!name) continue;
+      const list = referencedBsVars.get(name) ?? [];
+      if (!list.includes(rel)) list.push(rel);
+      referencedBsVars.set(name, list);
+    }
+  }
+  for (const [varName, files] of referencedBsVars.entries()) {
+    assert.ok(
+      definedBsVars.has(varName),
+      `${varName} referenced in ${files.join(', ')} must be defined in bootstrap.scss or style partials`
+    );
+  }
 
   // 3. Zero non-test apps/web/src/ usages of Bootstrap .card and pruned Bootstrap utilities/components.
   const bannedClassTokenRe =
