@@ -8,7 +8,10 @@ import {
   getCachedItemLinksForMasters,
   getItemSlugByVariantSlug,
 } from './item-directory';
-import { buildCanonicalMasterHrefs } from '../../lib/item-page';
+import {
+  buildCanonicalMasterHrefs,
+  canonicalizeMasterRouteHrefs,
+} from '../../lib/item-page';
 import { canonicalizeBranchSiblingHrefs } from '../../lib/place-details';
 import { getCachedItemBySlug } from './item-route';
 import {
@@ -996,9 +999,30 @@ export const getCachedRatePlatformStats = cache(async () => {
   )();
   // RATE_ITEM_MODEL on: "products tracked" counts Items (#1155).
   const itemCount = await getItemCount();
-  return itemCount == null
-    ? stats
-    : { ...stats, masterProductsCount: itemCount };
+  const counted =
+    itemCount == null ? stats : { ...stats, masterProductsCount: itemCount };
+  // A review's product link goes to the Item page, not to a master slug the
+  // site redirects (DOS/Rate#2411). Read outside the 10 minute stats entry;
+  // a failed Item read keeps the master links.
+  const masterIds = counted.recentReviewsSample
+    .map((r) => r.masterId)
+    .filter((id): id is string => Boolean(id));
+  if (masterIds.length === 0) return counted;
+  try {
+    const links = await getCachedItemLinksForMasters(masterIds);
+    return {
+      ...counted,
+      recentReviewsSample: canonicalizeMasterRouteHrefs(
+        counted.recentReviewsSample,
+        links
+      ),
+    };
+  } catch (error) {
+    log.warn('review item link lookup failed, keeping master hrefs', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return counted;
+  }
 });
 
 /** Slugs of categories that currently have at least one published product. */

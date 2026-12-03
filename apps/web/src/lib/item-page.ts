@@ -842,3 +842,43 @@ export function buildCanonicalMasterHrefs(
   }
   return out;
 }
+
+/**
+ * Points each row's `masterRouteHref` at the master's Item page (DOS/Rate#2411):
+ * the home page's recent reviews link `/{category}/{master slug}`, which the
+ * site answers with a permanent redirect once the master has an Item. A row
+ * without a master id, a link, or a `/{category}/{slug}` href keeps its href,
+ * and a row already on the canonical href keeps the same object.
+ */
+export function canonicalizeMasterRouteHrefs<
+  T extends {
+    readonly masterId?: string | null;
+    readonly masterSlug: string | null;
+    readonly masterRouteHref?: string | null;
+  },
+>(rows: readonly T[], links: ReadonlyMap<string, MasterItemLinkLike>): T[] {
+  const masters = new Map<
+    string,
+    { id: string; slug: string; categorySlug: string }
+  >();
+  for (const row of rows) {
+    const category = /^\/([^/?#]+)\//.exec(row.masterRouteHref ?? '')?.[1];
+    if (!row.masterId || !row.masterSlug || !category) continue;
+    masters.set(row.masterId, {
+      id: row.masterId,
+      slug: row.masterSlug,
+      categorySlug: category,
+    });
+  }
+  const hrefs = buildCanonicalMasterHrefs([...masters.values()], links);
+  return rows.map((row) => {
+    // Only a row that has its own `/{category}/{slug}` href is rewritten.
+    const href =
+      row.masterId && /^\/[^/?#]+\//.test(row.masterRouteHref ?? '')
+        ? hrefs[row.masterId]
+        : undefined;
+    return href && href !== row.masterRouteHref
+      ? { ...row, masterRouteHref: href }
+      : row;
+  });
+}

@@ -3334,6 +3334,8 @@ export interface RatePlatformStats {
     ReviewItem & {
       productTitle: string;
       masterSlug: string | null;
+      /** The master's id, so the web layer can point the link at its Item (DOS/Rate#2411). */
+      masterId?: string | null;
       masterRouteHref?: string | null;
     }
   >;
@@ -5098,11 +5100,18 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
 
   const prodInfoById = new Map<
     string,
-    { title: string; masterSlug: string | null; masterRouteHref: string | null }
+    {
+      title: string;
+      masterId: string | null;
+      masterSlug: string | null;
+      masterRouteHref: string | null;
+    }
   >();
   for (const p of prodRows) {
     prodInfoById.set(p.id, {
       title: p.title,
+      masterId:
+        p.cluster_id && masterSlugById.has(p.cluster_id) ? p.cluster_id : null,
       masterSlug: p.cluster_id
         ? masterSlugById.get(p.cluster_id) || null
         : null,
@@ -5180,6 +5189,7 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
         signals: vf?.signals || null,
         productTitle: pInfo?.title || 'Sản phẩm công nghệ',
         masterSlug: pInfo?.masterSlug || null,
+        masterId: pInfo?.masterId || null,
         masterRouteHref: pInfo?.masterRouteHref || null,
       };
       item.trust_assessment = evaluateReviewTrustAssessment(item, {
