@@ -151,6 +151,7 @@ import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import {
   formatDecimal,
+  formatDecimalMachine,
   formatListingPrice,
   formatNumber,
   formatPriceVnd,
@@ -160,6 +161,7 @@ import {
 import { formatPlaceBrandLabel } from '@/lib/place-details';
 import {
   displayedScore5,
+  formatRatingAttr,
   formatRatingValue,
   formatScoreFixed,
   formatStarsText,
@@ -1592,7 +1594,7 @@ export function buildSpecGroups(
           renderValue: (p) => {
             const exp5 = resolveCompareExpertRating5Shown(p);
             return exp5 != null
-              ? `${expertPrefix} ${formatRatingValue(exp5, locale, 1)} / ${formatDecimal(5, locale, 1)}`
+              ? `${expertPrefix} ${formatRatingAttr(exp5, locale, 1)} / ${formatDecimalMachine(5, locale, 1)}`
               : '-';
           },
           // On screen the cell is stars (rendered below); this text only

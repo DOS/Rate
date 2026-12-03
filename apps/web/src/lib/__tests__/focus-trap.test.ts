@@ -394,8 +394,12 @@ async function runMarkdownLocaleTests() {
       locale,
       t: tDetail,
     });
-    assert.match(shareMd, /★ 4\.50\/5\.0 \(12 /);
-    assert.match(shareMd, /★ 4\.2\b/);
+    // vi writes ratings with a decimal comma (DOS/Rate#2413), en keeps the dot.
+    assert.match(
+      shareMd,
+      locale === 'vi' ? /★ 4,50\/5,0 \(12 / : /★ 4\.50\/5\.0 \(12 /
+    );
+    assert.match(shareMd, locale === 'vi' ? /★ 4,2\b/ : /★ 4\.2\b/);
     assert.doesNotMatch(shareMd, /8\.4/);
     assert.match(shareMd, /15\.990\.000 ₫ \(3 /);
   }

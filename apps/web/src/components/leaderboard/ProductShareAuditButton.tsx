@@ -21,7 +21,7 @@ import {
   formatListingPrice,
   formatNumber,
   hasListingUnitSuffix,
-  localizeDecimalPoints,
+  formatPlainDecimal,
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
 import {
@@ -207,7 +207,7 @@ export function buildShareAuditMarkdown(params: {
   const userScoreStr =
     safeUserScore5 > 0
       ? params.t('shareAuditMdUserScoreVal', {
-          score: localizeDecimalPoints(
+          score: formatPlainDecimal(
             formatScoreFixed(safeUserScore5, 2),
             locale
           ),

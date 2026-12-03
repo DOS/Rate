@@ -271,7 +271,10 @@ function main() {
     assert.equal(
       text,
       'key' in copy
-        ? breakdown.explanationVi.replace(/^Trọng số /, 'Ước tính ')
+        ? // The server text writes 0.25x; the UI message uses the vi comma (#2413).
+          breakdown.explanationVi
+            .replace(/^Trọng số /, 'Ước tính ')
+            .replace(/(\d)\.(\d)/g, '$1,$2')
         : breakdown.explanationVi,
       kind
     );
@@ -360,7 +363,7 @@ function main() {
       explanationVi: '  Trọng số\u0000\r\n0.00x  ',
       explanationKind: 'seeding',
     }),
-    { key: 'weightExplanationSeeding', values: { weight: '0.00' } }
+    { key: 'weightExplanationSeeding', values: { weight: '0,00' } }
   );
   assert.deepEqual(
     weightExplanationCopy({
@@ -1095,15 +1098,15 @@ function main() {
   });
   assert.match(
     viLaptopHtml,
-    /data-testid="review-criterion-badge-keyboard"[^>]*>\s*<span class="rate-rv-inline-label">Bàn phím và touchpad<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4\.5<\/strong><\/span>/
+    /data-testid="review-criterion-badge-keyboard"[^>]*>\s*<span class="rate-rv-inline-label">Bàn phím và touchpad<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4,5<\/strong><\/span>/
   );
   assert.match(
     viLaptopHtml,
-    /data-testid="review-criterion-badge-thermals"[^>]*>\s*<span class="rate-rv-inline-label">Tản nhiệt và độ ồn<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4\.0<\/strong><\/span>/
+    /data-testid="review-criterion-badge-thermals"[^>]*>\s*<span class="rate-rv-inline-label">Tản nhiệt và độ ồn<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4,0<\/strong><\/span>/
   );
   assert.match(
     viLaptopHtml,
-    /data-testid="review-criterion-badge-display"[^>]*>\s*<span class="rate-rv-inline-label">Màn hình<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4\.0<\/strong><\/span>/
+    /data-testid="review-criterion-badge-display"[^>]*>\s*<span class="rate-rv-inline-label">Màn hình<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4,0<\/strong><\/span>/
   );
   assert.doesNotMatch(viLaptopHtml, /data-criterion-card="camera"/);
 

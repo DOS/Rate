@@ -20,7 +20,7 @@ import {
 import type { RadarSignal } from '@/lib/deal-radar';
 import {
   formatListingPrice,
-  formatPlainNumber,
+  formatPlainPercent,
   normalizePriceCurrency,
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
@@ -1126,7 +1126,8 @@ export function formatOmnibusAuditCopy(
     formatListingPrice(amount, resolvedCurrency, locale);
   const priceOrDash = (amount: number | null) =>
     amount != null && amount > 0 ? fmtVnd(amount) : '-';
-  const fmtNum = (num: number) => formatPlainNumber(num, locale);
+  // Every number passed through here is a percent argument.
+  const fmtNum = (num: number) => formatPlainPercent(num, locale);
 
   const isFake = vd === 'fake_strikethrough_above_floor';
   const isExag = vd === 'exaggerated_strikethrough';

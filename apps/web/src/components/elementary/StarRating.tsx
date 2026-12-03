@@ -2,6 +2,7 @@ import { useLocale, useTranslations } from 'next-intl';
 import {
   displayRating,
   formatRatingCount,
+  formatRatingAttr,
   formatRatingValue,
   ratingFillPercent,
   ratingTone,
@@ -75,7 +76,7 @@ export default function StarRating({
       aria-label={label}
       title={title}
       data-testid={testId}
-      data-rating={valueText}
+      data-rating={formatRatingAttr(rating, locale, digits)}
     >
       <span className="rate-stars-icons" aria-hidden="true">
         <span className="rate-stars-track">
