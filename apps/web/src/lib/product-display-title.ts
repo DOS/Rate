@@ -619,6 +619,34 @@ function stripCategoryPhrases(text: string): string {
   return out.replace(/\s+/g, ' ').trim();
 }
 
+function findTrailingUnclosedParenIndex(text: string): number {
+  if (!text) return -1;
+  let openCount = 0;
+  let closeCount = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '(') openCount++;
+    else if (ch === ')') closeCount++;
+  }
+  if (openCount <= closeCount) return -1;
+  const lastOpen = text.lastIndexOf('(');
+  const lastClose = text.lastIndexOf(')');
+  if (lastOpen <= lastClose || lastOpen <= 0) return -1;
+  return lastOpen;
+}
+
+function repairUnclosedModelParenthesis(text: string): string {
+  const lastOpen = findTrailingUnclosedParenIndex(text);
+  if (lastOpen < 0) return text;
+  if (!/[A-Za-z0-9-]/.test(text[lastOpen - 1] ?? '')) return text;
+
+  const after = text.slice(lastOpen + 1);
+  const codeMatch = /^([A-Za-z0-9-]{1,6})(?=\s|$)/.exec(after);
+  if (!codeMatch) return text;
+  const suffixLen = codeMatch[1]!.length;
+  return `${text.slice(0, lastOpen + 1 + suffixLen)})${after.slice(suffixLen)}`;
+}
+
 function cleanModelRemainder(text: string): string {
   let out = text.replace(/\s+/g, ' ').trim();
   for (let i = 0; i < 8; i++) {
@@ -643,7 +671,7 @@ function cleanModelRemainder(text: string): string {
     if (next === out) break;
     out = next;
   }
-  return out;
+  return repairUnclosedModelParenthesis(out);
 }
 
 function cleanComputingImagingSegment(
@@ -1851,17 +1879,80 @@ function hasNormalizedHardwareToken(
   return false;
 }
 
+function stripParentheticalClauses(text: string): string {
+  if (!text.includes('(')) return text;
+  let out = '';
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '(') {
+      depth++;
+      continue;
+    }
+    if (ch === ')' && depth > 0) {
+      depth--;
+      continue;
+    }
+    if (depth === 0) {
+      out += ch;
+    }
+  }
+  return out;
+}
+
 /**
  * A hardware value the importer stored as a sentence ("32-core GPU with Neural Accelerators
- * and hardware-accelerated ray tracing; 153GB/s memory bandwidth") is cut to its first clause
- * for a name, so the size and storage after it stay inside a search-result title
- * (DOS/Rate#2252). A plain value ("Apple M5 Max", "NVIDIA GeForce RTX 4060, 8GB") is unchanged.
+ * and hardware-accelerated ray tracing; 153GB/s memory bandwidth") or with parenthetical
+ * marketing annotations ("Apple M4 Pro (3 nm)", "Intel Core Ultra 7 Processor 258V
+ * (Lunar Lake, 47 TOPS Intel AI Boost NPU)") is compacted to its concise model identifier
+ * (DOS/Rate#2252, #2551). Plain values ("Apple M5 Max", "NVIDIA GeForce RTX 4060, 8GB")
+ * remain unchanged.
  */
 function compactHardwareToken(raw: string): string {
-  return (
-    raw.split(/\s*;\s*|\s+(?:with|featuring|kèm theo|kèm)\s+/iu)[0]?.trim() ??
-    ''
+  const withoutParens = stripParentheticalClauses(raw)
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!withoutParens) return '';
+
+  const semiIdx = withoutParens.indexOf(';');
+  let out =
+    semiIdx >= 0 ? withoutParens.slice(0, semiIdx).trim() : withoutParens;
+
+  const clauseMatch = / (?:with|featuring|kèm theo|kèm) /iu.exec(out);
+  if (clauseMatch) {
+    out = out.slice(0, clauseMatch.index).trim();
+  }
+
+  out = out.replace(
+    /\b(Core(?: Ultra)? i?[3579]|Ryzen(?: AI)? [3579]) Processor /giu,
+    '$1 '
   );
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+const GPU_CORE_DESCRIPTOR_SUFFIX_RE = /\b(\d{1,3}[- ]core GPU(?:\b.*)?)$/iu;
+
+function stripRedundantGpuChipPrefix(
+  gpuToken: string,
+  model: string,
+  chipToken: string,
+  brand: string
+): string {
+  const normalizedGpu = gpuToken.replace(/\s+/g, ' ').trim();
+  const match = GPU_CORE_DESCRIPTOR_SUFFIX_RE.exec(normalizedGpu);
+  if (!match || match.index === 0) return normalizedGpu;
+  if (normalizedGpu[match.index - 1] !== ' ') return normalizedGpu;
+
+  const leadingChip = normalizedGpu.slice(0, match.index).trim();
+  const coreDescriptor = (match[1] ?? '').trim();
+  if (!leadingChip || !coreDescriptor) return normalizedGpu;
+  if (
+    hasNormalizedHardwareToken(model, leadingChip, brand) ||
+    hasNormalizedHardwareToken(chipToken, leadingChip, brand)
+  ) {
+    return coreDescriptor;
+  }
+  return normalizedGpu;
 }
 
 function formatLaptopTitle(
@@ -1932,12 +2023,20 @@ function formatLaptopTitle(
     LAPTOP_NOISE_PHRASE_PATTERNS
   );
 
+  const dedupedGpuToken = gpuToken
+    ? stripRedundantGpuChipPrefix(gpuToken, model, chipToken, brand)
+    : '';
+
   const trailing: string[] = [];
   if (chipToken && !hasNormalizedHardwareToken(model, rawChipset, brand)) {
     trailing.push(chipToken);
   }
-  if (gpuToken && !hasNormalizedHardwareToken(model, rawGpu, brand)) {
-    trailing.push(gpuToken);
+  if (
+    dedupedGpuToken &&
+    !hasNormalizedHardwareToken(model, rawGpu, brand) &&
+    !hasNormalizedHardwareToken(model, dedupedGpuToken, brand)
+  ) {
+    trailing.push(dedupedGpuToken);
   }
   if (
     sizeToken &&
@@ -4312,13 +4411,30 @@ function hasTelecomSpeedToken(text: string, mbps: number): boolean {
   return false;
 }
 
+function cleanUnclosedServiceParenthesis(text: string): string {
+  const lastOpen = findTrailingUnclosedParenIndex(text);
+  if (lastOpen < 0) return text;
+  if (!/\s/.test(text[lastOpen - 1] ?? '')) return text;
+
+  const inner = text.slice(lastOpen + 1).trim();
+  const prefix = text.slice(0, lastOpen).trimEnd();
+  if (!prefix) return text;
+
+  if (/^\d+(?:[.,]\d+)?\s*(?:Mbps|Gbps|Kbps|GB|TB)$/iu.test(inner)) {
+    return `${prefix} (${inner})`;
+  }
+  return cleanServiceRemainder(prefix) || prefix;
+}
+
 function formatInternetTelecomTitle(
   product: ProductDisplayTitleInput,
   locale: FormatLocale,
   brand: string,
   custom: CustomFields
 ): string {
-  const base = buildServiceTitleBase(product, brand, custom.package_code);
+  const base = cleanUnclosedServiceParenthesis(
+    buildServiceTitleBase(product, brand, custom.package_code)
+  );
   if (!base) return '';
 
   const downloadMbps = resolveTelecomDownloadMbps(custom);
