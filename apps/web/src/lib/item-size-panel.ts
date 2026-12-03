@@ -10,6 +10,7 @@ import type {
   MerchantOffer,
 } from './rate-api';
 import type { RadarSignal } from './deal-radar';
+import { toFormatLocale } from './locale-format';
 import type { LocalizedDisplayNames } from './product-display-title';
 import type { SaleState } from './sale-state';
 
@@ -18,6 +19,7 @@ export interface ItemSizePanelData {
     id: string;
     slug: string;
     name: string;
+    display_name?: string;
     display_names?: LocalizedDisplayNames;
     brand: string;
     model_key: string;
@@ -62,6 +64,11 @@ export function shouldLazyLoadSizes(
 }
 
 /** The size panel route of a variant slug. */
-export function itemSizePanelPath(variantSlug: string): string {
-  return `/api/v1/rate/item-size/${encodeURIComponent(variantSlug)}`;
+export function itemSizePanelPath(
+  variantSlug: string,
+  locale?: string
+): string {
+  const base = `/api/v1/rate/item-size/${encodeURIComponent(variantSlug)}`;
+  if (!locale || !locale.trim()) return base;
+  return `${base}?locale=${encodeURIComponent(toFormatLocale(locale))}`;
 }

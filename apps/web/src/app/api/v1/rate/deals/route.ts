@@ -1,4 +1,4 @@
-import { NextResponse, type NextRequest } from 'next/server';
+import { NextResponse } from 'next/server';
 import { getCrossPlatformDealRadar } from '../../../../../server/rate/deals';
 import type { CanonicalCategorySlug } from '../../../../../lib/rate-api';
 import {
@@ -49,7 +49,7 @@ export async function OPTIONS() {
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
-    const locale = parseApiDisplayLocale(request as NextRequest);
+    const locale = parseApiDisplayLocale(request);
     const rawCat = (
       parseBoundedStringParam(
         searchParams.get('category') || searchParams.get('cat'),

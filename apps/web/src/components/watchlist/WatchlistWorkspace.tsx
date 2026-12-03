@@ -598,6 +598,7 @@ export interface LiveWatchlistDeal {
   /** The product page in its own category (#1380). */
   product_href?: string;
   slug: string;
+  display_name?: string;
   display_names?: LocalizedDisplayNames;
   current_min_price: number;
   current_max_price: number;
@@ -839,6 +840,24 @@ function sanitizePortfolioTotalVnd(value: unknown): number {
   return Math.round(num);
 }
 
+export function resolveWatchlistItemDisplayName(params: {
+  item: Pick<WatchlistItem, 'name'>;
+  liveDeal?: Pick<LiveWatchlistDeal, 'display_name' | 'display_names'> | null;
+  liveProduct?: MasterProduct | null;
+  locale: string;
+}): string {
+  const { item, liveDeal, liveProduct, locale } = params;
+  return (
+    liveDeal?.display_name?.trim() ||
+    liveDeal?.display_names?.[toFormatLocale(locale)]?.trim() ||
+    (liveProduct
+      ? formatProductDisplayTitle(liveProduct, locale, {
+          categorySlug: getMasterProductCategorySlug(liveProduct),
+        })
+      : item.name)
+  );
+}
+
 export function buildWatchlistPortfolioMarkdown(params: {
   items: readonly WatchlistItem[];
   productBySlug: ReadonlyMap<string, MasterProduct>;
@@ -911,9 +930,12 @@ export function buildWatchlistPortfolioMarkdown(params: {
       const itemCurrency = resolveWatchlistItemCurrency(item, liveProd);
       const rSig =
         liveDeal?.radar_signal ?? getRadarSignal(radarIndex, item.slug);
-      const resolvedItemName =
-        liveDeal?.display_names?.[toFormatLocale(locale)] ??
-        (liveProd ? formatProductDisplayTitle(liveProd, locale) : item.name);
+      const resolvedItemName = resolveWatchlistItemDisplayName({
+        item,
+        liveDeal,
+        liveProduct: liveProd,
+        locale,
+      });
       if (isOrg) {
         return `| ${sanitizeWatchlistMarkdownCell(resolvedItemName, locale)} | ${sanitizeWatchlistMarkdownCell(item.brand, locale)} | - | - | - | - | - | - |`;
       }
@@ -1052,7 +1074,9 @@ export default function WatchlistWorkspace({
     if (items.length === 0) return;
     const slugs = items.map((x) => x.slug).join(',');
     let cancelled = false;
-    fetch(`/api/v1/rate/watchlist?slugs=${encodeURIComponent(slugs)}`)
+    fetch(
+      `/api/v1/rate/watchlist?slugs=${encodeURIComponent(slugs)}&locale=${encodeURIComponent(toFormatLocale(locale))}`
+    )
       .then((res) => (res.ok ? res.json() : null))
       .then((json) => {
         if (!cancelled && json?.ok && json.items) {
@@ -1065,7 +1089,7 @@ export default function WatchlistWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [items]);
+  }, [items, locale]);
 
   const productBySlug = new Map<string, MasterProduct>(
     catalogProducts.map((p) => [p.slug, p])
@@ -1134,13 +1158,19 @@ export default function WatchlistWorkspace({
     }
     let cancelled = false;
     const controller = new AbortController();
-    fetch(`/api/v1/rate/products/${encodeURIComponent(slug)}`, {
-      signal: controller.signal,
-    })
+    fetch(
+      `/api/v1/rate/products/${encodeURIComponent(slug)}?locale=${encodeURIComponent(toFormatLocale(initialLocaleRef.current))}`,
+      {
+        signal: controller.signal,
+      }
+    )
       .then((res) => (res.ok ? res.json() : null))
       .then((json) => {
         if (cancelled) return;
-        const product = json?.ok ? (json.data?.product as MasterProduct) : null;
+        const product = json?.ok
+          ? (json.data?.product as
+              (MasterProduct & { display_name?: string }) | null)
+          : null;
         if (
           product?.slug &&
           product.slug.toLowerCase() === slug.toLowerCase() &&
@@ -1149,18 +1179,23 @@ export default function WatchlistWorkspace({
             (x) => x.slug.toLowerCase() === product.slug.toLowerCase()
           )
         ) {
+          const categorySlug = getMasterProductCategorySlug(product);
           const productCurrency = resolveListingPriceCurrency({
-            categorySlug: getMasterProductCategorySlug(product),
+            categorySlug,
             metadata: product.metadata,
           });
           const customTarget = parseWatchlistTargetQueryParam(
             rawTarget,
             productCurrency
           );
-          addProductToLocalWatchlist(
-            withFormattedDisplayName(product, initialLocaleRef.current),
-            customTarget
-          );
+          const formattedProduct =
+            typeof product.display_name === 'string' &&
+            product.display_name.trim()
+              ? { ...product, name: product.display_name.trim() }
+              : withFormattedDisplayName(product, initialLocaleRef.current, {
+                  categorySlug,
+                });
+          addProductToLocalWatchlist(formattedProduct, customTarget);
           if (customTarget !== null) {
             setEditingSlug(product.slug);
             setEditTarget(customTarget);
@@ -1267,7 +1302,9 @@ export default function WatchlistWorkspace({
       setSizePickerFailed(slug);
       setSizePicker((open) => (open?.slug === slug ? null : open));
     };
-    fetch(`/api/v1/rate/products/${encodeURIComponent(slug)}`)
+    fetch(
+      `/api/v1/rate/products/${encodeURIComponent(slug)}?locale=${encodeURIComponent(toFormatLocale(locale))}`
+    )
       .then((res) => (res.ok ? res.json() : null))
       .then((json) => {
         const choices = watchlistSizeChoices(
@@ -1514,9 +1551,12 @@ export default function WatchlistWorkspace({
       const liveDeal = liveDeals[item.slug];
       const rSig =
         liveDeal?.radar_signal ?? getRadarSignal(radarIndex, item.slug);
-      const resolvedCsvName =
-        liveDeal?.display_names?.[toFormatLocale(locale)] ??
-        (liveProd ? formatProductDisplayTitle(liveProd, locale) : item.name);
+      const resolvedCsvName = resolveWatchlistItemDisplayName({
+        item,
+        liveDeal,
+        liveProduct: liveProd,
+        locale,
+      });
       return buildWatchlistCsvRow({
         item: { ...item, name: resolvedCsvName },
         liveProd,
@@ -2119,13 +2159,12 @@ export default function WatchlistWorkspace({
               ? formatDate(parsedAddedTime, locale)
               : '-';
 
-            const itemDisplayName =
-              dealInfo?.display_names?.[toFormatLocale(locale)] ??
-              (live
-                ? formatProductDisplayTitle(live, locale, {
-                    categorySlug: itemCategorySlug,
-                  })
-                : item.name);
+            const itemDisplayName = resolveWatchlistItemDisplayName({
+              item,
+              liveDeal: dealInfo,
+              liveProduct: live,
+              locale,
+            });
 
             return (
               <Card

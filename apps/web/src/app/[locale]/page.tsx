@@ -17,6 +17,7 @@ import PageShell from './components/page-shell';
 import {
   EMPTY_RATE_PLATFORM_STATS,
   getMasterProductHref,
+  resolveRecentReviewProductTitle,
 } from '@/lib/rate-api';
 import {
   buildPopular1v1BattlesForCategory,
@@ -1115,6 +1116,7 @@ export function HomeReviewCard({
       ? Math.max(0, Math.min(100, Math.round((1 - rawFakeProb) * 100)))
       : null;
   const stars = sanitizeHomeReviewStars(rev.rating_star);
+  const reviewProductTitle = resolveRecentReviewProductTitle(rev, locale);
 
   return (
     <article className="rate-card rate-review-card">
@@ -1172,11 +1174,11 @@ export function HomeReviewCard({
             data-slot="link"
             className="truncate rate-wrap-phone focus-visible:outline-offset-[-2px]!"
           >
-            <ContentText text={rev.productTitle} locale={locale} />
+            <ContentText text={reviewProductTitle} locale={locale} />
           </Link>
         ) : (
           <span className="truncate rate-wrap-phone">
-            <ContentText text={rev.productTitle} locale={locale} />
+            <ContentText text={reviewProductTitle} locale={locale} />
           </span>
         )}
       </div>

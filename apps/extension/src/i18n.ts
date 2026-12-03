@@ -60,6 +60,17 @@ export function t(
 }
 
 /**
+ * Returns the localized `display_name` of a master product when present and non-blank,
+ * falling back to `name` or an empty string.
+ */
+export function resolveExtensionMasterDisplayName(
+  master:
+    { name?: string | null; display_name?: string | null } | null | undefined
+): string {
+  return master?.display_name?.trim() || master?.name?.trim() || '';
+}
+
+/**
  * The message as HTML: its own text is escaped, and each substitution is
  * HTML the caller built and escaped already.
  */

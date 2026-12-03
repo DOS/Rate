@@ -999,7 +999,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'List paginated, location-filterable branches belonging to a Chain Brand or Bank',
           description:
-            'Queries `rate.get_chain_branches` for published Place branches linked via `part_of_chain` to a published `chains` or `banks` Item, with nested province/district facet counts, canonical dual-rating blend sorting, and pagination.',
+            'Queries `rate.get_chain_branches` for published Place branches linked via `part_of_chain` to a published `chains` or `banks` Item, with nested province/district facet counts, canonical dual-rating blend sorting, pagination, and additive locale-aware `display_name` on `chain` and each branch item (via optional `?locale=vi|en|cs`, keeping raw `name` unchanged).',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -1061,11 +1061,12 @@ function buildBaseRateOpenApiSpec(
               description: 'Pagination offset (>= 0).',
               schema: { type: 'integer', minimum: 0, default: 0 },
             },
+            DISPLAY_LOCALE_PARAM,
           ],
           responses: {
             '200': {
               description:
-                'Paginated chain or bank branches payload with `chain.category_slug` (`chains` | `banks`) and province/district facet counts.',
+                'Paginated chain or bank branches payload with `chain.category_slug` (`chains` | `banks`), additive `display_name` fields, and province/district facet counts.',
               headers: {
                 'Cache-Control': {
                   description:
@@ -1088,6 +1089,7 @@ function buildBaseRateOpenApiSpec(
                       id: { type: 'string', format: 'uuid' },
                       slug: { type: 'string' },
                       name: { type: 'string' },
+                      display_name: DISPLAY_NAME_SCHEMA,
                       category_slug: {
                         type: 'string',
                         enum: ['chains', 'banks'],
@@ -2755,7 +2757,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Get detailed merchant audit profile, seeding breakdown & active listings',
           description:
-            'Fetches a single merchant by UUID, slug, or `platform_shop_id` along with its active marketplace listings and AI review seeding distribution. `risk_score` is the combined risk; `review_risk_score` is only the part measured on reviews, null for a store with no analysed review.',
+            'Fetches a single merchant by UUID, slug, or `platform_shop_id` along with its active marketplace listings (including localized `master_product.display_name` when `?locale=` is given) and AI review seeding distribution. `risk_score` is the combined risk; `review_risk_score` is only the part measured on reviews, null for a store with no analysed review.',
           tags: ['Merchants & Dual Risk Score'],
           parameters: [
             {
@@ -2765,6 +2767,7 @@ function buildBaseRateOpenApiSpec(
               description: 'Merchant UUID, shop_slug, or platform_shop_id',
               schema: { type: 'string' },
             },
+            DISPLAY_LOCALE_PARAM,
           ],
           responses: {
             '200': {
@@ -2781,7 +2784,56 @@ function buildBaseRateOpenApiSpec(
                         properties: {
                           listings: {
                             type: 'array',
-                            items: { type: 'object' },
+                            items: {
+                              type: 'object',
+                              additionalProperties: true,
+                              properties: {
+                                id: { type: 'string', format: 'uuid' },
+                                platform: { type: 'string' },
+                                platform_item_id: { type: 'string' },
+                                title: { type: 'string' },
+                                price_current: { type: 'number' },
+                                price_original: { type: ['number', 'null'] },
+                                currency: {
+                                  type: 'string',
+                                  enum: ['VND', 'PCT'],
+                                },
+                                stock: { type: 'integer' },
+                                historical_sold: { type: 'integer' },
+                                historical_sold_display: {
+                                  type: ['string', 'null'],
+                                },
+                                rating_star: { type: 'number' },
+                                rating_count: { type: 'integer' },
+                                url: { type: 'string' },
+                                image: { type: ['string', 'null'] },
+                                availability: { type: ['string', 'null'] },
+                                master_product: {
+                                  type: ['object', 'null'],
+                                  additionalProperties: true,
+                                  properties: {
+                                    id: { type: 'string', format: 'uuid' },
+                                    slug: { type: 'string' },
+                                    name: { type: 'string' },
+                                    display_name: DISPLAY_NAME_SCHEMA,
+                                    display_names: {
+                                      type: 'object',
+                                      additionalProperties: {
+                                        type: 'string',
+                                      },
+                                    },
+                                    brand: { type: 'string' },
+                                    category_slug: { type: 'string' },
+                                    market_min_price: { type: 'number' },
+                                    market_max_price: { type: 'number' },
+                                    merchant_count: { type: 'integer' },
+                                  },
+                                },
+                                discount_analysis: {
+                                  type: ['object', 'null'],
+                                },
+                              },
+                            },
                           },
                           recent_reviews: {
                             type: 'array',
@@ -3280,8 +3332,22 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Get real-time platform statistics and per-category model counts',
           description:
-            'Returns live counts of standardized master products, recorded price observations, audited reviews, genuine review percentage, verified merchants, and per-category product counts.',
+            'Returns live counts of standardized master products, recorded price observations, audited reviews, genuine review percentage, verified merchants, and per-category product counts. Each `recentReviewsSample` entry includes `product_display_name` localized for the requested `?locale=` (`vi`, `en`, or `cs`, defaulting to `vi`) alongside raw `productTitle`.',
           tags: ['Platform Telemetry'],
+          parameters: [
+            {
+              name: 'locale',
+              in: 'query',
+              required: false,
+              description:
+                'Optional display language (`vi`, `en`, or `cs`; defaults to `vi`) for the additive `product_display_name` field on `recentReviewsSample` items while keeping raw `productTitle` unchanged.',
+              schema: {
+                type: 'string',
+                enum: ['vi', 'en', 'cs'],
+                default: 'vi',
+              },
+            },
+          ],
           responses: {
             '200': {
               description: 'Live platform telemetry object.',
@@ -4553,6 +4619,7 @@ export function withItemModelDocs(
       item_id: { type: 'string', format: 'uuid' },
       slug: { type: 'string' },
       name: { type: 'string' },
+      display_name: DISPLAY_NAME_SCHEMA,
       category_slug: { type: ['string', 'null'] },
       thumbnail_url: { type: ['string', 'null'] },
       rating_score: { type: ['number', 'null'], minimum: 0, maximum: 5 },

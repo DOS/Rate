@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import type { Database, MasterProduct } from '@repo/shared-data';
+import type { Database, KeySpecs, MasterProduct } from '@repo/shared-data';
 import {
   sanitizePlaceAdminCode,
   sanitizePlaceBranchGroupKey,
@@ -16,6 +16,7 @@ import {
   formatPlainPercent,
   normalizePriceCurrency,
   sanitizeCurrencyPriceValue,
+  toFormatLocale,
 } from '@/lib/locale-format';
 import { timeStep } from '@/lib/server-timing';
 import { rankModelCandidates } from '@/lib/model-match';
@@ -3309,10 +3310,26 @@ export interface MerchantProfileDetail extends MerchantSummary {
     ReviewItem & {
       product_id: string;
       product_title: string;
+      product_display_names?: LocalizedDisplayNames;
       master_slug: string | null;
       master_category_slug: string | null;
     }
   >;
+}
+
+/**
+ * Resolves the localized product display title for a merchant recent review entry,
+ * falling back to the raw listing `product_title` when absent or blank.
+ */
+export function resolveMerchantReviewProductTitle(
+  rev: {
+    product_title: string;
+    product_display_names?: LocalizedDisplayNames | null;
+  },
+  locale?: string | null
+): string {
+  const loc = toFormatLocale(locale);
+  return rev.product_display_names?.[loc]?.trim() || rev.product_title;
 }
 
 export interface RatePlatformStats {
@@ -3333,12 +3350,28 @@ export interface RatePlatformStats {
   recentReviewsSample: Array<
     ReviewItem & {
       productTitle: string;
+      productDisplayNames?: LocalizedDisplayNames;
       masterSlug: string | null;
       /** The master's id, so the web layer can point the link at its Item (DOS/Rate#2411). */
       masterId?: string | null;
       masterRouteHref?: string | null;
     }
   >;
+}
+
+/**
+ * Resolves the localized product display title for a recent review sample entry,
+ * falling back to the raw listing `productTitle` when absent or blank.
+ */
+export function resolveRecentReviewProductTitle(
+  rev: {
+    productTitle: string;
+    productDisplayNames?: LocalizedDisplayNames | null;
+  },
+  locale?: string | null
+): string {
+  const loc = toFormatLocale(locale);
+  return rev.productDisplayNames?.[loc]?.trim() || rev.productTitle;
 }
 
 interface RawProductRow {
@@ -4630,6 +4663,9 @@ export async function getMerchantProfileBase(
       id: r.id,
       product_id: r.product_id,
       product_title: prod?.title || 'Sản phẩm niêm yết',
+      ...(prod?.master_product?.display_names
+        ? { product_display_names: prod.master_product.display_names }
+        : {}),
       master_slug: prod?.master_product?.slug || null,
       master_category_slug: prod?.master_product?.category_slug || null,
       author_name: r.author_name || 'Khách hàng',
@@ -4967,7 +5003,9 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
     fetchAllRows('master_products', (from, to) =>
       supabase
         .from('master_products')
-        .select('id, slug, name, model, category_id, metadata, specifications')
+        .select(
+          'id, slug, name, brand, model, category_id, key_specs, metadata, specifications'
+        )
         .eq('status', 'published')
         .order('id')
         .range(from, to)
@@ -5027,8 +5065,10 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
       id: string;
       slug: string;
       name: string;
+      brand?: string | null;
       model?: string | null;
       category_id: string | null;
+      key_specs?: KeySpecs | null;
       metadata?: Record<string, unknown> | null;
       specifications?: Record<string, unknown> | null;
     }>) || [];
@@ -5078,10 +5118,15 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
   const countByCatId = new Map<string, number>();
   const masterSlugById = new Map<string, string>();
   const masterRouteById = new Map<string, string>();
+  const masterById = new Map<
+    string,
+    { master: (typeof masterRows)[number]; categorySlug: string }
+  >();
   for (const m of masterRows) {
     const resolvedCatSlug = getMasterProductCategorySlug(m, catSlugById);
     masterSlugById.set(m.id, m.slug);
     masterRouteById.set(m.id, `/${resolvedCatSlug}/${m.slug}`);
+    masterById.set(m.id, { master: m, categorySlug: resolvedCatSlug });
     const resolvedCatId =
       (m.category_id && catSlugById.has(m.category_id)
         ? m.category_id
@@ -5098,18 +5143,49 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
     for (const [catId, n] of catalogEntriesByCatId) countByCatId.set(catId, n);
   }
 
+  const displayNamesByClusterId = new Map<
+    string,
+    LocalizedDisplayNames | undefined
+  >();
+  const getClusterDisplayNames = (
+    clusterId: string | null | undefined
+  ): LocalizedDisplayNames | undefined => {
+    if (!clusterId) return undefined;
+    if (displayNamesByClusterId.has(clusterId)) {
+      return displayNamesByClusterId.get(clusterId);
+    }
+    const entry = masterById.get(clusterId);
+    const computed = entry
+      ? buildLocalizedDisplayNames(entry.master, {
+          categorySlug: entry.categorySlug,
+        })
+      : undefined;
+    const nonEmpty =
+      computed &&
+      Object.values(computed).some(
+        (v) => typeof v === 'string' && v.trim().length > 0
+      )
+        ? computed
+        : undefined;
+    displayNamesByClusterId.set(clusterId, nonEmpty);
+    return nonEmpty;
+  };
+
   const prodInfoById = new Map<
     string,
     {
       title: string;
+      productDisplayNames?: LocalizedDisplayNames;
       masterId: string | null;
       masterSlug: string | null;
       masterRouteHref: string | null;
     }
   >();
   for (const p of prodRows) {
+    const displayNames = getClusterDisplayNames(p.cluster_id);
     prodInfoById.set(p.id, {
       title: p.title,
+      ...(displayNames ? { productDisplayNames: displayNames } : {}),
       masterId:
         p.cluster_id && masterSlugById.has(p.cluster_id) ? p.cluster_id : null,
       masterSlug: p.cluster_id
@@ -5188,6 +5264,9 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
         reason: vf?.reason || null,
         signals: vf?.signals || null,
         productTitle: pInfo?.title || 'Sản phẩm công nghệ',
+        ...(pInfo?.productDisplayNames
+          ? { productDisplayNames: pInfo.productDisplayNames }
+          : {}),
         masterSlug: pInfo?.masterSlug || null,
         masterId: pInfo?.masterId || null,
         masterRouteHref: pInfo?.masterRouteHref || null,

@@ -461,7 +461,7 @@ function toComboPlanSummary(
   };
 }
 
-async function defaultResolveComboTruthCard(
+export async function defaultResolveComboTruthCard(
   query: Extract<ParsedOgTruthCardQuery, { type: 'combo' }>
 ): Promise<ComboTruthCardData | null> {
   const res = await executeComboCartOptimization({
@@ -470,6 +470,7 @@ async function defaultResolveComboTruthCard(
     minTrust: query.minTrust,
     maxStores: query.maxStores,
     shippingVnd: query.shippingVnd,
+    locale: toFormatLocale(query.locale),
   });
   if (!res.ok) {
     return null;
@@ -482,12 +483,7 @@ async function defaultResolveComboTruthCard(
     type: 'combo',
     items: foundItems.map((item) => ({
       slug: item.requestedSlug,
-      name:
-        (
-          item as typeof item & {
-            displayNames?: Partial<Record<'vi' | 'en' | 'cs', string>>;
-          }
-        ).displayNames?.[toFormatLocale(query.locale)] ?? item.name,
+      name: item.display_name || item.name,
     })),
     query: {
       officialOnly: res.data.query.officialOnly,

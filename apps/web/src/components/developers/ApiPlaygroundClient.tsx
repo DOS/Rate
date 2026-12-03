@@ -743,6 +743,13 @@ export default function ApiPlaygroundClient({
         path: '/api/v1/rate/openapi.json',
         description: t('pgPreset13Desc'),
       },
+      {
+        id: 'combo-cart',
+        method: 'GET',
+        title: t('pgPreset14Title'),
+        path: '/api/v1/rate/combo-cart?items=apple-iphone-16-128gb,apple-iphone-16-plus-256gb&locale=vi',
+        description: t('pgPreset14Desc'),
+      },
     ],
     [t]
   );
