@@ -24,8 +24,14 @@ import {
   BANK_BRANCH_TYPE_CODES,
   BANK_BRANCH_SERVICE_CODES,
   BANK_BRANCHES_CUSTOM_FIELD_KEYS,
+  HOSTING_PROVIDER_TYPE_CODES,
+  HOSTING_PROVIDERS_CUSTOM_FIELD_KEYS,
+  TELECOM_PROVIDER_TYPE_CODES,
+  TELECOM_PROVIDERS_CUSTOM_FIELD_KEYS,
   type BankBranchServiceCode,
   type BankBranchTypeCode,
+  type HostingProviderTypeCode,
+  type TelecomProviderTypeCode,
   getPublicClient,
   z,
 } from '../index.js';
@@ -1925,7 +1931,7 @@ function testRatingCriteriaAndReviewForm(): void {
   );
   assert.equal(rules.getRatingCriterionLabel(sampleCrit, ''), 'Hiệu năng');
   assert.equal(rules.getRatingCriterionLabel(sampleCrit, '   '), 'Hiệu năng');
-  assert.equal(rules.RATING_CRITERION_KEYS.length, 76);
+  assert.equal(rules.RATING_CRITERION_KEYS.length, 85);
   for (const key of rules.RATING_CRITERION_KEYS) {
     assert.equal(rules.isRatingCriterionKey(key), true, key);
   }
@@ -3954,7 +3960,7 @@ function testWaveE1E2Readiness(): void {
   assert.equal(rules.RATING_CRITERIA_V2_VERSION, 2);
   assert.equal(rules.RATING_CRITERIA_V3_VERSION, 3);
   assert.equal(rules.RATING_CRITERIA_CATEGORIES.length, 6);
-  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 35);
+  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 37);
 
   const expectedWeights: Record<string, Record<string, number>> = {
     tvs: {
@@ -4081,6 +4087,7 @@ function testWaveE1E2Readiness(): void {
     'hostvn',
     'bkns',
     'longvan',
+    'vinahost',
   ]);
   for (const p of [
     'shopee',
@@ -4731,7 +4738,7 @@ function testWaveE5Phase2Readiness(): void {
 
 function testWaveE3E4Readiness(): void {
   assert.equal(rules.RATING_CRITERIA_V3_VERSION, 3);
-  assert.equal(rules.RATING_CRITERION_KEYS.length, 76);
+  assert.equal(rules.RATING_CRITERION_KEYS.length, 85);
   const expectedV3Slugs = [
     'supplements',
     'cosmetics',
@@ -5399,7 +5406,7 @@ function testNonElectronicsCriteriaV8(): void {
     'washing-machines',
   ];
   assert.deepEqual([...rules.V8_RATING_CRITERIA_CATEGORIES].sort(), rebuilt);
-  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 35);
+  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 37);
 
   const expectedPrevVersion: Record<string, number> = {
     services: 1,
@@ -6145,9 +6152,11 @@ function testRelatedItemsAndRealEstateReadiness(): void {
       'issued_by',
       'part_of_chain',
       'made_by',
+      'provided_by',
     ]
   );
   assert.equal(rules.isRelationTypeCode('developed_by'), true);
+  assert.equal(rules.isRelationTypeCode('provided_by'), true);
   assert.equal(rules.isRelationTypeCode('unknown_rel'), false);
   assert.equal(
     rules.getRelationTypeLabel('developed_by', 'forward', 'vi'),
@@ -6161,7 +6170,7 @@ function testRelatedItemsAndRealEstateReadiness(): void {
     rules.RELATION_TYPE_CODES.map(
       (code) => rules.RELATION_TYPES_CATALOG[code].displayOrder
     ),
-    [1, 2, 3, 4, 5, 6]
+    [1, 2, 3, 4, 5, 6, 7]
   );
   assert.deepEqual(
     [...rules.RELATION_TYPES_CATALOG.issued_by.allowedTargetCategories],
@@ -6498,6 +6507,176 @@ function testRelatedItemsAndRealEstateReadiness(): void {
       'Có máy nộp tiền CDM và ATM 24/7 tiện lợi'
     ),
     'convenience'
+  );
+
+  // Wave 3 Phase 5B (#2382): hosting-providers, telecom-providers, provided_by, & vinahost.
+  assert.equal(RATE_ROUTES.HOSTING_PROVIDERS, '/hosting-providers');
+  assert.equal(RATE_ROUTES.TELECOM_PROVIDERS, '/telecom-providers');
+  assert.equal(rules.RATING_CRITERIA_HOSTING_PROVIDER_VERSION, 8);
+  assert.equal(rules.RATING_CRITERIA_TELECOM_PROVIDER_VERSION, 8);
+  assert.deepEqual(
+    [...rules.HOSTING_PROVIDER_RATING_CRITERIA_CATEGORIES],
+    ['hosting-providers']
+  );
+  assert.deepEqual(
+    [...rules.TELECOM_PROVIDER_RATING_CRITERIA_CATEGORIES],
+    ['telecom-providers']
+  );
+  assert.equal(rules.getRatingCriteriaVersion('hosting-providers'), 8);
+  assert.equal(rules.getRatingCriteriaVersion('telecom-providers'), 8);
+  assert.equal(rules.hasRatingCriteria('hosting-providers'), true);
+  assert.equal(rules.hasRatingCriteria('telecom-providers'), true);
+  assert.deepEqual(snap('hosting-providers'), [
+    'uptime_reliability:30:-:1',
+    'performance:25:-:0',
+    'support_quality:20:-:0',
+    'pricing_value:15:-:0',
+    'security_features:10:-:0',
+  ]);
+  assert.deepEqual(snap('telecom-providers'), [
+    'network_speed:30:-:1',
+    'coverage_infrastructure:25:-:0',
+    'customer_service:20:-:0',
+    'pricing_transparency:15:-:0',
+    'equipment_ecosystem:10:-:0',
+  ]);
+  for (const slug of ['hosting-providers', 'telecom-providers'] as const) {
+    const list = rules.getRatingCriteria(slug);
+    assert.equal(
+      list.reduce((acc, cr) => acc + cr.weight, 0),
+      100,
+      `Sum 100 for ${slug}`
+    );
+    assert.equal(
+      list.filter((cr) => cr.required).length,
+      1,
+      `1 required for ${slug}`
+    );
+    for (const cr of list) {
+      assert.ok(cr.label.vi && cr.label.en && cr.label.cs);
+    }
+    assert.deepEqual(
+      [...rules.getCategorySpecTemplate(slug).groups],
+      ['availability', 'regulatory']
+    );
+    assert.equal(
+      rules.minimumListingPriceVnd(['Provider Org'], { categorySlug: slug }),
+      0
+    );
+  }
+  assert.deepEqual(
+    [...rules.HOSTING_PROVIDER_TYPE_CODES],
+    ['vn_hosting_vps', 'vn_enterprise_cloud', 'global_cloud']
+  );
+  assert.deepEqual(
+    [...rules.HOSTING_PROVIDERS_CUSTOM_FIELD_KEYS],
+    [
+      'hosting_provider_type',
+      'founded_year',
+      'headquarters_city',
+      'datacenter_locations',
+      'sla_uptime_pct',
+      'tier3_datacenter',
+      'ipv6_support',
+      'support_24_7',
+      'official_website',
+    ]
+  );
+  assert.deepEqual(
+    [...rules.TELECOM_PROVIDER_TYPE_CODES],
+    ['full_service_carrier', 'fixed_isp', 'mobile_mvno']
+  );
+  assert.deepEqual(
+    [...rules.TELECOM_PROVIDERS_CUSTOM_FIELD_KEYS],
+    [
+      'telecom_provider_type',
+      'founded_year',
+      'headquarters_city',
+      'service_lines',
+      'hotline',
+      'asn_number',
+      'official_website',
+    ]
+  );
+  assert.equal(HOSTING_PROVIDER_TYPE_CODES, rules.HOSTING_PROVIDER_TYPE_CODES);
+  assert.equal(
+    HOSTING_PROVIDERS_CUSTOM_FIELD_KEYS,
+    rules.HOSTING_PROVIDERS_CUSTOM_FIELD_KEYS
+  );
+  assert.equal(TELECOM_PROVIDER_TYPE_CODES, rules.TELECOM_PROVIDER_TYPE_CODES);
+  assert.equal(
+    TELECOM_PROVIDERS_CUSTOM_FIELD_KEYS,
+    rules.TELECOM_PROVIDERS_CUSTOM_FIELD_KEYS
+  );
+  const sampleHostingType: HostingProviderTypeCode = 'vn_hosting_vps';
+  const sampleTelecomType: TelecomProviderTypeCode = 'full_service_carrier';
+  assert.ok(rules.HOSTING_PROVIDER_TYPE_CODES.includes(sampleHostingType));
+  assert.ok(rules.TELECOM_PROVIDER_TYPE_CODES.includes(sampleTelecomType));
+
+  assert.equal(
+    rules.getRelationTypeLabel('provided_by', 'forward', 'vi'),
+    'Nhà cung cấp dịch vụ'
+  );
+  assert.equal(
+    rules.getRelationTypeLabel('provided_by', 'forward', 'en'),
+    'Service Provider'
+  );
+  assert.equal(
+    rules.getRelationTypeLabel('provided_by', 'forward', 'cs'),
+    'Poskytovatel'
+  );
+  assert.equal(
+    rules.getRelationTypeLabel('provided_by', 'reverse', 'vi'),
+    'Gói dịch vụ đang cung cấp'
+  );
+  assert.equal(
+    rules.getRelationTypeLabel('provided_by', 'reverse', 'en'),
+    'Services Provided'
+  );
+  assert.equal(
+    rules.getRelationTypeLabel('provided_by', 'reverse', 'cs'),
+    'Poskytované služby'
+  );
+  assert.deepEqual(
+    [...rules.RELATION_TYPES_CATALOG.provided_by.allowedSourceCategories],
+    ['vps-hosting', 'internet-telecom']
+  );
+  assert.deepEqual(
+    [...rules.RELATION_TYPES_CATALOG.provided_by.allowedTargetCategories],
+    ['hosting-providers', 'telecom-providers']
+  );
+  assert.equal(
+    SupportedServicePlatformSchema.safeParse('vinahost').success,
+    true
+  );
+  assert.equal(
+    ScrapedProductSchema.safeParse({
+      platform: 'vinahost',
+      itemId: 'vinahost-vps-ssd-1',
+      shopId: 'vinahost-official',
+      url: 'https://vinahost.vn/thue-vps-gia-re/',
+      title: 'VinaHost Cloud VPS SSD 1',
+      priceMin: 110_000,
+      priceMax: 110_000,
+      shop: { shopId: 'vinahost-official', name: 'VinaHost', isMall: true },
+    }).success,
+    true
+  );
+  assert.equal(
+    rules.assignPointCriterion(
+      'hosting-providers',
+      null,
+      'Uptime 99.9% ổn định, không bị downtime'
+    ),
+    'uptime_reliability'
+  );
+  assert.equal(
+    rules.assignPointCriterion(
+      'telecom-providers',
+      null,
+      'Tốc độ mạng download và upload rất cao theo VNNIC'
+    ),
+    'network_speed'
   );
 }
 

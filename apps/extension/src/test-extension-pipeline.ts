@@ -15523,8 +15523,8 @@ async function runTests() {
     const { verdictTexts } = await import('./verdict-display.js');
     const { formatCatalogueEntry } = await import('./i18n.js');
 
-    // 1. Exact parity against ALL_CANONICAL_CATEGORY_SLUGS (34 categories) and @repo/shared-data RATE_ROUTES
-    assert.equal(CANONICAL_CATEGORY_SLUGS.length, 34);
+    // 1. Exact parity against ALL_CANONICAL_CATEGORY_SLUGS (36 categories) and @repo/shared-data RATE_ROUTES
+    assert.equal(CANONICAL_CATEGORY_SLUGS.length, 36);
     assert.deepEqual(
       [...CANONICAL_CATEGORY_SLUGS],
       [...ALL_CANONICAL_CATEGORY_SLUGS],
@@ -15575,6 +15575,8 @@ async function runTests() {
       'categoryChains',
       'categoryBanks',
       'categoryBankBranches',
+      'categoryHostingProviders',
+      'categoryTelecomProviders',
       'variantPickerTitlePlans',
       'variantPickerTitleOptions',
     ] as const;
@@ -15603,7 +15605,7 @@ async function runTests() {
       );
     }
 
-    // 3. Pinned alerts preserve all 34 canonical categories without coercing to smartphones
+    // 3. Pinned alerts preserve all 36 canonical categories without coercing to smartphones
     const pinInputAll33 = ALL_CANONICAL_CATEGORY_SLUGS.map((slug, idx) => ({
       slug: `item-${slug}-${idx}`,
       productName: `Item ${slug}`,
@@ -15613,7 +15615,7 @@ async function runTests() {
       pinnedAt: '2026-12-01T00:00:00.000Z',
     }));
     const sanitizedAll33 = sanitizePinnedAlerts(pinInputAll33);
-    assert.equal(sanitizedAll33.length, 34);
+    assert.equal(sanitizedAll33.length, 36);
     for (let i = 0; i < ALL_CANONICAL_CATEGORY_SLUGS.length; i += 1) {
       const slug = ALL_CANONICAL_CATEGORY_SLUGS[i]!;
       assert.equal(sanitizedAll33[i]!.categorySlug, slug);

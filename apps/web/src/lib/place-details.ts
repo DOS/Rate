@@ -1138,7 +1138,10 @@ export function buildItemRelationStructuredDataLinks(options: {
       continue;
     }
 
-    if (rel.relation_type === 'issued_by') {
+    if (
+      rel.relation_type === 'issued_by' ||
+      rel.relation_type === 'provided_by'
+    ) {
       if (!isServiceType) continue;
       if (seenProviderTargets.has(targetIdentityKey)) continue;
       seenProviderTargets.add(targetIdentityKey);

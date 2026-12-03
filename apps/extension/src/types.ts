@@ -33,6 +33,8 @@ export const CANONICAL_CATEGORY_SLUGS = [
   'chains',
   'banks',
   'bank-branches',
+  'hosting-providers',
+  'telecom-providers',
 ] as const;
 
 export type CanonicalCategorySlug = (typeof CANONICAL_CATEGORY_SLUGS)[number];
@@ -48,6 +50,8 @@ export const ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   'property-management',
   'chains',
   'banks',
+  'hosting-providers',
+  'telecom-providers',
 ] as const;
 
 export const PLACE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [

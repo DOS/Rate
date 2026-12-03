@@ -796,6 +796,8 @@ function renderPanelContent(
     chains: 'categoryChains',
     banks: 'categoryBanks',
     'bank-branches': 'categoryBankBranches',
+    'hosting-providers': 'categoryHostingProviders',
+    'telecom-providers': 'categoryTelecomProviders',
   };
   const rawCategorySlug = lookup.categorySlug || 'smartphones';
   const categorySlug: CanonicalCategorySlug =

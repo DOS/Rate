@@ -33,6 +33,16 @@ import {
   getCachedBankTypeFacets,
 } from '../../lib/bank-directory';
 import {
+  getCachedHostingProviderTypeFacets,
+  getCachedProviderServiceCountsBatch,
+  getCachedTelecomProviderTypeFacets,
+  getHostingProviderItemIdsByType,
+  getHostingProviderTypeFacets,
+  getProviderServiceCountsBatch,
+  getTelecomProviderItemIdsByType,
+  getTelecomProviderTypeFacets,
+} from '../../lib/service-provider-directory';
+import {
   compareMasterProducts as _compareMasterProducts,
   getCategoryDirectoryFacets as _getCategoryDirectoryFacets,
   getCategoryRouteHref,
@@ -147,6 +157,14 @@ export {
   getBankTypeFacets,
   getCachedBankProductCountsBatch,
   getCachedBankTypeFacets,
+  getCachedHostingProviderTypeFacets,
+  getCachedProviderServiceCountsBatch,
+  getCachedTelecomProviderTypeFacets,
+  getHostingProviderItemIdsByType,
+  getHostingProviderTypeFacets,
+  getProviderServiceCountsBatch,
+  getTelecomProviderItemIdsByType,
+  getTelecomProviderTypeFacets,
 };
 
 import {

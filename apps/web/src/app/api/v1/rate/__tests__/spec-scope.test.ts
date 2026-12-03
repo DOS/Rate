@@ -1288,6 +1288,8 @@ async function testSpecMatchesBodies() {
     'chains',
     'banks',
     'bank-branches',
+    'hosting-providers',
+    'telecom-providers',
     'all',
   ]);
   assert.equal(productCategoryParam.schema.default, 'smartphones');

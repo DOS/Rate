@@ -61,6 +61,10 @@ import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
 import ProductImage from '@/components/elementary/ProductImage';
 import { formatBankTypeLabel } from '@/lib/bank-type-format';
 import {
+  formatHostingProviderTypeLabel,
+  formatTelecomProviderTypeLabel,
+} from '@/lib/service-provider-type-format';
+import {
   normalizeCompareFiveStarRating,
   resolveCompareEffectiveUserRating,
   resolveStoredRatingScore,
@@ -634,6 +638,8 @@ export async function ProductDetailView({
   );
   const isChainEntity = categorySlug === 'chains';
   const isBankEntity = categorySlug === 'banks';
+  const isHostingProviderEntity = categorySlug === 'hosting-providers';
+  const isTelecomProviderEntity = categorySlug === 'telecom-providers';
   const itemRelationsRead = expertCitationItemId
     ? timing.time(
         'itemRelations',
@@ -1143,7 +1149,10 @@ export async function ProductDetailView({
                 headquarters:
                   typeof specs?.custom_fields?.headquarters === 'string'
                     ? specs.custom_fields.headquarters
-                    : null,
+                    : typeof specs?.custom_fields?.headquarters_city ===
+                        'string'
+                      ? specs.custom_fields.headquarters_city
+                      : null,
                 ratingValue: displayUserRating,
                 ratingCount: authenticCount,
                 itemRelations,
@@ -1845,14 +1854,25 @@ export async function ProductDetailView({
                   const orgWebsite = sanitizePlaceWebsiteUrl(
                     orgFields?.official_website
                   );
+                  const rawOrgHq =
+                    orgFields?.headquarters ?? orgFields?.headquarters_city;
                   const orgHq =
-                    typeof orgFields?.headquarters === 'string' &&
-                    orgFields.headquarters.trim()
-                      ? orgFields.headquarters.trim()
+                    typeof rawOrgHq === 'string' && rawOrgHq.trim()
+                      ? rawOrgHq.trim()
                       : null;
-                  const orgBankType = isBankEntity
+                  const orgTypeBadge = isBankEntity
                     ? formatBankTypeLabel(orgFields?.bank_type, locale)
-                    : null;
+                    : isHostingProviderEntity
+                      ? formatHostingProviderTypeLabel(
+                          orgFields?.hosting_provider_type,
+                          locale
+                        )
+                      : isTelecomProviderEntity
+                        ? formatTelecomProviderTypeLabel(
+                            orgFields?.telecom_provider_type,
+                            locale
+                          )
+                        : null;
                   const rawOrgFounded =
                     orgFields?.founded_year ?? orgFields?.established_year;
                   const parsedOrgFounded =
@@ -1873,12 +1893,53 @@ export async function ProductDetailView({
                     orgFields.stock_ticker.trim()
                       ? orgFields.stock_ticker.trim()
                       : null;
+                  const orgDcLocations = isHostingProviderEntity
+                    ? Array.isArray(orgFields?.datacenter_locations)
+                      ? orgFields.datacenter_locations
+                          .map((v) => (typeof v === 'string' ? v.trim() : ''))
+                          .filter(Boolean)
+                          .join(', ')
+                      : typeof orgFields?.datacenter_locations === 'string' &&
+                          orgFields.datacenter_locations.trim()
+                        ? orgFields.datacenter_locations.trim()
+                        : null
+                    : null;
+                  const rawOrgSla = orgFields?.sla_uptime_pct;
+                  const parsedOrgSla =
+                    typeof rawOrgSla === 'number'
+                      ? rawOrgSla
+                      : typeof rawOrgSla === 'string' && rawOrgSla.trim()
+                        ? Number(rawOrgSla.trim().replace(',', '.'))
+                        : Number.NaN;
+                  const orgSla =
+                    isHostingProviderEntity &&
+                    Number.isFinite(parsedOrgSla) &&
+                    parsedOrgSla > 0 &&
+                    parsedOrgSla <= 100
+                      ? `SLA ${formatPercent(parsedOrgSla, locale)}`
+                      : null;
+                  const orgHotline =
+                    isTelecomProviderEntity &&
+                    typeof orgFields?.hotline === 'string' &&
+                    orgFields.hotline.trim()
+                      ? orgFields.hotline.trim()
+                      : null;
+                  const orgAsn =
+                    isTelecomProviderEntity &&
+                    typeof orgFields?.asn_number === 'string' &&
+                    orgFields.asn_number.trim()
+                      ? orgFields.asn_number.trim().toUpperCase()
+                      : null;
                   const orgMetaParts = [
-                    orgBankType,
+                    orgTypeBadge,
                     orgHq,
                     orgFounded
                       ? `${t('orgFoundedPrefix')} ${orgFounded}`
                       : null,
+                    orgDcLocations,
+                    orgSla,
+                    orgHotline,
+                    orgAsn,
                     orgTicker,
                   ].filter(Boolean);
                   if (orgMetaParts.length === 0 && !orgWebsite) return null;
@@ -2092,9 +2153,13 @@ export async function ProductDetailView({
                       ? tBank('jumpNavBankProducts', {
                           count: uniqueReversePortfolioCount,
                         })
-                      : t('jumpNavRelatedPortfolio', {
-                          count: uniqueReversePortfolioCount,
-                        })}
+                      : isHostingProviderEntity || isTelecomProviderEntity
+                        ? tBank('jumpNavServicePlans', {
+                            count: uniqueReversePortfolioCount,
+                          })
+                        : t('jumpNavRelatedPortfolio', {
+                            count: uniqueReversePortfolioCount,
+                          })}
                   </NavTabLink>
                 )}
                 {(isChainEntity || isBankEntity) &&
@@ -2316,6 +2381,7 @@ export async function ProductDetailView({
                   <RelatedItemsFields
                     forward={itemRelations.forward}
                     locale={locale}
+                    sourceCategorySlug={categorySlug}
                   />
                 </Card>
               )}
@@ -2496,7 +2562,17 @@ export async function ProductDetailView({
               excludeListRelationTypes={
                 isChainEntity || isBankEntity ? ['part_of_chain'] : undefined
               }
-              mode={isChainEntity ? 'chain' : isBankEntity ? 'bank' : 'default'}
+              mode={
+                isChainEntity
+                  ? 'chain'
+                  : isBankEntity
+                    ? 'bank'
+                    : isHostingProviderEntity
+                      ? 'hosting_provider'
+                      : isTelecomProviderEntity
+                        ? 'telecom_provider'
+                        : 'default'
+              }
             />
           )}
 
@@ -2803,6 +2879,7 @@ export async function ProductDetailView({
                                   case 'bank-savings':
                                     return <BsBank {...iconProps} />;
                                   case 'internet-telecom':
+                                  case 'telecom-providers':
                                     return <BsWifi {...iconProps} />;
                                   case 'supplements':
                                     return <BsCapsule {...iconProps} />;
@@ -2835,6 +2912,7 @@ export async function ProductDetailView({
                                   case 'cameras':
                                     return <BsCamera {...iconProps} />;
                                   case 'vps-hosting':
+                                  case 'hosting-providers':
                                     return <BsServer {...iconProps} />;
                                   case 'real-estate-projects':
                                     return <BsBuildings {...iconProps} />;

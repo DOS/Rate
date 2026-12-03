@@ -285,6 +285,48 @@ const BANK_BRANCHES_CUSTOM_FIELD_KEYS = [
   'has_parking',
 ] as const;
 
+/** Canonical hosting provider classification enum codes (`specifications.custom_fields.hosting_provider_type`, DOS/Rate#2382). */
+const HOSTING_PROVIDER_TYPE_CODES = [
+  'vn_hosting_vps',
+  'vn_enterprise_cloud',
+  'global_cloud',
+] as const;
+
+type HostingProviderTypeCode = (typeof HOSTING_PROVIDER_TYPE_CODES)[number];
+
+/** Canonical Hosting & Cloud Providers custom_fields keys (DOS/Rate#2382). */
+const HOSTING_PROVIDERS_CUSTOM_FIELD_KEYS = [
+  'hosting_provider_type',
+  'founded_year',
+  'headquarters_city',
+  'datacenter_locations',
+  'sla_uptime_pct',
+  'tier3_datacenter',
+  'ipv6_support',
+  'support_24_7',
+  'official_website',
+] as const;
+
+/** Canonical telecom provider classification enum codes (`specifications.custom_fields.telecom_provider_type`, DOS/Rate#2382). */
+const TELECOM_PROVIDER_TYPE_CODES = [
+  'full_service_carrier',
+  'fixed_isp',
+  'mobile_mvno',
+] as const;
+
+type TelecomProviderTypeCode = (typeof TELECOM_PROVIDER_TYPE_CODES)[number];
+
+/** Canonical Telecom & ISP Providers custom_fields keys (DOS/Rate#2382). */
+const TELECOM_PROVIDERS_CUSTOM_FIELD_KEYS = [
+  'telecom_provider_type',
+  'founded_year',
+  'headquarters_city',
+  'service_lines',
+  'hotline',
+  'asn_number',
+  'official_website',
+] as const;
+
 // One export list: the rules test reads quoted text in export statements as import paths.
 export {
   CUSTOM_FIELD_KEY_RE,
@@ -302,6 +344,10 @@ export {
   BANK_BRANCH_TYPE_CODES,
   BANK_BRANCH_SERVICE_CODES,
   BANK_BRANCHES_CUSTOM_FIELD_KEYS,
+  HOSTING_PROVIDER_TYPE_CODES,
+  HOSTING_PROVIDERS_CUSTOM_FIELD_KEYS,
+  TELECOM_PROVIDER_TYPE_CODES,
+  TELECOM_PROVIDERS_CUSTOM_FIELD_KEYS,
   sanitizeCustomFieldKey,
   sanitizeCustomFieldValue,
   sanitizeCustomFields,
@@ -311,5 +357,7 @@ export type {
   BankBranchServiceCode,
   BankBranchTypeCode,
   BankTypeCode,
+  HostingProviderTypeCode,
   RealEstateLegalStatusCode,
+  TelecomProviderTypeCode,
 };

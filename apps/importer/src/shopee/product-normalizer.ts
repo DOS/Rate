@@ -98,7 +98,9 @@ export type CanonicalCategorySlug =
   | 'property-management'
   | 'chains'
   | 'banks'
-  | 'bank-branches';
+  | 'bank-branches'
+  | 'hosting-providers'
+  | 'telecom-providers';
 
 export const CANONICAL_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
   'smartphones',
@@ -135,6 +137,8 @@ export const CANONICAL_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new 
   'chains',
   'banks',
   'bank-branches',
+  'hosting-providers',
+  'telecom-providers',
 ]);
 
 export const WAVE_E1_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
@@ -229,11 +233,21 @@ export const BANK_BRANCH_PLACE_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug
   'bank-branches',
 ]);
 
+/** Hosting & Cloud provider organization category (DOS/Rate#2382): `entity_type = 'organization'`. */
+export const HOSTING_PROVIDER_ORGANIZATION_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> =
+  new Set(['hosting-providers']);
+
+/** Telecom & ISP provider organization category (DOS/Rate#2382): `entity_type = 'organization'`. */
+export const TELECOM_PROVIDER_ORGANIZATION_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> =
+  new Set(['telecom-providers']);
+
 /** Every category whose masters are `entity_type = 'organization'`. */
 export const ORGANIZATION_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
   ...REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS,
   ...CHAIN_ORGANIZATION_CATEGORY_SLUGS,
   ...BANK_ORGANIZATION_CATEGORY_SLUGS,
+  ...HOSTING_PROVIDER_ORGANIZATION_CATEGORY_SLUGS,
+  ...TELECOM_PROVIDER_ORGANIZATION_CATEGORY_SLUGS,
 ]);
 
 /** Every category whose masters are `entity_type = 'place'` (Wave E4, Wave E5, Real Estate projects, and bank branches). */
@@ -1031,7 +1045,7 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
     );
   if (
     !isNonVpsHostingItem &&
-    /(?<![\p{L}\d])(?:cloud[\s-]{0,2}vps|vps[\s-]{0,2}(?:hosting|kvm|nvme|ssd|cloud|giá[\s-]{0,2}rẻ|gia[\s-]{0,2}re|việt[\s-]{0,2}nam|viet[\s-]{0,2}nam|vn|pro|tier|plan|gói|goi|vm\d{1,3}|linux|windows|cao[\s-]{0,2}cấp|cao[\s-]{0,2}cap|chuyên[\s-]{0,2}nghiệp|chuyen[\s-]{0,2}nghiep|starter|basic|standard|business|enterprise|gpu|storage|nhanhoa|nh[aâ]n[\s-]{0,2}h[oò]a|pavietnam|p\.?[\s-]{0,2}a\.?[\s-]{0,2}vi[eệ]t[\s-]{0,2}nam|hostvn|bkns|longvan|long[\s-]{0,2}v[aâ]n|\d{1,3}(?:[\s-]{0,2}(?:vcpu|core|gb))?)|thuê[\s-]{0,2}vps|thue[\s-]{0,2}vps|gói[\s-]{0,2}vps|goi[\s-]{0,2}vps|máy[\s-]{0,2}chủ[\s-]{0,2}ảo|may[\s-]{0,2}chu[\s-]{0,2}ao|cloud[\s-]{0,2}server|thuê[\s-]{0,2}máy[\s-]{0,2}chủ|thue[\s-]{0,2}may[\s-]{0,2}chu|dedicated[\s-]{0,2}server|(?:web|wordpress|ssd|nvme|cloud|business|reseller|linux|windows|seo|email)[\s-]{0,2}hosting|thuê[\s-]{0,2}hosting|thue[\s-]{0,2}hosting|gói[\s-]{0,2}hosting|goi[\s-]{0,2}hosting|chỗ[\s-]{0,2}đặt[\s-]{0,2}máy[\s-]{0,2}chủ|cho[\s-]{0,2}dat[\s-]{0,2}may[\s-]{0,2}chu|colocation)(?![\p{L}\d])/iu.test(
+    /(?<![\p{L}\d])(?:cloud[\s-]{0,2}vps|vps[\s-]{0,2}(?:hosting|kvm|nvme|ssd|cloud|giá[\s-]{0,2}rẻ|gia[\s-]{0,2}re|việt[\s-]{0,2}nam|viet[\s-]{0,2}nam|vn|pro|tier|plan|gói|goi|vm\d{1,3}|linux|windows|cao[\s-]{0,2}cấp|cao[\s-]{0,2}cap|chuyên[\s-]{0,2}nghiệp|chuyen[\s-]{0,2}nghiep|starter|basic|standard|business|enterprise|gpu|storage|nhanhoa|nh[aâ]n[\s-]{0,2}h[oò]a|pavietnam|p\.?[\s-]{0,2}a\.?[\s-]{0,2}vi[eệ]t[\s-]{0,2}nam|hostvn|bkns|longvan|long[\s-]{0,2}v[aâ]n|vinahost|\d{1,3}(?:[\s-]{0,2}(?:vcpu|core|gb))?)|thuê[\s-]{0,2}vps|thue[\s-]{0,2}vps|gói[\s-]{0,2}vps|goi[\s-]{0,2}vps|máy[\s-]{0,2}chủ[\s-]{0,2}ảo|may[\s-]{0,2}chu[\s-]{0,2}ao|cloud[\s-]{0,2}server|thuê[\s-]{0,2}máy[\s-]{0,2}chủ|thue[\s-]{0,2}may[\s-]{0,2}chu|dedicated[\s-]{0,2}server|(?:web|wordpress|ssd|nvme|cloud|business|reseller|linux|windows|seo|email)[\s-]{0,2}hosting|thuê[\s-]{0,2}hosting|thue[\s-]{0,2}hosting|gói[\s-]{0,2}hosting|goi[\s-]{0,2}hosting|chỗ[\s-]{0,2}đặt[\s-]{0,2}máy[\s-]{0,2}chủ|cho[\s-]{0,2}dat[\s-]{0,2}may[\s-]{0,2}chu|colocation)(?![\p{L}\d])/iu.test(
       t
     )
   ) {
@@ -3254,6 +3268,7 @@ const VPS_HOSTING_PLATFORMS: ReadonlySet<string> = new Set([
   'hostvn',
   'bkns',
   'longvan',
+  'vinahost',
 ]);
 /**
  * First-party Vietnamese electronics and appliance retail chain platforms whose catalog
@@ -6475,7 +6490,7 @@ const ORG_FOUNDED_YEAR_RE =
 const ORG_HEADQUARTERS_RE =
   /(?<![\p{L}\d])(?:tr[uụ]\s{1,2}s[oở](?:\s{1,2}ch[ií]nh)?|headquarters|hq)(?:\s{0,4}[:=-]\s{0,4}|\s{1,4}(?:t[aạ]i\s{1,2}|[oở]\s{1,2}|in\s{1,2}|at\s{1,2})?)([^\s()[\]【】|;/][^\n\r()[\]【】|;/]{1,79})/iu;
 const ORG_HQ_TRAILING_FIELD_RE =
-  /(?:\s*,\s*|\s+)(?:th[aà]nh\s{1,2}l[aậ]p|founded|established|est\.?(?=\s{0,2}[:=-]?\s{0,2}\d)|since(?=\s{1,2}\d)|m[aã]\s{1,2}(?:ck|nh|ng[aâ]n\s{1,2}h[aà]ng|ch[uứ]ng\s{1,2}kho[aá]n)|stock\s{1,2}ticker|ticker|hose|hsx|hnx|upcom|nyse|nasdaq|hotline|t[oổ]ng\s{1,2}[đd][aà]i|call\s{1,2}center|(?:(?:kh[oô]ng(?:\s{1,2}(?:c[oó]|tham\s{1,2}gia))?|ch[uư]a\s{1,2}tham\s{1,2}gia|no|without)\s{1,2})?(?:b[aả]o\s{1,2}hi[eể]m|bhtg|deposit\s{1,2}insurance)|ti[eê]u\s{1,2}chu[aẩ]n|operating\s{1,2}standard|ngu[oồ]n\s{1,2}g[oố]c|li[eê]n\s{1,2}doanh|joint[\s-]{1,2}venture|trong\s{1,2}n[uư][oơớ]c|n[uư][oơớ]c\s{1,2}ngo[aà]i|domestic(?=\s{1,2}(?:origin|enterprise|company|developer|brand|chain)|$)|foreign(?=\s{1,2}(?:owned|enterprise|company|developer|brand|chain)|$))(?![\p{L}\d])/iu;
+  /(?:\s*,\s*|\s+)(?:th[aà]nh\s{1,2}l[aậ]p|founded|established|est\.?(?=\s{0,2}[:=-]?\s{0,2}\d)|since(?=\s{1,2}\d)|m[aã]\s{1,2}(?:ck|nh|ng[aâ]n\s{1,2}h[aà]ng|ch[uứ]ng\s{1,2}kho[aá]n)|stock\s{1,2}ticker|ticker|hose|hsx|hnx|upcom|nyse|nasdaq|hotline|t[oổ]ng\s{1,2}[đd][aà]i|call\s{1,2}center|sla(?=\s{0,4}[:=-]?\s{0,4}\d)|tier[\s-]{0,2}(?:3|iii)|ipv6|support(?=\s{1,2}24\s*\/\s*7)|24\s*\/\s*7|asn(?=\s{0,4}[:=-]|\s{1,4}AS\d)|datacenter|(?:(?:kh[oô]ng(?:\s{1,2}(?:c[oó]|tham\s{1,2}gia))?|ch[uư]a\s{1,2}tham\s{1,2}gia|no|without)\s{1,2})?(?:b[aả]o\s{1,2}hi[eể]m|bhtg|deposit\s{1,2}insurance)|ti[eê]u\s{1,2}chu[aẩ]n|operating\s{1,2}standard|ngu[oồ]n\s{1,2}g[oố]c|li[eê]n\s{1,2}doanh|joint[\s-]{1,2}venture|trong\s{1,2}n[uư][oơớ]c|n[uư][oơớ]c\s{1,2}ngo[aà]i|domestic(?=\s{1,2}(?:origin|enterprise|company|developer|brand|chain)|$)|foreign(?=\s{1,2}(?:owned|enterprise|company|developer|brand|chain)|$))(?![\p{L}\d])/iu;
 
 function extractOrgStockTicker(ownTitle: string): string | undefined {
   for (const match of ownTitle.matchAll(ORG_EXCHANGE_TICKER_RE)) {
@@ -6687,11 +6702,97 @@ function extractNonBankOrgCustomFields(
   return fields;
 }
 
+const HOSTING_PROVIDER_TYPE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:global[\s_-]{1,2}cloud|cloud[\s-]{1,2}qu[oố]c\s{1,2}t[eế]|hyperscaler|aws|google\s{1,2}cloud|azure|digitalocean|vultr|linode)(?![\p{L}\d])/iu,
+    'global_cloud',
+  ],
+  [
+    /(?<![\p{L}\d])(?:vn[\s_-]{1,2}enterprise[\s_-]{1,2}cloud|cloud[\s-]{1,2}doanh\s{1,2}nghi[eệ]p|enterprise\s{1,2}cloud|idc)(?![\p{L}\d])/iu,
+    'vn_enterprise_cloud',
+  ],
+  [
+    /(?<![\p{L}\d])(?:vn[\s_-]{1,2}hosting[\s_-]{1,2}vps|hosting[\s-]{0,2}\/?[\s-]{0,2}vps(?:\s{1,2}n[oộ]i\s{1,2}[đd][iị]a)?|cloud\s{1,2}vps|web\s{1,2}hosting)(?![\p{L}\d])/iu,
+    'vn_hosting_vps',
+  ],
+];
+
+const TELECOM_PROVIDER_TYPE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<![\p{L}\d])(?:full[\s_-]{1,2}service[\s_-]{1,2}carrier|nh[aà]\s{1,2}m[aạ]ng\s{1,2}t[ií]ch\s{1,2}h[oợ]p|c[aá]p\s{1,2}quang\s{1,2}\+\s{1,2}di\s{1,2}[đd][oộ]ng)(?![\p{L}\d])/iu,
+    'full_service_carrier',
+  ],
+  [
+    /(?<![\p{L}\d])(?:fixed[\s_-]{1,2}isp|isp\s{1,2}(?:internet\s{1,2})?c[oố]\s{1,2}[đd][iị]nh|internet\s{1,2}c[oố]\s{1,2}[đd][iị]nh)(?![\p{L}\d])/iu,
+    'fixed_isp',
+  ],
+  [
+    /(?<![\p{L}\d])(?:mobile[\s_-]{1,2}mvno|mvno|m[aạ]ng\s{1,2}di\s{1,2}[đd][oộ]ng\s{1,2}[aả]o)(?![\p{L}\d])/iu,
+    'mobile_mvno',
+  ],
+];
+
+function extractHostingProviderCustomFields(ownTitle: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+  const providerType = matchFirstRule(ownTitle, HOSTING_PROVIDER_TYPE_RULES);
+  if (providerType) fields.hosting_provider_type = providerType;
+
+  const foundedYear = extractOrgFoundedYear(ownTitle);
+  if (foundedYear !== undefined) fields.founded_year = foundedYear;
+
+  const headquarters = extractOrgHeadquarters(ownTitle);
+  if (headquarters) fields.headquarters_city = headquarters;
+
+  const slaMatch = ownTitle.match(
+    /(?<![\p{L}\d])sla(?:\s{0,4}[:=-]\s{0,4}|\s{1,4})(\d{2}(?:[.,]\d{1,3})?)\s{0,2}%/iu
+  );
+  if (slaMatch?.[1]) {
+    const slaPct = parseBoundedNumber(slaMatch[1], 90, 100);
+    if (slaPct !== undefined) fields.sla_uptime_pct = slaPct;
+  }
+
+  if (/(?<![\p{L}\d])tier[\s-]{0,2}(?:3|iii)(?![\p{L}\d])/iu.test(ownTitle)) {
+    fields.tier3_datacenter = true;
+  }
+  if (/(?<![\p{L}\d])ipv6(?![\p{L}\d])/iu.test(ownTitle)) {
+    fields.ipv6_support = true;
+  }
+  if (/(?<![\p{L}\d])24\s{0,1}\/\s{0,1}7(?![\p{L}\d])/iu.test(ownTitle)) {
+    fields.support_24_7 = true;
+  }
+
+  return fields;
+}
+
+function extractTelecomProviderCustomFields(ownTitle: string): ServiceCustomFields {
+  const fields: ServiceCustomFields = {};
+  const providerType = matchFirstRule(ownTitle, TELECOM_PROVIDER_TYPE_RULES);
+  if (providerType) fields.telecom_provider_type = providerType;
+
+  const foundedYear = extractOrgFoundedYear(ownTitle);
+  if (foundedYear !== undefined) fields.founded_year = foundedYear;
+
+  const headquarters = extractOrgHeadquarters(ownTitle);
+  if (headquarters) fields.headquarters_city = headquarters;
+
+  const hotline = extractBankHotline(ownTitle);
+  if (hotline) fields.hotline = hotline;
+
+  const asnMatch = ownTitle.match(/(?<![\p{L}\d])(AS\d{2,7})(?![\p{L}\d])/iu);
+  if (asnMatch?.[1]) {
+    fields.asn_number = asnMatch[1].toUpperCase();
+  }
+
+  return fields;
+}
+
 const REAL_ESTATE_AND_ORG_CUSTOM_FIELD_EXTRACTORS: Readonly<
   Record<string, (ownTitle: string) => ServiceCustomFields>
 > = {
   'real-estate-projects': extractRealEstateProjectCustomFields,
   banks: extractBankCustomFields,
+  'hosting-providers': extractHostingProviderCustomFields,
+  'telecom-providers': extractTelecomProviderCustomFields,
   chains: ownTitle => extractNonBankOrgCustomFields(ownTitle, false),
   'real-estate-developers': ownTitle => extractNonBankOrgCustomFields(ownTitle, false),
   'real-estate-contractors': ownTitle => extractNonBankOrgCustomFields(ownTitle, false),
@@ -7869,6 +7970,7 @@ export class ProductNormalizer {
       else if (/\bbkns\b/i.test(identityTitle)) brand = 'BKNS';
       else if (/(?<![\p{L}\d])(?:long\s*v[aâ]n|longvan)(?![\p{L}\d])/iu.test(identityTitle))
         brand = 'Long Vân';
+      else if (/\bvinahost\b/i.test(identityTitle)) brand = 'VinaHost';
       else if (safeRaw.platform === 'vietcombank') brand = 'Vietcombank';
       else if (safeRaw.platform === 'acb') brand = 'ACB';
       else if (safeRaw.platform === 'vnpt') brand = 'VNPT';
@@ -7892,6 +7994,7 @@ export class ProductNormalizer {
       else if (safeRaw.platform === 'hostvn') brand = 'HOSTVN';
       else if (safeRaw.platform === 'bkns') brand = 'BKNS';
       else if (safeRaw.platform === 'longvan') brand = 'Long Vân';
+      else if (safeRaw.platform === 'vinahost') brand = 'VinaHost';
     } else if (WAVE_E6_PRODUCT_CATEGORY_SLUGS.has(categorySlug)) {
       const detectWaveE6Brand = (src: string): string => {
         if (categorySlug === 'monitors') {

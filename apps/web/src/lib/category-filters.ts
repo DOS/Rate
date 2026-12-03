@@ -1469,6 +1469,48 @@ export const CATEGORY_FILTER_SCHEMAS: Record<string, CategoryFilterSchema> = {
     pricePresets: [],
     featureCheckboxes: [],
   },
+
+  'hosting-providers': {
+    categorySlug: 'hosting-providers',
+    directorySlug: 'organizations',
+    directoryName: 'Doanh nghiệp & Tổ chức',
+    categoryTitle: 'Nhà cung cấp Hosting & Cloud',
+    categorySubtitle:
+      'Đánh giá độ ổn định SLA, hiệu năng hạ tầng, hỗ trợ kỹ thuật 24/7, minh bạch gia hạn và bảo mật của các nhà cung cấp hosting, VPS & cloud',
+    searchPlaceholder:
+      'Tìm nhà cung cấp (VD: Viettel IDC, VNPT Cloud, FPT Smart Cloud, AZDIGI, VinaHost, AWS)...',
+    defaultBrands: [],
+    ramOptionsGb: [],
+    storageOptionsGb: [],
+    priceRangeMillion: {
+      min: 0,
+      max: 0,
+      step: 1,
+    },
+    pricePresets: [],
+    featureCheckboxes: [],
+  },
+
+  'telecom-providers': {
+    categorySlug: 'telecom-providers',
+    directorySlug: 'organizations',
+    directoryName: 'Doanh nghiệp & Tổ chức',
+    categoryTitle: 'Nhà mạng & Viễn thông',
+    categorySubtitle:
+      'Đánh giá tốc độ đường truyền, vùng phủ sóng hạ tầng, lắp đặt bảo trì, minh bạch giá cước và hệ sinh thái thiết bị của các nhà mạng Việt Nam',
+    searchPlaceholder:
+      'Tìm nhà mạng (VD: Viettel Telecom, VNPT, FPT Telecom, MobiFone, Wintel)...',
+    defaultBrands: [],
+    ramOptionsGb: [],
+    storageOptionsGb: [],
+    priceRangeMillion: {
+      min: 0,
+      max: 0,
+      step: 1,
+    },
+    pricePresets: [],
+    featureCheckboxes: [],
+  },
 };
 
 const DEFAULT_SMARTPHONE_SCHEMA: CategoryFilterSchema = {

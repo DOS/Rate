@@ -1,0 +1,613 @@
+import { cache } from 'react';
+import { unstable_cache } from 'next/cache';
+import {
+  HOSTING_PROVIDER_TYPE_CODES,
+  TELECOM_PROVIDER_TYPE_CODES,
+  type HostingProviderTypeCode,
+  type HostingProviderTypeFacet,
+  type TelecomProviderTypeCode,
+  type TelecomProviderTypeFacet,
+} from '@repo/shared-data/rules';
+import {
+  sanitizeHostingProviderType,
+  sanitizeTelecomProviderType,
+} from './service-provider-type-format';
+import {
+  isItemRelationsMissingSchemaError,
+  sanitizeRelationSlug,
+  sanitizeRelationUuid,
+} from './item-relations';
+import { createLogger } from './logger';
+import { getRateClient, RateDataUnavailableError } from './rate-api';
+
+export {
+  formatHostingProviderTypeLabel,
+  formatTelecomProviderTypeLabel,
+  sanitizeHostingProviderType,
+  sanitizeTelecomProviderType,
+} from './service-provider-type-format';
+
+const log = createLogger('lib.service-provider-directory');
+
+const PROVIDER_COUNT_CHUNK_SIZE = 20;
+const PROVIDER_SOURCE_CHUNK_SIZE = 100;
+const PROVIDER_REL_PAGE_SIZE = 1000;
+const PROVIDER_REL_MAX_PAGES = 20;
+
+export type ServiceProviderOrganizationCategorySlug =
+  'hosting-providers' | 'telecom-providers';
+
+const SERVICE_PROVIDER_SOURCE_BY_ORG: Readonly<
+  Record<
+    ServiceProviderOrganizationCategorySlug,
+    'vps-hosting' | 'internet-telecom'
+  >
+> = {
+  'hosting-providers': 'vps-hosting',
+  'telecom-providers': 'internet-telecom',
+};
+
+export interface ServiceProviderDirectoryQuery {
+  select: (columns: string) => ServiceProviderDirectoryQuery;
+  eq: (column: string, value: unknown) => ServiceProviderDirectoryQuery;
+  in: (
+    column: string,
+    values: readonly unknown[]
+  ) => ServiceProviderDirectoryQuery;
+  order: (
+    column: string,
+    opts?: { ascending?: boolean }
+  ) => ServiceProviderDirectoryQuery;
+  range: (from: number, to: number) => ServiceProviderDirectoryQuery;
+  then: PromiseLike<{
+    data: unknown[] | null;
+    error: { message: string; code?: string; status?: number } | null;
+  }>['then'];
+}
+
+export interface ServiceProviderDirectoryClient {
+  rpc: (
+    fn: string,
+    args?: Record<string, unknown>
+  ) => Promise<{
+    data: unknown;
+    error: { message: string; code?: string; status?: number } | null;
+  }>;
+  from: (table: string) => ServiceProviderDirectoryQuery;
+}
+
+function resolveClient(deps?: {
+  readonly client?: ServiceProviderDirectoryClient;
+}): ServiceProviderDirectoryClient {
+  return (
+    deps?.client ??
+    (getRateClient() as unknown as ServiceProviderDirectoryClient)
+  );
+}
+
+function emptyNullProtoRecord(): Record<string, number> {
+  return Object.create(null) as Record<string, number>;
+}
+
+function isMissingServiceProviderRpcOrSchemaError(
+  error:
+    { code?: unknown; message?: unknown; status?: unknown } | null | undefined
+): boolean {
+  if (!error) return false;
+  if (isItemRelationsMissingSchemaError(error)) return true;
+  if (error.status === 404) return true;
+  if (
+    typeof error.message === 'string' &&
+    /could not find the function|schema cache|does not exist/i.test(
+      error.message
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function parseFacetCount(rawCountField: unknown): number | null {
+  const rawCount =
+    typeof rawCountField === 'number'
+      ? rawCountField
+      : typeof rawCountField === 'string' && rawCountField.trim() !== ''
+        ? Number(rawCountField.trim())
+        : Number.NaN;
+  if (!Number.isFinite(rawCount) || rawCount <= 0) return null;
+  return Math.floor(rawCount);
+}
+
+function normalizeProviderTypeFacets<TCode extends string>(
+  raw: unknown,
+  orderedCodes: readonly TCode[],
+  typeField: 'hosting_provider_type' | 'telecom_provider_type',
+  sanitizeType: (rawType: unknown) => TCode | null
+): Array<{ code: TCode; count: number }> {
+  if (!Array.isArray(raw)) return [];
+  const countsByType = new Map<TCode, number>();
+  for (const row of raw) {
+    if (!row || typeof row !== 'object') continue;
+    const rec = row as Record<string, unknown>;
+    const cleanType = sanitizeType(rec.provider_type ?? rec[typeField]);
+    if (!cleanType) continue;
+    const safeCount = parseFacetCount(
+      rec.item_count ?? rec.provider_count ?? rec.count
+    );
+    if (safeCount === null) continue;
+    countsByType.set(
+      cleanType,
+      Math.max(countsByType.get(cleanType) ?? 0, safeCount)
+    );
+  }
+  return orderedCodes
+    .filter((code) => countsByType.has(code))
+    .map((code) => ({
+      code,
+      count: countsByType.get(code)!,
+    }));
+}
+
+function normalizeUuidList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of raw) {
+    const candidate =
+      typeof entry === 'string'
+        ? entry
+        : entry && typeof entry === 'object'
+          ? ((entry as Record<string, unknown>).item_id ??
+            (entry as Record<string, unknown>).id)
+          : null;
+    const id = sanitizeRelationUuid(candidate);
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+/**
+ * Normalizes `rate.get_hosting_provider_type_facets()` JSONB/array payload
+ * into canonical, ordered facets with positive counts.
+ */
+export function normalizeHostingProviderTypeFacets(
+  raw: unknown
+): HostingProviderTypeFacet[] {
+  return normalizeProviderTypeFacets<HostingProviderTypeCode>(
+    raw,
+    HOSTING_PROVIDER_TYPE_CODES,
+    'hosting_provider_type',
+    sanitizeHostingProviderType
+  ).map(({ code, count }) => ({
+    hosting_provider_type: code,
+    provider_count: count,
+  }));
+}
+
+/**
+ * Normalizes `rate.get_telecom_provider_type_facets()` JSONB/array payload
+ * into canonical, ordered facets with positive counts.
+ */
+export function normalizeTelecomProviderTypeFacets(
+  raw: unknown
+): TelecomProviderTypeFacet[] {
+  return normalizeProviderTypeFacets<TelecomProviderTypeCode>(
+    raw,
+    TELECOM_PROVIDER_TYPE_CODES,
+    'telecom_provider_type',
+    sanitizeTelecomProviderType
+  ).map(({ code, count }) => ({
+    telecom_provider_type: code,
+    provider_count: count,
+  }));
+}
+
+/**
+ * Reads `rate.get_hosting_provider_type_facets()`, returning `[]` gracefully
+ * when the Wave 3 migration/RPC is not yet applied during rollout.
+ */
+export async function getHostingProviderTypeFacets(deps?: {
+  readonly client?: ServiceProviderDirectoryClient;
+}): Promise<HostingProviderTypeFacet[]> {
+  const { data, error } = await resolveClient(deps).rpc(
+    'get_hosting_provider_type_facets',
+    {}
+  );
+
+  if (error) {
+    if (isMissingServiceProviderRpcOrSchemaError(error)) {
+      return [];
+    }
+    log.error('get_hosting_provider_type_facets RPC failed', {
+      code: error.code,
+      message: error.message,
+    });
+    throw new RateDataUnavailableError('hosting provider type facets', error);
+  }
+
+  return normalizeHostingProviderTypeFacets(data);
+}
+
+/**
+ * Reads `rate.get_hosting_provider_item_ids_by_type(p_provider_type)`,
+ * returning `[]` gracefully for invalid codes or when RPC is not yet rolled out.
+ */
+export async function getHostingProviderItemIdsByType(
+  providerType: string,
+  deps?: { readonly client?: ServiceProviderDirectoryClient }
+): Promise<string[]> {
+  const cleanType = sanitizeHostingProviderType(providerType);
+  if (!cleanType) return [];
+
+  const { data, error } = await resolveClient(deps).rpc(
+    'get_hosting_provider_item_ids_by_type',
+    { p_provider_type: cleanType }
+  );
+
+  if (error) {
+    if (isMissingServiceProviderRpcOrSchemaError(error)) {
+      return [];
+    }
+    log.error('get_hosting_provider_item_ids_by_type RPC failed', {
+      providerType: cleanType,
+      code: error.code,
+      message: error.message,
+    });
+    throw new RateDataUnavailableError('hosting provider type filter', error);
+  }
+
+  return normalizeUuidList(data);
+}
+
+/**
+ * Reads `rate.get_telecom_provider_type_facets()`, returning `[]` gracefully
+ * when the Wave 3 migration/RPC is not yet applied during rollout.
+ */
+export async function getTelecomProviderTypeFacets(deps?: {
+  readonly client?: ServiceProviderDirectoryClient;
+}): Promise<TelecomProviderTypeFacet[]> {
+  const { data, error } = await resolveClient(deps).rpc(
+    'get_telecom_provider_type_facets',
+    {}
+  );
+
+  if (error) {
+    if (isMissingServiceProviderRpcOrSchemaError(error)) {
+      return [];
+    }
+    log.error('get_telecom_provider_type_facets RPC failed', {
+      code: error.code,
+      message: error.message,
+    });
+    throw new RateDataUnavailableError('telecom provider type facets', error);
+  }
+
+  return normalizeTelecomProviderTypeFacets(data);
+}
+
+/**
+ * Reads `rate.get_telecom_provider_item_ids_by_type(p_provider_type)`,
+ * returning `[]` gracefully for invalid codes or when RPC is not yet rolled out.
+ */
+export async function getTelecomProviderItemIdsByType(
+  providerType: string,
+  deps?: { readonly client?: ServiceProviderDirectoryClient }
+): Promise<string[]> {
+  const cleanType = sanitizeTelecomProviderType(providerType);
+  if (!cleanType) return [];
+
+  const { data, error } = await resolveClient(deps).rpc(
+    'get_telecom_provider_item_ids_by_type',
+    { p_provider_type: cleanType }
+  );
+
+  if (error) {
+    if (isMissingServiceProviderRpcOrSchemaError(error)) {
+      return [];
+    }
+    log.error('get_telecom_provider_item_ids_by_type RPC failed', {
+      providerType: cleanType,
+      code: error.code,
+      message: error.message,
+    });
+    throw new RateDataUnavailableError('telecom provider type filter', error);
+  }
+
+  return normalizeUuidList(data);
+}
+
+/**
+ * Computes deduplicated published `provided_by` service plan counts
+ * (`vps-hosting` for `hosting-providers`, `internet-telecom` for
+ * `telecom-providers`) keyed by lowercase provider Item slug in a null-prototype
+ * record for catalog cards.
+ */
+export async function getProviderServiceCountsBatch(
+  orgCategorySlug: ServiceProviderOrganizationCategorySlug,
+  providerSlugs: readonly string[],
+  deps?: { readonly client?: ServiceProviderDirectoryClient }
+): Promise<Record<string, number>> {
+  const sourceCategorySlug = SERVICE_PROVIDER_SOURCE_BY_ORG[orgCategorySlug];
+  if (!sourceCategorySlug) return emptyNullProtoRecord();
+
+  const cleanSlugs = Array.from(
+    new Set(
+      providerSlugs.map((slug) => sanitizeRelationSlug(slug)).filter(Boolean)
+    )
+  ).slice(0, 250);
+  if (cleanSlugs.length === 0) return emptyNullProtoRecord();
+
+  const db = resolveClient(deps);
+  const { data: catRows, error: catError } = await db
+    .from('categories')
+    .select('id, slug')
+    .in('slug', [orgCategorySlug, sourceCategorySlug]);
+
+  if (catError) {
+    if (isMissingServiceProviderRpcOrSchemaError(catError)) {
+      return emptyNullProtoRecord();
+    }
+    log.error('provider service count category lookup failed', {
+      orgCategorySlug,
+      code: catError.code,
+      message: catError.message,
+    });
+    throw new RateDataUnavailableError('provider service counts', catError);
+  }
+
+  let orgCategoryId: string | null = null;
+  let sourceCategoryId: string | null = null;
+  for (const row of Array.isArray(catRows) ? catRows : []) {
+    if (!row || typeof row !== 'object') continue;
+    const rec = row as Record<string, unknown>;
+    const id = sanitizeRelationUuid(rec.id);
+    const slug =
+      typeof rec.slug === 'string' ? rec.slug.trim().toLowerCase() : '';
+    if (!id || !slug) continue;
+    if (slug === orgCategorySlug) {
+      orgCategoryId = id;
+    } else if (slug === sourceCategorySlug) {
+      sourceCategoryId = id;
+    }
+  }
+
+  if (!orgCategoryId || !sourceCategoryId) {
+    return emptyNullProtoRecord();
+  }
+
+  const itemIdToSlug = new Map<string, string>();
+  for (let i = 0; i < cleanSlugs.length; i += PROVIDER_COUNT_CHUNK_SIZE) {
+    const chunk = cleanSlugs.slice(i, i + PROVIDER_COUNT_CHUNK_SIZE);
+    const { data, error } = await db
+      .from('items')
+      .select('id, slug')
+      .eq('status', 'published')
+      .eq('category_id', orgCategoryId)
+      .in('slug', chunk);
+
+    if (error) {
+      if (isMissingServiceProviderRpcOrSchemaError(error)) {
+        return emptyNullProtoRecord();
+      }
+      log.error('provider service count target items lookup failed', {
+        orgCategorySlug,
+        code: error.code,
+        message: error.message,
+      });
+      throw new RateDataUnavailableError('provider service counts', error);
+    }
+
+    for (const row of Array.isArray(data) ? data : []) {
+      if (!row || typeof row !== 'object') continue;
+      const r = row as Record<string, unknown>;
+      const id = sanitizeRelationUuid(r.id);
+      const slug = sanitizeRelationSlug(r.slug);
+      if (id && slug) {
+        itemIdToSlug.set(id, slug);
+      }
+    }
+  }
+
+  const providerItemIds = Array.from(itemIdToSlug.keys());
+  if (providerItemIds.length === 0) return emptyNullProtoRecord();
+
+  const plansByProvider = new Map<string, Set<string>>();
+  const allSourceIds = new Set<string>();
+  for (let i = 0; i < providerItemIds.length; i += PROVIDER_COUNT_CHUNK_SIZE) {
+    const chunk = providerItemIds.slice(i, i + PROVIDER_COUNT_CHUNK_SIZE);
+    for (let page = 0; page < PROVIDER_REL_MAX_PAGES; page++) {
+      const from = page * PROVIDER_REL_PAGE_SIZE;
+      const to = from + PROVIDER_REL_PAGE_SIZE - 1;
+      const { data, error } = await db
+        .from('item_relations')
+        .select('target_item_id, source_item_id')
+        .eq('relation_type', 'provided_by')
+        .eq('status', 'published')
+        .in('target_item_id', chunk)
+        .order('target_item_id', { ascending: true })
+        .order('source_item_id', { ascending: true })
+        .range(from, to);
+
+      if (error) {
+        if (isMissingServiceProviderRpcOrSchemaError(error)) {
+          return emptyNullProtoRecord();
+        }
+        log.error('provider service count relations lookup failed', {
+          orgCategorySlug,
+          code: error.code,
+          message: error.message,
+        });
+        throw new RateDataUnavailableError('provider service counts', error);
+      }
+
+      const rows = Array.isArray(data) ? data : [];
+      for (const row of rows) {
+        if (!row || typeof row !== 'object') continue;
+        const r = row as Record<string, unknown>;
+        const targetId = sanitizeRelationUuid(r.target_item_id);
+        const sourceId = sanitizeRelationUuid(r.source_item_id);
+        if (!targetId || !sourceId || !itemIdToSlug.has(targetId)) continue;
+        let set = plansByProvider.get(targetId);
+        if (!set) {
+          set = new Set<string>();
+          plansByProvider.set(targetId, set);
+        }
+        set.add(sourceId);
+        allSourceIds.add(sourceId);
+      }
+
+      if (rows.length < PROVIDER_REL_PAGE_SIZE) break;
+    }
+  }
+
+  if (allSourceIds.size === 0) return emptyNullProtoRecord();
+
+  const publishedSourceIds = new Set<string>();
+  const candidateSources = Array.from(allSourceIds);
+  for (
+    let i = 0;
+    i < candidateSources.length;
+    i += PROVIDER_SOURCE_CHUNK_SIZE
+  ) {
+    const sourceChunk = candidateSources.slice(
+      i,
+      i + PROVIDER_SOURCE_CHUNK_SIZE
+    );
+    const { data, error } = await db
+      .from('items')
+      .select('id, category_id')
+      .eq('status', 'published')
+      .eq('category_id', sourceCategoryId)
+      .in('id', sourceChunk);
+
+    if (error) {
+      if (isMissingServiceProviderRpcOrSchemaError(error)) {
+        return emptyNullProtoRecord();
+      }
+      log.error('provider service source verification failed', {
+        orgCategorySlug,
+        code: error.code,
+        message: error.message,
+      });
+      throw new RateDataUnavailableError('provider service counts', error);
+    }
+
+    for (const row of Array.isArray(data) ? data : []) {
+      if (!row || typeof row !== 'object') continue;
+      const r = row as Record<string, unknown>;
+      const sourceId = sanitizeRelationUuid(r.id);
+      const sourceCatId = sanitizeRelationUuid(r.category_id);
+      if (sourceId && sourceCatId === sourceCategoryId) {
+        publishedSourceIds.add(sourceId);
+      }
+    }
+  }
+
+  const counts = emptyNullProtoRecord();
+  for (const [targetId, slug] of itemIdToSlug.entries()) {
+    const candidates = plansByProvider.get(targetId);
+    if (!candidates) continue;
+    let count = 0;
+    for (const sourceId of candidates) {
+      if (publishedSourceIds.has(sourceId)) {
+        count += 1;
+      }
+    }
+    if (count > 0) {
+      counts[slug] = count;
+    }
+  }
+  return counts;
+}
+
+function withSafeServiceProviderCache<TArgs extends unknown[], TResult>(
+  fn: (...args: TArgs) => Promise<TResult>,
+  keyParts: readonly string[],
+  tags: readonly string[]
+): (...args: TArgs) => Promise<TResult> {
+  const cachedFn = unstable_cache(fn, [...keyParts], {
+    revalidate: 300,
+    tags: [...tags],
+  });
+  return async (...args: TArgs): Promise<TResult> => {
+    try {
+      return await cachedFn(...args);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        msg.includes('incrementalCache') ||
+        msg.includes('Invariant: incrementalCache missing') ||
+        msg.includes('static generation store')
+      ) {
+        return fn(...args);
+      }
+      throw err;
+    }
+  };
+}
+
+const _getCachedHostingProviderTypeFacets = cache(() =>
+  withSafeServiceProviderCache(
+    () => getHostingProviderTypeFacets(),
+    ['rate-hosting-provider-type-facets'],
+    ['rate:products', 'rate:categories', 'rate:category:hosting-providers']
+  )()
+);
+
+export function getCachedHostingProviderTypeFacets(): Promise<
+  HostingProviderTypeFacet[]
+> {
+  return _getCachedHostingProviderTypeFacets();
+}
+
+const _getCachedTelecomProviderTypeFacets = cache(() =>
+  withSafeServiceProviderCache(
+    () => getTelecomProviderTypeFacets(),
+    ['rate-telecom-provider-type-facets'],
+    ['rate:products', 'rate:categories', 'rate:category:telecom-providers']
+  )()
+);
+
+export function getCachedTelecomProviderTypeFacets(): Promise<
+  TelecomProviderTypeFacet[]
+> {
+  return _getCachedTelecomProviderTypeFacets();
+}
+
+const _getCachedProviderServiceCountsBatch = cache(
+  (
+    orgCategorySlug: ServiceProviderOrganizationCategorySlug,
+    sortedCsv: string
+  ) =>
+    withSafeServiceProviderCache(
+      (cat: ServiceProviderOrganizationCategorySlug, csv: string) =>
+        getProviderServiceCountsBatch(cat, csv ? csv.split(',') : []),
+      ['rate-provider-service-counts', orgCategorySlug, sortedCsv],
+      [
+        'rate:products',
+        'rate:item-relations',
+        `rate:category:${orgCategorySlug}`,
+      ]
+    )(orgCategorySlug, sortedCsv)
+);
+
+export function getCachedProviderServiceCountsBatch(
+  orgCategorySlug: ServiceProviderOrganizationCategorySlug,
+  providerSlugs: readonly string[]
+): Promise<Record<string, number>> {
+  const cleanSorted = Array.from(
+    new Set(
+      providerSlugs.map((slug) => sanitizeRelationSlug(slug)).filter(Boolean)
+    )
+  )
+    .sort()
+    .slice(0, 250);
+  if (cleanSorted.length === 0) return Promise.resolve(emptyNullProtoRecord());
+  return _getCachedProviderServiceCountsBatch(
+    orgCategorySlug,
+    cleanSorted.join(',')
+  );
+}

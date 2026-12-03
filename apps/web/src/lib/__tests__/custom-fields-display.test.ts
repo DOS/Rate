@@ -49,6 +49,8 @@ const ALL_29_CATEGORIES = [
   'chains',
   'banks',
   'bank-branches',
+  'hosting-providers',
+  'telecom-providers',
   'restaurants',
   'cafes',
   'hotels',

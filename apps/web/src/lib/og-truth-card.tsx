@@ -126,6 +126,20 @@ export function resolveOgOrganizationCategoryLabel(
   if (catSlug === 'banks') {
     return locale === 'en' ? 'Bank' : locale === 'cs' ? 'Banka' : 'Ngân hàng';
   }
+  if (catSlug === 'hosting-providers') {
+    return locale === 'en'
+      ? 'Hosting & Cloud provider'
+      : locale === 'cs'
+        ? 'Poskytovatel hostingu a cloudu'
+        : 'Nhà cung cấp Hosting & Cloud';
+  }
+  if (catSlug === 'telecom-providers') {
+    return locale === 'en'
+      ? 'Telecom & ISP provider'
+      : locale === 'cs'
+        ? 'Telekomunikační operátor'
+        : 'Nhà mạng & Viễn thông';
+  }
   return locale === 'en'
     ? 'Verified organization'
     : locale === 'cs'

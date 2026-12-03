@@ -1522,6 +1522,16 @@ function buildCategoryTabs(t: CompareTranslator): Array<{
       label: t('catBankBranches'),
       unitLabel: t('catBankBranchesUnit'),
     },
+    {
+      slug: 'hosting-providers',
+      label: t('catHostingProviders'),
+      unitLabel: t('catHostingProvidersUnit'),
+    },
+    {
+      slug: 'telecom-providers',
+      label: t('catTelecomProviders'),
+      unitLabel: t('catTelecomProvidersUnit'),
+    },
   ];
 }
 

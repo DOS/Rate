@@ -16,9 +16,13 @@ import {
 export interface RelatedItemsFieldsProps {
   readonly forward: readonly ForwardItemRelation[];
   readonly locale?: string;
+  readonly sourceCategorySlug?: string;
 }
 
-function fallbackTargetCategory(relationType: RelationTypeCode): string {
+function fallbackTargetCategory(
+  relationType: RelationTypeCode,
+  sourceCategorySlug?: string
+): string {
   switch (relationType) {
     case 'issued_by':
       return 'banks';
@@ -28,16 +32,23 @@ function fallbackTargetCategory(relationType: RelationTypeCode): string {
       return 'real-estate-contractors';
     case 'managed_by':
       return 'property-management';
+    case 'provided_by':
+      return sourceCategorySlug === 'internet-telecom'
+        ? 'telecom-providers'
+        : 'hosting-providers';
     default:
       return 'real-estate-developers';
   }
 }
 
-function targetHref(rel: ForwardItemRelation): string {
+function targetHref(
+  rel: ForwardItemRelation,
+  sourceCategorySlug?: string
+): string {
   const cat =
     rel.item.category_slug && isCanonicalCategorySlug(rel.item.category_slug)
       ? rel.item.category_slug
-      : fallbackTargetCategory(rel.relation_type);
+      : fallbackTargetCategory(rel.relation_type, sourceCategorySlug);
   return `/${cat}/${encodeURIComponent(rel.item.slug)}`;
 }
 
@@ -71,6 +82,7 @@ function resolveRelationLabel(
 export default function RelatedItemsFields({
   forward,
   locale,
+  sourceCategorySlug,
 }: RelatedItemsFieldsProps) {
   const t = useTranslations('productDetail');
   const clickable = Array.isArray(forward)
@@ -121,7 +133,7 @@ export default function RelatedItemsFields({
                   return (
                     <IntentLink
                       key={rel.id}
-                      href={targetHref(rel)}
+                      href={targetHref(rel, sourceCategorySlug)}
                       data-slot="link"
                       data-testid={`related-item-link-${rel.relation_type}`}
                       className="inline-flex min-h-11 flex-wrap items-center gap-[8px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[6px] text-[0.85rem] text-fg-primary! no-underline! transition-colors hover:border-border-strong hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-9"

@@ -1325,7 +1325,9 @@ export type CanonicalCategorySlug =
   | 'property-management'
   | 'chains'
   | 'banks'
-  | 'bank-branches';
+  | 'bank-branches'
+  | 'hosting-providers'
+  | 'telecom-providers';
 
 export const CORE_TECH_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   'smartphones',
@@ -1403,10 +1405,20 @@ export const BANK_ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] 
 export const BANK_BRANCH_PLACE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
   ['bank-branches'] as const;
 
+/** Hosting & Cloud provider organization category (`entity_type = 'organization'`, DOS/Rate#2382). */
+export const HOSTING_PROVIDER_ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
+  ['hosting-providers'] as const;
+
+/** Telecom & ISP provider organization category (`entity_type = 'organization'`, DOS/Rate#2382). */
+export const TELECOM_PROVIDER_ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
+  ['telecom-providers'] as const;
+
 export const ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   ...REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS,
   ...CHAIN_ORGANIZATION_CATEGORY_SLUGS,
   ...BANK_ORGANIZATION_CATEGORY_SLUGS,
+  ...HOSTING_PROVIDER_ORGANIZATION_CATEGORY_SLUGS,
+  ...TELECOM_PROVIDER_ORGANIZATION_CATEGORY_SLUGS,
 ] as const;
 
 export const REAL_ESTATE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
@@ -1429,6 +1441,8 @@ export const ALL_CANONICAL_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   ...CHAIN_ORGANIZATION_CATEGORY_SLUGS,
   ...BANK_ORGANIZATION_CATEGORY_SLUGS,
   ...BANK_BRANCH_PLACE_CATEGORY_SLUGS,
+  ...HOSTING_PROVIDER_ORGANIZATION_CATEGORY_SLUGS,
+  ...TELECOM_PROVIDER_ORGANIZATION_CATEGORY_SLUGS,
 ] as const;
 
 const CANONICAL_CATEGORY_SLUG_SET = new Set<string>(

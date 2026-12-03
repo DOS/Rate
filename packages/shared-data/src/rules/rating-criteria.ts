@@ -197,6 +197,36 @@ const BANK_BRANCH_RATING_CRITERIA_CATEGORIES_SET = new Set<string>([
 export const BANK_BRANCH_RATING_CRITERIA_CATEGORIES: ReadonlySet<string> =
   BANK_BRANCH_RATING_CRITERIA_CATEGORIES_SET;
 
+/**
+ * Schema version for Hosting & Cloud Providers (`hosting-providers`, DOS/Rate#2382).
+ * Uses criteria_version = 8 alongside v8 non-electronics criteria without
+ * clashing with `RATING_CRITERIA_V8_VERSION` or its category set.
+ */
+export const RATING_CRITERIA_HOSTING_PROVIDER_VERSION = 8;
+
+const HOSTING_PROVIDER_RATING_CRITERIA_CATEGORIES_SET = new Set<string>([
+  'hosting-providers',
+]);
+
+// Exported as an identifier so the rules-isolation check does not read the strings as module imports.
+export const HOSTING_PROVIDER_RATING_CRITERIA_CATEGORIES: ReadonlySet<string> =
+  HOSTING_PROVIDER_RATING_CRITERIA_CATEGORIES_SET;
+
+/**
+ * Schema version for Telecom & ISP Providers (`telecom-providers`, DOS/Rate#2382).
+ * Uses criteria_version = 8 alongside v8 non-electronics criteria without
+ * clashing with `RATING_CRITERIA_V8_VERSION` or its category set.
+ */
+export const RATING_CRITERIA_TELECOM_PROVIDER_VERSION = 8;
+
+const TELECOM_PROVIDER_RATING_CRITERIA_CATEGORIES_SET = new Set<string>([
+  'telecom-providers',
+]);
+
+// Exported as an identifier so the rules-isolation check does not read the strings as module imports.
+export const TELECOM_PROVIDER_RATING_CRITERIA_CATEGORIES: ReadonlySet<string> =
+  TELECOM_PROVIDER_RATING_CRITERIA_CATEGORIES_SET;
+
 const CRITERION_KEYS = [
   'performance',
   'camera',
@@ -274,6 +304,15 @@ const CRITERION_KEYS = [
   'digital_experience',
   'fees_transparency',
   'product_ecosystem',
+  'uptime_reliability',
+  'support_quality',
+  'pricing_value',
+  'security_features',
+  'network_speed',
+  'coverage_infrastructure',
+  'customer_service',
+  'pricing_transparency',
+  'equipment_ecosystem',
 ] as const;
 
 export type RatingCriterionKey = (typeof CRITERION_KEYS)[number];
@@ -1719,6 +1758,92 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> = {
       null
     ),
   ],
+  'hosting-providers': [
+    c(
+      'uptime_reliability',
+      'Độ ổn định & Uptime / SLA',
+      'Uptime & SLA Reliability',
+      'Dostupnost a spolehlivost SLA',
+      30,
+      null,
+      true
+    ),
+    c(
+      'performance',
+      'Hiệu năng hạ tầng & tốc độ',
+      'Infrastructure & Speed Performance',
+      'Výkon infrastruktury a rychlost',
+      25,
+      null
+    ),
+    c(
+      'support_quality',
+      'Hỗ trợ kỹ thuật 24/7',
+      '24/7 Technical Support',
+      'Technická podpora 24/7',
+      20,
+      null
+    ),
+    c(
+      'pricing_value',
+      'Giá cả & minh bạch gia hạn',
+      'Pricing & Renewal Transparency',
+      'Cena a transparentnost prodloužení',
+      15,
+      null
+    ),
+    c(
+      'security_features',
+      'Bảo mật, backup & quản trị',
+      'Security, Backup & Management',
+      'Zabezpečení, zálohy a správa',
+      10,
+      null
+    ),
+  ],
+  'telecom-providers': [
+    c(
+      'network_speed',
+      'Tốc độ & độ ổn định đường truyền',
+      'Network Speed & Stability',
+      'Rychlost a stabilita sítě',
+      30,
+      null,
+      true
+    ),
+    c(
+      'coverage_infrastructure',
+      'Vùng phủ sóng & hạ tầng',
+      'Coverage & Infrastructure',
+      'Pokrytí a infrastruktura',
+      25,
+      null
+    ),
+    c(
+      'customer_service',
+      'Lắp đặt, bảo trì & CSKH',
+      'Installation, Maintenance & Support',
+      'Instalace, údržba a podpora',
+      20,
+      null
+    ),
+    c(
+      'pricing_transparency',
+      'Giá cước & minh bạch hợp đồng',
+      'Pricing & Contract Transparency',
+      'Transparentnost cen a smluv',
+      15,
+      null
+    ),
+    c(
+      'equipment_ecosystem',
+      'Thiết bị & hệ sinh thái đi kèm',
+      'Equipment & Ecosystem',
+      'Zařízení a ekosystém služeb',
+      10,
+      null
+    ),
+  ],
 };
 
 // A module constant, so the rules-isolation check does not read the string as an import.
@@ -2592,7 +2717,9 @@ function introducedCriteriaVersion(
     REAL_ESTATE_RATING_CRITERIA_CATEGORIES.has(normalized) ||
     CHAIN_RATING_CRITERIA_CATEGORIES.has(normalized) ||
     BANK_RATING_CRITERIA_CATEGORIES.has(normalized) ||
-    BANK_BRANCH_RATING_CRITERIA_CATEGORIES.has(normalized)
+    BANK_BRANCH_RATING_CRITERIA_CATEGORIES.has(normalized) ||
+    HOSTING_PROVIDER_RATING_CRITERIA_CATEGORIES.has(normalized) ||
+    TELECOM_PROVIDER_RATING_CRITERIA_CATEGORIES.has(normalized)
   ) {
     return RATING_CRITERIA_REAL_ESTATE_VERSION;
   }
@@ -2865,6 +2992,8 @@ const LEGACY_MAP: Readonly<
   chains: {},
   banks: {},
   'bank-branches': {},
+  'hosting-providers': {},
+  'telecom-providers': {},
 };
 
 /**
@@ -3355,6 +3484,8 @@ const RATING_USE_CASE_PRESETS: Readonly<
       ...CHAIN_RATING_CRITERIA_CATEGORIES,
       ...BANK_RATING_CRITERIA_CATEGORIES,
       ...BANK_BRANCH_RATING_CRITERIA_CATEGORIES,
+      ...HOSTING_PROVIDER_RATING_CRITERIA_CATEGORIES,
+      ...TELECOM_PROVIDER_RATING_CRITERIA_CATEGORIES,
     ].map((slug) => [
       slug,
       [
