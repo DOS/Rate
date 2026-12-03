@@ -3,6 +3,7 @@
  * - `GET /api/v1/rate/lookup` (`masterProduct` and `suggestions`)
  * - `GET /api/v1/rate/products` (variant rows and `group=item` rows)
  * - `GET /api/v1/rate/products/[slug]` (`data.product`)
+ * - `GET /api/v1/rate/item-size/[slug]` (`data.product`)
  * - `GET /api/v1/rate/compare` (`data[]`)
  * - `GET /api/v1/rate/deals` (`genuineDeals`, `fakeSaleTraps`, `priceSpreadLeaders`)
  * - `GET /api/v1/rate/leaderboard` (`items`, `podium_top_3`, `data.items`, `data.podium_top_3`)
@@ -910,6 +911,135 @@ async function testExtensionLookupRoute() {
   );
 }
 
+async function testItemSizeRoute() {
+  const itemSizeRoute = await import('../item-size/[slug]/route');
+  const prevFlag = process.env.RATE_ITEM_MODEL;
+  process.env.RATE_ITEM_MODEL = '1';
+
+  const TV_ITEM_ID = '66666666-6666-4666-8666-666666662456';
+  const PHONE_ITEM_ID = '77777777-7777-4777-8777-777777772456';
+  const TV_VARIANT = {
+    ...TV_FIXTURE,
+    id: '88888888-8888-4888-8888-888888882456',
+    slug: 'samsung-qa65qn70h-65inch',
+    item_id: TV_ITEM_ID,
+    variant_key: '65inch',
+    variant_name: '65 inch',
+    model_key: 'qa65qn70h',
+    display_order: 1,
+  };
+  const PHONE_VARIANT = {
+    id: '99999999-9999-4999-8999-999999992456',
+    slug: 'apple-iphone-16-128gb',
+    name: 'Apple iPhone 16 128GB',
+    brand: 'Apple',
+    model: 'iPhone 16',
+    model_key: 'iphone-16',
+    status: 'published',
+    item_id: PHONE_ITEM_ID,
+    variant_key: '128gb',
+    variant_name: '128GB',
+    storage_gb: 128,
+    min_price: 20_990_000,
+    max_price: 22_990_000,
+    merchant_count: 2,
+    display_order: 1,
+    specifications: { category_slug: 'smartphones' },
+    key_specs: {},
+  };
+
+  itemRows = [
+    {
+      id: TV_ITEM_ID,
+      item_key: 'samsung:qa65qn70h',
+      slug: 'samsung-qa65qn70h',
+      name: 'Samsung QA65QN70H',
+      brand: 'Samsung',
+      model: 'QA65QN70H',
+      category_id: 'cat-tvs',
+      default_variant_id: TV_VARIANT.id,
+      status: 'published',
+    },
+    {
+      id: PHONE_ITEM_ID,
+      item_key: 'apple:iphone-16',
+      slug: 'apple-iphone-16',
+      name: 'Apple iPhone 16',
+      brand: 'Apple',
+      model: 'iPhone 16',
+      category_id: 'cat-phones',
+      default_variant_id: PHONE_VARIANT.id,
+      status: 'published',
+    },
+  ];
+  masterRows = [TV_VARIANT, PHONE_VARIANT];
+
+  try {
+    for (const [queryLocale, expectedLoc] of [
+      [undefined, 'vi'],
+      ['fr-FR', 'vi'],
+      ['vi', 'vi'],
+      ['en', 'en'],
+      ['cs', 'cs'],
+    ] as const) {
+      const qs = queryLocale
+        ? `?locale=${encodeURIComponent(queryLocale)}`
+        : '';
+      const res = await itemSizeRoute.GET(
+        new Request(
+          `http://localhost/api/v1/rate/item-size/${TV_VARIANT.slug}${qs}`
+        ),
+        { params: Promise.resolve({ slug: TV_VARIANT.slug }) }
+      );
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as {
+        ok: boolean;
+        data: {
+          product: {
+            name: string;
+            display_name: string;
+            display_names?: Record<string, string>;
+          };
+        };
+      };
+      assert.equal(body.ok, true);
+      assert.equal(body.data.product.name, TV_VARIANT.name);
+      assert.equal(
+        body.data.product.display_name,
+        EXPECTED_DISPLAY_NAMES.tv[expectedLoc]
+      );
+      assert.equal(
+        body.data.product.display_names?.en,
+        EXPECTED_DISPLAY_NAMES.tv.en
+      );
+    }
+
+    // Unsupported display categories safely fall back to raw product.name.
+    const phoneRes = await itemSizeRoute.GET(
+      new Request(
+        `http://localhost/api/v1/rate/item-size/${PHONE_VARIANT.slug}?locale=en`
+      ),
+      { params: Promise.resolve({ slug: PHONE_VARIANT.slug }) }
+    );
+    assert.equal(phoneRes.status, 200);
+    const phoneBody = (await phoneRes.json()) as {
+      ok: boolean;
+      data: { product: { name: string; display_name: string } };
+    };
+    assert.equal(phoneBody.data.product.name, PHONE_VARIANT.name);
+    assert.equal(phoneBody.data.product.display_name, PHONE_VARIANT.name);
+  } finally {
+    itemRows = [];
+    masterRows = [];
+    if (prevFlag === undefined) delete process.env.RATE_ITEM_MODEL;
+    else process.env.RATE_ITEM_MODEL = prevFlag;
+  }
+
+  console.warn(
+    '  ✅ GET /api/v1/rate/item-size/[slug] exposes additive display_name'
+  );
+}
+
 async function main() {
   const prevFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1007,6 +1137,7 @@ async function main() {
     await testWatchlistRoute();
     await testInspectRoute();
     await testExtensionLookupRoute();
+    await testItemSizeRoute();
   } finally {
     globalThis.fetch = prevFetch;
   }

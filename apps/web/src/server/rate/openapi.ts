@@ -793,6 +793,7 @@ function buildBaseRateOpenApiSpec(
                 'Published variant slug (1..120 characters, matching `^[a-zA-Z0-9._-]+$`).',
               schema: { type: 'string', maxLength: 120 },
             },
+            DISPLAY_LOCALE_PARAM,
           ],
           responses: {
             '200': {
@@ -1770,6 +1771,7 @@ function buildBaseRateOpenApiSpec(
                 'Estimated shipping cost in VND per distinct store order (`0..500000`, default `0`).',
               schema: { type: 'integer', default: 0 },
             },
+            DISPLAY_LOCALE_PARAM,
           ],
           responses: {
             '200': {
@@ -1804,6 +1806,10 @@ function buildBaseRateOpenApiSpec(
                           minTrust: { type: 'number' },
                           maxStores: { type: 'integer' },
                           shippingVnd: { type: 'integer' },
+                          locale: {
+                            type: 'string',
+                            enum: ['vi', 'en', 'cs'],
+                          },
                         },
                       },
                       items: {
@@ -1819,6 +1825,7 @@ function buildBaseRateOpenApiSpec(
                               format: 'uuid',
                             },
                             name: { type: 'string' },
+                            display_name: DISPLAY_NAME_SCHEMA,
                             brand: { type: ['string', 'null'] },
                             categorySlug: { type: ['string', 'null'] },
                             productHref: { type: ['string', 'null'] },
@@ -4095,6 +4102,7 @@ function buildBaseRateOpenApiSpec(
           properties: {
             itemSlug: { type: 'string' },
             itemName: { type: 'string' },
+            display_name: DISPLAY_NAME_SCHEMA,
             offerId: { type: 'string' },
             offerTitle: { type: 'string' },
             offerUrl: { type: 'string' },
@@ -4351,6 +4359,7 @@ export function withItemModelDocs(
           id: { type: 'string', format: 'uuid' },
           slug: { type: 'string' },
           name: { type: 'string' },
+          display_name: DISPLAY_NAME_SCHEMA,
           display_names: {
             type: 'object',
             additionalProperties: { type: 'string' },
