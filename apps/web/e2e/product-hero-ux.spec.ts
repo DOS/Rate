@@ -121,7 +121,8 @@ test('hero removes duplicate CTAs, aligns seller counts, collapses empty boxes, 
   // Leaderboard standing label renders no duplicate trophy icon beside the #1 badge.
   const standingLink = board.locator('a[href^="/leaderboard?cat="]').first();
   await expect(standingLink).toBeVisible();
-  await expect(standingLink.locator('svg')).toHaveCount(1);
+  // One trophy or award icon: the stars of the standing's rating are svgs too (#2415).
+  await expect(standingLink.locator(':scope > svg')).toHaveCount(1);
   const standingLabel = standingLink.locator(
     'xpath=preceding-sibling::span[1]'
   );
@@ -170,7 +171,9 @@ test('desktop navbar uses sentence case, lower PDV uses unified 8px buttons, and
       return {
         selector,
         count: buttons.length,
-        radii: [...new Set(buttons.map((el) => getComputedStyle(el).borderRadius))],
+        radii: [
+          ...new Set(buttons.map((el) => getComputedStyle(el).borderRadius)),
+        ],
       };
     });
   });
