@@ -201,3 +201,6 @@ storageState*.json
 !Docs/Proposals/2026-12-03-dos-me-advisor-hardening.sql
 !Docs/Proposals/2026-12-03-dos-me-advisor-hardening-rollback.sql
 !Docs/Proposals/2026-12-03-dos-me-advisor-hardening-verify.sql
+
+# Re-key pre-apply snapshots (DOS/Rate#2460), uploaded as a workflow artifact
+purge-backup/
