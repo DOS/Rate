@@ -20,6 +20,7 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Allow-Headers':
     'Content-Type, Authorization, X-Rate-Extension-Version',
+  'Cache-Control': 'no-store',
 };
 
 // platform and externalItemId are optional for callers that only have the

@@ -29,6 +29,7 @@ import PageShell from '../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import LeaderboardExplorer from '@/components/leaderboard/LeaderboardExplorer';
 import ClientMessages from '@/components/providers/ClientMessages';
+import JsonLd from '@/components/seo/JsonLd';
 import { withFormattedDisplayName } from '@/lib/product-display-title';
 
 // Cached: the page renders the default tab, and LeaderboardExplorer applies
@@ -170,12 +171,7 @@ export default async function LeaderboardPage({ params }: PageProps) {
         populatedCategorySlugs={populatedCategorySlugs}
       >
         <div className="min-h-screen bg-canvas pb-[48px]">
-          <script
-            type="application/ld+json"
-            dangerouslySetInnerHTML={{
-              __html: JSON.stringify(itemListSchema).replace(/</g, '\\u003c'),
-            }}
-          />
+          <JsonLd data={itemListSchema} />
 
           {/* DESIGN.md v3.0 Dark Obsidian Hero */}
           <section

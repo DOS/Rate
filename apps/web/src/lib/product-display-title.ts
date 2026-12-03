@@ -619,31 +619,63 @@ function stripCategoryPhrases(text: string): string {
   return out.replace(/\s+/g, ' ').trim();
 }
 
+function findTrailingUnclosedParenIndex(text: string): number {
+  if (!text) return -1;
+  let openCount = 0;
+  let closeCount = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '(') openCount++;
+    else if (ch === ')') closeCount++;
+  }
+  if (openCount <= closeCount) return -1;
+  const lastOpen = text.lastIndexOf('(');
+  const lastClose = text.lastIndexOf(')');
+  if (lastOpen <= lastClose || lastOpen <= 0) return -1;
+  return lastOpen;
+}
+
+function repairUnclosedModelParenthesis(text: string): string {
+  const lastOpen = findTrailingUnclosedParenIndex(text);
+  if (lastOpen < 0) return text;
+  if (!/[A-Za-z0-9-]/.test(text[lastOpen - 1] ?? '')) return text;
+
+  const after = text.slice(lastOpen + 1);
+  const codeMatch = /^([A-Za-z0-9-]{1,6})(?=\s|$)/.exec(after);
+  if (!codeMatch) return text;
+  const suffixLen = codeMatch[1]!.length;
+  return `${text.slice(0, lastOpen + 1 + suffixLen)})${after.slice(suffixLen)}`;
+}
+
+const TRAILING_MODEL_PUNCT_RE =
+  /(?<![\s\-\u2013\u2014|/,.:;])[\s\-\u2013\u2014|/,.:;]+$/g;
+
 function cleanModelRemainder(text: string): string {
   let out = text.replace(/\s+/g, ' ').trim();
   for (let i = 0; i < 8; i++) {
     const next = out
       .replace(/\([-\u2013\u2014|/,.\s]*\)/g, ' ')
       .replace(/\([-\u2013\u2014|/,.\s]+/g, '(')
-      .replace(/[-\u2013\u2014|/,.\s]+\)/g, ')')
-      .replace(/\s*\/\s*(?:\/\s*)+/g, ' / ')
-      .replace(/\s*\|\s*(?:\|\s*)+/g, ' | ')
-      .replace(/\s*,\s*(?:,\s*)+/g, ', ')
-      .replace(/,\s*[-\u2013\u2014|/]\s+/g, ', ')
-      .replace(/\s*[-\u2013\u2014|/]\s*,/g, ',')
+      .replace(/(?<![-\u2013\u2014|/,.\s])[-\u2013\u2014|/,.\s]+\)/g, ')')
+      .replace(/\s+/g, ' ')
+      .replace(/ ?\/(?: ?\/)+ ?/g, ' / ')
+      .replace(/ ?\|(?: ?\|)+ ?/g, ' | ')
+      .replace(/ ?,(?: ?,)+ ?/g, ', ')
+      .replace(/, ?[-\u2013\u2014|/] /g, ', ')
+      .replace(/ ?[-\u2013\u2014|/] ?,/g, ',')
       .replace(/(^|\s)[-\u2013\u2014](?: [-\u2013\u2014])+(?=\s|$)/g, '$1-')
       .replace(/\s+/g, ' ')
       .trim()
       .replace(/^[\s\-\u2013\u2014|/,.:;+]+/g, '')
-      .replace(/[\s\-\u2013\u2014|/,.:;]+$/g, '')
+      .replace(TRAILING_MODEL_PUNCT_RE, '')
       .replace(/(?:^|\s)[+]+$/g, '')
-      .replace(/[\s\-\u2013\u2014|/,.:;]+$/g, '')
+      .replace(TRAILING_MODEL_PUNCT_RE, '')
       .replace(/\s+/g, ' ')
       .trim();
     if (next === out) break;
     out = next;
   }
-  return out;
+  return repairUnclosedModelParenthesis(out);
 }
 
 function cleanComputingImagingSegment(
@@ -1836,8 +1868,9 @@ function hasNormalizedHardwareToken(
   if (vendorSeriesStripped) candidates.add(vendorSeriesStripped);
 
   for (const candidate of Array.from(candidates)) {
-    const withoutVram = candidate.replace(/\s+\d{1,2}\s*gb$/i, '').trim();
-    if (withoutVram && withoutVram !== candidate) {
+    const normalized = candidate.replace(/\s+/g, ' ').trim();
+    const withoutVram = normalized.replace(/ \d{1,2} ?gb$/i, '').trim();
+    if (withoutVram && withoutVram !== normalized) {
       candidates.add(withoutVram);
     }
   }
@@ -1851,17 +1884,80 @@ function hasNormalizedHardwareToken(
   return false;
 }
 
+function stripParentheticalClauses(text: string): string {
+  if (!text.includes('(')) return text;
+  let out = '';
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '(') {
+      depth++;
+      continue;
+    }
+    if (ch === ')' && depth > 0) {
+      depth--;
+      continue;
+    }
+    if (depth === 0) {
+      out += ch;
+    }
+  }
+  return out;
+}
+
 /**
  * A hardware value the importer stored as a sentence ("32-core GPU with Neural Accelerators
- * and hardware-accelerated ray tracing; 153GB/s memory bandwidth") is cut to its first clause
- * for a name, so the size and storage after it stay inside a search-result title
- * (DOS/Rate#2252). A plain value ("Apple M5 Max", "NVIDIA GeForce RTX 4060, 8GB") is unchanged.
+ * and hardware-accelerated ray tracing; 153GB/s memory bandwidth") or with parenthetical
+ * marketing annotations ("Apple M4 Pro (3 nm)", "Intel Core Ultra 7 Processor 258V
+ * (Lunar Lake, 47 TOPS Intel AI Boost NPU)") is compacted to its concise model identifier
+ * (DOS/Rate#2252, #2551). Plain values ("Apple M5 Max", "NVIDIA GeForce RTX 4060, 8GB")
+ * remain unchanged.
  */
 function compactHardwareToken(raw: string): string {
-  return (
-    raw.split(/\s*;\s*|\s+(?:with|featuring|kèm theo|kèm)\s+/iu)[0]?.trim() ??
-    ''
+  const withoutParens = stripParentheticalClauses(raw)
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!withoutParens) return '';
+
+  const semiIdx = withoutParens.indexOf(';');
+  let out =
+    semiIdx >= 0 ? withoutParens.slice(0, semiIdx).trim() : withoutParens;
+
+  const clauseMatch = / (?:with|featuring|kèm theo|kèm) /iu.exec(out);
+  if (clauseMatch) {
+    out = out.slice(0, clauseMatch.index).trim();
+  }
+
+  out = out.replace(
+    /\b(Core(?: Ultra)? i?[3579]|Ryzen(?: AI)? [3579]) Processor /giu,
+    '$1 '
   );
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+const GPU_CORE_DESCRIPTOR_SUFFIX_RE = /\b(\d{1,3}[- ]core GPU(?:\b.*)?)$/iu;
+
+function stripRedundantGpuChipPrefix(
+  gpuToken: string,
+  model: string,
+  chipToken: string,
+  brand: string
+): string {
+  const normalizedGpu = gpuToken.replace(/\s+/g, ' ').trim();
+  const match = GPU_CORE_DESCRIPTOR_SUFFIX_RE.exec(normalizedGpu);
+  if (!match || match.index === 0) return normalizedGpu;
+  if (normalizedGpu[match.index - 1] !== ' ') return normalizedGpu;
+
+  const leadingChip = normalizedGpu.slice(0, match.index).trim();
+  const coreDescriptor = (match[1] ?? '').trim();
+  if (!leadingChip || !coreDescriptor) return normalizedGpu;
+  if (
+    hasNormalizedHardwareToken(model, leadingChip, brand) ||
+    hasNormalizedHardwareToken(chipToken, leadingChip, brand)
+  ) {
+    return coreDescriptor;
+  }
+  return normalizedGpu;
 }
 
 function formatLaptopTitle(
@@ -1932,12 +2028,20 @@ function formatLaptopTitle(
     LAPTOP_NOISE_PHRASE_PATTERNS
   );
 
+  const dedupedGpuToken = gpuToken
+    ? stripRedundantGpuChipPrefix(gpuToken, model, chipToken, brand)
+    : '';
+
   const trailing: string[] = [];
   if (chipToken && !hasNormalizedHardwareToken(model, rawChipset, brand)) {
     trailing.push(chipToken);
   }
-  if (gpuToken && !hasNormalizedHardwareToken(model, rawGpu, brand)) {
-    trailing.push(gpuToken);
+  if (
+    dedupedGpuToken &&
+    !hasNormalizedHardwareToken(model, rawGpu, brand) &&
+    !hasNormalizedHardwareToken(model, dedupedGpuToken, brand)
+  ) {
+    trailing.push(dedupedGpuToken);
   }
   if (
     sizeToken &&
@@ -2118,11 +2222,11 @@ function formatCameraTitle(
 
   let variantToken = '';
   if (kitMatch && kitMatch[1]) {
-    const lensPart = kitMatch[1]
+    const normalizedKit = kitMatch[1]
       .replace(/^(?:(?:kit|lens|[oố]ng\s+k[ií]nh)\s+)+/iu, '')
-      .replace(/\s*mm\b/gi, 'mm')
       .replace(/\s+/g, ' ')
       .trim();
+    const lensPart = normalizedKit.replace(/ ?mm\b/gi, 'mm');
     variantToken = `Kit ${lensPart}`;
   } else if (bodyMatch) {
     variantToken = 'Body';
@@ -2613,9 +2717,9 @@ function buildParsedConsumableMeasure(
 }
 
 const CONSUMABLE_EXACT_MEASURE_RE =
-  /^(\d{1,4}(?:[.,]\d{1,2})?)\s{0,2}(ml|gr|grams?|g|l[ií]t|liters?|litres?|l|kg)$/iu;
+  /^(\d{1,4}(?:[.,]\d{1,2})?)\s{0,2}(ml|grams?|gr|g|litres?|liters?|l[ií]t|lit|l|kg)$/iu;
 const CONSUMABLE_INLINE_MEASURE_RE =
-  /(?<![\p{L}\d.])(\d{1,4}(?:[.,]\d{1,2})?)\s{0,2}(ml|gr|grams?|g|l[ií]t|liters?|litres?|l|kg)(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d.])(\d{1,4}(?:[.,]\d{1,2})?)\s{0,2}(ml|grams?|gr|g|litres?|liters?|l[ií]t|lit|l|kg)(?![\p{L}\d])/iu;
 
 function parseConsumableMeasure(
   raw: unknown,
@@ -2659,13 +2763,13 @@ function extractConsumableMeasure(
 
 const CONSUMABLE_UNIT_PATTERNS: Record<ConsumableMeasureUnitGroup, string> = {
   ml: 'ml',
-  g: 'g|gr|grams?',
-  l: 'l|l[ií]t|lit|liters?|litres?',
+  g: 'grams?|gr|g',
+  l: 'litres?|liters?|l[ií]t|lit|l',
   kg: 'kg',
 };
 
 const CONSUMABLE_CONTAINER_UNITS_PATTERN =
-  '(?:lon|h[oộ]p|g[oó]i|t[uú]i|b[iị]ch|chai|h[uũ]|tu[yý]p|can|box|pack)';
+  '(?:lon|h[oộ]p|l[oọ]|g[oó]i|t[uú]i|b[iị]ch|chai|h[uũ]|tu[yý]p|v[iỉ]|can|box|pack|bottle|jar)';
 
 function getEquivalentConsumableMeasures(
   measure: ParsedConsumableMeasure
@@ -3050,6 +3154,9 @@ function hasPaToken(text: string, paPluses: string): boolean {
   return re.test(text.normalize('NFC'));
 }
 
+const COSMETICS_FACE_MASK_RE =
+  /(?<![\p{L}\d])(?:kh[aẩ]u\s+trang|medical\s+mask|surgical\s+mask)(?![\p{L}\d])/iu;
+
 function formatCosmeticsTitle(
   product: ProductDisplayTitleInput,
   locale: FormatLocale,
@@ -3057,15 +3164,21 @@ function formatCosmeticsTitle(
   custom: CustomFields
 ): string {
   const cleanName = cleanConsumableName(product);
+  const isFaceMask = COSMETICS_FACE_MASK_RE.test(cleanName);
 
   const explicitFormCode = lookupOwn(
     COSMETICS_FORM_CODE_ALIASES,
     normalizeConsumableLookupKey(custom.product_form)
   );
-  const fallbackFormCode = !explicitFormCode
-    ? matchFirstRule(cleanName, COSMETICS_FORM_RULES)?.value
-    : undefined;
-  const formCode = explicitFormCode ?? fallbackFormCode;
+  const fallbackFormCode =
+    !explicitFormCode && !isFaceMask
+      ? matchFirstRule(cleanName, COSMETICS_FORM_RULES)?.value
+      : undefined;
+  const formCode =
+    isFaceMask &&
+    (explicitFormCode === 'sunscreen' || explicitFormCode === 'mask')
+      ? undefined
+      : (explicitFormCode ?? fallbackFormCode);
 
   const parsedCustomSpf = parseSpfPa(custom.spf_pa);
   const parsedNameSpf = parseSpfPa(cleanName);
@@ -3270,14 +3383,24 @@ const SUPPLEMENTS_EN_FORM_PRESENCE_RE: Readonly<
 
 const SUPPLEMENTS_GENERIC_PILL_PREFIX_RE = /^vi[eê]n\s+u[oố]ng(?![\p{L}\d])/iu;
 
+/**
+ * Collapses whitespace around `/` separators in linear time without regexes.
+ */
+function normalizeSlashSpacing(text: string): string {
+  return text
+    .split('/')
+    .map((part) => part.trim())
+    .join('/');
+}
+
 function parseServingSize(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  const clean = raw
-    .slice(0, MAX_CONSUMABLE_SERVING_LEN * 2)
-    .normalize('NFC')
-    .replace(/\s+/g, ' ')
-    .replace(/\s*\/\s*/g, '/')
-    .trim();
+  const clean = normalizeSlashSpacing(
+    raw
+      .slice(0, MAX_CONSUMABLE_SERVING_LEN * 2)
+      .normalize('NFC')
+      .replace(/\s+/g, ' ')
+  );
   if (!clean || clean.length > MAX_CONSUMABLE_SERVING_LEN) return '';
   if (!/\d/.test(clean)) return '';
   if (!/^[A-Za-z0-9\p{L}\s/.,+-]+$/u.test(clean)) return '';
@@ -3314,11 +3437,130 @@ function extractSupplementsServingSize(text: string): string {
   return '';
 }
 
+const SUPPLEMENTS_CONTAINER_UNITS_PATTERN =
+  '(?:lon|h[oộ]p|l[oọ]|chai|g[oó]i|t[uú]i|b[iị]ch|h[uũ]|tu[yý]p|v[iỉ]|th[uù]ng|can|box(?:es)?|bottles?|packs?|jars?|tubes?|vials?|ampoules?|sachets?|pouches?|blisters?)';
+
+const SUPPLEMENTS_EXACT_CONTAINER_UNIT_RE = new RegExp(
+  `^${SUPPLEMENTS_CONTAINER_UNITS_PATTERN}$`,
+  'iu'
+);
+
+const SUPPLEMENTS_CONTAINER_PREFIX_RE =
+  /^(?:l[oọ]|h[oộ]p|chai|g[oó]i|t[uú]i|[oố]ng|v[iỉ]|h[uũ]|tu[yý]p|b[iị]ch|lon|th[uù]ng|box(?:es)?|bottles?|packs?|jars?|cans?|tubes?|vials?|ampoules?|sachets?|pouches?|blisters?|tins?|tubs?)(?:\s+of\s+|\s*[:-]\s*|\s+)(.+)$/iu;
+
+const SUPPLEMENTS_COUNT_UNITS_PATTERN =
+  '(?:vi[eê]n|g[oó]i|[oố]ng|gi[oọ]t|mu[oỗ]ng|th[iì]a|nh[aá]t|v[iỉ]|t[uú]i|h[oộ]p|l[oọ]|chai|capsules?|caps?|tablets?|tabs?|softgels?|sgs?|gumm(?:y|ies)|lozenges?|chews?|drops?|scoops?|pcs?|pieces?|count|ct|ks)';
+
+const SUPPLEMENTS_TRAILING_COUNT_MARKER_RE =
+  /(?:[-/+]|(?<![\p{L}\d])(?:vitamin|omega|coq|b|d3?|k2?|c|e))$/iu;
+
+/**
+ * Builds a regex to strip a known serving size token along with any attached
+ * packaging container suffix (such as `/hộp`, `/lọ`, `/chai`, `/gói`, `/túi`),
+ * preventing orphaned container fragments in the formatted title.
+ */
+function buildServingSizeStripPattern(servingSize: string): RegExp | null {
+  const norm = normalizeSlashSpacing(
+    servingSize.normalize('NFC').replace(/\s+/g, ' ')
+  );
+  if (!norm || norm.length > MAX_CONSUMABLE_SERVING_LEN) return null;
+
+  const slashIdx = norm.lastIndexOf('/');
+  const base =
+    slashIdx > 0 &&
+    SUPPLEMENTS_EXACT_CONTAINER_UNIT_RE.test(norm.slice(slashIdx + 1))
+      ? norm.slice(0, slashIdx).trim()
+      : norm;
+
+  const patternBody = base
+    .split('/')
+    .map((part) => escapeRegExp(part).replace(/\s+/g, '\\s{0,2}'))
+    .join('\\s{0,2}\\/\\s{0,2}');
+
+  return new RegExp(
+    `(?<![A-Za-z0-9\\p{L}.])(?:${patternBody})(?:\\s{0,2}\\/\\s{0,2}${SUPPLEMENTS_CONTAINER_UNITS_PATTERN})?(?![A-Za-z0-9\\p{L}])`,
+    'giu'
+  );
+}
+
+/**
+ * Extracts the bare numeric count from a package serving size so a redundant
+ * trailing bare count on the model name can be stripped before appending the
+ * full serving size token. Daily/per-dose rates are excluded.
+ */
+function extractServingCountForBareStrip(servingSize: string): string {
+  const norm = normalizeSlashSpacing(
+    servingSize.normalize('NFC').replace(/\s+/g, ' ')
+  );
+  if (!norm) return '';
+  if (/(?:\/(?:ng[aà]y|day|l[aầ]n|dose)|daily)(?![\p{L}\d])/iu.test(norm)) {
+    return '';
+  }
+  const containerMatch = SUPPLEMENTS_CONTAINER_PREFIX_RE.exec(norm);
+  const core = (containerMatch?.[1] ?? norm).trim();
+  const match = new RegExp(
+    `^(\\d{1,4})\\s{0,2}${SUPPLEMENTS_COUNT_UNITS_PATTERN}(?:\\s*\\/\\s*${SUPPLEMENTS_CONTAINER_UNITS_PATTERN})?$`,
+    'iu'
+  ).exec(core);
+  if (match?.[1]) return match[1];
+  if (containerMatch && /^\d{1,4}$/.test(core)) return core;
+  return '';
+}
+
+/**
+ * Strips a redundant trailing bare count `<N>` from a supplement model segment
+ * unless it is immediately preceded by a nutrient/code marker or operator.
+ */
+function stripTrailingBareSupplementCount(
+  model: string,
+  count: string
+): string {
+  if (!model || !count || !/^\d{1,4}$/.test(count)) return model;
+  const suffixRe = new RegExp(`\\s+${escapeRegExp(count)}$`);
+  const match = suffixRe.exec(model);
+  if (!match) return model;
+  const prefix = model.slice(0, match.index).trimEnd();
+  if (!prefix) return model;
+  if (SUPPLEMENTS_TRAILING_COUNT_MARKER_RE.test(prefix)) return model;
+  return cleanConsumableModelRemainder(prefix) || model;
+}
+
 function hasServingSizeToken(text: string, servingSize: string): boolean {
   if (!text || !servingSize) return false;
-  const normText = text.normalize('NFC').replace(/\s*\/\s*/g, '/');
-  const normToken = servingSize.normalize('NFC').replace(/\s*\/\s*/g, '/');
-  return hasTokenBoundary(normText, normToken);
+  const normText = normalizeSlashSpacing(text.normalize('NFC'));
+  const normToken = normalizeSlashSpacing(
+    servingSize.normalize('NFC').replace(/\s+/g, ' ')
+  );
+  if (hasTokenBoundary(normText, normToken)) return true;
+
+  const containerMatch = SUPPLEMENTS_CONTAINER_PREFIX_RE.exec(normToken);
+  if (containerMatch?.[1]) {
+    const core = containerMatch[1].trim();
+    if (core && hasTokenBoundary(normText, core)) return true;
+
+    const countUnitMatch =
+      /^(\d{1,5})(?:\s+([A-Za-z\p{L}][A-Za-z0-9\p{L}\s/.-]*))?$/u.exec(core);
+    if (countUnitMatch?.[1]) {
+      const count = escapeRegExp(countUnitMatch[1]);
+      const unit = countUnitMatch[2]?.trim();
+      if (unit) {
+        const unitPat = escapeRegExp(unit).replace(/\s+/g, '\\s{0,2}');
+        const re = new RegExp(
+          `(?<![A-Za-z0-9\\p{L}])${count}\\s{0,2}${unitPat}(?![A-Za-z0-9\\p{L}])`,
+          'iu'
+        );
+        if (re.test(normText)) return true;
+      } else {
+        const bareCountWithUnitRe = new RegExp(
+          `(?<![A-Za-z0-9\\p{L}])${count}\\s{0,2}${SUPPLEMENTS_COUNT_UNITS_PATTERN}(?![A-Za-z0-9\\p{L}])`,
+          'iu'
+        );
+        if (bareCountWithUnitRe.test(normText)) return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 function formatSupplementsTitle(
@@ -3346,14 +3588,24 @@ function formatSupplementsTitle(
   const servingVariants = servingSize
     ? [servingSize, servingSize.replace(/\//g, ' / ')]
     : [];
+  const servingStripRe = servingSize
+    ? buildServingSizeStripPattern(servingSize)
+    : null;
 
-  const model = resolveConsumableModelSegment(
+  let model = resolveConsumableModelSegment(
     product,
     brand,
     servingVariants,
     SUPPLEMENTS_CATEGORY_PREFIX_PATTERNS,
-    []
+    servingStripRe ? [servingStripRe] : []
   );
+
+  const bareCount = servingSize
+    ? extractServingCountForBareStrip(servingSize)
+    : '';
+  if (servingSize && bareCount && !hasServingSizeToken(model, servingSize)) {
+    model = stripTrailingBareSupplementCount(model, bareCount);
+  }
 
   const prefixLabel = dosageCode
     ? SUPPLEMENTS_DOSAGE_LABELS[dosageCode][locale]
@@ -3590,15 +3842,16 @@ const FORMULA_STAGE_FOLLOWING_DISQUALIFIERS =
 function hasFormulaStageToken(text: string, digit: string): boolean {
   if (!text || !digit) return false;
   const norm = text.normalize('NFC');
+  const escapedDigit = escapeRegExp(digit);
   const explicitRe = new RegExp(
-    `(?<![\\p{L}\\d])(?:s[oố]|stage|step|stupe[nň])\\s*${digit}(?![\\p{L}\\d])`,
+    `(?<![\\p{L}\\d])(?:s[oố]|stage|step|stupe[nň])\\s*${escapedDigit}(?![\\p{L}\\d])`,
     'iu'
   );
   if (explicitRe.test(norm)) return true;
 
-  if (digit >= '1' && digit <= '4') {
+  if (/^[1-4]$/.test(digit)) {
     const standaloneRe = new RegExp(
-      `(?:^|(?<![\\p{L}\\d.,/-])[\\p{L}][A-Za-z0-9\\p{L}]{0,31}\\+?\\s+)${digit}(?![A-Za-z0-9\\p{L}])(?![.,]\\d)(?!\\s*[-~]\\s*\\d)(?!\\s*\\+)(?!\\s*\\/\\s*\\d)(?!\\s{0,2}${FORMULA_STAGE_FOLLOWING_DISQUALIFIERS}(?![A-Za-z0-9\\p{L}]))`,
+      `(?:^|(?<![\\p{L}\\d.,/-])(?!trong\\s+)[\\p{L}][A-Za-z0-9\\p{L}]{0,31}\\+?\\s+)${escapedDigit}(?![A-Za-z0-9\\p{L}])(?![.,]\\d)(?!\\s*[-~]\\s*\\d)(?!\\s*\\+)(?!\\s*\\/\\s*\\d)(?!\\s{0,2}${FORMULA_STAGE_FOLLOWING_DISQUALIFIERS}(?![A-Za-z0-9\\p{L}]))`,
       'iu'
     );
     return standaloneRe.test(norm);
@@ -3611,9 +3864,9 @@ function parseClothingOrDiaperSize(
   raw: unknown
 ): { readonly sizeCode: string; readonly token: string } | null {
   if (typeof raw !== 'string') return null;
-  const clean = raw.slice(0, 24).normalize('NFC').trim();
+  const clean = raw.slice(0, 24).normalize('NFC').replace(/\s+/g, ' ').trim();
   const match =
-    /^(?:size|c[oỡ])?\s*[:=]?\s*(nb|xxxl|xxl|3xl|2xl|xl|xs|s|m|l)$/iu.exec(
+    /^(?:(?:size|c[oỡ])(?: ?[:=] ?| )?)?(nb|xxxl|xxl|3xl|2xl|xl|xs|s|m|l)$/iu.exec(
       clean
     );
   if (!match?.[1]) return null;
@@ -3891,7 +4144,7 @@ function cleanServiceRemainder(text: string): string {
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/^[\s\-|/,.:;+]+/g, '')
-    .replace(/[\s\-|/,.:;]+$/g, '')
+    .replace(/(?<![\s\-|/,.:;])[\s\-|/,.:;]+$/g, '')
     .trim();
 }
 
@@ -4167,13 +4420,30 @@ function hasTelecomSpeedToken(text: string, mbps: number): boolean {
   return false;
 }
 
+function cleanUnclosedServiceParenthesis(text: string): string {
+  const lastOpen = findTrailingUnclosedParenIndex(text);
+  if (lastOpen < 0) return text;
+  if (!/\s/.test(text[lastOpen - 1] ?? '')) return text;
+
+  const inner = text.slice(lastOpen + 1).trim();
+  const prefix = text.slice(0, lastOpen).trimEnd();
+  if (!prefix) return text;
+
+  if (/^\d+(?:[.,]\d+)?\s*(?:Mbps|Gbps|Kbps|GB|TB)$/iu.test(inner)) {
+    return `${prefix} (${inner})`;
+  }
+  return cleanServiceRemainder(prefix) || prefix;
+}
+
 function formatInternetTelecomTitle(
   product: ProductDisplayTitleInput,
   locale: FormatLocale,
   brand: string,
   custom: CustomFields
 ): string {
-  const base = buildServiceTitleBase(product, brand, custom.package_code);
+  const base = cleanUnclosedServiceParenthesis(
+    buildServiceTitleBase(product, brand, custom.package_code)
+  );
   if (!base) return '';
 
   const downloadMbps = resolveTelecomDownloadMbps(custom);

@@ -50,13 +50,12 @@
   --rate-ink-secondary: #a3b0c2;
   --rate-ink-warning: #ffc107;
   --rate-ink-info: #0dcaf0;
-  --bs-code-color: #a5b4fc;
+  --rate-code-color: #a5b4fc;
   --headingColor: #f8fafc;
   // Element rules in style.scss and bootstrap.scss read these variables
   --paragraphColor: #cbd5e1;
-  --bs-body-color: #f8fafc;
-  --bs-link-color-rgb: 248, 250, 252;
-  --bs-link-hover-color-rgb: 255, 107, 107;
+  --rate-link-color-rgb: 248, 250, 252;
+  --rate-link-hover-color-rgb: 255, 107, 107;
 }
 
 :root[data-bs-theme='dark'] {
@@ -64,12 +63,10 @@
   color-scheme: dark;
   --rate-border-divider: rgba(255, 255, 255, 0.12);
   --rate-brand-bg-subtle: rgba(216, 48, 48, 0.16);
-  // The page canvas and Bootstrap's reboot rules read these.
-  --bs-body-bg: #0b0d11;
-  --bs-secondary-color: #a3b0c2;
-  --bs-heading-color: #f8fafc;
-  --bs-highlight-color: #f8fafc;
-  --bs-highlight-bg: rgba(245, 158, 11, 0.25);
+  // Bootstrap's reboot rules read these.
+  --rate-heading-color: #f8fafc;
+  --rate-highlight-color: #f8fafc;
+  --rate-highlight-bg: rgba(245, 158, 11, 0.25);
 }
 
 :root:not([data-bs-theme='dark']) {
@@ -92,7 +89,7 @@
     --rate-ink-secondary: #a3b0c2;
     --rate-ink-warning: #ffc107;
     --rate-ink-info: #0dcaf0;
-    --bs-code-color: #a5b4fc;
+    --rate-code-color: #a5b4fc;
   }
 
   // Device and store card thumbnails are drawn for a white page: they keep
@@ -187,12 +184,11 @@
   --rate-ink-warning: #7a5000;
   --rate-ink-info: #0a6c7d;
   --rate-ink-expert: #4f46e5;
-  --bs-code-color: #4f46e5;
+  --rate-code-color: #4f46e5;
   --headingColor: #0f172a;
   --paragraphColor: #334155;
-  --bs-body-color: #0f172a;
-  --bs-link-color-rgb: 15, 23, 42;
-  --bs-link-hover-color-rgb: 216, 48, 48;
+  --rate-link-color-rgb: 15, 23, 42;
+  --rate-link-hover-color-rgb: 216, 48, 48;
 }
 
 // Light theme: the obsidian heroes, scoreboards and banners take the light

@@ -11,11 +11,15 @@ const SECRET_KEY =
   /token|secret|password|passwd|authorization|cookie|api[-_]?key|service[-_]?role|anon[-_]?key|e-?mail/i;
 // Postgres error text can echo user input ("Key (email)=(a@b.c) ..."); emails
 // are personal data, so they are masked inside any logged string.
-const EMAIL_IN_TEXT = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
-const BEARER_IN_TEXT = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi;
-const URL_CREDENTIALS_IN_TEXT = /(https?:\/\/[^/\s:@]+:)([^/\s@]+)(@)/gi;
+// Use bounded quantifiers and a negative lookbehind on the local-part so
+// long non-email strings fail in O(n) rather than polynomial backtracking.
+const EMAIL_IN_TEXT =
+  /(?<![A-Z0-9._%+-])[A-Z0-9._%+-]{1,64}@[A-Z0-9.-]{1,253}\.[A-Z]{2,24}/gi;
+const BEARER_IN_TEXT = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,2048}/gi;
+const URL_CREDENTIALS_IN_TEXT =
+  /(https?:\/\/[^/\s:@]{1,128}:)([^/\s@]{1,256})(@)/gi;
 const JWT_IN_TEXT =
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
+  /\beyJ[A-Za-z0-9_-]{10,512}\.[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,1024}\b/g;
 
 const MAX_DEPTH = 4;
 const MAX_STRING = 2000;
@@ -23,13 +27,20 @@ const MAX_KEYS = 60;
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function scrubText(text: string): string {
-  const bounded = text.slice(0, MAX_STRING + 256);
-  return bounded
-    .replace(EMAIL_IN_TEXT, '[email]')
-    .replace(BEARER_IN_TEXT, 'Bearer [redacted]')
-    .replace(URL_CREDENTIALS_IN_TEXT, '$1[redacted]$3')
-    .replace(JWT_IN_TEXT, '[redacted]')
-    .slice(0, MAX_STRING);
+  let out = text.slice(0, MAX_STRING + 256);
+  if (out.includes('://')) {
+    out = out.replace(URL_CREDENTIALS_IN_TEXT, '$1[redacted]$3');
+  }
+  if (out.includes('@')) {
+    out = out.replace(EMAIL_IN_TEXT, '[email]');
+  }
+  if (/bearer/i.test(out)) {
+    out = out.replace(BEARER_IN_TEXT, 'Bearer [redacted]');
+  }
+  if (out.includes('eyJ')) {
+    out = out.replace(JWT_IN_TEXT, '[redacted]');
+  }
+  return out.slice(0, MAX_STRING);
 }
 
 function isProduction(): boolean {
@@ -43,11 +54,13 @@ export function serializeError(err: unknown): LogFields {
       typeof err.name === 'string' && err.name.trim()
         ? scrubText(err.name.replace(/\p{Cc}+/gu, '').trim()).slice(0, 128)
         : 'Error';
+    const rawCode = withCode.code;
+    const rawDigest = withCode.digest;
     return {
       name: safeName || 'Error',
       message: scrubText(err.message),
-      ...(withCode.code !== undefined ? { code: withCode.code } : {}),
-      ...(withCode.digest !== undefined ? { digest: withCode.digest } : {}),
+      ...(rawCode !== undefined ? { code: redact(rawCode, 1) } : {}),
+      ...(rawDigest !== undefined ? { digest: redact(rawDigest, 1) } : {}),
       ...(isProduction()
         ? {}
         : {
@@ -69,6 +82,7 @@ export function redact(
   seen: WeakSet<object> = new WeakSet()
 ): unknown {
   if (value instanceof Error) return serializeError(value);
+  if (value instanceof URL) return scrubText(value.toString());
   if (typeof value === 'string') return scrubText(value);
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
   if (typeof value === 'bigint') return value.toString();
@@ -115,17 +129,28 @@ export function createLogger(scope: string): Logger {
       : '') || 'app';
   const write = (level: LogLevel, msg: string, fields?: LogFields) => {
     if (level === 'debug' && isProduction()) return;
-    const redactedFields =
-      fields && typeof fields === 'object' && !Array.isArray(fields)
-        ? (redact(fields) as LogFields)
-        : {};
-    const line = JSON.stringify({
-      ...redactedFields,
+    const base = {
       ts: new Date().toISOString(),
       level,
       scope: safeScope,
       msg: scrubText(String(msg ?? '')),
-    });
+    };
+    let line: string;
+    try {
+      const redactedFields =
+        fields && typeof fields === 'object' && !Array.isArray(fields)
+          ? (redact(fields) as LogFields)
+          : {};
+      line = JSON.stringify({
+        ...redactedFields,
+        ...base,
+      });
+    } catch {
+      line = JSON.stringify({
+        ...base,
+        serializationError: true,
+      });
+    }
     if (level === 'error' || level === 'warn') {
       console.error(line);
     } else {

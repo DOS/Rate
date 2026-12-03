@@ -1204,8 +1204,416 @@ async function main() {
     );
   }
 
+  // 10. DOS/Rate#2547: MerchantRecentReviewItem, RecentReviewSampleItem, and PlatformStatsPayload schemas
+  const resolveComponentRef = (ref: unknown) => {
+    assert.equal(typeof ref, 'string');
+    const prefix = '#/components/schemas/';
+    assert.ok(
+      (ref as string).startsWith(prefix),
+      `Expected component $ref starting with ${prefix}, got ${String(ref)}`
+    );
+    const schemaName = (ref as string).slice(prefix.length);
+    const resolved = spec.components.schemas[schemaName];
+    assert.ok(resolved, `Missing referenced component schema ${schemaName}`);
+    return resolved as {
+      type?: unknown;
+      additionalProperties?: unknown;
+      required?: string[];
+      properties?: Record<string, OpenApiPropertyDoc>;
+    };
+  };
+
+  const merchantById200ReviewsRef = (
+    merchantListingsBranch?.properties as
+      { recent_reviews?: OpenApiPropertyDoc } | undefined
+  )?.recent_reviews?.items?.$ref;
+  assert.equal(
+    merchantById200ReviewsRef,
+    '#/components/schemas/MerchantRecentReviewItem'
+  );
+  const merchantRecentReviewSchema = resolveComponentRef(
+    merchantById200ReviewsRef
+  );
+  assert.equal(merchantRecentReviewSchema.type, 'object');
+  assert.equal(merchantRecentReviewSchema.additionalProperties, true);
+  assert.ok(
+    merchantRecentReviewSchema.required?.includes('product_title'),
+    'MerchantRecentReviewItem must require product_title'
+  );
+  assert.ok(
+    merchantRecentReviewSchema.required?.includes('product_display_name'),
+    'MerchantRecentReviewItem must require product_display_name'
+  );
+  const merchantRevProps = merchantRecentReviewSchema.properties ?? {};
+  assert.equal(merchantRevProps.product_id?.type, 'string');
+  assert.equal(merchantRevProps.product_id?.format, 'uuid');
+  assert.equal(merchantRevProps.product_title?.type, 'string');
+  assert.equal(merchantRevProps.product_display_name?.type, 'string');
+  assert.equal(merchantRevProps.product_display_names?.type, 'object');
+  assert.deepEqual(merchantRevProps.master_slug?.type, ['string', 'null']);
+  assert.deepEqual(merchantRevProps.master_category_slug?.type, [
+    'string',
+    'null',
+  ]);
+  assert.equal(merchantRevProps.helpfulness_weight?.type, 'number');
+  assert.equal(merchantRevProps.include_in_rating?.type, 'boolean');
+  assert.deepEqual(merchantRevProps.verdict?.enum, [
+    'authentic',
+    'suspicious',
+    'fake',
+    'unanalyzed',
+    null,
+  ]);
+  assert.equal(merchantRevProps.flag_category?.type, 'string');
+  assert.deepEqual(merchantRevProps.signals?.type, ['object', 'null']);
+  assert.deepEqual(merchantRevProps.value_tier?.enum, [
+    'basic',
+    'complete',
+    'excellent',
+    null,
+  ]);
+  assert.equal(merchantRevProps.trust_assessment?.type, 'object');
+
+  const stats200Schema = statsGet.responses['200']?.content?.[
+    'application/json'
+  ]?.schema as
+    | {
+        type?: unknown;
+        required?: string[];
+        properties?: {
+          ok?: OpenApiPropertyDoc & { const?: unknown };
+          data?: OpenApiPropertyDoc;
+        };
+      }
+    | undefined;
+  assert.equal(stats200Schema?.type, 'object');
+  assert.deepEqual(stats200Schema?.required, ['ok', 'data']);
+  assert.equal(stats200Schema?.properties?.ok?.type, 'boolean');
+  assert.equal(stats200Schema?.properties?.ok?.const, true);
+  assert.equal(
+    stats200Schema?.properties?.data?.$ref,
+    '#/components/schemas/PlatformStatsPayload'
+  );
+
+  const platformStatsSchema = resolveComponentRef(
+    stats200Schema?.properties?.data?.$ref
+  );
+  assert.equal(platformStatsSchema.type, 'object');
+  assert.equal(platformStatsSchema.additionalProperties, true);
+  assert.deepEqual(platformStatsSchema.required, [
+    'masterProductsCount',
+    'listingsCount',
+    'merchantsCount',
+    'priceObservationsCount',
+    'totalReviewsCount',
+    'authenticReviewsCount',
+    'filteredSeedingCount',
+    'authenticRatioPct',
+    'categoriesWithCounts',
+    'recentReviewsSample',
+  ]);
+  const statsProps = platformStatsSchema.properties ?? {};
+  assert.equal(statsProps.masterProductsCount?.type, 'integer');
+  assert.equal(statsProps.authenticRatioPct?.type, 'number');
+  assert.equal(statsProps.categoriesWithCounts?.type, 'array');
+  const categoryCountItemProps =
+    statsProps.categoriesWithCounts?.items?.properties;
+  assert.ok(categoryCountItemProps, 'categoriesWithCounts item props required');
+  assert.equal(categoryCountItemProps.id?.format, 'uuid');
+  assert.equal(categoryCountItemProps.productCount?.type, 'integer');
+  assert.equal(categoryCountItemProps.routeHref?.type, 'string');
+  assert.equal(statsProps.recentReviewsSample?.type, 'array');
+  assert.equal(
+    statsProps.recentReviewsSample?.items?.$ref,
+    '#/components/schemas/RecentReviewSampleItem'
+  );
+
+  const recentSampleSchema = resolveComponentRef(
+    statsProps.recentReviewsSample?.items?.$ref
+  );
+  assert.equal(recentSampleSchema.type, 'object');
+  assert.equal(recentSampleSchema.additionalProperties, true);
+  assert.ok(
+    recentSampleSchema.required?.includes('productTitle'),
+    'RecentReviewSampleItem must require productTitle'
+  );
+  assert.ok(
+    recentSampleSchema.required?.includes('product_display_name'),
+    'RecentReviewSampleItem must require product_display_name'
+  );
+  const sampleProps = recentSampleSchema.properties ?? {};
+  assert.equal(sampleProps.productTitle?.type, 'string');
+  assert.equal(sampleProps.product_display_name?.type, 'string');
+  assert.equal(sampleProps.productDisplayNames?.type, 'object');
+  assert.deepEqual(sampleProps.masterSlug?.type, ['string', 'null']);
+  assert.deepEqual(sampleProps.masterId?.type, ['string', 'null']);
+  assert.equal(sampleProps.masterId?.format, 'uuid');
+  assert.deepEqual(sampleProps.masterRouteHref?.type, ['string', 'null']);
+  assert.equal(sampleProps.helpfulness_weight?.type, 'number');
+  assert.equal(sampleProps.include_in_rating?.type, 'boolean');
+  assert.deepEqual(sampleProps.verdict?.enum, [
+    'authentic',
+    'suspicious',
+    'fake',
+    'unanalyzed',
+    null,
+  ]);
+  assert.deepEqual(sampleProps.signals?.type, ['object', 'null']);
+  assert.equal(sampleProps.trust_assessment?.type, 'object');
+
+  for (const schemaName of [
+    'MerchantRecentReviewItem',
+    'RecentReviewSampleItem',
+    'PlatformStatsPayload',
+  ] as const) {
+    assert.doesNotMatch(
+      JSON.stringify(spec.components.schemas[schemaName]),
+      /[\u2013\u2014]/,
+      `${schemaName} schema must not contain em/en-dashes`
+    );
+  }
+
+  // 11. DOS/Rate#2552: Strict OpenAPI 3.1.0 (JSON Schema 2020-12) compliance guards
+  assert.equal(spec.openapi, '3.1.0');
+
+  const nullablePaths: string[] = [];
+  const bareObjectPaths: string[] = [];
+  const emptyPropsObjectPaths: string[] = [];
+  const arrayWithoutItemsPaths: string[] = [];
+  const unresolvedRefPaths: string[] = [];
+  const booleanExclusiveBoundPaths: string[] = [];
+
+  const schemaHasType = (typeVal: unknown, target: string): boolean =>
+    typeVal === target || (Array.isArray(typeVal) && typeVal.includes(target));
+
+  const walkOpenApiNode = (node: unknown, nodePath: string): void => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      node.forEach((item, index) =>
+        walkOpenApiNode(item, `${nodePath}[${index}]`)
+      );
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    if ('nullable' in obj) {
+      nullablePaths.push(nodePath);
+    }
+    if (schemaHasType(obj.type, 'object')) {
+      const hasStructure =
+        'properties' in obj ||
+        'additionalProperties' in obj ||
+        '$ref' in obj ||
+        'anyOf' in obj ||
+        'oneOf' in obj ||
+        'allOf' in obj;
+      if (!hasStructure) {
+        bareObjectPaths.push(nodePath);
+      }
+      if (
+        'properties' in obj &&
+        obj.properties &&
+        typeof obj.properties === 'object' &&
+        !Array.isArray(obj.properties) &&
+        Object.keys(obj.properties as Record<string, unknown>).length === 0 &&
+        !('additionalProperties' in obj)
+      ) {
+        emptyPropsObjectPaths.push(nodePath);
+      }
+    }
+    if (schemaHasType(obj.type, 'array') && !('items' in obj)) {
+      arrayWithoutItemsPaths.push(nodePath);
+    }
+    if (typeof obj.$ref === 'string') {
+      const prefix = '#/components/schemas/';
+      if (obj.$ref.startsWith(prefix)) {
+        const schemaName = obj.$ref.slice(prefix.length);
+        if (!(schemaName in spec.components.schemas)) {
+          unresolvedRefPaths.push(`${nodePath} (${obj.$ref})`);
+        }
+      }
+    }
+    if (
+      typeof obj.exclusiveMinimum === 'boolean' ||
+      typeof obj.exclusiveMaximum === 'boolean'
+    ) {
+      booleanExclusiveBoundPaths.push(nodePath);
+    }
+    for (const [key, value] of Object.entries(obj)) {
+      walkOpenApiNode(value, `${nodePath}.${key}`);
+    }
+  };
+
+  walkOpenApiNode(spec, 'spec');
+
+  assert.deepEqual(
+    nullablePaths,
+    [],
+    `OpenAPI 3.1.0 forbids nullable keyword; found at: ${nullablePaths.join(', ')}`
+  );
+  assert.deepEqual(
+    bareObjectPaths,
+    [],
+    `Bare untyped object schemas are forbidden; found at: ${bareObjectPaths.join(', ')}`
+  );
+  assert.deepEqual(
+    emptyPropsObjectPaths,
+    [],
+    `Empty properties object schemas without additionalProperties are forbidden; found at: ${emptyPropsObjectPaths.join(', ')}`
+  );
+  assert.deepEqual(
+    arrayWithoutItemsPaths,
+    [],
+    `Array schemas must declare items; found at: ${arrayWithoutItemsPaths.join(', ')}`
+  );
+  assert.deepEqual(
+    unresolvedRefPaths,
+    [],
+    `All $ref targets must exist in components.schemas; unresolved: ${unresolvedRefPaths.join(', ')}`
+  );
+  assert.deepEqual(
+    booleanExclusiveBoundPaths,
+    [],
+    `OpenAPI 3.1.0 requires numeric exclusiveMinimum/exclusiveMaximum; found boolean at: ${booleanExclusiveBoundPaths.join(', ')}`
+  );
+
+  // Verify newly added OpenAPI 3.1.0 component schemas and endpoint references.
+  const expectedNewSchemas = [
+    'RateCategoryItem',
+    'CategoryDirectoryFacets',
+    'VersusPriceComparison',
+    'VersusCriteriaWeights',
+    'VersusPersonaResult',
+    'ExtensionVariantCandidate',
+    'ProductLeaderboardStanding',
+    'ParsedProductUrl',
+    'PriceHistoryPoint',
+    'OfferDiscountAnalysis',
+    'MasterProductPriceHistorySummary',
+    'WatchlistBestOffer',
+    'PlatformCapability',
+    'MerchantRiskBreakdown',
+    'CrossPlatformDealRadarItem',
+    'CrossPlatformPriceSpreadItem',
+  ] as const;
+
+  for (const schemaName of expectedNewSchemas) {
+    const component = spec.components.schemas[schemaName] as
+      | {
+          type?: unknown;
+          properties?: Record<string, OpenApiPropertyDoc>;
+        }
+      | undefined;
+    assert.ok(component, `components.schemas.${schemaName} must exist`);
+    assert.equal(component.type, 'object');
+    assert.ok(
+      component.properties && Object.keys(component.properties).length > 0,
+      `components.schemas.${schemaName} must declare non-empty properties`
+    );
+    assert.doesNotMatch(
+      JSON.stringify(component),
+      /[\u2013\u2014]/,
+      `${schemaName} schema must not contain em/en-dashes`
+    );
+  }
+
+  const products200Props = (
+    productsGet?.responses['200']?.content?.['application/json']?.schema as
+      { properties?: Record<string, OpenApiPropertyDoc> } | undefined
+  )?.properties;
+  assert.equal(
+    products200Props?.facets?.$ref,
+    '#/components/schemas/CategoryDirectoryFacets'
+  );
+  assert.equal(
+    versus200Props.price_comparison?.$ref,
+    '#/components/schemas/VersusPriceComparison'
+  );
+  assert.equal(
+    versus200Props.weights?.$ref,
+    '#/components/schemas/VersusCriteriaWeights'
+  );
+  assert.equal(
+    versus200Props.applied_weights?.$ref,
+    '#/components/schemas/VersusCriteriaWeights'
+  );
+  assert.deepEqual(
+    (versus200Props.persona_result as { anyOf?: unknown[] } | undefined)?.anyOf,
+    [{ $ref: '#/components/schemas/VersusPersonaResult' }, { type: 'null' }]
+  );
+  assert.deepEqual(
+    (extLookupDataProps?.capability as { anyOf?: unknown[] } | undefined)
+      ?.anyOf,
+    [{ $ref: '#/components/schemas/PlatformCapability' }, { type: 'null' }]
+  );
+  assert.equal(
+    extLookupDataProps?.variantCandidates?.items?.$ref,
+    '#/components/schemas/ExtensionVariantCandidate'
+  );
+  assert.equal(
+    extLookupDataProps?.leaderboardStandings?.items?.$ref,
+    '#/components/schemas/ProductLeaderboardStanding'
+  );
+  assert.equal(
+    inspectionResultProps?.parsedUrl?.$ref,
+    '#/components/schemas/ParsedProductUrl'
+  );
+  assert.deepEqual(
+    (inspectionResultProps?.matchedOffer as { anyOf?: unknown[] } | undefined)
+      ?.anyOf,
+    [{ $ref: '#/components/schemas/MerchantOffer' }, { type: 'null' }]
+  );
+  assert.equal(
+    inspectionResultProps?.allOffers?.items?.$ref,
+    '#/components/schemas/MerchantOffer'
+  );
+  assert.deepEqual(
+    (
+      inspectionResultProps?.discountAnalysis as
+        { anyOf?: unknown[] } | undefined
+    )?.anyOf,
+    [{ $ref: '#/components/schemas/OfferDiscountAnalysis' }, { type: 'null' }]
+  );
+  assert.deepEqual(
+    (inspectionResultProps?.priceHistory as { anyOf?: unknown[] } | undefined)
+      ?.anyOf,
+    [
+      { $ref: '#/components/schemas/MasterProductPriceHistorySummary' },
+      { type: 'null' },
+    ]
+  );
+
+  // Verify ExtensionQuarantineIngestPayload and PATCH /reviews/{id} use OpenAPI 3.1.0 type arrays instead of nullable.
+  const quarantineProps = (
+    spec.components.schemas.ExtensionQuarantineIngestPayload as {
+      properties?: Record<string, OpenApiPropertyDoc>;
+    }
+  ).properties;
+  assert.deepEqual(quarantineProps?.externalShopId?.type, ['string', 'null']);
+  assert.deepEqual(quarantineProps?.selectedVariant?.type, ['string', 'null']);
+  assert.deepEqual(quarantineProps?.originalPrice?.type, ['integer', 'null']);
+  assert.deepEqual(quarantineProps?.ratingStar?.type, ['number', 'null']);
+  assert.deepEqual(quarantineProps?.ratingCount?.type, ['integer', 'null']);
+
+  const reviewsPatchProps = spec.paths['/api/v1/rate/reviews/{id}']?.patch
+    ?.requestBody?.content['application/json']?.schema?.properties as
+    | Record<
+        string,
+        OpenApiPropertyDoc & { additionalProperties?: OpenApiPropertyDoc }
+      >
+    | undefined;
+  assert.deepEqual(
+    reviewsPatchProps?.criteriaRatings?.additionalProperties?.type,
+    ['number', 'null']
+  );
+  assert.deepEqual(reviewsPatchProps?.criterionPoints?.type, [
+    'object',
+    'null',
+  ]);
+  assert.deepEqual(reviewsPatchProps?.comment?.type, ['string', 'null']);
+  assert.deepEqual(reviewsPatchProps?.variation?.type, ['string', 'null']);
+
   console.warn(
-    '✅ OpenAPI ReviewItem schema & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467)'
+    '✅ OpenAPI ReviewItem schema & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552)'
   );
 }
 

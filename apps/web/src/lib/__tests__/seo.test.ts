@@ -89,13 +89,51 @@ function main() {
   const word = fitTitle(['x'.repeat(80)]);
   assert.equal(word.length, MAX_TITLE_LENGTH);
   assert.ok(word.endsWith('…'));
-  // No dangling "vs" before the ellipsis.
+  // No dangling joiner ("vs", "và", "-", "+", "|", ":") before the ellipsis.
   assert.equal(
     fitTitle([
       'ABCDE Galaxy S25 Ultra 256GB vs Galaxy S25 Ultra 512GB Gold vs X Y',
     ]),
     'ABCDE Galaxy S25 Ultra 256GB vs Galaxy S25 Ultra 512GB Gold…'
   );
+  for (const joiner of ['vs', 'và', '-', '+', '|', ':']) {
+    const prefix = 'Apple iPhone 17 Pro Max 256GB Titanium Flagship Edition';
+    const candidate = `${prefix} ${joiner} Trailing Word`;
+    const fitted = fitTitle([candidate], prefix.length + joiner.length + 3);
+    assert.equal(fitted, `${prefix}…`);
+  }
+  const nonJoinerPrefix = 'Apple iPhone 17 Pro Max 256GB vs2';
+  assert.equal(
+    fitTitle(
+      [`${nonJoinerPrefix} Comparison Extra Words`],
+      nonJoinerPrefix.length + 5
+    ),
+    `${nonJoinerPrefix}…`
+  );
+  // DOS/Rate#2564: ReDoS hardening for dangling-joiner stripping & 50k adversarial inputs.
+  const danglingJoinerRe = /(?<!\s)\s+(vs|và|-|\+|\||:)$/u;
+  assert.equal('Phone A vs'.replace(danglingJoinerRe, ''), 'Phone A');
+  assert.equal('Phone A   và'.replace(danglingJoinerRe, ''), 'Phone A');
+  assert.equal('   -'.replace(danglingJoinerRe, ''), '');
+  assert.equal('Phone A vs B'.replace(danglingJoinerRe, ''), 'Phone A vs B');
+  const adversarialSeoInputs = [
+    ' '.repeat(50_000),
+    `a${' '.repeat(50_000)}x`,
+    '-'.repeat(50_000),
+    '9'.repeat(50_000),
+  ];
+  for (const input of adversarialSeoInputs) {
+    const t0 = performance.now();
+    danglingJoinerRe.test(input);
+    input.replace(danglingJoinerRe, '');
+    fitTitle([input], MAX_TITLE_LENGTH);
+    fitDescription(input);
+    const elapsedMs = performance.now() - t0;
+    assert.ok(
+      elapsedMs < 50,
+      `Expected < 50 ms on 50k adversarial SEO input, got ${elapsedMs.toFixed(2)} ms`
+    );
+  }
   // Degenerate input stays sane.
   assert.equal(fitTitle([]), '');
   assert.ok(fitTitle(['abc def ghi jkl'], 0).length <= 1);
