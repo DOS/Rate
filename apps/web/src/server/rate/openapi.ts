@@ -2757,7 +2757,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Get detailed merchant audit profile, seeding breakdown & active listings',
           description:
-            'Fetches a single merchant by UUID, slug, or `platform_shop_id` along with its active marketplace listings (including localized `master_product.display_name` when `?locale=` is given) and AI review seeding distribution. `risk_score` is the combined risk; `review_risk_score` is only the part measured on reviews, null for a store with no analysed review.',
+            'Fetches a single merchant by UUID, slug, or `platform_shop_id` along with its active marketplace listings, recent reviews, and AI review seeding distribution. Optional `?locale=vi|en|cs` (defaults to `vi`) attaches additive canonical `display_name` on `listings[].master_product` and `product_display_name` on `recent_reviews[]` while preserving raw `name` and `product_title` unchanged. `risk_score` is the combined risk; `review_risk_score` is only the part measured on reviews, null for a store with no analysed review.',
           tags: ['Merchants & Dual Risk Score'],
           parameters: [
             {
@@ -2767,11 +2767,23 @@ function buildBaseRateOpenApiSpec(
               description: 'Merchant UUID, shop_slug, or platform_shop_id',
               schema: { type: 'string' },
             },
-            DISPLAY_LOCALE_PARAM,
+            {
+              name: 'locale',
+              in: 'query',
+              required: false,
+              description:
+                'Optional display language (`vi`, `en`, or `cs`; defaults to `vi`) for additive canonical `display_name` on `listings[].master_product` and `product_display_name` on `recent_reviews[]` while preserving raw `name` and `product_title` unchanged.',
+              schema: {
+                type: 'string',
+                enum: ['vi', 'en', 'cs'],
+                default: 'vi',
+              },
+            },
           ],
           responses: {
             '200': {
-              description: 'Detailed merchant audit profile.',
+              description:
+                'Detailed merchant audit profile with active listings (additive `listings[].master_product.display_name`) and recent reviews (additive `recent_reviews[].product_display_name`).',
               content: jsonBody({
                 type: 'object',
                 properties: {
