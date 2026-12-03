@@ -197,3 +197,6 @@ storageState*.json
 !Docs/Proposals/2026-11-14-dos-me-product-verdict.sql
 !Docs/Proposals/2026-11-14-dos-me-product-verdict-rollback.sql
 !Docs/Proposals/2026-11-14-dos-me-product-verdict-verify.sql
+
+# Re-key pre-apply snapshots (DOS/Rate#2460), uploaded as a workflow artifact
+purge-backup/
