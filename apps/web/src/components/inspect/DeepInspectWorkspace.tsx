@@ -94,6 +94,7 @@ import {
   plausibleOffers,
 } from '@repo/shared-data/rules';
 import {
+  isOfferCurrent,
   isOfferUnavailable,
   type OfferAvailability,
 } from '@/lib/product-market-stats';
@@ -329,7 +330,7 @@ export function orderInspectOffers<
   listedOffers: T[];
 } {
   const safeOffers = Array.isArray(offers) ? offers : [];
-  const inStockOffers = safeOffers.filter((o) => !isOfferUnavailable(o));
+  const inStockOffers = safeOffers.filter((o) => isOfferCurrent(o));
   const hasInStock = inStockOffers.length > 0;
   const plausibilityOffers = hasInStock ? inStockOffers : safeOffers;
   const flaggedIndexes = implausiblyLowIndexes(

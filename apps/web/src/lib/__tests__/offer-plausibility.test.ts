@@ -367,7 +367,10 @@ async function main() {
             : []
         );
       }
-      if (url.pathname.endsWith('/products') && select === 'id,availability') {
+      if (
+        url.pathname.endsWith('/products') &&
+        select === 'id,availability,last_crawled_at'
+      ) {
         return json(
           firstPage
             ? [
@@ -747,7 +750,10 @@ async function main() {
             : []
         );
       }
-      if (url.pathname.endsWith('/products') && select === 'id,availability') {
+      if (
+        url.pathname.endsWith('/products') &&
+        select === 'id,availability,last_crawled_at'
+      ) {
         return json(
           firstPage
             ? [

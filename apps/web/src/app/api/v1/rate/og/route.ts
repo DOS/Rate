@@ -29,10 +29,7 @@ import {
 import { resolveVersusPlan } from '@/server/rate/item-compare';
 import { canonicalVersusOrder, inPairOrder } from '@/lib/item-compare';
 import { EMPTY_RADAR_SIGNAL, isMultiPlatformFloor } from '@/lib/deal-radar';
-import {
-  isOfferUnavailable,
-  productMarketStats,
-} from '@/lib/product-market-stats';
+import { isOfferCurrent, productMarketStats } from '@/lib/product-market-stats';
 import {
   getMasterProductCategorySlug,
   isNonRetailCategoryOrEntity,
@@ -225,7 +222,7 @@ export async function defaultResolveProductTruthCard(
     ? []
     : await getCachedMasterProductOffers(product.id);
 
-  const inStockOffers = offers.filter((o) => !isOfferUnavailable(o));
+  const inStockOffers = offers.filter((o) => isOfferCurrent(o));
   const radarSignal = isNonRetail
     ? EMPTY_RADAR_SIGNAL
     : computeProductRadarSignal(product, inStockOffers);

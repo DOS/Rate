@@ -180,10 +180,7 @@ async function main() {
   assert.match(page, /minPrice: currentMinPrice,/);
 
   const productApi = read('../../app/api/v1/rate/products/[slug]/route.ts');
-  assert.match(
-    productApi,
-    /offers\.filter\(\(o\) => !isOfferUnavailable\(o\)\)/
-  );
+  assert.match(productApi, /offers\.filter\(\(o\) => isOfferCurrent\(o\)\)/);
   const watchlist = read('../../app/api/v1/rate/watchlist/route.ts');
   assert.doesNotMatch(
     watchlist,

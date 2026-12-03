@@ -96,6 +96,7 @@ import {
   isPlaceCategorySlug,
 } from './rate-domain-core';
 import {
+  isOfferCurrent,
   isOfferUnavailable,
   type OfferAvailability,
   toOfferAvailability,
@@ -274,6 +275,13 @@ export interface MerchantOffer {
    * `null` when it was not read.
    */
   availability?: OfferAvailability | null;
+  /**
+   * ISO time the crawler last observed the listing
+   * (`rate.products.last_crawled_at`), `null` when never crawled or not read.
+   * An in-stock offer older than its platform's threshold is stale
+   * (DOS/Rate#2531, `isOfferStale`).
+   */
+  observed_at?: string | null;
   merchant: {
     id: string;
     name: string;
@@ -1667,35 +1675,51 @@ export async function getMasterProductOffers(
   );
 }
 
+/** What rate.products says about a listing's state: availability and last crawl. */
+interface ListingState {
+  availability: OfferAvailability | null;
+  observedAt: string | null;
+}
+
 /**
- * Availability of every listing under the given masters (at most
- * IN_FILTER_CHUNK_SIZE), by listing id. The trust view predates the column
- * (DOS-Me 20261020230000), so it is read from rate.products. A failed read
- * throws like the offer reads it completes (DOS/Rate#1174).
+ * Availability and last crawl time of every listing under the given masters
+ * (at most IN_FILTER_CHUNK_SIZE), by listing id. The trust view predates the
+ * columns (DOS-Me 20261020230000), so they are read from rate.products. A
+ * failed read throws like the offer reads it completes (DOS/Rate#1174).
  */
 async function getListingAvailability(
   masterIds: readonly string[]
-): Promise<Map<string, OfferAvailability>> {
+): Promise<Map<string, ListingState>> {
   const supabase = getRateClient();
-  const rows = await fetchAllRows<{ id: unknown; availability: unknown }>(
+  type StateRow = {
+    id: unknown;
+    availability: unknown;
+    last_crawled_at: unknown;
+  };
+  const rows = await fetchAllRows<StateRow>(
     'listing availability',
     (from, to) =>
       supabase
         .from('products')
-        .select('id, availability', { count: 'exact' })
+        .select('id, availability, last_crawled_at', { count: 'exact' })
         .in('cluster_id', [...masterIds])
         .order('id')
         .range(from, to) as unknown as PromiseLike<{
-        data: { id: unknown; availability: unknown }[] | null;
+        data: StateRow[] | null;
         error: { message: string } | null;
         count: number | null;
       }>
   );
-  const byId = new Map<string, OfferAvailability>();
+  const byId = new Map<string, ListingState>();
   for (const row of rows) {
     const availability = toOfferAvailability(row?.availability);
-    if (availability && typeof row?.id === 'string') {
-      byId.set(row.id, availability);
+    const observedAt =
+      typeof row?.last_crawled_at === 'string' &&
+      Number.isFinite(Date.parse(row.last_crawled_at))
+        ? row.last_crawled_at
+        : null;
+    if ((availability || observedAt) && typeof row?.id === 'string') {
+      byId.set(row.id, { availability, observedAt });
     }
   }
   return byId;
@@ -1703,9 +1727,14 @@ async function getListingAvailability(
 
 function withOfferAvailability(
   offer: MerchantOffer,
-  availability: ReadonlyMap<string, OfferAvailability>
+  states: ReadonlyMap<string, ListingState>
 ): MerchantOffer {
-  return { ...offer, availability: availability.get(offer.id) ?? null };
+  const state = states.get(offer.id);
+  return {
+    ...offer,
+    availability: state?.availability ?? null,
+    observed_at: state?.observedAt ?? null,
+  };
 }
 
 /**
@@ -3012,7 +3041,8 @@ export async function getMasterProductPriceHistory(
   }
 
   // Ensure every active offer with a valid VND price has at least its current price represented
-  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
   if (!skipPoints) {
     for (const off of offers) {
       if (
@@ -3128,7 +3158,8 @@ export async function getMasterProductPriceHistory(
     let explanation = `Giá bán hiện tại (${fmtHistVal(priceCurrent)}) khớp với mức trung vị lịch sử (${fmtHistVal(histMedian)}).`;
 
     const offerAvailability = toOfferAvailability(off.availability);
-    const offerUnavailable = isOfferUnavailable(off);
+    // A stale offer's last price is no deal either (DOS/Rate#2531).
+    const offerUnavailable = !isOfferCurrent(off, nowMs);
     if (priceOriginal && claimedDiscountPct >= 5) {
       // Case 1: Shop claims >= 8% discount, but current price is at or above historical median
       // AND original price was inflated above historical max actual selling price
@@ -3251,9 +3282,11 @@ export async function getMasterProductPriceHistory(
   }
 
   // The lowest in-stock price, like the stored min_price: a sold-out listing
-  // keeps its last price (DOS/Rate#1141). Unknown availability counts.
+  // keeps its last price (DOS/Rate#1141). Unknown availability counts. An offer
+  // last observed longer ago than its platform's threshold is not current
+  // (DOS/Rate#2531).
   const inStockOfferPrices = offers
-    .filter((o) => !isOfferUnavailable(o))
+    .filter((o) => isOfferCurrent(o, nowMs))
     .map((o) => o.price_current)
     .filter((p) => Number.isFinite(p) && p > 0 && p <= MAX_VALID_VND_PRICE);
   const currentMinPrice =
@@ -6293,7 +6326,7 @@ export async function getItemUnknownVariantOffers(
     (from, to) =>
       untypedRate()
         .from('products')
-        .select('id, availability')
+        .select('id, availability, last_crawled_at')
         .eq('item_id', itemId)
         .is('cluster_id', null)
         .order('id')
@@ -6305,14 +6338,23 @@ export async function getItemUnknownVariantOffers(
         error: { message: string } | null;
       }>
   );
-  const availability = new Map<string, OfferAvailability>();
+  const availability = new Map<string, ListingState>();
   const ids: string[] = [];
-  for (const raw of idRows as Array<{ id?: unknown; availability?: unknown }>) {
+  for (const raw of idRows as Array<{
+    id?: unknown;
+    availability?: unknown;
+    last_crawled_at?: unknown;
+  }>) {
     const id = typeof raw?.id === 'string' ? raw.id : '';
     if (!id) continue;
     ids.push(id);
     const a = toOfferAvailability(raw.availability);
-    if (a) availability.set(id, a);
+    const observedAt =
+      typeof raw.last_crawled_at === 'string' &&
+      Number.isFinite(Date.parse(raw.last_crawled_at))
+        ? raw.last_crawled_at
+        : null;
+    if (a || observedAt) availability.set(id, { availability: a, observedAt });
   }
   if (ids.length === 0) return [];
   const supabase = getRateClient();

@@ -14146,7 +14146,7 @@ async function runCoreArchitectureSuite() {
         }
         if (url.pathname.endsWith('/products')) {
           const select = url.searchParams.get('select') ?? '';
-          if (select === 'id,availability') {
+          if (select === 'id,availability,last_crawled_at') {
             if (firstPage) {
               availabilityReads1170.push(
                 url.searchParams.get('cluster_id') ?? ''
@@ -14496,7 +14496,7 @@ async function runCoreArchitectureSuite() {
         }
         if (
           url.pathname.endsWith('/products') &&
-          select === 'id,availability'
+          select === 'id,availability,last_crawled_at'
         ) {
           return json1177(
             firstPage

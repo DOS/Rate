@@ -230,7 +230,8 @@ import {
   getRatingCriterionLabel,
 } from '@repo/shared-data/rules';
 import {
-  isOfferUnavailable,
+  freshMarketStats,
+  isOfferCurrent,
   productMarketStats,
 } from '@/lib/product-market-stats';
 import {
@@ -721,8 +722,11 @@ export async function ProductDetailView({
   // competitors -> their offers. Awaited in one stage after the product read
   // rather than in two, so the competitors' offers no longer wait for this
   // product's offers and reviews (DOS/Rate#1344).
-  const marketStats = productMarketStats(product);
-  const currentMinPrice = marketStats.minPrice;
+  // The stored stats have no age limit until the DOS-Me change lands
+  // (DOS/Rate#2531), so they are read as the competitor ranking's reference
+  // here and corrected for stale offers once the offers are in.
+  const storedMarketStats = productMarketStats(product);
+  const storedMinPrice = storedMarketStats.minPrice;
   const priceHistoryRead: Promise<
     import('@/lib/rate-api').MasterProductPriceHistorySummary
   > = isNonRetailEntity
@@ -797,7 +801,7 @@ export async function ProductDetailView({
     const relatedCompetitors = rankRelatedCompetitors(
       categoryPeers,
       product.slug,
-      currentMinPrice
+      storedMinPrice
     );
     // Each competitor card's radar badge comes from that product's own
     // offers, as this product's signal does (DOS/Rate#1344).
@@ -852,6 +856,11 @@ export async function ProductDetailView({
     placeBranchesRead,
   ]);
   const reviews = reviewPage.reviews;
+  // "From" price, range and seller count without offers last observed longer
+  // ago than their platform's threshold (DOS/Rate#2531); the stored stats
+  // as they are while every in-stock offer is fresh.
+  const marketStats = freshMarketStats(storedMarketStats, offers);
+  const currentMinPrice = marketStats.minPrice;
   timing.done();
   // The category whose rating_criteria apply to reviews on this product
   // (`rate.edit_community_review` enforces them whenever defined, #1544, #1941).
@@ -868,13 +877,13 @@ export async function ProductDetailView({
       peer.slug,
       computeProductRadarSignal(
         peer,
-        (competitorOffers[i] ?? []).filter((o) => !isOfferUnavailable(o))
+        (competitorOffers[i] ?? []).filter((o) => isOfferCurrent(o))
       ),
     ])
   );
 
   // A sold-out listing's last price is no deal (DOS/Rate#1141).
-  const inStockOffers = offers.filter((o) => !isOfferUnavailable(o));
+  const inStockOffers = offers.filter((o) => isOfferCurrent(o));
   const radarSignal = computeProductRadarSignal(product, inStockOffers);
   const radarNote = radarExplanation(radarSignal, locale);
 
@@ -1419,8 +1428,8 @@ export async function ProductDetailView({
     );
   };
   const variantStripInput = (v: ItemPageVariant) => {
-    const inStock = v.offers.filter((o) => !isOfferUnavailable(o));
-    const stats = productMarketStats(v.product);
+    const inStock = v.offers.filter((o) => isOfferCurrent(o));
+    const stats = freshMarketStats(productMarketStats(v.product), v.offers);
     const sizeSaleState = masterSaleState({
       minPrice: stats.minPrice,
       listingCount: listingCountForSaleState(v.offers.length, inStock.length),

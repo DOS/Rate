@@ -44,11 +44,16 @@ import {
   type ProductOrigin,
   type SellerChannel,
 } from '@repo/shared-data/rules';
-import { isOfferUnavailable } from '@/lib/product-market-stats';
+import {
+  isOfferCurrent,
+  isOfferStale,
+  isOfferUnavailable,
+} from '@/lib/product-market-stats';
 import { contentLang } from '@/lib/content-lang';
 import ContentText from '@/components/elementary/ContentText';
 import {
   collapseWhitespace,
+  formatDate,
   formatListingPrice,
   formatNumber,
   formatPercent,
@@ -290,7 +295,7 @@ export function computeOffersPriceSpreadAudit(
   implausibleOfferIds?: ReadonlySet<string>
 ) {
   if (!Array.isArray(offers)) return null;
-  const inStockOffers = offers.filter((o) => !isOfferUnavailable(o));
+  const inStockOffers = offers.filter((o) => isOfferCurrent(o));
   const effectiveBaitIds =
     implausibleOfferIds ?? implausiblyLowOfferIds(inStockOffers);
   const valid = inStockOffers.filter((o) => {
@@ -361,7 +366,7 @@ export function buildOffersMarkdown(params: {
   const resolvedInStock =
     params.inStockOffers ??
     (() => {
-      const s = safeOffers.filter((o) => !isOfferUnavailable(o));
+      const s = safeOffers.filter((o) => isOfferCurrent(o));
       return s.length > 0 ? s : safeOffers;
     })();
   const resolvedImplausibleIds =
@@ -528,7 +533,7 @@ export default function ProductOffersExplorer({
   // listed after the plausible offers and left out of the price spread. Judged
   // among the in-stock listings, as the stored min_price is (DOS/Rate#1141).
   const inStockOffers = useMemo(() => {
-    const inStock = safeOffers.filter((o) => !isOfferUnavailable(o));
+    const inStock = safeOffers.filter((o) => isOfferCurrent(o));
     return inStock.length > 0 ? inStock : safeOffers;
   }, [safeOffers]);
   const implausibleOfferIds = useMemo(
@@ -561,9 +566,10 @@ export default function ProductOffersExplorer({
     });
 
     return [...base].sort((a, b) => {
-      // Sold-out listings keep their last price: listed last (DOS/Rate#1141).
-      const unavailableA = isOfferUnavailable(a) ? 1 : 0;
-      const unavailableB = isOfferUnavailable(b) ? 1 : 0;
+      // Sold-out and stale listings keep their last price: listed last
+      // (DOS/Rate#1141, #2531).
+      const unavailableA = isOfferCurrent(a) ? 0 : 1;
+      const unavailableB = isOfferCurrent(b) ? 0 : 1;
       if (unavailableA !== unavailableB) return unavailableA - unavailableB;
       const implausibleA = isExplorerOfferImplausiblyLow(
         a,
@@ -1183,7 +1189,30 @@ export default function ProductOffersExplorer({
                                   : t('offersUnavailableBadge')}
                               </Badge>
                             )}
+                            {isOfferStale(offer) && (
+                              <Badge
+                                variant="secondary"
+                                data-testid="offer-stale"
+                                title={t('offersStaleTitle', {
+                                  date: formatDate(offer.observed_at!, locale),
+                                })}
+                              >
+                                {t('offersStaleBadge')}
+                              </Badge>
+                            )}
                           </div>
+                          {isOfferStale(offer) && (
+                            <div
+                              className="mt-1.5 text-xs text-fg-secondary"
+                              data-testid="offer-observed-on"
+                            >
+                              <time dateTime={offer.observed_at!}>
+                                {t('offersStaleObservedOn', {
+                                  date: formatDate(offer.observed_at!, locale),
+                                })}
+                              </time>
+                            </div>
+                          )}
                         </div>
                       </div>
                     </td>
