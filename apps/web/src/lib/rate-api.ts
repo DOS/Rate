@@ -2902,7 +2902,7 @@ export async function getMasterProductPriceHistory(
   const safeRawOffers = rawOffers.filter((o): o is MerchantOffer =>
     Boolean(o && typeof o === 'object' && !Array.isArray(o))
   );
-  const inStockOffers = safeRawOffers.filter((o) => !isOfferUnavailable(o));
+  const inStockOffers = safeRawOffers.filter((o) => isOfferCurrent(o));
   const baitIds = implausiblyLowOfferIds(inStockOffers);
   const offers =
     inStockOffers.length > 0
@@ -3085,7 +3085,7 @@ export async function getMasterProductPriceHistory(
   // Market median across plausible in-stock offers, falling back to plausible
   // unavailable offers only when zero plausible in-stock offers exist (#1697).
   const inStockPlausiblePrices = offers
-    .filter((o) => !isOfferUnavailable(o))
+    .filter((o) => isOfferCurrent(o))
     .map((o) => o.price_current)
     .filter((p) => Number.isFinite(p) && p > 0 && p <= MAX_VALID_VND_PRICE);
   const validOfferPrices =
@@ -5426,7 +5426,7 @@ export function selectOfferForUrlInspection(
     Pick<MerchantSummary, 'id' | 'platform_shop_id'> | null | undefined
 ): MerchantOffer | null {
   const safeOffers = Array.isArray(offers) ? offers : [];
-  const inStockOffers = safeOffers.filter((o) => !isOfferUnavailable(o));
+  const inStockOffers = safeOffers.filter((o) => isOfferCurrent(o));
   const plausibleInStock = plausibleOffers(inStockOffers);
   if (matchedMerchantByShopId) {
     const isShopOffer = (o: MerchantOffer) =>
@@ -5667,7 +5667,7 @@ export async function inspectProductOrShopUrl(
               (canonicalMatchedProdId !== '' &&
                 normalizeOfferId(o.id) === canonicalMatchedProdId)
           ) ||
-          plausibleOffers(offers.filter((o) => !isOfferUnavailable(o)))[0] ||
+          plausibleOffers(offers.filter((o) => isOfferCurrent(o)))[0] ||
           null;
         const discountAnalysis = matchedOffer
           ? lookupOfferDiscountAnalysis(priceHistory.byOffer, matchedOffer.id)

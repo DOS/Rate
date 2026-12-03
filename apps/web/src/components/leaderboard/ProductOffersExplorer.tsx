@@ -63,6 +63,11 @@ import {
 } from '@/lib/locale-format';
 import styles from './ProductOffersExplorer.module.css';
 
+// A fixed zone, so the server render and the browser print the same day.
+const OBSERVED_ON_FORMAT: Intl.DateTimeFormatOptions = {
+  timeZone: 'Asia/Ho_Chi_Minh',
+};
+
 interface ProductOffersExplorerProps {
   readonly productName: string;
   readonly productSlug: string;
@@ -1194,7 +1199,11 @@ export default function ProductOffersExplorer({
                                 variant="secondary"
                                 data-testid="offer-stale"
                                 title={t('offersStaleTitle', {
-                                  date: formatDate(offer.observed_at!, locale),
+                                  date: formatDate(
+                                    offer.observed_at!,
+                                    locale,
+                                    OBSERVED_ON_FORMAT
+                                  ),
                                 })}
                               >
                                 {t('offersStaleBadge')}
@@ -1208,7 +1217,11 @@ export default function ProductOffersExplorer({
                             >
                               <time dateTime={offer.observed_at!}>
                                 {t('offersStaleObservedOn', {
-                                  date: formatDate(offer.observed_at!, locale),
+                                  date: formatDate(
+                                    offer.observed_at!,
+                                    locale,
+                                    OBSERVED_ON_FORMAT
+                                  ),
                                 })}
                               </time>
                             </div>

@@ -5,10 +5,7 @@ import {
   isOfferImplausiblyLowAgainstInStock,
   normalizeOfferId,
 } from '@repo/shared-data/rules';
-import {
-  isOfferUnavailable,
-  type OfferAvailability,
-} from './product-market-stats';
+import { isOfferCurrent, type OfferAvailability } from './product-market-stats';
 
 export const COMBO_CART_MIN_ITEMS = 2;
 export const COMBO_CART_MAX_ITEMS = 5;
@@ -40,6 +37,8 @@ export interface ComboCartOfferInput {
   price_original?: number | null;
   url?: string | null;
   availability?: OfferAvailability | string | null;
+  /** ISO time the crawler last observed the listing; an old one is not current (DOS/Rate#2531). */
+  observed_at?: string | null;
   merchant?: ComboCartMerchantInput | null;
 }
 
@@ -622,7 +621,14 @@ export function optimizeComboCart(
     for (const offer of rawOffers) {
       if (!offer || typeof offer !== 'object' || Array.isArray(offer)) continue;
       const avail = normalizeOfferAvailability(offer.availability);
-      if (isOfferUnavailable({ availability: avail })) continue;
+      if (
+        !isOfferCurrent({
+          availability: avail,
+          platform: offer.platform,
+          observed_at: offer.observed_at,
+        })
+      )
+        continue;
       if (!isValidIntegerVndPrice(offer.price_current)) continue;
       inStockValidOffers.push({ ...offer, availability: avail });
     }

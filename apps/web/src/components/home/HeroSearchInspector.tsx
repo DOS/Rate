@@ -539,7 +539,7 @@ export function resolveHeroInspectBestPriceVnd(
     return rawMasterMin >= minFloor ? rawMasterMin : 0;
   }
   const pricedInStockOffers = safeOffers.filter((o) => {
-    if (isOfferUnavailable(o) || o.implausiblyLow === true) return false;
+    if (!isOfferCurrent(o) || o.implausiblyLow === true) return false;
     const price = sanitizeHeroInspectorPriceVnd(o.price_current, currency);
     return price >= minFloor;
   });

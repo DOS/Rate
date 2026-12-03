@@ -24,7 +24,7 @@ import {
   buildPeerItemSlugMap,
   isPeerItemGroupingDegraded,
   itemVariantLabel,
-  itemFromStats,
+  freshItemFromStats,
   resolveCanonicalPeerSlug,
   resolvePeerVersusHref,
   withoutCurrentItemPeers,
@@ -382,9 +382,12 @@ export async function generateCategoryProductMetadata(
   // URL is the Item: its name and the "from" price over its sizes (#1154).
   const itemMeta = itemRoute?.kind === 'render' ? itemRoute.item : null;
   const isItemGroup = (itemPage?.variants.length ?? 0) > 1;
+  // An Item with several sizes has its offers loaded already, so its "from"
+  // is the fresh one (DOS/Rate#2531), as in the hero and the JSON-LD. A single
+  // product keeps the stored stats: the metadata reads no offers.
   const marketStats =
     itemPage && isItemGroup
-      ? itemFromStats(itemPage.variants.map((v) => v.product))
+      ? freshItemFromStats(itemPage.variants)
       : productMarketStats(product);
   const metaPlaceDetail =
     product.entity_type === 'place'
@@ -901,7 +904,7 @@ export async function ProductDetailView({
     { categorySlug }
   );
   const heroStats = isItemGroup
-    ? itemFromStats(itemVariants.map((v) => v.product))
+    ? freshItemFromStats(itemVariants)
     : marketStats;
 
   const specs = product.specifications as ProductSpecifications;

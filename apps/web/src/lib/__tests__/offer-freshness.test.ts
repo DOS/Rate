@@ -18,10 +18,12 @@ import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { pickClientMessages } from '../client-messages';
+import { freshItemFromStats, itemFromStats } from '../item-page';
 import {
   freshMarketStats,
   isOfferCurrent,
   isOfferStale,
+  productMarketStats,
   type ProductMarketStats,
 } from '../product-market-stats';
 
@@ -296,7 +298,96 @@ async function main() {
     Date.now = realNow;
   }
 
-  // 6. No em or en dashes in the new copy and files.
+  // 6. An Item page: the hero, the JSON-LD and the metadata take the same fresh
+  //    "from" stats as the price strip of each size (DOS/Rate#2531).
+  const size = (
+    id: string,
+    stored: ProductMarketStats,
+    offers: ReturnType<typeof mkOffer>[]
+  ) => ({
+    product: {
+      id,
+      min_price: stored.minPrice,
+      max_price: stored.maxPrice,
+      merchant_count: stored.sellerCount,
+    },
+    offers,
+  });
+  const sizes = [
+    // 128GB: the stored 900k belongs to an offer last crawled 20 days ago.
+    size('s128', { minPrice: 900_000, maxPrice: 1_300_000, sellerCount: 3 }, [
+      mkOffer('a1', 'm1', 900_000, 20),
+      mkOffer('a2', 'm2', 1_200_000, 1),
+      mkOffer('a3', 'm3', 1_300_000, 2),
+    ]),
+    size('s256', { minPrice: 1_500_000, maxPrice: 1_800_000, sellerCount: 2 }, [
+      mkOffer('b1', 'm1', 1_500_000, 1),
+      mkOffer('b2', 'm2', 1_800_000, 3),
+    ]),
+  ];
+  const stripStats = sizes.map((v) =>
+    freshMarketStats(productMarketStats(v.product as never), v.offers, NOW)
+  );
+  const hero = freshItemFromStats(sizes as never, NOW);
+  assert.deepEqual(
+    hero,
+    itemFromStats(
+      stripStats.map((s2) => ({
+        min_price: s2.minPrice,
+        max_price: s2.maxPrice,
+        merchant_count: s2.sellerCount,
+      }))
+    ),
+    'hero equals the Item stats built from the price strips'
+  );
+  assert.equal(hero.minPrice, 1_200_000, 'the stale 900k is not the hero from');
+  assert.equal(hero.maxPrice, 1_800_000);
+  assert.equal(
+    itemFromStats(sizes.map((v) => v.product)).minPrice,
+    900_000,
+    'the stored stats alone would still show the stale price'
+  );
+  const noStale = sizes.map((v) => ({
+    ...v,
+    offers: v.offers.filter((o) => o.id !== 'a1'),
+  }));
+  assert.deepEqual(
+    freshItemFromStats(noStale as never, NOW),
+    itemFromStats(sizes.map((v) => v.product)),
+    'with no stale offer the Item stats are the stored ones'
+  );
+
+  const pageSource = readFileSync(
+    join(here, '../../app/[locale]/smartphones/[slug]/page.tsx'),
+    'utf8'
+  );
+  assert.match(
+    pageSource,
+    /const heroStats = isItemGroup\s*\?\s*freshItemFromStats\(itemVariants\)\s*:\s*marketStats;/,
+    'the hero uses the fresh Item stats'
+  );
+  assert.match(
+    pageSource,
+    /lowPrice: heroStats\.minPrice,/,
+    'JSON-LD low price'
+  );
+  assert.match(
+    pageSource,
+    /offerCount: Math\.max\(1, heroStats\.sellerCount\)/,
+    'JSON-LD offer count'
+  );
+  assert.match(
+    pageSource,
+    /freshItemFromStats\(itemPage\.variants\)/,
+    'the metadata quotes the fresh Item stats'
+  );
+  assert.equal(
+    /[^h]itemFromStats\(/.test(pageSource),
+    false,
+    'the page never builds Item stats from stored columns alone'
+  );
+
+  // 7. No em or en dashes in the new copy and files.
   for (const [label, src] of [
     [
       'offer-freshness.ts',
