@@ -27,6 +27,7 @@ import {
   applyDocumentMessages,
   contentLangAttr,
   contentTextHtml,
+  resolveExtensionMasterDisplayName,
   t,
   tHtml,
   type MessageKey,
@@ -1064,7 +1065,9 @@ function renderPanelContent(
     : '';
 
   const entityName =
-    (sizeUnknown ? lookup.item?.name : master?.name) || signal.title;
+    (sizeUnknown
+      ? lookup.item?.name
+      : resolveExtensionMasterDisplayName(master)) || signal.title;
   const summaryCardHtml =
     isNonRetail || !assessment
       ? `
@@ -1144,7 +1147,9 @@ function renderPanelContent(
           const candidate: PinnedPriceAlert = {
             slug: pinSlug,
             productName:
-              (sizeUnknown ? lookup.item?.name : master?.name) || signal.title,
+              (sizeUnknown
+                ? lookup.item?.name
+                : resolveExtensionMasterDisplayName(master)) || signal.title,
             categorySlug,
             targetPriceVnd: targetVnd,
             bestPriceAtPinVnd: latestBest,

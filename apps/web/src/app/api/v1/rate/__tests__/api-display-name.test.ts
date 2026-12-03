@@ -194,6 +194,40 @@ async function testHelpers() {
     'cs'
   );
 
+  // Plain Request and malformed URL objects are accepted directly without casting.
+  assert.equal(
+    parseApiDisplayLocale(new Request('http://localhost/api/v1/rate/deals')),
+    'vi'
+  );
+  assert.equal(
+    parseApiDisplayLocale(
+      new Request('http://localhost/api/v1/rate/deals?locale=fr-FR')
+    ),
+    'vi'
+  );
+  assert.equal(
+    parseApiDisplayLocale(
+      new Request('http://localhost/api/v1/rate/deals?locale=vi')
+    ),
+    'vi'
+  );
+  assert.equal(
+    parseApiDisplayLocale(
+      new Request('http://localhost/api/v1/rate/deals?locale=en')
+    ),
+    'en'
+  );
+  assert.equal(
+    parseApiDisplayLocale(
+      new Request('http://localhost/api/v1/rate/deals?locale=cs')
+    ),
+    'cs'
+  );
+  assert.equal(
+    parseApiDisplayLocale({ url: 'not a valid url' } as unknown as Request),
+    'vi'
+  );
+
   const rawTv = { ...TV_FIXTURE };
   const decorated = withApiDisplayName(rawTv, 'en');
   assert.equal(decorated.name, TV_FIXTURE.name);

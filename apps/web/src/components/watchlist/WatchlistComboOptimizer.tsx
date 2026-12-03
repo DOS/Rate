@@ -50,6 +50,7 @@ import {
   COMBO_CART_MIN_MAX_STORES,
   type ComboCartDiagnostics,
   type ComboCartPlan,
+  type ComboCartSelectedAllocation,
   type ComboCartStoreGroup,
 } from '@/lib/combo-cart-optimizer';
 import type { MerchantTrustBadgeResult } from '@/lib/merchant-trust-badge';
@@ -76,11 +77,23 @@ export interface ComboCartApiMerchantBadge extends MerchantTrustBadgeResult {
   cartFakeDiscountCount: number;
 }
 
-export interface ComboCartApiStoreGroup extends ComboCartStoreGroup {
+export interface ComboCartApiSelectedAllocation extends ComboCartSelectedAllocation {
+  display_name?: string;
+}
+
+export interface ComboCartApiStoreGroup extends Omit<
+  ComboCartStoreGroup,
+  'items'
+> {
+  items: ComboCartApiSelectedAllocation[];
   trustBadge: ComboCartApiMerchantBadge;
 }
 
-export interface ComboCartApiPlan extends Omit<ComboCartPlan, 'storeGroups'> {
+export interface ComboCartApiPlan extends Omit<
+  ComboCartPlan,
+  'allocations' | 'storeGroups'
+> {
+  allocations: ComboCartApiSelectedAllocation[];
   storeGroups: ComboCartApiStoreGroup[];
 }
 
@@ -90,6 +103,7 @@ export interface ComboCartApiItemSummary {
   itemSlug: string | null;
   masterProductId: string | null;
   name: string;
+  display_name?: string;
   displayNames?: LocalizedDisplayNames;
   brand: string | null;
   categorySlug: string | null;
@@ -305,7 +319,10 @@ export function mergeComboCartSearchParams(
   return params;
 }
 
-export function buildComboCartApiUrl(state: ComboCartQueryState): string {
+export function buildComboCartApiUrl(
+  state: ComboCartQueryState,
+  locale?: string
+): string {
   const cleanItems = parseComboCartItemsQueryParam(state.items.join(','));
   const params = new URLSearchParams();
   params.set('items', cleanItems.join(','));
@@ -313,7 +330,28 @@ export function buildComboCartApiUrl(state: ComboCartQueryState): string {
   params.set('minTrust', String(clampComboMinTrust(state.minTrust)));
   params.set('maxStores', String(clampComboMaxStores(state.maxStores)));
   params.set('shippingVnd', String(clampComboShippingVnd(state.shippingVnd)));
+  if (typeof locale === 'string' && locale.trim() !== '') {
+    params.set('locale', toFormatLocale(locale));
+  }
   return `/api/v1/rate/combo-cart?${params.toString()}`;
+}
+
+/**
+ * Resolves the localized display name for a combo API item summary with
+ * precedence: `display_name` > `displayNames[locale]` > `fallbackName` > `item.name`.
+ */
+export function resolveComboApiItemDisplayName(
+  item: Pick<ComboCartApiItemSummary, 'name' | 'display_name' | 'displayNames'>,
+  locale: string,
+  fallbackName?: string
+): string {
+  const loc = toFormatLocale(locale);
+  return (
+    item.display_name?.trim() ||
+    item.displayNames?.[loc]?.trim() ||
+    fallbackName?.trim() ||
+    item.name
+  );
 }
 
 export function sanitizeComboOfferHref(raw: unknown): string | null {
@@ -712,7 +750,7 @@ export default function WatchlistComboOptimizer({
   // initial SSR-hydrated fetch deterministically without mutating a one-shot boolean.
   const initialSkippedUrlRef = useRef<string | null>(
     initialResult && initialStateSnapshot.items.length >= COMBO_CART_MIN_ITEMS
-      ? buildComboCartApiUrl(initialStateSnapshot)
+      ? buildComboCartApiUrl(initialStateSnapshot, locale)
       : null
   );
   const lastSyncedApiUrlRef = useRef<string | null>(null);
@@ -729,7 +767,7 @@ export default function WatchlistComboOptimizer({
       parsed: ComboCartQueryState,
       options?: { readonly allowReset?: boolean }
     ) => {
-      const nextKey = buildComboCartApiUrl(parsed);
+      const nextKey = buildComboCartApiUrl(parsed, locale);
       if (
         resolveComboUrlSyncDecision({
           initialSkippedUrl: initialSkippedUrlRef.current,
@@ -747,7 +785,7 @@ export default function WatchlistComboOptimizer({
       setShippingVnd(parsed.shippingVnd);
       setShippingDraft(String(parsed.shippingVnd));
     },
-    []
+    [locale]
   );
 
   // Hydrate `?items=...` on client mount and stay synced on browser Back/Forward
@@ -826,13 +864,16 @@ export default function WatchlistComboOptimizer({
       return;
     }
 
-    const requestUrl = buildComboCartApiUrl({
-      items: selectedSlugs,
-      officialOnly,
-      minTrust,
-      maxStores,
-      shippingVnd,
-    });
+    const requestUrl = buildComboCartApiUrl(
+      {
+        items: selectedSlugs,
+        officialOnly,
+        minTrust,
+        maxStores,
+        shippingVnd,
+      },
+      locale
+    );
 
     if (
       initialSkippedUrlRef.current !== null &&
@@ -883,6 +924,7 @@ export default function WatchlistComboOptimizer({
       controller.abort();
     };
   }, [
+    locale,
     maxStores,
     minTrust,
     officialOnly,
@@ -906,9 +948,10 @@ export default function WatchlistComboOptimizer({
     if (result?.items) {
       for (const item of result.items) {
         if (item.found && item.requestedSlug) {
+          const slugKey = item.requestedSlug.toLowerCase();
           map.set(
-            item.requestedSlug.toLowerCase(),
-            item.displayNames?.[loc] ?? item.name
+            slugKey,
+            resolveComboApiItemDisplayName(item, locale, map.get(slugKey))
           );
         }
       }
@@ -1136,11 +1179,13 @@ export default function WatchlistComboOptimizer({
       const summary = bySlug.get(lower);
       out.push({
         slug: rawSlug,
-        name:
-          summary?.displayNames?.[toFormatLocale(locale)] ??
-          summary?.name ??
-          productNameBySlug.get(lower) ??
-          rawSlug,
+        name: summary
+          ? resolveComboApiItemDisplayName(
+              summary,
+              locale,
+              productNameBySlug.get(lower) ?? rawSlug
+            )
+          : (productNameBySlug.get(lower) ?? rawSlug),
         retiredVariant: Boolean(summary?.retiredVariant),
         missing: summary
           ? !summary.found
@@ -1321,6 +1366,10 @@ export default function WatchlistComboOptimizer({
                     <ul className="m-[0px]! flex list-none flex-col gap-[8px] border-t-[1px] border-solid border-border-strong/50 p-[0px] pt-[8px]">
                       {group.items.map((alloc) => {
                         const safeHref = sanitizeComboOfferHref(alloc.offerUrl);
+                        const allocDisplayName =
+                          alloc.display_name?.trim() ||
+                          productNameBySlug.get(alloc.itemSlug.toLowerCase()) ||
+                          alloc.itemName;
                         return (
                           <li
                             key={`${group.storeKey}-${alloc.itemSlug}-${alloc.offerId}`}
@@ -1329,7 +1378,7 @@ export default function WatchlistComboOptimizer({
                             <div className="max-w-full min-w-0">
                               <div className="font-medium text-fg-primary">
                                 <ContentText
-                                  text={alloc.itemName}
+                                  text={allocDisplayName}
                                   locale={locale}
                                 />
                               </div>

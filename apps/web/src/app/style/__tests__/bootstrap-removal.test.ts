@@ -97,16 +97,19 @@ function main() {
     }
   }
 
-  // 4. Scan all non-test .css and .scss files across apps/web/src and assert every
-  //    var(--bs-*) reference has a matching --bs-*: ...; definition in scss/*.scss.
+  // 4. Scan all non-test .css and .scss files across apps/web/src and enforce:
+  //    (a) every var(--bs-*) reference has a matching --bs-*: ...; definition in scss/*.scss
+  //    (b) every --bs-* defined in scss/*.scss is referenced by at least one var(--bs-*)
+  //    (c) zero --bs-* references exist in CSS/SCSS files outside src/app/style/scss/
   const allStyleFiles = collectStyleFiles(webSrcDir);
   const relStyleFiles = allStyleFiles.map((f) =>
     relative(webRoot, f).split('\\').join('/')
   );
-  for (const expected of [
+  const migratedModuleFiles = [
     'src/components/elementary/NavigationProgress.module.css',
     'src/app/[locale]/merchants/[id]/merchant-profile.module.css',
-  ]) {
+  ] as const;
+  for (const expected of migratedModuleFiles) {
     assert.ok(
       relStyleFiles.includes(expected),
       `style scan must include ${expected}`
@@ -114,9 +117,19 @@ function main() {
   }
 
   const referencedBsVars = new Map<string, string[]>();
+  const externalBsRefs = new Map<string, string[]>();
   for (const styleFile of allStyleFiles) {
     const src = readFileSync(styleFile, 'utf8');
     const rel = relative(webRoot, styleFile).split('\\').join('/');
+    const isScssPartial = rel.startsWith('src/app/style/scss/');
+    if (!isScssPartial) {
+      const outsideMatches = [...src.matchAll(/--bs-[a-zA-Z0-9_-]+/g)].map(
+        (m) => m[0]
+      );
+      if (outsideMatches.length > 0) {
+        externalBsRefs.set(rel, outsideMatches);
+      }
+    }
     for (const m of src.matchAll(/var\(\s*(--bs-[a-zA-Z0-9_-]+)/g)) {
       const name = m[1];
       if (!name) continue;
@@ -125,6 +138,19 @@ function main() {
       referencedBsVars.set(name, files);
     }
   }
+
+  for (const expected of migratedModuleFiles) {
+    assert.deepEqual(
+      externalBsRefs.get(expected) ?? [],
+      [],
+      `${expected} must have zero --bs- references`
+    );
+  }
+  assert.deepEqual(
+    [...externalBsRefs.entries()],
+    [],
+    `zero --bs- references may exist outside apps/web/src/app/style/scss/: ${JSON.stringify([...externalBsRefs.entries()])}`
+  );
 
   assert.ok(
     referencedBsVars.size > 0,
@@ -137,8 +163,17 @@ function main() {
     );
   }
 
+  const deadBsVars = [...definedBsVars].filter(
+    (varName) => !referencedBsVars.has(varName)
+  );
+  assert.deepEqual(
+    deadBsVars,
+    [],
+    `every --bs-* defined in apps/web/src/app/style/scss/*.scss must be referenced via var(--bs-*) (dead: ${deadBsVars.join(', ')})`
+  );
+
   console.warn(
-    `bootstrap-removal: ok (scanned=${allStyleFiles.length} style files, defined=${definedBsVars.size} --bs- vars, referenced=${referencedBsVars.size})`
+    `bootstrap-removal: ok (scanned=${allStyleFiles.length} style files, defined=${definedBsVars.size} --bs- vars, referenced=${referencedBsVars.size}, dead=0)`
   );
 }
 

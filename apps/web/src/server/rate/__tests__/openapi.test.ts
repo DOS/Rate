@@ -849,6 +849,7 @@ async function main() {
     '/api/v1/rate/versus',
     '/api/v1/rate/watchlist',
     '/api/v1/rate/combo-cart',
+    '/api/v1/rate/merchants/{id}',
     '/api/v1/rate/lookup',
     '/api/v1/rate/inspect',
     '/api/v1/rate/extension/lookup',
@@ -921,6 +922,47 @@ async function main() {
     inspectionResultProps?.suggestions?.items?.properties?.display_name?.type,
     'string'
   );
+
+  const merchantById200Data = spec.paths['/api/v1/rate/merchants/{id}']?.get
+    ?.responses['200']?.content?.['application/json']?.schema as
+    | {
+        properties?: {
+          data?: {
+            allOf?: Array<{
+              $ref?: string;
+              properties?: {
+                listings?: OpenApiPropertyDoc;
+              };
+            }>;
+          };
+        };
+      }
+    | undefined;
+  const merchantListingsBranch =
+    merchantById200Data?.properties?.data?.allOf?.find((branch) =>
+      Boolean(branch.properties?.listings)
+    );
+  const merchantMasterProps =
+    merchantListingsBranch?.properties?.listings?.items?.properties
+      ?.master_product?.properties;
+  assert.ok(
+    merchantMasterProps,
+    '/api/v1/rate/merchants/{id} listings[].master_product properties must exist'
+  );
+  assert.deepEqual(
+    merchantListingsBranch?.properties?.listings?.items?.properties
+      ?.master_product?.type,
+    ['object', 'null']
+  );
+  assert.equal(merchantMasterProps.name?.type, 'string');
+  assert.equal(merchantMasterProps.display_name?.type, 'string');
+  assert.equal(merchantMasterProps.display_names?.type, 'object');
+  assert.equal(merchantMasterProps.slug?.type, 'string');
+  assert.equal(merchantMasterProps.brand?.type, 'string');
+  assert.equal(merchantMasterProps.category_slug?.type, 'string');
+  assert.equal(merchantMasterProps.market_min_price?.type, 'number');
+  assert.equal(merchantMasterProps.market_max_price?.type, 'number');
+  assert.equal(merchantMasterProps.merchant_count?.type, 'integer');
 
   // 9. DOS/Rate#2456: /api/v1/rate/combo-cart OpenAPI schema and runtime #2451 parity
   const comboCartGet = spec.paths['/api/v1/rate/combo-cart']?.get;
@@ -1112,7 +1154,7 @@ async function main() {
   }
 
   console.warn(
-    '✅ OpenAPI ReviewItem schema & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456)'
+    '✅ OpenAPI ReviewItem schema & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467)'
   );
 }
 
