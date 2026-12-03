@@ -11,7 +11,11 @@ import {
 import { resolveWatchlistSlug } from '@/server/rate/item-compare';
 import { getCachedCategorySlugById } from '@/server/rate/item-route';
 import { EMPTY_RADAR_SIGNAL, radarExportFields } from '@/lib/deal-radar';
-import { buildLocalizedDisplayNames } from '@/lib/product-display-title';
+import {
+  buildLocalizedDisplayNames,
+  formatProductDisplayTitle,
+} from '@/lib/product-display-title';
+import { parseApiDisplayLocale } from '../display-name';
 import {
   PUBLIC_API_CORS_HEADERS,
   countPlausibleInStockOffers,
@@ -197,6 +201,7 @@ const RPC_REJECTIONS: Record<string, RpcRejection> = {
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
+    const locale = parseApiDisplayLocale(request);
     const slugs = parseWatchlistSlugsParam(searchParams.get('slugs'), 20);
 
     if (slugs.length === 0) {
@@ -324,9 +329,10 @@ export async function GET(request: NextRequest) {
           ? candidateItemHref
           : getMasterProductHref(master);
 
+      const itemCategorySlug =
+        resolvedItemCategory ?? getMasterProductCategorySlug(master);
       const displayNames = buildLocalizedDisplayNames(master, {
-        categorySlug:
-          resolvedItemCategory ?? getMasterProductCategorySlug(master),
+        categorySlug: itemCategorySlug,
       });
 
       return [
@@ -338,6 +344,9 @@ export async function GET(request: NextRequest) {
           // stored path names another category links straight there (#1380).
           product_href: productHref,
           name: master.name,
+          display_name: formatProductDisplayTitle(master, locale, {
+            categorySlug: itemCategorySlug,
+          }),
           ...(displayNames ? { display_names: displayNames } : {}),
           brand: master.brand,
           current_min_price: currentMinPrice,

@@ -25,6 +25,8 @@ import {
   parseBoundedIntParam,
   parseBoundedStringParam,
 } from '@/server/rate/api-handler';
+import { formatProductDisplayTitle } from '@/lib/product-display-title';
+import { parseApiDisplayLocale } from '../display-name';
 
 export const revalidate = 60;
 
@@ -38,6 +40,7 @@ export async function OPTIONS() {
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
+    const locale = parseApiDisplayLocale(req);
     const rawCat = (
       parseBoundedStringParam(
         searchParams.get('category') || searchParams.get('cat'),
@@ -115,6 +118,9 @@ export async function GET(req: NextRequest) {
         rank: r.rank,
         slug: r.slug,
         name: r.name,
+        display_name: formatProductDisplayTitle(r.product, locale, {
+          categorySlug: r.categorySlug,
+        }),
         brand: r.brand,
         model: r.model,
         category: r.categorySlug,

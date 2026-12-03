@@ -52,6 +52,8 @@ import {
   getCachedCatalogSlugResolution,
   getCachedItemVariants,
 } from '@/server/rate/item-route';
+import { formatProductDisplayTitle } from '@/lib/product-display-title';
+import { parseApiDisplayLocale } from '../display-name';
 
 const ITEM_RESOLVER_SLUG_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,159}$/;
 
@@ -245,6 +247,7 @@ const VERSUS_PERSONAS: VersusPersonaConfig[] = [
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
+    const locale = parseApiDisplayLocale(req);
     const parsedSlugs = parseVersusQueryParams(searchParams);
 
     if (!parsedSlugs) {
@@ -608,6 +611,12 @@ export async function GET(req: NextRequest) {
 
     const directory = getCategoryFilterSchema(category).directorySlug;
     const categoryCriteriaKeys = [...categoryCriteriaForSlug(category)];
+    const displayNameA = formatProductDisplayTitle(prodA, locale, {
+      categorySlug: scoreA.categorySlug,
+    });
+    const displayNameB = formatProductDisplayTitle(prodB, locale, {
+      categorySlug: scoreB.categorySlug,
+    });
 
     return NextResponse.json(
       {
@@ -650,6 +659,7 @@ export async function GET(req: NextRequest) {
           side: winnerSide,
           slug: winnerScore.slug,
           name: winnerScore.name,
+          display_name: winnerSide === 'A' ? displayNameA : displayNameB,
           brand: winnerScore.brand,
           combined_score_5: winnerScore.combinedScore5,
           combined_score_10: roundScore(winnerScore.combinedScore5 * 2, 1),
@@ -676,6 +686,7 @@ export async function GET(req: NextRequest) {
         product_a: {
           slug: scoreA.slug,
           name: scoreA.name,
+          display_name: displayNameA,
           brand: scoreA.brand,
           model: scoreA.model,
           category: scoreA.categorySlug,
@@ -707,6 +718,7 @@ export async function GET(req: NextRequest) {
         product_b: {
           slug: scoreB.slug,
           name: scoreB.name,
+          display_name: displayNameB,
           brand: scoreB.brand,
           model: scoreB.model,
           category: scoreB.categorySlug,
