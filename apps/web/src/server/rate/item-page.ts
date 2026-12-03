@@ -201,7 +201,7 @@ export async function loadItemPageContext(
  * history chart and the offer table need, with the same stats and sale state
  * the server-rendered panels use.
  */
-export function toItemSizePanelData(v: {
+function toItemSizePanelData(v: {
   product: MasterProduct;
   offers: MerchantOffer[];
   priceHistory: MasterProductPriceHistorySummary;

@@ -78,7 +78,7 @@ export interface SanitizedPlaceCoordinates {
   readonly mapUrl: string;
 }
 
-export const PLACE_BRANCH_GROUP_KEY_RE = /^[a-z0-9_-]{1,128}$/;
+const PLACE_BRANCH_GROUP_KEY_RE = /^[a-z0-9_-]{1,128}$/;
 const PLACE_ADMIN_CODE_RE = /^[a-z0-9_-]{1,64}$/;
 const PLACE_PHONE_COMPACT_RE = /^\+?[0-9-]{6,20}$/;
 const CONTROL_CHARS_RE = /\p{Cc}+/gu;
@@ -253,7 +253,7 @@ function resolvePlaceAdminLocale(locale?: string | null): 'vi' | 'en' | 'cs' {
   return 'vi';
 }
 
-export const VIETNAM_PROVINCE_LABELS: Readonly<Record<string, string>> = {
+const VIETNAM_PROVINCE_LABELS: Readonly<Record<string, string>> = {
   'ho-chi-minh': 'TP. Hồ Chí Minh',
   'tp-ho-chi-minh': 'TP. Hồ Chí Minh',
   'tp-hcm': 'TP. Hồ Chí Minh',
@@ -341,7 +341,7 @@ const VIETNAM_PROVINCE_EN_OVERRIDES: Readonly<Record<string, string>> = {
   hue: 'Hue',
 };
 
-export const VIETNAM_DISTRICT_LABELS: Readonly<Record<string, string>> = {
+const VIETNAM_DISTRICT_LABELS: Readonly<Record<string, string>> = {
   'thu-duc': 'TP. Thủ Đức',
   'binh-thanh': 'Bình Thạnh',
   'phu-nhuan': 'Phú Nhuận',
@@ -480,7 +480,7 @@ function canonicalDistrictCode(clean: string): string {
 const NON_PROVINCE_CODES: ReadonlySet<string> = new Set(['vn']);
 
 /** The importer stores `Independent` as the brand of a place with no chain. */
-export const STANDALONE_PLACE_BRAND = 'Independent';
+const STANDALONE_PLACE_BRAND = 'Independent';
 
 const STANDALONE_PLACE_BRAND_LABELS = {
   vi: 'Độc lập',

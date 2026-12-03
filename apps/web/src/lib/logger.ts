@@ -4,7 +4,7 @@
  * error stacks are kept out of production logs.
  */
 
-export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 export type LogFields = Record<string, unknown>;
 
 const SECRET_KEY =

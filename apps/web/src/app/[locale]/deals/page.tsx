@@ -7,6 +7,7 @@ import {
   getCachedMasterProducts,
   getCachedPopulatedCategorySlugs,
   getCrossPlatformDealRadar,
+  getMasterProductCategorySlug,
   groupCatalogRowsByItem,
   type ItemCatalogRow,
 } from '@/server/rate';
@@ -170,7 +171,11 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
             </Card>
 
             <DealFinderWorkspace
-              products={products.map((p) => withFormattedDisplayName(p, lang))}
+              products={products.map((p) =>
+                withFormattedDisplayName(p, lang, {
+                  categorySlug: getMasterProductCategorySlug(p),
+                })
+              )}
               dealRadar={dealRadar}
               initialUrlState={initialUrlState}
             />

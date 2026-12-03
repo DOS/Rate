@@ -256,7 +256,7 @@ export function reviewV2Star(
 }
 
 /** A star (and its lines) of an older criteria version the newest list has no key for. */
-export interface DroppedCriterion {
+interface DroppedCriterion {
   key: string;
   /** Label from the review's own version; null when that version has none for the key. */
   label: RatingCriterion['label'] | null;

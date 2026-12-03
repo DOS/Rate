@@ -5,7 +5,7 @@ export const ALERT_UNSUBSCRIBE_SIGNING_PREFIX = 'rate-alert-unsub-v1.';
 export const MAX_ALERT_UNSUBSCRIBE_TOKEN_LENGTH = 2048;
 export const MIN_ALERT_UNSUBSCRIBE_SECRET_BYTES = 32;
 export const MAX_ALERT_UNSUBSCRIBE_SECRET_BYTES = 1024;
-export const DEFAULT_ALERT_UNSUBSCRIBE_TTL_SEC = 7_776_000; // 90 days
+const DEFAULT_ALERT_UNSUBSCRIBE_TTL_SEC = 7_776_000; // 90 days
 
 export interface AlertUnsubscribeTokenPayload {
   v: 1;
@@ -24,7 +24,7 @@ export interface SignAlertUnsubscribeTokenInput {
   exp?: number;
 }
 
-export type AlertUnsubscribeVerifyErrorCode =
+type AlertUnsubscribeVerifyErrorCode =
   | 'SECRET_UNCONFIGURED'
   | 'MALFORMED_TOKEN'
   | 'INVALID_SIGNATURE'
@@ -95,13 +95,7 @@ export function normalizeAlertUnsubscribeSecret(
   return secret;
 }
 
-export function isValidAlertUnsubscribeSecret(
-  secret: unknown
-): secret is string {
-  return normalizeAlertUnsubscribeSecret(secret) !== null;
-}
-
-export function isValidNormalizedAlertEmail(email: unknown): email is string {
+function isValidNormalizedAlertEmail(email: unknown): email is string {
   if (
     typeof email !== 'string' ||
     email.length < 3 ||

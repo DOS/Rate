@@ -646,6 +646,12 @@ function isCzechExtensionLocale(locale: unknown): boolean {
   return primary === 'cs';
 }
 
+function isEnglishExtensionLocale(locale: unknown): boolean {
+  if (typeof locale !== 'string') return false;
+  const primary = locale.trim().slice(0, 32).toLowerCase().split(/[-_]/)[0];
+  return primary === 'en';
+}
+
 function isVietnameseExtensionLocale(locale: unknown): boolean {
   if (typeof locale !== 'string') return false;
   const primary = locale.trim().slice(0, 32).toLowerCase().split(/[-_]/)[0];
@@ -776,7 +782,8 @@ export function formatSafeExtensionVnd(
   if (isCzechExtensionLocale(locale)) {
     return `${groupCzechIntegerString(String(rounded))}${CZECH_NBSP}₫`;
   }
-  return `${rounded.toLocaleString('vi-VN')} ₫`;
+  // English uses standard grouping (`2,690,000 ₫`, DOS/Rate#2441); vi keeps the dot.
+  return `${rounded.toLocaleString(isEnglishExtensionLocale(locale) ? 'en-US' : 'vi-VN')} ₫`;
 }
 
 export function resolveSafeApiRelativeUrl(

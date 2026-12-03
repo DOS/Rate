@@ -18,11 +18,11 @@ export const COMBO_CART_MIN_MAX_STORES = 1;
 export const COMBO_CART_MAX_MAX_STORES = 5;
 export const COMBO_CART_DEFAULT_SHIPPING_VND = 0;
 export const COMBO_CART_MAX_SHIPPING_VND = 500_000;
-export const COMBO_CART_TOP_CHEAPEST_STORES = 8;
+const COMBO_CART_TOP_CHEAPEST_STORES = 8;
 export const COMBO_CART_MAX_CANDIDATES_PER_ITEM = 14;
 export const COMBO_CART_MAX_SEARCH_NODES = 50_000;
 
-export interface ComboCartMerchantInput {
+interface ComboCartMerchantInput {
   id?: string | null;
   name?: string | null;
   platform?: string | null;
@@ -100,7 +100,7 @@ export interface ComboCartPlan {
   storeGroups: ComboCartStoreGroup[];
 }
 
-export interface ComboCartItemDiagnostic {
+interface ComboCartItemDiagnostic {
   slug: string;
   name: string;
   totalOffers: number;

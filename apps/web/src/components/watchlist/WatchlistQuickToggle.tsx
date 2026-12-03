@@ -79,7 +79,7 @@ export function resolveWatchlistQuickToggleA11y(
   };
 }
 
-export interface WatchlistQuickItem {
+interface WatchlistQuickItem {
   slug: string;
   name: string;
   brand: string;

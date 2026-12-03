@@ -68,7 +68,10 @@ function tableClient(rows: Array<Record<string, unknown>>, onWrite?: () => void)
             status: filters.find(([c]) => c === 'status')?.[1],
             payload,
           });
-          return Promise.resolve({ data: hit.map(r => ({ id: r.id })), error: null });
+          return Promise.resolve({
+            data: hit.map(r => ({ id: r.id, item_id: r.item_id ?? null })),
+            error: null,
+          });
         },
         eq(column: string, value: unknown) {
           filters.push([column, value]);
@@ -445,7 +448,7 @@ function crawledMockDb(
               payload: structuredClone(updatePayload),
             });
             return Promise.resolve({
-              data: matched.map(r => ({ id: r.id })),
+              data: matched.map(r => ({ id: r.id, item_id: r.item_id ?? null })),
               error: null,
             });
           }
@@ -1768,4 +1771,131 @@ test('DOS/Rate#1953: runCrawledPublish skips Wave E status === archived rows cle
     ['apple:iphone-15:128gb']
   );
   assert.ok(onlyRes.blocked[0]!.reasons.some(r => r.includes('core tech category')));
+});
+
+/** Adds a recording `rpc` to a fake client; `failFor` makes the call for that Item id return an error. */
+function withRpc(client: RateSupabaseClient, failFor?: string) {
+  const calls: Array<{ fn: string; args: Record<string, unknown> }> = [];
+  (client as unknown as { rpc: unknown }).rpc = (fn: string, args: Record<string, unknown>) => {
+    calls.push({ fn, args });
+    return Promise.resolve({
+      error:
+        failFor !== undefined && args.p_item_id === failFor
+          ? { message: 'boom', code: 'XX000' }
+          : null,
+    });
+  };
+  return calls;
+}
+
+test("DOS/Rate#2530: a seed apply refreshes each published master's Item roll-up, once", async () => {
+  const rows = [draftRow(0, { item_id: 'item-0' }), draftRow(1, { item_id: 'item-1' })];
+  const { client } = tableClient(rows);
+  const calls = withRpc(client);
+  const result = await publishSeedMastersWith(client, {
+    seeds,
+    only: [...KEYS],
+    apply: true,
+    expect: 2,
+  });
+  assert.equal(result.published, 2);
+  assert.deepEqual(calls, [
+    { fn: 'refresh_item_stats', args: { p_item_id: 'item-0' } },
+    { fn: 'refresh_item_stats', args: { p_item_id: 'item-1' } },
+  ]);
+});
+
+test('DOS/Rate#2530: a seed dry run never calls the roll-up function', async () => {
+  const rows = [draftRow(0, { item_id: 'item-0' }), draftRow(1, { item_id: 'item-1' })];
+  const { client } = tableClient(rows);
+  const calls = withRpc(client);
+  await publishSeedMastersWith(client, { seeds, only: [...KEYS], expect: 2 });
+  assert.deepEqual(calls, []);
+});
+
+test('DOS/Rate#2530: a master without an Item is published and no refresh is attempted', async () => {
+  const rows = [draftRow(0), draftRow(1, { item_id: 'item-1' })];
+  const { client } = tableClient(rows);
+  const calls = withRpc(client);
+  const result = await publishSeedMastersWith(client, {
+    seeds,
+    only: [...KEYS],
+    apply: true,
+    expect: 2,
+  });
+  assert.equal(result.published, 2);
+  assert.deepEqual(
+    calls.map(c => c.args.p_item_id),
+    ['item-1']
+  );
+});
+
+test('DOS/Rate#2530: a failed refresh is logged, never thrown, and later masters still publish', async () => {
+  const rows = [draftRow(0, { item_id: 'item-0' }), draftRow(1, { item_id: 'item-1' })];
+  const { client } = tableClient(rows);
+  const calls = withRpc(client, 'item-0');
+  const result = await publishSeedMastersWith(client, {
+    seeds,
+    only: [...KEYS],
+    apply: true,
+    expect: 2,
+  });
+  assert.equal(result.published, 2);
+  assert.ok(rows.every(r => r.status === 'published'));
+  assert.equal(calls.length, 2);
+});
+
+test('DOS/Rate#2530: a client without rpc publishes as before', async () => {
+  const rows = [draftRow(0, { item_id: 'item-0' }), draftRow(1, { item_id: 'item-1' })];
+  const { client } = tableClient(rows);
+  const result = await publishSeedMastersWith(client, {
+    seeds,
+    only: [...KEYS],
+    apply: true,
+    expect: 2,
+  });
+  assert.equal(result.published, 2);
+});
+
+test('DOS/Rate#2530: a crawled apply refreshes the Item of every published master, a dry run none', async () => {
+  const mA = makeCrawledMaster(
+    {
+      id: 'm-a',
+      model_key: 'daikin:ac-a:unknown',
+      slug: 'daikin-ac-a',
+      item_id: 'item-a',
+    } as never,
+    'air-conditioners'
+  );
+  const mB = makeCrawledMaster(
+    { id: 'm-b', model_key: 'lg:tv-b:unknown', slug: 'lg-tv-b', item_id: 'item-b' } as never,
+    'tvs'
+  );
+  const mC = makeCrawledMaster(
+    { id: 'm-c', model_key: 'sony:tv-c:unknown', slug: 'sony-tv-c' },
+    'tvs'
+  );
+  const products = ['m-a', 'm-b', 'm-c'].map(id => ({
+    id: `p-${id}`,
+    cluster_id: id,
+    price_current: 5_000_000,
+    currency: 'VND',
+    availability: 'in_stock',
+    origin: 'crawl',
+  }));
+
+  const dry = crawledMockDb({ masters: [mA, mB, mC], products });
+  const dryCalls = withRpc(dry.client);
+  await runCrawledPublish(dry.client);
+  assert.deepEqual(dryCalls, []);
+
+  const applied = crawledMockDb({ masters: [mA, mB, mC], products });
+  const calls = withRpc(applied.client, 'item-a');
+  const res = await runCrawledPublish(applied.client, { apply: true, expect: 3 });
+  assert.equal(res.published, 3);
+  assert.deepEqual(
+    calls.map(c => c.args.p_item_id),
+    ['item-a', 'item-b']
+  );
+  assert.ok(applied.masters.every(m => m.status === 'published'));
 });

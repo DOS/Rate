@@ -1138,7 +1138,7 @@ async function main() {
 
   assert.equal(
     formatDealRadarPriceVnd(150_000, 'en', 'VND', 'vps-hosting'),
-    '150.000 ₫/mo',
+    '150,000 ₫/mo',
     'formatDealRadarPriceVnd must append category unit suffix when categorySlug is passed'
   );
   assert.equal(
@@ -1210,8 +1210,8 @@ async function main() {
     'DealFinderWorkspace SSR must render retail product'
   );
   assert.ok(
-    mixedDealsHtml.includes('150.000 ₫/mo') &&
-      mixedDealsHtml.includes('-100.000 ₫/mo') &&
+    mixedDealsHtml.includes('150,000 ₫/mo') &&
+      mixedDealsHtml.includes('-100,000 ₫/mo') &&
       mixedDealsHtml.includes('1.5%/yr') &&
       mixedDealsHtml.includes('-1.5%/yr'),
     'DealFinderWorkspace priceSpreadLeaders must pass categorySlug to formatDealRadarPriceVnd'

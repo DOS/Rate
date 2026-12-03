@@ -80,9 +80,9 @@ export const PERSONA_WEIGHTS: Record<
 };
 
 /** Share of the shown rating in a preset or custom score. */
-export const VERSUS_RATING_SHARE = 0.35;
+const VERSUS_RATING_SHARE = 0.35;
 /** Share of the weighted criteria in a preset or custom score. */
-export const VERSUS_CRITERIA_SHARE = 0.65;
+const VERSUS_CRITERIA_SHARE = 0.65;
 
 export function sanitizeVersusScore5(value: unknown): number {
   const num = typeof value === 'number' ? value : Number(value);
@@ -260,7 +260,7 @@ export type VersusOverallScoreSource = 'buyers' | 'expert_criteria';
  * with no buyer rating yet its composite, labelled as such (DOS/Rate#1663,
  * JOY 2026-11-16: keep it and label it).
  */
-export function versusOverallScore(
+function versusOverallScore(
   item: Pick<ScoredVersusItem, 'userScore5' | 'combinedScore5'>
 ): { score5: number; source: VersusOverallScoreSource | null } {
   const fromBuyers = item.userScore5 > 0;
@@ -388,10 +388,6 @@ export function computeVersusWeightedResult(
     tie: isVersusScoreTie(finalA, finalB),
   };
 }
-
-export type VersusWeightedResult = ReturnType<
-  typeof computeVersusWeightedResult
->;
 
 /**
  * The 1v1 result the page and the API show (DOS/Rate#1647): the final

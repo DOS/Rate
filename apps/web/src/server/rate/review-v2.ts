@@ -24,7 +24,7 @@ import {
   type RpcRejection,
 } from './request-auth';
 
-export const LEGACY_CRITERIA_KEYS = [
+const LEGACY_CRITERIA_KEYS = [
   'screen',
   'performance',
   'camera',
@@ -47,7 +47,7 @@ export const oneLine = (s: string) =>
 
 // Generous caps against an oversized body; the real limits are the D5 rules
 // in reviewV2Errors, which name the field that breaks them.
-export const V2Line = z.string().max(600).transform(oneLine);
+const V2Line = z.string().max(600).transform(oneLine);
 export const V2Lines = z.array(V2Line).max(20);
 
 const FLAG_CATEGORIES = new Set<ReviewFlagCategory>([
@@ -126,7 +126,7 @@ export function sanitizeLegacyCriteria(
 }
 
 /** Stored v2 criterion stars: valid criterion keys, 1 to 5. */
-export function v2StoredCriteria(raw: unknown): Record<string, number> {
+function v2StoredCriteria(raw: unknown): Record<string, number> {
   const out: Record<string, number> = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   for (const [key, value] of Object.entries(raw).slice(0, 32)) {
@@ -399,7 +399,7 @@ export interface ReviewV2Body {
   criterionPoints?: Partial<Record<string, CriterionPoints>>;
 }
 
-export function cleanOptionalText(
+function cleanOptionalText(
   value: string | undefined,
   max: number
 ): string | null {
@@ -445,7 +445,7 @@ export function buildReviewV2Submission(
   };
 }
 
-export interface ReviewV2RpcError {
+interface ReviewV2RpcError {
   code?: string;
   message?: string;
   details?: string | null;
@@ -498,7 +498,7 @@ export async function submitCommunityReviewV2(
   return { ok: true, record: data as Record<string, unknown> };
 }
 
-export interface EditCommunityReviewV2Input {
+interface EditCommunityReviewV2Input {
   mode: 'v2';
   criteriaRatings: Record<string, number | null>;
   verdict: string;
@@ -512,7 +512,7 @@ export interface EditCommunityReviewV2Input {
   variation?: string | null;
 }
 
-export interface EditCommunityReviewV1Input {
+interface EditCommunityReviewV1Input {
   mode: 'v1';
   ratingStar: number;
   criteriaRatings?: Record<string, number>;

@@ -1,5 +1,5 @@
 /** Elements that can take keyboard focus, before the visibility check. */
-export const FOCUSABLE_SELECTOR = [
+const FOCUSABLE_SELECTOR = [
   'a[href]',
   'button:not([disabled])',
   'input:not([disabled]):not([type="hidden"])',

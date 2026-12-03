@@ -17,7 +17,7 @@ const cardVariants = cva('rounded-[14px]', {
   },
 });
 
-export type CardProps = React.ComponentProps<'div'> &
+type CardProps = React.ComponentProps<'div'> &
   VariantProps<typeof cardVariants>;
 
 function Card({ className, tone, ...props }: CardProps) {

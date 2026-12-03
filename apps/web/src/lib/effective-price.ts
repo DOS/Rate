@@ -151,10 +151,7 @@ function sanitizePositiveCatalogPrice(raw: unknown): number {
 /**
  * Sanitizes a percentage input into [0, maxPercent] rounded to 2 decimal places.
  */
-export function sanitizeClampedPercent(
-  raw: unknown,
-  maxPercent: number
-): number {
+function sanitizeClampedPercent(raw: unknown, maxPercent: number): number {
   const num = parseFiniteNumber(raw);
   if (!Number.isFinite(num) || num <= 0) return 0;
   const clamped = Math.min(maxPercent, num);

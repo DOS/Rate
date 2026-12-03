@@ -54,7 +54,10 @@ import {
   type ComboCartStoreGroup,
 } from '@/lib/combo-cart-optimizer';
 import type { MerchantTrustBadgeResult } from '@/lib/merchant-trust-badge';
-import { isCanonicalCategorySlug } from '@/lib/rate-domain-core';
+import {
+  getMasterProductCategorySlug,
+  isCanonicalCategorySlug,
+} from '@/lib/rate-domain-core';
 import {
   formatDecimal,
   formatNumber,
@@ -212,7 +215,7 @@ export function parseComboCartItemsQueryParam(raw: unknown): string[] {
   return unique;
 }
 
-export function clampComboMinTrust(raw: unknown): number {
+function clampComboMinTrust(raw: unknown): number {
   const num =
     typeof raw === 'number'
       ? raw
@@ -226,7 +229,7 @@ export function clampComboMinTrust(raw: unknown): number {
   return clamped === 0 ? 0 : clamped;
 }
 
-export function clampComboMaxStores(raw: unknown): number {
+function clampComboMaxStores(raw: unknown): number {
   const num =
     typeof raw === 'number'
       ? raw
@@ -242,7 +245,7 @@ export function clampComboMaxStores(raw: unknown): number {
   );
 }
 
-export function clampComboShippingVnd(raw: unknown): number {
+function clampComboShippingVnd(raw: unknown): number {
   const num =
     typeof raw === 'number'
       ? raw
@@ -939,7 +942,12 @@ export default function WatchlistComboOptimizer({
     const map = new Map<string, string>();
     for (const p of catalogProducts) {
       if (p.slug) {
-        map.set(p.slug.toLowerCase(), formatProductDisplayTitle(p, loc));
+        map.set(
+          p.slug.toLowerCase(),
+          formatProductDisplayTitle(p, loc, {
+            categorySlug: getMasterProductCategorySlug(p),
+          })
+        );
       }
     }
     for (const w of watchedItems) {

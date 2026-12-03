@@ -423,7 +423,7 @@ export interface MerchantDirectoryExplorerPage {
   offset: number;
 }
 
-export type MerchantDirectoryMarkdownKey =
+type MerchantDirectoryMarkdownKey =
   | 'dirMdHeading'
   | 'dirMdColMerchant'
   | 'dirMdColPlatform'

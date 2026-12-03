@@ -1377,9 +1377,9 @@ function main() {
       t: (key, values) => tEn(key, values as never),
       locale: 'en',
     });
-    assert.ok(enMd.includes('1.032.490.000 ₫'));
+    assert.ok(enMd.includes('1,032,490,000 ₫'));
     assert.ok(enMd.includes('★ 4.85/5.0'));
-    assert.ok(enMd.includes('+14.2% (3.975.000 ₫)'));
+    assert.ok(enMd.includes('+14.2% (3,975,000 ₫)'));
     assert.ok(enMd.includes('🔥 Cross-platform low (-12.5%)'));
     assert.ok(enMd.includes('🚨 Fake sale warning (+35.0%)'));
     assert.equal(enMd.includes('Đáy giá đa sàn'), false);

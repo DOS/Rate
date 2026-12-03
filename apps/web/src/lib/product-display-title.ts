@@ -10,7 +10,7 @@ import {
   type FormatLocale,
 } from './locale-format';
 
-export const APPLIANCE_DISPLAY_CATEGORIES = new Set([
+const APPLIANCE_DISPLAY_CATEGORIES = new Set([
   'tvs',
   'air-conditioners',
   'refrigerators',
@@ -18,13 +18,13 @@ export const APPLIANCE_DISPLAY_CATEGORIES = new Set([
   'air-purifiers',
 ]);
 
-export const COMPUTING_IMAGING_DISPLAY_CATEGORIES = new Set([
+const COMPUTING_IMAGING_DISPLAY_CATEGORIES = new Set([
   'laptops',
   'monitors',
   'cameras',
 ]);
 
-export const CONSUMER_ELECTRONICS_DISPLAY_CATEGORIES = new Set([
+const CONSUMER_ELECTRONICS_DISPLAY_CATEGORIES = new Set([
   'tablets',
   'smartwatches',
   'earbuds',
@@ -43,17 +43,16 @@ export const SERVICE_DISPLAY_CATEGORIES = new Set([
   'vps-hosting',
 ]);
 
-export type ApplianceDisplayCategory =
+type ApplianceDisplayCategory =
   | 'tvs'
   | 'air-conditioners'
   | 'refrigerators'
   | 'washing-machines'
   | 'air-purifiers';
 
-export type ComputingImagingDisplayCategory =
-  'laptops' | 'monitors' | 'cameras';
+type ComputingImagingDisplayCategory = 'laptops' | 'monitors' | 'cameras';
 
-export type ConsumerElectronicsDisplayCategory =
+type ConsumerElectronicsDisplayCategory =
   'tablets' | 'smartwatches' | 'earbuds';
 
 export type ConsumableDisplayCategory =
@@ -69,7 +68,7 @@ export type DisplayTitleCategory =
   | ConsumableDisplayCategory
   | ServiceDisplayCategory;
 
-export const STANDARD_TV_INCH_SIZES = new Set<number>([
+const STANDARD_TV_INCH_SIZES = new Set<number>([
   24, 32, 40, 42, 43, 48, 50, 55, 58, 60, 65, 70, 75, 77, 83, 85, 86, 98, 100,
   110, 115,
 ]);
@@ -316,12 +315,6 @@ function normalizeCategorySlug(raw: unknown): string {
   );
 }
 
-export function isApplianceDisplayCategory(
-  categorySlug: unknown
-): categorySlug is ApplianceDisplayCategory {
-  return APPLIANCE_DISPLAY_CATEGORIES.has(normalizeCategorySlug(categorySlug));
-}
-
 export function isConsumableDisplayCategory(
   categorySlug: unknown
 ): categorySlug is ConsumableDisplayCategory {
@@ -369,17 +362,6 @@ function resolveCategorySlugByPredicate<T extends string>(
     }
   }
   return null;
-}
-
-export function resolveApplianceCategorySlug(
-  product: ProductDisplayTitleInput | null | undefined,
-  categorySlugOverride?: string | null
-): ApplianceDisplayCategory | null {
-  return resolveCategorySlugByPredicate(
-    product,
-    categorySlugOverride,
-    isApplianceDisplayCategory
-  );
 }
 
 export function resolveDisplayTitleCategorySlug(
@@ -750,6 +732,12 @@ function stripSpecTokensFromFallback(
   return out.replace(/\s+/g, ' ').trim();
 }
 
+function cleanModelSegmentWithFallback(candidate: string): string {
+  const trimmed = candidate.trim();
+  if (!trimmed) return '';
+  return cleanModelRemainder(trimmed) || trimmed;
+}
+
 function resolveModelSegment(
   product: ProductDisplayTitleInput,
   brand: string,
@@ -759,7 +747,7 @@ function resolveModelSegment(
     typeof product.model === 'string' ? product.model.trim() : '';
   if (explicitModel && !UNKNOWN_BRAND_RE.test(explicitModel)) {
     const withoutBrand = stripLeadingBrand(explicitModel, brand);
-    return withoutBrand || explicitModel;
+    return cleanModelSegmentWithFallback(withoutBrand || explicitModel);
   }
 
   const rawName = typeof product.name === 'string' ? product.name.trim() : '';
@@ -777,9 +765,9 @@ function resolveModelSegment(
 
   if (!remainder) {
     const withoutBrand = stripLeadingBrand(rawName, brand);
-    return withoutBrand || rawName;
+    return cleanModelSegmentWithFallback(withoutBrand || rawName);
   }
-  return remainder;
+  return cleanModelSegmentWithFallback(remainder);
 }
 
 function resolveDoorStyleLabel(
@@ -1100,6 +1088,50 @@ function resolveInverterWithFallback(
   return INVERTER_POSITIVE_RE.test(cleanName);
 }
 
+/**
+ * Infers TV panel technology from a TV model code, name, or slug when explicit
+ * specifications and word-boundary panel tokens are absent.
+ */
+export function inferTvPanelTechFromModelCode(
+  code: string | null | undefined,
+  brand: string
+): string {
+  if (typeof code !== 'string') return '';
+  const trimmed = code.trim();
+  if (!trimmed) return '';
+
+  if (/(?:^|[^A-Z])(?:\d{2,3})?QNED\d/i.test(trimmed)) return 'QNED';
+  if (/(?:^|[^A-Z])OLED\d{2,3}[A-Z]/i.test(trimmed)) return 'OLED';
+  if (/(?:^|[^A-Z])\d{2,3}NANO\d/i.test(trimmed)) return 'NanoCell';
+
+  const cleanBrand = brand.trim();
+  const prefixMatch = /^Q[AN](\d{2,3})/i.exec(trimmed);
+  const isSamsungOrQaQn =
+    /^samsung$/i.test(cleanBrand) ||
+    Boolean(
+      (!cleanBrand || UNKNOWN_BRAND_RE.test(cleanBrand)) &&
+      prefixMatch &&
+      STANDARD_TV_INCH_SIZES.has(Number(prefixMatch[1]))
+    );
+
+  if (isSamsungOrQaQn) {
+    const neoMatch = /\bQ[AN](\d{2,3})QN\d/i.exec(trimmed);
+    if (neoMatch && STANDARD_TV_INCH_SIZES.has(Number(neoMatch[1]))) {
+      return 'Neo QLED';
+    }
+    const oledMatch = /\bQA(\d{2,3})S\d{2}/i.exec(trimmed);
+    if (oledMatch && STANDARD_TV_INCH_SIZES.has(Number(oledMatch[1]))) {
+      return 'OLED';
+    }
+    const qledMatch = /\bQA(\d{2,3})Q\d/i.exec(trimmed);
+    if (qledMatch && STANDARD_TV_INCH_SIZES.has(Number(qledMatch[1]))) {
+      return 'QLED';
+    }
+  }
+
+  return '';
+}
+
 function formatTvTitle(
   product: ProductDisplayTitleInput,
   locale: FormatLocale,
@@ -1109,7 +1141,14 @@ function formatTvTitle(
   const cleanName = cleanNameForDescriptors(product);
   const explicitPanelTech = cleanSpecToken(custom.panel_tech);
   const panelNameMatch = matchFirstRule(cleanName, TV_PANEL_TECH_RULES);
-  const panelTech = explicitPanelTech || panelNameMatch?.value || '';
+  const inferredPanelTech =
+    !explicitPanelTech && !panelNameMatch
+      ? ([product.model, product.name, product.slug]
+          .map((code) => inferTvPanelTechFromModelCode(code, brand))
+          .find(Boolean) ?? '')
+      : '';
+  const panelTech =
+    explicitPanelTech || panelNameMatch?.value || inferredPanelTech;
 
   const displayRes =
     isPlainRecord(product.specifications) &&
@@ -1818,7 +1857,7 @@ function hasNormalizedHardwareToken(
  * for a name, so the size and storage after it stay inside a search-result title
  * (DOS/Rate#2252). A plain value ("Apple M5 Max", "NVIDIA GeForce RTX 4060, 8GB") is unchanged.
  */
-export function compactHardwareToken(raw: string): string {
+function compactHardwareToken(raw: string): string {
   return (
     raw.split(/\s*;\s*|\s+(?:with|featuring|kèm theo|kèm)\s+/iu)[0]?.trim() ??
     ''
@@ -2360,6 +2399,7 @@ type ConsumableMeasureUnitGroup = 'ml' | 'g' | 'l' | 'kg';
 
 interface ParsedConsumableMeasure {
   readonly formatted: string;
+  readonly numericValue: number;
   readonly numVariants: readonly string[];
   readonly unitGroup: ConsumableMeasureUnitGroup;
   readonly matchedText: string;
@@ -2565,6 +2605,7 @@ function buildParsedConsumableMeasure(
   );
   return {
     formatted: `${localizedNum}${canonicalUnit}`,
+    numericValue: val,
     numVariants,
     unitGroup,
     matchedText,
@@ -2623,6 +2664,66 @@ const CONSUMABLE_UNIT_PATTERNS: Record<ConsumableMeasureUnitGroup, string> = {
   kg: 'kg',
 };
 
+const CONSUMABLE_CONTAINER_UNITS_PATTERN =
+  '(?:lon|h[oộ]p|g[oó]i|t[uú]i|b[iị]ch|chai|h[uũ]|tu[yý]p|can|box|pack)';
+
+function getEquivalentConsumableMeasures(
+  measure: ParsedConsumableMeasure
+): ReadonlyArray<{
+  readonly unitGroup: ConsumableMeasureUnitGroup;
+  readonly numVariants: readonly string[];
+}> {
+  const equivalents: Array<{
+    readonly unitGroup: ConsumableMeasureUnitGroup;
+    readonly numVariants: readonly string[];
+  }> = [{ unitGroup: measure.unitGroup, numVariants: measure.numVariants }];
+
+  const val = measure.numericValue;
+  if (
+    (measure.unitGroup === 'g' || measure.unitGroup === 'ml') &&
+    val >= 1000
+  ) {
+    const scaled = formatNormalizedMeasureNumber(
+      String(Number((val / 1000).toFixed(4)))
+    );
+    if (scaled) {
+      equivalents.push({
+        unitGroup: measure.unitGroup === 'g' ? 'kg' : 'l',
+        numVariants: Array.from(new Set([scaled, scaled.replace('.', ',')])),
+      });
+    }
+  } else if (measure.unitGroup === 'kg' || measure.unitGroup === 'l') {
+    const scaledVal = Number((val * 1000).toFixed(3));
+    if (scaledVal >= 1 && scaledVal <= 50_000) {
+      const scaled = formatNormalizedMeasureNumber(String(scaledVal));
+      if (scaled) {
+        equivalents.push({
+          unitGroup: measure.unitGroup === 'kg' ? 'g' : 'ml',
+          numVariants: Array.from(new Set([scaled, scaled.replace('.', ',')])),
+        });
+      }
+    }
+  }
+
+  return equivalents;
+}
+
+function buildConsumableMeasureStripPattern(
+  measure: ParsedConsumableMeasure
+): RegExp {
+  const branches = getEquivalentConsumableMeasures(measure).map(
+    ({ unitGroup, numVariants }) => {
+      const numPat = numVariants.map((n) => escapeRegExp(n)).join('|');
+      const unitPat = CONSUMABLE_UNIT_PATTERNS[unitGroup];
+      return `(?:${numPat})\\s{0,2}(?:${unitPat})`;
+    }
+  );
+  return new RegExp(
+    `(?<![A-Za-z0-9\\p{L}.])(?:${branches.join('|')})(?:\\s{0,2}\\/\\s{0,2}${CONSUMABLE_CONTAINER_UNITS_PATTERN})?(?![A-Za-z0-9\\p{L}])`,
+    'giu'
+  );
+}
+
 function buildConsumableMeasureKnownTokens(
   measure: ParsedConsumableMeasure
 ): string[] {
@@ -2632,13 +2733,17 @@ function buildConsumableMeasureKnownTokens(
     l: ['L', ' L', 'l', ' l', 'lít', ' lít', 'lit', ' liter', ' liters'],
     kg: ['kg', ' kg'],
   };
-  const out: string[] = [measure.matchedText];
-  for (const num of measure.numVariants) {
-    for (const suffix of unitLists[measure.unitGroup]) {
-      out.push(`${num}${suffix}`);
+  const out = new Set<string>([measure.matchedText]);
+  for (const { unitGroup, numVariants } of getEquivalentConsumableMeasures(
+    measure
+  )) {
+    for (const num of numVariants) {
+      for (const suffix of unitLists[unitGroup]) {
+        out.add(`${num}${suffix}`);
+      }
     }
   }
-  return out;
+  return Array.from(out);
 }
 
 function hasConsumableMeasureToken(
@@ -2646,9 +2751,13 @@ function hasConsumableMeasureToken(
   measure: ParsedConsumableMeasure
 ): boolean {
   if (!text) return false;
-  const unitPat = CONSUMABLE_UNIT_PATTERNS[measure.unitGroup];
   const norm = text.normalize('NFC');
-  return measure.numVariants.some((num) => hasMeasureToken(norm, num, unitPat));
+  return getEquivalentConsumableMeasures(measure).some(
+    ({ unitGroup, numVariants }) => {
+      const unitPat = CONSUMABLE_UNIT_PATTERNS[unitGroup];
+      return numVariants.some((num) => hasMeasureToken(norm, num, unitPat));
+    }
+  );
 }
 
 function buildConsumableLocalizedTitle(
@@ -2992,7 +3101,7 @@ function formatCosmeticsTitle(
     brand,
     knownTokens,
     COSMETICS_CATEGORY_PREFIX_PATTERNS,
-    []
+    parsedMeasure ? [buildConsumableMeasureStripPattern(parsedMeasure)] : []
   );
 
   const formLabel = formCode ? COSMETICS_FORM_LABELS[formCode][locale] : '';
@@ -3475,13 +3584,27 @@ function formatFormulaStageToken(digit: string, locale: FormatLocale): string {
   return `${prefix} ${digit}`;
 }
 
+const FORMULA_STAGE_FOLLOWING_DISQUALIFIERS =
+  '(?:hmo|g|gr|grams?|kg|mg|mcg|iu|ml|l|l[ií]t|lit|liters?|litres?|th[aá]ng|tu[oổ]i|n[aă]m|ng[aà]y|m|y|months?|years?|days?|m[eě]s[ií]c[uů]?|rok[uy]?|let|h[oộ]p|lon|g[oó]i|t[uú]i|b[iị]ch|chai|h[uũ]|tu[yý]p|can|box|pack|mi[eế]ng|pcs?|pieces?|ks|vi[eê]n|trong)';
+
 function hasFormulaStageToken(text: string, digit: string): boolean {
   if (!text || !digit) return false;
-  const re = new RegExp(
+  const norm = text.normalize('NFC');
+  const explicitRe = new RegExp(
     `(?<![\\p{L}\\d])(?:s[oố]|stage|step|stupe[nň])\\s*${digit}(?![\\p{L}\\d])`,
     'iu'
   );
-  return re.test(text.normalize('NFC'));
+  if (explicitRe.test(norm)) return true;
+
+  if (digit >= '1' && digit <= '4') {
+    const standaloneRe = new RegExp(
+      `(?:^|(?<![\\p{L}\\d.,/-])[\\p{L}][A-Za-z0-9\\p{L}]{0,31}\\+?\\s+)${digit}(?![A-Za-z0-9\\p{L}])(?![.,]\\d)(?!\\s*[-~]\\s*\\d)(?!\\s*\\+)(?!\\s*\\/\\s*\\d)(?!\\s{0,2}${FORMULA_STAGE_FOLLOWING_DISQUALIFIERS}(?![A-Za-z0-9\\p{L}]))`,
+      'iu'
+    );
+    return standaloneRe.test(norm);
+  }
+
+  return false;
 }
 
 function parseClothingOrDiaperSize(
@@ -3559,6 +3682,11 @@ function hasDiaperShorthandToken(
   );
   return re.test(text.normalize('NFC'));
 }
+
+const FORMULA_REDUNDANT_SUA_POWDER_RE =
+  /(?<![\p{L}\d])(?:s[uữ]a\s+b[oộ]t(?:\s+c[oô]ng\s+th[uứ]c)?|s[uữ]a\s+c[oô]ng\s+th[uứ]c)(?![\p{L}\d])/giu;
+const FORMULA_LEADING_SUA_RE =
+  /^s[uữ]a\s+(?!(?:non|b[aầ]u|chua|t[uư][oơ]i|d[eê]|h[aạ]t|g[aạ]o|m[aá]t|[đd][aặ]c|[đd][aậ]u|n[uư][oơớ]c|t[aắ]m|r[uử]a)(?![\p{L}\d]))/iu;
 
 function formatMotherBabyTitle(
   product: ProductDisplayTitleInput,
@@ -3665,13 +3793,26 @@ function formatMotherBabyTitle(
     shorthand?.matchedText ?? '',
   ].filter(Boolean);
 
-  const model = resolveConsumableModelSegment(
+  const measureNoisePatterns = effectiveMeasure
+    ? [buildConsumableMeasureStripPattern(effectiveMeasure)]
+    : [];
+
+  let model = resolveConsumableModelSegment(
     product,
     brand,
     knownTokens,
     MOTHER_BABY_CATEGORY_PREFIX_PATTERNS,
-    []
+    measureNoisePatterns
   );
+  if (typeCode === 'formula_milk' && model) {
+    const cleanedFormulaModel = model
+      .replace(FORMULA_REDUNDANT_SUA_POWDER_RE, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(FORMULA_LEADING_SUA_RE, '')
+      .trim();
+    model = cleanConsumableModelRemainder(cleanedFormulaModel) || model;
+  }
 
   let prefixLabel = typeCode ? MOTHER_BABY_TYPE_LABELS[typeCode][locale] : '';
   if (locale === 'vi' && typeCode) {

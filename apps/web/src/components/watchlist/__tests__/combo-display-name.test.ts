@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
@@ -440,10 +443,218 @@ function testSsrPrefersDisplayNameWithoutDisplayNames() {
   }
 }
 
+function skipCommentOrString(source: string, index: number): number | null {
+  const ch = source[index];
+  if (ch === "'" || ch === '"' || ch === '`') {
+    for (let i = index + 1; i < source.length; i += 1) {
+      if (source[i] === '\\') {
+        i += 1;
+        continue;
+      }
+      if (source[i] === ch) return i;
+    }
+    return source.length - 1;
+  }
+  if (ch === '/' && source[index + 1] === '/') {
+    const nl = source.indexOf('\n', index + 2);
+    return nl === -1 ? source.length - 1 : nl;
+  }
+  if (ch === '/' && source[index + 1] === '*') {
+    const close = source.indexOf('*/', index + 2);
+    return close === -1 ? source.length - 1 : close + 1;
+  }
+  return null;
+}
+
+function extractFormatProductDisplayTitleCalls(source: string): string[] {
+  const calls: string[] = [];
+  const token = 'formatProductDisplayTitle(';
+
+  for (let i = 0; i < source.length; i += 1) {
+    const skippedTo = skipCommentOrString(source, i);
+    if (skippedTo !== null) {
+      i = skippedTo;
+      continue;
+    }
+
+    if (
+      !source.startsWith(token, i) ||
+      (i > 0 && /[A-Za-z0-9_$]/.test(source[i - 1] ?? ''))
+    ) {
+      continue;
+    }
+
+    const lineStart = source.lastIndexOf('\n', i) + 1;
+    const prefix = source.slice(lineStart, i);
+    if (
+      prefix.includes('import ') ||
+      prefix.includes('export function ') ||
+      prefix.includes('function ')
+    ) {
+      i += token.length - 1;
+      continue;
+    }
+
+    let depth = 0;
+    let end = i + token.length - 1;
+    for (let j = end; j < source.length; j += 1) {
+      const innerSkip = skipCommentOrString(source, j);
+      if (innerSkip !== null) {
+        j = innerSkip;
+        continue;
+      }
+      const ch = source[j];
+      if (ch === '(') depth += 1;
+      else if (ch === ')') {
+        depth -= 1;
+        if (depth === 0) {
+          end = j;
+          break;
+        }
+      }
+    }
+
+    calls.push(source.slice(i, end + 1));
+    i = end;
+  }
+
+  return calls;
+}
+
+function testComboOptimizerSourcePassesCategorySlug() {
+  const testDir = path.dirname(fileURLToPath(import.meta.url));
+  const optimizerPath = path.resolve(testDir, '../WatchlistComboOptimizer.tsx');
+  const source = readFileSync(optimizerPath, 'utf8');
+
+  assert.equal(
+    /[\u2013\u2014]/.test(source),
+    false,
+    'WatchlistComboOptimizer.tsx must not contain em-dashes or en-dashes'
+  );
+
+  const calls = extractFormatProductDisplayTitleCalls(source);
+  assert.ok(
+    calls.length > 0,
+    'WatchlistComboOptimizer.tsx must contain at least one formatProductDisplayTitle( call'
+  );
+  for (const call of calls) {
+    assert.match(
+      call,
+      /\{[\s\S]*\bcategorySlug\b\s*:\s*getMasterProductCategorySlug\(/,
+      `WatchlistComboOptimizer.tsx call must pass { categorySlug: getMasterProductCategorySlug(...) }: ${call}`
+    );
+  }
+}
+
+function testCatalogProductsCategorySlugFormatting() {
+  const rawTvName = 'Samsung QA65QN70H';
+  const rawAcName = 'Daikin Điều hòa FTKY35WAVMV';
+
+  const tvFromSpecCategory = {
+    id: 'cat-spec-tv',
+    slug: 'samsung-qa65qn70h',
+    name: rawTvName,
+    brand: 'Samsung',
+    model: 'QA65QN70H',
+    category_id: null,
+    status: 'published',
+    min_price: 25_000_000,
+    max_price: 28_000_000,
+    merchant_count: 3,
+    user_rating_weighted: 4.8,
+    screen_size_inch: 65,
+    metadata: {},
+    specifications: {
+      category_slug: 'tvs',
+      custom_fields: {
+        panel_tech: 'Neo QLED',
+        resolution: '4K',
+        screen_size_inch: 65,
+      },
+    },
+  } as unknown as MasterProduct;
+
+  const acInferredFromName = {
+    id: 'cat-inferred-ac',
+    slug: 'daikin-ftky35wavmv',
+    name: rawAcName,
+    brand: 'Daikin',
+    model: 'FTKY35WAVMV',
+    category_id: null,
+    status: 'published',
+    min_price: 14_500_000,
+    max_price: 15_900_000,
+    merchant_count: 4,
+    user_rating_weighted: 4.7,
+    metadata: {},
+    specifications: {
+      custom_fields: {
+        inverter: true,
+        cooling_ways: '2-way',
+        hp_rating: 1.5,
+      },
+    },
+  } as unknown as MasterProduct;
+
+  const expectedTv = {
+    vi: 'Tivi Samsung Neo QLED 4K 65 inch QA65QN70H',
+    en: 'Samsung Neo QLED 4K 65" TV QA65QN70H',
+    cs: 'Televize Samsung Neo QLED 4K 65" QA65QN70H',
+  } as const;
+
+  const expectedAc = {
+    vi: 'Điều hòa Daikin Inverter 2 chiều 1.5 HP FTKY35WAVMV',
+    en: 'Daikin Inverter 2-way 1.5 HP Air Conditioner FTKY35WAVMV',
+    cs: 'Klimatizace Daikin Inverter dvoucestná 1,5 HP FTKY35WAVMV',
+  } as const;
+
+  for (const loc of ['vi', 'en', 'cs'] as const) {
+    const messages = pickClientMessages(localeCatalogs[loc], 'watchlist');
+    const html = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: mockRouter },
+        React.createElement(
+          IntlProvider,
+          { locale: loc, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(WatchlistComboOptimizer, {
+            watchedItems: [],
+            catalogProducts: [tvFromSpecCategory, acInferredFromName],
+            locale: loc,
+            initialSelectedSlugs: ['samsung-qa65qn70h', 'daikin-ftky35wavmv'],
+          })
+        )
+      )
+    );
+
+    const chipsSection =
+      html.match(
+        /<div[^>]*data-testid="combo-selected-chips"[^>]*>[\s\S]*?<\/div>/
+      )?.[0] ?? '';
+    const normalizedChips = chipsSection.replaceAll('&quot;', '"');
+
+    assert.ok(
+      normalizedChips.includes(expectedTv[loc]),
+      `${loc}: chips must display formatted TV title "${expectedTv[loc]}" from specifications.category_slug`
+    );
+    assert.ok(
+      normalizedChips.includes(expectedAc[loc]),
+      `${loc}: chips must display formatted AC title "${expectedAc[loc]}" via getMasterProductCategorySlug`
+    );
+    assert.equal(
+      normalizedChips.includes(rawAcName),
+      false,
+      `${loc}: raw unformatted AC name "${rawAcName}" must not appear in chips`
+    );
+  }
+}
+
 function main() {
   testBuildComboCartApiUrl();
   testResolveComboApiItemDisplayName();
   testSsrPrefersDisplayNameWithoutDisplayNames();
+  testComboOptimizerSourcePassesCategorySlug();
+  testCatalogProductsCategorySlugFormatting();
   console.warn('All combo display_name unit tests passed');
 }
 

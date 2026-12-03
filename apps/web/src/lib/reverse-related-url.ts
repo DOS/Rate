@@ -1,5 +1,5 @@
-export const REVERSE_RELATED_TAB_PARAM = 'tab';
-export const DEFAULT_REVERSE_RELATED_TAB = 'all';
+const REVERSE_RELATED_TAB_PARAM = 'tab';
+const DEFAULT_REVERSE_RELATED_TAB = 'all';
 
 export interface ReverseRelatedLocationLike {
   readonly pathname: string;

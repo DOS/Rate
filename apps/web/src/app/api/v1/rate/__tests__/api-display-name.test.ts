@@ -402,7 +402,10 @@ async function testProductsListRoute() {
   };
   assert.equal(itemBody.group, 'item');
   assert.equal(itemBody.data[0]?.name, 'Samsung QA65QN70H');
-  assert.equal(itemBody.data[0]?.display_name, 'Samsung 65" TV QA65QN70H');
+  assert.equal(
+    itemBody.data[0]?.display_name,
+    'Samsung Neo QLED 65" TV QA65QN70H'
+  );
   itemRows = [];
 
   console.warn('  ✅ GET /api/v1/rate/products exposes additive display_name');

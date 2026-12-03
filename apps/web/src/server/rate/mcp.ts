@@ -165,7 +165,7 @@ import {
 
 export const CANONICAL_RATE_ORIGIN = 'https://rate.vn';
 export const MCP_LATEST_PROTOCOL_VERSION = '2025-06-18';
-export const SUPPORTED_MCP_PROTOCOL_VERSIONS = [
+const SUPPORTED_MCP_PROTOCOL_VERSIONS = [
   '2025-06-18',
   '2025-03-26',
   '2024-11-05',
@@ -173,12 +173,12 @@ export const SUPPORTED_MCP_PROTOCOL_VERSIONS = [
 
 export const MAX_MCP_BODY_BYTES = 16_384;
 export const MAX_MCP_RESULT_ITEMS = 10;
-export const DEFAULT_MCP_CHAIN_BRANCH_LIMIT = 20;
-export const MAX_MCP_CHAIN_BRANCH_LIMIT = 50;
-export const MAX_MCP_CHAIN_BRANCH_OFFSET = 500;
-export const MCP_RATE_LIMIT_WINDOW_MS = 60_000;
-export const MCP_RATE_LIMIT_MAX_REQUESTS = 60;
-export const MCP_RETRY_AFTER_SECONDS = 60;
+const DEFAULT_MCP_CHAIN_BRANCH_LIMIT = 20;
+const MAX_MCP_CHAIN_BRANCH_LIMIT = 50;
+const MAX_MCP_CHAIN_BRANCH_OFFSET = 500;
+const MCP_RATE_LIMIT_WINDOW_MS = 60_000;
+const MCP_RATE_LIMIT_MAX_REQUESTS = 60;
+const MCP_RETRY_AFTER_SECONDS = 60;
 
 const MAX_JSON_NESTING_DEPTH = 24;
 const MAX_JSON_OBJECT_KEYS = 64;
@@ -302,16 +302,16 @@ export const MCP_SUPPORTED_CATEGORY_COUNT =
     0
   );
 
-export const MCP_CATEGORY_COVERAGE_TEXT = `${MCP_SUPPORTED_CATEGORY_COUNT} categories: ${MCP_SUPPORTED_CATEGORY_GROUPS.map(
+const MCP_CATEGORY_COVERAGE_TEXT = `${MCP_SUPPORTED_CATEGORY_COUNT} categories: ${MCP_SUPPORTED_CATEGORY_GROUPS.map(
   (group) => `${group.label} (${group.slugs.length}: ${group.slugs.join(', ')})`
 ).join('; ')}.`;
 
-export const MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT =
+const MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT =
   'For category-filtered tools (search_verified_catalog, get_genuine_deals), a category with no published items yet returns empty results; compare_devices_by_use_case returns its insufficient-products error (ok: false, isError: true) when fewer than two requested slugs resolve.';
 
 export const MCP_SERVER_INSTRUCTIONS = `Read-only Vietnamese shopping intelligence across 22 retail platforms and ${MCP_CATEGORY_COVERAGE_TEXT} ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT} Always cite canonical_citation_url (https://rate.vn/...) and freshness timestamps (observed_at / price_observed_at) when presenting prices, specifications, combo-cart store plans (including verified_safe audit_scope), or 6-axis review trust verdicts to users. Sold-out and implausibly low bait-price listings are excluded from market floor calculations. Effective price estimates are reference estimates (is_reference_estimate: true) rather than binding retailer quotes.`;
 
-export const MCP_CORS_HEADERS: Record<string, string> = {
+const MCP_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Allow-Headers':
@@ -326,7 +326,7 @@ export const MCP_DISCOVERY_CORS_HEADERS: Record<string, string> = {
     'Content-Type, Accept, MCP-Protocol-Version, Authorization, X-Rate-Extension-Version',
 };
 
-export const mcpRateLimiter = new BoundedSlidingWindowRateLimiter({
+const mcpRateLimiter = new BoundedSlidingWindowRateLimiter({
   windowMs: MCP_RATE_LIMIT_WINDOW_MS,
   maxRequests: MCP_RATE_LIMIT_MAX_REQUESTS,
   maxBuckets: 5_000,
@@ -476,7 +476,7 @@ const MCP_LOCALE_FIELD = z
     'Optional display language (`vi`, `en`, or `cs`; defaults to `vi`) for the additive `display_name` field while keeping raw `name` unchanged.'
   );
 
-export const SearchVerifiedCatalogInputSchema = z
+const SearchVerifiedCatalogInputSchema = z
   .strictObject({
     query: z
       .string()
@@ -609,7 +609,7 @@ export const SearchVerifiedCatalogInputSchema = z
     }
   });
 
-export const GetStoreOffersAndPriceTruthInputSchema = z.strictObject({
+const GetStoreOffersAndPriceTruthInputSchema = z.strictObject({
   slug: z
     .string()
     .trim()
@@ -669,7 +669,7 @@ const COMPARE_WEIGHTS_SHAPE = Object.fromEntries(
   COMPARE_WEIGHT_KEYS.map((key) => [key, z.number().min(0).max(100).optional()])
 ) as Record<RatingCriterionKey | 'screen', z.ZodOptional<z.ZodNumber>>;
 
-export const CompareDevicesByUseCaseInputSchema = z
+const CompareDevicesByUseCaseInputSchema = z
   .strictObject({
     slugs: z
       .array(
@@ -704,7 +704,7 @@ export const CompareDevicesByUseCaseInputSchema = z
     'Provide at least 2 distinct product slugs'
   );
 
-export const AuditListingUrlInputSchema = z.strictObject({
+const AuditListingUrlInputSchema = z.strictObject({
   url: z
     .string()
     .trim()
@@ -742,7 +742,7 @@ export const AuditListingUrlInputSchema = z.strictObject({
   locale: MCP_LOCALE_FIELD,
 });
 
-export const GetGenuineDealsInputSchema = z.strictObject({
+const GetGenuineDealsInputSchema = z.strictObject({
   category: SUPPORTED_CATEGORY_ENUM.default('all').describe(
     'Canonical category filter across the 36 supported categories, or "all". Deal Radar covers the 19 non-place, non-organization categories and always returns empty results for Wave E4, Wave E5, and Real Estate, chain, bank, or service provider places or organizations (restaurants, cafes, hotels, homestays, dental-clinics, gyms-fitness, spas-aesthetics, english-centers, real-estate-projects, real-estate-developers, real-estate-contractors, property-management, chains, banks, bank-branches, hosting-providers, telecom-providers), as well as any category with no published items yet.'
   ),
@@ -774,7 +774,7 @@ export const GetGenuineDealsInputSchema = z.strictObject({
   locale: MCP_LOCALE_FIELD,
 });
 
-export const OptimizeComboCartInputSchema = z
+const OptimizeComboCartInputSchema = z
   .strictObject({
     items: z
       .array(
@@ -831,7 +831,7 @@ export const OptimizeComboCartInputSchema = z
     }
   );
 
-export const CalculateEffectivePriceInputSchema = z.strictObject({
+const CalculateEffectivePriceInputSchema = z.strictObject({
   slug: z
     .string()
     .trim()
@@ -937,7 +937,7 @@ export const SUPPORTED_PLACE_CATEGORY_ENUM = z
     `Category must be a valid Place category slug (${PLACE_CATEGORY_SLUGS_TUPLE.join(', ')})`
   );
 
-export const GetChainBranchesInputSchema = z
+const GetChainBranchesInputSchema = z
   .strictObject({
     slug: z
       .string()
@@ -1006,7 +1006,7 @@ export const GetChainBranchesInputSchema = z
     }
   });
 
-export const GetPlaceLocationFacetsInputSchema = z.strictObject({
+const GetPlaceLocationFacetsInputSchema = z.strictObject({
   category: SUPPORTED_PLACE_CATEGORY_ENUM.describe(
     `Canonical Place category slug (${PLACE_CATEGORY_SLUGS_TUPLE.join(', ')}).`
   ),
@@ -1025,7 +1025,7 @@ export const GetPlaceLocationFacetsInputSchema = z.strictObject({
     ),
 });
 
-export const GetItemRelationsInputSchema = z.strictObject({
+const GetItemRelationsInputSchema = z.strictObject({
   slug: z
     .string()
     .trim()
@@ -1038,9 +1038,9 @@ export const GetItemRelationsInputSchema = z.strictObject({
   locale: MCP_LOCALE_FIELD,
 });
 
-export const GetBankTypeFacetsInputSchema = z.strictObject({});
+const GetBankTypeFacetsInputSchema = z.strictObject({});
 
-export type McpToolName =
+type McpToolName =
   | 'search_verified_catalog'
   | 'get_22_store_offers_and_price_truth'
   | 'compare_devices_by_use_case'
@@ -1053,7 +1053,7 @@ export type McpToolName =
   | 'get_item_relations'
   | 'get_bank_type_facets';
 
-export interface McpToolAnnotations {
+interface McpToolAnnotations {
   title: string;
   readOnlyHint: true;
   destructiveHint: false;
@@ -1186,7 +1186,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   },
 ] as const;
 
-export interface McpResolvedCompareTarget {
+interface McpResolvedCompareTarget {
   variantSlug: string | null;
   itemId: string | null;
 }
@@ -1438,7 +1438,7 @@ function toWellFormedString(raw: string): string {
   return out;
 }
 
-export function deepSanitizeWellFormed<T>(value: T): T {
+function deepSanitizeWellFormed<T>(value: T): T {
   if (typeof value === 'string') {
     return toWellFormedString(value) as T;
   }
@@ -1535,7 +1535,7 @@ function sanitizeExternalOfferUrl(raw: unknown): string | null {
   return trimmed;
 }
 
-export function buildCanonicalRateUrl(pathOrHref: string): string {
+function buildCanonicalRateUrl(pathOrHref: string): string {
   const cleaned =
     typeof pathOrHref === 'string' ? toWellFormedString(pathOrHref).trim() : '';
   if (
@@ -1659,7 +1659,7 @@ function toBoundedPositiveVndOrNull(
   return normalized > 0 ? normalized : null;
 }
 
-export function sanitizeMcpErrorMessage(
+function sanitizeMcpErrorMessage(
   rawMessage: unknown,
   fallbackMessage: string
 ): string {
@@ -2796,6 +2796,7 @@ async function executeGetGenuineDeals(
         deal.displayNames?.[locale] ||
         formatProductDisplayTitle(
           {
+            slug: deal.productSlug,
             name: deal.productName,
             brand: deal.brand,
             category_slug: deal.categorySlug,
@@ -3487,7 +3488,11 @@ async function executeGetChainBranches(
       slug: sanitizeMcpPublicText(branch.slug, 120),
       name: sanitizeMcpPublicText(branch.name, 240),
       display_name: sanitizeMcpDisplayName(
-        { name: branch.name, category_slug: branch.category_slug },
+        {
+          slug: branch.slug,
+          name: branch.name,
+          category_slug: branch.category_slug,
+        },
         locale,
         branch.category_slug
       ),
@@ -3532,7 +3537,11 @@ async function executeGetChainBranches(
       slug: sanitizeMcpPublicText(chain.slug, 120),
       name: sanitizeMcpPublicText(chain.name, 240),
       display_name: sanitizeMcpDisplayName(
-        { name: chain.name, category_slug: chainCategorySlug },
+        {
+          slug: chain.slug,
+          name: chain.name,
+          category_slug: chainCategorySlug,
+        },
         locale,
         chainCategorySlug
       ),
@@ -3629,6 +3638,7 @@ function formatRelatedItemParty(
     name: sanitizeMcpPublicText(party.name, 240),
     display_name: sanitizeMcpDisplayName(
       {
+        slug: party.slug,
         name: party.name,
         brand: party.brand,
         category_slug: party.category_slug,
@@ -3713,6 +3723,7 @@ async function executeGetItemRelations(
       name: sanitizeMcpPublicText(resolvedItem.name, 240),
       display_name: sanitizeMcpDisplayName(
         {
+          slug: resolvedItem.slug,
           name: resolvedItem.name,
           brand: resolvedItem.brand,
           category_slug: categorySlug,
@@ -5104,10 +5115,10 @@ export function buildRateLlmsTxt(): string {
     '',
     '## REST API v1 & Developer Documentation',
     '',
-    '- Localized Display Names (`?locale=vi|en|cs`): Product-bearing REST API v1 endpoints accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and return additive canonical `display_name` while keeping raw `name` unchanged.',
+    '- Localized Display Names (`?locale=vi|en|cs`): Product-bearing and chain REST API v1 endpoints accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and return additive canonical `display_name` while keeping raw `name` unchanged; `/stats` (`recentReviewsSample`) and `/merchants/{id}` (`recent_reviews`) also return additive localized `product_display_name` while keeping raw `productTitle` and `product_title` unchanged.',
     '- [Developer Portal & Interactive Playground](https://rate.vn/developers): Live REST API v1 playground, category-scoped spec schema docs, and MCP quick-connect snippets.',
-    '- [OpenAPI 3.1.0 Specification](https://rate.vn/api/v1/rate/openapi.json): Full machine-readable specification for `/api/v1/rate/*` endpoints (`/products`, `/products/{slug}`, `/item-size/{slug}`, `/chains/{slug}/branches`, `/compare`, `/versus`, `/combo-cart`, `/deals`, `/inspect`, `/lookup`, `/watchlist`, `/extension/lookup`, `/leaderboard`, `/merchants`, `/merchants/{id}`, `/stats`), including optional `?locale=vi|en|cs` for additive canonical `display_name` while keeping raw `name` unchanged.',
-    '- [Chain Branches API](https://rate.vn/api/v1/rate/chains/highlands-coffee/branches): Paginated, province/district-filterable published Place branches for a published Chain Brand or Bank Item (`GET /api/v1/rate/chains/{slug}/branches`).',
+    '- [OpenAPI 3.1.0 Specification](https://rate.vn/api/v1/rate/openapi.json): Full machine-readable specification for `/api/v1/rate/*` endpoints (`/products`, `/products/{slug}`, `/item-size/{slug}`, `/chains/{slug}/branches`, `/compare`, `/versus`, `/combo-cart`, `/deals`, `/inspect`, `/lookup`, `/watchlist`, `/extension/lookup`, `/leaderboard`, `/merchants`, `/merchants/{id}`, `/stats`), including optional `?locale=vi|en|cs` for additive canonical `display_name` on product and chain endpoints and `product_display_name` on `/stats` (`recentReviewsSample`) and `/merchants/{id}` (`recent_reviews`) while keeping raw `name`, `productTitle`, and `product_title` unchanged.',
+    '- [Chain Branches API](https://rate.vn/api/v1/rate/chains/highlands-coffee/branches): Paginated, province/district-filterable published Place branches for a published Chain Brand or Bank Item (`GET /api/v1/rate/chains/{slug}/branches`), with optional `?locale=vi|en|cs` returning additive `display_name` on `chain` and `data.branches[]` while keeping raw `name` unchanged.',
     '- [Combo Cart Optimizer API](https://rate.vn/api/v1/rate/combo-cart): Solve single-store and bounded multi-store cart splits across 2 to 5 slugs with live merchant-wide `verified_safe` trust badges (`GET /api/v1/rate/combo-cart`).',
     '- [Truth Card OG Image API](https://rate.vn/api/v1/rate/og): Render verified PNG social/OG truth cards for products (`type=product`), head-to-head versus (`type=versus`), deal radar (`type=deals`), and Combo Cart Optimizer (`type=combo` with `items`), with optional `?locale=vi|en|cs`, via `GET /api/v1/rate/og`.',
     '- [Deal Hub](https://rate.vn/deals): Cross-platform genuine deals and inflated list-price warnings.',

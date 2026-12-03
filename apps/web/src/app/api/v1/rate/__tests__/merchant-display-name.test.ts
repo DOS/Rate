@@ -1,18 +1,22 @@
 /**
- * Tests for optional `?locale=` and additive `display_name` on
- * `GET /api/v1/rate/merchants/[id]` (DOS/Rate#2467):
+ * Tests for optional `?locale=` and additive `display_name` / `product_display_name`
+ * on `resolveMerchantReviewProductTitle` and `GET /api/v1/rate/merchants/[id]`
+ * (DOS/Rate#2467, DOS/Rate#2502):
+ * - `resolveMerchantReviewProductTitle` across `vi`, `en`, `cs`, blank/missing, and invalid locale
  * - `?locale=vi|en|cs`, omitted locale, and invalid locale fallback to `vi`
  * - Plain `Request` without `nextUrl` falling back cleanly to `request.url`
  * - Listing `master_product` using existing `display_names[locale]`
  * - Listing `master_product` without `display_names` falling back to `formatProductDisplayTitle`
  * - Unclustered listing with `master_product: null` preserved as `null`
- * - Preservation of raw `name` and existing `display_names`
- * - Non-mutation of cached `profile` and `listing.master_product` across calls
+ * - `recent_reviews[].product_display_name` localized across locales with fallback to `product_title`
+ * - Preservation of raw `name`, `display_names`, `product_title`, and `product_display_names`
+ * - Non-mutation of cached `profile`, `listing.master_product`, and `recent_reviews` across calls
  * - Preservation of 400/404/500 error responses, CORS headers, and Cache-Control
  */
 import assert from 'node:assert/strict';
 import Module from 'node:module';
 import { NextRequest } from 'next/server';
+import { resolveMerchantReviewProductTitle } from '@/lib/rate-api';
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
 process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
@@ -28,9 +32,9 @@ const EXPECTED_TV_DISPLAY_NAMES = {
 } as const;
 
 const TV_FALLBACK_DISPLAY_NAMES = {
-  vi: 'Tivi LG 55 inch OLED55C4PSA',
-  en: 'LG 55" TV OLED55C4PSA',
-  cs: 'Televize LG 55" OLED55C4PSA',
+  vi: 'Tivi LG OLED 55 inch OLED55C4PSA',
+  en: 'LG OLED 55" TV OLED55C4PSA',
+  cs: 'Televize LG OLED 55" OLED55C4PSA',
 } as const;
 
 const jsonResponse = (status: number, body: unknown) =>
@@ -62,6 +66,14 @@ interface ListingResponseItem {
   } | null;
 }
 
+interface RecentReviewResponseItem {
+  id: string;
+  product_id: string;
+  product_title: string;
+  product_display_name?: string;
+  product_display_names?: Record<string, string>;
+}
+
 interface MerchantResponseBody {
   ok: boolean;
   error?: string;
@@ -69,7 +81,93 @@ interface MerchantResponseBody {
   data: {
     id: string;
     listings: ListingResponseItem[];
+    recent_reviews: RecentReviewResponseItem[];
   };
+}
+
+function testResolveMerchantReviewProductTitle() {
+  const clusteredReview = {
+    product_title: 'Smart Tivi Neo QLED 4K 65 inch Samsung QA65QN70H',
+    product_display_names: EXPECTED_TV_DISPLAY_NAMES,
+  };
+
+  assert.equal(
+    resolveMerchantReviewProductTitle(clusteredReview, 'vi'),
+    EXPECTED_TV_DISPLAY_NAMES.vi
+  );
+  assert.equal(
+    resolveMerchantReviewProductTitle(clusteredReview, 'en'),
+    EXPECTED_TV_DISPLAY_NAMES.en
+  );
+  assert.equal(
+    resolveMerchantReviewProductTitle(clusteredReview, 'cs'),
+    EXPECTED_TV_DISPLAY_NAMES.cs
+  );
+  assert.equal(
+    resolveMerchantReviewProductTitle(clusteredReview, 'en-US'),
+    EXPECTED_TV_DISPLAY_NAMES.en
+  );
+  assert.equal(
+    resolveMerchantReviewProductTitle(clusteredReview, 'cs-CZ'),
+    EXPECTED_TV_DISPLAY_NAMES.cs
+  );
+
+  // Invalid or missing locale falls back to vi.
+  assert.equal(
+    resolveMerchantReviewProductTitle(clusteredReview, 'fr-FR'),
+    EXPECTED_TV_DISPLAY_NAMES.vi
+  );
+  assert.equal(
+    resolveMerchantReviewProductTitle(clusteredReview, null),
+    EXPECTED_TV_DISPLAY_NAMES.vi
+  );
+  assert.equal(
+    resolveMerchantReviewProductTitle(clusteredReview, undefined),
+    EXPECTED_TV_DISPLAY_NAMES.vi
+  );
+
+  // Blank localized entry falls back to raw product_title.
+  const blankEntryReview = {
+    product_title: 'Raw Listing Title',
+    product_display_names: {
+      vi: '   ',
+      en: 'Localized English Title',
+      cs: '',
+    },
+  };
+  assert.equal(
+    resolveMerchantReviewProductTitle(blankEntryReview, 'vi'),
+    'Raw Listing Title'
+  );
+  assert.equal(
+    resolveMerchantReviewProductTitle(blankEntryReview, 'cs'),
+    'Raw Listing Title'
+  );
+  assert.equal(
+    resolveMerchantReviewProductTitle(blankEntryReview, 'en'),
+    'Localized English Title'
+  );
+
+  // Missing or null product_display_names falls back to raw product_title.
+  assert.equal(
+    resolveMerchantReviewProductTitle(
+      { product_title: 'Unclustered HDMI 2.1 Cable' },
+      'en'
+    ),
+    'Unclustered HDMI 2.1 Cable'
+  );
+  assert.equal(
+    resolveMerchantReviewProductTitle(
+      {
+        product_title: 'Unclustered HDMI 2.1 Cable',
+        product_display_names: null,
+      },
+      'cs'
+    ),
+    'Unclustered HDMI 2.1 Cable'
+  );
+
+  console.warn('  - resolveMerchantReviewProductTitle cases passed');
 }
 
 async function testEndToEndRouteWithFetchStub() {
@@ -188,6 +286,66 @@ async function testEndToEndRouteWithFetchStub() {
     },
   ];
 
+  const reviewRows = [
+    {
+      id: 'rev-tv-2502',
+      product_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001',
+      author_name: 'Buyer One',
+      rating_star: 5,
+      comment: 'Crisp Neo QLED panel and accurate colors.',
+      variation: null,
+      created_at: '2026-12-01T12:00:00Z',
+      reviewer_type: 'user',
+      upvotes: 3,
+      downvotes: 0,
+      report_count: 0,
+      helpfulness_weight: 1.0,
+      criteria_ratings: {},
+      verdict: null,
+      review_points: null,
+      value_tier: 'high',
+      review_flags: [],
+    },
+    {
+      id: 'rev-phone-2502',
+      product_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002',
+      author_name: 'Buyer Two',
+      rating_star: 5,
+      comment: 'Sealed VN/A unit, fast shipping.',
+      variation: null,
+      created_at: '2026-12-01T11:00:00Z',
+      reviewer_type: 'user',
+      upvotes: 1,
+      downvotes: 0,
+      report_count: 0,
+      helpfulness_weight: 1.0,
+      criteria_ratings: {},
+      verdict: null,
+      review_points: null,
+      value_tier: 'high',
+      review_flags: [],
+    },
+    {
+      id: 'rev-unclustered-2502',
+      product_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0003',
+      author_name: 'Buyer Three',
+      rating_star: 4,
+      comment: 'Works at 4K 120Hz without flicker.',
+      variation: null,
+      created_at: '2026-12-01T10:00:00Z',
+      reviewer_type: 'user',
+      upvotes: 0,
+      downvotes: 0,
+      report_count: 0,
+      helpfulness_weight: 1.0,
+      criteria_ratings: {},
+      verdict: null,
+      review_points: null,
+      value_tier: 'medium',
+      review_flags: [],
+    },
+  ];
+
   let foundMerchant = true;
   const prevFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -220,6 +378,15 @@ async function testEndToEndRouteWithFetchStub() {
         { id: 'cat-tvs', slug: 'tvs' },
         { id: 'cat-phones', slug: 'smartphones' },
       ]);
+    }
+    if (pathname === '/rest/v1/reviews') {
+      const wantedProductIds = postgrestWantedValues(
+        searchParams.get('product_id')
+      );
+      const filtered = wantedProductIds
+        ? reviewRows.filter((r) => wantedProductIds.includes(r.product_id))
+        : reviewRows;
+      return jsonResponse(200, filtered);
     }
     return jsonResponse(200, []);
   }) as typeof fetch;
@@ -282,6 +449,42 @@ async function testEndToEndRouteWithFetchStub() {
 
       const unclustered = byId.get('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0003')!;
       assert.equal(unclustered.master_product, null);
+
+      assert.equal(body.data.recent_reviews.length, 3);
+      const revById = new Map(body.data.recent_reviews.map((r) => [r.id, r]));
+
+      const tvReview = revById.get('rev-tv-2502')!;
+      assert.equal(
+        tvReview.product_title,
+        'Smart Tivi Neo QLED 4K 65 inch Samsung QA65QN70H'
+      );
+      assert.equal(
+        tvReview.product_display_name,
+        EXPECTED_TV_DISPLAY_NAMES[expectedLoc]
+      );
+      assert.deepEqual(
+        tvReview.product_display_names,
+        EXPECTED_TV_DISPLAY_NAMES
+      );
+
+      const phoneReview = revById.get('rev-phone-2502')!;
+      assert.equal(phoneReview.product_title, 'Apple iPhone 16 128GB VN/A');
+      assert.equal(
+        phoneReview.product_display_name,
+        'Apple iPhone 16 128GB VN/A'
+      );
+      assert.equal(phoneReview.product_display_names, undefined);
+
+      const unclusteredReview = revById.get('rev-unclustered-2502')!;
+      assert.equal(
+        unclusteredReview.product_title,
+        'Unclustered HDMI 2.1 Cable'
+      );
+      assert.equal(
+        unclusteredReview.product_display_name,
+        'Unclustered HDMI 2.1 Cable'
+      );
+      assert.equal(unclusteredReview.product_display_names, undefined);
     }
 
     // 400 invalid id preserves error payload & CORS headers.
@@ -409,6 +612,64 @@ async function testCachedProfileNonMutationAndFallback() {
     }),
   ]);
 
+  const cachedReviewWithNames = Object.freeze({
+    id: 'cached-rev-tv',
+    product_id: 'listing-with-names',
+    product_title: 'Samsung QA65QN70H',
+    product_display_names: cachedDisplayNames,
+    master_slug: 'samsung-qa65qn70h',
+    master_category_slug: 'tvs',
+    author_name: 'Frozen Reviewer A',
+    rating_star: 5,
+    comment: 'Great picture quality',
+    variation: null,
+    created_at: '2026-12-01T12:00:00Z',
+    reviewer_type: 'user' as const,
+    upvotes: 1,
+    downvotes: 0,
+    report_count: 0,
+    helpfulness_weight: 1,
+    include_in_rating: true,
+    criteria_ratings: Object.freeze({}),
+    verdict: null,
+    fake_probability: null,
+    flag_category: 'authentic' as const,
+    reason: null,
+    signals: null,
+    value_tier: 'high' as const,
+  });
+
+  const cachedReviewUnclustered = Object.freeze({
+    id: 'cached-rev-hdmi',
+    product_id: 'listing-null-master',
+    product_title: 'HDMI Cable',
+    master_slug: null,
+    master_category_slug: null,
+    author_name: 'Frozen Reviewer B',
+    rating_star: 4,
+    comment: 'Solid cable',
+    variation: null,
+    created_at: '2026-12-01T11:00:00Z',
+    reviewer_type: 'user' as const,
+    upvotes: 0,
+    downvotes: 0,
+    report_count: 0,
+    helpfulness_weight: 1,
+    include_in_rating: true,
+    criteria_ratings: Object.freeze({}),
+    verdict: null,
+    fake_probability: null,
+    flag_category: 'authentic' as const,
+    reason: null,
+    signals: null,
+    value_tier: 'medium' as const,
+  });
+
+  const cachedRecentReviews = Object.freeze([
+    cachedReviewWithNames,
+    cachedReviewUnclustered,
+  ]);
+
   const cachedProfile = Object.freeze({
     id: MERCHANT_ID,
     platform: 'shopee',
@@ -430,7 +691,7 @@ async function testCachedProfileNonMutationAndFallback() {
     review_risk_breakdown: { total_reviews: 15 },
     updated_at: '2026-12-01T00:00:00Z',
     listings: cachedListings,
-    recent_reviews: Object.freeze([]),
+    recent_reviews: cachedRecentReviews,
   });
 
   let shouldThrow = false;
@@ -496,14 +757,40 @@ async function testCachedProfileNonMutationAndFallback() {
 
       const nullMaster = body.data.listings[2]!;
       assert.equal(nullMaster.master_product, null);
+
+      assert.equal(body.data.recent_reviews.length, 2);
+      const revWithNames = body.data.recent_reviews[0]!;
+      assert.equal(revWithNames.product_title, 'Samsung QA65QN70H');
+      assert.equal(
+        revWithNames.product_display_name,
+        EXPECTED_TV_DISPLAY_NAMES[loc]
+      );
+      assert.deepEqual(
+        revWithNames.product_display_names,
+        EXPECTED_TV_DISPLAY_NAMES
+      );
+
+      const revUnclustered = body.data.recent_reviews[1]!;
+      assert.equal(revUnclustered.product_title, 'HDMI Cable');
+      assert.equal(revUnclustered.product_display_name, 'HDMI Cable');
+      assert.equal(revUnclustered.product_display_names, undefined);
     }
 
     // Verify cached objects stayed unmutated across all locale calls.
     assert.equal('display_name' in cachedTvMasterWithNames, false);
     assert.equal('display_name' in cachedTvMasterWithoutNames, false);
+    assert.equal('product_display_name' in cachedReviewWithNames, false);
+    assert.equal('product_display_name' in cachedReviewUnclustered, false);
     assert.equal(cachedTvMasterWithNames.name, 'Samsung QA65QN70H');
     assert.equal(cachedTvMasterWithoutNames.name, 'LG OLED55C4PSA');
+    assert.equal(cachedReviewWithNames.product_title, 'Samsung QA65QN70H');
+    assert.equal(cachedReviewUnclustered.product_title, 'HDMI Cable');
     assert.deepEqual(cachedTvMasterWithNames.display_names, {
+      vi: EXPECTED_TV_DISPLAY_NAMES.vi,
+      en: EXPECTED_TV_DISPLAY_NAMES.en,
+      cs: EXPECTED_TV_DISPLAY_NAMES.cs,
+    });
+    assert.deepEqual(cachedReviewWithNames.product_display_names, {
       vi: EXPECTED_TV_DISPLAY_NAMES.vi,
       en: EXPECTED_TV_DISPLAY_NAMES.en,
       cs: EXPECTED_TV_DISPLAY_NAMES.cs,
@@ -539,7 +826,8 @@ async function testCachedProfileNonMutationAndFallback() {
 }
 
 async function main() {
-  console.warn('🧪 Merchant API display_name test suite (#2467)');
+  console.warn('🧪 Merchant API display_name test suite (#2467, #2502)');
+  testResolveMerchantReviewProductTitle();
   await testEndToEndRouteWithFetchStub();
   await testCachedProfileNonMutationAndFallback();
 }

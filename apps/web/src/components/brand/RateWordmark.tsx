@@ -29,7 +29,7 @@ export default function RateWordmark({
 }
 
 /** The official star mark alone (public/img/rate-logo-64.png, resized from the 512px master; enough for 2x at 30px). */
-export function RateMark({ size = 28 }: { readonly size?: number }) {
+function RateMark({ size = 28 }: { readonly size?: number }) {
   return (
     <Image
       className="rate-mark"

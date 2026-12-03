@@ -166,7 +166,7 @@ function main() {
     );
   }
 
-  // 2. Compile bootstrap.scss standalone and confirm lean :root --bs- vars + reboot only (< 5,500 B vs 12,155 B baseline).
+  // 2. Compile bootstrap.scss standalone and confirm lean :root --bs- vars + reboot only (< 5,300 B vs 5,372 B / 12,155 B baseline).
   const compiledBootstrap = sass.compile(bootstrapScssPath, {
     style: 'compressed',
   });
@@ -179,8 +179,8 @@ function main() {
     'compiled bootstrap.scss must be non-empty'
   );
   assert.ok(
-    compiledBootstrapBytes < 5500,
-    `compiled bootstrap.scss (${compiledBootstrapBytes} B) must stay under 5,500 B (baseline 12,155 B)`
+    compiledBootstrapBytes < 5300,
+    `compiled bootstrap.scss (${compiledBootstrapBytes} B) must stay under 5,300 B (before 5,372 B, baseline 12,155 B)`
   );
   assert.match(
     compiledBootstrap.css,

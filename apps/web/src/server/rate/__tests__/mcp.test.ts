@@ -40,6 +40,7 @@ import {
 import { ALL_CANONICAL_CATEGORY_SLUGS } from '../../../lib/rate-domain';
 import { normalizeChainBranchesPayload } from '../../../lib/chain-branches';
 import { normalizeItemRelationsPayload } from '../../../lib/item-relations';
+import { formatProductDisplayTitle } from '../../../lib/product-display-title';
 import { getCachedItemBySlug } from '../index';
 import type { CrossPlatformDealRadarResponse } from '../deals';
 
@@ -1529,12 +1530,54 @@ async function runMcpTestSuite() {
     '/merchants/{id}',
     '/watchlist',
     '/extension/lookup',
+    'product_display_name',
+    'recentReviewsSample',
+    'recent_reviews',
+    '`chain` and `data.branches[]`',
   ]) {
     assert.ok(
       llmsBody.includes(expectedFragment),
       `/llms.txt must mention ${expectedFragment}`
     );
   }
+  const llmsLines = llmsBody.split('\n');
+  const localizedDisplayNamesLine = llmsLines.find((line) =>
+    line.startsWith('- Localized Display Names (`?locale=vi|en|cs`):')
+  );
+  assert.ok(
+    localizedDisplayNamesLine,
+    '/llms.txt must include Localized Display Names line'
+  );
+  assert.match(localizedDisplayNamesLine, /display_name/);
+  assert.match(localizedDisplayNamesLine, /product_display_name/);
+  assert.match(localizedDisplayNamesLine, /\/stats.*recentReviewsSample/);
+  assert.match(
+    localizedDisplayNamesLine,
+    /\/merchants\/\{id\}.*recent_reviews/
+  );
+  assert.doesNotMatch(localizedDisplayNamesLine, /[\u2013\u2014]/);
+
+  const openApiLine = llmsLines.find((line) =>
+    line.startsWith('- [OpenAPI 3.1.0 Specification]')
+  );
+  assert.ok(openApiLine, '/llms.txt must include OpenAPI 3.1.0 line');
+  assert.match(openApiLine, /display_name/);
+  assert.match(openApiLine, /product_display_name/);
+  assert.match(openApiLine, /\/stats.*recentReviewsSample/);
+  assert.match(openApiLine, /\/merchants\/\{id\}.*recent_reviews/);
+  assert.doesNotMatch(openApiLine, /[\u2013\u2014]/);
+
+  const chainBranchesLine = llmsLines.find((line) =>
+    line.startsWith('- [Chain Branches API]')
+  );
+  assert.ok(
+    chainBranchesLine,
+    '/llms.txt must include Chain Branches API line'
+  );
+  assert.match(chainBranchesLine, /\?locale=vi\|en\|cs/);
+  assert.match(chainBranchesLine, /display_name/);
+  assert.match(chainBranchesLine, /`chain` and `data\.branches\[\]`/);
+  assert.doesNotMatch(chainBranchesLine, /[\u2013\u2014]/);
   const llmsTxtDirect = buildRateLlmsTxt();
   assert.equal(llmsTxtDirect, llmsBody);
   assert.equal(
@@ -6137,6 +6180,378 @@ async function runMcpTestSuite() {
     /\p{Cc}/u.test(noisyJson.result.structuredContent.product.display_name),
     false
   );
+
+  // 18. DOS/Rate#2510: Forward slug into sanitizeMcpDisplayName / formatProductDisplayTitle
+  // in get_chain_branches, get_item_relations, and get_genuine_deals fallback so inch size
+  // inferred from slug matches REST endpoints when raw name omits the model/inch token.
+  const slugFallbackItemId = '25100000-0000-4000-8000-000000000001';
+  const slugFallbackReaders: McpDataReaders = {
+    ...displayNameReaders,
+    getCachedCategorySlugById: async () => new Map([['cat-tvs-2510', 'tvs']]),
+    resolvePublishedChainItemBySlug: async (slug) =>
+      slug === 'samsung-qa65qn70h'
+        ? {
+            id: slugFallbackItemId,
+            slug: 'samsung-qa65qn70h',
+            name: 'Tivi Samsung Neo QLED',
+            categorySlug: 'tvs' as unknown as 'chains',
+          }
+        : null,
+    getCachedChainBranches: async () =>
+      normalizeChainBranchesPayload({
+        total: 1,
+        filtered_total: 1,
+        limit: 20,
+        offset: 0,
+        provinces: [{ code: 'ho-chi-minh', count: 1 }],
+        districts: [{ code: 'quan-1', province_code: 'ho-chi-minh', count: 1 }],
+        branches: [
+          {
+            item_id: '25100000-0000-4000-8000-000000000002',
+            slug: 'lg-oled55c4psa',
+            name: 'Tivi LG OLED',
+            category_slug: 'tvs',
+            thumbnail_url: null,
+            rating_score: 4.6,
+            user_rating_weighted: 4.6,
+            authentic_review_count: 10,
+            expert_rating: 8.8,
+            expert_source_count: 2,
+            address: '100 Dong Khoi, District 1',
+            province_code: 'ho-chi-minh',
+            district_code: 'quan-1',
+            price_min: 29_500_000,
+            price_max: 32_990_000,
+            price_tier: null,
+            price_unit: 'VND',
+            opening_hours: '08:30-21:30',
+            phone: null,
+            star_rating: null,
+          },
+        ],
+      }),
+    getCachedItemBySlug: async (slug) =>
+      slug === 'samsung-qa65qn70h'
+        ? {
+            id: slugFallbackItemId,
+            item_key: 'tvs:samsung-qa65qn70h',
+            slug: 'samsung-qa65qn70h',
+            name: 'Tivi Samsung Neo QLED',
+            brand: 'Samsung',
+            model: '',
+            category_id: 'cat-tvs-2510',
+            default_variant_id: null,
+            min_price: 24_500_000,
+            max_price: 27_990_000,
+            price_variant_count: 1,
+            merchant_count: 2,
+            listing_count: 2,
+            unknown_variant_listing_count: 0,
+            updated_at: FIXED_NOW_ISO,
+          }
+        : null,
+    getCachedItemRelations: async () =>
+      normalizeItemRelationsPayload({
+        forward: [
+          {
+            id: 'rel-2510-fwd',
+            relation_type: 'made_by',
+            role_label: null,
+            phase_or_scope: null,
+            is_primary: true,
+            confidence: 0.98,
+            source_url: null,
+            item: {
+              id: '25100000-0000-4000-8000-000000000003',
+              slug: 'lg-oled55c4psa',
+              name: 'Tivi LG OLED',
+              brand: 'LG',
+              category_slug: 'tvs',
+              category_name: 'TVs',
+              entity_type: 'product',
+              rating_score: 4.6,
+              user_rating_weighted: 4.6,
+              expert_rating: 9.0,
+              authentic_review_count: 12,
+            },
+          },
+        ],
+        reverse: [
+          {
+            id: 'rel-2510-rev',
+            relation_type: 'made_by',
+            role_label: null,
+            phase_or_scope: null,
+            is_primary: false,
+            confidence: 0.95,
+            source_url: null,
+            item: {
+              id: '25100000-0000-4000-8000-000000000004',
+              slug: 'sony-xr75x90l',
+              name: 'Tivi Sony Bravia',
+              brand: 'Sony',
+              category_slug: 'tvs',
+              category_name: 'TVs',
+              entity_type: 'product',
+              rating_score: 4.5,
+              user_rating_weighted: 4.5,
+              expert_rating: 8.6,
+              authentic_review_count: 8,
+              min_price: 35_000_000,
+              max_price: 38_000_000,
+            },
+          },
+        ],
+        reverse_stats: [],
+      }),
+    getCrossPlatformDealRadar:
+      async (): Promise<CrossPlatformDealRadarResponse> => ({
+        generatedAt: FIXED_NOW_ISO,
+        categoryFilter: 'tvs',
+        platformFilter: 'all',
+        totalClustersAnalyzed: 1,
+        totalOffersAnalyzed: 1,
+        totalMerchantsAnalyzed: 1,
+        genuineDeals: [
+          {
+            id: 'deal-tv-2510',
+            verdict: 'best_market_deal',
+            verdictBadgeVi: 'Gia Tot Nhat Hien Co',
+            productSlug: 'samsung-qa65qn70h',
+            productName: 'Tivi Samsung Neo QLED',
+            brand: 'Samsung',
+            categorySlug: 'tvs',
+            productHref: '/tvs/samsung-qa65qn70h',
+            imageUrl: null,
+            platform: 'dienmayxanh',
+            merchantId: 'merchant-dmx-2510',
+            merchantName: 'Dien May Xanh',
+            isOfficialMall: true,
+            merchantRiskScore: 5,
+            offerUrl: 'https://www.dienmayxanh.com/tivi/samsung-qa65qn70h',
+            priceCurrent: 24_500_000,
+            priceOriginal: 29_990_000,
+            marketMedianPrice: 27_000_000,
+            marketMinPrice: 24_500_000,
+            marketMaxPrice: 28_500_000,
+            savingsVsMedianVnd: 2_500_000,
+            savingsVsMedianPct: 9.3,
+            marketOfferCount: 3,
+            claimedDiscountPct: 18,
+            fakeMarkupPct: 0,
+            jreviewsScore10: 9.0,
+            explanationVi: 'Below market median',
+          },
+        ],
+        fakeSaleTraps: [],
+        priceSpreadLeaders: [],
+      }),
+  };
+
+  for (const loc of ['vi', 'en', 'cs'] as const) {
+    const chainBranchesRes = await handleMcpHttpPost(
+      makeMcpRequest(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: `slug-chain-branches-${loc}`,
+          method: 'tools/call',
+          params: {
+            name: 'get_chain_branches',
+            arguments: { slug: 'samsung-qa65qn70h', locale: loc },
+          },
+        })
+      ),
+      {
+        readers: slugFallbackReaders,
+        rateLimiter: displayMcpLimiter,
+        auditUrlRateLimiter: displayAuditLimiter,
+      }
+    );
+    assert.equal(chainBranchesRes.status, 200);
+    const chainBranchesBody = (await chainBranchesRes.json()) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          chain: { name: string; display_name: string };
+          branches: Array<{ name: string; display_name: string }>;
+        };
+      };
+    };
+    assert.equal(chainBranchesBody.result.isError, undefined);
+    const expectedChainDisplay = formatProductDisplayTitle(
+      {
+        slug: 'samsung-qa65qn70h',
+        name: 'Tivi Samsung Neo QLED',
+        category_slug: 'tvs',
+      },
+      loc,
+      { categorySlug: 'tvs' }
+    );
+    const expectedBranchDisplay = formatProductDisplayTitle(
+      {
+        slug: 'lg-oled55c4psa',
+        name: 'Tivi LG OLED',
+        category_slug: 'tvs',
+      },
+      loc,
+      { categorySlug: 'tvs' }
+    );
+    assert.equal(
+      chainBranchesBody.result.structuredContent.chain.name,
+      'Tivi Samsung Neo QLED'
+    );
+    assert.equal(
+      chainBranchesBody.result.structuredContent.chain.display_name,
+      expectedChainDisplay
+    );
+    assert.match(
+      chainBranchesBody.result.structuredContent.chain.display_name,
+      /65/
+    );
+    assert.equal(
+      chainBranchesBody.result.structuredContent.branches[0]?.name,
+      'Tivi LG OLED'
+    );
+    assert.equal(
+      chainBranchesBody.result.structuredContent.branches[0]?.display_name,
+      expectedBranchDisplay
+    );
+    assert.match(
+      chainBranchesBody.result.structuredContent.branches[0]?.display_name ??
+        '',
+      /55/
+    );
+
+    const itemRelationsRes = await handleMcpHttpPost(
+      makeMcpRequest(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: `slug-item-relations-${loc}`,
+          method: 'tools/call',
+          params: {
+            name: 'get_item_relations',
+            arguments: { slug: 'samsung-qa65qn70h', locale: loc },
+          },
+        })
+      ),
+      {
+        readers: slugFallbackReaders,
+        rateLimiter: displayMcpLimiter,
+        auditUrlRateLimiter: displayAuditLimiter,
+      }
+    );
+    assert.equal(itemRelationsRes.status, 200);
+    const itemRelationsBody = (await itemRelationsRes.json()) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          item: { name: string; display_name: string };
+          outgoing_relations: Array<{
+            target: { name: string; display_name: string };
+          }>;
+          incoming_relations: Array<{
+            source: { name: string; display_name: string };
+          }>;
+        };
+      };
+    };
+    assert.equal(itemRelationsBody.result.isError, undefined);
+    const expectedSummaryDisplay = formatProductDisplayTitle(
+      {
+        slug: 'samsung-qa65qn70h',
+        name: 'Tivi Samsung Neo QLED',
+        brand: 'Samsung',
+        category_slug: 'tvs',
+      },
+      loc,
+      { categorySlug: 'tvs' }
+    );
+    const expectedTargetDisplay = formatProductDisplayTitle(
+      {
+        slug: 'lg-oled55c4psa',
+        name: 'Tivi LG OLED',
+        brand: 'LG',
+        category_slug: 'tvs',
+      },
+      loc,
+      { categorySlug: 'tvs' }
+    );
+    const expectedSourceDisplay = formatProductDisplayTitle(
+      {
+        slug: 'sony-xr75x90l',
+        name: 'Tivi Sony Bravia',
+        brand: 'Sony',
+        category_slug: 'tvs',
+      },
+      loc,
+      { categorySlug: 'tvs' }
+    );
+    assert.equal(
+      itemRelationsBody.result.structuredContent.item.display_name,
+      expectedSummaryDisplay
+    );
+    assert.match(
+      itemRelationsBody.result.structuredContent.item.display_name,
+      /65/
+    );
+    assert.equal(
+      itemRelationsBody.result.structuredContent.outgoing_relations[0]?.target
+        .display_name,
+      expectedTargetDisplay
+    );
+    assert.match(
+      itemRelationsBody.result.structuredContent.outgoing_relations[0]?.target
+        .display_name ?? '',
+      /55/
+    );
+    assert.equal(
+      itemRelationsBody.result.structuredContent.incoming_relations[0]?.source
+        .display_name,
+      expectedSourceDisplay
+    );
+    assert.match(
+      itemRelationsBody.result.structuredContent.incoming_relations[0]?.source
+        .display_name ?? '',
+      /75/
+    );
+
+    const dealsFallbackRes = await handleMcpHttpPost(
+      makeMcpRequest(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: `slug-deals-fallback-${loc}`,
+          method: 'tools/call',
+          params: {
+            name: 'get_genuine_deals',
+            arguments: { category: 'tvs', locale: loc },
+          },
+        })
+      ),
+      {
+        readers: slugFallbackReaders,
+        rateLimiter: displayMcpLimiter,
+        auditUrlRateLimiter: displayAuditLimiter,
+      }
+    );
+    assert.equal(dealsFallbackRes.status, 200);
+    const dealsFallbackBody = (await dealsFallbackRes.json()) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          deals: Array<{ product_name: string; display_name: string }>;
+        };
+      };
+    };
+    assert.equal(dealsFallbackBody.result.isError, undefined);
+    assert.equal(
+      dealsFallbackBody.result.structuredContent.deals[0]?.display_name,
+      expectedSummaryDisplay
+    );
+    assert.match(
+      dealsFallbackBody.result.structuredContent.deals[0]?.display_name ?? '',
+      /65/
+    );
+  }
 
   console.warn(
     '  ✅ Rate Shopping MCP Server v1.1.0 (/api/mcp), /llms.txt & /.well-known/mcp.json suite passed (#1896)'

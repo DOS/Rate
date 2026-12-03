@@ -104,7 +104,7 @@ export function sponsorshipBadgeKey(
   return SPONSORSHIP_BADGE_KEYS[independence] ?? null;
 }
 
-export type WeightExplanationKey =
+type WeightExplanationKey =
   | 'weightExplanationShippingOnly'
   | 'weightExplanationFiller'
   | 'weightExplanationSabotage'

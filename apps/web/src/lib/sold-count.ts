@@ -1,4 +1,4 @@
-export const MAX_DISPLAY_SOLD_COUNT = 100_000_000;
+const MAX_DISPLAY_SOLD_COUNT = 100_000_000;
 
 const INVALID_SOLD_LABELS = new Set([
   '0',

@@ -116,7 +116,7 @@ function setCatalogOwnSlug(
   }
 }
 
-export function resolveCatalogVersusSideSlug(
+function resolveCatalogVersusSideSlug(
   slug: string,
   itemSlugBySlug?: Readonly<Record<string, string>> | null
 ): string {
@@ -328,7 +328,7 @@ function resolveExplicitMasterCategorySlug(
   return null;
 }
 
-export function resolveCatalogExportCurrency(
+function resolveCatalogExportCurrency(
   p: Pick<
     MasterProduct,
     'slug' | 'name' | 'model' | 'category_id' | 'metadata' | 'specifications'
@@ -450,7 +450,7 @@ export type CatalogMarkdownKey =
   | 'toolbar.mdColPriceSignal'
   | 'toolbar.unratedText';
 
-export function formatCatalogMarkdownPriceHeader(
+function formatCatalogMarkdownPriceHeader(
   rawVndHeader: string,
   currencyMode: CatalogExportCurrencyMode
 ): string {

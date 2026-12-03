@@ -45,9 +45,9 @@ export interface ItemSizeStripContext {
 }
 
 /** More sizes than this load on demand. */
-export const LAZY_ITEM_SIZES_ABOVE = 4;
+const LAZY_ITEM_SIZES_ABOVE = 4;
 /** Or when the other sizes' panel data would add about this many bytes. */
-export const LAZY_ITEM_PANEL_BYTES = 150_000;
+const LAZY_ITEM_PANEL_BYTES = 150_000;
 
 /**
  * Whether an Item page loads its other sizes on demand: above 4 sizes, or

@@ -456,7 +456,7 @@ export function buildLeaderboardItemSlugMap(
   return map;
 }
 
-export function resolveLeaderboardVersusSideSlug(
+function resolveLeaderboardVersusSideSlug(
   slug: string,
   itemSlugBySlug?: Readonly<Record<string, string>> | null
 ): string {
@@ -482,7 +482,7 @@ export function isSameLeaderboardVersusItem(
   );
 }
 
-export function isValidLeaderboardVersusPair(
+function isValidLeaderboardVersusPair(
   slugA: string,
   slugB: string,
   itemSlugBySlug?: Readonly<Record<string, string>> | null

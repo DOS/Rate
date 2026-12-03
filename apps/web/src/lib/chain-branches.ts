@@ -494,7 +494,7 @@ export async function getChainItemIdsBySector(
   return normalizeUuidList(data);
 }
 
-export type ChainBranchParentCategorySlug = 'chains' | 'banks';
+type ChainBranchParentCategorySlug = 'chains' | 'banks';
 
 const CHAIN_BRANCH_PARENT_CATEGORY_SLUGS: readonly ChainBranchParentCategorySlug[] =
   ['chains', 'banks'];

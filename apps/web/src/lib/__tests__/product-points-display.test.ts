@@ -1013,7 +1013,7 @@ export async function runProductPointsDisplaySuite(): Promise<void> {
       pointsReviewCount: 128,
     })
   );
-  assert.match(enHtml, /Updated 2\/11\/2026 · from 128 reviews/);
+  assert.match(enHtml, /Updated Nov 2, 2026 · from 128 reviews/);
   assert.match(enHtml, /· 18 people/);
   assert.match(enHtml, /lang="vi">Ảnh đêm rõ nét, ít nhiễu</);
 
