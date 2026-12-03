@@ -175,7 +175,7 @@ const ROWS: readonly ApplianceRow[] = [
     url: 'https://www.samsung.com/vn/refrigerators/top-mount-freezer/rt6300c-top-mount-freezer-optimal-fresh-and-space-max-406l-black-rt42cg6584b1sv/',
     colors: ['Đen'],
     description:
-      'Tủ lạnh Samsung RT42CG6584B1SV, dung tích sử dụng 406 lít (ngăn đông 93 lít, ngăn mát 313 lít), máy nén inverter, môi chất lạnh R600a, nhãn năng lượng 5 sao, màu Đen.',
+      'Tủ lạnh Samsung RT42CG6584B1SV, dung tích sử dụng 406 lít (ngăn đông 93 lít, ngăn mát 313 lít), máy nén inverter, môi chất lạnh R600a, nhãn năng lượng 5 sao, màu đen.',
     dimensions: '700 x 1785 x 672 mm (width x height x depth)',
     build:
       'Features: No Frost, Multi Flow, Optimal Fresh+ soft freezer, Active Fresh Filter, egg tray, external water dispenser',
@@ -200,9 +200,9 @@ const ROWS: readonly ApplianceRow[] = [
     model: 'SJ-X215V-SL',
     itemSlug: 'sj-x215v-sl',
     url: 'https://vn.sharp/tu-lanh/sj-x215v-sl',
-    colors: ['Màu xám (SL)'],
+    colors: ['xám (SL)'],
     description:
-      'Tủ lạnh Sharp SJ-X215V-SL, dung tích sử dụng 197 lít (ngăn đông 52 lít, ngăn mát 145 lít), dung tích tổng 215 lít, máy nén inverter, môi chất lạnh R600a, màu Màu xám (SL).',
+      'Tủ lạnh Sharp SJ-X215V-SL, dung tích sử dụng 197 lít (ngăn đông 52 lít, ngăn mát 145 lít), dung tích tổng 215 lít, máy nén inverter, môi chất lạnh R600a, màu xám (SL).',
     dimensions: '545 x 1425 x 560 mm (width x height x depth)',
     build: 'Features: deodorizing, egg tray, multi-flow cooling, fresh compartment',
     custom: {
@@ -243,9 +243,9 @@ const ROWS: readonly ApplianceRow[] = [
     model: 'NR-XZ520CWKV',
     itemSlug: 'nr-xz520cwkv',
     url: 'https://www.panasonic.com/vn/consumer/home-appliances/fridge/slot-in-style-edition/nr-xz520cwkv.html',
-    colors: ['Màu đen mờ'],
+    colors: ['đen mờ'],
     description:
-      'Tủ lạnh Panasonic NR-XZ520CWKV, dung tích sử dụng 445 lít (ngăn đông 158 lít, ngăn mát 287 lít), máy nén inverter, môi chất lạnh R600a, nhãn năng lượng 4 sao, màu Màu đen mờ.',
+      'Tủ lạnh Panasonic NR-XZ520CWKV, dung tích sử dụng 445 lít (ngăn đông 158 lít, ngăn mát 287 lít), máy nén inverter, môi chất lạnh R600a, nhãn năng lượng 4 sao, màu đen mờ.',
     dimensions: '810 x 650 x 1730 mm (width x depth x height)',
     custom: {
       capacity_liters: 445,
@@ -271,9 +271,9 @@ const ROWS: readonly ApplianceRow[] = [
     model: 'AQR-M570XA(FS)',
     itemSlug: 'aqr-m570xafs',
     url: 'https://aquavietnam.com.vn/san-pham/aqr-m570xafs/',
-    colors: ['Màu Đen'],
+    colors: ['đen'],
     description:
-      'Tủ lạnh Aqua AQR-M570XA(FS), dung tích sử dụng 506 lít (ngăn đông 181 lít, ngăn mát 325 lít), môi chất lạnh R600a, màu Màu Đen.',
+      'Tủ lạnh Aqua AQR-M570XA(FS), dung tích sử dụng 506 lít (ngăn đông 181 lít, ngăn mát 325 lít), môi chất lạnh R600a, màu đen.',
     dimensions: '834 x 594 x 1850 mm (width x depth x height)',
     custom: {
       capacity_liters: 506,
@@ -291,9 +291,9 @@ const ROWS: readonly ApplianceRow[] = [
     model: 'AQR-T160FA(BS)',
     itemSlug: 'aqr-t160fabs',
     url: 'https://aquavietnam.com.vn/san-pham/aqr-t160fabs/',
-    colors: ['Màu Đen'],
+    colors: ['đen'],
     description:
-      'Tủ lạnh Aqua AQR-T160FA(BS), dung tích sử dụng 130 lít (ngăn đông 36 lít, ngăn mát 94 lít), dung tích tổng 143 lít, màu Màu Đen.',
+      'Tủ lạnh Aqua AQR-T160FA(BS), dung tích sử dụng 130 lít (ngăn đông 36 lít, ngăn mát 94 lít), dung tích tổng 143 lít, màu đen.',
     dimensions: '470 x 543 x 1175 mm (width x depth x height)',
     custom: {
       capacity_liters: 130,
@@ -313,7 +313,7 @@ const ROWS: readonly ApplianceRow[] = [
     url: 'https://aquavietnam.com.vn/san-pham/aqr-t225falb-2/',
     colors: ['Đen'],
     description:
-      'Tủ lạnh Aqua AQR-T225FA(LB), dung tích sử dụng 189 lít (ngăn đông 55 lít, ngăn mát 134 lít), màu Đen.',
+      'Tủ lạnh Aqua AQR-T225FA(LB), dung tích sử dụng 189 lít (ngăn đông 55 lít, ngăn mát 134 lít), màu đen.',
     dimensions: '545 x 565 x 1340 mm (width x depth x height)',
     custom: {
       capacity_liters: 189,
@@ -350,7 +350,7 @@ const ROWS: readonly ApplianceRow[] = [
     url: 'https://aquavietnam.com.vn/san-pham/aqr-m535xawgb/',
     colors: ['Đen'],
     description:
-      'Tủ lạnh Aqua AQR-M535XA(WGB), dung tích sử dụng 451 lít (ngăn đông 164 lít, ngăn mát 287 lít), màu Đen.',
+      'Tủ lạnh Aqua AQR-M535XA(WGB), dung tích sử dụng 451 lít (ngăn đông 164 lít, ngăn mát 287 lít), màu đen.',
     dimensions: '754 x 594 x 1850 mm (width x depth x height)',
     custom: {
       capacity_liters: 451,
@@ -406,9 +406,9 @@ const ROWS: readonly ApplianceRow[] = [
     model: 'FV1409S4M1',
     itemSlug: 'fv1409s4m1',
     url: 'https://www.lg.com/vn/giat-say/may-giat-long-ngang/fv1409s4m1/',
-    colors: ['Màu đen vừa'],
+    colors: ['đen vừa'],
     description:
-      'Máy giặt cửa trước LG FV1409S4M1, khối lượng giặt 9 kg, tốc độ vắt tối đa 1400 vòng/phút, truyền động trực tiếp inverter, kết nối Wi-Fi, màu Màu đen vừa.',
+      'Máy giặt cửa trước LG FV1409S4M1, khối lượng giặt 9 kg, tốc độ vắt tối đa 1400 vòng/phút, truyền động trực tiếp inverter, kết nối Wi-Fi, màu đen vừa.',
     dimensions: '600 x 850 x 565 mm (width x height x depth)',
     build:
       'Features: steam, add-item door, child lock, AI DD, LoadSense, smart diagnosis, Wi-Fi (ThinQ), remote start, suds detection, vibration sensor',
@@ -429,9 +429,9 @@ const ROWS: readonly ApplianceRow[] = [
     model: 'T2519SX5G',
     itemSlug: 't2519sx5g',
     url: 'https://www.lg.com/vn/giat-say/may-giat-long-dung/t2519sx5g/',
-    colors: ['Màu xám than'],
+    colors: ['xám than'],
     description:
-      'Máy giặt cửa trên LG T2519SX5G, khối lượng giặt 19 kg, truyền động trực tiếp inverter, kết nối Wi-Fi, màu Màu xám than.',
+      'Máy giặt cửa trên LG T2519SX5G, khối lượng giặt 19 kg, truyền động trực tiếp inverter, kết nối Wi-Fi, màu xám than.',
     dimensions: '651 x 1060 x 680 mm (width x height x depth)',
     build:
       'Features: steam, child lock, AI DD, LoadSense, TurboWash, smart diagnosis, Wi-Fi (ThinQ), remote start, JetSpray',
@@ -453,12 +453,11 @@ const ROWS: readonly ApplianceRow[] = [
     url: 'https://doux.com.vn/san-pham/may-giat-say-doux-12-chuc-nang-dx-1335/',
     colors: ['trắng', 'hồng', 'xanh'],
     description: 'Máy giặt cửa trên Doux DX-1335, khối lượng giặt 4,5 kg, màu trắng, hồng, xanh.',
-    dimensions: '46 x 44 x 74 cm (as the page states them)',
+    dimensions: '46 x 44 x 74 cm',
     custom: {
       capacity_kg: 4.5,
       weight_kg: 16,
       drum_type: 'top_load',
-      noise_db_wash_max: 62,
     },
     aliases: ['Máy giặt Doux 4,5 kg DX-1335', 'Máy giặt Doux DX-1335'],
   },
@@ -609,9 +608,9 @@ const ROWS: readonly ApplianceRow[] = [
     model: 'NA-FD125V4BV',
     itemSlug: 'na-fd125v4bv',
     url: 'https://www.panasonic.com/vn/consumer/home-appliances/washing-machine/top-loading/na-fd125v4bv.html',
-    colors: ['Màu đen'],
+    colors: ['đen'],
     description:
-      'Máy giặt cửa trên Panasonic NA-FD125V4BV, khối lượng giặt 12,5 kg, truyền động trực tiếp inverter, màu Màu đen.',
+      'Máy giặt cửa trên Panasonic NA-FD125V4BV, khối lượng giặt 12,5 kg, truyền động trực tiếp inverter, màu đen.',
     dimensions: '640 x 705 x 1112 mm (width x depth x height)',
     custom: {
       capacity_kg: 12.5,
@@ -628,9 +627,9 @@ const ROWS: readonly ApplianceRow[] = [
     model: 'NA-FJ90X1DV',
     itemSlug: 'na-fj90x1dv',
     url: 'https://www.panasonic.com/vn/consumer/home-appliances/washing-machine/top-loading/na-fj90x1dv.html',
-    colors: ['Màu xám bạc'],
+    colors: ['xám bạc'],
     description:
-      'Máy giặt cửa trên Panasonic NA-FJ90X1DV, khối lượng giặt 9 kg, truyền động trực tiếp inverter, màu Màu xám bạc.',
+      'Máy giặt cửa trên Panasonic NA-FJ90X1DV, khối lượng giặt 9 kg, truyền động trực tiếp inverter, màu xám bạc.',
     dimensions: '554 x 604 x 1042 mm (width x depth x height)',
     custom: {
       capacity_kg: 9,
@@ -648,7 +647,7 @@ const ROWS: readonly ApplianceRow[] = [
     itemSlug: 'aqd-a852jbk',
     url: 'https://aquavietnam.com.vn/san-pham/aqd-a852j-bk/',
     colors: ['Đen'],
-    description: 'Máy giặt Aqua AQD-A852J.BK, tốc độ vắt tối đa 1400 vòng/phút, màu Đen.',
+    description: 'Máy giặt Aqua AQD-A852J.BK, tốc độ vắt tối đa 1400 vòng/phút, màu đen.',
     custom: {
       dryer_capacity_kg: 8.5,
       spin_rpm: 1400,
@@ -814,7 +813,7 @@ const ROWS: readonly ApplianceRow[] = [
     colors: ['Trắng trơn - Mặt hiển thị số'],
     description:
       'Điều hòa Sunhouse SHR-AW12IC650, 1 chiều (chỉ làm mát), inverter, công suất làm lạnh 12000 BTU/h, môi chất lạnh R32, màu Trắng trơn - Mặt hiển thị số.',
-    dimensions: 'indoor 790 x 275 x 192 mm; outdoor 712 x 276 x 459 mm (as the page states them)',
+    dimensions: 'indoor 790 x 275 x 192 mm; outdoor 712 x 276 x 459 mm',
     custom: {
       power_supply: '220-240V~/50Hz/1P',
       btu: 12000,
@@ -873,7 +872,7 @@ const ROWS: readonly ApplianceRow[] = [
     colors: ['Trắng'],
     description:
       'Điều hòa Toshiba RAS-H13Z1KCVG-V, 1 chiều (chỉ làm mát), inverter, công suất làm lạnh 12000 BTU/h, môi chất lạnh R32, màu Trắng.',
-    dimensions: 'indoor 288 x 770 x 225 mm; outdoor 530 x 660 x 240 mm (as the page states them)',
+    dimensions: 'indoor 288 x 770 x 225 mm; outdoor 530 x 660 x 240 mm',
     custom: {
       inverter: true,
       cooling_ways: 1,
@@ -1235,7 +1234,7 @@ const ROWS: readonly ApplianceRow[] = [
     url: 'https://vn.sharp/may-loc-khi/ki-n40v-h',
     colors: ['Đen'],
     description:
-      'Máy lọc không khí Sharp KI-N40V-H, diện tích phòng 28 m², độ ồn 17 đến 46 dB, màu Đen.',
+      'Máy lọc không khí Sharp KI-N40V-H, diện tích phòng 28 m², độ ồn 17 đến 46 dB, màu đen.',
     dimensions: '384 x 619 x 230 mm (width x height x depth)',
     weightG: 8200,
     build:
@@ -1257,7 +1256,7 @@ const ROWS: readonly ApplianceRow[] = [
     url: 'https://elmich.vn/may-loc-khong-khi-elmich-ape9323',
     colors: [],
     description: 'Máy lọc không khí Elmich APE9323, diện tích phòng 21 m², bộ lọc HEPA H13.',
-    dimensions: '190 x 190 x 365 mm (as the page states them)',
+    dimensions: '190 x 190 x 365 mm',
     weightG: 1743,
     custom: {
       coverage_m2: 21,
@@ -1274,10 +1273,10 @@ const ROWS: readonly ApplianceRow[] = [
     itemSlug: 'ape9324',
     url: 'https://elmich.vn/may-loc-khong-khi-elmich-ape-9324',
     colors: [],
-    description: 'Máy lọc không khí Elmich APE9324, diện tích phòng 30 m², bộ lọc HEPA H13.',
+    description: 'Máy lọc không khí Elmich APE9324, diện tích phòng 28 đến 30 m², bộ lọc HEPA H13.',
     weightG: 3910,
     custom: {
-      coverage_m2: 30,
+      coverage_m2_range: '28-30',
       hepa_grade: 'H13',
       power_supply: '220VAC',
     },
