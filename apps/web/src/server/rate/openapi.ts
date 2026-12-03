@@ -208,6 +208,115 @@ const DISPLAY_NAME_SCHEMA = {
     'Localized human-readable product title for the requested `?locale=` (`vi`, `en`, or `cs`, defaulting to `vi`). Raw `name` stays unchanged.',
 } as const;
 
+const LOCALIZED_DISPLAY_NAMES_MAP_SCHEMA = {
+  type: 'object',
+  description:
+    'Optional map of localized product display titles keyed by locale (`vi`, `en`, `cs`).',
+  properties: {
+    vi: { type: 'string' },
+    en: { type: 'string' },
+    cs: { type: 'string' },
+  },
+  additionalProperties: { type: 'string' },
+} as const;
+
+const AUDITED_REVIEW_BASE_REQUIRED = [
+  'id',
+  'author_name',
+  'rating_star',
+  'comment',
+  'variation',
+  'created_at',
+  'reviewer_type',
+  'upvotes',
+  'downvotes',
+  'report_count',
+  'helpfulness_weight',
+  'include_in_rating',
+  'criteria_ratings',
+  'verdict',
+  'fake_probability',
+  'flag_category',
+  'reason',
+  'signals',
+  'trust_assessment',
+] as const;
+
+const AUDITED_REVIEW_BASE_PROPERTIES: Record<
+  string,
+  Record<string, unknown>
+> = {
+  id: { type: 'string', format: 'uuid' },
+  author_name: { type: 'string' },
+  rating_star: { type: 'number', minimum: 0, maximum: 5 },
+  comment: { type: 'string' },
+  variation: { type: ['string', 'null'] },
+  created_at: { type: 'string', format: 'date-time' },
+  reviewer_type: { type: 'string', enum: ['user', 'expert'] },
+  upvotes: { type: 'integer', minimum: 0 },
+  downvotes: { type: 'integer', minimum: 0 },
+  report_count: { type: 'integer', minimum: 0 },
+  helpfulness_weight: { type: 'number', minimum: 0 },
+  include_in_rating: { type: 'boolean' },
+  criteria_ratings: {
+    type: 'object',
+    additionalProperties: { type: 'number' },
+  },
+  verdict: {
+    type: ['string', 'null'],
+    enum: ['authentic', 'suspicious', 'fake', 'unanalyzed', null],
+  },
+  fake_probability: { type: ['number', 'null'] },
+  flag_category: {
+    type: 'string',
+    enum: [
+      'authentic',
+      'low_value_coin_spam',
+      'seeding_fake',
+      'competitor_sabotage',
+      'review_bombing',
+    ],
+  },
+  reason: { type: ['string', 'null'] },
+  signals: { type: ['object', 'null'], additionalProperties: true },
+  trust_assessment: {
+    type: 'object',
+    additionalProperties: true,
+    description:
+      'Three-axis review trust assessment (`authenticity`, `independence`, `depth`, `routesTo`, `sponsorshipBadgeVi`, `breakdown`, `wilsonScore`).',
+    properties: {
+      authenticity: {
+        type: 'string',
+        enum: [
+          'genuine',
+          'doubtful',
+          'fabricated',
+          'sabotage',
+          'bombing',
+          'copied',
+        ],
+      },
+      independence: {
+        type: 'string',
+        enum: [
+          'organic',
+          'affiliate',
+          'incentivized',
+          'sponsored_balanced',
+          'sponsored_promo',
+          'undisclosed_paid',
+          'conflict_of_interest',
+        ],
+      },
+      depth: { type: 'string' },
+      routesTo: { type: 'string', enum: ['product', 'merchant'] },
+      sponsorshipBadgeVi: { type: ['string', 'null'] },
+      breakdown: { type: 'object', additionalProperties: true },
+      wilsonScore: { type: 'number' },
+    },
+  },
+};
+
 const CANONICAL_DIRECTORY_SLUGS = Array.from(
   new Set(
     ALL_CANONICAL_CATEGORY_SLUGS.map(
@@ -2849,7 +2958,9 @@ function buildBaseRateOpenApiSpec(
                           },
                           recent_reviews: {
                             type: 'array',
-                            items: { type: 'object' },
+                            items: {
+                              $ref: '#/components/schemas/MerchantRecentReviewItem',
+                            },
                           },
                         },
                       },
@@ -3363,6 +3474,14 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Live platform telemetry object.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', const: true },
+                  data: { $ref: '#/components/schemas/PlatformStatsPayload' },
+                },
+              }),
             },
           },
         },
@@ -4147,6 +4266,138 @@ function buildBaseRateOpenApiSpec(
               enum: ['basic', 'complete', 'excellent', null],
               description:
                 'Public quality tier of the review; null when it is not scored yet or is gated. The 0-100 value score is private to the writer.',
+            },
+          },
+        },
+        MerchantRecentReviewItem: {
+          type: 'object',
+          additionalProperties: true,
+          description:
+            'Recent audited buyer review entry returned inside `data.recent_reviews[]` by GET /api/v1/rate/merchants/{id}.',
+          required: [
+            ...AUDITED_REVIEW_BASE_REQUIRED,
+            'product_id',
+            'product_title',
+            'product_display_name',
+            'master_slug',
+            'master_category_slug',
+            'value_tier',
+          ],
+          properties: {
+            ...AUDITED_REVIEW_BASE_PROPERTIES,
+            product_id: { type: 'string', format: 'uuid' },
+            product_title: {
+              type: 'string',
+              description: 'Raw marketplace listing title.',
+            },
+            product_display_name: {
+              type: 'string',
+              description:
+                'Localized product display title for the requested `?locale=` (`vi`, `en`, or `cs`, defaulting to `vi`), falling back to `product_title`.',
+            },
+            product_display_names: LOCALIZED_DISPLAY_NAMES_MAP_SCHEMA,
+            master_slug: { type: ['string', 'null'] },
+            master_category_slug: { type: ['string', 'null'] },
+            value_tier: {
+              type: ['string', 'null'],
+              enum: ['basic', 'complete', 'excellent', null],
+              description:
+                'Public quality tier of the review; null when it is not scored yet or is gated.',
+            },
+          },
+        },
+        RecentReviewSampleItem: {
+          type: 'object',
+          additionalProperties: true,
+          description:
+            'Recent audited review sample entry returned inside `data.recentReviewsSample[]` by GET /api/v1/rate/stats.',
+          required: [
+            ...AUDITED_REVIEW_BASE_REQUIRED,
+            'productTitle',
+            'product_display_name',
+            'masterSlug',
+            'masterId',
+            'masterRouteHref',
+          ],
+          properties: {
+            ...AUDITED_REVIEW_BASE_PROPERTIES,
+            productTitle: {
+              type: 'string',
+              description: 'Raw marketplace listing title.',
+            },
+            product_display_name: {
+              type: 'string',
+              description:
+                'Localized product display title for the requested `?locale=` (`vi`, `en`, or `cs`, defaulting to `vi`), falling back to `productTitle`.',
+            },
+            productDisplayNames: LOCALIZED_DISPLAY_NAMES_MAP_SCHEMA,
+            masterSlug: { type: ['string', 'null'] },
+            masterId: { type: ['string', 'null'], format: 'uuid' },
+            masterRouteHref: { type: ['string', 'null'] },
+          },
+        },
+        PlatformStatsPayload: {
+          type: 'object',
+          additionalProperties: true,
+          description:
+            'Live platform telemetry, category product counts, and recent AI-audited review samples returned under `data` by GET /api/v1/rate/stats.',
+          required: [
+            'masterProductsCount',
+            'listingsCount',
+            'merchantsCount',
+            'priceObservationsCount',
+            'totalReviewsCount',
+            'authenticReviewsCount',
+            'filteredSeedingCount',
+            'authenticRatioPct',
+            'categoriesWithCounts',
+            'recentReviewsSample',
+          ],
+          properties: {
+            masterProductsCount: { type: 'integer', minimum: 0 },
+            listingsCount: { type: 'integer', minimum: 0 },
+            merchantsCount: { type: 'integer', minimum: 0 },
+            priceObservationsCount: { type: 'integer', minimum: 0 },
+            totalReviewsCount: { type: 'integer', minimum: 0 },
+            authenticReviewsCount: { type: 'integer', minimum: 0 },
+            filteredSeedingCount: { type: 'integer', minimum: 0 },
+            authenticRatioPct: {
+              type: 'number',
+              minimum: 0,
+              maximum: 100,
+            },
+            categoriesWithCounts: {
+              type: 'array',
+              items: {
+                type: 'object',
+                additionalProperties: true,
+                required: [
+                  'id',
+                  'parent_id',
+                  'name',
+                  'slug',
+                  'icon',
+                  'display_order',
+                  'productCount',
+                  'routeHref',
+                ],
+                properties: {
+                  id: { type: 'string', format: 'uuid' },
+                  parent_id: { type: ['string', 'null'], format: 'uuid' },
+                  name: { type: 'string' },
+                  slug: { type: 'string' },
+                  icon: { type: ['string', 'null'] },
+                  display_order: { type: 'integer' },
+                  productCount: { type: 'integer', minimum: 0 },
+                  routeHref: { type: 'string' },
+                },
+              },
+            },
+            recentReviewsSample: {
+              type: 'array',
+              items: {
+                $ref: '#/components/schemas/RecentReviewSampleItem',
+              },
             },
           },
         },
