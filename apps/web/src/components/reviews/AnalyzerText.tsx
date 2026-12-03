@@ -25,7 +25,9 @@ export default function AnalyzerText({ text }: { text: string }) {
   return (
     <>
       <span lang="vi">{copy.text}</span>{' '}
-      <span className="text-muted small">({t('originalVietnamese')})</span>
+      <span className="text-fg-secondary text-[13px]">
+        ({t('originalVietnamese')})
+      </span>
     </>
   );
 }

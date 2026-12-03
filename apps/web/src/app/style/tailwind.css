@@ -12,6 +12,7 @@
 @source "../../components/elementary/LocaleSwitcher.tsx";
 @source "../../components/elementary/ExportMenu.tsx";
 @source "../../components/elementary/StarRating.tsx";
+@source "../../components/elementary/ThumbImage.tsx";
 @source "../../components/compare/CompareQuickToggle.tsx";
 @source "../../components/compare/CompareTrayBar.tsx";
 @source "../../components/compare/CompareTraySkipLink.tsx";
@@ -34,6 +35,7 @@
 @source "../../components/product/ProductVariantLinks.tsx";
 @source "../../components/product/item/ItemVariantPicker.tsx";
 @source "../../components/product/item/ItemLazySizePanel.tsx";
+@source "../../components/reviews/AnalyzerText.tsx";
 @source "../../components/reviews/JReviewsSection.tsx";
 @source "../../components/reviews/ReviewFormV2.tsx";
 @source "../../components/price-history/PriceHistorySection.tsx";
