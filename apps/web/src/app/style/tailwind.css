@@ -48,6 +48,7 @@
 @source "../../app/[locale]/page.tsx";
 @source "../../app/[locale]/error.tsx";
 @source "../../app/[locale]/about-us/page.tsx";
+@source "../../app/[locale]/compare/page.tsx";
 @source "../../app/[locale]/compare/[versus]/page.tsx";
 @source "../../app/[locale]/contact-us/page.tsx";
 @source "../../app/[locale]/deals/page.tsx";
