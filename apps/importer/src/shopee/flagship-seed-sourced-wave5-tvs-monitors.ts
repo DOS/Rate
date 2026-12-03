@@ -24,7 +24,8 @@ import { AVAILABLE, seed } from './flagship-seed-sourced-wave3-appliances.js';
  * What a page does not state is left out, never filled from a template (DOS/Rate#1858): no
  * panel technology on the LG 75NU855BPSA ("4K UHD" only) or the Samsung UA65U8500H (a Crystal UHD
  * line, no panel row), no certification list, no price. A TV `chip` is only the processor
- * name the page itself prints; none is invented. Values that do not fit a spec field sit in
+ * name the page itself prints; none is invented. The Samsung Q5F pages print only "Hyper Real",
+ * a picture-engine name and not a SoC, so those two seeds carry no `chip`. Values that do not fit a spec field sit in
  * `custom_fields`, using the wording the Production masters already carry (`panel_tech`,
  * `resolution`, `panel_type`, `refresh_rate_hz`, `response_time_ms`), so the backfill only fills
  * empty fields. Bluetooth is the version only (DOS/Rate#1955).
@@ -77,7 +78,8 @@ interface TvInput {
   readonly resolution: string;
   readonly refreshHz: number;
   readonly features: string;
-  readonly chipset: string;
+  /** Only a processor/SoC name the page prints; omitted when the page names none. */
+  readonly chipset?: string;
   readonly os: string;
   readonly loudspeaker: string;
   readonly audioFeatures?: string;
@@ -132,7 +134,7 @@ function samsungTv(input: TvInput): FlagshipDeviceSeed {
         refresh_rate_hz: input.refreshHz,
         features: input.features,
       },
-      hardware: { chipset: input.chipset, os: input.os },
+      hardware: input.chipset ? { chipset: input.chipset, os: input.os } : { os: input.os },
       multimedia,
       connectivity: {
         bluetooth: input.bluetooth,
@@ -144,7 +146,9 @@ function samsungTv(input: TvInput): FlagshipDeviceSeed {
       regulatory: {},
       custom_fields: customFields,
     },
-    keySpecs: { screen: `${input.inch}"`, chip: input.chipset },
+    keySpecs: input.chipset
+      ? { screen: `${input.inch}"`, chip: input.chipset }
+      : { screen: `${input.inch}"` },
     aliases: input.aliases,
   });
 }
@@ -331,7 +335,6 @@ const SAMSUNG_TVS: FlagshipDeviceSeed[] = [
       resolution: '1920 x 1080',
       refreshHz: 50,
       features: 'Quantum HDR, HDR10+, Micro Dimming Pro',
-      chipset: 'Hyper Real',
       loudspeaker: '2ch, 20 W (RMS)',
       audioFeatures: 'Q-Symphony',
       bluetooth: '5.2',

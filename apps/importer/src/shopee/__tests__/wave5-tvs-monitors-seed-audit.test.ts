@@ -269,14 +269,15 @@ test('the backfill is fill-only: a seed repeats the wording Production already h
 });
 
 test('a TV chip is only a processor name the manufacturer page prints, never invented', () => {
-  const printed: Readonly<Record<string, string>> = {
+  // The Samsung Q5F pages print only "Hyper Real" (a picture-engine name, not a SoC): no chip.
+  const printed: Readonly<Record<string, string | undefined>> = {
     'samsung:ua55m1eh:unknown': 'Mini LED Processor 4K',
     'samsung:55m77h:unknown': 'Mini LED Processor 4K',
     'samsung:ua65m8xha:unknown': 'NQ4 AI Gen2 Processor',
     'samsung:qa65s90h:unknown': 'NQ4 AI Gen3 Processor',
     'samsung:qa77s90h:unknown': 'NQ4 AI Gen3 Processor',
-    'samsung:qa43q5fa:unknown': 'Hyper Real',
-    'samsung:qa43q5faakxxv:unknown': 'Hyper Real',
+    'samsung:qa43q5fa:unknown': undefined,
+    'samsung:qa43q5faakxxv:unknown': undefined,
     'samsung:qa65qn70h:unknown': 'NQ4 AI Processor',
     'samsung:ua65u8500h:unknown': 'Crystal Processor 4K',
     'lg:65qned70bsa:unknown': 'Alpha 7 AI Processor 4K Gen9',
@@ -285,6 +286,7 @@ test('a TV chip is only a processor name the manufacturer page prints, never inv
     'sony:k-50s25vm2:unknown': '4K Processor X1',
   };
   for (const seed of SOURCED_SEEDS_WAVE5_TVS) {
+    assert.ok(seed.model_key in printed, seed.model_key);
     assert.equal(seed.key_specs.chip, printed[seed.model_key], seed.model_key);
     assert.equal(seed.specifications.hardware?.chipset, seed.key_specs.chip, seed.model_key);
   }
