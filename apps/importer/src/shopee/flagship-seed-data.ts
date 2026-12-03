@@ -38,6 +38,7 @@ export interface FlagshipDeviceSeed {
     | 'air-purifiers'
     | 'washing-machines'
     | 'air-conditioners'
+    | 'monitors'
     | 'cameras';
   brand: string;
   model: string;
