@@ -124,6 +124,10 @@ function assertCleanMarkdown(md: string, label: string) {
   );
 }
 
+function extractMarkdownUrls(md: string): Set<string> {
+  return new Set(Array.from(md.matchAll(/https:\/\/[^\s)>`]+/g), (m) => m[0]));
+}
+
 async function runTests() {
   // 1. prefersMarkdownAccept RFC 9110 parser
   for (const [header, expected] of [
@@ -517,13 +521,20 @@ async function runTests() {
       'Open access to category-scoped standardized specs, price history and filtered reviews.',
   });
   assertCleanMarkdown(devMd, 'renderDevelopersMarkdown');
-  assert.ok(devMd.includes('Canonical URL: https://rate.vn/developers'));
-  assert.ok(devMd.includes('https://rate.vn/api/v1/rate/openapi.json'));
-  assert.ok(devMd.includes('https://rate.vn/.well-known/api-catalog'));
-  assert.ok(devMd.includes('https://rate.vn/api/mcp'));
-  assert.ok(devMd.includes('https://rate.vn/.well-known/mcp.json'));
-  assert.ok(devMd.includes('https://rate.vn/llms.txt'));
-  assert.ok(devMd.includes('https://rate.vn/llms-full.txt'));
+  assert.ok(
+    devMd.split('\n').includes('Canonical URL: https://rate.vn/developers')
+  );
+  const devUrls = extractMarkdownUrls(devMd);
+  for (const url of [
+    'https://rate.vn/api/v1/rate/openapi.json',
+    'https://rate.vn/.well-known/api-catalog',
+    'https://rate.vn/api/mcp',
+    'https://rate.vn/.well-known/mcp.json',
+    'https://rate.vn/llms.txt',
+    'https://rate.vn/llms-full.txt',
+  ]) {
+    assert.ok(devUrls.has(url), `renderDevelopersMarkdown URL ${url}`);
+  }
 
   const faqMd = renderFaqMarkdown({
     locale: 'vi',
@@ -542,7 +553,7 @@ async function runTests() {
     ],
   });
   assertCleanMarkdown(faqMd, 'renderFaqMarkdown');
-  assert.ok(faqMd.includes('Canonical URL: https://rate.vn/faq'));
+  assert.ok(faqMd.split('\n').includes('Canonical URL: https://rate.vn/faq'));
   assert.ok(faqMd.includes('## Q1:'));
   assert.ok(faqMd.includes('## Q2:'));
 
@@ -563,7 +574,9 @@ async function runTests() {
     ],
   });
   assertCleanMarkdown(aboutMd, 'renderAboutMarkdown');
-  assert.ok(aboutMd.includes('Canonical URL: https://rate.vn/about-us'));
+  assert.ok(
+    aboutMd.split('\n').includes('Canonical URL: https://rate.vn/about-us')
+  );
   assert.ok(aboutMd.includes('### 1. Standardizované parametry'));
 
   // 4. Route handler GET /api/v1/rate/markdown & OPTIONS
@@ -720,6 +733,7 @@ async function runTests() {
       staticPath,
       staticLocale,
       expectedCanonical,
+      expectedUrls,
       expectedTokens,
     ] of [
       [
@@ -734,20 +748,21 @@ async function runTests() {
           'https://rate.vn/.well-known/mcp.json',
           'https://rate.vn/llms.txt',
           'https://rate.vn/llms-full.txt',
-          'Accept: text/markdown',
-          '?locale=vi|en|cs',
         ],
+        ['Accept: text/markdown', '?locale=vi|en|cs'],
       ],
       [
         '/faq',
         'vi',
         'Canonical URL: https://rate.vn/faq',
+        [],
         ['Locale: vi', '## Q1:', '## Q7:'],
       ],
       [
         '/about-us',
         'cs',
         'Canonical URL: https://rate.vn/about-us',
+        [],
         [
           'Locale: cs',
           '## Mission & Overview',
@@ -786,7 +801,17 @@ async function runTests() {
           body,
           `GET /api/v1/rate/markdown?path=${staticPath}&locale=${staticLocale}`
         );
-        assert.ok(body.includes(expectedCanonical), `${staticPath} canonical`);
+        assert.ok(
+          body.split('\n').includes(expectedCanonical),
+          `${staticPath} canonical`
+        );
+        const bodyUrls = extractMarkdownUrls(body);
+        for (const expectedUrl of expectedUrls) {
+          assert.ok(
+            bodyUrls.has(expectedUrl),
+            `${staticPath} (${staticLocale}) URL ${expectedUrl}`
+          );
+        }
         for (const token of expectedTokens) {
           assert.ok(
             body.includes(token),
