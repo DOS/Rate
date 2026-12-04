@@ -571,7 +571,27 @@ interface MerchantDirectoryExplorerProps {
   readonly initialVerifiedSafeOnly?: boolean;
 }
 
-async function fetchDirectoryPage(
+/** Safely cancels an unread fetch response body without throwing on closed streams. */
+export function cancelUnreadResponseBody(
+  res:
+    | { body?: { cancel?: () => Promise<unknown> | unknown } | null }
+    | null
+    | undefined
+): void {
+  try {
+    const cancelResult = res?.body?.cancel?.();
+    if (
+      cancelResult &&
+      typeof (cancelResult as PromiseLike<unknown>).then === 'function'
+    ) {
+      void Promise.resolve(cancelResult).catch(() => undefined);
+    }
+  } catch {
+    // Ignore stream cleanup failures on unread responses.
+  }
+}
+
+export async function fetchDirectoryPage(
   filters: MerchantDirectoryFilters,
   offset: number,
   limit: number,
@@ -582,8 +602,16 @@ async function fetchDirectoryPage(
   params.set('limit', String(limit));
   const resp = await fetch(`/api/v1/rate/merchants/directory?${params}`, {
     signal,
+    redirect: 'error',
   });
-  if (!resp.ok) throw new Error(`merchant directory HTTP ${resp.status}`);
+  if (!resp.ok) {
+    cancelUnreadResponseBody(resp);
+    throw new Error(`merchant directory HTTP ${resp.status}`);
+  }
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(resp);
+    throw new DOMException('The operation was aborted.', 'AbortError');
+  }
   const body = (await resp.json()) as { data: MerchantDirectoryExplorerPage };
   return body.data;
 }
@@ -684,6 +712,7 @@ export default function MerchantDirectoryExplorer({
           MERCHANT_PAGE_SIZE,
           controller.signal
         );
+        if (controller.signal.aborted) return;
         setPageState({
           key: filterKey,
           items: page.items,
