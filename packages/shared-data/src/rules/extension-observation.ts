@@ -181,6 +181,7 @@ export function isExtensionMarketplaceHost(
   marketplace: ExtensionMarketplace,
   host: string
 ): boolean {
+  if (!Object.hasOwn(EXTENSION_MARKETPLACE_HOSTS, marketplace)) return false;
   const h = host.toLowerCase();
   return EXTENSION_MARKETPLACE_HOSTS[marketplace].some((allowed) => {
     if (!allowed.startsWith('.')) return h === allowed;
