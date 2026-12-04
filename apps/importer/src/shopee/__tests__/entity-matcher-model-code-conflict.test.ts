@@ -162,20 +162,37 @@ test('detectFuzzyIdentityConflict rejects conflicting model codes and screen siz
     { name: 'May loc khong khi Series K20 K20-E50' }
   );
   assert.equal(skeletonConflict?.kind, 'model_code');
+
+  // Key fallback with hyphenated Sharp TV codes (`sharp:2t-c32bd1x` vs `sharp:2t-c42bd1x`)
+  const sharpKeyConflict = detectFuzzyIdentityConflict(
+    { title: 'Tivi Sharp 2T-C32BD1X', categorySlug: 'tvs' },
+    { name: 'Tivi Sharp', key: 'sharp:2t-c42bd1x' }
+  );
+  assert.equal(sharpKeyConflict?.kind, 'screen_size');
 });
 
 test('detectFuzzyIdentityConflict preserves legitimate fuzzy matches and noise tokens', () => {
   const compatiblePairs: Array<
-    [{ title: string; model?: string }, { name?: string; key?: string }]
+    [{ title: string; model?: string; categorySlug?: string }, { name?: string; key?: string }]
   > = [
     [{ title: 'Samsung UA55M8XHA' }, { name: 'Smart TV Samsung 55 inch 4K UA55M8XHA' }],
     [{ title: 'Samsung UA55M8XHA' }, { name: 'Samsung UA55M8XHAXXV' }],
+    [{ title: 'Samsung QA55Q60D' }, { name: 'Samsung QA55Q60DAKXXV' }],
     [{ title: 'LG 55QNED80' }, { name: 'LG 55QNED80TSA' }],
     [{ title: 'Sharp FP-J30E-A' }, { name: 'Sharp FP-J30E-W' }],
+    [{ title: 'Sharp FP-J30E-A' }, { name: 'Sharp FP-J30E-BK' }],
+    [{ title: 'Sony KD-55X80L' }, { name: 'Sony KD-55X80L-VN3' }],
+    [{ title: 'Aqua AQR-IG525EM' }, { name: 'Aqua AQR-IG525EM-GB' }],
     [{ title: 'Samsung Galaxy S25 Ultra 5G' }, { name: 'Galaxy S25 Ultra' }],
     [{ title: 'Samsung Galaxy S25 Ultra' }, { name: 'Samsung Galaxy S25 Ultra SM-S938B' }],
     [{ title: 'Apple iPhone 17 Pro 256GB VN/A' }, { name: 'iPhone 17 Pro 256GB' }],
     [{ title: 'Apple Watch Series 10 42mm' }, { name: 'Apple Watch Series 10 42mm MWWF3' }],
+    [
+      { title: 'Laptop Dell Inspiron 15.6 inch Windows 11 24H2', categorySlug: 'laptops' },
+      { name: 'Laptop Dell Inspiron 15.6 inch' },
+    ],
+    [{ title: 'Vitamin D3 K2 MK7' }, { name: 'Vitamin D3K2' }],
+    [{ title: 'Sua bot 800gr 6HMO 2FL AbbottSimilac1' }, { name: 'Sua bot 800gr AbbottSimilac1' }],
     [
       { title: 'Samsung Galaxy S24 Ultra', model: 'Galaxy S24 Ultra' },
       { name: 'x', key: 'samsung:galaxy-s24-ultra' },
@@ -196,13 +213,32 @@ test('detectFuzzyIdentityConflict preserves legitimate fuzzy matches and noise t
 test('extractExplicitScreenSizeInches and extractModelCodeTokens ignore non-model units and huge inputs', () => {
   assert.equal(extractExplicitScreenSizeInches('Samsung UA55M8XHA'), 55);
   assert.equal(extractExplicitScreenSizeInches('MacBook Air 15.6 inch M3'), 15.6);
+  assert.equal(
+    extractExplicitScreenSizeInches('Laptop Dell Inspiron 15.6 inch Windows 11 24H2'),
+    15.6
+  );
+  assert.equal(
+    extractExplicitScreenSizeInches('Laptop Dell Inspiron Windows 11 24H2', {
+      categorySlug: 'laptops',
+    }),
+    null
+  );
   assert.equal(extractExplicitScreenSizeInches('Dell 27" QHD'), 27);
   assert.equal(extractExplicitScreenSizeInches('Built in Vietnam 24gb'), null);
 
   assert.deepEqual(
-    extractModelCodeTokens('Wi-Fi 6 4K-UHD 12GB/256GB 120Hz VN/A 2026 Dell U2724D'),
+    extractModelCodeTokens(
+      'Wi-Fi 6 4K-UHD USB3.2 PCIe4.0 NVMe1.4 10bit Gen12 800gr 6HMO 2FL D3K2 MK7 12GB/256GB 120Hz VN/A 2026 Dell U2724D'
+    ),
     ['u2724d']
   );
+
+  // Noise-only match.name still falls back to match.key
+  const keyFallbackConflict = detectFuzzyIdentityConflict(
+    { title: 'Man hinh Dell U2424H' },
+    { name: 'Man hinh Dell USB3.2 Gen12 10bit', key: 'dell:u2724d' }
+  );
+  assert.equal(keyFallbackConflict?.kind, 'model_code');
 
   const startedAt = Date.now();
   extractModelCodeTokens(`Samsung ${'a'.repeat(50_000)}-${'1'.repeat(50_000)}`);
@@ -284,4 +320,23 @@ test('EntityMatcher.resolveOrCreateMasterProduct rejects conflicting Tier 2 mast
   }).resolveOrCreateMasterProduct(candidate);
   assert.equal(res.isNew, true);
   assert.notEqual(res.masterId, 'master-ua65');
+
+  // Normalized monitor title strips "inch"; forwarding rawTitle still blocks 24 inch vs 27 inch
+  const monitorTitle = 'Man hinh Dell 24 inch FHD';
+  const monitorCandidate = normalizer.normalize(createListing(monitorTitle));
+  const monitorDb = createFakeDb({
+    matchItem: [
+      {
+        item_id: 'item-dell-27',
+        item_key: 'dell:27-fhd',
+        name: 'Dell 27 inch FHD',
+        similarity: 0.85,
+      },
+    ],
+  });
+  const monitorRes = await new EntityMatcher(monitorDb.client, passthroughEnricher, {
+    itemModel: 'item',
+  }).resolveItemAndVariant(monitorCandidate, undefined, monitorTitle);
+  assert.equal(monitorRes.isNew, true);
+  assert.notEqual(monitorRes.itemId, 'item-dell-27');
 });

@@ -41,11 +41,13 @@ const SKU_PREFIX_RE = /^(?:[a-z]{1,3}|[24]t)$/;
 
 const NON_MODEL_CODE_PATTERNS: ReadonlyArray<RegExp> = [
   /^\d+(?:gb|tb|mb|kb|ram|rom)$/,
-  /^(?:[2-6]g|wifi\d+[a-z]?|bt\d+(?:\.\d+)?|usb\d+[a-z]?|hdmi\d+(?:\.\d+)?|dp\d+(?:\.\d+)?|pcie\d+|ddr\d+[a-z]?|lpddr\d+[a-z]?|ufs\d+(?:\.\d+)?|sata\d+|nvme\d+|cat\d+[a-z]?|ip\d{2}[a-z]?)$/,
+  /^(?:[2-6]g|wifi\d+[a-z]?|bt\d+(?:\.\d+)?|usb\d+(?:\.\d+)?|hdmi\d+(?:\.\d+)?|dp\d+(?:\.\d+)?|pcie\d+(?:\.\d+)?|ddr\d+[a-z]?|lpddr\d+[a-z]?|ufs\d+(?:\.\d+)?|sata\d+|nvme\d+(?:\.\d+)?|cat\d+[a-z]?|ip\d{2}[a-z]?)$/,
   /^(?:[24568]k|hdr\d+[a-z]?|1080p|720p|1440p|2160p|4320p|[23]d)$/,
-  /^\d+(?:\.\d+)?(?:hz|khz|mhz|ghz|w|kw|wh|mah|ah|v|kv|a|ma|mm|cm|m|ml|l|kg|g|mg|btu|hp|rpm|db|nits|lm|ms|fps|mp|px|ppi|nm|in|inch|inches|ft|lb|oz|cc|bar|psi|pa|kpa|m2|m3)$/,
+  /^\d+(?:\.\d+)?(?:hz|khz|mhz|ghz|w|kw|wh|mah|ah|v|kv|a|ma|mm|cm|m|ml|l|kg|gr|g|mg|btu|hp|rpm|db|nits|lm|ms|fps|mp|px|ppi|nm|in|inch|inches|ft|lb|oz|cc|bar|psi|pa|kpa|m2|m3)$/,
   /^\d+(?:st|nd|rd|th|pcs|pack|set|in\d+|x\d+)$/,
   /^x\d+$/,
+  /^(?:\d{1,2}bit|gen\d{1,2})$/,
+  /^(?:\d+hmo|\d+fl|d3k2|mk\d+|omega\d+|b\d{1,2})$/,
   /^(?:20\d{2}|19\d{2})[a-z]?$/,
 ];
 
@@ -117,36 +119,33 @@ function processCleanSegment(segment: string, out: string[], seen: Set<string>):
     return;
   }
 
-  // Strip a trailing single-letter color/variant suffix (e.g. "fp-j30e-a" -> "fp-j30e")
-  // when the prefix before it already carries an alphanumeric model stem.
-  const effectiveParts = [...parts];
-  const last = effectiveParts[effectiveParts.length - 1]!;
-  if (effectiveParts.length >= 2 && last.length === 1 && isAsciiLetter(last)) {
-    const withoutLast = effectiveParts.slice(0, -1).join('');
-    if (withoutLast.length >= 4 && hasLetterAndDigit(withoutLast)) {
-      effectiveParts.pop();
-    }
-  }
-
-  // Collapse classic SKU codes such as "fp-j30e", "kd-55x80l", "wh-1000xm5", "sm-s938b",
-  // "nr-tv301bpkv", "2t-c32bd1x" while keeping brand-series-model tokens split cleanly.
+  // Collapse classic 2-part and variant-suffixed 3+-part SKUs such as "fp-j30e-a",
+  // "fp-j30e-bk", "kd-55x80l-vn3", "aqr-ig525em-gb", "wh-1000xm5", "2t-c32bd1x"
+  // while keeping multi-word/multi-code strings ("rog-strix-g16", "ux5406aa-su348w") split.
   if (
-    effectiveParts.length === 2 &&
-    SKU_PREFIX_RE.test(effectiveParts[0]!) &&
-    hasLetterAndDigit(effectiveParts[1]!)
+    SKU_PREFIX_RE.test(parts[0]!) &&
+    hasLetterAndDigit(parts[1]!) &&
+    parts[1]!.length >= 4 &&
+    (parts.length === 2 || parts.slice(2).every(p => p.length <= 4))
   ) {
-    pushTokenIfModelCode(`${effectiveParts[0]}${effectiveParts[1]}`, out, seen);
+    pushTokenIfModelCode(`${parts[0]}${parts[1]}`, out, seen);
     return;
   }
 
-  for (const part of effectiveParts) {
+  for (const part of parts) {
     pushTokenIfModelCode(part, out, seen);
   }
 }
 
+function stripGiftSuffix(rawTitle: string): string {
+  const cut = rawTitle.search(/\s+(?:tặng|kèm|quà\s+tặng)\b/i);
+  return cut > 0 ? rawTitle.slice(0, cut) : rawTitle;
+}
+
 /**
  * Extracts normalized alphanumeric model-code tokens from a product title or model string.
- * Excludes storage capacities, connectivity tags, display resolutions, physical units, and years.
+ * Excludes storage capacities, connectivity tags, display resolutions, physical units, nutrition
+ * tags, and years.
  */
 export function extractModelCodeTokens(text: string): string[] {
   if (!text) return [];
@@ -173,23 +172,35 @@ export function extractModelCodeTokens(text: string): string[] {
 }
 
 /**
- * Extracts display diagonal size in inches from either a TV model code (`UA55M8XHA` -> 55)
- * or an explicit inch annotation (`13 inch`, `15.6"`, `27''`, `55-inch`).
+ * Extracts display diagonal size in inches from either an explicit inch annotation
+ * (`13 inch`, `15.6"`, `27''`, `55-inch`) or, when `categorySlug` is omitted or `'tvs'`,
+ * a TV model code (`UA55M8XHA` -> 55).
+ * Explicit inch annotations take precedence so non-TV tokens like `24H2` never override `15.6 inch`.
  */
-export function extractExplicitScreenSizeInches(text: string): number | null {
+export function extractExplicitScreenSizeInches(
+  text: string,
+  options?: { categorySlug?: string | null }
+): number | null {
   if (!text) return null;
   const bounded = text.slice(0, MAX_INPUT_LENGTH).normalize('NFC');
-  const tvModelInches = extractTvScreenSizeFromModelCode(bounded);
-  if (tvModelInches !== null && Number.isFinite(tvModelInches)) {
-    return tvModelInches;
-  }
   const m = bounded.match(EXPLICIT_INCH_RE);
-  if (!m?.[1]) return null;
-  const parsed = Number.parseFloat(m[1]);
-  if (!Number.isFinite(parsed) || parsed < MIN_SCREEN_SIZE_INCH || parsed > MAX_SCREEN_SIZE_INCH) {
-    return null;
+  if (m?.[1]) {
+    const parsed = Number.parseFloat(m[1]);
+    if (
+      Number.isFinite(parsed) &&
+      parsed >= MIN_SCREEN_SIZE_INCH &&
+      parsed <= MAX_SCREEN_SIZE_INCH
+    ) {
+      return parsed;
+    }
   }
-  return parsed;
+  if (!options?.categorySlug || options.categorySlug === 'tvs') {
+    const tvModelInches = extractTvScreenSizeFromModelCode(bounded);
+    if (tvModelInches !== null && Number.isFinite(tvModelInches)) {
+      return tvModelInches;
+    }
+  }
+  return null;
 }
 
 function keyModelSegment(key?: string | null): string {
@@ -206,11 +217,12 @@ function keyModelSegment(key?: string | null): string {
 function areModelCodesCompatible(a: string, b: string): boolean {
   if (a === b) return true;
   const [short, long] = a.length <= b.length ? [a, b] : [b, a];
-  // Regional letter-only suffix extension (e.g. UA55M8XHA vs UA55M8XHAXXV, 55QNED80 vs 55QNED80TSA).
-  // Require 2..4 trailing letters so distinct 1-letter suffixes (U2724D vs U2724DE) are rejected.
+  // Regional letter-only suffix extension (e.g. UA55M8XHA vs UA55M8XHAXXV,
+  // 55QNED80 vs 55QNED80TSA, QA55Q60D vs QA55Q60DAKXXV).
+  // Require 2..5 trailing letters so distinct 1-letter suffixes (U2724D vs U2724DE) are rejected.
   if (short.length >= 6 && long.startsWith(short)) {
     const suffix = long.slice(short.length);
-    if (/^[a-z]{2,4}$/.test(suffix)) return true;
+    if (/^[a-z]{2,5}$/.test(suffix)) return true;
   }
   return false;
 }
@@ -249,29 +261,64 @@ function digitRuns(code: string): string {
   return runs.join(',');
 }
 
-function collectCandidateScreenSize(title: string, model?: string | null): number | null {
-  const fromTitle = extractExplicitScreenSizeInches(title);
+function collectCandidateScreenSize(
+  title: string,
+  model?: string | null,
+  rawTitle?: string | null,
+  categorySlug?: string | null
+): number | null {
+  const opts = { categorySlug };
+  const fromTitle = extractExplicitScreenSizeInches(title, opts);
   if (fromTitle !== null) return fromTitle;
-  return model ? extractExplicitScreenSizeInches(model) : null;
+  if (model) {
+    const fromModel = extractExplicitScreenSizeInches(model, opts);
+    if (fromModel !== null) return fromModel;
+  }
+  if (rawTitle) {
+    return extractExplicitScreenSizeInches(stripGiftSuffix(rawTitle), opts);
+  }
+  return null;
 }
 
-function collectMatchScreenSize(name?: string | null, key?: string | null): number | null {
-  const fromName = name ? extractExplicitScreenSizeInches(name) : null;
+function collectMatchScreenSize(
+  name?: string | null,
+  key?: string | null,
+  categorySlug?: string | null
+): number | null {
+  const opts = { categorySlug };
+  const fromName = name ? extractExplicitScreenSizeInches(name, opts) : null;
   if (fromName !== null) return fromName;
   const seg = keyModelSegment(key);
   if (!seg) return null;
-  // Pass uppercase/space-friendly form so TV_MODEL_CODE_PATTERNS matches hyphenated keys cleanly.
-  return extractExplicitScreenSizeInches(seg.replaceAll('-', ' '));
+  // Check raw hyphenated segment first so codes like `sharp:2t-c32bd1x` stay intact,
+  // then fall back to space-separated tokens for keys like `samsung:smart-tv-55-inch-ua55...`.
+  return (
+    extractExplicitScreenSizeInches(seg, opts) ??
+    extractExplicitScreenSizeInches(seg.replaceAll('-', ' '), opts)
+  );
 }
 
-function collectCandidateModelCodes(title: string, model?: string | null): string[] {
+function collectCandidateModelCodes(
+  title: string,
+  model?: string | null,
+  rawTitle?: string | null
+): string[] {
   const codes = extractModelCodeTokens(title);
-  if (!model) return codes;
   const seen = new Set(codes);
-  for (const tok of extractModelCodeTokens(model)) {
-    if (!seen.has(tok)) {
-      seen.add(tok);
-      codes.push(tok);
+  if (model) {
+    for (const tok of extractModelCodeTokens(model)) {
+      if (!seen.has(tok)) {
+        seen.add(tok);
+        codes.push(tok);
+      }
+    }
+  }
+  if (codes.length === 0 && rawTitle) {
+    for (const tok of extractModelCodeTokens(stripGiftSuffix(rawTitle))) {
+      if (!seen.has(tok)) {
+        seen.add(tok);
+        codes.push(tok);
+      }
     }
   }
   return codes;
@@ -282,7 +329,6 @@ function collectMatchModelCodes(name?: string | null, key?: string | null): stri
   if (fromName.length > 0) return fromName;
   const seg = keyModelSegment(key);
   if (!seg) return [];
-  // Fallback when matched row has a short/generic name (or test stub) and model lives in the key.
   return extractModelCodeTokens(seg);
 }
 
@@ -291,11 +337,21 @@ function collectMatchModelCodes(name?: string | null, key?: string | null): stri
  * Returns `null` when either side lacks enough identity tokens or when all tokens are compatible.
  */
 export function detectFuzzyIdentityConflict(
-  candidate: { title: string; model?: string | null },
+  candidate: {
+    title: string;
+    model?: string | null;
+    rawTitle?: string | null;
+    categorySlug?: string | null;
+  },
   match: { name?: string | null; key?: string | null }
 ): FuzzyIdentityConflict | null {
-  const sizeA = collectCandidateScreenSize(candidate.title, candidate.model);
-  const sizeB = collectMatchScreenSize(match.name, match.key);
+  const sizeA = collectCandidateScreenSize(
+    candidate.title,
+    candidate.model,
+    candidate.rawTitle,
+    candidate.categorySlug
+  );
+  const sizeB = collectMatchScreenSize(match.name, match.key, candidate.categorySlug);
   if (sizeA !== null && sizeB !== null && Math.abs(sizeA - sizeB) >= SCREEN_SIZE_EPSILON) {
     return {
       kind: 'screen_size',
@@ -304,7 +360,7 @@ export function detectFuzzyIdentityConflict(
     };
   }
 
-  const codesA = collectCandidateModelCodes(candidate.title, candidate.model);
+  const codesA = collectCandidateModelCodes(candidate.title, candidate.model, candidate.rawTitle);
   const codesB = collectMatchModelCodes(match.name, match.key);
   if (codesA.length === 0 || codesB.length === 0) return null;
 

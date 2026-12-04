@@ -86,14 +86,25 @@ function isStorageKeyed(modelKey: unknown): boolean {
 
 function filterConflictingFuzzyRows<T>(
   rows: T[],
-  candidateInfo: { title: string; model?: string | null; modelKey: string },
+  candidateInfo: {
+    title: string;
+    model?: string | null;
+    rawTitle?: string | null;
+    categorySlug?: string | null;
+    modelKey: string;
+  },
   getMatchInfo: (row: T) => { name?: string | null; key?: string | null },
   eventName: 'entity_match.item_tier2_conflict_rejected' | 'entity_match.tier2_conflict_rejected'
 ): T[] {
   return rows.filter(row => {
     const matchInfo = getMatchInfo(row);
     const conflict = detectFuzzyIdentityConflict(
-      { title: candidateInfo.title, model: candidateInfo.model },
+      {
+        title: candidateInfo.title,
+        model: candidateInfo.model,
+        rawTitle: candidateInfo.rawTitle,
+        categorySlug: candidateInfo.categorySlug,
+      },
       matchInfo
     );
     if (!conflict) return true;
@@ -398,7 +409,7 @@ export class EntityMatcher {
     }
     let fuzzyItem = false;
     if (!item && !candidate.explicit_service_key) {
-      const fuzzy = await this.fuzzyMatchItem(candidate);
+      const fuzzy = await this.fuzzyMatchItem(candidate, safeRawTitle);
       item = fuzzy.item;
       fuzzyItem = Boolean(fuzzy.item);
       ambiguousFuzzy = fuzzy.ambiguous;
@@ -548,7 +559,8 @@ export class EntityMatcher {
 
   /** Item Tier 2: pg_trgm on Item names through `rate.match_item` (design doc 4.5). */
   private async fuzzyMatchItem(
-    candidate: NormalizedProductCandidate
+    candidate: NormalizedProductCandidate,
+    rawTitle?: string
   ): Promise<{ item: MatchedItem | null; ambiguous: boolean }> {
     const searchTitle =
       typeof candidate.item_name === 'string' && candidate.item_name.trim()
@@ -576,7 +588,13 @@ export class EntityMatcher {
       : [];
     const compatibleRows = filterConflictingFuzzyRows(
       rows,
-      { title: searchTitle, model: candidate.model, modelKey: candidate.model_key },
+      {
+        title: searchTitle,
+        model: candidate.model,
+        rawTitle: rawTitle ?? (candidate.name !== searchTitle ? candidate.name : undefined),
+        categorySlug: candidate.category_slug,
+        modelKey: candidate.model_key,
+      },
       m => ({
         name: typeof m.name === 'string' ? m.name : '',
         key: typeof m.item_key === 'string' ? m.item_key : '',
@@ -869,7 +887,13 @@ export class EntityMatcher {
     }
     const compatibleFuzzyMatches = filterConflictingFuzzyRows(
       validFuzzyMatches,
-      { title: candidate.name, model: candidate.model, modelKey: candidate.model_key },
+      {
+        title: candidate.name,
+        model: candidate.model,
+        rawTitle: safeRawTitle,
+        categorySlug: candidate.category_slug,
+        modelKey: candidate.model_key,
+      },
       m => ({
         name: typeof m.name === 'string' ? m.name : '',
         key: typeof m.model_key === 'string' ? m.model_key : '',
