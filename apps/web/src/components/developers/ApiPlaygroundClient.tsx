@@ -116,6 +116,7 @@ export interface PlaygroundAcceptedResponseState {
 const DEFAULT_PLAYGROUND_PATH =
   '/api/v1/rate/products?limit=3&sort=rating_desc';
 const MAX_NON_JSON_BODY_CHARS = 16_384;
+const MAX_JSON_RESPONSE_CHARS = 256_000;
 const MAX_SNIPPET_JSON_DEPTH = 12;
 const MAX_SNIPPET_BODY_CHARS = 8_192;
 
@@ -550,19 +551,33 @@ export function acceptExecutedPlaygroundResponseState(
 
 export function formatPlaygroundResponsePayload(
   rawText: string,
-  status: number
+  status: number,
+  contentType?: string | null
 ): string {
-  if (!rawText.trim()) {
+  const safeText = typeof rawText === 'string' ? rawText : '';
+  if (!safeText.trim()) {
     return JSON.stringify({ status, body: null }, null, 2);
   }
+  const mediaType =
+    typeof contentType === 'string'
+      ? (contentType.split(';')[0]?.trim().toLowerCase() ?? '')
+      : '';
+  if (mediaType === 'text/markdown') {
+    return safeText.length > MAX_NON_JSON_BODY_CHARS
+      ? `${safeText.slice(0, MAX_NON_JSON_BODY_CHARS)}\n...`
+      : safeText;
+  }
   try {
-    const parsed: unknown = JSON.parse(rawText);
-    return JSON.stringify(parsed, null, 2);
+    const parsed: unknown = JSON.parse(safeText);
+    const pretty = JSON.stringify(parsed, null, 2);
+    return pretty.length > MAX_JSON_RESPONSE_CHARS
+      ? `${pretty.slice(0, MAX_JSON_RESPONSE_CHARS)}\n... (truncated)`
+      : pretty;
   } catch {
     const boundedBody =
-      rawText.length > MAX_NON_JSON_BODY_CHARS
-        ? `${rawText.slice(0, MAX_NON_JSON_BODY_CHARS)}...`
-        : rawText;
+      safeText.length > MAX_NON_JSON_BODY_CHARS
+        ? `${safeText.slice(0, MAX_NON_JSON_BODY_CHARS)}...`
+        : safeText;
     return JSON.stringify({ status, body: boundedBody }, null, 2);
   }
 }
@@ -643,7 +658,11 @@ export async function executePlaygroundRequest(options: {
     return {
       statusCode: res.status,
       latencyMs: elapsed,
-      responseJson: formatPlaygroundResponsePayload(rawText, res.status),
+      responseJson: formatPlaygroundResponsePayload(
+        rawText,
+        res.status,
+        res.headers?.get?.('content-type')
+      ),
     };
   } catch (err) {
     if (signal?.aborted || isPlaygroundAbortError(err)) {
