@@ -224,8 +224,8 @@ const ROWS: readonly ApplianceRow[] = [
   {
     categorySlug: 'refrigerators',
     brand: 'Toshiba',
-    model: 'GR-RT236WE-PMV(68)',
-    itemSlug: 'gr-rt236we-pmv68',
+    model: 'GR-RT236WE-PMV',
+    itemSlug: 'gr-rt236we-pmv',
     url: 'https://www.toshiba-lifestyle.com/vn/refrigerator/top-freezer/toshiba-refrigerator-182l-gr-rt236we-pmv-68',
     colors: ['Matte Black'],
     description: 'Tủ lạnh Toshiba GR-RT236WE-PMV(68), dung tích sử dụng 182 lít, màu Matte Black.',
@@ -268,8 +268,8 @@ const ROWS: readonly ApplianceRow[] = [
   {
     categorySlug: 'refrigerators',
     brand: 'Aqua',
-    model: 'AQR-M570XA(FS)',
-    itemSlug: 'aqr-m570xafs',
+    model: 'AQR-M570XA',
+    itemSlug: 'aqr-m570xa',
     url: 'https://aquavietnam.com.vn/san-pham/aqr-m570xafs/',
     colors: ['đen'],
     description:
@@ -288,12 +288,12 @@ const ROWS: readonly ApplianceRow[] = [
   {
     categorySlug: 'refrigerators',
     brand: 'Aqua',
-    model: 'AQR-T160FA(BS)',
-    itemSlug: 'aqr-t160fabs',
+    model: 'AQR-T160FA',
+    itemSlug: 'aqr-t160fa',
     url: 'https://aquavietnam.com.vn/san-pham/aqr-t160fabs/',
     colors: ['đen'],
     description:
-      'Tủ lạnh Aqua AQR-T160FA(BS), dung tích sử dụng 130 lít (ngăn đông 36 lít, ngăn mát 94 lít), dung tích tổng 143 lít, màu đen.',
+      'Tủ lạnh Aqua AQR-T160FA, dung tích sử dụng 130 lít (ngăn đông 36 lít, ngăn mát 94 lít), dung tích tổng 143 lít, màu đen.',
     dimensions: '470 x 543 x 1175 mm (width x depth x height)',
     custom: {
       capacity_liters: 130,
@@ -303,13 +303,21 @@ const ROWS: readonly ApplianceRow[] = [
       weight_kg: 29,
       origin: 'Việt Nam',
     },
-    aliases: ['Tủ lạnh Aqua 130 lít AQR-T160FA(BS)', 'Tủ lạnh Aqua AQR-T160FA(BS)'],
+    aliases: [
+      'Tủ lạnh Aqua 130 lít AQR-T160FA(BS)',
+      'Tủ lạnh Aqua AQR-T160FA(BS)',
+      'Tủ lạnh Aqua 143 lít AQR-T160FA(GG)',
+      'Tủ lạnh Aqua AQR-T160FA(GG)',
+      'Tủ lạnh Aqua 130 lít AQR-T160FA(PS)',
+      'Tủ lạnh Aqua AQR-T160FA(PS)',
+      'Tủ lạnh Aqua 130 lít AQR-T160FA',
+    ],
   },
   {
     categorySlug: 'refrigerators',
     brand: 'Aqua',
-    model: 'AQR-T225FA(LB)',
-    itemSlug: 'aqr-t225falb',
+    model: 'AQR-T225FA',
+    itemSlug: 'aqr-t225fa',
     url: 'https://aquavietnam.com.vn/san-pham/aqr-t225falb-2/',
     colors: ['Đen'],
     description:
@@ -327,8 +335,8 @@ const ROWS: readonly ApplianceRow[] = [
   {
     categorySlug: 'refrigerators',
     brand: 'Aqua',
-    model: 'AQR-D100FA(PS)',
-    itemSlug: 'aqr-d100faps',
+    model: 'AQR-D100FA',
+    itemSlug: 'aqr-d100fa',
     url: 'https://aquavietnam.com.vn/san-pham/tu-lanh-1-cua/',
     colors: [],
     description: 'Tủ lạnh Aqua AQR-D100FA(PS), dung tích sử dụng 90 lít, dung tích tổng 93 lít.',
@@ -345,8 +353,8 @@ const ROWS: readonly ApplianceRow[] = [
   {
     categorySlug: 'refrigerators',
     brand: 'Aqua',
-    model: 'AQR-M535XA(WGB)',
-    itemSlug: 'aqr-m535xawgb',
+    model: 'AQR-M535XA',
+    itemSlug: 'aqr-m535xa',
     url: 'https://aquavietnam.com.vn/san-pham/aqr-m535xawgb/',
     colors: ['Đen'],
     description:
@@ -360,45 +368,6 @@ const ROWS: readonly ApplianceRow[] = [
       origin: 'Việt Nam',
     },
     aliases: ['Tủ lạnh Aqua 451 lít AQR-M535XA(WGB)', 'Tủ lạnh Aqua AQR-M535XA(WGB)'],
-  },
-  {
-    categorySlug: 'refrigerators',
-    brand: 'Aqua',
-    model: 'AQR-T160FA(GG)',
-    itemSlug: 'aqr-t160fagg',
-    url: 'https://aquavietnam.com.vn/san-pham/tu-lanh-ngan-dong-tren-2/',
-    colors: [],
-    description:
-      'Tủ lạnh Aqua AQR-T160FA(GG), dung tích sử dụng 143 lít (ngăn đông 36 lít, ngăn mát 94 lít).',
-    dimensions: '470 x 543 x 1175 mm (width x depth x height)',
-    custom: {
-      capacity_liters: 143,
-      freezer_liters: 36,
-      fresh_food_liters: 94,
-      weight_kg: 29,
-      origin: 'Việt Nam',
-    },
-    aliases: ['Tủ lạnh Aqua 143 lít AQR-T160FA(GG)', 'Tủ lạnh Aqua AQR-T160FA(GG)'],
-  },
-  {
-    categorySlug: 'refrigerators',
-    brand: 'Aqua',
-    model: 'AQR-T160FA(PS)',
-    itemSlug: 'aqr-t160faps',
-    url: 'https://aquavietnam.com.vn/san-pham/tu-lanh-ngan-dong-tren/',
-    colors: [],
-    description:
-      'Tủ lạnh Aqua AQR-T160FA(PS), dung tích sử dụng 130 lít (ngăn đông 36 lít, ngăn mát 94 lít), dung tích tổng 143 lít.',
-    dimensions: '470 x 543 x 1175 mm (width x depth x height)',
-    custom: {
-      capacity_liters: 130,
-      total_capacity_liters: 143,
-      freezer_liters: 36,
-      fresh_food_liters: 94,
-      weight_kg: 29,
-      origin: 'Việt Nam',
-    },
-    aliases: ['Tủ lạnh Aqua 130 lít AQR-T160FA(PS)', 'Tủ lạnh Aqua AQR-T160FA(PS)'],
   },
   {
     categorySlug: 'washing-machines',
@@ -483,8 +452,8 @@ const ROWS: readonly ApplianceRow[] = [
   {
     categorySlug: 'washing-machines',
     brand: 'Toshiba',
-    model: 'TW-BL115A2V(SS)',
-    itemSlug: 'tw-bl115a2vss',
+    model: 'TW-BL115A2V',
+    itemSlug: 'tw-bl115a2v',
     url: 'https://www.toshiba-lifestyle.com/vn/laundry/washer/front-load/toshiba-front-load-washer-tw-bl115a2v-ss',
     colors: ['Bạc'],
     description:
@@ -505,8 +474,8 @@ const ROWS: readonly ApplianceRow[] = [
   {
     categorySlug: 'washing-machines',
     brand: 'Toshiba',
-    model: 'TW-T21BU140UWV(MG)',
-    itemSlug: 'tw-t21bu140uwvmg',
+    model: 'TW-T21BU140UWV',
+    itemSlug: 'tw-t21bu140uwv',
     url: 'https://www.toshiba-lifestyle.com/vn/laundry/washer/front-load/toshiba-front-load-washer-tw-t21bu140uwv-mg',
     colors: ['Xám Morandi'],
     description:
@@ -657,8 +626,8 @@ const ROWS: readonly ApplianceRow[] = [
   {
     categorySlug: 'washing-machines',
     brand: 'Aqua',
-    model: 'AWM72-316K(S)',
-    itemSlug: 'awm72-316ks',
+    model: 'AWM72-316K',
+    itemSlug: 'awm72-316k',
     url: 'https://aquavietnam.com.vn/san-pham/may-giat-long-dung/',
     colors: [],
     description:

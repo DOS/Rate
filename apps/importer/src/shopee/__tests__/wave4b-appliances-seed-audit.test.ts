@@ -35,23 +35,21 @@ const FRIDGE_KEYS = [
   'samsung:rs70f65q3tsv:unknown',
   'samsung:rt42cg6584b1sv:unknown',
   'sharp:sj-x215v-sl:unknown',
-  'toshiba:gr-rt236we-pmv68:unknown',
+  'toshiba:gr-rt236we-pmv:unknown',
   'panasonic:nr-xz520cwkv:unknown',
-  'aqua:aqr-m570xafs:unknown',
-  'aqua:aqr-t160fabs:unknown',
-  'aqua:aqr-t225falb:unknown',
-  'aqua:aqr-d100faps:unknown',
-  'aqua:aqr-m535xawgb:unknown',
-  'aqua:aqr-t160fagg:unknown',
-  'aqua:aqr-t160faps:unknown',
+  'aqua:aqr-m570xa:unknown',
+  'aqua:aqr-t160fa:unknown',
+  'aqua:aqr-t225fa:unknown',
+  'aqua:aqr-d100fa:unknown',
+  'aqua:aqr-m535xa:unknown',
 ];
 const WASHER_KEYS = [
   'lg:fv1409s4m1:unknown',
   'lg:t2519sx5g:unknown',
   'doux:dx-1335:unknown',
   'toshiba:aw-dk1000fv-kk:unknown',
-  'toshiba:tw-bl115a2vss:unknown',
-  'toshiba:tw-t21bu140uwvmg:unknown',
+  'toshiba:tw-bl115a2v:unknown',
+  'toshiba:tw-t21bu140uwv:unknown',
   'electrolux:ewf1025dqwb:unknown',
   'electrolux:ewf9025dqwb:unknown',
   'electrolux:eww1343r7wc:unknown',
@@ -59,7 +57,7 @@ const WASHER_KEYS = [
   'panasonic:na-fd125v4bv:unknown',
   'panasonic:na-fj90x1dv:unknown',
   'aqua:aqd-a852jbk:unknown',
-  'aqua:awm72-316ks:unknown',
+  'aqua:awm72-316k:unknown',
 ];
 const AC_KEYS = [
   'samsung:ar40h09d0atnsv:unknown',
@@ -348,10 +346,10 @@ test('values stated by the manufacturer pages are carried exactly', () => {
   assert.equal(at('elmich:ape9323:unknown').specifications.design?.weight_g, 1743);
 
   // Toshiba, Casper, Electrolux, Panasonic and Aqua tables.
-  const toshFridge = custom('toshiba:gr-rt236we-pmv68:unknown');
+  const toshFridge = custom('toshiba:gr-rt236we-pmv:unknown');
   assert.deepEqual([toshFridge.capacity_liters, toshFridge.fridge_style], [182, 'top_freezer']);
   assert.equal(
-    dims('toshiba:gr-rt236we-pmv68:unknown'),
+    dims('toshiba:gr-rt236we-pmv:unknown'),
     '545 x 615 x 1270 mm (width x depth x height)'
   );
   const ras = custom('toshiba:ras-h13z1kcvg-v:unknown');
@@ -360,12 +358,12 @@ test('values stated by the manufacturer pages are carried exactly', () => {
   assert.equal(ras.power_w, undefined, 'the page states 1,180 W and 3.520 W: neither is carried');
   const dk = custom('toshiba:aw-dk1000fv-kk:unknown');
   assert.deepEqual([dk.capacity_kg, dk.drum_type, dk.weight_kg], [9, 'top_load', 40]);
-  const bl = custom('toshiba:tw-bl115a2vss:unknown');
+  const bl = custom('toshiba:tw-bl115a2v:unknown');
   assert.deepEqual(
     [bl.capacity_kg, bl.drum_type, bl.spin_rpm, bl.max_power_w],
     [10.5, 'front_load', 1200, 1950]
   );
-  assert.equal(custom('toshiba:tw-t21bu140uwvmg:unknown').origin, 'Trung Quốc');
+  assert.equal(custom('toshiba:tw-t21bu140uwv:unknown').origin, 'Trung Quốc');
   const sc = custom('casper:sc-09fb36a:unknown');
   assert.deepEqual(
     [sc.inverter, sc.btu, sc.power_w, sc.cspf, sc.refrigerant_charge],
@@ -393,14 +391,14 @@ test('values stated by the manufacturer pages are carried exactly', () => {
   const naf = custom('panasonic:na-f90s10brv:unknown');
   assert.deepEqual([naf.capacity_kg, naf.inverter], [9, undefined]);
   assert.equal(custom('panasonic:na-fd125v4bv:unknown').capacity_kg, 12.5);
-  const aqr = custom('aqua:aqr-t160fabs:unknown');
+  const aqr = custom('aqua:aqr-t160fa:unknown');
   assert.deepEqual(
     [aqr.capacity_liters, aqr.total_capacity_liters, aqr.freezer_liters],
     [130, 143, 36]
   );
   const aqd = custom('aqua:aqd-a852jbk:unknown');
   assert.deepEqual([aqd.dryer_capacity_kg, aqd.spin_rpm, aqd.capacity_kg], [8.5, 1400, undefined]);
-  assert.equal(custom('aqua:awm72-316ks:unknown').capacity_kg, 7.2);
+  assert.equal(custom('aqua:awm72-316k:unknown').capacity_kg, 7.2);
 });
 
 /** Titles the chains use for these keys today; each alias must reach its seed's key. */
