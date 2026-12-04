@@ -20,7 +20,7 @@ import {
   type MasterProductFilterParams,
 } from '@/lib/rate-api';
 import {
-  isOfferUnavailable,
+  isOfferCurrent,
   type OfferAvailability,
 } from '@/lib/product-market-stats';
 import {
@@ -473,7 +473,7 @@ export function withPlausibleMinPrice<T extends { min_price?: unknown }>(
   const safeOffers = (Array.isArray(offers) ? offers : []).filter(
     (o) =>
       Boolean(o && typeof o === 'object' && !Array.isArray(o)) &&
-      !isOfferUnavailable(o)
+      isOfferCurrent(o)
   );
   return {
     ...master,
@@ -492,7 +492,7 @@ function getPlausibleInStockOffers(
   const safeOffers = (Array.isArray(offers) ? offers : []).filter(
     (o) =>
       Boolean(o && typeof o === 'object' && !Array.isArray(o)) &&
-      !isOfferUnavailable(o)
+      isOfferCurrent(o)
   );
   // A bait-price listing is never the best offer (DOS/Rate#797).
   return plausibleOffers(safeOffers).filter((o) => {

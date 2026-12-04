@@ -10,6 +10,7 @@
  * and discontinued listings at their last price, so computing from it showed
  * a lower price and more sellers than every other page.
  */
+import { isObservationStale, plausibleMinPrice } from '@repo/shared-data/rules';
 import { MAX_VALID_VND_PRICE } from './rate-domain-core';
 
 export interface ProductMarketStats {
@@ -77,4 +78,72 @@ export function toOfferAvailability(raw: unknown): OfferAvailability | null {
   return raw === 'in_stock' || raw === 'out_of_stock' || raw === 'discontinued'
     ? raw
     : null;
+}
+
+/** What an offer needs for the freshness check (DOS/Rate#2531). */
+export interface OfferFreshnessInput {
+  availability?: OfferAvailability | null;
+  platform?: string | null;
+  /** ISO time the crawler last observed the listing (`rate.products.last_crawled_at`). */
+  observed_at?: string | null;
+}
+
+/**
+ * Whether an in-stock offer was last observed longer ago than its platform's
+ * threshold (14 days by default, `OFFER_STALE_AFTER_DAYS_BY_PLATFORM` for a
+ * slower one). Its last price is kept on the offer table with its date and a
+ * "price may be out of date" label, but it is not counted as current. A sold-out
+ * offer is not stale, it is unavailable; an offer with no known observation time
+ * is not stale either, as unknown counts as in stock.
+ */
+export function isOfferStale(
+  offer: OfferFreshnessInput,
+  now: number = Date.now()
+): boolean {
+  return (
+    !isOfferUnavailable(offer) &&
+    isObservationStale(offer?.observed_at, offer?.platform, now)
+  );
+}
+
+/** In stock and recently observed: the offers the min price, seller count and best price count. */
+export function isOfferCurrent(
+  offer: OfferFreshnessInput,
+  now: number = Date.now()
+): boolean {
+  return !isOfferUnavailable(offer) && !isOfferStale(offer, now);
+}
+
+/**
+ * The stored stats, minus stale offers. The database rolls the stats up without
+ * an age limit until the DOS-Me change in
+ * `Docs/Proposals/2026-12-03-offer-freshness-market-stats.md` lands, so the page
+ * recomputes them from its own current offers whenever at least one in-stock offer
+ * is stale. With no stale offer the stored stats are returned as they are, so every
+ * product whose listings are all fresh reads the same figures as before.
+ */
+export function freshMarketStats(
+  stored: ProductMarketStats,
+  offers: readonly (OfferFreshnessInput & {
+    price_current: number;
+    merchant?: { id?: string | null } | null;
+  })[],
+  now: number = Date.now()
+): ProductMarketStats {
+  if (!offers.some((o) => isOfferStale(o, now))) return stored;
+  const current = offers.filter(
+    (o) => isOfferCurrent(o, now) && toStoredPrice(o.price_current) > 0
+  );
+  const prices = current.map((o) => toStoredPrice(o.price_current));
+  if (prices.length === 0) return { minPrice: 0, maxPrice: 0, sellerCount: 0 };
+  const minPrice = plausibleMinPrice(0, current);
+  if (minPrice <= 0) return { minPrice: 0, maxPrice: 0, sellerCount: 0 };
+  const merchants = new Set(
+    current.map((o, i) => o.merchant?.id ?? `offer:${i}`)
+  );
+  return {
+    minPrice,
+    maxPrice: Math.max(minPrice, ...prices),
+    sellerCount: merchants.size,
+  };
 }

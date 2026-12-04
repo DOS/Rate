@@ -61,6 +61,7 @@
     "backfill:specs": "tsx src/shopee/jobs/backfill-specs.ts",
     "rekey:previous-slugs": "tsx src/shopee/jobs/rekey-previous-slugs.ts",
     "backfill:review-risk": "tsx src/shopee/jobs/backfill-review-risk.ts",
+    "report:freshness": "tsx src/shopee/jobs/listing-freshness-report.ts",
     "product-points": "tsx src/shopee/jobs/product-points.ts",
     "product-points-ai": "tsx src/shopee/jobs/product-points-ai.ts",
     "review-values": "tsx src/shopee/jobs/review-values.ts",

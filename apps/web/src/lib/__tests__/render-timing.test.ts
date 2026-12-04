@@ -95,7 +95,7 @@ async function main() {
   );
   assert.match(
     page,
-    /computeProductRadarSignal\(\s*peer,\s*\(competitorOffers\[i\] \?\? \[\]\)\.filter\(\(o\) => !isOfferUnavailable\(o\)\)/
+    /computeProductRadarSignal\(\s*peer,\s*\(competitorOffers\[i\] \?\? \[\]\).filter\(\(o\) => isOfferCurrent\(o\)\)/
   );
   // The peers read starts before the item and product reads it does not need.
   assert.ok(

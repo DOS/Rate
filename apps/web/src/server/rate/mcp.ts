@@ -47,7 +47,7 @@ import {
   defaultCategoryWeights,
   resolveCategoryPreset,
 } from '@/lib/use-case-weights';
-import { isOfferUnavailable } from '@/lib/product-market-stats';
+import { isOfferCurrent, isOfferUnavailable } from '@/lib/product-market-stats';
 import {
   normalizePriceCurrency,
   sanitizeCurrencyPriceValue,
@@ -1621,7 +1621,7 @@ function getPlausibleInStockMerchantOffers(offers: readonly MerchantOffer[]): {
       )
     : [];
   const inStockOffers = safeAll.filter((o) => {
-    if (isOfferUnavailable(o)) return false;
+    if (!isOfferCurrent(o)) return false;
     const price = parseFiniteDecimalInput(o.price_current);
     return Number.isFinite(price) && price > 0 && price <= MAX_VALID_VND_PRICE;
   });

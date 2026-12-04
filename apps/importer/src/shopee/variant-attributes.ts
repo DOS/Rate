@@ -17,7 +17,7 @@ export interface VariantAttributes {
   readonly material: 'titanium' | null;
 }
 
-const PACK_RE = /(?<![\p{L}\d.,])(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l)(?![\p{L}\d])/giu;
+const PACK_RE = /(?<![\p{L}\d.,])(\d+(?:[.,]\d+)?)\s*(kg|gram|gam|gr|g|ml|l)(?![\p{L}\d])/giu;
 // A word token ("số 2", "stage 2") or a glued "N+" ("0+", "2+"); never "2 + 1" or "2+1" (a promo).
 const STAGE_RE =
   /(?<![\p{L}\d])(?:(?:số|so|step|stage|bước)\s*(\d)(?![\p{L}\d])|(\d)\+(?![\p{L}\d]))/iu;
@@ -35,7 +35,8 @@ export function readVariantAttributes(name: string): VariantAttributes {
   const packs = new Set<number>();
   for (const match of text.matchAll(PACK_RE)) {
     const value = Number(match[1]!.replace(',', '.'));
-    const unit = match[2]!.toLowerCase();
+    const rawUnit = match[2]!.toLowerCase();
+    const unit = rawUnit === 'gram' || rawUnit === 'gam' || rawUnit === 'gr' ? 'g' : rawUnit;
     // "5G" is a network, not 5 g.
     if (!Number.isFinite(value) || value <= 0 || (unit === 'g' && value < 10)) continue;
     packs.add(Math.round(unit === 'kg' || unit === 'l' ? value * 1000 : value));
@@ -58,7 +59,7 @@ function samePack(a: number, b: number): boolean {
 /**
  * The variant facts on which two names of one category disagree. Formula names (mother-baby
  * names with "sữa", "milk" or "formula") disagree on pack size, unless a pack is a label away
- * from the other's, and on stage, when both state one. Apple Watch names disagree on
+ * from the other's, when exactly one states a pack, and on stage, when both state one. Apple Watch names disagree on
  * connectivity and case material when exactly one of them departs from the base. Everything else
  * (other watch brands, other categories) keys through its own rules. An empty list means the
  * names may be the same product.
@@ -75,6 +76,11 @@ export function conflictingVariantAttributes(
     if (left.packs.size > 0 && right.packs.size > 0) {
       const shared = [...left.packs].some(l => [...right.packs].some(r => samePack(l, r)));
       if (!shared) conflicts.push('pack');
+    } else if (left.packs.size > 0 !== right.packs.size > 0) {
+      // A name with no pack may be any tin: it never links into a master that names one, so a
+      // crawl that lost the pack makes its own master instead of mixing 380 g into 800 g
+      // (DOS/Rate#2543).
+      conflicts.push('pack');
     }
     if (left.stage !== null && right.stage !== null && left.stage !== right.stage) {
       conflicts.push('stage');

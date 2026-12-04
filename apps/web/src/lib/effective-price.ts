@@ -16,10 +16,7 @@ import {
   type ProductOrigin,
   type SellerChannel,
 } from '@repo/shared-data/rules';
-import {
-  isOfferUnavailable,
-  type OfferAvailability,
-} from './product-market-stats';
+import { isOfferCurrent, type OfferAvailability } from './product-market-stats';
 
 export type VoucherDiscountMode = 'fixed' | 'percent';
 
@@ -398,7 +395,7 @@ export function selectEffectivePriceBaseOffers<
   const inStockOffers = offers.filter(
     (o): o is T =>
       Boolean(o && typeof o === 'object' && !Array.isArray(o)) &&
-      !isOfferUnavailable(o)
+      isOfferCurrent(o)
   );
   const implausibleIds = implausiblyLowOfferIds(inStockOffers);
 

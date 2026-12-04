@@ -406,7 +406,7 @@ test('the replaced values are the sourced ones (seeds, canonical entries, and 20
       'camera.flash': 'LED flash',
       'connectivity.bluetooth': '5.3',
     },
-    'apple:airpods-pro-2-usbc:64gb': {
+    'apple:airpods-pro-2:unknown': {
       'connectivity.bluetooth': '5.3',
     },
     'oppo:find-x8:256gb': {
@@ -419,7 +419,7 @@ test('the replaced values are the sourced ones (seeds, canonical entries, and 20
       'cellular.data_speed': '5G (sub-6 GHz) with 4x4 MIMO, Gigabit LTE with 4x4 MIMO',
       'connectivity.bluetooth': '6',
     },
-    'apple:watch-ultra-3-49mm:64gb': {
+    'apple:watch-ultra-3:64gb': {
       'cellular.bands_5g':
         'FDD-5G NR n1/n2/n3/n5/n7/n8/n12/n14/n20/n25/n26/n28/n66/n71; TDD-5G NR n38/n40/n41/n53',
       'connectivity.bluetooth': '5.3',
@@ -500,7 +500,7 @@ const RETRACTED_SUBSETS: Record<string, readonly string[]> = {
   ],
   'oppo:find-x8:256gb': ['connectivity.bluetooth', 'regulatory.certifications'],
   'apple:iphone-16-pro:256gb': ['regulatory.certifications'],
-  'apple:airpods-pro-2-usbc:64gb': ['regulatory.certifications'],
+  'apple:airpods-pro-2:unknown': ['regulatory.certifications'],
   'xiaomi:pad-6s-pro:256gb': [
     'connectivity.bluetooth',
     'cellular.technology',
@@ -529,7 +529,7 @@ const RETRACTED_SUBSETS: Record<string, readonly string[]> = {
   ],
   'apple:watch-ultra-2:64gb': ['regulatory.certifications'],
   'garmin:forerunner-265:8gb': ['cellular.volte', 'cellular.vowifi', 'regulatory.certifications'],
-  'sony:wf-1000xm5:64gb': ['connectivity.bluetooth', 'regulatory.certifications'],
+  'sony:wf-1000xm5:unknown': ['connectivity.bluetooth', 'regulatory.certifications'],
   'samsung:galaxy-buds3-pro:64gb': ['connectivity.bluetooth', 'regulatory.certifications'],
   'xiaomi:17-pro-max:512gb': [
     'cellular.sim_type',
@@ -562,9 +562,9 @@ const RETRACTED_SUBSETS: Record<string, readonly string[]> = {
     'regulatory.certifications',
   ],
   'apple:watch-series-11-46mm:64gb': ['regulatory.certifications'],
-  'apple:watch-ultra-3-49mm:64gb': ['regulatory.certifications'],
+  'apple:watch-ultra-3:64gb': ['regulatory.certifications'],
   'apple:airpods-pro-3:standard': ['connectivity.bluetooth', 'regulatory.certifications'],
-  'sony:wf-1000xm6:standard': ['connectivity.bluetooth', 'regulatory.certifications'],
+  'sony:wf-1000xm6:unknown': ['connectivity.bluetooth', 'regulatory.certifications'],
 };
 
 test('fields no source states are dropped and retracted from stored rows', () => {

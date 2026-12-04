@@ -29,7 +29,7 @@ import {
   isNonRetailCategoryOrEntity,
   resolveListingPriceCurrency,
 } from '../../lib/rate-domain-core';
-import { isOfferUnavailable } from '../../lib/product-market-stats';
+import { isOfferCurrent } from '../../lib/product-market-stats';
 import {
   buildLocalizedDisplayNames,
   type LocalizedDisplayNames,
@@ -380,7 +380,7 @@ export function computeCrossPlatformDealRadarFromData(
         .filter(
           (o): o is MerchantOffer =>
             Boolean(o && typeof o === 'object' && !Array.isArray(o)) &&
-            !isOfferUnavailable(o) &&
+            isOfferCurrent(o) &&
             typeof o.price_current === 'number' &&
             Number.isFinite(o.price_current) &&
             o.price_current > 0 &&

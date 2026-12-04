@@ -94,6 +94,7 @@ import {
   plausibleOffers,
 } from '@repo/shared-data/rules';
 import {
+  isOfferCurrent,
   isOfferUnavailable,
   type OfferAvailability,
 } from '@/lib/product-market-stats';
@@ -329,7 +330,7 @@ export function orderInspectOffers<
   listedOffers: T[];
 } {
   const safeOffers = Array.isArray(offers) ? offers : [];
-  const inStockOffers = safeOffers.filter((o) => !isOfferUnavailable(o));
+  const inStockOffers = safeOffers.filter((o) => isOfferCurrent(o));
   const hasInStock = inStockOffers.length > 0;
   const plausibilityOffers = hasInStock ? inStockOffers : safeOffers;
   const flaggedIndexes = implausiblyLowIndexes(
@@ -550,7 +551,7 @@ export function resolveInspectMasterMinPriceVnd(params: {
 
   const pricedNonBaitInStock = candidateOffers.filter((o) => {
     if (!o || typeof o !== 'object' || Array.isArray(o)) return false;
-    if (isOfferUnavailable(o)) return false;
+    if (!isOfferCurrent(o)) return false;
     if (o.implausiblyLow === true) return false;
     const price = sanitizeInspectPriceVnd(o.price_current, currency);
     if (price <= 0 || (minFloorVnd > 0 && price < minFloorVnd)) return false;
