@@ -3323,12 +3323,14 @@ function containsWordBoundedSubstring(haystack: string, needle: string): boolean
   return false;
 }
 
-function trimTrailingChars(text: string, chars: string): string {
-  let end = text.length;
-  while (end > 0 && chars.includes(text[end - 1]!)) {
+/** Trims any trailing characters belonging to `charSet` in linear time without regex backtracking. */
+export function trimTrailingCharSet(value: string, charSet: string): string {
+  if (!value || !charSet) return value;
+  let end = value.length;
+  while (end > 0 && charSet.includes(value[end - 1]!)) {
     end -= 1;
   }
-  return text.slice(0, end);
+  return end === value.length ? value : value.slice(0, end);
 }
 
 function isSeparatorOnlyToken(token: string): boolean {
@@ -3346,13 +3348,13 @@ function isShortDisallowedTokenSequence(tokens: readonly string[]): boolean {
     totalLen += tok.length + 1;
     if (totalLen > 80) return false;
   }
-  const joined = trimTrailingChars(tokens.join(' '), ' ,:;-');
+  const joined = trimTrailingCharSet(tokens.join(' '), ' ,:;-');
   if (!joined) return false;
   return STRUCTURED_BRAND_DISALLOWED_SLUGS.has(slugify(joined));
 }
 
 function stripTrailingRetailShopSuffixes(text: string): string {
-  const trimmedInput = trimTrailingChars(text, ' ,:;-');
+  const trimmedInput = trimTrailingCharSet(text, ' ,:;-');
   const tokens = trimmedInput.split(' ').filter(Boolean);
   let strippedAny = false;
   while (tokens.length > 0) {
@@ -3360,10 +3362,10 @@ function stripTrailingRetailShopSuffixes(text: string): string {
     // before stripping "Shop" / "Store" would expose a bare token ("FPT" / "Viettel").
     if (isShortDisallowedTokenSequence(tokens)) return '';
     const lastIdx = tokens.length - 1;
-    const lastFolded = trimTrailingChars(foldAccentsLower(tokens[lastIdx]!), ',.:;-');
+    const lastFolded = trimTrailingCharSet(foldAccentsLower(tokens[lastIdx]!), ',.:;-');
     if (tokens.length >= 3) {
-      const prev2Folded = trimTrailingChars(foldAccentsLower(tokens[lastIdx - 2]!), ',.:;-');
-      const prevFolded = trimTrailingChars(foldAccentsLower(tokens[lastIdx - 1]!), ',.:;-');
+      const prev2Folded = trimTrailingCharSet(foldAccentsLower(tokens[lastIdx - 2]!), ',.:;-');
+      const prevFolded = trimTrailingCharSet(foldAccentsLower(tokens[lastIdx - 1]!), ',.:;-');
       const triple = `${prev2Folded} ${prevFolded} ${lastFolded}`;
       if (triple === 'hang chinh hang' || triple === 'hang nhap khau') {
         tokens.pop();
@@ -3374,7 +3376,7 @@ function stripTrailingRetailShopSuffixes(text: string): string {
       }
     }
     if (tokens.length >= 2) {
-      const prevFolded = trimTrailingChars(foldAccentsLower(tokens[lastIdx - 1]!), ',.:;-');
+      const prevFolded = trimTrailingCharSet(foldAccentsLower(tokens[lastIdx - 1]!), ',.:;-');
       const pair = `${prevFolded} ${lastFolded}`;
       if (pair === 'chinh hang' || pair === 'viet nam') {
         tokens.pop();
@@ -3395,7 +3397,7 @@ function stripTrailingRetailShopSuffixes(text: string): string {
     break;
   }
   if (tokens.length === 0) return '';
-  return trimTrailingChars(tokens.join(' '), ' ,:;-');
+  return trimTrailingCharSet(tokens.join(' '), ' ,:;-');
 }
 
 function titleCaseWaveE3Segment(segment: string): string {
@@ -6663,10 +6665,7 @@ function extractOrgHeadquarters(ownTitle: string): string | undefined {
   const beforeDash = raw.split(/\s+-\s+/)[0] ?? raw;
   const trailingIdx = beforeDash.search(ORG_HQ_TRAILING_FIELD_RE);
   const clipped = trailingIdx > 0 ? beforeDash.slice(0, trailingIdx) : beforeDash;
-  const cleaned = clipped
-    .replace(/\s+/g, ' ')
-    .replace(/[,.:;]+$/g, '')
-    .trim();
+  const cleaned = trimTrailingCharSet(clipped.replace(/\s+/g, ' '), ',.:;').trim();
   if (cleaned.length < 2 || cleaned.length > 80) return undefined;
   if (!/\p{L}{2}/u.test(cleaned)) return undefined;
   if (/^(?:https?:\/\/|www\.)/i.test(cleaned)) return undefined;
@@ -8901,7 +8900,7 @@ export class ProductNormalizer {
           ) {
             break;
           }
-          tokens.push(tok.replace(/[,;]+$/g, ''));
+          tokens.push(trimTrailingCharSet(tok, ',;'));
         }
         model = dropUnclosedParenthesis(tokens.join(' '));
       }
@@ -8934,7 +8933,7 @@ export class ProductNormalizer {
       for (const tok of cleanedService.split(/\s+/).filter(Boolean)) {
         if (tokens.length >= 8) break;
         if (/^(?:\(|\[|-|tặng|kèm|\+)$/iu.test(tok.normalize('NFC'))) break;
-        tokens.push(tok.replace(/[,;]+$/g, ''));
+        tokens.push(trimTrailingCharSet(tok, ',;'));
       }
       model = dropUnclosedParenthesis(tokens.join(' '));
     } else if (WAVE_E6_PRODUCT_CATEGORY_SLUGS.has(categorySlug)) {
@@ -9010,7 +9009,7 @@ export class ProductNormalizer {
               !/\d/.test(tokens.join('')) &&
               hasUpcomingMonitorModelCode(idx + 1)
             ) {
-              const cleanPanelTok = tok.replace(/[,;()[\]]+$/g, '').replace(/^[([ ]+/g, '');
+              const cleanPanelTok = trimTrailingCharSet(tok, ',;()[]').replace(/^[([ ]+/g, '');
               if (cleanPanelTok) tokens.push(cleanPanelTok);
               continue;
             }
@@ -9023,7 +9022,7 @@ export class ProductNormalizer {
               break;
             }
           }
-          const cleanTok = tok.replace(/[,;()[\]]+$/g, '').replace(/^[([ ]+/g, '');
+          const cleanTok = trimTrailingCharSet(tok, ',;()[]').replace(/^[([ ]+/g, '');
           if (cleanTok) tokens.push(cleanTok);
         }
         model = tokens.join(' ');
@@ -9055,7 +9054,7 @@ export class ProductNormalizer {
               break;
             }
           }
-          const cleanTok = tok.replace(/[,;()[\]]+$/g, '').replace(/^[([ ]+/g, '');
+          const cleanTok = trimTrailingCharSet(tok, ',;()[]').replace(/^[([ ]+/g, '');
           if (cleanTok) tokens.push(cleanTok);
         }
         model = tokens.join(' ');
@@ -9105,7 +9104,7 @@ export class ProductNormalizer {
         const normTok = tok.normalize('NFC');
         if (normTok.startsWith('(') || normTok.startsWith('[')) break;
         if (/^(?:-|tặng|kèm)$/iu.test(normTok)) break;
-        const cleanTok = tok.replace(/[,;)]+$/g, '');
+        const cleanTok = trimTrailingCharSet(tok, ',;)');
         if (cleanTok) bodyTokens.push(cleanTok);
       }
       const headTokens = bodyTokens.slice(0, 10);
@@ -9167,7 +9166,7 @@ export class ProductNormalizer {
       const tokens: string[] = [];
       for (const tok of cleanedPlace.split(/\s+/).filter(Boolean)) {
         if (tokens.length >= 12) break;
-        const cleanedTok = tok.replace(/[,;]+$/g, '');
+        const cleanedTok = trimTrailingCharSet(tok, ',;');
         if (cleanedTok === '-' && tokens.length === 0) continue;
         tokens.push(cleanedTok);
       }
