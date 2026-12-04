@@ -9,7 +9,7 @@ import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { trimOuterChars } from '@/components/trim-chars';
+import { trimOuterChars } from '@/lib/string-trim';
 import {
   BsAward,
   BsBarChart,
