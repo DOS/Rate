@@ -65,6 +65,11 @@ import {
 } from '../product-normalizer.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 import {
+  hasLatinLetters,
+  resolveProvinceCodeFromAddress,
+  UNRESOLVED_PLACE_PROVINCE,
+} from '../place-province.js';
+import {
   auditedSpecGroups,
   hasSingleRearCamera,
   requiredSpecGroups,
@@ -568,6 +573,7 @@ export interface CrawledPlaceDetailRow {
   readonly place_key: string | null;
   readonly branch_group_key: string | null;
   readonly province_code: string | null;
+  readonly address?: string | null;
 }
 
 export interface CrawledPublishContext {
@@ -919,6 +925,19 @@ function collectWaveCrawledBlockers(
     }
     if (!isNonEmptyCleanString(detail.province_code)) {
       problems.push('place_details missing province_code');
+    } else if (detail.province_code.trim() === UNRESOLVED_PLACE_PROVINCE) {
+      // DOS/Rate#2534: `vn` puts the wrong place word in the page title and a `-vn-` slug.
+      const fromAddress = resolveProvinceCodeFromAddress(detail.address);
+      problems.push(
+        fromAddress
+          ? `place_details province_code is unresolved ("vn"); its address names ${JSON.stringify(fromAddress)}: fix the province first`
+          : 'place_details province_code is unresolved ("vn"): resolve the province first'
+      );
+    }
+    if (!hasLatinLetters(row.name)) {
+      problems.push(
+        `name ${JSON.stringify(row.name)} has no Latin letters: keep it in review until a Vietnamese or English name is set`
+      );
     }
     // A place source can label a Vietnamese branch with another branch's name abroad
     // ("Anytime Fitness Sec-7 Dwarka Delhi" on a Thu Duc gym, DOS/Rate#2200): never publish
@@ -1233,7 +1252,7 @@ export async function runCrawledPublish(
     selectInByKey<CrawledPlaceDetailRow>(
       supabase,
       'place_details',
-      'master_id, place_key, branch_group_key, province_code',
+      'master_id, place_key, branch_group_key, province_code, address',
       'master_id',
       placeMasterIds,
       'master_id'
