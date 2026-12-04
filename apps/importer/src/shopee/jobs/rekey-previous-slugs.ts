@@ -19,6 +19,10 @@
  * Item's current slug is never added, and a slug that is a live slug of another Item blocks
  * the pair (that entry would be dead).
  *
+ * `--place-duplicates` (DOS/Rate#2533) merges duplicate places: the old master's place_details row
+ * stays on the archived master (never moved, never deleted) and the pair is blocked unless the
+ * surviving master holds its own place_details row. Pairs come from `plan-place-merges.ts`.
+ *
  * Dry run is the default and writes nothing. It prints every planned row change. `--apply`
  * needs `--expect <n>`: n is the number of rows the plan writes, and the job stops before the
  * first write when the plan differs. Idempotent: the plan is derived from the current rows,
@@ -36,8 +40,8 @@
  * nothing (it does not even open the database): a real revert is a separate, approved step.
  *
  * Usage (from apps/importer, with the target database's env loaded; service role key):
- *   pnpm exec tsx src/shopee/jobs/rekey-previous-slugs.ts [--pairs old=new,old2=new2]
- *   pnpm exec tsx src/shopee/jobs/rekey-previous-slugs.ts [--pairs ...] --apply --expect <n>
+ *   pnpm exec tsx src/shopee/jobs/rekey-previous-slugs.ts [--pairs old=new,old2=new2] [--place-duplicates]
+ *   pnpm exec tsx src/shopee/jobs/rekey-previous-slugs.ts [--pairs ...] [--place-duplicates] --apply --expect <n>
  *       [--snapshot-dir <dir>]
  *   pnpm exec tsx src/shopee/jobs/rekey-previous-slugs.ts --revert <snapshot.json>
  *
@@ -76,7 +80,7 @@ export const REKEY_PAIRS_2278_2311: readonly RekeyPair[] = [
   { oldKey: 'sharp:fp-j30e-a-b-p:unknown', newKey: 'sharp:fp-j30e-a:unknown' },
 ];
 
-const MODEL_KEY_PATTERN = /^[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*$/;
+export const MODEL_KEY_PATTERN = /^[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*$/;
 const MAX_PAIRS = 100;
 
 /** Validates a pair list: well-formed keys, no no-op, no repeated old key, no chain. */
@@ -103,8 +107,15 @@ export function validateRekeyPairs(pairs: readonly RekeyPair[]): RekeyPair[] {
   return [...pairs];
 }
 
+export interface RekeyPlanOptions {
+  /** Merging duplicate places: the duplicate's place_details stay on the archived master. */
+  readonly allowPlaceDuplicates?: boolean;
+}
+
 export interface RekeyArgs {
   readonly pairs: readonly RekeyPair[];
+  /** `--place-duplicates` (DOS/Rate#2533): see `RekeyPlanOptions.allowPlaceDuplicates`. */
+  readonly placeDuplicates?: boolean;
   readonly apply: boolean;
   readonly expect?: number;
   /** Folder the pre-apply snapshot goes to (default `purge-backup`). */
@@ -117,6 +128,7 @@ export const DEFAULT_SNAPSHOT_DIR = 'purge-backup';
 
 export function parseRekeyArgs(argv: readonly string[]): RekeyArgs {
   let apply = false;
+  let placeDuplicates = false;
   let pairsRaw: string | undefined;
   let expectRaw: string | undefined;
   let snapshotDir: string | undefined;
@@ -126,6 +138,9 @@ export function parseRekeyArgs(argv: readonly string[]): RekeyArgs {
     if (arg === '--apply') {
       if (apply) throw new Error('--apply is repeated');
       apply = true;
+    } else if (arg === '--place-duplicates') {
+      if (placeDuplicates) throw new Error('--place-duplicates is repeated');
+      placeDuplicates = true;
     } else if (
       arg === '--pairs' ||
       arg === '--expect' ||
@@ -186,6 +201,7 @@ export function parseRekeyArgs(argv: readonly string[]): RekeyArgs {
   return {
     pairs: validateRekeyPairs(pairs),
     apply,
+    ...(placeDuplicates ? { placeDuplicates } : {}),
     ...(expect !== undefined ? { expect } : {}),
     ...(snapshotDir !== undefined ? { snapshotDir } : {}),
   };
@@ -433,7 +449,8 @@ async function slugConflict(
 export async function planPair(
   store: RekeyStore,
   pair: RekeyPair,
-  pending: Map<string, string[]> = new Map()
+  pending: Map<string, string[]> = new Map(),
+  options: RekeyPlanOptions = {}
 ): Promise<RekeyPairPlan> {
   const currentPrevious = (item: ItemRow): string[] =>
     pending.get(item.id) ?? previousSlugsOf(item);
@@ -600,8 +617,18 @@ export async function planPair(
       old.id,
       oldItem && oldItem.id !== survivor.id ? oldItem.id : null
     );
+    // DOS/Rate#2533: a duplicate place keeps its place_details on the archived master; the merge
+    // only goes ahead when the survivor holds its own place_details row.
+    let placeDetailsBlock = refs.placeDetails;
+    if (options.allowPlaceDuplicates && refs.placeDetails > 0) {
+      const survivorRefs = await store.countReferences(newMaster.id, null);
+      if (survivorRefs.placeDetails === 0) {
+        return blocked(pair, 'the surviving master has no place_details: not a place duplicate');
+      }
+      placeDetailsBlock = 0;
+    }
     const stuck = [
-      refs.placeDetails > 0 ? `${refs.placeDetails} place_details` : '',
+      placeDetailsBlock > 0 ? `${placeDetailsBlock} place_details` : '',
       refs.itemReviews > 0 ? `${refs.itemReviews} Item-direct review(s)` : '',
       refs.itemRelations > 0 ? `${refs.itemRelations} item_relations` : '',
     ].filter(Boolean);
@@ -677,12 +704,13 @@ export async function planPair(
 
 export async function planRekey(
   store: RekeyStore,
-  pairs: readonly RekeyPair[]
+  pairs: readonly RekeyPair[],
+  options: RekeyPlanOptions = {}
 ): Promise<RekeyPlan> {
   const planned: RekeyPairPlan[] = [];
   const pending = new Map<string, string[]>();
   for (const pair of validateRekeyPairs(pairs)) {
-    const pairPlan = await planPair(store, pair, pending);
+    const pairPlan = await planPair(store, pair, pending, options);
     for (const step of pairPlan.steps) {
       if (step.kind === 'item_rename' || step.kind === 'item_previous_slugs') {
         pending.set(step.itemId, [...step.previousSlugsAfter]);
@@ -1317,7 +1345,9 @@ export async function runRekey(
   args: RekeyArgs,
   deps: RekeyDeps = {}
 ): Promise<RekeyResult> {
-  const plan = await planRekey(store, args.pairs);
+  const plan = await planRekey(store, args.pairs, {
+    allowPlaceDuplicates: args.placeDuplicates === true,
+  });
   if (args.expect !== undefined && args.expect !== plan.rows) {
     throw new Error(
       `--expect ${args.expect} does not match the plan (${plan.rows} row write(s)): nothing written`
