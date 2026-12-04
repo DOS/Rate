@@ -1449,6 +1449,227 @@ async function testBearerRedirectHardening2613() {
   console.log('  ✅ #2613 Bearer fetch redirect: error hardening verified');
 }
 
+async function testBatchLineAndJsonGuards2684() {
+  // 1) fromDosAiOutputLine rejects non-object / missing custom_id and tolerates malformed fields.
+  for (const badLine of [null, undefined, 42, 'text', [], { custom_id: '' }, { custom_id: 123 }]) {
+    assert.equal(fromDosAiOutputLine(badLine as Parameters<typeof fromDosAiOutputLine>[0]), null);
+  }
+
+  // Malformed response (non-object) -> errored without throwing.
+  assert.deepEqual(fromDosAiOutputLine({ custom_id: 'r1', response: 'bad' as never }), {
+    custom_id: 'r1',
+    result: { type: 'errored' },
+  });
+  assert.deepEqual(
+    fromDosAiOutputLine({ custom_id: 'r2', response: { status_code: 200, body: [] as never } }),
+    { custom_id: 'r2', result: { type: 'errored' } }
+  );
+
+  // String error -> errored without throwing.
+  assert.deepEqual(fromDosAiOutputLine({ custom_id: 'r3', error: 'upstream_failure' as never }), {
+    custom_id: 'r3',
+    result: { type: 'errored' },
+  });
+
+  // Non-array choices / non-string content / non-string finish_reason / malformed usage -> safe succeeded.
+  const oddLine = fromDosAiOutputLine({
+    custom_id: 'r4',
+    response: {
+      status_code: 200,
+      body: {
+        choices: 'not-an-array' as never,
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 20,
+          prompt_tokens_details: 'bad-details' as never,
+        },
+      },
+    },
+  });
+  assert.deepEqual(oddLine, {
+    custom_id: 'r4',
+    result: {
+      type: 'succeeded',
+      message: {
+        stop_reason: null,
+        content: [{ type: 'text', text: '' }],
+        usage: {
+          input_tokens: 100,
+          output_tokens: 20,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+        },
+      },
+    },
+  });
+
+  const nonStringChoiceFields = fromDosAiOutputLine({
+    custom_id: 'r5',
+    response: {
+      status_code: 200,
+      body: {
+        choices: [
+          {
+            finish_reason: 123 as never,
+            message: { content: { nested: true } as never },
+          },
+        ],
+      },
+    },
+  });
+  assert.deepEqual(nonStringChoiceFields, {
+    custom_id: 'r5',
+    result: {
+      type: 'succeeded',
+      message: {
+        stop_reason: null,
+        content: [{ type: 'text', text: '' }],
+        usage: {
+          input_tokens: 0,
+          output_tokens: 0,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+        },
+      },
+    },
+  });
+
+  // 2) dosAiReviewAiClient.results skips null / [] / 42 JSONL lines while yielding valid subsequent lines.
+  const noWait = async () => {};
+  const validLine = JSON.stringify({
+    custom_id: 'smartphones-9',
+    response: {
+      status_code: 200,
+      body: {
+        choices: [{ message: { content: '{"reviews":[]}' }, finish_reason: 'stop' }],
+      },
+    },
+  });
+  const jsonlFetch = (async (url: string | URL | Request) => {
+    const path = String(url).replace('https://api.dos.me/v1', '');
+    if (path === '/batches/batch_jsonl') {
+      return new Response(JSON.stringify({ status: 'completed', output_file_id: 'file_jsonl' }), {
+        status: 200,
+      });
+    }
+    if (path === '/files/file_jsonl/content') {
+      return new Response(['null', '[]', '42', '"str"', validLine].join('\n'), { status: 200 });
+    }
+    return new Response('missing', { status: 404 });
+  }) as typeof fetch;
+
+  const jsonlClient = dosAiReviewAiClient('dos_sk_test', undefined, jsonlFetch, noWait);
+  const yielded: BatchResult[] = [];
+  for await (const item of jsonlClient.results('batch_jsonl')) {
+    yielded.push(item);
+  }
+  assert.equal(yielded.length, 1);
+  assert.equal(yielded[0]!.custom_id, 'smartphones-9');
+  assert.equal(yielded[0]!.result.type, 'succeeded');
+
+  // 3) batchStatus & results throw descriptive errors on non-object JSON or missing batch status.
+  for (const nonObjectJson of ['null', '[]', '42', '"oops"']) {
+    const badJsonFetch = (async () => new Response(nonObjectJson, { status: 200 })) as typeof fetch;
+    const badClient = dosAiReviewAiClient('dos_sk_test', undefined, badJsonFetch, noWait);
+    await assert.rejects(
+      badClient.batchStatus('batch_nonobj'),
+      /dos\.ai GET \/batches\/batch_nonobj: expected JSON object response/
+    );
+    await assert.rejects(
+      (async () => {
+        for await (const item of badClient.results('batch_nonobj')) void item;
+      })(),
+      /dos\.ai GET \/batches\/batch_nonobj: expected JSON object response/
+    );
+  }
+
+  for (const badStatusPayload of [
+    {},
+    { status: '' },
+    { status: '   ' },
+    { status: 200 },
+    { status: null },
+  ]) {
+    const badStatusFetch = (async () =>
+      new Response(JSON.stringify(badStatusPayload), { status: 200 })) as typeof fetch;
+    const badStatusClient = dosAiReviewAiClient('dos_sk_test', undefined, badStatusFetch, noWait);
+    await assert.rejects(
+      badStatusClient.batchStatus('batch_nostatus'),
+      /dos\.ai GET \/batches\/batch_nostatus: missing batch status/
+    );
+  }
+
+  // 4) results throws BatchGoneError cleanly when output_file_id is absent and errmsg is non-string or holds secrets.
+  for (const errmsg of [{ detail: 'fail' }, 500, null]) {
+    const goneObjFetch = (async () =>
+      new Response(JSON.stringify({ status: 'failed', output_file_id: null, errmsg }), {
+        status: 200,
+      })) as typeof fetch;
+    const goneClient = dosAiReviewAiClient('dos_sk_test', undefined, goneObjFetch, noWait);
+    await assert.rejects(
+      (async () => {
+        for await (const item of goneClient.results('batch_errmsg_nonstring')) void item;
+      })(),
+      (err: unknown) => {
+        assert.ok(err instanceof BatchGoneError);
+        assert.equal(err.status, 'canceled');
+        assert.equal(
+          err.message,
+          'dos.ai batch batch_errmsg_nonstring ended failed with no output'
+        );
+        return true;
+      }
+    );
+  }
+
+  const secretErrmsgFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        status: null,
+        output_file_id: null,
+        errmsg: 'bad\n\tBearer secret_tok_abc and dos_sk_secret_xyz',
+      }),
+      { status: 200 }
+    )) as typeof fetch;
+  const secretGoneClient = dosAiReviewAiClient('dos_sk_test', undefined, secretErrmsgFetch, noWait);
+  await assert.rejects(
+    (async () => {
+      for await (const item of secretGoneClient.results('batch_secret_err')) void item;
+    })(),
+    (err: unknown) => {
+      assert.ok(err instanceof BatchGoneError);
+      assert.match(err.message, /ended without a status with no output: /);
+      assert.equal(err.message.includes('secret_tok_abc'), false);
+      assert.equal(err.message.includes('dos_sk_secret_xyz'), false);
+      assert.equal(err.message.includes('\n'), false);
+      assert.equal(err.message.includes('\t'), false);
+      return true;
+    }
+  );
+
+  const blankStatusFetch = (async () =>
+    new Response(JSON.stringify({ status: '   ', output_file_id: null }), {
+      status: 200,
+    })) as typeof fetch;
+  const blankStatusClient = dosAiReviewAiClient('dos_sk_test', undefined, blankStatusFetch, noWait);
+  await assert.rejects(
+    (async () => {
+      for await (const item of blankStatusClient.results('batch_blank_status')) void item;
+    })(),
+    (err: unknown) => {
+      assert.ok(err instanceof BatchGoneError);
+      assert.equal(err.status, 'canceled');
+      assert.equal(
+        err.message,
+        'dos.ai batch batch_blank_status ended without a status with no output'
+      );
+      return true;
+    }
+  );
+
+  console.log('  ✅ #2684 batch line and JSON object guards verified');
+}
+
 async function run() {
   console.log('Review AI points job');
   testPrompt();
@@ -1459,6 +1680,7 @@ async function run() {
   await testHardening1853();
   await testRedosHardening2589();
   await testBearerRedirectHardening2613();
+  await testBatchLineAndJsonGuards2684();
 }
 
 run().catch(err => {
