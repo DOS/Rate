@@ -505,6 +505,266 @@ async function main() {
   assert.equal(counts['bank-25'], 1);
   assert.equal(counts['bank-2'], undefined);
 
+  // 3b. Plain-record and own-property hardening across bank-directory helpers (#2752).
+  const nullProtoFacetState = Object.assign(Object.create(null), {
+    bank_type: 'state_owned',
+    bank_count: 4,
+  });
+  const nullProtoFacetDigital = Object.assign(Object.create(null), {
+    bank_type: 'digital_bank',
+    count: '2',
+  });
+  const ownCountOverInheritedBankCount = Object.assign(
+    Object.create({ bank_count: 99 }),
+    { bank_type: 'foreign', count: 3 }
+  );
+  const ownBankCountOverInheritedCount = Object.assign(
+    Object.create({ count: 99 }),
+    { bank_type: 'joint_stock', bank_count: 6 }
+  );
+  const inheritedOnlyFacet = Object.create({
+    bank_type: 'state_owned',
+    bank_count: 50,
+  });
+  const ownTypeInheritedCountsFacet = Object.assign(
+    Object.create({ bank_count: 77, count: 88 }),
+    { bank_type: 'digital_bank' }
+  );
+  const arrayRowFacet = Object.assign(['state_owned', 12], {
+    bank_type: 'state_owned',
+    bank_count: 12,
+  });
+  assert.deepEqual(
+    normalizeBankTypeFacets([
+      arrayRowFacet,
+      ['foreign', 5],
+      inheritedOnlyFacet,
+      ownTypeInheritedCountsFacet,
+      ownBankCountOverInheritedCount,
+      ownCountOverInheritedBankCount,
+      nullProtoFacetDigital,
+      nullProtoFacetState,
+    ]),
+    [
+      { bank_type: 'state_owned', bank_count: 4 },
+      { bank_type: 'joint_stock', bank_count: 6 },
+      { bank_type: 'foreign', bank_count: 3 },
+      { bank_type: 'digital_bank', bank_count: 2 },
+    ]
+  );
+
+  // Inherited/array RPC error fields must not spoof missing-schema fallback.
+  const inheritedErrorRpcClient = createBankStubClient({
+    rpc: async () => ({
+      data: null,
+      error: Object.create({
+        status: 404,
+        message: 'does not exist in schema cache',
+      }) as { message: string; code?: string; status?: number },
+    }),
+  });
+  await assert.rejects(
+    () => getBankTypeFacets({ client: inheritedErrorRpcClient }),
+    RateDataUnavailableError
+  );
+  await assert.rejects(
+    () =>
+      getBankItemIdsByType('state_owned', { client: inheritedErrorRpcClient }),
+    RateDataUnavailableError
+  );
+
+  const arrayErrorRpcClient = createBankStubClient({
+    rpc: async () => ({
+      data: null,
+      error: Object.assign([], {
+        status: 404,
+        message: 'does not exist in schema cache',
+      }) as unknown as { message: string; code?: string; status?: number },
+    }),
+  });
+  await assert.rejects(
+    () => getBankTypeFacets({ client: arrayErrorRpcClient }),
+    RateDataUnavailableError
+  );
+
+  const nullProtoMissingStatusRpcClient = createBankStubClient({
+    rpc: async () => ({
+      data: null,
+      error: Object.assign(Object.create(null), {
+        status: 404,
+        message: 'not found',
+      }) as { message: string; code?: string; status?: number },
+    }),
+  });
+  assert.deepEqual(
+    await getBankTypeFacets({ client: nullProtoMissingStatusRpcClient }),
+    []
+  );
+
+  const nullProtoMissingMessageRpcClient = createBankStubClient({
+    rpc: async () => ({
+      data: null,
+      error: Object.assign(Object.create(null), {
+        message: 'Could not find the function in schema cache',
+      }) as { message: string; code?: string; status?: number },
+    }),
+  });
+  assert.deepEqual(
+    await getBankItemIdsByType('state_owned', {
+      client: nullProtoMissingMessageRpcClient,
+    }),
+    []
+  );
+
+  const inheritedCodeErrorRpcClient = createBankStubClient({
+    rpc: async () => ({
+      data: null,
+      error: Object.create({
+        code: 'PGRST202',
+        message: 'transient error',
+      }) as { message: string; code?: string; status?: number },
+    }),
+  });
+  await assert.rejects(
+    () => getBankTypeFacets({ client: inheritedCodeErrorRpcClient }),
+    RateDataUnavailableError
+  );
+  await assert.rejects(
+    () =>
+      getBankItemIdsByType('state_owned', {
+        client: inheritedCodeErrorRpcClient,
+      }),
+    RateDataUnavailableError
+  );
+
+  const nullProtoMissingCodeRpcClient = createBankStubClient({
+    rpc: async () => ({
+      data: null,
+      error: Object.assign(Object.create(null), {
+        code: 'PGRST202',
+        message: 'missing rpc',
+      }) as { message: string; code?: string; status?: number },
+    }),
+  });
+  assert.deepEqual(
+    await getBankTypeFacets({ client: nullProtoMissingCodeRpcClient }),
+    []
+  );
+  assert.deepEqual(
+    await getBankItemIdsByType('state_owned', {
+      client: nullProtoMissingCodeRpcClient,
+    }),
+    []
+  );
+
+  // getBankItemIdsByType ignores array entries and inherited item_id/id while accepting null-prototype rows.
+  const uuid3 = makeBankUuid(3);
+  const uuid4 = makeBankUuid(4);
+  const hardenedIdsRpcClient = createBankStubClient({
+    rpc: async () => ({
+      data: [
+        Object.assign([uuid4], { item_id: uuid4, id: uuid4 }),
+        [uuid4],
+        Object.create({ item_id: uuid4, id: uuid4 }),
+        Object.assign(Object.create({ item_id: uuid4 }), { id: uuid3 }),
+        Object.assign(Object.create(null), { item_id: vcbUuid }),
+        Object.assign(Object.create(null), { id: bidvUuid }),
+      ],
+      error: null,
+    }),
+  });
+  assert.deepEqual(
+    await getBankItemIdsByType('state_owned', {
+      client: hardenedIdsRpcClient,
+    }),
+    [uuid3, vcbUuid, bidvUuid]
+  );
+
+  // getBankProductCountsBatch ignores array/inherited rows and supports null-prototype rows across all 4 queries.
+  const fakeCatId = makeProductUuid('cccccccc', 9);
+  const fakeBankId = makeBankUuid(99);
+  const hardenedCountsClient = createBankStubClient({
+    from(table) {
+      if (table === 'categories') {
+        return makeStubQuery(async () => ({
+          data: [
+            Object.assign([], { id: fakeCatId, slug: 'banks' }),
+            Object.create({ id: fakeCatId, slug: 'credit-cards' }),
+            Object.assign(Object.create(null), {
+              id: catBanksId,
+              slug: 'banks',
+            }),
+            Object.assign(Object.create(null), {
+              id: catCreditCardsId,
+              slug: 'credit-cards',
+            }),
+          ],
+          error: null,
+        }));
+      }
+      if (table === 'item_relations') {
+        return makeStubQuery(async () => ({
+          data: [
+            Object.assign([], {
+              target_item_id: bankIds[0]!,
+              source_item_id: ccPub2,
+            }),
+            Object.create({
+              target_item_id: bankIds[0]!,
+              source_item_id: ccPub2,
+            }),
+            Object.assign(Object.create(null), {
+              target_item_id: bankIds[0]!,
+              source_item_id: ccPub1,
+            }),
+            Object.assign(Object.create(null), {
+              target_item_id: bankIds[0]!,
+              source_item_id: savPub1,
+            }),
+          ],
+          error: null,
+        }));
+      }
+      if (table === 'items') {
+        return makeStubQuery(async ({ ins }) => {
+          if (Array.isArray(ins.slug)) {
+            return {
+              data: [
+                Object.assign([], { id: fakeBankId, slug: 'bank-fake-arr' }),
+                Object.create({ id: fakeBankId, slug: 'bank-fake-proto' }),
+                Object.assign(Object.create(null), {
+                  id: bankIds[0]!,
+                  slug: 'bank-1',
+                }),
+              ],
+              error: null,
+            };
+          }
+          return {
+            data: [
+              Object.assign([], { id: ccPub2, category_id: catCreditCardsId }),
+              Object.create({ id: savPub1, category_id: catCreditCardsId }),
+              Object.assign(Object.create(null), {
+                id: ccPub1,
+                category_id: catCreditCardsId,
+              }),
+            ],
+            error: null,
+          };
+        });
+      }
+      throw new Error(`Unexpected table ${table}`);
+    },
+  });
+  const hardenedCounts = await getBankProductCountsBatch(
+    ['bank-1', 'bank-fake-arr', 'bank-fake-proto'],
+    { client: hardenedCountsClient }
+  );
+  assert.equal(Object.getPrototypeOf(hardenedCounts), null);
+  assert.equal(hardenedCounts['bank-1'], 1);
+  assert.equal(hardenedCounts['bank-fake-arr'], undefined);
+  assert.equal(hardenedCounts['bank-fake-proto'], undefined);
+
   // 4. applySidebarBankTypeSelect toggles or clears ?type=<bank_type>.
   const bankTypeParams = new URLSearchParams('q=viet&sort=rating_desc');
   applySidebarBankTypeSelect(bankTypeParams, 'state_owned');
