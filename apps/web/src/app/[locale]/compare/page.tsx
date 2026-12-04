@@ -156,6 +156,8 @@ export default async function ComparePhonesPage({
             namespace="compare"
             titleKey="compareMetaDefaultTitle"
             descriptionKey="compareMetaDefaultDesc"
+            breadcrumb
+            breadcrumbLabel={t('breadcrumbCompare')}
           />
         )}
         <div className="min-h-screen bg-canvas py-[24px] md:py-[48px]">

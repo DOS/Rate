@@ -62,6 +62,7 @@ import JsonLd from '@/components/seo/JsonLd';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import {
   MAX_TITLE_LENGTH,
+  buildMerchantDetailJsonLd,
   defaultOpenGraph,
   fitTitle,
   fitDescription,
@@ -603,55 +604,15 @@ export default async function MerchantProfilePage({
   const reviewTone: MerchantRiskTone | 'unknown' =
     reviewRiskScore == null ? 'unknown' : merchantRiskTone(reviewRiskScore);
 
-  const canonicalUrl = `https://rate.vn/merchants/${merchant.id}`;
-
-  const merchantJsonLd = {
-    '@context': 'https://schema.org',
-    '@graph': [
-      {
-        '@type': 'BreadcrumbList',
-        itemListElement: [
-          {
-            '@type': 'ListItem',
-            position: 1,
-            name: t('breadcrumbHome'),
-            item: 'https://rate.vn',
-          },
-          {
-            '@type': 'ListItem',
-            position: 2,
-            name: t('breadcrumbMerchantsShort'),
-            item: 'https://rate.vn/merchants',
-          },
-          {
-            '@type': 'ListItem',
-            position: 3,
-            name: merchant.name,
-            item: canonicalUrl,
-          },
-        ],
-      },
-      {
-        '@type': 'OnlineStore',
-        name: merchant.name,
-        url: canonicalUrl,
-        ...(merchant.url ? { sameAs: [merchant.url] } : {}),
-        ...(merchant.rating_star &&
-        merchant.rating_star > 0 &&
-        brk.total_reviews > 0
-          ? {
-              aggregateRating: {
-                '@type': 'AggregateRating',
-                ratingValue: Number(merchant.rating_star.toFixed(2)),
-                reviewCount: brk.total_reviews,
-                bestRating: 5,
-                worstRating: 1,
-              },
-            }
-          : {}),
-      },
-    ],
-  };
+  const merchantJsonLd = buildMerchantDetailJsonLd({
+    id: merchant.id,
+    name: merchant.name,
+    externalUrl: merchant.url,
+    homeLabel: t('breadcrumbHome'),
+    merchantsLabel: t('breadcrumbMerchantsShort'),
+    ratingStar: merchant.rating_star,
+    totalReviews: brk.total_reviews,
+  });
 
   return (
     <ClientMessages scope="merchantProfile">

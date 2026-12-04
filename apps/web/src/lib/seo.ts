@@ -1196,3 +1196,109 @@ export function buildSummaryItemListNode(options: {
     })),
   };
 }
+
+/**
+ * Validate and normalize an external `http:`/`https:` URL for JSON-LD fields
+ * such as `OnlineStore.sameAs` (DOS/Rate#2714). Rejects non-strings,
+ * embedded credentials, non-HTTP schemes, localhost, and private/link-local IPs.
+ */
+export function safeExternalHttpUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const clean = raw.replace(/\p{Cc}+/gu, ' ').trim();
+  if (!clean) return null;
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
+    }
+    if (parsed.username || parsed.password) {
+      return null;
+    }
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    if (
+      !host ||
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host === '[::1]' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.localhost') ||
+      host.startsWith('127.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      host.startsWith('[') ||
+      !host.includes('.')
+    ) {
+      return null;
+    }
+    return parsed.toString().slice(0, 500);
+  } catch {
+    return null;
+  }
+}
+
+export interface MerchantDetailJsonLdInput {
+  readonly id: string;
+  readonly name: string;
+  readonly externalUrl?: string | null;
+  readonly homeLabel: string;
+  readonly merchantsLabel: string;
+  readonly ratingStar?: number | null;
+  readonly totalReviews?: number | null;
+}
+
+/**
+ * Build Schema.org `@graph` JSON-LD for a merchant profile page combining
+ * `BreadcrumbList` and hardened `OnlineStore` (DOS/Rate#2714).
+ */
+export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
+  const rawId =
+    typeof input.id === 'string'
+      ? input.id.replace(/\p{Cc}+/gu, '').trim()
+      : '';
+  const canonicalUrl = rawId
+    ? absoluteUrl(`/merchants/${encodeURIComponent(rawId)}`)
+    : absoluteUrl('/merchants');
+  const safeName = cleanJsonLdText(input.name, 200);
+  const safeSameAs = safeExternalHttpUrl(input.externalUrl);
+  const hasAggregateRating =
+    typeof input.ratingStar === 'number' &&
+    Number.isFinite(input.ratingStar) &&
+    input.ratingStar > 0 &&
+    input.ratingStar <= 5 &&
+    typeof input.totalReviews === 'number' &&
+    Number.isSafeInteger(input.totalReviews) &&
+    input.totalReviews > 0;
+
+  const breadcrumb = buildBreadcrumbListNode([
+    { name: input.homeLabel, item: SITE_URL },
+    { name: input.merchantsLabel, item: absoluteUrl('/merchants') },
+    { name: safeName, item: canonicalUrl },
+  ]);
+
+  const onlineStoreNode = {
+    '@type': 'OnlineStore' as const,
+    name: safeName,
+    url: canonicalUrl,
+    ...(safeSameAs ? { sameAs: [safeSameAs] } : {}),
+    ...(hasAggregateRating
+      ? {
+          aggregateRating: {
+            '@type': 'AggregateRating' as const,
+            ratingValue: Number(input.ratingStar!.toFixed(2)),
+            reviewCount: input.totalReviews!,
+            bestRating: 5,
+            worstRating: 1,
+          },
+        }
+      : {}),
+  };
+
+  return {
+    '@context': 'https://schema.org' as const,
+    '@graph': [...(breadcrumb ? [breadcrumb] : []), onlineStoreNode],
+  };
+}
