@@ -28,6 +28,7 @@ import {
   BsX,
 } from 'react-icons/bs';
 import { contentLang } from '@/lib/content-lang';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { computeJReviewsUserScores } from '@/lib/jreviews-user-score';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import {
@@ -314,9 +315,7 @@ const STORAGE_KEY = 'rate_review_votes_v1';
 const LOCAL_REVIEWS_PREFIX = 'rate_community_reviews_v1_';
 const JREVIEWS_CONTROL_CHARS_RE = /\p{Cc}+/gu;
 
-export function cancelUnreadResponseBody(res: Response): void {
-  void res.body?.cancel?.()?.catch?.(() => {});
-}
+export { cancelUnreadResponseBody };
 
 export async function readJsonOrCancelBody<T = unknown>(
   res: Response

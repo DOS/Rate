@@ -27,6 +27,7 @@ import {
   BsVolumeUp,
 } from 'react-icons/bs';
 import { Link, useRouter } from '@/lib/navigation';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { withFormattedDisplayName } from '@/lib/product-display-title';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -1111,25 +1112,7 @@ export function withResolvedCompareDisplayName<
   return withFormattedDisplayName(product, locale, options);
 }
 
-/** Safely cancels an unread fetch response body without throwing on closed streams. */
-export function cancelUnreadResponseBody(
-  res:
-    | { body?: { cancel?: () => Promise<unknown> | unknown } | null }
-    | null
-    | undefined
-): void {
-  try {
-    const cancelResult = res?.body?.cancel?.();
-    if (
-      cancelResult &&
-      typeof (cancelResult as PromiseLike<unknown>).then === 'function'
-    ) {
-      void Promise.resolve(cancelResult).catch(() => undefined);
-    }
-  } catch {
-    // Ignore stream cleanup failures on unread responses.
-  }
-}
+export { cancelUnreadResponseBody };
 
 /** A retry render can join an existing lookup. Only its owner may settle it. */
 export function startCompareItemLookup(

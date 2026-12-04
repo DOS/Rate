@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { Link } from '@/lib/navigation';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import { MAX_VALID_VND_PRICE, type MerchantSummary } from '@/lib/rate-domain';
 import {
@@ -571,25 +572,7 @@ interface MerchantDirectoryExplorerProps {
   readonly initialVerifiedSafeOnly?: boolean;
 }
 
-/** Safely cancels an unread fetch response body without throwing on closed streams. */
-export function cancelUnreadResponseBody(
-  res:
-    | { body?: { cancel?: () => Promise<unknown> | unknown } | null }
-    | null
-    | undefined
-): void {
-  try {
-    const cancelResult = res?.body?.cancel?.();
-    if (
-      cancelResult &&
-      typeof (cancelResult as PromiseLike<unknown>).then === 'function'
-    ) {
-      void Promise.resolve(cancelResult).catch(() => undefined);
-    }
-  } catch {
-    // Ignore stream cleanup failures on unread responses.
-  }
-}
+export { cancelUnreadResponseBody };
 
 export async function fetchDirectoryPage(
   filters: MerchantDirectoryFilters,
