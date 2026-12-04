@@ -15,8 +15,11 @@ import { pickClientMessages } from '../client-messages';
 import type { HeroMerchantSuggestion } from '../hero-merchants';
 import {
   DISPLAY_TITLE_CUSTOM_FIELD_KEYS,
+  MAX_HERO_PRODUCTS,
   type HeroProductSuggestion,
+  categorySlugOnly,
   toHeroProductSuggestions,
+  withLeaderboardRow,
   withScoringSpecs,
   withoutSpecSheet,
 } from '../hero-products';
@@ -1730,8 +1733,611 @@ async function testHeroSearchInspector() {
     }
   }
 
+  // DOS/Rate#2777: plain-record and own-property guards across hero-products helpers.
+  type HeroProductListArg = Parameters<typeof toHeroProductSuggestions>[0];
+  const nullProto = <T extends Record<string, unknown>>(obj: T): T =>
+    Object.assign(Object.create(null) as Record<string, unknown>, obj) as T;
+
+  // 1. Non-array inputs & array-shaped entries (including expando arrays)
+  // are safely skipped without wasting the MAX_HERO_PRODUCTS slice cap.
+  for (const badList of [null, undefined, {}, 'products', 42, true]) {
+    assert.deepEqual(
+      toHeroProductSuggestions(badList as unknown as HeroProductListArg),
+      []
+    );
+  }
+  for (const badSlugInput of [
+    null,
+    undefined,
+    'smartphones',
+    42,
+    [],
+    Object.assign([], { category_slug: 'smartphones' }),
+  ]) {
+    assert.deepEqual(categorySlugOnly(badSlugInput), {});
+  }
+
+  const expandoProduct = Object.assign([], {
+    id: 'p-expando',
+    slug: 'expando-phone',
+    name: 'Expando Phone',
+    brand: 'Brand',
+    model: 'Model',
+    model_key: 'brand:model:standard',
+    min_price: 10_000_000,
+    metadata: { category_slug: 'smartphones' },
+    specifications: { category_slug: 'smartphones' },
+    key_specs: { chip: 'M4' },
+  });
+  const expandoSubfieldsRow = {
+    id: 'p-expando-sub',
+    slug: 'expando-sub',
+    name: 'Expando Subfields',
+    brand: 'Brand',
+    model: 'Model',
+    model_key: 'brand:model:sub',
+    variant_name: null,
+    key_specs: Object.assign([], { chip: 'Snapdragon', screen: '6.8 inch' }),
+    storage_gb: 256,
+    images: [],
+    thumbnail: null,
+    min_price: 15_000_000,
+    merchant_count: 1,
+    rating_score: 4.5,
+    user_rating_weighted: 4.5,
+    average_rating: 4.5,
+    category_id: 'cat-tvs',
+    metadata: Object.assign([], {
+      category_slug: 'tvs',
+      currency: 'PCT',
+      price_unit: 'vnd_per_month',
+      custom_fields: { panel_tech: 'OLED' },
+    }),
+    specifications: Object.assign([], {
+      category_slug: 'tvs',
+      custom_fields: { resolution: '4K' },
+      display: { size_inch: 65 },
+    }),
+  } as unknown as HeroProductSuggestion;
+
+  const filteredHero = toHeroProductSuggestions([
+    null,
+    undefined,
+    'invalid',
+    123,
+    false,
+    [],
+    expandoProduct,
+    expandoSubfieldsRow,
+  ] as unknown as HeroProductListArg);
+  assert.equal(filteredHero.length, 1);
+  assert.equal(filteredHero[0]?.id, 'p-expando-sub');
+  assert.deepEqual(filteredHero[0]?.key_specs, {});
+  assert.deepEqual(filteredHero[0]?.metadata, {});
+  assert.deepEqual(filteredHero[0]?.specifications, {});
+  assert.equal(
+    Object.hasOwn(filteredHero[0] ?? {}, 'currency'),
+    false,
+    'expando array metadata.currency must not leak'
+  );
+  assert.equal(
+    Object.hasOwn(filteredHero[0] ?? {}, 'price_unit'),
+    false,
+    'expando array metadata.price_unit must not leak'
+  );
+
+  const overflowingProducts = [
+    null,
+    [],
+    expandoProduct,
+    'invalid',
+    ...Array.from({ length: MAX_HERO_PRODUCTS + 10 }, (_, idx) => ({
+      id: `p-cap-${idx + 1}`,
+      slug: `p-cap-${idx + 1}`,
+      name: `Product ${idx + 1}`,
+      brand: 'Brand',
+      model: `Model ${idx + 1}`,
+      model_key: `brand:model-${idx + 1}`,
+      variant_name: null,
+      key_specs: {},
+      storage_gb: null,
+      images: [],
+      thumbnail: null,
+      min_price: 1_000_000,
+      merchant_count: 1,
+      rating_score: 4.5,
+      user_rating_weighted: 4.5,
+      average_rating: 4.5,
+      category_id: 'cat-phones',
+      metadata: { category_slug: 'smartphones' },
+      specifications: { category_slug: 'smartphones' },
+    })),
+  ] as unknown as HeroProductListArg;
+  const cappedHero = toHeroProductSuggestions(overflowingProducts);
+  assert.equal(cappedHero.length, MAX_HERO_PRODUCTS);
+  assert.equal(cappedHero[0]?.id, 'p-cap-1');
+  assert.equal(
+    cappedHero[MAX_HERO_PRODUCTS - 1]?.id,
+    `p-cap-${MAX_HERO_PRODUCTS}`
+  );
+
+  assert.deepEqual(
+    withoutSpecSheet([] as unknown as MasterProduct).specifications,
+    {}
+  );
+  assert.deepEqual(
+    withScoringSpecs(null as unknown as MasterProduct).specifications,
+    {}
+  );
+  assert.deepEqual(
+    withLeaderboardRow({
+      ...tvRowWithDisplay,
+      item_variants: [
+        null,
+        'bad',
+        Object.assign([], { id: 'expando-chip', variant_key: 'expando' }),
+        { id: 'v-1', variant_key: '65-inch' },
+      ],
+    } as unknown as MasterProduct).images,
+    []
+  );
+
+  // 2. Prototype-inherited properties on product, key_specs, metadata,
+  // custom_fields, specifications, and spec groups are ignored cleanly.
+  assert.deepEqual(
+    categorySlugOnly(Object.create({ category_slug: 'tvs' })),
+    {}
+  );
+
+  const protoOnlyProduct = Object.create({
+    id: 'proto-id',
+    slug: 'proto-slug',
+    name: 'Proto TV',
+    brand: 'Samsung',
+    model: 'QN70',
+    model_key: 'samsung:qn70:65',
+    variant_name: '65 inch',
+    key_specs: { chip: 'ProtoChip', screen: '65 inch' },
+    storage_gb: 256,
+    screen_size_inch: 65,
+    images: ['https://cdn.rate.vn/proto.jpg'],
+    thumbnail: 'https://cdn.rate.vn/proto.jpg',
+    min_price: 20_000_000,
+    merchant_count: 3,
+    rating_score: 4.7,
+    user_rating_weighted: 4.7,
+    average_rating: 4.7,
+    category_id: 'cat-tvs',
+    category_slug: 'tvs',
+    entity_type: 'service',
+    currency: 'PCT',
+    price_unit: 'vnd_per_month',
+    metadata: {
+      category_slug: 'bank-savings',
+      currency: 'PCT',
+      price_unit: 'vnd_per_month',
+      term_months: 12,
+      custom_fields: { tenor_months: 12 },
+    },
+    specifications: {
+      category_slug: 'tvs',
+      custom_fields: { resolution: '4K' },
+      display: { size_inch: 65, resolution: '4K' },
+    },
+  });
+  const protoHeroOut = toHeroProductSuggestions([
+    protoOnlyProduct,
+  ] as unknown as HeroProductListArg);
+  assert.equal(protoHeroOut.length, 1);
+  assert.equal(protoHeroOut[0]?.id, undefined);
+  assert.equal(protoHeroOut[0]?.slug, undefined);
+  assert.equal(protoHeroOut[0]?.name, undefined);
+  assert.equal(protoHeroOut[0]?.storage_gb, undefined);
+  assert.deepEqual(protoHeroOut[0]?.key_specs, {});
+  assert.deepEqual(protoHeroOut[0]?.images, []);
+  assert.deepEqual(protoHeroOut[0]?.metadata, {});
+  assert.deepEqual(protoHeroOut[0]?.specifications, {});
+  assert.equal(Object.hasOwn(protoHeroOut[0] ?? {}, 'entity_type'), false);
+  assert.equal(Object.hasOwn(protoHeroOut[0] ?? {}, 'currency'), false);
+  assert.equal(Object.hasOwn(protoHeroOut[0] ?? {}, 'price_unit'), false);
+  assert.equal(Object.hasOwn(protoHeroOut[0] ?? {}, 'screen_size_inch'), false);
+
+  // Inherited nested objects and fields do not shadow or leak alongside own fields.
+  const mixedProtoProduct = Object.assign(
+    Object.create({
+      category_slug: 'bank-savings',
+      currency: 'PCT',
+      price_unit: 'vnd_per_month',
+      entity_type: 'service',
+      screen_size_inch: 99,
+      storage_gb: 512,
+    }),
+    {
+      id: 'mixed-proto-tv',
+      slug: 'mixed-proto-tv',
+      name: 'Mixed Proto TV',
+      brand: 'LG',
+      model: 'C4',
+      model_key: 'lg:c4:standard',
+      variant_name: null,
+      key_specs: Object.assign(
+        Object.create({ chip: 'InheritedChip', screen: 'InheritedScreen' }),
+        { chip: 'Alpha 9' }
+      ),
+      images: ['https://cdn.rate.vn/c4.jpg'],
+      thumbnail: 'https://cdn.rate.vn/c4.jpg',
+      min_price: 25_000_000,
+      merchant_count: 2,
+      rating_score: 4.8,
+      user_rating_weighted: 4.8,
+      average_rating: 4.8,
+      category_id: 'cat-tvs',
+      metadata: Object.assign(
+        Object.create({
+          category_slug: 'bank-savings',
+          currency: 'PCT',
+          price_unit: 'vnd_per_month',
+          term_months: 12,
+          custom_fields: { panel_tech: 'InheritedPanel' },
+        }),
+        {
+          category_slug: 'tvs',
+          custom_fields: Object.assign(
+            Object.create({ panel_tech: 'InheritedPanel' }),
+            { resolution: '4K' }
+          ),
+        }
+      ),
+      specifications: Object.assign(
+        Object.create({
+          category_slug: 'bank-savings',
+          hardware: { ram_gb: 64 },
+        }),
+        {
+          category_slug: 'tvs',
+          custom_fields: Object.assign(
+            Object.create({ panel_tech: 'InheritedPanel' }),
+            { screen_size_inch: 55 }
+          ),
+          display: Object.assign(
+            Object.create({ size_inch: 85, refresh_rate_hz: 240 }),
+            { resolution: '4K' }
+          ),
+        }
+      ),
+    }
+  );
+
+  const mixedHero = toHeroProductSuggestions([
+    mixedProtoProduct,
+  ] as unknown as HeroProductListArg)[0]!;
+  assert.deepEqual(mixedHero.key_specs, {
+    chip: 'Alpha 9',
+    screen: undefined,
+  });
+  assert.equal(Object.hasOwn(mixedHero, 'entity_type'), false);
+  assert.equal(Object.hasOwn(mixedHero, 'currency'), false);
+  assert.equal(Object.hasOwn(mixedHero, 'price_unit'), false);
+  assert.equal(Object.hasOwn(mixedHero, 'screen_size_inch'), false);
+  assert.deepEqual(mixedHero.metadata, {
+    category_slug: 'tvs',
+    custom_fields: { resolution: '4K' },
+  });
+  assert.deepEqual(mixedHero.specifications, {
+    category_slug: 'tvs',
+    custom_fields: { screen_size_inch: 55 },
+    display: { resolution: '4K' },
+  });
+  assert.deepEqual(
+    withScoringSpecs(mixedProtoProduct as unknown as MasterProduct)
+      .specifications,
+    {
+      category_slug: 'tvs',
+      custom_fields: { screen_size_inch: 55 },
+      display: { resolution: '4K' },
+    }
+  );
+
+  const inheritedTabletGroups = {
+    ...makeDisplayRow('proto-tablet', {
+      metadata: Object.create({
+        category_slug: 'bank-savings',
+        currency: 'PCT',
+        term_months: 6,
+      }),
+      specifications: Object.assign(
+        Object.create({
+          display: { size_inch: 13 },
+          hardware: { ram_gb: 16 },
+          cellular: { has_5g: true },
+        }),
+        {
+          category_slug: 'tablets',
+          display: Object.create({ size_inch: 13 }),
+          hardware: Object.create({ ram_gb: 16, storage_gb: 512 }),
+          cellular: Object.create({ has_5g: true }),
+        }
+      ),
+    }),
+  } as unknown as MasterProduct & HeroProductSuggestion;
+
+  const inheritedTabletHero = toHeroProductSuggestions([
+    inheritedTabletGroups,
+  ])[0]!;
+  assert.equal(Object.hasOwn(inheritedTabletHero, 'currency'), false);
+  assert.deepEqual(inheritedTabletHero.metadata, {});
+  assert.deepEqual(inheritedTabletHero.specifications, {
+    category_slug: 'tablets',
+  });
+  assert.deepEqual(withoutSpecSheet(inheritedTabletGroups).specifications, {
+    category_slug: 'tablets',
+  });
+  assert.deepEqual(withScoringSpecs(inheritedTabletGroups).specifications, {
+    category_slug: 'tablets',
+  });
+
+  // Prototype-inherited specs in withScoringSpecs and chips in withLeaderboardRow.
+  const protoScoringSpecsRow = {
+    ...makeDisplayRow('proto-scoring-row', {
+      key_specs: Object.create({ chip: 'InheritedChip' }),
+      metadata: { category_slug: 'smartphones' },
+      specifications: Object.create({
+        category_slug: 'tvs',
+        display: { refresh_rate_hz: 120, size_inch: 65 },
+        hardware: { chipset: 'InheritedChip', ram_gb: 16 },
+      }),
+      item_variants: [
+        Object.create({ id: 'v-proto-1', variant_key: '128gb' }),
+        Object.create({ id: 'v-proto-2', variant_key: '256gb' }),
+      ],
+    }),
+  } as unknown as MasterProduct;
+  assert.deepEqual(withScoringSpecs(protoScoringSpecsRow).specifications, {});
+  const protoLeaderboardRow = withLeaderboardRow(
+    protoScoringSpecsRow
+  ) as MasterProduct & { item_variants?: Array<Record<string, unknown>> };
+  assert.deepEqual(protoLeaderboardRow.item_variants, [
+    { id: undefined, variant_key: undefined, storage_gb: null, min_price: 0 },
+    { id: undefined, variant_key: undefined, storage_gb: null, min_price: 0 },
+  ]);
+
+  // Prototype-inherited bank-savings term_months is ignored even when category_slug is own.
+  const protoTermBankRow = makeDisplayRow('proto-bank-term', {
+    entity_type: 'service',
+    metadata: Object.assign(
+      Object.create({
+        term_months: 12,
+        custom_fields: { tenor_months: 12 },
+      }),
+      { category_slug: 'bank-savings' }
+    ),
+    specifications: { category_slug: 'bank-savings' },
+  });
+  assert.deepEqual(withoutSpecSheet(protoTermBankRow).metadata, {
+    category_slug: 'bank-savings',
+  });
+
+  // 3. Valid Object.create(null) products, key_specs, metadata, custom_fields,
+  // and specifications slim accurately with exact output parity.
+  const nullProtoCases: Array<
+    [
+      MasterProduct & HeroProductSuggestion,
+      MasterProduct & HeroProductSuggestion,
+    ]
+  > = [
+    [
+      makeDisplayRow('null-proto-tv', {
+        name: 'Samsung QA65QN70H',
+        brand: 'Samsung',
+        model: 'QA65QN70H',
+        screen_size_inch: 65,
+        key_specs: {
+          chip: 'NQ4 AI Gen2',
+          screen: '65 inch 4K',
+          price_spread_audit: { spread_pct: 5 },
+        },
+        metadata: {
+          category_slug: 'tvs',
+          custom_fields: {
+            panel_tech: 'Neo QLED',
+            warranty_notes: 'Drop me',
+          },
+        },
+        specifications: {
+          category_slug: 'tvs',
+          custom_fields: {
+            screen_size_inch: 65,
+            resolution: '4K',
+            hdr_formats: ['HDR10+'],
+          },
+          display: {
+            size_inch: 65,
+            resolution: '4K',
+            refresh_rate_hz: 120,
+            brightness_nits: 1500,
+          },
+        },
+      }),
+      nullProto({
+        ...makeDisplayRow('null-proto-tv', {
+          name: 'Samsung QA65QN70H',
+          brand: 'Samsung',
+          model: 'QA65QN70H',
+          screen_size_inch: 65,
+          key_specs: nullProto({
+            chip: 'NQ4 AI Gen2',
+            screen: '65 inch 4K',
+            price_spread_audit: { spread_pct: 5 },
+          }),
+          metadata: nullProto({
+            category_slug: 'tvs',
+            custom_fields: nullProto({
+              panel_tech: 'Neo QLED',
+              warranty_notes: 'Drop me',
+            }),
+          }),
+          specifications: nullProto({
+            category_slug: 'tvs',
+            custom_fields: nullProto({
+              screen_size_inch: 65,
+              resolution: '4K',
+              hdr_formats: ['HDR10+'],
+            }),
+            display: nullProto({
+              size_inch: 65,
+              resolution: '4K',
+              refresh_rate_hz: 120,
+              brightness_nits: 1500,
+            }),
+          }),
+        }),
+      }) as unknown as MasterProduct & HeroProductSuggestion,
+    ],
+    [
+      makeDisplayRow('null-proto-tablet', {
+        name: 'Apple iPad Pro M4',
+        brand: 'Apple',
+        model: 'iPad Pro M4',
+        screen_size_inch: 13,
+        storage_gb: 512,
+        metadata: { category_slug: 'tablets' },
+        specifications: {
+          category_slug: 'tablets',
+          custom_fields: {
+            size_inch: 13,
+            has_5g: true,
+            ram_gb: 16,
+            storage_gb: 512,
+          },
+          display: { size_inch: 13, brightness_nits: 1600 },
+          hardware: { ram_gb: 16, storage_gb: 512, chipset: 'Apple M4' },
+          cellular: { has_5g: true, bands_5g: 'n77/n78' },
+        },
+      }),
+      nullProto({
+        ...makeDisplayRow('null-proto-tablet', {
+          name: 'Apple iPad Pro M4',
+          brand: 'Apple',
+          model: 'iPad Pro M4',
+          screen_size_inch: 13,
+          storage_gb: 512,
+          metadata: nullProto({ category_slug: 'tablets' }),
+          specifications: nullProto({
+            category_slug: 'tablets',
+            custom_fields: nullProto({
+              size_inch: 13,
+              has_5g: true,
+              ram_gb: 16,
+              storage_gb: 512,
+            }),
+            display: nullProto({ size_inch: 13, brightness_nits: 1600 }),
+            hardware: nullProto({
+              ram_gb: 16,
+              storage_gb: 512,
+              chipset: 'Apple M4',
+            }),
+            cellular: nullProto({ has_5g: true, bands_5g: 'n77/n78' }),
+          }),
+        }),
+      }) as unknown as MasterProduct & HeroProductSuggestion,
+    ],
+    [
+      makeDisplayRow('null-proto-bank', {
+        name: 'Techcombank Savings',
+        brand: 'Techcombank',
+        model: 'Savings',
+        entity_type: 'service',
+        min_price: 5.4,
+        metadata: {
+          category_slug: 'bank-savings',
+          currency: 'PCT',
+          term_months: 12,
+          custom_fields: { tenor_months: 12, account_type: 'online' },
+        },
+        specifications: { category_slug: 'bank-savings' },
+      }),
+      nullProto({
+        ...makeDisplayRow('null-proto-bank', {
+          name: 'Techcombank Savings',
+          brand: 'Techcombank',
+          model: 'Savings',
+          entity_type: 'service',
+          min_price: 5.4,
+          metadata: nullProto({
+            category_slug: 'bank-savings',
+            currency: 'PCT',
+            term_months: 12,
+            custom_fields: nullProto({
+              tenor_months: 12,
+              account_type: 'online',
+            }),
+          }),
+          specifications: nullProto({ category_slug: 'bank-savings' }),
+        }),
+      }) as unknown as MasterProduct & HeroProductSuggestion,
+    ],
+  ];
+
+  for (const [plainRow, nullProtoRow] of nullProtoCases) {
+    assert.deepEqual(
+      toHeroProductSuggestions([nullProtoRow]),
+      toHeroProductSuggestions([plainRow])
+    );
+    assert.deepEqual(
+      withoutSpecSheet(nullProtoRow),
+      withoutSpecSheet(plainRow)
+    );
+    assert.deepEqual(
+      withScoringSpecs(nullProtoRow),
+      withScoringSpecs(plainRow)
+    );
+    assert.deepEqual(
+      withLeaderboardRow(nullProtoRow),
+      withLeaderboardRow(plainRow)
+    );
+  }
+
+  assert.deepEqual(
+    withLeaderboardRow(
+      nullProto({
+        ...nullProtoCases[0]![1],
+        item_variants: [
+          nullProto({
+            id: 'v1',
+            variant_key: '55-inch',
+            storage_gb: 0,
+            min_price: 15_000_000,
+          }),
+          nullProto({
+            id: 'v2',
+            variant_key: '65-inch',
+            storage_gb: 0,
+            min_price: 20_000_000,
+          }),
+        ],
+      }) as unknown as MasterProduct
+    ),
+    withLeaderboardRow({
+      ...nullProtoCases[0]![0],
+      item_variants: [
+        {
+          id: 'v1',
+          variant_key: '55-inch',
+          storage_gb: 0,
+          min_price: 15_000_000,
+        },
+        {
+          id: 'v2',
+          variant_key: '65-inch',
+          storage_gb: 0,
+          min_price: 20_000_000,
+        },
+      ],
+    } as unknown as MasterProduct)
+  );
+
   console.log(
-    'hero-products: withoutSpecSheet, withScoringSpecs, #1719, #2094, and #2406 display-title preservation passed'
+    'hero-products: withoutSpecSheet, withScoringSpecs, #1719, #2094, #2406, and #2777 guards passed'
   );
 }
 
