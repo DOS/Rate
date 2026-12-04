@@ -3195,6 +3195,18 @@ function testExtensionObservation(): void {
   );
   assert.ok(!rules.isExtensionMarketplaceHost('fptshop', 'www.topzone.vn'));
   assert.ok(!rules.isExtensionMarketplaceHost('shopee', 'tiki.vn'));
+  for (const badMarketplace of [
+    'constructor',
+    'toString',
+    '__proto__',
+    'unknown',
+  ]) {
+    assert.equal(
+      rules.isExtensionMarketplaceHost(badMarketplace as never, 'shopee.vn'),
+      false,
+      `non-own or unknown marketplace ${badMarketplace} must return false`
+    );
+  }
   assert.deepEqual(
     [...rules.EXTENSION_MARKETPLACES],
     [
