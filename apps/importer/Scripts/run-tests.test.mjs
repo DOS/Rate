@@ -35,7 +35,7 @@ test('the real plan covers the extra scripts and ends with this file', () => {
   const plan = buildPlan();
   const files = plan.map(step => step.file);
   for (const extra of EXTRA_SCRIPTS) assert.ok(files.includes(extra), extra);
-  assert.equal(files.at(-1), 'scripts/run-tests.test.mjs');
+  assert.equal(files.at(-1), 'Scripts/run-tests.test.mjs');
   assert.equal(new Set(files).size, files.length, 'no file runs twice');
   assert.ok(plan.some(step => step.mode === 'node-test' && step.args[0] === '--test'));
 });

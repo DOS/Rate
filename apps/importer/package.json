@@ -66,7 +66,7 @@
     "review-values": "tsx src/shopee/jobs/review-values.ts",
     "review-ai-points": "tsx src/shopee/jobs/review-ai-points.ts",
     "alerts:digest": "tsx src/shopee/jobs/price-alerts-digest.ts",
-    "test": "node scripts/run-tests.mjs",
+    "test": "node Scripts/run-tests.mjs",
     "test:dist": "node src/shopee/__tests__/dist-exports.smoke.mjs",
     "lint": "eslint . --max-warnings 0",
     "format": "prettier --write \"src/**/*.ts\""

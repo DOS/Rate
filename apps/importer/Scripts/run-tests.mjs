@@ -13,7 +13,7 @@
  * Usage (from apps/importer):
  *   pnpm test                 run everything
  *   pnpm test -- <substring>  run the files whose path contains the substring
- *   node scripts/run-tests.mjs --list   print the files and their mode, run nothing
+ *   node Scripts/run-tests.mjs --list   print the files and their mode, run nothing
  */
 import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -29,7 +29,7 @@ export const EXTRA_SCRIPTS = [
 ];
 
 /** The runner's own test, run with `node --test`. */
-const SELF_TESTS = ['scripts/run-tests.test.mjs'];
+const SELF_TESTS = ['Scripts/run-tests.test.mjs'];
 
 /** Every `*.test.ts` under `dir`, as sorted POSIX paths relative to `base`. */
 export function discoverTests(base = root, dir = 'src') {
