@@ -2,6 +2,7 @@
  * Pure helpers for the product page per Item (DOS/Rate#1154, #1819; design doc
  * `Docs/Proposals/2026-10-27-item-variant-listing-model.md`, section 5.1).
  */
+import { freshMarketStats, productMarketStats } from './product-market-stats';
 import { catalogRowSlug } from './item-directory';
 import {
   isCanonicalCategorySlug,
@@ -75,6 +76,71 @@ export function itemFromStats(
     ...priced.map((v) => Math.max(0, Math.floor(Number(v.merchant_count) || 0)))
   );
   return { minPrice, maxPrice, sellerCount };
+}
+
+/**
+ * {@link itemFromStats} over sizes whose stored stats are first stripped of
+ * stale offers (DOS/Rate#2531), so the hero, the structured data and the page
+ * metadata of an Item agree with the price strip of each size.
+ */
+export function freshItemFromStats(
+  variants: readonly {
+    product: Parameters<typeof productMarketStats>[0];
+    offers: Parameters<typeof freshMarketStats>[1];
+  }[],
+  now: number = Date.now()
+): { minPrice: number; maxPrice: number; sellerCount: number } {
+  return itemFromStats(
+    variants.map((v) => {
+      const s = freshMarketStats(productMarketStats(v.product), v.offers, now);
+      return {
+        min_price: s.minPrice,
+        max_price: s.maxPrice,
+        merchant_count: s.sellerCount,
+      };
+    })
+  );
+}
+
+/**
+ * {@link freshItemFromStats} for a caller that has only the Item's sizes, such
+ * as the OG card (DOS/Rate#2599): `read` loads one size's product and offers
+ * (null when it has none). A size whose read fails, or has no product, keeps the
+ * stored stats of its variant row, so one bad read never loses the card.
+ */
+export async function freshItemGroupStats(
+  variants: readonly {
+    min_price?: number | null;
+    max_price?: number | null;
+    merchant_count?: number | null;
+  }[],
+  read: (variant: never) => Promise<{
+    product: Parameters<typeof productMarketStats>[0];
+    offers: Parameters<typeof freshMarketStats>[1];
+  } | null>,
+  now: number = Date.now()
+): Promise<{ minPrice: number; maxPrice: number; sellerCount: number }> {
+  const stats = await Promise.all(
+    variants.map(async (variant) => {
+      try {
+        const size = await read(variant as never);
+        if (!size) return variant;
+        const s = freshMarketStats(
+          productMarketStats(size.product),
+          size.offers,
+          now
+        );
+        return {
+          min_price: s.minPrice,
+          max_price: s.maxPrice,
+          merchant_count: s.sellerCount,
+        };
+      } catch {
+        return variant;
+      }
+    })
+  );
+  return itemFromStats(stats);
 }
 
 /** Category peers without the Item's own sizes: a sibling is no competitor. */

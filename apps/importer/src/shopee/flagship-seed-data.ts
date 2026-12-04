@@ -23,6 +23,9 @@ import { SOURCED_SEEDS_WAVE3_APPLIANCES } from './flagship-seed-sourced-wave3-ap
 import { SOURCED_SEEDS_WAVE4 } from './flagship-seed-sourced-wave4-appliances-cameras.js';
 import { SOURCED_SEEDS_WAVE4B } from './flagship-seed-sourced-wave4b-appliances.js';
 import { SOURCED_SEEDS_WAVE5_TVS_MONITORS } from './flagship-seed-sourced-wave5-tvs-monitors.js';
+import { SOURCED_SEEDS_WAVE6_APPLE } from './flagship-seed-sourced-wave6-apple.js';
+import { SOURCED_SEEDS_WAVE6_SAMSUNG_OPPO } from './flagship-seed-sourced-wave6-samsung-oppo.js';
+import { SOURCED_SEEDS_WAVE6_XIAOMI } from './flagship-seed-sourced-wave6-xiaomi.js';
 
 /**
  * Spec-only device catalog entry. It deliberately carries no listings, prices, merchants,
@@ -774,129 +777,6 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
     ],
   },
 
-  // 4. Xiaomi 14 Ultra 5G 16GB/512GB (Quad Camera Leica 1-inch Sensor Flagship)
-  {
-    categorySlug: 'smartphones',
-    brand: 'Xiaomi',
-    model: '14 Ultra',
-    variant_name: '512GB',
-    model_key: 'xiaomi:14-ultra:512gb',
-    name: 'Xiaomi 14 Ultra 512GB',
-    slug: 'xiaomi-14-ultra-512gb',
-    description:
-      'Xiaomi 14 Ultra 5G 16GB/512GB chính hãng với hệ thống 4 camera Leica Summilux 50MP cảm biến chính 1-inch Sony LYT-900 khẩu độ biến thiên vô cấp f/1.63-f/4.0, Snapdragon 8 Gen 3 và sạc nhanh 90W.',
-    ram_gb: 16,
-    storage_gb: 512,
-    screen_size_inch: 6.73,
-    battery_mah: 5000,
-    has_5g: true,
-    colors: ['Đen Da Thuần Chay', 'Trắng Da Thuần Chay'],
-    images: [
-      'https://i02.appmifile.com/685_operator_sg/23/02/2024/c2b48fb43db8715808b90e440275996e.png',
-    ],
-    specifications: {
-      availability: {
-        announced: 'February 2024',
-        status: 'Available',
-        prices_msrp: '29.990.000₫ (Chính hãng DGW)',
-      },
-      design: {
-        dimensions: '161.4 x 75.3 x 9.2 mm',
-        weight_g: 219.8,
-        materials:
-          'Xiaomi Shield Glass front, nano-tech vegan leather back, high-strength 6M42 aluminum frame',
-        build: 'Khung nhôm nguyên khối Xiaomi Guardian Structure, mặt lưng da nano chống bám bẩn',
-        resistance: 'IP68 dust/water resistant (up to 1.5m for 30 min)',
-        biometrics: 'Optical under-display fingerprint, AI Face unlock',
-        keys: 'Volume rocker, Textured Power button',
-        colors: ['Đen Da Thuần Chay', 'Trắng Da Thuần Chay'],
-      },
-      display: {
-        size_inch: 6.73,
-        type: 'LTPO AMOLED, 68B colors, 120Hz (1-120Hz), Dolby Vision, HDR10+, 3000 nits (peak)',
-        resolution: '1440 x 3200 pixels, 20:9 ratio (~522 ppi)',
-        refresh_rate_hz: 120,
-        ppi: 522,
-        protection: 'Xiaomi Shield Glass (bền gấp 10 lần khi rơi)',
-        features: 'All Around Liquid Display, 1920Hz PWM dimming, Original Color PRO',
-      },
-      hardware: {
-        chipset: 'Qualcomm SM8650-AB Snapdragon 8 Gen 3 (4 nm)',
-        cpu: 'Octa-core (1x3.3 GHz Cortex-X4 & 3x3.2 GHz Cortex-A720 & 2x3.0 GHz Cortex-A720 & 2x2.3 GHz Cortex-A520)',
-        gpu: 'Adreno 750',
-        ram_gb: 16,
-        storage_gb: 512,
-        storage_expansion: 'Không hỗ trợ thẻ nhớ (UFS 4.0)',
-        os: 'Android 14, Xiaomi HyperOS',
-      },
-      battery: {
-        capacity_mah: 5000,
-        type: 'Li-Po 5000 mAh, non-removable',
-        charging:
-          '90W wired HyperCharge (100% in 33 min), 80W wireless HyperCharge, 10W reverse wireless',
-        fast_charging_w: 90,
-        reverse_charging: true,
-      },
-      camera: {
-        rear_setup: 'Quad Camera (Leica Summilux)',
-        main_camera:
-          '50 MP, f/1.63-f/4.0 (stepless variable aperture), 23mm (wide), 1.0"-type (Sony LYT-900), 1.6µm, multi-directional PDAF, Laser AF, OIS',
-        second_camera:
-          '50 MP, f/1.8, 75mm (floating telephoto), 1/2.51" (IMX858), Dual-Pixel PDAF (10cm telemacro), OIS, 3.2x optical zoom',
-        third_camera:
-          '50 MP, f/2.5, 120mm (periscope telephoto), 1/2.51" (IMX858), Dual-Pixel PDAF (30cm macro), OIS, 5x optical zoom',
-        fourth_camera:
-          '50 MP, f/1.8, 12mm, 122˚ (ultrawide), 1/2.51" (IMX858), Dual-Pixel PDAF (5cm macro)',
-        front_camera: '32 MP, f/2.0, 22mm (wide), 0.7µm',
-        flash: 'Dual-LED flash, HDR, Leica Authentic & Vibrant styles',
-        video_recording:
-          '8K@24/30fps, 4K@24/30/60/120fps, 1080p@30/60/120/240/480/960/1920fps, gyro-EIS, Dolby Vision HDR 10-bit rec., 4-mic array',
-      },
-      connectivity: {
-        wlan: 'Wi-Fi 802.11 a/b/g/n/ac/6e/7, tri-band, Wi-Fi Direct',
-        usb: 'USB Type-C 3.2 Gen 2 (10Gbps), DisplayPort, OTG',
-        sensors:
-          'Fingerprint (under display), accelerometer, proximity, gyro, compass, barometer, color spectrum',
-        location: 'GPS (L1+L5), GLONASS (G1), BDS (B1I+B1c+B2a), GALILEO (E1+E5a), QZSS (L1+L5)',
-        nfc: true,
-        other: 'Infrared blaster (hồng ngoại điều khiển thiết bị), Two-way satellite communication',
-      },
-      cellular: {
-        has_5g: true,
-        bands_5g:
-          '5G NR n1/n2/n3/n5/n7/n8/n20/n28/n38/n40/n41/n48/n66/n77/n78/n79 (n66 varies by region)',
-        bands_4g: 'LTE-A Cat20',
-        technology: 'GSM / CDMA / HSPA / EVDO / LTE / 5G',
-        data_speed: 'HSPA, LTE, 5G',
-        sim_type: 'Dual SIM (Nano-SIM, dual stand-by)',
-        volte: true,
-        vowifi: true,
-      },
-      multimedia: {
-        loudspeaker: 'Loa kép Stereo chuẩn Hi-Res & Dolby Atmos',
-        headphone_jack_35mm: false,
-        audio_features: '24-bit/192kHz Hi-Res & Hi-Res Wireless audio, Snapdragon Sound',
-      },
-      regulatory: {
-        fcc_approval: 'FCC ID 2AFZZPN82G',
-        sar_head: '0.99 W/kg',
-        sar_body: '1.19 W/kg',
-      },
-    },
-    key_specs: {
-      screen: '6.73" LTPO AMOLED 120Hz (3000 nits)',
-      chip: 'Snapdragon 8 Gen 3',
-      camera: 'Quad 50MP Leica Summilux (1-inch LYT-900)',
-      battery: '5000 mAh (90W Wired / 80W Wireless)',
-      storage: '512GB',
-      ram: '16GB',
-    },
-    sources: {
-      'cellular.bands_5g': 'https://www.mi.com/global/product/xiaomi-14-ultra/specs/',
-    },
-    retract_spec_fields: ['connectivity.bluetooth', 'regulatory.certifications'],
-  },
-
   // 5. OPPO Find X8 5G 16GB/256GB (Hasselblad Triple Periscope Flagship)
   {
     categorySlug: 'smartphones',
@@ -1012,225 +892,6 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
       'cellular.sim_type': 'https://www.oppo.com/vn/smartphones/series-find-x/find-x8/specs/',
     },
     retract_spec_fields: ['connectivity.bluetooth', 'regulatory.certifications'],
-  },
-
-  // 6. Apple iPad Pro M4 11 inch Wi-Fi 256GB (Tablets Flagship)
-  {
-    categorySlug: 'tablets',
-    brand: 'Apple',
-    model: 'iPad Pro M4 11 inch',
-    variant_name: '256GB',
-    model_key: 'apple:ipad-pro-m4-11:256gb',
-    name: 'Apple iPad Pro M4 11 inch 256GB',
-    slug: 'apple-ipad-pro-m4-11-inch-256gb',
-    description:
-      'Máy tính bảng Apple iPad Pro M4 11 inch Wi-Fi 256GB với màn hình Ultra Retina XDR Tandem OLED 120Hz, thiết kế siêu mỏng 5.3mm và chip Apple M4 mạnh mẽ.',
-    ram_gb: 8,
-    storage_gb: 256,
-    screen_size_inch: 11.0,
-    battery_mah: 8160,
-    has_5g: false,
-    colors: ['Đen Không Gian', 'Bạc'],
-    images: [
-      'https://store.storeimages.cdn-apple.com/8756/as-images.apple.com/is/ipad-pro-finish-select-202405-11inch-spaceblack-wifi?wid=800&hei=800&fmt=jpeg',
-    ],
-    specifications: {
-      availability: {
-        announced: 'May 2024',
-        status: 'Available',
-        prices_msrp: '28.990.000₫ (VN/A)',
-      },
-      design: {
-        dimensions: '249.7 x 177.5 x 5.3 mm',
-        weight_g: 444,
-        materials: 'Scratch-resistant glass front, 100% recycled aluminum unibody',
-        build: 'Thân nhôm nguyên khối siêu mỏng 5.3mm, hỗ trợ Apple Pencil Pro & Magic Keyboard',
-        resistance: 'Oleophobic anti-fingerprint coating',
-        biometrics: '3D Face ID (đặt ở cạnh ngang Landscape)',
-        keys: 'Top button, Volume buttons, Smart Connector, Magnetic connector',
-        colors: ['Đen Không Gian', 'Bạc'],
-      },
-      display: {
-        size_inch: 11.0,
-        type: 'Ultra Retina XDR Tandem OLED, ProMotion 10-120Hz, HDR10, Dolby Vision, 1000 nits (SDR), 1600 nits (HDR)',
-        resolution: '1668 x 2420 pixels, 3:2 ratio (~264 ppi)',
-        refresh_rate_hz: 120,
-        ppi: 264,
-        protection: 'Scratch-resistant glass, oleophobic coating',
-        features: 'ProMotion 120Hz, Wide color (P3), True Tone, Reference Mode',
-      },
-      hardware: {
-        chipset: 'Apple M4 (3 nm)',
-        cpu: '9-core CPU (3 performance cores + 6 efficiency cores)',
-        gpu: 'Apple M4 10-core GPU with Hardware Ray Tracing',
-        ram_gb: 8,
-        storage_gb: 256,
-        storage_expansion: 'Không hỗ trợ thẻ nhớ',
-        os: 'iPadOS 18',
-      },
-      battery: {
-        capacity_mah: 8160,
-        type: 'Li-Po 31.29 Wh (8160 mAh), non-removable',
-        charging: '30W wired USB-C PD',
-        fast_charging_w: 30,
-        reverse_charging: true,
-      },
-      camera: {
-        rear_setup: 'Single Camera + LiDAR',
-        main_camera: '12 MP, f/1.8, (wide), dual pixel PDAF',
-        second_camera: 'TOF 3D LiDAR scanner (depth & AR)',
-        front_camera: '12 MP, f/2.0, 122˚ (ultrawide Landscape Center Stage) + Face ID',
-        flash: 'Adaptive True Tone flash',
-        video_recording: '4K@24/25/30/60fps, ProRes 4K@30fps, 1080p@25/30/60/120/240fps, gyro-EIS',
-      },
-      connectivity: {
-        bluetooth: '5.3',
-        wlan: 'Wi-Fi 802.11 a/b/g/n/ac/6e, dual-band (2.4GHz & 5GHz & 6GHz), MIMO',
-        usb: 'Thunderbolt 3 / USB4 (40Gbps), DisplayPort, magnetic Smart Connector',
-        sensors:
-          'Face ID, LiDAR scanner, accelerometer, 3-axis gyro, barometer, dual ambient light sensors',
-        location: 'Digital compass, Wi-Fi, iBeacon microlocation',
-        nfc: false,
-        other: 'Hỗ trợ Apple Pencil Pro (bóp & xoay thân bút)',
-      },
-      cellular: {
-        has_5g: false,
-      },
-      multimedia: {
-        loudspeaker: 'Hệ thống 4 loa Four-speaker audio chuẩn phòng thu',
-        headphone_jack_35mm: false,
-        audio_features: '4 studio-quality microphones, Spatial Audio, Dolby Atmos',
-      },
-      regulatory: {
-        fcc_approval: 'FCC ID BCG-A2836',
-        sar_body: '0.95 W/kg',
-      },
-    },
-    key_specs: {
-      screen: '11.0" Ultra Retina XDR Tandem OLED 120Hz',
-      chip: 'Apple M4 (9-core CPU / 10-core GPU)',
-      camera: '12MP Wide + LiDAR + 12MP Center Stage',
-      battery: '31.29 Wh / 8160 mAh (10h)',
-      storage: '256GB',
-      ram: '8GB',
-    },
-    sources: {
-      'connectivity.bluetooth': 'https://support.apple.com/en-us/119892',
-    },
-    retract_spec_fields: [
-      'cellular.technology',
-      'cellular.sim_type',
-      'cellular.volte',
-      'cellular.vowifi',
-      'regulatory.certifications',
-    ],
-  },
-
-  // 7. Apple MacBook Air 13 inch M3 16GB/256GB (Laptops Flagship)
-  {
-    categorySlug: 'laptops',
-    brand: 'Apple',
-    model: 'MacBook Air M3 13 inch',
-    variant_name: '256GB',
-    model_key: 'apple:macbook-air-m3-13:256gb',
-    name: 'Apple MacBook Air M3 13 inch 256GB',
-    slug: 'apple-macbook-air-m3-13-inch-256gb',
-    description:
-      'Laptop Apple MacBook Air 13.6 inch chip M3 (8-core CPU, 8-core GPU), phiên bản nâng cấp 16GB Unified Memory chuẩn mới của Apple, 256GB SSD, thời lượng pin 18 giờ.',
-    ram_gb: 16,
-    storage_gb: 256,
-    screen_size_inch: 13.6,
-    battery_mah: 5260,
-    has_5g: false,
-    colors: ['Xanh Đêm Midnight', 'Ánh Sao Starlight', 'Xám Space Gray', 'Bạc Silver'],
-    images: [
-      'https://store.storeimages.cdn-apple.com/8756/as-images.apple.com/is/mba13-midnight-select-202402?wid=800&hei=800&fmt=jpeg',
-    ],
-    specifications: {
-      availability: {
-        announced: 'March 2024 (16GB Standard Update Oct 2024)',
-        status: 'Available',
-        prices_msrp: '27.990.000₫ (VN/A)',
-      },
-      design: {
-        dimensions: '304.1 x 215.0 x 11.3 mm',
-        weight_g: 1240,
-        materials: '100% recycled aluminum unibody with anodization seal (giảm bám vân tay)',
-        build: 'Vỏ nhôm nguyên khối mỏng 11.3mm, bàn phím Magic Keyboard có đèn nền',
-        resistance: 'Anodization seal chống bám dấu vân tay',
-        biometrics: 'Touch ID trên nút nguồn',
-        keys: '78-key Magic Keyboard + Force Touch trackpad + Touch ID',
-        colors: ['Xanh Đêm Midnight', 'Ánh Sao Starlight', 'Xám Space Gray', 'Bạc Silver'],
-      },
-      display: {
-        size_inch: 13.6,
-        type: 'Liquid Retina IPS LED-backlit display, 1B colors, 500 nits, Wide color (P3), True Tone',
-        resolution: '2560 x 1664 pixels (~224 ppi)',
-        refresh_rate_hz: 60,
-        ppi: 224,
-        protection: 'Hard-coated anti-reflective glass',
-        features: 'True Tone, P3 Wide Color, hỗ trợ xuất 2 màn hình rời 6K/5K khi gập máy',
-      },
-      hardware: {
-        chipset: 'Apple M3 (3 nm)',
-        cpu: '8-core CPU (4 performance cores + 4 efficiency cores), 16-core Neural Engine',
-        gpu: 'Apple M3 8-core GPU (Hardware-accelerated ray tracing & mesh shading)',
-        ram_gb: 16,
-        storage_gb: 256,
-        storage_expansion: 'Không hỗ trợ nâng cấp (Unified Memory & NVMe SSD)',
-        os: 'macOS Sequoia',
-      },
-      battery: {
-        capacity_mah: 5260,
-        type: 'Li-Po 52.6 Wh, built-in (lên tới 18 giờ xem video)',
-        charging: '70W fast charge qua cổng MagSafe 3 hoặc USB-C PD (kèm sạc 30W/35W)',
-        fast_charging_w: 70,
-        reverse_charging: true,
-      },
-      camera: {
-        front_camera: '1080p FaceTime HD (f/2.0)',
-        video_recording: '1080p@30fps HD video recording',
-      },
-      connectivity: {
-        bluetooth: '5.3',
-        wlan: 'Wi-Fi 6E (802.11ax)',
-        usb: '2x Thunderbolt / USB 4 (up to 40Gb/s, DisplayPort, Charging) + MagSafe 3',
-        sensors: 'Touch ID sensor, Ambient light sensor, Hall sensor',
-        location: 'Wi-Fi positioning',
-        nfc: false,
-        other: 'Hỗ trợ tai nghe trở kháng cao qua cổng 3.5mm',
-      },
-      cellular: {
-        has_5g: false,
-      },
-      multimedia: {
-        loudspeaker: 'Hệ thống 4 loa Four-speaker sound system',
-        headphone_jack_35mm: true,
-        audio_features:
-          'Spatial Audio with Dolby Atmos, 3.5mm headphone jack with high-impedance support',
-      },
-      regulatory: {
-        fcc_approval: 'FCC ID BCGA3113',
-      },
-    },
-    key_specs: {
-      screen: '13.6" Liquid Retina (2560x1664, 500 nits)',
-      chip: 'Apple M3 (8-core CPU / 8-core GPU)',
-      camera: '1080p FaceTime HD',
-      battery: '52.6 Wh (Lên tới 18 giờ, MagSafe 3)',
-      storage: '256GB',
-      ram: '16GB',
-    },
-    retract_spec_fields: [
-      'camera.rear_setup',
-      'camera.main_camera',
-      'camera.second_camera',
-      'cellular.technology',
-      'cellular.sim_type',
-      'cellular.volte',
-      'cellular.vowifi',
-      'regulatory.certifications',
-    ],
   },
 
   // 8. Apple iPhone 16 Pro 256GB (Compact Flagship - Triple Camera 5x)
@@ -1354,129 +1015,13 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
     retract_spec_fields: ['regulatory.certifications'],
   },
 
-  // 9. Apple Watch Series 10 42mm GPS Viền Nhôm (Smartwatches Flagship)
-  {
-    categorySlug: 'smartwatches',
-    brand: 'Apple',
-    model: 'Watch Series 10 42mm GPS',
-    variant_name: '64GB',
-    model_key: 'apple:watch-series-10-42mm:64gb',
-    name: 'Apple Watch Series 10 42mm GPS 64GB',
-    slug: 'apple-watch-series-10-42mm-gps-64gb',
-    description:
-      'Đồng hồ thông minh Apple Watch Series 10 42mm GPS viền nhôm thiết kế mỏng nhất lịch sử (9.7mm), màn hình OLED góc rộng sáng hơn 40%, chip S10 SiP và sạc nhanh 80% trong 30 phút.',
-    ram_gb: 2,
-    storage_gb: 64,
-    screen_size_inch: 1.77,
-    battery_mah: 327,
-    has_5g: false,
-    colors: ['Đen Bóng Jet Black', 'Vàng Hồng Rose Gold', 'Bạc Silver'],
-    images: [
-      'https://store.storeimages.cdn-apple.com/8756/as-images.apple.com/is/s10-case-unselect-gallery-1-202409?wid=800&hei=800&fmt=jpeg',
-    ],
-    specifications: {
-      availability: {
-        announced: 'September 2024',
-        status: 'Available',
-        prices_msrp: '10.990.000₫ (VN/A)',
-      },
-      design: {
-        dimensions: '42.0 x 36.0 x 9.7 mm',
-        weight_g: 30,
-        materials: 'Ion-X strengthened glass front, aerospace aluminum case, metal back',
-        build: 'Vỏ nhôm hoàn thiện bóng Jet Black hoặc nhám, mỏng chỉ 9.7mm',
-        resistance: 'WR50 water resistant (50m) + IP6X dust resistant + Depth gauge (6m)',
-        biometrics: 'Wrist Detection & Passcode, Optical Heart Sensor Gen 3',
-        keys: 'Digital Crown with haptic feedback, Side button',
-        colors: ['Đen Bóng Jet Black', 'Vàng Hồng Rose Gold', 'Bạc Silver'],
-      },
-      display: {
-        size_inch: 1.77,
-        type: 'Wide-angle LTPO3 OLED Always-On Retina display, 1-60Hz, 2000 nits (peak)',
-        resolution: '374 x 446 pixels (~326 ppi)',
-        refresh_rate_hz: 60,
-        ppi: 326,
-        protection: 'Ion-X front crystal glass',
-        features: 'Always-On display (cập nhật kim giây mỗi 1Hz), sáng hơn 40% khi nhìn nghiêng',
-      },
-      hardware: {
-        chipset: 'Apple S10 SiP (64-bit dual-core processor)',
-        cpu: 'Dual-core S10 with 4-core Neural Engine',
-        gpu: 'Apple Watch integrated GPU',
-        ram_gb: 2,
-        storage_gb: 64,
-        storage_expansion: 'Không hỗ trợ thẻ nhớ (64GB onboard)',
-        os: 'watchOS 11',
-      },
-      battery: {
-        capacity_mah: 327,
-        type: 'Li-Ion 327 mAh, non-removable (18h normal / 36h Low Power Mode)',
-        charging: 'Fast wireless magnetic charging (0-80% in 30 min)',
-        fast_charging_w: 15,
-        reverse_charging: false,
-      },
-      // A watch has no camera, and its heart, ECG, depth and gesture sensors are not one. The group
-      // stays as {}, as the spec audit expects of a master with no category_slug in its specs
-      // (DOS/Rate#1796).
-      camera: {},
-      connectivity: {
-        bluetooth: '5.3',
-        wlan: 'Wi-Fi 802.11 b/g/n (2.4GHz & 5GHz)',
-        usb: 'Magnetic Fast Charger to USB-C Cable',
-        sensors:
-          'Electrical heart sensor (ECG), Optical heart sensor Gen 3, Temperature sensor, Depth gauge, Water temperature sensor, Compass, Altimeter',
-        location: 'L1 GPS, GLONASS, GALILEO, QZSS, BeiDou',
-        nfc: true,
-        other: 'Second-generation Ultra Wideband (UWB) Precision Finding, Double Tap gesture',
-      },
-      cellular: {
-        has_5g: false,
-      },
-      multimedia: {
-        loudspeaker: 'Loa tích hợp phát nhạc trực tiếp (Media playback speaker)',
-        headphone_jack_35mm: false,
-        audio_features: 'Voice Isolation microphone, phát nhạc/podcast trực tiếp qua loa đồng hồ',
-      },
-      regulatory: {
-        fcc_approval: 'FCC ID BCG-A2997',
-        sar_head: '0.28 W/kg',
-        sar_body: '0.35 W/kg',
-      },
-    },
-    key_specs: {
-      screen: '1.77" Wide-Angle LTPO3 OLED (2000 nits)',
-      chip: 'Apple S10 SiP (4-core Neural Engine)',
-      battery: '327 mAh (Sạc 80% trong 30 phút)',
-      storage: '64GB',
-      ram: '2GB',
-    },
-    sources: {
-      'connectivity.bluetooth': 'https://support.apple.com/en-us/121202',
-    },
-    // Health sensors as cameras, and Wi-Fi, Bluetooth and GPS as network values on a GPS model
-    // (DOS/Rate#1796).
-    retract_spec_fields: [
-      'camera.rear_setup',
-      'camera.main_camera',
-      'camera.second_camera',
-      'camera.front_camera',
-      'camera.video_recording',
-      'key_specs.camera',
-      'cellular.technology',
-      'cellular.sim_type',
-      'cellular.volte',
-      'cellular.vowifi',
-      'regulatory.certifications',
-    ],
-  },
-
   // 10. Apple AirPods Pro 2 USB-C MagSafe (Earbuds Flagship)
   {
     categorySlug: 'earbuds',
     brand: 'Apple',
     model: 'AirPods Pro 2 USB-C',
     variant_name: 'Tiêu chuẩn',
-    model_key: 'apple:airpods-pro-2-usbc:64gb',
+    model_key: 'apple:airpods-pro-2:unknown',
     name: 'Apple AirPods Pro 2 USB-C',
     slug: 'apple-airpods-pro-2-usb-c',
     description:
@@ -1583,120 +1128,6 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
       'key_specs.storage',
       'key_specs.ram',
     ],
-  },
-
-  // 11. Samsung Galaxy Tab S10 Ultra 5G 256GB (Tablet Flagship)
-  {
-    categorySlug: 'tablets',
-    brand: 'Samsung',
-    model: 'Galaxy Tab S10 Ultra',
-    variant_name: '256GB',
-    model_key: 'samsung:galaxy-tab-s10-ultra:256gb',
-    name: 'Samsung Galaxy Tab S10 Ultra 5G 256GB',
-    slug: 'samsung-galaxy-tab-s10-ultra-5g-256gb',
-    description:
-      'Máy tính bảng Samsung Galaxy Tab S10 Ultra 5G màn hình Dynamic AMOLED 2X 14.6 inch phủ chống chói Anti-Reflection, chip Dimensity 9300+ tối ưu Galaxy AI, kèm bút S Pen chuẩn kháng nước IP68.',
-    ram_gb: 12,
-    storage_gb: 256,
-    screen_size_inch: 14.6,
-    battery_mah: 11200,
-    has_5g: true,
-    colors: ['Xám Moonstone', 'Bạc Platinum'],
-    images: [
-      'https://images.samsung.com/is/image/samsung/p6pim/vn/sm-x926bzaaxxv/gallery/vn-galaxy-tab-s10-ultra-sm-x926-sm-x926bzaaxxv-543681122?$650_519_PNG$',
-    ],
-    specifications: {
-      availability: {
-        announced: 'September 2024',
-        status: 'Available',
-        prices_msrp: '33.990.000₫ (12GB/256GB 5G)',
-      },
-      design: {
-        dimensions: '326.4 x 208.6 x 5.4 mm',
-        weight_g: 718,
-        materials: 'Corning Gorilla Glass front, Enhanced Armor Aluminum unibody',
-        build: 'Khung nhôm nguyên khối siêu mỏng 5.4mm kèm rãnh sạc từ tính cho bút S Pen',
-        resistance: 'IP68 dust/water resistant (up to 1.5m for 30 min, cả máy và bút S Pen)',
-        biometrics: 'Fingerprint (under display, optical), Face recognition',
-        keys: 'Power, Volume, Galaxy AI Key trên Book Cover Keyboard',
-        colors: ['Xám Moonstone', 'Bạc Platinum'],
-      },
-      display: {
-        size_inch: 14.6,
-        type: 'Dynamic AMOLED 2X, 120Hz, HDR10+, Anti-Reflection coating',
-        resolution: '1848 x 2960 pixels (~239 ppi)',
-        refresh_rate_hz: 120,
-        ppi: 239,
-        protection: 'Corning Gorilla Glass + Anti-Reflection',
-        features: 'Vision Booster, S Pen low-latency 2.8ms, Multi-Window DeX Mode',
-      },
-      hardware: {
-        chipset: 'MediaTek Dimensity 9300+ (4 nm)',
-        cpu: 'Octa-core (1x3.4 GHz Cortex-X4 & 3x2.8 GHz Cortex-X4 & 4x2.0 GHz Cortex-A720)',
-        gpu: 'Immortalis-G720 MC12',
-        ram_gb: 12,
-        storage_gb: 256,
-        storage_expansion: 'microSDXC (dedicated slot up to 1.5TB)',
-        os: 'Android 14, One UI 6.1.1 (7 năm cập nhật bảo mật & OS)',
-      },
-      battery: {
-        capacity_mah: 11200,
-        type: 'Li-Po 11200 mAh, non-removable',
-        charging: '45W wired Super Fast Charging 2.0 (QC2.0 / PD3.0)',
-        fast_charging_w: 45,
-        reverse_charging: true,
-      },
-      camera: {
-        rear_setup: 'Dual Camera',
-        main_camera: '13 MP, f/2.0, 26mm (wide), AF',
-        second_camera: '8 MP, f/2.2 (ultrawide)',
-        front_camera: '12 MP, f/2.2, 26mm (wide) + 12 MP, f/2.4, 120˚ (ultrawide, Auto Framing)',
-        flash: 'LED flash, HDR, panorama',
-        video_recording: '4K@30fps, 1080p@30fps',
-      },
-      connectivity: {
-        bluetooth: '5.3',
-        wlan: 'Wi-Fi 802.11 a/b/g/n/ac/6e/7, tri-band, Wi-Fi Direct',
-        usb: 'USB Type-C 3.2, magnetic POGO connector',
-        sensors: 'Fingerprint (under display, optical), accelerometer, gyro, proximity, compass',
-        location: 'GPS, GLONASS, BDS, GALILEO',
-        nfc: false,
-        other: 'Samsung DeX (Wireless & Wired), S Pen Bluetooth Air Actions',
-      },
-      cellular: {
-        has_5g: true,
-        bands_5g: '5G (Sub-6)',
-        bands_4g: 'LTE Cat20',
-        technology: 'GSM / HSPA / LTE / 5G',
-        sim_type: 'Nano-SIM and eSIM',
-        volte: true,
-        vowifi: true,
-      },
-      multimedia: {
-        loudspeaker: 'Quad stereo speakers tuned by AKG',
-        headphone_jack_35mm: false,
-        audio_features: 'Dolby Atmos, 24-bit/192kHz Hi-Res audio',
-      },
-      regulatory: {
-        fcc_approval: 'FCC ID A3LSMX926B',
-        sar_body: '0.88 W/kg',
-      },
-    },
-    key_specs: {
-      screen: '14.6" Dynamic AMOLED 2X 120Hz Chống chói',
-      chip: 'MediaTek Dimensity 9300+ (4 nm)',
-      camera: '13MP + 8MP / Kép 12MP Trước',
-      battery: '11200 mAh (Sạc nhanh 45W)',
-      storage: '256GB (+ microSD 1.5TB)',
-      ram: '12GB',
-    },
-    sources: {
-      'cellular.bands_5g':
-        'https://samsungmobilepress.com/media-assets/galaxy-tab-s10-ultra?tab=specs',
-      'connectivity.bluetooth':
-        'https://samsungmobilepress.com/media-assets/galaxy-tab-s10-ultra?tab=specs',
-    },
-    retract_spec_fields: ['regulatory.certifications'],
   },
 
   // 12. Xiaomi Pad 6S Pro 12.4 256GB (Tablet High-Value Flagship)
@@ -2139,123 +1570,6 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
     ],
   },
 
-  // 16. Samsung Galaxy Watch Ultra 47mm LTE 32GB (Smartwatch Android Flagship)
-  {
-    categorySlug: 'smartwatches',
-    brand: 'Samsung',
-    model: 'Galaxy Watch Ultra',
-    variant_name: '32GB',
-    model_key: 'samsung:galaxy-watch-ultra:32gb',
-    name: 'Samsung Galaxy Watch Ultra 47mm 32GB',
-    slug: 'samsung-galaxy-watch-ultra-32gb',
-    description:
-      'Đồng hồ thông minh thể thao mạo hiểm Samsung Galaxy Watch Ultra 47mm LTE khung Titanium Grade 4 chuẩn kháng nước 10ATM + IP68, vi xử lý Exynos W1000 3nm và pin 590mAh.',
-    ram_gb: 2,
-    storage_gb: 32,
-    screen_size_inch: 1.5,
-    battery_mah: 590,
-    has_5g: false,
-    colors: ['Xám Titan', 'Trắng Titan', 'Bạc Titan'],
-    images: [
-      'https://images.samsung.com/is/image/samsung/p6pim/vn/2407/gallery/vn-galaxy-watch-ultra-l705-sm-l705fdaaxxv-542169674?$650_519_PNG$',
-    ],
-    specifications: {
-      availability: {
-        announced: 'July 2024',
-        status: 'Available',
-        prices_msrp: '16.990.000₫ (47mm LTE Titanium)',
-      },
-      design: {
-        dimensions: '47.4 x 47.4 x 12.1 mm',
-        weight_g: 60.5,
-        materials: 'Sapphire crystal front, Titanium Grade 4 Cushion frame',
-        build:
-          'Thiết kế Cushion Design chống va đập kèm nút Quick Button màu cam và hệ thống ngàm dây Dynamic Lug',
-        resistance:
-          'IP68 + 10ATM water resistant (100m), MIL-STD-810H (hoạt động từ -20°C đến 55°C, độ cao 9000m)',
-        biometrics:
-          'Samsung BioActive Sensor Gen 2 (13 đèn LED): Nhịp tim, ECG, Huyết áp, BIA phân tích cơ-mỡ, AGEs Index',
-        keys: 'Quick Button, Home Button, Back Button',
-        colors: ['Xám Titan', 'Trắng Titan', 'Bạc Titan'],
-      },
-      display: {
-        size_inch: 1.5,
-        type: 'Super AMOLED Always-On Display, 3000 nits (peak)',
-        resolution: '480 x 480 pixels (~327 ppi)',
-        refresh_rate_hz: 60,
-        ppi: 327,
-        protection: 'Sapphire crystal glass',
-        features: 'Chế độ ban đêm Night Mode tự động chuyển giao diện đỏ trong bóng tối',
-      },
-      hardware: {
-        chipset: 'Samsung Exynos W1000 (3 nm GAA)',
-        cpu: 'Penta-core (1x1.6 GHz Cortex-A78 & 4x1.5 GHz Cortex-A55)',
-        gpu: 'Mali-G68 MP2',
-        ram_gb: 2,
-        storage_gb: 32,
-        os: 'Wear OS 5, One UI Watch 6',
-      },
-      battery: {
-        capacity_mah: 590,
-        type: 'Li-Ion 590 mAh, non-removable (lên đến 100h ở chế độ Power Saving)',
-        charging: '10W WPC Wireless Charging',
-        fast_charging_w: 10,
-        reverse_charging: false,
-      },
-      // A watch has no camera, and its heart, ECG, depth and gesture sensors are not one. The group
-      // stays as {}, as the spec audit expects of a master with no category_slug in its specs
-      // (DOS/Rate#1796).
-      camera: {},
-      connectivity: {
-        wlan: 'Wi-Fi 802.11 a/b/g/n, dual-band (2.4GHz + 5GHz)',
-        usb: 'Magnetic Wireless Charging Puck',
-        sensors:
-          'Accelerometer, barometer, BioActive sensor, electrical heart sensor, geomagnetic sensor, gyroscope, infrared temperature',
-        location: 'Dual-Frequency GPS (L1+L5), GLONASS, GALILEO, BDS',
-        nfc: true,
-        other: '86dB Emergency Siren (vang xa 180m), Fall Detection, GPX Route Import',
-      },
-      cellular: {
-        has_5g: false,
-        bands_4g: 'LTE Band 1/3/5/7/8/20/28/40',
-        sim_type: 'eSIM',
-        volte: true,
-        vowifi: true,
-      },
-      multimedia: {
-        loudspeaker: 'Loa tích hợp công suất cao + Còi cứu hộ 86dB',
-        headphone_jack_35mm: false,
-        audio_features: 'Ghi âm giọng nói, phát nhạc độc lập qua tai nghe Bluetooth',
-      },
-      regulatory: {
-        fcc_approval: 'FCC ID A3LSML705U',
-        sar_head: '0.32 W/kg',
-        sar_body: '0.68 W/kg',
-      },
-    },
-    key_specs: {
-      screen: '1.5" Super AMOLED Sapphire (3000 nits)',
-      chip: 'Exynos W1000 (3 nm Penta-core)',
-      battery: '590 mAh (Lên đến 100h tiết kiệm pin)',
-      storage: '32GB',
-      ram: '2GB',
-    },
-    // Health sensors as cameras, and the internal storage as storage expansion (DOS/Rate#1796).
-    retract_spec_fields: [
-      'camera.rear_setup',
-      'camera.main_camera',
-      'camera.second_camera',
-      'camera.front_camera',
-      'camera.video_recording',
-      'key_specs.camera',
-      'hardware.storage_expansion',
-      // Stray CJK text, and no Samsung spec page value for it (DOS/Rate#1798).
-      'cellular.technology',
-      'connectivity.bluetooth',
-      'regulatory.certifications',
-    ],
-  },
-
   // 17. Garmin Forerunner 265 Music 46mm 8GB (Running Smartwatch Benchmark)
   {
     categorySlug: 'smartwatches',
@@ -2372,7 +1686,7 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
     brand: 'Sony',
     model: 'WF-1000XM5',
     variant_name: 'Tiêu chuẩn',
-    model_key: 'sony:wf-1000xm5:64gb',
+    model_key: 'sony:wf-1000xm5:unknown',
     name: 'Sony WF-1000XM5',
     slug: 'sony-wf-1000xm5',
     description:
@@ -2586,116 +1900,6 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
       'key_specs.ram',
     ],
   },
-  // ============================================================================
-  // 2026 UPSTREAM FLAGSHIP LINEUP (GSMArena & PhoneArena Synced)
-  // ============================================================================
-  {
-    categorySlug: 'smartphones',
-    brand: 'Xiaomi',
-    model: '18 Pro Max',
-    variant_name: '16GB/512GB',
-    model_key: 'xiaomi:18-pro-max:512gb',
-    name: 'Xiaomi 18 Pro Max 512GB',
-    slug: 'xiaomi-18-pro-max-512gb',
-    description:
-      'Siêu phẩm đầu bảng Xiaomi 18 Pro Max ra mắt tháng 9/2026 trên GSMArena/PhoneArena với vi xử lý Snapdragon 8 Elite Extreme Gen 6 (2nm), pin Silicon-Carbon 8500mAh sạc nhanh 100W, màn hình kép LTPO AMOLED 6.9 inch 3500 nits kèm màn hình phụ mặt lưng và hệ thống camera kép 200MP Leica Summilux.',
-    ram_gb: 16,
-    storage_gb: 512,
-    screen_size_inch: 6.9,
-    battery_mah: 8500,
-    has_5g: true,
-    colors: ['Đen Huyền Vũ', 'Trắng Gốm Leica', 'Xanh Ngọc Lục Bảo'],
-    images: ['/img/devices/xiaomi-18-pro-max-512gb.jpg'],
-    key_specs: {
-      screen: '6.9" LTPO AMOLED 2K 120Hz (3500 nits) + Màn phụ 2.1" AMOLED',
-      chip: 'Snapdragon 8 Elite Extreme Gen 6 (2 nm)',
-      ram: '16GB LPDDR5T',
-      storage: '512GB UFS 4.1',
-      camera: '200MP Leica OIS + 200MP Periscope 3.2x + 50MP Ultrawide',
-      battery: '8500 mAh Si/C, Sạc 100W HyperCharge & 50W không dây',
-    },
-    specifications: {
-      display: {
-        size_inch: 6.9,
-        type: 'LTPO AMOLED, 68B colors, 120Hz, Dolby Vision, HDR10+, 3500 nits (peak) + Secondary 2.1" rear AMOLED display',
-        resolution: '1440 x 3200 pixels, 20:9 ratio (~510 ppi)',
-        refresh_rate_hz: 120,
-        ppi: 510,
-        protection: 'Xiaomi Dragon Crystal Glass 2',
-        features:
-          'Dolby Vision, HDR10+, 3840Hz PWM dimming, Wet Touch 2.0, Secondary rear notification/selfie display',
-      },
-      hardware: {
-        chipset: 'Qualcomm Snapdragon 8 Elite Extreme Gen 6 (2 nm)',
-        cpu: 'Octa-core (2x4.75 GHz Oryon V3 Phoenix L + 6x3.80 GHz Oryon V3 Phoenix M)',
-        gpu: 'Adreno 850 (Hardware Ray Tracing Gen 3)',
-        ram_gb: 16,
-        storage_gb: 512,
-        storage_expansion: 'No (UFS 4.1 Ultra)',
-        os: 'Android 17, HyperOS 4',
-      },
-      camera: {
-        rear_setup: 'Triple Camera (3 ống kính Leica Summilux)',
-        main_camera:
-          '200 MP, f/1.6, 23mm (wide), 1/1.28", 1.22µm, multi-directional PDAF, OIS (Leica Summilux)',
-        second_camera: '50 MP, f/2.0, 14mm, 115˚ (ultrawide), 1/2.76", 0.64µm, Dual Pixel PDAF',
-        third_camera:
-          '200 MP, f/2.5, 75mm (periscope telephoto), 1/1.4", 3.2x optical zoom, 10x lossless zoom, OIS, telemacro 10cm',
-        video_recording:
-          '8K@30fps, 4K@24/30/60/120fps, 10-bit Dolby Vision HDR, 10-bit LOG, gyro-EIS',
-        front_camera: '32 MP, f/2.0, 22mm (wide), 4K@60fps, HDR10+',
-        flash: 'Dual-LED dual-tone flash, Leica Authentic & Vibrant color profiles',
-      },
-      battery: {
-        capacity_mah: 8500,
-        type: 'Si/C Li-Ion 8500 mAh, non-removable (High-density Silicon-Carbon Gen 3)',
-        charging:
-          '100W wired HyperCharge, PD3.0, QC4 (100% in 34 min), 50W wireless HyperCharge, 27W reverse wireless',
-        fast_charging_w: 100,
-        reverse_charging: true,
-      },
-      design: {
-        dimensions: '162.8 x 77.6 x 8.5 mm',
-        weight_g: 228,
-        materials:
-          'Glass front (Dragon Crystal Glass 2), ceramic or micro-quad glass back, aluminum alloy frame',
-        resistance:
-          'IP69 / IP68 dust tight and water resistant (high pressure water jets; immersible up to 2m for 30 min)',
-        biometrics: 'Under-display 3D ultrasonic fingerprint, 2D Face Unlock',
-        colors: ['Đen Huyền Vũ', 'Trắng Gốm Leica', 'Xanh Ngọc Lục Bảo'],
-      },
-      cellular: {
-        has_5g: true,
-        bands_5g: '1, 2, 3, 5, 7, 8, 20, 28, 38, 40, 41, 66, 77, 78, 79 SA/NSA/Sub6',
-        sim_type: 'Dual SIM (Nano-SIM + Nano-SIM or eSIM)',
-        data_speed: 'HSPA, LTE-A, 5G-Advanced (5.5G)',
-        technology: 'GSM / HSPA / LTE / 5G',
-      },
-      connectivity: {
-        wlan: 'Wi-Fi 802.11 a/b/g/n/ac/6e/7, tri-band, Wi-Fi Direct',
-        usb: 'USB Type-C 3.2 Gen 2, DisplayPort, OTG',
-        nfc: true,
-        location: 'GPS (L1+L5), GLONASS (G1), BDS (B1I+B1c+B2a), GALILEO (E1+E5a), QZSS (L1+L5)',
-        sensors:
-          'Fingerprint (under display, ultrasonic), accelerometer, proximity, gyro, compass, barometer, color spectrum, Infrared port',
-      },
-      multimedia: {
-        loudspeaker: 'Yes, with stereo speakers (Dolby Atmos)',
-        headphone_jack_35mm: false,
-        audio_features: '24-bit/192kHz Hi-Res & Hi-Res Wireless audio, Snapdragon Sound',
-      },
-      availability: {
-        announced: '2026, September 23',
-        status: 'Available. Released 2026, September',
-        prices_msrp: '31.990.000 ₫ (16GB/512GB)',
-      },
-      regulatory: {
-        sar_head: '0.98 W/kg',
-        sar_body: '1.05 W/kg',
-      },
-    },
-    retract_spec_fields: ['connectivity.bluetooth', 'regulatory.certifications'],
-  },
   {
     categorySlug: 'smartphones',
     brand: 'Xiaomi',
@@ -2800,111 +2004,6 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
       'multimedia.audio_features',
       'regulatory.certifications',
     ],
-  },
-  {
-    categorySlug: 'smartphones',
-    brand: 'OPPO',
-    model: 'Find X9 Pro',
-    variant_name: '16GB/512GB',
-    model_key: 'oppo:find-x9-pro:512gb',
-    name: 'OPPO Find X9 Pro 512GB',
-    slug: 'oppo-find-x9-pro-512gb',
-    description:
-      'Flagship nhiếp ảnh OPPO Find X9 Pro 512GB (16GB RAM) trang bị chip MediaTek Dimensity 9500 (3nm), hệ thống camera Hasselblad Master với ống kính tiềm vọng 200MP, màn hình LTPO AMOLED 4500 nits và pin Silicon-Carbon 6500mAh sạc nhanh 100W SuperVOOC.',
-    ram_gb: 16,
-    storage_gb: 512,
-    screen_size_inch: 6.82,
-    battery_mah: 6500,
-    has_5g: true,
-    colors: ['Trắng Ngọc Trai', 'Đen Vũ Trụ', 'Xanh Titan'],
-    images: ['/img/devices/oppo-find-x9-pro-512gb.jpg'],
-    key_specs: {
-      screen: '6.82" LTPO AMOLED 120Hz (4500 nits, Dolby Vision)',
-      chip: 'MediaTek Dimensity 9500 (3 nm)',
-      ram: '16GB LPDDR5X',
-      storage: '512GB UFS 4.0',
-      camera: '50MP Sony LYT-818 OIS + 200MP Hasselblad Periscope 3.7x + 50MP Ultrawide',
-      battery: '6500 mAh Si/C Glacier, Sạc 100W SuperVOOC & 50W AirVOOC',
-    },
-    specifications: {
-      display: {
-        size_inch: 6.82,
-        type: 'LTPO AMOLED, 1B colors, 120Hz, Dolby Vision, HDR Vivid, 4500 nits (peak)',
-        resolution: '1264 x 2780 pixels (~450 ppi)',
-        refresh_rate_hz: 120,
-        ppi: 450,
-        protection: 'Corning Gorilla Glass Victus 2',
-        features: 'Dolby Vision, Ultra HDR image support, 2160Hz PWM dimming',
-      },
-      hardware: {
-        chipset: 'MediaTek Dimensity 9500 (3 nm)',
-        cpu: 'Octa-core (1x4.0 GHz Cortex-X930 + 3x3.5 GHz Cortex-X4 + 4x2.4 GHz Cortex-A725)',
-        gpu: 'Immortalis-G935 MC12',
-        ram_gb: 16,
-        storage_gb: 512,
-        storage_expansion: 'No (UFS 4.0)',
-        os: 'Android 16, ColorOS 16',
-      },
-      camera: {
-        rear_setup: 'Triple Camera (3 ống kính Hasselblad Master + 200MP Periscope)',
-        main_camera:
-          '50 MP, f/1.6, 23mm (wide), 1/1.28" Sony LYT-818, 1.22µm, multi-directional PDAF, OIS',
-        second_camera: '50 MP, f/2.0, 15mm, 120˚ (ultrawide), 1/2.75", PDAF',
-        third_camera:
-          '200 MP, f/2.6, 85mm (periscope telephoto), 1/1.4", 3.7x optical zoom, multi-directional PDAF, OIS, Hasselblad Portrait',
-        video_recording: '4K@30/60fps, 10-bit Dolby Vision HDR, gyro-EIS',
-        front_camera: '32 MP, f/2.4, 21mm (wide), PDAF, 4K@60fps',
-        flash: 'LED flash, Hasselblad Color Calibration, HDR, panorama',
-      },
-      battery: {
-        capacity_mah: 6500,
-        type: 'Si/C Li-Ion 6500 mAh, non-removable (OPPO Glacier Battery)',
-        charging: '100W wired SuperVOOC, 50W wireless AirVOOC, 10W reverse wireless',
-        fast_charging_w: 100,
-        reverse_charging: true,
-      },
-      design: {
-        dimensions: '162.3 x 76.7 x 8.2 mm',
-        weight_g: 215,
-        materials: 'Glass front (Gorilla Glass Victus 2), glass back, aluminum frame',
-        resistance: 'IP69 / IP68 dust tight and water resistant',
-        biometrics: 'Under-display optical/ultrasonic fingerprint, Face Unlock',
-        colors: ['Trắng Ngọc Trai', 'Đen Vũ Trụ', 'Xanh Titan'],
-      },
-      cellular: {
-        has_5g: true,
-        bands_5g: '1, 3, 5, 7, 8, 20, 28, 38, 40, 41, 66, 77, 78 SA/NSA/Sub6',
-        sim_type: 'Nano-SIM + Nano-SIM + eSIM',
-        data_speed: 'HSPA, LTE-A, 5G',
-        technology: 'GSM / HSPA / LTE / 5G',
-      },
-      connectivity: {
-        wlan: 'Wi-Fi 802.11 a/b/g/n/ac/6e/7, tri-band',
-        usb: 'USB Type-C 3.2, OTG',
-        nfc: true,
-        location: 'GPS (L1+L5), BDS (B1I+B1c+B2a), GALILEO (E1+E5a), QZSS, GLONASS',
-        sensors:
-          'Fingerprint (under display), accelerometer, gyro, proximity, compass, color spectrum, Infrared port',
-      },
-      multimedia: {
-        loudspeaker: 'Yes, with stereo speakers (Dolby Atmos)',
-        headphone_jack_35mm: false,
-        audio_features: '24-bit/192kHz Hi-Res audio',
-      },
-      availability: {
-        announced: '2025, October 24',
-        status: 'Available. Released 2025, November',
-        prices_msrp: '26.990.000 ₫ (16GB/512GB)',
-      },
-      regulatory: {
-        sar_head: '0.97 W/kg',
-        sar_body: '1.11 W/kg',
-      },
-    },
-    sources: {
-      'cellular.sim_type': 'https://www.oppo.com/vn/smartphones/series-find-x/find-x9-pro/specs/',
-    },
-    retract_spec_fields: ['connectivity.bluetooth', 'regulatory.certifications'],
   },
   // 29. Apple iPad Pro M5 11 inch 256GB (2025/2026 Flagship Tablet)
   {
@@ -3428,7 +2527,7 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   },
   // 34. Apple Watch Ultra 3 49mm 64GB (2025/2026 Flagship Adventure Smartwatch)
   {
-    model_key: 'apple:watch-ultra-3-49mm:64gb',
+    model_key: 'apple:watch-ultra-3:64gb',
     categorySlug: 'smartwatches',
     brand: 'Apple',
     model: 'Watch Ultra 3',
@@ -3640,7 +2739,7 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   },
   // 36. Sony WF-1000XM6 (2025/2026 Flagship Hi-Res LDAC ANC Earbuds)
   {
-    model_key: 'sony:wf-1000xm6:standard',
+    model_key: 'sony:wf-1000xm6:unknown',
     categorySlug: 'earbuds',
     brand: 'Sony',
     model: 'WF-1000XM6',
@@ -3789,6 +2888,11 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   // Wave 5 sourced television and monitor seeds
   // (flagship-seed-sourced-wave5-tvs-monitors.ts, DOS/Rate#2432).
   ...SOURCED_SEEDS_WAVE5_TVS_MONITORS,
+  // Wave 6 sourced seeds for hand-written ones that already had 2 or more chains
+  // (flagship-seed-sourced-wave6-*.ts, DOS/Rate#2608).
+  ...SOURCED_SEEDS_WAVE6_APPLE,
+  ...SOURCED_SEEDS_WAVE6_SAMSUNG_OPPO,
+  ...SOURCED_SEEDS_WAVE6_XIAOMI,
 ];
 
 /**

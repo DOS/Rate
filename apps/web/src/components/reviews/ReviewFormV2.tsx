@@ -489,12 +489,14 @@ export default function ReviewFormV2({
         res = await fetch(`/api/v1/rate/reviews/${editingReview.id}`, {
           method: 'PATCH',
           headers: await jsonWriteHeaders(),
+          redirect: 'error',
           body: JSON.stringify(patchBody),
         });
       } else {
         res = await fetch('/api/v1/rate/reviews', {
           method: 'POST',
           headers: await jsonWriteHeaders(),
+          redirect: 'error',
           body: JSON.stringify({
             masterProductId,
             formVersion: REVIEW_FORM_VERSION,
@@ -506,6 +508,7 @@ export default function ReviewFormV2({
         });
       }
       if (res.status === 401) {
+        void res.body?.cancel?.()?.catch?.(() => {});
         setSubmitError(t('errLoginRequired'));
         return;
       }

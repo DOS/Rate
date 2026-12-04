@@ -12,7 +12,7 @@ import {
   ItemModelUnavailableError,
   type RateItemVariant,
 } from '@/lib/rate-api';
-import { itemFromStats } from '@/lib/item-page';
+import { freshItemGroupStats } from '@/lib/item-page';
 import { parseOgVersusPair } from '@/lib/seo';
 import {
   BoundedSlidingWindowRateLimiter,
@@ -30,7 +30,8 @@ import { resolveVersusPlan } from '@/server/rate/item-compare';
 import { canonicalVersusOrder, inPairOrder } from '@/lib/item-compare';
 import { EMPTY_RADAR_SIGNAL, isMultiPlatformFloor } from '@/lib/deal-radar';
 import {
-  isOfferUnavailable,
+  freshMarketStats,
+  isOfferCurrent,
   productMarketStats,
 } from '@/lib/product-market-stats';
 import {
@@ -108,6 +109,13 @@ function pickDefaultItemVariant(
   );
 }
 
+/** Each size's product and offers from the 180 s caches the Item page shares. */
+const readItemSize = async (variant: RateItemVariant) => {
+  const product = await getCachedMasterProductBySlug(variant.slug);
+  if (!product) return null;
+  return { product, offers: await getCachedMasterProductOffers(product.id) };
+};
+
 export async function defaultResolveProductTruthCard(
   slug: string,
   variantKey?: string | null,
@@ -154,7 +162,10 @@ export async function defaultResolveProductTruthCard(
             displaySlug = resolution.item.slug;
             displayNameOverride = resolution.item.name || null;
             if (variants.length > 1) {
-              itemGroupStats = itemFromStats(variants);
+              itemGroupStats = await freshItemGroupStats(
+                variants,
+                readItemSize
+              );
             }
           }
         }
@@ -176,7 +187,10 @@ export async function defaultResolveProductTruthCard(
             displaySlug = resolution.item.slug || product.slug;
             displayNameOverride = resolution.item.name || null;
             if (variants.length > 1) {
-              itemGroupStats = itemFromStats(variants);
+              itemGroupStats = await freshItemGroupStats(
+                variants,
+                readItemSize
+              );
             }
           }
         }
@@ -209,7 +223,6 @@ export async function defaultResolveProductTruthCard(
     getCachedCategorySlugById().catch(() => new Map<string, string>()),
   ]);
 
-  const marketStats = itemGroupStats ?? productMarketStats(product);
   const href = getMasterProductHref(product, categorySlugById);
   const categoryPath = href.split('/').slice(0, 2).join('/') || '/smartphones';
   const productCategorySlug = categoryPath.replace(/^\/+/, '');
@@ -225,7 +238,12 @@ export async function defaultResolveProductTruthCard(
     ? []
     : await getCachedMasterProductOffers(product.id);
 
-  const inStockOffers = offers.filter((o) => !isOfferUnavailable(o));
+  // Without offers last observed longer ago than their platform's threshold
+  // (DOS/Rate#2531), for a single product and for each size of an Item group
+  // (#2599).
+  const marketStats =
+    itemGroupStats ?? freshMarketStats(productMarketStats(product), offers);
+  const inStockOffers = offers.filter((o) => isOfferCurrent(o));
   const radarSignal = isNonRetail
     ? EMPTY_RADAR_SIGNAL
     : computeProductRadarSignal(product, inStockOffers);

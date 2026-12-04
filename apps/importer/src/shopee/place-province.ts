@@ -1,5 +1,5 @@
 /**
- * Province from an address (DOS/Rate#2533, #2534). Pure, no database access.
+ * Province and name rules for places (DOS/Rate#2533, #2534). Pure, no database access.
  *
  * `resolveProvinceCodeFromAddress` returns the province code (the codes `rate.place_details`
  * already stores: `hcm`, `hanoi`, `danang`, ...) that the TAIL of an address names. Only the
@@ -68,4 +68,29 @@ export function resolveProvinceCodeFromAddress(address: string | null | undefine
     }
   }
   return hits.size === 1 ? [...hits][0]! : null;
+}
+
+/** A letter of the Latin alphabet, accented ones (Vietnamese) included. */
+const LATIN_LETTER_RE = /\p{Script=Latin}/u;
+
+/**
+ * True when the name has at least one Latin letter. A name that mixes Latin and CJK ("Hotel 小川
+ * Saigon") has a Vietnamese or English part and passes; "イースティン・グランド・ホテル" or
+ * "いからし歯科", with no Latin letter, does not.
+ */
+export function hasLatinLetters(name: string | null | undefined): boolean {
+  return typeof name === 'string' && LATIN_LETTER_RE.test(name);
+}
+
+/**
+ * The province to store: a stated province stays, `vn` (unresolved) or empty is replaced by
+ * the one the address names, and with no answer it stays `vn`.
+ */
+export function effectiveProvinceCode(
+  provinceCode: string | null | undefined,
+  address: string | null | undefined
+): string {
+  const stated = (provinceCode ?? '').trim();
+  if (stated !== '' && stated !== UNRESOLVED_PLACE_PROVINCE) return stated;
+  return resolveProvinceCodeFromAddress(address) ?? UNRESOLVED_PLACE_PROVINCE;
 }

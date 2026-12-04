@@ -10,7 +10,7 @@ import {
   type MerchantOffer,
   type MerchantProfileDetail,
 } from '@/lib/rate-api';
-import { isOfferUnavailable } from '@/lib/product-market-stats';
+import { isOfferCurrent } from '@/lib/product-market-stats';
 import {
   getMasterProductCategorySlug,
   getMasterProductHref,
@@ -446,7 +446,7 @@ function accumulateMerchantSignals(
 ): void {
   const inStockValid = offers.filter(
     (o) =>
-      !isOfferUnavailable(o) &&
+      isOfferCurrent(o) &&
       typeof o.price_current === 'number' &&
       Number.isSafeInteger(o.price_current) &&
       o.price_current >= 1 &&
@@ -989,7 +989,7 @@ export async function executeComboCartOptimization(
 
     const inStockValid = publicOffers.filter(
       (o) =>
-        !isOfferUnavailable(o) &&
+        isOfferCurrent(o) &&
         typeof o.price_current === 'number' &&
         Number.isSafeInteger(o.price_current) &&
         o.price_current >= 1 &&
@@ -1084,9 +1084,7 @@ export async function executeComboCartOptimization(
     let auditScope: MerchantBadgeAuditScope;
 
     if (profile) {
-      const activeListings = profile.listings.filter(
-        (l) => !isOfferUnavailable(l)
-      );
+      const activeListings = profile.listings.filter((l) => isOfferCurrent(l));
       merchantOfferCount = activeListings.length;
       const profileFakeCount = activeListings.filter(
         (l) =>

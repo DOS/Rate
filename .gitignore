@@ -201,6 +201,10 @@ storageState*.json
 !Docs/Proposals/2026-12-03-dos-me-advisor-hardening.sql
 !Docs/Proposals/2026-12-03-dos-me-advisor-hardening-rollback.sql
 !Docs/Proposals/2026-12-03-dos-me-advisor-hardening-verify.sql
+# Reviewed DOS-Me migration proposal (DOS/Rate#2531): DDL/function only, no data, no credentials (verify uses a synthetic fixture rolled back in its own transaction).
+!Docs/Proposals/2026-12-03-offer-freshness.sql
+!Docs/Proposals/2026-12-03-offer-freshness-rollback.sql
+!Docs/Proposals/2026-12-03-offer-freshness-verify.sql
 
 # Re-key pre-apply snapshots (DOS/Rate#2460), uploaded as a workflow artifact
 purge-backup/

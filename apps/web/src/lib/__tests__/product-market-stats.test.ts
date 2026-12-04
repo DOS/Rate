@@ -165,7 +165,10 @@ async function main() {
   );
   assert.match(metadata, /productMarketStats\(product\)/);
   assert.match(metadata, /merchantCount: marketStats\.sellerCount/);
-  assert.doesNotMatch(metadata, /getCachedMasterProductOffers/);
+  // The title quotes the "from" the page shows, so a single product reads the
+  // cached offers and drops the stale ones (DOS/Rate#2531, #2599).
+  assert.match(metadata, /getCachedMasterProductOffers\(product\.id\)/);
+  assert.match(metadata, /freshMarketStats\(/);
   assert.match(page, /lowPrice: currentMinPrice/);
   assert.match(page, /offerCount: sellerCount/);
 
@@ -180,10 +183,7 @@ async function main() {
   assert.match(page, /minPrice: currentMinPrice,/);
 
   const productApi = read('../../app/api/v1/rate/products/[slug]/route.ts');
-  assert.match(
-    productApi,
-    /offers\.filter\(\(o\) => !isOfferUnavailable\(o\)\)/
-  );
+  assert.match(productApi, /offers\.filter\(\(o\) => isOfferCurrent\(o\)\)/);
   const watchlist = read('../../app/api/v1/rate/watchlist/route.ts');
   assert.doesNotMatch(
     watchlist,

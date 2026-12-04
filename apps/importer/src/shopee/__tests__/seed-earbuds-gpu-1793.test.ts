@@ -26,11 +26,11 @@ import { ProductNormalizer } from '../product-normalizer.js';
 import type { ShopeeProduct } from '../types.js';
 
 const EARBUD_SEEDS = [
-  'apple:airpods-pro-2-usbc:64gb',
+  'apple:airpods-pro-2:unknown',
   'apple:airpods-pro-3:standard',
-  'sony:wf-1000xm5:64gb',
+  'sony:wf-1000xm5:unknown',
   'samsung:galaxy-buds3-pro:64gb',
-  'sony:wf-1000xm6:standard',
+  'sony:wf-1000xm6:unknown',
 ];
 
 // The sourced `flagship-seed-sourced-*` seeds (DOS/Rate#1995) are checked by their own audit
@@ -175,7 +175,7 @@ const RETRACTED_EVERYWHERE = [
 
 // The fields only some earlier seeds set.
 const RETRACTED_ALSO: Record<string, readonly string[]> = {
-  'apple:airpods-pro-2-usbc:64gb': [
+  'apple:airpods-pro-2:unknown': [
     'display.ppi',
     'display.protection',
     'camera.video_recording',
@@ -184,7 +184,7 @@ const RETRACTED_ALSO: Record<string, readonly string[]> = {
     'cellular.vowifi',
   ],
   'apple:airpods-pro-3:standard': ['connectivity.bluetooth', 'connectivity.location'],
-  'sony:wf-1000xm5:64gb': [
+  'sony:wf-1000xm5:unknown': [
     'display.ppi',
     'display.protection',
     'camera.video_recording',
@@ -202,7 +202,7 @@ const RETRACTED_ALSO: Record<string, readonly string[]> = {
     'cellular.volte',
     'cellular.vowifi',
   ],
-  'sony:wf-1000xm6:standard': ['connectivity.bluetooth'],
+  'sony:wf-1000xm6:unknown': ['connectivity.bluetooth'],
 };
 
 test('the backfill removes the stored earbud template text from masters and Items', async () => {
@@ -337,33 +337,26 @@ test('the iPad Pro M4 supports 5G, as Apple’s Tech Specs state for its cellula
   assert.equal(n.is_benchmark_enriched, true);
   assert.equal(n.has_5g, true);
   assert.equal(n.specifications.cellular?.has_5g, true);
-  // The Wi-Fi seed stays without 5G.
-  assert.equal(seedOf('apple:ipad-pro-m4-11:256gb').has_5g, false);
+  // The sourced seed covers Wi-Fi and Cellular models alike, so it states no 5G flag (#2608).
+  assert.notEqual(seedOf('apple:ipad-pro-m4-11:256gb').has_5g, true);
 });
 
 // DOS/Rate#1796: smartwatches.
 const WATCH_SEEDS = [
-  'apple:watch-series-10-42mm:64gb',
   'apple:watch-ultra-2:64gb',
-  'samsung:galaxy-watch-ultra:32gb',
   'garmin:forerunner-265:8gb',
   'apple:watch-series-11-46mm:64gb',
-  'apple:watch-ultra-3-49mm:64gb',
+  'apple:watch-ultra-3:64gb',
 ];
 
 /** The GPS-only or no-SIM seeds: their cellular group has no network text. */
 const WATCH_SEEDS_WITHOUT_CELLULAR = [
-  'apple:watch-series-10-42mm:64gb',
   'garmin:forerunner-265:8gb',
   'apple:watch-series-11-46mm:64gb',
 ];
 
 /** The seeds whose storage_expansion held the internal storage, not a card slot. */
-const WATCH_SEEDS_WITH_STORAGE_TEXT = [
-  'apple:watch-ultra-2:64gb',
-  'samsung:galaxy-watch-ultra:32gb',
-  'garmin:forerunner-265:8gb',
-];
+const WATCH_SEEDS_WITH_STORAGE_TEXT = ['apple:watch-ultra-2:64gb', 'garmin:forerunner-265:8gb'];
 
 const CAMERA_FIELDS = [
   'rear_setup',
@@ -417,20 +410,12 @@ test('a watch with no SIM has no Wi-Fi, Bluetooth or GPS text as a network value
     assert.equal(cellular.sim_type, undefined, key);
     assert.equal(cellular.has_5g, false, key);
   }
-  // A cellular watch keeps its network. The Galaxy Watch Ultra has no technology text: the one
-  // it had was stray CJK, and no Samsung spec page value replaces it (DOS/Rate#1798).
+  // A cellular watch keeps its network.
   const ultra2 = seedOf('apple:watch-ultra-2:64gb').specifications.cellular as Record<
     string,
     unknown
   >;
   assert.ok(ultra2.technology && ultra2.sim_type);
-  const galaxy = seedOf('samsung:galaxy-watch-ultra:32gb').specifications.cellular as Record<
-    string,
-    unknown
-  >;
-  assert.equal(galaxy.technology, undefined);
-  assert.equal(galaxy.sim_type, 'eSIM');
-  assert.equal(galaxy.bands_4g, 'LTE Band 1/3/5/7/8/20/28/40');
 });
 
 test('no smartwatch seed states its internal storage as storage expansion', () => {
@@ -474,7 +459,7 @@ test('the backfill removes the stored smartwatch camera text from masters and It
     assert.ok(retracted.has('key_specs.camera'), key);
     assert.equal(
       retracted.has('cellular.technology'),
-      WATCH_SEEDS_WITHOUT_CELLULAR.includes(key) || key === 'samsung:galaxy-watch-ultra:32gb',
+      WATCH_SEEDS_WITHOUT_CELLULAR.includes(key),
       key
     );
     assert.equal(
@@ -615,21 +600,12 @@ test('the backfill replaces the stored watch 5G flag and CJK network text', () =
   ) as { has_5g: boolean; specifications: ProductSpecifications };
   assert.equal(ultra2.has_5g, false);
   assert.equal(ultra2.specifications.cellular?.has_5g, false);
-
-  const galaxy = seedMasterSpecUpdate(
-    structuredClone(storedOld),
-    seedOf('samsung:galaxy-watch-ultra:32gb')
-  ) as { has_5g: boolean; specifications: ProductSpecifications };
-  assert.equal(galaxy.has_5g, false);
-  assert.equal(galaxy.specifications.cellular?.has_5g, false);
-  assert.equal(stored(galaxy.specifications).cellular?.technology, undefined);
-  assert.equal(galaxy.specifications.cellular?.sim_type, 'eSIM');
 });
 
 test('the backfill replaces the stored WF-1000XM6 colours, Cyrillic word and Smoky Pink included', () => {
   // DOS/Rate#1800: the old seed's colours, as stored on its master. Sony lists only Black and
   // Platinum Silver for the XM6 (sony.ca, sony.co.uk).
-  const seed = seedOf('sony:wf-1000xm6:standard');
+  const seed = seedOf('sony:wf-1000xm6:unknown');
   const update = seedMasterSpecUpdate(
     {
       specifications: {

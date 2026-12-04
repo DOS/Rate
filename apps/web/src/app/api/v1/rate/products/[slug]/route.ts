@@ -9,7 +9,7 @@ import {
 } from '@/server/rate';
 import { computeProductRadarSignal } from '@/server/rate/deals';
 import { EMPTY_RADAR_SIGNAL } from '@/lib/deal-radar';
-import { isOfferUnavailable } from '@/lib/product-market-stats';
+import { isOfferCurrent } from '@/lib/product-market-stats';
 import type {
   MasterProductPriceHistorySummary,
   MerchantOffer,
@@ -142,7 +142,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
       ? EMPTY_RADAR_SIGNAL
       : computeProductRadarSignal(
           product,
-          offers.filter((o) => !isOfferUnavailable(o))
+          offers.filter((o) => isOfferCurrent(o))
         );
 
     return NextResponse.json(
@@ -158,7 +158,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
                 product,
                 listingCountForSaleState(
                   offers.length,
-                  offers.filter((o) => !isOfferUnavailable(o)).length
+                  offers.filter((o) => isOfferCurrent(o)).length
                 )
               ),
             },

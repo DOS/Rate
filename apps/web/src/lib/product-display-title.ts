@@ -9,6 +9,7 @@ import {
   toFormatLocale,
   type FormatLocale,
 } from './locale-format';
+import { localizeBankSavingsText } from './bank-savings-locale';
 import { trimOuterChars } from './string-trim';
 
 const APPLIANCE_DISPLAY_CATEGORIES = new Set([
@@ -4297,7 +4298,13 @@ function formatBankSavingsTitle(
   brand: string,
   custom: CustomFields
 ): string {
-  const base = buildServiceTitleBase(product, brand, custom.product_line);
+  // One name per Item in a locale: the Vietnamese words of the stored name
+  // (`Tiết kiệm VND 12 tháng`) read in the page language like the tenor and
+  // channel added below (DOS/Rate#2635).
+  const base = localizeBankSavingsText(
+    buildServiceTitleBase(product, brand, custom.product_line),
+    locale
+  );
   if (!base) return '';
 
   const termMonths = parseBankTermMonths(product, custom);

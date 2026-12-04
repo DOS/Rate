@@ -122,6 +122,7 @@ import {
   normalizeStorageExpansion,
   specGroupHeading,
 } from '@/lib/spec-localizer';
+import { localizeColorNames } from '@/lib/color-names';
 import { compareRowIsShown, known5g } from '@/lib/product-spec-rows';
 import {
   customFieldHigherIsBetter,
@@ -2115,12 +2116,14 @@ export function buildSpecGroups(
           label: t('rowDesignBioColors'),
           renderValue: (p) => {
             const specs = (p.specifications || {}) as ProductSpecifications;
-            const colors =
+            // Color names in the page's language (DOS/Rate#2634).
+            const colorNames = localizeColorNames(
               specs.design?.colors && specs.design.colors.length > 0
-                ? specs.design.colors.join(', ')
-                : p.colors && p.colors.length > 0
-                  ? p.colors.join(', ')
-                  : null;
+                ? specs.design.colors
+                : p.colors,
+              locale ?? undefined
+            );
+            const colors = colorNames.length > 0 ? colorNames.join(', ') : null;
             const parts = [
               specPart(specs.design?.biometrics),
               colors ? t('valColorsPrefix', { value: specPart(colors) }) : null,

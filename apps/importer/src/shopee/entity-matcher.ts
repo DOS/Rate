@@ -64,13 +64,25 @@ function cleanExplicitText(value: unknown, maxLen: number): string | null {
   return cleaned.length > 0 && cleaned.length <= maxLen ? cleaned : null;
 }
 
-function itemSlugFromExplicitItemKey(itemKey: string): string {
-  return itemKey
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 200);
+function trimOuterDashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 45) {
+    start += 1;
+  }
+  while (end > start && value.charCodeAt(end - 1) === 45) {
+    end -= 1;
+  }
+  return start === 0 && end === value.length ? value : value.slice(start, end);
+}
+
+export function itemSlugFromExplicitItemKey(itemKey: string): string {
+  return trimOuterDashes(
+    itemKey
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/-+/g, '-')
+  ).slice(0, 200);
 }
 
 const SENTINEL_MATCHER_ID_RE =

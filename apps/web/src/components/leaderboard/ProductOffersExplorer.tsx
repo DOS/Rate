@@ -9,6 +9,7 @@ import {
 } from '@/lib/merchant-risk-tone';
 import ExportMenu from '@/components/elementary/ExportMenu';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
+import { localizeBankSavingsText } from '@/lib/bank-savings-locale';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import {
@@ -44,11 +45,16 @@ import {
   type ProductOrigin,
   type SellerChannel,
 } from '@repo/shared-data/rules';
-import { isOfferUnavailable } from '@/lib/product-market-stats';
+import {
+  isOfferCurrent,
+  isOfferStale,
+  isOfferUnavailable,
+} from '@/lib/product-market-stats';
 import { contentLang } from '@/lib/content-lang';
 import ContentText from '@/components/elementary/ContentText';
 import {
   collapseWhitespace,
+  formatDate,
   formatListingPrice,
   formatNumber,
   formatPercent,
@@ -58,6 +64,11 @@ import {
 } from '@/lib/locale-format';
 import styles from './ProductOffersExplorer.module.css';
 
+// A fixed zone, so the server render and the browser print the same day.
+const OBSERVED_ON_FORMAT: Intl.DateTimeFormatOptions = {
+  timeZone: 'Asia/Ho_Chi_Minh',
+};
+
 interface ProductOffersExplorerProps {
   readonly productName: string;
   readonly productSlug: string;
@@ -66,6 +77,18 @@ interface ProductOffersExplorerProps {
   readonly radarSignal?: RadarSignal | null;
   readonly initialHighTrustOnly?: boolean;
   readonly initialOfficialVnaOnly?: boolean;
+}
+
+/**
+ * A marketplace listing title as shown. A bank-savings listing
+ * (`BIDV VND Savings (12 tháng)`) reads its Vietnamese tenor and channel words
+ * in the page language, like the name above it (DOS/Rate#2635); every other
+ * title stays as the seller wrote it.
+ */
+function listingTitle(title: string, locale: string): string {
+  return /savings|tiết\s+kiệm/iu.test(title)
+    ? localizeBankSavingsText(title, locale)
+    : title;
 }
 
 export type OfferSortKey = 'price_asc' | 'trust_desc' | 'discount_desc';
@@ -290,7 +313,7 @@ export function computeOffersPriceSpreadAudit(
   implausibleOfferIds?: ReadonlySet<string>
 ) {
   if (!Array.isArray(offers)) return null;
-  const inStockOffers = offers.filter((o) => !isOfferUnavailable(o));
+  const inStockOffers = offers.filter((o) => isOfferCurrent(o));
   const effectiveBaitIds =
     implausibleOfferIds ?? implausiblyLowOfferIds(inStockOffers);
   const valid = inStockOffers.filter((o) => {
@@ -361,7 +384,7 @@ export function buildOffersMarkdown(params: {
   const resolvedInStock =
     params.inStockOffers ??
     (() => {
-      const s = safeOffers.filter((o) => !isOfferUnavailable(o));
+      const s = safeOffers.filter((o) => isOfferCurrent(o));
       return s.length > 0 ? s : safeOffers;
     })();
   const resolvedImplausibleIds =
@@ -528,7 +551,7 @@ export default function ProductOffersExplorer({
   // listed after the plausible offers and left out of the price spread. Judged
   // among the in-stock listings, as the stored min_price is (DOS/Rate#1141).
   const inStockOffers = useMemo(() => {
-    const inStock = safeOffers.filter((o) => !isOfferUnavailable(o));
+    const inStock = safeOffers.filter((o) => isOfferCurrent(o));
     return inStock.length > 0 ? inStock : safeOffers;
   }, [safeOffers]);
   const implausibleOfferIds = useMemo(
@@ -561,9 +584,10 @@ export default function ProductOffersExplorer({
     });
 
     return [...base].sort((a, b) => {
-      // Sold-out listings keep their last price: listed last (DOS/Rate#1141).
-      const unavailableA = isOfferUnavailable(a) ? 1 : 0;
-      const unavailableB = isOfferUnavailable(b) ? 1 : 0;
+      // Sold-out and stale listings keep their last price: listed last
+      // (DOS/Rate#1141, #2531).
+      const unavailableA = isOfferCurrent(a) ? 0 : 1;
+      const unavailableB = isOfferCurrent(b) ? 0 : 1;
       if (unavailableA !== unavailableB) return unavailableA - unavailableB;
       const implausibleA = isExplorerOfferImplausiblyLow(
         a,
@@ -1183,16 +1207,50 @@ export default function ProductOffersExplorer({
                                   : t('offersUnavailableBadge')}
                               </Badge>
                             )}
+                            {isOfferStale(offer) && (
+                              <Badge
+                                variant="secondary"
+                                data-testid="offer-stale"
+                                title={t('offersStaleTitle', {
+                                  date: formatDate(
+                                    offer.observed_at!,
+                                    locale,
+                                    OBSERVED_ON_FORMAT
+                                  ),
+                                })}
+                              >
+                                {t('offersStaleBadge')}
+                              </Badge>
+                            )}
                           </div>
+                          {isOfferStale(offer) && (
+                            <div
+                              className="mt-1.5 text-xs text-fg-secondary"
+                              data-testid="offer-observed-on"
+                            >
+                              <time dateTime={offer.observed_at!}>
+                                {t('offersStaleObservedOn', {
+                                  date: formatDate(
+                                    offer.observed_at!,
+                                    locale,
+                                    OBSERVED_ON_FORMAT
+                                  ),
+                                })}
+                              </time>
+                            </div>
+                          )}
                         </div>
                       </div>
                     </td>
                     <td
                       data-label={t('offersColListingTitle')}
                       className="overflow-hidden break-words text-fg-secondary lg:max-w-[280px] lg:overflow-visible"
-                      lang={contentLang(offer.title, locale)}
+                      lang={contentLang(
+                        listingTitle(offer.title, locale),
+                        locale
+                      )}
                     >
-                      {offer.title}
+                      {listingTitle(offer.title, locale)}
                     </td>
                     <td
                       data-label={t('offersColTrustScore')}

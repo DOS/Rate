@@ -896,6 +896,74 @@ async function runMcpTestSuite() {
     assert.ok(Date.parse(offer.price_observed_at) > 0);
   }
 
+  // DOS/Rate#2531: an in-stock offer last crawled long ago is no verified floor.
+  // It is counted with the unavailable ones; a fresh offer is unchanged.
+  const staleReaders: McpDataReaders = {
+    ...readers,
+    getCachedMasterProductOffers: async (id) => [
+      ...(await readers.getCachedMasterProductOffers(id)),
+      makeOffer({
+        id: 'offer-stale-cheapest',
+        platform: 'hoangha',
+        price_current: 27_000_000,
+        observed_at: '2026-01-01T00:00:00.000Z',
+      }),
+    ],
+  };
+  const staleOffersRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'call-offers-stale',
+        method: 'tools/call',
+        params: {
+          name: 'get_22_store_offers_and_price_truth',
+          arguments: {
+            slug: 'apple-iphone-16-pro-max-256gb',
+            officialOnly: true,
+            limit: 10,
+          },
+        },
+      })
+    ),
+    {
+      readers: staleReaders,
+      // Its own limiter: the shared one has a fixed budget the later calls use.
+      rateLimiter: new BoundedSlidingWindowRateLimiter({
+        windowMs: 60_000,
+        maxRequests: 10,
+      }),
+      auditUrlRateLimiter: auditLimiter,
+    }
+  );
+  const staleOffersData = (
+    (await staleOffersRes.json()) as {
+      result: {
+        structuredContent: {
+          price_truth: {
+            verified_min_price_vnd: number;
+            excluded_unavailable_offer_count: number;
+          };
+          offers: Array<{ id: string }>;
+        };
+      };
+    }
+  ).result.structuredContent;
+  assert.equal(
+    staleOffersData.price_truth.verified_min_price_vnd,
+    28_990_000,
+    'the stale 27M offer is not the verified floor'
+  );
+  assert.equal(
+    staleOffersData.price_truth.excluded_unavailable_offer_count,
+    2,
+    'sold out plus stale'
+  );
+  assert.ok(
+    !staleOffersData.offers.some((o) => o.id === 'offer-stale-cheapest'),
+    'a stale offer is not listed as a current offer'
+  );
+
   // Not-found slug returns domain isError: true with citation URL
   const missingSlugRes = await handleMcpHttpPost(
     makeMcpRequest(

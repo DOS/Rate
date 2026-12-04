@@ -24,11 +24,12 @@ import {
   buildPeerItemSlugMap,
   isPeerItemGroupingDegraded,
   itemVariantLabel,
-  itemFromStats,
+  freshItemFromStats,
   resolveCanonicalPeerSlug,
   resolvePeerVersusHref,
   withoutCurrentItemPeers,
 } from '@/lib/item-page';
+import { localizeColorNames } from '@/lib/color-names';
 import ItemVariantPicker from '@/components/product/item/ItemVariantPicker';
 import ItemVariantPanels from '@/components/product/item/ItemVariantPanels';
 import ItemLazySizePanel, {
@@ -230,7 +231,8 @@ import {
   getRatingCriterionLabel,
 } from '@repo/shared-data/rules';
 import {
-  isOfferUnavailable,
+  freshMarketStats,
+  isOfferCurrent,
   productMarketStats,
 } from '@/lib/product-market-stats';
 import {
@@ -381,10 +383,23 @@ export async function generateCategoryProductMetadata(
   // URL is the Item: its name and the "from" price over its sizes (#1154).
   const itemMeta = itemRoute?.kind === 'render' ? itemRoute.item : null;
   const isItemGroup = (itemPage?.variants.length ?? 0) > 1;
+  const metaCategorySlug = categoryBasePath.replace(/^\/+/, '');
+  const metaIsOrganization =
+    product.entity_type === 'organization' ||
+    isOrganizationCategorySlug(metaCategorySlug);
+  // The "from" price and seller count the page itself shows (DOS/Rate#2531,
+  // #2599): an Item with several sizes has its offers loaded already; a single
+  // retail product reads them from the 180 s cache the page shares. A failed
+  // read keeps the stored stats rather than losing the whole metadata.
   const marketStats =
     itemPage && isItemGroup
-      ? itemFromStats(itemPage.variants.map((v) => v.product))
-      : productMarketStats(product);
+      ? freshItemFromStats(itemPage.variants)
+      : product.entity_type === 'place' || metaIsOrganization
+        ? productMarketStats(product)
+        : freshMarketStats(
+            productMarketStats(product),
+            await getCachedMasterProductOffers(product.id).catch(() => [])
+          );
   const metaPlaceDetail =
     product.entity_type === 'place'
       ? await getCachedMasterPlaceDetail(product.id).catch(() => null)
@@ -394,10 +409,6 @@ export async function generateCategoryProductMetadata(
       ? marketStats.minPrice
       : (metaPlaceDetail?.price_min ?? 0);
   const hasPrice = metaMinPriceVal > 0;
-  const metaCategorySlug = categoryBasePath.replace(/^\/+/, '');
-  const metaIsOrganization =
-    product.entity_type === 'organization' ||
-    isOrganizationCategorySlug(metaCategorySlug);
   const rawName = (isItemGroup ? itemMeta?.name : null) || product.name;
   const name = formatProductDisplayTitle({ ...product, name: rawName }, lang, {
     categorySlug: metaCategorySlug,
@@ -721,8 +732,11 @@ export async function ProductDetailView({
   // competitors -> their offers. Awaited in one stage after the product read
   // rather than in two, so the competitors' offers no longer wait for this
   // product's offers and reviews (DOS/Rate#1344).
-  const marketStats = productMarketStats(product);
-  const currentMinPrice = marketStats.minPrice;
+  // The stored stats have no age limit until the DOS-Me change lands
+  // (DOS/Rate#2531), so they are read as the competitor ranking's reference
+  // here and corrected for stale offers once the offers are in.
+  const storedMarketStats = productMarketStats(product);
+  const storedMinPrice = storedMarketStats.minPrice;
   const priceHistoryRead: Promise<
     import('@/lib/rate-api').MasterProductPriceHistorySummary
   > = isNonRetailEntity
@@ -797,7 +811,7 @@ export async function ProductDetailView({
     const relatedCompetitors = rankRelatedCompetitors(
       categoryPeers,
       product.slug,
-      currentMinPrice
+      storedMinPrice
     );
     // Each competitor card's radar badge comes from that product's own
     // offers, as this product's signal does (DOS/Rate#1344).
@@ -852,6 +866,11 @@ export async function ProductDetailView({
     placeBranchesRead,
   ]);
   const reviews = reviewPage.reviews;
+  // "From" price, range and seller count without offers last observed longer
+  // ago than their platform's threshold (DOS/Rate#2531); the stored stats
+  // as they are while every in-stock offer is fresh.
+  const marketStats = freshMarketStats(storedMarketStats, offers);
+  const currentMinPrice = marketStats.minPrice;
   timing.done();
   // The category whose rating_criteria apply to reviews on this product
   // (`rate.edit_community_review` enforces them whenever defined, #1544, #1941).
@@ -868,13 +887,13 @@ export async function ProductDetailView({
       peer.slug,
       computeProductRadarSignal(
         peer,
-        (competitorOffers[i] ?? []).filter((o) => !isOfferUnavailable(o))
+        (competitorOffers[i] ?? []).filter((o) => isOfferCurrent(o))
       ),
     ])
   );
 
   // A sold-out listing's last price is no deal (DOS/Rate#1141).
-  const inStockOffers = offers.filter((o) => !isOfferUnavailable(o));
+  const inStockOffers = offers.filter((o) => isOfferCurrent(o));
   const radarSignal = computeProductRadarSignal(product, inStockOffers);
   const radarNote = radarExplanation(radarSignal, locale);
 
@@ -892,7 +911,7 @@ export async function ProductDetailView({
     { categorySlug }
   );
   const heroStats = isItemGroup
-    ? itemFromStats(itemVariants.map((v) => v.product))
+    ? freshItemFromStats(itemVariants)
     : marketStats;
 
   const specs = product.specifications as ProductSpecifications;
@@ -1065,7 +1084,10 @@ export async function ProductDetailView({
               const variantImages = toProductJsonLdImages(v.product.images);
               return {
                 variantKey: v.variant.variant_key,
-                label: itemVariantLabel(v.variant),
+                label: localizeVariantLabel(
+                  itemVariantLabel(v.variant),
+                  locale
+                ),
                 minPrice: stats.minPrice,
                 maxPrice: stats.maxPrice,
                 sellerCount: stats.sellerCount,
@@ -1419,8 +1441,8 @@ export async function ProductDetailView({
     );
   };
   const variantStripInput = (v: ItemPageVariant) => {
-    const inStock = v.offers.filter((o) => !isOfferUnavailable(o));
-    const stats = productMarketStats(v.product);
+    const inStock = v.offers.filter((o) => isOfferCurrent(o));
+    const stats = freshMarketStats(productMarketStats(v.product), v.offers);
     const sizeSaleState = masterSaleState({
       minPrice: stats.minPrice,
       listingCount: listingCountForSaleState(v.offers.length, inStock.length),
@@ -1575,8 +1597,9 @@ export async function ProductDetailView({
   const meaningfulVariantName = resolveDisplayVariantName(product.variant_name);
   const singleVariantLabel =
     !isItemGroup && !variantLinks ? meaningfulVariantName : null;
+  // Color names in the page's language (DOS/Rate#2634).
   const productColors = Array.isArray(product.colors)
-    ? product.colors.map((c) => c.trim()).filter(Boolean)
+    ? localizeColorNames(product.colors, locale)
     : [];
   const hasVariantStrip = Boolean(
     variantLinks ||

@@ -816,11 +816,13 @@ async function testDosAiClient() {
 
   // The client against a fake gateway: upload, create, status, results, cancel, auth, retry, 402.
   const calls: string[] = [];
+  const seenRedirects: Array<RequestRedirect | undefined> = [];
   let busy = 1;
   const gateway = (async (url: string | URL | Request, init?: RequestInit) => {
     const path = String(url).replace('https://beta-api.dos.ai/v1', '');
     const method = init?.method ?? 'GET';
     calls.push(`${method} ${path}`);
+    seenRedirects.push(init?.redirect);
     assert.equal(
       (init?.headers as Record<string, string>).Authorization,
       'Bearer dos_sk_test',
@@ -890,6 +892,7 @@ async function testDosAiClient() {
     'POST /batches',
     'GET /batches/batch_abc123',
   ]);
+  assert.ok(seenRedirects.length > 0 && seenRedirects.every(r => r === 'error'));
   // A batch failed as a whole, or one whose output file is gone: no results, ever.
   const drain = async (batchId: string) => {
     for await (const r of client.results(batchId)) void r;
@@ -1429,6 +1432,23 @@ async function testRedosHardening2589() {
   console.log('  ✅ #2589 ReDoS parity and 50,000-char linear timings verified');
 }
 
+async function testBearerRedirectHardening2613() {
+  const originalFetch = globalThis.fetch;
+  const globalRedirects: Array<RequestRedirect | undefined> = [];
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    globalRedirects.push(init?.redirect);
+    throw new TypeError('unexpected redirect');
+  }) as typeof fetch;
+  try {
+    const client = dosAiReviewAiClient('dos_sk_test', undefined, undefined, async () => {});
+    await assert.rejects(client.batchStatus('batch_redirect'), /unexpected redirect/);
+    assert.deepEqual(globalRedirects, ['error', 'error', 'error']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  console.log('  ✅ #2613 Bearer fetch redirect: error hardening verified');
+}
+
 async function run() {
   console.log('Review AI points job');
   testPrompt();
@@ -1438,6 +1458,7 @@ async function run() {
   await testDosAiClient();
   await testHardening1853();
   await testRedosHardening2589();
+  await testBearerRedirectHardening2613();
 }
 
 run().catch(err => {
