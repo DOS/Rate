@@ -7,6 +7,7 @@ import {
   type PointLine,
 } from '@repo/shared-data/rules';
 import { sanitizeAiGeneratedText } from '../logger.js';
+import { isRatingOnlyComment } from '../ai-review-analyzer.js';
 import { mergeAndSelectAiProductPoints } from '../product-points-ai-prompt.js';
 import {
   batchCostUsd,
@@ -1377,6 +1378,57 @@ async function testHardening1853() {
   console.log('  ✅ #1853 spend-cap NaN/Infinity, prototype keys, and UTF-16 surrogates verified');
 }
 
+async function testRedosHardening2589() {
+  // Parity for trailing sentence punctuation trimming and trailing slash stripping (#2589)
+  assert.equal(isRatingOnlyComment('Hài lòng...!! '), true);
+  assert.equal(isRatingOnlyComment('  Cực kì hài lòng.,!  '), true);
+  assert.equal(isRatingOnlyComment('bình thường\u3000.!'), true);
+  assert.equal(isRatingOnlyComment('...!!, '), true);
+  assert.equal(isRatingOnlyComment('Pin dùng rất tốt!'), false);
+
+  const requestedUrls: string[] = [];
+  const slashFetch = (async (url: string | URL | Request) => {
+    requestedUrls.push(String(url));
+    return new Response(JSON.stringify({ status: 'completed', output_file_id: null }), {
+      status: 200,
+    });
+  }) as typeof fetch;
+
+  const trimmedClient = dosAiReviewAiClient(
+    'dos_sk_test',
+    'https://api.dos.me/v1///',
+    slashFetch,
+    async () => {}
+  );
+  assert.equal(await trimmedClient.batchStatus('batch_ok'), 'ended');
+  assert.equal(requestedUrls[0], 'https://api.dos.me/v1/batches/batch_ok');
+
+  // Adversarial 50,000-char payloads must complete linearly (< 50ms)
+  const bang50k = '!'.repeat(50_000) + 'x';
+  const dot50k = '.'.repeat(50_000) + 'x';
+  const space50k = ' '.repeat(50_000) + 'x';
+  const mixed50k = ' .!'.repeat(16_666) + 'x';
+  const slashBase = 'https://api.dos.me/v1' + '/'.repeat(50_000);
+
+  const advStart = performance.now();
+  assert.equal(isRatingOnlyComment(bang50k), false);
+  assert.equal(isRatingOnlyComment(dot50k), false);
+  assert.equal(isRatingOnlyComment(space50k), false);
+  assert.equal(isRatingOnlyComment(mixed50k), false);
+  assert.equal(isRatingOnlyComment('Hài lòng' + '!'.repeat(50_000)), true);
+
+  const advClient = dosAiReviewAiClient('dos_sk_test', slashBase, slashFetch, async () => {});
+  assert.equal(await advClient.batchStatus('batch_adv'), 'ended');
+  const advElapsedMs = performance.now() - advStart;
+
+  assert.equal(requestedUrls[1], 'https://api.dos.me/v1/batches/batch_adv');
+  assert.ok(
+    advElapsedMs < 50,
+    `Expected adversarial review-ai-points & analyzer checks < 50ms, took ${advElapsedMs.toFixed(2)}ms`
+  );
+  console.log('  ✅ #2589 ReDoS parity and 50,000-char linear timings verified');
+}
+
 async function run() {
   console.log('Review AI points job');
   testPrompt();
@@ -1385,6 +1437,7 @@ async function run() {
   await testJob();
   await testDosAiClient();
   await testHardening1853();
+  await testRedosHardening2589();
 }
 
 run().catch(err => {
