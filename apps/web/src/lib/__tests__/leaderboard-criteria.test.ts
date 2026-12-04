@@ -126,10 +126,12 @@ import {
   type CanonicalCategorySlug,
 } from '../rate-domain';
 import {
+  buildLeaderboardItemListElements,
   categoryCriteriaForSlug,
   computeCategoryCriteriaScores,
   computeJReviewsCriteriaScores,
   computeProductStandingInCategory,
+  leaderboardSpecsOnly,
   normalizeLeaderboardCriterion,
   rankMasterProductsForLeaderboard,
   scoreMasterProductForLeaderboard,
@@ -5291,4 +5293,463 @@ test('DOS/Rate#2150: LeaderboardExplorer hides retail price, deals, and watchlis
       `${locale} bank-savings PCT keeps podium and row rate display`
     );
   }
+});
+
+test('DOS/Rate#2778: leaderboard-engine rejects arrays, ignores prototype-inherited fields, and supports null-prototype records', () => {
+  const NONE_SMARTPHONE_CATEGORY = {
+    display: null,
+    performance: null,
+    camera: null,
+    battery: null,
+    design: null,
+    software: null,
+    value: null,
+  };
+
+  // 1. Array-shaped items, options, criteria stores, criterion entries, specs, and weights are rejected/ignored cleanly.
+  const arrayItem = Object.assign(['not-a-product'], {
+    id: 'arr-id',
+    slug: 'arr-slug',
+    name: 'Array Item',
+    user_rating_weighted: 4.9,
+    metadata: { category_slug: 'smartphones' },
+    criteria_scores: { display: { writers: 10, score: 5 } },
+    expert_criteria_scores: { display: 10 },
+  }) as unknown as MasterProduct;
+
+  assert.deepEqual(
+    computeCategoryCriteriaScores(arrayItem),
+    NONE_SMARTPHONE_CATEGORY,
+    'array-shaped item returns null category criteria scores'
+  );
+  assert.deepEqual(
+    computeJReviewsCriteriaScores(arrayItem),
+    NONE,
+    'array-shaped item returns null legacy criteria scores'
+  );
+  const scoredArrayItem = scoreMasterProductForLeaderboard(arrayItem);
+  assert.equal(scoredArrayItem.slug, '');
+  assert.equal(scoredArrayItem.userScore5, 0);
+  assert.equal(scoredArrayItem.combinedScore5, 0);
+  assert.deepEqual(
+    rankMasterProductsForLeaderboard([arrayItem]),
+    [],
+    'array-shaped items are excluded from ranking'
+  );
+  assert.deepEqual(
+    computeProductStandingInCategory(arrayItem, [phone('peer-1', 4.5)]),
+    [],
+    'array-shaped targetProduct returns empty standing badges'
+  );
+
+  const arrayStoreItem = {
+    ...phone('array-store-phone', 4.4),
+    criteria_scores: Object.assign([], {
+      display: { writers: 8, score: 4.9 },
+      screen: { writers: 8, score: 4.9 },
+    }),
+    expert_criteria_scores: Object.assign([], {
+      battery: 9,
+      camera: 9,
+    }),
+  } as unknown as MasterProduct;
+  assert.deepEqual(
+    computeCategoryCriteriaScores(arrayStoreItem),
+    NONE_SMARTPHONE_CATEGORY
+  );
+  assert.deepEqual(computeJReviewsCriteriaScores(arrayStoreItem), NONE);
+
+  const arrayEntryItem = {
+    ...phone('array-entry-phone', 4.4),
+    criteria_scores: {
+      display: Object.assign([], { writers: 8, score: 4.9 }),
+      screen: Object.assign([], { writers: 8, score: 4.9 }),
+    },
+  } as unknown as MasterProduct;
+  assert.deepEqual(
+    computeCategoryCriteriaScores(arrayEntryItem),
+    NONE_SMARTPHONE_CATEGORY
+  );
+  assert.deepEqual(computeJReviewsCriteriaScores(arrayEntryItem), NONE);
+
+  const arrayOptionPeers = [
+    phone('opt-a', 4.6, { screen: 8 }),
+    {
+      ...phone('opt-b', 4.7, { screen: 9 }),
+      metadata: { category_slug: 'earbuds' },
+    } as unknown as MasterProduct,
+  ];
+  const rankedWithArrayOptions = rankMasterProductsForLeaderboard(
+    arrayOptionPeers,
+    Object.assign([], {
+      category: 'earbuds',
+      limit: 1,
+      filteredReviewCounts: { 'id-opt-a': 9 },
+    }) as unknown as Parameters<typeof rankMasterProductsForLeaderboard>[1]
+  );
+  assert.deepEqual(
+    rankedWithArrayOptions.map((r) => r.slug),
+    ['opt-a'],
+    'array-shaped options fall back to safe defaults instead of applying inherited/array properties'
+  );
+  assert.equal(rankedWithArrayOptions[0]!.filteredNoiseReviewCount, 0);
+
+  const validPhone = phone('valid-phone', 4.6, { screen: 8 });
+  const rankedWithArrayFilteredCounts = rankMasterProductsForLeaderboard(
+    [validPhone],
+    {
+      category: 'smartphones',
+      filteredReviewCounts: Object.assign(['99'], {
+        'id-valid-phone': 99,
+      }) as unknown as Record<string, number>,
+    }
+  );
+  assert.equal(
+    rankedWithArrayFilteredCounts[0]!.filteredNoiseReviewCount,
+    0,
+    'array-shaped filteredReviewCounts is rejected'
+  );
+
+  assert.deepEqual(
+    leaderboardSpecsOnly(Object.assign([], { category_slug: 'smartphones' })),
+    {}
+  );
+  assert.deepEqual(
+    leaderboardSpecsOnly({
+      display: Object.assign([], { refresh_rate_hz: 120 }),
+    }),
+    {}
+  );
+  assert.equal(
+    weightedCriteriaScore5(
+      Object.assign([], { screen: 4 }) as unknown as Record<string, number>,
+      { screen: 100 }
+    ),
+    null
+  );
+  assert.equal(
+    weightedCriteriaScore5(
+      { screen: 4 },
+      Object.assign([], { screen: 100 }) as unknown as Record<string, number>
+    ),
+    null
+  );
+  assert.deepEqual(
+    sharedScoredCriteria(
+      Object.assign([], { screen: 4 }) as unknown as Parameters<
+        typeof sharedScoredCriteria
+      >[0],
+      { ...NONE, screen: 4 }
+    ),
+    []
+  );
+
+  // 2. Prototype-inherited Object.create(...) fields are ignored cleanly everywhere.
+  const protoCategoryMeta = Object.create({
+    category_slug: 'earbuds',
+    currency: 'PCT',
+  });
+  const protoCategorySpecs = Object.create({
+    category_slug: 'earbuds',
+    display: { refresh_rate_hz: 144 },
+  });
+  const protoStore = Object.create({
+    display: { writers: 10, score: 4.8 },
+    screen: { writers: 10, score: 4.8 },
+    sound: { writers: 10, score: 4.9 },
+  });
+  const protoExpertStore = Object.create({
+    battery: 9,
+    camera: 8,
+    anc: 9,
+  });
+  const protoEntry = Object.create({
+    writers: 10,
+    score: 4.9,
+  });
+  const protoItem = Object.create({
+    id: 'proto-id',
+    slug: 'proto-spoofed-slug',
+    item_slug: 'proto-item-slug',
+    name: 'Proto Spoofed Phone',
+    brand: 'ProtoBrand',
+    model: 'ProtoModel',
+    model_key: 'proto-model-key',
+    user_rating_weighted: 4.9,
+    rating_score: 4.95,
+    expert_rating: 9.5,
+    min_price: 12_000_000,
+    max_price: 15_000_000,
+    merchant_count: 5,
+    authentic_review_count: 100,
+    metadata: { category_slug: 'earbuds' },
+    specifications: { category_slug: 'earbuds' },
+    criteria_scores: { display: { writers: 10, score: 4.8 } },
+    expert_criteria_scores: { battery: 9 },
+    key_specs: { chip: 'ProtoChip', screen: 'ProtoScreen' },
+  }) as MasterProduct;
+
+  assert.deepEqual(
+    computeCategoryCriteriaScores(protoItem),
+    NONE_SMARTPHONE_CATEGORY
+  );
+  assert.deepEqual(computeJReviewsCriteriaScores(protoItem), NONE);
+  const scoredProtoItem = scoreMasterProductForLeaderboard(protoItem);
+  assert.equal(scoredProtoItem.categorySlug, 'smartphones');
+  assert.equal(scoredProtoItem.slug, '');
+  assert.equal(scoredProtoItem.name, '');
+  assert.equal(scoredProtoItem.userScore5, 0);
+  assert.equal(scoredProtoItem.expertScore10, null);
+  assert.equal(scoredProtoItem.combinedScore5, 0);
+  assert.equal(scoredProtoItem.minPrice, 0);
+  assert.equal(scoredProtoItem.merchantCount, 0);
+  assert.equal(scoredProtoItem.authenticReviewCount, 0);
+  assert.deepEqual(rankMasterProductsForLeaderboard([protoItem]), []);
+  assert.deepEqual(
+    computeProductStandingInCategory(protoItem, [validPhone]),
+    []
+  );
+
+  // Own item with prototype-inherited metadata, specifications, criteria stores, and nested criterion entries.
+  const spoofedMetaItem = {
+    id: 'id-spoofed-meta',
+    slug: 'spoofed-meta-phone',
+    name: 'Generic Device',
+    brand: 'Brand',
+    model: 'Model',
+    user_rating_weighted: 4.4,
+    min_price: 20_000_000,
+    metadata: protoCategoryMeta,
+    specifications: protoCategorySpecs,
+    criteria_scores: Object.assign(protoStore, {
+      display: protoEntry,
+      screen: Object.create({ writers: 10, score: 4.7 }),
+    }),
+    expert_criteria_scores: protoExpertStore,
+  } as unknown as MasterProduct;
+
+  const spoofedCatScores = computeCategoryCriteriaScores(spoofedMetaItem);
+  assert.deepEqual(
+    spoofedCatScores,
+    NONE_SMARTPHONE_CATEGORY,
+    'prototype category_slug on metadata/specifications must not spoof earbuds criteria, and prototype criterion entries/scores must be ignored'
+  );
+  assert.deepEqual(computeJReviewsCriteriaScores(spoofedMetaItem), NONE);
+  const scoredSpoofedMeta = scoreMasterProductForLeaderboard(spoofedMetaItem);
+  assert.equal(scoredSpoofedMeta.categorySlug, 'smartphones');
+  assert.equal(scoredSpoofedMeta.combinedScore5, 4.4);
+  assert.deepEqual(
+    leaderboardSpecsOnly(protoCategorySpecs),
+    {},
+    'leaderboardSpecsOnly ignores prototype-inherited category_slug and spec blocks'
+  );
+  assert.deepEqual(
+    leaderboardSpecsOnly({
+      display: Object.create({ refresh_rate_hz: 120 }),
+    }),
+    {},
+    'leaderboardSpecsOnly ignores prototype-inherited spec fields'
+  );
+
+  // Prototype-inherited options and key_specs in rankMasterProductsForLeaderboard.
+  const realSmartphones = [
+    {
+      ...phone('own-phone-a', 4.5),
+      brand: 'Alpha',
+      key_specs: Object.create({ chip: 'SpoofChip', screen: 'SpoofScreen' }),
+    } as unknown as MasterProduct,
+    {
+      ...phone('own-phone-b', 4.8),
+      brand: 'Beta',
+    } as unknown as MasterProduct,
+  ];
+  const protoOptions = Object.create({
+    category: 'earbuds',
+    criterion: 'battery',
+    priceSegment: 'under15m',
+    brand: 'Alpha',
+    query: 'SpoofChip',
+    limit: 1,
+    filteredReviewCounts: { 'id-own-phone-b': 12 },
+  }) as Parameters<typeof rankMasterProductsForLeaderboard>[1];
+  const rankedWithProtoOptions = rankMasterProductsForLeaderboard(
+    realSmartphones,
+    protoOptions
+  );
+  assert.deepEqual(
+    rankedWithProtoOptions.map((r) => r.slug),
+    ['own-phone-b', 'own-phone-a'],
+    'prototype-inherited options are ignored'
+  );
+  assert.equal(
+    rankMasterProductsForLeaderboard(realSmartphones, {
+      category: 'smartphones',
+      query: 'spoofchip',
+    }).length,
+    0,
+    'prototype-inherited key_specs fields are not matched by search query'
+  );
+  assert.equal(
+    rankMasterProductsForLeaderboard(realSmartphones, {
+      category: 'smartphones',
+      filteredReviewCounts: Object.create({
+        'id-own-phone-b': 7,
+      }) as Record<string, number>,
+    })[0]!.filteredNoiseReviewCount,
+    0,
+    'prototype-inherited filteredReviewCounts entries are ignored'
+  );
+
+  assert.equal(
+    weightedCriteriaScore5(
+      Object.create({ screen: 5 }),
+      Object.create({ screen: 100 })
+    ),
+    null
+  );
+  assert.deepEqual(
+    sharedScoredCriteria(
+      Object.create({ screen: 5 }),
+      Object.create({ screen: 5 })
+    ),
+    []
+  );
+
+  // 3. Valid Object.create(null) items, criteria stores, nested criterion entries, and options work accurately.
+  const nullProtoPhoneA = Object.assign(Object.create(null), {
+    id: 'null-a',
+    slug: 'null-proto-a',
+    name: 'Null Proto A',
+    brand: 'NullBrand',
+    model: 'N1',
+    model_key: 'null-key-a',
+    user_rating_weighted: 4.5,
+    expert_rating: 9,
+    min_price: 18_000_000,
+    max_price: 20_000_000,
+    merchant_count: 3,
+    authentic_review_count: 25,
+    metadata: Object.assign(Object.create(null), {
+      category_slug: 'smartphones',
+    }),
+    specifications: Object.assign(Object.create(null), {
+      display: Object.assign(Object.create(null), { refresh_rate_hz: 120 }),
+    }),
+    key_specs: Object.assign(Object.create(null), {
+      chip: 'NullSnap',
+      screen: 'AMOLED',
+    }),
+    criteria_scores: Object.assign(Object.create(null), {
+      display: Object.assign(Object.create(null), { writers: 6, score: 4.6 }),
+      screen: Object.assign(Object.create(null), { writers: 6, score: 4.6 }),
+    }),
+    expert_criteria_scores: Object.assign(Object.create(null), {
+      battery: 8,
+    }),
+  }) as unknown as MasterProduct;
+
+  const nullProtoPhoneB = Object.assign(Object.create(null), {
+    id: 'null-b',
+    slug: 'null-proto-b',
+    name: 'Null Proto B',
+    brand: 'NullBrand',
+    model: 'N2',
+    user_rating_weighted: 4.3,
+    expert_rating: 8,
+    min_price: 16_000_000,
+    metadata: Object.assign(Object.create(null), {
+      category_slug: 'smartphones',
+    }),
+    criteria_scores: Object.assign(Object.create(null), {
+      display: Object.assign(Object.create(null), { writers: 5, score: 4.2 }),
+      screen: Object.assign(Object.create(null), { writers: 5, score: 4.2 }),
+    }),
+  }) as unknown as MasterProduct;
+
+  assert.deepEqual(computeCategoryCriteriaScores(nullProtoPhoneA), {
+    ...NONE_SMARTPHONE_CATEGORY,
+    display: 4.6,
+    battery: 4,
+  });
+  assert.deepEqual(computeJReviewsCriteriaScores(nullProtoPhoneA), {
+    screen: 4.6,
+    performance: null,
+    camera: null,
+    battery: 4,
+    value: null,
+  });
+
+  const nullProtoOptions = Object.assign(Object.create(null), {
+    category: 'smartphones',
+    criterion: 'display',
+    brand: 'NullBrand',
+    query: 'nullsnap',
+    limit: 5,
+    filteredReviewCounts: Object.assign(Object.create(null), {
+      'null-a': 4,
+    }),
+  }) as Parameters<typeof rankMasterProductsForLeaderboard>[1];
+  const nullRanked = rankMasterProductsForLeaderboard(
+    [nullProtoPhoneB, nullProtoPhoneA],
+    nullProtoOptions
+  );
+  assert.equal(nullRanked.length, 1);
+  assert.equal(nullRanked[0]!.slug, 'null-proto-a');
+  assert.equal(nullRanked[0]!.activeScore5, 4.6);
+  assert.equal(nullRanked[0]!.filteredNoiseReviewCount, 4);
+
+  const nullStanding = computeProductStandingInCategory(nullProtoPhoneA, [
+    nullProtoPhoneB,
+    nullProtoPhoneA,
+  ]);
+  assert.deepEqual(
+    nullStanding.map((b) => `${b.criterion}#${b.rank}/${b.totalInCategory}`),
+    ['combined#1/2', 'display#1/2', 'user#1/2', 'expert#1/2']
+  );
+
+  const nullListElements = buildLeaderboardItemListElements(
+    [nullProtoPhoneB, nullProtoPhoneA],
+    'https://rate.vn',
+    Object.assign(Object.create(null), { 'null-a': 4 })
+  );
+  assert.deepEqual(
+    nullListElements.orderedProducts.map(
+      (p) => (p as unknown as { slug: string }).slug
+    ),
+    ['null-proto-a', 'null-proto-b']
+  );
+  assert.deepEqual(
+    nullListElements.itemListElements.map((el) => el.name),
+    ['Null Proto A', 'Null Proto B']
+  );
+
+  assert.deepEqual(
+    leaderboardSpecsOnly(
+      Object.assign(Object.create(null), {
+        category_slug: 'smartphones',
+        display: Object.assign(Object.create(null), {
+          refresh_rate_hz: 120,
+          ignored_field: 'x',
+        }),
+      })
+    ),
+    {
+      category_slug: 'smartphones',
+      display: { refresh_rate_hz: 120 },
+    }
+  );
+  assert.equal(
+    weightedCriteriaScore5(
+      Object.assign(Object.create(null), { screen: 4, battery: 5 }),
+      Object.assign(Object.create(null), { screen: 50, battery: 50 })
+    ),
+    4.5
+  );
+  assert.deepEqual(
+    sharedScoredCriteria(
+      Object.assign(Object.create(null), { screen: 4, battery: 5 }),
+      Object.assign(Object.create(null), { battery: 3 })
+    ),
+    ['battery']
+  );
 });
