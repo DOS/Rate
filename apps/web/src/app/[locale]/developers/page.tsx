@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
+import JsonLd from '@/components/seo/JsonLd';
 import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
-import { pageOpenGraph } from '@/lib/seo';
+import { developersWebApiJsonLd, pageOpenGraph } from '@/lib/seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
 import PageShell from '../components/page-shell';
@@ -158,10 +159,11 @@ export default async function DevelopersPage({
 }) {
   const { locale } = await params;
   setRequestLocale(locale);
-  const [stats, t] = await Promise.all([
+  const [stats, t, tNav] = await Promise.all([
     // Counters are decorative here: show zeros rather than an error page.
     getCachedRatePlatformStats().catch(() => EMPTY_RATE_PLATFORM_STATS),
     getTranslations({ locale, namespace: 'developers' }),
+    getTranslations({ locale, namespace: 'rate.nav' }),
   ]);
 
   const apiEndpointsSpec = [
@@ -392,6 +394,15 @@ export default async function DevelopersPage({
           namespace="developers"
           titleKey="seoTitle"
           descriptionKey="seoDesc"
+        />
+        <JsonLd
+          data={developersWebApiJsonLd({
+            locale,
+            name: t('seoTitle'),
+            description: t('seoDesc'),
+            homeLabel: tNav('home'),
+            developersLabel: tNav('developers'),
+          })}
         />
         {/* Hero Header */}
         <section className="border-b-[1px] border-solid border-border-subtle bg-elevated py-[48px]! text-fg-primary">

@@ -20,7 +20,11 @@ import {
 } from '@/server/rate/leaderboard-rows';
 import { getMasterProductCategorySlug } from '@/lib/rate-domain-core';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
-import { defaultOpenGraph } from '@/lib/seo';
+import {
+  SITE_URL as CANONICAL_SITE_URL,
+  buildBreadcrumbListNode,
+  defaultOpenGraph,
+} from '@/lib/seo';
 import { sumCountsByItemRow } from '@/lib/item-directory';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -151,13 +155,22 @@ export default async function LeaderboardPage({ params }: PageProps) {
   // item links to its product page, which carries the Product markup. Products
   // embedded here would need an image and offers, and repeat review markup off
   // the product's own page (DOS/Rate#1059).
+  const breadcrumbNode = buildBreadcrumbListNode([
+    { name: copy.home, item: CANONICAL_SITE_URL },
+    { name: copy.breadcrumb, item: `${CANONICAL_SITE_URL}/leaderboard` },
+  ]);
+
   const itemListSchema = {
-    '@context': 'https://schema.org',
     '@type': 'ItemList',
     name: copy.title,
     description: copy.subtitle,
     numberOfItems: itemListElements.length,
     itemListElement: itemListElements,
+  };
+
+  const structuredData = {
+    '@context': 'https://schema.org',
+    '@graph': [...(breadcrumbNode ? [breadcrumbNode] : []), itemListSchema],
   };
 
   const populatedCategorySlugs = VALID_LEADERBOARD_CATEGORIES.filter(
@@ -171,7 +184,7 @@ export default async function LeaderboardPage({ params }: PageProps) {
         populatedCategorySlugs={populatedCategorySlugs}
       >
         <div className="min-h-screen bg-canvas pb-[48px]">
-          <JsonLd data={itemListSchema} />
+          <JsonLd data={structuredData} />
 
           {/* DESIGN.md v3.0 Dark Obsidian Hero */}
           <section

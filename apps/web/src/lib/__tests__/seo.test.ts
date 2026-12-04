@@ -13,12 +13,15 @@ import {
   SOCIAL_TRUTH_CARD_HEIGHT,
   SOCIAL_TRUTH_CARD_WIDTH,
   absoluteUrl,
+  buildBreadcrumbListNode,
   buildOgTruthCardImage,
   buildOgTruthCardPath,
   buildProductNotesItemList,
+  buildSummaryItemListNode,
   buildVerifiedReviewJsonLdNodes,
   defaultOpenGraph,
   defaultTwitterCard,
+  developersWebApiJsonLd,
   fitDescription,
   fitTitle,
   isOgComboMaxStores,
@@ -915,6 +918,183 @@ function main() {
     serviceJsonLdMatch[1]!.includes('sku:'),
     false,
     'Service JSON-LD branch must not emit retail product sku'
+  );
+
+  // DOS/Rate#2695: Hub breadcrumbs, WebAPI JSON-LD, and summary ItemList helpers.
+  assert.equal(buildBreadcrumbListNode([]), undefined);
+  assert.equal(
+    buildBreadcrumbListNode([
+      { name: '   ', item: 'https://rate.vn' },
+      { name: 'Offsite', item: 'https://evil.example.com/deals' },
+      { name: 'Insecure', item: 'http://rate.vn/deals' },
+      { name: 'Relative', item: '/deals' },
+      { name: 'Traversal', item: 'https://rate.vn/deals/../secret' },
+      { name: 'Port', item: 'https://rate.vn:8443/deals' },
+      { name: 'Userinfo', item: 'https://user@rate.vn/deals' },
+    ]),
+    undefined
+  );
+  assert.deepEqual(
+    buildBreadcrumbListNode([
+      { name: 'Invalid skipped', item: 'https://evil.example.com' },
+      { name: '  Trang\u0000 chủ  ', item: 'https://rate.vn' },
+      { name: '  Deals  ', item: ' https://rate.vn/deals ' },
+    ]),
+    {
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        {
+          '@type': 'ListItem',
+          position: 1,
+          name: 'Trang chủ',
+          item: 'https://rate.vn',
+        },
+        {
+          '@type': 'ListItem',
+          position: 2,
+          name: 'Deals',
+          item: 'https://rate.vn/deals',
+        },
+      ],
+    }
+  );
+
+  const devWebApi = developersWebApiJsonLd({
+    locale: 'en',
+    name: 'REST API v1 docs for developers | Rate.vn',
+    description: 'Open-Core REST API and MCP documentation.',
+    homeLabel: 'Home',
+    developersLabel: 'API',
+  });
+  assert.equal(devWebApi['@context'], 'https://schema.org');
+  assert.equal(devWebApi['@graph'].length, 2);
+  assert.deepEqual(devWebApi['@graph'][0], {
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      {
+        '@type': 'ListItem',
+        position: 1,
+        name: 'Home',
+        item: 'https://rate.vn',
+      },
+      {
+        '@type': 'ListItem',
+        position: 2,
+        name: 'API',
+        item: 'https://rate.vn/developers',
+      },
+    ],
+  });
+  assert.deepEqual(devWebApi['@graph'][1], {
+    '@type': 'WebAPI',
+    '@id': 'https://rate.vn/developers#webapi',
+    name: 'REST API v1 docs for developers | Rate.vn',
+    description: 'Open-Core REST API and MCP documentation.',
+    url: 'https://rate.vn/api/v1/rate/openapi.json',
+    documentation: 'https://rate.vn/developers',
+    termsOfService: 'https://rate.vn/privacy-policy',
+    inLanguage: 'en',
+    provider: { '@id': 'https://rate.vn/#organization' },
+  });
+  assert.equal(
+    (
+      developersWebApiJsonLd({
+        locale: 'zz',
+        name: 'API',
+        description: 'Docs',
+        homeLabel: 'Trang chủ',
+        developersLabel: 'API',
+      })['@graph'][1] as { inLanguage: string }
+    ).inLanguage,
+    'vi'
+  );
+
+  const manyDeals = Array.from({ length: 20 }, (_, i) => ({
+    name: `Deal ${i + 1}`,
+    url: `https://rate.vn/smartphones/item-${i + 1}`,
+  }));
+  const cappedSummary = buildSummaryItemListNode({
+    name: 'Genuine Deals',
+    description: '  Verified cross-platform deals  ',
+    items: [
+      { name: 'Offsite', url: 'https://other.example.com/item' },
+      { name: '', url: 'https://rate.vn/smartphones/blank' },
+      ...manyDeals,
+    ],
+  });
+  assert.equal(cappedSummary['@type'], 'ItemList');
+  assert.equal(cappedSummary.name, 'Genuine Deals');
+  assert.equal(cappedSummary.description, 'Verified cross-platform deals');
+  assert.equal(cappedSummary.numberOfItems, 15);
+  assert.equal(cappedSummary.itemListElement.length, 15);
+  assert.deepEqual(cappedSummary.itemListElement[0], {
+    '@type': 'ListItem',
+    position: 1,
+    name: 'Deal 1',
+    url: 'https://rate.vn/smartphones/item-1',
+  });
+  assert.deepEqual(cappedSummary.itemListElement[14], {
+    '@type': 'ListItem',
+    position: 15,
+    name: 'Deal 15',
+    url: 'https://rate.vn/smartphones/item-15',
+  });
+  const noDescSummary = buildSummaryItemListNode({
+    name: 'Custom Capped',
+    items: manyDeals,
+    maxItems: 2,
+  });
+  assert.equal('description' in noDescSummary, false);
+  assert.equal(noDescSummary.numberOfItems, 2);
+
+  // Route contract checks for hub BreadcrumbList, WebAPI, and Deals ItemList (#2695).
+  const leaderboardPageSrc = readFileSync(
+    new URL('../../app/[locale]/leaderboard/page.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.ok(
+    leaderboardPageSrc.includes('buildBreadcrumbListNode(') &&
+      leaderboardPageSrc.includes("'@graph':") &&
+      leaderboardPageSrc.includes("'@type': 'ItemList'") &&
+      !leaderboardPageSrc.match(/const itemListSchema = \{[^}]*?'@context':/),
+    'leaderboard/page.tsx must combine BreadcrumbList and ItemList in a single @graph without nested @context'
+  );
+
+  const versusPageSrc = readFileSync(
+    new URL('../../app/[locale]/compare/[versus]/page.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.ok(
+    versusPageSrc.includes('buildBreadcrumbListNode(') &&
+      versusPageSrc.includes("'@graph':") &&
+      versusPageSrc.includes('${SITE_URL}/compare') &&
+      versusPageSrc.includes("'@context': _itemListContext"),
+    'compare/[versus]/page.tsx must combine BreadcrumbList and ItemList in a single @graph without nested @context'
+  );
+
+  const developersPageSrc = readFileSync(
+    new URL('../../app/[locale]/developers/page.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.ok(
+    developersPageSrc.includes('<StaticPageJsonLd') &&
+      developersPageSrc.includes('developersWebApiJsonLd({') &&
+      developersPageSrc.includes("tNav('home')") &&
+      developersPageSrc.includes("tNav('developers')"),
+    'developers/page.tsx must emit both StaticPageJsonLd and developersWebApiJsonLd'
+  );
+
+  const dealsPageSrc = readFileSync(
+    new URL('../../app/[locale]/deals/page.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.ok(
+    dealsPageSrc.includes('<StaticPageJsonLd') &&
+      dealsPageSrc.includes('type="CollectionPage"') &&
+      dealsPageSrc.includes('buildBreadcrumbListNode(') &&
+      dealsPageSrc.includes('buildSummaryItemListNode(') &&
+      dealsPageSrc.includes("'@graph':"),
+    'deals/page.tsx must keep StaticPageJsonLd and emit BreadcrumbList + genuine deals ItemList @graph'
   );
 
   // sanitizeOgCardText normalizes NFD Vietnamese/Czech diacritics, strips U+00AD SHY & unmapped codepoints, replaces ₫ and dashes, and strips emojis
