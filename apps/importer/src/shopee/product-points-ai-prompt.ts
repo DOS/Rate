@@ -528,20 +528,40 @@ export function parseProductPointsAiResponse(raw: string): {
   rewrites: AiClusterRewrite[];
   verdict: string | null;
 } {
-  const parsed = JSON.parse(raw) as {
-    groups?: { cluster_keys?: unknown; sentence?: unknown }[];
+  if (typeof raw !== 'string') {
+    throw new Error('Invalid product-points AI response: expected a JSON string.');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error('Invalid product-points AI response: empty response.');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (err) {
+    throw new Error('Invalid product-points AI response: malformed JSON.', { cause: err });
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Invalid product-points AI response: expected a JSON object.');
+  }
+  const obj = parsed as {
+    groups?: unknown;
     verdict?: unknown;
   };
-  const rewrites: AiClusterRewrite[] = Array.isArray(parsed?.groups)
-    ? parsed.groups.map(g => ({
-        clusterKeys: Array.isArray(g?.cluster_keys)
-          ? g.cluster_keys.filter((k): k is string => typeof k === 'string')
-          : [],
-        sentence: typeof g?.sentence === 'string' ? g.sentence : null,
-      }))
+  const rewrites: AiClusterRewrite[] = Array.isArray(obj.groups)
+    ? obj.groups
+        .filter((g): g is { cluster_keys?: unknown; sentence?: unknown } =>
+          Boolean(g && typeof g === 'object' && !Array.isArray(g))
+        )
+        .map(g => ({
+          clusterKeys: Array.isArray(g.cluster_keys)
+            ? g.cluster_keys.filter((k): k is string => typeof k === 'string')
+            : [],
+          sentence: typeof g.sentence === 'string' ? g.sentence : null,
+        }))
     : [];
   return {
     rewrites,
-    verdict: typeof parsed?.verdict === 'string' ? parsed.verdict : null,
+    verdict: typeof obj.verdict === 'string' ? obj.verdict : null,
   };
 }

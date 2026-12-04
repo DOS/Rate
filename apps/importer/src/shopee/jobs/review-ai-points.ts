@@ -258,6 +258,31 @@ function trimTrailingSlashes(value: string): string {
   return end === value.length ? value : value.slice(0, end);
 }
 
+function formatDosAiBodyPreview(raw: string, maxLen = 200): string {
+  const collapsed = raw
+    .replace(/[\r\n\t\p{Cc}]+/gu, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  const redacted = collapsed
+    .replace(/Bearer\s+[^\s\x22\x27]+/gi, 'Bearer [redacted]')
+    .replace(/\bdos_sk_[^\s\x22\x27]+/gi, '[redacted-key]');
+  if (redacted.length <= maxLen) return redacted;
+  const sliced = redacted.slice(0, maxLen);
+  return (sliced as string & { toWellFormed(): string }).toWellFormed();
+}
+
+export function parseDosAiJsonResponse<T>(text: string, method: string, path: string): T {
+  try {
+    return JSON.parse(text) as T;
+  } catch (err) {
+    const preview = formatDosAiBodyPreview(text, 200);
+    throw new Error(
+      `dos.ai ${method} ${path}: invalid JSON response${preview ? `: ${preview}` : ' (empty body)'}`,
+      { cause: err }
+    );
+  }
+}
+
 export function dosAiReviewAiClient(
   apiKey: string,
   baseUrl: string = DOS_AI_DEFAULT_BASE_URL,
@@ -309,8 +334,10 @@ export function dosAiReviewAiClient(
       await wait(1000 * 2 ** (attempt - 1));
     }
   };
-  const json = async <T>(path: string, init?: RequestInit, retry?: 'all' | 'throttled') =>
-    JSON.parse((await call(path, init, retry)).text) as T;
+  const json = async <T>(path: string, init?: RequestInit, retry?: 'all' | 'throttled') => {
+    const res = await call(path, init, retry);
+    return parseDosAiJsonResponse<T>(res.text, init?.method ?? 'GET', path);
+  };
   const normalizePathId = (value: unknown): string => {
     if (typeof value !== 'string') throw new Error('Invalid dos.ai resource identifier.');
     const wellFormed = (value as string & { toWellFormed(): string }).toWellFormed().trim();
