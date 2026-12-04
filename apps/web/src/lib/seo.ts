@@ -1,5 +1,18 @@
 import { collapseRun } from './locale-format';
 import { isValidComboSlugToken } from './combo-cart-links';
+import {
+  MAX_VALID_VND_PRICE,
+  isCanonicalCategorySlug,
+  isOrganizationCategorySlug,
+  isPlaceCategorySlug,
+  isRealEstateCategorySlug,
+  isServiceCategorySlug,
+} from './rate-domain-core';
+import {
+  isOfferStale,
+  isOfferUnavailable,
+  type OfferAvailability,
+} from './product-market-stats';
 /** The default share card for rate.vn links (1200x630, see scripts/og-image/rate-og.html). */
 export const SHARE_IMAGE = {
   url: '/img/rate-og.png',
@@ -254,6 +267,13 @@ export function siteJsonLd(locale: string, description: string) {
         name: 'Rate.vn',
         url: SITE_URL,
         logo: absoluteUrl('/icon.png'),
+        sameAs: ['https://github.com/DOS/Rate'],
+        knowsAbout: [
+          'Consumer electronics reviews',
+          'Price history verification',
+          'E-commerce fake discount detection',
+          'Vietnamese retail market comparison',
+        ],
       },
       {
         '@type': 'WebSite',
@@ -629,14 +649,324 @@ export interface FaqEntry {
   readonly answer: string;
 }
 
+function truncateCodePoints(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let out = '';
+  for (const ch of text) {
+    if (out.length + ch.length > max) break;
+    out += ch;
+  }
+  return out.trimEnd();
+}
+
 function cleanJsonLdText(value: unknown, max: number): string {
-  return typeof value === 'string'
-    ? value
-        .replace(/\p{Cc}+/gu, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, max)
-    : '';
+  if (typeof value !== 'string') return '';
+  const collapsed = value
+    .replace(/\p{Cc}+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return truncateCodePoints(collapsed, max);
+}
+
+/**
+ * Physical retail product categories only: services, places, organizations, and
+ * real-estate never emit `itemCondition: NewCondition` (DOS/Rate#2689).
+ */
+export function isPhysicalProductCategory(
+  categorySlug: unknown,
+  entityType?: unknown
+): boolean {
+  if (
+    entityType === 'service' ||
+    entityType === 'place' ||
+    entityType === 'organization'
+  ) {
+    return false;
+  }
+  if (typeof categorySlug !== 'string') return false;
+  const clean = categorySlug
+    .replace(/\p{Cc}+/gu, '')
+    .trim()
+    .toLowerCase();
+  return (
+    isCanonicalCategorySlug(clean) &&
+    !isServiceCategorySlug(clean) &&
+    !isPlaceCategorySlug(clean) &&
+    !isOrganizationCategorySlug(clean) &&
+    !isRealEstateCategorySlug(clean)
+  );
+}
+
+export interface ProductNotesItemList {
+  readonly '@type': 'ItemList';
+  readonly itemListElement: ReadonlyArray<{
+    readonly '@type': 'ListItem';
+    readonly position: number;
+    readonly name: string;
+  }>;
+}
+
+/**
+ * Build Schema.org `ItemList` for `positiveNotes` / `negativeNotes` on
+ * `Product` or `ProductGroup` nodes (DOS/Rate#2689). Returns `undefined` when empty.
+ */
+export function buildProductNotesItemList(
+  lines: readonly string[],
+  maxItems = 5
+): ProductNotesItemList | undefined {
+  if (!Array.isArray(lines)) return undefined;
+  const limit =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems > 0
+      ? Math.min(20, Math.floor(maxItems))
+      : 5;
+  const seen = new Set<string>();
+  const items: string[] = [];
+  for (const line of lines) {
+    const clean = cleanJsonLdText(line, 240);
+    if (!clean) continue;
+    const dedupeKey = clean.toLowerCase();
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    items.push(clean);
+    if (items.length >= limit) break;
+  }
+  if (items.length === 0) return undefined;
+  return {
+    '@type': 'ItemList',
+    itemListElement: items.map((name, index) => ({
+      '@type': 'ListItem',
+      position: index + 1,
+      name,
+    })),
+  };
+}
+
+export interface JsonLdReviewInput {
+  readonly include_in_rating?: boolean | null;
+  readonly verdict?: string | null;
+  readonly helpfulness_weight?: number | null;
+  readonly author_name?: string | null;
+  readonly rating_star?: number | null;
+  readonly comment?: string | null;
+  readonly writer_verdict?: string | null;
+  readonly created_at?: string | null;
+  readonly writer_pros?: readonly string[] | null;
+  readonly writer_cons?: readonly string[] | null;
+}
+
+export interface VerifiedReviewJsonLdNode {
+  readonly '@type': 'Review';
+  readonly author: {
+    readonly '@type': 'Person';
+    readonly name: string;
+  };
+  readonly datePublished?: string;
+  readonly reviewRating: {
+    readonly '@type': 'Rating';
+    readonly ratingValue: number;
+    readonly bestRating: 5;
+    readonly worstRating: 1;
+  };
+  readonly reviewBody: string;
+  readonly positiveNotes?: ProductNotesItemList;
+  readonly negativeNotes?: ProductNotesItemList;
+}
+
+const ISO_DATE_ONLY_OR_DATETIME_RE =
+  /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2}))?$/;
+
+function sanitizeIsoDatePublished(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.replace(/\p{Cc}+/gu, '').trim();
+  if (!cleaned || !ISO_DATE_ONLY_OR_DATETIME_RE.test(cleaned)) {
+    return undefined;
+  }
+  return Number.isFinite(Date.parse(cleaned)) ? cleaned : undefined;
+}
+
+/**
+ * Select verified authentic reviews on the 1-5 star scale for Schema.org
+ * `Product` / `ProductGroup` rich results (DOS/Rate#2689).
+ */
+export function buildVerifiedReviewJsonLdNodes(
+  reviews: readonly JsonLdReviewInput[],
+  maxItems = 3
+): VerifiedReviewJsonLdNode[] {
+  if (!Array.isArray(reviews)) return [];
+  const limit =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems > 0
+      ? Math.min(20, Math.floor(maxItems))
+      : 3;
+  const out: VerifiedReviewJsonLdNode[] = [];
+  for (const review of reviews) {
+    if (!review || typeof review !== 'object' || Array.isArray(review)) {
+      continue;
+    }
+    if (review.include_in_rating !== true) continue;
+    if (
+      review.verdict === 'fake' ||
+      review.verdict === 'suspicious' ||
+      review.verdict === 'unanalyzed'
+    ) {
+      continue;
+    }
+    if (
+      review.helpfulness_weight !== undefined &&
+      review.helpfulness_weight !== null &&
+      (typeof review.helpfulness_weight !== 'number' ||
+        !Number.isFinite(review.helpfulness_weight) ||
+        review.helpfulness_weight <= 0)
+    ) {
+      continue;
+    }
+    const authorName = cleanJsonLdText(review.author_name, 120);
+    if (!authorName) continue;
+    const rawRating =
+      typeof review.rating_star === 'number' ? review.rating_star : Number.NaN;
+    if (!Number.isFinite(rawRating) || rawRating < 1 || rawRating > 5) {
+      continue;
+    }
+    const ratingValue = Number(rawRating.toFixed(2));
+    const reviewBody =
+      cleanJsonLdText(review.writer_verdict, 500) ||
+      cleanJsonLdText(review.comment, 500);
+    if (!reviewBody) continue;
+    const datePublished = sanitizeIsoDatePublished(review.created_at);
+    const positiveNotes = Array.isArray(review.writer_pros)
+      ? buildProductNotesItemList(review.writer_pros)
+      : undefined;
+    const negativeNotes = Array.isArray(review.writer_cons)
+      ? buildProductNotesItemList(review.writer_cons)
+      : undefined;
+    out.push({
+      '@type': 'Review',
+      author: {
+        '@type': 'Person',
+        name: authorName,
+      },
+      ...(datePublished ? { datePublished } : {}),
+      reviewRating: {
+        '@type': 'Rating',
+        ratingValue,
+        bestRating: 5,
+        worstRating: 1,
+      },
+      reviewBody,
+      ...(positiveNotes ? { positiveNotes } : {}),
+      ...(negativeNotes ? { negativeNotes } : {}),
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+export interface JsonLdOfferInput {
+  readonly price_current?: number | null;
+  readonly currency?: string | null;
+  readonly availability?: OfferAvailability | null;
+  readonly platform?: string | null;
+  readonly observed_at?: string | null;
+  readonly url?: string | null;
+  readonly merchant?: {
+    readonly name?: string | null;
+  } | null;
+}
+
+export interface SanitizedJsonLdOfferNode {
+  readonly '@type': 'Offer';
+  readonly priceCurrency: 'VND';
+  readonly price: number;
+  readonly availability: 'https://schema.org/InStock';
+  readonly url: string;
+  readonly itemCondition?: 'https://schema.org/NewCondition';
+  readonly seller: {
+    readonly '@type': 'Organization';
+    readonly name: string;
+  };
+}
+
+function sanitizeHttpsOfferUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/\p{Cc}+/gu, '').trim();
+  if (!cleaned || cleaned.length > 2048 || /\s/.test(cleaned)) return null;
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.username ||
+      parsed.password ||
+      !host ||
+      host.startsWith('.') ||
+      host.startsWith('[') ||
+      host.endsWith('.') ||
+      host.includes('..') ||
+      !host.includes('.') ||
+      /^\d+(?:\.\d+){3}$/.test(host) ||
+      /\.(?:local|internal|localhost)$/i.test(host) ||
+      Boolean(parsed.port)
+    ) {
+      return null;
+    }
+    return cleaned;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Validate and sanitize top current VND retail offers for Schema.org
+ * `AggregateOffer.offers` (DOS/Rate#2689).
+ */
+export function sanitizeJsonLdOffers(
+  offers: readonly JsonLdOfferInput[],
+  isPhysicalProduct: boolean,
+  maxOffers = 5
+): SanitizedJsonLdOfferNode[] {
+  if (!Array.isArray(offers)) return [];
+  const limit =
+    typeof maxOffers === 'number' && Number.isFinite(maxOffers) && maxOffers > 0
+      ? Math.min(20, Math.floor(maxOffers))
+      : 5;
+  const valid: SanitizedJsonLdOfferNode[] = [];
+  for (const offer of offers) {
+    if (!offer || typeof offer !== 'object' || Array.isArray(offer)) continue;
+    if (isOfferUnavailable(offer) || isOfferStale(offer)) continue;
+    if (
+      offer.currency !== undefined &&
+      offer.currency !== null &&
+      offer.currency !== 'VND'
+    ) {
+      continue;
+    }
+    const price =
+      typeof offer.price_current === 'number'
+        ? offer.price_current
+        : Number.NaN;
+    if (!Number.isFinite(price) || price <= 0 || price > MAX_VALID_VND_PRICE) {
+      continue;
+    }
+    const safeUrl = sanitizeHttpsOfferUrl(offer.url);
+    if (!safeUrl) continue;
+    const sellerName = cleanJsonLdText(offer.merchant?.name, 120);
+    if (!sellerName) continue;
+    valid.push({
+      '@type': 'Offer',
+      priceCurrency: 'VND',
+      price,
+      availability: 'https://schema.org/InStock',
+      url: safeUrl,
+      ...(isPhysicalProduct
+        ? { itemCondition: 'https://schema.org/NewCondition' }
+        : {}),
+      seller: {
+        '@type': 'Organization',
+        name: sellerName,
+      },
+    });
+  }
+  valid.sort((a, b) => a.price - b.price);
+  return valid.slice(0, limit);
 }
 
 /**

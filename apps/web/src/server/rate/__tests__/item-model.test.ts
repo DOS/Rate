@@ -1048,6 +1048,7 @@ async function main() {
         lowPrice: 21990000,
         highPrice: 21990000,
         offerCount: 1,
+        availability: 'https://schema.org/InStock',
       },
       {
         '@type': 'AggregateOffer',
@@ -1055,6 +1056,7 @@ async function main() {
         lowPrice: 24990000,
         highPrice: 26990000,
         offerCount: 3,
+        availability: 'https://schema.org/InStock',
       },
       {
         '@type': 'AggregateOffer',
@@ -1062,6 +1064,7 @@ async function main() {
         lowPrice: 28990000,
         highPrice: 28990000,
         offerCount: 1,
+        availability: 'https://schema.org/InStock',
       },
       {
         '@type': 'AggregateOffer',
@@ -1069,9 +1072,59 @@ async function main() {
         lowPrice: 32990000,
         highPrice: 32990000,
         offerCount: 1,
+        availability: 'https://schema.org/InStock',
       },
     ]
   );
+  const physicalGroup = page.buildItemProductGroupNode({
+    itemKey: 'apple:iphone-16',
+    name: 'Apple iPhone 16',
+    brand: 'Apple',
+    canonicalUrl: 'https://rate.vn/smartphones/apple-iphone-16',
+    description: 'd',
+    images: [],
+    categorySlug: 'smartphones',
+    variants: [
+      {
+        variantKey: '128gb',
+        label: '128GB',
+        minPrice: 21990000,
+        maxPrice: 23000000,
+        sellerCount: 3,
+      },
+    ],
+  }) as {
+    hasVariant: Array<{ offers: Record<string, unknown> }>;
+  };
+  assert.equal(
+    physicalGroup.hasVariant[0]!.offers.availability,
+    'https://schema.org/InStock'
+  );
+  assert.equal(
+    physicalGroup.hasVariant[0]!.offers.itemCondition,
+    'https://schema.org/NewCondition'
+  );
+  const serviceGroup = page.buildItemProductGroupNode({
+    itemKey: 'provider:vps-basic',
+    name: 'VPS Basic',
+    brand: 'Provider',
+    canonicalUrl: 'https://rate.vn/vps-hosting/vps-basic',
+    description: 'd',
+    images: [],
+    categorySlug: 'vps-hosting',
+    variants: [
+      {
+        variantKey: 'base',
+        label: 'Base',
+        minPrice: 150000,
+        maxPrice: 250000,
+        sellerCount: 1,
+      },
+    ],
+  }) as {
+    hasVariant: Array<{ offers: Record<string, unknown> }>;
+  };
+  assert.equal('itemCondition' in serviceGroup.hasVariant[0]!.offers, false);
   const unpricedGroup = page.buildItemProductGroupNode({
     itemKey: 'apple:iphone-16',
     name: 'Apple iPhone 16',

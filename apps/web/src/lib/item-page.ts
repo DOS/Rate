@@ -5,6 +5,11 @@
 import { freshMarketStats, productMarketStats } from './product-market-stats';
 import { catalogRowSlug } from './item-directory';
 import {
+  isPhysicalProductCategory,
+  type ProductNotesItemList,
+  type VerifiedReviewJsonLdNode,
+} from './seo';
+import {
   isCanonicalCategorySlug,
   type CanonicalCategorySlug,
 } from './rate-domain-core';
@@ -811,7 +816,18 @@ export function buildItemProductGroupNode(input: {
   images: readonly ItemJsonLdImage[];
   variants: readonly ItemJsonLdVariant[];
   aggregateRating?: Record<string, unknown> | null;
+  categorySlug?: string | null;
+  isPhysicalProduct?: boolean;
+  positiveNotes?: ProductNotesItemList | Record<string, unknown>;
+  negativeNotes?: ProductNotesItemList | Record<string, unknown>;
+  review?: readonly (VerifiedReviewJsonLdNode | Record<string, unknown>)[];
 }): Record<string, unknown> {
+  const isPhysicalProduct =
+    typeof input.isPhysicalProduct === 'boolean'
+      ? input.isPhysicalProduct
+      : input.categorySlug !== undefined && input.categorySlug !== null
+        ? isPhysicalProductCategory(input.categorySlug)
+        : false;
   const images = normalizeItemJsonLdImages(input.images);
   const pricedVariants = input.variants
     .filter((v) => Number.isFinite(v.minPrice) && v.minPrice > 0)
@@ -850,6 +866,10 @@ export function buildItemProductGroupNode(input: {
         lowPrice: v.minPrice,
         highPrice,
         offerCount,
+        availability: 'https://schema.org/InStock',
+        ...(isPhysicalProduct
+          ? { itemCondition: 'https://schema.org/NewCondition' }
+          : {}),
       },
     };
   });
@@ -867,6 +887,11 @@ export function buildItemProductGroupNode(input: {
     ...(hasVariant.length > 0 ? { hasVariant } : {}),
     ...(input.aggregateRating
       ? { aggregateRating: input.aggregateRating }
+      : {}),
+    ...(input.positiveNotes ? { positiveNotes: input.positiveNotes } : {}),
+    ...(input.negativeNotes ? { negativeNotes: input.negativeNotes } : {}),
+    ...(Array.isArray(input.review) && input.review.length > 0
+      ? { review: input.review }
       : {}),
   };
 }

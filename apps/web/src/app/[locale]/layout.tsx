@@ -44,6 +44,17 @@ export async function generateMetadata({
       card: 'summary_large_image',
       site: '@rate_vn',
     },
+    robots: {
+      index: true,
+      follow: true,
+      googleBot: {
+        index: true,
+        follow: true,
+        'max-image-preview': 'large',
+        'max-snippet': -1,
+        'max-video-preview': -1,
+      },
+    },
   };
 }
 
@@ -75,6 +86,23 @@ export default async function LocaleLayout({
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
         {/* Not a header: see PAGE_META_CSP (DOS/Rate#1345). */}
         <meta httpEquiv="Content-Security-Policy" content={PAGE_META_CSP} />
+        <link
+          rel="alternate"
+          type="text/plain"
+          href="/llms.txt"
+          title="Rate.vn LLMs Index"
+        />
+        <link
+          rel="alternate"
+          type="text/plain"
+          href="/llms-full.txt"
+          title="Rate.vn LLMs Full Digest"
+        />
+        <link
+          rel="api-catalog"
+          type="application/linkset+json"
+          href="/.well-known/api-catalog"
+        />
       </head>
       <body>
         <NextIntlClientProvider locale={locale} messages={clientMessages}>

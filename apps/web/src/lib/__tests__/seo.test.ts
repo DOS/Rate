@@ -15,6 +15,8 @@ import {
   absoluteUrl,
   buildOgTruthCardImage,
   buildOgTruthCardPath,
+  buildProductNotesItemList,
+  buildVerifiedReviewJsonLdNodes,
   defaultOpenGraph,
   defaultTwitterCard,
   fitDescription,
@@ -22,10 +24,12 @@ import {
   isOgComboMaxStores,
   isOgComboMinTrust,
   isOgComboShippingPreset,
+  isPhysicalProductCategory,
   isValidOgSlug,
   normalizeOgLocale,
   pageOpenGraph,
   parseOgVersusPair,
+  sanitizeJsonLdOffers,
   siteJsonLd,
   staticPageJsonLd,
 } from '../seo';
@@ -65,9 +69,195 @@ function main() {
   const [org, web] = site['@graph'];
   assert.equal(org!['@type'], 'Organization');
   assert.equal(org!.logo, 'https://rate.vn/icon.png');
+  assert.deepEqual(org!.sameAs, ['https://github.com/DOS/Rate']);
+  assert.ok(Array.isArray(org!.knowsAbout) && org!.knowsAbout.length >= 4);
   assert.equal(web!['@type'], 'WebSite');
   assert.equal(web!.inLanguage, 'en');
   assert.deepEqual(web!.publisher, { '@id': org!['@id'] });
+
+  // Physical product category gating for Schema.org itemCondition (#2689).
+  assert.equal(isPhysicalProductCategory('smartphones'), true);
+  assert.equal(isPhysicalProductCategory('air-conditioners'), true);
+  assert.equal(isPhysicalProductCategory('cosmetics'), true);
+  assert.equal(isPhysicalProductCategory('monitors'), true);
+  assert.equal(isPhysicalProductCategory('vps-hosting'), false);
+  assert.equal(isPhysicalProductCategory('credit-cards'), false);
+  assert.equal(isPhysicalProductCategory('banks'), false);
+  assert.equal(isPhysicalProductCategory('restaurants'), false);
+  assert.equal(isPhysicalProductCategory('real-estate-projects'), false);
+  assert.equal(isPhysicalProductCategory('smartphones', 'service'), false);
+  assert.equal(isPhysicalProductCategory('unknown-category'), false);
+
+  // buildProductNotesItemList (#2689).
+  assert.equal(buildProductNotesItemList([]), undefined);
+  assert.equal(buildProductNotesItemList(['   ', '\u0000']), undefined);
+  const notesList = buildProductNotesItemList(
+    [
+      'Bright OLED display',
+      'bright oled display',
+      'Long battery life',
+      'Fast charging',
+    ],
+    2
+  );
+  assert.deepEqual(notesList, {
+    '@type': 'ItemList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Bright OLED display' },
+      { '@type': 'ListItem', position: 2, name: 'Long battery life' },
+    ],
+  });
+
+  // buildVerifiedReviewJsonLdNodes (#2689): 1-5 scale only, strict filtering.
+  const longBody = 'x'.repeat(620);
+  const verifiedReviews = buildVerifiedReviewJsonLdNodes(
+    [
+      {
+        include_in_rating: false,
+        verdict: 'fake',
+        author_name: 'Fake Bot',
+        rating_star: 5,
+        comment: 'Spam review',
+      },
+      {
+        include_in_rating: true,
+        verdict: 'authentic',
+        helpfulness_weight: 0,
+        author_name: 'Zero Weight',
+        rating_star: 5,
+        comment: 'Zero helpfulness weight',
+      },
+      {
+        include_in_rating: true,
+        verdict: 'authentic',
+        author_name: 'Invalid Score',
+        rating_star: 6,
+        comment: 'Out of 1-5 bounds',
+      },
+      {
+        include_in_rating: true,
+        verdict: 'authentic',
+        helpfulness_weight: 1.5,
+        author_name: '  Minh Nguyen  ',
+        rating_star: 4,
+        writer_verdict: longBody,
+        comment: 'Fallback comment',
+        created_at: '2026-11-10T08:30:00Z',
+        writer_pros: ['Great camera', 'Solid build'],
+        writer_cons: ['Slow charger in box'],
+      },
+      {
+        include_in_rating: true,
+        verdict: 'authentic',
+        author_name: 'Lan Tran',
+        rating_star: 5,
+        comment: 'Smooth screen and reliable battery.',
+        created_at: 'not-a-date',
+      },
+    ],
+    2
+  );
+  assert.equal(verifiedReviews.length, 2);
+  assert.equal(verifiedReviews[0]!.author.name, 'Minh Nguyen');
+  assert.equal(verifiedReviews[0]!.datePublished, '2026-11-10T08:30:00Z');
+  assert.equal(verifiedReviews[0]!.reviewBody.length, 500);
+  assert.deepEqual(verifiedReviews[0]!.reviewRating, {
+    '@type': 'Rating',
+    ratingValue: 4,
+    bestRating: 5,
+    worstRating: 1,
+  });
+  assert.equal(verifiedReviews[0]!.positiveNotes?.itemListElement.length, 2);
+  assert.equal(verifiedReviews[0]!.negativeNotes?.itemListElement.length, 1);
+  assert.equal(verifiedReviews[1]!.datePublished, undefined);
+
+  // sanitizeJsonLdOffers (#2689): HTTPS URLs, VND, in-stock, sorted by price.
+  const sanitizedOffers = sanitizeJsonLdOffers(
+    [
+      {
+        price_current: 22990000,
+        currency: 'VND',
+        availability: 'out_of_stock',
+        url: 'https://shop-a.vn/p/1',
+        merchant: { name: 'Out of Stock Shop' },
+      },
+      {
+        price_current: 21990000,
+        currency: 'VND',
+        availability: 'in_stock',
+        url: 'http://insecure-shop.vn/p/2',
+        merchant: { name: 'Insecure HTTP Shop' },
+      },
+      {
+        price_current: 24990000,
+        currency: 'VND',
+        availability: 'in_stock',
+        url: 'https://shop-b.vn/p/3',
+        merchant: { name: 'Shop B' },
+      },
+      {
+        price_current: 23500000,
+        currency: 'VND',
+        availability: 'in_stock',
+        url: 'https://shop-c.vn/p/4',
+        merchant: { name: 'Shop C' },
+      },
+    ],
+    true,
+    5
+  );
+  assert.deepEqual(sanitizedOffers, [
+    {
+      '@type': 'Offer',
+      priceCurrency: 'VND',
+      price: 23500000,
+      availability: 'https://schema.org/InStock',
+      url: 'https://shop-c.vn/p/4',
+      itemCondition: 'https://schema.org/NewCondition',
+      seller: { '@type': 'Organization', name: 'Shop C' },
+    },
+    {
+      '@type': 'Offer',
+      priceCurrency: 'VND',
+      price: 24990000,
+      availability: 'https://schema.org/InStock',
+      url: 'https://shop-b.vn/p/3',
+      itemCondition: 'https://schema.org/NewCondition',
+      seller: { '@type': 'Organization', name: 'Shop B' },
+    },
+  ]);
+  const nonPhysicalOffers = sanitizeJsonLdOffers(
+    [
+      {
+        price_current: 150000,
+        currency: 'VND',
+        availability: 'in_stock',
+        url: 'https://host.vn/vps',
+        merchant: { name: 'Cloud Host' },
+      },
+    ],
+    false,
+    5
+  );
+  assert.equal('itemCondition' in nonPhysicalOffers[0]!, false);
+
+  // Layout robots/discovery links and merchant revalidate contract (#2689).
+  const layoutSrc = readFileSync(
+    new URL('../../app/[locale]/layout.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.match(layoutSrc, /max-image-preview['"]?:\s*['"]large['"]/);
+  assert.match(layoutSrc, /href="\/llms\.txt"/);
+  assert.match(layoutSrc, /href="\/llms-full\.txt"/);
+  assert.match(
+    layoutSrc,
+    /rel="api-catalog"[\s\S]*href="\/\.well-known\/api-catalog"/
+  );
+  const merchantPageSrc = readFileSync(
+    new URL('../../app/[locale]/merchants/[id]/page.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.match(merchantPageSrc, /export const revalidate = 300;/);
 
   // The first title that fits wins; otherwise the last is cut at a word (#777).
   assert.equal(fitTitle(['short', 'shorter']), 'short');
