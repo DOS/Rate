@@ -314,6 +314,108 @@ const STORAGE_KEY = 'rate_review_votes_v1';
 const LOCAL_REVIEWS_PREFIX = 'rate_community_reviews_v1_';
 const JREVIEWS_CONTROL_CHARS_RE = /\p{Cc}+/gu;
 
+export function cancelUnreadResponseBody(res: Response): void {
+  void res.body?.cancel?.()?.catch?.(() => {});
+}
+
+export async function readJsonOrCancelBody<T = unknown>(
+  res: Response
+): Promise<T | null> {
+  if (!res.ok) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+  return (await res.json().catch(() => null)) as T | null;
+}
+
+export async function loadMyReviewHints({
+  reviewIdsKey,
+  signal,
+  hasSession,
+  getToken,
+  onApply,
+}: {
+  reviewIdsKey: string;
+  signal: AbortSignal;
+  hasSession: () => boolean;
+  getToken: () => Promise<string | null>;
+  onApply: (
+    values: Record<string, MyReviewValue>,
+    ownedIds: Set<string> | null
+  ) => void;
+}): Promise<void> {
+  // Without a session, or on any failure, no number stays on screen.
+  let nextValues: Record<string, MyReviewValue> = {};
+  let nextOwnedIds: Set<string> | null = null;
+  try {
+    const token = reviewIdsKey && hasSession() ? await getToken() : null;
+    if (token && !signal.aborted) {
+      const ids = reviewIdsKey.split(',');
+      const valueIds = ids.slice(0, MY_REVIEW_VALUES_MAX_IDS);
+      const headers = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      };
+      const [valuesRes, myIdsRes] = await Promise.all([
+        fetch('/api/v1/rate/reviews/my-values', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ ids: valueIds }),
+          signal,
+          redirect: 'error',
+        }),
+        fetch('/api/v1/rate/reviews/my-ids', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ ids }),
+          signal,
+          redirect: 'error',
+        }),
+      ]);
+      if (signal.aborted) {
+        cancelUnreadResponseBody(valuesRes);
+        cancelUnreadResponseBody(myIdsRes);
+        return;
+      }
+      const [valuesPayload, myIdsPayload] = await Promise.all([
+        readJsonOrCancelBody<{
+          values?: Array<{ id?: unknown; score?: unknown; gaps?: unknown }>;
+        }>(valuesRes),
+        readJsonOrCancelBody<{ ok?: boolean; ids?: unknown[] }>(myIdsRes),
+      ]);
+      if (signal.aborted) {
+        return;
+      }
+      for (const row of Array.isArray(valuesPayload?.values)
+        ? valuesPayload.values
+        : []) {
+        const value = parseMyReviewValue(row?.score, { gaps: row?.gaps });
+        if (isReviewId(row?.id) && value) {
+          nextValues[row.id.toLowerCase()] = value;
+        }
+      }
+      if (myIdsPayload?.ok && Array.isArray(myIdsPayload.ids)) {
+        nextOwnedIds = new Set(
+          myIdsPayload.ids.filter(isReviewId).map((id) => id.toLowerCase())
+        );
+      }
+    }
+  } catch (err) {
+    if (
+      signal.aborted ||
+      (err instanceof DOMException && err.name === 'AbortError') ||
+      (err instanceof Error && err.name === 'AbortError')
+    ) {
+      return;
+    }
+    // The hint is optional; the page works without it.
+    nextValues = {};
+  }
+  if (!signal.aborted) {
+    onApply(nextValues, nextOwnedIds);
+  }
+}
+
 export function sanitizeJReviewsExportSlug(value: unknown): string {
   if (typeof value !== 'string') return 'audit';
   const normalized = value
@@ -1194,68 +1296,21 @@ export default function JReviewsSection({
   // for their own community reviews (DOS/Rate#1547, #1941). Visitors without
   // a session cookie make no call and never load the Supabase client.
   useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      // Without a session, or on any failure, no number stays on screen.
-      let nextValues: Record<string, MyReviewValue> = {};
-      let nextOwnedIds: Set<string> | null = null;
-      try {
-        const token =
-          reviewIdsKey && hasSessionCookie(document.cookie)
-            ? await getBrowserAccessToken()
-            : null;
-        if (token && !cancelled) {
-          const ids = reviewIdsKey.split(',');
-          const valueIds = ids.slice(0, MY_REVIEW_VALUES_MAX_IDS);
-          const headers = {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          };
-          const [valuesRes, myIdsRes] = await Promise.all([
-            fetch('/api/v1/rate/reviews/my-values', {
-              method: 'POST',
-              headers,
-              body: JSON.stringify({ ids: valueIds }),
-            }),
-            fetch('/api/v1/rate/reviews/my-ids', {
-              method: 'POST',
-              headers,
-              body: JSON.stringify({ ids }),
-            }),
-          ]);
-          const [valuesPayload, myIdsPayload] = await Promise.all([
-            valuesRes.ok ? valuesRes.json().catch(() => null) : null,
-            myIdsRes.ok ? myIdsRes.json().catch(() => null) : null,
-          ]);
-          for (const row of Array.isArray(valuesPayload?.values)
-            ? valuesPayload.values
-            : []) {
-            const value = parseMyReviewValue(row?.score, { gaps: row?.gaps });
-            if (isReviewId(row?.id) && value) {
-              nextValues[row.id.toLowerCase()] = value;
-            }
-          }
-          if (myIdsPayload?.ok && Array.isArray(myIdsPayload.ids)) {
-            nextOwnedIds = new Set(
-              myIdsPayload.ids
-                .filter(isReviewId)
-                .map((id: string) => id.toLowerCase())
-            );
-          }
-        }
-      } catch {
-        // The hint is optional; the page works without it.
-        nextValues = {};
-      }
-      if (!cancelled) {
+    const controller = new AbortController();
+    void loadMyReviewHints({
+      reviewIdsKey,
+      signal: controller.signal,
+      hasSession: () => hasSessionCookie(document.cookie),
+      getToken: getBrowserAccessToken,
+      onApply: (nextValues, nextOwnedIds) => {
         setMyValues(nextValues);
         if (nextOwnedIds !== null) {
           setMyReviewIds(nextOwnedIds);
         }
-      }
-    })();
+      },
+    });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [reviewIdsKey]);
 
@@ -1334,13 +1389,19 @@ export default function JReviewsSection({
       params.set('limit', '50');
       const res = await fetch(`/api/v1/rate/reviews?${params.toString()}`, {
         signal: controller.signal,
+        redirect: 'error',
       });
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) {
+        cancelUnreadResponseBody(res);
+        return;
+      }
       if (res.status === 429) {
+        cancelUnreadResponseBody(res);
         setStarFilterError(t('loadMoreReviewsRateLimit'));
         return;
       }
       if (!res.ok) {
+        cancelUnreadResponseBody(res);
         setStarFilterError(t('starFilterLoadError'));
         return;
       }
@@ -1504,6 +1565,7 @@ export default function JReviewsSection({
       const res = await fetch(`/api/reviews/${reviewId}/vote`, {
         method: 'POST',
         headers,
+        redirect: 'error',
         body: JSON.stringify(
           buildReviewVoteRequestBody(
             nextAction,
@@ -1524,6 +1586,7 @@ export default function JReviewsSection({
           }));
         }
       } else if (res.status === 401) {
+        cancelUnreadResponseBody(res);
         // Signed out: the vote stays as a browser-only simulation.
         setAuthNotice(t('authVoteNotice'));
       } else {
@@ -1571,13 +1634,19 @@ export default function JReviewsSection({
       params.set('cursor', cursorToFetch);
       const res = await fetch(`/api/v1/rate/reviews?${params.toString()}`, {
         signal: controller.signal,
+        redirect: 'error',
       });
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) {
+        cancelUnreadResponseBody(res);
+        return;
+      }
       if (res.status === 429) {
+        cancelUnreadResponseBody(res);
         setLoadMoreError(t('loadMoreReviewsRateLimit'));
         return;
       }
       if (!res.ok) {
+        cancelUnreadResponseBody(res);
         setLoadMoreError(t('loadMoreReviewsError'));
         return;
       }
@@ -1661,6 +1730,7 @@ export default function JReviewsSection({
       const res = await fetch('/api/v1/rate/reviews', {
         method: 'POST',
         headers: await jsonWriteHeaders(),
+        redirect: 'error',
         body: JSON.stringify({
           masterProductId,
           authorName: authorName.trim() || t('defaultAuthorName'),
@@ -1672,6 +1742,7 @@ export default function JReviewsSection({
       });
 
       if (res.status === 401) {
+        cancelUnreadResponseBody(res);
         setSubmitError(t('errLoginRequired'));
         return;
       }
@@ -1804,6 +1875,7 @@ export default function JReviewsSection({
       const res = await fetch(`/api/v1/rate/reviews/${rev.id}`, {
         method: 'PATCH',
         headers: await jsonWriteHeaders(),
+        redirect: 'error',
         body: JSON.stringify({
           ...(masterProductId ? { masterProductId } : {}),
           ratingStar: editV1Star,
@@ -1819,6 +1891,7 @@ export default function JReviewsSection({
         }),
       });
       if (res.status === 401) {
+        cancelUnreadResponseBody(res);
         setEditV1Error(t('errLoginRequired'));
         return;
       }
@@ -1843,8 +1916,10 @@ export default function JReviewsSection({
       const res = await fetch(`/api/v1/rate/reviews/${reviewId}`, {
         method: 'DELETE',
         headers: await jsonWriteHeaders(),
+        redirect: 'error',
       });
       if (res.status === 401) {
+        cancelUnreadResponseBody(res);
         setMutationError(t('errLoginRequired'));
         return;
       }
