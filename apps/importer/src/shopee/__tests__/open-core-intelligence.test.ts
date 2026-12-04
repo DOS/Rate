@@ -3559,8 +3559,6 @@ async function runSuite() {
     // FLAGSHIP_DEVICES_TO_SEED regression check: all non-Apple-variant seeds keep exact itemKey alignment
     const itemKeyOf = (key: string): string => key.split(':').slice(0, 2).join(':');
     const knownVariantSeedExceptions = new Set([
-      'apple:airpods-pro-2-usbc',
-      'apple:watch-ultra-3-49mm',
       // DOS/Rate#2432: Production masters keyed before the normalizer's Samsung size-first and
       // region-code rules. The seed fills the master that still carries the legacy key.
       'samsung:55m77h',

@@ -1476,7 +1476,7 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
     brand: 'Apple',
     model: 'AirPods Pro 2 USB-C',
     variant_name: 'Tiêu chuẩn',
-    model_key: 'apple:airpods-pro-2-usbc:64gb',
+    model_key: 'apple:airpods-pro-2:unknown',
     name: 'Apple AirPods Pro 2 USB-C',
     slug: 'apple-airpods-pro-2-usb-c',
     description:
@@ -2372,7 +2372,7 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
     brand: 'Sony',
     model: 'WF-1000XM5',
     variant_name: 'Tiêu chuẩn',
-    model_key: 'sony:wf-1000xm5:64gb',
+    model_key: 'sony:wf-1000xm5:unknown',
     name: 'Sony WF-1000XM5',
     slug: 'sony-wf-1000xm5',
     description:
@@ -3428,7 +3428,7 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   },
   // 34. Apple Watch Ultra 3 49mm 64GB (2025/2026 Flagship Adventure Smartwatch)
   {
-    model_key: 'apple:watch-ultra-3-49mm:64gb',
+    model_key: 'apple:watch-ultra-3:64gb',
     categorySlug: 'smartwatches',
     brand: 'Apple',
     model: 'Watch Ultra 3',
@@ -3640,7 +3640,7 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   },
   // 36. Sony WF-1000XM6 (2025/2026 Flagship Hi-Res LDAC ANC Earbuds)
   {
-    model_key: 'sony:wf-1000xm6:standard',
+    model_key: 'sony:wf-1000xm6:unknown',
     categorySlug: 'earbuds',
     brand: 'Sony',
     model: 'WF-1000XM6',

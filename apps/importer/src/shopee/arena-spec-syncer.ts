@@ -1429,7 +1429,7 @@ export const UPSTREAM_2026_ARENA_REFERENCE_URLS: ReadonlyArray<{
   },
   {
     category_slug: 'smartwatches',
-    model_key: 'apple:watch-ultra-3-49mm:64gb',
+    model_key: 'apple:watch-ultra-3:64gb',
     slug: 'apple-watch-ultra-3-49mm-64gb',
     name: 'Apple Watch Ultra 3 49mm 64GB',
     announced: '2025, September 09',
@@ -1447,7 +1447,7 @@ export const UPSTREAM_2026_ARENA_REFERENCE_URLS: ReadonlyArray<{
   },
   {
     category_slug: 'earbuds',
-    model_key: 'sony:wf-1000xm6:standard',
+    model_key: 'sony:wf-1000xm6:unknown',
     slug: 'sony-wf-1000xm6',
     name: 'Sony WF-1000XM6',
     announced: '2025, June 12',
