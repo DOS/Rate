@@ -8,6 +8,7 @@ import {
   resolveListingPriceCurrency,
   resolveProductImageUrl,
 } from '@/lib/rate-domain';
+import { trimOuterChars } from '@/components/trim-chars';
 
 export interface CompareTrayItem {
   slug: string;
@@ -141,7 +142,7 @@ export function parseTrayCategorySlugFromPath(
   ) {
     return undefined;
   }
-  const trimmed = withoutQueryOrHash.replace(/^\/+|\/+$/g, '').toLowerCase();
+  const trimmed = trimOuterChars(withoutQueryOrHash, '/').toLowerCase();
   if (!trimmed) return undefined;
   const segments = trimmed.split('/');
   if (

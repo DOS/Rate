@@ -9,6 +9,7 @@ import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { trimOuterChars } from '@/components/trim-chars';
 import {
   BsAward,
   BsBarChart,
@@ -315,13 +316,12 @@ const JREVIEWS_CONTROL_CHARS_RE = /\p{Cc}+/gu;
 
 export function sanitizeJReviewsExportSlug(value: unknown): string {
   if (typeof value !== 'string') return 'audit';
-  const cleaned = value
+  const normalized = value
     .replace(JREVIEWS_CONTROL_CHARS_RE, '')
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9-_]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 80);
+    .replace(/[^a-z0-9-_]+/g, '-');
+  const cleaned = trimOuterChars(normalized, '-').slice(0, 80);
   return cleaned || 'audit';
 }
 

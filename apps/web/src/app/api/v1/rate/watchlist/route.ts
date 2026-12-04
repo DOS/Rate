@@ -130,6 +130,16 @@ const WATCHLIST_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
 };
 
+const WATCHLIST_POST_HEADERS: Record<string, string> = {
+  ...WATCHLIST_CORS_HEADERS,
+  'Cache-Control': 'private, no-store',
+};
+
+const WATCHLIST_GET_ERROR_HEADERS: Record<string, string> = {
+  ...WATCHLIST_CORS_HEADERS,
+  'Cache-Control': 'no-store',
+};
+
 export function resolveWatchlistMerchantCount(
   rawMerchantCount: unknown,
   plausibleInStockOffersCount: number,
@@ -390,7 +400,7 @@ export async function GET(request: NextRequest) {
       500,
       'Failed to fetch watchlist products',
       error,
-      WATCHLIST_CORS_HEADERS
+      WATCHLIST_GET_ERROR_HEADERS
     );
   }
 }
@@ -429,13 +439,13 @@ export async function POST(request: NextRequest) {
   try {
     const bodyRead = await readBoundedJsonBody(request);
     if (bodyRead.tooLarge)
-      return payloadTooLargeResponse(WATCHLIST_CORS_HEADERS);
+      return payloadTooLargeResponse(WATCHLIST_POST_HEADERS);
     const rawBody: unknown = bodyRead.value;
 
     const auth = await authenticateRateRequest(
       request,
       'save a price alert',
-      WATCHLIST_CORS_HEADERS
+      WATCHLIST_POST_HEADERS
     );
     if (!auth.ok) return auth.response;
 
@@ -447,7 +457,7 @@ export async function POST(request: NextRequest) {
           error: parsed.error.issues[0]?.message || 'Invalid request body',
           code: 'INVALID_BODY',
         },
-        { status: 400, headers: WATCHLIST_CORS_HEADERS }
+        { status: 400, headers: WATCHLIST_POST_HEADERS }
       );
     }
     const { slug: requestedSlug, targetPrice, locale } = parsed.data;
@@ -462,7 +472,7 @@ export async function POST(request: NextRequest) {
           error: 'Choose a size before setting a price alert',
           code: 'SIZE_REQUIRED',
         },
-        { status: 422, headers: WATCHLIST_CORS_HEADERS }
+        { status: 422, headers: WATCHLIST_POST_HEADERS }
       );
     }
     const slug = itemTarget?.variantSlug ?? requestedSlug;
@@ -471,7 +481,7 @@ export async function POST(request: NextRequest) {
     if (!masterProduct) {
       return NextResponse.json(
         { ok: false, error: `Master product not found for slug: ${slug}` },
-        { status: 404, headers: WATCHLIST_CORS_HEADERS }
+        { status: 404, headers: WATCHLIST_POST_HEADERS }
       );
     }
 
@@ -486,7 +496,7 @@ export async function POST(request: NextRequest) {
             'Price alerts are not supported for non-retail place or organization entities',
           code: 'NON_RETAIL_ENTITY',
         },
-        { status: 422, headers: WATCHLIST_CORS_HEADERS }
+        { status: 422, headers: WATCHLIST_POST_HEADERS }
       );
     }
 
@@ -509,7 +519,7 @@ export async function POST(request: NextRequest) {
           error: 'targetPrice must be greater than 0',
           code: 'INVALID_BODY',
         },
-        { status: 400, headers: WATCHLIST_CORS_HEADERS }
+        { status: 400, headers: WATCHLIST_POST_HEADERS }
       );
     }
     const { currentMinPrice } = resolveWatchlistMasterPriceBounds(
@@ -536,7 +546,7 @@ export async function POST(request: NextRequest) {
     if (rejection) {
       return NextResponse.json(
         { ok: false, error: rejection.error, code: rejection.code },
-        { status: rejection.status, headers: WATCHLIST_CORS_HEADERS }
+        { status: rejection.status, headers: WATCHLIST_POST_HEADERS }
       );
     }
 
@@ -551,7 +561,7 @@ export async function POST(request: NextRequest) {
           error: 'Could not save the price alert',
           code: 'PERSIST_FAILED',
         },
-        { status: 502, headers: WATCHLIST_CORS_HEADERS }
+        { status: 502, headers: WATCHLIST_POST_HEADERS }
       );
     }
 
@@ -570,7 +580,7 @@ export async function POST(request: NextRequest) {
             radar_signal: radarSignal,
           },
         },
-        { status: 200, headers: WATCHLIST_CORS_HEADERS }
+        { status: 200, headers: WATCHLIST_POST_HEADERS }
       );
     }
 
@@ -594,7 +604,7 @@ export async function POST(request: NextRequest) {
           updated_at: new Date().toISOString(),
         },
       },
-      { status: 200, headers: WATCHLIST_CORS_HEADERS }
+      { status: 200, headers: WATCHLIST_POST_HEADERS }
     );
   } catch (error) {
     log.error('POST failed', { error: serializeError(error) });
@@ -602,7 +612,7 @@ export async function POST(request: NextRequest) {
       500,
       'Internal server error',
       error,
-      WATCHLIST_CORS_HEADERS
+      WATCHLIST_POST_HEADERS
     );
   }
 }

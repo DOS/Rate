@@ -321,6 +321,14 @@ const WEB_LONG_TERM_RE =
   /(?:sau\s*\d+\s*(?:tháng|năm|tuần)|dùng\s*(?:được\s*)?\d+\s*(?:tháng|năm)|cập\s*nhật\s*sau)/i;
 
 /**
+ * Strips trailing whitespace and punctuation (`.`, `!`, `,`) from a review
+ * comment in linear time without regex backtracking.
+ */
+export function stripTrailingReviewPunctuation(comment: string): string {
+  return comment.replace(/(?<![\s.!,])[\s.!,]+$/u, '').trim();
+}
+
+/**
  * Evaluates a `ReviewItem` on the 6 independent axes of Review Trust Model v2
  * (`Docs/Platform/review-trust-model.html` Sections 3, 5, 9, 15).
  */
@@ -353,7 +361,7 @@ export function evaluateReviewTrustAssessment(
   const comment = (typeof review.comment === 'string' ? review.comment : '')
     .normalize('NFC')
     .trim();
-  const cleanText = comment.replace(/[\s.!,]+$/u, '').trim();
+  const cleanText = stripTrailingReviewPunctuation(comment);
   const hasShipping = WEB_SHIPPING_ASPECT_RE.test(comment);
   const hasProduct = REVIEW_PRODUCT_ASPECT_RE.test(comment);
   const shippingOnly =
@@ -1044,7 +1052,7 @@ export function isImageUrl(value: unknown): value is string {
   if (/^\/(?!\/)\S+$/.test(trimmed)) {
     return !trimmed.includes('..') && !trimmed.includes('\\');
   }
-  if (!/^(?:https?:)?\/\/[^\s/?#]+\S*$/i.test(trimmed)) return false;
+  if (!/^(?:https?:)?\/\/[^\s/?#]+(?:[/?#]\S*)?$/i.test(trimmed)) return false;
   try {
     const parsed = new URL(
       trimmed.startsWith('//') ? `https:${trimmed}` : trimmed
@@ -2106,6 +2114,26 @@ export function getMasterProductCategorySlug(
   return 'smartphones';
 }
 
+/** Trims leading and trailing `/` characters in linear time without regex backtracking. */
+function trimOuterSlashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 47) start++;
+  while (end > start && value.charCodeAt(end - 1) === 47) end--;
+  return start === 0 && end === value.length ? value : value.slice(start, end);
+}
+
+/** Trims trailing `-` and `_` characters in linear time without regex backtracking. */
+function trimTrailingSlugSeparators(value: string): string {
+  let end = value.length;
+  while (end > 0) {
+    const code = value.charCodeAt(end - 1);
+    if (code !== 45 && code !== 95) break;
+    end--;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
 /**
  * Resolve the canonical product detail route (`/smartphones/[slug]`, `/tablets/[slug]`, `/laptops/[slug]`, `/smartwatches/[slug]`, or `/earbuds/[slug]`)
  * for a MasterProduct across all 5 categories.
@@ -2128,11 +2156,9 @@ export function getMasterProductHref(
   const catSlug = getMasterProductCategorySlug(safeProduct, categorySlugById);
   const rawSlug =
     typeof safeProduct.slug === 'string'
-      ? safeProduct.slug
-          .replace(/\p{Cc}+/gu, '')
-          .trim()
-          .replace(/^\/+|\/+$/g, '')
-          .slice(0, 256)
+      ? trimOuterSlashes(
+          safeProduct.slug.replace(/\p{Cc}+/gu, '').trim()
+        ).slice(0, 256)
       : '';
   const safeSlug =
     /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$/.test(rawSlug) &&
@@ -2873,7 +2899,7 @@ function sha1Hex10(input: string): string {
  * (`<= 128` chars, matching `AnPhatScraper.sanitizeAnPhatItemId` in `DOS/Rate-Services`).
  */
 export function sanitizeAnPhatItemId(rawKey: string): string {
-  const cleaned = rawKey.trim().replace(/^\/+|\/+$/g, '');
+  const cleaned = trimOuterSlashes(rawKey.trim());
   if (!cleaned) return '';
   const normalized = cleaned.toLowerCase().replace(/[^a-z0-9-]/g, (ch) => {
     const hex = ch.codePointAt(0)?.toString(16).padStart(2, '0') ?? '00';
@@ -2886,7 +2912,7 @@ export function sanitizeAnPhatItemId(rawKey: string): string {
   }
   const digest = sha1Hex10(normalized);
   const keepLen = Math.max(1, maxSlugLen - digest.length - 1);
-  let trimmed = normalized.slice(0, keepLen).replace(/[-_]+$/g, '');
+  let trimmed = trimTrailingSlugSeparators(normalized.slice(0, keepLen));
   if (!trimmed) trimmed = normalized.slice(0, keepLen);
   return `ap-${trimmed}-${digest}`;
 }
@@ -3419,15 +3445,42 @@ export function parseEcommerceUrlOrQuery(raw: string): ParsedEcommerceUrl {
 }
 
 const ECOMMERCE_SLUG_NOISE_PHRASES_REGEX =
-  /(?:^|[\s,.|-]+)(?:điện thoại di động|dien thoai di dong|điện thoại|dien thoai|di động|di dong|smartphone|máy tính bảng|may tinh bang|tablet|máy tính xách tay|may tinh xach tay|laptop|đồng hồ thông minh|dong ho thong minh|smartwatch|tai nghe bluetooth true wireless|tai nghe bluetooth không dây|tai nghe bluetooth khong day|tai nghe chụp tai chống ồn|tai nghe chup tai chong on|tai nghe bluetooth|tai nghe không dây|tai nghe khong day|tai nghe true wireless|tai nghe nhét tai|tai nghe nhet tai|tai nghe(?!\s+(?:có dây|co day))|earbuds|chính hãng vn\/a|chinh hang vn a|chinh hang vna|chính hãng|chinh hang|vn\/a|vn a|vna|fullbox|mới 100%|moi 100%|moi 100|nguyên seal|nguyen seal|trả góp 0%|tra gop 0%|trả góp|tra gop|bảo hành \d+ tháng|bao hanh \d+ thang|bảo hành chính hãng|bao hanh chinh hang|freeship|hoả tốc|hỏa tốc|hoa toc|giá rẻ|gia re|nhập khẩu|nhap khau|quốc tế|quoc te)(?=$|[\s,.|-])/giu;
+  /(?<=^|[\s,.|-])(?:điện thoại di động|dien thoai di dong|điện thoại|dien thoai|di động|di dong|smartphone|máy tính bảng|may tinh bang|tablet|máy tính xách tay|may tinh xach tay|laptop|đồng hồ thông minh|dong ho thong minh|smartwatch|tai nghe bluetooth true wireless|tai nghe bluetooth không dây|tai nghe bluetooth khong day|tai nghe chụp tai chống ồn|tai nghe chup tai chong on|tai nghe bluetooth|tai nghe không dây|tai nghe khong day|tai nghe true wireless|tai nghe nhét tai|tai nghe nhet tai|tai nghe(?!\s+(?:có dây|co day))|earbuds|chính hãng vn\/a|chinh hang vn a|chinh hang vna|chính hãng|chinh hang|vn\/a|vn a|vna|fullbox|mới 100%|moi 100%|moi 100|nguyên seal|nguyen seal|trả góp 0%|tra gop 0%|trả góp|tra gop|bảo hành \d+ tháng|bao hanh \d+ thang|bảo hành chính hãng|bao hanh chinh hang|freeship|hoả tốc|hỏa tốc|hoa toc|giá rẻ|gia re|nhập khẩu|nhap khau|quốc tế|quoc te)(?=$|[\s,.|-])/giu;
+
+const ECOMMERCE_NOISE_DELIMITER_CHAR_RE = /^[\s,.|-]$/u;
+
+/**
+ * Strips delimited e-commerce noise phrases and any contiguous run of leading
+ * delimiters (`[\s,.|-]+`) in linear time so multi-delimiter boundaries behave
+ * identically without a polynomial prefix quantifier.
+ */
+function stripDelimitedNoisePhrases(text: string): string {
+  ECOMMERCE_SLUG_NOISE_PHRASES_REGEX.lastIndex = 0;
+  let out = '';
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = ECOMMERCE_SLUG_NOISE_PHRASES_REGEX.exec(text)) !== null) {
+    let prefixEnd = match.index;
+    while (
+      prefixEnd > cursor &&
+      ECOMMERCE_NOISE_DELIMITER_CHAR_RE.test(text[prefixEnd - 1]!)
+    ) {
+      prefixEnd--;
+    }
+    out += `${text.slice(cursor, prefixEnd)} `;
+    cursor = match.index + match[0].length;
+  }
+  if (cursor === 0) return text;
+  return out + text.slice(cursor);
+}
 
 export function stripEcommerceNoiseTokens(rawText: string): string {
   if (typeof rawText !== 'string') return '';
-  return rawText
+  const withoutBrackets = rawText
     .replace(/\p{Cc}+/gu, ' ')
-    .replace(/\[[^\]]*\]/g, ' ')
-    .replace(/\([^)]*\)/g, ' ')
-    .replace(ECOMMERCE_SLUG_NOISE_PHRASES_REGEX, ' ')
+    .replace(/\[[^[\]]*\]/g, ' ')
+    .replace(/\([^()]*\)/g, ' ');
+  return stripDelimitedNoisePhrases(withoutBrackets)
     .replace(/\s+/g, ' ')
     .trim();
 }

@@ -35,6 +35,7 @@ const REVIEW_VOTE_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Allow-Headers':
     'Content-Type, Authorization, X-Rate-Extension-Version',
+  'Cache-Control': 'private, no-store',
 };
 
 const UUID_REGEX =

@@ -10,27 +10,40 @@ export const DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS = 60;
 /** A server can ask for no longer than this. */
 export const MAX_RATE_LIMIT_COOLDOWN_SECONDS = 600;
 
+export interface ParseRetryAfterOptions {
+  minSeconds?: number;
+  maxSeconds?: number;
+  maxLength?: number;
+}
+
 /**
  * The seconds a `Retry-After` header asks to wait: delta-seconds ("60", any number of
- * digits) or an HTTP date, capped at MAX_RATE_LIMIT_COOLDOWN_SECONDS. Null when it is
- * missing or unreadable.
+ * digits) or an HTTP date, clamped to `[minSeconds, maxSeconds]` (defaulting to
+ * `[0, MAX_RATE_LIMIT_COOLDOWN_SECONDS]`). Null when it is missing, exceeds
+ * `maxLength` (after trimming), or is unreadable.
  */
 export function parseRetryAfterSeconds(
   header: string | null | undefined,
-  nowMs: number
+  nowMs: number,
+  options?: ParseRetryAfterOptions
 ): number | null {
+  const minSeconds = options?.minSeconds ?? 0;
+  const maxSeconds = options?.maxSeconds ?? MAX_RATE_LIMIT_COOLDOWN_SECONDS;
+  const maxLength = options?.maxLength;
   if (typeof header !== 'string') return null;
   const value = header.trim();
-  if (!value) return null;
+  if (!value || (maxLength !== undefined && value.length > maxLength)) {
+    return null;
+  }
   if (/^\d+$/.test(value)) {
-    return Math.min(Number(value), MAX_RATE_LIMIT_COOLDOWN_SECONDS);
+    return Math.min(Math.max(Number(value), minSeconds), maxSeconds);
   }
   // An HTTP date names its weekday and month; a bare "-5" or "1.5" is no date.
   if (!/[a-z]/i.test(value)) return null;
   const dateMs = Date.parse(value);
   if (!Number.isFinite(dateMs)) return null;
   const seconds = Math.ceil((dateMs - nowMs) / 1000);
-  return Math.min(Math.max(seconds, 0), MAX_RATE_LIMIT_COOLDOWN_SECONDS);
+  return Math.min(Math.max(seconds, minSeconds), maxSeconds);
 }
 
 /** When lookups may resume after a 429: now plus the asked (or default) wait. */
