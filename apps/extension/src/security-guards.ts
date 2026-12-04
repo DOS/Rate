@@ -1039,3 +1039,33 @@ export function buildCrowdIngestPayload(
     userConsentOptIn: true,
   };
 }
+
+/**
+ * Validates and unwraps the JSON payload returned by the extension lookup
+ * endpoint, rejecting non-plain objects, explicit `ok: false`, and
+ * non-plain-object `data` values (DOS/Rate#2696).
+ */
+export function parseLookupJsonPayload(
+  raw: unknown
+): { ok: true; data: ExtensionLookupData | null } | { ok: false } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false };
+  }
+  const obj = raw as Record<string, unknown>;
+  const ok = Object.prototype.hasOwnProperty.call(obj, 'ok')
+    ? obj.ok
+    : undefined;
+  if (ok === false) {
+    return { ok: false };
+  }
+  const data = Object.prototype.hasOwnProperty.call(obj, 'data')
+    ? obj.data
+    : undefined;
+  if (data === undefined || data === null) {
+    return { ok: true, data: null };
+  }
+  if (typeof data !== 'object' || Array.isArray(data)) {
+    return { ok: false };
+  }
+  return { ok: true, data: data as ExtensionLookupData };
+}

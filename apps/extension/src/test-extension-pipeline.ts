@@ -25,6 +25,7 @@ import {
   isPrivilegedExtensionSender,
   normalizeAllowedApiBaseUrl,
   normalizeFiveStarRating,
+  parseLookupJsonPayload,
   selectFreshestSessionSignal,
   shouldRenderTrustPill,
 } from './security-guards.js';
@@ -18971,6 +18972,78 @@ async function runTests() {
     );
     console.log(
       '  ✅ [DOS/Rate#2677: safe canonicalUrl pathname parsing in ecommerce-detector] Verified'
+    );
+  }
+
+  // DOS/Rate#2696: validate lookup JSON payload shape and own-property checks in onboarding storage listener
+  {
+    assert.deepEqual(parseLookupJsonPayload(null), { ok: false });
+    assert.deepEqual(parseLookupJsonPayload([]), { ok: false });
+    assert.deepEqual(parseLookupJsonPayload(42), { ok: false });
+    assert.deepEqual(parseLookupJsonPayload('str'), { ok: false });
+    assert.deepEqual(parseLookupJsonPayload({ ok: false }), { ok: false });
+    assert.deepEqual(parseLookupJsonPayload({ ok: true, data: null }), {
+      ok: true,
+      data: null,
+    });
+    assert.deepEqual(parseLookupJsonPayload({ ok: true }), {
+      ok: true,
+      data: null,
+    });
+    assert.deepEqual(parseLookupJsonPayload({ ok: true, data: [] }), {
+      ok: false,
+    });
+    assert.deepEqual(parseLookupJsonPayload({ ok: true, data: 'bad' }), {
+      ok: false,
+    });
+    assert.deepEqual(
+      parseLookupJsonPayload({ ok: true, data: { matched: true } }),
+      {
+        ok: true,
+        data: { matched: true },
+      }
+    );
+
+    const inheritedProto = { ok: false, data: { matched: true } };
+    const inheritedPayload = Object.create(inheritedProto) as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(
+      parseLookupJsonPayload(inheritedPayload),
+      { ok: true, data: null },
+      'parseLookupJsonPayload must ignore inherited ok/data properties'
+    );
+
+    const onboardingSrc = fs.readFileSync(
+      path.resolve(__dirname, 'onboarding/onboarding.ts'),
+      'utf8'
+    );
+    assert.ok(
+      onboardingSrc.includes(
+        "Object.prototype.hasOwnProperty.call(\n      changes,\n      'crowdContributeOptIn'"
+      ) ||
+        onboardingSrc.includes(
+          "Object.prototype.hasOwnProperty.call(changes, 'crowdContributeOptIn')"
+        ),
+      'onboarding.ts must check crowdContributeOptIn via Object.prototype.hasOwnProperty.call'
+    );
+    assert.ok(
+      onboardingSrc.includes(
+        "Object.prototype.hasOwnProperty.call(\n      changes,\n      'crowdConsentVersion'"
+      ) ||
+        onboardingSrc.includes(
+          "Object.prototype.hasOwnProperty.call(changes, 'crowdConsentVersion')"
+        ),
+      'onboarding.ts must check crowdConsentVersion via Object.prototype.hasOwnProperty.call'
+    );
+    assert.ok(
+      !onboardingSrc.includes('in changes'),
+      'onboarding.ts must not use `in changes` for storage change keys'
+    );
+
+    console.log(
+      '  ✅ [DOS/Rate#2696: parseLookupJsonPayload validation and onboarding own-property storage guard] Verified'
     );
   }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
