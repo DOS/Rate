@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { Link } from '@/lib/navigation';
 import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain';
@@ -87,6 +87,120 @@ export function sanitizeQuarantineTextField(
     .slice(0, maxLength);
 }
 
+export interface QuarantineIngestPayload {
+  url: string;
+  title: string;
+  price: number;
+  originalPrice?: number;
+  selectedVariant?: string;
+  userConsentOptIn: boolean;
+}
+
+export interface QuarantineSubmitCallbacks {
+  readonly isMounted?: () => boolean;
+  readonly onResult: (result: SubmitResult) => void;
+  readonly onClearSubmitting: () => void;
+}
+
+function isSubmitAbortError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'name' in err &&
+    (err as { name?: unknown }).name === 'AbortError'
+  );
+}
+
+/**
+ * Submits a community quarantine payload with redirect error mode,
+ * unmount-safe abort tracking, and unread stream cancellation.
+ */
+export async function submitCommunityQuarantine(
+  payload: QuarantineIngestPayload,
+  submitAbortRef: { current: AbortController | null },
+  callbacks: QuarantineSubmitCallbacks
+): Promise<void> {
+  submitAbortRef.current?.abort();
+  const controller = new AbortController();
+  submitAbortRef.current = controller;
+
+  const isCurrent = () =>
+    (callbacks.isMounted ? callbacks.isMounted() : true) &&
+    !controller.signal.aborted &&
+    submitAbortRef.current === controller;
+
+  try {
+    const res = await fetch('/api/v1/rate/extension/ingest', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      redirect: 'error',
+      signal: controller.signal,
+      body: JSON.stringify(payload),
+    });
+    if (!isCurrent()) {
+      void res.body?.cancel?.()?.catch?.(() => {});
+      return;
+    }
+    if (!res.ok) {
+      void res.body?.cancel?.()?.catch?.(() => {});
+      callbacks.onResult({
+        accepted: false,
+        outcome:
+          res.status === 429
+            ? 'rateLimited'
+            : res.status === 400
+              ? 'invalidInput'
+              : 'failed',
+        jobId: null,
+      });
+      return;
+    }
+    const body = (await res.json().catch(() => null)) as IngestResponse | null;
+    if (!isCurrent()) {
+      return;
+    }
+    if (body?.ok && body.data) {
+      // A dry run (no database configured) queues nothing, so it is not
+      // reported as received.
+      const accepted =
+        body.data.accepted === true &&
+        body.data.jobState !== 'quarantined_dry_run';
+      callbacks.onResult({
+        accepted,
+        outcome: accepted
+          ? 'accepted'
+          : outcomeFromJobState(body.data.jobState),
+        jobId: accepted ? (body.data.jobId ?? null) : null,
+      });
+    } else {
+      callbacks.onResult({
+        accepted: false,
+        outcome: 'failed',
+        jobId: null,
+      });
+    }
+  } catch (err) {
+    if (
+      (callbacks.isMounted && !callbacks.isMounted()) ||
+      controller.signal.aborted ||
+      isSubmitAbortError(err) ||
+      submitAbortRef.current !== controller
+    ) {
+      return;
+    }
+    callbacks.onResult({ accepted: false, outcome: 'failed', jobId: null });
+  } finally {
+    if (submitAbortRef.current === controller) {
+      submitAbortRef.current = null;
+      if (!callbacks.isMounted || callbacks.isMounted()) {
+        callbacks.onClearSubmitting();
+      }
+    }
+  }
+}
+
 export default function CommunityQuarantineSubmitForm() {
   const t = useTranslations('staticPages');
   const fieldId = useId();
@@ -98,9 +212,21 @@ export default function CommunityQuarantineSubmitForm() {
   const [consentGranted, setConsentGranted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [result, setResult] = useState<SubmitResult | null>(null);
+  const mountedRef = useRef(true);
+  const submitAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      submitAbortRef.current?.abort();
+      submitAbortRef.current = null;
+    };
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setIsSubmitting(true);
     setResult(null);
 
@@ -133,54 +259,22 @@ export default function CommunityQuarantineSubmitForm() {
       return;
     }
 
-    try {
-      const res = await fetch('/api/v1/rate/extension/ingest', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          url: safeUrl,
-          title: safeTitle,
-          price: safePrice,
-          originalPrice: safeOriginalPrice ?? undefined,
-          selectedVariant: safeSku || undefined,
-          userConsentOptIn: consentGranted,
-        }),
-      });
-      const body = (await res
-        .json()
-        .catch(() => null)) as IngestResponse | null;
-      if (res.ok && body?.ok && body.data) {
-        // A dry run (no database configured) queues nothing, so it is not
-        // reported as received.
-        const accepted =
-          body.data.accepted === true &&
-          body.data.jobState !== 'quarantined_dry_run';
-        setResult({
-          accepted,
-          outcome: accepted
-            ? 'accepted'
-            : outcomeFromJobState(body.data.jobState),
-          jobId: accepted ? (body.data.jobId ?? null) : null,
-        });
-      } else {
-        setResult({
-          accepted: false,
-          outcome:
-            res.status === 429
-              ? 'rateLimited'
-              : res.status === 400
-                ? 'invalidInput'
-                : 'failed',
-          jobId: null,
-        });
+    await submitCommunityQuarantine(
+      {
+        url: safeUrl,
+        title: safeTitle,
+        price: safePrice,
+        originalPrice: safeOriginalPrice ?? undefined,
+        selectedVariant: safeSku || undefined,
+        userConsentOptIn: consentGranted,
+      },
+      submitAbortRef,
+      {
+        isMounted: () => mountedRef.current,
+        onResult: setResult,
+        onClearSubmitting: () => setIsSubmitting(false),
       }
-    } catch {
-      setResult({ accepted: false, outcome: 'failed', jobId: null });
-    } finally {
-      setIsSubmitting(false);
-    }
+    );
   };
 
   return (
