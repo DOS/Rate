@@ -153,6 +153,9 @@ const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
+const ownProp = (obj: Record<string, unknown>, key: string): unknown =>
+  Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+
 const has = <T extends string>(list: readonly T[], v: unknown): v is T =>
   typeof v === 'string' && (list as readonly string[]).includes(v);
 
@@ -191,6 +194,7 @@ export function isExtensionMarketplaceHost(
   host: string
 ): boolean {
   if (!hasOwnExtensionMarketplace(marketplace)) return false;
+  if (typeof host !== 'string') return false;
   const h = host.toLowerCase();
   return EXTENSION_MARKETPLACE_HOSTS[marketplace].some((allowed) => {
     if (!allowed.startsWith('.')) return h === allowed;
@@ -237,10 +241,39 @@ function listingUrlOk(v: unknown, marketplace: ExtensionMarketplace): boolean {
 /** ISO 8601 with a zone, as the RPC requires it. */
 // Seconds stop at 59 and offsets at ±15:59, the range Postgres accepts.
 const OBSERVED_AT_RE =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::[0-5]\d(?:\.\d{1,9})?)?(?:Z|[+-](?:0\d|1[0-5])(?::?[0-5]\d)?)$/;
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::[0-5]\d(?:\.\d{1,9})?)?(?:Z|[+-](?:0\d|1[0-5])(?::?[0-5]\d)?)$/;
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) return isLeapYear(year) ? 29 : 28;
+  if (month === 4 || month === 6 || month === 9 || month === 11) return 30;
+  return 31;
+}
 
 function observedAtMs(v: unknown): number {
-  if (typeof v !== 'string' || !OBSERVED_AT_RE.test(v)) return Number.NaN;
+  if (typeof v !== 'string') return Number.NaN;
+  const match = OBSERVED_AT_RE.exec(v);
+  if (!match) return Number.NaN;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  if (
+    month < 1 ||
+    month > 12 ||
+    hour < 0 ||
+    hour > 23 ||
+    minute < 0 ||
+    minute > 59 ||
+    day < 1 ||
+    day > daysInMonth(year, month)
+  ) {
+    return Number.NaN;
+  }
   // Date.parse wants the offset as ±hh:mm.
   const normalized = v
     .replace(/([+-]\d{2})$/, '$1:00')
@@ -264,18 +297,22 @@ export function parseExtensionObservationV1(
   for (const key of Object.keys(raw)) {
     if (!(KEYS as readonly string[]).includes(key)) return fail('observation');
   }
-  if (raw.schema_version !== EXTENSION_OBSERVATION_VERSION) {
+  if (ownProp(raw, 'schema_version') !== EXTENSION_OBSERVATION_VERSION) {
     return fail('schema_version');
   }
-  const marketplace = raw.marketplace;
+  const marketplace = ownProp(raw, 'marketplace');
   if (!has(EXTENSION_MARKETPLACES, marketplace)) return fail('marketplace');
-  if (!listingUrlOk(raw.listing_url, marketplace)) return fail('listing_url');
-  if (!idOk(raw.external_item_id, EXTENSION_OBSERVATION_LIMITS.itemIdMax)) {
+  const listingUrl = ownProp(raw, 'listing_url');
+  if (!listingUrlOk(listingUrl, marketplace)) return fail('listing_url');
+  const externalItemId = ownProp(raw, 'external_item_id');
+  if (!idOk(externalItemId, EXTENSION_OBSERVATION_LIMITS.itemIdMax)) {
     return fail('external_item_id');
   }
-  if (!nullableId(raw.external_shop_id)) return fail('external_shop_id');
-  if (!nullableId(raw.sku_id)) return fail('sku_id');
-  const variant = raw.variant_label;
+  const externalShopId = ownProp(raw, 'external_shop_id');
+  if (!nullableId(externalShopId)) return fail('external_shop_id');
+  const skuId = ownProp(raw, 'sku_id');
+  if (!nullableId(skuId)) return fail('sku_id');
+  const variant = ownProp(raw, 'variant_label');
   if (
     variant !== null &&
     (typeof variant !== 'string' ||
@@ -286,16 +323,15 @@ export function parseExtensionObservationV1(
   ) {
     return fail('variant_label');
   }
-  if (!priceOk(raw.price_vnd)) return fail('price_vnd');
-  const listPrice = raw.list_price_vnd;
-  if (
-    listPrice !== null &&
-    (!priceOk(listPrice) || listPrice < raw.price_vnd)
-  ) {
+  const priceVnd = ownProp(raw, 'price_vnd');
+  if (!priceOk(priceVnd)) return fail('price_vnd');
+  const listPrice = ownProp(raw, 'list_price_vnd');
+  if (listPrice !== null && (!priceOk(listPrice) || listPrice < priceVnd)) {
     return fail('list_price_vnd');
   }
-  if (!has(EXTENSION_STOCK_STATES, raw.stock_state)) return fail('stock_state');
-  const qty = raw.stock_qty;
+  const stockState = ownProp(raw, 'stock_state');
+  if (!has(EXTENSION_STOCK_STATES, stockState)) return fail('stock_state');
+  const qty = ownProp(raw, 'stock_qty');
   if (
     qty !== null &&
     (typeof qty !== 'number' ||
@@ -305,7 +341,8 @@ export function parseExtensionObservationV1(
   ) {
     return fail('stock_qty');
   }
-  const observedMs = observedAtMs(raw.observed_at);
+  const observedAt = ownProp(raw, 'observed_at');
+  const observedMs = observedAtMs(observedAt);
   if (
     !Number.isFinite(observedMs) ||
     observedMs > nowMs + EXTENSION_OBSERVATION_LIMITS.futureSkewMs ||
@@ -313,16 +350,17 @@ export function parseExtensionObservationV1(
   ) {
     return fail('observed_at');
   }
-  const extractor = raw.extractor;
+  const extractor = ownProp(raw, 'extractor');
   if (!isRecord(extractor)) return fail('extractor');
   for (const key of Object.keys(extractor)) {
     if (key !== 'source' && key !== 'extension_version')
       return fail('extractor');
   }
-  if (!has(EXTENSION_EXTRACTOR_SOURCES, extractor.source)) {
+  const extractorSource = ownProp(extractor, 'source');
+  if (!has(EXTENSION_EXTRACTOR_SOURCES, extractorSource)) {
     return fail('extractor.source');
   }
-  const version = extractor.extension_version;
+  const version = ownProp(extractor, 'extension_version');
   if (
     typeof version !== 'string' ||
     version.length < 1 ||
@@ -336,18 +374,18 @@ export function parseExtensionObservationV1(
     value: {
       schema_version: 1,
       marketplace,
-      listing_url: raw.listing_url as string,
-      external_item_id: raw.external_item_id as string,
-      external_shop_id: raw.external_shop_id as string | null,
-      sku_id: raw.sku_id as string | null,
+      listing_url: listingUrl as string,
+      external_item_id: externalItemId as string,
+      external_shop_id: externalShopId as string | null,
+      sku_id: skuId as string | null,
       variant_label: variant as string | null,
-      price_vnd: raw.price_vnd as number,
+      price_vnd: priceVnd as number,
       list_price_vnd: listPrice as number | null,
-      stock_state: raw.stock_state as ExtensionStockState,
+      stock_state: stockState,
       stock_qty: qty as number | null,
-      observed_at: raw.observed_at as string,
+      observed_at: observedAt as string,
       extractor: {
-        source: extractor.source,
+        source: extractorSource,
         extension_version: version,
       },
     },
