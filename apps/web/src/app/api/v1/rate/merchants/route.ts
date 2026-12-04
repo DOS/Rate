@@ -10,6 +10,11 @@ import {
   SUPPORTED_PLATFORM_SLUGS,
 } from '@/server/rate/api-handler';
 
+const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  'Cache-Control': 'no-store',
+};
+
 export async function OPTIONS() {
   return new NextResponse(null, {
     status: 204,
@@ -35,7 +40,7 @@ export async function GET(request: NextRequest) {
         400,
         'Unknown platform',
         undefined,
-        PUBLIC_API_CORS_HEADERS
+        PUBLIC_API_ERROR_HEADERS
       );
     }
     const platform = rawPlatform || undefined;
@@ -90,7 +95,7 @@ export async function GET(request: NextRequest) {
       500,
       'Failed to fetch merchants list',
       error,
-      PUBLIC_API_CORS_HEADERS
+      PUBLIC_API_ERROR_HEADERS
     );
   }
 }

@@ -22,6 +22,11 @@ const CACHE_HEADERS = {
   'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
 };
 
+const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  'Cache-Control': 'no-store',
+};
+
 export async function OPTIONS() {
   return new NextResponse(null, {
     status: 204,
@@ -35,7 +40,12 @@ export async function GET(req: NextRequest) {
     parseBoundedStringParam(searchParams.get('category'), 32)
   );
   if (!category) {
-    return jsonApiError(400, 'Unknown leaderboard category');
+    return jsonApiError(
+      400,
+      'Unknown leaderboard category',
+      undefined,
+      PUBLIC_API_ERROR_HEADERS
+    );
   }
   const locale = normalizeRateLocale(
     parseBoundedStringParam(searchParams.get('locale'), 8)
@@ -55,8 +65,11 @@ export async function GET(req: NextRequest) {
       { headers: CACHE_HEADERS }
     );
   } catch {
-    return jsonApiError(503, 'Leaderboard rows are unavailable', undefined, {
-      'Cache-Control': 'no-store',
-    });
+    return jsonApiError(
+      503,
+      'Leaderboard rows are unavailable',
+      undefined,
+      PUBLIC_API_ERROR_HEADERS
+    );
   }
 }

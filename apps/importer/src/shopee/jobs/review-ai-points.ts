@@ -281,6 +281,7 @@ export function dosAiReviewAiClient(
           ...init,
           headers: { Authorization: `Bearer ${apiKey}`, ...(init.headers ?? {}) },
           signal: controller.signal,
+          redirect: 'error',
         });
         status = response.status;
         text = await response.text();

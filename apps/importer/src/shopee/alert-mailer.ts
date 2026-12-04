@@ -650,6 +650,7 @@ export async function sendPriceAlertEmail(
       headers: rendered.headers,
     }),
     signal: AbortSignal.timeout(timeoutMs),
+    redirect: 'error',
   });
 
   const rawBody = await response.text();
@@ -721,6 +722,7 @@ export async function fetchResendUnsubscribedEmails(
         Accept: 'application/json',
       },
       signal: AbortSignal.timeout(timeoutMs),
+      redirect: 'error',
     });
 
     const rawBody = await response.text();

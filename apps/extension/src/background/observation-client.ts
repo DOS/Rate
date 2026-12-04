@@ -48,6 +48,11 @@ const TIMEOUT_MS = 8_000;
 
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** Cancels an unread Response stream so aborted/non-OK fetches do not leak sockets. */
+export function releaseResponseBody(res: Response): void {
+  void res.body?.cancel?.()?.catch?.(() => {});
+}
+
 interface SubmitterRecord {
   id: string;
   apiBaseUrl: string;
@@ -233,30 +238,35 @@ export class ObservationClient {
           {
             method: 'DELETE',
             headers: this.headers(true),
+            redirect: 'error',
             signal: AbortSignal.timeout(TIMEOUT_MS),
             body: JSON.stringify({ submitterId: record.id }),
           }
         );
-        if (res.status === 200 || res.status === 400) continue;
-        const retryAfter = parseRetryAfterSeconds(
-          res.headers.get('Retry-After'),
-          this.deps.now(),
-          OBSERVATION_RETRY_AFTER_OPTIONS
-        );
-        if (res.status === 404) {
-          await this.hold(
-            record.apiBaseUrl,
-            retryAfter ?? OBSERVATION_OFF_HOLD_SECONDS
+        try {
+          if (res.status === 200 || res.status === 400) continue;
+          const retryAfter = parseRetryAfterSeconds(
+            res.headers.get('Retry-After'),
+            this.deps.now(),
+            OBSERVATION_RETRY_AFTER_OPTIONS
           );
-        } else if (res.status === 429) {
-          await this.hold(
-            record.apiBaseUrl,
-            retryAfter ?? OBSERVATION_DEFAULT_HOLD_SECONDS
-          );
-        } else if (!res.ok && retryAfter !== null) {
-          await this.hold(record.apiBaseUrl, retryAfter);
+          if (res.status === 404) {
+            await this.hold(
+              record.apiBaseUrl,
+              retryAfter ?? OBSERVATION_OFF_HOLD_SECONDS
+            );
+          } else if (res.status === 429) {
+            await this.hold(
+              record.apiBaseUrl,
+              retryAfter ?? OBSERVATION_DEFAULT_HOLD_SECONDS
+            );
+          } else if (!res.ok && retryAfter !== null) {
+            await this.hold(record.apiBaseUrl, retryAfter);
+          }
+          left.push(record);
+        } finally {
+          releaseResponseBody(res);
         }
-        left.push(record);
       } catch {
         left.push(record);
       }
@@ -285,20 +295,28 @@ export class ObservationClient {
       {
         method: 'POST',
         headers: this.headers(false),
+        redirect: 'error',
         signal: AbortSignal.timeout(TIMEOUT_MS),
       }
     );
     if (!res.ok) {
-      if (res.status === 404) {
-        // NOT_ENABLED: the routes are off; ask again in an hour (or Retry-After).
-        const retryAfter = parseRetryAfterSeconds(
-          res.headers.get('Retry-After'),
-          this.deps.now(),
-          OBSERVATION_RETRY_AFTER_OPTIONS
-        );
-        await this.hold(apiBaseUrl, retryAfter ?? OBSERVATION_OFF_HOLD_SECONDS);
-      } else {
-        await this.holdFor(apiBaseUrl, res);
+      try {
+        if (res.status === 404) {
+          // NOT_ENABLED: the routes are off; ask again in an hour (or Retry-After).
+          const retryAfter = parseRetryAfterSeconds(
+            res.headers.get('Retry-After'),
+            this.deps.now(),
+            OBSERVATION_RETRY_AFTER_OPTIONS
+          );
+          await this.hold(
+            apiBaseUrl,
+            retryAfter ?? OBSERVATION_OFF_HOLD_SECONDS
+          );
+        } else {
+          await this.holdFor(apiBaseUrl, res);
+        }
+      } finally {
+        releaseResponseBody(res);
       }
       return null;
     }
@@ -340,12 +358,14 @@ export class ObservationClient {
           {
             method: 'POST',
             headers: this.headers(true),
+            redirect: 'error',
             signal: AbortSignal.timeout(TIMEOUT_MS),
             body: JSON.stringify({ submitterId: id, observation }),
           }
         );
         if (res.status === 404) {
           const code = await this.code(res);
+          releaseResponseBody(res);
           if (code === 'UNKNOWN_SUBMITTER') {
             // Deleted or purged on the server: get a new id next time.
             await this.deps.storage.remove(SUBMITTER_KEY);
@@ -363,7 +383,13 @@ export class ObservationClient {
             await this.holdFor(apiBaseUrl, res);
           }
         } else if (!res.ok) {
-          await this.holdFor(apiBaseUrl, res);
+          try {
+            await this.holdFor(apiBaseUrl, res);
+          } finally {
+            releaseResponseBody(res);
+          }
+        } else {
+          releaseResponseBody(res);
         }
       } catch {
         // Non-blocking: a lost observation is fine, a lost erasure is queued.

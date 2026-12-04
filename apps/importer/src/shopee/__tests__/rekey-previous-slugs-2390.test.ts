@@ -20,6 +20,7 @@ import {
   planRekey,
   runRekey as runRekeyWithDeps,
   slugStemFromKey,
+  trimOuterDashes,
   validateRekeyPairs,
   type ItemRow,
   type MasterRow,
@@ -1197,4 +1198,106 @@ test('#2460 args: --revert stands alone, --snapshot-dir needs --apply', () => {
     parseRekeyArgs(['--apply', '--expect', '3', '--snapshot-dir', 'out']).snapshotDir,
     'out'
   );
+});
+
+test('DOS/Rate#2533: --place-duplicates merges a duplicate place whose place_details stay on the archived master', async () => {
+  const db = new FakeDb();
+  const survivor = db.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  const old = db.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+  db.masterRefs.set(survivor.id, { placeDetails: 1 });
+  db.masterRefs.set(old.id, { placeDetails: 1 });
+  // Without the flag the pair stays blocked.
+  assert.match(await blockedReason(db), /1 place_details/);
+  const store = db.store();
+  const plan = await planRekey(store, LG_PAIR, { allowPlaceDuplicates: true });
+  assert.equal(plan.pairs[0]!.status, 'merge');
+  await runRekey(store, { pairs: LG_PAIR, apply: true, expect: plan.rows, placeDuplicates: true });
+  assert.equal(db.master('lg:as60ghwg0abae:unknown').status, 'archived');
+  assert.deepEqual(db.item('lg:as60ghwg0').metadata?.previous_slugs, ['lg-as60ghwg0abae']);
+  // The archived master keeps its place_details reference and nothing is deleted.
+  assert.equal(db.masterRefs.get(old.id)?.placeDetails, 1);
+  assert.equal(db.masters.length, 2);
+});
+
+test('DOS/Rate#2533: --place-duplicates still blocks when the survivor has no place_details', async () => {
+  const db = new FakeDb();
+  db.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  const old = db.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+  db.masterRefs.set(old.id, { placeDetails: 1 });
+  const plan = await planRekey(db.store(), LG_PAIR, { allowPlaceDuplicates: true });
+  assert.equal(plan.pairs[0]!.status, 'blocked');
+  assert.match(plan.pairs[0]!.reason!, /surviving master has no place_details/);
+  // The flag does not unblock other references.
+  const other = new FakeDb();
+  const s = other.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  const o = other.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+  other.masterRefs.set(s.id, { placeDetails: 1 });
+  other.masterRefs.set(o.id, { placeDetails: 1, itemRelations: 0 });
+  other.itemRefs.set(o.item_id!, { itemReviews: 2 });
+  const blocked = await planRekey(other.store(), LG_PAIR, {
+    allowPlaceDuplicates: true,
+  });
+  assert.match(blocked.pairs[0]!.reason!, /2 Item-direct review\(s\)/);
+});
+
+test('DOS/Rate#2533: parseRekeyArgs reads --place-duplicates strictly', () => {
+  const base = ['--pairs', 'a:b:c=d:e:f'];
+  assert.equal(parseRekeyArgs(base).placeDuplicates, undefined);
+  assert.equal(parseRekeyArgs([...base, '--place-duplicates']).placeDuplicates, true);
+  assert.throws(
+    () => parseRekeyArgs([...base, '--place-duplicates', '--place-duplicates']),
+    /repeated/
+  );
+});
+
+test('DOS/Rate#2612: trimOuterDashes and slugStemFromKey match parity and stay linear on 50k adversarial inputs', () => {
+  const cases: ReadonlyArray<readonly [string, string]> = [
+    ['', ''],
+    ['-', ''],
+    ['---', ''],
+    ['abc', 'abc'],
+    ['-abc', 'abc'],
+    ['abc-', 'abc'],
+    ['---abc---', 'abc'],
+    ['--a--b--', 'a--b'],
+    ['a-b-c', 'a-b-c'],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(trimOuterDashes(input), expected);
+  }
+
+  assert.equal(slugStemFromKey('samsung:55u8500h:unknown'), 'samsung-55u8500h');
+  assert.equal(slugStemFromKey('---Brand---:---Model_Name---:v1'), 'brand-------model-name');
+  assert.equal(slugStemFromKey('---:---:---'), '');
+  assert.equal(slugStemFromKey('lg:as60ghwg0.abae:unknown'), 'lg-as60ghwg0-abae');
+  assert.equal(slugStemFromKey(['LG', 'AS60GHWG0.ABAE', 'unknown'].join(':')), 'lg-as60ghwg0-abae');
+
+  const adversarialInputs = [
+    `x${'-'.repeat(50_000)}!`,
+    `${'-'.repeat(50_000)}!`,
+    '-'.repeat(50_000),
+  ];
+  for (const input of adversarialInputs) {
+    const startTrim = performance.now();
+    const trimmed = trimOuterDashes(input);
+    const trimElapsedMs = performance.now() - startTrim;
+    assert.ok(trimElapsedMs < 50, `trimOuterDashes took ${trimElapsedMs.toFixed(2)}ms`);
+
+    const modelKey = `${input}:${input}:unknown`;
+    const startSlug = performance.now();
+    const stem = slugStemFromKey(modelKey);
+    const slugElapsedMs = performance.now() - startSlug;
+    assert.ok(slugElapsedMs < 50, `slugStemFromKey took ${slugElapsedMs.toFixed(2)}ms`);
+
+    if (input === '-'.repeat(50_000)) {
+      assert.equal(trimmed, '');
+      assert.equal(stem, '');
+    } else if (input.startsWith('x')) {
+      assert.equal(trimmed, input);
+      assert.equal(stem, `x${'-'.repeat(50_002)}x`);
+    } else {
+      assert.equal(trimmed, '!');
+      assert.equal(stem, '');
+    }
+  }
 });
