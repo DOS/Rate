@@ -23,6 +23,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { formatNumber, toFormatLocale } from '@/lib/locale-format';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import {
   formatPlaceLocationDisplay,
   formatPlaceReferencePriceRange,
@@ -130,25 +131,7 @@ function syncChainBranchesUrl(state: ChainBranchesUrlState): void {
   syncChainBranchesHistory(window.location, window.history, state);
 }
 
-/** Safely cancels an unread fetch response body without throwing on closed streams. */
-export function cancelUnreadResponseBody(
-  res:
-    | { body?: { cancel?: () => Promise<unknown> | unknown } | null }
-    | null
-    | undefined
-): void {
-  try {
-    const cancelResult = res?.body?.cancel?.();
-    if (
-      cancelResult &&
-      typeof (cancelResult as PromiseLike<unknown>).then === 'function'
-    ) {
-      void Promise.resolve(cancelResult).catch(() => undefined);
-    }
-  } catch {
-    // Ignore stream cleanup failures on unread responses.
-  }
-}
+export { cancelUnreadResponseBody };
 
 export async function fetchChainBranchesPayload(
   url: string,

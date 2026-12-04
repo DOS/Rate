@@ -5,6 +5,7 @@ import { useLocale, useTranslations } from 'next-intl';
 import ContentText from '@/components/elementary/ContentText';
 import { BsBell, BsCheckCircle, BsExclamationTriangle } from 'react-icons/bs';
 import { Link } from '@/lib/navigation';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import type { MasterProduct } from '@repo/shared-data';
 import {
@@ -1001,24 +1002,7 @@ export function formatWatchlistPortfolioAverageRating(
   return `${s.slice(0, -digits)}.${s.slice(-digits)}`;
 }
 
-export function cancelUnreadResponseBody(
-  res:
-    | { body?: { cancel?: () => Promise<unknown> | unknown } | null }
-    | null
-    | undefined
-): void {
-  try {
-    const cancelResult = res?.body?.cancel?.();
-    if (
-      cancelResult &&
-      typeof (cancelResult as PromiseLike<unknown>).then === 'function'
-    ) {
-      void Promise.resolve(cancelResult).catch(() => undefined);
-    }
-  } catch {
-    // Never let stream cleanup turn a completed response into an error
-  }
-}
+export { cancelUnreadResponseBody };
 
 export function isAbortError(err: unknown): boolean {
   return (

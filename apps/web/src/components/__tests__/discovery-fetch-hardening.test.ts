@@ -206,7 +206,11 @@ describe('discovery fetch hardening source guards', () => {
       comboOptimizerPath,
     ]) {
       const source = fs.readFileSync(filePath, 'utf8');
-      assert.match(source, /export function cancelUnreadResponseBody\(/);
+      assert.match(
+        source,
+        /import\s*\{\s*cancelUnreadResponseBody\s*\}\s*from\s*['"]@\/lib\/fetch-response['"]/
+      );
+      assert.match(source, /export\s*\{\s*cancelUnreadResponseBody\s*\}/);
       assert.match(source, /cancelUnreadResponseBody\(/);
       assert.match(source, /new AbortController\(\)/);
       assert.match(source, /\.abort\(\)/);
