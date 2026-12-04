@@ -1,0 +1,446 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
+import {
+  computeProductRadarSignal,
+  getCachedCompareMasterProducts,
+  getCachedFilteredReviewCountsByMaster,
+  getCachedMasterProductBySlug,
+  getCachedMasterProductOffers,
+  getCachedMasterProductPriceHistory,
+  getCachedMasterProductReviewSummary,
+  getCachedMasterProducts,
+  getCachedMerchantProfileById,
+  getCachedMerchantsList,
+  getCachedRatePlatformStats,
+  getCrossPlatformDealRadar,
+  getMasterProductCategorySlug,
+  getMasterProductHref,
+} from '@/server/rate';
+import {
+  PUBLIC_API_CORS_HEADERS,
+  jsonApiError,
+  splitComparePinToken,
+} from '@/server/rate/api-handler';
+import { resolveApiItemContext } from '@/server/rate/item-api';
+import { resolveVersusPlan } from '@/server/rate/item-compare';
+import {
+  compareTarget,
+  dedupeCompareTargets,
+  inPairOrder,
+  lookupSlugAnyCase,
+  versusHref,
+  type CompareResolution,
+} from '@/lib/item-compare';
+import { getItemSlugsFor, whenItemModel } from '@/server/rate/item-directory';
+import {
+  getCachedCatalogSlugResolution,
+  getCachedItemVariants,
+} from '@/server/rate/item-route';
+import { EMPTY_RADAR_SIGNAL } from '@/lib/deal-radar';
+import {
+  rankMasterProductsForLeaderboard,
+  scoreMasterProductForLeaderboard,
+} from '@/lib/leaderboard-engine';
+import {
+  isMarkdownNegotiablePath,
+  normalizeMarkdownPath,
+  renderCategoryMarkdown,
+  renderDealsMarkdown,
+  renderHomeMarkdown,
+  renderLeaderboardMarkdown,
+  renderMerchantMarkdown,
+  renderMerchantsDirectoryMarkdown,
+  renderProductMarkdown,
+  renderVersusMarkdown,
+} from '@/lib/markdown-view';
+import { isOfferCurrent } from '@/lib/product-market-stats';
+import type {
+  CanonicalCategorySlug,
+  MasterProductPriceHistorySummary,
+  MerchantOffer,
+} from '@/lib/rate-api';
+import { isNonRetailCategoryOrEntity } from '@/lib/rate-domain';
+import { normalizeRateLocale } from '@/lib/rate-i18n';
+
+const MARKDOWN_SUCCESS_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  'Content-Type': 'text/markdown; charset=utf-8',
+  'X-Robots-Tag': 'noindex',
+  Vary: 'Accept',
+  'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=3600',
+};
+
+const MARKDOWN_ERROR_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  'X-Robots-Tag': 'noindex',
+  Vary: 'Accept',
+  'Cache-Control': 'no-store',
+};
+
+function markdownResponse(body: string): NextResponse {
+  return new NextResponse(body, {
+    status: 200,
+    headers: MARKDOWN_SUCCESS_HEADERS,
+  });
+}
+
+function notFoundResponse(message: string): NextResponse {
+  return NextResponse.json(
+    { ok: false, error: message, code: 'NOT_FOUND' },
+    { status: 404, headers: MARKDOWN_ERROR_HEADERS }
+  );
+}
+
+async function resolveVersusPairForMarkdown(
+  rawA: string,
+  rawB: string
+): Promise<[string, string] | null> {
+  const typedA = splitComparePinToken(rawA, true);
+  const typedB = splitComparePinToken(rawB, true);
+  const lowerA = splitComparePinToken(rawA, false);
+  const lowerB = splitComparePinToken(rawB, false);
+  const hasPinnedVariant =
+    typedA.variantKey !== null || typedB.variantKey !== null;
+
+  const plan = await resolveVersusPlan(typedA.slug, typedB.slug);
+  if (plan?.kind === 'not_found') return null;
+
+  if (plan?.kind === 'render' && !hasPinnedVariant) {
+    return [plan.slugA, plan.slugB];
+  }
+
+  if (plan || hasPinnedVariant) {
+    const resolved = await whenItemModel('markdown versus route', async () => {
+      const targets = await Promise.all(
+        [[typedA.slug, lowerA] as const, [typedB.slug, lowerB] as const].map(
+          async ([typedSlug, lower]) => {
+            const found = await lookupSlugAnyCase(
+              typedSlug,
+              getCachedCatalogSlugResolution
+            );
+            const catalogRes = found.found;
+            const cmpRes: CompareResolution =
+              !catalogRes || catalogRes.kind === 'unlinked'
+                ? { kind: 'unlinked' }
+                : catalogRes.kind === 'item'
+                  ? {
+                      kind: 'item',
+                      item: catalogRes.item,
+                      variants: await getCachedItemVariants(catalogRes.item),
+                    }
+                  : {
+                      kind: 'variant',
+                      item: catalogRes.item,
+                      variant: catalogRes.variant,
+                      variants: await getCachedItemVariants(catalogRes.item),
+                      retired: catalogRes.retired,
+                    };
+            return compareTarget(cmpRes, lower);
+          }
+        )
+      );
+      return dedupeCompareTargets(targets).map((t) => t.variantSlug);
+    });
+    if (resolved && resolved.length >= 2 && resolved[0] && resolved[1]) {
+      return [resolved[0], resolved[1]];
+    }
+    if (resolved) return null;
+  }
+
+  return [lowerA.slug, lowerB.slug];
+}
+
+export async function OPTIONS() {
+  return new NextResponse(null, {
+    status: 204,
+    headers: PUBLIC_API_CORS_HEADERS,
+  });
+}
+
+/**
+ * GET /api/v1/rate/markdown?path=<negotiable-path>&locale=vi|en|cs
+ * Renders clean, bounded Markdown views of public Rate.vn routes using cached
+ * server loaders only (no outbound untrusted fetches).
+ */
+export async function GET(request: NextRequest) {
+  try {
+    const { searchParams } = new URL(request.url);
+    const rawPath = searchParams.get('path') ?? '';
+    const locale = normalizeRateLocale(searchParams.get('locale'));
+
+    if (!isMarkdownNegotiablePath(rawPath)) {
+      return jsonApiError(
+        400,
+        'Invalid or non-negotiable path parameter',
+        undefined,
+        MARKDOWN_ERROR_HEADERS
+      );
+    }
+
+    const cleanPath = normalizeMarkdownPath(rawPath);
+    if (!cleanPath) {
+      return jsonApiError(
+        400,
+        'Invalid or non-negotiable path parameter',
+        undefined,
+        MARKDOWN_ERROR_HEADERS
+      );
+    }
+
+    const observedAt = new Date().toISOString();
+
+    if (cleanPath === '/') {
+      const [stats, radar] = await Promise.all([
+        getCachedRatePlatformStats(),
+        getCrossPlatformDealRadar({
+          categorySlug: 'all',
+          platform: 'all',
+          limit: 5,
+        }).catch(() => null),
+      ]);
+      return markdownResponse(
+        renderHomeMarkdown({
+          locale,
+          observedAt,
+          stats,
+          topDeals: radar?.genuineDeals,
+        })
+      );
+    }
+
+    if (cleanPath === '/deals') {
+      const radar = await getCrossPlatformDealRadar({
+        categorySlug: 'all',
+        platform: 'all',
+        limit: 15,
+      });
+      return markdownResponse(
+        renderDealsMarkdown({
+          locale,
+          observedAt: radar.generatedAt || observedAt,
+          radar,
+        })
+      );
+    }
+
+    if (cleanPath === '/leaderboard') {
+      const [allProducts, filteredReviewCounts] = await Promise.all([
+        getCachedMasterProducts({
+          categorySlug: 'smartphones',
+          limit: 500,
+          sort: 'rating_desc',
+        }),
+        getCachedFilteredReviewCountsByMaster().catch(
+          () => ({}) as Record<string, number>
+        ),
+      ]);
+      const scoped = allProducts.map((p) =>
+        applyCategorySpecTemplate(getMasterProductCategorySlug(p), p)
+      );
+      const ranked = rankMasterProductsForLeaderboard(scoped, {
+        category: 'smartphones',
+        criterion: 'combined',
+        priceSegment: 'all',
+        brand: 'all',
+        query: '',
+        filteredReviewCounts,
+      });
+      return markdownResponse(
+        renderLeaderboardMarkdown({
+          locale,
+          observedAt,
+          category: 'smartphones',
+          criterion: 'combined',
+          items: ranked.slice(0, 20),
+        })
+      );
+    }
+
+    if (cleanPath === '/merchants') {
+      const merchants = await getCachedMerchantsList({
+        sort: 'trust_desc',
+        limit: 25,
+      });
+      return markdownResponse(
+        renderMerchantsDirectoryMarkdown({
+          locale,
+          observedAt,
+          merchants,
+        })
+      );
+    }
+
+    if (cleanPath.startsWith('/merchants/')) {
+      const merchantSlug = cleanPath.slice('/merchants/'.length);
+      const profile = await getCachedMerchantProfileById(merchantSlug);
+      if (!profile) {
+        return notFoundResponse('Merchant not found');
+      }
+      const canonicalMerchantPath = `/merchants/${encodeURIComponent(
+        profile.slug || profile.id
+      )}`;
+      return markdownResponse(
+        renderMerchantMarkdown({
+          locale,
+          observedAt,
+          canonicalPath: canonicalMerchantPath,
+          profile,
+        })
+      );
+    }
+
+    if (cleanPath.startsWith('/compare/')) {
+      const versusPart = cleanPath.slice('/compare/'.length);
+      const vsParts = versusPart.split('-vs-');
+      if (vsParts.length !== 2 || !vsParts[0] || !vsParts[1]) {
+        return notFoundResponse('Invalid comparison pair');
+      }
+      const pair = await resolveVersusPairForMarkdown(vsParts[0], vsParts[1]);
+      if (!pair) {
+        return notFoundResponse('Comparison products not found');
+      }
+      const compared = await getCachedCompareMasterProducts(pair.join(','));
+      const [orderedA, orderedB] = inPairOrder(compared, pair);
+      if (!orderedA || !orderedB) {
+        return notFoundResponse('Comparison products not found');
+      }
+      const categorySlug = getMasterProductCategorySlug(orderedA);
+      const prodA = applyCategorySpecTemplate(categorySlug, orderedA);
+      const prodB = applyCategorySpecTemplate(
+        getMasterProductCategorySlug(orderedB),
+        orderedB
+      );
+      const [filteredReviewCounts, itemSlugs] = await Promise.all([
+        getCachedFilteredReviewCountsByMaster().catch(
+          () => ({}) as Record<string, number>
+        ),
+        getItemSlugsFor([prodA.slug, prodB.slug]).catch(() => null),
+      ]);
+      const canonicalVersusPath = versusHref(prodA.slug, prodB.slug, itemSlugs);
+      const scoreA = scoreMasterProductForLeaderboard(
+        prodA,
+        'combined',
+        filteredReviewCounts
+      );
+      const scoreB = scoreMasterProductForLeaderboard(
+        prodB,
+        'combined',
+        filteredReviewCounts
+      );
+      return markdownResponse(
+        renderVersusMarkdown({
+          locale,
+          observedAt,
+          canonicalPath: canonicalVersusPath,
+          categorySlug,
+          productA: prodA,
+          productB: prodB,
+          scoreA,
+          scoreB,
+        })
+      );
+    }
+
+    const segments = cleanPath.slice(1).split('/');
+    if (segments.length === 1) {
+      const categorySlug = segments[0] as CanonicalCategorySlug;
+      const products = await getCachedMasterProducts({
+        categorySlug,
+        limit: 24,
+        sort: 'rating_desc',
+      });
+      return markdownResponse(
+        renderCategoryMarkdown({
+          locale,
+          observedAt,
+          categorySlug,
+          products,
+        })
+      );
+    }
+
+    if (segments.length === 2) {
+      const [categorySeg, slugSeg] = segments as [
+        CanonicalCategorySlug,
+        string,
+      ];
+      const itemContext = await resolveApiItemContext(slugSeg);
+      const storedProduct = await getCachedMasterProductBySlug(
+        itemContext ? itemContext.selected.slug : slugSeg
+      );
+      if (!storedProduct) {
+        return notFoundResponse('Product not found');
+      }
+      const resolvedCategory = getMasterProductCategorySlug(storedProduct);
+      if (resolvedCategory !== categorySeg) {
+        return notFoundResponse('Product not found in category');
+      }
+      const product = applyCategorySpecTemplate(
+        resolvedCategory,
+        storedProduct
+      );
+      const isNonRetail = isNonRetailCategoryOrEntity(
+        resolvedCategory,
+        storedProduct.entity_type
+      );
+
+      const [offers, reviewSummary] = await Promise.all([
+        isNonRetail
+          ? Promise.resolve<MerchantOffer[]>([])
+          : getCachedMasterProductOffers(product.id),
+        getCachedMasterProductReviewSummary(product.id).catch(() => null),
+      ]);
+
+      const priceHistory: MasterProductPriceHistorySummary | null = isNonRetail
+        ? null
+        : await getCachedMasterProductPriceHistory(product.id, offers).catch(
+            () => null
+          );
+
+      const radarSignal = isNonRetail
+        ? EMPTY_RADAR_SIGNAL
+        : computeProductRadarSignal(
+            product,
+            offers.filter((o) => isOfferCurrent(o))
+          );
+
+      const variants = itemContext?.variants.map((v) => ({
+        slug: v.slug,
+        label: v.variant_name || v.name || v.slug,
+        minPrice: v.min_price,
+      }));
+      const canonicalProductPath = itemContext
+        ? `/${resolvedCategory}/${itemContext.item.slug}`
+        : getMasterProductHref(product);
+
+      return markdownResponse(
+        renderProductMarkdown({
+          locale,
+          observedAt,
+          canonicalPath: canonicalProductPath,
+          product,
+          categorySlug: resolvedCategory,
+          offers,
+          priceHistory,
+          reviewSummary,
+          radarSignal,
+          variants,
+        })
+      );
+    }
+
+    return jsonApiError(
+      400,
+      'Invalid or non-negotiable path parameter',
+      undefined,
+      MARKDOWN_ERROR_HEADERS
+    );
+  } catch (error) {
+    return jsonApiError(
+      500,
+      'Failed to render Markdown view',
+      error,
+      MARKDOWN_ERROR_HEADERS
+    );
+  }
+}
