@@ -364,13 +364,23 @@ export interface RekeyPlan {
   readonly blocked: readonly RekeyPairPlan[];
 }
 
+/** Trims leading and trailing `-` characters in linear time without regex backtracking. */
+export function trimOuterDashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 45) {
+    start++;
+  }
+  while (end > start && value.charCodeAt(end - 1) === 45) {
+    end--;
+  }
+  return start === 0 && end === value.length ? value : value.slice(start, end);
+}
+
 /** `brand-model` of a key, the slug stem the Item slug follows (as `item_slug_from_master`). */
 export function slugStemFromKey(modelKey: string): string {
   const [brand = '', model = ''] = modelKey.split(':');
-  return `${brand}-${model}`
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '');
+  return trimOuterDashes(`${brand}-${model}`.toLowerCase().replace(/[^a-z0-9-]+/g, '-'));
 }
 
 /** `brand:model` of a key: the Item key (the variant segment is the master's). */

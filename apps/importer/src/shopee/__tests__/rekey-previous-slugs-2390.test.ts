@@ -20,6 +20,7 @@ import {
   planRekey,
   runRekey as runRekeyWithDeps,
   slugStemFromKey,
+  trimOuterDashes,
   validateRekeyPairs,
   type ItemRow,
   type MasterRow,
@@ -1247,4 +1248,56 @@ test('DOS/Rate#2533: parseRekeyArgs reads --place-duplicates strictly', () => {
     () => parseRekeyArgs([...base, '--place-duplicates', '--place-duplicates']),
     /repeated/
   );
+});
+
+test('DOS/Rate#2612: trimOuterDashes and slugStemFromKey match parity and stay linear on 50k adversarial inputs', () => {
+  const cases: ReadonlyArray<readonly [string, string]> = [
+    ['', ''],
+    ['-', ''],
+    ['---', ''],
+    ['abc', 'abc'],
+    ['-abc', 'abc'],
+    ['abc-', 'abc'],
+    ['---abc---', 'abc'],
+    ['--a--b--', 'a--b'],
+    ['a-b-c', 'a-b-c'],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(trimOuterDashes(input), expected);
+  }
+
+  assert.equal(slugStemFromKey('samsung:55u8500h:unknown'), 'samsung-55u8500h');
+  assert.equal(slugStemFromKey('---Brand---:---Model_Name---:v1'), 'brand-------model-name');
+  assert.equal(slugStemFromKey('---:---:---'), '');
+  assert.equal(slugStemFromKey('lg:as60ghwg0.abae:unknown'), 'lg-as60ghwg0-abae');
+  assert.equal(slugStemFromKey(['LG', 'AS60GHWG0.ABAE', 'unknown'].join(':')), 'lg-as60ghwg0-abae');
+
+  const adversarialInputs = [
+    `x${'-'.repeat(50_000)}!`,
+    `${'-'.repeat(50_000)}!`,
+    '-'.repeat(50_000),
+  ];
+  for (const input of adversarialInputs) {
+    const startTrim = performance.now();
+    const trimmed = trimOuterDashes(input);
+    const trimElapsedMs = performance.now() - startTrim;
+    assert.ok(trimElapsedMs < 50, `trimOuterDashes took ${trimElapsedMs.toFixed(2)}ms`);
+
+    const modelKey = `${input}:${input}:unknown`;
+    const startSlug = performance.now();
+    const stem = slugStemFromKey(modelKey);
+    const slugElapsedMs = performance.now() - startSlug;
+    assert.ok(slugElapsedMs < 50, `slugStemFromKey took ${slugElapsedMs.toFixed(2)}ms`);
+
+    if (input === '-'.repeat(50_000)) {
+      assert.equal(trimmed, '');
+      assert.equal(stem, '');
+    } else if (input.startsWith('x')) {
+      assert.equal(trimmed, input);
+      assert.equal(stem, `x${'-'.repeat(50_002)}x`);
+    } else {
+      assert.equal(trimmed, '!');
+      assert.equal(stem, '');
+    }
+  }
 });

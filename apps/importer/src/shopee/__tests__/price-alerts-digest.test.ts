@@ -478,6 +478,7 @@ test('sendPriceAlertEmail and fetchResendUnsubscribedEmails enforce headers, boo
   assert.equal(sent.status, 200);
   assert.equal(sent.id, 're_msg_001');
   assert.equal(capturedEmailReq!.url, 'https://api.resend.com/emails');
+  assert.equal(capturedEmailReq!.init.redirect, 'error');
   const bodyObj = JSON.parse(String(capturedEmailReq!.init.body)) as {
     to: string[];
     headers: Record<string, string>;
@@ -487,9 +488,11 @@ test('sendPriceAlertEmail and fetchResendUnsubscribedEmails enforce headers, boo
 
   // Paginated Resend Audience contacts suppression
   const visitedUrls: string[] = [];
-  const pagedContactsFetch = (async (url: string | URL | Request) => {
+  const seenContactRedirects: Array<RequestRedirect | undefined> = [];
+  const pagedContactsFetch = (async (url: string | URL | Request, init?: RequestInit) => {
     const u = String(url);
     visitedUrls.push(u);
+    seenContactRedirects.push(init?.redirect);
     if (!u.includes('after=')) {
       return new Response(
         JSON.stringify({
@@ -523,6 +526,63 @@ test('sendPriceAlertEmail and fetchResendUnsubscribedEmails enforce headers, boo
     'https://api.resend.com/audiences/aud_999/contacts?limit=100',
     'https://api.resend.com/audiences/aud_999/contacts?limit=100&after=c_2',
   ]);
+  assert.deepEqual(seenContactRedirects, ['error', 'error']);
+
+  // Also verify globalThis.fetch receives redirect: 'error' when fetchImpl is omitted
+  const originalGlobalFetch = globalThis.fetch;
+  const globalRedirects: Array<RequestRedirect | undefined> = [];
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    globalRedirects.push(init?.redirect);
+    return new Response(JSON.stringify({ id: 're_msg_global' }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const globalSent = await sendPriceAlertEmail({
+      toEmail: 'Buyer@Example.com',
+      fromEmail: 'Rate.vn <alerts@rate.vn>',
+      resendApiKey: STUB_MAILER_CRED,
+      locale: 'en',
+      productName: 'iPhone 17 256GB',
+      targetPrice: 25_000_000,
+      bestPrice: 24_000_000,
+      merchantName: 'ShopDunk',
+      productUrl: 'https://rate.vn/smartphones/iphone-17-256gb',
+      unsubscribeToken: EXPECTED_SHARED_WIRE_VALUE,
+    });
+    assert.equal(globalSent.id, 're_msg_global');
+    assert.deepEqual(globalRedirects, ['error']);
+  } finally {
+    globalThis.fetch = originalGlobalFetch;
+  }
+
+  // Unexpected redirect errors (TypeError from redirect: 'error') fail closed on both endpoints
+  const redirectErrorFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    assert.equal(init?.redirect, 'error');
+    throw new TypeError('unexpected redirect');
+  }) as typeof fetch;
+  await assert.rejects(
+    sendPriceAlertEmail({
+      toEmail: 'Buyer@Example.com',
+      fromEmail: 'Rate.vn <alerts@rate.vn>',
+      resendApiKey: STUB_MAILER_CRED,
+      locale: 'vi',
+      productName: 'iPhone 17 256GB',
+      targetPrice: 25_000_000,
+      bestPrice: 24_000_000,
+      merchantName: 'ShopDunk',
+      productUrl: 'https://rate.vn/smartphones/iphone-17-256gb',
+      unsubscribeToken: EXPECTED_SHARED_WIRE_VALUE,
+      fetchImpl: redirectErrorFetch,
+    }),
+    /unexpected redirect/
+  );
+  await assert.rejects(
+    fetchResendUnsubscribedEmails({
+      resendApiKey: STUB_MAILER_CRED,
+      audienceId: 'aud_999',
+      fetchImpl: redirectErrorFetch,
+    }),
+    /unexpected redirect/
+  );
 
   // Fail closed on HTTP 503, missing boolean has_more, or stalled pagination cursor
   await assert.rejects(
