@@ -274,16 +274,39 @@ export function buildReviewValues(input: {
   return out;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function getOwnProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 /** JSON with sorted keys, so a stored jsonb and a computed object compare. */
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
-  if (value && typeof value === 'object') {
+export function canonical(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet<object>()
+): string {
+  if (depth > 16) return '"[DepthLimit]"';
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value ?? null);
+  }
+  if (seen.has(value)) return '"[Circular]"';
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return `[${value.map(item => canonical(item, depth + 1, seen)).join(',')}]`;
+    }
     const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
       a < b ? -1 : a > b ? 1 : 0
     );
-    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;
+    return `{${entries
+      .map(([k, v]) => `${JSON.stringify(k)}:${canonical(v, depth + 1, seen)}`)
+      .join(',')}}`;
+  } finally {
+    seen.delete(value);
   }
-  return JSON.stringify(value ?? null);
 }
 
 /**
@@ -524,29 +547,27 @@ export function masterRatingMatches(
   row: MasterRatingRow,
   expected: MasterRatingExpected | undefined
 ): boolean {
+  if (!isPlainRecord(row)) return false;
   const want: MasterRatingExpected = expected ?? {
     rating_score: null,
     rating_weight_sum: 0,
     criteria_scores: {},
   };
-  if (!close(row.rating_score, want.rating_score, 3)) return false;
-  if (!close(row.rating_weight_sum ?? 0, want.rating_weight_sum, 2)) return false;
-  const stored =
-    row.criteria_scores && typeof row.criteria_scores === 'object'
-      ? (row.criteria_scores as Record<
-          string,
-          { score?: unknown; weight_sum?: unknown; writers?: unknown }
-        >)
-      : {};
+  if (!close(getOwnProp(row, 'rating_score'), want.rating_score, 3)) return false;
+  if (!close(getOwnProp(row, 'rating_weight_sum') ?? 0, want.rating_weight_sum, 2)) return false;
+  const rawCriteria = getOwnProp(row, 'criteria_scores');
+  if (!isPlainRecord(rawCriteria)) return false;
+  const stored = rawCriteria;
   const keys = Object.keys(want.criteria_scores).sort();
   if (canonical(Object.keys(stored).sort()) !== canonical(keys)) return false;
   return keys.every(key => {
-    const s = stored[key] ?? {};
+    const storedEntry = getOwnProp(stored, key);
+    if (!isPlainRecord(storedEntry)) return false;
     const w = want.criteria_scores[key]!;
     return (
-      close(s.score, w.score, 3) &&
-      close(s.weight_sum, w.weight_sum, 2) &&
-      Number(s.writers) === w.writers
+      close(getOwnProp(storedEntry, 'score'), w.score, 3) &&
+      close(getOwnProp(storedEntry, 'weight_sum'), w.weight_sum, 2) &&
+      Number(getOwnProp(storedEntry, 'writers')) === w.writers
     );
   });
 }
