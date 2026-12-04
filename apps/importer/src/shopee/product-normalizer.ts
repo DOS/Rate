@@ -4196,8 +4196,31 @@ function readFamilySize(family: string, scope: string, withBand = true): string 
   return size ? size.replace(',', '.') : '';
 }
 
-function slugify(text: string): string {
-  return (
+/** Trims leading and trailing `-` characters in linear time without regex backtracking. */
+export function trimOuterDashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 45) {
+    start += 1;
+  }
+  while (end > start && value.charCodeAt(end - 1) === 45) {
+    end -= 1;
+  }
+  return start === 0 && end === value.length ? value : value.slice(start, end);
+}
+
+/** Trims trailing `-` characters in linear time without regex backtracking. */
+export function trimTrailingDashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 45) {
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
+/** Normalizes arbitrary text into a URL-safe slug capped at 200 characters. */
+export function slugify(text: string): string {
+  const normalized = trimOuterDashes(
     String(text ?? '')
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
@@ -4212,10 +4235,8 @@ function slugify(text: string): string {
       .replace(/\s+/g, '-')
       .replace(/[^\w-]+/g, '')
       .replace(/--+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 200)
-      .replace(/-+$/g, '')
   );
+  return trimTrailingDashes(normalized.slice(0, 200));
 }
 
 /** Standard retail TV diagonal sizes (inches) used to validate TV model-code extraction. */
@@ -9829,12 +9850,12 @@ export class ProductNormalizer {
         : `${brand} ${model}`.trim();
     const itemName = explicitItemName ?? baseBrandModelName;
     const explicitItemSlug = hasExplicitServiceKey
-      ? itemKey
-          .toLowerCase()
-          .replace(/[^a-z0-9-]+/g, '-')
-          .replace(/-+/g, '-')
-          .replace(/^-+|-+$/g, '')
-          .slice(0, 200)
+      ? trimOuterDashes(
+          itemKey
+            .toLowerCase()
+            .replace(/[^a-z0-9-]+/g, '-')
+            .replace(/-+/g, '-')
+        ).slice(0, 200)
       : '';
     const itemSlug = explicitItemSlug || slugify(itemName);
     const storageDisplay = hasExplicitServiceKey
