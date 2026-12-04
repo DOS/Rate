@@ -320,7 +320,7 @@ test('the guard stays out of the way: promo text, label drift, other brands, GPS
   // A promo is not a stage: "2 + 1", "2+1" and "Mua 2 + tặng" state none.
   assert.equal(readVariantAttributes('Sữa Aptamil Mua 2 + 1 tặng quà').stage, null);
   assert.equal(readVariantAttributes('Sữa Aptamil 2+1 hộp 800g').stage, null);
-  assert.deepEqual(formula('Sữa Aptamil Mua 2 + 1 tặng quà', 'Sữa Aptamil số 3 800g'), []);
+  assert.deepEqual(formula('Sữa Aptamil Mua 2 + 1 tặng quà 800g', 'Sữa Aptamil số 3 800g'), []);
   assert.equal(readVariantAttributes('Sữa Similac Total Protection 2+ 800g').stage, '2');
   // Label drift is one pack: 800 g and 850 g, 380 g and 400 g; 800 g and 900 g are two.
   assert.deepEqual(formula('Sữa NAN số 2 800g', 'Sữa NAN số 2 850g'), []);

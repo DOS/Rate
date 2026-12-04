@@ -3774,25 +3774,30 @@ export function formulaPackQualifier(
   ownTitle: string,
   metadata: unknown
 ): string {
-  if (categorySlug !== 'mother-baby') return '';
-  const text = ownTitle.normalize('NFC');
+  if (categorySlug !== 'mother-baby' || !formulaTitleNeedsPack(ownTitle)) return '';
+  return storedFormulaPack(metadata);
+}
+
+/** True for a formula-milk title that names no pack: "400g", "400 gam", "1,2kg" count as one. */
+export function formulaTitleNeedsPack(title: string): boolean {
+  const text = String(title ?? '').normalize('NFC');
   if (
     !/(?<![\p{L}\d])(?:s[uữ]a\s{1,2}b[oộ]t|s[uữ]a\s{1,2}c[oô]ng\s{1,2}th[uứ]c|infant\s{1,2}formula|formula\s{1,2}milk)(?![\p{L}\d])/iu.test(
       text
     )
   ) {
-    return '';
+    return false;
   }
-  // The pack in the title is the key's own business (and `read pack` there ignores combos).
-  if (
-    /(?<![\p{L}\d.])(?:\d{3,4}\s{0,2}(?:g|gr|gram)|\d{1,2}(?:[.,]\d{1,2})?\s{0,2}kg)(?![\p{L}\d])/iu.test(
-      text
-    )
-  )
-    return '';
+  // The pack in the title is the key's own business ("5G" is a line name, not a pack).
+  return !/(?<![\p{L}\d.])(?:\d{3,4}\s{0,2}(?:g|gr|gam|gram)|\d{1,2}(?:[.,]\d{1,2})?\s{0,2}kg)(?![\p{L}\d])/iu.test(
+    text
+  );
+}
+
+/** The plain pack (`380g`) a listing's `custom_fields.weight_or_size` states, or ''. */
+export function storedFormulaPack(metadata: unknown): string {
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return '';
-  const meta = metadata as Record<string, unknown>;
-  const custom = meta.custom_fields;
+  const custom = (metadata as Record<string, unknown>).custom_fields;
   const stored =
     custom && typeof custom === 'object' && !Array.isArray(custom)
       ? (custom as Record<string, unknown>).weight_or_size
