@@ -2749,7 +2749,11 @@ export default function LeaderboardExplorer({
                             variant="secondary"
                             className="max-w-full whitespace-normal"
                           >
-                            <ContentText text={keySpecs.chip} locale={locale} />
+                            <ContentText
+                              text={keySpecs.chip}
+                              locale={locale}
+                              spec
+                            />
                           </Badge>
                         )}
                         {keySpecs.ram && (
@@ -3001,7 +3005,11 @@ export default function LeaderboardExplorer({
                       <div className="flex flex-wrap gap-[4px]">
                         {keySpecs.chip && (
                           <span className="rate-spec-pill">
-                            <ContentText text={keySpecs.chip} locale={locale} />
+                            <ContentText
+                              text={keySpecs.chip}
+                              locale={locale}
+                              spec
+                            />
                           </span>
                         )}
                         {keySpecs.ram && (
@@ -3015,6 +3023,7 @@ export default function LeaderboardExplorer({
                             <ContentText
                               text={keySpecs.battery}
                               locale={locale}
+                              spec
                             />
                           </span>
                         )}

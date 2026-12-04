@@ -1209,6 +1209,7 @@ export default function HeroSearchInspector({
                                       <ContentText
                                         text={keySpecs.chip}
                                         locale={locale}
+                                        spec
                                       />
                                     </span>
                                   )}

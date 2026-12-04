@@ -2774,7 +2774,7 @@ export default function DeepInspectWorkspace({
                             className="mr-[4px] inline-block text-ink-primary"
                           />
                           <strong>{t('specChip')}:</strong>{' '}
-                          <ContentText text={chipSpec} locale={locale} />
+                          <ContentText text={chipSpec} locale={locale} spec />
                         </div>
                       </div>
                     )}
@@ -2790,7 +2790,11 @@ export default function DeepInspectWorkspace({
                       <div>
                         <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-[13px] text-fg-primary">
                           <strong>{t('specBattery')}:</strong>{' '}
-                          <ContentText text={batterySpec} locale={locale} />
+                          <ContentText
+                            text={batterySpec}
+                            locale={locale}
+                            spec
+                          />
                         </div>
                       </div>
                     )}

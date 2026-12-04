@@ -570,6 +570,48 @@ export function untranslatedViWords(text: string): string[] {
   );
 }
 
+/**
+ * A Vietnamese phrase as a whole-word pattern. `\\b` does not see Vietnamese
+ * letters as word characters, so the edges are Unicode letter lookarounds.
+ */
+const viWord = (phrase: string, lookahead = ''): RegExp =>
+  new RegExp(
+    `(?<![\\p{L}\\p{M}])${phrase.replace(/ /g, '\\s+')}(?![\\p{L}\\p{M}])${lookahead}`,
+    'giu'
+  );
+
+/**
+ * The Vietnamese phrases the key specs and spec values repeat (DOS/Rate#2633),
+ * in English. Longer phrases first. The `en` locale only rewrites what it
+ * knows: a value with any other Vietnamese stays as it is stored.
+ */
+const RECURRING_VI_TO_EN: Array<[RegExp, string]> = [
+  [viWord('xem video đến'), 'video playback up to'],
+  [/(?<![\p{L}\p{M}\d.,])1\s*giờ(?![\p{L}\p{M}])/giu, '1 hour'],
+  [/(?<![\p{L}\p{M}])(\d+(?:[.,]\d+)?)\s*giờ(?![\p{L}\p{M}])/giu, '$1 hours'],
+  [/(?<![\p{L}\p{M}])(\d+)\s*phút(?![\p{L}\p{M}])/giu, '$1 min'],
+  [/(?<![\p{L}\p{M}])(\d+)\s*nhân(?![\p{L}\p{M}])/giu, '$1-core'],
+  [viWord('sạc không dây'), 'wireless charging'],
+  [viWord('sạc ngược'), 'reverse charging'],
+  [viWord('sạc nhanh'), 'fast charging'],
+  [viWord('sạc'), 'charging'],
+  [viWord('có dây'), 'wired'],
+  [viWord('không dây'), 'wireless'],
+  [viWord('ngoài trời'), 'outdoor'],
+  [viWord('Loa kép Stereo'), 'Dual stereo speakers'],
+  [viWord('Loa kép'), 'Dual speakers'],
+  [viWord('ánh sáng xanh thấp'), 'low blue light'],
+  [viWord('giải pháp phần cứng'), 'hardware solution'],
+  [viWord('giải pháp phần mềm'), 'software solution'],
+  [viWord('không nhấp nháy'), 'flicker-free'],
+  [viWord('Hiện có sẵn'), 'Available'],
+  [/\(\s*hỗ trợ(?![\p{L}\p{M}])/giu, '(supports'],
+  [viWord('hỗ trợ'), 'with support for'],
+  // "Chính 6.9" ... phụ 4.1" ..." on a foldable: main and secondary screen.
+  [/(?<![\p{L}\p{M}])Chính(?=\s*[\d"“])/gu, 'Main'],
+  [/(?<![\p{L}\p{M}])phụ(?=\s*[\d"“])/giu, 'secondary'],
+];
+
 const EN_SPEC_REPLACEMENTS: Array<[RegExp, string]> = [
   [/Không hỗ trợ thẻ nhớ/gi, 'No card slot'],
   [/Không hỗ trợ/gi, 'Not supported'],
@@ -622,6 +664,23 @@ export function normalizeStorageExpansion(raw: string): string {
   return raw.replace(/^\s*No(?=\s*(?:[(,;]|$))/i, 'No card slot');
 }
 
+/**
+ * Drops a crawler fragment left in a stored value: `Available ([link-removed]:
+ * "Hiện có sẵn")` reads `Available` (DOS/Rate#2633). The stored text is not
+ * changed, only what the page shows.
+ */
+export function stripSourceMarkup(raw: string): string {
+  // Fast exit keeps long adversarial input linear (DOS/Rate#2564 ReDoS suite).
+  if (!/\[link-removed\]/i.test(raw)) return raw;
+  return raw
+    .replace(
+      /\(?\s?\[link-removed\]\s*:\s*(?:"[^"]{0,200}"|'[^']{0,200}')\s*\)?/gi,
+      ''
+    )
+    .replace(/\s?\[link-removed\]/gi, '')
+    .trim();
+}
+
 const DISALLOWED_SPEC_TEXT_REGEX =
   /^(?:null|undefined|nan|none|n\/a|infinity|-infinity|__proto__|constructor|prototype)$/i;
 
@@ -647,7 +706,10 @@ export function localizeSpecValue(
     return '-';
   }
 
-  let text = collapseWhitespace(raw.replace(/\p{Cc}+/gu, ' '), lang)
+  let text = collapseWhitespace(
+    stripSourceMarkup(raw).replace(/\p{Cc}+/gu, ' '),
+    lang
+  )
     .trim()
     .slice(0, 2_000);
   if (!text || text === '-' || DISALLOWED_SPEC_TEXT_REGEX.test(text)) {
@@ -678,6 +740,9 @@ export function localizeSpecValue(
 
   if (lang === 'en') {
     for (const [pattern, replacement] of EN_SPEC_REPLACEMENTS) {
+      text = text.replace(pattern, replacement);
+    }
+    for (const [pattern, replacement] of RECURRING_VI_TO_EN) {
       text = text.replace(pattern, replacement);
     }
     return text;
