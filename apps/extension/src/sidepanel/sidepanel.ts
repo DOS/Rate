@@ -62,6 +62,10 @@ import {
 } from './panel-view.js';
 import { verdictTexts } from '../verdict-display.js';
 
+function releaseResponseBody(res: Response): void {
+  void res.body?.cancel?.()?.catch?.(() => {});
+}
+
 function formatPrice(
   val: number | null | undefined,
   currency: string | null | undefined,
@@ -154,9 +158,12 @@ async function fetchAndRenderDealRadar(
       : '';
     const res = await fetch(
       `${settings.apiBaseUrl}/api/v1/rate/deals?limit=4${catParam}`,
-      { signal: AbortSignal.timeout(8_000) }
+      { redirect: 'error', signal: AbortSignal.timeout(8_000) }
     );
-    if (!res.ok) return;
+    if (!res.ok) {
+      releaseResponseBody(res);
+      return;
+    }
     const json = (await res.json()) as {
       ok?: boolean;
       data?: {
@@ -317,9 +324,12 @@ async function fetchAndRenderMerchantTrustDirectory(
   try {
     const res = await fetch(
       `${settings.apiBaseUrl}/api/v1/rate/merchants?sort=trust_desc&limit=18`,
-      { signal: AbortSignal.timeout(8_000) }
+      { redirect: 'error', signal: AbortSignal.timeout(8_000) }
     );
-    if (!res.ok) return;
+    if (!res.ok) {
+      releaseResponseBody(res);
+      return;
+    }
     const json = (await res.json()) as {
       ok?: boolean;
       data?: MerchantTrustFeedItem[];
@@ -626,9 +636,12 @@ async function refreshPinnedAlertsLivePrices(
           .join(',');
         const res = await fetch(
           `${apiBaseAtStart}/api/v1/rate/watchlist?slugs=${query}`,
-          signal ? { signal } : undefined
+          signal ? { redirect: 'error', signal } : { redirect: 'error' }
         );
-        if (!res.ok) return;
+        if (!res.ok) {
+          releaseResponseBody(res);
+          return;
+        }
         const json: unknown = await res.json();
         const extracted = extractLivePricesFromWatchlistResponse(json);
         for (const [slugLower, price] of extracted) {

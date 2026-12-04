@@ -102,6 +102,11 @@ export { parseVersusQueryParams };
 
 export const revalidate = 60;
 
+const ERROR_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  'Cache-Control': 'no-store',
+};
+
 export async function OPTIONS() {
   return new NextResponse(null, {
     status: 204,
@@ -257,7 +262,7 @@ export async function GET(req: NextRequest) {
           error:
             'Missing or invalid 1v1 pair. Provide ?pair=<slugA>-vs-<slugB> or ?slugA=<slugA>&slugB=<slugB> with two distinct same-category product slugs.',
         },
-        { status: 400, headers: PUBLIC_API_CORS_HEADERS }
+        { status: 400, headers: ERROR_HEADERS }
       );
     }
 
@@ -278,7 +283,7 @@ export async function GET(req: NextRequest) {
             'Could not resolve two same-category master products for 1v1 comparison. Verify both slugs exist and belong to the same hardware category.',
           requested_pair: parsedSlugs,
         },
-        { status: 404, headers: PUBLIC_API_CORS_HEADERS }
+        { status: 404, headers: ERROR_HEADERS }
       );
     }
 
@@ -295,7 +300,7 @@ export async function GET(req: NextRequest) {
               'Could not resolve two same-category master products for 1v1 comparison. Verify both slugs exist and belong to the same hardware category.',
             requested_pair: parsedSlugs,
           },
-          { status: 404, headers: PUBLIC_API_CORS_HEADERS }
+          { status: 404, headers: ERROR_HEADERS }
         );
       }
     }
@@ -317,7 +322,7 @@ export async function GET(req: NextRequest) {
                 'Could not resolve two same-category master products for 1v1 comparison. Verify both slugs exist and belong to the same hardware category.',
               requested_pair: parsedSlugs,
             },
-            { status: 404, headers: PUBLIC_API_CORS_HEADERS }
+            { status: 404, headers: ERROR_HEADERS }
           );
         }
         effectivePair = [resolved[0], resolved[1]];
@@ -336,7 +341,7 @@ export async function GET(req: NextRequest) {
             'Could not resolve two same-category master products for 1v1 comparison. Verify both slugs exist and belong to the same hardware category.',
           requested_pair: parsedSlugs,
         },
-        { status: 404, headers: PUBLIC_API_CORS_HEADERS }
+        { status: 404, headers: ERROR_HEADERS }
       );
     }
 
@@ -759,7 +764,7 @@ export async function GET(req: NextRequest) {
       500,
       'Failed to compute 1v1 Head-to-Head JReviews versus verdict',
       err,
-      PUBLIC_API_CORS_HEADERS
+      ERROR_HEADERS
     );
   }
 }

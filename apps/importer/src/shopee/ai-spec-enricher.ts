@@ -742,6 +742,11 @@ export function resolveValidHttpBaseUrl(candidateUrl: string, fallbackUrl: strin
   return isValidHttpBase(cleanedFallback) ? cleanedFallback : 'https://api.openai.com/v1';
 }
 
+/** Releases an unread HTTP response body stream so keep-alive sockets do not leak. */
+function releaseResponseBody(res: Response | null): void {
+  void res?.body?.cancel?.()?.catch?.(() => {});
+}
+
 export class AiSpecEnricher {
   private provider: SupportedAiProvider;
   private apiKey: string;
@@ -1094,9 +1099,13 @@ ${buildSchemaHint(categorySlug)}`;
             headers,
             body: JSON.stringify(body),
             signal: reqController.signal,
+            redirect: 'error',
           });
           if (response.ok) break;
           if (response.status !== 429 && response.status < 500) break;
+          if (attempt === 0) {
+            releaseResponseBody(response);
+          }
         } finally {
           clearTimeout(reqTimer);
         }

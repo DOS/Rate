@@ -11,6 +11,7 @@ import {
   EntityMatcher,
   ENTITY_MATCH_ACCEPT_THRESHOLD,
   ENTITY_MATCH_CANDIDATE_FLOOR,
+  itemSlugFromExplicitItemKey,
   sanitizeHttpUrl,
   sanitizeHttpUrlList,
   toBoundedPositiveInt,
@@ -1038,6 +1039,39 @@ async function runEntityMatcherSuite() {
   assert.equal(budsInsert?.screen_size_inch, null);
   assert.equal(budsInsert?.has_5g, false);
   console.log('  ✅ [10/10] DOS/Rate#1142 category spec templates on master writes passed');
+
+  // 11. DOS/Rate#2618: itemSlugFromExplicitItemKey parity and 50k adversarial linear time
+  const slugCases: ReadonlyArray<readonly [string, string]> = [
+    ['', ''],
+    ['-', ''],
+    ['---', ''],
+    ['---vinhomes:grand-park---', 'vinhomes-grand-park'],
+    ['---brand---name---', 'brand-name'],
+    ['a--b--c', 'a-b-c'],
+    ['  Hello World!  ', 'hello-world'],
+    ['---___---', ''],
+    ['a'.repeat(250), 'a'.repeat(200)],
+  ];
+  for (const [input, expected] of slugCases) {
+    assert.equal(itemSlugFromExplicitItemKey(input), expected);
+  }
+  const adversarialSlugInputs: ReadonlyArray<readonly [string, string]> = [
+    ['-'.repeat(50_000), ''],
+    [`${'-'.repeat(50_000)}x`, 'x'],
+    [`x${'-'.repeat(50_000)}y`, `x-${'y'}`],
+    [`x${'-'.repeat(50_000)}`, 'x'],
+    ['a'.repeat(50_000), 'a'.repeat(200)],
+  ];
+  for (const [input, expected] of adversarialSlugInputs) {
+    const t0 = performance.now();
+    const slug = itemSlugFromExplicitItemKey(input);
+    const elapsedMs = performance.now() - t0;
+    assert.ok(elapsedMs < 50, `itemSlugFromExplicitItemKey took ${elapsedMs.toFixed(2)}ms`);
+    assert.equal(slug, expected);
+  }
+  console.log(
+    '  ✅ [11/11] DOS/Rate#2618 itemSlugFromExplicitItemKey parity & 50k linear time passed'
+  );
   console.log('🎉 All EntityMatcher & Open-Core Audit C6/C8/T15/Low tests passed!');
 }
 
