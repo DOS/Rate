@@ -19,6 +19,7 @@ import {
   renderDevelopersMarkdown,
   renderFaqMarkdown,
   renderHomeMarkdown,
+  renderInspectMarkdown,
   renderLeaderboardMarkdown,
   renderMerchantMarkdown,
   renderMerchantsDirectoryMarkdown,
@@ -165,6 +166,8 @@ async function runTests() {
     '/',
     '/deals',
     '/deals/',
+    '/inspect',
+    '/inspect/',
     '/leaderboard',
     '/merchants',
     '/developers',
@@ -194,6 +197,7 @@ async function runTests() {
     );
   }
   assert.equal(normalizeMarkdownPath('/deals/'), '/deals');
+  assert.equal(normalizeMarkdownPath('/inspect/'), '/inspect');
   assert.equal(normalizeMarkdownPath('/developers/'), '/developers');
   assert.equal(normalizeMarkdownPath('/faq/'), '/faq');
   assert.equal(normalizeMarkdownPath('/about-us/'), '/about-us');
@@ -208,7 +212,6 @@ async function runTests() {
     '/_next/static/chunks/main.js',
     '/login',
     '/watchlist',
-    '/inspect',
     '/compare',
     '/foo.png',
     '/ads.txt',
@@ -532,6 +535,7 @@ async function runTests() {
   assert.ok(
     devMd.split('\n').includes('Canonical URL: https://rate.vn/developers')
   );
+  assert.ok(devMd.includes('/inspect'));
   assert.ok(devMd.includes('/privacy-policy'));
   assert.ok(devMd.includes('/contact-us'));
   const devUrls = extractMarkdownUrls(devMd);
@@ -544,6 +548,38 @@ async function runTests() {
     'https://rate.vn/llms-full.txt',
   ]) {
     assert.ok(devUrls.has(url), `renderDevelopersMarkdown URL ${url}`);
+  }
+
+  const inspectMd = renderInspectMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    title: 'Check a product link and spot inflated list prices',
+    subtitle:
+      "Paste a Shopee, Lazada, Tiki or TikTok Shop link, or a product name, to compare it with real price history and see the seller's risk scores and fake-review share.",
+  });
+  assertCleanMarkdown(inspectMd, 'renderInspectMarkdown');
+  assert.ok(
+    inspectMd.split('\n').includes('Canonical URL: https://rate.vn/inspect')
+  );
+  assert.ok(inspectMd.includes('Locale: en'));
+  assert.ok(inspectMd.includes('audit_listing_url'));
+  assert.ok(
+    inspectMd.includes('/api/v1/rate/inspect?url=<encoded_listing_url>')
+  );
+  assert.ok(inspectMd.includes('★ X.X/5'));
+  const inspectUrls = extractMarkdownUrls(inspectMd);
+  for (const url of [
+    'https://rate.vn/api/v1/rate/inspect?url=<encoded_listing_url',
+    'https://rate.vn/api/mcp',
+    'https://rate.vn/.well-known/mcp.json',
+    'https://rate.vn/api/v1/rate/openapi.json',
+    'https://rate.vn/.well-known/api-catalog',
+    'https://rate.vn/llms.txt',
+    'https://rate.vn/llms-full.txt',
+    'https://rate.vn/developers',
+    'https://rate.vn/deals',
+  ]) {
+    assert.ok(inspectUrls.has(url), `renderInspectMarkdown URL ${url}`);
   }
 
   const faqMd = renderFaqMarkdown({
@@ -827,6 +863,66 @@ async function runTests() {
           'https://rate.vn/llms-full.txt',
         ],
         ['Accept: text/markdown', '?locale=vi|en|cs'],
+      ],
+      [
+        '/inspect',
+        'vi',
+        'Canonical URL: https://rate.vn/inspect',
+        [
+          'https://rate.vn/api/v1/rate/inspect?url=<encoded_listing_url',
+          'https://rate.vn/api/mcp',
+          'https://rate.vn/.well-known/mcp.json',
+          'https://rate.vn/api/v1/rate/openapi.json',
+          'https://rate.vn/.well-known/api-catalog',
+          'https://rate.vn/llms.txt',
+          'https://rate.vn/llms-full.txt',
+        ],
+        [
+          'Locale: vi',
+          'Kiểm tra link sản phẩm và phát hiện giá gốc bị nâng khống',
+          '/api/v1/rate/inspect?url=<encoded_listing_url>',
+          'audit_listing_url',
+        ],
+      ],
+      [
+        '/inspect',
+        'en',
+        'Canonical URL: https://rate.vn/inspect',
+        [
+          'https://rate.vn/api/v1/rate/inspect?url=<encoded_listing_url',
+          'https://rate.vn/api/mcp',
+          'https://rate.vn/.well-known/mcp.json',
+          'https://rate.vn/api/v1/rate/openapi.json',
+          'https://rate.vn/.well-known/api-catalog',
+          'https://rate.vn/llms.txt',
+          'https://rate.vn/llms-full.txt',
+        ],
+        [
+          'Locale: en',
+          'Check a product link and spot inflated list prices',
+          '/api/v1/rate/inspect?url=<encoded_listing_url>',
+          'audit_listing_url',
+        ],
+      ],
+      [
+        '/inspect',
+        'cs',
+        'Canonical URL: https://rate.vn/inspect',
+        [
+          'https://rate.vn/api/v1/rate/inspect?url=<encoded_listing_url',
+          'https://rate.vn/api/mcp',
+          'https://rate.vn/.well-known/mcp.json',
+          'https://rate.vn/api/v1/rate/openapi.json',
+          'https://rate.vn/.well-known/api-catalog',
+          'https://rate.vn/llms.txt',
+          'https://rate.vn/llms-full.txt',
+        ],
+        [
+          'Locale: cs',
+          'Kontrola odkazů z tržišť a detekce uměle navýšených cen',
+          '/api/v1/rate/inspect?url=<encoded_listing_url>',
+          'audit_listing_url',
+        ],
       ],
       [
         '/faq',

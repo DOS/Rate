@@ -1613,6 +1613,7 @@ async function runMcpTestSuite() {
     'https://rate.vn/sitemap.xml',
     'Accept: text/markdown',
     '/api/v1/rate/markdown',
+    '/inspect',
     '/privacy-policy',
     '/contact-us',
   ]) {
@@ -1712,6 +1713,7 @@ async function runMcpTestSuite() {
     'Price Truth',
     'Accept: text/markdown',
     '/api/v1/rate/markdown',
+    '/inspect',
     '/privacy-policy',
     '/contact-us',
     'https://rate.vn/sitemap.xml',
