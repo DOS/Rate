@@ -11,7 +11,7 @@ import { catalogRowSlug, type ItemCatalogRow } from './item-directory';
 import { canonicalVersusOrder } from './item-compare';
 import { displayedScore5, roundScore } from './rating-display';
 import type { CanonicalCategorySlug, MasterProduct } from './rate-api';
-import type { KeySpecs, ProductSpecifications } from '@repo/shared-data';
+import type { ProductSpecifications } from '@repo/shared-data';
 import {
   getRatingCriteria,
   isRatingCriterionKey,
@@ -287,20 +287,20 @@ export const LEADERBOARD_SPEC_FIELDS = {
 
 /** A spec sheet cut to what the scores read, plus the category slug. */
 export function leaderboardSpecsOnly(specs: unknown): ProductSpecifications {
-  if (!specs || typeof specs !== 'object' || Array.isArray(specs)) {
+  if (!isPlainRecord(specs)) {
     return {} as ProductSpecifications;
   }
-  const source = specs as Record<string, unknown>;
   const out: Record<string, unknown> = {};
-  if (typeof source.category_slug === 'string') {
-    out.category_slug = source.category_slug;
+  const categorySlug = ownEntry(specs, 'category_slug');
+  if (typeof categorySlug === 'string') {
+    out.category_slug = categorySlug;
   }
   for (const [group, fields] of Object.entries(LEADERBOARD_SPEC_FIELDS)) {
-    const block = source[group];
-    if (!block || typeof block !== 'object' || Array.isArray(block)) continue;
+    const block = ownEntry(specs, group);
+    if (!isPlainRecord(block)) continue;
     const kept: Record<string, unknown> = {};
     for (const field of fields) {
-      const value = (block as Record<string, unknown>)[field];
+      const value = ownEntry(block, field);
       if (value !== undefined) kept[field] = value;
     }
     if (Object.keys(kept).length > 0) out[group] = kept;
@@ -426,36 +426,124 @@ function categoryCriterionAliases(
 export const CRITERION_SHOW_WRITERS = 3;
 export const CRITERION_RANK_WRITERS = 5;
 
-function plainRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function ownEntry(record: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(record, key)
+function ownEntry(record: unknown, key: string): unknown {
+  return isPlainRecord(record) &&
+    Object.prototype.hasOwnProperty.call(record, key)
     ? record[key]
     : undefined;
 }
 
+function copyOwnPlainRecord(
+  value: unknown
+): Record<string, unknown> | undefined {
+  if (!isPlainRecord(value)) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(value)) {
+    if (UNSAFE_OBJECT_KEYS.has(key)) continue;
+    out[key] = value[key];
+  }
+  return out;
+}
+
+function toSafeProductSnapshot(rawItem: unknown): MasterProduct {
+  if (!isPlainRecord(rawItem)) {
+    return { slug: '' } as MasterProduct;
+  }
+  const rawMeta = ownEntry(rawItem, 'metadata');
+  const safeMeta = copyOwnPlainRecord(rawMeta);
+  if (safeMeta) {
+    const metaCategorySlug = ownEntry(rawMeta, 'category_slug');
+    if (metaCategorySlug !== undefined) {
+      safeMeta.category_slug = metaCategorySlug;
+    }
+    const metaCurrency = ownEntry(rawMeta, 'currency');
+    if (metaCurrency !== undefined) {
+      safeMeta.currency = metaCurrency;
+    }
+  }
+  const rawSpecs = ownEntry(rawItem, 'specifications');
+  let safeSpecs: Record<string, unknown> | undefined;
+  if (isPlainRecord(rawSpecs)) {
+    safeSpecs = {};
+    const specsCategorySlug = ownEntry(rawSpecs, 'category_slug');
+    if (specsCategorySlug !== undefined) {
+      safeSpecs.category_slug = specsCategorySlug;
+    }
+  }
+  const rawImages = ownEntry(rawItem, 'images');
+  let safeImages: string[] | undefined;
+  if (Array.isArray(rawImages)) {
+    safeImages = [];
+    const maxImages = Math.min(rawImages.length, 100);
+    for (let i = 0; i < maxImages; i++) {
+      if (!Object.prototype.hasOwnProperty.call(rawImages, i)) continue;
+      const entry = rawImages[i];
+      if (typeof entry === 'string') {
+        safeImages.push(entry);
+      }
+    }
+  }
+  const rawSlug = ownEntry(rawItem, 'slug');
+  const rawItemSlug = ownEntry(rawItem, 'item_slug');
+  const rawName = ownEntry(rawItem, 'name');
+  const rawModel = ownEntry(rawItem, 'model');
+  const rawCategoryId = ownEntry(rawItem, 'category_id');
+  const rawThumbnail = ownEntry(rawItem, 'thumbnail');
+  const rawRatingScore = ownEntry(rawItem, 'rating_score');
+  const rawUserRatingWeighted = ownEntry(rawItem, 'user_rating_weighted');
+  const rawAverageRating = ownEntry(rawItem, 'average_rating');
+
+  return {
+    slug: typeof rawSlug === 'string' ? rawSlug : '',
+    ...(typeof rawItemSlug === 'string' ? { item_slug: rawItemSlug } : {}),
+    ...(typeof rawName === 'string' ? { name: rawName } : {}),
+    ...(typeof rawModel === 'string' ? { model: rawModel } : {}),
+    ...(typeof rawCategoryId === 'string'
+      ? { category_id: rawCategoryId }
+      : {}),
+    ...(safeMeta ? { metadata: safeMeta } : {}),
+    ...(safeSpecs ? { specifications: safeSpecs } : {}),
+    ...(typeof rawThumbnail === 'string' ? { thumbnail: rawThumbnail } : {}),
+    ...(safeImages ? { images: safeImages } : {}),
+    ...(rawRatingScore !== undefined ? { rating_score: rawRatingScore } : {}),
+    ...(rawUserRatingWeighted !== undefined
+      ? { user_rating_weighted: rawUserRatingWeighted }
+      : {}),
+    ...(rawAverageRating !== undefined
+      ? { average_rating: rawAverageRating }
+      : {}),
+  } as unknown as MasterProduct;
+}
+
 function readCriterionScoreFromStores(
-  community: Record<string, unknown>,
-  expert: Record<string, unknown>,
+  community: unknown,
+  expert: unknown,
   keys: readonly string[],
   minWriters: number
 ): number | null {
-  for (const k of keys) {
-    const entry = plainRecord(ownEntry(community, k));
-    const writers = toSafePositiveNumber(entry.writers);
-    const score = toSafePositiveNumber(entry.score);
-    if (writers >= minWriters && score > 0 && score <= 5) {
-      return score;
+  if (isPlainRecord(community)) {
+    for (const k of keys) {
+      const entry = ownEntry(community, k);
+      if (!isPlainRecord(entry)) continue;
+      const writers = toSafePositiveNumber(ownEntry(entry, 'writers'));
+      const score = toSafePositiveNumber(ownEntry(entry, 'score'));
+      if (writers >= minWriters && score > 0 && score <= 5) {
+        return score;
+      }
     }
   }
-  for (const k of keys) {
-    const v = toSafePositiveNumber(ownEntry(expert, k));
-    if (v > 0 && v <= 10) {
-      return clampScore5(v > 5 ? v / 2 : v);
+  if (isPlainRecord(expert)) {
+    for (const k of keys) {
+      const v = toSafePositiveNumber(ownEntry(expert, k));
+      if (v > 0 && v <= 10) {
+        return clampScore5(v > 5 ? v / 2 : v);
+      }
     }
   }
   return null;
@@ -471,22 +559,24 @@ export function computeCategoryCriteriaScores(
   minWriters: number = CRITERION_SHOW_WRITERS,
   categorySlugOverride?: CanonicalCategorySlug | string | null
 ): CategoryCriteriaBreakdown {
-  const safeItem = (
-    item && typeof item === 'object' && !Array.isArray(item) ? item : {}
-  ) as MasterProduct;
+  const safeItem = isPlainRecord(item) ? item : null;
   const effectiveMinWriters =
     Number.isFinite(minWriters) && minWriters > 0
       ? minWriters
       : CRITERION_SHOW_WRITERS;
-  const community = plainRecord(safeItem.criteria_scores);
-  const expert = plainRecord(safeItem.expert_criteria_scores);
+  const community = safeItem
+    ? ownEntry(safeItem, 'criteria_scores')
+    : undefined;
+  const expert = safeItem
+    ? ownEntry(safeItem, 'expert_criteria_scores')
+    : undefined;
   const rawOverride =
     typeof categorySlugOverride === 'string'
       ? categorySlugOverride.replace(LEADERBOARD_CONTROL_CHAR_RE, '').trim()
       : '';
   const categorySlug = rawOverride
     ? rawOverride.toLowerCase()
-    : getMasterProductCategorySlug(safeItem);
+    : getMasterProductCategorySlug(toSafeProductSnapshot(safeItem));
 
   const out: CategoryCriteriaBreakdown = {};
   for (const criterion of getRatingCriteria(categorySlug)) {
@@ -518,17 +608,19 @@ export function computeJReviewsCriteriaScores(
   item: MasterProduct,
   minWriters: number = CRITERION_SHOW_WRITERS
 ): LeaderboardCriteriaBreakdown {
-  const safeItem = (
-    item && typeof item === 'object' && !Array.isArray(item) ? item : {}
-  ) as MasterProduct;
+  const safeItem = isPlainRecord(item) ? item : null;
   const effectiveMinWriters =
     Number.isFinite(minWriters) && minWriters > 0
       ? minWriters
       : CRITERION_SHOW_WRITERS;
-  const community = plainRecord(safeItem.criteria_scores);
-  const expert = plainRecord(safeItem.expert_criteria_scores);
+  const community = safeItem
+    ? ownEntry(safeItem, 'criteria_scores')
+    : undefined;
+  const expert = safeItem
+    ? ownEntry(safeItem, 'expert_criteria_scores')
+    : undefined;
   const applies = leaderboardCriteriaForCategory(
-    getMasterProductCategorySlug(safeItem)
+    getMasterProductCategorySlug(toSafeProductSnapshot(safeItem))
   );
 
   const read = (criterion: LeaderboardScoreCriterion): number | null => {
@@ -560,11 +652,16 @@ export function weightedCriteriaScore5(
   weights: Partial<Record<string, number>>,
   only: readonly string[] = LEADERBOARD_SCORE_CRITERIA
 ): number | null {
+  if (!isPlainRecord(criteria) || !isPlainRecord(weights)) {
+    return null;
+  }
+  const safeOnly = Array.isArray(only) ? only : LEADERBOARD_SCORE_CRITERIA;
   let sum = 0;
   let weightSum = 0;
-  for (const c of only) {
-    const score = criteria?.[c];
-    const weight = weights?.[c];
+  for (const c of safeOnly) {
+    if (typeof c !== 'string') continue;
+    const score = ownEntry(criteria, c);
+    const weight = ownEntry(weights, c);
     if (
       typeof score !== 'number' ||
       !Number.isFinite(score) ||
@@ -586,9 +683,21 @@ export function sharedScoredCriteria(
   a: LeaderboardCriteriaBreakdown,
   b: LeaderboardCriteriaBreakdown
 ): LeaderboardScoreCriterion[] {
-  return LEADERBOARD_SCORE_CRITERIA.filter(
-    (c) => (a?.[c] ?? 0) > 0 && (b?.[c] ?? 0) > 0
-  );
+  if (!isPlainRecord(a) || !isPlainRecord(b)) {
+    return [];
+  }
+  return LEADERBOARD_SCORE_CRITERIA.filter((c) => {
+    const scoreA = ownEntry(a, c);
+    const scoreB = ownEntry(b, c);
+    return (
+      typeof scoreA === 'number' &&
+      Number.isFinite(scoreA) &&
+      scoreA > 0 &&
+      typeof scoreB === 'number' &&
+      Number.isFinite(scoreB) &&
+      scoreB > 0
+    );
+  });
 }
 
 /** Filtered-review counts per master id, as read from stored reviews. */
@@ -599,34 +708,33 @@ export function scoreMasterProductForLeaderboard(
   criterion: CategoryLeaderboardCriterionKey = 'combined',
   filteredReviewCounts?: FilteredReviewCountsByMaster | null
 ): Omit<ScoredLeaderboardItem, 'rank'> {
-  const safeItem = (
-    item && typeof item === 'object' && !Array.isArray(item) ? item : {}
-  ) as MasterProduct;
+  const safeItem = (isPlainRecord(item) ? item : {}) as MasterProduct;
+  const snapshot = toSafeProductSnapshot(safeItem);
   const safeCriterion = normalizeLeaderboardCriterion(criterion);
-  const categorySlug = getMasterProductCategorySlug(safeItem);
+  const categorySlug = getMasterProductCategorySlug(snapshot);
   const categoryPath = getCategoryRouteHref(categorySlug);
   // An Item's row links to the Item (DOS/Rate#1155).
   const productHref = getMasterProductHref({
-    ...safeItem,
-    slug: catalogRowSlug(safeItem as ItemCatalogRow),
+    ...snapshot,
+    slug: catalogRowSlug(snapshot as ItemCatalogRow),
   });
   const thumbnail =
     resolveProductImageUrl({
-      slug: safeItem.slug,
-      name: safeItem.name,
-      model: safeItem.model,
-      category_id: safeItem.category_id,
-      metadata: safeItem.metadata,
-      thumbnail: safeItem.thumbnail,
-      images: safeItem.images,
+      slug: snapshot.slug,
+      name: snapshot.name,
+      model: snapshot.model,
+      category_id: snapshot.category_id,
+      metadata: snapshot.metadata,
+      thumbnail: snapshot.thumbnail,
+      images: snapshot.images,
     }) || '/img/devices/apple-iphone-16-pro-max-256gb.jpg';
 
   // The rating every page shows (D3): the stored Bayesian score, kept
   // unrounded so a page rounds once, else the weighted user rating, then the
   // marketplace average, each read as the pages read them (DOS/Rate#1545).
-  const userScore5 = resolveCompareEffectiveUserRating(safeItem);
+  const userScore5 = resolveCompareEffectiveUserRating(snapshot);
 
-  const rawExpert = toSafePositiveNumber(safeItem.expert_rating);
+  const rawExpert = toSafePositiveNumber(ownEntry(safeItem, 'expert_rating'));
   const expertScore10: number | null =
     Number.isFinite(rawExpert) && rawExpert > 0 && rawExpert <= 10
       ? roundScore(Math.min(10, rawExpert > 5 ? rawExpert : rawExpert * 2), 1)
@@ -654,8 +762,10 @@ export function scoreMasterProductForLeaderboard(
   );
   const categoryKeys = categoryCriteriaForSlug(categorySlug);
   const criteriaValues = categoryKeys
-    .map((c) => rankCategoryCriteria[c])
-    .filter((v): v is number => v != null && v > 0);
+    .map((c) => ownEntry(rankCategoryCriteria, c))
+    .filter(
+      (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
+    );
   const criteriaAvg =
     criteriaValues.length > 0
       ? criteriaValues.reduce((a, b) => a + b, 0) / criteriaValues.length
@@ -689,14 +799,9 @@ export function scoreMasterProductForLeaderboard(
   if (safeCriterion === 'expert') activeScore5 = expertScore5 ?? 0;
   else if (safeCriterion !== 'combined' && safeCriterion !== 'user') {
     const categoryScore = isRatingCriterionKey(safeCriterion)
-      ? ownEntry(rankCategoryCriteria as Record<string, unknown>, safeCriterion)
+      ? ownEntry(rankCategoryCriteria, safeCriterion)
       : undefined;
-    const legacyScore = Object.prototype.hasOwnProperty.call(
-      rankCriteria,
-      safeCriterion
-    )
-      ? ownEntry(rankCriteria as Record<string, unknown>, safeCriterion)
-      : undefined;
+    const legacyScore = ownEntry(rankCriteria, safeCriterion);
     const resolvedCategoryScore =
       typeof categoryScore === 'number' && Number.isFinite(categoryScore)
         ? categoryScore
@@ -708,8 +813,10 @@ export function scoreMasterProductForLeaderboard(
     activeScore5 = resolvedCategoryScore ?? resolvedLegacyScore ?? 0;
   }
 
-  const rawAuthentic = toSafeNonNegativeNumber(safeItem.authentic_review_count);
-  const rawTotal = toSafePositiveNumber(safeItem.total_reviews);
+  const rawAuthentic = toSafeNonNegativeNumber(
+    ownEntry(safeItem, 'authentic_review_count')
+  );
+  const rawTotal = toSafePositiveNumber(ownEntry(safeItem, 'total_reviews'));
   const safeTotal =
     rawTotal > 0
       ? Math.min(Math.floor(rawTotal), MAX_LEADERBOARD_COUNT_CEILING)
@@ -723,11 +830,11 @@ export function scoreMasterProductForLeaderboard(
   // number of blocked reviews (DOS/Rate#1139).
   const filteredNoiseReviewCount = readFilteredReviewCount(
     filteredReviewCounts,
-    safeItem.id
+    ownEntry(safeItem, 'id')
   );
 
-  const itemCurrency = resolveListingPriceCurrency({ master: safeItem });
-  const rawMinPrice = toSafePositiveNumber(safeItem.min_price);
+  const itemCurrency = resolveListingPriceCurrency({ master: snapshot });
+  const rawMinPrice = toSafePositiveNumber(ownEntry(safeItem, 'min_price'));
   const sanitizedMinPrice =
     rawMinPrice > 0 && rawMinPrice <= 1_000_000_000
       ? sanitizeCurrencyPriceValue(rawMinPrice, itemCurrency)
@@ -736,7 +843,7 @@ export function scoreMasterProductForLeaderboard(
     sanitizedMinPrice > 0 && sanitizedMinPrice <= 1_000_000_000
       ? sanitizedMinPrice
       : 0;
-  const rawMaxPrice = toSafePositiveNumber(safeItem.max_price);
+  const rawMaxPrice = toSafePositiveNumber(ownEntry(safeItem, 'max_price'));
   const sanitizedMaxPrice =
     rawMaxPrice > 0 && rawMaxPrice <= 1_000_000_000
       ? sanitizeCurrencyPriceValue(rawMaxPrice, itemCurrency)
@@ -745,17 +852,19 @@ export function scoreMasterProductForLeaderboard(
     sanitizedMaxPrice > 0 && sanitizedMaxPrice <= 1_000_000_000
       ? Math.max(minPrice, sanitizedMaxPrice)
       : minPrice;
-  const rawMerchantCount = toSafePositiveNumber(safeItem.merchant_count);
+  const rawMerchantCount = toSafePositiveNumber(
+    ownEntry(safeItem, 'merchant_count')
+  );
   const merchantCount =
     rawMerchantCount > 0
       ? Math.min(Math.floor(rawMerchantCount), MAX_LEADERBOARD_COUNT_CEILING)
       : 0;
 
   return {
-    slug: sanitizeLeaderboardSlug(safeItem.slug),
-    name: sanitizeLeaderboardText(safeItem.name, 300),
-    brand: sanitizeLeaderboardText(safeItem.brand, 128),
-    model: sanitizeLeaderboardText(safeItem.model, 256),
+    slug: sanitizeLeaderboardSlug(ownEntry(safeItem, 'slug')),
+    name: sanitizeLeaderboardText(ownEntry(safeItem, 'name'), 300),
+    brand: sanitizeLeaderboardText(ownEntry(safeItem, 'brand'), 128),
+    model: sanitizeLeaderboardText(ownEntry(safeItem, 'model'), 256),
     categorySlug,
     categoryPath,
     productHref,
@@ -789,14 +898,11 @@ function readFilteredReviewCount(
   counts: FilteredReviewCountsByMaster | null | undefined,
   masterId: unknown
 ): number {
-  if (!counts || typeof counts !== 'object' || typeof masterId !== 'string') {
+  if (!isPlainRecord(counts) || typeof masterId !== 'string') {
     return 0;
   }
-  if (!Object.prototype.hasOwnProperty.call(counts, masterId)) return 0;
-  const raw = Number(counts[masterId]);
-  return Number.isFinite(raw) && raw > 0
-    ? Math.min(Math.floor(raw), MAX_LEADERBOARD_COUNT_CEILING)
-    : 0;
+  const raw = toSafePositiveNumber(ownEntry(counts, masterId));
+  return raw > 0 ? Math.min(Math.floor(raw), MAX_LEADERBOARD_COUNT_CEILING) : 0;
 }
 
 export function rankMasterProductsForLeaderboard(
@@ -811,11 +917,10 @@ export function rankMasterProductsForLeaderboard(
     filteredReviewCounts?: FilteredReviewCountsByMaster | null;
   }
 ): ScoredLeaderboardItem[] {
-  const safeOptions =
-    options && typeof options === 'object' && !Array.isArray(options)
-      ? options
-      : undefined;
-  const rawCategory = safeOptions?.category;
+  const safeOptions = isPlainRecord(options) ? options : undefined;
+  const rawCategory = safeOptions
+    ? ownEntry(safeOptions, 'category')
+    : undefined;
   const category: CanonicalCategorySlug | 'all' =
     typeof rawCategory === 'string' &&
     rawCategory
@@ -823,33 +928,41 @@ export function rankMasterProductsForLeaderboard(
       .trim()
       .toLowerCase() === 'all'
       ? 'all'
-      : normalizeLeaderboardCategory(rawCategory);
-  const criterion = normalizeLeaderboardCriterion(safeOptions?.criterion);
-  const priceSegment = normalizeLeaderboardPriceSegment(
-    safeOptions?.priceSegment
+      : normalizeLeaderboardCategory(
+          typeof rawCategory === 'string' ? rawCategory : undefined
+        );
+  const rawCriterion = safeOptions
+    ? ownEntry(safeOptions, 'criterion')
+    : undefined;
+  const criterion = normalizeLeaderboardCriterion(
+    typeof rawCriterion === 'string' ? rawCriterion : undefined
   );
-  const brand =
-    sanitizeLeaderboardText(safeOptions?.brand ?? 'all', 128) || 'all';
-  const q = sanitizeLeaderboardText(
-    safeOptions?.query ?? '',
-    256
-  ).toLowerCase();
+  const rawPriceSegment = safeOptions
+    ? ownEntry(safeOptions, 'priceSegment')
+    : undefined;
+  const priceSegment = normalizeLeaderboardPriceSegment(
+    typeof rawPriceSegment === 'string' ? rawPriceSegment : undefined
+  );
+  const rawBrand = safeOptions ? ownEntry(safeOptions, 'brand') : undefined;
+  const brand = sanitizeLeaderboardText(rawBrand ?? 'all', 128) || 'all';
+  const rawQuery = safeOptions ? ownEntry(safeOptions, 'query') : undefined;
+  const q = sanitizeLeaderboardText(rawQuery ?? '', 256).toLowerCase();
+  const rawFilteredCounts = safeOptions
+    ? ownEntry(safeOptions, 'filteredReviewCounts')
+    : undefined;
+  const filteredReviewCounts = isPlainRecord(rawFilteredCounts)
+    ? (rawFilteredCounts as FilteredReviewCountsByMaster)
+    : undefined;
 
   const safeProducts = Array.isArray(products)
     ? products
-        .filter((p): p is MasterProduct =>
-          Boolean(p && typeof p === 'object' && !Array.isArray(p))
-        )
+        .filter((p): p is MasterProduct => isPlainRecord(p))
         .slice(0, MAX_LEADERBOARD_PRODUCTS_SCAN)
     : [];
 
   const filtered = safeProducts
     .map((item) =>
-      scoreMasterProductForLeaderboard(
-        item,
-        criterion,
-        safeOptions?.filteredReviewCounts
-      )
+      scoreMasterProductForLeaderboard(item, criterion, filteredReviewCounts)
     )
     .filter((entry) => {
       if (category !== 'all' && entry.categorySlug !== category) {
@@ -894,15 +1007,19 @@ export function rankMasterProductsForLeaderboard(
         }
       }
       if (q) {
-        const keySpecs = (entry.product.key_specs || {}) as KeySpecs;
+        const rawKeySpecs = ownEntry(entry.product, 'key_specs');
+        const keySpecs = isPlainRecord(rawKeySpecs) ? rawKeySpecs : null;
+        const modelKey = ownEntry(entry.product, 'model_key');
+        const chip = keySpecs ? ownEntry(keySpecs, 'chip') : undefined;
+        const screen = keySpecs ? ownEntry(keySpecs, 'screen') : undefined;
         const hay = [
           entry.name,
           entry.brand,
           entry.model,
           entry.slug,
-          entry.product.model_key || '',
-          keySpecs.chip || '',
-          keySpecs.screen || '',
+          typeof modelKey === 'string' ? modelKey : '',
+          typeof chip === 'string' ? chip : '',
+          typeof screen === 'string' ? screen : '',
         ]
           .join(' ')
           .toLowerCase();
@@ -945,8 +1062,10 @@ export function rankMasterProductsForLeaderboard(
       rank: idx + 1,
     }));
 
-  const rawLimit =
-    typeof safeOptions?.limit === 'number' ? safeOptions.limit : NaN;
+  const rawLimitOption = safeOptions
+    ? ownEntry(safeOptions, 'limit')
+    : undefined;
+  const rawLimit = typeof rawLimitOption === 'number' ? rawLimitOption : NaN;
   if (Number.isFinite(rawLimit) && rawLimit >= 1) {
     return filtered.slice(
       0,
@@ -964,25 +1083,26 @@ export function computeProductStandingInCategory(
   targetProduct: MasterProduct,
   categoryProducts: MasterProduct[]
 ): ProductLeaderboardBadgeInfo[] {
-  if (
-    !targetProduct ||
-    typeof targetProduct !== 'object' ||
-    Array.isArray(targetProduct)
-  ) {
+  if (!isPlainRecord(targetProduct)) {
     return [];
   }
-  const targetSlug = sanitizeLeaderboardSlug(targetProduct.slug);
+  const targetSlug = sanitizeLeaderboardSlug(ownEntry(targetProduct, 'slug'));
   if (!targetSlug) return [];
-  const categorySlug = getMasterProductCategorySlug(targetProduct);
+  const categorySlug = getMasterProductCategorySlug(
+    toSafeProductSnapshot(targetProduct)
+  );
   const safeCategoryProducts = Array.isArray(categoryProducts)
-    ? categoryProducts.filter((p): p is MasterProduct =>
-        Boolean(p && typeof p === 'object' && !Array.isArray(p))
-      )
+    ? categoryProducts.filter((p): p is MasterProduct => isPlainRecord(p))
     : [];
   const peers = safeCategoryProducts.filter(
-    (p) => getMasterProductCategorySlug(p) === categorySlug
+    (p) =>
+      getMasterProductCategorySlug(toSafeProductSnapshot(p)) === categorySlug
   );
-  if (!peers.some((p) => sanitizeLeaderboardSlug(p.slug) === targetSlug)) {
+  if (
+    !peers.some(
+      (p) => sanitizeLeaderboardSlug(ownEntry(p, 'slug')) === targetSlug
+    )
+  ) {
     peers.push(targetProduct);
   }
 
@@ -1191,18 +1311,24 @@ export function buildLeaderboardItemListElements(
     ...ranked.map((entry) => entry.product),
     ...safeAll.filter((p) => !rankedSet.has(p)),
   ];
-  const base = siteUrl.replace(/\/$/, '');
+  const safeSiteUrl = typeof siteUrl === 'string' ? siteUrl : '';
+  const base = safeSiteUrl.replace(/\/$/, '');
   const limit = Number.isFinite(maxItems)
     ? Math.max(0, Math.floor(maxItems))
     : 15;
-  const itemListElements = ranked.slice(0, limit).map((entry, index) => ({
-    '@type': 'ListItem' as const,
-    position: index + 1,
-    name: entry.product.name,
-    url: `${base}${getMasterProductHref({
-      ...entry.product,
-      slug: catalogRowSlug(entry.product as ItemCatalogRow),
-    })}`,
-  }));
+  const itemListElements = ranked.slice(0, limit).map((entry, index) => {
+    const rawName = ownEntry(entry.product, 'name');
+    const name = typeof rawName === 'string' ? rawName : entry.name;
+    const snapshot = toSafeProductSnapshot(entry.product);
+    return {
+      '@type': 'ListItem' as const,
+      position: index + 1,
+      name,
+      url: `${base}${getMasterProductHref({
+        ...snapshot,
+        slug: catalogRowSlug(snapshot as ItemCatalogRow),
+      })}`,
+    };
+  });
   return { orderedProducts, itemListElements };
 }
