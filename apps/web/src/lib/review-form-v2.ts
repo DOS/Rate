@@ -95,6 +95,10 @@ function hasOwn(record: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(record, key);
 }
 
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function criterionPointErrors(
   field: string,
   list: 'pros' | 'cons',
@@ -439,6 +443,11 @@ export function reviewV2InputFromDraft(draft: ReviewV2Draft): ReviewV2Input {
   };
 }
 
+const MAX_DRAFT_RAW_LENGTH = 64_000;
+const MAX_DRAFT_VERDICT_LENGTH = 1_500;
+const MAX_DRAFT_LINE_LENGTH = 1_000;
+const MAX_DRAFT_COMMENT_LENGTH = 10_000;
+
 /**
  * A draft read back from browser storage, or null when it is not one: the
  * stored text is the writer's own, but a broken entry must not break the form.
@@ -450,7 +459,9 @@ export function parseReviewV2Draft(
   raw: string | null,
   categorySlug?: string | null
 ): ReviewV2Draft | null {
-  if (!raw) return null;
+  if (typeof raw !== 'string' || !raw || raw.length > MAX_DRAFT_RAW_LENGTH) {
+    return null;
+  }
   try {
     const value: unknown = JSON.parse(raw);
     if (!isPlainRecord(value)) return null;
@@ -460,11 +471,15 @@ export function parseReviewV2Draft(
         : null;
     const lines = (v: unknown, fallback: string[]): string[] =>
       Array.isArray(v)
-        ? v.filter((x): x is string => typeof x === 'string').slice(0, 10)
+        ? v
+            .filter((x): x is string => typeof x === 'string')
+            .slice(0, 10)
+            .map((x) => x.slice(0, MAX_DRAFT_LINE_LENGTH))
         : fallback;
     const ratings: Record<string, number | null> = {};
-    if (isPlainRecord(value.ratings)) {
-      for (const [k, v] of Object.entries(value.ratings)) {
+    const rawRatings = ownProp(value, 'ratings');
+    if (isPlainRecord(rawRatings)) {
+      for (const [k, v] of Object.entries(rawRatings)) {
         if (UNSAFE_OBJECT_KEYS.has(k)) continue;
         if (allowedKeys && !allowedKeys.has(k)) continue;
         if (
@@ -475,21 +490,34 @@ export function parseReviewV2Draft(
       }
     }
     const points: ReviewV2Draft['points'] = {};
-    if (isPlainRecord(value.points)) {
-      for (const [k, v] of Object.entries(value.points)) {
+    const rawPoints = ownProp(value, 'points');
+    if (isPlainRecord(rawPoints)) {
+      for (const [k, v] of Object.entries(rawPoints)) {
         if (UNSAFE_OBJECT_KEYS.has(k)) continue;
         if (allowedKeys && !allowedKeys.has(k)) continue;
-        if (isPlainRecord(v))
-          points[k] = { pros: lines(v.pros, []), cons: lines(v.cons, []) };
+        if (isPlainRecord(v)) {
+          points[k] = {
+            pros: lines(ownProp(v, 'pros'), []),
+            cons: lines(ownProp(v, 'cons'), []),
+          };
+        }
       }
     }
+    const rawVerdict = ownProp(value, 'verdict');
+    const rawComment = ownProp(value, 'comment');
     return {
       ratings,
-      verdict: typeof value.verdict === 'string' ? value.verdict : '',
-      pros: lines(value.pros, ['']),
-      cons: lines(value.cons, ['']),
+      verdict:
+        typeof rawVerdict === 'string'
+          ? rawVerdict.slice(0, MAX_DRAFT_VERDICT_LENGTH)
+          : '',
+      pros: lines(ownProp(value, 'pros'), ['']),
+      cons: lines(ownProp(value, 'cons'), ['']),
       points,
-      comment: typeof value.comment === 'string' ? value.comment : '',
+      comment:
+        typeof rawComment === 'string'
+          ? rawComment.slice(0, MAX_DRAFT_COMMENT_LENGTH)
+          : '',
     };
   } catch {
     return null;
