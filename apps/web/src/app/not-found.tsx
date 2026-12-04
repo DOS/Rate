@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import { PAGE_META_CSP } from '@/lib/csp';
 import { fontFaces } from '@/lib/fonts';
 import { THEME_INIT_SCRIPT } from '@/lib/theme';
+import en from '../../locales/en.json';
 import vi from '../../locales/vi.json';
 
 // The 404 of every path no route matches: unknown paths (the proxy rewrites
@@ -12,20 +13,23 @@ import vi from '../../locales/vi.json';
 // `__next_error__` shell, whatever boundary is nearest (DOS/Rate#1463), which
 // is why there is no [locale]/[...rest] catch-all.
 //
-// Static and in Vietnamese for every visitor: there is no locale segment
-// here, and reading the NEXT_LOCALE cookie would make the page dynamic, which
-// is a 500 inside static routes (DOS/Rate#1373, #732). The root layout has no
-// <html>, so this page brings its own.
+// Static and bilingual for every visitor: there is no locale segment here,
+// and reading the NEXT_LOCALE cookie would make the page dynamic, which is a
+// 500 inside static routes (DOS/Rate#1373, #732). So the page is Vietnamese
+// with an English line marked lang="en" under the message, the link and the
+// category label, instead of picking one language (DOS/Rate#2637). The root
+// layout has no <html>, so this page brings its own.
 //
 // Next puts this page into the flight data of every page (the root layout's
 // not-found boundary), so it is kept small: plain links, few classes. A
 // bigger one put the home page over its HTML budget (perf-budget.spec.ts).
 const t = vi.errors.notFound;
+const tEn = en.errors.notFound;
 const tCat = vi.leaderboard;
 
 export const metadata: Metadata = {
-  title: `${t.title} | Rate.vn`,
-  description: t.description,
+  title: `${t.title} | ${tEn.title} | Rate.vn`,
+  description: `${t.description} ${tEn.description}`,
 };
 
 const CATEGORIES = [
@@ -53,14 +57,17 @@ export default function RootNotFound() {
         <main id="main-content" tabIndex={-1} className="nf-wrap">
           <h1 className="nf-h1">{t.title}</h1>
           <p className="nf-lead">{t.description}</p>
+          <p lang="en" className="nf-lead">
+            {`${tEn.title}. ${tEn.description}`}
+          </p>
           <p className="nf-row">
             <a data-slot="link" href="/" className="nf-cta">
-              {t.redirect}
+              {t.redirect} <span lang="en">{`/ ${tEn.redirect}`}</span>
             </a>
           </p>
           <nav aria-labelledby="nf-cat" className="nf-nav">
             <p id="nf-cat" className="nf-lbl">
-              {t.searchLabel}
+              {t.searchLabel} <span lang="en">{`/ ${tEn.searchLabel}`}</span>
             </p>
             {CATEGORIES.map(([href, label]) => (
               <a key={href} data-slot="link" href={href} className="nf-chip">
