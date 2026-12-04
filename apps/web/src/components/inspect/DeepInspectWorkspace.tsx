@@ -12,6 +12,7 @@ import {
   discountVerdictCopy,
   type VerdictTranslator,
 } from '@/lib/discount-verdict-copy';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import {
   evaluateOmnibusPriceAudit,
   formatOmnibusAuditCopy,
@@ -1428,11 +1429,11 @@ export async function startDeepInspectionFetch(
       { redirect: 'error', signal: controller.signal }
     );
     if (!isCurrent()) {
-      void res.body?.cancel?.()?.catch?.(() => {});
+      cancelUnreadResponseBody(res);
       return;
     }
     if (!res.ok) {
-      void res.body?.cancel?.()?.catch?.(() => {});
+      cancelUnreadResponseBody(res);
       callbacks.onInspectError();
       return;
     }

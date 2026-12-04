@@ -3,6 +3,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { escapeCsvCell } from '@/lib/csv-safe';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { formatNumber } from '@/lib/locale-format';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
@@ -631,7 +632,7 @@ export async function executePlaygroundRequest(options: {
 
     const res = await fetchImpl(targetPath, fetchInit);
     if (signal?.aborted) {
-      void res.body?.cancel?.()?.catch?.(() => {});
+      cancelUnreadResponseBody(res);
       return ABORTED_PLAYGROUND_RESULT;
     }
     const rawText = await res.text();

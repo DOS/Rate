@@ -117,18 +117,13 @@ describe('inspect/hero/quarantine fetch source guards', () => {
     assert.match(source, /inspectAbortRef\s*=\s*useRef</);
     assert.match(source, /inspectAbortRef\.current\?\.abort\(\)/);
     assert.match(source, /inspectAbortRef\.current\s*===\s*controller/);
-    assert.match(
-      source,
-      /res\.body\?\.cancel\?\.\(\)\?\.catch\?\.\(\(\) => \{\}\)/
-    );
+    assert.match(source, /cancelUnreadResponseBody\(res\)/);
     assert.match(source, /isInspectAbortError\(/);
   });
 
   test('HeroSearchInspector cancels unread resp.body on non-OK and aborted paths and aborts lookup on unmount', () => {
     const source = fs.readFileSync(heroSearchPath, 'utf8');
-    const cancelMatches = source.match(
-      /resp\.body\?\.cancel\?\.\(\)\?\.catch\?\.\(\(\) => \{\}\)/g
-    );
+    const cancelMatches = source.match(/cancelUnreadResponseBody\(resp\)/g);
     assert.ok(
       cancelMatches && cancelMatches.length >= 4,
       'HeroSearchInspector must cancel unread resp.body on aborted and non-OK paths for both fetches'
@@ -141,10 +136,7 @@ describe('inspect/hero/quarantine fetch source guards', () => {
     const source = fs.readFileSync(quarantineFormPath, 'utf8');
     assert.match(source, /submitAbortRef\s*=\s*useRef</);
     assert.match(source, /submitAbortRef\.current\?\.abort\(\)/);
-    assert.match(
-      source,
-      /res\.body\?\.cancel\?\.\(\)\?\.catch\?\.\(\(\) => \{\}\)/
-    );
+    assert.match(source, /cancelUnreadResponseBody\(res\)/);
     assert.match(source, /isSubmitAbortError\(/);
   });
 });

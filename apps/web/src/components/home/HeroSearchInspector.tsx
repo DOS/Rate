@@ -9,6 +9,7 @@ import {
   type MerchantRiskTone,
 } from '@/lib/merchant-risk-tone';
 import { discountVerdictCopy } from '@/lib/discount-verdict-copy';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { Link, useRouter } from '@/lib/navigation';
 import { startNavigationProgress } from '@/components/elementary/NavigationProgress';
 import type { EntityType, KeySpecs } from '@repo/shared-data';
@@ -790,7 +791,7 @@ export async function startHeroUrlLookupFetch(
       { redirect: 'error', signal: controller.signal }
     );
     if (!isCurrent()) {
-      void resp.body?.cancel?.()?.catch?.(() => {});
+      cancelUnreadResponseBody(resp);
       return;
     }
     if (!resp.ok) {
@@ -807,7 +808,7 @@ export async function startHeroUrlLookupFetch(
           errPayload?.error || callbacks.fallbackLookupFailedMessage
         );
       }
-      void resp.body?.cancel?.()?.catch?.(() => {});
+      cancelUnreadResponseBody(resp);
       throw new Error(callbacks.fallbackLookupFailedMessage);
     }
     const json = await resp.json();
@@ -944,11 +945,11 @@ export default function HeroSearchInspector({
           { redirect: 'error', signal: controller.signal }
         );
         if (controller.signal.aborted) {
-          void resp.body?.cancel?.()?.catch?.(() => {});
+          cancelUnreadResponseBody(resp);
           return;
         }
         if (!resp.ok) {
-          void resp.body?.cancel?.()?.catch?.(() => {});
+          cancelUnreadResponseBody(resp);
           return;
         }
         const body = (await resp.json()) as {
