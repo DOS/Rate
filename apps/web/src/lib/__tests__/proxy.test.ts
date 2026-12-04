@@ -406,8 +406,12 @@ async function main() {
   for (const discoveryPath of [
     '/llms.txt',
     '/LLMS.TXT',
+    '/llms-full.txt',
+    '/LLMS-FULL.TXT',
     '/.well-known/mcp.json',
     '/.WELL-KNOWN/mcp.json',
+    '/.well-known/api-catalog',
+    '/.WELL-KNOWN/api-catalog',
     '/api/mcp',
     '/API/mcp',
   ]) {
@@ -474,14 +478,216 @@ async function main() {
     assert.equal(isDirectNonLocalePath(pagePath), false);
   }
 
+  const expectedLinkHeader =
+    '</.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain"';
+
+  // DOS/Rate#2688: Accept: text/markdown negotiates clean Markdown rewrites on
+  // negotiable public paths, while browsers / HTML / RSC / prefetch keep HTML
+  // with Vary: Accept and HTTP Link discovery headers.
+  for (const [negotiablePath, cookieLocale, expectedLocale] of [
+    ['/', undefined, 'vi'],
+    ['/deals', 'en', 'en'],
+    ['/leaderboard', 'cs', 'cs'],
+    ['/merchants', undefined, 'vi'],
+    ['/merchants/anker.vn', 'en', 'en'],
+    ['/compare/nokia-7.2-vs-nokia-8.1', 'cs', 'cs'],
+    ['/smartphones', undefined, 'vi'],
+    ['/smartphones/nokia-8.1', 'en', 'en'],
+  ] as const) {
+    const mdHeaders: Record<string, string> = {
+      host: 'rate.vn',
+      'x-forwarded-proto': 'https',
+      accept: 'text/markdown',
+    };
+    if (cookieLocale) mdHeaders.cookie = `NEXT_LOCALE=${cookieLocale}`;
+
+    const mdRes = localeProxy(
+      new NextRequest(`https://rate.vn${negotiablePath}`, {
+        headers: mdHeaders,
+      })
+    );
+    assert.equal(mdRes.status, 200);
+    assert.equal(
+      mdRes.headers.get('x-middleware-rewrite'),
+      `https://rate.vn/api/v1/rate/markdown?path=${encodeURIComponent(negotiablePath)}&locale=${expectedLocale}`,
+      `${negotiablePath} with Accept: text/markdown rewrites to /api/v1/rate/markdown`
+    );
+    assert.equal(
+      mdRes.headers.get('vary'),
+      'Accept',
+      `${negotiablePath} Markdown rewrite carries Vary: Accept`
+    );
+
+    const asyncMdRes = await proxy(
+      new NextRequest(`https://rate.vn${negotiablePath}`, {
+        headers: mdHeaders,
+      })
+    );
+    assert.equal(asyncMdRes.status, 200);
+    assert.equal(
+      asyncMdRes.headers.get('x-middleware-rewrite'),
+      `https://rate.vn/api/v1/rate/markdown?path=${encodeURIComponent(negotiablePath)}&locale=${expectedLocale}`
+    );
+
+    const htmlRes = localeProxy(
+      new NextRequest(`https://rate.vn${negotiablePath}`, {
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          accept:
+            'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          ...(cookieLocale ? { cookie: `NEXT_LOCALE=${cookieLocale}` } : {}),
+        },
+      })
+    );
+    assert.equal(htmlRes.status, 200);
+    const expectedHtmlSuffix = negotiablePath === '/' ? '' : negotiablePath;
+    assert.equal(
+      htmlRes.headers.get('x-middleware-rewrite'),
+      `https://rate.vn/${expectedLocale}${expectedHtmlSuffix}`,
+      `${negotiablePath} with browser Accept gets HTML locale rewrite`
+    );
+    const varyTokens = (htmlRes.headers.get('vary') ?? '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase());
+    assert.ok(
+      varyTokens.includes('accept'),
+      `${negotiablePath} HTML response must include Accept in Vary`
+    );
+    assert.equal(
+      htmlRes.headers.get('link'),
+      expectedLinkHeader,
+      `${negotiablePath} HTML response carries API discovery Link header`
+    );
+  }
+
+  // Quality values and RSC/prefetch/method/non-negotiable guards.
+  for (const [label, pathName, extraHeaders, method] of [
+    [
+      'equal q with text/html keeps HTML',
+      '/deals',
+      { accept: 'text/markdown, text/html' },
+      'GET',
+    ],
+    ['wildcard */* keeps HTML', '/deals', { accept: '*/*' }, 'GET'],
+    [
+      'RSC: 1 skips Markdown rewrite',
+      '/deals',
+      { accept: 'text/markdown', rsc: '1' },
+      'GET',
+    ],
+    [
+      'Next-Router-Prefetch skips Markdown rewrite',
+      '/deals',
+      { accept: 'text/markdown', 'next-router-prefetch': '1' },
+      'GET',
+    ],
+    [
+      'POST skips Markdown rewrite',
+      '/deals',
+      { accept: 'text/markdown' },
+      'POST',
+    ],
+    [
+      'non-negotiable /login skips Markdown rewrite',
+      '/login',
+      { accept: 'text/markdown' },
+      'GET',
+    ],
+    [
+      'non-negotiable /watchlist skips Markdown rewrite',
+      '/watchlist',
+      { accept: 'text/markdown' },
+      'GET',
+    ],
+  ] as const) {
+    const res = localeProxy(
+      new NextRequest(`https://rate.vn${pathName}`, {
+        method,
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          ...extraHeaders,
+        },
+      })
+    );
+    const rewrite = res.headers.get('x-middleware-rewrite') ?? '';
+    assert.equal(
+      rewrite.includes('/api/v1/rate/markdown'),
+      false,
+      `${label} must not rewrite to /api/v1/rate/markdown`
+    );
+  }
+
+  // Higher explicit q for text/markdown than text/html triggers Markdown rewrite.
+  const qPrefRes = localeProxy(
+    new NextRequest('https://rate.vn/deals', {
+      headers: {
+        host: 'rate.vn',
+        'x-forwarded-proto': 'https',
+        accept: 'text/markdown;q=0.9, text/html;q=0.8',
+      },
+    })
+  );
+  assert.equal(
+    qPrefRes.headers.get('x-middleware-rewrite'),
+    'https://rate.vn/api/v1/rate/markdown?path=%2Fdeals&locale=vi'
+  );
+
   const { default: robots } = await import('../../app/robots');
   const prevVercelEnv = process.env.VERCEL_ENV;
   try {
     process.env.VERCEL_ENV = 'production';
     const prodRobots = robots();
-    assert.deepEqual(prodRobots.rules, {
+    const expectedAllow = [
+      '/',
+      '/llms.txt',
+      '/llms-full.txt',
+      '/.well-known/mcp.json',
+      '/.well-known/api-catalog',
+      '/api/mcp',
+    ];
+    const expectedDisallow = [
+      '/login',
+      '/watchlist',
+      '/api/csp-report',
+      '/api/v1/rate/revalidate',
+      '/api/v1/rate/watchlist/unsubscribe',
+    ];
+    assert.deepEqual(prodRobots.rules, [
+      {
+        userAgent: '*',
+        allow: expectedAllow,
+        disallow: expectedDisallow,
+      },
+      ...[
+        'OAI-SearchBot',
+        'ChatGPT-User',
+        'PerplexityBot',
+        'Claude-SearchBot',
+        'Claude-User',
+      ].map((userAgent) => ({
+        userAgent,
+        allow: expectedAllow,
+        disallow: expectedDisallow,
+      })),
+    ]);
+    assert.equal(prodRobots.sitemap, 'https://rate.vn/sitemap.xml');
+
+    const rulesJson = JSON.stringify(prodRobots.rules);
+    for (const trainingBot of ['GPTBot', 'ClaudeBot', 'Google-Extended']) {
+      assert.equal(
+        rulesJson.includes(trainingBot),
+        false,
+        `robots.ts must not block ${trainingBot}`
+      );
+    }
+
+    process.env.VERCEL_ENV = 'preview';
+    const previewRobots = robots();
+    assert.deepEqual(previewRobots.rules, {
       userAgent: '*',
-      allow: ['/', '/llms.txt', '/.well-known/mcp.json', '/api/mcp'],
+      disallow: '/',
     });
   } finally {
     if (prevVercelEnv === undefined) {

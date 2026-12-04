@@ -14,6 +14,8 @@ import {
   MCP_SUPPORTED_CATEGORY_GROUPS,
   MCP_TOOL_DEFINITIONS,
   SUPPORTED_CATEGORY_ENUM,
+  buildRateApiCatalogLinkset,
+  buildRateLlmsFullTxt,
   buildRateLlmsTxt,
   buildRateWellKnownMcpDescriptor,
   handleMcpHttpPost,
@@ -26,6 +28,8 @@ import {
   OPTIONS as optionsMcpRoute,
   POST as postMcpRoute,
 } from '../../../app/api/mcp/route';
+import { GET as getApiCatalogRoute } from '../../../app/.well-known/api-catalog/route';
+import { GET as getLlmsFullTxtRoute } from '../../../app/llms-full.txt/route';
 import { GET as getLlmsTxtRoute } from '../../../app/llms.txt/route';
 import { GET as getWellKnownMcpRoute } from '../../../app/.well-known/mcp.json/route';
 import {
@@ -506,6 +510,8 @@ async function runMcpTestSuite() {
   for (const [label, text] of [
     ['mcp.ts', mcpSource],
     ['/llms.txt', buildRateLlmsTxt()],
+    ['/llms-full.txt', buildRateLlmsFullTxt()],
+    ['/.well-known/api-catalog', JSON.stringify(buildRateApiCatalogLinkset())],
     [
       '/.well-known/mcp.json',
       JSON.stringify(buildRateWellKnownMcpDescriptor()),
@@ -1602,6 +1608,11 @@ async function runMcpTestSuite() {
     'recentReviewsSample',
     'recent_reviews',
     '`chain` and `data.branches[]`',
+    'https://rate.vn/llms-full.txt',
+    'https://rate.vn/.well-known/api-catalog',
+    'https://rate.vn/sitemap.xml',
+    'Accept: text/markdown',
+    '/api/v1/rate/markdown',
   ]) {
     assert.ok(
       llmsBody.includes(expectedFragment),
@@ -1653,6 +1664,126 @@ async function runMcpTestSuite() {
     false,
     'buildRateLlmsTxt() must contain zero em-dashes or en-dashes'
   );
+
+  // 11a. /llms-full.txt & /.well-known/api-catalog route handlers (#2688)
+  const llmsFullRes = await getLlmsFullTxtRoute();
+  assert.equal(llmsFullRes.status, 200);
+  assert.equal(
+    llmsFullRes.headers.get('content-type'),
+    'text/plain; charset=utf-8'
+  );
+  assert.equal(
+    llmsFullRes.headers.get('cache-control'),
+    'public, s-maxage=3600, stale-while-revalidate=86400'
+  );
+  assert.equal(llmsFullRes.headers.get('access-control-allow-origin'), '*');
+  const llmsFullBody = await llmsFullRes.text();
+  assert.equal(llmsFullBody, buildRateLlmsFullTxt());
+  assert.ok(
+    Buffer.byteLength(llmsFullBody, 'utf8') <= 30 * 1024,
+    '/llms-full.txt must be <= 30 KB'
+  );
+  assert.equal(
+    /[\u2013\u2014]/.test(llmsFullBody),
+    false,
+    '/llms-full.txt must contain zero em-dashes or en-dashes'
+  );
+  assert.doesNotMatch(
+    llmsFullBody,
+    /(?:\d+\s*\/\s*10\b|\bout of 10\b|\bthang (?:điểm )?10\b)/i,
+    '/llms-full.txt must follow strict 5-star scale policy'
+  );
+  for (const tool of MCP_TOOL_DEFINITIONS) {
+    assert.ok(
+      llmsFullBody.includes(tool.name),
+      `/llms-full.txt must document MCP tool ${tool.name}`
+    );
+  }
+  for (const catSlug of ALL_CANONICAL_CATEGORY_SLUGS) {
+    assert.ok(
+      llmsFullBody.includes(`https://rate.vn/${catSlug}`),
+      `/llms-full.txt must link category ${catSlug}`
+    );
+  }
+  for (const expectedFullFragment of [
+    '6-Axis Review Trust Model v2',
+    'Price Truth',
+    'Accept: text/markdown',
+    '/api/v1/rate/markdown',
+    'https://rate.vn/sitemap.xml',
+    'https://rate.vn/.well-known/api-catalog',
+    'canonical_citation_url',
+    'observed_at',
+    '★ X.X/5',
+  ]) {
+    assert.ok(
+      llmsFullBody.includes(expectedFullFragment),
+      `/llms-full.txt must mention ${expectedFullFragment}`
+    );
+  }
+
+  const apiCatalogRes = await getApiCatalogRoute();
+  assert.equal(apiCatalogRes.status, 200);
+  assert.equal(
+    apiCatalogRes.headers.get('content-type'),
+    'application/linkset+json; charset=utf-8'
+  );
+  assert.equal(
+    apiCatalogRes.headers.get('cache-control'),
+    'public, s-maxage=3600, stale-while-revalidate=86400'
+  );
+  assert.equal(apiCatalogRes.headers.get('access-control-allow-origin'), '*');
+  const apiCatalogJson = (await apiCatalogRes.json()) as {
+    linkset: Array<Record<string, unknown>>;
+  };
+  assert.deepEqual(apiCatalogJson, buildRateApiCatalogLinkset());
+  assert.equal(apiCatalogJson.linkset.length, 2);
+  assert.deepEqual(apiCatalogJson.linkset[0], {
+    anchor: 'https://rate.vn/api/v1/rate',
+    'service-desc': [
+      {
+        href: 'https://rate.vn/api/v1/rate/openapi.json',
+        type: 'application/openapi+json',
+      },
+    ],
+    'service-doc': [
+      {
+        href: 'https://rate.vn/developers',
+        type: 'text/html',
+      },
+    ],
+    status: [
+      {
+        href: 'https://rate.vn/api/health',
+        type: 'application/json',
+      },
+    ],
+    describedby: [
+      {
+        href: 'https://rate.vn/llms.txt',
+        type: 'text/plain',
+      },
+      {
+        href: 'https://rate.vn/llms-full.txt',
+        type: 'text/plain',
+      },
+    ],
+  });
+  assert.deepEqual(apiCatalogJson.linkset[1], {
+    anchor: 'https://rate.vn/api/mcp',
+    'service-desc': [
+      {
+        href: 'https://rate.vn/.well-known/mcp.json',
+        type: 'application/json',
+      },
+    ],
+    'service-doc': [
+      {
+        href: 'https://rate.vn/llms.txt',
+        type: 'text/plain',
+      },
+    ],
+  });
 
   // 11b. 33-category coverage in server instructions, tool text and /llms.txt (#1927, #1937, #1968, #1976, #2082, #2104, #2157)
   const expectedCategoryGroups: ReadonlyArray<

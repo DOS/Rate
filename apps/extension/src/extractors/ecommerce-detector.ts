@@ -1617,6 +1617,20 @@ function queryFirstActivePdpPriceNode(
 }
 
 /**
+ * Safely parse a canonical URL pathname, returning null instead of throwing
+ * an uncaught TypeError on malformed URL inputs.
+ */
+export function extractSafePathnameFromCanonicalUrl(
+  canonicalUrl: string
+): string | null {
+  try {
+    return new URL(canonicalUrl).pathname;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Extract product signal from the current DOM + JSON-LD structured data without blocking the main thread.
  */
 export function extractProductSignalFromDom(
@@ -1635,7 +1649,7 @@ export function extractProductSignalFromDom(
   );
 
   // Skip homepage, category index, blog, or search pages that do not resolve to a product item ID
-  const path = new URL(canonicalUrl).pathname;
+  const path = extractSafePathnameFromCanonicalUrl(canonicalUrl);
   if (!path || path === '/' || path.startsWith('/search') || !externalItemId) {
     return null;
   }

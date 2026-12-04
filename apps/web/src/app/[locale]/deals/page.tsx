@@ -25,6 +25,7 @@ import DealFinderWorkspace from '@/components/deals/DealFinderWorkspace';
 import ClientMessages from '@/components/providers/ClientMessages';
 import { withFormattedDisplayName } from '@/lib/product-display-title';
 import { parseDealsUrlParams } from '@/lib/deals-url';
+import { catalogRobotsMetadata } from '@/lib/catalog-listing';
 
 // Reads searchParams, so it renders per request. The [locale] layout's
 // generateStaticParams would otherwise make it static, and the searchParams
@@ -38,10 +39,13 @@ interface PageProps {
 
 export async function generateMetadata({
   params,
+  searchParams,
 }: PageProps): Promise<Metadata> {
   const { locale } = await params;
   const lang = normalizeRateLocale(locale);
   const t = await getTranslations({ locale: lang, namespace: 'deals' });
+  const resolvedSearch = searchParams ? await searchParams : undefined;
+  const robots = catalogRobotsMetadata(resolvedSearch, []);
   const title = t('metaTitle');
   const description = t('metaDescription');
   const canonicalUrl = 'https://rate.vn/deals';
@@ -64,6 +68,7 @@ export async function generateMetadata({
       images: [ogImage],
     },
     twitter: defaultTwitterCard(ogImage),
+    ...(robots ? { robots } : {}),
   };
 }
 

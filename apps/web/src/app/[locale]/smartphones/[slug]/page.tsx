@@ -143,13 +143,18 @@ import {
   MAX_TITLE_LENGTH,
   absoluteUrl,
   buildOgTruthCardImage,
+  buildProductNotesItemList,
+  buildVerifiedReviewJsonLdNodes,
   productJsonLdImagesOrCard,
   defaultOpenGraph,
   defaultTwitterCard,
   fitTitle,
   fitDescription,
+  isPhysicalProductCategory,
+  sanitizeJsonLdOffers,
   shortenName,
 } from '@/lib/seo';
+import { selectProductPoints } from '@/lib/product-points-display';
 import JReviewsSection from '@/components/reviews/JReviewsSection';
 import PhoneCollapsible from '@/components/product/PhoneCollapsible';
 import ProductVariantLinks from '@/components/product/ProductVariantLinks';
@@ -1063,6 +1068,41 @@ export async function ProductDetailView({
       alt: formattedProductName,
     }).url
   );
+  const isServiceEntity =
+    product.entity_type === 'service' ||
+    (!isPlace && !isOrganization && isServiceCategorySlug(categorySlug));
+  const isPhysicalProduct = isPhysicalProductCategory(
+    categorySlug,
+    product.entity_type
+  );
+  const pointsSelection =
+    !isNonRetailEntity && !isServiceEntity
+      ? selectProductPoints(productPointsData.rows, {
+          categorySlug: isCanonicalCategorySlug(categorySlug)
+            ? categorySlug
+            : undefined,
+          criterionKey: null,
+          pointsReviewCount: productPointsData.reviewCount,
+        })
+      : null;
+  const positiveNotes = pointsSelection
+    ? buildProductNotesItemList(pointsSelection.pros.map((p) => p.label))
+    : undefined;
+  const negativeNotes = pointsSelection
+    ? buildProductNotesItemList(pointsSelection.cons.map((c) => c.label))
+    : undefined;
+  const jsonLdReviews =
+    !isNonRetailEntity && !isServiceEntity
+      ? buildVerifiedReviewJsonLdNodes(reviews, 3)
+      : [];
+  const verifiedJsonLdOffers =
+    !isNonRetailEntity &&
+    !isServiceEntity &&
+    currentMinPrice > 0 &&
+    effectiveCurrency === 'VND'
+      ? sanitizeJsonLdOffers(inStockOffers, isPhysicalProduct, 5)
+      : [];
+
   const itemGroupNode =
     itemPage && isItemGroup
       ? applyItemRelationsToStructuredDataNode(
@@ -1095,14 +1135,15 @@ export async function ProductDetailView({
               };
             }),
             aggregateRating,
+            categorySlug,
+            isPhysicalProduct,
+            ...(positiveNotes ? { positiveNotes } : {}),
+            ...(negativeNotes ? { negativeNotes } : {}),
+            ...(jsonLdReviews.length > 0 ? { review: jsonLdReviews } : {}),
           }),
           itemRelations
         )
       : null;
-
-  const isServiceEntity =
-    product.entity_type === 'service' ||
-    (!isPlace && !isOrganization && isServiceCategorySlug(categorySlug));
 
   const structuredDataGraph = {
     '@context': 'https://schema.org',
@@ -1240,10 +1281,20 @@ export async function ProductDetailView({
                         // Sellers, like "N nơi bán": one store's several listings of
                         // the model are one offer to a shopper.
                         offerCount: sellerCount,
+                        availability: 'https://schema.org/InStock',
+                        ...(isPhysicalProduct
+                          ? { itemCondition: 'https://schema.org/NewCondition' }
+                          : {}),
+                        ...(verifiedJsonLdOffers.length > 0
+                          ? { offers: verifiedJsonLdOffers }
+                          : {}),
                       },
                     }
                   : {}),
                 ...(aggregateRating ? { aggregateRating } : {}),
+                ...(positiveNotes ? { positiveNotes } : {}),
+                ...(negativeNotes ? { negativeNotes } : {}),
+                ...(jsonLdReviews.length > 0 ? { review: jsonLdReviews } : {}),
                 ...buildItemRelationStructuredDataLinks({
                   schemaType: 'Product',
                   itemRelations,

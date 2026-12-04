@@ -1,0 +1,701 @@
+import assert from 'node:assert/strict';
+import { NextRequest } from 'next/server';
+import {
+  type MasterProduct,
+  type MerchantOffer,
+  type MerchantProfileDetail,
+  type RatePlatformStats,
+} from '../rate-api';
+import { ALL_CANONICAL_CATEGORY_SLUGS } from '../rate-domain';
+import {
+  formatMarkdownStars5,
+  isMarkdownNegotiablePath,
+  normalizeMarkdownPath,
+  prefersMarkdownAccept,
+  renderCategoryMarkdown,
+  renderDealsMarkdown,
+  renderHomeMarkdown,
+  renderLeaderboardMarkdown,
+  renderMerchantMarkdown,
+  renderMerchantsDirectoryMarkdown,
+  renderProductMarkdown,
+  renderVersusMarkdown,
+  safeRateCanonicalUrl,
+} from '../markdown-view';
+import { scoreMasterProductForLeaderboard } from '../leaderboard-engine';
+
+process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
+process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
+
+const FIXED_OBSERVED_AT = '2026-12-04T10:52:29.000Z';
+
+function makeProduct(
+  overrides: Partial<MasterProduct> & { id: string; slug: string; name: string }
+): MasterProduct {
+  return {
+    brand: 'Apple',
+    model: overrides.name,
+    model_key: overrides.slug,
+    has_5g: true,
+    specifications: {
+      display: { refresh_rate_hz: 120, type: 'LTPO OLED' },
+      hardware: { chipset: 'Apple A18 Pro', ram_gb: 8 },
+    },
+    key_specs: {
+      chipset: 'Apple A18 Pro',
+      ram_gb: 8,
+      storage_gb: 256,
+    },
+    images: ['/img/devices/apple-iphone-16-pro-max-256gb.jpg'],
+    colors: ['Natural Titanium'],
+    min_price: 28_990_000,
+    max_price: 32_990_000,
+    merchant_count: 3,
+    total_reviews: 42,
+    average_rating: 4.8,
+    rating_score: 4.82,
+    user_rating_weighted: 4.82,
+    expert_rating: 9.2,
+    authentic_review_count: 40,
+    criteria_scores: {
+      screen: { score: 4.8, writers: 10 },
+      performance: { score: 4.9, writers: 10 },
+      camera: { score: 4.9, writers: 10 },
+      battery: { score: 4.6, writers: 10 },
+      value: { score: 4.3, writers: 10 },
+    },
+    status: 'published',
+    metadata: { category_slug: 'smartphones' },
+    updated_at: '2026-12-04T09:00:00.000Z',
+    ...overrides,
+  } as MasterProduct;
+}
+
+function makeOffer(
+  overrides: Partial<MerchantOffer> & {
+    id: string;
+    platform: string;
+    price_current: number;
+  }
+): MerchantOffer {
+  return {
+    title: 'Apple iPhone 16 Pro Max 256GB VN/A',
+    price_original: 34_990_000,
+    stock: 10,
+    rating_star: 4.9,
+    rating_count: 100,
+    url: `https://${overrides.platform}.vn/item/${overrides.id}`,
+    availability: 'in_stock',
+    merchant: {
+      id: `merchant-${overrides.platform}`,
+      name: `${overrides.platform.toUpperCase()} Official`,
+      platform: overrides.platform,
+      is_official: true,
+      rating_star: 4.9,
+      follower_count: 50_000,
+      location: 'Ho Chi Minh City',
+      risk_score: 8,
+      dosafe_risk_score: 5,
+      review_risk_score: 7,
+      review_risk_breakdown: { total_reviews: 20 },
+    },
+    ...overrides,
+  };
+}
+
+function assertCleanMarkdown(md: string, label: string) {
+  assert.ok(
+    md.includes('Canonical URL: https://rate.vn'),
+    `${label}: Canonical URL`
+  );
+  assert.ok(md.includes('Observed At: '), `${label}: Observed At`);
+  assert.equal(
+    /[\u2013\u2014]/.test(md),
+    false,
+    `${label}: must contain zero em-dashes or en-dashes`
+  );
+  assert.doesNotMatch(
+    md,
+    /(?:\d+(?:[.,]\d+)?\s*\/\s*10(?:\.0)?\b|\bout of 10\b|\bthang (?:điểm )?10\b)/i,
+    `${label}: must never display 10-point ratings`
+  );
+}
+
+async function runTests() {
+  // 1. prefersMarkdownAccept RFC 9110 parser
+  for (const [header, expected] of [
+    ['text/markdown', true],
+    ['TEXT/MARKDOWN', true],
+    ['text/markdown; charset=utf-8', true],
+    ['text/markdown;q=0.9, text/html;q=0.8', true],
+    ['text/html;q=0.5, text/markdown;q=0.8', true],
+    ['text/markdown, */*;q=0.8', true],
+    ['text/markdown;q=0.5, text/html;q=0', true],
+    ['text/markdown;q=0.8, application/json;q=0.9', true],
+    ['text/markdown, text/html', false],
+    ['text/markdown;q=0.9, text/html;q=0.9', false],
+    ['text/markdown;q=0.7, text/html;q=0.9', false],
+    ['text/markdown;q=0', false],
+    ['text/markdown;q=bad', false],
+    ['text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', false],
+    ['*/*', false],
+    ['text/*', false],
+    ['application/json', false],
+    ['', false],
+    [null, false],
+  ] as const) {
+    assert.equal(
+      prefersMarkdownAccept(header),
+      expected,
+      `prefersMarkdownAccept(${JSON.stringify(header)})`
+    );
+  }
+
+  // 2. isMarkdownNegotiablePath & normalizeMarkdownPath
+  for (const validPath of [
+    '/',
+    '/deals',
+    '/deals/',
+    '/leaderboard',
+    '/merchants',
+    '/merchants/anker.vn',
+    '/merchants/viettel.store',
+    '/compare/iphone-16-vs-galaxy-s25',
+    '/compare/nokia-7.2-vs-nokia-8.1',
+    '/compare/iphone-16@256gb-vs-galaxy-s25@256gb',
+    ...ALL_CANONICAL_CATEGORY_SLUGS.map((c) => `/${c}`),
+    '/smartphones/nokia-8.1',
+    '/vps-hosting/nhanhoa-cloud-vps.ssd',
+    '/monitors/lg-ultragear-27gr75q.b',
+  ]) {
+    assert.equal(
+      isMarkdownNegotiablePath(validPath),
+      true,
+      `${validPath} must be negotiable`
+    );
+  }
+  assert.equal(normalizeMarkdownPath('/deals/'), '/deals');
+
+  for (const invalidPath of [
+    '',
+    'deals',
+    '/api/health',
+    '/api/v1/rate/products',
+    '/_next/static/chunks/main.js',
+    '/login',
+    '/watchlist',
+    '/developers',
+    '/inspect',
+    '/compare',
+    '/foo.png',
+    '/ads.txt',
+    '/llms.txt',
+    '/llms-full.txt',
+    '/robots.txt',
+    '/sitemap.xml',
+    '/smartphones.rsc',
+    '/smartphones/nokia-8.1.rsc',
+    '/merchants/anker.vn.rsc',
+    '/smartphones.segments/_tree.segment.rsc',
+    '/smartphones/photo.jpg',
+    '/vi/smartphones',
+    '/en/deals',
+    '/compare/same-vs-same',
+    '/compare/only-one',
+    '/smartphones/../login',
+    '/smartphones/foo..bar',
+    '/smartphones/100%25.png',
+    '/smartphones/a/extra',
+    '/unknown-category',
+    '/deals?foo=bar',
+  ]) {
+    assert.equal(
+      isMarkdownNegotiablePath(invalidPath),
+      false,
+      `${invalidPath} must NOT be negotiable`
+    );
+  }
+
+  // 3. Pure renderers: 5-star policy, escaping, unanalyzed risk, bait exclusion
+  assert.equal(safeRateCanonicalUrl('https://rate.vn'), 'https://rate.vn');
+  assert.equal(
+    safeRateCanonicalUrl('https://rate.vn/smartphones/nokia-8.1'),
+    'https://rate.vn/smartphones/nokia-8.1'
+  );
+  assert.equal(
+    safeRateCanonicalUrl('/smartphones/nokia-8.1'),
+    'https://rate.vn/smartphones/nokia-8.1'
+  );
+  for (const lookalikeUrl of [
+    'https://rate.vn.evil.com/phish',
+    'https://rate.vn@evil.com/phish',
+    'http://rate.vn/deals',
+    '//evil.com/phish',
+    'javascript:alert(1)',
+  ]) {
+    assert.equal(
+      safeRateCanonicalUrl(lookalikeUrl),
+      'https://rate.vn/',
+      `safeRateCanonicalUrl must reject ${lookalikeUrl}`
+    );
+  }
+
+  assert.equal(formatMarkdownStars5(4.35, 'en'), '★ 4.4/5');
+  assert.equal(formatMarkdownStars5(4.35, 'vi'), '★ 4,4/5');
+  assert.equal(formatMarkdownStars5(null, 'en'), 'N/A');
+
+  const iphone = makeProduct({
+    id: '11111111-1111-4111-8111-000000000001',
+    slug: 'apple-iphone-16-pro-max-256gb',
+    name: 'Apple [iPhone] #16 Pro Max \u2014 256GB',
+  });
+  const galaxy = makeProduct({
+    id: '11111111-1111-4111-8111-000000000002',
+    slug: 'samsung-galaxy-s25-ultra-256gb',
+    name: 'Samsung Galaxy S25 Ultra 256GB',
+    brand: 'Samsung',
+    min_price: 26_490_000,
+    expert_rating: 9.0,
+  });
+
+  const productOffers: MerchantOffer[] = [
+    makeOffer({
+      id: 'bait-case',
+      platform: 'shopee',
+      title: 'Silicone Case iPhone 16',
+      price_current: 99_000,
+    }),
+    makeOffer({
+      id: 'sold-out',
+      platform: 'tiki',
+      price_current: 24_000_000,
+      availability: 'out_of_stock',
+    }),
+    makeOffer({
+      id: 'cps-official',
+      platform: 'cellphones',
+      price_current: 28_990_000,
+    }),
+    makeOffer({
+      id: 'shopee-mall',
+      platform: 'shopee',
+      price_current: 29_490_000,
+    }),
+    makeOffer({
+      id: 'tgdd',
+      platform: 'tgdd',
+      price_current: 30_990_000,
+    }),
+  ];
+
+  const productMd = renderProductMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    canonicalPath: '/smartphones/apple-iphone-16-pro-max-256gb',
+    product: iphone,
+    categorySlug: 'smartphones',
+    offers: productOffers,
+    priceHistory: {
+      points: [],
+      byOffer: {},
+      lowestEverPrice: 28_490_000,
+      lowestEverDate: '2026-11-11T00:00:00.000Z',
+      lowestEverMerchant: 'CELLPHONES Official',
+      highestEverPrice: 33_990_000,
+      currentMinPrice: 28_990_000,
+      fakeDiscountCount: 0,
+      genuineDealCount: 1,
+    },
+    reviewSummary: {
+      total_analyzed: 48,
+      authentic_pct: 88,
+      suspicious_pct: 8,
+      fake_pct: 4,
+      pros: ['Great camera'],
+      cons: ['30W wired charging'],
+      ai_summary: 'Verified buyers praise camera.',
+    },
+    variants: [
+      {
+        slug: 'apple-iphone-16-pro-max-256gb',
+        label: '256GB',
+        minPrice: 28_990_000,
+      },
+    ],
+  });
+  assertCleanMarkdown(productMd, 'renderProductMarkdown');
+  assert.ok(productMd.includes('★ 4.8/5'));
+  assert.ok(productMd.includes('★ 4.6/5')); // 9.2 / 2 = 4.6
+  assert.ok(productMd.includes('28,990,000 ₫'));
+  assert.equal(productMd.includes('99,000 ₫'), false, 'bait excluded');
+  assert.equal(productMd.includes('24,000,000 ₫'), false, 'sold-out excluded');
+  assert.ok(
+    productMd.includes('\\[iPhone\\] \\#16'),
+    'headings escape markdown brackets and hashes'
+  );
+
+  const scoreA = scoreMasterProductForLeaderboard(iphone, 'combined', {});
+  const scoreB = scoreMasterProductForLeaderboard(galaxy, 'combined', {});
+  const versusMd = renderVersusMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    canonicalPath:
+      '/compare/apple-iphone-16-pro-max-256gb-vs-samsung-galaxy-s25-ultra-256gb',
+    categorySlug: 'smartphones',
+    productA: iphone,
+    productB: galaxy,
+    scoreA,
+    scoreB,
+  });
+  assertCleanMarkdown(versusMd, 'renderVersusMarkdown');
+  assert.ok(versusMd.includes('★ 4.5/5')); // 9.0 / 2 = 4.5
+
+  const categoryMd = renderCategoryMarkdown({
+    locale: 'vi',
+    observedAt: FIXED_OBSERVED_AT,
+    categorySlug: 'smartphones',
+    products: [iphone, galaxy],
+    totalCount: 2,
+  });
+  assertCleanMarkdown(categoryMd, 'renderCategoryMarkdown');
+  assert.ok(categoryMd.includes('★ 4,8/5'));
+
+  const leaderboardMd = renderLeaderboardMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    category: 'smartphones',
+    criterion: 'combined',
+    items: [
+      { ...scoreA, rank: 1 },
+      { ...scoreB, rank: 2 },
+    ],
+  });
+  assertCleanMarkdown(leaderboardMd, 'renderLeaderboardMarkdown');
+
+  const dealsMd = renderDealsMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    radar: {
+      generatedAt: FIXED_OBSERVED_AT,
+      categoryFilter: 'all',
+      platformFilter: 'all',
+      totalClustersAnalyzed: 12,
+      totalOffersAnalyzed: 40,
+      totalMerchantsAnalyzed: 10,
+      genuineDeals: [
+        {
+          id: 'deal-1',
+          verdict: 'genuine_all_time_low',
+          verdictBadgeVi: 'Giá Tốt Nhất',
+          productSlug: iphone.slug,
+          productName: 'Apple iPhone 16 Pro Max 256GB',
+          brand: 'Apple',
+          categorySlug: 'smartphones',
+          productHref: `/smartphones/${iphone.slug}`,
+          imageUrl: '/img/devices/apple-iphone-16-pro-max-256gb.jpg',
+          platform: 'cellphones',
+          merchantId: 'm1',
+          merchantName: 'CellphoneS Official',
+          isOfficialMall: true,
+          merchantRiskScore: 5,
+          offerUrl: 'https://cellphones.com.vn/iphone.html',
+          priceCurrent: 28_990_000,
+          priceOriginal: 34_990_000,
+          marketMedianPrice: 31_000_000,
+          marketMinPrice: 28_990_000,
+          marketMaxPrice: 33_000_000,
+          savingsVsMedianVnd: 2_010_000,
+          savingsVsMedianPct: 6.5,
+          marketOfferCount: 4,
+          claimedDiscountPct: 17,
+          fakeMarkupPct: 0,
+          jreviewsScore10: 9.2,
+          explanationVi: 'Rẻ hơn trung vị.',
+        },
+      ],
+      fakeSaleTraps: [],
+      priceSpreadLeaders: [],
+    },
+  });
+  assertCleanMarkdown(dealsMd, 'renderDealsMarkdown');
+  assert.ok(dealsMd.includes('★ 4.6/5'));
+
+  const unanalyzedMerchant: MerchantProfileDetail = {
+    id: 'm-unanalyzed',
+    platform: 'shopee',
+    platform_shop_id: 'shop-1',
+    name: 'Anker [Official]',
+    slug: 'anker.vn',
+    url: 'https://shopee.vn/anker.vn',
+    is_official: true,
+    rating_star: 4.9,
+    follower_count: 12_000,
+    location: 'Ho Chi Minh City',
+    dosafe_risk_score: 0,
+    dosafe_risk_known: false,
+    review_risk_score: 12,
+    review_risk_breakdown: {
+      total_reviews: 0,
+      authentic_count: 0,
+      coin_spam_count: 0,
+      seeding_fake_count: 0,
+      sabotage_or_bombing_count: 0,
+      suspicious_ratio_pct: 0,
+    },
+    risk_score: null,
+    trust_score: null,
+    product_count: 0,
+    min_price: 0,
+    max_price: 0,
+    updated_at: FIXED_OBSERVED_AT,
+    listings: [],
+    recent_reviews: [],
+  };
+  const merchantMd = renderMerchantMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    canonicalPath: '/merchants/anker.vn',
+    profile: unanalyzedMerchant,
+  });
+  assertCleanMarkdown(merchantMd, 'renderMerchantMarkdown');
+  assert.ok(merchantMd.includes('DOSafe Scam Risk: Unknown'));
+  assert.ok(merchantMd.includes('AI Review Risk: Unanalyzed'));
+
+  const dirMd = renderMerchantsDirectoryMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    merchants: [unanalyzedMerchant],
+  });
+  assertCleanMarkdown(dirMd, 'renderMerchantsDirectoryMarkdown');
+
+  const stats: RatePlatformStats = {
+    masterProductsCount: 120,
+    listingsCount: 540,
+    merchantsCount: 45,
+    priceObservationsCount: 1200,
+    totalReviewsCount: 3000,
+    authenticReviewsCount: 2500,
+    filteredSeedingCount: 500,
+    authenticRatioPct: 83,
+    categoriesWithCounts: [
+      {
+        id: 'c1',
+        slug: 'smartphones',
+        name: 'Smartphones',
+        parent_id: null,
+        icon: 'phone',
+        display_order: 1,
+        productCount: 30,
+        routeHref: '/smartphones',
+      },
+    ],
+    recentReviewsSample: [],
+  };
+  const homeMd = renderHomeMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    stats,
+  });
+  assertCleanMarkdown(homeMd, 'renderHomeMarkdown');
+
+  // 4. Route handler GET /api/v1/rate/markdown & OPTIONS
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlStr =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+    const url = new URL(urlStr);
+    const headers: Record<string, string> = {};
+    new Headers(init?.headers).forEach((v, k) => {
+      headers[k.toLowerCase()] = v;
+    });
+    const isSingle = headers.accept?.includes(
+      'application/vnd.pgrst.object+json'
+    );
+    if (url.pathname === '/rest/v1/categories') {
+      const cat = { id: 'cat-1', slug: 'smartphones', name: 'Smartphones' };
+      return new Response(JSON.stringify(isSingle ? cat : [cat]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.pathname === '/rest/v1/merchants') {
+      const orFilter = url.searchParams.get('or') ?? '';
+      const idFilter = url.searchParams.get('id') ?? '';
+      if (
+        orFilter.toLowerCase().includes('anker.vn') ||
+        idFilter === `eq.${unanalyzedMerchant.id}`
+      ) {
+        return new Response(
+          JSON.stringify({
+            ...unanalyzedMerchant,
+            created_at: FIXED_OBSERVED_AT,
+            updated_at: FIXED_OBSERVED_AT,
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        );
+      }
+      return new Response(JSON.stringify(isSingle ? null : []), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.pathname === '/rest/v1/master_products') {
+      const slugFilter = url.searchParams.get('slug');
+      if (slugFilter === 'eq.apple-iphone-16-pro-max-256gb') {
+        return new Response(JSON.stringify(iphone), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (slugFilter?.startsWith('in.(')) {
+        return new Response(JSON.stringify([galaxy, iphone]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify(isSingle ? null : []), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.pathname.startsWith('/rest/v1/')) {
+      return new Response(JSON.stringify(isSingle ? null : []), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify([]), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const { GET: getMarkdownRoute, OPTIONS: optionsMarkdownRoute } =
+      await import('../../app/api/v1/rate/markdown/route');
+
+    const optRes = await optionsMarkdownRoute();
+    assert.equal(optRes.status, 204);
+    assert.equal(optRes.headers.get('access-control-allow-origin'), '*');
+
+    for (const badPath of [
+      '',
+      '/login',
+      '/api/health',
+      '/foo.png',
+      '/smartphones.rsc',
+    ]) {
+      const badRes = await getMarkdownRoute(
+        new NextRequest(
+          `https://rate.vn/api/v1/rate/markdown?path=${encodeURIComponent(badPath)}`
+        )
+      );
+      assert.equal(badRes.status, 400, `bad path ${badPath} returns 400`);
+      assert.equal(badRes.headers.get('cache-control'), 'no-store');
+      assert.equal(badRes.headers.get('x-robots-tag'), 'noindex');
+      assert.equal(badRes.headers.get('vary'), 'Accept');
+    }
+
+    const notFoundMerchantRes = await getMarkdownRoute(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/markdown?path=/merchants/nonexistent.vn&locale=en'
+      )
+    );
+    assert.equal(notFoundMerchantRes.status, 404);
+    assert.equal(notFoundMerchantRes.headers.get('cache-control'), 'no-store');
+
+    const notFoundProdRes = await getMarkdownRoute(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/markdown?path=/smartphones/nonexistent-phone&locale=en'
+      )
+    );
+    assert.equal(notFoundProdRes.status, 404);
+    assert.equal(notFoundProdRes.headers.get('cache-control'), 'no-store');
+
+    for (const okPath of [
+      '/',
+      '/deals',
+      '/leaderboard',
+      '/merchants',
+      '/smartphones',
+    ]) {
+      const okRes = await getMarkdownRoute(
+        new NextRequest(
+          `https://rate.vn/api/v1/rate/markdown?path=${encodeURIComponent(okPath)}&locale=en`
+        )
+      );
+      assert.equal(okRes.status, 200, `${okPath} returns 200`);
+      assert.equal(
+        okRes.headers.get('content-type'),
+        'text/markdown; charset=utf-8'
+      );
+      assert.equal(okRes.headers.get('x-robots-tag'), 'noindex');
+      assert.equal(okRes.headers.get('vary'), 'Accept');
+      assert.equal(
+        okRes.headers.get('cache-control'),
+        'public, s-maxage=300, stale-while-revalidate=3600'
+      );
+      const body = await okRes.text();
+      assertCleanMarkdown(body, `GET /api/v1/rate/markdown?path=${okPath}`);
+    }
+
+    // Canonical URL normalization for mixed-case / reversed compare / merchant paths
+    const prodRes = await getMarkdownRoute(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/markdown?path=/smartphones/Apple-iPhone-16-Pro-Max-256GB&locale=en'
+      )
+    );
+    assert.equal(prodRes.status, 200);
+    const prodBody = await prodRes.text();
+    assertCleanMarkdown(prodBody, 'canonical product path');
+    assert.ok(
+      prodBody.includes(
+        'Canonical URL: https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb'
+      )
+    );
+
+    const merchRes = await getMarkdownRoute(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/markdown?path=/merchants/ANKER.VN&locale=en'
+      )
+    );
+    assert.equal(merchRes.status, 200);
+    const merchBody = await merchRes.text();
+    assertCleanMarkdown(merchBody, 'canonical merchant path');
+    assert.ok(
+      merchBody.includes('Canonical URL: https://rate.vn/merchants/anker.vn')
+    );
+
+    const vsRes = await getMarkdownRoute(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/markdown?path=/compare/samsung-galaxy-s25-ultra-256gb-vs-apple-iphone-16-pro-max-256gb&locale=en'
+      )
+    );
+    assert.equal(vsRes.status, 200);
+    const vsBody = await vsRes.text();
+    assertCleanMarkdown(vsBody, 'canonical versus path');
+    assert.ok(
+      vsBody.includes(
+        'Canonical URL: https://rate.vn/compare/apple-iphone-16-pro-max-256gb-vs-samsung-galaxy-s25-ultra-256gb'
+      )
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+
+  console.warn(
+    '  ✅ markdown-view & /api/v1/rate/markdown suite passed (#2688)'
+  );
+}
+
+runTests().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

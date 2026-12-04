@@ -11,6 +11,11 @@ import {
   shouldSendCspReports,
 } from './lib/csp';
 import { isDevelopment } from './lib/general-helpers';
+import {
+  isMarkdownNegotiablePath,
+  normalizeMarkdownPath,
+  prefersMarkdownAccept,
+} from './lib/markdown-view';
 import { routing } from './lib/navigation';
 import {
   createCookieSupabase,
@@ -51,9 +56,37 @@ async function refreshSupabaseSession(
   }
 }
 
+const API_DISCOVERY_LINK_HEADER =
+  '</.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain"';
+
+function appendVaryHeader(response: NextResponse, token: string): void {
+  const existing = response.headers.get('Vary');
+  if (!existing) {
+    response.headers.set('Vary', token);
+    return;
+  }
+  const parts = existing
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (!parts.some((part) => part.toLowerCase() === token.toLowerCase())) {
+    parts.push(token);
+    response.headers.set('Vary', parts.join(', '));
+  }
+}
+
+function appendLinkHeader(response: NextResponse, value: string): void {
+  const existing = response.headers.get('Link');
+  if (!existing) {
+    response.headers.set('Link', value);
+    return;
+  }
+  response.headers.set('Link', `${existing}, ${value}`);
+}
+
 /** Direct API and AI discovery endpoints that never undergo locale rewriting. */
 export function isDirectNonLocalePath(pathname: string): boolean {
-  return /^\/(?:api(?:\/|$)|llms\.txt\/?$|(?:\.well-known)(?:\/|$))/i.test(
+  return /^\/(?:api(?:\/|$)|llms(?:-full)?\.txt\/?$|(?:\.well-known)(?:\/|$))/i.test(
     pathname
   );
 }
@@ -102,11 +135,33 @@ export function localeProxy(req: NextRequest): NextResponse {
   // so browser Accept-Language headers do not unexpectedly override default locale,
   // while still honoring explicit NEXT_LOCALE=vi|en|cs cookies via next-intl middleware.
   const cookieLocale = req.cookies.get('NEXT_LOCALE')?.value;
-  if (
-    !cookieLocale ||
-    !(routing.locales as readonly string[]).includes(cookieLocale)
-  ) {
+  const hasValidCookieLocale =
+    Boolean(cookieLocale) &&
+    (routing.locales as readonly string[]).includes(cookieLocale!);
+  const resolvedLocale = hasValidCookieLocale
+    ? cookieLocale!
+    : routing.defaultLocale;
+  if (!hasValidCookieLocale) {
     req.cookies.set('NEXT_LOCALE', routing.defaultLocale);
+  }
+
+  // Content negotiation for AI agents: serve Markdown when Accept explicitly
+  // prefers text/markdown over text/html on negotiable public routes.
+  const isGetOrHead = req.method === 'GET' || req.method === 'HEAD';
+  const isRscOrPrefetch =
+    req.headers.get('rsc') === '1' ||
+    Boolean(req.headers.get('next-router-prefetch'));
+  const cleanNegotiablePath =
+    isGetOrHead && !isRscOrPrefetch ? normalizeMarkdownPath(pathname) : null;
+  if (cleanNegotiablePath && prefersMarkdownAccept(req.headers.get('accept'))) {
+    const markdownUrl = req.nextUrl.clone();
+    markdownUrl.pathname = '/api/v1/rate/markdown';
+    markdownUrl.search = '';
+    markdownUrl.searchParams.set('path', cleanNegotiablePath);
+    markdownUrl.searchParams.set('locale', resolvedLocale);
+    const markdownResponse = NextResponse.rewrite(markdownUrl);
+    appendVaryHeader(markdownResponse, 'Accept');
+    return markdownResponse;
   }
 
   // A nonce per request: on the request so Next.js puts it on its scripts (it
@@ -133,14 +188,25 @@ export function localeProxy(req: NextRequest): NextResponse {
   if (report) {
     response.headers.set(REPORTING_ENDPOINTS_HEADER, buildReportingEndpoints());
   }
+  if (response.status < 300 || response.status >= 400) {
+    if (isMarkdownNegotiablePath(pathname)) {
+      appendVaryHeader(response, 'Accept');
+    }
+    appendLinkHeader(response, API_DISCOVERY_LINK_HEADER);
+  }
   return response;
 }
 
 export async function proxy(req: NextRequest): Promise<NextResponse> {
   const response = localeProxy(req);
+  const rewriteTarget = response.headers.get('x-middleware-rewrite');
+  const isMarkdownRewrite = Boolean(
+    rewriteTarget && rewriteTarget.includes('/api/v1/rate/markdown')
+  );
   // Redirects and stateless API / AI discovery routes skip cookie session refresh.
   if (
     isDirectNonLocalePath(req.nextUrl.pathname) ||
+    isMarkdownRewrite ||
     (response.status >= 300 && response.status < 400)
   ) {
     return response;

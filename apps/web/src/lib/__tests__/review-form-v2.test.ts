@@ -361,6 +361,92 @@ function main() {
   );
   assert.deepEqual(splitEditCriteria('laptops', null, null, 1).dropped, []);
 
+  // Prototype-key & non-plain-record guards (DOS/Rate#2682):
+  assert.equal(parseReviewV2Draft('[]'), null);
+  assert.equal(parseReviewV2Draft('[]', 'earbuds'), null);
+  const arrayPartsDraft = parseReviewV2Draft(
+    JSON.stringify({
+      ratings: [5, 4],
+      points: [{ pros: ['x'], cons: [] }],
+    })
+  );
+  assert.deepEqual(arrayPartsDraft?.ratings, {});
+  assert.deepEqual(arrayPartsDraft?.points, {});
+  const arrayPointEntryDraft = parseReviewV2Draft(
+    JSON.stringify({
+      ratings: { sound: 4 },
+      points: { sound: ['not-an-object'] },
+    })
+  );
+  assert.deepEqual(arrayPointEntryDraft?.points, {});
+
+  const protoPayloadRaw =
+    '{"ratings":{"__proto__":5,"constructor":4,"prototype":3,"sound":4},"points":{"__proto__":{"pros":["x"],"cons":[]},"constructor":{"pros":["y"],"cons":[]},"prototype":{"pros":["z"],"cons":[]},"sound":{"pros":["good"],"cons":[]}}}';
+  for (const slug of [undefined, 'earbuds'] as const) {
+    const parsed = parseReviewV2Draft(protoPayloadRaw, slug);
+    assert.ok(parsed);
+    assert.equal(Object.getPrototypeOf(parsed.ratings), Object.prototype);
+    assert.equal(Object.getPrototypeOf(parsed.points), Object.prototype);
+    assert.equal(Object.hasOwn(parsed.ratings, '__proto__'), false);
+    assert.equal(Object.hasOwn(parsed.ratings, 'constructor'), false);
+    assert.equal(Object.hasOwn(parsed.ratings, 'prototype'), false);
+    assert.equal(Object.hasOwn(parsed.points, '__proto__'), false);
+    assert.equal(Object.hasOwn(parsed.points, 'constructor'), false);
+    assert.equal(Object.hasOwn(parsed.points, 'prototype'), false);
+    assert.deepEqual(parsed.ratings, { sound: 4 });
+    assert.deepEqual(parsed.points, { sound: { pros: ['good'], cons: [] } });
+  }
+
+  // Inherited Object.prototype keys in draft.points must not leak when unrated.
+  const inheritedKeyDraft = {
+    ...emptyReviewV2Draft(),
+    ratings: { sound: 4 },
+    points: {
+      toString: { pros: ['leak'], cons: [] },
+      constructor: { pros: ['leak'], cons: [] },
+      valueOf: { pros: ['leak'], cons: [] },
+      sound: { pros: ['Am thanh ro'], cons: [] },
+    },
+  };
+  const inputFromInherited = reviewV2InputFromDraft(inheritedKeyDraft);
+  assert.deepEqual(inputFromInherited.criterionPoints, {
+    sound: { pros: ['Am thanh ro'], cons: [] },
+  });
+  const protoDraft = JSON.parse(
+    '{"ratings":{"__proto__":5,"constructor":4,"prototype":3,"sound":4},"verdict":"Good","pros":["p"],"cons":["c"],"points":{"__proto__":{"pros":["x"],"cons":[]},"constructor":{"pros":["y"],"cons":[]},"sound":{"pros":["clear"],"cons":[]}},"comment":""}'
+  );
+  const inputFromProtoDraft = reviewV2InputFromDraft(protoDraft);
+  assert.deepEqual(inputFromProtoDraft.criteriaRatings, { sound: 4 });
+  assert.deepEqual(inputFromProtoDraft.criterionPoints, {
+    sound: { pros: ['clear'], cons: [] },
+  });
+
+  // splitEditCriteria ignores reserved prototype keys and non-object inputs.
+  const protoRatings = JSON.parse(
+    '{"__proto__":5,"constructor":4,"prototype":3,"camera":4,"battery":5}'
+  ) as Record<string, unknown>;
+  const protoPoints = JSON.parse(
+    '{"__proto__":{"pros":["x"],"cons":[]},"constructor":{"pros":["y"],"cons":[]},"prototype":{"pros":["z"],"cons":[]},"camera":{"pros":["Net"],"cons":[]}}'
+  ) as Record<string, { pros?: readonly string[]; cons?: readonly string[] }>;
+  const splitProto = splitEditCriteria(
+    'smartphones',
+    protoRatings,
+    protoPoints,
+    7
+  );
+  assert.deepEqual(splitProto.ratings, { camera: 4, battery: 5 });
+  assert.deepEqual(splitProto.points, { camera: { pros: ['Net'], cons: [] } });
+  assert.deepEqual(splitProto.dropped, []);
+  const splitArrays = splitEditCriteria(
+    'smartphones',
+    ['bad'] as unknown as Record<string, unknown>,
+    ['bad'] as unknown as Record<string, { pros?: string[]; cons?: string[] }>,
+    7
+  );
+  assert.deepEqual(splitArrays.ratings, {});
+  assert.deepEqual(splitArrays.points, {});
+  assert.deepEqual(splitArrays.dropped, []);
+
   console.warn('✅ Review form v2 suite passed');
 }
 

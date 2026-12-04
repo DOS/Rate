@@ -176,12 +176,21 @@ const priceOk = (v: unknown): v is number =>
   v >= EXTENSION_OBSERVATION_LIMITS.priceMin &&
   v <= EXTENSION_OBSERVATION_LIMITS.priceMax;
 
+function hasOwnExtensionMarketplace(
+  marketplace: unknown
+): marketplace is ExtensionMarketplace {
+  return (
+    typeof marketplace === 'string' &&
+    Object.hasOwn(EXTENSION_MARKETPLACE_HOSTS, marketplace)
+  );
+}
+
 /** True when `host` is one of the marketplace's listing hosts. */
 export function isExtensionMarketplaceHost(
   marketplace: ExtensionMarketplace,
   host: string
 ): boolean {
-  if (!Object.hasOwn(EXTENSION_MARKETPLACE_HOSTS, marketplace)) return false;
+  if (!hasOwnExtensionMarketplace(marketplace)) return false;
   const h = host.toLowerCase();
   return EXTENSION_MARKETPLACE_HOSTS[marketplace].some((allowed) => {
     if (!allowed.startsWith('.')) return h === allowed;
