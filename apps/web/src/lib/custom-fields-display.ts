@@ -3,6 +3,10 @@ import {
   type CustomFields,
   type CustomFieldValue,
 } from '@repo/shared-data/rules';
+import {
+  localizeBankSavingsText,
+  localizeBankTenorLabel,
+} from './bank-savings-locale';
 import { isVietnamese } from './content-lang';
 import { NBSP } from './locale-format';
 import { type RateLocale, normalizeRateLocale } from './rate-i18n';
@@ -3875,14 +3879,14 @@ function formatCustomFieldValue(
   }
   if ((key === 'tenor_label' || key === 'duration') && regexSafeStr !== null) {
     if (key === 'tenor_label') {
+      // en and cs read the tenor from the one bank-savings formatter
+      // (`No term`, `12 months`, `Under 1 month`, DOS/Rate#2635); vi keeps
+      // the stored words below.
+      const localizedLabel = localizeBankTenorLabel(regexSafeStr, locale);
+      if (localizedLabel) return { value: localizedLabel };
       const tenorNorm = normalizeLookupToken(regexSafeStr);
       if (tenorNorm === 'khong_ky_han' || tenorNorm === 'non_term') {
-        const map: LocalizedText = {
-          vi: 'Không kỳ hạn',
-          en: 'Non-term',
-          cs: 'Bez výpovědní lhůty',
-        };
-        return { value: map[locale] };
+        return { value: 'Không kỳ hạn' };
       }
     }
     const formatTenorUnit = (
@@ -3911,8 +3915,12 @@ function formatCustomFieldValue(
     }
   }
 
-  const lang = detectRawStringLang(textOut, locale);
-  return lang ? { value: textOut, lang } : { value: textOut };
+  // The product line of a bank-savings account is stored in Vietnamese
+  // (`Tiết kiệm tại quầy`); en and cs read its known words (DOS/Rate#2635).
+  const shownText =
+    key === 'product_line' ? localizeBankSavingsText(textOut, locale) : textOut;
+  const lang = detectRawStringLang(shownText, locale);
+  return lang ? { value: shownText, lang } : { value: shownText };
 }
 
 /**

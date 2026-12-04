@@ -106,7 +106,7 @@ function runTests() {
   };
   assert.equal(
     formatProductDisplayTitle(acbCounter3m, 'cs'),
-    'ACB Tiết kiệm 3 měsíce Na pobočce'
+    'ACB Spoření 3 měsíce Na pobočce'
   );
 
   // Bank savings: brand dedup (leading duplicate + mid-title + NFD/NFC) and NFD term dedup
@@ -128,13 +128,14 @@ function runTests() {
     formatProductDisplayTitle(bankDupNfd, 'vi'),
     'Vietcombank Tiết kiệm Trực tuyến 12 tháng'
   );
+  // en and cs read the stored Vietnamese words in the page language (#2635).
   assert.equal(
     formatProductDisplayTitle(bankDupNfd, 'en'),
-    'Vietcombank Tiết kiệm Trực tuyến 12 tháng'
+    'Vietcombank Online savings 12 months'
   );
   assert.equal(
     formatProductDisplayTitle(bankDupNfd, 'cs'),
-    'Vietcombank Tiết kiệm Trực tuyến 12 tháng'
+    'Vietcombank Online spoření 12 měsíců'
   );
 
   // Bank savings: shorthand 12M, 1 năm, and Counter / Over-the-counter dedup
@@ -652,7 +653,7 @@ function runTests() {
         },
         'en'
       ),
-      'Vietcombank Tiết kiệm'
+      'Vietcombank Savings'
     );
   }
 
