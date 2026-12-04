@@ -69,6 +69,9 @@ interface OpenApiResponse {
     'image/png'?: {
       schema: Record<string, unknown>;
     };
+    'text/markdown'?: {
+      schema: Record<string, unknown>;
+    };
   };
 }
 
@@ -1120,6 +1123,74 @@ function buildBaseRateOpenApiSpec(
               'More than 60 OG card renders per minute from this client IP.'
             ),
             '500': errorResponse('Failed to generate OG truth card.'),
+          },
+        },
+      },
+      '/api/v1/rate/markdown': {
+        get: {
+          operationId: 'getMarkdownView',
+          summary:
+            'Render a clean, bounded Markdown view for negotiable public Rate.vn routes',
+          description:
+            'Renders a token-efficient Markdown representation (`text/markdown; charset=utf-8`) for negotiable public Rate.vn routes (`/`, `/deals`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare/{versus}`, `/{category}`, `/{category}/{slug}`), backed strictly by cached server loaders. Also served transparently via `Accept: text/markdown` content negotiation in the proxy.',
+          tags: ['Products & Specs'],
+          parameters: [
+            {
+              name: 'path',
+              in: 'query',
+              required: true,
+              description:
+                'Canonical public Rate.vn route path to render (e.g. `/`, `/deals`, `/smartphones/apple-iphone-16-pro-max-256gb`, `/merchants/anker.vn`, `/compare/iphone-16-vs-galaxy-s25`).',
+              schema: { type: 'string', maxLength: 512 },
+            },
+            {
+              name: 'locale',
+              in: 'query',
+              required: false,
+              description: 'Display language (`vi`, `en`, or `cs`).',
+              schema: {
+                type: 'string',
+                enum: ['vi', 'en', 'cs'],
+                default: 'vi',
+              },
+            },
+          ],
+          responses: {
+            '200': {
+              description:
+                'Clean Markdown document (`text/markdown; charset=utf-8`) with canonical URL, `Observed At` timestamp, VND pricing, and 5-star ratings.',
+              headers: {
+                'Cache-Control': {
+                  description:
+                    'Public CDN cache policy (5 minutes fresh, 1 hour stale-while-revalidate).',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'public, s-maxage=300, stale-while-revalidate=3600',
+                  },
+                },
+                Vary: {
+                  description:
+                    'Indicates content negotiation varies on `Accept`.',
+                  schema: { type: 'string', example: 'Accept' },
+                },
+                'X-Robots-Tag': {
+                  description:
+                    'Prevents search engines from indexing the Markdown representation directly.',
+                  schema: { type: 'string', example: 'noindex' },
+                },
+              },
+              content: {
+                'text/markdown': {
+                  schema: { type: 'string' },
+                },
+              },
+            },
+            '400': errorResponse('Invalid or non-negotiable path parameter.'),
+            '404': errorResponse(
+              'Requested product, comparison, or merchant entity not found.'
+            ),
+            '500': errorResponse('Failed to render Markdown view.'),
           },
         },
       },
