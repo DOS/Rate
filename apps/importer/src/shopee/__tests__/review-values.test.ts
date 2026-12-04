@@ -4,6 +4,7 @@ import {
   BATCH_ROWS,
   batchValues,
   buildReviewValues,
+  canonical,
   changedValues,
   expectedMasterRatings,
   masterRatingMatches,
@@ -11,6 +12,7 @@ import {
   reviewValueInput,
   runReviewValuesJob,
   storeBatch,
+  type MasterRatingRow,
   type ReviewValueWrite,
   type ValueListingRow,
   type ValuePointRow,
@@ -360,6 +362,160 @@ async function run() {
       undefined
     ),
     'a master with nothing counted has no rating'
+  );
+
+  // Hardening (#2739): masterRatingMatches rejects malformed rows, array criteria_scores,
+  // nested arrays, and inherited Object.prototype properties.
+  assert.equal(
+    masterRatingMatches(null as unknown as MasterRatingRow, undefined),
+    false,
+    'null master row is rejected'
+  );
+  assert.equal(
+    masterRatingMatches([] as unknown as MasterRatingRow, undefined),
+    false,
+    'array master row is rejected'
+  );
+  assert.equal(
+    masterRatingMatches(
+      { id: M2, rating_score: null, rating_weight_sum: 0, criteria_scores: [] },
+      undefined
+    ),
+    false,
+    'empty array criteria_scores is rejected'
+  );
+  assert.equal(
+    masterRatingMatches(
+      {
+        id: M1,
+        rating_score: 4.186,
+        rating_weight_sum: 2.65,
+        criteria_scores: [{ score: 4.212, weight_sum: 2.65, writers: 3 }],
+      },
+      rated.get(M1)
+    ),
+    false,
+    'non-empty array criteria_scores is rejected'
+  );
+  assert.equal(
+    masterRatingMatches(
+      {
+        id: M1,
+        rating_score: 4.186,
+        rating_weight_sum: 2.65,
+        criteria_scores: { battery: [4.212, 2.65, 3] },
+      },
+      rated.get(M1)
+    ),
+    false,
+    'nested array entry inside criteria_scores is rejected'
+  );
+  assert.equal(
+    masterRatingMatches(
+      {
+        id: M1,
+        rating_score: 4.186,
+        rating_weight_sum: 2.65,
+        criteria_scores: {
+          battery: { score: 4.2124, weight_sum: 2.654, writers: 3 },
+        },
+      },
+      rated.get(M1)
+    ),
+    true,
+    'valid tolerance rounding keeps parity (3 decimals for score, 2 for weight_sum)'
+  );
+  assert.equal(
+    masterRatingMatches(
+      {
+        id: M1,
+        rating_score: 4.186,
+        rating_weight_sum: 2.65,
+        criteria_scores: {
+          battery: { score: 4.212, weight_sum: 2.65, writers: 3 },
+          display: { score: 4, weight_sum: 2, writers: 3 },
+        },
+      },
+      rated.get(M1)
+    ),
+    false,
+    'extra key in criteria_scores does not match'
+  );
+
+  const protoRecord = Object.prototype as Record<string, unknown>;
+  try {
+    protoRecord.display = { score: 4.212, weight_sum: 2.65, writers: 3 };
+    protoRecord.score = 4.212;
+    protoRecord.weight_sum = 2.65;
+    protoRecord.writers = 3;
+    protoRecord.rating_score = 4.186;
+    protoRecord.rating_weight_sum = 2.65;
+    protoRecord.criteria_scores = { battery: { score: 4.212, weight_sum: 2.65, writers: 3 } };
+
+    assert.equal(
+      masterRatingMatches(
+        { id: M1, rating_score: 4.186, rating_weight_sum: 2.65, criteria_scores: {} },
+        {
+          rating_score: 4.186,
+          rating_weight_sum: 2.65,
+          criteria_scores: { display: { score: 4.212, weight_sum: 2.65, writers: 3 } },
+        }
+      ),
+      false,
+      'inherited Object.prototype criterion key is ignored'
+    );
+    assert.equal(
+      masterRatingMatches(
+        { id: M1, rating_score: 4.186, rating_weight_sum: 2.65, criteria_scores: { battery: {} } },
+        rated.get(M1)
+      ),
+      false,
+      'inherited Object.prototype score, weight_sum, and writers are ignored'
+    );
+    assert.equal(
+      masterRatingMatches({ id: M1 } as unknown as MasterRatingRow, rated.get(M1)),
+      false,
+      'inherited Object.prototype rating fields on row are ignored'
+    );
+  } finally {
+    delete protoRecord.display;
+    delete protoRecord.score;
+    delete protoRecord.weight_sum;
+    delete protoRecord.writers;
+    delete protoRecord.rating_score;
+    delete protoRecord.rating_weight_sum;
+    delete protoRecord.criteria_scores;
+  }
+
+  // canonical handles circular objects/arrays, sibling shared refs, and depth > 16 (#2739).
+  const circularObj: Record<string, unknown> = { a: 1 };
+  circularObj.self = circularObj;
+  assert.equal(canonical(circularObj), '{"a":1,"self":"[Circular]"}');
+
+  const circularArr: unknown[] = [1];
+  circularArr.push(circularArr);
+  assert.equal(canonical(circularArr), '[1,"[Circular]"]');
+
+  const sharedSibling = { b: 2, a: 1 };
+  assert.equal(
+    canonical({ first: sharedSibling, second: sharedSibling }),
+    '{"first":{"a":1,"b":2},"second":{"a":1,"b":2}}',
+    'sibling shared references remain canonical'
+  );
+
+  let deepNested: unknown = 'leaf';
+  for (let i = 0; i < 18; i += 1) deepNested = { child: deepNested };
+  assert.ok(canonical(deepNested).includes('"[DepthLimit]"'), 'depth > 16 returns DepthLimit');
+
+  const circularChanged = changedValues(
+    new Map([[id(1), v1]]),
+    [{ review_id: id(1), value_score: v1.score, value_breakdown: circularObj }],
+    new Map([[id(1), v1.tier]])
+  );
+  assert.deepEqual(
+    circularChanged.map(r => r.id),
+    [id(1)],
+    'changedValues handles circular stored value_breakdown without throwing'
   );
 
   // A deadlock is retried; a refusal stops the run.
