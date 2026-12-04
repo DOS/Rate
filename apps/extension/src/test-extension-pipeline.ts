@@ -6497,6 +6497,222 @@ async function runTests() {
         [{ submitterId: ID2 }]
       );
     }
+    // (p) DOS/Rate#2620: redirect: 'error' on register/send/flushErasures and
+    // unread stream cleanup without breaking 404 JSON code or 429 cooldowns.
+    {
+      let nowMs = 4_000_000;
+      const store = new Map<string, unknown>();
+      const redirectModes: Array<{
+        op: string;
+        redirect: RequestRedirect | undefined;
+      }> = [];
+      const streamEvents: Array<{
+        op: string;
+        status: number;
+        canceled: boolean;
+      }> = [];
+      const unhandled2620: unknown[] = [];
+      const onUnhandled2620 = (reason: unknown) => {
+        unhandled2620.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandled2620);
+
+      const makeStreamResponse = (
+        op: string,
+        status: number,
+        payload: unknown,
+        headers: Record<string, string> = {}
+      ): Response => {
+        const entry = { op, status, canceled: false };
+        streamEvents.push(entry);
+        const bytes = new TextEncoder().encode(JSON.stringify(payload));
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(bytes);
+            controller.close();
+          },
+          cancel() {
+            entry.canceled = true;
+          },
+        });
+        return new Response(stream, {
+          status,
+          headers: { 'Content-Type': 'application/json', ...headers },
+        });
+      };
+
+      let registerMode: '429' | '200' = '429';
+      let obsMode: '404-unknown' | '429' | '200' = '404-unknown';
+      let deleteMode: '429' | '200' | '400' = '429';
+
+      try {
+        const client = new ObservationClient({
+          storage: {
+            get: async (key) =>
+              store.has(key) ? { [key]: store.get(key) } : {},
+            set: async (items) => {
+              for (const [k, v] of Object.entries(items)) store.set(k, v);
+            },
+            remove: async (key) => {
+              store.delete(key);
+            },
+          },
+          fetch: async (url, init) => {
+            const op =
+              init.method === 'DELETE'
+                ? 'flushErasures'
+                : url.endsWith('/submitter')
+                  ? 'register'
+                  : 'send';
+            redirectModes.push({ op, redirect: init.redirect });
+            if (op === 'register') {
+              return registerMode === '429'
+                ? makeStreamResponse(
+                    op,
+                    429,
+                    { ok: false },
+                    { 'Retry-After': '120' }
+                  )
+                : makeStreamResponse(op, 200, { ok: true, submitterId: ID1 });
+            }
+            if (op === 'send') {
+              if (obsMode === '404-unknown') {
+                return makeStreamResponse(op, 404, {
+                  ok: false,
+                  code: 'UNKNOWN_SUBMITTER',
+                });
+              }
+              if (obsMode === '429') {
+                return makeStreamResponse(
+                  op,
+                  429,
+                  { ok: false },
+                  { 'Retry-After': '90' }
+                );
+              }
+              return makeStreamResponse(op, 200, {
+                ok: true,
+                status: 'quarantined',
+              });
+            }
+            if (deleteMode === '429') {
+              return makeStreamResponse(
+                op,
+                429,
+                { ok: false },
+                { 'Retry-After': '45' }
+              );
+            }
+            if (deleteMode === '400') {
+              return makeStreamResponse(op, 400, { ok: false });
+            }
+            return makeStreamResponse(op, 200, { ok: true });
+          },
+          now: () => nowMs,
+          extensionVersion: '2.1.0',
+          optedIn: async () => true,
+          submitterPath: '/api/v1/rate/extension/submitter',
+          observationPath: '/api/v1/rate/extension/observation',
+        });
+
+        // 1. register 429 cancels unread body and still sets 120s hold.
+        await client.send(BASE, obs);
+        assert.deepEqual(store.get(HOLD_UNTIL_KEY), {
+          [BASE]: nowMs + 120_000,
+        });
+        assert.equal(streamEvents[0]?.canceled, true);
+
+        // 2. register 200 + send 404 UNKNOWN_SUBMITTER still parses res.json() and removes SUBMITTER_KEY.
+        nowMs += 120_001;
+        registerMode = '200';
+        obsMode = '404-unknown';
+        await client.send(BASE, obs);
+        assert.equal(
+          store.has(SUBMITTER_KEY),
+          false,
+          'send 404 UNKNOWN_SUBMITTER must still read JSON code before releasing'
+        );
+
+        // 3. register 200 + send 429 cancels unread body and sets 90s hold.
+        obsMode = '429';
+        await client.send(BASE, obs);
+        assert.deepEqual(store.get(HOLD_UNTIL_KEY), {
+          [BASE]: nowMs + 90_000,
+        });
+        assert.equal(
+          streamEvents.at(-1)?.op === 'send' &&
+            streamEvents.at(-1)?.status === 429 &&
+            streamEvents.at(-1)?.canceled,
+          true
+        );
+
+        // 4. send 200 also cancels its unread 200 response body.
+        nowMs += 90_001;
+        obsMode = '200';
+        await client.send(BASE, obs);
+        assert.equal(
+          streamEvents.at(-1)?.op === 'send' &&
+            streamEvents.at(-1)?.status === 200 &&
+            streamEvents.at(-1)?.canceled,
+          true
+        );
+
+        // 5. flushErasures 429 cancels unread body and sets 45s hold, then 200 and 400 cancel and clear.
+        deleteMode = '429';
+        await client.forget();
+        assert.deepEqual(store.get(HOLD_UNTIL_KEY), {
+          [BASE]: nowMs + 45_000,
+        });
+        assert.deepEqual(store.get(PENDING_ERASURE_KEY), [
+          { id: ID1, apiBaseUrl: BASE },
+        ]);
+        assert.equal(
+          streamEvents.at(-1)?.op === 'flushErasures' &&
+            streamEvents.at(-1)?.status === 429 &&
+            streamEvents.at(-1)?.canceled,
+          true
+        );
+
+        nowMs += 45_001;
+        deleteMode = '200';
+        await client.retryErasures();
+        assert.equal(store.has(PENDING_ERASURE_KEY), false);
+        assert.equal(
+          streamEvents.at(-1)?.op === 'flushErasures' &&
+            streamEvents.at(-1)?.status === 200 &&
+            streamEvents.at(-1)?.canceled,
+          true
+        );
+
+        store.set(PENDING_ERASURE_KEY, [{ id: ID2, apiBaseUrl: BASE }]);
+        deleteMode = '400';
+        await client.retryErasures();
+        assert.equal(store.has(PENDING_ERASURE_KEY), false);
+        assert.equal(
+          streamEvents.at(-1)?.op === 'flushErasures' &&
+            streamEvents.at(-1)?.status === 400 &&
+            streamEvents.at(-1)?.canceled,
+          true
+        );
+
+        for (const op of ['register', 'send', 'flushErasures']) {
+          const ops = redirectModes.filter((m) => m.op === op);
+          assert.ok(ops.length > 0, `expected fetch calls for ${op}`);
+          assert.ok(
+            ops.every((m) => m.redirect === 'error'),
+            `${op} must set redirect: 'error' on every fetch`
+          );
+        }
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(
+          unhandled2620.length,
+          0,
+          'releaseResponseBody must not emit unhandled rejections'
+        );
+      } finally {
+        process.off('unhandledRejection', onUnhandled2620);
+      }
+    }
     console.log(
       '  ✅ [Observation client: one id, erasure kept until confirmed, holds (#1606, #1682)] Verified'
     );
@@ -18133,6 +18349,194 @@ async function runTests() {
 
     console.log(
       '  ✅ [DOS/Rate#2576: Linear-time ReDoS hardening in ecommerce-detector & checkout-detector] Verified'
+    );
+  }
+  {
+    // DOS/Rate#2620: Enforce redirect: 'error' and unread !res.ok stream cleanup
+    // across service-worker requestLookup and sidepanel deals/merchants/watchlist fetches.
+    const workerSource2620 = fs.readFileSync(
+      path.resolve(__dirname, 'background/service-worker.ts'),
+      'utf8'
+    );
+    const requestLookupSlice = workerSource2620.slice(
+      workerSource2620.indexOf('async function requestLookup('),
+      workerSource2620.indexOf('async function fetchExtensionLookup(')
+    );
+    assert.ok(
+      requestLookupSlice.includes("redirect: 'error'"),
+      'service-worker requestLookup must enforce redirect: error'
+    );
+    assert.ok(
+      requestLookupSlice.includes('releaseResponseBody(response)') &&
+        requestLookupSlice.includes('lookupCooldown.hold('),
+      'service-worker requestLookup must release unread non-OK response bodies while preserving 429 cooldown'
+    );
+
+    const g2620 = globalThis as Record<string, unknown>;
+    const savedGlobals2620 = ['chrome', 'document', 'fetch'].map(
+      (key) => [key, Object.getOwnPropertyDescriptor(g2620, key)] as const
+    );
+    const unhandledSidepanel2620: unknown[] = [];
+    const onUnhandledSidepanel2620 = (reason: unknown) => {
+      unhandledSidepanel2620.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledSidepanel2620);
+
+    try {
+      const fetchCalls2620: Array<{
+        url: string;
+        redirect: RequestRedirect | undefined;
+        canceled: boolean;
+      }> = [];
+      const root2620 = {
+        innerHTML: '',
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      };
+      const radarSlot2620 = { innerHTML: '' };
+      const trustSlot2620 = { innerHTML: '' };
+      const pinnedSlot2620 = {
+        innerHTML: '',
+        querySelectorAll: () => [],
+      };
+      let onDomReady2620: (() => void) | undefined;
+
+      g2620.fetch = async (url: unknown, init?: RequestInit) => {
+        const entry = {
+          url: String(url),
+          redirect: init?.redirect,
+          canceled: false,
+        };
+        fetchCalls2620.push(entry);
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"ok":false}'));
+            controller.close();
+          },
+          cancel() {
+            entry.canceled = true;
+          },
+        });
+        return new Response(stream, {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      };
+
+      const cats2620 = readLocaleCatalogues();
+      g2620.chrome = {
+        i18n: {
+          getMessage: (key: string) => cats2620.en[key]?.message ?? '',
+        },
+        runtime: {
+          sendMessage: async (msg: Record<string, unknown>) => {
+            if (msg.type === 'RATE_SIDEPANEL_FETCH_FULL') {
+              return {
+                ok: true,
+                settings: {
+                  apiBaseUrl: 'https://rate.vn',
+                  crowdContributeOptIn: false,
+                  checkoutGuardEnabled: true,
+                },
+                signal: {
+                  platform: 'shopee',
+                  canonicalUrl: 'https://shopee.vn/item-i.1.2',
+                  externalItemId: '2',
+                  externalShopId: '1',
+                  title: 'Test Product',
+                  selectedVariant: null,
+                  price: 10_000_000,
+                  originalPrice: null,
+                  ratingStar: null,
+                  ratingCount: null,
+                },
+                data: null,
+              };
+            }
+            return { ok: false };
+          },
+        },
+        storage: {
+          local: {
+            get: async () => ({
+              apiBaseUrl: 'https://rate.vn',
+              crowdContributeOptIn: false,
+              pinnedAlerts: [
+                {
+                  slug: 'iphone-16-pro-256gb',
+                  productName: 'iPhone 16 Pro 256GB',
+                  categorySlug: 'smartphones',
+                  targetPriceVnd: 24_690_000,
+                  bestPriceAtPinVnd: 25_990_000,
+                  pinnedAt: '2026-12-01T00:00:00.000Z',
+                },
+              ],
+            }),
+          },
+          onChanged: {
+            addListener: () => {},
+          },
+        },
+      };
+
+      g2620.document = {
+        documentElement: {},
+        title: '',
+        querySelectorAll: () => [],
+        getElementById: (id: string) => {
+          switch (id) {
+            case 'panel-root':
+              return root2620;
+            case 'deal-radar-slot':
+              return radarSlot2620;
+            case 'merchant-trust-slot':
+              return trustSlot2620;
+            case 'pinned-alerts-slot':
+              return pinnedSlot2620;
+            default:
+              return null;
+          }
+        },
+        addEventListener: (ev: string, cb: () => void) => {
+          if (ev === 'DOMContentLoaded') onDomReady2620 = cb;
+        },
+      };
+
+      await import(
+        new URL('./sidepanel/sidepanel.js?case=2620', import.meta.url).href
+      );
+      onDomReady2620!();
+      await new Promise((r) => setTimeout(r, 30));
+
+      for (const pathPart of [
+        '/api/v1/rate/deals',
+        '/api/v1/rate/merchants',
+        '/api/v1/rate/watchlist',
+      ]) {
+        const matched = fetchCalls2620.filter((c) => c.url.includes(pathPart));
+        assert.ok(
+          matched.length >= 1,
+          `expected sidepanel fetch for ${pathPart}`
+        );
+        assert.ok(
+          matched.every((c) => c.redirect === 'error'),
+          `${pathPart} must set redirect: 'error'`
+        );
+        assert.ok(
+          matched.every((c) => c.canceled),
+          `${pathPart} !res.ok must cancel unread response body`
+        );
+      }
+      assert.equal(unhandledSidepanel2620.length, 0);
+    } finally {
+      process.off('unhandledRejection', onUnhandledSidepanel2620);
+      for (const [key, desc] of savedGlobals2620) {
+        if (desc) Object.defineProperty(g2620, key, desc);
+        else delete g2620[key];
+      }
+    }
+    console.log(
+      '  ✅ [DOS/Rate#2620: redirect: error and unread !res.ok body cleanup across extension fetches] Verified'
     );
   }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');

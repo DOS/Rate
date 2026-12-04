@@ -137,9 +137,9 @@ function processCleanSegment(segment: string, out: string[], seen: Set<string>):
   }
 }
 
-function stripGiftSuffix(rawTitle: string): string {
+export function stripGiftSuffix(rawTitle: string): string {
   const bounded = rawTitle.slice(0, MAX_INPUT_LENGTH);
-  const cut = bounded.search(/\s+(?:tặng|kèm|quà\s+tặng)\b/i);
+  const cut = bounded.search(/(?<!\s)\s+(?:tặng|kèm|quà\s+tặng)(?![\p{L}\d])/iu);
   return cut > 0 ? bounded.slice(0, cut) : bounded;
 }
 
