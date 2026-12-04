@@ -11,6 +11,11 @@ import {
   parseMerchantDirectoryFilters,
 } from '@/lib/merchant-directory';
 
+const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  'Cache-Control': 'no-store',
+};
+
 export async function OPTIONS() {
   return new NextResponse(null, {
     status: 204,
@@ -50,7 +55,7 @@ export async function GET(request: NextRequest) {
       500,
       'Failed to fetch merchant directory',
       error,
-      PUBLIC_API_CORS_HEADERS
+      PUBLIC_API_ERROR_HEADERS
     );
   }
 }
