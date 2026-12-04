@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import {
   buildRadarIndex,
   unwrapRadarPayload,
@@ -17,7 +18,7 @@ export function fetchDealRadar(): Promise<CrossPlatformDealRadarResponse | null>
     radarRequest = fetch(RADAR_ENDPOINT, { redirect: 'error' })
       .then((res) => {
         if (!res.ok) {
-          void res.body?.cancel?.()?.catch?.(() => {});
+          cancelUnreadResponseBody(res);
           return null;
         }
         return res.json();

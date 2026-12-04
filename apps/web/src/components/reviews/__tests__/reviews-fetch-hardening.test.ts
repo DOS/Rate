@@ -198,7 +198,7 @@ describe('reviews fetch hardening source guards', () => {
     );
     assert.match(
       reviewFormV2Src,
-      /if \(res\.status === 401\) \{\s*void res\.body\?\.cancel\?\.\(\)\?\.catch\?\.\(\(\) => \{\}\);\s*setSubmitError/
+      /if \(res\.status === 401\) \{\s*cancelUnreadResponseBody\(res\);\s*setSubmitError/
     );
   });
 });

@@ -110,20 +110,14 @@ describe('catalog lazy fetch source guards', () => {
     assert.match(source, /`\$\{locale\}:\$\{cat\}`/);
     assert.match(source, /signal:\s*controller\.signal/);
     assert.match(source, /abortCategoryControllers\(/);
-    assert.match(
-      source,
-      /res\.body\?\.cancel\?\.\(\)\?\.catch\?\.\(\(\) => \{\}\)/
-    );
+    assert.match(source, /cancelUnreadResponseBody\(res\)/);
     assert.match(source, /controller\.signal\.aborted/);
     assert.match(source, /isAbortError\(/);
   });
 
   test('ItemLazySizePanel cancels non-OK bodies and does not abort shared inFlight on unmount', () => {
     const source = fs.readFileSync(lazySizePanelPath, 'utf8');
-    assert.match(
-      source,
-      /res\.body\?\.cancel\?\.\(\)\?\.catch\?\.\(\(\) => \{\}\)/
-    );
+    assert.match(source, /cancelUnreadResponseBody\(res\)/);
     assert.doesNotMatch(
       source,
       /AbortController/,
@@ -138,10 +132,7 @@ describe('catalog lazy fetch source guards', () => {
 
   test('use-deal-radar cancels non-OK bodies before returning null', () => {
     const source = fs.readFileSync(dealRadarPath, 'utf8');
-    assert.match(
-      source,
-      /res\.body\?\.cancel\?\.\(\)\?\.catch\?\.\(\(\) => \{\}\)/
-    );
+    assert.match(source, /cancelUnreadResponseBody\(res\)/);
   });
 });
 

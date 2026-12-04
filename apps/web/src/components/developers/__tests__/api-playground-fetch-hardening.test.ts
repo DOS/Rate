@@ -202,10 +202,7 @@ describe('ApiPlaygroundClient source fetch hardening guards', () => {
       /^fetchImpl\(\s*targetPath,\s*fetchInit\s*\)$/
     );
 
-    assert.match(
-      fnBlock,
-      /res\.body\?\.cancel\?\.\(\)\?\.catch\?\.\(\(\) => \{\}\)/
-    );
+    assert.match(fnBlock, /cancelUnreadResponseBody\(res\)/);
   });
 
   test('ApiPlaygroundClient wires requestAbortRef unmount cleanup, preset abort, and resubmit abort', () => {

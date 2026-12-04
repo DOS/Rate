@@ -2,6 +2,7 @@
 
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { Link } from '@/lib/navigation';
 import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain';
 import { Badge } from '@/components/ui/badge';
@@ -140,11 +141,11 @@ export async function submitCommunityQuarantine(
       body: JSON.stringify(payload),
     });
     if (!isCurrent()) {
-      void res.body?.cancel?.()?.catch?.(() => {});
+      cancelUnreadResponseBody(res);
       return;
     }
     if (!res.ok) {
-      void res.body?.cancel?.()?.catch?.(() => {});
+      cancelUnreadResponseBody(res);
       callbacks.onResult({
         accepted: false,
         outcome:
