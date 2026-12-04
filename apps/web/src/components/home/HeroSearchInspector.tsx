@@ -743,6 +743,103 @@ export function resolveHeroInspectDiscountAnalysis(
   return analysis;
 }
 
+export interface HeroUrlLookupCallbacks {
+  readonly isMounted?: () => boolean;
+  readonly onStart: () => void;
+  readonly onSuccess: (data: UrlInspectionResult) => void;
+  readonly onError: (message: string) => void;
+  readonly onClearLoading: () => void;
+  readonly fallbackLookupFailedMessage: string;
+  readonly fallbackConnectionMessage: string;
+}
+
+function isHeroAbortError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'name' in err &&
+    (err as { name?: unknown }).name === 'AbortError'
+  );
+}
+
+/**
+ * Fetches URL lookup results for the hero inspector with redirect error mode,
+ * abort tracking, JSON error extraction on non-OK responses, unread non-JSON
+ * or aborted stream cancellation, and stale-request guards.
+ */
+export async function startHeroUrlLookupFetch(
+  cleaned: string,
+  locale: string,
+  lookupAbortRef: { current: AbortController | null },
+  callbacks: HeroUrlLookupCallbacks
+): Promise<void> {
+  lookupAbortRef.current?.abort();
+  const controller = new AbortController();
+  lookupAbortRef.current = controller;
+
+  const isCurrent = () =>
+    (callbacks.isMounted ? callbacks.isMounted() : true) &&
+    !controller.signal.aborted &&
+    lookupAbortRef.current === controller;
+
+  callbacks.onStart();
+
+  try {
+    const resp = await fetch(
+      `/api/v1/rate/lookup?q=${encodeURIComponent(cleaned)}&locale=${encodeURIComponent(toFormatLocale(locale))}`,
+      { redirect: 'error', signal: controller.signal }
+    );
+    if (!isCurrent()) {
+      void resp.body?.cancel?.()?.catch?.(() => {});
+      return;
+    }
+    if (!resp.ok) {
+      const contentType =
+        resp.headers?.get?.('content-type')?.toLowerCase() ?? '';
+      if (contentType.includes('application/json')) {
+        const errPayload = (await resp.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        if (!isCurrent()) {
+          return;
+        }
+        throw new Error(
+          errPayload?.error || callbacks.fallbackLookupFailedMessage
+        );
+      }
+      void resp.body?.cancel?.()?.catch?.(() => {});
+      throw new Error(callbacks.fallbackLookupFailedMessage);
+    }
+    const json = await resp.json();
+    if (!isCurrent()) {
+      return;
+    }
+    if (!json.ok) {
+      throw new Error(json.error || callbacks.fallbackLookupFailedMessage);
+    }
+    callbacks.onSuccess(json.data as UrlInspectionResult);
+  } catch (err) {
+    if (
+      (callbacks.isMounted && !callbacks.isMounted()) ||
+      controller.signal.aborted ||
+      isHeroAbortError(err) ||
+      lookupAbortRef.current !== controller
+    ) {
+      return;
+    }
+    callbacks.onError(
+      err instanceof Error ? err.message : callbacks.fallbackConnectionMessage
+    );
+  } finally {
+    if (lookupAbortRef.current === controller) {
+      lookupAbortRef.current = null;
+      if (!callbacks.isMounted || callbacks.isMounted()) {
+        callbacks.onClearLoading();
+      }
+    }
+  }
+}
+
 export default function HeroSearchInspector({
   initialProducts,
   initialMerchants,
@@ -781,6 +878,17 @@ export default function HeroSearchInspector({
     resolveHeroInspectDiscountAnalysis(inspectResult);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const lookupAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      lookupAbortRef.current?.abort();
+      lookupAbortRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -833,12 +941,20 @@ export default function HeroSearchInspector({
       try {
         const resp = await fetch(
           `/api/v1/rate/merchants?q=${encodeURIComponent(trimmedQuery)}&limit=3`,
-          { signal: controller.signal }
+          { redirect: 'error', signal: controller.signal }
         );
-        if (!resp.ok) return;
+        if (controller.signal.aborted) {
+          void resp.body?.cancel?.()?.catch?.(() => {});
+          return;
+        }
+        if (!resp.ok) {
+          void resp.body?.cancel?.()?.catch?.(() => {});
+          return;
+        }
         const body = (await resp.json()) as {
           data?: HeroMerchantSuggestion[];
         };
+        if (controller.signal.aborted) return;
         setMerchantMatches({
           q: trimmedQuery,
           items: toHeroMerchantSuggestions(body.data ?? []),
@@ -862,27 +978,26 @@ export default function HeroSearchInspector({
   const runUrlInspection = async (targetInput: string) => {
     const cleaned = targetInput.trim();
     if (!cleaned) return;
-    setMode('inspect');
-    setInspectQuery(cleaned);
-    setIsInspecting(true);
-    setInspectError(null);
-
-    try {
-      const resp = await fetch(
-        `/api/v1/rate/lookup?q=${encodeURIComponent(cleaned)}&locale=${encodeURIComponent(toFormatLocale(locale))}`
-      );
-      const json = await resp.json();
-      if (!resp.ok || !json.ok) {
-        throw new Error(json.error || t('errLookupFailed'));
-      }
-      setInspectResult(json.data as UrlInspectionResult);
-    } catch (err) {
-      setInspectError(
-        err instanceof Error ? err.message : t('errServerConnection')
-      );
-    } finally {
-      setIsInspecting(false);
-    }
+    await startHeroUrlLookupFetch(cleaned, locale, lookupAbortRef, {
+      isMounted: () => mountedRef.current,
+      onStart: () => {
+        setMode('inspect');
+        setInspectQuery(cleaned);
+        setIsInspecting(true);
+        setInspectError(null);
+      },
+      onSuccess: (data) => {
+        setInspectResult(data);
+      },
+      onError: (message) => {
+        setInspectError(message);
+      },
+      onClearLoading: () => {
+        setIsInspecting(false);
+      },
+      fallbackLookupFailedMessage: t('errLookupFailed'),
+      fallbackConnectionMessage: t('errServerConnection'),
+    });
   };
 
   const activeCategorySlug = useMemo(() => {
