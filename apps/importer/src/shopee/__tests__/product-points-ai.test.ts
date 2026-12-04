@@ -5,8 +5,23 @@ import {
   buildProductPointsAiMessages,
   formatGroundedProductVerdict,
   mergeAndSelectAiProductPoints,
+  parseProductPointsAiResponse,
   resolveGroundedClusterLabel,
 } from '../product-points-ai-prompt.js';
+
+function withPrototypeKey<T>(key: string, value: unknown, fn: () => T): T {
+  Object.defineProperty(Object.prototype, key, {
+    value,
+    configurable: true,
+    writable: true,
+    enumerable: false,
+  });
+  try {
+    return fn();
+  } finally {
+    delete (Object.prototype as Record<string, unknown>)[key];
+  }
+}
 import {
   isMasterDueForAiPoints,
   parseProductPointsAiArgs,
@@ -864,4 +879,53 @@ test('runProductPointsAiJob selects criteria_version and preserves pre-v7/v8 cri
     clusters: Array<{ criterion: string }>;
   };
   assert.equal(payload.clusters[0]?.criterion, 'display');
+});
+
+test('parseProductPointsAiResponse ignores inherited prototype keys and non-record group entries', () => {
+  const valid = parseProductPointsAiResponse(
+    JSON.stringify({
+      groups: [
+        { cluster_keys: ['k1', 42, 'k2'], sentence: 'Pin ben ca ngay' },
+        ['nested-array-entry'],
+        null,
+        'scalar-entry',
+        { cluster_keys: 'not-an-array', sentence: 123 },
+      ],
+      verdict: 'Pin dung on dinh.',
+    })
+  );
+  assert.deepEqual(valid, {
+    rewrites: [
+      { clusterKeys: ['k1', 'k2'], sentence: 'Pin ben ca ngay' },
+      { clusterKeys: [], sentence: null },
+    ],
+    verdict: 'Pin dung on dinh.',
+  });
+
+  const protoGroups = withPrototypeKey(
+    'groups',
+    [{ cluster_keys: ['spoofed'], sentence: 'Spoofed group' }],
+    () => parseProductPointsAiResponse(JSON.stringify({ verdict: 'Own verdict' }))
+  );
+  assert.deepEqual(protoGroups, { rewrites: [], verdict: 'Own verdict' });
+
+  const protoVerdict = withPrototypeKey('verdict', 'Spoofed verdict', () =>
+    parseProductPointsAiResponse(JSON.stringify({ groups: [] }))
+  );
+  assert.deepEqual(protoVerdict, { rewrites: [], verdict: null });
+
+  const protoGroupFields = withPrototypeKey('cluster_keys', ['spoofed_key'], () =>
+    withPrototypeKey('sentence', 'Spoofed sentence', () =>
+      parseProductPointsAiResponse(JSON.stringify({ groups: [{}] }))
+    )
+  );
+  assert.deepEqual(protoGroupFields, {
+    rewrites: [{ clusterKeys: [], sentence: null }],
+    verdict: null,
+  });
+
+  assert.throws(
+    () => parseProductPointsAiResponse(JSON.stringify(['array-root'])),
+    /expected a JSON object/
+  );
 });

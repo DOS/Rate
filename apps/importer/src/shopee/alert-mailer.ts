@@ -617,6 +617,95 @@ export function renderPriceAlertEmail(input: RenderPriceAlertEmailInput): Render
   };
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function getOwnProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
+export interface ParsedResendContactsPage {
+  readonly unsubscribedEmails: string[];
+  readonly hasMore: boolean;
+  readonly lastId: string | null;
+}
+
+/**
+ * Extracts and CR/LF-strips the `id` from a Resend `POST /emails` JSON body.
+ * Returns `null` for empty/non-JSON 2xx bodies, non-record payloads, or missing/non-string own `id`.
+ */
+export function parseResendSendEmailId(rawBody: string): string | null {
+  if (typeof rawBody !== 'string' || !rawBody.trim()) {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    // A 2xx response without JSON body still succeeded at the HTTP layer.
+    return null;
+  }
+  if (!isPlainRecord(parsed)) {
+    return null;
+  }
+  const rawId = getOwnProp(parsed, 'id');
+  if (typeof rawId !== 'string') {
+    return null;
+  }
+  const cleanId = stripHeaderCrLf(rawId, 128);
+  return cleanId || null;
+}
+
+/**
+ * Parses a Resend `GET /audiences/:id/contacts` JSON page using own-property checks only.
+ * Fails closed on invalid JSON, non-object roots, missing `data` array, or missing boolean `has_more`.
+ */
+export function parseResendContactsPage(rawBody: string): ParsedResendContactsPage {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    throw new Error('Resend GET /audiences/contacts returned invalid JSON.');
+  }
+
+  if (!isPlainRecord(parsed)) {
+    throw new Error('Resend GET /audiences/contacts returned non-object payload.');
+  }
+
+  const data = getOwnProp(parsed, 'data');
+  if (!Array.isArray(data)) {
+    throw new Error('Resend GET /audiences/contacts payload is missing data array.');
+  }
+
+  const hasMore = getOwnProp(parsed, 'has_more');
+  if (typeof hasMore !== 'boolean') {
+    throw new Error('Resend GET /audiences/contacts payload is missing boolean has_more.');
+  }
+
+  const unsubscribedEmails: string[] = [];
+  for (const item of data) {
+    if (!isPlainRecord(item)) continue;
+    if (getOwnProp(item, 'unsubscribed') !== true) continue;
+    const rawEmail = getOwnProp(item, 'email');
+    if (typeof rawEmail !== 'string') continue;
+    const normalized = normalizeAlertSubscriberEmail(rawEmail);
+    if (normalized) {
+      unsubscribedEmails.push(normalized);
+    }
+  }
+
+  const tail = data.length > 0 ? data[data.length - 1] : undefined;
+  const rawTailId = isPlainRecord(tail) ? getOwnProp(tail, 'id') : undefined;
+  const trimmedLastId = typeof rawTailId === 'string' ? rawTailId.trim() : '';
+
+  return {
+    unsubscribedEmails,
+    hasMore,
+    lastId: trimmedLastId.length > 0 ? trimmedLastId : null,
+  };
+}
+
 /**
  * Sends a localized price-alert email via Resend HTTP API (`POST https://api.resend.com/emails`)
  * with `AbortSignal.timeout(10_000)` and RFC 8058 one-click unsubscribe headers.
@@ -661,21 +750,8 @@ export async function sendPriceAlertEmail(
     );
   }
 
-  let messageId: string | null = null;
-  if (rawBody.trim()) {
-    try {
-      const parsed = JSON.parse(rawBody) as { id?: unknown };
-      if (parsed && typeof parsed === 'object' && typeof parsed.id === 'string') {
-        const cleanId = stripHeaderCrLf(parsed.id, 128);
-        if (cleanId) messageId = cleanId;
-      }
-    } catch {
-      // A 2xx response without JSON body still succeeded at the HTTP layer.
-    }
-  }
-
   return {
-    id: messageId,
+    id: parseResendSendEmailId(rawBody),
     status: response.status,
   };
 }
@@ -733,44 +809,16 @@ export async function fetchResendUnsubscribedEmails(
       );
     }
 
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(rawBody);
-    } catch {
-      throw new Error('Resend GET /audiences/contacts returned invalid JSON.');
+    const page = parseResendContactsPage(rawBody);
+    for (const email of page.unsubscribedEmails) {
+      unsubscribed.add(email);
     }
 
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('Resend GET /audiences/contacts returned non-object payload.');
-    }
-    const payload = parsed as {
-      data?: unknown;
-      has_more?: unknown;
-    };
-    if (!Array.isArray(payload.data)) {
-      throw new Error('Resend GET /audiences/contacts payload is missing data array.');
-    }
-    if (typeof payload.has_more !== 'boolean') {
-      throw new Error('Resend GET /audiences/contacts payload is missing boolean has_more.');
-    }
-
-    for (const item of payload.data) {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-      const contact = item as { email?: unknown; unsubscribed?: unknown };
-      if (contact.unsubscribed !== true) continue;
-      const normalized = normalizeAlertSubscriberEmail(contact.email);
-      if (normalized) {
-        unsubscribed.add(normalized);
-      }
-    }
-
-    if (!payload.has_more) {
+    if (!page.hasMore) {
       break;
     }
 
-    const tail = payload.data[payload.data.length - 1] as { id?: unknown } | undefined;
-    const rawNextCursor =
-      tail && typeof tail === 'object' && typeof tail.id === 'string' ? tail.id.trim() : '';
+    const rawNextCursor = page.lastId ?? '';
     if (
       !rawNextCursor ||
       rawNextCursor.length > 128 ||
