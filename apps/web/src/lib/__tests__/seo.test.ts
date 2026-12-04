@@ -84,6 +84,14 @@ function main() {
   assert.equal(web!['@type'], 'WebSite');
   assert.equal(web!.inLanguage, 'en');
   assert.deepEqual(web!.publisher, { '@id': org!['@id'] });
+  assert.deepEqual(web!.potentialAction, {
+    '@type': 'SearchAction',
+    target: {
+      '@type': 'EntryPoint',
+      urlTemplate: 'https://rate.vn/inspect?q={search_term_string}',
+    },
+    'query-input': 'required name=search_term_string',
+  });
 
   // Physical product category gating for Schema.org itemCondition (#2689).
   assert.equal(isPhysicalProductCategory('smartphones'), true);

@@ -166,12 +166,15 @@ const STATIC_NEGOTIABLE_PATHS = new Set([
   '/developers',
   '/faq',
   '/about-us',
+  '/privacy-policy',
+  '/contact-us',
 ]);
 
 /**
  * Normalizes and validates whether a pathname supports Markdown content negotiation:
  * `/`, `/deals`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare/{versus}`,
- * `/developers`, `/faq`, `/about-us`, `/{category}`, `/{category}/{slug}`.
+ * `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`,
+ * `/{category}`, `/{category}/{slug}`.
  */
 export function normalizeMarkdownPath(pathname: string): string | null {
   if (typeof pathname !== 'string') return null;
@@ -1118,7 +1121,7 @@ export function renderDevelopersMarkdown(
     '',
     '## Content Negotiation & Localization',
     '',
-    '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/deals`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept` and `X-Robots-Tag: noindex`.',
+    '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/deals`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept` and `X-Robots-Tag: noindex`.',
     `- Direct Markdown Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path={route}&locale=vi|en|cs`,
     '- Supported Locales: `?locale=vi|en|cs` (`vi` default, `en`, `cs`).',
     '',
@@ -1228,6 +1231,133 @@ export function renderAboutMarkdown(options: RenderAboutMarkdownInput): string {
     '',
     `- [FAQ](${CANONICAL_RATE_ORIGIN}/faq)`,
     `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
+    `- [Verified Merchants Directory](${CANONICAL_RATE_ORIGIN}/merchants)`,
+    ''
+  );
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderPrivacyPolicyMarkdownSection {
+  title: string;
+  desc: string;
+}
+
+export interface RenderPrivacyPolicyMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  title: string;
+  subtitle: string;
+  sections: readonly RenderPrivacyPolicyMarkdownSection[];
+  notes?: readonly RenderPrivacyPolicyMarkdownSection[];
+}
+
+export function renderPrivacyPolicyMarkdown(
+  options: RenderPrivacyPolicyMarkdownInput
+): string {
+  const locale = normalizeRateLocale(options.locale);
+  const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
+  const title =
+    escapeMarkdownText(options.title, 200) ||
+    'Privacy Policy & Data Protection';
+  const subtitle = escapeMarkdownText(options.subtitle, 800);
+
+  const lines: string[] = [
+    `# ${title}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/privacy-policy`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    ...(subtitle ? ['', subtitle] : []),
+    '',
+  ];
+
+  for (const section of options.sections) {
+    const sectionTitle = escapeMarkdownText(section.title, 200);
+    const sectionDesc = escapeMarkdownText(section.desc, 4000);
+    if (!sectionTitle && !sectionDesc) continue;
+    lines.push(`## ${sectionTitle}`, '', sectionDesc, '');
+  }
+
+  if (options.notes && options.notes.length > 0) {
+    for (const note of options.notes) {
+      const noteTitle = escapeMarkdownText(note.title, 200);
+      const noteDesc = escapeMarkdownText(note.desc, 1500);
+      if (!noteTitle && !noteDesc) continue;
+      lines.push(`## ${noteTitle}`, '', noteDesc, '');
+    }
+  }
+
+  lines.push(
+    '## Related Links',
+    '',
+    `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
+    `- [Contact & Reporting](${CANONICAL_RATE_ORIGIN}/contact-us)`,
+    `- [About Rate.vn](${CANONICAL_RATE_ORIGIN}/about-us)`,
+    ''
+  );
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderContactUsMarkdownSection {
+  title: string;
+  desc: string;
+}
+
+export interface RenderContactUsMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  title: string;
+  subtitle: string;
+  channels: readonly RenderContactUsMarkdownSection[];
+  officialContactTitle?: string;
+  officialContactDesc?: string;
+}
+
+export function renderContactUsMarkdown(
+  options: RenderContactUsMarkdownInput
+): string {
+  const locale = normalizeRateLocale(options.locale);
+  const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
+  const title =
+    escapeMarkdownText(options.title, 200) ||
+    'Contact & Suspicious Merchant Reporting';
+  const subtitle = escapeMarkdownText(options.subtitle, 1000);
+
+  const lines: string[] = [
+    `# ${title}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/contact-us`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    ...(subtitle ? ['', subtitle] : []),
+    '',
+  ];
+
+  for (const channel of options.channels) {
+    const channelTitle = escapeMarkdownText(channel.title, 200);
+    const channelDesc = escapeMarkdownText(channel.desc, 1500);
+    if (!channelTitle && !channelDesc) continue;
+    lines.push(`## ${channelTitle}`, '', channelDesc, '');
+  }
+
+  const officialTitle = escapeMarkdownText(options.officialContactTitle, 200);
+  const officialDesc = escapeMarkdownText(options.officialContactDesc, 1500);
+  if (officialTitle || officialDesc) {
+    lines.push(
+      `## ${officialTitle || 'Official Contact'}`,
+      '',
+      ...(officialDesc ? [officialDesc, ''] : [])
+    );
+  }
+
+  lines.push(
+    '## Related Links',
+    '',
+    `- [FAQ](${CANONICAL_RATE_ORIGIN}/faq)`,
+    `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
+    `- [Privacy Policy](${CANONICAL_RATE_ORIGIN}/privacy-policy)`,
     `- [Verified Merchants Directory](${CANONICAL_RATE_ORIGIN}/merchants)`,
     ''
   );
