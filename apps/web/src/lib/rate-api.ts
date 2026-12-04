@@ -19,6 +19,7 @@ import {
   toFormatLocale,
 } from '@/lib/locale-format';
 import { timeStep } from '@/lib/server-timing';
+import { trimOuterChars } from './string-trim';
 import { rankModelCandidates } from '@/lib/model-match';
 import {
   extractWriterReviewPoints,
@@ -5462,6 +5463,21 @@ export function selectOfferForUrlInspection(
 }
 
 /**
+ * Normalizes a URL product keyword into a lowercase ASCII slug without
+ * leading or trailing hyphens.
+ */
+export function slugifyUrlKeyword(urlProductKeyword: string): string {
+  if (!urlProductKeyword) return '';
+  const normalized = urlProductKeyword
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/[^a-z0-9]+/g, '-');
+  return trimOuterChars(normalized, '-');
+}
+
+/**
  * Inspect an e-commerce product/shop URL (all 22 platforms) or keyword:
  * - Resolves exact `platform_item_id` or `url` against `rate.products`
  * - Or resolves `platform_shop_id` / merchant name against `rate.merchants`
@@ -5770,15 +5786,7 @@ export async function inspectProductOrShopUrl(
   const urlProductKeyword = parsedUrl.isUrl
     ? extractProductKeywordFromUrl(query)
     : '';
-  const slugifiedUrlKeyword = urlProductKeyword
-    ? urlProductKeyword
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .replace(/đ/g, 'd')
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-    : '';
+  const slugifiedUrlKeyword = slugifyUrlKeyword(urlProductKeyword);
   const candidateSlug =
     parsedUrl.internalSlug ||
     (parsedUrl.isUrl ? slugifiedUrlKeyword : query.toLowerCase());

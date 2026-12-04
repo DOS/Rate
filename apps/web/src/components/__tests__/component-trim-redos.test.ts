@@ -11,6 +11,7 @@ import { sanitizeValueCalcFileToken } from '../leaderboard/ProductValueCalculato
 import { normalizeShareAuditFields } from '../leaderboard/ProductShareAuditButton';
 import { parseTrayCategorySlugFromPath } from '../compare/compare-tray';
 import { sanitizeCatalogDownloadSlug } from '../leaderboard/CategoryCatalogToolbar';
+import { sanitizeInspectDownloadSlug } from '../inspect/DeepInspectWorkspace';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const componentsRoot = path.resolve(testDir, '..');
@@ -143,6 +144,16 @@ function assertParityWithTrimRegex(
     sanitizeCatalogDownloadSlug('  --Smartphones & Tablets!-- '),
     'smartphones-tablets'
   );
+
+  assert.equal(sanitizeInspectDownloadSlug(null), 'audit');
+  assert.equal(sanitizeInspectDownloadSlug(undefined), 'audit');
+  assert.equal(sanitizeInspectDownloadSlug('---'), 'audit');
+  assert.equal(sanitizeInspectDownloadSlug('---', 'custom'), 'custom');
+  assert.equal(
+    sanitizeInspectDownloadSlug('  ---iPhone 16 Pro Max (256GB)!---  '),
+    'iphone-16-pro-max-256gb'
+  );
+  assert.equal(sanitizeInspectDownloadSlug('a'.repeat(90)).length, 80);
 }
 
 // 3. Adversarial 50,000-char ReDoS timing assertions (< 50ms)
@@ -208,6 +219,15 @@ function assertParityWithTrimRegex(
       name: 'sanitizeCatalogDownloadSlug(50k)',
       run: () => sanitizeCatalogDownloadSlug(mixedPayload),
     },
+    {
+      name: 'sanitizeInspectDownloadSlug(50k mixed)',
+      run: () =>
+        assert.equal(sanitizeInspectDownloadSlug(mixedPayload), 'iphone'),
+    },
+    {
+      name: 'sanitizeInspectDownloadSlug(50k dashes)',
+      run: () => assert.equal(sanitizeInspectDownloadSlug(dashesOnly), 'audit'),
+    },
   ];
 
   for (const tc of timedCases) {
@@ -221,7 +241,8 @@ function assertParityWithTrimRegex(
   }
 }
 
-// 4. Static guard: none of the 7 component files retain vulnerable trim regexes
+// 4. Static guard: none of the target component files retain vulnerable trim
+// regexes, and no non-test file under src/components contains /^-+|-+$/g
 {
   const targetFiles = [
     'merchants/MerchantShareAuditButton.tsx',
@@ -231,6 +252,7 @@ function assertParityWithTrimRegex(
     'leaderboard/ProductShareAuditButton.tsx',
     'compare/compare-tray.ts',
     'leaderboard/CategoryCatalogToolbar.tsx',
+    'inspect/DeepInspectWorkspace.tsx',
   ];
 
   const forbiddenSnippets = [
@@ -249,5 +271,38 @@ function assertParityWithTrimRegex(
         `${rel} must not contain vulnerable trim regex ${snippet}`
       );
     }
+  }
+
+  const nonTestFiles: string[] = [];
+  const collectNonTestFiles = (dir: string): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (entry.name === '__tests__' || entry.name === 'node_modules') {
+          continue;
+        }
+        collectNonTestFiles(path.join(dir, entry.name));
+      } else if (
+        entry.isFile() &&
+        /\.(ts|tsx)$/.test(entry.name) &&
+        !/\.(test|spec)\.(ts|tsx)$/.test(entry.name)
+      ) {
+        nonTestFiles.push(path.join(dir, entry.name));
+      }
+    }
+  };
+  collectNonTestFiles(componentsRoot);
+  assert.ok(
+    nonTestFiles.length > 0,
+    'expected non-test .ts/.tsx files under componentsRoot'
+  );
+
+  for (const absPath of nonTestFiles) {
+    const src = fs.readFileSync(absPath, 'utf8');
+    const rel = path.relative(componentsRoot, absPath);
+    assert.equal(
+      src.includes('/^-+|-+$/g'),
+      false,
+      `${rel} must not contain vulnerable dash-trim regex /^-+|-+$/g`
+    );
   }
 }
