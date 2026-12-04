@@ -12,8 +12,11 @@ import {
   isMarkdownNegotiablePath,
   normalizeMarkdownPath,
   prefersMarkdownAccept,
+  renderAboutMarkdown,
   renderCategoryMarkdown,
   renderDealsMarkdown,
+  renderDevelopersMarkdown,
+  renderFaqMarkdown,
   renderHomeMarkdown,
   renderLeaderboardMarkdown,
   renderMerchantMarkdown,
@@ -158,6 +161,12 @@ async function runTests() {
     '/deals/',
     '/leaderboard',
     '/merchants',
+    '/developers',
+    '/developers/',
+    '/faq',
+    '/faq/',
+    '/about-us',
+    '/about-us/',
     '/merchants/anker.vn',
     '/merchants/viettel.store',
     '/compare/iphone-16-vs-galaxy-s25',
@@ -175,6 +184,9 @@ async function runTests() {
     );
   }
   assert.equal(normalizeMarkdownPath('/deals/'), '/deals');
+  assert.equal(normalizeMarkdownPath('/developers/'), '/developers');
+  assert.equal(normalizeMarkdownPath('/faq/'), '/faq');
+  assert.equal(normalizeMarkdownPath('/about-us/'), '/about-us');
 
   for (const invalidPath of [
     '',
@@ -184,7 +196,6 @@ async function runTests() {
     '/_next/static/chunks/main.js',
     '/login',
     '/watchlist',
-    '/developers',
     '/inspect',
     '/compare',
     '/foo.png',
@@ -498,6 +509,63 @@ async function runTests() {
   });
   assertCleanMarkdown(homeMd, 'renderHomeMarkdown');
 
+  const devMd = renderDevelopersMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    title: 'Developer portal & REST API v1',
+    subtitle:
+      'Open access to category-scoped standardized specs, price history and filtered reviews.',
+  });
+  assertCleanMarkdown(devMd, 'renderDevelopersMarkdown');
+  assert.ok(devMd.includes('Canonical URL: https://rate.vn/developers'));
+  assert.ok(devMd.includes('https://rate.vn/api/v1/rate/openapi.json'));
+  assert.ok(devMd.includes('https://rate.vn/.well-known/api-catalog'));
+  assert.ok(devMd.includes('https://rate.vn/api/mcp'));
+  assert.ok(devMd.includes('https://rate.vn/.well-known/mcp.json'));
+  assert.ok(devMd.includes('https://rate.vn/llms.txt'));
+  assert.ok(devMd.includes('https://rate.vn/llms-full.txt'));
+
+  const faqMd = renderFaqMarkdown({
+    locale: 'vi',
+    observedAt: FIXED_OBSERVED_AT,
+    title: 'Câu hỏi thường gặp (FAQ)',
+    subtitle: 'Minh bạch thuật toán & dữ liệu.',
+    items: [
+      {
+        question: 'Thông số chuẩn hóa khác gì thông số trên sàn?',
+        answer: 'Chuẩn hóa theo danh mục và kiểm tra theo một khuôn chung.',
+      },
+      {
+        question: 'Làm sao phát hiện giảm giá ảo?',
+        answer: 'So sánh giá bán thực tế với trung vị lịch sử giá.',
+      },
+    ],
+  });
+  assertCleanMarkdown(faqMd, 'renderFaqMarkdown');
+  assert.ok(faqMd.includes('Canonical URL: https://rate.vn/faq'));
+  assert.ok(faqMd.includes('## Q1:'));
+  assert.ok(faqMd.includes('## Q2:'));
+
+  const aboutMd = renderAboutMarkdown({
+    locale: 'cs',
+    observedAt: FIXED_OBSERVED_AT,
+    title: 'O Rate.vn',
+    subtitle: 'Transparentní architektura pro srovnání cen a recenzí.',
+    bullets: [
+      {
+        title: '1. Standardizované parametry',
+        desc: 'Seskupuje nabídky stejného produktu do jednoho záznamu.',
+      },
+      {
+        title: '2. Ochrana proti falešným slevám',
+        desc: 'Porovnává aktuální cenu s historickým mediánem.',
+      },
+    ],
+  });
+  assertCleanMarkdown(aboutMd, 'renderAboutMarkdown');
+  assert.ok(aboutMd.includes('Canonical URL: https://rate.vn/about-us'));
+  assert.ok(aboutMd.includes('### 1. Standardizované parametry'));
+
   // 4. Route handler GET /api/v1/rate/markdown & OPTIONS
   const prevFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -644,6 +712,90 @@ async function runTests() {
       );
       const body = await okRes.text();
       assertCleanMarkdown(body, `GET /api/v1/rate/markdown?path=${okPath}`);
+    }
+
+    // Static informational pages (/developers, /faq, /about-us) render cleanly
+    // from locale catalogs without any DB/fetch calls and carry 1h CDN caching.
+    for (const [
+      staticPath,
+      staticLocale,
+      expectedCanonical,
+      expectedTokens,
+    ] of [
+      [
+        '/developers',
+        'en',
+        'Canonical URL: https://rate.vn/developers',
+        [
+          'https://rate.vn/api/v1/rate',
+          'https://rate.vn/api/v1/rate/openapi.json',
+          'https://rate.vn/.well-known/api-catalog',
+          'https://rate.vn/api/mcp',
+          'https://rate.vn/.well-known/mcp.json',
+          'https://rate.vn/llms.txt',
+          'https://rate.vn/llms-full.txt',
+          'Accept: text/markdown',
+          '?locale=vi|en|cs',
+        ],
+      ],
+      [
+        '/faq',
+        'vi',
+        'Canonical URL: https://rate.vn/faq',
+        ['Locale: vi', '## Q1:', '## Q7:'],
+      ],
+      [
+        '/about-us',
+        'cs',
+        'Canonical URL: https://rate.vn/about-us',
+        [
+          'Locale: cs',
+          '## Mission & Overview',
+          '## Methodology & Open-Core Principles',
+        ],
+      ],
+    ] as const) {
+      const savedFetch = globalThis.fetch;
+      let fetchCalls = 0;
+      globalThis.fetch = (async () => {
+        fetchCalls += 1;
+        throw new Error(
+          `Unexpected DB/fetch call for static path ${staticPath}`
+        );
+      }) as typeof fetch;
+      try {
+        const staticRes = await getMarkdownRoute(
+          new NextRequest(
+            `https://rate.vn/api/v1/rate/markdown?path=${encodeURIComponent(staticPath)}&locale=${staticLocale}`
+          )
+        );
+        assert.equal(fetchCalls, 0, `${staticPath} must not hit DB/fetch`);
+        assert.equal(staticRes.status, 200, `${staticPath} returns 200`);
+        assert.equal(
+          staticRes.headers.get('content-type'),
+          'text/markdown; charset=utf-8'
+        );
+        assert.equal(staticRes.headers.get('x-robots-tag'), 'noindex');
+        assert.equal(staticRes.headers.get('vary'), 'Accept');
+        assert.equal(
+          staticRes.headers.get('cache-control'),
+          'public, s-maxage=3600, stale-while-revalidate=86400'
+        );
+        const body = await staticRes.text();
+        assertCleanMarkdown(
+          body,
+          `GET /api/v1/rate/markdown?path=${staticPath}&locale=${staticLocale}`
+        );
+        assert.ok(body.includes(expectedCanonical), `${staticPath} canonical`);
+        for (const token of expectedTokens) {
+          assert.ok(
+            body.includes(token),
+            `${staticPath} (${staticLocale}) includes ${token}`
+          );
+        }
+      } finally {
+        globalThis.fetch = savedFetch;
+      }
     }
 
     // Canonical URL normalization for mixed-case / reversed compare / merchant paths
