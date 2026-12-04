@@ -144,6 +144,14 @@ export function formatCitationMonthYear(publishedAt: string): string {
   return `${month}/${year}`;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 function cleanText(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   return raw.replace(/\p{Cc}+/gu, ' ').trim();
@@ -152,17 +160,12 @@ function cleanText(raw: unknown): string {
 function extractEmbeddedSource(
   raw: Record<string, unknown>
 ): Record<string, unknown> | null {
-  const joined = raw.expert_sources;
+  const joined = ownProp(raw, 'expert_sources');
   if (Array.isArray(joined)) {
     const first = joined[0];
-    return first && typeof first === 'object' && !Array.isArray(first)
-      ? (first as Record<string, unknown>)
-      : null;
+    return isPlainRecord(first) ? first : null;
   }
-  if (joined && typeof joined === 'object') {
-    return joined as Record<string, unknown>;
-  }
-  return null;
+  return isPlainRecord(joined) ? joined : null;
 }
 
 function parsePositiveFiniteNumber(raw: unknown): number | null {
@@ -194,22 +197,23 @@ export function normalizeExpertCitationRows(
   >();
 
   for (const raw of rows) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-    const r = raw as Record<string, unknown>;
+    if (!isPlainRecord(raw)) continue;
 
-    if (r.status !== 'published') continue;
+    if (ownProp(raw, 'status') !== 'published') continue;
 
-    const id = cleanText(r.id);
+    const id = cleanText(ownProp(raw, 'id'));
     if (!id) continue;
 
-    const source = extractEmbeddedSource(r);
+    const source = extractEmbeddedSource(raw);
     if (!source) continue;
-    if (source.is_active !== true) continue;
+    if (ownProp(source, 'is_active') !== true) continue;
 
-    const sourceSlug = cleanText(source.slug).toLowerCase();
-    const sourceName = cleanText(source.name);
-    const sourceDomain = cleanText(source.domain).toLowerCase();
-    const rawKind = cleanText(source.source_kind) as ExpertSourceKind;
+    const sourceSlug = cleanText(ownProp(source, 'slug')).toLowerCase();
+    const sourceName = cleanText(ownProp(source, 'name'));
+    const sourceDomain = cleanText(ownProp(source, 'domain')).toLowerCase();
+    const rawKind = cleanText(
+      ownProp(source, 'source_kind')
+    ) as ExpertSourceKind;
     if (
       !sourceSlug ||
       !sourceName ||
@@ -219,12 +223,16 @@ export function normalizeExpertCitationRows(
       continue;
     }
 
-    const sourceUrl = sanitizeCitationUrl(r.source_url);
+    const sourceUrl = sanitizeCitationUrl(ownProp(raw, 'source_url'));
     if (!sourceUrl) continue;
 
-    const rawScore = parsePositiveFiniteNumber(r.raw_score);
-    const rawScaleMax = parsePositiveFiniteNumber(r.raw_scale_max);
-    const normalizedScore5 = parsePositiveFiniteNumber(r.normalized_score_5);
+    const rawScore = parsePositiveFiniteNumber(ownProp(raw, 'raw_score'));
+    const rawScaleMax = parsePositiveFiniteNumber(
+      ownProp(raw, 'raw_scale_max')
+    );
+    const normalizedScore5 = parsePositiveFiniteNumber(
+      ownProp(raw, 'normalized_score_5')
+    );
     if (
       rawScore == null ||
       rawScaleMax == null ||
@@ -235,11 +243,11 @@ export function normalizeExpertCitationRows(
       continue;
     }
 
-    const publishedAt = cleanText(r.published_at);
+    const publishedAt = cleanText(ownProp(raw, 'published_at'));
     const publishedMs = publishedAt ? Date.parse(publishedAt) : Number.NaN;
     if (!publishedAt || !Number.isFinite(publishedMs)) continue;
 
-    const testedVariantNoteRaw = cleanText(r.tested_variant_note);
+    const testedVariantNoteRaw = cleanText(ownProp(raw, 'tested_variant_note'));
     const normalizedScore10 = Math.round(normalizedScore5 * 2 * 10) / 10;
 
     const item: ExpertCitationItem = {
