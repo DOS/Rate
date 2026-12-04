@@ -6,6 +6,7 @@ import {
   detectFuzzyIdentityConflict,
   extractExplicitScreenSizeInches,
   extractModelCodeTokens,
+  stripGiftSuffix,
 } from '../model-code-conflict.js';
 import { ProductNormalizer } from '../product-normalizer.js';
 import type { RateSupabaseClient, ShopeeProduct } from '../types.js';
@@ -339,4 +340,65 @@ test('EntityMatcher.resolveOrCreateMasterProduct rejects conflicting Tier 2 mast
   }).resolveItemAndVariant(monitorCandidate, undefined, monitorTitle);
   assert.equal(monitorRes.isNew, true);
   assert.notEqual(monitorRes.itemId, 'item-dell-27');
+});
+
+test('DOS/Rate#2618: stripGiftSuffix keeps Vietnamese parity and stays linear on 50k inputs', () => {
+  const parityCases: ReadonlyArray<readonly [string, string]> = [
+    ['Smart Tivi Samsung 55 inch quà tặng loa', 'Smart Tivi Samsung 55 inch'],
+    ['Smart Tivi Samsung 55 inch Quà  Tặng 65 inch', 'Smart Tivi Samsung 55 inch'],
+    ['Tivi LG 55 inch kèm điều khiển', 'Tivi LG 55 inch'],
+    ['Tivi LG 55 inch KÈM 65 inch', 'Tivi LG 55 inch'],
+    ['Tivi Sony 55 inch tặng kèm bao da', 'Tivi Sony 55 inch'],
+    ['Tivi Sony 55 inch   TẶNG   kèm loa', 'Tivi Sony 55 inch'],
+    ['Tivi Sony 55 inch quà tặng, cáp nguồn', 'Tivi Sony 55 inch'],
+    ['Tivi Sony 55 inch quà tặng: tai nghe', 'Tivi Sony 55 inch'],
+    ['Tivi Sony 55 inch tặng!', 'Tivi Sony 55 inch'],
+    ['Tivi Sony 55 inch kèm.', 'Tivi Sony 55 inch'],
+    ['tặng tai nghe 55 inch', 'tặng tai nghe 55 inch'],
+    ['   quà tặng 55 inch', '   quà tặng 55 inch'],
+    ['Smart Tivi Samsung 55 inch tặngđ', 'Smart Tivi Samsung 55 inch tặngđ'],
+    ['Smart Tivi Samsung 55 inch tặnga', 'Smart Tivi Samsung 55 inch tặnga'],
+    ['Smart Tivi Samsung 55 inch kèm1', 'Smart Tivi Samsung 55 inch kèm1'],
+  ];
+  for (const [input, expected] of parityCases) {
+    assert.equal(stripGiftSuffix(input), expected);
+  }
+
+  // Gift suffix in rawTitle must not trigger false screen-size conflict on the gift item
+  assert.equal(
+    detectFuzzyIdentityConflict(
+      {
+        title: 'Smart Tivi Samsung',
+        rawTitle: 'Smart Tivi Samsung UA55M8XHA tặng loa 65 inch',
+      },
+      { name: 'Smart Tivi Samsung UA55M8XHA' }
+    ),
+    null
+  );
+
+  const adversarialInputs = [
+    `${' '.repeat(50_000)}x`,
+    `quà${' '.repeat(50_000)}x`,
+    `a quà${' '.repeat(50_000)}x`,
+    `${' tặnga'.repeat(10_000)}`,
+  ];
+  for (const input of adversarialInputs) {
+    const t0 = performance.now();
+    const stripped = stripGiftSuffix(input);
+    const stripElapsedMs = performance.now() - t0;
+    assert.ok(stripElapsedMs < 50, `stripGiftSuffix took ${stripElapsedMs.toFixed(2)}ms`);
+    assert.equal(stripped, input.slice(0, 2000));
+
+    const t1 = performance.now();
+    const conflict = detectFuzzyIdentityConflict(
+      { title: 'Smart Tivi Samsung UA55M8XHA', rawTitle: input },
+      { name: 'Smart Tivi Samsung UA55M8XHA' }
+    );
+    const conflictElapsedMs = performance.now() - t1;
+    assert.ok(
+      conflictElapsedMs < 50,
+      `detectFuzzyIdentityConflict took ${conflictElapsedMs.toFixed(2)}ms`
+    );
+    assert.equal(conflict, null);
+  }
 });
