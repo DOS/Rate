@@ -147,6 +147,151 @@ function main() {
   );
   assert.equal(fallbackNull.label, messages.en.labelNormal);
 
+  // Array-shaped analysis inputs (including expando arrays) fall back safely (#2757)
+  const expectedZeroNormal = discountVerdictCopy(
+    en,
+    {
+      ...base,
+      price_current: 0,
+      historical_median_price: 0,
+      verdict: 'normal_price',
+    },
+    'en'
+  );
+  for (const arrayInput of [
+    [],
+    Object.assign([], {
+      verdict: 'fake_discount',
+      currency: 'PCT',
+      price_original: 15_000_000,
+      price_current: 9_000_000,
+      historical_median_price: 9_000_000,
+      historical_max_price: 10_000_000,
+      claimed_discount_pct: 40,
+      real_discount_vs_median_pct: 10,
+    }),
+  ]) {
+    const arrayCopy = discountVerdictCopy(
+      en,
+      arrayInput as unknown as OfferDiscountAnalysis,
+      'en'
+    );
+    assert.deepEqual(arrayCopy, expectedZeroNormal);
+  }
+
+  // Prototype-inherited fields are ignored cleanly (#2757)
+  const inheritedAll = Object.create({
+    verdict: 'fake_discount',
+    currency: 'PCT',
+    price_original: 500_000,
+    claimed_discount_pct: 50,
+    real_discount_vs_median_pct: 25,
+    historical_median_price: 400_000,
+    historical_max_price: 600_000,
+    price_current: 250_000,
+  }) as OfferDiscountAnalysis;
+  assert.deepEqual(
+    discountVerdictCopy(en, inheritedAll, 'en'),
+    expectedZeroNormal
+  );
+
+  const inheritedFakeFields = Object.assign(
+    Object.create({
+      currency: 'PCT',
+      price_original: 500_000,
+      claimed_discount_pct: 50,
+      historical_max_price: 600_000,
+      historical_median_price: 400_000,
+    }),
+    { verdict: 'fake_discount' }
+  ) as OfferDiscountAnalysis;
+  const fakeInheritedCopy = discountVerdictCopy(en, inheritedFakeFields, 'en');
+  assert.equal(fakeInheritedCopy.label, messages.en.labelFake);
+  assert.equal(
+    fakeInheritedCopy.explanation,
+    en('explainFake', {
+      original: '0 ₫',
+      claimed: '0',
+      max: '0 ₫',
+      median: '0 ₫',
+    })
+  );
+
+  const inheritedSuspiciousFields = Object.assign(
+    Object.create({
+      claimed_discount_pct: 30,
+      real_discount_vs_median_pct: 5,
+      historical_median_price: 400_000,
+    }),
+    { verdict: 'suspicious_discount' }
+  ) as OfferDiscountAnalysis;
+  const suspiciousInheritedCopy = discountVerdictCopy(
+    en,
+    inheritedSuspiciousFields,
+    'en'
+  );
+  assert.equal(suspiciousInheritedCopy.label, messages.en.labelSuspicious);
+  assert.equal(
+    suspiciousInheritedCopy.explanation,
+    en('explainSuspicious', {
+      claimed: '0',
+      real: '0',
+      median: '0 ₫',
+    })
+  );
+
+  const inheritedGenuineFields = Object.assign(
+    Object.create({
+      price_original: 500_000,
+      price_current: 350_000,
+      historical_max_price: 600_000,
+      historical_median_price: 450_000,
+    }),
+    { verdict: 'genuine_deal', claimed_discount_pct: 30 }
+  ) as OfferDiscountAnalysis;
+  const genuineInheritedCopy = discountVerdictCopy(
+    en,
+    inheritedGenuineFields,
+    'en'
+  );
+  assert.equal(genuineInheritedCopy.label, messages.en.labelHistoricLow);
+  assert.equal(
+    genuineInheritedCopy.explanation,
+    en('explainHistoricLow', {
+      current: '0 ₫',
+      max: '0 ₫',
+    })
+  );
+
+  const inheritedCurrency = Object.assign(Object.create({ currency: 'PCT' }), {
+    verdict: 'normal_price',
+    price_current: 9_000_000,
+    historical_median_price: 9_000_000,
+  }) as OfferDiscountAnalysis;
+  const inheritedCurrencyCopy = discountVerdictCopy(
+    en,
+    inheritedCurrency,
+    'en'
+  );
+  assert.equal(inheritedCurrencyCopy.label, messages.en.labelNormal);
+  assert.ok(inheritedCurrencyCopy.explanation.includes('9,000,000 ₫'));
+
+  // Null-prototype records continue to format accurately across verdicts (#2757)
+  for (const [, analysis] of cases) {
+    const nullProto = Object.assign(
+      Object.create(null) as Record<string, unknown>,
+      analysis
+    ) as OfferDiscountAnalysis;
+    assert.deepEqual(
+      discountVerdictCopy(en, nullProto, 'en'),
+      discountVerdictCopy(en, analysis, 'en')
+    );
+    assert.deepEqual(
+      discountVerdictCopy(vi, nullProto, 'vi'),
+      discountVerdictCopy(vi, analysis, 'vi')
+    );
+  }
+
   // =========================================================================
   // EU Omnibus 30-Day Price-Floor Audit & Locale Parity (#1863)
   // =========================================================================

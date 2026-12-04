@@ -33,6 +33,14 @@ export interface DiscountVerdictCopy {
   explanation: string;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 function parseDecimalVerdictNumber(raw: unknown): number {
   if (typeof raw === 'number') return raw;
   if (typeof raw === 'string') {
@@ -46,7 +54,7 @@ function parseDecimalVerdictNumber(raw: unknown): number {
 }
 
 const vnd = (
-  price: number | null | undefined,
+  price: unknown,
   locale?: string | null,
   currency?: string | null
 ) => {
@@ -59,7 +67,7 @@ const vnd = (
   return formatListingPrice(safe, resolvedCurrency, locale);
 };
 
-const toSafePct = (pct: number | null | undefined) => {
+const toSafePct = (pct: unknown) => {
   const num = parseDecimalVerdictNumber(pct);
   return Number.isFinite(num) && num > 0
     ? Math.min(100, Math.round(num * 10) / 10)
@@ -76,25 +84,37 @@ export function discountVerdictCopy(
   a: OfferDiscountAnalysis,
   locale?: string | null
 ): DiscountVerdictCopy {
-  const safeAnalysis =
-    a && typeof a === 'object' ? a : ({} as Partial<OfferDiscountAnalysis>);
-  const currency = safeAnalysis.currency ?? null;
-  const median = vnd(safeAnalysis.historical_median_price, locale, currency);
-  const safeClaimedPct = toSafePct(safeAnalysis.claimed_discount_pct);
-  const safeRealPct = toSafePct(safeAnalysis.real_discount_vs_median_pct);
+  const safeAnalysis: Record<string, unknown> = isPlainRecord(a) ? a : {};
+  const rawCurrency = ownProp(safeAnalysis, 'currency');
+  const currency = typeof rawCurrency === 'string' ? rawCurrency : null;
+  const median = vnd(
+    ownProp(safeAnalysis, 'historical_median_price'),
+    locale,
+    currency
+  );
+  const safeClaimedPct = toSafePct(
+    ownProp(safeAnalysis, 'claimed_discount_pct')
+  );
+  const safeRealPct = toSafePct(
+    ownProp(safeAnalysis, 'real_discount_vs_median_pct')
+  );
+  const priceOriginal = ownProp(safeAnalysis, 'price_original');
   // rate-api only judges a claimed discount when the store shows a
   // strikethrough price at least 5% above the current one.
-  const claimsDiscount =
-    safeAnalysis.price_original != null && safeClaimedPct >= 5;
+  const claimsDiscount = priceOriginal != null && safeClaimedPct >= 5;
 
-  switch (safeAnalysis.verdict) {
+  switch (ownProp(safeAnalysis, 'verdict')) {
     case 'fake_discount':
       return {
         label: t('labelFake'),
         explanation: t('explainFake', {
-          original: vnd(safeAnalysis.price_original, locale, currency),
+          original: vnd(priceOriginal, locale, currency),
           claimed: pctArg(safeClaimedPct, locale),
-          max: vnd(safeAnalysis.historical_max_price, locale, currency),
+          max: vnd(
+            ownProp(safeAnalysis, 'historical_max_price'),
+            locale,
+            currency
+          ),
           median,
         }),
       };
@@ -119,15 +139,27 @@ export function discountVerdictCopy(
         : {
             label: t('labelHistoricLow'),
             explanation: t('explainHistoricLow', {
-              current: vnd(safeAnalysis.price_current, locale, currency),
-              max: vnd(safeAnalysis.historical_max_price, locale, currency),
+              current: vnd(
+                ownProp(safeAnalysis, 'price_current'),
+                locale,
+                currency
+              ),
+              max: vnd(
+                ownProp(safeAnalysis, 'historical_max_price'),
+                locale,
+                currency
+              ),
             }),
           };
     default:
       return {
         label: t('labelNormal'),
         explanation: t('explainNormal', {
-          current: vnd(safeAnalysis.price_current, locale, currency),
+          current: vnd(
+            ownProp(safeAnalysis, 'price_current'),
+            locale,
+            currency
+          ),
           median,
         }),
       };
