@@ -35,7 +35,7 @@ import StarRating from '@/components/elementary/StarRating';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { trimOuterChars, trimTrailingChars } from '@/components/trim-chars';
+import { trimOuterChars, trimTrailingChars } from '@/lib/string-trim';
 
 interface ProductValueCalculatorProps {
   readonly productName: string;
