@@ -102,6 +102,47 @@ export function freshItemFromStats(
   );
 }
 
+/**
+ * {@link freshItemFromStats} for a caller that has only the Item's sizes, such
+ * as the OG card (DOS/Rate#2599): `read` loads one size's product and offers
+ * (null when it has none). A size whose read fails, or has no product, keeps the
+ * stored stats of its variant row, so one bad read never loses the card.
+ */
+export async function freshItemGroupStats(
+  variants: readonly {
+    min_price?: number | null;
+    max_price?: number | null;
+    merchant_count?: number | null;
+  }[],
+  read: (variant: never) => Promise<{
+    product: Parameters<typeof productMarketStats>[0];
+    offers: Parameters<typeof freshMarketStats>[1];
+  } | null>,
+  now: number = Date.now()
+): Promise<{ minPrice: number; maxPrice: number; sellerCount: number }> {
+  const stats = await Promise.all(
+    variants.map(async (variant) => {
+      try {
+        const size = await read(variant as never);
+        if (!size) return variant;
+        const s = freshMarketStats(
+          productMarketStats(size.product),
+          size.offers,
+          now
+        );
+        return {
+          min_price: s.minPrice,
+          max_price: s.maxPrice,
+          merchant_count: s.sellerCount,
+        };
+      } catch {
+        return variant;
+      }
+    })
+  );
+  return itemFromStats(stats);
+}
+
 /** Category peers without the Item's own sizes: a sibling is no competitor. */
 export function withoutItemSiblings<T extends { slug: string }>(
   peers: readonly T[],
