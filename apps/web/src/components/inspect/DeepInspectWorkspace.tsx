@@ -81,6 +81,7 @@ import {
 } from 'react-icons/bs';
 import ContentText from '@/components/elementary/ContentText';
 import { contentLang } from '@/lib/content-lang';
+import { trimOuterChars } from '@/lib/string-trim';
 import { SAMPLE_AUDIT_URLS } from '@/lib/inspect-samples';
 import {
   IMPLAUSIBLY_LOW_RATIO,
@@ -211,13 +212,12 @@ export function sanitizeInspectDownloadSlug(
   fallback = 'audit'
 ): string {
   if (typeof value !== 'string') return fallback;
-  const slug = value
+  const normalized = value
     .replace(INSPECT_CONTROL_CHARS_RE, '')
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 80);
+    .replace(/[^a-z0-9._-]+/g, '-');
+  const slug = trimOuterChars(normalized, '-').slice(0, 80);
   return slug || fallback;
 }
 
