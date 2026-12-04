@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { categoryNeedsAiSpecs, specificationsCompleteForCategory } from '../ai-enrich-guards.js';
 import { AiSpecEnricher, buildSchemaHint } from '../ai-spec-enricher.js';
+import { AiReviewAnalyzer } from '../ai-review-analyzer.js';
 import { EntityMatcher } from '../entity-matcher.js';
 import type { RateSupabaseClient } from '../types.js';
 
@@ -407,4 +408,144 @@ test('enrichMasterProductById trusts only a stored category to skip', async () =
     },
   });
   assert.equal(partial.aiCalls, 1);
+});
+
+function spyResponseCancel(
+  bodyText: string,
+  status: number
+): {
+  response: Response;
+  getCancelCount: () => number;
+} {
+  const response = new Response(bodyText, { status });
+  let cancelCount = 0;
+  const stream = response.body;
+  if (stream) {
+    const origCancel = stream.cancel.bind(stream);
+    stream.cancel = (reason?: unknown) => {
+      cancelCount += 1;
+      return origCancel(reason);
+    };
+  }
+  return { response, getCancelCount: () => cancelCount };
+}
+
+test('AiSpecEnricher enforces redirect: error, cancels retryable response bodies, and reads final error text', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalWarn = console.warn;
+  const seenRedirects: Array<RequestRedirect | undefined> = [];
+  const warnMessages: string[] = [];
+  const attempt0Spy = spyResponseCancel('transient-503-retry', 503);
+  const attempt1Spy = spyResponseCancel('final-502-detail', 502);
+  let callIndex = 0;
+
+  globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+    seenRedirects.push(init?.redirect);
+    const idx = callIndex;
+    callIndex += 1;
+    return idx === 0 ? attempt0Spy.response : attempt1Spy.response;
+  }) as typeof fetch;
+  console.warn = (...args: unknown[]) => {
+    warnMessages.push(args.map(a => String(a)).join(' '));
+  };
+
+  try {
+    const enricher = new AiSpecEnricher({ provider: 'openai', apiKey: 'k' });
+    const res = await enricher.fetchSpecsFromAi({
+      brand: 'Apple',
+      model: 'iPhone 16',
+      storageGb: 128,
+      ramGb: 8,
+      categorySlug: 'smartphones',
+    });
+    assert.equal(res, null);
+    assert.deepEqual(seenRedirects, ['error', 'error']);
+    assert.equal(attempt0Spy.getCancelCount(), 1, 'retryable first 503 body is cancelled');
+    assert.equal(attempt1Spy.getCancelCount(), 0, 'final 502 body is read instead of cancelled');
+    assert.equal(attempt1Spy.response.bodyUsed, true);
+    assert.ok(
+      warnMessages.some(
+        msg => msg.includes('spec_enrich.http_error') && msg.includes('final-502-detail')
+      ),
+      'final failure log preserves response.text() body snippet'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.warn = originalWarn;
+  }
+});
+
+test('AiReviewAnalyzer enforces redirect: error and cancels unread non-OK response streams', async () => {
+  const originalFetch = globalThis.fetch;
+  const seenRedirects: Array<RequestRedirect | undefined> = [];
+  const bad400Spy = spyResponseCancel('strict-schema-unsupported', 400);
+  const retry429Spy = spyResponseCancel('rate-limited', 429);
+  const ok200Spy = spyResponseCancel(
+    JSON.stringify({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              reviews: [
+                {
+                  review_id: 'rev-1',
+                  flag_category: 'authentic',
+                  verdict: 'authentic',
+                  fake_probability: 0.05,
+                  reason: 'Danh gia thuc te tu nguoi mua.',
+                },
+              ],
+              pros: ['Pin ben'],
+              cons: [],
+              ai_summary: 'Nguoi dung danh gia pin on.',
+            }),
+          },
+        },
+      ],
+    }),
+    200
+  );
+  let callIndex = 0;
+
+  globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+    seenRedirects.push(init?.redirect);
+    const idx = callIndex;
+    callIndex += 1;
+    if (idx === 0) return bad400Spy.response;
+    if (idx === 1) return retry429Spy.response;
+    return ok200Spy.response;
+  }) as typeof fetch;
+
+  try {
+    const analyzer = new AiReviewAnalyzer({ provider: 'openai', apiKey: 'k' });
+    const result = await analyzer.analyzeReviews([
+      { id: 'rev-1', rating_star: 5, comment: 'Pin dung ca ngay van con nhieu.' },
+    ]);
+    assert.equal(result.results[0]?.reason, 'Danh gia thuc te tu nguoi mua.');
+    assert.deepEqual(seenRedirects, ['error', 'error', 'error']);
+    assert.equal(bad400Spy.getCancelCount(), 1, '400 strict-schema fallback body cancelled');
+    assert.equal(retry429Spy.getCancelCount(), 1, '429 retryable body cancelled');
+    assert.equal(ok200Spy.getCancelCount(), 0, '200 response body consumed by json()');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // Skipped non-retryable non-OK response (e.g. 404) must also cancel its unread body stream.
+  const skipped404Spy = spyResponseCancel('not-found', 404);
+  const skippedRedirects: Array<RequestRedirect | undefined> = [];
+  globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+    skippedRedirects.push(init?.redirect);
+    return skipped404Spy.response;
+  }) as typeof fetch;
+  try {
+    const analyzer = new AiReviewAnalyzer({ provider: 'openai', apiKey: 'k' });
+    const result = await analyzer.analyzeReviews([
+      { id: 'rev-2', rating_star: 4, comment: 'San pham tam on trong tam gia.' },
+    ]);
+    assert.equal(result.results.length, 1);
+    assert.deepEqual(skippedRedirects, ['error']);
+    assert.equal(skipped404Spy.getCancelCount(), 1, 'skipped 404 body cancelled');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
