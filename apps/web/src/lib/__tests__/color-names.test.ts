@@ -30,6 +30,16 @@ function main() {
     ['Bạc', 'Silver'],
     ['  Đen   Graphite  ', 'Black Graphite'],
     ['đen', 'Black'],
+    // Compounds are read whole, never word by word.
+    ['Vàng Hồng', 'Rose Gold'],
+    ['Hồng Vàng', 'Rose Gold'],
+    ['vàng hồng', 'Rose Gold'],
+    ['Tím Than', 'Dark Purple'],
+    ['Vàng Hồng Titan', 'Rose Gold Titan'],
+    ['Xanh Dương', 'Blue'],
+    ['Xanh Navy', 'Navy Blue'],
+    ['Xanh Lá', 'Green'],
+    ['Hồng Rosé Gold', 'Pink Rosé Gold'],
   ];
   for (const [vi, en] of cases) {
     assert.equal(localizeColorName(vi, 'en'), en, `${vi} in en`);
@@ -48,6 +58,15 @@ function main() {
   assert.equal(localizeColorName('Titan Sa Mạc', 'en'), 'Titan Sa Mạc');
   assert.equal(localizeColorName('Xanh Rêu', 'en'), 'Xanh Rêu');
   assert.equal(localizeColorName('Xanh', 'en'), 'Xanh');
+  // A token left untranslated, with or without diacritics, keeps the original.
+  assert.equal(localizeColorName('Tím Nhạt', 'en'), 'Tím Nhạt');
+  assert.equal(localizeColorName('Tím Nhat', 'en'), 'Tím Nhat');
+  assert.equal(localizeColorName('Đen Nham', 'en'), 'Đen Nham');
+  assert.equal(localizeColorName('Hồng Dam', 'en'), 'Hồng Dam');
+  assert.equal(localizeColorName('Than', 'en'), 'Than');
+  assert.equal(localizeColorName('Xanh Than', 'en'), 'Xanh Than');
+  assert.notEqual(localizeColorName('Vàng Hồng', 'en'), 'Yellow Pink');
+  assert.notEqual(localizeColorName('Hồng Vàng', 'en'), 'Pink Yellow');
   assert.equal(localizeColorName('Natural Titanium', 'en'), 'Natural Titanium');
   assert.equal(localizeColorName('Camera Black', 'en'), 'Camera Black');
   assert.equal(localizeColorName('', 'en'), '');

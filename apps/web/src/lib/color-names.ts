@@ -3,11 +3,17 @@ import { normalizeRateLocale } from './rate-i18n';
 
 /**
  * Vietnamese color names, as the data stores them, in English
- * (DOS/Rate#2634). Longest phrases first: "Xanh Da Trời" must win over a
- * shorter match inside it. The marketing suffix after the base color
+ * (DOS/Rate#2634). A name is read as a run of whole phrases, longest first, so
+ * a compound is never translated word by word: "Vàng Hồng" and "Hồng Vàng" are
+ * Rose Gold, not "Yellow Pink". The marketing suffix after the base color
  * ("Cobalt", "Graphite", "Cream") is not in the map and stays as it is.
  */
 const COLOR_PHRASES_EN: ReadonlyArray<readonly [string, string]> = [
+  // Compounds first.
+  ['Vàng Hồng', 'Rose Gold'],
+  ['Hồng Vàng', 'Rose Gold'],
+  ['Tím Than', 'Dark Purple'],
+  ['Tím Phong Lan', 'Orchid Purple'],
   ['Xanh Da Trời', 'Sky Blue'],
   ['Xanh Mây Trời', 'Cloud Blue'],
   ['Xanh Lưu Ly', 'Ultramarine'],
@@ -17,7 +23,7 @@ const COLOR_PHRASES_EN: ReadonlyArray<readonly [string, string]> = [
   ['Xanh Lá', 'Green'],
   ['Xanh Mint', 'Mint Green'],
   ['Xanh Navy', 'Navy Blue'],
-  ['Tím Phong Lan', 'Orchid Purple'],
+  // Single base colors.
   ['Tím', 'Purple'],
   ['Đen', 'Black'],
   ['Trắng', 'White'],
@@ -31,24 +37,52 @@ const COLOR_PHRASES_EN: ReadonlyArray<readonly [string, string]> = [
   ['Kem', 'Cream'],
 ];
 
-const escapeRegExp = (value: string): string =>
-  value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Lowercase, accents stripped, đ as d: "Than" and "Thân" compare equal. */
+const fold = (word: string): string =>
+  word
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase();
 
-// A phrase only matches whole words, Vietnamese letters included, so "Cam" is
-// not found inside "Camera" and "Tím" not inside "Tímx".
-const COLOR_PATTERNS_EN: ReadonlyArray<readonly [RegExp, string]> =
-  COLOR_PHRASES_EN.map(([phrase, english]) => [
-    new RegExp(
-      `(?<![\\p{L}\\p{M}])${escapeRegExp(phrase).replace(/ /g, '\\s+')}(?![\\p{L}\\p{M}])`,
-      'giu'
-    ),
-    english,
-  ]);
+const tokensOf = (text: string): string[] =>
+  text.normalize('NFC').split(/\s+/).filter(Boolean);
+
+// Longest phrase first, so a compound wins over the single colors in it.
+const PHRASES = COLOR_PHRASES_EN.map(([vi, en]) => ({
+  words: tokensOf(vi).map((w) => w.toLowerCase()),
+  en,
+})).sort((a, b) => b.words.length - a.words.length);
+
+/**
+ * Vietnamese words without diacritics that can be left over next to a mapped
+ * color ("Than", "Nhạt"), plus every word of the map itself: a name that still
+ * holds one of them is not fully translated.
+ */
+const VIETNAMESE_ASCII_WORDS: ReadonlySet<string> = new Set([
+  ...COLOR_PHRASES_EN.flatMap(([vi]) => tokensOf(vi).map(fold)),
+  'than',
+  'nhat',
+  'dam',
+  'sang',
+  'ngoc',
+  'bich',
+  'nham',
+  'bong',
+  'tuoi',
+  'rong',
+  'chuoi',
+  'xanh',
+]);
+
+const isVietnameseWord = (token: string): boolean =>
+  isVietnamese(token) || VIETNAMESE_ASCII_WORDS.has(fold(token));
 
 /**
  * A color name as the page shows it in `locale`. The `en` locale gets the
- * English base color; every other locale, and a name the map does not fully
- * cover, keeps the stored text (the Vietnamese page is unchanged).
+ * English color; every other locale keeps the stored text. So does any name
+ * with a token the map leaves untranslated, Vietnamese words without
+ * diacritics included: "Tím Titan Nhạt" is never half English.
  */
 export function localizeColorName(
   raw: string | null | undefined,
@@ -56,17 +90,23 @@ export function localizeColorName(
 ): string {
   const text = typeof raw === 'string' ? raw.trim() : '';
   if (!text || normalizeRateLocale(locale) !== 'en') return text;
-  const source = text.normalize('NFC');
-  let result = source;
-  for (const [pattern, english] of COLOR_PATTERNS_EN) {
-    result = result.replace(pattern, english);
+  const tokens = tokensOf(text);
+  const out: string[] = [];
+  for (let i = 0; i < tokens.length;) {
+    const hit = PHRASES.find((phrase) =>
+      phrase.words.every((w, k) => tokens[i + k]?.toLowerCase() === w)
+    );
+    if (hit) {
+      out.push(hit.en);
+      i += hit.words.length;
+      continue;
+    }
+    const token = tokens[i] ?? '';
+    if (isVietnameseWord(token)) return text;
+    out.push(token);
+    i += 1;
   }
-  // A Vietnamese word the map does not know ("Xanh" alone is blue or green)
-  // keeps the whole stored name rather than a half translated one.
-  if (isVietnamese(result) || /(?<![\p{L}])xanh(?![\p{L}])/iu.test(result)) {
-    return text;
-  }
-  return result.replace(/\s+/g, ' ').trim();
+  return out.join(' ');
 }
 
 /** {@link localizeColorName} over a list, dropping empty entries. */
