@@ -1,6 +1,6 @@
 # 🗺️ Rate Platform Roadmap - Kiến Trúc Zero-Strapi & Open-Core 2026
 
-> **Cập nhật lần cuối:** 2026-12-03  
+> **Cập nhật lần cuối:** 2026-12-04  
 > **Tech Stack chuẩn hóa:** TypeScript 7.0.2 + Next.js 16.4.5 + React 19.3 + Tailwind CSS v4 & shadcn/ui (cùng Bootstrap 5.3.8 đang chuyển tiếp) + Zod 4 (`4.6.5`) + Pure PostgreSQL 17 (Supabase Cloud `rate` schema) + Open-Core 2 Repositories (`DOS/Rate` & `DOS/Rate-Services`)  
 > **GitHub Project Board (Multi-Agent Queue):** [https://github.com/orgs/DOS/projects/9](https://github.com/orgs/DOS/projects/9)  
 > **Nhật ký hoàn thành chi tiết (Phases 1 -> 5):** Xem [`Docs/Resources/CHANGELOG.md`](./CHANGELOG.md)  
@@ -122,7 +122,8 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc 4 tầ
   - [ ] Còn mở: [#392](https://github.com/DOS/Rate/issues/392) (native dark theme - quyết định sản phẩm).
 - [ ] **7.14. Normalizer re-key data steps (`Docs/Proposals/2026-10-30-rekey-decisions.md`):**
   - [x] Phía code đã merge (CHANGELOG 6.12) và có dry-run read-only (`#1456`); job re-key ghi `previous_slugs` trên Item còn lại đã vào `dev` (`#2390` / `#2396`).
-  - [ ] Còn mở trước khi apply 11 key lên Production: bản chụp trước khi ghi và chế độ `--revert` ([#2460](https://github.com/DOS/Rate/issues/2460), PR `#2463`) và sửa đếm `id` trên `place_details` ([#2511](https://github.com/DOS/Rate/issues/2511), PR `#2513`). Lần apply 11 key chờ JOY duyệt.
+  - [x] Bản chụp trước khi ghi và chế độ `--revert` ([#2460](https://github.com/DOS/Rate/issues/2460), PR `#2463`) và sửa đếm `id` trên `place_details` ([#2511](https://github.com/DOS/Rate/issues/2511), PR `#2513`) đã lên `main` (promote 2026-12-04, `951c977e`).
+  - [ ] Còn mở: lần apply 11 key lên Production chờ JOY duyệt (Rate Services giữ bước apply).
   - [ ] Dữ liệu Production chờ JOY quyết định: [#1407](https://github.com/DOS/Rate/issues/1407) (watch spellings), [#1441](https://github.com/DOS/Rate/issues/1441) (gift words in keys), [#1491](https://github.com/DOS/Rate/issues/1491) (iPad Wi-Fi vs 5G và MacBook RAM), [#1540](https://github.com/DOS/Rate/issues/1540) (masters keyed trước `#1506`/`#1508`).
 - [x] **7.15. Mở Rộng 32 Ngành Hàng Chuẩn & 4 Loại Thực Thể (`product`, `service`, `place`, `organization`):**
   - [x] Hoàn thiện routes, schema, normalizer, custom_fields, filters và giao diện cho Wave E1 (`tvs`, gia dụng, `#1904`, `#2063`, `#2068`), Wave E2 (`bank-savings`, `internet-telecom`), Wave E3 (`supplements`, `cosmetics`, `mother-baby`, `#1907`, `#1908`), Wave E4 (`restaurants`, `cafes`, `hotels`, `homestays`), Wave E5 (`dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `credit-cards`, `#1938`, `#1969`), Wave E6 (`monitors`, `cameras`, `vps-hosting`, `#1977`), 4 ngành Bất động sản + `item_relations` (`#2088`), và danh mục chuỗi `chains` + phân loại địa bàn `province`/`district` (`#2104`, `#2115`), kèm tổng quát hóa copy đa ngành trên toàn site (`#2075`, `#2078`, `#2081`).
@@ -134,14 +135,25 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc 4 tầ
   - [x] Số thập phân đúng ngôn ngữ trên web và extension: dấu phẩy cho `vi` ở phần trăm, điểm và nhãn chuỗi (`#2377`, `#2413`, `#2425`, `#2431`), gồm thẻ Deal Radar, `/inspect`, trang sản phẩm, thanh trượt giá và thẻ OG.
   - [x] Chính sách `pull_request_target` của check `task-claim` được sửa sau sự cố `startup_failure` chặn mọi PR vào `dev` (`#2385`); Item roll-up late-apply và repair đã lên Production (`DOS/DOS.Me#2159`, tham chiếu `DOS/DOS.Me#2144`).
   - [x] Backfill không còn ghi `null` đè giá trị đã lưu và bỏ qua diff rỗng (`#2461`, PR `#2464`).
-  - [ ] Còn mở: định dạng số và ngày chuẩn cho `en` ([#2441](https://github.com/DOS/Rate/issues/2441), PR `#2442`); [#2421](https://github.com/DOS/Rate/issues/2421) (rà lỗi runtime Production sau đợt promote 2026-12-03) đang bị chặn vì connector Vercel trả `403` cho `metados/rate` và không đọc được runtime log.
+  - [x] Định dạng số và ngày chuẩn cho `en` ([#2441](https://github.com/DOS/Rate/issues/2441), PR `#2442`) đã lên Production và được kiểm tra trực tiếp trên `rate.vn` ngày 2026-12-04: `8,690,000 ₫`, `Dec 3, 2026` trên trang chủ, bảng xếp hạng và trang sản phẩm `en`, không còn số dạng `vi` trong văn bản hiển thị.
+  - [ ] Còn mở: [#2421](https://github.com/DOS/Rate/issues/2421) (rà lỗi runtime Production sau đợt promote 2026-12-03) đang bị chặn vì connector Vercel trả `403` cho `metados/rate` và không đọc được runtime log.
+- [ ] **7.18. Độ Chính Xác Dữ Liệu Importer: Key, Place Và Item Roll-up (2026-12-03/04):**
+  - [x] Item roll-up: job publish gọi `refresh_item_stats` ngay sau khi publish master nên Item không còn giá `0` ([#2530](https://github.com/DOS/Rate/issues/2530), PR `#2536`, đã lên `main`); job sửa `refresh-item-rollups.ts` (dry run, `--apply --expect`) đã sẵn. Kiểm tra Production 2026-12-04: 3 Item DJI còn lệch roll-up, Rate Services giữ bước repair.
+  - [x] Key normalizer: tên bị cắt ở dấu ngoặc và mã màu lọt vào key tủ lạnh, máy giặt ([#2532](https://github.com/DOS/Rate/issues/2532), PR `#2538`); Apple Watch bản cellular tách key riêng và không khớp mờ nhầm giai đoạn sữa công thức ([#2535](https://github.com/DOS/Rate/issues/2535) một phần, PR `#2540`; phần còn lại ở [#2543](https://github.com/DOS/Rate/issues/2543)); fuzzy match từ chối khi mã model hoặc cỡ màn hình xung đột (PR `#2603`). Đã lên `main`.
+  - [x] Seed theo key Production: 4 seed điện tử (AirPods Pro 2, WF-1000XM5, WF-1000XM6, Watch Ultra 3) dùng đúng key sau re-key M0, một lần chạy seed không còn tạo master thứ hai ([#2609](https://github.com/DOS/Rate/issues/2609), PR `#2622`, đã vào `dev`).
+  - [x] Test importer được tự dò thay cho một chuỗi lệnh `package.json` viết tay, hết xung đột lặp lại khi merge ([#2600](https://github.com/DOS/Rate/issues/2600), PR `#2605`, đã vào `dev`).
+  - [x] Place: một địa điểm không còn thành hai master khi tỉnh được resolve khác nhau; có danh tính không phụ thuộc tỉnh, job lập kế hoạch gộp read-only, cờ `--place-duplicates` cho job re-key và cảnh báo khi ingest ([#2533](https://github.com/DOS/Rate/issues/2533), PR `#2539`, đã lên `main`).
+  - [ ] Còn mở: chặn publish place có tỉnh `vn` hoặc tên không có chữ Latin, tự suy tỉnh từ địa chỉ ([#2534](https://github.com/DOS/Rate/issues/2534), PR `#2542` đang review); ngăn trùng ngay lúc khớp cần thay đổi bên `DOS/Rate-Services` (ghi trong [#2533](https://github.com/DOS/Rate/issues/2533)); gộp 24 master place trùng và sửa 24 + 6 place Production chờ JOY duyệt.
+  - [ ] Còn mở: độ mới của offer, offer còn hàng quá 14 ngày không còn tính là hiện hành ([#2531](https://github.com/DOS/Rate/issues/2531), PR `#2544` đang review) và bước tiếp theo cho metadata trang sản phẩm và thẻ OG của nhóm Item dùng offer còn mới ([#2599](https://github.com/DOS/Rate/issues/2599)).
+  - [ ] Còn mở: key sữa công thức theo cỡ gói, Samsung Watch8 và tiêu đề master ([#2543](https://github.com/DOS/Rate/issues/2543), PR `#2602` đang review); nguồn cho seed riêng của 16 bản nháp điện tử ([#2608](https://github.com/DOS/Rate/issues/2608)).
+  - [ ] Quyết định của JOY (2026-12-04) cho [#2609](https://github.com/DOS/Rate/issues/2609): 8 bản nháp không ghi dung lượng (`iphone-duo`, `ipad-air-m4-11` và `-13`, `galaxy-tab-a11`, `macbook-air-m5-13`, `macbook-pro-m5-max-14` và `-16`, `oppo-a7-pro`) giữ master riêng, không ghép vào biến thể seed cho đến khi crawl đọc được dung lượng.
 
 ---
 
-## 4. Status On 2026-12-03
+## 4. Status On 2026-12-04
 
-- **Nhánh `main`:** `d7575c62` (promote ngày 2026-12-03).
-- **Nhánh `dev`:** `0b745537` (ngày 2026-12-03), nối tiếp mốc `main` `4a416b06` (PR `#2125`, promote 2026-12-02, đợt `#2097`-`#2123`), bao gồm **32 ngành hàng chuẩn** (danh mục chuỗi `chains` + phân loại địa bàn `province`/`district` từ `#2104` / `#2115`), tiêu chí v7/v8 động trên Leaderboard, Versus, MCP và OpenAPI (`#2116`, `#2124`), và parity cho `AiReviewAnalyzer` (`#2123`).
+- **Nhánh `main`:** `4af0b4ef` (promote ngày 2026-12-04, gồm `951c977e` đã kiểm tra trực tiếp trên `rate.vn`).
+- **Nhánh `dev`:** `16d99cf9` (ngày 2026-12-04), nối tiếp mốc `main` `4a416b06` (PR `#2125`, promote 2026-12-02, đợt `#2097`-`#2123`), bao gồm **32 ngành hàng chuẩn** (danh mục chuỗi `chains` + phân loại địa bàn `province`/`district` từ `#2104` / `#2115`), tiêu chí v7/v8 động trên Leaderboard, Versus, MCP và OpenAPI (`#2116`, `#2124`), và parity cho `AiReviewAnalyzer` (`#2123`).
 
 ### 4.1. Highlights Đã Lên Production Gần Đây (2026-11-18 -> 2026-12-02)
 
@@ -152,7 +164,8 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc 4 tầ
 - **AI & Tối Ưu Mua Sắm (`#1867`-`#1902`):** Rate Shopping MCP Server v1.1.0, `/llms.txt`, `/api/v1/rate/og`, `/api/v1/rate/combo-cart`, cảnh báo giá RFC 8058 (`#1877`, `#1879`).
 - **UI Modernization (`#1987`-`#2016`):** Chuyển đổi các bề mặt lõi sang Tailwind CSS v4 + shadcn/ui primitives.
 - **Toàn Vẹn Liên Kết & Số Theo Ngôn Ngữ (2026-12-02/03):** Kiểm tra liên kết `rate.vn` (`#2380`), dấu phẩy thập phân `vi` (`#2377`, `#2413`, `#2425`, `#2431`), Item roll-up repair trên Production (`DOS/DOS.Me#2159`), và `expert_citations` được ghi lại URL chuẩn không còn `/vi` (`#2392`, `DOS/Rate-Services#1470`).
-- **Seed Có Nguồn Wave 3 -> 5:** Wave 3 apply, Wave 4b cho tủ lạnh, máy giặt, điều hòa, máy lọc không khí (`#2435` / `#2439`), báo cáo hụt dữ liệu theo ngành hàng (`#2428`, `#2430`, `#2462`); Wave 5 cho TV và màn hình đang chờ merge (`#2432` / `#2436`).
+- **Seed Có Nguồn Wave 3 -> 5:** Wave 3 apply, Wave 4b cho tủ lạnh, máy giặt, điều hòa, máy lọc không khí (`#2435` / `#2439`), báo cáo hụt dữ liệu theo ngành hàng (`#2428`, `#2430`, `#2462`); Wave 5 cho TV và màn hình đã lên Production (`#2432` / `#2436`): 17 master TV và màn hình đã publish, có thông số và hiển thị trên `rate.vn`.
+- **Số `en`, Key An Toàn Và Dữ Liệu Importer (2026-12-03/04):** định dạng số và ngày chuẩn cho `en` (`#2441`), bản chụp và `--revert` cho job re-key (`#2460`, `#2511`), Item roll-up sau publish (`#2530`), sửa key normalizer (`#2532`, `#2535`, `#2603`) và danh tính place không phụ thuộc tỉnh (`#2533`); chi tiết ở mục 7.18.
 
 ### 4.2. Waiting on JOY / Owner Action
 
@@ -168,7 +181,10 @@ Các hạng mục dưới đây cần quyết định của JOY hoặc thao tác
   - [#1123](https://github.com/DOS/Rate/issues/1123): Migrate `model_key` đã lưu cho earbuds và Watch Ultra 3 sang chuẩn normalizer mới.
   - [#1441](https://github.com/DOS/Rate/issues/1441): Kế hoạch re-key khi chuỗi không phải Apple bị dính từ quà tặng (cùng [#1407](https://github.com/DOS/Rate/issues/1407), [#1491](https://github.com/DOS/Rate/issues/1491), [#1540](https://github.com/DOS/Rate/issues/1540)).
   - [#1756](https://github.com/DOS/Rate/issues/1756): Tìm ảnh hợp lệ và publish bản nháp iPhone 17e.
-  - Apply 11 key re-key lên Production (job `#2390`): chờ JOY duyệt, sau khi bản chụp trước khi ghi và `--revert` ([#2460](https://github.com/DOS/Rate/issues/2460)) và sửa đếm `place_details` ([#2511](https://github.com/DOS/Rate/issues/2511)) vào `dev`.
+  - Apply 11 key re-key lên Production (job `#2390`): chờ JOY duyệt; bản chụp trước khi ghi, `--revert` ([#2460](https://github.com/DOS/Rate/issues/2460)) và sửa đếm `place_details` ([#2511](https://github.com/DOS/Rate/issues/2511)) đã có trên `main`, Rate Services giữ bước apply.
+  - Place Production (từ [#2533](https://github.com/DOS/Rate/issues/2533) và [#2534](https://github.com/DOS/Rate/issues/2534)): gộp 24 master place trùng (`plan-place-merges.ts` rồi `rekey-previous-slugs.ts --place-duplicates`) và sửa 24 place tỉnh `vn` cùng 6 place tên không có chữ Latin; chờ JOY duyệt từng bước.
+  - [#2530](https://github.com/DOS/Rate/issues/2530): repair roll-up của 3 Item DJI (`refresh-item-rollups.ts --apply --expect 3`), do Rate Services chạy sau khi JOY duyệt.
+  - [#2608](https://github.com/DOS/Rate/issues/2608) và [#2609](https://github.com/DOS/Rate/issues/2609): nguồn cho seed riêng của 16 bản nháp điện tử; 8 bản nháp không ghi dung lượng giữ riêng theo quyết định của JOY (xem mục 7.18).
   - [#2392](https://github.com/DOS/Rate/issues/2392): Hoàn tất sửa URL trích dẫn: kiểm đếm `SELECT` lại `rate.expert_citations` và quyết định có sửa thêm khoảng 73 dòng `chains` trong `rate.item_relations.source_url` hay không (phụ thuộc `DOS/Rate-Services#1462` về các chuỗi khách sạn trùng).
 - **Hạ Tầng, Bảo Mật Web & Quyết Định Sản Phẩm:**
   - [#1348](https://github.com/DOS/Rate/issues/1348): CSP nonce cho trang ISR (kèm [#1311](https://github.com/DOS/Rate/issues/1311) chuyển `script-src` từ Report-Only sang enforce).
@@ -181,11 +197,11 @@ Các hạng mục dưới đây cần quyết định của JOY hoặc thao tác
   - [#1544](https://github.com/DOS/Rate/issues/1544): Xác nhận đóng issue theo dõi Review Form v2 sau khi đã live trên Production.
   - [#2421](https://github.com/DOS/Rate/issues/2421): Cấp quyền đọc runtime log Vercel cho `metados/rate` (connector hiện trả `403`) để rà lỗi runtime Production sau promote 2026-12-03.
 
-### 4.3. Backlog Đang Chạy Hiện Tại (2026-12-03)
+### 4.3. Backlog Đang Chạy Hiện Tại (2026-12-04)
 
 - **Rate Core (`DOS/Rate`):**
   - Đã merge vào `dev` và promote lên Production (`PR #2125` -> `main` `4a416b06`): toàn bộ 32 ngành hàng (bao gồm `chains` & place location taxonomy `#2104`/`#2115`), tiêu chí v7/v8 động (`#2098`, `#2116`, `#2124`), extension & importer parity (`#2097`, `#2099`, `#2114`, `#2123`), Compare/Watchlist (`#2117`), và `ROADMAP.md` (`#2100`).
-  - Đã xong sau đó: `#2126` (bộ lọc `province`, `district`, `sector` cho REST API và MCP), `#2380`, `#2385`, `#2428`, `#2435` / `#2439`, `#2390` / `#2396`.
-  - Đang review hoặc chờ merge: `#2436` (seed Wave 5 TV và màn hình, chờ CI xanh), `#2442` (số và ngày `en`), `#2463` (bản chụp và `--revert` cho job re-key), `#2513` (sửa đếm `place_details`), `#2464` (backfill không ghi đè bằng `null`).
+  - Đã xong sau đó: `#2126` (bộ lọc `province`, `district`, `sector` cho REST API và MCP), `#2380`, `#2385`, `#2428`, `#2435` / `#2439`, `#2390` / `#2396`, `#2436` (seed Wave 5), `#2442` (số và ngày `en`), `#2463`, `#2513`, `#2464`, `#2536`, `#2538`, `#2539`, `#2540`, `#2603` (đã lên `main`), `#2605` và `#2622` (đã vào `dev`).
+  - Đang review hoặc chờ merge: `#2542` (tỉnh và tên place, `#2534`), `#2544` (độ mới của offer, `#2531`), `#2602` (key sữa công thức, `#2543`), `#2610` (kiểm tra vì sao bản nháp điện tử chưa publish, `#2607`).
 
 Bảng điều phối trực tiếp: [Project #9](https://github.com/orgs/DOS/projects/9).
