@@ -164,6 +164,7 @@ const STATIC_NEGOTIABLE_PATHS = new Set([
   '/inspect',
   '/leaderboard',
   '/merchants',
+  '/compare',
   '/developers',
   '/faq',
   '/about-us',
@@ -173,7 +174,7 @@ const STATIC_NEGOTIABLE_PATHS = new Set([
 
 /**
  * Normalizes and validates whether a pathname supports Markdown content negotiation:
- * `/`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare/{versus}`,
+ * `/`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`,
  * `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`,
  * `/{category}`, `/{category}/{slug}`.
  */
@@ -1122,13 +1123,68 @@ export function renderDevelopersMarkdown(
     '',
     '## Content Negotiation & Localization',
     '',
-    '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept` and `X-Robots-Tag: noindex`.',
+    '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept` and `X-Robots-Tag: noindex`.',
     `- Direct Markdown Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path={route}&locale=vi|en|cs`,
     '- Supported Locales: `?locale=vi|en|cs` (`vi` default, `en`, `cs`).',
     '',
     '## 5-Star Rating Policy',
     '',
     '- All user-facing ratings (buyer, expert, criteria, and combined scores) are strictly normalized and displayed on the 5-star scale (`★ X.X/5`).',
+    '',
+  ];
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderCompareHubMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  title: string;
+  subtitle: string;
+}
+
+export function renderCompareHubMarkdown(
+  options: RenderCompareHubMarkdownInput
+): string {
+  const locale = normalizeRateLocale(options.locale);
+  const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
+  const title =
+    escapeMarkdownText(options.title, 200) ||
+    'Rate.vn Product & Service Comparison Hub';
+  const subtitle = escapeMarkdownText(options.subtitle, 600);
+
+  const lines: string[] = [
+    `# ${title}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/compare`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    ...(subtitle ? ['', subtitle] : []),
+    '',
+    '## Programmatic Comparison for AI Agents',
+    '',
+    `- Side-by-Side REST Compare Endpoint (2 to 4 same-category slugs): ${CANONICAL_RATE_ORIGIN}/api/v1/rate/compare?slugs=<slug1>,<slug2>`,
+    `- Head-to-Head REST Versus Endpoint (1v1 verdict & category criteria): ${CANONICAL_RATE_ORIGIN}/api/v1/rate/versus?a=<slug1>&b=<slug2>`,
+    `- Canonical 1v1 Versus Pages (HTML & Accept: text/markdown): ${CANONICAL_RATE_ORIGIN}/compare/{slug-a}-vs-{slug-b}`,
+    `- MCP Tool (\`compare_devices_by_use_case\`): POST ${CANONICAL_RATE_ORIGIN}/api/mcp`,
+    `- MCP Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
+    `- Direct Markdown Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/compare&locale=${locale}`,
+    '',
+    '## Comparison Integrity & 5-Star Rating Policy',
+    '',
+    '- Enforces the Same-Category Comparison Lock across all 36 canonical categories using standardized category-scoped specification groups and verified multi-store floor prices.',
+    '- Head-to-head versus comparisons support optional persona presets and custom criteria weights while preserving transparent buyer and expert ratings.',
+    '- All user-facing ratings (buyer, expert, criteria, and combined scores) are strictly normalized and displayed on the 5-star scale (`1-5` stars, formatted as `★ X.X/5`).',
+    '',
+    '## AI Discovery & APIs',
+    '',
+    `- OpenAPI 3.1.0 Specification: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+    `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
+    `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
+    `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
+    `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
+    `- [Category Leaderboard](${CANONICAL_RATE_ORIGIN}/leaderboard)`,
+    `- [Cross-Platform Deal Radar](${CANONICAL_RATE_ORIGIN}/deals)`,
     '',
   ];
 

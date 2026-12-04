@@ -46,6 +46,7 @@ import {
   normalizeMarkdownPath,
   renderAboutMarkdown,
   renderCategoryMarkdown,
+  renderCompareHubMarkdown,
   renderContactUsMarkdown,
   renderDealsMarkdown,
   renderDevelopersMarkdown,
@@ -208,6 +209,21 @@ export async function GET(request: NextRequest) {
     }
 
     const observedAt = new Date().toISOString();
+
+    if (cleanPath === '/compare') {
+      const compareMessages = LOCALE_MESSAGES[locale].compare;
+      return markdownResponse(
+        renderCompareHubMarkdown({
+          locale,
+          observedAt,
+          title:
+            compareMessages.breadcrumbCompare ||
+            compareMessages.compareMetaDefaultTitle,
+          subtitle: compareMessages.compareMetaDefaultDesc,
+        }),
+        STATIC_MARKDOWN_CACHE_CONTROL
+      );
+    }
 
     if (cleanPath === '/developers') {
       const devMessages = LOCALE_MESSAGES[locale].developers;
