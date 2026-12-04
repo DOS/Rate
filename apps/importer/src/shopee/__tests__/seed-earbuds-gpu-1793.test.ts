@@ -26,11 +26,11 @@ import { ProductNormalizer } from '../product-normalizer.js';
 import type { ShopeeProduct } from '../types.js';
 
 const EARBUD_SEEDS = [
-  'apple:airpods-pro-2-usbc:64gb',
+  'apple:airpods-pro-2:unknown',
   'apple:airpods-pro-3:standard',
-  'sony:wf-1000xm5:64gb',
+  'sony:wf-1000xm5:unknown',
   'samsung:galaxy-buds3-pro:64gb',
-  'sony:wf-1000xm6:standard',
+  'sony:wf-1000xm6:unknown',
 ];
 
 // The sourced `flagship-seed-sourced-*` seeds (DOS/Rate#1995) are checked by their own audit
@@ -175,7 +175,7 @@ const RETRACTED_EVERYWHERE = [
 
 // The fields only some earlier seeds set.
 const RETRACTED_ALSO: Record<string, readonly string[]> = {
-  'apple:airpods-pro-2-usbc:64gb': [
+  'apple:airpods-pro-2:unknown': [
     'display.ppi',
     'display.protection',
     'camera.video_recording',
@@ -184,7 +184,7 @@ const RETRACTED_ALSO: Record<string, readonly string[]> = {
     'cellular.vowifi',
   ],
   'apple:airpods-pro-3:standard': ['connectivity.bluetooth', 'connectivity.location'],
-  'sony:wf-1000xm5:64gb': [
+  'sony:wf-1000xm5:unknown': [
     'display.ppi',
     'display.protection',
     'camera.video_recording',
@@ -202,7 +202,7 @@ const RETRACTED_ALSO: Record<string, readonly string[]> = {
     'cellular.volte',
     'cellular.vowifi',
   ],
-  'sony:wf-1000xm6:standard': ['connectivity.bluetooth'],
+  'sony:wf-1000xm6:unknown': ['connectivity.bluetooth'],
 };
 
 test('the backfill removes the stored earbud template text from masters and Items', async () => {
@@ -348,7 +348,7 @@ const WATCH_SEEDS = [
   'samsung:galaxy-watch-ultra:32gb',
   'garmin:forerunner-265:8gb',
   'apple:watch-series-11-46mm:64gb',
-  'apple:watch-ultra-3-49mm:64gb',
+  'apple:watch-ultra-3:64gb',
 ];
 
 /** The GPS-only or no-SIM seeds: their cellular group has no network text. */
@@ -629,7 +629,7 @@ test('the backfill replaces the stored watch 5G flag and CJK network text', () =
 test('the backfill replaces the stored WF-1000XM6 colours, Cyrillic word and Smoky Pink included', () => {
   // DOS/Rate#1800: the old seed's colours, as stored on its master. Sony lists only Black and
   // Platinum Silver for the XM6 (sony.ca, sony.co.uk).
-  const seed = seedOf('sony:wf-1000xm6:standard');
+  const seed = seedOf('sony:wf-1000xm6:unknown');
   const update = seedMasterSpecUpdate(
     {
       specifications: {
