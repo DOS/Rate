@@ -11,9 +11,11 @@ import {
   extractRatingFromJsonLd,
   extractSafePathnameFromCanonicalUrl,
   extractSelectedVariantFromDom,
+  extractStockFromJsonLdOffers,
   flattenJsonLdEntities,
   isJsonLdProductEntity,
   isUsefulTitleSpecSegment,
+  jsonLdOfferList,
   parseVndPriceText,
   sanitizeProductUrl,
 } from './extractors/ecommerce-detector.js';
@@ -19530,6 +19532,172 @@ async function runTests() {
 
     console.log(
       '  ✅ [DOS/Rate#2708: sidepanel deal radar and merchant trust feed parsers and sorting] Verified'
+    );
+  }
+
+  // --- DOS/Rate#2726: array priceSpecification & JSON-LD plain-record / ownProp hardening ---
+  {
+    // Array priceSpecification: single entry and multi-entry fallback
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers({
+        '@type': 'Offer',
+        priceSpecification: [
+          { '@type': 'UnitPriceSpecification', price: 19_990_000 },
+        ],
+      }),
+      { price: 19_990_000, originalPrice: null },
+      'Array priceSpecification must resolve price from UnitPriceSpecification entry'
+    );
+
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers({
+        '@type': 'Offer',
+        highPrice: 22_990_000,
+        priceSpecification: [
+          { '@type': 'UnitPriceSpecification', priceCurrency: 'VND' },
+          { '@type': 'UnitPriceSpecification', price: '19.990.000 VND' },
+        ],
+      }),
+      { price: 19_990_000, originalPrice: 22_990_000 },
+      'Multi-entry priceSpecification must fall through entry without price and preserve highPrice'
+    );
+
+    // Single object priceSpecification
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers({
+        '@type': 'Offer',
+        priceSpecification: { price: 15_990_000 },
+      }),
+      { price: 15_990_000, originalPrice: null },
+      'Single object priceSpecification must resolve price'
+    );
+
+    // Own offer price takes precedence over priceSpecification
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers({
+        '@type': 'Offer',
+        price: 14_990_000,
+        priceSpecification: [{ price: 19_990_000 }],
+      }),
+      { price: 14_990_000, originalPrice: null },
+      'Direct offer.price must take precedence over priceSpecification'
+    );
+
+    // Nested arrays inside offers / priceSpecification / @graph skipped cleanly
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers([
+        [{ price: 12_000_000 }],
+        { price: 15_000_000 },
+      ]),
+      { price: 15_000_000, originalPrice: null },
+      'Nested array inside offers array must be skipped cleanly'
+    );
+
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers({
+        '@type': 'AggregateOffer',
+        offers: [[{ price: 12_000_000 }], { price: 18_000_000 }],
+      }),
+      { price: 18_000_000, originalPrice: null },
+      'Nested array inside AggregateOffer.offers must be skipped cleanly'
+    );
+
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers({
+        '@type': 'Offer',
+        priceSpecification: [[{ price: 12_000_000 }], { price: 15_990_000 }],
+      }),
+      { price: 15_990_000, originalPrice: null },
+      'Nested array inside priceSpecification must be skipped cleanly'
+    );
+
+    const filteredOfferList = jsonLdOfferList([
+      [{ availability: 'InStock' }],
+      { availability: 'InStock' },
+    ]);
+    assert.equal(filteredOfferList.length, 1);
+    assert.equal(filteredOfferList[0]?.availability, 'InStock');
+
+    const graphWithNestedArray = flattenJsonLdEntities({
+      '@graph': [['not-a-record'], { '@type': 'Product', name: 'Valid Item' }],
+    });
+    assert.equal(graphWithNestedArray.length, 2);
+    assert.ok(
+      graphWithNestedArray.every(
+        (entity) =>
+          typeof entity === 'object' &&
+          entity !== null &&
+          !Array.isArray(entity)
+      )
+    );
+    assert.equal(graphWithNestedArray[1]?.name, 'Valid Item');
+
+    assert.equal(
+      isJsonLdProductEntity([{ '@type': 'Product' }] as unknown as Record<
+        string,
+        unknown
+      >),
+      false
+    );
+    assert.deepEqual(
+      extractRatingFromJsonLd([{ ratingValue: 4.5, reviewCount: 10 }]),
+      { ratingStar: null, ratingCount: null }
+    );
+
+    // Inherited Object.prototype keys must be ignored cleanly
+    const pollutedKeys: Array<[string, unknown]> = [
+      ['@graph', [{ '@type': 'Product', name: 'Polluted' }]],
+      ['@type', 'Product'],
+      ['offers', [{ price: 11_110_000, availability: 'InStock' }]],
+      ['price', 11_110_000],
+      ['lowPrice', 11_110_000],
+      ['highPrice', 22_220_000],
+      ['priceSpecification', [{ price: 11_110_000 }]],
+      ['availability', 'InStock'],
+      ['inventoryLevel', 42],
+      ['value', 42],
+      ['ratingValue', 4.9],
+      ['ratingCount', 99],
+      ['reviewCount', 99],
+    ];
+    for (const [key, value] of pollutedKeys) {
+      Object.defineProperty(Object.prototype, key, {
+        value,
+        configurable: true,
+        writable: true,
+      });
+    }
+    try {
+      assert.equal(flattenJsonLdEntities({}).length, 1);
+      assert.equal(isJsonLdProductEntity({}), false);
+      assert.deepEqual(extractPriceFromJsonLdOffers({}), {
+        price: null,
+        originalPrice: null,
+      });
+      assert.deepEqual(jsonLdOfferList({}), [{}]);
+      assert.deepEqual(extractStockFromJsonLdOffers({}), {
+        stockState: null,
+        stockQty: null,
+      });
+      assert.deepEqual(
+        extractStockFromJsonLdOffers({
+          availability: 'InStock',
+          inventoryLevel: {},
+        }),
+        { stockState: 'in_stock', stockQty: null }
+      );
+      assert.deepEqual(extractRatingFromJsonLd({}), {
+        ratingStar: null,
+        ratingCount: null,
+      });
+    } finally {
+      for (const [key] of pollutedKeys) {
+        delete (Object.prototype as Record<string, unknown>)[key];
+      }
+    }
+
+    console.log(
+      '  ✅ [DOS/Rate#2726: array priceSpecification & JSON-LD prototype/array hardening] Verified'
     );
   }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
