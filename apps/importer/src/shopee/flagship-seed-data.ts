@@ -26,6 +26,7 @@ import { SOURCED_SEEDS_WAVE5_TVS_MONITORS } from './flagship-seed-sourced-wave5-
 import { SOURCED_SEEDS_WAVE6_APPLE } from './flagship-seed-sourced-wave6-apple.js';
 import { SOURCED_SEEDS_WAVE6_SAMSUNG_OPPO } from './flagship-seed-sourced-wave6-samsung-oppo.js';
 import { SOURCED_SEEDS_WAVE6_XIAOMI } from './flagship-seed-sourced-wave6-xiaomi.js';
+import { SOURCED_SEEDS_WAVE6C_SAMSUNG } from './flagship-seed-sourced-wave6c-samsung.js';
 
 /**
  * Spec-only device catalog entry. It deliberately carries no listings, prices, merchants,
@@ -660,121 +661,6 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
       'connectivity.bluetooth': 'https://support.apple.com/en-us/121032',
     },
     retract_spec_fields: ['regulatory.certifications'],
-  },
-
-  // 3. Samsung Galaxy A55 5G 256GB (Mid-range Champion - Triple Camera)
-  {
-    categorySlug: 'smartphones',
-    brand: 'Samsung',
-    model: 'Galaxy A55',
-    variant_name: '256GB',
-    model_key: 'samsung:galaxy-a55:256gb',
-    name: 'Samsung Galaxy A55 256GB',
-    slug: 'samsung-galaxy-a55-256gb',
-    description:
-      'Samsung Galaxy A55 5G 8GB/256GB với khung viền kim loại Key Island, mặt lưng kính Gorilla Glass Victus+, kháng nước IP67 và hệ thống 3 camera 50MP chống rung OIS.',
-    ram_gb: 8,
-    storage_gb: 256,
-    screen_size_inch: 6.6,
-    battery_mah: 5000,
-    has_5g: true,
-    colors: ['Xanh Iceblue', 'Tím Lilac', 'Xanh đen Navy', 'Vàng Lemon'],
-    images: [
-      'https://images.samsung.com/is/image/samsung/p6pim/vn/sm-a556elbgxxv/gallery/vn-galaxy-a55-5g-sm-a556-sm-a556elbgxxv-thumb-540150082',
-    ],
-    specifications: {
-      availability: {
-        announced: 'March 2024',
-        status: 'Available',
-        prices_msrp: '10.990.000₫ (Chính hãng SSVN)',
-      },
-      design: {
-        dimensions: '161.1 x 77.4 x 8.2 mm',
-        weight_g: 213,
-        materials:
-          'Corning Gorilla Glass Victus+ front, Gorilla Glass back, brushed aluminum frame',
-        build: 'Khung nhôm phay xước thiết kế nổi Key Island',
-        resistance: 'IP67 dust/water resistant (up to 1m for 30 min)',
-        biometrics: 'Optical under-display fingerprint, Face unlock',
-        keys: 'Key Island (Volume rocker, Side Power key)',
-        colors: ['Xanh Iceblue', 'Tím Lilac', 'Xanh đen Navy', 'Vàng Lemon'],
-      },
-      display: {
-        size_inch: 6.6,
-        type: 'Super AMOLED, 120Hz, HDR10+, 1000 nits (HBM)',
-        resolution: '1080 x 2340 pixels, 19.5:9 ratio (~390 ppi)',
-        refresh_rate_hz: 120,
-        ppi: 390,
-        protection: 'Corning Gorilla Glass Victus+',
-        features: 'Always-on display, Vision Booster',
-      },
-      hardware: {
-        chipset: 'Exynos 1480 (4 nm)',
-        cpu: 'Octa-core (4x2.75 GHz Cortex-A78 & 4x2.0 GHz Cortex-A55)',
-        gpu: 'Xclipse 530 (kiến trúc AMD RDNA 2)',
-        ram_gb: 8,
-        storage_gb: 256,
-        storage_expansion: 'Hỗ trợ thẻ nhớ microSDXC (dùng chung khe SIM 2, tối đa 1TB)',
-        os: 'Android 14, One UI 6.1 (4 năm cập nhật OS)',
-      },
-      battery: {
-        capacity_mah: 5000,
-        type: 'Li-Ion 5000 mAh, non-removable',
-        charging: '25W wired PD3.0',
-        fast_charging_w: 25,
-        reverse_charging: false,
-      },
-      camera: {
-        rear_setup: 'Triple Camera',
-        main_camera: '50 MP, f/1.8, (wide), 1/1.56", 1.0µm, PDAF, OIS',
-        second_camera: '12 MP, f/2.2, 123˚ (ultrawide), 1/3.06", 1.12µm',
-        third_camera: '5 MP, f/2.4 (macro)',
-        front_camera: '32 MP, f/2.2, 26mm (wide), 1/2.74", 0.8µm',
-        flash: 'LED flash, panorama, HDR',
-        video_recording: '4K@30fps, 1080p@30/60fps, gyro-EIS',
-      },
-      connectivity: {
-        wlan: 'Wi-Fi 802.11 a/b/g/n/ac/6, dual-band, Wi-Fi Direct',
-        usb: 'USB Type-C 2.0, OTG',
-        sensors:
-          'Fingerprint (under display, optical), accelerometer, gyro, compass, Virtual proximity sensing',
-        location: 'GPS, GALILEO, GLONASS, BDS, QZSS',
-        nfc: true,
-        other: 'Samsung Knox Vault EAL5+ hardware security',
-      },
-      cellular: {
-        has_5g: true,
-        bands_4g: 'LTE Cat18',
-        technology: 'GSM / HSPA / LTE / 5G',
-        data_speed: 'HSPA, LTE, 5G',
-        sim_type: 'Hybrid Dual SIM (Nano-SIM) + eSIM',
-        volte: true,
-        vowifi: true,
-      },
-      multimedia: {
-        loudspeaker: 'Loa kép Stereo hỗ trợ Dolby Atmos',
-        headphone_jack_35mm: false,
-        audio_features: 'Voice Focus, Dolby Atmos',
-      },
-      regulatory: {
-        fcc_approval: 'FCC ID A3LSMA556E',
-        sar_head: '0.68 W/kg',
-        sar_body: '1.04 W/kg',
-      },
-    },
-    key_specs: {
-      screen: '6.6" Super AMOLED 120Hz',
-      chip: 'Exynos 1480 (4 nm)',
-      camera: '50MP OIS + 12MP Ultrawide + 5MP Macro',
-      battery: '5000 mAh (25W)',
-      storage: '256GB',
-      ram: '8GB',
-    },
-    retract_spec_fields: [
-      'cellular.bands_5g',
-      'connectivity.bluetooth',
-      'regulatory.certifications',
-    ],
   },
 
   // 5. OPPO Find X8 5G 16GB/256GB (Hasselblad Triple Periscope Flagship)
@@ -2893,6 +2779,9 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   ...SOURCED_SEEDS_WAVE6_APPLE,
   ...SOURCED_SEEDS_WAVE6_SAMSUNG_OPPO,
   ...SOURCED_SEEDS_WAVE6_XIAOMI,
+  // Wave 6c: the Galaxy A55 256GB hand seed, sourced (flagship-seed-sourced-wave6c-samsung.ts,
+  // DOS/Rate#2646).
+  ...SOURCED_SEEDS_WAVE6C_SAMSUNG,
 ];
 
 /**

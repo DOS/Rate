@@ -493,11 +493,7 @@ test('the replaced values are the sourced ones (seeds, canonical entries, and 20
 const RETRACTED_SUBSETS: Record<string, readonly string[]> = {
   'samsung:galaxy-s24-ultra:256gb': ['regulatory.certifications'],
   'apple:iphone-16-pro-max:256gb': ['regulatory.certifications'],
-  'samsung:galaxy-a55:256gb': [
-    'cellular.bands_5g',
-    'connectivity.bluetooth',
-    'regulatory.certifications',
-  ],
+  // samsung:galaxy-a55:256gb is a sourced seed now (wave 6c, DOS/Rate#2646): it sets those fields.
   'oppo:find-x8:256gb': ['connectivity.bluetooth', 'regulatory.certifications'],
   'apple:iphone-16-pro:256gb': ['regulatory.certifications'],
   'apple:airpods-pro-2:unknown': ['regulatory.certifications'],
