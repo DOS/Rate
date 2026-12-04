@@ -1,0 +1,50 @@
+name: Setup Playwright Chromium
+description: >-
+  Installs Playwright Chromium and its Linux libraries for the E2E jobs
+  (DOS/Rate#2638). Browsers and apt packages are cached, and the apt step is
+  bounded and retried, because the Ubuntu mirror sometimes serves 35 MB at
+  about 60 kB/s (a 10 to 16 minute install step that used to eat the 20-minute
+  job cap). Needs pnpm dependencies installed first.
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve Playwright version
+      id: pw
+      shell: bash
+      run: |
+        echo "version=$(pnpm exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+        echo "image=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
+    - name: Cache Playwright browsers
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-browsers-${{ runner.os }}-${{ steps.pw.outputs.version }}
+
+    # The downloaded .deb files survive the job, so a retry resumes where the
+    # last attempt stopped and a later run on the same image skips the mirror.
+    - name: Prepare apt package cache
+      shell: bash
+      run: |
+        echo 'APT::Keep-Downloaded-Packages "true";' | sudo tee /etc/apt/apt.conf.d/99keep-debs > /dev/null
+        sudo chown "$USER" /var/cache/apt/archives
+
+    - name: Cache Playwright apt packages
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /var/cache/apt/archives/*.deb
+        key: playwright-apt-${{ runner.os }}-${{ steps.pw.outputs.image }}-${{ steps.pw.outputs.version }}
+
+    - name: Install Playwright Chromium
+      shell: bash
+      run: |
+        for attempt in 1 2 3; do
+          if timeout --kill-after=15 180 pnpm exec playwright install --with-deps chromium; then
+            exit 0
+          fi
+          echo "::warning::Playwright install attempt $attempt failed or timed out"
+          sudo dpkg --configure -a || true
+        done
+        echo "::error::Playwright install failed after 3 attempts"
+        exit 1
