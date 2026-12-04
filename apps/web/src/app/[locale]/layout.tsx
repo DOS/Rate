@@ -44,12 +44,11 @@ export async function generateMetadata({
       card: 'summary_large_image',
       site: '@rate_vn',
     },
+    // Keep basic `robots` unset so indexable pages omit `<meta name="robots">`
+    // and `notFound()`/`noindex` pages never inherit `index, follow`
+    // (noindex.spec.ts, catalog.spec.ts).
     robots: {
-      index: true,
-      follow: true,
       googleBot: {
-        index: true,
-        follow: true,
         'max-image-preview': 'large',
         'max-snippet': -1,
         'max-video-preview': -1,

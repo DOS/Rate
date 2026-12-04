@@ -247,6 +247,7 @@ function main() {
     'utf8'
   );
   assert.match(layoutSrc, /max-image-preview['"]?:\s*['"]large['"]/);
+  assert.doesNotMatch(layoutSrc, /robots:\s*\{[^}]*index:\s*true/);
   assert.match(layoutSrc, /href="\/llms\.txt"/);
   assert.match(layoutSrc, /href="\/llms-full\.txt"/);
   assert.match(
