@@ -3761,6 +3761,54 @@ export function foldSharpColourList(sku: string): string {
 }
 
 /**
+ * A formula-milk listing whose title leaves out the pack takes it from the listing's own data:
+ * avakids sells `Sữa bột Similac Total Protection 0+` as a 380 g and an 800 g tin under one
+ * title and states the pack only in `metadata.custom_fields.weight_or_size` (and the badges), so
+ * both reached one master with a 2.09x price spread and a page title that quoted 800 g beside
+ * the 380 g price (DOS/Rate#2543). Returns the plain pack (`380g`) the key then ends with, as
+ * the NAN keys already do, or '' when the title names a pack itself, the listing is not a
+ * formula tin, or the stored value is a combo (`800g-combo2`: the title says combo already).
+ */
+export function formulaPackQualifier(
+  categorySlug: string,
+  ownTitle: string,
+  metadata: unknown
+): string {
+  if (categorySlug !== 'mother-baby' || !formulaTitleNeedsPack(ownTitle)) return '';
+  return storedFormulaPack(metadata);
+}
+
+/** True for a formula-milk title that names no pack: "400g", "400 gam", "1,2kg" count as one. */
+export function formulaTitleNeedsPack(title: string): boolean {
+  const text = String(title ?? '').normalize('NFC');
+  if (
+    !/(?<![\p{L}\d])(?:s[uữ]a\s{1,2}b[oộ]t|s[uữ]a\s{1,2}c[oô]ng\s{1,2}th[uứ]c|infant\s{1,2}formula|formula\s{1,2}milk)(?![\p{L}\d])/iu.test(
+      text
+    )
+  ) {
+    return false;
+  }
+  // The pack in the title is the key's own business ("5G" is a line name, not a pack).
+  return !/(?<![\p{L}\d.])(?:\d{3,4}\s{0,2}(?:g|gr|gam|gram)|\d{1,2}(?:[.,]\d{1,2})?\s{0,2}kg)(?![\p{L}\d])/iu.test(
+    text
+  );
+}
+
+/** The plain pack (`380g`) a listing's `custom_fields.weight_or_size` states, or ''. */
+export function storedFormulaPack(metadata: unknown): string {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return '';
+  const custom = (metadata as Record<string, unknown>).custom_fields;
+  const stored =
+    custom && typeof custom === 'object' && !Array.isArray(custom)
+      ? (custom as Record<string, unknown>).weight_or_size
+      : undefined;
+  const match = typeof stored === 'string' ? /^\s*(\d{3,4})\s*g\s*$/iu.exec(stored) : null;
+  if (!match) return '';
+  const grams = Number(match[1]);
+  return grams >= 100 && grams <= 3000 ? `${grams}g` : '';
+}
+
+/**
  * A cellular watch and its titanium case are other products than the GPS aluminium one: the
  * price differs by 2x, and the pages quote the wrong variant when they share a master
  * (DOS/Rate#2535). The base keeps its key. A title that states cellular (cellular, LTE, 4G, 5G,
@@ -9426,6 +9474,9 @@ export class ProductNormalizer {
         ? watchVariantQualifier(brand, model, ownProductPart(title))
         : '';
     if (watchQualifier) model = `${model} ${watchQualifier}`.slice(0, 120).trim();
+    // A formula tin takes its pack from the listing data when the title names none (DOS/Rate#2543).
+    const formulaPack = formulaPackQualifier(categorySlug, title, safeRawRecord.metadata);
+    if (formulaPack) model = `${model} ${formulaPack}`.slice(0, 120).trim();
     const candidateItemKey = `${slugify(brand)}:${slugify(model)}`;
     if (
       categorySlug === 'smartphones' &&

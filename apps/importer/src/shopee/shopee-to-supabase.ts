@@ -19,12 +19,14 @@ import {
   type ValidatedScrapedProduct,
 } from './types.js';
 import {
+  formulaTitleNeedsPack,
   isAccessoryTitle,
   NonNewListingError,
   ORGANIZATION_CATEGORY_SLUGS,
   ProductNormalizer,
   UnkeyableProductTitleError,
   SERVICE_CATEGORY_SLUGS,
+  storedFormulaPack,
   WAVE_E3_CATEGORY_SLUGS,
   PLACE_CATEGORY_SLUGS,
 } from './product-normalizer.js';
@@ -682,6 +684,51 @@ export class ShopeeIngestionPipeline {
   }
 
   /**
+   * A formula-milk crawl that arrives without the pack (no `custom_fields.weight_or_size`, no
+   * pack in the title) keeps the pack the stored listing already states, so the key does not
+   * flip between the packed and the packless one from crawl to crawl (DOS/Rate#2543). Only a
+   * packless formula title reads the stored row, and only the pack is carried over.
+   */
+  private async withStoredFormulaPack<
+    T extends {
+      title: string;
+      platform?: string;
+      itemId: string;
+      metadata?: unknown;
+      categorySlug?: string | null;
+    },
+  >(product: T): Promise<T> {
+    // A caller that names another category than mother-baby skips the read.
+    if (product.categorySlug && product.categorySlug !== 'mother-baby') return product;
+    if (!formulaTitleNeedsPack(product.title) || storedFormulaPack(product.metadata))
+      return product;
+    const { data, error } = await this.supabase
+      .from('products')
+      .select('metadata')
+      .eq('platform', product.platform || 'shopee')
+      .eq('platform_item_id', product.itemId)
+      .maybeSingle();
+    if (error) throw new Error(`Failed to read the stored formula pack: ${error.message}`);
+    const stored = (data as { metadata?: unknown } | null)?.metadata;
+    const pack = storedFormulaPack(stored);
+    if (!pack) return product;
+    const own =
+      product.metadata && typeof product.metadata === 'object' && !Array.isArray(product.metadata)
+        ? (product.metadata as Record<string, unknown>)
+        : {};
+    const ownCustom =
+      own.custom_fields &&
+      typeof own.custom_fields === 'object' &&
+      !Array.isArray(own.custom_fields)
+        ? (own.custom_fields as Record<string, unknown>)
+        : {};
+    return {
+      ...product,
+      metadata: { ...own, custom_fields: { ...ownCustom, weight_or_size: pack } },
+    };
+  }
+
+  /**
    * Ingest a full e-commerce product or service feed row into rate schema
    * with canonical Master Product deduplication.
    */
@@ -722,9 +769,10 @@ export class ShopeeIngestionPipeline {
               : {}),
           }
         : rawProduct;
-    const product = normalizeScrapedProductPrices(
+    const parsedProduct = normalizeScrapedProductPrices(
       ScrapedProductSchema.parse(prepareRawScrapedProduct(rawWithExplicitOverrides))
     );
+    const product = await this.withStoredFormulaPack(parsedProduct);
     if (
       !Number.isFinite(product.priceMin) ||
       product.priceMin < 0 ||
