@@ -1077,7 +1077,10 @@ export async function ProductDetailView({
               const variantImages = toProductJsonLdImages(v.product.images);
               return {
                 variantKey: v.variant.variant_key,
-                label: itemVariantLabel(v.variant),
+                label: localizeVariantLabel(
+                  itemVariantLabel(v.variant),
+                  locale
+                ),
                 minPrice: stats.minPrice,
                 maxPrice: stats.maxPrice,
                 sellerCount: stats.sellerCount,
