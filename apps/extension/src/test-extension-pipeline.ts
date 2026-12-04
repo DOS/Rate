@@ -19889,6 +19889,320 @@ async function runTests() {
       '  ✅ [DOS/Rate#2734: plain-record & own-property guards in security-guards] Verified'
     );
   }
+
+  // --- DOS/Rate#2772: plain-record & own-property guards in verdict-display.ts ---
+  {
+    const { verdictTexts, resolveActionBadge } =
+      await import('./verdict-display.js');
+    const { formatCatalogueEntry } = await import('./i18n.js');
+    const catalogues2772 = readLocaleCatalogues();
+    const globalWithChrome2772 = globalThis as { chrome?: unknown };
+    const previousChrome2772 = globalWithChrome2772.chrome;
+    globalWithChrome2772.chrome = {
+      i18n: {
+        getMessage: (name: string, subs?: string | string[]) => {
+          const entry = catalogues2772.en[name];
+          if (!entry) return '';
+          const list = Array.isArray(subs)
+            ? subs
+            : subs !== undefined
+              ? [subs]
+              : [];
+          return formatCatalogueEntry(entry, list);
+        },
+      },
+    };
+
+    try {
+      // 1. Array-shaped assessment, messageParams, lookup, and priceAssessment (including expando arrays)
+      assert.deepEqual(verdictTexts([] as never), {
+        label: '',
+        explanation: '',
+      });
+      const expandoAssessment = Object.assign([], {
+        badgeLabel: 'Array badge',
+        explanation: 'Array explanation',
+        messageKey: 'genuine_deal',
+        messageParams: {
+          effectivePrice: 20_000_000,
+          marketMedianPrice: 21_000_000,
+        },
+        currency: 'VND',
+      });
+      assert.deepEqual(verdictTexts(expandoAssessment as never), {
+        label: '',
+        explanation: '',
+      });
+      const expandoParams = Object.assign([], {
+        effectivePrice: 20_000_000,
+        marketMedianPrice: 21_000_000,
+      });
+      assert.deepEqual(
+        verdictTexts({
+          badgeLabel: 'Server label',
+          explanation: 'Server explanation',
+          messageKey: 'genuine_deal',
+          messageParams: expandoParams as never,
+          currency: 'VND',
+        }),
+        { label: 'Server label', explanation: 'Server explanation' }
+      );
+      assert.deepEqual(
+        verdictTexts({
+          badgeLabel: 'Server label',
+          explanation: 'Server explanation',
+          messageKey: 'fair_market',
+          messageParams: [] as never,
+        }),
+        { label: 'Server label', explanation: 'Server explanation' }
+      );
+
+      assert.deepEqual(resolveActionBadge([] as never), {
+        text: '',
+        color: null,
+      });
+      const expandoLookup = Object.assign([], {
+        matchStatus: 'exact_listing',
+        isAccessoryOrPart: false,
+        priceAssessment: { verdict: 'genuine_deal', implausiblyLow: true },
+      });
+      assert.deepEqual(resolveActionBadge(expandoLookup as never), {
+        text: '',
+        color: null,
+      });
+      const expandoPriceAssessment = Object.assign([], {
+        verdict: 'genuine_deal',
+        implausiblyLow: true,
+      });
+      assert.deepEqual(
+        resolveActionBadge({
+          matchStatus: 'exact_listing',
+          isAccessoryOrPart: false,
+          priceAssessment: expandoPriceAssessment as never,
+        }),
+        { text: '?', color: '#6b7280' }
+      );
+
+      // 2. Prototype-inherited properties ignored cleanly (Object.create + Object.prototype pollution)
+      const protoAssessment = Object.create({
+        badgeLabel: 'Inherited label',
+        explanation: 'Inherited explanation',
+        messageKey: 'genuine_deal',
+        messageParams: {
+          effectivePrice: 20_000_000,
+          marketMedianPrice: 21_000_000,
+        },
+        currency: 'VND',
+      });
+      assert.deepEqual(verdictTexts(protoAssessment), {
+        label: '',
+        explanation: '',
+      });
+
+      const protoMessageKeyAssessment = Object.create({
+        messageKey: 'genuine_deal',
+        messageParams: {
+          effectivePrice: 20_000_000,
+          marketMedianPrice: 21_000_000,
+        },
+      });
+      protoMessageKeyAssessment.badgeLabel = 'Own label';
+      protoMessageKeyAssessment.explanation = 'Own explanation';
+      assert.deepEqual(verdictTexts(protoMessageKeyAssessment), {
+        label: 'Own label',
+        explanation: 'Own explanation',
+      });
+
+      const protoParams = Object.create({
+        effectivePrice: 20_000_000,
+        marketMedianPrice: 21_000_000,
+      });
+      assert.deepEqual(
+        verdictTexts({
+          badgeLabel: 'Fallback label',
+          explanation: 'Fallback explanation',
+          messageKey: 'genuine_deal',
+          messageParams: protoParams,
+          currency: 'VND',
+        }),
+        { label: 'Fallback label', explanation: 'Fallback explanation' }
+      );
+
+      const protoCurrencyAssessment = Object.create({ currency: 'PCT' });
+      protoCurrencyAssessment.badgeLabel = 'Fallback label';
+      protoCurrencyAssessment.explanation = 'Fallback explanation';
+      protoCurrencyAssessment.messageKey = 'genuine_deal';
+      protoCurrencyAssessment.messageParams = {
+        effectivePrice: 5,
+        marketMedianPrice: 6,
+      };
+      assert.deepEqual(verdictTexts(protoCurrencyAssessment), {
+        label: 'Genuinely good price',
+        explanation:
+          'The current price (5 ₫) is near its historic low (market median: 6 ₫).',
+      });
+
+      assert.deepEqual(
+        resolveActionBadge(Object.create({ matchStatus: 'not_found' })),
+        { text: '?', color: '#6b7280' }
+      );
+      assert.deepEqual(
+        resolveActionBadge(
+          Object.create({
+            matchStatus: 'exact_listing',
+            isAccessoryOrPart: true,
+            priceAssessment: { verdict: 'genuine_deal', implausiblyLow: true },
+          })
+        ),
+        { text: '?', color: '#6b7280' }
+      );
+      assert.deepEqual(
+        resolveActionBadge({
+          matchStatus: 'exact_listing',
+          isAccessoryOrPart: false,
+          priceAssessment: Object.create({
+            verdict: 'genuine_deal',
+            implausiblyLow: true,
+          }),
+        }),
+        { text: '?', color: '#6b7280' }
+      );
+      assert.deepEqual(
+        resolveActionBadge({
+          matchStatus: 'exact_listing',
+          isAccessoryOrPart: false,
+          priceAssessment: Object.create({ verdict: 'accessory_skip' }),
+        }),
+        { text: '?', color: '#6b7280' }
+      );
+
+      const pollutedVerdictKeys: Array<[string, unknown]> = [
+        ['badgeLabel', 'Polluted label'],
+        ['explanation', 'Polluted explanation'],
+        ['messageKey', 'genuine_deal'],
+        [
+          'messageParams',
+          { effectivePrice: 20_000_000, marketMedianPrice: 21_000_000 },
+        ],
+        ['currency', 'PCT'],
+        ['effectivePrice', 20_000_000],
+        ['marketMedianPrice', 21_000_000],
+        ['matchStatus', 'not_found'],
+        ['isAccessoryOrPart', true],
+        ['priceAssessment', { verdict: 'genuine_deal', implausiblyLow: true }],
+        ['verdict', 'genuine_deal'],
+        ['implausiblyLow', true],
+      ];
+      for (const [key, value] of pollutedVerdictKeys) {
+        Object.defineProperty(Object.prototype, key, {
+          value,
+          configurable: true,
+          writable: true,
+        });
+      }
+      try {
+        assert.deepEqual(verdictTexts({} as never), {
+          label: '',
+          explanation: '',
+        });
+        assert.deepEqual(
+          verdictTexts({
+            badgeLabel: 'Own fallback',
+            explanation: 'Own fallback explanation',
+            messageKey: 'genuine_deal',
+            messageParams: {},
+          }),
+          { label: 'Own fallback', explanation: 'Own fallback explanation' }
+        );
+        assert.deepEqual(resolveActionBadge({} as never), {
+          text: '?',
+          color: '#6b7280',
+        });
+        assert.deepEqual(
+          resolveActionBadge({
+            matchStatus: 'exact_listing',
+            priceAssessment: {} as never,
+          } as never),
+          { text: '?', color: '#6b7280' }
+        );
+      } finally {
+        for (const [key] of pollutedVerdictKeys) {
+          delete (Object.prototype as Record<string, unknown>)[key];
+        }
+      }
+
+      // 3. Valid Object.create(null) assessment, messageParams, lookup, and priceAssessment
+      const nullProtoParams = Object.create(null) as Record<string, unknown>;
+      nullProtoParams.effectivePrice = 23_000_000;
+      nullProtoParams.marketMedianPrice = 21_000_000;
+      nullProtoParams.vsMarketMedianPct = 9.5;
+      const nullProtoAssessment = Object.create(null) as Record<
+        string,
+        unknown
+      >;
+      nullProtoAssessment.badgeLabel = 'Fallback';
+      nullProtoAssessment.explanation = 'Fallback';
+      nullProtoAssessment.messageKey = 'above_market';
+      nullProtoAssessment.currency = 'VND';
+      nullProtoAssessment.messageParams = nullProtoParams;
+      assert.deepEqual(verdictTexts(nullProtoAssessment as never), {
+        label: 'Above market +9.5%',
+        explanation:
+          'The price shown (23,000,000 ₫) is about 9.5% above the market median (21,000,000 ₫), but the store shows no inflated list price.',
+      });
+
+      const nullProtoPctParams = Object.create(null) as Record<string, unknown>;
+      nullProtoPctParams.effectivePrice = 3.5;
+      nullProtoPctParams.marketMedianPrice = 4.5;
+      const nullProtoPctAssessment = Object.create(null) as Record<
+        string,
+        unknown
+      >;
+      nullProtoPctAssessment.badgeLabel = 'Fallback';
+      nullProtoPctAssessment.explanation = 'Fallback';
+      nullProtoPctAssessment.messageKey = 'genuine_deal';
+      nullProtoPctAssessment.currency = 'PCT';
+      nullProtoPctAssessment.messageParams = nullProtoPctParams;
+      assert.deepEqual(verdictTexts(nullProtoPctAssessment as never), {
+        label: 'Genuinely good price',
+        explanation:
+          'The current price (3.5%) is near its historic low (market median: 4.5%).',
+      });
+
+      const nullProtoBadgePriceAssessment = Object.create(null) as Record<
+        string,
+        unknown
+      >;
+      nullProtoBadgePriceAssessment.verdict = 'genuine_deal';
+      nullProtoBadgePriceAssessment.implausiblyLow = false;
+      const nullProtoLookup = Object.create(null) as Record<string, unknown>;
+      nullProtoLookup.matchStatus = 'exact_listing';
+      nullProtoLookup.isAccessoryOrPart = false;
+      nullProtoLookup.priceAssessment = nullProtoBadgePriceAssessment;
+      assert.deepEqual(resolveActionBadge(nullProtoLookup as never), {
+        text: 'DEAL',
+        color: '#2dba69',
+      });
+
+      nullProtoBadgePriceAssessment.implausiblyLow = true;
+      assert.deepEqual(resolveActionBadge(nullProtoLookup as never), {
+        text: '!',
+        color: '#f59e0b',
+      });
+
+      nullProtoLookup.isAccessoryOrPart = true;
+      assert.deepEqual(resolveActionBadge(nullProtoLookup as never), {
+        text: '',
+        color: null,
+      });
+    } finally {
+      globalWithChrome2772.chrome = previousChrome2772;
+    }
+
+    console.log(
+      '  ✅ [DOS/Rate#2772: plain-record & own-property guards in verdict-display] Verified'
+    );
+  }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
 }
 
