@@ -39,6 +39,11 @@ const VALID_CATEGORIES = new Set<CanonicalCategorySlug>([
 
 const VALID_PLATFORMS = SUPPORTED_PLATFORM_SLUGS;
 
+const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  'Cache-Control': 'no-store',
+};
+
 export async function OPTIONS() {
   return new NextResponse(null, {
     status: 204,
@@ -114,7 +119,7 @@ export async function GET(request: Request) {
       500,
       'Failed to load Cross-Platform Deal Radar',
       err,
-      PUBLIC_API_CORS_HEADERS
+      PUBLIC_API_ERROR_HEADERS
     );
   }
 }

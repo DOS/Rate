@@ -5,6 +5,11 @@ import {
   jsonApiError,
 } from '@/server/rate/api-handler';
 
+const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  'Cache-Control': 'no-store',
+};
+
 export async function GET(request: NextRequest) {
   try {
     const origin = request.nextUrl?.origin || 'https://rate.vn';
@@ -22,7 +27,7 @@ export async function GET(request: NextRequest) {
       500,
       'Failed to build OpenAPI specification',
       err,
-      PUBLIC_API_CORS_HEADERS
+      PUBLIC_API_ERROR_HEADERS
     );
   }
 }
