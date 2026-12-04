@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import ExportMenu from '@/components/elementary/ExportMenu';
-import { trimOuterChars } from '@/components/trim-chars';
+import { trimOuterChars } from '@/lib/string-trim';
 import type { KeySpecs, ProductSpecifications } from '@repo/shared-data';
 import {
   applyCategorySpecTemplate,
