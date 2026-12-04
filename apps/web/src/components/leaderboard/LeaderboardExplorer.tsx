@@ -12,6 +12,7 @@ import React, {
 import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
 import { formatPlaceBrandLabel } from '@/lib/place-details';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import type { IconType } from 'react-icons';
 import { Link } from '@/lib/navigation';
 import { IntentLink } from '@/components/elementary/IntentLink';
@@ -1278,11 +1279,11 @@ export function startLeaderboardCategoryFetch(
   )
     .then((res) => {
       if (!isCurrentRequest()) {
-        void res.body?.cancel?.()?.catch?.(() => {});
+        cancelUnreadResponseBody(res);
         return null;
       }
       if (!res.ok) {
-        void res.body?.cancel?.()?.catch?.(() => {});
+        cancelUnreadResponseBody(res);
         throw new Error(`leaderboard rows ${res.status}`);
       }
       return res.json() as Promise<LeaderboardCategoryPayload>;

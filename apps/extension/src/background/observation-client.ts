@@ -49,8 +49,17 @@ const TIMEOUT_MS = 8_000;
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** Cancels an unread Response stream so aborted/non-OK fetches do not leak sockets. */
-export function releaseResponseBody(res: Response): void {
-  void res.body?.cancel?.()?.catch?.(() => {});
+export function releaseResponseBody(
+  res: { body?: { cancel?: () => unknown } | null } | null | undefined
+): void {
+  try {
+    const result = res?.body?.cancel?.();
+    if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+      void Promise.resolve(result).catch(() => {});
+    }
+  } catch {
+    // Ignore stream cleanup failures on unread responses.
+  }
 }
 
 interface SubmitterRecord {

@@ -16,6 +16,7 @@ import {
 } from '@repo/shared-data/rules';
 import type { ReviewItem } from '@/lib/rate-domain';
 import { jsonWriteHeaders } from '@/lib/auth/access-token';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { submitErrorKey } from '@/lib/review-display';
 import { formatDecimal } from '@/lib/locale-format';
 import {
@@ -508,7 +509,7 @@ export default function ReviewFormV2({
         });
       }
       if (res.status === 401) {
-        void res.body?.cancel?.()?.catch?.(() => {});
+        cancelUnreadResponseBody(res);
         setSubmitError(t('errLoginRequired'));
         return;
       }

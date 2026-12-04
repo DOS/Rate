@@ -18,6 +18,7 @@ import {
   PriceStripValue,
 } from '@/components/ui/card';
 import PriceWatchButton from '@/components/watchlist/PriceWatchButton';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import {
   itemSizePanelPath,
   type ItemSizePanelData,
@@ -66,7 +67,7 @@ export function loadSize(
     load = fetch(itemSizePanelPath(slug, locale), { redirect: 'error' })
       .then((res) => {
         if (!res.ok) {
-          void res.body?.cancel?.()?.catch?.(() => {});
+          cancelUnreadResponseBody(res);
           return Promise.reject(res.status);
         }
         return res.json();

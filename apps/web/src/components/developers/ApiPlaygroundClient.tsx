@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useId, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { escapeCsvCell } from '@/lib/csv-safe';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { formatNumber } from '@/lib/locale-format';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
@@ -102,6 +103,7 @@ export interface PlaygroundRequestResult {
   statusCode: number;
   latencyMs: number | null;
   responseJson: string;
+  aborted?: boolean;
 }
 
 export interface PlaygroundAcceptedResponseState {
@@ -565,12 +567,29 @@ export function formatPlaygroundResponsePayload(
   }
 }
 
+function isPlaygroundAbortError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'name' in err &&
+    (err as { name?: unknown }).name === 'AbortError'
+  );
+}
+
+const ABORTED_PLAYGROUND_RESULT: PlaygroundRequestResult = {
+  statusCode: 0,
+  latencyMs: null,
+  responseJson: '',
+  aborted: true,
+};
+
 export async function executePlaygroundRequest(options: {
   method: 'GET' | 'POST';
   customPath: string;
   requestBody: string;
   invalidPathMessage: string;
   connectErrorMessage: string;
+  signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   now?: () => number;
 }): Promise<PlaygroundRequestResult> {
@@ -580,6 +599,7 @@ export async function executePlaygroundRequest(options: {
     requestBody,
     invalidPathMessage,
     connectErrorMessage,
+    signal,
     fetchImpl = fetch,
     now = () => performance.now(),
   } = options;
@@ -593,19 +613,32 @@ export async function executePlaygroundRequest(options: {
     };
   }
 
+  if (signal?.aborted) {
+    return ABORTED_PLAYGROUND_RESULT;
+  }
+
   const start = now();
   try {
     const fetchInit: RequestInit = {
       method,
+      redirect: 'error',
       headers: {
         Accept: 'application/json',
         ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
       },
       ...(method === 'POST' && requestBody.trim() ? { body: requestBody } : {}),
+      ...(signal ? { signal } : {}),
     };
 
     const res = await fetchImpl(targetPath, fetchInit);
+    if (signal?.aborted) {
+      cancelUnreadResponseBody(res);
+      return ABORTED_PLAYGROUND_RESULT;
+    }
     const rawText = await res.text();
+    if (signal?.aborted) {
+      return ABORTED_PLAYGROUND_RESULT;
+    }
     const elapsed = Math.max(0, Math.round(now() - start));
     return {
       statusCode: res.status,
@@ -613,6 +646,9 @@ export async function executePlaygroundRequest(options: {
       responseJson: formatPlaygroundResponsePayload(rawText, res.status),
     };
   } catch (err) {
+    if (signal?.aborted || isPlaygroundAbortError(err)) {
+      return ABORTED_PLAYGROUND_RESULT;
+    }
     return {
       statusCode: 500,
       latencyMs: null,
@@ -625,6 +661,100 @@ export async function executePlaygroundRequest(options: {
         2
       ),
     };
+  }
+}
+
+export async function runControlledPlaygroundRequest(options: {
+  method: 'GET' | 'POST';
+  customPath: string;
+  requestBody: string;
+  invalidPathMessage: string;
+  connectErrorMessage: string;
+  presets: readonly Pick<ApiPresetEndpoint, 'id' | 'method' | 'path'>[];
+  requestSeqRef: { current: number };
+  requestAbortRef: { current: AbortController | null };
+  setIsLoading: (loading: boolean) => void;
+  setAcceptedResponse: (state: PlaygroundAcceptedResponseState) => void;
+  fetchImpl?: typeof fetch;
+  now?: () => number;
+}): Promise<void> {
+  const {
+    method,
+    customPath,
+    requestBody,
+    invalidPathMessage,
+    connectErrorMessage,
+    presets,
+    requestSeqRef,
+    requestAbortRef,
+    setIsLoading,
+    setAcceptedResponse,
+    fetchImpl,
+    now,
+  } = options;
+
+  if (!sanitizePlaygroundApiPath(customPath)) {
+    requestSeqRef.current += 1;
+    requestAbortRef.current?.abort();
+    requestAbortRef.current = null;
+    setIsLoading(false);
+    setAcceptedResponse(
+      acceptExecutedPlaygroundResponseState(presets, method, customPath, {
+        statusCode: 400,
+        latencyMs: null,
+        responseJson: JSON.stringify({ error: invalidPathMessage }, null, 2),
+      })
+    );
+    return;
+  }
+
+  requestAbortRef.current?.abort();
+  const controller = new AbortController();
+  requestAbortRef.current = controller;
+  const seq = ++requestSeqRef.current;
+  setIsLoading(true);
+  try {
+    const outcome = await executePlaygroundRequest({
+      method,
+      customPath,
+      requestBody,
+      invalidPathMessage,
+      connectErrorMessage,
+      signal: controller.signal,
+      fetchImpl,
+      now,
+    });
+    if (
+      outcome.aborted ||
+      controller.signal.aborted ||
+      requestSeqRef.current !== seq
+    ) {
+      return;
+    }
+    setAcceptedResponse(
+      acceptExecutedPlaygroundResponseState(
+        presets,
+        method,
+        customPath,
+        outcome
+      )
+    );
+  } catch (err) {
+    if (
+      isPlaygroundAbortError(err) ||
+      controller.signal.aborted ||
+      requestSeqRef.current !== seq
+    ) {
+      return;
+    }
+    throw err;
+  } finally {
+    if (requestAbortRef.current === controller) {
+      requestAbortRef.current = null;
+    }
+    if (!controller.signal.aborted && requestSeqRef.current === seq) {
+      setIsLoading(false);
+    }
   }
 }
 
@@ -778,6 +908,14 @@ export default function ApiPlaygroundClient({
   const [copiedResponse, setCopiedResponse] = useState<boolean>(false);
   const [copiedCatalogMd, setCopiedCatalogMd] = useState<boolean>(false);
   const requestSeqRef = useRef<number>(0);
+  const requestAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      requestAbortRef.current?.abort();
+      requestAbortRef.current = null;
+    };
+  }, []);
 
   const matchedPreset = useMemo(
     () =>
@@ -788,6 +926,8 @@ export default function ApiPlaygroundClient({
 
   const handleSelectPreset = (preset: ApiPresetEndpoint) => {
     requestSeqRef.current += 1;
+    requestAbortRef.current?.abort();
+    requestAbortRef.current = null;
     setIsLoading(false);
     setCustomMethod(preset.method);
     setCustomPath(preset.path);
@@ -797,57 +937,18 @@ export default function ApiPlaygroundClient({
 
   const handleRunRequest = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    const executedMethod = customMethod;
-    const executedPath = customPath;
-    const executedBody = requestBody;
-    if (!sanitizePlaygroundApiPath(executedPath)) {
-      requestSeqRef.current += 1;
-      setIsLoading(false);
-      setAcceptedResponse(
-        acceptExecutedPlaygroundResponseState(
-          presetEndpoints,
-          executedMethod,
-          executedPath,
-          {
-            statusCode: 400,
-            latencyMs: null,
-            responseJson: JSON.stringify(
-              {
-                error: t('pgErrPathPrefix'),
-              },
-              null,
-              2
-            ),
-          }
-        )
-      );
-      return;
-    }
-
-    const seq = ++requestSeqRef.current;
-    setIsLoading(true);
-    try {
-      const outcome = await executePlaygroundRequest({
-        method: executedMethod,
-        customPath: executedPath,
-        requestBody: executedBody,
-        invalidPathMessage: t('pgErrPathPrefix'),
-        connectErrorMessage: t('pgErrConnect'),
-      });
-      if (requestSeqRef.current !== seq) return;
-      setAcceptedResponse(
-        acceptExecutedPlaygroundResponseState(
-          presetEndpoints,
-          executedMethod,
-          executedPath,
-          outcome
-        )
-      );
-    } finally {
-      if (requestSeqRef.current === seq) {
-        setIsLoading(false);
-      }
-    }
+    await runControlledPlaygroundRequest({
+      method: customMethod,
+      customPath,
+      requestBody,
+      invalidPathMessage: t('pgErrPathPrefix'),
+      connectErrorMessage: t('pgErrConnect'),
+      presets: presetEndpoints,
+      requestSeqRef,
+      requestAbortRef,
+      setIsLoading,
+      setAcceptedResponse,
+    });
   };
 
   const { curlSnippet, fetchSnippet, pythonSnippet } = useMemo(

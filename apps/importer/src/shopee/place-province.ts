@@ -41,15 +41,37 @@ const fold = (text: string): string =>
 
 const COUNTRY_SEGMENT = /^(?:viet ?nam|vietnam|vn)$/;
 const LEADING_ADMIN_WORD = /^(?:thanh pho|tp\.?|t\.p\.?|tinh)\s*/;
-const TRAILING_ADMIN_WORD = /\s*(?:city|province)$/;
+
+function isDigitOrWhitespace(ch: string): boolean {
+  return (ch >= '0' && ch <= '9') || ch.trim() === '';
+}
+
+function isDotOrWhitespace(ch: string): boolean {
+  return ch === '.' || ch.trim() === '';
+}
+
+function trimTrailingBy(value: string, predicate: (ch: string) => boolean): string {
+  let end = value.length;
+  while (end > 0 && predicate(value[end - 1]!)) {
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
+function stripTrailingAdminWord(value: string): string {
+  for (const suffix of ['city', 'province'] as const) {
+    if (value.endsWith(suffix)) {
+      return value.slice(0, value.length - suffix.length).trimEnd();
+    }
+  }
+  return value;
+}
 
 function segmentName(segment: string): string {
-  return segment
-    .replace(/[\d\s]+$/, '') // a postal code after the name ("Hà Nội 100000")
-    .replace(LEADING_ADMIN_WORD, '')
-    .replace(TRAILING_ADMIN_WORD, '')
-    .replace(/[.\s]+$/, '')
-    .trim();
+  const withoutPostal = trimTrailingBy(segment, isDigitOrWhitespace); // a postal code after the name ("Hà Nội 100000")
+  const withoutLeading = withoutPostal.replace(LEADING_ADMIN_WORD, '');
+  const withoutTrailing = stripTrailingAdminWord(withoutLeading);
+  return trimTrailingBy(withoutTrailing, isDotOrWhitespace).trim();
 }
 
 /** The province the tail of an address names, or null when it names none or two. */
