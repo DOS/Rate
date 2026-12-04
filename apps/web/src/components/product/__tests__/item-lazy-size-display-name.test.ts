@@ -188,8 +188,8 @@ async function main() {
   );
   assert.match(
     lazySrc,
-    /fetch\(itemSizePanelPath\(slug,\s*locale\)\)/,
-    'ItemLazySizePanel.tsx loadSize must pass locale to itemSizePanelPath'
+    /fetch\(itemSizePanelPath\(slug,\s*locale\),\s*\{\s*redirect:\s*'error'\s*\}\)/,
+    'ItemLazySizePanel.tsx loadSize must pass locale to itemSizePanelPath with redirect: error'
   );
   assert.match(
     lazySrc,
