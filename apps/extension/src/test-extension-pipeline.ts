@@ -4853,7 +4853,8 @@ async function runTests() {
   // A store with no data to score has no trust number: not "0/100", and it sorts
   // last (DOS/Rate#1484).
   {
-    const { trustText } = await import('./sidepanel/panel-view.js');
+    const { sortMerchantTrustFeed, trustText } =
+      await import('./sidepanel/panel-view.js');
     const { t } = await import('./i18n.js');
     assert.equal(trustText(null), t('merchantTrustNoData'));
     assert.equal(trustText(undefined), t('merchantTrustNoData'));
@@ -4867,7 +4868,37 @@ async function runTests() {
     assert.ok(!/formatSafeNumber\(m\.trust_score/.test(panelSource));
     assert.ok(panelSource.includes('trustText(m.trust_score)'));
     assert.ok(
-      panelSource.includes('(b.trust_score ?? -1) - (a.trust_score ?? -1)')
+      panelSource.includes('sortMerchantTrustFeed(allMerchants, platform)')
+    );
+    const sortedNullLast = sortMerchantTrustFeed([
+      {
+        id: 'unknown',
+        platform: 'shopee',
+        name: 'Unknown Store',
+        slug: 'unknown',
+        is_official: false,
+        dosafe_risk_score: null,
+        review_risk_score: null,
+        risk_score: null,
+        trust_score: null,
+        product_count: 500,
+      },
+      {
+        id: 'zero',
+        platform: 'shopee',
+        name: 'Zero Score Store',
+        slug: 'zero',
+        is_official: false,
+        dosafe_risk_score: 100,
+        review_risk_score: 100,
+        risk_score: 100,
+        trust_score: 0,
+        product_count: 1,
+      },
+    ]);
+    assert.deepEqual(
+      sortedNullLast.map((m) => m.id),
+      ['zero', 'unknown']
     );
     assert.ok(panelSource.includes('merchant.trust_score == null'));
     const viewSource = fs.readFileSync(
@@ -19044,6 +19075,229 @@ async function runTests() {
 
     console.log(
       '  ✅ [DOS/Rate#2696: parseLookupJsonPayload validation and onboarding own-property storage guard] Verified'
+    );
+  }
+
+  // DOS/Rate#2708: harden sidepanel Deal Radar & Merchant Trust feed parsers and sorting
+  {
+    const {
+      parseDealRadarFeedPayload,
+      parseMerchantTrustFeedPayload,
+      sortMerchantTrustFeed,
+    } = await import('./sidepanel/panel-view.js');
+
+    // 1. parseDealRadarFeedPayload rejects null, primitives, arrays, ok:false, non-object data
+    for (const badPayload of [
+      null,
+      undefined,
+      false,
+      42,
+      'str',
+      [],
+      { ok: false, data: { genuineDeals: [{ id: 'd1' }] } },
+      { ok: true },
+      { ok: true, data: null },
+      { ok: true, data: [] },
+      { ok: true, data: 'bad' },
+      { ok: true, data: 123 },
+      {
+        ok: true,
+        data: { genuineDeals: [], fakeSaleTraps: [], priceSpreadLeaders: [] },
+      },
+      { ok: true, data: { genuineDeals: [null, 'x', 1, []] } },
+    ]) {
+      assert.equal(
+        parseDealRadarFeedPayload(badPayload),
+        null,
+        'parseDealRadarFeedPayload must return null for malformed or empty payload'
+      );
+    }
+
+    // Inherited Object.prototype / prototype-chain keys must be ignored
+    const inheritedRadarProto = {
+      ok: false,
+      data: { genuineDeals: [{ id: 'proto-deal' }] },
+    };
+    assert.equal(
+      parseDealRadarFeedPayload(Object.create(inheritedRadarProto)),
+      null,
+      'parseDealRadarFeedPayload must ignore inherited ok and data keys'
+    );
+    const inheritedDataProto = {
+      genuineDeals: [{ id: 'proto-deal' }],
+      fakeSaleTraps: [{ id: 'proto-trap' }],
+      priceSpreadLeaders: [{ id: 'proto-spread' }],
+    };
+    assert.equal(
+      parseDealRadarFeedPayload({
+        ok: true,
+        data: Object.create(inheritedDataProto),
+      }),
+      null,
+      'parseDealRadarFeedPayload must ignore inherited genuineDeals/fakeSaleTraps/priceSpreadLeaders keys'
+    );
+
+    // Filters nested arrays, primitives, and null inside feed arrays while keeping valid plain records
+    const parsedRadar = parseDealRadarFeedPayload({
+      data: {
+        genuineDeals: [null, 1, 'bad', ['nested'], { id: 'deal-1' }],
+        fakeSaleTraps: ['bad', [], { id: 'trap-1' }],
+        priceSpreadLeaders: [false, { id: 'spread-1' }, null],
+      },
+    });
+    assert.deepEqual(parsedRadar, {
+      genuineDeals: [{ id: 'deal-1' }] as unknown as never[],
+      fakeSaleTraps: [{ id: 'trap-1' }] as unknown as never[],
+      priceSpreadLeaders: [{ id: 'spread-1' }] as unknown as never[],
+    });
+
+    // 2. parseMerchantTrustFeedPayload rejects malformed shapes and nested arrays
+    for (const badTrustPayload of [
+      null,
+      undefined,
+      true,
+      0,
+      'merchants',
+      [],
+      { ok: false, data: [{ id: 'm1' }] },
+      { ok: true },
+      { ok: true, data: null },
+      { ok: true, data: {} },
+      { ok: true, data: 'bad' },
+      { ok: true, data: [null, 123, 'str', ['nested-array']] },
+    ]) {
+      assert.deepEqual(
+        parseMerchantTrustFeedPayload(badTrustPayload),
+        [],
+        'parseMerchantTrustFeedPayload must return [] for malformed payload'
+      );
+    }
+
+    const inheritedTrustProto = {
+      ok: true,
+      data: [{ id: 'proto-merchant' }],
+    };
+    assert.deepEqual(
+      parseMerchantTrustFeedPayload(Object.create(inheritedTrustProto)),
+      [],
+      'parseMerchantTrustFeedPayload must ignore inherited ok and data keys'
+    );
+    assert.deepEqual(
+      parseMerchantTrustFeedPayload({
+        ok: true,
+        data: [null, ['nested'], 'x', { id: 'm1', trust_score: 90 }],
+      }),
+      [{ id: 'm1', trust_score: 90 }] as unknown as never[]
+    );
+
+    // 3. sortMerchantTrustFeed handles non-finite scores/counts, platform priority, and immutability
+    const makeMerchant = (
+      id: string,
+      platform: string,
+      trustScore: unknown,
+      productCount: unknown
+    ) =>
+      ({
+        id,
+        platform,
+        name: `Merchant ${id}`,
+        slug: id,
+        is_official: false,
+        dosafe_risk_score: null,
+        review_risk_score: null,
+        risk_score: null,
+        trust_score: trustScore as number | null,
+        product_count: productCount as number,
+      }) as const;
+
+    const unsorted = [
+      makeMerchant('m-nan', 'lazada', Number.NaN, 999),
+      makeMerchant('m-inf-score', 'lazada', Number.POSITIVE_INFINITY, 500),
+      makeMerchant('m-str-score', 'lazada', '95', 300),
+      makeMerchant('m-null-score', 'lazada', null, 200),
+      makeMerchant('m-undef-score', 'lazada', undefined, 100),
+      makeMerchant('m-zero-score', 'lazada', 0, 'abc'),
+      makeMerchant('m-tie-inf-count', 'lazada', 80, Number.POSITIVE_INFINITY),
+      makeMerchant('m-tie-neg-count', 'lazada', 80, -5),
+      makeMerchant('m-tie-valid-low', 'lazada', 80, 12),
+      makeMerchant('m-tie-valid-high', 'lazada', 80, 50),
+      makeMerchant('m-shopee-low', 'Shopee', 40, 10),
+      makeMerchant('m-shopee-high', 'shopee', 85, 5),
+    ];
+    const snapshotBeforeSort = unsorted.map((m) => m.id);
+
+    const sortedShopeeFirst = sortMerchantTrustFeed(unsorted, ' SHOPEE ');
+    assert.deepEqual(
+      unsorted.map((m) => m.id),
+      snapshotBeforeSort,
+      'sortMerchantTrustFeed must not mutate the input array'
+    );
+    assert.notEqual(
+      sortedShopeeFirst,
+      unsorted,
+      'sortMerchantTrustFeed must return a shallow copy'
+    );
+    assert.deepEqual(
+      sortedShopeeFirst.slice(0, 7).map((m) => m.id),
+      [
+        'm-shopee-high',
+        'm-shopee-low',
+        'm-tie-valid-high',
+        'm-tie-valid-low',
+        'm-tie-inf-count',
+        'm-tie-neg-count',
+        'm-zero-score',
+      ],
+      'sortMerchantTrustFeed must rank matching platform first, then finite trust_score desc, then finite product_count desc'
+    );
+    // All non-finite / null / undefined / string trust_score items sort after finite trust_score=0
+    const nonFiniteIds = new Set([
+      'm-nan',
+      'm-inf-score',
+      'm-str-score',
+      'm-null-score',
+      'm-undef-score',
+    ]);
+    assert.deepEqual(
+      new Set(sortedShopeeFirst.slice(7).map((m) => m.id)),
+      nonFiniteIds,
+      'All non-finite trust_score entries must sort last behind trust_score=0'
+    );
+    // Among equal non-finite trust_score (-1), product_count desc still orders finite counts ahead of 0
+    assert.deepEqual(
+      sortedShopeeFirst.slice(7).map((m) => m.id),
+      ['m-nan', 'm-inf-score', 'm-str-score', 'm-null-score', 'm-undef-score']
+    );
+
+    // Without platform filter, higher trust_score wins regardless of platform
+    const sortedNoPlatform = sortMerchantTrustFeed(unsorted, null);
+    assert.equal(sortedNoPlatform[0]?.id, 'm-shopee-high');
+    assert.equal(sortedNoPlatform[1]?.id, 'm-tie-valid-high');
+
+    // Sidepanel loaders handle malformed res.json() safely without crashing or mutating slots
+    const sidepanelSrc = fs.readFileSync(
+      path.resolve(__dirname, 'sidepanel/sidepanel.ts'),
+      'utf8'
+    );
+    assert.ok(
+      sidepanelSrc.includes('parseDealRadarFeedPayload('),
+      'sidepanel.ts must parse deal radar payload via parseDealRadarFeedPayload'
+    );
+    assert.ok(
+      sidepanelSrc.includes('parseMerchantTrustFeedPayload('),
+      'sidepanel.ts must parse merchant trust payload via parseMerchantTrustFeedPayload'
+    );
+    assert.ok(
+      sidepanelSrc.includes('sortMerchantTrustFeed('),
+      'sidepanel.ts must sort merchant trust feed via sortMerchantTrustFeed'
+    );
+    assert.ok(
+      sidepanelSrc.includes('readJsonResponseSafely('),
+      'sidepanel.ts must guard res.json() parsing via readJsonResponseSafely'
+    );
+
+    console.log(
+      '  ✅ [DOS/Rate#2708: sidepanel deal radar and merchant trust feed parsers and sorting] Verified'
     );
   }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
