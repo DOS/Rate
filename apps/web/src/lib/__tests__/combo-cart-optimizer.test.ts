@@ -6,8 +6,10 @@ import {
   COMBO_CART_MAX_CANDIDATES_PER_ITEM,
   COMBO_CART_MAX_SEARCH_NODES,
   optimizeComboCart,
+  resolveComboStoreIdentity,
   type ComboCartItemInput,
   type ComboCartOfferInput,
+  type ComboCartOptimizeOptions,
 } from '@/lib/combo-cart-optimizer';
 import { evaluateMerchantTrustBadge } from '@/lib/merchant-trust-badge';
 
@@ -849,6 +851,423 @@ function main() {
     'utf8'
   );
   assert.equal(/180[-\s]*day|180\s*ng[àa]y/i.test(badgeSrc), false);
+
+  // =========================================================================
+  // 9. Plain-record & own-property guards (#2765)
+  // =========================================================================
+  // 9a. Array-shaped options, items, offers, and nested merchants rejected
+  const arrayOptions = Object.assign([], {
+    officialOnly: true,
+    minTrust: 95,
+    maxStores: 1,
+    shippingVndPerOrder: 99_000,
+  }) as unknown as ComboCartOptimizeOptions;
+
+  const arrayOffer = Object.assign([], {
+    id: 'arr-offer',
+    platform: 'shopee',
+    title: 'Array Offer',
+    price_current: 100_000,
+    availability: 'in_stock',
+    merchant: {
+      id: 'arr-offer-store',
+      name: 'Array Offer Store',
+      platform: 'shopee',
+      is_official: true,
+      risk_score: 0,
+    },
+  }) as unknown as ComboCartOfferInput;
+
+  const arrayMerchant = Object.assign([], {
+    id: 'arr-merchant',
+    name: 'Array Merchant',
+    platform: 'tiki',
+    is_official: true,
+    risk_score: 0,
+  }) as unknown as ComboCartOfferInput['merchant'];
+
+  const arrayItem = Object.assign([], {
+    slug: 'array-item',
+    name: 'Array Item',
+    offers: [makeOffer('ai-1', 'store-a', 1_000_000, { isOfficial: true })],
+  }) as unknown as ComboCartItemInput;
+
+  assert.throws(
+    () =>
+      optimizeComboCart([
+        arrayItem,
+        {
+          slug: 'valid-only-one',
+          name: 'Valid Only One',
+          offers: [makeOffer('vo-1', 'store-a', 1_000_000)],
+        },
+      ]),
+    RangeError
+  );
+
+  const arrayGuardedRes = optimizeComboCart(
+    [
+      arrayItem,
+      {
+        slug: 'g-1',
+        name: 'Guarded 1',
+        offers: [
+          arrayOffer,
+          {
+            id: 'arr-merch-offer',
+            platform: 'shopee',
+            price_current: 500_000,
+            availability: 'in_stock',
+            merchant: arrayMerchant,
+          },
+          makeOffer('g1-ok', 'store-nonoff', 1_500_000, {
+            isOfficial: false,
+            riskScore: 15,
+          }),
+        ],
+      },
+      {
+        slug: 'g-2',
+        name: 'Guarded 2',
+        offers: [
+          makeOffer('g2-ok', 'store-other', 2_000_000, {
+            isOfficial: false,
+            riskScore: 15,
+          }),
+        ],
+      },
+    ],
+    arrayOptions
+  );
+  assert.equal(arrayGuardedRes.diagnostics.itemCount, 2);
+  assert.equal(arrayGuardedRes.diagnostics.officialOnly, false);
+  assert.equal(arrayGuardedRes.diagnostics.minTrust, 80);
+  assert.equal(arrayGuardedRes.diagnostics.maxStores, 3);
+  assert.equal(arrayGuardedRes.diagnostics.shippingVndPerOrder, 0);
+  assert.equal(
+    arrayGuardedRes.diagnostics.itemDiagnostics[0]!.inStockValidOffers,
+    2
+  );
+  assert.ok(arrayGuardedRes.multiStoreOptimal);
+  assert.equal(arrayGuardedRes.multiStoreOptimal.totalVnd, 3_500_000);
+  assert.equal(
+    arrayGuardedRes.multiStoreOptimal.allocations[0]!.offerId,
+    'g1-ok'
+  );
+
+  // Array-shaped merchant with minTrust=0 still ignores merchant metadata
+  const arrayMerchantMinTrustZero = optimizeComboCart(
+    [
+      {
+        slug: 'am-1',
+        name: 'AM 1',
+        offers: [
+          {
+            id: 'am-o1',
+            platform: 'shopee',
+            price_current: 500_000,
+            availability: 'in_stock',
+            merchant: arrayMerchant,
+          },
+        ],
+      },
+      {
+        slug: 'am-2',
+        name: 'AM 2',
+        offers: [makeOffer('am-o2', 's2', 600_000)],
+      },
+    ],
+    { minTrust: 0, officialOnly: false }
+  );
+  assert.ok(arrayMerchantMinTrustZero.multiStoreOptimal);
+  const amAlloc = arrayMerchantMinTrustZero.multiStoreOptimal.allocations[0]!;
+  assert.equal(amAlloc.merchantId, null);
+  assert.equal(amAlloc.isOfficial, false);
+  assert.equal(amAlloc.riskScore, null);
+  assert.equal(amAlloc.platform, 'shopee');
+  assert.equal(amAlloc.storeKey, 'shopee:offer:am-o1');
+
+  const arrayIdentity = resolveComboStoreIdentity(
+    Object.assign([], {
+      id: 'arr-id',
+      platform: 'lazada',
+      merchant: arrayMerchant,
+    }) as unknown as ComboCartOfferInput,
+    'fallback-arr'
+  );
+  assert.equal(arrayIdentity.offerId, 'fallback-arr');
+  assert.equal(arrayIdentity.platform, 'shopee');
+  assert.equal(arrayIdentity.merchantId, null);
+  assert.equal(arrayIdentity.storeKey, 'shopee:offer:fallback-arr');
+
+  // 9b. Prototype-inherited properties ignored across options, item, offer, merchant
+  const protoOptions = Object.create({
+    officialOnly: true,
+    minTrust: 95,
+    maxStores: 1,
+    shippingVndPerOrder: 50_000,
+  }) as ComboCartOptimizeOptions;
+
+  const protoOnlyItem = Object.create({
+    slug: 'proto-only-slug',
+    name: 'Proto Only Name',
+    offers: [makeOffer('po-1', 'store-a', 1_000_000)],
+    implausiblyLowOfferIds: ['po-1'],
+  }) as ComboCartItemInput;
+
+  assert.throws(
+    () =>
+      optimizeComboCart([
+        protoOnlyItem,
+        {
+          slug: 'solo-real-item',
+          name: 'Solo Real Item',
+          offers: [makeOffer('sr-1', 'store-a', 1_000_000)],
+        },
+      ]),
+    RangeError
+  );
+
+  const itemWithInheritedOffersAndBait = Object.assign(
+    Object.create({
+      offers: [makeOffer('inherited-offer', 'store-a', 500_000)],
+      implausiblyLowOfferIds: ['own-bait-safe'],
+    }),
+    {
+      slug: 'inherited-offers-test',
+      name: 'Inherited Offers Test',
+    }
+  ) as ComboCartItemInput;
+
+  const inheritedOffersRes = optimizeComboCart([
+    itemWithInheritedOffersAndBait,
+    {
+      slug: 'own-offers-with-inherited-bait',
+      name: 'Own Offers With Inherited Bait',
+      ...Object.assign(
+        Object.create({ implausiblyLowOfferIds: ['own-bait-safe'] }),
+        {
+          offers: [makeOffer('own-bait-safe', 'store-a', 1_000_000)],
+        }
+      ),
+    } as ComboCartItemInput,
+  ]);
+  assert.deepEqual(inheritedOffersRes.uncoveredSlugs, [
+    'inherited-offers-test',
+  ]);
+  assert.equal(
+    inheritedOffersRes.diagnostics.itemDiagnostics[1]!.baitExcludedCount,
+    0
+  );
+  assert.equal(
+    inheritedOffersRes.diagnostics.itemDiagnostics[1]!.qualifyingOfferCount,
+    1
+  );
+
+  const inheritedOfferPriceOnly = Object.assign(
+    Object.create({
+      price_current: 500_000,
+      availability: 'in_stock',
+      merchant: {
+        id: 'proto-store',
+        name: 'Proto Store',
+        is_official: true,
+        risk_score: 0,
+      },
+    }),
+    { id: 'missing-own-price' }
+  ) as unknown as ComboCartOfferInput;
+
+  const inheritedOfferMeta = Object.assign(
+    Object.create({
+      id: 'inherited-offer-id',
+      title: 'Inherited Offer Title',
+      url: 'https://evil.example.com/inherited',
+      platform: 'tiki',
+      availability: 'out_of_stock',
+      observed_at: '2020-01-01T00:00:00Z',
+      merchant: {
+        id: 'inherited-merchant-id',
+        name: 'Inherited Merchant',
+        platform: 'tiki',
+        is_official: true,
+        risk_score: 0,
+      },
+    }),
+    {
+      price_current: 2_000_000,
+      merchant: Object.assign(
+        Object.create({
+          id: 'inherited-m-id',
+          name: 'Inherited M Name',
+          platform: 'lazada',
+          is_official: true,
+          risk_score: 0,
+          review_risk_score: 0,
+          dosafe_risk_score: 0,
+        }),
+        {
+          id: 'own-m-id',
+          risk_score: 15,
+        }
+      ),
+    }
+  ) as unknown as ComboCartOfferInput;
+
+  const inheritedMerchantOnly = {
+    id: 'own-id-inherited-merch',
+    price_current: 900_000,
+    ...Object.create({
+      merchant: {
+        id: 'proto-m',
+        name: 'Proto M',
+        is_official: true,
+        risk_score: 0,
+      },
+    }),
+  } as unknown as ComboCartOfferInput;
+
+  const inheritedGuardRes = optimizeComboCart(
+    [
+      {
+        slug: 'ig-1',
+        name: 'IG 1',
+        offers: [
+          inheritedOfferPriceOnly,
+          inheritedMerchantOnly,
+          inheritedOfferMeta,
+        ],
+      },
+      {
+        slug: 'ig-2',
+        name: 'IG 2',
+        offers: [
+          makeOffer('ig2-ok', 'store-other', 3_000_000, {
+            isOfficial: false,
+            riskScore: 15,
+          }),
+        ],
+      },
+    ],
+    protoOptions
+  );
+  assert.equal(inheritedGuardRes.diagnostics.officialOnly, false);
+  assert.equal(inheritedGuardRes.diagnostics.minTrust, 80);
+  assert.equal(inheritedGuardRes.diagnostics.maxStores, 3);
+  assert.equal(inheritedGuardRes.diagnostics.shippingVndPerOrder, 0);
+  assert.ok(inheritedGuardRes.multiStoreOptimal);
+  assert.equal(inheritedGuardRes.multiStoreOptimal.totalVnd, 5_000_000);
+  const ig1Alloc = inheritedGuardRes.multiStoreOptimal.allocations[0]!;
+  assert.equal(ig1Alloc.merchantId, 'own-m-id');
+  assert.equal(ig1Alloc.isOfficial, false);
+  assert.equal(ig1Alloc.platform, 'shopee');
+  assert.equal(ig1Alloc.merchantName, 'SHOPEE');
+  assert.equal(ig1Alloc.offerTitle, 'IG 1');
+  assert.equal(ig1Alloc.offerUrl, '');
+  assert.equal(ig1Alloc.offerId, 'offer-0-2');
+
+  const protoIdentity = resolveComboStoreIdentity(
+    Object.create({
+      id: 'proto-offer-id',
+      platform: 'lazada',
+      merchant: {
+        id: 'proto-merchant-id',
+        name: 'Proto Merchant',
+        platform: 'lazada',
+      },
+    }) as ComboCartOfferInput,
+    'fallback-proto'
+  );
+  assert.equal(protoIdentity.offerId, 'fallback-proto');
+  assert.equal(protoIdentity.platform, 'shopee');
+  assert.equal(protoIdentity.merchantId, null);
+  assert.equal(protoIdentity.merchantName, 'SHOPEE');
+  assert.equal(protoIdentity.storeKey, 'shopee:offer:fallback-proto');
+
+  // 9c. Valid Object.create(null) options, items, offers, and merchants work cleanly
+  const nullProtoOptions = Object.assign(Object.create(null), {
+    officialOnly: true,
+    minTrust: 85,
+    maxStores: 2,
+    shippingVndPerOrder: 25_000,
+  }) as ComboCartOptimizeOptions;
+
+  const makeNullProtoOffer = (
+    id: string | null,
+    merchantId: string,
+    price: number,
+    offerUrl?: string
+  ): ComboCartOfferInput => {
+    const merchant = Object.assign(Object.create(null), {
+      id: merchantId,
+      name: `Mall ${merchantId}`,
+      platform: 'shopee',
+      is_official: true,
+      risk_score: 5,
+    });
+    return Object.assign(Object.create(null), {
+      id,
+      platform: 'shopee',
+      title: `Null Proto Listing ${id ?? 'anon'}`,
+      price_current: price,
+      url: offerUrl ?? null,
+      availability: 'in_stock',
+      observed_at: new Date().toISOString(),
+      merchant,
+    }) as ComboCartOfferInput;
+  };
+
+  const nullProtoItem1 = Object.assign(Object.create(null), {
+    slug: 'np-item-1',
+    name: 'NP Item 1',
+    offers: [
+      makeNullProtoOffer(null, 'np-bait-shop', 100_000),
+      makeNullProtoOffer(
+        'np-o1',
+        'np-shared-mall',
+        2_000_000,
+        'https://shopee.vn/product/null-proto-1'
+      ),
+      makeNullProtoOffer('np-o2', 'np-alt-1', 2_100_000),
+      makeNullProtoOffer('np-o3', 'np-alt-2', 2_200_000),
+    ],
+  }) as ComboCartItemInput;
+
+  const nullProtoItem2 = Object.assign(Object.create(null), {
+    slug: 'np-item-2',
+    name: 'NP Item 2',
+    offers: [
+      makeNullProtoOffer(
+        'np-o4',
+        'np-shared-mall',
+        3_000_000,
+        'https://shopee.vn/product/null-proto-2'
+      ),
+    ],
+  }) as ComboCartItemInput;
+
+  const nullProtoRes = optimizeComboCart(
+    [nullProtoItem1, nullProtoItem2],
+    nullProtoOptions
+  );
+  assert.equal(nullProtoRes.diagnostics.officialOnly, true);
+  assert.equal(nullProtoRes.diagnostics.minTrust, 85);
+  assert.equal(nullProtoRes.diagnostics.maxStores, 2);
+  assert.equal(nullProtoRes.diagnostics.shippingVndPerOrder, 25_000);
+  assert.equal(
+    nullProtoRes.diagnostics.itemDiagnostics[0]!.baitExcludedCount,
+    1
+  );
+  assert.ok(nullProtoRes.singleStoreBest);
+  assert.ok(nullProtoRes.multiStoreOptimal);
+  assert.equal(nullProtoRes.singleStoreBest.totalVnd, 5_025_000);
+  assert.equal(nullProtoRes.multiStoreOptimal.totalVnd, 5_025_000);
+  assert.equal(nullProtoRes.multiStoreOptimal.allOfficial, true);
+  const npAlloc0 = nullProtoRes.multiStoreOptimal.allocations[0]!;
+  assert.equal(npAlloc0.merchantId, 'np-shared-mall');
+  assert.equal(npAlloc0.trustScore, 95);
+  assert.equal(npAlloc0.offerUrl, 'https://shopee.vn/product/null-proto-1');
+  assert.equal(new URL(npAlloc0.offerUrl).hostname, 'shopee.vn');
 
   console.warn('All combo-cart-optimizer & merchant-trust-badge tests passed');
 }
