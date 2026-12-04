@@ -95,6 +95,20 @@ const REVIEW_ITEM_REF = {
   $ref: '#/components/schemas/ReviewItem',
 } as const;
 
+const CRITERION_POINTS_ADDITIONAL_PROPERTIES = {
+  type: 'object',
+  properties: {
+    pros: {
+      type: 'array',
+      items: { type: 'string' },
+    },
+    cons: {
+      type: 'array',
+      items: { type: 'string' },
+    },
+  },
+} as const;
+
 function reviewMutationResponseBody() {
   return jsonBody({
     type: 'object',
@@ -207,6 +221,115 @@ const DISPLAY_NAME_SCHEMA = {
   description:
     'Localized human-readable product title for the requested `?locale=` (`vi`, `en`, or `cs`, defaulting to `vi`). Raw `name` stays unchanged.',
 } as const;
+
+const LOCALIZED_DISPLAY_NAMES_MAP_SCHEMA = {
+  type: 'object',
+  description:
+    'Optional map of localized product display titles keyed by locale (`vi`, `en`, `cs`).',
+  properties: {
+    vi: { type: 'string' },
+    en: { type: 'string' },
+    cs: { type: 'string' },
+  },
+  additionalProperties: { type: 'string' },
+} as const;
+
+const AUDITED_REVIEW_BASE_REQUIRED = [
+  'id',
+  'author_name',
+  'rating_star',
+  'comment',
+  'variation',
+  'created_at',
+  'reviewer_type',
+  'upvotes',
+  'downvotes',
+  'report_count',
+  'helpfulness_weight',
+  'include_in_rating',
+  'criteria_ratings',
+  'verdict',
+  'fake_probability',
+  'flag_category',
+  'reason',
+  'signals',
+  'trust_assessment',
+] as const;
+
+const AUDITED_REVIEW_BASE_PROPERTIES: Record<
+  string,
+  Record<string, unknown>
+> = {
+  id: { type: 'string', format: 'uuid' },
+  author_name: { type: 'string' },
+  rating_star: { type: 'number', minimum: 0, maximum: 5 },
+  comment: { type: 'string' },
+  variation: { type: ['string', 'null'] },
+  created_at: { type: 'string', format: 'date-time' },
+  reviewer_type: { type: 'string', enum: ['user', 'expert'] },
+  upvotes: { type: 'integer', minimum: 0 },
+  downvotes: { type: 'integer', minimum: 0 },
+  report_count: { type: 'integer', minimum: 0 },
+  helpfulness_weight: { type: 'number', minimum: 0 },
+  include_in_rating: { type: 'boolean' },
+  criteria_ratings: {
+    type: 'object',
+    additionalProperties: { type: 'number' },
+  },
+  verdict: {
+    type: ['string', 'null'],
+    enum: ['authentic', 'suspicious', 'fake', 'unanalyzed', null],
+  },
+  fake_probability: { type: ['number', 'null'] },
+  flag_category: {
+    type: 'string',
+    enum: [
+      'authentic',
+      'low_value_coin_spam',
+      'seeding_fake',
+      'competitor_sabotage',
+      'review_bombing',
+    ],
+  },
+  reason: { type: ['string', 'null'] },
+  signals: { type: ['object', 'null'], additionalProperties: true },
+  trust_assessment: {
+    type: 'object',
+    additionalProperties: true,
+    description:
+      'Three-axis review trust assessment (`authenticity`, `independence`, `depth`, `routesTo`, `sponsorshipBadgeVi`, `breakdown`, `wilsonScore`).',
+    properties: {
+      authenticity: {
+        type: 'string',
+        enum: [
+          'genuine',
+          'doubtful',
+          'fabricated',
+          'sabotage',
+          'bombing',
+          'copied',
+        ],
+      },
+      independence: {
+        type: 'string',
+        enum: [
+          'organic',
+          'affiliate',
+          'incentivized',
+          'sponsored_balanced',
+          'sponsored_promo',
+          'undisclosed_paid',
+          'conflict_of_interest',
+        ],
+      },
+      depth: { type: 'string' },
+      routesTo: { type: 'string', enum: ['product', 'merchant'] },
+      sponsorshipBadgeVi: { type: ['string', 'null'] },
+      breakdown: { type: 'object', additionalProperties: true },
+      wilsonScore: { type: 'number' },
+    },
+  },
+};
 
 const CANONICAL_DIRECTORY_SLUGS = Array.from(
   new Set(
@@ -675,7 +798,7 @@ function buildBaseRateOpenApiSpec(
                     },
                   },
                   facets: {
-                    type: 'object',
+                    $ref: '#/components/schemas/CategoryDirectoryFacets',
                     description: 'Present only with `facets=true`.',
                   },
                 },
@@ -737,7 +860,14 @@ function buildBaseRateOpenApiSpec(
                         type: 'array',
                         items: { $ref: '#/components/schemas/MerchantOffer' },
                       },
-                      priceHistory: { type: ['object', 'null'] },
+                      priceHistory: {
+                        anyOf: [
+                          {
+                            $ref: '#/components/schemas/MasterProductPriceHistorySummary',
+                          },
+                          { type: 'null' },
+                        ],
+                      },
                       reviewSummary: {
                         anyOf: [
                           {
@@ -1317,7 +1447,9 @@ function buildBaseRateOpenApiSpec(
                       margin_10: { type: ['number', 'null'] },
                     },
                   },
-                  price_comparison: { type: 'object' },
+                  price_comparison: {
+                    $ref: '#/components/schemas/VersusPriceComparison',
+                  },
                   persona: {
                     type: 'string',
                     description: 'The persona requested (or `balanced`).',
@@ -1337,11 +1469,11 @@ function buildBaseRateOpenApiSpec(
                       'The versus page preset the pair is scored with. `budget` scores as `value_hunter`, `balanced` as `default`; `creator`, `gamer`, `traveler` and any `w_*` weight score as `custom`. `default` when the requested preset cannot weigh this pair.',
                   },
                   weights: {
-                    type: 'object',
+                    $ref: '#/components/schemas/VersusCriteriaWeights',
                     description: 'The requested weights as percentages.',
                   },
                   applied_weights: {
-                    type: 'object',
+                    $ref: '#/components/schemas/VersusCriteriaWeights',
                     description:
                       'The weights the pair is scored with after a preset fallback, as percentages (also each `criteria_head_to_head[].weight_pct`).',
                   },
@@ -1352,7 +1484,10 @@ function buildBaseRateOpenApiSpec(
                       "What each product's `custom_weighted_score_*` weighs: the rating alone, or 0.35 * rating + 0.65 * the weighted criteria both products have a real score for (`compared_criteria`). `custom_weighted_score_5` is unrounded; `custom_weighted_score_10` is it at one decimal on 5, doubled. Neither decides `overall_winner`.",
                   },
                   persona_result: {
-                    type: ['object', 'null'],
+                    anyOf: [
+                      { $ref: '#/components/schemas/VersusPersonaResult' },
+                      { type: 'null' },
+                    ],
                     description:
                       'The lead under the asked persona or `w_*` weights (`persona`, `basis`, `is_tie`, `winner_slug`, `score_a_5`, `score_a_10`, `score_b_5`, `score_b_10`); null when the default weights apply. It is shown apart and never replaces `overall_winner`.',
                   },
@@ -1550,7 +1685,12 @@ function buildBaseRateOpenApiSpec(
                     type: 'object',
                     additionalProperties: true,
                     properties: {
-                      best_offer: { type: ['object', 'null'] },
+                      best_offer: {
+                        anyOf: [
+                          { $ref: '#/components/schemas/WatchlistBestOffer' },
+                          { type: 'null' },
+                        ],
+                      },
                       offer_platforms: {
                         type: 'array',
                         items: { type: 'string' },
@@ -2202,7 +2342,12 @@ function buildBaseRateOpenApiSpec(
                         ],
                       },
                       platform: { type: ['string', 'null'] },
-                      capability: { type: ['object', 'null'] },
+                      capability: {
+                        anyOf: [
+                          { $ref: '#/components/schemas/PlatformCapability' },
+                          { type: 'null' },
+                        ],
+                      },
                       canonicalUrl: { type: ['string', 'null'] },
                       categorySlug: {
                         type: ['string', 'null'],
@@ -2224,7 +2369,9 @@ function buildBaseRateOpenApiSpec(
                       accessoryReason: { type: ['string', 'null'] },
                       variantCandidates: {
                         type: 'array',
-                        items: { type: 'object' },
+                        items: {
+                          $ref: '#/components/schemas/ExtensionVariantCandidate',
+                        },
                       },
                       priceAssessment: {
                         type: ['object', 'null'],
@@ -2332,7 +2479,14 @@ function buildBaseRateOpenApiSpec(
                           { type: 'null' },
                         ],
                       },
-                      priceHistory: { type: ['object', 'null'] },
+                      priceHistory: {
+                        anyOf: [
+                          {
+                            $ref: '#/components/schemas/MasterProductPriceHistorySummary',
+                          },
+                          { type: 'null' },
+                        ],
+                      },
                       compareUrl: { type: ['string', 'null'] },
                       productDetailUrl: { type: ['string', 'null'] },
                       leaderboardUrl: { type: ['string', 'null'] },
@@ -2340,7 +2494,9 @@ function buildBaseRateOpenApiSpec(
                       topRivalName: { type: ['string', 'null'] },
                       leaderboardStandings: {
                         type: ['array', 'null'],
-                        items: { type: 'object' },
+                        items: {
+                          $ref: '#/components/schemas/ProductLeaderboardStanding',
+                        },
                       },
                       radarSignal: {
                         anyOf: [RADAR_DETAIL_REF, { type: 'null' }],
@@ -2842,14 +2998,21 @@ function buildBaseRateOpenApiSpec(
                                   },
                                 },
                                 discount_analysis: {
-                                  type: ['object', 'null'],
+                                  anyOf: [
+                                    {
+                                      $ref: '#/components/schemas/OfferDiscountAnalysis',
+                                    },
+                                    { type: 'null' },
+                                  ],
                                 },
                               },
                             },
                           },
                           recent_reviews: {
                             type: 'array',
-                            items: { type: 'object' },
+                            items: {
+                              $ref: '#/components/schemas/MerchantRecentReviewItem',
+                            },
                           },
                         },
                       },
@@ -3011,8 +3174,7 @@ function buildBaseRateOpenApiSpec(
                           description:
                             'Category criterion scores (1-5 in half-star steps; required criterion must be rated).',
                           additionalProperties: {
-                            type: 'number',
-                            nullable: true,
+                            type: ['number', 'null'],
                           },
                         },
                         verdict: {
@@ -3040,19 +3202,8 @@ function buildBaseRateOpenApiSpec(
                           type: 'object',
                           description:
                             'Optional per-criterion pros and cons keyed by criterion slug in v2.',
-                          additionalProperties: {
-                            type: 'object',
-                            properties: {
-                              pros: {
-                                type: 'array',
-                                items: { type: 'string' },
-                              },
-                              cons: {
-                                type: 'array',
-                                items: { type: 'string' },
-                              },
-                            },
-                          },
+                          additionalProperties:
+                            CRITERION_POINTS_ADDITIONAL_PROPERTIES,
                         },
                       },
                     },
@@ -3238,22 +3389,26 @@ function buildBaseRateOpenApiSpec(
                     formVersion: { type: 'integer', enum: [2] },
                     criteriaRatings: {
                       type: 'object',
-                      additionalProperties: { type: 'number', nullable: true },
+                      additionalProperties: { type: ['number', 'null'] },
                     },
                     verdict: { type: 'string', minLength: 20, maxLength: 300 },
                     pros: { type: 'array', items: { type: 'string' } },
                     cons: { type: 'array', items: { type: 'string' } },
-                    criterionPoints: { type: 'object', nullable: true },
+                    criterionPoints: {
+                      type: ['object', 'null'],
+                      description:
+                        'Optional per-criterion pros and cons keyed by criterion slug in v2.',
+                      additionalProperties:
+                        CRITERION_POINTS_ADDITIONAL_PROPERTIES,
+                    },
                     ratingStar: { type: 'integer', minimum: 1, maximum: 5 },
                     comment: {
-                      type: 'string',
+                      type: ['string', 'null'],
                       maxLength: 3000,
-                      nullable: true,
                     },
                     variation: {
-                      type: 'string',
+                      type: ['string', 'null'],
                       maxLength: 120,
-                      nullable: true,
                     },
                   },
                 },
@@ -3363,6 +3518,14 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Live platform telemetry object.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', const: true },
+                  data: { $ref: '#/components/schemas/PlatformStatsPayload' },
+                },
+              }),
             },
           },
         },
@@ -3752,9 +3915,8 @@ function buildBaseRateOpenApiSpec(
               description: 'Optional; derived from `url` when omitted.',
             },
             externalShopId: {
-              type: 'string',
+              type: ['string', 'null'],
               maxLength: 120,
-              nullable: true,
               example: '88201679',
             },
             url: {
@@ -3770,9 +3932,8 @@ function buildBaseRateOpenApiSpec(
               example: 'Apple iPhone 16 Pro Max 256GB Chính Hãng VN/A',
             },
             selectedVariant: {
-              type: 'string',
+              type: ['string', 'null'],
               maxLength: 160,
-              nullable: true,
               example: '256GB Titan Tự Nhiên',
             },
             price: {
@@ -3782,24 +3943,21 @@ function buildBaseRateOpenApiSpec(
               example: 28990000,
             },
             originalPrice: {
-              type: 'integer',
+              type: ['integer', 'null'],
               minimum: 1,
               maximum: 500000000,
-              nullable: true,
               example: 34990000,
             },
             ratingStar: {
-              type: 'number',
+              type: ['number', 'null'],
               minimum: 0,
               maximum: 5,
-              nullable: true,
               example: 4.9,
             },
             ratingCount: {
-              type: 'integer',
+              type: ['integer', 'null'],
               minimum: 0,
               maximum: 10000000,
-              nullable: true,
               example: 120,
             },
             userConsentOptIn: {
@@ -3858,17 +4016,32 @@ function buildBaseRateOpenApiSpec(
               required: ['genuineDeal', 'fakeSaleTrap', 'priceSpread'],
               properties: {
                 genuineDeal: {
-                  type: ['object', 'null'],
+                  anyOf: [
+                    {
+                      $ref: '#/components/schemas/CrossPlatformDealRadarItem',
+                    },
+                    { type: 'null' },
+                  ],
                   description:
                     'The genuine-deal entry (cheapest store below the cross-retailer median). Its `verdict` is `genuine_all_time_low` (the multi-platform price floor) only from 3 offers up, else `best_market_deal`.',
                 },
                 fakeSaleTrap: {
-                  type: ['object', 'null'],
+                  anyOf: [
+                    {
+                      $ref: '#/components/schemas/CrossPlatformDealRadarItem',
+                    },
+                    { type: 'null' },
+                  ],
                   description:
                     'The fake-sale-trap entry (inflated original price).',
                 },
                 priceSpread: {
-                  type: ['object', 'null'],
+                  anyOf: [
+                    {
+                      $ref: '#/components/schemas/CrossPlatformPriceSpreadItem',
+                    },
+                    { type: 'null' },
+                  ],
                   description: 'The cross-store price spread entry.',
                 },
               },
@@ -3986,7 +4159,12 @@ function buildBaseRateOpenApiSpec(
             product_count: { type: 'integer' },
             min_price: { type: ['number', 'null'] },
             max_price: { type: ['number', 'null'] },
-            review_risk_breakdown: { type: ['object', 'null'] },
+            review_risk_breakdown: {
+              anyOf: [
+                { $ref: '#/components/schemas/MerchantRiskBreakdown' },
+                { type: 'null' },
+              ],
+            },
             updated_at: { type: ['string', 'null'], format: 'date-time' },
           },
         },
@@ -4009,7 +4187,12 @@ function buildBaseRateOpenApiSpec(
             merchant_count: { type: 'integer' },
             platform_count: { type: 'integer' },
             offer_platforms: { type: 'array', items: { type: 'string' } },
-            best_offer: { type: ['object', 'null'] },
+            best_offer: {
+              anyOf: [
+                { $ref: '#/components/schemas/WatchlistBestOffer' },
+                { type: 'null' },
+              ],
+            },
             deal_radar: RADAR_REF,
             radar_signal: RADAR_DETAIL_REF,
             size_required: {
@@ -4036,7 +4219,7 @@ function buildBaseRateOpenApiSpec(
                 'not_found',
               ],
             },
-            parsedUrl: { type: 'object' },
+            parsedUrl: { $ref: '#/components/schemas/ParsedProductUrl' },
             masterProduct: {
               type: ['object', 'null'],
               additionalProperties: true,
@@ -4045,10 +4228,30 @@ function buildBaseRateOpenApiSpec(
                 display_name: DISPLAY_NAME_SCHEMA,
               },
             },
-            matchedOffer: { type: ['object', 'null'] },
-            allOffers: { type: 'array', items: { type: 'object' } },
-            discountAnalysis: { type: ['object', 'null'] },
-            priceHistory: { type: ['object', 'null'] },
+            matchedOffer: {
+              anyOf: [
+                { $ref: '#/components/schemas/MerchantOffer' },
+                { type: 'null' },
+              ],
+            },
+            allOffers: {
+              type: 'array',
+              items: { $ref: '#/components/schemas/MerchantOffer' },
+            },
+            discountAnalysis: {
+              anyOf: [
+                { $ref: '#/components/schemas/OfferDiscountAnalysis' },
+                { type: 'null' },
+              ],
+            },
+            priceHistory: {
+              anyOf: [
+                {
+                  $ref: '#/components/schemas/MasterProductPriceHistorySummary',
+                },
+                { type: 'null' },
+              ],
+            },
             reviewSummary: {
               anyOf: [
                 { $ref: '#/components/schemas/ReviewAnalysisSummary' },
@@ -4147,6 +4350,138 @@ function buildBaseRateOpenApiSpec(
               enum: ['basic', 'complete', 'excellent', null],
               description:
                 'Public quality tier of the review; null when it is not scored yet or is gated. The 0-100 value score is private to the writer.',
+            },
+          },
+        },
+        MerchantRecentReviewItem: {
+          type: 'object',
+          additionalProperties: true,
+          description:
+            'Recent audited buyer review entry returned inside `data.recent_reviews[]` by GET /api/v1/rate/merchants/{id}.',
+          required: [
+            ...AUDITED_REVIEW_BASE_REQUIRED,
+            'product_id',
+            'product_title',
+            'product_display_name',
+            'master_slug',
+            'master_category_slug',
+            'value_tier',
+          ],
+          properties: {
+            ...AUDITED_REVIEW_BASE_PROPERTIES,
+            product_id: { type: 'string', format: 'uuid' },
+            product_title: {
+              type: 'string',
+              description: 'Raw marketplace listing title.',
+            },
+            product_display_name: {
+              type: 'string',
+              description:
+                'Localized product display title for the requested `?locale=` (`vi`, `en`, or `cs`, defaulting to `vi`), falling back to `product_title`.',
+            },
+            product_display_names: LOCALIZED_DISPLAY_NAMES_MAP_SCHEMA,
+            master_slug: { type: ['string', 'null'] },
+            master_category_slug: { type: ['string', 'null'] },
+            value_tier: {
+              type: ['string', 'null'],
+              enum: ['basic', 'complete', 'excellent', null],
+              description:
+                'Public quality tier of the review; null when it is not scored yet or is gated.',
+            },
+          },
+        },
+        RecentReviewSampleItem: {
+          type: 'object',
+          additionalProperties: true,
+          description:
+            'Recent audited review sample entry returned inside `data.recentReviewsSample[]` by GET /api/v1/rate/stats.',
+          required: [
+            ...AUDITED_REVIEW_BASE_REQUIRED,
+            'productTitle',
+            'product_display_name',
+            'masterSlug',
+            'masterId',
+            'masterRouteHref',
+          ],
+          properties: {
+            ...AUDITED_REVIEW_BASE_PROPERTIES,
+            productTitle: {
+              type: 'string',
+              description: 'Raw marketplace listing title.',
+            },
+            product_display_name: {
+              type: 'string',
+              description:
+                'Localized product display title for the requested `?locale=` (`vi`, `en`, or `cs`, defaulting to `vi`), falling back to `productTitle`.',
+            },
+            productDisplayNames: LOCALIZED_DISPLAY_NAMES_MAP_SCHEMA,
+            masterSlug: { type: ['string', 'null'] },
+            masterId: { type: ['string', 'null'], format: 'uuid' },
+            masterRouteHref: { type: ['string', 'null'] },
+          },
+        },
+        PlatformStatsPayload: {
+          type: 'object',
+          additionalProperties: true,
+          description:
+            'Live platform telemetry, category product counts, and recent AI-audited review samples returned under `data` by GET /api/v1/rate/stats.',
+          required: [
+            'masterProductsCount',
+            'listingsCount',
+            'merchantsCount',
+            'priceObservationsCount',
+            'totalReviewsCount',
+            'authenticReviewsCount',
+            'filteredSeedingCount',
+            'authenticRatioPct',
+            'categoriesWithCounts',
+            'recentReviewsSample',
+          ],
+          properties: {
+            masterProductsCount: { type: 'integer', minimum: 0 },
+            listingsCount: { type: 'integer', minimum: 0 },
+            merchantsCount: { type: 'integer', minimum: 0 },
+            priceObservationsCount: { type: 'integer', minimum: 0 },
+            totalReviewsCount: { type: 'integer', minimum: 0 },
+            authenticReviewsCount: { type: 'integer', minimum: 0 },
+            filteredSeedingCount: { type: 'integer', minimum: 0 },
+            authenticRatioPct: {
+              type: 'number',
+              minimum: 0,
+              maximum: 100,
+            },
+            categoriesWithCounts: {
+              type: 'array',
+              items: {
+                type: 'object',
+                additionalProperties: true,
+                required: [
+                  'id',
+                  'parent_id',
+                  'name',
+                  'slug',
+                  'icon',
+                  'display_order',
+                  'productCount',
+                  'routeHref',
+                ],
+                properties: {
+                  id: { type: 'string', format: 'uuid' },
+                  parent_id: { type: ['string', 'null'], format: 'uuid' },
+                  name: { type: 'string' },
+                  slug: { type: 'string' },
+                  icon: { type: ['string', 'null'] },
+                  display_order: { type: 'integer' },
+                  productCount: { type: 'integer', minimum: 0 },
+                  routeHref: { type: 'string' },
+                },
+              },
+            },
+            recentReviewsSample: {
+              type: 'array',
+              items: {
+                $ref: '#/components/schemas/RecentReviewSampleItem',
+              },
             },
           },
         },
@@ -4287,6 +4622,487 @@ function buildBaseRateOpenApiSpec(
                 $ref: '#/components/schemas/ComboCartStoreGroup',
               },
             },
+          },
+        },
+        RateCategoryItem: {
+          type: 'object',
+          additionalProperties: true,
+          required: [
+            'id',
+            'parent_id',
+            'name',
+            'slug',
+            'icon',
+            'display_order',
+          ],
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+            parent_id: { type: ['string', 'null'], format: 'uuid' },
+            name: { type: 'string' },
+            slug: { type: 'string' },
+            icon: { type: ['string', 'null'] },
+            display_order: { type: 'integer' },
+          },
+        },
+        CategoryDirectoryFacets: {
+          type: 'object',
+          additionalProperties: true,
+          required: [
+            'currentCategory',
+            'categories',
+            'brands',
+            'totalUnfiltered',
+          ],
+          properties: {
+            currentCategory: {
+              anyOf: [
+                { $ref: '#/components/schemas/RateCategoryItem' },
+                { type: 'null' },
+              ],
+            },
+            categories: {
+              type: 'array',
+              items: { $ref: '#/components/schemas/RateCategoryItem' },
+            },
+            brands: {
+              type: 'array',
+              items: {
+                type: 'object',
+                required: ['name', 'count'],
+                properties: {
+                  name: { type: 'string' },
+                  count: { type: 'integer', minimum: 0 },
+                },
+              },
+            },
+            totalUnfiltered: { type: 'integer', minimum: 0 },
+          },
+        },
+        VersusPriceComparison: {
+          type: 'object',
+          additionalProperties: true,
+          required: [
+            'min_price_a',
+            'min_price_b',
+            'cheaper_slug',
+            'price_delta_vnd',
+            'price_delta_percent',
+          ],
+          properties: {
+            min_price_a: { type: 'number' },
+            min_price_b: { type: 'number' },
+            cheaper_slug: {
+              type: 'string',
+              description:
+                "Slug of the lower-priced product, or `'equal'` / `'unknown'` when prices match or are missing.",
+            },
+            price_delta_vnd: { type: 'number' },
+            price_delta_percent: { type: 'number' },
+          },
+        },
+        VersusCriteriaWeights: {
+          type: 'object',
+          additionalProperties: { type: 'number' },
+          properties: {
+            screen: { type: 'number' },
+            performance: { type: 'number' },
+            camera: { type: 'number' },
+            battery: { type: 'number' },
+            value: { type: 'number' },
+          },
+        },
+        VersusPersonaResult: {
+          type: 'object',
+          additionalProperties: true,
+          required: [
+            'persona',
+            'basis',
+            'is_tie',
+            'winner_slug',
+            'score_a_5',
+            'score_a_10',
+            'score_b_5',
+            'score_b_10',
+          ],
+          properties: {
+            persona: {
+              type: 'string',
+              enum: [
+                'default',
+                'photography',
+                'gaming',
+                'endurance',
+                'business',
+                'value_hunter',
+                'custom',
+              ],
+            },
+            basis: {
+              type: 'string',
+              enum: ['rating', 'rating_and_criteria'],
+            },
+            is_tie: { type: 'boolean' },
+            winner_slug: { type: 'string' },
+            score_a_5: { type: 'number' },
+            score_a_10: { type: 'number' },
+            score_b_5: { type: 'number' },
+            score_b_10: { type: 'number' },
+          },
+        },
+        ExtensionVariantCandidate: {
+          type: 'object',
+          additionalProperties: true,
+          required: ['storageGb', 'label', 'slug', 'minPrice', 'maxPrice'],
+          properties: {
+            storageGb: { type: 'integer' },
+            label: { type: 'string' },
+            slug: { type: 'string' },
+            minPrice: { type: 'number' },
+            maxPrice: { type: 'number' },
+          },
+        },
+        ProductLeaderboardStanding: {
+          type: 'object',
+          additionalProperties: true,
+          required: [
+            'criterion',
+            'rank',
+            'totalInCategory',
+            'score5',
+            'score10',
+            'categorySlug',
+          ],
+          properties: {
+            criterion: { type: 'string' },
+            rank: { type: 'integer', minimum: 1 },
+            totalInCategory: { type: 'integer', minimum: 1 },
+            score5: { type: 'number', minimum: 0, maximum: 5 },
+            score10: { type: 'number', minimum: 0, maximum: 10 },
+            categorySlug: {
+              $ref: '#/components/schemas/CanonicalRateCategorySlug',
+            },
+          },
+        },
+        ParsedProductUrl: {
+          type: 'object',
+          additionalProperties: true,
+          required: [
+            'isUrl',
+            'platform',
+            'platformShopId',
+            'platformItemId',
+            'internalSlug',
+          ],
+          properties: {
+            isUrl: { type: 'boolean' },
+            platform: {
+              type: ['string', 'null'],
+              enum: [...Object.keys(EXTENSION_CAPABILITY_MATRIX), 'rate', null],
+            },
+            platformShopId: { type: ['string', 'null'] },
+            platformItemId: { type: ['string', 'null'] },
+            internalSlug: { type: ['string', 'null'] },
+          },
+        },
+        PriceHistoryPoint: {
+          type: 'object',
+          additionalProperties: true,
+          required: [
+            'id',
+            'product_id',
+            'merchant_name',
+            'platform',
+            'is_official',
+            'price',
+            'price_original',
+            'recorded_at',
+            'source',
+          ],
+          properties: {
+            id: { type: 'integer' },
+            product_id: { type: 'string' },
+            merchant_name: { type: 'string' },
+            platform: { type: 'string' },
+            is_official: { type: 'boolean' },
+            price: { type: 'number' },
+            price_original: { type: ['number', 'null'] },
+            currency: PRICE_CURRENCY_SCHEMA,
+            recorded_at: { type: 'string', format: 'date-time' },
+            source: { type: ['string', 'null'] },
+          },
+        },
+        OfferDiscountAnalysis: {
+          type: 'object',
+          additionalProperties: true,
+          required: [
+            'product_id',
+            'merchant_name',
+            'platform',
+            'price_current',
+            'price_original',
+            'claimed_discount_pct',
+            'real_discount_vs_median_pct',
+            'historical_min_price',
+            'historical_max_price',
+            'historical_median_price',
+            'observation_count',
+            'verdict',
+            'badge_label',
+            'explanation',
+          ],
+          properties: {
+            product_id: { type: 'string' },
+            merchant_name: { type: 'string' },
+            platform: { type: 'string' },
+            price_current: { type: 'number' },
+            price_original: { type: ['number', 'null'] },
+            currency: PRICE_CURRENCY_SCHEMA,
+            claimed_discount_pct: { type: 'number' },
+            real_discount_vs_median_pct: { type: 'number' },
+            historical_min_price: { type: 'number' },
+            historical_max_price: { type: 'number' },
+            historical_median_price: { type: 'number' },
+            observation_count: { type: 'integer', minimum: 0 },
+            verdict: {
+              type: 'string',
+              enum: [
+                'fake_discount',
+                'suspicious_discount',
+                'genuine_deal',
+                'normal_price',
+              ],
+            },
+            badge_label: { type: 'string' },
+            explanation: { type: 'string' },
+            availability: {
+              type: 'string',
+              enum: ['in_stock', 'out_of_stock', 'discontinued'],
+            },
+          },
+        },
+        MasterProductPriceHistorySummary: {
+          type: 'object',
+          additionalProperties: true,
+          required: [
+            'points',
+            'byOffer',
+            'lowestEverPrice',
+            'lowestEverDate',
+            'lowestEverMerchant',
+            'highestEverPrice',
+            'currentMinPrice',
+            'fakeDiscountCount',
+            'genuineDealCount',
+          ],
+          properties: {
+            points: {
+              type: 'array',
+              items: { $ref: '#/components/schemas/PriceHistoryPoint' },
+            },
+            byOffer: {
+              type: 'object',
+              additionalProperties: {
+                $ref: '#/components/schemas/OfferDiscountAnalysis',
+              },
+            },
+            lowestEverPrice: { type: ['number', 'null'] },
+            lowestEverDate: { type: ['string', 'null'], format: 'date-time' },
+            lowestEverMerchant: { type: ['string', 'null'] },
+            highestEverPrice: { type: ['number', 'null'] },
+            currentMinPrice: { type: ['number', 'null'] },
+            fakeDiscountCount: { type: 'integer', minimum: 0 },
+            genuineDealCount: { type: 'integer', minimum: 0 },
+          },
+        },
+        WatchlistBestOffer: {
+          type: 'object',
+          additionalProperties: true,
+          required: [
+            'id',
+            'title',
+            'price',
+            'original_price',
+            'url',
+            'platform',
+            'merchant_name',
+            'is_official_mall',
+          ],
+          properties: {
+            id: { type: 'string' },
+            title: { type: 'string' },
+            price: { type: 'number' },
+            original_price: { type: 'number' },
+            url: { type: 'string' },
+            platform: { type: 'string' },
+            merchant_name: { type: 'string' },
+            is_official_mall: { type: 'boolean' },
+          },
+        },
+        PlatformCapability: {
+          type: 'object',
+          additionalProperties: true,
+          required: [
+            'platform',
+            'displayName',
+            'lookup',
+            'exactItemMatch',
+            'crossCatalogMatch',
+            'crowdVerifyQueue',
+          ],
+          properties: {
+            platform: {
+              $ref: '#/components/schemas/SupportedEcommercePlatform',
+            },
+            displayName: { type: 'string' },
+            lookup: { type: 'boolean' },
+            exactItemMatch: { type: 'boolean' },
+            crossCatalogMatch: { type: 'boolean' },
+            crowdVerifyQueue: { type: 'boolean' },
+          },
+        },
+        MerchantRiskBreakdown: {
+          type: 'object',
+          additionalProperties: true,
+          properties: {
+            total_reviews: { type: 'integer', minimum: 0 },
+            authentic_count: { type: 'integer', minimum: 0 },
+            coin_spam_count: { type: 'integer', minimum: 0 },
+            seeding_fake_count: { type: 'integer', minimum: 0 },
+            sabotage_or_bombing_count: { type: 'integer', minimum: 0 },
+            suspicious_ratio_pct: {
+              type: 'number',
+              minimum: 0,
+              maximum: 100,
+            },
+          },
+        },
+        CrossPlatformDealRadarItem: {
+          type: 'object',
+          additionalProperties: true,
+          required: [
+            'id',
+            'verdict',
+            'verdictBadgeVi',
+            'productSlug',
+            'productName',
+            'brand',
+            'categorySlug',
+            'productHref',
+            'imageUrl',
+            'platform',
+            'merchantId',
+            'merchantName',
+            'isOfficialMall',
+            'merchantRiskScore',
+            'offerUrl',
+            'priceCurrent',
+            'priceOriginal',
+            'marketMedianPrice',
+            'marketMinPrice',
+            'marketMaxPrice',
+            'savingsVsMedianVnd',
+            'savingsVsMedianPct',
+            'marketOfferCount',
+            'claimedDiscountPct',
+            'fakeMarkupPct',
+            'jreviewsScore10',
+            'explanationVi',
+          ],
+          properties: {
+            id: { type: 'string' },
+            verdict: {
+              type: 'string',
+              enum: [
+                'genuine_all_time_low',
+                'best_market_deal',
+                'inflated_fake_sale',
+              ],
+            },
+            verdictBadgeVi: { type: 'string' },
+            productSlug: { type: 'string' },
+            itemSlug: { type: 'string' },
+            variantKey: { type: ['string', 'null'] },
+            productName: { type: 'string' },
+            displayNames: LOCALIZED_DISPLAY_NAMES_MAP_SCHEMA,
+            brand: { type: 'string' },
+            categorySlug: {
+              $ref: '#/components/schemas/CanonicalRateCategorySlug',
+            },
+            productHref: { type: 'string' },
+            imageUrl: { type: ['string', 'null'] },
+            platform: { type: 'string' },
+            merchantId: { type: 'string' },
+            merchantName: { type: 'string' },
+            isOfficialMall: { type: 'boolean' },
+            merchantRiskScore: { type: ['number', 'null'] },
+            offerUrl: { type: 'string' },
+            currency: PRICE_CURRENCY_SCHEMA,
+            priceCurrent: { type: 'number' },
+            priceOriginal: { type: ['number', 'null'] },
+            marketMedianPrice: { type: 'number' },
+            marketMinPrice: { type: 'number' },
+            marketMaxPrice: { type: 'number' },
+            savingsVsMedianVnd: { type: 'number' },
+            savingsVsMedianPct: { type: 'number' },
+            marketOfferCount: { type: 'integer' },
+            claimedDiscountPct: { type: 'number' },
+            fakeMarkupPct: { type: 'number' },
+            jreviewsScore10: { type: ['number', 'null'] },
+            explanationVi: { type: 'string' },
+          },
+        },
+        CrossPlatformPriceSpreadItem: {
+          type: 'object',
+          additionalProperties: true,
+          required: [
+            'id',
+            'productSlug',
+            'productName',
+            'brand',
+            'categorySlug',
+            'productHref',
+            'imageUrl',
+            'platformCount',
+            'offerCount',
+            'minPrice',
+            'maxPrice',
+            'medianPrice',
+            'spreadVnd',
+            'spreadPct',
+            'cheapestPlatform',
+            'cheapestMerchantName',
+            'cheapestOfferUrl',
+            'priciestPlatform',
+            'priciestMerchantName',
+            'explanationVi',
+          ],
+          properties: {
+            id: { type: 'string' },
+            productSlug: { type: 'string' },
+            itemSlug: { type: 'string' },
+            variantKey: { type: ['string', 'null'] },
+            productName: { type: 'string' },
+            displayNames: LOCALIZED_DISPLAY_NAMES_MAP_SCHEMA,
+            brand: { type: 'string' },
+            categorySlug: {
+              $ref: '#/components/schemas/CanonicalRateCategorySlug',
+            },
+            productHref: { type: 'string' },
+            imageUrl: { type: ['string', 'null'] },
+            currency: PRICE_CURRENCY_SCHEMA,
+            platformCount: { type: 'integer' },
+            offerCount: { type: 'integer' },
+            minPrice: { type: 'number' },
+            maxPrice: { type: 'number' },
+            medianPrice: { type: 'number' },
+            spreadVnd: { type: 'number' },
+            spreadPct: { type: 'number' },
+            cheapestPlatform: { type: 'string' },
+            cheapestMerchantName: { type: 'string' },
+            cheapestOfferUrl: { type: 'string' },
+            priciestPlatform: { type: 'string' },
+            priciestMerchantName: { type: 'string' },
+            explanationVi: { type: 'string' },
           },
         },
       },
@@ -4449,7 +5265,9 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
         type: 'array',
         items: { $ref: '#/components/schemas/MerchantOffer' },
       },
-      priceHistory: { type: 'object', additionalProperties: true },
+      priceHistory: {
+        $ref: '#/components/schemas/MasterProductPriceHistorySummary',
+      },
       radarSignal: RADAR_DETAIL_REF,
       stats: {
         type: 'object',

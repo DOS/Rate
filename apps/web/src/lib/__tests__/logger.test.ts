@@ -136,6 +136,104 @@ function main() {
     false
   );
 
+  // Adversarial 50k inputs must complete well under 50 ms (ReDoS hardening #2558).
+  const adversarialInputs = [
+    'a'.repeat(50000),
+    'a@'.repeat(25000),
+    `https://${'a'.repeat(50000)}`,
+    ' '.repeat(50000),
+    'Bearer '.repeat(10000),
+    `eyJ${'a'.repeat(50000)}`,
+  ];
+  for (const input of adversarialInputs) {
+    const start = performance.now();
+    const scrubbed = redact(input);
+    const elapsedMs = performance.now() - start;
+    assert.equal(typeof scrubbed, 'string');
+    assert.ok(
+      elapsedMs < 50,
+      `Expected redact on adversarial input (${input.slice(0, 16)}...) < 50ms, got ${elapsedMs.toFixed(2)}ms`
+    );
+  }
+
+  // Error code and digest are redacted (PII scrubbed, BigInt safe, ordinary codes preserved).
+  const errWithPiiCode = Object.assign(new Error('db failure'), {
+    code: 'auth failed for victim@example.com via https://user:secret@host/path',
+    digest: 'bearer mySecretToken12345',
+  });
+  const serializedPiiCode = serializeError(errWithPiiCode);
+  assert.equal(
+    serializedPiiCode.code,
+    'auth failed for [email] via https://user:[redacted]@host/path'
+  );
+  assert.equal(serializedPiiCode.digest, 'Bearer [redacted]');
+
+  const errWithBigIntCode = Object.assign(new Error('bigint code'), {
+    code: BigInt('9007199254740999'),
+    digest: 404,
+  });
+  const serializedBigIntCode = serializeError(errWithBigIntCode);
+  assert.equal(serializedBigIntCode.code, '9007199254740999');
+  assert.equal(serializedBigIntCode.digest, 404);
+  assert.doesNotThrow(() => JSON.stringify(serializedBigIntCode));
+
+  const errOrdinaryCode = Object.assign(new Error('not found'), {
+    code: 'PGRST116',
+    digest: 404,
+  });
+  const serializedOrdinary = serializeError(errOrdinaryCode);
+  assert.equal(serializedOrdinary.code, 'PGRST116');
+  assert.equal(serializedOrdinary.digest, 404);
+
+  // URL instances preserve path/host while redacting embedded credentials instead of becoming {}.
+  const urlWithCreds = new URL('https://user:secret@host.example.com/path?q=1');
+  const redactedUrl = redact({ target: urlWithCreds }) as Record<
+    string,
+    unknown
+  >;
+  assert.equal(
+    redactedUrl.target,
+    'https://user:[redacted]@host.example.com/path?q=1'
+  );
+  assert.equal(
+    redact(new URL('https://user:secret@host/path')),
+    'https://user:[redacted]@host/path'
+  );
+
+  // Throwing toJSON() methods or getters cannot crash logger callers.
+  const [toJsonMethodLine] = capture(() =>
+    createLogger('api.safe').error('method boom', {
+      payload: {
+        toJSON() {
+          throw new Error('toJSON method failed');
+        },
+      },
+    })
+  );
+  const parsedMethodFallback = JSON.parse(toJsonMethodLine!);
+  assert.equal(parsedMethodFallback.level, 'error');
+  assert.equal(parsedMethodFallback.scope, 'api.safe');
+  assert.equal(parsedMethodFallback.msg, 'method boom');
+  assert.equal(parsedMethodFallback.serializationError, true);
+
+  const getterPayload = {};
+  Object.defineProperty(getterPayload, 'toJSON', {
+    enumerable: true,
+    get() {
+      throw new Error('toJSON getter failed');
+    },
+  });
+  const [toJsonGetterLine] = capture(() =>
+    createLogger('api.safe').warn('getter boom', {
+      payload: getterPayload,
+    })
+  );
+  const parsedGetterFallback = JSON.parse(toJsonGetterLine!);
+  assert.equal(parsedGetterFallback.level, 'warn');
+  assert.equal(parsedGetterFallback.scope, 'api.safe');
+  assert.equal(parsedGetterFallback.msg, 'getter boom');
+  assert.equal(parsedGetterFallback.serializationError, true);
+
   console.warn('✅ Structured logger suite passed');
 }
 

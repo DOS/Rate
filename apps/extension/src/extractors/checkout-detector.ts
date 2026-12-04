@@ -807,6 +807,34 @@ function hasCardLikeDigitSequence(text: string): boolean {
 const VN_PHONE_IN_TEXT_REGEX =
   /(?:^|[^\p{L}\p{N}])(?:\(\s*\+84\s*\)[\s.-]{0,2}0?[235789]|\+84[\s.-]{0,2}0?[235789]|0[235789])[\s.-]{0,2}(?:\d[\s.-]{0,2}){7,8}\d(?![\p{L}\p{N}])/u;
 
+const TRAILING_EMAIL_PUNCTUATION = new Set([
+  '(',
+  ')',
+  '<',
+  '>',
+  '[',
+  ']',
+  '{',
+  '}',
+  '"',
+  "'",
+  ',',
+  ';',
+  ':',
+  '.',
+  '!',
+  '?',
+]);
+
+/** Linear O(n) helper trimming trailing email-wrapper punctuation without regex backtracking. */
+export function trimTrailingEmailPunctuation(value: string): string {
+  let end = value.length;
+  while (end > 0 && TRAILING_EMAIL_PUNCTUATION.has(value[end - 1]!)) {
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
 export function looksLikePiiText(raw: string): boolean {
   const bounded = raw.slice(0, 500);
   // Email address check: scan every '@' occurrence, strip surrounding punctuation,
@@ -819,7 +847,7 @@ export function looksLikePiiText(raw: string): boolean {
         .replace(/^[()<>[\]{}"',;:]+/, '')
         .replace(/^(?:e-?mail|mail):/i, '');
       const rawRight = bounded.slice(atIdx + 1).split(/\s+/)[0] ?? '';
-      const right = rawRight.replace(/[()<>[\]{}"',;:.!?]+$/, '');
+      const right = trimTrailingEmailPunctuation(rawRight);
       if (
         left.length >= 1 &&
         left.length <= 64 &&

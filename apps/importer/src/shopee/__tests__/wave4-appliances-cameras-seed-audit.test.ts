@@ -27,9 +27,9 @@ import {
 import { requiredSpecGroups, seedMasterSpecUpdate } from '../jobs/backfill-specs.js';
 
 const WASHER_KEYS = [
-  'toshiba:aw-m905bvmk:unknown',
-  'toshiba:aw-m1100pvmk:unknown',
-  'toshiba:aw-dm1100pvkk:unknown',
+  'toshiba:aw-m905bv:unknown',
+  'toshiba:aw-m1100pv:unknown',
+  'toshiba:aw-dm1100pv:unknown',
 ];
 const AC_KEYS = ['casper:qc-09iu36a:unknown', 'casper:jc-09iu36:unknown'];
 const CAMERA_KEYS = [
@@ -203,7 +203,7 @@ test('values stated by the manufacturer pages are carried exactly', () => {
   const custom = (key: string) => at(key).specifications.custom_fields ?? {};
 
   // Washers: Toshiba's tables (2026-12-02).
-  const m905 = custom('toshiba:aw-m905bvmk:unknown');
+  const m905 = custom('toshiba:aw-m905bv:unknown');
   assert.equal(m905.capacity_kg, 8);
   assert.equal(m905.drum_type, 'top_load');
   assert.equal(m905.spin_rpm, 700);
@@ -213,17 +213,15 @@ test('values stated by the manufacturer pages are carried exactly', () => {
   assert.equal(m905.power_w, 400);
   assert.equal(m905.weight_kg, 32);
   assert.ok(
-    at('toshiba:aw-m905bvmk:unknown').specifications.design?.dimensions?.startsWith(
-      '515 x 525 x 940'
-    )
+    at('toshiba:aw-m905bv:unknown').specifications.design?.dimensions?.startsWith('515 x 525 x 940')
   );
-  const m1100 = custom('toshiba:aw-m1100pvmk:unknown');
+  const m1100 = custom('toshiba:aw-m1100pv:unknown');
   assert.equal(m1100.capacity_kg, 10);
   assert.equal(m1100.water_liters, 164);
   assert.equal(m1100.energy_wh_per_kg, 5.12);
   assert.equal(m1100.weight_kg, 41);
   assert.equal(m1100.power_w, undefined, 'the M1100 page states no wash power');
-  const dm1100 = custom('toshiba:aw-dm1100pvkk:unknown');
+  const dm1100 = custom('toshiba:aw-dm1100pv:unknown');
   assert.equal(dm1100.energy_wh_per_kg, 2.46);
   assert.equal(dm1100.power_w, 450);
   assert.equal(dm1100.weight_kg, 37);
@@ -301,11 +299,11 @@ test('values stated by the manufacturer pages are carried exactly', () => {
 
 /** Listing titles the chains use today (`rate.products`, 2026-12-02) for these keys. */
 const CENSUS_TITLES: ReadonlyArray<readonly [string, string]> = [
-  ['Máy giặt Toshiba 8 kg AW-M905BV(MK)', 'toshiba:aw-m905bvmk:unknown'],
-  ['Máy giặt TOSHIBA 8kg AW-M905BV(MK) màu đen', 'toshiba:aw-m905bvmk:unknown'],
-  ['Máy giặt Toshiba 10 kg AW-M1100PV(MK)', 'toshiba:aw-m1100pvmk:unknown'],
-  ['Toshiba 10 Kg AW-M1100PV(MK)', 'toshiba:aw-m1100pvmk:unknown'],
-  ['Máy giặt cửa trên Toshiba Inverter 10 kg AW-DM1100PV(KK)', 'toshiba:aw-dm1100pvkk:unknown'],
+  ['Máy giặt Toshiba 8 kg AW-M905BV(MK)', 'toshiba:aw-m905bv:unknown'],
+  ['Máy giặt TOSHIBA 8kg AW-M905BV(MK) màu đen', 'toshiba:aw-m905bv:unknown'],
+  ['Máy giặt Toshiba 10 kg AW-M1100PV(MK)', 'toshiba:aw-m1100pv:unknown'],
+  ['Toshiba 10 Kg AW-M1100PV(MK)', 'toshiba:aw-m1100pv:unknown'],
+  ['Máy giặt cửa trên Toshiba Inverter 10 kg AW-DM1100PV(KK)', 'toshiba:aw-dm1100pv:unknown'],
   ['Máy lạnh Casper Inverter 1 HP QC-09IU36A', 'casper:qc-09iu36a:unknown'],
   ['Điều hòa 1 chiều CASPER Inverter PrimeAir QC-09IU36A 9.000 BTU', 'casper:qc-09iu36a:unknown'],
   [
@@ -368,7 +366,7 @@ test('Items group the variants by model; each seed makes a draft spec update', (
 });
 
 test('the merge keeps what the crawl wrote (price text, spread audit) and adds the sourced specs', () => {
-  const seed = ALL.find(s => s.model_key === 'toshiba:aw-m905bvmk:unknown')!;
+  const seed = ALL.find(s => s.model_key === 'toshiba:aw-m905bv:unknown')!;
   const existing = {
     specifications: {
       category_slug: 'washing-machines',

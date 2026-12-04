@@ -4,6 +4,7 @@ import {
   cleanPlaceBrand,
 } from '@repo/shared-data/rules';
 import { isServiceCategorySlug } from './rate-domain-core';
+import { trimOuterChars } from './string-trim';
 
 // Directory, leaderboard, facets and sitemap per Item (DOS/Rate#1155; design
 // doc `Docs/Proposals/2026-10-27-item-variant-listing-model.md`, 5.1): one
@@ -263,11 +264,9 @@ export function resolveVariantLabelKind(
 ): VariantLabelKind {
   const clean =
     typeof categorySlugOrPath === 'string'
-      ? (categorySlugOrPath
-          .trim()
-          .toLowerCase()
-          .replace(/^\/+|\/+$/g, '')
-          .split('/')[0] ?? '')
+      ? (trimOuterChars(categorySlugOrPath.trim().toLowerCase(), '/').split(
+          '/'
+        )[0] ?? '')
       : '';
   if (!clean || STORAGE_VARIANT_CATEGORY_SLUGS.has(clean)) {
     return 'storage';

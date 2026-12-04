@@ -1,15 +1,14 @@
 // Rate.vn v3.0 Design System Tokens (Review & Rating-First Architecture)
 :root,
 [data-bs-theme='light'] {
-  --bs-body-bg: #f8fafc;
-  --bs-body-color: #0f172a;
   --paragraphColor: #334155;
   --headingColor: #0f172a;
-  --bs-link-color-rgb: 15, 23, 42;
-  --bs-link-hover-color-rgb: 216, 48, 48;
-  --bs-code-color: #4f46e5;
-  --bs-highlight-color: #0f172a;
-  --bs-highlight-bg: #fef3c7;
+  --rate-heading-color: inherit;
+  --rate-link-color-rgb: 15, 23, 42;
+  --rate-link-hover-color-rgb: 216, 48, 48;
+  --rate-code-color: #4f46e5;
+  --rate-highlight-color: #0f172a;
+  --rate-highlight-bg: #fef3c7;
 
   // Rate.vn v3.0 Semantic Tokens
   --rate-bg-canvas: #f8fafc;
@@ -135,7 +134,7 @@
   --rate-crimson-text: #ff6b6b;
   --rate-focus-ring: #ff6b6b;
   // Light inks on obsidian (all at least 6:1 on #181d29)
-  --bs-code-color: #a5b4fc;
+  --rate-code-color: #a5b4fc;
   --rate-ink-primary: #ff6b6b;
   --rate-ink-success: #34d399;
   --rate-ink-danger: #ff6b6b;
@@ -145,9 +144,8 @@
   --headingColor: #f8fafc;
   // Element rules in style.scss and bootstrap.scss read these variables
   --paragraphColor: #cbd5e1;
-  --bs-body-color: #f8fafc;
-  --bs-link-color-rgb: 248, 250, 252;
-  --bs-link-hover-color-rgb: 255, 107, 107;
+  --rate-link-color-rgb: 248, 250, 252;
+  --rate-link-hover-color-rgb: 255, 107, 107;
   background-color: var(--rate-bg-canvas);
   color: var(--rate-fg-primary);
 }
@@ -178,7 +176,7 @@
   --rate-ink-secondary: #94a3b8;
   --rate-ink-warning: #ffc107;
   --rate-ink-info: #0dcaf0;
-  --bs-code-color: #a5b4fc;
+  --rate-code-color: #a5b4fc;
 }
 
 // A solid white or light island inside a dark ground (an input group on the
@@ -191,7 +189,7 @@
   --rate-ink-secondary: #545b62;
   --rate-ink-warning: #7a5000;
   --rate-ink-info: #0a6c7d;
-  --bs-code-color: #4f46e5;
+  --rate-code-color: #4f46e5;
 }
 
 // The score badges carry light-only literal tints; on the dark surface they

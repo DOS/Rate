@@ -8,6 +8,8 @@ const webRoot = join(here, '../../../..');
 const webSrcDir = join(webRoot, 'src');
 const scssDir = join(here, '../scss');
 const bootstrapScssPath = join(scssDir, 'bootstrap.scss');
+const customScssPath = join(scssDir, '_custom.scss');
+const themeScssPath = join(scssDir, '_theme.scss');
 const packageJsonPath = join(webRoot, 'package.json');
 const nextConfigPath = join(webRoot, 'next.config.mjs');
 
@@ -47,6 +49,8 @@ function main() {
   const packageJsonRaw = readFileSync(packageJsonPath, 'utf8');
   const nextConfigRaw = readFileSync(nextConfigPath, 'utf8');
   const bootstrapScssRaw = readFileSync(bootstrapScssPath, 'utf8');
+  const customScssRaw = readFileSync(customScssPath, 'utf8');
+  const themeScssRaw = readFileSync(themeScssPath, 'utf8');
   const selfSrc = readFileSync(fileURLToPath(import.meta.url), 'utf8');
 
   // 0. Zero em-dashes or en-dashes across touched files.
@@ -54,6 +58,8 @@ function main() {
     ['apps/web/package.json', packageJsonRaw],
     ['apps/web/next.config.mjs', nextConfigRaw],
     ['bootstrap.scss', bootstrapScssRaw],
+    ['_custom.scss', customScssRaw],
+    ['_theme.scss', themeScssRaw],
     ['bootstrap-removal.test.ts', selfSrc],
   ] as const) {
     assert.equal(
@@ -63,12 +69,12 @@ function main() {
     );
   }
 
-  // 0b. Keep bootstrap.scss raw size under the tightened post-pruning cap
-  //     (DOS/Rate#2523: 8,026 B -> 7,805 B after pruning 8 unreferenced :root --bs-* defs).
+  // 0b. Keep bootstrap.scss raw size under the tightened post-migration cap
+  //     (DOS/Rate#2523: 8,026 B -> 7,805 B; DOS/Rate#2546: 7,805 B -> 7,566 B).
   const bootstrapRawBytes = Buffer.byteLength(bootstrapScssRaw, 'utf8');
   assert.ok(
-    bootstrapRawBytes <= 7900,
-    `bootstrap.scss raw size (${bootstrapRawBytes} B) must stay <= 7,900 B (before 8,026 B -> after 7,805 B)`
+    bootstrapRawBytes <= 7650,
+    `bootstrap.scss raw size (${bootstrapRawBytes} B) must stay <= 7,650 B (before 7,805 B -> after 7,566 B)`
   );
 
   // 1. apps/web/package.json has zero bootstrap dependency in dependencies or devDependencies.
@@ -94,24 +100,14 @@ function main() {
     'apps/web/next.config.mjs must not reference node_modules/bootstrap'
   );
 
-  // 3. Collect all --bs-* definitions from apps/web/src/app/style/scss/*.scss.
-  const definedBsVars = new Set<string>();
+  // 3. Scan all non-test .css and .scss files across apps/web/src and enforce
+  //    zero --bs-* definitions and zero var(--bs-*) references (DOS/Rate#2546).
   const scssFiles = collectScssFiles(scssDir);
   assert.ok(
     scssFiles.length > 0,
     'apps/web/src/app/style/scss must contain .scss files'
   );
-  for (const scssFile of scssFiles) {
-    const src = readFileSync(scssFile, 'utf8');
-    for (const m of src.matchAll(/(--bs-[a-zA-Z0-9_-]+)\s*:[^;]*;/g)) {
-      if (m[1]) definedBsVars.add(m[1]);
-    }
-  }
 
-  // 4. Scan all non-test .css and .scss files across apps/web/src and enforce:
-  //    (a) every var(--bs-*) reference has a matching --bs-*: ...; definition in scss/*.scss
-  //    (b) every --bs-* defined in scss/*.scss is referenced by at least one var(--bs-*)
-  //    (c) zero --bs-* references exist in CSS/SCSS files outside src/app/style/scss/
   const allStyleFiles = collectStyleFiles(webSrcDir);
   const relStyleFiles = allStyleFiles.map((f) =>
     relative(webRoot, f).split('\\').join('/')
@@ -127,78 +123,87 @@ function main() {
     );
   }
 
-  const referencedBsVars = new Map<string, string[]>();
-  const externalBsRefs = new Map<string, string[]>();
+  const bsDefsByFile = new Map<string, string[]>();
+  const bsVarRefsByFile = new Map<string, string[]>();
+  const bsTokensByFile = new Map<string, string[]>();
   for (const styleFile of allStyleFiles) {
     const src = readFileSync(styleFile, 'utf8');
     const rel = relative(webRoot, styleFile).split('\\').join('/');
-    const isScssPartial = rel.startsWith('src/app/style/scss/');
-    if (!isScssPartial) {
-      const outsideMatches = [...src.matchAll(/--bs-[a-zA-Z0-9_-]+/g)].map(
-        (m) => m[0]
-      );
-      if (outsideMatches.length > 0) {
-        externalBsRefs.set(rel, outsideMatches);
-      }
-    }
-    for (const m of src.matchAll(/var\(\s*(--bs-[a-zA-Z0-9_-]+)/g)) {
-      const name = m[1];
-      if (!name) continue;
-      const files = referencedBsVars.get(name) ?? [];
-      if (!files.includes(rel)) files.push(rel);
-      referencedBsVars.set(name, files);
-    }
-  }
-
-  for (const expected of migratedModuleFiles) {
-    assert.deepEqual(
-      externalBsRefs.get(expected) ?? [],
-      [],
-      `${expected} must have zero --bs- references`
+    const defs = [...src.matchAll(/(--bs-[a-zA-Z0-9_-]+)\s*:[^;]*;/g)].map(
+      (m) => m[1] ?? ''
     );
+    if (defs.length > 0) bsDefsByFile.set(rel, defs);
+    const varRefs = [...src.matchAll(/var\(\s*(--bs-[a-zA-Z0-9_-]+)/g)].map(
+      (m) => m[1] ?? ''
+    );
+    if (varRefs.length > 0) bsVarRefsByFile.set(rel, varRefs);
+    const allTokens = [...src.matchAll(/--bs-[a-zA-Z0-9_-]+/g)].map(
+      (m) => m[0]
+    );
+    if (allTokens.length > 0) bsTokensByFile.set(rel, allTokens);
   }
+
   assert.deepEqual(
-    [...externalBsRefs.entries()],
+    [...bsDefsByFile.entries()],
     [],
-    `zero --bs- references may exist outside apps/web/src/app/style/scss/: ${JSON.stringify([...externalBsRefs.entries()])}`
+    `zero --bs-* definitions may exist in apps/web/src: ${JSON.stringify([...bsDefsByFile.entries()])}`
+  );
+  assert.deepEqual(
+    [...bsVarRefsByFile.entries()],
+    [],
+    `zero var(--bs-*) references may exist in apps/web/src: ${JSON.stringify([...bsVarRefsByFile.entries()])}`
+  );
+  assert.deepEqual(
+    [...bsTokensByFile.entries()],
+    [],
+    `zero --bs-* tokens may exist in non-test CSS/SCSS files in apps/web/src: ${JSON.stringify([...bsTokensByFile.entries()])}`
   );
 
-  assert.ok(
-    referencedBsVars.size > 0,
-    'expected at least one var(--bs-*) reference in apps/web/src'
-  );
-  // Active --bs-* definitions upper bound (DOS/Rate#2523: 26 -> 16).
-  // The 10 pruned vars (--bs-white, --bs-primary, --bs-secondary, --bs-dark,
-  // --bs-primary-bg-subtle, --bs-link-color, --bs-link-hover-color,
-  // --bs-border-color, --bs-nav-color, --bs-muted) were migrated to native
-  // --rate-* tokens or explicit values in _custom.scss and style.scss.
-  assert.ok(
-    definedBsVars.size <= 16,
-    `active --bs-* definitions (${definedBsVars.size}) must stay <= 16 (26 -> 16 after DOS/Rate#2523)`
-  );
-  for (const [varName, files] of referencedBsVars.entries()) {
+  // 4. Verify bootstrap.scss defines :root --rate-* tokens and every var(--rate-*)
+  //    in @layer bootstrap-reboot resolves to a defined :root --rate-* token.
+  const bootstrapRateDefs = new Set<string>();
+  for (const m of bootstrapScssRaw.matchAll(
+    /(--rate-[a-zA-Z0-9_-]+)\s*:[^;]*;/g
+  )) {
+    if (m[1]) bootstrapRateDefs.add(m[1]);
+  }
+  const expectedBootstrapRateTokens = [
+    '--rate-font-sans',
+    '--rate-font-mono',
+    '--rate-fg-primary',
+    '--rate-bg-canvas',
+    '--rate-fg-secondary',
+    '--rate-heading-color',
+    '--rate-link-color-rgb',
+    '--rate-link-hover-color-rgb',
+    '--rate-code-color',
+    '--rate-highlight-color',
+    '--rate-highlight-bg',
+  ] as const;
+  for (const token of expectedBootstrapRateTokens) {
     assert.ok(
-      definedBsVars.has(varName),
-      `${varName} referenced in ${files.join(', ')} must be defined in apps/web/src/app/style/scss/*.scss`
-    );
-    assert.deepEqual(
-      files,
-      ['src/app/style/scss/bootstrap.scss'],
-      `${varName} must only be referenced inside bootstrap.scss reboot (found in ${files.join(', ')})`
+      bootstrapRateDefs.has(token),
+      `bootstrap.scss :root must define ${token}`
     );
   }
-
-  const deadBsVars = [...definedBsVars].filter(
-    (varName) => !referencedBsVars.has(varName)
-  );
-  assert.deepEqual(
-    deadBsVars,
-    [],
-    `every --bs-* defined in apps/web/src/app/style/scss/*.scss must be referenced via var(--bs-*) (dead: ${deadBsVars.join(', ')})`
+  for (const m of bootstrapScssRaw.matchAll(
+    /var\(\s*(--rate-[a-zA-Z0-9_-]+)/g
+  )) {
+    const token = m[1];
+    if (!token) continue;
+    assert.ok(
+      bootstrapRateDefs.has(token),
+      `bootstrap.scss reboot references ${token} which must be defined in bootstrap.scss :root`
+    );
+  }
+  assert.match(
+    bootstrapScssRaw,
+    /@layer\s+bootstrap-reboot\s*\{/,
+    'bootstrap.scss must keep @layer bootstrap-reboot'
   );
 
   console.warn(
-    `bootstrap-removal: ok (scanned=${allStyleFiles.length} style files, defined=${definedBsVars.size} --bs- vars, referenced=${referencedBsVars.size}, dead=0)`
+    `bootstrap-removal: ok (scanned=${allStyleFiles.length} style files, --bs- defs=0, --bs- refs=0, bootstrap --rate- tokens=${bootstrapRateDefs.size})`
   );
 }
 

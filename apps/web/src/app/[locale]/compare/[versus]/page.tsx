@@ -36,6 +36,7 @@ import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import VersusInteractiveScoreboard from '@/components/compare/VersusInteractiveScoreboard';
 import VersusMatchupSwitcher from '@/components/compare/VersusMatchupSwitcher';
 import ClientMessages from '@/components/providers/ClientMessages';
+import JsonLd from '@/components/seo/JsonLd';
 import { withScoringSpecs } from '@/lib/hero-products';
 import {
   formatProductDisplayTitle,
@@ -329,12 +330,7 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
       >
-        <script
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{
-            __html: JSON.stringify(itemListSchema).replace(/</g, '\\u003c'),
-          }}
-        />
+        <JsonLd data={itemListSchema} />
 
         {/* DESIGN.md v3.0 1v1 Head-to-Head Hero Scoreboard */}
         <section

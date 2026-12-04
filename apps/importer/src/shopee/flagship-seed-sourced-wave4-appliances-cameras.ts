@@ -420,8 +420,8 @@ function djiPocket4(combo: 'Standard' | 'Creator'): FlagshipDeviceSeed {
 
 export const SOURCED_SEEDS_WAVE4_WASHERS: FlagshipDeviceSeed[] = [
   toshibaWasher({
-    model: 'AW-M905BV(MK)',
-    itemSlug: 'aw-m905bvmk',
+    model: 'AW-M905BV',
+    itemSlug: 'aw-m905bv',
     url: TOSHIBA_M905,
     capacityKg: 8,
     dimensions: '515 x 525 x 940',
@@ -436,8 +436,8 @@ export const SOURCED_SEEDS_WAVE4_WASHERS: FlagshipDeviceSeed[] = [
     aliases: ['Máy giặt Toshiba 8 kg AW-M905BV(MK)', 'Máy giặt TOSHIBA 8kg AW-M905BV(MK) màu đen'],
   }),
   toshibaWasher({
-    model: 'AW-M1100PV(MK)',
-    itemSlug: 'aw-m1100pvmk',
+    model: 'AW-M1100PV',
+    itemSlug: 'aw-m1100pv',
     url: TOSHIBA_M1100,
     capacityKg: 10,
     series: 'T06',
@@ -456,8 +456,8 @@ export const SOURCED_SEEDS_WAVE4_WASHERS: FlagshipDeviceSeed[] = [
     ],
   }),
   toshibaWasher({
-    model: 'AW-DM1100PV(KK)',
-    itemSlug: 'aw-dm1100pvkk',
+    model: 'AW-DM1100PV',
+    itemSlug: 'aw-dm1100pv',
     url: TOSHIBA_DM1100,
     capacityKg: 10,
     series: 'T06',
