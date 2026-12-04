@@ -327,7 +327,13 @@ test('a metadata-less re-crawl takes the pack of the stored listing, so the key 
     p.supabase = client;
     return p as unknown as {
       withStoredFormulaPack: <
-        T extends { title: string; platform?: string; itemId: string; metadata?: unknown },
+        T extends {
+          title: string;
+          platform?: string;
+          itemId: string;
+          metadata?: unknown;
+          categorySlug?: string | null;
+        },
       >(
         product: T
       ) => Promise<T>;
@@ -356,5 +362,8 @@ test('a metadata-less re-crawl takes the pack of the stored listing, so the key 
   assert.equal(await pipeline(stored({})).withStoredFormulaPack(titled), titled);
   const own = { ...crawl, metadata: { custom_fields: { weight_or_size: '800g' } } };
   assert.equal(await pipeline(stored({})).withStoredFormulaPack(own), own);
+  // Another category than mother-baby reads nothing either.
+  const other = { ...crawl, categorySlug: 'cosmetics' };
+  assert.equal(await pipeline(stored({})).withStoredFormulaPack(other), other);
   assert.deepEqual(reads, []);
 });

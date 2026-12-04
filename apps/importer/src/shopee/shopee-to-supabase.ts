@@ -689,8 +689,16 @@ export class ShopeeIngestionPipeline {
    * packless formula title reads the stored row, and only the pack is carried over.
    */
   private async withStoredFormulaPack<
-    T extends { title: string; platform?: string; itemId: string; metadata?: unknown },
+    T extends {
+      title: string;
+      platform?: string;
+      itemId: string;
+      metadata?: unknown;
+      categorySlug?: string | null;
+    },
   >(product: T): Promise<T> {
+    // A caller that names another category than mother-baby skips the read.
+    if (product.categorySlug && product.categorySlug !== 'mother-baby') return product;
     if (!formulaTitleNeedsPack(product.title) || storedFormulaPack(product.metadata))
       return product;
     const { data, error } = await this.supabase
