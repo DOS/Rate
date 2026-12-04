@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { Button } from '@/components/ui/button';
-import { trimOuterChars } from '@/components/trim-chars';
+import { trimOuterChars } from '@/lib/string-trim';
 import { escapeCsvCell } from '@/lib/csv-safe';
 
 const CONTROL_CHARS_RE = /\p{Cc}+/gu;

@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import ExportMenu from '@/components/elementary/ExportMenu';
 import { Button } from '@/components/ui/button';
-import { trimOuterChars, trimTrailingChars } from '@/components/trim-chars';
+import { trimOuterChars, trimTrailingChars } from '@/lib/string-trim';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import {
   RADAR_CSV_HEADERS,

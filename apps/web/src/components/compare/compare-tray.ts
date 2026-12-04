@@ -8,7 +8,7 @@ import {
   resolveListingPriceCurrency,
   resolveProductImageUrl,
 } from '@/lib/rate-domain';
-import { trimOuterChars } from '@/components/trim-chars';
+import { trimOuterChars } from '@/lib/string-trim';
 
 export interface CompareTrayItem {
   slug: string;
