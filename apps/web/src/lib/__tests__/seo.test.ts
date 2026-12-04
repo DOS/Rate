@@ -21,6 +21,7 @@ import {
   SOCIAL_TRUTH_CARD_WIDTH,
   absoluteUrl,
   buildBreadcrumbListNode,
+  buildMerchantDetailJsonLd,
   buildOgTruthCardImage,
   buildOgTruthCardPath,
   buildProductNotesItemList,
@@ -39,6 +40,7 @@ import {
   normalizeOgLocale,
   pageOpenGraph,
   parseOgVersusPair,
+  safeExternalHttpUrl,
   sanitizeJsonLdOffers,
   siteJsonLd,
   staticPageJsonLd,
@@ -277,6 +279,141 @@ function main() {
     'utf8'
   );
   assert.match(merchantPageSrc, /export const revalidate = 300;/);
+  assert.match(merchantPageSrc, /buildMerchantDetailJsonLd\(/);
+
+  // safeExternalHttpUrl (#2714): allow clean http/https external hosts, reject unsafe schemes, creds, localhost/private IPs.
+  assert.equal(safeExternalHttpUrl('https://anker.vn'), 'https://anker.vn/');
+  assert.equal(
+    safeExternalHttpUrl('  https://anker.vn/store\u0000  '),
+    'https://anker.vn/store'
+  );
+  assert.equal(
+    safeExternalHttpUrl('http://anker.vn/catalog?page=2'),
+    'http://anker.vn/catalog?page=2'
+  );
+  const longExternalUrl = `https://anker.vn/items/${'x'.repeat(550)}`;
+  const truncatedExternalUrl = safeExternalHttpUrl(longExternalUrl);
+  assert.ok(truncatedExternalUrl && truncatedExternalUrl.length === 500);
+  for (const unsafeUrl of [
+    null,
+    undefined,
+    123,
+    {},
+    '',
+    '   ',
+    '\u0000\u0007',
+    'javascript:alert(1)',
+    'java\u0000script:alert(1)',
+    'data:text/html,hi',
+    'ftp://anker.vn/file',
+    'http://localhost:3000',
+    'http://sub.localhost/test',
+    'http://printer.local',
+    'http://service.internal',
+    'http://127.0.0.1',
+    'http://192.168.1.1',
+    'http://10.0.0.1',
+    'http://172.16.0.1',
+    'http://172.31.255.255',
+    'http://169.254.169.254/latest/meta-data',
+    'http://0.0.0.0',
+    'http://[::1]/',
+    'https://user:pass@anker.vn',
+    'https://user@anker.vn',
+  ] as const) {
+    assert.equal(
+      safeExternalHttpUrl(unsafeUrl),
+      null,
+      `Expected safeExternalHttpUrl(${JSON.stringify(unsafeUrl)}) to be null`
+    );
+  }
+
+  // buildMerchantDetailJsonLd (#2714): BreadcrumbList + hardened OnlineStore.
+  const merchantDoc = buildMerchantDetailJsonLd({
+    id: 'shopee-anker-official',
+    name: '  Anker\u0000 Official Store  ',
+    externalUrl: 'https://anker.vn/official',
+    homeLabel: 'Home',
+    merchantsLabel: 'Merchants',
+    ratingStar: 4.856,
+    totalReviews: 120,
+  });
+  assert.equal(merchantDoc['@context'], 'https://schema.org');
+  assert.equal(merchantDoc['@graph'].length, 2);
+  assert.deepEqual(merchantDoc['@graph'][0], {
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Home', item: SITE_URL },
+      {
+        '@type': 'ListItem',
+        position: 2,
+        name: 'Merchants',
+        item: `${SITE_URL}/merchants`,
+      },
+      {
+        '@type': 'ListItem',
+        position: 3,
+        name: 'Anker Official Store',
+        item: `${SITE_URL}/merchants/shopee-anker-official`,
+      },
+    ],
+  });
+  assert.deepEqual(merchantDoc['@graph'][1], {
+    '@type': 'OnlineStore',
+    name: 'Anker Official Store',
+    url: `${SITE_URL}/merchants/shopee-anker-official`,
+    sameAs: ['https://anker.vn/official'],
+    aggregateRating: {
+      '@type': 'AggregateRating',
+      ratingValue: 4.86,
+      reviewCount: 120,
+      bestRating: 5,
+      worstRating: 1,
+    },
+  });
+
+  // Invalid externalUrl, out-of-range ratingStar, or non-positive/non-integer totalReviews are omitted.
+  const merchantUnsafeUrlDoc = buildMerchantDetailJsonLd({
+    id: 'shop 1/id',
+    name: 'Shop Unsafe',
+    externalUrl: 'javascript:alert(1)',
+    homeLabel: 'Home',
+    merchantsLabel: 'Merchants',
+    ratingStar: 5.5,
+    totalReviews: 10,
+  });
+  const unsafeStoreNode = merchantUnsafeUrlDoc['@graph'][1] as Record<
+    string,
+    unknown
+  >;
+  assert.equal(unsafeStoreNode.url, `${SITE_URL}/merchants/shop%201%2Fid`);
+  assert.equal('sameAs' in unsafeStoreNode, false);
+  assert.equal('aggregateRating' in unsafeStoreNode, false);
+
+  for (const [ratingStar, totalReviews] of [
+    [Number.NaN, 10],
+    [0, 10],
+    [-1, 10],
+    [5.01, 10],
+    [null, 10],
+    [4.5, 0],
+    [4.5, -5],
+    [4.5, 1.5],
+    [4.5, null],
+  ] as const) {
+    const doc = buildMerchantDetailJsonLd({
+      id: 'shop-guard',
+      name: 'Shop Guard',
+      externalUrl: 'http://127.0.0.1:8080',
+      homeLabel: 'Home',
+      merchantsLabel: 'Merchants',
+      ratingStar,
+      totalReviews,
+    });
+    const storeNode = doc['@graph'][1] as Record<string, unknown>;
+    assert.equal('sameAs' in storeNode, false);
+    assert.equal('aggregateRating' in storeNode, false);
+  }
 
   // The first title that fits wins; otherwise the last is cut at a word (#777).
   assert.equal(fitTitle(['short', 'shorter']), 'short');
@@ -1738,6 +1875,7 @@ async function runTrustAndMerchantsJsonLdSuite() {
     // When opted in with breadcrumbLabel across locales, emits BreadcrumbList + page node in @graph.
     for (const locale of locales) {
       const msgs = messagesByLocale[locale] as {
+        compare: { breadcrumbCompare: string };
         rate: {
           nav: { home: string; inspect: string };
           footer: {
@@ -1784,6 +1922,14 @@ async function runTrustAndMerchantsJsonLdSuite() {
           'metaTitle',
           'metaDescription',
           msgs.rate.nav.inspect,
+        ],
+        [
+          'WebPage',
+          '/compare',
+          'compare',
+          'compareMetaDefaultTitle',
+          'compareMetaDefaultDesc',
+          msgs.compare.breadcrumbCompare,
         ],
       ] as const) {
         const el = await StaticPageJsonLd({
@@ -1850,6 +1996,7 @@ async function runTrustAndMerchantsJsonLdSuite() {
       'privacy-policy',
       'inspect',
       'merchants',
+      'compare',
     ] as const) {
       const src = readFileSync(
         new URL(`../../app/[locale]/${rel}/page.tsx`, import.meta.url),
