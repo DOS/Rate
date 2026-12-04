@@ -1600,6 +1600,11 @@ export function getAiReviewBatchJsonSchema(): Record<string, unknown> {
   return z.toJSONSchema(AiReviewBatchResponseSchema) as Record<string, unknown>;
 }
 
+/** Releases an unread HTTP response body stream so keep-alive sockets do not leak. */
+function releaseResponseBody(res: Response | null): void {
+  void res?.body?.cancel?.()?.catch?.(() => {});
+}
+
 /**
  * Provider-Agnostic AI Review Analyzer & JReviews Scoring Engine
  * Supports Products & Services across Shopee, Lazada, Tiki, TikTok Shop, Facebook, Website
@@ -2135,14 +2140,23 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
                 response_format: useStrictSchema ? strictResponseFormat : { type: 'json_object' },
               }),
               signal: batchController.signal,
+              redirect: 'error',
             });
             if (response.ok) break;
             if (response.status === 400 && useStrictSchema) {
               // Provider endpoint does not support json_schema strict mode -> fall back to json_object immediately
+              releaseResponseBody(response);
+              response = null;
               useStrictSchema = false;
               continue;
             }
-            if (response.status !== 429 && response.status < 500) break;
+            if (response.status !== 429 && response.status < 500) {
+              releaseResponseBody(response);
+              response = null;
+              break;
+            }
+            releaseResponseBody(response);
+            response = null;
           } catch {
             response = null;
           } finally {
@@ -2155,7 +2169,10 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
           }
         }
 
-        if (!response || !response.ok) continue;
+        if (!response || !response.ok) {
+          releaseResponseBody(response);
+          continue;
+        }
         const data = (await response.json()) as {
           choices?: Array<{ message?: { content?: string } }>;
         };
