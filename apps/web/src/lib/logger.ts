@@ -47,15 +47,20 @@ function isProduction(): boolean {
   return process.env.NODE_ENV === 'production';
 }
 
+function ownProp(obj: object, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key)
+    ? (obj as Record<string, unknown>)[key]
+    : undefined;
+}
+
 export function serializeError(err: unknown): LogFields {
   if (err instanceof Error) {
-    const withCode = err as Error & { code?: unknown; digest?: unknown };
     const safeName =
       typeof err.name === 'string' && err.name.trim()
         ? scrubText(err.name.replace(/\p{Cc}+/gu, '').trim()).slice(0, 128)
         : 'Error';
-    const rawCode = withCode.code;
-    const rawDigest = withCode.digest;
+    const rawCode = ownProp(err, 'code');
+    const rawDigest = ownProp(err, 'digest');
     return {
       name: safeName || 'Error',
       message: scrubText(err.message),
@@ -68,6 +73,9 @@ export function serializeError(err: unknown): LogFields {
               typeof err.stack === 'string' ? scrubText(err.stack) : err.stack,
           }),
     };
+  }
+  if (Array.isArray(err)) {
+    return { items: redact(err, 1) };
   }
   if (err && typeof err === 'object') {
     // PostgREST / Supabase errors are plain objects: { code, message, details, hint }.
