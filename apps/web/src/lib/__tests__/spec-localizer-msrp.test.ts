@@ -42,6 +42,23 @@ function main() {
     'Price to be announced'
   );
 
+  // A sign that starts a longer word is not a sign: nothing is rewritten.
+  for (const lang of ['en', 'cs']) {
+    assert.equal(
+      localizeSpecValue('22.990.000 đồng (VN/A)', lang).includes('₫'),
+      false
+    );
+  }
+  assert.equal(
+    localizeSpecValue('22.990.000 đồng (VN/A)', 'en').includes('22,990,000'),
+    false
+  );
+  assert.equal(localizeSpecValue('1.000 điểm', 'en').includes('₫'), false);
+  assert.equal(localizeSpecValue('1.000 điểm', 'en').includes('1,000'), false);
+  assert.equal(localizeSpecValue('15.990.000 VNDx', 'en').includes('₫'), false);
+  // A sign before punctuation or the end still counts.
+  assert.equal(localizeSpecValue('15.990.000đ.', 'en'), '15,990,000 ₫.');
+
   // The row value carries no language mark: it is the page's language.
   assert.deepEqual(localizedSpecValue('37.499.000₫', 'en'), {
     text: '37,499,000 ₫',

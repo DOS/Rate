@@ -572,8 +572,10 @@ export function untranslatedViWords(text: string): string[] {
 
 // A grouped VND amount as it is stored, "22.990.000₫" or "37.499.000 đ": the
 // dot-grouped digits and the sign after them. Digits without a sign are left
-// alone, "5.000" in "5.000 mAh" may be a decimal (DOS/Rate#2636).
-const STORED_VND_AMOUNT_RE = /\b(\d{1,3}(?:\.\d{3})+)\s{0,2}(?:₫|đ|VNĐ|VND)/giu;
+// alone, "5.000" in "5.000 mAh" may be a decimal, and a sign that starts a
+// longer word is not a sign: "1.000 điểm", "22.990.000 đồng" (DOS/Rate#2636).
+const STORED_VND_AMOUNT_RE =
+  /\b(\d{1,3}(?:\.\d{3})+)\s{0,2}(?:₫|đ|VNĐ|VND)(?![\p{L}\p{M}])/giu;
 
 /**
  * Rewrites the VND amounts stored in Vietnamese grouping (`22.990.000₫
