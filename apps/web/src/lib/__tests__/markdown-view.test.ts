@@ -14,6 +14,7 @@ import {
   prefersMarkdownAccept,
   renderAboutMarkdown,
   renderCategoryMarkdown,
+  renderCompareHubMarkdown,
   renderContactUsMarkdown,
   renderDealsMarkdown,
   renderDevelopersMarkdown,
@@ -170,6 +171,8 @@ async function runTests() {
     '/inspect/',
     '/leaderboard',
     '/merchants',
+    '/compare',
+    '/compare/',
     '/developers',
     '/developers/',
     '/faq',
@@ -197,6 +200,7 @@ async function runTests() {
     );
   }
   assert.equal(normalizeMarkdownPath('/deals/'), '/deals');
+  assert.equal(normalizeMarkdownPath('/compare/'), '/compare');
   assert.equal(normalizeMarkdownPath('/inspect/'), '/inspect');
   assert.equal(normalizeMarkdownPath('/developers/'), '/developers');
   assert.equal(normalizeMarkdownPath('/faq/'), '/faq');
@@ -212,7 +216,6 @@ async function runTests() {
     '/_next/static/chunks/main.js',
     '/login',
     '/watchlist',
-    '/compare',
     '/foo.png',
     '/ads.txt',
     '/llms.txt',
@@ -535,6 +538,7 @@ async function runTests() {
   assert.ok(
     devMd.split('\n').includes('Canonical URL: https://rate.vn/developers')
   );
+  assert.ok(devMd.includes('/compare'));
   assert.ok(devMd.includes('/inspect'));
   assert.ok(devMd.includes('/privacy-policy'));
   assert.ok(devMd.includes('/contact-us'));
@@ -548,6 +552,43 @@ async function runTests() {
     'https://rate.vn/llms-full.txt',
   ]) {
     assert.ok(devUrls.has(url), `renderDevelopersMarkdown URL ${url}`);
+  }
+
+  const compareHubMd = renderCompareHubMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    title: 'Rating and spec comparison',
+    subtitle:
+      'Compare up to 4 products in the same category by review scores and standardized specs.',
+  });
+  assertCleanMarkdown(compareHubMd, 'renderCompareHubMarkdown');
+  assert.ok(
+    compareHubMd.split('\n').includes('Canonical URL: https://rate.vn/compare')
+  );
+  assert.ok(compareHubMd.includes('Locale: en'));
+  assert.ok(compareHubMd.includes('compare_devices_by_use_case'));
+  assert.ok(
+    compareHubMd.includes('/api/v1/rate/compare?slugs=<slug1>,<slug2>')
+  );
+  assert.ok(compareHubMd.includes('/api/v1/rate/versus?a=<slug1>&b=<slug2>'));
+  assert.ok(compareHubMd.includes('1-5'));
+  assert.ok(compareHubMd.includes('★ X.X/5'));
+  const compareHubUrls = extractMarkdownUrls(compareHubMd);
+  for (const url of [
+    'https://rate.vn/api/v1/rate/compare?slugs=<slug1',
+    'https://rate.vn/api/v1/rate/versus?a=<slug1',
+    'https://rate.vn/compare/{slug-a}-vs-{slug-b}',
+    'https://rate.vn/api/mcp',
+    'https://rate.vn/.well-known/mcp.json',
+    'https://rate.vn/api/v1/rate/openapi.json',
+    'https://rate.vn/.well-known/api-catalog',
+    'https://rate.vn/llms.txt',
+    'https://rate.vn/llms-full.txt',
+    'https://rate.vn/developers',
+    'https://rate.vn/leaderboard',
+    'https://rate.vn/deals',
+  ]) {
+    assert.ok(compareHubUrls.has(url), `renderCompareHubMarkdown URL ${url}`);
   }
 
   const inspectMd = renderInspectMarkdown({
@@ -863,6 +904,81 @@ async function runTests() {
           'https://rate.vn/llms-full.txt',
         ],
         ['Accept: text/markdown', '?locale=vi|en|cs'],
+      ],
+      [
+        '/compare',
+        'vi',
+        'Canonical URL: https://rate.vn/compare',
+        [
+          'https://rate.vn/api/v1/rate/compare?slugs=<slug1',
+          'https://rate.vn/api/v1/rate/versus?a=<slug1',
+          'https://rate.vn/compare/{slug-a}-vs-{slug-b}',
+          'https://rate.vn/api/mcp',
+          'https://rate.vn/.well-known/mcp.json',
+          'https://rate.vn/api/v1/rate/openapi.json',
+          'https://rate.vn/.well-known/api-catalog',
+          'https://rate.vn/llms.txt',
+          'https://rate.vn/llms-full.txt',
+          'https://rate.vn/developers',
+        ],
+        [
+          'Locale: vi',
+          'So sánh điểm đánh giá và thông số',
+          '/api/v1/rate/compare?slugs=<slug1>,<slug2>',
+          '/api/v1/rate/versus?a=<slug1>&b=<slug2>',
+          'compare_devices_by_use_case',
+          '★ X.X/5',
+        ],
+      ],
+      [
+        '/compare',
+        'en',
+        'Canonical URL: https://rate.vn/compare',
+        [
+          'https://rate.vn/api/v1/rate/compare?slugs=<slug1',
+          'https://rate.vn/api/v1/rate/versus?a=<slug1',
+          'https://rate.vn/compare/{slug-a}-vs-{slug-b}',
+          'https://rate.vn/api/mcp',
+          'https://rate.vn/.well-known/mcp.json',
+          'https://rate.vn/api/v1/rate/openapi.json',
+          'https://rate.vn/.well-known/api-catalog',
+          'https://rate.vn/llms.txt',
+          'https://rate.vn/llms-full.txt',
+          'https://rate.vn/developers',
+        ],
+        [
+          'Locale: en',
+          'Rating and spec comparison',
+          '/api/v1/rate/compare?slugs=<slug1>,<slug2>',
+          '/api/v1/rate/versus?a=<slug1>&b=<slug2>',
+          'compare_devices_by_use_case',
+          '★ X.X/5',
+        ],
+      ],
+      [
+        '/compare',
+        'cs',
+        'Canonical URL: https://rate.vn/compare',
+        [
+          'https://rate.vn/api/v1/rate/compare?slugs=<slug1',
+          'https://rate.vn/api/v1/rate/versus?a=<slug1',
+          'https://rate.vn/compare/{slug-a}-vs-{slug-b}',
+          'https://rate.vn/api/mcp',
+          'https://rate.vn/.well-known/mcp.json',
+          'https://rate.vn/api/v1/rate/openapi.json',
+          'https://rate.vn/.well-known/api-catalog',
+          'https://rate.vn/llms.txt',
+          'https://rate.vn/llms-full.txt',
+          'https://rate.vn/developers',
+        ],
+        [
+          'Locale: cs',
+          'Porovnání hodnocení a parametrů',
+          '/api/v1/rate/compare?slugs=<slug1>,<slug2>',
+          '/api/v1/rate/versus?a=<slug1>&b=<slug2>',
+          'compare_devices_by_use_case',
+          '★ X.X/5',
+        ],
       ],
       [
         '/inspect',
