@@ -161,6 +161,7 @@ function isValidMarkdownComparePin(raw: string): boolean {
 const STATIC_NEGOTIABLE_PATHS = new Set([
   '/',
   '/deals',
+  '/inspect',
   '/leaderboard',
   '/merchants',
   '/developers',
@@ -172,7 +173,7 @@ const STATIC_NEGOTIABLE_PATHS = new Set([
 
 /**
  * Normalizes and validates whether a pathname supports Markdown content negotiation:
- * `/`, `/deals`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare/{versus}`,
+ * `/`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare/{versus}`,
  * `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`,
  * `/{category}`, `/{category}/{slug}`.
  */
@@ -1121,13 +1122,65 @@ export function renderDevelopersMarkdown(
     '',
     '## Content Negotiation & Localization',
     '',
-    '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/deals`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept` and `X-Robots-Tag: noindex`.',
+    '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept` and `X-Robots-Tag: noindex`.',
     `- Direct Markdown Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path={route}&locale=vi|en|cs`,
     '- Supported Locales: `?locale=vi|en|cs` (`vi` default, `en`, `cs`).',
     '',
     '## 5-Star Rating Policy',
     '',
     '- All user-facing ratings (buyer, expert, criteria, and combined scores) are strictly normalized and displayed on the 5-star scale (`★ X.X/5`).',
+    '',
+  ];
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderInspectMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  title: string;
+  subtitle: string;
+}
+
+export function renderInspectMarkdown(
+  options: RenderInspectMarkdownInput
+): string {
+  const locale = normalizeRateLocale(options.locale);
+  const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
+  const title =
+    escapeMarkdownText(options.title, 200) ||
+    'Rate.vn URL & Fake-Discount Inspector';
+  const subtitle = escapeMarkdownText(options.subtitle, 600);
+
+  const lines: string[] = [
+    `# ${title}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/inspect`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    ...(subtitle ? ['', subtitle] : []),
+    '',
+    '## Programmatic URL Inspection for AI Agents',
+    '',
+    `- REST URL Audit Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/inspect?url=<encoded_listing_url>`,
+    `- MCP Tool (\`audit_listing_url\`): POST ${CANONICAL_RATE_ORIGIN}/api/mcp`,
+    `- MCP Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
+    `- Direct Markdown Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/inspect&locale=${locale}`,
+    '',
+    '## Price Truth, Fake-Discount & 5-Star Rating Policy',
+    '',
+    '- Audits listing URLs across 22 supported Vietnamese marketplaces and retail chains by comparing live selling prices against recorded historical medians and all-time lows rather than seller-declared strikethrough prices.',
+    '- Flags inflated original list prices, accessory bait listings, DOSafe seller scam risk, and 6-axis Review Trust Model v2 noise filtering.',
+    '- All user-facing ratings (buyer, expert, criteria, and combined scores) are strictly normalized and displayed on the 5-star scale (`1-5` stars, formatted as `★ X.X/5`).',
+    '',
+    '## AI Discovery & APIs',
+    '',
+    `- OpenAPI 3.1.0 Specification: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+    `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
+    `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
+    `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
+    `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
+    `- [Cross-Platform Deal Radar](${CANONICAL_RATE_ORIGIN}/deals)`,
     '',
   ];
 

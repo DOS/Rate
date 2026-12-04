@@ -363,6 +363,7 @@ async function main() {
       'cs',
     ],
     ['/en/developers', '/developers', 'en'],
+    ['/en/inspect', '/inspect', 'en'],
     ['/en/faq', '/faq', 'en'],
     ['/cs/about-us', '/about-us', 'cs'],
     ['/en/privacy-policy', '/privacy-policy', 'en'],
@@ -482,6 +483,7 @@ async function main() {
   for (const pagePath of [
     '/',
     '/developers',
+    '/inspect',
     '/faq',
     '/about-us',
     '/privacy-policy',
@@ -500,6 +502,9 @@ async function main() {
   for (const [negotiablePath, cookieLocale, expectedLocale] of [
     ['/', undefined, 'vi'],
     ['/deals', 'en', 'en'],
+    ['/inspect', undefined, 'vi'],
+    ['/inspect', 'en', 'en'],
+    ['/inspect', 'cs', 'cs'],
     ['/leaderboard', 'cs', 'cs'],
     ['/merchants', undefined, 'vi'],
     ['/developers', 'en', 'en'],

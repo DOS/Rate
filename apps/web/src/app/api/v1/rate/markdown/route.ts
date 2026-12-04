@@ -51,6 +51,7 @@ import {
   renderDevelopersMarkdown,
   renderFaqMarkdown,
   renderHomeMarkdown,
+  renderInspectMarkdown,
   renderLeaderboardMarkdown,
   renderMerchantMarkdown,
   renderMerchantsDirectoryMarkdown,
@@ -216,6 +217,19 @@ export async function GET(request: NextRequest) {
           observedAt,
           title: `${devMessages.heroTitlePrefix} ${devMessages.heroTitleHighlight}`,
           subtitle: devMessages.seoDesc,
+        }),
+        STATIC_MARKDOWN_CACHE_CONTROL
+      );
+    }
+
+    if (cleanPath === '/inspect') {
+      const inspectMessages = LOCALE_MESSAGES[locale].inspect;
+      return markdownResponse(
+        renderInspectMarkdown({
+          locale,
+          observedAt,
+          title: inspectMessages.title || inspectMessages.metaTitle,
+          subtitle: inspectMessages.subtitle || inspectMessages.metaDescription,
         }),
         STATIC_MARKDOWN_CACHE_CONTROL
       );
