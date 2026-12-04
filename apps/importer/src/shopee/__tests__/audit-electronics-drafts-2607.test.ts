@@ -88,7 +88,9 @@ test('no seed for the key is no_seed', () => {
 
 test('a re-keyed draft whose old key still has a seed is stale_seed_key', () => {
   const row = explain(
-    draft('acme:new-key:128gb', { metadata: { m0_rekeyed_from: 'ACME:Old-Key:128GB' } })
+    draft('acme:new-key:128gb', {
+      metadata: { m0_rekeyed_from: ['ACME', 'Old-Key', '128GB'].join(':') },
+    })
   );
   assert.deepEqual(row.reasons, ['stale_seed_key']);
 });
