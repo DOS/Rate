@@ -18539,6 +18539,394 @@ async function runTests() {
       '  ✅ [DOS/Rate#2620: redirect: error and unread !res.ok body cleanup across extension fetches] Verified'
     );
   }
+  {
+    // DOS/Rate#2671: Recursive static guard for redirect: 'error' across all non-test
+    // extension .ts files and synchronous-throw + rejected-promise hardening in releaseResponseBody.
+    const skipQuoted2671 = (
+      src: string,
+      start: number,
+      quote: string
+    ): number => {
+      let i = start + 1;
+      while (i < src.length) {
+        const ch = src[i];
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (quote === '`' && ch === '$' && src[i + 1] === '{') {
+          i += 2;
+          let braceDepth = 1;
+          while (i < src.length && braceDepth > 0) {
+            const inner = src[i];
+            if (inner === '/' && src[i + 1] === '/') {
+              const nl = src.indexOf('\n', i + 2);
+              i = nl === -1 ? src.length : nl + 1;
+              continue;
+            }
+            if (inner === '/' && src[i + 1] === '*') {
+              const end = src.indexOf('*/', i + 2);
+              i = end === -1 ? src.length : end + 2;
+              continue;
+            }
+            if (inner === "'" || inner === '"' || inner === '`') {
+              i = skipQuoted2671(src, i, inner);
+              continue;
+            }
+            if (inner === '{') braceDepth += 1;
+            else if (inner === '}') braceDepth -= 1;
+            i += 1;
+          }
+          continue;
+        }
+        if (ch === quote) return i + 1;
+        i += 1;
+      }
+      return src.length;
+    };
+
+    const extractCalls2671 = (
+      source: string,
+      callees: readonly string[]
+    ): string[] => {
+      const calls: string[] = [];
+      let i = 0;
+      while (i < source.length) {
+        const ch = source[i];
+        if (ch === '/' && source[i + 1] === '/') {
+          const nl = source.indexOf('\n', i + 2);
+          i = nl === -1 ? source.length : nl + 1;
+          continue;
+        }
+        if (ch === '/' && source[i + 1] === '*') {
+          const end = source.indexOf('*/', i + 2);
+          i = end === -1 ? source.length : end + 2;
+          continue;
+        }
+        if (ch === "'" || ch === '"' || ch === '`') {
+          i = skipQuoted2671(source, i, ch);
+          continue;
+        }
+        const matchedCallee = callees.find(
+          (callee) =>
+            source.startsWith(`${callee}(`, i) &&
+            (i === 0 || !/[A-Za-z0-9_$.]/.test(source[i - 1] ?? ''))
+        );
+        if (matchedCallee) {
+          const openIdx = i + matchedCallee.length;
+          let depth = 0;
+          let j = openIdx;
+          while (j < source.length) {
+            const c = source[j];
+            if (c === '/' && source[j + 1] === '/') {
+              const nl = source.indexOf('\n', j + 2);
+              j = nl === -1 ? source.length : nl + 1;
+              continue;
+            }
+            if (c === '/' && source[j + 1] === '*') {
+              const end = source.indexOf('*/', j + 2);
+              j = end === -1 ? source.length : end + 2;
+              continue;
+            }
+            if (c === "'" || c === '"' || c === '`') {
+              j = skipQuoted2671(source, j, c);
+              continue;
+            }
+            if (c === '(') depth += 1;
+            else if (c === ')') {
+              depth -= 1;
+              if (depth === 0) {
+                calls.push(source.slice(i, j + 1));
+                i = j + 1;
+                break;
+              }
+            }
+            j += 1;
+          }
+          if (depth !== 0) break;
+          continue;
+        }
+        i += 1;
+      }
+      return calls;
+    };
+
+    const nonTestTsFiles = listExtensionSourceFiles().filter((filePath) => {
+      const base = path.basename(filePath);
+      return (
+        base.endsWith('.ts') &&
+        !base.endsWith('.test.ts') &&
+        !base.endsWith('-test.ts') &&
+        !base.startsWith('test-')
+      );
+    });
+    assert.ok(
+      nonTestTsFiles.length > 0,
+      'expected non-test .ts files under apps/extension/src'
+    );
+
+    let guardedFetchCount = 0;
+    let forwardingAdapterCount = 0;
+    const filesWithRuntimeFetch = new Set<string>();
+    for (const filePath of nonTestTsFiles) {
+      const source = fs.readFileSync(filePath, 'utf8');
+      const rel = path.relative(__dirname, filePath).replace(/\\/g, '/');
+      const calls = extractCalls2671(source, ['this.deps.fetch', 'fetch']);
+      if (calls.length === 0) continue;
+      filesWithRuntimeFetch.add(rel);
+      for (const [idx, call] of calls.entries()) {
+        if (
+          rel === 'background/service-worker.ts' &&
+          call === 'fetch(url, init)' &&
+          source.includes('fetch: (url, init) => fetch(url, init)')
+        ) {
+          forwardingAdapterCount += 1;
+          continue;
+        }
+        guardedFetchCount += 1;
+        assert.match(
+          call,
+          /\bredirect\s*:\s*['"]error['"]/,
+          `${rel} fetch call #${idx + 1} must pass redirect: 'error':\n${call}`
+        );
+      }
+    }
+
+    assert.equal(
+      forwardingAdapterCount,
+      1,
+      'expected exactly one ObservationClient fetch forwarding adapter in background/service-worker.ts'
+    );
+    assert.ok(
+      guardedFetchCount >= 7,
+      `expected at least 7 guarded runtime fetch calls, found ${guardedFetchCount}`
+    );
+    for (const expectedRel of [
+      'background/observation-client.ts',
+      'background/service-worker.ts',
+      'sidepanel/sidepanel.ts',
+    ]) {
+      assert.ok(
+        filesWithRuntimeFetch.has(expectedRel),
+        `expected ${expectedRel} to contain runtime fetch calls`
+      );
+    }
+
+    const { releaseResponseBody: releaseObservationBody2671 } =
+      await import('./background/observation-client.js');
+    const unhandled2671: unknown[] = [];
+    const onUnhandled2671 = (reason: unknown) => {
+      unhandled2671.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled2671);
+    try {
+      assert.doesNotThrow(
+        () => releaseObservationBody2671(null),
+        'observation-client null'
+      );
+      assert.doesNotThrow(
+        () => releaseObservationBody2671(undefined),
+        'observation-client undefined'
+      );
+      assert.doesNotThrow(
+        () => releaseObservationBody2671({}),
+        'observation-client missing body'
+      );
+      assert.doesNotThrow(
+        () => releaseObservationBody2671({ body: null }),
+        'observation-client null body'
+      );
+      assert.doesNotThrow(
+        () => releaseObservationBody2671({ body: {} }),
+        'observation-client missing cancel'
+      );
+
+      let syncThrowCalls = 0;
+      assert.doesNotThrow(() => {
+        releaseObservationBody2671({
+          body: {
+            cancel() {
+              syncThrowCalls += 1;
+              throw new Error('sync cancel throw');
+            },
+          },
+        });
+      }, 'observation-client releaseResponseBody must swallow synchronous throw from body.cancel()');
+      assert.equal(syncThrowCalls, 1);
+
+      let rejectCalls = 0;
+      assert.doesNotThrow(() => {
+        releaseObservationBody2671({
+          body: {
+            cancel() {
+              rejectCalls += 1;
+              return Promise.reject(new Error('async cancel reject'));
+            },
+          },
+        });
+      }, 'observation-client releaseResponseBody must swallow rejected promise from body.cancel()');
+      assert.equal(rejectCalls, 1);
+
+      let happyCalls = 0;
+      assert.doesNotThrow(() => {
+        releaseObservationBody2671({
+          body: {
+            cancel() {
+              happyCalls += 1;
+              return Promise.resolve();
+            },
+          },
+        });
+      }, 'observation-client releaseResponseBody happy path');
+      assert.equal(happyCalls, 1);
+
+      // Exercise sidepanel.ts releaseResponseBody when body.cancel() throws synchronously
+      // and when it returns a rejected promise across non-OK sidepanel fetches.
+      const g2671 = globalThis as Record<string, unknown>;
+      const savedGlobals2671 = ['chrome', 'document', 'fetch'].map(
+        (key) => [key, Object.getOwnPropertyDescriptor(g2671, key)] as const
+      );
+      try {
+        let sidepanelSyncCancelCalls = 0;
+        let sidepanelRejectCancelCalls = 0;
+        let onDomReady2671: (() => void) | undefined;
+        const root2671 = {
+          innerHTML: '',
+          querySelector: () => null,
+          querySelectorAll: () => [],
+        };
+        const radarSlot2671 = { innerHTML: '' };
+        const trustSlot2671 = { innerHTML: '' };
+        const pinnedSlot2671 = {
+          innerHTML: '',
+          querySelectorAll: () => [],
+        };
+
+        g2671.fetch = async (url: unknown) => {
+          const urlStr = String(url);
+          if (urlStr.includes('/api/v1/rate/deals')) {
+            return {
+              ok: false,
+              status: 503,
+              body: {
+                cancel() {
+                  sidepanelSyncCancelCalls += 1;
+                  throw new Error('sidepanel sync cancel throw');
+                },
+              },
+            } as unknown as Response;
+          }
+          return {
+            ok: false,
+            status: 503,
+            body: {
+              cancel() {
+                sidepanelRejectCancelCalls += 1;
+                return Promise.reject(
+                  new Error('sidepanel async cancel reject')
+                );
+              },
+            },
+          } as unknown as Response;
+        };
+
+        const cats2671 = readLocaleCatalogues();
+        g2671.chrome = {
+          i18n: {
+            getMessage: (key: string) => cats2671.en[key]?.message ?? '',
+          },
+          runtime: {
+            sendMessage: async () => ({
+              ok: true,
+              settings: {
+                apiBaseUrl: 'https://rate.vn',
+                crowdContributeOptIn: false,
+                checkoutGuardEnabled: true,
+              },
+              signal: null,
+              data: null,
+            }),
+          },
+          storage: {
+            local: {
+              get: async () => ({
+                apiBaseUrl: 'https://rate.vn',
+                crowdContributeOptIn: false,
+                pinnedAlerts: [
+                  {
+                    slug: 'iphone-16-pro-256gb',
+                    productName: 'iPhone 16 Pro 256GB',
+                    categorySlug: 'smartphones',
+                    targetPriceVnd: 24_690_000,
+                    bestPriceAtPinVnd: 25_990_000,
+                    pinnedAt: '2026-12-01T00:00:00.000Z',
+                  },
+                ],
+              }),
+            },
+            onChanged: {
+              addListener: () => {},
+            },
+          },
+        };
+        g2671.document = {
+          documentElement: {},
+          title: '',
+          querySelectorAll: () => [],
+          getElementById: (id: string) => {
+            switch (id) {
+              case 'panel-root':
+                return root2671;
+              case 'deal-radar-slot':
+                return radarSlot2671;
+              case 'merchant-trust-slot':
+                return trustSlot2671;
+              case 'pinned-alerts-slot':
+                return pinnedSlot2671;
+              default:
+                return null;
+            }
+          },
+          addEventListener: (ev: string, cb: () => void) => {
+            if (ev === 'DOMContentLoaded') onDomReady2671 = cb;
+          },
+        };
+
+        await import(
+          new URL('./sidepanel/sidepanel.js?case=2671', import.meta.url).href
+        );
+        onDomReady2671!();
+        await new Promise((r) => setTimeout(r, 30));
+
+        assert.ok(
+          sidepanelSyncCancelCalls >= 1,
+          'sidepanel deals !res.ok must invoke body.cancel() and swallow sync throw'
+        );
+        assert.ok(
+          sidepanelRejectCancelCalls >= 1,
+          'sidepanel merchants/watchlist !res.ok must invoke body.cancel() and swallow rejected promise'
+        );
+      } finally {
+        for (const [key, desc] of savedGlobals2671) {
+          if (desc) Object.defineProperty(g2671, key, desc);
+          else delete g2671[key];
+        }
+      }
+
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(
+        unhandled2671.length,
+        0,
+        'releaseResponseBody must not emit unhandled rejections'
+      );
+    } finally {
+      process.off('unhandledRejection', onUnhandled2671);
+    }
+
+    console.log(
+      '  ✅ [DOS/Rate#2671: recursive extension fetch redirect guard and releaseResponseBody sync-throw hardening] Verified'
+    );
+  }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
 }
 

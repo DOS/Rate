@@ -743,8 +743,17 @@ export function resolveValidHttpBaseUrl(candidateUrl: string, fallbackUrl: strin
 }
 
 /** Releases an unread HTTP response body stream so keep-alive sockets do not leak. */
-function releaseResponseBody(res: Response | null): void {
-  void res?.body?.cancel?.()?.catch?.(() => {});
+export function releaseResponseBody(
+  res: { body?: { cancel?: () => unknown } | null } | null | undefined
+): void {
+  try {
+    const result = res?.body?.cancel?.();
+    if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+      void Promise.resolve(result).catch(() => {});
+    }
+  } catch {
+    // Ignore stream cleanup failures on unread responses.
+  }
 }
 
 export class AiSpecEnricher {

@@ -4,6 +4,7 @@ import { reviewDepth, scopeLlmReviewSummary, type ReviewDepth } from '@repo/shar
 import {
   resolveValidHttpBaseUrl,
   extractJsonObjectString,
+  releaseResponseBody,
   type SupportedAiProvider,
   type AiSpecEnricherConfig,
 } from './ai-spec-enricher.js';
@@ -11,6 +12,7 @@ import type { RateSupabaseClient, ScrapedReviewer } from './types.js';
 import { computeRetryDelayMs, sanitizeAiGeneratedText } from './logger.js';
 import type { ItemModelMode } from './item-model-flag.js';
 export { computeRetryDelayMs, sanitizeAiGeneratedText } from './logger.js';
+export { releaseResponseBody } from './ai-spec-enricher.js';
 
 /**
  * 5-Category Classification for Reviews across Products & Services
@@ -1598,11 +1600,6 @@ export const AiReviewBatchResponseSchema = z.object({
  */
 export function getAiReviewBatchJsonSchema(): Record<string, unknown> {
   return z.toJSONSchema(AiReviewBatchResponseSchema) as Record<string, unknown>;
-}
-
-/** Releases an unread HTTP response body stream so keep-alive sockets do not leak. */
-function releaseResponseBody(res: Response | null): void {
-  void res?.body?.cancel?.()?.catch?.(() => {});
 }
 
 /**
