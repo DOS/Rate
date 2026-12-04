@@ -94,10 +94,41 @@ function testNonStrings(): void {
   assert.equal(brandHasForeignBranchLabel(42 as unknown as string), false);
 }
 
+function testTrailingSeparatorsParityAndAdversarialTiming(): void {
+  const separatorCases: ReadonlyArray<readonly [string, string]> = [
+    [
+      'Anytime Fitness ,;:|/\\-\u2013\u2014()[]\u00a0\u2003\u3000 Sec-7 Dwarka',
+      'Anytime Fitness',
+    ],
+    ['Cafe \u{1F600} - Sec-7 Dwarka', 'Cafe \u{1F600}'],
+    ['A, - Sec-7 Dwarka', 'A, - Sec-7 Dwarka'],
+    ['AB\u2014\u2013 Sec-7 Dwarka', 'AB'],
+  ];
+  for (const [input, expected] of separatorCases) {
+    assert.equal(cleanPlaceBrand(input), expected, input);
+  }
+
+  const adversarialMatch =
+    'Anytime Fitness' +
+    ',;:|/\\-\u2013\u2014()[] \u00a0'.repeat(3500) +
+    ' Sec-7 Dwarka Delhi';
+  const adversarialMiss = 'Anytime Fitness' + ', '.repeat(25000) + '!';
+  const start = performance.now();
+  assert.equal(cleanPlaceBrand(adversarialMatch), 'Anytime Fitness');
+  assert.equal(cleanPlaceBrand(adversarialMiss), adversarialMiss);
+  const elapsedMs = performance.now() - start;
+  assert.equal(
+    elapsedMs < 50,
+    true,
+    `cleanPlaceBrand adversarial input took ${elapsedMs.toFixed(2)}ms`
+  );
+}
+
 testCleansTheReportedBrand();
 testSectorMarkerVariants();
 testRealVietnamVenuesAreNeverTouched();
 testCleanBrandsAndLookalikesAreLeftAlone();
 testNeverEmptiesABrand();
 testNonStrings();
+testTrailingSeparatorsParityAndAdversarialTiming();
 console.log('place-brand tests passed');

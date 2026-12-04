@@ -10,6 +10,7 @@ import { formatListingPrice, type PlacePriceUnit } from './locale-format';
 import { resolveCanonicalItemTarget } from './item-page';
 import { isCanonicalCategorySlug } from './rate-domain-core';
 import { formatScoreFixed } from './rating-display';
+import { trimTrailingChars } from './string-trim';
 
 export type PlacePriceTier = '$' | '$$' | '$$$' | '$$$$';
 
@@ -895,7 +896,7 @@ export function serializeSafeJsonLd(value: unknown): string {
 function resolveSafeBaseUrl(baseUrl?: string | null): string {
   const safe = sanitizePlaceWebsiteUrl(baseUrl);
   if (!safe) return DEFAULT_RATE_BASE_URL;
-  return safe.replace(/\/+$/, '');
+  return trimTrailingChars(safe, '/');
 }
 
 function sanitizeRelationTargetSlug(raw: unknown): string | null {
@@ -1005,7 +1006,7 @@ function buildPlaceAggregateRating(
 function normalizeSelfUrlForComparison(rawUrl?: string | null): string | null {
   const safe = sanitizePlaceWebsiteUrl(rawUrl);
   if (!safe) return null;
-  return safe.replace(/\/+$/, '').toLowerCase();
+  return trimTrailingChars(safe, '/').toLowerCase();
 }
 
 function extractTrailingSlugFromUrl(
@@ -1013,7 +1014,7 @@ function extractTrailingSlugFromUrl(
 ): string | null {
   if (!normalizedUrl) return null;
   try {
-    const pathname = new URL(normalizedUrl).pathname.replace(/\/+$/, '');
+    const pathname = trimTrailingChars(new URL(normalizedUrl).pathname, '/');
     const segment = pathname.split('/').pop();
     if (!segment) return null;
     return (
@@ -1085,7 +1086,7 @@ export function buildItemRelationStructuredDataLinks(options: {
       options.sourceCategorySlug
     );
     const normalizedTargetUrl = targetUrl
-      ? targetUrl.replace(/\/+$/, '').toLowerCase()
+      ? trimTrailingChars(targetUrl, '/').toLowerCase()
       : null;
 
     if (

@@ -313,6 +313,15 @@ function defaultPriceHistoryMarkdownTranslator(
   };
 }
 
+export function formatPriceHistoryPriceHeader(
+  label: string,
+  currency: 'VND' | 'PCT'
+): string {
+  return currency === 'PCT'
+    ? label.replace(/(?<!\s)\s*\(VND\)$/i, ' (%)')
+    : label;
+}
+
 export function buildPriceHistoryMarkdown(params: {
   productName: string;
   currency?: string | null;
@@ -343,9 +352,7 @@ export function buildPriceHistoryMarkdown(params: {
   const tr = params.t ?? defaultPriceHistoryMarkdownTranslator(locale);
   const fmtPriceCol = (key: PriceHistoryMarkdownKey) => {
     const label = sanitizePriceHistoryMarkdownCell(tr(key), '-', locale);
-    return resolvedCur === 'PCT'
-      ? label.replace(/\s*\(VND\)$/i, ' (%)')
-      : label;
+    return formatPriceHistoryPriceHeader(label, resolvedCur);
   };
   const headers = [
     sanitizePriceHistoryMarkdownCell(
