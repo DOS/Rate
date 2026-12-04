@@ -4,7 +4,7 @@ import { useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import ExportMenu from '@/components/elementary/ExportMenu';
-import { trimOuterChars } from '@/components/trim-chars';
+import { trimOuterChars } from '@/lib/string-trim';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { escapeCsvCell } from '@/lib/csv-safe';

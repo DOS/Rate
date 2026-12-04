@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { trimOuterChars, trimTrailingChars } from '../trim-chars';
+import { trimOuterChars, trimTrailingChars } from '@/lib/string-trim';
 import { sanitizeMerchantDownloadSlug } from '../merchants/MerchantShareAuditButton';
 import { sanitizeJReviewsExportSlug } from '../reviews/JReviewsSection';
 import { sanitizeSpecDownloadSlug } from '../leaderboard/ProductSpecsExportToolbar';

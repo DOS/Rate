@@ -27,6 +27,7 @@ import { mergeKeySpecs } from './jobs/backfill-specs.js';
 import { createImporterLogger, errorDetail } from './logger.js';
 import { resolveItemModelMode, type ItemModelMode } from './item-model-flag.js';
 import { detectFuzzyIdentityConflict } from './model-code-conflict.js';
+import { conflictingVariantAttributes } from './variant-attributes.js';
 import type { RateSupabaseClient } from './types.js';
 
 const logger = createImporterLogger('EntityMatcher');
@@ -586,8 +587,25 @@ export class EntityMatcher {
           return Number.isFinite(sim) && sim >= ENTITY_MATCH_CANDIDATE_FLOOR && sim <= 1;
         })
       : [];
+    // An Item whose name states another pack size, stage, connectivity or case material is
+    // another product, however alike the names score (DOS/Rate#2535).
+    const compatible = rows.filter(m => {
+      const conflicts = conflictingVariantAttributes(
+        searchTitle,
+        String(m.name ?? ''),
+        candidate.category_slug
+      );
+      if (conflicts.length > 0) {
+        logger.info(
+          'entity_match.item_tier2_variant_conflict',
+          `Item Tier 2 skipped "${String(m.name ?? '')}" for "${searchTitle}": ${conflicts.join(', ')} differ.`,
+          { modelKey: candidate.model_key, conflicts }
+        );
+      }
+      return conflicts.length === 0;
+    });
     const compatibleRows = filterConflictingFuzzyRows(
-      rows,
+      compatible,
       {
         title: searchTitle,
         model: candidate.model,
@@ -871,17 +889,36 @@ export class EntityMatcher {
     // RATE_ITEM_MODEL on. Earbuds and watches are sold in one storage per model, so
     // their legacy `:64gb` seed keys ("apple:watch-series-10-42mm:64gb") still take a
     // size-less title.
-    const validFuzzyMatches =
+    const storageFiltered =
       candidate.storage_gb == null &&
       !SIZELESS_CATEGORY_SLUGS.has(candidate.category_slug) &&
       candidate.category_slug !== 'smartwatches'
         ? scoredFuzzyMatches.filter(m => !isStorageKeyed(m.model_key))
         : scoredFuzzyMatches;
-    if (validFuzzyMatches.length < scoredFuzzyMatches.length) {
+    // A master whose name states another pack size, stage, connectivity or case material is
+    // another product, however alike the names score: it is skipped, and with no other hit the
+    // listing seeds its own master (DOS/Rate#2535).
+    const validFuzzyMatches = storageFiltered.filter(m => {
+      const conflicts = conflictingVariantAttributes(
+        candidate.name,
+        String(m.name ?? ''),
+        candidate.category_slug
+      );
+      if (conflicts.length > 0) {
+        logger.info(
+          'entity_match.tier2_variant_conflict',
+          `Tier 2 skipped "${String(m.name ?? '')}" for "${candidate.name}": ${conflicts.join(', ')} differ.`,
+          { modelKey: candidate.model_key, conflicts }
+        );
+      }
+      return conflicts.length === 0;
+    });
+    const storageSkipped = scoredFuzzyMatches.length - storageFiltered.length;
+    if (storageSkipped > 0) {
       ambiguousFuzzy = true;
       logger.warn(
         'entity_match.tier2_storage_less',
-        `Tier 2 skipped ${scoredFuzzyMatches.length - validFuzzyMatches.length} sized master(s) for a title with no storage: seeding as draft if new.`,
+        `Tier 2 skipped ${storageSkipped} sized master(s) for a title with no storage: seeding as draft if new.`,
         { modelKey: candidate.model_key }
       );
     }

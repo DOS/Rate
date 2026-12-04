@@ -138,8 +138,9 @@ function processCleanSegment(segment: string, out: string[], seen: Set<string>):
 }
 
 function stripGiftSuffix(rawTitle: string): string {
-  const cut = rawTitle.search(/\s+(?:tặng|kèm|quà\s+tặng)\b/i);
-  return cut > 0 ? rawTitle.slice(0, cut) : rawTitle;
+  const bounded = rawTitle.slice(0, MAX_INPUT_LENGTH);
+  const cut = bounded.search(/\s+(?:tặng|kèm|quà\s+tặng)\b/i);
+  return cut > 0 ? bounded.slice(0, cut) : bounded;
 }
 
 /**
