@@ -29,6 +29,257 @@ const JS_CALL_PREFIX_KEYWORDS = new Set([
   'default',
 ]);
 
+const REGEX_PREFIX_KEYWORDS = new Set([
+  ...JS_CALL_PREFIX_KEYWORDS,
+  'instanceof',
+  'do',
+  'export',
+  'extends',
+  'import',
+  'keyof',
+  'as',
+  'satisfies',
+  'is',
+  'asserts',
+]);
+
+const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+
+interface RegexScanContext {
+  canStartRegex: boolean;
+  afterDot: boolean;
+  lastWord: string;
+  lastPunct: string;
+  parenStack: boolean[];
+}
+
+function createRegexScanContext(): RegexScanContext {
+  return {
+    canStartRegex: true,
+    afterDot: false,
+    lastWord: '',
+    lastPunct: '',
+    parenStack: [],
+  };
+}
+
+/**
+ * Returns the closing `/` index of a regex literal on the same line, or -1 if
+ * the `/` cannot form a valid single-line regex literal.
+ */
+function scanRegexLiteralEnd(source: string, slashIndex: number): number {
+  const next = source[slashIndex + 1];
+  if (next === '/' || next === '*') return -1;
+
+  let inCharClass = false;
+  let j = slashIndex + 1;
+  while (j < source.length) {
+    const ch = source[j]!;
+    if (ch === '\n' || ch === '\r') {
+      return -1;
+    }
+    if (ch === '\\') {
+      const escaped = source[j + 1];
+      if (escaped === undefined || escaped === '\n' || escaped === '\r') {
+        return -1;
+      }
+      j += 2;
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+      j += 1;
+      continue;
+    }
+    if (ch === ']' && inCharClass) {
+      inCharClass = false;
+      j += 1;
+      continue;
+    }
+    if (ch === '/' && !inCharClass) {
+      return j;
+    }
+    j += 1;
+  }
+
+  return -1;
+}
+
+function tryConsumeRegexLiteral(
+  source: string,
+  slashIndex: number,
+  ctx: RegexScanContext
+): { contentEnd: number; afterFlags: number } | null {
+  if (!ctx.canStartRegex) return null;
+  if (source[slashIndex - 1] === '<') return null;
+  if (source[slashIndex + 1] === '>' && ctx.lastPunct === '}') return null;
+
+  const contentEnd = scanRegexLiteralEnd(source, slashIndex);
+  if (contentEnd === -1) return null;
+
+  let afterFlags = contentEnd + 1;
+  while (afterFlags < source.length && /[a-zA-Z]/.test(source[afterFlags]!)) {
+    afterFlags += 1;
+  }
+  ctx.canStartRegex = false;
+  ctx.afterDot = false;
+  ctx.lastWord = '';
+  ctx.lastPunct = '/';
+  return { contentEnd, afterFlags };
+}
+
+function consumeWordOrNumberToken(
+  source: string,
+  startIndex: number,
+  ctx: RegexScanContext
+): number {
+  const ch = source[startIndex]!;
+  if (
+    /[0-9]/.test(ch) ||
+    (ch === '.' && /[0-9]/.test(source[startIndex + 1] ?? ''))
+  ) {
+    let i = startIndex + 1;
+    while (i < source.length) {
+      const cur = source[i]!;
+      if (/[0-9A-Za-z_.]/.test(cur)) {
+        if (
+          (cur === 'e' || cur === 'E') &&
+          (source[i + 1] === '+' || source[i + 1] === '-')
+        ) {
+          i += 2;
+          continue;
+        }
+        i += 1;
+        continue;
+      }
+      break;
+    }
+    ctx.canStartRegex = false;
+    ctx.afterDot = false;
+    ctx.lastWord = '';
+    ctx.lastPunct = '';
+    return i;
+  }
+
+  let i = startIndex + 1;
+  while (i < source.length && /[A-Za-z0-9_$]/.test(source[i]!)) {
+    i += 1;
+  }
+  const word = source.slice(startIndex, i);
+  ctx.canStartRegex = !ctx.afterDot && REGEX_PREFIX_KEYWORDS.has(word);
+  ctx.lastWord = ctx.afterDot ? '' : word;
+  ctx.afterDot = false;
+  ctx.lastPunct = '';
+  return i;
+}
+
+function updateRegexContextOnChar(
+  source: string,
+  index: number,
+  ctx: RegexScanContext
+): number {
+  const ch = source[index]!;
+  const next = source[index + 1];
+
+  if (
+    ch === ' ' ||
+    ch === '\t' ||
+    ch === '\n' ||
+    ch === '\r' ||
+    ch === '\f' ||
+    ch === '\v'
+  ) {
+    return index + 1;
+  }
+  if (/[A-Za-z0-9_$]/.test(ch) || (ch === '.' && /[0-9]/.test(next ?? ''))) {
+    return consumeWordOrNumberToken(source, index, ctx);
+  }
+  if (ch === '(') {
+    ctx.parenStack.push(CONTROL_PAREN_KEYWORDS.has(ctx.lastWord));
+    ctx.canStartRegex = true;
+    ctx.afterDot = false;
+    ctx.lastWord = '';
+    ctx.lastPunct = '(';
+    return index + 1;
+  }
+  if (ch === ')') {
+    ctx.canStartRegex = ctx.parenStack.pop() ?? false;
+    ctx.afterDot = false;
+    ctx.lastWord = '';
+    ctx.lastPunct = ')';
+    return index + 1;
+  }
+  if (ch === '[') {
+    ctx.canStartRegex = true;
+    ctx.afterDot = false;
+    ctx.lastWord = '';
+    ctx.lastPunct = '[';
+    return index + 1;
+  }
+  if (ch === ']') {
+    ctx.canStartRegex = false;
+    ctx.afterDot = false;
+    ctx.lastWord = '';
+    ctx.lastPunct = ']';
+    return index + 1;
+  }
+  if (ch === '{') {
+    ctx.canStartRegex = true;
+    ctx.afterDot = false;
+    ctx.lastWord = '';
+    ctx.lastPunct = '{';
+    return index + 1;
+  }
+  if (ch === '}') {
+    ctx.canStartRegex = true;
+    ctx.afterDot = false;
+    ctx.lastWord = '';
+    ctx.lastPunct = '}';
+    return index + 1;
+  }
+  if (ch === '.') {
+    if (next === '.' && source[index + 2] === '.') {
+      ctx.canStartRegex = true;
+      ctx.afterDot = false;
+      ctx.lastWord = '';
+      ctx.lastPunct = '...';
+      return index + 3;
+    }
+    ctx.canStartRegex = false;
+    ctx.afterDot = true;
+    ctx.lastWord = '';
+    ctx.lastPunct = '.';
+    return index + 1;
+  }
+  if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
+    ctx.canStartRegex = false;
+    ctx.afterDot = false;
+    ctx.lastWord = '';
+    ctx.lastPunct = ch + ch;
+    return index + 2;
+  }
+  if (ch === '=' && next === '>') {
+    ctx.canStartRegex = true;
+    ctx.afterDot = false;
+    ctx.lastWord = '';
+    ctx.lastPunct = '=>';
+    return index + 2;
+  }
+  if (ch === '>' && next !== '=') {
+    ctx.canStartRegex = false;
+    ctx.afterDot = false;
+    ctx.lastWord = '';
+    ctx.lastPunct = '>';
+    return index + 1;
+  }
+
+  ctx.canStartRegex = true;
+  ctx.afterDot = false;
+  ctx.lastWord = '';
+  ctx.lastPunct = ch;
+  return index + 1;
+}
+
 function walkNonTestSourceFiles(dir: string, out: string[]): void {
   if (!existsSync(dir)) return;
   for (const entry of readdirSync(dir)) {
@@ -56,9 +307,10 @@ function walkNonTestSourceFiles(dir: string, out: string[]): void {
 }
 
 /**
- * Strips line and block comments while preserving string/template literals and
- * newline positions. Optionally blanks out static string/template literal
- * contents so example snippets are not mistaken for executable code.
+ * Strips line and block comments while preserving string/template/regex literals
+ * and newline positions. Optionally blanks out static string/template/regex
+ * literal contents so example snippets or regex quotes cannot interfere with
+ * scanning executable code.
  */
 function maskCommentsAndStrings(
   source: string,
@@ -71,6 +323,7 @@ function maskCommentsAndStrings(
   let quote: "'" | '"' | '`' | null = null;
   let templateExprDepth = 0;
   const templateStack: number[] = [];
+  const regexCtx = createRegexScanContext();
 
   const blankChar = (idx: number) => {
     if (chars[idx] !== '\n' && chars[idx] !== '\r') {
@@ -118,10 +371,18 @@ function maskCommentsAndStrings(
         templateStack.push(templateExprDepth);
         templateExprDepth = 1;
         quote = null;
+        regexCtx.canStartRegex = true;
+        regexCtx.afterDot = false;
+        regexCtx.lastWord = '';
+        regexCtx.lastPunct = '{';
         i += 2;
         continue;
       }
       if (ch === quote) {
+        regexCtx.canStartRegex = false;
+        regexCtx.afterDot = false;
+        regexCtx.lastWord = '';
+        regexCtx.lastPunct = quote;
         quote = null;
         i += 1;
         continue;
@@ -163,13 +424,32 @@ function maskCommentsAndStrings(
       continue;
     }
 
+    if (ch === '/') {
+      const regexSpan = tryConsumeRegexLiteral(source, i, regexCtx);
+      if (regexSpan) {
+        if (options.maskStringContents) {
+          for (let k = i + 1; k < regexSpan.contentEnd; k += 1) {
+            blankChar(k);
+          }
+        }
+        i = regexSpan.afterFlags;
+        continue;
+      }
+      regexCtx.canStartRegex = true;
+      regexCtx.afterDot = false;
+      regexCtx.lastWord = '';
+      regexCtx.lastPunct = '/';
+      i += next === '=' ? 2 : 1;
+      continue;
+    }
+
     if (ch === "'" || ch === '"' || ch === '`') {
       quote = ch;
       i += 1;
       continue;
     }
 
-    i += 1;
+    i = updateRegexContextOnChar(source, i, regexCtx);
   }
 
   return chars.join('');
@@ -186,47 +466,75 @@ function findMatchingDelimiter(
   let inBlockComment = false;
   let quote: "'" | '"' | '`' | null = null;
   let escaped = false;
+  const regexCtx = createRegexScanContext();
 
-  for (let i = openIndex; i < source.length; i += 1) {
+  let i = openIndex;
+  while (i < source.length) {
     const ch = source[i]!;
     const next = source[i + 1];
 
     if (inLineComment) {
       if (ch === '\n') inLineComment = false;
+      i += 1;
       continue;
     }
     if (inBlockComment) {
       if (ch === '*' && next === '/') {
         inBlockComment = false;
-        i += 1;
+        i += 2;
+        continue;
       }
+      i += 1;
       continue;
     }
     if (quote !== null) {
       if (escaped) {
         escaped = false;
+        i += 1;
         continue;
       }
       if (ch === '\\') {
         escaped = true;
+        i += 1;
         continue;
       }
-      if (ch === quote) quote = null;
+      if (ch === quote) {
+        regexCtx.canStartRegex = false;
+        regexCtx.afterDot = false;
+        regexCtx.lastWord = '';
+        regexCtx.lastPunct = quote;
+        quote = null;
+      }
+      i += 1;
       continue;
     }
 
     if (ch === '/' && next === '/') {
       inLineComment = true;
-      i += 1;
+      i += 2;
       continue;
     }
     if (ch === '/' && next === '*') {
       inBlockComment = true;
-      i += 1;
+      i += 2;
+      continue;
+    }
+    if (ch === '/') {
+      const regexSpan = tryConsumeRegexLiteral(source, i, regexCtx);
+      if (regexSpan) {
+        i = regexSpan.afterFlags;
+        continue;
+      }
+      regexCtx.canStartRegex = true;
+      regexCtx.afterDot = false;
+      regexCtx.lastWord = '';
+      regexCtx.lastPunct = '/';
+      i += next === '=' ? 2 : 1;
       continue;
     }
     if (ch === "'" || ch === '"' || ch === '`') {
       quote = ch;
+      i += 1;
       continue;
     }
 
@@ -235,6 +543,7 @@ function findMatchingDelimiter(
       depth -= 1;
       if (depth === 0) return i;
     }
+    i = updateRegexContextOnChar(source, i, regexCtx);
   }
 
   return -1;
@@ -270,23 +579,49 @@ function splitTopLevelArgs(argList: string): string[] {
   let quote: "'" | '"' | '`' | null = null;
   let escaped = false;
   let start = 0;
+  const regexCtx = createRegexScanContext();
 
-  for (let i = 0; i < argList.length; i += 1) {
+  let i = 0;
+  while (i < argList.length) {
     const ch = argList[i]!;
+    const next = argList[i + 1];
     if (quote !== null) {
       if (escaped) {
         escaped = false;
+        i += 1;
         continue;
       }
       if (ch === '\\') {
         escaped = true;
+        i += 1;
         continue;
       }
-      if (ch === quote) quote = null;
+      if (ch === quote) {
+        regexCtx.canStartRegex = false;
+        regexCtx.afterDot = false;
+        regexCtx.lastWord = '';
+        regexCtx.lastPunct = quote;
+        quote = null;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '/') {
+      const regexSpan = tryConsumeRegexLiteral(argList, i, regexCtx);
+      if (regexSpan) {
+        i = regexSpan.afterFlags;
+        continue;
+      }
+      regexCtx.canStartRegex = true;
+      regexCtx.afterDot = false;
+      regexCtx.lastWord = '';
+      regexCtx.lastPunct = '/';
+      i += next === '=' ? 2 : 1;
       continue;
     }
     if (ch === "'" || ch === '"' || ch === '`') {
       quote = ch;
+      i += 1;
       continue;
     }
     if (ch === '(') paren += 1;
@@ -299,6 +634,7 @@ function splitTopLevelArgs(argList: string): string[] {
       args.push(argList.slice(start, i).trim());
       start = i + 1;
     }
+    i = updateRegexContextOnChar(argList, i, regexCtx);
   }
 
   const tail = argList.slice(start).trim();
@@ -366,7 +702,13 @@ function isExecutableFetchCall(
     return /(?:globalThis|window|self)$/.test(prefix);
   }
 
-  // Ignore JSX button/label text such as `TS fetch()` where an identifier precedes `fetch(`.
+  // Ignore generator function declarations such as `function* fetchProduct(...)`.
+  if (prevChar === '*') {
+    const prefix = maskedSource.slice(Math.max(0, cursor - 16), cursor);
+    if (/\bfunction\s*$/.test(prefix)) return false;
+  }
+
+  // Ignore declarations and JSX button/label text such as `function fetchProduct()` or `TS fetch()`.
   if (sawSpaceOnLine && /[A-Za-z0-9_$]/.test(prevChar)) {
     let wordStart = cursor;
     while (
@@ -380,6 +722,17 @@ function isExecutableFetchCall(
   }
 
   return true;
+}
+
+function isMethodDefinitionBodyStart(
+  source: string,
+  closeParen: number
+): boolean {
+  let j = closeParen + 1;
+  while (j < source.length && /\s/.test(source[j]!)) {
+    j += 1;
+  }
+  return source[j] === '{';
 }
 
 function lineNumberAt(source: string, index: number): number {
@@ -427,7 +780,7 @@ export function findFetchRedirectViolations(
 
   const violations: string[] = [];
   let callCount = 0;
-  const fetchCallRe = /\b(?:fetch|fetchImpl)\s*\(/g;
+  const fetchCallRe = /\b(?:fetch|fetchImpl|fetchProduct)\s*\(/g;
   let match: RegExpExecArray | null;
 
   while ((match = fetchCallRe.exec(maskedForScan)) !== null) {
@@ -440,6 +793,9 @@ export function findFetchRedirectViolations(
       violations.push(
         `${relPath}:${lineNumberAt(rawSource, match.index)} has an unbalanced fetch call`
       );
+      continue;
+    }
+    if (isMethodDefinitionBodyStart(commentFree, closeParen)) {
       continue;
     }
 
@@ -488,7 +844,7 @@ describe('fetch hardening guard self-checks', () => {
     );
   });
 
-  test('flags fetch() and fetchImpl() calls missing redirect: error', () => {
+  test('flags fetch(), fetchImpl(), and fetchProduct() calls missing redirect: error', () => {
     const missingOptions = `const res = await fetch('/api/test');`;
     assert.equal(
       findFetchRedirectViolations(missingOptions, 'components/A.tsx').violations
@@ -512,9 +868,57 @@ describe('fetch hardening guard self-checks', () => {
         .length,
       1
     );
+
+    const badFetchProduct = `const res = await fetchProduct('/api/test', {});`;
+    const badFetchProductResult = findFetchRedirectViolations(
+      badFetchProduct,
+      'components/D.tsx'
+    );
+    assert.equal(badFetchProductResult.violations.length, 1);
+    assert.equal(badFetchProductResult.callCount, 1);
   });
 
-  test('allows compliant fetch/fetchImpl calls and ignores comments, snippet templates, and JSX labels', () => {
+  test('handles regex literals containing unpaired quotes and disambiguates division', () => {
+    const afterRegexQuote = `
+      const re = /'/;
+      const res = await fetch('/api/test');
+    `;
+    const regexResult = findFetchRedirectViolations(
+      afterRegexQuote,
+      'components/RegexSingleQuote.tsx'
+    );
+    assert.equal(regexResult.callCount, 1);
+    assert.equal(regexResult.violations.length, 1);
+
+    const afterCharClassQuotes = `
+      const re = /["']/g;
+      const res = await fetch('/api/test');
+    `;
+    const charClassResult = findFetchRedirectViolations(
+      afterCharClassQuotes,
+      'components/RegexCharClass.tsx'
+    );
+    assert.equal(charClassResult.callCount, 1);
+    assert.equal(charClassResult.violations.length, 1);
+
+    const divisionAndRegex = `
+      const half = total / 2;
+      const scaled = (a + b) / 10;
+      const item = arr[0] / 3;
+      const inc = count++ / 4;
+      const escapedSlash = /[/'"]/g;
+      const fetchInRegex = /fetch\\(/;
+      const ok = await fetch(url.replace(/'/g, ''), { redirect: 'error' });
+    `;
+    const divResult = findFetchRedirectViolations(
+      divisionAndRegex,
+      'components/DivisionAndRegex.tsx'
+    );
+    assert.deepEqual(divResult.violations, []);
+    assert.equal(divResult.callCount, 1);
+  });
+
+  test('allows compliant fetch/fetchImpl/fetchProduct calls and ignores declarations, comments, snippet templates, and JSX labels', () => {
     const clean = `
       // Example: fetch('/api/commented-out')
       export function buildPlaygroundSnippets() {
@@ -522,11 +926,20 @@ describe('fetch hardening guard self-checks', () => {
           fetchSnippet: \`const res = await fetch("https://rate.vn/api/test", { headers: { Accept: "application/json" } });\`,
         };
       }
+      function fetchProduct(url: string, init: RequestInit) {
+        return fetch(url, { ...init, redirect: 'error' });
+      }
+      const wrapper = {
+        fetchProduct(url: string) {
+          return fetch(url, { redirect: 'error' });
+        },
+      };
       export async function run(fetchImpl: typeof fetch) {
         const fetchInit: RequestInit = { method: 'GET', redirect: 'error' };
         const a = await fetchImpl('/api/a', fetchInit);
         const b = await fetch('/api/b', { redirect: 'error' });
-        return [a, b];
+        const c = await fetchProduct('/api/c', { redirect: 'error' });
+        return [a, b, c];
       }
       export function Label() {
         return <button type="button">TS fetch()</button>;
@@ -534,7 +947,7 @@ describe('fetch hardening guard self-checks', () => {
     `;
     const result = findFetchRedirectViolations(clean, playgroundRelPath);
     assert.deepEqual(result.violations, []);
-    assert.equal(result.callCount, 2);
+    assert.equal(result.callCount, 5);
   });
 });
 
@@ -564,7 +977,7 @@ describe('apps/web/src fetch hardening repository guard', () => {
     );
   });
 
-  test("every runtime fetch() and fetchImpl() call includes redirect: 'error' inside its options argument", () => {
+  test("every runtime fetch(), fetchImpl(), and fetchProduct() call includes redirect: 'error' inside its options argument", () => {
     const violations: string[] = [];
     let totalCalls = 0;
 
@@ -578,12 +991,12 @@ describe('apps/web/src fetch hardening repository guard', () => {
 
     assert.ok(
       totalCalls >= 25,
-      `Expected >= 25 runtime fetch/fetchImpl calls under apps/web/src, found ${totalCalls}`
+      `Expected >= 25 runtime fetch/fetchImpl/fetchProduct calls under apps/web/src, found ${totalCalls}`
     );
     assert.deepEqual(
       violations,
       [],
-      `Found runtime fetch/fetchImpl calls missing redirect: 'error':\n${violations.join('\n')}`
+      `Found runtime fetch/fetchImpl/fetchProduct calls missing redirect: 'error':\n${violations.join('\n')}`
     );
   });
 });
