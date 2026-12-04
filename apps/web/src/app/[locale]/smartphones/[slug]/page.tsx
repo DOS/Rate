@@ -29,6 +29,7 @@ import {
   resolvePeerVersusHref,
   withoutCurrentItemPeers,
 } from '@/lib/item-page';
+import { localizeColorNames } from '@/lib/color-names';
 import ItemVariantPicker from '@/components/product/item/ItemVariantPicker';
 import ItemVariantPanels from '@/components/product/item/ItemVariantPanels';
 import ItemLazySizePanel, {
@@ -1593,8 +1594,9 @@ export async function ProductDetailView({
   const meaningfulVariantName = resolveDisplayVariantName(product.variant_name);
   const singleVariantLabel =
     !isItemGroup && !variantLinks ? meaningfulVariantName : null;
+  // Color names in the page's language (DOS/Rate#2634).
   const productColors = Array.isArray(product.colors)
-    ? product.colors.map((c) => c.trim()).filter(Boolean)
+    ? localizeColorNames(product.colors, locale)
     : [];
   const hasVariantStrip = Boolean(
     variantLinks ||
