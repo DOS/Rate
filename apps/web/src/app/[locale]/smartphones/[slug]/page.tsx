@@ -382,13 +382,23 @@ export async function generateCategoryProductMetadata(
   // URL is the Item: its name and the "from" price over its sizes (#1154).
   const itemMeta = itemRoute?.kind === 'render' ? itemRoute.item : null;
   const isItemGroup = (itemPage?.variants.length ?? 0) > 1;
-  // An Item with several sizes has its offers loaded already, so its "from"
-  // is the fresh one (DOS/Rate#2531), as in the hero and the JSON-LD. A single
-  // product keeps the stored stats: the metadata reads no offers.
+  const metaCategorySlug = categoryBasePath.replace(/^\/+/, '');
+  const metaIsOrganization =
+    product.entity_type === 'organization' ||
+    isOrganizationCategorySlug(metaCategorySlug);
+  // The "from" price and seller count the page itself shows (DOS/Rate#2531,
+  // #2599): an Item with several sizes has its offers loaded already; a single
+  // retail product reads them from the 180 s cache the page shares. A failed
+  // read keeps the stored stats rather than losing the whole metadata.
   const marketStats =
     itemPage && isItemGroup
       ? freshItemFromStats(itemPage.variants)
-      : productMarketStats(product);
+      : product.entity_type === 'place' || metaIsOrganization
+        ? productMarketStats(product)
+        : freshMarketStats(
+            productMarketStats(product),
+            await getCachedMasterProductOffers(product.id).catch(() => [])
+          );
   const metaPlaceDetail =
     product.entity_type === 'place'
       ? await getCachedMasterPlaceDetail(product.id).catch(() => null)
@@ -398,10 +408,6 @@ export async function generateCategoryProductMetadata(
       ? marketStats.minPrice
       : (metaPlaceDetail?.price_min ?? 0);
   const hasPrice = metaMinPriceVal > 0;
-  const metaCategorySlug = categoryBasePath.replace(/^\/+/, '');
-  const metaIsOrganization =
-    product.entity_type === 'organization' ||
-    isOrganizationCategorySlug(metaCategorySlug);
   const rawName = (isItemGroup ? itemMeta?.name : null) || product.name;
   const name = formatProductDisplayTitle({ ...product, name: rawName }, lang, {
     categorySlug: metaCategorySlug,
