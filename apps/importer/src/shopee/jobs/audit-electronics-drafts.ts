@@ -1,7 +1,8 @@
 /**
  * Read-only audit of the draft masters in the electronics categories (DOS/Rate#2607): for each
  * draft, which publish rule keeps it unpublished. Nothing is written, so it runs against
- * Production with the anon or a read-only key.
+ * Production with a read-only key (the anon key; the target's RLS decides whether it can see
+ * drafts, and the job never writes either way).
  *
  * The reasons combine the publish predicate (DOS/Rate#1996: a fully sourced seed and 2 chains
  * with a priced, in-stock listing above the floor) with what the seed-mode publish job needs
@@ -16,6 +17,10 @@
  *   has no https source.
  * - `seed_has_no_images`: the seed lists no image (a JOY decision, DOS/Rate#1756).
  * - `draft_has_no_images`, `no_listings`, `insufficient_chains`: the draft itself.
+ * - `publish_job_blockers`: nothing above applies but the seed-mode publish job would still
+ *   refuse the draft. The verdict reuses the job's own `publishBlockers` (slug, category,
+ *   images and thumbnail equal to the seed's, specification schema, required groups, cameras)
+ *   so the audit and the job cannot drift; the messages are in `jobBlockers`.
  *
  * Usage (from apps/importer, with the target database's env loaded):
  *   pnpm exec tsx src/shopee/jobs/audit-electronics-drafts.ts [--category <slug[,slug2]>]
@@ -30,7 +35,8 @@ import {
   type PublishListing,
 } from '../publish-predicate.js';
 import { FLAGSHIP_DEVICES_TO_SEED, type FlagshipDeviceSeed } from '../flagship-seed-data.js';
-import { resolveBackfillSupabaseTarget } from '../paging.js';
+import { fetchByKey, resolveBackfillSupabaseTarget } from '../paging.js';
+import { publishBlockers } from './publish-masters.js';
 import { createImporterLogger } from '../logger.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 
@@ -53,12 +59,17 @@ export type DraftReason =
   | 'seed_has_no_images'
   | 'draft_has_no_images'
   | 'no_listings'
-  | 'insufficient_chains';
+  | 'insufficient_chains'
+  | 'publish_job_blockers';
 
 export interface DraftAuditInput {
   readonly model_key: string;
   readonly category_slug: string;
   readonly images: readonly string[] | null;
+  readonly slug?: string | null;
+  readonly category_id?: string | null;
+  readonly thumbnail?: string | null;
+  readonly specifications?: unknown;
   readonly metadata?: unknown;
   readonly listings: readonly PublishListing[];
 }
@@ -70,6 +81,8 @@ export interface DraftAuditRow {
   readonly chains: number;
   readonly listings: number;
   readonly reasons: readonly DraftReason[];
+  /** What the seed-mode publish job's own check says; empty when it would accept the draft. */
+  readonly jobBlockers: readonly string[];
   readonly publishable: boolean;
 }
 
@@ -94,7 +107,8 @@ function rekeyedFrom(metadata: unknown): string | null {
 /** Which rules keep one draft unpublished. Pure: no database, no clock. */
 export function explainDraft(
   draft: DraftAuditInput,
-  seeds: AuditSeeds = DEFAULT_AUDIT_SEEDS
+  seeds: AuditSeeds = DEFAULT_AUDIT_SEEDS,
+  categoryIds: ReadonlyMap<string, string> = new Map()
 ): DraftAuditRow {
   const key = norm(draft.model_key);
   const allSeeds = [...seeds.sourced, ...seeds.flagship];
@@ -131,6 +145,24 @@ export function explainDraft(
   if (draft.listings.length === 0) reasons.push('no_listings');
   else if (decision.blockers.includes('insufficient_chains')) reasons.push('insufficient_chains');
 
+  const jobBlockers = seedMatch
+    ? publishBlockers(
+        {
+          id: '',
+          model_key: draft.model_key,
+          slug: draft.slug ?? null,
+          status: 'draft',
+          category_id: draft.category_id ?? null,
+          images: draft.images,
+          thumbnail: draft.thumbnail ?? null,
+          specifications: (draft.specifications ?? null) as never,
+        },
+        seedMatch,
+        categoryIds.get(seedMatch.categorySlug) ?? null
+      )
+    : [];
+  if (reasons.length === 0 && jobBlockers.length > 0) reasons.push('publish_job_blockers');
+
   return {
     model_key: draft.model_key,
     category_slug: draft.category_slug,
@@ -138,6 +170,7 @@ export function explainDraft(
     chains: decision.chains.length,
     listings: draft.listings.length,
     reasons,
+    jobBlockers,
     publishable: reasons.length === 0,
   };
 }
@@ -169,61 +202,78 @@ export function summarizeDraftAudit(rows: readonly DraftAuditRow[]): DraftAuditS
   };
 }
 
-const PAGE_SIZE = 1000;
+export interface LoadedDrafts {
+  readonly drafts: DraftAuditInput[];
+  /** Every category's slug to id, as the publish job's `publishBlockers` expects. */
+  readonly categoryIds: ReadonlyMap<string, string>;
+}
 
-/** Reads the drafts of `categories` with their listings. Reads only. */
+/** Listings per request chunk: `cluster_id IN (...)` stays well under the URL length limit. */
+const MASTER_CHUNK = 150;
+
+/**
+ * Reads the drafts of `categories` with their listings. Reads only. Every read is keyset
+ * paged (`fetchByKey`): one PostgREST response stops silently at 1000 rows, and a master
+ * chunk can hold more listings than that, which would show as false `no_listings` or
+ * `insufficient_chains`.
+ */
 export async function loadDrafts(
   supabase: RateSupabaseClient,
   categories: readonly string[]
-): Promise<DraftAuditInput[]> {
-  const { data: cats, error: catErr } = await supabase
-    .from('categories')
-    .select('id, slug')
-    .in('slug', [...categories]);
-  if (catErr) throw new Error(`Failed to read categories: ${catErr.message}`);
-  const slugById = new Map(
-    ((cats ?? []) as Array<{ id: string; slug: string }>).map(c => [c.id, c.slug])
+): Promise<LoadedDrafts> {
+  const cats = await fetchByKey<{ id: string; slug: string }>(
+    supabase,
+    'categories',
+    'id, slug',
+    'id'
   );
-  const drafts: Array<{
+  const categoryIds = new Map(cats.map(c => [c.slug, c.id]));
+  const wanted = new Set(categories);
+  const slugById = new Map(cats.filter(c => wanted.has(c.slug)).map(c => [c.id, c.slug]));
+  const drafts = await fetchByKey<{
     id: string;
     model_key: string;
+    slug: string | null;
     category_id: string;
     images: string[] | null;
+    thumbnail: string | null;
+    specifications: unknown;
     metadata: unknown;
-  }> = [];
-  for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await supabase
-      .from('master_products')
-      .select('id, model_key, category_id, images, metadata')
-      .eq('status', 'draft')
-      .in('category_id', [...slugById.keys()])
-      .order('model_key', { ascending: true })
-      .range(from, from + PAGE_SIZE - 1);
-    if (error) throw new Error(`Failed to read drafts: ${error.message}`);
-    const page = (data ?? []) as typeof drafts;
-    drafts.push(...page);
-    if (page.length < PAGE_SIZE) break;
-  }
+  }>(
+    supabase,
+    'master_products',
+    'id, model_key, slug, category_id, images, thumbnail, specifications, metadata',
+    'id',
+    query => query.eq('status', 'draft').in('category_id', [...slugById.keys()])
+  );
   const listingsByMaster = new Map<string, PublishListing[]>();
   for (const draft of drafts) listingsByMaster.set(draft.id, []);
   const ids = drafts.map(d => d.id);
-  for (let i = 0; i < ids.length; i += 150) {
-    const { data, error } = await supabase
-      .from('products')
-      .select('cluster_id, platform, price_current, currency, availability, stock, origin')
-      .in('cluster_id', ids.slice(i, i + 150));
-    if (error) throw new Error(`Failed to read listings: ${error.message}`);
-    for (const row of (data ?? []) as Array<PublishListing & { cluster_id: string }>) {
-      listingsByMaster.get(row.cluster_id)?.push(row);
-    }
+  for (let i = 0; i < ids.length; i += MASTER_CHUNK) {
+    const chunk = ids.slice(i, i + MASTER_CHUNK);
+    const rows = await fetchByKey<PublishListing & { id: string; cluster_id: string }>(
+      supabase,
+      'products',
+      'id, cluster_id, platform, price_current, currency, availability, stock, origin',
+      'id',
+      query => query.in('cluster_id', chunk)
+    );
+    for (const row of rows) listingsByMaster.get(row.cluster_id)?.push(row);
   }
-  return drafts.map(d => ({
-    model_key: d.model_key,
-    category_slug: slugById.get(d.category_id) ?? '',
-    images: d.images,
-    metadata: d.metadata,
-    listings: listingsByMaster.get(d.id) ?? [],
-  }));
+  return {
+    categoryIds,
+    drafts: drafts.map(d => ({
+      model_key: d.model_key,
+      category_slug: slugById.get(d.category_id) ?? '',
+      images: d.images,
+      slug: d.slug,
+      category_id: d.category_id,
+      thumbnail: d.thumbnail,
+      specifications: d.specifications,
+      metadata: d.metadata,
+      listings: listingsByMaster.get(d.id) ?? [],
+    })),
+  };
 }
 
 export interface AuditArgs {
@@ -260,20 +310,20 @@ if (isDirectExecution) {
     const args = parseAuditArgs(process.argv.slice(2));
     const { createClient } = await import('@supabase/supabase-js');
     const rawUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+    // The anon key only: this audit never needs a write-capable key.
     const key = (
-      process.env.SUPABASE_SECRET_KEY ||
-      process.env.SUPABASE_KEY ||
       process.env.SUPABASE_ANON_KEY ||
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
       ''
     ).trim();
-    if (!rawUrl.trim() || !key) throw new Error('Missing SUPABASE_URL or a Supabase key.');
+    if (!rawUrl.trim() || !key) throw new Error('Missing SUPABASE_URL or SUPABASE_ANON_KEY.');
     const { url, host } = resolveBackfillSupabaseTarget(rawUrl);
     const supabase = scopeSupabaseToRate(
       createClient(url, key, { auth: { persistSession: false } })
     );
     process.stderr.write(`Target: ${host} (read-only)\n`);
-    const rows = (await loadDrafts(supabase, args.categories)).map(d => explainDraft(d));
+    const { drafts, categoryIds } = await loadDrafts(supabase, args.categories);
+    const rows = drafts.map(d => explainDraft(d, DEFAULT_AUDIT_SEEDS, categoryIds));
     process.stdout.write(
       `${JSON.stringify({ summary: summarizeDraftAudit(rows), rows }, null, 2)}\n`
     );
