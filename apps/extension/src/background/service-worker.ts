@@ -36,6 +36,7 @@ import { LookupCooldown } from '../rate-limit.js';
 import {
   ObservationClient,
   PENDING_ERASURE_KEY,
+  releaseResponseBody,
 } from './observation-client.js';
 import { t } from '../i18n.js';
 import { resolveActionBadge } from '../verdict-display.js';
@@ -122,21 +123,29 @@ async function requestLookup(endpoint: string): Promise<LookupOutcome> {
         'Content-Type': 'application/json',
         'X-Rate-Extension-Version': EXTENSION_VERSION,
       },
+      redirect: 'error',
       signal: AbortSignal.timeout(10_000),
     });
   } catch {
     return { ok: false, status: null };
   }
   if (response.status === 429) {
-    return {
-      ok: false,
-      status: 429,
-      retryAfterSeconds: await lookupCooldown.hold(
-        response.headers.get('Retry-After')
-      ),
-    };
+    try {
+      return {
+        ok: false,
+        status: 429,
+        retryAfterSeconds: await lookupCooldown.hold(
+          response.headers.get('Retry-After')
+        ),
+      };
+    } finally {
+      releaseResponseBody(response);
+    }
   }
-  if (!response.ok) return { ok: false, status: response.status };
+  if (!response.ok) {
+    releaseResponseBody(response);
+    return { ok: false, status: response.status };
+  }
   try {
     const json = (await response.json()) as {
       ok?: boolean;
