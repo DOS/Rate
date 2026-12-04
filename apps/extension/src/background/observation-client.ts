@@ -67,6 +67,14 @@ interface SubmitterRecord {
   apiBaseUrl: string;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 function stripTrailingSlashes(value: string): string {
   let end = value.length;
   while (end > 0 && value.charCodeAt(end - 1) === 47) {
@@ -76,7 +84,7 @@ function stripTrailingSlashes(value: string): string {
 }
 
 export function normalizeObservationOrigin(raw: string): string {
-  if (raw.length > 2048) return '';
+  if (typeof raw !== 'string' || raw.length > 2048) return '';
   const trimmed = stripTrailingSlashes(raw.trim());
   if (!trimmed) return '';
   try {
@@ -92,18 +100,18 @@ export function normalizeObservationOrigin(raw: string): string {
 }
 
 function asRecord(raw: unknown): SubmitterRecord | null {
-  const r = raw as Partial<SubmitterRecord> | null;
+  if (!isPlainRecord(raw)) return null;
+  const id = ownProp(raw, 'id');
+  const rawApiBaseUrl = ownProp(raw, 'apiBaseUrl');
   if (
-    !r ||
-    typeof r !== 'object' ||
-    typeof r.id !== 'string' ||
-    !ID_RE.test(r.id) ||
-    typeof r.apiBaseUrl !== 'string'
+    typeof id !== 'string' ||
+    !ID_RE.test(id) ||
+    typeof rawApiBaseUrl !== 'string'
   ) {
     return null;
   }
-  const apiBaseUrl = normalizeObservationOrigin(r.apiBaseUrl);
-  return apiBaseUrl.length > 0 ? { id: r.id, apiBaseUrl } : null;
+  const apiBaseUrl = normalizeObservationOrigin(rawApiBaseUrl);
+  return apiBaseUrl.length > 0 ? { id, apiBaseUrl } : null;
 }
 
 export class ObservationClient {
@@ -118,8 +126,9 @@ export class ObservationClient {
   }
 
   private async read<T>(key: string, parse: (raw: unknown) => T): Promise<T> {
-    const stored = await this.deps.storage.get(key);
-    return parse(stored[key]);
+    const stored: unknown = await this.deps.storage.get(key);
+    const value = isPlainRecord(stored) ? ownProp(stored, key) : undefined;
+    return parse(value);
   }
 
   private headers(json: boolean): Record<string, string> {
@@ -137,7 +146,7 @@ export class ObservationClient {
         string,
         number
       >;
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+      if (!isPlainRecord(raw)) return out;
       for (const [key, val] of Object.entries(raw)) {
         const origin = normalizeObservationOrigin(key);
         if (
@@ -198,10 +207,10 @@ export class ObservationClient {
   }
 
   private async code(res: Response): Promise<string | null> {
-    const body = (await res.json().catch(() => null)) as {
-      code?: unknown;
-    } | null;
-    return typeof body?.code === 'string' ? body.code : null;
+    const body: unknown = await res.json().catch(() => null);
+    if (!isPlainRecord(body)) return null;
+    const code = ownProp(body, 'code');
+    return typeof code === 'string' ? code : null;
   }
 
   private async pending(): Promise<SubmitterRecord[]> {
@@ -329,10 +338,9 @@ export class ObservationClient {
       }
       return null;
     }
-    const body = (await res.json().catch(() => null)) as {
-      submitterId?: unknown;
-    } | null;
-    const id = body?.submitterId;
+    const body: unknown = await res.json().catch(() => null);
+    if (!isPlainRecord(body)) return null;
+    const id = ownProp(body, 'submitterId');
     return typeof id === 'string' && ID_RE.test(id) ? id : null;
   }
 
