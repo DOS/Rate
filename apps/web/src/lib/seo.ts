@@ -1016,3 +1016,175 @@ export function staticPageJsonLd(input: {
       : {}),
   };
 }
+
+function sanitizeSiteUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/\p{Cc}+/gu, '').trim();
+  if (
+    !cleaned ||
+    cleaned.length > 2048 ||
+    /\s/.test(cleaned) ||
+    cleaned.includes('\\') ||
+    cleaned.includes('..')
+  ) {
+    return null;
+  }
+  if (cleaned !== SITE_URL && !cleaned.startsWith(`${SITE_URL}/`)) {
+    return null;
+  }
+  try {
+    const parsed = new URL(cleaned);
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.origin !== SITE_URL ||
+      parsed.username ||
+      parsed.password ||
+      Boolean(parsed.port)
+    ) {
+      return null;
+    }
+    return cleaned;
+  } catch {
+    return null;
+  }
+}
+
+export interface BreadcrumbListInputItem {
+  readonly name: string;
+  readonly item: string;
+}
+
+export interface BreadcrumbListNode {
+  readonly '@type': 'BreadcrumbList';
+  readonly itemListElement: ReadonlyArray<{
+    readonly '@type': 'ListItem';
+    readonly position: number;
+    readonly name: string;
+    readonly item: string;
+  }>;
+}
+
+/**
+ * Build a Schema.org `BreadcrumbList` node with trimmed names and validated
+ * `https://rate.vn` URLs (DOS/Rate#2695). Returns `undefined` when empty.
+ */
+export function buildBreadcrumbListNode(
+  items: readonly BreadcrumbListInputItem[]
+): BreadcrumbListNode | undefined {
+  if (!Array.isArray(items)) return undefined;
+  const valid: { name: string; item: string }[] = [];
+  for (const entry of items) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const name = cleanJsonLdText(entry.name, 200);
+    const item = sanitizeSiteUrl(entry.item);
+    if (!name || !item) continue;
+    valid.push({ name, item });
+  }
+  if (valid.length === 0) return undefined;
+  return {
+    '@type': 'BreadcrumbList',
+    itemListElement: valid.map((entry, index) => ({
+      '@type': 'ListItem',
+      position: index + 1,
+      name: entry.name,
+      item: entry.item,
+    })),
+  };
+}
+
+/**
+ * Build Schema.org `@graph` JSON-LD for `/developers` combining
+ * `BreadcrumbList` and `WebAPI` (DOS/Rate#2695).
+ */
+export function developersWebApiJsonLd(options: {
+  readonly locale: string;
+  readonly name: string;
+  readonly description: string;
+  readonly homeLabel: string;
+  readonly developersLabel: string;
+}) {
+  const safeLocale =
+    options.locale === 'en' || options.locale === 'cs' ? options.locale : 'vi';
+  const breadcrumb = buildBreadcrumbListNode([
+    { name: options.homeLabel, item: SITE_URL },
+    { name: options.developersLabel, item: `${SITE_URL}/developers` },
+  ]);
+  const webApiNode = {
+    '@type': 'WebAPI' as const,
+    '@id': `${SITE_URL}/developers#webapi`,
+    name: cleanJsonLdText(options.name, 200),
+    description: cleanJsonLdText(options.description, 500),
+    url: `${SITE_URL}/api/v1/rate/openapi.json`,
+    documentation: `${SITE_URL}/developers`,
+    termsOfService: `${SITE_URL}/privacy-policy`,
+    inLanguage: safeLocale,
+    provider: { '@id': `${SITE_URL}/#organization` },
+  };
+  return {
+    '@context': 'https://schema.org' as const,
+    '@graph': [...(breadcrumb ? [breadcrumb] : []), webApiNode],
+  };
+}
+
+export interface SummaryItemListInputItem {
+  readonly name: string;
+  readonly url: string;
+}
+
+export interface SummaryItemListNode {
+  readonly '@type': 'ItemList';
+  readonly name: string;
+  readonly description?: string;
+  readonly numberOfItems: number;
+  readonly itemListElement: ReadonlyArray<{
+    readonly '@type': 'ListItem';
+    readonly position: number;
+    readonly name: string;
+    readonly url: string;
+  }>;
+}
+
+/**
+ * Build a summary Schema.org `ItemList` node whose item URLs are validated
+ * on `https://rate.vn/...` and capped at `maxItems` (default 15)
+ * (DOS/Rate#2695).
+ */
+export function buildSummaryItemListNode(options: {
+  readonly name: string;
+  readonly description?: string;
+  readonly items: readonly SummaryItemListInputItem[];
+  readonly maxItems?: number;
+}): SummaryItemListNode {
+  const limit =
+    typeof options.maxItems === 'number' &&
+    Number.isFinite(options.maxItems) &&
+    options.maxItems > 0
+      ? Math.min(50, Math.floor(options.maxItems))
+      : 15;
+  const valid: { name: string; url: string }[] = [];
+  if (Array.isArray(options.items)) {
+    for (const entry of options.items) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const itemName = cleanJsonLdText(entry.name, 200);
+      const itemUrl = sanitizeSiteUrl(entry.url);
+      if (!itemName || !itemUrl) continue;
+      valid.push({ name: itemName, url: itemUrl });
+      if (valid.length >= limit) break;
+    }
+  }
+  const cleanDescription = options.description
+    ? cleanJsonLdText(options.description, 500)
+    : '';
+  return {
+    '@type': 'ItemList',
+    name: cleanJsonLdText(options.name, 200),
+    ...(cleanDescription ? { description: cleanDescription } : {}),
+    numberOfItems: valid.length,
+    itemListElement: valid.map((entry, index) => ({
+      '@type': 'ListItem',
+      position: index + 1,
+      name: entry.name,
+      url: entry.url,
+    })),
+  };
+}
