@@ -994,8 +994,156 @@ function isComboCartEligibleSlug(cleanSlug: string): boolean {
   return true;
 }
 
-function getOwnObjectProp(obj: Record<string, unknown>, key: string): unknown {
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
   return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
+function filterPlainRecords<T>(rawList: unknown): T[] {
+  if (!Array.isArray(rawList)) return [];
+  return rawList.filter((item): item is T => isPlainRecord(item));
+}
+
+export interface DealRadarFeedItem {
+  id: string;
+  verdict: string;
+  verdictBadgeVi: string;
+  productSlug: string;
+  productName: string;
+  categorySlug: string;
+  productHref: string;
+  platform: string;
+  merchantName: string;
+  offerUrl: string;
+  currency?: string;
+  priceCurrent: number;
+  priceOriginal: number | null;
+  savingsVsMedianVnd: number;
+  savingsVsMedianPct: number;
+  fakeMarkupPct: number;
+  explanationVi: string;
+}
+
+export interface PriceSpreadFeedItem {
+  id: string;
+  productSlug: string;
+  productName: string;
+  categorySlug?: string;
+  productHref: string;
+  currency?: string;
+  minPrice: number;
+  maxPrice: number;
+  spreadVnd: number;
+  spreadPct: number;
+  cheapestPlatform: string;
+  cheapestOfferUrl: string;
+  priciestPlatform: string;
+}
+
+export interface MerchantTrustFeedItem {
+  id: string;
+  platform: string;
+  name: string;
+  slug: string | null;
+  is_official: boolean;
+  /** Null when no DOSafe score is known (DOS/Rate#1465). */
+  dosafe_risk_score: number | null;
+  /** Null when the store has no analysed review (DOS/Rate#1258). */
+  review_risk_score: number | null;
+  /** Null for a store with neither a DOSafe score nor analysed reviews (DOS/Rate#1484). */
+  risk_score: number | null;
+  trust_score: number | null;
+  product_count: number;
+}
+
+/**
+ * Validates and extracts Deal Radar feed arrays from `GET /api/v1/rate/deals`
+ * JSON payloads without reading inherited prototype properties.
+ */
+export function parseDealRadarFeedPayload(raw: unknown): {
+  genuineDeals: DealRadarFeedItem[];
+  fakeSaleTraps: DealRadarFeedItem[];
+  priceSpreadLeaders: PriceSpreadFeedItem[];
+} | null {
+  if (!isPlainRecord(raw) || ownProp(raw, 'ok') === false) return null;
+  const data = ownProp(raw, 'data');
+  if (!isPlainRecord(data)) return null;
+
+  const genuineDeals = filterPlainRecords<DealRadarFeedItem>(
+    ownProp(data, 'genuineDeals')
+  );
+  const fakeSaleTraps = filterPlainRecords<DealRadarFeedItem>(
+    ownProp(data, 'fakeSaleTraps')
+  );
+  const priceSpreadLeaders = filterPlainRecords<PriceSpreadFeedItem>(
+    ownProp(data, 'priceSpreadLeaders')
+  );
+
+  if (
+    genuineDeals.length === 0 &&
+    fakeSaleTraps.length === 0 &&
+    priceSpreadLeaders.length === 0
+  ) {
+    return null;
+  }
+
+  return { genuineDeals, fakeSaleTraps, priceSpreadLeaders };
+}
+
+/**
+ * Validates and extracts merchant trust feed items from
+ * `GET /api/v1/rate/merchants` JSON payloads.
+ */
+export function parseMerchantTrustFeedPayload(
+  raw: unknown
+): MerchantTrustFeedItem[] {
+  if (!isPlainRecord(raw) || ownProp(raw, 'ok') === false) return [];
+  const data = ownProp(raw, 'data');
+  return filterPlainRecords<MerchantTrustFeedItem>(data);
+}
+
+function readFiniteTrustScore(raw: unknown): number {
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : -1;
+}
+
+function readFiniteProductCount(raw: unknown): number {
+  const c =
+    typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : NaN;
+  return Number.isFinite(c) && c > 0 ? c : 0;
+}
+
+/**
+ * Returns a sorted shallow copy of merchant trust items: matching platform
+ * first, then finite `trust_score` descending (unknown last), then finite
+ * `product_count` descending.
+ */
+export function sortMerchantTrustFeed(
+  merchants: readonly MerchantTrustFeedItem[],
+  platform?: string | null
+): MerchantTrustFeedItem[] {
+  const normalizedPlatform =
+    typeof platform === 'string' ? platform.trim().toLowerCase() : '';
+  return [...merchants].sort((a, b) => {
+    if (normalizedPlatform) {
+      const aPlatform =
+        typeof a.platform === 'string' ? a.platform.trim().toLowerCase() : '';
+      const bPlatform =
+        typeof b.platform === 'string' ? b.platform.trim().toLowerCase() : '';
+      const aMatch = aPlatform === normalizedPlatform ? 1 : 0;
+      const bMatch = bPlatform === normalizedPlatform ? 1 : 0;
+      if (aMatch !== bMatch) return bMatch - aMatch;
+    }
+    const trustDiff =
+      readFiniteTrustScore(b.trust_score) - readFiniteTrustScore(a.trust_score);
+    if (trustDiff !== 0) return trustDiff;
+    return (
+      readFiniteProductCount(b.product_count) -
+      readFiniteProductCount(a.product_count)
+    );
+  });
 }
 
 function collectComboEligibleSlugs(
@@ -1012,13 +1160,12 @@ function collectComboEligibleSlugs(
     let rawSlug: unknown;
     if (typeof item === 'string') {
       rawSlug = item;
-    } else if (item && typeof item === 'object' && !Array.isArray(item)) {
-      const obj = item as Record<string, unknown>;
-      rawSlug = getOwnObjectProp(obj, 'slug');
-      const rawCategorySlug = getOwnObjectProp(obj, 'categorySlug');
-      const rawEntityType = getOwnObjectProp(obj, 'entityType');
-      const rawEntityTypeSnake = getOwnObjectProp(obj, 'entity_type');
-      const rawCurrency = getOwnObjectProp(obj, 'currency');
+    } else if (isPlainRecord(item)) {
+      rawSlug = ownProp(item, 'slug');
+      const rawCategorySlug = ownProp(item, 'categorySlug');
+      const rawEntityType = ownProp(item, 'entityType');
+      const rawEntityTypeSnake = ownProp(item, 'entity_type');
+      const rawCurrency = ownProp(item, 'currency');
       if (
         isPinExcludedEntity({
           entityType: typeof rawEntityType === 'string' ? rawEntityType : null,
@@ -1167,32 +1314,23 @@ export function extractLivePricesFromWatchlistResponse(
   json: unknown
 ): Map<string, number | null> {
   const out = new Map<string, number | null>();
-  if (!json || typeof json !== 'object' || Array.isArray(json)) return out;
-  const root = json as Record<string, unknown>;
-  if (getOwnObjectProp(root, 'ok') === false) return out;
-  const rawItems = getOwnObjectProp(root, 'items');
-  if (!rawItems || typeof rawItems !== 'object' || Array.isArray(rawItems)) {
+  if (!isPlainRecord(json)) return out;
+  if (ownProp(json, 'ok') === false) return out;
+  const rawItems = ownProp(json, 'items');
+  if (!isPlainRecord(rawItems)) {
     return out;
   }
-  for (const [rawSlug, rawEntry] of Object.entries(
-    rawItems as Record<string, unknown>
-  )) {
+  for (const [rawSlug, rawEntry] of Object.entries(rawItems)) {
     if (!isValidPinnedProductSlug(rawSlug)) continue;
-    if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+    if (!isPlainRecord(rawEntry)) {
       continue;
     }
-    const entry = rawEntry as Record<string, unknown>;
-    const bestOffer = getOwnObjectProp(entry, 'best_offer');
-    const currentMin = getOwnObjectProp(entry, 'current_min_price');
+    const bestOffer = ownProp(rawEntry, 'best_offer');
+    const currentMin = ownProp(rawEntry, 'current_min_price');
     let resolved: number | null = null;
-    if (
-      bestOffer &&
-      typeof bestOffer === 'object' &&
-      !Array.isArray(bestOffer)
-    ) {
-      const offerObj = bestOffer as Record<string, unknown>;
-      const offerPrice = getOwnObjectProp(offerObj, 'price');
-      const offerCurrency = getOwnObjectProp(offerObj, 'currency');
+    if (isPlainRecord(bestOffer)) {
+      const offerPrice = ownProp(bestOffer, 'price');
+      const offerCurrency = ownProp(bestOffer, 'currency');
       if (
         (typeof offerCurrency !== 'string' ||
           normalizeExtensionPriceCurrency(offerCurrency) === 'VND') &&

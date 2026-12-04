@@ -173,6 +173,14 @@ interface DosAiOutputLine {
   error?: { code?: string; message?: string } | null;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function getOwnProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 /**
  * A dos.ai output line as the job reads results: a 200 response is a
  * message whose stop reason is the finish reason ('stop' ends normally,
@@ -182,22 +190,28 @@ interface DosAiOutputLine {
  * Cached prompt tokens are split out of prompt_tokens.
  */
 export function fromDosAiOutputLine(line: DosAiOutputLine): BatchResult | null {
-  if (typeof line.custom_id !== 'string') return null;
-  const body = line.response?.body;
-  if (
-    line.response?.status_code === 402 ||
-    /insufficient|credit|balance/i.test(line.error?.code ?? '')
-  ) {
+  if (!isPlainRecord(line) || typeof line.custom_id !== 'string' || !line.custom_id) return null;
+  const response = isPlainRecord(line.response) ? line.response : null;
+  const errorObj = isPlainRecord(line.error) ? line.error : null;
+  const errorCode = errorObj && typeof errorObj.code === 'string' ? errorObj.code : '';
+  const body = response && isPlainRecord(response.body) ? response.body : null;
+  if (response?.status_code === 402 || /insufficient|credit|balance/i.test(errorCode)) {
     return { custom_id: line.custom_id, result: { type: 'unbilled' } };
   }
-  if (line.error || line.response?.status_code !== 200 || !body) {
+  if (Boolean(line.error) || response?.status_code !== 200 || !body) {
     return { custom_id: line.custom_id, result: { type: 'errored' } };
   }
-  const choice = body.choices?.[0];
-  const finish = choice?.finish_reason ?? null;
+  const choices = Array.isArray(body.choices) ? body.choices : [];
+  const choice = isPlainRecord(choices[0]) ? choices[0] : null;
+  const finish = choice && typeof choice.finish_reason === 'string' ? choice.finish_reason : null;
+  const message = choice && isPlainRecord(choice.message) ? choice.message : null;
+  const contentText = message && typeof message.content === 'string' ? message.content : '';
+  const usage = isPlainRecord(body.usage) ? body.usage : null;
+  const promptDetails =
+    usage && isPlainRecord(usage.prompt_tokens_details) ? usage.prompt_tokens_details : null;
   const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
-  const cachedRead = n(body.usage?.prompt_tokens_details?.cached_tokens);
-  const cachedWrite = n(body.usage?.prompt_tokens_details?.cache_write_tokens);
+  const cachedRead = n(promptDetails?.cached_tokens);
+  const cachedWrite = n(promptDetails?.cache_write_tokens);
   return {
     custom_id: line.custom_id,
     result: {
@@ -211,10 +225,10 @@ export function fromDosAiOutputLine(line: DosAiOutputLine): BatchResult | null {
               : finish === 'content_filter'
                 ? 'refusal'
                 : finish,
-        content: [{ type: 'text', text: choice?.message?.content ?? '' }],
+        content: [{ type: 'text', text: contentText }],
         usage: {
-          input_tokens: Math.max(0, n(body.usage?.prompt_tokens) - cachedRead - cachedWrite),
-          output_tokens: n(body.usage?.completion_tokens),
+          input_tokens: Math.max(0, n(usage?.prompt_tokens) - cachedRead - cachedWrite),
+          output_tokens: n(usage?.completion_tokens),
           cache_read_input_tokens: cachedRead,
           cache_creation_input_tokens: cachedWrite,
         },
@@ -256,6 +270,31 @@ function trimTrailingSlashes(value: string): string {
     end--;
   }
   return end === value.length ? value : value.slice(0, end);
+}
+
+function formatDosAiBodyPreview(raw: string, maxLen = 200): string {
+  const collapsed = raw
+    .replace(/[\r\n\t\p{Cc}]+/gu, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  const redacted = collapsed
+    .replace(/Bearer\s+[^\s\x22\x27]+/gi, 'Bearer [redacted]')
+    .replace(/\bdos_sk_[^\s\x22\x27]+/gi, '[redacted-key]');
+  if (redacted.length <= maxLen) return redacted;
+  const sliced = redacted.slice(0, maxLen);
+  return (sliced as string & { toWellFormed(): string }).toWellFormed();
+}
+
+export function parseDosAiJsonResponse<T>(text: string, method: string, path: string): T {
+  try {
+    return JSON.parse(text) as T;
+  } catch (err) {
+    const preview = formatDosAiBodyPreview(text, 200);
+    throw new Error(
+      `dos.ai ${method} ${path}: invalid JSON response${preview ? `: ${preview}` : ' (empty body)'}`,
+      { cause: err }
+    );
+  }
 }
 
 export function dosAiReviewAiClient(
@@ -309,8 +348,21 @@ export function dosAiReviewAiClient(
       await wait(1000 * 2 ** (attempt - 1));
     }
   };
-  const json = async <T>(path: string, init?: RequestInit, retry?: 'all' | 'throttled') =>
-    JSON.parse((await call(path, init, retry)).text) as T;
+  const json = async <T>(path: string, init?: RequestInit, retry?: 'all' | 'throttled') => {
+    const res = await call(path, init, retry);
+    return parseDosAiJsonResponse<T>(res.text, init?.method ?? 'GET', path);
+  };
+  const jsonObject = async <T extends Record<string, unknown>>(
+    path: string,
+    init?: RequestInit,
+    treat429As?: 'throttled'
+  ): Promise<T> => {
+    const parsed = await json<unknown>(path, init, treat429As);
+    if (!isPlainRecord(parsed)) {
+      throw new Error(`dos.ai ${init?.method ?? 'GET'} ${path}: expected JSON object response`);
+    }
+    return parsed as T;
+  };
   const normalizePathId = (value: unknown): string => {
     if (typeof value !== 'string') throw new Error('Invalid dos.ai resource identifier.');
     const wellFormed = (value as string & { toWellFormed(): string }).toWellFormed().trim();
@@ -337,9 +389,9 @@ export function dosAiReviewAiClient(
         }),
         'review-ai-points.jsonl'
       );
-      const file = await json<{ id: string }>('/files', { method: 'POST', body: form });
-      const fileId = normalizePathId(file?.id);
-      const batch = await json<{ id: string }>(
+      const file = await jsonObject<{ id?: unknown }>('/files', { method: 'POST', body: form });
+      const fileId = normalizePathId(file.id);
+      const batch = await jsonObject<{ id?: unknown }>(
         '/batches',
         {
           method: 'POST',
@@ -352,25 +404,38 @@ export function dosAiReviewAiClient(
         },
         'throttled'
       );
-      return { id: normalizePathId(batch?.id) };
+      return { id: normalizePathId(batch.id) };
     },
     async batchStatus(id) {
-      const batch = await json<{ status: string }>(`/batches/${encodePathId(id)}`);
+      const encodedId = encodePathId(id);
+      const batch = await jsonObject<{ status?: unknown }>(`/batches/${encodedId}`);
+      if (typeof batch.status !== 'string' || !batch.status.trim()) {
+        throw new Error(`dos.ai GET /batches/${encodedId}: missing batch status`);
+      }
       if (batch.status === 'cancelling') return 'canceling';
       return ['completed', 'failed', 'cancelled', 'expired'].includes(batch.status)
         ? 'ended'
         : 'in_progress';
     },
     async *results(id) {
-      const batch = await json<{
-        status?: string;
-        output_file_id?: string | null;
-        errmsg?: string | null;
-      }>(`/batches/${encodePathId(id)}`);
+      const encodedId = encodePathId(id);
+      const batch = await jsonObject<{
+        status?: unknown;
+        output_file_id?: unknown;
+        errmsg?: unknown;
+      }>(`/batches/${encodedId}`);
       if (!batch.output_file_id) {
         // Failed as a whole, or ended with no line run: nothing to store.
+        const statusText =
+          typeof batch.status === 'string' && batch.status.trim()
+            ? formatDosAiBodyPreview(batch.status, 64)
+            : 'without a status';
+        const errmsgSnippet =
+          typeof batch.errmsg === 'string' && batch.errmsg
+            ? formatDosAiBodyPreview(batch.errmsg, 200)
+            : '';
         throw new BatchGoneError(
-          `dos.ai batch ${id} ended ${batch.status ?? 'without a status'} with no output${batch.errmsg ? `: ${batch.errmsg.slice(0, 200)}` : ''}`,
+          `dos.ai batch ${id} ended ${statusText} with no output${errmsgSnippet ? `: ${errmsgSnippet}` : ''}`,
           batch.status === 'expired' ? 'expired' : 'canceled'
         );
       }
@@ -385,13 +450,13 @@ export function dosAiReviewAiClient(
       }
       for (const raw of text.split('\n')) {
         if (!raw.trim()) continue;
-        let line: DosAiOutputLine;
+        let line: unknown;
         try {
-          line = JSON.parse(raw) as DosAiOutputLine;
+          line = JSON.parse(raw) as unknown;
         } catch {
           continue;
         }
-        const result = fromDosAiOutputLine(line);
+        const result = fromDosAiOutputLine(line as DosAiOutputLine);
         if (result) yield result;
       }
     },
@@ -668,11 +733,22 @@ export interface CollectedBatch {
 }
 
 /** The text the model returned, parsed, or null. */
-function parseOutput(message: { content: { type: string; text?: string }[] }): unknown {
-  const text = message.content
-    .filter(block => block.type === 'text' && typeof block.text === 'string')
-    .map(block => block.text)
-    .join('');
+export function parseOutput(message: unknown): unknown {
+  if (!isPlainRecord(message)) return null;
+  const rawContent = getOwnProp(message, 'content');
+  if (!Array.isArray(rawContent)) return null;
+
+  const chunks: string[] = [];
+  for (const block of rawContent) {
+    if (!isPlainRecord(block)) continue;
+    if (getOwnProp(block, 'type') !== 'text') continue;
+    const rawText = getOwnProp(block, 'text');
+    if (typeof rawText === 'string') {
+      chunks.push(rawText);
+    }
+  }
+  const text = chunks.join('');
+  if (text.trim().length === 0) return null;
   try {
     return JSON.parse(text);
   } catch {
@@ -724,22 +800,33 @@ export function collectBatch(
     let entries: Map<number, unknown> | null = null;
     if (result?.result.type === 'succeeded') {
       const message = result.result.message;
-      for (const key of Object.keys(usage) as (keyof typeof usage)[]) {
-        const n = Number(message.usage?.[key] ?? 0);
-        if (Number.isFinite(n) && n > 0) {
-          const next = usage[key] + n;
-          usage[key] = Number.isFinite(next)
-            ? Math.min(next, Number.MAX_SAFE_INTEGER)
-            : Number.MAX_SAFE_INTEGER;
+      if (isPlainRecord(message)) {
+        const rawUsage = getOwnProp(message, 'usage');
+        if (isPlainRecord(rawUsage)) {
+          for (const key of Object.keys(usage) as (keyof typeof usage)[]) {
+            const n = Number(getOwnProp(rawUsage, key) ?? 0);
+            if (Number.isFinite(n) && n > 0) {
+              const next = usage[key] + n;
+              usage[key] = Number.isFinite(next)
+                ? Math.min(next, Number.MAX_SAFE_INTEGER)
+                : Number.MAX_SAFE_INTEGER;
+            }
+          }
         }
-      }
-      if (message.stop_reason === 'end_turn') {
-        const parsed = parseOutput(message) as { reviews?: unknown } | null;
-        if (parsed && Array.isArray(parsed.reviews)) {
-          entries = new Map();
-          for (const entry of parsed.reviews as { ref?: unknown; points?: unknown }[]) {
-            if (entry && Number.isInteger(entry.ref) && !entries.has(entry.ref as number)) {
-              entries.set(entry.ref as number, entry.points);
+        if (getOwnProp(message, 'stop_reason') === 'end_turn') {
+          const parsed = parseOutput(message);
+          if (isPlainRecord(parsed)) {
+            const rawReviews = getOwnProp(parsed, 'reviews');
+            if (Array.isArray(rawReviews)) {
+              entries = new Map();
+              for (const entry of rawReviews) {
+                if (!isPlainRecord(entry)) continue;
+                const ref = getOwnProp(entry, 'ref');
+                const points = getOwnProp(entry, 'points');
+                if (typeof ref === 'number' && Number.isSafeInteger(ref) && !entries.has(ref)) {
+                  entries.set(ref, points);
+                }
+              }
             }
           }
         }

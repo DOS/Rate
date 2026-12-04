@@ -42,6 +42,8 @@ import {
   isLookupWithoutProduct,
   merchantTrustColor,
   officialBadgeHtml,
+  parseDealRadarFeedPayload,
+  parseMerchantTrustFeedPayload,
   PINNED_ALERTS_STORAGE_KEY,
   removePinnedAlertBySlug,
   renderActionRowsHtml,
@@ -55,6 +57,7 @@ import {
   resolveLookupBestPriceVnd,
   resolvePinEligibleProductSlug,
   sanitizePinnedAlerts,
+  sortMerchantTrustFeed,
   togglePinnedAlert,
   type PanelActionLink,
   riskScoreText,
@@ -62,8 +65,27 @@ import {
 } from './panel-view.js';
 import { verdictTexts } from '../verdict-display.js';
 
-function releaseResponseBody(res: Response): void {
-  void res.body?.cancel?.()?.catch?.(() => {});
+/** Cancels an unread Response stream so aborted/non-OK fetches do not leak sockets. */
+function releaseResponseBody(
+  res: { body?: { cancel?: () => unknown } | null } | null | undefined
+): void {
+  try {
+    const result = res?.body?.cancel?.();
+    if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+      void Promise.resolve(result).catch(() => {});
+    }
+  } catch {
+    // Ignore stream cleanup failures on unread responses.
+  }
+}
+
+/** Parses a fetch Response as JSON, returning null on malformed bodies. */
+async function readJsonResponseSafely(res: Response): Promise<unknown> {
+  try {
+    return await res.json();
+  } catch {
+    return null;
+  }
 }
 
 function formatPrice(
@@ -106,42 +128,6 @@ function cleanUrlSegment(raw: unknown, maxCodePoints: number): string {
   return sliceCodePoints(cleaned, maxCodePoints).trim();
 }
 
-interface DealRadarFeedItem {
-  id: string;
-  verdict: string;
-  verdictBadgeVi: string;
-  productSlug: string;
-  productName: string;
-  categorySlug: string;
-  productHref: string;
-  platform: string;
-  merchantName: string;
-  offerUrl: string;
-  currency?: string;
-  priceCurrent: number;
-  priceOriginal: number | null;
-  savingsVsMedianVnd: number;
-  savingsVsMedianPct: number;
-  fakeMarkupPct: number;
-  explanationVi: string;
-}
-
-interface PriceSpreadFeedItem {
-  id: string;
-  productSlug: string;
-  productName: string;
-  categorySlug?: string;
-  productHref: string;
-  currency?: string;
-  minPrice: number;
-  maxPrice: number;
-  spreadVnd: number;
-  spreadPct: number;
-  cheapestPlatform: string;
-  cheapestOfferUrl: string;
-  priciestPlatform: string;
-}
-
 async function fetchAndRenderDealRadar(
   settings: ExtensionSettings,
   categorySlug?: string
@@ -164,35 +150,15 @@ async function fetchAndRenderDealRadar(
       releaseResponseBody(res);
       return;
     }
-    const json = (await res.json()) as {
-      ok?: boolean;
-      data?: {
-        genuineDeals?: DealRadarFeedItem[];
-        fakeSaleTraps?: DealRadarFeedItem[];
-        priceSpreadLeaders?: PriceSpreadFeedItem[];
-      };
-    };
+    const rawJson = await readJsonResponseSafely(res);
     if (generationAtStart !== panelLoadGeneration) return;
-    if (!json || json.ok === false) return;
-    const deals = (
-      Array.isArray(json.data?.genuineDeals) ? json.data.genuineDeals : []
-    ).filter((d): d is DealRadarFeedItem =>
-      Boolean(d && typeof d === 'object')
-    );
-    const traps = (
-      Array.isArray(json.data?.fakeSaleTraps) ? json.data.fakeSaleTraps : []
-    ).filter((d): d is DealRadarFeedItem =>
-      Boolean(d && typeof d === 'object')
-    );
-    const spreads = (
-      Array.isArray(json.data?.priceSpreadLeaders)
-        ? json.data.priceSpreadLeaders
-        : []
-    ).filter((s): s is PriceSpreadFeedItem =>
-      Boolean(s && typeof s === 'object')
-    );
-    if (deals.length === 0 && traps.length === 0 && spreads.length === 0)
-      return;
+    const parsed = parseDealRadarFeedPayload(rawJson);
+    if (!parsed) return;
+    const {
+      genuineDeals: deals,
+      fakeSaleTraps: traps,
+      priceSpreadLeaders: spreads,
+    } = parsed;
 
     const uiLocale = t('langCode');
     const resolveRadarCurrency = (item: {
@@ -296,22 +262,6 @@ async function fetchAndRenderDealRadar(
   }
 }
 
-interface MerchantTrustFeedItem {
-  id: string;
-  platform: string;
-  name: string;
-  slug: string | null;
-  is_official: boolean;
-  /** Null when no DOSafe score is known (DOS/Rate#1465). */
-  dosafe_risk_score: number | null;
-  /** Null when the store has no analysed review (DOS/Rate#1258). */
-  review_risk_score: number | null;
-  /** Null for a store with neither a DOSafe score nor analysed reviews (DOS/Rate#1484). */
-  risk_score: number | null;
-  trust_score: number | null;
-  product_count: number;
-}
-
 async function fetchAndRenderMerchantTrustDirectory(
   settings: ExtensionSettings,
   platform?: string
@@ -330,35 +280,12 @@ async function fetchAndRenderMerchantTrustDirectory(
       releaseResponseBody(res);
       return;
     }
-    const json = (await res.json()) as {
-      ok?: boolean;
-      data?: MerchantTrustFeedItem[];
-    };
+    const rawJson = await readJsonResponseSafely(res);
     if (generationAtStart !== panelLoadGeneration) return;
-    if (!json || json.ok === false) return;
-    const allMerchants = (Array.isArray(json.data) ? json.data : []).filter(
-      (m): m is MerchantTrustFeedItem => Boolean(m && typeof m === 'object')
-    );
+    const allMerchants = parseMerchantTrustFeedPayload(rawJson);
     if (allMerchants.length === 0) return;
 
-    const sorted = [...allMerchants].sort((a, b) => {
-      if (platform) {
-        const aMatch =
-          String(a.platform ?? '').toLowerCase() === platform.toLowerCase()
-            ? 1
-            : 0;
-        const bMatch =
-          String(b.platform ?? '').toLowerCase() === platform.toLowerCase()
-            ? 1
-            : 0;
-        if (aMatch !== bMatch) return bMatch - aMatch;
-      }
-      // A store with no trust score sorts last (DOS/Rate#1484).
-      return (
-        (b.trust_score ?? -1) - (a.trust_score ?? -1) ||
-        (Number(b.product_count) || 0) - (Number(a.product_count) || 0)
-      );
-    });
+    const sorted = sortMerchantTrustFeed(allMerchants, platform);
 
     const uiLocale = t('langCode');
     slot.innerHTML = `

@@ -32,6 +32,14 @@ import {
 const DAY_MS = 86_400_000;
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 /** Full days required before certifying EU Omnibus Article 6a 30-day prior floor. */
 const OMNIBUS_WINDOW_DAYS = 30;
 /** Minimum distinct observed day buckets required to certify a 30-day floor. */
@@ -729,30 +737,42 @@ export function resolveOmnibusReferenceAnchorMs(params: {
 export function evaluateOmnibusPriceAudit(
   params: EvaluateOmnibusPriceAuditParams
 ): OmnibusPriceAuditResult {
-  const safeParams =
-    params && typeof params === 'object'
-      ? params
-      : ({
-          points: [],
-          currentPriceVnd: null,
-        } as EvaluateOmnibusPriceAuditParams);
+  const safeParams: Record<string, unknown> = isPlainRecord(params)
+    ? params
+    : {
+        points: [],
+        currentPriceVnd: null,
+      };
 
-  const currency = normalizePriceCurrency(safeParams.currency);
+  const rawCurrency = ownProp(safeParams, 'currency');
+  const currency = normalizePriceCurrency(
+    typeof rawCurrency === 'string' ? rawCurrency : null
+  );
+  const rawMinValidPriceVnd = ownProp(safeParams, 'minValidPriceVnd');
   const minFloorVnd = resolveOmnibusMinFloor(
-    safeParams.minValidPriceVnd,
+    typeof rawMinValidPriceVnd === 'number' ? rawMinValidPriceVnd : undefined,
     currency
   );
 
   const { excludedIds, inStockPlausibleOffers } = buildOfferExclusionSets({
-    referenceOffers: safeParams.referenceOffers,
-    unavailableOfferIds: safeParams.unavailableOfferIds,
-    implausibleOfferIds: safeParams.implausibleOfferIds,
+    referenceOffers: ownProp(
+      safeParams,
+      'referenceOffers'
+    ) as EvaluateOmnibusPriceAuditParams['referenceOffers'],
+    unavailableOfferIds: ownProp(
+      safeParams,
+      'unavailableOfferIds'
+    ) as EvaluateOmnibusPriceAuditParams['unavailableOfferIds'],
+    implausibleOfferIds: ownProp(
+      safeParams,
+      'implausibleOfferIds'
+    ) as EvaluateOmnibusPriceAuditParams['implausibleOfferIds'],
     minFloorVnd,
     currency,
   });
 
   const rawCurrent = sanitizeOmnibusPriceVnd(
-    safeParams.currentPriceVnd,
+    ownProp(safeParams, 'currentPriceVnd'),
     minFloorVnd,
     currency
   );
@@ -762,14 +782,14 @@ export function evaluateOmnibusPriceAudit(
     isImplausiblyLowPrice(rawCurrent, inStockPlausibleOffers);
 
   const currentPriceVnd =
-    safeParams.currentOfferUnavailable === true ||
-    safeParams.currentOfferImplausiblyLow === true ||
+    ownProp(safeParams, 'currentOfferUnavailable') === true ||
+    ownProp(safeParams, 'currentOfferImplausiblyLow') === true ||
     currentIsBaitAgainstPeers
       ? null
       : rawCurrent;
 
   const rawClaimedOrig = sanitizeOmnibusPriceVnd(
-    safeParams.claimedOriginalPriceVnd,
+    ownProp(safeParams, 'claimedOriginalPriceVnd'),
     minFloorVnd,
     currency
   );
@@ -792,11 +812,15 @@ export function evaluateOmnibusPriceAudit(
       ? roundDisplayPct((claimedDiscountVnd / claimedOriginalPriceVnd) * 100)
       : null;
 
+  const rawCurrentInStockPriceVnd = ownProp(
+    safeParams,
+    'currentInStockPriceVnd'
+  );
   const resolvedInStockPrice = (() => {
-    if (safeParams.currentInStockPriceVnd !== undefined) {
-      if (safeParams.currentInStockPriceVnd === null) return null;
+    if (rawCurrentInStockPriceVnd !== undefined) {
+      if (rawCurrentInStockPriceVnd === null) return null;
       const candidate = sanitizeOmnibusPriceVnd(
-        safeParams.currentInStockPriceVnd,
+        rawCurrentInStockPriceVnd,
         minFloorVnd,
         currency
       );
@@ -812,15 +836,19 @@ export function evaluateOmnibusPriceAudit(
     return currentPriceVnd;
   })();
 
+  const rawReferenceTimestampMs = ownProp(safeParams, 'referenceTimestampMs');
   const explicitAnchorMs =
-    safeParams.referenceTimestampMs != null &&
-    Number.isFinite(safeParams.referenceTimestampMs) &&
-    safeParams.referenceTimestampMs > 0
-      ? Math.round(safeParams.referenceTimestampMs)
+    typeof rawReferenceTimestampMs === 'number' &&
+    Number.isFinite(rawReferenceTimestampMs) &&
+    rawReferenceTimestampMs > 0
+      ? Math.round(rawReferenceTimestampMs)
       : null;
 
   const cleanPoints = extractCleanHistoryPoints({
-    points: safeParams.points,
+    points: ownProp(
+      safeParams,
+      'points'
+    ) as EvaluateOmnibusPriceAuditParams['points'],
     excludedIds,
     inStockPlausibleOffers,
     minFloorVnd,
@@ -828,7 +856,7 @@ export function evaluateOmnibusPriceAudit(
     currency,
   });
 
-  const mode = safeParams.mode === 'market' ? 'market' : 'offer';
+  const mode = ownProp(safeParams, 'mode') === 'market' ? 'market' : 'offer';
   const { series, nonBaitPoints } = buildEffectiveSeries(cleanPoints, mode);
 
   const unverified = (
@@ -1293,38 +1321,52 @@ export function matchesSeasonalSaleFilter(
   mode: SeasonalSaleFilterMode
 ): boolean {
   if (mode === 'all') return true;
-  if (!signal || typeof signal !== 'object') return false;
+  if (!isPlainRecord(signal)) return false;
+  const rawGenuineDeal = ownProp(signal, 'genuineDeal');
+  const genuineDeal = isPlainRecord(rawGenuineDeal) ? rawGenuineDeal : null;
+  const rawFakeSaleTrap = ownProp(signal, 'fakeSaleTrap');
+  const fakeSaleTrap = isPlainRecord(rawFakeSaleTrap) ? rawFakeSaleTrap : null;
+  const rawPriceSpread = ownProp(signal, 'priceSpread');
+  const priceSpread = isPlainRecord(rawPriceSpread) ? rawPriceSpread : null;
+  const readCurrency = (
+    obj: Record<string, unknown> | null
+  ): string | undefined => {
+    if (!obj) return undefined;
+    const rawCurrency = ownProp(obj, 'currency');
+    return typeof rawCurrency === 'string' ? rawCurrency : undefined;
+  };
   const signalCurrency =
-    signal.currency ??
-    signal.genuineDeal?.currency ??
-    signal.fakeSaleTrap?.currency ??
-    signal.priceSpread?.currency;
+    readCurrency(signal) ??
+    readCurrency(genuineDeal) ??
+    readCurrency(fakeSaleTrap) ??
+    readCurrency(priceSpread);
   if (mode === 'genuine_sale_drops') {
-    const g = signal.genuineDeal;
+    const savingsPct = ownProp(signal, 'savingsPct');
     return Boolean(
-      g &&
-      typeof g === 'object' &&
-      typeof signal.savingsPct === 'number' &&
-      Number.isFinite(signal.savingsPct) &&
-      signal.savingsPct > 0 &&
-      validPosAmount(g.priceCurrent, signalCurrency) != null &&
-      validPosAmount(g.savingsVsMedianVnd, signalCurrency) != null
+      genuineDeal &&
+      typeof savingsPct === 'number' &&
+      Number.isFinite(savingsPct) &&
+      savingsPct > 0 &&
+      validPosAmount(ownProp(genuineDeal, 'priceCurrent'), signalCurrency) !=
+        null &&
+      validPosAmount(
+        ownProp(genuineDeal, 'savingsVsMedianVnd'),
+        signalCurrency
+      ) != null
     );
   }
   if (mode === 'inflated_presale_warnings') {
-    const trap = signal.fakeSaleTrap;
-    const cur =
-      trap && typeof trap === 'object'
-        ? validPosAmount(trap.priceCurrent, signalCurrency)
-        : null;
-    const orig =
-      trap && typeof trap === 'object'
-        ? validPosAmount(trap.priceOriginal, signalCurrency)
-        : null;
+    const fakeMarkupPct = ownProp(signal, 'fakeMarkupPct');
+    const cur = fakeSaleTrap
+      ? validPosAmount(ownProp(fakeSaleTrap, 'priceCurrent'), signalCurrency)
+      : null;
+    const orig = fakeSaleTrap
+      ? validPosAmount(ownProp(fakeSaleTrap, 'priceOriginal'), signalCurrency)
+      : null;
     return Boolean(
-      typeof signal.fakeMarkupPct === 'number' &&
-      Number.isFinite(signal.fakeMarkupPct) &&
-      signal.fakeMarkupPct > 0 &&
+      typeof fakeMarkupPct === 'number' &&
+      Number.isFinite(fakeMarkupPct) &&
+      fakeMarkupPct > 0 &&
       cur != null &&
       orig != null &&
       orig > cur

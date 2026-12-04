@@ -15,6 +15,7 @@ import {
   MAX_VOUCHER_PERCENT,
   pickEffectivePriceCandidates,
   selectEffectivePriceBaseOffers,
+  type EffectivePriceInput,
   type EffectivePriceOfferCandidate,
 } from '../effective-price';
 import { MAX_VALID_VND_PRICE } from '@repo/shared-data/rules';
@@ -634,12 +635,308 @@ async function testUiSsrIntegration(): Promise<void> {
   assert.ok(noOffersOpenHtml.includes('27,990,000'));
 }
 
+function testPlainRecordAndOwnPropertyGuards(): void {
+  // 1. Array-shaped input is rejected in computeEffectivePrice
+  const arrayInput = Object.assign([], {
+    basePriceVnd: 20_000_000,
+    discountMode: 'percent',
+    discountPercent: 10,
+    tradeInEnabled: true,
+    oldDeviceResaleBenchmarkVnd: 5_000_000,
+    installmentTerm: 6,
+    installmentFeePercent: 5,
+  }) as unknown as EffectivePriceInput;
+  const fromArray = computeEffectivePrice(arrayInput);
+  assert.equal(fromArray.basePriceVnd, 0);
+  assert.equal(fromArray.discountMode, 'fixed');
+  assert.equal(fromArray.tradeInEnabled, false);
+  assert.equal(fromArray.installmentTerm, 'cash');
+  assert.equal(fromArray.netCashPayableVnd, 0);
+
+  // 2. Prototype-inherited properties are ignored in computeEffectivePrice
+  const protoAll = {
+    basePriceVnd: 20_000_000,
+    discountMode: 'percent',
+    discountPercent: 15,
+    discountMaxCapVnd: 1_500_000,
+    discountAmountVnd: 2_000_000,
+    tradeInEnabled: true,
+    oldDeviceResaleBenchmarkVnd: 8_000_000,
+    tradeInConditionTier: 'grade_2_light_wear',
+    tradeInBonusVnd: 1_000_000,
+    installmentTerm: 6,
+    installmentFeePercent: 4,
+  };
+  const fullyInheritedInput = Object.create(
+    protoAll
+  ) as unknown as EffectivePriceInput;
+  const fromProto = computeEffectivePrice(fullyInheritedInput);
+  assert.equal(fromProto.basePriceVnd, 0);
+  assert.equal(fromProto.discountMode, 'fixed');
+  assert.equal(fromProto.tradeInEnabled, false);
+  assert.equal(fromProto.tradeInConditionTier, 'grade_1_mint');
+  assert.equal(fromProto.installmentTerm, 'cash');
+  assert.equal(fromProto.netCashPayableVnd, 0);
+
+  // Partial prototype inheritance: only own basePriceVnd is honored
+  const partialInheritedInput = Object.assign(Object.create(protoAll), {
+    basePriceVnd: 20_000_000,
+  }) as EffectivePriceInput;
+  const fromPartialProto = computeEffectivePrice(partialInheritedInput);
+  assert.equal(fromPartialProto.basePriceVnd, 20_000_000);
+  assert.equal(fromPartialProto.discountMode, 'fixed');
+  assert.equal(fromPartialProto.voucherSavingsVnd, 0);
+  assert.equal(fromPartialProto.tradeInEnabled, false);
+  assert.equal(fromPartialProto.storeTradeInCreditVnd, 0);
+  assert.equal(fromPartialProto.installmentTerm, 'cash');
+  assert.equal(fromPartialProto.installmentFeePercent, 0);
+  assert.equal(fromPartialProto.netCashPayableVnd, 20_000_000);
+  assert.equal(fromPartialProto.totalPaidVnd, 20_000_000);
+
+  // 3. Valid Object.create(null) input computes accurately
+  const nullProtoInput = Object.assign(Object.create(null), {
+    basePriceVnd: 20_000_000,
+    discountMode: 'percent',
+    discountPercent: 10,
+    discountMaxCapVnd: 1_500_000,
+    tradeInEnabled: true,
+    oldDeviceResaleBenchmarkVnd: 5_000_000,
+    tradeInConditionTier: 'grade_2_light_wear',
+    tradeInBonusVnd: 500_000,
+    installmentTerm: 6,
+    installmentFeePercent: 2,
+  }) as EffectivePriceInput;
+  const fromNullProto = computeEffectivePrice(nullProtoInput);
+  assert.equal(fromNullProto.basePriceVnd, 20_000_000);
+  assert.equal(fromNullProto.voucherSavingsVnd, 1_500_000);
+  assert.equal(fromNullProto.priceAfterVoucherVnd, 18_500_000);
+  assert.equal(fromNullProto.storeTradeInCreditVnd, 4_750_000);
+  assert.equal(fromNullProto.netCashPayableVnd, 13_750_000);
+  assert.equal(fromNullProto.conversionFeeVnd, 275_000);
+  assert.equal(fromNullProto.totalPaidVnd, 14_025_000);
+
+  // 4. Array-shaped offers and nested array merchants are rejected/ignored
+  const arrayOffer = Object.assign([], {
+    id: 'array-offer',
+    platform: 'topzone',
+    title: 'iPhone 16 Pro Max Chinh hang VN/A',
+    price_current: 15_000_000,
+    availability: 'in_stock',
+    merchant: { name: 'TopZone', is_official: true, risk_score: 0 },
+  }) as unknown as EffectivePriceOfferCandidate;
+  const offerWithArrayMerchant: EffectivePriceOfferCandidate = {
+    id: 'array-merchant-offer',
+    platform: 'shopee',
+    title: 'iPhone 16 Pro Max Chinh hang VN/A',
+    price_current: 28_000_000,
+    availability: 'in_stock',
+    merchant: Object.assign([], {
+      name: 'Array Shop',
+      is_official: true,
+      risk_score: 0,
+    }) as unknown as EffectivePriceOfferCandidate['merchant'],
+  };
+  const arraySelection = selectEffectivePriceBaseOffers(
+    [arrayOffer, offerWithArrayMerchant],
+    30_000_000
+  );
+  assert.equal(
+    arraySelection.bestPlausibleOffer?.offer.id,
+    'array-merchant-offer'
+  );
+  assert.equal(
+    arraySelection.bestPlausibleOffer?.sellerChannel,
+    'independent_shop'
+  );
+  assert.equal(arraySelection.bestPlausibleOffer?.trustScore, null);
+  assert.equal(arraySelection.bestPlausibleOffer?.offer.merchant, null);
+  const arrayPicked = pickEffectivePriceCandidates(
+    [arrayOffer, offerWithArrayMerchant],
+    30_000_000
+  );
+  assert.equal(arrayPicked.length, 1);
+  assert.equal(arrayPicked[0]?.id, 'array-merchant-offer');
+  assert.equal(arrayPicked[0]?.merchant, null);
+
+  // 5. Prototype-inherited offer & merchant fields are ignored across selection and picking
+  const inheritedOfferOnlyProto = Object.create({
+    id: 'proto-offer',
+    platform: 'topzone',
+    title: 'iPhone 16 Pro Max Chinh hang VN/A',
+    price_current: 19_000_000,
+    availability: 'in_stock',
+    merchant: { name: 'Proto Chain', is_official: true, risk_score: 2 },
+  }) as EffectivePriceOfferCandidate;
+
+  // Own offer fields, but prototype tries to inject out_of_stock, stale observed_at, and official merchant
+  const offerWithInheritedOverrides = Object.assign(
+    Object.create({
+      availability: 'out_of_stock',
+      observed_at: '2020-01-01T00:00:00.000Z',
+      merchant: { name: 'Proto Official', is_official: true, risk_score: 0 },
+    }),
+    {
+      id: 'own-offer-proto-merchant',
+      platform: 'shopee',
+      title: 'iPhone 16 Pro Max Chinh hang VN/A',
+      price_current: 27_500_000,
+      availability: 'in_stock' as const,
+    }
+  ) as EffectivePriceOfferCandidate;
+
+  // Own merchant object whose name/is_official/risk_score live on its prototype
+  const offerWithNestedProtoMerchant: EffectivePriceOfferCandidate = {
+    id: 'nested-proto-merchant',
+    platform: 'shopee',
+    title: 'iPhone 16 Pro Max Chinh hang VN/A',
+    price_current: 27_500_000,
+    availability: 'in_stock',
+    merchant: Object.create({
+      name: 'Inherited Merchant Name',
+      is_official: true,
+      risk_score: 1,
+    }) as EffectivePriceOfferCandidate['merchant'],
+  };
+
+  const protoSelection = selectEffectivePriceBaseOffers(
+    [
+      inheritedOfferOnlyProto,
+      offerWithInheritedOverrides,
+      offerWithNestedProtoMerchant,
+    ],
+    31_000_000
+  );
+  assert.equal(
+    protoSelection.bestPlausibleOffer?.offer.id,
+    'own-offer-proto-merchant'
+  );
+  assert.equal(
+    protoSelection.bestPlausibleOffer?.sellerChannel,
+    'independent_shop'
+  );
+  assert.equal(protoSelection.bestPlausibleOffer?.trustScore, null);
+  assert.equal(protoSelection.bestPlausibleOffer?.offer.merchant, null);
+  assert.equal(
+    protoSelection.bestOfficialVnaOffer?.offer.id,
+    'own-offer-proto-merchant'
+  );
+
+  // Also verify nested proto merchant yields null fields (not prototype values)
+  const nestedOnlySelection = selectEffectivePriceBaseOffers(
+    [offerWithNestedProtoMerchant],
+    31_000_000
+  );
+  assert.equal(
+    nestedOnlySelection.bestPlausibleOffer?.sellerChannel,
+    'independent_shop'
+  );
+  assert.equal(nestedOnlySelection.bestPlausibleOffer?.trustScore, null);
+  assert.deepEqual(nestedOnlySelection.bestPlausibleOffer?.offer.merchant, {
+    name: null,
+    is_official: null,
+    risk_score: null,
+  });
+
+  const protoPicked = pickEffectivePriceCandidates(
+    [inheritedOfferOnlyProto, offerWithNestedProtoMerchant],
+    31_000_000
+  );
+  assert.equal(protoPicked.length, 1);
+  assert.equal(protoPicked[0]?.id, 'nested-proto-merchant');
+  assert.deepEqual(protoPicked[0]?.merchant, {
+    name: null,
+    is_official: null,
+    risk_score: null,
+  });
+
+  // 6. Valid Object.create(null) offers and nested merchants work accurately
+  const nullProtoMerchant = Object.assign(Object.create(null), {
+    name: 'Apple Flagship Store',
+    is_official: true,
+    risk_score: 8,
+  });
+  const nullProtoVnaOffer = Object.assign(Object.create(null), {
+    id: 'null-proto-vna',
+    platform: 'shopee',
+    title: 'iPhone 16 Pro Max 256GB Chinh hang VN/A',
+    price_current: 28_500_000,
+    availability: 'in_stock',
+    merchant: nullProtoMerchant,
+  }) as EffectivePriceOfferCandidate;
+
+  const nullProtoImpOffer = Object.assign(Object.create(null), {
+    id: 'null-proto-imp',
+    platform: 'shopee',
+    title: 'iPhone 16 Pro Max 256GB Xach tay LL/A',
+    price_current: 25_900_000,
+    availability: 'in_stock',
+    merchant: Object.assign(Object.create(null), {
+      name: 'Null Proto Import Shop',
+      is_official: false,
+      risk_score: 20,
+    }),
+  }) as EffectivePriceOfferCandidate;
+
+  const nullProtoSelection = selectEffectivePriceBaseOffers(
+    [nullProtoVnaOffer, nullProtoImpOffer],
+    30_000_000
+  );
+  assert.equal(
+    nullProtoSelection.bestPlausibleOffer?.offer.id,
+    'null-proto-imp'
+  );
+  assert.equal(nullProtoSelection.bestPlausiblePriceVnd, 25_900_000);
+  assert.equal(nullProtoSelection.bestPlausibleOffer?.origin, 'imported');
+  assert.equal(nullProtoSelection.bestPlausibleOffer?.trustScore, 80);
+  assert.equal(
+    nullProtoSelection.bestOfficialVnaOffer?.offer.id,
+    'null-proto-vna'
+  );
+  assert.equal(
+    nullProtoSelection.bestOfficialVnaOffer?.sellerChannel,
+    'official_mall'
+  );
+  assert.equal(nullProtoSelection.bestOfficialVnaOffer?.trustScore, 92);
+
+  const nullProtoPicked = pickEffectivePriceCandidates(
+    [nullProtoVnaOffer, nullProtoImpOffer],
+    30_000_000
+  );
+  assert.deepEqual(nullProtoPicked, [
+    {
+      id: 'null-proto-imp',
+      platform: 'shopee',
+      title: 'iPhone 16 Pro Max 256GB Xach tay LL/A',
+      price_current: 25_900_000,
+      availability: 'in_stock',
+      merchant: {
+        name: 'Null Proto Import Shop',
+        is_official: false,
+        risk_score: 20,
+      },
+    },
+    {
+      id: 'null-proto-vna',
+      platform: 'shopee',
+      title: 'iPhone 16 Pro Max 256GB Chinh hang VN/A',
+      price_current: 28_500_000,
+      availability: 'in_stock',
+      merchant: {
+        name: 'Apple Flagship Store',
+        is_official: true,
+        risk_score: 8,
+      },
+    },
+  ]);
+}
+
 async function main(): Promise<void> {
   console.log('🧪 Running effective-price calculator tests...');
   testVoucherMathAndBounds();
   testTradeInAndSelfResaleDelta();
   testInstallmentRealityCheck();
   testOfferSelectionIgnoresBaitAndUnavailable();
+  testPlainRecordAndOwnPropertyGuards();
   testLocaleParityAndZeroDashes();
   await testUiSsrIntegration();
   console.log('✅ All effective-price calculator tests passed!');

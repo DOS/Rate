@@ -27,7 +27,7 @@ env:
 jobs:
   verify:
     name: Typecheck & Build Monorepo
-    timeout-minutes: 15
+    timeout-minutes: 25
     runs-on: ubuntu-latest
     steps:
       - name: Check out code
@@ -161,7 +161,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Install Playwright Chromium
-        run: pnpm exec playwright install --with-deps chromium
+        uses: ./.github/actions/setup-playwright
 
       # PostgreSQL 17 + PostgREST in Docker, seeded catalog, production build;
       # no Supabase secret is involved (scripts/e2e/run.mjs).
@@ -214,7 +214,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Install Playwright Chromium
-        run: pnpm exec playwright install --with-deps chromium
+        uses: ./.github/actions/setup-playwright
 
       - name: Run Item-model browser E2E against a throwaway database
         run: node scripts/e2e/run.mjs --item-model

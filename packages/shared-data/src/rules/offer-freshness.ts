@@ -39,6 +39,11 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const trimmedText = (value: unknown): string =>
   typeof value === 'string' ? value.trim() : '';
 
+const isOverrideRecord = (
+  value: unknown
+): value is Readonly<Record<string, number>> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
 /** Days after which an offer of `platform` is stale. */
 export function offerStaleAfterDays(
   platform?: string | null,
@@ -47,7 +52,10 @@ export function offerStaleAfterDays(
   > = OFFER_STALE_AFTER_DAYS_BY_PLATFORM
 ): number {
   const key = trimmedText(platform).toLowerCase();
-  const override = key ? overrides[key] : undefined;
+  const override =
+    key && isOverrideRecord(overrides) && Object.hasOwn(overrides, key)
+      ? overrides[key]
+      : undefined;
   return typeof override === 'number' &&
     Number.isFinite(override) &&
     override > 0

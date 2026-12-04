@@ -1,5 +1,10 @@
 import type { Metadata } from 'next';
-import { pageOpenGraph, staticPageJsonLd } from '@/lib/seo';
+import {
+  SITE_URL,
+  buildBreadcrumbListNode,
+  pageOpenGraph,
+  staticPageJsonLd,
+} from '@/lib/seo';
 import JsonLd from '@/components/seo/JsonLd';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
@@ -35,7 +40,10 @@ export default async function FaqPage({
 }) {
   const { locale } = await params;
   setRequestLocale(locale);
-  const t = await getTranslations({ locale, namespace: 'staticPages' });
+  const [t, tNav] = await Promise.all([
+    getTranslations({ locale, namespace: 'staticPages' }),
+    getTranslations({ locale, namespace: 'rate.nav' }),
+  ]);
 
   const faqItems = [
     { q: t('faqQ1'), a: t('faqA1') },
@@ -47,21 +55,29 @@ export default async function FaqPage({
     { q: t('faqQ7'), a: t('faqA7') },
   ];
 
+  const { '@context': _faqContext, ...faqWithoutContext } = staticPageJsonLd({
+    type: 'FAQPage',
+    path: '/faq',
+    name: t('faqSeoTitle'),
+    description: t('faqSeoDesc'),
+    locale,
+    faq: faqItems.map((item) => ({
+      question: item.q,
+      answer: item.a,
+    })),
+  });
+  const breadcrumbNode = buildBreadcrumbListNode([
+    { name: tNav('home'), item: SITE_URL },
+    { name: t('faqHeroTitle'), item: `${SITE_URL}/faq` },
+  ]);
+  const faqStructuredData = {
+    '@context': 'https://schema.org',
+    '@graph': [...(breadcrumbNode ? [breadcrumbNode] : []), faqWithoutContext],
+  };
+
   return (
     <PageShell locale={locale}>
-      <JsonLd
-        data={staticPageJsonLd({
-          type: 'FAQPage',
-          path: '/faq',
-          name: t('faqSeoTitle'),
-          description: t('faqSeoDesc'),
-          locale,
-          faq: faqItems.map((item) => ({
-            question: item.q,
-            answer: item.a,
-          })),
-        })}
-      />
+      <JsonLd data={faqStructuredData} />
       <section className="hero-banner rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-border-subtle py-[48px]! text-fg-primary sm:py-[60px]!">
         <div className="mx-auto w-full max-w-[1320px] px-[12px] text-center sm:px-[16px]">
           <Badge variant="brand" className="mb-[12px] px-[12px] py-[4px]">

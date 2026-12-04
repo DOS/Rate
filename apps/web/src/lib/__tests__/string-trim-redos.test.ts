@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ForwardItemRelation } from '@repo/shared-data/rules';
 import {
@@ -12,6 +12,7 @@ import { resolveVariantLabelKind } from '../item-directory';
 import { resolveOgEntityType } from '../og-truth-card';
 import { buildItemRelationStructuredDataLinks } from '../place-details';
 import { formatProductDisplayTitle } from '../product-display-title';
+import { slugifyUrlKeyword } from '../rate-api';
 import { trimOuterChars, trimTrailingChars } from '../string-trim';
 
 const LIB_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -220,6 +221,17 @@ function runTests() {
   );
   assert.equal(cosmeticTitle, 'La Roche-Posay Anthelios Sunscreen');
 
+  assert.equal(slugifyUrlKeyword(''), '');
+  assert.equal(slugifyUrlKeyword('---'), '');
+  assert.equal(
+    slugifyUrlKeyword('  ---Điện thoại iPhone 16 Pro!---  '),
+    'dien-thoai-iphone-16-pro'
+  );
+  assert.equal(
+    slugifyUrlKeyword('---đồng-hồ-thông-minh---'),
+    'dong-ho-thong-minh'
+  );
+
   // 3. 50,000-char adversarial ReDoS inputs must complete in < 50ms.
   const N = 50_000;
   for (const ch of ['/', '_', '-']) {
@@ -313,7 +325,21 @@ function runTests() {
     `module helpers on 50k adversarial inputs took ${moduleElapsed.toFixed(2)}ms`
   );
 
-  // 4. Regression guard: the 6 modified files must not contain those vulnerable trim regexes.
+  const slugifyElapsed = measureMs(() => {
+    assert.equal(slugifyUrlKeyword(dashAdversarial), 'a');
+    assert.equal(
+      slugifyUrlKeyword(`${'-'.repeat(25_000)}iphone${'-'.repeat(25_000)}`),
+      'iphone'
+    );
+    assert.equal(slugifyUrlKeyword('-'.repeat(N)), '');
+  });
+  assert.ok(
+    slugifyElapsed < 50,
+    `slugifyUrlKeyword on 50k dash inputs took ${slugifyElapsed.toFixed(2)}ms`
+  );
+
+  // 4. Regression guard: the modified files must not contain vulnerable trim
+  // regexes, and no non-test file under src/lib contains /^-+|-+$/g.
   const modifiedFiles = [
     'place-details.ts',
     'custom-fields-display.ts',
@@ -321,6 +347,7 @@ function runTests() {
     'combo-cart-links.ts',
     'og-truth-card.tsx',
     'product-display-title.ts',
+    'rate-api.ts',
   ];
   const forbiddenSnippets = [
     '/^-+|-+$/g',
@@ -338,6 +365,39 @@ function runTests() {
         `${filename} must not contain vulnerable trim regex ${snippet}`
       );
     }
+  }
+
+  const nonTestLibFiles: string[] = [];
+  const collectNonTestFiles = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (entry.name === '__tests__' || entry.name === 'node_modules') {
+          continue;
+        }
+        collectNonTestFiles(join(dir, entry.name));
+      } else if (
+        entry.isFile() &&
+        /\.(ts|tsx)$/.test(entry.name) &&
+        !/\.(test|spec)\.(ts|tsx)$/.test(entry.name)
+      ) {
+        nonTestLibFiles.push(join(dir, entry.name));
+      }
+    }
+  };
+  collectNonTestFiles(LIB_DIR);
+  assert.ok(
+    nonTestLibFiles.length > 0,
+    'expected non-test .ts/.tsx files under LIB_DIR'
+  );
+
+  for (const absPath of nonTestLibFiles) {
+    const source = readFileSync(absPath, 'utf8');
+    const rel = relative(LIB_DIR, absPath);
+    assert.equal(
+      source.includes('/^-+|-+$/g'),
+      false,
+      `${rel} must not contain vulnerable dash-trim regex /^-+|-+$/g`
+    );
   }
 
   console.warn('string-trim-redos tests passed');

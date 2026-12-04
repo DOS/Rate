@@ -18,6 +18,7 @@ import {
   PriceStripValue,
 } from '@/components/ui/card';
 import PriceWatchButton from '@/components/watchlist/PriceWatchButton';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import {
   itemSizePanelPath,
   type ItemSizePanelData,
@@ -51,12 +52,26 @@ export type ItemSizePanelKind = 'strip' | 'history' | 'offers';
 // itself is cached for 5 minutes).
 const inFlight = new Map<string, Promise<ItemSizePanelData>>();
 
-function loadSize(slug: string, locale: string): Promise<ItemSizePanelData> {
+/**
+ * Loads one size's panel payload, sharing the in-flight request across the
+ * three sibling panels (`strip`, `history`, `offers`) without aborting on
+ * single-panel unmount.
+ */
+export function loadSize(
+  slug: string,
+  locale: string
+): Promise<ItemSizePanelData> {
   const key = `${slug}\0${toFormatLocale(locale)}`;
   let load = inFlight.get(key);
   if (!load) {
-    load = fetch(itemSizePanelPath(slug, locale))
-      .then((res) => (res.ok ? res.json() : Promise.reject(res.status)))
+    load = fetch(itemSizePanelPath(slug, locale), { redirect: 'error' })
+      .then((res) => {
+        if (!res.ok) {
+          cancelUnreadResponseBody(res);
+          return Promise.reject(res.status);
+        }
+        return res.json();
+      })
       .then((json: { ok?: boolean; data?: ItemSizePanelData }) =>
         json?.ok && json.data ? json.data : Promise.reject('no data')
       );

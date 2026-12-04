@@ -18,7 +18,11 @@ import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { pickClientMessages } from '../client-messages';
-import { freshItemFromStats, itemFromStats } from '../item-page';
+import {
+  freshItemFromStats,
+  freshItemGroupStats,
+  itemFromStats,
+} from '../item-page';
 import {
   freshMarketStats,
   isOfferCurrent,
@@ -385,6 +389,96 @@ async function main() {
     /[^h]itemFromStats\(/.test(pageSource),
     false,
     'the page never builds Item stats from stored columns alone'
+  );
+
+  // 6b. Single-product metadata and the Item-group OG card quote the same fresh
+  //     "from" as the page (DOS/Rate#2599).
+  const variantRows = [
+    {
+      slug: 's128',
+      min_price: 900_000,
+      max_price: 1_300_000,
+      merchant_count: 3,
+    },
+    {
+      slug: 's256',
+      min_price: 1_500_000,
+      max_price: 1_800_000,
+      merchant_count: 2,
+    },
+    {
+      slug: 's512',
+      min_price: 2_000_000,
+      max_price: 2_100_000,
+      merchant_count: 1,
+    },
+  ];
+  const bySlug = new Map(
+    sizes.map((v, i) => [variantRows[i]?.slug ?? '', v] as const)
+  );
+  const ogStats = await freshItemGroupStats(
+    variantRows,
+    async (v) => bySlug.get((v as { slug: string }).slug) ?? null,
+    NOW
+  );
+  // 512 has no product: its stored 2.0M joins, it is not the minimum anyway.
+  assert.equal(ogStats.minPrice, 1_200_000, 'OG card: the stale 900k is out');
+  assert.equal(
+    ogStats.maxPrice,
+    2_100_000,
+    'OG card: an unread size keeps its stored max'
+  );
+  assert.deepEqual(
+    await freshItemGroupStats(
+      variantRows.slice(0, 2),
+      async (v) => bySlug.get((v as { slug: string }).slug) ?? null,
+      NOW
+    ),
+    hero,
+    'OG card equals the page hero for the same sizes'
+  );
+  // A failing read keeps that size's stored stats rather than dropping the card.
+  const failing = await freshItemGroupStats(
+    variantRows.slice(0, 2),
+    async (v) => {
+      if ((v as { slug: string }).slug === 's128')
+        throw new Error('read failed');
+      return bySlug.get('s256') ?? null;
+    },
+    NOW
+  );
+  assert.equal(
+    failing.minPrice,
+    900_000,
+    'a failed read keeps the stored stats'
+  );
+
+  const metaSource = pageSource.slice(
+    pageSource.indexOf('export async function generateCategoryProductMetadata'),
+    pageSource.indexOf('export async function generateMetadata')
+  );
+  assert.match(
+    metaSource,
+    /freshMarketStats\(\s*productMarketStats\(product\),\s*await getCachedMasterProductOffers\(product\.id\)/,
+    'single-product metadata derives its stats from the cached fresh offers'
+  );
+  const ogSource = readFileSync(
+    join(here, '../../app/api/v1/rate/og/route.ts'),
+    'utf8'
+  );
+  assert.equal(
+    (
+      ogSource.match(
+        /freshItemGroupStats\(\s*variants,\s*readItemSize\s*\)/g
+      ) ?? []
+    ).length,
+    2,
+    'both Item-group paths of the OG card use the fresh stats'
+  );
+  assert.equal(
+    /[^h]itemFromStats\(/.test(ogSource),
+    false,
+    'the OG card never builds Item stats from stored columns alone'
   );
 
   // 7. No em or en dashes in the new copy and files.

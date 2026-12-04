@@ -1,0 +1,1489 @@
+import { getRatingCriteria, plausibleOffers } from '@repo/shared-data/rules';
+import type { RadarSignal } from '@/lib/deal-radar';
+import { formatListingPrice, formatPlainPercent } from '@/lib/locale-format';
+import {
+  categoryCriteriaForSlug,
+  type ScoredLeaderboardItem,
+} from '@/lib/leaderboard-engine';
+import {
+  knownDosafeRiskScore,
+  reviewRiskScoreOrNull,
+} from '@/lib/merchant-risk-tone';
+import {
+  formatProductDisplayTitle,
+  localizedDealProductName,
+} from '@/lib/product-display-title';
+import { isOfferCurrent } from '@/lib/product-market-stats';
+import {
+  getMasterProductCategorySlug,
+  getMasterProductHref,
+  isCanonicalCategorySlug,
+  resolveCompareEffectiveUserRating,
+  resolveListingPriceCurrency,
+} from '@/lib/rate-domain-core';
+import type {
+  CanonicalCategorySlug,
+  MasterProduct,
+  MasterProductPriceHistorySummary,
+  MerchantOffer,
+  MerchantProfileDetail,
+  MerchantSummary,
+  RatePlatformStats,
+  ReviewAnalysisSummary,
+} from '@/lib/rate-api';
+import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
+import {
+  displayedScore5,
+  expertScore10ToStars5,
+  formatRatingCount,
+  formatRatingValue,
+} from '@/lib/rating-display';
+import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
+import type {
+  CrossPlatformDealRadarItem,
+  CrossPlatformDealRadarResponse,
+} from '@/server/rate/deals';
+
+export const CANONICAL_RATE_ORIGIN = 'https://rate.vn';
+const MAX_MARKDOWN_OUTPUT_BYTES = 32_768;
+
+const STATIC_ASSET_EXT_RE =
+  /\.(?:png|jpe?g|gif|webp|avif|svg|ico|css|js|mjs|cjs|map|json|xml|txt|woff2?|ttf|eot|pdf|zip|rsc)$/i;
+
+const DISALLOWED_SLUG_TOKENS = new Set([
+  'null',
+  'undefined',
+  'nan',
+  'none',
+  'infinity',
+  '-infinity',
+  'true',
+  'false',
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+const MARKDOWN_Q_VALUE_RE = /^(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?)$/;
+
+function parseMediaRangeQ(params: string[]): number | null {
+  let q = 1;
+  for (const rawParam of params) {
+    const eqIdx = rawParam.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = rawParam.slice(0, eqIdx).trim().toLowerCase();
+    if (key !== 'q') continue;
+    const val = rawParam.slice(eqIdx + 1).trim();
+    if (!MARKDOWN_Q_VALUE_RE.test(val)) return null;
+    q = Number(val);
+  }
+  return q;
+}
+
+/**
+ * RFC 9110 media-type `q` parser returning `true` ONLY when `text/markdown` is
+ * explicitly present with `q > 0` and strictly greater than explicit `text/html`
+ * quality. Wildcards (`*\/*`, `text\/*`) never match `text/markdown`.
+ */
+export function prefersMarkdownAccept(acceptHeader: string | null): boolean {
+  if (typeof acceptHeader !== 'string' || acceptHeader.length === 0) {
+    return false;
+  }
+  if (!acceptHeader.toLowerCase().includes('text/markdown')) {
+    return false;
+  }
+
+  let markdownQ = -1;
+  let htmlQ: number | null = null;
+
+  for (const rawRange of acceptHeader.slice(0, 2048).split(',')) {
+    const trimmed = rawRange.trim();
+    if (!trimmed) continue;
+    const [rawType, ...params] = trimmed.split(';');
+    const mediaType = (rawType ?? '').trim().toLowerCase();
+    if (mediaType !== 'text/markdown' && mediaType !== 'text/html') {
+      continue;
+    }
+    const q = parseMediaRangeQ(params);
+    if (q === null) continue;
+    if (mediaType === 'text/markdown') {
+      markdownQ = Math.max(markdownQ, q);
+    } else {
+      htmlQ = htmlQ === null ? q : Math.max(htmlQ, q);
+    }
+  }
+
+  if (markdownQ <= 0) return false;
+  if (htmlQ !== null) return markdownQ > htmlQ;
+  return true;
+}
+
+function isValidMarkdownSlug(raw: string, maxLength = 120): boolean {
+  if (typeof raw !== 'string') return false;
+  const lower = raw.toLowerCase();
+  return (
+    raw.length >= 1 &&
+    raw.length <= maxLength &&
+    /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(raw) &&
+    /[a-zA-Z0-9]/.test(raw) &&
+    !/^0+$/.test(raw) &&
+    !raw.endsWith('.') &&
+    !raw.includes('..') &&
+    !STATIC_ASSET_EXT_RE.test(lower) &&
+    !DISALLOWED_SLUG_TOKENS.has(lower) &&
+    !Object.prototype.hasOwnProperty.call(Object.prototype, raw) &&
+    !Object.prototype.hasOwnProperty.call(Object.prototype, lower)
+  );
+}
+
+function isValidMarkdownComparePin(raw: string): boolean {
+  const atIdx = raw.indexOf('@');
+  if (atIdx === -1) {
+    return isValidMarkdownSlug(raw, 120);
+  }
+  if (raw.indexOf('@', atIdx + 1) !== -1) return false;
+  const slugPart = raw.slice(0, atIdx);
+  const variantPart = raw.slice(atIdx + 1);
+  return (
+    isValidMarkdownSlug(slugPart, 120) &&
+    variantPart.length >= 1 &&
+    variantPart.length <= 64 &&
+    /^[a-zA-Z0-9_-]+$/.test(variantPart) &&
+    /[a-zA-Z0-9]/.test(variantPart) &&
+    !DISALLOWED_SLUG_TOKENS.has(variantPart.toLowerCase())
+  );
+}
+
+const STATIC_NEGOTIABLE_PATHS = new Set([
+  '/',
+  '/deals',
+  '/inspect',
+  '/leaderboard',
+  '/merchants',
+  '/compare',
+  '/developers',
+  '/faq',
+  '/about-us',
+  '/privacy-policy',
+  '/contact-us',
+]);
+
+/**
+ * Normalizes and validates whether a pathname supports Markdown content negotiation:
+ * `/`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`,
+ * `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`,
+ * `/{category}`, `/{category}/{slug}`.
+ */
+export function normalizeMarkdownPath(pathname: string): string | null {
+  if (typeof pathname !== 'string') return null;
+  if (
+    pathname.length === 0 ||
+    pathname.length > 512 ||
+    /[\p{Cc}?#\\]/u.test(pathname) ||
+    pathname.includes('..') ||
+    pathname.includes('%')
+  ) {
+    return null;
+  }
+  if (!pathname.startsWith('/')) return null;
+
+  const trimmed = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  if (!trimmed) return '/';
+
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.endsWith('.rsc') ||
+    lower.includes('.segments/') ||
+    lower.endsWith('.segments') ||
+    STATIC_ASSET_EXT_RE.test(lower)
+  ) {
+    return null;
+  }
+
+  if (STATIC_NEGOTIABLE_PATHS.has(trimmed)) {
+    return trimmed;
+  }
+
+  const segments = trimmed.slice(1).split('/');
+  if (segments.some((s) => s.length === 0)) return null;
+
+  if (segments.length === 1) {
+    const cat = segments[0]!;
+    return isCanonicalCategorySlug(cat) ? `/${cat}` : null;
+  }
+
+  if (segments.length === 2) {
+    const [head, tail] = [segments[0]!, segments[1]!];
+    if (head === 'merchants') {
+      return isValidMarkdownSlug(tail, 120) ? `/merchants/${tail}` : null;
+    }
+    if (head === 'compare') {
+      const vsParts = tail.split('-vs-');
+      if (vsParts.length !== 2) return null;
+      const [partA, partB] = [vsParts[0]!, vsParts[1]!];
+      if (
+        !isValidMarkdownComparePin(partA) ||
+        !isValidMarkdownComparePin(partB) ||
+        partA.toLowerCase() === partB.toLowerCase()
+      ) {
+        return null;
+      }
+      return `/compare/${tail}`;
+    }
+    if (isCanonicalCategorySlug(head) && isValidMarkdownSlug(tail, 120)) {
+      return `/${head}/${tail}`;
+    }
+    return null;
+  }
+
+  return null;
+}
+
+export function isMarkdownNegotiablePath(pathname: string): boolean {
+  return normalizeMarkdownPath(pathname) !== null;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
+function sanitizeMarkdownPlain(raw: unknown, maxLen = 240): string {
+  if (raw == null) return '';
+  const text = typeof raw === 'string' ? raw : String(raw);
+  return text
+    .replace(/\p{Cc}+/gu, ' ')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+export function escapeMarkdownText(raw: unknown, maxLen = 240): string {
+  const clean = sanitizeMarkdownPlain(raw, maxLen);
+  if (!clean) return '';
+  return clean.replace(/[\\[\]()*_`#|<>]/g, '\\$&');
+}
+
+export function safeRateCanonicalUrl(pathOrUrl: string): string {
+  const clean = sanitizeMarkdownPlain(pathOrUrl, 300).replace(/[\s<>()]/g, '');
+  if (
+    clean === CANONICAL_RATE_ORIGIN ||
+    clean.startsWith(`${CANONICAL_RATE_ORIGIN}/`)
+  ) {
+    return clean;
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(clean) || clean.startsWith('//')) {
+    return `${CANONICAL_RATE_ORIGIN}/`;
+  }
+  const rel = clean.startsWith('/') ? clean : `/${clean}`;
+  return `${CANONICAL_RATE_ORIGIN}${rel}`;
+}
+
+/**
+ * Formats a 0-5 score strictly on the 5-star scale (`★ X.X/5`).
+ */
+export function formatMarkdownStars5(
+  starsValue: number | null | undefined,
+  locale: SupportedRateLocale = 'vi'
+): string {
+  if (
+    typeof starsValue !== 'number' ||
+    !Number.isFinite(starsValue) ||
+    starsValue <= 0
+  ) {
+    return 'N/A';
+  }
+  const shown = displayedScore5(Math.min(5, starsValue));
+  if (shown <= 0) return 'N/A';
+  return `★ ${formatRatingValue(shown, locale, 1)}/5`;
+}
+
+function formatExpertMarkdownStars(
+  rawExpert: unknown,
+  locale: SupportedRateLocale
+): string {
+  const stars = expertScore10ToStars5(rawExpert);
+  return formatMarkdownStars5(stars, locale);
+}
+
+function finalizeMarkdown(lines: readonly string[]): string {
+  const raw = `${lines
+    .join('\n')
+    .replace(/[\u2013\u2014]/g, '-')
+    .trimEnd()}\n`;
+  if (Buffer.byteLength(raw, 'utf8') <= MAX_MARKDOWN_OUTPUT_BYTES) {
+    return raw;
+  }
+  const suffix = '\n\n... (truncated)\n';
+  const maxBytes =
+    MAX_MARKDOWN_OUTPUT_BYTES - Buffer.byteLength(suffix, 'utf8');
+  let acc = '';
+  for (const ch of raw) {
+    const next = acc + ch;
+    if (Buffer.byteLength(next, 'utf8') > maxBytes) break;
+    acc = next;
+  }
+  return `${acc.trimEnd()}${suffix}`;
+}
+
+export interface RenderHomeMarkdownInput {
+  locale?: string | null;
+  observedAt: string;
+  stats: RatePlatformStats;
+  topDeals?: readonly CrossPlatformDealRadarItem[];
+}
+
+export function renderHomeMarkdown(input: RenderHomeMarkdownInput): string {
+  const locale = normalizeRateLocale(input.locale);
+  const { stats } = input;
+  const observedAt = sanitizeMarkdownPlain(input.observedAt, 64);
+
+  const populatedCats = (stats.categoriesWithCounts ?? []).filter(
+    (c) => c.productCount > 0
+  );
+  const topDeals = (input.topDeals ?? []).slice(0, 5);
+
+  const lines: string[] = [
+    '# Rate.vn - Verified Price Truth & 6-Axis Review Trust Platform',
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    '',
+    '## Platform Coverage',
+    '',
+    `- Tracked Items: ${formatRatingCount(stats.masterProductsCount, locale)}`,
+    `- Active Storefront Listings: ${formatRatingCount(stats.listingsCount, locale)}`,
+    `- Tracked Merchants: ${formatRatingCount(stats.merchantsCount, locale)}`,
+    `- Audited Buyer Reviews: ${formatRatingCount(stats.totalReviewsCount, locale)} (${formatRatingCount(stats.authenticReviewsCount, locale)} authentic)`,
+    `- Tracked Retail Platforms: 22`,
+    '',
+  ];
+
+  if (populatedCats.length > 0) {
+    lines.push('## Categories', '');
+    for (const cat of populatedCats.slice(0, 36)) {
+      const catUrl = safeRateCanonicalUrl(cat.routeHref || `/${cat.slug}`);
+      lines.push(
+        `- [${escapeMarkdownText(cat.slug, 64)}](${catUrl}): ${formatRatingCount(cat.productCount, locale)} items`
+      );
+    }
+    lines.push('');
+  }
+
+  if (topDeals.length > 0) {
+    lines.push('## Top Genuine Deals', '');
+    for (const deal of topDeals) {
+      const title = escapeMarkdownText(
+        localizedDealProductName(deal, locale),
+        140
+      );
+      const url = safeRateCanonicalUrl(deal.productHref);
+      const priceStr = formatListingPrice(deal.priceCurrent, 'VND', locale, {
+        categorySlug: deal.categorySlug,
+      });
+      const stars = formatExpertMarkdownStars(deal.jreviewsScore10, locale);
+      lines.push(
+        `- [${title}](${url}) - ${priceStr} (${escapeMarkdownText(deal.merchantName, 80)}, ${escapeMarkdownText(deal.platform, 32)}, Expert: ${stars})`
+      );
+    }
+    lines.push('');
+  }
+
+  lines.push(
+    '## AI Discovery & APIs',
+    '',
+    `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
+    `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
+    `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
+    `- MCP Server (Streamable HTTP): ${CANONICAL_RATE_ORIGIN}/api/mcp`,
+    `- Deal Radar: ${CANONICAL_RATE_ORIGIN}/deals`,
+    `- Leaderboard: ${CANONICAL_RATE_ORIGIN}/leaderboard`,
+    `- Merchants Directory: ${CANONICAL_RATE_ORIGIN}/merchants`
+  );
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderDealsMarkdownInput {
+  locale?: string | null;
+  observedAt?: string;
+  radar: CrossPlatformDealRadarResponse;
+}
+
+export function renderDealsMarkdown(input: RenderDealsMarkdownInput): string {
+  const locale = normalizeRateLocale(input.locale);
+  const { radar } = input;
+  const observedAt = sanitizeMarkdownPlain(
+    input.observedAt || radar.generatedAt,
+    64
+  );
+
+  const lines: string[] = [
+    '# Rate.vn - Cross-Platform Deal Radar',
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/deals`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    '',
+    '## Radar Summary',
+    '',
+    `- Category Filter: ${escapeMarkdownText(radar.categoryFilter, 64)}`,
+    `- Platform Filter: ${escapeMarkdownText(radar.platformFilter, 64)}`,
+    `- Product Clusters Analyzed: ${formatRatingCount(radar.totalClustersAnalyzed, locale)}`,
+    `- Offers Audited: ${formatRatingCount(radar.totalOffersAnalyzed, locale)}`,
+    `- Merchants Audited: ${formatRatingCount(radar.totalMerchantsAnalyzed, locale)}`,
+    `- Genuine Deals Found: ${radar.genuineDeals.length}`,
+    `- Fake Sale Traps Flagged: ${radar.fakeSaleTraps.length}`,
+    '',
+  ];
+
+  const deals = radar.genuineDeals.slice(0, 15);
+  lines.push('## Genuine Deals', '');
+  if (deals.length === 0) {
+    lines.push('No genuine deals matched the current filters.', '');
+  } else {
+    lines.push(
+      '| Product | Platform | Seller | Current Price | Market Median | Savings | Expert Rating |',
+      '| --- | --- | --- | --- | --- | --- | --- |'
+    );
+    for (const deal of deals) {
+      const title = escapeMarkdownText(
+        localizedDealProductName(deal, locale),
+        100
+      );
+      const url = safeRateCanonicalUrl(deal.productHref);
+      const seller = `${escapeMarkdownText(deal.merchantName, 60)}${deal.isOfficialMall ? ' (Official)' : ''}`;
+      const price = formatListingPrice(deal.priceCurrent, 'VND', locale, {
+        categorySlug: deal.categorySlug,
+      });
+      const median = formatListingPrice(deal.marketMedianPrice, 'VND', locale, {
+        categorySlug: deal.categorySlug,
+      });
+      const savings = `${formatPlainPercent(Math.round(deal.savingsVsMedianPct * 10) / 10, locale)}%`;
+      const stars = formatExpertMarkdownStars(deal.jreviewsScore10, locale);
+      lines.push(
+        `| [${title}](${url}) | ${escapeMarkdownText(deal.platform, 32)} | ${seller} | ${price} | ${median} | ${savings} | ${stars} |`
+      );
+    }
+    lines.push('');
+  }
+
+  const traps = radar.fakeSaleTraps.slice(0, 5);
+  if (traps.length > 0) {
+    lines.push('## Fake Sale Traps Flagged', '');
+    for (const trap of traps) {
+      const title = escapeMarkdownText(
+        localizedDealProductName(trap, locale),
+        120
+      );
+      const url = safeRateCanonicalUrl(trap.productHref);
+      const currentPrice = formatListingPrice(
+        trap.priceCurrent,
+        'VND',
+        locale,
+        {
+          categorySlug: trap.categorySlug,
+        }
+      );
+      const medianPrice = formatListingPrice(
+        trap.marketMedianPrice,
+        'VND',
+        locale,
+        { categorySlug: trap.categorySlug }
+      );
+      lines.push(
+        `- [${title}](${url}) on ${escapeMarkdownText(trap.platform, 32)} (${escapeMarkdownText(trap.merchantName, 60)}): ${currentPrice} vs market median ${medianPrice} (claimed ${Math.round(trap.claimedDiscountPct)}% off)`
+      );
+    }
+    lines.push('');
+  }
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderLeaderboardMarkdownInput {
+  locale?: string | null;
+  observedAt: string;
+  category: string;
+  criterion: string;
+  items: readonly ScoredLeaderboardItem[];
+}
+
+export function renderLeaderboardMarkdown(
+  input: RenderLeaderboardMarkdownInput
+): string {
+  const locale = normalizeRateLocale(input.locale);
+  const observedAt = sanitizeMarkdownPlain(input.observedAt, 64);
+  const category = sanitizeMarkdownPlain(input.category, 64) || 'smartphones';
+  const criterion = sanitizeMarkdownPlain(input.criterion, 64) || 'combined';
+  const rows = input.items.slice(0, 20);
+
+  const lines: string[] = [
+    `# Rate.vn Leaderboard - ${escapeMarkdownText(category, 64)}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/leaderboard`,
+    `Category: ${escapeMarkdownText(category, 64)}`,
+    `Criterion: ${escapeMarkdownText(criterion, 64)}`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    '',
+    '## Top Ranked Items (5-Star Scale)',
+    '',
+  ];
+
+  if (rows.length === 0) {
+    lines.push('No published items ranked in this category yet.', '');
+  } else {
+    lines.push(
+      '| Rank | Item | User Rating | Expert Rating | Floor Price | Sellers |',
+      '| --- | --- | --- | --- | --- | --- |'
+    );
+    for (const row of rows) {
+      const displayName = escapeMarkdownText(
+        formatProductDisplayTitle(row.product, locale, {
+          categorySlug: row.categorySlug,
+        }),
+        110
+      );
+      const url = safeRateCanonicalUrl(row.productHref);
+      const userStars = formatMarkdownStars5(row.userScore5, locale);
+      const expertStars = formatExpertMarkdownStars(row.expertScore10, locale);
+      const currency = resolveListingPriceCurrency({
+        master: row.product,
+        categorySlug: row.categorySlug,
+      });
+      const priceText =
+        row.minPrice > 0
+          ? formatListingPrice(row.minPrice, currency, locale, {
+              categorySlug: row.categorySlug,
+            })
+          : 'N/A';
+      lines.push(
+        `| ${row.rank} | [${displayName}](${url}) | ${userStars} | ${expertStars} | ${priceText} | ${row.merchantCount} |`
+      );
+    }
+    lines.push('');
+  }
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderCategoryMarkdownInput {
+  locale?: string | null;
+  observedAt: string;
+  categorySlug: CanonicalCategorySlug;
+  products: readonly MasterProduct[];
+  totalCount?: number;
+}
+
+export function renderCategoryMarkdown(
+  input: RenderCategoryMarkdownInput
+): string {
+  const locale = normalizeRateLocale(input.locale);
+  const observedAt = sanitizeMarkdownPlain(input.observedAt, 64);
+  const category = input.categorySlug;
+  const items = input.products.slice(0, 20);
+
+  const lines: string[] = [
+    `# Rate.vn Category - ${escapeMarkdownText(category, 64)}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/${category}`,
+    `Category: ${category}`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    ...(typeof input.totalCount === 'number'
+      ? [
+          `Total Published Items: ${formatRatingCount(input.totalCount, locale)}`,
+        ]
+      : []),
+    '',
+    '## Published Items',
+    '',
+  ];
+
+  if (items.length === 0) {
+    lines.push('No published items in this category yet.', '');
+  } else {
+    lines.push(
+      '| Item | Brand | User Rating | Expert Rating | Floor Price | Sellers |',
+      '| --- | --- | --- | --- | --- | --- |'
+    );
+    for (const product of items) {
+      const catSlug = getMasterProductCategorySlug(product);
+      const displayName = escapeMarkdownText(
+        formatProductDisplayTitle(product, locale, { categorySlug: catSlug }),
+        110
+      );
+      const url = safeRateCanonicalUrl(getMasterProductHref(product));
+      const userVal = resolveCompareEffectiveUserRating(product);
+      const userStars = formatMarkdownStars5(userVal, locale);
+      const expertStars = formatExpertMarkdownStars(
+        product.expert_rating,
+        locale
+      );
+      const currency = resolveListingPriceCurrency({
+        master: product,
+        categorySlug: catSlug,
+      });
+      const minPrice = Number(product.min_price);
+      const priceText =
+        Number.isFinite(minPrice) && minPrice > 0
+          ? formatListingPrice(minPrice, currency, locale, {
+              categorySlug: catSlug,
+            })
+          : 'N/A';
+      lines.push(
+        `| [${displayName}](${url}) | ${escapeMarkdownText(product.brand, 48) || '-'} | ${userStars} | ${expertStars} | ${priceText} | ${product.merchant_count ?? 0} |`
+      );
+    }
+    lines.push('');
+  }
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderProductMarkdownInput {
+  locale?: string | null;
+  observedAt: string;
+  canonicalPath?: string;
+  product: MasterProduct;
+  categorySlug?: CanonicalCategorySlug;
+  offers: readonly MerchantOffer[];
+  priceHistory?: MasterProductPriceHistorySummary | null;
+  reviewSummary?: ReviewAnalysisSummary | null;
+  radarSignal?: RadarSignal | null;
+  variants?: ReadonlyArray<{
+    slug: string;
+    label: string;
+    minPrice?: number | null;
+  }>;
+}
+
+export function renderProductMarkdown(
+  input: RenderProductMarkdownInput
+): string {
+  const locale = normalizeRateLocale(input.locale);
+  const observedAt = sanitizeMarkdownPlain(input.observedAt, 64);
+  const { product } = input;
+  const categorySlug =
+    input.categorySlug ?? getMasterProductCategorySlug(product);
+  const canonicalUrl = safeRateCanonicalUrl(
+    input.canonicalPath || getMasterProductHref(product)
+  );
+  const displayName = formatProductDisplayTitle(product, locale, {
+    categorySlug,
+  });
+  const currency = resolveListingPriceCurrency({
+    master: product,
+    categorySlug,
+  });
+
+  const currentOffers = input.offers.filter((o) => isOfferCurrent(o));
+  const safeOffers = plausibleOffers(currentOffers).filter(
+    (o) => Number.isFinite(o.price_current) && o.price_current > 0
+  );
+  const sortedOffers = [...safeOffers].sort(
+    (a, b) => a.price_current - b.price_current
+  );
+
+  const userVal = resolveCompareEffectiveUserRating(product);
+  const userStars = formatMarkdownStars5(userVal, locale);
+  const expertStars = formatExpertMarkdownStars(product.expert_rating, locale);
+  const authenticReviews =
+    product.authentic_review_count ?? product.total_reviews ?? 0;
+
+  const saleState = saleStateOfMaster(
+    product,
+    listingCountForSaleState(input.offers.length, currentOffers.length)
+  );
+
+  const lines: string[] = [
+    `# ${escapeMarkdownText(displayName, 160)}`,
+    '',
+    `Canonical URL: ${canonicalUrl}`,
+    `Category: ${categorySlug}`,
+    `Brand: ${escapeMarkdownText(product.brand, 64) || 'N/A'}`,
+    `Sale State: ${saleState}`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    '',
+    '## Ratings (5-Star Scale)',
+    '',
+    `- Buyer Rating (Bayesian): ${userStars} (${formatRatingCount(authenticReviews, locale)} reviews)`,
+    `- Expert Rating: ${expertStars}`,
+  ];
+
+  const criteriaObj: unknown = product.criteria_scores;
+  if (isPlainRecord(criteriaObj)) {
+    const criterionMeta = new Map(
+      getRatingCriteria(categorySlug).map((c) => [c.key, c.label[locale]])
+    );
+    const activeKeys = categoryCriteriaForSlug(categorySlug);
+    for (const key of activeKeys) {
+      const entry = ownProp(criteriaObj, key);
+      let rawScore = NaN;
+      if (typeof entry === 'number') {
+        rawScore = entry;
+      } else if (isPlainRecord(entry)) {
+        const ownScore = ownProp(entry, 'score');
+        rawScore =
+          typeof ownScore === 'number'
+            ? ownScore
+            : typeof ownScore === 'string' && ownScore.trim()
+              ? Number(ownScore)
+              : NaN;
+      }
+      if (Number.isFinite(rawScore) && rawScore > 0 && rawScore <= 5) {
+        const label = criterionMeta.get(key) ?? key;
+        lines.push(
+          `- ${escapeMarkdownText(label, 48)}: ${formatMarkdownStars5(rawScore, locale)}`
+        );
+      }
+    }
+  }
+  lines.push('');
+
+  lines.push('## Price Truth & Verified Offers', '');
+  const floorPrice =
+    sortedOffers[0]?.price_current ??
+    (Number(product.min_price) > 0 ? Number(product.min_price) : null);
+  const ceilingPrice =
+    sortedOffers.length > 0
+      ? sortedOffers[sortedOffers.length - 1]!.price_current
+      : Number(product.max_price) > 0
+        ? Number(product.max_price)
+        : null;
+
+  if (floorPrice !== null) {
+    lines.push(
+      `- Verified Floor Price: ${formatListingPrice(floorPrice, currency, locale, { categorySlug })}`
+    );
+  }
+  if (ceilingPrice !== null && ceilingPrice !== floorPrice) {
+    lines.push(
+      `- Verified Max Price: ${formatListingPrice(ceilingPrice, currency, locale, { categorySlug })}`
+    );
+  }
+  if (
+    input.priceHistory?.lowestEverPrice != null &&
+    input.priceHistory.lowestEverPrice > 0
+  ) {
+    const lowStr = formatListingPrice(
+      input.priceHistory.lowestEverPrice,
+      currency,
+      locale,
+      { categorySlug }
+    );
+    const lowDate = input.priceHistory.lowestEverDate
+      ? ` on ${sanitizeMarkdownPlain(input.priceHistory.lowestEverDate, 32)}`
+      : '';
+    lines.push(`- Historical All-Time Low: ${lowStr}${lowDate}`);
+  }
+  if (input.radarSignal && input.radarSignal.verdict !== 'none') {
+    lines.push(
+      `- Deal Radar Verdict: ${escapeMarkdownText(input.radarSignal.verdict, 48)}`
+    );
+  }
+  lines.push('');
+
+  if (sortedOffers.length > 0) {
+    lines.push(
+      '| Platform | Seller | Official | Price | Seller Rating |',
+      '| --- | --- | --- | --- | --- |'
+    );
+    for (const offer of sortedOffers.slice(0, 10)) {
+      const offerCurrency = resolveListingPriceCurrency({
+        master: product,
+        categorySlug,
+        currency: offer.currency,
+      });
+      const offerPrice = formatListingPrice(
+        offer.price_current,
+        offerCurrency,
+        locale,
+        { categorySlug }
+      );
+      const sellerName = escapeMarkdownText(
+        offer.merchant?.name ?? offer.platform,
+        72
+      );
+      const sellerStars = formatMarkdownStars5(
+        offer.merchant?.rating_star ?? offer.rating_star,
+        locale
+      );
+      const officialLabel = offer.merchant?.is_official ? 'Yes' : 'No';
+      lines.push(
+        `| ${escapeMarkdownText(offer.platform, 32)} | ${sellerName} | ${officialLabel} | ${offerPrice} | ${sellerStars} |`
+      );
+    }
+    lines.push('');
+  }
+
+  if (input.variants && input.variants.length > 0) {
+    lines.push('## Variants', '');
+    for (const v of input.variants.slice(0, 10)) {
+      const vUrl = safeRateCanonicalUrl(`/${categorySlug}/${v.slug}`);
+      const vPrice =
+        typeof v.minPrice === 'number' && v.minPrice > 0
+          ? ` - ${formatListingPrice(v.minPrice, currency, locale, { categorySlug })}`
+          : '';
+      lines.push(`- [${escapeMarkdownText(v.label, 64)}](${vUrl})${vPrice}`);
+    }
+    lines.push('');
+  }
+
+  const keySpecs: unknown = product.key_specs;
+  if (isPlainRecord(keySpecs)) {
+    const entries = Object.entries(keySpecs)
+      .filter(
+        ([, val]) =>
+          (typeof val === 'string' && val.trim().length > 0) ||
+          (typeof val === 'number' && Number.isFinite(val)) ||
+          typeof val === 'boolean'
+      )
+      .slice(0, 12);
+    if (entries.length > 0) {
+      lines.push('## Key Specifications', '');
+      for (const [k, v] of entries) {
+        lines.push(
+          `- \`${escapeMarkdownText(k, 48)}\`: ${escapeMarkdownText(v, 140)}`
+        );
+      }
+      lines.push('');
+    }
+  }
+
+  const summary = input.reviewSummary;
+  if (summary && summary.total_analyzed > 0) {
+    lines.push('## 6-Axis Review Trust Summary', '');
+    lines.push(
+      `- Analyzed Reviews: ${formatRatingCount(summary.total_analyzed, locale)} (Authentic: ${Math.round(summary.authentic_pct)}%, Suspicious: ${Math.round(summary.suspicious_pct)}%, Filtered Fake: ${Math.round(summary.fake_pct)}%)`
+    );
+    if (summary.ai_summary) {
+      lines.push(`- Summary: ${escapeMarkdownText(summary.ai_summary, 400)}`);
+    }
+    for (const pro of (summary.pros ?? []).slice(0, 3)) {
+      lines.push(`- Pro: ${escapeMarkdownText(pro, 160)}`);
+    }
+    for (const con of (summary.cons ?? []).slice(0, 3)) {
+      lines.push(`- Con: ${escapeMarkdownText(con, 160)}`);
+    }
+    lines.push('');
+  }
+
+  return finalizeMarkdown(lines);
+}
+
+export type UnrankedLeaderboardItem = Omit<ScoredLeaderboardItem, 'rank'>;
+
+export interface RenderVersusMarkdownInput {
+  locale?: string | null;
+  observedAt: string;
+  canonicalPath: string;
+  categorySlug: CanonicalCategorySlug;
+  productA: MasterProduct;
+  productB: MasterProduct;
+  scoreA: UnrankedLeaderboardItem;
+  scoreB: UnrankedLeaderboardItem;
+}
+
+export function renderVersusMarkdown(input: RenderVersusMarkdownInput): string {
+  const locale = normalizeRateLocale(input.locale);
+  const observedAt = sanitizeMarkdownPlain(input.observedAt, 64);
+  const { categorySlug, productA, productB, scoreA, scoreB } = input;
+  const nameA = formatProductDisplayTitle(productA, locale, { categorySlug });
+  const nameB = formatProductDisplayTitle(productB, locale, { categorySlug });
+  const escapedA = escapeMarkdownText(nameA, 100);
+  const escapedB = escapeMarkdownText(nameB, 100);
+  const canonicalUrl = safeRateCanonicalUrl(input.canonicalPath);
+
+  const curA = resolveListingPriceCurrency({ master: productA, categorySlug });
+  const curB = resolveListingPriceCurrency({ master: productB, categorySlug });
+  const priceA =
+    scoreA.minPrice > 0
+      ? formatListingPrice(scoreA.minPrice, curA, locale, { categorySlug })
+      : 'N/A';
+  const priceB =
+    scoreB.minPrice > 0
+      ? formatListingPrice(scoreB.minPrice, curB, locale, { categorySlug })
+      : 'N/A';
+
+  const lines: string[] = [
+    `# ${escapedA} vs ${escapedB}`,
+    '',
+    `Canonical URL: ${canonicalUrl}`,
+    `Category: ${categorySlug}`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    '',
+    '## Head-to-Head Comparison (5-Star Scale)',
+    '',
+    `| Metric | ${escapedA} | ${escapedB} |`,
+    '| --- | --- | --- |',
+    `| Buyer Rating | ${formatMarkdownStars5(scoreA.userScore5, locale)} | ${formatMarkdownStars5(scoreB.userScore5, locale)} |`,
+    `| Expert Rating | ${formatExpertMarkdownStars(scoreA.expertScore10, locale)} | ${formatExpertMarkdownStars(scoreB.expertScore10, locale)} |`,
+    `| Combined Score | ${formatMarkdownStars5(scoreA.combinedScore5, locale)} | ${formatMarkdownStars5(scoreB.combinedScore5, locale)} |`,
+    `| Verified Floor Price | ${priceA} | ${priceB} |`,
+    `| Verified Sellers | ${scoreA.merchantCount} | ${scoreB.merchantCount} |`,
+    `| Authentic Reviews | ${formatRatingCount(scoreA.authenticReviewCount, locale)} | ${formatRatingCount(scoreB.authenticReviewCount, locale)} |`,
+  ];
+
+  const criteriaMeta = new Map(
+    getRatingCriteria(categorySlug).map((c) => [c.key, c.label[locale]])
+  );
+  for (const key of categoryCriteriaForSlug(categorySlug)) {
+    const valA = scoreA.categoryCriteria[key] ?? null;
+    const valB = scoreB.categoryCriteria[key] ?? null;
+    if (valA !== null || valB !== null) {
+      const label = escapeMarkdownText(criteriaMeta.get(key) ?? key, 48);
+      lines.push(
+        `| ${label} | ${formatMarkdownStars5(valA, locale)} | ${formatMarkdownStars5(valB, locale)} |`
+      );
+    }
+  }
+
+  lines.push(
+    '',
+    '## Canonical Product Links',
+    '',
+    `- [${escapedA}](${safeRateCanonicalUrl(scoreA.productHref || getMasterProductHref(productA))})`,
+    `- [${escapedB}](${safeRateCanonicalUrl(scoreB.productHref || getMasterProductHref(productB))})`,
+    ''
+  );
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderMerchantMarkdownInput {
+  locale?: string | null;
+  observedAt: string;
+  canonicalPath?: string;
+  profile: MerchantProfileDetail;
+}
+
+export function renderMerchantMarkdown(
+  input: RenderMerchantMarkdownInput
+): string {
+  const locale = normalizeRateLocale(input.locale);
+  const observedAt = sanitizeMarkdownPlain(input.observedAt, 64);
+  const { profile } = input;
+  const canonicalUrl = safeRateCanonicalUrl(
+    input.canonicalPath ||
+      `/merchants/${encodeURIComponent(profile.slug || profile.id)}`
+  );
+
+  const dosafeKnown = knownDosafeRiskScore(profile);
+  const reviewRisk = reviewRiskScoreOrNull(profile);
+
+  const lines: string[] = [
+    `# ${escapeMarkdownText(profile.name, 140)}`,
+    '',
+    `Canonical URL: ${canonicalUrl}`,
+    `Platform: ${escapeMarkdownText(profile.platform, 32)}`,
+    `Official Mall: ${profile.is_official ? 'Yes' : 'No'}`,
+    `Location: ${escapeMarkdownText(profile.location, 80) || 'Vietnam'}`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    '',
+    '## Trust & Risk Breakdown',
+    '',
+    `- Store Rating: ${formatMarkdownStars5(profile.rating_star, locale)}`,
+    `- Followers: ${formatRatingCount(profile.follower_count ?? 0, locale)}`,
+    `- DOSafe Scam Risk: ${dosafeKnown !== null ? `${Math.round(dosafeKnown)}/100` : 'Unknown'}`,
+    `- AI Review Risk: ${reviewRisk !== null ? `${Math.round(reviewRisk)}/100` : 'Unanalyzed'}`,
+    `- Combined Trust Score: ${profile.trust_score !== null && Number.isFinite(profile.trust_score) ? `${Math.round(profile.trust_score)}/100` : 'Unknown'}`,
+    '',
+  ];
+
+  const listings = (profile.listings ?? []).slice(0, 15);
+  lines.push('## Active Listings', '');
+  if (listings.length === 0) {
+    lines.push('No active listings recorded for this merchant.', '');
+  } else {
+    lines.push(
+      '| Product | Price | Verdict | Seller Rating |',
+      '| --- | --- | --- | --- |'
+    );
+    for (const listing of listings) {
+      const mp = listing.master_product;
+      const catSlug = mp?.category_slug || undefined;
+      const title = escapeMarkdownText(
+        mp
+          ? mp.display_names?.[locale] ||
+              formatProductDisplayTitle(
+                { name: mp.name, brand: mp.brand },
+                locale,
+                { categorySlug: mp.category_slug }
+              )
+          : listing.title,
+        100
+      );
+      const href =
+        mp && mp.category_slug && mp.slug
+          ? safeRateCanonicalUrl(`/${mp.category_slug}/${mp.slug}`)
+          : null;
+      const cellTitle = href ? `[${title}](${href})` : title;
+      const priceText =
+        listing.price_current > 0
+          ? formatListingPrice(
+              listing.price_current,
+              listing.currency ?? 'VND',
+              locale,
+              { categorySlug: catSlug }
+            )
+          : 'N/A';
+      const verdict = escapeMarkdownText(
+        listing.discount_analysis?.verdict ?? 'unverified',
+        40
+      );
+      const ratingText = formatMarkdownStars5(listing.rating_star, locale);
+      lines.push(
+        `| ${cellTitle} | ${priceText} | ${verdict} | ${ratingText} |`
+      );
+    }
+    lines.push('');
+  }
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderMerchantsDirectoryMarkdownInput {
+  locale?: string | null;
+  observedAt: string;
+  merchants: readonly MerchantSummary[];
+}
+
+export function renderMerchantsDirectoryMarkdown(
+  input: RenderMerchantsDirectoryMarkdownInput
+): string {
+  const locale = normalizeRateLocale(input.locale);
+  const observedAt = sanitizeMarkdownPlain(input.observedAt, 64);
+  const rows = input.merchants.slice(0, 25);
+
+  const lines: string[] = [
+    '# Rate.vn - Verified Merchants Directory',
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/merchants`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    '',
+    '## Tracked Merchants',
+    '',
+  ];
+
+  if (rows.length === 0) {
+    lines.push('No merchants found.', '');
+  } else {
+    lines.push(
+      '| Merchant | Platform | Official | Store Rating | Trust Score |',
+      '| --- | --- | --- | --- | --- |'
+    );
+    for (const m of rows) {
+      const name = escapeMarkdownText(m.name, 80);
+      const slugOrId = encodeURIComponent(m.slug || m.id);
+      const url = safeRateCanonicalUrl(`/merchants/${slugOrId}`);
+      const stars = formatMarkdownStars5(m.rating_star, locale);
+      const trust =
+        m.trust_score !== null && Number.isFinite(m.trust_score)
+          ? `${Math.round(m.trust_score)}/100`
+          : 'Unknown';
+      lines.push(
+        `| [${name}](${url}) | ${escapeMarkdownText(m.platform, 32)} | ${m.is_official ? 'Yes' : 'No'} | ${stars} | ${trust} |`
+      );
+    }
+    lines.push('');
+  }
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderDevelopersMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  title: string;
+  subtitle: string;
+}
+
+export function renderDevelopersMarkdown(
+  options: RenderDevelopersMarkdownInput
+): string {
+  const locale = normalizeRateLocale(options.locale);
+  const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
+  const title = escapeMarkdownText(options.title, 200) || 'Rate.vn Developers';
+  const subtitle = escapeMarkdownText(options.subtitle, 600);
+
+  const lines: string[] = [
+    `# ${title}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/developers`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    ...(subtitle ? ['', subtitle] : []),
+    '',
+    '## Public APIs & AI Discovery',
+    '',
+    `- Rate REST API v1 Base: ${CANONICAL_RATE_ORIGIN}/api/v1/rate`,
+    `- OpenAPI 3.1.0 Specification: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+    `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
+    `- MCP Server (Streamable HTTP): ${CANONICAL_RATE_ORIGIN}/api/mcp`,
+    `- MCP Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
+    `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
+    `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
+    '',
+    '## Content Negotiation & Localization',
+    '',
+    '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept` and `X-Robots-Tag: noindex`.',
+    `- Direct Markdown Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path={route}&locale=vi|en|cs`,
+    '- Supported Locales: `?locale=vi|en|cs` (`vi` default, `en`, `cs`).',
+    '',
+    '## 5-Star Rating Policy',
+    '',
+    '- All user-facing ratings (buyer, expert, criteria, and combined scores) are strictly normalized and displayed on the 5-star scale (`★ X.X/5`).',
+    '',
+  ];
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderCompareHubMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  title: string;
+  subtitle: string;
+}
+
+export function renderCompareHubMarkdown(
+  options: RenderCompareHubMarkdownInput
+): string {
+  const locale = normalizeRateLocale(options.locale);
+  const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
+  const title =
+    escapeMarkdownText(options.title, 200) ||
+    'Rate.vn Product & Service Comparison Hub';
+  const subtitle = escapeMarkdownText(options.subtitle, 600);
+
+  const lines: string[] = [
+    `# ${title}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/compare`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    ...(subtitle ? ['', subtitle] : []),
+    '',
+    '## Programmatic Comparison for AI Agents',
+    '',
+    `- Side-by-Side REST Compare Endpoint (2 to 4 same-category slugs): ${CANONICAL_RATE_ORIGIN}/api/v1/rate/compare?slugs=<slug1>,<slug2>`,
+    `- Head-to-Head REST Versus Endpoint (1v1 verdict & category criteria): ${CANONICAL_RATE_ORIGIN}/api/v1/rate/versus?a=<slug1>&b=<slug2>`,
+    `- Canonical 1v1 Versus Pages (HTML & Accept: text/markdown): ${CANONICAL_RATE_ORIGIN}/compare/{slug-a}-vs-{slug-b}`,
+    `- MCP Tool (\`compare_devices_by_use_case\`): POST ${CANONICAL_RATE_ORIGIN}/api/mcp`,
+    `- MCP Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
+    `- Direct Markdown Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/compare&locale=${locale}`,
+    '',
+    '## Comparison Integrity & 5-Star Rating Policy',
+    '',
+    '- Enforces the Same-Category Comparison Lock across all 36 canonical categories using standardized category-scoped specification groups and verified multi-store floor prices.',
+    '- Head-to-head versus comparisons support optional persona presets and custom criteria weights while preserving transparent buyer and expert ratings.',
+    '- All user-facing ratings (buyer, expert, criteria, and combined scores) are strictly normalized and displayed on the 5-star scale (`1-5` stars, formatted as `★ X.X/5`).',
+    '',
+    '## AI Discovery & APIs',
+    '',
+    `- OpenAPI 3.1.0 Specification: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+    `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
+    `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
+    `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
+    `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
+    `- [Category Leaderboard](${CANONICAL_RATE_ORIGIN}/leaderboard)`,
+    `- [Cross-Platform Deal Radar](${CANONICAL_RATE_ORIGIN}/deals)`,
+    '',
+  ];
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderInspectMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  title: string;
+  subtitle: string;
+}
+
+export function renderInspectMarkdown(
+  options: RenderInspectMarkdownInput
+): string {
+  const locale = normalizeRateLocale(options.locale);
+  const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
+  const title =
+    escapeMarkdownText(options.title, 200) ||
+    'Rate.vn URL & Fake-Discount Inspector';
+  const subtitle = escapeMarkdownText(options.subtitle, 600);
+
+  const lines: string[] = [
+    `# ${title}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/inspect`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    ...(subtitle ? ['', subtitle] : []),
+    '',
+    '## Programmatic URL Inspection for AI Agents',
+    '',
+    `- REST URL Audit Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/inspect?url=<encoded_listing_url>`,
+    `- MCP Tool (\`audit_listing_url\`): POST ${CANONICAL_RATE_ORIGIN}/api/mcp`,
+    `- MCP Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
+    `- Direct Markdown Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/inspect&locale=${locale}`,
+    '',
+    '## Price Truth, Fake-Discount & 5-Star Rating Policy',
+    '',
+    '- Audits listing URLs across 22 supported Vietnamese marketplaces and retail chains by comparing live selling prices against recorded historical medians and all-time lows rather than seller-declared strikethrough prices.',
+    '- Flags inflated original list prices, accessory bait listings, DOSafe seller scam risk, and 6-axis Review Trust Model v2 noise filtering.',
+    '- All user-facing ratings (buyer, expert, criteria, and combined scores) are strictly normalized and displayed on the 5-star scale (`1-5` stars, formatted as `★ X.X/5`).',
+    '',
+    '## AI Discovery & APIs',
+    '',
+    `- OpenAPI 3.1.0 Specification: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+    `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
+    `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
+    `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
+    `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
+    `- [Cross-Platform Deal Radar](${CANONICAL_RATE_ORIGIN}/deals)`,
+    '',
+  ];
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderFaqMarkdownItem {
+  question: string;
+  answer: string;
+}
+
+export interface RenderFaqMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  title: string;
+  subtitle: string;
+  items: readonly RenderFaqMarkdownItem[];
+}
+
+export function renderFaqMarkdown(options: RenderFaqMarkdownInput): string {
+  const locale = normalizeRateLocale(options.locale);
+  const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
+  const title = escapeMarkdownText(options.title, 200) || 'Rate.vn FAQ';
+  const subtitle = escapeMarkdownText(options.subtitle, 600);
+
+  const lines: string[] = [
+    `# ${title}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/faq`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    ...(subtitle ? ['', subtitle] : []),
+    '',
+  ];
+
+  options.items.forEach((item, idx) => {
+    const question = escapeMarkdownText(item.question, 300);
+    const answer = escapeMarkdownText(item.answer, 1500);
+    if (!question && !answer) return;
+    lines.push(`## Q${idx + 1}: ${question}`, '', answer, '');
+  });
+
+  lines.push(
+    '## Related Links',
+    '',
+    `- [About Rate.vn](${CANONICAL_RATE_ORIGIN}/about-us)`,
+    `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
+    `- [Rate.vn Home](${CANONICAL_RATE_ORIGIN}/)`,
+    ''
+  );
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderAboutMarkdownBullet {
+  title: string;
+  desc: string;
+}
+
+export interface RenderAboutMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  title: string;
+  subtitle: string;
+  bullets: readonly RenderAboutMarkdownBullet[];
+}
+
+export function renderAboutMarkdown(options: RenderAboutMarkdownInput): string {
+  const locale = normalizeRateLocale(options.locale);
+  const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
+  const title = escapeMarkdownText(options.title, 200) || 'About Rate.vn';
+  const subtitle = escapeMarkdownText(options.subtitle, 800);
+
+  const lines: string[] = [
+    `# ${title}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/about-us`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    '',
+    '## Mission & Overview',
+    '',
+    ...(subtitle ? [subtitle, ''] : []),
+  ];
+
+  if (options.bullets.length > 0) {
+    lines.push('## Methodology & Open-Core Principles', '');
+    for (const bullet of options.bullets) {
+      const bulletTitle = escapeMarkdownText(
+        bullet.title.replace(/:+$/, ''),
+        200
+      );
+      const bulletDesc = escapeMarkdownText(bullet.desc, 1500);
+      if (!bulletTitle && !bulletDesc) continue;
+      lines.push(`### ${bulletTitle}`, '', bulletDesc, '');
+    }
+  }
+
+  lines.push(
+    '## Related Links',
+    '',
+    `- [FAQ](${CANONICAL_RATE_ORIGIN}/faq)`,
+    `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
+    `- [Verified Merchants Directory](${CANONICAL_RATE_ORIGIN}/merchants)`,
+    ''
+  );
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderPrivacyPolicyMarkdownSection {
+  title: string;
+  desc: string;
+}
+
+export interface RenderPrivacyPolicyMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  title: string;
+  subtitle: string;
+  sections: readonly RenderPrivacyPolicyMarkdownSection[];
+  notes?: readonly RenderPrivacyPolicyMarkdownSection[];
+}
+
+export function renderPrivacyPolicyMarkdown(
+  options: RenderPrivacyPolicyMarkdownInput
+): string {
+  const locale = normalizeRateLocale(options.locale);
+  const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
+  const title =
+    escapeMarkdownText(options.title, 200) ||
+    'Privacy Policy & Data Protection';
+  const subtitle = escapeMarkdownText(options.subtitle, 800);
+
+  const lines: string[] = [
+    `# ${title}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/privacy-policy`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    ...(subtitle ? ['', subtitle] : []),
+    '',
+  ];
+
+  for (const section of options.sections) {
+    const sectionTitle = escapeMarkdownText(section.title, 200);
+    const sectionDesc = escapeMarkdownText(section.desc, 4000);
+    if (!sectionTitle && !sectionDesc) continue;
+    lines.push(`## ${sectionTitle}`, '', sectionDesc, '');
+  }
+
+  if (options.notes && options.notes.length > 0) {
+    for (const note of options.notes) {
+      const noteTitle = escapeMarkdownText(note.title, 200);
+      const noteDesc = escapeMarkdownText(note.desc, 1500);
+      if (!noteTitle && !noteDesc) continue;
+      lines.push(`## ${noteTitle}`, '', noteDesc, '');
+    }
+  }
+
+  lines.push(
+    '## Related Links',
+    '',
+    `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
+    `- [Contact & Reporting](${CANONICAL_RATE_ORIGIN}/contact-us)`,
+    `- [About Rate.vn](${CANONICAL_RATE_ORIGIN}/about-us)`,
+    ''
+  );
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderContactUsMarkdownSection {
+  title: string;
+  desc: string;
+}
+
+export interface RenderContactUsMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  title: string;
+  subtitle: string;
+  channels: readonly RenderContactUsMarkdownSection[];
+  officialContactTitle?: string;
+  officialContactDesc?: string;
+}
+
+export function renderContactUsMarkdown(
+  options: RenderContactUsMarkdownInput
+): string {
+  const locale = normalizeRateLocale(options.locale);
+  const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
+  const title =
+    escapeMarkdownText(options.title, 200) ||
+    'Contact & Suspicious Merchant Reporting';
+  const subtitle = escapeMarkdownText(options.subtitle, 1000);
+
+  const lines: string[] = [
+    `# ${title}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/contact-us`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    ...(subtitle ? ['', subtitle] : []),
+    '',
+  ];
+
+  for (const channel of options.channels) {
+    const channelTitle = escapeMarkdownText(channel.title, 200);
+    const channelDesc = escapeMarkdownText(channel.desc, 1500);
+    if (!channelTitle && !channelDesc) continue;
+    lines.push(`## ${channelTitle}`, '', channelDesc, '');
+  }
+
+  const officialTitle = escapeMarkdownText(options.officialContactTitle, 200);
+  const officialDesc = escapeMarkdownText(options.officialContactDesc, 1500);
+  if (officialTitle || officialDesc) {
+    lines.push(
+      `## ${officialTitle || 'Official Contact'}`,
+      '',
+      ...(officialDesc ? [officialDesc, ''] : [])
+    );
+  }
+
+  lines.push(
+    '## Related Links',
+    '',
+    `- [FAQ](${CANONICAL_RATE_ORIGIN}/faq)`,
+    `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
+    `- [Privacy Policy](${CANONICAL_RATE_ORIGIN}/privacy-policy)`,
+    `- [Verified Merchants Directory](${CANONICAL_RATE_ORIGIN}/merchants)`,
+    ''
+  );
+
+  return finalizeMarkdown(lines);
+}

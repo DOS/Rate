@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import JsonLd from '@/components/seo/JsonLd';
 import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
@@ -8,12 +9,17 @@ import {
   getCachedPopulatedCategorySlugs,
   getCrossPlatformDealRadar,
   getMasterProductCategorySlug,
+  getMasterProductHref,
   groupCatalogRowsByItem,
   type ItemCatalogRow,
 } from '@/server/rate';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import {
+  SITE_URL,
+  absoluteUrl,
+  buildBreadcrumbListNode,
   buildOgTruthCardImage,
+  buildSummaryItemListNode,
   defaultOpenGraph,
   defaultTwitterCard,
 } from '@/lib/seo';
@@ -23,8 +29,13 @@ import PageShell from '../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import DealFinderWorkspace from '@/components/deals/DealFinderWorkspace';
 import ClientMessages from '@/components/providers/ClientMessages';
-import { withFormattedDisplayName } from '@/lib/product-display-title';
+import { resolveRadarProductHref } from '@/lib/deal-radar';
+import {
+  localizedDealProductName,
+  withFormattedDisplayName,
+} from '@/lib/product-display-title';
 import { parseDealsUrlParams } from '@/lib/deals-url';
+import { catalogRobotsMetadata } from '@/lib/catalog-listing';
 
 // Reads searchParams, so it renders per request. The [locale] layout's
 // generateStaticParams would otherwise make it static, and the searchParams
@@ -38,10 +49,13 @@ interface PageProps {
 
 export async function generateMetadata({
   params,
+  searchParams,
 }: PageProps): Promise<Metadata> {
   const { locale } = await params;
   const lang = normalizeRateLocale(locale);
   const t = await getTranslations({ locale: lang, namespace: 'deals' });
+  const resolvedSearch = searchParams ? await searchParams : undefined;
+  const robots = catalogRobotsMetadata(resolvedSearch, []);
   const title = t('metaTitle');
   const description = t('metaDescription');
   const canonicalUrl = 'https://rate.vn/deals';
@@ -64,6 +78,7 @@ export async function generateMetadata({
       images: [ogImage],
     },
     twitter: defaultTwitterCard(ogImage),
+    ...(robots ? { robots } : {}),
   };
 }
 
@@ -103,11 +118,19 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
   const { locale } = await params;
   setRequestLocale(locale);
   const lang = normalizeRateLocale(locale);
-  const t = await getTranslations({ locale: lang, namespace: 'deals' });
-  const initialUrlState = parseDealsUrlParams(
-    searchParams ? await searchParams : undefined
-  );
-  const [products, dealRadar, populatedCategorySlugs] = await Promise.all([
+  const [
+    t,
+    tNav,
+    initialUrlState,
+    products,
+    dealRadar,
+    populatedCategorySlugs,
+  ] = await Promise.all([
+    getTranslations({ locale: lang, namespace: 'deals' }),
+    getTranslations({ locale: lang, namespace: 'rate.nav' }),
+    Promise.resolve(
+      parseDealsUrlParams(searchParams ? await searchParams : undefined)
+    ),
     loadDealsCatalogProducts(),
     getCrossPlatformDealRadar({
       categorySlug: 'all',
@@ -116,6 +139,47 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
     }),
     getCachedPopulatedCategorySlugs(),
   ]);
+
+  const breadcrumbNode = buildBreadcrumbListNode([
+    { name: tNav('home'), item: SITE_URL },
+    { name: t('pageTitle'), item: `${SITE_URL}/deals` },
+  ]);
+
+  const seenDealUrls = new Set<string>();
+  const genuineDealItems: { name: string; url: string }[] = [];
+  for (const deal of dealRadar?.genuineDeals ?? []) {
+    const radarHref = resolveRadarProductHref(deal);
+    const resolvedHref =
+      radarHref !== '/deals'
+        ? radarHref
+        : deal.productSlug
+          ? getMasterProductHref({
+              slug: deal.itemSlug || deal.productSlug,
+              metadata: { category_slug: deal.categorySlug },
+            })
+          : '/deals';
+    if (!resolvedHref || resolvedHref === '/deals') continue;
+    const url = absoluteUrl(resolvedHref);
+    if (seenDealUrls.has(url)) continue;
+    seenDealUrls.add(url);
+    genuineDealItems.push({
+      name: localizedDealProductName(deal, lang),
+      url,
+    });
+    if (genuineDealItems.length >= 15) break;
+  }
+
+  const dealsItemListNode = buildSummaryItemListNode({
+    name: t('pageTitle'),
+    description: t('pageSubtitle'),
+    items: genuineDealItems,
+    maxItems: 15,
+  });
+
+  const dealsStructuredData = {
+    '@context': 'https://schema.org',
+    '@graph': [...(breadcrumbNode ? [breadcrumbNode] : []), dealsItemListNode],
+  };
 
   return (
     <ClientMessages scope="deals">
@@ -132,6 +196,7 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
           titleKey="metaTitle"
           descriptionKey="metaDescription"
         />
+        <JsonLd data={dealsStructuredData} />
         <section className="bg-canvas py-[24px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <Card className="rate-scoreboard-dark rate-surface-dark mb-[24px] p-[20px] sm:p-[24px]">

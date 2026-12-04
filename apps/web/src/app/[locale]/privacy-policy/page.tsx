@@ -35,7 +35,10 @@ export default async function PrivacyPolicyPage({
 }) {
   const { locale } = await params;
   setRequestLocale(locale);
-  const t = await getTranslations({ locale, namespace: 'staticPages' });
+  const [t, tFooterLinks] = await Promise.all([
+    getTranslations({ locale, namespace: 'staticPages' }),
+    getTranslations({ locale, namespace: 'rate.footer.links' }),
+  ]);
 
   const policySections = [
     { key: 's1', title: t('privacyS1Title'), desc: t('privacyS1Desc') },
@@ -54,6 +57,8 @@ export default async function PrivacyPolicyPage({
         namespace="staticPages"
         titleKey="privacySeoTitle"
         descriptionKey="privacySeoDesc"
+        breadcrumb
+        breadcrumbLabel={tFooterLinks('privacy')}
       />
       <section className="hero-banner rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-border-subtle py-[48px]! text-fg-primary sm:py-[60px]!">
         <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">

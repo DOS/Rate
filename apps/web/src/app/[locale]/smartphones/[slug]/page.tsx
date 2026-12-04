@@ -29,6 +29,7 @@ import {
   resolvePeerVersusHref,
   withoutCurrentItemPeers,
 } from '@/lib/item-page';
+import { localizeColorNames } from '@/lib/color-names';
 import ItemVariantPicker from '@/components/product/item/ItemVariantPicker';
 import ItemVariantPanels from '@/components/product/item/ItemVariantPanels';
 import ItemLazySizePanel, {
@@ -142,13 +143,18 @@ import {
   MAX_TITLE_LENGTH,
   absoluteUrl,
   buildOgTruthCardImage,
+  buildProductNotesItemList,
+  buildVerifiedReviewJsonLdNodes,
   productJsonLdImagesOrCard,
   defaultOpenGraph,
   defaultTwitterCard,
   fitTitle,
   fitDescription,
+  isPhysicalProductCategory,
+  sanitizeJsonLdOffers,
   shortenName,
 } from '@/lib/seo';
+import { selectProductPoints } from '@/lib/product-points-display';
 import JReviewsSection from '@/components/reviews/JReviewsSection';
 import PhoneCollapsible from '@/components/product/PhoneCollapsible';
 import ProductVariantLinks from '@/components/product/ProductVariantLinks';
@@ -382,13 +388,23 @@ export async function generateCategoryProductMetadata(
   // URL is the Item: its name and the "from" price over its sizes (#1154).
   const itemMeta = itemRoute?.kind === 'render' ? itemRoute.item : null;
   const isItemGroup = (itemPage?.variants.length ?? 0) > 1;
-  // An Item with several sizes has its offers loaded already, so its "from"
-  // is the fresh one (DOS/Rate#2531), as in the hero and the JSON-LD. A single
-  // product keeps the stored stats: the metadata reads no offers.
+  const metaCategorySlug = categoryBasePath.replace(/^\/+/, '');
+  const metaIsOrganization =
+    product.entity_type === 'organization' ||
+    isOrganizationCategorySlug(metaCategorySlug);
+  // The "from" price and seller count the page itself shows (DOS/Rate#2531,
+  // #2599): an Item with several sizes has its offers loaded already; a single
+  // retail product reads them from the 180 s cache the page shares. A failed
+  // read keeps the stored stats rather than losing the whole metadata.
   const marketStats =
     itemPage && isItemGroup
       ? freshItemFromStats(itemPage.variants)
-      : productMarketStats(product);
+      : product.entity_type === 'place' || metaIsOrganization
+        ? productMarketStats(product)
+        : freshMarketStats(
+            productMarketStats(product),
+            await getCachedMasterProductOffers(product.id).catch(() => [])
+          );
   const metaPlaceDetail =
     product.entity_type === 'place'
       ? await getCachedMasterPlaceDetail(product.id).catch(() => null)
@@ -398,10 +414,6 @@ export async function generateCategoryProductMetadata(
       ? marketStats.minPrice
       : (metaPlaceDetail?.price_min ?? 0);
   const hasPrice = metaMinPriceVal > 0;
-  const metaCategorySlug = categoryBasePath.replace(/^\/+/, '');
-  const metaIsOrganization =
-    product.entity_type === 'organization' ||
-    isOrganizationCategorySlug(metaCategorySlug);
   const rawName = (isItemGroup ? itemMeta?.name : null) || product.name;
   const name = formatProductDisplayTitle({ ...product, name: rawName }, lang, {
     categorySlug: metaCategorySlug,
@@ -1056,6 +1068,41 @@ export async function ProductDetailView({
       alt: formattedProductName,
     }).url
   );
+  const isServiceEntity =
+    product.entity_type === 'service' ||
+    (!isPlace && !isOrganization && isServiceCategorySlug(categorySlug));
+  const isPhysicalProduct = isPhysicalProductCategory(
+    categorySlug,
+    product.entity_type
+  );
+  const pointsSelection =
+    !isNonRetailEntity && !isServiceEntity
+      ? selectProductPoints(productPointsData.rows, {
+          categorySlug: isCanonicalCategorySlug(categorySlug)
+            ? categorySlug
+            : undefined,
+          criterionKey: null,
+          pointsReviewCount: productPointsData.reviewCount,
+        })
+      : null;
+  const positiveNotes = pointsSelection
+    ? buildProductNotesItemList(pointsSelection.pros.map((p) => p.label))
+    : undefined;
+  const negativeNotes = pointsSelection
+    ? buildProductNotesItemList(pointsSelection.cons.map((c) => c.label))
+    : undefined;
+  const jsonLdReviews =
+    !isNonRetailEntity && !isServiceEntity
+      ? buildVerifiedReviewJsonLdNodes(reviews, 3)
+      : [];
+  const verifiedJsonLdOffers =
+    !isNonRetailEntity &&
+    !isServiceEntity &&
+    currentMinPrice > 0 &&
+    effectiveCurrency === 'VND'
+      ? sanitizeJsonLdOffers(inStockOffers, isPhysicalProduct, 5)
+      : [];
+
   const itemGroupNode =
     itemPage && isItemGroup
       ? applyItemRelationsToStructuredDataNode(
@@ -1077,7 +1124,10 @@ export async function ProductDetailView({
               const variantImages = toProductJsonLdImages(v.product.images);
               return {
                 variantKey: v.variant.variant_key,
-                label: itemVariantLabel(v.variant),
+                label: localizeVariantLabel(
+                  itemVariantLabel(v.variant),
+                  locale
+                ),
                 minPrice: stats.minPrice,
                 maxPrice: stats.maxPrice,
                 sellerCount: stats.sellerCount,
@@ -1085,14 +1135,15 @@ export async function ProductDetailView({
               };
             }),
             aggregateRating,
+            categorySlug,
+            isPhysicalProduct,
+            ...(positiveNotes ? { positiveNotes } : {}),
+            ...(negativeNotes ? { negativeNotes } : {}),
+            ...(jsonLdReviews.length > 0 ? { review: jsonLdReviews } : {}),
           }),
           itemRelations
         )
       : null;
-
-  const isServiceEntity =
-    product.entity_type === 'service' ||
-    (!isPlace && !isOrganization && isServiceCategorySlug(categorySlug));
 
   const structuredDataGraph = {
     '@context': 'https://schema.org',
@@ -1230,10 +1281,20 @@ export async function ProductDetailView({
                         // Sellers, like "N nơi bán": one store's several listings of
                         // the model are one offer to a shopper.
                         offerCount: sellerCount,
+                        availability: 'https://schema.org/InStock',
+                        ...(isPhysicalProduct
+                          ? { itemCondition: 'https://schema.org/NewCondition' }
+                          : {}),
+                        ...(verifiedJsonLdOffers.length > 0
+                          ? { offers: verifiedJsonLdOffers }
+                          : {}),
                       },
                     }
                   : {}),
                 ...(aggregateRating ? { aggregateRating } : {}),
+                ...(positiveNotes ? { positiveNotes } : {}),
+                ...(negativeNotes ? { negativeNotes } : {}),
+                ...(jsonLdReviews.length > 0 ? { review: jsonLdReviews } : {}),
                 ...buildItemRelationStructuredDataLinks({
                   schemaType: 'Product',
                   itemRelations,
@@ -1587,8 +1648,9 @@ export async function ProductDetailView({
   const meaningfulVariantName = resolveDisplayVariantName(product.variant_name);
   const singleVariantLabel =
     !isItemGroup && !variantLinks ? meaningfulVariantName : null;
+  // Color names in the page's language (DOS/Rate#2634).
   const productColors = Array.isArray(product.colors)
-    ? product.colors.map((c) => c.trim()).filter(Boolean)
+    ? localizeColorNames(product.colors, locale)
     : [];
   const hasVariantStrip = Boolean(
     variantLinks ||

@@ -1,5 +1,5 @@
 import type { SpecGroupKey } from '@repo/shared-data/rules';
-import { collapseWhitespace } from './locale-format';
+import { collapseWhitespace, formatPriceVnd } from './locale-format';
 import { isVietnamese } from './content-lang';
 import { type RateLocale, normalizeRateLocale } from './rate-i18n';
 
@@ -612,6 +612,30 @@ const RECURRING_VI_TO_EN: Array<[RegExp, string]> = [
   [/(?<![\p{L}\p{M}])phụ(?=\s*[\d"“])/giu, 'secondary'],
 ];
 
+// A grouped VND amount as it is stored, "22.990.000₫" or "37.499.000 đ": the
+// dot-grouped digits and the sign after them. Digits without a sign are left
+// alone, "5.000" in "5.000 mAh" may be a decimal, and a sign that starts a
+// longer word is not a sign: "1.000 điểm", "22.990.000 đồng" (DOS/Rate#2636).
+const STORED_VND_AMOUNT_RE =
+  /\b(\d{1,3}(?:\.\d{3})+)\s{0,2}(?:₫|đ|VNĐ|VND)(?![\p{L}\p{M}])/giu;
+
+/**
+ * Rewrites the VND amounts stored in Vietnamese grouping (`22.990.000₫
+ * (VN/A)`) with the page locale's price format (`22,990,000 ₫ (VN/A)`), the
+ * suffix kept. Vietnamese pages keep the stored text; text with no sign after
+ * its digits stays as it is.
+ */
+export function localizeStoredVndAmounts(
+  text: string,
+  locale?: string
+): string {
+  const lang = normalizeRateLocale(locale);
+  if (lang === 'vi') return text;
+  return text.replace(STORED_VND_AMOUNT_RE, (_, grouped: string) =>
+    formatPriceVnd(Number(grouped.replace(/\./g, '')), lang)
+  );
+}
+
 const EN_SPEC_REPLACEMENTS: Array<[RegExp, string]> = [
   [/Không hỗ trợ thẻ nhớ/gi, 'No card slot'],
   [/Không hỗ trợ/gi, 'Not supported'],
@@ -739,6 +763,7 @@ export function localizeSpecValue(
   }
 
   if (lang === 'en') {
+    text = localizeStoredVndAmounts(text, lang);
     for (const [pattern, replacement] of EN_SPEC_REPLACEMENTS) {
       text = text.replace(pattern, replacement);
     }
@@ -749,6 +774,7 @@ export function localizeSpecValue(
   }
 
   // Czech ('cs')
+  text = localizeStoredVndAmounts(text, lang);
   text = text.replace(
     /\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{4})\b/gi,
     (_, m: string, y: string) => {

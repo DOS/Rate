@@ -155,6 +155,34 @@ export function sanitizePublicApiError(
   return msg;
 }
 
+/**
+ * Ensures error responses default to `Cache-Control: no-store` while preserving
+ * any caller-supplied `Cache-Control` header (case-insensitively) without
+ * duplicating keys.
+ */
+function withDefaultNoStoreHeader(
+  headers?: Record<string, string>
+): Record<string, string> {
+  const merged: Record<string, string> = {};
+  let hasCacheControl = false;
+  if (headers) {
+    for (const [key, value] of Object.entries(headers)) {
+      if (key.toLowerCase() === 'cache-control') {
+        if (typeof value === 'string' && value.trim() !== '') {
+          merged[key] = value;
+          hasCacheControl = true;
+        }
+        continue;
+      }
+      merged[key] = value;
+    }
+  }
+  if (!hasCacheControl) {
+    merged['Cache-Control'] = 'no-store';
+  }
+  return merged;
+}
+
 export function jsonApiError(
   status: number,
   fallbackMessage: string,
@@ -173,10 +201,10 @@ export function jsonApiError(
     },
     {
       status,
-      headers: {
+      headers: withDefaultNoStoreHeader({
         ...PUBLIC_API_CORS_HEADERS,
         ...extraHeaders,
-      },
+      }),
     }
   );
 }
@@ -1002,7 +1030,7 @@ export function payloadTooLargeResponse(
 ): NextResponse {
   return NextResponse.json(
     { ok: false, error: 'Request body too large', code: 'PAYLOAD_TOO_LARGE' },
-    { status: 413, headers }
+    { status: 413, headers: withDefaultNoStoreHeader(headers) }
   );
 }
 
@@ -1032,11 +1060,11 @@ export function rateLimitExceededResponse(
     { ok: false, error: message, code: 'RATE_LIMIT_EXCEEDED' },
     {
       status: 429,
-      headers: {
+      headers: withDefaultNoStoreHeader({
         ...headers,
         'Retry-After': String(retryAfterSeconds),
         'Access-Control-Expose-Headers': 'Retry-After',
-      },
+      }),
     }
   );
 }

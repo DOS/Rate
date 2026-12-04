@@ -1,5 +1,5 @@
 /**
- * Province from an address (DOS/Rate#2533, #2534). Pure, no database access.
+ * Province and name rules for places (DOS/Rate#2533, #2534). Pure, no database access.
  *
  * `resolveProvinceCodeFromAddress` returns the province code (the codes `rate.place_details`
  * already stores: `hcm`, `hanoi`, `danang`, ...) that the TAIL of an address names. Only the
@@ -41,15 +41,37 @@ const fold = (text: string): string =>
 
 const COUNTRY_SEGMENT = /^(?:viet ?nam|vietnam|vn)$/;
 const LEADING_ADMIN_WORD = /^(?:thanh pho|tp\.?|t\.p\.?|tinh)\s*/;
-const TRAILING_ADMIN_WORD = /\s*(?:city|province)$/;
+
+function isDigitOrWhitespace(ch: string): boolean {
+  return (ch >= '0' && ch <= '9') || ch.trim() === '';
+}
+
+function isDotOrWhitespace(ch: string): boolean {
+  return ch === '.' || ch.trim() === '';
+}
+
+function trimTrailingBy(value: string, predicate: (ch: string) => boolean): string {
+  let end = value.length;
+  while (end > 0 && predicate(value[end - 1]!)) {
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
+function stripTrailingAdminWord(value: string): string {
+  for (const suffix of ['city', 'province'] as const) {
+    if (value.endsWith(suffix)) {
+      return value.slice(0, value.length - suffix.length).trimEnd();
+    }
+  }
+  return value;
+}
 
 function segmentName(segment: string): string {
-  return segment
-    .replace(/[\d\s]+$/, '') // a postal code after the name ("Hà Nội 100000")
-    .replace(LEADING_ADMIN_WORD, '')
-    .replace(TRAILING_ADMIN_WORD, '')
-    .replace(/[.\s]+$/, '')
-    .trim();
+  const withoutPostal = trimTrailingBy(segment, isDigitOrWhitespace); // a postal code after the name ("Hà Nội 100000")
+  const withoutLeading = withoutPostal.replace(LEADING_ADMIN_WORD, '');
+  const withoutTrailing = stripTrailingAdminWord(withoutLeading);
+  return trimTrailingBy(withoutTrailing, isDotOrWhitespace).trim();
 }
 
 /** The province the tail of an address names, or null when it names none or two. */
@@ -68,4 +90,29 @@ export function resolveProvinceCodeFromAddress(address: string | null | undefine
     }
   }
   return hits.size === 1 ? [...hits][0]! : null;
+}
+
+/** A letter of the Latin alphabet, accented ones (Vietnamese) included. */
+const LATIN_LETTER_RE = /\p{Script=Latin}/u;
+
+/**
+ * True when the name has at least one Latin letter. A name that mixes Latin and CJK ("Hotel 小川
+ * Saigon") has a Vietnamese or English part and passes; "イースティン・グランド・ホテル" or
+ * "いからし歯科", with no Latin letter, does not.
+ */
+export function hasLatinLetters(name: string | null | undefined): boolean {
+  return typeof name === 'string' && LATIN_LETTER_RE.test(name);
+}
+
+/**
+ * The province to store: a stated province stays, `vn` (unresolved) or empty is replaced by
+ * the one the address names, and with no answer it stays `vn`.
+ */
+export function effectiveProvinceCode(
+  provinceCode: string | null | undefined,
+  address: string | null | undefined
+): string {
+  const stated = (provinceCode ?? '').trim();
+  if (stated !== '' && stated !== UNRESOLVED_PLACE_PROVINCE) return stated;
+  return resolveProvinceCodeFromAddress(address) ?? UNRESOLVED_PLACE_PROVINCE;
 }

@@ -129,6 +129,18 @@ export function formatWatchlistPrice(
 }
 
 const WATCHLIST_CONTROL_CHAR_RE = /\p{Cc}+/gu;
+const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const WATCHLIST_CATEGORY_PATH_RE = new RegExp(
+  `^\\/(${ALL_CANONICAL_CATEGORY_SLUGS.join('|')})(?:\\/|$)`
+);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
 
 function sanitizeWatchlistText(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
@@ -136,7 +148,8 @@ function sanitizeWatchlistText(raw: unknown, maxLen: number): string {
 }
 
 export function sanitizeWatchlistSlug(raw: unknown): string {
-  return sanitizeWatchlistText(raw, 256);
+  const cleaned = sanitizeWatchlistText(raw, 256);
+  return RESERVED_KEYS.has(cleaned.toLowerCase()) ? '' : cleaned;
 }
 
 export function resolveWatchlistItemCurrentPrices(
@@ -179,36 +192,45 @@ export function resolveWatchlistItemCurrentPrices(
 }
 
 export function normalizeWatchlistItem(item: WatchlistItem): WatchlistItem {
-  const cleanSlug = sanitizeWatchlistSlug(item.slug);
-  const cleanName = sanitizeWatchlistText(item.name, 300);
-  const cleanBrand = sanitizeWatchlistText(item.brand, 128);
+  const safeItem: Partial<WatchlistItem> = isPlainObject(item)
+    ? (item as Partial<WatchlistItem>)
+    : {};
+  const cleanSlug = sanitizeWatchlistSlug(safeItem.slug);
+  const cleanName = sanitizeWatchlistText(safeItem.name, 300);
+  const cleanBrand = sanitizeWatchlistText(safeItem.brand, 128);
   const pathMatch =
-    typeof item.categoryPath === 'string'
-      ? new RegExp(
-          `^\\/(${ALL_CANONICAL_CATEGORY_SLUGS.join('|')})(?:\\/|$)`
-        ).exec(item.categoryPath.trim())
+    typeof safeItem.categoryPath === 'string'
+      ? WATCHLIST_CATEGORY_PATH_RE.exec(safeItem.categoryPath.trim())
       : null;
   const catSlug = getMasterProductCategorySlug({
     slug: cleanSlug,
     name: cleanName,
     metadata: pathMatch ? { category_slug: pathMatch[1] } : undefined,
   });
-  const currency =
-    item.currency === 'PCT' || catSlug === 'bank-savings' ? 'PCT' : 'VND';
-  const priceWhenAdded = sanitizeWatchlistPrice(item.priceWhenAdded, currency);
-  const targetPrice = sanitizeWatchlistPrice(item.targetPrice, currency);
+  const currency: 'VND' | 'PCT' =
+    safeItem.currency === 'PCT' || catSlug === 'bank-savings' ? 'PCT' : 'VND';
+  const priceWhenAdded = sanitizeWatchlistPrice(
+    safeItem.priceWhenAdded,
+    currency
+  );
+  const targetPrice = sanitizeWatchlistPrice(safeItem.targetPrice, currency);
+  const safeThumbnail =
+    typeof safeItem.thumbnail === 'string' ? safeItem.thumbnail : null;
   const parsedAddedAt =
-    typeof item.addedAt === 'string' ? Date.parse(item.addedAt) : Number.NaN;
+    typeof safeItem.addedAt === 'string'
+      ? Date.parse(safeItem.addedAt)
+      : Number.NaN;
   const safeAddedAt = Number.isFinite(parsedAddedAt)
     ? new Date(parsedAddedAt).toISOString()
     : new Date().toISOString();
   return {
-    ...item,
     slug: cleanSlug,
     name: cleanName,
     brand: cleanBrand,
     categoryPath: getCategoryRouteHref(catSlug),
-    thumbnail: resolveProductImageUrl(cleanSlug, item.thumbnail),
+    thumbnail: cleanSlug
+      ? resolveProductImageUrl(cleanSlug, safeThumbnail)
+      : null,
     priceWhenAdded,
     targetPrice,
     currency,
@@ -227,7 +249,7 @@ export function getWatchlist(): WatchlistItem[] {
     const seen = new Set<string>();
     for (const item of parsed) {
       if (
-        !item ||
+        !isPlainObject(item) ||
         typeof item.slug !== 'string' ||
         !item.slug.trim() ||
         typeof item.name !== 'string' ||
@@ -235,7 +257,9 @@ export function getWatchlist(): WatchlistItem[] {
       ) {
         continue;
       }
-      const normalized = normalizeWatchlistItem(item as WatchlistItem);
+      const normalized = normalizeWatchlistItem(
+        item as unknown as WatchlistItem
+      );
       if (!normalized.slug || !normalized.name || seen.has(normalized.slug)) {
         continue;
       }

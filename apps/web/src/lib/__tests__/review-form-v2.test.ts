@@ -361,6 +361,220 @@ function main() {
   );
   assert.deepEqual(splitEditCriteria('laptops', null, null, 1).dropped, []);
 
+  // Prototype-key & non-plain-record guards (DOS/Rate#2682):
+  assert.equal(parseReviewV2Draft('[]'), null);
+  assert.equal(parseReviewV2Draft('[]', 'earbuds'), null);
+  const arrayPartsDraft = parseReviewV2Draft(
+    JSON.stringify({
+      ratings: [5, 4],
+      points: [{ pros: ['x'], cons: [] }],
+    })
+  );
+  assert.deepEqual(arrayPartsDraft?.ratings, {});
+  assert.deepEqual(arrayPartsDraft?.points, {});
+  const arrayPointEntryDraft = parseReviewV2Draft(
+    JSON.stringify({
+      ratings: { sound: 4 },
+      points: { sound: ['not-an-object'] },
+    })
+  );
+  assert.deepEqual(arrayPointEntryDraft?.points, {});
+
+  const protoPayloadRaw =
+    '{"ratings":{"__proto__":5,"constructor":4,"prototype":3,"sound":4},"points":{"__proto__":{"pros":["x"],"cons":[]},"constructor":{"pros":["y"],"cons":[]},"prototype":{"pros":["z"],"cons":[]},"sound":{"pros":["good"],"cons":[]}}}';
+  for (const slug of [undefined, 'earbuds'] as const) {
+    const parsed = parseReviewV2Draft(protoPayloadRaw, slug);
+    assert.ok(parsed);
+    assert.equal(Object.getPrototypeOf(parsed.ratings), Object.prototype);
+    assert.equal(Object.getPrototypeOf(parsed.points), Object.prototype);
+    assert.equal(Object.hasOwn(parsed.ratings, '__proto__'), false);
+    assert.equal(Object.hasOwn(parsed.ratings, 'constructor'), false);
+    assert.equal(Object.hasOwn(parsed.ratings, 'prototype'), false);
+    assert.equal(Object.hasOwn(parsed.points, '__proto__'), false);
+    assert.equal(Object.hasOwn(parsed.points, 'constructor'), false);
+    assert.equal(Object.hasOwn(parsed.points, 'prototype'), false);
+    assert.deepEqual(parsed.ratings, { sound: 4 });
+    assert.deepEqual(parsed.points, { sound: { pros: ['good'], cons: [] } });
+  }
+
+  // Inherited Object.prototype keys in draft.points must not leak when unrated.
+  const inheritedKeyDraft = {
+    ...emptyReviewV2Draft(),
+    ratings: { sound: 4 },
+    points: {
+      toString: { pros: ['leak'], cons: [] },
+      constructor: { pros: ['leak'], cons: [] },
+      valueOf: { pros: ['leak'], cons: [] },
+      sound: { pros: ['Am thanh ro'], cons: [] },
+    },
+  };
+  const inputFromInherited = reviewV2InputFromDraft(inheritedKeyDraft);
+  assert.deepEqual(inputFromInherited.criterionPoints, {
+    sound: { pros: ['Am thanh ro'], cons: [] },
+  });
+  const protoDraft = JSON.parse(
+    '{"ratings":{"__proto__":5,"constructor":4,"prototype":3,"sound":4},"verdict":"Good","pros":["p"],"cons":["c"],"points":{"__proto__":{"pros":["x"],"cons":[]},"constructor":{"pros":["y"],"cons":[]},"sound":{"pros":["clear"],"cons":[]}},"comment":""}'
+  );
+  const inputFromProtoDraft = reviewV2InputFromDraft(protoDraft);
+  assert.deepEqual(inputFromProtoDraft.criteriaRatings, { sound: 4 });
+  assert.deepEqual(inputFromProtoDraft.criterionPoints, {
+    sound: { pros: ['clear'], cons: [] },
+  });
+
+  // splitEditCriteria ignores reserved prototype keys and non-object inputs.
+  const protoRatings = JSON.parse(
+    '{"__proto__":5,"constructor":4,"prototype":3,"camera":4,"battery":5}'
+  ) as Record<string, unknown>;
+  const protoPoints = JSON.parse(
+    '{"__proto__":{"pros":["x"],"cons":[]},"constructor":{"pros":["y"],"cons":[]},"prototype":{"pros":["z"],"cons":[]},"camera":{"pros":["Net"],"cons":[]}}'
+  ) as Record<string, { pros?: readonly string[]; cons?: readonly string[] }>;
+  const splitProto = splitEditCriteria(
+    'smartphones',
+    protoRatings,
+    protoPoints,
+    7
+  );
+  assert.deepEqual(splitProto.ratings, { camera: 4, battery: 5 });
+  assert.deepEqual(splitProto.points, { camera: { pros: ['Net'], cons: [] } });
+  assert.deepEqual(splitProto.dropped, []);
+  const splitArrays = splitEditCriteria(
+    'smartphones',
+    ['bad'] as unknown as Record<string, unknown>,
+    ['bad'] as unknown as Record<string, { pros?: string[]; cons?: string[] }>,
+    7
+  );
+  assert.deepEqual(splitArrays.ratings, {});
+  assert.deepEqual(splitArrays.points, {});
+  assert.deepEqual(splitArrays.dropped, []);
+
+  // Draft parser hardening (DOS/Rate#2733):
+  // 1. Non-string, empty, and oversized (> 64,000 chars) raw inputs return null.
+  assert.equal(parseReviewV2Draft(''), null);
+  assert.equal(parseReviewV2Draft(123 as unknown as string), null);
+  assert.equal(
+    parseReviewV2Draft(JSON.stringify({ comment: 'c'.repeat(64_001) })),
+    null
+  );
+
+  // 2. Inherited Object.prototype properties are ignored cleanly.
+  const protoRecord = Object.prototype as Record<string, unknown>;
+  const pollutedKeys = [
+    'ratings',
+    'points',
+    'verdict',
+    'pros',
+    'cons',
+    'comment',
+  ] as const;
+  const savedProtoProps = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of pollutedKeys) {
+    savedProtoProps.set(
+      key,
+      Object.getOwnPropertyDescriptor(Object.prototype, key)
+    );
+  }
+  try {
+    Object.defineProperty(protoRecord, 'ratings', {
+      value: { sound: 5 },
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(protoRecord, 'points', {
+      value: { sound: { pros: ['polluted'], cons: ['polluted'] } },
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(protoRecord, 'verdict', {
+      value: 'polluted verdict',
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(protoRecord, 'pros', {
+      value: ['polluted pro'],
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(protoRecord, 'cons', {
+      value: ['polluted con'],
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(protoRecord, 'comment', {
+      value: 'polluted comment',
+      configurable: true,
+      writable: true,
+    });
+
+    const cleanFromEmpty = parseReviewV2Draft('{}');
+    assert.deepEqual(cleanFromEmpty, {
+      ratings: {},
+      verdict: '',
+      pros: [''],
+      cons: [''],
+      points: {},
+      comment: '',
+    });
+
+    // Per-criterion entries missing own pros/cons must not inherit Object.prototype.pros/cons.
+    const cleanCriterionEntry = parseReviewV2Draft(
+      JSON.stringify({ points: { sound: {} } }),
+      'earbuds'
+    );
+    assert.deepEqual(cleanCriterionEntry?.points, {
+      sound: { pros: [], cons: [] },
+    });
+  } finally {
+    for (const key of pollutedKeys) {
+      const desc = savedProtoProps.get(key);
+      if (desc) Object.defineProperty(Object.prototype, key, desc);
+      else delete protoRecord[key];
+    }
+  }
+
+  // 3. Oversized string fields are capped while valid form/API bounds round-trip intact.
+  const boundedDraft = parseReviewV2Draft(
+    JSON.stringify({
+      ratings: { sound: 4.5 },
+      verdict: 'v'.repeat(2_000),
+      pros: ['p'.repeat(1_500)],
+      cons: ['c'.repeat(1_500)],
+      points: {
+        sound: {
+          pros: ['a'.repeat(1_500)],
+          cons: ['b'.repeat(1_500)],
+        },
+      },
+      comment: 'm'.repeat(15_000),
+    }),
+    'earbuds'
+  );
+  assert.ok(boundedDraft);
+  assert.equal(boundedDraft.verdict.length, 1_500);
+  assert.equal(boundedDraft.pros[0]?.length, 1_000);
+  assert.equal(boundedDraft.cons[0]?.length, 1_000);
+  assert.equal(boundedDraft.points.sound?.pros[0]?.length, 1_000);
+  assert.equal(boundedDraft.points.sound?.cons[0]?.length, 1_000);
+  assert.equal(boundedDraft.comment.length, 10_000);
+
+  const validMaxDraftInput = {
+    ratings: { sound: 4, value: 4.5 },
+    verdict: 'v'.repeat(1_200),
+    pros: ['p'.repeat(600)],
+    cons: ['c'.repeat(600)],
+    points: {
+      sound: {
+        pros: ['a'.repeat(600)],
+        cons: ['b'.repeat(600)],
+      },
+    },
+    comment: 'm'.repeat(3_000),
+  };
+  const parsedMaxValid = parseReviewV2Draft(
+    JSON.stringify(validMaxDraftInput),
+    'earbuds'
+  );
+  assert.deepEqual(parsedMaxValid, validMaxDraftInput);
+
   console.warn('✅ Review form v2 suite passed');
 }
 

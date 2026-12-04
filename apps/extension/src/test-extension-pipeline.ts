@@ -9,10 +9,13 @@ import {
   extractPriceFromJsonLdOffers,
   extractProductSignalFromDom,
   extractRatingFromJsonLd,
+  extractSafePathnameFromCanonicalUrl,
   extractSelectedVariantFromDom,
+  extractStockFromJsonLdOffers,
   flattenJsonLdEntities,
   isJsonLdProductEntity,
   isUsefulTitleSpecSegment,
+  jsonLdOfferList,
   parseVndPriceText,
   sanitizeProductUrl,
 } from './extractors/ecommerce-detector.js';
@@ -24,6 +27,7 @@ import {
   isPrivilegedExtensionSender,
   normalizeAllowedApiBaseUrl,
   normalizeFiveStarRating,
+  parseLookupJsonPayload,
   selectFreshestSessionSignal,
   shouldRenderTrustPill,
 } from './security-guards.js';
@@ -4851,7 +4855,8 @@ async function runTests() {
   // A store with no data to score has no trust number: not "0/100", and it sorts
   // last (DOS/Rate#1484).
   {
-    const { trustText } = await import('./sidepanel/panel-view.js');
+    const { sortMerchantTrustFeed, trustText } =
+      await import('./sidepanel/panel-view.js');
     const { t } = await import('./i18n.js');
     assert.equal(trustText(null), t('merchantTrustNoData'));
     assert.equal(trustText(undefined), t('merchantTrustNoData'));
@@ -4865,7 +4870,37 @@ async function runTests() {
     assert.ok(!/formatSafeNumber\(m\.trust_score/.test(panelSource));
     assert.ok(panelSource.includes('trustText(m.trust_score)'));
     assert.ok(
-      panelSource.includes('(b.trust_score ?? -1) - (a.trust_score ?? -1)')
+      panelSource.includes('sortMerchantTrustFeed(allMerchants, platform)')
+    );
+    const sortedNullLast = sortMerchantTrustFeed([
+      {
+        id: 'unknown',
+        platform: 'shopee',
+        name: 'Unknown Store',
+        slug: 'unknown',
+        is_official: false,
+        dosafe_risk_score: null,
+        review_risk_score: null,
+        risk_score: null,
+        trust_score: null,
+        product_count: 500,
+      },
+      {
+        id: 'zero',
+        platform: 'shopee',
+        name: 'Zero Score Store',
+        slug: 'zero',
+        is_official: false,
+        dosafe_risk_score: 100,
+        review_risk_score: 100,
+        risk_score: 100,
+        trust_score: 0,
+        product_count: 1,
+      },
+    ]);
+    assert.deepEqual(
+      sortedNullLast.map((m) => m.id),
+      ['zero', 'unknown']
     );
     assert.ok(panelSource.includes('merchant.trust_score == null'));
     const viewSource = fs.readFileSync(
@@ -6711,6 +6746,238 @@ async function runTests() {
         );
       } finally {
         process.off('unhandledRejection', onUnhandled2620);
+      }
+    }
+    // (q) DOS/Rate#2720: own-property JSON and storage guards fail closed safely.
+    {
+      const { normalizeObservationOrigin } =
+        await import('./background/observation-client.js');
+      assert.equal(normalizeObservationOrigin(null as unknown as string), '');
+      assert.equal(normalizeObservationOrigin(123 as unknown as string), '');
+
+      // 1. storage.get returning null, array, or primitive fails closed across methods.
+      for (const badStored of [null, [], 'corrupt', 42]) {
+        const calls: Call[] = [];
+        const client = new ObservationClient({
+          storage: {
+            get: async () => badStored as unknown as Record<string, unknown>,
+            set: async () => {},
+            remove: async () => {},
+          },
+          fetch: async (url, init) => {
+            const call: Call = {
+              method: String(init.method),
+              url,
+              headers: (init.headers ?? {}) as Record<string, string>,
+              body: init.body ? JSON.parse(String(init.body)) : undefined,
+            };
+            calls.push(call);
+            return ok(call);
+          },
+          now: () => 5_000_000,
+          extensionVersion: '2.1.0',
+          optedIn: async () => true,
+          submitterPath: '/api/v1/rate/extension/submitter',
+          observationPath: '/api/v1/rate/extension/observation',
+        });
+        await client.forget();
+        await client.syncServer(BASE);
+        await client.retryErasures();
+        assert.equal(
+          calls.filter((c) => c.method === 'DELETE').length,
+          0,
+          `malformed storage ${String(badStored)} must not trigger DELETE`
+        );
+        await client.send(BASE, obs);
+        assert.equal(
+          calls.filter((c) => c.url.endsWith('/submitter')).length,
+          1,
+          `malformed storage ${String(badStored)} must register cleanly`
+        );
+      }
+
+      // 2. Inherited Object.prototype keys in storage.get must be ignored.
+      {
+        const proto = Object.prototype as Record<string, unknown>;
+        Object.defineProperty(proto, SUBMITTER_KEY, {
+          value: { id: ID2, apiBaseUrl: BASE },
+          configurable: true,
+          writable: true,
+        });
+        Object.defineProperty(proto, PENDING_ERASURE_KEY, {
+          value: [{ id: ID2, apiBaseUrl: BASE }],
+          configurable: true,
+          writable: true,
+        });
+        Object.defineProperty(proto, HOLD_UNTIL_KEY, {
+          value: { [BASE]: 9_999_999_999 },
+          configurable: true,
+          writable: true,
+        });
+        try {
+          const { client, store, calls } = make({
+            respond: ok,
+            now: 5_000_000,
+          });
+          await client.retryErasures();
+          assert.equal(
+            calls.filter((c) => c.method === 'DELETE').length,
+            0,
+            'inherited PENDING_ERASURE_KEY must be ignored'
+          );
+          await client.forget();
+          assert.equal(
+            calls.filter((c) => c.method === 'DELETE').length,
+            0,
+            'inherited SUBMITTER_KEY must be ignored on forget()'
+          );
+          await client.send(BASE, obs);
+          assert.equal(
+            calls.filter((c) => c.url.endsWith('/submitter')).length,
+            1,
+            'inherited HOLD_UNTIL_KEY and SUBMITTER_KEY must not block or spoof register'
+          );
+          assert.deepEqual(store.get(SUBMITTER_KEY), {
+            id: ID1,
+            apiBaseUrl: BASE,
+          });
+          assert.deepEqual(
+            calls.find((c) => c.url.endsWith('/observation'))?.body,
+            { submitterId: ID1, observation: obs }
+          );
+        } finally {
+          delete proto[SUBMITTER_KEY];
+          delete proto[PENDING_ERASURE_KEY];
+          delete proto[HOLD_UNTIL_KEY];
+        }
+      }
+
+      // 3. Array-shaped and prototype-inherited entries in submitter/pending storage are ignored by asRecord.
+      {
+        const { client, store, calls } = make({ respond: ok });
+        const arraySubmitter = Object.assign(['x'], {
+          id: ID2,
+          apiBaseUrl: BASE,
+        });
+        const arrayPending = Object.assign(['x'], {
+          id: ID2,
+          apiBaseUrl: BASE,
+        });
+        const inheritedPending = Object.create({
+          id: ID2,
+          apiBaseUrl: BASE,
+        }) as unknown;
+        store.set(SUBMITTER_KEY, arraySubmitter);
+        store.set(PENDING_ERASURE_KEY, [
+          arrayPending,
+          inheritedPending,
+          { id: ID1, apiBaseUrl: BASE },
+        ]);
+        await client.forget();
+        assert.deepEqual(
+          calls.filter((c) => c.method === 'DELETE').map((c) => c.body),
+          [{ submitterId: ID1 }]
+        );
+
+        store.set(SUBMITTER_KEY, arraySubmitter);
+        await client.send(BASE, obs);
+        assert.equal(
+          calls.filter(
+            (c) => c.method === 'POST' && c.url.endsWith('/submitter')
+          ).length,
+          1,
+          'array-shaped SUBMITTER_KEY must be ignored and re-registered'
+        );
+        assert.deepEqual(store.get(SUBMITTER_KEY), {
+          id: ID1,
+          apiBaseUrl: BASE,
+        });
+      }
+
+      // 4. res.json() returning array or inherited Object.prototype.submitterId / code is rejected safely.
+      {
+        const proto = Object.prototype as Record<string, unknown>;
+        Object.defineProperty(proto, 'submitterId', {
+          value: ID2,
+          configurable: true,
+          writable: true,
+        });
+        Object.defineProperty(proto, 'code', {
+          value: 'UNKNOWN_SUBMITTER',
+          configurable: true,
+          writable: true,
+        });
+        try {
+          // 4a. register returns array or empty object with inherited submitterId.
+          const arrayWithSubmitter = Object.assign(['id'], {
+            submitterId: ID1,
+          });
+          for (const respond of [
+            () => json(200, ['id']),
+            () =>
+              ({
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                json: async () => arrayWithSubmitter,
+              }) as unknown as Response,
+            () => json(200, {}),
+          ]) {
+            const { client, store, calls } = make({ respond });
+            await client.send(BASE, obs);
+            assert.equal(store.has(SUBMITTER_KEY), false);
+            assert.equal(
+              calls.filter((c) => c.url.endsWith('/observation')).length,
+              0,
+              'invalid register JSON must not store id or send observation'
+            );
+          }
+
+          // 4b. send 404 returns array or empty object with inherited code: must not drop SUBMITTER_KEY.
+          const arrayWithCode = Object.assign(['x'], {
+            code: 'UNKNOWN_SUBMITTER',
+          });
+          for (const errRespond of [
+            () => json(404, ['UNKNOWN_SUBMITTER']),
+            () =>
+              ({
+                ok: false,
+                status: 404,
+                headers: new Headers(),
+                json: async () => arrayWithCode,
+              }) as unknown as Response,
+            () => json(404, {}),
+          ]) {
+            const { client, store } = make({
+              respond: (c) =>
+                c.url.endsWith('/submitter') ? ok(c) : errRespond(),
+            });
+            await client.send(BASE, obs);
+            assert.deepEqual(
+              store.get(SUBMITTER_KEY),
+              { id: ID1, apiBaseUrl: BASE },
+              'inherited or array code must not drop SUBMITTER_KEY'
+            );
+          }
+
+          // 4c. send 404 with inherited code = NOT_ENABLED must not set a 3600s hold.
+          proto['code'] = 'NOT_ENABLED';
+          {
+            const { client, store } = make({
+              respond: (c) =>
+                c.url.endsWith('/submitter') ? ok(c) : json(404, {}),
+            });
+            await client.send(BASE, obs);
+            assert.equal(
+              store.has(HOLD_UNTIL_KEY),
+              false,
+              'inherited NOT_ENABLED code must not set hold'
+            );
+          }
+        } finally {
+          delete proto['submitterId'];
+          delete proto['code'];
+        }
       }
     }
     console.log(
@@ -18537,6 +18804,1403 @@ async function runTests() {
     }
     console.log(
       '  ✅ [DOS/Rate#2620: redirect: error and unread !res.ok body cleanup across extension fetches] Verified'
+    );
+  }
+  {
+    // DOS/Rate#2671: Recursive static guard for redirect: 'error' across all non-test
+    // extension .ts files and synchronous-throw + rejected-promise hardening in releaseResponseBody.
+    const skipQuoted2671 = (
+      src: string,
+      start: number,
+      quote: string
+    ): number => {
+      let i = start + 1;
+      while (i < src.length) {
+        const ch = src[i];
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (quote === '`' && ch === '$' && src[i + 1] === '{') {
+          i += 2;
+          let braceDepth = 1;
+          while (i < src.length && braceDepth > 0) {
+            const inner = src[i];
+            if (inner === '/' && src[i + 1] === '/') {
+              const nl = src.indexOf('\n', i + 2);
+              i = nl === -1 ? src.length : nl + 1;
+              continue;
+            }
+            if (inner === '/' && src[i + 1] === '*') {
+              const end = src.indexOf('*/', i + 2);
+              i = end === -1 ? src.length : end + 2;
+              continue;
+            }
+            if (inner === "'" || inner === '"' || inner === '`') {
+              i = skipQuoted2671(src, i, inner);
+              continue;
+            }
+            if (inner === '{') braceDepth += 1;
+            else if (inner === '}') braceDepth -= 1;
+            i += 1;
+          }
+          continue;
+        }
+        if (ch === quote) return i + 1;
+        i += 1;
+      }
+      return src.length;
+    };
+
+    const extractCalls2671 = (
+      source: string,
+      callees: readonly string[]
+    ): string[] => {
+      const calls: string[] = [];
+      let i = 0;
+      while (i < source.length) {
+        const ch = source[i];
+        if (ch === '/' && source[i + 1] === '/') {
+          const nl = source.indexOf('\n', i + 2);
+          i = nl === -1 ? source.length : nl + 1;
+          continue;
+        }
+        if (ch === '/' && source[i + 1] === '*') {
+          const end = source.indexOf('*/', i + 2);
+          i = end === -1 ? source.length : end + 2;
+          continue;
+        }
+        if (ch === "'" || ch === '"' || ch === '`') {
+          i = skipQuoted2671(source, i, ch);
+          continue;
+        }
+        const matchedCallee = callees.find(
+          (callee) =>
+            source.startsWith(`${callee}(`, i) &&
+            (i === 0 || !/[A-Za-z0-9_$.]/.test(source[i - 1] ?? ''))
+        );
+        if (matchedCallee) {
+          const openIdx = i + matchedCallee.length;
+          let depth = 0;
+          let j = openIdx;
+          while (j < source.length) {
+            const c = source[j];
+            if (c === '/' && source[j + 1] === '/') {
+              const nl = source.indexOf('\n', j + 2);
+              j = nl === -1 ? source.length : nl + 1;
+              continue;
+            }
+            if (c === '/' && source[j + 1] === '*') {
+              const end = source.indexOf('*/', j + 2);
+              j = end === -1 ? source.length : end + 2;
+              continue;
+            }
+            if (c === "'" || c === '"' || c === '`') {
+              j = skipQuoted2671(source, j, c);
+              continue;
+            }
+            if (c === '(') depth += 1;
+            else if (c === ')') {
+              depth -= 1;
+              if (depth === 0) {
+                calls.push(source.slice(i, j + 1));
+                i = j + 1;
+                break;
+              }
+            }
+            j += 1;
+          }
+          if (depth !== 0) break;
+          continue;
+        }
+        i += 1;
+      }
+      return calls;
+    };
+
+    const nonTestTsFiles = listExtensionSourceFiles().filter((filePath) => {
+      const base = path.basename(filePath);
+      return (
+        base.endsWith('.ts') &&
+        !base.endsWith('.test.ts') &&
+        !base.endsWith('-test.ts') &&
+        !base.startsWith('test-')
+      );
+    });
+    assert.ok(
+      nonTestTsFiles.length > 0,
+      'expected non-test .ts files under apps/extension/src'
+    );
+
+    let guardedFetchCount = 0;
+    let forwardingAdapterCount = 0;
+    const filesWithRuntimeFetch = new Set<string>();
+    for (const filePath of nonTestTsFiles) {
+      const source = fs.readFileSync(filePath, 'utf8');
+      const rel = path.relative(__dirname, filePath).replace(/\\/g, '/');
+      const calls = extractCalls2671(source, ['this.deps.fetch', 'fetch']);
+      if (calls.length === 0) continue;
+      filesWithRuntimeFetch.add(rel);
+      for (const [idx, call] of calls.entries()) {
+        if (
+          rel === 'background/service-worker.ts' &&
+          call === 'fetch(url, init)' &&
+          source.includes('fetch: (url, init) => fetch(url, init)')
+        ) {
+          forwardingAdapterCount += 1;
+          continue;
+        }
+        guardedFetchCount += 1;
+        assert.match(
+          call,
+          /\bredirect\s*:\s*['"]error['"]/,
+          `${rel} fetch call #${idx + 1} must pass redirect: 'error':\n${call}`
+        );
+      }
+    }
+
+    assert.equal(
+      forwardingAdapterCount,
+      1,
+      'expected exactly one ObservationClient fetch forwarding adapter in background/service-worker.ts'
+    );
+    assert.ok(
+      guardedFetchCount >= 7,
+      `expected at least 7 guarded runtime fetch calls, found ${guardedFetchCount}`
+    );
+    for (const expectedRel of [
+      'background/observation-client.ts',
+      'background/service-worker.ts',
+      'sidepanel/sidepanel.ts',
+    ]) {
+      assert.ok(
+        filesWithRuntimeFetch.has(expectedRel),
+        `expected ${expectedRel} to contain runtime fetch calls`
+      );
+    }
+
+    const { releaseResponseBody: releaseObservationBody2671 } =
+      await import('./background/observation-client.js');
+    const unhandled2671: unknown[] = [];
+    const onUnhandled2671 = (reason: unknown) => {
+      unhandled2671.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled2671);
+    try {
+      assert.doesNotThrow(
+        () => releaseObservationBody2671(null),
+        'observation-client null'
+      );
+      assert.doesNotThrow(
+        () => releaseObservationBody2671(undefined),
+        'observation-client undefined'
+      );
+      assert.doesNotThrow(
+        () => releaseObservationBody2671({}),
+        'observation-client missing body'
+      );
+      assert.doesNotThrow(
+        () => releaseObservationBody2671({ body: null }),
+        'observation-client null body'
+      );
+      assert.doesNotThrow(
+        () => releaseObservationBody2671({ body: {} }),
+        'observation-client missing cancel'
+      );
+
+      let syncThrowCalls = 0;
+      assert.doesNotThrow(() => {
+        releaseObservationBody2671({
+          body: {
+            cancel() {
+              syncThrowCalls += 1;
+              throw new Error('sync cancel throw');
+            },
+          },
+        });
+      }, 'observation-client releaseResponseBody must swallow synchronous throw from body.cancel()');
+      assert.equal(syncThrowCalls, 1);
+
+      let rejectCalls = 0;
+      assert.doesNotThrow(() => {
+        releaseObservationBody2671({
+          body: {
+            cancel() {
+              rejectCalls += 1;
+              return Promise.reject(new Error('async cancel reject'));
+            },
+          },
+        });
+      }, 'observation-client releaseResponseBody must swallow rejected promise from body.cancel()');
+      assert.equal(rejectCalls, 1);
+
+      let happyCalls = 0;
+      assert.doesNotThrow(() => {
+        releaseObservationBody2671({
+          body: {
+            cancel() {
+              happyCalls += 1;
+              return Promise.resolve();
+            },
+          },
+        });
+      }, 'observation-client releaseResponseBody happy path');
+      assert.equal(happyCalls, 1);
+
+      // Exercise sidepanel.ts releaseResponseBody when body.cancel() throws synchronously
+      // and when it returns a rejected promise across non-OK sidepanel fetches.
+      const g2671 = globalThis as Record<string, unknown>;
+      const savedGlobals2671 = ['chrome', 'document', 'fetch'].map(
+        (key) => [key, Object.getOwnPropertyDescriptor(g2671, key)] as const
+      );
+      try {
+        let sidepanelSyncCancelCalls = 0;
+        let sidepanelRejectCancelCalls = 0;
+        let onDomReady2671: (() => void) | undefined;
+        const root2671 = {
+          innerHTML: '',
+          querySelector: () => null,
+          querySelectorAll: () => [],
+        };
+        const radarSlot2671 = { innerHTML: '' };
+        const trustSlot2671 = { innerHTML: '' };
+        const pinnedSlot2671 = {
+          innerHTML: '',
+          querySelectorAll: () => [],
+        };
+
+        g2671.fetch = async (url: unknown) => {
+          const urlStr = String(url);
+          if (urlStr.includes('/api/v1/rate/deals')) {
+            return {
+              ok: false,
+              status: 503,
+              body: {
+                cancel() {
+                  sidepanelSyncCancelCalls += 1;
+                  throw new Error('sidepanel sync cancel throw');
+                },
+              },
+            } as unknown as Response;
+          }
+          return {
+            ok: false,
+            status: 503,
+            body: {
+              cancel() {
+                sidepanelRejectCancelCalls += 1;
+                return Promise.reject(
+                  new Error('sidepanel async cancel reject')
+                );
+              },
+            },
+          } as unknown as Response;
+        };
+
+        const cats2671 = readLocaleCatalogues();
+        g2671.chrome = {
+          i18n: {
+            getMessage: (key: string) => cats2671.en[key]?.message ?? '',
+          },
+          runtime: {
+            sendMessage: async () => ({
+              ok: true,
+              settings: {
+                apiBaseUrl: 'https://rate.vn',
+                crowdContributeOptIn: false,
+                checkoutGuardEnabled: true,
+              },
+              signal: null,
+              data: null,
+            }),
+          },
+          storage: {
+            local: {
+              get: async () => ({
+                apiBaseUrl: 'https://rate.vn',
+                crowdContributeOptIn: false,
+                pinnedAlerts: [
+                  {
+                    slug: 'iphone-16-pro-256gb',
+                    productName: 'iPhone 16 Pro 256GB',
+                    categorySlug: 'smartphones',
+                    targetPriceVnd: 24_690_000,
+                    bestPriceAtPinVnd: 25_990_000,
+                    pinnedAt: '2026-12-01T00:00:00.000Z',
+                  },
+                ],
+              }),
+            },
+            onChanged: {
+              addListener: () => {},
+            },
+          },
+        };
+        g2671.document = {
+          documentElement: {},
+          title: '',
+          querySelectorAll: () => [],
+          getElementById: (id: string) => {
+            switch (id) {
+              case 'panel-root':
+                return root2671;
+              case 'deal-radar-slot':
+                return radarSlot2671;
+              case 'merchant-trust-slot':
+                return trustSlot2671;
+              case 'pinned-alerts-slot':
+                return pinnedSlot2671;
+              default:
+                return null;
+            }
+          },
+          addEventListener: (ev: string, cb: () => void) => {
+            if (ev === 'DOMContentLoaded') onDomReady2671 = cb;
+          },
+        };
+
+        await import(
+          new URL('./sidepanel/sidepanel.js?case=2671', import.meta.url).href
+        );
+        onDomReady2671!();
+        await new Promise((r) => setTimeout(r, 30));
+
+        assert.ok(
+          sidepanelSyncCancelCalls >= 1,
+          'sidepanel deals !res.ok must invoke body.cancel() and swallow sync throw'
+        );
+        assert.ok(
+          sidepanelRejectCancelCalls >= 1,
+          'sidepanel merchants/watchlist !res.ok must invoke body.cancel() and swallow rejected promise'
+        );
+      } finally {
+        for (const [key, desc] of savedGlobals2671) {
+          if (desc) Object.defineProperty(g2671, key, desc);
+          else delete g2671[key];
+        }
+      }
+
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(
+        unhandled2671.length,
+        0,
+        'releaseResponseBody must not emit unhandled rejections'
+      );
+    } finally {
+      process.off('unhandledRejection', onUnhandled2671);
+    }
+
+    console.log(
+      '  ✅ [DOS/Rate#2671: recursive extension fetch redirect guard and releaseResponseBody sync-throw hardening] Verified'
+    );
+  }
+
+  // DOS/Rate#2677: malformed/invalid canonicalUrl must not throw TypeError in ecommerce-detector
+  {
+    const malformedUrls = [
+      '',
+      'not-a-valid-url',
+      '/relative/path/only',
+      'https://[invalid-host',
+      'http://:80',
+      'shopee.vn/item-i.1.2',
+    ];
+    for (const badUrl of malformedUrls) {
+      assert.doesNotThrow(() => {
+        const parsedPath = extractSafePathnameFromCanonicalUrl(badUrl);
+        assert.equal(
+          parsedPath,
+          null,
+          `Malformed canonicalUrl should return null pathname: ${badUrl}`
+        );
+      });
+      assert.doesNotThrow(() => {
+        const signal = extractProductSignalFromDom(
+          {
+            querySelectorAll: () => [],
+            querySelector: () => null,
+            title: '',
+          } as unknown as Document,
+          badUrl
+        );
+        assert.equal(
+          signal,
+          null,
+          `extractProductSignalFromDom must return null on malformed URL: ${badUrl}`
+        );
+      });
+    }
+    assert.equal(
+      extractSafePathnameFromCanonicalUrl('https://shopee.vn/item-i.1.2'),
+      '/item-i.1.2',
+      'Valid canonicalUrl must return its parsed pathname'
+    );
+    console.log(
+      '  ✅ [DOS/Rate#2677: safe canonicalUrl pathname parsing in ecommerce-detector] Verified'
+    );
+  }
+
+  // DOS/Rate#2696: validate lookup JSON payload shape and own-property checks in onboarding storage listener
+  {
+    assert.deepEqual(parseLookupJsonPayload(null), { ok: false });
+    assert.deepEqual(parseLookupJsonPayload([]), { ok: false });
+    assert.deepEqual(parseLookupJsonPayload(42), { ok: false });
+    assert.deepEqual(parseLookupJsonPayload('str'), { ok: false });
+    assert.deepEqual(parseLookupJsonPayload({ ok: false }), { ok: false });
+    assert.deepEqual(parseLookupJsonPayload({ ok: true, data: null }), {
+      ok: true,
+      data: null,
+    });
+    assert.deepEqual(parseLookupJsonPayload({ ok: true }), {
+      ok: true,
+      data: null,
+    });
+    assert.deepEqual(parseLookupJsonPayload({ ok: true, data: [] }), {
+      ok: false,
+    });
+    assert.deepEqual(parseLookupJsonPayload({ ok: true, data: 'bad' }), {
+      ok: false,
+    });
+    assert.deepEqual(
+      parseLookupJsonPayload({ ok: true, data: { matched: true } }),
+      {
+        ok: true,
+        data: { matched: true },
+      }
+    );
+
+    const inheritedProto = { ok: false, data: { matched: true } };
+    const inheritedPayload = Object.create(inheritedProto) as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(
+      parseLookupJsonPayload(inheritedPayload),
+      { ok: true, data: null },
+      'parseLookupJsonPayload must ignore inherited ok/data properties'
+    );
+
+    const onboardingSrc = fs.readFileSync(
+      path.resolve(__dirname, 'onboarding/onboarding.ts'),
+      'utf8'
+    );
+    assert.ok(
+      onboardingSrc.includes(
+        "Object.prototype.hasOwnProperty.call(\n      changes,\n      'crowdContributeOptIn'"
+      ) ||
+        onboardingSrc.includes(
+          "Object.prototype.hasOwnProperty.call(changes, 'crowdContributeOptIn')"
+        ),
+      'onboarding.ts must check crowdContributeOptIn via Object.prototype.hasOwnProperty.call'
+    );
+    assert.ok(
+      onboardingSrc.includes(
+        "Object.prototype.hasOwnProperty.call(\n      changes,\n      'crowdConsentVersion'"
+      ) ||
+        onboardingSrc.includes(
+          "Object.prototype.hasOwnProperty.call(changes, 'crowdConsentVersion')"
+        ),
+      'onboarding.ts must check crowdConsentVersion via Object.prototype.hasOwnProperty.call'
+    );
+    assert.ok(
+      !onboardingSrc.includes('in changes'),
+      'onboarding.ts must not use `in changes` for storage change keys'
+    );
+
+    console.log(
+      '  ✅ [DOS/Rate#2696: parseLookupJsonPayload validation and onboarding own-property storage guard] Verified'
+    );
+  }
+
+  // DOS/Rate#2708: harden sidepanel Deal Radar & Merchant Trust feed parsers and sorting
+  {
+    const {
+      parseDealRadarFeedPayload,
+      parseMerchantTrustFeedPayload,
+      sortMerchantTrustFeed,
+    } = await import('./sidepanel/panel-view.js');
+
+    // 1. parseDealRadarFeedPayload rejects null, primitives, arrays, ok:false, non-object data
+    for (const badPayload of [
+      null,
+      undefined,
+      false,
+      42,
+      'str',
+      [],
+      { ok: false, data: { genuineDeals: [{ id: 'd1' }] } },
+      { ok: true },
+      { ok: true, data: null },
+      { ok: true, data: [] },
+      { ok: true, data: 'bad' },
+      { ok: true, data: 123 },
+      {
+        ok: true,
+        data: { genuineDeals: [], fakeSaleTraps: [], priceSpreadLeaders: [] },
+      },
+      { ok: true, data: { genuineDeals: [null, 'x', 1, []] } },
+    ]) {
+      assert.equal(
+        parseDealRadarFeedPayload(badPayload),
+        null,
+        'parseDealRadarFeedPayload must return null for malformed or empty payload'
+      );
+    }
+
+    // Inherited Object.prototype / prototype-chain keys must be ignored
+    const inheritedRadarProto = {
+      ok: false,
+      data: { genuineDeals: [{ id: 'proto-deal' }] },
+    };
+    assert.equal(
+      parseDealRadarFeedPayload(Object.create(inheritedRadarProto)),
+      null,
+      'parseDealRadarFeedPayload must ignore inherited ok and data keys'
+    );
+    const inheritedDataProto = {
+      genuineDeals: [{ id: 'proto-deal' }],
+      fakeSaleTraps: [{ id: 'proto-trap' }],
+      priceSpreadLeaders: [{ id: 'proto-spread' }],
+    };
+    assert.equal(
+      parseDealRadarFeedPayload({
+        ok: true,
+        data: Object.create(inheritedDataProto),
+      }),
+      null,
+      'parseDealRadarFeedPayload must ignore inherited genuineDeals/fakeSaleTraps/priceSpreadLeaders keys'
+    );
+
+    // Filters nested arrays, primitives, and null inside feed arrays while keeping valid plain records
+    const parsedRadar = parseDealRadarFeedPayload({
+      data: {
+        genuineDeals: [null, 1, 'bad', ['nested'], { id: 'deal-1' }],
+        fakeSaleTraps: ['bad', [], { id: 'trap-1' }],
+        priceSpreadLeaders: [false, { id: 'spread-1' }, null],
+      },
+    });
+    assert.deepEqual(parsedRadar, {
+      genuineDeals: [{ id: 'deal-1' }] as unknown as never[],
+      fakeSaleTraps: [{ id: 'trap-1' }] as unknown as never[],
+      priceSpreadLeaders: [{ id: 'spread-1' }] as unknown as never[],
+    });
+
+    // 2. parseMerchantTrustFeedPayload rejects malformed shapes and nested arrays
+    for (const badTrustPayload of [
+      null,
+      undefined,
+      true,
+      0,
+      'merchants',
+      [],
+      { ok: false, data: [{ id: 'm1' }] },
+      { ok: true },
+      { ok: true, data: null },
+      { ok: true, data: {} },
+      { ok: true, data: 'bad' },
+      { ok: true, data: [null, 123, 'str', ['nested-array']] },
+    ]) {
+      assert.deepEqual(
+        parseMerchantTrustFeedPayload(badTrustPayload),
+        [],
+        'parseMerchantTrustFeedPayload must return [] for malformed payload'
+      );
+    }
+
+    const inheritedTrustProto = {
+      ok: true,
+      data: [{ id: 'proto-merchant' }],
+    };
+    assert.deepEqual(
+      parseMerchantTrustFeedPayload(Object.create(inheritedTrustProto)),
+      [],
+      'parseMerchantTrustFeedPayload must ignore inherited ok and data keys'
+    );
+    assert.deepEqual(
+      parseMerchantTrustFeedPayload({
+        ok: true,
+        data: [null, ['nested'], 'x', { id: 'm1', trust_score: 90 }],
+      }),
+      [{ id: 'm1', trust_score: 90 }] as unknown as never[]
+    );
+
+    // 3. sortMerchantTrustFeed handles non-finite scores/counts, platform priority, and immutability
+    const makeMerchant = (
+      id: string,
+      platform: string,
+      trustScore: unknown,
+      productCount: unknown
+    ) =>
+      ({
+        id,
+        platform,
+        name: `Merchant ${id}`,
+        slug: id,
+        is_official: false,
+        dosafe_risk_score: null,
+        review_risk_score: null,
+        risk_score: null,
+        trust_score: trustScore as number | null,
+        product_count: productCount as number,
+      }) as const;
+
+    const unsorted = [
+      makeMerchant('m-nan', 'lazada', Number.NaN, 999),
+      makeMerchant('m-inf-score', 'lazada', Number.POSITIVE_INFINITY, 500),
+      makeMerchant('m-str-score', 'lazada', '95', 300),
+      makeMerchant('m-null-score', 'lazada', null, 200),
+      makeMerchant('m-undef-score', 'lazada', undefined, 100),
+      makeMerchant('m-zero-score', 'lazada', 0, 'abc'),
+      makeMerchant('m-tie-inf-count', 'lazada', 80, Number.POSITIVE_INFINITY),
+      makeMerchant('m-tie-neg-count', 'lazada', 80, -5),
+      makeMerchant('m-tie-valid-low', 'lazada', 80, 12),
+      makeMerchant('m-tie-valid-high', 'lazada', 80, 50),
+      makeMerchant('m-shopee-low', 'Shopee', 40, 10),
+      makeMerchant('m-shopee-high', 'shopee', 85, 5),
+    ];
+    const snapshotBeforeSort = unsorted.map((m) => m.id);
+
+    const sortedShopeeFirst = sortMerchantTrustFeed(unsorted, ' SHOPEE ');
+    assert.deepEqual(
+      unsorted.map((m) => m.id),
+      snapshotBeforeSort,
+      'sortMerchantTrustFeed must not mutate the input array'
+    );
+    assert.notEqual(
+      sortedShopeeFirst,
+      unsorted,
+      'sortMerchantTrustFeed must return a shallow copy'
+    );
+    assert.deepEqual(
+      sortedShopeeFirst.slice(0, 7).map((m) => m.id),
+      [
+        'm-shopee-high',
+        'm-shopee-low',
+        'm-tie-valid-high',
+        'm-tie-valid-low',
+        'm-tie-inf-count',
+        'm-tie-neg-count',
+        'm-zero-score',
+      ],
+      'sortMerchantTrustFeed must rank matching platform first, then finite trust_score desc, then finite product_count desc'
+    );
+    // All non-finite / null / undefined / string trust_score items sort after finite trust_score=0
+    const nonFiniteIds = new Set([
+      'm-nan',
+      'm-inf-score',
+      'm-str-score',
+      'm-null-score',
+      'm-undef-score',
+    ]);
+    assert.deepEqual(
+      new Set(sortedShopeeFirst.slice(7).map((m) => m.id)),
+      nonFiniteIds,
+      'All non-finite trust_score entries must sort last behind trust_score=0'
+    );
+    // Among equal non-finite trust_score (-1), product_count desc still orders finite counts ahead of 0
+    assert.deepEqual(
+      sortedShopeeFirst.slice(7).map((m) => m.id),
+      ['m-nan', 'm-inf-score', 'm-str-score', 'm-null-score', 'm-undef-score']
+    );
+
+    // Without platform filter, higher trust_score wins regardless of platform
+    const sortedNoPlatform = sortMerchantTrustFeed(unsorted, null);
+    assert.equal(sortedNoPlatform[0]?.id, 'm-shopee-high');
+    assert.equal(sortedNoPlatform[1]?.id, 'm-tie-valid-high');
+
+    // Sidepanel loaders handle malformed res.json() safely without crashing or mutating slots
+    const sidepanelSrc = fs.readFileSync(
+      path.resolve(__dirname, 'sidepanel/sidepanel.ts'),
+      'utf8'
+    );
+    assert.ok(
+      sidepanelSrc.includes('parseDealRadarFeedPayload('),
+      'sidepanel.ts must parse deal radar payload via parseDealRadarFeedPayload'
+    );
+    assert.ok(
+      sidepanelSrc.includes('parseMerchantTrustFeedPayload('),
+      'sidepanel.ts must parse merchant trust payload via parseMerchantTrustFeedPayload'
+    );
+    assert.ok(
+      sidepanelSrc.includes('sortMerchantTrustFeed('),
+      'sidepanel.ts must sort merchant trust feed via sortMerchantTrustFeed'
+    );
+    assert.ok(
+      sidepanelSrc.includes('readJsonResponseSafely('),
+      'sidepanel.ts must guard res.json() parsing via readJsonResponseSafely'
+    );
+
+    console.log(
+      '  ✅ [DOS/Rate#2708: sidepanel deal radar and merchant trust feed parsers and sorting] Verified'
+    );
+  }
+
+  // --- DOS/Rate#2726: array priceSpecification & JSON-LD plain-record / ownProp hardening ---
+  {
+    // Array priceSpecification: single entry and multi-entry fallback
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers({
+        '@type': 'Offer',
+        priceSpecification: [
+          { '@type': 'UnitPriceSpecification', price: 19_990_000 },
+        ],
+      }),
+      { price: 19_990_000, originalPrice: null },
+      'Array priceSpecification must resolve price from UnitPriceSpecification entry'
+    );
+
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers({
+        '@type': 'Offer',
+        highPrice: 22_990_000,
+        priceSpecification: [
+          { '@type': 'UnitPriceSpecification', priceCurrency: 'VND' },
+          { '@type': 'UnitPriceSpecification', price: '19.990.000 VND' },
+        ],
+      }),
+      { price: 19_990_000, originalPrice: 22_990_000 },
+      'Multi-entry priceSpecification must fall through entry without price and preserve highPrice'
+    );
+
+    // Single object priceSpecification
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers({
+        '@type': 'Offer',
+        priceSpecification: { price: 15_990_000 },
+      }),
+      { price: 15_990_000, originalPrice: null },
+      'Single object priceSpecification must resolve price'
+    );
+
+    // Own offer price takes precedence over priceSpecification
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers({
+        '@type': 'Offer',
+        price: 14_990_000,
+        priceSpecification: [{ price: 19_990_000 }],
+      }),
+      { price: 14_990_000, originalPrice: null },
+      'Direct offer.price must take precedence over priceSpecification'
+    );
+
+    // Nested arrays inside offers / priceSpecification / @graph skipped cleanly
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers([
+        [{ price: 12_000_000 }],
+        { price: 15_000_000 },
+      ]),
+      { price: 15_000_000, originalPrice: null },
+      'Nested array inside offers array must be skipped cleanly'
+    );
+
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers({
+        '@type': 'AggregateOffer',
+        offers: [[{ price: 12_000_000 }], { price: 18_000_000 }],
+      }),
+      { price: 18_000_000, originalPrice: null },
+      'Nested array inside AggregateOffer.offers must be skipped cleanly'
+    );
+
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers({
+        '@type': 'Offer',
+        priceSpecification: [[{ price: 12_000_000 }], { price: 15_990_000 }],
+      }),
+      { price: 15_990_000, originalPrice: null },
+      'Nested array inside priceSpecification must be skipped cleanly'
+    );
+
+    const filteredOfferList = jsonLdOfferList([
+      [{ availability: 'InStock' }],
+      { availability: 'InStock' },
+    ]);
+    assert.equal(filteredOfferList.length, 1);
+    assert.equal(filteredOfferList[0]?.availability, 'InStock');
+
+    const graphWithNestedArray = flattenJsonLdEntities({
+      '@graph': [['not-a-record'], { '@type': 'Product', name: 'Valid Item' }],
+    });
+    assert.equal(graphWithNestedArray.length, 2);
+    assert.ok(
+      graphWithNestedArray.every(
+        (entity) =>
+          typeof entity === 'object' &&
+          entity !== null &&
+          !Array.isArray(entity)
+      )
+    );
+    assert.equal(graphWithNestedArray[1]?.name, 'Valid Item');
+
+    assert.equal(
+      isJsonLdProductEntity([{ '@type': 'Product' }] as unknown as Record<
+        string,
+        unknown
+      >),
+      false
+    );
+    assert.deepEqual(
+      extractRatingFromJsonLd([{ ratingValue: 4.5, reviewCount: 10 }]),
+      { ratingStar: null, ratingCount: null }
+    );
+
+    // Inherited Object.prototype keys must be ignored cleanly
+    const pollutedKeys: Array<[string, unknown]> = [
+      ['@graph', [{ '@type': 'Product', name: 'Polluted' }]],
+      ['@type', 'Product'],
+      ['offers', [{ price: 11_110_000, availability: 'InStock' }]],
+      ['price', 11_110_000],
+      ['lowPrice', 11_110_000],
+      ['highPrice', 22_220_000],
+      ['priceSpecification', [{ price: 11_110_000 }]],
+      ['availability', 'InStock'],
+      ['inventoryLevel', 42],
+      ['value', 42],
+      ['ratingValue', 4.9],
+      ['ratingCount', 99],
+      ['reviewCount', 99],
+    ];
+    for (const [key, value] of pollutedKeys) {
+      Object.defineProperty(Object.prototype, key, {
+        value,
+        configurable: true,
+        writable: true,
+      });
+    }
+    try {
+      assert.equal(flattenJsonLdEntities({}).length, 1);
+      assert.equal(isJsonLdProductEntity({}), false);
+      assert.deepEqual(extractPriceFromJsonLdOffers({}), {
+        price: null,
+        originalPrice: null,
+      });
+      assert.deepEqual(jsonLdOfferList({}), [{}]);
+      assert.deepEqual(extractStockFromJsonLdOffers({}), {
+        stockState: null,
+        stockQty: null,
+      });
+      assert.deepEqual(
+        extractStockFromJsonLdOffers({
+          availability: 'InStock',
+          inventoryLevel: {},
+        }),
+        { stockState: 'in_stock', stockQty: null }
+      );
+      assert.deepEqual(extractRatingFromJsonLd({}), {
+        ratingStar: null,
+        ratingCount: null,
+      });
+    } finally {
+      for (const [key] of pollutedKeys) {
+        delete (Object.prototype as Record<string, unknown>)[key];
+      }
+    }
+
+    console.log(
+      '  ✅ [DOS/Rate#2726: array priceSpecification & JSON-LD prototype/array hardening] Verified'
+    );
+  }
+
+  // --- DOS/Rate#2734: plain-record & own-property guards in security-guards.ts ---
+  {
+    const {
+      filterValidSparklinePrices,
+      formatSafeExtensionPrice,
+      formatSafeNumber,
+      isOnboardingSender,
+      isPrivilegedExtensionSender,
+      resolveLookupPriceCurrency,
+      sanitizeExtensionProductSignal,
+      shouldRenderTrustPill,
+    } = await import('./security-guards.js');
+
+    const expectedDefaultSignal = {
+      platform: 'shopee',
+      canonicalUrl: '',
+      externalItemId: null,
+      externalShopId: null,
+      title: '',
+      selectedVariant: null,
+      price: null,
+      originalPrice: null,
+      ratingStar: null,
+      ratingCount: null,
+      skuId: null,
+      stockState: 'unknown',
+      stockQty: null,
+      extractorSource: 'dom',
+    };
+
+    // Array inputs fall back cleanly to safe defaults without leaking indices
+    assert.deepEqual(
+      sanitizeExtensionProductSignal([] as never),
+      expectedDefaultSignal
+    );
+    const arraySignalWithProps = Object.assign(['lazada', 'extra'], {
+      platform: 'lazada',
+      title: 'Array Signal',
+      price: 15_000_000,
+    });
+    const sanitizedArraySignal = sanitizeExtensionProductSignal(
+      arraySignalWithProps as never
+    );
+    assert.deepEqual(sanitizedArraySignal, expectedDefaultSignal);
+    assert.equal(Object.hasOwn(sanitizedArraySignal, '0'), false);
+
+    assert.equal(formatSafeNumber('not-a-number', [] as never), '0');
+    const arrayOptsWithProps = Object.assign([], {
+      decimals: 2,
+      min: 50,
+      max: 60,
+      fallback: 42,
+      locale: 'cs',
+    });
+    assert.equal(formatSafeNumber(12.345, arrayOptsWithProps as never), '12');
+    assert.equal(formatSafeNumber('bad', arrayOptsWithProps as never), '0');
+    assert.equal(resolveLookupPriceCurrency([] as never), 'VND');
+    assert.equal(shouldRenderTrustPill([] as never), false);
+    assert.equal(
+      formatSafeExtensionPrice(25_000_000, [] as never),
+      `${(25_000_000).toLocaleString('vi-VN')} ₫`
+    );
+
+    // Inherited Object.prototype keys must be ignored cleanly
+    const pollutedSignalAndOptionKeys: Array<[string, unknown]> = [
+      ['platform', 'lazada'],
+      ['url', 'https://lazada.vn/polluted-item-i123.html'],
+      ['canonicalUrl', 'https://shopee.vn/polluted-item-i.1.2'],
+      ['externalItemId', '999'],
+      ['externalShopId', '888'],
+      ['title', 'Polluted Product'],
+      ['selectedVariant', 'Polluted Variant'],
+      ['price', 19_990_000],
+      ['originalPrice', 25_990_000],
+      ['ratingStar', 4.9],
+      ['ratingCount', 123],
+      ['skuId', 'sku-polluted'],
+      ['stockState', 'in_stock'],
+      ['stockQty', 55],
+      ['extractorSource', 'json_ld'],
+      ['min', 50],
+      ['max', 60],
+      ['decimals', 2],
+      ['fallback', 42],
+      ['locale', 'cs'],
+      ['currency', 'PCT'],
+      ['fallbackText', 'Polluted Fallback'],
+      ['categorySlug', 'bank-savings'],
+      ['matchStatus', 'exact_listing'],
+    ];
+    for (const [key, value] of pollutedSignalAndOptionKeys) {
+      Object.defineProperty(Object.prototype, key, {
+        value,
+        configurable: true,
+        writable: true,
+      });
+    }
+    try {
+      assert.deepEqual(
+        sanitizeExtensionProductSignal({} as never),
+        expectedDefaultSignal,
+        'sanitizeExtensionProductSignal must ignore inherited Object.prototype keys'
+      );
+      assert.equal(
+        formatSafeNumber('not-a-number', {}),
+        '0',
+        'formatSafeNumber must ignore inherited fallback/min/max/decimals/locale keys'
+      );
+      assert.equal(
+        formatSafeNumber(12.345, {}),
+        '12',
+        'formatSafeNumber must ignore inherited clamping and decimals options'
+      );
+      assert.equal(resolveLookupPriceCurrency({}), 'VND');
+      assert.equal(shouldRenderTrustPill({}), false);
+      assert.equal(
+        formatSafeExtensionPrice(25_000_000, {}),
+        `${(25_000_000).toLocaleString('vi-VN')} ₫`
+      );
+      assert.deepEqual(filterValidSparklinePrices([{} as never]), []);
+      assert.equal(isOnboardingSender({}, 'ext-own'), false);
+      assert.equal(isPrivilegedExtensionSender({}, 'ext-own'), true);
+    } finally {
+      for (const [key] of pollutedSignalAndOptionKeys) {
+        delete (Object.prototype as Record<string, unknown>)[key];
+      }
+    }
+
+    // Valid product signals and safe number formatting keep exact parity
+    const validSanitizedSignal = sanitizeExtensionProductSignal({
+      platform: '  TIKI ',
+      canonicalUrl: 'https://tiki.vn/iphone-16-p123.html?spid=456',
+      externalItemId: '123',
+      externalShopId: 'shop-1',
+      title: '  Apple iPhone 16 128GB  ',
+      selectedVariant: '  Black  ',
+      price: 19_990_000,
+      originalPrice: 22_990_000,
+      ratingStar: 4.856,
+      ratingCount: 250,
+      skuId: 'SKU_16_BLK',
+      stockState: 'in_stock',
+      stockQty: 12,
+      extractorSource: 'json_ld',
+    });
+    assert.deepEqual(validSanitizedSignal, {
+      platform: 'tiki',
+      canonicalUrl: 'https://tiki.vn/iphone-16-p123.html',
+      externalItemId: '123',
+      externalShopId: 'shop-1',
+      title: 'Apple iPhone 16 128GB',
+      selectedVariant: 'Black',
+      price: 19_990_000,
+      originalPrice: 22_990_000,
+      ratingStar: 4.86,
+      ratingCount: 250,
+      skuId: 'SKU_16_BLK',
+      stockState: 'in_stock',
+      stockQty: 12,
+      extractorSource: 'json_ld',
+    });
+    assert.equal(
+      formatSafeNumber(4.567, { min: 0, max: 5, decimals: 2 }, 'vi'),
+      '4,57'
+    );
+    assert.equal(
+      formatSafeNumber(1250.5, {
+        min: 0,
+        max: 5000,
+        decimals: 1,
+        locale: 'cs',
+      }),
+      '1\u00A0250,5'
+    );
+    assert.equal(
+      formatSafeNumber('invalid', {
+        min: 1,
+        max: 10,
+        decimals: 1,
+        fallback: 5,
+      }),
+      '5.0'
+    );
+
+    console.log(
+      '  ✅ [DOS/Rate#2734: plain-record & own-property guards in security-guards] Verified'
+    );
+  }
+
+  // --- DOS/Rate#2772: plain-record & own-property guards in verdict-display.ts ---
+  {
+    const { verdictTexts, resolveActionBadge } =
+      await import('./verdict-display.js');
+    const { formatCatalogueEntry } = await import('./i18n.js');
+    const catalogues2772 = readLocaleCatalogues();
+    const globalWithChrome2772 = globalThis as { chrome?: unknown };
+    const previousChrome2772 = globalWithChrome2772.chrome;
+    globalWithChrome2772.chrome = {
+      i18n: {
+        getMessage: (name: string, subs?: string | string[]) => {
+          const entry = catalogues2772.en[name];
+          if (!entry) return '';
+          const list = Array.isArray(subs)
+            ? subs
+            : subs !== undefined
+              ? [subs]
+              : [];
+          return formatCatalogueEntry(entry, list);
+        },
+      },
+    };
+
+    try {
+      // 1. Array-shaped assessment, messageParams, lookup, and priceAssessment (including expando arrays)
+      assert.deepEqual(verdictTexts([] as never), {
+        label: '',
+        explanation: '',
+      });
+      const expandoAssessment = Object.assign([], {
+        badgeLabel: 'Array badge',
+        explanation: 'Array explanation',
+        messageKey: 'genuine_deal',
+        messageParams: {
+          effectivePrice: 20_000_000,
+          marketMedianPrice: 21_000_000,
+        },
+        currency: 'VND',
+      });
+      assert.deepEqual(verdictTexts(expandoAssessment as never), {
+        label: '',
+        explanation: '',
+      });
+      const expandoParams = Object.assign([], {
+        effectivePrice: 20_000_000,
+        marketMedianPrice: 21_000_000,
+      });
+      assert.deepEqual(
+        verdictTexts({
+          badgeLabel: 'Server label',
+          explanation: 'Server explanation',
+          messageKey: 'genuine_deal',
+          messageParams: expandoParams as never,
+          currency: 'VND',
+        }),
+        { label: 'Server label', explanation: 'Server explanation' }
+      );
+      assert.deepEqual(
+        verdictTexts({
+          badgeLabel: 'Server label',
+          explanation: 'Server explanation',
+          messageKey: 'fair_market',
+          messageParams: [] as never,
+        }),
+        { label: 'Server label', explanation: 'Server explanation' }
+      );
+
+      assert.deepEqual(resolveActionBadge([] as never), {
+        text: '',
+        color: null,
+      });
+      const expandoLookup = Object.assign([], {
+        matchStatus: 'exact_listing',
+        isAccessoryOrPart: false,
+        priceAssessment: { verdict: 'genuine_deal', implausiblyLow: true },
+      });
+      assert.deepEqual(resolveActionBadge(expandoLookup as never), {
+        text: '',
+        color: null,
+      });
+      const expandoPriceAssessment = Object.assign([], {
+        verdict: 'genuine_deal',
+        implausiblyLow: true,
+      });
+      assert.deepEqual(
+        resolveActionBadge({
+          matchStatus: 'exact_listing',
+          isAccessoryOrPart: false,
+          priceAssessment: expandoPriceAssessment as never,
+        }),
+        { text: '?', color: '#6b7280' }
+      );
+
+      // 2. Prototype-inherited properties ignored cleanly (Object.create + Object.prototype pollution)
+      const protoAssessment = Object.create({
+        badgeLabel: 'Inherited label',
+        explanation: 'Inherited explanation',
+        messageKey: 'genuine_deal',
+        messageParams: {
+          effectivePrice: 20_000_000,
+          marketMedianPrice: 21_000_000,
+        },
+        currency: 'VND',
+      });
+      assert.deepEqual(verdictTexts(protoAssessment), {
+        label: '',
+        explanation: '',
+      });
+
+      const protoMessageKeyAssessment = Object.create({
+        messageKey: 'genuine_deal',
+        messageParams: {
+          effectivePrice: 20_000_000,
+          marketMedianPrice: 21_000_000,
+        },
+      });
+      protoMessageKeyAssessment.badgeLabel = 'Own label';
+      protoMessageKeyAssessment.explanation = 'Own explanation';
+      assert.deepEqual(verdictTexts(protoMessageKeyAssessment), {
+        label: 'Own label',
+        explanation: 'Own explanation',
+      });
+
+      const protoParams = Object.create({
+        effectivePrice: 20_000_000,
+        marketMedianPrice: 21_000_000,
+      });
+      assert.deepEqual(
+        verdictTexts({
+          badgeLabel: 'Fallback label',
+          explanation: 'Fallback explanation',
+          messageKey: 'genuine_deal',
+          messageParams: protoParams,
+          currency: 'VND',
+        }),
+        { label: 'Fallback label', explanation: 'Fallback explanation' }
+      );
+
+      const protoCurrencyAssessment = Object.create({ currency: 'PCT' });
+      protoCurrencyAssessment.badgeLabel = 'Fallback label';
+      protoCurrencyAssessment.explanation = 'Fallback explanation';
+      protoCurrencyAssessment.messageKey = 'genuine_deal';
+      protoCurrencyAssessment.messageParams = {
+        effectivePrice: 5,
+        marketMedianPrice: 6,
+      };
+      assert.deepEqual(verdictTexts(protoCurrencyAssessment), {
+        label: 'Genuinely good price',
+        explanation:
+          'The current price (5 ₫) is near its historic low (market median: 6 ₫).',
+      });
+
+      assert.deepEqual(
+        resolveActionBadge(Object.create({ matchStatus: 'not_found' })),
+        { text: '?', color: '#6b7280' }
+      );
+      assert.deepEqual(
+        resolveActionBadge(
+          Object.create({
+            matchStatus: 'exact_listing',
+            isAccessoryOrPart: true,
+            priceAssessment: { verdict: 'genuine_deal', implausiblyLow: true },
+          })
+        ),
+        { text: '?', color: '#6b7280' }
+      );
+      assert.deepEqual(
+        resolveActionBadge({
+          matchStatus: 'exact_listing',
+          isAccessoryOrPart: false,
+          priceAssessment: Object.create({
+            verdict: 'genuine_deal',
+            implausiblyLow: true,
+          }),
+        }),
+        { text: '?', color: '#6b7280' }
+      );
+      assert.deepEqual(
+        resolveActionBadge({
+          matchStatus: 'exact_listing',
+          isAccessoryOrPart: false,
+          priceAssessment: Object.create({ verdict: 'accessory_skip' }),
+        }),
+        { text: '?', color: '#6b7280' }
+      );
+
+      const pollutedVerdictKeys: Array<[string, unknown]> = [
+        ['badgeLabel', 'Polluted label'],
+        ['explanation', 'Polluted explanation'],
+        ['messageKey', 'genuine_deal'],
+        [
+          'messageParams',
+          { effectivePrice: 20_000_000, marketMedianPrice: 21_000_000 },
+        ],
+        ['currency', 'PCT'],
+        ['effectivePrice', 20_000_000],
+        ['marketMedianPrice', 21_000_000],
+        ['matchStatus', 'not_found'],
+        ['isAccessoryOrPart', true],
+        ['priceAssessment', { verdict: 'genuine_deal', implausiblyLow: true }],
+        ['verdict', 'genuine_deal'],
+        ['implausiblyLow', true],
+      ];
+      for (const [key, value] of pollutedVerdictKeys) {
+        Object.defineProperty(Object.prototype, key, {
+          value,
+          configurable: true,
+          writable: true,
+        });
+      }
+      try {
+        assert.deepEqual(verdictTexts({} as never), {
+          label: '',
+          explanation: '',
+        });
+        assert.deepEqual(
+          verdictTexts({
+            badgeLabel: 'Own fallback',
+            explanation: 'Own fallback explanation',
+            messageKey: 'genuine_deal',
+            messageParams: {},
+          }),
+          { label: 'Own fallback', explanation: 'Own fallback explanation' }
+        );
+        assert.deepEqual(resolveActionBadge({} as never), {
+          text: '?',
+          color: '#6b7280',
+        });
+        assert.deepEqual(
+          resolveActionBadge({
+            matchStatus: 'exact_listing',
+            priceAssessment: {} as never,
+          } as never),
+          { text: '?', color: '#6b7280' }
+        );
+      } finally {
+        for (const [key] of pollutedVerdictKeys) {
+          delete (Object.prototype as Record<string, unknown>)[key];
+        }
+      }
+
+      // 3. Valid Object.create(null) assessment, messageParams, lookup, and priceAssessment
+      const nullProtoParams = Object.create(null) as Record<string, unknown>;
+      nullProtoParams.effectivePrice = 23_000_000;
+      nullProtoParams.marketMedianPrice = 21_000_000;
+      nullProtoParams.vsMarketMedianPct = 9.5;
+      const nullProtoAssessment = Object.create(null) as Record<
+        string,
+        unknown
+      >;
+      nullProtoAssessment.badgeLabel = 'Fallback';
+      nullProtoAssessment.explanation = 'Fallback';
+      nullProtoAssessment.messageKey = 'above_market';
+      nullProtoAssessment.currency = 'VND';
+      nullProtoAssessment.messageParams = nullProtoParams;
+      assert.deepEqual(verdictTexts(nullProtoAssessment as never), {
+        label: 'Above market +9.5%',
+        explanation:
+          'The price shown (23,000,000 ₫) is about 9.5% above the market median (21,000,000 ₫), but the store shows no inflated list price.',
+      });
+
+      const nullProtoPctParams = Object.create(null) as Record<string, unknown>;
+      nullProtoPctParams.effectivePrice = 3.5;
+      nullProtoPctParams.marketMedianPrice = 4.5;
+      const nullProtoPctAssessment = Object.create(null) as Record<
+        string,
+        unknown
+      >;
+      nullProtoPctAssessment.badgeLabel = 'Fallback';
+      nullProtoPctAssessment.explanation = 'Fallback';
+      nullProtoPctAssessment.messageKey = 'genuine_deal';
+      nullProtoPctAssessment.currency = 'PCT';
+      nullProtoPctAssessment.messageParams = nullProtoPctParams;
+      assert.deepEqual(verdictTexts(nullProtoPctAssessment as never), {
+        label: 'Genuinely good price',
+        explanation:
+          'The current price (3.5%) is near its historic low (market median: 4.5%).',
+      });
+
+      const nullProtoBadgePriceAssessment = Object.create(null) as Record<
+        string,
+        unknown
+      >;
+      nullProtoBadgePriceAssessment.verdict = 'genuine_deal';
+      nullProtoBadgePriceAssessment.implausiblyLow = false;
+      const nullProtoLookup = Object.create(null) as Record<string, unknown>;
+      nullProtoLookup.matchStatus = 'exact_listing';
+      nullProtoLookup.isAccessoryOrPart = false;
+      nullProtoLookup.priceAssessment = nullProtoBadgePriceAssessment;
+      assert.deepEqual(resolveActionBadge(nullProtoLookup as never), {
+        text: 'DEAL',
+        color: '#2dba69',
+      });
+
+      nullProtoBadgePriceAssessment.implausiblyLow = true;
+      assert.deepEqual(resolveActionBadge(nullProtoLookup as never), {
+        text: '!',
+        color: '#f59e0b',
+      });
+
+      nullProtoLookup.isAccessoryOrPart = true;
+      assert.deepEqual(resolveActionBadge(nullProtoLookup as never), {
+        text: '',
+        color: null,
+      });
+    } finally {
+      globalWithChrome2772.chrome = previousChrome2772;
+    }
+
+    console.log(
+      '  ✅ [DOS/Rate#2772: plain-record & own-property guards in verdict-display] Verified'
     );
   }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');

@@ -96,13 +96,58 @@ function sanitizeOptionalSpecText(
   return cleaned || undefined;
 }
 
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
+function ownCategorySlugSnapshot(
+  record: unknown
+): Record<string, unknown> | undefined {
+  if (!isPlainRecord(record)) return undefined;
+  const categorySlug = ownProp(record, 'category_slug');
+  return categorySlug !== undefined ? { category_slug: categorySlug } : {};
+}
+
+function resolveOwnDisplayTitleCategorySlug(
+  p: Record<string, unknown>
+): DisplayTitleCategory | null {
+  const categorySlug = ownProp(p, 'category_slug');
+  return resolveDisplayTitleCategorySlug({
+    ...(typeof categorySlug === 'string'
+      ? { category_slug: categorySlug }
+      : {}),
+    metadata: ownCategorySlugSnapshot(ownProp(p, 'metadata')),
+    specifications: ownCategorySlugSnapshot(ownProp(p, 'specifications')),
+  });
+}
+
+function ownSpecsSnapshot(specs: unknown): Record<string, unknown> | undefined {
+  if (!isPlainRecord(specs)) return undefined;
+  const snapshot: Record<string, unknown> = {};
+  const categorySlug = ownProp(specs, 'category_slug');
+  if (typeof categorySlug === 'string') {
+    snapshot.category_slug = categorySlug;
+  }
+  for (const key of Object.keys(specs)) {
+    if (key === 'category_slug') continue;
+    const group = ownProp(specs, key);
+    if (isPlainRecord(group)) {
+      snapshot[key] = { ...group };
+    }
+  }
+  return snapshot;
+}
+
 // getMasterProductHref only reads category_slug from these two objects. An
 // empty object, not null, matches their non-nullable schema type.
 export const categorySlugOnly = <T>(value: T): T => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+  if (!isPlainRecord(value)) {
     return {} as T;
   }
-  const raw = (value as Record<string, unknown>).category_slug;
+  const raw = ownProp(value, 'category_slug');
   if (typeof raw !== 'string') return {} as T;
   const slug = raw
     .replace(/\p{Cc}+/gu, '')
@@ -114,19 +159,16 @@ export const categorySlugOnly = <T>(value: T): T => {
 
 // The box matches on and shows only the chip and the screen.
 const searchKeySpecs = (
-  keySpecs: HeroProductSuggestion['key_specs']
+  keySpecs: unknown
 ): HeroProductSuggestion['key_specs'] => {
-  if (!keySpecs || typeof keySpecs !== 'object' || Array.isArray(keySpecs)) {
+  if (!isPlainRecord(keySpecs)) {
     return {};
   }
   return {
-    chip: sanitizeOptionalSpecText(keySpecs.chip),
-    screen: sanitizeOptionalSpecText(keySpecs.screen),
+    chip: sanitizeOptionalSpecText(ownProp(keySpecs, 'chip')),
+    screen: sanitizeOptionalSpecText(ownProp(keySpecs, 'screen')),
   };
 };
-
-const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 /**
  * Per-category allowlist of compact `custom_fields` keys actually read by
@@ -242,8 +284,9 @@ function pickDisplayTitleCustomFields(
   const picked: Record<string, unknown> = {};
   let hasAny = false;
   for (const key of allowedKeys) {
-    if (Object.hasOwn(rawCustom, key)) {
-      picked[key] = rawCustom[key];
+    const val = ownProp(rawCustom, key);
+    if (val !== undefined) {
+      picked[key] = val;
       hasAny = true;
     }
   }
@@ -259,24 +302,21 @@ function pickSpecGroupFields(
   const picked: Record<string, unknown> = {};
   let hasAny = false;
   for (const key of spec.numeric ?? []) {
-    if (!Object.hasOwn(rawGroup, key)) continue;
-    const val = rawGroup[key];
+    const val = ownProp(rawGroup, key);
     if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
       picked[key] = val;
       hasAny = true;
     }
   }
   for (const { key, maxLen } of spec.text ?? []) {
-    if (!Object.hasOwn(rawGroup, key)) continue;
-    const cleaned = sanitizeOptionalSpecText(rawGroup[key], maxLen);
+    const cleaned = sanitizeOptionalSpecText(ownProp(rawGroup, key), maxLen);
     if (cleaned !== undefined) {
       picked[key] = cleaned;
       hasAny = true;
     }
   }
   for (const key of spec.boolean ?? []) {
-    if (!Object.hasOwn(rawGroup, key)) continue;
-    const val = rawGroup[key];
+    const val = ownProp(rawGroup, key);
     if (typeof val === 'boolean') {
       picked[key] = val;
       hasAny = true;
@@ -293,29 +333,30 @@ function preserveDisplayTitleMetadata<T>(p: {
   metadata: T;
   specifications?: unknown;
 }): T {
-  const base = categorySlugOnly(p.metadata);
-  const displayCategory = resolveDisplayTitleCategorySlug(
-    p as Record<string, unknown>
-  );
+  if (!isPlainRecord(p)) return {} as T;
+  const rawMeta = ownProp(p, 'metadata');
+  const base = categorySlugOnly(rawMeta) as T;
+  const displayCategory = resolveOwnDisplayTitleCategorySlug(p);
   if (!displayCategory) return base;
-  if (!isPlainRecord(p.metadata)) return base;
+  if (!isPlainRecord(rawMeta)) return base;
 
   const safeCustom = pickDisplayTitleCustomFields(
-    p.metadata.custom_fields,
+    ownProp(rawMeta, 'custom_fields'),
     displayCategory
   );
+  const rawTermMonths = ownProp(rawMeta, 'term_months');
   const termMonths =
     displayCategory === 'bank-savings' &&
-    typeof p.metadata.term_months === 'number' &&
-    Number.isInteger(p.metadata.term_months) &&
-    p.metadata.term_months >= 1 &&
-    p.metadata.term_months <= 120
-      ? p.metadata.term_months
+    typeof rawTermMonths === 'number' &&
+    Number.isInteger(rawTermMonths) &&
+    rawTermMonths >= 1 &&
+    rawTermMonths <= 120
+      ? rawTermMonths
       : undefined;
 
   if (!safeCustom && termMonths === undefined) return base;
   return {
-    ...(base as Record<string, unknown>),
+    ...(isPlainRecord(base) ? base : {}),
     ...(safeCustom ? { custom_fields: safeCustom } : {}),
     ...(termMonths !== undefined ? { term_months: termMonths } : {}),
   } as T;
@@ -325,16 +366,18 @@ function preserveDisplayTitleSpecifications<T>(
   baseSpecs: T,
   p: { metadata?: unknown; specifications?: unknown }
 ): T {
-  const displayCategory = resolveDisplayTitleCategorySlug(
-    p as Record<string, unknown>
-  );
-  if (!displayCategory) return baseSpecs;
-  if (!isPlainRecord(p.specifications)) return baseSpecs;
+  const safeBase = (isPlainRecord(baseSpecs) ? baseSpecs : {}) as T;
+  if (!isPlainRecord(p)) return safeBase;
+  const displayCategory = resolveOwnDisplayTitleCategorySlug(p);
+  if (!displayCategory) return safeBase;
+  const source = ownProp(p, 'specifications');
+  if (!isPlainRecord(source)) return safeBase;
 
-  const source = p.specifications;
-  const out = { ...(baseSpecs as Record<string, unknown>) };
+  const out: Record<string, unknown> = {
+    ...(safeBase as Record<string, unknown>),
+  };
   const safeCustom = pickDisplayTitleCustomFields(
-    source.custom_fields,
+    ownProp(source, 'custom_fields'),
     displayCategory
   );
   if (safeCustom) {
@@ -347,10 +390,14 @@ function preserveDisplayTitleSpecifications<T>(
       ['display' | 'hardware' | 'cellular', SpecGroupPickSpec | undefined]
     >) {
       if (!pickSpec) continue;
-      const pickedGroup = pickSpecGroupFields(source[groupName], pickSpec);
+      const pickedGroup = pickSpecGroupFields(
+        ownProp(source, groupName),
+        pickSpec
+      );
       if (!pickedGroup) continue;
-      const existingGroup = isPlainRecord(out[groupName])
-        ? (out[groupName] as Record<string, unknown>)
+      const rawExistingGroup = ownProp(out, groupName);
+      const existingGroup = isPlainRecord(rawExistingGroup)
+        ? rawExistingGroup
         : {};
       out[groupName] = {
         ...existingGroup,
@@ -366,73 +413,127 @@ export function toHeroProductSuggestions(
 ): HeroProductSuggestion[] {
   if (!Array.isArray(products)) return [];
   return products
-    .filter(
-      (p): p is HeroProductSuggestion =>
-        Boolean(p) && typeof p === 'object' && !Array.isArray(p)
-    )
+    .filter(isPlainRecord)
     .slice(0, MAX_HERO_PRODUCTS)
     .map((p) => {
-      const categorySlug = getMasterProductCategorySlug(p);
-      const displayCategory = resolveDisplayTitleCategorySlug(
-        p as Record<string, unknown>
-      );
+      const id = ownProp(p, 'id');
+      const slug = ownProp(p, 'slug');
+      const name = ownProp(p, 'name');
+      const brand = ownProp(p, 'brand');
+      const model = ownProp(p, 'model');
+      const modelKey = ownProp(p, 'model_key');
+      const variantName = ownProp(p, 'variant_name');
+      const rawKeySpecs = ownProp(p, 'key_specs');
+      const rawStorageGb = ownProp(p, 'storage_gb');
+      const rawScreenSizeInch = ownProp(p, 'screen_size_inch');
+      const rawImages = ownProp(p, 'images');
+      const thumbnail = ownProp(p, 'thumbnail');
+      const minPrice = ownProp(p, 'min_price');
+      const merchantCount = ownProp(p, 'merchant_count');
+      const ratingScore = ownProp(p, 'rating_score');
+      const userRatingWeighted = ownProp(p, 'user_rating_weighted');
+      const averageRating = ownProp(p, 'average_rating');
+      const categoryId = ownProp(p, 'category_id');
+      const rawEntityType = ownProp(p, 'entity_type');
+      const rawCurrency = ownProp(p, 'currency');
+      const rawPriceUnit = ownProp(p, 'price_unit');
+      const rawMetaProp = ownProp(p, 'metadata');
+      const rawMeta = isPlainRecord(rawMetaProp) ? rawMetaProp : null;
+      const rawSpecsProp = ownProp(p, 'specifications');
+      const rawSpecs = isPlainRecord(rawSpecsProp) ? rawSpecsProp : null;
+
+      const rawMetaCurrency = rawMeta
+        ? ownProp(rawMeta, 'currency')
+        : undefined;
+      const cleanMetaForLookup = rawMeta
+        ? {
+            ...ownCategorySlugSnapshot(rawMeta),
+            ...(typeof rawMetaCurrency === 'string'
+              ? { currency: rawMetaCurrency }
+              : {}),
+          }
+        : null;
+      const cleanSpecsForLookup = rawSpecs
+        ? ownCategorySlugSnapshot(rawSpecs)
+        : null;
+      const cleanMasterForLookup = {
+        slug: typeof slug === 'string' ? slug : '',
+        name: typeof name === 'string' ? name : null,
+        model: typeof model === 'string' ? model : null,
+        category_id: typeof categoryId === 'string' ? categoryId : null,
+        metadata: cleanMetaForLookup,
+        specifications: cleanSpecsForLookup,
+      };
+
+      const categorySlug = getMasterProductCategorySlug(cleanMasterForLookup);
+      const displayCategory = resolveOwnDisplayTitleCategorySlug(p);
       const specTemplate = getCategorySpecTemplate(categorySlug);
-      const entityType = sanitizeHeroEntityType(p.entity_type);
-      const rawMeta =
-        p.metadata &&
-        typeof p.metadata === 'object' &&
-        !Array.isArray(p.metadata)
-          ? (p.metadata as Record<string, unknown>)
-          : null;
+      const entityType = sanitizeHeroEntityType(rawEntityType);
+      const ownCurrency = typeof rawCurrency === 'string' ? rawCurrency : null;
       const resolvedCurrency = resolveListingPriceCurrency({
-        currency: p.currency,
+        currency: ownCurrency,
         categorySlug,
-        metadata: p.metadata,
-        master: p,
+        metadata: cleanMetaForLookup,
+        master: cleanMasterForLookup,
       });
       const hasExplicitCurrency =
-        (typeof p.currency === 'string' && p.currency.trim() !== '') ||
-        (typeof rawMeta?.currency === 'string' &&
-          rawMeta.currency.trim() !== '') ||
+        (ownCurrency !== null && ownCurrency.trim() !== '') ||
+        (typeof rawMetaCurrency === 'string' &&
+          rawMetaCurrency.trim() !== '') ||
         resolvedCurrency === 'PCT';
-      const priceUnit = sanitizeHeroPriceUnit(
-        p.price_unit ?? rawMeta?.price_unit
-      );
+      const rawMetaPriceUnit = rawMeta
+        ? ownProp(rawMeta, 'price_unit')
+        : undefined;
+      const priceUnit = sanitizeHeroPriceUnit(rawPriceUnit ?? rawMetaPriceUnit);
       const keepScreenSize =
         (displayCategory === 'tvs' ||
           displayCategory === 'monitors' ||
           displayCategory === 'tablets') &&
-        typeof p.screen_size_inch === 'number' &&
-        Number.isFinite(p.screen_size_inch) &&
-        p.screen_size_inch > 0;
+        typeof rawScreenSizeInch === 'number' &&
+        Number.isFinite(rawScreenSizeInch) &&
+        rawScreenSizeInch > 0;
 
       return {
-        id: p.id,
-        slug: p.slug,
-        name: p.name,
-        brand: p.brand,
-        model: p.model,
-        model_key: p.model_key,
-        variant_name: p.variant_name,
-        key_specs: searchKeySpecs(p.key_specs),
-        storage_gb: specTemplate.storage ? p.storage_gb : null,
-        ...(keepScreenSize ? { screen_size_inch: p.screen_size_inch } : {}),
+        id: id as HeroProductSuggestion['id'],
+        slug: slug as HeroProductSuggestion['slug'],
+        name: name as HeroProductSuggestion['name'],
+        brand: brand as HeroProductSuggestion['brand'],
+        model: model as HeroProductSuggestion['model'],
+        model_key: modelKey as HeroProductSuggestion['model_key'],
+        variant_name: variantName as HeroProductSuggestion['variant_name'],
+        key_specs: searchKeySpecs(rawKeySpecs),
+        storage_gb: specTemplate.storage
+          ? (rawStorageGb as HeroProductSuggestion['storage_gb'])
+          : null,
+        ...(keepScreenSize ? { screen_size_inch: rawScreenSizeInch } : {}),
         // The first usable image, not the first entry, which can be junk such as
         // "[object Object]" (DOS/Rate#810).
-        images: usableImageUrls(p.images).slice(0, 1),
-        thumbnail: p.thumbnail,
-        min_price: p.min_price,
-        merchant_count: p.merchant_count,
-        rating_score: p.rating_score,
-        user_rating_weighted: p.user_rating_weighted,
-        average_rating: p.average_rating,
-        category_id: p.category_id,
+        images: usableImageUrls(
+          Array.isArray(rawImages) ? rawImages : undefined
+        ).slice(0, 1),
+        thumbnail: thumbnail as HeroProductSuggestion['thumbnail'],
+        min_price: minPrice as HeroProductSuggestion['min_price'],
+        merchant_count:
+          merchantCount as HeroProductSuggestion['merchant_count'],
+        rating_score: ratingScore as HeroProductSuggestion['rating_score'],
+        user_rating_weighted:
+          userRatingWeighted as HeroProductSuggestion['user_rating_weighted'],
+        average_rating:
+          averageRating as HeroProductSuggestion['average_rating'],
+        category_id: categoryId as HeroProductSuggestion['category_id'],
         ...(entityType ? { entity_type: entityType } : {}),
         ...(hasExplicitCurrency ? { currency: resolvedCurrency } : {}),
         ...(priceUnit ? { price_unit: priceUnit } : {}),
-        metadata: preserveDisplayTitleMetadata(p),
+        metadata: preserveDisplayTitleMetadata(
+          p as unknown as {
+            metadata: HeroProductSuggestion['metadata'];
+            specifications?: unknown;
+          }
+        ),
         specifications: preserveDisplayTitleSpecifications(
-          categorySlugOnly(p.specifications),
+          categorySlugOnly(
+            rawSpecsProp
+          ) as HeroProductSuggestion['specifications'],
           p
         ),
       };
@@ -457,34 +558,37 @@ export type WithoutSpecSheet<T extends MasterProduct> = Omit<
  */
 function withoutPriceAudit<T>(keySpecs: T): T {
   if (
-    !keySpecs ||
-    typeof keySpecs !== 'object' ||
-    Array.isArray(keySpecs) ||
-    !('price_spread_audit' in keySpecs)
+    !isPlainRecord(keySpecs) ||
+    !Object.prototype.hasOwnProperty.call(keySpecs, 'price_spread_audit')
   ) {
     return keySpecs;
   }
-  const { price_spread_audit: _audit, ...rest } = keySpecs as Record<
-    string,
-    unknown
-  >;
+  const { price_spread_audit: _audit, ...rest } = keySpecs;
   return rest as T;
 }
 
 export function withoutSpecSheet<T extends MasterProduct>(
   p: T
 ): WithoutSpecSheet<T> {
+  const record = isPlainRecord(p) ? p : {};
+  const rawKeySpecs = ownProp(record, 'key_specs') as T['key_specs'];
+  const rawSpecs = ownProp(record, 'specifications');
   return {
-    ...p,
-    key_specs: withoutPriceAudit(p.key_specs),
+    ...(record as T),
+    key_specs: withoutPriceAudit(rawKeySpecs),
     // The lists that take these rows never show a row's timestamps; empty
     // values keep the row's type.
     created_at: '',
     updated_at: '',
-    metadata: preserveDisplayTitleMetadata(p),
+    metadata: preserveDisplayTitleMetadata(
+      record as unknown as {
+        metadata: T['metadata'];
+        specifications?: unknown;
+      }
+    ),
     specifications: preserveDisplayTitleSpecifications(
-      categorySlugOnly(p.specifications),
-      p
+      categorySlugOnly(rawSpecs) as T['specifications'],
+      record
     ),
     spec_provenance: {},
     expert_review_summary: null,
@@ -503,17 +607,21 @@ export function withLeaderboardRow<T extends MasterProduct>(
 ): WithoutSpecSheet<T> {
   const { item_variants: chips, ...row } = withScoringSpecs(p) as ReturnType<
     typeof withScoringSpecs<T>
-  > & { item_variants?: readonly { id: string; variant_key: string }[] };
+  > & { item_variants?: readonly unknown[] };
+  const safeChips = Array.isArray(chips) ? chips.filter(isPlainRecord) : [];
+  const rawImages = ownProp(row as Record<string, unknown>, 'images');
   return {
     ...row,
-    images: usableImageUrls(row.images).slice(0, 1),
-    ...(Array.isArray(chips) && chips.length > 1
+    images: usableImageUrls(
+      Array.isArray(rawImages) ? rawImages : undefined
+    ).slice(0, 1),
+    ...(safeChips.length > 1
       ? {
           // Display fields the explorer never reads; empty values keep the
           // chip's type.
-          item_variants: chips.map((chip) => ({
-            id: chip.id,
-            variant_key: chip.variant_key,
+          item_variants: safeChips.map((chip) => ({
+            id: ownProp(chip, 'id'),
+            variant_key: ownProp(chip, 'variant_key'),
             storage_gb: null,
             min_price: 0,
           })),
@@ -530,11 +638,13 @@ export function withLeaderboardRow<T extends MasterProduct>(
 export function withScoringSpecs<T extends MasterProduct>(
   p: T
 ): WithoutSpecSheet<T> {
+  const record = isPlainRecord(p) ? p : {};
+  const rawSpecs = ownProp(record, 'specifications');
   return {
     ...withoutSpecSheet(p),
     specifications: preserveDisplayTitleSpecifications(
-      leaderboardSpecsOnly(p.specifications),
-      p
+      leaderboardSpecsOnly(ownSpecsSnapshot(rawSpecs)),
+      record
     ),
   };
 }

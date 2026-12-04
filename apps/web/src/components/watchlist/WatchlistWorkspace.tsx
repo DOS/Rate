@@ -5,6 +5,7 @@ import { useLocale, useTranslations } from 'next-intl';
 import ContentText from '@/components/elementary/ContentText';
 import { BsBell, BsCheckCircle, BsExclamationTriangle } from 'react-icons/bs';
 import { Link } from '@/lib/navigation';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import type { MasterProduct } from '@repo/shared-data';
 import {
@@ -1001,6 +1002,118 @@ export function formatWatchlistPortfolioAverageRating(
   return `${s.slice(0, -digits)}.${s.slice(-digits)}`;
 }
 
+export { cancelUnreadResponseBody };
+
+export function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof Error && err.name === 'AbortError') ||
+    (typeof err === 'object' &&
+      err !== null &&
+      'name' in err &&
+      (err as { name?: unknown }).name === 'AbortError')
+  );
+}
+
+export function startWatchlistLiveDealsRefresh({
+  slugs,
+  locale,
+  onDeals,
+}: {
+  slugs: string;
+  locale: string;
+  onDeals: (deals: Record<string, LiveWatchlistDeal>) => void;
+}): () => void {
+  const controller = new AbortController();
+  let cancelled = false;
+
+  void fetch(
+    `/api/v1/rate/watchlist?slugs=${encodeURIComponent(slugs)}&locale=${encodeURIComponent(toFormatLocale(locale))}`,
+    {
+      signal: controller.signal,
+      redirect: 'error',
+    }
+  )
+    .then((res) => {
+      if (cancelled || controller.signal.aborted || !res.ok) {
+        cancelUnreadResponseBody(res);
+        return null;
+      }
+      return res.json();
+    })
+    .then((json) => {
+      if (!cancelled && !controller.signal.aborted && json?.ok && json.items) {
+        onDeals(json.items as Record<string, LiveWatchlistDeal>);
+      }
+    })
+    .catch((err: unknown) => {
+      if (cancelled || controller.signal.aborted || isAbortError(err)) {
+        return;
+      }
+      // Fallback to SSR catalogProducts snapshot
+    });
+
+  return () => {
+    cancelled = true;
+    controller.abort();
+  };
+}
+
+export function startSizePickerLoad({
+  slug,
+  locale,
+  abortRef,
+  formatStorage,
+  onChoices,
+  onFail,
+}: {
+  slug: string;
+  locale: string;
+  abortRef: { current: AbortController | null };
+  formatStorage: (gb: number) => string;
+  onChoices: (choices: WatchlistSizeChoice[]) => void;
+  onFail: () => void;
+}): Promise<void> {
+  abortRef.current?.abort();
+  const controller = new AbortController();
+  abortRef.current = controller;
+
+  const isCurrent = () =>
+    !controller.signal.aborted && abortRef.current === controller;
+
+  return fetch(
+    `/api/v1/rate/products/${encodeURIComponent(slug)}?locale=${encodeURIComponent(toFormatLocale(locale))}`,
+    {
+      signal: controller.signal,
+      redirect: 'error',
+    }
+  )
+    .then((res) => {
+      if (!isCurrent() || !res.ok) {
+        cancelUnreadResponseBody(res);
+        return null;
+      }
+      return res.json();
+    })
+    .then((json) => {
+      if (!isCurrent()) return;
+      const choices = watchlistSizeChoices(
+        json?.ok ? json.data?.variants : null,
+        formatStorage
+      );
+      if (choices.length > 0) onChoices(choices);
+      else onFail();
+    })
+    .catch((err: unknown) => {
+      if (!isCurrent() || isAbortError(err)) return;
+      onFail();
+    })
+    .finally(() => {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+    });
+}
+
 export default function WatchlistWorkspace({
   catalogProducts,
   locale: localeProp,
@@ -1073,22 +1186,11 @@ export default function WatchlistWorkspace({
   useEffect(() => {
     if (items.length === 0) return;
     const slugs = items.map((x) => x.slug).join(',');
-    let cancelled = false;
-    fetch(
-      `/api/v1/rate/watchlist?slugs=${encodeURIComponent(slugs)}&locale=${encodeURIComponent(toFormatLocale(locale))}`
-    )
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json) => {
-        if (!cancelled && json?.ok && json.items) {
-          setLiveDeals(json.items as Record<string, LiveWatchlistDeal>);
-        }
-      })
-      .catch(() => {
-        // Fallback to SSR catalogProducts snapshot
-      });
-    return () => {
-      cancelled = true;
-    };
+    return startWatchlistLiveDealsRefresh({
+      slugs,
+      locale,
+      onDeals: setLiveDeals,
+    });
   }, [items, locale]);
 
   const productBySlug = new Map<string, MasterProduct>(
@@ -1162,11 +1264,18 @@ export default function WatchlistWorkspace({
       `/api/v1/rate/products/${encodeURIComponent(slug)}?locale=${encodeURIComponent(toFormatLocale(initialLocaleRef.current))}`,
       {
         signal: controller.signal,
+        redirect: 'error',
       }
     )
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => {
+        if (cancelled || controller.signal.aborted || !res.ok) {
+          cancelUnreadResponseBody(res);
+          return null;
+        }
+        return res.json();
+      })
       .then((json) => {
-        if (cancelled) return;
+        if (cancelled || controller.signal.aborted) return;
         const product = json?.ok
           ? (json.data?.product as
               (MasterProduct & { display_name?: string }) | null)
@@ -1206,7 +1315,7 @@ export default function WatchlistWorkspace({
         // An unknown, unreachable, or aborted product read adds nothing.
       })
       .finally(() => {
-        if (!cancelled) dropParams();
+        if (!cancelled && !controller.signal.aborted) dropParams();
       });
     return () => {
       cancelled = true;
@@ -1271,6 +1380,7 @@ export default function WatchlistWorkspace({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token }),
+        redirect: 'error',
       });
       const payload: unknown = await res.json().catch(() => null);
       const nextStatus = resolveWatchlistUnsubscribeResponseStatus(
@@ -1295,6 +1405,14 @@ export default function WatchlistWorkspace({
 
   // The entry whose sizes could not be read: it links to its product page.
   const [sizePickerFailed, setSizePickerFailed] = useState<string | null>(null);
+  const sizePickerAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      sizePickerAbortRef.current?.abort();
+      sizePickerAbortRef.current = null;
+    };
+  }, []);
 
   const openSizePicker = (slug: string) => {
     setSizePickerFailed(null);
@@ -1302,19 +1420,14 @@ export default function WatchlistWorkspace({
       setSizePickerFailed(slug);
       setSizePicker((open) => (open?.slug === slug ? null : open));
     };
-    fetch(
-      `/api/v1/rate/products/${encodeURIComponent(slug)}?locale=${encodeURIComponent(toFormatLocale(locale))}`
-    )
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json) => {
-        const choices = watchlistSizeChoices(
-          json?.ok ? json.data?.variants : null,
-          formatStorageLabel
-        );
-        if (choices.length > 0) setSizePicker({ slug, choices });
-        else fail();
-      })
-      .catch(fail);
+    void startSizePickerLoad({
+      slug,
+      locale,
+      abortRef: sizePickerAbortRef,
+      formatStorage: formatStorageLabel,
+      onChoices: (choices) => setSizePicker({ slug, choices }),
+      onFail: fail,
+    });
   };
 
   const chooseSize = async (
@@ -1346,7 +1459,7 @@ export default function WatchlistWorkspace({
     const headers = await authorizedJsonHeaders();
     if (!headers) return;
     try {
-      await fetch('/api/v1/rate/watchlist', {
+      const res = await fetch('/api/v1/rate/watchlist', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -1354,7 +1467,9 @@ export default function WatchlistWorkspace({
           targetPrice,
           locale: locale || 'vi',
         }),
+        redirect: 'error',
       });
+      cancelUnreadResponseBody(res);
     } catch {
       // Local watchlist already updated
     }
@@ -1389,12 +1504,15 @@ export default function WatchlistWorkspace({
           targetPrice: cleanTarget,
           locale: locale || 'vi',
         }),
+        redirect: 'error',
       });
       if (res.status === 422) {
         const payload = await res.json().catch(() => null);
         if (isSizeRequiredAnswer(res.status, payload)) {
           openSizePicker(item.slug);
         }
+      } else {
+        cancelUnreadResponseBody(res);
       }
     } catch {
       // Local watchlist already updated
@@ -1434,6 +1552,7 @@ export default function WatchlistWorkspace({
               ),
               locale: locale || 'vi',
             }),
+            redirect: 'error',
           });
           const payload = (await res.json().catch(() => null)) as {
             ok?: boolean;

@@ -9,6 +9,7 @@ import {
 } from '@/lib/merchant-risk-tone';
 import ExportMenu from '@/components/elementary/ExportMenu';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
+import { localizeBankSavingsText } from '@/lib/bank-savings-locale';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import {
@@ -61,6 +62,7 @@ import {
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
+import { trimOuterChars, trimTrailingChars } from '@/lib/string-trim';
 import styles from './ProductOffersExplorer.module.css';
 
 // A fixed zone, so the server render and the browser print the same day.
@@ -76,6 +78,18 @@ interface ProductOffersExplorerProps {
   readonly radarSignal?: RadarSignal | null;
   readonly initialHighTrustOnly?: boolean;
   readonly initialOfficialVnaOnly?: boolean;
+}
+
+/**
+ * A marketplace listing title as shown. A bank-savings listing
+ * (`BIDV VND Savings (12 tháng)`) reads its Vietnamese tenor and channel words
+ * in the page language, like the name above it (DOS/Rate#2635); every other
+ * title stays as the seller wrote it.
+ */
+function listingTitle(title: string, locale: string): string {
+  return /savings|tiết\s+kiệm/iu.test(title)
+    ? localizeBankSavingsText(title, locale)
+    : title;
 }
 
 export type OfferSortKey = 'price_asc' | 'trust_desc' | 'discount_desc';
@@ -195,14 +209,15 @@ export function sanitizeOffersMarkdownCell(
 
 export function sanitizeOffersFileToken(value: unknown): string {
   if (typeof value !== 'string') return 'audit';
-  const cleaned = value
+  const collapsed = value
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-+/, '')
-    .slice(0, 120)
-    .replace(/-+$/, '');
+    .replace(/-+/g, '-');
+  const cleaned = trimTrailingChars(
+    trimOuterChars(collapsed, '-').slice(0, 120),
+    '-'
+  );
   return cleaned || 'audit';
 }
 
@@ -1232,9 +1247,12 @@ export default function ProductOffersExplorer({
                     <td
                       data-label={t('offersColListingTitle')}
                       className="overflow-hidden break-words text-fg-secondary lg:max-w-[280px] lg:overflow-visible"
-                      lang={contentLang(offer.title, locale)}
+                      lang={contentLang(
+                        listingTitle(offer.title, locale),
+                        locale
+                      )}
                     >
-                      {offer.title}
+                      {listingTitle(offer.title, locale)}
                     </td>
                     <td
                       data-label={t('offersColTrustScore')}

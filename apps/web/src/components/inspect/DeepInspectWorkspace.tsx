@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import {
   hasReviewRiskEvidence,
@@ -12,6 +12,7 @@ import {
   discountVerdictCopy,
   type VerdictTranslator,
 } from '@/lib/discount-verdict-copy';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import {
   evaluateOmnibusPriceAudit,
   formatOmnibusAuditCopy,
@@ -81,6 +82,7 @@ import {
 } from 'react-icons/bs';
 import ContentText from '@/components/elementary/ContentText';
 import { contentLang } from '@/lib/content-lang';
+import { trimOuterChars } from '@/lib/string-trim';
 import { SAMPLE_AUDIT_URLS } from '@/lib/inspect-samples';
 import {
   IMPLAUSIBLY_LOW_RATIO,
@@ -211,13 +213,12 @@ export function sanitizeInspectDownloadSlug(
   fallback = 'audit'
 ): string {
   if (typeof value !== 'string') return fallback;
-  const slug = value
+  const normalized = value
     .replace(INSPECT_CONTROL_CHARS_RE, '')
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 80);
+    .replace(/[^a-z0-9._-]+/g, '-');
+  const slug = trimOuterChars(normalized, '-').slice(0, 80);
   return slug || fallback;
 }
 
@@ -1383,6 +1384,92 @@ export function shouldShowInspectPriceVerdictCard(params: {
   );
 }
 
+export interface DeepInspectionCallbacks {
+  readonly isMounted?: () => boolean;
+  readonly onStart: () => void;
+  readonly onSuccess: (data: UrlInspectionResult) => void;
+  readonly onInspectError: () => void;
+  readonly onNetworkError: () => void;
+  readonly onClearLoading: () => void;
+}
+
+function isInspectAbortError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'name' in err &&
+    (err as { name?: unknown }).name === 'AbortError'
+  );
+}
+
+/**
+ * Fetches URL inspection results with redirect error mode, abort tracking,
+ * unread non-OK/aborted stream cancellation, and stale-request guards.
+ */
+export async function startDeepInspectionFetch(
+  clean: string,
+  locale: string,
+  inspectAbortRef: { current: AbortController | null },
+  callbacks: DeepInspectionCallbacks
+): Promise<void> {
+  inspectAbortRef.current?.abort();
+  const controller = new AbortController();
+  inspectAbortRef.current = controller;
+
+  const isCurrent = () =>
+    (callbacks.isMounted ? callbacks.isMounted() : true) &&
+    !controller.signal.aborted &&
+    inspectAbortRef.current === controller;
+
+  callbacks.onStart();
+
+  try {
+    const res = await fetch(
+      `/api/v1/rate/inspect?q=${encodeURIComponent(clean)}&locale=${encodeURIComponent(toFormatLocale(locale))}`,
+      { redirect: 'error', signal: controller.signal }
+    );
+    if (!isCurrent()) {
+      cancelUnreadResponseBody(res);
+      return;
+    }
+    if (!res.ok) {
+      cancelUnreadResponseBody(res);
+      callbacks.onInspectError();
+      return;
+    }
+    const payload = (await res.json()) as {
+      ok?: boolean;
+      data?: UrlInspectionResult;
+      error?: string;
+    };
+    if (!isCurrent()) {
+      return;
+    }
+    if (!payload.ok || !payload.data) {
+      callbacks.onInspectError();
+    } else {
+      callbacks.onSuccess(payload.data);
+    }
+  } catch (err) {
+    if (
+      (callbacks.isMounted && !callbacks.isMounted()) ||
+      controller.signal.aborted ||
+      isInspectAbortError(err) ||
+      inspectAbortRef.current !== controller
+    ) {
+      return;
+    }
+    callbacks.onNetworkError();
+  } finally {
+    if (inspectAbortRef.current === controller) {
+      inspectAbortRef.current = null;
+      if (!callbacks.isMounted || callbacks.isMounted()) {
+        callbacks.onClearLoading();
+      }
+    }
+  }
+}
+
 interface DeepInspectWorkspaceProps {
   initialQuery?: string;
   initialInspection?: UrlInspectionResult | null;
@@ -1410,31 +1497,40 @@ export default function DeepInspectWorkspace({
   const [copied, setCopied] = useState(false);
   const [copiedMd, setCopiedMd] = useState(false);
   const radarIndex = useDealRadarIndex();
+  const mountedRef = useRef(true);
+  const inspectAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      inspectAbortRef.current?.abort();
+      inspectAbortRef.current = null;
+    };
+  }, []);
 
   const runInspection = async (targetQuery: string) => {
     const clean = sanitizeInspectQuery(targetQuery);
     if (!clean) return;
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      const res = await fetch(
-        `/api/v1/rate/inspect?q=${encodeURIComponent(clean)}&locale=${encodeURIComponent(toFormatLocale(locale))}`
-      );
-      const payload = (await res.json()) as {
-        ok?: boolean;
-        data?: UrlInspectionResult;
-        error?: string;
-      };
-      if (!res.ok || !payload.ok || !payload.data) {
+    await startDeepInspectionFetch(clean, locale, inspectAbortRef, {
+      isMounted: () => mountedRef.current,
+      onStart: () => {
+        setLoading(true);
+        setErrorMsg(null);
+      },
+      onSuccess: (data) => {
+        setResult(data);
+      },
+      onInspectError: () => {
         setErrorMsg(t('errInspectFailed'));
-      } else {
-        setResult(payload.data);
-      }
-    } catch {
-      setErrorMsg(t('errNetwork'));
-    } finally {
-      setLoading(false);
-    }
+      },
+      onNetworkError: () => {
+        setErrorMsg(t('errNetwork'));
+      },
+      onClearLoading: () => {
+        setLoading(false);
+      },
+    });
   };
 
   useEffect(() => {

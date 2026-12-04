@@ -22,6 +22,7 @@ import {
   BsX,
 } from 'react-icons/bs';
 import { Link } from '@/lib/navigation';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import ContentText from '@/components/elementary/ContentText';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -475,6 +476,47 @@ export function resolveComboHttpErrorKey(status: number): ComboFetchErrorKey {
   return 'comboFetchError';
 }
 
+export { cancelUnreadResponseBody };
+
+export async function fetchComboCartPlan(
+  requestUrl: string,
+  signal: AbortSignal
+): Promise<
+  | { kind: 'aborted' }
+  | { kind: 'http_error'; errorKey: ComboFetchErrorKey }
+  | { kind: 'ok'; data: ComboCartApiPayload }
+> {
+  const res = await fetch(requestUrl, {
+    signal,
+    redirect: 'error',
+  });
+  if (signal.aborted) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'aborted' };
+  }
+  if (!res.ok) {
+    cancelUnreadResponseBody(res);
+    return {
+      kind: 'http_error',
+      errorKey: resolveComboHttpErrorKey(res.status),
+    };
+  }
+  const json = (await res.json().catch(() => null)) as {
+    ok?: boolean;
+    data?: ComboCartApiPayload;
+  } | null;
+  if (signal.aborted) {
+    return { kind: 'aborted' };
+  }
+  if (!json?.ok || !json.data) {
+    return {
+      kind: 'http_error',
+      errorKey: resolveComboHttpErrorKey(res.status),
+    };
+  }
+  return { kind: 'ok', data: json.data };
+}
+
 export function resolveComboCatchErrorKey(
   err: unknown,
   aborted = false
@@ -892,18 +934,14 @@ export default function WatchlistComboOptimizer({
       if (controller.signal.aborted) return;
       setLoading(true);
       setFetchError(null);
-      void fetch(requestUrl, { signal: controller.signal })
-        .then(async (res) => {
-          const json = (await res.json().catch(() => null)) as {
-            ok?: boolean;
-            data?: ComboCartApiPayload;
-          } | null;
-          if (controller.signal.aborted) return;
-          if (!res.ok || !json?.ok || !json.data) {
-            setFetchError(t(resolveComboHttpErrorKey(res.status)));
+      void fetchComboCartPlan(requestUrl, controller.signal)
+        .then((outcome) => {
+          if (outcome.kind === 'aborted' || controller.signal.aborted) return;
+          if (outcome.kind === 'http_error') {
+            setFetchError(t(outcome.errorKey));
             return;
           }
-          setResult(json.data);
+          setResult(outcome.data);
           setFetchError(null);
         })
         .catch((err: unknown) => {

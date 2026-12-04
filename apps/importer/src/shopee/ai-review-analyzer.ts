@@ -4,6 +4,7 @@ import { reviewDepth, scopeLlmReviewSummary, type ReviewDepth } from '@repo/shar
 import {
   resolveValidHttpBaseUrl,
   extractJsonObjectString,
+  releaseResponseBody,
   type SupportedAiProvider,
   type AiSpecEnricherConfig,
 } from './ai-spec-enricher.js';
@@ -11,6 +12,7 @@ import type { RateSupabaseClient, ScrapedReviewer } from './types.js';
 import { computeRetryDelayMs, sanitizeAiGeneratedText } from './logger.js';
 import type { ItemModelMode } from './item-model-flag.js';
 export { computeRetryDelayMs, sanitizeAiGeneratedText } from './logger.js';
+export { releaseResponseBody } from './ai-spec-enricher.js';
 
 /**
  * 5-Category Classification for Reviews across Products & Services
@@ -1600,9 +1602,26 @@ export function getAiReviewBatchJsonSchema(): Record<string, unknown> {
   return z.toJSONSchema(AiReviewBatchResponseSchema) as Record<string, unknown>;
 }
 
-/** Releases an unread HTTP response body stream so keep-alive sockets do not leak. */
-function releaseResponseBody(res: Response | null): void {
-  void res?.body?.cancel?.()?.catch?.(() => {});
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Extracts a non-empty `choices[0].message.content` string from an AI chat-completion
+ * response payload, returning `null` if any structural invariant fails.
+ */
+export function extractAiChatCompletionContent(payload: unknown): string | null {
+  if (!isPlainObject(payload) || !Object.hasOwn(payload, 'choices')) return null;
+  if (!Array.isArray(payload.choices) || payload.choices.length === 0) return null;
+  const firstChoice = payload.choices[0];
+  if (!isPlainObject(firstChoice) || !Object.hasOwn(firstChoice, 'message')) return null;
+  const message = firstChoice.message;
+  if (!isPlainObject(message) || !Object.hasOwn(message, 'content')) return null;
+  const content = message.content;
+  if (typeof content !== 'string' || content.trim().length === 0) return null;
+  return content;
 }
 
 /**
@@ -2173,10 +2192,14 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
           releaseResponseBody(response);
           continue;
         }
-        const data = (await response.json()) as {
-          choices?: Array<{ message?: { content?: string } }>;
-        };
-        const rawContent: string | undefined = data?.choices?.[0]?.message?.content;
+        let data: unknown;
+        try {
+          data = await response.json();
+        } catch {
+          releaseResponseBody(response);
+          continue;
+        }
+        const rawContent = extractAiChatCompletionContent(data);
         if (!rawContent) continue;
 
         let parsed: RawAiReviewBatch;

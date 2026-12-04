@@ -338,6 +338,182 @@ async function main() {
   assert.equal('verified_by' in apiRow, false);
   assert.equal('metadata' in apiRow, false);
 
+  // 5b. Plain-record and own-property guards (#2753).
+  const baseValidSource = () => ({
+    id: 'src-guard',
+    slug: 'guard-pub',
+    name: 'Guard Pub',
+    domain: 'guard.example',
+    source_kind: 'lab_benchmark' as const,
+    is_active: true,
+  });
+  const baseValidRow = () => ({
+    id: 'cit-guard',
+    source_url: 'https://guard.example/review',
+    raw_score: 8.4,
+    raw_scale_max: 10,
+    normalized_score_5: 4.2,
+    published_at: '2026-10-10T00:00:00Z',
+    status: 'published',
+    expert_sources: baseValidSource(),
+  });
+
+  // Array-shaped rows and array-of-array expert_sources are dropped cleanly.
+  const arrayWithProps = Object.assign([], baseValidRow());
+  const rowWithNestedSourceArray = {
+    ...baseValidRow(),
+    expert_sources: [[baseValidSource()]],
+  };
+  assert.deepEqual(
+    normalizeExpertCitationRows([
+      arrayWithProps,
+      ['published', 'cit-tuple'],
+      rowWithNestedSourceArray,
+    ]),
+    [],
+    'array-shaped rows and array-of-array expert_sources must be dropped'
+  );
+
+  // Rows inheriting fields from prototype are dropped cleanly.
+  const fullProtoRow = Object.create(baseValidRow());
+  const inheritedFieldRows: unknown[] = [fullProtoRow];
+  for (const field of [
+    'status',
+    'expert_sources',
+    'id',
+    'source_url',
+    'raw_score',
+    'raw_scale_max',
+    'normalized_score_5',
+    'published_at',
+  ] as const) {
+    const valid = baseValidRow();
+    const proto = { [field]: valid[field] };
+    const partial = Object.create(proto) as Record<string, unknown>;
+    for (const [k, v] of Object.entries(valid)) {
+      if (k !== field) partial[k] = v;
+    }
+    inheritedFieldRows.push(partial);
+  }
+  assert.deepEqual(
+    normalizeExpertCitationRows(inheritedFieldRows),
+    [],
+    'rows inheriting status, expert_sources, score, url, or id from prototype must be dropped'
+  );
+
+  // Inherited tested_variant_note is ignored rather than leaking from prototype.
+  const rowWithProtoNote = Object.assign(
+    Object.create({ tested_variant_note: 'Prototype note' }),
+    baseValidRow()
+  );
+  const parsedProtoNote = normalizeExpertCitationRows([rowWithProtoNote]);
+  assert.equal(parsedProtoNote.length, 1);
+  assert.equal(parsedProtoNote[0]!.testedVariantNote, null);
+
+  // Embedded sources inheriting fields from prototype are dropped cleanly.
+  const inheritedSourceRows: unknown[] = [];
+  for (const field of [
+    'is_active',
+    'slug',
+    'name',
+    'domain',
+    'source_kind',
+  ] as const) {
+    const validSrc = baseValidSource();
+    const protoSrc = { [field]: validSrc[field] };
+    const partialSrc = Object.create(protoSrc) as Record<string, unknown>;
+    for (const [k, v] of Object.entries(validSrc)) {
+      if (k !== field) partialSrc[k] = v;
+    }
+    inheritedSourceRows.push({
+      ...baseValidRow(),
+      expert_sources: partialSrc,
+    });
+    inheritedSourceRows.push({
+      ...baseValidRow(),
+      expert_sources: [partialSrc],
+    });
+  }
+  assert.deepEqual(
+    normalizeExpertCitationRows(inheritedSourceRows),
+    [],
+    'embedded sources inheriting fields from prototype must be dropped'
+  );
+
+  // Valid Object.create(null) rows and Object.create(null) embedded sources parse accurately.
+  const nullProtoSource = Object.assign(Object.create(null), {
+    id: 'src-null-proto',
+    slug: 'null-proto',
+    name: 'Null Proto Lab',
+    domain: 'nullproto.example',
+    source_kind: 'editorial_publication',
+    is_active: true,
+  });
+  const nullProtoRow = Object.assign(Object.create(null), {
+    id: 'cit-null-proto',
+    source_url: 'https://nullproto.example/review',
+    raw_score: 9,
+    raw_scale_max: 10,
+    normalized_score_5: 4.5,
+    tested_variant_note: '  Null-proto variant  ',
+    published_at: '2026-10-12T00:00:00Z',
+    status: 'published',
+    expert_sources: nullProtoSource,
+  });
+  const nullProtoArraySourceRow = Object.assign(Object.create(null), {
+    id: 'cit-null-proto-arr',
+    source_url: 'https://nullproto-arr.example/review',
+    raw_score: 88,
+    raw_scale_max: 100,
+    normalized_score_5: 4.4,
+    tested_variant_note: null,
+    published_at: '2026-10-11T00:00:00Z',
+    status: 'published',
+    expert_sources: [
+      Object.assign(Object.create(null), {
+        id: 'src-null-proto-arr',
+        slug: 'null-proto-arr',
+        name: 'Null Proto Array',
+        domain: 'nullproto-arr.example',
+        source_kind: 'public_telemetry',
+        is_active: true,
+      }),
+    ],
+  });
+  const parsedNullProto = normalizeExpertCitationRows([
+    nullProtoArraySourceRow,
+    nullProtoRow,
+  ]);
+  assert.equal(parsedNullProto.length, 2);
+  assert.deepEqual(parsedNullProto[0], {
+    id: 'cit-null-proto',
+    sourceSlug: 'null-proto',
+    sourceName: 'Null Proto Lab',
+    sourceDomain: 'nullproto.example',
+    sourceKind: 'editorial_publication',
+    sourceUrl: 'https://nullproto.example/review',
+    rawScore: 9,
+    rawScaleMax: 10,
+    normalizedScore5: 4.5,
+    normalizedScore10: 9,
+    testedVariantNote: 'Null-proto variant',
+    publishedAt: '2026-10-12T00:00:00Z',
+  });
+  assert.deepEqual(parsedNullProto[1], {
+    id: 'cit-null-proto-arr',
+    sourceSlug: 'null-proto-arr',
+    sourceName: 'Null Proto Array',
+    sourceDomain: 'nullproto-arr.example',
+    sourceKind: 'public_telemetry',
+    sourceUrl: 'https://nullproto-arr.example/review',
+    rawScore: 88,
+    rawScaleMax: 100,
+    normalizedScore5: 4.4,
+    normalizedScore10: 8.8,
+    testedVariantNote: null,
+    publishedAt: '2026-10-11T00:00:00Z',
+  });
+
   // 6. Missing-schema error codes helper.
   for (const code of ['42P01', '42703', 'PGRST200', 'PGRST204', 'PGRST205']) {
     assert.ok(EXPERT_CITATIONS_MISSING_SCHEMA_CODES.has(code), code);

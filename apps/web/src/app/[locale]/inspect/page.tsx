@@ -52,10 +52,11 @@ export default async function InspectPage({
 }) {
   const { locale } = await params;
   setRequestLocale(locale);
-  const t = await getTranslations({
-    locale: normalizeRateLocale(locale),
-    namespace: 'inspect',
-  });
+  const lang = normalizeRateLocale(locale);
+  const [t, tNav] = await Promise.all([
+    getTranslations({ locale: lang, namespace: 'inspect' }),
+    getTranslations({ locale: lang, namespace: 'rate.nav' }),
+  ]);
   const sp = await searchParams;
   const rawQ = sp.q ?? sp.url ?? '';
   const initialQuery = (Array.isArray(rawQ) ? rawQ[0] : rawQ)?.trim() || '';
@@ -84,6 +85,8 @@ export default async function InspectPage({
             namespace="inspect"
             titleKey="metaTitle"
             descriptionKey="metaDescription"
+            breadcrumb
+            breadcrumbLabel={tNav('inspect')}
           />
         )}
         <Suspense

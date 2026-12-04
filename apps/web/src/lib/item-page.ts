@@ -5,6 +5,11 @@
 import { freshMarketStats, productMarketStats } from './product-market-stats';
 import { catalogRowSlug } from './item-directory';
 import {
+  isPhysicalProductCategory,
+  type ProductNotesItemList,
+  type VerifiedReviewJsonLdNode,
+} from './seo';
+import {
   isCanonicalCategorySlug,
   type CanonicalCategorySlug,
 } from './rate-domain-core';
@@ -100,6 +105,47 @@ export function freshItemFromStats(
       };
     })
   );
+}
+
+/**
+ * {@link freshItemFromStats} for a caller that has only the Item's sizes, such
+ * as the OG card (DOS/Rate#2599): `read` loads one size's product and offers
+ * (null when it has none). A size whose read fails, or has no product, keeps the
+ * stored stats of its variant row, so one bad read never loses the card.
+ */
+export async function freshItemGroupStats(
+  variants: readonly {
+    min_price?: number | null;
+    max_price?: number | null;
+    merchant_count?: number | null;
+  }[],
+  read: (variant: never) => Promise<{
+    product: Parameters<typeof productMarketStats>[0];
+    offers: Parameters<typeof freshMarketStats>[1];
+  } | null>,
+  now: number = Date.now()
+): Promise<{ minPrice: number; maxPrice: number; sellerCount: number }> {
+  const stats = await Promise.all(
+    variants.map(async (variant) => {
+      try {
+        const size = await read(variant as never);
+        if (!size) return variant;
+        const s = freshMarketStats(
+          productMarketStats(size.product),
+          size.offers,
+          now
+        );
+        return {
+          min_price: s.minPrice,
+          max_price: s.maxPrice,
+          merchant_count: s.sellerCount,
+        };
+      } catch {
+        return variant;
+      }
+    })
+  );
+  return itemFromStats(stats);
 }
 
 /** Category peers without the Item's own sizes: a sibling is no competitor. */
@@ -770,7 +816,18 @@ export function buildItemProductGroupNode(input: {
   images: readonly ItemJsonLdImage[];
   variants: readonly ItemJsonLdVariant[];
   aggregateRating?: Record<string, unknown> | null;
+  categorySlug?: string | null;
+  isPhysicalProduct?: boolean;
+  positiveNotes?: ProductNotesItemList | Record<string, unknown>;
+  negativeNotes?: ProductNotesItemList | Record<string, unknown>;
+  review?: readonly (VerifiedReviewJsonLdNode | Record<string, unknown>)[];
 }): Record<string, unknown> {
+  const isPhysicalProduct =
+    typeof input.isPhysicalProduct === 'boolean'
+      ? input.isPhysicalProduct
+      : input.categorySlug !== undefined && input.categorySlug !== null
+        ? isPhysicalProductCategory(input.categorySlug)
+        : false;
   const images = normalizeItemJsonLdImages(input.images);
   const pricedVariants = input.variants
     .filter((v) => Number.isFinite(v.minPrice) && v.minPrice > 0)
@@ -809,6 +866,10 @@ export function buildItemProductGroupNode(input: {
         lowPrice: v.minPrice,
         highPrice,
         offerCount,
+        availability: 'https://schema.org/InStock',
+        ...(isPhysicalProduct
+          ? { itemCondition: 'https://schema.org/NewCondition' }
+          : {}),
       },
     };
   });
@@ -826,6 +887,11 @@ export function buildItemProductGroupNode(input: {
     ...(hasVariant.length > 0 ? { hasVariant } : {}),
     ...(input.aggregateRating
       ? { aggregateRating: input.aggregateRating }
+      : {}),
+    ...(input.positiveNotes ? { positiveNotes: input.positiveNotes } : {}),
+    ...(input.negativeNotes ? { negativeNotes: input.negativeNotes } : {}),
+    ...(Array.isArray(input.review) && input.review.length > 0
+      ? { review: input.review }
       : {}),
   };
 }

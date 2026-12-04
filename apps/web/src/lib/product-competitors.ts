@@ -13,6 +13,14 @@ import {
 const MAX_COMPETITOR_VND_PRICE = 1_000_000_000;
 const MAX_COMPETITOR_PEERS_SCAN = 1_000;
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 function toValidCompetitorPrice(value: unknown): number {
   if (typeof value !== 'number' && typeof value !== 'string') return 0;
   let n = Number.NaN;
@@ -79,13 +87,17 @@ export function rankRelatedCompetitors<
   return peers
     .slice(0, MAX_COMPETITOR_PEERS_SCAN)
     .filter((p) => {
-      if (!p || typeof p !== 'object' || Array.isArray(p)) return false;
-      const peerSlug = normalizeCompetitorSlug(p.slug);
+      if (!isPlainRecord(p)) return false;
+      const peerSlug = normalizeCompetitorSlug(ownProp(p, 'slug'));
       return Boolean(peerSlug) && peerSlug !== safeCurrentSlug;
     })
     .sort((a, b) => {
-      const pa = toValidCompetitorPrice(a.min_price);
-      const pb = toValidCompetitorPrice(b.min_price);
+      const pa = isPlainRecord(a)
+        ? toValidCompetitorPrice(ownProp(a, 'min_price'))
+        : 0;
+      const pb = isPlainRecord(b)
+        ? toValidCompetitorPrice(ownProp(b, 'min_price'))
+        : 0;
       if (pa > 0 !== pb > 0) return pa > 0 ? -1 : 1;
       return Math.abs(pa - safeBasePrice) - Math.abs(pb - safeBasePrice);
     })
@@ -102,6 +114,56 @@ export function peerPriceDelta(
   return safePeer > 0 && safeCurrent > 0 ? safePeer - safeCurrent : 0;
 }
 
+type KeySpecProductInput = Pick<
+  MasterProduct,
+  'key_specs' | 'specifications' | 'ram_gb' | 'storage_gb' | 'battery_mah'
+>;
+
+function sanitizeKeySpecInput(
+  storedProduct: Record<string, unknown>
+): KeySpecProductInput {
+  const cleanKeySpecs = Object.create(null) as Record<string, unknown>;
+  const rawKeySpecs = ownProp(storedProduct, 'key_specs');
+  if (isPlainRecord(rawKeySpecs)) {
+    for (const key of ['chip', 'ram', 'storage', 'battery'] as const) {
+      const val = ownProp(rawKeySpecs, key);
+      if (val !== undefined && val !== null) cleanKeySpecs[key] = val;
+    }
+  }
+
+  const cleanSpecs = Object.create(null) as Record<string, unknown>;
+  const rawSpecs = ownProp(storedProduct, 'specifications');
+  if (isPlainRecord(rawSpecs)) {
+    const rawHardware = ownProp(rawSpecs, 'hardware');
+    if (isPlainRecord(rawHardware)) {
+      const cleanHardware = Object.create(null) as Record<string, unknown>;
+      for (const key of ['chipset', 'ram_gb', 'storage_gb'] as const) {
+        const val = ownProp(rawHardware, key);
+        if (val !== undefined && val !== null) cleanHardware[key] = val;
+      }
+      cleanSpecs.hardware = cleanHardware;
+    }
+    const rawBattery = ownProp(rawSpecs, 'battery');
+    if (isPlainRecord(rawBattery)) {
+      const cleanBattery = Object.create(null) as Record<string, unknown>;
+      const capacityMah = ownProp(rawBattery, 'capacity_mah');
+      if (capacityMah !== undefined && capacityMah !== null) {
+        cleanBattery.capacity_mah = capacityMah;
+      }
+      cleanSpecs.battery = cleanBattery;
+    }
+  }
+
+  const cleanInput = Object.create(null) as Record<string, unknown>;
+  cleanInput.key_specs = cleanKeySpecs as KeySpecs;
+  cleanInput.specifications = cleanSpecs as ProductSpecifications;
+  for (const key of ['ram_gb', 'storage_gb', 'battery_mah'] as const) {
+    const val = ownProp(storedProduct, key);
+    if (val !== undefined && val !== null) cleanInput[key] = val;
+  }
+  return cleanInput as unknown as KeySpecProductInput;
+}
+
 /**
  * "Chip • RAM • storage • battery" for the share card, from key_specs with a
  * fallback to the 10-group specifications and top-level columns. With a
@@ -109,41 +171,37 @@ export function peerPriceDelta(
  * earbud never shows RAM or storage (DOS/Rate#1166).
  */
 export function buildKeySpecLine(
-  storedProduct: Pick<
-    MasterProduct,
-    'key_specs' | 'specifications' | 'ram_gb' | 'storage_gb' | 'battery_mah'
-  >,
+  storedProduct: KeySpecProductInput,
   categorySlug?: string | null
 ): string {
-  if (
-    !storedProduct ||
-    typeof storedProduct !== 'object' ||
-    Array.isArray(storedProduct)
-  )
-    return '';
-  const product = applyCategorySpecTemplate(categorySlug, storedProduct);
-  const keySpecs = (
-    product.key_specs &&
-    typeof product.key_specs === 'object' &&
-    !Array.isArray(product.key_specs)
-      ? product.key_specs
-      : {}
-  ) as KeySpecs;
-  const specs = (
-    product.specifications &&
-    typeof product.specifications === 'object' &&
-    !Array.isArray(product.specifications)
-      ? product.specifications
-      : {}
-  ) as ProductSpecifications;
+  if (!isPlainRecord(storedProduct)) return '';
+  const cleanInput = sanitizeKeySpecInput(storedProduct);
+  const product = applyCategorySpecTemplate(categorySlug, cleanInput);
+  const productRecord = isPlainRecord(product)
+    ? product
+    : (Object.create(null) as Record<string, unknown>);
+  const rawKeySpecs = ownProp(productRecord, 'key_specs');
+  const keySpecs = isPlainRecord(rawKeySpecs) ? rawKeySpecs : null;
+  const rawSpecs = ownProp(productRecord, 'specifications');
+  const specs = isPlainRecord(rawSpecs) ? rawSpecs : null;
+  const rawHardware = specs ? ownProp(specs, 'hardware') : undefined;
+  const hardware = isPlainRecord(rawHardware) ? rawHardware : null;
+
+  const chip =
+    (keySpecs ? ownProp(keySpecs, 'chip') : undefined) ||
+    (hardware ? ownProp(hardware, 'chipset') : undefined);
+  const ram = keySpecs ? ownProp(keySpecs, 'ram') : undefined;
+  const storage = keySpecs ? ownProp(keySpecs, 'storage') : undefined;
+  const battery = keySpecs ? ownProp(keySpecs, 'battery') : undefined;
+
   const ramGb = resolveCompareRamGb(product);
   const storageGb = resolveCompareStorageGb(product);
   const batteryMah = resolveCompareBatteryMah(product);
   return [
-    keySpecs.chip || specs.hardware?.chipset,
-    keySpecs.ram || (ramGb ? `${ramGb}GB RAM` : null),
-    keySpecs.storage || (storageGb ? `${storageGb}GB` : null),
-    keySpecs.battery || (batteryMah ? `${batteryMah} mAh` : null),
+    chip,
+    ram || (ramGb ? `${ramGb}GB RAM` : null),
+    storage || (storageGb ? `${storageGb}GB` : null),
+    battery || (batteryMah ? `${batteryMah} mAh` : null),
   ]
     .map(sanitizeSpecSegment)
     .filter(Boolean)

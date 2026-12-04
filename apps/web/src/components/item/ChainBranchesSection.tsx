@@ -23,6 +23,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { formatNumber, toFormatLocale } from '@/lib/locale-format';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import {
   formatPlaceLocationDisplay,
   formatPlaceReferencePriceRange,
@@ -130,6 +131,32 @@ function syncChainBranchesUrl(state: ChainBranchesUrlState): void {
   syncChainBranchesHistory(window.location, window.history, state);
 }
 
+export { cancelUnreadResponseBody };
+
+export async function fetchChainBranchesPayload(
+  url: string,
+  signal: AbortSignal
+): Promise<ChainBranchesPayloadWithDisplayName | null> {
+  const res = await fetch(url, { signal, redirect: 'error' });
+  if (!res.ok) {
+    cancelUnreadResponseBody(res);
+    throw new Error(`HTTP ${res.status}`);
+  }
+  if (signal.aborted) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+  const json = (await res.json()) as {
+    ok?: boolean;
+    data?: ChainBranchesPayloadWithDisplayName;
+  };
+  if (!json?.ok || !json.data || !Array.isArray(json.data.branches)) {
+    throw new Error('Malformed chain branches response');
+  }
+  if (signal.aborted) return null;
+  return json.data;
+}
+
 export default function ChainBranchesSection({
   chainSlug,
   chainName,
@@ -187,22 +214,12 @@ export default function ChainBranchesSection({
           offset: cleanOffset,
           locale,
         });
-        const res = await fetch(url, { signal: controller.signal });
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-        const json = (await res.json()) as {
-          ok?: boolean;
-          data?: ChainBranchesPayloadWithDisplayName;
-        };
-        if (!json?.ok || !json.data || !Array.isArray(json.data.branches)) {
-          throw new Error('Malformed chain branches response');
-        }
-        if (controller.signal.aborted) return;
+        const payload = await fetchChainBranchesPayload(url, controller.signal);
+        if (!payload || controller.signal.aborted) return;
 
         const resolvedLimit =
-          json.data.limit > 0 ? json.data.limit : requestPageSize;
-        const resolvedTotal = Math.max(0, json.data.filtered_total);
+          payload.limit > 0 ? payload.limit : requestPageSize;
+        const resolvedTotal = Math.max(0, payload.filtered_total);
         const totalPages = Math.max(
           1,
           Math.ceil(resolvedTotal / resolvedLimit)
@@ -232,7 +249,7 @@ export default function ChainBranchesSection({
           totalPages,
           Math.floor(cleanOffset / resolvedLimit) + 1
         );
-        setData(json.data);
+        setData(payload);
         setProvinceCode(cleanProvince);
         setDistrictCode(cleanDistrict);
         setSort(cleanSort);
