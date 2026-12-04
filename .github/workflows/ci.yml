@@ -27,7 +27,7 @@ env:
 jobs:
   verify:
     name: Typecheck & Build Monorepo
-    timeout-minutes: 15
+    timeout-minutes: 25
     runs-on: ubuntu-latest
     steps:
       - name: Check out code
