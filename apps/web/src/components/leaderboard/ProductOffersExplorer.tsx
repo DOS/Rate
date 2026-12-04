@@ -62,6 +62,7 @@ import {
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
+import { trimOuterChars, trimTrailingChars } from '@/lib/string-trim';
 import styles from './ProductOffersExplorer.module.css';
 
 // A fixed zone, so the server render and the browser print the same day.
@@ -208,14 +209,15 @@ export function sanitizeOffersMarkdownCell(
 
 export function sanitizeOffersFileToken(value: unknown): string {
   if (typeof value !== 'string') return 'audit';
-  const cleaned = value
+  const collapsed = value
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-+/, '')
-    .slice(0, 120)
-    .replace(/-+$/, '');
+    .replace(/-+/g, '-');
+  const cleaned = trimTrailingChars(
+    trimOuterChars(collapsed, '-').slice(0, 120),
+    '-'
+  );
   return cleaned || 'audit';
 }
 
