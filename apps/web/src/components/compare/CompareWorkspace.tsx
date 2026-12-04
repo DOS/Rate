@@ -1111,6 +1111,26 @@ export function withResolvedCompareDisplayName<
   return withFormattedDisplayName(product, locale, options);
 }
 
+/** Safely cancels an unread fetch response body without throwing on closed streams. */
+export function cancelUnreadResponseBody(
+  res:
+    | { body?: { cancel?: () => Promise<unknown> | unknown } | null }
+    | null
+    | undefined
+): void {
+  try {
+    const cancelResult = res?.body?.cancel?.();
+    if (
+      cancelResult &&
+      typeof (cancelResult as PromiseLike<unknown>).then === 'function'
+    ) {
+      void Promise.resolve(cancelResult).catch(() => undefined);
+    }
+  } catch {
+    // Ignore stream cleanup failures on unread responses.
+  }
+}
+
 /** A retry render can join an existing lookup. Only its owner may settle it. */
 export function startCompareItemLookup(
   slug: string,
@@ -1140,9 +1160,11 @@ export function startCompareItemLookup(
     try {
       const response = await fetchProduct(
         `/api/v1/rate/products/${encodeURIComponent(slug)}`,
-        { signal: controller.signal }
+        { signal: controller.signal, redirect: 'error' }
       );
-      if (response.ok) {
+      if (!response.ok || controller.signal.aborted) {
+        cancelUnreadResponseBody(response);
+      } else {
         itemSlug = parseCompareItemLookupAnswer(
           true,
           await response.json(),
@@ -2970,19 +2992,27 @@ export default function CompareWorkspace({
     setSpecsLoading(missing.length > 0);
     if (missing.length === 0) return;
     let cancelled = false;
+    const controller = new AbortController();
     void Promise.all(
       missing.map((slug) =>
         fetch(
-          `/api/v1/rate/products/${encodeURIComponent(slug)}?locale=${encodeURIComponent(requestLocale)}`
+          `/api/v1/rate/products/${encodeURIComponent(slug)}?locale=${encodeURIComponent(requestLocale)}`,
+          { signal: controller.signal, redirect: 'error' }
         )
-          .then((res) => (res.ok ? res.json() : null))
+          .then((res) => {
+            if (!res.ok || cancelled || controller.signal.aborted) {
+              cancelUnreadResponseBody(res);
+              return null;
+            }
+            return res.json();
+          })
           .then((json: unknown) =>
             productFromProductAnswer<CompareProductTitleInput>(json, slug)
           )
           .catch(() => null)
       )
     ).then((rows) => {
-      if (cancelled) return;
+      if (cancelled || controller.signal.aborted) return;
       for (const row of rows) {
         if (row) {
           known.set(
@@ -3002,6 +3032,7 @@ export default function CompareWorkspace({
     });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [storedProducts, locale, initialProducts]);
 
@@ -3294,14 +3325,20 @@ export default function CompareWorkspace({
       try {
         const res = await fetch(
           `/api/v1/rate/products?category=${encodeURIComponent(activeCategory)}&q=${encodeURIComponent(q)}&limit=8&locale=${encodeURIComponent(toFormatLocale(locale))}`,
-          { signal: controller.signal }
+          { signal: controller.signal, redirect: 'error' }
         );
-        if (res.ok) {
+        if (!res.ok || controller.signal.aborted) {
+          cancelUnreadResponseBody(res);
+        } else {
           const json = (await res.json()) as {
             ok: boolean;
             data?: CompareProductTitleInput[];
           };
-          if (json.ok && Array.isArray(json.data)) {
+          if (
+            !controller.signal.aborted &&
+            json.ok &&
+            Array.isArray(json.data)
+          ) {
             setRemoteResults(
               json.data
                 .filter(
