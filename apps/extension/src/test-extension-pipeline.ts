@@ -6746,6 +6746,238 @@ async function runTests() {
         process.off('unhandledRejection', onUnhandled2620);
       }
     }
+    // (q) DOS/Rate#2720: own-property JSON and storage guards fail closed safely.
+    {
+      const { normalizeObservationOrigin } =
+        await import('./background/observation-client.js');
+      assert.equal(normalizeObservationOrigin(null as unknown as string), '');
+      assert.equal(normalizeObservationOrigin(123 as unknown as string), '');
+
+      // 1. storage.get returning null, array, or primitive fails closed across methods.
+      for (const badStored of [null, [], 'corrupt', 42]) {
+        const calls: Call[] = [];
+        const client = new ObservationClient({
+          storage: {
+            get: async () => badStored as unknown as Record<string, unknown>,
+            set: async () => {},
+            remove: async () => {},
+          },
+          fetch: async (url, init) => {
+            const call: Call = {
+              method: String(init.method),
+              url,
+              headers: (init.headers ?? {}) as Record<string, string>,
+              body: init.body ? JSON.parse(String(init.body)) : undefined,
+            };
+            calls.push(call);
+            return ok(call);
+          },
+          now: () => 5_000_000,
+          extensionVersion: '2.1.0',
+          optedIn: async () => true,
+          submitterPath: '/api/v1/rate/extension/submitter',
+          observationPath: '/api/v1/rate/extension/observation',
+        });
+        await client.forget();
+        await client.syncServer(BASE);
+        await client.retryErasures();
+        assert.equal(
+          calls.filter((c) => c.method === 'DELETE').length,
+          0,
+          `malformed storage ${String(badStored)} must not trigger DELETE`
+        );
+        await client.send(BASE, obs);
+        assert.equal(
+          calls.filter((c) => c.url.endsWith('/submitter')).length,
+          1,
+          `malformed storage ${String(badStored)} must register cleanly`
+        );
+      }
+
+      // 2. Inherited Object.prototype keys in storage.get must be ignored.
+      {
+        const proto = Object.prototype as Record<string, unknown>;
+        Object.defineProperty(proto, SUBMITTER_KEY, {
+          value: { id: ID2, apiBaseUrl: BASE },
+          configurable: true,
+          writable: true,
+        });
+        Object.defineProperty(proto, PENDING_ERASURE_KEY, {
+          value: [{ id: ID2, apiBaseUrl: BASE }],
+          configurable: true,
+          writable: true,
+        });
+        Object.defineProperty(proto, HOLD_UNTIL_KEY, {
+          value: { [BASE]: 9_999_999_999 },
+          configurable: true,
+          writable: true,
+        });
+        try {
+          const { client, store, calls } = make({
+            respond: ok,
+            now: 5_000_000,
+          });
+          await client.retryErasures();
+          assert.equal(
+            calls.filter((c) => c.method === 'DELETE').length,
+            0,
+            'inherited PENDING_ERASURE_KEY must be ignored'
+          );
+          await client.forget();
+          assert.equal(
+            calls.filter((c) => c.method === 'DELETE').length,
+            0,
+            'inherited SUBMITTER_KEY must be ignored on forget()'
+          );
+          await client.send(BASE, obs);
+          assert.equal(
+            calls.filter((c) => c.url.endsWith('/submitter')).length,
+            1,
+            'inherited HOLD_UNTIL_KEY and SUBMITTER_KEY must not block or spoof register'
+          );
+          assert.deepEqual(store.get(SUBMITTER_KEY), {
+            id: ID1,
+            apiBaseUrl: BASE,
+          });
+          assert.deepEqual(
+            calls.find((c) => c.url.endsWith('/observation'))?.body,
+            { submitterId: ID1, observation: obs }
+          );
+        } finally {
+          delete proto[SUBMITTER_KEY];
+          delete proto[PENDING_ERASURE_KEY];
+          delete proto[HOLD_UNTIL_KEY];
+        }
+      }
+
+      // 3. Array-shaped and prototype-inherited entries in submitter/pending storage are ignored by asRecord.
+      {
+        const { client, store, calls } = make({ respond: ok });
+        const arraySubmitter = Object.assign(['x'], {
+          id: ID2,
+          apiBaseUrl: BASE,
+        });
+        const arrayPending = Object.assign(['x'], {
+          id: ID2,
+          apiBaseUrl: BASE,
+        });
+        const inheritedPending = Object.create({
+          id: ID2,
+          apiBaseUrl: BASE,
+        }) as unknown;
+        store.set(SUBMITTER_KEY, arraySubmitter);
+        store.set(PENDING_ERASURE_KEY, [
+          arrayPending,
+          inheritedPending,
+          { id: ID1, apiBaseUrl: BASE },
+        ]);
+        await client.forget();
+        assert.deepEqual(
+          calls.filter((c) => c.method === 'DELETE').map((c) => c.body),
+          [{ submitterId: ID1 }]
+        );
+
+        store.set(SUBMITTER_KEY, arraySubmitter);
+        await client.send(BASE, obs);
+        assert.equal(
+          calls.filter(
+            (c) => c.method === 'POST' && c.url.endsWith('/submitter')
+          ).length,
+          1,
+          'array-shaped SUBMITTER_KEY must be ignored and re-registered'
+        );
+        assert.deepEqual(store.get(SUBMITTER_KEY), {
+          id: ID1,
+          apiBaseUrl: BASE,
+        });
+      }
+
+      // 4. res.json() returning array or inherited Object.prototype.submitterId / code is rejected safely.
+      {
+        const proto = Object.prototype as Record<string, unknown>;
+        Object.defineProperty(proto, 'submitterId', {
+          value: ID2,
+          configurable: true,
+          writable: true,
+        });
+        Object.defineProperty(proto, 'code', {
+          value: 'UNKNOWN_SUBMITTER',
+          configurable: true,
+          writable: true,
+        });
+        try {
+          // 4a. register returns array or empty object with inherited submitterId.
+          const arrayWithSubmitter = Object.assign(['id'], {
+            submitterId: ID1,
+          });
+          for (const respond of [
+            () => json(200, ['id']),
+            () =>
+              ({
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                json: async () => arrayWithSubmitter,
+              }) as unknown as Response,
+            () => json(200, {}),
+          ]) {
+            const { client, store, calls } = make({ respond });
+            await client.send(BASE, obs);
+            assert.equal(store.has(SUBMITTER_KEY), false);
+            assert.equal(
+              calls.filter((c) => c.url.endsWith('/observation')).length,
+              0,
+              'invalid register JSON must not store id or send observation'
+            );
+          }
+
+          // 4b. send 404 returns array or empty object with inherited code: must not drop SUBMITTER_KEY.
+          const arrayWithCode = Object.assign(['x'], {
+            code: 'UNKNOWN_SUBMITTER',
+          });
+          for (const errRespond of [
+            () => json(404, ['UNKNOWN_SUBMITTER']),
+            () =>
+              ({
+                ok: false,
+                status: 404,
+                headers: new Headers(),
+                json: async () => arrayWithCode,
+              }) as unknown as Response,
+            () => json(404, {}),
+          ]) {
+            const { client, store } = make({
+              respond: (c) =>
+                c.url.endsWith('/submitter') ? ok(c) : errRespond(),
+            });
+            await client.send(BASE, obs);
+            assert.deepEqual(
+              store.get(SUBMITTER_KEY),
+              { id: ID1, apiBaseUrl: BASE },
+              'inherited or array code must not drop SUBMITTER_KEY'
+            );
+          }
+
+          // 4c. send 404 with inherited code = NOT_ENABLED must not set a 3600s hold.
+          proto['code'] = 'NOT_ENABLED';
+          {
+            const { client, store } = make({
+              respond: (c) =>
+                c.url.endsWith('/submitter') ? ok(c) : json(404, {}),
+            });
+            await client.send(BASE, obs);
+            assert.equal(
+              store.has(HOLD_UNTIL_KEY),
+              false,
+              'inherited NOT_ENABLED code must not set hold'
+            );
+          }
+        } finally {
+          delete proto['submitterId'];
+          delete proto['code'];
+        }
+      }
+    }
     console.log(
       '  ✅ [Observation client: one id, erasure kept until confirmed, holds (#1606, #1682)] Verified'
     );
