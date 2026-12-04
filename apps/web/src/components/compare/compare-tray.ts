@@ -24,6 +24,15 @@ export interface CompareTrayItem {
 const STORAGE_KEY = 'rate_compare_tray_v1';
 const EVENT_NAME = 'rate:compare-tray-change';
 const TRAY_CONTROL_CHARS_RE = /\p{Cc}+/gu;
+const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
 const CANONICAL_TRAY_CATEGORIES = new Set<CanonicalCategorySlug>([
   'smartphones',
   'tablets',
@@ -81,7 +90,8 @@ export function sanitizeTraySlug(value: unknown, maxLen = 160): string {
     .trim()
     .toLowerCase()
     .replace(/\s+/g, '-');
-  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+  const sliced = cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+  return RESERVED_KEYS.has(sliced) ? '' : sliced;
 }
 
 export function sanitizeTrayPriceVnd(
@@ -166,10 +176,9 @@ export function parseTrayCategorySlugFromPath(
 }
 
 export function normalizeTrayItem(item: CompareTrayItem): CompareTrayItem {
-  const safeItem =
-    item && typeof item === 'object' && !Array.isArray(item)
-      ? item
-      : ({} as Partial<CompareTrayItem>);
+  const safeItem: Partial<CompareTrayItem> = isPlainObject(item)
+    ? (item as Partial<CompareTrayItem>)
+    : {};
   const safeSlug = sanitizeTraySlug(safeItem.slug, 160);
   const safeName = sanitizeTrayText(safeItem.name, 200);
   const safeBrand = sanitizeTrayText(safeItem.brand, 80);
@@ -187,29 +196,32 @@ export function normalizeTrayItem(item: CompareTrayItem): CompareTrayItem {
         slug: safeSlug,
         name: safeName,
       }));
+  const rawCurrency =
+    typeof safeItem.currency === 'string' && safeItem.currency.trim()
+      ? safeItem.currency
+      : undefined;
   const resolvedCurrency = resolveListingPriceCurrency({
     categorySlug,
-    currency: safeItem.currency,
+    currency: rawCurrency,
   });
   const safePrice = sanitizeTrayPriceVnd(safeItem.min_price, resolvedCurrency);
+  const safeThumbnail =
+    typeof safeItem.thumbnail === 'string' ? safeItem.thumbnail : null;
   const normalized: CompareTrayItem = {
-    ...(safeItem as CompareTrayItem),
     slug: safeSlug,
     name: safeName,
     brand: safeBrand,
-    thumbnail: resolveProductImageUrl(safeSlug, safeItem.thumbnail ?? null),
+    thumbnail: safeSlug
+      ? resolveProductImageUrl(safeSlug, safeThumbnail)
+      : null,
     min_price: safePrice,
     categorySlug,
   };
-  if (safeItem.currency !== undefined || resolvedCurrency === 'PCT') {
+  if (rawCurrency !== undefined || resolvedCurrency === 'PCT') {
     normalized.currency = resolvedCurrency;
-  } else {
-    delete normalized.currency;
   }
-  if (safeItem.categoryPath !== undefined) {
+  if (typeof safeItem.categoryPath === 'string') {
     normalized.categoryPath = getCategoryRouteHref(categorySlug);
-  } else {
-    delete normalized.categoryPath;
   }
   return normalized;
 }
@@ -222,8 +234,8 @@ export function normalizeCompareTrayItems(
   const seen = new Set<string>();
   let primaryCategory: CanonicalCategorySlug | undefined;
   for (const item of items) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const normalized = normalizeTrayItem(item);
+    if (!isPlainObject(item)) continue;
+    const normalized = normalizeTrayItem(item as unknown as CompareTrayItem);
     if (!normalized.slug || !normalized.name || seen.has(normalized.slug)) {
       continue;
     }

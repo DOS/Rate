@@ -187,10 +187,107 @@ function sanitizeColorList(val: unknown): string[] | undefined {
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function getOwnProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 function asRecord(val: unknown): Record<string, unknown> | undefined {
-  return val && typeof val === 'object' && !Array.isArray(val)
-    ? (val as Record<string, unknown>)
-    : undefined;
+  return isPlainRecord(val) ? val : undefined;
+}
+
+/**
+ * Extracts token usage counts from a chat-completion response payload safely,
+ * reading only own properties and clamping values to bounded non-negative integers.
+ */
+export function extractSpecEnrichUsage(data: unknown): {
+  promptTokens: number;
+  completionTokens: number;
+} {
+  if (!isPlainRecord(data)) {
+    return { promptTokens: 0, completionTokens: 0 };
+  }
+  const usage = getOwnProp(data, 'usage');
+  if (!isPlainRecord(usage)) {
+    return { promptTokens: 0, completionTokens: 0 };
+  }
+  return {
+    promptTokens:
+      toBoundedIntOrUndefined(getOwnProp(usage, 'prompt_tokens'), 10_000_000, true) ?? 0,
+    completionTokens:
+      toBoundedIntOrUndefined(getOwnProp(usage, 'completion_tokens'), 10_000_000, true) ?? 0,
+  };
+}
+
+/**
+ * Extracts a non-empty `choices[0].message.content` string and token usage from an
+ * AI chat-completion response payload, returning `null` if any structural invariant fails.
+ */
+export function extractSpecEnrichCompletion(data: unknown): {
+  content: string;
+  promptTokens: number;
+  completionTokens: number;
+} | null {
+  if (!isPlainRecord(data)) return null;
+  const { promptTokens, completionTokens } = extractSpecEnrichUsage(data);
+  const choices = getOwnProp(data, 'choices');
+  if (!Array.isArray(choices) || choices.length === 0) return null;
+  const firstChoice = choices[0];
+  if (!isPlainRecord(firstChoice)) return null;
+  const message = getOwnProp(firstChoice, 'message');
+  if (!isPlainRecord(message)) return null;
+  const content = getOwnProp(message, 'content');
+  if (typeof content !== 'string' || content.trim().length === 0) return null;
+  return { content, promptTokens, completionTokens };
+}
+
+export interface ExtractedEnrichPayloadFields {
+  specifications: ProductSpecifications;
+  ramGb: number | undefined;
+  storageGb: number | undefined;
+  screenSizeInch: number | undefined;
+  batteryMah: number | undefined;
+  has5g: boolean | undefined;
+  rawKeySpecs: Record<string, unknown>;
+}
+
+/**
+ * Extracts and sanitizes top-level enrichment payload fields using own-property
+ * lookups so inherited prototype keys cannot leak into specification outputs.
+ */
+export function extractEnrichPayloadFields(
+  rawParsed: unknown
+): ExtractedEnrichPayloadFields | null {
+  if (!isPlainRecord(rawParsed)) {
+    return null;
+  }
+  const ownSpecs = getOwnProp(rawParsed, 'specifications');
+  const specifications = sanitizeSpecifications(isPlainRecord(ownSpecs) ? ownSpecs : rawParsed);
+  // `custom_fields` hold facts a crawler read from the listing (DOS/Rate#1923); a model
+  // answer must not add or override them.
+  delete specifications.custom_fields;
+
+  const ramGb = toBoundedIntOrUndefined(getOwnProp(rawParsed, 'ram_gb'), 2048);
+  const storageGb = toBoundedIntOrUndefined(getOwnProp(rawParsed, 'storage_gb'), 65536);
+  const screenSizeInch = toBoundedNumberOrUndefined(getOwnProp(rawParsed, 'screen_size_inch'), 120);
+  const batteryMah = toBoundedIntOrUndefined(getOwnProp(rawParsed, 'battery_mah'), 500000);
+  const has5g = toBooleanOrUndefined(getOwnProp(rawParsed, 'has_5g'));
+
+  const ownKeySpecs = getOwnProp(rawParsed, 'key_specs');
+  const rawKeySpecs = isPlainRecord(ownKeySpecs) ? ownKeySpecs : {};
+
+  return {
+    specifications,
+    ramGb,
+    storageGb,
+    screenSizeInch,
+    batteryMah,
+    has5g,
+    rawKeySpecs,
+  };
 }
 
 /**
@@ -216,137 +313,141 @@ export function sanitizeSpecifications(raw: unknown): ProductSpecifications {
   const root = asRecord(raw);
   if (!root) return {};
 
-  const rawAvailability = asRecord(root.availability);
+  const rawAvailability = asRecord(getOwnProp(root, 'availability'));
   const availabilityParsed = rawAvailability
     ? AvailabilitySchema.safeParse({
-        announced: toStringOrUndefined(rawAvailability.announced),
-        status: toStringOrUndefined(rawAvailability.status),
-        prices_msrp: toStringOrUndefined(rawAvailability.prices_msrp),
+        announced: toStringOrUndefined(getOwnProp(rawAvailability, 'announced')),
+        status: toStringOrUndefined(getOwnProp(rawAvailability, 'status')),
+        prices_msrp: toStringOrUndefined(getOwnProp(rawAvailability, 'prices_msrp')),
       })
     : undefined;
 
-  const rawDesign = asRecord(root.design);
+  const rawDesign = asRecord(getOwnProp(root, 'design'));
   const designParsed = rawDesign
     ? DesignSchema.safeParse({
-        dimensions: toStringOrUndefined(rawDesign.dimensions),
-        weight_g: toBoundedNumberOrUndefined(rawDesign.weight_g, 25000),
-        materials: toStringOrUndefined(rawDesign.materials),
-        build: toStringOrUndefined(rawDesign.build),
-        resistance: toStringOrUndefined(rawDesign.resistance),
-        biometrics: toStringOrUndefined(rawDesign.biometrics),
-        keys: toStringOrUndefined(rawDesign.keys),
-        colors: sanitizeColorList(rawDesign.colors),
+        dimensions: toStringOrUndefined(getOwnProp(rawDesign, 'dimensions')),
+        weight_g: toBoundedNumberOrUndefined(getOwnProp(rawDesign, 'weight_g'), 25000),
+        materials: toStringOrUndefined(getOwnProp(rawDesign, 'materials')),
+        build: toStringOrUndefined(getOwnProp(rawDesign, 'build')),
+        resistance: toStringOrUndefined(getOwnProp(rawDesign, 'resistance')),
+        biometrics: toStringOrUndefined(getOwnProp(rawDesign, 'biometrics')),
+        keys: toStringOrUndefined(getOwnProp(rawDesign, 'keys')),
+        colors: sanitizeColorList(getOwnProp(rawDesign, 'colors')),
       })
     : undefined;
 
-  const rawDisplay = asRecord(root.display);
+  const rawDisplay = asRecord(getOwnProp(root, 'display'));
   const displayParsed = rawDisplay
     ? DisplaySchema.safeParse({
-        size_inch: toBoundedNumberOrUndefined(rawDisplay.size_inch, 120),
-        type: toStringOrUndefined(rawDisplay.type),
-        resolution: toStringOrUndefined(rawDisplay.resolution),
-        refresh_rate_hz: toBoundedIntOrUndefined(rawDisplay.refresh_rate_hz, 1000),
-        ppi: toBoundedIntOrUndefined(rawDisplay.ppi, 5000),
-        protection: toStringOrUndefined(rawDisplay.protection),
-        features: toStringOrUndefined(rawDisplay.features),
+        size_inch: toBoundedNumberOrUndefined(getOwnProp(rawDisplay, 'size_inch'), 120),
+        type: toStringOrUndefined(getOwnProp(rawDisplay, 'type')),
+        resolution: toStringOrUndefined(getOwnProp(rawDisplay, 'resolution')),
+        refresh_rate_hz: toBoundedIntOrUndefined(getOwnProp(rawDisplay, 'refresh_rate_hz'), 1000),
+        ppi: toBoundedIntOrUndefined(getOwnProp(rawDisplay, 'ppi'), 5000),
+        protection: toStringOrUndefined(getOwnProp(rawDisplay, 'protection')),
+        features: toStringOrUndefined(getOwnProp(rawDisplay, 'features')),
       })
     : undefined;
 
-  const rawHardware = asRecord(root.hardware);
+  const rawHardware = asRecord(getOwnProp(root, 'hardware'));
   const hardwareParsed = rawHardware
     ? HardwareSchema.safeParse({
-        chipset: toStringOrUndefined(rawHardware.chipset),
-        cpu: toStringOrUndefined(rawHardware.cpu),
-        gpu: toStringOrUndefined(rawHardware.gpu),
-        ram_gb: toBoundedIntOrUndefined(rawHardware.ram_gb, 2048),
-        storage_gb: toBoundedIntOrUndefined(rawHardware.storage_gb, 65536),
-        storage_expansion: toStringOrUndefined(rawHardware.storage_expansion),
-        os: toStringOrUndefined(rawHardware.os),
+        chipset: toStringOrUndefined(getOwnProp(rawHardware, 'chipset')),
+        cpu: toStringOrUndefined(getOwnProp(rawHardware, 'cpu')),
+        gpu: toStringOrUndefined(getOwnProp(rawHardware, 'gpu')),
+        ram_gb: toBoundedIntOrUndefined(getOwnProp(rawHardware, 'ram_gb'), 2048),
+        storage_gb: toBoundedIntOrUndefined(getOwnProp(rawHardware, 'storage_gb'), 65536),
+        storage_expansion: toStringOrUndefined(getOwnProp(rawHardware, 'storage_expansion')),
+        os: toStringOrUndefined(getOwnProp(rawHardware, 'os')),
       })
     : undefined;
 
-  const rawBattery = asRecord(root.battery);
+  const rawBattery = asRecord(getOwnProp(root, 'battery'));
   const batteryParsed = rawBattery
     ? BatterySchema.safeParse({
-        capacity_mah: toBoundedIntOrUndefined(rawBattery.capacity_mah, 500000),
-        type: toStringOrUndefined(rawBattery.type),
-        charging: toStringOrUndefined(rawBattery.charging),
-        fast_charging_w: toBoundedNumberOrUndefined(rawBattery.fast_charging_w, 1000, true),
+        capacity_mah: toBoundedIntOrUndefined(getOwnProp(rawBattery, 'capacity_mah'), 500000),
+        type: toStringOrUndefined(getOwnProp(rawBattery, 'type')),
+        charging: toStringOrUndefined(getOwnProp(rawBattery, 'charging')),
+        fast_charging_w: toBoundedNumberOrUndefined(
+          getOwnProp(rawBattery, 'fast_charging_w'),
+          1000,
+          true
+        ),
         reverse_charging:
-          toBooleanOrUndefined(rawBattery.reverse_charging) ??
-          toStringOrUndefined(rawBattery.reverse_charging),
+          toBooleanOrUndefined(getOwnProp(rawBattery, 'reverse_charging')) ??
+          toStringOrUndefined(getOwnProp(rawBattery, 'reverse_charging')),
       })
     : undefined;
 
-  const rawCamera = asRecord(root.camera);
+  const rawCamera = asRecord(getOwnProp(root, 'camera'));
   const cameraParsed = rawCamera
     ? CameraSchema.safeParse({
-        rear_setup: toStringOrUndefined(rawCamera.rear_setup),
-        main_camera: toStringOrUndefined(rawCamera.main_camera),
-        second_camera: toStringOrUndefined(rawCamera.second_camera),
-        third_camera: toStringOrUndefined(rawCamera.third_camera),
-        fourth_camera: toStringOrUndefined(rawCamera.fourth_camera),
-        flash: toStringOrUndefined(rawCamera.flash),
-        video_recording: toStringOrUndefined(rawCamera.video_recording),
-        front_camera: toStringOrUndefined(rawCamera.front_camera),
+        rear_setup: toStringOrUndefined(getOwnProp(rawCamera, 'rear_setup')),
+        main_camera: toStringOrUndefined(getOwnProp(rawCamera, 'main_camera')),
+        second_camera: toStringOrUndefined(getOwnProp(rawCamera, 'second_camera')),
+        third_camera: toStringOrUndefined(getOwnProp(rawCamera, 'third_camera')),
+        fourth_camera: toStringOrUndefined(getOwnProp(rawCamera, 'fourth_camera')),
+        flash: toStringOrUndefined(getOwnProp(rawCamera, 'flash')),
+        video_recording: toStringOrUndefined(getOwnProp(rawCamera, 'video_recording')),
+        front_camera: toStringOrUndefined(getOwnProp(rawCamera, 'front_camera')),
       })
     : undefined;
 
-  const rawConnectivity = asRecord(root.connectivity);
+  const rawConnectivity = asRecord(getOwnProp(root, 'connectivity'));
   const connectivityParsed = rawConnectivity
     ? ConnectivitySchema.safeParse({
-        bluetooth: toStringOrUndefined(rawConnectivity.bluetooth),
-        wlan: toStringOrUndefined(rawConnectivity.wlan),
-        usb: toStringOrUndefined(rawConnectivity.usb),
-        sensors: toStringOrUndefined(rawConnectivity.sensors),
-        location: toStringOrUndefined(rawConnectivity.location),
-        nfc: toBooleanOrUndefined(rawConnectivity.nfc),
-        other: toStringOrUndefined(rawConnectivity.other),
+        bluetooth: toStringOrUndefined(getOwnProp(rawConnectivity, 'bluetooth')),
+        wlan: toStringOrUndefined(getOwnProp(rawConnectivity, 'wlan')),
+        usb: toStringOrUndefined(getOwnProp(rawConnectivity, 'usb')),
+        sensors: toStringOrUndefined(getOwnProp(rawConnectivity, 'sensors')),
+        location: toStringOrUndefined(getOwnProp(rawConnectivity, 'location')),
+        nfc: toBooleanOrUndefined(getOwnProp(rawConnectivity, 'nfc')),
+        other: toStringOrUndefined(getOwnProp(rawConnectivity, 'other')),
       })
     : undefined;
 
-  const rawCellular = asRecord(root.cellular);
+  const rawCellular = asRecord(getOwnProp(root, 'cellular'));
   const cellularParsed = rawCellular
     ? CellularSchema.safeParse({
-        has_5g: toBooleanOrUndefined(rawCellular.has_5g),
-        bands_5g: toStringOrUndefined(rawCellular.bands_5g),
-        bands_4g: toStringOrUndefined(rawCellular.bands_4g),
-        bands_3g: toStringOrUndefined(rawCellular.bands_3g),
-        bands_2g: toStringOrUndefined(rawCellular.bands_2g),
-        technology: toStringOrUndefined(rawCellular.technology),
-        data_speed: toStringOrUndefined(rawCellular.data_speed),
-        sim_type: toStringOrUndefined(rawCellular.sim_type),
-        volte: toBooleanOrUndefined(rawCellular.volte),
-        vowifi: toBooleanOrUndefined(rawCellular.vowifi),
+        has_5g: toBooleanOrUndefined(getOwnProp(rawCellular, 'has_5g')),
+        bands_5g: toStringOrUndefined(getOwnProp(rawCellular, 'bands_5g')),
+        bands_4g: toStringOrUndefined(getOwnProp(rawCellular, 'bands_4g')),
+        bands_3g: toStringOrUndefined(getOwnProp(rawCellular, 'bands_3g')),
+        bands_2g: toStringOrUndefined(getOwnProp(rawCellular, 'bands_2g')),
+        technology: toStringOrUndefined(getOwnProp(rawCellular, 'technology')),
+        data_speed: toStringOrUndefined(getOwnProp(rawCellular, 'data_speed')),
+        sim_type: toStringOrUndefined(getOwnProp(rawCellular, 'sim_type')),
+        volte: toBooleanOrUndefined(getOwnProp(rawCellular, 'volte')),
+        vowifi: toBooleanOrUndefined(getOwnProp(rawCellular, 'vowifi')),
       })
     : undefined;
 
-  const rawMultimedia = asRecord(root.multimedia);
+  const rawMultimedia = asRecord(getOwnProp(root, 'multimedia'));
   const multimediaParsed = rawMultimedia
     ? MultimediaSchema.safeParse({
-        loudspeaker: toStringOrUndefined(rawMultimedia.loudspeaker),
-        headphone_jack_35mm: toBooleanOrUndefined(rawMultimedia.headphone_jack_35mm),
-        audio_features: toStringOrUndefined(rawMultimedia.audio_features),
+        loudspeaker: toStringOrUndefined(getOwnProp(rawMultimedia, 'loudspeaker')),
+        headphone_jack_35mm: toBooleanOrUndefined(getOwnProp(rawMultimedia, 'headphone_jack_35mm')),
+        audio_features: toStringOrUndefined(getOwnProp(rawMultimedia, 'audio_features')),
       })
     : undefined;
 
-  const rawRegulatory = asRecord(root.regulatory);
+  const rawRegulatory = asRecord(getOwnProp(root, 'regulatory'));
   const regulatoryParsed = rawRegulatory
     ? RegulatorySchema.safeParse({
-        fcc_approval: toStringOrUndefined(rawRegulatory.fcc_approval),
-        sar_head: toStringOrUndefined(rawRegulatory.sar_head),
-        sar_body: toStringOrUndefined(rawRegulatory.sar_body),
-        sar_simultaneous: toStringOrUndefined(rawRegulatory.sar_simultaneous),
-        certifications: toStringOrUndefined(rawRegulatory.certifications),
+        fcc_approval: toStringOrUndefined(getOwnProp(rawRegulatory, 'fcc_approval')),
+        sar_head: toStringOrUndefined(getOwnProp(rawRegulatory, 'sar_head')),
+        sar_body: toStringOrUndefined(getOwnProp(rawRegulatory, 'sar_body')),
+        sar_simultaneous: toStringOrUndefined(getOwnProp(rawRegulatory, 'sar_simultaneous')),
+        certifications: toStringOrUndefined(getOwnProp(rawRegulatory, 'certifications')),
       })
     : undefined;
 
   // Typed per-category facts (DOS/Rate#1923): sanitized to `CustomFieldsSchema` bounds so
   // one bad entry never fails the whole specification parse below.
-  const customFields = sanitizeCustomFields(root.custom_fields);
+  const customFields = sanitizeCustomFields(getOwnProp(root, 'custom_fields'));
 
   const candidateSpecs: Record<string, unknown> = {
-    category_slug: toStringOrUndefined(root.category_slug, 64),
+    category_slug: toStringOrUndefined(getOwnProp(root, 'category_slug'), 64),
     ...(customFields ? { custom_fields: customFields } : {}),
     availability: availabilityParsed?.success ? availabilityParsed.data : undefined,
     design: designParsed?.success ? designParsed.data : undefined,
@@ -1136,86 +1237,87 @@ ${buildSchemaHint(categorySlug)}`;
         return null;
       }
 
-      const data = (await response.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-        usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
-      };
-      const promptTokens = toBoundedIntOrUndefined(data?.usage?.prompt_tokens, 10_000_000, true);
-      const completionTokens = toBoundedIntOrUndefined(
-        data?.usage?.completion_tokens,
-        10_000_000,
-        true
-      );
-      this.usage.promptTokens += promptTokens ?? 0;
-      this.usage.completionTokens += completionTokens ?? 0;
-      const rawContent: string | undefined = data?.choices?.[0]?.message?.content;
-      if (!rawContent) {
+      let data: unknown;
+      try {
+        data = await response.json();
+      } catch (parseErr: unknown) {
+        releaseResponseBody(response);
+        const errMsg = parseErr instanceof Error ? parseErr.message : String(parseErr);
+        logger.warn(
+          'spec_enrich.invalid_json',
+          `Invalid JSON response body from ${this.provider}: ${errMsg}`,
+          { provider: this.provider }
+        );
+        return null;
+      }
+
+      const usage = extractSpecEnrichUsage(data);
+      this.usage.promptTokens += usage.promptTokens;
+      this.usage.completionTokens += usage.completionTokens;
+
+      const completion = extractSpecEnrichCompletion(data);
+      if (!completion) {
         logger.warn('spec_enrich.empty_response', `Empty message content from ${this.provider}`, {
           provider: this.provider,
         });
         return null;
       }
 
-      const cleanedJson = extractJsonObjectString(rawContent);
-      const rawParsed: unknown = JSON.parse(cleanedJson);
-      if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+      const cleanedJson = extractJsonObjectString(completion.content);
+      let rawParsed: unknown;
+      try {
+        rawParsed = JSON.parse(cleanedJson);
+      } catch (jsonErr: unknown) {
+        const errMsg = jsonErr instanceof Error ? jsonErr.message : String(jsonErr);
+        logger.warn(
+          'spec_enrich.invalid_json',
+          `Invalid JSON completion content from ${this.provider}: ${errMsg}`,
+          { provider: this.provider }
+        );
         return null;
       }
-      const parsedJson = rawParsed as Record<string, unknown>;
-      const specifications = sanitizeSpecifications(parsedJson.specifications || parsedJson);
-      // `custom_fields` hold facts a crawler read from the listing (DOS/Rate#1923); a model
-      // answer must not add or override them.
-      delete specifications.custom_fields;
+
+      const payloadFields = extractEnrichPayloadFields(rawParsed);
+      if (!payloadFields) {
+        return null;
+      }
+      const { specifications, rawKeySpecs } = payloadFields;
 
       const ramGb =
-        safeParamRamGb ??
-        toBoundedIntOrUndefined(parsedJson.ram_gb, 2048) ??
-        specifications.hardware?.ram_gb ??
-        null;
+        safeParamRamGb ?? payloadFields.ramGb ?? specifications.hardware?.ram_gb ?? null;
 
       const storageGb =
         safeParamStorageGb ??
-        toBoundedIntOrUndefined(parsedJson.storage_gb, 65536) ??
+        payloadFields.storageGb ??
         specifications.hardware?.storage_gb ??
         null;
 
       const screenSizeInch =
-        toBoundedNumberOrUndefined(parsedJson.screen_size_inch, 120) ??
-        specifications.display?.size_inch ??
-        null;
+        payloadFields.screenSizeInch ?? specifications.display?.size_inch ?? null;
 
-      const batteryMah =
-        toBoundedIntOrUndefined(parsedJson.battery_mah, 500000) ??
-        specifications.battery?.capacity_mah ??
-        null;
+      const batteryMah = payloadFields.batteryMah ?? specifications.battery?.capacity_mah ?? null;
 
-      const has5g = toBooleanOrUndefined(parsedJson.has_5g) ?? specifications.cellular?.has_5g;
+      const has5g = payloadFields.has5g ?? specifications.cellular?.has_5g;
 
       if (specifications.hardware) {
         if (ramGb !== null) specifications.hardware.ram_gb = ramGb;
         if (storageGb !== null) specifications.hardware.storage_gb = storageGb;
       }
 
-      const rawKeySpecs =
-        parsedJson.key_specs &&
-        typeof parsedJson.key_specs === 'object' &&
-        !Array.isArray(parsedJson.key_specs)
-          ? (parsedJson.key_specs as Record<string, unknown>)
-          : {};
       const keySpecsCandidate: KeySpecs = {
         screen:
-          sanitizeKeySpecText(rawKeySpecs.screen) ||
+          sanitizeKeySpecText(getOwnProp(rawKeySpecs, 'screen')) ||
           (screenSizeInch
             ? `${screenSizeInch}" ${specifications.display?.type?.split(',')[0] || 'OLED'}`
             : undefined),
         chip:
-          sanitizeKeySpecText(rawKeySpecs.chip) ||
+          sanitizeKeySpecText(getOwnProp(rawKeySpecs, 'chip')) ||
           specifications.hardware?.chipset?.split('(')[0]?.trim(),
         camera:
-          sanitizeKeySpecText(rawKeySpecs.camera) ||
+          sanitizeKeySpecText(getOwnProp(rawKeySpecs, 'camera')) ||
           specifications.camera?.main_camera?.split(',')[0]?.trim(),
         battery:
-          sanitizeKeySpecText(rawKeySpecs.battery) ||
+          sanitizeKeySpecText(getOwnProp(rawKeySpecs, 'battery')) ||
           (batteryMah
             ? `${batteryMah} mAh${specifications.battery?.fast_charging_w ? ` (${specifications.battery.fast_charging_w}W)` : ''}`
             : undefined),
@@ -1224,8 +1326,8 @@ ${buildSchemaHint(categorySlug)}`;
             ? storageGb >= 1024 && storageGb % 512 === 0
               ? `${storageGb / 1024}TB`
               : `${storageGb}GB`
-            : sanitizeKeySpecText(rawKeySpecs.storage),
-        ram: ramGb !== null ? `${ramGb}GB` : sanitizeKeySpecText(rawKeySpecs.ram),
+            : sanitizeKeySpecText(getOwnProp(rawKeySpecs, 'storage')),
+        ram: ramGb !== null ? `${ramGb}GB` : sanitizeKeySpecText(getOwnProp(rawKeySpecs, 'ram')),
       };
 
       const keySpecsParsed = KeySpecsSchema.safeParse(keySpecsCandidate);
@@ -1258,8 +1360,8 @@ ${buildSchemaHint(categorySlug)}`;
           screen: keySpecs.screen ?? null,
           battery: keySpecs.battery ?? null,
           category: catKey,
-          usagePromptTok: promptTokens ?? null,
-          usageCompletionTok: completionTokens ?? null,
+          usagePromptTok: completion.promptTokens,
+          usageCompletionTok: completion.completionTokens,
         }
       );
       return result;

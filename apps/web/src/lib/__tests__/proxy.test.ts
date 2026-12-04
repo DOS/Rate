@@ -362,6 +362,11 @@ async function main() {
       '/compare/nokia-7.2-vs-nokia-8.1',
       'cs',
     ],
+    ['/en/developers', '/developers', 'en'],
+    ['/en/faq', '/faq', 'en'],
+    ['/cs/about-us', '/about-us', 'cs'],
+    ['/en/privacy-policy', '/privacy-policy', 'en'],
+    ['/cs/contact-us', '/contact-us', 'cs'],
   ] as const) {
     const res = localeProxy(
       new NextRequest(`https://rate.vn${prefixed}`, {
@@ -474,14 +479,22 @@ async function main() {
     assert.equal(asyncProxyRes.headers.get('x-middleware-rewrite'), null);
   }
 
-  for (const pagePath of ['/', '/developers', '/smartphones/nokia-8.1']) {
+  for (const pagePath of [
+    '/',
+    '/developers',
+    '/faq',
+    '/about-us',
+    '/privacy-policy',
+    '/contact-us',
+    '/smartphones/nokia-8.1',
+  ]) {
     assert.equal(isDirectNonLocalePath(pagePath), false);
   }
 
   const expectedLinkHeader =
     '</.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain"';
 
-  // DOS/Rate#2688: Accept: text/markdown negotiates clean Markdown rewrites on
+  // DOS/Rate#2688, #2703: Accept: text/markdown negotiates clean Markdown rewrites on
   // negotiable public paths, while browsers / HTML / RSC / prefetch keep HTML
   // with Vary: Accept and HTTP Link discovery headers.
   for (const [negotiablePath, cookieLocale, expectedLocale] of [
@@ -489,6 +502,11 @@ async function main() {
     ['/deals', 'en', 'en'],
     ['/leaderboard', 'cs', 'cs'],
     ['/merchants', undefined, 'vi'],
+    ['/developers', 'en', 'en'],
+    ['/faq', undefined, 'vi'],
+    ['/about-us', 'cs', 'cs'],
+    ['/privacy-policy', undefined, 'vi'],
+    ['/contact-us', 'en', 'en'],
     ['/merchants/anker.vn', 'en', 'en'],
     ['/compare/nokia-7.2-vs-nokia-8.1', 'cs', 'cs'],
     ['/smartphones', undefined, 'vi'],

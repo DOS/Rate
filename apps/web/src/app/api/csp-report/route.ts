@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { CSP_INLINE_POLICY_TAG } from '@/lib/csp';
+import { parseCspViolations } from '@/lib/csp-report-parser';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('csp');
@@ -7,8 +8,6 @@ const log = createLogger('csp');
 // A legacy report is a few hundred bytes and a Reporting API batch holds a few dozen: anything
 // larger is not a report.
 const MAX_REPORT_BYTES = 16 * 1024;
-// Entries read from one batch; the rest of a batch is dropped (DOS/Rate#2239).
-const MAX_BATCH_ENTRIES = 20;
 // The body types a browser sends a violation report as; any other type is not one, and the
 // endpoint answers before it reads the body. No type at all is read as before.
 const REPORT_CONTENT_TYPES = [
@@ -22,24 +21,13 @@ const DEDUPE_WINDOW_MS = 10 * 60 * 1000;
 const MAX_DISTINCT = 200;
 const seen = new Map<string, number>();
 
-/** The path of a URL, or the scheme/keyword a CSP report gives ("inline", "eval"). */
-function shortUrl(value: unknown): string | undefined {
-  if (typeof value !== 'string' || !value) return undefined;
-  try {
-    const url = new URL(value);
-    return `${url.origin}${url.pathname}`.slice(0, 200);
-  } catch {
-    return value.slice(0, 40);
-  }
-}
-
 /** The body as text, or null once it passes `limit` bytes (stops reading there). */
 async function readCapped(
   request: Request,
   limit: number
 ): Promise<string | null> {
   const declared = Number(request.headers.get('content-length') ?? 0);
-  if (declared > limit) return null;
+  if (Number.isFinite(declared) && declared > limit) return null;
   if (!request.body) return '';
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -77,65 +65,6 @@ function firstInWindow(key: string, now: number): boolean {
   return true;
 }
 
-/** One violation report in the shape both wire formats are read into. */
-interface Violation {
-  directive: string;
-  page: string | undefined;
-  blocked: string | undefined;
-  source: string | undefined;
-  line: number | undefined;
-}
-
-function textOf(value: unknown, max: number): string {
-  return typeof value === 'string' ? value.slice(0, max) : '';
-}
-
-/** A legacy `report-uri` body: `{ "csp-report": { "document-uri": ... } }`. */
-function fromLegacy(report: Record<string, unknown>): Violation {
-  return {
-    directive: String(
-      report['effective-directive'] ?? report['violated-directive'] ?? ''
-    ).slice(0, 60),
-    page: shortUrl(report['document-uri']),
-    blocked: shortUrl(report['blocked-uri']),
-    source: shortUrl(report['source-file']),
-    line: Number(report['line-number']) || undefined,
-  };
-}
-
-/** A Reporting API entry: `{ type: "csp-violation", body: { documentURL, ... } }`. */
-function fromReportingApi(body: Record<string, unknown>): Violation {
-  return {
-    directive: (
-      textOf(body['effectiveDirective'], 60) ||
-      textOf(body['violatedDirective'], 60)
-    ).slice(0, 60),
-    page: shortUrl(body['documentURL']),
-    blocked: shortUrl(body['blockedURL']),
-    source: shortUrl(body['sourceFile']),
-    line: Number(body['lineNumber']) || undefined,
-  };
-}
-
-/** The violations a body holds, in either wire format, at most `MAX_BATCH_ENTRIES`. */
-function violationsOf(parsed: unknown): Violation[] {
-  if (Array.isArray(parsed)) {
-    const out: Violation[] = [];
-    for (const entry of parsed.slice(0, MAX_BATCH_ENTRIES)) {
-      if (!entry || typeof entry !== 'object') continue;
-      const { type, body } = entry as { type?: unknown; body?: unknown };
-      if (type !== 'csp-violation' || !body || typeof body !== 'object')
-        continue;
-      out.push(fromReportingApi(body as Record<string, unknown>));
-    }
-    return out;
-  }
-  const report = (parsed as { 'csp-report'?: unknown } | null)?.['csp-report'];
-  return report && typeof report === 'object'
-    ? [fromLegacy(report as Record<string, unknown>)]
-    : [];
-}
-
 /** True for a body type a browser reports violations with, or none at all. */
 function isReportContentType(header: string | null): boolean {
   if (!header) return true;
@@ -167,7 +96,13 @@ export async function POST(request: Request) {
     }
     const text = await readCapped(request, MAX_REPORT_BYTES);
     if (!text) return noContentResponse();
-    const violations = violationsOf(JSON.parse(text));
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return noContentResponse();
+    }
+    const violations = parseCspViolations(parsed);
     if (violations.length === 0) return noContentResponse();
     const url = new URL(request.url);
     const origin = url.origin;

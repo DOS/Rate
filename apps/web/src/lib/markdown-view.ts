@@ -158,9 +158,22 @@ function isValidMarkdownComparePin(raw: string): boolean {
   );
 }
 
+const STATIC_NEGOTIABLE_PATHS = new Set([
+  '/',
+  '/deals',
+  '/leaderboard',
+  '/merchants',
+  '/developers',
+  '/faq',
+  '/about-us',
+  '/privacy-policy',
+  '/contact-us',
+]);
+
 /**
  * Normalizes and validates whether a pathname supports Markdown content negotiation:
  * `/`, `/deals`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare/{versus}`,
+ * `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`,
  * `/{category}`, `/{category}/{slug}`.
  */
 export function normalizeMarkdownPath(pathname: string): string | null {
@@ -189,12 +202,7 @@ export function normalizeMarkdownPath(pathname: string): string | null {
     return null;
   }
 
-  if (
-    trimmed === '/' ||
-    trimmed === '/deals' ||
-    trimmed === '/leaderboard' ||
-    trimmed === '/merchants'
-  ) {
+  if (STATIC_NEGOTIABLE_PATHS.has(trimmed)) {
     return trimmed;
   }
 
@@ -1074,6 +1082,285 @@ export function renderMerchantsDirectoryMarkdown(
     }
     lines.push('');
   }
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderDevelopersMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  title: string;
+  subtitle: string;
+}
+
+export function renderDevelopersMarkdown(
+  options: RenderDevelopersMarkdownInput
+): string {
+  const locale = normalizeRateLocale(options.locale);
+  const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
+  const title = escapeMarkdownText(options.title, 200) || 'Rate.vn Developers';
+  const subtitle = escapeMarkdownText(options.subtitle, 600);
+
+  const lines: string[] = [
+    `# ${title}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/developers`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    ...(subtitle ? ['', subtitle] : []),
+    '',
+    '## Public APIs & AI Discovery',
+    '',
+    `- Rate REST API v1 Base: ${CANONICAL_RATE_ORIGIN}/api/v1/rate`,
+    `- OpenAPI 3.1.0 Specification: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+    `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
+    `- MCP Server (Streamable HTTP): ${CANONICAL_RATE_ORIGIN}/api/mcp`,
+    `- MCP Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
+    `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
+    `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
+    '',
+    '## Content Negotiation & Localization',
+    '',
+    '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/deals`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept` and `X-Robots-Tag: noindex`.',
+    `- Direct Markdown Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path={route}&locale=vi|en|cs`,
+    '- Supported Locales: `?locale=vi|en|cs` (`vi` default, `en`, `cs`).',
+    '',
+    '## 5-Star Rating Policy',
+    '',
+    '- All user-facing ratings (buyer, expert, criteria, and combined scores) are strictly normalized and displayed on the 5-star scale (`★ X.X/5`).',
+    '',
+  ];
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderFaqMarkdownItem {
+  question: string;
+  answer: string;
+}
+
+export interface RenderFaqMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  title: string;
+  subtitle: string;
+  items: readonly RenderFaqMarkdownItem[];
+}
+
+export function renderFaqMarkdown(options: RenderFaqMarkdownInput): string {
+  const locale = normalizeRateLocale(options.locale);
+  const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
+  const title = escapeMarkdownText(options.title, 200) || 'Rate.vn FAQ';
+  const subtitle = escapeMarkdownText(options.subtitle, 600);
+
+  const lines: string[] = [
+    `# ${title}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/faq`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    ...(subtitle ? ['', subtitle] : []),
+    '',
+  ];
+
+  options.items.forEach((item, idx) => {
+    const question = escapeMarkdownText(item.question, 300);
+    const answer = escapeMarkdownText(item.answer, 1500);
+    if (!question && !answer) return;
+    lines.push(`## Q${idx + 1}: ${question}`, '', answer, '');
+  });
+
+  lines.push(
+    '## Related Links',
+    '',
+    `- [About Rate.vn](${CANONICAL_RATE_ORIGIN}/about-us)`,
+    `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
+    `- [Rate.vn Home](${CANONICAL_RATE_ORIGIN}/)`,
+    ''
+  );
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderAboutMarkdownBullet {
+  title: string;
+  desc: string;
+}
+
+export interface RenderAboutMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  title: string;
+  subtitle: string;
+  bullets: readonly RenderAboutMarkdownBullet[];
+}
+
+export function renderAboutMarkdown(options: RenderAboutMarkdownInput): string {
+  const locale = normalizeRateLocale(options.locale);
+  const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
+  const title = escapeMarkdownText(options.title, 200) || 'About Rate.vn';
+  const subtitle = escapeMarkdownText(options.subtitle, 800);
+
+  const lines: string[] = [
+    `# ${title}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/about-us`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    '',
+    '## Mission & Overview',
+    '',
+    ...(subtitle ? [subtitle, ''] : []),
+  ];
+
+  if (options.bullets.length > 0) {
+    lines.push('## Methodology & Open-Core Principles', '');
+    for (const bullet of options.bullets) {
+      const bulletTitle = escapeMarkdownText(
+        bullet.title.replace(/:+$/, ''),
+        200
+      );
+      const bulletDesc = escapeMarkdownText(bullet.desc, 1500);
+      if (!bulletTitle && !bulletDesc) continue;
+      lines.push(`### ${bulletTitle}`, '', bulletDesc, '');
+    }
+  }
+
+  lines.push(
+    '## Related Links',
+    '',
+    `- [FAQ](${CANONICAL_RATE_ORIGIN}/faq)`,
+    `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
+    `- [Verified Merchants Directory](${CANONICAL_RATE_ORIGIN}/merchants)`,
+    ''
+  );
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderPrivacyPolicyMarkdownSection {
+  title: string;
+  desc: string;
+}
+
+export interface RenderPrivacyPolicyMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  title: string;
+  subtitle: string;
+  sections: readonly RenderPrivacyPolicyMarkdownSection[];
+  notes?: readonly RenderPrivacyPolicyMarkdownSection[];
+}
+
+export function renderPrivacyPolicyMarkdown(
+  options: RenderPrivacyPolicyMarkdownInput
+): string {
+  const locale = normalizeRateLocale(options.locale);
+  const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
+  const title =
+    escapeMarkdownText(options.title, 200) ||
+    'Privacy Policy & Data Protection';
+  const subtitle = escapeMarkdownText(options.subtitle, 800);
+
+  const lines: string[] = [
+    `# ${title}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/privacy-policy`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    ...(subtitle ? ['', subtitle] : []),
+    '',
+  ];
+
+  for (const section of options.sections) {
+    const sectionTitle = escapeMarkdownText(section.title, 200);
+    const sectionDesc = escapeMarkdownText(section.desc, 4000);
+    if (!sectionTitle && !sectionDesc) continue;
+    lines.push(`## ${sectionTitle}`, '', sectionDesc, '');
+  }
+
+  if (options.notes && options.notes.length > 0) {
+    for (const note of options.notes) {
+      const noteTitle = escapeMarkdownText(note.title, 200);
+      const noteDesc = escapeMarkdownText(note.desc, 1500);
+      if (!noteTitle && !noteDesc) continue;
+      lines.push(`## ${noteTitle}`, '', noteDesc, '');
+    }
+  }
+
+  lines.push(
+    '## Related Links',
+    '',
+    `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
+    `- [Contact & Reporting](${CANONICAL_RATE_ORIGIN}/contact-us)`,
+    `- [About Rate.vn](${CANONICAL_RATE_ORIGIN}/about-us)`,
+    ''
+  );
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderContactUsMarkdownSection {
+  title: string;
+  desc: string;
+}
+
+export interface RenderContactUsMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  title: string;
+  subtitle: string;
+  channels: readonly RenderContactUsMarkdownSection[];
+  officialContactTitle?: string;
+  officialContactDesc?: string;
+}
+
+export function renderContactUsMarkdown(
+  options: RenderContactUsMarkdownInput
+): string {
+  const locale = normalizeRateLocale(options.locale);
+  const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
+  const title =
+    escapeMarkdownText(options.title, 200) ||
+    'Contact & Suspicious Merchant Reporting';
+  const subtitle = escapeMarkdownText(options.subtitle, 1000);
+
+  const lines: string[] = [
+    `# ${title}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/contact-us`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    ...(subtitle ? ['', subtitle] : []),
+    '',
+  ];
+
+  for (const channel of options.channels) {
+    const channelTitle = escapeMarkdownText(channel.title, 200);
+    const channelDesc = escapeMarkdownText(channel.desc, 1500);
+    if (!channelTitle && !channelDesc) continue;
+    lines.push(`## ${channelTitle}`, '', channelDesc, '');
+  }
+
+  const officialTitle = escapeMarkdownText(options.officialContactTitle, 200);
+  const officialDesc = escapeMarkdownText(options.officialContactDesc, 1500);
+  if (officialTitle || officialDesc) {
+    lines.push(
+      `## ${officialTitle || 'Official Contact'}`,
+      '',
+      ...(officialDesc ? [officialDesc, ''] : [])
+    );
+  }
+
+  lines.push(
+    '## Related Links',
+    '',
+    `- [FAQ](${CANONICAL_RATE_ORIGIN}/faq)`,
+    `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
+    `- [Privacy Policy](${CANONICAL_RATE_ORIGIN}/privacy-policy)`,
+    `- [Verified Merchants Directory](${CANONICAL_RATE_ORIGIN}/merchants)`,
+    ''
+  );
 
   return finalizeMarkdown(lines);
 }

@@ -1602,6 +1602,28 @@ export function getAiReviewBatchJsonSchema(): Record<string, unknown> {
   return z.toJSONSchema(AiReviewBatchResponseSchema) as Record<string, unknown>;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Extracts a non-empty `choices[0].message.content` string from an AI chat-completion
+ * response payload, returning `null` if any structural invariant fails.
+ */
+export function extractAiChatCompletionContent(payload: unknown): string | null {
+  if (!isPlainObject(payload) || !Object.hasOwn(payload, 'choices')) return null;
+  if (!Array.isArray(payload.choices) || payload.choices.length === 0) return null;
+  const firstChoice = payload.choices[0];
+  if (!isPlainObject(firstChoice) || !Object.hasOwn(firstChoice, 'message')) return null;
+  const message = firstChoice.message;
+  if (!isPlainObject(message) || !Object.hasOwn(message, 'content')) return null;
+  const content = message.content;
+  if (typeof content !== 'string' || content.trim().length === 0) return null;
+  return content;
+}
+
 /**
  * Provider-Agnostic AI Review Analyzer & JReviews Scoring Engine
  * Supports Products & Services across Shopee, Lazada, Tiki, TikTok Shop, Facebook, Website
@@ -2170,10 +2192,14 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
           releaseResponseBody(response);
           continue;
         }
-        const data = (await response.json()) as {
-          choices?: Array<{ message?: { content?: string } }>;
-        };
-        const rawContent: string | undefined = data?.choices?.[0]?.message?.content;
+        let data: unknown;
+        try {
+          data = await response.json();
+        } catch {
+          releaseResponseBody(response);
+          continue;
+        }
+        const rawContent = extractAiChatCompletionContent(data);
         if (!rawContent) continue;
 
         let parsed: RawAiReviewBatch;

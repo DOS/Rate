@@ -5192,7 +5192,7 @@ export function buildRateLlmsTxt(): string {
     '- [Full AI Knowledge Digest (/llms-full.txt)](https://rate.vn/llms-full.txt): Comprehensive Markdown reference covering all 11 MCP tools, 36 categories, strict 5-star rating policy, 6-axis Review Trust Model v2, Price Truth engine, REST API v1, and Markdown content negotiation.',
     '- [RFC 9727 API Catalog](https://rate.vn/.well-known/api-catalog): Machine-readable JSON linkset (`application/linkset+json`) linking OpenAPI, developer docs, health status, MCP descriptor, `/llms.txt`, and `/llms-full.txt`.',
     '- [XML Sitemap](https://rate.vn/sitemap.xml): Canonical URLs and last-modified timestamps for published items, categories, and merchants.',
-    '- Markdown Content Negotiation (`Accept: text/markdown` & `GET /api/v1/rate/markdown`): Request `Accept: text/markdown` on `/`, `/deals`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare/{versus}`, `/{category}`, or `/{category}/{slug}` (or query `GET https://rate.vn/api/v1/rate/markdown?path=/&locale=vi|en|cs`) for token-efficient Markdown views with canonical URLs, `Observed At` timestamps, VND pricing, and 5-star ratings.',
+    '- Markdown Content Negotiation (`Accept: text/markdown` & `GET /api/v1/rate/markdown`): Request `Accept: text/markdown` on `/`, `/deals`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, or `/{category}/{slug}` (or query `GET https://rate.vn/api/v1/rate/markdown?path=/&locale=vi|en|cs`) for token-efficient Markdown views with canonical URLs, `Observed At` timestamps, VND pricing, and 5-star ratings.',
     '',
   ].join('\n');
 }
@@ -5284,6 +5284,7 @@ export function buildRateLlmsFullTxt(): string {
     '  - `/leaderboard` (5-star category rankings)',
     '  - `/merchants` and `/merchants/{slug}` (merchant trust profiles, risk scores, active listings)',
     '  - `/compare/{versus}` (head-to-head 1v1 comparison with 5-star scores)',
+    '  - `/developers`, `/faq`, `/about-us`, `/privacy-policy`, and `/contact-us` (API docs, methodology FAQ, mission, privacy policy, and reporting/contact)',
     '  - `/{category}` and `/{category}/{slug}` (category listings and product price truth + 6-axis review summary)',
     `- Direct endpoint: \`GET ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/smartphones/apple-iphone-16-pro-max-256gb&locale=en\``,
     '- Response headers: `Content-Type: text/markdown; charset=utf-8`, `Vary: Accept`, `X-Robots-Tag: noindex`.',

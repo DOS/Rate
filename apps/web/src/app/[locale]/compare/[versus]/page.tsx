@@ -20,6 +20,9 @@ import { catalogRowSlug, type ItemCatalogRow } from '@/lib/item-directory';
 import { getItemSlugsFor } from '@/server/rate/item-directory';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import {
+  SITE_URL,
+  absoluteUrl,
+  buildBreadcrumbListNode,
   buildOgTruthCardImage,
   defaultOpenGraph,
   defaultTwitterCard,
@@ -241,7 +244,10 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
     notFound();
   }
   const lang = normalizeRateLocale(locale);
-  const t = await getTranslations({ locale: lang, namespace: 'compare' });
+  const [t, tNav] = await Promise.all([
+    getTranslations({ locale: lang, namespace: 'compare' }),
+    getTranslations({ locale: lang, namespace: 'rate.nav' }),
+  ]);
 
   // RATE_ITEM_MODEL on: versus URLs name Items, an old variant pair 308s to
   // its Item pair and a same-Item pair is no versus (DOS/Rate#1156); off:
@@ -323,6 +329,19 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
     itemProdB.name,
     [scoreA, scoreB]
   );
+  const { '@context': _itemListContext, ...itemListNode } = itemListSchema;
+  const breadcrumbNode = buildBreadcrumbListNode([
+    { name: tNav('home'), item: SITE_URL },
+    { name: tNav('compare'), item: `${SITE_URL}/compare` },
+    {
+      name: `${itemProdA.name} vs ${itemProdB.name}`,
+      item: absoluteUrl(canonicalPath),
+    },
+  ]);
+  const structuredData = {
+    '@context': 'https://schema.org',
+    '@graph': [...(breadcrumbNode ? [breadcrumbNode] : []), itemListNode],
+  };
 
   return (
     <ClientMessages scope="compare">
@@ -330,7 +349,7 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
       >
-        <JsonLd data={itemListSchema} />
+        <JsonLd data={structuredData} />
 
         {/* DESIGN.md v3.0 1v1 Head-to-Head Hero Scoreboard */}
         <section

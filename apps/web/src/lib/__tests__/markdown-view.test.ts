@@ -12,12 +12,17 @@ import {
   isMarkdownNegotiablePath,
   normalizeMarkdownPath,
   prefersMarkdownAccept,
+  renderAboutMarkdown,
   renderCategoryMarkdown,
+  renderContactUsMarkdown,
   renderDealsMarkdown,
+  renderDevelopersMarkdown,
+  renderFaqMarkdown,
   renderHomeMarkdown,
   renderLeaderboardMarkdown,
   renderMerchantMarkdown,
   renderMerchantsDirectoryMarkdown,
+  renderPrivacyPolicyMarkdown,
   renderProductMarkdown,
   renderVersusMarkdown,
   safeRateCanonicalUrl,
@@ -121,6 +126,10 @@ function assertCleanMarkdown(md: string, label: string) {
   );
 }
 
+function extractMarkdownUrls(md: string): Set<string> {
+  return new Set(Array.from(md.matchAll(/https:\/\/[^\s)>`]+/g), (m) => m[0]));
+}
+
 async function runTests() {
   // 1. prefersMarkdownAccept RFC 9110 parser
   for (const [header, expected] of [
@@ -158,6 +167,16 @@ async function runTests() {
     '/deals/',
     '/leaderboard',
     '/merchants',
+    '/developers',
+    '/developers/',
+    '/faq',
+    '/faq/',
+    '/about-us',
+    '/about-us/',
+    '/privacy-policy',
+    '/privacy-policy/',
+    '/contact-us',
+    '/contact-us/',
     '/merchants/anker.vn',
     '/merchants/viettel.store',
     '/compare/iphone-16-vs-galaxy-s25',
@@ -175,6 +194,11 @@ async function runTests() {
     );
   }
   assert.equal(normalizeMarkdownPath('/deals/'), '/deals');
+  assert.equal(normalizeMarkdownPath('/developers/'), '/developers');
+  assert.equal(normalizeMarkdownPath('/faq/'), '/faq');
+  assert.equal(normalizeMarkdownPath('/about-us/'), '/about-us');
+  assert.equal(normalizeMarkdownPath('/privacy-policy/'), '/privacy-policy');
+  assert.equal(normalizeMarkdownPath('/contact-us/'), '/contact-us');
 
   for (const invalidPath of [
     '',
@@ -184,7 +208,6 @@ async function runTests() {
     '/_next/static/chunks/main.js',
     '/login',
     '/watchlist',
-    '/developers',
     '/inspect',
     '/compare',
     '/foo.png',
@@ -498,6 +521,141 @@ async function runTests() {
   });
   assertCleanMarkdown(homeMd, 'renderHomeMarkdown');
 
+  const devMd = renderDevelopersMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    title: 'Developer portal & REST API v1',
+    subtitle:
+      'Open access to category-scoped standardized specs, price history and filtered reviews.',
+  });
+  assertCleanMarkdown(devMd, 'renderDevelopersMarkdown');
+  assert.ok(
+    devMd.split('\n').includes('Canonical URL: https://rate.vn/developers')
+  );
+  assert.ok(devMd.includes('/privacy-policy'));
+  assert.ok(devMd.includes('/contact-us'));
+  const devUrls = extractMarkdownUrls(devMd);
+  for (const url of [
+    'https://rate.vn/api/v1/rate/openapi.json',
+    'https://rate.vn/.well-known/api-catalog',
+    'https://rate.vn/api/mcp',
+    'https://rate.vn/.well-known/mcp.json',
+    'https://rate.vn/llms.txt',
+    'https://rate.vn/llms-full.txt',
+  ]) {
+    assert.ok(devUrls.has(url), `renderDevelopersMarkdown URL ${url}`);
+  }
+
+  const faqMd = renderFaqMarkdown({
+    locale: 'vi',
+    observedAt: FIXED_OBSERVED_AT,
+    title: 'Câu hỏi thường gặp (FAQ)',
+    subtitle: 'Minh bạch thuật toán & dữ liệu.',
+    items: [
+      {
+        question: 'Thông số chuẩn hóa khác gì thông số trên sàn?',
+        answer: 'Chuẩn hóa theo danh mục và kiểm tra theo một khuôn chung.',
+      },
+      {
+        question: 'Làm sao phát hiện giảm giá ảo?',
+        answer: 'So sánh giá bán thực tế với trung vị lịch sử giá.',
+      },
+    ],
+  });
+  assertCleanMarkdown(faqMd, 'renderFaqMarkdown');
+  assert.ok(faqMd.split('\n').includes('Canonical URL: https://rate.vn/faq'));
+  assert.ok(faqMd.includes('## Q1:'));
+  assert.ok(faqMd.includes('## Q2:'));
+
+  const aboutMd = renderAboutMarkdown({
+    locale: 'cs',
+    observedAt: FIXED_OBSERVED_AT,
+    title: 'O Rate.vn',
+    subtitle: 'Transparentní architektura pro srovnání cen a recenzí.',
+    bullets: [
+      {
+        title: '1. Standardizované parametry',
+        desc: 'Seskupuje nabídky stejného produktu do jednoho záznamu.',
+      },
+      {
+        title: '2. Ochrana proti falešným slevám',
+        desc: 'Porovnává aktuální cenu s historickým mediánem.',
+      },
+    ],
+  });
+  assertCleanMarkdown(aboutMd, 'renderAboutMarkdown');
+  assert.ok(
+    aboutMd.split('\n').includes('Canonical URL: https://rate.vn/about-us')
+  );
+  assert.ok(aboutMd.includes('### 1. Standardizované parametry'));
+
+  const privacyMd = renderPrivacyPolicyMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    title: 'Privacy policy and data protection',
+    subtitle:
+      'Look up specs, check product links, and inspect price history without personal details.',
+    sections: [
+      {
+        title: '1. No account needed to browse',
+        desc: 'You need no account and Rate.vn sets no third-party ad-tracking cookies.',
+      },
+    ],
+    notes: [
+      {
+        title: 'Check the open code',
+        desc: 'Data access rules are public on GitHub.',
+      },
+    ],
+  });
+  assertCleanMarkdown(privacyMd, 'renderPrivacyPolicyMarkdown');
+  assert.ok(
+    privacyMd
+      .split('\n')
+      .includes('Canonical URL: https://rate.vn/privacy-policy')
+  );
+  assert.ok(privacyMd.includes('## 1. No account needed to browse'));
+  assert.ok(privacyMd.includes('## Check the open code'));
+  const privacyUrls = extractMarkdownUrls(privacyMd);
+  for (const url of [
+    'https://rate.vn/developers',
+    'https://rate.vn/contact-us',
+    'https://rate.vn/about-us',
+  ]) {
+    assert.ok(privacyUrls.has(url), `renderPrivacyPolicyMarkdown URL ${url}`);
+  }
+
+  const contactMd = renderContactUsMarkdown({
+    locale: 'vi',
+    observedAt: FIXED_OBSERVED_AT,
+    title: 'Kiểm tra nhanh & Báo cáo gian hàng có dấu hiệu bất thường',
+    subtitle: 'Dán link sản phẩm hoặc cửa hàng từ 22 sàn hỗ trợ.',
+    channels: [
+      {
+        title: '1. Báo cáo giảm giá ảo & đánh giá seeding',
+        desc: 'Dán link vào công cụ kiểm tra trên trang này.',
+      },
+    ],
+    officialContactTitle:
+      'Kênh liên hệ chính thức của hệ sinh thái DOS / Rate.vn',
+    officialContactDesc:
+      'Email tiếp nhận báo cáo bảo mật: security@rate.vn hoặc github.com/DOS/Rate.',
+  });
+  assertCleanMarkdown(contactMd, 'renderContactUsMarkdown');
+  assert.ok(
+    contactMd.split('\n').includes('Canonical URL: https://rate.vn/contact-us')
+  );
+  assert.ok(contactMd.includes('security@rate.vn'));
+  const contactUrls = extractMarkdownUrls(contactMd);
+  for (const url of [
+    'https://rate.vn/faq',
+    'https://rate.vn/developers',
+    'https://rate.vn/privacy-policy',
+    'https://rate.vn/merchants',
+  ]) {
+    assert.ok(contactUrls.has(url), `renderContactUsMarkdown URL ${url}`);
+  }
+
   // 4. Route handler GET /api/v1/rate/markdown & OPTIONS
   const prevFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -644,6 +802,175 @@ async function runTests() {
       );
       const body = await okRes.text();
       assertCleanMarkdown(body, `GET /api/v1/rate/markdown?path=${okPath}`);
+    }
+
+    // Static informational pages (/developers, /faq, /about-us) render cleanly
+    // from locale catalogs without any DB/fetch calls and carry 1h CDN caching.
+    for (const [
+      staticPath,
+      staticLocale,
+      expectedCanonical,
+      expectedUrls,
+      expectedTokens,
+    ] of [
+      [
+        '/developers',
+        'en',
+        'Canonical URL: https://rate.vn/developers',
+        [
+          'https://rate.vn/api/v1/rate',
+          'https://rate.vn/api/v1/rate/openapi.json',
+          'https://rate.vn/.well-known/api-catalog',
+          'https://rate.vn/api/mcp',
+          'https://rate.vn/.well-known/mcp.json',
+          'https://rate.vn/llms.txt',
+          'https://rate.vn/llms-full.txt',
+        ],
+        ['Accept: text/markdown', '?locale=vi|en|cs'],
+      ],
+      [
+        '/faq',
+        'vi',
+        'Canonical URL: https://rate.vn/faq',
+        [],
+        ['Locale: vi', '## Q1:', '## Q7:'],
+      ],
+      [
+        '/about-us',
+        'cs',
+        'Canonical URL: https://rate.vn/about-us',
+        [],
+        [
+          'Locale: cs',
+          '## Mission & Overview',
+          '## Methodology & Open-Core Principles',
+        ],
+      ],
+      [
+        '/privacy-policy',
+        'vi',
+        'Canonical URL: https://rate.vn/privacy-policy',
+        [
+          'https://rate.vn/developers',
+          'https://rate.vn/contact-us',
+          'https://rate.vn/about-us',
+        ],
+        [
+          'Locale: vi',
+          'Chính sách bảo mật và quyền riêng tư',
+          '1. Không cần tài khoản để tra cứu',
+          '5. Tiện ích trình duyệt Rate.vn',
+        ],
+      ],
+      [
+        '/privacy-policy',
+        'en',
+        'Canonical URL: https://rate.vn/privacy-policy',
+        ['https://rate.vn/developers', 'https://rate.vn/contact-us'],
+        [
+          'Locale: en',
+          'Privacy policy and data protection',
+          '1. No account needed to browse',
+          '5. The Rate.vn browser extension',
+        ],
+      ],
+      [
+        '/privacy-policy',
+        'cs',
+        'Canonical URL: https://rate.vn/privacy-policy',
+        ['https://rate.vn/developers', 'https://rate.vn/contact-us'],
+        [
+          'Locale: cs',
+          'Zásady ochrany soukromí a dat',
+          '1. K prohlížení není potřeba účet',
+        ],
+      ],
+      [
+        '/contact-us',
+        'vi',
+        'Canonical URL: https://rate.vn/contact-us',
+        [
+          'https://rate.vn/faq',
+          'https://rate.vn/developers',
+          'https://rate.vn/privacy-policy',
+          'https://rate.vn/merchants',
+        ],
+        ['Locale: vi', 'security@rate.vn', 'github.com/DOS/Rate'],
+      ],
+      [
+        '/contact-us',
+        'en',
+        'Canonical URL: https://rate.vn/contact-us',
+        ['https://rate.vn/faq', 'https://rate.vn/privacy-policy'],
+        [
+          'Locale: en',
+          '1. Report fake discounts and fake reviews',
+          'security@rate.vn',
+        ],
+      ],
+      [
+        '/contact-us',
+        'cs',
+        'Canonical URL: https://rate.vn/contact-us',
+        ['https://rate.vn/faq', 'https://rate.vn/privacy-policy'],
+        [
+          'Locale: cs',
+          '1. Nahlášení falešných slev a falešných recenzí',
+          'security@rate.vn',
+        ],
+      ],
+    ] as const) {
+      const savedFetch = globalThis.fetch;
+      let fetchCalls = 0;
+      globalThis.fetch = (async () => {
+        fetchCalls += 1;
+        throw new Error(
+          `Unexpected DB/fetch call for static path ${staticPath}`
+        );
+      }) as typeof fetch;
+      try {
+        const staticRes = await getMarkdownRoute(
+          new NextRequest(
+            `https://rate.vn/api/v1/rate/markdown?path=${encodeURIComponent(staticPath)}&locale=${staticLocale}`
+          )
+        );
+        assert.equal(fetchCalls, 0, `${staticPath} must not hit DB/fetch`);
+        assert.equal(staticRes.status, 200, `${staticPath} returns 200`);
+        assert.equal(
+          staticRes.headers.get('content-type'),
+          'text/markdown; charset=utf-8'
+        );
+        assert.equal(staticRes.headers.get('x-robots-tag'), 'noindex');
+        assert.equal(staticRes.headers.get('vary'), 'Accept');
+        assert.equal(
+          staticRes.headers.get('cache-control'),
+          'public, s-maxage=3600, stale-while-revalidate=86400'
+        );
+        const body = await staticRes.text();
+        assertCleanMarkdown(
+          body,
+          `GET /api/v1/rate/markdown?path=${staticPath}&locale=${staticLocale}`
+        );
+        assert.ok(
+          body.split('\n').includes(expectedCanonical),
+          `${staticPath} canonical`
+        );
+        const bodyUrls = extractMarkdownUrls(body);
+        for (const expectedUrl of expectedUrls) {
+          assert.ok(
+            bodyUrls.has(expectedUrl),
+            `${staticPath} (${staticLocale}) URL ${expectedUrl}`
+          );
+        }
+        for (const token of expectedTokens) {
+          assert.ok(
+            body.includes(token),
+            `${staticPath} (${staticLocale}) includes ${token}`
+          );
+        }
+      } finally {
+        globalThis.fetch = savedFetch;
+      }
     }
 
     // Canonical URL normalization for mixed-case / reversed compare / merchant paths

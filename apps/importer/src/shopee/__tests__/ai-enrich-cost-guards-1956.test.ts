@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { categoryNeedsAiSpecs, specificationsCompleteForCategory } from '../ai-enrich-guards.js';
 import { AiSpecEnricher, buildSchemaHint } from '../ai-spec-enricher.js';
-import { AiReviewAnalyzer } from '../ai-review-analyzer.js';
+import { AiReviewAnalyzer, extractAiChatCompletionContent } from '../ai-review-analyzer.js';
 import { EntityMatcher } from '../entity-matcher.js';
 import type { RateSupabaseClient } from '../types.js';
 
@@ -545,6 +545,148 @@ test('AiReviewAnalyzer enforces redirect: error and cancels unread non-OK respon
     assert.equal(result.results.length, 1);
     assert.deepEqual(skippedRedirects, ['error']);
     assert.equal(skipped404Spy.getCancelCount(), 1, 'skipped 404 body cancelled');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('extractAiChatCompletionContent rejects malformed payloads and returns valid content', () => {
+  const validJson = '{"reviews":[],"pros":[],"cons":[],"ai_summary":"Good"}';
+  const paddedJson = `  \n${validJson}\n  `;
+
+  for (const invalid of [
+    null,
+    undefined,
+    'string',
+    42,
+    true,
+    [],
+    [{ message: { content: validJson } }],
+    {},
+    { choices: null },
+    { choices: 'not-array' },
+    { choices: {} },
+    { choices: [] },
+    { choices: [null] },
+    { choices: ['bad'] },
+    { choices: [123] },
+    { choices: [[]] },
+    { choices: [{}] },
+    { choices: [{ message: null }] },
+    { choices: [{ message: 'bad' }] },
+    { choices: [{ message: [] }] },
+    { choices: [{ message: {} }] },
+    { choices: [{ message: { content: null } }] },
+    { choices: [{ message: { content: 123 } }] },
+    { choices: [{ message: { content: { reviews: [] } } }] },
+    { choices: [{ message: { content: ['reviews'] } }] },
+    { choices: [{ message: { content: '' } }] },
+    { choices: [{ message: { content: '   \n\t  ' } }] },
+    Object.create({ choices: [{ message: { content: '{}' } }] }),
+    { choices: [Object.create({ message: { content: '{}' } })] },
+    { choices: [{ message: Object.create({ content: '{}' }) }] },
+    new Date(),
+    new Map(),
+  ]) {
+    assert.equal(extractAiChatCompletionContent(invalid), null);
+  }
+
+  assert.equal(
+    extractAiChatCompletionContent({ choices: [{ message: { content: validJson } }] }),
+    validJson
+  );
+  assert.equal(
+    extractAiChatCompletionContent({ choices: [{ message: { content: paddedJson } }] }),
+    paddedJson
+  );
+});
+
+test('AiReviewAnalyzer continues to next batch when HTTP 200 has malformed JSON or non-string content (#2697)', async () => {
+  const originalFetch = globalThis.fetch;
+  const reviews = Array.from({ length: 26 }, (_, idx) => ({
+    id: `rev-${idx + 1}`,
+    rating_star: 5,
+    comment: `Danh gia chi tiet so ${idx + 1} ve pin va man hinh san pham.`,
+  }));
+
+  const chunk2Payload = JSON.stringify({
+    choices: [
+      {
+        message: {
+          content: JSON.stringify({
+            reviews: [
+              {
+                review_id: 'rev-26',
+                flag_category: 'authentic',
+                verdict: 'authentic',
+                fake_probability: 0.04,
+                reason: 'Chunk 2 van duoc phan tich binh thuong.',
+              },
+            ],
+            pros: ['Man hinh dep'],
+            cons: [],
+            ai_summary: 'Nguoi dung hai long voi man hinh.',
+          }),
+        },
+      },
+    ],
+  });
+
+  // Case A: Chunk 1 returns HTTP 200 with invalid JSON body (response.json() rejects).
+  let fetchCalls = 0;
+  let chunk1CancelCount = 0;
+  globalThis.fetch = (async () => {
+    const idx = fetchCalls;
+    fetchCalls += 1;
+    if (idx === 0) {
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          cancel() {
+            chunk1CancelCount += 1;
+            return Promise.resolve();
+          },
+        },
+        json() {
+          return Promise.reject(new SyntaxError('Unexpected token < in JSON'));
+        },
+      } as unknown as Response;
+    }
+    return new Response(chunk2Payload, { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const analyzer = new AiReviewAnalyzer({ provider: 'openai', apiKey: 'k' });
+    const res = await analyzer.analyzeReviews(reviews);
+    assert.equal(fetchCalls, 2, 'must continue from failed chunk 1 to chunk 2');
+    assert.equal(chunk1CancelCount, 1, 'must release response body when response.json() throws');
+    assert.equal(res.results.length, 26);
+    assert.equal(res.results[25]?.reason, 'Chunk 2 van duoc phan tich binh thuong.');
+    assert.deepEqual(res.summary.pros, ['Man hinh dep']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // Case B: Chunk 1 returns HTTP 200 with non-string message.content; chunk 2 still succeeds.
+  fetchCalls = 0;
+  globalThis.fetch = (async () => {
+    const idx = fetchCalls;
+    fetchCalls += 1;
+    if (idx === 0) {
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: { nested: 'object' } } }] }),
+        { status: 200 }
+      );
+    }
+    return new Response(chunk2Payload, { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const analyzer = new AiReviewAnalyzer({ provider: 'openai', apiKey: 'k' });
+    const res = await analyzer.analyzeReviews(reviews);
+    assert.equal(fetchCalls, 2, 'must continue from invalid payload chunk 1 to chunk 2');
+    assert.equal(res.results[25]?.reason, 'Chunk 2 van duoc phan tich binh thuong.');
   } finally {
     globalThis.fetch = originalFetch;
   }

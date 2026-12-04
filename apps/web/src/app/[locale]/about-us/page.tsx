@@ -75,10 +75,11 @@ export default async function AboutUsPage({
 }) {
   const { locale } = await params;
   setRequestLocale(locale);
-  const [stats, t] = await Promise.all([
+  const [stats, t, tFooterLinks] = await Promise.all([
     // Counters are decorative here: show zeros rather than an error page.
     getCachedRatePlatformStats().catch(() => EMPTY_RATE_PLATFORM_STATS),
     getTranslations({ locale, namespace: 'staticPages' }),
+    getTranslations({ locale, namespace: 'rate.footer.links' }),
   ]);
 
   const populatedCategorySlugs = stats.categoriesWithCounts
@@ -186,6 +187,8 @@ export default async function AboutUsPage({
         namespace="staticPages"
         titleKey="aboutSeoTitle"
         descriptionKey="aboutSeoDesc"
+        breadcrumb
+        breadcrumbLabel={tFooterLinks('about')}
       />
       <section className="hero-banner rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-border-subtle py-[48px]! text-fg-primary sm:py-[60px]!">
         <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">

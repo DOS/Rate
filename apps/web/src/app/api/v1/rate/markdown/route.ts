@@ -44,15 +44,23 @@ import {
 import {
   isMarkdownNegotiablePath,
   normalizeMarkdownPath,
+  renderAboutMarkdown,
   renderCategoryMarkdown,
+  renderContactUsMarkdown,
   renderDealsMarkdown,
+  renderDevelopersMarkdown,
+  renderFaqMarkdown,
   renderHomeMarkdown,
   renderLeaderboardMarkdown,
   renderMerchantMarkdown,
   renderMerchantsDirectoryMarkdown,
+  renderPrivacyPolicyMarkdown,
   renderProductMarkdown,
   renderVersusMarkdown,
 } from '@/lib/markdown-view';
+import csMessages from '../../../../../../locales/cs.json';
+import enMessages from '../../../../../../locales/en.json';
+import viMessages from '../../../../../../locales/vi.json';
 import { isOfferCurrent } from '@/lib/product-market-stats';
 import type {
   CanonicalCategorySlug,
@@ -61,6 +69,15 @@ import type {
 } from '@/lib/rate-api';
 import { isNonRetailCategoryOrEntity } from '@/lib/rate-domain';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
+
+const LOCALE_MESSAGES = {
+  vi: viMessages,
+  en: enMessages,
+  cs: csMessages,
+} as const;
+
+const STATIC_MARKDOWN_CACHE_CONTROL =
+  'public, s-maxage=3600, stale-while-revalidate=86400';
 
 const MARKDOWN_SUCCESS_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
@@ -77,10 +94,12 @@ const MARKDOWN_ERROR_HEADERS: Record<string, string> = {
   'Cache-Control': 'no-store',
 };
 
-function markdownResponse(body: string): NextResponse {
+function markdownResponse(body: string, cacheControl?: string): NextResponse {
   return new NextResponse(body, {
     status: 200,
-    headers: MARKDOWN_SUCCESS_HEADERS,
+    headers: cacheControl
+      ? { ...MARKDOWN_SUCCESS_HEADERS, 'Cache-Control': cacheControl }
+      : MARKDOWN_SUCCESS_HEADERS,
   });
 }
 
@@ -188,6 +207,139 @@ export async function GET(request: NextRequest) {
     }
 
     const observedAt = new Date().toISOString();
+
+    if (cleanPath === '/developers') {
+      const devMessages = LOCALE_MESSAGES[locale].developers;
+      return markdownResponse(
+        renderDevelopersMarkdown({
+          locale,
+          observedAt,
+          title: `${devMessages.heroTitlePrefix} ${devMessages.heroTitleHighlight}`,
+          subtitle: devMessages.seoDesc,
+        }),
+        STATIC_MARKDOWN_CACHE_CONTROL
+      );
+    }
+
+    if (cleanPath === '/faq') {
+      const tStatic = LOCALE_MESSAGES[locale].staticPages;
+      return markdownResponse(
+        renderFaqMarkdown({
+          locale,
+          observedAt,
+          title: tStatic.faqHeroTitle,
+          subtitle: tStatic.faqHeroSubtitle,
+          items: [
+            { question: tStatic.faqQ1, answer: tStatic.faqA1 },
+            { question: tStatic.faqQ2, answer: tStatic.faqA2 },
+            { question: tStatic.faqQ3, answer: tStatic.faqA3 },
+            { question: tStatic.faqQ4, answer: tStatic.faqA4 },
+            { question: tStatic.faqQ5, answer: tStatic.faqA5 },
+            { question: tStatic.faqQ6, answer: tStatic.faqA6 },
+            { question: tStatic.faqQ7, answer: tStatic.faqA7 },
+          ],
+        }),
+        STATIC_MARKDOWN_CACHE_CONTROL
+      );
+    }
+
+    if (cleanPath === '/about-us') {
+      const tStatic = LOCALE_MESSAGES[locale].staticPages;
+      return markdownResponse(
+        renderAboutMarkdown({
+          locale,
+          observedAt,
+          title: `${tStatic.aboutHeroTitlePrefix} Rate.vn`,
+          subtitle: tStatic.aboutHeroDesc,
+          bullets: [
+            {
+              title: tStatic.aboutPillar1Title,
+              desc: tStatic.aboutPillar1Desc,
+            },
+            {
+              title: tStatic.aboutPillar2Title,
+              desc: tStatic.aboutPillar2Desc,
+            },
+            {
+              title: tStatic.aboutPillar3Title,
+              desc: tStatic.aboutPillar3Desc,
+            },
+            {
+              title: tStatic.aboutBullet1Label,
+              desc: tStatic.aboutBullet1Desc,
+            },
+            {
+              title: tStatic.aboutBullet2Label,
+              desc: tStatic.aboutBullet2Desc,
+            },
+            {
+              title: tStatic.aboutBullet3Label,
+              desc: tStatic.aboutBullet3Desc,
+            },
+          ],
+        }),
+        STATIC_MARKDOWN_CACHE_CONTROL
+      );
+    }
+
+    if (cleanPath === '/privacy-policy') {
+      const tStatic = LOCALE_MESSAGES[locale].staticPages;
+      return markdownResponse(
+        renderPrivacyPolicyMarkdown({
+          locale,
+          observedAt,
+          title: tStatic.privacyHeroTitle,
+          subtitle: tStatic.privacyHeroDesc,
+          sections: [
+            { title: tStatic.privacyS1Title, desc: tStatic.privacyS1Desc },
+            { title: tStatic.privacyS2Title, desc: tStatic.privacyS2Desc },
+            { title: tStatic.privacyS3Title, desc: tStatic.privacyS3Desc },
+            { title: tStatic.privacyS4Title, desc: tStatic.privacyS4Desc },
+            { title: tStatic.privacyS5Title, desc: tStatic.privacyS5Desc },
+          ],
+          notes: [
+            {
+              title: tStatic.privacySide1Title,
+              desc: tStatic.privacySide1Desc,
+            },
+            {
+              title: tStatic.privacySide2Title,
+              desc: tStatic.privacySide2Desc,
+            },
+          ],
+        }),
+        STATIC_MARKDOWN_CACHE_CONTROL
+      );
+    }
+
+    if (cleanPath === '/contact-us') {
+      const tStatic = LOCALE_MESSAGES[locale].staticPages;
+      return markdownResponse(
+        renderContactUsMarkdown({
+          locale,
+          observedAt,
+          title: tStatic.contactHeroTitle,
+          subtitle: tStatic.contactHeroDesc,
+          channels: [
+            {
+              title: tStatic.contactCard1Title,
+              desc: tStatic.contactCard1Desc,
+            },
+            {
+              title: tStatic.contactCard2Title,
+              desc: tStatic.contactCard2Desc,
+            },
+            {
+              title: tStatic.contactCard3Title,
+              desc: tStatic.contactCard3Desc,
+            },
+          ],
+          officialContactTitle: tStatic.contactFooterTitle,
+          officialContactDesc: `${tStatic.contactFooterDescPrefix} security@rate.vn ${tStatic.contactFooterDescMiddle} github.com/DOS/Rate.`,
+        }),
+        STATIC_MARKDOWN_CACHE_CONTROL
+      );
+    }
 
     if (cleanPath === '/') {
       const [stats, radar] = await Promise.all([
