@@ -1613,6 +1613,8 @@ async function runMcpTestSuite() {
     'https://rate.vn/sitemap.xml',
     'Accept: text/markdown',
     '/api/v1/rate/markdown',
+    '/privacy-policy',
+    '/contact-us',
   ]) {
     assert.ok(
       llmsBody.includes(expectedFragment),
@@ -1710,6 +1712,8 @@ async function runMcpTestSuite() {
     'Price Truth',
     'Accept: text/markdown',
     '/api/v1/rate/markdown',
+    '/privacy-policy',
+    '/contact-us',
     'https://rate.vn/sitemap.xml',
     'https://rate.vn/.well-known/api-catalog',
     'canonical_citation_url',

@@ -46,6 +46,7 @@ import {
   normalizeMarkdownPath,
   renderAboutMarkdown,
   renderCategoryMarkdown,
+  renderContactUsMarkdown,
   renderDealsMarkdown,
   renderDevelopersMarkdown,
   renderFaqMarkdown,
@@ -53,6 +54,7 @@ import {
   renderLeaderboardMarkdown,
   renderMerchantMarkdown,
   renderMerchantsDirectoryMarkdown,
+  renderPrivacyPolicyMarkdown,
   renderProductMarkdown,
   renderVersusMarkdown,
 } from '@/lib/markdown-view';
@@ -275,6 +277,65 @@ export async function GET(request: NextRequest) {
               desc: tStatic.aboutBullet3Desc,
             },
           ],
+        }),
+        STATIC_MARKDOWN_CACHE_CONTROL
+      );
+    }
+
+    if (cleanPath === '/privacy-policy') {
+      const tStatic = LOCALE_MESSAGES[locale].staticPages;
+      return markdownResponse(
+        renderPrivacyPolicyMarkdown({
+          locale,
+          observedAt,
+          title: tStatic.privacyHeroTitle,
+          subtitle: tStatic.privacyHeroDesc,
+          sections: [
+            { title: tStatic.privacyS1Title, desc: tStatic.privacyS1Desc },
+            { title: tStatic.privacyS2Title, desc: tStatic.privacyS2Desc },
+            { title: tStatic.privacyS3Title, desc: tStatic.privacyS3Desc },
+            { title: tStatic.privacyS4Title, desc: tStatic.privacyS4Desc },
+            { title: tStatic.privacyS5Title, desc: tStatic.privacyS5Desc },
+          ],
+          notes: [
+            {
+              title: tStatic.privacySide1Title,
+              desc: tStatic.privacySide1Desc,
+            },
+            {
+              title: tStatic.privacySide2Title,
+              desc: tStatic.privacySide2Desc,
+            },
+          ],
+        }),
+        STATIC_MARKDOWN_CACHE_CONTROL
+      );
+    }
+
+    if (cleanPath === '/contact-us') {
+      const tStatic = LOCALE_MESSAGES[locale].staticPages;
+      return markdownResponse(
+        renderContactUsMarkdown({
+          locale,
+          observedAt,
+          title: tStatic.contactHeroTitle,
+          subtitle: tStatic.contactHeroDesc,
+          channels: [
+            {
+              title: tStatic.contactCard1Title,
+              desc: tStatic.contactCard1Desc,
+            },
+            {
+              title: tStatic.contactCard2Title,
+              desc: tStatic.contactCard2Desc,
+            },
+            {
+              title: tStatic.contactCard3Title,
+              desc: tStatic.contactCard3Desc,
+            },
+          ],
+          officialContactTitle: tStatic.contactFooterTitle,
+          officialContactDesc: `${tStatic.contactFooterDescPrefix} security@rate.vn ${tStatic.contactFooterDescMiddle} github.com/DOS/Rate.`,
         }),
         STATIC_MARKDOWN_CACHE_CONTROL
       );

@@ -1612,6 +1612,30 @@ async function main() {
   assert.deepEqual(reviewsPatchProps?.comment?.type, ['string', 'null']);
   assert.deepEqual(reviewsPatchProps?.variation?.type, ['string', 'null']);
 
+  const markdownGet = spec.paths['/api/v1/rate/markdown']?.get;
+  assert.ok(markdownGet, '/api/v1/rate/markdown GET must be documented');
+  const markdownDesc = String(markdownGet.description ?? '');
+  const markdownPathParamDesc = String(
+    (markdownGet.parameters ?? []).find((p) => p.name === 'path')
+      ?.description ?? ''
+  );
+  for (const routeToken of [
+    '/developers',
+    '/faq',
+    '/about-us',
+    '/privacy-policy',
+    '/contact-us',
+  ]) {
+    assert.ok(
+      markdownDesc.includes(routeToken),
+      `/api/v1/rate/markdown description must list ${routeToken}`
+    );
+    assert.ok(
+      markdownPathParamDesc.includes(routeToken),
+      `/api/v1/rate/markdown path parameter description must list ${routeToken}`
+    );
+  }
+
   console.warn(
     '✅ OpenAPI ReviewItem schema & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552)'
   );

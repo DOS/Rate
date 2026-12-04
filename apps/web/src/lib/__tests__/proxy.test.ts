@@ -365,6 +365,8 @@ async function main() {
     ['/en/developers', '/developers', 'en'],
     ['/en/faq', '/faq', 'en'],
     ['/cs/about-us', '/about-us', 'cs'],
+    ['/en/privacy-policy', '/privacy-policy', 'en'],
+    ['/cs/contact-us', '/contact-us', 'cs'],
   ] as const) {
     const res = localeProxy(
       new NextRequest(`https://rate.vn${prefixed}`, {
@@ -482,6 +484,8 @@ async function main() {
     '/developers',
     '/faq',
     '/about-us',
+    '/privacy-policy',
+    '/contact-us',
     '/smartphones/nokia-8.1',
   ]) {
     assert.equal(isDirectNonLocalePath(pagePath), false);
@@ -501,6 +505,8 @@ async function main() {
     ['/developers', 'en', 'en'],
     ['/faq', undefined, 'vi'],
     ['/about-us', 'cs', 'cs'],
+    ['/privacy-policy', undefined, 'vi'],
+    ['/contact-us', 'en', 'en'],
     ['/merchants/anker.vn', 'en', 'en'],
     ['/compare/nokia-7.2-vs-nokia-8.1', 'cs', 'cs'],
     ['/smartphones', undefined, 'vi'],

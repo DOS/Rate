@@ -14,6 +14,7 @@ import {
   prefersMarkdownAccept,
   renderAboutMarkdown,
   renderCategoryMarkdown,
+  renderContactUsMarkdown,
   renderDealsMarkdown,
   renderDevelopersMarkdown,
   renderFaqMarkdown,
@@ -21,6 +22,7 @@ import {
   renderLeaderboardMarkdown,
   renderMerchantMarkdown,
   renderMerchantsDirectoryMarkdown,
+  renderPrivacyPolicyMarkdown,
   renderProductMarkdown,
   renderVersusMarkdown,
   safeRateCanonicalUrl,
@@ -171,6 +173,10 @@ async function runTests() {
     '/faq/',
     '/about-us',
     '/about-us/',
+    '/privacy-policy',
+    '/privacy-policy/',
+    '/contact-us',
+    '/contact-us/',
     '/merchants/anker.vn',
     '/merchants/viettel.store',
     '/compare/iphone-16-vs-galaxy-s25',
@@ -191,6 +197,8 @@ async function runTests() {
   assert.equal(normalizeMarkdownPath('/developers/'), '/developers');
   assert.equal(normalizeMarkdownPath('/faq/'), '/faq');
   assert.equal(normalizeMarkdownPath('/about-us/'), '/about-us');
+  assert.equal(normalizeMarkdownPath('/privacy-policy/'), '/privacy-policy');
+  assert.equal(normalizeMarkdownPath('/contact-us/'), '/contact-us');
 
   for (const invalidPath of [
     '',
@@ -524,6 +532,8 @@ async function runTests() {
   assert.ok(
     devMd.split('\n').includes('Canonical URL: https://rate.vn/developers')
   );
+  assert.ok(devMd.includes('/privacy-policy'));
+  assert.ok(devMd.includes('/contact-us'));
   const devUrls = extractMarkdownUrls(devMd);
   for (const url of [
     'https://rate.vn/api/v1/rate/openapi.json',
@@ -578,6 +588,73 @@ async function runTests() {
     aboutMd.split('\n').includes('Canonical URL: https://rate.vn/about-us')
   );
   assert.ok(aboutMd.includes('### 1. Standardizované parametry'));
+
+  const privacyMd = renderPrivacyPolicyMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    title: 'Privacy policy and data protection',
+    subtitle:
+      'Look up specs, check product links, and inspect price history without personal details.',
+    sections: [
+      {
+        title: '1. No account needed to browse',
+        desc: 'You need no account and Rate.vn sets no third-party ad-tracking cookies.',
+      },
+    ],
+    notes: [
+      {
+        title: 'Check the open code',
+        desc: 'Data access rules are public on GitHub.',
+      },
+    ],
+  });
+  assertCleanMarkdown(privacyMd, 'renderPrivacyPolicyMarkdown');
+  assert.ok(
+    privacyMd
+      .split('\n')
+      .includes('Canonical URL: https://rate.vn/privacy-policy')
+  );
+  assert.ok(privacyMd.includes('## 1. No account needed to browse'));
+  assert.ok(privacyMd.includes('## Check the open code'));
+  const privacyUrls = extractMarkdownUrls(privacyMd);
+  for (const url of [
+    'https://rate.vn/developers',
+    'https://rate.vn/contact-us',
+    'https://rate.vn/about-us',
+  ]) {
+    assert.ok(privacyUrls.has(url), `renderPrivacyPolicyMarkdown URL ${url}`);
+  }
+
+  const contactMd = renderContactUsMarkdown({
+    locale: 'vi',
+    observedAt: FIXED_OBSERVED_AT,
+    title: 'Kiểm tra nhanh & Báo cáo gian hàng có dấu hiệu bất thường',
+    subtitle: 'Dán link sản phẩm hoặc cửa hàng từ 22 sàn hỗ trợ.',
+    channels: [
+      {
+        title: '1. Báo cáo giảm giá ảo & đánh giá seeding',
+        desc: 'Dán link vào công cụ kiểm tra trên trang này.',
+      },
+    ],
+    officialContactTitle:
+      'Kênh liên hệ chính thức của hệ sinh thái DOS / Rate.vn',
+    officialContactDesc:
+      'Email tiếp nhận báo cáo bảo mật: security@rate.vn hoặc github.com/DOS/Rate.',
+  });
+  assertCleanMarkdown(contactMd, 'renderContactUsMarkdown');
+  assert.ok(
+    contactMd.split('\n').includes('Canonical URL: https://rate.vn/contact-us')
+  );
+  assert.ok(contactMd.includes('security@rate.vn'));
+  const contactUrls = extractMarkdownUrls(contactMd);
+  for (const url of [
+    'https://rate.vn/faq',
+    'https://rate.vn/developers',
+    'https://rate.vn/privacy-policy',
+    'https://rate.vn/merchants',
+  ]) {
+    assert.ok(contactUrls.has(url), `renderContactUsMarkdown URL ${url}`);
+  }
 
   // 4. Route handler GET /api/v1/rate/markdown & OPTIONS
   const prevFetch = globalThis.fetch;
@@ -767,6 +844,79 @@ async function runTests() {
           'Locale: cs',
           '## Mission & Overview',
           '## Methodology & Open-Core Principles',
+        ],
+      ],
+      [
+        '/privacy-policy',
+        'vi',
+        'Canonical URL: https://rate.vn/privacy-policy',
+        [
+          'https://rate.vn/developers',
+          'https://rate.vn/contact-us',
+          'https://rate.vn/about-us',
+        ],
+        [
+          'Locale: vi',
+          'Chính sách bảo mật và quyền riêng tư',
+          '1. Không cần tài khoản để tra cứu',
+          '5. Tiện ích trình duyệt Rate.vn',
+        ],
+      ],
+      [
+        '/privacy-policy',
+        'en',
+        'Canonical URL: https://rate.vn/privacy-policy',
+        ['https://rate.vn/developers', 'https://rate.vn/contact-us'],
+        [
+          'Locale: en',
+          'Privacy policy and data protection',
+          '1. No account needed to browse',
+          '5. The Rate.vn browser extension',
+        ],
+      ],
+      [
+        '/privacy-policy',
+        'cs',
+        'Canonical URL: https://rate.vn/privacy-policy',
+        ['https://rate.vn/developers', 'https://rate.vn/contact-us'],
+        [
+          'Locale: cs',
+          'Zásady ochrany soukromí a dat',
+          '1. K prohlížení není potřeba účet',
+        ],
+      ],
+      [
+        '/contact-us',
+        'vi',
+        'Canonical URL: https://rate.vn/contact-us',
+        [
+          'https://rate.vn/faq',
+          'https://rate.vn/developers',
+          'https://rate.vn/privacy-policy',
+          'https://rate.vn/merchants',
+        ],
+        ['Locale: vi', 'security@rate.vn', 'github.com/DOS/Rate'],
+      ],
+      [
+        '/contact-us',
+        'en',
+        'Canonical URL: https://rate.vn/contact-us',
+        ['https://rate.vn/faq', 'https://rate.vn/privacy-policy'],
+        [
+          'Locale: en',
+          '1. Report fake discounts and fake reviews',
+          'security@rate.vn',
+        ],
+      ],
+      [
+        '/contact-us',
+        'cs',
+        'Canonical URL: https://rate.vn/contact-us',
+        ['https://rate.vn/faq', 'https://rate.vn/privacy-policy'],
+        [
+          'Locale: cs',
+          '1. Nahlášení falešných slev a falešných recenzí',
+          'security@rate.vn',
         ],
       ],
     ] as const) {
