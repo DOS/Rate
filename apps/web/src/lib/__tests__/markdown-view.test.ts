@@ -363,6 +363,187 @@ async function runTests() {
     'headings escape markdown brackets and hashes'
   );
 
+  // Hardened criteria_scores & key_specs guards (#2745)
+  const arrayPayloadProduct = makeProduct({
+    id: '11111111-1111-4111-8111-000000000098',
+    slug: 'array-guard-phone',
+    name: 'Array Guard Phone',
+    criteria_scores: [
+      { score: 4.5 },
+      4.2,
+    ] as unknown as MasterProduct['criteria_scores'],
+    key_specs: ['a', 'b'] as unknown as MasterProduct['key_specs'],
+  });
+  const arrayGuardMd = renderProductMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    canonicalPath: '/smartphones/array-guard-phone',
+    product: arrayPayloadProduct,
+    categorySlug: 'smartphones',
+    offers: [],
+  });
+  assertCleanMarkdown(arrayGuardMd, 'renderProductMarkdown array guards');
+  assert.equal(
+    arrayGuardMd.includes('## Key Specifications'),
+    false,
+    'array key_specs must be skipped'
+  );
+  assert.equal(
+    arrayGuardMd.includes('`0`:'),
+    false,
+    'array key_specs must never render numeric index keys'
+  );
+  assert.equal(
+    arrayGuardMd.includes('★ 4.5/5'),
+    false,
+    'array criteria_scores must be ignored'
+  );
+  assert.equal(
+    arrayGuardMd.includes('★ 4.2/5'),
+    false,
+    'array criteria_scores numeric elements must be ignored'
+  );
+
+  const inheritedCriteria = Object.create({
+    camera: 4.5,
+    battery: { score: 4.2 },
+  }) as Record<string, unknown>;
+  inheritedCriteria.display = { score: '4.4' };
+  inheritedCriteria.performance = { score: 6.5 };
+  inheritedCriteria.value = -1;
+
+  const prototypeGuardProduct = makeProduct({
+    id: '11111111-1111-4111-8111-000000000099',
+    slug: 'prototype-guard-phone',
+    name: 'Prototype Guard Phone',
+    criteria_scores:
+      inheritedCriteria as unknown as MasterProduct['criteria_scores'],
+    key_specs: {
+      nested_obj: { nested: 1 },
+      nested_arr: ['x'],
+      blank_str: '   ',
+      null_val: null,
+      undef_val: undefined,
+      nan_val: NaN,
+      inf_val: Infinity,
+      chipset: 'Snapdragon 8 Elite',
+      ram_gb: 16,
+      dual_sim: true,
+    } as unknown as MasterProduct['key_specs'],
+  });
+  const hardenedProductMd = renderProductMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    canonicalPath: '/smartphones/prototype-guard-phone',
+    product: prototypeGuardProduct,
+    categorySlug: 'smartphones',
+    offers: [],
+  });
+  assertCleanMarkdown(
+    hardenedProductMd,
+    'renderProductMarkdown prototype/spec guards'
+  );
+  assert.ok(
+    hardenedProductMd.includes('- Display: ★ 4.4/5'),
+    'valid own string score within (0, 5] renders stars'
+  );
+  assert.equal(
+    hardenedProductMd.includes('Camera:'),
+    false,
+    'inherited camera criterion key must be ignored'
+  );
+  assert.equal(
+    hardenedProductMd.includes('Battery and charging:'),
+    false,
+    'inherited battery criterion key must be ignored'
+  );
+  assert.equal(
+    hardenedProductMd.includes('Performance:'),
+    false,
+    'out-of-range >5 criterion score must be ignored'
+  );
+  assert.equal(
+    hardenedProductMd.includes('Value:'),
+    false,
+    'negative criterion score must be ignored'
+  );
+  assert.equal(
+    hardenedProductMd.includes('[object Object]'),
+    false,
+    'nested object key_specs must never serialize as [object Object]'
+  );
+  for (const skippedKey of [
+    'nested\\_obj',
+    'nested\\_arr',
+    'blank\\_str',
+    'null\\_val',
+    'undef\\_val',
+    'nan\\_val',
+    'inf\\_val',
+  ]) {
+    assert.equal(
+      hardenedProductMd.includes(skippedKey),
+      false,
+      `non-primitive or blank key_spec ${skippedKey} must be skipped`
+    );
+  }
+  assert.ok(
+    hardenedProductMd.includes('- `chipset`: Snapdragon 8 Elite'),
+    'valid string key_spec renders'
+  );
+  assert.ok(
+    hardenedProductMd.includes('- `ram\\_gb`: 16'),
+    'valid finite number key_spec renders'
+  );
+  assert.ok(
+    hardenedProductMd.includes('- `dual\\_sim`: true'),
+    'valid boolean key_spec renders'
+  );
+
+  const nanScoreProduct = makeProduct({
+    id: '11111111-1111-4111-8111-000000000100',
+    slug: 'nan-guard-phone',
+    name: 'NaN Guard Phone',
+    criteria_scores: {
+      display: NaN,
+      performance: { score: NaN },
+      camera: null,
+      battery: 0,
+      value: 5,
+    } as unknown as MasterProduct['criteria_scores'],
+    key_specs: undefined,
+  });
+  const nanGuardMd = renderProductMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    canonicalPath: '/smartphones/nan-guard-phone',
+    product: nanScoreProduct,
+    categorySlug: 'smartphones',
+    offers: [],
+  });
+  assertCleanMarkdown(nanGuardMd, 'renderProductMarkdown NaN criterion guard');
+  assert.equal(
+    nanGuardMd.includes('Display:'),
+    false,
+    'NaN number criterion score must be ignored'
+  );
+  assert.equal(
+    nanGuardMd.includes('Performance:'),
+    false,
+    'NaN object criterion score must be ignored'
+  );
+  assert.equal(
+    nanGuardMd.includes('Camera:'),
+    false,
+    'null criterion score must be ignored'
+  );
+  assert.equal(
+    nanGuardMd.includes('Battery and charging:'),
+    false,
+    'zero criterion score must be ignored'
+  );
+  assert.ok(nanGuardMd.includes('★ 5.0/5'), 'boundary score 5 renders 5.0/5');
+
   const scoreA = scoreMasterProductForLeaderboard(iphone, 'combined', {});
   const scoreB = scoreMasterProductForLeaderboard(galaxy, 'combined', {});
   const versusMd = renderVersusMarkdown({
