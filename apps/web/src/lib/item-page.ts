@@ -2,6 +2,7 @@
  * Pure helpers for the product page per Item (DOS/Rate#1154, #1819; design doc
  * `Docs/Proposals/2026-10-27-item-variant-listing-model.md`, section 5.1).
  */
+import { freshMarketStats, productMarketStats } from './product-market-stats';
 import { catalogRowSlug } from './item-directory';
 import {
   isCanonicalCategorySlug,
@@ -75,6 +76,30 @@ export function itemFromStats(
     ...priced.map((v) => Math.max(0, Math.floor(Number(v.merchant_count) || 0)))
   );
   return { minPrice, maxPrice, sellerCount };
+}
+
+/**
+ * {@link itemFromStats} over sizes whose stored stats are first stripped of
+ * stale offers (DOS/Rate#2531), so the hero, the structured data and the page
+ * metadata of an Item agree with the price strip of each size.
+ */
+export function freshItemFromStats(
+  variants: readonly {
+    product: Parameters<typeof productMarketStats>[0];
+    offers: Parameters<typeof freshMarketStats>[1];
+  }[],
+  now: number = Date.now()
+): { minPrice: number; maxPrice: number; sellerCount: number } {
+  return itemFromStats(
+    variants.map((v) => {
+      const s = freshMarketStats(productMarketStats(v.product), v.offers, now);
+      return {
+        min_price: s.minPrice,
+        max_price: s.maxPrice,
+        merchant_count: s.sellerCount,
+      };
+    })
+  );
 }
 
 /** Category peers without the Item's own sizes: a sibling is no competitor. */

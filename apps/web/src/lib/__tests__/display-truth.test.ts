@@ -846,7 +846,7 @@ const deepInspectWorkspace = readFileSync(
 assert.ok(
   deepInspectWorkspace.includes('merchantRiskTone(dosafeScore)') &&
     deepInspectWorkspace.includes('dosafeDisplay != null && (') &&
-    deepInspectWorkspace.includes('!isOfferUnavailable(o)') &&
+    deepInspectWorkspace.includes('isOfferCurrent(o)') &&
     deepInspectWorkspace.includes(
       "offer.platform || offer.merchant?.platform || 'shopee'"
     ) &&

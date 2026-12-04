@@ -18,7 +18,8 @@ import {
 } from '@/server/rate';
 import type { RadarSignal } from '@/lib/deal-radar';
 import {
-  isOfferUnavailable,
+  freshMarketStats,
+  isOfferCurrent,
   productMarketStats,
   toOfferAvailability,
 } from '@/lib/product-market-stats';
@@ -150,7 +151,7 @@ export async function loadItemPageContext(
             product.id,
             offers
           );
-          const inStock = offers.filter((o) => !isOfferUnavailable(o));
+          const inStock = offers.filter((o) => isOfferCurrent(o));
           return {
             variant,
             product,
@@ -207,8 +208,8 @@ function toItemSizePanelData(v: {
   priceHistory: MasterProductPriceHistorySummary;
   radarSignal: RadarSignal;
 }): ItemSizePanelData {
-  const inStock = v.offers.filter((o) => !isOfferUnavailable(o));
-  const stats = productMarketStats(v.product);
+  const inStock = v.offers.filter((o) => isOfferCurrent(o));
+  const stats = freshMarketStats(productMarketStats(v.product), v.offers);
   const saleState = masterSaleState({
     minPrice: stats.minPrice,
     listingCount: listingCountForSaleState(v.offers.length, inStock.length),
@@ -278,7 +279,7 @@ export async function loadItemSizePanel(
     product.id,
     offers
   );
-  const inStock = offers.filter((o) => !isOfferUnavailable(o));
+  const inStock = offers.filter((o) => isOfferCurrent(o));
   return toItemSizePanelData({
     product,
     offers,

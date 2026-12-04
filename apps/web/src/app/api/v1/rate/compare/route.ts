@@ -13,7 +13,7 @@ import {
 } from '@/server/rate';
 import { computeProductRadarSignal } from '@/server/rate/deals';
 import { EMPTY_RADAR_SIGNAL, radarExportFields } from '@/lib/deal-radar';
-import { isOfferUnavailable } from '@/lib/product-market-stats';
+import { isOfferCurrent } from '@/lib/product-market-stats';
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
 import {
@@ -253,7 +253,7 @@ export async function GET(request: NextRequest) {
                 p,
                 listingCountForSaleState(
                   offers.length,
-                  offers.filter((o) => !isOfferUnavailable(o)).length
+                  offers.filter((o) => isOfferCurrent(o)).length
                 )
               ),
             },

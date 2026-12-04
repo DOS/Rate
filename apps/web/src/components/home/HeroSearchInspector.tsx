@@ -27,6 +27,7 @@ import {
 } from '@repo/shared-data/rules';
 import type { HeroProductSuggestion } from '@/lib/hero-products';
 import {
+  isOfferCurrent,
   isOfferUnavailable,
   type OfferAvailability,
 } from '@/lib/product-market-stats';
@@ -538,7 +539,7 @@ export function resolveHeroInspectBestPriceVnd(
     return rawMasterMin >= minFloor ? rawMasterMin : 0;
   }
   const pricedInStockOffers = safeOffers.filter((o) => {
-    if (isOfferUnavailable(o) || o.implausiblyLow === true) return false;
+    if (!isOfferCurrent(o) || o.implausiblyLow === true) return false;
     const price = sanitizeHeroInspectorPriceVnd(o.price_current, currency);
     return price >= minFloor;
   });
@@ -619,7 +620,7 @@ export function resolveHeroInspectDiscountAnalysis(
     return null;
   }
 
-  const inStockOffers = safeOffers.filter((o) => !isOfferUnavailable(o));
+  const inStockOffers = safeOffers.filter((o) => isOfferCurrent(o));
   const plausibilityOffers =
     inStockOffers.length > 0 ? inStockOffers : safeOffers;
   const implausibleOfferIds = implausiblyLowOfferIds(plausibilityOffers);

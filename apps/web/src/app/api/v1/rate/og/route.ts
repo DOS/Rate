@@ -30,7 +30,8 @@ import { resolveVersusPlan } from '@/server/rate/item-compare';
 import { canonicalVersusOrder, inPairOrder } from '@/lib/item-compare';
 import { EMPTY_RADAR_SIGNAL, isMultiPlatformFloor } from '@/lib/deal-radar';
 import {
-  isOfferUnavailable,
+  freshMarketStats,
+  isOfferCurrent,
   productMarketStats,
 } from '@/lib/product-market-stats';
 import {
@@ -209,7 +210,6 @@ export async function defaultResolveProductTruthCard(
     getCachedCategorySlugById().catch(() => new Map<string, string>()),
   ]);
 
-  const marketStats = itemGroupStats ?? productMarketStats(product);
   const href = getMasterProductHref(product, categorySlugById);
   const categoryPath = href.split('/').slice(0, 2).join('/') || '/smartphones';
   const productCategorySlug = categoryPath.replace(/^\/+/, '');
@@ -225,7 +225,12 @@ export async function defaultResolveProductTruthCard(
     ? []
     : await getCachedMasterProductOffers(product.id);
 
-  const inStockOffers = offers.filter((o) => !isOfferUnavailable(o));
+  // Without offers last observed longer ago than their platform's threshold
+  // (DOS/Rate#2531); an Item group's offers are not read here, so its card
+  // keeps the stored stats.
+  const marketStats =
+    itemGroupStats ?? freshMarketStats(productMarketStats(product), offers);
+  const inStockOffers = offers.filter((o) => isOfferCurrent(o));
   const radarSignal = isNonRetail
     ? EMPTY_RADAR_SIGNAL
     : computeProductRadarSignal(product, inStockOffers);

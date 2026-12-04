@@ -36,7 +36,10 @@ import {
   type ReviewAnalysisSummary,
   type UrlInspectionResult,
 } from '../../lib/rate-api';
-import { isOfferUnavailable } from '../../lib/product-market-stats';
+import {
+  isOfferCurrent,
+  isOfferUnavailable,
+} from '../../lib/product-market-stats';
 import {
   formatListingPrice,
   formatPlainPercent,
@@ -869,7 +872,7 @@ export function evaluateExtensionPriceVerdict(params: {
   );
   // Sold-out and discontinued listings keep their last price; they set no
   // market reference and are no cheaper option (DOS/Rate#1177).
-  const safeOffers = allOffers.filter((o) => !isOfferUnavailable(o));
+  const safeOffers = allOffers.filter((o) => isOfferCurrent(o));
   const offerCurrency = resolveListingPriceCurrency({
     currency,
     categorySlug,
@@ -2083,7 +2086,7 @@ export async function lookupExtensionProduct(
   const offers = await getMasterProductOffers(matchedMaster.id);
   // Without a URL match, fall back to the cheapest plausible in-stock offer,
   // never a bait-price or sold-out listing (DOS/Rate#797, #1177).
-  const inStockOffers = offers.filter((o) => !isOfferUnavailable(o));
+  const inStockOffers = offers.filter((o) => isOfferCurrent(o));
   const urlMatchedOffer =
     offers.find(
       (o) =>
