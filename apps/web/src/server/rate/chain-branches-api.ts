@@ -26,6 +26,11 @@ import {
 
 const log = createLogger('api.chain-branches');
 
+const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  'Cache-Control': 'no-store',
+};
+
 const SAFE_CHAIN_PATH_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
 const UNSAFE_CHAIN_SLUGS = new Set([
   '__proto__',
@@ -190,7 +195,7 @@ export async function handleChainBranchesGet(
         400,
         'Invalid chain slug',
         undefined,
-        PUBLIC_API_CORS_HEADERS
+        PUBLIC_API_ERROR_HEADERS
       );
     }
 
@@ -202,7 +207,7 @@ export async function handleChainBranchesGet(
         400,
         parsed.error,
         undefined,
-        PUBLIC_API_CORS_HEADERS
+        PUBLIC_API_ERROR_HEADERS
       );
     }
 
@@ -211,7 +216,7 @@ export async function handleChainBranchesGet(
     if (!chain) {
       return NextResponse.json(
         { ok: false, error: 'Chain not found', code: 'NOT_FOUND' },
-        { status: 404, headers: PUBLIC_API_CORS_HEADERS }
+        { status: 404, headers: PUBLIC_API_ERROR_HEADERS }
       );
     }
 
@@ -277,7 +282,7 @@ export async function handleChainBranchesGet(
       500,
       'Failed to load chain branches',
       err,
-      PUBLIC_API_CORS_HEADERS
+      PUBLIC_API_ERROR_HEADERS
     );
   }
 }
