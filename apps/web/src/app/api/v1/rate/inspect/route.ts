@@ -27,6 +27,11 @@ import {
 } from '@/server/rate/api-handler';
 import { parseApiDisplayLocale, withApiDisplayName } from '../display-name';
 
+const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  'Cache-Control': 'no-store',
+};
+
 export async function OPTIONS() {
   return new NextResponse(null, {
     status: 204,
@@ -43,7 +48,7 @@ export async function OPTIONS() {
 export async function GET(request: NextRequest) {
   try {
     if (!inspectRateLimiter.allow(extractClientRateLimitKey(request.headers))) {
-      return inspectRateLimitResponse(PUBLIC_API_CORS_HEADERS);
+      return inspectRateLimitResponse(PUBLIC_API_ERROR_HEADERS);
     }
     const sp = request.nextUrl.searchParams;
     const locale = parseApiDisplayLocale(request);
@@ -57,7 +62,7 @@ export async function GET(request: NextRequest) {
         400,
         'Missing query parameter ?q= or ?url=',
         undefined,
-        PUBLIC_API_CORS_HEADERS
+        PUBLIC_API_ERROR_HEADERS
       );
     }
 
@@ -161,7 +166,7 @@ export async function GET(request: NextRequest) {
       500,
       'Failed to inspect URL or query',
       error,
-      PUBLIC_API_CORS_HEADERS
+      PUBLIC_API_ERROR_HEADERS
     );
   }
 }

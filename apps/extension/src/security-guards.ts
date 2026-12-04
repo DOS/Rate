@@ -665,11 +665,17 @@ function formatVietnameseDecimalString(fixedAscii: string): string {
     : fixedAscii;
 }
 
-function groupCzechIntegerString(intStr: string): string {
+export function groupCzechIntegerString(intStr: string): string {
   if (!/^-?\d+$/.test(intStr)) return intStr;
   const negative = intStr.startsWith('-');
   const digits = negative ? intStr.slice(1) : intStr;
-  const grouped = digits.replace(/\B(?=(\d{3})+(?!\d))/g, CZECH_NBSP);
+  if (digits.length <= 3) return intStr;
+  // Right-to-left chunking avoids polynomial ReDoS from lookahead grouping regexes (DOS/Rate#2565).
+  const chunks: string[] = [];
+  for (let end = digits.length; end > 0; end -= 3) {
+    chunks.push(digits.slice(Math.max(0, end - 3), end));
+  }
+  const grouped = chunks.reverse().join(CZECH_NBSP);
   return negative ? `-${grouped}` : grouped;
 }
 

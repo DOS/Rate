@@ -35,6 +35,7 @@ import StarRating from '@/components/elementary/StarRating';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { trimOuterChars, trimTrailingChars } from '@/lib/string-trim';
 
 interface ProductValueCalculatorProps {
   readonly productName: string;
@@ -62,14 +63,15 @@ export function sanitizeValueCriterionScore5(value: unknown): number {
 
 export function sanitizeValueCalcFileToken(value: unknown): string {
   if (typeof value !== 'string') return 'devices';
-  const cleaned = value
+  const normalized = value
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-+/, '')
-    .slice(0, 80)
-    .replace(/-+$/, '');
+    .replace(/-+/g, '-');
+  const cleaned = trimTrailingChars(
+    trimOuterChars(normalized, '-').slice(0, 80),
+    '-'
+  );
   return cleaned || 'devices';
 }
 

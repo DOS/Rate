@@ -471,7 +471,7 @@ const VI_SPEC_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\bsensor-shift OIS\b/gi, 'chống rung dịch chuyển cảm biến (OIS)'],
   // The rule above already names the OIS it rewrites (DOS/Rate#1210).
   [/(?<!cảm biến \()\bOIS\b/g, 'chống rung quang học OIS'],
-  [/(\d+(?:\.\d+)?x)\s+optical zoom\b/gi, 'zoom quang $1'],
+  [/(?<!\d)(\d{1,3}(?:\.\d{1,2})?x)\s+optical zoom\b/gi, 'zoom quang $1'],
   [/\boptical zoom\b/gi, 'zoom quang học'],
   [/\bDual-LED dual-tone flash\b/gi, 'Đèn flash LED kép 2 tông màu'],
   [/\bLED flash\b/gi, 'Đèn flash LED'],

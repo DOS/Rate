@@ -19,6 +19,10 @@
  * Item's current slug is never added, and a slug that is a live slug of another Item blocks
  * the pair (that entry would be dead).
  *
+ * `--place-duplicates` (DOS/Rate#2533) merges duplicate places: the old master's place_details row
+ * stays on the archived master (never moved, never deleted) and the pair is blocked unless the
+ * surviving master holds its own place_details row. Pairs come from `plan-place-merges.ts`.
+ *
  * Dry run is the default and writes nothing. It prints every planned row change. `--apply`
  * needs `--expect <n>`: n is the number of rows the plan writes, and the job stops before the
  * first write when the plan differs. Idempotent: the plan is derived from the current rows,
@@ -26,13 +30,26 @@
  * re-running it (each step is safe to repeat). PostgREST has no multi-statement transaction,
  * so the steps are ordered so that every intermediate state serves every URL.
  *
+ * Snapshot (DOS/Rate#2460): before the first write of an `--apply` run the job writes a JSON
+ * snapshot (`<dir>/rekey-<timestamp>.json`, default dir `purge-backup`, `--snapshot-dir`
+ * overrides) holding, per pair, the masters and Items as they are now (key, slug, status,
+ * `previous_slugs`, re-key markers), the ids of the listings (with `cluster_id`/`item_id`) and
+ * alerts (with `master_product_id`) that will move, and the planned steps. The snapshot is
+ * read back after writing; when it cannot be written and verified the run stops before any
+ * row changes. `--revert <snapshot>` prints the reverse plan from a snapshot and writes
+ * nothing (it does not even open the database): a real revert is a separate, approved step.
+ *
  * Usage (from apps/importer, with the target database's env loaded; service role key):
- *   pnpm exec tsx src/shopee/jobs/rekey-previous-slugs.ts [--pairs old=new,old2=new2]
- *   pnpm exec tsx src/shopee/jobs/rekey-previous-slugs.ts [--pairs ...] --apply --expect <n>
+ *   pnpm exec tsx src/shopee/jobs/rekey-previous-slugs.ts [--pairs old=new,old2=new2] [--place-duplicates]
+ *   pnpm exec tsx src/shopee/jobs/rekey-previous-slugs.ts [--pairs ...] [--place-duplicates] --apply --expect <n>
+ *       [--snapshot-dir <dir>]
+ *   pnpm exec tsx src/shopee/jobs/rekey-previous-slugs.ts --revert <snapshot.json>
  *
  * Never writes crawlers' tables (merchants, reviews, prices, specs, images) beyond moving the
  * merged master's listings and alerts, and never deletes a row.
  */
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import { resolveBackfillSupabaseTarget } from '../paging.js';
@@ -63,7 +80,7 @@ export const REKEY_PAIRS_2278_2311: readonly RekeyPair[] = [
   { oldKey: 'sharp:fp-j30e-a-b-p:unknown', newKey: 'sharp:fp-j30e-a:unknown' },
 ];
 
-const MODEL_KEY_PATTERN = /^[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*$/;
+export const MODEL_KEY_PATTERN = /^[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*$/;
 const MAX_PAIRS = 100;
 
 /** Validates a pair list: well-formed keys, no no-op, no repeated old key, no chain. */
@@ -90,30 +107,60 @@ export function validateRekeyPairs(pairs: readonly RekeyPair[]): RekeyPair[] {
   return [...pairs];
 }
 
+export interface RekeyPlanOptions {
+  /** Merging duplicate places: the duplicate's place_details stay on the archived master. */
+  readonly allowPlaceDuplicates?: boolean;
+}
+
 export interface RekeyArgs {
   readonly pairs: readonly RekeyPair[];
+  /** `--place-duplicates` (DOS/Rate#2533): see `RekeyPlanOptions.allowPlaceDuplicates`. */
+  readonly placeDuplicates?: boolean;
   readonly apply: boolean;
   readonly expect?: number;
+  /** Folder the pre-apply snapshot goes to (default `purge-backup`). */
+  readonly snapshotDir?: string;
+  /** Print the reverse plan of this snapshot file; nothing else runs. */
+  readonly revert?: string;
 }
+
+export const DEFAULT_SNAPSHOT_DIR = 'purge-backup';
 
 export function parseRekeyArgs(argv: readonly string[]): RekeyArgs {
   let apply = false;
+  let placeDuplicates = false;
   let pairsRaw: string | undefined;
   let expectRaw: string | undefined;
+  let snapshotDir: string | undefined;
+  let revert: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '--apply') {
       if (apply) throw new Error('--apply is repeated');
       apply = true;
-    } else if (arg === '--pairs' || arg === '--expect') {
+    } else if (arg === '--place-duplicates') {
+      if (placeDuplicates) throw new Error('--place-duplicates is repeated');
+      placeDuplicates = true;
+    } else if (
+      arg === '--pairs' ||
+      arg === '--expect' ||
+      arg === '--snapshot-dir' ||
+      arg === '--revert'
+    ) {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith('--')) throw new Error(`${arg} needs a value`);
       if (arg === '--pairs') {
         if (pairsRaw !== undefined) throw new Error('--pairs is repeated');
         pairsRaw = value;
-      } else {
+      } else if (arg === '--expect') {
         if (expectRaw !== undefined) throw new Error('--expect is repeated');
         expectRaw = value;
+      } else if (arg === '--snapshot-dir') {
+        if (snapshotDir !== undefined) throw new Error('--snapshot-dir is repeated');
+        snapshotDir = value;
+      } else {
+        if (revert !== undefined) throw new Error('--revert is repeated');
+        revert = value;
       }
       i++;
     } else {
@@ -127,7 +174,14 @@ export function parseRekeyArgs(argv: readonly string[]): RekeyArgs {
     }
     expect = Number(expectRaw);
   }
+  if (revert !== undefined) {
+    if (apply || expect !== undefined || pairsRaw !== undefined || snapshotDir !== undefined) {
+      throw new Error('--revert is a dry run on its own: it takes no other flag');
+    }
+    return { pairs: [], apply: false, revert };
+  }
   if (apply && expect === undefined) throw new Error('--apply needs --expect <rows>');
+  if (snapshotDir !== undefined && !apply) throw new Error('--snapshot-dir only goes with --apply');
   const pairs =
     pairsRaw === undefined
       ? [...REKEY_PAIRS_2278_2311]
@@ -144,7 +198,13 @@ export function parseRekeyArgs(argv: readonly string[]): RekeyArgs {
             }
             return { oldKey: pieces[0]!.trim(), newKey: pieces[1]!.trim() };
           });
-  return { pairs: validateRekeyPairs(pairs), apply, ...(expect !== undefined ? { expect } : {}) };
+  return {
+    pairs: validateRekeyPairs(pairs),
+    apply,
+    ...(placeDuplicates ? { placeDuplicates } : {}),
+    ...(expect !== undefined ? { expect } : {}),
+    ...(snapshotDir !== undefined ? { snapshotDir } : {}),
+  };
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -192,6 +252,10 @@ export interface RekeyStore {
   /** Listings with `item_id` = the Item, whatever their `cluster_id` (including NULL). */
   countItemListings(itemId: string): Promise<number>;
   countAlerts(masterId: string): Promise<number>;
+  /** The listings of the master (ids with their current `cluster_id` and `item_id`), for the snapshot. */
+  listListings(masterId: string): Promise<SnapshotListing[]>;
+  /** The price alerts of the master (ids with their current `master_product_id`), for the snapshot. */
+  listAlerts(masterId: string): Promise<SnapshotAlert[]>;
   /** Alerts on `fromMasterId` whose `client_fingerprint` already has an alert on `toMasterId`. */
   countAlertCollisions(fromMasterId: string, toMasterId: string): Promise<number>;
   /** Other masters (variants) that hang on the Item. */
@@ -300,13 +364,23 @@ export interface RekeyPlan {
   readonly blocked: readonly RekeyPairPlan[];
 }
 
+/** Trims leading and trailing `-` characters in linear time without regex backtracking. */
+export function trimOuterDashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 45) {
+    start++;
+  }
+  while (end > start && value.charCodeAt(end - 1) === 45) {
+    end--;
+  }
+  return start === 0 && end === value.length ? value : value.slice(start, end);
+}
+
 /** `brand-model` of a key, the slug stem the Item slug follows (as `item_slug_from_master`). */
 export function slugStemFromKey(modelKey: string): string {
   const [brand = '', model = ''] = modelKey.split(':');
-  return `${brand}-${model}`
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '');
+  return trimOuterDashes(`${brand}-${model}`.toLowerCase().replace(/[^a-z0-9-]+/g, '-'));
 }
 
 /** `brand:model` of a key: the Item key (the variant segment is the master's). */
@@ -385,7 +459,8 @@ async function slugConflict(
 export async function planPair(
   store: RekeyStore,
   pair: RekeyPair,
-  pending: Map<string, string[]> = new Map()
+  pending: Map<string, string[]> = new Map(),
+  options: RekeyPlanOptions = {}
 ): Promise<RekeyPairPlan> {
   const currentPrevious = (item: ItemRow): string[] =>
     pending.get(item.id) ?? previousSlugsOf(item);
@@ -552,8 +627,18 @@ export async function planPair(
       old.id,
       oldItem && oldItem.id !== survivor.id ? oldItem.id : null
     );
+    // DOS/Rate#2533: a duplicate place keeps its place_details on the archived master; the merge
+    // only goes ahead when the survivor holds its own place_details row.
+    let placeDetailsBlock = refs.placeDetails;
+    if (options.allowPlaceDuplicates && refs.placeDetails > 0) {
+      const survivorRefs = await store.countReferences(newMaster.id, null);
+      if (survivorRefs.placeDetails === 0) {
+        return blocked(pair, 'the surviving master has no place_details: not a place duplicate');
+      }
+      placeDetailsBlock = 0;
+    }
     const stuck = [
-      refs.placeDetails > 0 ? `${refs.placeDetails} place_details` : '',
+      placeDetailsBlock > 0 ? `${placeDetailsBlock} place_details` : '',
       refs.itemReviews > 0 ? `${refs.itemReviews} Item-direct review(s)` : '',
       refs.itemRelations > 0 ? `${refs.itemRelations} item_relations` : '',
     ].filter(Boolean);
@@ -629,12 +714,13 @@ export async function planPair(
 
 export async function planRekey(
   store: RekeyStore,
-  pairs: readonly RekeyPair[]
+  pairs: readonly RekeyPair[],
+  options: RekeyPlanOptions = {}
 ): Promise<RekeyPlan> {
   const planned: RekeyPairPlan[] = [];
   const pending = new Map<string, string[]>();
   for (const pair of validateRekeyPairs(pairs)) {
-    const pairPlan = await planPair(store, pair, pending);
+    const pairPlan = await planPair(store, pair, pending, options);
     for (const step of pairPlan.steps) {
       if (step.kind === 'item_rename' || step.kind === 'item_previous_slugs') {
         pending.set(step.itemId, [...step.previousSlugsAfter]);
@@ -711,6 +797,441 @@ export function formatRekeyPlan(plan: RekeyPlan): string {
 }
 
 /* ------------------------------------------------------------------------------------------ */
+/* Snapshot and revert plan (DOS/Rate#2460)                                                   */
+/* ------------------------------------------------------------------------------------------ */
+
+export interface SnapshotListing {
+  readonly id: string;
+  readonly cluster_id: string | null;
+  readonly item_id: string | null;
+}
+
+export interface SnapshotAlert {
+  readonly id: string;
+  readonly master_product_id: string;
+}
+
+export interface SnapshotMaster {
+  readonly id: string;
+  readonly model_key: string;
+  readonly slug: string;
+  readonly status: string;
+  readonly item_id: string | null;
+  /** The re-key markers as they are before the run (`null`: not set). */
+  readonly rekeyed_from: string | null;
+  readonly rekeyed_into: string | null;
+}
+
+export interface SnapshotItem {
+  readonly id: string;
+  readonly item_key: string;
+  readonly slug: string;
+  readonly status: string;
+  readonly previous_slugs: readonly string[];
+}
+
+export interface RekeyPairSnapshot {
+  readonly oldKey: string;
+  readonly newKey: string;
+  readonly status: RekeyPairStatus;
+  readonly masters: readonly SnapshotMaster[];
+  readonly items: readonly SnapshotItem[];
+  /** Listings a `move_listings` step moves, as they are before the move. */
+  readonly listings: readonly SnapshotListing[];
+  /** Alerts a `move_alerts` step moves, as they are before the move. */
+  readonly alerts: readonly SnapshotAlert[];
+  readonly steps: readonly RekeyStep[];
+}
+
+export interface RekeySnapshot {
+  readonly version: 1;
+  readonly issue: 'DOS/Rate#2460';
+  readonly createdAt: string;
+  /** The `--expect` of the run: rows the plan writes. */
+  readonly plannedRows: number;
+  readonly pairs: readonly RekeyPairSnapshot[];
+}
+
+function stringOrNull(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+function snapshotMaster(row: MasterRow): SnapshotMaster {
+  return {
+    id: row.id,
+    model_key: row.model_key,
+    slug: row.slug,
+    status: row.status,
+    item_id: row.item_id,
+    rekeyed_from: stringOrNull(row.metadata?.rekeyed_from),
+    rekeyed_into: stringOrNull(row.metadata?.rekeyed_into),
+  };
+}
+
+function snapshotItem(row: ItemRow): SnapshotItem {
+  return {
+    id: row.id,
+    item_key: row.item_key,
+    slug: row.slug,
+    status: row.status,
+    previous_slugs: previousSlugsOf(row),
+  };
+}
+
+/**
+ * Reads the rows the plan is about to change, before the first write. Throws when a row the
+ * plan names is gone or its listing/alert ids do not add up to the plan's row counts.
+ */
+export async function buildRekeySnapshot(
+  store: RekeyStore,
+  plan: RekeyPlan,
+  now: Date = new Date()
+): Promise<RekeySnapshot> {
+  const pairs: RekeyPairSnapshot[] = [];
+  for (const pairPlan of plan.pairs) {
+    if (pairPlan.steps.length === 0) continue;
+    const masters = new Map<string, SnapshotMaster>();
+    const items = new Map<string, SnapshotItem>();
+    const itemIds = new Set<string>();
+    for (const key of [pairPlan.pair.oldKey, pairPlan.pair.newKey]) {
+      const master = await store.findMasterByKey(key);
+      if (!master) continue;
+      masters.set(master.id, snapshotMaster(master));
+      if (master.item_id) itemIds.add(master.item_id);
+    }
+    let listings: SnapshotListing[] = [];
+    let alerts: SnapshotAlert[] = [];
+    for (const step of pairPlan.steps) {
+      if ('itemId' in step) itemIds.add(step.itemId);
+      if (step.kind === 'move_listings') {
+        itemIds.add(step.toItemId);
+        listings = await store.listListings(step.fromMasterId);
+        if (listings.length !== step.rows) {
+          throw new Error(
+            `snapshot: ${listings.length} listing(s) on ${pairPlan.pair.oldKey}, the plan moves ${step.rows}: the rows changed after the plan; re-run to re-plan`
+          );
+        }
+      } else if (step.kind === 'move_alerts') {
+        alerts = await store.listAlerts(step.fromMasterId);
+        if (alerts.length !== step.rows) {
+          throw new Error(
+            `snapshot: ${alerts.length} alert(s) on ${pairPlan.pair.oldKey}, the plan moves ${step.rows}: the rows changed after the plan; re-run to re-plan`
+          );
+        }
+      }
+    }
+    for (const id of itemIds) {
+      const item = await store.findItemById(id);
+      if (!item) throw new Error(`snapshot: Item ${id} named by the plan no longer exists`);
+      items.set(item.id, snapshotItem(item));
+    }
+    pairs.push({
+      oldKey: pairPlan.pair.oldKey,
+      newKey: pairPlan.pair.newKey,
+      status: pairPlan.status,
+      masters: [...masters.values()],
+      items: [...items.values()],
+      listings,
+      alerts,
+      steps: pairPlan.steps,
+    });
+  }
+  return {
+    version: 1,
+    issue: 'DOS/Rate#2460',
+    createdAt: now.toISOString(),
+    plannedRows: plan.rows,
+    pairs,
+  };
+}
+
+/** `rekey-2026-12-03T10-15-00-123Z.json`: sortable, no characters a shell or a CI artifact dislikes. */
+export function snapshotFileName(now: Date = new Date()): string {
+  return `rekey-${now.toISOString().replace(/[:.]/g, '-')}.json`;
+}
+
+/** Where the snapshot is written; returns the path. Injected so tests run without a disk. */
+export type SnapshotWriter = (snapshot: RekeySnapshot) => Promise<string>;
+
+/**
+ * Writes `<dir>/rekey-<timestamp>.json` (never overwrites), then reads it back and compares:
+ * a snapshot that is not on disk and intact is the same as no snapshot.
+ */
+export function createFileSnapshotWriter(dir: string = DEFAULT_SNAPSHOT_DIR): SnapshotWriter {
+  return async snapshot => {
+    const file = path.resolve(dir, snapshotFileName(new Date(snapshot.createdAt)));
+    const text = `${JSON.stringify(snapshot, null, 2)}\n`;
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, text, { flag: 'wx', encoding: 'utf8' });
+    const back = await readFile(file, 'utf8');
+    if (back !== text) throw new Error(`snapshot ${file} does not read back as written`);
+    return file;
+  };
+}
+
+export type RevertStep =
+  | { readonly kind: 'revert_item'; readonly rows: 1; readonly text: string }
+  | { readonly kind: 'revert_master'; readonly rows: 1; readonly text: string }
+  | { readonly kind: 'revert_listings'; readonly rows: number; readonly text: string }
+  | { readonly kind: 'revert_alerts'; readonly rows: number; readonly text: string }
+  | { readonly kind: 'refresh_stats'; readonly rows: 0; readonly text: string };
+
+export interface RevertPairPlan {
+  readonly oldKey: string;
+  readonly newKey: string;
+  readonly steps: readonly RevertStep[];
+}
+
+export interface RevertPlan {
+  readonly pairs: readonly RevertPairPlan[];
+  readonly rows: number;
+}
+
+const PAIR_STATUSES: readonly string[] = ['rename', 'merge', 'repair', 'noop', 'blocked'];
+
+type FieldKind = 'string' | 'number' | 'strings';
+
+/** Fields (and their types) each step kind carries; an unknown kind is rejected. */
+const STEP_FIELDS: Record<RekeyStep['kind'], Record<string, FieldKind>> = {
+  item_rename: {
+    itemId: 'string',
+    fromKey: 'string',
+    toKey: 'string',
+    fromSlug: 'string',
+    toSlug: 'string',
+    previousSlugsBefore: 'strings',
+    previousSlugsAfter: 'strings',
+  },
+  item_previous_slugs: {
+    itemId: 'string',
+    itemKey: 'string',
+    slug: 'string',
+    previousSlugsBefore: 'strings',
+    previousSlugsAfter: 'strings',
+  },
+  master_rename: {
+    masterId: 'string',
+    fromKey: 'string',
+    toKey: 'string',
+    fromSlug: 'string',
+    toSlug: 'string',
+  },
+  move_listings: {
+    rows: 'number',
+    fromMasterId: 'string',
+    toMasterId: 'string',
+    toItemId: 'string',
+  },
+  move_alerts: { rows: 'number', fromMasterId: 'string', toMasterId: 'string' },
+  archive_master: { masterId: 'string', modelKey: 'string', intoKey: 'string' },
+  archive_item: { itemId: 'string', itemKey: 'string' },
+  refresh_stats: { masterId: 'string', itemId: 'string' },
+};
+
+function fieldMatches(value: unknown, kind: FieldKind): boolean {
+  if (kind === 'string') return typeof value === 'string' && value.length > 0;
+  if (kind === 'number') return Number.isSafeInteger(value) && (value as number) >= 0;
+  return Array.isArray(value) && value.every(v => typeof v === 'string');
+}
+
+function nullableString(value: unknown): boolean {
+  return value === null || typeof value === 'string';
+}
+
+function expectEntries(
+  where: string,
+  list: unknown[],
+  check: (entry: Record<string, unknown>) => boolean
+): void {
+  list.forEach((entry, index) => {
+    const record = asRecord(entry);
+    if (!record || !check(record))
+      throw new Error(`re-key snapshot: ${where}[${index}] is malformed`);
+  });
+}
+
+/**
+ * A snapshot file back into a typed value. Anything that is not one throws: wrong version,
+ * a malformed master, Item, listing or alert entry, an unknown step kind, or a step whose
+ * fields are missing or of the wrong type.
+ */
+export function parseRekeySnapshot(raw: unknown): RekeySnapshot {
+  const obj = asRecord(raw);
+  if (!obj || obj.version !== 1 || obj.issue !== 'DOS/Rate#2460') {
+    throw new Error('not a re-key snapshot (version 1, DOS/Rate#2460)');
+  }
+  if (typeof obj.createdAt !== 'string' || !Number.isFinite(Date.parse(obj.createdAt))) {
+    throw new Error('re-key snapshot: createdAt is not a date');
+  }
+  if (!fieldMatches(obj.plannedRows, 'number')) {
+    throw new Error('re-key snapshot: plannedRows is not a whole number');
+  }
+  if (!Array.isArray(obj.pairs)) throw new Error('re-key snapshot: pairs missing');
+  obj.pairs.forEach((pair, index) => {
+    const p = asRecord(pair);
+    const at = `pairs[${index}]`;
+    if (
+      !p ||
+      typeof p.oldKey !== 'string' ||
+      typeof p.newKey !== 'string' ||
+      typeof p.status !== 'string' ||
+      !PAIR_STATUSES.includes(p.status) ||
+      !Array.isArray(p.masters) ||
+      !Array.isArray(p.items) ||
+      !Array.isArray(p.listings) ||
+      !Array.isArray(p.alerts) ||
+      !Array.isArray(p.steps)
+    ) {
+      throw new Error(`re-key snapshot: ${at} is malformed`);
+    }
+    expectEntries(
+      `${at}.masters`,
+      p.masters,
+      m =>
+        ['id', 'model_key', 'slug', 'status'].every(k => typeof m[k] === 'string') &&
+        nullableString(m.item_id) &&
+        nullableString(m.rekeyed_from) &&
+        nullableString(m.rekeyed_into)
+    );
+    expectEntries(
+      `${at}.items`,
+      p.items,
+      i =>
+        ['id', 'item_key', 'slug', 'status'].every(k => typeof i[k] === 'string') &&
+        fieldMatches(i.previous_slugs, 'strings')
+    );
+    expectEntries(
+      `${at}.listings`,
+      p.listings,
+      l => typeof l.id === 'string' && nullableString(l.cluster_id) && nullableString(l.item_id)
+    );
+    expectEntries(
+      `${at}.alerts`,
+      p.alerts,
+      a => typeof a.id === 'string' && typeof a.master_product_id === 'string'
+    );
+    p.steps.forEach((step, stepIndex) => {
+      const record = asRecord(step);
+      const kind = record?.kind;
+      if (typeof kind !== 'string' || !Object.hasOwn(STEP_FIELDS, kind)) {
+        throw new Error(
+          `re-key snapshot: ${at}.steps[${stepIndex}] has an unknown kind ${JSON.stringify(kind)}`
+        );
+      }
+      const fields = STEP_FIELDS[kind as RekeyStep['kind']];
+      for (const [field, type] of Object.entries(fields)) {
+        if (!fieldMatches(record![field], type)) {
+          throw new Error(
+            `re-key snapshot: ${at}.steps[${stepIndex}] (${kind}) has a bad ${field}`
+          );
+        }
+      }
+      if (!Number.isSafeInteger(record!.rows) || (record!.rows as number) < 0) {
+        throw new Error(`re-key snapshot: ${at}.steps[${stepIndex}] (${kind}) has a bad rows`);
+      }
+    });
+  });
+  return obj as unknown as RekeySnapshot;
+}
+
+/**
+ * The reverse of a snapshot's steps: pairs and steps in the opposite order, each restoring the
+ * values the snapshot holds. Pure: it prints what a revert would write and writes nothing.
+ */
+export function buildRevertPlan(snapshot: RekeySnapshot): RevertPlan {
+  const pairs: RevertPairPlan[] = [];
+  for (const pair of [...snapshot.pairs].reverse()) {
+    const masterById = new Map(pair.masters.map(m => [m.id, m]));
+    const itemById = new Map(pair.items.map(i => [i.id, i]));
+    const steps: RevertStep[] = [];
+    for (const step of [...pair.steps].reverse()) {
+      switch (step.kind) {
+        case 'refresh_stats':
+          steps.push({
+            kind: 'refresh_stats',
+            rows: 0,
+            text: `refresh_master_market_stats(${step.masterId}); refresh_item_stats(${step.itemId}); also refresh the old master's ${pair.oldKey} stats after its listings are back`,
+          });
+          break;
+        case 'archive_item': {
+          const before = itemById.get(step.itemId);
+          steps.push({
+            kind: 'revert_item',
+            rows: 1,
+            text: `items(${step.itemId}) ${step.itemKey}: status archived -> ${before?.status ?? '(not in snapshot)'}`,
+          });
+          break;
+        }
+        case 'archive_master': {
+          const before = masterById.get(step.masterId);
+          steps.push({
+            kind: 'revert_master',
+            rows: 1,
+            text: `master_products(${step.masterId}) ${step.modelKey}: status archived -> ${before?.status ?? '(not in snapshot)'}; metadata.rekeyed_into ${before?.rekeyed_into === null || before === undefined ? 'removed' : `-> ${before.rekeyed_into}`}`,
+          });
+          break;
+        }
+        case 'move_alerts':
+          steps.push({
+            kind: 'revert_alerts',
+            rows: pair.alerts.length,
+            text: `price_alerts: ${pair.alerts.length} alert(s) master_product_id ${step.toMasterId} -> ${step.fromMasterId}, ids ${JSON.stringify(pair.alerts.map(a => a.id))}`,
+          });
+          break;
+        case 'move_listings':
+          steps.push({
+            kind: 'revert_listings',
+            rows: pair.listings.length,
+            text: `products: ${pair.listings.length} listing(s) back to their snapshot cluster_id/item_id: ${JSON.stringify(pair.listings)}`,
+          });
+          break;
+        case 'master_rename':
+          steps.push({
+            kind: 'revert_master',
+            rows: 1,
+            text: `master_products(${step.masterId}): model_key ${step.toKey} -> ${step.fromKey}; slug ${step.toSlug} -> ${step.fromSlug}; metadata.rekeyed_from ${masterById.get(step.masterId)?.rekeyed_from == null ? 'removed' : `-> ${masterById.get(step.masterId)!.rekeyed_from}`}`,
+          });
+          break;
+        case 'item_previous_slugs':
+          steps.push({
+            kind: 'revert_item',
+            rows: 1,
+            text: `items(${step.itemId}) ${step.itemKey}: previous_slugs ${JSON.stringify(step.previousSlugsAfter)} -> ${JSON.stringify(step.previousSlugsBefore)}`,
+          });
+          break;
+        case 'item_rename':
+          steps.push({
+            kind: 'revert_item',
+            rows: 1,
+            text: `items(${step.itemId}): item_key ${step.toKey} -> ${step.fromKey}; slug ${step.toSlug} -> ${step.fromSlug}; previous_slugs ${JSON.stringify(step.previousSlugsAfter)} -> ${JSON.stringify(step.previousSlugsBefore)}`,
+          });
+          break;
+      }
+    }
+    pairs.push({ oldKey: pair.oldKey, newKey: pair.newKey, steps });
+  }
+  return {
+    pairs,
+    rows: pairs.reduce((sum, p) => sum + p.steps.reduce((s, step) => s + step.rows, 0), 0),
+  };
+}
+
+export function formatRevertPlan(plan: RevertPlan, snapshot?: RekeySnapshot): string {
+  const lines: string[] = [];
+  if (snapshot) {
+    lines.push(
+      `revert plan for the snapshot taken ${snapshot.createdAt} (${snapshot.plannedRows} planned row write(s))`
+    );
+  }
+  plan.pairs.forEach((p, index) => {
+    lines.push(`[${index + 1}/${plan.pairs.length}] REVERT ${p.oldKey} -> ${p.newKey}`);
+    for (const step of p.steps) lines.push(`  ${step.text}`);
+  });
+  lines.push(`pairs: ${plan.pairs.length}; rows a revert would write: ${plan.rows}`);
+  return lines.join('\n');
+}
+
+/* ------------------------------------------------------------------------------------------ */
 /* Apply                                                                                      */
 /* ------------------------------------------------------------------------------------------ */
 
@@ -718,6 +1239,15 @@ export interface RekeyResult {
   readonly dryRun: boolean;
   readonly plan: RekeyPlan;
   readonly written: number;
+  /** Where the pre-apply snapshot is (an apply that writes rows always has one). */
+  readonly snapshotPath?: string;
+}
+
+export interface RekeyDeps {
+  /** Required by an apply that writes rows: no snapshot, no write. */
+  readonly writeSnapshot?: SnapshotWriter;
+  /** Told the snapshot path right after it is written, before the first row write. */
+  readonly announce?: (line: string) => void;
 }
 
 function checkRows(step: RekeyStep, changed: number): void {
@@ -820,8 +1350,14 @@ async function applyStep(store: RekeyStore, pair: RekeyPair, step: RekeyStep): P
  * Plans and, with `apply`, writes. `--expect` is checked against the plan before any write
  * (a dry run with `expect` fails on mismatch too); a blocked pair aborts before any write.
  */
-export async function runRekey(store: RekeyStore, args: RekeyArgs): Promise<RekeyResult> {
-  const plan = await planRekey(store, args.pairs);
+export async function runRekey(
+  store: RekeyStore,
+  args: RekeyArgs,
+  deps: RekeyDeps = {}
+): Promise<RekeyResult> {
+  const plan = await planRekey(store, args.pairs, {
+    allowPlaceDuplicates: args.placeDuplicates === true,
+  });
   if (args.expect !== undefined && args.expect !== plan.rows) {
     throw new Error(
       `--expect ${args.expect} does not match the plan (${plan.rows} row write(s)): nothing written`
@@ -838,6 +1374,22 @@ export async function runRekey(store: RekeyStore, args: RekeyArgs): Promise<Reke
         .join('; ')}`
     );
   }
+  // The snapshot comes before the first write; when it cannot be written, nothing is.
+  let snapshotPath: string | undefined;
+  if (plan.rows > 0) {
+    if (!deps.writeSnapshot) {
+      throw new Error('apply needs a snapshot writer (DOS/Rate#2460): nothing written');
+    }
+    try {
+      snapshotPath = await deps.writeSnapshot(await buildRekeySnapshot(store, plan));
+    } catch (err) {
+      throw new Error(
+        `snapshot could not be written, nothing changed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    logger.info('rekey.snapshot', `snapshot written: ${snapshotPath}`);
+    deps.announce?.(`snapshot: ${snapshotPath}`);
+  }
   let written = 0;
   for (const pairPlan of plan.pairs) {
     for (const step of pairPlan.steps) {
@@ -845,7 +1397,7 @@ export async function runRekey(store: RekeyStore, args: RekeyArgs): Promise<Reke
       logger.info('rekey.step', `${pairPlan.pair.oldKey}: ${step.kind}`, { rows: step.rows });
     }
   }
-  return { dryRun: false, plan, written };
+  return { dryRun: false, plan, written, ...(snapshotPath ? { snapshotPath } : {}) };
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -1028,6 +1580,38 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
       ]),
     countItemListings: id => count('products', 'item_id', id),
     countAlerts: id => count('price_alerts', 'master_product_id', id),
+    async listListings(masterId) {
+      const out: SnapshotListing[] = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await supabase
+          .from('products')
+          .select('id, cluster_id, item_id')
+          .eq('cluster_id', masterId)
+          .order('id')
+          .range(from, from + 999);
+        if (error) throw new Error(`read products: ${describeDbError(error)}`);
+        const rows = (data ?? []) as unknown as SnapshotListing[];
+        for (const row of rows) {
+          out.push({ id: row.id, cluster_id: row.cluster_id, item_id: row.item_id });
+        }
+        if (rows.length < 1000) return out;
+      }
+    },
+    async listAlerts(masterId) {
+      const out: SnapshotAlert[] = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await supabase
+          .from('price_alerts')
+          .select('id, master_product_id')
+          .eq('master_product_id', masterId)
+          .order('id')
+          .range(from, from + 999);
+        if (error) throw new Error(`read price_alerts: ${describeDbError(error)}`);
+        const rows = (data ?? []) as unknown as SnapshotAlert[];
+        for (const row of rows) out.push({ id: row.id, master_product_id: row.master_product_id });
+        if (rows.length < 1000) return out;
+      }
+    },
     async countAlertCollisions(fromMasterId, toMasterId) {
       const [from, to] = await Promise.all([
         alertFingerprints(fromMasterId),
@@ -1116,7 +1700,10 @@ async function createRateSupabaseClientFromEnv(): Promise<RateSupabaseClient> {
 export async function rekeyPreviousSlugs(args: RekeyArgs): Promise<RekeyResult> {
   validateRekeyPairs(args.pairs);
   const store = createSupabaseRekeyStore(await createRateSupabaseClientFromEnv());
-  return runRekey(store, args);
+  return runRekey(store, args, {
+    writeSnapshot: createFileSnapshotWriter(args.snapshotDir ?? DEFAULT_SNAPSHOT_DIR),
+    announce: line => process.stdout.write(`${line}\n`),
+  });
 }
 
 const isDirectExecution =
@@ -1130,6 +1717,14 @@ if (isDirectExecution) {
   dotenv.config({ path: '../../.env', quiet: true });
   void (async () => {
     const args = parseRekeyArgs(process.argv.slice(2));
+    if (args.revert !== undefined) {
+      const snapshot = parseRekeySnapshot(JSON.parse(await readFile(args.revert, 'utf8')));
+      process.stdout.write(`${formatRevertPlan(buildRevertPlan(snapshot), snapshot)}\n`);
+      process.stdout.write(
+        'dry run: nothing written (a real revert is a separate, approved step)\n'
+      );
+      return;
+    }
     const result = await rekeyPreviousSlugs(args);
     process.stdout.write(`${formatRekeyPlan(result.plan)}\n`);
     process.stdout.write(

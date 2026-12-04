@@ -35,6 +35,7 @@ import {
   type ItemMatchResult,
 } from './entity-matcher.js';
 import { effectiveProvinceCode } from './place-province.js';
+import { warnPlaceIdentityDuplicates } from './place-identity-db.js';
 import { resolveItemModelMode, type ItemModelMode } from './item-model-flag.js';
 import { AiSpecEnricher, type AiSpecEnricherConfig } from './ai-spec-enricher.js';
 import { AiReviewAnalyzer, type ReviewInputItem } from './ai-review-analyzer.js';
@@ -1695,6 +1696,9 @@ export async function upsertPlaceDetails(
       `Failed to upsert place_details (master ${parsed.masterId}, place_key ${parsed.placeKey})${errorDetail(error)}`
     );
   }
+  // DOS/Rate#2533: the key carries the province, so a place keyed twice shows up here as a
+  // second master with the same name and address. Warn only; jobs/plan-place-merges.ts merges.
+  await warnPlaceIdentityDuplicates(rateClient, parsed.masterId, parsed.address);
   return {
     masterId: parsed.masterId,
     placeKey: parsed.placeKey,

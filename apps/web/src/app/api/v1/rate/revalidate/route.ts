@@ -21,6 +21,7 @@ const REVALIDATE_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Allow-Headers':
     'Content-Type, Authorization, X-Rate-Revalidate-Token',
+  'Cache-Control': 'private, no-store',
 };
 
 const RevalidateRequestSchema = z

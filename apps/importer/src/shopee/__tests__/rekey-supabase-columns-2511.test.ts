@@ -117,6 +117,8 @@ async function everyRead(store: RekeyStore): Promise<void> {
   await store.countMastersOfItem('i1', 'm1');
   await store.countReferences('m1', 'i1');
   await store.countReferences('m1', null);
+  await store.listListings('m1');
+  await store.listAlerts('m1');
   // patchRow reads the row by id, then updates it guarded by its key and updated_at.
   assert.equal(
     await store.updateItem('i1', { slug: 's', metadataMerge: { previous_slugs: ['a'] } }, 'a:b', {

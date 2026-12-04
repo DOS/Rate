@@ -357,27 +357,44 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 // Free-text cellular fields the enricher writes for a watch, such as
 // "LTE / 5G" (DOS/Rate#1166).
 const FREE_TEXT_CELLULAR_FIELDS = ['technology', 'data_speed', 'sim_type'];
-const CELLULAR_SEPARATOR_RE = /\s*[/,|;]\s*/;
-// A bracketed 5G note, as in "LTE (5G RedCap)".
-const FIVE_G_BRACKET_RE = /\s*\([^()]*\b5G\b[^()]*\)/gi;
+const CELLULAR_SPLIT_RE = /[/,|;]/;
+const CELLULAR_SEPARATOR_RE = /(?<!\s)\s*[/,|;]\s*/;
+const FIVE_G_WORD_RE = /\b5G\b/i;
+// Parenthesized group; matched groups containing 5G (e.g. "LTE (5G RedCap)") are stripped via callback.
+const PAREN_GROUP_RE = /\([^()]*\)/g;
 // "5G" with its qualifiers, also slash-joined ones: "5G SA/NSA/Sub6",
 // "5G NR Sub-6", "5G-ready".
 const FIVE_G_PHRASE_RE =
   /\b5G\b(?:(?:\s*\/\s*|[\s-]*)(?:NR|SA|NSA|Sub-?6(?:\s*GHz)?|mmWave|RedCap|ready)\b)*/gi;
 
+/** Trim leading whitespace/hyphens and trailing whitespace/open-parens/hyphens in O(n). */
+const trimCellularEdges = (value: string): string => {
+  let start = 0;
+  let end = value.length;
+  while (start < end && (value[start] === '-' || /\s/.test(value[start]!))) {
+    start++;
+  }
+  while (
+    end > start &&
+    (value[end - 1] === '-' ||
+      value[end - 1] === '(' ||
+      /\s/.test(value[end - 1]!))
+  ) {
+    end--;
+  }
+  return value.slice(start, end);
+};
+
 /** The text without its 5G parts, or null when nothing else is left. */
 const withoutFiveG = (text: string): string | null => {
   const stripped = text
-    .replace(FIVE_G_BRACKET_RE, '')
+    .replace(PAREN_GROUP_RE, (group) =>
+      FIVE_G_WORD_RE.test(group) ? '' : group
+    )
     .replace(FIVE_G_PHRASE_RE, '');
   const kept = stripped
-    .split(CELLULAR_SEPARATOR_RE)
-    .map((part) =>
-      part
-        .replace(/\s+/g, ' ')
-        .replace(/^[\s-]+|[\s(-]+$/g, '')
-        .trim()
-    )
+    .split(CELLULAR_SPLIT_RE)
+    .map((part) => trimCellularEdges(part.replace(/\s+/g, ' ')))
     .filter(Boolean);
   if (kept.length === 0) return null;
   const separator = CELLULAR_SEPARATOR_RE.exec(text)?.[0] ?? ' / ';
@@ -390,7 +407,7 @@ const withoutFiveGText = (
   const out: Record<string, unknown> = { ...cellular };
   for (const field of FREE_TEXT_CELLULAR_FIELDS) {
     const value = out[field];
-    if (typeof value !== 'string' || !/\b5G\b/i.test(value)) continue;
+    if (typeof value !== 'string' || !FIVE_G_WORD_RE.test(value)) continue;
     const cleaned = withoutFiveG(value);
     if (cleaned === null) delete out[field];
     else out[field] = cleaned;

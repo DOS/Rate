@@ -47,15 +47,15 @@ const BATTERY_PATTERNS = [
   // torch, a watch cell or a coin cell.
   String.raw`(?<!(?:đèn|kim)\s)${NOT_WORD_BEFORE}pin${NOT_WORD_AFTER}(?!\s*(?:dự\s*phòng|con\s*thỏ|cài|tiểu|cúc|aaa?${NOT_WORD_AFTER}))${CLAUSE_GAP}${NUMBER}${HOURS}`,
   // "SOT 8 giờ", "screen-on time: 9 hours", "onscreen ~7h".
-  String.raw`${NOT_WORD_BEFORE}${SCREEN_ON}\s*:?\s*(?:~|khoảng|tầm|được|là)?\s*${NUMBER}${HOURS}`,
+  String.raw`${NOT_WORD_BEFORE}${SCREEN_ON}\s*(?::\s*)?(?:(?:~|khoảng|tầm|được|là)\s*)?${NUMBER}${HOURS}`,
   // "6h on screen", "7 tiếng bật màn".
   String.raw`${NUMBER}${HOURS}[\s-]*(?:${SCREEN_ON}|bật\s*màn|sáng\s*màn)${NOT_WORD_AFTER}`,
   // "dùng liên tục 6-7 tiếng", "xem phim được 10 tiếng".
-  String.raw`${NOT_WORD_BEFORE}(?:dùng|xài|chơi\s*game|xem\s*phim|xem\s*video|lướt\s*web)\s*(?:liên\s*tục|được)\s*(?:khoảng|tầm|~)?\s*${NUMBER}${HOURS}`,
+  String.raw`${NOT_WORD_BEFORE}(?:dùng|xài|chơi\s*game|xem\s*phim|xem\s*video|lướt\s*web)\s*(?:liên\s*tục|được)\s*(?:(?:khoảng|tầm|~)\s*)?${NUMBER}${HOURS}`,
   // "bật màn 7 tiếng còn 30%", "chơi game 5 tiếng tụt 40%".
   String.raw`${NUMBER}${HOURS}[^,;.!?\n]{0,15}?(?:còn|tụt|hết|xuống|mất)\s*\d+\s*%`,
   // "sạc từ 20% lên 100% mất 45 phút", "sạc 0-100% 50p".
-  String.raw`${NOT_WORD_BEFORE}sạc\s*(?:đầy\s*)?(?:từ\s*)?\d+\s*%?\s*(?:lên|đến|tới|-|–)\s*\d+\s*%[^,;.!?\n]{0,12}?${NUMBER}\s*(?:phút|p|tiếng|giờ|h)(?!\p{L})`,
+  String.raw`${NOT_WORD_BEFORE}sạc\s*(?:đầy\s*)?(?:từ\s*)?\d+\s*(?:%\s*)?(?:lên|đến|tới|-|\u2013)\s*\d+\s*%[^,;.!?\n]{0,12}?${NUMBER}\s*(?:phút|p|tiếng|giờ|h)(?!\p{L})`,
   // "đo thực tế 1200 nit", "test thực tế pin trụ 9 tiếng": with a number.
   String.raw`${NOT_WORD_BEFORE}(?:đo|test)\s*thực\s*tế[^,;.!?\n]{0,40}?\d`,
 ];
@@ -207,7 +207,7 @@ export function reviewDepth(input: ReviewDepthInput): ReviewDepth {
   const parts = reviewParts(safe);
   const cleanText = parts
     .join(PART_SEPARATOR)
-    .replace(/[\s.!,]+$/u, '')
+    .replace(/(?<![\s.!,])[\s.!,]+$/u, '')
     .trim();
   if (cleanText.length === 0) return 'stars_only';
   if (REVIEW_PLATFORM_LABEL_RE.test(cleanText)) return 'platform_label';

@@ -249,13 +249,22 @@ export class BatchGoneError extends Error {
  * retried only on 429 (refused before anything was created). A 402 (no
  * credits left) stops the run.
  */
+/** Linear O(n) replacement for `.replace(/\/+$/, '')` without end-anchored backtracking. */
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 0x2f /* / */) {
+    end--;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
 export function dosAiReviewAiClient(
   apiKey: string,
   baseUrl: string = DOS_AI_DEFAULT_BASE_URL,
   fetchImpl: typeof fetch = fetch,
   wait: (ms: number) => Promise<unknown> = ms => new Promise(r => setTimeout(r, ms))
 ): ReviewAiClient {
-  const base = baseUrl.replace(/\/+$/, '');
+  const base = trimTrailingSlashes(baseUrl);
   const call = async (
     path: string,
     init: RequestInit = {},
@@ -272,6 +281,7 @@ export function dosAiReviewAiClient(
           ...init,
           headers: { Authorization: `Bearer ${apiKey}`, ...(init.headers ?? {}) },
           signal: controller.signal,
+          redirect: 'error',
         });
         status = response.status;
         text = await response.text();

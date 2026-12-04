@@ -143,6 +143,14 @@ function isReportContentType(header: string | null): boolean {
   return REPORT_CONTENT_TYPES.includes(type);
 }
 
+const NO_STORE_HEADERS: Record<string, string> = {
+  'Cache-Control': 'no-store',
+};
+
+function noContentResponse(): NextResponse {
+  return new NextResponse(null, { status: 204, headers: NO_STORE_HEADERS });
+}
+
 /**
  * POST /api/csp-report: violation reports of the report-only Content Security
  * Policy (DOS/Rate#1311). It reads the legacy `report-uri` body and the batched
@@ -155,12 +163,12 @@ function isReportContentType(header: string | null): boolean {
 export async function POST(request: Request) {
   try {
     if (!isReportContentType(request.headers.get('content-type'))) {
-      return new NextResponse(null, { status: 204 });
+      return noContentResponse();
     }
     const text = await readCapped(request, MAX_REPORT_BYTES);
-    if (!text) return new NextResponse(null, { status: 204 });
+    if (!text) return noContentResponse();
     const violations = violationsOf(JSON.parse(text));
-    if (violations.length === 0) return new NextResponse(null, { status: 204 });
+    if (violations.length === 0) return noContentResponse();
     const url = new URL(request.url);
     const origin = url.origin;
     // Which report-only policy sent it: the measured inline-script one tags its
@@ -193,5 +201,5 @@ export async function POST(request: Request) {
   } catch {
     // Not a report: nothing to log.
   }
-  return new NextResponse(null, { status: 204 });
+  return noContentResponse();
 }

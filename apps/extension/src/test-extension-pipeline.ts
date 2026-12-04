@@ -4475,6 +4475,89 @@ async function runTests() {
     for (const bad of [null, undefined, '', 'soon', '-5', '1.5']) {
       assert.equal(parseRetryAfterSeconds(bad, now), null, String(bad));
     }
+
+    // Parameterized options (#2590): defaults [0, 600] vs observation-client bounds.
+    const obsRetryOptions = {
+      minSeconds: 1,
+      maxSeconds: 3600,
+      maxLength: 128,
+    };
+    assert.equal(parseRetryAfterSeconds('0', now), 0);
+    assert.equal(parseRetryAfterSeconds('0', now, obsRetryOptions), 1);
+    assert.equal(parseRetryAfterSeconds('60', now, obsRetryOptions), 60);
+    assert.equal(
+      parseRetryAfterSeconds('9999', now),
+      MAX_RATE_LIMIT_COOLDOWN_SECONDS
+    );
+    assert.equal(parseRetryAfterSeconds('9999', now, obsRetryOptions), 3600);
+    assert.equal(parseRetryAfterSeconds('1200', now, obsRetryOptions), 1200);
+
+    // maxLength applies after trimming; default allows arbitrary length.
+    assert.equal(
+      parseRetryAfterSeconds('1'.repeat(129), now),
+      MAX_RATE_LIMIT_COOLDOWN_SECONDS
+    );
+    assert.equal(
+      parseRetryAfterSeconds('1'.repeat(129), now, obsRetryOptions),
+      null
+    );
+    assert.equal(
+      parseRetryAfterSeconds('1'.repeat(128), now, obsRetryOptions),
+      3600
+    );
+    assert.equal(
+      parseRetryAfterSeconds(`  ${'9'.repeat(128)}  `, now, obsRetryOptions),
+      3600
+    );
+    assert.equal(
+      parseRetryAfterSeconds(`  ${'9'.repeat(129)}  `, now, obsRetryOptions),
+      null
+    );
+
+    // Past and future HTTP dates across both option sets.
+    assert.equal(
+      parseRetryAfterSeconds(
+        'Fri, 30 Oct 2026 09:00:00 GMT',
+        now,
+        obsRetryOptions
+      ),
+      1
+    );
+    assert.equal(
+      parseRetryAfterSeconds(
+        'Fri, 30 Oct 2026 10:01:30 GMT',
+        now,
+        obsRetryOptions
+      ),
+      90
+    );
+    assert.equal(
+      parseRetryAfterSeconds('Fri, 30 Oct 2026 10:30:00 GMT', now),
+      MAX_RATE_LIMIT_COOLDOWN_SECONDS
+    );
+    assert.equal(
+      parseRetryAfterSeconds(
+        'Fri, 30 Oct 2026 10:30:00 GMT',
+        now,
+        obsRetryOptions
+      ),
+      1800
+    );
+    assert.equal(
+      parseRetryAfterSeconds(
+        'Fri, 30 Oct 2026 12:00:00 GMT',
+        now,
+        obsRetryOptions
+      ),
+      3600
+    );
+    for (const bad of [null, undefined, '', 'soon', '-5', '1.5']) {
+      assert.equal(
+        parseRetryAfterSeconds(bad, now, obsRetryOptions),
+        null,
+        `obs:${String(bad)}`
+      );
+    }
     assert.equal(rateLimitedUntilMs('60', now), now + 60_000);
     assert.equal(
       rateLimitedUntilMs(null, now),
@@ -6413,6 +6496,222 @@ async function runTests() {
           .map((c) => c.body),
         [{ submitterId: ID2 }]
       );
+    }
+    // (p) DOS/Rate#2620: redirect: 'error' on register/send/flushErasures and
+    // unread stream cleanup without breaking 404 JSON code or 429 cooldowns.
+    {
+      let nowMs = 4_000_000;
+      const store = new Map<string, unknown>();
+      const redirectModes: Array<{
+        op: string;
+        redirect: RequestRedirect | undefined;
+      }> = [];
+      const streamEvents: Array<{
+        op: string;
+        status: number;
+        canceled: boolean;
+      }> = [];
+      const unhandled2620: unknown[] = [];
+      const onUnhandled2620 = (reason: unknown) => {
+        unhandled2620.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandled2620);
+
+      const makeStreamResponse = (
+        op: string,
+        status: number,
+        payload: unknown,
+        headers: Record<string, string> = {}
+      ): Response => {
+        const entry = { op, status, canceled: false };
+        streamEvents.push(entry);
+        const bytes = new TextEncoder().encode(JSON.stringify(payload));
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(bytes);
+            controller.close();
+          },
+          cancel() {
+            entry.canceled = true;
+          },
+        });
+        return new Response(stream, {
+          status,
+          headers: { 'Content-Type': 'application/json', ...headers },
+        });
+      };
+
+      let registerMode: '429' | '200' = '429';
+      let obsMode: '404-unknown' | '429' | '200' = '404-unknown';
+      let deleteMode: '429' | '200' | '400' = '429';
+
+      try {
+        const client = new ObservationClient({
+          storage: {
+            get: async (key) =>
+              store.has(key) ? { [key]: store.get(key) } : {},
+            set: async (items) => {
+              for (const [k, v] of Object.entries(items)) store.set(k, v);
+            },
+            remove: async (key) => {
+              store.delete(key);
+            },
+          },
+          fetch: async (url, init) => {
+            const op =
+              init.method === 'DELETE'
+                ? 'flushErasures'
+                : url.endsWith('/submitter')
+                  ? 'register'
+                  : 'send';
+            redirectModes.push({ op, redirect: init.redirect });
+            if (op === 'register') {
+              return registerMode === '429'
+                ? makeStreamResponse(
+                    op,
+                    429,
+                    { ok: false },
+                    { 'Retry-After': '120' }
+                  )
+                : makeStreamResponse(op, 200, { ok: true, submitterId: ID1 });
+            }
+            if (op === 'send') {
+              if (obsMode === '404-unknown') {
+                return makeStreamResponse(op, 404, {
+                  ok: false,
+                  code: 'UNKNOWN_SUBMITTER',
+                });
+              }
+              if (obsMode === '429') {
+                return makeStreamResponse(
+                  op,
+                  429,
+                  { ok: false },
+                  { 'Retry-After': '90' }
+                );
+              }
+              return makeStreamResponse(op, 200, {
+                ok: true,
+                status: 'quarantined',
+              });
+            }
+            if (deleteMode === '429') {
+              return makeStreamResponse(
+                op,
+                429,
+                { ok: false },
+                { 'Retry-After': '45' }
+              );
+            }
+            if (deleteMode === '400') {
+              return makeStreamResponse(op, 400, { ok: false });
+            }
+            return makeStreamResponse(op, 200, { ok: true });
+          },
+          now: () => nowMs,
+          extensionVersion: '2.1.0',
+          optedIn: async () => true,
+          submitterPath: '/api/v1/rate/extension/submitter',
+          observationPath: '/api/v1/rate/extension/observation',
+        });
+
+        // 1. register 429 cancels unread body and still sets 120s hold.
+        await client.send(BASE, obs);
+        assert.deepEqual(store.get(HOLD_UNTIL_KEY), {
+          [BASE]: nowMs + 120_000,
+        });
+        assert.equal(streamEvents[0]?.canceled, true);
+
+        // 2. register 200 + send 404 UNKNOWN_SUBMITTER still parses res.json() and removes SUBMITTER_KEY.
+        nowMs += 120_001;
+        registerMode = '200';
+        obsMode = '404-unknown';
+        await client.send(BASE, obs);
+        assert.equal(
+          store.has(SUBMITTER_KEY),
+          false,
+          'send 404 UNKNOWN_SUBMITTER must still read JSON code before releasing'
+        );
+
+        // 3. register 200 + send 429 cancels unread body and sets 90s hold.
+        obsMode = '429';
+        await client.send(BASE, obs);
+        assert.deepEqual(store.get(HOLD_UNTIL_KEY), {
+          [BASE]: nowMs + 90_000,
+        });
+        assert.equal(
+          streamEvents.at(-1)?.op === 'send' &&
+            streamEvents.at(-1)?.status === 429 &&
+            streamEvents.at(-1)?.canceled,
+          true
+        );
+
+        // 4. send 200 also cancels its unread 200 response body.
+        nowMs += 90_001;
+        obsMode = '200';
+        await client.send(BASE, obs);
+        assert.equal(
+          streamEvents.at(-1)?.op === 'send' &&
+            streamEvents.at(-1)?.status === 200 &&
+            streamEvents.at(-1)?.canceled,
+          true
+        );
+
+        // 5. flushErasures 429 cancels unread body and sets 45s hold, then 200 and 400 cancel and clear.
+        deleteMode = '429';
+        await client.forget();
+        assert.deepEqual(store.get(HOLD_UNTIL_KEY), {
+          [BASE]: nowMs + 45_000,
+        });
+        assert.deepEqual(store.get(PENDING_ERASURE_KEY), [
+          { id: ID1, apiBaseUrl: BASE },
+        ]);
+        assert.equal(
+          streamEvents.at(-1)?.op === 'flushErasures' &&
+            streamEvents.at(-1)?.status === 429 &&
+            streamEvents.at(-1)?.canceled,
+          true
+        );
+
+        nowMs += 45_001;
+        deleteMode = '200';
+        await client.retryErasures();
+        assert.equal(store.has(PENDING_ERASURE_KEY), false);
+        assert.equal(
+          streamEvents.at(-1)?.op === 'flushErasures' &&
+            streamEvents.at(-1)?.status === 200 &&
+            streamEvents.at(-1)?.canceled,
+          true
+        );
+
+        store.set(PENDING_ERASURE_KEY, [{ id: ID2, apiBaseUrl: BASE }]);
+        deleteMode = '400';
+        await client.retryErasures();
+        assert.equal(store.has(PENDING_ERASURE_KEY), false);
+        assert.equal(
+          streamEvents.at(-1)?.op === 'flushErasures' &&
+            streamEvents.at(-1)?.status === 400 &&
+            streamEvents.at(-1)?.canceled,
+          true
+        );
+
+        for (const op of ['register', 'send', 'flushErasures']) {
+          const ops = redirectModes.filter((m) => m.op === op);
+          assert.ok(ops.length > 0, `expected fetch calls for ${op}`);
+          assert.ok(
+            ops.every((m) => m.redirect === 'error'),
+            `${op} must set redirect: 'error' on every fetch`
+          );
+        }
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(
+          unhandled2620.length,
+          0,
+          'releaseResponseBody must not emit unhandled rejections'
+        );
+      } finally {
+        process.off('unhandledRejection', onUnhandled2620);
+      }
     }
     console.log(
       '  ✅ [Observation client: one id, erasure kept until confirmed, holds (#1606, #1682)] Verified'
@@ -17827,6 +18126,417 @@ async function runTests() {
 
     console.log(
       '  ✅ [DOS/Rate#2372: Multi-category title spec segment preservation] Verified'
+    );
+  }
+  // Verify DOS/Rate#2565: linear-time Czech integer grouping & cs parity
+  {
+    const {
+      formatSafeExtensionPrice,
+      formatSafeExtensionVnd,
+      formatSafeNumber,
+      groupCzechIntegerString,
+    } = await import('./security-guards.js');
+    const { formatDecimal, formatPriceVnd } =
+      await import('../../web/src/lib/locale-format.js');
+    const NBSP = '\u00A0';
+
+    assert.equal(groupCzechIntegerString('0'), '0');
+    assert.equal(groupCzechIntegerString('-0'), '-0');
+    assert.equal(groupCzechIntegerString('999'), '999');
+    assert.equal(groupCzechIntegerString('-999'), '-999');
+    assert.equal(groupCzechIntegerString('1000'), `1${NBSP}000`);
+    assert.equal(groupCzechIntegerString('-1000'), `-1${NBSP}000`);
+    assert.equal(groupCzechIntegerString('12345'), `12${NBSP}345`);
+    assert.equal(groupCzechIntegerString('1234567'), `1${NBSP}234${NBSP}567`);
+    assert.equal(groupCzechIntegerString('-1234567'), `-1${NBSP}234${NBSP}567`);
+    for (const nonInt of ['', '-', 'abc', '12.34']) {
+      assert.equal(groupCzechIntegerString(nonInt), nonInt);
+    }
+
+    for (const [val, expected] of [
+      [0, '0'],
+      [999, '999'],
+      [1000, `1${NBSP}000`],
+      [12345, `12${NBSP}345`],
+      [1234567, `1${NBSP}234${NBSP}567`],
+      [-1234567, `-1${NBSP}234${NBSP}567`],
+    ] as const) {
+      assert.equal(
+        formatSafeNumber(val, { min: -10_000_000, max: 10_000_000 }, 'cs'),
+        expected
+      );
+      assert.equal(
+        formatSafeNumber(val, { min: -10_000_000, max: 10_000_000 }, 'cs'),
+        formatDecimal(val, 'cs', 0, { grouping: true })
+      );
+    }
+
+    for (const [val, decimals, expected] of [
+      [9.5, 1, '9,5'],
+      [999.25, 2, '999,25'],
+      [1000.5, 1, `1${NBSP}000,5`],
+      [1234567.89, 2, `1${NBSP}234${NBSP}567,89`],
+      [-1234.5, 1, `-1${NBSP}234,5`],
+      [-1234567.89, 2, `-1${NBSP}234${NBSP}567,89`],
+    ] as const) {
+      assert.equal(
+        formatSafeNumber(
+          val,
+          { decimals, min: -10_000_000, max: 10_000_000 },
+          'cs'
+        ),
+        expected
+      );
+      assert.equal(
+        formatSafeNumber(
+          val,
+          { decimals, min: -10_000_000, max: 10_000_000 },
+          'cs'
+        ),
+        formatDecimal(val, 'cs', decimals, { grouping: true })
+      );
+    }
+
+    for (const [vndVal, expected] of [
+      [999, `999${NBSP}₫`],
+      [1000, `1${NBSP}000${NBSP}₫`],
+      [1234567, `1${NBSP}234${NBSP}567${NBSP}₫`],
+    ] as const) {
+      assert.equal(formatSafeExtensionVnd(vndVal, 'N/A', 'cs'), expected);
+      assert.equal(
+        formatSafeExtensionPrice(vndVal, { currency: 'VND', locale: 'cs' }),
+        expected
+      );
+      assert.equal(
+        formatSafeExtensionVnd(vndVal, 'N/A', 'cs'),
+        formatPriceVnd(vndVal, 'cs')
+      );
+    }
+
+    assert.equal(
+      formatSafeExtensionPrice(9.5, { currency: 'PCT', locale: 'cs' }),
+      `9,5${NBSP}%`
+    );
+    assert.equal(
+      formatSafeExtensionPrice(1000, { currency: 'PCT', locale: 'cs' }),
+      `1${NBSP}000${NBSP}%`
+    );
+
+    // Linear-time ReDoS timing guard on 50,000-digit positive and negative inputs
+    const hugeDigits = '9'.repeat(50_000);
+    const hugeNegative = `-${hugeDigits}`;
+    const redosStartMs = performance.now();
+    const groupedPositive = groupCzechIntegerString(hugeDigits);
+    const groupedNegative = groupCzechIntegerString(hugeNegative);
+    const redosElapsedMs = performance.now() - redosStartMs;
+    assert.ok(groupedPositive.startsWith(`99${NBSP}999`));
+    assert.ok(groupedPositive.endsWith(`${NBSP}999`));
+    assert.equal(groupedPositive.length, 50_000 + Math.floor((50_000 - 1) / 3));
+    assert.equal(groupedNegative, `-${groupedPositive}`);
+    assert.ok(
+      redosElapsedMs < 50,
+      `50,000-digit groupCzechIntegerString took ${redosElapsedMs.toFixed(2)}ms (must be < 50ms)`
+    );
+
+    console.log(
+      '  ✅ [DOS/Rate#2565: Linear-time Czech integer grouping & cs parity] Verified'
+    );
+  }
+  // Verify DOS/Rate#2576: linear-time ReDoS hardening in ecommerce-detector & checkout-detector
+  {
+    const {
+      sanitizeAnPhatItemId,
+      trimOuterSlashes,
+      trimTrailingSlugSeparators,
+    } = await import('./extractors/ecommerce-detector.js');
+    const { looksLikePiiText, trimTrailingEmailPunctuation } =
+      await import('./extractors/checkout-detector.js');
+
+    const slashSamples: Array<[string, string]> = [
+      ['', ''],
+      ['/', ''],
+      ['///', ''],
+      ['abc', 'abc'],
+      ['/abc', 'abc'],
+      ['abc/', 'abc'],
+      ['/abc/def/', 'abc/def'],
+      ['///a/b///', 'a/b'],
+      [' /a/ ', ' /a/ '],
+    ];
+    for (const [input, expected] of slashSamples) {
+      assert.equal(trimOuterSlashes(input), expected);
+    }
+
+    const separatorSamples: Array<[string, string]> = [
+      ['', ''],
+      ['-', ''],
+      ['_', ''],
+      ['---___', ''],
+      ['abc', 'abc'],
+      ['-abc', '-abc'],
+      ['abc-', 'abc'],
+      ['abc_', 'abc'],
+      ['abc-_--_', 'abc'],
+      ['a-b_c', 'a-b_c'],
+    ];
+    for (const [input, expected] of separatorSamples) {
+      assert.equal(trimTrailingSlugSeparators(input), expected);
+    }
+
+    const emailPunctSamples: Array<[string, string]> = [
+      ['', ''],
+      ['example.com', 'example.com'],
+      ['example.com).!?', 'example.com'],
+      ['test.vn"\',;:', 'test.vn'],
+      ['domain.org<>[]{}()', 'domain.org'],
+      ['...!!!???', ''],
+      ['4.4GHz', '4.4GHz'],
+    ];
+    for (const [input, expected] of emailPunctSamples) {
+      assert.equal(trimTrailingEmailPunctuation(input), expected);
+    }
+    assert.equal(looksLikePiiText('Contact <buyer@example.com>.!'), true);
+    assert.equal(looksLikePiiText('Laptop Core i5-1235U@4.4GHz'), false);
+
+    assert.equal(
+      sanitizeAnPhatItemId('///laptop-asus-rog/strix///'),
+      'ap-laptop-asus-rog_2fstrix'
+    );
+    assert.equal(sanitizeAnPhatItemId('///'), '');
+
+    const hugeSlashPrefix = `/${'a'.repeat(50_000)}`;
+    const hugeSlashAdversarial = `a${'/'.repeat(50_000)}x`;
+    const hugeAllSlashes = '/'.repeat(50_000);
+    const hugeHyphenAdversarial = `a${'-'.repeat(50_000)}x`;
+    const hugeUnderscoreAdversarial = `${'_'.repeat(50_000)}x`;
+    const hugeAltSep = `${'-_'.repeat(25_000)}`;
+    const hugeParenAdversarial = `${'('.repeat(50_000)}x`;
+    const hugeDotAdversarial = `${'.'.repeat(50_000)}a`;
+
+    const redosStartMs = performance.now();
+    assert.equal(trimOuterSlashes(hugeSlashPrefix).length, 50_000);
+    assert.equal(trimOuterSlashes(hugeSlashAdversarial), hugeSlashAdversarial);
+    assert.equal(trimOuterSlashes(hugeAllSlashes), '');
+    assert.equal(
+      trimTrailingSlugSeparators(hugeHyphenAdversarial),
+      hugeHyphenAdversarial
+    );
+    assert.equal(
+      trimTrailingSlugSeparators(hugeUnderscoreAdversarial),
+      hugeUnderscoreAdversarial
+    );
+    assert.equal(trimTrailingSlugSeparators(hugeAltSep), '');
+    assert.equal(
+      trimTrailingEmailPunctuation(hugeParenAdversarial),
+      hugeParenAdversarial
+    );
+    assert.equal(
+      trimTrailingEmailPunctuation(hugeDotAdversarial),
+      hugeDotAdversarial
+    );
+    assert.ok(sanitizeAnPhatItemId(hugeSlashPrefix).startsWith('ap-aaaa'));
+    assert.ok(sanitizeAnPhatItemId(hugeSlashAdversarial).startsWith('ap-a_2f'));
+    assert.match(
+      sanitizeAnPhatItemId(hugeHyphenAdversarial),
+      /^ap-a-[0-9a-f]{10}$/
+    );
+    assert.equal(looksLikePiiText(`a@${hugeParenAdversarial}`), false);
+    const redosElapsedMs = performance.now() - redosStartMs;
+    assert.ok(
+      redosElapsedMs < 50,
+      `50,000-char ReDoS guard suite took ${redosElapsedMs.toFixed(2)}ms (must be < 50ms)`
+    );
+
+    console.log(
+      '  ✅ [DOS/Rate#2576: Linear-time ReDoS hardening in ecommerce-detector & checkout-detector] Verified'
+    );
+  }
+  {
+    // DOS/Rate#2620: Enforce redirect: 'error' and unread !res.ok stream cleanup
+    // across service-worker requestLookup and sidepanel deals/merchants/watchlist fetches.
+    const workerSource2620 = fs.readFileSync(
+      path.resolve(__dirname, 'background/service-worker.ts'),
+      'utf8'
+    );
+    const requestLookupSlice = workerSource2620.slice(
+      workerSource2620.indexOf('async function requestLookup('),
+      workerSource2620.indexOf('async function fetchExtensionLookup(')
+    );
+    assert.ok(
+      requestLookupSlice.includes("redirect: 'error'"),
+      'service-worker requestLookup must enforce redirect: error'
+    );
+    assert.ok(
+      requestLookupSlice.includes('releaseResponseBody(response)') &&
+        requestLookupSlice.includes('lookupCooldown.hold('),
+      'service-worker requestLookup must release unread non-OK response bodies while preserving 429 cooldown'
+    );
+
+    const g2620 = globalThis as Record<string, unknown>;
+    const savedGlobals2620 = ['chrome', 'document', 'fetch'].map(
+      (key) => [key, Object.getOwnPropertyDescriptor(g2620, key)] as const
+    );
+    const unhandledSidepanel2620: unknown[] = [];
+    const onUnhandledSidepanel2620 = (reason: unknown) => {
+      unhandledSidepanel2620.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledSidepanel2620);
+
+    try {
+      const fetchCalls2620: Array<{
+        url: string;
+        redirect: RequestRedirect | undefined;
+        canceled: boolean;
+      }> = [];
+      const root2620 = {
+        innerHTML: '',
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      };
+      const radarSlot2620 = { innerHTML: '' };
+      const trustSlot2620 = { innerHTML: '' };
+      const pinnedSlot2620 = {
+        innerHTML: '',
+        querySelectorAll: () => [],
+      };
+      let onDomReady2620: (() => void) | undefined;
+
+      g2620.fetch = async (url: unknown, init?: RequestInit) => {
+        const entry = {
+          url: String(url),
+          redirect: init?.redirect,
+          canceled: false,
+        };
+        fetchCalls2620.push(entry);
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"ok":false}'));
+            controller.close();
+          },
+          cancel() {
+            entry.canceled = true;
+          },
+        });
+        return new Response(stream, {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      };
+
+      const cats2620 = readLocaleCatalogues();
+      g2620.chrome = {
+        i18n: {
+          getMessage: (key: string) => cats2620.en[key]?.message ?? '',
+        },
+        runtime: {
+          sendMessage: async (msg: Record<string, unknown>) => {
+            if (msg.type === 'RATE_SIDEPANEL_FETCH_FULL') {
+              return {
+                ok: true,
+                settings: {
+                  apiBaseUrl: 'https://rate.vn',
+                  crowdContributeOptIn: false,
+                  checkoutGuardEnabled: true,
+                },
+                signal: {
+                  platform: 'shopee',
+                  canonicalUrl: 'https://shopee.vn/item-i.1.2',
+                  externalItemId: '2',
+                  externalShopId: '1',
+                  title: 'Test Product',
+                  selectedVariant: null,
+                  price: 10_000_000,
+                  originalPrice: null,
+                  ratingStar: null,
+                  ratingCount: null,
+                },
+                data: null,
+              };
+            }
+            return { ok: false };
+          },
+        },
+        storage: {
+          local: {
+            get: async () => ({
+              apiBaseUrl: 'https://rate.vn',
+              crowdContributeOptIn: false,
+              pinnedAlerts: [
+                {
+                  slug: 'iphone-16-pro-256gb',
+                  productName: 'iPhone 16 Pro 256GB',
+                  categorySlug: 'smartphones',
+                  targetPriceVnd: 24_690_000,
+                  bestPriceAtPinVnd: 25_990_000,
+                  pinnedAt: '2026-12-01T00:00:00.000Z',
+                },
+              ],
+            }),
+          },
+          onChanged: {
+            addListener: () => {},
+          },
+        },
+      };
+
+      g2620.document = {
+        documentElement: {},
+        title: '',
+        querySelectorAll: () => [],
+        getElementById: (id: string) => {
+          switch (id) {
+            case 'panel-root':
+              return root2620;
+            case 'deal-radar-slot':
+              return radarSlot2620;
+            case 'merchant-trust-slot':
+              return trustSlot2620;
+            case 'pinned-alerts-slot':
+              return pinnedSlot2620;
+            default:
+              return null;
+          }
+        },
+        addEventListener: (ev: string, cb: () => void) => {
+          if (ev === 'DOMContentLoaded') onDomReady2620 = cb;
+        },
+      };
+
+      await import(
+        new URL('./sidepanel/sidepanel.js?case=2620', import.meta.url).href
+      );
+      onDomReady2620!();
+      await new Promise((r) => setTimeout(r, 30));
+
+      for (const pathPart of [
+        '/api/v1/rate/deals',
+        '/api/v1/rate/merchants',
+        '/api/v1/rate/watchlist',
+      ]) {
+        const matched = fetchCalls2620.filter((c) => c.url.includes(pathPart));
+        assert.ok(
+          matched.length >= 1,
+          `expected sidepanel fetch for ${pathPart}`
+        );
+        assert.ok(
+          matched.every((c) => c.redirect === 'error'),
+          `${pathPart} must set redirect: 'error'`
+        );
+        assert.ok(
+          matched.every((c) => c.canceled),
+          `${pathPart} !res.ok must cancel unread response body`
+        );
+      }
+      assert.equal(unhandledSidepanel2620.length, 0);
+    } finally {
+      process.off('unhandledRejection', onUnhandledSidepanel2620);
+      for (const [key, desc] of savedGlobals2620) {
+        if (desc) Object.defineProperty(g2620, key, desc);
+        else delete g2620[key];
+      }
+    }
+    console.log(
+      '  ✅ [DOS/Rate#2620: redirect: error and unread !res.ok body cleanup across extension fetches] Verified'
     );
   }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');

@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import ExportMenu from '@/components/elementary/ExportMenu';
 import { Button } from '@/components/ui/button';
+import { trimOuterChars, trimTrailingChars } from '@/lib/string-trim';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import {
   RADAR_CSV_HEADERS,
@@ -273,15 +274,18 @@ export function normalizeShareAuditFields(input: {
     Number.isFinite(rawOffers) && rawOffers > 0
       ? Math.min(10_000_000, Math.floor(rawOffers))
       : 0;
+  const normalizedModelKeyToken = (
+    typeof input.modelKey === 'string' ? input.modelKey : ''
+  )
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/-+/g, '-');
   const safeModelKeyToken =
-    (typeof input.modelKey === 'string' ? input.modelKey : '')
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-+/, '')
-      .slice(0, 80)
-      .replace(/-+$/, '') || 'audit';
+    trimTrailingChars(
+      trimOuterChars(normalizedModelKeyToken, '-').slice(0, 80),
+      '-'
+    ) || 'audit';
 
   return {
     safeUserScore5,

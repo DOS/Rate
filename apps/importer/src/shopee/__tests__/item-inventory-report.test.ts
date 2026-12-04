@@ -160,6 +160,29 @@ function run() {
 
   parseItemInventoryArgs([]);
   assert.throws(() => parseItemInventoryArgs(['--unknown']), /Unknown CLI argument/);
+
+  // Adversarial 50,000-char digit-run input must not trigger ReDoS in sizedItemNames (#2589)
+  const advZeroName = '0'.repeat(50_000) + 'x';
+  const advDashName = '-' + '0'.repeat(50_000) + 'x';
+  const advStart = performance.now();
+  const advReport = buildInventoryReport({
+    categories: [{ id: 'phones', slug: 'smartphones' }],
+    masters: [
+      master('adv1', 'apple:iphone-16:128gb', 'apple-iphone-16-128gb', advZeroName),
+      master('adv2', 'apple:iphone-16:256gb', 'apple-iphone-16-256gb', `${advDashName} 12GB RAM`),
+    ],
+    listings: [],
+    seeds: [],
+  });
+  const advElapsedMs = performance.now() - advStart;
+  assert.deepEqual(
+    advReport.sized_item_names.map(r => r.model_key),
+    ['apple:iphone-16:256gb']
+  );
+  assert.ok(
+    advElapsedMs < 50,
+    `Expected adversarial inventory report < 50ms, took ${advElapsedMs.toFixed(2)}ms`
+  );
 }
 
 async function runAsync() {

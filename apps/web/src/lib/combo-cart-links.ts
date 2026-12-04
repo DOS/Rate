@@ -1,3 +1,5 @@
+import { trimOuterChars, trimTrailingChars } from './string-trim';
+
 const SAFE_COMBO_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
 
 const UNSAFE_COMBO_SLUG_TOKENS = new Set([
@@ -89,22 +91,36 @@ export function buildWatchlistComboHref(
 }
 
 /**
+ * Normalizes a string into a bounded, URL/filename-safe lowercase token using
+ * linear-time dash trimming, returning `fallback` if nothing remains.
+ */
+export function sanitizeSlugFileToken(
+  raw: unknown,
+  fallback = 'combo',
+  maxLength = 80
+): string {
+  if (typeof raw !== 'string') return fallback;
+  const collapsed = raw
+    .replace(/\p{Cc}+/gu, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/-+/g, '-');
+  const trimmed = trimTrailingChars(
+    trimOuterChars(collapsed, '-').slice(0, maxLength),
+    '-'
+  );
+  return trimmed || fallback;
+}
+
+/**
  * Matches the server `Content-Disposition` filename format for combo truth card PNGs.
  */
 export function buildComboTruthCardFilename(
   slugs: readonly string[],
   format: 'og' | 'social' = 'social'
 ): string {
-  const token =
-    `combo-${slugs.join('-')}`
-      .replace(/\p{Cc}+/gu, '')
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 80)
-      .replace(/-+$/g, '') || 'combo';
+  const token = sanitizeSlugFileToken(`combo-${slugs.join('-')}`, 'combo');
   const suffix = format === 'social' ? '-4x5' : '';
   return `rate-truth-card-${token}${suffix}.png`;
 }

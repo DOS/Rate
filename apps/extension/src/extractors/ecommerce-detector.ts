@@ -502,8 +502,34 @@ function sha1Hex10(input: string): string {
   ).slice(0, 10);
 }
 
+/** Linear O(n) helper trimming leading and trailing `/` without regex backtracking. */
+export function trimOuterSlashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 47) {
+    start += 1;
+  }
+  while (end > start && value.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  return start === 0 && end === value.length ? value : value.slice(start, end);
+}
+
+/** Linear O(n) helper trimming trailing `-` and `_` without regex backtracking. */
+export function trimTrailingSlugSeparators(value: string): string {
+  let end = value.length;
+  while (end > 0) {
+    const code = value.charCodeAt(end - 1);
+    if (code !== 45 && code !== 95) {
+      break;
+    }
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
 export function sanitizeAnPhatItemId(rawKey: string): string {
-  const cleaned = rawKey.trim().replace(/^\/+|\/+$/g, '');
+  const cleaned = trimOuterSlashes(rawKey.trim());
   if (!cleaned) return '';
   const normalized = cleaned.toLowerCase().replace(/[^a-z0-9-]/g, (ch) => {
     const hex = ch.codePointAt(0)?.toString(16).padStart(2, '0') ?? '00';
@@ -516,7 +542,7 @@ export function sanitizeAnPhatItemId(rawKey: string): string {
   }
   const digest = sha1Hex10(normalized);
   const keepLen = Math.max(1, maxSlugLen - digest.length - 1);
-  let trimmed = normalized.slice(0, keepLen).replace(/[-_]+$/g, '');
+  let trimmed = trimTrailingSlugSeparators(normalized.slice(0, keepLen));
   if (!trimmed) trimmed = normalized.slice(0, keepLen);
   return `ap-${trimmed}-${digest}`;
 }

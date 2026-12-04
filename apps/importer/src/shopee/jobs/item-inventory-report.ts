@@ -226,7 +226,7 @@ export function buildInventoryReport(input: {
   // Broader than the section 7.3 check (a size anywhere, not only at the end), so a name such as
   // "12GB RAM" is flagged too; those rows are read by hand.
   const sizedItemNames = masters
-    .filter(m => /\d+\s?(gb|tb)\b/i.test(itemNameOf(m.name)))
+    .filter(m => /(?<!\d)\d+\s?(gb|tb)\b/i.test(itemNameOf(m.name)))
     .map(m => ({ model_key: m.model_key, name: m.name }));
 
   const storageMismatch = masters

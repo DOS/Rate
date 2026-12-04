@@ -3761,6 +3761,76 @@ export function foldSharpColourList(sku: string): string {
 }
 
 /**
+ * A cellular watch and its titanium case are other products than the GPS aluminium one: the
+ * price differs by 2x, and the pages quote the wrong variant when they share a master
+ * (DOS/Rate#2535). The base keeps its key. A title that states cellular (cellular, LTE, 4G, 5G,
+ * eSIM) adds `Cellular` to the model, and an Apple titanium case beside it adds
+ * `Titanium`. A title that names GPS ("GPS + Cellular") offers both options and keeps the base
+ * key, and a titanium case without cellular is left to the size rules that already read it.
+ * Apple Watch Ultra is always titanium; Samsung's seeds keep LTE and Bluetooth in one Item and
+ * Garmin has no such pair, so they are left alone. Only the product's own part of the title counts.
+ */
+export function watchVariantQualifier(brand: string, model: string, ownTitle: string): string {
+  // Samsung's sourced seeds list a watch's LTE and Bluetooth titles under one Item, so its
+  // watches keep one key: a split there needs per-Item variants, not another key.
+  if (brand !== 'Apple') return '';
+  if (!/^watch(?![a-z])/i.test(model) || /\bultra\b/i.test(model)) return '';
+  const text = ownTitle.normalize('NFC');
+  // "GPS + Cellular" offers both options in one listing (DOS/Rate#1422): it is the base watch,
+  // not a cellular-only one, so a title that names GPS keeps the base key.
+  if (/(?<![\p{L}\d])gps(?![\p{L}\d])/iu.test(text)) return '';
+  if (!/(?<![\p{L}\d])(?:cellular|lte|4g|5g|e-?sim)(?![\p{L}\d])/iu.test(text)) return '';
+  const parts = ['Cellular'];
+  // A lone "Titanium Case" is often a size phrase or an accessory; Apple sells titanium
+  // with cellular, so the case counts only beside it.
+  if (/(?<![\p{L}\d])titan(?:ium)?(?![\p{L}\d])/iu.test(text)) {
+    parts.push('Titanium');
+  }
+  return parts.join(' ');
+}
+
+/**
+ * A model code written with its colour or market code in parentheses (`AQR-T160FA(BS)`,
+ * `AW-M1100PV(MK)`, `GR-RT236WE-PMV(68)`) is the one model the plain code names: the code in
+ * parentheses picks a colour, not another product, so the key drops it and the colours of one
+ * model reach one master (DOS/Rate#2532). Only a group of 1 to 6 letters or digits that ends the
+ * token, and only when at least 5 characters with a digit stay.
+ */
+export function stripParenthesisedColourCode(sku: string): string {
+  const match = /^(.+?)\([A-Za-z0-9]{1,6}\)$/u.exec(sku);
+  if (!match) return sku;
+  const stripped = match[1]!;
+  return stripped.length >= 5 && /\d/u.test(stripped) ? stripped : sku;
+}
+
+/**
+ * Trims the punctuation a title token carries around a model code. A closing parenthesis stays
+ * when the code holds its own group (`AQR-M570XA(FS)`), so the name never ends inside an open
+ * `(` (DOS/Rate#2532).
+ */
+export function trimModelCodeToken(raw: string): string {
+  const head = raw.replace(/^[,;()[\]【】]+/u, '');
+  const grouped = /^(.*\([^()\s]{1,6}\))[,;.]*$/u.exec(head);
+  if (grouped) return grouped[1]!;
+  return head.replace(/(?<![,;()[\]【】.])[,;()[\]【】.]+$/u, '');
+}
+
+/**
+ * Cuts a name at a `(` that nothing closes: a plan title such as `Combo Lux500 (Internet + Truyền
+ * hình)` reaches this point as `Combo Lux500 (Internet`, and a name must not end inside an open
+ * parenthesis (DOS/Rate#2532). A closed group stays.
+ */
+export function dropUnclosedParenthesis(text: string): string {
+  const open: number[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '(') open.push(i);
+    else if (text[i] === ')') open.pop();
+  }
+  if (open.length === 0) return text;
+  return text.slice(0, open[0]).trim();
+}
+
+/**
  * Returns true when a Wave E1 title token is a spec, slash-joined spec (such as
  * 9000Btu/1Hp, 220V/50Hz, 300m3/h), or tech feature tag rather than a model SKU.
  */
@@ -8703,14 +8773,12 @@ export class ProductNormalizer {
       );
       let extractedSku: string | null = null;
       for (const rawTok of ownModelTitle.split(/\s+/)) {
-        const cleanTok = rawTok
-          .replace(/^[,;()[\]【】]+/u, '')
-          .replace(/(?<![,;()[\]【】.])[,;()[\]【】.]+$/u, '');
+        const cleanTok = trimModelCodeToken(rawTok);
         if (cleanTok.length < 5 || isIgnoredWaveE1SkuToken(cleanTok)) continue;
         if (!/[a-z]/i.test(cleanTok) || !/\d/.test(cleanTok)) continue;
         const digitCount = (cleanTok.match(/\d/g) ?? []).length;
         if (/[a-z0-9]-[a-z0-9]/i.test(cleanTok) || digitCount >= 2 || cleanTok.length >= 6) {
-          extractedSku = cleanTok.replace(/\//g, '-');
+          extractedSku = stripParenthesisedColourCode(cleanTok.replace(/\//g, '-'));
           break;
         }
       }
@@ -8766,7 +8834,7 @@ export class ProductNormalizer {
           }
           tokens.push(tok.replace(/[,;]+$/g, ''));
         }
-        model = tokens.join(' ');
+        model = dropUnclosedParenthesis(tokens.join(' '));
       }
     } else if (SERVICE_CATEGORY_SLUGS.has(categorySlug)) {
       const ownServiceTitle = ownProductPart(
@@ -8799,7 +8867,7 @@ export class ProductNormalizer {
         if (/^(?:\(|\[|-|tặng|kèm|\+)$/iu.test(tok.normalize('NFC'))) break;
         tokens.push(tok.replace(/[,;]+$/g, ''));
       }
-      model = tokens.join(' ');
+      model = dropUnclosedParenthesis(tokens.join(' '));
     } else if (WAVE_E6_PRODUCT_CATEGORY_SLUGS.has(categorySlug)) {
       const preOwnWaveE6Title = withoutLeadingPromoWords(
         modelTitle.replace(LEADING_PROMO_GROUPS, '').trim(),
@@ -9351,6 +9419,13 @@ export class ProductNormalizer {
       model = modelTokens.join(' ');
     }
     model = model.replace(/\s+/g, ' ').trim().slice(0, 120).trim();
+    // A cellular or titanium watch keys apart from the GPS aluminium one; the registry below
+    // still finds the line by the model without the qualifier (DOS/Rate#2535).
+    const watchQualifier =
+      categorySlug === 'smartwatches'
+        ? watchVariantQualifier(brand, model, ownProductPart(title))
+        : '';
+    if (watchQualifier) model = `${model} ${watchQualifier}`.slice(0, 120).trim();
     const candidateItemKey = `${slugify(brand)}:${slugify(model)}`;
     if (
       categorySlug === 'smartphones' &&
@@ -9508,9 +9583,12 @@ export class ProductNormalizer {
 
     const baseKey = `${slugify(brand)}:${slugify(model)}`;
     // The registry holds one entry per line, not per size.
+    const registryModel = watchQualifier ? model.slice(0, -(watchQualifier.length + 1)) : model;
     const registryKey = appleSize
-      ? `${slugify(brand)}:${slugify(model.slice(0, -appleSize.length))}`
-      : baseKey;
+      ? `${slugify(brand)}:${slugify(registryModel.slice(0, -appleSize.length))}`
+      : watchQualifier
+        ? `${slugify(brand)}:${slugify(registryModel)}`
+        : baseKey;
     const benchmark = Object.hasOwn(CANONICAL_PHONE_REGISTRY, registryKey)
       ? CANONICAL_PHONE_REGISTRY[registryKey]
       : undefined;

@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { Button } from '@/components/ui/button';
+import { trimOuterChars } from '@/lib/string-trim';
 import { escapeCsvCell } from '@/lib/csv-safe';
 
 const CONTROL_CHARS_RE = /\p{Cc}+/gu;
@@ -110,13 +111,12 @@ export function sanitizeMerchantDownloadSlug(
   fallback = 'merchant'
 ): string {
   if (typeof value !== 'string') return fallback;
-  const slug = value
+  const normalized = value
     .replace(CONTROL_CHARS_RE, '')
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 80);
+    .replace(/[^a-z0-9._-]+/g, '-');
+  const slug = trimOuterChars(normalized, '-').slice(0, 80);
   return slug || fallback;
 }
 

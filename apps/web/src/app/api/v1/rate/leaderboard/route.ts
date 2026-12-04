@@ -30,6 +30,11 @@ import { parseApiDisplayLocale } from '../display-name';
 
 export const revalidate = 60;
 
+const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  'Cache-Control': 'no-store',
+};
+
 export async function OPTIONS() {
   return new NextResponse(null, {
     status: 204,
@@ -209,7 +214,7 @@ export async function GET(req: NextRequest) {
       500,
       'Failed to compute JReviews leaderboard ranking',
       err,
-      PUBLIC_API_CORS_HEADERS
+      PUBLIC_API_ERROR_HEADERS
     );
   }
 }

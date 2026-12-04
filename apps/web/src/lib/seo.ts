@@ -58,7 +58,7 @@ export function fitTitle(
   const space = cut.lastIndexOf(' ');
   const kept = (space > limit / 2 ? cut.slice(0, space) : cut)
     // No dangling joiner such as "vs" before the ellipsis.
-    .replace(/\s+(vs|và|-|\+|\||:)$/u, '')
+    .replace(/(?<!\s)\s+(vs|và|-|\+|\||:)$/u, '')
     .trimEnd();
   return `${kept}…`;
 }

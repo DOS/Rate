@@ -7,6 +7,7 @@ import {
   type PointLine,
 } from '@repo/shared-data/rules';
 import { sanitizeAiGeneratedText } from '../logger.js';
+import { isRatingOnlyComment } from '../ai-review-analyzer.js';
 import { mergeAndSelectAiProductPoints } from '../product-points-ai-prompt.js';
 import {
   batchCostUsd,
@@ -815,11 +816,13 @@ async function testDosAiClient() {
 
   // The client against a fake gateway: upload, create, status, results, cancel, auth, retry, 402.
   const calls: string[] = [];
+  const seenRedirects: Array<RequestRedirect | undefined> = [];
   let busy = 1;
   const gateway = (async (url: string | URL | Request, init?: RequestInit) => {
     const path = String(url).replace('https://beta-api.dos.ai/v1', '');
     const method = init?.method ?? 'GET';
     calls.push(`${method} ${path}`);
+    seenRedirects.push(init?.redirect);
     assert.equal(
       (init?.headers as Record<string, string>).Authorization,
       'Bearer dos_sk_test',
@@ -889,6 +892,7 @@ async function testDosAiClient() {
     'POST /batches',
     'GET /batches/batch_abc123',
   ]);
+  assert.ok(seenRedirects.length > 0 && seenRedirects.every(r => r === 'error'));
   // A batch failed as a whole, or one whose output file is gone: no results, ever.
   const drain = async (batchId: string) => {
     for await (const r of client.results(batchId)) void r;
@@ -1377,6 +1381,74 @@ async function testHardening1853() {
   console.log('  ✅ #1853 spend-cap NaN/Infinity, prototype keys, and UTF-16 surrogates verified');
 }
 
+async function testRedosHardening2589() {
+  // Parity for trailing sentence punctuation trimming and trailing slash stripping (#2589)
+  assert.equal(isRatingOnlyComment('Hài lòng...!! '), true);
+  assert.equal(isRatingOnlyComment('  Cực kì hài lòng.,!  '), true);
+  assert.equal(isRatingOnlyComment('bình thường\u3000.!'), true);
+  assert.equal(isRatingOnlyComment('...!!, '), true);
+  assert.equal(isRatingOnlyComment('Pin dùng rất tốt!'), false);
+
+  const requestedUrls: string[] = [];
+  const slashFetch = (async (url: string | URL | Request) => {
+    requestedUrls.push(String(url));
+    return new Response(JSON.stringify({ status: 'completed', output_file_id: null }), {
+      status: 200,
+    });
+  }) as typeof fetch;
+
+  const trimmedClient = dosAiReviewAiClient(
+    'dos_sk_test',
+    'https://api.dos.me/v1///',
+    slashFetch,
+    async () => {}
+  );
+  assert.equal(await trimmedClient.batchStatus('batch_ok'), 'ended');
+  assert.equal(requestedUrls[0], 'https://api.dos.me/v1/batches/batch_ok');
+
+  // Adversarial 50,000-char payloads must complete linearly (< 50ms)
+  const bang50k = '!'.repeat(50_000) + 'x';
+  const dot50k = '.'.repeat(50_000) + 'x';
+  const space50k = ' '.repeat(50_000) + 'x';
+  const mixed50k = ' .!'.repeat(16_666) + 'x';
+  const slashBase = 'https://api.dos.me/v1' + '/'.repeat(50_000);
+
+  const advStart = performance.now();
+  assert.equal(isRatingOnlyComment(bang50k), false);
+  assert.equal(isRatingOnlyComment(dot50k), false);
+  assert.equal(isRatingOnlyComment(space50k), false);
+  assert.equal(isRatingOnlyComment(mixed50k), false);
+  assert.equal(isRatingOnlyComment('Hài lòng' + '!'.repeat(50_000)), true);
+
+  const advClient = dosAiReviewAiClient('dos_sk_test', slashBase, slashFetch, async () => {});
+  assert.equal(await advClient.batchStatus('batch_adv'), 'ended');
+  const advElapsedMs = performance.now() - advStart;
+
+  assert.equal(requestedUrls[1], 'https://api.dos.me/v1/batches/batch_adv');
+  assert.ok(
+    advElapsedMs < 50,
+    `Expected adversarial review-ai-points & analyzer checks < 50ms, took ${advElapsedMs.toFixed(2)}ms`
+  );
+  console.log('  ✅ #2589 ReDoS parity and 50,000-char linear timings verified');
+}
+
+async function testBearerRedirectHardening2613() {
+  const originalFetch = globalThis.fetch;
+  const globalRedirects: Array<RequestRedirect | undefined> = [];
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    globalRedirects.push(init?.redirect);
+    throw new TypeError('unexpected redirect');
+  }) as typeof fetch;
+  try {
+    const client = dosAiReviewAiClient('dos_sk_test', undefined, undefined, async () => {});
+    await assert.rejects(client.batchStatus('batch_redirect'), /unexpected redirect/);
+    assert.deepEqual(globalRedirects, ['error', 'error', 'error']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  console.log('  ✅ #2613 Bearer fetch redirect: error hardening verified');
+}
+
 async function run() {
   console.log('Review AI points job');
   testPrompt();
@@ -1385,6 +1457,8 @@ async function run() {
   await testJob();
   await testDosAiClient();
   await testHardening1853();
+  await testRedosHardening2589();
+  await testBearerRedirectHardening2613();
 }
 
 run().catch(err => {
