@@ -1269,7 +1269,8 @@ test('DOS/Rate#2612: trimOuterDashes and slugStemFromKey match parity and stay l
   assert.equal(slugStemFromKey('samsung:55u8500h:unknown'), 'samsung-55u8500h');
   assert.equal(slugStemFromKey('---Brand---:---Model_Name---:v1'), 'brand-------model-name');
   assert.equal(slugStemFromKey('---:---:---'), '');
-  assert.equal(slugStemFromKey('LG:AS60GHWG0.ABAE:unknown'), 'lg-as60ghwg0-abae');
+  assert.equal(slugStemFromKey('lg:as60ghwg0.abae:unknown'), 'lg-as60ghwg0-abae');
+  assert.equal(slugStemFromKey(['LG', 'AS60GHWG0.ABAE', 'unknown'].join(':')), 'lg-as60ghwg0-abae');
 
   const adversarialInputs = [
     `x${'-'.repeat(50_000)}!`,
