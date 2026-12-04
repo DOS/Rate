@@ -3195,6 +3195,20 @@ function testExtensionObservation(): void {
   );
   assert.ok(!rules.isExtensionMarketplaceHost('fptshop', 'www.topzone.vn'));
   assert.ok(!rules.isExtensionMarketplaceHost('shopee', 'tiki.vn'));
+  for (const [label, badHost] of [
+    ['null', null],
+    ['undefined', undefined],
+    ['number', 123],
+    ['plain object', {}],
+    ['array', ['shopee.vn']],
+    ['coercible object', { toString: () => 'shopee.vn' }],
+  ] as const) {
+    assert.equal(
+      rules.isExtensionMarketplaceHost('shopee', badHost as never),
+      false,
+      `non-string host ${label} must return false`
+    );
+  }
   for (const [label, badMarketplace] of [
     ['constructor', 'constructor'],
     ['toString', 'toString'],
@@ -3208,6 +3222,98 @@ function testExtensionObservation(): void {
       false,
       `non-own or unknown marketplace ${label} must return false`
     );
+  }
+
+  // Impossible calendar dates are rejected even when nowMs matches their rolled-over date.
+  for (const [badAt, matchingNow] of [
+    ['2026-02-31T10:00:00Z', Date.parse('2026-03-03T10:00:00Z')],
+    ['2025-02-29T10:00:00Z', Date.parse('2025-03-01T10:00:00Z')],
+    ['1900-02-29T10:00:00Z', Date.parse('1900-03-01T10:00:00Z')],
+    ['2026-04-31T10:00:00Z', Date.parse('2026-05-01T10:00:00Z')],
+    ['2026-13-01T10:00:00Z', Date.parse('2027-01-01T10:00:00Z')],
+    ['2026-00-10T10:00:00Z', Date.parse('2026-01-01T10:00:00Z')],
+    ['2026-06-00T10:00:00Z', Date.parse('2026-06-01T10:00:00Z')],
+    ['2026-06-01T24:00:00Z', Date.parse('2026-06-02T00:00:00Z')],
+    ['2026-06-01T10:60:00Z', Date.parse('2026-06-01T11:00:00Z')],
+  ] as const) {
+    assert.deepEqual(
+      rules.parseExtensionObservationV1(
+        { ...valid, observed_at: badAt },
+        matchingNow
+      ),
+      { ok: false, field: 'observed_at' },
+      `impossible observed_at ${badAt} must be rejected`
+    );
+  }
+  for (const leapAt of ['2024-02-29T10:00:00Z', '2000-02-29T10:00:00Z']) {
+    const leapRes = rules.parseExtensionObservationV1(
+      { ...valid, observed_at: leapAt },
+      Date.parse(leapAt)
+    );
+    assert.ok(leapRes.ok, `valid leap day ${leapAt} must be accepted`);
+  }
+
+  // Inherited Object.prototype keys must not satisfy own-property checks.
+  const protoTopLevelCases: Array<{
+    key: 'schema_version' | 'external_shop_id' | 'sku_id' | 'variant_label';
+    protoValue: unknown;
+  }> = [
+    { key: 'schema_version', protoValue: 1 },
+    { key: 'external_shop_id', protoValue: '123' },
+    { key: 'sku_id', protoValue: '789' },
+    { key: 'variant_label', protoValue: 'Den, 128GB' },
+  ];
+  for (const { key, protoValue } of protoTopLevelCases) {
+    const withoutKey: Record<string, unknown> = { ...valid };
+    delete withoutKey[key];
+    Object.defineProperty(Object.prototype, key, {
+      value: protoValue,
+      configurable: true,
+      writable: true,
+      enumerable: true,
+    });
+    try {
+      assert.deepEqual(
+        parse(withoutKey),
+        { ok: false, field: key },
+        `inherited Object.prototype.${key} must be rejected`
+      );
+    } finally {
+      Reflect.deleteProperty(Object.prototype, key);
+    }
+  }
+  const protoExtractorCases: Array<{
+    key: 'source' | 'extension_version';
+    field: 'extractor.source' | 'extractor.extension_version';
+    protoValue: unknown;
+  }> = [
+    { key: 'source', field: 'extractor.source', protoValue: 'json_ld' },
+    {
+      key: 'extension_version',
+      field: 'extractor.extension_version',
+      protoValue: '2.1.0',
+    },
+  ];
+  for (const { key, field, protoValue } of protoExtractorCases) {
+    const extractorWithoutKey: Record<string, unknown> = {
+      ...valid.extractor,
+    };
+    delete extractorWithoutKey[key];
+    Object.defineProperty(Object.prototype, key, {
+      value: protoValue,
+      configurable: true,
+      writable: true,
+      enumerable: true,
+    });
+    try {
+      assert.deepEqual(
+        parse({ ...valid, extractor: extractorWithoutKey }),
+        { ok: false, field },
+        `inherited Object.prototype.${key} must be rejected on extractor`
+      );
+    } finally {
+      Reflect.deleteProperty(Object.prototype, key);
+    }
   }
   assert.deepEqual(
     [...rules.EXTENSION_MARKETPLACES],
