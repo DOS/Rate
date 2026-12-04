@@ -3761,6 +3761,35 @@ export function foldSharpColourList(sku: string): string {
 }
 
 /**
+ * A cellular watch and its titanium case are other products than the GPS aluminium one: the
+ * price differs by 2x, and the pages quote the wrong variant when they share a master
+ * (DOS/Rate#2535). The base keeps its key. A title that states cellular (cellular, LTE, 4G, 5G,
+ * eSIM) adds `Cellular` to the model, and an Apple titanium case beside it adds
+ * `Titanium`. A title that names GPS ("GPS + Cellular") offers both options and keeps the base
+ * key, and a titanium case without cellular is left to the size rules that already read it.
+ * Apple Watch Ultra is always titanium; Samsung's seeds keep LTE and Bluetooth in one Item and
+ * Garmin has no such pair, so they are left alone. Only the product's own part of the title counts.
+ */
+export function watchVariantQualifier(brand: string, model: string, ownTitle: string): string {
+  // Samsung's sourced seeds list a watch's LTE and Bluetooth titles under one Item, so its
+  // watches keep one key: a split there needs per-Item variants, not another key.
+  if (brand !== 'Apple') return '';
+  if (!/^watch(?![a-z])/i.test(model) || /\bultra\b/i.test(model)) return '';
+  const text = ownTitle.normalize('NFC');
+  // "GPS + Cellular" offers both options in one listing (DOS/Rate#1422): it is the base watch,
+  // not a cellular-only one, so a title that names GPS keeps the base key.
+  if (/(?<![\p{L}\d])gps(?![\p{L}\d])/iu.test(text)) return '';
+  if (!/(?<![\p{L}\d])(?:cellular|lte|4g|5g|e-?sim)(?![\p{L}\d])/iu.test(text)) return '';
+  const parts = ['Cellular'];
+  // A lone "Titanium Case" is often a size phrase or an accessory; Apple sells titanium
+  // with cellular, so the case counts only beside it.
+  if (/(?<![\p{L}\d])titan(?:ium)?(?![\p{L}\d])/iu.test(text)) {
+    parts.push('Titanium');
+  }
+  return parts.join(' ');
+}
+
+/**
  * A model code written with its colour or market code in parentheses (`AQR-T160FA(BS)`,
  * `AW-M1100PV(MK)`, `GR-RT236WE-PMV(68)`) is the one model the plain code names: the code in
  * parentheses picks a colour, not another product, so the key drops it and the colours of one
@@ -9390,6 +9419,13 @@ export class ProductNormalizer {
       model = modelTokens.join(' ');
     }
     model = model.replace(/\s+/g, ' ').trim().slice(0, 120).trim();
+    // A cellular or titanium watch keys apart from the GPS aluminium one; the registry below
+    // still finds the line by the model without the qualifier (DOS/Rate#2535).
+    const watchQualifier =
+      categorySlug === 'smartwatches'
+        ? watchVariantQualifier(brand, model, ownProductPart(title))
+        : '';
+    if (watchQualifier) model = `${model} ${watchQualifier}`.slice(0, 120).trim();
     const candidateItemKey = `${slugify(brand)}:${slugify(model)}`;
     if (
       categorySlug === 'smartphones' &&
@@ -9547,9 +9583,12 @@ export class ProductNormalizer {
 
     const baseKey = `${slugify(brand)}:${slugify(model)}`;
     // The registry holds one entry per line, not per size.
+    const registryModel = watchQualifier ? model.slice(0, -(watchQualifier.length + 1)) : model;
     const registryKey = appleSize
-      ? `${slugify(brand)}:${slugify(model.slice(0, -appleSize.length))}`
-      : baseKey;
+      ? `${slugify(brand)}:${slugify(registryModel.slice(0, -appleSize.length))}`
+      : watchQualifier
+        ? `${slugify(brand)}:${slugify(registryModel)}`
+        : baseKey;
     const benchmark = Object.hasOwn(CANONICAL_PHONE_REGISTRY, registryKey)
       ? CANONICAL_PHONE_REGISTRY[registryKey]
       : undefined;
