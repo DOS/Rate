@@ -19700,6 +19700,195 @@ async function runTests() {
       '  ✅ [DOS/Rate#2726: array priceSpecification & JSON-LD prototype/array hardening] Verified'
     );
   }
+
+  // --- DOS/Rate#2734: plain-record & own-property guards in security-guards.ts ---
+  {
+    const {
+      filterValidSparklinePrices,
+      formatSafeExtensionPrice,
+      formatSafeNumber,
+      isOnboardingSender,
+      isPrivilegedExtensionSender,
+      resolveLookupPriceCurrency,
+      sanitizeExtensionProductSignal,
+      shouldRenderTrustPill,
+    } = await import('./security-guards.js');
+
+    const expectedDefaultSignal = {
+      platform: 'shopee',
+      canonicalUrl: '',
+      externalItemId: null,
+      externalShopId: null,
+      title: '',
+      selectedVariant: null,
+      price: null,
+      originalPrice: null,
+      ratingStar: null,
+      ratingCount: null,
+      skuId: null,
+      stockState: 'unknown',
+      stockQty: null,
+      extractorSource: 'dom',
+    };
+
+    // Array inputs fall back cleanly to safe defaults without leaking indices
+    assert.deepEqual(
+      sanitizeExtensionProductSignal([] as never),
+      expectedDefaultSignal
+    );
+    const arraySignalWithProps = Object.assign(['lazada', 'extra'], {
+      platform: 'lazada',
+      title: 'Array Signal',
+      price: 15_000_000,
+    });
+    const sanitizedArraySignal = sanitizeExtensionProductSignal(
+      arraySignalWithProps as never
+    );
+    assert.deepEqual(sanitizedArraySignal, expectedDefaultSignal);
+    assert.equal(Object.hasOwn(sanitizedArraySignal, '0'), false);
+
+    assert.equal(formatSafeNumber('not-a-number', [] as never), '0');
+    const arrayOptsWithProps = Object.assign([], {
+      decimals: 2,
+      min: 50,
+      max: 60,
+      fallback: 42,
+      locale: 'cs',
+    });
+    assert.equal(formatSafeNumber(12.345, arrayOptsWithProps as never), '12');
+    assert.equal(formatSafeNumber('bad', arrayOptsWithProps as never), '0');
+    assert.equal(resolveLookupPriceCurrency([] as never), 'VND');
+    assert.equal(shouldRenderTrustPill([] as never), false);
+    assert.equal(
+      formatSafeExtensionPrice(25_000_000, [] as never),
+      `${(25_000_000).toLocaleString('vi-VN')} ₫`
+    );
+
+    // Inherited Object.prototype keys must be ignored cleanly
+    const pollutedSignalAndOptionKeys: Array<[string, unknown]> = [
+      ['platform', 'lazada'],
+      ['url', 'https://lazada.vn/polluted-item-i123.html'],
+      ['canonicalUrl', 'https://shopee.vn/polluted-item-i.1.2'],
+      ['externalItemId', '999'],
+      ['externalShopId', '888'],
+      ['title', 'Polluted Product'],
+      ['selectedVariant', 'Polluted Variant'],
+      ['price', 19_990_000],
+      ['originalPrice', 25_990_000],
+      ['ratingStar', 4.9],
+      ['ratingCount', 123],
+      ['skuId', 'sku-polluted'],
+      ['stockState', 'in_stock'],
+      ['stockQty', 55],
+      ['extractorSource', 'json_ld'],
+      ['min', 50],
+      ['max', 60],
+      ['decimals', 2],
+      ['fallback', 42],
+      ['locale', 'cs'],
+      ['currency', 'PCT'],
+      ['fallbackText', 'Polluted Fallback'],
+      ['categorySlug', 'bank-savings'],
+      ['matchStatus', 'exact_listing'],
+    ];
+    for (const [key, value] of pollutedSignalAndOptionKeys) {
+      Object.defineProperty(Object.prototype, key, {
+        value,
+        configurable: true,
+        writable: true,
+      });
+    }
+    try {
+      assert.deepEqual(
+        sanitizeExtensionProductSignal({} as never),
+        expectedDefaultSignal,
+        'sanitizeExtensionProductSignal must ignore inherited Object.prototype keys'
+      );
+      assert.equal(
+        formatSafeNumber('not-a-number', {}),
+        '0',
+        'formatSafeNumber must ignore inherited fallback/min/max/decimals/locale keys'
+      );
+      assert.equal(
+        formatSafeNumber(12.345, {}),
+        '12',
+        'formatSafeNumber must ignore inherited clamping and decimals options'
+      );
+      assert.equal(resolveLookupPriceCurrency({}), 'VND');
+      assert.equal(shouldRenderTrustPill({}), false);
+      assert.equal(
+        formatSafeExtensionPrice(25_000_000, {}),
+        `${(25_000_000).toLocaleString('vi-VN')} ₫`
+      );
+      assert.deepEqual(filterValidSparklinePrices([{} as never]), []);
+      assert.equal(isOnboardingSender({}, 'ext-own'), false);
+      assert.equal(isPrivilegedExtensionSender({}, 'ext-own'), true);
+    } finally {
+      for (const [key] of pollutedSignalAndOptionKeys) {
+        delete (Object.prototype as Record<string, unknown>)[key];
+      }
+    }
+
+    // Valid product signals and safe number formatting keep exact parity
+    const validSanitizedSignal = sanitizeExtensionProductSignal({
+      platform: '  TIKI ',
+      canonicalUrl: 'https://tiki.vn/iphone-16-p123.html?spid=456',
+      externalItemId: '123',
+      externalShopId: 'shop-1',
+      title: '  Apple iPhone 16 128GB  ',
+      selectedVariant: '  Black  ',
+      price: 19_990_000,
+      originalPrice: 22_990_000,
+      ratingStar: 4.856,
+      ratingCount: 250,
+      skuId: 'SKU_16_BLK',
+      stockState: 'in_stock',
+      stockQty: 12,
+      extractorSource: 'json_ld',
+    });
+    assert.deepEqual(validSanitizedSignal, {
+      platform: 'tiki',
+      canonicalUrl: 'https://tiki.vn/iphone-16-p123.html',
+      externalItemId: '123',
+      externalShopId: 'shop-1',
+      title: 'Apple iPhone 16 128GB',
+      selectedVariant: 'Black',
+      price: 19_990_000,
+      originalPrice: 22_990_000,
+      ratingStar: 4.86,
+      ratingCount: 250,
+      skuId: 'SKU_16_BLK',
+      stockState: 'in_stock',
+      stockQty: 12,
+      extractorSource: 'json_ld',
+    });
+    assert.equal(
+      formatSafeNumber(4.567, { min: 0, max: 5, decimals: 2 }, 'vi'),
+      '4,57'
+    );
+    assert.equal(
+      formatSafeNumber(1250.5, {
+        min: 0,
+        max: 5000,
+        decimals: 1,
+        locale: 'cs',
+      }),
+      '1\u00A0250,5'
+    );
+    assert.equal(
+      formatSafeNumber('invalid', {
+        min: 1,
+        max: 10,
+        decimals: 1,
+        fallback: 5,
+      }),
+      '5.0'
+    );
+
+    console.log(
+      '  ✅ [DOS/Rate#2734: plain-record & own-property guards in security-guards] Verified'
+    );
+  }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
 }
 
