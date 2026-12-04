@@ -27,6 +27,14 @@ import { specPageMatchesItem, withoutRetractedSpecs } from './spec-retraction.js
 import { fetchAllPages } from './paging.js';
 import type { RateSupabaseClient } from './types.js';
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function getOwnProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 export interface ArenaSyncedDeviceSpec {
   source: 'gsmarena' | 'phonearena' | 'hybrid';
   gsmarenaUrl?: string;
@@ -409,12 +417,12 @@ export function parseGsmArenaHtmlToSpecs(
   html: string,
   meta?: { gsmarenaUrl?: string; phonearenaUrl?: string; phonearenaHtml?: string }
 ): ArenaSyncedDeviceSpec {
-  const safeMeta = meta && typeof meta === 'object' && !Array.isArray(meta) ? meta : undefined;
+  const safeMeta = isPlainRecord(meta) ? meta : undefined;
+  const rawPhonearenaHtml = safeMeta ? getOwnProp(safeMeta, 'phonearenaHtml') : undefined;
+  const phonearenaHtml =
+    typeof rawPhonearenaHtml === 'string' && rawPhonearenaHtml ? rawPhonearenaHtml : '';
   const d = extractGsmArenaDataSpecs(html);
-  const pa =
-    typeof safeMeta?.phonearenaHtml === 'string' && safeMeta.phonearenaHtml
-      ? extractPhoneArenaTableSpecs(safeMeta.phonearenaHtml)
-      : {};
+  const pa = phonearenaHtml ? extractPhoneArenaTableSpecs(phonearenaHtml) : {};
   const rawModelName = (d['modelname'] || pa['device name'] || 'Unknown Device')
     .replace(/\s+/g, ' ')
     .trim();
@@ -649,14 +657,19 @@ export function parseGsmArenaHtmlToSpecs(
     ),
   });
 
-  const gsmarenaUrl = normalizeArenaUrl(safeMeta?.gsmarenaUrl, /(?:^|\.)gsmarena\.com$/i);
-  const phonearenaUrl = normalizeArenaUrl(safeMeta?.phonearenaUrl, /(?:^|\.)phonearena\.com$/i);
+  const rawGsmarenaUrl = safeMeta ? getOwnProp(safeMeta, 'gsmarenaUrl') : undefined;
+  const rawPhonearenaUrl = safeMeta ? getOwnProp(safeMeta, 'phonearenaUrl') : undefined;
+  const gsmarenaUrl = normalizeArenaUrl(
+    typeof rawGsmarenaUrl === 'string' ? rawGsmarenaUrl : undefined,
+    /(?:^|\.)gsmarena\.com$/i
+  );
+  const phonearenaUrl = normalizeArenaUrl(
+    typeof rawPhonearenaUrl === 'string' ? rawPhonearenaUrl : undefined,
+    /(?:^|\.)phonearena\.com$/i
+  );
 
   return {
-    source:
-      phonearenaUrl || (typeof safeMeta?.phonearenaHtml === 'string' && safeMeta.phonearenaHtml)
-        ? 'hybrid'
-        : 'gsmarena',
+    source: phonearenaUrl || phonearenaHtml ? 'hybrid' : 'gsmarena',
     gsmarenaUrl,
     phonearenaUrl,
     brand,
@@ -865,20 +878,16 @@ function isPopulatedSpecGroup(
   specs: Record<string, unknown> | null | undefined,
   groupKey: string
 ): boolean {
-  if (!specs || typeof specs !== 'object' || Array.isArray(specs)) return false;
-  const group = specs[groupKey];
-  return Boolean(
-    group &&
-    typeof group === 'object' &&
-    !Array.isArray(group) &&
-    Object.values(group as Record<string, unknown>).some(val => isPopulatedSpecFieldValue(val, 0))
-  );
+  if (!isPlainRecord(specs)) return false;
+  const group = getOwnProp(specs, groupKey);
+  if (!isPlainRecord(group)) return false;
+  return Object.values(group).some(val => isPopulatedSpecFieldValue(val, 0));
 }
 
 export function countPopulatedFieldGroups(
   specs: Record<string, unknown> | null | undefined
 ): number {
-  if (!specs || typeof specs !== 'object' || Array.isArray(specs)) return 0;
+  if (!isPlainRecord(specs)) return 0;
   let count = 0;
   for (const key of CANONICAL_10_SPEC_GROUPS) {
     if (isPopulatedSpecGroup(specs, key)) {
@@ -888,9 +897,11 @@ export function countPopulatedFieldGroups(
   return count;
 }
 
-function hasMissingExpectedSpecGroups(specs: Record<string, unknown> | null | undefined): boolean {
-  const categorySlug =
-    specs && typeof specs === 'object' && !Array.isArray(specs) ? specs.category_slug : undefined;
+export function hasMissingExpectedSpecGroups(
+  specs: Record<string, unknown> | null | undefined
+): boolean {
+  if (!isPlainRecord(specs)) return true;
+  const categorySlug = getOwnProp(specs, 'category_slug');
   const expectedGroups = auditedSpecGroups(categorySlug);
   return expectedGroups.some(group => !isPopulatedSpecGroup(specs, group));
 }
@@ -1010,7 +1021,7 @@ export class ArenaSpecSyncer {
     };
 
     for (const r of rows) {
-      if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+      if (!isPlainRecord(r)) continue;
       const safeModelKey = sanitizeAuditToken(r.model_key, 200);
       if (safeModelKey) {
         existingKeys.add(safeModelKey.toLowerCase());
@@ -1060,7 +1071,7 @@ export class ArenaSpecSyncer {
         pageSize
       );
       for (const item of items) {
-        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        if (!isPlainRecord(item)) continue;
         const safeItemKey = sanitizeAuditToken(item.item_key, 200).toLowerCase();
         const reportedItemKey =
           safeItemKey ||
@@ -1184,11 +1195,8 @@ export async function syncArenaSpecsToItem(
   spec: ArenaSyncedDeviceSpec,
   options: { key: string; apply?: boolean; itemModel?: ItemModelMode }
 ): Promise<ArenaItemSyncResult> {
-  const safeOptions =
-    options && typeof options === 'object' && !Array.isArray(options)
-      ? options
-      : ({} as { key?: string; apply?: boolean; itemModel?: ItemModelMode });
-  const apply = safeOptions.apply === true;
+  const safeOptions = isPlainRecord(options) ? options : {};
+  const apply = getOwnProp(safeOptions, 'apply') === true;
   const result: ArenaItemSyncResult = {
     status: 'skipped',
     apply,
@@ -1197,8 +1205,9 @@ export async function syncArenaSpecsToItem(
     variantsUpdated: 0,
     conflicts: 0,
   };
-  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return result;
-  const rawKey = typeof safeOptions.key === 'string' ? safeOptions.key.trim().toLowerCase() : '';
+  if (!isPlainRecord(spec)) return result;
+  const rawOptionKey = getOwnProp(safeOptions, 'key');
+  const rawKey = typeof rawOptionKey === 'string' ? rawOptionKey.trim().toLowerCase() : '';
   const itemKey = isItemKey(rawKey) ? rawKey : (splitModelKey(rawKey)?.itemKey ?? null);
   if (!itemKey) return result;
   result.itemKey = itemKey;
@@ -1219,13 +1228,9 @@ export async function syncArenaSpecsToItem(
     .eq('item_key', itemKey)
     .maybeSingle();
   if (itemErr) throw new Error(`Failed to look up Item ${itemKey}: ${itemErr.message}`);
-  const itemRow = item as {
-    id?: unknown;
-    specifications?: unknown;
-    key_specs?: unknown;
-    updated_at?: unknown;
-  } | null;
-  const itemId = typeof itemRow?.id === 'string' && itemRow.id.trim() ? itemRow.id.trim() : null;
+  const itemRow = isPlainRecord(item) ? item : null;
+  const rawItemId = itemRow ? getOwnProp(itemRow, 'id') : undefined;
+  const itemId = typeof rawItemId === 'string' && rawItemId.trim() ? rawItemId.trim() : null;
   if (!itemRow || !itemId) {
     result.status = 'item_missing';
     return result;
@@ -1234,13 +1239,18 @@ export async function syncArenaSpecsToItem(
 
   const itemPayload = {
     specifications: withoutRetractedSpecs(
-      withoutVariantSpecs(mergeProductSpecifications(itemRow.specifications, spec.specifications)),
+      withoutVariantSpecs(
+        mergeProductSpecifications(getOwnProp(itemRow, 'specifications'), spec.specifications)
+      ),
       retracted,
       'specifications'
     ),
     key_specs: withoutRetractedSpecs(
       withoutVariantKeySpecs(
-        mergeKeySpecs(itemRow.key_specs, spec.keySpecs as unknown as Record<string, unknown>)
+        mergeKeySpecs(
+          getOwnProp(itemRow, 'key_specs'),
+          spec.keySpecs as unknown as Record<string, unknown>
+        )
       ),
       retracted,
       'key_specs'
@@ -1248,7 +1258,13 @@ export async function syncArenaSpecsToItem(
   };
   if (
     !apply ||
-    (await updateIfUnchanged(supabase, 'items', itemId, itemRow.updated_at, itemPayload))
+    (await updateIfUnchanged(
+      supabase,
+      'items',
+      itemId,
+      getOwnProp(itemRow, 'updated_at'),
+      itemPayload
+    ))
   ) {
     result.itemUpdated = true;
   } else {
@@ -1267,40 +1283,34 @@ export async function syncArenaSpecsToItem(
     ])
   );
   for (const raw of Array.isArray(variants) ? variants : []) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-    const row = raw as {
-      id?: unknown;
-      variant_key?: unknown;
-      status?: unknown;
-      storage_gb?: unknown;
-      ram_gb?: unknown;
-      key_specs?: unknown;
-      updated_at?: unknown;
-    };
-    const variantId = typeof row.id === 'string' && row.id.trim() ? row.id.trim() : null;
-    const storageGb = storageGbOfVariantKey(row.variant_key);
-    if (!variantId || !storageGb || row.status === 'archived') continue;
-    const keySpecs =
-      row.key_specs && typeof row.key_specs === 'object' && !Array.isArray(row.key_specs)
-        ? (row.key_specs as Record<string, unknown>)
-        : {};
+    if (!isPlainRecord(raw)) continue;
+    const rawId = getOwnProp(raw, 'id');
+    const variantId = typeof rawId === 'string' && rawId.trim() ? rawId.trim() : null;
+    const storageGb = storageGbOfVariantKey(getOwnProp(raw, 'variant_key'));
+    if (!variantId || !storageGb || getOwnProp(raw, 'status') === 'archived') continue;
+    const rawKeySpecs = getOwnProp(raw, 'key_specs');
+    const keySpecs = isPlainRecord(rawKeySpecs) ? rawKeySpecs : {};
     // One RAM per variant: a stored value (number, else label) wins over Arena's, so
     // the number and the label never disagree.
     // A stored label that names no single size also blocks Arena's RAM.
-    const storedRamGb = toPositiveInt(row.ram_gb, 2048);
-    const hasRamLabel = typeof keySpecs.ram === 'string' && keySpecs.ram.trim() !== '';
+    const storedRamGb = toPositiveInt(getOwnProp(raw, 'ram_gb'), 2048);
+    const storedKeySpecRam = getOwnProp(keySpecs, 'ram');
+    const hasRamLabel = typeof storedKeySpecRam === 'string' && storedKeySpecRam.trim() !== '';
     const ramGb =
       storedRamGb ??
-      (hasRamLabel ? gbOfLabel(keySpecs.ram) : toPositiveInt(ramByStorage.get(storageGb), 2048));
-    const storedStorageGb = toPositiveInt(row.storage_gb, 65536);
+      (hasRamLabel
+        ? gbOfLabel(storedKeySpecRam)
+        : toPositiveInt(ramByStorage.get(storageGb), 2048));
+    const storedStorageGb = toPositiveInt(getOwnProp(raw, 'storage_gb'), 65536);
     const update: Record<string, unknown> = {};
     const keySpecUpdate: Record<string, unknown> = {};
     if (storedStorageGb === null) update.storage_gb = storageGb;
     if (ramGb !== null && storedRamGb === null) update.ram_gb = ramGb;
-    if (typeof keySpecs.storage !== 'string' || !keySpecs.storage.trim()) {
+    const storedKeySpecStorage = getOwnProp(keySpecs, 'storage');
+    if (typeof storedKeySpecStorage !== 'string' || !storedKeySpecStorage.trim()) {
       keySpecUpdate.storage = formatStorage(storedStorageGb ?? storageGb);
     }
-    if (ramGb !== null && (typeof keySpecs.ram !== 'string' || !keySpecs.ram.trim())) {
+    if (ramGb !== null && (typeof storedKeySpecRam !== 'string' || !storedKeySpecRam.trim())) {
       keySpecUpdate.ram = `${ramGb}GB`;
     }
     if (Object.keys(keySpecUpdate).length > 0) {
@@ -1309,7 +1319,13 @@ export async function syncArenaSpecsToItem(
     if (Object.keys(update).length === 0) continue;
     if (
       apply &&
-      !(await updateIfUnchanged(supabase, 'master_products', variantId, row.updated_at, update))
+      !(await updateIfUnchanged(
+        supabase,
+        'master_products',
+        variantId,
+        getOwnProp(raw, 'updated_at'),
+        update
+      ))
     ) {
       result.conflicts++;
       continue;

@@ -46,11 +46,13 @@ import {
   normalizeMarkdownPath,
   renderAboutMarkdown,
   renderCategoryMarkdown,
+  renderCompareHubMarkdown,
   renderContactUsMarkdown,
   renderDealsMarkdown,
   renderDevelopersMarkdown,
   renderFaqMarkdown,
   renderHomeMarkdown,
+  renderInspectMarkdown,
   renderLeaderboardMarkdown,
   renderMerchantMarkdown,
   renderMerchantsDirectoryMarkdown,
@@ -208,6 +210,21 @@ export async function GET(request: NextRequest) {
 
     const observedAt = new Date().toISOString();
 
+    if (cleanPath === '/compare') {
+      const compareMessages = LOCALE_MESSAGES[locale].compare;
+      return markdownResponse(
+        renderCompareHubMarkdown({
+          locale,
+          observedAt,
+          title:
+            compareMessages.breadcrumbCompare ||
+            compareMessages.compareMetaDefaultTitle,
+          subtitle: compareMessages.compareMetaDefaultDesc,
+        }),
+        STATIC_MARKDOWN_CACHE_CONTROL
+      );
+    }
+
     if (cleanPath === '/developers') {
       const devMessages = LOCALE_MESSAGES[locale].developers;
       return markdownResponse(
@@ -216,6 +233,19 @@ export async function GET(request: NextRequest) {
           observedAt,
           title: `${devMessages.heroTitlePrefix} ${devMessages.heroTitleHighlight}`,
           subtitle: devMessages.seoDesc,
+        }),
+        STATIC_MARKDOWN_CACHE_CONTROL
+      );
+    }
+
+    if (cleanPath === '/inspect') {
+      const inspectMessages = LOCALE_MESSAGES[locale].inspect;
+      return markdownResponse(
+        renderInspectMarkdown({
+          locale,
+          observedAt,
+          title: inspectMessages.title || inspectMessages.metaTitle,
+          subtitle: inspectMessages.subtitle || inspectMessages.metaDescription,
         }),
         STATIC_MARKDOWN_CACHE_CONTROL
       );

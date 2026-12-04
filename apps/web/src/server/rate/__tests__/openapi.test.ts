@@ -1620,6 +1620,8 @@ async function main() {
       ?.description ?? ''
   );
   for (const routeToken of [
+    '/compare',
+    '/inspect',
     '/developers',
     '/faq',
     '/about-us',

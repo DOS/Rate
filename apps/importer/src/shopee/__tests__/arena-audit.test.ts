@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import {
   ArenaSpecSyncer,
   UPSTREAM_2026_ARENA_REFERENCE_URLS,
+  countPopulatedFieldGroups,
+  hasMissingExpectedSpecGroups,
   parseArenaMemoryVariants,
   parseGsmArenaHtmlToSpecs,
   parseGsmArenaBrandCatalogHtml,
@@ -246,6 +248,98 @@ async function run() {
     advElapsedMs < 50,
     `Expected adversarial arena parse < 50ms, took ${advElapsedMs.toFixed(2)}ms`
   );
+
+  // Own-property and plain-record guards on spec group helpers (#2740)
+  const pollutedKeys: Array<[string, unknown]> = [
+    ['display', { size: '6.9' }],
+    ['hardware', { chipset: 'ProtoChip' }],
+    ['camera', { main_camera: '50 MP' }],
+    ['battery', { capacity_mah: 5000 }],
+    ['category_slug', 'tvs'],
+  ];
+  const prevDescriptors = new Map<string, PropertyDescriptor | undefined>();
+  for (const [key] of pollutedKeys) {
+    prevDescriptors.set(key, Object.getOwnPropertyDescriptor(Object.prototype, key));
+  }
+  try {
+    for (const [key, val] of pollutedKeys) {
+      Object.defineProperty(Object.prototype, key, {
+        value: val,
+        configurable: true,
+        writable: true,
+        enumerable: true,
+      });
+    }
+    assert.equal(countPopulatedFieldGroups({}), 0);
+    assert.equal(hasMissingExpectedSpecGroups({}), true);
+    assert.equal(countPopulatedFieldGroups({ display: { size: '6.8' } }), 1);
+    assert.equal(hasMissingExpectedSpecGroups({ display: { size: '6.8' } }), true);
+
+    const protoObj = {
+      category_slug: 'tvs',
+      display: { size: '6.9' },
+      hardware: { chipset: 'ProtoChip' },
+      camera: { main_camera: '50 MP' },
+      battery: { capacity_mah: 5000 },
+    };
+    const inheritedSpecs = Object.create(protoObj) as Record<string, unknown>;
+    assert.equal(countPopulatedFieldGroups(inheritedSpecs), 0);
+    assert.equal(hasMissingExpectedSpecGroups(inheritedSpecs), true);
+  } finally {
+    for (const [key] of pollutedKeys) {
+      const prev = prevDescriptors.get(key);
+      if (prev) {
+        Object.defineProperty(Object.prototype, key, prev);
+      } else {
+        delete (Object.prototype as Record<string, unknown>)[key];
+      }
+    }
+  }
+
+  // Non-record and array inputs/group entries are ignored safely (#2740)
+  assert.equal(countPopulatedFieldGroups(null), 0);
+  assert.equal(countPopulatedFieldGroups(undefined), 0);
+  assert.equal(countPopulatedFieldGroups([] as unknown as Record<string, unknown>), 0);
+  assert.equal(countPopulatedFieldGroups('invalid' as unknown as Record<string, unknown>), 0);
+  assert.equal(hasMissingExpectedSpecGroups(null), true);
+  assert.equal(hasMissingExpectedSpecGroups([] as unknown as Record<string, unknown>), true);
+  assert.equal(
+    countPopulatedFieldGroups({
+      display: ['6.8'],
+      hardware: 'chipset',
+      camera: null,
+      battery: 5000,
+      design: { weight_g: 190 },
+    }),
+    1
+  );
+
+  // Circular references in spec field values terminate cleanly (#2740)
+  const circularRecord: Record<string, unknown> = {};
+  circularRecord.self = circularRecord;
+  assert.equal(countPopulatedFieldGroups({ display: { nested: circularRecord } }), 0);
+
+  const circularArray: unknown[] = [];
+  circularArray.push(circularArray);
+  assert.equal(countPopulatedFieldGroups({ display: { items: circularArray } }), 0);
+
+  const circularPopulated: Record<string, unknown> = {};
+  circularPopulated.self = circularPopulated;
+  circularPopulated.panel = 'LTPO OLED';
+  assert.equal(countPopulatedFieldGroups({ display: { nested: circularPopulated } }), 1);
+
+  // Valid 10-group smartphone and TV specs count accurately (#2740)
+  const smartphone10Specs = { category_slug: 'smartphones', ...FULL_SPECS };
+  assert.equal(countPopulatedFieldGroups(smartphone10Specs), 10);
+  assert.equal(hasMissingExpectedSpecGroups(smartphone10Specs), false);
+
+  const tv10Specs = { category_slug: 'tvs', ...FULL_SPECS };
+  assert.equal(countPopulatedFieldGroups(tv10Specs), 10);
+  assert.equal(hasMissingExpectedSpecGroups(tv10Specs), false);
+
+  const tvPartialSpecs = { category_slug: 'tvs', display: { size: '65 inch' } };
+  assert.equal(countPopulatedFieldGroups(tvPartialSpecs), 1);
+  assert.equal(hasMissingExpectedSpecGroups(tvPartialSpecs), false);
 
   console.log('✅ ArenaSpecSyncer catalog audit suite passed');
 }

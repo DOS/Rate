@@ -173,8 +173,12 @@ interface DosAiOutputLine {
   error?: { code?: string; message?: string } | null;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function getOwnProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
 }
 
 /**
@@ -186,11 +190,11 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * Cached prompt tokens are split out of prompt_tokens.
  */
 export function fromDosAiOutputLine(line: DosAiOutputLine): BatchResult | null {
-  if (!isPlainObject(line) || typeof line.custom_id !== 'string' || !line.custom_id) return null;
-  const response = isPlainObject(line.response) ? line.response : null;
-  const errorObj = isPlainObject(line.error) ? line.error : null;
+  if (!isPlainRecord(line) || typeof line.custom_id !== 'string' || !line.custom_id) return null;
+  const response = isPlainRecord(line.response) ? line.response : null;
+  const errorObj = isPlainRecord(line.error) ? line.error : null;
   const errorCode = errorObj && typeof errorObj.code === 'string' ? errorObj.code : '';
-  const body = response && isPlainObject(response.body) ? response.body : null;
+  const body = response && isPlainRecord(response.body) ? response.body : null;
   if (response?.status_code === 402 || /insufficient|credit|balance/i.test(errorCode)) {
     return { custom_id: line.custom_id, result: { type: 'unbilled' } };
   }
@@ -198,13 +202,13 @@ export function fromDosAiOutputLine(line: DosAiOutputLine): BatchResult | null {
     return { custom_id: line.custom_id, result: { type: 'errored' } };
   }
   const choices = Array.isArray(body.choices) ? body.choices : [];
-  const choice = isPlainObject(choices[0]) ? choices[0] : null;
+  const choice = isPlainRecord(choices[0]) ? choices[0] : null;
   const finish = choice && typeof choice.finish_reason === 'string' ? choice.finish_reason : null;
-  const message = choice && isPlainObject(choice.message) ? choice.message : null;
+  const message = choice && isPlainRecord(choice.message) ? choice.message : null;
   const contentText = message && typeof message.content === 'string' ? message.content : '';
-  const usage = isPlainObject(body.usage) ? body.usage : null;
+  const usage = isPlainRecord(body.usage) ? body.usage : null;
   const promptDetails =
-    usage && isPlainObject(usage.prompt_tokens_details) ? usage.prompt_tokens_details : null;
+    usage && isPlainRecord(usage.prompt_tokens_details) ? usage.prompt_tokens_details : null;
   const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
   const cachedRead = n(promptDetails?.cached_tokens);
   const cachedWrite = n(promptDetails?.cache_write_tokens);
@@ -354,7 +358,7 @@ export function dosAiReviewAiClient(
     treat429As?: 'throttled'
   ): Promise<T> => {
     const parsed = await json<unknown>(path, init, treat429As);
-    if (!isPlainObject(parsed)) {
+    if (!isPlainRecord(parsed)) {
       throw new Error(`dos.ai ${init?.method ?? 'GET'} ${path}: expected JSON object response`);
     }
     return parsed as T;
@@ -729,11 +733,22 @@ export interface CollectedBatch {
 }
 
 /** The text the model returned, parsed, or null. */
-function parseOutput(message: { content: { type: string; text?: string }[] }): unknown {
-  const text = message.content
-    .filter(block => block.type === 'text' && typeof block.text === 'string')
-    .map(block => block.text)
-    .join('');
+export function parseOutput(message: unknown): unknown {
+  if (!isPlainRecord(message)) return null;
+  const rawContent = getOwnProp(message, 'content');
+  if (!Array.isArray(rawContent)) return null;
+
+  const chunks: string[] = [];
+  for (const block of rawContent) {
+    if (!isPlainRecord(block)) continue;
+    if (getOwnProp(block, 'type') !== 'text') continue;
+    const rawText = getOwnProp(block, 'text');
+    if (typeof rawText === 'string') {
+      chunks.push(rawText);
+    }
+  }
+  const text = chunks.join('');
+  if (text.trim().length === 0) return null;
   try {
     return JSON.parse(text);
   } catch {
@@ -785,22 +800,33 @@ export function collectBatch(
     let entries: Map<number, unknown> | null = null;
     if (result?.result.type === 'succeeded') {
       const message = result.result.message;
-      for (const key of Object.keys(usage) as (keyof typeof usage)[]) {
-        const n = Number(message.usage?.[key] ?? 0);
-        if (Number.isFinite(n) && n > 0) {
-          const next = usage[key] + n;
-          usage[key] = Number.isFinite(next)
-            ? Math.min(next, Number.MAX_SAFE_INTEGER)
-            : Number.MAX_SAFE_INTEGER;
+      if (isPlainRecord(message)) {
+        const rawUsage = getOwnProp(message, 'usage');
+        if (isPlainRecord(rawUsage)) {
+          for (const key of Object.keys(usage) as (keyof typeof usage)[]) {
+            const n = Number(getOwnProp(rawUsage, key) ?? 0);
+            if (Number.isFinite(n) && n > 0) {
+              const next = usage[key] + n;
+              usage[key] = Number.isFinite(next)
+                ? Math.min(next, Number.MAX_SAFE_INTEGER)
+                : Number.MAX_SAFE_INTEGER;
+            }
+          }
         }
-      }
-      if (message.stop_reason === 'end_turn') {
-        const parsed = parseOutput(message) as { reviews?: unknown } | null;
-        if (parsed && Array.isArray(parsed.reviews)) {
-          entries = new Map();
-          for (const entry of parsed.reviews as { ref?: unknown; points?: unknown }[]) {
-            if (entry && Number.isInteger(entry.ref) && !entries.has(entry.ref as number)) {
-              entries.set(entry.ref as number, entry.points);
+        if (getOwnProp(message, 'stop_reason') === 'end_turn') {
+          const parsed = parseOutput(message);
+          if (isPlainRecord(parsed)) {
+            const rawReviews = getOwnProp(parsed, 'reviews');
+            if (Array.isArray(rawReviews)) {
+              entries = new Map();
+              for (const entry of rawReviews) {
+                if (!isPlainRecord(entry)) continue;
+                const ref = getOwnProp(entry, 'ref');
+                const points = getOwnProp(entry, 'points');
+                if (typeof ref === 'number' && Number.isSafeInteger(ref) && !entries.has(ref)) {
+                  entries.set(ref, points);
+                }
+              }
             }
           }
         }

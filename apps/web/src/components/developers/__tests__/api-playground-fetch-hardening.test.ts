@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   executePlaygroundRequest,
+  formatPlaygroundResponsePayload,
   runControlledPlaygroundRequest,
   type ApiPresetEndpoint,
   type PlaygroundAcceptedResponseState,
@@ -606,5 +607,79 @@ describe('runControlledPlaygroundRequest abort and sequencing', () => {
     assert.equal(isLoading, false);
     assert.equal(acceptedResponse.statusCode, null);
     assert.equal(acceptedResponse.responseJson, null);
+  });
+});
+
+describe('formatPlaygroundResponsePayload markdown and output bounds', () => {
+  test('renders text/markdown; charset=utf-8 raw without JSON wrapping and bounds above MAX_NON_JSON_BODY_CHARS', () => {
+    const markdown =
+      '# Rate Product\n\n- Rating: 4.5 stars\n- Status: verified\n';
+    const formatted = formatPlaygroundResponsePayload(
+      markdown,
+      200,
+      'text/markdown; charset=utf-8'
+    );
+    assert.equal(formatted, markdown);
+
+    const oversizedMarkdown = `# Title\n${'a'.repeat(17_000)}`;
+    const bounded = formatPlaygroundResponsePayload(
+      oversizedMarkdown,
+      200,
+      'TEXT/MARKDOWN; charset=utf-8'
+    );
+    assert.equal(bounded, `${oversizedMarkdown.slice(0, 16_384)}\n...`);
+  });
+
+  test('executePlaygroundRequest returns readable Markdown directly for text/markdown response', async () => {
+    const markdownBody =
+      '# Product Summary\n\n| Name | Stars |\n| --- | --- |\n| Widget | 4.8 |\n';
+    const res = await executePlaygroundRequest({
+      method: 'GET',
+      customPath: '/api/v1/rate/markdown',
+      requestBody: '',
+      invalidPathMessage: 'Invalid path',
+      connectErrorMessage: 'Connect error',
+      fetchImpl: async () =>
+        new Response(markdownBody, {
+          status: 200,
+          headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+        }),
+    });
+
+    assert.equal(res.aborted, undefined);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.responseJson, markdownBody);
+  });
+
+  test('bounds oversized valid JSON payload cleanly at MAX_JSON_RESPONSE_CHARS', () => {
+    const oversizedJson = JSON.stringify({
+      items: Array.from({ length: 5_000 }, (_, i) => ({
+        id: i,
+        name: `Item-${i}-${'x'.repeat(50)}`,
+      })),
+    });
+    const formatted = formatPlaygroundResponsePayload(
+      oversizedJson,
+      200,
+      'application/json'
+    );
+    assert.ok(formatted.endsWith('\n... (truncated)'));
+    assert.equal(formatted.length, 256_000 + '\n... (truncated)'.length);
+  });
+
+  test('handles non-string rawText safely without throwing', () => {
+    const formattedNull = formatPlaygroundResponsePayload(
+      null as unknown as string,
+      200,
+      'text/markdown'
+    );
+    assert.deepEqual(JSON.parse(formattedNull), { status: 200, body: null });
+
+    const formattedNumber = formatPlaygroundResponsePayload(
+      123 as unknown as string,
+      502,
+      'application/json'
+    );
+    assert.deepEqual(JSON.parse(formattedNumber), { status: 502, body: null });
   });
 });

@@ -447,6 +447,134 @@ function main() {
   assert.deepEqual(splitArrays.points, {});
   assert.deepEqual(splitArrays.dropped, []);
 
+  // Draft parser hardening (DOS/Rate#2733):
+  // 1. Non-string, empty, and oversized (> 64,000 chars) raw inputs return null.
+  assert.equal(parseReviewV2Draft(''), null);
+  assert.equal(parseReviewV2Draft(123 as unknown as string), null);
+  assert.equal(
+    parseReviewV2Draft(JSON.stringify({ comment: 'c'.repeat(64_001) })),
+    null
+  );
+
+  // 2. Inherited Object.prototype properties are ignored cleanly.
+  const protoRecord = Object.prototype as Record<string, unknown>;
+  const pollutedKeys = [
+    'ratings',
+    'points',
+    'verdict',
+    'pros',
+    'cons',
+    'comment',
+  ] as const;
+  const savedProtoProps = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of pollutedKeys) {
+    savedProtoProps.set(
+      key,
+      Object.getOwnPropertyDescriptor(Object.prototype, key)
+    );
+  }
+  try {
+    Object.defineProperty(protoRecord, 'ratings', {
+      value: { sound: 5 },
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(protoRecord, 'points', {
+      value: { sound: { pros: ['polluted'], cons: ['polluted'] } },
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(protoRecord, 'verdict', {
+      value: 'polluted verdict',
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(protoRecord, 'pros', {
+      value: ['polluted pro'],
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(protoRecord, 'cons', {
+      value: ['polluted con'],
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(protoRecord, 'comment', {
+      value: 'polluted comment',
+      configurable: true,
+      writable: true,
+    });
+
+    const cleanFromEmpty = parseReviewV2Draft('{}');
+    assert.deepEqual(cleanFromEmpty, {
+      ratings: {},
+      verdict: '',
+      pros: [''],
+      cons: [''],
+      points: {},
+      comment: '',
+    });
+
+    // Per-criterion entries missing own pros/cons must not inherit Object.prototype.pros/cons.
+    const cleanCriterionEntry = parseReviewV2Draft(
+      JSON.stringify({ points: { sound: {} } }),
+      'earbuds'
+    );
+    assert.deepEqual(cleanCriterionEntry?.points, {
+      sound: { pros: [], cons: [] },
+    });
+  } finally {
+    for (const key of pollutedKeys) {
+      const desc = savedProtoProps.get(key);
+      if (desc) Object.defineProperty(Object.prototype, key, desc);
+      else delete protoRecord[key];
+    }
+  }
+
+  // 3. Oversized string fields are capped while valid form/API bounds round-trip intact.
+  const boundedDraft = parseReviewV2Draft(
+    JSON.stringify({
+      ratings: { sound: 4.5 },
+      verdict: 'v'.repeat(2_000),
+      pros: ['p'.repeat(1_500)],
+      cons: ['c'.repeat(1_500)],
+      points: {
+        sound: {
+          pros: ['a'.repeat(1_500)],
+          cons: ['b'.repeat(1_500)],
+        },
+      },
+      comment: 'm'.repeat(15_000),
+    }),
+    'earbuds'
+  );
+  assert.ok(boundedDraft);
+  assert.equal(boundedDraft.verdict.length, 1_500);
+  assert.equal(boundedDraft.pros[0]?.length, 1_000);
+  assert.equal(boundedDraft.cons[0]?.length, 1_000);
+  assert.equal(boundedDraft.points.sound?.pros[0]?.length, 1_000);
+  assert.equal(boundedDraft.points.sound?.cons[0]?.length, 1_000);
+  assert.equal(boundedDraft.comment.length, 10_000);
+
+  const validMaxDraftInput = {
+    ratings: { sound: 4, value: 4.5 },
+    verdict: 'v'.repeat(1_200),
+    pros: ['p'.repeat(600)],
+    cons: ['c'.repeat(600)],
+    points: {
+      sound: {
+        pros: ['a'.repeat(600)],
+        cons: ['b'.repeat(600)],
+      },
+    },
+    comment: 'm'.repeat(3_000),
+  };
+  const parsedMaxValid = parseReviewV2Draft(
+    JSON.stringify(validMaxDraftInput),
+    'earbuds'
+  );
+  assert.deepEqual(parsedMaxValid, validMaxDraftInput);
+
   console.warn('✅ Review form v2 suite passed');
 }
 

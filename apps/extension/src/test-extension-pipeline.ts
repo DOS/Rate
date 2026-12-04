@@ -11,9 +11,11 @@ import {
   extractRatingFromJsonLd,
   extractSafePathnameFromCanonicalUrl,
   extractSelectedVariantFromDom,
+  extractStockFromJsonLdOffers,
   flattenJsonLdEntities,
   isJsonLdProductEntity,
   isUsefulTitleSpecSegment,
+  jsonLdOfferList,
   parseVndPriceText,
   sanitizeProductUrl,
 } from './extractors/ecommerce-detector.js';
@@ -6744,6 +6746,238 @@ async function runTests() {
         );
       } finally {
         process.off('unhandledRejection', onUnhandled2620);
+      }
+    }
+    // (q) DOS/Rate#2720: own-property JSON and storage guards fail closed safely.
+    {
+      const { normalizeObservationOrigin } =
+        await import('./background/observation-client.js');
+      assert.equal(normalizeObservationOrigin(null as unknown as string), '');
+      assert.equal(normalizeObservationOrigin(123 as unknown as string), '');
+
+      // 1. storage.get returning null, array, or primitive fails closed across methods.
+      for (const badStored of [null, [], 'corrupt', 42]) {
+        const calls: Call[] = [];
+        const client = new ObservationClient({
+          storage: {
+            get: async () => badStored as unknown as Record<string, unknown>,
+            set: async () => {},
+            remove: async () => {},
+          },
+          fetch: async (url, init) => {
+            const call: Call = {
+              method: String(init.method),
+              url,
+              headers: (init.headers ?? {}) as Record<string, string>,
+              body: init.body ? JSON.parse(String(init.body)) : undefined,
+            };
+            calls.push(call);
+            return ok(call);
+          },
+          now: () => 5_000_000,
+          extensionVersion: '2.1.0',
+          optedIn: async () => true,
+          submitterPath: '/api/v1/rate/extension/submitter',
+          observationPath: '/api/v1/rate/extension/observation',
+        });
+        await client.forget();
+        await client.syncServer(BASE);
+        await client.retryErasures();
+        assert.equal(
+          calls.filter((c) => c.method === 'DELETE').length,
+          0,
+          `malformed storage ${String(badStored)} must not trigger DELETE`
+        );
+        await client.send(BASE, obs);
+        assert.equal(
+          calls.filter((c) => c.url.endsWith('/submitter')).length,
+          1,
+          `malformed storage ${String(badStored)} must register cleanly`
+        );
+      }
+
+      // 2. Inherited Object.prototype keys in storage.get must be ignored.
+      {
+        const proto = Object.prototype as Record<string, unknown>;
+        Object.defineProperty(proto, SUBMITTER_KEY, {
+          value: { id: ID2, apiBaseUrl: BASE },
+          configurable: true,
+          writable: true,
+        });
+        Object.defineProperty(proto, PENDING_ERASURE_KEY, {
+          value: [{ id: ID2, apiBaseUrl: BASE }],
+          configurable: true,
+          writable: true,
+        });
+        Object.defineProperty(proto, HOLD_UNTIL_KEY, {
+          value: { [BASE]: 9_999_999_999 },
+          configurable: true,
+          writable: true,
+        });
+        try {
+          const { client, store, calls } = make({
+            respond: ok,
+            now: 5_000_000,
+          });
+          await client.retryErasures();
+          assert.equal(
+            calls.filter((c) => c.method === 'DELETE').length,
+            0,
+            'inherited PENDING_ERASURE_KEY must be ignored'
+          );
+          await client.forget();
+          assert.equal(
+            calls.filter((c) => c.method === 'DELETE').length,
+            0,
+            'inherited SUBMITTER_KEY must be ignored on forget()'
+          );
+          await client.send(BASE, obs);
+          assert.equal(
+            calls.filter((c) => c.url.endsWith('/submitter')).length,
+            1,
+            'inherited HOLD_UNTIL_KEY and SUBMITTER_KEY must not block or spoof register'
+          );
+          assert.deepEqual(store.get(SUBMITTER_KEY), {
+            id: ID1,
+            apiBaseUrl: BASE,
+          });
+          assert.deepEqual(
+            calls.find((c) => c.url.endsWith('/observation'))?.body,
+            { submitterId: ID1, observation: obs }
+          );
+        } finally {
+          delete proto[SUBMITTER_KEY];
+          delete proto[PENDING_ERASURE_KEY];
+          delete proto[HOLD_UNTIL_KEY];
+        }
+      }
+
+      // 3. Array-shaped and prototype-inherited entries in submitter/pending storage are ignored by asRecord.
+      {
+        const { client, store, calls } = make({ respond: ok });
+        const arraySubmitter = Object.assign(['x'], {
+          id: ID2,
+          apiBaseUrl: BASE,
+        });
+        const arrayPending = Object.assign(['x'], {
+          id: ID2,
+          apiBaseUrl: BASE,
+        });
+        const inheritedPending = Object.create({
+          id: ID2,
+          apiBaseUrl: BASE,
+        }) as unknown;
+        store.set(SUBMITTER_KEY, arraySubmitter);
+        store.set(PENDING_ERASURE_KEY, [
+          arrayPending,
+          inheritedPending,
+          { id: ID1, apiBaseUrl: BASE },
+        ]);
+        await client.forget();
+        assert.deepEqual(
+          calls.filter((c) => c.method === 'DELETE').map((c) => c.body),
+          [{ submitterId: ID1 }]
+        );
+
+        store.set(SUBMITTER_KEY, arraySubmitter);
+        await client.send(BASE, obs);
+        assert.equal(
+          calls.filter(
+            (c) => c.method === 'POST' && c.url.endsWith('/submitter')
+          ).length,
+          1,
+          'array-shaped SUBMITTER_KEY must be ignored and re-registered'
+        );
+        assert.deepEqual(store.get(SUBMITTER_KEY), {
+          id: ID1,
+          apiBaseUrl: BASE,
+        });
+      }
+
+      // 4. res.json() returning array or inherited Object.prototype.submitterId / code is rejected safely.
+      {
+        const proto = Object.prototype as Record<string, unknown>;
+        Object.defineProperty(proto, 'submitterId', {
+          value: ID2,
+          configurable: true,
+          writable: true,
+        });
+        Object.defineProperty(proto, 'code', {
+          value: 'UNKNOWN_SUBMITTER',
+          configurable: true,
+          writable: true,
+        });
+        try {
+          // 4a. register returns array or empty object with inherited submitterId.
+          const arrayWithSubmitter = Object.assign(['id'], {
+            submitterId: ID1,
+          });
+          for (const respond of [
+            () => json(200, ['id']),
+            () =>
+              ({
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                json: async () => arrayWithSubmitter,
+              }) as unknown as Response,
+            () => json(200, {}),
+          ]) {
+            const { client, store, calls } = make({ respond });
+            await client.send(BASE, obs);
+            assert.equal(store.has(SUBMITTER_KEY), false);
+            assert.equal(
+              calls.filter((c) => c.url.endsWith('/observation')).length,
+              0,
+              'invalid register JSON must not store id or send observation'
+            );
+          }
+
+          // 4b. send 404 returns array or empty object with inherited code: must not drop SUBMITTER_KEY.
+          const arrayWithCode = Object.assign(['x'], {
+            code: 'UNKNOWN_SUBMITTER',
+          });
+          for (const errRespond of [
+            () => json(404, ['UNKNOWN_SUBMITTER']),
+            () =>
+              ({
+                ok: false,
+                status: 404,
+                headers: new Headers(),
+                json: async () => arrayWithCode,
+              }) as unknown as Response,
+            () => json(404, {}),
+          ]) {
+            const { client, store } = make({
+              respond: (c) =>
+                c.url.endsWith('/submitter') ? ok(c) : errRespond(),
+            });
+            await client.send(BASE, obs);
+            assert.deepEqual(
+              store.get(SUBMITTER_KEY),
+              { id: ID1, apiBaseUrl: BASE },
+              'inherited or array code must not drop SUBMITTER_KEY'
+            );
+          }
+
+          // 4c. send 404 with inherited code = NOT_ENABLED must not set a 3600s hold.
+          proto['code'] = 'NOT_ENABLED';
+          {
+            const { client, store } = make({
+              respond: (c) =>
+                c.url.endsWith('/submitter') ? ok(c) : json(404, {}),
+            });
+            await client.send(BASE, obs);
+            assert.equal(
+              store.has(HOLD_UNTIL_KEY),
+              false,
+              'inherited NOT_ENABLED code must not set hold'
+            );
+          }
+        } finally {
+          delete proto['submitterId'];
+          delete proto['code'];
+        }
       }
     }
     console.log(
@@ -19298,6 +19532,361 @@ async function runTests() {
 
     console.log(
       '  ✅ [DOS/Rate#2708: sidepanel deal radar and merchant trust feed parsers and sorting] Verified'
+    );
+  }
+
+  // --- DOS/Rate#2726: array priceSpecification & JSON-LD plain-record / ownProp hardening ---
+  {
+    // Array priceSpecification: single entry and multi-entry fallback
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers({
+        '@type': 'Offer',
+        priceSpecification: [
+          { '@type': 'UnitPriceSpecification', price: 19_990_000 },
+        ],
+      }),
+      { price: 19_990_000, originalPrice: null },
+      'Array priceSpecification must resolve price from UnitPriceSpecification entry'
+    );
+
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers({
+        '@type': 'Offer',
+        highPrice: 22_990_000,
+        priceSpecification: [
+          { '@type': 'UnitPriceSpecification', priceCurrency: 'VND' },
+          { '@type': 'UnitPriceSpecification', price: '19.990.000 VND' },
+        ],
+      }),
+      { price: 19_990_000, originalPrice: 22_990_000 },
+      'Multi-entry priceSpecification must fall through entry without price and preserve highPrice'
+    );
+
+    // Single object priceSpecification
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers({
+        '@type': 'Offer',
+        priceSpecification: { price: 15_990_000 },
+      }),
+      { price: 15_990_000, originalPrice: null },
+      'Single object priceSpecification must resolve price'
+    );
+
+    // Own offer price takes precedence over priceSpecification
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers({
+        '@type': 'Offer',
+        price: 14_990_000,
+        priceSpecification: [{ price: 19_990_000 }],
+      }),
+      { price: 14_990_000, originalPrice: null },
+      'Direct offer.price must take precedence over priceSpecification'
+    );
+
+    // Nested arrays inside offers / priceSpecification / @graph skipped cleanly
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers([
+        [{ price: 12_000_000 }],
+        { price: 15_000_000 },
+      ]),
+      { price: 15_000_000, originalPrice: null },
+      'Nested array inside offers array must be skipped cleanly'
+    );
+
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers({
+        '@type': 'AggregateOffer',
+        offers: [[{ price: 12_000_000 }], { price: 18_000_000 }],
+      }),
+      { price: 18_000_000, originalPrice: null },
+      'Nested array inside AggregateOffer.offers must be skipped cleanly'
+    );
+
+    assert.deepEqual(
+      extractPriceFromJsonLdOffers({
+        '@type': 'Offer',
+        priceSpecification: [[{ price: 12_000_000 }], { price: 15_990_000 }],
+      }),
+      { price: 15_990_000, originalPrice: null },
+      'Nested array inside priceSpecification must be skipped cleanly'
+    );
+
+    const filteredOfferList = jsonLdOfferList([
+      [{ availability: 'InStock' }],
+      { availability: 'InStock' },
+    ]);
+    assert.equal(filteredOfferList.length, 1);
+    assert.equal(filteredOfferList[0]?.availability, 'InStock');
+
+    const graphWithNestedArray = flattenJsonLdEntities({
+      '@graph': [['not-a-record'], { '@type': 'Product', name: 'Valid Item' }],
+    });
+    assert.equal(graphWithNestedArray.length, 2);
+    assert.ok(
+      graphWithNestedArray.every(
+        (entity) =>
+          typeof entity === 'object' &&
+          entity !== null &&
+          !Array.isArray(entity)
+      )
+    );
+    assert.equal(graphWithNestedArray[1]?.name, 'Valid Item');
+
+    assert.equal(
+      isJsonLdProductEntity([{ '@type': 'Product' }] as unknown as Record<
+        string,
+        unknown
+      >),
+      false
+    );
+    assert.deepEqual(
+      extractRatingFromJsonLd([{ ratingValue: 4.5, reviewCount: 10 }]),
+      { ratingStar: null, ratingCount: null }
+    );
+
+    // Inherited Object.prototype keys must be ignored cleanly
+    const pollutedKeys: Array<[string, unknown]> = [
+      ['@graph', [{ '@type': 'Product', name: 'Polluted' }]],
+      ['@type', 'Product'],
+      ['offers', [{ price: 11_110_000, availability: 'InStock' }]],
+      ['price', 11_110_000],
+      ['lowPrice', 11_110_000],
+      ['highPrice', 22_220_000],
+      ['priceSpecification', [{ price: 11_110_000 }]],
+      ['availability', 'InStock'],
+      ['inventoryLevel', 42],
+      ['value', 42],
+      ['ratingValue', 4.9],
+      ['ratingCount', 99],
+      ['reviewCount', 99],
+    ];
+    for (const [key, value] of pollutedKeys) {
+      Object.defineProperty(Object.prototype, key, {
+        value,
+        configurable: true,
+        writable: true,
+      });
+    }
+    try {
+      assert.equal(flattenJsonLdEntities({}).length, 1);
+      assert.equal(isJsonLdProductEntity({}), false);
+      assert.deepEqual(extractPriceFromJsonLdOffers({}), {
+        price: null,
+        originalPrice: null,
+      });
+      assert.deepEqual(jsonLdOfferList({}), [{}]);
+      assert.deepEqual(extractStockFromJsonLdOffers({}), {
+        stockState: null,
+        stockQty: null,
+      });
+      assert.deepEqual(
+        extractStockFromJsonLdOffers({
+          availability: 'InStock',
+          inventoryLevel: {},
+        }),
+        { stockState: 'in_stock', stockQty: null }
+      );
+      assert.deepEqual(extractRatingFromJsonLd({}), {
+        ratingStar: null,
+        ratingCount: null,
+      });
+    } finally {
+      for (const [key] of pollutedKeys) {
+        delete (Object.prototype as Record<string, unknown>)[key];
+      }
+    }
+
+    console.log(
+      '  ✅ [DOS/Rate#2726: array priceSpecification & JSON-LD prototype/array hardening] Verified'
+    );
+  }
+
+  // --- DOS/Rate#2734: plain-record & own-property guards in security-guards.ts ---
+  {
+    const {
+      filterValidSparklinePrices,
+      formatSafeExtensionPrice,
+      formatSafeNumber,
+      isOnboardingSender,
+      isPrivilegedExtensionSender,
+      resolveLookupPriceCurrency,
+      sanitizeExtensionProductSignal,
+      shouldRenderTrustPill,
+    } = await import('./security-guards.js');
+
+    const expectedDefaultSignal = {
+      platform: 'shopee',
+      canonicalUrl: '',
+      externalItemId: null,
+      externalShopId: null,
+      title: '',
+      selectedVariant: null,
+      price: null,
+      originalPrice: null,
+      ratingStar: null,
+      ratingCount: null,
+      skuId: null,
+      stockState: 'unknown',
+      stockQty: null,
+      extractorSource: 'dom',
+    };
+
+    // Array inputs fall back cleanly to safe defaults without leaking indices
+    assert.deepEqual(
+      sanitizeExtensionProductSignal([] as never),
+      expectedDefaultSignal
+    );
+    const arraySignalWithProps = Object.assign(['lazada', 'extra'], {
+      platform: 'lazada',
+      title: 'Array Signal',
+      price: 15_000_000,
+    });
+    const sanitizedArraySignal = sanitizeExtensionProductSignal(
+      arraySignalWithProps as never
+    );
+    assert.deepEqual(sanitizedArraySignal, expectedDefaultSignal);
+    assert.equal(Object.hasOwn(sanitizedArraySignal, '0'), false);
+
+    assert.equal(formatSafeNumber('not-a-number', [] as never), '0');
+    const arrayOptsWithProps = Object.assign([], {
+      decimals: 2,
+      min: 50,
+      max: 60,
+      fallback: 42,
+      locale: 'cs',
+    });
+    assert.equal(formatSafeNumber(12.345, arrayOptsWithProps as never), '12');
+    assert.equal(formatSafeNumber('bad', arrayOptsWithProps as never), '0');
+    assert.equal(resolveLookupPriceCurrency([] as never), 'VND');
+    assert.equal(shouldRenderTrustPill([] as never), false);
+    assert.equal(
+      formatSafeExtensionPrice(25_000_000, [] as never),
+      `${(25_000_000).toLocaleString('vi-VN')} ₫`
+    );
+
+    // Inherited Object.prototype keys must be ignored cleanly
+    const pollutedSignalAndOptionKeys: Array<[string, unknown]> = [
+      ['platform', 'lazada'],
+      ['url', 'https://lazada.vn/polluted-item-i123.html'],
+      ['canonicalUrl', 'https://shopee.vn/polluted-item-i.1.2'],
+      ['externalItemId', '999'],
+      ['externalShopId', '888'],
+      ['title', 'Polluted Product'],
+      ['selectedVariant', 'Polluted Variant'],
+      ['price', 19_990_000],
+      ['originalPrice', 25_990_000],
+      ['ratingStar', 4.9],
+      ['ratingCount', 123],
+      ['skuId', 'sku-polluted'],
+      ['stockState', 'in_stock'],
+      ['stockQty', 55],
+      ['extractorSource', 'json_ld'],
+      ['min', 50],
+      ['max', 60],
+      ['decimals', 2],
+      ['fallback', 42],
+      ['locale', 'cs'],
+      ['currency', 'PCT'],
+      ['fallbackText', 'Polluted Fallback'],
+      ['categorySlug', 'bank-savings'],
+      ['matchStatus', 'exact_listing'],
+    ];
+    for (const [key, value] of pollutedSignalAndOptionKeys) {
+      Object.defineProperty(Object.prototype, key, {
+        value,
+        configurable: true,
+        writable: true,
+      });
+    }
+    try {
+      assert.deepEqual(
+        sanitizeExtensionProductSignal({} as never),
+        expectedDefaultSignal,
+        'sanitizeExtensionProductSignal must ignore inherited Object.prototype keys'
+      );
+      assert.equal(
+        formatSafeNumber('not-a-number', {}),
+        '0',
+        'formatSafeNumber must ignore inherited fallback/min/max/decimals/locale keys'
+      );
+      assert.equal(
+        formatSafeNumber(12.345, {}),
+        '12',
+        'formatSafeNumber must ignore inherited clamping and decimals options'
+      );
+      assert.equal(resolveLookupPriceCurrency({}), 'VND');
+      assert.equal(shouldRenderTrustPill({}), false);
+      assert.equal(
+        formatSafeExtensionPrice(25_000_000, {}),
+        `${(25_000_000).toLocaleString('vi-VN')} ₫`
+      );
+      assert.deepEqual(filterValidSparklinePrices([{} as never]), []);
+      assert.equal(isOnboardingSender({}, 'ext-own'), false);
+      assert.equal(isPrivilegedExtensionSender({}, 'ext-own'), true);
+    } finally {
+      for (const [key] of pollutedSignalAndOptionKeys) {
+        delete (Object.prototype as Record<string, unknown>)[key];
+      }
+    }
+
+    // Valid product signals and safe number formatting keep exact parity
+    const validSanitizedSignal = sanitizeExtensionProductSignal({
+      platform: '  TIKI ',
+      canonicalUrl: 'https://tiki.vn/iphone-16-p123.html?spid=456',
+      externalItemId: '123',
+      externalShopId: 'shop-1',
+      title: '  Apple iPhone 16 128GB  ',
+      selectedVariant: '  Black  ',
+      price: 19_990_000,
+      originalPrice: 22_990_000,
+      ratingStar: 4.856,
+      ratingCount: 250,
+      skuId: 'SKU_16_BLK',
+      stockState: 'in_stock',
+      stockQty: 12,
+      extractorSource: 'json_ld',
+    });
+    assert.deepEqual(validSanitizedSignal, {
+      platform: 'tiki',
+      canonicalUrl: 'https://tiki.vn/iphone-16-p123.html',
+      externalItemId: '123',
+      externalShopId: 'shop-1',
+      title: 'Apple iPhone 16 128GB',
+      selectedVariant: 'Black',
+      price: 19_990_000,
+      originalPrice: 22_990_000,
+      ratingStar: 4.86,
+      ratingCount: 250,
+      skuId: 'SKU_16_BLK',
+      stockState: 'in_stock',
+      stockQty: 12,
+      extractorSource: 'json_ld',
+    });
+    assert.equal(
+      formatSafeNumber(4.567, { min: 0, max: 5, decimals: 2 }, 'vi'),
+      '4,57'
+    );
+    assert.equal(
+      formatSafeNumber(1250.5, {
+        min: 0,
+        max: 5000,
+        decimals: 1,
+        locale: 'cs',
+      }),
+      '1\u00A0250,5'
+    );
+    assert.equal(
+      formatSafeNumber('invalid', {
+        min: 1,
+        max: 10,
+        decimals: 1,
+        fallback: 5,
+      }),
+      '5.0'
+    );
+
+    console.log(
+      '  ✅ [DOS/Rate#2734: plain-record & own-property guards in security-guards] Verified'
     );
   }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
