@@ -61,7 +61,7 @@ import {
   sanitizeRelationCategorySlug,
 } from '@/lib/item-relations';
 import type { CanonicalCategorySlug } from '@/lib/rate-api';
-import { isPlainListing } from '@/lib/catalog-listing';
+import { catalogRobotsMetadata, isPlainListing } from '@/lib/catalog-listing';
 import { absoluteUrl, pageOpenGraph, SITE_URL } from '@/lib/seo';
 import {
   buildRadarIndex,
@@ -162,7 +162,9 @@ export async function generateMetadata({
   const t = await getTranslations({ locale, namespace: 'catalog' });
   const facets = await getCachedCategoryDirectoryFacets('smartphones');
   const totalModels = facets.totalUnfiltered;
-  const canonicalUrl = catalogCanonicalUrl('/smartphones', await searchParams);
+  const resolvedSearch = await searchParams;
+  const canonicalUrl = catalogCanonicalUrl('/smartphones', resolvedSearch);
+  const robots = catalogRobotsMetadata(resolvedSearch);
 
   return {
     title:
@@ -174,6 +176,7 @@ export async function generateMetadata({
       canonical: canonicalUrl,
     },
     openGraph: pageOpenGraph(locale, canonicalUrl),
+    ...(robots ? { robots } : {}),
   };
 }
 

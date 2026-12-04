@@ -1126,11 +1126,39 @@ const _getCachedSitemapRowsData = withRateDataCache(
   async () => {
     const rows = await _getSitemapRows();
     const data = {
-      products: rows.products.map((product) => ({
-        ...product,
-        metadata: categorySlugOnly(product.metadata),
-        specifications: categorySlugOnly(product.specifications),
-      })),
+      products: rows.products.map((product) => {
+        const rawMapSlug = product.category_id
+          ? rows.categorySlugById.get(product.category_id)
+          : undefined;
+        const normalizedMapSlug =
+          typeof rawMapSlug === 'string'
+            ? rawMapSlug
+                .replace(/\p{Cc}+/gu, '')
+                .trim()
+                .toLowerCase()
+                .slice(0, 64)
+            : undefined;
+        const { metadata, specifications, ...baseProduct } = product;
+        // Omit redundant metadata/specifications wrappers when category_id
+        // already resolves via categorySlugById (DOS/Rate#2690).
+        if (isCanonicalCategorySlug(normalizedMapSlug)) {
+          return {
+            ...baseProduct,
+            metadata: null,
+          };
+        }
+        const reducedMetadata = categorySlugOnly(metadata);
+        const reducedSpecifications = reducedMetadata
+          ? null
+          : categorySlugOnly(specifications);
+        return {
+          ...baseProduct,
+          metadata: reducedMetadata,
+          ...(reducedSpecifications
+            ? { specifications: reducedSpecifications }
+            : {}),
+        };
+      }),
       merchants: rows.merchants,
       categories: [...rows.categorySlugById],
     };
