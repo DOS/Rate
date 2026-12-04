@@ -9,6 +9,7 @@ import {
   extractPriceFromJsonLdOffers,
   extractProductSignalFromDom,
   extractRatingFromJsonLd,
+  extractSafePathnameFromCanonicalUrl,
   extractSelectedVariantFromDom,
   flattenJsonLdEntities,
   isJsonLdProductEntity,
@@ -18925,6 +18926,51 @@ async function runTests() {
 
     console.log(
       '  ✅ [DOS/Rate#2671: recursive extension fetch redirect guard and releaseResponseBody sync-throw hardening] Verified'
+    );
+  }
+
+  // DOS/Rate#2677: malformed/invalid canonicalUrl must not throw TypeError in ecommerce-detector
+  {
+    const malformedUrls = [
+      '',
+      'not-a-valid-url',
+      '/relative/path/only',
+      'https://[invalid-host',
+      'http://:80',
+      'shopee.vn/item-i.1.2',
+    ];
+    for (const badUrl of malformedUrls) {
+      assert.doesNotThrow(() => {
+        const parsedPath = extractSafePathnameFromCanonicalUrl(badUrl);
+        assert.equal(
+          parsedPath,
+          null,
+          `Malformed canonicalUrl should return null pathname: ${badUrl}`
+        );
+      });
+      assert.doesNotThrow(() => {
+        const signal = extractProductSignalFromDom(
+          {
+            querySelectorAll: () => [],
+            querySelector: () => null,
+            title: '',
+          } as unknown as Document,
+          badUrl
+        );
+        assert.equal(
+          signal,
+          null,
+          `extractProductSignalFromDom must return null on malformed URL: ${badUrl}`
+        );
+      });
+    }
+    assert.equal(
+      extractSafePathnameFromCanonicalUrl('https://shopee.vn/item-i.1.2'),
+      '/item-i.1.2',
+      'Valid canonicalUrl must return its parsed pathname'
+    );
+    console.log(
+      '  ✅ [DOS/Rate#2677: safe canonicalUrl pathname parsing in ecommerce-detector] Verified'
     );
   }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
