@@ -246,12 +246,14 @@ const UNSAFE_ITEM_SLUG_KEYS = new Set([
   ),
 ]);
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function getOwnRecordField(record: unknown, key: string): unknown {
-  return record &&
-    typeof record === 'object' &&
-    !Array.isArray(record) &&
+  return isPlainRecord(record) &&
     Object.prototype.hasOwnProperty.call(record, key)
-    ? (record as Record<string, unknown>)[key]
+    ? record[key]
     : undefined;
 }
 
@@ -384,14 +386,16 @@ export function productFromProductAnswer<T extends { slug: string }>(
   json: unknown,
   slug: string
 ): T | null {
-  const product =
-    json && typeof json === 'object' && (json as { ok?: unknown }).ok === true
-      ? (json as { data?: { product?: unknown } }).data?.product
-      : undefined;
-  return product &&
-    typeof product === 'object' &&
-    !Array.isArray(product) &&
-    (product as { slug?: unknown }).slug === slug
-    ? (product as T)
-    : null;
+  if (!isPlainRecord(json) || getOwnRecordField(json, 'ok') !== true) {
+    return null;
+  }
+  const data = getOwnRecordField(json, 'data');
+  if (!isPlainRecord(data)) {
+    return null;
+  }
+  const product = getOwnRecordField(data, 'product');
+  if (!isPlainRecord(product)) {
+    return null;
+  }
+  return getOwnRecordField(product, 'slug') === slug ? (product as T) : null;
 }

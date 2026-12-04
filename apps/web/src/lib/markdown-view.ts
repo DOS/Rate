@@ -1,8 +1,4 @@
-import {
-  getRatingCriteria,
-  plausibleOffers,
-  type RatingCriterionKey,
-} from '@repo/shared-data/rules';
+import { getRatingCriteria, plausibleOffers } from '@repo/shared-data/rules';
 import type { RadarSignal } from '@/lib/deal-radar';
 import { formatListingPrice, formatPlainPercent } from '@/lib/locale-format';
 import {
@@ -245,6 +241,14 @@ export function normalizeMarkdownPath(pathname: string): string | null {
 
 export function isMarkdownNegotiablePath(pathname: string): boolean {
   return normalizeMarkdownPath(pathname) !== null;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
 }
 
 function sanitizeMarkdownPlain(raw: unknown, maxLen = 240): string {
@@ -714,22 +718,27 @@ export function renderProductMarkdown(
     `- Expert Rating: ${expertStars}`,
   ];
 
-  const criteriaObj = product.criteria_scores as
-    Record<string, { score?: number; writers?: number } | number> | undefined;
-  if (criteriaObj && typeof criteriaObj === 'object') {
+  const criteriaObj: unknown = product.criteria_scores;
+  if (isPlainRecord(criteriaObj)) {
     const criterionMeta = new Map(
       getRatingCriteria(categorySlug).map((c) => [c.key, c.label[locale]])
     );
     const activeKeys = categoryCriteriaForSlug(categorySlug);
     for (const key of activeKeys) {
-      const entry = criteriaObj[key as RatingCriterionKey];
-      const rawScore =
-        typeof entry === 'number'
-          ? entry
-          : entry && typeof entry === 'object'
-            ? Number(entry.score)
-            : NaN;
-      if (Number.isFinite(rawScore) && rawScore > 0) {
+      const entry = ownProp(criteriaObj, key);
+      let rawScore = NaN;
+      if (typeof entry === 'number') {
+        rawScore = entry;
+      } else if (isPlainRecord(entry)) {
+        const ownScore = ownProp(entry, 'score');
+        rawScore =
+          typeof ownScore === 'number'
+            ? ownScore
+            : typeof ownScore === 'string' && ownScore.trim()
+              ? Number(ownScore)
+              : NaN;
+      }
+      if (Number.isFinite(rawScore) && rawScore > 0 && rawScore <= 5) {
         const label = criterionMeta.get(key) ?? key;
         lines.push(
           `- ${escapeMarkdownText(label, 48)}: ${formatMarkdownStars5(rawScore, locale)}`
@@ -828,10 +837,15 @@ export function renderProductMarkdown(
     lines.push('');
   }
 
-  const keySpecs = product.key_specs as Record<string, unknown> | undefined;
-  if (keySpecs && typeof keySpecs === 'object') {
+  const keySpecs: unknown = product.key_specs;
+  if (isPlainRecord(keySpecs)) {
     const entries = Object.entries(keySpecs)
-      .filter(([, val]) => val !== null && val !== undefined && val !== '')
+      .filter(
+        ([, val]) =>
+          (typeof val === 'string' && val.trim().length > 0) ||
+          (typeof val === 'number' && Number.isFinite(val)) ||
+          typeof val === 'boolean'
+      )
       .slice(0, 12);
     if (entries.length > 0) {
       lines.push('## Key Specifications', '');

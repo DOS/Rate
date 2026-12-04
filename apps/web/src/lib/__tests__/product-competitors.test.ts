@@ -1243,6 +1243,198 @@ async function main() {
   assert.match(pdvSource, /\{\s*degraded:\s*peerItemLinksDegraded\s*\}/);
   assert.match(pdvSource, /isParseableVersusPair\(/);
 
+  // 8. DOS/Rate#2759: Plain-record and own-property guards in
+  //    `rankRelatedCompetitors` and `buildKeySpecLine`.
+  assert.deepEqual(
+    rankRelatedCompetitors(
+      { slug: 'not-an-array' } as never,
+      'self',
+      20_000_000
+    ),
+    []
+  );
+  const arrayPeerWithProps = Object.assign([], {
+    slug: 'array-peer',
+    min_price: 20_500_000,
+  });
+  const protoSlugPeer = Object.create({
+    slug: 'galaxy-s25',
+    min_price: 20_000_000,
+  });
+  const protoPricePeer = Object.assign(
+    Object.create({ min_price: 20_100_000 }),
+    { slug: 'proto-price-peer' }
+  );
+  const nullProtoNearPeer = Object.assign(Object.create(null), {
+    slug: 'null-proto-near',
+    min_price: 20_500_000,
+  });
+  const nullProtoFarPeer = Object.assign(Object.create(null), {
+    slug: 'null-proto-far',
+    min_price: 30_000_000,
+  });
+  assert.deepEqual(
+    rankRelatedCompetitors(
+      [
+        ['nested-array'],
+        arrayPeerWithProps,
+        protoSlugPeer,
+        protoPricePeer,
+        nullProtoFarPeer,
+        nullProtoNearPeer,
+      ] as never,
+      'self',
+      20_000_000,
+      5
+    ).map((p) => p.slug),
+    ['null-proto-near', 'null-proto-far', 'proto-price-peer'],
+    'rejects array and proto-inherited peers, treats proto-inherited min_price as unpriced, and ranks Object.create(null) peers'
+  );
+
+  const arrayProductWithProps = Object.assign([], {
+    key_specs: { chip: 'Evil Array Chip', ram: '16GB' },
+    ram_gb: 16,
+  });
+  assert.equal(buildKeySpecLine([] as never), '');
+  assert.equal(buildKeySpecLine(arrayProductWithProps as never), '');
+
+  const arrayKeySpecs = Object.assign(['A18'], {
+    chip: 'Array KeySpec Chip',
+    ram: '16GB',
+  });
+  const arraySpecs = Object.assign([], {
+    hardware: { chipset: 'Array Spec Chipset', ram_gb: 16, storage_gb: 512 },
+    battery: { capacity_mah: 5000 },
+  });
+  assert.equal(
+    buildKeySpecLine({
+      key_specs: arrayKeySpecs,
+      specifications: arraySpecs,
+      ram_gb: null,
+      storage_gb: null,
+      battery_mah: null,
+    } as never),
+    ''
+  );
+  assert.equal(
+    buildKeySpecLine({
+      key_specs: {},
+      specifications: {
+        hardware: Object.assign([], {
+          chipset: 'Array Hardware Chipset',
+          ram_gb: 16,
+          storage_gb: 512,
+        }),
+        battery: Object.assign([], { capacity_mah: 5000 }),
+      },
+      ram_gb: null,
+      storage_gb: null,
+      battery_mah: null,
+    } as never),
+    ''
+  );
+
+  // Prototype-inherited product, key_specs, specifications, and hardware are ignored.
+  const protoStoredProduct = Object.create({
+    key_specs: { chip: 'Proto Product Chip', ram: '16GB' },
+    specifications: {
+      hardware: { chipset: 'Proto Spec Chip', ram_gb: 16, storage_gb: 512 },
+      battery: { capacity_mah: 5000 },
+    },
+    ram_gb: 16,
+    storage_gb: 512,
+    battery_mah: 5000,
+  });
+  assert.equal(buildKeySpecLine(protoStoredProduct as never), '');
+  assert.equal(
+    buildKeySpecLine(protoStoredProduct as never, 'smartphones'),
+    ''
+  );
+  assert.equal(buildKeySpecLine(protoStoredProduct as never, 'earbuds'), '');
+
+  assert.equal(
+    buildKeySpecLine({
+      key_specs: Object.create({
+        chip: 'Snapdragon 8',
+        ram: '16GB',
+        storage: '512GB',
+        battery: '5000 mAh',
+      }),
+      specifications: Object.create({
+        hardware: { chipset: 'Proto Hardware', ram_gb: 16, storage_gb: 512 },
+        battery: { capacity_mah: 5000 },
+      }),
+      ram_gb: null,
+      storage_gb: null,
+      battery_mah: null,
+    } as never),
+    ''
+  );
+  assert.equal(
+    buildKeySpecLine({
+      key_specs: {},
+      specifications: {
+        hardware: Object.create({
+          chipset: 'Proto Nested Hardware',
+          ram_gb: 16,
+          storage_gb: 512,
+        }),
+        battery: Object.create({ capacity_mah: 5000 }),
+      },
+      ram_gb: null,
+      storage_gb: null,
+      battery_mah: null,
+    } as never),
+    ''
+  );
+
+  // Valid Object.create(null) records across all layers continue to format accurately.
+  const nullProtoKeySpecs = Object.assign(Object.create(null), {
+    chip: 'A18 Pro',
+    ram: '8GB',
+    storage: '256GB',
+    battery: '4685 mAh',
+  });
+  const nullProtoProductFromKeySpecs = Object.assign(Object.create(null), {
+    key_specs: nullProtoKeySpecs,
+    specifications: Object.create(null),
+    ram_gb: null,
+    storage_gb: null,
+    battery_mah: null,
+  });
+  assert.equal(
+    buildKeySpecLine(nullProtoProductFromKeySpecs as never, 'smartphones'),
+    'A18 Pro • 8GB • 256GB • 4685 mAh'
+  );
+
+  const nullProtoHardware = Object.assign(Object.create(null), {
+    chipset: 'Snapdragon 8 Elite',
+    ram_gb: 12,
+    storage_gb: 256,
+  });
+  const nullProtoBattery = Object.assign(Object.create(null), {
+    capacity_mah: 5000,
+  });
+  const nullProtoSpecs = Object.assign(Object.create(null), {
+    hardware: nullProtoHardware,
+    battery: nullProtoBattery,
+  });
+  const nullProtoProductFromSpecs = Object.assign(Object.create(null), {
+    key_specs: Object.create(null),
+    specifications: nullProtoSpecs,
+    ram_gb: null,
+    storage_gb: null,
+    battery_mah: null,
+  });
+  assert.equal(
+    buildKeySpecLine(nullProtoProductFromSpecs as never, 'smartphones'),
+    'Snapdragon 8 Elite • 12GB RAM • 256GB • 5000 mAh'
+  );
+  assert.equal(
+    buildKeySpecLine(nullProtoProductFromSpecs as never, 'earbuds'),
+    'Snapdragon 8 Elite • 5000 mAh'
+  );
+
   console.warn('✅ Product competitors suite passed');
 }
 
