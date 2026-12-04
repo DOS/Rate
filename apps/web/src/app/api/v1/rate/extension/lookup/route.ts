@@ -26,6 +26,11 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Headers': 'Content-Type, X-Rate-Extension-Version',
 };
 
+const ERROR_HEADERS = {
+  ...CORS_HEADERS,
+  'Cache-Control': 'no-store',
+};
+
 const lookupRateLimiter = new BoundedSlidingWindowRateLimiter({
   windowMs: 60_000,
   maxRequests: 60,
@@ -60,7 +65,7 @@ export async function GET(request: NextRequest) {
       // The same 429 as /lookup and /inspect (DOS/Rate#1377).
       return rateLimitExceededResponse(
         'Rate limit exceeded. Maximum 60 lookup requests per minute.',
-        CORS_HEADERS
+        ERROR_HEADERS
       );
     }
 
@@ -85,7 +90,7 @@ export async function GET(request: NextRequest) {
             'At least one of ?url=, ?title=, or ?externalId= must be provided.',
           capabilities: EXTENSION_CAPABILITY_MATRIX,
         },
-        { status: 400, headers: CORS_HEADERS }
+        { status: 400, headers: ERROR_HEADERS }
       );
     }
 
@@ -174,7 +179,7 @@ export async function GET(request: NextRequest) {
       500,
       'Failed to lookup extension product',
       error,
-      CORS_HEADERS
+      ERROR_HEADERS
     );
   }
 }

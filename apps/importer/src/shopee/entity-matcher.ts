@@ -26,6 +26,7 @@ import { AiSpecEnricher, mergeProductSpecifications } from './ai-spec-enricher.j
 import { mergeKeySpecs } from './jobs/backfill-specs.js';
 import { createImporterLogger, errorDetail } from './logger.js';
 import { resolveItemModelMode, type ItemModelMode } from './item-model-flag.js';
+import { detectFuzzyIdentityConflict } from './model-code-conflict.js';
 import { conflictingVariantAttributes } from './variant-attributes.js';
 import type { RateSupabaseClient } from './types.js';
 
@@ -63,13 +64,25 @@ function cleanExplicitText(value: unknown, maxLen: number): string | null {
   return cleaned.length > 0 && cleaned.length <= maxLen ? cleaned : null;
 }
 
-function itemSlugFromExplicitItemKey(itemKey: string): string {
-  return itemKey
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 200);
+function trimOuterDashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 45) {
+    start += 1;
+  }
+  while (end > start && value.charCodeAt(end - 1) === 45) {
+    end -= 1;
+  }
+  return start === 0 && end === value.length ? value : value.slice(start, end);
+}
+
+export function itemSlugFromExplicitItemKey(itemKey: string): string {
+  return trimOuterDashes(
+    itemKey
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/-+/g, '-')
+  ).slice(0, 200);
 }
 
 const SENTINEL_MATCHER_ID_RE =
@@ -82,6 +95,44 @@ function hasControlOrSpaceChar(val: string): boolean {
 /** True when a model_key's last segment is a storage size ("asus:zenbook-s-14:1024gb"). */
 function isStorageKeyed(modelKey: unknown): boolean {
   return typeof modelKey === 'string' && /:\d+(?:gb|tb)$/i.test(modelKey);
+}
+
+function filterConflictingFuzzyRows<T>(
+  rows: T[],
+  candidateInfo: {
+    title: string;
+    model?: string | null;
+    rawTitle?: string | null;
+    categorySlug?: string | null;
+    modelKey: string;
+  },
+  getMatchInfo: (row: T) => { name?: string | null; key?: string | null },
+  eventName: 'entity_match.item_tier2_conflict_rejected' | 'entity_match.tier2_conflict_rejected'
+): T[] {
+  return rows.filter(row => {
+    const matchInfo = getMatchInfo(row);
+    const conflict = detectFuzzyIdentityConflict(
+      {
+        title: candidateInfo.title,
+        model: candidateInfo.model,
+        rawTitle: candidateInfo.rawTitle,
+        categorySlug: candidateInfo.categorySlug,
+      },
+      matchInfo
+    );
+    if (!conflict) return true;
+    logger.info(
+      eventName,
+      `Rejected Tier 2 fuzzy match "${matchInfo.name ?? ''}" for "${candidateInfo.title}" (${conflict.kind}: ${conflict.candidateValue} != ${conflict.matchValue})`,
+      {
+        kind: conflict.kind,
+        candidateValue: conflict.candidateValue,
+        matchValue: conflict.matchValue,
+        modelKey: candidateInfo.modelKey,
+      }
+    );
+    return false;
+  });
 }
 
 export function sanitizeMatcherEntityId(raw: unknown, maxLen = 128): string {
@@ -371,7 +422,7 @@ export class EntityMatcher {
     }
     let fuzzyItem = false;
     if (!item && !candidate.explicit_service_key) {
-      const fuzzy = await this.fuzzyMatchItem(candidate);
+      const fuzzy = await this.fuzzyMatchItem(candidate, safeRawTitle);
       item = fuzzy.item;
       fuzzyItem = Boolean(fuzzy.item);
       ambiguousFuzzy = fuzzy.ambiguous;
@@ -521,7 +572,8 @@ export class EntityMatcher {
 
   /** Item Tier 2: pg_trgm on Item names through `rate.match_item` (design doc 4.5). */
   private async fuzzyMatchItem(
-    candidate: NormalizedProductCandidate
+    candidate: NormalizedProductCandidate,
+    rawTitle?: string
   ): Promise<{ item: MatchedItem | null; ambiguous: boolean }> {
     const searchTitle =
       typeof candidate.item_name === 'string' && candidate.item_name.trim()
@@ -564,7 +616,22 @@ export class EntityMatcher {
       }
       return conflicts.length === 0;
     });
-    const top = compatible[0];
+    const compatibleRows = filterConflictingFuzzyRows(
+      compatible,
+      {
+        title: searchTitle,
+        model: candidate.model,
+        rawTitle: rawTitle ?? (candidate.name !== searchTitle ? candidate.name : undefined),
+        categorySlug: candidate.category_slug,
+        modelKey: candidate.model_key,
+      },
+      m => ({
+        name: typeof m.name === 'string' ? m.name : '',
+        key: typeof m.item_key === 'string' ? m.item_key : '',
+      }),
+      'entity_match.item_tier2_conflict_rejected'
+    );
+    const top = compatibleRows[0];
     if (!top) return { item: null, ambiguous: false };
     const sim = Number(top.similarity);
     if (sim < ENTITY_MATCH_ACCEPT_THRESHOLD) {
@@ -867,8 +934,23 @@ export class EntityMatcher {
         { modelKey: candidate.model_key }
       );
     }
-    if (validFuzzyMatches.length > 0) {
-      const topMatch = validFuzzyMatches[0]!;
+    const compatibleFuzzyMatches = filterConflictingFuzzyRows(
+      validFuzzyMatches,
+      {
+        title: candidate.name,
+        model: candidate.model,
+        rawTitle: safeRawTitle,
+        categorySlug: candidate.category_slug,
+        modelKey: candidate.model_key,
+      },
+      m => ({
+        name: typeof m.name === 'string' ? m.name : '',
+        key: typeof m.model_key === 'string' ? m.model_key : '',
+      }),
+      'entity_match.tier2_conflict_rejected'
+    );
+    if (compatibleFuzzyMatches.length > 0) {
+      const topMatch = compatibleFuzzyMatches[0]!;
       const topMasterId = sanitizeMatcherEntityId(topMatch.master_id, 128);
       const topSim = Number(topMatch.similarity);
       if (topSim >= ENTITY_MATCH_ACCEPT_THRESHOLD) {

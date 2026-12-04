@@ -9,6 +9,11 @@ import {
 } from '@/server/rate/api-handler';
 import { parseApiDisplayLocale } from '../../display-name';
 
+const ERROR_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  'Cache-Control': 'no-store',
+};
+
 export async function OPTIONS() {
   return new NextResponse(null, {
     status: 204,
@@ -42,7 +47,7 @@ export async function GET(request: Request, context: RouteContext) {
         400,
         'Invalid merchant identifier',
         undefined,
-        PUBLIC_API_CORS_HEADERS
+        ERROR_HEADERS
       );
     }
 
@@ -55,7 +60,7 @@ export async function GET(request: Request, context: RouteContext) {
           error: 'Merchant not found',
           code: 'NOT_FOUND',
         },
-        { status: 404, headers: PUBLIC_API_CORS_HEADERS }
+        { status: 404, headers: ERROR_HEADERS }
       );
     }
 
@@ -106,7 +111,7 @@ export async function GET(request: Request, context: RouteContext) {
       500,
       'Failed to fetch merchant profile',
       error,
-      PUBLIC_API_CORS_HEADERS
+      ERROR_HEADERS
     );
   }
 }

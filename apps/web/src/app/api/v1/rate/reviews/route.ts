@@ -64,6 +64,23 @@ const REVIEWS_CORS_HEADERS: Record<string, string> = {
     'Content-Type, Authorization, X-Rate-Extension-Version',
 };
 
+const REVIEWS_POST_HEADERS: Record<string, string> = {
+  ...REVIEWS_CORS_HEADERS,
+  'Cache-Control': 'private, no-store',
+};
+
+const REVIEWS_GET_ERROR_HEADERS: Record<string, string> = {
+  ...REVIEWS_CORS_HEADERS,
+  'Cache-Control': 'no-store',
+};
+
+function withPostHeaders(response: NextResponse): NextResponse {
+  for (const [key, value] of Object.entries(REVIEWS_POST_HEADERS)) {
+    response.headers.set(key, value);
+  }
+  return response;
+}
+
 export async function OPTIONS() {
   return new NextResponse(null, {
     status: 204,
@@ -88,7 +105,7 @@ export async function GET(request: NextRequest) {
     if (!verdict.allowed) {
       return rateLimitExceededResponse(
         verdict.message,
-        { ...REVIEWS_CORS_HEADERS, 'Cache-Control': 'no-store' },
+        REVIEWS_GET_ERROR_HEADERS,
         60
       );
     }
@@ -99,7 +116,7 @@ export async function GET(request: NextRequest) {
         400,
         'Provide ?slug=<product-slug> or a valid ?masterProductId=<uuid>, with valid optional ?star=1..5, ?limit=1..200 and ?cursor',
         undefined,
-        REVIEWS_CORS_HEADERS
+        REVIEWS_GET_ERROR_HEADERS
       );
     }
 
@@ -111,7 +128,7 @@ export async function GET(request: NextRequest) {
       ) {
         return NextResponse.json(
           { ok: false, error: 'Product not found', code: 'NOT_FOUND' },
-          { status: 404, headers: REVIEWS_CORS_HEADERS }
+          { status: 404, headers: REVIEWS_GET_ERROR_HEADERS }
         );
       }
       resolvedMasterId = parsedQuery.masterProductId;
@@ -132,7 +149,7 @@ export async function GET(request: NextRequest) {
       if (!product) {
         return NextResponse.json(
           { ok: false, error: 'Product not found', code: 'NOT_FOUND' },
-          { status: 404, headers: REVIEWS_CORS_HEADERS }
+          { status: 404, headers: REVIEWS_GET_ERROR_HEADERS }
         );
       }
       resolvedMasterId = product.id;
@@ -178,7 +195,7 @@ export async function GET(request: NextRequest) {
       500,
       'Failed to fetch product reviews',
       err,
-      REVIEWS_CORS_HEADERS
+      REVIEWS_GET_ERROR_HEADERS
     );
   }
 }
@@ -259,13 +276,13 @@ const SubmitReviewV2Schema = z.object({
 export async function POST(request: NextRequest) {
   try {
     const bodyRead = await readBoundedJsonBody(request);
-    if (bodyRead.tooLarge) return payloadTooLargeResponse(REVIEWS_CORS_HEADERS);
+    if (bodyRead.tooLarge) return payloadTooLargeResponse(REVIEWS_POST_HEADERS);
     const rawBody: unknown = bodyRead.value;
 
     const auth = await authenticateRateRequest(
       request,
       'submit a review',
-      REVIEWS_CORS_HEADERS
+      REVIEWS_POST_HEADERS
     );
     if (!auth.ok) return auth.response;
 
@@ -278,7 +295,9 @@ export async function POST(request: NextRequest) {
       isReviewFormV2Enabled() ||
       (await shouldRouteToListinglessV2(auth.rateClient, rawBody))
     ) {
-      return await submitReviewV2(auth.rateClient, auth.userId, rawBody);
+      return withPostHeaders(
+        await submitReviewV2(auth.rateClient, auth.userId, rawBody)
+      );
     }
 
     const parsed = SubmitReviewSchema.safeParse(rawBody ?? {});
@@ -290,7 +309,7 @@ export async function POST(request: NextRequest) {
             parsed.error.issues[0]?.message || 'Dữ liệu đánh giá không hợp lệ.',
           code: 'INVALID_BODY',
         },
-        { status: 400, headers: REVIEWS_CORS_HEADERS }
+        { status: 400, headers: REVIEWS_POST_HEADERS }
       );
     }
     const body = parsed.data;
@@ -340,7 +359,7 @@ export async function POST(request: NextRequest) {
             error: 'Chức năng gửi đánh giá chưa sẵn sàng trên môi trường này.',
             code: 'REVIEWS_UNAVAILABLE',
           },
-          { status: 503, headers: REVIEWS_CORS_HEADERS }
+          { status: 503, headers: REVIEWS_POST_HEADERS }
         );
       }
       // Errors the RPC raises on purpose carry a user-facing Vietnamese message.
@@ -349,14 +368,14 @@ export async function POST(request: NextRequest) {
       if (rejection?.status === 429) {
         return rateLimitExceededResponse(
           rejection.error,
-          REVIEWS_CORS_HEADERS,
+          REVIEWS_POST_HEADERS,
           86_400
         );
       }
       if (rejection) {
         return NextResponse.json(
           { ok: false, error: rejection.error, code: rejection.code },
-          { status: rejection.status, headers: REVIEWS_CORS_HEADERS }
+          { status: rejection.status, headers: REVIEWS_POST_HEADERS }
         );
       }
       log.error('submit_community_review failed', {
@@ -369,7 +388,7 @@ export async function POST(request: NextRequest) {
           error: 'Không thể lưu đánh giá lúc này.',
           code: 'PERSIST_FAILED',
         },
-        { status: 502, headers: REVIEWS_CORS_HEADERS }
+        { status: 502, headers: REVIEWS_POST_HEADERS }
       );
     }
 
@@ -381,7 +400,7 @@ export async function POST(request: NextRequest) {
           error: 'Không thể lưu đánh giá lúc này.',
           code: 'PERSIST_FAILED',
         },
-        { status: 502, headers: REVIEWS_CORS_HEADERS }
+        { status: 502, headers: REVIEWS_POST_HEADERS }
       );
     }
 
@@ -403,7 +422,7 @@ export async function POST(request: NextRequest) {
         mode: 'supabase_rpc',
         review: toReviewItem(rpcData as Record<string, unknown>, criteria),
       },
-      { headers: REVIEWS_CORS_HEADERS }
+      { headers: REVIEWS_POST_HEADERS }
     );
   } catch (err) {
     log.error('POST failed', { error: serializeError(err) });
@@ -411,7 +430,7 @@ export async function POST(request: NextRequest) {
       500,
       'Failed to submit review',
       err,
-      REVIEWS_CORS_HEADERS
+      REVIEWS_POST_HEADERS
     );
   }
 }
@@ -489,7 +508,7 @@ async function submitReviewV2(
           parsed.error.issues[0]?.message || 'Dữ liệu đánh giá không hợp lệ.',
         code: 'INVALID_BODY',
       },
-      { status: 400, headers: REVIEWS_CORS_HEADERS }
+      { status: 400, headers: REVIEWS_POST_HEADERS }
     );
   }
   const body = parsed.data;
@@ -499,7 +518,7 @@ async function submitReviewV2(
   if (!published) {
     return NextResponse.json(
       { ok: false, error: 'Product not found', code: 'NOT_FOUND' },
-      { status: 404, headers: REVIEWS_CORS_HEADERS }
+      { status: 404, headers: REVIEWS_POST_HEADERS }
     );
   }
 
@@ -513,7 +532,7 @@ async function submitReviewV2(
         code: 'INVALID_REVIEW',
         fieldErrors: [{ field: 'criteria', key: 'v2ErrCriterion' }],
       },
-      { status: 400, headers: REVIEWS_CORS_HEADERS }
+      { status: 400, headers: REVIEWS_POST_HEADERS }
     );
   }
 
@@ -526,7 +545,7 @@ async function submitReviewV2(
         code: 'INVALID_REVIEW',
         fieldErrors: checked.fieldErrors,
       },
-      { status: 400, headers: REVIEWS_CORS_HEADERS }
+      { status: 400, headers: REVIEWS_POST_HEADERS }
     );
   }
 
@@ -539,7 +558,7 @@ async function submitReviewV2(
           error: 'Chức năng gửi đánh giá chưa sẵn sàng trên môi trường này.',
           code: 'REVIEWS_UNAVAILABLE',
         },
-        { status: 503, headers: REVIEWS_CORS_HEADERS }
+        { status: 503, headers: REVIEWS_POST_HEADERS }
       );
     }
     // A field the database refused: shown on that field of the form.
@@ -556,7 +575,7 @@ async function submitReviewV2(
           code: 'INVALID_REVIEW',
           fieldErrors: [{ field, key: 'v2ErrRejected' }],
         },
-        { status: 400, headers: REVIEWS_CORS_HEADERS }
+        { status: 400, headers: REVIEWS_POST_HEADERS }
       );
     }
     if (
@@ -565,7 +584,7 @@ async function submitReviewV2(
     ) {
       return NextResponse.json(
         { ok: false, error: 'Product not found', code: 'NOT_FOUND' },
-        { status: 404, headers: REVIEWS_CORS_HEADERS }
+        { status: 404, headers: REVIEWS_POST_HEADERS }
       );
     }
     const rejection = result.error
@@ -574,14 +593,14 @@ async function submitReviewV2(
     if (rejection?.status === 429) {
       return rateLimitExceededResponse(
         rejection.error,
-        REVIEWS_CORS_HEADERS,
+        REVIEWS_POST_HEADERS,
         86_400
       );
     }
     if (rejection) {
       return NextResponse.json(
         { ok: false, error: rejection.error, code: rejection.code },
-        { status: rejection.status, headers: REVIEWS_CORS_HEADERS }
+        { status: rejection.status, headers: REVIEWS_POST_HEADERS }
       );
     }
     log.error('submit_community_review_v2 failed', {
@@ -594,7 +613,7 @@ async function submitReviewV2(
         error: 'Không thể lưu đánh giá lúc này.',
         code: 'PERSIST_FAILED',
       },
-      { status: 502, headers: REVIEWS_CORS_HEADERS }
+      { status: 502, headers: REVIEWS_POST_HEADERS }
     );
   }
 
@@ -625,6 +644,6 @@ async function submitReviewV2(
       mode: 'supabase_rpc',
       review: reviewWithCriteria,
     },
-    { headers: REVIEWS_CORS_HEADERS }
+    { headers: REVIEWS_POST_HEADERS }
   );
 }

@@ -7,6 +7,11 @@ import {
 } from '@/server/rate/api-handler';
 import { parseApiDisplayLocale } from '../../display-name';
 
+const ERROR_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  'Cache-Control': 'no-store',
+};
+
 // Cached via `withRateDataCache` inside `loadItemSizePanel` and edge
 // `Cache-Control` (5 min fresh, 10 min stale-while-revalidate). Dynamic route
 // execution allows `OPTIONS()` preflight without Next.js ISR prerender
@@ -40,14 +45,14 @@ export async function GET(request: Request, context: RouteContext) {
         400,
         'Invalid product slug',
         undefined,
-        PUBLIC_API_CORS_HEADERS
+        ERROR_HEADERS
       );
     }
     const data = await loadItemSizePanel(cleanSlug);
     if (!data) {
       return NextResponse.json(
         { ok: false, error: 'Product not found', code: 'NOT_FOUND' },
-        { status: 404, headers: PUBLIC_API_CORS_HEADERS }
+        { status: 404, headers: ERROR_HEADERS }
       );
     }
     const displayName =
@@ -74,11 +79,6 @@ export async function GET(request: Request, context: RouteContext) {
       }
     );
   } catch (error) {
-    return jsonApiError(
-      500,
-      'Failed to load the size',
-      error,
-      PUBLIC_API_CORS_HEADERS
-    );
+    return jsonApiError(500, 'Failed to load the size', error, ERROR_HEADERS);
   }
 }
