@@ -3790,6 +3790,47 @@ export function watchVariantQualifier(brand: string, model: string, ownTitle: st
 }
 
 /**
+ * A model code written with its colour or market code in parentheses (`AQR-T160FA(BS)`,
+ * `AW-M1100PV(MK)`, `GR-RT236WE-PMV(68)`) is the one model the plain code names: the code in
+ * parentheses picks a colour, not another product, so the key drops it and the colours of one
+ * model reach one master (DOS/Rate#2532). Only a group of 1 to 6 letters or digits that ends the
+ * token, and only when at least 5 characters with a digit stay.
+ */
+export function stripParenthesisedColourCode(sku: string): string {
+  const match = /^(.+?)\([A-Za-z0-9]{1,6}\)$/u.exec(sku);
+  if (!match) return sku;
+  const stripped = match[1]!;
+  return stripped.length >= 5 && /\d/u.test(stripped) ? stripped : sku;
+}
+
+/**
+ * Trims the punctuation a title token carries around a model code. A closing parenthesis stays
+ * when the code holds its own group (`AQR-M570XA(FS)`), so the name never ends inside an open
+ * `(` (DOS/Rate#2532).
+ */
+export function trimModelCodeToken(raw: string): string {
+  const head = raw.replace(/^[,;()[\]【】]+/u, '');
+  const grouped = /^(.*\([^()\s]{1,6}\))[,;.]*$/u.exec(head);
+  if (grouped) return grouped[1]!;
+  return head.replace(/(?<![,;()[\]【】.])[,;()[\]【】.]+$/u, '');
+}
+
+/**
+ * Cuts a name at a `(` that nothing closes: a plan title such as `Combo Lux500 (Internet + Truyền
+ * hình)` reaches this point as `Combo Lux500 (Internet`, and a name must not end inside an open
+ * parenthesis (DOS/Rate#2532). A closed group stays.
+ */
+export function dropUnclosedParenthesis(text: string): string {
+  const open: number[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '(') open.push(i);
+    else if (text[i] === ')') open.pop();
+  }
+  if (open.length === 0) return text;
+  return text.slice(0, open[0]).trim();
+}
+
+/**
  * Returns true when a Wave E1 title token is a spec, slash-joined spec (such as
  * 9000Btu/1Hp, 220V/50Hz, 300m3/h), or tech feature tag rather than a model SKU.
  */
@@ -8732,14 +8773,12 @@ export class ProductNormalizer {
       );
       let extractedSku: string | null = null;
       for (const rawTok of ownModelTitle.split(/\s+/)) {
-        const cleanTok = rawTok
-          .replace(/^[,;()[\]【】]+/u, '')
-          .replace(/(?<![,;()[\]【】.])[,;()[\]【】.]+$/u, '');
+        const cleanTok = trimModelCodeToken(rawTok);
         if (cleanTok.length < 5 || isIgnoredWaveE1SkuToken(cleanTok)) continue;
         if (!/[a-z]/i.test(cleanTok) || !/\d/.test(cleanTok)) continue;
         const digitCount = (cleanTok.match(/\d/g) ?? []).length;
         if (/[a-z0-9]-[a-z0-9]/i.test(cleanTok) || digitCount >= 2 || cleanTok.length >= 6) {
-          extractedSku = cleanTok.replace(/\//g, '-');
+          extractedSku = stripParenthesisedColourCode(cleanTok.replace(/\//g, '-'));
           break;
         }
       }
@@ -8795,7 +8834,7 @@ export class ProductNormalizer {
           }
           tokens.push(tok.replace(/[,;]+$/g, ''));
         }
-        model = tokens.join(' ');
+        model = dropUnclosedParenthesis(tokens.join(' '));
       }
     } else if (SERVICE_CATEGORY_SLUGS.has(categorySlug)) {
       const ownServiceTitle = ownProductPart(
@@ -8828,7 +8867,7 @@ export class ProductNormalizer {
         if (/^(?:\(|\[|-|tặng|kèm|\+)$/iu.test(tok.normalize('NFC'))) break;
         tokens.push(tok.replace(/[,;]+$/g, ''));
       }
-      model = tokens.join(' ');
+      model = dropUnclosedParenthesis(tokens.join(' '));
     } else if (WAVE_E6_PRODUCT_CATEGORY_SLUGS.has(categorySlug)) {
       const preOwnWaveE6Title = withoutLeadingPromoWords(
         modelTitle.replace(LEADING_PROMO_GROUPS, '').trim(),

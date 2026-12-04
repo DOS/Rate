@@ -54,6 +54,24 @@ function cleanText(value: string, maxLength: number): string | undefined {
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
+const UNDERSCORE_CODE = 95;
+
+function trimTrailingUnderscores(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === UNDERSCORE_CODE) {
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
+function trimOuterUnderscores(value: string): string {
+  let start = 0;
+  while (start < value.length && value.charCodeAt(start) === UNDERSCORE_CODE) {
+    start += 1;
+  }
+  return trimTrailingUnderscores(start === 0 ? value : value.slice(start));
+}
+
 /**
  * The snake_case key a raw key stands for, or null when none can be derived.
  * `skinType`, `Skin Type` and `skin-type` all become `skin_type`.
@@ -67,7 +85,7 @@ function sanitizeCustomFieldKey(rawKey: unknown): string | null {
   ) {
     return rawKey;
   }
-  const key = rawKey
+  const normalized = rawKey
     .slice(0, MAX_CUSTOM_FIELD_KEY_LENGTH * 2)
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -75,10 +93,10 @@ function sanitizeCustomFieldKey(rawKey: unknown): string | null {
     .replace(/Đ/g, 'D')
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, MAX_CUSTOM_FIELD_KEY_LENGTH)
-    .replace(/_+$/g, '');
+    .replace(/[^a-z0-9]+/g, '_');
+  const key = trimTrailingUnderscores(
+    trimOuterUnderscores(normalized).slice(0, MAX_CUSTOM_FIELD_KEY_LENGTH)
+  );
   if (RESERVED_KEYS.has(key)) return null;
   return CUSTOM_FIELD_KEY_RE.test(key) ? key : null;
 }

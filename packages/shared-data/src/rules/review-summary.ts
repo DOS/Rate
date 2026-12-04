@@ -15,17 +15,26 @@ const LLM_REVIEW_SUMMARY_PREFIX =
 
 const MAX_LLM_REVIEW_SUMMARY_LENGTH = 600;
 
+// Anchored numeric token supporting both grouped counts ("1.000.000") and decimals ("4,8") in linear time.
+const SCORE_NUM = String.raw`(?<![\d.,])(?:\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)`;
+
 // A number next to a score, rating or count unit (vi and en). Spec numbers
 // (5000mAh, 65W, 120Hz), durations and "điểm cộng/trừ" (pros/cons) are not.
-const NUMBER_THEN_UNIT =
-  /\d+(?:[.,]\d+)?\s*(?:★|⭐|🌟|☆|sao\b(?!\s*(?:lưu|chép))|điểm(?!\s*(?:cộng|trừ|ảnh|chết|sáng|yếu|mạnh|nhấn|đáng|nổi|nóng|đen|lỗi))|stars?\b|points?\b|pts?\b|(?:bài\s*)?đánh\s*giá|bình\s*luận|nhận\s*xét|phản\s*hồi|lượt\s*(?:đánh\s*giá|mua|bán)|người\s*(?:mua|dùng|đánh\s*giá|khen|chê|phàn\s*nàn|hài\s*lòng|cho|nói|thấy|đều)|khách|reviews?\b|ratings?\b|comments?\b|feedbacks?\b|buyers?\b|customers?\b|users?\b|reviewers?\b)/iu;
+const NUMBER_THEN_UNIT = new RegExp(
+  SCORE_NUM +
+    String.raw`\s*(?:★|⭐|🌟|☆|sao\b(?!\s*(?:lưu|chép))|điểm(?!\s*(?:cộng|trừ|ảnh|chết|sáng|yếu|mạnh|nhấn|đáng|nổi|nóng|đen|lỗi))|stars?\b|points?\b|pts?\b|(?:bài\s*)?đánh\s*giá|bình\s*luận|nhận\s*xét|phản\s*hồi|lượt\s*(?:đánh\s*giá|mua|bán)|người\s*(?:mua|dùng|đánh\s*giá|khen|chê|phàn\s*nàn|hài\s*lòng|cho|nói|thấy|đều)|khách|reviews?\b|ratings?\b|comments?\b|feedbacks?\b|buyers?\b|customers?\b|users?\b|reviewers?\b)`,
+  'iu'
+);
 // A score word followed by a number: "điểm 4,8", "đánh giá trung bình 4.8", "rated 4.7".
 const UNIT_THEN_NUMBER =
-  /(?:điểm(?!\s*(?:cộng|trừ|ảnh|chết|sáng|yếu|mạnh|nhấn|đáng|nổi|nóng|đen|lỗi))|đánh\s*giá(?:\s*trung\s*bình)?|rated|rating|score|average)\s*(?:là|đạt|of|is|:)?\s*\d+(?:[.,]\d+)?/iu;
+  /(?:điểm(?!\s*(?:cộng|trừ|ảnh|chết|sáng|yếu|mạnh|nhấn|đáng|nổi|nóng|đen|lỗi))|đánh\s*giá(?:\s*trung\s*bình)?|rated|rating|score|average)\s*(?:(?:là|đạt|of|is|:)\s*)?\d+(?:[.,]\d+)?/iu;
 // A share of buyers: "90% người mua", "80 phần trăm các khách hàng", "90% khen".
 // A percentage elsewhere in a sentence about buyers (battery 90%) is not one.
-const SHARE =
-  /\d+(?:[.,]\d+)?\s*(?:%|phần\s*trăm|percent)\s*(?:of\s*)?(?:the\s*|các\s*|số\s*)?(?:khen|chê|hài\s*lòng|phàn\s*nàn|praise|complain|recommend|satisf|người|khách|buyers?|customers?|users?|reviewers?|reviews?|đánh\s*giá)/iu;
+const SHARE = new RegExp(
+  SCORE_NUM +
+    String.raw`\s*(?:%|phần\s*trăm|percent)\s*(?:of\s*)?(?:the\s*|các\s*|số\s*)?(?:khen|chê|hài\s*lòng|phàn\s*nàn|praise|complain|recommend|satisf|người|khách|buyers?|customers?|users?|reviewers?|reviews?|đánh\s*giá)`,
+  'iu'
+);
 // Star ratings in words: "năm sao", "five stars".
 const WORD_STARS =
   /(?:một|hai|ba|bốn|năm|one|two|three|four|five)\s*(?:sao\b(?!\s*(?:lưu|chép))|stars?\b)/iu;
@@ -41,7 +50,7 @@ const SCORE_WORDS =
 const FRACTION = String.raw`\d{1,3}(?:[.,]\d+)?\s*\/\s*(?:5|10|100)(?![\d/])`;
 const SLASH_SCORE = new RegExp(
   String.raw`(?<![\d.,/])\d[.,]\d+\s*\/\s*(?:5|10)(?![\d/])` +
-    String.raw`|(?:đạt|chấm|cho|điểm|đánh\s*giá|rating|rated|score[ds]?)\s*(?:là|:)?\s*(?<![\d.,/])` +
+    String.raw`|(?:đạt|chấm|cho|điểm|đánh\s*giá|rating|rated|score[ds]?)\s*(?:(?:là|:)\s*)?(?<![\d.,/])` +
     FRACTION +
     String.raw`|(?<![\d.,/])` +
     FRACTION +
@@ -49,7 +58,10 @@ const SLASH_SCORE = new RegExp(
   'iu'
 );
 // "4,8 trên 5".
-const OUT_OF = /\d+(?:[.,]\d+)?\s*(?:trên|out\s*of)\s*(?:5|10|100)\b/iu;
+const OUT_OF = new RegExp(
+  SCORE_NUM + String.raw`\s*(?:trên|out\s*of)\s*(?:5|10|100)\b`,
+  'iu'
+);
 
 /** True when the text quotes a score, rating, share or count. */
 function hasReviewScoreClaim(text: string): boolean {

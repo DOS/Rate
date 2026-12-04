@@ -63,8 +63,8 @@ export function releasedPrs(commits) {
   let unnumbered = 0;
   for (const c of commits) {
     if (c.parents.length > 1) continue;
-    const subject = c.commit.message.split('\n')[0];
-    const match = subject.match(/\(#(\d+)\)\s*$/);
+    const trimmedSubject = c.commit.message.split('\n')[0].trimEnd();
+    const match = trimmedSubject.match(/\(#(\d+)\)$/);
     if (!match) {
       unnumbered += 1;
       continue;
@@ -73,7 +73,7 @@ export function releasedPrs(commits) {
     seen.add(match[1]);
     prs.push({
       number: Number(match[1]),
-      title: subject.replace(/\s*\(#\d+\)\s*$/, ''),
+      title: trimmedSubject.slice(0, match.index).trimEnd(),
     });
   }
   return { prs, unnumbered };
