@@ -8,6 +8,327 @@ import { BoundedSlidingWindowRateLimiter } from './api-handler';
 import { masterReviewsCacheTag, productCacheTag } from './cache-tags';
 import type { AuthenticatedRateRequest } from './request-auth';
 
+export type RevalidateTagFn = (tag: string, profile: 'max') => void;
+
+export interface ReviewRevalidationDeps {
+  readonly client?: AuthenticatedRateRequest['rateClient'] | null;
+  readonly supabase?: AuthenticatedRateRequest['rateClient'] | null;
+  readonly itemId?: string | null;
+}
+
+export interface RevalidateSubmittedReviewOptions extends ReviewRevalidationDeps {
+  readonly revalidate?: RevalidateTagFn;
+}
+
+const UNSAFE_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+]);
+const UNSAFE_OBJECT_KEYS_LOWER = new Set(
+  [...UNSAFE_OBJECT_KEYS].map((key) => key.toLowerCase())
+);
+const MAX_SIBLING_MASTERS = 200;
+const MAX_CACHE_TAGS = 250;
+
+function isUnsafeObjectKey(key: string): boolean {
+  return (
+    UNSAFE_OBJECT_KEYS.has(key) ||
+    UNSAFE_OBJECT_KEYS_LOWER.has(key.toLowerCase())
+  );
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(record: Record<string, unknown>, key: string): unknown {
+  if (isUnsafeObjectKey(key)) return undefined;
+  return Object.prototype.hasOwnProperty.call(record, key)
+    ? record[key]
+    : undefined;
+}
+
+function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
+  return Object.prototype.hasOwnProperty.call(arr, index);
+}
+
+function denseArrayElements(value: unknown, maxItems?: number): unknown[] {
+  if (!Array.isArray(value)) return [];
+  const limit =
+    typeof maxItems === 'number' && maxItems >= 0
+      ? Math.min(value.length, maxItems)
+      : value.length;
+  const out: unknown[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    if (hasOwnIndex(value, i)) {
+      out.push(value[i]);
+    }
+  }
+  return out;
+}
+
+type AnyFn = (...args: never[]) => unknown;
+
+function resolveObjectMethod<T extends AnyFn>(
+  value: unknown,
+  methodName: string
+): T | null {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    Array.isArray(value) ||
+    isUnsafeObjectKey(methodName)
+  ) {
+    return null;
+  }
+  if (Object.prototype.hasOwnProperty.call(value, methodName)) {
+    const candidate = (value as Record<string, unknown>)[methodName];
+    return typeof candidate === 'function'
+      ? (candidate.bind(value) as T)
+      : null;
+  }
+  let cur: object | null = Object.getPrototypeOf(value);
+  while (cur && cur !== Object.prototype) {
+    const hasClassConstructor =
+      Object.prototype.hasOwnProperty.call(cur, 'constructor') &&
+      typeof (cur as Record<string, unknown>).constructor === 'function' &&
+      (cur as Record<string, unknown>).constructor !== Object;
+    if (
+      hasClassConstructor &&
+      Object.prototype.hasOwnProperty.call(cur, methodName)
+    ) {
+      const candidate = (cur as Record<string, unknown>)[methodName];
+      return typeof candidate === 'function'
+        ? (candidate.bind(value) as T)
+        : null;
+    }
+    cur = Object.getPrototypeOf(cur);
+  }
+  return null;
+}
+
+type TableFromFn = (table: string) => unknown;
+type RpcCallFn = (fn: string, args?: Record<string, unknown>) => unknown;
+
+interface ResolvedRateClient {
+  from: TableFromFn;
+  rpc: RpcCallFn | null;
+}
+
+function extractClientMethods(candidate: unknown): ResolvedRateClient | null {
+  const from = resolveObjectMethod<TableFromFn>(candidate, 'from');
+  if (!from) return null;
+  const rpc = resolveObjectMethod<RpcCallFn>(candidate, 'rpc');
+  return { from, rpc };
+}
+
+function resolveRateClient(
+  rateClient: unknown,
+  deps?: unknown
+): ResolvedRateClient | null {
+  if (rateClient !== null && rateClient !== undefined) {
+    const direct = extractClientMethods(rateClient);
+    if (direct) return direct;
+    if (isPlainRecord(rateClient)) {
+      const hasClientProp = Object.prototype.hasOwnProperty.call(
+        rateClient,
+        'client'
+      );
+      const nested = hasClientProp
+        ? ownProp(rateClient, 'client')
+        : ownProp(rateClient, 'supabase');
+      if (nested !== undefined) {
+        return extractClientMethods(nested);
+      }
+    }
+    return null;
+  }
+  if (isPlainRecord(deps)) {
+    const hasClientProp = Object.prototype.hasOwnProperty.call(deps, 'client');
+    const injected = hasClientProp
+      ? ownProp(deps, 'client')
+      : ownProp(deps, 'supabase');
+    return extractClientMethods(injected);
+  }
+  return null;
+}
+
+function readDbResponse(raw: unknown): {
+  data: unknown;
+  error: unknown;
+  hasError: boolean;
+} {
+  if (!isPlainRecord(raw)) {
+    return { data: null, error: null, hasError: false };
+  }
+  const rawError = ownProp(raw, 'error');
+  const hasError = Boolean(rawError);
+  return {
+    data: ownProp(raw, 'data'),
+    error: hasError ? rawError : null,
+    hasError,
+  };
+}
+
+function readErrorDetails(error: unknown): {
+  code: string | undefined;
+  message: string | undefined;
+} {
+  if (!isPlainRecord(error)) {
+    return { code: undefined, message: undefined };
+  }
+  const rawCode = ownProp(error, 'code');
+  const rawMessage = ownProp(error, 'message');
+  const cleanCode = typeof rawCode === 'string' ? rawCode.trim() : '';
+  return {
+    code: cleanCode && !isUnsafeObjectKey(cleanCode) ? cleanCode : undefined,
+    message: typeof rawMessage === 'string' ? rawMessage : undefined,
+  };
+}
+
+function isMissingSchemaError(error: unknown): boolean {
+  const details = readErrorDetails(error);
+  if (!details.code) return false;
+  return isItemRelationsMissingSchemaError({ code: details.code });
+}
+
+function buildEqQuery(
+  client: ResolvedRateClient,
+  table: string,
+  selectCols: string,
+  eqCol: string,
+  eqVal: string
+): unknown {
+  const tableQuery = client.from(table);
+  const selectFn = resolveObjectMethod<(cols: string) => unknown>(
+    tableQuery,
+    'select'
+  );
+  if (!selectFn) return null;
+  const selectQuery = selectFn(selectCols);
+  const eqFn = resolveObjectMethod<(col: string, val: string) => unknown>(
+    selectQuery,
+    'eq'
+  );
+  if (!eqFn) return null;
+  return eqFn(eqCol, eqVal);
+}
+
+async function resolveQueryResult(query: unknown): Promise<unknown> {
+  if (query instanceof Promise) return query;
+  const thenFn = resolveObjectMethod<
+    (
+      onfulfilled: (value: unknown) => unknown,
+      onrejected: (reason: unknown) => unknown
+    ) => unknown
+  >(query, 'then');
+  if (thenFn) {
+    return new Promise((resolve, reject) => {
+      thenFn(resolve, reject);
+    });
+  }
+  return isPlainRecord(query) ? query : null;
+}
+
+async function queryMaybeSingle(
+  client: ResolvedRateClient,
+  table: string,
+  selectCols: string,
+  eqCol: string,
+  eqVal: string
+): Promise<{ data: unknown; error: unknown; hasError: boolean } | null> {
+  const eqQuery = buildEqQuery(client, table, selectCols, eqCol, eqVal);
+  const maybeSingleFn = resolveObjectMethod<() => unknown>(
+    eqQuery,
+    'maybeSingle'
+  );
+  if (!maybeSingleFn) return null;
+  const rawResp = await resolveQueryResult(maybeSingleFn());
+  return readDbResponse(rawResp);
+}
+
+async function queryList(
+  client: ResolvedRateClient,
+  table: string,
+  selectCols: string,
+  eqCol: string,
+  eqVal: string
+): Promise<{ data: unknown; error: unknown; hasError: boolean } | null> {
+  const eqQuery = buildEqQuery(client, table, selectCols, eqCol, eqVal);
+  if (!eqQuery) return null;
+  const rawResp = await resolveQueryResult(eqQuery);
+  return readDbResponse(rawResp);
+}
+
+function isSafeCacheTag(tag: unknown): tag is string {
+  if (typeof tag !== 'string') return false;
+  const clean = tag.trim();
+  if (!clean || clean.length > 200) return false;
+  if (!clean.startsWith('rate:')) return false;
+  const segments = clean.split(':');
+  if (
+    segments.length < 3 ||
+    segments.some((seg) => !seg || isUnsafeObjectKey(seg))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function sanitizeTagList(rawTags: unknown): string[] {
+  const out = new Set<string>();
+  for (const tag of denseArrayElements(rawTags, MAX_CACHE_TAGS)) {
+    if (isSafeCacheTag(tag)) {
+      out.add(tag.trim());
+    }
+  }
+  return [...out];
+}
+
+function addMasterReviewsTag(tags: Set<string>, rawMasterId: unknown): string {
+  const cleanMasterId = sanitizeRelationUuid(rawMasterId);
+  if (!cleanMasterId || isUnsafeObjectKey(cleanMasterId)) return '';
+  const tag = masterReviewsCacheTag(cleanMasterId);
+  if (isSafeCacheTag(tag)) {
+    tags.add(tag);
+  }
+  return cleanMasterId;
+}
+
+function addProductTag(tags: Set<string>, rawSlug: unknown): void {
+  if (typeof rawSlug !== 'string') return;
+  const clean = rawSlug.replace(/\p{Cc}+/gu, '').trim();
+  if (!clean) return;
+  if (
+    isUnsafeObjectKey(clean) ||
+    clean.split(':').some((seg) => isUnsafeObjectKey(seg))
+  ) {
+    return;
+  }
+  const tag = productCacheTag(clean);
+  if (isSafeCacheTag(tag)) {
+    tags.add(tag);
+  }
+}
+
+function normalizeRateLimitUserId(userId: unknown): string {
+  if (typeof userId !== 'string') return '';
+  const cleaned = userId
+    .replace(/\p{Cc}+/gu, '')
+    .trim()
+    .slice(0, 128);
+  if (!cleaned || isUnsafeObjectKey(cleaned)) return '';
+  return cleaned;
+}
+
 // Cache flushes per reviewer (DOS/Rate#1962): an accepted review revalidates
 // its product's review caches and page, at most this often per account on one
 // instance (the same limit as a vote, DOS/Rate#1306). Reviews past it still
@@ -27,90 +348,152 @@ const reviewSubmissionRevalidationLimiter = new BoundedSlidingWindowRateLimiter(
  * item_id = item.id`) where only `itemId` may be returned by the RPC (#2082).
  */
 export async function masterReviewCacheTags(
-  rateClient: AuthenticatedRateRequest['rateClient'],
+  rateClient: AuthenticatedRateRequest['rateClient'] | null | undefined,
   masterProductId: string | null | undefined,
-  itemId?: string | null
+  itemId?: string | null | ReviewRevalidationDeps,
+  deps?: ReviewRevalidationDeps
 ): Promise<string[]> {
-  const cleanMasterId = sanitizeRelationUuid(masterProductId);
-  let resolvedItemId = sanitizeRelationUuid(itemId);
+  const effectiveDeps = isPlainRecord(itemId)
+    ? itemId
+    : isPlainRecord(deps)
+      ? deps
+      : undefined;
+  const rawItemId =
+    typeof itemId === 'string'
+      ? itemId
+      : effectiveDeps
+        ? ownProp(effectiveDeps, 'itemId')
+        : undefined;
+
   const tags = new Set<string>();
-  if (cleanMasterId) {
-    tags.add(masterReviewsCacheTag(cleanMasterId));
+  const cleanMasterId = addMasterReviewsTag(tags, masterProductId);
+  let resolvedItemId = sanitizeRelationUuid(rawItemId);
+  if (resolvedItemId && isUnsafeObjectKey(resolvedItemId)) {
+    resolvedItemId = '';
   }
+
+  const resolvedClient = resolveRateClient(rateClient, effectiveDeps);
+  if (!resolvedClient) {
+    return sanitizeTagList([...tags]);
+  }
+
   try {
     if (cleanMasterId) {
-      const { data: master, error: masterErr } = await rateClient
-        .from('master_products')
-        .select('slug, item_id')
-        .eq('id', cleanMasterId)
-        .maybeSingle();
-      if (masterErr && isItemRelationsMissingSchemaError(masterErr)) {
-        const { data: fallbackMaster } = await rateClient
-          .from('master_products')
-          .select('slug')
-          .eq('id', cleanMasterId)
-          .maybeSingle();
-        if (fallbackMaster?.slug)
-          tags.add(productCacheTag(fallbackMaster.slug));
-      } else if (master) {
-        if (master.slug) tags.add(productCacheTag(master.slug));
-        if (!resolvedItemId && master.item_id) {
-          resolvedItemId = sanitizeRelationUuid(master.item_id);
+      const masterResp = await queryMaybeSingle(
+        resolvedClient,
+        'master_products',
+        'slug, item_id',
+        'id',
+        cleanMasterId
+      );
+      if (masterResp) {
+        if (masterResp.hasError) {
+          if (isMissingSchemaError(masterResp.error)) {
+            const fallbackResp = await queryMaybeSingle(
+              resolvedClient,
+              'master_products',
+              'slug',
+              'id',
+              cleanMasterId
+            );
+            if (
+              fallbackResp &&
+              !fallbackResp.hasError &&
+              isPlainRecord(fallbackResp.data)
+            ) {
+              addProductTag(tags, ownProp(fallbackResp.data, 'slug'));
+            }
+          }
+        } else if (isPlainRecord(masterResp.data)) {
+          addProductTag(tags, ownProp(masterResp.data, 'slug'));
+          if (!resolvedItemId) {
+            const candidateItemId = sanitizeRelationUuid(
+              ownProp(masterResp.data, 'item_id')
+            );
+            if (candidateItemId && !isUnsafeObjectKey(candidateItemId)) {
+              resolvedItemId = candidateItemId;
+            }
+          }
         }
       }
     }
 
     if (resolvedItemId) {
-      const untypedClient = rateClient as unknown as {
-        from: (t: string) => {
-          select: (c: string) => {
-            eq: (
-              col: string,
-              val: string
-            ) => {
-              maybeSingle: () => PromiseLike<{
-                data: { slug?: string | null } | null;
-                error: { code?: string; message: string } | null;
-              }>;
-              then: PromiseLike<{
-                data: Array<{
-                  id?: string | null;
-                  slug?: string | null;
-                }> | null;
-                error: { code?: string; message: string } | null;
-              }>['then'];
-            };
-          };
-        };
-      };
-
-      const { data: itemRow, error: itemErr } = await untypedClient
-        .from('items')
-        .select('slug')
-        .eq('id', resolvedItemId)
-        .maybeSingle();
-      if (!itemErr && itemRow?.slug) {
-        tags.add(productCacheTag(itemRow.slug));
+      const itemResp = await queryMaybeSingle(
+        resolvedClient,
+        'items',
+        'slug',
+        'id',
+        resolvedItemId
+      );
+      if (itemResp && !itemResp.hasError && isPlainRecord(itemResp.data)) {
+        addProductTag(tags, ownProp(itemResp.data, 'slug'));
       }
 
-      const { data: siblingMasters, error: siblingErr } = await untypedClient
-        .from('master_products')
-        .select('id, slug')
-        .eq('item_id', resolvedItemId);
-      if (!siblingErr && Array.isArray(siblingMasters)) {
-        for (const row of siblingMasters) {
-          const siblingId = sanitizeRelationUuid(row?.id);
-          if (siblingId) tags.add(masterReviewsCacheTag(siblingId));
-          if (typeof row?.slug === 'string' && row.slug.trim()) {
-            tags.add(productCacheTag(row.slug));
-          }
+      const siblingResp = await queryList(
+        resolvedClient,
+        'master_products',
+        'id, slug',
+        'item_id',
+        resolvedItemId
+      );
+      if (siblingResp && !siblingResp.hasError) {
+        for (const row of denseArrayElements(
+          siblingResp.data,
+          MAX_SIBLING_MASTERS
+        )) {
+          if (!isPlainRecord(row)) continue;
+          addMasterReviewsTag(tags, ownProp(row, 'id'));
+          addProductTag(tags, ownProp(row, 'slug'));
         }
       }
     }
   } catch {
     // Keep any resolved tags; the product page revalidates on its own.
   }
-  return [...tags];
+  return sanitizeTagList([...tags]);
+}
+
+function resolveRevalidateOptions(
+  revalidateOrOptions:
+    RevalidateTagFn | RevalidateSubmittedReviewOptions | undefined,
+  itemId: string | null | undefined,
+  options: RevalidateSubmittedReviewOptions | undefined
+): {
+  revalidateFn: RevalidateTagFn;
+  effectiveItemId: string | null | undefined;
+  deps: ReviewRevalidationDeps | undefined;
+} {
+  const bag = isPlainRecord(options)
+    ? options
+    : isPlainRecord(revalidateOrOptions)
+      ? revalidateOrOptions
+      : undefined;
+
+  let revalidateFn: RevalidateTagFn = revalidateTag;
+  if (typeof revalidateOrOptions === 'function') {
+    revalidateFn = revalidateOrOptions;
+  } else if (bag) {
+    const rawRevalidate = ownProp(bag, 'revalidate');
+    if (typeof rawRevalidate === 'function') {
+      revalidateFn = rawRevalidate as RevalidateTagFn;
+    }
+  }
+
+  let effectiveItemId: string | null | undefined =
+    typeof itemId === 'string' ? itemId : undefined;
+  if (effectiveItemId === undefined && bag) {
+    const rawBagItemId = ownProp(bag, 'itemId');
+    if (typeof rawBagItemId === 'string') {
+      effectiveItemId = rawBagItemId;
+    }
+  }
+
+  return {
+    revalidateFn,
+    effectiveItemId,
+    deps: bag as ReviewRevalidationDeps | undefined,
+  };
 }
 
 /**
@@ -122,17 +505,32 @@ export async function masterReviewCacheTags(
  * is past the flush limit).
  */
 export async function revalidateSubmittedReview(
-  rateClient: AuthenticatedRateRequest['rateClient'],
+  rateClient: AuthenticatedRateRequest['rateClient'] | null | undefined,
   userId: string,
   masterProductId: string | null | undefined,
-  revalidate: (tag: string, profile: 'max') => void = revalidateTag,
-  itemId?: string | null
+  revalidate?: RevalidateTagFn | RevalidateSubmittedReviewOptions,
+  itemId?: string | null,
+  options?: RevalidateSubmittedReviewOptions
 ): Promise<string[]> {
-  if (!reviewSubmissionRevalidationLimiter.allow(userId)) return [];
-  const tags = await masterReviewCacheTags(rateClient, masterProductId, itemId);
+  const cleanUserId = normalizeRateLimitUserId(userId);
+  if (!cleanUserId) return [];
+  if (!reviewSubmissionRevalidationLimiter.allow(cleanUserId)) return [];
+
+  const { revalidateFn, effectiveItemId, deps } = resolveRevalidateOptions(
+    revalidate,
+    itemId,
+    options
+  );
+  const rawTags = await masterReviewCacheTags(
+    rateClient,
+    masterProductId,
+    effectiveItemId,
+    deps
+  );
+  const tags = sanitizeTagList(rawTags);
   for (const tag of tags) {
     try {
-      revalidate(tag, 'max');
+      revalidateFn(tag, 'max');
     } catch {
       // Ignore revalidateTag errors outside Next.js request context
     }
