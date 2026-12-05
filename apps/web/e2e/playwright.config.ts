@@ -20,10 +20,10 @@ export default defineConfig({
   reporter: process.env.CI
     ? [
         ['github'],
-        ['./diag-reporter.ts'],
+        ['./perf-budget-reporter.ts'],
         ['html', { open: 'never', outputFolder: '../../../playwright-report' }],
       ]
-    : 'list',
+    : [['list'], ['./perf-budget-reporter.ts']],
   use: {
     baseURL: process.env.E2E_BASE_URL ?? 'http://localhost:3100',
     trace: 'retain-on-failure',
