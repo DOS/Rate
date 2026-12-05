@@ -27,6 +27,7 @@ export const REVIEW_RISK_SELECT =
   'id, product_id, rating_star, comment, review_flags(verdict, flag_category, include_in_rating)';
 export const MAX_MERCHANT_FOLLOWER_COUNT = 100_000_000;
 const MAX_DENSE_ARRAY_ITEMS = 50_000;
+const MAX_CATALOG_ARRAY_ITEMS = 2_000_000;
 const MAX_EMBED_ARRAY_ITEMS = 100;
 
 const VALID_STORED_VERDICTS = new Set<AnalyzedReviewResult['verdict']>([
@@ -118,7 +119,11 @@ function ownProp(obj: unknown, key: string): unknown {
   }
 }
 
-function denseArrayElements(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): unknown[] {
+function denseArrayElements(
+  value: unknown,
+  maxItems = MAX_DENSE_ARRAY_ITEMS,
+  failOnExceed = false
+): unknown[] {
   if (!Array.isArray(value)) {
     return [];
   }
@@ -130,8 +135,11 @@ function denseArrayElements(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): u
   }
   const safeMax =
     typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
-      ? Math.min(maxItems, MAX_DENSE_ARRAY_ITEMS)
+      ? Math.min(maxItems, MAX_CATALOG_ARRAY_ITEMS)
       : MAX_DENSE_ARRAY_ITEMS;
+  if (failOnExceed && typeof rawLength === 'number' && rawLength > safeMax) {
+    throw new Error(`Catalog array exceeds maximum length ${safeMax}`);
+  }
   const limit =
     typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
       ? Math.min(rawLength, safeMax)
@@ -389,7 +397,7 @@ export function strongestPriceAnomaly(
   if (!isPlainRecord(merchant) || ownProp(merchant, 'is_official') === true) {
     return null;
   }
-  const safeListings = denseArrayElements(listings);
+  const safeListings = denseArrayElements(listings, MAX_CATALOG_ARRAY_ITEMS, true);
   if (safeListings.length === 0) return null;
   let best: { listingPrice: number; canonicalMinPrice: number; ratio: number } | null = null;
   for (const listing of safeListings) {
@@ -404,7 +412,7 @@ export function strongestPriceAnomaly(
       price_current: number | string | null;
       merchants: { is_official: boolean };
     }> = [];
-    for (const p of denseArrayElements(rawClusterPeers)) {
+    for (const p of denseArrayElements(rawClusterPeers, MAX_CATALOG_ARRAY_ITEMS, true)) {
       if (!isPlainRecord(p)) continue;
       const peerId = ownProp(p, 'id');
       const peerClusterId = ownProp(p, 'cluster_id');
@@ -459,7 +467,7 @@ export function scoreMerchants(
   masterMinByCluster: ReadonlyMap<string, number>
 ): MerchantScore[] {
   const safeMerchants: NormalizedMerchant[] = [];
-  for (const m of denseArrayElements(merchants)) {
+  for (const m of denseArrayElements(merchants, MAX_CATALOG_ARRAY_ITEMS, true)) {
     if (!isPlainRecord(m)) continue;
     const safeId = normalizeSafeId(ownProp(m, 'id'));
     if (!safeId) continue;
@@ -478,7 +486,7 @@ export function scoreMerchants(
     });
   }
   const safeProducts: ProductRow[] = [];
-  for (const p of denseArrayElements(products)) {
+  for (const p of denseArrayElements(products, MAX_CATALOG_ARRAY_ITEMS, true)) {
     if (!isPlainRecord(p)) continue;
     const safeId = normalizeSafeId(ownProp(p, 'id'));
     if (!safeId) continue;
@@ -490,8 +498,8 @@ export function scoreMerchants(
       price_current: typeof rawPrice === 'number' || typeof rawPrice === 'string' ? rawPrice : null,
     });
   }
-  const safeReviews = denseArrayElements(reviews).filter((rv): rv is ReviewRow =>
-    isPlainRecord(rv)
+  const safeReviews = denseArrayElements(reviews, MAX_CATALOG_ARRAY_ITEMS, true).filter(
+    (rv): rv is ReviewRow => isPlainRecord(rv)
   );
   const merchantById = new Map(safeMerchants.map(m => [m.id, m]));
   const officialByMerchant = new Map(safeMerchants.map(m => [m.id, m.is_official === true]));
