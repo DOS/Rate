@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { NextRequest } from 'next/server';
 import { MAX_JSON_BODY_BYTES, readBoundedJsonBody } from '../api-handler';
 import { POST as revalidatePost } from '@/app/api/v1/rate/revalidate/route';
+import { POST as myIdsPost } from '@/app/api/v1/rate/reviews/my-ids/route';
 
 /**
  * Like the runtime's wrapper (Next's `ReflectAdapter.get(target, prop, target)`): forwards every
@@ -82,4 +83,10 @@ test('the revalidate route answers 200 to the crawler payload on a Proxy-wrapped
     if (prev === undefined) delete process.env.RATE_REVALIDATE_SECRET;
     else process.env.RATE_REVALIDATE_SECRET = prev;
   }
+});
+
+test('a user route (reviews/my-ids) reads its body on a Proxy-wrapped request instead of answering 500', async () => {
+  const bad = await myIdsPost(wrap(post(JSON.stringify({ ids: ['nope'] }))));
+  assert.equal(bad.status, 400);
+  assert.equal(((await bad.json()) as { code: string }).code, 'INVALID_IDS');
 });
