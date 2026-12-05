@@ -30,6 +30,7 @@ import {
   getBankItemIdsByType,
   getBankProductCountsBatch,
   getBankTypeFacets,
+  getCachedBankProductCountsBatch,
   normalizeBankTypeFacets,
   sanitizeBankType,
   type BankDirectoryClient,
@@ -505,7 +506,7 @@ async function main() {
   assert.equal(counts['bank-25'], 1);
   assert.equal(counts['bank-2'], undefined);
 
-  // 3b. Plain-record and own-property hardening across bank-directory helpers (#2752).
+  // 3b. Plain-record and own-property hardening across bank-directory helpers (#2752, #2824).
   const nullProtoFacetState = Object.assign(Object.create(null), {
     bank_type: 'state_owned',
     bank_count: 4,
@@ -514,19 +515,19 @@ async function main() {
     bank_type: 'digital_bank',
     count: '2',
   });
-  const ownCountOverInheritedBankCount = Object.assign(
+  const nonPlainInheritedBankCount = Object.assign(
     Object.create({ bank_count: 99 }),
     { bank_type: 'foreign', count: 3 }
   );
-  const ownBankCountOverInheritedCount = Object.assign(
-    Object.create({ count: 99 }),
-    { bank_type: 'joint_stock', bank_count: 6 }
-  );
+  const nonPlainInheritedCount = Object.assign(Object.create({ count: 99 }), {
+    bank_type: 'joint_stock',
+    bank_count: 6,
+  });
   const inheritedOnlyFacet = Object.create({
     bank_type: 'state_owned',
     bank_count: 50,
   });
-  const ownTypeInheritedCountsFacet = Object.assign(
+  const nonPlainInheritedCountsFacet = Object.assign(
     Object.create({ bank_count: 77, count: 88 }),
     { bank_type: 'digital_bank' }
   );
@@ -539,16 +540,14 @@ async function main() {
       arrayRowFacet,
       ['foreign', 5],
       inheritedOnlyFacet,
-      ownTypeInheritedCountsFacet,
-      ownBankCountOverInheritedCount,
-      ownCountOverInheritedBankCount,
+      nonPlainInheritedCountsFacet,
+      nonPlainInheritedCount,
+      nonPlainInheritedBankCount,
       nullProtoFacetDigital,
       nullProtoFacetState,
     ]),
     [
       { bank_type: 'state_owned', bank_count: 4 },
-      { bank_type: 'joint_stock', bank_count: 6 },
-      { bank_type: 'foreign', bank_count: 3 },
       { bank_type: 'digital_bank', bank_count: 2 },
     ]
   );
@@ -657,7 +656,7 @@ async function main() {
     []
   );
 
-  // getBankItemIdsByType ignores array entries and inherited item_id/id while accepting null-prototype rows.
+  // getBankItemIdsByType ignores array and non-plain prototype entries while accepting plain/null-prototype rows.
   const uuid3 = makeBankUuid(3);
   const uuid4 = makeBankUuid(4);
   const hardenedIdsRpcClient = createBankStubClient({
@@ -667,6 +666,7 @@ async function main() {
         [uuid4],
         Object.create({ item_id: uuid4, id: uuid4 }),
         Object.assign(Object.create({ item_id: uuid4 }), { id: uuid3 }),
+        { id: uuid3 },
         Object.assign(Object.create(null), { item_id: vcbUuid }),
         Object.assign(Object.create(null), { id: bidvUuid }),
       ],
@@ -764,6 +764,705 @@ async function main() {
   assert.equal(hardenedCounts['bank-1'], 1);
   assert.equal(hardenedCounts['bank-fake-arr'], undefined);
   assert.equal(hardenedCounts['bank-fake-proto'], undefined);
+
+  // 3c. Strict plain-record, sparse array, Object.create(null) parity, prototype keys & pollution tests (#2824).
+  const makeNullProto = <T extends Record<string, unknown>>(obj: T): T =>
+    Object.assign(Object.create(null) as T, obj);
+
+  async function withPollutedObjectPrototype(
+    props: Record<string, unknown>,
+    fn: () => Promise<void> | void
+  ): Promise<void> {
+    const protoRecord = Object.prototype as Record<string, unknown>;
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    for (const key of Object.keys(props)) {
+      saved.set(key, Object.getOwnPropertyDescriptor(Object.prototype, key));
+    }
+    try {
+      for (const [key, value] of Object.entries(props)) {
+        Object.defineProperty(protoRecord, key, {
+          value,
+          configurable: true,
+          writable: true,
+        });
+      }
+      await fn();
+    } finally {
+      for (const key of Object.keys(props)) {
+        const desc = saved.get(key);
+        if (desc) Object.defineProperty(Object.prototype, key, desc);
+        else delete protoRecord[key];
+      }
+    }
+  }
+
+  async function withPollutedArrayPrototype(
+    entries: Array<[number, unknown]>,
+    fn: () => Promise<void> | void
+  ): Promise<void> {
+    const arrProto = Array.prototype as unknown as Record<number, unknown>;
+    const saved = new Map<number, PropertyDescriptor | undefined>();
+    for (const [idx] of entries) {
+      saved.set(idx, Object.getOwnPropertyDescriptor(Array.prototype, idx));
+    }
+    try {
+      for (const [idx, value] of entries) {
+        Object.defineProperty(arrProto, idx, {
+          value,
+          configurable: true,
+          writable: true,
+        });
+      }
+      await fn();
+    } finally {
+      for (const [idx] of entries) {
+        const desc = saved.get(idx);
+        if (desc) Object.defineProperty(Array.prototype, idx, desc);
+        else delete arrProto[idx];
+      }
+    }
+  }
+
+  // Non-array, primitive, class-instance, and non-plain prototype payloads return empty results.
+  for (const invalidPayload of [
+    null,
+    undefined,
+    'state_owned',
+    123,
+    true,
+    new Date(),
+    new Map([['bank_type', 'state_owned']]),
+    { bank_type: 'state_owned', bank_count: 5 },
+    makeNullProto({ bank_type: 'state_owned', bank_count: 5 }),
+    Object.create({ bank_type: 'state_owned', bank_count: 5 }),
+  ]) {
+    assert.deepEqual(normalizeBankTypeFacets(invalidPayload), []);
+  }
+
+  // Fractional < 1, non-finite, negative, non-numeric, non-plain rows are dropped; > 1 decimals floor cleanly.
+  assert.deepEqual(
+    normalizeBankTypeFacets([
+      null,
+      undefined,
+      'state_owned',
+      42,
+      new Date(),
+      new Map([['bank_type', 'state_owned']]),
+      ['foreign', 2],
+      Object.assign(['state_owned'], { bank_type: 'state_owned', count: 7 }),
+      Object.create({ bank_type: 'state_owned', bank_count: 5 }),
+      { bank_type: 'state_owned', bank_count: 0.5 },
+      { bank_type: 'state_owned', count: '0.9' },
+      { bank_type: 'state_owned', bank_count: -3 },
+      { bank_type: 'state_owned', bank_count: Number.POSITIVE_INFINITY },
+      { bank_type: 'state_owned', bank_count: Number.NaN },
+      { bank_type: 'state_owned', bank_count: '   ' },
+      { bank_type: 'state_owned', bank_count: 'not-a-number' },
+      { bank_type: '__proto__', bank_count: 9 },
+      { bank_type: 'constructor', bank_count: 9 },
+      { bank_type: 'toString', bank_count: 9 },
+      { bank_type: 'joint_stock', count: 2.9 },
+      { bank_type: 'joint_stock', bank_count: '5.8' },
+      { bank_type: 'digital_bank', bank_count: 1.7 },
+    ]),
+    [
+      { bank_type: 'joint_stock', bank_count: 5 },
+      { bank_type: 'digital_bank', bank_count: 1 },
+    ]
+  );
+
+  // Object.create(null) parity vs plain objects for normalizeBankTypeFacets
+  assert.deepEqual(
+    normalizeBankTypeFacets([
+      makeNullProto({ bank_type: 'foreign', count: 3 }),
+      makeNullProto({ bank_type: 'state_owned', bank_count: '4' }),
+    ]),
+    normalizeBankTypeFacets([
+      { bank_type: 'foreign', count: 3 },
+      { bank_type: 'state_owned', bank_count: '4' },
+    ])
+  );
+
+  // Malformed RPC responses and non-plain/primitive error objects
+  const malformedRpcResponses: unknown[] = [
+    null,
+    undefined,
+    'not-an-object',
+    ['array-response'],
+    new Map([['data', [{ bank_type: 'state_owned', count: 4 }]]]),
+    Object.create({
+      data: [{ bank_type: 'state_owned', count: 4 }],
+      error: null,
+    }),
+    { data: 'not-an-array', error: null },
+    { data: { bank_type: 'state_owned', count: 4 }, error: null },
+  ];
+  for (const resp of malformedRpcResponses) {
+    const stub = createBankStubClient({
+      rpc: async () =>
+        resp as { data: unknown; error: { message: string } | null },
+    });
+    assert.deepEqual(await getBankTypeFacets({ client: stub }), []);
+    assert.deepEqual(
+      await getBankItemIdsByType('state_owned', { client: stub }),
+      []
+    );
+  }
+
+  // Non-plain error payloads (string, Error instance, non-plain Object.create) must reject instead of being dropped
+  for (const nonPlainError of [
+    'statement timeout',
+    new Error('rpc crashed'),
+    Object.create({ code: 'PGRST202', status: 404, message: 'schema cache' }),
+    Object.assign([], {
+      code: 'PGRST202',
+      status: 404,
+      message: 'schema cache',
+    }),
+  ]) {
+    const errStub = createBankStubClient({
+      rpc: async () => ({
+        data: null,
+        error: nonPlainError as {
+          message: string;
+          code?: string;
+          status?: number;
+        },
+      }),
+    });
+    await assert.rejects(
+      () => getBankTypeFacets({ client: errStub }),
+      RateDataUnavailableError
+    );
+    await assert.rejects(
+      () => getBankItemIdsByType('state_owned', { client: errStub }),
+      RateDataUnavailableError
+    );
+  }
+
+  // Null-prototype parity for RPC response wrapper + deps + client
+  const rpcParityPlain = await getBankItemIdsByType('state_owned', {
+    client: {
+      rpc: async () => ({
+        data: [
+          null,
+          123,
+          'not-a-uuid',
+          '00000000-0000-0000-0000-000000000000',
+          new Date(),
+          [vcbUuid],
+          Object.assign([], { item_id: vcbUuid }),
+          Object.create({ item_id: vcbUuid }),
+          vcbUuid,
+          { item_id: vcbUuid },
+          { id: bidvUuid },
+        ],
+        error: null,
+      }),
+      from() {
+        throw new Error('unused');
+      },
+    },
+  });
+  const rpcParityNullProto = await getBankItemIdsByType(
+    'state_owned',
+    makeNullProto({
+      client: makeNullProto({
+        rpc: async () =>
+          makeNullProto({
+            data: [
+              null,
+              makeNullProto({ item_id: vcbUuid }),
+              makeNullProto({ id: bidvUuid }),
+            ],
+            error: null,
+          }),
+        from() {
+          throw new Error('unused');
+        },
+      }),
+    })
+  );
+  assert.deepEqual(rpcParityNullProto, rpcParityPlain);
+  assert.deepEqual(rpcParityPlain, [vcbUuid, bidvUuid]);
+
+  // Non-array / primitive / array-like bankSlugs return empty null-prototype record cleanly
+  for (const badSlugs of [
+    null,
+    undefined,
+    'bank-1',
+    123,
+    { 0: 'bank-1', length: 1 },
+    Object.create(['bank-1']),
+  ]) {
+    const res = await getBankProductCountsBatch(
+      badSlugs as unknown as readonly string[],
+      { client: createBankStubClient({}) }
+    );
+    assert.equal(Object.getPrototypeOf(res), null);
+    assert.equal(Object.keys(res).length, 0);
+
+    const cachedRes = await getCachedBankProductCountsBatch(
+      badSlugs as unknown as readonly string[]
+    );
+    assert.equal(Object.getPrototypeOf(cachedRes), null);
+    assert.equal(Object.keys(cachedRes).length, 0);
+  }
+
+  // Non-plain DB error and malformed DB response in getBankProductCountsBatch
+  const malformedDbQueryClient = createBankStubClient({
+    from: () =>
+      makeStubQuery(
+        async () =>
+          Object.create({
+            data: [{ id: catBanksId, slug: 'banks' }],
+            error: null,
+          }) as { data: unknown[] | null; error: null }
+      ),
+  });
+  const malformedDbRes = await getBankProductCountsBatch(['bank-1'], {
+    client: malformedDbQueryClient,
+  });
+  assert.equal(Object.getPrototypeOf(malformedDbRes), null);
+  assert.equal(Object.keys(malformedDbRes).length, 0);
+
+  const nonPlainDbErrClient = createBankStubClient({
+    from: () =>
+      makeStubQuery(async () => ({
+        data: null,
+        error: Object.create({
+          status: 404,
+          code: 'PGRST202',
+          message: 'schema cache',
+        }) as { message: string; code?: string; status?: number },
+      })),
+  });
+  await assert.rejects(
+    () =>
+      getBankProductCountsBatch(['bank-1'], { client: nonPlainDbErrClient }),
+    RateDataUnavailableError
+  );
+
+  // Prototype-key slugs ('constructor', 'tostring', 'hasownproperty', '__proto__', 'toString'),
+  // mismatched relation_type, Map accumulation across duplicate target slugs, and Object.create(null) parity
+  const constructorBankId = makeBankUuid(41);
+  const constructorBankIdDup = makeBankUuid(42);
+  const toStringBankId = makeBankUuid(43);
+  const hasOwnBankId = makeBankUuid(44);
+  const otherCatId = makeProductUuid('cccccccc', 77);
+  const buildBatchParityClient = (
+    useNullProto: boolean
+  ): BankDirectoryClient => {
+    const wrap = <T extends Record<string, unknown>>(obj: T): T =>
+      useNullProto ? makeNullProto(obj) : obj;
+    return wrap({
+      rpc: async () => wrap({ data: [], error: null }),
+      from: (table: string) =>
+        makeStubQuery(async ({ ins }) => {
+          if (table === 'categories') {
+            return wrap({
+              data: [
+                null,
+                Object.assign([], { id: fakeCatId, slug: 'banks' }),
+                Object.create({ id: fakeCatId, slug: 'credit-cards' }),
+                wrap({ id: catBanksId, slug: 'banks' }),
+                wrap({ id: catCreditCardsId, slug: 'credit-cards' }),
+                wrap({ id: catBankSavingsId, slug: 'bank-savings' }),
+              ],
+              error: null,
+            });
+          }
+          if (table === 'items' && Array.isArray(ins.slug)) {
+            return wrap({
+              data: [
+                null,
+                'bad-row',
+                Object.assign([], { id: fakeBankId, slug: 'bank-1' }),
+                Object.create({ id: fakeBankId, slug: 'bank-1' }),
+                wrap({ id: bankIds[0]!, slug: 'bank-1' }),
+                wrap({ id: constructorBankId, slug: 'constructor' }),
+                wrap({ id: constructorBankIdDup, slug: 'constructor' }),
+                wrap({ id: toStringBankId, slug: 'toString' }),
+                wrap({ id: hasOwnBankId, slug: 'hasOwnProperty' }),
+              ],
+              error: null,
+            });
+          }
+          if (table === 'item_relations') {
+            return wrap({
+              data: [
+                null,
+                Object.assign([], {
+                  target_item_id: bankIds[0]!,
+                  source_item_id: ccPub2,
+                }),
+                Object.create({
+                  target_item_id: bankIds[0]!,
+                  source_item_id: ccPub2,
+                }),
+                wrap({
+                  relation_type: 'part_of_chain',
+                  target_item_id: bankIds[0]!,
+                  source_item_id: ccPub2,
+                }),
+                wrap({
+                  relation_type: 'issued_by',
+                  target_item_id: bankIds[0]!,
+                  source_item_id: ccPub1,
+                }),
+                wrap({
+                  target_item_id: constructorBankId,
+                  source_item_id: ccPub1,
+                }),
+                wrap({
+                  target_item_id: constructorBankIdDup,
+                  source_item_id: savPub1,
+                }),
+                wrap({
+                  target_item_id: toStringBankId,
+                  source_item_id: savPub1,
+                }),
+                wrap({
+                  target_item_id: hasOwnBankId,
+                  source_item_id: ccPub2,
+                }),
+              ],
+              error: null,
+            });
+          }
+          if (table === 'items') {
+            return wrap({
+              data: [
+                Object.assign([], {
+                  id: ccPub2,
+                  category_id: catCreditCardsId,
+                }),
+                Object.create({ id: ccPub1, category_id: catCreditCardsId }),
+                wrap({ id: ccPub1, category_id: catCreditCardsId }),
+                wrap({ id: savPub1, category_id: catBankSavingsId }),
+                wrap({ id: ccPub2, category_id: otherCatId }),
+              ],
+              error: null,
+            });
+          }
+          return wrap({ data: [], error: null });
+        }),
+    });
+  };
+
+  const slugInputs = [
+    'bank-1',
+    'constructor',
+    'toString',
+    'hasOwnProperty',
+    '__proto__',
+    'prototype',
+  ];
+  const plainProtoKeyCounts = await getBankProductCountsBatch(slugInputs, {
+    client: buildBatchParityClient(false),
+  });
+  const nullProtoKeyCounts = await getBankProductCountsBatch(
+    slugInputs,
+    makeNullProto({ client: buildBatchParityClient(true) })
+  );
+  assert.equal(Object.getPrototypeOf(plainProtoKeyCounts), null);
+  assert.equal(Object.getPrototypeOf(nullProtoKeyCounts), null);
+  assert.deepEqual(nullProtoKeyCounts, plainProtoKeyCounts);
+  assert.equal(plainProtoKeyCounts['bank-1'], 1);
+  assert.equal(plainProtoKeyCounts['constructor'], 2);
+  assert.equal(plainProtoKeyCounts['tostring'], 1);
+  assert.equal(plainProtoKeyCounts['hasownproperty'], undefined);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(plainProtoKeyCounts, 'constructor'),
+    true
+  );
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(plainProtoKeyCounts, 'tostring'),
+    true
+  );
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(plainProtoKeyCounts, '__proto__'),
+    false
+  );
+
+  // Sparse arrays + Array.prototype[0]/[1] pollution (cleaned in try/finally)
+  await withPollutedArrayPrototype(
+    [
+      [0, { bank_type: 'state_owned', bank_count: 99 }],
+      [1, { item_id: uuid4 }],
+    ],
+    async () => {
+      const sparseFacets: unknown[] = [];
+      sparseFacets[2] = { bank_type: 'joint_stock', bank_count: 5 };
+      assert.deepEqual(normalizeBankTypeFacets(sparseFacets), [
+        { bank_type: 'joint_stock', bank_count: 5 },
+      ]);
+
+      const sparseIds: unknown[] = [];
+      sparseIds[2] = uuid3;
+      const sparseIdsClient = createBankStubClient({
+        rpc: async () => ({ data: sparseIds, error: null }),
+      });
+      assert.deepEqual(
+        await getBankItemIdsByType('state_owned', { client: sparseIdsClient }),
+        [uuid3]
+      );
+    }
+  );
+
+  await withPollutedArrayPrototype(
+    [
+      [0, 'bank-polluted'],
+      [1, 'bank-polluted-2'],
+    ],
+    async () => {
+      const sparseSlugs: string[] = [];
+      sparseSlugs[2] = 'bank-1';
+      let queriedSlugIns: readonly unknown[] = [];
+      const sparseCatRows: unknown[] = [];
+      sparseCatRows[1] = { id: catBanksId, slug: 'banks' };
+      sparseCatRows[2] = { id: catCreditCardsId, slug: 'credit-cards' };
+      const sparseItemRows: unknown[] = [];
+      sparseItemRows[1] = { id: bankIds[0]!, slug: 'bank-1' };
+      const sparseRelRows: unknown[] = [];
+      sparseRelRows[1] = {
+        target_item_id: bankIds[0]!,
+        source_item_id: ccPub1,
+      };
+      const sparseSourceRows: unknown[] = [];
+      sparseSourceRows[1] = { id: ccPub1, category_id: catCreditCardsId };
+
+      const sparseCounts = await getBankProductCountsBatch(sparseSlugs, {
+        client: createBankStubClient({
+          from(table) {
+            if (table === 'categories') {
+              return makeStubQuery(async () => ({
+                data: sparseCatRows,
+                error: null,
+              }));
+            }
+            if (table === 'items') {
+              return makeStubQuery(async ({ ins }) => {
+                if (Array.isArray(ins.slug)) {
+                  queriedSlugIns = ins.slug;
+                  return { data: sparseItemRows, error: null };
+                }
+                return { data: sparseSourceRows, error: null };
+              });
+            }
+            if (table === 'item_relations') {
+              return makeStubQuery(async () => ({
+                data: sparseRelRows,
+                error: null,
+              }));
+            }
+            throw new Error(`Unexpected table ${table}`);
+          },
+        }),
+      });
+      assert.deepEqual(queriedSlugIns, ['bank-1']);
+      assert.equal(sparseCounts['bank-1'], 1);
+      assert.equal(sparseCounts['bank-polluted'], undefined);
+
+      // Sparse slugs with only holes must not read Array.prototype[0] in getCachedBankProductCountsBatch
+      const emptySparseSlugs: string[] = new Array<string>(2);
+      const cachedSparseCounts =
+        await getCachedBankProductCountsBatch(emptySparseSlugs);
+      assert.equal(Object.getPrototypeOf(cachedSparseCounts), null);
+      assert.equal(Object.keys(cachedSparseCounts).length, 0);
+    }
+  );
+
+  await withPollutedArrayPrototype(
+    [
+      [0, { id: fakeCatId, slug: 'banks' }],
+      [1, { id: fakeBankId, slug: 'bank-1' }],
+    ],
+    async () => {
+      const sparseDbRows: unknown[] = new Array<unknown>(2);
+      sparseDbRows[2] = { id: catBanksId, slug: 'banks' };
+      sparseDbRows[3] = { id: catCreditCardsId, slug: 'credit-cards' };
+      const res = await getBankProductCountsBatch(['bank-1'], {
+        client: createBankStubClient({
+          from(table) {
+            if (table === 'categories') {
+              return makeStubQuery(async () => ({
+                data: sparseDbRows,
+                error: null,
+              }));
+            }
+            if (table === 'items') {
+              return makeStubQuery(async ({ ins }) => {
+                if (Array.isArray(ins.slug)) {
+                  const rows: unknown[] = new Array<unknown>(2);
+                  rows[2] = { id: bankIds[0]!, slug: 'bank-1' };
+                  return { data: rows, error: null };
+                }
+                const rows: unknown[] = new Array<unknown>(2);
+                rows[2] = { id: ccPub1, category_id: catCreditCardsId };
+                return { data: rows, error: null };
+              });
+            }
+            if (table === 'item_relations') {
+              const rows: unknown[] = new Array<unknown>(2);
+              rows[2] = { target_item_id: bankIds[0]!, source_item_id: ccPub1 };
+              return makeStubQuery(async () => ({ data: rows, error: null }));
+            }
+            throw new Error(`Unexpected table ${table}`);
+          },
+        }),
+      });
+      assert.equal(res['bank-1'], 1);
+    }
+  );
+
+  // Inherited Object.prototype pollution must be ignored across facets, RPCs, deps & batch counts (cleaned in try/finally)
+  let pollutedClientInvoked = false;
+  await withPollutedObjectPrototype(
+    {
+      bank_type: 'state_owned',
+      bank_count: 99,
+      count: 88,
+      item_id: uuid4,
+      id: catBanksId,
+      slug: 'banks',
+      target_item_id: bankIds[0]!,
+      source_item_id: ccPub2,
+      relation_type: 'unrelated_relation',
+      category_id: catCreditCardsId,
+      data: [{ bank_type: 'state_owned', bank_count: 99 }],
+      error: { code: '500', message: 'polluted error' },
+      code: 'PGRST202',
+      status: 404,
+      message: 'polluted error message',
+      rpc: async () => {
+        pollutedClientInvoked = true;
+        return { data: [], error: null };
+      },
+      from: () => {
+        pollutedClientInvoked = true;
+        throw new Error('polluted from should never run');
+      },
+      client: {
+        rpc: async () => {
+          pollutedClientInvoked = true;
+          return { data: [], error: null };
+        },
+        from: () => {
+          pollutedClientInvoked = true;
+          throw new Error('polluted client should never run');
+        },
+      },
+    },
+    async () => {
+      // Own properties override polluted Object.prototype, while missing own props are rejected
+      assert.deepEqual(
+        normalizeBankTypeFacets([
+          {},
+          { bank_type: 'digital_bank' },
+          { bank_count: 5 },
+          { bank_type: 'foreign', count: 3 },
+          { bank_type: 'joint_stock', bank_count: 6 },
+        ]),
+        [
+          { bank_type: 'joint_stock', bank_count: 6 },
+          { bank_type: 'foreign', bank_count: 3 },
+        ]
+      );
+
+      // Empty RPC response `{}` ignores polluted Object.prototype.data/error
+      const emptyRespStub = createBankStubClient({
+        rpc: async () => ({}) as { data: unknown; error: null },
+      });
+      assert.deepEqual(await getBankTypeFacets({ client: emptyRespStub }), []);
+      assert.deepEqual(
+        await getBankItemIdsByType('state_owned', {
+          client: createBankStubClient({
+            rpc: async () => ({
+              data: [{}, { id: uuid3 }],
+              error: null,
+            }),
+          }),
+        }),
+        [uuid3]
+      );
+
+      // Real DB error lacking own status/code/message must NOT inherit polluted 404 / PGRST202 / message
+      await assert.rejects(
+        () =>
+          getBankTypeFacets({
+            client: createBankStubClient({
+              rpc: async () => ({
+                data: null,
+                error: { code: 'ECONNRESET' } as {
+                  message: string;
+                  code?: string;
+                },
+              }),
+            }),
+          }),
+        (err: unknown) =>
+          err instanceof RateDataUnavailableError &&
+          !err.message.includes('polluted error message')
+      );
+
+      // Empty `{}` DB rows are ignored, while valid item_relations without own relation_type still count
+      const countsUnderPollution = await getBankProductCountsBatch(['bank-1'], {
+        client: createBankStubClient({
+          from: (table) =>
+            makeStubQuery(async ({ ins }) => {
+              if (table === 'categories') {
+                return {
+                  data: [
+                    {},
+                    { id: catBanksId, slug: 'banks' },
+                    { id: catCreditCardsId, slug: 'credit-cards' },
+                  ],
+                  error: null,
+                };
+              }
+              if (table === 'items' && Array.isArray(ins.slug)) {
+                return {
+                  data: [{}, { id: bankIds[0]!, slug: 'bank-1' }],
+                  error: null,
+                };
+              }
+              if (table === 'item_relations') {
+                return {
+                  data: [
+                    {},
+                    { target_item_id: bankIds[0]!, source_item_id: ccPub1 },
+                  ],
+                  error: null,
+                };
+              }
+              if (table === 'items') {
+                return {
+                  data: [{}, { id: ccPub1, category_id: catCreditCardsId }],
+                  error: null,
+                };
+              }
+              return { data: [], error: null };
+            }),
+        }),
+      });
+      assert.equal(countsUnderPollution['bank-1'], 1);
+
+      // Polluted Object.prototype.client / rpc / from must not be picked up from `{}` deps or `{}` client
+      await assert.rejects(() => getBankTypeFacets({}));
+      await assert.rejects(() =>
+        getBankTypeFacets({ client: {} as unknown as BankDirectoryClient })
+      );
+      await assert.rejects(() =>
+        getBankProductCountsBatch(['bank-1'], {
+          client: {
+            rpc: async () => ({ data: [], error: null }),
+          } as unknown as BankDirectoryClient,
+        })
+      );
+      assert.equal(pollutedClientInvoked, false);
+    }
+  );
 
   // 4. applySidebarBankTypeSelect toggles or clears ?type=<bank_type>.
   const bankTypeParams = new URLSearchParams('q=viet&sort=rating_desc');
