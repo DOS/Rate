@@ -145,6 +145,7 @@ import {
   buildOgTruthCardImage,
   buildProductNotesItemList,
   buildVerifiedReviewJsonLdNodes,
+  cleanJsonLdText,
   productJsonLdImagesOrCard,
   defaultOpenGraph,
   defaultTwitterCard,
@@ -1076,26 +1077,24 @@ export async function ProductDetailView({
     categorySlug,
     product.entity_type
   );
-  const pointsSelection =
-    !isNonRetailEntity && !isServiceEntity
-      ? selectProductPoints(productPointsData.rows, {
-          categorySlug: isCanonicalCategorySlug(categorySlug)
-            ? categorySlug
-            : undefined,
-          criterionKey: null,
-          pointsReviewCount: productPointsData.reviewCount,
-        })
-      : null;
+  const pointsSelection = selectProductPoints(productPointsData?.rows ?? [], {
+    categorySlug: isCanonicalCategorySlug(categorySlug)
+      ? categorySlug
+      : undefined,
+    criterionKey: null,
+    pointsReviewCount: productPointsData?.reviewCount ?? 0,
+  });
   const positiveNotes = pointsSelection
     ? buildProductNotesItemList(pointsSelection.pros.map((p) => p.label))
     : undefined;
   const negativeNotes = pointsSelection
     ? buildProductNotesItemList(pointsSelection.cons.map((c) => c.label))
     : undefined;
-  const jsonLdReviews =
-    !isNonRetailEntity && !isServiceEntity
-      ? buildVerifiedReviewJsonLdNodes(reviews, 3)
-      : [];
+  const jsonLdReviews = buildVerifiedReviewJsonLdNodes(
+    Array.isArray(reviews) ? reviews : [],
+    3
+  );
+  const cleanCategoryLabel = cleanJsonLdText(localizedCategoryLabel, 120);
   const verifiedJsonLdOffers =
     !isNonRetailEntity &&
     !isServiceEntity &&
@@ -1137,6 +1136,7 @@ export async function ProductDetailView({
             }),
             aggregateRating,
             categorySlug,
+            ...(cleanCategoryLabel ? { category: cleanCategoryLabel } : {}),
             isPhysicalProduct,
             ...(positiveNotes ? { positiveNotes } : {}),
             ...(negativeNotes ? { negativeNotes } : {}),
@@ -1183,6 +1183,9 @@ export async function ProductDetailView({
             ratingValue: displayUserRating,
             ratingCount: authenticCount,
             itemRelations,
+            ...(positiveNotes ? { positiveNotes } : {}),
+            ...(negativeNotes ? { negativeNotes } : {}),
+            ...(jsonLdReviews.length > 0 ? { review: jsonLdReviews } : {}),
           })
         : isOrganization
           ? (() => {
@@ -1220,6 +1223,9 @@ export async function ProductDetailView({
                 ratingValue: displayUserRating,
                 ratingCount: authenticCount,
                 itemRelations,
+                ...(positiveNotes ? { positiveNotes } : {}),
+                ...(negativeNotes ? { negativeNotes } : {}),
+                ...(jsonLdReviews.length > 0 ? { review: jsonLdReviews } : {}),
               });
             })()
           : isServiceEntity
@@ -1248,10 +1254,16 @@ export async function ProductDetailView({
                         lowPrice: heroStats.minPrice,
                         highPrice: heroStats.maxPrice,
                         offerCount: Math.max(1, heroStats.sellerCount),
+                        ...(heroStats.sellerCount > 0
+                          ? { availability: 'https://schema.org/InStock' }
+                          : {}),
                       },
                     }
                   : {}),
                 ...(aggregateRating ? { aggregateRating } : {}),
+                ...(positiveNotes ? { positiveNotes } : {}),
+                ...(negativeNotes ? { negativeNotes } : {}),
+                ...(jsonLdReviews.length > 0 ? { review: jsonLdReviews } : {}),
                 ...buildItemRelationStructuredDataLinks({
                   schemaType: 'Service',
                   itemRelations,
@@ -1266,6 +1278,7 @@ export async function ProductDetailView({
                   '@type': 'Brand',
                   name: product.brand,
                 },
+                ...(cleanCategoryLabel ? { category: cleanCategoryLabel } : {}),
                 url: canonicalUrl,
                 description: productDescription,
                 ...(jsonLdProductImages.length > 0

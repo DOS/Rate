@@ -507,6 +507,20 @@ export function siteJsonLd(
           .trim()
           .slice(0, 500)
       : '';
+  const safeKnowsAbout: string[] = [];
+  if (Array.isArray(knowsAbout)) {
+    for (let i = 0; i < knowsAbout.length; i++) {
+      if (!Object.prototype.hasOwnProperty.call(knowsAbout, i)) continue;
+      let rawEntry: unknown;
+      try {
+        rawEntry = knowsAbout[i];
+      } catch {
+        continue;
+      }
+      const cleanEntry = cleanJsonLdText(rawEntry, 200);
+      if (cleanEntry) safeKnowsAbout.push(cleanEntry);
+    }
+  }
   const organizationId = `${SITE_URL}/#organization`;
   return {
     '@context': 'https://schema.org',
@@ -518,9 +532,16 @@ export function siteJsonLd(
         url: SITE_URL,
         logo: absoluteUrl('/icon.png'),
         sameAs: ['https://github.com/DOS/Rate'],
-        knowsAbout: knowsAbout?.length
-          ? [...knowsAbout]
-          : [...SITE_KNOWS_ABOUT_EN],
+        publishingPrinciples: `${SITE_URL}/about-us`,
+        areaServed: 'VN',
+        contactPoint: {
+          '@type': 'ContactPoint',
+          contactType: 'customer support',
+          email: 'security@rate.vn',
+          url: `${SITE_URL}/contact-us`,
+        },
+        knowsAbout:
+          safeKnowsAbout.length > 0 ? safeKnowsAbout : [...SITE_KNOWS_ABOUT_EN],
       },
       {
         '@type': 'WebSite',
@@ -914,13 +935,26 @@ function truncateCodePoints(text: string, max: number): string {
   return out.trimEnd();
 }
 
-function cleanJsonLdText(value: unknown, max: number): string {
+export function cleanJsonLdText(value: unknown, max: number): string {
   if (typeof value !== 'string') return '';
   const collapsed = value
     .replace(/\p{Cc}+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   return truncateCodePoints(collapsed, max);
+}
+
+function isPlainJsonLdRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function safeJsonLdOwnProp(obj: Record<string, unknown>, key: string): unknown {
+  if (!Object.prototype.hasOwnProperty.call(obj, key)) return undefined;
+  try {
+    return obj[key];
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -976,7 +1010,14 @@ export function buildProductNotesItemList(
       : 5;
   const seen = new Set<string>();
   const items: string[] = [];
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    if (!Object.prototype.hasOwnProperty.call(lines, i)) continue;
+    let line: unknown;
+    try {
+      line = lines[i];
+    } catch {
+      continue;
+    }
     const clean = cleanJsonLdText(line, 240);
     if (!clean) continue;
     const dedupeKey = clean.toLowerCase();
@@ -994,6 +1035,37 @@ export function buildProductNotesItemList(
       name,
     })),
   };
+}
+
+/**
+ * Validate and clone a pre-built Schema.org `ItemList` for `positiveNotes` /
+ * `negativeNotes`, ignoring prototype-inherited properties, dangerous keys,
+ * and throwing getters.
+ */
+export function sanitizeProductNotesItemList(
+  raw: unknown,
+  maxItems = 5
+): ProductNotesItemList | undefined {
+  if (!isPlainJsonLdRecord(raw)) return undefined;
+  if (safeJsonLdOwnProp(raw, '@type') !== 'ItemList') return undefined;
+  const rawElements = safeJsonLdOwnProp(raw, 'itemListElement');
+  if (!Array.isArray(rawElements)) return undefined;
+  const names: string[] = [];
+  for (let i = 0; i < rawElements.length; i++) {
+    if (!Object.prototype.hasOwnProperty.call(rawElements, i)) continue;
+    let entry: unknown;
+    try {
+      entry = rawElements[i];
+    } catch {
+      continue;
+    }
+    if (!isPlainJsonLdRecord(entry)) continue;
+    const name = safeJsonLdOwnProp(entry, 'name');
+    if (typeof name === 'string') {
+      names.push(name);
+    }
+  }
+  return buildProductNotesItemList(names, maxItems);
 }
 
 export interface JsonLdReviewInput {
@@ -1053,45 +1125,62 @@ export function buildVerifiedReviewJsonLdNodes(
       ? Math.min(20, Math.floor(maxItems))
       : 3;
   const out: VerifiedReviewJsonLdNode[] = [];
-  for (const review of reviews) {
-    if (!review || typeof review !== 'object' || Array.isArray(review)) {
+  for (let i = 0; i < reviews.length; i++) {
+    if (!Object.prototype.hasOwnProperty.call(reviews, i)) continue;
+    let review: unknown;
+    try {
+      review = reviews[i];
+    } catch {
       continue;
     }
-    if (review.include_in_rating !== true) continue;
+    if (!isPlainJsonLdRecord(review)) {
+      continue;
+    }
+    if (safeJsonLdOwnProp(review, 'include_in_rating') !== true) continue;
+    const verdict = safeJsonLdOwnProp(review, 'verdict');
     if (
-      review.verdict === 'fake' ||
-      review.verdict === 'suspicious' ||
-      review.verdict === 'unanalyzed'
+      verdict === 'fake' ||
+      verdict === 'suspicious' ||
+      verdict === 'unanalyzed'
     ) {
       continue;
     }
+    const helpfulnessWeight = safeJsonLdOwnProp(review, 'helpfulness_weight');
     if (
-      review.helpfulness_weight !== undefined &&
-      review.helpfulness_weight !== null &&
-      (typeof review.helpfulness_weight !== 'number' ||
-        !Number.isFinite(review.helpfulness_weight) ||
-        review.helpfulness_weight <= 0)
+      helpfulnessWeight !== undefined &&
+      helpfulnessWeight !== null &&
+      (typeof helpfulnessWeight !== 'number' ||
+        !Number.isFinite(helpfulnessWeight) ||
+        helpfulnessWeight <= 0)
     ) {
       continue;
     }
-    const authorName = cleanJsonLdText(review.author_name, 120);
+    const authorName = cleanJsonLdText(
+      safeJsonLdOwnProp(review, 'author_name'),
+      120
+    );
     if (!authorName) continue;
+    const rawRatingProp = safeJsonLdOwnProp(review, 'rating_star');
     const rawRating =
-      typeof review.rating_star === 'number' ? review.rating_star : Number.NaN;
+      typeof rawRatingProp === 'number' ? rawRatingProp : Number.NaN;
     if (!Number.isFinite(rawRating) || rawRating < 1 || rawRating > 5) {
       continue;
     }
     const ratingValue = Number(rawRating.toFixed(2));
     const reviewBody =
-      cleanJsonLdText(review.writer_verdict, 500) ||
-      cleanJsonLdText(review.comment, 500);
+      cleanJsonLdText(safeJsonLdOwnProp(review, 'writer_verdict'), 500) ||
+      cleanJsonLdText(safeJsonLdOwnProp(review, 'comment'), 500);
     if (!reviewBody) continue;
-    const datePublished = sanitizeIsoDatePublished(review.created_at);
-    const positiveNotes = Array.isArray(review.writer_pros)
-      ? buildProductNotesItemList(review.writer_pros)
+    const datePublished = sanitizeIsoDatePublished(
+      safeJsonLdOwnProp(review, 'created_at')
+    );
+    const rawPros = safeJsonLdOwnProp(review, 'writer_pros');
+    const rawCons = safeJsonLdOwnProp(review, 'writer_cons');
+    const positiveNotes = Array.isArray(rawPros)
+      ? buildProductNotesItemList(rawPros)
       : undefined;
-    const negativeNotes = Array.isArray(review.writer_cons)
-      ? buildProductNotesItemList(review.writer_cons)
+    const negativeNotes = Array.isArray(rawCons)
+      ? buildProductNotesItemList(rawCons)
       : undefined;
     out.push({
       '@type': 'Review',
@@ -1103,6 +1192,90 @@ export function buildVerifiedReviewJsonLdNodes(
       reviewRating: {
         '@type': 'Rating',
         ratingValue,
+        bestRating: 5,
+        worstRating: 1,
+      },
+      reviewBody,
+      ...(positiveNotes ? { positiveNotes } : {}),
+      ...(negativeNotes ? { negativeNotes } : {}),
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/**
+ * Validate and clone pre-built Schema.org `Review` nodes on the strict 1-5
+ * star scale, rejecting out-of-range ratings, prototype-inherited fields, and
+ * throwing getters.
+ */
+export function sanitizeVerifiedReviewJsonLdNodes(
+  reviews: unknown,
+  maxItems = 3
+): VerifiedReviewJsonLdNode[] {
+  if (!Array.isArray(reviews)) return [];
+  const limit =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems > 0
+      ? Math.min(20, Math.floor(maxItems))
+      : 3;
+  const out: VerifiedReviewJsonLdNode[] = [];
+  for (let i = 0; i < reviews.length; i++) {
+    if (!Object.prototype.hasOwnProperty.call(reviews, i)) continue;
+    let entry: unknown;
+    try {
+      entry = reviews[i];
+    } catch {
+      continue;
+    }
+    if (!isPlainJsonLdRecord(entry)) continue;
+    if (safeJsonLdOwnProp(entry, '@type') !== 'Review') continue;
+    const rawAuthor = safeJsonLdOwnProp(entry, 'author');
+    if (!isPlainJsonLdRecord(rawAuthor)) continue;
+    if (safeJsonLdOwnProp(rawAuthor, '@type') !== 'Person') continue;
+    const authorName = cleanJsonLdText(
+      safeJsonLdOwnProp(rawAuthor, 'name'),
+      120
+    );
+    if (!authorName) continue;
+    const rawRatingObj = safeJsonLdOwnProp(entry, 'reviewRating');
+    if (!isPlainJsonLdRecord(rawRatingObj)) continue;
+    const rawBest = safeJsonLdOwnProp(rawRatingObj, 'bestRating');
+    if (rawBest !== undefined && rawBest !== 5) continue;
+    const rawWorst = safeJsonLdOwnProp(rawRatingObj, 'worstRating');
+    if (rawWorst !== undefined && rawWorst !== 1) continue;
+    const rawRatingVal = safeJsonLdOwnProp(rawRatingObj, 'ratingValue');
+    if (
+      typeof rawRatingVal !== 'number' ||
+      !Number.isFinite(rawRatingVal) ||
+      rawRatingVal < 1 ||
+      rawRatingVal > 5
+    ) {
+      continue;
+    }
+    const reviewBody = cleanJsonLdText(
+      safeJsonLdOwnProp(entry, 'reviewBody'),
+      500
+    );
+    if (!reviewBody) continue;
+    const datePublished = sanitizeIsoDatePublished(
+      safeJsonLdOwnProp(entry, 'datePublished')
+    );
+    const positiveNotes = sanitizeProductNotesItemList(
+      safeJsonLdOwnProp(entry, 'positiveNotes')
+    );
+    const negativeNotes = sanitizeProductNotesItemList(
+      safeJsonLdOwnProp(entry, 'negativeNotes')
+    );
+    out.push({
+      '@type': 'Review',
+      author: {
+        '@type': 'Person',
+        name: authorName,
+      },
+      ...(datePublished ? { datePublished } : {}),
+      reviewRating: {
+        '@type': 'Rating',
+        ratingValue: Number(rawRatingVal.toFixed(2)),
         bestRating: 5,
         worstRating: 1,
       },
@@ -1490,39 +1663,78 @@ export function safeExternalHttpUrl(raw: unknown): string | null {
 export interface MerchantDetailJsonLdInput {
   readonly id: string;
   readonly name: string;
+  readonly description?: string | null;
   readonly externalUrl?: string | null;
   readonly homeLabel: string;
   readonly merchantsLabel: string;
   readonly ratingStar?: number | null;
   readonly totalReviews?: number | null;
+  readonly recentReviews?: readonly JsonLdReviewInput[] | null;
+  readonly reviews?: readonly JsonLdReviewInput[] | null;
 }
 
 /**
  * Build Schema.org `@graph` JSON-LD for a merchant profile page combining
- * `BreadcrumbList` and hardened `OnlineStore` (DOS/Rate#2714).
+ * `BreadcrumbList` and hardened `OnlineStore` (DOS/Rate#2714, #2989).
  */
 export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
+  const record = isPlainJsonLdRecord(input) ? input : null;
+  const rawIdVal = record ? safeJsonLdOwnProp(record, 'id') : undefined;
   const rawId =
-    typeof input.id === 'string'
-      ? input.id.replace(/\p{Cc}+/gu, '').trim()
+    typeof rawIdVal === 'string'
+      ? rawIdVal.replace(/\p{Cc}+/gu, '').trim()
       : '';
   const canonicalUrl = rawId
     ? absoluteUrl(`/merchants/${encodeURIComponent(rawId)}`)
     : absoluteUrl('/merchants');
-  const safeName = cleanJsonLdText(input.name, 200);
-  const safeSameAs = safeExternalHttpUrl(input.externalUrl);
+  const safeName = cleanJsonLdText(
+    record ? safeJsonLdOwnProp(record, 'name') : undefined,
+    200
+  );
+  const safeDescription = cleanJsonLdText(
+    record ? safeJsonLdOwnProp(record, 'description') : undefined,
+    500
+  );
+  const safeSameAs = safeExternalHttpUrl(
+    record ? safeJsonLdOwnProp(record, 'externalUrl') : undefined
+  );
+  const rawRatingStar = record
+    ? safeJsonLdOwnProp(record, 'ratingStar')
+    : undefined;
+  const rawTotalReviews = record
+    ? safeJsonLdOwnProp(record, 'totalReviews')
+    : undefined;
   const hasAggregateRating =
-    typeof input.ratingStar === 'number' &&
-    Number.isFinite(input.ratingStar) &&
-    input.ratingStar > 0 &&
-    input.ratingStar <= 5 &&
-    typeof input.totalReviews === 'number' &&
-    Number.isSafeInteger(input.totalReviews) &&
-    input.totalReviews > 0;
+    typeof rawRatingStar === 'number' &&
+    Number.isFinite(rawRatingStar) &&
+    rawRatingStar > 0 &&
+    rawRatingStar <= 5 &&
+    typeof rawTotalReviews === 'number' &&
+    Number.isSafeInteger(rawTotalReviews) &&
+    rawTotalReviews > 0;
+  const rawReviews = record
+    ? (safeJsonLdOwnProp(record, 'recentReviews') ??
+      safeJsonLdOwnProp(record, 'reviews'))
+    : undefined;
+  const safeReviews = Array.isArray(rawReviews)
+    ? buildVerifiedReviewJsonLdNodes(rawReviews, 3)
+    : [];
 
+  const homeLabelVal = record
+    ? safeJsonLdOwnProp(record, 'homeLabel')
+    : undefined;
+  const merchantsLabelVal = record
+    ? safeJsonLdOwnProp(record, 'merchantsLabel')
+    : undefined;
   const breadcrumb = buildBreadcrumbListNode([
-    { name: input.homeLabel, item: SITE_URL },
-    { name: input.merchantsLabel, item: absoluteUrl('/merchants') },
+    {
+      name: typeof homeLabelVal === 'string' ? homeLabelVal : '',
+      item: SITE_URL,
+    },
+    {
+      name: typeof merchantsLabelVal === 'string' ? merchantsLabelVal : '',
+      item: absoluteUrl('/merchants'),
+    },
     { name: safeName, item: canonicalUrl },
   ]);
 
@@ -1530,18 +1742,21 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
     '@type': 'OnlineStore' as const,
     name: safeName,
     url: canonicalUrl,
+    areaServed: 'VN' as const,
+    ...(safeDescription ? { description: safeDescription } : {}),
     ...(safeSameAs ? { sameAs: [safeSameAs] } : {}),
     ...(hasAggregateRating
       ? {
           aggregateRating: {
             '@type': 'AggregateRating' as const,
-            ratingValue: Number(input.ratingStar!.toFixed(2)),
-            reviewCount: input.totalReviews!,
+            ratingValue: Number((rawRatingStar as number).toFixed(2)),
+            reviewCount: rawTotalReviews as number,
             bestRating: 5,
             worstRating: 1,
           },
         }
       : {}),
+    ...(safeReviews.length > 0 ? { review: safeReviews } : {}),
   };
 
   return {

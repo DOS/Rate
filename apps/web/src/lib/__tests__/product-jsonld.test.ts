@@ -47,6 +47,7 @@ const group = buildItemProductGroupNode({
   description: 'x',
   images: productJsonLdImagesOrCard([], card),
   categorySlug: 'air-conditioners',
+  category: '  Air\u0000 Conditioners  ',
   positiveNotes: buildProductNotesItemList(['Fast cooling', 'Quiet inverter']),
   negativeNotes: buildProductNotesItemList(['Plastic remote']),
   review: buildVerifiedReviewJsonLdNodes([
@@ -70,6 +71,7 @@ const group = buildItemProductGroupNode({
   ],
 });
 assert.deepEqual(group.image, [card]);
+assert.equal(group.category, 'Air Conditioners');
 assert.ok(group.positiveNotes);
 assert.ok(group.negativeNotes);
 assert.ok(Array.isArray(group.review) && group.review.length === 1);
@@ -433,6 +435,7 @@ async function runItemPageGuardTests(): Promise<void> {
 
   const protoOptionsBase = {
     categorySlug: 'smartphones',
+    category: 'Inherited Category',
     isPhysicalProduct: true,
     aggregateRating: { '@type': 'AggregateRating', ratingValue: 4.9 },
     positiveNotes: buildProductNotesItemList(['Inherited pro']),
@@ -500,6 +503,7 @@ async function runItemPageGuardTests(): Promise<void> {
     ],
   });
   const protoGroup = buildItemProductGroupNode(protoInput);
+  assert.equal('category' in protoGroup, false);
   assert.equal('aggregateRating' in protoGroup, false);
   assert.equal('positiveNotes' in protoGroup, false);
   assert.equal('negativeNotes' in protoGroup, false);
@@ -710,6 +714,7 @@ async function runItemPageGuardTests(): Promise<void> {
     canonicalUrl: 'https://rate.vn/smartphones/apple-iphone-17',
     description: 'Flagship phone',
     categorySlug: 'smartphones',
+    category: 'Smartphones',
     images: [
       {
         '@type': 'ImageObject',
@@ -752,6 +757,19 @@ async function runItemPageGuardTests(): Promise<void> {
   assert.deepEqual(
     buildItemProductGroupNode(nullProtoGroupInput),
     buildItemProductGroupNode(plainGroupInput)
+  );
+  const throwingCategoryInput = {
+    ...plainGroupInput,
+  } as Record<string, unknown>;
+  Object.defineProperty(throwingCategoryInput, 'category', {
+    enumerable: true,
+    get() {
+      throw new Error('boom-category');
+    },
+  });
+  assert.equal(
+    'category' in buildItemProductGroupNode(throwingCategoryInput as never),
+    false
   );
 }
 
