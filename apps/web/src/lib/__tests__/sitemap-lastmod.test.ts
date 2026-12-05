@@ -1945,6 +1945,159 @@ async function main() {
         slimSitemapPaths.has('/earbuds/opaque-item-specs'),
       'sitemap() must resolve canonical category URLs for both slimmed and fallback rows'
     );
+
+    const { buildSitemapProductEntries, sanitizeSitemapImageUrl } =
+      await import('../../app/sitemap');
+
+    for (const productPath of [
+      '/smartphones/resolved-phone-1',
+      '/tablets/opaque-item-meta',
+      '/earbuds/opaque-item-specs',
+    ]) {
+      const entry = slimSitemapEntries.find(
+        (e) => new URL(e.url).pathname === productPath
+      );
+      assert.ok(
+        entry?.images && entry.images.length === 1,
+        `sitemap() product entry ${productPath} must emit a primary image`
+      );
+      const imageLoc = entry.images[0]!;
+      assert.equal(
+        /(?:[<>"'\\]|&(?!amp;))/.test(imageLoc),
+        false,
+        `sitemap() image URL ${imageLoc} must be XML-safe without unescaped entities`
+      );
+      const parsedImage = new URL(imageLoc.replace(/&amp;/g, '&'));
+      assert.equal(parsedImage.origin, 'https://rate.vn');
+      assert.equal(parsedImage.pathname, '/api/v1/rate/og');
+      assert.equal(parsedImage.searchParams.get('type'), 'product');
+      assert.ok(parsedImage.searchParams.get('slug'));
+    }
+
+    assert.equal(
+      sanitizeSitemapImageUrl('/img/devices/apple-iphone-16-128gb.jpg'),
+      'https://rate.vn/img/devices/apple-iphone-16-128gb.jpg'
+    );
+    assert.equal(
+      sanitizeSitemapImageUrl(
+        '/api/v1/rate/og?type=product&slug=highlands-coffee&locale=vi'
+      ),
+      'https://rate.vn/api/v1/rate/og?type=product&amp;slug=highlands-coffee&amp;locale=vi'
+    );
+    for (const unsafeUrl of [
+      '',
+      '   ',
+      'http://rate.vn/img/devices/apple-iphone-16-128gb.jpg',
+      'https://evil.example/photo.jpg',
+      'https://cdn2.fptshop.com.vn/unsafe/photo.jpg',
+      '//rate.vn/img/devices/apple-iphone-16-128gb.jpg',
+      '/img/../secret.png',
+      'javascript:alert(1)',
+      'https://user:pass@rate.vn/img/a.jpg',
+      'https://rate.vn:8443/img/a.jpg',
+      'https://rate.vn/img/a.jpg?x=<script>',
+      'https://rate.vn/img/a.jpg"onload="1',
+      "https://rate.vn/img/a.jpg'",
+    ]) {
+      assert.equal(
+        sanitizeSitemapImageUrl(unsafeUrl),
+        null,
+        `sanitizeSitemapImageUrl must reject unsafe input: ${unsafeUrl}`
+      );
+    }
+
+    const imageEntries = buildSitemapProductEntries({
+      products: [
+        {
+          slug: 'apple-iphone-16-128gb',
+          category_id: CAT_SMARTPHONES,
+          metadata: null,
+          updated_at: '2026-10-23T00:00:00Z',
+        },
+        {
+          slug: 'Apple-iPhone-16-Pro-Max',
+          category_id: CAT_SMARTPHONES,
+          metadata: null,
+          updated_at: '2026-10-23T00:00:00Z',
+        },
+        {
+          slug: 'Custom-Candidate-Phone',
+          category_id: CAT_SMARTPHONES,
+          metadata: null,
+          updated_at: '2026-10-23T00:00:00Z',
+        },
+        {
+          slug: 'highlands-coffee',
+          category_id: null,
+          metadata: { category_slug: 'chains' },
+          updated_at: '2026-10-23T00:00:00Z',
+        },
+        {
+          slug: `too-long-slug-${'a'.repeat(120)}`,
+          category_id: CAT_SMARTPHONES,
+          metadata: null,
+          updated_at: '2026-10-23T00:00:00Z',
+        },
+      ],
+      categorySlugById: new Map([[CAT_SMARTPHONES, 'smartphones']]),
+      variantsByItemSlug: new Map([
+        [
+          'Apple-iPhone-16-Pro-Max',
+          ['apple-iphone-16-pro-max-512gb', 'apple-iphone-16-pro-max-256gb'],
+        ],
+      ]),
+      candidateProducts: [
+        {
+          ...makeCatalogProduct({
+            id: 'mp-custom-local',
+            slug: 'custom-candidate-phone-256gb',
+            name: 'Custom Candidate Phone 256GB',
+            brand: 'Custom',
+            categoryId: CAT_SMARTPHONES,
+            categorySlug: 'smartphones',
+            minPrice: 15_000_000,
+            ratingScore: 4.5,
+            expertRating: 8.5,
+          }),
+          thumbnail: '/img/custom-candidate.png',
+        } as unknown as MasterProduct,
+        {
+          ...makeCatalogProduct({
+            id: 'mp-external-thumb',
+            slug: 'highlands-coffee',
+            name: 'Highlands Coffee',
+            brand: 'Highlands',
+            categoryId: 'cat-chains',
+            categorySlug: 'chains',
+            minPrice: 0,
+            ratingScore: 4.5,
+            expertRating: 8.5,
+          }),
+          thumbnail: 'https://cdn2.external.example/highlands.jpg',
+        } as unknown as MasterProduct,
+      ],
+      itemSlugs: new Map([
+        ['custom-candidate-phone-256gb', 'Custom-Candidate-Phone'],
+      ]),
+    });
+
+    assert.deepEqual(imageEntries[0]?.images, [
+      'https://rate.vn/img/devices/apple-iphone-16-128gb.jpg',
+    ]);
+    assert.deepEqual(imageEntries[1]?.images, [
+      'https://rate.vn/img/devices/apple-iphone-16-pro-max-256gb.jpg',
+    ]);
+    assert.deepEqual(imageEntries[2]?.images, [
+      'https://rate.vn/img/custom-candidate.png',
+    ]);
+    assert.deepEqual(imageEntries[3]?.images, [
+      'https://rate.vn/api/v1/rate/og?type=product&amp;slug=highlands-coffee&amp;locale=vi',
+    ]);
+    assert.equal(
+      'images' in (imageEntries[4] ?? {}),
+      false,
+      'invalid/overlong slug without local photo must omit generic share image'
+    );
   } finally {
     globalThis.fetch = prevFetch;
     if (prevSupabaseUrl === undefined) {

@@ -14,8 +14,10 @@ import {
   getCachedSitemapRows,
   getMasterProductCategorySlug,
   getMasterProductHref,
+  resolveProductImageUrl,
   sanitizeCachedProductSlug,
 } from '@/server/rate';
+import { SHARE_IMAGE, buildOgTruthCardPath } from '@/lib/seo';
 import {
   buildPopular1v1BattlesForCategory,
   rankMasterProductsForLeaderboard,
@@ -593,6 +595,168 @@ export function capSitemapEntries<T>(
   return entries.slice(0, limit);
 }
 
+export interface SitemapProductRowInput {
+  readonly slug: string;
+  readonly category_id: string | null;
+  readonly metadata: Record<string, unknown> | null;
+  readonly specifications?: Record<string, unknown> | null;
+  readonly updated_at: string | null;
+}
+
+export interface BuildSitemapProductEntriesOptions {
+  readonly products: readonly SitemapProductRowInput[];
+  readonly categorySlugById?: ReadonlyMap<string, string> | null;
+  readonly variantsByItemSlug?: ReadonlyMap<string, readonly string[]> | null;
+  readonly candidateProducts?: readonly MasterProduct[] | null;
+  readonly itemSlugs?: ReadonlyMap<string, string> | null;
+  readonly baseUrl?: string;
+}
+
+/**
+ * Validates and normalizes a product or place image URL to an HTTPS first-party
+ * `baseUrl` URL safe for Next.js `<image:loc>` XML serialization.
+ */
+export function sanitizeSitemapImageUrl(
+  rawUrl: unknown,
+  rawBaseUrl: string = baseUrl
+): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  const cleaned = rawUrl.trim();
+  if (
+    !cleaned ||
+    cleaned.length > 2048 ||
+    /[\s\p{Cc}\p{Cf}<>'"\\]/u.test(cleaned) ||
+    cleaned.startsWith('//') ||
+    cleaned.includes('..')
+  ) {
+    return null;
+  }
+  try {
+    const baseParsed = new URL(rawBaseUrl.replace(/\/$/, ''));
+    if (baseParsed.protocol !== 'https:') return null;
+    const parsed = cleaned.startsWith('/')
+      ? new URL(cleaned, baseParsed.origin)
+      : new URL(cleaned);
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.origin !== baseParsed.origin ||
+      parsed.username ||
+      parsed.password ||
+      (parsed.port !== '' && parsed.port !== baseParsed.port)
+    ) {
+      return null;
+    }
+    // Next.js resolveSitemap interpolates <image:loc> without XML escaping.
+    return parsed.toString().replace(/&/g, '&amp;');
+  } catch {
+    return null;
+  }
+}
+
+function buildLocalCandidateImageLookup(
+  candidateProducts: readonly MasterProduct[] | null | undefined,
+  itemSlugs: ReadonlyMap<string, string> | null | undefined,
+  cleanBaseUrl: string
+): Map<string, string> {
+  const imageBySlug = new Map<string, string>();
+  if (!Array.isArray(candidateProducts)) return imageBySlug;
+  for (const candidate of candidateProducts) {
+    if (!candidate || typeof candidate !== 'object' || !candidate.slug) {
+      continue;
+    }
+    const resolved = sanitizeSitemapImageUrl(
+      resolveProductImageUrl(candidate),
+      cleanBaseUrl
+    );
+    if (!resolved) continue;
+    const variantKey = candidate.slug.toLowerCase();
+    if (!imageBySlug.has(variantKey)) {
+      imageBySlug.set(variantKey, resolved);
+    }
+    const mappedItemSlug = itemSlugs?.get(candidate.slug);
+    if (mappedItemSlug) {
+      const itemKey = mappedItemSlug.toLowerCase();
+      if (!imageBySlug.has(itemKey)) {
+        imageBySlug.set(itemKey, resolved);
+      }
+    }
+  }
+  return imageBySlug;
+}
+
+function resolveSitemapProductImage(
+  slug: string,
+  variantsByItemSlug: ReadonlyMap<string, readonly string[]> | null | undefined,
+  localImageBySlug: ReadonlyMap<string, string>,
+  cleanBaseUrl: string
+): string | null {
+  const directLocal = sanitizeSitemapImageUrl(
+    resolveProductImageUrl(slug),
+    cleanBaseUrl
+  );
+  if (directLocal) return directLocal;
+
+  const variantSlugs = variantsByItemSlug?.get(slug);
+  if (variantSlugs) {
+    for (const variantSlug of variantSlugs) {
+      const variantLocal = sanitizeSitemapImageUrl(
+        resolveProductImageUrl(variantSlug),
+        cleanBaseUrl
+      );
+      if (variantLocal) return variantLocal;
+    }
+  }
+
+  const candidateLocal = localImageBySlug.get(slug.toLowerCase());
+  if (candidateLocal) return candidateLocal;
+
+  const ogPath = buildOgTruthCardPath({ type: 'product', slug });
+  if (ogPath === SHARE_IMAGE.url) return null;
+  return sanitizeSitemapImageUrl(ogPath, cleanBaseUrl);
+}
+
+/**
+ * Builds canonical product and place sitemap entries with validated HTTPS
+ * `rate.vn` image URLs (local device photos first, canonical product OG truth
+ * card fallback).
+ */
+export function buildSitemapProductEntries(
+  options: BuildSitemapProductEntriesOptions
+): MetadataRoute.Sitemap {
+  if (!Array.isArray(options.products) || options.products.length === 0) {
+    return [];
+  }
+  const cleanBaseUrl = (options.baseUrl || baseUrl).replace(/\/$/, '');
+  const localImageBySlug = buildLocalCandidateImageLookup(
+    options.candidateProducts,
+    options.itemSlugs,
+    cleanBaseUrl
+  );
+
+  return options.products.map((product) => {
+    const lastModified = rowLastModified(product.updated_at);
+    const imageUrl =
+      typeof product.slug === 'string' && product.slug
+        ? resolveSitemapProductImage(
+            product.slug,
+            options.variantsByItemSlug,
+            localImageBySlug,
+            cleanBaseUrl
+          )
+        : null;
+    return {
+      url: `${cleanBaseUrl}${getMasterProductHref(
+        product,
+        options.categorySlugById ?? undefined
+      )}`,
+      ...(lastModified ? { lastModified } : {}),
+      ...(imageUrl ? { images: [imageUrl] } : {}),
+      changeFrequency: 'daily',
+      priority: 0.85,
+    };
+  });
+}
+
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   try {
     // Product and merchant URLs come from the whole catalogue; the curated
@@ -681,17 +845,14 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       }))
     );
 
-    const productEntries: MetadataRoute.Sitemap = rows.products.map(
-      (product) => {
-        const lastModified = rowLastModified(product.updated_at);
-        return {
-          url: `${baseUrl}${getMasterProductHref(product, catSlugById)}`,
-          ...(lastModified ? { lastModified } : {}),
-          changeFrequency: 'daily',
-          priority: 0.85,
-        };
-      }
-    );
+    const productEntries = buildSitemapProductEntries({
+      products: rows.products,
+      categorySlugById: catSlugById,
+      variantsByItemSlug,
+      candidateProducts,
+      itemSlugs,
+      baseUrl,
+    });
 
     const merchantEntries: MetadataRoute.Sitemap = rows.merchants.map(
       (merchant) => {
