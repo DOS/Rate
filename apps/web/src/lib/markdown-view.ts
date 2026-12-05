@@ -1,3 +1,4 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { getRatingCriteria, plausibleOffers } from '@repo/shared-data/rules';
 import type { RadarSignal } from '@/lib/deal-radar';
 import { formatListingPrice, formatPlainPercent } from '@/lib/locale-format';
@@ -45,7 +46,63 @@ import type {
 } from '@/server/rate/deals';
 
 export const CANONICAL_RATE_ORIGIN = 'https://rate.vn';
+export const MARKDOWN_NEGOTIATED_HEADER = 'x-rate-markdown-negotiated';
+export const MARKDOWN_COOKIE_LOCALE_HEADER = 'x-rate-markdown-cookie-locale';
 const MAX_MARKDOWN_OUTPUT_BYTES = 32_768;
+const MARKDOWN_NEGOTIATION_KEY_SYMBOL = Symbol.for(
+  'rate.markdownNegotiationFallbackKey'
+);
+
+function getMarkdownNegotiationKey(): string | Buffer {
+  const envKey =
+    process.env.RATE_REVALIDATE_SECRET?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (envKey) return envKey;
+  const globalStore = globalThis as Record<symbol, Buffer | undefined>;
+  let fallback = globalStore[MARKDOWN_NEGOTIATION_KEY_SYMBOL];
+  if (!fallback) {
+    fallback = randomBytes(32);
+    globalStore[MARKDOWN_NEGOTIATION_KEY_SYMBOL] = fallback;
+  }
+  return fallback;
+}
+
+/**
+ * Signs an internal Markdown negotiation proof binding canonical path, resolved
+ * locale, and whether locale came from a `NEXT_LOCALE` cookie so external callers
+ * cannot spoof negotiated indexability or cache bypass headers on `/api/v1/rate/markdown`.
+ */
+export function createMarkdownNegotiationProof(
+  path: string,
+  locale: string,
+  hasCookie = false
+): string {
+  const payload = `${path}|${locale}|${hasCookie ? 'cookie' : 'hdr'}`;
+  return createHmac('sha256', getMarkdownNegotiationKey())
+    .update(payload)
+    .digest('base64url');
+}
+
+/**
+ * Verifies an internal Markdown negotiation proof in constant time.
+ */
+export function verifyMarkdownNegotiationProof(
+  proof: string | null | undefined,
+  path: string,
+  locale: string,
+  hasCookie = false
+): boolean {
+  if (typeof proof !== 'string' || proof.length === 0 || proof.length > 128) {
+    return false;
+  }
+  const expected = createMarkdownNegotiationProof(path, locale, hasCookie);
+  const actualBuf = Buffer.from(proof, 'utf8');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  if (actualBuf.length !== expectedBuf.length) {
+    return false;
+  }
+  return timingSafeEqual(actualBuf, expectedBuf);
+}
 
 const STATIC_ASSET_EXT_RE =
   /\.(?:png|jpe?g|gif|webp|avif|svg|ico|css|js|mjs|cjs|map|json|xml|txt|woff2?|ttf|eot|pdf|zip|rsc)$/i;
@@ -116,6 +173,58 @@ export function prefersMarkdownAccept(acceptHeader: string | null): boolean {
   if (markdownQ <= 0) return false;
   if (htmlQ !== null) return markdownQ > htmlQ;
   return true;
+}
+
+const SUPPORTED_MARKDOWN_LOCALES = new Set<SupportedRateLocale>([
+  'vi',
+  'en',
+  'cs',
+]);
+
+/**
+ * RFC 9110 `Accept-Language` q-weight parser used ONLY for `Accept: text/markdown`
+ * negotiation when no `NEXT_LOCALE` cookie is set. Matches primary subtags
+ * (e.g. `en-US` -> `'en'`, `cs-CZ` -> `'cs'`, `vi-VN` -> `'vi'`), ignores `q=0`
+ * and invalid entries, and falls back to `defaultLocale` (`'vi'`).
+ */
+export function resolvePreferredMarkdownLocale(
+  acceptLanguageHeader: string | null,
+  defaultLocale: SupportedRateLocale = 'vi'
+): SupportedRateLocale {
+  if (
+    typeof acceptLanguageHeader !== 'string' ||
+    acceptLanguageHeader.trim().length === 0
+  ) {
+    return defaultLocale;
+  }
+
+  let bestLocale: SupportedRateLocale | null = null;
+  let bestQ = 0;
+
+  for (const rawRange of acceptLanguageHeader.slice(0, 1024).split(',')) {
+    const trimmed = rawRange.trim();
+    if (!trimmed) continue;
+    const [rawTag, ...params] = trimmed.split(';');
+    const tag = (rawTag ?? '').trim().toLowerCase();
+    if (
+      !tag ||
+      tag === '*' ||
+      !/^[a-z]{2,3}(?:[-_][a-z0-9]{1,8})*$/.test(tag)
+    ) {
+      continue;
+    }
+    const primary = tag.split(/[-_]/)[0] as SupportedRateLocale;
+    if (!SUPPORTED_MARKDOWN_LOCALES.has(primary)) continue;
+
+    const q = parseMediaRangeQ(params);
+    if (q === null || q <= 0) continue;
+    if (q > bestQ) {
+      bestQ = q;
+      bestLocale = primary;
+    }
+  }
+
+  return bestLocale ?? defaultLocale;
 }
 
 function isValidMarkdownSlug(raw: string, maxLength = 120): boolean {
@@ -1137,7 +1246,7 @@ export function renderDevelopersMarkdown(
     '',
     '## Content Negotiation & Localization',
     '',
-    '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept` and `X-Robots-Tag: noindex`.',
+    '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept, Accept-Language`, `Content-Signal`, `X-Markdown-Tokens`, and canonical `Link` headers (direct `/api/v1/rate/markdown` requests retain `X-Robots-Tag: noindex`).',
     `- Direct Markdown Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path={route}&locale=vi|en|cs`,
     '- Supported Locales: `?locale=vi|en|cs` (`vi` default, `en`, `cs`).',
     '',
