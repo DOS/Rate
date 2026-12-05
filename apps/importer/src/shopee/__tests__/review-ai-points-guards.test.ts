@@ -651,7 +651,7 @@ test('parseDosAiJsonResponse and dosAiReviewAiClient inspect Fetch Response prot
   );
 });
 
-test('aiCandidates, buildRequests, collectBatch, monthSpendUsd handle > 50_000 catalog items without truncation and fail closed at 2_000_001', () => {
+test('aiCandidates, buildRequests, collectBatch, monthSpendUsd handle > 50_000 catalog items without truncation and fail closed at 2_000_001', async () => {
   const categories: CategoryRow[] = [{ id: CAT_PHONES, slug: 'smartphones' }];
   const masters: PointMasterRow[] = [{ id: MASTER_PHONE, category_id: CAT_PHONES }];
   const listings: AiListingRow[] = [{ id: 'l1', cluster_id: MASTER_PHONE, origin: 'crawl' }];
@@ -809,7 +809,7 @@ test('aiCandidates, buildRequests, collectBatch, monthSpendUsd handle > 50_000 c
     () => monthSpendUsd(oversized, 'dos', NOW),
     /Catalog array exceeds maximum length 2000000/
   );
-  assert.rejects(
+  await assert.rejects(
     () => storeAiRows({} as RateSupabaseClient, oversized),
     /Catalog array exceeds maximum length 2000000/
   );
