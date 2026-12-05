@@ -742,5 +742,8 @@ export function localizedSpecValue(
   const hasEnglishWords = (text.match(/\p{L}+/gu) ?? []).some(
     (word) => /^[a-z]{2,}$/.test(word) && !UNTRANSLATED_TOKENS.has(word)
   );
-  return text === source && hasEnglishWords ? { text, lang: 'en' } : { text };
+  // A kept English value only gains the Czech decimal comma (DOS/Rate#2800).
+  return text === localizeMeasuredDecimals(source, page) && hasEnglishWords
+    ? { text, lang: 'en' }
+    : { text };
 }
