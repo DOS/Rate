@@ -20656,6 +20656,409 @@ async function runTests() {
       '  ✅ [DOS/Rate#2814: plain-record, own-property & safe-key guards in rate-limit] Verified'
     );
   }
+  // --- Wave BX-2 (DOS/Rate#2880): checkout-detector prototype-pollution, bounds, sparse-array & clear() race guards ---
+  {
+    const {
+      CheckoutLookupCoordinator,
+      DEFAULT_CHECKOUT_MAX_CONCURRENCY,
+      buildCartItemLookupSignal,
+      buildCartItemsSignature,
+      buildCartLookupCacheKey,
+      detectCheckoutPlatform,
+      evaluateCheckoutItemTrap,
+      extractCartLineItems,
+      foldCheckoutAscii,
+      isCheckoutOrCartUrl,
+      isForbiddenCheckoutNode,
+      looksLikePiiText,
+      sanitizeCartLineItems,
+      sanitizeRateComparisonUrl,
+      trimTrailingEmailPunctuation,
+    } = await import('./extractors/checkout-detector.js');
+
+    // 1. Non-string runtime guards on string helpers
+    assert.equal(foldCheckoutAscii(null as unknown as string), '');
+    assert.equal(foldCheckoutAscii(123 as unknown as string), '');
+    assert.equal(trimTrailingEmailPunctuation(undefined as unknown as string), '');
+    assert.equal(looksLikePiiText({} as unknown as string), false);
+    assert.equal(detectCheckoutPlatform(123 as unknown as string), null);
+    assert.equal(isCheckoutOrCartUrl(null as unknown as string), false);
+    assert.equal(sanitizeRateComparisonUrl(123), 'https://rate.vn');
+
+    // 2. CheckoutLookupCoordinator numeric bounds (NaN, Infinity, -Infinity, <= 0, non-numbers)
+    const measurePeakConcurrency = async (
+      rawMaxConcurrency: unknown
+    ): Promise<number> => {
+      const coord = new CheckoutLookupCoordinator({
+        maxConcurrency: rawMaxConcurrency as number,
+      });
+      let active = 0;
+      let peak = 0;
+      let releaseAll!: () => void;
+      const barrier = new Promise<void>((resolve) => {
+        releaseAll = resolve;
+      });
+      const lookups = ['a', 'b', 'c', 'd', 'e'].map((k) =>
+        coord.lookupItem(k, async () => {
+          active += 1;
+          if (active > peak) peak = active;
+          await barrier;
+          active -= 1;
+          return { ok: true, data: null };
+        })
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      releaseAll();
+      await Promise.all(lookups);
+      return peak;
+    };
+
+    assert.equal(DEFAULT_CHECKOUT_MAX_CONCURRENCY, 3);
+    assert.equal(await measurePeakConcurrency(Number.NaN), 3);
+    assert.equal(await measurePeakConcurrency(Number.POSITIVE_INFINITY), 3);
+    assert.equal(await measurePeakConcurrency(Number.NEGATIVE_INFINITY), 3);
+    assert.equal(await measurePeakConcurrency(-5), 3);
+    assert.equal(await measurePeakConcurrency(0), 3);
+    assert.equal(await measurePeakConcurrency('2'), 3);
+
+    // Throwing and NaN custom clocks fall back to Date.now()
+    const throwingClockCoord = new CheckoutLookupCoordinator({
+      ttlMs: Number.NaN,
+      maxEntries: Number.POSITIVE_INFINITY,
+      now: () => {
+        throw new Error('broken clock');
+      },
+    });
+    let throwingClockCalls = 0;
+    const tc1 = await throwingClockCoord.lookupItem('clock-k', async () => {
+      throwingClockCalls += 1;
+      return { ok: true, data: null };
+    });
+    const tc2 = await throwingClockCoord.lookupItem('clock-k', async () => {
+      throwingClockCalls += 1;
+      return { ok: true, data: null };
+    });
+    assert.equal(tc1.cached, false);
+    assert.equal(tc2.cached, true);
+    assert.equal(throwingClockCalls, 1);
+
+    const nanClockCoord = new CheckoutLookupCoordinator({
+      ttlMs: -10,
+      maxEntries: 0,
+      now: () => Number.NaN,
+    });
+    const nc1 = await nanClockCoord.lookupItem('nan-k', async () => ({
+      ok: true,
+      data: null,
+    }));
+    const nc2 = await nanClockCoord.lookupItem('nan-k', async () => ({
+      ok: true,
+      data: null,
+    }));
+    assert.equal(nc1.cached, false);
+    assert.equal(nc2.cached, true);
+
+    // Non-function fetcher & malformed outcomes + key normalization
+    const malformedCoord = new CheckoutLookupCoordinator();
+    assert.deepEqual(
+      await malformedCoord.lookupItem(
+        'bad-fetcher',
+        null as unknown as () => Promise<{ ok: boolean; data: null }>
+      ),
+      { ok: false, data: null, cached: false }
+    );
+    assert.deepEqual(
+      await malformedCoord.lookupItem(
+        null as unknown as string,
+        async () => null as unknown as { ok: boolean; data: null }
+      ),
+      { ok: false, data: null, cached: false }
+    );
+    assert.deepEqual(
+      await malformedCoord.lookupItem(
+        'bad-outcome-ok',
+        async () =>
+          ({ ok: 'true', data: { matchStatus: 'exact_listing' } }) as unknown as {
+            ok: boolean;
+            data: null;
+          }
+      ),
+      { ok: false, data: null, cached: false }
+    );
+    assert.deepEqual(
+      await malformedCoord.lookupItem(
+        'bad-outcome-data',
+        async () =>
+          ({ ok: true, data: 'not-an-object' }) as unknown as {
+            ok: boolean;
+            data: null;
+          }
+      ),
+      { ok: true, data: null, cached: false }
+    );
+
+    const sampleItem = {
+      title: 'Apple iPhone 16 Pro 256GB Chinh Hang',
+      productUrl: 'https://shopee.vn/iPhone-16-Pro-256GB-i.100.201',
+      unitPriceVnd: 28_990_000,
+    };
+    const generatedKey = buildCartLookupCacheKey(
+      'https://rate.vn',
+      'shopee',
+      sampleItem
+    );
+    assert.ok(generatedKey.length <= 512);
+    assert.equal(
+      buildCartLookupCacheKey(
+        123 as unknown as string,
+        'invalid-platform' as unknown as 'shopee',
+        new Date() as unknown as typeof sampleItem
+      ),
+      '["https://rate.vn","","","",""]'
+    );
+
+    // 3. Mid-flight clear() race: prevents stale cache write AND prevents newer inFlight deletion
+    const raceCoord = new CheckoutLookupCoordinator({ maxConcurrency: 2 });
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let releaseSecond!: () => void;
+    const secondGate = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    let fetch2Count = 0;
+
+    const p1 = raceCoord.lookupItem('race-key', async () => {
+      await firstGate;
+      return {
+        ok: true,
+        data: { matchStatus: 'exact_listing', categorySlug: 'smartphones' } as never,
+      };
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    raceCoord.clear();
+
+    const p2 = raceCoord.lookupItem('race-key', async () => {
+      fetch2Count += 1;
+      await secondGate;
+      return {
+        ok: true,
+        data: { matchStatus: 'canonical_model', categorySlug: 'laptops' } as never,
+      };
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Resolve p1 while p2 is still in-flight: must NOT cache stale data or delete p2's inFlight entry
+    releaseFirst();
+    const res1 = await p1;
+    assert.equal(res1.ok, true);
+    assert.equal(raceCoord.size, 0, 'stale lookup after clear() must not populate cache');
+
+    // A third lookup during p2 must coalesce onto p2 rather than starting another fetch
+    const p3 = raceCoord.lookupItem('race-key', async () => {
+      fetch2Count += 1;
+      return { ok: true, data: null };
+    });
+    releaseSecond();
+    const [res2, res3] = await Promise.all([p2, p3]);
+    assert.equal(fetch2Count, 1, 'newer inFlight entry must survive stale finally');
+    assert.equal(res2.cached, false);
+    assert.equal(res3.cached, true);
+    assert.equal((res3.data as { categorySlug?: string } | null)?.categorySlug, 'laptops');
+    assert.equal(raceCoord.size, 1);
+
+    // 4. Prototype pollution + sparse arrays + non-plain records across checkout helpers & DOM guards
+    const pollutedCheckoutEntries: Array<[string, unknown]> = [
+      ['ttlMs', 1_000],
+      ['maxEntries', 10],
+      ['maxConcurrency', 5],
+      ['now', () => 999_999],
+      ['ok', true],
+      ['data', { matchStatus: 'exact_listing' }],
+      ['title', 'Polluted Product Title 12345'],
+      ['unitPriceVnd', 25_000_000],
+      ['productUrl', 'https://shopee.vn/Polluted-i.1.2'],
+      ['quantity', 9],
+      ['masterProduct', { name: 'Polluted Master', display_name: 'Polluted Display' }],
+      ['priceAssessment', { marketMedianPrice: 10_000_000 }],
+      ['matchStatus', 'exact_listing'],
+      ['allOffers', []],
+      ['topCheaperOffers', []],
+      ['hidden', true],
+      ['isContentEditable', true],
+      ['nodeType', 8],
+      ['getAttribute', () => 'coupon-form'],
+      ['closest', () => ({})],
+      ['querySelectorAll', () => []],
+      ['0', { title: 'Polluted Sparse Slot', unitPriceVnd: 25_000_000 }],
+    ];
+    for (const [k, v] of pollutedCheckoutEntries) {
+      const desc = Object.create(null) as PropertyDescriptor;
+      desc.value = v;
+      desc.configurable = true;
+      desc.writable = true;
+      Object.defineProperty(Object.prototype, k, desc);
+    }
+    try {
+      // Polluted coordinator options & outcomes must be ignored
+      const pollutedCoord = new CheckoutLookupCoordinator({});
+      const pollutedOutcomeRes = await pollutedCoord.lookupItem(
+        'polluted-outcome',
+        async () => ({}) as unknown as { ok: boolean; data: null }
+      );
+      assert.deepEqual(pollutedOutcomeRes, {
+        ok: false,
+        data: null,
+        cached: false,
+      });
+
+      // sanitizeCartLineItems: rejects non-plain objects (Date, Map), ignores polluted fields & sparse holes
+      const sparseItems: unknown[] = [];
+      sparseItems[1] = {
+        title: 'Samsung Galaxy S25 Ultra 256GB',
+        productUrl: 'https://shopee.vn/Galaxy-S25-Ultra-i.11.22',
+        unitPriceVnd: 29_990_000,
+      };
+      sparseItems[2] = new Date();
+      sparseItems[3] = new Map([['title', 'Map Item']]);
+      sparseItems[4] = {};
+      const sanitizedSparse = sanitizeCartLineItems(
+        sparseItems,
+        'https://shopee.vn/cart'
+      );
+      assert.equal(sanitizedSparse.length, 1);
+      assert.equal(sanitizedSparse[0]?.title, 'Samsung Galaxy S25 Ultra 256GB');
+
+      // buildCartItemsSignature & buildCartItemLookupSignal ignore non-plain objects & polluted props
+      assert.equal(
+        buildCartItemsSignature(
+          'https://shopee.vn/cart',
+          [new Date(), new Map(), {}] as unknown as typeof sanitizedSparse
+        ),
+        '["https://shopee.vn/cart",[]]'
+      );
+      const pollutedSignal = buildCartItemLookupSignal(
+        'shopee',
+        new Date() as unknown as typeof sampleItem
+      );
+      assert.equal(pollutedSignal.title, '');
+      assert.equal(pollutedSignal.price, null);
+      assert.equal(pollutedSignal.canonicalUrl, '');
+
+      // evaluateCheckoutItemTrap ignores polluted masterProduct, priceAssessment, matchStatus & non-plain inputs
+      assert.equal(
+        evaluateCheckoutItemTrap(
+          sampleItem,
+          {} as unknown as Parameters<typeof evaluateCheckoutItemTrap>[1]
+        ),
+        null
+      );
+      assert.equal(
+        evaluateCheckoutItemTrap(
+          new Date() as unknown as typeof sampleItem,
+          {
+            matchStatus: 'exact_listing',
+            isAccessoryOrPart: false,
+            allOffers: [],
+            topCheaperOffers: [],
+            masterProduct: null,
+            priceAssessment: { marketMedianPrice: 10_000_000 },
+          } as unknown as Parameters<typeof evaluateCheckoutItemTrap>[1]
+        ),
+        null
+      );
+      const trapWithPollutedMaster = evaluateCheckoutItemTrap(
+        {
+          title: 'Local Item Title 256GB',
+          productUrl: null,
+          unitPriceVnd: 23_000_000,
+        },
+        {
+          matchStatus: 'exact_listing',
+          isAccessoryOrPart: false,
+          allOffers: [],
+          topCheaperOffers: [],
+          priceAssessment: { marketMedianPrice: 20_000_000 },
+        } as unknown as Parameters<typeof evaluateCheckoutItemTrap>[1]
+      );
+      assert.ok(trapWithPollutedMaster);
+      assert.equal(trapWithPollutedMaster.itemTitle, 'Local Item Title 256GB');
+
+      // Prototype-based DOM class works while Object.prototype DOM pollution is ignored
+      class MockProtoElement {
+        tagName: string;
+        className: string;
+        private readonly attrs: Record<string, string>;
+        private readonly childrenMap: Record<string, MockProtoElement[]>;
+        textContent: string;
+        constructor(
+          tagName: string,
+          className: string,
+          attrs: Record<string, string> = {},
+          textContent = '',
+          childrenMap: Record<string, MockProtoElement[]> = {}
+        ) {
+          this.tagName = tagName;
+          this.className = className;
+          this.attrs = attrs;
+          this.textContent = textContent;
+          this.childrenMap = childrenMap;
+        }
+        getAttribute(name: string): string | null {
+          return Object.prototype.hasOwnProperty.call(this.attrs, name)
+            ? this.attrs[name]!
+            : null;
+        }
+        hasAttribute(name: string): boolean {
+          return Object.prototype.hasOwnProperty.call(this.attrs, name);
+        }
+        querySelectorAll(sel: string): MockProtoElement[] {
+          return Object.prototype.hasOwnProperty.call(this.childrenMap, sel)
+            ? this.childrenMap[sel]!
+            : [];
+        }
+        closest(): null {
+          return null;
+        }
+      }
+      const protoAnchor = new MockProtoElement(
+        'A',
+        'cart-link',
+        { href: '/iPhone-16-Pro-Max-i.301.402' },
+        'iPhone 16 Pro Max 256GB VN/A'
+      );
+      const protoPrice = new MockProtoElement(
+        'SPAN',
+        'unit-price',
+        {},
+        '31.990.000₫'
+      );
+      const protoRow = new MockProtoElement('DIV', 'cart-item', {}, '', {
+        'a[href]': [protoAnchor],
+        '.unit-price': [protoPrice],
+      });
+      const protoDoc = new MockProtoElement('DOCUMENT', '', {}, '', {
+        '.cart-item': [protoRow],
+      });
+      assert.equal(isForbiddenCheckoutNode(protoRow), false);
+      const protoExtracted = extractCartLineItems(
+        protoDoc as unknown as Document,
+        'https://shopee.vn/cart'
+      );
+      assert.equal(protoExtracted.length, 1);
+      assert.equal(protoExtracted[0]?.title, 'iPhone 16 Pro Max 256GB VN/A');
+      assert.equal(protoExtracted[0]?.unitPriceVnd, 31_990_000);
+    } finally {
+      for (const [k] of pollutedCheckoutEntries) {
+        delete (Object.prototype as Record<string, unknown>)[k];
+      }
+    }
+
+    console.log(
+      '  ✅ [Wave BX-2 (DOS/Rate#2880): checkout-detector prototype-pollution, bounds, sparse-array & clear() race guards] Verified'
+    );
+  }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
 }
 
