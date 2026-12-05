@@ -4733,6 +4733,18 @@ const VI_UNACCENTED_WORDS = new Set([
   'trang',
   'sung',
   'tia',
+  'ong',
+  'chua',
+  'tang',
+  'cuong',
+  'suc',
+  'khoe',
+  'tro',
+  'giam',
+  'tri',
+  'ngua',
+  'mun',
+  'rua',
 ]);
 
 // Count plus unit: `30 viên` reads `30 pcs` / `30 ks` off the page.
