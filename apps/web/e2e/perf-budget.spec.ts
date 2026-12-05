@@ -1,3 +1,4 @@
+import { appendFileSync } from 'node:fs';
 import { devices, expect, test, type Page } from '@playwright/test';
 import { DEVICE_IMAGE_RENDITIONS } from '../src/lib/device-image-renditions';
 
@@ -101,6 +102,58 @@ function summary(transfers: Transfer[], kind: Kind) {
   return { total, largest };
 }
 
+// DOS/Rate#2833: a passing run used to say nothing, so a page creeping toward
+// its limit showed only when an unrelated PR failed. Every run now lists each
+// page's size, budget and headroom, and warns under this share of the budget.
+// Tests run on several workers, so each page appends its own table to the job
+// step summary (or prints it where there is none) instead of keeping state.
+const HEADROOM_WARN = 0.03;
+
+function reportHeadroom(
+  name: string,
+  budget: Budget,
+  totals: Record<Kind, number>,
+  retry: number
+) {
+  const rows: string[] = [];
+  const warnings: string[] = [];
+  for (const kind of ['html', 'js', 'css', 'prefetch'] as const) {
+    const total = totals[kind];
+    const limit = budget[kind];
+    const room = limit - total;
+    const pct = limit > 0 ? (room / limit) * 100 : 100;
+    const low = limit > 0 && room / limit < HEADROOM_WARN;
+    rows.push(
+      `| ${name} | ${kind} | ${(total / KB).toFixed(1)} KB | ${(limit / KB).toFixed(1)} KB | ${(room / KB).toFixed(1)} KB | ${pct.toFixed(1)}%${low ? ' ⚠️' : ''} |`
+    );
+    if (low) {
+      warnings.push(
+        `${name} ${kind}: ${(total / KB).toFixed(1)} KB of ${(limit / KB).toFixed(1)} KB, ${(room / KB).toFixed(1)} KB (${pct.toFixed(1)}%) headroom left, under ${HEADROOM_WARN * 100}%`
+      );
+    }
+  }
+  const table = [
+    `#### Perf budget headroom: ${name}${retry > 0 ? ` (retry ${retry})` : ''}`,
+    '',
+    '| page | kind | size | budget | headroom | headroom % |',
+    '| --- | --- | ---: | ---: | ---: | ---: |',
+    ...rows,
+    '',
+    '',
+  ].join('\n');
+  const summaryFile = process.env.GITHUB_STEP_SUMMARY;
+  if (summaryFile) appendFileSync(summaryFile, table);
+  else process.stdout.write(table);
+  for (const message of warnings) {
+    test.info().annotations.push({ type: 'warning', description: message });
+    if (process.env.GITHUB_ACTIONS) {
+      process.stdout.write(
+        `::warning title=Perf budget headroom::${message}\n`
+      );
+    }
+  }
+}
+
 for (const [name, { path, budget, photo }] of Object.entries(PAGES)) {
   test(`${name} stays within its phone budget`, async ({ page }) => {
     const { transfers, inFlight } = await recordTransfers(page);
@@ -121,8 +174,10 @@ for (const [name, { path, budget, photo }] of Object.entries(PAGES)) {
     await page.waitForTimeout(1500);
     await expect.poll(inFlight, { timeout: 10_000 }).toBe(0);
 
+    const totals = { html: 0, js: 0, css: 0, prefetch: 0 };
     for (const kind of ['html', 'js', 'css', 'prefetch'] as const) {
       const { total, largest } = summary(transfers, kind);
+      totals[kind] = total;
       expect
         .soft(
           total,
@@ -130,6 +185,7 @@ for (const [name, { path, budget, photo }] of Object.entries(PAGES)) {
         )
         .toBeLessThanOrEqual(budget[kind]);
     }
+    reportHeadroom(name, budget, totals, test.info().retry);
     // A device photo with pre-sized WebP renditions loads one of those, never
     // its full-size JPEG (#1332, #1415, #1419). The merchant page lists one
     // (seed.sql, #1500); its thumbnail is lazy, so it is brought into view
