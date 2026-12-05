@@ -75,18 +75,17 @@ export function resolveCompareEffectiveUserRating(
  * The marketplace star average, out of 5, only when reviews stand behind it.
  * A listing can carry a star with a rating count of 0; the roll-up then
  * stores `average_rating` 5.00 with `total_reviews` 0 and a page would show a
- * star with no review under it (DOS/Rate#2872). A row that does not carry
- * `total_reviews` keeps the average, as before the column was read here.
+ * star with no review under it (DOS/Rate#2872). A row that does not carry a
+ * positive `total_reviews` has no proven review, so it has no star: every
+ * surface passes the count along with the average.
  */
 export function resolveMarketplaceAverageRating5(
   p: Pick<MasterProduct, 'average_rating'> &
     Partial<Pick<MasterProduct, 'total_reviews'>>
 ): number {
   if (!p || typeof p !== 'object' || Array.isArray(p)) return 0;
-  const count = p.total_reviews;
-  if (typeof count === 'number' && Number.isFinite(count) && count <= 0) {
-    return 0;
-  }
+  const count = Number(p.total_reviews);
+  if (!Number.isFinite(count) || count <= 0) return 0;
   return normalizeCompareFiveStarRating(p.average_rating);
 }
 

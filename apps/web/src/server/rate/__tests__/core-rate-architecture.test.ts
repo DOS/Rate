@@ -7394,6 +7394,7 @@ async function runCoreArchitectureSuite() {
       domain542.resolveCompareEffectiveUserRating({
         user_rating_weighted: 0,
         average_rating: 9.0,
+        total_reviews: 5,
       }),
       4.5,
       'resolveCompareEffectiveUserRating must fall back to normalized average_rating when user_rating_weighted is 0 (#542)'
@@ -9753,6 +9754,7 @@ async function runCoreArchitectureSuite() {
           expert_rating: true as unknown as number,
           user_rating_weighted: '4.8' as unknown as number,
           average_rating: 4.5,
+          total_reviews: 12,
         } as unknown as import('../../../lib/rate-api').MasterProduct,
         offers: [
           {
@@ -13342,7 +13344,10 @@ async function runCoreArchitectureSuite() {
     assert.equal(sanitizeHeroInspectorPriceVnd(18_990_000.4), 18_990_000);
     assert.equal(sanitizeHeroInspectorPriceVnd(-100), 0);
     assert.equal(sanitizeHeroInspectorRating(4.8, 4.2), 4.8);
-    assert.equal(sanitizeHeroInspectorRating(0, 6.4), 5);
+    assert.equal(sanitizeHeroInspectorRating(0, 6.4, 3), 3.2);
+    assert.equal(sanitizeHeroInspectorRating(0, 4.2), 0);
+    assert.equal(sanitizeHeroInspectorRating(0, 5, 0), 0);
+    assert.equal(sanitizeHeroInspectorRating(0, 4.2, 3), 4.2);
     assert.equal(sanitizeHeroInspectorRating(-1, Number.NaN), 0);
 
     console.log(
