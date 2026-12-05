@@ -48,6 +48,7 @@ import {
   type ClusterPeerPriceCandidate,
 } from './cluster-peer-floor.js';
 import { probeImageUrl } from './image-probe.js';
+import { resolveListingRatingStar } from './listing-rating.js';
 import { scoreSellerReviewRisk } from './merchant-review-risk.js';
 
 dotenv.config({ quiet: true });
@@ -1133,7 +1134,7 @@ export class ShopeeIngestionPipeline {
           historical_sold: product.historicalSold || 0,
           historical_sold_display: product.historicalSoldDisplay ?? null,
           stock: product.stock ?? null,
-          rating_star: product.ratingStar || 0,
+          rating_star: resolveListingRatingStar(product.ratingStar, product.ratingCount),
           rating_count: product.ratingCount || 0,
           images: product.images || [],
           models: product.models || [],

@@ -41,6 +41,7 @@ import {
   isPlaceCategorySlug,
   isServiceCategorySlug,
   resolveListingPriceCurrency,
+  resolveMarketplaceAverageRating5,
   type OfferDiscountAnalysis,
   type UrlInspectionResult,
 } from '@/lib/rate-domain';
@@ -332,17 +333,19 @@ export function resolveHeroMerchantTrustBadge(
 
 export function sanitizeHeroInspectorRating(
   userRatingWeighted: unknown,
-  averageRating: unknown
+  averageRating: unknown,
+  totalReviews?: unknown
 ): number {
   const w = Number(userRatingWeighted);
   if (Number.isFinite(w) && w > 0) {
     return Math.min(5, w);
   }
-  const avg = Number(averageRating);
-  if (Number.isFinite(avg) && avg > 0) {
-    return Math.min(5, avg);
-  }
-  return 0;
+  // The marketplace average counts only with reviews behind it (DOS/Rate#2872).
+  const avg = resolveMarketplaceAverageRating5({
+    average_rating: averageRating as number,
+    total_reviews: totalReviews as number,
+  });
+  return avg > 0 ? Math.min(5, avg) : 0;
 }
 
 export function resolveHeroReviewAuthenticityDisplay(
@@ -1272,7 +1275,8 @@ export default function HeroSearchInspector({
                         ((!isPlace && !isService) || safeMerchantCount > 0);
                       const rating = sanitizeHeroInspectorRating(
                         item.rating_score || item.user_rating_weighted,
-                        item.average_rating
+                        item.average_rating,
+                        item.total_reviews
                       );
 
                       const itemDisplayName = resolveHeroProductDisplayName(

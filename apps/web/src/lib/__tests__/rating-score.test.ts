@@ -58,8 +58,15 @@ assert.equal(
   4.5
 );
 assert.equal(
-  resolveCompareEffectiveUserRating(phone('a', { average_rating: 4.1 })),
+  resolveCompareEffectiveUserRating(
+    phone('a', { average_rating: 4.1, total_reviews: 12 })
+  ),
   4.1
+);
+// The marketplace average needs reviews behind it (DOS/Rate#2872).
+assert.equal(
+  resolveCompareEffectiveUserRating(phone('a', { average_rating: 4.1 })),
+  0
 );
 assert.equal(resolveStoredRatingScore(phone('a', { rating_score: 7 })), 0);
 assert.equal(resolveStoredRatingScore(null), 0);

@@ -66,8 +66,8 @@ import {
   formatTelecomProviderTypeLabel,
 } from '@/lib/service-provider-type-format';
 import {
-  normalizeCompareFiveStarRating,
   resolveCompareEffectiveUserRating,
+  resolveMarketplaceAverageRating5,
   resolveStoredRatingScore,
   resolveCompareExpertRating5,
   resolveCompareExpertRating10,
@@ -2680,9 +2680,7 @@ export async function ProductDetailView({
               }
               productSlug={product.slug}
               productName={formattedProductName}
-              averageRating={normalizeCompareFiveStarRating(
-                product.average_rating
-              )}
+              averageRating={resolveMarketplaceAverageRating5(product)}
               reviewCategorySlug={reviewCategory}
               userRatingWeighted={displayUserRating || null}
               ratingScore={storedRating || null}

@@ -1214,3 +1214,34 @@ test('getCrossPlatformDealRadar hardens deps, DB/RPC responses, class-prototype 
     }
   );
 });
+
+test('DOS/Rate#2872 radar score ignores a marketplace star with no reviews behind it', () => {
+  const offers = [
+    makeOffer('o1', 'shopee', 10_000_000, 12_000_000, 10),
+    makeOffer('o2', 'lazada', 12_500_000, null, 40),
+    makeOffer('o3', 'tiki', 13_000_000, 16_000_000, 50),
+  ];
+  const score = (fields: Record<string, unknown>) =>
+    computeCrossPlatformDealRadarFromData(
+      [
+        {
+          master: makeMaster({
+            rating_score: null,
+            user_rating_weighted: null,
+            expert_rating: null,
+            average_rating: 5,
+            ...fields,
+          }),
+          offers,
+        },
+      ],
+      {
+        itemLinks: { get: () => null } as never,
+        categorySlugById: new Map([[CAT_PHONES_ID, 'smartphones']]),
+      }
+    ).genuineDeals[0]?.jreviewsScore10;
+
+  assert.equal(score({ total_reviews: 0 }), null, 'star 5.0 with 0 reviews');
+  assert.equal(score({}), null, 'no count is no proven review');
+  assert.equal(score({ total_reviews: 12, average_rating: 4.5 }), 9);
+});
