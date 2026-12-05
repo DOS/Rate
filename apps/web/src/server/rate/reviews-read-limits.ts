@@ -20,6 +20,7 @@ import {
 export const REVIEWS_GET_LIMIT_PER_MINUTE = 60;
 export const REVIEWS_CURSOR_LIMIT_PER_MINUTE = 20;
 export const REVIEWS_CURSOR_GLOBAL_LIMIT_PER_MINUTE = 300;
+const MAX_HEADER_FINGERPRINT_LEN = 1024;
 
 const reviewsGetRateLimiter = new BoundedSlidingWindowRateLimiter({
   windowMs: 60_000,
@@ -40,6 +41,48 @@ export const reviewsCursorGlobalRateLimiter =
     maxBuckets: 1,
   });
 
+type HeaderGetter = (name: string) => unknown;
+
+/**
+ * Resolves a safe bound `get` method from a `Headers` instance, subclass, or
+ * plain `{ get }` object while blocking `Object.prototype.get` pollution and
+ * throwing accessor descriptors.
+ */
+function resolveHeadersGet(headers: unknown): HeaderGetter | null {
+  if (!headers || typeof headers !== 'object') {
+    return null;
+  }
+  try {
+    let cur: object | null = headers;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, 'get')) {
+        const desc = Object.getOwnPropertyDescriptor(cur, 'get');
+        if (desc && 'value' in desc && typeof desc.value === 'function') {
+          return (desc.value as HeaderGetter).bind(headers);
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function readHeaderString(getHeader: HeaderGetter, name: string): string {
+  let raw: unknown;
+  try {
+    raw = getHeader(name);
+  } catch {
+    return '';
+  }
+  if (typeof raw !== 'string') {
+    return '';
+  }
+  return raw.slice(0, MAX_HEADER_FINGERPRINT_LEN).replace(/\p{Cc}+/gu, '');
+}
+
 /**
  * The rate-limit key of a review read. When no client IP header exists
  * (`anon`), callers are told apart by a hash of their `User-Agent` and
@@ -50,11 +93,29 @@ export const reviewsCursorGlobalRateLimiter =
 export function reviewsRateLimitKey(
   headers: Pick<Headers, 'get'> | null | undefined
 ): string {
-  const key = extractClientRateLimitKey(headers);
-  if (key !== 'anon' || !headers || typeof headers.get !== 'function') {
+  const getHeader = resolveHeadersGet(headers);
+  if (!getHeader) {
+    return 'anon';
+  }
+  const safeHeaders: Pick<Headers, 'get'> = {
+    get(name: string): string | null {
+      try {
+        const value = getHeader(name);
+        return typeof value === 'string'
+          ? value.slice(0, MAX_HEADER_FINGERPRINT_LEN)
+          : null;
+      } catch {
+        return null;
+      }
+    },
+  };
+  const key = extractClientRateLimitKey(safeHeaders);
+  if (key !== 'anon') {
     return key;
   }
-  const fingerprint = `${headers.get('user-agent') ?? ''}|${headers.get('accept-language') ?? ''}`;
+  const userAgent = readHeaderString(getHeader, 'user-agent');
+  const acceptLanguage = readHeaderString(getHeader, 'accept-language');
+  const fingerprint = `${userAgent}|${acceptLanguage}`;
   return `anon:${createHash('sha256').update(fingerprint).digest('hex').slice(0, 16)}`;
 }
 
@@ -70,14 +131,16 @@ export function checkReviewsReadLimit(
   clientKey: string,
   cursor: boolean
 ): ReviewsReadLimitVerdict {
-  if (!reviewsGetRateLimiter.allow(clientKey)) {
+  const safeClientKey = typeof clientKey === 'string' ? clientKey : '';
+  const isCursor = Boolean(cursor);
+  if (!reviewsGetRateLimiter.allow(safeClientKey)) {
     return {
       allowed: false,
       message: `Rate limit exceeded. Maximum ${REVIEWS_GET_LIMIT_PER_MINUTE} review reads per minute.`,
     };
   }
-  if (!cursor) return { allowed: true };
-  if (!reviewsCursorRateLimiter.allow(clientKey)) {
+  if (!isCursor) return { allowed: true };
+  if (!reviewsCursorRateLimiter.allow(safeClientKey)) {
     return {
       allowed: false,
       message: `Rate limit exceeded. Maximum ${REVIEWS_CURSOR_LIMIT_PER_MINUTE} paginated review reads per minute.`,
