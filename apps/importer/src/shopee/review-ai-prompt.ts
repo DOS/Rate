@@ -34,6 +34,141 @@ import {
   REVIEW_POINT_MIN,
 } from '@repo/shared-data/rules';
 
+const MAX_DENSE_ARRAY_ITEMS = 50_000;
+const MAX_AI_TEXT_SCAN_CHARS = 16_384;
+
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function defineOwnDataProperty(target: object, key: PropertyKey, value: unknown): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.configurable = true;
+  desc.enumerable = true;
+  desc.writable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function disablePrototypeToJson<T extends object>(target: T): T {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = undefined;
+  desc.configurable = true;
+  desc.writable = true;
+  desc.enumerable = false;
+  Object.defineProperty(target, 'toJSON', desc);
+  return target;
+}
+
+function appendArrayElement<T>(arr: T[], value: T): void {
+  defineOwnDataProperty(arr, arr.length, value);
+}
+
+function denseArrayElements<T = unknown>(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): T[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  let rawLength = 0;
+  try {
+    rawLength = value.length;
+  } catch {
+    return [];
+  }
+  const safeMax =
+    typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
+      ? Math.min(maxItems, MAX_DENSE_ARRAY_ITEMS)
+      : MAX_DENSE_ARRAY_ITEMS;
+  const limit =
+    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
+      ? Math.min(rawLength, safeMax)
+      : 0;
+  const out: T[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        appendArrayElement(out, value[i] as T);
+      }
+    } catch {
+      // Skip elements whose index getter throws.
+    }
+  }
+  return out;
+}
+
+function toWellFormedUtf16(value: string): string {
+  const maybe = value as string & { toWellFormed?: () => string };
+  if (typeof maybe.toWellFormed === 'function') {
+    return maybe.toWellFormed();
+  }
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value.slice(i, i + 2);
+        i += 1;
+      } else {
+        out += '\uFFFD';
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += value[i]!;
+    }
+  }
+  return out;
+}
+
+function toLookupMap<V>(entries: Readonly<Record<string, V>>): ReadonlyMap<string, V> {
+  const map = new Map<string, V>();
+  for (const key of Object.keys(entries)) {
+    if (!isUnsafeObjectKey(key) && Object.prototype.hasOwnProperty.call(entries, key)) {
+      map.set(key, entries[key]!);
+    }
+  }
+  return map;
+}
+
 /** Bump on any change to the instructions, examples or schema (design 4). */
 export const REVIEW_AI_PROMPT_VERSION = 'v1';
 export {
@@ -71,11 +206,21 @@ export const REVIEW_AI_MIN_WORDS = 8;
  * Qwen3.8 27B on DOS's own GPUs. D1's shape stays: the cheap model by
  * default, the stronger one only if the default misses the gold set (7.1).
  */
-export const REVIEW_AI_MODELS = {
-  dos: { input: 0.25, output: 1.5, monthlyCapUsd: 5 },
-  'qwen3.8-max': { input: 2, output: 6, monthlyCapUsd: 15 },
-} as const;
+export const REVIEW_AI_MODELS = Object.freeze({
+  dos: Object.freeze({ input: 0.25, output: 1.5, monthlyCapUsd: 5 }),
+  'qwen3.8-max': Object.freeze({ input: 2, output: 6, monthlyCapUsd: 15 }),
+} as const);
 export type ReviewAiModel = keyof typeof REVIEW_AI_MODELS;
+const REVIEW_AI_MODEL_MAP: ReadonlyMap<
+  ReviewAiModel,
+  { readonly input: number; readonly output: number; readonly monthlyCapUsd: number }
+> = new Map<
+  ReviewAiModel,
+  { readonly input: number; readonly output: number; readonly monthlyCapUsd: number }
+>([
+  ['dos', REVIEW_AI_MODELS.dos],
+  ['qwen3.8-max', REVIEW_AI_MODELS['qwen3.8-max']],
+]);
 export const DEFAULT_REVIEW_AI_MODEL: ReviewAiModel = 'dos';
 /** The gateway bills Batch API lines at half the synchronous price. */
 export const BATCH_DISCOUNT = 0.5;
@@ -89,33 +234,47 @@ export const CACHE_READ_FACTOR = 1;
 export const CACHE_WRITE_FACTOR = 1;
 
 export function isReviewAiModel(value: unknown): value is ReviewAiModel {
-  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(REVIEW_AI_MODELS, value);
+  return (
+    typeof value === 'string' &&
+    !isUnsafeObjectKey(value) &&
+    Map.prototype.has.call(REVIEW_AI_MODEL_MAP, value as ReviewAiModel)
+  );
 }
+
+const CLOSED_AI_CATEGORIES: ReadonlySet<string> = new Set([
+  'services',
+  'bank-savings',
+  'internet-telecom',
+  'credit-cards',
+  'vps-hosting',
+  'real-estate-projects',
+  'real-estate-developers',
+  'real-estate-contractors',
+  'property-management',
+  'chains',
+  'banks',
+  'hosting-providers',
+  'telecom-providers',
+]);
 
 /** Categories the job extracts for: a criteria list, and not services (design 1). */
 export function aiCategoryOpen(slug: string | null | undefined): slug is string {
   return (
     typeof slug === 'string' &&
-    slug !== 'services' &&
-    slug !== 'bank-savings' &&
-    slug !== 'internet-telecom' &&
-    slug !== 'credit-cards' &&
-    slug !== 'vps-hosting' &&
-    slug !== 'real-estate-projects' &&
-    slug !== 'real-estate-developers' &&
-    slug !== 'real-estate-contractors' &&
-    slug !== 'property-management' &&
-    slug !== 'chains' &&
-    slug !== 'banks' &&
-    slug !== 'hosting-providers' &&
-    slug !== 'telecom-providers' &&
+    !isUnsafeObjectKey(slug) &&
+    !Set.prototype.has.call(CLOSED_AI_CATEGORIES, slug) &&
     hasRatingCriteria(slug)
   );
 }
 
 /** The text hash the writer compares: sha256 hex of the comment in NFC. */
 export function reviewTextHash(text: string): string {
-  return createHash('sha256').update(text.normalize('NFC'), 'utf8').digest('hex');
+  if (typeof text !== 'string') {
+    throw new TypeError('reviewTextHash expected a string.');
+  }
+  return createHash('sha256')
+    .update(toWellFormedUtf16(text).normalize('NFC'), 'utf8')
+    .digest('hex');
 }
 
 // Pictographs and flag letters, then the joiners and selectors they leave behind.
@@ -123,7 +282,8 @@ const EMOJI = /\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}]|\u{FE0F}|\u{200D}
 
 /** The text without emoji, a character repeated three times or more kept once. */
 export function substantiveText(text: string): string {
-  return text
+  if (typeof text !== 'string') return '';
+  return toWellFormedUtf16(text)
     .normalize('NFC')
     .replace(EMOJI, ' ')
     .replace(/(.)\1{2,}/gu, '$1')
@@ -140,11 +300,13 @@ const EN_WORDS =
 
 /** 'vi', 'en' or null, without a model call (D3). */
 export function reviewLanguage(text: string): 'vi' | 'en' | null {
-  if (VI_LETTERS.test(text)) return 'vi';
+  if (typeof text !== 'string') return null;
+  const safeText = toWellFormedUtf16(text);
+  if (VI_LETTERS.test(safeText)) return 'vi';
   // Letters outside Latin (Chinese, Thai...): another language.
-  if (/[^\p{Script=Latin}\p{N}\p{P}\p{S}\p{Z}\s]/u.test(text.replace(EMOJI, ''))) return null;
-  if (VI_WORDS.test(text)) return 'vi';
-  if (EN_WORDS.test(text)) return 'en';
+  if (/[^\p{Script=Latin}\p{N}\p{P}\p{S}\p{Z}\s]/u.test(safeText.replace(EMOJI, ''))) return null;
+  if (VI_WORDS.test(safeText)) return 'vi';
+  if (EN_WORDS.test(safeText)) return 'en';
   return null;
 }
 
@@ -424,14 +586,31 @@ const CATEGORY_CRITERION_HINTS: Readonly<Record<string, Readonly<Record<string, 
   },
 };
 
+const CRITERION_HINT_MAP: ReadonlyMap<string, string> = toLookupMap(CRITERION_HINTS);
+const CATEGORY_CRITERION_HINT_MAP: ReadonlyMap<string, ReadonlyMap<string, string>> = (() => {
+  const map = new Map<string, ReadonlyMap<string, string>>();
+  for (const cat of Object.keys(CATEGORY_CRITERION_HINTS)) {
+    if (
+      !isUnsafeObjectKey(cat) &&
+      Object.prototype.hasOwnProperty.call(CATEGORY_CRITERION_HINTS, cat)
+    ) {
+      map.set(cat, toLookupMap(CATEGORY_CRITERION_HINTS[cat]!));
+    }
+  }
+  return map;
+})();
+
 function criterionHint(categorySlug: string, key: string): string | undefined {
-  const own = Object.prototype.hasOwnProperty.call(CATEGORY_CRITERION_HINTS, categorySlug)
-    ? CATEGORY_CRITERION_HINTS[categorySlug]
-    : undefined;
-  if (own && Object.prototype.hasOwnProperty.call(own, key)) return own[key];
-  return Object.prototype.hasOwnProperty.call(CRITERION_HINTS, key)
-    ? CRITERION_HINTS[key]
-    : undefined;
+  if (isUnsafeObjectKey(key)) return undefined;
+  if (!isUnsafeObjectKey(categorySlug)) {
+    const own = Map.prototype.get.call(CATEGORY_CRITERION_HINT_MAP, categorySlug) as
+      ReadonlyMap<string, string> | undefined;
+    if (own) {
+      const catHint = Map.prototype.get.call(own, key) as string | undefined;
+      if (catHint !== undefined) return catHint;
+    }
+  }
+  return Map.prototype.get.call(CRITERION_HINT_MAP, key) as string | undefined;
 }
 
 const PLACE_CATEGORY_SLUGS = new Set([
@@ -967,21 +1146,35 @@ Kết quả: {"ref": 3, "points": [
   {"kind": "con", "criterion_key": "pricing_transparency", "body": "Phí phạt hủy hợp đồng trước hạn hơi cao", "evidence": "hủy hợp đồng trước hạn có phí phạt hơi cao"}]}`,
 };
 
+const PLACE_EXAMPLES_MAP = toLookupMap(PLACE_EXAMPLES_BY_CATEGORY);
+const PRODUCT_EXAMPLES_MAP = toLookupMap(PRODUCT_EXAMPLES_BY_CATEGORY);
+const SERVICE_EXAMPLES_MAP = toLookupMap(SERVICE_EXAMPLES_BY_CATEGORY);
+const ORGANIZATION_EXAMPLES_MAP = toLookupMap(ORGANIZATION_EXAMPLES_BY_CATEGORY);
+
 /** The cached instruction block of a category (design 2.1). */
 export function reviewAiInstructions(categorySlug: string): string {
-  const criteria = getRatingCriteria(categorySlug)
-    .map(c => {
-      const hint = criterionHint(categorySlug, c.key);
-      return `- ${c.key}: ${c.label.vi}${hint ? ` (${hint})` : ''}`;
-    })
-    .join('\n');
-  if (PLACE_CATEGORY_SLUGS.has(categorySlug)) {
-    const placeExamples = Object.prototype.hasOwnProperty.call(
-      PLACE_EXAMPLES_BY_CATEGORY,
-      categorySlug
-    )
-      ? PLACE_EXAMPLES_BY_CATEGORY[categorySlug]!
-      : PLACE_EXAMPLES_BY_CATEGORY.restaurants!;
+  const safeSlug =
+    typeof categorySlug === 'string' && !isUnsafeObjectKey(categorySlug)
+      ? toWellFormedUtf16(categorySlug)
+      : '';
+  const criteriaList = denseArrayElements(getRatingCriteria(safeSlug));
+  const criteriaLines: string[] = [];
+  let hasPackagingCriterion = false;
+  for (const c of criteriaList) {
+    if (!isPlainRecord(c)) continue;
+    const key = ownProp(c, 'key');
+    const label = ownProp(c, 'label');
+    const labelVi = isPlainRecord(label) ? ownProp(label, 'vi') : undefined;
+    if (typeof key !== 'string' || typeof labelVi !== 'string') continue;
+    if (key === 'packaging') hasPackagingCriterion = true;
+    const hint = criterionHint(safeSlug, key);
+    appendArrayElement(criteriaLines, `- ${key}: ${labelVi}${hint ? ` (${hint})` : ''}`);
+  }
+  const criteria = criteriaLines.join('\n');
+  if (Set.prototype.has.call(PLACE_CATEGORY_SLUGS, safeSlug)) {
+    const placeExamples =
+      (Map.prototype.get.call(PLACE_EXAMPLES_MAP, safeSlug) as string | undefined) ??
+      (Map.prototype.get.call(PLACE_EXAMPLES_MAP, 'restaurants') as string);
     return `Bạn đọc review địa điểm do khách trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính địa điểm này.
 
 Tiêu chí của danh mục này (criterion_key: tên):
@@ -999,13 +1192,10 @@ Luật:
 
 ${placeExamples}`;
   }
-  if (SERVICE_CATEGORY_SLUGS.has(categorySlug)) {
-    const serviceExamples = Object.prototype.hasOwnProperty.call(
-      SERVICE_EXAMPLES_BY_CATEGORY,
-      categorySlug
-    )
-      ? SERVICE_EXAMPLES_BY_CATEGORY[categorySlug]!
-      : SERVICE_EXAMPLES_BY_CATEGORY.services!;
+  if (Set.prototype.has.call(SERVICE_CATEGORY_SLUGS, safeSlug)) {
+    const serviceExamples =
+      (Map.prototype.get.call(SERVICE_EXAMPLES_MAP, safeSlug) as string | undefined) ??
+      (Map.prototype.get.call(SERVICE_EXAMPLES_MAP, 'services') as string);
     return `Bạn đọc review dịch vụ do người dùng trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính dịch vụ này.
 
 Tiêu chí của danh mục này (criterion_key: tên):
@@ -1023,21 +1213,18 @@ Luật:
 
 ${serviceExamples}`;
   }
-  if (ORGANIZATION_CATEGORY_SLUGS.has(categorySlug)) {
-    const orgExamples = Object.prototype.hasOwnProperty.call(
-      ORGANIZATION_EXAMPLES_BY_CATEGORY,
-      categorySlug
-    )
-      ? ORGANIZATION_EXAMPLES_BY_CATEGORY[categorySlug]!
-      : ORGANIZATION_EXAMPLES_BY_CATEGORY['real-estate-developers']!;
+  if (Set.prototype.has.call(ORGANIZATION_CATEGORY_SLUGS, safeSlug)) {
+    const orgExamples =
+      (Map.prototype.get.call(ORGANIZATION_EXAMPLES_MAP, safeSlug) as string | undefined) ??
+      (Map.prototype.get.call(ORGANIZATION_EXAMPLES_MAP, 'real-estate-developers') as string);
     const orgIntro =
-      categorySlug === 'chains'
+      safeSlug === 'chains'
         ? 'Bạn đọc review tổ chức chuỗi thương hiệu do khách hàng trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính chuỗi này.'
-        : categorySlug === 'banks'
+        : safeSlug === 'banks'
           ? 'Bạn đọc review tổ chức ngân hàng do khách hàng trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính ngân hàng này.'
-          : categorySlug === 'hosting-providers'
+          : safeSlug === 'hosting-providers'
             ? 'Bạn đọc review nhà cung cấp dịch vụ hosting, VPS và cloud do khách hàng trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính đơn vị này.'
-            : categorySlug === 'telecom-providers'
+            : safeSlug === 'telecom-providers'
               ? 'Bạn đọc review nhà mạng viễn thông và ISP do khách hàng trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính nhà mạng này.'
               : 'Bạn đọc review tổ chức và đơn vị bất động sản do khách hàng hoặc cư dân trải nghiệm thực tế viết và rút ra ưu điểm, nhược điểm của chính đơn vị này.';
     return `${orgIntro}
@@ -1057,15 +1244,12 @@ Luật:
 
 ${orgExamples}`;
   }
-  const categoryCriteria = getRatingCriteria(categorySlug);
-  const hasPackagingCriterion = categoryCriteria.some(c => c.key === 'packaging');
   const rule6 =
-    E3_RETAIL_CATEGORY_SLUGS.has(categorySlug) && hasPackagingCriterion
+    Set.prototype.has.call(E3_RETAIL_CATEGORY_SLUGS, safeSlug) && hasPackagingCriterion
       ? '6. Bỏ qua chuyện giao hàng của đơn vị vận chuyển, người bán, khuyến mãi, quà tặng, xu (chỉ xét bao bì của chính sản phẩm nếu thuộc tiêu chí packaging).'
       : '6. Bỏ qua chuyện giao hàng, đóng gói, người bán, khuyến mãi, quà tặng, xu.';
-  const examples = Object.prototype.hasOwnProperty.call(PRODUCT_EXAMPLES_BY_CATEGORY, categorySlug)
-    ? PRODUCT_EXAMPLES_BY_CATEGORY[categorySlug]!
-    : EXAMPLES;
+  const examples =
+    (Map.prototype.get.call(PRODUCT_EXAMPLES_MAP, safeSlug) as string | undefined) ?? EXAMPLES;
   return `Bạn đọc review sản phẩm do người mua viết trên sàn thương mại điện tử và rút ra ưu điểm, nhược điểm của chính sản phẩm.
 
 Tiêu chí của ngành hàng này (criterion_key: tên):
@@ -1086,46 +1270,79 @@ ${examples}`;
 
 /** The user message: the reviews with their temporary refs, as JSON. */
 export function reviewAiUserMessage(reviews: readonly { ref: number; text: string }[]): string {
-  return `Các review cần đọc (JSON):\n${JSON.stringify(
-    reviews.map(r => ({ ref: r.ref, text: r.text.normalize('NFC') }))
-  )}`;
+  const payload: Array<{ ref: number; text: string }> = [];
+  disablePrototypeToJson(payload);
+  for (const r of denseArrayElements(reviews)) {
+    if (!isPlainRecord(r)) continue;
+    const ref = ownProp(r, 'ref');
+    const text = ownProp(r, 'text');
+    if (typeof ref !== 'number' || !Number.isInteger(ref) || typeof text !== 'string') {
+      continue;
+    }
+    const item = disablePrototypeToJson({
+      ref,
+      text: toWellFormedUtf16(text).normalize('NFC'),
+    });
+    appendArrayElement(payload, item);
+  }
+  return `Các review cần đọc (JSON):\n${JSON.stringify(payload)}`;
 }
 
 /** The structured output schema of a category: criterion_key limited to its keys. */
 export function reviewAiOutputSchema(categorySlug: string): Record<string, unknown> {
-  const keys = getRatingCriteria(categorySlug).map(c => c.key);
-  return {
+  const safeSlug =
+    typeof categorySlug === 'string' && !isUnsafeObjectKey(categorySlug)
+      ? toWellFormedUtf16(categorySlug)
+      : '';
+  const keys: string[] = [];
+  disablePrototypeToJson(keys);
+  for (const c of denseArrayElements(getRatingCriteria(safeSlug))) {
+    if (!isPlainRecord(c)) continue;
+    const key = ownProp(c, 'key');
+    if (typeof key === 'string' && !isUnsafeObjectKey(key)) {
+      appendArrayElement(keys, key);
+    }
+  }
+  return disablePrototypeToJson({
     type: 'object',
-    properties: {
-      reviews: {
+    properties: disablePrototypeToJson({
+      reviews: disablePrototypeToJson({
         type: 'array',
-        items: {
+        items: disablePrototypeToJson({
           type: 'object',
-          properties: {
-            ref: { type: 'integer' },
-            points: {
+          properties: disablePrototypeToJson({
+            ref: disablePrototypeToJson({ type: 'integer' }),
+            points: disablePrototypeToJson({
               type: 'array',
-              items: {
+              items: disablePrototypeToJson({
                 type: 'object',
-                properties: {
-                  kind: { type: 'string', enum: ['pro', 'con'] },
-                  criterion_key: { anyOf: [{ type: 'string', enum: keys }, { type: 'null' }] },
-                  body: { type: 'string' },
-                  evidence: { type: 'string' },
-                },
-                required: ['kind', 'criterion_key', 'body', 'evidence'],
+                properties: disablePrototypeToJson({
+                  kind: disablePrototypeToJson({
+                    type: 'string',
+                    enum: disablePrototypeToJson(['pro', 'con']),
+                  }),
+                  criterion_key: disablePrototypeToJson({
+                    anyOf: disablePrototypeToJson([
+                      disablePrototypeToJson({ type: 'string', enum: keys }),
+                      disablePrototypeToJson({ type: 'null' }),
+                    ]),
+                  }),
+                  body: disablePrototypeToJson({ type: 'string' }),
+                  evidence: disablePrototypeToJson({ type: 'string' }),
+                }),
+                required: disablePrototypeToJson(['kind', 'criterion_key', 'body', 'evidence']),
                 additionalProperties: false,
-              },
-            },
-          },
-          required: ['ref', 'points'],
+              }),
+            }),
+          }),
+          required: disablePrototypeToJson(['ref', 'points']),
           additionalProperties: false,
-        },
-      },
-    },
-    required: ['reviews'],
+        }),
+      }),
+    }),
+    required: disablePrototypeToJson(['reviews']),
     additionalProperties: false,
-  };
+  });
 }
 
 /** One line as rate.store_review_ai_points takes it. */
@@ -1148,11 +1365,13 @@ export type AiRejectReason =
  * rate.review_point_compare, so a quote the job calls exact the writer finds.
  */
 export function evidenceForm(text: string): string {
-  return comparablePoint(storedPoint(text));
+  if (typeof text !== 'string') return '';
+  return comparablePoint(storedPoint(toWellFormedUtf16(text)));
 }
 
 /** The same without diacritics (đ as d): the fallback for unaccented reviews. */
 export function unaccentedForm(text: string): string {
+  if (typeof text !== 'string') return '';
   return evidenceForm(text)
     .normalize('NFD')
     .replace(/\p{M}+/gu, '')
@@ -1162,11 +1381,14 @@ export function unaccentedForm(text: string): string {
 
 /** Where an evidence quote is found in its own review, or null (design 7.2). */
 export function evidenceMatch(review: string, evidence: string): 'exact' | 'unaccented' | null {
-  const quote = evidenceForm(evidence);
+  if (typeof review !== 'string' || typeof evidence !== 'string') return null;
+  const safeReview = toWellFormedUtf16(review);
+  const safeEvidence = toWellFormedUtf16(evidence);
+  const quote = evidenceForm(safeEvidence);
   // Two words in the compared form, as the writer counts them ("đẹp :)" is one).
   if (!quote.includes(' ')) return null;
-  if (evidenceForm(review).includes(quote)) return 'exact';
-  if (unaccentedForm(review).includes(unaccentedForm(evidence))) return 'unaccented';
+  if (evidenceForm(safeReview).includes(quote)) return 'exact';
+  if (unaccentedForm(safeReview).includes(unaccentedForm(safeEvidence))) return 'unaccented';
   return null;
 }
 
@@ -1199,30 +1421,85 @@ export function checkReviewPoints(
   criteriaVersion?: number | null
 ): CheckedReview {
   const rejected = emptyRejects();
-  const keys = new Set<string>(getRatingCriteria(categorySlug, criteriaVersion).map(c => c.key));
+  const safeReviewText = typeof reviewText === 'string' ? toWellFormedUtf16(reviewText) : '';
+  const safeSlug =
+    typeof categorySlug === 'string' && !isUnsafeObjectKey(categorySlug)
+      ? toWellFormedUtf16(categorySlug)
+      : '';
+  const safeCriteriaVersion =
+    typeof criteriaVersion === 'number' && Number.isSafeInteger(criteriaVersion)
+      ? criteriaVersion
+      : null;
+  const keys = new Set<string>();
+  for (const c of denseArrayElements(getRatingCriteria(safeSlug, safeCriteriaVersion))) {
+    if (!isPlainRecord(c)) continue;
+    const key = ownProp(c, 'key');
+    if (typeof key === 'string' && !isUnsafeObjectKey(key)) {
+      keys.add(key);
+    }
+  }
   const points: AiPoint[] = [];
   const seen = new Set<string>();
-  const perKind = { pro: 0, con: 0 };
-  for (const item of Array.isArray(raw) ? raw : []) {
-    const line = item as Record<string, unknown> | null;
+  let proCount = 0;
+  let conCount = 0;
+  if (!Array.isArray(raw)) {
+    return { points, rejected };
+  }
+  let rawLength = 0;
+  try {
+    rawLength = raw.length;
+  } catch {
+    return { points, rejected };
+  }
+  const limit =
+    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
+      ? Math.min(rawLength, MAX_DENSE_ARRAY_ITEMS)
+      : 0;
+  for (let i = 0; i < limit; i += 1) {
+    let hasOwn = false;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(raw, i);
+    } catch {
+      rejected.shape += 1;
+      continue;
+    }
+    if (!hasOwn) {
+      continue;
+    }
+    let item: unknown;
+    try {
+      item = raw[i];
+    } catch {
+      rejected.shape += 1;
+      continue;
+    }
+    if (!isPlainRecord(item)) {
+      rejected.shape += 1;
+      continue;
+    }
+    const kind = ownProp(item, 'kind');
+    const rawBody = ownProp(item, 'body');
+    const rawEvidence = ownProp(item, 'evidence');
+    const rawKey = ownProp(item, 'criterion_key');
     if (
-      !line ||
-      typeof line !== 'object' ||
-      (line.kind !== 'pro' && line.kind !== 'con') ||
-      typeof line.body !== 'string' ||
-      typeof line.evidence !== 'string' ||
-      (line.criterion_key !== null && typeof line.criterion_key !== 'string')
+      (kind !== 'pro' && kind !== 'con') ||
+      typeof rawBody !== 'string' ||
+      typeof rawEvidence !== 'string' ||
+      (rawKey !== null && typeof rawKey !== 'string')
     ) {
       rejected.shape += 1;
       continue;
     }
-    const kind = line.kind;
-    const key = line.criterion_key as string | null;
-    if (key !== null && !keys.has(key)) {
+    const key = rawKey;
+    if (key !== null && (isUnsafeObjectKey(key) || !keys.has(key))) {
       rejected.criterion += 1;
       continue;
     }
-    const body = storedPoint(line.body);
+    if (rawBody.length > MAX_AI_TEXT_SCAN_CHARS) {
+      rejected.length += 1;
+      continue;
+    }
+    const body = storedPoint(toWellFormedUtf16(rawBody));
     const length = [...body].length;
     if (length < REVIEW_POINT_MIN || length > REVIEW_POINT_MAX || !hasContent(body)) {
       rejected.length += 1;
@@ -1232,8 +1509,13 @@ export function checkReviewPoints(
       rejected.evasive += 1;
       continue;
     }
-    const evidence = storedPoint(line.evidence);
-    const match = [...evidence].length <= EVIDENCE_MAX ? evidenceMatch(reviewText, evidence) : null;
+    if (rawEvidence.length > MAX_AI_TEXT_SCAN_CHARS) {
+      rejected.evidence += 1;
+      continue;
+    }
+    const evidence = storedPoint(toWellFormedUtf16(rawEvidence));
+    const match =
+      [...evidence].length <= EVIDENCE_MAX ? evidenceMatch(safeReviewText, evidence) : null;
     if (match === null) {
       rejected.evidence += 1;
       continue;
@@ -1243,13 +1525,18 @@ export function checkReviewPoints(
       rejected.duplicate += 1;
       continue;
     }
-    if (perKind[kind] >= AI_POINTS_PER_KIND) {
+    const currentKindCount = kind === 'pro' ? proCount : conCount;
+    if (currentKindCount >= AI_POINTS_PER_KIND) {
       rejected.too_many += 1;
       continue;
     }
     seen.add(compared);
-    perKind[kind] += 1;
-    points.push({ kind, criterion_key: key, body, evidence, match });
+    if (kind === 'pro') {
+      proCount += 1;
+    } else {
+      conCount += 1;
+    }
+    appendArrayElement(points, { kind, criterion_key: key, body, evidence, match });
   }
   return { points, rejected };
 }
@@ -1264,15 +1551,17 @@ export function batchCostUsd(
     cache_creation_input_tokens?: number | null;
   }
 ): number {
-  if (!isReviewAiModel(model)) return 0;
-  const price = REVIEW_AI_MODELS[model];
-  const mTokens = (v: number | null | undefined) =>
+  if (!isReviewAiModel(model) || !isPlainRecord(usage)) return 0;
+  const price = Map.prototype.get.call(REVIEW_AI_MODEL_MAP, model) as
+    { readonly input: number; readonly output: number; readonly monthlyCapUsd: number } | undefined;
+  if (!price) return 0;
+  const mTokens = (v: unknown) =>
     typeof v === 'number' && Number.isFinite(v) && v > 0 ? v / 1_000_000 : 0;
   const usd =
-    (mTokens(usage.input_tokens) * price.input +
-      mTokens(usage.cache_read_input_tokens) * price.input * CACHE_READ_FACTOR +
-      mTokens(usage.cache_creation_input_tokens) * price.input * CACHE_WRITE_FACTOR +
-      mTokens(usage.output_tokens) * price.output) *
+    (mTokens(ownProp(usage, 'input_tokens')) * price.input +
+      mTokens(ownProp(usage, 'cache_read_input_tokens')) * price.input * CACHE_READ_FACTOR +
+      mTokens(ownProp(usage, 'cache_creation_input_tokens')) * price.input * CACHE_WRITE_FACTOR +
+      mTokens(ownProp(usage, 'output_tokens')) * price.output) *
     BATCH_DISCOUNT;
   return Number.isFinite(usd) ? usd : Number.POSITIVE_INFINITY;
 }
@@ -1287,10 +1576,15 @@ export function reserveUsd(
   model: ReviewAiModel,
   requests: readonly { instructions: string; message: string }[]
 ): number {
+  if (!isReviewAiModel(model)) return 0;
   let total = 0;
-  for (const r of requests) {
-    const instructionTokens = Math.ceil(r.instructions.length / 2);
-    const messageTokens = Math.ceil(r.message.length / 2);
+  for (const r of denseArrayElements(requests)) {
+    if (!isPlainRecord(r)) continue;
+    const instructions = ownProp(r, 'instructions');
+    const message = ownProp(r, 'message');
+    if (typeof instructions !== 'string' || typeof message !== 'string') continue;
+    const instructionTokens = Math.ceil(instructions.length / 2);
+    const messageTokens = Math.ceil(message.length / 2);
     total += batchCostUsd(model, {
       input_tokens: messageTokens,
       cache_creation_input_tokens: instructionTokens,

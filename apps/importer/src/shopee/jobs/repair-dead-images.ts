@@ -28,6 +28,217 @@ import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 const logger = createImporterLogger('RepairDeadImagesJob');
 const PAGE_SIZE = 1000;
 const LISTING_CHUNK = 100;
+const MAX_DENSE_ARRAY_ITEMS = 50_000;
+const MAX_CATALOG_ARRAY_ITEMS = 2_000_000;
+const MAX_EMBED_ARRAY_ITEMS = 100;
+const MAX_CLI_ARG_LENGTH = 1024;
+const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function isEnvRecord(value: unknown): value is Record<string, string | undefined> {
+  if (isPlainRecord(value)) {
+    return true;
+  }
+  return typeof process !== 'undefined' && value === process.env;
+}
+
+function readOwnPropStrict(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  const value = readOwnPropStrict(obj, key);
+  return value === OWN_PROP_THREW ? undefined : value;
+}
+
+function readOwnString(obj: unknown, key: string): string | null {
+  const value = ownProp(obj, key);
+  return typeof value === 'string' ? value : null;
+}
+
+function readOwnNonEmptyId(obj: unknown, key: string): string | null {
+  const value = ownProp(obj, key);
+  if (typeof value !== 'string') return null;
+  if (!value || /\p{Cc}/u.test(value) || isUnsafeObjectKey(value)) {
+    return null;
+  }
+  return value;
+}
+
+function readEnvString(env: unknown, key: string): string {
+  if (!isEnvRecord(env)) return '';
+  const value = ownProp(env, key);
+  return typeof value === 'string' ? value : '';
+}
+
+function denseArrayElements<T = unknown>(
+  value: unknown,
+  maxItems = MAX_DENSE_ARRAY_ITEMS,
+  failOnExceed = false
+): T[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  let rawLength = 0;
+  try {
+    rawLength = value.length;
+  } catch {
+    return [];
+  }
+  const safeMax =
+    typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
+      ? Math.min(maxItems, MAX_CATALOG_ARRAY_ITEMS)
+      : MAX_DENSE_ARRAY_ITEMS;
+  if (failOnExceed && typeof rawLength === 'number' && rawLength > safeMax) {
+    throw new Error(`Catalog array exceeds maximum length ${safeMax}`);
+  }
+  const limit =
+    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
+      ? Math.min(rawLength, safeMax)
+      : 0;
+  const out: T[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        out.push(value[i] as T);
+      }
+    } catch {
+      // Skip elements whose index getter throws.
+    }
+  }
+  return out;
+}
+
+function resolveObjectMethod<T extends (...args: never[]) => unknown>(
+  obj: unknown,
+  methodName: string
+): T | null {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    Array.isArray(obj) ||
+    isUnsafeObjectKey(methodName)
+  ) {
+    return null;
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+        if (desc && 'value' in desc && typeof desc.value === 'function') {
+          return (desc.value as (...args: unknown[]) => unknown).bind(obj) as unknown as T;
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function callClientMethod(target: unknown, methodName: string, ...args: unknown[]): unknown {
+  const fn = resolveObjectMethod<(...a: unknown[]) => unknown>(target, methodName);
+  if (!fn) {
+    throw new Error(`Supabase client method "${methodName}" is not available`);
+  }
+  return fn(...args);
+}
+
+async function awaitQueryResult(value: unknown): Promise<unknown> {
+  if (value instanceof Promise) {
+    return await value;
+  }
+  const thenFn = resolveObjectMethod<
+    (onFulfilled: (v: unknown) => void, onRejected: (err: unknown) => void) => unknown
+  >(value, 'then');
+  if (!thenFn) {
+    return value;
+  }
+  return await new Promise<unknown>((resolve, reject) => {
+    thenFn(resolve, reject);
+  });
+}
+
+function readSupabaseErrorMessage(rawError: unknown): string | null {
+  if (rawError === undefined || rawError === null || rawError === false) return null;
+  if (rawError === OWN_PROP_THREW) return 'unknown error';
+  if (typeof rawError === 'string') {
+    const cleaned = rawError
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return cleaned || 'unknown error';
+  }
+  if (typeof rawError !== 'object' || Array.isArray(rawError)) {
+    return 'unknown error';
+  }
+  const msg = ownProp(rawError, 'message');
+  if (typeof msg === 'string') {
+    const cleaned = msg
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return cleaned || 'unknown error';
+  }
+  return 'unknown error';
+}
+
+function readSupabaseResponse(raw: unknown): {
+  data: unknown;
+  errorMessage: string | null;
+} {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { data: null, errorMessage: null };
+  }
+  const rawError = readOwnPropStrict(raw, 'error');
+  const errorMessage = readSupabaseErrorMessage(rawError);
+  const data = ownProp(raw, 'data');
+  return {
+    data: data === undefined ? null : data,
+    errorMessage,
+  };
+}
 
 export interface DeadImageRepairArgs {
   apply: boolean;
@@ -48,19 +259,54 @@ export interface DeadImageRepairResult {
 }
 
 const strings = (v: unknown): string[] =>
-  Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.length > 0) : [];
+  denseArrayElements<unknown>(v, MAX_EMBED_ARRAY_ITEMS).filter(
+    (x): x is string => typeof x === 'string' && x.length > 0 && !/\p{Cc}/u.test(x)
+  );
 
 export function parseDeadImageArgs(argv: readonly string[]): DeadImageRepairArgs {
+  if (!Array.isArray(argv)) {
+    throw new Error('CLI arguments must be an array.');
+  }
+  let rawLength = 0;
+  try {
+    rawLength = argv.length;
+  } catch {
+    throw new Error('CLI arguments length could not be read.');
+  }
+  if (!Number.isInteger(rawLength) || rawLength < 0 || rawLength > MAX_DENSE_ARRAY_ITEMS) {
+    throw new Error('CLI arguments exceed allowed length bounds.');
+  }
+
+  const args: string[] = [];
+  for (let i = 0; i < rawLength; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(argv, i)) {
+      throw new Error('CLI arguments must not contain sparse holes.');
+    }
+    let item: unknown;
+    try {
+      item = argv[i];
+    } catch {
+      throw new Error('CLI argument could not be read.');
+    }
+    if (typeof item !== 'string') {
+      throw new Error('CLI argument must be a string.');
+    }
+    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item)) {
+      throw new Error('CLI argument contains invalid characters or exceeds length bounds.');
+    }
+    args.push(item);
+  }
+
   let apply = false;
   let expectRaw: string | undefined;
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
     if (arg === '--apply') {
       if (apply) throw new Error('--apply is repeated');
       apply = true;
     } else if (arg === '--expect') {
       if (expectRaw !== undefined) throw new Error('--expect is repeated');
-      const next = argv[i + 1];
+      const next = args[i + 1];
       if (next === undefined || next.startsWith('--')) throw new Error('--expect needs a value');
       expectRaw = next;
       i++;
@@ -73,7 +319,11 @@ export function parseDeadImageArgs(argv: readonly string[]): DeadImageRepairArgs
     if (!/^\d+$/.test(expectRaw)) {
       throw new Error(`--expect must be a whole number, got ${JSON.stringify(expectRaw)}`);
     }
-    expect = Number(expectRaw);
+    const parsed = Number(expectRaw);
+    if (!Number.isSafeInteger(parsed)) {
+      throw new Error(`--expect must be a safe whole number, got ${JSON.stringify(expectRaw)}`);
+    }
+    expect = parsed;
   }
   if (apply && expect === undefined) throw new Error('--apply needs --expect');
   return { apply, ...(expect !== undefined ? { expect } : {}) };
@@ -87,11 +337,21 @@ async function readAll<T>(
   ) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>
 ): Promise<T[]> {
   const out: T[] = [];
+  let totalRawRows = 0;
   for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await page(from, from + PAGE_SIZE - 1);
-    if (error) throw new Error(`Failed to read ${label}: ${error.message}`);
-    const rows = data ?? [];
-    out.push(...rows);
+    const rawRes = await awaitQueryResult(page(from, from + PAGE_SIZE - 1));
+    const { data, errorMessage } = readSupabaseResponse(rawRes);
+    if (errorMessage !== null) throw new Error(`Failed to read ${label}: ${errorMessage}`);
+    const rows = denseArrayElements<unknown>(data, MAX_CATALOG_ARRAY_ITEMS, true);
+    totalRawRows += rows.length;
+    if (totalRawRows > MAX_CATALOG_ARRAY_ITEMS) {
+      throw new Error(`Catalog array exceeds maximum length ${MAX_CATALOG_ARRAY_ITEMS}`);
+    }
+    for (const row of rows) {
+      if (isPlainRecord(row)) {
+        out.push(row as unknown as T);
+      }
+    }
     if (rows.length < PAGE_SIZE) return out;
   }
 }
@@ -101,47 +361,79 @@ export async function planDeadImageRepairs(
   supabase: RateSupabaseClient,
   probe: ImageProbe
 ): Promise<{ scanned: number; replace: MasterImageRepair[]; none: MasterImageRepair[] }> {
-  const masters = await readAll<Record<string, unknown>>('master_products', (from, to) =>
-    supabase
-      .from('master_products')
-      .select('id, slug, images, thumbnail')
-      .eq('status', 'published')
-      .eq('entity_type', 'product')
-      .order('id')
-      .range(from, to)
-  );
+  if (typeof probe !== 'function') {
+    throw new Error('planDeadImageRepairs requires a probe function');
+  }
+  const masters = await readAll<Record<string, unknown>>('master_products', (from, to) => {
+    const q1 = callClientMethod(supabase, 'from', 'master_products');
+    const q2 = callClientMethod(q1, 'select', 'id, slug, images, thumbnail');
+    const q3 = callClientMethod(q2, 'eq', 'status', 'published');
+    const q4 = callClientMethod(q3, 'eq', 'entity_type', 'product');
+    const q5 = callClientMethod(q4, 'order', 'id');
+    return callClientMethod(q5, 'range', from, to) as PromiseLike<{
+      data: Record<string, unknown>[] | null;
+      error: { message: string } | null;
+    }>;
+  });
+  let scanned = 0;
   const replace: MasterImageRepair[] = [];
   const none: MasterImageRepair[] = [];
   for (const m of masters) {
-    const id = String(m.id);
+    if (!isPlainRecord(m)) continue;
+    const id = readOwnNonEmptyId(m, 'id');
+    if (!id) continue;
+    const rawImages = readOwnPropStrict(m, 'images');
+    const rawThumb = readOwnPropStrict(m, 'thumbnail');
+    if (rawImages === OWN_PROP_THREW || rawThumb === OWN_PROP_THREW) continue;
+    scanned++;
+    const rawSlug = readOwnString(m, 'slug');
+    const slug = rawSlug !== null ? rawSlug.replace(/\p{Cc}+/gu, ' ') : '';
     const state = {
-      images: strings(m.images),
-      thumbnail: typeof m.thumbnail === 'string' && m.thumbnail ? m.thumbnail : null,
+      images: strings(rawImages),
+      thumbnail:
+        typeof rawThumb === 'string' && rawThumb.length > 0 && !/\p{Cc}/u.test(rawThumb)
+          ? rawThumb
+          : null,
     };
     // A master whose own pictures all work needs no listing lookup: plan with none first.
     let plan = await planMasterImages(state, [], probe);
     if (plan.action === 'none') {
       const listingImages: string[][] = [];
+      let totalListingRows = 0;
       for (let from = 0; ; from += LISTING_CHUNK) {
-        const { data, error } = await supabase
-          .from('products')
-          .select('images')
-          .eq('cluster_id', id)
-          .order('last_crawled_at', { ascending: false, nullsFirst: false })
-          .range(from, from + LISTING_CHUNK - 1);
-        if (error)
-          throw new Error(`Failed to read listings of ${String(m.slug)}: ${error.message}`);
-        const rows = data ?? [];
-        for (const r of rows) listingImages.push(strings((r as Record<string, unknown>).images));
+        const q1 = callClientMethod(supabase, 'from', 'products');
+        const q2 = callClientMethod(q1, 'select', 'images');
+        const q3 = callClientMethod(q2, 'eq', 'cluster_id', id);
+        const q4 = callClientMethod(q3, 'order', 'last_crawled_at', {
+          ascending: false,
+          nullsFirst: false,
+        });
+        const q5 = callClientMethod(q4, 'range', from, from + LISTING_CHUNK - 1);
+        const rawRes = await awaitQueryResult(q5);
+        const { data, errorMessage } = readSupabaseResponse(rawRes);
+        if (errorMessage !== null) {
+          throw new Error(`Failed to read listings of ${slug}: ${errorMessage}`);
+        }
+        const rows = denseArrayElements<unknown>(data, MAX_CATALOG_ARRAY_ITEMS, true);
+        totalListingRows += rows.length;
+        if (totalListingRows > MAX_CATALOG_ARRAY_ITEMS) {
+          throw new Error(`Catalog array exceeds maximum length ${MAX_CATALOG_ARRAY_ITEMS}`);
+        }
+        for (const r of rows) {
+          if (!isPlainRecord(r)) continue;
+          const rImages = readOwnPropStrict(r, 'images');
+          if (rImages === OWN_PROP_THREW) continue;
+          listingImages.push(strings(rImages));
+        }
         if (rows.length < LISTING_CHUNK) break;
       }
       plan = await planMasterImages(state, listingImages, probe);
     }
-    const repair = { id, slug: String(m.slug), plan };
+    const repair = { id, slug, plan };
     if (plan.action === 'replace') replace.push(repair);
     else if (plan.action === 'none') none.push(repair);
   }
-  return { scanned: masters.length, replace, none };
+  return { scanned, replace, none };
 }
 
 export async function repairDeadImagesWith(
@@ -149,6 +441,28 @@ export async function repairDeadImagesWith(
   args: DeadImageRepairArgs,
   probe: ImageProbe = url => probeImageUrl(url)
 ): Promise<DeadImageRepairResult> {
+  if (!isPlainRecord(args)) {
+    throw new Error('repairDeadImagesWith requires a plain args object');
+  }
+  const rawApply = readOwnPropStrict(args, 'apply');
+  if (rawApply === OWN_PROP_THREW || typeof rawApply !== 'boolean') {
+    throw new Error('repairDeadImagesWith requires args.apply to be a boolean');
+  }
+  const rawExpect = readOwnPropStrict(args, 'expect');
+  if (rawExpect === OWN_PROP_THREW) {
+    throw new Error('repairDeadImagesWith could not read args.expect');
+  }
+  let expectVal: number | undefined;
+  if (rawExpect !== undefined) {
+    if (typeof rawExpect !== 'number' || !Number.isSafeInteger(rawExpect) || rawExpect < 0) {
+      throw new Error('repairDeadImagesWith requires args.expect to be a whole number');
+    }
+    expectVal = rawExpect;
+  }
+  if (typeof probe !== 'function') {
+    throw new Error('repairDeadImagesWith requires a probe function');
+  }
+
   const { scanned, replace, none } = await planDeadImageRepairs(supabase, probe);
   for (const r of replace) {
     logger.info(
@@ -164,28 +478,32 @@ export async function repairDeadImagesWith(
       { masterId: r.id }
     );
   }
-  const matches = args.expect === undefined ? undefined : replace.length === args.expect;
+  const matches = expectVal === undefined ? undefined : replace.length === expectVal;
   logger.info(
     'images.plan',
-    `Plan [mode=${args.apply ? 'APPLY' : 'DRY-RUN'}]: ${replace.length} of ${scanned} published master(s) get new pictures, ${none.length} have no working picture${args.expect === undefined ? '' : `, expected ${args.expect}${matches ? '' : ' (MISMATCH)'}`}`,
-    { replace: replace.length, none: none.length, scanned, expect: args.expect }
+    `Plan [mode=${rawApply ? 'APPLY' : 'DRY-RUN'}]: ${replace.length} of ${scanned} published master(s) get new pictures, ${none.length} have no working picture${expectVal === undefined ? '' : `, expected ${expectVal}${matches ? '' : ' (MISMATCH)'}`}`,
+    { replace: replace.length, none: none.length, scanned, expect: expectVal }
   );
   if (matches === false) {
     throw new Error(
-      `--expect ${String(args.expect)} does not match the plan (${replace.length} master(s)): nothing written`
+      `--expect ${String(expectVal)} does not match the plan (${replace.length} master(s)): nothing written`
     );
   }
-  if (!args.apply) return { scanned, replace, none, written: 0 };
+  if (!rawApply) return { scanned, replace, none, written: 0 };
 
   let written = 0;
   for (const r of replace) {
-    const { error } = await supabase
-      .from('master_products')
-      .update({ images: r.plan.images, thumbnail: r.plan.thumbnail })
-      .eq('id', r.id)
-      .eq('status', 'published');
-    if (error) {
-      throw new Error(`Updating ${r.slug} failed: ${error.message} (${written} written before it)`);
+    const mpTable = callClientMethod(supabase, 'from', 'master_products');
+    const mpUp = callClientMethod(mpTable, 'update', {
+      images: r.plan.images,
+      thumbnail: r.plan.thumbnail,
+    });
+    const mpEqId = callClientMethod(mpUp, 'eq', 'id', r.id);
+    const mpEqStatus = callClientMethod(mpEqId, 'eq', 'status', 'published');
+    const rawRes = await awaitQueryResult(mpEqStatus);
+    const { errorMessage } = readSupabaseResponse(rawRes);
+    if (errorMessage !== null) {
+      throw new Error(`Updating ${r.slug} failed: ${errorMessage} (${written} written before it)`);
     }
     written++;
     logger.info('images.written', `${r.slug}: pictures replaced`, { masterId: r.id });
@@ -193,10 +511,15 @@ export async function repairDeadImagesWith(
   return { scanned, replace, none, written };
 }
 
-async function createRateSupabaseClientFromEnv(): Promise<RateSupabaseClient> {
-  const rawUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-  const key = (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_KEY || '').trim();
-  if (!rawUrl.trim() || !key) {
+async function createRateSupabaseClientFromEnv(
+  env: Record<string, string | undefined> = process.env
+): Promise<RateSupabaseClient> {
+  const rawUrl =
+    readEnvString(env, 'SUPABASE_URL') || readEnvString(env, 'NEXT_PUBLIC_SUPABASE_URL');
+  const key = (
+    readEnvString(env, 'SUPABASE_SECRET_KEY') || readEnvString(env, 'SUPABASE_KEY')
+  ).trim();
+  if (!rawUrl.trim() || !key || /\p{Cc}/u.test(key)) {
     throw new Error('Missing SUPABASE_URL or SUPABASE_SECRET_KEY in environment.');
   }
   const { url } = resolveBackfillSupabaseTarget(rawUrl);
@@ -204,18 +527,25 @@ async function createRateSupabaseClientFromEnv(): Promise<RateSupabaseClient> {
   return scopeSupabaseToRate(createClient(url, key, { auth: { persistSession: false } }));
 }
 
-const isDirectExecution =
+const entryArg =
   typeof process !== 'undefined' &&
   Array.isArray(process.argv) &&
-  Boolean(process.argv[1]) &&
-  import.meta.url === pathToFileURL(process.argv[1]!).href;
+  Object.prototype.hasOwnProperty.call(process.argv, 1)
+    ? process.argv[1]
+    : undefined;
+const isDirectExecution =
+  typeof entryArg === 'string' &&
+  entryArg.length > 0 &&
+  import.meta.url === pathToFileURL(entryArg).href;
 
 if (isDirectExecution) {
   dotenv.config({ quiet: true });
   dotenv.config({ path: '../../.env', quiet: true });
   void (async () => {
-    const args = parseDeadImageArgs(process.argv.slice(2));
-    await repairDeadImagesWith(await createRateSupabaseClientFromEnv(), args);
+    const rawArgv =
+      typeof process !== 'undefined' && Array.isArray(process.argv) ? process.argv : [];
+    const args = parseDeadImageArgs(rawArgv.slice(2));
+    await repairDeadImagesWith(await createRateSupabaseClientFromEnv(process.env), args);
   })().catch((err: unknown) => {
     logger.error(
       'images.fatal',

@@ -5,6 +5,108 @@
  * write them back over a clean value (DOS/Rate#1955). Pure: no input is changed.
  */
 
+const MAX_BLUETOOTH_VALUE_LENGTH = 2048;
+const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  '__definegetter__',
+  '__definesetter__',
+  '__lookupgetter__',
+  '__lookupsetter__',
+  'tojson',
+]);
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function readOwnPropStrict(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function definePlainProp(obj: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(obj, key, {
+    value,
+    configurable: true,
+    enumerable: true,
+    writable: true,
+  });
+}
+
+function everyOwnPlainValue(
+  record: Record<string, unknown>,
+  predicate: (value: unknown) => boolean
+): boolean {
+  let keys: string[];
+  try {
+    keys = Object.keys(record);
+  } catch {
+    return false;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (isUnsafeObjectKey(key)) return false;
+    const value = readOwnPropStrict(record, key);
+    if (value === OWN_PROP_THREW) return false;
+    if (!predicate(value)) return false;
+  }
+  return true;
+}
+
+function cloneOwnPlainShallow(
+  record: Record<string, unknown>,
+  overrideKey: string,
+  overrideValue: unknown
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  let keys: string[];
+  try {
+    keys = Object.keys(record);
+  } catch {
+    keys = [];
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (isUnsafeObjectKey(key) || key === overrideKey) continue;
+    const val = readOwnPropStrict(record, key);
+    if (val === OWN_PROP_THREW) continue;
+    definePlainProp(out, key, val);
+  }
+  if (!isUnsafeObjectKey(overrideKey)) {
+    definePlainProp(out, overrideKey, overrideValue);
+  }
+  return out;
+}
+
 const PROFILE_TOKEN = '(?:A2DP|AVRCP|HFP|HSP|LE|LDAC|aptX|AAC|SBC|LC3|LHDC)\\b';
 // A version (optionally "Bluetooth 5.3"), then a list: "6.0, A2DP, LE", "5.4; LDAC", "5.3 (SBC)",
 // "5.3/LE Audio", "5.3 LE". A comma directly before a digit is a decimal comma ("5,3"), and
@@ -16,12 +118,19 @@ const BLUETOOTH_VERSION_WITH_LIST_RE = new RegExp(
 
 /** The version of "6.0, A2DP, LE"; a value that does not start with a version is returned as is. */
 export function bluetoothVersionOnly(value: string): string {
-  const match = BLUETOOTH_VERSION_WITH_LIST_RE.exec(value);
-  return match ? match[1]! : value;
+  if (typeof value !== 'string') return '';
+  const trimmedStart = value.trimStart();
+  if (trimmedStart.length === 0 || trimmedStart.length > MAX_BLUETOOTH_VALUE_LENGTH) {
+    return value;
+  }
+  const match = BLUETOOTH_VERSION_WITH_LIST_RE.exec(trimmedStart);
+  if (!match || !Object.hasOwn(match, 1)) return value;
+  const version = match[1];
+  return typeof version === 'string' ? version : value;
 }
 
 const hasNoValue = (group: Record<string, unknown>): boolean =>
-  Object.values(group).every(v => v === undefined || v === null);
+  everyOwnPlainValue(group, v => v === undefined || v === null);
 
 /**
  * Earbuds keep their codecs in `connectivity.bluetooth` (the enricher prompt asks for them
@@ -32,28 +141,38 @@ const hasNoValue = (group: Record<string, unknown>): boolean =>
  * display values but with a network field (`has_5g: true`, bands) is cut.
  */
 export function keepsBluetoothCodecs(specs: Record<string, unknown>): boolean {
-  const slug = typeof specs.category_slug === 'string' ? specs.category_slug : '';
+  if (!isPlainRecord(specs)) return false;
+  const rawSlug = readOwnPropStrict(specs, 'category_slug');
+  if (rawSlug === OWN_PROP_THREW) return false;
+  const slug = typeof rawSlug === 'string' ? rawSlug : '';
   if (slug) return slug === 'earbuds';
-  const display = specs.display;
-  if (!display || typeof display !== 'object' || Array.isArray(display)) return false;
-  if (!hasNoValue(display as Record<string, unknown>)) return false;
-  const cellular = specs.cellular;
+  const display = readOwnPropStrict(specs, 'display');
+  if (display === OWN_PROP_THREW || !isPlainRecord(display)) return false;
+  if (!hasNoValue(display)) return false;
+  const cellular = readOwnPropStrict(specs, 'cellular');
+  if (cellular === OWN_PROP_THREW) return false;
   if (cellular === undefined || cellular === null) return true;
-  if (typeof cellular !== 'object' || Array.isArray(cellular)) return false;
-  return Object.values(cellular as Record<string, unknown>).every(
-    v => v === undefined || v === null || v === false
-  );
+  if (!isPlainRecord(cellular)) return false;
+  return everyOwnPlainValue(cellular, v => v === undefined || v === null || v === false);
 }
 
 /** `specs` with `connectivity.bluetooth` cut to its version, except for earbuds. */
 export function withBluetoothVersionOnly<T extends Record<string, unknown>>(specs: T): T {
-  const connectivity = specs.connectivity;
-  if (!connectivity || typeof connectivity !== 'object' || Array.isArray(connectivity)) {
+  if (!isPlainRecord(specs)) return specs;
+  const connectivity = readOwnPropStrict(specs, 'connectivity');
+  if (connectivity === OWN_PROP_THREW || !isPlainRecord(connectivity)) {
     return specs;
   }
-  const bluetooth = (connectivity as Record<string, unknown>).bluetooth;
-  if (typeof bluetooth !== 'string' || keepsBluetoothCodecs(specs)) return specs;
+  const bluetooth = readOwnPropStrict(connectivity, 'bluetooth');
+  if (
+    bluetooth === OWN_PROP_THREW ||
+    typeof bluetooth !== 'string' ||
+    keepsBluetoothCodecs(specs)
+  ) {
+    return specs;
+  }
   const version = bluetoothVersionOnly(bluetooth);
   if (version === bluetooth) return specs;
-  return { ...specs, connectivity: { ...connectivity, bluetooth: version } };
+  const nextConnectivity = cloneOwnPlainShallow(connectivity, 'bluetooth', version);
+  return cloneOwnPlainShallow(specs, 'connectivity', nextConnectivity) as T;
 }

@@ -1,4 +1,5 @@
 import { isVietnamese } from './content-lang';
+import { localizeMeasuredDecimals } from './locale-format';
 
 /*
  * The small, client-safe part of the spec localizer (DOS/Rate#2633): the
@@ -159,7 +160,8 @@ export function localizeKeySpecText(
     }
   }
   // Vietnamese left over: show the stored value whole, not half translated.
+  // A measured number takes the Czech decimal comma either way (DOS/Rate#2937).
   return isVietnamese(text) || VI_LEFTOVER_RE.test(text)
-    ? { text: stored, lang: 'vi' }
-    : { text };
+    ? { text: localizeMeasuredDecimals(stored, locale), lang: 'vi' }
+    : { text: localizeMeasuredDecimals(text, locale) };
 }
