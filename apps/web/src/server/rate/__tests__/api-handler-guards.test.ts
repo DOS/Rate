@@ -462,7 +462,6 @@ test('readBoundedJsonBody guards Request/NextRequest, mock readers, maxBytes, pr
 
   const throwingGetterReq = {} as Request;
   withThrowingGetter(throwingGetterReq, 'headers');
-  withThrowingGetter(throwingGetterReq, 'body');
   withThrowingGetter(throwingGetterReq, 'text');
   assert.deepEqual(await readBoundedJsonBody(throwingGetterReq), {
     tooLarge: false,
@@ -472,6 +471,48 @@ test('readBoundedJsonBody guards Request/NextRequest, mock readers, maxBytes, pr
     tooLarge: false,
     value: null,
   });
+
+  // Own body getter failures propagate to route 500 catch handlers
+  const throwingBodyGetterReq = {
+    headers: new Headers({ 'content-type': 'application/json' }),
+    get body() {
+      throw new Error('synthetic body read failure');
+    },
+  } as unknown as Request;
+  await assert.rejects(() => readBoundedJsonBody(throwingBodyGetterReq), {
+    message: 'synthetic body read failure',
+  });
+
+  // Polluted Object.prototype throwing body getter is ignored
+  const objectProto = Object.prototype as Record<string, unknown>;
+  const savedBodyDesc = Object.getOwnPropertyDescriptor(objectProto, 'body');
+  try {
+    Object.defineProperty(
+      objectProto,
+      'body',
+      Object.assign(Object.create(null) as PropertyDescriptor, {
+        configurable: true,
+        enumerable: false,
+        get() {
+          throw new Error('polluted Object.prototype.body getter');
+        },
+      })
+    );
+    assert.deepEqual(await readBoundedJsonBody({} as Request), {
+      tooLarge: false,
+      value: null,
+    });
+  } finally {
+    if (savedBodyDesc) {
+      Object.defineProperty(
+        objectProto,
+        'body',
+        Object.assign(Object.create(null) as PropertyDescriptor, savedBodyDesc)
+      );
+    } else {
+      delete objectProto.body;
+    }
+  }
 
   // reader.cancel() throwing synchronously or rejecting asynchronously on overflow resolves to { tooLarge: true }
   const syncThrowCancelReq = {

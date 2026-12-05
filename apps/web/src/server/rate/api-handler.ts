@@ -1346,6 +1346,32 @@ async function safeCancelReader(
   }
 }
 
+function readRequestBodyProp(request: unknown): unknown {
+  if (
+    typeof request !== 'object' ||
+    request === null ||
+    Array.isArray(request)
+  ) {
+    return undefined;
+  }
+  let cur: object | null = request;
+  while (cur && cur !== Object.prototype) {
+    const desc = Object.getOwnPropertyDescriptor(cur, 'body');
+    if (desc) {
+      if ('value' in desc) {
+        return desc.value;
+      }
+      if (typeof desc.get === 'function') {
+        // Let genuine/synthetic request.body getter failures propagate to route 500 handlers.
+        return desc.get.call(request);
+      }
+      return undefined;
+    }
+    cur = Object.getPrototypeOf(cur);
+  }
+  return undefined;
+}
+
 /**
  * A request's JSON body, read up to `maxBytes` (DOS/Rate#1308): a larger body
  * (by Content-Length, or by what is actually sent) is `tooLarge` and is not
@@ -1389,7 +1415,7 @@ export async function readBoundedJsonBody(
     }
   }
 
-  const body = resolveObjectProp(request, 'body');
+  const body = readRequestBodyProp(request);
   if (body != null) {
     let reader: unknown;
     let readChunk: (() => Promise<{ done?: unknown; value?: unknown }>) | null;
