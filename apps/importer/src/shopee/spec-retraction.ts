@@ -1,3 +1,145 @@
+const MAX_SPEC_ARRAY_ITEMS = 50_000;
+const MAX_CLONE_DEPTH = 16;
+const MAX_SPEC_PATH_LENGTH = 512;
+const MAX_SPEC_TEXT_LENGTH = 4096;
+const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  '__definegetter__',
+  '__definesetter__',
+  '__lookupgetter__',
+  '__lookupsetter__',
+  'tojson',
+]);
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function readOwnPropStrict(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function definePlainProp(obj: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(obj, key, {
+    value,
+    configurable: true,
+    enumerable: true,
+    writable: true,
+  });
+}
+
+function appendArrayElement<T>(arr: T[], value: T): void {
+  Object.defineProperty(arr, arr.length, {
+    value,
+    configurable: true,
+    enumerable: true,
+    writable: true,
+  });
+}
+
+function denseArrayElements<T = unknown>(value: unknown, maxItems = MAX_SPEC_ARRAY_ITEMS): T[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  let rawLength = 0;
+  try {
+    rawLength = value.length;
+  } catch {
+    return [];
+  }
+  const limit =
+    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
+      ? Math.min(rawLength, maxItems)
+      : 0;
+  const out: T[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        appendArrayElement(out, value[i] as T);
+      }
+    } catch {
+      // Skip elements whose index getter throws.
+    }
+  }
+  return out;
+}
+
+function cloneOwnPlainTree(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet<object>()
+): unknown {
+  if (depth > MAX_CLONE_DEPTH) return undefined;
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value !== 'object') return undefined;
+  if (seen.has(value)) return undefined;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const items = denseArrayElements(value, MAX_SPEC_ARRAY_ITEMS);
+      const out: unknown[] = [];
+      for (let i = 0; i < items.length; i += 1) {
+        appendArrayElement(out, cloneOwnPlainTree(items[i], depth + 1, seen));
+      }
+      return out;
+    }
+    if (!isPlainRecord(value)) return undefined;
+    const out: Record<string, unknown> = {};
+    let keys: string[];
+    try {
+      keys = Object.keys(value);
+    } catch {
+      return out;
+    }
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      if (isUnsafeObjectKey(key)) continue;
+      const prop = readOwnPropStrict(value, key);
+      if (prop === OWN_PROP_THREW || prop === undefined) continue;
+      const cloned = cloneOwnPlainTree(prop, depth + 1, seen);
+      if (cloned !== undefined) {
+        definePlainProp(out, key, cloned);
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
 /**
  * Removes retracted spec paths ("battery.fast_charging_w", "key_specs.ram"): values an
  * earlier, unsourced seed wrote that the sources do not support. Both the backfill and the
@@ -9,23 +151,43 @@ export function withoutRetractedSpecs<T>(
   paths: readonly string[] | undefined,
   scope: 'specifications' | 'key_specs'
 ): T {
-  if (!paths || paths.length === 0 || !value || typeof value !== 'object') return value;
-  const copy = structuredClone(value) as Record<string, unknown>;
-  for (const path of paths) {
-    const parts = path.split('.');
-    const own = scope === 'key_specs' ? parts[0] === 'key_specs' : parts[0] !== 'key_specs';
-    if (!own) continue;
-    const [group, field] = scope === 'key_specs' ? [parts[1], undefined] : [parts[0], parts[1]];
-    if (!group) continue;
-    if (field === undefined) {
-      delete copy[group];
+  if (!isPlainRecord(value)) return value;
+  if (scope !== 'specifications' && scope !== 'key_specs') return value;
+  const safePaths = denseArrayElements<unknown>(paths, MAX_SPEC_ARRAY_ITEMS);
+  if (safePaths.length === 0) return value;
+  const copy = (cloneOwnPlainTree(value) as Record<string, unknown> | undefined) ?? {};
+  for (let i = 0; i < safePaths.length; i += 1) {
+    const path = safePaths[i];
+    if (
+      typeof path !== 'string' ||
+      path.length === 0 ||
+      path.length > MAX_SPEC_PATH_LENGTH ||
+      /\p{Cc}/u.test(path)
+    ) {
       continue;
     }
+    const parts = path.split('.');
+    if (parts.length > 2) continue;
+    const p0 = parts.length > 0 && Object.hasOwn(parts, 0) ? parts[0] : undefined;
+    const p1 = parts.length > 1 && Object.hasOwn(parts, 1) ? parts[1] : undefined;
+    const own = scope === 'key_specs' ? p0 === 'key_specs' : p0 !== 'key_specs';
+    if (!own) continue;
+    const group = scope === 'key_specs' ? p1 : p0;
+    const field = scope === 'key_specs' ? undefined : p1;
+    if (!group || isUnsafeObjectKey(group)) continue;
+    if (field === undefined) {
+      if (Object.hasOwn(copy, group)) {
+        delete copy[group];
+      }
+      continue;
+    }
+    if (field === '' || isUnsafeObjectKey(field)) continue;
+    if (!Object.hasOwn(copy, group)) continue;
     const record = copy[group];
-    if (record && typeof record === 'object' && !Array.isArray(record)) {
+    if (isPlainRecord(record) && Object.hasOwn(record, field)) {
       // A group the retraction empties stays as {}: the spec audit and publish-masters
       // require the group (DOS/Rate#1792).
-      delete (record as Record<string, unknown>)[field];
+      delete record[field];
     }
   }
   return copy as T;
@@ -39,11 +201,37 @@ export function withoutRetractedSpecs<T>(
  * ("itel A95" under an iPhone 18 Pro Max URL) off the Item (DOS/Rate#1459).
  */
 export function specPageMatchesItem(modelName: unknown, itemKey: string): boolean {
-  if (typeof modelName !== 'string') return false;
-  const first = (itemKey.split(':')[1] ?? '').split('-').find(Boolean);
+  if (typeof modelName !== 'string' || typeof itemKey !== 'string') return false;
+  if (
+    modelName.length === 0 ||
+    modelName.length > MAX_SPEC_TEXT_LENGTH ||
+    itemKey.length === 0 ||
+    itemKey.length > MAX_SPEC_PATH_LENGTH
+  ) {
+    return false;
+  }
+  if (/\p{Cc}/u.test(modelName) || /\p{Cc}/u.test(itemKey)) return false;
+  const colonIdx = itemKey.indexOf(':');
+  if (colonIdx === -1) return false;
+  const nextColonIdx = itemKey.indexOf(':', colonIdx + 1);
+  const modelSlug =
+    nextColonIdx === -1 ? itemKey.slice(colonIdx + 1) : itemKey.slice(colonIdx + 1, nextColonIdx);
+  if (!modelSlug) return false;
+  let first = '';
+  const slugParts = modelSlug.split('-');
+  for (let i = 0; i < slugParts.length; i += 1) {
+    if (!Object.hasOwn(slugParts, i)) continue;
+    const part = slugParts[i];
+    if (part) {
+      first = part.toLowerCase();
+      break;
+    }
+  }
   if (!first) return false;
-  return modelName
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .includes(first);
+  const tokens = modelName.toLowerCase().split(/[^a-z0-9]+/);
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (!Object.hasOwn(tokens, i)) continue;
+    if (tokens[i] === first) return true;
+  }
+  return false;
 }
