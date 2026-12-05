@@ -15,7 +15,7 @@ import {
   localizedDealProductName,
 } from '@/lib/product-display-title';
 import { isOfferCurrent } from '@/lib/product-market-stats';
-import { catalogRowSlug, type ItemCatalogRow } from '@/lib/item-directory';
+import type { ItemCatalogRow } from '@/lib/item-directory';
 import {
   isUnsafeCatalogSlugKey,
   resolveCanonicalItemHref,
@@ -761,7 +761,8 @@ export function renderCategoryMarkdown(
     const rowItemSlug = readSafeMarkdownItemSlug(product.item_slug);
     const mappedItemSlug =
       rowItemSlug ?? readMappedItemSlug(product.slug, input.itemSlugs);
-    const targetSlug = mappedItemSlug || catalogRowSlug(product);
+    const targetSlug =
+      mappedItemSlug ?? readSafeMarkdownItemSlug(product.slug) ?? '';
     const dedupeKey = `${catSlug}/${targetSlug.toLowerCase()}`;
     if (targetSlug && seenCanonicalTargets.has(dedupeKey)) {
       continue;

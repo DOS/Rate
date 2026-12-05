@@ -11,6 +11,8 @@ import {
   shouldSendCspReports,
 } from './lib/csp';
 import { isDevelopment } from './lib/general-helpers';
+import { isUnsafeCatalogSlugKey } from './lib/item-canonical-href';
+import { cleanVariantKey } from './lib/variant-key';
 import {
   CANONICAL_RATE_ORIGIN,
   MARKDOWN_COOKIE_LOCALE_HEADER,
@@ -179,6 +181,18 @@ export function localeProxy(req: NextRequest): NextResponse {
       const criterionParam = req.nextUrl.searchParams.get('criterion');
       if (criterionParam !== null && criterionParam.length > 0) {
         markdownUrl.searchParams.set('criterion', criterionParam.slice(0, 64));
+      }
+    } else {
+      const negotiableSegments = cleanNegotiablePath.slice(1).split('/');
+      if (
+        negotiableSegments.length === 2 &&
+        negotiableSegments[0] !== 'compare' &&
+        negotiableSegments[0] !== 'merchants'
+      ) {
+        const cleanV = cleanVariantKey(req.nextUrl.searchParams.get('v'));
+        if (cleanV && !isUnsafeCatalogSlugKey(cleanV)) {
+          markdownUrl.searchParams.set('v', cleanV);
+        }
       }
     }
     const requestHeaders = new Headers(req.headers);

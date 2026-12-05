@@ -874,6 +874,51 @@ async function main() {
     'https://rate.vn/api/v1/rate/markdown?path=%2Fdeals&locale=vi'
   );
 
+  // Category/item product routes forward valid ?v= while keeping canonical Link header
+  // consolidated to cleanNegotiablePath, and omit ?v= when absent, invalid, or unsafe.
+  const productVariantRes = localeProxy(
+    new NextRequest('https://rate.vn/smartphones/iphone-16?v=256GB', {
+      headers: {
+        host: 'rate.vn',
+        'x-forwarded-proto': 'https',
+        accept: 'text/markdown',
+      },
+    })
+  );
+  assert.equal(
+    productVariantRes.headers.get('x-middleware-rewrite'),
+    'https://rate.vn/api/v1/rate/markdown?path=%2Fsmartphones%2Fiphone-16&locale=vi&v=256gb'
+  );
+  assert.equal(
+    productVariantRes.headers.get('link'),
+    `${expectedLinkHeader}, <https://rate.vn/smartphones/iphone-16>; rel="canonical"`
+  );
+
+  for (const omittedVariantUrl of [
+    'https://rate.vn/smartphones/iphone-16',
+    'https://rate.vn/smartphones/iphone-16?v=../bad',
+    'https://rate.vn/smartphones/iphone-16?v=__proto__',
+    'https://rate.vn/smartphones/iphone-16?v=constructor',
+    'https://rate.vn/merchants/m-123?v=256gb',
+    'https://rate.vn/compare/a-vs-b?v=256gb',
+  ]) {
+    const res = localeProxy(
+      new NextRequest(omittedVariantUrl, {
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          accept: 'text/markdown',
+        },
+      })
+    );
+    const rewrite = res.headers.get('x-middleware-rewrite') ?? '';
+    assert.equal(
+      rewrite.includes('&v='),
+      false,
+      `${omittedVariantUrl} must not forward ?v= in rewrite (${rewrite})`
+    );
+  }
+
   const { default: robots } = await import('../../app/robots');
   const prevVercelEnv = process.env.VERCEL_ENV;
   try {

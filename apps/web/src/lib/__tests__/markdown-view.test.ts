@@ -888,6 +888,34 @@ async function runTests() {
   );
   assert.equal(mappedCatMd.includes('inherited-should-ignore'), false);
 
+  const unsafeItemSlugCatMd = renderCategoryMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    categorySlug: 'smartphones',
+    products: [
+      {
+        ...iphone,
+        id: 'unsafe-item-slug-row',
+        slug: 'apple-iphone-16-pro-max-256gb',
+        item_slug: 'constructor',
+      },
+    ],
+  });
+  assertCleanMarkdown(
+    unsafeItemSlugCatMd,
+    'renderCategoryMarkdown #2988 unsafe item_slug fallback'
+  );
+  assert.ok(
+    unsafeItemSlugCatMd.includes(
+      'https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb'
+    ),
+    'unsafe item_slug must fall back safely to product.slug'
+  );
+  assert.equal(
+    unsafeItemSlugCatMd.includes('https://rate.vn/smartphones/constructor'),
+    false
+  );
+
   const multiVariantProductMd = renderProductMarkdown({
     locale: 'en',
     observedAt: FIXED_OBSERVED_AT,
