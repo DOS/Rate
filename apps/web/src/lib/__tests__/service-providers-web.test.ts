@@ -57,6 +57,7 @@ import {
 import {
   formatHostingProviderTypeLabel,
   formatTelecomProviderTypeLabel,
+  getCachedProviderServiceCountsBatch,
   getHostingProviderItemIdsByType,
   getHostingProviderTypeFacets,
   getProviderServiceCountsBatch,
@@ -655,6 +656,474 @@ async function main() {
   );
   assert.equal(Object.getPrototypeOf(hostingCounts), null);
   assert.equal(hostingCounts.vinahost, 1);
+
+  // 3b. Plain-record, array, null-prototype & Object.prototype pollution guards (DOS/Rate#2807)
+  const makeNullProto = <T extends Record<string, unknown>>(obj: T): T =>
+    Object.assign(Object.create(null) as T, obj);
+
+  async function withPollutedObjectPrototype(
+    props: Record<string, unknown>,
+    fn: () => Promise<void> | void
+  ): Promise<void> {
+    const protoRecord = Object.prototype as Record<string, unknown>;
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    for (const key of Object.keys(props)) {
+      saved.set(key, Object.getOwnPropertyDescriptor(Object.prototype, key));
+    }
+    try {
+      for (const [key, value] of Object.entries(props)) {
+        Object.defineProperty(protoRecord, key, {
+          value,
+          configurable: true,
+          writable: true,
+        });
+      }
+      await fn();
+    } finally {
+      for (const key of Object.keys(props)) {
+        const desc = saved.get(key);
+        if (desc) Object.defineProperty(Object.prototype, key, desc);
+        else delete protoRecord[key];
+      }
+    }
+  }
+
+  // Non-array inputs & array-element traps for facet normalization
+  for (const invalidPayload of [
+    null,
+    undefined,
+    'vn_hosting_vps',
+    123,
+    { provider_type: 'vn_hosting_vps', item_count: 5 },
+    makeNullProto({ provider_type: 'vn_hosting_vps', item_count: 5 }),
+  ]) {
+    assert.deepEqual(normalizeHostingProviderTypeFacets(invalidPayload), []);
+    assert.deepEqual(normalizeTelecomProviderTypeFacets(invalidPayload), []);
+  }
+
+  const arrayWithPropsHosting = Object.assign(['vn_hosting_vps'], {
+    provider_type: 'vn_hosting_vps',
+    item_count: 7,
+  });
+  assert.deepEqual(
+    normalizeHostingProviderTypeFacets([
+      null,
+      undefined,
+      'vn_hosting_vps',
+      42,
+      ['global_cloud', 2],
+      arrayWithPropsHosting,
+      { provider_type: 'global_cloud', item_count: 0.5 },
+      { provider_type: 'global_cloud', item_count: -3 },
+      { provider_type: 'global_cloud', item_count: Number.POSITIVE_INFINITY },
+      { provider_type: 'global_cloud', item_count: 'not-a-number' },
+      { provider_type: 'vn_enterprise_cloud', count: 2 },
+      { provider_type: 'vn_enterprise_cloud', provider_count: '4' },
+    ]),
+    [{ hosting_provider_type: 'vn_enterprise_cloud', provider_count: 4 }]
+  );
+
+  // Object.create(null) parity vs plain objects in facet normalization
+  assert.deepEqual(
+    normalizeHostingProviderTypeFacets([
+      makeNullProto({ provider_type: 'global_cloud', item_count: 3 }),
+      makeNullProto({
+        hosting_provider_type: 'vn_hosting_vps',
+        provider_count: '8',
+      }),
+    ]),
+    normalizeHostingProviderTypeFacets([
+      { provider_type: 'global_cloud', item_count: 3 },
+      { hosting_provider_type: 'vn_hosting_vps', provider_count: '8' },
+    ])
+  );
+  assert.deepEqual(
+    normalizeTelecomProviderTypeFacets([
+      makeNullProto({ provider_type: 'mobile_mvno', count: 2 }),
+      makeNullProto({
+        telecom_provider_type: 'full_service_carrier',
+        item_count: 5,
+      }),
+    ]),
+    normalizeTelecomProviderTypeFacets([
+      { provider_type: 'mobile_mvno', count: 2 },
+      { telecom_provider_type: 'full_service_carrier', item_count: 5 },
+    ])
+  );
+
+  // Malformed RPC payloads & Object.create(null) parity for RPC readers
+  const hostingUuid2 = makeProviderUuid('aaaa1111', 2);
+  const arrayElementWithUuidProp = Object.assign([], { item_id: hostingUuid2 });
+  const malformedRpcClient = createStubClient({
+    rpc: async (fn) => {
+      if (fn === 'get_hosting_provider_type_facets') {
+        return { data: 'not-an-array', error: null };
+      }
+      if (fn === 'get_telecom_provider_type_facets') {
+        return {
+          data: [
+            null,
+            ['fixed_isp', 4],
+            makeNullProto({ provider_type: 'fixed_isp', item_count: 4 }),
+          ],
+          error: null,
+        };
+      }
+      if (fn === 'get_hosting_provider_item_ids_by_type') {
+        return {
+          data: [
+            null,
+            123,
+            [hostingUuid1],
+            arrayElementWithUuidProp,
+            'not-a-uuid',
+            '00000000-0000-0000-0000-000000000000',
+            hostingUuid1,
+            makeNullProto({ item_id: hostingUuid1 }),
+            { id: hostingUuid2 },
+          ],
+          error: null,
+        };
+      }
+      if (fn === 'get_telecom_provider_item_ids_by_type') {
+        return makeNullProto({
+          data: [makeNullProto({ id: telecomUuid1 })],
+          error: null,
+        }) as { data: unknown; error: null };
+      }
+      return { data: null, error: null };
+    },
+  });
+
+  assert.deepEqual(
+    await getHostingProviderTypeFacets({ client: malformedRpcClient }),
+    []
+  );
+  assert.deepEqual(
+    await getTelecomProviderTypeFacets({ client: malformedRpcClient }),
+    [{ telecom_provider_type: 'fixed_isp', provider_count: 4 }]
+  );
+  assert.deepEqual(
+    await getHostingProviderItemIdsByType('vn_hosting_vps', {
+      client: malformedRpcClient,
+    }),
+    [hostingUuid1, hostingUuid2]
+  );
+  assert.deepEqual(
+    await getTelecomProviderItemIdsByType(
+      'full_service_carrier',
+      makeNullProto({ client: malformedRpcClient })
+    ),
+    [telecomUuid1]
+  );
+
+  // Null-prototype error payload for missing RPC check
+  const nullProtoMissingRpcClient = createStubClient({
+    rpc: async () =>
+      makeNullProto({
+        data: null,
+        error: makeNullProto({
+          code: 'PGRST202',
+          status: 404,
+          message: 'schema cache miss',
+        }),
+      }),
+  });
+  assert.deepEqual(
+    await getHostingProviderTypeFacets(
+      makeNullProto({ client: nullProtoMissingRpcClient })
+    ),
+    []
+  );
+
+  // Invalid orgCategorySlug, prototype-key slugs & non-array providerSlugs
+  for (const badOrgSlug of [
+    'toString',
+    'constructor',
+    '__proto__',
+    'prototype',
+    'unknown-org',
+  ]) {
+    const emptyCounts = await getProviderServiceCountsBatch(
+      badOrgSlug as Parameters<typeof getProviderServiceCountsBatch>[0],
+      ['vinahost'],
+      { client: createStubClient({}) }
+    );
+    assert.equal(Object.getPrototypeOf(emptyCounts), null);
+    assert.equal(Object.keys(emptyCounts).length, 0);
+
+    const cachedEmptyCounts = await getCachedProviderServiceCountsBatch(
+      badOrgSlug as Parameters<typeof getCachedProviderServiceCountsBatch>[0],
+      ['vinahost']
+    );
+    assert.equal(Object.getPrototypeOf(cachedEmptyCounts), null);
+    assert.equal(Object.keys(cachedEmptyCounts).length, 0);
+  }
+
+  const nonArrayCounts = await getProviderServiceCountsBatch(
+    'hosting-providers',
+    'vinahost' as unknown as readonly string[],
+    { client: createStubClient({}) }
+  );
+  assert.equal(Object.getPrototypeOf(nonArrayCounts), null);
+  assert.equal(Object.keys(nonArrayCounts).length, 0);
+
+  const cachedNonArrayCounts = await getCachedProviderServiceCountsBatch(
+    'hosting-providers',
+    null as unknown as readonly string[]
+  );
+  assert.equal(Object.getPrototypeOf(cachedNonArrayCounts), null);
+  assert.equal(Object.keys(cachedNonArrayCounts).length, 0);
+
+  // Malformed DB rows, array-element rows, mismatched relation_type & Object.create(null) parity
+  const catHostingId = makeProviderUuid('cccc1111', 1);
+  const catVpsId = makeProviderUuid('cccc1111', 2);
+  const otherCatId = makeProviderUuid('cccc1111', 9);
+  const constructorOrgId = makeProviderUuid('11111111', 99);
+  const buildCountsStubClient = (useNullProto: boolean) => {
+    const wrap = <T extends Record<string, unknown>>(obj: T): T =>
+      useNullProto ? makeNullProto(obj) : obj;
+    return createStubClient({
+      from: (table) =>
+        makeStubQuery(async (state) => {
+          if (table === 'categories') {
+            return wrap({
+              data: [
+                null,
+                Object.assign([], {
+                  id: otherCatId,
+                  slug: 'hosting-providers',
+                }),
+                wrap({ id: 'invalid-uuid', slug: 'hosting-providers' }),
+                wrap({ id: catHostingId, slug: 'hosting-providers' }),
+                wrap({ id: catVpsId, slug: 'vps-hosting' }),
+              ],
+              error: null,
+            });
+          }
+          if (table === 'items' && state.eqs.category_id === catHostingId) {
+            return wrap({
+              data: [
+                'bad-row',
+                Object.assign([], { id: constructorOrgId, slug: 'bad-arr' }),
+                wrap({ id: orgId, slug: 'vinahost' }),
+                wrap({ id: constructorOrgId, slug: 'constructor' }),
+              ],
+              error: null,
+            });
+          }
+          if (table === 'item_relations') {
+            return wrap({
+              data: [
+                null,
+                Object.assign([], {
+                  target_item_id: orgId,
+                  source_item_id: planId1,
+                }),
+                wrap({
+                  relation_type: 'hosted_on',
+                  target_item_id: orgId,
+                  source_item_id: planId2,
+                }),
+                wrap({
+                  relation_type: 'provided_by',
+                  target_item_id: orgId,
+                  source_item_id: planId1,
+                }),
+                wrap({
+                  target_item_id: constructorOrgId,
+                  source_item_id: planId1,
+                }),
+                wrap({
+                  target_item_id: orgId,
+                  source_item_id: planId2,
+                }),
+              ],
+              error: null,
+            });
+          }
+          if (table === 'items' && state.eqs.category_id === catVpsId) {
+            return wrap({
+              data: [
+                Object.assign([], { id: planId2, category_id: catVpsId }),
+                wrap({ id: planId1, category_id: catVpsId }),
+                wrap({ id: planId2, category_id: otherCatId }),
+              ],
+              error: null,
+            });
+          }
+          return wrap({ data: [], error: null });
+        }),
+    });
+  };
+
+  const plainCounts = await getProviderServiceCountsBatch(
+    'hosting-providers',
+    ['vinahost', 'constructor', '__proto__', 'toString'],
+    { client: buildCountsStubClient(false) }
+  );
+  const nullProtoCounts = await getProviderServiceCountsBatch(
+    'hosting-providers',
+    ['vinahost', 'constructor', '__proto__', 'toString'],
+    makeNullProto({ client: buildCountsStubClient(true) })
+  );
+  assert.equal(Object.getPrototypeOf(plainCounts), null);
+  assert.equal(Object.getPrototypeOf(nullProtoCounts), null);
+  assert.deepEqual(nullProtoCounts, plainCounts);
+  assert.equal(plainCounts.vinahost, 1);
+  assert.equal(plainCounts.constructor, 1);
+  assert.equal(plainCounts.toString, undefined);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(plainCounts, '__proto__'),
+    false
+  );
+
+  // Inherited Object.prototype pollution must be ignored across facets, RPCs & batch counts
+  let pollutedClientInvoked = false;
+  await withPollutedObjectPrototype(
+    {
+      provider_type: 'global_cloud',
+      hosting_provider_type: 'vn_hosting_vps',
+      telecom_provider_type: 'fixed_isp',
+      item_count: 99,
+      provider_count: 88,
+      count: 77,
+      item_id: hostingUuid2,
+      id: catHostingId,
+      slug: 'hosting-providers',
+      target_item_id: orgId,
+      source_item_id: planId1,
+      relation_type: 'unrelated_relation',
+      category_id: catVpsId,
+      data: [{ provider_type: 'global_cloud', item_count: 99 }],
+      error: { code: '500', message: 'polluted error' },
+      code: 'PGRST202',
+      status: 404,
+      message: 'polluted error message',
+      client: {
+        rpc: async () => {
+          pollutedClientInvoked = true;
+          return { data: [], error: null };
+        },
+        from: () => {
+          pollutedClientInvoked = true;
+          throw new Error('polluted client should never run');
+        },
+      },
+    },
+    async () => {
+      assert.deepEqual(
+        normalizeHostingProviderTypeFacets([
+          {},
+          { provider_type: 'vn_hosting_vps' },
+          { item_count: 5 },
+          { provider_type: 'vn_enterprise_cloud', item_count: 3 },
+        ]),
+        [{ hosting_provider_type: 'vn_enterprise_cloud', provider_count: 3 }]
+      );
+      assert.deepEqual(
+        normalizeTelecomProviderTypeFacets([
+          {},
+          { telecom_provider_type: 'mobile_mvno' },
+          { count: 2 },
+          { telecom_provider_type: 'full_service_carrier', item_count: 4 },
+        ]),
+        [{ telecom_provider_type: 'full_service_carrier', provider_count: 4 }]
+      );
+
+      // Empty RPC response object must ignore polluted Object.prototype.data/error
+      const emptyRpcRespClient = createStubClient({
+        rpc: async () => ({}) as { data: unknown; error: null },
+      });
+      assert.deepEqual(
+        await getHostingProviderTypeFacets({ client: emptyRpcRespClient }),
+        []
+      );
+      assert.deepEqual(
+        await getHostingProviderItemIdsByType('vn_hosting_vps', {
+          client: createStubClient({
+            rpc: async () => ({
+              data: [{}, { item_id: hostingUuid1 }],
+              error: null,
+            }),
+          }),
+        }),
+        [hostingUuid1]
+      );
+
+      // Real DB error lacking own status/code/message must NOT inherit polluted 404 / PGRST202 / message
+      await assert.rejects(
+        () =>
+          getTelecomProviderTypeFacets({
+            client: createStubClient({
+              rpc: async () => ({
+                data: null,
+                error: { code: 'ECONNRESET' } as {
+                  message: string;
+                  code?: string;
+                },
+              }),
+            }),
+          }),
+        (err: unknown) =>
+          err instanceof RateDataUnavailableError &&
+          !err.message.includes('polluted error message')
+      );
+
+      // Empty {} DB rows are ignored, while valid item_relations without own relation_type still count
+      const countsUnderPollution = await getProviderServiceCountsBatch(
+        'hosting-providers',
+        ['vinahost'],
+        {
+          client: createStubClient({
+            from: (table) =>
+              makeStubQuery(async (state) => {
+                if (table === 'categories') {
+                  return {
+                    data: [
+                      {},
+                      { id: catHostingId, slug: 'hosting-providers' },
+                      { id: catVpsId, slug: 'vps-hosting' },
+                    ],
+                    error: null,
+                  };
+                }
+                if (
+                  table === 'items' &&
+                  state.eqs.category_id === catHostingId
+                ) {
+                  return {
+                    data: [{}, { id: orgId, slug: 'vinahost' }],
+                    error: null,
+                  };
+                }
+                if (table === 'item_relations') {
+                  return {
+                    data: [
+                      {},
+                      { target_item_id: orgId, source_item_id: planId1 },
+                    ],
+                    error: null,
+                  };
+                }
+                if (table === 'items' && state.eqs.category_id === catVpsId) {
+                  return {
+                    data: [{}, { id: planId1, category_id: catVpsId }],
+                    error: null,
+                  };
+                }
+                return { data: [], error: null };
+              }),
+          }),
+        }
+      );
+      assert.equal(countsUnderPollution.vinahost, 1);
+
+      // Polluted Object.prototype.client must not be picked up from empty deps {}
+      await assert.rejects(() => getHostingProviderTypeFacets({}));
+      assert.equal(pollutedClientInvoked, false);
+    }
+  );
 
   // 4. applySidebarProviderTypeSelect toggles ?type=
   const typeParams = new URLSearchParams('q=cloud&sort=rating_desc');
