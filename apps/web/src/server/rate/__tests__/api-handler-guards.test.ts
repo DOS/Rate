@@ -472,6 +472,86 @@ test('readBoundedJsonBody guards Request/NextRequest, mock readers, maxBytes, pr
     tooLarge: false,
     value: null,
   });
+
+  // reader.cancel() throwing synchronously or rejecting asynchronously on overflow resolves to { tooLarge: true }
+  const syncThrowCancelReq = {
+    headers: new Headers(),
+    body: {
+      getReader() {
+        return {
+          async read() {
+            return { done: false, value: new Uint8Array(32) };
+          },
+          cancel() {
+            throw new Error('sync cancel failure');
+          },
+        };
+      },
+    },
+  } as unknown as Request;
+  assert.deepEqual(await readBoundedJsonBody(syncThrowCancelReq, 8), {
+    tooLarge: true,
+  });
+
+  const asyncRejectCancelReq = {
+    headers: new Headers(),
+    body: {
+      getReader() {
+        return {
+          async read() {
+            return { done: false, value: new Uint8Array(32) };
+          },
+          async cancel() {
+            throw new Error('async cancel failure');
+          },
+        };
+      },
+    },
+  } as unknown as Request;
+  assert.deepEqual(await readBoundedJsonBody(asyncRejectCancelReq, 8), {
+    tooLarge: true,
+  });
+
+  // Non-Uint8Array chunk invokes cancelReader safely and returns { tooLarge: false, value: null }
+  let nonUint8CancelCalled = 0;
+  const badChunkReq = {
+    headers: new Headers(),
+    body: {
+      getReader() {
+        return {
+          async read() {
+            return { done: false, value: 'not-a-uint8array' };
+          },
+          cancel() {
+            nonUint8CancelCalled += 1;
+            throw new Error('cancel error after invalid chunk');
+          },
+        };
+      },
+    },
+  } as unknown as Request;
+  assert.deepEqual(await readBoundedJsonBody(badChunkReq, 64), {
+    tooLarge: false,
+    value: null,
+  });
+  assert.equal(nonUint8CancelCalled, 1);
+
+  // reader.read() rejections intentionally propagate out (DOS/Rate#1811)
+  const rejectingReadReq = {
+    headers: new Headers(),
+    body: {
+      getReader() {
+        return {
+          async read() {
+            throw new Error('stream read aborted');
+          },
+        };
+      },
+    },
+  } as unknown as Request;
+  await assert.rejects(() => readBoundedJsonBody(rejectingReadReq), {
+    message: 'stream read aborted',
+  });
 });
 
 test('resolveReviewVoteInput enforces plain records and ignores Object.prototype pollution', async () => {

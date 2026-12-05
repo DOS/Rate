@@ -1335,6 +1335,17 @@ export const SUPPORTED_PLATFORM_SLUGS: ReadonlySet<string> = new Set([
  */
 export const MAX_JSON_BODY_BYTES = 32_768;
 
+async function safeCancelReader(
+  cancelReader: (() => Promise<unknown>) | null
+): Promise<void> {
+  if (!cancelReader) return;
+  try {
+    await Promise.resolve(cancelReader());
+  } catch {
+    // Ignore cancel errors from aborted or already-closed readers.
+  }
+}
+
 /**
  * A request's JSON body, read up to `maxBytes` (DOS/Rate#1308): a larger body
  * (by Content-Length, or by what is actually sent) is `tooLarge` and is not
@@ -1405,21 +1416,22 @@ export async function readBoundedJsonBody(
     const chunks: Uint8Array[] = [];
     let size = 0;
     for (;;) {
+      // Stream read errors intentionally propagate to callers (DOS/Rate#1811).
       const step = await readChunk();
       if (typeof step !== 'object' || step === null) {
+        await safeCancelReader(cancelReader);
         return { tooLarge: false, value: null };
       }
       const done = resolveObjectProp(step, 'done');
       if (done) break;
       const value = resolveObjectProp(step, 'value');
       if (!(value instanceof Uint8Array)) {
+        await safeCancelReader(cancelReader);
         return { tooLarge: false, value: null };
       }
       size += value.byteLength;
       if (size > safeMaxBytes) {
-        if (cancelReader) {
-          await Promise.resolve(cancelReader()).catch(() => undefined);
-        }
+        await safeCancelReader(cancelReader);
         return { tooLarge: true };
       }
       chunks.push(value);
