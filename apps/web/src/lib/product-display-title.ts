@@ -4714,6 +4714,25 @@ const VI_UNACCENTED_WORDS = new Set([
   'da',
   'nam',
   'tpbvsk',
+  'hoa',
+  'anh',
+  'tinh',
+  'dau',
+  'sua',
+  'thao',
+  'kem',
+  'nuoc',
+  'dich',
+  'duong',
+  'chiet',
+  'xuat',
+  'chong',
+  'nang',
+  'thuoc',
+  'dung',
+  'trang',
+  'sung',
+  'tia',
 ]);
 
 // Count plus unit: `30 viên` reads `30 pcs` / `30 ks` off the page.
@@ -4757,11 +4776,6 @@ const VI_CAMERA_COLORS: Readonly<
 // pass over a finished title does not take them for Vietnamese.
 const CS_KEPT_WORDS = new Set(['ampulí', 'lahví']);
 
-// One Vietnamese syllable written without diacritics (`hoa`, `tinh`, `sua`).
-// Syllables of English words (`oil`, `plus`, `for`) do not fit this shape.
-const VI_ASCII_SYLLABLE_RE =
-  /^(?:ngh|ng|nh|ph|th|tr|ch|gh|gi|kh|qu|[bcdghklmnpqrstvx])?[aeiouy]{1,3}(?:ch|ng|nh|[cmnpt])?$/i;
-
 function foldVietnamese(text: string): string {
   return text
     .normalize('NFD')
@@ -4784,8 +4798,9 @@ function hasVietnameseWord(text: string): boolean {
 
 /**
  * The words of a name that are not Vietnamese. A word is Vietnamese when it
- * holds any accented letter, is a known unaccented word, or is a one-syllable
- * unaccented word next to one (`Tinh dầu hoa anh thảo`).
+ * holds any accented letter or is a known unaccented Vietnamese word. A short
+ * Latin word stays even next to a Vietnamese one (`Centrum Men Viên uống`), so
+ * sibling variants keep distinct titles.
  */
 function dropVietnameseWords(text: string, colors: boolean, lang: 'en' | 'cs') {
   const words: Array<{ word: string; start: number; end: number }> = [];
@@ -4812,27 +4827,10 @@ function dropVietnameseWords(text: string, colors: boolean, lang: 'en' | 'cs') {
         (/\P{ASCII}/u.test(word) && !/[ěščřžůďťň]/i.test(word)) ||
         VI_UNACCENTED_WORDS.has(word.toLowerCase()))
   );
-  const near = (a: number, b: number) =>
-    /^[\s|/,;:+&-]*$/.test(text.slice(words[a]!.end, words[b]!.start));
-  for (let changed = true; changed;) {
-    changed = false;
-    for (let i = 0; i < words.length; i++) {
-      if (
-        vi[i] ||
-        color(words[i]!.word) !== null ||
-        !VI_ASCII_SYLLABLE_RE.test(words[i]!.word)
-      ) {
-        continue;
-      }
-      if (
-        (i > 0 && vi[i - 1] && near(i - 1, i)) ||
-        (i + 1 < words.length && vi[i + 1] && near(i, i + 1))
-      ) {
-        vi[i] = true;
-        changed = true;
-      }
-    }
-  }
+  // `Y Tế` (medical): the lone `Y` is Vietnamese only before `Tế`.
+  words.forEach(({ word }, i) => {
+    if (word === 'Y' && words[i + 1]?.word.toLowerCase() === 'tế') vi[i] = true;
+  });
   let out = '';
   let at = 0;
   words.forEach(({ word, start, end }, i) => {

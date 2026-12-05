@@ -118,6 +118,36 @@ function main() {
     /Amfagold Cordy Plus/
   );
 
+  // Short Latin words stay next to Vietnamese ones, so sibling variants differ.
+  const sib = (name: string, brand: string, category = 'supplements') =>
+    formatProductDisplayTitle({ name, brand, category_slug: category }, 'en');
+  const men = sib(
+    'Centrum Men Viên uống bổ sung vitamin Hộp 30 viên',
+    'Centrum'
+  );
+  const women = sib(
+    'Centrum Women Viên uống bổ sung vitamin Hộp 30 viên',
+    'Centrum'
+  );
+  const silver = sib(
+    'Centrum Silver Viên uống bổ sung vitamin Hộp 30 viên',
+    'Centrum'
+  );
+  assert.match(men, /\bMen\b/, men);
+  assert.match(women, /\bWomen\b/, women);
+  assert.equal(
+    new Set([men, women, silver]).size,
+    3,
+    `${men} | ${women} | ${silver}`
+  );
+  const bio = sib('Nature Made Bio Sữa ong chúa Hộp 100 viên', 'Nature Made');
+  const fish = sib(
+    'Nature Made Fish Oil Sữa ong chúa Hộp 100 viên',
+    'Nature Made'
+  );
+  assert.match(bio, /\bBio\b/, bio);
+  assert.notEqual(bio, fish);
+
   // Linear on long adversarial names (< 300 ms).
   for (const run of [
     'viên '.repeat(20_000),
