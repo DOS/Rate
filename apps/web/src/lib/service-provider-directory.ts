@@ -37,15 +37,21 @@ const PROVIDER_REL_MAX_PAGES = 20;
 export type ServiceProviderOrganizationCategorySlug =
   'hosting-providers' | 'telecom-providers';
 
-const SERVICE_PROVIDER_SOURCE_BY_ORG: Readonly<
-  Record<
-    ServiceProviderOrganizationCategorySlug,
-    'vps-hosting' | 'internet-telecom'
-  >
-> = {
-  'hosting-providers': 'vps-hosting',
-  'telecom-providers': 'internet-telecom',
-};
+const SERVICE_PROVIDER_SOURCE_BY_ORG: ReadonlyMap<
+  ServiceProviderOrganizationCategorySlug,
+  'vps-hosting' | 'internet-telecom'
+> = new Map([
+  ['hosting-providers', 'vps-hosting'],
+  ['telecom-providers', 'internet-telecom'],
+]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
 
 export interface ServiceProviderDirectoryQuery {
   select: (columns: string) => ServiceProviderDirectoryQuery;
@@ -79,32 +85,82 @@ export interface ServiceProviderDirectoryClient {
 function resolveClient(deps?: {
   readonly client?: ServiceProviderDirectoryClient;
 }): ServiceProviderDirectoryClient {
-  return (
-    deps?.client ??
-    (getRateClient() as unknown as ServiceProviderDirectoryClient)
-  );
+  if (isPlainRecord(deps)) {
+    const candidate = ownProp(deps, 'client');
+    if (isPlainRecord(candidate)) {
+      return candidate as unknown as ServiceProviderDirectoryClient;
+    }
+  }
+  return getRateClient() as unknown as ServiceProviderDirectoryClient;
 }
 
 function emptyNullProtoRecord(): Record<string, number> {
   return Object.create(null) as Record<string, number>;
 }
 
-function isMissingServiceProviderRpcOrSchemaError(
-  error:
-    { code?: unknown; message?: unknown; status?: unknown } | null | undefined
-): boolean {
-  if (!error) return false;
+function readDbResponse(raw: unknown): {
+  data: unknown;
+  error: Record<string, unknown> | null;
+} {
+  if (!isPlainRecord(raw)) {
+    return { data: null, error: null };
+  }
+  const rawError = ownProp(raw, 'error');
+  return {
+    data: ownProp(raw, 'data'),
+    error: isPlainRecord(rawError) ? rawError : null,
+  };
+}
+
+function readErrorDetails(error: unknown): {
+  code: unknown;
+  message: string | undefined;
+  status: unknown;
+} {
+  if (!isPlainRecord(error)) {
+    return { code: undefined, message: undefined, status: undefined };
+  }
+  const rawMessage = ownProp(error, 'message');
+  return {
+    code: ownProp(error, 'code'),
+    message: typeof rawMessage === 'string' ? rawMessage : undefined,
+    status: ownProp(error, 'status'),
+  };
+}
+
+function isMissingServiceProviderRpcOrSchemaError(error: unknown): boolean {
+  if (!isPlainRecord(error)) return false;
   if (isItemRelationsMissingSchemaError(error)) return true;
-  if (error.status === 404) return true;
+  const { message, status } = readErrorDetails(error);
+  if (status === 404) return true;
   if (
-    typeof error.message === 'string' &&
-    /could not find the function|schema cache|does not exist/i.test(
-      error.message
-    )
+    typeof message === 'string' &&
+    /could not find the function|schema cache|does not exist/i.test(message)
   ) {
     return true;
   }
   return false;
+}
+
+function throwOrIgnoreMissingSchema(
+  error: Record<string, unknown>,
+  logMessage: string,
+  errorSubject: string,
+  extraContext?: Record<string, unknown>
+): void {
+  if (isMissingServiceProviderRpcOrSchemaError(error)) {
+    return;
+  }
+  const { code, message } = readErrorDetails(error);
+  log.error(logMessage, {
+    ...extraContext,
+    code,
+    message,
+  });
+  throw new RateDataUnavailableError(
+    errorSubject,
+    message !== undefined ? { message } : null
+  );
 }
 
 function parseFacetCount(rawCountField: unknown): number | null {
@@ -115,7 +171,8 @@ function parseFacetCount(rawCountField: unknown): number | null {
         ? Number(rawCountField.trim())
         : Number.NaN;
   if (!Number.isFinite(rawCount) || rawCount <= 0) return null;
-  return Math.floor(rawCount);
+  const floored = Math.floor(rawCount);
+  return floored > 0 ? floored : null;
 }
 
 function normalizeProviderTypeFacets<TCode extends string>(
@@ -127,13 +184,15 @@ function normalizeProviderTypeFacets<TCode extends string>(
   if (!Array.isArray(raw)) return [];
   const countsByType = new Map<TCode, number>();
   for (const row of raw) {
-    if (!row || typeof row !== 'object') continue;
-    const rec = row as Record<string, unknown>;
-    const cleanType = sanitizeType(rec.provider_type ?? rec[typeField]);
+    if (!isPlainRecord(row)) continue;
+    const rawType = ownProp(row, 'provider_type') ?? ownProp(row, typeField);
+    const cleanType = sanitizeType(rawType);
     if (!cleanType) continue;
-    const safeCount = parseFacetCount(
-      rec.item_count ?? rec.provider_count ?? rec.count
-    );
+    const rawCount =
+      ownProp(row, 'item_count') ??
+      ownProp(row, 'provider_count') ??
+      ownProp(row, 'count');
+    const safeCount = parseFacetCount(rawCount);
     if (safeCount === null) continue;
     countsByType.set(
       cleanType,
@@ -156,9 +215,8 @@ function normalizeUuidList(raw: unknown): string[] {
     const candidate =
       typeof entry === 'string'
         ? entry
-        : entry && typeof entry === 'object'
-          ? ((entry as Record<string, unknown>).item_id ??
-            (entry as Record<string, unknown>).id)
+        : isPlainRecord(entry)
+          ? (ownProp(entry, 'item_id') ?? ownProp(entry, 'id'))
           : null;
     const id = sanitizeRelationUuid(candidate);
     if (id && !seen.has(id)) {
@@ -167,6 +225,51 @@ function normalizeUuidList(raw: unknown): string[] {
     }
   }
   return out;
+}
+
+async function fetchProviderTypeFacets<TFacet>(
+  rpcName:
+    'get_hosting_provider_type_facets' | 'get_telecom_provider_type_facets',
+  errorSubject: string,
+  normalize: (raw: unknown) => TFacet[],
+  deps?: { readonly client?: ServiceProviderDirectoryClient }
+): Promise<TFacet[]> {
+  const { data, error } = readDbResponse(
+    await resolveClient(deps).rpc(rpcName, {})
+  );
+
+  if (error) {
+    throwOrIgnoreMissingSchema(error, `${rpcName} RPC failed`, errorSubject);
+    return [];
+  }
+
+  return normalize(data);
+}
+
+async function fetchProviderItemIdsByType<TCode extends string>(
+  rpcName:
+    | 'get_hosting_provider_item_ids_by_type'
+    | 'get_telecom_provider_item_ids_by_type',
+  errorSubject: string,
+  providerType: string,
+  sanitizeType: (raw: unknown) => TCode | null,
+  deps?: { readonly client?: ServiceProviderDirectoryClient }
+): Promise<string[]> {
+  const cleanType = sanitizeType(providerType);
+  if (!cleanType) return [];
+
+  const { data, error } = readDbResponse(
+    await resolveClient(deps).rpc(rpcName, { p_provider_type: cleanType })
+  );
+
+  if (error) {
+    throwOrIgnoreMissingSchema(error, `${rpcName} RPC failed`, errorSubject, {
+      providerType: cleanType,
+    });
+    return [];
+  }
+
+  return normalizeUuidList(data);
 }
 
 /**
@@ -209,114 +312,64 @@ export function normalizeTelecomProviderTypeFacets(
  * Reads `rate.get_hosting_provider_type_facets()`, returning `[]` gracefully
  * when the Wave 3 migration/RPC is not yet applied during rollout.
  */
-export async function getHostingProviderTypeFacets(deps?: {
+export function getHostingProviderTypeFacets(deps?: {
   readonly client?: ServiceProviderDirectoryClient;
 }): Promise<HostingProviderTypeFacet[]> {
-  const { data, error } = await resolveClient(deps).rpc(
+  return fetchProviderTypeFacets(
     'get_hosting_provider_type_facets',
-    {}
+    'hosting provider type facets',
+    normalizeHostingProviderTypeFacets,
+    deps
   );
-
-  if (error) {
-    if (isMissingServiceProviderRpcOrSchemaError(error)) {
-      return [];
-    }
-    log.error('get_hosting_provider_type_facets RPC failed', {
-      code: error.code,
-      message: error.message,
-    });
-    throw new RateDataUnavailableError('hosting provider type facets', error);
-  }
-
-  return normalizeHostingProviderTypeFacets(data);
 }
 
 /**
  * Reads `rate.get_hosting_provider_item_ids_by_type(p_provider_type)`,
  * returning `[]` gracefully for invalid codes or when RPC is not yet rolled out.
  */
-export async function getHostingProviderItemIdsByType(
+export function getHostingProviderItemIdsByType(
   providerType: string,
   deps?: { readonly client?: ServiceProviderDirectoryClient }
 ): Promise<string[]> {
-  const cleanType = sanitizeHostingProviderType(providerType);
-  if (!cleanType) return [];
-
-  const { data, error } = await resolveClient(deps).rpc(
+  return fetchProviderItemIdsByType(
     'get_hosting_provider_item_ids_by_type',
-    { p_provider_type: cleanType }
+    'hosting provider type filter',
+    providerType,
+    sanitizeHostingProviderType,
+    deps
   );
-
-  if (error) {
-    if (isMissingServiceProviderRpcOrSchemaError(error)) {
-      return [];
-    }
-    log.error('get_hosting_provider_item_ids_by_type RPC failed', {
-      providerType: cleanType,
-      code: error.code,
-      message: error.message,
-    });
-    throw new RateDataUnavailableError('hosting provider type filter', error);
-  }
-
-  return normalizeUuidList(data);
 }
 
 /**
  * Reads `rate.get_telecom_provider_type_facets()`, returning `[]` gracefully
  * when the Wave 3 migration/RPC is not yet applied during rollout.
  */
-export async function getTelecomProviderTypeFacets(deps?: {
+export function getTelecomProviderTypeFacets(deps?: {
   readonly client?: ServiceProviderDirectoryClient;
 }): Promise<TelecomProviderTypeFacet[]> {
-  const { data, error } = await resolveClient(deps).rpc(
+  return fetchProviderTypeFacets(
     'get_telecom_provider_type_facets',
-    {}
+    'telecom provider type facets',
+    normalizeTelecomProviderTypeFacets,
+    deps
   );
-
-  if (error) {
-    if (isMissingServiceProviderRpcOrSchemaError(error)) {
-      return [];
-    }
-    log.error('get_telecom_provider_type_facets RPC failed', {
-      code: error.code,
-      message: error.message,
-    });
-    throw new RateDataUnavailableError('telecom provider type facets', error);
-  }
-
-  return normalizeTelecomProviderTypeFacets(data);
 }
 
 /**
  * Reads `rate.get_telecom_provider_item_ids_by_type(p_provider_type)`,
  * returning `[]` gracefully for invalid codes or when RPC is not yet rolled out.
  */
-export async function getTelecomProviderItemIdsByType(
+export function getTelecomProviderItemIdsByType(
   providerType: string,
   deps?: { readonly client?: ServiceProviderDirectoryClient }
 ): Promise<string[]> {
-  const cleanType = sanitizeTelecomProviderType(providerType);
-  if (!cleanType) return [];
-
-  const { data, error } = await resolveClient(deps).rpc(
+  return fetchProviderItemIdsByType(
     'get_telecom_provider_item_ids_by_type',
-    { p_provider_type: cleanType }
+    'telecom provider type filter',
+    providerType,
+    sanitizeTelecomProviderType,
+    deps
   );
-
-  if (error) {
-    if (isMissingServiceProviderRpcOrSchemaError(error)) {
-      return [];
-    }
-    log.error('get_telecom_provider_item_ids_by_type RPC failed', {
-      providerType: cleanType,
-      code: error.code,
-      message: error.message,
-    });
-    throw new RateDataUnavailableError('telecom provider type filter', error);
-  }
-
-  return normalizeUuidList(data);
 }
 
 /**
@@ -330,8 +383,13 @@ export async function getProviderServiceCountsBatch(
   providerSlugs: readonly string[],
   deps?: { readonly client?: ServiceProviderDirectoryClient }
 ): Promise<Record<string, number>> {
-  const sourceCategorySlug = SERVICE_PROVIDER_SOURCE_BY_ORG[orgCategorySlug];
-  if (!sourceCategorySlug) return emptyNullProtoRecord();
+  const sourceCategorySlug =
+    typeof orgCategorySlug === 'string'
+      ? SERVICE_PROVIDER_SOURCE_BY_ORG.get(orgCategorySlug)
+      : undefined;
+  if (!sourceCategorySlug || !Array.isArray(providerSlugs)) {
+    return emptyNullProtoRecord();
+  }
 
   const cleanSlugs = Array.from(
     new Set(
@@ -341,31 +399,31 @@ export async function getProviderServiceCountsBatch(
   if (cleanSlugs.length === 0) return emptyNullProtoRecord();
 
   const db = resolveClient(deps);
-  const { data: catRows, error: catError } = await db
-    .from('categories')
-    .select('id, slug')
-    .in('slug', [orgCategorySlug, sourceCategorySlug]);
+  const { data: catRows, error: catError } = readDbResponse(
+    await db
+      .from('categories')
+      .select('id, slug')
+      .in('slug', [orgCategorySlug, sourceCategorySlug])
+  );
 
   if (catError) {
-    if (isMissingServiceProviderRpcOrSchemaError(catError)) {
-      return emptyNullProtoRecord();
-    }
-    log.error('provider service count category lookup failed', {
-      orgCategorySlug,
-      code: catError.code,
-      message: catError.message,
-    });
-    throw new RateDataUnavailableError('provider service counts', catError);
+    throwOrIgnoreMissingSchema(
+      catError,
+      'provider service count category lookup failed',
+      'provider service counts',
+      { orgCategorySlug }
+    );
+    return emptyNullProtoRecord();
   }
 
   let orgCategoryId: string | null = null;
   let sourceCategoryId: string | null = null;
   for (const row of Array.isArray(catRows) ? catRows : []) {
-    if (!row || typeof row !== 'object') continue;
-    const rec = row as Record<string, unknown>;
-    const id = sanitizeRelationUuid(rec.id);
+    if (!isPlainRecord(row)) continue;
+    const id = sanitizeRelationUuid(ownProp(row, 'id'));
+    const rawSlug = ownProp(row, 'slug');
     const slug =
-      typeof rec.slug === 'string' ? rec.slug.trim().toLowerCase() : '';
+      typeof rawSlug === 'string' ? rawSlug.trim().toLowerCase() : '';
     if (!id || !slug) continue;
     if (slug === orgCategorySlug) {
       orgCategoryId = id;
@@ -381,30 +439,29 @@ export async function getProviderServiceCountsBatch(
   const itemIdToSlug = new Map<string, string>();
   for (let i = 0; i < cleanSlugs.length; i += PROVIDER_COUNT_CHUNK_SIZE) {
     const chunk = cleanSlugs.slice(i, i + PROVIDER_COUNT_CHUNK_SIZE);
-    const { data, error } = await db
-      .from('items')
-      .select('id, slug')
-      .eq('status', 'published')
-      .eq('category_id', orgCategoryId)
-      .in('slug', chunk);
+    const { data, error } = readDbResponse(
+      await db
+        .from('items')
+        .select('id, slug')
+        .eq('status', 'published')
+        .eq('category_id', orgCategoryId)
+        .in('slug', chunk)
+    );
 
     if (error) {
-      if (isMissingServiceProviderRpcOrSchemaError(error)) {
-        return emptyNullProtoRecord();
-      }
-      log.error('provider service count target items lookup failed', {
-        orgCategorySlug,
-        code: error.code,
-        message: error.message,
-      });
-      throw new RateDataUnavailableError('provider service counts', error);
+      throwOrIgnoreMissingSchema(
+        error,
+        'provider service count target items lookup failed',
+        'provider service counts',
+        { orgCategorySlug }
+      );
+      return emptyNullProtoRecord();
     }
 
     for (const row of Array.isArray(data) ? data : []) {
-      if (!row || typeof row !== 'object') continue;
-      const r = row as Record<string, unknown>;
-      const id = sanitizeRelationUuid(r.id);
-      const slug = sanitizeRelationSlug(r.slug);
+      if (!isPlainRecord(row)) continue;
+      const id = sanitizeRelationUuid(ownProp(row, 'id'));
+      const slug = sanitizeRelationSlug(ownProp(row, 'slug'));
       if (id && slug) {
         itemIdToSlug.set(id, slug);
       }
@@ -421,34 +478,37 @@ export async function getProviderServiceCountsBatch(
     for (let page = 0; page < PROVIDER_REL_MAX_PAGES; page++) {
       const from = page * PROVIDER_REL_PAGE_SIZE;
       const to = from + PROVIDER_REL_PAGE_SIZE - 1;
-      const { data, error } = await db
-        .from('item_relations')
-        .select('target_item_id, source_item_id')
-        .eq('relation_type', 'provided_by')
-        .eq('status', 'published')
-        .in('target_item_id', chunk)
-        .order('target_item_id', { ascending: true })
-        .order('source_item_id', { ascending: true })
-        .range(from, to);
+      const { data, error } = readDbResponse(
+        await db
+          .from('item_relations')
+          .select('target_item_id, source_item_id')
+          .eq('relation_type', 'provided_by')
+          .eq('status', 'published')
+          .in('target_item_id', chunk)
+          .order('target_item_id', { ascending: true })
+          .order('source_item_id', { ascending: true })
+          .range(from, to)
+      );
 
       if (error) {
-        if (isMissingServiceProviderRpcOrSchemaError(error)) {
-          return emptyNullProtoRecord();
-        }
-        log.error('provider service count relations lookup failed', {
-          orgCategorySlug,
-          code: error.code,
-          message: error.message,
-        });
-        throw new RateDataUnavailableError('provider service counts', error);
+        throwOrIgnoreMissingSchema(
+          error,
+          'provider service count relations lookup failed',
+          'provider service counts',
+          { orgCategorySlug }
+        );
+        return emptyNullProtoRecord();
       }
 
       const rows = Array.isArray(data) ? data : [];
       for (const row of rows) {
-        if (!row || typeof row !== 'object') continue;
-        const r = row as Record<string, unknown>;
-        const targetId = sanitizeRelationUuid(r.target_item_id);
-        const sourceId = sanitizeRelationUuid(r.source_item_id);
+        if (!isPlainRecord(row)) continue;
+        const rawRelType = ownProp(row, 'relation_type');
+        if (rawRelType !== undefined && rawRelType !== 'provided_by') {
+          continue;
+        }
+        const targetId = sanitizeRelationUuid(ownProp(row, 'target_item_id'));
+        const sourceId = sanitizeRelationUuid(ownProp(row, 'source_item_id'));
         if (!targetId || !sourceId || !itemIdToSlug.has(targetId)) continue;
         let set = plansByProvider.get(targetId);
         if (!set) {
@@ -476,37 +536,36 @@ export async function getProviderServiceCountsBatch(
       i,
       i + PROVIDER_SOURCE_CHUNK_SIZE
     );
-    const { data, error } = await db
-      .from('items')
-      .select('id, category_id')
-      .eq('status', 'published')
-      .eq('category_id', sourceCategoryId)
-      .in('id', sourceChunk);
+    const { data, error } = readDbResponse(
+      await db
+        .from('items')
+        .select('id, category_id')
+        .eq('status', 'published')
+        .eq('category_id', sourceCategoryId)
+        .in('id', sourceChunk)
+    );
 
     if (error) {
-      if (isMissingServiceProviderRpcOrSchemaError(error)) {
-        return emptyNullProtoRecord();
-      }
-      log.error('provider service source verification failed', {
-        orgCategorySlug,
-        code: error.code,
-        message: error.message,
-      });
-      throw new RateDataUnavailableError('provider service counts', error);
+      throwOrIgnoreMissingSchema(
+        error,
+        'provider service source verification failed',
+        'provider service counts',
+        { orgCategorySlug }
+      );
+      return emptyNullProtoRecord();
     }
 
     for (const row of Array.isArray(data) ? data : []) {
-      if (!row || typeof row !== 'object') continue;
-      const r = row as Record<string, unknown>;
-      const sourceId = sanitizeRelationUuid(r.id);
-      const sourceCatId = sanitizeRelationUuid(r.category_id);
+      if (!isPlainRecord(row)) continue;
+      const sourceId = sanitizeRelationUuid(ownProp(row, 'id'));
+      const sourceCatId = sanitizeRelationUuid(ownProp(row, 'category_id'));
       if (sourceId && sourceCatId === sourceCategoryId) {
         publishedSourceIds.add(sourceId);
       }
     }
   }
 
-  const counts = emptyNullProtoRecord();
+  const countBySlug = new Map<string, number>();
   for (const [targetId, slug] of itemIdToSlug.entries()) {
     const candidates = plansByProvider.get(targetId);
     if (!candidates) continue;
@@ -517,8 +576,18 @@ export async function getProviderServiceCountsBatch(
       }
     }
     if (count > 0) {
-      counts[slug] = count;
+      countBySlug.set(slug, (countBySlug.get(slug) ?? 0) + count);
     }
+  }
+
+  const counts = emptyNullProtoRecord();
+  for (const [slug, count] of countBySlug.entries()) {
+    Object.defineProperty(counts, slug, {
+      value: count,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return counts;
 }
@@ -598,6 +667,13 @@ export function getCachedProviderServiceCountsBatch(
   orgCategorySlug: ServiceProviderOrganizationCategorySlug,
   providerSlugs: readonly string[]
 ): Promise<Record<string, number>> {
+  if (
+    typeof orgCategorySlug !== 'string' ||
+    !SERVICE_PROVIDER_SOURCE_BY_ORG.has(orgCategorySlug) ||
+    !Array.isArray(providerSlugs)
+  ) {
+    return Promise.resolve(emptyNullProtoRecord());
+  }
   const cleanSorted = Array.from(
     new Set(
       providerSlugs.map((slug) => sanitizeRelationSlug(slug)).filter(Boolean)

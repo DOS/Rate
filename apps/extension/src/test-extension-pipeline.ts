@@ -20203,6 +20203,459 @@ async function runTests() {
       '  ✅ [DOS/Rate#2772: plain-record & own-property guards in verdict-display] Verified'
     );
   }
+
+  // --- DOS/Rate#2814: plain-record, own-property & safe-key guards in rate-limit ---
+  {
+    const {
+      parseRetryAfterSeconds,
+      rateLimitedUntilMs,
+      cooldownSecondsLeft,
+      DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS,
+      MAX_RATE_LIMIT_COOLDOWN_SECONDS,
+      RateLimitRetry,
+      LookupCooldown,
+    } = await import('./rate-limit.js');
+
+    const now = Date.parse('2026-10-30T10:00:00Z');
+
+    // 1. parseRetryAfterSeconds: null-prototype parity, array/non-plain rejection, polluted Object.prototype
+    const nullProtoOpts = Object.create(null) as Record<string, unknown>;
+    nullProtoOpts.minSeconds = 5;
+    nullProtoOpts.maxSeconds = 120;
+    nullProtoOpts.maxLength = 4;
+    assert.equal(parseRetryAfterSeconds('2', now, nullProtoOpts as never), 5);
+    assert.equal(
+      parseRetryAfterSeconds('300', now, nullProtoOpts as never),
+      120
+    );
+    assert.equal(
+      parseRetryAfterSeconds('12345', now, nullProtoOpts as never),
+      null
+    );
+
+    const arrayWithProps = Object.assign([], {
+      minSeconds: 10,
+      maxSeconds: 12,
+      maxLength: 1,
+    });
+    assert.equal(
+      parseRetryAfterSeconds('30', now, arrayWithProps as never),
+      30
+    );
+    assert.equal(parseRetryAfterSeconds('30', now, [] as never), 30);
+    assert.equal(parseRetryAfterSeconds('30', now, 'bad' as never), 30);
+    assert.equal(parseRetryAfterSeconds('30', now, 123 as never), 30);
+    assert.equal(
+      parseRetryAfterSeconds(
+        '30',
+        now,
+        Object.create({ minSeconds: 50, maxSeconds: 55 }) as never
+      ),
+      30
+    );
+    assert.equal(parseRetryAfterSeconds('30', now, new Date() as never), 30);
+    assert.equal(
+      parseRetryAfterSeconds('30', now, {
+        minSeconds: Number.NaN,
+        maxSeconds: -5,
+        maxLength: -1,
+      }),
+      30
+    );
+    assert.equal(parseRetryAfterSeconds(123 as never, now), null);
+    assert.equal(
+      parseRetryAfterSeconds('Fri, 30 Oct 2026 10:01:30 GMT', Number.NaN),
+      null
+    );
+
+    // 2. rateLimitedUntilMs & cooldownSecondsLeft bounds
+    assert.equal(rateLimitedUntilMs('60', Number.NaN), 0);
+    assert.equal(rateLimitedUntilMs('60', Number.POSITIVE_INFINITY), 0);
+    assert.equal(cooldownSecondsLeft(Number.NaN, now), 0);
+    assert.equal(cooldownSecondsLeft(Number.POSITIVE_INFINITY, now), 0);
+    assert.equal(cooldownSecondsLeft([now + 10_000], now), 0);
+    assert.equal(cooldownSecondsLeft({ untilMs: now + 10_000 }, now), 0);
+    assert.equal(cooldownSecondsLeft(Object.create(null), now), 0);
+    assert.equal(cooldownSecondsLeft(now + 10_000, Number.NaN), 0);
+
+    // 3. RateLimitRetry: null-prototype timers & responses, array/inherited rejection, prototype-key signatures
+    {
+      const planned = new Map<number, () => void>();
+      let nextHandle = 1;
+      const nullProtoTimers = Object.create(null) as Record<string, unknown>;
+      nullProtoTimers.set = (run: () => void) => {
+        const id = nextHandle++;
+        planned.set(id, run);
+        return id;
+      };
+      nullProtoTimers.clear = (handle: unknown) => {
+        planned.delete(handle as number);
+      };
+
+      const retry = new RateLimitRetry(nullProtoTimers as never);
+      const retried: string[] = [];
+      for (const protoSig of [
+        '__proto__',
+        'constructor',
+        'toString',
+        'hasOwnProperty',
+      ]) {
+        retry.track(protoSig);
+        const nullProtoRes = Object.create(null) as Record<string, unknown>;
+        nullProtoRes.ok = false;
+        nullProtoRes.status = 429;
+        nullProtoRes.retryAfterSeconds = 5;
+        assert.equal(
+          retry.after(protoSig, nullProtoRes as never, () =>
+            retried.push(protoSig)
+          ),
+          6_000
+        );
+        const fn = [...planned.values()][0];
+        planned.clear();
+        fn?.();
+      }
+      assert.deepEqual(retried, [
+        '__proto__',
+        'constructor',
+        'toString',
+        'hasOwnProperty',
+      ]);
+
+      // Array / primitive / non-plain response rejected and resets attempts
+      retry.track('prod-1');
+      assert.equal(
+        retry.after(
+          'prod-1',
+          Object.assign([], { ok: false, status: 429 }) as never,
+          () => {}
+        ),
+        null
+      );
+      assert.equal(
+        retry.after(
+          'prod-1',
+          Object.create({ ok: false, status: 429 }) as never,
+          () => {}
+        ),
+        null
+      );
+      assert.equal(
+        retry.after('prod-1', 'bad' as never, () => {}),
+        null
+      );
+      assert.equal(
+        retry.after('prod-1', { ok: false, status: 429 }, 'not-fn' as never),
+        null
+      );
+      assert.equal(
+        retry.after(
+          'prod-1',
+          { ok: false, status: 429, retryAfterSeconds: 2 },
+          () => retried.push('prod-1')
+        ),
+        3_000
+      );
+      retry.cancel();
+      assert.equal(planned.size, 0);
+
+      // Malformed timers fall back cleanly without throwing
+      for (const badTimers of [
+        null,
+        'bad',
+        [],
+        Object.assign([], {
+          set: () => 1,
+          clear: () => {},
+        }),
+        Object.create({ set: () => 1, clear: () => {} }),
+        { set: 'not-fn', clear: () => {} },
+      ]) {
+        const fallbackRetry = new RateLimitRetry(badTimers as never);
+        fallbackRetry.track('sig');
+        const delay = fallbackRetry.after(
+          'sig',
+          { ok: false, status: 429, retryAfterSeconds: 10 },
+          () => {}
+        );
+        assert.equal(delay, 11_000);
+        fallbackRetry.cancel();
+      }
+    }
+
+    // 4. LookupCooldown: null-prototype store/state, malformed stores/state, safe keys & restart parity
+    {
+      const clock = now;
+      let stored: unknown;
+      const nullProtoStore = Object.create(null) as Record<string, unknown>;
+      nullProtoStore.get = async () => stored;
+      nullProtoStore.set = async (v: number) => {
+        stored = v;
+      };
+
+      const cooldown = new LookupCooldown(nullProtoStore as never, () => clock);
+      // Persisted null-prototype { untilMs } state object
+      const nullProtoState = Object.create(null) as Record<string, unknown>;
+      nullProtoState.untilMs = clock + 25_000;
+      stored = nullProtoState;
+      assert.equal(await cooldown.secondsLeft(), 25);
+
+      // Persisted plain { untilMs } state object
+      stored = { untilMs: clock + 40_000 };
+      assert.equal(await cooldown.secondsLeft(), 40);
+
+      // Rejected persisted values: arrays, prototypes, non-finite numbers
+      for (const badStored of [
+        [clock + 50_000],
+        Object.assign([], { untilMs: clock + 50_000 }),
+        Object.create({ untilMs: clock + 50_000 }),
+        new Map([['untilMs', clock + 50_000]]),
+        { untilMs: Number.NaN },
+        { untilMs: '50000' },
+        'bad',
+      ]) {
+        const fresh = new LookupCooldown(nullProtoStore as never, () => clock);
+        stored = badStored;
+        assert.equal(await fresh.secondsLeft(), 0);
+      }
+
+      // Safe key handling for prototype-colliding keys and whitespace normalization
+      stored = undefined;
+      const keyed = new LookupCooldown(nullProtoStore as never, () => clock);
+      assert.equal(await keyed.hold('15', '__proto__'), 15);
+      assert.equal(await keyed.hold('25', 'constructor'), 25);
+      assert.equal(await keyed.hold('35', 'toString'), 35);
+      assert.equal(await keyed.hold('45', 'hasOwnProperty'), 45);
+      assert.equal(await keyed.hold('55', '  api.rate.vn  '), 55);
+      assert.equal(await keyed.hold('20', ''), 0);
+      assert.equal(await keyed.hold('20', '   '), 0);
+      assert.equal(await keyed.hold('20', 123 as never), 0);
+      assert.equal(await keyed.secondsLeft(''), 0);
+      assert.equal(await keyed.secondsLeft(null as never), 0);
+
+      // Restarted instance reads persisted JSON-deserialized state with "__proto__" own key
+      stored = JSON.parse(JSON.stringify(stored));
+      const restarted = new LookupCooldown(
+        {
+          get: async () => stored,
+          set: async (v: number) => {
+            stored = v;
+          },
+        },
+        () => clock
+      );
+      assert.equal(await restarted.secondsLeft('__proto__'), 15);
+      assert.equal(await restarted.secondsLeft('constructor'), 25);
+      assert.equal(await restarted.secondsLeft('toString'), 35);
+      assert.equal(await restarted.secondsLeft('hasOwnProperty'), 45);
+      assert.equal(await restarted.secondsLeft('api.rate.vn'), 55);
+      assert.equal(await restarted.secondsLeft('other.example'), 0);
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(Object.prototype, 'api.rate.vn'),
+        false
+      );
+
+      // Clearing one key preserves sibling keys
+      await restarted.clear('__proto__');
+      assert.equal(await restarted.secondsLeft('__proto__'), 0);
+      assert.equal(await restarted.secondsLeft('constructor'), 25);
+      assert.equal(await restarted.secondsLeft('toString'), 35);
+
+      // Global clear() clears all keys
+      await restarted.clear();
+      assert.equal(await restarted.secondsLeft('constructor'), 0);
+      assert.equal(await restarted.secondsLeft('toString'), 0);
+
+      // Concurrent clear(key) prevents stale store read during hold(otherKey) from resurrecting cleared key
+      const resolvers: Array<(v: unknown) => void> = [];
+      let lastWritten: unknown;
+      const slowKeyed = new LookupCooldown(
+        {
+          get: () => new Promise((resolve) => resolvers.push(resolve)),
+          set: async (v: number) => {
+            lastWritten = v;
+          },
+        },
+        () => clock
+      );
+      const pendingHold = slowKeyed.hold('40', 'constructor');
+      const pendingSeconds = slowKeyed.secondsLeft('toString');
+      const pendingClear = slowKeyed.clear('toString');
+      assert.equal(resolvers.length, 3);
+      resolvers[2]!({ toString: clock + 50_000 });
+      await pendingClear;
+      resolvers[1]!({ toString: clock + 50_000 });
+      assert.equal(await pendingSeconds, 0);
+      resolvers[0]!({
+        toString: clock + 50_000,
+        hasOwnProperty: clock + 30_000,
+      });
+      assert.equal(await pendingHold, 40);
+      assert.ok(
+        typeof lastWritten === 'object' &&
+          lastWritten !== null &&
+          !Object.prototype.hasOwnProperty.call(lastWritten, 'toString') &&
+          Object.prototype.hasOwnProperty.call(lastWritten, 'constructor')
+      );
+
+      // Concurrent clear(key) followed by hold(header, key) where clear's readStore() resolves after hold finishes
+      const clearHoldResolvers: Array<(v: unknown) => void> = [];
+      let clearHoldWritten: unknown;
+      const clearThenHold = new LookupCooldown(
+        {
+          get: () => new Promise((resolve) => clearHoldResolvers.push(resolve)),
+          set: async (v: number) => {
+            clearHoldWritten = v;
+          },
+        },
+        () => clock
+      );
+      const slowClearSameKey = clearThenHold.clear('__proto__');
+      const fasterHoldSameKey = clearThenHold.hold('25', '__proto__');
+      assert.equal(clearHoldResolvers.length, 2);
+      clearHoldResolvers[1]!(Object.create(null));
+      assert.equal(await fasterHoldSameKey, 25);
+      clearHoldResolvers[0]!(
+        JSON.parse(`{"__proto__":${String(clock + 60_000)}}`)
+      );
+      await slowClearSameKey;
+      const pendingVerify = clearThenHold.secondsLeft('__proto__');
+      assert.equal(clearHoldResolvers.length, 3);
+      clearHoldResolvers[2]!(clearHoldWritten);
+      assert.equal(await pendingVerify, 25);
+      assert.ok(
+        typeof clearHoldWritten === 'object' &&
+          clearHoldWritten !== null &&
+          Object.prototype.hasOwnProperty.call(clearHoldWritten, '__proto__') &&
+          (clearHoldWritten as Record<string, unknown>)['__proto__'] ===
+            clock + 25_000
+      );
+
+      // Malformed stores and now callbacks never throw
+      for (const badStore of [
+        null,
+        'bad',
+        [],
+        Object.assign([], {
+          get: async () => clock + 30_000,
+          set: async () => {},
+        }),
+        Object.create({
+          get: async () => clock + 30_000,
+          set: async () => {},
+        }),
+        { get: 'not-fn', set: 'not-fn' },
+      ]) {
+        const safeCooldown = new LookupCooldown(
+          badStore as never,
+          (() => Number.NaN) as never
+        );
+        assert.equal(await safeCooldown.secondsLeft(), 0);
+        assert.equal(await safeCooldown.hold('12'), 12);
+        assert.equal(await safeCooldown.secondsLeft(), 12);
+        await safeCooldown.clear();
+        assert.equal(await safeCooldown.secondsLeft(), 0);
+      }
+    }
+
+    // 5. Polluted Object.prototype guard verification across all rate-limit exports
+    const fixedNow = () => now;
+    const noopRetry = () => {};
+    let persistedUnderPollution: unknown = {};
+    const emptyObjStore = {
+      get: async () => ({}),
+      set: async () => {},
+    };
+    const validPollutedStore = {
+      get: async () => persistedUnderPollution,
+      set: async (v: number) => {
+        persistedUnderPollution = v;
+      },
+    };
+    const pollutedRateLimitKeys: Array<[string, unknown]> = [
+      ['minSeconds', 99],
+      ['maxSeconds', 5],
+      ['maxLength', 1],
+      ['ok', false],
+      ['status', 429],
+      ['retryAfterSeconds', 3],
+      ['set', () => 999],
+      ['clear', () => {}],
+      ['get', async () => now + 55_000],
+      ['untilMs', now + 55_000],
+      ['keys', { 'api.rate.vn': now + 55_000 }],
+      ['api.rate.vn', now + 55_000],
+    ];
+    for (const [k, v] of pollutedRateLimitKeys) {
+      const desc = Object.create(null) as PropertyDescriptor;
+      desc.value = v;
+      desc.configurable = true;
+      desc.writable = true;
+      Object.defineProperty(Object.prototype, k, desc);
+    }
+    try {
+      assert.equal(parseRetryAfterSeconds('30', now), 30);
+      assert.equal(parseRetryAfterSeconds('30', now, {}), 30);
+      assert.equal(
+        rateLimitedUntilMs(null, now),
+        now + DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS * 1000
+      );
+
+      // RateLimitRetry ignores inherited timers/response properties
+      const pollutedRetry = new RateLimitRetry({} as never);
+      pollutedRetry.track('sig-polluted');
+      assert.equal(
+        pollutedRetry.after('sig-polluted', {} as never, noopRetry),
+        null
+      );
+      assert.equal(
+        pollutedRetry.after(
+          'sig-polluted',
+          { ok: false, status: 429 },
+          noopRetry
+        ),
+        (DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS + 1) * 1000
+      );
+      pollutedRetry.cancel();
+
+      // LookupCooldown ignores inherited store methods & inherited persisted fields
+      const emptyStoreCooldown = new LookupCooldown({} as never, fixedNow);
+      assert.equal(await emptyStoreCooldown.secondsLeft(), 0);
+      assert.equal(await emptyStoreCooldown.secondsLeft('api.rate.vn'), 0);
+
+      const emptyObjStoreCooldown = new LookupCooldown(emptyObjStore, fixedNow);
+      assert.equal(await emptyObjStoreCooldown.secondsLeft(), 0);
+      assert.equal(await emptyObjStoreCooldown.secondsLeft('api.rate.vn'), 0);
+      assert.equal(await emptyObjStoreCooldown.secondsLeft('toString'), 0);
+      assert.equal(await emptyObjStoreCooldown.secondsLeft('constructor'), 0);
+
+      const validPollutedStoreCooldown = new LookupCooldown(
+        validPollutedStore,
+        fixedNow
+      );
+      assert.equal(
+        await validPollutedStoreCooldown.hold('30', 'api.rate.vn'),
+        30
+      );
+      assert.equal(
+        await validPollutedStoreCooldown.secondsLeft('api.rate.vn'),
+        30
+      );
+
+      assert.equal(
+        parseRetryAfterSeconds('999999', now, {}),
+        MAX_RATE_LIMIT_COOLDOWN_SECONDS
+      );
+    } finally {
+      for (const [k] of pollutedRateLimitKeys) {
+        delete (Object.prototype as Record<string, unknown>)[k];
+      }
+    }
+
+    console.log(
+      '  ✅ [DOS/Rate#2814: plain-record, own-property & safe-key guards in rate-limit] Verified'
+    );
+  }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
 }
 

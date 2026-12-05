@@ -11,7 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain';
-import { resolveListingPriceCurrency } from '@/lib/rate-domain-core';
+import { listingCurrencyForCategory } from '@/lib/listing-price-currency';
 import {
   clearCompareTray,
   type CompareTrayItem,
@@ -386,13 +386,12 @@ export default function CompareTrayBar({ initialItems }: CompareTrayBarProps) {
                           {formatCompareTrayPriceDisplay(
                             item.min_price,
                             locale,
-                            resolveListingPriceCurrency({
-                              categorySlug:
-                                item.categorySlug ??
+                            listingCurrencyForCategory(
+                              item.categorySlug ??
                                 (typeof item.categoryPath === 'string'
                                   ? item.categoryPath.replace(/^\//, '')
-                                  : undefined),
-                            }),
+                                  : undefined)
+                            ),
                             item.categorySlug ??
                               (typeof item.categoryPath === 'string'
                                 ? item.categoryPath.replace(/^\//, '')

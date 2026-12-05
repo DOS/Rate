@@ -2,6 +2,7 @@ import type { SpecGroupKey } from '@repo/shared-data/rules';
 import { collapseWhitespace, formatPriceVnd } from './locale-format';
 import { isVietnamese } from './content-lang';
 import { applyRecurringViToEn, stripSourceMarkup } from './key-spec-text';
+import { CS_SPEC_REPLACEMENTS, localizeCsSpecText } from './spec-localizer-cs';
 import { type RateLocale, normalizeRateLocale } from './rate-i18n';
 
 export interface SpecUiDictionary {
@@ -616,29 +617,6 @@ const EN_SPEC_REPLACEMENTS: Array<[RegExp, string]> = [
   [/Camera đơn/gi, 'Single Camera'],
 ];
 
-const CS_SPEC_REPLACEMENTS: Array<[RegExp, string]> = [
-  [/\bQuad Camera\b|Cụm 4 camera/gi, 'Čtyřnásobný fotoaparát'],
-  [/\bTriple Camera\b|Cụm 3 camera/gi, 'Trojitý fotoaparát'],
-  [/\bDual Camera\b|Cụm camera kép/gi, 'Duální fotoaparát'],
-  [/\bSingle Camera\b|Camera đơn/gi, 'Jediný fotoaparát'],
-  [/\bAvailable\b|Đang kinh doanh/gi, 'V prodeji'],
-  [/\bNo card slot\b|Không hỗ trợ thẻ nhớ/gi, 'Bez slotu na paměťovou kartu'],
-  [/\bnon-removable\b/gi, 'nevyměnitelná'],
-  [/\bdust\/water resistant\b/gi, 'odolnost proti prachu a vodě'],
-  [
-    /\bup to (\d+(?:\.\d+)?m) for (\d+) min\b/gi,
-    'do hloubky $1 po dobu $2 min',
-  ],
-  [/\bStereo speakers\b/gi, 'Stereo reproduktory'],
-  [/\btitanium frame\b/gi, 'titanový rám'],
-  [/\baluminum frame\b/gi, 'hliníkový rám'],
-  [/\(wide\)/gi, '(širokoúhlý)'],
-  [/\(ultrawide\)/gi, '(ultraširokoúhlý)'],
-  [/\(periscope telephoto\)/gi, '(periskopický teleobjektiv)'],
-  [/\(telephoto\)/gi, '(teleobjektiv)'],
-  [/\boptical zoom\b/gi, 'optický zoom'],
-];
-
 /**
  * Spells out a storage expansion value stored as a bare "No", which means
  * no card slot, so `localizeSpecValue` can translate it (DOS/Rate#1214).
@@ -728,6 +706,10 @@ export function localizeSpecValue(
   for (const [pattern, replacement] of EN_SPEC_REPLACEMENTS) {
     text = text.replace(pattern, replacement);
   }
+  // The Czech glossary (DOS/Rate#2799) takes a value it covers whole; any
+  // other value keeps the older phrase rules.
+  const glossed = localizeCsSpecText(text);
+  if (glossed !== null) return glossed;
   for (const [pattern, replacement] of CS_SPEC_REPLACEMENTS) {
     text = text.replace(pattern, replacement);
   }

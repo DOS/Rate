@@ -292,6 +292,462 @@ async function main() {
     'deleting from bySlug must not retain stale cached entries'
   );
 
+  // DOS/Rate#2806: Plain-record, array, Map/Date instance, and own-property guards.
+  type SitemapRowsArg = Parameters<typeof buildSitemapLastModified>[0];
+  type SitemapIndexArg = Parameters<typeof versusLastModified>[0];
+  type SitemapUpdatedAtArg = Parameters<typeof rowLastModified>[0];
+  type SitemapNewestArg = Parameters<typeof newestOf>[0];
+
+  const withPrototypeField = <R>(
+    protoTarget: object,
+    key: string | number,
+    value: unknown,
+    run: () => R
+  ): R => {
+    const proto = protoTarget as Record<string | number, unknown>;
+    const hadOwn = Object.prototype.hasOwnProperty.call(proto, key);
+    const prevDesc = hadOwn
+      ? Object.getOwnPropertyDescriptor(proto, key)
+      : undefined;
+    Object.defineProperty(proto, key, {
+      value,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      return run();
+    } finally {
+      if (prevDesc) {
+        Object.defineProperty(proto, key, prevDesc);
+      } else {
+        delete proto[key];
+      }
+    }
+  };
+
+  // 1. Non-array rows in buildSitemapLastModified return empty structure.
+  for (const nonArrayRows of [
+    null,
+    undefined,
+    'not-an-array',
+    123,
+    true,
+    {},
+    new Map(),
+    {
+      length: 1,
+      0: {
+        slug: 'a',
+        categorySlug: 'smartphones',
+        updatedAt: '2026-10-01T00:00:00Z',
+      },
+    },
+  ]) {
+    const emptyRes = buildSitemapLastModified(
+      nonArrayRows as unknown as SitemapRowsArg
+    );
+    assert.equal(emptyRes.latest, undefined);
+    assert.equal(emptyRes.byCategory instanceof Map, true);
+    assert.equal(emptyRes.byCategory.size, 0);
+    assert.equal(emptyRes.bySlug instanceof Map, true);
+    assert.equal(emptyRes.bySlug.size, 0);
+  }
+
+  // 2. Non-plain-record elements and non-string/non-array fields in rows are ignored.
+  class CustomRow {
+    slug = 'custom-class-slug';
+    categorySlug = 'smartphones';
+    updatedAt = '2026-10-08T00:00:00Z';
+  }
+  const inheritedRow = Object.assign(
+    Object.create({
+      slug: 'inherited-proto-slug',
+      categorySlug: 'smartphones',
+      updatedAt: '2026-10-08T00:00:00Z',
+    }) as Record<string, unknown>,
+    {}
+  );
+  const mixedMalformedRows = [
+    null,
+    undefined,
+    'primitive-string',
+    42,
+    true,
+    ['array-row'],
+    new Date('2026-10-08T00:00:00Z'),
+    new Map([['slug', 'map-row']]),
+    new Set(['set-row']),
+    /regex-row/,
+    new CustomRow(),
+    inheritedRow,
+    {
+      slug: 123,
+      categorySlug: 'smartphones',
+      updatedAt: '2026-10-08T00:00:00Z',
+    },
+    {
+      slug: 'bad-category-type',
+      categorySlug: ['smartphones'],
+      updatedAt: '2026-10-08T00:00:00Z',
+    },
+    {
+      slug: 'bad-updated-at-type',
+      categorySlug: 'smartphones',
+      updatedAt: new Date('2026-10-08T00:00:00Z'),
+    },
+    {
+      slug: 'bad-fallbacks-type',
+      fallbackSlugs: 'not-an-array',
+      categorySlug: 'smartphones',
+      updatedAt: '2026-10-04T00:00:00Z',
+    },
+    {
+      slug: 'valid-survivor',
+      fallbackSlugs: [123, null, {}, 'valid-survivor-alias'],
+      categorySlug: 'smartphones',
+      updatedAt: '2026-10-06T00:00:00Z',
+    },
+  ];
+  const malformedRes = buildSitemapLastModified(
+    mixedMalformedRows as unknown as SitemapRowsArg
+  );
+  assert.equal(malformedRes.bySlug.size, 2);
+  assert.equal(malformedRes.bySlug.has('bad-fallbacks-type'), true);
+  assert.equal(malformedRes.bySlug.has('valid-survivor'), true);
+  assert.equal(malformedRes.bySlug.has('custom-class-slug'), false);
+  assert.equal(malformedRes.bySlug.has('inherited-proto-slug'), false);
+  assert.equal(
+    versusLastModified(
+      malformedRes,
+      'valid-survivor-alias',
+      'missing'
+    )?.toISOString(),
+    '2026-10-06T00:00:00.000Z'
+  );
+  assert.equal(malformedRes.latest?.toISOString(), '2026-10-06T00:00:00.000Z');
+
+  // 3. Object.create(null) parity for both input rows and versusLastModified index.
+  const nullProtoRow1 = Object.assign(
+    Object.create(null) as Record<string, unknown>,
+    {
+      slug: 'Null-Proto-Phone',
+      fallbackSlugs: ['null-proto-phone-128gb'],
+      categorySlug: 'smartphones',
+      updatedAt: '2026-10-11T00:00:00Z',
+    }
+  );
+  const nullProtoRow2 = Object.assign(
+    Object.create(null) as Record<string, unknown>,
+    {
+      slug: 'null-proto-tablet',
+      categorySlug: 'tablets',
+      updatedAt: '2026-10-13T00:00:00Z',
+    }
+  );
+  const plainBuilt = buildSitemapLastModified([
+    {
+      slug: 'Null-Proto-Phone',
+      fallbackSlugs: ['null-proto-phone-128gb'],
+      categorySlug: 'smartphones',
+      updatedAt: '2026-10-11T00:00:00Z',
+    },
+    {
+      slug: 'null-proto-tablet',
+      categorySlug: 'tablets',
+      updatedAt: '2026-10-13T00:00:00Z',
+    },
+  ]);
+  const nullProtoBuilt = buildSitemapLastModified([
+    nullProtoRow1,
+    nullProtoRow2,
+  ] as unknown as SitemapRowsArg);
+  assert.equal(
+    nullProtoBuilt.latest?.toISOString(),
+    plainBuilt.latest?.toISOString()
+  );
+  assert.deepEqual([...nullProtoBuilt.bySlug], [...plainBuilt.bySlug]);
+  assert.deepEqual([...nullProtoBuilt.byCategory], [...plainBuilt.byCategory]);
+
+  const nullProtoIndex = Object.assign(
+    Object.create(null) as Record<string, unknown>,
+    {
+      latest: nullProtoBuilt.latest,
+      byCategory: new Map(nullProtoBuilt.byCategory),
+      bySlug: new Map(nullProtoBuilt.bySlug),
+    }
+  );
+  assert.equal(
+    versusLastModified(
+      nullProtoIndex as unknown as SitemapIndexArg,
+      'null-proto-phone',
+      'missing'
+    )?.toISOString(),
+    '2026-10-11T00:00:00.000Z'
+  );
+  assert.equal(
+    versusLastModified(
+      nullProtoIndex as unknown as SitemapIndexArg,
+      'null-proto-tablet',
+      'null-proto-phone'
+    )?.toISOString(),
+    '2026-10-13T00:00:00.000Z'
+  );
+
+  // 4. Inherited Object.prototype property pollution must not leak into rows or index.
+  withPrototypeField(Object.prototype, 'slug', 'polluted-slug', () =>
+    withPrototypeField(Object.prototype, 'categorySlug', 'smartphones', () =>
+      withPrototypeField(
+        Object.prototype,
+        'updatedAt',
+        '2026-10-20T00:00:00Z',
+        () =>
+          withPrototypeField(
+            Object.prototype,
+            'fallbackSlugs',
+            ['polluted-fallback'],
+            () => {
+              const pollutedRowsResult = buildSitemapLastModified([
+                {} as unknown as SitemapRowsArg[number],
+                {
+                  slug: 'own-clean-slug',
+                  categorySlug: 'smartphones',
+                  updatedAt: '2026-10-05T00:00:00Z',
+                },
+              ]);
+              assert.equal(
+                pollutedRowsResult.bySlug.has('polluted-slug'),
+                false
+              );
+              assert.equal(
+                pollutedRowsResult.bySlug.has('own-clean-slug'),
+                true
+              );
+              assert.equal(
+                versusLastModified(
+                  pollutedRowsResult,
+                  'polluted-fallback',
+                  'missing'
+                ),
+                undefined
+              );
+              assert.equal(
+                versusLastModified(
+                  pollutedRowsResult,
+                  'own-clean-slug',
+                  'missing'
+                )?.toISOString(),
+                '2026-10-05T00:00:00.000Z'
+              );
+            }
+          )
+      )
+    )
+  );
+
+  withPrototypeField(
+    Object.prototype,
+    'bySlug',
+    new Map([['polluted-slug', new Date('2026-10-20T00:00:00Z')]]),
+    () =>
+      withPrototypeField(
+        Object.prototype,
+        'byCategory',
+        new Map([['smartphones', new Date('2026-10-20T00:00:00Z')]]),
+        () =>
+          withPrototypeField(
+            Object.prototype,
+            'latest',
+            new Date('2026-10-20T00:00:00Z'),
+            () => {
+              assert.equal(
+                versusLastModified(
+                  {} as unknown as SitemapIndexArg,
+                  'polluted-slug',
+                  'missing'
+                ),
+                undefined,
+                'versusLastModified must ignore inherited Object.prototype.bySlug'
+              );
+              const emptyUnderPollution = buildSitemapLastModified(
+                null as unknown as SitemapRowsArg
+              );
+              assert.equal(emptyUnderPollution.latest, undefined);
+              assert.equal(emptyUnderPollution.byCategory.size, 0);
+              assert.equal(emptyUnderPollution.bySlug.size, 0);
+            }
+          )
+      )
+  );
+
+  // Sparse arrays & inherited array/object prototype index pollution.
+  withPrototypeField(
+    Object.prototype,
+    0,
+    {
+      slug: 'polluted-index-row',
+      categorySlug: 'smartphones',
+      updatedAt: '2026-10-20T00:00:00Z',
+    },
+    () => {
+      const sparseRows: SitemapRowsArg[number][] = [];
+      sparseRows[1] = {
+        slug: 'sparse-own-row',
+        fallbackSlugs: (() => {
+          const arr: string[] = [];
+          arr[1] = 'sparse-own-alias';
+          return arr;
+        })(),
+        categorySlug: 'smartphones',
+        updatedAt: '2026-10-09T00:00:00Z',
+      };
+      const sparseRes = buildSitemapLastModified(sparseRows);
+      assert.equal(sparseRes.bySlug.has('polluted-index-row'), false);
+      assert.equal(sparseRes.bySlug.has('sparse-own-row'), true);
+      const sparseCandidates: string[] = [];
+      sparseCandidates[1] = 'sparse-own-alias';
+      assert.equal(
+        versusLastModified(
+          sparseRes,
+          sparseCandidates,
+          'missing'
+        )?.toISOString(),
+        '2026-10-09T00:00:00.000Z'
+      );
+    }
+  );
+  withPrototypeField(Array.prototype, 0, 'polluted-array-proto-slug', () => {
+    const sparseCandidateInput: string[] = [];
+    sparseCandidateInput[1] = 'own-clean-candidate';
+    const cleanDates = buildSitemapLastModified([
+      {
+        slug: 'polluted-array-proto-slug',
+        categorySlug: 'smartphones',
+        updatedAt: '2026-10-20T00:00:00Z',
+      },
+      {
+        slug: 'own-clean-candidate',
+        categorySlug: 'smartphones',
+        updatedAt: '2026-10-03T00:00:00Z',
+      },
+    ]);
+    assert.equal(
+      versusLastModified(
+        cleanDates,
+        sparseCandidateInput,
+        'missing'
+      )?.toISOString(),
+      '2026-10-03T00:00:00.000Z'
+    );
+  });
+
+  // 5. Prototype keys (toString, constructor, __proto__) behave safely in Maps and caches.
+  const protoKeyDates = buildSitemapLastModified([
+    {
+      slug: 'toString',
+      fallbackSlugs: ['constructor', '__proto__', 'hasOwnProperty'],
+      categorySlug: 'toString',
+      updatedAt: '2026-10-12T00:00:00Z',
+    },
+    {
+      slug: '__proto__',
+      categorySlug: 'smartphones',
+      updatedAt: '2026-10-15T00:00:00Z',
+    },
+    {
+      slug: 'safe-prod',
+      categorySlug: '__proto__',
+      updatedAt: '2026-10-15T00:00:00Z',
+    },
+  ]);
+  assert.equal(protoKeyDates.bySlug.has('toString'), true);
+  assert.equal(protoKeyDates.bySlug.has('__proto__'), false);
+  assert.equal(protoKeyDates.bySlug.has('safe-prod'), false);
+  assert.equal(protoKeyDates.byCategory.has('toString'), true);
+  assert.equal(protoKeyDates.byCategory.has('__proto__'), false);
+  assert.equal(
+    versusLastModified(protoKeyDates, 'toString', 'missing')?.toISOString(),
+    '2026-10-12T00:00:00.000Z'
+  );
+  assert.equal(
+    versusLastModified(protoKeyDates, 'tostring', 'missing')?.toISOString(),
+    '2026-10-12T00:00:00.000Z'
+  );
+  assert.equal(
+    versusLastModified(
+      protoKeyDates,
+      'hasownproperty',
+      'missing'
+    )?.toISOString(),
+    '2026-10-12T00:00:00.000Z'
+  );
+  protoKeyDates.bySlug.set('__proto__', new Date('2026-10-16T00:00:00Z'));
+  protoKeyDates.bySlug.set('constructor', new Date('2026-10-16T00:00:00Z'));
+  assert.equal(
+    versusLastModified(protoKeyDates, '__proto__', 'constructor'),
+    undefined
+  );
+
+  // 6. Invalid Date / non-Map / non-plain-record checks in newestOf, versusLastModified, rowLastModified.
+  const validOct10 = new Date('2026-10-10T00:00:00Z');
+  const fakeDate = { getTime: () => Date.UTC(2030, 0, 1) };
+  assert.equal(newestOf(new Date('invalid')), undefined);
+  assert.equal(newestOf(new Date(Number.NaN), validOct10), validOct10);
+  assert.equal(
+    newestOf(
+      fakeDate as unknown as SitemapNewestArg,
+      '2026-10-20T00:00:00Z' as unknown as SitemapNewestArg,
+      null as unknown as SitemapNewestArg,
+      validOct10
+    ),
+    validOct10
+  );
+
+  for (const badIndex of [
+    null,
+    undefined,
+    'bad',
+    123,
+    [],
+    new Date('2026-10-10T00:00:00Z'),
+    new Map(),
+    Object.create({
+      bySlug: new Map([['a', validOct10]]),
+    }),
+    { bySlug: null },
+    { bySlug: {} },
+    { bySlug: [] },
+    { bySlug: new Set(['a']) },
+    { bySlug: new Map([['a', new Date('invalid')]]) },
+    { bySlug: new Map([['a', '2026-10-10T00:00:00Z']]) },
+    { bySlug: new Map([['a', fakeDate]]) },
+  ]) {
+    assert.equal(
+      versusLastModified(badIndex as unknown as SitemapIndexArg, 'a', 'b'),
+      undefined
+    );
+  }
+
+  for (const badUpdatedAt of [
+    new Date('2026-10-10T00:00:00Z'),
+    new Date('invalid'),
+    new Map(),
+    { updatedAt: '2026-10-10T00:00:00Z' },
+    Object.create(null),
+    ['2026-10-10T00:00:00Z'],
+    1234567890,
+    true,
+    {
+      toString() {
+        throw new Error('must not coerce non-string updatedAt');
+      },
+    },
+  ]) {
+    assert.equal(
+      rowLastModified(badUpdatedAt as unknown as SitemapUpdatedAtArg),
+      undefined
+    );
+  }
+
   // DOS/Rate#1822: End-to-end sitemap() integration across RATE_ITEM_MODEL on & off.
   const prevSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const prevSupabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;

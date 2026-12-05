@@ -12,6 +12,7 @@ import {
   reviewDepth,
   type ReviewDepth,
 } from '@repo/shared-data/rules';
+import { listingCurrencyForCategory } from './listing-price-currency';
 
 /** A finite number from a number or a numeric string, else NaN. */
 export function parseFiniteNumericSpec(raw: unknown): number {
@@ -1673,10 +1674,7 @@ export function resolveListingPriceCurrency(options: {
               : null,
         })
       : null);
-  if (resolvedCategorySlug === 'bank-savings') {
-    return 'PCT';
-  }
-  return 'VND';
+  return listingCurrencyForCategory(resolvedCategorySlug);
 }
 
 const WAVE_E6_MONITOR_BUILT_IN_CAMERA_ALLOW_RE =

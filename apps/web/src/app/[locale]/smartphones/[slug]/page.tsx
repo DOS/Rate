@@ -227,6 +227,7 @@ import {
   sanitizePlaceWebsiteUrl,
   serializeSafeJsonLd,
 } from '@/lib/place-details';
+import { localizeVietnamCityNames } from '@/lib/vietnam-city-names';
 import { pickEffectivePriceCandidates } from '@/lib/effective-price';
 import ClientMessages from '@/components/providers/ClientMessages';
 import {
@@ -1938,7 +1939,7 @@ export async function ProductDetailView({
                     orgFields?.headquarters ?? orgFields?.headquarters_city;
                   const orgHq =
                     typeof rawOrgHq === 'string' && rawOrgHq.trim()
-                      ? rawOrgHq.trim()
+                      ? localizeVietnamCityNames(rawOrgHq.trim(), locale)
                       : null;
                   const orgTypeBadge = isBankEntity
                     ? formatBankTypeLabel(orgFields?.bank_type, locale)
@@ -1978,10 +1979,14 @@ export async function ProductDetailView({
                       ? orgFields.datacenter_locations
                           .map((v) => (typeof v === 'string' ? v.trim() : ''))
                           .filter(Boolean)
+                          .map((v) => localizeVietnamCityNames(v, locale))
                           .join(', ')
                       : typeof orgFields?.datacenter_locations === 'string' &&
                           orgFields.datacenter_locations.trim()
-                        ? orgFields.datacenter_locations.trim()
+                        ? localizeVietnamCityNames(
+                            orgFields.datacenter_locations.trim(),
+                            locale
+                          )
                         : null
                     : null;
                   const rawOrgSla = orgFields?.sla_uptime_pct;

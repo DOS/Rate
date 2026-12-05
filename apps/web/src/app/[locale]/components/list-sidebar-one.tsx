@@ -9,6 +9,7 @@ import React, {
 import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
 import { formatDecimal, formatNumber } from '@/lib/locale-format';
+import { formatPlaceBrandLabel } from '@/lib/place-details';
 import { BsFunnel, BsStarFill, BsXLg } from 'react-icons/bs';
 import { usePathname, useRouter } from '@/lib/navigation';
 import { startNavigationProgress } from '@/components/elementary/NavigationProgress';
@@ -760,7 +761,7 @@ export default function ListSidebarOne({
                           onChange={() => toggleMultiString('brands', brand)}
                           label={
                             <>
-                              {brand}
+                              {formatPlaceBrandLabel(brand, locale)}
                               {typeof count === 'number' && count > 0
                                 ? ` (${count})`
                                 : ''}
