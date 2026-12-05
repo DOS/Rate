@@ -20679,7 +20679,10 @@ async function runTests() {
     // 1. Non-string runtime guards on string helpers
     assert.equal(foldCheckoutAscii(null as unknown as string), '');
     assert.equal(foldCheckoutAscii(123 as unknown as string), '');
-    assert.equal(trimTrailingEmailPunctuation(undefined as unknown as string), '');
+    assert.equal(
+      trimTrailingEmailPunctuation(undefined as unknown as string),
+      ''
+    );
     assert.equal(looksLikePiiText({} as unknown as string), false);
     assert.equal(detectCheckoutPlatform(123 as unknown as string), null);
     assert.equal(isCheckoutOrCartUrl(null as unknown as string), false);
@@ -20778,7 +20781,10 @@ async function runTests() {
       await malformedCoord.lookupItem(
         'bad-outcome-ok',
         async () =>
-          ({ ok: 'true', data: { matchStatus: 'exact_listing' } }) as unknown as {
+          ({
+            ok: 'true',
+            data: { matchStatus: 'exact_listing' },
+          }) as unknown as {
             ok: boolean;
             data: null;
           }
@@ -20833,7 +20839,10 @@ async function runTests() {
       await firstGate;
       return {
         ok: true,
-        data: { matchStatus: 'exact_listing', categorySlug: 'smartphones' } as never,
+        data: {
+          matchStatus: 'exact_listing',
+          categorySlug: 'smartphones',
+        } as never,
       };
     });
     await new Promise((r) => setTimeout(r, 10));
@@ -20844,7 +20853,10 @@ async function runTests() {
       await secondGate;
       return {
         ok: true,
-        data: { matchStatus: 'canonical_model', categorySlug: 'laptops' } as never,
+        data: {
+          matchStatus: 'canonical_model',
+          categorySlug: 'laptops',
+        } as never,
       };
     });
     await new Promise((r) => setTimeout(r, 10));
@@ -20853,7 +20865,11 @@ async function runTests() {
     releaseFirst();
     const res1 = await p1;
     assert.equal(res1.ok, true);
-    assert.equal(raceCoord.size, 0, 'stale lookup after clear() must not populate cache');
+    assert.equal(
+      raceCoord.size,
+      0,
+      'stale lookup after clear() must not populate cache'
+    );
 
     // A third lookup during p2 must coalesce onto p2 rather than starting another fetch
     const p3 = raceCoord.lookupItem('race-key', async () => {
@@ -20862,10 +20878,17 @@ async function runTests() {
     });
     releaseSecond();
     const [res2, res3] = await Promise.all([p2, p3]);
-    assert.equal(fetch2Count, 1, 'newer inFlight entry must survive stale finally');
+    assert.equal(
+      fetch2Count,
+      1,
+      'newer inFlight entry must survive stale finally'
+    );
     assert.equal(res2.cached, false);
     assert.equal(res3.cached, true);
-    assert.equal((res3.data as { categorySlug?: string } | null)?.categorySlug, 'laptops');
+    assert.equal(
+      (res3.data as { categorySlug?: string } | null)?.categorySlug,
+      'laptops'
+    );
     assert.equal(raceCoord.size, 1);
 
     // 4. Prototype pollution + sparse arrays + non-plain records across checkout helpers & DOM guards
@@ -20880,7 +20903,10 @@ async function runTests() {
       ['unitPriceVnd', 25_000_000],
       ['productUrl', 'https://shopee.vn/Polluted-i.1.2'],
       ['quantity', 9],
-      ['masterProduct', { name: 'Polluted Master', display_name: 'Polluted Display' }],
+      [
+        'masterProduct',
+        { name: 'Polluted Master', display_name: 'Polluted Display' },
+      ],
       ['priceAssessment', { marketMedianPrice: 10_000_000 }],
       ['matchStatus', 'exact_listing'],
       ['allOffers', []],
@@ -20932,10 +20958,11 @@ async function runTests() {
 
       // buildCartItemsSignature & buildCartItemLookupSignal ignore non-plain objects & polluted props
       assert.equal(
-        buildCartItemsSignature(
-          'https://shopee.vn/cart',
-          [new Date(), new Map(), {}] as unknown as typeof sanitizedSparse
-        ),
+        buildCartItemsSignature('https://shopee.vn/cart', [
+          new Date(),
+          new Map(),
+          {},
+        ] as unknown as typeof sanitizedSparse),
         '["https://shopee.vn/cart",[]]'
       );
       const pollutedSignal = buildCartItemLookupSignal(
@@ -21057,6 +21084,397 @@ async function runTests() {
 
     console.log(
       '  ✅ [Wave BX-2 (DOS/Rate#2880): checkout-detector prototype-pollution, bounds, sparse-array & clear() race guards] Verified'
+    );
+  }
+
+  // --- Wave BY-3 (DOS/Rate#2887): i18n prototype-pollution, sparse-array, non-string & throwing-getter guards ---
+  {
+    const {
+      applyDocumentMessages,
+      contentLangAttr,
+      contentTextHtml,
+      escapeHtml,
+      formatCatalogueEntry,
+      isForeignVietnamese,
+      isVietnameseText,
+      resolveExtensionMasterDisplayName,
+      t,
+      tHtml,
+    } = await import('./i18n.js');
+
+    const g = globalThis as Record<string, unknown>;
+    const hadOwnChrome = Object.prototype.hasOwnProperty.call(g, 'chrome');
+    const previousChrome = g.chrome;
+    const objProto = Object.prototype as Record<string, unknown>;
+    const arrProto = Array.prototype as unknown as Record<
+      string | number,
+      unknown
+    >;
+    const pollutedObjKeys = [
+      'content',
+      'tostring',
+      'display_name',
+      'name',
+      'i18n',
+      'getMessage',
+      'querySelectorAll',
+    ] as const;
+
+    try {
+      // 1. escapeHtml with non-string runtime inputs
+      assert.equal(escapeHtml(null as unknown as string), '');
+      assert.equal(escapeHtml(undefined as unknown as string), '');
+      assert.equal(escapeHtml(123 as unknown as string), '');
+      assert.equal(escapeHtml({} as unknown as string), '');
+      assert.equal(escapeHtml(Symbol('x') as unknown as string), '');
+      assert.equal(
+        escapeHtml('<b>&"\'</b>'),
+        '&lt;b&gt;&amp;&quot;&#39;&lt;/b&gt;'
+      );
+
+      // 2. Pollute Object.prototype & Array.prototype for pollution regression checks
+      objProto.content = 'POLLUTED_CONTENT';
+      objProto.tostring = { content: 'POLLUTED_TOSTRING' };
+      objProto.display_name = 'POLLUTED_DISPLAY_NAME';
+      objProto.name = 'POLLUTED_NAME';
+      objProto.i18n = { getMessage: () => 'POLLUTED_I18N' };
+      objProto.getMessage = () => 'POLLUTED_GET_MESSAGE';
+      objProto.querySelectorAll = () => [];
+      arrProto[0] = 'POLLUTED_ARR_0';
+      arrProto[-1] = 'POLLUTED_ARR_NEG1';
+
+      // formatCatalogueEntry: non-plain entries & non-string message
+      assert.equal(formatCatalogueEntry(null as unknown as never), '');
+      assert.equal(formatCatalogueEntry(undefined as unknown as never), '');
+      assert.equal(formatCatalogueEntry('hello' as unknown as never), '');
+      assert.equal(formatCatalogueEntry([] as unknown as never), '');
+      assert.equal(formatCatalogueEntry(new Date() as unknown as never), '');
+      assert.equal(
+        formatCatalogueEntry({ message: 42 } as unknown as never),
+        ''
+      );
+
+      // formatCatalogueEntry: throwing getters on message, placeholders, and content
+      const throwingMessageEntry = {};
+      Object.defineProperty(throwingMessageEntry, 'message', {
+        get() {
+          throw new Error('throwing message getter');
+        },
+      });
+      assert.equal(formatCatalogueEntry(throwingMessageEntry as never), '');
+
+      const throwingPlaceholdersEntry = { message: 'Hi $USER$' };
+      Object.defineProperty(throwingPlaceholdersEntry, 'placeholders', {
+        get() {
+          throw new Error('throwing placeholders getter');
+        },
+      });
+      assert.equal(
+        formatCatalogueEntry(throwingPlaceholdersEntry as never, ['Alice']),
+        'Hi $USER$'
+      );
+
+      const throwingContentPlaceholder = {};
+      Object.defineProperty(throwingContentPlaceholder, 'content', {
+        get() {
+          throw new Error('throwing content getter');
+        },
+      });
+      assert.equal(
+        formatCatalogueEntry(
+          {
+            message: 'Hi $USER$',
+            placeholders: {
+              user: throwingContentPlaceholder as { content: string },
+            },
+          },
+          ['Alice']
+        ),
+        'Hi $USER$'
+      );
+
+      // formatCatalogueEntry: $constructor$, $toString$, polluted Object.prototype.content
+      assert.equal(
+        formatCatalogueEntry({
+          message: 'Safe $constructor$ $toString$ $missing$',
+          placeholders: {
+            constructor: { content: 'SHOULD_NOT_RESOLVE' },
+            missing: {} as { content: string },
+          },
+        }),
+        'Safe $constructor$ $toString$ $missing$'
+      );
+
+      // formatCatalogueEntry: sparse array + Array.prototype pollution + $0 out-of-bounds
+      const sparseSubs: string[] = [];
+      sparseSubs[1] = 'Second';
+      assert.equal(
+        formatCatalogueEntry(
+          {
+            message: 'A=$A$ B=$B$ Z=$Z$',
+            placeholders: {
+              a: { content: '$1' },
+              b: { content: '$2' },
+              z: { content: '$0' },
+            },
+          },
+          sparseSubs
+        ),
+        'A= B=Second Z='
+      );
+
+      // formatCatalogueEntry: non-array substitutions & unsafe value types
+      assert.equal(
+        formatCatalogueEntry(
+          {
+            message: 'Val=$V$',
+            placeholders: { v: { content: '$1' } },
+          },
+          'not-an-array' as unknown as string[]
+        ),
+        'Val='
+      );
+      const nullProtoVal = Object.create(null) as unknown as string;
+      const throwingToStringVal = {
+        toString() {
+          throw new Error('cannot stringify');
+        },
+      } as unknown as string;
+      assert.equal(
+        formatCatalogueEntry(
+          {
+            message: '$A$|$B$|$C$|$D$|$E$|$F$|$G$',
+            placeholders: {
+              a: { content: '$1' },
+              b: { content: '$2' },
+              c: { content: '$3' },
+              d: { content: '$4' },
+              e: { content: '$5' },
+              f: { content: '$6' },
+              g: { content: '$7' },
+            },
+          },
+          [
+            null as unknown as string,
+            undefined as unknown as string,
+            42 as unknown as string,
+            true as unknown as string,
+            Symbol('sym') as unknown as string,
+            nullProtoVal,
+            throwingToStringVal,
+          ]
+        ),
+        '||42|true|||'
+      );
+
+      // 3. t(): non-string, prototype, unknown, chrome.i18n guards, and valid fallbacks
+      delete g.chrome;
+      assert.equal(t(null as unknown as never), '');
+      assert.equal(t(undefined as unknown as never), '');
+      assert.equal(t(123 as unknown as never), '');
+      assert.equal(t('' as unknown as never), '');
+      assert.equal(t('constructor' as unknown as never), '');
+      assert.equal(t('__proto__' as unknown as never), '');
+      assert.equal(t('toString' as unknown as never), '');
+      assert.equal(t('valueOf' as unknown as never), '');
+      assert.equal(t('unknownWaveBy3Key' as unknown as never), '');
+      assert.equal(t('offerOutOfStock'), 'H\u1ebft h\u00e0ng');
+      assert.equal(
+        t('pillCheaperAt', [2, '500.000 \u20ab']),
+        'R\u1ebb h\u01a1n t\u1ea1i 2 n\u01a1i (-500.000 \u20ab)'
+      );
+      assert.equal(
+        t('pillCheaperAt', [
+          Symbol('s') as unknown as string,
+          throwingToStringVal,
+        ]),
+        'R\u1ebb h\u01a1n t\u1ea1i  n\u01a1i (-)'
+      );
+
+      // chrome.i18n polluted / malformed / non-string returns
+      g.chrome = null;
+      assert.equal(t('offerOutOfStock'), 'H\u1ebft h\u00e0ng');
+      g.chrome = {};
+      assert.equal(t('offerOutOfStock'), 'H\u1ebft h\u00e0ng');
+      g.chrome = { i18n: {} };
+      assert.equal(t('offerOutOfStock'), 'H\u1ebft h\u00e0ng');
+      g.chrome = {
+        i18n: {
+          getMessage: () => 999,
+        },
+      };
+      assert.equal(t('offerOutOfStock'), 'H\u1ebft h\u00e0ng');
+      g.chrome = {
+        i18n: {
+          getMessage: () => {
+            throw new Error('chrome.i18n exploded');
+          },
+        },
+      };
+      assert.equal(t('offerOutOfStock'), 'H\u1ebft h\u00e0ng');
+
+      // 4. resolveExtensionMasterDisplayName: pollution, non-string fields, Date/Map, precedence
+      assert.equal(resolveExtensionMasterDisplayName({}), '');
+      assert.equal(
+        resolveExtensionMasterDisplayName(new Date() as unknown as never),
+        ''
+      );
+      assert.equal(
+        resolveExtensionMasterDisplayName(new Map() as unknown as never),
+        ''
+      );
+      assert.equal(
+        resolveExtensionMasterDisplayName([] as unknown as never),
+        ''
+      );
+      assert.equal(
+        resolveExtensionMasterDisplayName({
+          display_name: 123 as unknown as string,
+          name: { toString: () => 'bad' } as unknown as string,
+        }),
+        ''
+      );
+      assert.equal(
+        resolveExtensionMasterDisplayName({
+          display_name: 123 as unknown as string,
+          name: '  Valid Name  ',
+        }),
+        'Valid Name'
+      );
+      const throwingMaster = {};
+      Object.defineProperty(throwingMaster, 'display_name', {
+        get() {
+          throw new Error('throwing display_name');
+        },
+      });
+      Object.defineProperty(throwingMaster, 'name', {
+        get() {
+          throw new Error('throwing name');
+        },
+      });
+      assert.equal(
+        resolveExtensionMasterDisplayName(throwingMaster as never),
+        ''
+      );
+      assert.equal(
+        resolveExtensionMasterDisplayName({
+          display_name: '  Localized Pro  ',
+          name: 'Raw Pro',
+        }),
+        'Localized Pro'
+      );
+
+      // 5. tHtml: non-array, sparse holes, non-string elements, unknown keys
+      assert.equal(
+        tHtml('noProductBody', 'bad' as unknown as string[]),
+        'H\u00e3y m\u1edf m\u1ed9t trang chi ti\u1ebft s\u1ea3n ph\u1ea9m tr\u00ean  ho\u1eb7c , ho\u1eb7c d\u00e1n link/t\u00ean m\u00e1y v\u00e0o \u00f4  ph\u00eda tr\u00ean.'
+      );
+      const sparseHtmlParts: string[] = [];
+      sparseHtmlParts[1] = '<b>Lazada</b>';
+      sparseHtmlParts[2] = throwingToStringVal;
+      assert.equal(
+        tHtml('noProductBody', sparseHtmlParts),
+        'H\u00e3y m\u1edf m\u1ed9t trang chi ti\u1ebft s\u1ea3n ph\u1ea9m tr\u00ean  ho\u1eb7c <b>Lazada</b>, ho\u1eb7c d\u00e1n link/t\u00ean m\u00e1y v\u00e0o \u00f4  ph\u00eda tr\u00ean.'
+      );
+      assert.equal(tHtml('toString' as unknown as never, ['<b>x</b>']), '');
+
+      // 6. Remaining i18n helpers with non-string / malformed inputs
+      assert.equal(isVietnameseText(null as unknown as string), false);
+      assert.equal(isVietnameseText(123 as unknown as string), false);
+      assert.equal(isVietnameseText('Camera k\u00e9p'), true);
+      assert.equal(isForeignVietnamese(undefined as unknown as string), false);
+      assert.equal(contentLangAttr({} as unknown as string), '');
+      assert.equal(contentTextHtml(null as unknown as string), '');
+      assert.equal(contentTextHtml(Symbol('x') as unknown as string), '');
+
+      g.chrome = {
+        i18n: {
+          getMessage: (k: string) =>
+            k === 'langCode' ? 'en' : k === 'panelTitle' ? 'Rate Panel' : '',
+        },
+      };
+      assert.equal(isForeignVietnamese('Camera k\u00e9p'), true);
+      assert.equal(contentLangAttr('Camera k\u00e9p'), ' lang="vi"');
+      assert.equal(
+        contentTextHtml('Gi\u00e1 <t\u1ed1t>'),
+        '<span lang="vi">Gi\u00e1 &lt;t\u1ed1t&gt;</span>'
+      );
+
+      // applyDocumentMessages: malformed docs & valid document mock
+      applyDocumentMessages(null as unknown as Document);
+      applyDocumentMessages(undefined as unknown as Document);
+      applyDocumentMessages({} as unknown as Document);
+      applyDocumentMessages({
+        documentElement: null,
+        querySelectorAll: () => {
+          throw new Error('dom query failed');
+        },
+      } as unknown as Document);
+
+      const docEl = { lang: '' };
+      const elValid = {
+        textContent: '',
+        attrs: { 'data-i18n': 'offerOutOfStock' } as Record<string, string>,
+        getAttribute(name: string) {
+          return this.attrs[name] ?? null;
+        },
+        setAttribute(name: string, val: string) {
+          this.attrs[name] = val;
+        },
+      };
+      const elUnsafeKey = {
+        textContent: 'keep',
+        getAttribute: () => 'constructor',
+        setAttribute() {
+          throw new Error('should not be called');
+        },
+      };
+      const elPlaceholder = {
+        attrs: { 'data-i18n-placeholder': 'quickLookupPlaceholder' } as Record<
+          string,
+          string
+        >,
+        getAttribute(name: string) {
+          return this.attrs[name] ?? null;
+        },
+        setAttribute(name: string, val: string) {
+          this.attrs[name] = val;
+        },
+      };
+      const mockDoc = {
+        documentElement: docEl,
+        title: '',
+        querySelectorAll(selector: string) {
+          if (selector === '[data-i18n]') {
+            return [null, elValid, elUnsafeKey];
+          }
+          if (selector === '[data-i18n-placeholder]') {
+            return [elPlaceholder];
+          }
+          return null;
+        },
+      };
+      delete g.chrome;
+      applyDocumentMessages(mockDoc as unknown as Document);
+      assert.equal(docEl.lang, 'vi');
+      assert.equal(elValid.textContent, 'H\u1ebft h\u00e0ng');
+      assert.equal(elUnsafeKey.textContent, 'keep');
+      assert.ok((elPlaceholder.attrs.placeholder ?? '').length > 0);
+    } finally {
+      if (hadOwnChrome) {
+        g.chrome = previousChrome;
+      } else {
+        delete g.chrome;
+      }
+      for (const k of pollutedObjKeys) {
+        delete objProto[k];
+      }
+      delete arrProto[0];
+      delete arrProto[-1];
+    }
+
+    console.log(
+      '  ✅ [Wave BY-3 (DOS/Rate#2887): i18n prototype-pollution, sparse-array, non-string & throwing-getter guards] Verified'
     );
   }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
