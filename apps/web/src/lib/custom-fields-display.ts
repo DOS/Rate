@@ -3623,6 +3623,14 @@ const TENOR_DAYS_RE =
 const TENOR_WEEKS_RE =
   /^(\d+(?:[.,]\d+)?)(?:\s{0,4}-\s{0,4}(\d+(?:[.,]\d+)?))?\s{0,4}(?:tuần|tuan|weeks?)$/iu;
 
+/** Fields that hold a city (or a list of cities) in the stored Vietnamese. */
+const CITY_NAME_KEYS: ReadonlySet<string> = new Set([
+  'datacenter_location',
+  'datacenter_locations',
+  'headquarters',
+  'headquarters_city',
+]);
+
 function formatCustomFieldValue(
   key: string,
   raw: CustomFieldValue,
@@ -3837,7 +3845,10 @@ function formatCustomFieldValue(
 
   if (Array.isArray(raw)) {
     if (raw.length === 0) return null;
-    const text = raw.join(', ');
+    const joined = raw.join(', ');
+    const text = CITY_NAME_KEYS.has(key)
+      ? localizeVietnamCityNames(joined, locale)
+      : joined;
     const lang = detectRawStringLang(text, locale);
     return lang ? { value: text, lang } : { value: text };
   }
@@ -3919,11 +3930,11 @@ function formatCustomFieldValue(
   // The product line of a bank-savings account is stored in Vietnamese
   // (`Tiết kiệm tại quầy`); en and cs read its known words (DOS/Rate#2635).
   // A hosting provider's datacenter location is stored as `Hà Nội / TP.HCM`;
-  // en and cs read the city names (DOS/Rate#2798).
+  // en and cs read the city names (DOS/Rate#2798, #2804).
   const shownText =
     key === 'product_line'
       ? localizeBankSavingsText(textOut, locale)
-      : key === 'datacenter_location'
+      : CITY_NAME_KEYS.has(key)
         ? localizeVietnamCityNames(textOut, locale)
         : textOut;
   const lang = detectRawStringLang(shownText, locale);

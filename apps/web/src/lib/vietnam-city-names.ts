@@ -18,6 +18,9 @@ const CITY_TEXT_PATTERNS: ReadonlyArray<{
   },
   { re: /Hà Nội/giu, en: 'Hanoi', cs: 'Hanoj' },
   { re: /Đà Nẵng/giu, en: 'Da Nang', cs: 'Da Nang' },
+  { re: /Bình Dương/giu, en: 'Binh Duong', cs: 'Binh Duong' },
+  { re: /Hưng Yên/giu, en: 'Hung Yen', cs: 'Hung Yen' },
+  { re: /Việt Nam/giu, en: 'Vietnam', cs: 'Vietnam' },
 ];
 
 export function localizeVietnamCityNames(
