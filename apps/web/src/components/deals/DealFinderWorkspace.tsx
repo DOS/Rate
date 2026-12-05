@@ -17,7 +17,7 @@ import {
   BsExclamationTriangle,
   BsGraphDownArrow,
 } from 'react-icons/bs';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -1577,13 +1577,13 @@ export default function DealFinderWorkspace({
                         return (
                           <li key={g.id}>
                             <div className="rate-radar-item-main">
-                              <Link
+                              <IntentLink
                                 href={resolveRadarProductHref(g)}
                                 data-slot="link"
                                 className="block min-h-[24px] max-w-full truncate leading-[24px] font-semibold text-fg-primary no-underline hover:text-crimson"
                               >
                                 {localizedDealProductName(g, locale)}
-                              </Link>
+                              </IntentLink>
                               <span className="rate-radar-item-meta truncate">
                                 <span className="rate-radar-platform">
                                   {g.platform}
@@ -1678,13 +1678,13 @@ export default function DealFinderWorkspace({
                         return (
                           <li key={trap.id}>
                             <div className="rate-radar-item-main">
-                              <Link
+                              <IntentLink
                                 href={resolveRadarProductHref(trap)}
                                 data-slot="link"
                                 className="block min-h-[24px] max-w-full truncate leading-[24px] font-semibold text-fg-primary no-underline hover:text-crimson"
                               >
                                 {localizedDealProductName(trap, locale)}
-                              </Link>
+                              </IntentLink>
                               <span className="rate-radar-item-meta truncate">
                                 <span className="rate-radar-platform">
                                   {trap.platform}
@@ -1767,13 +1767,13 @@ export default function DealFinderWorkspace({
                       <div key={s.id}>
                         <div className="rate-radar-spread-item">
                           <div className="rate-radar-item-main">
-                            <Link
+                            <IntentLink
                               href={resolveRadarProductHref(s)}
                               data-slot="link"
                               className="block min-h-[24px] max-w-full truncate leading-[24px] font-semibold text-fg-primary no-underline hover:text-crimson"
                             >
                               {localizedDealProductName(s, locale)}
-                            </Link>
+                            </IntentLink>
                             <span className="rate-radar-item-meta">
                               <span className="rate-radar-platform">
                                 {s.cheapestPlatform}
@@ -1938,13 +1938,13 @@ export default function DealFinderWorkspace({
                           size={64}
                         />
                         <div className="min-w-0 flex-1 overflow-hidden">
-                          <Link
+                          <IntentLink
                             href={deal.productHref}
                             data-slot="link"
                             className="block min-h-[24px] max-w-full truncate leading-[24px] font-bold text-fg-primary no-underline hover:text-crimson"
                           >
                             {deal.name}
-                          </Link>
+                          </IntentLink>
                           <div className="rate-tabular mt-[4px] font-bold text-ink-danger">
                             {formatListingPrice(
                               deal.minPrice,
@@ -2048,9 +2048,9 @@ export default function DealFinderWorkspace({
                         className="min-h-[44px] sm:min-h-9"
                         asChild
                       >
-                        <Link href={deal.productHref}>
+                        <IntentLink href={deal.productHref}>
                           {t('audit10PlatformsLink')}
-                        </Link>
+                        </IntentLink>
                       </Button>
                     </div>
                   </Card>
