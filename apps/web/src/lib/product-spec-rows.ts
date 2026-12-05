@@ -4,11 +4,13 @@ import {
   type CategorySpecTemplate,
   type SpecGroupKey,
 } from '@repo/shared-data/rules';
+import { isVietnamese } from './content-lang';
 import {
   localizedSpecValue,
   normalizeStorageExpansion,
   type SpecUiDictionary,
 } from './spec-localizer';
+import { normalizeRateLocale } from './rate-i18n';
 import { localizeDecimalPoints } from './locale-format';
 
 interface ProductSpecRow {
@@ -72,6 +74,93 @@ export function known5g(nested: unknown, flat: unknown): boolean | null {
 
 const joined = (parts: unknown[], separator: string): string =>
   parts.filter(Boolean).join(separator);
+
+const SPEC_JOIN_SEPARATOR = ' | ';
+
+const specPartKey = (text: string): string =>
+  text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+
+/** A value's comma clauses; commas inside brackets do not split. */
+function splitSpecClauses(text: string): string[] {
+  const clauses: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '(' || ch === '[') depth += 1;
+    else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) {
+      clauses.push(text.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  clauses.push(text.slice(start).trim());
+  return clauses.filter(Boolean);
+}
+
+/**
+ * One row built from several stored values (materials and build, video and
+ * flash, ...). On a Czech page each value is localized on its
+ * own, then a value that repeats another one is shown once, and a value that
+ * stays Vietnamese next to one that does not is left out: it is the same
+ * thing in the source language, and the page never joins a raw value to its
+ * translation with " | " (DOS/Rate#2937). Values that all stay in one
+ * language keep the " | " join and that language's mark. Vietnamese and
+ * English pages localize the joined text as before.
+ */
+export function localizeSpecParts(
+  parts: ReadonlyArray<string | number | boolean | null | undefined>,
+  locale: string
+): { value: string; lang?: 'en' | 'vi' } {
+  const raws = parts
+    .filter((p) => p !== null && p !== undefined && p !== '' && p !== false)
+    .map((p) => String(p).trim())
+    .filter(Boolean);
+  if (raws.length === 0) return { value: '' };
+  const page = normalizeRateLocale(locale);
+  if (page !== 'cs' || raws.length === 1) {
+    const { text, lang } = localizedSpecValue(
+      raws.join(SPEC_JOIN_SEPARATOR),
+      locale
+    );
+    return lang ? { value: text, lang } : { value: text };
+  }
+  const localized = raws.map((raw) => localizedSpecValue(raw, locale));
+  const vietnamese = localized.filter(({ text }) => isVietnamese(text));
+  const candidates =
+    vietnamese.length > 0 && vietnamese.length < localized.length
+      ? localized.filter(({ text }) => !isVietnamese(text))
+      : localized;
+  const kept: Array<{ text: string; lang?: 'en' | 'vi' }> = [];
+  const seen = new Set<string>();
+  let text = '';
+  let lastClause = '';
+  for (const part of candidates) {
+    const clauses = splitSpecClauses(part.text);
+    const fresh = clauses.filter((clause) => !seen.has(specPartKey(clause)));
+    if (fresh.length === 0) continue;
+    // The later value repeats the earlier one's last clause as its first:
+    // "..., Grade 5 Titanium frame" then "Titanium frame grade 5, super
+    // strong", so the second continues the first instead of restating it.
+    const continues =
+      fresh.length < clauses.length &&
+      seen.size > 0 &&
+      specPartKey(clauses[0] ?? '') === specPartKey(lastClause);
+    for (const clause of fresh) seen.add(specPartKey(clause));
+    const piece = fresh.join(', ');
+    text = text
+      ? `${text}${continues ? ', ' : SPEC_JOIN_SEPARATOR}${piece}`
+      : piece;
+    lastClause = fresh[fresh.length - 1] ?? '';
+    kept.push(part);
+  }
+  const langs = new Set(kept.map((part) => part.lang ?? ''));
+  const lang = langs.size === 1 ? [...langs][0] : '';
+  return lang ? { value: text, lang: lang as 'en' | 'vi' } : { value: text };
+}
 
 /**
  * The product page's spec groups in the category's template order, with the
@@ -171,7 +260,10 @@ export function buildProductSpecGroups({
       { label: f.frontCamera, ...locRow(s.camera?.front_camera) },
       {
         label: f.videoAndFlash,
-        ...locRow(joined([s.camera?.video_recording, s.camera?.flash], ' | ')),
+        ...localizeSpecParts(
+          [s.camera?.video_recording, s.camera?.flash],
+          locale
+        ),
       },
     ],
     battery: [
@@ -197,7 +289,7 @@ export function buildProductSpecGroups({
       { label: f.weight, value: withUnit(s.design?.weight_g, 'g') },
       {
         label: f.materialsAndBuild,
-        ...locRow(joined([s.design?.materials, s.design?.build], ' | ')),
+        ...localizeSpecParts([s.design?.materials, s.design?.build], locale),
       },
       { label: f.resistance, ...locRow(s.design?.resistance) },
       shows('design', 'biometrics') && {
@@ -217,11 +309,9 @@ export function buildProductSpecGroups({
       { label: f.dataSpeed, ...locRow(s.cellular?.data_speed) },
       {
         label: showBands5g ? f.bands5g4g : f.bands4g,
-        ...locRow(
-          joined(
-            [showBands5g ? s.cellular?.bands_5g : null, s.cellular?.bands_4g],
-            ' | '
-          )
+        ...localizeSpecParts(
+          [showBands5g ? s.cellular?.bands_5g : null, s.cellular?.bands_4g],
+          locale
         ),
       },
       {
@@ -252,8 +342,9 @@ export function buildProductSpecGroups({
       },
       {
         label: f.sensorsAndOther,
-        ...locRow(
-          joined([s.connectivity?.sensors, s.connectivity?.other], ' | ')
+        ...localizeSpecParts(
+          [s.connectivity?.sensors, s.connectivity?.other],
+          locale
         ),
       },
     ],
