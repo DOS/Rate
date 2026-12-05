@@ -968,7 +968,526 @@ async function main() {
       file
     );
   }
+
+  await runGuardHardeningSuite(dir);
   console.warn('✅ Item directory server suite passed');
+}
+
+function toNullProtoRecord<T extends Record<string, unknown>>(obj: T): T {
+  const out = Object.create(null) as Record<string, unknown>;
+  for (const [key, value] of Object.entries(obj)) {
+    out[key] = value;
+  }
+  return out as T;
+}
+
+async function withPollutedPrototypes(
+  objectProps: Record<string, unknown>,
+  arrayIndices: Record<string, unknown>,
+  fn: () => Promise<void>
+): Promise<void> {
+  const savedObject = new Map<string, PropertyDescriptor | undefined>();
+  const savedArray = new Map<string, PropertyDescriptor | undefined>();
+  for (const [key, value] of Object.entries(objectProps)) {
+    savedObject.set(
+      key,
+      Object.getOwnPropertyDescriptor(Object.prototype, key)
+    );
+    Object.defineProperty(Object.prototype, key, {
+      value,
+      configurable: true,
+      writable: true,
+      enumerable: false,
+    });
+  }
+  for (const [indexKey, value] of Object.entries(arrayIndices)) {
+    savedArray.set(
+      indexKey,
+      Object.getOwnPropertyDescriptor(Array.prototype, indexKey)
+    );
+    Object.defineProperty(Array.prototype, indexKey, {
+      value,
+      configurable: true,
+      writable: true,
+      enumerable: false,
+    });
+  }
+  try {
+    await fn();
+  } finally {
+    for (const [key, desc] of savedObject.entries()) {
+      if (desc) {
+        Object.defineProperty(Object.prototype, key, desc);
+      } else {
+        delete (Object.prototype as Record<string, unknown>)[key];
+      }
+    }
+    for (const [indexKey, desc] of savedArray.entries()) {
+      if (desc) {
+        Object.defineProperty(Array.prototype, indexKey, desc);
+      } else {
+        delete (Array.prototype as unknown as Record<string, unknown>)[
+          indexKey
+        ];
+      }
+    }
+  }
+}
+
+async function runGuardHardeningSuite(
+  dir: typeof import('../item-directory')
+): Promise<void> {
+  // 1. whenItemModel handles malformed callbacks, null-prototype errors, and Object.prototype.message.
+  assert.equal(await dir.whenItemModel('bad callback', null as never), null);
+  assert.equal(
+    await dir.whenItemModel(
+      Object.create(null) as unknown as string,
+      async () => 42
+    ),
+    42
+  );
+  assert.equal(
+    await dir.whenItemModel('null-proto err', async () => {
+      throw Object.create(null);
+    }),
+    null
+  );
+  assert.equal(
+    await dir.whenItemModel('null-proto err message', async () => {
+      const err = Object.create(null) as { message: string };
+      err.message = 'db exploded';
+      throw err;
+    }),
+    null
+  );
+
+  await withPollutedPrototypes(
+    {
+      message: 'polluted-error-message',
+      code: 'PGRST205',
+      id: V256,
+      slug: 'polluted-slug',
+      name: 'Polluted Brand',
+      brand: 'Polluted Brand',
+      min_price: 999999999,
+      max_price: 999999999,
+      merchant_count: 99,
+      count: 77,
+      item_slug: 'polluted-item-slug',
+      item_variants: [
+        {
+          id: 'polluted',
+          variant_key: '999gb',
+          storage_gb: 999,
+          min_price: 999,
+        },
+      ],
+      getItemLinksForMasters: async () =>
+        new Map([[V256, { item: itemRow, variants: [variantRow(V256, 256)] }]]),
+      getCategoryItemBrandFacets: async () => [{ name: 'Polluted', count: 9 }],
+      countPublishedItems: async () => 999,
+      getItemSlugByVariantSlug: async () => new Map([['polluted', 'polluted']]),
+    },
+    {
+      '0': {
+        id: V256,
+        slug: 'apple-iphone-16-256gb',
+        name: 'Polluted Zero Row',
+        brand: 'Polluted',
+        min_price: 1,
+        max_price: 1,
+        merchant_count: 1,
+        count: 88,
+      },
+    },
+    async () => {
+      assert.equal(
+        await dir.whenItemModel('empty plain err', async () => {
+          throw {};
+        }),
+        null
+      );
+      assert.equal(
+        await dir.whenItemModel('bare Error', async () => {
+          throw new Error();
+        }),
+        null
+      );
+
+      // 2. Deps injection rejects arrays, non-plain objects, and inherited Object.prototype deps,
+      //    while supporting Object.create(null) parity.
+      class CustomDeps {
+        async countPublishedItems() {
+          return 555;
+        }
+      }
+      assert.equal(await dir.getItemCount([] as never), 3);
+      assert.equal(await dir.getItemCount(new CustomDeps() as never), 3);
+      assert.equal(await dir.getItemCount({}), 3);
+
+      const plainCountDeps = { countPublishedItems: async () => 17 };
+      const nullProtoCountDeps = toNullProtoRecord(plainCountDeps);
+      assert.equal(await dir.getItemCount(plainCountDeps), 17);
+      assert.equal(await dir.getItemCount(nullProtoCountDeps), 17);
+      assert.equal(
+        await dir.getItemCount({ countPublishedItems: async () => Number.NaN }),
+        0
+      );
+      assert.equal(
+        await dir.getItemCount({ countPublishedItems: async () => -12 }),
+        0
+      );
+      assert.equal(
+        await dir.getItemCount({
+          countPublishedItems: async () => '12' as unknown as number,
+        }),
+        0
+      );
+
+      // 3. getCachedItemLinksForMasters: sparse arrays, Array.prototype[0], malformed entries, Object.create(null) parity.
+      assert.equal(
+        (await dir.getCachedItemLinksForMasters(null as never)).size,
+        0
+      );
+      assert.equal(
+        (await dir.getCachedItemLinksForMasters('not-array' as never)).size,
+        0
+      );
+      assert.equal(
+        (
+          await dir.getCachedItemLinksForMasters([
+            123 as unknown as string,
+            Object.create(null) as unknown as string,
+            '   ',
+          ])
+        ).size,
+        0
+      );
+
+      const seenRequestedIds: string[][] = [];
+      const customLinkProto = {
+        item: itemRow,
+        variants: [variantRow(V128, 128)],
+      };
+      const sparseLinksResult = new Array<[string, unknown]>(2);
+      sparseLinksResult[1] = [
+        V128,
+        toNullProtoRecord({
+          item: toNullProtoRecord(itemRow),
+          variants: (() => {
+            const arr = new Array(2);
+            arr[1] = toNullProtoRecord(variantRow(V128, 128));
+            return arr;
+          })(),
+        }),
+      ];
+
+      const sparseIds = new Array<string>(2);
+      sparseIds[1] = V128;
+
+      const nullProtoLinkDeps = toNullProtoRecord({
+        getItemLinksForMasters: async (ids: readonly string[]) => {
+          seenRequestedIds.push([...ids]);
+          return sparseLinksResult as unknown as Map<
+            string,
+            import('../../../lib/rate-api').MasterItemLink
+          >;
+        },
+      });
+      const resolvedLinksNull = await dir.getCachedItemLinksForMasters(
+        sparseIds,
+        nullProtoLinkDeps
+      );
+      assert.deepEqual(seenRequestedIds, [[V128]]);
+      assert.equal(resolvedLinksNull.size, 1);
+      assert.equal(resolvedLinksNull.has(V256), false);
+      assert.equal(resolvedLinksNull.get(V128)?.item.slug, 'apple-iphone-16');
+      assert.equal(resolvedLinksNull.get(V128)?.variants.length, 1);
+
+      const plainLinkDeps = {
+        getItemLinksForMasters: async () =>
+          new Map([
+            [
+              V128,
+              {
+                item: itemRow,
+                variants: [variantRow(V128, 128)],
+              },
+            ],
+            [
+              'bad-proto-link',
+              Object.create(
+                customLinkProto
+              ) as unknown as import('../../../lib/rate-api').MasterItemLink,
+            ],
+            [
+              'bad-array-link',
+              [] as unknown as import('../../../lib/rate-api').MasterItemLink,
+            ],
+            [
+              'bad-empty-item',
+              {
+                item: {},
+                variants: [variantRow(V128, 128)],
+              } as unknown as import('../../../lib/rate-api').MasterItemLink,
+            ],
+          ]),
+      };
+      const resolvedLinksPlain = await dir.getCachedItemLinksForMasters(
+        [V128],
+        plainLinkDeps
+      );
+      assert.deepEqual(resolvedLinksNull, resolvedLinksPlain);
+      assert.equal(
+        (
+          await dir.getCachedItemLinksForMasters([V128], {
+            getItemLinksForMasters: async () =>
+              null as unknown as Map<
+                string,
+                import('../../../lib/rate-api').MasterItemLink
+              >,
+          })
+        ).size,
+        0
+      );
+
+      // 4. groupCatalogRowsByItemWithStatus & groupCatalogRowsByItem: sparse, non-plain, Object.create(null) parity.
+      assert.deepEqual(
+        await dir.groupCatalogRowsByItemWithStatus(null as never),
+        {
+          rows: [],
+          itemModelActive: true,
+          degraded: false,
+        }
+      );
+      assert.deepEqual(await dir.groupCatalogRowsByItem({} as never), []);
+
+      const inheritedIdRow = Object.create({ id: V256, slug: 'inherited' });
+      const sparseInputRows = new Array<MasterProduct>(7);
+      sparseInputRows[1] = null as unknown as MasterProduct;
+      sparseInputRows[2] = [] as unknown as MasterProduct;
+      sparseInputRows[3] = new Date() as unknown as MasterProduct;
+      sparseInputRows[4] = inheritedIdRow as MasterProduct;
+      sparseInputRows[5] = {} as MasterProduct;
+      sparseInputRows[6] = toNullProtoRecord(
+        row(V128, 'apple-iphone-16-128gb', 21990000)
+      );
+
+      const groupedNullStatus = await dir.groupCatalogRowsByItemWithStatus(
+        sparseInputRows,
+        nullProtoLinkDeps
+      );
+      assert.equal(groupedNullStatus.itemModelActive, true);
+      assert.equal(groupedNullStatus.degraded, false);
+      assert.equal(groupedNullStatus.rows.length, 1);
+      assert.equal(groupedNullStatus.rows[0]?.id, V128);
+      assert.equal(groupedNullStatus.rows[0]?.item_slug, 'apple-iphone-16');
+
+      const groupedPlainStatus = await dir.groupCatalogRowsByItemWithStatus(
+        [row(V128, 'apple-iphone-16-128gb', 21990000)],
+        plainLinkDeps
+      );
+      assert.deepEqual(groupedNullStatus, groupedPlainStatus);
+
+      // Missing own min_price must not inherit polluted Object.prototype.min_price.
+      const unpricedRow = {
+        id: 'lone-no-price',
+        slug: 'lone-no-price',
+        name: 'Lone',
+      } as MasterProduct;
+      const unpricedGrouped = await dir.groupCatalogRowsByItem(
+        [unpricedRow],
+        plainLinkDeps
+      );
+      assert.equal(unpricedGrouped.length, 1);
+      assert.equal(unpricedGrouped[0]?.min_price, undefined);
+      assert.equal(unpricedGrouped[0]?.item_slug, undefined);
+
+      // Degraded sparse input returns sanitized rows without sparse holes or Array.prototype[0].
+      const degradedSparse = await dir.groupCatalogRowsByItemWithStatus(
+        sparseInputRows,
+        {
+          getItemLinksForMasters: async () => {
+            throw new Error('upstream failure');
+          },
+        }
+      );
+      assert.equal(degradedSparse.itemModelActive, true);
+      assert.equal(degradedSparse.degraded, true);
+      assert.equal(degradedSparse.rows.length, 1);
+      assert.equal(degradedSparse.rows[0]?.id, V128);
+
+      // 5. getItemCatalogPage: non-function, invalid offset/limit, sparse/malformed batches, Object.create(null).
+      assert.equal(await dir.getItemCatalogPage(null as never, 0, 10), null);
+      assert.deepEqual(
+        await dir.getItemCatalogPage(
+          async () => [row(V128, 'apple-iphone-16-128gb', 21990000)],
+          -10,
+          Number.NaN
+        ),
+        []
+      );
+      assert.deepEqual(
+        await dir.getItemCatalogPage(
+          async () => ({ not: 'an-array' }) as unknown as MasterProduct[],
+          0,
+          10
+        ),
+        []
+      );
+      const sparsePageResult = new Array<MasterProduct>(4);
+      sparsePageResult[1] = {} as MasterProduct;
+      sparsePageResult[2] = [] as unknown as MasterProduct;
+      sparsePageResult[3] = toNullProtoRecord(
+        row(V128, 'apple-iphone-16-128gb', 21990000)
+      );
+      const catalogPage = await dir.getItemCatalogPage(
+        async () => sparsePageResult,
+        0,
+        10,
+        'price_asc',
+        nullProtoLinkDeps
+      );
+      assert.equal(catalogPage?.length, 1);
+      assert.equal(catalogPage?.[0]?.id, V128);
+      assert.equal(catalogPage?.[0]?.item_slug, 'apple-iphone-16');
+
+      // Link read failure in getItemCatalogPage returns sanitized sparse rows cleanly.
+      const catalogPageFallback = await dir.getItemCatalogPage(
+        async () => sparsePageResult,
+        0,
+        10,
+        'price_asc',
+        {
+          getItemLinksForMasters: async () => {
+            throw new Error('links unavailable');
+          },
+        }
+      );
+      assert.equal(catalogPageFallback?.length, 1);
+      assert.equal(catalogPageFallback?.[0]?.id, V128);
+      assert.equal(catalogPageFallback?.[0]?.item_slug, undefined);
+
+      // 6. getItemBrandFacets: malformed categoryId, sparse/Array.prototype[0], Object.create(null) parity, polluted Object.prototype.
+      assert.deepEqual(
+        await dir.getItemBrandFacets(
+          Object.create(null) as unknown as string,
+          Object.create(null) as unknown as string
+        ),
+        { brands: [], categorySlug: '' }
+      );
+      assert.deepEqual(
+        await dir.getItemBrandFacets(
+          Object.create(null) as unknown as string,
+          'smartphones'
+        ),
+        { brands: [], categorySlug: 'smartphones' }
+      );
+      assert.deepEqual(
+        await dir.getItemBrandFacets('__proto__', 'smartphones'),
+        {
+          brands: [],
+          categorySlug: 'smartphones',
+        }
+      );
+      const sparseBrands = new Array<{ name: string; count: number }>(7);
+      sparseBrands[1] = null as never;
+      sparseBrands[2] = [] as never;
+      sparseBrands[3] = Object.create({ name: 'Inherited', count: 5 });
+      sparseBrands[4] = {} as never;
+      sparseBrands[5] = { name: 'BadCount', count: -1 };
+      sparseBrands[6] = toNullProtoRecord({ name: 'Apple', count: 4 });
+
+      const facetsNull = await dir.getItemBrandFacets(
+        CATEGORY,
+        'smartphones',
+        toNullProtoRecord({
+          getCategoryItemBrandFacets: async () => sparseBrands,
+        })
+      );
+      const facetsPlain = await dir.getItemBrandFacets(
+        CATEGORY,
+        'smartphones',
+        {
+          getCategoryItemBrandFacets: async () => [{ name: 'Apple', count: 4 }],
+        }
+      );
+      assert.deepEqual(facetsNull, {
+        brands: [{ name: 'Apple', count: 4 }],
+        categorySlug: 'smartphones',
+      });
+      assert.deepEqual(facetsNull, facetsPlain);
+
+      // 7. getItemSlugByVariantSlug & getItemSlugsFor: sparse arrays, Array.prototype[0], prototype keys, Object.create(null) parity.
+      const sparseSlugEntries = new Array<[string, string]>(4);
+      const sparseTuple = new Array<string>(2);
+      sparseTuple[1] = 'evil-item';
+      sparseSlugEntries[1] = sparseTuple as [string, string];
+      sparseSlugEntries[2] = ['empty-item', ''] as [string, string];
+      sparseSlugEntries[3] = ['apple-iphone-16-128gb', 'apple-iphone-16'];
+
+      const nullSlugDeps = toNullProtoRecord({
+        getItemSlugByVariantSlug: async () =>
+          sparseSlugEntries as unknown as Map<string, string>,
+      });
+      const slugMapNull = await dir.getItemSlugByVariantSlug(nullSlugDeps);
+      assert.equal(slugMapNull?.size, 1);
+      assert.equal(
+        slugMapNull?.get('apple-iphone-16-128gb'),
+        'apple-iphone-16'
+      );
+      assert.equal(slugMapNull?.has('__proto__'), false);
+      assert.equal(slugMapNull?.has('constructor'), false);
+      assert.equal(slugMapNull?.has('toString'), false);
+      assert.equal(slugMapNull?.has('hasOwnProperty'), false);
+
+      assert.deepEqual(
+        await dir.getItemSlugsFor(null as never, undefined, nullSlugDeps),
+        {}
+      );
+      const sparseSlugQuery = new Array<string>(7);
+      sparseSlugQuery[1] = 'apple-iphone-16-128gb';
+      sparseSlugQuery[2] = '__proto__';
+      sparseSlugQuery[3] = 'constructor';
+      sparseSlugQuery[4] = 'toString';
+      sparseSlugQuery[5] = 'hasOwnProperty';
+      sparseSlugQuery[6] = Object.create(null) as unknown as string;
+
+      const resolvedSlugs = await dir.getItemSlugsFor(
+        sparseSlugQuery,
+        undefined,
+        nullSlugDeps
+      );
+      assert.deepEqual(resolvedSlugs, {
+        'apple-iphone-16-128gb': 'apple-iphone-16',
+      });
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(resolvedSlugs, '__proto__'),
+        false
+      );
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(resolvedSlugs, 'constructor'),
+        false
+      );
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(resolvedSlugs, 'toString'),
+        false
+      );
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(resolvedSlugs, 'hasOwnProperty'),
+        false
+      );
+
+      // Verify Array.prototype[0] did not leak into getItemSlugsFor.
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(
+          resolvedSlugs,
+          'apple-iphone-16-256gb'
+        ),
+        false
+      );
+    }
+  );
 }
 
 main().catch((err) => {
