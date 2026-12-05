@@ -1347,27 +1347,31 @@ async function safeCancelReader(
 }
 
 function readRequestBodyProp(request: unknown): unknown {
-  if (
-    typeof request !== 'object' ||
-    request === null ||
-    Array.isArray(request)
-  ) {
-    return undefined;
-  }
-  let cur: object | null = request;
-  while (cur && cur !== Object.prototype) {
-    const desc = Object.getOwnPropertyDescriptor(cur, 'body');
-    if (desc) {
-      if ('value' in desc) {
-        return desc.value;
-      }
-      if (typeof desc.get === 'function') {
-        // Let genuine/synthetic request.body getter failures propagate to route 500 handlers.
-        return desc.get.call(request);
-      }
+  let desc: PropertyDescriptor | undefined;
+  try {
+    if (
+      typeof request !== 'object' ||
+      request === null ||
+      Array.isArray(request)
+    ) {
       return undefined;
     }
-    cur = Object.getPrototypeOf(cur);
+    let cur: object | null = request;
+    while (cur && cur !== Object.prototype) {
+      desc = Object.getOwnPropertyDescriptor(cur, 'body');
+      if (desc) break;
+      cur = Object.getPrototypeOf(cur);
+    }
+  } catch {
+    return undefined;
+  }
+  if (!desc) return undefined;
+  if ('value' in desc) {
+    return desc.value;
+  }
+  if (typeof desc.get === 'function') {
+    // Let genuine/synthetic request.body getter failures propagate to route 500 handlers.
+    return desc.get.call(request);
   }
   return undefined;
 }

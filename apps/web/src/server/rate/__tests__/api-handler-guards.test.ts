@@ -483,6 +483,36 @@ test('readBoundedJsonBody guards Request/NextRequest, mock readers, maxBytes, pr
     message: 'synthetic body read failure',
   });
 
+  // Proxy throwing in getOwnPropertyDescriptor or getPrototypeOf resolves cleanly to { tooLarge: false, value: null }
+  const throwingDescProxy = new Proxy(
+    {},
+    {
+      getOwnPropertyDescriptor(_target, prop) {
+        if (prop === 'body') {
+          throw new Error('proxy getOwnPropertyDescriptor trap');
+        }
+        return undefined;
+      },
+    }
+  ) as unknown as Request;
+  assert.deepEqual(await readBoundedJsonBody(throwingDescProxy), {
+    tooLarge: false,
+    value: null,
+  });
+
+  const throwingProtoProxy = new Proxy(
+    {},
+    {
+      getPrototypeOf() {
+        throw new Error('proxy getPrototypeOf trap');
+      },
+    }
+  ) as unknown as Request;
+  assert.deepEqual(await readBoundedJsonBody(throwingProtoProxy), {
+    tooLarge: false,
+    value: null,
+  });
+
   // Polluted Object.prototype throwing body getter is ignored
   const objectProto = Object.prototype as Record<string, unknown>;
   const savedBodyDesc = Object.getOwnPropertyDescriptor(objectProto, 'body');
