@@ -20,6 +20,7 @@ export default defineConfig({
   reporter: process.env.CI
     ? [
         ['github'],
+        ['./diag-reporter.ts'],
         ['html', { open: 'never', outputFolder: '../../../playwright-report' }],
       ]
     : 'list',
