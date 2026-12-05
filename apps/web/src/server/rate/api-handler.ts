@@ -124,11 +124,6 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
         if ('value' in desc && typeof desc.value === 'function') {
           return desc.value.bind(obj) as T;
         }
-        if (typeof desc.get === 'function') {
-          // DOS/Rate#2972: read through the receiver the runtime gave us.
-          const got = Reflect.get(obj, methodName, obj);
-          return typeof got === 'function' ? (got.bind(obj) as T) : null;
-        }
         return null;
       }
       cur = Object.getPrototypeOf(cur);

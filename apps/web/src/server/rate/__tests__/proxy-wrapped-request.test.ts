@@ -10,7 +10,11 @@ import { NextRequest } from 'next/server';
 import { MAX_JSON_BODY_BYTES, readBoundedJsonBody } from '../api-handler';
 import { POST as revalidatePost } from '@/app/api/v1/rate/revalidate/route';
 
-/** Like the runtime's wrapper: forwards every read to the real request, binding functions to it. */
+/**
+ * Like the runtime's wrapper (Next's `ReflectAdapter.get(target, prop, target)`): forwards every
+ * read to the real request, binding functions to it. Next wraps only the request, not `headers`
+ * (a native `Headers`), so only the request is wrapped here.
+ */
 function wrap(req: NextRequest): NextRequest {
   return new Proxy(req, {
     get(target, prop) {
