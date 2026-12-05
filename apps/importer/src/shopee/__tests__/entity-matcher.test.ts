@@ -775,6 +775,19 @@ async function runEntityMatcherSuite() {
   assert.deepEqual(seededRow?.images, ['https://rate.vn/img/valid.png']);
   assert.equal(seededRow?.thumbnail, 'https://rate.vn/img/valid.png');
 
+  // DOS/Rate#2868: a new master drops a picture the CDN reports dead, so the next one is its thumbnail.
+  const deadImageDb = createMockSupabase();
+  const deadImageMatcher = new EntityMatcher(deadImageDb.client, offlineEnricher, {
+    imageProbe: async url => (url.includes('dead') ? 'dead' : 'ok'),
+  });
+  await deadImageMatcher.resolveOrCreateMasterProduct({
+    ...s24New,
+    images: ['https://cdn.example/dead-1.png', 'https://cdn.example/live-2.png'],
+  });
+  const deadImageRow = deadImageDb.capturedUpserts[0]?.payload;
+  assert.deepEqual(deadImageRow?.images, ['https://cdn.example/live-2.png']);
+  assert.equal(deadImageRow?.thumbnail, 'https://cdn.example/live-2.png');
+
   let updatedRow821: Record<string, unknown> | undefined;
   let forwardedParams821: Record<string, unknown> | undefined;
   const enrichDb821 = {

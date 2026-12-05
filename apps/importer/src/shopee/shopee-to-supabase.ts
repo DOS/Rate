@@ -47,6 +47,7 @@ import {
   resolveClusterPeerFloorPrice,
   type ClusterPeerPriceCandidate,
 } from './cluster-peer-floor.js';
+import { probeImageUrl } from './image-probe.js';
 import { scoreSellerReviewRisk } from './merchant-review-risk.js';
 
 dotenv.config({ quiet: true });
@@ -508,6 +509,7 @@ export class ShopeeIngestionPipeline {
     this.reviewAnalyzer = new AiReviewAnalyzer(aiConfig);
     this.matcher = new EntityMatcher(this.supabase, this.enricher, {
       itemModel: aiConfig?.itemModel,
+      imageProbe: url => probeImageUrl(url),
     });
   }
 
