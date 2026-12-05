@@ -277,11 +277,16 @@ async function testCompareUnknownSpecs() {
 // English values the localizer leaves as they were are marked lang="en" on
 // a Czech or Vietnamese page, Vietnamese ones lang="vi" (DOS/Rate#1371).
 function testValueLanguage() {
-  const glass = 'Ceramic Shield glass (2024 generation)';
+  const glass = 'Sapphire crystal glass front, hardened bezel';
   assert.deepEqual(localizedSpecValue(glass, 'cs'), {
     text: glass,
     lang: 'en',
   });
+  // The Czech glossary reads this one whole, so it is Czech, not English.
+  assert.deepEqual(
+    localizedSpecValue('Ceramic Shield glass (2024 generation)', 'cs'),
+    { text: 'Sklo Ceramic Shield (generace 2024)' }
+  );
   assert.equal(localizedSpecValue(glass, 'en').lang, undefined);
   assert.equal(localizedSpecValue(glass, 'vi').lang, 'en');
   // Names and units alone are not English text.
@@ -310,7 +315,7 @@ function testValueLanguage() {
       battery: { reverse_charging: 'Reverse wireless charging 4.5W' },
       connectivity: { other: 'Stereo reproduktory' },
     } as unknown as ProductSpecifications,
-    keySpecs: { battery: 'Up to 20 hours of video playback' } as KeySpecs,
+    keySpecs: { battery: 'Rated for 20 hours of looping video' } as KeySpecs,
     product: {},
     template: getCategorySpecTemplate('smartphones'),
     ui: getSpecUiDictionary('cs'),
@@ -323,7 +328,7 @@ function testValueLanguage() {
   // Values from the key specs fallback and a reverse-charging sentence too.
   // The kept English sentence only gains the Czech decimal comma.
   assert.equal(rowOf('Reverse wireless charging 4,5W')?.lang, 'en');
-  assert.equal(rowOf('Up to 20 hours of video playback')?.lang, 'en');
+  assert.equal(rowOf('Rated for 20 hours of looping video')?.lang, 'en');
   // Each row keeps its own language: the translated loudspeaker row is not
   // marked because another row's source text reads the same.
   const speaker = localizedSpecValue('Stereo speakers', 'cs');
@@ -363,7 +368,7 @@ async function testCompareCellLanguage() {
     specifications: {
       hardware: {
         os: 'iOS 18',
-        storage_expansion: 'microSDXC (dedicated slot)',
+        storage_expansion: 'microSDXC (hybrid tray, shared with SIM2)',
       },
       design: { colors: ['Desert titanium', 'Black'], biometrics: 'Face ID' },
       display: { protection: 'Ceramic Shield glass' },

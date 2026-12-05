@@ -12,8 +12,17 @@
  * e2e/perf-budget.spec.ts).
  */
 
+import { localizeColorName } from './color-names';
 import { isVietnamese } from './content-lang';
 import { CS_KEY_SPEC_RULES } from './key-spec-text';
+import {
+  CS_EXTRA_EARLY_PHRASES,
+  CS_EXTRA_EARLY_RULES,
+  CS_EXTRA_LATE_PHRASES,
+  CS_EXTRA_LATE_RULES,
+  CS_EXTRA_TECHNICAL_WORDS,
+  type CsExtraRule,
+} from './spec-localizer-cs-extra';
 
 type CsRule = [RegExp, string | ((...match: string[]) => string)];
 
@@ -59,15 +68,38 @@ const phrase = (text: string, out: string): CsRule => {
     .filter(Boolean);
   const longest = words.sort((a, b) => b.length - a.length)[0];
   if (longest) ANCHORS.set(re, longest);
-  // A phrase that starts a value keeps its capital: "Sạc nhanh 35W" is
-  // "Rychlé nabíjení 35W", the same words after a comma stay lowercase.
+  // A phrase that starts a value or a sentence keeps its capital: "Sạc nhanh
+  // 35W" is "Rychlé nabíjení 35W"; the same words after a comma or a semicolon
+  // stay lowercase, whatever case the stored text had.
   PHRASE_OUTPUTS.push(out);
   const capital = out.charAt(0).toUpperCase() + out.slice(1);
   return [
     re,
-    (match: string) =>
-      /^\p{Lu}/u.test(match) && out !== capital ? capital : out,
+    (match: string, ...rest: unknown[]) => {
+      const offset = typeof rest[0] === 'number' ? rest[0] : 0;
+      const whole = typeof rest[1] === 'string' ? rest[1] : '';
+      const startsSentence =
+        offset === 0 || /[.!?]\s+$/.test(whole.slice(0, offset));
+      return startsSentence && /^\p{L}/u.test(match) ? capital : out;
+    },
   ];
+};
+
+/**
+ * A phrase's Czech text with its first letter lowercase unless it starts with
+ * an acronym or a name ("FM rádio"): `phrase` capitalizes it where a sentence
+ * starts.
+ */
+const lowerFirst = (out: string): string =>
+  /^\p{Lu}\p{Ll}/u.test(out) && !/^(?:Vietnam|Model|Hallův)/u.test(out)
+    ? out.charAt(0).toLowerCase() + out.slice(1)
+    : out;
+
+/** A rule of `spec-localizer-cs-extra`, with its anchor registered. */
+const extraRule = ([re, out, anchor, words]: CsExtraRule): CsRule => {
+  ANCHORS.set(re, anchor);
+  if (words) PHRASE_OUTPUTS.push(words);
+  return [re, out];
 };
 
 /**
@@ -106,7 +138,7 @@ export const CS_GLOSSARY: CsRule[] = [
   [
     new RegExp(`(\\d{4}),\\s+(${MONTHS})\\s+(\\d{1,2})(?!\\d)`, 'gi'),
     (_m, year = '', month = '', day = '') =>
-      `${day}. ${CS_MONTH_GENITIVE[month.toLowerCase()] ?? month} ${year}`,
+      `${Number(day)}. ${CS_MONTH_GENITIVE[month.toLowerCase()] ?? month} ${year}`,
   ],
   phrase('pre-orders from', 'předobjednávky od'),
   phrase('Vietnam in the first wave of countries', 'Vietnam v první vlně zemí'),
@@ -129,6 +161,20 @@ export const CS_GLOSSARY: CsRule[] = [
   phrase('Mexico', 'Mexiko'),
   phrase('Qatar', 'Katar'),
   phrase('SKU suffix', 'přípona SKU'),
+
+  // Compounds with "up to", "and", "with", release and charging lines
+  // (DOS/Rate#2799, sweep of the top phones and tablets).
+  ...CS_EXTRA_EARLY_PHRASES.map(([text, out]) => phrase(text, lowerFirst(out))),
+  ...CS_EXTRA_EARLY_RULES.map(extraRule),
+  // "163.44 x 78.27 x 8.65 mm (Đen, Tím)": the colours read as colour names.
+  [
+    /(?<=\d mm \()([^()]+)(?=\))/gu,
+    (_m, colors = '') =>
+      colors
+        .split(/,\s*/)
+        .map((color) => localizeColorName(color, 'cs'))
+        .join(', '),
+  ],
 
   // Vietnamese and English key specs: chip, screen, battery.
   ...CS_KEY_SPEC_RULES,
@@ -164,7 +210,7 @@ export const CS_GLOSSARY: CsRule[] = [
   phrase('Chính hãng', 'oficiální'),
   [/(?<!\d)(\d+)\s+camera sau/giu, '$1 zadní fotoaparáty'],
   phrase('camera dưới màn hình', 'fotoaparát pod displejem'),
-  phrase('Sau', 'Zadní'),
+  phrase('Sau', 'zadní'),
   phrase('trước', 'přední'),
 
   // English values.
@@ -366,6 +412,9 @@ export const CS_GLOSSARY: CsRule[] = [
     'DC dimming; TÜV Rheinland low blue light (hardware solution) and flicker-free certifications',
     'DC dimming; certifikace TÜV Rheinland: nízké modré světlo (hardwarové řešení) a bez blikání'
   ),
+  // Single words and joiners, after every phrase that holds them.
+  ...CS_EXTRA_LATE_PHRASES.map(([text, out]) => phrase(text, lowerFirst(out))),
+  ...CS_EXTRA_LATE_RULES.map(extraRule),
   [/(?<![\p{L}\p{M}\d])Yes,\s+/gu, 'Ano, '],
 ];
 
@@ -390,6 +439,7 @@ const TECHNICAL_WORDS: ReadonlySet<string> = new Set<string>([
   'gyro',
   'ion',
   'sub',
+  ...CS_EXTRA_TECHNICAL_WORDS,
 ]);
 
 let csOutputWords: Set<string> | null = null;
@@ -422,6 +472,14 @@ export function csSpecLeftovers(text: string): string[] {
   const out: string[] = [];
   if (isVietnamese(text)) out.push('vi');
   if (/(?<![\p{L}\p{M}])(?:Chính|phụ|trước|Sau)(?![\p{L}\p{M}])/u.test(text))
+    out.push('vi');
+  // Vietnamese words written without diacritics: the joiners ("and", "with")
+  // no longer keep such a value out of the glossary.
+  if (
+    /(?<![\p{L}\p{M}])(?:khung|nhom|kinh|loa|kep|lung)(?![\p{L}\p{M}])/iu.test(
+      text
+    )
+  )
     out.push('vi');
   const allowed = allowedWords();
   for (const word of text.match(LOWER_WORD_RE) ?? []) {
