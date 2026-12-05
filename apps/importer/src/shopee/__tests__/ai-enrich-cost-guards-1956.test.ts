@@ -691,3 +691,459 @@ test('AiReviewAnalyzer continues to next batch when HTTP 200 has malformed JSON 
     globalThis.fetch = originalFetch;
   }
 });
+
+async function withPollutedPrototypes<T>(
+  objectEntries: Record<string, PropertyDescriptor | unknown>,
+  arrayEntries: Record<string | number, PropertyDescriptor | unknown>,
+  fn: () => Promise<T> | T
+): Promise<T> {
+  const prevObj = new Map<PropertyKey, PropertyDescriptor | undefined>();
+  const prevArr = new Map<PropertyKey, PropertyDescriptor | undefined>();
+
+  for (const key of Reflect.ownKeys(objectEntries)) {
+    if (key === 'then') {
+      throw new Error('Never define Object.prototype.then across async/node:test execution');
+    }
+    prevObj.set(key, Object.getOwnPropertyDescriptor(Object.prototype, key));
+  }
+  for (const key of Reflect.ownKeys(arrayEntries)) {
+    prevArr.set(key, Object.getOwnPropertyDescriptor(Array.prototype, key));
+  }
+
+  const toSafeDescriptor = (raw: unknown): PropertyDescriptor => {
+    const d = Object.create(null) as PropertyDescriptor;
+    if (
+      raw &&
+      typeof raw === 'object' &&
+      (Object.hasOwn(raw, 'value') || Object.hasOwn(raw, 'get') || Object.hasOwn(raw, 'set'))
+    ) {
+      const src = raw as PropertyDescriptor;
+      if (Object.hasOwn(src, 'configurable')) d.configurable = src.configurable;
+      if (Object.hasOwn(src, 'enumerable')) d.enumerable = src.enumerable;
+      if (Object.hasOwn(src, 'writable')) d.writable = src.writable;
+      if (Object.hasOwn(src, 'value')) d.value = src.value;
+      if (Object.hasOwn(src, 'get')) d.get = src.get;
+      if (Object.hasOwn(src, 'set')) d.set = src.set;
+      return d;
+    }
+    d.value = raw;
+    d.configurable = true;
+    d.writable = true;
+    return d;
+  };
+
+  try {
+    for (const [key, raw] of Object.entries(arrayEntries)) {
+      Object.defineProperty(Array.prototype, key, toSafeDescriptor(raw));
+    }
+    for (const [key, raw] of Object.entries(objectEntries)) {
+      Object.defineProperty(Object.prototype, key, toSafeDescriptor(raw));
+    }
+    return await fn();
+  } finally {
+    for (const key of prevObj.keys()) {
+      const prev = prevObj.get(key);
+      if (prev) {
+        Object.defineProperty(Object.prototype, key, toSafeDescriptor(prev));
+      } else {
+        Reflect.deleteProperty(Object.prototype, key);
+      }
+    }
+    for (const key of prevArr.keys()) {
+      const prev = prevArr.get(key);
+      if (prev) {
+        Object.defineProperty(Array.prototype, key, toSafeDescriptor(prev));
+      } else {
+        Reflect.deleteProperty(Array.prototype, key);
+      }
+    }
+  }
+}
+
+test('ai-enrich-guards resist Object.prototype and Array.prototype pollution', async () => {
+  const earbuds = {
+    multimedia: { audio_features: 'ANC' },
+    battery: { capacity_mah: 500 },
+    connectivity: { bluetooth: '5.3' },
+    hardware: { chipset: 'H2' },
+    design: { colors: ['White'] },
+  };
+  const phone = {
+    design: { colors: ['Black'] },
+    display: { size_inch: 6.1 },
+    hardware: { chipset: 'A18' },
+    battery: { capacity_mah: 3500 },
+    camera: { rear_setup: 'Dual Camera', main_camera: '48 MP', second_camera: '12 MP' },
+    connectivity: { nfc: true },
+    cellular: { has_5g: true },
+    multimedia: { loudspeaker: 'Stereo' },
+  };
+
+  await withPollutedPrototypes(
+    {
+      groups: ['hardware'],
+      hardware: { chipset: 'Polluted' },
+      battery: { capacity_mah: 999 },
+      connectivity: { bluetooth: '5.4' },
+      multimedia: { audio_features: 'Polluted' },
+      design: { colors: ['Polluted'] },
+      chipset: 'Polluted',
+      size_inch: 6.9,
+      capacity_mah: 5000,
+      main_camera: '48 MP',
+      second_camera: '12 MP',
+      rear_setup: 'Single Camera',
+      colors: ['Polluted'],
+    },
+    {
+      0: 'PollutedColor',
+      some: () => true,
+      every: () => true,
+      filter: () => [],
+    },
+    () => {
+      assert.equal(categoryNeedsAiSpecs('supplements'), false);
+      assert.equal(categoryNeedsAiSpecs('earbuds'), true);
+      assert.equal(specificationsCompleteForCategory({}, 'earbuds'), false);
+      assert.equal(
+        specificationsCompleteForCategory({ ...earbuds, hardware: {} }, 'earbuds'),
+        false
+      );
+      assert.equal(
+        specificationsCompleteForCategory({ ...earbuds, design: { colors: [] } }, 'earbuds'),
+        false
+      );
+      // Sparse array holes must not resolve through Array.prototype[0].
+      assert.equal(
+        specificationsCompleteForCategory(
+          { ...earbuds, design: { colors: new Array(2) } },
+          'earbuds'
+        ),
+        false
+      );
+      assert.equal(specificationsCompleteForCategory(earbuds, 'earbuds'), true);
+      assert.equal(
+        specificationsCompleteForCategory(
+          { ...phone, camera: { rear_setup: 'Dual Camera', main_camera: '48 MP' } },
+          'smartphones'
+        ),
+        false
+      );
+      assert.equal(
+        specificationsCompleteForCategory(
+          { ...phone, camera: { rear_setup: 'Dual Camera' } },
+          'smartphones'
+        ),
+        false
+      );
+      assert.equal(specificationsCompleteForCategory(phone, 'smartphones'), true);
+    }
+  );
+});
+
+test('ai-enrich-guards reject inherited fields and non-plain objects while allowing null-prototype plain records', () => {
+  const earbuds = {
+    multimedia: { audio_features: 'ANC' },
+    battery: { capacity_mah: 500 },
+    connectivity: { bluetooth: '5.3' },
+    hardware: { chipset: 'H2' },
+    design: { colors: ['White'] },
+  };
+
+  class CustomSpecs {
+    multimedia = { audio_features: 'ANC' };
+    battery = { capacity_mah: 500 };
+    connectivity = { bluetooth: '5.3' };
+    hardware = { chipset: 'H2' };
+    design = { colors: ['White'] };
+  }
+
+  for (const bad of [
+    null,
+    undefined,
+    'smartphones',
+    123,
+    true,
+    [],
+    new Date(),
+    new Map([['hardware', { chipset: 'H2' }]]),
+    new Set(['hardware']),
+    new CustomSpecs(),
+    Object.create(earbuds),
+  ]) {
+    assert.equal(specificationsCompleteForCategory(bad, 'earbuds'), false);
+  }
+
+  assert.equal(
+    specificationsCompleteForCategory(
+      { ...earbuds, hardware: Object.create({ chipset: 'H2' }) },
+      'earbuds'
+    ),
+    false
+  );
+  assert.equal(
+    specificationsCompleteForCategory(
+      { ...earbuds, design: Object.create({ colors: ['White'] }) },
+      'earbuds'
+    ),
+    false
+  );
+
+  // Own unsafe key in a group does not count as a valid field value.
+  const unsafeDesign = Object.defineProperty({}, '__proto__', {
+    value: 'White',
+    enumerable: true,
+    configurable: true,
+  });
+  assert.equal(
+    specificationsCompleteForCategory({ ...earbuds, design: unsafeDesign }, 'earbuds'),
+    false
+  );
+
+  // Null-prototype plain objects are valid.
+  const nullProtoEarbuds = Object.assign(Object.create(null) as Record<string, unknown>, {
+    multimedia: Object.assign(Object.create(null), { audio_features: 'ANC' }),
+    battery: Object.assign(Object.create(null), { capacity_mah: 500 }),
+    connectivity: Object.assign(Object.create(null), { bluetooth: '5.3' }),
+    hardware: Object.assign(Object.create(null), { chipset: 'H2' }),
+    design: Object.assign(Object.create(null), { colors: ['White'] }),
+  });
+  assert.equal(specificationsCompleteForCategory(nullProtoEarbuds, 'earbuds'), true);
+
+  // Revoked Proxy inputs never throw.
+  const revokedObj = Proxy.revocable({}, {});
+  revokedObj.revoke();
+  assert.equal(specificationsCompleteForCategory(revokedObj.proxy, 'earbuds'), false);
+
+  const revokedArr = Proxy.revocable([], {});
+  revokedArr.revoke();
+  assert.equal(
+    specificationsCompleteForCategory(
+      { ...earbuds, design: { colors: revokedArr.proxy } },
+      'earbuds'
+    ),
+    false
+  );
+});
+
+test('ai-enrich-guards survive throwing getters and malformed spec values', () => {
+  const earbuds = {
+    multimedia: { audio_features: 'ANC' },
+    battery: { capacity_mah: 500 },
+    connectivity: { bluetooth: '5.3' },
+    hardware: { chipset: 'H2' },
+    design: { colors: ['White'] },
+  };
+  const phone = {
+    design: { colors: ['Black'] },
+    display: { size_inch: 6.1 },
+    hardware: { chipset: 'A18' },
+    battery: { capacity_mah: 3500 },
+    camera: { rear_setup: 'Single Camera', main_camera: '48 MP' },
+    connectivity: { nfc: true },
+    cellular: { has_5g: true },
+    multimedia: { loudspeaker: 'Stereo' },
+  };
+
+  // Top-level throwing getter on a required group fails closed without throwing.
+  const throwingRequired = Object.defineProperty({ ...earbuds }, 'hardware', {
+    enumerable: true,
+    get() {
+      throw new Error('hardware getter exploded');
+    },
+  });
+  assert.equal(specificationsCompleteForCategory(throwingRequired, 'earbuds'), false);
+
+  // Top-level throwing getter on an optional group does not block completeness.
+  const throwingOptional = Object.defineProperty({ ...earbuds }, 'availability', {
+    enumerable: true,
+    get() {
+      throw new Error('availability getter exploded');
+    },
+  });
+  assert.equal(specificationsCompleteForCategory(throwingOptional, 'earbuds'), true);
+
+  // Throwing getter on a key field fails closed.
+  const throwingChipset = Object.defineProperty({}, 'chipset', {
+    enumerable: true,
+    get() {
+      throw new Error('chipset getter exploded');
+    },
+  });
+  assert.equal(
+    specificationsCompleteForCategory({ ...earbuds, hardware: throwingChipset }, 'earbuds'),
+    false
+  );
+
+  // Throwing getter inside a non-key group is skipped when another valid field exists.
+  const throwingDesignOnly = Object.defineProperty({}, 'colors', {
+    enumerable: true,
+    get() {
+      throw new Error('colors getter exploded');
+    },
+  });
+  assert.equal(
+    specificationsCompleteForCategory({ ...earbuds, design: throwingDesignOnly }, 'earbuds'),
+    false
+  );
+  const throwingDesignWithBackup = Object.defineProperty({ material: 'Plastic' }, 'colors', {
+    enumerable: true,
+    get() {
+      throw new Error('colors getter exploded');
+    },
+  });
+  assert.equal(
+    specificationsCompleteForCategory({ ...earbuds, design: throwingDesignWithBackup }, 'earbuds'),
+    true
+  );
+
+  // Camera group with throwing getters on optional rear cameras vs required second_camera.
+  const throwingThirdCamera = Object.defineProperty(
+    { rear_setup: 'Single Camera', main_camera: '48 MP' },
+    'third_camera',
+    {
+      enumerable: true,
+      get() {
+        throw new Error('third_camera getter exploded');
+      },
+    }
+  );
+  assert.equal(
+    specificationsCompleteForCategory({ ...phone, camera: throwingThirdCamera }, 'smartphones'),
+    true
+  );
+  const throwingSecondCamera = Object.defineProperty(
+    { rear_setup: 'Dual Camera', main_camera: '48 MP' },
+    'second_camera',
+    {
+      enumerable: true,
+      get() {
+        throw new Error('second_camera getter exploded');
+      },
+    }
+  );
+  assert.equal(
+    specificationsCompleteForCategory({ ...phone, camera: throwingSecondCamera }, 'smartphones'),
+    false
+  );
+
+  // Array with throwing element getter and throwing length getter.
+  const throwingIndexArr: unknown[] = [];
+  Object.defineProperty(throwingIndexArr, 0, {
+    enumerable: true,
+    get() {
+      throw new Error('index 0 exploded');
+    },
+  });
+  assert.equal(
+    specificationsCompleteForCategory(
+      { ...earbuds, design: { colors: throwingIndexArr } },
+      'earbuds'
+    ),
+    false
+  );
+  throwingIndexArr[1] = 'Black';
+  assert.equal(
+    specificationsCompleteForCategory(
+      { ...earbuds, design: { colors: throwingIndexArr } },
+      'earbuds'
+    ),
+    true
+  );
+
+  const throwingLengthArr = new Proxy([] as unknown[], {
+    get(target, prop, receiver) {
+      if (prop === 'length') throw new Error('length exploded');
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  assert.equal(
+    specificationsCompleteForCategory(
+      { ...earbuds, design: { colors: throwingLengthArr } },
+      'earbuds'
+    ),
+    false
+  );
+
+  // Cyclic arrays, deeply nested arrays, huge sparse arrays, and non-finite/control values.
+  const cyclicArr: unknown[] = [];
+  cyclicArr.push(cyclicArr, cyclicArr);
+  assert.equal(
+    specificationsCompleteForCategory({ ...earbuds, design: { colors: cyclicArr } }, 'earbuds'),
+    false
+  );
+
+  const cyclicWithValue: unknown[] = [];
+  cyclicWithValue.push(cyclicWithValue, 'Black');
+  assert.equal(
+    specificationsCompleteForCategory(
+      { ...earbuds, design: { colors: cyclicWithValue } },
+      'earbuds'
+    ),
+    true
+  );
+
+  let deepArr: unknown[] = ['Black'];
+  for (let i = 0; i < 12; i += 1) {
+    deepArr = [deepArr];
+  }
+  assert.equal(
+    specificationsCompleteForCategory({ ...earbuds, design: { colors: deepArr } }, 'earbuds'),
+    false
+  );
+
+  assert.equal(
+    specificationsCompleteForCategory(
+      { ...earbuds, design: { colors: new Array(1_000_000) } },
+      'earbuds'
+    ),
+    false
+  );
+
+  for (const emptyVal of [
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    '\u0000\u0007 \n\t',
+    Symbol('x'),
+    123n,
+    () => 'Black',
+    { nested: 'Black' },
+  ]) {
+    assert.equal(
+      specificationsCompleteForCategory({ ...earbuds, design: { colors: emptyVal } }, 'earbuds'),
+      false
+    );
+  }
+
+  // Zero and boolean false count as present values.
+  assert.equal(
+    specificationsCompleteForCategory({ ...earbuds, battery: { capacity_mah: 0 } }, 'earbuds'),
+    true
+  );
+  assert.equal(
+    specificationsCompleteForCategory({ ...phone, cellular: { has_5g: false } }, 'smartphones'),
+    true
+  );
+
+  // Malformed category slugs fall back safely without throwing.
+  for (const slug of [
+    null,
+    undefined,
+    '',
+    '   ',
+    '__proto__',
+    'constructor',
+    'toString',
+    123 as unknown as string,
+    Symbol('slug') as unknown as string,
+    {
+      toString() {
+        throw new Error('toString exploded');
+      },
+    } as unknown as string,
+  ]) {
+    assert.equal(categoryNeedsAiSpecs(slug), true);
+    assert.equal(specificationsCompleteForCategory({}, slug), false);
+  }
+});
