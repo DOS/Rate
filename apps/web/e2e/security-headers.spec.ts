@@ -54,7 +54,7 @@ for (const path of PATHS) {
 // too (DOS/Rate#1427). The live cause of #1345 (Vercel copying config
 // headers onto the request) does not exist under `next start`, so this
 // checks the hand-off, not that cause.
-for (const path of ['/inspect', '/smartphones']) {
+for (const path of ['/inspect', '/smartphones', '/login']) {
   test(`csp nonce on ${path} matches its header`, async ({ request }) => {
     const seen = new Set<string>();
     for (let i = 0; i < 2; i++) {
@@ -104,6 +104,10 @@ for (const path of [
       /^default-src 'self'; script-src 'self' 'unsafe-inline'; /
     );
     expect(policy).not.toMatch(/nonce-|strict-dynamic/);
+    // Inline scripts are allowed, event-handler attributes are not.
+    expect(policy).toContain(
+      "script-src 'self' 'unsafe-inline'; script-src-attr 'none'; "
+    );
     expect(await res.text()).not.toMatch(/<script[^>]* nonce="/);
 
     await page.addInitScript(() => {

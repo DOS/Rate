@@ -19,6 +19,49 @@ const isForceDynamic = (file: string) =>
     readFileSync(file, 'utf8')
   );
 
+/**
+ * Why a source file cannot be a cached page: it reads the request (`cookies()`,
+ * `headers()`, `draftMode`, `connection()`, `noStore()`), opts out of the cache
+ * (`revalidate = 0`, `fetchCache = 'force-no-store'`), or exports a `dynamic` or
+ * `revalidate` this check cannot read as a literal. Fails closed: anything it cannot
+ * prove cached is reported, and then the route does not belong in the cached lists.
+ */
+export function dynamicSignals(source: string): string[] {
+  const found: string[] = [];
+  if (
+    /import\s*(?:type\s*)?\{[^}]*\b(?:cookies|headers|draftMode)\b[^}]*\}\s*from\s*['"]next\/headers['"]/.test(
+      source
+    )
+  ) {
+    found.push('imports cookies, headers or draftMode from next/headers');
+  }
+  if (/\bconnection\s*\(\s*\)/.test(source)) found.push('calls connection()');
+  if (/\b(?:unstable_)?noStore\s*\(\s*\)/.test(source))
+    found.push('calls noStore()');
+  if (/\bdraftMode\b/.test(source)) found.push('mentions draftMode');
+  if (/export\s+const\s+revalidate\s*=\s*0\b/.test(source)) {
+    found.push('revalidate = 0');
+  }
+  if (
+    /export\s+(?:const|let|var)\s+revalidate\b/.test(source) &&
+    !/export\s+const\s+revalidate\s*=\s*(?:[1-9]\d*|false)\s*;/.test(source)
+  ) {
+    found.push('revalidate is not a positive number or false literal');
+  }
+  if (
+    /export\s+(?:const|let|var)\s+dynamic\b/.test(source) &&
+    !/export\s+const\s+dynamic\s*=\s*['"](?:auto|force-static|error)['"]\s*;/.test(
+      source
+    )
+  ) {
+    found.push('dynamic is not a literal auto, force-static or error');
+  }
+  if (/export\s+const\s+fetchCache\s*=\s*['"]force-no-store['"]/.test(source)) {
+    found.push("fetchCache = 'force-no-store'");
+  }
+  return found;
+}
+
 function main() {
   console.log('🧪 CSP cached-page routes suite (DOS/Rate#1348)');
 
@@ -45,6 +88,10 @@ function main() {
     '/smartphones',
     '/en/smartphones',
     '/inspect',
+    '/login',
+    '/register',
+    '/forgot-password',
+    '/two-factor-auth',
     '/deals',
     '/compare',
     '/tvs',
@@ -154,6 +201,75 @@ function main() {
       );
     }
   }
+
+  // The scanner itself: each signal is caught, a plain ISR page is clean.
+  const clean =
+    'export const revalidate = 300;\nexport default function P() { return null; }';
+  assert.deepEqual(dynamicSignals(clean), []);
+  assert.deepEqual(
+    dynamicSignals("export const dynamic = 'force-static';"),
+    []
+  );
+  for (const bad of [
+    "import { cookies } from 'next/headers';",
+    "import { headers, cookies } from 'next/headers';",
+    "import {\n  draftMode,\n} from 'next/headers';",
+    "import { connection } from 'next/server';\nawait connection();",
+    "import { unstable_noStore as x } from 'next/cache';\nunstable_noStore();",
+    'export const revalidate = 0;',
+    'export const revalidate = REVALIDATE;',
+    'export const revalidate = 300 * 2;',
+    "export const dynamic = 'force-dynamic';",
+    'export const dynamic = DYNAMIC;',
+    "export let dynamic = 'auto';",
+    "export const fetchCache = 'force-no-store';",
+    'const d = await draftMode();',
+  ]) {
+    assert.notDeepEqual(dynamicSignals(bad), [], bad);
+  }
+
+  // Fail closed: no page or layout of a cached route may read the request or leave
+  // the cache, or the strict-free policy would be sent to HTML that has a nonce.
+  const layoutChain = (dir: string) =>
+    [join(localeDir, 'layout.tsx'), join(localeDir, dir, 'layout.tsx')].filter(
+      (f) => existsSync(f)
+    );
+  const cachedFiles = new Map<string, string[]>();
+  cachedFiles.set('home', [
+    join(localeDir, 'page.tsx'),
+    join(localeDir, 'layout.tsx'),
+  ]);
+  for (const d of CACHED_STATIC_PAGE_SEGMENTS) {
+    cachedFiles.set(d, [pageFile(d), ...layoutChain(d)]);
+  }
+  for (const d of CACHED_DETAIL_PAGE_SEGMENTS) {
+    for (const entry of readdirSync(join(localeDir, d), {
+      withFileTypes: true,
+    })) {
+      if (!entry.isDirectory() || !/^\[[^\]]+\]$/.test(entry.name)) continue;
+      cachedFiles.set(`${d}/${entry.name}`, [
+        join(localeDir, d, entry.name, 'page.tsx'),
+        join(localeDir, d, entry.name, 'layout.tsx'),
+        ...layoutChain(d),
+      ]);
+    }
+  }
+  const offenders: string[] = [];
+  for (const [route, files] of cachedFiles) {
+    for (const file of new Set(files)) {
+      if (!existsSync(file)) continue;
+      for (const signal of dynamicSignals(readFileSync(file, 'utf8'))) {
+        offenders.push(
+          `${route} (${file.slice(localeDir.length + 1)}): ${signal}`
+        );
+      }
+    }
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    'a listed cached page reads the request or opts out of the cache'
+  );
 
   console.log('✅ CSP cached-page routes suite passed (DOS/Rate#1348)');
 }

@@ -192,7 +192,10 @@ export function localeProxy(req: NextRequest): NextResponse {
   const response = intlMiddleware(req);
   response.headers.set(CSP_HEADER, csp);
   if (report) {
-    response.headers.set(REPORTING_ENDPOINTS_HEADER, buildReportingEndpoints());
+    response.headers.set(
+      REPORTING_ENDPOINTS_HEADER,
+      buildReportingEndpoints({ cached })
+    );
   }
   if (response.status < 300 || response.status >= 400) {
     if (isMarkdownNegotiablePath(pathname)) {

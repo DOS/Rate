@@ -145,7 +145,9 @@ export interface ContentSecurityPolicyOptions {
   /**
    * The page is served from the cache (ISR or static), so its HTML has no nonce: scripts are
    * limited to this origin plus inline ones instead of a nonce and `'strict-dynamic'`
-   * (DOS/Rate#1348, see csp-routes.ts). The other directives are the same.
+   * (DOS/Rate#1348, see csp-routes.ts), event-handler attributes stay blocked
+   * (`script-src-attr 'none'`) and its reports carry their own tag and group. The other
+   * directives are the same.
    */
   cached?: boolean;
 }
@@ -236,6 +238,7 @@ const CSP_REPORT_PATH = '/api/csp-report';
  */
 const CSP_REPORT_GROUP = 'csp';
 const CSP_INLINE_REPORT_GROUP = 'csp-inline';
+const CSP_CACHED_REPORT_GROUP = 'csp-cached';
 export const REPORTING_ENDPOINTS_HEADER = 'Reporting-Endpoints';
 
 /**
@@ -297,10 +300,19 @@ export function shouldSendCspReports(
   );
 }
 
-/** The `Reporting-Endpoints` header value naming both report groups. */
-export function buildReportingEndpoints(): string {
+/**
+ * The `Reporting-Endpoints` header value naming the report groups of the page's two
+ * policies: the strict nonce policy (`csp`) or, for a cached page, its own policy
+ * (`csp-cached`), and the measured inline-script policy (`csp-inline`).
+ */
+export function buildReportingEndpoints(
+  options: { cached?: boolean } = {}
+): string {
+  const cached = isPlainRecord(options) && ownProp(options, 'cached') === true;
   return [
-    `${CSP_REPORT_GROUP}="${CSP_REPORT_PATH}"`,
+    cached
+      ? `${CSP_CACHED_REPORT_GROUP}="${CSP_REPORT_PATH}?policy=${CSP_CACHED_POLICY_TAG}"`
+      : `${CSP_REPORT_GROUP}="${CSP_REPORT_PATH}"`,
     `${CSP_INLINE_REPORT_GROUP}="${CSP_REPORT_PATH}?policy=${CSP_INLINE_POLICY_TAG}"`,
   ].join(', ');
 }
@@ -310,6 +322,12 @@ export function buildReportingEndpoints(): string {
  * Reports with no tag are the strict nonce policy's (DOS/Rate#1323).
  */
 export const CSP_INLINE_POLICY_TAG = 'inline';
+
+/**
+ * The tag on reports of a cached page's policy. Its `script-src` allows inline scripts, so
+ * its reports are not the strict nonce policy's and must not be counted as such (#1323).
+ */
+export const CSP_CACHED_POLICY_TAG = 'cached';
 
 /** A base64 nonce from 128 random bits. */
 export function createCspNonce(): string {
@@ -403,15 +421,22 @@ export function buildContentSecurityPolicy(
   const reportUri =
     (safeOptions
       ? sanitizeCspReportUri(ownProp(safeOptions, 'reportUri'))
-      : null) ?? CSP_REPORT_PATH;
+      : null) ??
+    (cached
+      ? `${CSP_REPORT_PATH}?policy=${CSP_CACHED_POLICY_TAG}`
+      : CSP_REPORT_PATH);
   const reportTo =
     (safeOptions
       ? sanitizeCspReportGroup(ownProp(safeOptions, 'reportTo'))
-      : null) ?? CSP_REPORT_GROUP;
+      : null) ?? (cached ? CSP_CACHED_REPORT_GROUP : CSP_REPORT_GROUP);
 
   return [
     "default-src 'self'",
     `script-src ${script.join(' ')}`,
+    // Inline scripts stay allowed on a cached page, event-handler attributes do not: an
+    // injected `onerror=` still reports, as it does under the strict policy (where
+    // script-src-attr falls back to the nonce list).
+    ...(cached ? ["script-src-attr 'none'"] : []),
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "font-src 'self' data:",
