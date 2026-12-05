@@ -8483,7 +8483,13 @@ async function runCoreArchitectureSuite() {
       ...coreSrc.matchAll(/^import\s+(?!type\b)[^;]*?from\s+'([^']+)'/gm),
     ]
       .map((m) => m[1])
-      .filter((specifier) => specifier !== '@repo/shared-data/rules');
+      .filter(
+        (specifier) =>
+          specifier !== '@repo/shared-data/rules' &&
+          // Pure helper kept apart so the compare tray can import it alone
+          // (DOS/Rate#2830).
+          specifier !== './listing-price-currency'
+      );
     assert.deepEqual(
       valueImports,
       [],
