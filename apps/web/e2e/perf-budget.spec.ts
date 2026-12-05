@@ -1,5 +1,6 @@
 import { devices, expect, test, type Page } from '@playwright/test';
 import { DEVICE_IMAGE_RENDITIONS } from '../src/lib/device-image-renditions';
+import { PERF_BUDGET_ANNOTATION } from './perf-budget-reporter';
 
 // Performance budget for the main pages on a phone (DOS/Rate#1496): what a
 // first load transfers, so this cycle's wins (#1330, #1415, #1416, #1419)
@@ -101,6 +102,29 @@ function summary(transfers: Transfer[], kind: Kind) {
   return { total, largest };
 }
 
+// DOS/Rate#2833: a passing run used to say nothing, so a page creeping toward
+// its limit showed only when an unrelated PR failed. Each page records its
+// sizes and budgets as test annotations; `perf-budget-reporter.ts` reads them
+// at the end of the run and writes one headroom table (job step summary or
+// output) and a warning for a page under 3% headroom.
+function recordHeadroom(
+  name: string,
+  budget: Budget,
+  totals: Record<Kind, number>
+) {
+  for (const kind of ['html', 'js', 'css', 'prefetch'] as const) {
+    test.info().annotations.push({
+      type: PERF_BUDGET_ANNOTATION,
+      description: JSON.stringify({
+        page: name,
+        kind,
+        total: totals[kind],
+        budget: budget[kind],
+      }),
+    });
+  }
+}
+
 for (const [name, { path, budget, photo }] of Object.entries(PAGES)) {
   test(`${name} stays within its phone budget`, async ({ page }) => {
     const { transfers, inFlight } = await recordTransfers(page);
@@ -121,8 +145,10 @@ for (const [name, { path, budget, photo }] of Object.entries(PAGES)) {
     await page.waitForTimeout(1500);
     await expect.poll(inFlight, { timeout: 10_000 }).toBe(0);
 
+    const totals = { html: 0, js: 0, css: 0, prefetch: 0 };
     for (const kind of ['html', 'js', 'css', 'prefetch'] as const) {
       const { total, largest } = summary(transfers, kind);
+      totals[kind] = total;
       expect
         .soft(
           total,
@@ -130,6 +156,7 @@ for (const [name, { path, budget, photo }] of Object.entries(PAGES)) {
         )
         .toBeLessThanOrEqual(budget[kind]);
     }
+    recordHeadroom(name, budget, totals);
     // A device photo with pre-sized WebP renditions loads one of those, never
     // its full-size JPEG (#1332, #1415, #1419). The merchant page lists one
     // (seed.sql, #1500); its thumbnail is lazy, so it is brought into view
