@@ -2,7 +2,6 @@ import {
   CANONICAL_CATEGORY_SLUGS,
   type CheckoutPriceTrapWarning,
   type ExtensionLookupData,
-  type ExtensionOfferItem,
   type ExtractedCartLineItem,
   type ExtractedPageProductSignal,
   type SupportedEcommercePlatform,
@@ -29,6 +28,85 @@ export const CHECKOUT_MIN_SAVINGS_PCT = 5;
 export const CHECKOUT_MIN_MARKUP_PCT = 15;
 export const DEFAULT_CHECKOUT_CACHE_TTL_MS = 5 * 60_000;
 export const DEFAULT_CHECKOUT_MAX_CONCURRENCY = 3;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? obj[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveObjectProp(obj: unknown, propName: string): unknown {
+  if (!obj || typeof obj !== 'object') return undefined;
+  try {
+    let current: object | null = obj as object;
+    let depth = 0;
+    while (current && current !== Object.prototype && depth < 16) {
+      const desc = Object.getOwnPropertyDescriptor(current, propName);
+      if (desc) {
+        if ('value' in desc) return desc.value;
+        if (typeof desc.get === 'function') return desc.get.call(obj);
+        return undefined;
+      }
+      current = Object.getPrototypeOf(current) as object | null;
+      depth += 1;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function resolveObjectMethod(
+  obj: unknown,
+  methodName: string
+): ((...args: unknown[]) => unknown) | null {
+  const fn = resolveObjectProp(obj, methodName);
+  if (typeof fn !== 'function') return null;
+  try {
+    return Function.prototype.bind.call(fn, obj) as (
+      ...args: unknown[]
+    ) => unknown;
+  } catch {
+    return null;
+  }
+}
+
+function ownArrayElements(raw: unknown, maxItems = 200): unknown[] {
+  if (!Array.isArray(raw)) return [];
+  const limit = Math.min(raw.length, maxItems);
+  const out: unknown[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    if (Object.prototype.hasOwnProperty.call(raw, i)) {
+      out.push(raw[i]);
+    }
+  }
+  return out;
+}
+
+function isSupportedCheckoutPlatform(
+  value: unknown
+): value is SupportedEcommercePlatform {
+  return (
+    typeof value === 'string' &&
+    Object.prototype.hasOwnProperty.call(ALLOWED_CHECKOUT_STORE_HOSTS, value)
+  );
+}
 
 /**
  * Exact hosts where `manifest.json` `content_scripts` execute cart/checkout
@@ -149,6 +227,7 @@ const STATIC_ASSET_EXT_REGEX =
   /\.(?:js|mjs|cjs|json|css|xml|txt|pdf|zip|rar|7z|png|jpe?g|webp|avif|svg|gif|ico|woff2?|ttf|eot|map|mp[34]|webm)$/i;
 
 export function foldCheckoutAscii(input: string): string {
+  if (typeof input !== 'string') return '';
   return input
     .normalize('NFD')
     .replace(/[\u0300-\u036f]+/g, '')
@@ -160,6 +239,9 @@ function matchesAllowedStoreHost(
   platform: SupportedEcommercePlatform,
   host: string
 ): boolean {
+  if (!isSupportedCheckoutPlatform(platform) || typeof host !== 'string') {
+    return false;
+  }
   const lower = host.toLowerCase();
   return ALLOWED_CHECKOUT_STORE_HOSTS[platform].some((allowed) => {
     if (!allowed.startsWith('.')) return lower === allowed;
@@ -184,15 +266,17 @@ export function detectCheckoutPlatform(
     return null;
   }
   if (
-    parsed.protocol !== 'https:' ||
-    parsed.username ||
-    parsed.password ||
-    (parsed.port !== '' && parsed.port !== '443')
+    resolveObjectProp(parsed, 'protocol') !== 'https:' ||
+    resolveObjectProp(parsed, 'username') ||
+    resolveObjectProp(parsed, 'password') ||
+    (resolveObjectProp(parsed, 'port') !== '' &&
+      resolveObjectProp(parsed, 'port') !== '443')
   ) {
     return null;
   }
 
-  const host = parsed.hostname.toLowerCase();
+  const rawHostname = resolveObjectProp(parsed, 'hostname');
+  const host = typeof rawHostname === 'string' ? rawHostname.toLowerCase() : '';
   if (
     !host ||
     host.startsWith('.') ||
@@ -213,8 +297,10 @@ export function detectCheckoutPlatform(
   }
   if (!matchedPlatform) return null;
 
-  const canonicalUrl = `${parsed.origin}${parsed.pathname}`;
-  const rawSegments = parsed.pathname
+  const rawOrigin = resolveObjectProp(parsed, 'origin');
+  const rawPathname = resolveObjectProp(parsed, 'pathname');
+  const canonicalUrl = `${typeof rawOrigin === 'string' ? rawOrigin : ''}${typeof rawPathname === 'string' ? rawPathname : ''}`;
+  const rawSegments = (typeof rawPathname === 'string' ? rawPathname : '')
     .split('/')
     .map((s) => s.trim())
     .filter(Boolean);
@@ -479,25 +565,44 @@ type DomLikeElement = {
 };
 
 function getSafeAttr(el: DomLikeElement, name: string): string {
-  if (typeof el.getAttribute === 'function') {
-    const val = el.getAttribute(name);
-    if (typeof val === 'string') return val.slice(0, MAX_SAFE_ATTR_CHARS);
+  const getAttribute = resolveObjectMethod(el, 'getAttribute');
+  if (getAttribute) {
+    try {
+      const val = getAttribute(name);
+      if (typeof val === 'string') return val.slice(0, MAX_SAFE_ATTR_CHARS);
+    } catch {
+      return '';
+    }
   }
-  if (name === 'id' && typeof el.id === 'string') {
-    return el.id.slice(0, MAX_SAFE_ATTR_CHARS);
+  if (name === 'id') {
+    const idVal = resolveObjectProp(el, 'id');
+    if (typeof idVal === 'string') return idVal.slice(0, MAX_SAFE_ATTR_CHARS);
   }
-  if (name === 'class' && typeof el.className === 'string') {
-    return el.className.slice(0, MAX_SAFE_ATTR_CHARS);
+  if (name === 'class') {
+    const classVal = resolveObjectProp(el, 'className');
+    if (typeof classVal === 'string') {
+      return classVal.slice(0, MAX_SAFE_ATTR_CHARS);
+    }
   }
   return '';
 }
 
 function hasSafeAttr(el: DomLikeElement, name: string): boolean {
-  if (typeof el.hasAttribute === 'function') {
-    return el.hasAttribute(name);
+  const hasAttribute = resolveObjectMethod(el, 'hasAttribute');
+  if (hasAttribute) {
+    try {
+      return Boolean(hasAttribute(name));
+    } catch {
+      return false;
+    }
   }
-  if (typeof el.getAttribute === 'function') {
-    return el.getAttribute(name) !== null;
+  const getAttribute = resolveObjectMethod(el, 'getAttribute');
+  if (getAttribute) {
+    try {
+      return getAttribute(name) !== null;
+    } catch {
+      return false;
+    }
   }
   return false;
 }
@@ -534,11 +639,13 @@ function hasForbiddenPiiOrPaymentCue(
 }
 
 function resolveUpperTag(el: DomLikeElement): string {
+  const tagName = resolveObjectProp(el, 'tagName');
+  const nodeName = resolveObjectProp(el, 'nodeName');
   const raw =
-    typeof el.tagName === 'string'
-      ? el.tagName
-      : typeof el.nodeName === 'string'
-        ? el.nodeName
+    typeof tagName === 'string'
+      ? tagName
+      : typeof nodeName === 'string'
+        ? nodeName
         : '';
   return raw.trim().toUpperCase();
 }
@@ -548,33 +655,36 @@ export function isForbiddenCheckoutNode(
   options?: { skipPriceExcludeTokens?: boolean }
 ): boolean {
   if (!node || typeof node !== 'object') return true;
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const skipPriceExcludeTokens =
+    safeOptions !== null && ownProp(safeOptions, 'skipPriceExcludeTokens') === true;
   const el = node as DomLikeElement;
-  if (el.nodeType === 3) return false;
-  if (typeof el.nodeType === 'number' && el.nodeType !== 1) return true;
+  const nodeType = resolveObjectProp(el, 'nodeType');
+  const nodeName = resolveObjectProp(el, 'nodeName');
+  if (nodeType === 3) return false;
+  if (typeof nodeType === 'number' && nodeType !== 1) return true;
   if (
-    typeof el.nodeName === 'string' &&
-    el.nodeName.startsWith('#') &&
-    el.nodeName !== '#text'
+    typeof nodeName === 'string' &&
+    nodeName.startsWith('#') &&
+    nodeName !== '#text'
   ) {
     return true;
   }
 
   const tag = resolveUpperTag(el);
   if (tag && FORBIDDEN_CHECKOUT_TAGS.has(tag)) return true;
-  if (
-    options?.skipPriceExcludeTokens &&
-    tag &&
-    STRIKETHROUGH_PRICE_TAGS.has(tag)
-  ) {
+  if (skipPriceExcludeTokens && tag && STRIKETHROUGH_PRICE_TAGS.has(tag)) {
     return true;
   }
 
-  if (el.hidden === true || hasSafeAttr(el, 'hidden')) return true;
+  if (resolveObjectProp(el, 'hidden') === true || hasSafeAttr(el, 'hidden')) {
+    return true;
+  }
   if (getSafeAttr(el, 'aria-hidden').trim().toLowerCase() === 'true') {
     return true;
   }
 
-  if (el.isContentEditable === true) return true;
+  if (resolveObjectProp(el, 'isContentEditable') === true) return true;
   if (hasSafeAttr(el, 'contenteditable')) {
     const ce = getSafeAttr(el, 'contenteditable').trim().toLowerCase();
     if (ce !== 'false') return true;
@@ -606,7 +716,7 @@ export function isForbiddenCheckoutNode(
     ) {
       return true;
     }
-    if (options?.skipPriceExcludeTokens) {
+    if (skipPriceExcludeTokens) {
       const normalized = normalizeAttrForTokenScan(val);
       if (PRICE_EXCLUDE_SUBSTRINGS.some((sub) => normalized.includes(sub))) {
         return true;
@@ -625,22 +735,62 @@ function isForbiddenCheckoutSubtree(node: unknown): boolean {
   if (!node || typeof node !== 'object') return true;
   const el = node as DomLikeElement;
   if (isForbiddenCheckoutNode(el)) return true;
-  if (typeof el.closest === 'function') {
+  const closest = resolveObjectMethod(el, 'closest');
+  if (closest) {
     try {
-      if (el.closest(FORBIDDEN_CLOSEST_SELECTOR)) return true;
+      if (closest(FORBIDDEN_CLOSEST_SELECTOR)) return true;
     } catch {
       // Continue with explicit ancestor walk when mock closest does not parse full selector
     }
   }
-  let ancestor = el.parentElement ?? null;
+  let ancestor = resolveObjectProp(el, 'parentElement') ?? null;
   let depth = 0;
-  while (ancestor && depth < 64) {
+  while (ancestor && typeof ancestor === 'object' && depth < 64) {
     if (isForbiddenCheckoutNode(ancestor)) return true;
-    ancestor = ancestor.parentElement ?? null;
+    ancestor = resolveObjectProp(ancestor, 'parentElement') ?? null;
     depth += 1;
   }
   if (ancestor) return true;
   return false;
+}
+
+function toSafeElementList(rawList: unknown, maxItems = 1000): DomLikeElement[] {
+  if (!rawList || typeof rawList !== 'object') return [];
+  if (Array.isArray(rawList)) {
+    const limit = Math.min(rawList.length, maxItems);
+    const out: DomLikeElement[] = [];
+    for (let i = 0; i < limit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawList, i)) continue;
+      const item = rawList[i];
+      if (item && typeof item === 'object') {
+        out.push(item as DomLikeElement);
+      }
+    }
+    return out;
+  }
+  const rawLen = resolveObjectProp(rawList, 'length');
+  if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
+    return [];
+  }
+  const limit = Math.min(Math.trunc(rawLen), maxItems);
+  const itemMethod = resolveObjectMethod(rawList, 'item');
+  const out: DomLikeElement[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    let entry: unknown;
+    if (Object.prototype.hasOwnProperty.call(rawList, i)) {
+      entry = (rawList as ArrayLike<unknown>)[i];
+    } else if (itemMethod) {
+      try {
+        entry = itemMethod(i);
+      } catch {
+        entry = undefined;
+      }
+    }
+    if (entry && typeof entry === 'object') {
+      out.push(entry as DomLikeElement);
+    }
+  }
+  return out;
 }
 
 function readSafeNodeText(
@@ -663,59 +813,62 @@ function readSafeNodeText(
     if (visited >= maxVisited || depth > 12) return;
     visited += 1;
 
-    if (
-      typeof node.nodeType === 'number' &&
-      node.nodeType !== 1 &&
-      node.nodeType !== 3
-    ) {
+    const nodeType = resolveObjectProp(node, 'nodeType');
+    const nodeName = resolveObjectProp(node, 'nodeName');
+    const tagName = resolveObjectProp(node, 'tagName');
+    const nodeValue = resolveObjectProp(node, 'nodeValue');
+    const textContent = resolveObjectProp(node, 'textContent');
+
+    if (typeof nodeType === 'number' && nodeType !== 1 && nodeType !== 3) {
       return;
     }
     if (
-      typeof node.nodeName === 'string' &&
-      node.nodeName.startsWith('#') &&
-      node.nodeName !== '#text'
+      typeof nodeName === 'string' &&
+      nodeName.startsWith('#') &&
+      nodeName !== '#text'
     ) {
       return;
     }
 
     const isTextNode =
-      node.nodeType === 3 ||
-      (!node.tagName && !node.nodeName && typeof node.nodeValue === 'string');
+      nodeType === 3 ||
+      (!tagName && !nodeName && typeof nodeValue === 'string');
     if (isTextNode) {
-      const raw = node.nodeValue ?? node.textContent ?? '';
+      const raw = nodeValue ?? textContent ?? '';
       if (typeof raw === 'string' && raw) chunks.push(raw);
       return;
     }
 
     if (isForbiddenCheckoutNode(node, options)) return;
 
-    if (node.childNodes && node.childNodes.length > 0) {
-      for (let i = 0; i < node.childNodes.length; i += 1) {
-        const child = node.childNodes[i];
-        if (child) walk(child, depth + 1);
+    const childNodes = toSafeElementList(resolveObjectProp(node, 'childNodes'));
+    if (childNodes.length > 0) {
+      for (const child of childNodes) {
+        walk(child, depth + 1);
       }
       return;
     }
 
-    if (node.children && node.children.length > 0) {
-      for (let i = 0; i < node.children.length; i += 1) {
-        const child = node.children[i];
-        if (child) walk(child, depth + 1);
+    const children = toSafeElementList(resolveObjectProp(node, 'children'));
+    if (children.length > 0) {
+      for (const child of children) {
+        walk(child, depth + 1);
       }
       return;
     }
 
     // Leaf element (or lightweight test mock without childNodes): guard against
     // any hidden/form/input descendants before reading textContent.
-    if (typeof node.querySelector === 'function') {
+    const querySelector = resolveObjectMethod(node, 'querySelector');
+    if (querySelector) {
       try {
-        if (node.querySelector(FORBIDDEN_DESCENDANT_SELECTOR)) return;
+        if (querySelector(FORBIDDEN_DESCENDANT_SELECTOR)) return;
       } catch {
         // Ignore selector errors on minimal test mocks
       }
     }
-    if (typeof node.textContent === 'string' && node.textContent) {
-      chunks.push(node.textContent);
+    if (typeof textContent === 'string' && textContent) {
+      chunks.push(textContent);
     }
   };
 
@@ -828,6 +981,7 @@ const TRAILING_EMAIL_PUNCTUATION = new Set([
 
 /** Linear O(n) helper trimming trailing email-wrapper punctuation without regex backtracking. */
 export function trimTrailingEmailPunctuation(value: string): string {
+  if (typeof value !== 'string') return '';
   let end = value.length;
   while (end > 0 && TRAILING_EMAIL_PUNCTUATION.has(value[end - 1]!)) {
     end -= 1;
@@ -836,6 +990,7 @@ export function trimTrailingEmailPunctuation(value: string): string {
 }
 
 export function looksLikePiiText(raw: string): boolean {
+  if (typeof raw !== 'string') return false;
   const bounded = raw.slice(0, 500);
   // Email address check: scan every '@' occurrence, strip surrounding punctuation,
   // and require an alphabetic TLD so CPU specs like `i5-1235U@4.4GHz` are spared.
@@ -947,18 +1102,22 @@ function querySafeSubElements(
   container: DomLikeElement,
   selector: string
 ): DomLikeElement[] {
-  if (typeof container.querySelectorAll === 'function') {
+  const querySelectorAll = resolveObjectMethod(container, 'querySelectorAll');
+  if (querySelectorAll) {
     try {
-      const list = container.querySelectorAll(selector);
-      return list ? Array.from(list) : [];
+      const list = querySelectorAll(selector);
+      return toSafeElementList(list);
     } catch {
       return [];
     }
   }
-  if (typeof container.querySelector === 'function') {
+  const querySelector = resolveObjectMethod(container, 'querySelector');
+  if (querySelector) {
     try {
-      const single = container.querySelector(selector);
-      return single ? [single] : [];
+      const single = querySelector(selector);
+      return single && typeof single === 'object'
+        ? [single as DomLikeElement]
+        : [];
     } catch {
       return [];
     }
@@ -1040,13 +1199,16 @@ export function extractCartLineItems(
   doc: Document,
   pageUrl: string
 ): ExtractedCartLineItem[] {
-  if (!doc || typeof doc !== 'object') return [];
+  if (!doc || typeof doc !== 'object' || typeof pageUrl !== 'string') return [];
   const pagePlatform = detectCheckoutPlatform(pageUrl);
   if (!pagePlatform) return [];
 
   let pageOrigin: string;
   try {
-    pageOrigin = new URL(pageUrl.trim()).origin;
+    const parsedPage = new URL(pageUrl.trim());
+    const rawOrigin = resolveObjectProp(parsedPage, 'origin');
+    if (typeof rawOrigin !== 'string' || !rawOrigin) return [];
+    pageOrigin = rawOrigin;
   } catch {
     return [];
   }
@@ -1073,11 +1235,11 @@ export function extractCartLineItems(
   const leafRows = candidateRows.filter((row) => {
     for (const other of candidateRows) {
       if (other === row) continue;
-      let parent = other.parentElement ?? null;
+      let parent = resolveObjectProp(other, 'parentElement') ?? null;
       let depth = 0;
-      while (parent && depth < 16) {
+      while (parent && typeof parent === 'object' && depth < 16) {
         if (parent === row) return false;
-        parent = parent.parentElement ?? null;
+        parent = resolveObjectProp(parent, 'parentElement') ?? null;
         depth += 1;
       }
     }
@@ -1154,25 +1316,26 @@ export function sanitizeCartLineItems(
   rawItems: unknown,
   pageUrl: string
 ): ExtractedCartLineItem[] {
+  if (typeof pageUrl !== 'string') return [];
   const pagePlatform = detectCheckoutPlatform(pageUrl);
   if (!pagePlatform || !Array.isArray(rawItems)) return [];
 
   const sanitized: ExtractedCartLineItem[] = [];
   const seenKeys = new Set<string>();
+  const scanLimit = Math.min(rawItems.length, 500);
 
-  for (const raw of rawItems) {
+  for (let i = 0; i < scanLimit; i += 1) {
     if (sanitized.length >= MAX_CART_LINE_ITEMS) break;
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-    const candidate = raw as {
-      title?: unknown;
-      productUrl?: unknown;
-      unitPriceVnd?: unknown;
-    };
-    if (typeof candidate.title !== 'string') continue;
-    const cleanTitle = isAcceptableCartTitle(candidate.title);
+    if (!Object.prototype.hasOwnProperty.call(rawItems, i)) continue;
+    const raw = rawItems[i];
+    if (!isPlainRecord(raw)) continue;
+
+    const rawTitle = ownProp(raw, 'title');
+    if (typeof rawTitle !== 'string') continue;
+    const cleanTitle = isAcceptableCartTitle(rawTitle);
     if (!cleanTitle) continue;
 
-    const rawPrice = candidate.unitPriceVnd;
+    const rawPrice = ownProp(raw, 'unitPriceVnd');
     if (
       typeof rawPrice !== 'number' ||
       !Number.isFinite(rawPrice) ||
@@ -1184,17 +1347,18 @@ export function sanitizeCartLineItems(
     const unitPriceVnd = Math.round(rawPrice);
 
     let productUrl: string | null = null;
-    if (
-      typeof candidate.productUrl === 'string' &&
-      candidate.productUrl.trim()
-    ) {
-      const cleanedUrl = sanitizeProductUrl(candidate.productUrl);
+    const rawProductUrl = ownProp(raw, 'productUrl');
+    if (typeof rawProductUrl === 'string' && rawProductUrl.trim()) {
+      const cleanedUrl = sanitizeProductUrl(rawProductUrl);
       if (cleanedUrl && !isCheckoutOrCartUrl(cleanedUrl)) {
         try {
           const parsed = new URL(cleanedUrl);
-          const host = parsed.hostname.toLowerCase();
+          const rawHost = resolveObjectProp(parsed, 'hostname');
+          const rawProto = resolveObjectProp(parsed, 'protocol');
+          const host = typeof rawHost === 'string' ? rawHost.toLowerCase() : '';
           if (
-            parsed.protocol === 'https:' &&
+            rawProto === 'https:' &&
+            host &&
             (matchesAllowedStoreHost(pagePlatform, host) ||
               (pagePlatform === 'tiktok' && host === 'www.tiktok.com'))
           ) {
@@ -1226,13 +1390,34 @@ export function buildCartItemsSignature(
   pageUrl: string,
   items: readonly ExtractedCartLineItem[]
 ): string {
-  const cleanPage = sanitizeProductUrl(pageUrl) ?? '';
-  return JSON.stringify([
-    cleanPage,
-    items
-      .slice(0, MAX_CART_LINE_ITEMS)
-      .map((item) => [item.productUrl ?? '', item.title, item.unitPriceVnd]),
-  ]);
+  const cleanPage =
+    typeof pageUrl === 'string' ? (sanitizeProductUrl(pageUrl) ?? '') : '';
+  const rows: Array<[string, string, number]> = [];
+  if (Array.isArray(items)) {
+    const scanLimit = Math.min(items.length, 100);
+    for (let i = 0; i < scanLimit; i += 1) {
+      if (rows.length >= MAX_CART_LINE_ITEMS) break;
+      if (!Object.prototype.hasOwnProperty.call(items, i)) continue;
+      const raw = items[i];
+      if (!isPlainRecord(raw)) continue;
+      const rawUrl = ownProp(raw, 'productUrl');
+      const rawTitle = ownProp(raw, 'title');
+      const rawPrice = ownProp(raw, 'unitPriceVnd');
+      if (
+        typeof rawTitle !== 'string' ||
+        typeof rawPrice !== 'number' ||
+        !Number.isFinite(rawPrice)
+      ) {
+        continue;
+      }
+      rows.push([
+        typeof rawUrl === 'string' ? rawUrl : '',
+        rawTitle,
+        rawPrice,
+      ]);
+    }
+  }
+  return JSON.stringify([cleanPage, rows]);
 }
 
 /**
@@ -1245,9 +1430,18 @@ export function sanitizeRateComparisonUrl(
   options?: { apiBaseUrl?: string; strictProdHttpsOnly?: boolean }
 ): string {
   const fallback = 'https://rate.vn';
-  const configuredBase = options?.strictProdHttpsOnly
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const strictProdHttpsOnly =
+    safeOptions !== null &&
+    ownProp(safeOptions, 'strictProdHttpsOnly') === true;
+  const rawApiBaseUrl = safeOptions
+    ? ownProp(safeOptions, 'apiBaseUrl')
+    : undefined;
+  const configuredBase = strictProdHttpsOnly
     ? fallback
-    : normalizeAllowedApiBaseUrl(options?.apiBaseUrl ?? DEFAULT_API_BASE_URL);
+    : normalizeAllowedApiBaseUrl(
+        typeof rawApiBaseUrl === 'string' ? rawApiBaseUrl : DEFAULT_API_BASE_URL
+      );
 
   if (typeof rawUrl !== 'string') return fallback;
   const trimmed = rawUrl.replace(/\p{Cc}+/gu, '').trim();
@@ -1265,20 +1459,32 @@ export function sanitizeRateComparisonUrl(
     const parsed = trimmed.startsWith('/')
       ? new URL(trimmed, configuredBase)
       : new URL(trimmed);
-    if (parsed.username || parsed.password) return fallback;
-    const host = parsed.hostname.toLowerCase();
+    if (
+      resolveObjectProp(parsed, 'username') ||
+      resolveObjectProp(parsed, 'password')
+    ) {
+      return fallback;
+    }
+    const rawHost = resolveObjectProp(parsed, 'hostname');
+    const host = typeof rawHost === 'string' ? rawHost.toLowerCase() : '';
+    const proto = resolveObjectProp(parsed, 'protocol');
+    const port = resolveObjectProp(parsed, 'port');
+    const href = resolveObjectProp(parsed, 'href');
+    const origin = resolveObjectProp(parsed, 'origin');
     const isRateProdHttps =
-      parsed.protocol === 'https:' &&
-      parsed.port === '' &&
+      proto === 'https:' &&
+      port === '' &&
       (host === 'rate.vn' || host === 'www.rate.vn');
-    if (isRateProdHttps) {
-      return parsed.href;
+    if (isRateProdHttps && typeof href === 'string') {
+      return href;
     }
     if (
-      !options?.strictProdHttpsOnly &&
-      parsed.origin.toLowerCase() === configuredBase.toLowerCase()
+      !strictProdHttpsOnly &&
+      typeof origin === 'string' &&
+      origin.toLowerCase() === configuredBase.toLowerCase() &&
+      typeof href === 'string'
     ) {
-      return parsed.href;
+      return href;
     }
     return fallback;
   } catch {
@@ -1288,24 +1494,30 @@ export function sanitizeRateComparisonUrl(
 
 const ALLOWED_COMPARISON_CATEGORIES = new Set<string>(CANONICAL_CATEGORY_SLUGS);
 
-function resolveComparisonPageUrl(lookup: ExtensionLookupData): string {
-  const rawCategory =
-    typeof lookup.categorySlug === 'string'
-      ? stripLoneSurrogates(lookup.categorySlug).trim()
+function resolveComparisonPageUrl(lookupRecord: Record<string, unknown>): string {
+  const rawCategory = ownProp(lookupRecord, 'categorySlug');
+  const trimmedCategory =
+    typeof rawCategory === 'string'
+      ? stripLoneSurrogates(rawCategory).trim()
       : '';
-  const category = ALLOWED_COMPARISON_CATEGORIES.has(rawCategory)
-    ? rawCategory
+  const category = ALLOWED_COMPARISON_CATEGORIES.has(trimmedCategory)
+    ? trimmedCategory
     : 'smartphones';
+  const rawMaster = ownProp(lookupRecord, 'masterProduct');
+  const safeMaster = isPlainRecord(rawMaster) ? rawMaster : null;
+  const rawSlug = safeMaster ? ownProp(safeMaster, 'slug') : undefined;
   const slug =
-    typeof lookup.masterProduct?.slug === 'string'
-      ? stripLoneSurrogates(lookup.masterProduct.slug)
-          .replace(/\p{Cc}+/gu, '')
-          .trim()
+    typeof rawSlug === 'string'
+      ? stripLoneSurrogates(rawSlug).replace(/\p{Cc}+/gu, '').trim()
       : '';
+  const rawDetailUrl = ownProp(lookupRecord, 'productDetailUrl');
+  const rawCompareUrl = ownProp(lookupRecord, 'compareUrl');
+  const detailUrl = typeof rawDetailUrl === 'string' ? rawDetailUrl : '';
+  const compareUrl = typeof rawCompareUrl === 'string' ? rawCompareUrl : '';
   const candidatePath =
-    lookup.productDetailUrl ||
+    detailUrl ||
     (slug ? `/${category}/${encodeURIComponent(slug)}` : null) ||
-    lookup.compareUrl ||
+    compareUrl ||
     '/';
   return sanitizeRateComparisonUrl(candidatePath, {
     strictProdHttpsOnly: true,
@@ -1313,36 +1525,50 @@ function resolveComparisonPageUrl(lookup: ExtensionLookupData): string {
 }
 
 function collectVerifiedOfficialOffers(
-  lookup: ExtensionLookupData
-): ExtensionOfferItem[] {
+  lookupRecord: Record<string, unknown>
+): Record<string, unknown>[] {
   const seen = new Set<string>();
   const combined = [
-    ...(Array.isArray(lookup.allOffers) ? lookup.allOffers : []),
-    ...(Array.isArray(lookup.topCheaperOffers) ? lookup.topCheaperOffers : []),
+    ...ownArrayElements(ownProp(lookupRecord, 'allOffers')),
+    ...ownArrayElements(ownProp(lookupRecord, 'topCheaperOffers')),
   ];
-  const out: ExtensionOfferItem[] = [];
+  const out: Record<string, unknown>[] = [];
   for (const off of combined) {
-    if (!off || typeof off !== 'object') continue;
-    if (off.availability !== 'in_stock') continue;
-    if (off.implausiblyLow) continue;
-    if (off.merchant?.is_official !== true) continue;
+    if (!isPlainRecord(off)) continue;
+    if (ownProp(off, 'availability') !== 'in_stock') continue;
+    if (ownProp(off, 'implausiblyLow')) continue;
+    const rawMerchant = ownProp(off, 'merchant');
     if (
-      typeof off.price_current !== 'number' ||
-      !Number.isFinite(off.price_current) ||
-      Math.round(off.price_current) < 10_000 ||
-      Math.round(off.price_current) > MAX_VALID_EXTENSION_VND_PRICE
+      !isPlainRecord(rawMerchant) ||
+      ownProp(rawMerchant, 'is_official') !== true
     ) {
       continue;
     }
+    const rawPrice = ownProp(off, 'price_current');
+    if (
+      typeof rawPrice !== 'number' ||
+      !Number.isFinite(rawPrice) ||
+      Math.round(rawPrice) < 10_000 ||
+      Math.round(rawPrice) > MAX_VALID_EXTENSION_VND_PRICE
+    ) {
+      continue;
+    }
+    const rawId = ownProp(off, 'id');
+    const rawPlatform = ownProp(off, 'platform');
+    const rawUrl = ownProp(off, 'url');
     const idKey =
-      typeof off.id === 'string' && off.id.trim()
-        ? off.id.trim()
-        : `${off.platform}:${off.url}:${Math.round(off.price_current)}`;
+      typeof rawId === 'string' && rawId.trim()
+        ? rawId.trim()
+        : `${typeof rawPlatform === 'string' ? rawPlatform : ''}:${typeof rawUrl === 'string' ? rawUrl : ''}:${Math.round(rawPrice)}`;
     if (seen.has(idKey)) continue;
     seen.add(idKey);
     out.push(off);
   }
-  return out.sort((a, b) => a.price_current - b.price_current);
+  return out.sort(
+    (a, b) =>
+      (ownProp(a, 'price_current') as number) -
+      (ownProp(b, 'price_current') as number)
+  );
 }
 
 /**
@@ -1354,43 +1580,57 @@ function collectVerifiedOfficialOffers(
  *    by `>= 15%`.
  */
 export function evaluateCheckoutItemTrap(
-  item: ExtractedCartLineItem,
-  lookup: ExtensionLookupData | null | undefined,
+  rawItem: ExtractedCartLineItem,
+  rawLookup: ExtensionLookupData | null | undefined,
   options?: {
     currentPlatform?: SupportedEcommercePlatform | null;
     apiBaseUrl?: string;
   }
 ): CheckoutPriceTrapWarning | null {
-  if (!item || !lookup || typeof lookup !== 'object') return null;
-  if (lookup.isAccessoryOrPart) return null;
-  if (
-    lookup.matchStatus !== 'exact_listing' &&
-    lookup.matchStatus !== 'canonical_model'
-  ) {
+  if (!isPlainRecord(rawItem) || !isPlainRecord(rawLookup)) return null;
+  if (ownProp(rawLookup, 'isAccessoryOrPart')) return null;
+  const matchStatus = ownProp(rawLookup, 'matchStatus');
+  if (matchStatus !== 'exact_listing' && matchStatus !== 'canonical_model') {
     return null;
   }
-  if (lookup.priceAssessment?.verdict === 'accessory_skip') return null;
-
-  const cartPrice = Math.round(item.unitPriceVnd);
-  if (
-    !Number.isFinite(cartPrice) ||
-    cartPrice < 10_000 ||
-    cartPrice > MAX_VALID_EXTENSION_VND_PRICE
-  ) {
+  const rawAssessment = ownProp(rawLookup, 'priceAssessment');
+  const safeAssessment = isPlainRecord(rawAssessment) ? rawAssessment : null;
+  if (safeAssessment && ownProp(safeAssessment, 'verdict') === 'accessory_skip') {
     return null;
   }
 
-  const comparisonUrl = resolveComparisonPageUrl(lookup);
-  const currentPlatform = options?.currentPlatform ?? null;
-  const itemCleanUrl = item.productUrl
-    ? (sanitizeProductUrl(item.productUrl)?.toLowerCase() ?? null)
+  const rawItemTitle = ownProp(rawItem, 'title');
+  if (typeof rawItemTitle !== 'string') return null;
+  const rawCartPrice = ownProp(rawItem, 'unitPriceVnd');
+  if (typeof rawCartPrice !== 'number' || !Number.isFinite(rawCartPrice)) {
+    return null;
+  }
+  const cartPrice = Math.round(rawCartPrice);
+  if (cartPrice < 10_000 || cartPrice > MAX_VALID_EXTENSION_VND_PRICE) {
+    return null;
+  }
+
+  const comparisonUrl = resolveComparisonPageUrl(rawLookup);
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const rawCurrentPlatform = safeOptions
+    ? ownProp(safeOptions, 'currentPlatform')
+    : undefined;
+  const currentPlatform = isSupportedCheckoutPlatform(rawCurrentPlatform)
+    ? rawCurrentPlatform
     : null;
+  const rawItemUrl = ownProp(rawItem, 'productUrl');
+  const itemCleanUrl =
+    typeof rawItemUrl === 'string' && rawItemUrl
+      ? (sanitizeProductUrl(rawItemUrl)?.toLowerCase() ?? null)
+      : null;
 
-  const officialOffers = collectVerifiedOfficialOffers(lookup);
+  const officialOffers = collectVerifiedOfficialOffers(rawLookup);
   const cheaperOfficial = officialOffers.find((off) => {
-    const offPlatform = String(off.platform ?? '')
-      .trim()
-      .toLowerCase();
+    const rawOffPlatform = ownProp(off, 'platform');
+    const offPlatform =
+      typeof rawOffPlatform === 'string'
+        ? rawOffPlatform.trim().toLowerCase()
+        : '';
     if (
       currentPlatform &&
       !MULTI_SELLER_MARKETPLACES.has(currentPlatform) &&
@@ -1398,13 +1638,14 @@ export function evaluateCheckoutItemTrap(
     ) {
       return false;
     }
-    if (itemCleanUrl && typeof off.url === 'string') {
-      const offCleanUrl = sanitizeProductUrl(off.url)?.toLowerCase() ?? null;
+    const rawOffUrl = ownProp(off, 'url');
+    if (itemCleanUrl && typeof rawOffUrl === 'string') {
+      const offCleanUrl = sanitizeProductUrl(rawOffUrl)?.toLowerCase() ?? null;
       if (offCleanUrl && offCleanUrl === itemCleanUrl) {
         return false;
       }
     }
-    const offerPrice = Math.round(off.price_current);
+    const offerPrice = Math.round(ownProp(off, 'price_current') as number);
     const savingsVnd = cartPrice - offerPrice;
     return (
       savingsVnd >= CHECKOUT_MIN_SAVINGS_VND &&
@@ -1412,24 +1653,53 @@ export function evaluateCheckoutItemTrap(
     );
   });
 
+  const rawMaster = ownProp(rawLookup, 'masterProduct');
+  const safeMasterRecord = isPlainRecord(rawMaster) ? rawMaster : null;
+  const rawMasterName = safeMasterRecord
+    ? ownProp(safeMasterRecord, 'name')
+    : undefined;
+  const rawMasterDisplayName = safeMasterRecord
+    ? ownProp(safeMasterRecord, 'display_name')
+    : undefined;
+  const lookup = {
+    masterProduct: safeMasterRecord
+      ? {
+          name: typeof rawMasterName === 'string' ? rawMasterName : null,
+          display_name:
+            typeof rawMasterDisplayName === 'string'
+              ? rawMasterDisplayName
+              : null,
+        }
+      : null,
+  };
+
   const displayTitle =
     sliceCodePoints(
       stripLoneSurrogates(
-        resolveExtensionMasterDisplayName(lookup.masterProduct) || item.title
+        resolveExtensionMasterDisplayName(lookup.masterProduct) || rawItemTitle
       ).trim(),
       200
-    ) || item.title;
+    ) || rawItemTitle;
 
   if (cheaperOfficial) {
-    const offerPrice = Math.round(cheaperOfficial.price_current);
+    const offerPrice = Math.round(
+      ownProp(cheaperOfficial, 'price_current') as number
+    );
     const savingsVnd = cartPrice - offerPrice;
     const savingsPct = roundHalfUpDecimal((savingsVnd / cartPrice) * 100, 1);
+    const rawMerchant = ownProp(cheaperOfficial, 'merchant');
+    const rawMerchantName = isPlainRecord(rawMerchant)
+      ? ownProp(rawMerchant, 'name')
+      : undefined;
+    const rawPlatform = ownProp(cheaperOfficial, 'platform');
     const merchantName = sliceCodePoints(
-      stripLoneSurrogates(String(cheaperOfficial.merchant?.name ?? '')).trim(),
+      stripLoneSurrogates(
+        typeof rawMerchantName === 'string' ? rawMerchantName : ''
+      ).trim(),
       120
     );
     const platformLabel = sliceCodePoints(
-      stripLoneSurrogates(String(cheaperOfficial.platform ?? ''))
+      stripLoneSurrogates(typeof rawPlatform === 'string' ? rawPlatform : '')
         .trim()
         .toUpperCase(),
       40
@@ -1448,7 +1718,9 @@ export function evaluateCheckoutItemTrap(
     };
   }
 
-  const rawMedian = lookup.priceAssessment?.marketMedianPrice;
+  const rawMedian = safeAssessment
+    ? ownProp(safeAssessment, 'marketMedianPrice')
+    : undefined;
   if (
     typeof rawMedian === 'number' &&
     Number.isFinite(rawMedian) &&
@@ -1484,20 +1756,28 @@ export function buildCartItemLookupSignal(
   platform: SupportedEcommercePlatform,
   item: ExtractedCartLineItem
 ): ExtractedPageProductSignal {
-  const canonicalUrl = item.productUrl
-    ? (sanitizeProductUrl(item.productUrl) ?? '')
-    : '';
-  const ids = canonicalUrl
-    ? extractIdsFromUrl(platform, canonicalUrl)
-    : { externalItemId: null, externalShopId: null };
+  const validPlatform = isSupportedCheckoutPlatform(platform) ? platform : null;
+  const safeItem = isPlainRecord(item) ? item : null;
+  const rawUrl = safeItem ? ownProp(safeItem, 'productUrl') : undefined;
+  const rawTitle = safeItem ? ownProp(safeItem, 'title') : undefined;
+  const rawPrice = safeItem ? ownProp(safeItem, 'unitPriceVnd') : undefined;
+  const canonicalUrl =
+    typeof rawUrl === 'string' ? (sanitizeProductUrl(rawUrl) ?? '') : '';
+  const ids =
+    canonicalUrl && validPlatform
+      ? extractIdsFromUrl(validPlatform, canonicalUrl)
+      : { externalItemId: null, externalShopId: null };
   return {
-    platform,
+    platform: validPlatform ?? 'shopee',
     canonicalUrl,
     externalItemId: ids.externalItemId,
     externalShopId: ids.externalShopId,
-    title: item.title,
+    title: typeof rawTitle === 'string' ? rawTitle : '',
     selectedVariant: null,
-    price: item.unitPriceVnd,
+    price:
+      typeof rawPrice === 'number' && Number.isFinite(rawPrice)
+        ? rawPrice
+        : null,
     originalPrice: null,
     ratingStar: null,
     ratingCount: null,
@@ -1509,19 +1789,28 @@ export function buildCartLookupCacheKey(
   platform: SupportedEcommercePlatform,
   item: ExtractedCartLineItem
 ): string {
-  const safeBase = normalizeAllowedApiBaseUrl(apiBaseUrl).toLowerCase();
-  const canonicalUrl = item.productUrl
-    ? (sanitizeProductUrl(item.productUrl)?.toLowerCase() ?? '')
-    : '';
-  const ids = canonicalUrl
-    ? extractIdsFromUrl(platform, canonicalUrl)
-    : { externalItemId: null, externalShopId: null };
-  const normalizedTitle = foldCheckoutAscii(item.title)
-    .replace(/\s+/g, ' ')
-    .trim();
+  const safeBase = normalizeAllowedApiBaseUrl(
+    typeof apiBaseUrl === 'string' ? apiBaseUrl : DEFAULT_API_BASE_URL
+  ).toLowerCase();
+  const validPlatform = isSupportedCheckoutPlatform(platform) ? platform : null;
+  const safeItem = isPlainRecord(item) ? item : null;
+  const rawUrl = safeItem ? ownProp(safeItem, 'productUrl') : undefined;
+  const rawTitle = safeItem ? ownProp(safeItem, 'title') : undefined;
+  const canonicalUrl =
+    typeof rawUrl === 'string'
+      ? (sanitizeProductUrl(rawUrl)?.toLowerCase() ?? '')
+      : '';
+  const ids =
+    canonicalUrl && validPlatform
+      ? extractIdsFromUrl(validPlatform, canonicalUrl)
+      : { externalItemId: null, externalShopId: null };
+  const normalizedTitle =
+    typeof rawTitle === 'string'
+      ? foldCheckoutAscii(rawTitle).replace(/\s+/g, ' ').trim()
+      : '';
   return JSON.stringify([
     safeBase,
-    platform,
+    validPlatform ?? '',
     ids.externalItemId ?? '',
     canonicalUrl,
     normalizedTitle,
@@ -1553,19 +1842,44 @@ export class CheckoutLookupCoordinator {
     Promise<{ ok: boolean; data: ExtensionLookupData | null }>
   >();
   private activeCount = 0;
+  private generation = 0;
   private readonly waitQueue: Array<() => void> = [];
 
   constructor(options: CheckoutLookupCoordinatorOptions = {}) {
-    this.ttlMs = Math.max(
-      1_000,
-      options.ttlMs ?? DEFAULT_CHECKOUT_CACHE_TTL_MS
-    );
-    this.maxEntries = Math.max(10, options.maxEntries ?? 100);
-    this.maxConcurrency = Math.max(
-      1,
-      Math.min(5, options.maxConcurrency ?? DEFAULT_CHECKOUT_MAX_CONCURRENCY)
-    );
-    this.now = options.now ?? (() => Date.now());
+    const safeOptions = isPlainRecord(options) ? options : null;
+    const rawTtl = safeOptions ? ownProp(safeOptions, 'ttlMs') : undefined;
+    const rawMaxEntries = safeOptions
+      ? ownProp(safeOptions, 'maxEntries')
+      : undefined;
+    const rawMaxConcurrency = safeOptions
+      ? ownProp(safeOptions, 'maxConcurrency')
+      : undefined;
+    const rawNow = safeOptions ? ownProp(safeOptions, 'now') : undefined;
+
+    const validTtl =
+      typeof rawTtl === 'number' && Number.isFinite(rawTtl) && rawTtl > 0
+        ? Math.trunc(rawTtl)
+        : DEFAULT_CHECKOUT_CACHE_TTL_MS;
+    const validMaxEntries =
+      typeof rawMaxEntries === 'number' &&
+      Number.isFinite(rawMaxEntries) &&
+      rawMaxEntries > 0
+        ? Math.trunc(rawMaxEntries)
+        : 100;
+    const validMaxConcurrency =
+      typeof rawMaxConcurrency === 'number' &&
+      Number.isFinite(rawMaxConcurrency) &&
+      rawMaxConcurrency > 0
+        ? Math.trunc(rawMaxConcurrency)
+        : DEFAULT_CHECKOUT_MAX_CONCURRENCY;
+
+    this.ttlMs = Math.max(1_000, validTtl);
+    this.maxEntries = Math.max(10, validMaxEntries);
+    this.maxConcurrency = Math.max(1, Math.min(5, validMaxConcurrency));
+    this.now =
+      typeof rawNow === 'function'
+        ? (rawNow as () => number)
+        : () => Date.now();
   }
 
   get size(): number {
@@ -1573,7 +1887,21 @@ export class CheckoutLookupCoordinator {
   }
 
   clear(): void {
+    this.generation += 1;
     this.cache.clear();
+    this.inFlight.clear();
+  }
+
+  private safeNow(): number {
+    try {
+      const value = this.now();
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        return value;
+      }
+    } catch {
+      // Fall back to Date.now() if custom clock throws
+    }
+    return Date.now();
   }
 
   private acquireSlot(): Promise<void> {
@@ -1596,7 +1924,7 @@ export class CheckoutLookupCoordinator {
   }
 
   private setCache(key: string, data: ExtensionLookupData | null): void {
-    const nowMs = this.now();
+    const nowMs = this.safeNow();
     for (const [k, entry] of this.cache) {
       if (entry.expiresAt <= nowMs) {
         this.cache.delete(k);
@@ -1624,36 +1952,61 @@ export class CheckoutLookupCoordinator {
     data: ExtensionLookupData | null;
     cached: boolean;
   }> {
-    const nowMs = this.now();
-    const hit = this.cache.get(key);
+    const normalizedKey =
+      typeof key === 'string' ? key.replace(/\p{Cc}+/gu, '').slice(0, 512) : '';
+    if (typeof fetcher !== 'function') {
+      return { ok: false, data: null, cached: false };
+    }
+
+    const nowMs = this.safeNow();
+    const hit = this.cache.get(normalizedKey);
     if (hit) {
       if (hit.expiresAt > nowMs) {
         return { ok: true, data: hit.data, cached: true };
       }
-      this.cache.delete(key);
+      this.cache.delete(normalizedKey);
     }
 
-    const pending = this.inFlight.get(key);
+    const pending = this.inFlight.get(normalizedKey);
     if (pending) {
       const res = await pending;
       return { ...res, cached: true };
     }
 
+    const gen = this.generation;
+    const selfRef: {
+      promise: Promise<{
+        ok: boolean;
+        data: ExtensionLookupData | null;
+      }> | null;
+    } = { promise: null };
     const runPromise = (async () => {
       await this.acquireSlot();
       try {
-        const outcome = await fetcher();
-        if (outcome.ok) {
-          this.setCache(key, outcome.data);
+        const rawOutcome = await fetcher();
+        const ok =
+          isPlainRecord(rawOutcome) && ownProp(rawOutcome, 'ok') === true;
+        const rawData = isPlainRecord(rawOutcome)
+          ? ownProp(rawOutcome, 'data')
+          : undefined;
+        const data =
+          ok && isPlainRecord(rawData)
+            ? (rawData as unknown as ExtensionLookupData)
+            : null;
+        if (ok && gen === this.generation) {
+          this.setCache(normalizedKey, data);
         }
-        return outcome;
+        return { ok, data };
       } finally {
         this.releaseSlot();
-        this.inFlight.delete(key);
+        if (this.inFlight.get(normalizedKey) === selfRef.promise) {
+          this.inFlight.delete(normalizedKey);
+        }
       }
     })();
 
-    this.inFlight.set(key, runPromise);
+    selfRef.promise = runPromise;
+    this.inFlight.set(normalizedKey, runPromise);
     const res = await runPromise;
     return { ...res, cached: false };
   }
