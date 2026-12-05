@@ -1,3 +1,4 @@
+import { isVietnamese } from './content-lang';
 import {
   sanitizeCustomFields,
   type CustomFields,
@@ -4697,6 +4698,26 @@ function formatVpsHostingTitle(
 }
 
 /**
+ * Consumable product names are a brand plus a Vietnamese description. On cs
+ * the category noun is swapped in front of that description, which leaves a
+ * Czech word spliced into Vietnamese text (`Čisticí přípravek Acnes ngăn ngừa
+ * mụn ...`). A title that still holds Vietnamese after the swap is not
+ * translated, so the cleaned Vietnamese title stands whole (DOS/Rate#2800).
+ * The en titles keep their own rules.
+ */
+function keepNameWhenHalfTranslated(
+  locale: FormatLocale,
+  format: (locale: FormatLocale) => string
+): string {
+  const formatted = format(locale);
+  if (locale !== 'cs' || !formatted) return formatted;
+  // The same title as en has no category noun swapped in, so no Czech word.
+  return isVietnamese(formatted) && formatted !== format('en')
+    ? format('vi')
+    : formatted;
+}
+
+/**
  * Formats a localized display title for appliance categories (`tvs`,
  * `air-conditioners`, `refrigerators`, `washing-machines`, `air-purifiers`),
  * computing/imaging categories (`laptops`, `monitors`, `cameras`), consumer
@@ -4765,13 +4786,19 @@ export function formatProductDisplayTitle(
       formatted = formatEarbudsTitle(product, loc, brand);
       break;
     case 'cosmetics':
-      formatted = formatCosmeticsTitle(product, loc, brand, custom);
+      formatted = keepNameWhenHalfTranslated(loc, (l) =>
+        formatCosmeticsTitle(product, l, brand, custom)
+      );
       break;
     case 'supplements':
-      formatted = formatSupplementsTitle(product, loc, brand, custom);
+      formatted = keepNameWhenHalfTranslated(loc, (l) =>
+        formatSupplementsTitle(product, l, brand, custom)
+      );
       break;
     case 'mother-baby':
-      formatted = formatMotherBabyTitle(product, loc, brand, custom);
+      formatted = keepNameWhenHalfTranslated(loc, (l) =>
+        formatMotherBabyTitle(product, l, brand, custom)
+      );
       break;
     case 'bank-savings':
       formatted = formatBankSavingsTitle(product, loc, brand, custom);

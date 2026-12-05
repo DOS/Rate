@@ -2638,7 +2638,7 @@ function runTests() {
       expected: {
         vi: 'Sữa bột Nestlé NAN OPTIPRO PLUS 1 với 5HMO Sản Xuất 800g',
         en: 'Nestlé NAN OPTIPRO PLUS 1 với 5HMO Sản Xuất Infant Formula 800g',
-        cs: 'Kojenecké mléko Nestlé NAN OPTIPRO PLUS 1 với 5HMO Sản Xuất 800g',
+        cs: 'Sữa bột Nestlé NAN OPTIPRO PLUS 1 với 5HMO Sản Xuất 800g',
       },
     },
     {
@@ -2738,7 +2738,7 @@ function runTests() {
       expected: {
         vi: 'Sữa bột Nestlé NAN SUPREMEPRO 1 nhập khẩu Đức với 5HMO 800g',
         en: 'Nestlé NAN SUPREMEPRO 1 nhập khẩu Đức với 5HMO Infant Formula 800g',
-        cs: 'Kojenecké mléko Nestlé NAN SUPREMEPRO 1 nhập khẩu Đức với 5HMO 800g',
+        cs: 'Sữa bột Nestlé NAN SUPREMEPRO 1 nhập khẩu Đức với 5HMO 800g',
       },
     },
   ] as const;
@@ -3005,7 +3005,7 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(livespoAmpoules), {
     vi: 'Dạng lỏng Livespo Colon 20 ống',
     en: 'Livespo Colon Liquid 20 ống',
-    cs: 'Tekutá forma Livespo Colon 20 ống',
+    cs: 'Dạng lỏng Livespo Colon 20 ống',
   });
 
   for (const [rawSuffix, servingSize] of [
@@ -3048,7 +3048,7 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(now120), {
     vi: 'Viên nang mềm NOW Vitamin D3 5000 IU 120 Viên',
     en: 'NOW Vitamin D3 5000 IU 120 Viên Softgel',
-    cs: 'Měkká tobolka NOW Vitamin D3 5000 IU 120 Viên',
+    cs: 'Viên nang mềm NOW Vitamin D3 5000 IU 120 Viên',
   });
 
   const blackmores90 = {
@@ -3066,7 +3066,7 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(blackmores90), {
     vi: 'Viên nang Blackmores Evening Primrose Oil 90 viên',
     en: 'Blackmores Evening Primrose Oil 90 viên Capsule',
-    cs: 'Kapsle Blackmores Evening Primrose Oil 90 viên',
+    cs: 'Viên nang Blackmores Evening Primrose Oil 90 viên',
   });
 
   const kirkland200 = {
@@ -3084,7 +3084,7 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(kirkland200), {
     vi: 'Viên nang mềm Kirkland Signature Fish Oil 200 Viên',
     en: 'Kirkland Signature Fish Oil 200 Viên Softgel',
-    cs: 'Měkká tobolka Kirkland Signature Fish Oil 200 Viên',
+    cs: 'Viên nang mềm Kirkland Signature Fish Oil 200 Viên',
   });
 
   const bottleOf90 = {
@@ -3121,7 +3121,7 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(berocca10), {
     vi: 'Viên sủi Berocca Performance bổ sung vitamin và khoáng chất 10 viên',
     en: 'Berocca Performance bổ sung vitamin và khoáng chất Effervescent Tablet 10 viên',
-    cs: 'Šumivá tableta Berocca Performance bổ sung vitamin và khoáng chất 10 viên',
+    cs: 'Viên sủi Berocca Performance bổ sung vitamin và khoáng chất 10 viên',
   });
 
   const kudos30 = {
@@ -3156,7 +3156,7 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(blackmores50), {
     vi: 'Viên nén Blackmores Multivitamin for men 50 viên',
     en: 'Blackmores Multivitamin for men Tablet 50 viên',
-    cs: 'Tableta Blackmores Multivitamin for men 50 viên',
+    cs: 'Viên nén Blackmores Multivitamin for men 50 viên',
   });
 
   // Negative cases for trailing bare count stripping (nutrient/code markers & punctuation)

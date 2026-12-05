@@ -439,6 +439,32 @@ export function localizeDecimalPoints(
   return text.replace(/(?<=\d)\.(?=\d)/g, ',');
 }
 
+const DECIMAL_UNIT =
+  'GHz|MHz|kHz|Hz|GB|TB|MB|KB|Gbps|Mbps|mAh|Wh|nm|µm|mm|cm|km|ms|fps|MP|inch|in|kg|mg|g|ml|l|W|V|A|x|%';
+
+// A decimal point between digits that a unit, an inch mark, a ratio or an
+// f-number follows. A version ("One UI 6.1.1", "Bluetooth 5.3", "802.11ax") has
+// none of these and keeps its dot.
+const CS_DECIMAL_RE = new RegExp(
+  `(?<![\\d.,])(\\d+)\\.(\\d+)(?=\\s?-?(?:${DECIMAL_UNIT})(?![\\p{L}\\p{M}\\d])|["”″]|:\\d)`,
+  'gu'
+);
+const CS_F_NUMBER_RE = /(?<=\bf\/)(\d+)\.(\d+)/g;
+
+/**
+ * A spec value or label with the cs decimal comma on its measured numbers
+ * (`2.6GHz` is `2,6GHz`, `7.6-inch` is `7,6-inch`, `f/1.8` is `f/1,8`), the
+ * rest of the text untouched. vi/en get the input unchanged.
+ */
+export function localizeMeasuredDecimals(
+  text: string | null | undefined,
+  locale?: string | null
+): string {
+  if (typeof text !== 'string') return '';
+  if (!isCs(locale) || !text.includes('.')) return text;
+  return text.replace(CS_DECIMAL_RE, '$1,$2').replace(CS_F_NUMBER_RE, '$1,$2');
+}
+
 /**
  * Collapses runs of whitespace to one space, as `.replace(/\s+/g, ' ')` does
  * on vi/en. On cs a run that is only non-breaking spaces stays one U+00A0,
