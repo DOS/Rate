@@ -9,7 +9,7 @@ import {
 } from './bank-savings-locale';
 import { isVietnamese } from './content-lang';
 import { NBSP } from './locale-format';
-import { localizeVietnamCityNames } from './place-details';
+import { localizeVietnamCityNames } from './vietnam-city-names';
 import { type RateLocale, normalizeRateLocale } from './rate-i18n';
 import { trimOuterChars } from './string-trim';
 

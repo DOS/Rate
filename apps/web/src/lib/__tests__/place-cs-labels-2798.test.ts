@@ -6,8 +6,8 @@ import {
   formatPlaceLocationDisplay,
   formatVietnamDistrictLabel,
   formatVietnamProvinceLabel,
-  localizeVietnamCityNames,
 } from '../place-details';
+import { localizeVietnamCityNames } from '../vietnam-city-names';
 
 // DOS/Rate#2798: the Czech locale showed the English city and raw district names.
 
