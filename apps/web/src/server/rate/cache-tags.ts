@@ -7,7 +7,7 @@ import { itemSlugFromVariantSlug } from './item-model';
  * Enables surgical on-demand invalidation via `POST /api/v1/rate/revalidate`
  * whenever crawler workers or review triggers update master products, offers, or reviews.
  */
-export const RATE_CACHE_TAGS = {
+export const RATE_CACHE_TAGS = Object.freeze({
   PRODUCTS: 'rate:products',
   CATEGORIES: 'rate:categories',
   OFFERS: 'rate:offers',
@@ -16,17 +16,73 @@ export const RATE_CACHE_TAGS = {
   MERCHANTS: 'rate:merchants',
   STATS: 'rate:stats',
   DEALS: 'rate:deals',
-} as const;
+} as const);
 
 export type RateCanonicalCacheTag =
   (typeof RATE_CACHE_TAGS)[keyof typeof RATE_CACHE_TAGS];
 
-export function productCacheTag(slug: string): string {
-  return `rate:product:${String(slug ?? '')
+const SAFE_CACHE_TAG_REGEX = /^rate:[a-z0-9:._-]{1,150}$/i;
+const SAFE_ENTITY_TOKEN_REGEX = /^[a-z0-9._-]+$/i;
+const SAFE_MERCHANT_IDENTIFIER_REGEX = /^[a-z0-9:._-]+$/i;
+const UNSAFE_CACHE_PARAM_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'valueof',
+  'hasownproperty',
+]);
+const DEFAULT_RATE_DATA_CACHE_REVALIDATE_SEC = 300;
+const MAX_CACHE_KEY_PARTS = 100;
+const MAX_CACHE_TAGS = 100;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(record: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(record, key)
+    ? record[key]
+    : undefined;
+}
+
+function denseArrayElements(value: unknown, maxItems: number): unknown[] {
+  if (!Array.isArray(value)) return [];
+  const limit = Math.min(value.length, maxItems);
+  const out: unknown[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    if (Object.prototype.hasOwnProperty.call(value, i)) {
+      out.push(value[i]);
+    }
+  }
+  return out;
+}
+
+function isUnsafePrototypeKey(value: string): boolean {
+  return UNSAFE_CACHE_PARAM_KEYS.has(value.toLowerCase());
+}
+
+function normalizeCacheTagToken(raw: string, maxLength: number): string {
+  if (typeof raw !== 'string') return '';
+  const clean = raw
     .replace(/\p{Cc}+/gu, '')
     .trim()
     .toLowerCase()
-    .slice(0, 120)}`;
+    .slice(0, maxLength);
+  if (!clean) return '';
+  const segments = clean.split(':');
+  if (segments.some((seg) => isUnsafePrototypeKey(seg))) {
+    return '';
+  }
+  return clean;
+}
+
+export function productCacheTag(slug: string): string {
+  return `rate:product:${normalizeCacheTagToken(slug, 120)}`;
 }
 
 /**
@@ -34,27 +90,15 @@ export function productCacheTag(slug: string): string {
  * refresh them without flushing every product's reviews (DOS/Rate#1306).
  */
 export function masterReviewsCacheTag(masterId: string): string {
-  return `rate:reviews:${String(masterId ?? '')
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .toLowerCase()
-    .slice(0, 120)}`;
+  return `rate:reviews:${normalizeCacheTagToken(masterId, 120)}`;
 }
 
 export function categoryCacheTag(categorySlug: string): string {
-  return `rate:category:${String(categorySlug ?? '')
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .toLowerCase()
-    .slice(0, 60)}`;
+  return `rate:category:${normalizeCacheTagToken(categorySlug, 60)}`;
 }
 
 export function merchantCacheTag(merchantId: string): string {
-  return `rate:merchant:${String(merchantId ?? '')
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .toLowerCase()
-    .slice(0, 120)}`;
+  return `rate:merchant:${normalizeCacheTagToken(merchantId, 120)}`;
 }
 
 export interface RevalidationTargetsInput {
@@ -65,22 +109,19 @@ export interface RevalidationTargetsInput {
   paths?: readonly string[];
 }
 
-const SAFE_CACHE_TAG_REGEX = /^rate:[a-z0-9:._-]{1,150}$/i;
-const SAFE_ENTITY_TOKEN_REGEX = /^[a-z0-9._-]+$/i;
-const SAFE_MERCHANT_IDENTIFIER_REGEX = /^[a-z0-9:._-]+$/i;
-const UNSAFE_CACHE_PARAM_KEYS = new Set([
-  '__proto__',
-  'constructor',
-  'prototype',
-]);
-
 export function canonicalizeCacheParams(
   value: unknown,
   depth = 0,
   seen: WeakSet<object> = new WeakSet<object>()
 ): string {
+  const safeDepth =
+    typeof depth === 'number' && Number.isFinite(depth) && depth >= 0
+      ? Math.trunc(depth)
+      : 0;
+  const safeSeen = seen instanceof WeakSet ? seen : new WeakSet<object>();
+
   if (value === null || value === undefined) {
-    return depth === 0 ? '{}' : 'null';
+    return safeDepth === 0 ? '{}' : 'null';
   }
   if (typeof value === 'string') {
     return JSON.stringify(value.replace(/\p{Cc}+/gu, '').slice(0, 500));
@@ -91,40 +132,60 @@ export function canonicalizeCacheParams(
   if (typeof value === 'bigint') {
     return JSON.stringify(value.toString());
   }
-  if (typeof value !== 'object') {
-    return JSON.stringify(value) ?? 'null';
+  if (typeof value === 'boolean') {
+    return value ? 'true' : 'false';
   }
-  if (seen.has(value)) {
+  if (typeof value !== 'object') {
+    return 'null';
+  }
+  if (safeSeen.has(value)) {
     return '"[Circular]"';
   }
-  if (depth > 6) {
+  if (safeDepth > 6) {
     return '"[MaxDepth]"';
   }
-  seen.add(value);
+  safeSeen.add(value);
   try {
     if (Array.isArray(value)) {
-      return `[${value
-        .slice(0, 100)
-        .map((item) => canonicalizeCacheParams(item, depth + 1, seen))
-        .join(',')}]`;
+      const limit = Math.min(value.length, 100);
+      const serializedItems: string[] = [];
+      for (let i = 0; i < limit; i += 1) {
+        const item = Object.prototype.hasOwnProperty.call(value, i)
+          ? value[i]
+          : undefined;
+        serializedItems.push(
+          canonicalizeCacheParams(item, safeDepth + 1, safeSeen)
+        );
+      }
+      return `[${serializedItems.join(',')}]`;
     }
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(
-        ([key, val]) =>
-          val !== undefined &&
-          !UNSAFE_CACHE_PARAM_KEYS.has(key) &&
-          key.length <= 128
-      )
-      .sort(([keyA], [keyB]) => keyA.localeCompare(keyB))
-      .slice(0, 60);
-    return `{${entries
+    if (!isPlainRecord(value)) {
+      return safeDepth === 0 ? '{}' : 'null';
+    }
+    const entries: Array<[string, unknown]> = [];
+    for (const key of Object.keys(value)) {
+      if (
+        !Object.prototype.hasOwnProperty.call(value, key) ||
+        key.length > 128 ||
+        isUnsafePrototypeKey(key)
+      ) {
+        continue;
+      }
+      const propValue = ownProp(value, key);
+      if (propValue !== undefined) {
+        entries.push([key, propValue]);
+      }
+    }
+    entries.sort(([keyA], [keyB]) => keyA.localeCompare(keyB));
+    const bounded = entries.slice(0, 60);
+    return `{${bounded
       .map(
         ([key, val]) =>
-          `${JSON.stringify(key)}:${canonicalizeCacheParams(val, depth + 1, seen)}`
+          `${JSON.stringify(key)}:${canonicalizeCacheParams(val, safeDepth + 1, safeSeen)}`
       )
       .join(',')}}`;
   } finally {
-    seen.delete(value);
+    safeSeen.delete(value);
   }
 }
 
@@ -138,6 +199,8 @@ export function isSafeRevalidationPath(rawPath: string): boolean {
   }
   if (/(?:^|\/)\.\.?(?:\/|$)/.test(clean)) return false;
   if (/%(?:2e|2f|5c|00)/i.test(clean)) return false;
+  const segments = clean.split('/').filter(Boolean);
+  if (segments.some((seg) => isUnsafePrototypeKey(seg))) return false;
   return true;
 }
 
@@ -145,19 +208,21 @@ export function resolveRevalidationTargets(input: RevalidationTargetsInput): {
   tags: string[];
   paths: string[];
 } {
-  const safeInput =
-    input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const safeInput = isPlainRecord(input) ? input : null;
+  if (!safeInput) {
+    return { tags: [], paths: [] };
+  }
   const tagSet = new Set<string>();
   const pathSet = new Set<string>();
 
   const isSafeColonSegment = (seg: string): boolean =>
     Boolean(seg) &&
     /[a-z0-9]/i.test(seg) &&
-    !UNSAFE_CACHE_PARAM_KEYS.has(seg.toLowerCase()) &&
+    !isUnsafePrototypeKey(seg) &&
     !/^(?:0+|null|undefined|nan|true|false|-+|_+|:+|\.+)$/i.test(seg);
 
-  const rawTags = Array.isArray(safeInput.tags) ? safeInput.tags : [];
-  for (const tag of rawTags.slice(0, 50)) {
+  const rawTags = denseArrayElements(ownProp(safeInput, 'tags'), 50);
+  for (const tag of rawTags) {
     if (typeof tag !== 'string') continue;
     const clean = tag.trim().toLowerCase();
     const suffix = clean.startsWith('rate:') ? clean.slice(5) : '';
@@ -172,8 +237,8 @@ export function resolveRevalidationTargets(input: RevalidationTargetsInput): {
       tagSet.add(clean);
     }
   }
-  const rawSlugs = Array.isArray(safeInput.slugs) ? safeInput.slugs : [];
-  for (const slug of rawSlugs.slice(0, 50)) {
+  const rawSlugs = denseArrayElements(ownProp(safeInput, 'slugs'), 50);
+  for (const slug of rawSlugs) {
     if (typeof slug !== 'string') continue;
     const clean = slug.trim();
     if (
@@ -187,11 +252,15 @@ export function resolveRevalidationTargets(input: RevalidationTargetsInput): {
     ) {
       continue;
     }
-    tagSet.add(productCacheTag(clean));
+    const productTag = productCacheTag(clean);
+    if (productTag !== 'rate:product:') tagSet.add(productTag);
     // A variant's change also refreshes its Item page
     // (design doc 5.1 "Cache", DOS/Rate#1153).
     const itemSlug = itemSlugFromVariantSlug(clean);
-    if (itemSlug !== clean) tagSet.add(productCacheTag(itemSlug));
+    if (itemSlug !== clean && isSafeColonSegment(itemSlug)) {
+      const itemTag = productCacheTag(itemSlug);
+      if (itemTag !== 'rate:product:') tagSet.add(itemTag);
+    }
     tagSet.add(RATE_CACHE_TAGS.PRODUCTS);
     tagSet.add(RATE_CACHE_TAGS.OFFERS);
     tagSet.add(RATE_CACHE_TAGS.PRICE_HISTORY);
@@ -199,10 +268,11 @@ export function resolveRevalidationTargets(input: RevalidationTargetsInput): {
     tagSet.add(RATE_CACHE_TAGS.DEALS);
     tagSet.add(RATE_CACHE_TAGS.STATS);
   }
-  const rawCategories = Array.isArray(safeInput.categories)
-    ? safeInput.categories
-    : [];
-  for (const cat of rawCategories.slice(0, 20)) {
+  const rawCategories = denseArrayElements(
+    ownProp(safeInput, 'categories'),
+    20
+  );
+  for (const cat of rawCategories) {
     if (typeof cat !== 'string') continue;
     const clean = cat.trim();
     if (
@@ -216,16 +286,15 @@ export function resolveRevalidationTargets(input: RevalidationTargetsInput): {
     ) {
       continue;
     }
-    tagSet.add(categoryCacheTag(clean));
+    const catTag = categoryCacheTag(clean);
+    if (catTag !== 'rate:category:') tagSet.add(catTag);
     tagSet.add(RATE_CACHE_TAGS.CATEGORIES);
     tagSet.add(RATE_CACHE_TAGS.PRODUCTS);
     tagSet.add(RATE_CACHE_TAGS.DEALS);
     tagSet.add(RATE_CACHE_TAGS.STATS);
   }
-  const rawMerchants = Array.isArray(safeInput.merchants)
-    ? safeInput.merchants
-    : [];
-  for (const merchantId of rawMerchants.slice(0, 50)) {
+  const rawMerchants = denseArrayElements(ownProp(safeInput, 'merchants'), 50);
+  for (const merchantId of rawMerchants) {
     if (typeof merchantId !== 'string') continue;
     const clean = merchantId.trim();
     const segments = clean ? clean.split(':') : [];
@@ -243,15 +312,16 @@ export function resolveRevalidationTargets(input: RevalidationTargetsInput): {
     ) {
       continue;
     }
-    tagSet.add(merchantCacheTag(clean));
+    const merchTag = merchantCacheTag(clean);
+    if (merchTag !== 'rate:merchant:') tagSet.add(merchTag);
     tagSet.add(RATE_CACHE_TAGS.MERCHANTS);
     tagSet.add(RATE_CACHE_TAGS.OFFERS);
     tagSet.add(RATE_CACHE_TAGS.PRICE_HISTORY);
     tagSet.add(RATE_CACHE_TAGS.DEALS);
     tagSet.add(RATE_CACHE_TAGS.STATS);
   }
-  const rawPaths = Array.isArray(safeInput.paths) ? safeInput.paths : [];
-  for (const p of rawPaths.slice(0, 50)) {
+  const rawPaths = denseArrayElements(ownProp(safeInput, 'paths'), 50);
+  for (const p of rawPaths) {
     if (typeof p !== 'string') continue;
     const clean = p.trim();
     if (isSafeRevalidationPath(clean)) {
@@ -279,9 +349,43 @@ export function withRateDataCache<TArgs extends unknown[], TResult>(
   keyParts: readonly string[],
   options: RateDataCacheOptions
 ): (...args: TArgs) => Promise<TResult> {
-  const cachedFn = unstable_cache(fn, [...keyParts], {
-    revalidate: options.revalidate,
-    tags: [...options.tags],
+  if (typeof fn !== 'function') {
+    throw new TypeError('withRateDataCache requires a function');
+  }
+
+  const safeKeyParts: string[] = [];
+  for (const part of denseArrayElements(keyParts, MAX_CACHE_KEY_PARTS)) {
+    if (typeof part !== 'string') continue;
+    const clean = part.replace(/\p{Cc}+/gu, '');
+    if (isUnsafePrototypeKey(clean.trim())) continue;
+    safeKeyParts.push(clean);
+  }
+
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const rawRevalidate = safeOptions
+    ? ownProp(safeOptions, 'revalidate')
+    : undefined;
+  const revalidate =
+    typeof rawRevalidate === 'number' &&
+    Number.isFinite(rawRevalidate) &&
+    rawRevalidate > 0
+      ? rawRevalidate
+      : DEFAULT_RATE_DATA_CACHE_REVALIDATE_SEC;
+
+  const rawTags = safeOptions ? ownProp(safeOptions, 'tags') : undefined;
+  const safeTags: string[] = [];
+  for (const tag of denseArrayElements(rawTags, MAX_CACHE_TAGS)) {
+    if (typeof tag !== 'string') continue;
+    const clean = tag.replace(/\p{Cc}+/gu, '').trim();
+    if (!clean || clean.split(':').some((seg) => isUnsafePrototypeKey(seg))) {
+      continue;
+    }
+    safeTags.push(clean);
+  }
+
+  const cachedFn = unstable_cache(fn, safeKeyParts, {
+    revalidate,
+    tags: safeTags,
   });
 
   return async (...args: TArgs): Promise<TResult> => {
