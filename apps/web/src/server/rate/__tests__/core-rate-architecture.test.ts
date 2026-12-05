@@ -13344,10 +13344,8 @@ async function runCoreArchitectureSuite() {
     assert.equal(sanitizeHeroInspectorPriceVnd(18_990_000.4), 18_990_000);
     assert.equal(sanitizeHeroInspectorPriceVnd(-100), 0);
     assert.equal(sanitizeHeroInspectorRating(4.8, 4.2), 4.8);
-    assert.equal(sanitizeHeroInspectorRating(0, 6.4, 3), 3.2);
-    assert.equal(sanitizeHeroInspectorRating(0, 4.2), 0);
-    assert.equal(sanitizeHeroInspectorRating(0, 5, 0), 0);
-    assert.equal(sanitizeHeroInspectorRating(0, 4.2, 3), 4.2);
+    // No review count, no marketplace star (DOS/Rate#2872).
+    assert.equal(sanitizeHeroInspectorRating(0, 6.4), 0);
     assert.equal(sanitizeHeroInspectorRating(-1, Number.NaN), 0);
 
     console.log(
