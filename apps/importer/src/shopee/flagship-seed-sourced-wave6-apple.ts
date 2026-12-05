@@ -334,7 +334,6 @@ const IPAD_PRO_M4_11: FlagshipDeviceSeed = {
     },
     design: {
       dimensions: '249.7 x 177.5 x 5.3 mm',
-      weight_g: 444,
       materials: '100% recycled aluminium enclosure',
       build: 'Weight: 444 g (Wi-Fi) or 446 g (Wi-Fi + Cellular)',
       biometrics: 'Face ID',
