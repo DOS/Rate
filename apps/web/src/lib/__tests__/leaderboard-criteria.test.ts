@@ -289,10 +289,23 @@ assert.equal(
 );
 assert.equal(withRatings({ rating_score: 0, user_rating_weighted: 4.3 }), 4.3);
 // A zero weighted rating falls back to the average, then scaled: 9/10 is 4.5.
-assert.equal(withRatings({ user_rating_weighted: 0, average_rating: 9 }), 4.5);
+// The average counts only with reviews behind it (DOS/Rate#2872).
+assert.equal(
+  withRatings({ user_rating_weighted: 0, average_rating: 9, total_reviews: 5 }),
+  4.5
+);
+assert.equal(
+  withRatings({ user_rating_weighted: 0, average_rating: 9, total_reviews: 0 }),
+  0
+);
+assert.equal(withRatings({ user_rating_weighted: 0, average_rating: 9 }), 0);
 // A 0-100 average is 4.5 too; the engine used to read anything above 10 as 0.
 assert.equal(
-  withRatings({ user_rating_weighted: null, average_rating: 90 }),
+  withRatings({
+    user_rating_weighted: null,
+    average_rating: 90,
+    total_reviews: 5,
+  }),
   4.5
 );
 assert.equal(

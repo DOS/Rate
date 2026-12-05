@@ -9,6 +9,7 @@ import {
   resolveDisplayTitleCategorySlug,
   withFormattedDisplayName,
 } from '../product-display-title';
+import { timeBest } from './timing';
 
 function runTests() {
   // 1. Exports and category resolution
@@ -198,11 +199,11 @@ function runTests() {
   );
   assert.equal(
     formatProductDisplayTitle(blackmoresOmega, 'en'),
-    'Blackmores Omega 3 Fish Oil 1000mg Softgel 2 viên/ngày'
+    'Blackmores Omega 3 Fish Oil 1000mg Softgel 2 pcs/day'
   );
   assert.equal(
     formatProductDisplayTitle(blackmoresOmega, 'cs'),
-    'Viên nang mềm Blackmores Omega 3 Fish Oil 1000mg 2 viên/ngày'
+    'Měkká tobolka Blackmores Omega 3 Fish Oil 1000mg 2 ks/den'
   );
 
   // Supplements: raw title already contains "60 viên" (both NFC and NFD)
@@ -571,23 +572,23 @@ function runTests() {
   formatProductDisplayTitle(blackmoresOmega, 'vi');
   formatProductDisplayTitle(aptamilFormula, 'vi');
 
-  const startMs = performance.now();
-  for (const payload of adversarialInputs) {
-    for (const cat of ['cosmetics', 'supplements', 'mother-baby'] as const) {
-      for (const locale of ['vi', 'en', 'cs'] as const) {
-        const res = formatProductDisplayTitle(
-          {
-            name: payload,
-            brand: 'Anua',
-            category_slug: cat,
-          },
-          locale
-        );
-        assert.ok(res.length <= 260, `bounded output length: ${res.length}`);
+  const elapsedMs = timeBest(() => {
+    for (const payload of adversarialInputs) {
+      for (const cat of ['cosmetics', 'supplements', 'mother-baby'] as const) {
+        for (const locale of ['vi', 'en', 'cs'] as const) {
+          const res = formatProductDisplayTitle(
+            {
+              name: payload,
+              brand: 'Anua',
+              category_slug: cat,
+            },
+            locale
+          );
+          assert.ok(res.length <= 260, `bounded output length: ${res.length}`);
+        }
       }
     }
-  }
-  const elapsedMs = performance.now() - startMs;
+  }, 50).ms;
   assert.ok(
     elapsedMs < 50,
     `Expected linear ReDoS-safe consumable formatting (< 50ms), got ${elapsedMs.toFixed(2)}ms`

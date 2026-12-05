@@ -128,6 +128,7 @@ async function main() {
     resolveCompareEffectiveUserRating({
       user_rating_weighted: 0,
       average_rating: 4.5,
+      total_reviews: 5,
     } as never),
     4.5
   );

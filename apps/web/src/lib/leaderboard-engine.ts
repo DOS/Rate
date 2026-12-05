@@ -498,6 +498,7 @@ function toSafeProductSnapshot(rawItem: unknown): MasterProduct {
   const rawRatingScore = ownEntry(rawItem, 'rating_score');
   const rawUserRatingWeighted = ownEntry(rawItem, 'user_rating_weighted');
   const rawAverageRating = ownEntry(rawItem, 'average_rating');
+  const rawTotalReviews = ownEntry(rawItem, 'total_reviews');
 
   return {
     slug: typeof rawSlug === 'string' ? rawSlug : '',
@@ -517,6 +518,10 @@ function toSafeProductSnapshot(rawItem: unknown): MasterProduct {
       : {}),
     ...(rawAverageRating !== undefined
       ? { average_rating: rawAverageRating }
+      : {}),
+    // The marketplace average counts only with reviews behind it (DOS/Rate#2872).
+    ...(rawTotalReviews !== undefined
+      ? { total_reviews: rawTotalReviews }
       : {}),
   } as unknown as MasterProduct;
 }

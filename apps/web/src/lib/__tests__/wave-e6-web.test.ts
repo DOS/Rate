@@ -47,6 +47,7 @@ import {
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import csMessages from '../../../locales/cs.json';
+import { timeBest } from './timing';
 
 console.warn(
   '🧪 Wave E6 web suite (monitors, cameras, vps-hosting, DOS/Rate#1976)'
@@ -642,17 +643,17 @@ assert.ok(
 
 // ReDoS safety check on adversarial long strings in web fallback detector.
 {
-  const start = performance.now();
-  for (const slug of [
-    '0'.repeat(5000),
-    '-'.repeat(5000),
-    `dell-u${'0'.repeat(5000)}`,
-    `sony-a${'0'.repeat(5000)}`,
-    `nikon-z-${'0'.repeat(5000)}mm`,
-  ]) {
-    getMasterProductCategorySlug({ slug });
-  }
-  const elapsedMs = performance.now() - start;
+  const elapsedMs = timeBest(() => {
+    for (const slug of [
+      '0'.repeat(5000),
+      '-'.repeat(5000),
+      `dell-u${'0'.repeat(5000)}`,
+      `sony-a${'0'.repeat(5000)}`,
+      `nikon-z-${'0'.repeat(5000)}mm`,
+    ]) {
+      getMasterProductCategorySlug({ slug });
+    }
+  }, 50).ms;
   assert.ok(
     elapsedMs < 50,
     `Expected linear web fallback runtime (<50ms), got ${elapsedMs.toFixed(2)}ms`

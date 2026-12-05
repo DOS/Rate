@@ -7394,6 +7394,7 @@ async function runCoreArchitectureSuite() {
       domain542.resolveCompareEffectiveUserRating({
         user_rating_weighted: 0,
         average_rating: 9.0,
+        total_reviews: 5,
       }),
       4.5,
       'resolveCompareEffectiveUserRating must fall back to normalized average_rating when user_rating_weighted is 0 (#542)'
@@ -8883,26 +8884,34 @@ async function runCoreArchitectureSuite() {
       }
     );
 
-    // A database that never answers fails at the timeout.
-    await withHealthDatabase(
-      (_url, init) =>
-        new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () =>
-            reject(new DOMException('aborted', 'AbortError'))
+    // A database that never answers fails at the timeout. The probe's own timer
+    // is unref'd (it must not hold a server open), so with a stub that never
+    // settles nothing else keeps the event loop alive and Node would exit with
+    // code 0 before the assertions run (DOS/Rate#2909): hold it open here.
+    const keepAlive = setInterval(() => undefined, 1_000);
+    try {
+      await withHealthDatabase(
+        (_url, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('aborted', 'AbortError'))
+            );
+          }),
+        async () => {
+          const started = Date.now();
+          const res = await route829.GET();
+          const took = Date.now() - started;
+          assert.equal(res.status, 503);
+          assert.ok(
+            took >= healthMod.DATABASE_CHECK_TIMEOUT_MS - 50 &&
+              took < healthMod.DATABASE_CHECK_TIMEOUT_MS + 2000,
+            `timed out after ${took} ms`
           );
-        }),
-      async () => {
-        const started = Date.now();
-        const res = await route829.GET();
-        const took = Date.now() - started;
-        assert.equal(res.status, 503);
-        assert.ok(
-          took >= healthMod.DATABASE_CHECK_TIMEOUT_MS - 50 &&
-            took < healthMod.DATABASE_CHECK_TIMEOUT_MS + 2000,
-          `timed out after ${took} ms`
-        );
-      }
-    );
+        }
+      );
+    } finally {
+      clearInterval(keepAlive);
+    }
   }
 
   console.log(
@@ -9753,6 +9762,7 @@ async function runCoreArchitectureSuite() {
           expert_rating: true as unknown as number,
           user_rating_weighted: '4.8' as unknown as number,
           average_rating: 4.5,
+          total_reviews: 12,
         } as unknown as import('../../../lib/rate-api').MasterProduct,
         offers: [
           {
@@ -13342,7 +13352,8 @@ async function runCoreArchitectureSuite() {
     assert.equal(sanitizeHeroInspectorPriceVnd(18_990_000.4), 18_990_000);
     assert.equal(sanitizeHeroInspectorPriceVnd(-100), 0);
     assert.equal(sanitizeHeroInspectorRating(4.8, 4.2), 4.8);
-    assert.equal(sanitizeHeroInspectorRating(0, 6.4), 5);
+    // No review count, no marketplace star (DOS/Rate#2872).
+    assert.equal(sanitizeHeroInspectorRating(0, 6.4), 0);
     assert.equal(sanitizeHeroInspectorRating(-1, Number.NaN), 0);
 
     console.log(

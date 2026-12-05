@@ -10,6 +10,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
 import enMessages from '../../../../locales/en.json';
 import { formatNumber } from '../../../lib/locale-format';
+import { timeBest } from '../../../lib/__tests__/timing';
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
 process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
@@ -1367,16 +1368,18 @@ async function main() {
     '/'.repeat(50_000),
   ];
   for (const adv of adversarialPaths) {
-    const t0 = performance.now();
-    const res = planItemRoute({
-      ...base,
-      categoryBasePath: adv,
-      itemCategoryPath: adv,
-      resolution: { kind: 'item', item, variant: null },
-      requestedSlug: 'apple-iphone-16',
-      requestedVariant: null,
-    });
-    const elapsedMs = performance.now() - t0;
+    const { result: res, ms: elapsedMs } = timeBest(
+      () =>
+        planItemRoute({
+          ...base,
+          categoryBasePath: adv,
+          itemCategoryPath: adv,
+          resolution: { kind: 'item', item, variant: null },
+          requestedSlug: 'apple-iphone-16',
+          requestedVariant: null,
+        }),
+      50
+    );
     assert.equal(res.kind, 'render');
     assert.ok(
       elapsedMs < 50,

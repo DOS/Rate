@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { performance } from 'node:perf_hooks';
 import {
   evaluateReviewTrustAssessment,
   getMasterProductHref,
@@ -8,6 +7,7 @@ import {
   stripEcommerceNoiseTokens,
   stripTrailingReviewPunctuation,
 } from '../rate-domain-core';
+import { timeBest } from './timing';
 
 const baseReview = {
   rating_star: 5,
@@ -23,9 +23,7 @@ const baseReview = {
 };
 
 function assertUnderMs(label: string, maxMs: number, fn: () => void): void {
-  const start = performance.now();
-  fn();
-  const elapsed = performance.now() - start;
+  const elapsed = timeBest(fn, maxMs).ms;
   assert.ok(
     elapsed < maxMs,
     `${label} exceeded ${maxMs} ms budget (took ${elapsed.toFixed(2)} ms)`

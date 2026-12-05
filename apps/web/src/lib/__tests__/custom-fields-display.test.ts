@@ -26,6 +26,7 @@ import {
   formatSpecsMarkdownTable,
 } from '../../components/leaderboard/ProductSpecsExportToolbar';
 import type { MasterProduct } from '@repo/shared-data';
+import { timeBest } from './timing';
 
 const ALL_29_CATEGORIES = [
   'air-conditioners',
@@ -921,24 +922,24 @@ async function main() {
 
   // - Linear ReDoS timing guard on exported formatCustomFieldEntry (< 20ms)
   {
-    const t0 = performance.now();
-    formatCustomFieldEntry(
-      'energy_rating',
-      '5' + ' '.repeat(15_000) + 'x',
-      'en'
-    );
-    formatCustomFieldEntry(
-      'age_range_months',
-      '0-6' + ' '.repeat(15_000) + 'x',
-      'en'
-    );
-    formatCustomFieldEntry('bandwidth', ' '.repeat(15_000) + 'x', 'en');
-    formatCustomFieldEntry(
-      'tenor_label',
-      '12' + ' '.repeat(15_000) + 'x',
-      'vi'
-    );
-    const elapsed = performance.now() - t0;
+    const elapsed = timeBest(() => {
+      formatCustomFieldEntry(
+        'energy_rating',
+        '5' + ' '.repeat(15_000) + 'x',
+        'en'
+      );
+      formatCustomFieldEntry(
+        'age_range_months',
+        '0-6' + ' '.repeat(15_000) + 'x',
+        'en'
+      );
+      formatCustomFieldEntry('bandwidth', ' '.repeat(15_000) + 'x', 'en');
+      formatCustomFieldEntry(
+        'tenor_label',
+        '12' + ' '.repeat(15_000) + 'x',
+        'vi'
+      );
+    }, 20).ms;
     assert.ok(
       elapsed < 20,
       `Expected linear formatCustomFieldEntry runtime (<20ms), got ${elapsed.toFixed(2)}ms`

@@ -71,6 +71,7 @@ const PRODUCT_POLLUTION_GUARD_KEYS = [
   'rating_score',
   'user_rating_weighted',
   'average_rating',
+  'total_reviews',
   'storage_gb',
   'screen_size_inch',
   'entity_type',
