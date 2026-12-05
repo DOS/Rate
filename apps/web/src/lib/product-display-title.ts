@@ -4697,6 +4697,10 @@ function formatVpsHostingTitle(
   return finalizeServiceTitle(base, trailing, locale);
 }
 
+// Vietnamese words without diacritics that a name can carry (`2 trong 1`).
+const VI_UNACCENTED_WORD_RE =
+  /(?<![\p{L}\p{M}])(?:trong|voi|hop|goi|vien|mieng|chai|tui)(?![\p{L}\p{M}])/iu;
+
 /**
  * Consumable product names are a brand plus a Vietnamese description. On cs
  * the category noun is swapped in front of that description, which leaves a
@@ -4705,10 +4709,6 @@ function formatVpsHostingTitle(
  * translated, so the cleaned Vietnamese title stands whole (DOS/Rate#2800).
  * The en titles keep their own rules.
  */
-// Vietnamese words without diacritics that a name can carry (`2 trong 1`).
-const VI_UNACCENTED_WORD_RE =
-  /(?<![\p{L}\p{M}])(?:trong|voi|hop|goi|vien|mieng|chai|tui)(?![\p{L}\p{M}])/iu;
-
 function keepNameWhenHalfTranslated(
   locale: FormatLocale,
   format: (locale: FormatLocale) => string
