@@ -1448,10 +1448,100 @@ async function main() {
       });
       assert.equal(countsUnderPollution['bank-1'], 1);
 
-      // Polluted Object.prototype.client / rpc / from must not be picked up from `{}` deps or `{}` client
+      // Class-based client (SupabaseClient pattern) works with `this` binding even under Object.prototype pollution
+      class ClassBankClient {
+        private readonly facetCount: number;
+        private readonly bankUuid: string;
+        constructor(facetCount: number, bankUuid: string) {
+          this.facetCount = facetCount;
+          this.bankUuid = bankUuid;
+        }
+        async rpc(fn: string) {
+          if (fn === 'get_bank_type_facets') {
+            return {
+              data: [{ bank_type: 'state_owned', count: this.facetCount }],
+              error: null,
+            };
+          }
+          return { data: [this.bankUuid], error: null };
+        }
+        from(table: string) {
+          if (table === 'categories') {
+            return makeStubQuery(async () => ({
+              data: [
+                { id: catBanksId, slug: 'banks' },
+                { id: catCreditCardsId, slug: 'credit-cards' },
+              ],
+              error: null,
+            }));
+          }
+          if (table === 'item_relations') {
+            return makeStubQuery(async () => ({
+              data: [{ target_item_id: this.bankUuid, source_item_id: ccPub1 }],
+              error: null,
+            }));
+          }
+          if (table === 'items') {
+            return makeStubQuery(async ({ ins }) => {
+              if (Array.isArray(ins.slug)) {
+                return {
+                  data: [{ id: this.bankUuid, slug: 'bank-1' }],
+                  error: null,
+                };
+              }
+              return {
+                data: [{ id: ccPub1, category_id: catCreditCardsId }],
+                error: null,
+              };
+            });
+          }
+          throw new Error(`Unexpected table ${table}`);
+        }
+      }
+      class SubclassBankClient extends ClassBankClient {}
+
+      const classClient = new ClassBankClient(4, bankIds[0]!);
+      const subclassClient = new SubclassBankClient(7, bankIds[0]!);
+      assert.deepEqual(
+        await getBankTypeFacets({
+          client: classClient as unknown as BankDirectoryClient,
+        }),
+        [{ bank_type: 'state_owned', bank_count: 4 }]
+      );
+      assert.deepEqual(
+        await getBankTypeFacets(
+          makeNullProto({
+            client: subclassClient as unknown as BankDirectoryClient,
+          })
+        ),
+        [{ bank_type: 'state_owned', bank_count: 7 }]
+      );
+      assert.deepEqual(
+        await getBankItemIdsByType('state_owned', {
+          client: classClient as unknown as BankDirectoryClient,
+        }),
+        [bankIds[0]!]
+      );
+      const classBatchCounts = await getBankProductCountsBatch(['bank-1'], {
+        client: classClient as unknown as BankDirectoryClient,
+      });
+      assert.equal(Object.getPrototypeOf(classBatchCounts), null);
+      assert.equal(classBatchCounts['bank-1'], 1);
+
+      // Polluted Object.prototype.client / rpc / from must not be picked up from `{}` deps, `{}` client, or non-client objects
       await assert.rejects(() => getBankTypeFacets({}));
       await assert.rejects(() =>
         getBankTypeFacets({ client: {} as unknown as BankDirectoryClient })
+      );
+      await assert.rejects(() =>
+        getBankTypeFacets({
+          client: Object.create(null) as unknown as BankDirectoryClient,
+        })
+      );
+      await assert.rejects(() =>
+        getBankTypeFacets({
+          client: new Date() as unknown as BankDirectoryClient,
+        })
       );
       await assert.rejects(() =>
         getBankProductCountsBatch(['bank-1'], {

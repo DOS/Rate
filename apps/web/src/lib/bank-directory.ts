@@ -77,32 +77,58 @@ function denseArrayElements(value: unknown): unknown[] {
   return out;
 }
 
+function resolveClientMethod<T extends (...args: never[]) => unknown>(
+  target: object,
+  methodName: 'rpc' | 'from'
+): T | null {
+  let cur: object | null = target;
+  while (cur && cur !== Object.prototype) {
+    if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+      const fn = (cur as Record<string, unknown>)[methodName];
+      return typeof fn === 'function' ? (fn as T) : null;
+    }
+    cur = Object.getPrototypeOf(cur);
+  }
+  return null;
+}
+
+function wrapBankClient(candidate: unknown): BankDirectoryClient | null {
+  if (
+    typeof candidate !== 'object' ||
+    candidate === null ||
+    Array.isArray(candidate)
+  ) {
+    return null;
+  }
+  const rpc = resolveClientMethod<BankDirectoryClient['rpc']>(candidate, 'rpc');
+  const from = resolveClientMethod<BankDirectoryClient['from']>(
+    candidate,
+    'from'
+  );
+  if (!rpc && !from) {
+    return null;
+  }
+  return {
+    rpc: rpc
+      ? (...args) => rpc.apply(candidate, args)
+      : () => {
+          throw new Error('BankDirectoryClient.rpc is not a function');
+        },
+    from: from
+      ? (...args) => from.apply(candidate, args)
+      : () => {
+          throw new Error('BankDirectoryClient.from is not a function');
+        },
+  };
+}
+
 function resolveClient(deps?: {
   readonly client?: BankDirectoryClient;
 }): BankDirectoryClient {
   if (isPlainRecord(deps)) {
-    const candidate = ownProp(deps, 'client');
-    if (isPlainRecord(candidate)) {
-      const rpc = ownProp(candidate, 'rpc');
-      const from = ownProp(candidate, 'from');
-      if (typeof rpc === 'function' || typeof from === 'function') {
-        return {
-          rpc:
-            typeof rpc === 'function'
-              ? (...args) =>
-                  (rpc as BankDirectoryClient['rpc']).apply(candidate, args)
-              : () => {
-                  throw new Error('BankDirectoryClient.rpc is not a function');
-                },
-          from:
-            typeof from === 'function'
-              ? (...args) =>
-                  (from as BankDirectoryClient['from']).apply(candidate, args)
-              : () => {
-                  throw new Error('BankDirectoryClient.from is not a function');
-                },
-        };
-      }
+    const wrapped = wrapBankClient(ownProp(deps, 'client'));
+    if (wrapped) {
+      return wrapped;
     }
   }
   return getRateClient() as unknown as BankDirectoryClient;
