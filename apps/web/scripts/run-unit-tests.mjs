@@ -8,11 +8,22 @@
 //   pnpm --filter @repo/web test -- seo plural   only files whose path contains a word
 //   pnpm --filter @repo/web test -- --list    print the discovered files and stop
 //
+// A file that exits 0 must also have run to its end (DOS/Rate#2909, #2911): a
+// script-style file ends by printing its own completion line, e.g.
+// `console.log('✅ place seo suite passed');`, as the last "passed" / ✅ line it
+// prints; a `node:test` file must print its test summary. The runner fails a
+// file without that evidence. Rule and details: scripts/lib/test-completion.mjs.
+//
 // e2e specs live in `e2e/` (Playwright) and are never picked up here.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  completionLine,
+  importsNodeTest,
+  incompleteReason,
+} from '../../../scripts/lib/test-completion.mjs';
 
 const webRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const srcRoot = join(webRoot, 'src');
@@ -39,27 +50,12 @@ export function discoverUnitTests(root = srcRoot) {
 }
 
 /**
- * The line a test file prints when it has run to the end: the first string of
- * the last `console.log/warn/info(...)` in the source that says "passed" or
- * carries a ✅ or 🎉, cut
- * at its first `${`. A test whose last promise never settles makes Node exit
- * with code 0 before this line (DOS/Rate#2909: a stub that never answered, with
- * only an unref'd timer left, ended the process silently and skipped 6,500
- * lines of assertions). `null` when the source has no such line.
+ * The line a test file prints when it has run to the end, read from its source
+ * (see scripts/lib/test-completion.mjs for the rule and why). `null` when the
+ * source has no such line.
  */
 export function completionMarker(source) {
-  const call =
-    /console\.(?:log|warn|info)\(\s*(['"`])((?:\\[\s\S]|(?!\1)[^\\])*)\1/g;
-  let marker = null;
-  for (const m of source.matchAll(call)) {
-    if (!/passed|✅|🎉/iu.test(m[2])) continue;
-    const text = m[2]
-      .split('${')[0]
-      .replace(/\\(['"`\\])/g, '$1')
-      .trim();
-    if (text.length >= 8) marker = text;
-  }
-  return marker;
+  return completionLine(source)?.text ?? null;
 }
 
 /**
@@ -180,13 +176,14 @@ function main(argv) {
       failed.push(file);
       continue;
     }
-    const marker = completionMarker(readFileSync(join(webRoot, file), 'utf8'));
-    const printed = `${result.stdout ?? ''}${result.stderr ?? ''}`;
-    if (marker && !printed.includes(marker)) {
-      console.error(
-        `${file} exited 0 without printing its completion line "${marker}": ` +
-          'a promise never settled and Node left early, so later assertions did not run.'
-      );
+    const source = readFileSync(join(webRoot, file), 'utf8');
+    const reason = incompleteReason({
+      source,
+      streams: [result.stdout ?? '', result.stderr ?? ''],
+      nodeTest: importsNodeTest(source),
+    });
+    if (reason) {
+      console.error(`${file} ${reason}`);
       failed.push(file);
     }
   }

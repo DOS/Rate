@@ -57,4 +57,4 @@ const street = formatCustomFieldEntry(
 assert.equal(street?.value, '12 Phố Duy Tân, Cầu Giấy, Hanoj');
 assert.equal(street?.lang, 'vi');
 
-console.log('hosting city names (#2804) ok');
+console.log('✅ hosting-city-names-2804 passed');

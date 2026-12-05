@@ -820,4 +820,4 @@ assert.deepEqual(
   )
 );
 
-console.log('place seo: ok');
+console.log('✅ place-seo passed');

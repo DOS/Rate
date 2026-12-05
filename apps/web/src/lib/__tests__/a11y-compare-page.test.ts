@@ -23,4 +23,4 @@ const workspace = readFileSync(
 assert.equal(/<h4[^>]*>\s*\{t\('emptyMatrixTitle'/.test(workspace), false);
 assert.match(workspace, /<h2[^>]*>\s*\{t\('emptyMatrixTitle'/);
 
-console.log('a11y compare page: ok');
+console.log('✅ a11y-compare-page passed');

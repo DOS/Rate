@@ -214,4 +214,4 @@ withMockWindow({}, () => {
   assert.deepEqual(afterReservedUpsert, [pctItem]);
 });
 
-console.log('watchlist-store sanitization: ok');
+console.log('✅ watchlist-store-sanitization passed');

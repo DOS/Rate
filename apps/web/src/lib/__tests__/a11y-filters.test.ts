@@ -41,4 +41,4 @@ const status = page.slice(
 assert.match(status.slice(0, 260), /role="status"/);
 assert.match(status.slice(0, 260), /aria-live="polite"/);
 
-console.log('a11y filters: ok');
+console.log('✅ a11y-filters passed');

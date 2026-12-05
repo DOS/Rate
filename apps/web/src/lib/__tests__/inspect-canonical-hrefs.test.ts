@@ -66,4 +66,4 @@ assert.match(
   /buildCanonicalMasterHrefs\([\s\S]*?\{ \.\.\.inspection, canonicalHrefs \}/
 );
 
-console.log('inspect-canonical-hrefs: ok');
+console.log('✅ inspect-canonical-hrefs passed');

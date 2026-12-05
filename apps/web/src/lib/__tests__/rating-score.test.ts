@@ -241,4 +241,6 @@ const ac = battles.find(
 assert.equal(ac.scoreDelta5, 0.4);
 assert.equal(ac.winnerSlug, 'a');
 
-console.log('rating-score: one rating, rounded once; D9 criterion thresholds');
+console.log(
+  '✅ rating-score passed: one rating, rounded once; D9 criterion thresholds'
+);

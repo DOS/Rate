@@ -203,7 +203,7 @@ function main() {
   );
 
   console.warn(
-    `bootstrap-removal: ok (scanned=${allStyleFiles.length} style files, --bs- defs=0, --bs- refs=0, bootstrap --rate- tokens=${bootstrapRateDefs.size})`
+    `✅ bootstrap-removal passed (scanned=${allStyleFiles.length} style files, --bs- defs=0, --bs- refs=0, bootstrap --rate- tokens=${bootstrapRateDefs.size})`
   );
 }
 

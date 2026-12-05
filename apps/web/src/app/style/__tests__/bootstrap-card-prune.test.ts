@@ -375,7 +375,7 @@ function main() {
   );
 
   console.warn(
-    `bootstrap-card-prune: ok (bootstrap=${Buffer.byteLength(compiledBootstrap.css, 'utf8')} B, style=${Buffer.byteLength(compiledStyle.css, 'utf8')} B)`
+    `✅ bootstrap-card-prune passed (bootstrap=${Buffer.byteLength(compiledBootstrap.css, 'utf8')} B, style=${Buffer.byteLength(compiledStyle.css, 'utf8')} B)`
   );
 }
 

@@ -2245,10 +2245,16 @@ async function runTrustAndMerchantsJsonLdSuite() {
 }
 
 main();
+// The two suites run together and finish in either order, so the completion
+// line is printed once both are done (it must be the last "passed" line).
 void Promise.all([
   runOgTruthCardAsyncSuite(),
   runTrustAndMerchantsJsonLdSuite(),
-]).catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+])
+  .then(() => {
+    console.warn('✅ seo test file passed (both suites)');
+  })
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
