@@ -485,6 +485,67 @@ async function main() {
     delete (Object.prototype as { extraStep?: unknown }).extraStep;
   }
 
+  // 13. Same-module regression: removing or replacing globalThis.AsyncLocalStorage
+  //     after timing was already used invalidates the cached StepStore.
+  await withGlobalAsyncLocalStorage(undefined, async () => {
+    assert.deepEqual(
+      await collectServerTiming(() => timeStep('rpc', async () => 'cleared')),
+      { result: 'cleared', header: '' }
+    );
+  });
+
+  delete (globalThis as { AsyncLocalStorage?: unknown }).AsyncLocalStorage;
+  assert.deepEqual(
+    await collectServerTiming(() => timeStep('rpc', async () => 'deleted')),
+    { result: 'deleted', header: '' }
+  );
+
+  let customConstructed = 0;
+  let customRunCalls = 0;
+  class CustomAsyncLocalStorage {
+    private current: Map<string, number> | undefined;
+    constructor() {
+      customConstructed++;
+    }
+    getStore() {
+      return this.current;
+    }
+    run<R>(store: Map<string, number>, callback: () => R): R {
+      customRunCalls++;
+      const prev = this.current;
+      this.current = store;
+      try {
+        return callback();
+      } finally {
+        this.current = prev;
+      }
+    }
+  }
+  await withGlobalAsyncLocalStorage(CustomAsyncLocalStorage, async () => {
+    const customRes = await collectServerTiming(() =>
+      timeStep('custom-step', async () => 'via-custom')
+    );
+    assert.equal(customRes.result, 'via-custom');
+    assert.match(
+      customRes.header,
+      /^custom-step;dur=\d+\.\d, total;dur=\d+\.\d$/
+    );
+  });
+  assert.equal(customConstructed, 1);
+  assert.equal(customRunCalls, 1);
+
+  // Restoring AsyncLocalStorage after a custom constructor uses AsyncLocalStorage again.
+  await withGlobalAsyncLocalStorage(AsyncLocalStorage, async () => {
+    const restoredRes = await collectServerTiming(() =>
+      timeStep('restored-step', async () => 'via-restored')
+    );
+    assert.equal(restoredRes.result, 'via-restored');
+    assert.match(
+      restoredRes.header,
+      /^restored-step;dur=\d+\.\d, total;dur=\d+\.\d$/
+    );
+  });
+
   console.log('  ✅ Server-Timing steps for the products API (#1353)');
 }
 

@@ -16,6 +16,7 @@ interface StepStore {
 }
 
 let requestSteps: StepStore | null = null;
+let requestStepsCtor: unknown = null;
 
 function isValidStepStore(value: unknown): value is StepStore {
   return (
@@ -27,17 +28,32 @@ function isValidStepStore(value: unknown): value is StepStore {
 }
 
 function stepStore(): StepStore | null {
-  if (requestSteps) return requestSteps;
-  if (!Object.hasOwn(globalThis, 'AsyncLocalStorage')) return null;
   try {
+    if (!Object.hasOwn(globalThis, 'AsyncLocalStorage')) {
+      requestSteps = null;
+      requestStepsCtor = null;
+      return null;
+    }
     const Storage = (globalThis as { AsyncLocalStorage?: new () => unknown })
       .AsyncLocalStorage;
+    if (
+      requestSteps &&
+      requestStepsCtor === Storage &&
+      isValidStepStore(requestSteps)
+    ) {
+      return requestSteps;
+    }
+    requestSteps = null;
+    requestStepsCtor = null;
     if (typeof Storage !== 'function') return null;
     const candidate = new Storage();
     if (!isValidStepStore(candidate)) return null;
     requestSteps = candidate;
+    requestStepsCtor = Storage;
     return requestSteps;
   } catch {
+    requestSteps = null;
+    requestStepsCtor = null;
     return null;
   }
 }
