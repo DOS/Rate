@@ -871,6 +871,14 @@ const JSON_LD_PRODUCT_TYPES = new Set([
 const MAX_JSON_LD_ENTITIES = 100;
 const MAX_JSON_LD_OFFERS = 100;
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 export function flattenJsonLdEntities(
   raw: unknown,
   depth = 0
@@ -888,11 +896,11 @@ export function flattenJsonLdEntities(
     }
     return out;
   }
-  if (typeof raw === 'object') {
-    const obj = raw as Record<string, unknown>;
-    const out: Record<string, unknown>[] = [obj];
-    if (Array.isArray(obj['@graph'])) {
-      const nested = flattenJsonLdEntities(obj['@graph'], depth + 1);
+  if (isPlainRecord(raw)) {
+    const out: Record<string, unknown>[] = [raw];
+    const graph = ownProp(raw, '@graph');
+    if (Array.isArray(graph)) {
+      const nested = flattenJsonLdEntities(graph, depth + 1);
       for (const item of nested) {
         if (out.length >= MAX_JSON_LD_ENTITIES) break;
         out.push(item);
@@ -904,7 +912,8 @@ export function flattenJsonLdEntities(
 }
 
 export function isJsonLdProductEntity(item: Record<string, unknown>): boolean {
-  const rawType = item['@type'];
+  if (!isPlainRecord(item)) return false;
+  const rawType = ownProp(item, '@type');
   const types = Array.isArray(rawType) ? rawType : [rawType];
   return types.some((t) => {
     if (typeof t !== 'string') return false;
@@ -920,25 +929,21 @@ export function extractPriceFromJsonLdOffers(offersRaw: unknown): {
   price: number | null;
   originalPrice: number | null;
 } {
-  if (!offersRaw || typeof offersRaw !== 'object') {
+  if (!Array.isArray(offersRaw) && !isPlainRecord(offersRaw)) {
     return { price: null, originalPrice: null };
   }
   const candidates: Record<string, unknown>[] = [];
   const pushOffer = (entry: unknown) => {
-    if (
-      !entry ||
-      typeof entry !== 'object' ||
-      candidates.length >= MAX_JSON_LD_OFFERS
-    ) {
+    if (!isPlainRecord(entry) || candidates.length >= MAX_JSON_LD_OFFERS) {
       return;
     }
-    const obj = entry as Record<string, unknown>;
-    candidates.push(obj);
-    if (Array.isArray(obj.offers)) {
-      for (const nested of obj.offers) {
+    candidates.push(entry);
+    const nestedOffers = ownProp(entry, 'offers');
+    if (Array.isArray(nestedOffers)) {
+      for (const nested of nestedOffers) {
         if (candidates.length >= MAX_JSON_LD_OFFERS) break;
-        if (nested && typeof nested === 'object') {
-          candidates.push(nested as Record<string, unknown>);
+        if (isPlainRecord(nested)) {
+          candidates.push(nested);
         }
       }
     }
@@ -957,29 +962,44 @@ export function extractPriceFromJsonLdOffers(offersRaw: unknown): {
   let resolvedHighPrice: number | null = null;
 
   for (const offer of candidates) {
-    const priceSpec =
-      offer.priceSpecification && typeof offer.priceSpecification === 'object'
-        ? (offer.priceSpecification as Record<string, unknown>)
-        : Array.isArray(offer.priceSpecification) &&
-            offer.priceSpecification[0] &&
-            typeof offer.priceSpecification[0] === 'object'
-          ? (offer.priceSpecification[0] as Record<string, unknown>)
-          : null;
-
-    const rawPriceCandidate =
-      offer.price ?? offer.lowPrice ?? priceSpec?.price ?? null;
-    if (
-      resolvedPrice === null &&
-      (typeof rawPriceCandidate === 'string' ||
-        typeof rawPriceCandidate === 'number')
-    ) {
-      const parsed = parseVndPriceText(rawPriceCandidate);
-      if (parsed) {
-        resolvedPrice = parsed;
+    if (resolvedPrice === null) {
+      for (const rawCandidate of [
+        ownProp(offer, 'price'),
+        ownProp(offer, 'lowPrice'),
+      ]) {
+        if (
+          typeof rawCandidate === 'string' ||
+          typeof rawCandidate === 'number'
+        ) {
+          const parsed = parseVndPriceText(rawCandidate);
+          if (parsed) {
+            resolvedPrice = parsed;
+            break;
+          }
+        }
       }
     }
 
-    const rawHighCandidate = offer.highPrice ?? null;
+    if (resolvedPrice === null) {
+      const rawSpec = ownProp(offer, 'priceSpecification');
+      const specCandidates = Array.isArray(rawSpec)
+        ? rawSpec.filter(isPlainRecord).slice(0, 10)
+        : isPlainRecord(rawSpec)
+          ? [rawSpec]
+          : [];
+      for (const spec of specCandidates) {
+        const specPrice = ownProp(spec, 'price');
+        if (typeof specPrice === 'string' || typeof specPrice === 'number') {
+          const parsed = parseVndPriceText(specPrice);
+          if (parsed) {
+            resolvedPrice = parsed;
+            break;
+          }
+        }
+      }
+    }
+
+    const rawHighCandidate = ownProp(offer, 'highPrice') ?? null;
     if (
       resolvedHighPrice === null &&
       (typeof rawHighCandidate === 'string' ||
@@ -1035,10 +1055,7 @@ export function stockStateFromAvailability(
 }
 
 function stockQtyOf(raw: unknown): number | null {
-  const value =
-    raw && typeof raw === 'object' && !Array.isArray(raw)
-      ? (raw as Record<string, unknown>).value
-      : raw;
+  const value = isPlainRecord(raw) ? ownProp(raw, 'value') : raw;
   const n =
     typeof value === 'number'
       ? value
@@ -1052,20 +1069,16 @@ function stockQtyOf(raw: unknown): number | null {
 export function jsonLdOfferList(offersRaw: unknown): Record<string, unknown>[] {
   const offers: Record<string, unknown>[] = [];
   const push = (entry: unknown) => {
-    if (
-      entry &&
-      typeof entry === 'object' &&
-      !Array.isArray(entry) &&
-      offers.length < MAX_JSON_LD_OFFERS
-    ) {
-      offers.push(entry as Record<string, unknown>);
+    if (isPlainRecord(entry) && offers.length < MAX_JSON_LD_OFFERS) {
+      offers.push(entry);
     }
   };
   for (const entry of Array.isArray(offersRaw) ? offersRaw : [offersRaw]) {
-    const nested = (entry as { offers?: unknown } | null)?.offers;
-    if (nested && typeof nested === 'object') {
+    if (!isPlainRecord(entry)) continue;
+    const nested = ownProp(entry, 'offers');
+    if (Array.isArray(nested) || isPlainRecord(nested)) {
       (Array.isArray(nested) ? nested : [nested]).forEach(push);
-      if (!(entry as { availability?: unknown }).availability) continue;
+      if (!ownProp(entry, 'availability')) continue;
     }
     push(entry);
   }
@@ -1081,14 +1094,16 @@ export function stockOfOffer(offer: Record<string, unknown> | null): {
   stockState: ExtractedStockState | null;
   stockQty: number | null;
 } {
-  const stockState = offer
-    ? stockStateFromAvailability(offer.availability)
+  const stockState = isPlainRecord(offer)
+    ? stockStateFromAvailability(ownProp(offer, 'availability'))
     : null;
   if (!stockState || stockState === 'unknown') {
     return { stockState, stockQty: null };
   }
   if (stockState === 'out_of_stock') return { stockState, stockQty: 0 };
-  const qty = stockQtyOf(offer?.inventoryLevel);
+  const qty = stockQtyOf(
+    isPlainRecord(offer) ? ownProp(offer, 'inventoryLevel') : undefined
+  );
   return { stockState, stockQty: qty === 0 ? null : qty };
 }
 
@@ -1238,13 +1253,13 @@ export function extractRatingFromJsonLd(aggRaw: unknown): {
   ratingStar: number | null;
   ratingCount: number | null;
 } {
-  if (!aggRaw || typeof aggRaw !== 'object') {
+  if (!isPlainRecord(aggRaw)) {
     return { ratingStar: null, ratingCount: null };
   }
-  const agg = aggRaw as Record<string, unknown>;
-  const rawVal = agg.ratingValue;
-  const rawBest = agg.bestRating;
-  const rawCnt = agg.reviewCount ?? agg.ratingCount;
+  const rawVal = ownProp(aggRaw, 'ratingValue');
+  const rawBest = ownProp(aggRaw, 'bestRating');
+  const rawCnt =
+    ownProp(aggRaw, 'reviewCount') ?? ownProp(aggRaw, 'ratingCount');
 
   const parseDecimal = (v: unknown): number => {
     if (typeof v === 'number') return v;
@@ -1617,6 +1632,20 @@ function queryFirstActivePdpPriceNode(
 }
 
 /**
+ * Safely parse a canonical URL pathname, returning null instead of throwing
+ * an uncaught TypeError on malformed URL inputs.
+ */
+export function extractSafePathnameFromCanonicalUrl(
+  canonicalUrl: string
+): string | null {
+  try {
+    return new URL(canonicalUrl).pathname;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Extract product signal from the current DOM + JSON-LD structured data without blocking the main thread.
  */
 export function extractProductSignalFromDom(
@@ -1635,7 +1664,7 @@ export function extractProductSignalFromDom(
   );
 
   // Skip homepage, category index, blog, or search pages that do not resolve to a product item ID
-  const path = new URL(canonicalUrl).pathname;
+  const path = extractSafePathnameFromCanonicalUrl(canonicalUrl);
   if (!path || path === '/' || path.startsWith('/search') || !externalItemId) {
     return null;
   }

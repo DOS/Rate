@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
-import { createLogger, redact, serializeError } from '../logger';
+import {
+  createLogger,
+  redact,
+  serializeError,
+  type LogFields,
+} from '../logger';
 
 function capture(fn: () => void): string[] {
   const lines: string[] = [];
@@ -233,6 +238,90 @@ function main() {
   assert.equal(parsedGetterFallback.scope, 'api.safe');
   assert.equal(parsedGetterFallback.msg, 'getter boom');
   assert.equal(parsedGetterFallback.serializationError, true);
+
+  // Own-property guard on Error code/digest ignores prototype-inherited properties (#2782).
+  class ProtoCodeError extends Error {}
+  Object.assign(ProtoCodeError.prototype, {
+    code: 'PROTO_CODE',
+    digest: 'PROTO_DIGEST',
+  });
+  const protoInheritedErr = new ProtoCodeError('inherited props ignored');
+  const serializedProtoErr = serializeError(protoInheritedErr);
+  assert.equal(serializedProtoErr.name, 'Error');
+  assert.equal(serializedProtoErr.message, 'inherited props ignored');
+  assert.equal('code' in serializedProtoErr, false);
+  assert.equal('digest' in serializedProtoErr, false);
+
+  const ownOverrideErr = new ProtoCodeError('own props kept');
+  Object.assign(ownOverrideErr, {
+    code: 'user@example.com',
+    digest: 'Bearer ownSecretToken1234',
+  });
+  const serializedOwnErr = serializeError(ownOverrideErr);
+  assert.equal(serializedOwnErr.code, '[email]');
+  assert.equal(serializedOwnErr.digest, 'Bearer [redacted]');
+
+  // Array errors are wrapped as { items: [...] } with redacted and bounded elements (#2782).
+  const serializedArrayErr = serializeError([
+    { password: 'secret', email: 'victim@example.com', ok: 1 },
+    'contact victim@example.com',
+  ]);
+  assert.equal(Array.isArray(serializedArrayErr), false);
+  assert.deepEqual(serializedArrayErr, {
+    items: [
+      { password: '[redacted]', email: '[redacted]', ok: 1 },
+      'contact [email]',
+    ],
+  });
+  const largeArrayErr = Array.from({ length: 60 }, (_, idx) => idx);
+  const serializedLargeArray = serializeError(largeArrayErr);
+  assert.ok(Array.isArray(serializedLargeArray.items));
+  assert.equal((serializedLargeArray.items as unknown[]).length, 50);
+
+  // Null-prototype and prototype-inheriting objects work safely and ignore inherited keys (#2782).
+  const nullProtoErr = Object.assign(Object.create(null) as LogFields, {
+    code: 'ERR_NULL_PROTO',
+    message: 'fail for victim@example.com',
+    api_key: 'secret-key',
+  });
+  assert.deepEqual(serializeError(nullProtoErr), {
+    code: 'ERR_NULL_PROTO',
+    message: 'fail for [email]',
+    api_key: '[redacted]',
+  });
+
+  const nullProtoFields = Object.assign(Object.create(null) as LogFields, {
+    requestId: 'req-1',
+    token: 'secret-token',
+  });
+  const [nullProtoLine] = capture(() =>
+    createLogger('api.proto').info('null proto fields', nullProtoFields)
+  );
+  const parsedNullProto = JSON.parse(nullProtoLine!);
+  assert.equal(parsedNullProto.requestId, 'req-1');
+  assert.equal(parsedNullProto.token, '[redacted]');
+  assert.equal(parsedNullProto.msg, 'null proto fields');
+
+  const protoFields = Object.assign(
+    Object.create({ leaked: 'proto' }) as LogFields,
+    {
+      safeKey: 'ok',
+      password: 'hidden',
+    }
+  );
+  assert.deepEqual(serializeError(protoFields), {
+    safeKey: 'ok',
+    password: '[redacted]',
+  });
+  assert.equal('leaked' in serializeError(protoFields), false);
+
+  const [protoFieldLine] = capture(() =>
+    createLogger('api.proto').info('proto fields', protoFields)
+  );
+  const parsedProtoField = JSON.parse(protoFieldLine!);
+  assert.equal(parsedProtoField.safeKey, 'ok');
+  assert.equal(parsedProtoField.password, '[redacted]');
+  assert.equal('leaked' in parsedProtoField, false);
 
   console.warn('✅ Structured logger suite passed');
 }

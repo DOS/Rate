@@ -60,18 +60,27 @@ function emptyNullProtoRecord(): Record<string, number> {
   return Object.create(null) as Record<string, number>;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 function isMissingBankRpcOrSchemaError(
   error:
     { code?: unknown; message?: unknown; status?: unknown } | null | undefined
 ): boolean {
-  if (!error) return false;
-  if (isItemRelationsMissingSchemaError(error)) return true;
-  if (error.status === 404) return true;
+  if (!isPlainRecord(error)) return false;
+  if (isItemRelationsMissingSchemaError({ code: ownProp(error, 'code') })) {
+    return true;
+  }
+  if (ownProp(error, 'status') === 404) return true;
+  const message = ownProp(error, 'message');
   if (
-    typeof error.message === 'string' &&
-    /could not find the function|schema cache|does not exist/i.test(
-      error.message
-    )
+    typeof message === 'string' &&
+    /could not find the function|schema cache|does not exist/i.test(message)
   ) {
     return true;
   }
@@ -86,11 +95,10 @@ export function normalizeBankTypeFacets(raw: unknown): BankTypeFacet[] {
   if (!Array.isArray(raw)) return [];
   const countsByType = new Map<BankTypeCode, number>();
   for (const row of raw) {
-    if (!row || typeof row !== 'object') continue;
-    const rec = row as Record<string, unknown>;
-    const cleanType = sanitizeBankType(rec.bank_type);
+    if (!isPlainRecord(row)) continue;
+    const cleanType = sanitizeBankType(ownProp(row, 'bank_type'));
     if (!cleanType) continue;
-    const rawCountField = rec.bank_count ?? rec.count;
+    const rawCountField = ownProp(row, 'bank_count') ?? ownProp(row, 'count');
     const rawCount =
       typeof rawCountField === 'number'
         ? rawCountField
@@ -120,9 +128,8 @@ function normalizeUuidList(raw: unknown): string[] {
     const candidate =
       typeof entry === 'string'
         ? entry
-        : entry && typeof entry === 'object'
-          ? ((entry as Record<string, unknown>).item_id ??
-            (entry as Record<string, unknown>).id)
+        : isPlainRecord(entry)
+          ? (ownProp(entry, 'item_id') ?? ownProp(entry, 'id'))
           : null;
     const id = sanitizeRelationUuid(candidate);
     if (id && !seen.has(id)) {
@@ -224,11 +231,11 @@ export async function getBankProductCountsBatch(
   let banksCategoryId: string | null = null;
   const allowedProductCategoryIds = new Set<string>();
   for (const row of Array.isArray(catRows) ? catRows : []) {
-    if (!row || typeof row !== 'object') continue;
-    const rec = row as Record<string, unknown>;
-    const id = sanitizeRelationUuid(rec.id);
+    if (!isPlainRecord(row)) continue;
+    const id = sanitizeRelationUuid(ownProp(row, 'id'));
+    const rawSlug = ownProp(row, 'slug');
     const slug =
-      typeof rec.slug === 'string' ? rec.slug.trim().toLowerCase() : '';
+      typeof rawSlug === 'string' ? rawSlug.trim().toLowerCase() : '';
     if (!id || !slug) continue;
     if (slug === 'banks') {
       banksCategoryId = id;
@@ -263,10 +270,9 @@ export async function getBankProductCountsBatch(
     }
 
     for (const row of Array.isArray(data) ? data : []) {
-      if (!row || typeof row !== 'object') continue;
-      const r = row as Record<string, unknown>;
-      const id = sanitizeRelationUuid(r.id);
-      const slug = sanitizeRelationSlug(r.slug);
+      if (!isPlainRecord(row)) continue;
+      const id = sanitizeRelationUuid(ownProp(row, 'id'));
+      const slug = sanitizeRelationSlug(ownProp(row, 'slug'));
       if (id && slug) {
         itemIdToSlug.set(id, slug);
       }
@@ -306,10 +312,9 @@ export async function getBankProductCountsBatch(
 
       const rows = Array.isArray(data) ? data : [];
       for (const row of rows) {
-        if (!row || typeof row !== 'object') continue;
-        const r = row as Record<string, unknown>;
-        const targetId = sanitizeRelationUuid(r.target_item_id);
-        const sourceId = sanitizeRelationUuid(r.source_item_id);
+        if (!isPlainRecord(row)) continue;
+        const targetId = sanitizeRelationUuid(ownProp(row, 'target_item_id'));
+        const sourceId = sanitizeRelationUuid(ownProp(row, 'source_item_id'));
         if (!targetId || !sourceId || !itemIdToSlug.has(targetId)) continue;
         let set = productsByBank.get(targetId);
         if (!set) {
@@ -350,10 +355,9 @@ export async function getBankProductCountsBatch(
     }
 
     for (const row of Array.isArray(data) ? data : []) {
-      if (!row || typeof row !== 'object') continue;
-      const r = row as Record<string, unknown>;
-      const sourceId = sanitizeRelationUuid(r.id);
-      const sourceCatId = sanitizeRelationUuid(r.category_id);
+      if (!isPlainRecord(row)) continue;
+      const sourceId = sanitizeRelationUuid(ownProp(row, 'id'));
+      const sourceCatId = sanitizeRelationUuid(ownProp(row, 'category_id'));
       if (
         sourceId &&
         sourceCatId &&

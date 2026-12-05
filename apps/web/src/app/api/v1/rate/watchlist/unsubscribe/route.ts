@@ -11,6 +11,7 @@ import {
   unsubscribePostRateLimiter,
   validatePublicWebhookUrl,
 } from '@/lib/alert-unsubscribe-webhook';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { createLogger, serializeError } from '@/lib/logger';
 import {
   extractClientRateLimitKey,
@@ -625,14 +626,6 @@ function resolvePersistenceConfig():
   return { ok: true, config: { resend, webhookUrl } };
 }
 
-function releaseResponseBody(res: Response): void {
-  try {
-    void res.body?.cancel()?.catch(() => undefined);
-  } catch {
-    // Never let body cleanup turn a completed upstream status check into an error
-  }
-}
-
 async function upsertResendUnsubscribedContact(
   apiKey: string,
   audienceId: string,
@@ -655,7 +648,7 @@ async function upsertResendUnsubscribedContact(
     });
     const createOk = createRes.ok;
     const createStatus = createRes.status;
-    releaseResponseBody(createRes);
+    cancelUnreadResponseBody(createRes);
     if (createOk) {
       return true;
     }
@@ -673,7 +666,7 @@ async function upsertResendUnsubscribedContact(
       );
       const patchOk = patchRes.ok;
       const patchStatus = patchRes.status;
-      releaseResponseBody(patchRes);
+      cancelUnreadResponseBody(patchRes);
       if (patchOk) {
         return true;
       }
@@ -736,7 +729,7 @@ async function persistUnsubscribeSuppression(
         .then((res) => {
           const ok = res.ok;
           const status = res.status;
-          releaseResponseBody(res);
+          cancelUnreadResponseBody(res);
           if (!ok) {
             log.error('Unsubscribe webhook returned non-2xx', {
               status,

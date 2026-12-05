@@ -108,6 +108,14 @@ export const VERDICT_MESSAGES: Readonly<Record<string, VerdictMessageSpec>> = {
 
 const MAX_KEYWORD_LENGTH = 64;
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 /**
  * Formats one verdict parameter in the active catalogue language: VND prices
  * through `formatSafeExtensionVnd` (Czech NBSP grouping under `cs`, `en-US` commas under `en`, `vi-VN`
@@ -119,9 +127,10 @@ function formatVerdictParam(
   name: string,
   currency: 'VND' | 'PCT'
 ): string | null {
-  if (!Object.prototype.hasOwnProperty.call(params, name)) return null;
-  const value = params[name];
-  switch (VERDICT_PARAM_KINDS[name]) {
+  if (!isPlainRecord(params)) return null;
+  const value = ownProp(params, name);
+  if (value === undefined) return null;
+  switch (ownProp(VERDICT_PARAM_KINDS, name) as VerdictParamKind | undefined) {
     case 'price': {
       // `minimumPrice` in accessory_price_floor is always a VND floor.
       const paramCurrency = name === 'minimumPrice' ? 'VND' : currency;
@@ -179,16 +188,16 @@ export function verdictTexts(
     | undefined,
   currencyOverride?: string | null
 ): VerdictTexts {
-  if (!assessment || typeof assessment !== 'object') {
+  if (!isPlainRecord(assessment)) {
     return { label: '', explanation: '' };
   }
+  const rawBadgeLabel = ownProp(assessment, 'badgeLabel');
+  const rawExplanation = ownProp(assessment, 'explanation');
   const fallback: VerdictTexts = {
-    label:
-      typeof assessment.badgeLabel === 'string' ? assessment.badgeLabel : '',
-    explanation:
-      typeof assessment.explanation === 'string' ? assessment.explanation : '',
+    label: typeof rawBadgeLabel === 'string' ? rawBadgeLabel : '',
+    explanation: typeof rawExplanation === 'string' ? rawExplanation : '',
   };
-  const key = assessment.messageKey;
+  const key = ownProp(assessment, 'messageKey');
   if (
     typeof key !== 'string' ||
     !Object.prototype.hasOwnProperty.call(VERDICT_MESSAGES, key)
@@ -196,15 +205,18 @@ export function verdictTexts(
     return fallback;
   }
   const spec = VERDICT_MESSAGES[key]!;
+  const rawCurrency = ownProp(assessment, 'currency');
   const currency = normalizeExtensionPriceCurrency(
-    currencyOverride ?? assessment.currency
+    currencyOverride ??
+      (typeof rawCurrency === 'string' || rawCurrency === null
+        ? rawCurrency
+        : undefined)
   );
-  const rawParams = assessment.messageParams;
-  const params: Record<string, unknown> =
-    rawParams && typeof rawParams === 'object' && !Array.isArray(rawParams)
-      ? rawParams
-      : {};
+  const rawParams = ownProp(assessment, 'messageParams');
+  const params = isPlainRecord(rawParams) ? rawParams : null;
   const fill = (names: readonly string[]): string[] | null => {
+    if (names.length === 0) return [];
+    if (!params) return null;
     const values: string[] = [];
     for (const name of names) {
       const value = formatVerdictParam(params, name, currency);
@@ -242,18 +254,26 @@ const WARNING_COLOR = '#f59e0b';
 export function resolveActionBadge(
   lookup: BadgeLookup | null | undefined
 ): ActionBadge {
-  if (!lookup || lookup.matchStatus === 'not_found') {
+  if (!isPlainRecord(lookup)) {
     return { text: '', color: null };
   }
-  const verdict = lookup.priceAssessment?.verdict;
+  const matchStatus = ownProp(lookup, 'matchStatus');
+  if (matchStatus === 'not_found') {
+    return { text: '', color: null };
+  }
+  const rawAssessment = ownProp(lookup, 'priceAssessment');
+  const priceAssessment = isPlainRecord(rawAssessment) ? rawAssessment : null;
+  const verdict = priceAssessment
+    ? ownProp(priceAssessment, 'verdict')
+    : undefined;
   if (
-    lookup.isAccessoryOrPart ||
-    lookup.matchStatus === 'accessory_skip' ||
+    Boolean(ownProp(lookup, 'isAccessoryOrPart')) ||
+    matchStatus === 'accessory_skip' ||
     verdict === 'accessory_skip'
   ) {
     return { text: '', color: null };
   }
-  if (lookup.priceAssessment?.implausiblyLow) {
+  if (priceAssessment && Boolean(ownProp(priceAssessment, 'implausiblyLow'))) {
     return { text: '!', color: WARNING_COLOR };
   }
   switch (verdict) {

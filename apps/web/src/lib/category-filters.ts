@@ -1609,6 +1609,52 @@ const MAX_DYNAMIC_BRANDS = 100;
 const MAX_BRAND_NAME_LEN = 128;
 const MAX_STORAGE_GB = 1_048_576;
 const CATEGORY_CONTROL_CHAR_RE = /\p{Cc}/gu;
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const VALID_DIRECTORY_SLUGS = new Set<CategoryFilterSchema['directorySlug']>([
+  'tech_electronics',
+  'services',
+  'retail',
+  'places',
+  'organizations',
+]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
+function copyOwnRecord(obj: Record<string, unknown>): Record<string, unknown> {
+  const copy: Record<string, unknown> = {};
+  for (const key of Object.keys(obj)) {
+    if (UNSAFE_OBJECT_KEYS.has(key)) continue;
+    copy[key] = obj[key];
+  }
+  return copy;
+}
+
+function isValidDirectorySlug(
+  value: unknown
+): value is CategoryFilterSchema['directorySlug'] {
+  return (
+    typeof value === 'string' &&
+    VALID_DIRECTORY_SLUGS.has(value as CategoryFilterSchema['directorySlug'])
+  );
+}
+
+function finiteNumberOrFallback(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function filterFiniteNumbers(value: unknown, fallback: number[]): number[] {
+  return Array.isArray(value)
+    ? value.filter(
+        (n): n is number => typeof n === 'number' && Number.isFinite(n)
+      )
+    : [...fallback];
+}
 
 export function getCategoryFilterSchema(
   categorySlug: string = 'smartphones',
@@ -1669,46 +1715,102 @@ export function localizeCategoryFilterSchema(
   schema: CategoryFilterSchema,
   t: (key: string) => string
 ): CategoryFilterSchema {
-  const safeSchema =
-    schema && typeof schema === 'object' ? schema : DEFAULT_SMARTPHONE_SCHEMA;
+  const safeSchema: Record<string, unknown> = isPlainRecord(schema)
+    ? schema
+    : (DEFAULT_SMARTPHONE_SCHEMA as unknown as Record<string, unknown>);
+  const rawSlug = ownProp(safeSchema, 'categorySlug');
   const slug =
-    typeof safeSchema.categorySlug === 'string' &&
-    Object.hasOwn(CATEGORY_FILTER_SCHEMAS, safeSchema.categorySlug)
-      ? safeSchema.categorySlug
+    typeof rawSlug === 'string' &&
+    Object.hasOwn(CATEGORY_FILTER_SCHEMAS, rawSlug)
+      ? rawSlug
       : 'smartphones';
   const fallbackSchema =
     CATEGORY_FILTER_SCHEMAS[slug] ?? DEFAULT_SMARTPHONE_SCHEMA;
-  const presets = Array.isArray(safeSchema.pricePresets)
-    ? safeSchema.pricePresets
+  const rawDirectorySlug = ownProp(safeSchema, 'directorySlug');
+  const directorySlug = isValidDirectorySlug(rawDirectorySlug)
+    ? rawDirectorySlug
+    : fallbackSchema.directorySlug;
+
+  const rawDefaultBrands = ownProp(safeSchema, 'defaultBrands');
+  const defaultBrands = Array.isArray(rawDefaultBrands)
+    ? rawDefaultBrands.filter((b): b is string => typeof b === 'string')
+    : [...fallbackSchema.defaultBrands];
+
+  const ramOptionsGb = filterFiniteNumbers(
+    ownProp(safeSchema, 'ramOptionsGb'),
+    fallbackSchema.ramOptionsGb
+  );
+  const storageOptionsGb = filterFiniteNumbers(
+    ownProp(safeSchema, 'storageOptionsGb'),
+    fallbackSchema.storageOptionsGb
+  );
+
+  const rawPriceRange = ownProp(safeSchema, 'priceRangeMillion');
+  const priceRangeMillion = isPlainRecord(rawPriceRange)
+    ? {
+        min: finiteNumberOrFallback(
+          ownProp(rawPriceRange, 'min'),
+          fallbackSchema.priceRangeMillion.min
+        ),
+        max: finiteNumberOrFallback(
+          ownProp(rawPriceRange, 'max'),
+          fallbackSchema.priceRangeMillion.max
+        ),
+        step: finiteNumberOrFallback(
+          ownProp(rawPriceRange, 'step'),
+          fallbackSchema.priceRangeMillion.step
+        ),
+      }
+    : { ...fallbackSchema.priceRangeMillion };
+
+  const rawPresets = ownProp(safeSchema, 'pricePresets');
+  const rawFeatures = ownProp(safeSchema, 'featureCheckboxes');
+  const presets: unknown[] = Array.isArray(rawPresets)
+    ? rawPresets
     : fallbackSchema.pricePresets;
-  const features = Array.isArray(safeSchema.featureCheckboxes)
-    ? safeSchema.featureCheckboxes
+  const features: unknown[] = Array.isArray(rawFeatures)
+    ? rawFeatures
     : fallbackSchema.featureCheckboxes;
 
   return {
-    ...safeSchema,
+    categorySlug: slug,
+    directorySlug,
     directoryName:
-      safeSchema.directorySlug === 'services'
+      directorySlug === 'services'
         ? t('schemas.directoryServices')
-        : safeSchema.directorySlug === 'retail'
+        : directorySlug === 'retail'
           ? t('schemas.directoryRetail')
-          : safeSchema.directorySlug === 'places'
+          : directorySlug === 'places'
             ? t('schemas.directoryPlaces')
-            : safeSchema.directorySlug === 'organizations'
+            : directorySlug === 'organizations'
               ? t('schemas.directoryOrganizations')
               : t('schemas.directoryTech'),
     categoryTitle: t(`schemas.${slug}.title`),
     categorySubtitle: t(`schemas.${slug}.subtitle`),
     searchPlaceholder: t(`schemas.${slug}.searchPlaceholder`),
-    pricePresets: presets.map((preset) => ({
-      ...preset,
-      label: t(`schemas.${slug}.presets.${preset.id}`),
-    })),
-    featureCheckboxes: features.map((feat) => ({
-      ...feat,
-      label: t(`schemas.${slug}.features.${feat.key}.label`),
-      description: t(`schemas.${slug}.features.${feat.key}.desc`),
-    })),
+    defaultBrands,
+    ramOptionsGb,
+    storageOptionsGb,
+    priceRangeMillion,
+    pricePresets: presets.filter(isPlainRecord).map((preset) => {
+      const rawId = ownProp(preset, 'id');
+      const presetId = typeof rawId === 'string' ? rawId : '';
+      return {
+        ...(copyOwnRecord(preset) as unknown as PricePresetOption),
+        id: presetId,
+        label: t(`schemas.${slug}.presets.${presetId}`),
+      };
+    }),
+    featureCheckboxes: features.filter(isPlainRecord).map((feat) => {
+      const rawKey = ownProp(feat, 'key');
+      const featKey = typeof rawKey === 'string' ? rawKey : '';
+      return {
+        ...(copyOwnRecord(feat) as unknown as SpecFeatureOption),
+        key: featKey as SpecFeatureOption['key'],
+        label: t(`schemas.${slug}.features.${featKey}.label`),
+        description: t(`schemas.${slug}.features.${featKey}.desc`),
+      };
+    }),
   };
 }
 

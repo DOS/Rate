@@ -27,6 +27,7 @@ import {
   isPrivilegedExtensionSender,
   normalizeAllowedApiBaseUrl,
   ONBOARDING_PAGE_PATH,
+  parseLookupJsonPayload,
   sanitizeExtensionProductSignal,
   selectFreshestSessionSignal,
   sliceCodePoints,
@@ -147,12 +148,9 @@ async function requestLookup(endpoint: string): Promise<LookupOutcome> {
     return { ok: false, status: response.status };
   }
   try {
-    const json = (await response.json()) as {
-      ok?: boolean;
-      data?: ExtensionLookupData;
-    };
-    if (json.ok === false) return { ok: false, status: response.status };
-    return { ok: true, data: json.data ?? null };
+    const parsed = parseLookupJsonPayload(await response.json());
+    if (!parsed.ok) return { ok: false, status: response.status };
+    return { ok: true, data: parsed.data };
   } catch {
     return { ok: false, status: response.status };
   }

@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { pageOpenGraph } from '@/lib/seo';
+import { catalogRobotsMetadata } from '@/lib/catalog-listing';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { getCachedCategoryDirectoryFacets } from '@/server/rate';
 import {
@@ -24,10 +25,12 @@ export async function generateMetadata({
     'real-estate-contractors'
   );
   const totalModels = facets.totalUnfiltered;
+  const resolvedSearch = await searchParams;
   const canonicalUrl = catalogCanonicalUrl(
     '/real-estate-contractors',
-    await searchParams
+    resolvedSearch
   );
+  const robots = catalogRobotsMetadata(resolvedSearch);
 
   return {
     title:
@@ -39,6 +42,7 @@ export async function generateMetadata({
       canonical: canonicalUrl,
     },
     openGraph: pageOpenGraph(locale, canonicalUrl),
+    ...(robots ? { robots } : {}),
   };
 }
 

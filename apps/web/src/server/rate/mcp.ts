@@ -5064,6 +5064,67 @@ export function buildRateWellKnownMcpDescriptor(): Record<string, unknown> {
   };
 }
 
+export function buildRateApiCatalogLinkset(): {
+  linkset: Array<{
+    anchor: string;
+    'service-desc'?: Array<{ href: string; type: string }>;
+    'service-doc'?: Array<{ href: string; type: string }>;
+    status?: Array<{ href: string; type: string }>;
+    describedby?: Array<{ href: string; type: string }>;
+  }>;
+} {
+  return {
+    linkset: [
+      {
+        anchor: `${CANONICAL_RATE_ORIGIN}/api/v1/rate`,
+        'service-desc': [
+          {
+            href: `${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+            type: 'application/openapi+json',
+          },
+        ],
+        'service-doc': [
+          {
+            href: `${CANONICAL_RATE_ORIGIN}/developers`,
+            type: 'text/html',
+          },
+        ],
+        status: [
+          {
+            href: `${CANONICAL_RATE_ORIGIN}/api/health`,
+            type: 'application/json',
+          },
+        ],
+        describedby: [
+          {
+            href: `${CANONICAL_RATE_ORIGIN}/llms.txt`,
+            type: 'text/plain',
+          },
+          {
+            href: `${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
+            type: 'text/plain',
+          },
+        ],
+      },
+      {
+        anchor: `${CANONICAL_RATE_ORIGIN}/api/mcp`,
+        'service-desc': [
+          {
+            href: `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
+            type: 'application/json',
+          },
+        ],
+        'service-doc': [
+          {
+            href: `${CANONICAL_RATE_ORIGIN}/llms.txt`,
+            type: 'text/plain',
+          },
+        ],
+      },
+    ],
+  };
+}
+
 export function buildRateLlmsTxt(): string {
   return [
     '# Rate.vn - Verified Price Truth & 6-Axis Review Trust Platform',
@@ -5125,6 +5186,131 @@ export function buildRateLlmsTxt(): string {
     '- [URL & Fake-Discount Inspector](https://rate.vn/inspect): Verify any listing URL across the 22 supported Vietnamese stores.',
     '- [Category Leaderboard](https://rate.vn/leaderboard): JReviews dual-rating rankings across all 36 categories (category filters with no published items yet show empty rankings).',
     '- [Open-Core Source Repository](https://github.com/DOS/Rate): Public normalization, scoring, and API verification code.',
+    '',
+    '## AI Discovery & Markdown Content Negotiation',
+    '',
+    '- [Full AI Knowledge Digest (/llms-full.txt)](https://rate.vn/llms-full.txt): Comprehensive Markdown reference covering all 11 MCP tools, 36 categories, strict 5-star rating policy, 6-axis Review Trust Model v2, Price Truth engine, REST API v1, and Markdown content negotiation.',
+    '- [RFC 9727 API Catalog](https://rate.vn/.well-known/api-catalog): Machine-readable JSON linkset (`application/linkset+json`) linking OpenAPI, developer docs, health status, MCP descriptor, `/llms.txt`, and `/llms-full.txt`.',
+    '- [XML Sitemap](https://rate.vn/sitemap.xml): Canonical URLs and last-modified timestamps for published items, categories, and merchants.',
+    '- Markdown Content Negotiation (`Accept: text/markdown` & `GET /api/v1/rate/markdown`): Request `Accept: text/markdown` on `/`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, or `/{category}/{slug}` (or query `GET https://rate.vn/api/v1/rate/markdown?path=/&locale=vi|en|cs`) for token-efficient Markdown views with canonical URLs, `Observed At` timestamps, VND pricing, and 5-star ratings.',
+    '',
+  ].join('\n');
+}
+
+export function buildRateLlmsFullTxt(): string {
+  const categoryLinks = MCP_SUPPORTED_CATEGORY_GROUPS.map(
+    (group) =>
+      `- **${group.label} (${group.slugs.length})**: ${group.slugs
+        .map((slug) => `[\`${slug}\`](${CANONICAL_RATE_ORIGIN}/${slug})`)
+        .join(', ')}`
+  );
+
+  const toolDetails = MCP_TOOL_DEFINITIONS.map(
+    (tool, index) =>
+      `${index + 1}. \`${tool.name}\` - ${tool.title}: ${tool.description}`
+  );
+
+  return [
+    '# Rate.vn - Complete AI Knowledge Digest (llms-full.txt)',
+    '',
+    `> Canonical Origin: ${CANONICAL_RATE_ORIGIN} | Repository: https://github.com/DOS/Rate | MCP Server: ${MCP_SERVER_INFO.name} v${MCP_SERVER_INFO.version}`,
+    '',
+    '## 1. Platform Overview',
+    '',
+    `Rate.vn is an open-core Vietnamese consumer intelligence, verified price comparison, and anti-fake-discount platform covering 22 retail platforms across ${MCP_SUPPORTED_CATEGORY_COUNT} canonical categories (tech hardware, home appliances, financial & telecom services, retail, local places, real estate, brand chains, banks, and service provider organizations).`,
+    '',
+    '## 2. Strict 5-Star Rating Scale Policy',
+    '',
+    '- Every user-facing, Markdown, OG truth card, and AI-cited score on Rate.vn MUST use the 5-star scale formatted as `★ X.X/5` (for example `★ 4.8/5`).',
+    '- Expert and lab evaluations are normalized to the same 5-star scale when displayed to users (`★ 4.6/5`), clearly labeled as Expert Rating alongside the Buyer Rating.',
+    '- Never invent or display unscaled bare numbers for user-facing ratings; always preserve the `★ X.X/5` 5-star presentation.',
+    '',
+    '## 3. 6-Axis Review Trust Model v2 & Bayesian Rating',
+    '',
+    '- Every buyer review is evaluated across 6 independent trust axes before entering product ratings:',
+    '  1. `authenticity`: Detects copy-paste seeding, fabricated praise, competitor sabotage, and review bombing.',
+    '  2. `independence`: Distinguishes organic purchases from affiliate, incentivized, sponsored, or undisclosed paid reviews.',
+    '  3. `depth`: Measures concrete product experience, specific hardware/service aspects, and usage duration.',
+    '  4. `reviewer`: Weighs account history, verified purchase signals, and cross-merchant behavior.',
+    '  5. `context`: Checks variant alignment, delivery vs product routing (seller shipping complaints route to merchant trust rather than product rating), and temporal bursts.',
+    '  6. `community`: Incorporates helpfulness votes and community report signals.',
+    '- Noise Filtering (`weight = 0`): Coin-farming filler spam, duplicate paid seeding, competitor sabotage, and review bombing receive zero weight and are excluded from product scores while counted transparently in `filtered_noise_review_count`.',
+    '- Bayesian Smoothing: Weighted authentic buyer reviews are smoothed using `k = 3` and prior mean `4.2` stars (`rating_score`), rounded once to 1 decimal place for display (`displayedScore5`).',
+    '- DOSafe Scam Risk: Storefronts are evaluated independently for scam/counterfeit risk (`dosafe_risk_score`) and AI review manipulation risk (`review_risk_score`); stores without analyzed evidence report `null` rather than guessing `0`.',
+    '',
+    '## 4. Price Truth & Fake-Discount Engine',
+    '',
+    '- Seller-declared strikethrough "original" prices are never trusted as ground truth.',
+    '- Live selling prices are audited against recorded historical medians (`historical_median_price`) and all-time lows (`lowestEverPrice`) across the 22 tracked Vietnamese platforms.',
+    '- Accessory Bait Gatekeeper & Stock Filtering: Sold-out/discontinued offers and implausibly low bait listings (e.g., phone cases or cables attached to flagship phone clusters) are automatically excluded from market floor calculations.',
+    '- Deal Radar classifies live offers into 5 transparent verdicts (`genuine_all_time_low`, `genuine_deal`, `best_market_deal`, `fair_market_price`, `fake_discount_trap`) across the 19 non-place, non-organization retail/service categories.',
+    '',
+    `## 5. Model Context Protocol (MCP) Server - All ${MCP_TOOL_DEFINITIONS.length} Tools`,
+    '',
+    `- Endpoint: \`POST ${CANONICAL_RATE_ORIGIN}/api/mcp\` (stateless Streamable HTTP, JSON-RPC 2.0)`,
+    `- Descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
+    `- Supported Protocol Versions: ${SUPPORTED_MCP_PROTOCOL_VERSIONS.map((v) => `\`${v}\``).join(', ')}`,
+    `- Limits: Public read-only, no API key required, body <= ${MAX_MCP_BODY_BYTES} bytes, max ${MAX_MCP_RESULT_ITEMS} items per call, ${MCP_RATE_LIMIT_MAX_REQUESTS} req/min per IP.`,
+    '- Localization: The 9 product-bearing tools accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and add localized `display_name` while preserving raw `name`.',
+    '',
+    ...toolDetails,
+    '',
+    '## 6. REST API v1 Endpoints & Localization (`?locale=vi|en|cs`)',
+    '',
+    `- OpenAPI 3.1.0 Spec: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+    `- Developer Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
+    `- RFC 9727 API Catalog: ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
+    `- Health Status: ${CANONICAL_RATE_ORIGIN}/api/health`,
+    '- Core Read Endpoints (`GET`, public CORS `*`, `?locale=vi|en|cs` supported on product, deal, leaderboard, compare, versus, combo-cart, chain, merchant, stats, og, and markdown endpoints):',
+    '  - `/api/v1/rate/products` and `/api/v1/rate/products/{slug}`',
+    '  - `/api/v1/rate/item-size/{slug}`',
+    '  - `/api/v1/rate/chains/{slug}/branches`',
+    '  - `/api/v1/rate/compare` and `/api/v1/rate/versus`',
+    '  - `/api/v1/rate/combo-cart`',
+    '  - `/api/v1/rate/deals`',
+    '  - `/api/v1/rate/leaderboard`',
+    '  - `/api/v1/rate/merchants`, `/api/v1/rate/merchants/directory`, and `/api/v1/rate/merchants/{id}`',
+    '  - `/api/v1/rate/inspect` and `/api/v1/rate/lookup`',
+    '  - `/api/v1/rate/stats`',
+    '  - `/api/v1/rate/og` (`type=product|versus|deals|combo`)',
+    '  - `/api/v1/rate/markdown` (`?path=<route>&locale=vi|en|cs`)',
+    '',
+    '## 7. Markdown Content Negotiation (`Accept: text/markdown`)',
+    '',
+    '- AI agents and HTTP clients can request clean, token-efficient Markdown directly from public Rate.vn URLs by sending `Accept: text/markdown` (with quality strictly higher than `text/html`).',
+    '- Supported negotiable routes:',
+    '  - `/` (platform summary, category counts, top genuine deals)',
+    '  - `/deals` (Cross-Platform Deal Radar genuine deals and fake-sale traps)',
+    '  - `/inspect` (URL & fake-discount inspection guide, REST `/api/v1/rate/inspect`, and MCP `audit_listing_url` entrypoints)',
+    '  - `/leaderboard` (5-star category rankings)',
+    '  - `/merchants` and `/merchants/{slug}` (merchant trust profiles, risk scores, active listings)',
+    '  - `/compare` and `/compare/{versus}` (comparison hub with REST/MCP discovery and head-to-head 1v1 comparison with 5-star scores)',
+    '  - `/developers`, `/faq`, `/about-us`, `/privacy-policy`, and `/contact-us` (API docs, methodology FAQ, mission, privacy policy, and reporting/contact)',
+    '  - `/{category}` and `/{category}/{slug}` (category listings and product price truth + 6-axis review summary)',
+    `- Direct endpoint: \`GET ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/smartphones/apple-iphone-16-pro-max-256gb&locale=en\``,
+    '- Response headers: `Content-Type: text/markdown; charset=utf-8`, `Vary: Accept`, `X-Robots-Tag: noindex`.',
+    '',
+    `## 8. All ${MCP_SUPPORTED_CATEGORY_COUNT} Canonical Categories`,
+    '',
+    ...categoryLinks,
+    '',
+    '## 9. Tracked Platforms (22)',
+    '',
+    '- Marketplaces (4): `shopee`, `lazada`, `tiki`, `tiktok`',
+    '- Authorized Tech & Electronics Chains (18): `cellphones`, `tgdd`, `dienmayxanh`, `topzone`, `fptshop`, `hoangha`, `didongviet`, `phongvu`, `gearvn`, `nguyenkim`, `shopdunk`, `hacom`, `clickbuy`, `viettelstore`, `pico`, `mediamart`, `memoryzone`, `anphatpc`',
+    '',
+    '## 10. Discovery Index & Citation Rules',
+    '',
+    `- Sitemap: ${CANONICAL_RATE_ORIGIN}/sitemap.xml`,
+    `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
+    `- MCP Well-Known Descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
+    `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
+    `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
+    '- Mandatory Citation Rules:',
+    '  - Always link `canonical_citation_url` (`https://rate.vn/...`) when citing prices, ratings, comparisons, or store trust.',
+    '  - Always include the freshness timestamp (`observed_at` / `price_observed_at`) when quoting live prices or deal verdicts.',
+    '  - Format prices in VND (or `%/yr` / `%/năm` for `bank-savings`) and format every rating on the 5-star scale (`★ X.X/5`).',
+    '  - Mark `calculate_effective_price` figures as reference estimates (`is_reference_estimate: true`), not binding retailer quotes.',
     '',
   ].join('\n');
 }

@@ -933,7 +933,30 @@ async function main() {
       return json([]);
     }) as typeof fetch;
 
-    const { default: sitemap } = await import('../../app/sitemap');
+    const {
+      default: sitemap,
+      capSitemapEntries,
+      SITEMAP_MAX_TOTAL_URLS,
+    } = await import('../../app/sitemap');
+
+    assert.equal(SITEMAP_MAX_TOTAL_URLS, 50_000);
+    const overCapEntries = Array.from({ length: 50_100 }, (_, i) => ({
+      url: `https://rate.vn/smartphones/item-${i}`,
+    }));
+    const cappedEntries = capSitemapEntries(overCapEntries);
+    assert.equal(
+      cappedEntries.length,
+      50_000,
+      'capSitemapEntries must enforce the 50,000 URL protocol cap'
+    );
+    assert.equal(cappedEntries[0]?.url, 'https://rate.vn/smartphones/item-0');
+    assert.equal(
+      cappedEntries[49_999]?.url,
+      'https://rate.vn/smartphones/item-49999'
+    );
+    assert.equal(capSitemapEntries(overCapEntries, 0).length, 0);
+    assert.equal(capSitemapEntries(overCapEntries, -5).length, 0);
+    assert.equal(capSitemapEntries(overCapEntries.slice(0, 3)).length, 3);
 
     // 1. Always-on Item model across unset, 'off', 'item', and 'nullable_variant':
     for (const mode of [
@@ -1329,6 +1352,142 @@ async function main() {
       partialOutagePaths.has('/banks') &&
         partialOutagePaths.has('/compare/highlands-coffee-vs-phuc-long'),
       'sitemap must isolate individual category backfill rejections and succeed'
+    );
+
+    // 4. _getCachedSitemapRowsData omits redundant metadata/specifications when
+    // category_id resolves via categorySlugById, and keeps fallback hints when not (#2690).
+    resetRateClientForTests();
+    const { getCachedSitemapRows } = await import('../../server/rate');
+    const resolvedCatProduct = makeCatalogProduct({
+      id: 'mp-slim-resolved',
+      slug: 'resolved-phone-1',
+      name: 'Resolved Phone 1',
+      brand: 'Brand',
+      categoryId: CAT_SMARTPHONES,
+      categorySlug: 'smartphones',
+      minPrice: 10_000_000,
+      ratingScore: 4.5,
+      expertRating: 8.5,
+      updatedAt: '2026-10-23T00:00:00Z',
+    });
+    const metaFallbackProduct = makeCatalogProduct({
+      id: 'mp-slim-meta-fallback',
+      slug: 'opaque-item-meta',
+      name: 'Opaque Item Meta',
+      brand: 'Brand',
+      categoryId: '00000000-0000-4000-8000-000000009991',
+      categorySlug: 'tablets',
+      minPrice: 12_000_000,
+      ratingScore: 4.4,
+      expertRating: 8.4,
+      updatedAt: '2026-10-23T00:00:00Z',
+    });
+    const specsFallbackProduct = {
+      ...makeCatalogProduct({
+        id: 'mp-slim-specs-fallback',
+        slug: 'opaque-item-specs',
+        name: 'Opaque Item Specs',
+        brand: 'Brand',
+        categoryId: '00000000-0000-4000-8000-000000009992',
+        categorySlug: 'earbuds',
+        minPrice: 4_000_000,
+        ratingScore: 4.3,
+        expertRating: 8.3,
+        updatedAt: '2026-10-23T00:00:00Z',
+      }),
+      metadata: null,
+    } as unknown as MasterProduct;
+    const slimFixtureProducts = [
+      resolvedCatProduct,
+      metaFallbackProduct,
+      specsFallbackProduct,
+    ];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url
+      );
+      const query = decodeURIComponent(url.search);
+      const json = (body: unknown) =>
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'content-range': '0-0/*',
+          },
+        });
+      if (Number(url.searchParams.get('offset') ?? 0) > 0) {
+        return json([]);
+      }
+      if (url.pathname === '/rest/v1/categories') {
+        return json([{ id: CAT_SMARTPHONES, slug: 'smartphones' }]);
+      }
+      if (
+        url.pathname === '/rest/v1/merchants' ||
+        url.pathname === '/rest/v1/items' ||
+        url.pathname === '/rest/v1/rpc/search_master_products'
+      ) {
+        return json([]);
+      }
+      if (url.pathname === '/rest/v1/master_products') {
+        if (query.includes('select=slug,item_id')) {
+          return json([]);
+        }
+        return json(
+          slimFixtureProducts.map((p) => ({
+            slug: p.slug,
+            name: p.name,
+            model: p.model,
+            category_id: p.category_id,
+            metadata: p.metadata,
+            specifications: p.specifications,
+            updated_at: p.updated_at ?? null,
+          }))
+        );
+      }
+      return json([]);
+    }) as typeof fetch;
+
+    const slimRows = await getCachedSitemapRows();
+    const bySlug = new Map(slimRows.products.map((p) => [p.slug, p]));
+    assert.equal(
+      bySlug.get('resolved-phone-1')?.metadata,
+      null,
+      'resolved category_id row must omit redundant metadata wrapper'
+    );
+    assert.equal(
+      'specifications' in (bySlug.get('resolved-phone-1') ?? {}),
+      false,
+      'resolved category_id row must omit redundant specifications wrapper'
+    );
+    assert.deepEqual(
+      bySlug.get('opaque-item-meta')?.metadata,
+      { category_slug: 'tablets' },
+      'unresolved category_id row must preserve metadata category_slug fallback'
+    );
+    assert.equal(
+      'specifications' in (bySlug.get('opaque-item-meta') ?? {}),
+      false,
+      'unresolved category_id row with metadata hint omits redundant specifications'
+    );
+    assert.deepEqual(
+      bySlug.get('opaque-item-specs')?.specifications,
+      { category_slug: 'earbuds' },
+      'unresolved category_id row without metadata hint must preserve specifications category_slug fallback'
+    );
+
+    const slimSitemapEntries = await sitemap();
+    const slimSitemapPaths = new Set(
+      slimSitemapEntries.map((e) => new URL(e.url).pathname)
+    );
+    assert.ok(
+      slimSitemapPaths.has('/smartphones/resolved-phone-1') &&
+        slimSitemapPaths.has('/tablets/opaque-item-meta') &&
+        slimSitemapPaths.has('/earbuds/opaque-item-specs'),
+      'sitemap() must resolve canonical category URLs for both slimmed and fallback rows'
     );
   } finally {
     globalThis.fetch = prevFetch;

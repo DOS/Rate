@@ -822,6 +822,174 @@ async function main() {
     null
   );
 
+  // Reject array envelopes, non-boolean ok, non-plain data/product, and
+  // inherited Object.prototype properties (#2746).
+  assert.equal(
+    productFromProductAnswer(
+      Object.assign([], { ok: true, data: { product: answered } }),
+      'pixel-10'
+    ),
+    null
+  );
+  assert.equal(
+    productFromProductAnswer(
+      { ok: true, data: Object.assign([], { product: answered }) },
+      'pixel-10'
+    ),
+    null
+  );
+  assert.equal(
+    productFromProductAnswer(
+      { ok: true, data: { product: Object.assign([], { slug: 'pixel-10' }) } },
+      'pixel-10'
+    ),
+    null
+  );
+  assert.equal(
+    productFromProductAnswer({ data: { product: answered } }, 'pixel-10'),
+    null
+  );
+  assert.equal(
+    productFromProductAnswer(
+      { ok: 'true', data: { product: answered } },
+      'pixel-10'
+    ),
+    null
+  );
+  assert.equal(
+    productFromProductAnswer({ ok: true, data: null }, 'pixel-10'),
+    null
+  );
+  assert.equal(
+    productFromProductAnswer({ ok: true, data: {} }, 'pixel-10'),
+    null
+  );
+  assert.equal(
+    productFromProductAnswer({ ok: true, data: { product: {} } }, 'pixel-10'),
+    null
+  );
+
+  const nullProtoProduct = Object.assign(
+    Object.create(null) as typeof answered,
+    answered
+  );
+  const nullProtoData = Object.assign(
+    Object.create(null) as Record<string, unknown>,
+    { product: nullProtoProduct }
+  );
+  const nullProtoEnvelope = Object.assign(
+    Object.create(null) as Record<string, unknown>,
+    { ok: true, data: nullProtoData }
+  );
+  assert.equal(
+    productFromProductAnswer(nullProtoEnvelope, 'pixel-10'),
+    nullProtoProduct
+  );
+
+  const withObjectPrototypeField = <R>(
+    key: string,
+    value: unknown,
+    run: () => R
+  ): R => {
+    const proto = Object.prototype as Record<string, unknown>;
+    const hadOwn = Object.prototype.hasOwnProperty.call(proto, key);
+    const prevDesc = hadOwn
+      ? Object.getOwnPropertyDescriptor(proto, key)
+      : undefined;
+    Object.defineProperty(proto, key, {
+      value,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      return run();
+    } finally {
+      if (prevDesc) {
+        Object.defineProperty(proto, key, prevDesc);
+      } else {
+        delete proto[key];
+      }
+    }
+  };
+
+  assert.equal(
+    withObjectPrototypeField('ok', true, () =>
+      productFromProductAnswer({ data: { product: answered } }, 'pixel-10')
+    ),
+    null
+  );
+  assert.equal(
+    withObjectPrototypeField('data', { product: answered }, () =>
+      productFromProductAnswer({ ok: true }, 'pixel-10')
+    ),
+    null
+  );
+  assert.equal(
+    withObjectPrototypeField('product', answered, () =>
+      productFromProductAnswer({ ok: true, data: {} }, 'pixel-10')
+    ),
+    null
+  );
+  assert.equal(
+    withObjectPrototypeField('slug', 'pixel-10', () =>
+      productFromProductAnswer({ ok: true, data: { product: {} } }, 'pixel-10')
+    ),
+    null
+  );
+
+  assert.equal(
+    itemSlugFromProductAnswer(
+      {
+        ok: true,
+        data: Object.assign([], { item: { slug: 'Apple-iPhone-16' } }),
+      },
+      'safe-variant-slug'
+    ),
+    'safe-variant-slug'
+  );
+  assert.equal(
+    itemSlugFromProductAnswer(
+      {
+        ok: true,
+        data: { item: Object.assign([], { slug: 'Apple-iPhone-16' }) },
+      },
+      'safe-variant-slug'
+    ),
+    'safe-variant-slug'
+  );
+  assert.equal(
+    withObjectPrototypeField('ok', true, () =>
+      itemSlugFromProductAnswer(
+        { data: { item: { slug: 'Apple-iPhone-16' } } },
+        'safe-variant-slug'
+      )
+    ),
+    'safe-variant-slug'
+  );
+  assert.equal(
+    withObjectPrototypeField(
+      'data',
+      { item: { slug: 'Apple-iPhone-16' } },
+      () => itemSlugFromProductAnswer({ ok: true }, 'safe-variant-slug')
+    ),
+    'safe-variant-slug'
+  );
+  assert.equal(
+    withObjectPrototypeField('item', { slug: 'Apple-iPhone-16' }, () =>
+      itemSlugFromProductAnswer({ ok: true, data: {} }, 'safe-variant-slug')
+    ),
+    'safe-variant-slug'
+  );
+  assert.equal(
+    withObjectPrototypeField('slug', 'Apple-iPhone-16', () =>
+      itemSlugFromProductAnswer(
+        { ok: true, data: { item: {} } },
+        'safe-variant-slug'
+      )
+    ),
+    'safe-variant-slug'
+  );
+
   // DOS/Rate#1820: CompareWorkspace Item deduplication, combobox Escape/ARIA,
   // locale-aware fitTitle/fitDescription on /compare & /compare/[versus], and
   // malformed percent-encoding guard in parseVersusSlugs.

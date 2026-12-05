@@ -71,39 +71,42 @@ export function clampScore100(value: unknown): number {
   return 0;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 export function toHeroMerchantSuggestions(
   merchants: readonly HeroMerchantInput[]
 ): HeroMerchantSuggestion[] {
   if (!Array.isArray(merchants)) return [];
   return merchants
-    .filter(
-      (m): m is HeroMerchantInput =>
-        Boolean(m) && typeof m === 'object' && !Array.isArray(m)
-    )
+    .filter(isPlainRecord)
     .slice(0, MAX_HERO_MERCHANTS)
-    .map(
-      ({
-        id,
-        name,
-        platform,
-        platform_shop_id,
-        is_official,
-        trust_score,
-        dosafe_risk_score,
-        dosafe_risk_known,
-      }) => ({
-        id: sanitizeMerchantIdentifier(id, 128),
-        name: sanitizeMerchantText(name, 200),
-        platform: sanitizeMerchantText(platform, 40),
-        platform_shop_id: sanitizeMerchantIdentifier(platform_shop_id, 128),
-        is_official: Boolean(is_official),
+    .map((m) => {
+      const trustScore = ownProp(m, 'trust_score');
+      const dosafeRiskScore = ownProp(m, 'dosafe_risk_score');
+      const dosafeRiskKnown = ownProp(m, 'dosafe_risk_known');
+
+      return {
+        id: sanitizeMerchantIdentifier(ownProp(m, 'id'), 128),
+        name: sanitizeMerchantText(ownProp(m, 'name'), 200),
+        platform: sanitizeMerchantText(ownProp(m, 'platform'), 40),
+        platform_shop_id: sanitizeMerchantIdentifier(
+          ownProp(m, 'platform_shop_id'),
+          128
+        ),
+        is_official: Boolean(ownProp(m, 'is_official')),
         // No data to score stays unknown, never 0 or 100 (DOS/Rate#1484).
-        trust_score: trust_score == null ? null : clampScore100(trust_score),
+        trust_score: trustScore == null ? null : clampScore100(trustScore),
         // The flag is dropped here, so read it first (DOS/Rate#1479).
         dosafe_risk_score:
-          dosafe_risk_known === false || dosafe_risk_score == null
+          dosafeRiskKnown === false || dosafeRiskScore == null
             ? null
-            : clampScore100(dosafe_risk_score),
-      })
-    );
+            : clampScore100(dosafeRiskScore),
+      };
+    });
 }

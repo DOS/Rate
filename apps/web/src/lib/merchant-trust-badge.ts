@@ -88,6 +88,28 @@ function toNonNegativeCountOrNull(raw: unknown): number | null {
   return raw === 0 ? 0 : raw;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
+function sanitizeReviewRiskBreakdown(
+  raw: unknown
+): { total_reviews?: unknown } | null {
+  if (!isPlainRecord(raw)) return null;
+  const sanitized: Record<string, unknown> = {};
+  for (const key of Object.keys(raw)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      continue;
+    }
+    sanitized[key] = ownProp(raw, key);
+  }
+  return sanitized;
+}
+
 /**
  * Evaluates whether a merchant qualifies for the truthful `verified_safe` badge
  * using strictly verified live catalog, risk, and discount-audit signals.
@@ -96,49 +118,55 @@ function toNonNegativeCountOrNull(raw: unknown): number | null {
 export function evaluateMerchantTrustBadge(
   rawInput: MerchantTrustBadgeInput
 ): MerchantTrustBadgeResult {
-  const input =
-    rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)
-      ? rawInput
-      : ({} as MerchantTrustBadgeInput);
+  const input: Record<string, unknown> = isPlainRecord(rawInput)
+    ? rawInput
+    : {};
 
+  const rawDosafeScore = ownProp(input, 'dosafe_risk_score');
+  const rawDosafeKnown = ownProp(input, 'dosafe_risk_known');
   // Validate before knownDosafeRiskScore so whitespace-only strings or booleans
   // never coerce to 0.
-  const preValidatedDosafe = toBoundedScore100(input.dosafe_risk_score);
+  const preValidatedDosafe = toBoundedScore100(rawDosafeScore);
   const dosafeRiskScore =
     preValidatedDosafe === null
       ? null
       : knownDosafeRiskScore({
           dosafe_risk_score: preValidatedDosafe,
-          dosafe_risk_known: input.dosafe_risk_known,
+          dosafe_risk_known:
+            typeof rawDosafeKnown === 'boolean' ? rawDosafeKnown : undefined,
         });
 
-  const hasRawReviewInput = hasExplicitScoreInput(input.review_risk_score);
-  const reviewEvidencePresent = hasReviewRiskEvidence(
-    input.review_risk_breakdown
+  const rawReviewScore = ownProp(input, 'review_risk_score');
+  const sanitizedReviewBreakdown = sanitizeReviewRiskBreakdown(
+    ownProp(input, 'review_risk_breakdown')
   );
+  const hasRawReviewInput = hasExplicitScoreInput(rawReviewScore);
+  const reviewEvidencePresent = hasReviewRiskEvidence(sanitizedReviewBreakdown);
   // Normalize defined non-null input via toBoundedScore100 before reviewRiskScoreOrNull
   // so hex/boolean runtime inputs cannot bypass bounds checks while preserving null/0/'0'.
   const preValidatedReview =
-    input.review_risk_score === null || input.review_risk_score === undefined
+    rawReviewScore === null || rawReviewScore === undefined
       ? null
-      : toBoundedScore100(input.review_risk_score);
+      : toBoundedScore100(rawReviewScore);
   const reviewRiskScore =
     preValidatedReview === null
       ? null
       : reviewRiskScoreOrNull({
           review_risk_score: preValidatedReview,
-          review_risk_breakdown: input.review_risk_breakdown,
+          review_risk_breakdown: sanitizedReviewBreakdown,
         });
   const invalidReviewScore =
     hasRawReviewInput && reviewEvidencePresent && reviewRiskScore === null;
 
-  const explicitTrust = toBoundedScore100(input.trust_score);
-  const explicitRisk = toBoundedScore100(input.risk_score);
+  const rawTrustScore = ownProp(input, 'trust_score');
+  const rawRiskScore = ownProp(input, 'risk_score');
+  const explicitTrust = toBoundedScore100(rawTrustScore);
+  const explicitRisk = toBoundedScore100(rawRiskScore);
   const hasInvalidExplicitTrust =
-    hasExplicitScoreInput(input.trust_score) && explicitTrust === null;
+    hasExplicitScoreInput(rawTrustScore) && explicitTrust === null;
   const hasInvalidExplicitRisk =
-    !hasExplicitScoreInput(input.trust_score) &&
-    hasExplicitScoreInput(input.risk_score) &&
+    !hasExplicitScoreInput(rawTrustScore) &&
+    hasExplicitScoreInput(rawRiskScore) &&
     explicitRisk === null;
   let combinedTrustScore: number | null = null;
   if (explicitTrust !== null) {
@@ -154,11 +182,15 @@ export function evaluateMerchantTrustBadge(
     combinedTrustScore = Math.round((100 - worstRisk) * 100) / 100;
   }
 
-  const isOfficial = input.is_official === true;
+  const isOfficial = ownProp(input, 'is_official') === true;
+  const rawOfferCount = ownProp(input, 'offerCount');
+  const rawProductCount = ownProp(input, 'product_count');
   const offerCount =
-    toNonNegativeCountOrNull(input.offerCount ?? input.product_count) ?? 0;
+    toNonNegativeCountOrNull(rawOfferCount ?? rawProductCount) ?? 0;
+  const rawActiveFakeDiscountCount = ownProp(input, 'activeFakeDiscountCount');
+  const rawFakeDiscountCount = ownProp(input, 'fakeDiscountCount');
   const activeFakeDiscountCount = toNonNegativeCountOrNull(
-    input.activeFakeDiscountCount ?? input.fakeDiscountCount
+    rawActiveFakeDiscountCount ?? rawFakeDiscountCount
   );
 
   const passedReasons: MerchantTrustBadgeReason[] = [];

@@ -582,6 +582,17 @@ export function buildSitemapVersusEntries(
   );
 }
 
+export function capSitemapEntries<T>(
+  entries: readonly T[],
+  maxTotal: number = SITEMAP_MAX_TOTAL_URLS
+): T[] {
+  const limit =
+    typeof maxTotal === 'number' && Number.isFinite(maxTotal)
+      ? Math.max(0, Math.floor(maxTotal))
+      : SITEMAP_MAX_TOTAL_URLS;
+  return entries.slice(0, limit);
+}
+
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   try {
     // Product and merchant URLs come from the whole catalogue; the curated
@@ -717,14 +728,12 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       maxTotalVersusUrls: Math.min(SITEMAP_MAX_VERSUS_URLS, remainingCapacity),
     });
 
-    return [
-      ...staticList,
-      ...productEntries,
-      ...versusEntries,
-      ...merchantEntries,
-    ];
+    return capSitemapEntries(
+      [...staticList, ...productEntries, ...versusEntries, ...merchantEntries],
+      SITEMAP_MAX_TOTAL_URLS
+    );
   } catch (err) {
     log.error('sitemap dynamic entries failed', { error: serializeError(err) });
-    return staticEntries(null);
+    return capSitemapEntries(staticEntries(null), SITEMAP_MAX_TOTAL_URLS);
   }
 }

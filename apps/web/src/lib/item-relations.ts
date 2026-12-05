@@ -31,12 +31,33 @@ export const ITEM_RELATIONS_MISSING_SCHEMA_CODES: ReadonlySet<string> = new Set(
   ['42883', '42P01', '42703', 'PGRST200', 'PGRST202', 'PGRST204', 'PGRST205']
 );
 
-export function isItemRelationsMissingSchemaError(
-  error: { code?: unknown } | null | undefined
-): boolean {
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
+function readErrorDetails(error: unknown): {
+  code: unknown;
+  message: string | undefined;
+} {
+  if (!isPlainRecord(error)) {
+    return { code: undefined, message: undefined };
+  }
+  const rawMessage = ownProp(error, 'message');
+  return {
+    code: ownProp(error, 'code'),
+    message: typeof rawMessage === 'string' ? rawMessage : undefined,
+  };
+}
+
+export function isItemRelationsMissingSchemaError(error: unknown): boolean {
+  if (!isPlainRecord(error)) return false;
+  const code = ownProp(error, 'code');
   return (
-    typeof error?.code === 'string' &&
-    ITEM_RELATIONS_MISSING_SCHEMA_CODES.has(error.code)
+    typeof code === 'string' && ITEM_RELATIONS_MISSING_SCHEMA_CODES.has(code)
   );
 }
 
@@ -172,17 +193,17 @@ function parseEntityType(raw: unknown): EntityType {
 }
 
 function normalizeTargetSummary(raw: unknown): RelatedItemTargetSummary | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const r = raw as Record<string, unknown>;
-  const id = sanitizeRelationUuid(r.id);
-  const slug = sanitizeRelationSlug(r.slug);
-  const name = cleanText(r.name, 200);
+  if (!isPlainRecord(raw)) return null;
+  const id = sanitizeRelationUuid(ownProp(raw, 'id'));
+  const slug = sanitizeRelationSlug(ownProp(raw, 'slug'));
+  const name = cleanText(ownProp(raw, 'name'), 200);
   if (!id || !slug || !name) return null;
-  const itemKey = cleanText(r.item_key, 200) || null;
-  const brand = cleanText(r.brand, 120) || null;
-  const categorySlug = sanitizeRelationCategorySlug(r.category_slug) || null;
-  const categoryName = cleanText(r.category_name, 120) || null;
-  const thumbnail = sanitizeRelationSourceUrl(r.thumbnail);
+  const itemKey = cleanText(ownProp(raw, 'item_key'), 200) || null;
+  const brand = cleanText(ownProp(raw, 'brand'), 120) || null;
+  const categorySlug =
+    sanitizeRelationCategorySlug(ownProp(raw, 'category_slug')) || null;
+  const categoryName = cleanText(ownProp(raw, 'category_name'), 120) || null;
+  const thumbnail = sanitizeRelationSourceUrl(ownProp(raw, 'thumbnail'));
   return {
     id,
     item_key: itemKey,
@@ -191,23 +212,28 @@ function normalizeTargetSummary(raw: unknown): RelatedItemTargetSummary | null {
     brand,
     category_slug: categorySlug,
     category_name: categoryName,
-    entity_type: parseEntityType(r.entity_type),
+    entity_type: parseEntityType(ownProp(raw, 'entity_type')),
     thumbnail,
-    expert_rating: parseOptionalRating(r.expert_rating),
-    user_rating_weighted: parseOptionalRating(r.user_rating_weighted),
-    rating_score: parseOptionalRating(r.rating_score),
-    authentic_review_count: parseNonNegativeInt(r.authentic_review_count, 0),
+    expert_rating: parseOptionalRating(ownProp(raw, 'expert_rating')),
+    user_rating_weighted: parseOptionalRating(
+      ownProp(raw, 'user_rating_weighted')
+    ),
+    rating_score: parseOptionalRating(ownProp(raw, 'rating_score')),
+    authentic_review_count: parseNonNegativeInt(
+      ownProp(raw, 'authentic_review_count'),
+      0
+    ),
   };
 }
 
 function normalizeSourceSummary(raw: unknown): RelatedItemSourceSummary | null {
+  if (!isPlainRecord(raw)) return null;
   const base = normalizeTargetSummary(raw);
   if (!base) return null;
-  const r = raw as Record<string, unknown>;
   return {
     ...base,
-    min_price: parseOptionalPrice(r.min_price),
-    max_price: parseOptionalPrice(r.max_price),
+    min_price: parseOptionalPrice(ownProp(raw, 'min_price')),
+    max_price: parseOptionalPrice(ownProp(raw, 'max_price')),
   };
 }
 
@@ -218,50 +244,58 @@ function normalizeSourceSummary(raw: unknown): RelatedItemSourceSummary | null {
 export function normalizeItemRelationsPayload(
   raw: unknown
 ): ItemRelationsPayload {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+  if (!isPlainRecord(raw)) {
     return EMPTY_ITEM_RELATIONS;
   }
-  const obj = raw as Record<string, unknown>;
-  const forwardRaw = Array.isArray(obj.forward) ? obj.forward : [];
-  const reverseRaw = Array.isArray(obj.reverse) ? obj.reverse : [];
-  const statsRaw = Array.isArray(obj.reverse_stats) ? obj.reverse_stats : [];
+  const rawForwardField = ownProp(raw, 'forward');
+  const rawReverseField = ownProp(raw, 'reverse');
+  const rawStatsField = ownProp(raw, 'reverse_stats');
+  const forwardRaw = Array.isArray(rawForwardField) ? rawForwardField : [];
+  const reverseRaw = Array.isArray(rawReverseField) ? rawReverseField : [];
+  const statsRaw = Array.isArray(rawStatsField) ? rawStatsField : [];
 
   const forward: ForwardItemRelation[] = [];
   const seenForward = new Set<string>();
   for (const entry of forwardRaw) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const e = entry as Record<string, unknown>;
-    const relType = e.relation_type;
+    if (!isPlainRecord(entry)) continue;
+    const relType = ownProp(entry, 'relation_type');
     if (!isRelationTypeCode(relType)) continue;
-    const item = normalizeTargetSummary(e.item);
+    const item = normalizeTargetSummary(ownProp(entry, 'item'));
     if (!item) continue;
-    const rawId = sanitizeRelationUuid(e.id);
-    const roleLabel = cleanText(e.role_label, 120) || null;
-    const phaseOrScope = cleanText(e.phase_or_scope, 120) || null;
+    const rawId = sanitizeRelationUuid(ownProp(entry, 'id'));
+    const roleLabel = cleanText(ownProp(entry, 'role_label'), 120) || null;
+    const phaseOrScope =
+      cleanText(ownProp(entry, 'phase_or_scope'), 120) || null;
     const dedupKey =
       rawId || `${relType}:${item.id}:${roleLabel ?? ''}:${phaseOrScope ?? ''}`;
     const id = rawId || dedupKey;
     if (seenForward.has(dedupKey)) continue;
     seenForward.add(dedupKey);
     const meta = RELATION_TYPES_CATALOG[relType];
+    const rawIsClickableField = ownProp(entry, 'is_clickable_field');
     forward.push({
       id,
       relation_type: relType,
       forward_label_vi:
-        cleanText(e.forward_label_vi, 100) || meta.forwardLabel.vi,
+        cleanText(ownProp(entry, 'forward_label_vi'), 100) ||
+        meta.forwardLabel.vi,
       forward_label_en:
-        cleanText(e.forward_label_en, 100) || meta.forwardLabel.en,
+        cleanText(ownProp(entry, 'forward_label_en'), 100) ||
+        meta.forwardLabel.en,
       is_clickable_field:
-        typeof e.is_clickable_field === 'boolean'
-          ? e.is_clickable_field
+        typeof rawIsClickableField === 'boolean'
+          ? rawIsClickableField
           : meta.isClickableField,
-      display_order: parseNonNegativeInt(e.display_order, meta.displayOrder),
+      display_order: parseNonNegativeInt(
+        ownProp(entry, 'display_order'),
+        meta.displayOrder
+      ),
       role_label: roleLabel,
       phase_or_scope: phaseOrScope,
-      is_primary: Boolean(e.is_primary),
-      sort_order: parseNonNegativeInt(e.sort_order, 0),
-      confidence: parseOptionalConfidence(e.confidence),
-      source_url: sanitizeRelationSourceUrl(e.source_url),
+      is_primary: Boolean(ownProp(entry, 'is_primary')),
+      sort_order: parseNonNegativeInt(ownProp(entry, 'sort_order'), 0),
+      confidence: parseOptionalConfidence(ownProp(entry, 'confidence')),
+      source_url: sanitizeRelationSourceUrl(ownProp(entry, 'source_url')),
       item,
     });
   }
@@ -276,15 +310,15 @@ export function normalizeItemRelationsPayload(
   const reverse: ReverseItemRelation[] = [];
   const seenReverse = new Set<string>();
   for (const entry of reverseRaw) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const e = entry as Record<string, unknown>;
-    const relType = e.relation_type;
+    if (!isPlainRecord(entry)) continue;
+    const relType = ownProp(entry, 'relation_type');
     if (!isRelationTypeCode(relType)) continue;
-    const item = normalizeSourceSummary(e.item);
+    const item = normalizeSourceSummary(ownProp(entry, 'item'));
     if (!item) continue;
-    const rawId = sanitizeRelationUuid(e.id);
-    const roleLabel = cleanText(e.role_label, 120) || null;
-    const phaseOrScope = cleanText(e.phase_or_scope, 120) || null;
+    const rawId = sanitizeRelationUuid(ownProp(entry, 'id'));
+    const roleLabel = cleanText(ownProp(entry, 'role_label'), 120) || null;
+    const phaseOrScope =
+      cleanText(ownProp(entry, 'phase_or_scope'), 120) || null;
     const dedupKey =
       rawId || `${relType}:${item.id}:${roleLabel ?? ''}:${phaseOrScope ?? ''}`;
     const id = rawId || dedupKey;
@@ -295,16 +329,21 @@ export function normalizeItemRelationsPayload(
       id,
       relation_type: relType,
       reverse_label_vi:
-        cleanText(e.reverse_label_vi, 100) || meta.reverseLabel.vi,
+        cleanText(ownProp(entry, 'reverse_label_vi'), 100) ||
+        meta.reverseLabel.vi,
       reverse_label_en:
-        cleanText(e.reverse_label_en, 100) || meta.reverseLabel.en,
-      display_order: parseNonNegativeInt(e.display_order, meta.displayOrder),
+        cleanText(ownProp(entry, 'reverse_label_en'), 100) ||
+        meta.reverseLabel.en,
+      display_order: parseNonNegativeInt(
+        ownProp(entry, 'display_order'),
+        meta.displayOrder
+      ),
       role_label: roleLabel,
       phase_or_scope: phaseOrScope,
-      is_primary: Boolean(e.is_primary),
-      sort_order: parseNonNegativeInt(e.sort_order, 0),
-      confidence: parseOptionalConfidence(e.confidence),
-      source_url: sanitizeRelationSourceUrl(e.source_url),
+      is_primary: Boolean(ownProp(entry, 'is_primary')),
+      sort_order: parseNonNegativeInt(ownProp(entry, 'sort_order'), 0),
+      confidence: parseOptionalConfidence(ownProp(entry, 'confidence')),
+      source_url: sanitizeRelationSourceUrl(ownProp(entry, 'source_url')),
       item,
     });
   }
@@ -327,28 +366,37 @@ export function normalizeItemRelationsPayload(
   const reverseStats: ReverseItemRelationStats[] = [];
   const seenStats = new Set<string>();
   for (const entry of statsRaw) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const e = entry as Record<string, unknown>;
-    const relType = e.relation_type;
+    if (!isPlainRecord(entry)) continue;
+    const relType = ownProp(entry, 'relation_type');
     if (!isRelationTypeCode(relType) || seenStats.has(relType)) continue;
-    const itemCount = parseNonNegativeInt(e.item_count, 0);
+    const itemCount = parseNonNegativeInt(ownProp(entry, 'item_count'), 0);
     if (itemCount <= 0) continue;
     seenStats.add(relType);
     const meta = RELATION_TYPES_CATALOG[relType];
-    const relationCount = parseNonNegativeInt(e.relation_count, itemCount);
+    const relationCount = parseNonNegativeInt(
+      ownProp(entry, 'relation_count'),
+      itemCount
+    );
     reverseStats.push({
       relation_type: relType,
       reverse_label_vi:
-        cleanText(e.reverse_label_vi, 100) || meta.reverseLabel.vi,
+        cleanText(ownProp(entry, 'reverse_label_vi'), 100) ||
+        meta.reverseLabel.vi,
       reverse_label_en:
-        cleanText(e.reverse_label_en, 100) || meta.reverseLabel.en,
-      display_order: parseNonNegativeInt(e.display_order, meta.displayOrder),
+        cleanText(ownProp(entry, 'reverse_label_en'), 100) ||
+        meta.reverseLabel.en,
+      display_order: parseNonNegativeInt(
+        ownProp(entry, 'display_order'),
+        meta.displayOrder
+      ),
       item_count: itemCount,
       relation_count: relationCount > 0 ? relationCount : itemCount,
-      avg_expert_rating: parseOptionalRating(e.avg_expert_rating),
-      avg_user_rating: parseOptionalRating(e.avg_user_rating),
+      avg_expert_rating: parseOptionalRating(
+        ownProp(entry, 'avg_expert_rating')
+      ),
+      avg_user_rating: parseOptionalRating(ownProp(entry, 'avg_user_rating')),
       total_authentic_reviews: parseNonNegativeInt(
-        e.total_authentic_reviews,
+        ownProp(entry, 'total_authentic_reviews'),
         0
       ),
     });
@@ -379,20 +427,19 @@ export function normalizeCategoryRelationFacets(
   const seenTypes = new Set<string>();
 
   for (const entry of raw) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const e = entry as Record<string, unknown>;
-    const relType = e.relation_type;
+    if (!isPlainRecord(entry)) continue;
+    const relType = ownProp(entry, 'relation_type');
     if (!isRelationTypeCode(relType) || seenTypes.has(relType)) continue;
-    const rawTargets = Array.isArray(e.targets) ? e.targets : [];
+    const rawTargetsField = ownProp(entry, 'targets');
+    const rawTargets = Array.isArray(rawTargetsField) ? rawTargetsField : [];
     const targets: CategoryRelationFacetTarget[] = [];
     const seenTargets = new Set<string>();
     for (const tRaw of rawTargets) {
-      if (!tRaw || typeof tRaw !== 'object' || Array.isArray(tRaw)) continue;
-      const t = tRaw as Record<string, unknown>;
-      const itemId = sanitizeRelationUuid(t.item_id);
-      const slug = sanitizeRelationSlug(t.slug);
-      const name = cleanText(t.name, 160);
-      const count = parseNonNegativeInt(t.count, 0);
+      if (!isPlainRecord(tRaw)) continue;
+      const itemId = sanitizeRelationUuid(ownProp(tRaw, 'item_id'));
+      const slug = sanitizeRelationSlug(ownProp(tRaw, 'slug'));
+      const name = cleanText(ownProp(tRaw, 'name'), 160);
+      const count = parseNonNegativeInt(ownProp(tRaw, 'count'), 0);
       if (!itemId || !slug || !name || count <= 0 || seenTargets.has(itemId)) {
         continue;
       }
@@ -401,9 +448,10 @@ export function normalizeCategoryRelationFacets(
         item_id: itemId,
         slug,
         name,
-        category_slug: sanitizeRelationCategorySlug(t.category_slug) || null,
-        expert_rating: parseOptionalRating(t.expert_rating),
-        rating_score: parseOptionalRating(t.rating_score),
+        category_slug:
+          sanitizeRelationCategorySlug(ownProp(tRaw, 'category_slug')) || null,
+        expert_rating: parseOptionalRating(ownProp(tRaw, 'expert_rating')),
+        rating_score: parseOptionalRating(ownProp(tRaw, 'rating_score')),
         count,
       });
     }
@@ -414,10 +462,15 @@ export function normalizeCategoryRelationFacets(
     out.push({
       relation_type: relType,
       forward_label_vi:
-        cleanText(e.forward_label_vi, 100) || meta.forwardLabel.vi,
+        cleanText(ownProp(entry, 'forward_label_vi'), 100) ||
+        meta.forwardLabel.vi,
       forward_label_en:
-        cleanText(e.forward_label_en, 100) || meta.forwardLabel.en,
-      display_order: parseNonNegativeInt(e.display_order, meta.displayOrder),
+        cleanText(ownProp(entry, 'forward_label_en'), 100) ||
+        meta.forwardLabel.en,
+      display_order: parseNonNegativeInt(
+        ownProp(entry, 'display_order'),
+        meta.displayOrder
+      ),
       targets,
     });
   }
@@ -434,7 +487,7 @@ export function parseActiveRelationFilters(
   rawSearch: Record<string, string | string[] | undefined>
 ): Partial<Record<RelationTypeCode, string[]>> {
   const result: Partial<Record<RelationTypeCode, string[]>> = {};
-  if (!rawSearch || typeof rawSearch !== 'object') return result;
+  if (!isPlainRecord(rawSearch)) return result;
 
   for (const [paramName, rawValue] of Object.entries(rawSearch)) {
     const relationType = parseRelationFilterParamName(paramName);
@@ -447,6 +500,7 @@ export function parseActiveRelationFilters(
     const values: string[] = [];
     const seen = new Set<string>();
     for (const chunk of rawList) {
+      if (typeof chunk !== 'string') continue;
       for (const token of chunk.split(',')) {
         const cleaned =
           sanitizeRelationUuid(token) || sanitizeRelationSlug(token);
@@ -512,12 +566,16 @@ async function getItemRelations(itemId: string): Promise<ItemRelationsPayload> {
     if (isItemRelationsMissingSchemaError(error)) {
       return EMPTY_ITEM_RELATIONS;
     }
+    const { code, message } = readErrorDetails(error);
     log.error('get_item_relations RPC failed', {
       itemId: cleanItemId,
-      code: error.code,
-      message: error.message,
+      code,
+      message,
     });
-    throw new RateDataUnavailableError('item relations', error);
+    throw new RateDataUnavailableError(
+      'item relations',
+      message !== undefined ? { message } : null
+    );
   }
 
   return normalizeItemRelationsPayload(data);
@@ -542,12 +600,16 @@ async function getCategoryRelationFacets(
     if (isItemRelationsMissingSchemaError(error)) {
       return [];
     }
+    const { code, message } = readErrorDetails(error);
     log.error('get_category_relation_facets RPC failed', {
       categorySlug: cleanSlug,
-      code: error.code,
-      message: error.message,
+      code,
+      message,
     });
-    throw new RateDataUnavailableError('category relation facets', error);
+    throw new RateDataUnavailableError(
+      'category relation facets',
+      message !== undefined ? { message } : null
+    );
   }
 
   return normalizeCategoryRelationFacets(data);
@@ -562,7 +624,7 @@ async function getCategoryRelationFacets(
 export async function getItemIdsByRelationFilters(
   filters: Partial<Record<RelationTypeCode, readonly string[]>>
 ): Promise<string[]> {
-  if (!filters || typeof filters !== 'object') return [];
+  if (!isPlainRecord(filters)) return [];
 
   const normalizedEntries: Array<{
     relationType: RelationTypeCode;
@@ -608,17 +670,20 @@ export async function getItemIdsByRelationFilters(
         if (isItemRelationsMissingSchemaError(error)) {
           return [];
         }
+        const { code, message } = readErrorDetails(error);
         log.error('relation filter target item slug lookup failed', {
-          code: error.code,
-          message: error.message,
+          code,
+          message,
         });
-        throw new RateDataUnavailableError('relation filter targets', error);
+        throw new RateDataUnavailableError(
+          'relation filter targets',
+          message !== undefined ? { message } : null
+        );
       }
       for (const row of Array.isArray(data) ? data : []) {
-        if (!row || typeof row !== 'object') continue;
-        const r = row as Record<string, unknown>;
-        const id = sanitizeRelationUuid(r.id);
-        const slug = sanitizeRelationSlug(r.slug);
+        if (!isPlainRecord(row)) continue;
+        const id = sanitizeRelationUuid(ownProp(row, 'id'));
+        const slug = sanitizeRelationSlug(ownProp(row, 'slug'));
         if (id && slug) slugToId.set(slug, id);
       }
     }
@@ -658,20 +723,22 @@ export async function getItemIdsByRelationFilters(
           if (isItemRelationsMissingSchemaError(error)) {
             return [];
           }
+          const { code, message } = readErrorDetails(error);
           log.error('item_relations filter query failed', {
             relationType: entry.relationType,
-            code: error.code,
-            message: error.message,
+            code,
+            message,
           });
-          throw new RateDataUnavailableError('item_relations filter', error);
+          throw new RateDataUnavailableError(
+            'item_relations filter',
+            message !== undefined ? { message } : null
+          );
         }
 
         const rows = Array.isArray(data) ? data : [];
         for (const row of rows) {
-          if (!row || typeof row !== 'object') continue;
-          const sid = sanitizeRelationUuid(
-            (row as Record<string, unknown>).source_item_id
-          );
+          if (!isPlainRecord(row)) continue;
+          const sid = sanitizeRelationUuid(ownProp(row, 'source_item_id'));
           if (sid) matchedForType.add(sid);
         }
         if (rows.length < RELATION_PAGE_SIZE) break;

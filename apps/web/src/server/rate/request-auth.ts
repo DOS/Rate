@@ -39,11 +39,18 @@ export interface RejectedRateRequest {
 
 const MAX_BEARER_TOKEN_LENGTH = 4096;
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 export function readBearerToken(request: Request): string {
   if (
-    !request ||
-    typeof request !== 'object' ||
-    !request.headers ||
+    !isPlainRecord(request) ||
+    !isPlainRecord(request.headers) ||
     typeof request.headers.get !== 'function'
   ) {
     return '';
@@ -66,10 +73,31 @@ export function readBearerToken(request: Request): string {
 }
 
 function readCookies(request: Request): CookieRecord[] {
-  return parseCookieHeader(request.headers.get('cookie') ?? '').map((c) => ({
-    name: c.name,
-    value: c.value ?? '',
-  }));
+  if (
+    !isPlainRecord(request) ||
+    !isPlainRecord(request.headers) ||
+    typeof request.headers.get !== 'function'
+  ) {
+    return [];
+  }
+  const rawCookieHeader = request.headers.get('cookie');
+  if (typeof rawCookieHeader !== 'string' || !rawCookieHeader) {
+    return [];
+  }
+  const parsed = parseCookieHeader(rawCookieHeader);
+  if (!Array.isArray(parsed)) return [];
+  const safeCookies: CookieRecord[] = [];
+  for (const item of parsed) {
+    if (!isPlainRecord(item)) continue;
+    const name = ownProp(item, 'name');
+    if (typeof name !== 'string' || !name) continue;
+    const rawValue = ownProp(item, 'value');
+    safeCookies.push({
+      name,
+      value: typeof rawValue === 'string' ? rawValue : '',
+    });
+  }
+  return safeCookies;
 }
 
 const AUTH_COOKIE_RE = /^(sb-[a-z0-9_-]{1,64}-auth-token)(?:\.\d{1,3})?$/i;
@@ -85,15 +113,15 @@ export async function readCookieAccessToken(
   cookies: CookieRecord[]
 ): Promise<string | null> {
   if (!Array.isArray(cookies)) return null;
-  const safeCookies = cookies.filter((c): c is CookieRecord =>
-    Boolean(
-      c &&
-      typeof c === 'object' &&
-      !Array.isArray(c) &&
-      typeof c.name === 'string' &&
-      typeof c.value === 'string'
-    )
-  );
+  const safeCookies: CookieRecord[] = [];
+  for (const c of cookies) {
+    if (!isPlainRecord(c)) continue;
+    const name = ownProp(c, 'name');
+    const value = ownProp(c, 'value');
+    if (typeof name === 'string' && typeof value === 'string') {
+      safeCookies.push({ name, value });
+    }
+  }
   if (safeCookies.length === 0) return null;
   const byName = new Map(safeCookies.map((c) => [c.name, c.value]));
   const key = safeCookies
@@ -107,16 +135,15 @@ export async function readCookieAccessToken(
       ? stringFromBase64URL(raw.slice(BASE64_PREFIX.length))
       : raw;
     if (!json || json.length > MAX_COOKIE_SESSION_LENGTH) return null;
-    const session = JSON.parse(json) as { access_token?: unknown } | null;
-    if (
-      !session ||
-      typeof session !== 'object' ||
-      Array.isArray(session) ||
-      typeof session.access_token !== 'string'
-    ) {
+    const session: unknown = JSON.parse(json);
+    if (!isPlainRecord(session)) {
       return null;
     }
-    const token = session.access_token.trim();
+    const rawAccessToken = ownProp(session, 'access_token');
+    if (typeof rawAccessToken !== 'string') {
+      return null;
+    }
+    const token = rawAccessToken.trim();
     if (
       !token ||
       token.length > MAX_BEARER_TOKEN_LENGTH ||
@@ -137,9 +164,8 @@ export async function readCookieAccessToken(
  */
 export function isSameOriginRequest(request: Request): boolean {
   if (
-    !request ||
-    typeof request !== 'object' ||
-    !request.headers ||
+    !isPlainRecord(request) ||
+    !isPlainRecord(request.headers) ||
     typeof request.headers.get !== 'function'
   ) {
     return false;
@@ -213,7 +239,7 @@ export async function authenticateRateRequest(
 ): Promise<AuthenticatedRateRequest | RejectedRateRequest> {
   const responseHeaders = {
     ...PUBLIC_API_CORS_HEADERS,
-    ...corsHeaders,
+    ...(isPlainRecord(corsHeaders) ? corsHeaders : undefined),
   };
   const supabaseUrl =
     process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL || '';
@@ -291,28 +317,25 @@ export function mapRpcRejection(
   error: { code?: string } | null | undefined,
   table: Record<string, RpcRejection>
 ): RpcRejection | null {
-  const safeError =
-    error && typeof error === 'object' && !Array.isArray(error) ? error : null;
+  const safeError = isPlainRecord(error) ? error : null;
+  const rawCode = safeError ? ownProp(safeError, 'code') : undefined;
   const code =
-    typeof safeError?.code === 'string'
-      ? safeError.code
+    typeof rawCode === 'string'
+      ? rawCode
           .replace(/\p{Cc}+/gu, '')
           .trim()
           .toUpperCase()
       : '';
   const rejection =
-    code &&
-    table &&
-    typeof table === 'object' &&
-    !Array.isArray(table) &&
-    Object.hasOwn(table, code)
-      ? (table[code] ?? null)
+    code && isPlainRecord(table)
+      ? ((ownProp(table, code) as RpcRejection | undefined) ?? null)
       : null;
   if (rejection) {
+    const rawMessage = safeError ? ownProp(safeError, 'message') : undefined;
     // Native Postgres errors can share these SQLSTATEs; keep the real text in logs.
     log.warn('rpc rejected', {
       code,
-      message: (error as { message?: string })?.message,
+      message: typeof rawMessage === 'string' ? rawMessage : undefined,
     });
   }
   return rejection;
@@ -377,9 +400,11 @@ async function authenticateCookieSession(
 export function isMissingRpcError(
   error: { code?: string } | null | undefined
 ): boolean {
+  const safeError = isPlainRecord(error) ? error : null;
+  const rawCode = safeError ? ownProp(safeError, 'code') : undefined;
   const code =
-    typeof error?.code === 'string'
-      ? error.code
+    typeof rawCode === 'string'
+      ? rawCode
           .replace(/\p{Cc}+/gu, '')
           .trim()
           .toUpperCase()

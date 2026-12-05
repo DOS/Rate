@@ -140,16 +140,23 @@ document.addEventListener('DOMContentLoaded', () => {
       finishHydration(undefined);
     });
   chrome.storage?.onChanged?.addListener((changes, areaName) => {
-    if (areaName !== 'local') return;
-    const hasOptIn = 'crowdContributeOptIn' in changes;
-    const hasVersion = 'crowdConsentVersion' in changes;
+    if (areaName !== 'local' || !changes || typeof changes !== 'object') return;
+    const hasOptIn = Object.prototype.hasOwnProperty.call(
+      changes,
+      'crowdContributeOptIn'
+    );
+    const hasVersion = Object.prototype.hasOwnProperty.call(
+      changes,
+      'crowdConsentVersion'
+    );
     if (!hasOptIn && !hasVersion) {
       return;
     }
     consentMutationVersion += 1;
-    const nextOptInValue = changes.crowdContributeOptIn?.newValue === true;
+    const nextOptInValue =
+      hasOptIn && changes.crowdContributeOptIn?.newValue === true;
     const nextVersionValue =
-      typeof changes.crowdConsentVersion?.newValue === 'number'
+      hasVersion && typeof changes.crowdConsentVersion?.newValue === 'number'
         ? changes.crowdConsentVersion.newValue
         : 0;
     if (!hydrated) {

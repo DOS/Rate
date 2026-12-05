@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
+import JsonLd from '@/components/seo/JsonLd';
 import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
-import { pageOpenGraph } from '@/lib/seo';
+import { SITE_URL, buildSummaryItemListNode, pageOpenGraph } from '@/lib/seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
 import {
@@ -140,6 +141,19 @@ export default async function MerchantsDirectoryPage({
     )
   );
   const summary = summarizeMerchantDirectory(merchants);
+  const merchantListItems = initialPage.items.slice(0, 15).map((m) => ({
+    name: m.name,
+    url: `${SITE_URL}/merchants/${encodeURIComponent(m.id)}`,
+  }));
+  const merchantsItemListNode =
+    merchantListItems.length > 0
+      ? buildSummaryItemListNode({
+          name: t('dirHeroTitle'),
+          description: t('dirHeroSubtitle'),
+          items: merchantListItems,
+          maxItems: 15,
+        })
+      : null;
 
   return (
     <ClientMessages scope="merchants">
@@ -154,7 +168,17 @@ export default async function MerchantsDirectoryPage({
           namespace="merchants"
           titleKey="dirMetaTitle"
           descriptionKey="dirMetaDesc"
+          breadcrumb
+          breadcrumbLabel={t('breadcrumbMerchants')}
         />
+        {merchantsItemListNode && merchantsItemListNode.numberOfItems > 0 && (
+          <JsonLd
+            data={{
+              '@context': 'https://schema.org',
+              ...merchantsItemListNode,
+            }}
+          />
+        )}
         <div className="hero-banner rate-surface-dark rate-ink-on-dark relative overflow-hidden border-b-[1px] border-solid border-[var(--rate-glass-border)] bg-elevated pt-[3.5rem]! pb-[3.75rem]! text-fg-primary">
           <div className="relative z-1 mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="mt-[8px] text-left">

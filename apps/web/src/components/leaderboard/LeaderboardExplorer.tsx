@@ -12,6 +12,7 @@ import React, {
 import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
 import { formatPlaceBrandLabel } from '@/lib/place-details';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import type { IconType } from 'react-icons';
 import { Link } from '@/lib/navigation';
 import { IntentLink } from '@/components/elementary/IntentLink';
@@ -1205,6 +1206,110 @@ type CategoryRows = Partial<
   Record<CanonicalCategorySlug, readonly ItemCatalogRow[]>
 >;
 
+export interface LeaderboardCategoryPayload {
+  rows?: ItemCatalogRow[];
+  filteredReviewCounts?: FilteredReviewCountsByMaster;
+}
+
+export interface CategoryFetchCallbacks {
+  readonly isMounted: () => boolean;
+  readonly isLocaleCurrent: (expectedLocale: string) => boolean;
+  readonly onLoading: (cat: CanonicalCategorySlug) => void;
+  readonly onLoaded: (
+    cat: CanonicalCategorySlug,
+    payload: LeaderboardCategoryPayload
+  ) => void;
+  readonly onClearLoading: (cat: CanonicalCategorySlug) => void;
+  readonly onError: (cat: CanonicalCategorySlug) => void;
+}
+
+function isAbortError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'name' in err &&
+    (err as { name?: unknown }).name === 'AbortError'
+  );
+}
+
+/** Aborts all active category fetch controllers and clears tracking maps. */
+export function abortCategoryControllers(
+  controllers: Map<string, AbortController>,
+  inFlight: Set<string>
+): void {
+  for (const controller of controllers.values()) {
+    controller.abort();
+  }
+  controllers.clear();
+  inFlight.clear();
+}
+
+/**
+ * Fetches one leaderboard category with redirect error mode, abort tracking,
+ * unread non-OK body cancellation, and stale-locale guards.
+ */
+export function startLeaderboardCategoryFetch(
+  cat: CanonicalCategorySlug,
+  locale: string,
+  controllers: Map<string, AbortController>,
+  inFlight: Set<string>,
+  callbacks: CategoryFetchCallbacks
+): Promise<void> {
+  const requestKey = `${locale}:${cat}`;
+  const controller = new AbortController();
+  inFlight.add(requestKey);
+  controllers.set(requestKey, controller);
+  callbacks.onLoading(cat);
+
+  const isCurrentRequest = () =>
+    callbacks.isMounted() &&
+    !controller.signal.aborted &&
+    callbacks.isLocaleCurrent(locale);
+
+  const cleanupTracking = () => {
+    if (controllers.get(requestKey) === controller) {
+      controllers.delete(requestKey);
+      inFlight.delete(requestKey);
+    }
+  };
+
+  return fetch(
+    `/api/leaderboard-rows?category=${encodeURIComponent(cat)}&locale=${encodeURIComponent(locale)}`,
+    { redirect: 'error', signal: controller.signal }
+  )
+    .then((res) => {
+      if (!isCurrentRequest()) {
+        cancelUnreadResponseBody(res);
+        return null;
+      }
+      if (!res.ok) {
+        cancelUnreadResponseBody(res);
+        throw new Error(`leaderboard rows ${res.status}`);
+      }
+      return res.json() as Promise<LeaderboardCategoryPayload>;
+    })
+    .then((payload) => {
+      if (!payload || !isCurrentRequest()) return;
+      callbacks.onLoaded(cat, payload);
+    })
+    .catch((err) => {
+      cleanupTracking();
+      if (
+        !callbacks.isMounted() ||
+        controller.signal.aborted ||
+        isAbortError(err) ||
+        !callbacks.isLocaleCurrent(locale)
+      ) {
+        if (callbacks.isMounted()) {
+          callbacks.onClearLoading(cat);
+        }
+        return;
+      }
+      callbacks.onError(cat);
+    })
+    .finally(cleanupTracking);
+}
+
 function groupRowsByCategory(rows: readonly ItemCatalogRow[]): CategoryRows {
   const out: Record<string, ItemCatalogRow[]> = {};
   for (const row of rows) {
@@ -1249,7 +1354,11 @@ export default function LeaderboardExplorer({
   >({});
   const rowsRef = useRef(loadedRows);
   rowsRef.current = loadedRows;
-  const inFlightRef = useRef(new Set<CanonicalCategorySlug>());
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef(new Set<string>());
+  const controllersRef = useRef(new Map<string, AbortController>());
   const products = useMemo(
     () => Object.values(loadedRows).flat() as ItemCatalogRow[],
     [loadedRows]
@@ -1261,46 +1370,72 @@ export default function LeaderboardExplorer({
 
   const loadCategory = useCallback(
     (cat: CanonicalCategorySlug) => {
-      if (rowsRef.current[cat] !== undefined || inFlightRef.current.has(cat)) {
+      const requestKey = `${locale}:${cat}`;
+      if (
+        rowsRef.current[cat] !== undefined ||
+        inFlightRef.current.has(requestKey)
+      ) {
         return;
       }
       if ((categoryCountsProp?.[cat] ?? 1) === 0) {
         setLoadedRows((rows) => ({ ...rows, [cat]: [] }));
         return;
       }
-      inFlightRef.current.add(cat);
-      setCategoryLoad((s) => ({ ...s, [cat]: 'loading' }));
-      fetch(
-        `/api/leaderboard-rows?category=${encodeURIComponent(cat)}&locale=${encodeURIComponent(locale)}`
-      )
-        .then((res) => {
-          if (!res.ok) throw new Error(`leaderboard rows ${res.status}`);
-          return res.json() as Promise<{
-            rows?: ItemCatalogRow[];
-            filteredReviewCounts?: FilteredReviewCountsByMaster;
-          }>;
-        })
-        .then((payload) => {
-          setLoadedRows((rows) => ({
-            ...rows,
-            [cat]: Array.isArray(payload.rows) ? payload.rows : [],
-          }));
-          if (payload.filteredReviewCounts) {
-            setLoadedCounts((counts) => ({
-              ...counts,
-              ...payload.filteredReviewCounts,
+      void startLeaderboardCategoryFetch(
+        cat,
+        locale,
+        controllersRef.current,
+        inFlightRef.current,
+        {
+          isMounted: () => mountedRef.current,
+          isLocaleCurrent: (expectedLocale) =>
+            localeRef.current === expectedLocale,
+          onLoading: (c) => setCategoryLoad((s) => ({ ...s, [c]: 'loading' })),
+          onLoaded: (c, payload) => {
+            setLoadedRows((rows) => ({
+              ...rows,
+              [c]: Array.isArray(payload.rows) ? payload.rows : [],
             }));
-          }
-          setCategoryLoad((s) => {
-            const { [cat]: _done, ...rest } = s;
-            return rest;
-          });
-        })
-        .catch(() => setCategoryLoad((s) => ({ ...s, [cat]: 'error' })))
-        .finally(() => inFlightRef.current.delete(cat));
+            if (payload.filteredReviewCounts) {
+              setLoadedCounts((counts) => ({
+                ...counts,
+                ...payload.filteredReviewCounts,
+              }));
+            }
+            setCategoryLoad((s) => {
+              const { [c]: _done, ...rest } = s;
+              return rest;
+            });
+          },
+          onClearLoading: (c) => {
+            if (controllersRef.current.has(`${localeRef.current}:${c}`)) {
+              return;
+            }
+            setCategoryLoad((s) => {
+              if (s[c] !== 'loading') return s;
+              const { [c]: _cleared, ...rest } = s;
+              return rest;
+            });
+          },
+          onError: (c) => setCategoryLoad((s) => ({ ...s, [c]: 'error' })),
+        }
+      );
     },
     [categoryCountsProp, locale]
   );
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    const controllers = controllersRef.current;
+    const inFlight = inFlightRef.current;
+    return () => {
+      abortCategoryControllers(controllers, inFlight);
+    };
+  }, [locale]);
   useEffect(() => {
     loadCategory(activeCategory);
   }, [activeCategory, loadCategory]);

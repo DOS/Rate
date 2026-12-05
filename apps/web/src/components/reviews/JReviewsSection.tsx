@@ -28,6 +28,7 @@ import {
   BsX,
 } from 'react-icons/bs';
 import { contentLang } from '@/lib/content-lang';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { computeJReviewsUserScores } from '@/lib/jreviews-user-score';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import {
@@ -122,8 +123,16 @@ import {
   sanitizeCitationUrl,
   type ExpertCitationItem,
 } from '@/lib/expert-citations';
+import {
+  deleteOwnRecordKey,
+  getOwnRecordValue,
+  isSafeRecordKey,
+  parseStoredLocalReviews,
+  parseStoredUserVotes,
+  type StoredVoteChoice,
+} from './review-client-storage';
 
-type VoteChoice = 'up' | 'down' | 'report';
+type VoteChoice = StoredVoteChoice;
 type FilterTab = 'all' | 'authentic' | 'expert' | 'ignored';
 type SortMode = 'weight_desc' | 'newest' | 'rating_desc' | 'rating_asc';
 type StarFilter = 'all' | ReviewStarTier;
@@ -314,9 +323,7 @@ const STORAGE_KEY = 'rate_review_votes_v1';
 const LOCAL_REVIEWS_PREFIX = 'rate_community_reviews_v1_';
 const JREVIEWS_CONTROL_CHARS_RE = /\p{Cc}+/gu;
 
-export function cancelUnreadResponseBody(res: Response): void {
-  void res.body?.cancel?.()?.catch?.(() => {});
-}
+export { cancelUnreadResponseBody };
 
 export async function readJsonOrCancelBody<T = unknown>(
   res: Response
@@ -959,8 +966,12 @@ export default function JReviewsSection({
 
   useEffect(() => {
     const targetId = pendingReportFocusIdRef.current;
-    if (reportingReviewId === null && targetId && !pendingIds[targetId]) {
-      const targetBtn = reportButtonRefs.current[targetId];
+    if (
+      reportingReviewId === null &&
+      targetId &&
+      !getOwnRecordValue(pendingIds, targetId)
+    ) {
+      const targetBtn = getOwnRecordValue(reportButtonRefs.current, targetId);
       pendingReportFocusIdRef.current = null;
       targetBtn?.focus({ preventScroll: true });
     }
@@ -998,22 +1009,25 @@ export default function JReviewsSection({
     try {
       const raw = window.localStorage.getItem(STORAGE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') {
+        const parsed = parseStoredUserVotes(raw);
+        if (Object.keys(parsed).length > 0) {
           setUserVotes(parsed);
         }
       }
+    } catch {
+      // Ignore storage access errors in private browsing
+    }
+
+    try {
       const cacheKey = `${LOCAL_REVIEWS_PREFIX}${masterProductId || productSlug || productName}`;
       const savedLocal = window.localStorage.getItem(cacheKey);
       if (savedLocal) {
-        const parsedLocal = JSON.parse(savedLocal);
-        if (Array.isArray(parsedLocal) && parsedLocal.length > 0) {
+        const parsedLocal = parseStoredLocalReviews(savedLocal);
+        if (parsedLocal.length > 0) {
           setAllReviews((prev) => {
             const existingIds = new Set(prev.map((x) => x.id));
-            const uniqueNew = parsedLocal.filter(
-              (x: ReviewItem) => x && x.id && !existingIds.has(x.id)
-            );
-            return [...uniqueNew, ...prev];
+            const uniqueNew = parsedLocal.filter((x) => !existingIds.has(x.id));
+            return uniqueNew.length > 0 ? [...uniqueNew, ...prev] : prev;
           });
         }
       }
@@ -1479,9 +1493,10 @@ export default function JReviewsSection({
     clickedVote: VoteChoice,
     reportReason?: ReviewReportReason
   ) {
-    if (pendingIds[reviewId]) return;
+    if (getOwnRecordValue(pendingIds, reviewId)) return;
 
-    const prevVote: VoteChoice | null = userVotes[reviewId] || null;
+    const prevVote: VoteChoice | null =
+      getOwnRecordValue(userVotes, reviewId) ?? null;
     const nextAction: VoteChoice | 'clear' =
       prevVote === clickedVote ? 'clear' : clickedVote;
 
@@ -1490,11 +1505,13 @@ export default function JReviewsSection({
     // (DOS/Rate#799).
     const setVoteFor = (choice: VoteChoice | null) => {
       setUserVotes((prev) => {
-        const next = { ...prev };
+        let next: Record<string, VoteChoice>;
         if (choice) {
-          next[reviewId] = choice;
+          if (!isSafeRecordKey(reviewId)) return prev;
+          next = { ...prev, [reviewId]: choice };
         } else {
-          delete next[reviewId];
+          next = deleteOwnRecordKey(prev, reviewId);
+          if (next === prev) return prev;
         }
         try {
           window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
@@ -1519,7 +1536,9 @@ export default function JReviewsSection({
     };
 
     // Optimistic state update using the canonical SQL/Importer JReviews weight formula
-    setPendingIds((prev) => ({ ...prev, [reviewId]: true }));
+    setPendingIds((prev) =>
+      isSafeRecordKey(reviewId) ? { ...prev, [reviewId]: true } : prev
+    );
     updateReviewAcrossLists(reviewId, (r) => {
       let u = r.upvotes;
       let d = r.downvotes;
@@ -1605,7 +1624,7 @@ export default function JReviewsSection({
       console.error('Failed to sync review vote:', err);
       rollBack(t('voteFailedNotice'));
     } finally {
-      setPendingIds((prev) => ({ ...prev, [reviewId]: false }));
+      setPendingIds((prev) => deleteOwnRecordKey(prev, reviewId));
     }
   }
 
@@ -1775,12 +1794,12 @@ export default function JReviewsSection({
 
     try {
       const cacheKey = `${LOCAL_REVIEWS_PREFIX}${masterProductId || productSlug || productName}`;
-      const existingLocal = JSON.parse(
-        window.localStorage.getItem(cacheKey) || '[]'
+      const existingLocal = parseStoredLocalReviews(
+        window.localStorage.getItem(cacheKey)
       );
       const nextLocal = [
         newRev,
-        ...(Array.isArray(existingLocal) ? existingLocal : []),
+        ...existingLocal.filter((item) => item.id !== newRev.id),
       ].slice(0, 20);
       window.localStorage.setItem(cacheKey, JSON.stringify(nextLocal));
     } catch {
@@ -1797,7 +1816,7 @@ export default function JReviewsSection({
             })
           : t('successFlaggedFiltered', {
               flag:
-                flagMetaMap[newRev.flag_category]?.label ??
+                getOwnRecordValue(flagMetaMap, newRev.flag_category)?.label ??
                 newRev.flag_category,
             })
     );
@@ -1817,26 +1836,18 @@ export default function JReviewsSection({
     updateReviewAcrossLists(updatedRev.id, (prev) =>
       mergeEditedReview(prev, updatedRev)
     );
-    setMyValues((prev) => {
-      const key = updatedRev.id.toLowerCase();
-      if (!(key in prev)) return prev;
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
+    setMyValues((prev) =>
+      deleteOwnRecordKey(prev, updatedRev.id.toLowerCase())
+    );
     try {
       const cacheKey = `${LOCAL_REVIEWS_PREFIX}${masterProductId || productSlug || productName}`;
-      const existingLocal = JSON.parse(
-        window.localStorage.getItem(cacheKey) || '[]'
+      const existingLocal = parseStoredLocalReviews(
+        window.localStorage.getItem(cacheKey)
       );
-      if (Array.isArray(existingLocal)) {
-        const nextLocal = existingLocal.map((item: ReviewItem) =>
-          item?.id === updatedRev.id
-            ? mergeEditedReview(item, updatedRev)
-            : item
-        );
-        window.localStorage.setItem(cacheKey, JSON.stringify(nextLocal));
-      }
+      const nextLocal = existingLocal.map((item) =>
+        item.id === updatedRev.id ? mergeEditedReview(item, updatedRev) : item
+      );
+      window.localStorage.setItem(cacheKey, JSON.stringify(nextLocal));
     } catch {
       // Ignore storage errors
     }
@@ -1909,8 +1920,10 @@ export default function JReviewsSection({
   }
 
   async function handleConfirmDelete(reviewId: string) {
-    if (deletingIds[reviewId]) return;
-    setDeletingIds((prev) => ({ ...prev, [reviewId]: true }));
+    if (getOwnRecordValue(deletingIds, reviewId)) return;
+    setDeletingIds((prev) =>
+      isSafeRecordKey(reviewId) ? { ...prev, [reviewId]: true } : prev
+    );
     setMutationError(null);
     try {
       const res = await fetch(`/api/v1/rate/reviews/${reviewId}`, {
@@ -1945,23 +1958,14 @@ export default function JReviewsSection({
         next.delete(idLower);
         return next;
       });
-      setMyValues((prev) => {
-        if (!(idLower in prev)) return prev;
-        const next = { ...prev };
-        delete next[idLower];
-        return next;
-      });
+      setMyValues((prev) => deleteOwnRecordKey(prev, idLower));
       try {
         const cacheKey = `${LOCAL_REVIEWS_PREFIX}${masterProductId || productSlug || productName}`;
-        const existingLocal = JSON.parse(
-          window.localStorage.getItem(cacheKey) || '[]'
+        const existingLocal = parseStoredLocalReviews(
+          window.localStorage.getItem(cacheKey)
         );
-        if (Array.isArray(existingLocal)) {
-          const nextLocal = existingLocal.filter(
-            (item: ReviewItem) => item?.id !== reviewId
-          );
-          window.localStorage.setItem(cacheKey, JSON.stringify(nextLocal));
-        }
+        const nextLocal = existingLocal.filter((item) => item.id !== reviewId);
+        window.localStorage.setItem(cacheKey, JSON.stringify(nextLocal));
       } catch {
         // Ignore storage errors
       }
@@ -1971,7 +1975,7 @@ export default function JReviewsSection({
     } catch {
       setMutationError(t('errNetworkFailed'));
     } finally {
-      setDeletingIds((prev) => ({ ...prev, [reviewId]: false }));
+      setDeletingIds((prev) => deleteOwnRecordKey(prev, reviewId));
     }
   }
 
@@ -3130,7 +3134,8 @@ export default function JReviewsSection({
         >
           {filteredAndSortedReviews.map((rev) => {
             const flagMeta =
-              flagMetaMap[reviewBadgeKind(rev)] || flagMetaMap.authentic;
+              getOwnRecordValue(flagMetaMap, reviewBadgeKind(rev)) ??
+              flagMetaMap.authentic;
             const assessment =
               rev.trust_assessment ?? evaluateReviewTrustAssessment(rev);
             const sponsorshipKey = sponsorshipBadgeKey(assessment.independence);
@@ -3142,13 +3147,13 @@ export default function JReviewsSection({
               'key' in weightCopy
                 ? t(weightCopy.key, weightCopy.values)
                 : weightCopy.text;
-            const myVote = userVotes[rev.id] || null;
-            const isPending = Boolean(pendingIds[rev.id]);
+            const myVote = getOwnRecordValue(userVotes, rev.id) ?? null;
+            const isPending = Boolean(getOwnRecordValue(pendingIds, rev.id));
             const isZeroWeight =
               !rev.include_in_rating || rev.helpfulness_weight <= 0;
             const tier = shownReviewTier(rev);
             const tierKey = reviewTierBadgeKey(tier);
-            const myValue = myValues[rev.id.toLowerCase()];
+            const myValue = getOwnRecordValue(myValues, rev.id.toLowerCase());
             const myGaps = myValue
               ? shownReviewValueGaps(
                   myValue.gaps,
@@ -3162,7 +3167,9 @@ export default function JReviewsSection({
               myReviewIds.has(idLower) || sessionOwnedReviewIds.has(idLower);
             const isEditingThis = editingReviewId === rev.id;
             const isConfirmingDelete = confirmDeleteReviewId === rev.id;
-            const isDeletingThis = Boolean(deletingIds[rev.id]);
+            const isDeletingThis = Boolean(
+              getOwnRecordValue(deletingIds, rev.id)
+            );
             const useV2Editor =
               hasRatingCriteria(cleanReviewCategorySlug) ||
               rev.criteria_version != null;
@@ -3683,7 +3690,9 @@ export default function JReviewsSection({
                     </Button>
                     <Button
                       ref={(node) => {
-                        reportButtonRefs.current[rev.id] = node;
+                        if (isSafeRecordKey(rev.id)) {
+                          reportButtonRefs.current[rev.id] = node;
+                        }
                       }}
                       type="button"
                       variant={

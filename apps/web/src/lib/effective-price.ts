@@ -117,6 +117,60 @@ export interface EffectivePriceBaseSelection<
   readonly bestOfficialVnaPriceVnd: number | null;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
+function ownString(obj: Record<string, unknown>, key: string): string {
+  const value = ownProp(obj, key);
+  return typeof value === 'string' ? value : '';
+}
+
+function ownOptionalString(
+  obj: Record<string, unknown>,
+  key: string
+): string | null {
+  const value = ownProp(obj, key);
+  return typeof value === 'string' ? value : null;
+}
+
+function ownOptionalBoolean(
+  obj: Record<string, unknown>,
+  key: string
+): boolean | null {
+  const value = ownProp(obj, key);
+  return typeof value === 'boolean' ? value : null;
+}
+
+function ownOptionalFiniteNumber(
+  obj: Record<string, unknown>,
+  key: string
+): number | null {
+  const value = ownProp(obj, key);
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function toOfferAvailabilityValue(raw: unknown): OfferAvailability | null {
+  return raw === 'in_stock' || raw === 'out_of_stock' || raw === 'discontinued'
+    ? raw
+    : null;
+}
+
+function cloneOwnProperties(
+  obj: Record<string, unknown>
+): Record<string, unknown> {
+  const copy: Record<string, unknown> = {};
+  for (const key of Object.keys(obj)) {
+    if (key === '__proto__') continue;
+    copy[key] = ownProp(obj, key);
+  }
+  return copy;
+}
+
 function parseFiniteNumber(raw: unknown): number {
   if (typeof raw === 'number') return raw;
   if (typeof raw === 'string') {
@@ -173,26 +227,27 @@ function normalizeInstallmentTerm(raw: unknown): InstallmentTerm {
 export function computeEffectivePrice(
   input: EffectivePriceInput | null | undefined
 ): EffectivePriceResult {
-  const safeInput =
-    input && typeof input === 'object' ? input : ({} as EffectivePriceInput);
-  const basePriceVnd = sanitizeVndAmount(safeInput.basePriceVnd);
+  const safeInput: Record<string, unknown> = isPlainRecord(input) ? input : {};
+  const basePriceVnd = sanitizeVndAmount(ownProp(safeInput, 'basePriceVnd'));
   const discountMode: VoucherDiscountMode =
-    safeInput.discountMode === 'percent' ? 'percent' : 'fixed';
+    ownProp(safeInput, 'discountMode') === 'percent' ? 'percent' : 'fixed';
   const tradeInConditionTier = normalizeConditionTier(
-    safeInput.tradeInConditionTier
+    ownProp(safeInput, 'tradeInConditionTier')
   );
   const tradeInConditionFactor =
     TRADE_IN_CONDITION_FACTORS[tradeInConditionTier];
   const tradeInConditionPct = Math.round(tradeInConditionFactor * 100);
-  const tradeInEnabled = safeInput.tradeInEnabled === true;
-  const installmentTerm = normalizeInstallmentTerm(safeInput.installmentTerm);
+  const tradeInEnabled = ownProp(safeInput, 'tradeInEnabled') === true;
+  const installmentTerm = normalizeInstallmentTerm(
+    ownProp(safeInput, 'installmentTerm')
+  );
   const installmentMonths: 0 | 3 | 6 | 9 | 12 =
     installmentTerm === 'cash' ? 0 : installmentTerm;
   const rawInstallmentFeePct =
     installmentTerm === 'cash'
       ? 0
       : sanitizeClampedPercent(
-          safeInput.installmentFeePercent,
+          ownProp(safeInput, 'installmentFeePercent'),
           MAX_INSTALLMENT_FEE_PERCENT
         );
 
@@ -230,13 +285,13 @@ export function computeEffectivePrice(
 
   if (discountMode === 'percent') {
     discountPercentApplied = sanitizeClampedPercent(
-      safeInput.discountPercent,
+      ownProp(safeInput, 'discountPercent'),
       MAX_VOUCHER_PERCENT
     );
     const rawPctSavings = Math.round(
       (basePriceVnd * discountPercentApplied) / 100
     );
-    const capVnd = sanitizeVndAmount(safeInput.discountMaxCapVnd);
+    const capVnd = sanitizeVndAmount(ownProp(safeInput, 'discountMaxCapVnd'));
     if (capVnd > 0) {
       discountCapAppliedVnd = capVnd;
       voucherSavingsVnd = Math.min(basePriceVnd, rawPctSavings, capVnd);
@@ -246,7 +301,7 @@ export function computeEffectivePrice(
   } else {
     voucherSavingsVnd = Math.min(
       basePriceVnd,
-      sanitizeVndAmount(safeInput.discountAmountVnd)
+      sanitizeVndAmount(ownProp(safeInput, 'discountAmountVnd'))
     );
   }
 
@@ -260,14 +315,16 @@ export function computeEffectivePrice(
 
   if (tradeInEnabled) {
     oldDeviceBenchmarkVnd = sanitizeVndAmount(
-      safeInput.oldDeviceResaleBenchmarkVnd
+      ownProp(safeInput, 'oldDeviceResaleBenchmarkVnd')
     );
     if (oldDeviceBenchmarkVnd > 0) {
       conditionAdjustedTradeInVnd = Math.min(
         MAX_VALID_VND_PRICE,
         Math.round(oldDeviceBenchmarkVnd * tradeInConditionFactor)
       );
-      tradeInBonusVnd = sanitizeVndAmount(safeInput.tradeInBonusVnd);
+      tradeInBonusVnd = sanitizeVndAmount(
+        ownProp(safeInput, 'tradeInBonusVnd')
+      );
       storeTradeInCreditVnd = Math.min(
         MAX_VALID_VND_PRICE,
         conditionAdjustedTradeInVnd + tradeInBonusVnd
@@ -372,6 +429,102 @@ function safeOfferTrustScore(riskScore: unknown): number | null {
   return 100 - clampedRisk;
 }
 
+interface SanitizedMerchantSnapshot {
+  readonly name: string | null;
+  readonly is_official: boolean | null;
+  readonly risk_score: number | null;
+}
+
+interface NormalizedOfferEntry<T extends EffectivePriceOfferCandidate> {
+  readonly offer: T;
+  readonly plausibilitySnapshot: {
+    readonly id: string;
+    readonly platform: string;
+    readonly title: string;
+    readonly price_current: number;
+    readonly availability: OfferAvailability | null;
+    readonly observed_at: string | null;
+  };
+  readonly priceVnd: number;
+  readonly merchantSnapshot: SanitizedMerchantSnapshot | null;
+  readonly trustScore: number | null;
+}
+
+function sanitizeOfferMerchant(rawMerchant: unknown): {
+  readonly snapshot: SanitizedMerchantSnapshot;
+  readonly trustScore: number | null;
+  readonly record: Record<string, unknown>;
+} | null {
+  if (!isPlainRecord(rawMerchant)) return null;
+  const name = ownOptionalString(rawMerchant, 'name');
+  const isOfficial = ownOptionalBoolean(rawMerchant, 'is_official');
+  const rawRiskScore = ownProp(rawMerchant, 'risk_score');
+  const riskScore = ownOptionalFiniteNumber(rawMerchant, 'risk_score');
+  const trustScore = safeOfferTrustScore(rawRiskScore);
+
+  const record = cloneOwnProperties(rawMerchant);
+  record.name = name;
+  record.is_official = isOfficial;
+  record.risk_score = riskScore;
+
+  return {
+    snapshot: {
+      name,
+      is_official: isOfficial,
+      risk_score: riskScore,
+    },
+    trustScore,
+    record,
+  };
+}
+
+function normalizeOfferEntry<T extends EffectivePriceOfferCandidate>(
+  raw: unknown
+): NormalizedOfferEntry<T> | null {
+  if (!isPlainRecord(raw)) return null;
+
+  const id = ownString(raw, 'id');
+  const platform = ownString(raw, 'platform');
+  const title = ownString(raw, 'title');
+  const priceVnd = sanitizePositiveCatalogPrice(ownProp(raw, 'price_current'));
+  const availability = toOfferAvailabilityValue(ownProp(raw, 'availability'));
+  const observedAt = ownOptionalString(raw, 'observed_at');
+
+  const plausibilitySnapshot = {
+    id,
+    platform,
+    title,
+    price_current: priceVnd,
+    availability,
+    observed_at: observedAt,
+  };
+
+  if (!isOfferCurrent(plausibilitySnapshot)) {
+    return null;
+  }
+
+  const merchantResult = sanitizeOfferMerchant(ownProp(raw, 'merchant'));
+  const sanitizedOffer = cloneOwnProperties(raw);
+  sanitizedOffer.id = id;
+  sanitizedOffer.platform = platform;
+  sanitizedOffer.title = title;
+  sanitizedOffer.price_current =
+    ownOptionalFiniteNumber(raw, 'price_current') ?? priceVnd;
+  sanitizedOffer.availability = availability;
+  if (Object.prototype.hasOwnProperty.call(raw, 'observed_at')) {
+    sanitizedOffer.observed_at = observedAt;
+  }
+  sanitizedOffer.merchant = merchantResult ? merchantResult.record : null;
+
+  return {
+    offer: sanitizedOffer as unknown as T,
+    plausibilitySnapshot,
+    priceVnd,
+    merchantSnapshot: merchantResult ? merchantResult.snapshot : null,
+    trustScore: merchantResult ? merchantResult.trustScore : null,
+  };
+}
+
 /**
  * Picks the best plausible in-stock offer overall and best plausible in-stock
  * Official VN/A offer, ignoring unavailable and bait-price listings.
@@ -392,38 +545,43 @@ export function selectEffectivePriceBaseOffers<
     };
   }
 
-  const inStockOffers = offers.filter(
-    (o): o is T =>
-      Boolean(o && typeof o === 'object' && !Array.isArray(o)) &&
-      isOfferCurrent(o)
-  );
-  const implausibleIds = implausiblyLowOfferIds(inStockOffers);
+  const inStockEntries: NormalizedOfferEntry<T>[] = [];
+  for (const raw of offers) {
+    const entry = normalizeOfferEntry<T>(raw);
+    if (entry) {
+      inStockEntries.push(entry);
+    }
+  }
+  const inStockSnapshots = inStockEntries.map((e) => e.plausibilitySnapshot);
+  const implausibleIds = implausiblyLowOfferIds(inStockSnapshots);
 
   const plausibleCandidates: SelectedOfferCandidate<T>[] = [];
-  for (const offer of inStockOffers) {
+  for (const entry of inStockEntries) {
     if (
-      isOfferImplausiblyLowAgainstInStock(offer, inStockOffers, implausibleIds)
+      isOfferImplausiblyLowAgainstInStock(
+        entry.plausibilitySnapshot,
+        inStockSnapshots,
+        implausibleIds
+      )
     ) {
       continue;
     }
-    const priceVnd = sanitizePositiveCatalogPrice(offer.price_current);
-    if (priceVnd <= 0) continue;
+    if (entry.priceVnd <= 0) continue;
 
-    const origin = detectProductOrigin(offer.title);
+    const origin = detectProductOrigin(entry.plausibilitySnapshot.title);
     const sellerChannel = classifySellerChannel({
-      platform: offer.platform,
-      isOfficial: offer.merchant?.is_official ?? null,
-      merchantName: offer.merchant?.name ?? null,
-      title: offer.title,
+      platform: entry.plausibilitySnapshot.platform,
+      isOfficial: entry.merchantSnapshot?.is_official ?? null,
+      merchantName: entry.merchantSnapshot?.name ?? null,
+      title: entry.plausibilitySnapshot.title,
     });
-    const trustScore = safeOfferTrustScore(offer.merchant?.risk_score);
 
     plausibleCandidates.push({
-      offer,
-      priceVnd,
+      offer: entry.offer,
+      priceVnd: entry.priceVnd,
       origin,
       sellerChannel,
-      trustScore,
+      trustScore: entry.trustScore,
     });
   }
 
@@ -463,23 +621,28 @@ export function pickEffectivePriceCandidates<
   const picked: EffectivePriceOfferCandidate[] = [];
   const seen = new Set<string>();
   for (const candidate of [bestPlausibleOffer, bestOfficialVnaOffer]) {
-    if (!candidate) continue;
+    if (!candidate || !isPlainRecord(candidate.offer)) continue;
     const raw = candidate.offer;
-    if (seen.has(raw.id)) continue;
-    seen.add(raw.id);
+    const id = ownString(raw, 'id');
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const availability = toOfferAvailabilityValue(ownProp(raw, 'availability'));
+    const rawMerchant = ownProp(raw, 'merchant');
+    const merchant = isPlainRecord(rawMerchant)
+      ? {
+          name: ownOptionalString(rawMerchant, 'name'),
+          is_official: ownOptionalBoolean(rawMerchant, 'is_official'),
+          risk_score: ownOptionalFiniteNumber(rawMerchant, 'risk_score'),
+        }
+      : null;
     picked.push({
-      id: raw.id,
-      platform: raw.platform,
-      title: raw.title,
-      price_current: raw.price_current,
-      availability: raw.availability ?? null,
-      merchant: raw.merchant
-        ? {
-            name: raw.merchant.name ?? null,
-            is_official: raw.merchant.is_official ?? null,
-            risk_score: raw.merchant.risk_score ?? null,
-          }
-        : null,
+      id,
+      platform: ownString(raw, 'platform'),
+      title: ownString(raw, 'title'),
+      price_current:
+        ownOptionalFiniteNumber(raw, 'price_current') ?? candidate.priceVnd,
+      availability,
+      merchant,
     });
   }
   return picked;

@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { pageOpenGraph } from '@/lib/seo';
+import { catalogRobotsMetadata } from '@/lib/catalog-listing';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { getCachedCategoryDirectoryFacets } from '@/server/rate';
 import {
@@ -25,7 +26,9 @@ export async function generateMetadata({
   const t = await getTranslations({ locale, namespace: 'catalog' });
   const facets = await getCachedCategoryDirectoryFacets('cafes');
   const totalModels = facets.totalUnfiltered;
-  const canonicalUrl = catalogCanonicalUrl('/cafes', await searchParams);
+  const resolvedSearch = await searchParams;
+  const canonicalUrl = catalogCanonicalUrl('/cafes', resolvedSearch);
+  const robots = catalogRobotsMetadata(resolvedSearch);
 
   return {
     title:
@@ -37,6 +40,7 @@ export async function generateMetadata({
       canonical: canonicalUrl,
     },
     openGraph: pageOpenGraph(locale, canonicalUrl),
+    ...(robots ? { robots } : {}),
   };
 }
 

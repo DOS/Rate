@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
+import Module from 'node:module';
 import { NextRequest } from 'next/server';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createTranslator } from 'next-intl';
 import sharp from 'sharp';
+import csMessages from '../../../locales/cs.json';
+import enMessages from '../../../locales/en.json';
+import viMessages from '../../../locales/vi.json';
 import {
   MAX_DESCRIPTION_LENGTH,
   MAX_TITLE_LENGTH,
@@ -13,19 +20,28 @@ import {
   SOCIAL_TRUTH_CARD_HEIGHT,
   SOCIAL_TRUTH_CARD_WIDTH,
   absoluteUrl,
+  buildBreadcrumbListNode,
+  buildMerchantDetailJsonLd,
   buildOgTruthCardImage,
   buildOgTruthCardPath,
+  buildProductNotesItemList,
+  buildSummaryItemListNode,
+  buildVerifiedReviewJsonLdNodes,
   defaultOpenGraph,
   defaultTwitterCard,
+  developersWebApiJsonLd,
   fitDescription,
   fitTitle,
   isOgComboMaxStores,
   isOgComboMinTrust,
   isOgComboShippingPreset,
+  isPhysicalProductCategory,
   isValidOgSlug,
   normalizeOgLocale,
   pageOpenGraph,
   parseOgVersusPair,
+  safeExternalHttpUrl,
+  sanitizeJsonLdOffers,
   siteJsonLd,
   staticPageJsonLd,
 } from '../seo';
@@ -65,9 +81,339 @@ function main() {
   const [org, web] = site['@graph'];
   assert.equal(org!['@type'], 'Organization');
   assert.equal(org!.logo, 'https://rate.vn/icon.png');
+  assert.deepEqual(org!.sameAs, ['https://github.com/DOS/Rate']);
+  assert.ok(Array.isArray(org!.knowsAbout) && org!.knowsAbout.length >= 4);
   assert.equal(web!['@type'], 'WebSite');
   assert.equal(web!.inLanguage, 'en');
   assert.deepEqual(web!.publisher, { '@id': org!['@id'] });
+  assert.deepEqual(web!.potentialAction, {
+    '@type': 'SearchAction',
+    target: {
+      '@type': 'EntryPoint',
+      urlTemplate: 'https://rate.vn/inspect?q={search_term_string}',
+    },
+    'query-input': 'required name=search_term_string',
+  });
+
+  // Physical product category gating for Schema.org itemCondition (#2689).
+  assert.equal(isPhysicalProductCategory('smartphones'), true);
+  assert.equal(isPhysicalProductCategory('air-conditioners'), true);
+  assert.equal(isPhysicalProductCategory('cosmetics'), true);
+  assert.equal(isPhysicalProductCategory('monitors'), true);
+  assert.equal(isPhysicalProductCategory('vps-hosting'), false);
+  assert.equal(isPhysicalProductCategory('credit-cards'), false);
+  assert.equal(isPhysicalProductCategory('banks'), false);
+  assert.equal(isPhysicalProductCategory('restaurants'), false);
+  assert.equal(isPhysicalProductCategory('real-estate-projects'), false);
+  assert.equal(isPhysicalProductCategory('smartphones', 'service'), false);
+  assert.equal(isPhysicalProductCategory('unknown-category'), false);
+
+  // buildProductNotesItemList (#2689).
+  assert.equal(buildProductNotesItemList([]), undefined);
+  assert.equal(buildProductNotesItemList(['   ', '\u0000']), undefined);
+  const notesList = buildProductNotesItemList(
+    [
+      'Bright OLED display',
+      'bright oled display',
+      'Long battery life',
+      'Fast charging',
+    ],
+    2
+  );
+  assert.deepEqual(notesList, {
+    '@type': 'ItemList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Bright OLED display' },
+      { '@type': 'ListItem', position: 2, name: 'Long battery life' },
+    ],
+  });
+
+  // buildVerifiedReviewJsonLdNodes (#2689): 1-5 scale only, strict filtering.
+  const longBody = 'x'.repeat(620);
+  const verifiedReviews = buildVerifiedReviewJsonLdNodes(
+    [
+      {
+        include_in_rating: false,
+        verdict: 'fake',
+        author_name: 'Fake Bot',
+        rating_star: 5,
+        comment: 'Spam review',
+      },
+      {
+        include_in_rating: true,
+        verdict: 'authentic',
+        helpfulness_weight: 0,
+        author_name: 'Zero Weight',
+        rating_star: 5,
+        comment: 'Zero helpfulness weight',
+      },
+      {
+        include_in_rating: true,
+        verdict: 'authentic',
+        author_name: 'Invalid Score',
+        rating_star: 6,
+        comment: 'Out of 1-5 bounds',
+      },
+      {
+        include_in_rating: true,
+        verdict: 'authentic',
+        helpfulness_weight: 1.5,
+        author_name: '  Minh Nguyen  ',
+        rating_star: 4,
+        writer_verdict: longBody,
+        comment: 'Fallback comment',
+        created_at: '2026-11-10T08:30:00Z',
+        writer_pros: ['Great camera', 'Solid build'],
+        writer_cons: ['Slow charger in box'],
+      },
+      {
+        include_in_rating: true,
+        verdict: 'authentic',
+        author_name: 'Lan Tran',
+        rating_star: 5,
+        comment: 'Smooth screen and reliable battery.',
+        created_at: 'not-a-date',
+      },
+    ],
+    2
+  );
+  assert.equal(verifiedReviews.length, 2);
+  assert.equal(verifiedReviews[0]!.author.name, 'Minh Nguyen');
+  assert.equal(verifiedReviews[0]!.datePublished, '2026-11-10T08:30:00Z');
+  assert.equal(verifiedReviews[0]!.reviewBody.length, 500);
+  assert.deepEqual(verifiedReviews[0]!.reviewRating, {
+    '@type': 'Rating',
+    ratingValue: 4,
+    bestRating: 5,
+    worstRating: 1,
+  });
+  assert.equal(verifiedReviews[0]!.positiveNotes?.itemListElement.length, 2);
+  assert.equal(verifiedReviews[0]!.negativeNotes?.itemListElement.length, 1);
+  assert.equal(verifiedReviews[1]!.datePublished, undefined);
+
+  // sanitizeJsonLdOffers (#2689): HTTPS URLs, VND, in-stock, sorted by price.
+  const sanitizedOffers = sanitizeJsonLdOffers(
+    [
+      {
+        price_current: 22990000,
+        currency: 'VND',
+        availability: 'out_of_stock',
+        url: 'https://shop-a.vn/p/1',
+        merchant: { name: 'Out of Stock Shop' },
+      },
+      {
+        price_current: 21990000,
+        currency: 'VND',
+        availability: 'in_stock',
+        url: 'http://insecure-shop.vn/p/2',
+        merchant: { name: 'Insecure HTTP Shop' },
+      },
+      {
+        price_current: 24990000,
+        currency: 'VND',
+        availability: 'in_stock',
+        url: 'https://shop-b.vn/p/3',
+        merchant: { name: 'Shop B' },
+      },
+      {
+        price_current: 23500000,
+        currency: 'VND',
+        availability: 'in_stock',
+        url: 'https://shop-c.vn/p/4',
+        merchant: { name: 'Shop C' },
+      },
+    ],
+    true,
+    5
+  );
+  assert.deepEqual(sanitizedOffers, [
+    {
+      '@type': 'Offer',
+      priceCurrency: 'VND',
+      price: 23500000,
+      availability: 'https://schema.org/InStock',
+      url: 'https://shop-c.vn/p/4',
+      itemCondition: 'https://schema.org/NewCondition',
+      seller: { '@type': 'Organization', name: 'Shop C' },
+    },
+    {
+      '@type': 'Offer',
+      priceCurrency: 'VND',
+      price: 24990000,
+      availability: 'https://schema.org/InStock',
+      url: 'https://shop-b.vn/p/3',
+      itemCondition: 'https://schema.org/NewCondition',
+      seller: { '@type': 'Organization', name: 'Shop B' },
+    },
+  ]);
+  const nonPhysicalOffers = sanitizeJsonLdOffers(
+    [
+      {
+        price_current: 150000,
+        currency: 'VND',
+        availability: 'in_stock',
+        url: 'https://host.vn/vps',
+        merchant: { name: 'Cloud Host' },
+      },
+    ],
+    false,
+    5
+  );
+  assert.equal('itemCondition' in nonPhysicalOffers[0]!, false);
+
+  // Layout robots/discovery links and merchant revalidate contract (#2689).
+  const layoutSrc = readFileSync(
+    new URL('../../app/[locale]/layout.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.match(layoutSrc, /max-image-preview['"]?:\s*['"]large['"]/);
+  assert.doesNotMatch(layoutSrc, /robots:\s*\{[^}]*index:\s*true/);
+  assert.match(layoutSrc, /href="\/llms\.txt"/);
+  assert.match(layoutSrc, /href="\/llms-full\.txt"/);
+  assert.match(
+    layoutSrc,
+    /rel="api-catalog"[\s\S]*href="\/\.well-known\/api-catalog"/
+  );
+  const merchantPageSrc = readFileSync(
+    new URL('../../app/[locale]/merchants/[id]/page.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.match(merchantPageSrc, /export const revalidate = 300;/);
+  assert.match(merchantPageSrc, /buildMerchantDetailJsonLd\(/);
+
+  // safeExternalHttpUrl (#2714): allow clean http/https external hosts, reject unsafe schemes, creds, localhost/private IPs.
+  assert.equal(safeExternalHttpUrl('https://anker.vn'), 'https://anker.vn/');
+  assert.equal(
+    safeExternalHttpUrl('  https://anker.vn/store\u0000  '),
+    'https://anker.vn/store'
+  );
+  assert.equal(
+    safeExternalHttpUrl('http://anker.vn/catalog?page=2'),
+    'http://anker.vn/catalog?page=2'
+  );
+  const longExternalUrl = `https://anker.vn/items/${'x'.repeat(550)}`;
+  const truncatedExternalUrl = safeExternalHttpUrl(longExternalUrl);
+  assert.ok(truncatedExternalUrl && truncatedExternalUrl.length === 500);
+  for (const unsafeUrl of [
+    null,
+    undefined,
+    123,
+    {},
+    '',
+    '   ',
+    '\u0000\u0007',
+    'javascript:alert(1)',
+    'java\u0000script:alert(1)',
+    'data:text/html,hi',
+    'ftp://anker.vn/file',
+    'http://localhost:3000',
+    'http://sub.localhost/test',
+    'http://printer.local',
+    'http://service.internal',
+    'http://127.0.0.1',
+    'http://192.168.1.1',
+    'http://10.0.0.1',
+    'http://172.16.0.1',
+    'http://172.31.255.255',
+    'http://169.254.169.254/latest/meta-data',
+    'http://0.0.0.0',
+    'http://[::1]/',
+    'https://user:pass@anker.vn',
+    'https://user@anker.vn',
+  ] as const) {
+    assert.equal(
+      safeExternalHttpUrl(unsafeUrl),
+      null,
+      `Expected safeExternalHttpUrl(${JSON.stringify(unsafeUrl)}) to be null`
+    );
+  }
+
+  // buildMerchantDetailJsonLd (#2714): BreadcrumbList + hardened OnlineStore.
+  const merchantDoc = buildMerchantDetailJsonLd({
+    id: 'shopee-anker-official',
+    name: '  Anker\u0000 Official Store  ',
+    externalUrl: 'https://anker.vn/official',
+    homeLabel: 'Home',
+    merchantsLabel: 'Merchants',
+    ratingStar: 4.856,
+    totalReviews: 120,
+  });
+  assert.equal(merchantDoc['@context'], 'https://schema.org');
+  assert.equal(merchantDoc['@graph'].length, 2);
+  assert.deepEqual(merchantDoc['@graph'][0], {
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Home', item: SITE_URL },
+      {
+        '@type': 'ListItem',
+        position: 2,
+        name: 'Merchants',
+        item: `${SITE_URL}/merchants`,
+      },
+      {
+        '@type': 'ListItem',
+        position: 3,
+        name: 'Anker Official Store',
+        item: `${SITE_URL}/merchants/shopee-anker-official`,
+      },
+    ],
+  });
+  assert.deepEqual(merchantDoc['@graph'][1], {
+    '@type': 'OnlineStore',
+    name: 'Anker Official Store',
+    url: `${SITE_URL}/merchants/shopee-anker-official`,
+    sameAs: ['https://anker.vn/official'],
+    aggregateRating: {
+      '@type': 'AggregateRating',
+      ratingValue: 4.86,
+      reviewCount: 120,
+      bestRating: 5,
+      worstRating: 1,
+    },
+  });
+
+  // Invalid externalUrl, out-of-range ratingStar, or non-positive/non-integer totalReviews are omitted.
+  const merchantUnsafeUrlDoc = buildMerchantDetailJsonLd({
+    id: 'shop 1/id',
+    name: 'Shop Unsafe',
+    externalUrl: 'javascript:alert(1)',
+    homeLabel: 'Home',
+    merchantsLabel: 'Merchants',
+    ratingStar: 5.5,
+    totalReviews: 10,
+  });
+  const unsafeStoreNode = merchantUnsafeUrlDoc['@graph'][1] as Record<
+    string,
+    unknown
+  >;
+  assert.equal(unsafeStoreNode.url, `${SITE_URL}/merchants/shop%201%2Fid`);
+  assert.equal('sameAs' in unsafeStoreNode, false);
+  assert.equal('aggregateRating' in unsafeStoreNode, false);
+
+  for (const [ratingStar, totalReviews] of [
+    [Number.NaN, 10],
+    [0, 10],
+    [-1, 10],
+    [5.01, 10],
+    [null, 10],
+    [4.5, 0],
+    [4.5, -5],
+    [4.5, 1.5],
+    [4.5, null],
+  ] as const) {
+    const doc = buildMerchantDetailJsonLd({
+      id: 'shop-guard',
+      name: 'Shop Guard',
+      externalUrl: 'http://127.0.0.1:8080',
+      homeLabel: 'Home',
+      merchantsLabel: 'Merchants',
+      ratingStar,
+      totalReviews,
+    });
+    const storeNode = doc['@graph'][1] as Record<string, unknown>;
+    assert.equal('sameAs' in storeNode, false);
+    assert.equal('aggregateRating' in storeNode, false);
+  }
 
   // The first title that fits wins; otherwise the last is cut at a word (#777).
   assert.equal(fitTitle(['short', 'shorter']), 'short');
@@ -726,6 +1072,183 @@ function main() {
     'Service JSON-LD branch must not emit retail product sku'
   );
 
+  // DOS/Rate#2695: Hub breadcrumbs, WebAPI JSON-LD, and summary ItemList helpers.
+  assert.equal(buildBreadcrumbListNode([]), undefined);
+  assert.equal(
+    buildBreadcrumbListNode([
+      { name: '   ', item: 'https://rate.vn' },
+      { name: 'Offsite', item: 'https://evil.example.com/deals' },
+      { name: 'Insecure', item: 'http://rate.vn/deals' },
+      { name: 'Relative', item: '/deals' },
+      { name: 'Traversal', item: 'https://rate.vn/deals/../secret' },
+      { name: 'Port', item: 'https://rate.vn:8443/deals' },
+      { name: 'Userinfo', item: 'https://user@rate.vn/deals' },
+    ]),
+    undefined
+  );
+  assert.deepEqual(
+    buildBreadcrumbListNode([
+      { name: 'Invalid skipped', item: 'https://evil.example.com' },
+      { name: '  Trang\u0000 chủ  ', item: 'https://rate.vn' },
+      { name: '  Deals  ', item: ' https://rate.vn/deals ' },
+    ]),
+    {
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        {
+          '@type': 'ListItem',
+          position: 1,
+          name: 'Trang chủ',
+          item: 'https://rate.vn',
+        },
+        {
+          '@type': 'ListItem',
+          position: 2,
+          name: 'Deals',
+          item: 'https://rate.vn/deals',
+        },
+      ],
+    }
+  );
+
+  const devWebApi = developersWebApiJsonLd({
+    locale: 'en',
+    name: 'REST API v1 docs for developers | Rate.vn',
+    description: 'Open-Core REST API and MCP documentation.',
+    homeLabel: 'Home',
+    developersLabel: 'API',
+  });
+  assert.equal(devWebApi['@context'], 'https://schema.org');
+  assert.equal(devWebApi['@graph'].length, 2);
+  assert.deepEqual(devWebApi['@graph'][0], {
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      {
+        '@type': 'ListItem',
+        position: 1,
+        name: 'Home',
+        item: 'https://rate.vn',
+      },
+      {
+        '@type': 'ListItem',
+        position: 2,
+        name: 'API',
+        item: 'https://rate.vn/developers',
+      },
+    ],
+  });
+  assert.deepEqual(devWebApi['@graph'][1], {
+    '@type': 'WebAPI',
+    '@id': 'https://rate.vn/developers#webapi',
+    name: 'REST API v1 docs for developers | Rate.vn',
+    description: 'Open-Core REST API and MCP documentation.',
+    url: 'https://rate.vn/api/v1/rate/openapi.json',
+    documentation: 'https://rate.vn/developers',
+    termsOfService: 'https://rate.vn/privacy-policy',
+    inLanguage: 'en',
+    provider: { '@id': 'https://rate.vn/#organization' },
+  });
+  assert.equal(
+    (
+      developersWebApiJsonLd({
+        locale: 'zz',
+        name: 'API',
+        description: 'Docs',
+        homeLabel: 'Trang chủ',
+        developersLabel: 'API',
+      })['@graph'][1] as { inLanguage: string }
+    ).inLanguage,
+    'vi'
+  );
+
+  const manyDeals = Array.from({ length: 20 }, (_, i) => ({
+    name: `Deal ${i + 1}`,
+    url: `https://rate.vn/smartphones/item-${i + 1}`,
+  }));
+  const cappedSummary = buildSummaryItemListNode({
+    name: 'Genuine Deals',
+    description: '  Verified cross-platform deals  ',
+    items: [
+      { name: 'Offsite', url: 'https://other.example.com/item' },
+      { name: '', url: 'https://rate.vn/smartphones/blank' },
+      ...manyDeals,
+    ],
+  });
+  assert.equal(cappedSummary['@type'], 'ItemList');
+  assert.equal(cappedSummary.name, 'Genuine Deals');
+  assert.equal(cappedSummary.description, 'Verified cross-platform deals');
+  assert.equal(cappedSummary.numberOfItems, 15);
+  assert.equal(cappedSummary.itemListElement.length, 15);
+  assert.deepEqual(cappedSummary.itemListElement[0], {
+    '@type': 'ListItem',
+    position: 1,
+    name: 'Deal 1',
+    url: 'https://rate.vn/smartphones/item-1',
+  });
+  assert.deepEqual(cappedSummary.itemListElement[14], {
+    '@type': 'ListItem',
+    position: 15,
+    name: 'Deal 15',
+    url: 'https://rate.vn/smartphones/item-15',
+  });
+  const noDescSummary = buildSummaryItemListNode({
+    name: 'Custom Capped',
+    items: manyDeals,
+    maxItems: 2,
+  });
+  assert.equal('description' in noDescSummary, false);
+  assert.equal(noDescSummary.numberOfItems, 2);
+
+  // Route contract checks for hub BreadcrumbList, WebAPI, and Deals ItemList (#2695).
+  const leaderboardPageSrc = readFileSync(
+    new URL('../../app/[locale]/leaderboard/page.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.ok(
+    leaderboardPageSrc.includes('buildBreadcrumbListNode(') &&
+      leaderboardPageSrc.includes("'@graph':") &&
+      leaderboardPageSrc.includes("'@type': 'ItemList'") &&
+      !leaderboardPageSrc.match(/const itemListSchema = \{[^}]*?'@context':/),
+    'leaderboard/page.tsx must combine BreadcrumbList and ItemList in a single @graph without nested @context'
+  );
+
+  const versusPageSrc = readFileSync(
+    new URL('../../app/[locale]/compare/[versus]/page.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.ok(
+    versusPageSrc.includes('buildBreadcrumbListNode(') &&
+      versusPageSrc.includes("'@graph':") &&
+      versusPageSrc.includes('${SITE_URL}/compare') &&
+      versusPageSrc.includes("'@context': _itemListContext"),
+    'compare/[versus]/page.tsx must combine BreadcrumbList and ItemList in a single @graph without nested @context'
+  );
+
+  const developersPageSrc = readFileSync(
+    new URL('../../app/[locale]/developers/page.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.ok(
+    developersPageSrc.includes('<StaticPageJsonLd') &&
+      developersPageSrc.includes('developersWebApiJsonLd({') &&
+      developersPageSrc.includes("tNav('home')") &&
+      developersPageSrc.includes("tNav('developers')"),
+    'developers/page.tsx must emit both StaticPageJsonLd and developersWebApiJsonLd'
+  );
+
+  const dealsPageSrc = readFileSync(
+    new URL('../../app/[locale]/deals/page.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.ok(
+    dealsPageSrc.includes('<StaticPageJsonLd') &&
+      dealsPageSrc.includes('type="CollectionPage"') &&
+      dealsPageSrc.includes('buildBreadcrumbListNode(') &&
+      dealsPageSrc.includes('buildSummaryItemListNode(') &&
+      dealsPageSrc.includes("'@graph':"),
+    'deals/page.tsx must keep StaticPageJsonLd and emit BreadcrumbList + genuine deals ItemList @graph'
+  );
+
   // sanitizeOgCardText normalizes NFD Vietnamese/Czech diacritics, strips U+00AD SHY & unmapped codepoints, replaces ₫ and dashes, and strips emojis
   assert.equal(
     sanitizeOgCardText(
@@ -1120,8 +1643,611 @@ async function runOgTruthCardAsyncSuite() {
   console.warn('✅ SEO & OG truth cards suite passed');
 }
 
+function extractJsonLdScripts(html: string): Record<string, unknown>[] {
+  const blocks: Record<string, unknown>[] = [];
+  for (const match of html.matchAll(
+    /<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi
+  )) {
+    const raw = match[1]?.trim();
+    if (!raw) continue;
+    blocks.push(JSON.parse(raw) as Record<string, unknown>);
+  }
+  return blocks;
+}
+
+function assertValidGraphWithoutNestedContext(
+  doc: Record<string, unknown>,
+  label: string
+): Record<string, unknown>[] {
+  assert.equal(
+    doc['@context'],
+    'https://schema.org',
+    `${label}: root @context must be https://schema.org`
+  );
+  const graph = doc['@graph'];
+  assert.ok(
+    Array.isArray(graph) && graph.length > 0,
+    `${label}: must have @graph`
+  );
+  for (const node of graph) {
+    assert.ok(
+      node && typeof node === 'object' && !Array.isArray(node),
+      `${label}: @graph entries must be objects`
+    );
+    assert.equal(
+      '@context' in (node as Record<string, unknown>),
+      false,
+      `${label}: @graph node must not carry nested @context`
+    );
+  }
+  return graph as Record<string, unknown>[];
+}
+
+async function runTrustAndMerchantsJsonLdSuite() {
+  const locales = ['vi', 'en', 'cs'] as const;
+  type Locale = (typeof locales)[number];
+  const messagesByLocale: Record<Locale, Record<string, unknown>> = {
+    vi: viMessages as unknown as Record<string, unknown>,
+    en: enMessages as unknown as Record<string, unknown>,
+    cs: csMessages as unknown as Record<string, unknown>,
+  };
+
+  let mockMerchants: Array<Record<string, unknown>> = [];
+
+  const origLoad = (
+    Module as unknown as {
+      _load: (req: string, parent: unknown, isMain: boolean) => unknown;
+    }
+  )._load;
+
+  (
+    Module as unknown as {
+      _load: (req: string, parent: unknown, isMain: boolean) => unknown;
+    }
+  )._load = function patchedLoad(
+    req: string,
+    parent: unknown,
+    isMain: boolean
+  ) {
+    if (req === 'next-intl/server') {
+      return {
+        setRequestLocale: () => {},
+        getTranslations: async (opts?: {
+          locale?: string;
+          namespace?: string;
+        }) => {
+          const loc: Locale =
+            opts?.locale === 'en' || opts?.locale === 'cs' ? opts.locale : 'vi';
+          return createTranslator({
+            locale: loc,
+            messages: messagesByLocale[loc],
+            namespace: opts?.namespace,
+          });
+        },
+      };
+    }
+    if (
+      req === '../components/page-shell' ||
+      req.endsWith('/components/page-shell')
+    ) {
+      return {
+        __esModule: true,
+        default: ({ children }: { children: React.ReactNode }) =>
+          React.createElement('main', { id: 'main-content' }, children),
+      };
+    }
+    if (req === '@/components/providers/ClientMessages') {
+      return {
+        __esModule: true,
+        default: ({ children }: { children: React.ReactNode }) =>
+          React.createElement(React.Fragment, null, children),
+      };
+    }
+    if (req === '@/components/compare/CompareTrayBar') {
+      return {
+        __esModule: true,
+        default: () => null,
+      };
+    }
+    if (req === '@/components/merchants/MerchantDirectoryExplorer') {
+      return {
+        __esModule: true,
+        default: () =>
+          React.createElement('div', {
+            'data-testid': 'merchant-explorer-stub',
+          }),
+      };
+    }
+    if (req === '@/server/rate') {
+      return {
+        getCachedMerchantsList: async () => mockMerchants,
+        getCachedPopulatedCategorySlugs: async () => ['smartphones'],
+        getCachedRatePlatformStats: async () => ({
+          masterProductsCount: 420,
+          priceObservationsCount: 15800,
+          authenticRatioPct: 94.2,
+          merchantsCount: 22,
+          totalReviewsCount: 3100,
+          categoriesWithCounts: [{ slug: 'smartphones', productCount: 120 }],
+        }),
+      };
+    }
+    if (req === '@/lib/navigation') {
+      return {
+        Link: ({
+          href,
+          children,
+          ...rest
+        }: {
+          href: string;
+          children?: React.ReactNode;
+          [key: string]: unknown;
+        }) => React.createElement('a', { href, ...rest }, children),
+      };
+    }
+    return origLoad.call(this, req, parent, isMain);
+  };
+
+  try {
+    const [
+      { default: StaticPageJsonLd },
+      { default: FaqPage },
+      { default: MerchantsDirectoryPage },
+      { default: AboutUsPage },
+      { default: PrivacyPolicyPage },
+    ] = await Promise.all([
+      import('../../components/seo/StaticPageJsonLd'),
+      import('../../app/[locale]/faq/page'),
+      import('../../app/[locale]/merchants/page'),
+      import('../../app/[locale]/about-us/page'),
+      import('../../app/[locale]/privacy-policy/page'),
+    ]);
+
+    const countBreadcrumbNodes = (scripts: Record<string, unknown>[]) =>
+      scripts.reduce((count, doc) => {
+        if (doc['@type'] === 'BreadcrumbList') return count + 1;
+        const g = doc['@graph'];
+        if (Array.isArray(g)) {
+          return (
+            count +
+            g.filter(
+              (n) =>
+                n &&
+                typeof n === 'object' &&
+                (n as Record<string, unknown>)['@type'] === 'BreadcrumbList'
+            ).length
+          );
+        }
+        return count;
+      }, 0);
+
+    // 1. StaticPageJsonLd defaults breadcrumb=false (no BreadcrumbList or @graph unless opted in).
+    for (const [type, path, namespace, titleKey, descriptionKey] of [
+      ['WebPage', '/developers', 'developers', 'seoTitle', 'seoDesc'],
+      ['CollectionPage', '/deals', 'deals', 'metaTitle', 'metaDescription'],
+      [
+        'WebPage',
+        '/privacy-policy',
+        'staticPages',
+        'privacySeoTitle',
+        'privacySeoDesc',
+      ],
+    ] as const) {
+      const defaultHtml = renderToStaticMarkup(
+        await StaticPageJsonLd({
+          locale: 'en',
+          type,
+          path,
+          namespace,
+          titleKey,
+          descriptionKey,
+        })
+      );
+      const defaultScripts = extractJsonLdScripts(defaultHtml);
+      assert.equal(defaultScripts.length, 1);
+      assert.equal(defaultScripts[0]!['@type'], type);
+      assert.equal('@graph' in defaultScripts[0]!, false);
+      assert.equal(countBreadcrumbNodes(defaultScripts), 0);
+    }
+
+    // Opting into breadcrumb without breadcrumbLabel strips trailing " | Rate.vn".
+    const fallbackLabelHtml = renderToStaticMarkup(
+      await StaticPageJsonLd({
+        locale: 'en',
+        type: 'WebPage',
+        path: '/inspect',
+        namespace: 'inspect',
+        titleKey: 'metaTitle',
+        descriptionKey: 'metaDescription',
+        breadcrumb: true,
+      })
+    );
+    const fallbackGraph = assertValidGraphWithoutNestedContext(
+      extractJsonLdScripts(fallbackLabelHtml)[0]!,
+      'StaticPageJsonLd breadcrumb fallback label'
+    );
+    const fallbackCrumbName = (
+      fallbackGraph[0]!.itemListElement as Array<{ name: string }>
+    )[1]!.name;
+    assert.ok(fallbackCrumbName.length > 0);
+    assert.equal(fallbackCrumbName.includes('| Rate.vn'), false);
+
+    // When opted in with breadcrumbLabel across locales, emits BreadcrumbList + page node in @graph.
+    for (const locale of locales) {
+      const msgs = messagesByLocale[locale] as {
+        compare: { breadcrumbCompare: string };
+        rate: {
+          nav: { home: string; inspect: string };
+          footer: {
+            links: { about: string; contact: string; privacy: string };
+          };
+        };
+      };
+      for (const [
+        type,
+        path,
+        namespace,
+        titleKey,
+        descriptionKey,
+        expectedLabel,
+      ] of [
+        [
+          'AboutPage',
+          '/about-us',
+          'staticPages',
+          'aboutSeoTitle',
+          'aboutSeoDesc',
+          msgs.rate.footer.links.about,
+        ],
+        [
+          'ContactPage',
+          '/contact-us',
+          'staticPages',
+          'contactSeoTitle',
+          'contactSeoDesc',
+          msgs.rate.footer.links.contact,
+        ],
+        [
+          'WebPage',
+          '/privacy-policy',
+          'staticPages',
+          'privacySeoTitle',
+          'privacySeoDesc',
+          msgs.rate.footer.links.privacy,
+        ],
+        [
+          'WebPage',
+          '/inspect',
+          'inspect',
+          'metaTitle',
+          'metaDescription',
+          msgs.rate.nav.inspect,
+        ],
+        [
+          'WebPage',
+          '/compare',
+          'compare',
+          'compareMetaDefaultTitle',
+          'compareMetaDefaultDesc',
+          msgs.compare.breadcrumbCompare,
+        ],
+      ] as const) {
+        const el = await StaticPageJsonLd({
+          locale,
+          type,
+          path,
+          namespace,
+          titleKey,
+          descriptionKey,
+          breadcrumb: true,
+          breadcrumbLabel: expectedLabel,
+        });
+        const scripts = extractJsonLdScripts(renderToStaticMarkup(el));
+        assert.equal(
+          scripts.length,
+          1,
+          `${locale} ${path} must emit 1 JSON-LD block`
+        );
+        const graph = assertValidGraphWithoutNestedContext(
+          scripts[0]!,
+          `${locale} ${path}`
+        );
+        assert.equal(graph.length, 2);
+        assert.equal(graph[0]!['@type'], 'BreadcrumbList');
+        assert.deepEqual(graph[0]!.itemListElement, [
+          {
+            '@type': 'ListItem',
+            position: 1,
+            name: msgs.rate.nav.home,
+            item: SITE_URL,
+          },
+          {
+            '@type': 'ListItem',
+            position: 2,
+            name: expectedLabel,
+            item: `${SITE_URL}${path}`,
+          },
+        ]);
+        assert.equal(graph[1]!['@type'], type);
+        assert.equal(graph[1]!.url, `${SITE_URL}${path}`);
+      }
+    }
+
+    const rootHtml = renderToStaticMarkup(
+      await StaticPageJsonLd({
+        locale: 'en',
+        type: 'WebPage',
+        path: '/',
+        namespace: 'staticPages',
+        titleKey: 'aboutSeoTitle',
+        descriptionKey: 'aboutSeoDesc',
+        breadcrumb: true,
+      })
+    );
+    const rootDoc = extractJsonLdScripts(rootHtml)[0]!;
+    assert.equal(rootDoc['@type'], 'WebPage');
+    assert.equal('@graph' in rootDoc, false);
+
+    // Source contracts: owned trust pages opt into StaticPageJsonLd breadcrumbs;
+    // /developers and /deals keep StaticPageJsonLd without breadcrumb so they emit only 1 BreadcrumbList each.
+    for (const rel of [
+      'about-us',
+      'contact-us',
+      'privacy-policy',
+      'inspect',
+      'merchants',
+      'compare',
+    ] as const) {
+      const src = readFileSync(
+        new URL(`../../app/[locale]/${rel}/page.tsx`, import.meta.url),
+        'utf8'
+      );
+      const tagMatch = src.match(/<StaticPageJsonLd[\s\S]*?\/>/);
+      assert.ok(tagMatch, `${rel}/page.tsx must render <StaticPageJsonLd />`);
+      assert.ok(
+        /\bbreadcrumb\b/.test(tagMatch[0]!) &&
+          /\bbreadcrumbLabel=/.test(tagMatch[0]!),
+        `${rel}/page.tsx must opt into concise StaticPageJsonLd breadcrumb`
+      );
+    }
+    for (const rel of ['developers', 'deals'] as const) {
+      const src = readFileSync(
+        new URL(`../../app/[locale]/${rel}/page.tsx`, import.meta.url),
+        'utf8'
+      );
+      const tagMatch = src.match(/<StaticPageJsonLd[\s\S]*?\/>/);
+      assert.ok(tagMatch, `${rel}/page.tsx must render <StaticPageJsonLd />`);
+      assert.equal(
+        /\bbreadcrumb\b/.test(tagMatch[0]!),
+        false,
+        `${rel}/page.tsx must NOT enable StaticPageJsonLd breadcrumb (emits its own single BreadcrumbList)`
+      );
+    }
+
+    // 2. faq/page.tsx combines BreadcrumbList and FAQPage in a single @graph without nested @context.
+    for (const locale of locales) {
+      const msgs = messagesByLocale[locale] as {
+        rate: { nav: { home: string } };
+        staticPages: Record<string, string>;
+      };
+      const faqHtml = renderToStaticMarkup(
+        await FaqPage({ params: Promise.resolve({ locale }) })
+      );
+      const scripts = extractJsonLdScripts(faqHtml);
+      assert.equal(
+        scripts.length,
+        1,
+        `${locale} /faq must emit 1 JSON-LD block`
+      );
+      const graph = assertValidGraphWithoutNestedContext(
+        scripts[0]!,
+        `${locale} /faq`
+      );
+      assert.equal(graph.length, 2);
+      assert.equal(graph[0]!['@type'], 'BreadcrumbList');
+      assert.deepEqual(graph[0]!.itemListElement, [
+        {
+          '@type': 'ListItem',
+          position: 1,
+          name: msgs.rate.nav.home,
+          item: SITE_URL,
+        },
+        {
+          '@type': 'ListItem',
+          position: 2,
+          name: msgs.staticPages.faqHeroTitle,
+          item: `${SITE_URL}/faq`,
+        },
+      ]);
+      assert.equal(graph[1]!['@type'], 'FAQPage');
+      assert.equal(graph[1]!.url, `${SITE_URL}/faq`);
+      assert.equal(
+        (graph[1]!.mainEntity as unknown[]).length,
+        7,
+        `${locale} /faq must keep all 7 FAQ items`
+      );
+    }
+
+    // 3. about-us/page.tsx and privacy-policy/page.tsx emit exactly 1 BreadcrumbList each.
+    const resolveStaticPageJsonLd = async (
+      node: React.ReactNode
+    ): Promise<React.ReactNode> => {
+      if (Array.isArray(node)) {
+        return Promise.all(node.map((child) => resolveStaticPageJsonLd(child)));
+      }
+      if (!React.isValidElement(node)) return node;
+      if (node.type === StaticPageJsonLd) {
+        return StaticPageJsonLd(
+          node.props as Parameters<typeof StaticPageJsonLd>[0]
+        );
+      }
+      const props = node.props as { children?: React.ReactNode };
+      if (props.children !== undefined) {
+        const resolvedChildren = await resolveStaticPageJsonLd(props.children);
+        return Array.isArray(resolvedChildren)
+          ? React.cloneElement(node, undefined, ...resolvedChildren)
+          : React.cloneElement(node, undefined, resolvedChildren);
+      }
+      return node;
+    };
+
+    for (const [pageLabel, PageComp, expectedType, expectedPath] of [
+      ['about-us', AboutUsPage, 'AboutPage', '/about-us'],
+      ['privacy-policy', PrivacyPolicyPage, 'WebPage', '/privacy-policy'],
+    ] as const) {
+      const renderedHtml = renderToStaticMarkup(
+        await resolveStaticPageJsonLd(
+          await PageComp({ params: Promise.resolve({ locale: 'en' }) })
+        )
+      );
+      const pageScripts = extractJsonLdScripts(renderedHtml);
+      assert.equal(
+        pageScripts.length,
+        1,
+        `${pageLabel} must emit 1 JSON-LD block`
+      );
+      assert.equal(
+        countBreadcrumbNodes(pageScripts),
+        1,
+        `${pageLabel} must emit exactly 1 BreadcrumbList`
+      );
+      const graph = assertValidGraphWithoutNestedContext(
+        pageScripts[0]!,
+        pageLabel
+      );
+      assert.equal(graph[0]!['@type'], 'BreadcrumbList');
+      assert.equal(graph[1]!['@type'], expectedType);
+      assert.equal(graph[1]!.url, `${SITE_URL}${expectedPath}`);
+    }
+
+    // 4. merchants/page.tsx emits BreadcrumbList + CollectionPage via StaticPageJsonLd AND ItemList up to 15 items.
+
+    mockMerchants = Array.from({ length: 18 }, (_, i) => ({
+      id: `shop ${i + 1}/id`,
+      platform: 'shopee',
+      platform_shop_id: `shop-${i + 1}`,
+      name: `Verified Store ${i + 1}`,
+      slug: `verified-store-${i + 1}`,
+      url: `https://shopee.vn/shop-${i + 1}`,
+      is_official: true,
+      rating_star: 4.9,
+      follower_count: 10_000 - i * 10,
+      location: 'Ho Chi Minh',
+      dosafe_risk_score: 10,
+      dosafe_risk_known: true,
+      review_risk_score: 5,
+      review_risk_breakdown: { total_reviews: 200 },
+      product_count: 50,
+    }));
+
+    const merchantsHtml = renderToStaticMarkup(
+      await resolveStaticPageJsonLd(
+        await MerchantsDirectoryPage({
+          params: Promise.resolve({ locale: 'en' }),
+        })
+      )
+    );
+    const merchantScripts = extractJsonLdScripts(merchantsHtml);
+    assert.equal(
+      merchantScripts.length,
+      2,
+      '/merchants with items must emit StaticPageJsonLd @graph and ItemList'
+    );
+    const merchantGraph = assertValidGraphWithoutNestedContext(
+      merchantScripts[0]!,
+      '/merchants StaticPageJsonLd'
+    );
+    assert.equal(merchantGraph.length, 2);
+    assert.equal(merchantGraph[0]!['@type'], 'BreadcrumbList');
+    assert.equal(merchantGraph[1]!['@type'], 'CollectionPage');
+    assert.deepEqual(merchantGraph[0]!.itemListElement, [
+      {
+        '@type': 'ListItem',
+        position: 1,
+        name: (messagesByLocale.en as { rate: { nav: { home: string } } }).rate
+          .nav.home,
+        item: SITE_URL,
+      },
+      {
+        '@type': 'ListItem',
+        position: 2,
+        name: (
+          messagesByLocale.en as { merchants: { breadcrumbMerchants: string } }
+        ).merchants.breadcrumbMerchants,
+        item: `${SITE_URL}/merchants`,
+      },
+    ]);
+
+    const merchantItemList = merchantScripts[1]!;
+    assert.equal(merchantItemList['@context'], 'https://schema.org');
+    assert.equal(merchantItemList['@type'], 'ItemList');
+    assert.equal(merchantItemList.numberOfItems, 15);
+    const listElements = merchantItemList.itemListElement as Array<{
+      position: number;
+      name: string;
+      url: string;
+    }>;
+    assert.equal(listElements.length, 15);
+    assert.equal(listElements[0]!.position, 1);
+    assert.equal(listElements[0]!.name, 'Verified Store 1');
+    assert.equal(
+      listElements[0]!.url,
+      `${SITE_URL}/merchants/${encodeURIComponent('shop 1/id')}`
+    );
+    assert.equal(listElements[14]!.position, 15);
+    assert.equal(
+      merchantScripts.filter((s) => {
+        const g = s['@graph'];
+        return (
+          s['@type'] === 'BreadcrumbList' ||
+          (Array.isArray(g) &&
+            g.some(
+              (n) =>
+                (n as Record<string, unknown>)['@type'] === 'BreadcrumbList'
+            ))
+        );
+      }).length,
+      1,
+      '/merchants must not duplicate BreadcrumbList'
+    );
+
+    // Empty merchants list gracefully omits ItemList without duplicating BreadcrumbList.
+    mockMerchants = [];
+    const emptyMerchantsHtml = renderToStaticMarkup(
+      await resolveStaticPageJsonLd(
+        await MerchantsDirectoryPage({
+          params: Promise.resolve({ locale: 'vi' }),
+        })
+      )
+    );
+    const emptyMerchantScripts = extractJsonLdScripts(emptyMerchantsHtml);
+    assert.equal(
+      emptyMerchantScripts.length,
+      1,
+      '/merchants with 0 items must omit empty ItemList'
+    );
+    const emptyGraph = assertValidGraphWithoutNestedContext(
+      emptyMerchantScripts[0]!,
+      '/merchants empty'
+    );
+    assert.equal(emptyGraph[0]!['@type'], 'BreadcrumbList');
+    assert.equal(emptyGraph[1]!['@type'], 'CollectionPage');
+  } finally {
+    (
+      Module as unknown as {
+        _load: (req: string, parent: unknown, isMain: boolean) => unknown;
+      }
+    )._load = origLoad;
+  }
+
+  console.warn('✅ Trust, FAQ, and merchants JSON-LD suite passed');
+}
+
 main();
-void runOgTruthCardAsyncSuite().catch((err) => {
+void Promise.all([
+  runOgTruthCardAsyncSuite(),
+  runTrustAndMerchantsJsonLdSuite(),
+]).catch((err) => {
   console.error(err);
   process.exit(1);
 });

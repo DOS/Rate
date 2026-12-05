@@ -30,6 +30,20 @@ export interface RadarSignal {
 
 export type RadarIndex = ReadonlyMap<string, RadarSignal>;
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
+function readRadarCurrency(item: unknown): 'VND' | 'PCT' | undefined {
+  if (!isPlainRecord(item)) return undefined;
+  const currency = ownProp(item, 'currency');
+  return currency === 'VND' || currency === 'PCT' ? currency : undefined;
+}
+
 /**
  * True only for a deal deals.ts called the multi-platform floor, which needs
  * 3+ offers. A cheaper-than-median offer among 2 is not "Đáy giá đa sàn"
@@ -38,7 +52,9 @@ export type RadarIndex = ReadonlyMap<string, RadarSignal>;
 export function isMultiPlatformFloor(
   deal: Pick<CrossPlatformDealRadarItem, 'verdict'> | null | undefined
 ): boolean {
-  return deal?.verdict === 'genuine_all_time_low';
+  return (
+    isPlainRecord(deal) && ownProp(deal, 'verdict') === 'genuine_all_time_low'
+  );
 }
 
 export const EMPTY_RADAR_SIGNAL: RadarSignal = Object.freeze({
@@ -55,24 +71,20 @@ export const EMPTY_RADAR_SIGNAL: RadarSignal = Object.freeze({
 export function unwrapRadarPayload(
   json: unknown
 ): CrossPlatformDealRadarResponse | null {
-  if (!json || typeof json !== 'object' || Array.isArray(json)) return null;
-  const raw = (json as { data?: unknown }).data ?? json;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const payload = raw as Partial<CrossPlatformDealRadarResponse>;
-  if (!Array.isArray(payload.genuineDeals)) return null;
-  if (
-    payload.fakeSaleTraps !== undefined &&
-    !Array.isArray(payload.fakeSaleTraps)
-  ) {
+  if (!isPlainRecord(json)) return null;
+  const raw = ownProp(json, 'data') ?? json;
+  if (!isPlainRecord(raw)) return null;
+  const genuineDeals = ownProp(raw, 'genuineDeals');
+  if (!Array.isArray(genuineDeals)) return null;
+  const fakeSaleTraps = ownProp(raw, 'fakeSaleTraps');
+  if (fakeSaleTraps !== undefined && !Array.isArray(fakeSaleTraps)) {
     return null;
   }
-  if (
-    payload.priceSpreadLeaders !== undefined &&
-    !Array.isArray(payload.priceSpreadLeaders)
-  ) {
+  const priceSpreadLeaders = ownProp(raw, 'priceSpreadLeaders');
+  if (priceSpreadLeaders !== undefined && !Array.isArray(priceSpreadLeaders)) {
     return null;
   }
-  return payload as CrossPlatformDealRadarResponse;
+  return raw as unknown as CrossPlatformDealRadarResponse;
 }
 
 const MAX_RADAR_ITEMS = 1_000;
@@ -141,35 +153,44 @@ export function buildRadarIndex(
   payload: CrossPlatformDealRadarResponse | null | undefined
 ): RadarIndex {
   const map = new Map<string, RadarSignal>();
-  if (!payload) return map;
+  if (!isPlainRecord(payload)) return map;
   const upsert = (slug: string, patch: Partial<RadarSignal>) => {
     const prev = map.get(slug) ?? EMPTY_RADAR_SIGNAL;
     map.set(slug, { ...prev, ...patch });
   };
-  const genuineDeals = Array.isArray(payload.genuineDeals)
-    ? payload.genuineDeals.slice(0, MAX_RADAR_ITEMS)
+  const rawGenuineDeals = ownProp(payload, 'genuineDeals');
+  const rawFakeSaleTraps = ownProp(payload, 'fakeSaleTraps');
+  const rawPriceSpreadLeaders = ownProp(payload, 'priceSpreadLeaders');
+  const genuineDeals = Array.isArray(rawGenuineDeals)
+    ? rawGenuineDeals.slice(0, MAX_RADAR_ITEMS)
     : [];
-  const fakeSaleTraps = Array.isArray(payload.fakeSaleTraps)
-    ? payload.fakeSaleTraps.slice(0, MAX_RADAR_ITEMS)
+  const fakeSaleTraps = Array.isArray(rawFakeSaleTraps)
+    ? rawFakeSaleTraps.slice(0, MAX_RADAR_ITEMS)
     : [];
-  const priceSpreadLeaders = Array.isArray(payload.priceSpreadLeaders)
-    ? payload.priceSpreadLeaders.slice(0, MAX_RADAR_ITEMS)
+  const priceSpreadLeaders = Array.isArray(rawPriceSpreadLeaders)
+    ? rawPriceSpreadLeaders.slice(0, MAX_RADAR_ITEMS)
     : [];
   for (const g of genuineDeals) {
-    const slug = normalizeRadarSlug(g?.productSlug);
+    if (!isPlainRecord(g)) continue;
+    const slug = normalizeRadarSlug(ownProp(g, 'productSlug'));
     if (!slug) continue;
     const prev = map.get(slug)?.genuineDeal;
-    const prevSavings = toSafeRadarPct(prev?.savingsVsMedianPct);
-    const nextSavings = toSafeRadarPct(g.savingsVsMedianPct);
+    const prevSavings = isPlainRecord(prev)
+      ? toSafeRadarPct(ownProp(prev, 'savingsVsMedianPct'))
+      : 0;
+    const nextSavings = toSafeRadarPct(ownProp(g, 'savingsVsMedianPct'));
+    const prevPrice = isPlainRecord(prev)
+      ? toSafeRadarPrice(ownProp(prev, 'priceCurrent'))
+      : Number.POSITIVE_INFINITY;
+    const nextPrice = toSafeRadarPrice(ownProp(g, 'priceCurrent'));
     const isStronger =
       !prev ||
       nextSavings > prevSavings ||
-      (nextSavings === prevSavings &&
-        toSafeRadarPrice(g.priceCurrent) < toSafeRadarPrice(prev.priceCurrent));
+      (nextSavings === prevSavings && nextPrice < prevPrice);
     if (isStronger) {
       upsert(slug, {
         genuineDeal: {
-          ...g,
+          ...(g as unknown as CrossPlatformDealRadarItem),
           productSlug: slug,
           savingsVsMedianPct: nextSavings,
         },
@@ -177,21 +198,26 @@ export function buildRadarIndex(
     }
   }
   for (const t of fakeSaleTraps) {
-    const slug = normalizeRadarSlug(t?.productSlug);
+    if (!isPlainRecord(t)) continue;
+    const slug = normalizeRadarSlug(ownProp(t, 'productSlug'));
     if (!slug) continue;
     const prev = map.get(slug)?.fakeSaleTrap;
-    const prevMarkup = toSafeRadarPct(prev?.fakeMarkupPct);
-    const nextMarkup = toSafeRadarPct(t.fakeMarkupPct);
-    const nextClaimed = toSafeRadarPct(t.claimedDiscountPct, 100);
+    const prevMarkup = isPlainRecord(prev)
+      ? toSafeRadarPct(ownProp(prev, 'fakeMarkupPct'))
+      : 0;
+    const nextMarkup = toSafeRadarPct(ownProp(t, 'fakeMarkupPct'));
+    const prevClaimed = isPlainRecord(prev)
+      ? toSafeRadarPct(ownProp(prev, 'claimedDiscountPct'), 100)
+      : 0;
+    const nextClaimed = toSafeRadarPct(ownProp(t, 'claimedDiscountPct'), 100);
     const isWorse =
       !prev ||
       nextMarkup > prevMarkup ||
-      (nextMarkup === prevMarkup &&
-        nextClaimed > toSafeRadarPct(prev.claimedDiscountPct, 100));
+      (nextMarkup === prevMarkup && nextClaimed > prevClaimed);
     if (isWorse) {
       upsert(slug, {
         fakeSaleTrap: {
-          ...t,
+          ...(t as unknown as CrossPlatformDealRadarItem),
           productSlug: slug,
           fakeMarkupPct: nextMarkup,
           claimedDiscountPct: nextClaimed,
@@ -200,14 +226,21 @@ export function buildRadarIndex(
     }
   }
   for (const sp of priceSpreadLeaders) {
-    const slug = normalizeRadarSlug(sp?.productSlug);
+    if (!isPlainRecord(sp)) continue;
+    const slug = normalizeRadarSlug(ownProp(sp, 'productSlug'));
     if (!slug) continue;
     const prev = map.get(slug)?.priceSpread;
-    const prevSpread = toSafeRadarPct(prev?.spreadPct);
-    const nextSpread = toSafeRadarPct(sp.spreadPct);
+    const prevSpread = isPlainRecord(prev)
+      ? toSafeRadarPct(ownProp(prev, 'spreadPct'))
+      : 0;
+    const nextSpread = toSafeRadarPct(ownProp(sp, 'spreadPct'));
     if (!prev || nextSpread > prevSpread) {
       upsert(slug, {
-        priceSpread: { ...sp, productSlug: slug, spreadPct: nextSpread },
+        priceSpread: {
+          ...(sp as unknown as CrossPlatformPriceSpreadItem),
+          productSlug: slug,
+          spreadPct: nextSpread,
+        },
       });
     }
   }
@@ -218,16 +251,22 @@ export function buildRadarIndex(
         ? 'fake_sale_trap'
         : 'none';
     const signalCurrency =
-      sig.genuineDeal?.currency ??
-      sig.priceSpread?.currency ??
-      sig.fakeSaleTrap?.currency;
+      readRadarCurrency(sig.genuineDeal) ??
+      readRadarCurrency(sig.priceSpread) ??
+      readRadarCurrency(sig.fakeSaleTrap);
     map.set(slug, {
       ...sig,
       verdict,
       ...(signalCurrency ? { currency: signalCurrency } : {}),
-      savingsPct: toSafeRadarPct(sig.genuineDeal?.savingsVsMedianPct),
-      fakeMarkupPct: toSafeRadarPct(sig.fakeSaleTrap?.fakeMarkupPct),
-      spreadPct: toSafeRadarPct(sig.priceSpread?.spreadPct),
+      savingsPct: isPlainRecord(sig.genuineDeal)
+        ? toSafeRadarPct(ownProp(sig.genuineDeal, 'savingsVsMedianPct'))
+        : 0,
+      fakeMarkupPct: isPlainRecord(sig.fakeSaleTrap)
+        ? toSafeRadarPct(ownProp(sig.fakeSaleTrap, 'fakeMarkupPct'))
+        : 0,
+      spreadPct: isPlainRecord(sig.priceSpread)
+        ? toSafeRadarPct(ownProp(sig.priceSpread, 'spreadPct'))
+        : 0,
     });
   }
   return map;
@@ -264,25 +303,35 @@ export function resolveRadarProductHref(
     | null
     | undefined
 ): string {
-  if (!entry || typeof entry !== 'object') return '/deals';
+  if (!isPlainRecord(entry)) return '/deals';
+  const ownProductHref = ownProp(entry, 'productHref');
   const rawHref =
-    typeof entry.productHref === 'string' &&
-    !/[\s\p{Cc}\\]/u.test(entry.productHref) &&
-    !entry.productHref.includes('..') &&
-    !/%2e%2e|%5c/i.test(entry.productHref)
-      ? entry.productHref.trim()
+    typeof ownProductHref === 'string' &&
+    !/[\s\p{Cc}\\]/u.test(ownProductHref) &&
+    !ownProductHref.includes('..') &&
+    !/%2e%2e|%5c/i.test(ownProductHref)
+      ? ownProductHref.trim()
       : '';
   const match = rawHref ? SAFE_RADAR_HREF_RE.exec(rawHref) : null;
   const hrefCategory = match?.[1]?.toLowerCase() ?? null;
   const hrefSlug = match?.[2] ? normalizeRadarSlug(match[2]) : '';
   const hrefVariant = match?.[3] ? cleanVariantKey(match[3]) : null;
 
-  const cleanItemSlug = normalizeRadarSlug(entry.itemSlug);
-  const cleanVariant = cleanVariantKey(entry.variantKey);
+  const ownItemSlug = ownProp(entry, 'itemSlug');
+  const ownVariantKey = ownProp(entry, 'variantKey');
+  const ownProductSlug = ownProp(entry, 'productSlug');
+  const ownCategorySlug = ownProp(entry, 'categorySlug');
+  const safeCategorySlug =
+    typeof ownCategorySlug === 'string' || ownCategorySlug === null
+      ? ownCategorySlug
+      : undefined;
+
+  const cleanItemSlug = normalizeRadarSlug(ownItemSlug);
+  const cleanVariant = cleanVariantKey(ownVariantKey);
   const isSentinelVariant = (key: string | null) =>
     key === 'unknown' || key === 'standard' || key === 'default';
   const rawEffectiveVariant =
-    entry.variantKey === null ? null : (cleanVariant ?? hrefVariant);
+    ownVariantKey === null ? null : (cleanVariant ?? hrefVariant);
   const effectiveVariant =
     rawEffectiveVariant && !isSentinelVariant(rawEffectiveVariant)
       ? rawEffectiveVariant
@@ -298,12 +347,12 @@ export function resolveRadarProductHref(
       return `/${hrefCategory}/${hrefSlug}${hrefVariant ? `?v=${encodeURIComponent(hrefVariant)}` : ''}`;
     }
     return resolveCanonicalItemHref({
-      slug: normalizeRadarSlug(entry.productSlug) || hrefSlug,
-      categorySlug: entry.categorySlug ?? hrefCategory,
+      slug: normalizeRadarSlug(ownProductSlug) || hrefSlug,
+      categorySlug: safeCategorySlug ?? hrefCategory,
       itemSlug: cleanItemSlug,
       itemCategorySlug: hrefCategory,
       variantKey: effectiveVariant,
-      variantCount: entry.variantKey === null || !effectiveVariant ? 1 : 2,
+      variantCount: ownVariantKey === null || !effectiveVariant ? 1 : 2,
     });
   }
 
@@ -312,8 +361,8 @@ export function resolveRadarProductHref(
   }
 
   return resolveCanonicalItemHref({
-    slug: normalizeRadarSlug(entry.productSlug),
-    categorySlug: entry.categorySlug,
+    slug: normalizeRadarSlug(ownProductSlug),
+    categorySlug: safeCategorySlug,
   });
 }
 
@@ -323,9 +372,14 @@ export function radarLabel(
   minSpreadPct = 0,
   locale?: string
 ): string {
-  const sig =
-    signal && typeof signal === 'object' ? signal : EMPTY_RADAR_SIGNAL;
-  const verdict = normalizeRadarVerdict(sig.verdict);
+  const sig = isPlainRecord(signal) ? signal : null;
+  const {
+    verdict,
+    savingsPct: safeSavingsPct,
+    fakeMarkupPct: safeFakeMarkupPct,
+    spreadPct: safeSpreadPct,
+  } = radarExportFields(signal);
+  const rawGenuineDeal = sig ? ownProp(sig, 'genuineDeal') : undefined;
   const loc = locale === 'en' || locale === 'cs' ? locale : 'vi';
   const safeMinSpreadPct =
     typeof minSpreadPct === 'number' &&
@@ -333,12 +387,14 @@ export function radarLabel(
     minSpreadPct > 0
       ? minSpreadPct
       : 0;
-  const safeSavingsPct = toSafeRadarPct(sig.savingsPct);
-  const safeFakeMarkupPct = toSafeRadarPct(sig.fakeMarkupPct);
-  const safeSpreadPct = toSafeRadarPct(sig.spreadPct);
   if (verdict === 'genuine_deal') {
     const pct = safeSavingsPct.toFixed(1);
-    if (!isMultiPlatformFloor(sig.genuineDeal)) {
+    if (
+      !isMultiPlatformFloor(
+        rawGenuineDeal as
+          Pick<CrossPlatformDealRadarItem, 'verdict'> | null | undefined
+      )
+    ) {
       if (loc === 'en') return `✅ Below median (-${pct}%)`;
       if (loc === 'cs') {
         return `✅ Pod mediánem (-${formatPercent(safeSavingsPct, loc, { digits: 1 })})`;
@@ -372,13 +428,20 @@ export function radarLabel(
 
 /** Flat fields used by every Markdown/CSV/JSON export. */
 export function radarExportFields(signal?: RadarSignal | null) {
-  const sig =
-    signal && typeof signal === 'object' ? signal : EMPTY_RADAR_SIGNAL;
+  const sig = isPlainRecord(signal) ? signal : null;
   return {
-    verdict: normalizeRadarVerdict(sig.verdict),
-    savingsPct: toSafeRadarPct(sig.savingsPct),
-    fakeMarkupPct: toSafeRadarPct(sig.fakeMarkupPct),
-    spreadPct: toSafeRadarPct(sig.spreadPct),
+    verdict: normalizeRadarVerdict(
+      sig ? ownProp(sig, 'verdict') : EMPTY_RADAR_SIGNAL.verdict
+    ),
+    savingsPct: toSafeRadarPct(
+      sig ? ownProp(sig, 'savingsPct') : EMPTY_RADAR_SIGNAL.savingsPct
+    ),
+    fakeMarkupPct: toSafeRadarPct(
+      sig ? ownProp(sig, 'fakeMarkupPct') : EMPTY_RADAR_SIGNAL.fakeMarkupPct
+    ),
+    spreadPct: toSafeRadarPct(
+      sig ? ownProp(sig, 'spreadPct') : EMPTY_RADAR_SIGNAL.spreadPct
+    ),
   };
 }
 
@@ -390,13 +453,12 @@ export const RADAR_CSV_HEADERS = [
 ] as const;
 
 export function radarCsvCells(signal?: RadarSignal | null): string[] {
-  const sig =
-    signal && typeof signal === 'object' ? signal : EMPTY_RADAR_SIGNAL;
+  const fields = radarExportFields(signal);
   return [
-    normalizeRadarVerdict(sig.verdict),
-    toSafeRadarPct(sig.savingsPct).toFixed(1),
-    toSafeRadarPct(sig.fakeMarkupPct).toFixed(1),
-    toSafeRadarPct(sig.spreadPct).toFixed(1),
+    fields.verdict,
+    fields.savingsPct.toFixed(1),
+    fields.fakeMarkupPct.toFixed(1),
+    fields.spreadPct.toFixed(1),
   ];
 }
 
@@ -413,13 +475,18 @@ export function selectMerchantRadar(
   payload: CrossPlatformDealRadarResponse | null | undefined,
   merchant: { id: string; name: string }
 ) {
+  const safeMerchant = isPlainRecord(merchant) ? merchant : null;
+  const rawMerchantId = safeMerchant ? ownProp(safeMerchant, 'id') : undefined;
+  const rawMerchantName = safeMerchant
+    ? ownProp(safeMerchant, 'name')
+    : undefined;
   const targetId =
-    typeof merchant?.id === 'string' && merchant.id.length <= 512
-      ? normalizeOfferId(merchant.id)
+    typeof rawMerchantId === 'string' && rawMerchantId.length <= 512
+      ? normalizeOfferId(rawMerchantId)
       : '';
   const rawNameLower =
-    typeof merchant?.name === 'string'
-      ? merchant.name
+    typeof rawMerchantName === 'string'
+      ? rawMerchantName
           .replace(CONTROL_CHAR_RE, '')
           .trim()
           .slice(0, 256)
@@ -432,21 +499,30 @@ export function selectMerchantRadar(
     )
       ? rawNameLower
       : '';
-  const belongs = (i: CrossPlatformDealRadarItem) =>
-    (Boolean(targetId) &&
-      typeof i?.merchantId === 'string' &&
-      i.merchantId.length <= 512 &&
-      normalizeOfferId(i.merchantId) === targetId) ||
-    (Boolean(nameLower) &&
-      typeof i?.merchantName === 'string' &&
-      i.merchantName.replace(CONTROL_CHAR_RE, '').trim().toLowerCase() ===
-        nameLower);
-  const rawDeals = Array.isArray(payload?.genuineDeals)
-    ? payload.genuineDeals
-    : [];
-  const rawTraps = Array.isArray(payload?.fakeSaleTraps)
-    ? payload.fakeSaleTraps
-    : [];
+  const belongs = (i: unknown): i is CrossPlatformDealRadarItem => {
+    if (!isPlainRecord(i)) return false;
+    const itemMerchantId = ownProp(i, 'merchantId');
+    const itemMerchantName = ownProp(i, 'merchantName');
+    return (
+      (Boolean(targetId) &&
+        typeof itemMerchantId === 'string' &&
+        itemMerchantId.length <= 512 &&
+        normalizeOfferId(itemMerchantId) === targetId) ||
+      (Boolean(nameLower) &&
+        typeof itemMerchantName === 'string' &&
+        itemMerchantName.replace(CONTROL_CHAR_RE, '').trim().toLowerCase() ===
+          nameLower)
+    );
+  };
+  const safePayload = isPlainRecord(payload) ? payload : null;
+  const rawGenuineDeals = safePayload
+    ? ownProp(safePayload, 'genuineDeals')
+    : undefined;
+  const rawFakeSaleTraps = safePayload
+    ? ownProp(safePayload, 'fakeSaleTraps')
+    : undefined;
+  const rawDeals = Array.isArray(rawGenuineDeals) ? rawGenuineDeals : [];
+  const rawTraps = Array.isArray(rawFakeSaleTraps) ? rawFakeSaleTraps : [];
   const genuineDeals = rawDeals.slice(0, MAX_RADAR_ITEMS).filter(belongs);
   const fakeSaleTraps = rawTraps.slice(0, MAX_RADAR_ITEMS).filter(belongs);
   return {
@@ -455,7 +531,13 @@ export function selectMerchantRadar(
     genuineDealCount: genuineDeals.length,
     fakeTrapCount: fakeSaleTraps.length,
     bestSavingsPct: genuineDeals.reduce(
-      (max, g) => Math.max(max, toSafeRadarPct(g.savingsVsMedianPct)),
+      (max, g) =>
+        Math.max(
+          max,
+          isPlainRecord(g)
+            ? toSafeRadarPct(ownProp(g, 'savingsVsMedianPct'))
+            : 0
+        ),
       0
     ),
   };

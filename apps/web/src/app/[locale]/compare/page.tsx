@@ -23,6 +23,7 @@ import CompareWorkspace from '@/components/compare/CompareWorkspace';
 import PageShell from '../components/page-shell';
 import ClientMessages from '@/components/providers/ClientMessages';
 import { withScoringSpecs } from '@/lib/hero-products';
+import { catalogRobotsMetadata } from '@/lib/catalog-listing';
 import {
   formatProductDisplayTitle,
   withFormattedDisplayName,
@@ -46,6 +47,7 @@ export async function generateMetadata({
   const lang = normalizeRateLocale(locale);
   const t = await getTranslations({ locale: lang, namespace: 'compare' });
   const query = await searchParams;
+  const robots = catalogRobotsMetadata(query, []);
   const requestedSlugs = parseCompareSlugs(query.slugs);
 
   const canonicalUrl = 'https://rate.vn/compare';
@@ -87,6 +89,7 @@ export async function generateMetadata({
           description,
           url: canonicalUrl,
         },
+        ...(robots ? { robots } : {}),
       };
     }
   }
@@ -98,6 +101,7 @@ export async function generateMetadata({
       canonical: canonicalUrl,
     },
     openGraph: pageOpenGraph(lang, canonicalUrl),
+    ...(robots ? { robots } : {}),
   };
 }
 
@@ -152,6 +156,8 @@ export default async function ComparePhonesPage({
             namespace="compare"
             titleKey="compareMetaDefaultTitle"
             descriptionKey="compareMetaDefaultDesc"
+            breadcrumb
+            breadcrumbLabel={t('breadcrumbCompare')}
           />
         )}
         <div className="min-h-screen bg-canvas py-[24px] md:py-[48px]">

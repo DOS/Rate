@@ -297,6 +297,23 @@ export const EXTENSION_CAPABILITY_MATRIX: Record<
 };
 
 /**
+ * Safely look up a platform's capability record using an own-property check so
+ * prototype keys (`constructor`, `toString`, `__proto__`) and non-string
+ * inputs never resolve to inherited `Object.prototype` properties or throw.
+ */
+export function getExtensionPlatformCapability(
+  platform: unknown
+): PlatformCapability | null {
+  if (
+    typeof platform !== 'string' ||
+    !Object.hasOwn(EXTENSION_CAPABILITY_MATRIX, platform)
+  ) {
+    return null;
+  }
+  return EXTENSION_CAPABILITY_MATRIX[platform as SupportedEcommercePlatform];
+}
+
+/**
  * Every price verdict the lookup and inspect answers carry, in the order the
  * OpenAPI `PriceVerdictLevel` lists them (DOS/Rate#1377).
  */
@@ -1616,7 +1633,7 @@ export async function lookupExtensionProduct(
     params.platform,
     canonicalUrl || params.url
   );
-  const capability = platform ? EXTENSION_CAPABILITY_MATRIX[platform] : null;
+  const capability = getExtensionPlatformCapability(platform);
   const requestedCategorySlug = isCanonicalCategorySlug(params.categorySlug)
     ? params.categorySlug
     : null;
@@ -2471,7 +2488,7 @@ export async function ingestExtensionCrowdSignal(
     };
   }
 
-  const capability = EXTENSION_CAPABILITY_MATRIX[input.platform];
+  const capability = getExtensionPlatformCapability(input.platform);
   if (!capability || !capability.crowdVerifyQueue) {
     return {
       accepted: false,

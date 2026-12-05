@@ -100,3 +100,63 @@ export function isPlainListing(params: MasterProductFilterParams): boolean {
     )
   );
 }
+
+const INDEXABLE_CATALOG_PAGE_RE = /^[1-9]\d*$/;
+
+function isValidIndexableCatalogPage(rawValue: string): boolean {
+  const trimmed = rawValue.trim();
+  if (!INDEXABLE_CATALOG_PAGE_RE.test(trimmed)) return false;
+  const page = Number(trimmed);
+  return Number.isSafeInteger(page) && page >= 2 && page <= 500;
+}
+
+/**
+ * True when search params carry any non-empty filter, sort, search, or
+ * non-canonical query parameter that should render `noindex, follow` (DOS/Rate#2690).
+ * Empty values (e.g. `?q=`) are ignored, and `allowedKeys` (defaulting to
+ * `'page'` for paginated pages `2..500`) remain indexable.
+ */
+export function hasNonIndexableQueryParams(
+  rawSearch: Record<string, string | readonly string[] | undefined> | undefined,
+  allowedKeys: readonly string[] = ['page']
+): boolean {
+  if (!rawSearch || typeof rawSearch !== 'object' || Array.isArray(rawSearch)) {
+    return false;
+  }
+  const allowed = new Set(allowedKeys);
+  for (const [key, rawValue] of Object.entries(rawSearch)) {
+    if (rawValue === undefined) continue;
+    const rawValues = Array.isArray(rawValue) ? rawValue : [rawValue];
+    const nonEmptyValues = rawValues
+      .map((val) => (typeof val === 'string' ? val.trim() : ''))
+      .filter((val) => val.length > 0);
+    if (nonEmptyValues.length === 0) continue;
+
+    if (!allowed.has(key)) {
+      return true;
+    }
+    if (
+      key === 'page' &&
+      (rawValues.length !== 1 ||
+        nonEmptyValues.length !== 1 ||
+        !isValidIndexableCatalogPage(nonEmptyValues[0]!))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns `{ index: false, follow: true }` for faceted/filtered/search URLs
+ * so search engines consolidate signals onto clean canonical pages, or
+ * `undefined` for indexable pages (inheriting layout defaults).
+ */
+export function catalogRobotsMetadata(
+  rawSearch: Record<string, string | readonly string[] | undefined> | undefined,
+  allowedKeys: readonly string[] = ['page']
+): { index: false; follow: true } | undefined {
+  return hasNonIndexableQueryParams(rawSearch, allowedKeys)
+    ? { index: false, follow: true }
+    : undefined;
+}

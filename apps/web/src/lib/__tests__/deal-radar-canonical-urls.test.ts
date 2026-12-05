@@ -14,7 +14,13 @@ import {
 import {
   buildRadarIndex,
   getRadarSignal,
+  isMultiPlatformFloor,
+  radarCsvCells,
+  radarExportFields,
+  radarLabel,
   resolveRadarProductHref,
+  selectMerchantRadar,
+  unwrapRadarPayload,
 } from '../deal-radar';
 import { pickClientMessages } from '../client-messages';
 import DealFinderWorkspace, {
@@ -1297,6 +1303,561 @@ async function main() {
       radarCsv.every((row) => !nonRetailCategories.includes(row[3] as never)),
     'Deal Radar CSV export fed by filterValidRadar* must retain retail rows and exclude organization and place rows'
   );
+
+  // 8. Plain-record & own-property guards in lib/deal-radar.ts (DOS/Rate#2751)
+  // 8a. Array-shaped inputs rejected or ignored across all helpers
+  assert.equal(unwrapRadarPayload([]), null);
+  assert.equal(unwrapRadarPayload(['genuineDeals']), null);
+  assert.equal(unwrapRadarPayload({ data: [] }), null);
+  assert.equal(
+    unwrapRadarPayload(Object.assign([], { genuineDeals: [iphoneDeal] })),
+    null,
+    'unwrapRadarPayload must reject arrays even with expando properties'
+  );
+  assert.equal(
+    unwrapRadarPayload({ genuineDeals: [], fakeSaleTraps: 'not-an-array' }),
+    null
+  );
+  assert.equal(
+    unwrapRadarPayload({ genuineDeals: [], priceSpreadLeaders: {} }),
+    null
+  );
+
+  assert.equal(
+    buildRadarIndex([] as unknown as CrossPlatformDealRadarResponse).size,
+    0
+  );
+  assert.equal(
+    buildRadarIndex(
+      Object.assign([], {
+        genuineDeals: [iphoneDeal],
+      }) as unknown as CrossPlatformDealRadarResponse
+    ).size,
+    0
+  );
+  assert.equal(
+    buildRadarIndex({
+      ...ssrRadarPayload,
+      genuineDeals: [
+        Object.assign([], {
+          productSlug: 'array-deal',
+          savingsVsMedianPct: 25,
+        }) as unknown as CrossPlatformDealRadarItem,
+      ],
+      fakeSaleTraps: [
+        Object.assign([], {
+          productSlug: 'array-trap',
+          fakeMarkupPct: 30,
+        }) as unknown as CrossPlatformDealRadarItem,
+      ],
+      priceSpreadLeaders: [
+        Object.assign([], {
+          productSlug: 'array-spread',
+          spreadPct: 35,
+        }) as unknown as CrossPlatformPriceSpreadItem,
+      ],
+    }).size,
+    0,
+    'buildRadarIndex must ignore array-shaped entries inside payload lists'
+  );
+
+  assert.equal(
+    resolveRadarProductHref([] as unknown as CrossPlatformDealRadarItem),
+    '/deals'
+  );
+  assert.equal(
+    resolveRadarProductHref(
+      Object.assign([], {
+        productHref: '/smartphones/apple-iphone-18-pro-max?v=256gb',
+        productSlug: 'array-phone',
+        categorySlug: 'smartphones',
+      }) as unknown as CrossPlatformDealRadarItem
+    ),
+    '/deals'
+  );
+
+  assert.equal(isMultiPlatformFloor([] as never), false);
+  assert.equal(
+    isMultiPlatformFloor(
+      Object.assign([], { verdict: 'genuine_all_time_low' }) as never
+    ),
+    false
+  );
+
+  assert.equal(radarLabel([] as never, 0, 'en'), '');
+  assert.equal(
+    radarLabel(
+      Object.assign([], {
+        verdict: 'genuine_deal',
+        savingsPct: 25,
+      }) as never,
+      0,
+      'en'
+    ),
+    ''
+  );
+  assert.equal(
+    radarLabel(
+      {
+        verdict: 'genuine_deal',
+        savingsPct: 25,
+        fakeMarkupPct: 0,
+        spreadPct: 0,
+        genuineDeal: Object.assign([], {
+          verdict: 'genuine_all_time_low',
+        }) as never,
+        fakeSaleTrap: null,
+        priceSpread: null,
+      },
+      0,
+      'en'
+    ),
+    '✅ Below median (-25.0%)',
+    'radarLabel must ignore array-shaped genuineDeal when checking floor badge'
+  );
+
+  assert.deepEqual(
+    radarExportFields(
+      Object.assign([], {
+        verdict: 'genuine_deal',
+        savingsPct: 25,
+        fakeMarkupPct: 10,
+        spreadPct: 5,
+      }) as never
+    ),
+    { verdict: 'none', savingsPct: 0, fakeMarkupPct: 0, spreadPct: 0 }
+  );
+  assert.deepEqual(
+    radarCsvCells(
+      Object.assign([], {
+        verdict: 'fake_sale_trap',
+        savingsPct: 0,
+        fakeMarkupPct: 30,
+        spreadPct: 0,
+      }) as never
+    ),
+    ['none', '0.0', '0.0', '0.0']
+  );
+
+  assert.deepEqual(
+    selectMerchantRadar([] as never, {
+      id: iphoneDeal.merchantId,
+      name: iphoneDeal.merchantName,
+    }),
+    {
+      genuineDeals: [],
+      fakeSaleTraps: [],
+      genuineDealCount: 0,
+      fakeTrapCount: 0,
+      bestSavingsPct: 0,
+    }
+  );
+  assert.deepEqual(
+    selectMerchantRadar(
+      ssrRadarPayload,
+      Object.assign([], {
+        id: iphoneDeal.merchantId,
+        name: iphoneDeal.merchantName,
+      }) as unknown as { id: string; name: string }
+    ),
+    {
+      genuineDeals: [],
+      fakeSaleTraps: [],
+      genuineDealCount: 0,
+      fakeTrapCount: 0,
+      bestSavingsPct: 0,
+    }
+  );
+  assert.deepEqual(
+    selectMerchantRadar(
+      {
+        ...ssrRadarPayload,
+        genuineDeals: [
+          Object.assign([], {
+            merchantId: iphoneDeal.merchantId,
+            merchantName: iphoneDeal.merchantName,
+            savingsVsMedianPct: 30,
+          }) as unknown as CrossPlatformDealRadarItem,
+        ],
+        fakeSaleTraps: [
+          Object.assign([], {
+            merchantId: iphoneDeal.merchantId,
+            merchantName: iphoneDeal.merchantName,
+          }) as unknown as CrossPlatformDealRadarItem,
+        ],
+      },
+      { id: iphoneDeal.merchantId, name: iphoneDeal.merchantName }
+    ),
+    {
+      genuineDeals: [],
+      fakeSaleTraps: [],
+      genuineDealCount: 0,
+      fakeTrapCount: 0,
+      bestSavingsPct: 0,
+    }
+  );
+
+  // 8b. Inherited prototype properties ignored across all helpers
+  assert.equal(
+    isMultiPlatformFloor(Object.create({ verdict: 'genuine_all_time_low' })),
+    false
+  );
+
+  assert.equal(
+    unwrapRadarPayload(Object.create({ genuineDeals: [iphoneDeal] })),
+    null
+  );
+  assert.equal(
+    unwrapRadarPayload(Object.create({ data: { genuineDeals: [iphoneDeal] } })),
+    null
+  );
+  assert.equal(
+    unwrapRadarPayload({ data: Object.create({ genuineDeals: [iphoneDeal] }) }),
+    null
+  );
+  const payloadWithInheritedInvalidTrap = Object.assign(
+    Object.create({ fakeSaleTraps: 'not-an-array', priceSpreadLeaders: 123 }),
+    { genuineDeals: [] }
+  );
+  assert.equal(
+    unwrapRadarPayload(payloadWithInheritedInvalidTrap),
+    payloadWithInheritedInvalidTrap,
+    'unwrapRadarPayload must ignore inherited optional array fields'
+  );
+
+  assert.equal(
+    buildRadarIndex(
+      Object.create({
+        genuineDeals: [iphoneDeal],
+        fakeSaleTraps: [iphoneTrap!],
+        priceSpreadLeaders: [iphoneSpread!],
+      })
+    ).size,
+    0
+  );
+  assert.equal(
+    buildRadarIndex({
+      ...ssrRadarPayload,
+      genuineDeals: [
+        Object.create({
+          productSlug: 'proto-deal',
+          savingsVsMedianPct: 40,
+          priceCurrent: 1_000_000,
+          currency: 'PCT',
+          verdict: 'genuine_all_time_low',
+        }),
+      ],
+      fakeSaleTraps: [
+        Object.create({
+          productSlug: 'proto-trap',
+          fakeMarkupPct: 50,
+          claimedDiscountPct: 60,
+          currency: 'PCT',
+        }),
+      ],
+      priceSpreadLeaders: [
+        Object.create({
+          productSlug: 'proto-spread',
+          spreadPct: 70,
+          currency: 'PCT',
+        }),
+      ],
+    }).size,
+    0,
+    'buildRadarIndex must ignore items whose productSlug is only on prototype'
+  );
+  const partialProtoDeal = Object.assign(
+    Object.create({
+      savingsVsMedianPct: 45,
+      priceCurrent: 100,
+      currency: 'PCT',
+      verdict: 'genuine_all_time_low',
+    }),
+    { productSlug: 'own-slug-deal' }
+  );
+  const partialProtoTrap = Object.assign(
+    Object.create({
+      fakeMarkupPct: 55,
+      claimedDiscountPct: 80,
+      currency: 'PCT',
+    }),
+    { productSlug: 'own-slug-trap' }
+  );
+  const partialProtoSpread = Object.assign(
+    Object.create({
+      spreadPct: 65,
+      currency: 'PCT',
+    }),
+    { productSlug: 'own-slug-spread' }
+  );
+  const partialProtoIndex = buildRadarIndex({
+    ...ssrRadarPayload,
+    genuineDeals: [partialProtoDeal],
+    fakeSaleTraps: [partialProtoTrap],
+    priceSpreadLeaders: [partialProtoSpread],
+  });
+  const ownSlugDealSig = getRadarSignal(partialProtoIndex, 'own-slug-deal');
+  assert.equal(ownSlugDealSig.verdict, 'genuine_deal');
+  assert.equal(ownSlugDealSig.savingsPct, 0);
+  assert.equal(ownSlugDealSig.currency, undefined);
+  assert.equal(isMultiPlatformFloor(ownSlugDealSig.genuineDeal), false);
+
+  const ownSlugTrapSig = getRadarSignal(partialProtoIndex, 'own-slug-trap');
+  assert.equal(ownSlugTrapSig.verdict, 'fake_sale_trap');
+  assert.equal(ownSlugTrapSig.fakeMarkupPct, 0);
+  assert.equal(ownSlugTrapSig.currency, undefined);
+
+  const ownSlugSpreadSig = getRadarSignal(partialProtoIndex, 'own-slug-spread');
+  assert.equal(ownSlugSpreadSig.verdict, 'none');
+  assert.equal(ownSlugSpreadSig.spreadPct, 0);
+  assert.equal(ownSlugSpreadSig.currency, undefined);
+
+  assert.equal(
+    resolveRadarProductHref(
+      Object.create({
+        productHref: '/tablets/ipad-pro-m4?v=128gb',
+        itemSlug: 'ipad-pro-m4',
+        variantKey: '128gb',
+        productSlug: 'ipad-pro-m4-128gb',
+        categorySlug: 'tablets',
+      })
+    ),
+    '/smartphones',
+    'resolveRadarProductHref must ignore all inherited prototype fields'
+  );
+  assert.equal(
+    resolveRadarProductHref(
+      Object.assign(Object.create({ variantKey: null }), {
+        productSlug: 'apple-iphone-18-pro-max-256gb',
+        categorySlug: 'smartphones',
+        itemSlug: 'apple-iphone-18-pro-max',
+        productHref: '/smartphones/apple-iphone-18-pro-max?v=256gb',
+      })
+    ),
+    '/smartphones/apple-iphone-18-pro-max?v=256gb',
+    'resolveRadarProductHref must ignore inherited variantKey: null'
+  );
+
+  assert.equal(
+    radarLabel(
+      Object.create({
+        verdict: 'genuine_deal',
+        savingsPct: 40,
+        genuineDeal: { verdict: 'genuine_all_time_low' },
+      }),
+      0,
+      'en'
+    ),
+    ''
+  );
+  assert.equal(
+    radarLabel(
+      {
+        verdict: 'genuine_deal',
+        savingsPct: 18,
+        fakeMarkupPct: 0,
+        spreadPct: 0,
+        genuineDeal: Object.create({ verdict: 'genuine_all_time_low' }),
+        fakeSaleTrap: null,
+        priceSpread: null,
+      },
+      0,
+      'en'
+    ),
+    '✅ Below median (-18.0%)',
+    'radarLabel must ignore inherited verdict on genuineDeal'
+  );
+
+  assert.deepEqual(
+    radarExportFields(
+      Object.create({
+        verdict: 'genuine_deal',
+        savingsPct: 40,
+        fakeMarkupPct: 25,
+        spreadPct: 15,
+      })
+    ),
+    { verdict: 'none', savingsPct: 0, fakeMarkupPct: 0, spreadPct: 0 }
+  );
+  assert.deepEqual(
+    radarCsvCells(
+      Object.create({
+        verdict: 'fake_sale_trap',
+        savingsPct: 10,
+        fakeMarkupPct: 40,
+        spreadPct: 15,
+      })
+    ),
+    ['none', '0.0', '0.0', '0.0']
+  );
+
+  assert.deepEqual(
+    selectMerchantRadar(
+      ssrRadarPayload,
+      Object.create({
+        id: iphoneDeal.merchantId,
+        name: iphoneDeal.merchantName,
+      })
+    ),
+    {
+      genuineDeals: [],
+      fakeSaleTraps: [],
+      genuineDealCount: 0,
+      fakeTrapCount: 0,
+      bestSavingsPct: 0,
+    }
+  );
+  assert.deepEqual(
+    selectMerchantRadar(
+      Object.create({
+        genuineDeals: [iphoneDeal],
+        fakeSaleTraps: [iphoneTrap!],
+      }),
+      { id: iphoneDeal.merchantId, name: iphoneDeal.merchantName }
+    ),
+    {
+      genuineDeals: [],
+      fakeSaleTraps: [],
+      genuineDealCount: 0,
+      fakeTrapCount: 0,
+      bestSavingsPct: 0,
+    }
+  );
+  const merchantResWithProto = selectMerchantRadar(
+    {
+      ...ssrRadarPayload,
+      genuineDeals: [
+        Object.create({
+          merchantId: iphoneDeal.merchantId,
+          merchantName: iphoneDeal.merchantName,
+          savingsVsMedianPct: 40,
+        }),
+        Object.assign(Object.create({ savingsVsMedianPct: 55 }), {
+          merchantId: iphoneDeal.merchantId,
+          merchantName: iphoneDeal.merchantName,
+        }) as unknown as CrossPlatformDealRadarItem,
+      ],
+      fakeSaleTraps: [
+        Object.create({
+          merchantId: iphoneDeal.merchantId,
+          merchantName: iphoneDeal.merchantName,
+        }),
+      ],
+    },
+    { id: iphoneDeal.merchantId, name: iphoneDeal.merchantName }
+  );
+  assert.equal(merchantResWithProto.genuineDealCount, 1);
+  assert.equal(merchantResWithProto.fakeTrapCount, 0);
+  assert.equal(merchantResWithProto.bestSavingsPct, 0);
+
+  // 8c. Object.create(null) records work accurately across all helpers
+  const nullFloor = Object.assign(Object.create(null), {
+    verdict: 'genuine_all_time_low',
+  });
+  assert.equal(isMultiPlatformFloor(nullFloor), true);
+
+  const nullDeal = Object.assign(Object.create(null), {
+    ...iphoneDeal,
+    productSlug: 'null-proto-phone-256gb',
+    itemSlug: 'null-proto-phone',
+    variantKey: '256gb',
+    categorySlug: 'smartphones',
+    productHref: '/smartphones/null-proto-phone-256gb',
+    merchantId: 'm-null-shop',
+    merchantName: 'Null Proto Shop',
+    verdict: 'genuine_all_time_low',
+    currency: 'PCT',
+    savingsVsMedianPct: 22.5,
+    priceCurrent: 12_000_000,
+  });
+  const nullTrap = Object.assign(Object.create(null), {
+    ...iphoneTrap!,
+    productSlug: 'null-proto-phone-256gb',
+    merchantId: 'm-null-shop',
+    merchantName: 'Null Proto Shop',
+    fakeMarkupPct: 33.3,
+    claimedDiscountPct: 50,
+  });
+  const nullSpread = Object.assign(Object.create(null), {
+    ...iphoneSpread!,
+    productSlug: 'null-proto-phone-256gb',
+    currency: 'PCT',
+    spreadPct: 44.4,
+  });
+  const nullPayload = Object.assign(Object.create(null), {
+    generatedAt: '2026-12-04T00:00:00Z',
+    categoryFilter: 'all',
+    totalClustersAnalyzed: 1,
+    totalOffersAnalyzed: 3,
+    totalMerchantsAnalyzed: 2,
+    genuineDeals: [nullDeal],
+    fakeSaleTraps: [nullTrap],
+    priceSpreadLeaders: [nullSpread],
+  }) as CrossPlatformDealRadarResponse;
+  const nullEnvelope = Object.assign(Object.create(null), {
+    data: nullPayload,
+  });
+  assert.equal(unwrapRadarPayload(nullEnvelope), nullPayload);
+
+  const nullIndex = buildRadarIndex(nullPayload);
+  const nullIndexedSignal = getRadarSignal(nullIndex, 'null-proto-phone-256gb');
+  assert.equal(nullIndexedSignal.verdict, 'genuine_deal');
+  assert.equal(nullIndexedSignal.savingsPct, 22.5);
+  assert.equal(nullIndexedSignal.fakeMarkupPct, 33.3);
+  assert.equal(nullIndexedSignal.spreadPct, 44.4);
+  assert.equal(nullIndexedSignal.currency, 'PCT');
+  assert.equal(isMultiPlatformFloor(nullIndexedSignal.genuineDeal), true);
+
+  assert.equal(
+    resolveRadarProductHref(nullDeal),
+    '/smartphones/null-proto-phone?v=256gb'
+  );
+  const nullSizelessEntry = Object.assign(Object.create(null), {
+    productSlug: 'null-proto-airpods-standard',
+    categorySlug: 'earbuds',
+    itemSlug: 'null-proto-airpods',
+    variantKey: null,
+    productHref: '/earbuds/null-proto-airpods-standard',
+  });
+  assert.equal(
+    resolveRadarProductHref(nullSizelessEntry),
+    '/earbuds/null-proto-airpods'
+  );
+
+  const nullSignal = Object.assign(Object.create(null), {
+    verdict: 'genuine_deal',
+    savingsPct: 22.5,
+    fakeMarkupPct: 33.3,
+    spreadPct: 44.4,
+    genuineDeal: nullFloor,
+    fakeSaleTrap: null,
+    priceSpread: null,
+  });
+  assert.equal(
+    radarLabel(nullSignal, 0, 'en'),
+    '🔥 Cross-platform low (-22.5%)'
+  );
+  assert.deepEqual(radarExportFields(nullSignal), {
+    verdict: 'genuine_deal',
+    savingsPct: 22.5,
+    fakeMarkupPct: 33.3,
+    spreadPct: 44.4,
+  });
+  assert.deepEqual(radarCsvCells(nullSignal), [
+    'genuine_deal',
+    '22.5',
+    '33.3',
+    '44.4',
+  ]);
+
+  const nullMerchant = Object.assign(Object.create(null), {
+    id: 'm-null-shop',
+    name: 'Null Proto Shop',
+  });
+  const nullMerchantSummary = selectMerchantRadar(nullPayload, nullMerchant);
+  assert.equal(nullMerchantSummary.genuineDealCount, 1);
+  assert.equal(nullMerchantSummary.fakeTrapCount, 1);
+  assert.equal(nullMerchantSummary.bestSavingsPct, 22.5);
 
   console.warn('  deal-radar-canonical-urls.test.ts passed');
 }

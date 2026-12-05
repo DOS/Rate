@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { Link } from '@/lib/navigation';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import { MAX_VALID_VND_PRICE, type MerchantSummary } from '@/lib/rate-domain';
 import {
@@ -571,7 +572,9 @@ interface MerchantDirectoryExplorerProps {
   readonly initialVerifiedSafeOnly?: boolean;
 }
 
-async function fetchDirectoryPage(
+export { cancelUnreadResponseBody };
+
+export async function fetchDirectoryPage(
   filters: MerchantDirectoryFilters,
   offset: number,
   limit: number,
@@ -582,8 +585,16 @@ async function fetchDirectoryPage(
   params.set('limit', String(limit));
   const resp = await fetch(`/api/v1/rate/merchants/directory?${params}`, {
     signal,
+    redirect: 'error',
   });
-  if (!resp.ok) throw new Error(`merchant directory HTTP ${resp.status}`);
+  if (!resp.ok) {
+    cancelUnreadResponseBody(resp);
+    throw new Error(`merchant directory HTTP ${resp.status}`);
+  }
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(resp);
+    throw new DOMException('The operation was aborted.', 'AbortError');
+  }
   const body = (await resp.json()) as { data: MerchantDirectoryExplorerPage };
   return body.data;
 }
@@ -684,6 +695,7 @@ export default function MerchantDirectoryExplorer({
           MERCHANT_PAGE_SIZE,
           controller.signal
         );
+        if (controller.signal.aborted) return;
         setPageState({
           key: filterKey,
           items: page.items,

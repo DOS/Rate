@@ -22,6 +22,34 @@ function testPolicy(): void {
   assert.equal(offerStaleAfterDays(' Tiki ', { tiki: 21 }), 21);
   assert.equal(offerStaleAfterDays('tiki', { tiki: 0 }), 14);
   assert.equal(offerStaleAfterDays('tiki', { tiki: Number.NaN }), 14);
+
+  const inheritedOverrides = Object.create({
+    inherited: 99,
+    constructor: 99,
+    tostring: 99,
+    valueof: 99,
+  }) as Record<string, number>;
+  for (const key of [
+    '__proto__',
+    'constructor',
+    'toString',
+    'valueOf',
+    'inherited',
+  ]) {
+    assert.equal(offerStaleAfterDays(key), OFFER_STALE_AFTER_DAYS);
+    assert.equal(
+      offerStaleAfterDays(key, inheritedOverrides),
+      OFFER_STALE_AFTER_DAYS
+    );
+  }
+  assert.equal(
+    offerStaleAfterDays('tiki', null as unknown as Record<string, number>),
+    OFFER_STALE_AFTER_DAYS
+  );
+  assert.equal(
+    offerStaleAfterDays('0', [99] as unknown as Record<string, number>),
+    OFFER_STALE_AFTER_DAYS
+  );
 }
 
 function testStale(): void {
@@ -35,6 +63,42 @@ function testStale(): void {
   );
   assert.equal(
     isObservationStale(daysAgo(22), 'tiki', NOW, { tiki: 21 }),
+    true
+  );
+  const inheritedOverrides = Object.create({
+    inherited: 99,
+    constructor: 99,
+    tostring: 99,
+    valueof: 99,
+  }) as Record<string, number>;
+  for (const key of [
+    '__proto__',
+    'constructor',
+    'toString',
+    'valueOf',
+    'inherited',
+  ]) {
+    assert.equal(isObservationStale(daysAgo(14), key, NOW), false);
+    assert.equal(isObservationStale(daysAgo(15), key, NOW), true);
+    assert.equal(
+      isObservationStale(daysAgo(15), key, NOW, inheritedOverrides),
+      true
+    );
+  }
+  assert.equal(
+    isObservationStale(
+      daysAgo(15),
+      'tiki',
+      NOW,
+      null as unknown as Record<string, number>
+    ),
+    true
+  );
+  assert.equal(
+    isObservationStale(daysAgo(15), '0', NOW, [99] as unknown as Record<
+      string,
+      number
+    >),
     true
   );
   // An unknown age is never called stale.

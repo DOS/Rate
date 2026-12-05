@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import {
   buildRadarIndex,
   unwrapRadarPayload,
@@ -12,10 +13,16 @@ const RADAR_ENDPOINT = '/api/v1/rate/deals?category=all&limit=50';
 let radarRequest: Promise<CrossPlatformDealRadarResponse | null> | null = null;
 
 /** One network request per page load, shared by every client consumer. */
-function fetchDealRadar(): Promise<CrossPlatformDealRadarResponse | null> {
+export function fetchDealRadar(): Promise<CrossPlatformDealRadarResponse | null> {
   if (!radarRequest) {
-    radarRequest = fetch(RADAR_ENDPOINT)
-      .then((res) => (res.ok ? res.json() : null))
+    radarRequest = fetch(RADAR_ENDPOINT, { redirect: 'error' })
+      .then((res) => {
+        if (!res.ok) {
+          cancelUnreadResponseBody(res);
+          return null;
+        }
+        return res.json();
+      })
       .then((json) => unwrapRadarPayload(json))
       .catch(() => null)
       .then((payload) => {

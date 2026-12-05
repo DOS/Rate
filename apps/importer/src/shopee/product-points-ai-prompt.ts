@@ -524,24 +524,50 @@ export function buildProductPointsAiMessages(
   ];
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function getOwnProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 export function parseProductPointsAiResponse(raw: string): {
   rewrites: AiClusterRewrite[];
   verdict: string | null;
 } {
-  const parsed = JSON.parse(raw) as {
-    groups?: { cluster_keys?: unknown; sentence?: unknown }[];
-    verdict?: unknown;
-  };
-  const rewrites: AiClusterRewrite[] = Array.isArray(parsed?.groups)
-    ? parsed.groups.map(g => ({
-        clusterKeys: Array.isArray(g?.cluster_keys)
-          ? g.cluster_keys.filter((k): k is string => typeof k === 'string')
-          : [],
-        sentence: typeof g?.sentence === 'string' ? g.sentence : null,
-      }))
+  if (typeof raw !== 'string') {
+    throw new Error('Invalid product-points AI response: expected a JSON string.');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error('Invalid product-points AI response: empty response.');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (err) {
+    throw new Error('Invalid product-points AI response: malformed JSON.', { cause: err });
+  }
+  if (!isPlainRecord(parsed)) {
+    throw new Error('Invalid product-points AI response: expected a JSON object.');
+  }
+  const rawGroups = getOwnProp(parsed, 'groups');
+  const rawVerdict = getOwnProp(parsed, 'verdict');
+  const rewrites: AiClusterRewrite[] = Array.isArray(rawGroups)
+    ? rawGroups.filter(isPlainRecord).map(g => {
+        const rawKeys = getOwnProp(g, 'cluster_keys');
+        const rawSentence = getOwnProp(g, 'sentence');
+        return {
+          clusterKeys: Array.isArray(rawKeys)
+            ? rawKeys.filter((k): k is string => typeof k === 'string')
+            : [],
+          sentence: typeof rawSentence === 'string' ? rawSentence : null,
+        };
+      })
     : [];
   return {
     rewrites,
-    verdict: typeof parsed?.verdict === 'string' ? parsed.verdict : null,
+    verdict: typeof rawVerdict === 'string' ? rawVerdict : null,
   };
 }

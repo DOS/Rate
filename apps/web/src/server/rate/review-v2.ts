@@ -32,6 +32,48 @@ const LEGACY_CRITERIA_KEYS = [
   'value',
 ] as const;
 
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function sanitizeCriteriaStars(raw: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!isPlainRecord(raw)) return out;
+  for (const [key, star] of Object.entries(raw)) {
+    if (UNSAFE_OBJECT_KEYS.has(key)) continue;
+    if (typeof star === 'number' && Number.isFinite(star)) {
+      out[key] = star;
+    }
+  }
+  return out;
+}
+
+function sanitizeCriterionPoints(
+  raw: unknown,
+  options?: { dropEmptyLines?: boolean }
+): Record<string, { pros: string[]; cons: string[] }> {
+  const out: Record<string, { pros: string[]; cons: string[] }> = {};
+  if (!isPlainRecord(raw)) return out;
+  const dropEmpty = options?.dropEmptyLines === true;
+  const filterLines = (value: unknown): string[] => {
+    if (!Array.isArray(value)) return [];
+    return value.filter(
+      (line): line is string =>
+        typeof line === 'string' && (!dropEmpty || Boolean(line))
+    );
+  };
+  for (const [key, entry] of Object.entries(raw)) {
+    if (UNSAFE_OBJECT_KEYS.has(key) || !isPlainRecord(entry)) continue;
+    const pros = filterLines(entry.pros);
+    const cons = filterLines(entry.cons);
+    if (dropEmpty && pros.length === 0 && cons.length === 0) continue;
+    out[key] = { pros, cons };
+  }
+  return out;
+}
+
 export const stripControls = (s: string) =>
   s
     .replace(/\r\n?/g, '\n')
@@ -128,9 +170,10 @@ export function sanitizeLegacyCriteria(
 /** Stored v2 criterion stars: valid criterion keys, 1 to 5. */
 function v2StoredCriteria(raw: unknown): Record<string, number> {
   const out: Record<string, number> = {};
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  if (!isPlainRecord(raw)) return out;
   for (const [key, value] of Object.entries(raw).slice(0, 32)) {
-    if (!/^[a-z][a-z_]{1,31}$/.test(key)) continue;
+    if (UNSAFE_OBJECT_KEYS.has(key) || !/^[a-z][a-z_]{1,31}$/.test(key))
+      continue;
     const star = asNumber(value, NaN);
     if (Number.isFinite(star) && star >= 1 && star <= 5) out[key] = star;
   }
@@ -322,17 +365,9 @@ export function buildReviewItemFromMutationRecord(
       ? base.criteria_ratings
       : v2StoredCriteria(record.criteria_ratings);
 
-  const normalizedPoints: Record<string, { pros: string[]; cons: string[] }> =
-    {};
-  if (options.criterionPoints && typeof options.criterionPoints === 'object') {
-    for (const [k, entry] of Object.entries(options.criterionPoints)) {
-      const p = (entry?.pros ?? []).filter(Boolean);
-      const c = (entry?.cons ?? []).filter(Boolean);
-      if (p.length > 0 || c.length > 0) {
-        normalizedPoints[k] = { pros: [...p], cons: [...c] };
-      }
-    }
-  }
+  const normalizedPoints = sanitizeCriterionPoints(options.criterionPoints, {
+    dropEmptyLines: true,
+  });
 
   const pros = options.pros ? [...options.pros].filter(Boolean) : [];
   const cons = options.cons ? [...options.cons].filter(Boolean) : [];
@@ -466,19 +501,16 @@ export async function submitCommunityReviewV2(
   rateClient: AuthenticatedRateRequest['rateClient'],
   submission: ReviewV2Submission
 ): Promise<ReviewV2SubmitResult> {
-  const criteria: Record<string, number> = {};
-  for (const [key, star] of Object.entries(submission.criteriaRatings)) {
-    if (typeof star === 'number') criteria[key] = star;
-  }
-  const points = submission.criterionPoints;
+  const criteria = sanitizeCriteriaStars(submission.criteriaRatings);
+  const cleanPoints = sanitizeCriterionPoints(submission.criterionPoints);
   const { data, error } = await rateClient.rpc('submit_community_review_v2', {
     p_master_product_id: submission.masterProductId,
     p_criteria_ratings: criteria,
     p_verdict: submission.verdict,
     p_pros: [...submission.pros],
     p_cons: [...submission.cons],
-    ...(Object.keys(points).length > 0
-      ? { p_criterion_points: points as Record<string, never> }
+    ...(Object.keys(cleanPoints).length > 0
+      ? { p_criterion_points: cleanPoints as Record<string, never> }
       : {}),
     ...(submission.comment ? { p_comment: submission.comment } : {}),
     p_author_name: submission.authorName,
@@ -553,40 +585,26 @@ export function buildEditCommunityReviewRpcArgs(
   };
 
   if (input.mode === 'v2') {
-    const cleanCriteria: Record<string, number> = {};
-    for (const [key, star] of Object.entries(input.criteriaRatings)) {
-      if (typeof star === 'number' && Number.isFinite(star)) {
-        cleanCriteria[key] = star;
-      }
-    }
-    args.p_criteria_ratings = cleanCriteria;
+    args.p_criteria_ratings = sanitizeCriteriaStars(input.criteriaRatings);
     args.p_verdict = input.verdict;
     args.p_pros = [...input.pros];
     args.p_cons = [...input.cons];
 
     if (input.criterionPoints !== undefined) {
-      if (
+      args.p_criterion_points =
         input.criterionPoints === null ||
+        !isPlainRecord(input.criterionPoints) ||
         Object.keys(input.criterionPoints).length === 0
-      ) {
-        args.p_criterion_points = {};
-      } else {
-        const cleanPoints: Record<string, { pros: string[]; cons: string[] }> =
-          {};
-        for (const [k, entry] of Object.entries(input.criterionPoints)) {
-          if (!entry) continue;
-          cleanPoints[k] = {
-            pros: [...(entry.pros ?? [])],
-            cons: [...(entry.cons ?? [])],
-          };
-        }
-        args.p_criterion_points = cleanPoints;
-      }
+          ? {}
+          : sanitizeCriterionPoints(input.criterionPoints);
     }
   } else {
     args.p_rating_star = input.ratingStar;
-    if (input.criteriaRatings !== undefined) {
-      args.p_criteria_ratings = input.criteriaRatings;
+    if (
+      input.criteriaRatings !== undefined &&
+      isPlainRecord(input.criteriaRatings)
+    ) {
+      args.p_criteria_ratings = sanitizeCriteriaStars(input.criteriaRatings);
     }
   }
 

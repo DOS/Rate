@@ -154,7 +154,7 @@ const galaxyWatchUltra: FlagshipDeviceSeed = {
     category_slug: 'smartwatches',
     availability: {
       status:
-        'Samsung Vietnam product page for SKU SM-L705FDAAXXV (Galaxy Watch Ultra LTE 47mm, Xám Titan); the page shows "Hàng không bán" (not for sale)',
+        'Samsung Vietnam product page for SKU SM-L705FDAAXXV (Galaxy Watch Ultra LTE 47mm, Xám Titan)',
     },
     design: {
       dimensions: '47.4 x 47.1 x 12.1 mm',
@@ -243,7 +243,7 @@ const galaxyTabS10Ultra: FlagshipDeviceSeed = {
   name: 'Samsung Galaxy Tab S10 Ultra 5G 256GB',
   slug: 'samsung-galaxy-tab-s10-ultra-5g-256gb',
   description:
-    'Samsung Galaxy Tab S10 Ultra 12GB/256GB: màn hình Dynamic AMOLED 2X 14.6 inch 2960 x 1848 phủ chống phản chiếu, CPU 8 nhân, camera sau 13MP và 8MP góc siêu rộng, camera trước 12MP kép, pin 11200 mAh, kháng nước bụi IP68, kèm bút S Pen, Wi-Fi 7, Bluetooth 5.3.',
+    'Samsung Galaxy Tab S10 Ultra 12GB/256GB: màn hình Dynamic AMOLED 2X 14.6 inch 2960 x 1848 phủ chống phản chiếu, CPU 8 nhân, camera sau 13MP và 8MP góc siêu rộng, camera trước 12MP kép, pin 11200 mAh, kháng nước bụi IP68, kèm bút S Pen, Wi-Fi 802.11be, Bluetooth 5.3.',
   ram_gb: 12,
   storage_gb: 256,
   screen_size_inch: 14.6,
@@ -257,7 +257,7 @@ const galaxyTabS10Ultra: FlagshipDeviceSeed = {
     category_slug: 'tablets',
     availability: {
       status:
-        'Samsung Vietnam product pages for SKU SM-X926BZAAXXV (5G) and SM-X920NZAAXXV (Wi-Fi) show "Hàng không bán" (not for sale). Security updates until 31 October 2031',
+        'Security updates until 31 October 2031 (Samsung Vietnam spec pages for SKU SM-X926BZAAXXV, 5G, and SM-X920NZAAXXV, Wi-Fi)',
     },
     design: {
       dimensions: '208.6 x 326.4 x 5.4 mm (H x W x D as listed)',
@@ -273,7 +273,7 @@ const galaxyTabS10Ultra: FlagshipDeviceSeed = {
       type: 'Dynamic AMOLED 2X, 16M colours, anti-reflection coating',
       resolution: '2960 x 1848 pixels (WQXGA+)',
       features:
-        'Up to 930 nits peak brightness (adaptive, Vision Booster above 5,000 lux); S Pen supported (gestures and remote control), S Pen included',
+        'Up to 930 nits maximum brightness (adaptive; high brightness mode and Vision Booster activate at 5,000 lux and above); S Pen supported (gestures and remote control), S Pen included',
     },
     hardware: {
       cpu: '8-core: 3.4 GHz, 2.8 GHz, 2 GHz',

@@ -443,6 +443,225 @@ async function main() {
     { genuineSaleCount: 1, inflatedWarningCount: 1 }
   );
 
+  // Guard regression tests (DOS/Rate#2747):
+  // 1. Valid 'all', 'genuine_sale_drops', and 'inflated_presale_warnings' parity
+  //    including plain-record priceSpread PCT currency fallback.
+  assert.equal(matchesSeasonalSaleFilter(mockGenuineSig, 'all'), true);
+  assert.equal(matchesSeasonalSaleFilter(mockTrapSig, 'all'), true);
+  assert.equal(matchesSeasonalSaleFilter(null, 'all'), true);
+  assert.equal(matchesSeasonalSaleFilter(null, 'genuine_sale_drops'), false);
+  assert.equal(
+    matchesSeasonalSaleFilter(undefined, 'inflated_presale_warnings'),
+    false
+  );
+  assert.equal(
+    matchesSeasonalSaleFilter(
+      {
+        ...mockGenuineSig,
+        genuineDeal: {
+          ...mockGenuineSig.genuineDeal,
+          priceCurrent: 3.2,
+          savingsVsMedianVnd: 0.25,
+        },
+        priceSpread: { currency: 'PCT' },
+      } as unknown as Parameters<typeof matchesSeasonalSaleFilter>[0],
+      'genuine_sale_drops'
+    ),
+    true
+  );
+
+  // 2. Reject arrays for signal, nested signal records, and audit params.
+  const arraySignal = Object.assign([], {
+    savingsPct: 12.5,
+    fakeMarkupPct: 26.4,
+    genuineDeal: mockGenuineSig.genuineDeal,
+    fakeSaleTrap: mockTrapSig.fakeSaleTrap,
+  });
+  assert.equal(
+    matchesSeasonalSaleFilter(
+      arraySignal as unknown as Parameters<typeof matchesSeasonalSaleFilter>[0],
+      'genuine_sale_drops'
+    ),
+    false
+  );
+  assert.equal(
+    matchesSeasonalSaleFilter(
+      arraySignal as unknown as Parameters<typeof matchesSeasonalSaleFilter>[0],
+      'inflated_presale_warnings'
+    ),
+    false
+  );
+  assert.equal(
+    matchesSeasonalSaleFilter(
+      arraySignal as unknown as Parameters<typeof matchesSeasonalSaleFilter>[0],
+      'all'
+    ),
+    true
+  );
+
+  assert.equal(
+    matchesSeasonalSaleFilter(
+      {
+        ...mockGenuineSig,
+        genuineDeal: Object.assign([], {
+          priceCurrent: 24_000_000,
+          savingsVsMedianVnd: 3_400_000,
+        }),
+      } as unknown as Parameters<typeof matchesSeasonalSaleFilter>[0],
+      'genuine_sale_drops'
+    ),
+    false
+  );
+  assert.equal(
+    matchesSeasonalSaleFilter(
+      {
+        ...mockTrapSig,
+        fakeSaleTrap: Object.assign([], {
+          priceCurrent: 27_400_000,
+          priceOriginal: 34_630_000,
+        }),
+      } as unknown as Parameters<typeof matchesSeasonalSaleFilter>[0],
+      'inflated_presale_warnings'
+    ),
+    false
+  );
+  assert.equal(
+    matchesSeasonalSaleFilter(
+      {
+        ...mockGenuineSig,
+        genuineDeal: {
+          ...mockGenuineSig.genuineDeal,
+          priceCurrent: 3.2,
+          savingsVsMedianVnd: 0.25,
+        },
+        priceSpread: Object.assign([], { currency: 'PCT' }),
+      } as unknown as Parameters<typeof matchesSeasonalSaleFilter>[0],
+      'genuine_sale_drops'
+    ),
+    false
+  );
+
+  const arrayAuditParams = Object.assign([], {
+    currency: 'PCT',
+    currentPriceVnd: 5.5,
+    claimedOriginalPriceVnd: 8.5,
+    points: [
+      { price: 6.5, recorded_at: '2026-01-01T00:00:00Z' },
+      { price: 6.5, recorded_at: '2026-02-05T00:00:00Z' },
+    ],
+  });
+  const arrayAuditResult = evaluateOmnibusPriceAudit(
+    arrayAuditParams as unknown as Parameters<
+      typeof evaluateOmnibusPriceAudit
+    >[0]
+  );
+  assert.equal(arrayAuditResult.currentPriceVnd, null);
+  assert.equal(arrayAuditResult.claimedOriginalPriceVnd, null);
+  assert.equal(arrayAuditResult.currency, 'VND');
+  assert.equal(arrayAuditResult.verdict, 'unverified_window');
+  assert.equal(arrayAuditResult.validObservationCount, 0);
+
+  // 3. Ignore inherited Object.prototype properties cleanly.
+  const protoRecord = Object.prototype as Record<string, unknown>;
+  const pollutedProps: Record<string, unknown> = {
+    genuineDeal: mockGenuineSig.genuineDeal,
+    fakeSaleTrap: mockTrapSig.fakeSaleTrap,
+    savingsPct: 12.5,
+    fakeMarkupPct: 26.4,
+    currency: 'PCT',
+    priceCurrent: 24_000_000,
+    savingsVsMedianVnd: 3_400_000,
+    priceOriginal: 34_630_000,
+    currentPriceVnd: 20_000_000,
+    claimedOriginalPriceVnd: 25_000_000,
+    currentOfferUnavailable: true,
+  };
+  const savedDescriptors = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of Object.keys(pollutedProps)) {
+    savedDescriptors.set(
+      key,
+      Object.getOwnPropertyDescriptor(Object.prototype, key)
+    );
+  }
+  try {
+    for (const [key, value] of Object.entries(pollutedProps)) {
+      Object.defineProperty(protoRecord, key, {
+        value,
+        configurable: true,
+        writable: true,
+      });
+    }
+
+    assert.equal(
+      matchesSeasonalSaleFilter(
+        {} as unknown as Parameters<typeof matchesSeasonalSaleFilter>[0],
+        'genuine_sale_drops'
+      ),
+      false
+    );
+    assert.equal(
+      matchesSeasonalSaleFilter(
+        {} as unknown as Parameters<typeof matchesSeasonalSaleFilter>[0],
+        'inflated_presale_warnings'
+      ),
+      false
+    );
+    assert.equal(
+      matchesSeasonalSaleFilter(
+        {
+          savingsPct: 12.5,
+          genuineDeal: {},
+        } as unknown as Parameters<typeof matchesSeasonalSaleFilter>[0],
+        'genuine_sale_drops'
+      ),
+      false
+    );
+    assert.equal(
+      matchesSeasonalSaleFilter(
+        {
+          fakeMarkupPct: 26.4,
+          fakeSaleTrap: {},
+        } as unknown as Parameters<typeof matchesSeasonalSaleFilter>[0],
+        'inflated_presale_warnings'
+      ),
+      false
+    );
+    assert.equal(
+      matchesSeasonalSaleFilter(
+        {
+          savingsPct: 12.5,
+          genuineDeal: {
+            priceCurrent: 3.2,
+            savingsVsMedianVnd: 0.25,
+          },
+        } as unknown as Parameters<typeof matchesSeasonalSaleFilter>[0],
+        'genuine_sale_drops'
+      ),
+      false
+    );
+
+    const emptyAuditWithPollutedProto = evaluateOmnibusPriceAudit(
+      {} as unknown as Parameters<typeof evaluateOmnibusPriceAudit>[0]
+    );
+    assert.equal(emptyAuditWithPollutedProto.currentPriceVnd, null);
+    assert.equal(emptyAuditWithPollutedProto.claimedOriginalPriceVnd, null);
+    assert.equal(emptyAuditWithPollutedProto.currency, 'VND');
+    assert.equal(emptyAuditWithPollutedProto.verdict, 'unverified_window');
+
+    const ownAuditWithPollutedProto = evaluateOmnibusPriceAudit({
+      points: [],
+      currentPriceVnd: 20_000_000,
+    });
+    assert.equal(ownAuditWithPollutedProto.currentPriceVnd, 20_000_000);
+    assert.equal(ownAuditWithPollutedProto.currency, 'VND');
+  } finally {
+    for (const key of Object.keys(pollutedProps)) {
+      const desc = savedDescriptors.get(key);
+      if (desc) Object.defineProperty(Object.prototype, key, desc);
+      else delete protoRecord[key];
+    }
+  }
+
   const IntlProvider = NextIntlClientProvider as React.ComponentType<{
     locale: string;
     messages: Record<string, unknown>;
