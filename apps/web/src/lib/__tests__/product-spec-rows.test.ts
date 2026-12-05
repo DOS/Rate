@@ -288,7 +288,12 @@ function testValueLanguage() {
   assert.equal(localizedSpecValue('Apple A18 Pro', 'cs').lang, undefined);
   assert.equal(localizedSpecValue('120 Hz, 2556x1179', 'cs').lang, undefined);
   // Vietnamese source text on an English or Czech page.
-  assert.equal(localizedSpecValue('Sạc nhanh 35W', 'cs').lang, 'vi');
+  // A value the Czech glossary covers whole is Czech; one it half covers stays
+  // as stored and is marked Vietnamese.
+  assert.deepEqual(localizedSpecValue('Sạc nhanh 35W', 'cs'), {
+    text: 'Rychlé nabíjení 35W',
+  });
+  assert.equal(localizedSpecValue('Sạc nhanh 35W, pin trâu', 'cs').lang, 'vi');
   assert.equal(localizedSpecValue('Sạc nhanh 35W', 'vi').lang, undefined);
   // A value the localizer changed is the page's language: no mark.
   const yes = localizedSpecValue(true, 'cs');
@@ -300,7 +305,7 @@ function testValueLanguage() {
   const rows = buildProductSpecGroups({
     specs: {
       display: { type: 'LTPO OLED', protection: glass },
-      design: { resistance: 'Sạc nhanh 35W' },
+      design: { resistance: 'Sạc nhanh 35W, pin trâu' },
       multimedia: { loudspeaker: 'Stereo speakers' },
       battery: { reverse_charging: 'Reverse wireless charging 4.5W' },
       connectivity: { other: 'Stereo reproduktory' },
@@ -314,7 +319,7 @@ function testValueLanguage() {
   const rowOf = (value: string) => rows.find((r) => r.value === value);
   assert.equal(rowOf(glass)?.lang, 'en');
   assert.equal(rowOf('LTPO OLED')?.lang, undefined);
-  assert.equal(rowOf('Sạc nhanh 35W')?.lang, 'vi');
+  assert.equal(rowOf('Sạc nhanh 35W, pin trâu')?.lang, 'vi');
   // Values from the key specs fallback and a reverse-charging sentence too.
   assert.equal(rowOf('Reverse wireless charging 4.5W')?.lang, 'en');
   assert.equal(rowOf('Up to 20 hours of video playback')?.lang, 'en');

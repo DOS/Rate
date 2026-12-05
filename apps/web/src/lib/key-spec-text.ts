@@ -79,17 +79,80 @@ export function stripSourceMarkup(raw: string): string {
 }
 
 /**
+ * The Czech reading of the chip, screen and battery phrases (DOS/Rate#2799),
+ * in the order they apply. Shared with the server glossary
+ * (`spec-localizer-cs.ts`); small on purpose, since the leaderboard and hero
+ * components bundle it.
+ */
+export const CS_KEY_SPEC_RULES: Array<[RegExp, string]> = [
+  [/(\d+)\s*nhân(?![\p{L}\p{M}])/giu, '$1 jader'],
+  [/(?<![\p{L}\p{M}])tối\s+đa(?![\p{L}\p{M}])/giu, 'až'],
+  [/\(ngoài trời\)/giu, '(venku)'],
+  [/\(ngoài\)/giu, '(vnější)'],
+  [/\(trong\)/giu, '(vnitřní)'],
+  [/\(màn hình ngoài\)/giu, '(vnější displej)'],
+  [/\(màn hình trong\)/giu, '(vnitřní displej)'],
+  [/(?<![\p{L}\p{M}])gập(?![\p{L}\p{M}])/giu, 'skládací'],
+  [/(?<![\p{L}\p{M}])Chính(?=\s*[\d"“])/gu, 'Hlavní'],
+  [/(?<![\p{L}\p{M}])phụ(?=\s*[\d"“])/giu, 'vedlejší'],
+  [
+    /(?<![\p{L}\p{M}])xem\s+video\s+đến(?![\p{L}\p{M}])/giu,
+    'přehrávání videa až',
+  ],
+  [/(\d+(?:[.,]\d+)?)\s*giờ(?![\p{L}\p{M}])/giu, '$1 h'],
+  [/(\d+)\s*phút(?![\p{L}\p{M}])/giu, '$1 min'],
+  [
+    /(?<![\p{L}\p{M}])sạc\s+(\d+)\s*%\s+trong\s+(\d+ min)/giu,
+    'nabití na $1 % za $2',
+  ],
+  [/(?<![\p{L}\p{M}\d])(\d+)\s*%\s+trong\s+(\d+ min)/giu, '$1 % za $2'],
+  [/\(bộ sạc\s+(\d+W(?:\s+AVS)?)\s+trở lên\)/giu, '(adaptér $1 a výše)'],
+  [/\(bộ sạc từ\s+(\d+W)\)/giu, '(adaptér od $1)'],
+  [/\(bộ sạc\s+(\d+W(?:\s+AVS)?)\)/giu, '(adaptér $1)'],
+  [
+    /(?<![\p{L}\p{M}])sạc\s+không\s+dây(?![\p{L}\p{M}])/giu,
+    'bezdrátové nabíjení',
+  ],
+  [/(?<![\p{L}\p{M}])sạc\s+nhanh(?![\p{L}\p{M}])/giu, 'rychlé nabíjení'],
+  [/(?<![\p{L}\p{M}])sạc(?![\p{L}\p{M}])/giu, 'nabíjení'],
+  [/(?<![\p{L}\p{M}])không\s+dây(?![\p{L}\p{M}])/giu, 'bezdrátově'],
+  [/(?<![\p{L}\p{M}])có\s+dây(?![\p{L}\p{M}])/giu, 'kabelem'],
+  [/\(bản nano SIM\)/giu, '(verze s nano SIM)'],
+  [/\(điển hình\)/giu, '(typicky)'],
+  [/(?<![\p{L}\p{M}])Pin silicon-carbon/giu, 'Křemíko-uhlíková baterie'],
+  [/\(typ\)/giu, '(typ.)'],
+  [/\(typical(?=[;)])/giu, '(typicky'],
+  [/\breverse wired\b/giu, 'zpětně kabelem'],
+  [/\breverse wireless\b/giu, 'zpětně bezdrátově'],
+  [/(\d\s?W)\s+wired\b/giu, '$1 kabelem'],
+  [/(\d\s?W)\s+wireless\b/giu, '$1 bezdrátově'],
+];
+
+/** Vietnamese letters or Vietnamese words with acute vowels only. */
+const VI_LEFTOVER_RE =
+  /(?<![\p{L}\p{M}])(?:Chính|phụ|trước|Sau)(?![\p{L}\p{M}])/u;
+
+/**
  * A key-spec value for a client component: in the `en` locale the recurring
- * Vietnamese phrases read in English and the crawler fragment is dropped; any
- * other locale shows the stored text. `lang` is set when Vietnamese remains.
+ * Vietnamese phrases read in English, in `cs` in Czech, and the crawler
+ * fragment is dropped; `vi` shows the stored text. `lang` is set when Vietnamese remains.
  */
 export function localizeKeySpecText(
   raw: string,
   locale: string
 ): { text: string; lang?: 'vi' } {
-  if (locale !== 'en') return { text: raw };
+  if (locale !== 'en' && locale !== 'cs') return { text: raw };
   const stored = stripSourceMarkup(raw).replace(/\s+/g, ' ').trim();
-  const text = applyRecurringViToEn(stored);
-  // Vietnamese left over: show the stored value whole, not half English.
-  return isVietnamese(text) ? { text: stored, lang: 'vi' } : { text };
+  let text = stored;
+  if (locale === 'en') {
+    text = applyRecurringViToEn(stored);
+  } else {
+    for (const [pattern, replacement] of CS_KEY_SPEC_RULES) {
+      text = text.replace(pattern, replacement);
+    }
+  }
+  // Vietnamese left over: show the stored value whole, not half translated.
+  return isVietnamese(text) || VI_LEFTOVER_RE.test(text)
+    ? { text: stored, lang: 'vi' }
+    : { text };
 }
