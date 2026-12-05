@@ -5,8 +5,11 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { EventEmitter } from 'node:events';
+import type http from 'node:http';
 import {
   classifyProbeTarget,
+  createPinnedLookup,
   isPublicAddress,
   planMasterImages,
   probeImageUrl,
@@ -333,6 +336,60 @@ test('a DNS failure is unknown, not dead', async () => {
       },
       fetchImpl: (async () => res(200)) as typeof fetch,
     }),
+    'unknown'
+  );
+});
+
+test('the probe connects to the checked address even if DNS answers 127.0.0.1 the second time', async () => {
+  let lookups = 0;
+  const lookup = async () => (++lookups === 1 ? ['93.184.216.34'] : ['127.0.0.1']);
+  let seenOptions: http.RequestOptions | undefined;
+  let seenUrl = '';
+  const requestImpl = ((url: URL, options: http.RequestOptions, cb: (res: unknown) => void) => {
+    seenUrl = String(url);
+    seenOptions = options;
+    const req = new EventEmitter() as EventEmitter & { end: () => void };
+    req.end = () => cb({ statusCode: 200, headers: { 'content-type': 'image/png' }, destroy() {} });
+    return req;
+  }) as unknown as typeof http.request;
+
+  assert.equal(await probeImageUrl('http://cdn.example/a.png', { lookup, requestImpl }), 'ok');
+  assert.equal(lookups, 1, 'the host is resolved once');
+  assert.equal(seenUrl, 'http://cdn.example/a.png', 'host name kept for Host and SNI');
+
+  const pinned = seenOptions!.lookup as unknown as (
+    host: string,
+    opts: { all?: boolean },
+    cb: (err: unknown, address: unknown, family?: number) => void
+  ) => void;
+  const answers: unknown[] = [];
+  pinned('cdn.example', {}, (_e, address, family) => answers.push([address, family]));
+  pinned('cdn.example', { all: true }, (_e, address) => answers.push(address));
+  assert.deepEqual(answers, [['93.184.216.34', 4], [{ address: '93.184.216.34', family: 4 }]]);
+  assert.equal(lookups, 1, 'the pinned lookup never asks the resolver again');
+});
+
+test('createPinnedLookup answers only with the validated addresses', () => {
+  const lookup = createPinnedLookup(['2606:4700::1111', '93.184.216.34']);
+  let all: unknown;
+  lookup('anything.example', { all: true }, (_e, address) => {
+    all = address;
+  });
+  assert.deepEqual(all, [
+    { address: '2606:4700::1111', family: 6 },
+    { address: '93.184.216.34', family: 4 },
+  ]);
+});
+
+test('a pinned 3xx is returned as unknown, never followed', async () => {
+  const requestImpl = ((_u: URL, _o: http.RequestOptions, cb: (res: unknown) => void) => {
+    const req = new EventEmitter() as EventEmitter & { end: () => void };
+    req.end = () =>
+      cb({ statusCode: 302, headers: { location: 'http://127.0.0.1/x' }, destroy() {} });
+    return req;
+  }) as unknown as typeof http.request;
+  assert.equal(
+    await probeImageUrl('http://cdn.example/a.png', { lookup: publicLookup, requestImpl }),
     'unknown'
   );
 });
