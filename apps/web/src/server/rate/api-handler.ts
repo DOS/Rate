@@ -124,6 +124,11 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
         if ('value' in desc && typeof desc.value === 'function') {
           return desc.value.bind(obj) as T;
         }
+        if (typeof desc.get === 'function') {
+          // DOS/Rate#2972: read through the receiver the runtime gave us.
+          const got = Reflect.get(obj, methodName, obj);
+          return typeof got === 'function' ? (got.bind(obj) as T) : null;
+        }
         return null;
       }
       cur = Object.getPrototypeOf(cur);
@@ -152,7 +157,10 @@ function resolveObjectProp(obj: unknown, propName: string): unknown {
           return desc.value;
         }
         if (typeof desc.get === 'function') {
-          return desc.get.call(obj);
+          // DOS/Rate#2972: Next.js hands route handlers a Proxy-wrapped request. Calling the
+          // prototype getter with the Proxy as `this` trips the native brand check, so read the
+          // accessor through the receiver (the Proxy's `get` trap binds it correctly).
+          return Reflect.get(obj, propName, obj);
         }
         return undefined;
       }
@@ -1371,7 +1379,9 @@ function readRequestBodyProp(request: unknown): unknown {
   }
   if (typeof desc.get === 'function') {
     // Let genuine/synthetic request.body getter failures propagate to route 500 handlers.
-    return desc.get.call(request);
+    // DOS/Rate#2972: read through the receiver, not `desc.get.call(request)` (a Proxy `this`
+    // fails the native brand check and every JSON write route answered 500).
+    return Reflect.get(request as object, 'body', request);
   }
   return undefined;
 }
