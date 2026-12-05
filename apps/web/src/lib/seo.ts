@@ -83,31 +83,100 @@ const GENERIC_NAME_PREFIX_RE =
 // A trailing token that tells two variants apart: a size, a storage or a refresh rate.
 const VARIANT_UNIT_TOKEN_RE =
   /^(?:\d+(?:[.,]\d+)?(?:gb|tb|mm|cm|hz|w|l|kg|"|″)|\d+(?:gb|tb)(?:\/\d+(?:gb|tb))+|inch|in)$/iu;
+// Lineup or tier tokens that tell sibling models apart when a long name is cut.
+const VARIANT_TIER_TOKEN_RE =
+  /^(?:max|pro|plus|ultra|air|mini|lite|neo|se|fe|gt|ti|super|studio|fold|flip|oled|qled|amoled)$/iu;
+const VARIANT_CHIP_PREFIX_RE = /^(?:[a-z]\d+[a-z]?|core|series|gen)$/iu;
+const VARIANT_VERSION_NUM_RE = /^\d{1,2}$/u;
+const GPU_CORE_COUNT_RE = / \d+-core gpu(?= |$)/giu;
+const SCREEN_SIZE_TOKEN_RE = /\b\d+(?:[.,]\d+)?\s*(?:inch|in|"|″)\b/iu;
+const TRAILING_STORAGE_UNIT_RE =
+  /^\d+(?:[.,]\d+)?(?:gb|tb)(?:\/\d+(?:[.,]\d+)?(?:gb|tb))*$/iu;
 const MIN_HEAD_WITH_TAIL = 14;
 const BARE_NUMBER_RE = /^\d+(?:[.,]\d+)?$/u;
+
+function normalizeTitleText(value: string, locale?: string | null): string {
+  return typeof value === 'string'
+    ? value
+        .replace(/\p{Cc}+/gu, ' ')
+        .replace(/\s+/g, (run) => collapseRun(run, locale))
+        .trim()
+    : '';
+}
+
+function stripGenericNamePrefix(clean: string): string {
+  const stripped = clean.replace(GENERIC_NAME_PREFIX_RE, '');
+  return stripped.includes(' ') ? stripped : clean;
+}
+
+function tryMiddleElideVariant(
+  tokens: readonly string[],
+  greedyCount: number,
+  tailText: string,
+  limit: number
+): string | null {
+  if (greedyCount < 1 || greedyCount >= tokens.length || tokens.length < 4) {
+    return null;
+  }
+  const scanEnd = Math.min(tokens.length - 1, greedyCount + 4);
+  let vIdx = -1;
+  for (let i = greedyCount; i <= scanEnd; i++) {
+    if (VARIANT_TIER_TOKEN_RE.test(tokens[i]!)) {
+      vIdx = i;
+      break;
+    }
+  }
+  if (vIdx < 0) return null;
+
+  let vStart = vIdx;
+  if (vStart - 1 >= 1 && VARIANT_CHIP_PREFIX_RE.test(tokens[vStart - 1]!)) {
+    vStart -= 1;
+  }
+  if (vStart <= 1) return null;
+
+  let vEnd = vIdx;
+  if (
+    vEnd + 1 < tokens.length &&
+    VARIANT_VERSION_NUM_RE.test(tokens[vEnd + 1]!)
+  ) {
+    vEnd += 1;
+  }
+
+  const variantPart = tokens.slice(vStart, vEnd + 1).join(' ');
+  const hasTrailingDrop = vEnd < tokens.length - 1;
+  const suffix = `${hasTrailingDrop ? '…' : ''}${tailText ? ` ${tailText}` : ''}`;
+  const leftBudget = limit - suffix.length - variantPart.length - 2;
+  if (leftBudget < tokens[0]!.length) return null;
+
+  let leftPrefix = '';
+  for (let i = 0; i < vStart - 1; i++) {
+    const token = tokens[i]!;
+    const next = leftPrefix ? `${leftPrefix} ${token}` : token;
+    if (next.length > leftBudget) break;
+    leftPrefix = next;
+  }
+  if (!leftPrefix) return null;
+
+  const candidate = `${leftPrefix}… ${variantPart}${suffix}`;
+  return candidate.length <= limit ? candidate : null;
+}
 
 /**
  * A product or place name cut to `max` characters for a title (DOS/Rate#2252): a leading
  * category word goes first; if it is still too long, the head is cut at a word boundary with an
  * ellipsis and the trailing size or storage ("14 inch", "64GB 49mm") is kept, so two variants
- * never end up with the same title.
+ * never end up with the same title. When a variant-tier token ("Max", "Pro", "Ultra") sits just
+ * past the cut, the middle of a long prefix gives way so the variant stays visible (DOS/Rate#2976).
  */
 export function shortenName(
   name: string,
   max: number,
   locale?: string | null
 ): string {
-  const clean =
-    typeof name === 'string'
-      ? name
-          .replace(/\p{Cc}+/gu, ' ')
-          .replace(/\s+/g, (run) => collapseRun(run, locale))
-          .trim()
-      : '';
+  const clean = normalizeTitleText(name, locale);
   const limit = Number.isFinite(max) ? Math.max(1, Math.floor(max)) : 0;
   if (clean.length <= limit) return clean;
-  const stripped = clean.replace(GENERIC_NAME_PREFIX_RE, '');
-  const base = stripped.includes(' ') ? stripped : clean;
+  const base = stripGenericNamePrefix(clean);
   if (base.length <= limit) return base;
 
   const tokens = base.split(' ');
@@ -138,11 +207,21 @@ export function shortenName(
     headBudget = limit - 1;
   }
   let head = '';
+  let greedyCount = 0;
   for (const token of tokens) {
     const next = head ? `${head} ${token}` : token;
     if (next.length > headBudget) break;
     head = next;
+    greedyCount += 1;
   }
+  const middleElided = tryMiddleElideVariant(
+    tokens,
+    greedyCount,
+    tailText,
+    limit
+  );
+  if (middleElided) return middleElided;
+
   if (!head) {
     // One long word: whole code points, as fitTitle cuts.
     for (const ch of tokens[0] ?? '') {
@@ -153,10 +232,96 @@ export function shortenName(
   return `${head.trimEnd()}…${tailText ? ` ${tailText}` : ''}`;
 }
 
+function allocateAndShortenNames(
+  items: readonly string[],
+  max: number,
+  separator: string,
+  locale?: string | null
+): string[] {
+  let remaining = Math.max(
+    items.length,
+    max - separator.length * (items.length - 1)
+  );
+  const allowed = new Array<number>(items.length).fill(0);
+  let pending = items.map((_, i) => i);
+  while (pending.length > 0) {
+    const share = Math.floor(remaining / pending.length);
+    const small = pending.filter((i) => items[i]!.length <= share);
+    if (small.length === 0) {
+      let extra = remaining - share * pending.length;
+      for (const i of pending) {
+        allowed[i] = share + (extra > 0 ? 1 : 0);
+        if (extra > 0) extra -= 1;
+      }
+      break;
+    }
+    for (const i of small) {
+      allowed[i] = items[i]!.length;
+      remaining -= items[i]!.length;
+    }
+    pending = pending.filter((i) => !small.includes(i));
+  }
+  return items.map((name, i) => shortenName(name, allowed[i]!, locale));
+}
+
+function distinctSideCount(
+  items: readonly string[],
+  brand0: string,
+  brandStripped: readonly boolean[]
+): number {
+  const keys = new Set<string>();
+  for (let i = 0; i < items.length; i++) {
+    const full = brandStripped[i] ? `${brand0} ${items[i]!}` : items[i]!;
+    keys.add(full.toLowerCase());
+  }
+  return keys.size;
+}
+
+function stripTrailingStorageAfterSize(name: string): string {
+  const tokens = name.split(' ');
+  if (tokens.length < 3) return name;
+  const last = tokens[tokens.length - 1]!;
+  if (!TRAILING_STORAGE_UNIT_RE.test(last)) return name;
+  const head = tokens.slice(0, -1).join(' ');
+  return SCREEN_SIZE_TOKEN_RE.test(head) ? head : name;
+}
+
+function countSharedPrefixTokens(
+  tokensA: readonly string[],
+  tokensB: readonly string[]
+): number {
+  const maxLen = Math.min(tokensA.length, tokensB.length);
+  let common = 0;
+  while (
+    common < maxLen &&
+    tokensA[common]!.toLowerCase() === tokensB[common]!.toLowerCase()
+  ) {
+    common += 1;
+  }
+  // Keep trailing size/unit tokens and attached tier/chip pairs ("Ultra 7", "M5 Pro")
+  // visible on the second side too.
+  while (
+    common > 0 &&
+    (VARIANT_UNIT_TOKEN_RE.test(tokensB[common - 1]!) ||
+      BARE_NUMBER_RE.test(tokensB[common - 1]!) ||
+      (common < tokensB.length &&
+        BARE_NUMBER_RE.test(tokensB[common]!) &&
+        !/^(?:inch|in)$/iu.test(tokensB[common + 1] ?? '') &&
+        VARIANT_TIER_TOKEN_RE.test(tokensB[common - 1]!)) ||
+      (common < tokensB.length &&
+        VARIANT_TIER_TOKEN_RE.test(tokensB[common]!) &&
+        VARIANT_CHIP_PREFIX_RE.test(tokensB[common - 1]!)))
+  ) {
+    common -= 1;
+  }
+  return common;
+}
+
 /**
  * Names joined with " vs " that fit `max` together: each name keeps a share of the room, a short
- * name gives what it does not use to the long one, and every name is cut with `shortenName`, so
- * no side of a versus title disappears (DOS/Rate#2252).
+ * name gives what it does not use to the long one, shared leading brands and redundant GPU/storage
+ * specs yield when needed so sibling variants stay distinct, and every name is cut with
+ * `shortenName`, so no side of a versus title disappears (DOS/Rate#2252, DOS/Rate#2976).
  */
 export function fitNamesTitle(
   names: readonly string[],
@@ -169,28 +334,90 @@ export function fitNamesTitle(
     .map((n) => shortenName(n, 1000, locale))
     .filter(Boolean);
   if (clean.length === 0) return '';
-  let remaining = Math.max(
-    clean.length,
-    max - separator.length * (clean.length - 1)
-  );
-  const allowed = new Array<number>(clean.length).fill(0);
-  let pending = clean.map((_, i) => i);
-  while (pending.length > 0) {
-    const share = Math.floor(remaining / pending.length);
-    const small = pending.filter((i) => clean[i]!.length <= share);
-    if (small.length === 0) {
-      for (const i of pending) allowed[i] = share;
-      break;
+  if (clean.join(separator).length <= max) return clean.join(separator);
+
+  const working = clean.map((n) => stripGenericNamePrefix(n));
+  if (working.join(separator).length <= max) return working.join(separator);
+
+  const brand0 = working[0]!.split(' ')[0] ?? '';
+  const brandStripped = new Array<boolean>(working.length).fill(false);
+  if (brand0) {
+    const brand0Lower = brand0.toLowerCase();
+    for (let i = 1; i < working.length; i++) {
+      const parts = working[i]!.split(' ');
+      if (parts.length >= 3 && parts[0]!.toLowerCase() === brand0Lower) {
+        working[i] = parts.slice(1).join(' ');
+        brandStripped[i] = true;
+      }
     }
-    for (const i of small) {
-      allowed[i] = clean[i]!.length;
-      remaining -= clean[i]!.length;
-    }
-    pending = pending.filter((i) => !small.includes(i));
   }
-  return clean
-    .map((name, i) => shortenName(name, allowed[i]!, locale))
-    .join(separator);
+  if (working.join(separator).length <= max) return working.join(separator);
+
+  const baseDistinct = distinctSideCount(working, brand0, brandStripped);
+  const withoutGpu = working.map((n) =>
+    n.replace(GPU_CORE_COUNT_RE, '').replace(/\s+/g, ' ').trim()
+  );
+  if (distinctSideCount(withoutGpu, brand0, brandStripped) === baseDistinct) {
+    for (let i = 0; i < working.length; i++) working[i] = withoutGpu[i]!;
+  }
+  if (working.join(separator).length <= max) return working.join(separator);
+
+  const withoutTrailingStorage = working.map(stripTrailingStorageAfterSize);
+  if (
+    distinctSideCount(withoutTrailingStorage, brand0, brandStripped) ===
+    baseDistinct
+  ) {
+    for (let i = 0; i < working.length; i++) {
+      working[i] = withoutTrailingStorage[i]!;
+    }
+  }
+  if (working.join(separator).length <= max) return working.join(separator);
+
+  const direct = allocateAndShortenNames(working, max, separator, locale);
+  if (working.length < 2) return direct.join(separator);
+
+  const collapsed = [...working];
+  const keptTailTokens = new Map<number, readonly string[]>();
+  const tokens0All = working[0]!.split(' ');
+  for (let i = 1; i < working.length; i++) {
+    const tokens0 = brandStripped[i] ? tokens0All.slice(1) : tokens0All;
+    const tokensI = working[i]!.split(' ');
+    const common = countSharedPrefixTokens(tokens0, tokensI);
+    if (
+      common >= 2 &&
+      tokensI.slice(0, common).join(' ').length >= 8 &&
+      tokensI.length - common >= 2
+    ) {
+      const tailSlice = tokensI.slice(common);
+      collapsed[i] = `… ${tailSlice.join(' ')}`;
+      keptTailTokens.set(i, tailSlice);
+    }
+  }
+  if (keptTailTokens.size === 0) return direct.join(separator);
+
+  const withPrefixCollapsed = allocateAndShortenNames(
+    collapsed,
+    max,
+    separator,
+    locale
+  );
+  const collapsedClean = Array.from(keptTailTokens.keys()).every(
+    (i) => !withPrefixCollapsed[i]!.startsWith('……')
+  );
+  const directLostDistinction =
+    collapsedClean &&
+    (distinctSideCount(direct, brand0, brandStripped) < baseDistinct ||
+      Array.from(keptTailTokens.entries()).some(([i, tailSlice]) => {
+        const dTokens = new Set(direct[i]!.toLowerCase().split(' '));
+        const cTokens = new Set(
+          withPrefixCollapsed[i]!.toLowerCase().split(' ')
+        );
+        return tailSlice.some(
+          (t) => cTokens.has(t.toLowerCase()) && !dTokens.has(t.toLowerCase())
+        );
+      }));
+
+  return (directLostDistinction ? withPrefixCollapsed : direct).join(separator);
 }
 
 /**
