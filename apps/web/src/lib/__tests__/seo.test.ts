@@ -83,7 +83,30 @@ function main() {
   assert.equal(org!['@type'], 'Organization');
   assert.equal(org!.logo, 'https://rate.vn/icon.png');
   assert.deepEqual(org!.sameAs, ['https://github.com/DOS/Rate']);
+  assert.equal(org!.publishingPrinciples, 'https://rate.vn/about-us');
+  assert.equal(org!.areaServed, 'VN');
+  assert.deepEqual(org!.contactPoint, {
+    '@type': 'ContactPoint',
+    contactType: 'customer support',
+    email: 'security@rate.vn',
+    url: 'https://rate.vn/contact-us',
+  });
   assert.ok(Array.isArray(org!.knowsAbout) && org!.knowsAbout.length >= 4);
+  const throwingKnowsAbout = ['  Valid\u0000Topic  ', 'Second Topic'];
+  Object.defineProperty(throwingKnowsAbout, 2, {
+    get() {
+      throw new Error('boom');
+    },
+  });
+  const siteWithThrowingKnowsAbout = siteJsonLd(
+    'vi',
+    'Mô tả',
+    throwingKnowsAbout
+  );
+  assert.deepEqual(siteWithThrowingKnowsAbout['@graph'][0]!.knowsAbout, [
+    'Valid Topic',
+    'Second Topic',
+  ]);
   assert.equal(web!['@type'], 'WebSite');
   assert.equal(web!.inLanguage, 'en');
   assert.deepEqual(web!.publisher, { '@id': org!['@id'] });
@@ -192,6 +215,68 @@ function main() {
   assert.equal(verifiedReviews[0]!.negativeNotes?.itemListElement.length, 1);
   assert.equal(verifiedReviews[1]!.datePublished, undefined);
 
+  // buildVerifiedReviewJsonLdNodes (#2989): ignore prototype-inherited entries/fields & throwing getters.
+  const protoInheritedReview = Object.create({
+    include_in_rating: true,
+    verdict: 'authentic',
+    author_name: 'Inherited User',
+    rating_star: 5,
+    comment: 'Inherited comment',
+  });
+  const throwingOptionalReview = {
+    include_in_rating: true,
+    verdict: 'authentic',
+    author_name: 'Tuan Pham',
+    rating_star: 4.5,
+    comment: 'Fallback comment stays safe',
+  } as Record<string, unknown>;
+  for (const optKey of [
+    'created_at',
+    'writer_verdict',
+    'writer_pros',
+    'writer_cons',
+  ]) {
+    Object.defineProperty(throwingOptionalReview, optKey, {
+      enumerable: true,
+      get() {
+        throw new Error(`boom-${optKey}`);
+      },
+    });
+  }
+  const throwingRequiredReview = {
+    include_in_rating: true,
+    verdict: 'authentic',
+    rating_star: 5,
+    comment: 'Should be skipped',
+  } as Record<string, unknown>;
+  Object.defineProperty(throwingRequiredReview, 'author_name', {
+    enumerable: true,
+    get() {
+      throw new Error('boom-author');
+    },
+  });
+  const sparseReviews = [
+    protoInheritedReview,
+    throwingRequiredReview,
+    throwingOptionalReview,
+  ];
+  Object.defineProperty(sparseReviews, 3, {
+    get() {
+      throw new Error('boom-index');
+    },
+  });
+  const guardedReviews = buildVerifiedReviewJsonLdNodes(
+    sparseReviews as never,
+    5
+  );
+  assert.equal(guardedReviews.length, 1);
+  assert.equal(guardedReviews[0]!.author.name, 'Tuan Pham');
+  assert.equal(guardedReviews[0]!.reviewBody, 'Fallback comment stays safe');
+  assert.equal(guardedReviews[0]!.reviewRating.ratingValue, 4.5);
+  assert.equal(guardedReviews[0]!.datePublished, undefined);
+  assert.equal(guardedReviews[0]!.positiveNotes, undefined);
+  assert.equal(guardedReviews[0]!.negativeNotes, undefined);
+
   // sanitizeJsonLdOffers (#2689): HTTPS URLs, VND, in-stock, sorted by price.
   const sanitizedOffers = sanitizeJsonLdOffers(
     [
@@ -281,6 +366,10 @@ function main() {
   );
   assert.match(merchantPageSrc, /export const revalidate = 300;/);
   assert.match(merchantPageSrc, /buildMerchantDetailJsonLd\(/);
+  assert.match(
+    merchantPageSrc,
+    /buildMerchantDetailJsonLd\(\{[\s\S]*?description:\s*merchantDescription,[\s\S]*?recentReviews:\s*merchant\.recent_reviews/
+  );
 
   // safeExternalHttpUrl (#2714): allow clean http/https external hosts, reject unsafe schemes, creds, localhost/private IPs.
   assert.equal(safeExternalHttpUrl('https://anker.vn'), 'https://anker.vn/');
@@ -363,6 +452,7 @@ function main() {
     '@type': 'OnlineStore',
     name: 'Anker Official Store',
     url: `${SITE_URL}/merchants/shopee-anker-official`,
+    areaServed: 'VN',
     sameAs: ['https://anker.vn/official'],
     aggregateRating: {
       '@type': 'AggregateRating',
@@ -372,6 +462,116 @@ function main() {
       worstRating: 1,
     },
   });
+
+  // buildMerchantDetailJsonLd (#2989): areaServed, bounded description, verified 1-5 star reviews,
+  // plus prototype-pollution & throwing-getter resilience.
+  const longMerchantDesc = `Official store ${'x'.repeat(600)}`;
+  const enrichedMerchantInput = {
+    id: 'lazada-flagship',
+    name: 'Flagship Store',
+    description: `  ${longMerchantDesc}\u0000  `,
+    externalUrl: 'https://flagship.vn',
+    homeLabel: 'Home',
+    merchantsLabel: 'Merchants',
+    ratingStar: 4.7,
+    totalReviews: 45,
+    recentReviews: [
+      {
+        include_in_rating: true,
+        verdict: 'authentic',
+        author_name: 'Hung Le',
+        rating_star: 5,
+        comment: 'Authentic seal and fast shipping.',
+        created_at: '2026-11-12T09:00:00Z',
+      },
+      {
+        include_in_rating: true,
+        verdict: 'authentic',
+        author_name: 'Bad Ten Scale',
+        rating_star: 8.5,
+        comment: 'Out-of-range rating must be rejected.',
+      },
+      {
+        include_in_rating: false,
+        verdict: 'fake',
+        author_name: 'Seeding Bot',
+        rating_star: 5,
+        comment: 'Excluded review must be skipped.',
+      },
+    ],
+  };
+  const enrichedMerchantDoc = buildMerchantDetailJsonLd(enrichedMerchantInput);
+  const enrichedStore = enrichedMerchantDoc['@graph'][1] as Record<
+    string,
+    unknown
+  >;
+  assert.equal(enrichedStore.areaServed, 'VN');
+  assert.equal((enrichedStore.description as string).length, 500);
+  assert.equal((enrichedStore.review as unknown[]).length, 1);
+  assert.deepEqual(
+    (enrichedStore.review as Array<Record<string, unknown>>)[0],
+    {
+      '@type': 'Review',
+      author: { '@type': 'Person', name: 'Hung Le' },
+      datePublished: '2026-11-12T09:00:00Z',
+      reviewRating: {
+        '@type': 'Rating',
+        ratingValue: 5,
+        bestRating: 5,
+        worstRating: 1,
+      },
+      reviewBody: 'Authentic seal and fast shipping.',
+    }
+  );
+  const nullProtoMerchantDoc = buildMerchantDetailJsonLd(
+    Object.assign(Object.create(null), enrichedMerchantInput)
+  );
+  assert.deepEqual(nullProtoMerchantDoc, enrichedMerchantDoc);
+
+  const protoMerchantInput = Object.assign(
+    Object.create({
+      description: 'Inherited evil description',
+      externalUrl: 'https://inherited.example',
+      recentReviews: [
+        {
+          include_in_rating: true,
+          verdict: 'authentic',
+          author_name: 'Inherited Reviewer',
+          rating_star: 5,
+          comment: 'Inherited review',
+        },
+      ],
+    }),
+    {
+      id: 'proto-shop',
+      name: 'Proto Shop',
+      homeLabel: 'Home',
+      merchantsLabel: 'Merchants',
+    }
+  ) as Record<string, unknown>;
+  Object.defineProperty(protoMerchantInput, 'description', {
+    enumerable: true,
+    get() {
+      throw new Error('boom-desc');
+    },
+  });
+  Object.defineProperty(protoMerchantInput, 'recentReviews', {
+    enumerable: true,
+    get() {
+      throw new Error('boom-reviews');
+    },
+  });
+  const guardedMerchantDoc = buildMerchantDetailJsonLd(
+    protoMerchantInput as never
+  );
+  const guardedStore = guardedMerchantDoc['@graph'][1] as Record<
+    string,
+    unknown
+  >;
+  assert.equal(guardedStore.areaServed, 'VN');
+  assert.equal('description' in guardedStore, false);
+  assert.equal('sameAs' in guardedStore, false);
+  assert.equal('review' in guardedStore, false);
 
   // Invalid externalUrl, out-of-range ratingStar, or non-positive/non-integer totalReviews are omitted.
   const merchantUnsafeUrlDoc = buildMerchantDetailJsonLd({
@@ -1071,6 +1271,44 @@ function main() {
     serviceJsonLdMatch[1]!.includes('sku:'),
     false,
     'Service JSON-LD branch must not emit retail product sku'
+  );
+  assert.ok(
+    serviceJsonLdMatch[1]!.includes(
+      "availability: 'https://schema.org/InStock'"
+    ),
+    'Service JSON-LD AggregateOffer must emit InStock availability when sellerCount > 0'
+  );
+  assert.ok(
+    serviceJsonLdMatch[1]!.includes('positiveNotes') &&
+      serviceJsonLdMatch[1]!.includes('negativeNotes') &&
+      serviceJsonLdMatch[1]!.includes('review: jsonLdReviews'),
+    'Service JSON-LD branch must attach positiveNotes, negativeNotes, and verified review nodes'
+  );
+  assert.equal(
+    /const\s+pointsSelection\s*=\s*!isNonRetailEntity/.test(detailPageSrc),
+    false,
+    'pointsSelection must not be gated off for Place, Organization, or Service entities (#2989)'
+  );
+  assert.equal(
+    /const\s+jsonLdReviews\s*=\s*!isNonRetailEntity/.test(detailPageSrc),
+    false,
+    'jsonLdReviews must not be gated off for Place, Organization, or Service entities (#2989)'
+  );
+  assert.match(
+    detailPageSrc,
+    /buildPlaceStructuredData\(\{[\s\S]*?positiveNotes[\s\S]*?negativeNotes[\s\S]*?review:\s*jsonLdReviews/
+  );
+  assert.match(
+    detailPageSrc,
+    /buildOrganizationStructuredData\(\{[\s\S]*?positiveNotes[\s\S]*?negativeNotes[\s\S]*?review:\s*jsonLdReviews/
+  );
+  assert.match(
+    detailPageSrc,
+    /buildItemProductGroupNode\(\{[\s\S]*?category:\s*cleanCategoryLabel/
+  );
+  assert.match(
+    detailPageSrc,
+    /'@type':\s*'Product'[\s\S]*?category:\s*cleanCategoryLabel/
   );
 
   // DOS/Rate#2695: Hub breadcrumbs, WebAPI JSON-LD, and summary ItemList helpers.

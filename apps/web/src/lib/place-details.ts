@@ -10,6 +10,12 @@ import { formatListingPrice, type PlacePriceUnit } from './locale-format';
 import { resolveCanonicalItemTarget } from './item-canonical-href';
 import { isCanonicalCategorySlug } from './rate-domain-core';
 import { formatScoreFixed } from './rating-display';
+import {
+  sanitizeProductNotesItemList,
+  sanitizeVerifiedReviewJsonLdNodes,
+  type ProductNotesItemList,
+  type VerifiedReviewJsonLdNode,
+} from './seo';
 import { trimTrailingChars } from './string-trim';
 
 export type PlacePriceTier = '$' | '$$' | '$$$' | '$$$$';
@@ -102,6 +108,15 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
+function safeOwnProp(obj: Record<string, unknown>, key: string): unknown {
+  if (!Object.prototype.hasOwnProperty.call(obj, key)) return undefined;
+  try {
+    return obj[key];
+  } catch {
+    return undefined;
+  }
 }
 
 function ownOptionalString(
@@ -1363,6 +1378,9 @@ export function buildOrganizationStructuredData(params: {
   readonly ratingCount?: number | null;
   readonly itemRelations?: ItemRelationsJsonLdInput;
   readonly baseUrl?: string | null;
+  readonly positiveNotes?: ProductNotesItemList | null;
+  readonly negativeNotes?: ProductNotesItemList | null;
+  readonly review?: readonly VerifiedReviewJsonLdNode[] | null;
 }): Record<string, unknown> {
   if (!isPlainRecord(params)) return {};
   const rawName = ownOptionalString(params, 'name');
@@ -1397,6 +1415,16 @@ export function buildOrganizationStructuredData(params: {
     ownOptionalFiniteNumber(params, 'ratingValue'),
     ownOptionalFiniteNumber(params, 'ratingCount')
   );
+  const positiveNotes = sanitizeProductNotesItemList(
+    safeOwnProp(params, 'positiveNotes')
+  );
+  const negativeNotes = sanitizeProductNotesItemList(
+    safeOwnProp(params, 'negativeNotes')
+  );
+  const verifiedReviews = sanitizeVerifiedReviewJsonLdNodes(
+    safeOwnProp(params, 'review'),
+    3
+  );
   const relationLinks = buildItemRelationStructuredDataLinks({
     schemaType,
     itemRelations: ownProp(params, 'itemRelations') as ItemRelationsJsonLdInput,
@@ -1425,6 +1453,9 @@ export function buildOrganizationStructuredData(params: {
     ...(safePhone ? { telephone: safePhone.display } : {}),
     ...(safeWebsite ? { sameAs: safeWebsite } : {}),
     ...(aggregateRating ? { aggregateRating } : {}),
+    ...(positiveNotes ? { positiveNotes } : {}),
+    ...(negativeNotes ? { negativeNotes } : {}),
+    ...(verifiedReviews.length > 0 ? { review: verifiedReviews } : {}),
     ...relationLinks,
   };
 }
@@ -1440,6 +1471,9 @@ export function buildPlaceStructuredData(params: {
   readonly ratingCount?: number | null;
   readonly itemRelations?: ItemRelationsJsonLdInput;
   readonly baseUrl?: string | null;
+  readonly positiveNotes?: ProductNotesItemList | null;
+  readonly negativeNotes?: ProductNotesItemList | null;
+  readonly review?: readonly VerifiedReviewJsonLdNode[] | null;
 }): Record<string, unknown> {
   if (!isPlainRecord(params)) return {};
   const rawName = ownOptionalString(params, 'name');
@@ -1498,6 +1532,16 @@ export function buildPlaceStructuredData(params: {
     ownOptionalFiniteNumber(params, 'ratingValue'),
     ownOptionalFiniteNumber(params, 'ratingCount')
   );
+  const positiveNotes = sanitizeProductNotesItemList(
+    safeOwnProp(params, 'positiveNotes')
+  );
+  const negativeNotes = sanitizeProductNotesItemList(
+    safeOwnProp(params, 'negativeNotes')
+  );
+  const verifiedReviews = sanitizeVerifiedReviewJsonLdNodes(
+    safeOwnProp(params, 'review'),
+    3
+  );
   const relationLinks = buildItemRelationStructuredDataLinks({
     schemaType,
     itemRelations: ownProp(params, 'itemRelations') as ItemRelationsJsonLdInput,
@@ -1542,6 +1586,9 @@ export function buildPlaceStructuredData(params: {
       : {}),
     ...(safeWebsite ? { sameAs: safeWebsite } : {}),
     ...(aggregateRating ? { aggregateRating } : {}),
+    ...(positiveNotes ? { positiveNotes } : {}),
+    ...(negativeNotes ? { negativeNotes } : {}),
+    ...(verifiedReviews.length > 0 ? { review: verifiedReviews } : {}),
     ...relationLinks,
   };
 }

@@ -428,6 +428,42 @@ export function collectMerchantPageProductSlugs(
   return Array.from(slugs);
 }
 
+function buildMerchantMetaDescription(
+  t: Awaited<ReturnType<typeof getTranslations<'merchants'>>>,
+  merchant: { name: string; product_count: number },
+  dosafeScore: number | null,
+  reviewRiskScore: number | null,
+  locale: string
+): string {
+  const hasReviews = reviewRiskScore != null;
+  return fitDescription(
+    dosafeScore == null
+      ? hasReviews
+        ? t('profileMetaDescNoDosafe', {
+            name: merchant.name,
+            seeding: reviewRiskScore,
+            count: merchant.product_count,
+          })
+        : t('profileMetaDescNoData', {
+            name: merchant.name,
+            count: merchant.product_count,
+          })
+      : hasReviews
+        ? t('profileMetaDesc', {
+            name: merchant.name,
+            dosafe: dosafeScore,
+            seeding: reviewRiskScore,
+            count: merchant.product_count,
+          })
+        : t('profileMetaDescNoReviews', {
+            name: merchant.name,
+            dosafe: dosafeScore,
+            count: merchant.product_count,
+          }),
+    locale
+  );
+}
+
 export async function generateMetadata({
   params,
 }: {
@@ -466,31 +502,11 @@ export async function generateMetadata({
   // DOSafe number without a DOSafe score (DOS/Rate#1479).
   const dosafeScore = resolveMerchantDosafeRiskScore(merchant);
   const reviewRiskScore = resolveMerchantReviewRiskScore(merchant);
-  const hasReviews = reviewRiskScore != null;
-  const description = fitDescription(
-    dosafeScore == null
-      ? hasReviews
-        ? t('profileMetaDescNoDosafe', {
-            name: merchant.name,
-            seeding: reviewRiskScore,
-            count: merchant.product_count,
-          })
-        : t('profileMetaDescNoData', {
-            name: merchant.name,
-            count: merchant.product_count,
-          })
-      : hasReviews
-        ? t('profileMetaDesc', {
-            name: merchant.name,
-            dosafe: dosafeScore,
-            seeding: reviewRiskScore,
-            count: merchant.product_count,
-          })
-        : t('profileMetaDescNoReviews', {
-            name: merchant.name,
-            dosafe: dosafeScore,
-            count: merchant.product_count,
-          }),
+  const description = buildMerchantMetaDescription(
+    t,
+    merchant,
+    dosafeScore,
+    reviewRiskScore,
     locale
   );
 
@@ -605,14 +621,23 @@ export default async function MerchantProfilePage({
   const reviewTone: MerchantRiskTone | 'unknown' =
     reviewRiskScore == null ? 'unknown' : merchantRiskTone(reviewRiskScore);
 
+  const merchantDescription = buildMerchantMetaDescription(
+    t,
+    merchant,
+    dosafeScore,
+    reviewRiskScore,
+    locale
+  );
   const merchantJsonLd = buildMerchantDetailJsonLd({
     id: merchant.id,
     name: merchant.name,
+    description: merchantDescription,
     externalUrl: merchant.url,
     homeLabel: t('breadcrumbHome'),
     merchantsLabel: t('breadcrumbMerchantsShort'),
     ratingStar: merchant.rating_star,
     totalReviews: brk.total_reviews,
+    recentReviews: merchant.recent_reviews,
   });
 
   return (
