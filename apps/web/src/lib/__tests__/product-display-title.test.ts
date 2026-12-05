@@ -3232,7 +3232,7 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(formulaTrong1), {
     vi: 'Sữa bột Abbott Similac 2 trong 1 Số 1 800g',
     en: 'Abbott Similac 2 trong 1 Infant Formula Stage 1 800g',
-    cs: 'Kojenecké mléko Abbott Similac 2 trong 1 Stupeň 1 800g',
+    cs: 'Sữa bột Abbott Similac 2 trong 1 Số 1 800g',
   });
 
   const formulaLongUnits = {

@@ -439,22 +439,36 @@ export function localizeDecimalPoints(
   return text.replace(/(?<=\d)\.(?=\d)/g, ',');
 }
 
-const DECIMAL_UNIT =
-  'GHz|MHz|kHz|Hz|GB|TB|MB|KB|Gbps|Mbps|mAh|Wh|nm|µm|mm|cm|km|ms|fps|MP|inch|in|kg|mg|g|ml|l|W|V|A|x|%';
+// Measurement units that follow a number, with or without a space or hyphen
+// (`2.6GHz`, `6.1 inch`, `7.6-inch`). A word boundary follows each, so `in`,
+// `x`, `g` and the like never match as the start of a word.
+const MEASURE_UNIT =
+  'GHz|MHz|kHz|Hz|GB|TB|MB|KB|Gbps|Mbps|mAh|Wh|nm|µm|mm|cm|km|ms|fps|MP|inch|kg|mg|ml|%';
+const NOT_WORD = '(?![\\p{L}\\p{M}\\d])';
+const NUM = '\\d+(?:\\.\\d+)?';
 
-// A decimal point between digits that a unit, an inch mark, a ratio or an
-// f-number follows. A version ("One UI 6.1.1", "Bluetooth 5.3", "802.11ax") has
-// none of these and keeps its dot.
+// A number, or a range of two ("1.5-2.5GHz", "2.4 - 3.1 GHz"), that a unit, an
+// inch mark or a ratio follows. A single-letter unit (`4.5W`, `3.5x`) counts
+// only when it touches the number. Both ends of a range convert, or neither.
 const CS_DECIMAL_RE = new RegExp(
-  `(?<![\\d.,])(\\d+)\\.(\\d+)(?=\\s?-?(?:${DECIMAL_UNIT})(?![\\p{L}\\p{M}\\d])|["”″]|:\\d)`,
+  `(?<![\\d.,])(${NUM})(?:(\\s?[-–—]\\s?)(${NUM}))?` +
+    `(?=\\s?-?(${MEASURE_UNIT})${NOT_WORD}|(?:W|V|x)${NOT_WORD}|["”″]|:\\d)`,
   'gu'
 );
 const CS_F_NUMBER_RE = /(?<=\bf\/)(\d+)\.(\d+)/g;
 
+// A version, not a measure: "Bluetooth 5.3", "Android 14.1", "iOS 17.2",
+// "Wi-Fi 6.0", "USB 3.2", "HDMI 2.1", "v1.2". Frequencies are measures even
+// here ("Wi-Fi 5.8GHz").
+const VERSION_BEFORE =
+  /(?:bluetooth|android|ios|ipados|harmonyos|wi-?fi|usb|hdmi|displayport|qi|gen|one ui|version|\bv)\s?$/i;
+const FREQUENCY = /^[GMk]?Hz$/;
+
 /**
  * A spec value or label with the cs decimal comma on its measured numbers
- * (`2.6GHz` is `2,6GHz`, `7.6-inch` is `7,6-inch`, `f/1.8` is `f/1,8`), the
- * rest of the text untouched. vi/en get the input unchanged.
+ * (`2.6GHz` is `2,6GHz`, `7.6-inch` is `7,6-inch`, `1.5-2.5GHz` is
+ * `1,5-2,5GHz`, `f/1.8` is `f/1,8`), the rest of the text untouched. Versions
+ * such as `Bluetooth 5.3` keep their dot. vi/en get the input unchanged.
  */
 export function localizeMeasuredDecimals(
   text: string | null | undefined,
@@ -462,7 +476,28 @@ export function localizeMeasuredDecimals(
 ): string {
   if (typeof text !== 'string') return '';
   if (!isCs(locale) || !text.includes('.')) return text;
-  return text.replace(CS_DECIMAL_RE, '$1,$2').replace(CS_F_NUMBER_RE, '$1,$2');
+  return text
+    .replace(
+      CS_DECIMAL_RE,
+      (
+        match: string,
+        a: string,
+        sep: string | undefined,
+        b: string | undefined,
+        unit: string | undefined,
+        offset: number,
+        whole: string
+      ) => {
+        if (
+          !FREQUENCY.test(unit ?? '') &&
+          VERSION_BEFORE.test(whole.slice(Math.max(0, offset - 12), offset))
+        ) {
+          return match;
+        }
+        return `${a.replace('.', ',')}${sep ?? ''}${(b ?? '').replace('.', ',')}`;
+      }
+    )
+    .replace(CS_F_NUMBER_RE, '$1,$2');
 }
 
 /**
