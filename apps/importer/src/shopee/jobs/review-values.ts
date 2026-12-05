@@ -75,6 +75,11 @@ const logger = createImporterLogger('ReviewValuesJob');
 
 /** IDs per `in` filter, so a request URL stays short. */
 const IN_CHUNK = 150;
+const MAX_DENSE_ARRAY_ITEMS = 50_000;
+const MAX_CATALOG_ARRAY_ITEMS = 2_000_000;
+const MAX_EMBED_ARRAY_ITEMS = 100;
+const MAX_CLI_ARG_LENGTH = 1024;
+const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
 /** Rows per writer call; the writer takes 1000. */
 export const BATCH_ROWS = 500;
 /** Bytes per writer call; the writer takes 2 MB. */
@@ -83,6 +88,259 @@ export const BATCH_BYTES = 1_500_000;
 export const DEADLOCK_ATTEMPTS = 4;
 /** Stale master ids a log line lists; the result has all of them. */
 const STALE_LOGGED = 50;
+
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function isEnvRecord(value: unknown): value is Record<string, string | undefined> {
+  if (isPlainRecord(value)) {
+    return true;
+  }
+  return typeof process !== 'undefined' && value === process.env;
+}
+
+function readOwnPropStrict(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  const value = readOwnPropStrict(obj, key);
+  return value === OWN_PROP_THREW ? undefined : value;
+}
+
+function readOwnString(obj: unknown, key: string): string | null {
+  const value = ownProp(obj, key);
+  return typeof value === 'string' ? value : null;
+}
+
+function readOwnNonEmptyId(obj: unknown, key: string): string | null {
+  const value = ownProp(obj, key);
+  if (typeof value !== 'string') return null;
+  if (!value || /\p{Cc}/u.test(value) || isUnsafeObjectKey(value)) {
+    return null;
+  }
+  return value;
+}
+
+function readEnvString(env: unknown, key: string): string {
+  if (!isEnvRecord(env)) return '';
+  const value = ownProp(env, key);
+  return typeof value === 'string' ? value : '';
+}
+
+function denseArrayElements<T = unknown>(
+  value: unknown,
+  maxItems = MAX_DENSE_ARRAY_ITEMS,
+  failOnExceed = false
+): T[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  let rawLength = 0;
+  try {
+    rawLength = value.length;
+  } catch {
+    return [];
+  }
+  const safeMax =
+    typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
+      ? Math.min(maxItems, MAX_CATALOG_ARRAY_ITEMS)
+      : MAX_DENSE_ARRAY_ITEMS;
+  if (failOnExceed && typeof rawLength === 'number' && rawLength > safeMax) {
+    throw new Error(`Catalog array exceeds maximum length ${safeMax}`);
+  }
+  const limit =
+    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
+      ? Math.min(rawLength, safeMax)
+      : 0;
+  const out: T[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        out.push(value[i] as T);
+      }
+    } catch {
+      // Skip elements whose index getter throws.
+    }
+  }
+  return out;
+}
+
+function sanitizePlainRows<T>(rows: unknown): T[] {
+  return denseArrayElements(rows, MAX_CATALOG_ARRAY_ITEMS, true).filter(
+    isPlainRecord
+  ) as unknown as T[];
+}
+
+function resolveObjectMethod<T extends (...args: never[]) => unknown>(
+  obj: unknown,
+  methodName: string
+): T | null {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    Array.isArray(obj) ||
+    isUnsafeObjectKey(methodName)
+  ) {
+    return null;
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+        if (desc && 'value' in desc && typeof desc.value === 'function') {
+          return (desc.value as (...args: unknown[]) => unknown).bind(obj) as unknown as T;
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function callClientMethod(target: unknown, methodName: string, ...args: unknown[]): unknown {
+  const fn = resolveObjectMethod<(...a: unknown[]) => unknown>(target, methodName);
+  if (!fn) {
+    throw new Error(`Supabase client method "${methodName}" is not available`);
+  }
+  return fn(...args);
+}
+
+async function awaitQueryResult(value: unknown): Promise<unknown> {
+  if (value instanceof Promise) {
+    return await value;
+  }
+  const thenFn = resolveObjectMethod<
+    (onFulfilled: (v: unknown) => void, onRejected: (err: unknown) => void) => unknown
+  >(value, 'then');
+  if (!thenFn) {
+    return value;
+  }
+  return await new Promise<unknown>((resolve, reject) => {
+    thenFn(resolve, reject);
+  });
+}
+
+function readSupabaseErrorMessage(rawError: unknown): string | null {
+  if (rawError === undefined || rawError === null || rawError === false) return null;
+  if (rawError === OWN_PROP_THREW) return 'unknown error';
+  if (typeof rawError === 'string') {
+    const cleaned = rawError
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return cleaned || 'unknown error';
+  }
+  if (typeof rawError !== 'object' || Array.isArray(rawError)) {
+    return 'unknown error';
+  }
+  const msg = ownProp(rawError, 'message');
+  if (typeof msg === 'string') {
+    const cleaned = msg
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return cleaned || 'unknown error';
+  }
+  return 'unknown error';
+}
+
+function readSupabaseErrorCode(rawError: unknown): string | null {
+  if (
+    rawError === OWN_PROP_THREW ||
+    typeof rawError !== 'object' ||
+    rawError === null ||
+    Array.isArray(rawError)
+  ) {
+    return null;
+  }
+  const rawCode = ownProp(rawError, 'code');
+  if (typeof rawCode !== 'string' || /\p{Cc}/u.test(rawCode)) {
+    return null;
+  }
+  const trimmed = rawCode.trim();
+  return trimmed || null;
+}
+
+function readSupabaseRpcResponse(raw: unknown): {
+  data: unknown;
+  errorCode: string | null;
+  errorMessage: string | null;
+} {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { data: null, errorCode: null, errorMessage: null };
+  }
+  const rawError = readOwnPropStrict(raw, 'error');
+  const errorMessage = readSupabaseErrorMessage(rawError);
+  const errorCode = errorMessage !== null ? readSupabaseErrorCode(rawError) : null;
+  const data = ownProp(raw, 'data');
+  return {
+    data: data === undefined ? null : data,
+    errorCode,
+    errorMessage,
+  };
+}
+
+function parseFiniteNumber(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    if (/\p{Cc}/u.test(raw)) return null;
+    const cleaned = raw.trim();
+    if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
+      return null;
+    }
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function parseFiniteNonNegativeNumber(raw: unknown): number {
+  const n = parseFiniteNumber(raw);
+  return n !== null && n > 0 ? n : 0;
+}
 
 type FlagRow = {
   include_in_rating: boolean | null;
@@ -164,15 +422,40 @@ const REVIEW_COLUMNS =
   'value_tier, edited_at, item_id, review_flags(include_in_rating, verdict, flag_category)';
 
 /** Reviews the job scores: crawled or community, never seed or test data. */
-const SCORED_REVIEW_ORIGINS = ['crawl', 'community'];
+const SCORED_REVIEW_ORIGIN_LIST = ['crawl', 'community'];
+const SCORED_REVIEW_ORIGINS: ReadonlySet<string> = new Set(SCORED_REVIEW_ORIGIN_LIST);
 
-const flagOf = (review: ValueReviewRow): FlagRow | null =>
-  Array.isArray(review.review_flags) ? (review.review_flags[0] ?? null) : review.review_flags;
+function flagOf(review: Record<string, unknown>): Record<string, unknown> | null {
+  const rawFlags = ownProp(review, 'review_flags');
+  if (Array.isArray(rawFlags)) {
+    for (const item of denseArrayElements(rawFlags, MAX_EMBED_ARRAY_ITEMS)) {
+      if (isPlainRecord(item)) {
+        return item;
+      }
+    }
+    return null;
+  }
+  return isPlainRecord(rawFlags) ? rawFlags : null;
+}
 
-const count = (value: unknown): number => {
-  const n = Number(value ?? 0);
-  return Number.isFinite(n) && n > 0 ? n : 0;
-};
+function sanitizeCriteriaRatings(raw: unknown): Record<string, number> | null {
+  if (!isPlainRecord(raw)) return null;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return null;
+  }
+  const out: Record<string, number> = {};
+  for (const key of keys) {
+    if (isUnsafeObjectKey(key)) continue;
+    const val = ownProp(raw, key);
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      out[key] = val;
+    }
+  }
+  return out;
+}
 
 /** The shared module's input for one review. */
 export function reviewValueInput(
@@ -180,46 +463,88 @@ export function reviewValueInput(
   lines: readonly ValuePointRow[],
   categorySlug: string | null
 ): Parameters<typeof reviewValue>[0] {
-  const flag = flagOf(review);
-  const points: ReviewValuePoint[] = lines
-    .filter(l => l.kind === 'pro' || l.kind === 'con')
-    .map(l => ({
-      kind: l.kind as 'pro' | 'con',
-      criterionKey: l.criterion_key,
-      body: l.body,
-      method: l.method === 'ai' ? 'ai' : 'writer',
-    }));
+  const safeReview: Record<string, unknown> = isPlainRecord(review) ? review : {};
+  const flag = flagOf(safeReview);
+  const points: ReviewValuePoint[] = [];
+  for (const l of denseArrayElements(lines, MAX_DENSE_ARRAY_ITEMS)) {
+    if (!isPlainRecord(l)) continue;
+    const kind = ownProp(l, 'kind');
+    if (kind !== 'pro' && kind !== 'con') continue;
+    const body = ownProp(l, 'body');
+    if (typeof body !== 'string') continue;
+    const rawCriterion = ownProp(l, 'criterion_key');
+    const criterionKey =
+      typeof rawCriterion === 'string' &&
+      !/\p{Cc}/u.test(rawCriterion) &&
+      !isUnsafeObjectKey(rawCriterion)
+        ? rawCriterion
+        : null;
+    const rawMethod = ownProp(l, 'method');
+    points.push({
+      kind,
+      criterionKey,
+      body,
+      method: rawMethod === 'ai' ? 'ai' : 'writer',
+    });
+  }
+  const comment = readOwnString(safeReview, 'comment');
+  const verdict = readOwnString(safeReview, 'verdict');
+  const reviewerType = readOwnString(safeReview, 'reviewer_type');
+  const flagCategory = flag !== null ? readOwnString(flag, 'flag_category') : null;
   const depth = reviewDepth({
-    comment: review.comment,
-    verdict: review.verdict,
+    comment,
+    verdict,
     points,
-    reviewerType: review.reviewer_type,
-    flagCategory: flag?.flag_category ?? null,
+    reviewerType,
+    flagCategory,
   });
+  const origin = readOwnString(safeReview, 'origin');
+  const reviewId = readOwnNonEmptyId(safeReview, 'id') ?? '';
+  const productId = readOwnNonEmptyId(safeReview, 'product_id') ?? '';
+  const helpfulnessWeight = ownProp(safeReview, 'helpfulness_weight');
   const weight = reviewPointWeight({
-    id: review.id,
-    product_id: review.product_id ?? '',
-    origin: review.origin,
-    reviewer_type: review.reviewer_type,
-    helpfulness_weight: review.helpfulness_weight,
+    id: reviewId,
+    product_id: productId,
+    origin,
+    reviewer_type: reviewerType,
+    helpfulness_weight: helpfulnessWeight as number | string | null,
     created_at: null,
     platform_created_at: null,
-    review_flags: flag,
+    review_flags: flag
+      ? {
+          include_in_rating:
+            typeof ownProp(flag, 'include_in_rating') === 'boolean'
+              ? (ownProp(flag, 'include_in_rating') as boolean)
+              : null,
+          verdict: readOwnString(flag, 'verdict'),
+        }
+      : null,
   });
+  const rawCriteriaVersion = ownProp(safeReview, 'criteria_version');
+  const criteriaVersion =
+    typeof rawCriteriaVersion === 'number' && Number.isSafeInteger(rawCriteriaVersion)
+      ? rawCriteriaVersion
+      : null;
+  const hasRealPhoto = denseArrayElements(
+    ownProp(safeReview, 'images'),
+    MAX_EMBED_ARRAY_ITEMS
+  ).some(img => typeof img === 'string' && img.length > 0);
+  const safeCategorySlug =
+    typeof categorySlug === 'string' && !/\p{Cc}/u.test(categorySlug) ? categorySlug : null;
   return {
-    categorySlug,
-    criteriaVersion: review.criteria_version ?? null,
+    categorySlug: safeCategorySlug,
+    criteriaVersion,
     gated: weight === 0 || depth === 'filler',
     depth,
-    criteriaRatings: review.criteria_ratings,
-    verdict: review.verdict,
+    criteriaRatings: sanitizeCriteriaRatings(ownProp(safeReview, 'criteria_ratings')),
+    verdict,
     points,
-    hasRealPhoto: Array.isArray(review.images) && review.images.length > 0,
+    hasRealPhoto,
     // A marketplace's mark only: is_verified_buyer defaults to true, and community
     // reviews written before 20261018100000 took that default without a purchase.
-    verifiedPurchase: review.origin === 'crawl' && review.is_verified_buyer === true,
-    helpfulVotes: count(review.upvotes),
-    unhelpfulVotes: count(review.downvotes),
+    verifiedPurchase: origin === 'crawl' && ownProp(safeReview, 'is_verified_buyer') === true,
+    helpfulVotes: parseFiniteNonNegativeNumber(ownProp(safeReview, 'upvotes')),
+    unhelpfulVotes: parseFiniteNonNegativeNumber(ownProp(safeReview, 'downvotes')),
     authorTrust: null,
   };
 }
@@ -230,16 +555,31 @@ function categoryByListing(input: {
   masters: readonly PointMasterRow[];
   categories: readonly CategoryRow[];
 }): Map<string, string | null> {
-  const slugByCategory = new Map(input.categories.map(c => [c.id, c.slug]));
-  const slugByMaster = new Map(
-    input.masters.map(m => [
-      m.id,
-      m.category_id ? (slugByCategory.get(m.category_id) ?? null) : null,
-    ])
-  );
-  return new Map(
-    input.listings.map(l => [l.id, l.cluster_id ? (slugByMaster.get(l.cluster_id) ?? null) : null])
-  );
+  const slugByCategory = new Map<string, string>();
+  for (const c of denseArrayElements(ownProp(input, 'categories'), MAX_CATALOG_ARRAY_ITEMS, true)) {
+    if (!isPlainRecord(c)) continue;
+    const id = readOwnNonEmptyId(c, 'id');
+    const slug = readOwnString(c, 'slug');
+    if (!id || slug === null) continue;
+    slugByCategory.set(id, slug);
+  }
+  const slugByMaster = new Map<string, string | null>();
+  for (const m of denseArrayElements(ownProp(input, 'masters'), MAX_CATALOG_ARRAY_ITEMS, true)) {
+    if (!isPlainRecord(m)) continue;
+    const id = readOwnNonEmptyId(m, 'id');
+    if (!id) continue;
+    const categoryId = readOwnNonEmptyId(m, 'category_id');
+    slugByMaster.set(id, categoryId ? (slugByCategory.get(categoryId) ?? null) : null);
+  }
+  const out = new Map<string, string | null>();
+  for (const l of denseArrayElements(ownProp(input, 'listings'), MAX_CATALOG_ARRAY_ITEMS, true)) {
+    if (!isPlainRecord(l)) continue;
+    const id = readOwnNonEmptyId(l, 'id');
+    if (!id) continue;
+    const clusterId = readOwnNonEmptyId(l, 'cluster_id');
+    out.set(id, clusterId ? (slugByMaster.get(clusterId) ?? null) : null);
+  }
+  return out;
 }
 
 /** The value of every review, by review id. */
@@ -250,36 +590,43 @@ export function buildReviewValues(input: {
   masters: readonly PointMasterRow[];
   categories: readonly CategoryRow[];
 }): Map<string, ReviewValue> {
+  if (!isPlainRecord(input)) {
+    return new Map();
+  }
   const linesByReview = new Map<string, ValuePointRow[]>();
-  for (const line of input.points) {
-    const lines = linesByReview.get(line.review_id) ?? [];
-    lines.push(line);
-    linesByReview.set(line.review_id, lines);
+  for (const line of denseArrayElements(ownProp(input, 'points'), MAX_CATALOG_ARRAY_ITEMS, true)) {
+    if (!isPlainRecord(line)) continue;
+    const reviewId = readOwnNonEmptyId(line, 'review_id');
+    if (!reviewId) continue;
+    const lines = linesByReview.get(reviewId) ?? [];
+    lines.push(line as unknown as ValuePointRow);
+    linesByReview.set(reviewId, lines);
   }
   const slugOf = categoryByListing(input);
   const out = new Map<string, ReviewValue>();
-  for (const review of input.reviews) {
-    if (!SCORED_REVIEW_ORIGINS.includes(review.origin ?? '')) continue;
+  for (const review of denseArrayElements(
+    ownProp(input, 'reviews'),
+    MAX_CATALOG_ARRAY_ITEMS,
+    true
+  )) {
+    if (!isPlainRecord(review)) continue;
+    const id = readOwnNonEmptyId(review, 'id');
+    if (!id) continue;
+    const origin = ownProp(review, 'origin');
+    if (typeof origin !== 'string' || !SCORED_REVIEW_ORIGINS.has(origin)) continue;
+    const productId = readOwnNonEmptyId(review, 'product_id');
     out.set(
-      review.id,
+      id,
       reviewValue(
         reviewValueInput(
-          review,
-          linesByReview.get(review.id) ?? [],
-          (review.product_id ? slugOf.get(review.product_id) : null) ?? null
+          review as unknown as ValueReviewRow,
+          linesByReview.get(id) ?? [],
+          (productId ? slugOf.get(productId) : null) ?? null
         )
       )
     );
   }
   return out;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function getOwnProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
 }
 
 /** JSON with sorted keys, so a stored jsonb and a computed object compare. */
@@ -289,21 +636,67 @@ export function canonical(
   seen: WeakSet<object> = new WeakSet<object>()
 ): string {
   if (depth > 16) return '"[DepthLimit]"';
-  if (value === null || typeof value !== 'object') {
-    return JSON.stringify(value ?? null);
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'symbol' ||
+    typeof value === 'function'
+  ) {
+    return 'null';
+  }
+  if (typeof value === 'bigint') {
+    return JSON.stringify(value.toString());
+  }
+  if (typeof value !== 'object') {
+    return JSON.stringify(value) ?? 'null';
   }
   if (seen.has(value)) return '"[Circular]"';
   seen.add(value);
   try {
     if (Array.isArray(value)) {
-      return `[${value.map(item => canonical(item, depth + 1, seen)).join(',')}]`;
+      let rawLength = 0;
+      try {
+        rawLength = value.length;
+      } catch {
+        return '[]';
+      }
+      const limit =
+        typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
+          ? Math.min(rawLength, MAX_DENSE_ARRAY_ITEMS)
+          : 0;
+      const items: string[] = [];
+      for (let i = 0; i < limit; i += 1) {
+        try {
+          if (!Object.prototype.hasOwnProperty.call(value, i)) {
+            items.push('null');
+          } else {
+            items.push(canonical(value[i], depth + 1, seen));
+          }
+        } catch {
+          items.push('null');
+        }
+      }
+      return `[${items.join(',')}]`;
     }
-    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
-      a < b ? -1 : a > b ? 1 : 0
-    );
-    return `{${entries
-      .map(([k, v]) => `${JSON.stringify(k)}:${canonical(v, depth + 1, seen)}`)
-      .join(',')}}`;
+    if (!isPlainRecord(value)) {
+      return '{}';
+    }
+    let rawKeys: string[];
+    try {
+      rawKeys = Object.keys(value);
+    } catch {
+      return '{}';
+    }
+    const keys = rawKeys
+      .filter(k => !isUnsafeObjectKey(k))
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const parts: string[] = [];
+    for (const k of keys) {
+      const propVal = readOwnPropStrict(value, k);
+      if (propVal === OWN_PROP_THREW) continue;
+      parts.push(`${JSON.stringify(k)}:${canonical(propVal, depth + 1, seen)}`);
+    }
+    return `{${parts.join(',')}}`;
   } finally {
     seen.delete(value);
   }
@@ -326,35 +719,78 @@ export function changedValues(
   masterById: ReadonlyMap<string, string | null> = new Map(),
   editedAtById: ReadonlyMap<string, string | null> = new Map()
 ): ReviewValueWrite[] {
-  const storedById = new Map(stored.map(row => [row.review_id, row]));
+  if (!(values instanceof Map)) {
+    return [];
+  }
+  const safeTierById = tierById instanceof Map ? tierById : new Map<string, string | null>();
+  const safeMasterById = masterById instanceof Map ? masterById : new Map<string, string | null>();
+  const safeEditedAtById =
+    editedAtById instanceof Map ? editedAtById : new Map<string, string | null>();
+
+  const storedById = new Map<string, { value_score: unknown; value_breakdown: unknown }>();
+  for (const row of denseArrayElements(stored, MAX_CATALOG_ARRAY_ITEMS, true)) {
+    if (!isPlainRecord(row)) continue;
+    const reviewId = readOwnNonEmptyId(row, 'review_id');
+    if (!reviewId) continue;
+    const rawScore = readOwnPropStrict(row, 'value_score');
+    const rawBreakdown = readOwnPropStrict(row, 'value_breakdown');
+    if (rawScore === OWN_PROP_THREW || rawBreakdown === OWN_PROP_THREW) continue;
+    storedById.set(reviewId, {
+      value_score: rawScore,
+      value_breakdown: rawBreakdown,
+    });
+  }
   const out: ReviewValueWrite[] = [];
   for (const [id, value] of values) {
+    if (
+      typeof id !== 'string' ||
+      !id ||
+      /\p{Cc}/u.test(id) ||
+      isUnsafeObjectKey(id) ||
+      !isPlainRecord(value)
+    ) {
+      continue;
+    }
+    const valueScore = parseFiniteNumber(ownProp(value, 'score'));
+    if (valueScore === null) continue;
+    const valueTier = readOwnString(value, 'tier');
     const row = storedById.get(id);
+    const storedScore = row !== undefined ? parseFiniteNumber(row.value_score) : null;
     const same =
       row !== undefined &&
-      Number(row.value_score) === value.score &&
+      storedScore !== null &&
+      storedScore === valueScore &&
       canonical(row.value_breakdown) === canonical(value) &&
-      (tierById.get(id) ?? null) === value.tier;
+      (safeTierById.get(id) ?? null) === valueTier;
     if (!same) {
       out.push({
         id,
-        score: value.score,
-        breakdown: value,
-        edited_at: normalizeEditedAt(editedAtById.get(id)),
+        score: valueScore,
+        breakdown: value as unknown as ReviewValue,
+        edited_at: normalizeEditedAt(safeEditedAtById.get(id)),
       });
     }
   }
-  const order = (row: ReviewValueWrite) => `${masterById.get(row.id) ?? '~'}|${row.id}`;
+  const order = (row: ReviewValueWrite) => `${safeMasterById.get(row.id) ?? '~'}|${row.id}`;
   return out.sort((a, b) => (order(a) < order(b) ? -1 : order(a) > order(b) ? 1 : 0));
 }
 
 /** Writer calls of at most BATCH_ROWS rows and BATCH_BYTES bytes each. */
 export function batchValues(rows: readonly ReviewValueWrite[]): ReviewValueWrite[][] {
+  const safeRows = denseArrayElements<ReviewValueWrite>(rows, MAX_CATALOG_ARRAY_ITEMS, true);
   const out: ReviewValueWrite[][] = [];
   let batch: ReviewValueWrite[] = [];
   let bytes = 2;
-  for (const row of rows) {
-    const size = Buffer.byteLength(JSON.stringify(row), 'utf8') + 1;
+  for (const row of safeRows) {
+    if (!isPlainRecord(row)) continue;
+    let serialized: string | undefined;
+    try {
+      serialized = JSON.stringify(row);
+    } catch {
+      continue;
+    }
+    if (typeof serialized !== 'string') continue;
+    const size = Buffer.byteLength(serialized, 'utf8') + 1;
     if (batch.length > 0 && (batch.length >= BATCH_ROWS || bytes + size > BATCH_BYTES)) {
       out.push(batch);
       batch = [];
@@ -409,16 +845,23 @@ function ratingOf(eligible: readonly Eligible[]): MasterRatingExpected {
   const sumWS = rated.reduce((s, e) => s + e.w * toUnits(e.star, V_UNIT), 0n);
   const perKey = new Map<string, { writers: number; w: bigint; shown: bigint; ws: bigint }>();
   for (const e of eligible) {
-    if (!e.criteria || typeof e.criteria !== 'object' || Array.isArray(e.criteria)) continue;
-    for (const [key, value] of Object.entries(e.criteria as Record<string, unknown>)) {
+    if (!isPlainRecord(e.criteria)) continue;
+    let keys: string[];
+    try {
+      keys = Object.keys(e.criteria);
+    } catch {
+      continue;
+    }
+    for (const key of keys) {
       if (
         !CRITERION_KEY.test(key) ||
         DISALLOWED_CRITERION_KEYS.has(key) ||
-        typeof value !== 'number' ||
-        !Number.isFinite(value) ||
-        value < 1 ||
-        value > 5
+        isUnsafeObjectKey(key)
       ) {
+        continue;
+      }
+      const value = ownProp(e.criteria, key);
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 1 || value > 5) {
         continue;
       }
       const acc = perKey.get(key) ?? { writers: 0, w: 0n, shown: 0n, ws: 0n };
@@ -465,49 +908,82 @@ export function expectedMasterRatings(input: {
   values: ReadonlyMap<string, { weightCompleteness: unknown }>;
   masterItems?: ReadonlyMap<string, string | null>;
 }): Map<string, MasterRatingExpected> {
-  const listingById = new Map(
-    input.listings.filter(l => l.origin === 'crawl').map(l => [l.id, l] as const)
-  );
+  if (!isPlainRecord(input)) {
+    return new Map();
+  }
+  const listingById = new Map<
+    string,
+    { id: string; cluster_id: string | null; item_id: string | null }
+  >();
+  for (const l of denseArrayElements(ownProp(input, 'listings'), MAX_CATALOG_ARRAY_ITEMS, true)) {
+    if (!isPlainRecord(l)) continue;
+    if (ownProp(l, 'origin') !== 'crawl') continue;
+    const id = readOwnNonEmptyId(l, 'id');
+    if (!id) continue;
+    listingById.set(id, {
+      id,
+      cluster_id: readOwnNonEmptyId(l, 'cluster_id'),
+      item_id: readOwnNonEmptyId(l, 'item_id'),
+    });
+  }
+  const rawValues = ownProp(input, 'values');
+  const valuesMap = rawValues instanceof Map ? rawValues : new Map();
   const byScope = new Map<string, Eligible[]>();
-  for (const review of input.reviews) {
+  for (const review of denseArrayElements(
+    ownProp(input, 'reviews'),
+    MAX_CATALOG_ARRAY_ITEMS,
+    true
+  )) {
+    if (!isPlainRecord(review)) continue;
+    const reviewId = readOwnNonEmptyId(review, 'id');
+    if (!reviewId) continue;
+    const productId = readOwnNonEmptyId(review, 'product_id');
+    const reviewOrigin = ownProp(review, 'origin');
+    const reviewItemId = readOwnNonEmptyId(review, 'item_id');
     const scopes: string[] = [];
-    if (review.product_id) {
-      const listing = listingById.get(review.product_id);
+    if (productId) {
+      const listing = listingById.get(productId);
       if (!listing) continue;
-      if (typeof listing.cluster_id === 'string' && listing.cluster_id) {
+      if (listing.cluster_id) {
         scopes.push(`master:${listing.cluster_id}`);
       }
-      if (typeof listing.item_id === 'string' && listing.item_id) {
+      if (listing.item_id) {
         scopes.push(`item:${listing.item_id}`);
       }
-    } else if (
-      review.origin === 'community' &&
-      typeof review.item_id === 'string' &&
-      review.item_id
-    ) {
-      scopes.push(`item:${review.item_id}`);
+    } else if (reviewOrigin === 'community' && reviewItemId) {
+      scopes.push(`item:${reviewItemId}`);
     }
     if (scopes.length === 0) continue;
     const flag = flagOf(review);
-    const weight = Number(review.helpfulness_weight ?? 0);
+    const weight = parseFiniteNonNegativeNumber(ownProp(review, 'helpfulness_weight'));
+    const includeInRating = flag !== null ? ownProp(flag, 'include_in_rating') : undefined;
     if (
-      !SCORED_REVIEW_ORIGINS.includes(review.origin ?? '') ||
-      review.reviewer_type !== 'user' ||
+      typeof reviewOrigin !== 'string' ||
+      !SCORED_REVIEW_ORIGINS.has(reviewOrigin) ||
+      ownProp(review, 'reviewer_type') !== 'user' ||
       flag === null ||
-      flag.include_in_rating === false ||
-      !Number.isFinite(weight) ||
+      includeInRating === false ||
       weight <= 0
     ) {
       continue;
     }
-    const exact = review.rating_exact == null ? null : Number(review.rating_exact);
-    const factor = completenessWeightFactor(input.values.get(review.id)?.weightCompleteness);
+    const rawExact = ownProp(review, 'rating_exact');
+    const star =
+      rawExact !== null && rawExact !== undefined
+        ? (parseFiniteNumber(rawExact) ?? Number.NaN)
+        : (parseFiniteNumber(ownProp(review, 'rating_star')) ?? Number.NaN);
+    const valEntry = valuesMap.get(reviewId);
+    const weightCompleteness = isPlainRecord(valEntry)
+      ? ownProp(valEntry, 'weightCompleteness')
+      : undefined;
+    const factor = completenessWeightFactor(weightCompleteness);
     const w = toUnits(Math.min(weight, 3), 100n) * toUnits(factor, V_UNIT);
+    const rawCriteria = ownProp(review, 'criteria_ratings');
     const eligible: Eligible = {
       // LEAST(3, helpfulness_weight x factor), as reviewRatingWeight, in millionths.
       w: w < 3n * W_UNIT ? w : 3n * W_UNIT,
-      star: exact ?? Number(review.rating_star),
-      criteria: review.criteria_ratings,
+      star,
+      criteria: isPlainRecord(rawCriteria) ? rawCriteria : null,
     };
     for (const scope of scopes) {
       const list = byScope.get(scope) ?? [];
@@ -515,8 +991,15 @@ export function expectedMasterRatings(input: {
       byScope.set(scope, list);
     }
   }
+  const rawMasterItems = ownProp(input, 'masterItems');
+  const masterItemsMap = rawMasterItems instanceof Map ? rawMasterItems : undefined;
   const out = new Map<string, MasterRatingExpected>();
-  const itemOf = (masterId: string): string | null => input.masterItems?.get(masterId) ?? null;
+  const itemOf = (masterId: string): string | null => {
+    const raw = masterItemsMap?.get(masterId);
+    return typeof raw === 'string' && raw && !/\p{Cc}/u.test(raw) && !isUnsafeObjectKey(raw)
+      ? raw
+      : null;
+  };
   // A master with an Item is rated on the Item, one without on its cluster.
   for (const [scope, eligible] of byScope) {
     if (!scope.startsWith('master:')) continue;
@@ -524,7 +1007,15 @@ export function expectedMasterRatings(input: {
     if (itemOf(masterId) === null) out.set(masterId, ratingOf(eligible));
   }
   const byItem = new Map<string, MasterRatingExpected>();
-  for (const masterId of input.masterItems?.keys() ?? []) {
+  for (const masterId of masterItemsMap?.keys() ?? []) {
+    if (
+      typeof masterId !== 'string' ||
+      !masterId ||
+      /\p{Cc}/u.test(masterId) ||
+      isUnsafeObjectKey(masterId)
+    ) {
+      continue;
+    }
     const itemId = itemOf(masterId);
     const eligible = itemId === null ? undefined : byScope.get(`item:${itemId}`);
     if (itemId === null || !eligible) continue;
@@ -538,8 +1029,10 @@ export function expectedMasterRatings(input: {
 /** Equal at `digits` decimals, as V5 compares the stored numeric exactly. */
 const close = (a: unknown, b: number | null, digits: number): boolean => {
   if (a === null || a === undefined || b === null) return (a ?? null) === b;
+  const numA = parseFiniteNumber(a);
+  if (numA === null || !Number.isFinite(b)) return false;
   const scale = 10 ** digits;
-  return Math.round(Number(a) * scale) === Math.round(b * scale);
+  return Math.round(numA * scale) === Math.round(b * scale);
 };
 
 /** Whether a stored master equals what the rating gives (V5 of the verify file). */
@@ -548,26 +1041,59 @@ export function masterRatingMatches(
   expected: MasterRatingExpected | undefined
 ): boolean {
   if (!isPlainRecord(row)) return false;
-  const want: MasterRatingExpected = expected ?? {
-    rating_score: null,
-    rating_weight_sum: 0,
-    criteria_scores: {},
-  };
-  if (!close(getOwnProp(row, 'rating_score'), want.rating_score, 3)) return false;
-  if (!close(getOwnProp(row, 'rating_weight_sum') ?? 0, want.rating_weight_sum, 2)) return false;
-  const rawCriteria = getOwnProp(row, 'criteria_scores');
-  if (!isPlainRecord(rawCriteria)) return false;
-  const stored = rawCriteria;
-  const keys = Object.keys(want.criteria_scores).sort();
-  if (canonical(Object.keys(stored).sort()) !== canonical(keys)) return false;
-  return keys.every(key => {
-    const storedEntry = getOwnProp(stored, key);
-    if (!isPlainRecord(storedEntry)) return false;
-    const w = want.criteria_scores[key]!;
+  if (expected !== undefined && !isPlainRecord(expected)) return false;
+  const wantScore =
+    expected === undefined ? null : parseFiniteNumber(ownProp(expected, 'rating_score'));
+  const wantWeightSum =
+    expected === undefined ? 0 : (parseFiniteNumber(ownProp(expected, 'rating_weight_sum')) ?? 0);
+  const wantCriteriaRaw = expected === undefined ? {} : ownProp(expected, 'criteria_scores');
+  if (!isPlainRecord(wantCriteriaRaw)) return false;
+
+  const rowScore = readOwnPropStrict(row, 'rating_score');
+  const rowWeightSum = readOwnPropStrict(row, 'rating_weight_sum');
+  const rawCriteria = readOwnPropStrict(row, 'criteria_scores');
+  if (
+    rowScore === OWN_PROP_THREW ||
+    rowWeightSum === OWN_PROP_THREW ||
+    rawCriteria === OWN_PROP_THREW ||
+    !isPlainRecord(rawCriteria)
+  ) {
+    return false;
+  }
+  if (!close(rowScore, wantScore, 3)) return false;
+  if (!close(rowWeightSum ?? 0, wantWeightSum, 2)) return false;
+
+  let storedKeys: string[];
+  let wantKeys: string[];
+  try {
+    storedKeys = Object.keys(rawCriteria).sort();
+    wantKeys = Object.keys(wantCriteriaRaw).sort();
+  } catch {
+    return false;
+  }
+  if (storedKeys.some(k => isUnsafeObjectKey(k)) || wantKeys.some(k => isUnsafeObjectKey(k))) {
+    return false;
+  }
+  if (canonical(storedKeys) !== canonical(wantKeys)) return false;
+  return wantKeys.every(key => {
+    const storedEntry = readOwnPropStrict(rawCriteria, key);
+    const wantEntry = readOwnPropStrict(wantCriteriaRaw, key);
+    if (!isPlainRecord(storedEntry) || !isPlainRecord(wantEntry)) return false;
+    const wScore = parseFiniteNumber(ownProp(wantEntry, 'score'));
+    const wWeightSum = parseFiniteNumber(ownProp(wantEntry, 'weight_sum'));
+    const wWriters = parseFiniteNumber(ownProp(wantEntry, 'writers'));
+    if (wScore === null || wWeightSum === null || wWriters === null) return false;
+
+    const sScore = readOwnPropStrict(storedEntry, 'score');
+    const sWeightSum = readOwnPropStrict(storedEntry, 'weight_sum');
+    const sWriters = readOwnPropStrict(storedEntry, 'writers');
+    if (sScore === OWN_PROP_THREW || sWeightSum === OWN_PROP_THREW || sWriters === OWN_PROP_THREW) {
+      return false;
+    }
     return (
-      close(getOwnProp(storedEntry, 'score'), w.score, 3) &&
-      close(getOwnProp(storedEntry, 'weight_sum'), w.weight_sum, 2) &&
-      Number(getOwnProp(storedEntry, 'writers')) === w.writers
+      close(sScore, wScore, 3) &&
+      close(sWeightSum, wWeightSum, 2) &&
+      parseFiniteNumber(sWriters) === wWriters
     );
   });
 }
@@ -589,13 +1115,22 @@ async function selectIn<T>(
   /** Extra filter on the same query, e.g. `q => q.is('product_id', null)`. */
   refine: KeysetFilter = query => query
 ): Promise<T[]> {
+  const safeIds = denseArrayElements<string>(ids, MAX_CATALOG_ARRAY_ITEMS, true).filter(
+    (id): id is string => typeof id === 'string' && id.length > 0 && !/\p{Cc}/u.test(id)
+  );
   const rows: T[] = [];
-  for (const part of chunks([...new Set(ids)])) {
-    rows.push(
-      ...(await fetchByKey<T>(supabase, table, columns, key, query =>
+  for (const part of chunks([...new Set(safeIds)])) {
+    const fetched = sanitizePlainRows<T>(
+      await fetchByKey<T>(supabase, table, columns, key, query =>
         refine(query.in(column, part) as never)
-      ))
+      )
     );
+    if (rows.length + fetched.length > MAX_CATALOG_ARRAY_ITEMS) {
+      throw new Error(`Catalog array exceeds maximum length ${MAX_CATALOG_ARRAY_ITEMS}`);
+    }
+    for (const row of fetched) {
+      rows.push(row);
+    }
   }
   return rows;
 }
@@ -611,10 +1146,43 @@ export interface ReviewValuesCliArgs {
  * empty, malformed, repeated, or unknown flags before any auth or DB call.
  */
 export function parseReviewValuesArgs(argv: readonly string[]): ReviewValuesCliArgs {
+  if (!Array.isArray(argv)) {
+    throw new Error('CLI arguments must be an array.');
+  }
+  let rawLength = 0;
+  try {
+    rawLength = argv.length;
+  } catch {
+    throw new Error('CLI arguments length could not be read.');
+  }
+  if (!Number.isInteger(rawLength) || rawLength < 0 || rawLength > MAX_DENSE_ARRAY_ITEMS) {
+    throw new Error('CLI arguments exceed allowed length bounds.');
+  }
+
+  const args: string[] = [];
+  for (let i = 0; i < rawLength; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(argv, i)) {
+      throw new Error('CLI arguments must not contain sparse holes.');
+    }
+    let item: unknown;
+    try {
+      item = argv[i];
+    } catch {
+      throw new Error('CLI argument could not be read.');
+    }
+    if (typeof item !== 'string') {
+      throw new Error('CLI argument must be a string.');
+    }
+    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item)) {
+      throw new Error('CLI argument contains invalid characters or exceeds length bounds.');
+    }
+    args.push(item);
+  }
+
   let apply = false;
   let masterId: string | null = null;
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i]!;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
     if (arg === '--apply') {
       if (apply) throw new Error('--apply is repeated.');
       apply = true;
@@ -622,7 +1190,7 @@ export function parseReviewValuesArgs(argv: readonly string[]): ReviewValuesCliA
     }
     if (arg === '--master') {
       if (masterId !== null) throw new Error('--master is repeated.');
-      const next = argv[i + 1];
+      const next = args[i + 1];
       if (next === undefined || next === '' || next.startsWith('-')) {
         throw new Error('--master requires a valid UUID.');
       }
@@ -650,30 +1218,47 @@ export async function storeBatch(
   batch: readonly ReviewValueWrite[],
   wait: (ms: number) => Promise<unknown> = sleep
 ): Promise<number> {
+  const safeBatch = denseArrayElements<ReviewValueWrite>(
+    batch,
+    MAX_CATALOG_ARRAY_ITEMS,
+    true
+  ).filter(isPlainRecord) as unknown as ReviewValueWrite[];
+  const waitFn = typeof wait === 'function' ? wait : sleep;
   for (let attempt = 1; ; attempt++) {
-    const { data, error } = await supabase.rpc('store_review_values', { p_values: batch });
-    if (!error) return Number(data ?? 0);
-    if (error.code === '40P01' && attempt < DEADLOCK_ATTEMPTS) {
+    const rpcOp = callClientMethod(supabase, 'rpc', 'store_review_values', { p_values: safeBatch });
+    const rawRes = await awaitQueryResult(rpcOp);
+    const { data, errorCode, errorMessage } = readSupabaseRpcResponse(rawRes);
+    if (errorMessage === null) {
+      return parseFiniteNonNegativeNumber(data);
+    }
+    if (errorCode === '40P01' && attempt < DEADLOCK_ATTEMPTS) {
       logger.warn(
         'review_values.deadlock',
-        `Batch of ${batch.length} hit a deadlock; retrying (${attempt}/${DEADLOCK_ATTEMPTS - 1}).`,
+        `Batch of ${safeBatch.length} hit a deadlock; retrying (${attempt}/${DEADLOCK_ATTEMPTS - 1}).`,
         { attempt }
       );
-      await wait(250 * 2 ** (attempt - 1));
+      await waitFn(250 * 2 ** (attempt - 1));
       continue;
     }
     // 22023: the writer refused a row the module produced, so the module and
     // the database disagree (a REVIEW_VALUE_VERSION change needs DOS-Me first).
-    throw new Error(`store_review_values (${error.code ?? 'no code'}): ${error.message}`);
+    throw new Error(`store_review_values (${errorCode ?? 'no code'}): ${errorMessage}`);
   }
 }
 
 const LISTING_COLUMNS = 'id, cluster_id, origin, item_id';
 const MASTER_RATING_COLUMNS = 'id, rating_score, rating_weight_sum, criteria_scores, item_id';
 
-const uniqueById = <T extends { id: string }>(rows: readonly T[]): T[] => [
-  ...new Map(rows.map(row => [row.id, row] as const)).values(),
-];
+const uniqueById = <T extends { id: string }>(rows: readonly T[]): T[] => {
+  const byId = new Map<string, T>();
+  for (const row of denseArrayElements(rows, MAX_CATALOG_ARRAY_ITEMS, true)) {
+    if (!isPlainRecord(row)) continue;
+    const id = readOwnNonEmptyId(row, 'id');
+    if (!id) continue;
+    byId.set(id, row as unknown as T);
+  }
+  return [...byId.values()];
+};
 
 /**
  * The rows a master's rating reads, read again on their own: the master's
@@ -694,7 +1279,12 @@ async function loadMasterRating(
     'id',
     masterIds
   );
-  const masterItems = new Map(rows.map(row => [row.id, row.item_id ?? null]));
+  const masterItems = new Map<string, string | null>();
+  for (const row of rows) {
+    const id = readOwnNonEmptyId(row, 'id');
+    if (!id) continue;
+    masterItems.set(id, readOwnNonEmptyId(row, 'item_id'));
+  }
   const itemIds = [...new Set([...masterItems.values()].filter((id): id is string => !!id))];
   const listings = uniqueById([
     ...(await selectIn<ValueListingRow>(
@@ -706,13 +1296,16 @@ async function loadMasterRating(
     )),
     ...(await selectIn<ValueListingRow>(supabase, 'products', LISTING_COLUMNS, 'item_id', itemIds)),
   ]);
+  const listingIds = listings
+    .map(l => readOwnNonEmptyId(l, 'id'))
+    .filter((id): id is string => id !== null);
   const reviews = uniqueById([
     ...(await selectIn<ValueReviewRow>(
       supabase,
       'reviews',
       REVIEW_COLUMNS,
       'product_id',
-      listings.map(l => l.id)
+      listingIds
     )),
     // The Item's own reviews: no listing, only item_id.
     ...(await selectIn<ValueReviewRow>(
@@ -725,23 +1318,28 @@ async function loadMasterRating(
       query => (query as { is: (c: string, v: null) => unknown }).is('product_id', null)
     )),
   ]);
+  const reviewIds = reviews
+    .map(r => readOwnNonEmptyId(r, 'id'))
+    .filter((id): id is string => id !== null);
   const stored = await selectIn<StoredValueRow>(
     supabase,
     'review_values',
     'review_id, value_score, value_breakdown',
     'review_id',
-    reviews.map(r => r.id),
+    reviewIds,
     'review_id'
   );
-  const values = new Map(
-    stored.map(row => [
-      row.review_id,
-      {
-        weightCompleteness: (row.value_breakdown as { weightCompleteness?: unknown } | null)
-          ?.weightCompleteness,
-      },
-    ])
-  );
+  const values = new Map<string, { weightCompleteness: unknown }>();
+  for (const row of stored) {
+    const reviewId = readOwnNonEmptyId(row, 'review_id');
+    if (!reviewId) continue;
+    const rawBreakdown = ownProp(row, 'value_breakdown');
+    values.set(reviewId, {
+      weightCompleteness: isPlainRecord(rawBreakdown)
+        ? ownProp(rawBreakdown, 'weightCompleteness')
+        : undefined,
+    });
+  }
   return { rows, expected: expectedMasterRatings({ reviews, listings, values, masterItems }) };
 }
 
@@ -763,11 +1361,16 @@ export async function runReviewValuesJob(
     wait?: (ms: number) => Promise<unknown>;
   } = {}
 ): Promise<ReviewValuesResult> {
-  const apply = options.apply === true;
+  const safeOptions = isPlainRecord(options) ? options : {};
+  const apply = ownProp(safeOptions, 'apply') === true;
+  const rawMasterId = ownProp(safeOptions, 'masterId');
   const only =
-    options.masterId === undefined || options.masterId === null
+    rawMasterId === undefined || rawMasterId === null
       ? null
-      : parseStrictMasterUuid(options.masterId, '--master');
+      : parseStrictMasterUuid(rawMasterId, '--master');
+  const rawWait = ownProp(safeOptions, 'wait');
+  const waitFn =
+    typeof rawWait === 'function' ? (rawWait as (ms: number) => Promise<unknown>) : sleep;
 
   // One master: its listings first, then their reviews. Otherwise every scored review.
   const scopedListings =
@@ -778,8 +1381,10 @@ export async function runReviewValuesJob(
         ]);
   const reviews =
     scopedListings === null
-      ? await fetchByKey<ValueReviewRow>(supabase, 'reviews', REVIEW_COLUMNS, 'id', query =>
-          query.in('origin', SCORED_REVIEW_ORIGINS)
+      ? sanitizePlainRows<ValueReviewRow>(
+          await fetchByKey<ValueReviewRow>(supabase, 'reviews', REVIEW_COLUMNS, 'id', query =>
+            query.in('origin', SCORED_REVIEW_ORIGIN_LIST)
+          )
         )
       : (
           await selectIn<ValueReviewRow>(
@@ -787,14 +1392,23 @@ export async function runReviewValuesJob(
             'reviews',
             REVIEW_COLUMNS,
             'product_id',
-            scopedListings.map(l => l.id)
+            scopedListings
+              .map(l => readOwnNonEmptyId(l, 'id'))
+              .filter((id): id is string => id !== null)
           )
-        ).filter(r => SCORED_REVIEW_ORIGINS.includes(r.origin ?? ''));
-  const reviewIds = reviews.map(r => r.id);
+        ).filter(r => {
+          const origin = ownProp(r, 'origin');
+          return typeof origin === 'string' && SCORED_REVIEW_ORIGINS.has(origin);
+        });
+  const reviewIds = reviews
+    .map(r => readOwnNonEmptyId(r, 'id'))
+    .filter((id): id is string => id !== null);
   const pointColumns = 'id, review_id, kind, criterion_key, body, method';
   const points =
     only === null
-      ? await fetchByKey<ValuePointRow>(supabase, 'review_points', pointColumns, 'id')
+      ? sanitizePlainRows<ValuePointRow>(
+          await fetchByKey<ValuePointRow>(supabase, 'review_points', pointColumns, 'id')
+        )
       : await selectIn<ValuePointRow>(
           supabase,
           'review_points',
@@ -805,7 +1419,9 @@ export async function runReviewValuesJob(
   const valueColumns = 'review_id, value_score, value_breakdown';
   const stored =
     only === null
-      ? await fetchByKey<StoredValueRow>(supabase, 'review_values', valueColumns, 'review_id')
+      ? sanitizePlainRows<StoredValueRow>(
+          await fetchByKey<StoredValueRow>(supabase, 'review_values', valueColumns, 'review_id')
+        )
       : await selectIn<StoredValueRow>(
           supabase,
           'review_values',
@@ -821,10 +1437,14 @@ export async function runReviewValuesJob(
       'products',
       LISTING_COLUMNS,
       'id',
-      reviews.map(r => r.product_id).filter((id): id is string => !!id)
+      reviews.map(r => readOwnNonEmptyId(r, 'product_id')).filter((id): id is string => id !== null)
     ));
   const masterIds = [
-    ...new Set(listings.map(l => l.cluster_id).filter((id): id is string => !!id)),
+    ...new Set(
+      listings
+        .map(l => readOwnNonEmptyId(l, 'cluster_id'))
+        .filter((id): id is string => id !== null)
+    ),
   ];
   const masters = await selectIn<MasterScopeRow>(
     supabase,
@@ -833,19 +1453,29 @@ export async function runReviewValuesJob(
     'id',
     masterIds
   );
-  const categories = await fetchByKey<CategoryRow>(supabase, 'categories', 'id, slug', 'id');
+  const categories = sanitizePlainRows<CategoryRow>(
+    await fetchByKey<CategoryRow>(supabase, 'categories', 'id, slug', 'id')
+  );
 
   const values = buildReviewValues({ reviews, points, listings, masters, categories });
-  const masterOfListing = new Map(listings.map(l => [l.id, l.cluster_id]));
-  const changed = changedValues(
-    values,
-    stored,
-    new Map(reviews.map(r => [r.id, r.value_tier])),
-    new Map(
-      reviews.map(r => [r.id, (r.product_id ? masterOfListing.get(r.product_id) : null) ?? null])
-    ),
-    new Map(reviews.map(r => [r.id, normalizeEditedAt(r.edited_at)]))
-  );
+  const masterOfListing = new Map<string, string | null>();
+  for (const l of listings) {
+    const id = readOwnNonEmptyId(l, 'id');
+    if (!id) continue;
+    masterOfListing.set(id, readOwnNonEmptyId(l, 'cluster_id'));
+  }
+  const tierById = new Map<string, string | null>();
+  const masterById = new Map<string, string | null>();
+  const editedAtById = new Map<string, string | null>();
+  for (const r of reviews) {
+    const rId = readOwnNonEmptyId(r, 'id');
+    if (!rId) continue;
+    tierById.set(rId, readOwnString(r, 'value_tier'));
+    const pId = readOwnNonEmptyId(r, 'product_id');
+    masterById.set(rId, (pId ? masterOfListing.get(pId) : null) ?? null);
+    editedAtById.set(rId, normalizeEditedAt(ownProp(r, 'edited_at')));
+  }
+  const changed = changedValues(values, stored, tierById, masterById, editedAtById);
   const batches = batchValues(changed);
   logger.info(
     'review_values.plan',
@@ -856,7 +1486,7 @@ export async function runReviewValuesJob(
   let written = 0;
   if (apply) {
     for (const [index, batch] of batches.entries()) {
-      written += await storeBatch(supabase, batch, options.wait);
+      written += await storeBatch(supabase, batch, waitFn);
       logger.info(
         'review_values.batch',
         `Stored batch ${index + 1}/${batches.length} (${batch.length} rows).`,
@@ -868,23 +1498,32 @@ export async function runReviewValuesJob(
   // V5: in a dry run, the values stored now; after --apply, the values just stored.
   const effective = new Map<string, { weightCompleteness: unknown }>();
   for (const row of stored) {
-    effective.set(row.review_id, {
-      weightCompleteness: (row.value_breakdown as { weightCompleteness?: unknown } | null)
-        ?.weightCompleteness,
+    const reviewId = readOwnNonEmptyId(row, 'review_id');
+    if (!reviewId) continue;
+    const rawBreakdown = ownProp(row, 'value_breakdown');
+    effective.set(reviewId, {
+      weightCompleteness: isPlainRecord(rawBreakdown)
+        ? ownProp(rawBreakdown, 'weightCompleteness')
+        : undefined,
     });
   }
   if (apply) for (const row of changed) effective.set(row.id, row.breakdown);
   // A master with an Item is rated on the Item (#2118): the masters of the Items
   // these reviews touch are checked too, siblings without a review of their own.
   const itemIds = [
-    ...new Set(
-      [
-        ...masters.map(m => m.item_id),
-        // An Item reached only through listings (cluster_id NULL) has masters too.
-        ...listings.map(l => l.item_id),
-        ...reviews.filter(r => !r.product_id).map(r => r.item_id),
-      ].filter((id): id is string => !!id)
-    ),
+    ...new Set([
+      ...masters
+        .map(m => readOwnNonEmptyId(m, 'item_id'))
+        .filter((id): id is string => id !== null),
+      // An Item reached only through listings (cluster_id NULL) has masters too.
+      ...listings
+        .map(l => readOwnNonEmptyId(l, 'item_id'))
+        .filter((id): id is string => id !== null),
+      ...reviews
+        .filter(r => !readOwnNonEmptyId(r, 'product_id'))
+        .map(r => readOwnNonEmptyId(r, 'item_id'))
+        .filter((id): id is string => id !== null),
+    ]),
   ];
   const itemMasters =
     only === null
@@ -896,12 +1535,19 @@ export async function runReviewValuesJob(
           itemIds
         )
       : [];
-  const masterItems = new Map(
-    [...masters, ...itemMasters].map(m => [m.id, m.item_id ?? null] as const)
-  );
+  const masterItems = new Map<string, string | null>();
+  for (const m of [...masters, ...itemMasters]) {
+    const id = readOwnNonEmptyId(m, 'id');
+    if (!id) continue;
+    masterItems.set(id, readOwnNonEmptyId(m, 'item_id'));
+  }
   const expected = expectedMasterRatings({ reviews, listings, values: effective, masterItems });
   const ratedMasters = [
-    ...new Set([...expected.keys(), ...masterIds, ...itemMasters.map(m => m.id)]),
+    ...new Set([
+      ...expected.keys(),
+      ...masterIds,
+      ...itemMasters.map(m => readOwnNonEmptyId(m, 'id')).filter((id): id is string => id !== null),
+    ]),
   ];
   const current = await selectIn<MasterRatingRow>(
     supabase,
@@ -912,20 +1558,23 @@ export async function runReviewValuesJob(
   );
   // A one-master run reads that master's listings only, so an Item's other
   // listings and reviews are missing: its masters are always read again whole.
-  const suspects = current.filter(
-    row =>
-      !masterRatingMatches(row, expected.get(row.id)) ||
-      (only !== null && !!masterItems.get(row.id))
-  );
+  const suspects = current.filter(row => {
+    const id = readOwnNonEmptyId(row, 'id');
+    if (!id) return false;
+    return !masterRatingMatches(row, expected.get(id)) || (only !== null && !!masterItems.get(id));
+  });
   let staleMasters: string[] = [];
   if (suspects.length > 0) {
-    const again = await loadMasterRating(
-      supabase,
-      suspects.map(row => row.id)
-    );
+    const suspectIds = suspects
+      .map(row => readOwnNonEmptyId(row, 'id'))
+      .filter((id): id is string => id !== null);
+    const again = await loadMasterRating(supabase, suspectIds);
     staleMasters = again.rows
-      .filter(row => !masterRatingMatches(row, again.expected.get(row.id)))
-      .map(row => row.id)
+      .map(row => {
+        const id = readOwnNonEmptyId(row, 'id');
+        return id !== null && !masterRatingMatches(row, again.expected.get(id)) ? id : null;
+      })
+      .filter((id): id is string => id !== null)
       .sort();
   }
   if (staleMasters.length > 0) {
@@ -974,17 +1623,18 @@ if (isDirectExecution) {
   (async () => {
     const { apply, masterId } = parseReviewValuesArgs(process.argv.slice(2));
     const { createClient } = await import('@supabase/supabase-js');
-    const rawUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+    const rawUrl =
+      readEnvString(process.env, 'SUPABASE_URL') ||
+      readEnvString(process.env, 'NEXT_PUBLIC_SUPABASE_URL');
     // The publishable key plus the worker user's sign-in: its access token
     // carries the rate_worker role, which reads the review tables and writes
     // values only through rate.store_review_values.
     const key = (
-      process.env.SUPABASE_PUBLISHABLE_KEY ||
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-      ''
+      readEnvString(process.env, 'SUPABASE_PUBLISHABLE_KEY') ||
+      readEnvString(process.env, 'NEXT_PUBLIC_SUPABASE_ANON_KEY')
     ).trim();
-    const email = (process.env.RATE_WORKER_EMAIL || '').trim();
-    const password = process.env.RATE_WORKER_PASSWORD || '';
+    const email = readEnvString(process.env, 'RATE_WORKER_EMAIL').trim();
+    const password = readEnvString(process.env, 'RATE_WORKER_PASSWORD');
     if (!rawUrl.trim() || !key || !email || !password) {
       throw new Error(
         'Missing SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RATE_WORKER_EMAIL or RATE_WORKER_PASSWORD in environment.'
