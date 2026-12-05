@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ContentText from '../../components/elementary/ContentText';
+import SpecText from '../../components/elementary/SpecText';
 import { isVietnamese } from '../content-lang';
 import { localizeKeySpecText, stripSourceMarkup } from '../key-spec-text';
 import { localizeSpecValue, localizedSpecValue } from '../spec-localizer';
@@ -90,34 +90,31 @@ function main() {
     text: '45W wired',
   });
 
-  // ContentText with `spec` shows the English reading; without it, as stored.
+  // SpecText shows the English reading; other locales as stored.
   const html = (el: React.ReactElement) => renderToStaticMarkup(el);
   assert.equal(
     html(
-      React.createElement(ContentText, {
+      React.createElement(SpecText, {
         text: '45W có dây',
         locale: 'en',
-        spec: true,
       })
     ),
     '45W wired'
   );
   assert.equal(
     html(
-      React.createElement(ContentText, {
+      React.createElement(SpecText, {
         text: '45W có dây',
         locale: 'vi',
-        spec: true,
       })
     ),
     '45W có dây'
   );
   assert.equal(
     html(
-      React.createElement(ContentText, {
+      React.createElement(SpecText, {
         text: 'Chính hãng',
         locale: 'en',
-        spec: true,
       })
     ),
     '<span lang="vi">Chính hãng</span>'
@@ -161,13 +158,21 @@ function main() {
     assert.equal(localizeKeySpecText(vi, 'en').text, en, vi);
   }
 
-  // Client components import ContentText, so it must not pull the whole spec
-  // table into their bundles: the product page has a phone budget
-  // (e2e/perf-budget.spec.ts).
+  // Many client components import ContentText, so it must not carry the
+  // phrase table into their bundles: the product page has a phone budget
+  // (e2e/perf-budget.spec.ts). Only SpecText does, and only the leaderboard,
+  // hero and inspect components import it.
   const read = (rel: string) => readFileSync(join(here, rel), 'utf8');
   const contentText = read('../../components/elementary/ContentText.tsx');
-  assert.doesNotMatch(contentText, /spec-localizer/);
-  assert.match(contentText, /key-spec-text/);
+  assert.doesNotMatch(contentText, /spec-localizer|key-spec-text|SpecText/);
+  assert.match(
+    read('../../components/elementary/SpecText.tsx'),
+    /key-spec-text/
+  );
+  assert.doesNotMatch(
+    read('../../components/elementary/SpecText.tsx'),
+    /spec-localizer/
+  );
 
   // The cards, the leaderboard rows and the inspectors read key specs through
   // the localizer.
@@ -184,14 +189,20 @@ function main() {
   }
   const board = read('../../components/leaderboard/LeaderboardExplorer.tsx');
   assert.equal(
-    (board.match(/text=\{keySpecs\.chip\}[^>]*spec/g) ?? []).length,
+    (board.match(/<SpecText\s+text=\{keySpecs\.chip\}/g) ?? []).length,
     2
   );
   assert.match(
     board,
-    /text=\{keySpecs\.battery\}\s*locale=\{locale\}\s*spec/,
+    /<SpecText\s+text=\{keySpecs\.battery\}/,
     'leaderboard battery'
   );
+  for (const rel of [
+    '../../components/inspect/DeepInspectWorkspace.tsx',
+    '../../components/home/HeroSearchInspector.tsx',
+  ]) {
+    assert.match(read(rel), /<SpecText\b/, rel);
+  }
 
   // Adversarial input stays linear in en too (ReDoS guard, < 50 ms each).
   for (const input of [

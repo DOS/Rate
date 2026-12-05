@@ -96,6 +96,7 @@ import {
   BsXLg,
 } from 'react-icons/bs';
 import ContentText from '@/components/elementary/ContentText';
+import SpecText from '@/components/elementary/SpecText';
 import { firstImageUrl, productImageUrl } from '@/lib/rate-domain-core';
 import {
   formatListingPrice,
@@ -1322,10 +1323,9 @@ export default function HeroSearchInspector({
                                         aria-hidden="true"
                                         className="mr-[4px] inline"
                                       />
-                                      <ContentText
+                                      <SpecText
                                         text={keySpecs.chip}
                                         locale={locale}
-                                        spec
                                       />
                                     </span>
                                   )}
