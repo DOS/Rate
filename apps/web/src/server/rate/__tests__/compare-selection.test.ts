@@ -4,6 +4,7 @@ import { resetRateClientForTests } from '@/lib/rate-api';
 import {
   getComparePageSelection,
   getRequestedComparison,
+  parseCompareSlugs,
 } from '../compare-selection';
 
 function master(
@@ -145,10 +146,15 @@ beforeEach(() => {
       return Response.json(
         published
           .filter((row) => wantedIds.has(String(row.id)))
-          .map((row) => ({
-            id: row.id,
-            item_id: 'item_id' in row ? row.item_id : null,
-          }))
+          .map((row) => {
+            const itemId = Object.prototype.hasOwnProperty.call(row, 'item_id')
+              ? (row as Record<string, unknown>).item_id
+              : null;
+            return {
+              id: row.id,
+              item_id: typeof itemId === 'string' ? itemId : null,
+            };
+          })
       );
     }
     const slugFilter = query.get('slug') ?? '';
@@ -169,12 +175,12 @@ beforeEach(() => {
               .split(',')
               .map((s) => s.replace(/^"|"$/g, ''))
           );
-      const variants = published.filter(
-        (row) =>
-          'item_id' in row &&
-          typeof row.item_id === 'string' &&
-          wantedItems.has(row.item_id)
-      );
+      const variants = published.filter((row) => {
+        const itemId = Object.prototype.hasOwnProperty.call(row, 'item_id')
+          ? (row as Record<string, unknown>).item_id
+          : null;
+        return typeof itemId === 'string' && wantedItems.has(itemId);
+      });
       return Response.json(Number(query.get('offset')) > 0 ? [] : variants);
     }
     if (slugFilter.startsWith('in.(')) {
@@ -468,4 +474,327 @@ test('tokenless /compare deduplicates multiple variants of the same Item under R
     fallbackDefaults.initialProducts.map((row) => row.slug),
     ['acme-256gb', 'acme-128gb', 'peer-128gb']
   );
+});
+
+test('parseCompareSlugs rejects malformed inputs, sparse holes, Array.prototype[0], and prototype keys', () => {
+  assert.deepEqual(
+    parseCompareSlugs(' first , acme@256gb , first , peer , last , extra '),
+    ['first', 'acme@256gb', 'peer', 'last']
+  );
+  assert.deepEqual(parseCompareSlugs(['first,last', 'ignored']), [
+    'first',
+    'last',
+  ]);
+  assert.deepEqual(parseCompareSlugs(undefined), []);
+  assert.deepEqual(parseCompareSlugs(null as never), []);
+  assert.deepEqual(parseCompareSlugs(123 as never), []);
+  assert.deepEqual(parseCompareSlugs({ slugs: 'first' } as never), []);
+  assert.deepEqual(parseCompareSlugs(new Map([['0', 'first']]) as never), []);
+  assert.deepEqual(parseCompareSlugs([123 as never]), []);
+  assert.deepEqual(
+    parseCompareSlugs(
+      '__proto__,constructor,prototype,toString,valueOf,hasOwnProperty,CONSTRUCTOR,ToString,__proto__@128gb,toString@256gb,first,last'
+    ),
+    ['first', 'last']
+  );
+
+  const sparseInput: string[] = [];
+  sparseInput[1] = 'first,last';
+  const hadProtoZero = Object.prototype.hasOwnProperty.call(Array.prototype, 0);
+  const prevProtoZero = Object.getOwnPropertyDescriptor(Array.prototype, 0);
+  try {
+    Object.defineProperty(Array.prototype, 0, {
+      value: 'evil-slug',
+      configurable: true,
+      writable: true,
+    });
+    assert.deepEqual(parseCompareSlugs(sparseInput), []);
+  } finally {
+    if (hadProtoZero && prevProtoZero) {
+      Object.defineProperty(Array.prototype, 0, prevProtoZero);
+    } else {
+      delete (Array.prototype as unknown as Record<number, unknown>)[0];
+    }
+  }
+});
+
+test('getRequestedComparison and getComparePageSelection guard malformed, non-plain, and sparse inputs', async () => {
+  const malformedParams = [
+    null,
+    undefined,
+    123,
+    ['first'],
+    new Date(),
+    new Map([['slugs', 'first']]),
+  ];
+  for (const bad of malformedParams) {
+    const page = await getComparePageSelection(bad as never);
+    assert.equal(page.hasExplicitSlugs, false);
+    assert.equal(page.activeCategory, 'smartphones');
+    assert.deepEqual(
+      page.initialProducts.map((row) => row.slug),
+      ['last', 'acme-128gb', 'other-retail-1tb']
+    );
+  }
+
+  for (const badTokens of [
+    null,
+    undefined,
+    'first',
+    { 0: 'first', length: 1 },
+  ]) {
+    const res = await getRequestedComparison(badTokens as never, {});
+    assert.deepEqual(res, { products: [], resolvedSelection: undefined });
+  }
+
+  const unsafeTokens = await getRequestedComparison(
+    [
+      '__proto__',
+      'constructor',
+      'prototype',
+      'toString',
+      'valueOf',
+      'hasOwnProperty',
+      '__proto__@128gb',
+      'toString@256gb',
+      123 as never,
+      null as never,
+    ],
+    {}
+  );
+  assert.deepEqual(unsafeTokens, {
+    products: [],
+    resolvedSelection: undefined,
+  });
+
+  const sparseTokens: string[] = [];
+  sparseTokens[1] = 'first';
+  sparseTokens[3] = 'last';
+  const sparseHint: string[] = [];
+  sparseHint[1] = 'acme-256gb';
+  const sparseSlugs: string[] = [];
+  sparseSlugs[1] = 'acme-256gb';
+  const sparseCat: string[] = [];
+  sparseCat[1] = 'tablets';
+
+  const hadProtoZero = Object.prototype.hasOwnProperty.call(Array.prototype, 0);
+  const prevProtoZero = Object.getOwnPropertyDescriptor(Array.prototype, 0);
+  try {
+    Object.defineProperty(Array.prototype, 0, {
+      value: 'acme-256gb',
+      configurable: true,
+      writable: true,
+    });
+    const comparison = await getRequestedComparison(sparseTokens, {
+      'variant.first': sparseHint,
+    });
+    assert.deepEqual(
+      comparison.products.map((row) => row.slug),
+      ['first', 'last']
+    );
+
+    const page = await getComparePageSelection({
+      slugs: sparseSlugs,
+      cat: sparseCat,
+    });
+    assert.equal(page.hasExplicitSlugs, false);
+    assert.equal(page.activeCategory, 'smartphones');
+  } finally {
+    if (hadProtoZero && prevProtoZero) {
+      Object.defineProperty(Array.prototype, 0, prevProtoZero);
+    } else {
+      delete (Array.prototype as unknown as Record<number, unknown>)[0];
+    }
+  }
+});
+
+test('Object.create(null) params achieve parity with plain objects and ignore unsafe own keys', async () => {
+  const plainParams = {
+    slugs: 'first,acme@1024gb,__proto__,toString',
+    cat: 'tablets',
+    'variant.acme@1024gb': '_retail-1tb',
+  };
+  const nullProtoParams = Object.assign(
+    Object.create(null),
+    plainParams
+  ) as Record<string, string | string[] | undefined>;
+  Object.defineProperty(nullProtoParams, '__proto__', {
+    value: 'evil',
+    enumerable: true,
+    configurable: true,
+  });
+  Object.defineProperty(nullProtoParams, 'constructor', {
+    value: 'evil',
+    enumerable: true,
+    configurable: true,
+  });
+  Object.defineProperty(nullProtoParams, 'toString', {
+    value: 'evil',
+    enumerable: true,
+    configurable: true,
+  });
+
+  const plainPage = await getComparePageSelection(plainParams);
+  const nullProtoPage = await getComparePageSelection(nullProtoParams);
+  assert.deepEqual(nullProtoPage, plainPage);
+  assert.deepEqual(
+    nullProtoPage.initialProducts.map((row) => row.slug),
+    ['first', '_retail-1tb']
+  );
+
+  const plainReq = await getRequestedComparison(
+    ['acme@1024gb', 'last'],
+    plainParams
+  );
+  const nullProtoReq = await getRequestedComparison(
+    ['acme@1024gb', 'last'],
+    nullProtoParams
+  );
+  assert.deepEqual(nullProtoReq, plainReq);
+
+  const tokenlessPlain = await getComparePageSelection({ cat: 'tablets' });
+  const tokenlessNullProto = await getComparePageSelection(
+    Object.assign(Object.create(null), { cat: 'tablets' })
+  );
+  assert.deepEqual(tokenlessNullProto, tokenlessPlain);
+  assert.equal(tokenlessNullProto.activeCategory, 'tablets');
+});
+
+test('Object.prototype and Array.prototype pollution cannot leak into compare selection', async () => {
+  const pollutedKeys = [
+    'slugs',
+    'cat',
+    'category',
+    'variant.first',
+    'variant.acme@256gb',
+    'error',
+    'item_id',
+    'item_slug',
+    'id',
+    'metadata',
+    'specifications',
+  ] as const;
+  const prevDescriptors = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of pollutedKeys) {
+    prevDescriptors.set(
+      key,
+      Object.getOwnPropertyDescriptor(Object.prototype, key)
+    );
+  }
+  const hadProtoZero = Object.prototype.hasOwnProperty.call(Array.prototype, 0);
+  const prevProtoZero = Object.getOwnPropertyDescriptor(Array.prototype, 0);
+
+  try {
+    Object.defineProperty(Object.prototype, 'slugs', {
+      value: 'acme',
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(Object.prototype, 'cat', {
+      value: 'tablets',
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(Object.prototype, 'category', {
+      value: 'tablets',
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(Object.prototype, 'variant.first', {
+      value: 'acme-256gb',
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(Object.prototype, 'variant.acme@256gb', {
+      value: '_retail-1tb',
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(Object.prototype, 'error', {
+      value: { message: 'polluted-error' },
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(Object.prototype, 'item_id', {
+      value: 'acme-item',
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(Object.prototype, 'item_slug', {
+      value: 'polluted-item-slug',
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(Object.prototype, 'id', {
+      value: 'acme-128gb',
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(Object.prototype, 'metadata', {
+      value: { category_slug: 'tablets' },
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(Object.prototype, 'specifications', {
+      value: { category_slug: 'tablets' },
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(Array.prototype, 0, {
+      value: 'acme-256gb',
+      configurable: true,
+      writable: true,
+    });
+
+    // Legacy mode: ignores Object.prototype.slugs, cat, category, variant.*, error
+    const legacyPage = await getComparePageSelection({});
+    assert.equal(legacyPage.hasExplicitSlugs, false);
+    assert.equal(legacyPage.activeCategory, 'smartphones');
+    assert.deepEqual(
+      legacyPage.initialProducts.map((row) => row.slug),
+      ['last', 'acme-128gb', 'other-retail-1tb']
+    );
+
+    const legacyReq = await getRequestedComparison(
+      ['first', 'peer', 'last'],
+      {}
+    );
+    assert.deepEqual(
+      legacyReq.products.map((row) => row.slug),
+      ['first', 'peer-128gb', 'last']
+    );
+
+    // Item model mode: ignores Object.prototype.item_id (no false duplicate
+    // suppression) and ignores Object.prototype.item_slug on unlinked rows.
+    process.env.RATE_ITEM_MODEL = 'item';
+    publishedItems = [acmeItem];
+    const itemReq = await getRequestedComparison(['first', 'last'], {});
+    assert.deepEqual(itemReq.resolvedSelection, ['first', 'last']);
+    assert.deepEqual(
+      itemReq.products.map((row) => row.slug),
+      ['first', 'last']
+    );
+
+    const itemPage = await getComparePageSelection({});
+    assert.equal(itemPage.activeCategory, 'smartphones');
+    const firstRow = itemPage.initialProducts[0] as Record<string, unknown>;
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(firstRow, 'item_slug'),
+      false
+    );
+  } finally {
+    for (const key of pollutedKeys) {
+      const prev = prevDescriptors.get(key);
+      if (prev) {
+        Object.defineProperty(Object.prototype, key, prev);
+      } else {
+        delete (Object.prototype as Record<string, unknown>)[key];
+      }
+    }
+    if (hadProtoZero && prevProtoZero) {
+      Object.defineProperty(Array.prototype, 0, prevProtoZero);
+    } else {
+      delete (Array.prototype as unknown as Record<number, unknown>)[0];
+    }
+  }
 });
