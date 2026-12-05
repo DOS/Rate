@@ -423,9 +423,18 @@ async function main() {
     )[1]?.value,
     'Měsíčně'
   );
+  // The two big cities read in en and cs (DOS/Rate#2798); other Vietnamese
+  // text is still marked `lang="vi"`.
+  const hanoiEn = buildCustomFieldDisplayRows(
+    { datacenter_location: 'Hà Nội' },
+    'vps-hosting',
+    'en'
+  )[0];
+  assert.equal(hanoiEn?.value, 'Hanoi');
+  assert.equal(hanoiEn?.lang, undefined);
   assert.equal(
     buildCustomFieldDisplayRows(
-      { datacenter_location: 'Hà Nội' },
+      { datacenter_location: 'Khu công nghệ cao Hòa Lạc' },
       'vps-hosting',
       'en'
     )[0]?.lang,
