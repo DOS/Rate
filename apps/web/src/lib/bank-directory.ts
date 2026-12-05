@@ -50,34 +50,139 @@ export interface BankDirectoryClient {
   from: (table: string) => BankDirectoryQuery;
 }
 
-function resolveClient(deps?: {
-  readonly client?: BankDirectoryClient;
-}): BankDirectoryClient {
-  return deps?.client ?? (getRateClient() as unknown as BankDirectoryClient);
-}
-
-function emptyNullProtoRecord(): Record<string, number> {
-  return Object.create(null) as Record<string, number>;
-}
-
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
 }
 
-function isMissingBankRpcOrSchemaError(
-  error:
-    { code?: unknown; message?: unknown; status?: unknown } | null | undefined
-): boolean {
+function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
+  return Object.prototype.hasOwnProperty.call(arr, index);
+}
+
+function denseArrayElements(value: unknown): unknown[] {
+  if (!Array.isArray(value)) return [];
+  const out: unknown[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    if (hasOwnIndex(value, i)) {
+      out.push(value[i]);
+    }
+  }
+  return out;
+}
+
+function resolveClientMethod<T extends (...args: never[]) => unknown>(
+  target: object,
+  methodName: 'rpc' | 'from'
+): T | null {
+  let cur: object | null = target;
+  while (cur && cur !== Object.prototype) {
+    if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+      const fn = (cur as Record<string, unknown>)[methodName];
+      return typeof fn === 'function' ? (fn as T) : null;
+    }
+    cur = Object.getPrototypeOf(cur);
+  }
+  return null;
+}
+
+function wrapBankClient(candidate: unknown): BankDirectoryClient | null {
+  if (
+    typeof candidate !== 'object' ||
+    candidate === null ||
+    Array.isArray(candidate)
+  ) {
+    return null;
+  }
+  const rpc = resolveClientMethod<BankDirectoryClient['rpc']>(candidate, 'rpc');
+  const from = resolveClientMethod<BankDirectoryClient['from']>(
+    candidate,
+    'from'
+  );
+  if (!rpc && !from) {
+    return null;
+  }
+  return {
+    rpc: rpc
+      ? (...args) => rpc.apply(candidate, args)
+      : () => {
+          throw new Error('BankDirectoryClient.rpc is not a function');
+        },
+    from: from
+      ? (...args) => from.apply(candidate, args)
+      : () => {
+          throw new Error('BankDirectoryClient.from is not a function');
+        },
+  };
+}
+
+function resolveClient(deps?: {
+  readonly client?: BankDirectoryClient;
+}): BankDirectoryClient {
+  if (isPlainRecord(deps)) {
+    const wrapped = wrapBankClient(ownProp(deps, 'client'));
+    if (wrapped) {
+      return wrapped;
+    }
+  }
+  return getRateClient() as unknown as BankDirectoryClient;
+}
+
+function emptyNullProtoRecord(): Record<string, number> {
+  return Object.create(null) as Record<string, number>;
+}
+
+function readDbResponse(raw: unknown): {
+  data: unknown;
+  error: unknown;
+  hasError: boolean;
+} {
+  if (!isPlainRecord(raw)) {
+    return { data: null, error: null, hasError: false };
+  }
+  const rawError = ownProp(raw, 'error');
+  const hasError = Boolean(rawError);
+  return {
+    data: ownProp(raw, 'data'),
+    error: hasError ? rawError : null,
+    hasError,
+  };
+}
+
+function readErrorDetails(error: unknown): {
+  code: unknown;
+  message: string | undefined;
+  status: unknown;
+} {
+  if (!isPlainRecord(error)) {
+    return {
+      code: undefined,
+      message:
+        typeof error === 'string' && error.length > 0 ? error : undefined,
+      status: undefined,
+    };
+  }
+  const rawMessage = ownProp(error, 'message');
+  return {
+    code: ownProp(error, 'code'),
+    message: typeof rawMessage === 'string' ? rawMessage : undefined,
+    status: ownProp(error, 'status'),
+  };
+}
+
+function isMissingBankRpcOrSchemaError(error: unknown): boolean {
   if (!isPlainRecord(error)) return false;
-  if (isItemRelationsMissingSchemaError({ code: ownProp(error, 'code') })) {
+  const { code, message, status } = readErrorDetails(error);
+  if (isItemRelationsMissingSchemaError({ code })) {
     return true;
   }
-  if (ownProp(error, 'status') === 404) return true;
-  const message = ownProp(error, 'message');
+  if (status === 404) return true;
   if (
     typeof message === 'string' &&
     /could not find the function|schema cache|does not exist/i.test(message)
@@ -87,6 +192,39 @@ function isMissingBankRpcOrSchemaError(
   return false;
 }
 
+function throwOrIgnoreMissingSchema(
+  error: unknown,
+  logMessage: string,
+  errorSubject: string,
+  extraContext?: Record<string, unknown>
+): void {
+  if (isMissingBankRpcOrSchemaError(error)) {
+    return;
+  }
+  const { code, message } = readErrorDetails(error);
+  log.error(logMessage, {
+    ...extraContext,
+    code,
+    message,
+  });
+  throw new RateDataUnavailableError(
+    errorSubject,
+    message !== undefined ? { message } : null
+  );
+}
+
+function parseFacetCount(rawCountField: unknown): number | null {
+  const rawCount =
+    typeof rawCountField === 'number'
+      ? rawCountField
+      : typeof rawCountField === 'string' && rawCountField.trim() !== ''
+        ? Number(rawCountField.trim())
+        : Number.NaN;
+  if (!Number.isFinite(rawCount) || rawCount <= 0) return null;
+  const floored = Math.floor(rawCount);
+  return floored > 0 ? floored : null;
+}
+
 /**
  * Normalizes `rate.get_bank_type_facets()` JSONB/array payload into canonical,
  * ordered facets with positive counts.
@@ -94,19 +232,13 @@ function isMissingBankRpcOrSchemaError(
 export function normalizeBankTypeFacets(raw: unknown): BankTypeFacet[] {
   if (!Array.isArray(raw)) return [];
   const countsByType = new Map<BankTypeCode, number>();
-  for (const row of raw) {
+  for (const row of denseArrayElements(raw)) {
     if (!isPlainRecord(row)) continue;
     const cleanType = sanitizeBankType(ownProp(row, 'bank_type'));
     if (!cleanType) continue;
     const rawCountField = ownProp(row, 'bank_count') ?? ownProp(row, 'count');
-    const rawCount =
-      typeof rawCountField === 'number'
-        ? rawCountField
-        : typeof rawCountField === 'string' && rawCountField.trim() !== ''
-          ? Number(rawCountField.trim())
-          : Number.NaN;
-    if (!Number.isFinite(rawCount) || rawCount <= 0) continue;
-    const safeCount = Math.floor(rawCount);
+    const safeCount = parseFacetCount(rawCountField);
+    if (safeCount === null) continue;
     countsByType.set(
       cleanType,
       Math.max(countsByType.get(cleanType) ?? 0, safeCount)
@@ -124,7 +256,7 @@ function normalizeUuidList(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const entry of raw) {
+  for (const entry of denseArrayElements(raw)) {
     const candidate =
       typeof entry === 'string'
         ? entry
@@ -147,20 +279,17 @@ function normalizeUuidList(raw: unknown): string[] {
 export async function getBankTypeFacets(deps?: {
   readonly client?: BankDirectoryClient;
 }): Promise<BankTypeFacet[]> {
-  const { data, error } = await resolveClient(deps).rpc(
-    'get_bank_type_facets',
-    {}
+  const { data, error, hasError } = readDbResponse(
+    await resolveClient(deps).rpc('get_bank_type_facets', {})
   );
 
-  if (error) {
-    if (isMissingBankRpcOrSchemaError(error)) {
-      return [];
-    }
-    log.error('get_bank_type_facets RPC failed', {
-      code: error.code,
-      message: error.message,
-    });
-    throw new RateDataUnavailableError('bank type facets', error);
+  if (hasError) {
+    throwOrIgnoreMissingSchema(
+      error,
+      'get_bank_type_facets RPC failed',
+      'bank type facets'
+    );
+    return [];
   }
 
   return normalizeBankTypeFacets(data);
@@ -177,24 +306,35 @@ export async function getBankItemIdsByType(
   const cleanType = sanitizeBankType(bankType);
   if (!cleanType) return [];
 
-  const { data, error } = await resolveClient(deps).rpc(
-    'get_bank_item_ids_by_type',
-    { p_bank_type: cleanType }
+  const { data, error, hasError } = readDbResponse(
+    await resolveClient(deps).rpc('get_bank_item_ids_by_type', {
+      p_bank_type: cleanType,
+    })
   );
 
-  if (error) {
-    if (isMissingBankRpcOrSchemaError(error)) {
-      return [];
-    }
-    log.error('get_bank_item_ids_by_type RPC failed', {
-      bankType: cleanType,
-      code: error.code,
-      message: error.message,
-    });
-    throw new RateDataUnavailableError('bank type filter', error);
+  if (hasError) {
+    throwOrIgnoreMissingSchema(
+      error,
+      'get_bank_item_ids_by_type RPC failed',
+      'bank type filter',
+      { bankType: cleanType }
+    );
+    return [];
   }
 
   return normalizeUuidList(data);
+}
+
+function collectValidBankSlugs(bankSlugs: unknown): string[] {
+  if (!Array.isArray(bankSlugs)) return [];
+  const slugSet = new Set<string>();
+  for (const rawSlug of denseArrayElements(bankSlugs)) {
+    const clean = sanitizeRelationSlug(rawSlug);
+    if (clean) {
+      slugSet.add(clean);
+    }
+  }
+  return Array.from(slugSet);
 }
 
 /**
@@ -206,31 +346,33 @@ export async function getBankProductCountsBatch(
   bankSlugs: readonly string[],
   deps?: { readonly client?: BankDirectoryClient }
 ): Promise<Record<string, number>> {
-  const cleanSlugs = Array.from(
-    new Set(bankSlugs.map((slug) => sanitizeRelationSlug(slug)).filter(Boolean))
-  ).slice(0, 250);
+  const cleanSlugs = collectValidBankSlugs(bankSlugs).slice(0, 250);
   if (cleanSlugs.length === 0) return emptyNullProtoRecord();
 
   const db = resolveClient(deps);
-  const { data: catRows, error: catError } = await db
-    .from('categories')
-    .select('id, slug')
-    .in('slug', ['banks', ...BANK_PRODUCT_SOURCE_CATEGORIES]);
+  const {
+    data: catRows,
+    error: catError,
+    hasError: hasCatError,
+  } = readDbResponse(
+    await db
+      .from('categories')
+      .select('id, slug')
+      .in('slug', ['banks', ...BANK_PRODUCT_SOURCE_CATEGORIES])
+  );
 
-  if (catError) {
-    if (isMissingBankRpcOrSchemaError(catError)) {
-      return emptyNullProtoRecord();
-    }
-    log.error('bank product count category lookup failed', {
-      code: catError.code,
-      message: catError.message,
-    });
-    throw new RateDataUnavailableError('bank product counts', catError);
+  if (hasCatError) {
+    throwOrIgnoreMissingSchema(
+      catError,
+      'bank product count category lookup failed',
+      'bank product counts'
+    );
+    return emptyNullProtoRecord();
   }
 
   let banksCategoryId: string | null = null;
   const allowedProductCategoryIds = new Set<string>();
-  for (const row of Array.isArray(catRows) ? catRows : []) {
+  for (const row of denseArrayElements(catRows)) {
     if (!isPlainRecord(row)) continue;
     const id = sanitizeRelationUuid(ownProp(row, 'id'));
     const rawSlug = ownProp(row, 'slug');
@@ -251,25 +393,25 @@ export async function getBankProductCountsBatch(
   const itemIdToSlug = new Map<string, string>();
   for (let i = 0; i < cleanSlugs.length; i += BANK_COUNT_CHUNK_SIZE) {
     const chunk = cleanSlugs.slice(i, i + BANK_COUNT_CHUNK_SIZE);
-    const { data, error } = await db
-      .from('items')
-      .select('id, slug')
-      .eq('status', 'published')
-      .eq('category_id', banksCategoryId)
-      .in('slug', chunk);
+    const { data, error, hasError } = readDbResponse(
+      await db
+        .from('items')
+        .select('id, slug')
+        .eq('status', 'published')
+        .eq('category_id', banksCategoryId)
+        .in('slug', chunk)
+    );
 
-    if (error) {
-      if (isMissingBankRpcOrSchemaError(error)) {
-        return emptyNullProtoRecord();
-      }
-      log.error('bank product count target items lookup failed', {
-        code: error.code,
-        message: error.message,
-      });
-      throw new RateDataUnavailableError('bank product counts', error);
+    if (hasError) {
+      throwOrIgnoreMissingSchema(
+        error,
+        'bank product count target items lookup failed',
+        'bank product counts'
+      );
+      return emptyNullProtoRecord();
     }
 
-    for (const row of Array.isArray(data) ? data : []) {
+    for (const row of denseArrayElements(data)) {
       if (!isPlainRecord(row)) continue;
       const id = sanitizeRelationUuid(ownProp(row, 'id'));
       const slug = sanitizeRelationSlug(ownProp(row, 'slug'));
@@ -289,30 +431,34 @@ export async function getBankProductCountsBatch(
     for (let page = 0; page < BANK_REL_MAX_PAGES; page++) {
       const from = page * BANK_REL_PAGE_SIZE;
       const to = from + BANK_REL_PAGE_SIZE - 1;
-      const { data, error } = await db
-        .from('item_relations')
-        .select('target_item_id, source_item_id')
-        .eq('relation_type', 'issued_by')
-        .eq('status', 'published')
-        .in('target_item_id', chunk)
-        .order('target_item_id', { ascending: true })
-        .order('source_item_id', { ascending: true })
-        .range(from, to);
+      const { data, error, hasError } = readDbResponse(
+        await db
+          .from('item_relations')
+          .select('target_item_id, source_item_id')
+          .eq('relation_type', 'issued_by')
+          .eq('status', 'published')
+          .in('target_item_id', chunk)
+          .order('target_item_id', { ascending: true })
+          .order('source_item_id', { ascending: true })
+          .range(from, to)
+      );
 
-      if (error) {
-        if (isMissingBankRpcOrSchemaError(error)) {
-          return emptyNullProtoRecord();
-        }
-        log.error('bank product count relations lookup failed', {
-          code: error.code,
-          message: error.message,
-        });
-        throw new RateDataUnavailableError('bank product counts', error);
+      if (hasError) {
+        throwOrIgnoreMissingSchema(
+          error,
+          'bank product count relations lookup failed',
+          'bank product counts'
+        );
+        return emptyNullProtoRecord();
       }
 
-      const rows = Array.isArray(data) ? data : [];
-      for (const row of rows) {
+      const rawRows = Array.isArray(data) ? data : [];
+      for (const row of denseArrayElements(rawRows)) {
         if (!isPlainRecord(row)) continue;
+        const rawRelType = ownProp(row, 'relation_type');
+        if (rawRelType !== undefined && rawRelType !== 'issued_by') {
+          continue;
+        }
         const targetId = sanitizeRelationUuid(ownProp(row, 'target_item_id'));
         const sourceId = sanitizeRelationUuid(ownProp(row, 'source_item_id'));
         if (!targetId || !sourceId || !itemIdToSlug.has(targetId)) continue;
@@ -325,7 +471,7 @@ export async function getBankProductCountsBatch(
         allSourceIds.add(sourceId);
       }
 
-      if (rows.length < BANK_REL_PAGE_SIZE) break;
+      if (rawRows.length < BANK_REL_PAGE_SIZE) break;
     }
   }
 
@@ -336,25 +482,25 @@ export async function getBankProductCountsBatch(
   const allowedCategoryIdList = Array.from(allowedProductCategoryIds);
   for (let i = 0; i < candidateSources.length; i += BANK_SOURCE_CHUNK_SIZE) {
     const sourceChunk = candidateSources.slice(i, i + BANK_SOURCE_CHUNK_SIZE);
-    const { data, error } = await db
-      .from('items')
-      .select('id, category_id')
-      .eq('status', 'published')
-      .in('category_id', allowedCategoryIdList)
-      .in('id', sourceChunk);
+    const { data, error, hasError } = readDbResponse(
+      await db
+        .from('items')
+        .select('id, category_id')
+        .eq('status', 'published')
+        .in('category_id', allowedCategoryIdList)
+        .in('id', sourceChunk)
+    );
 
-    if (error) {
-      if (isMissingBankRpcOrSchemaError(error)) {
-        return emptyNullProtoRecord();
-      }
-      log.error('bank product source verification failed', {
-        code: error.code,
-        message: error.message,
-      });
-      throw new RateDataUnavailableError('bank product counts', error);
+    if (hasError) {
+      throwOrIgnoreMissingSchema(
+        error,
+        'bank product source verification failed',
+        'bank product counts'
+      );
+      return emptyNullProtoRecord();
     }
 
-    for (const row of Array.isArray(data) ? data : []) {
+    for (const row of denseArrayElements(data)) {
       if (!isPlainRecord(row)) continue;
       const sourceId = sanitizeRelationUuid(ownProp(row, 'id'));
       const sourceCatId = sanitizeRelationUuid(ownProp(row, 'category_id'));
@@ -368,7 +514,7 @@ export async function getBankProductCountsBatch(
     }
   }
 
-  const counts = emptyNullProtoRecord();
+  const countBySlug = new Map<string, number>();
   for (const [targetId, slug] of itemIdToSlug.entries()) {
     const candidates = productsByBank.get(targetId);
     if (!candidates) continue;
@@ -379,8 +525,18 @@ export async function getBankProductCountsBatch(
       }
     }
     if (count > 0) {
-      counts[slug] = count;
+      countBySlug.set(slug, (countBySlug.get(slug) ?? 0) + count);
     }
+  }
+
+  const counts = emptyNullProtoRecord();
+  for (const [slug, count] of countBySlug.entries()) {
+    Object.defineProperty(counts, slug, {
+      value: count,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return counts;
 }
@@ -434,11 +590,7 @@ const _getCachedBankProductCountsBatch = cache((sortedCsv: string) =>
 export function getCachedBankProductCountsBatch(
   bankSlugs: readonly string[]
 ): Promise<Record<string, number>> {
-  const cleanSorted = Array.from(
-    new Set(bankSlugs.map((slug) => sanitizeRelationSlug(slug)).filter(Boolean))
-  )
-    .sort()
-    .slice(0, 250);
+  const cleanSorted = collectValidBankSlugs(bankSlugs).sort().slice(0, 250);
   if (cleanSorted.length === 0) return Promise.resolve(emptyNullProtoRecord());
   return _getCachedBankProductCountsBatch(cleanSorted.join(','));
 }
