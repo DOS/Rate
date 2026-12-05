@@ -59,6 +59,209 @@ const UUID_RE = STRICT_UUID_REGEX;
 const DEFAULT_WAIT_MINUTES = 30;
 const MAX_WAIT_MINUTES = 1440;
 const POLL_MS = 5_000;
+const MAX_DENSE_ARRAY_ITEMS = 50_000;
+const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function readOwnPropStrict(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  const value = readOwnPropStrict(obj, key);
+  return value === OWN_PROP_THREW ? undefined : value;
+}
+
+function denseArrayElements<T = unknown>(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): T[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  let rawLength = 0;
+  try {
+    rawLength = value.length;
+  } catch {
+    return [];
+  }
+  const safeMax =
+    typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
+      ? Math.min(maxItems, MAX_DENSE_ARRAY_ITEMS)
+      : MAX_DENSE_ARRAY_ITEMS;
+  const limit =
+    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
+      ? Math.min(rawLength, safeMax)
+      : 0;
+  const out: T[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        out.push(value[i] as T);
+      }
+    } catch {
+      // Skip elements whose index getter throws.
+    }
+  }
+  return out;
+}
+
+function resolveObjectMethod<T extends (...args: never[]) => unknown>(
+  obj: unknown,
+  methodName: string
+): T | null {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    Array.isArray(obj) ||
+    isUnsafeObjectKey(methodName)
+  ) {
+    return null;
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+        if (desc && 'value' in desc && typeof desc.value === 'function') {
+          return (desc.value as (...args: unknown[]) => unknown).bind(obj) as unknown as T;
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function callResolvedMethod(
+  target: unknown,
+  methodName: string,
+  context: string,
+  ...args: unknown[]
+): unknown {
+  const fn = resolveObjectMethod<(...a: unknown[]) => unknown>(target, methodName);
+  if (!fn) {
+    throw new Error(`${context}: method "${methodName}" is not available.`);
+  }
+  return fn(...args);
+}
+
+async function awaitResolvedResult(value: unknown): Promise<unknown> {
+  if (value instanceof Promise) {
+    return await value;
+  }
+  const thenFn = resolveObjectMethod<
+    (onFulfilled: (v: unknown) => void, onRejected: (err: unknown) => void) => unknown
+  >(value, 'then');
+  if (!thenFn) {
+    return value;
+  }
+  return await new Promise<unknown>((resolve, reject) => {
+    thenFn(resolve, reject);
+  });
+}
+
+function readSupabaseErrorMessage(rawError: unknown): string | null {
+  if (!rawError) return null;
+  if (typeof rawError === 'string') {
+    const cleaned = rawError
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return cleaned || 'unknown error';
+  }
+  if (
+    typeof rawError !== 'object' ||
+    Array.isArray(rawError) ||
+    rawError instanceof Date ||
+    rawError instanceof Map ||
+    rawError instanceof Set
+  ) {
+    return 'unknown error';
+  }
+  const msg = ownProp(rawError, 'message');
+  if (typeof msg === 'string') {
+    const cleaned = msg
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return cleaned || 'unknown error';
+  }
+  return 'unknown error';
+}
+
+function readSupabaseResponse(raw: unknown): {
+  data: unknown;
+  errorMessage: string | null;
+} {
+  if (
+    typeof raw !== 'object' ||
+    raw === null ||
+    Array.isArray(raw) ||
+    raw instanceof Date ||
+    raw instanceof Map ||
+    raw instanceof Set
+  ) {
+    return { data: null, errorMessage: null };
+  }
+  const errorMessage = readSupabaseErrorMessage(ownProp(raw, 'error'));
+  const data = ownProp(raw, 'data');
+  return {
+    data: data === undefined ? null : data,
+    errorMessage,
+  };
+}
+
+function readCleanString(obj: unknown, key: string): string | null {
+  const raw = ownProp(obj, key);
+  if (typeof raw !== 'string' || /\p{Cc}/u.test(raw)) return null;
+  return raw;
+}
+
+function readNonEmptyId(obj: unknown, key: string, rejectUnsafeKey = false): string | null {
+  const raw = readCleanString(obj, key);
+  if (!raw || !raw.trim()) return null;
+  if (rejectUnsafeKey && isUnsafeObjectKey(raw)) return null;
+  return raw;
+}
 
 export interface ProductPointsAiCliArgs {
   readonly apply: boolean;
@@ -90,15 +293,66 @@ export function parseProductPointsAiArgs(
   argv: readonly string[],
   env: Record<string, string | undefined> = process.env
 ): ProductPointsAiCliArgs {
+  if (!Array.isArray(argv)) {
+    throw new Error('CLI arguments must be an array.');
+  }
+  let argvLen = 0;
+  try {
+    argvLen = argv.length;
+  } catch {
+    throw new Error('CLI arguments length could not be read.');
+  }
+  if (!Number.isSafeInteger(argvLen) || argvLen < 0 || argvLen > MAX_DENSE_ARRAY_ITEMS) {
+    throw new Error('CLI arguments length is invalid.');
+  }
+  const safeArgs: string[] = [];
+  for (let i = 0; i < argvLen; i += 1) {
+    let hasOwn = false;
+    let rawArg: unknown;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(argv, i);
+      rawArg = hasOwn ? argv[i] : undefined;
+    } catch {
+      throw new Error('CLI argument could not be read.');
+    }
+    if (!hasOwn) {
+      throw new Error('CLI arguments must not be sparse.');
+    }
+    if (typeof rawArg !== 'string') {
+      throw new Error('CLI arguments must be strings.');
+    }
+    if (/\p{Cc}/u.test(rawArg)) {
+      throw new Error('CLI arguments must not contain control characters.');
+    }
+    safeArgs.push(rawArg);
+  }
+
+  const safeEnv: Record<string, string | undefined> = Object.create(null);
+  if (env === process.env || isPlainRecord(env)) {
+    const rawEnvHideAi = readOwnPropStrict(env, 'PRODUCT_POINTS_HIDE_AI');
+    if (rawEnvHideAi === OWN_PROP_THREW) {
+      throw new Error('PRODUCT_POINTS_HIDE_AI could not be read.');
+    }
+    if (rawEnvHideAi !== undefined) {
+      if (typeof rawEnvHideAi !== 'string') {
+        throw new Error('PRODUCT_POINTS_HIDE_AI must be true or false.');
+      }
+      if (/\p{Cc}/u.test(rawEnvHideAi)) {
+        throw new Error('PRODUCT_POINTS_HIDE_AI must not contain control characters.');
+      }
+      safeEnv.PRODUCT_POINTS_HIDE_AI = rawEnvHideAi;
+    }
+  }
+
   let apply = false;
   let force = false;
   let masterId: string | null = null;
   let waitMinutes: number | null = null;
   let hideAiSeen = false;
-  let hideAiLines = hideAiLinesFrom([], env);
+  let hideAiLines = hideAiLinesFrom([], safeEnv);
 
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i]!;
+  for (let i = 0; i < safeArgs.length; i += 1) {
+    const arg = safeArgs[i]!;
     if (arg === '--apply') {
       if (apply) throw new Error('--apply is repeated.');
       apply = true;
@@ -111,7 +365,7 @@ export function parseProductPointsAiArgs(
     }
     if (arg === '--master') {
       if (masterId !== null) throw new Error('--master is repeated.');
-      const next = argv[i + 1];
+      const next = safeArgs[i + 1];
       if (next === undefined || next === '' || next.startsWith('-')) {
         throw new Error('--master requires a valid UUID.');
       }
@@ -128,7 +382,7 @@ export function parseProductPointsAiArgs(
     }
     if (arg === '--wait-minutes') {
       if (waitMinutes !== null) throw new Error('--wait-minutes is repeated.');
-      const next = argv[i + 1];
+      const next = safeArgs[i + 1];
       if (next === undefined || next === '' || next.startsWith('-')) {
         throw new Error('--wait-minutes requires a positive integer.');
       }
@@ -146,10 +400,10 @@ export function parseProductPointsAiArgs(
     if (arg === '--hide-ai' || arg.startsWith('--hide-ai=')) {
       if (hideAiSeen) throw new Error('--hide-ai is repeated.');
       hideAiSeen = true;
-      hideAiLines = hideAiLinesFrom([arg], env);
+      hideAiLines = hideAiLinesFrom([arg], safeEnv);
       continue;
     }
-    throw new Error(`Unknown CLI argument: ${JSON.stringify(arg)}.`);
+    throw new Error(`Unknown CLI argument: ${JSON.stringify(arg.slice(0, 120))}.`);
   }
 
   return {
@@ -190,16 +444,45 @@ export interface ProductPointAiInsert {
   updated_at: string;
 }
 
+function readRowUpdatedAtMs(row: unknown): number | null {
+  if (!isPlainRecord(row)) return null;
+  const raw = ownProp(row, 'updated_at');
+  if (typeof raw !== 'string' || !raw.trim() || /\p{Cc}/u.test(raw)) return null;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 /** True when `code` rows are new or newer than existing `ai` rows (or `--force`). */
 export function isMasterDueForAiPoints(
   codeRows: readonly Pick<StoredProductPointRow, 'updated_at'>[],
   aiRows: readonly Pick<StoredProductPointRow, 'updated_at'>[],
   force = false
 ): boolean {
-  if (codeRows.length === 0) return false;
-  if (force || aiRows.length === 0) return true;
-  const maxCode = Math.max(...codeRows.map(r => Date.parse(r.updated_at) || 0));
-  const minAi = Math.min(...aiRows.map(r => Date.parse(r.updated_at) || 0));
+  const safeCodeRows = denseArrayElements(codeRows);
+  const codeTimes: number[] = [];
+  for (const row of safeCodeRows) {
+    const ms = readRowUpdatedAtMs(row);
+    if (ms !== null) codeTimes.push(ms);
+  }
+  if (codeTimes.length === 0) return false;
+
+  const isForce = force === true;
+  const safeAiRows = denseArrayElements(aiRows);
+  const aiTimes: number[] = [];
+  for (const row of safeAiRows) {
+    const ms = readRowUpdatedAtMs(row);
+    if (ms !== null) aiTimes.push(ms);
+  }
+  if (isForce || aiTimes.length === 0) return true;
+
+  let maxCode = -Infinity;
+  for (const ms of codeTimes) {
+    if (ms > maxCode) maxCode = ms;
+  }
+  let minAi = Infinity;
+  for (const ms of aiTimes) {
+    if (ms < minAi) minAi = ms;
+  }
   return maxCode > minAi;
 }
 
@@ -221,9 +504,12 @@ async function selectIn<T>(
 ): Promise<T[]> {
   const rows: T[] = [];
   for (const part of chunks([...new Set(ids)])) {
-    rows.push(
-      ...(await fetchByKey<T>(supabase, table, columns, key, query => query.in(column, part)))
+    const chunkRows = await fetchByKey<T>(supabase, table, columns, key, query =>
+      query.in(column, part)
     );
+    for (const row of chunkRows) {
+      rows.push(row);
+    }
   }
   return rows;
 }
@@ -237,6 +523,56 @@ export interface ProductPointsAiJobResult {
   inserted: number;
   deleted: number;
   verdicts: Record<string, string>;
+}
+
+function sanitizeReviewFlags(
+  rawFlags: unknown
+): { include_in_rating: boolean | null; verdict: string | null } | null {
+  const flagCandidate = Array.isArray(rawFlags) ? denseArrayElements(rawFlags, 10)[0] : rawFlags;
+  if (!isPlainRecord(flagCandidate)) return null;
+  const rawInclude = ownProp(flagCandidate, 'include_in_rating');
+  const rawVerdict = ownProp(flagCandidate, 'verdict');
+  return {
+    include_in_rating: typeof rawInclude === 'boolean' ? rawInclude : null,
+    verdict: typeof rawVerdict === 'string' && !/\p{Cc}/u.test(rawVerdict) ? rawVerdict : null,
+  };
+}
+
+function sanitizePointReviewRow(raw: unknown): PointReviewRow | null {
+  if (!isPlainRecord(raw)) return null;
+  const id = readNonEmptyId(raw, 'id');
+  const productId = readNonEmptyId(raw, 'product_id');
+  const origin = readCleanString(raw, 'origin');
+  if (!id || !productId || !origin || !COUNTED_ORIGINS.has(origin)) return null;
+
+  const reviewerType = readCleanString(raw, 'reviewer_type');
+  const rawWeight = ownProp(raw, 'helpfulness_weight');
+  let safeWeight: number | string | null = null;
+  if (typeof rawWeight === 'number') {
+    safeWeight = Number.isFinite(rawWeight) && rawWeight >= 0 ? rawWeight : 0;
+  } else if (typeof rawWeight === 'string') {
+    const trimmed = rawWeight.trim();
+    const parsed = Number(trimmed);
+    safeWeight = trimmed !== '' && Number.isFinite(parsed) && parsed >= 0 ? trimmed : 0;
+  }
+
+  const rawCriteriaVersion = ownProp(raw, 'criteria_version');
+  const criteriaVersion =
+    typeof rawCriteriaVersion === 'number' && Number.isFinite(rawCriteriaVersion)
+      ? rawCriteriaVersion
+      : null;
+
+  return {
+    id,
+    product_id: productId,
+    origin,
+    reviewer_type: reviewerType,
+    helpfulness_weight: safeWeight,
+    created_at: readCleanString(raw, 'created_at'),
+    platform_created_at: readCleanString(raw, 'platform_created_at'),
+    criteria_version: criteriaVersion,
+    review_flags: sanitizeReviewFlags(ownProp(raw, 'review_flags')),
+  };
 }
 
 export async function runProductPointsAiJob(
@@ -253,15 +589,109 @@ export async function runProductPointsAiJob(
     pollWait?: (ms: number) => Promise<unknown>;
   } = {}
 ): Promise<ProductPointsAiJobResult> {
-  const apply = options.apply === true;
-  const force = options.force === true;
-  const now = options.now ?? new Date();
+  if (!isPlainRecord(options)) {
+    throw new Error('runProductPointsAiJob options must be a plain object.');
+  }
+
+  const rawApply = readOwnPropStrict(options, 'apply');
+  if (rawApply === OWN_PROP_THREW) throw new Error('options.apply could not be read.');
+  const apply = rawApply === true;
+
+  const rawForce = readOwnPropStrict(options, 'force');
+  if (rawForce === OWN_PROP_THREW) throw new Error('options.force could not be read.');
+  const force = rawForce === true;
+
+  const rawNow = readOwnPropStrict(options, 'now');
+  if (rawNow === OWN_PROP_THREW) throw new Error('options.now could not be read.');
+  let now: Date;
+  if (rawNow === undefined) {
+    now = new Date();
+  } else if (rawNow instanceof Date && Number.isFinite(rawNow.getTime())) {
+    now = rawNow;
+  } else {
+    throw new Error('options.now must be a valid Date.');
+  }
+
+  const rawMasterId = readOwnPropStrict(options, 'masterId');
+  if (rawMasterId === OWN_PROP_THREW) throw new Error('options.masterId could not be read.');
   const only =
-    options.masterId === undefined || options.masterId === null
+    rawMasterId === undefined || rawMasterId === null
       ? null
-      : parseStrictMasterUuid(options.masterId, '--master');
-  const model = options.model ?? DEFAULT_REVIEW_AI_MODEL;
-  const hideAiLines = options.hideAiLines === true;
+      : parseStrictMasterUuid(rawMasterId, '--master');
+
+  const rawModel = readOwnPropStrict(options, 'model');
+  if (rawModel === OWN_PROP_THREW) throw new Error('options.model could not be read.');
+  let model: ReviewAiModel;
+  if (rawModel === undefined) {
+    model = DEFAULT_REVIEW_AI_MODEL;
+  } else if (typeof rawModel === 'string' && isReviewAiModel(rawModel)) {
+    model = rawModel;
+  } else {
+    throw new Error('Unsupported options.model.');
+  }
+
+  const rawHideAiLines = readOwnPropStrict(options, 'hideAiLines');
+  if (rawHideAiLines === OWN_PROP_THREW) throw new Error('options.hideAiLines could not be read.');
+  const hideAiLines = rawHideAiLines === true;
+
+  const rawWaitMinutes = readOwnPropStrict(options, 'waitMinutes');
+  if (rawWaitMinutes === OWN_PROP_THREW) throw new Error('options.waitMinutes could not be read.');
+  let waitMinutes: number;
+  if (rawWaitMinutes === undefined) {
+    waitMinutes = DEFAULT_WAIT_MINUTES;
+  } else if (
+    typeof rawWaitMinutes === 'number' &&
+    Number.isFinite(rawWaitMinutes) &&
+    rawWaitMinutes > 0 &&
+    rawWaitMinutes <= MAX_WAIT_MINUTES
+  ) {
+    waitMinutes = rawWaitMinutes;
+  } else {
+    throw new Error(`options.waitMinutes must be a positive finite number <= ${MAX_WAIT_MINUTES}.`);
+  }
+
+  const rawAiClient = readOwnPropStrict(options, 'aiClient');
+  if (rawAiClient === OWN_PROP_THREW) throw new Error('options.aiClient could not be read.');
+  let boundAiClient: {
+    createBatch: ReviewAiClient['createBatch'];
+    batchStatus: ReviewAiClient['batchStatus'];
+    results: ReviewAiClient['results'];
+    cancelBatch: ReviewAiClient['cancelBatch'];
+  } | null = null;
+  if (rawAiClient !== undefined && rawAiClient !== null) {
+    const createBatch = resolveObjectMethod<ReviewAiClient['createBatch']>(
+      rawAiClient,
+      'createBatch'
+    );
+    const batchStatus = resolveObjectMethod<ReviewAiClient['batchStatus']>(
+      rawAiClient,
+      'batchStatus'
+    );
+    const results = resolveObjectMethod<ReviewAiClient['results']>(rawAiClient, 'results');
+    const cancelBatch = resolveObjectMethod<ReviewAiClient['cancelBatch']>(
+      rawAiClient,
+      'cancelBatch'
+    );
+    if (!createBatch || !batchStatus || !results || !cancelBatch) {
+      throw new Error('options.aiClient is missing required batch methods.');
+    }
+    boundAiClient = { createBatch, batchStatus, results, cancelBatch };
+  }
+
+  const rawPollWait = readOwnPropStrict(options, 'pollWait');
+  if (rawPollWait === OWN_PROP_THREW) throw new Error('options.pollWait could not be read.');
+  let waitFn: (ms: number) => Promise<unknown>;
+  if (rawPollWait === undefined) {
+    waitFn = ms => new Promise(r => setTimeout(r, ms));
+  } else if (typeof rawPollWait === 'function') {
+    waitFn = rawPollWait as (ms: number) => Promise<unknown>;
+  } else {
+    throw new Error('options.pollWait must be a function.');
+  }
+
+  if (!resolveObjectMethod<(table: string) => unknown>(supabase, 'from')) {
+    throw new Error('Supabase client with a .from() method is required.');
+  }
 
   const stored = await fetchByKey<StoredProductPointRow>(
     supabase,
@@ -271,14 +701,28 @@ export async function runProductPointsAiJob(
     only === null ? undefined : query => query.eq('master_id', only)
   );
 
-  const codeByMaster = new Map<string, StoredProductPointRow[]>();
-  const aiByMaster = new Map<string, StoredProductPointRow[]>();
-  for (const row of stored) {
-    if (only !== null && row.master_id !== only) continue;
-    const map = row.method === 'ai' ? aiByMaster : codeByMaster;
-    const list = map.get(row.master_id) ?? [];
-    list.push(row);
-    map.set(row.master_id, list);
+  const codeByMaster = new Map<
+    string,
+    Pick<StoredProductPointRow, 'id' | 'master_id' | 'method' | 'updated_at'>[]
+  >();
+  const aiByMaster = new Map<
+    string,
+    Pick<StoredProductPointRow, 'id' | 'master_id' | 'method' | 'updated_at'>[]
+  >();
+  for (const rawRow of denseArrayElements(stored)) {
+    if (!isPlainRecord(rawRow)) continue;
+    const rowId = readNonEmptyId(rawRow, 'id');
+    const masterId = readNonEmptyId(rawRow, 'master_id', true);
+    const method = ownProp(rawRow, 'method');
+    const updatedAt = readCleanString(rawRow, 'updated_at');
+    if (!rowId || !masterId || (method !== 'ai' && method !== 'code') || updatedAt === null) {
+      continue;
+    }
+    if (only !== null && masterId !== only) continue;
+    const map = method === 'ai' ? aiByMaster : codeByMaster;
+    const list = map.get(masterId) ?? [];
+    list.push({ id: rowId, master_id: masterId, method, updated_at: updatedAt });
+    map.set(masterId, list);
   }
 
   const allMasterIds = [...new Set([...codeByMaster.keys(), ...aiByMaster.keys()])];
@@ -308,8 +752,14 @@ export async function runProductPointsAiJob(
     );
     if (!apply) continue;
     for (const part of chunks(oldAiIds)) {
-      const { error } = await supabase.from('product_points').delete().in('id', part);
-      if (error) throw new Error(`product_points stale delete for ${id}: ${error.message}`);
+      const tableBuilder = callResolvedMethod(supabase, 'from', 'product_points', 'product_points');
+      const deleteBuilder = callResolvedMethod(tableBuilder, 'delete', 'product_points');
+      const inBuilder = callResolvedMethod(deleteBuilder, 'in', 'product_points', 'id', part);
+      const res = await awaitResolvedResult(inBuilder);
+      const { errorMessage } = readSupabaseResponse(res);
+      if (errorMessage !== null) {
+        throw new Error(`product_points stale delete for ${id}: ${errorMessage}`);
+      }
       deleted += part.length;
     }
   }
@@ -342,9 +792,17 @@ export async function runProductPointsAiJob(
     'cluster_id',
     dueMasterIds
   );
-  const crawledListings = listings.filter(
-    l => l.origin === 'crawl' && typeof l.cluster_id === 'string' && l.cluster_id
-  );
+  const crawledListings: { id: string; cluster_id: string }[] = [];
+  for (const rawListing of denseArrayElements(listings)) {
+    if (!isPlainRecord(rawListing)) continue;
+    const listingId = readNonEmptyId(rawListing, 'id');
+    const clusterId = readNonEmptyId(rawListing, 'cluster_id', true);
+    const origin = readCleanString(rawListing, 'origin');
+    if (listingId && clusterId && origin === 'crawl') {
+      crawledListings.push({ id: listingId, cluster_id: clusterId });
+    }
+  }
+
   const reviews = await selectIn<PointReviewRow>(
     supabase,
     'reviews',
@@ -352,7 +810,12 @@ export async function runProductPointsAiJob(
     'product_id',
     crawledListings.map(l => l.id)
   );
-  const countedReviews = reviews.filter(r => COUNTED_ORIGINS.has(r.origin ?? ''));
+  const countedReviews: PointReviewRow[] = [];
+  for (const rawReview of denseArrayElements(reviews)) {
+    const sanitized = sanitizePointReviewRow(rawReview);
+    if (sanitized) countedReviews.push(sanitized);
+  }
+
   const reviewPoints = await selectIn<ReviewPointRow>(
     supabase,
     'review_points',
@@ -361,31 +824,53 @@ export async function runProductPointsAiJob(
     countedReviews.map(r => r.id)
   );
 
-  const slugByCat = new Map(categories.map(c => [c.id, c.slug]));
-  const catByMaster = new Map(
-    masters.map(m => [m.id, m.category_id ? (slugByCat.get(m.category_id) ?? null) : null])
-  );
-  const masterByListing = new Map(crawledListings.map(l => [l.id, l.cluster_id as string]));
+  const slugByCat = new Map<string, string>();
+  for (const rawCat of denseArrayElements(categories)) {
+    if (!isPlainRecord(rawCat)) continue;
+    const catId = readNonEmptyId(rawCat, 'id');
+    const slug = readCleanString(rawCat, 'slug');
+    if (catId && slug !== null) slugByCat.set(catId, slug);
+  }
+
+  const catByMaster = new Map<string, string | null>();
+  for (const rawMaster of denseArrayElements(masters)) {
+    if (!isPlainRecord(rawMaster)) continue;
+    const masterId = readNonEmptyId(rawMaster, 'id', true);
+    if (!masterId) continue;
+    const catId = readNonEmptyId(rawMaster, 'category_id');
+    catByMaster.set(masterId, catId ? (slugByCat.get(catId) ?? null) : null);
+  }
+
+  const masterByListing = new Map(crawledListings.map(l => [l.id, l.cluster_id]));
   const reviewById = new Map(countedReviews.map(r => [r.id, r]));
   const linesByMaster = new Map<string, PointLine[]>();
 
-  for (const pt of reviewPoints) {
-    const rev = reviewById.get(pt.review_id);
+  for (const rawPt of denseArrayElements(reviewPoints)) {
+    if (!isPlainRecord(rawPt)) continue;
+    const ptId = readNonEmptyId(rawPt, 'id');
+    const reviewId = readNonEmptyId(rawPt, 'review_id');
+    const kind = ownProp(rawPt, 'kind');
+    const body = ownProp(rawPt, 'body');
+    if (!ptId || !reviewId || (kind !== 'pro' && kind !== 'con') || typeof body !== 'string') {
+      continue;
+    }
+    const rev = reviewById.get(reviewId);
     if (!rev) continue;
     const masterId = masterByListing.get(rev.product_id);
     if (!masterId || !catByMaster.has(masterId)) continue;
-    if (pt.kind !== 'pro' && pt.kind !== 'con') continue;
-    const method = pt.method ?? 'writer';
+    const rawMethod = ownProp(rawPt, 'method');
+    const method = rawMethod === undefined || rawMethod === null ? 'writer' : rawMethod;
     if (method !== 'writer' && method !== 'ai') continue;
     if (hideAiLines && method === 'ai') continue;
+    const criterionKey = readCleanString(rawPt, 'criterion_key');
     const arr = linesByMaster.get(masterId) ?? [];
     arr.push({
-      id: pt.id,
+      id: ptId,
       reviewId: rev.id,
       writerId: rev.id,
-      kind: pt.kind,
-      criterionKey: pt.criterion_key,
-      body: pt.body,
+      kind,
+      criterionKey,
+      body,
       weight: reviewPointWeight(rev),
       isExpert: rev.reviewer_type === 'expert',
       writtenAt: rev.platform_created_at ?? rev.created_at ?? '',
@@ -434,34 +919,58 @@ export async function runProductPointsAiJob(
   }
 
   const aiOutputs = new Map<string, { rewrites: AiClusterRewrite[]; verdict: string | null }>();
-  if (batchRequests.length > 0 && options.aiClient) {
-    const client = options.aiClient;
-    const waitFn = options.pollWait ?? (ms => new Promise(r => setTimeout(r, ms)));
-    const deadline = Date.now() + Math.max(1, options.waitMinutes ?? DEFAULT_WAIT_MINUTES) * 60_000;
-    const batch = await client.createBatch(batchRequests);
-    while ((await client.batchStatus(batch.id)) !== 'ended') {
+  if (batchRequests.length > 0 && boundAiClient) {
+    const deadline = Date.now() + Math.max(1, waitMinutes) * 60_000;
+    const batch = await boundAiClient.createBatch(batchRequests);
+    const batchId =
+      typeof batch === 'object' && batch !== null && !Array.isArray(batch)
+        ? readNonEmptyId(batch, 'id')
+        : null;
+    if (!batchId) {
+      throw new Error('AI batch creation returned an invalid batch id.');
+    }
+    while ((await boundAiClient.batchStatus(batchId)) !== 'ended') {
       if (Date.now() >= deadline) {
-        await client.cancelBatch(batch.id).catch(() => undefined);
-        throw new Error(`Timed out waiting for dos.ai batch ${batch.id} to finish.`);
+        await Promise.resolve(boundAiClient.cancelBatch(batchId)).catch(() => undefined);
+        throw new Error(`Timed out waiting for dos.ai batch ${batchId} to finish.`);
       }
       await waitFn(POLL_MS);
     }
-    for await (const item of client.results(batch.id)) {
-      if (item.result.type !== 'succeeded' || item.result.message.stop_reason !== 'end_turn') {
+    const resultsIterable = boundAiClient.results(batchId);
+    if (
+      typeof resultsIterable !== 'object' ||
+      resultsIterable === null ||
+      (typeof (resultsIterable as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] !==
+        'function' &&
+        typeof (resultsIterable as { [Symbol.iterator]?: unknown })[Symbol.iterator] !== 'function')
+    ) {
+      throw new Error('AI client results() did not return an iterable.');
+    }
+    for await (const item of resultsIterable) {
+      if (!isPlainRecord(item)) continue;
+      const customId = readNonEmptyId(item, 'custom_id', true);
+      const result = ownProp(item, 'result');
+      if (!customId || !isPlainRecord(result)) continue;
+      if (ownProp(result, 'type') !== 'succeeded') continue;
+      const message = ownProp(result, 'message');
+      if (!isPlainRecord(message) || ownProp(message, 'stop_reason') !== 'end_turn') {
         continue;
       }
-      const rawText = item.result.message.content[0]?.text ?? '';
+      const contentBlocks = denseArrayElements(ownProp(message, 'content'), 10);
+      const firstBlock = contentBlocks[0];
+      const rawTextValue = isPlainRecord(firstBlock) ? ownProp(firstBlock, 'text') : undefined;
+      const rawText = typeof rawTextValue === 'string' ? rawTextValue : '';
       try {
-        aiOutputs.set(item.custom_id, parseProductPointsAiResponse(rawText));
+        aiOutputs.set(customId, parseProductPointsAiResponse(rawText));
       } catch {
         logger.warn(
           'product_points_ai.parse_failed',
-          `Invalid JSON from AI for master ${item.custom_id}; skipping write so master stays due.`,
-          { master_id: item.custom_id }
+          `Invalid JSON from AI for master ${customId}; skipping write so master stays due.`,
+          { master_id: customId }
         );
       }
     }
-  } else if (apply && batchRequests.length > 0 && !options.aiClient) {
+  } else if (apply && batchRequests.length > 0 && !boundAiClient) {
     throw new Error('Missing AI client (DOS_AI_API_KEY) when running with --apply.');
   }
 
@@ -526,13 +1035,20 @@ export async function runProductPointsAiJob(
 
     const insertedSet = new Set<string>();
     if (rows.length > 0) {
-      const { data: insertedRows, error } = await supabase
-        .from('product_points')
-        .insert(rows)
-        .select('id');
-      if (error) throw new Error(`product_points AI insert for ${id}: ${error.message}`);
-      for (const r of (insertedRows ?? []) as { id?: unknown }[]) {
-        if (typeof r.id === 'string' && UUID_RE.test(r.id)) insertedSet.add(r.id);
+      const tableBuilder = callResolvedMethod(supabase, 'from', 'product_points', 'product_points');
+      const insertBuilder = callResolvedMethod(tableBuilder, 'insert', 'product_points', rows);
+      const selectBuilder = callResolvedMethod(insertBuilder, 'select', 'product_points', 'id');
+      const res = await awaitResolvedResult(selectBuilder);
+      const { data: insertedRows, errorMessage } = readSupabaseResponse(res);
+      if (errorMessage !== null) {
+        throw new Error(`product_points AI insert for ${id}: ${errorMessage}`);
+      }
+      for (const r of denseArrayElements(insertedRows)) {
+        if (!isPlainRecord(r)) continue;
+        const rowId = ownProp(r, 'id');
+        if (typeof rowId === 'string' && UUID_RE.test(rowId)) {
+          insertedSet.add(rowId);
+        }
       }
       if (insertedSet.size !== rows.length) {
         throw new Error(
@@ -548,12 +1064,24 @@ export async function runProductPointsAiJob(
       'id',
       query => query.eq('master_id', id).eq('method', 'ai')
     );
-    const idsToDelete = [...new Set([...oldAiIds, ...currentAiRows.map(r => r.id)])].filter(
+    const currentAiIds: string[] = [];
+    for (const r of denseArrayElements(currentAiRows)) {
+      if (!isPlainRecord(r)) continue;
+      const rowId = readNonEmptyId(r, 'id');
+      if (rowId) currentAiIds.push(rowId);
+    }
+    const idsToDelete = [...new Set([...oldAiIds, ...currentAiIds])].filter(
       rowId => !insertedSet.has(rowId)
     );
     for (const part of chunks(idsToDelete)) {
-      const { error } = await supabase.from('product_points').delete().in('id', part);
-      if (error) throw new Error(`product_points AI delete for ${id}: ${error.message}`);
+      const tableBuilder = callResolvedMethod(supabase, 'from', 'product_points', 'product_points');
+      const deleteBuilder = callResolvedMethod(tableBuilder, 'delete', 'product_points');
+      const inBuilder = callResolvedMethod(deleteBuilder, 'in', 'product_points', 'id', part);
+      const res = await awaitResolvedResult(inBuilder);
+      const { errorMessage } = readSupabaseResponse(res);
+      if (errorMessage !== null) {
+        throw new Error(`product_points AI delete for ${id}: ${errorMessage}`);
+      }
       deleted += part.length;
     }
   }
