@@ -102,6 +102,388 @@ const DEADLOCK_ATTEMPTS = 4;
 /** A batch whose results cannot be read after 28 days is treated as gone. */
 const RESULTS_KEPT_MS = 28 * 24 * 60 * 60 * 1000;
 const PROMPT_VERSION_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+const MAX_DENSE_ARRAY_ITEMS = 50_000;
+const MAX_CATALOG_ARRAY_ITEMS = 2_000_000;
+const MAX_EMBED_ARRAY_ITEMS = 100;
+const MAX_CLI_ARG_LENGTH = 1024;
+const MAX_DOS_AI_RESPONSE_CHARS = 64_000_000;
+const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+const BATCH_ENDED_STATUSES: ReadonlySet<string> = new Set([
+  'completed',
+  'failed',
+  'cancelled',
+  'expired',
+]);
+
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function isEnvRecord(value: unknown): value is Record<string, string | undefined> {
+  if (isPlainRecord(value)) {
+    return true;
+  }
+  return typeof process !== 'undefined' && value === process.env;
+}
+
+function readOwnPropStrict(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  const value = readOwnPropStrict(obj, key);
+  return value === OWN_PROP_THREW ? undefined : value;
+}
+
+function readOwnString(obj: unknown, key: string): string | null {
+  const value = ownProp(obj, key);
+  return typeof value === 'string' ? value : null;
+}
+
+function readOwnNonEmptyId(obj: unknown, key: string): string | null {
+  const value = ownProp(obj, key);
+  if (typeof value !== 'string') return null;
+  if (!value || !value.trim() || /\p{Cc}/u.test(value) || isUnsafeObjectKey(value)) {
+    return null;
+  }
+  return value;
+}
+
+function readEnvString(env: unknown, key: string): string {
+  if (!isEnvRecord(env)) return '';
+  const value = ownProp(env, key);
+  return typeof value === 'string' ? value : '';
+}
+
+function appendArrayElement<T>(arr: T[], value: T): void {
+  Object.defineProperty(arr, arr.length, {
+    value,
+    configurable: true,
+    enumerable: true,
+    writable: true,
+  });
+}
+
+function denseArrayElements<T = unknown>(
+  value: unknown,
+  maxItems = MAX_DENSE_ARRAY_ITEMS,
+  failOnExceed = false
+): T[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  let rawLength = 0;
+  try {
+    rawLength = value.length;
+  } catch {
+    return [];
+  }
+  const safeMax =
+    typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
+      ? Math.min(maxItems, MAX_CATALOG_ARRAY_ITEMS)
+      : MAX_DENSE_ARRAY_ITEMS;
+  if (failOnExceed && typeof rawLength === 'number' && rawLength > safeMax) {
+    throw new Error(`Catalog array exceeds maximum length ${safeMax}`);
+  }
+  const limit =
+    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
+      ? Math.min(rawLength, safeMax)
+      : 0;
+  const out: T[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        appendArrayElement(out, value[i] as T);
+      }
+    } catch {
+      // Skip elements whose index getter throws.
+    }
+  }
+  return out;
+}
+
+function sanitizePlainRows<T>(rows: unknown): T[] {
+  return denseArrayElements(rows, MAX_CATALOG_ARRAY_ITEMS, true).filter(
+    isPlainRecord
+  ) as unknown as T[];
+}
+
+function resolveObjectMethod<T extends (...args: never[]) => unknown>(
+  obj: unknown,
+  methodName: string
+): T | null {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    Array.isArray(obj) ||
+    isUnsafeObjectKey(methodName)
+  ) {
+    return null;
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+        if (desc && 'value' in desc && typeof desc.value === 'function') {
+          return (desc.value as (...args: unknown[]) => unknown).bind(obj) as unknown as T;
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function callClientMethod(target: unknown, methodName: string, ...args: unknown[]): unknown {
+  const fn = resolveObjectMethod<(...a: unknown[]) => unknown>(target, methodName);
+  if (!fn) {
+    throw new Error(`Supabase client method "${methodName}" is not available`);
+  }
+  return fn(...args);
+}
+
+async function awaitQueryResult(value: unknown): Promise<unknown> {
+  if (value instanceof Promise) {
+    return await value;
+  }
+  const thenFn = resolveObjectMethod<
+    (onFulfilled: (v: unknown) => void, onRejected: (err: unknown) => void) => unknown
+  >(value, 'then');
+  if (!thenFn) {
+    return value;
+  }
+  return await new Promise<unknown>((resolve, reject) => {
+    thenFn(resolve, reject);
+  });
+}
+
+function readProtoChainProp(
+  obj: unknown,
+  propName: string
+): { readonly found: boolean; readonly value: unknown; readonly threw: boolean } {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    Array.isArray(obj) ||
+    isUnsafeObjectKey(propName)
+  ) {
+    return { found: false, value: undefined, threw: false };
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, propName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, propName);
+        if (!desc) {
+          return { found: false, value: undefined, threw: false };
+        }
+        if ('get' in desc && typeof desc.get === 'function') {
+          return { found: true, value: desc.get.call(obj), threw: false };
+        }
+        if ('value' in desc) {
+          return { found: true, value: desc.value, threw: false };
+        }
+        return { found: false, value: undefined, threw: false };
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return { found: false, value: undefined, threw: false };
+  } catch {
+    return { found: true, value: undefined, threw: true };
+  }
+}
+
+function releaseResponseBody(response: unknown): void {
+  try {
+    const bodyUsedProp = readProtoChainProp(response, 'bodyUsed');
+    if (!bodyUsedProp.threw && bodyUsedProp.found && bodyUsedProp.value === true) return;
+    const bodyProp = readProtoChainProp(response, 'body');
+    if (bodyProp.threw || !bodyProp.found) return;
+    const body = bodyProp.value;
+    if (typeof body !== 'object' || body === null) return;
+    const cancelFn = resolveObjectMethod<() => unknown>(body, 'cancel');
+    if (!cancelFn) return;
+    const result = cancelFn();
+    if (result instanceof Promise) {
+      void result.catch(() => {});
+      return;
+    }
+    if (typeof result === 'object' && result !== null) {
+      const thenFn = resolveObjectMethod<
+        (onFulfilled: () => void, onRejected: () => void) => unknown
+      >(result, 'then');
+      if (thenFn) {
+        thenFn(
+          () => {},
+          () => {}
+        );
+      }
+    }
+  } catch {
+    // Ignore stream cleanup failures on unread or malformed responses.
+  }
+}
+
+function readSupabaseErrorMessage(rawError: unknown): string | null {
+  if (rawError === undefined || rawError === null || rawError === false) return null;
+  if (rawError === OWN_PROP_THREW) return 'unknown error';
+  if (typeof rawError === 'string') {
+    const cleaned = rawError
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return cleaned || 'unknown error';
+  }
+  if (typeof rawError !== 'object' || Array.isArray(rawError)) {
+    return 'unknown error';
+  }
+  const msg = ownProp(rawError, 'message');
+  if (typeof msg === 'string') {
+    const cleaned = msg
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return cleaned || 'unknown error';
+  }
+  return 'unknown error';
+}
+
+function readSupabaseErrorCode(rawError: unknown): string | null {
+  if (
+    rawError === OWN_PROP_THREW ||
+    typeof rawError !== 'object' ||
+    rawError === null ||
+    Array.isArray(rawError)
+  ) {
+    return null;
+  }
+  const rawCode = ownProp(rawError, 'code');
+  if (typeof rawCode !== 'string' || /\p{Cc}/u.test(rawCode)) {
+    return null;
+  }
+  const trimmed = rawCode.trim();
+  return trimmed || null;
+}
+
+function readSupabaseResponse(raw: unknown): {
+  data: unknown;
+  errorMessage: string | null;
+} {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { data: null, errorMessage: null };
+  }
+  const rawError = readOwnPropStrict(raw, 'error');
+  const errorMessage = readSupabaseErrorMessage(rawError);
+  const data = ownProp(raw, 'data');
+  return {
+    data: data === undefined ? null : data,
+    errorMessage,
+  };
+}
+
+function readSupabaseRpcResponse(raw: unknown): {
+  data: unknown;
+  errorCode: string | null;
+  errorMessage: string | null;
+} {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { data: null, errorCode: null, errorMessage: null };
+  }
+  const rawError = readOwnPropStrict(raw, 'error');
+  const errorMessage = readSupabaseErrorMessage(rawError);
+  const errorCode = errorMessage !== null ? readSupabaseErrorCode(rawError) : null;
+  const data = ownProp(raw, 'data');
+  return {
+    data: data === undefined ? null : data,
+    errorCode,
+    errorMessage,
+  };
+}
+
+function parseFiniteNumber(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    if (/\p{Cc}/u.test(raw)) return null;
+    const cleaned = raw.trim();
+    if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
+      return null;
+    }
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function parseFiniteNonNegativeNumber(raw: unknown): number {
+  const n = parseFiniteNumber(raw);
+  return n !== null && n > 0 ? n : 0;
+}
+
+function toWellFormedUtf16(value: string): string {
+  const maybe = value as string & { toWellFormed?: () => string };
+  if (typeof maybe.toWellFormed === 'function') {
+    return maybe.toWellFormed();
+  }
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value.slice(i, i + 2);
+        i += 1;
+      } else {
+        out += '\uFFFD';
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += value[i]!;
+    }
+  }
+  return out;
+}
 
 // --- The model client: the Batch API as the job uses it, so tests pass a fake. ------------
 
@@ -173,14 +555,6 @@ interface DosAiOutputLine {
   error?: { code?: string; message?: string } | null;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function getOwnProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
-}
-
 /**
  * A dos.ai output line as the job reads results: a 200 response is a
  * message whose stop reason is the finish reason ('stop' ends normally,
@@ -190,30 +564,42 @@ function getOwnProp(obj: Record<string, unknown>, key: string): unknown {
  * Cached prompt tokens are split out of prompt_tokens.
  */
 export function fromDosAiOutputLine(line: DosAiOutputLine): BatchResult | null {
-  if (!isPlainRecord(line) || typeof line.custom_id !== 'string' || !line.custom_id) return null;
-  const response = isPlainRecord(line.response) ? line.response : null;
-  const errorObj = isPlainRecord(line.error) ? line.error : null;
-  const errorCode = errorObj && typeof errorObj.code === 'string' ? errorObj.code : '';
-  const body = response && isPlainRecord(response.body) ? response.body : null;
-  if (response?.status_code === 402 || /insufficient|credit|balance/i.test(errorCode)) {
-    return { custom_id: line.custom_id, result: { type: 'unbilled' } };
+  if (!isPlainRecord(line)) return null;
+  const customId = readOwnString(line, 'custom_id');
+  if (!customId || /\p{Cc}/u.test(customId) || isUnsafeObjectKey(customId)) return null;
+
+  const rawResponse = ownProp(line, 'response');
+  const response = isPlainRecord(rawResponse) ? rawResponse : null;
+  const rawError = readOwnPropStrict(line, 'error');
+  const hasError = rawError === OWN_PROP_THREW || Boolean(rawError);
+  const errorObj = rawError !== OWN_PROP_THREW && isPlainRecord(rawError) ? rawError : null;
+  const errorCode = errorObj ? (readOwnString(errorObj, 'code') ?? '') : '';
+  const statusCode = response ? ownProp(response, 'status_code') : undefined;
+  const rawBody = response ? ownProp(response, 'body') : undefined;
+  const body = isPlainRecord(rawBody) ? rawBody : null;
+
+  if (statusCode === 402 || /insufficient|credit|balance/i.test(errorCode)) {
+    return { custom_id: customId, result: { type: 'unbilled' } };
   }
-  if (Boolean(line.error) || response?.status_code !== 200 || !body) {
-    return { custom_id: line.custom_id, result: { type: 'errored' } };
+  if (hasError || statusCode !== 200 || !body) {
+    return { custom_id: customId, result: { type: 'errored' } };
   }
-  const choices = Array.isArray(body.choices) ? body.choices : [];
-  const choice = isPlainRecord(choices[0]) ? choices[0] : null;
-  const finish = choice && typeof choice.finish_reason === 'string' ? choice.finish_reason : null;
-  const message = choice && isPlainRecord(choice.message) ? choice.message : null;
-  const contentText = message && typeof message.content === 'string' ? message.content : '';
-  const usage = isPlainRecord(body.usage) ? body.usage : null;
-  const promptDetails =
-    usage && isPlainRecord(usage.prompt_tokens_details) ? usage.prompt_tokens_details : null;
+
+  const choices = denseArrayElements(ownProp(body, 'choices'), MAX_EMBED_ARRAY_ITEMS);
+  const choice = choices.length > 0 && isPlainRecord(choices[0]) ? choices[0] : null;
+  const finish = choice ? readOwnString(choice, 'finish_reason') : null;
+  const rawMessage = choice ? ownProp(choice, 'message') : undefined;
+  const message = isPlainRecord(rawMessage) ? rawMessage : null;
+  const contentText = (message ? readOwnString(message, 'content') : null) ?? '';
+  const rawUsage = ownProp(body, 'usage');
+  const usage = isPlainRecord(rawUsage) ? rawUsage : null;
+  const rawPromptDetails = usage ? ownProp(usage, 'prompt_tokens_details') : undefined;
+  const promptDetails = isPlainRecord(rawPromptDetails) ? rawPromptDetails : null;
   const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
-  const cachedRead = n(promptDetails?.cached_tokens);
-  const cachedWrite = n(promptDetails?.cache_write_tokens);
+  const cachedRead = n(promptDetails ? ownProp(promptDetails, 'cached_tokens') : undefined);
+  const cachedWrite = n(promptDetails ? ownProp(promptDetails, 'cache_write_tokens') : undefined);
   return {
-    custom_id: line.custom_id,
+    custom_id: customId,
     result: {
       type: 'succeeded',
       message: {
@@ -227,8 +613,11 @@ export function fromDosAiOutputLine(line: DosAiOutputLine): BatchResult | null {
                 : finish,
         content: [{ type: 'text', text: contentText }],
         usage: {
-          input_tokens: Math.max(0, n(usage?.prompt_tokens) - cachedRead - cachedWrite),
-          output_tokens: n(usage?.completion_tokens),
+          input_tokens: Math.max(
+            0,
+            n(usage ? ownProp(usage, 'prompt_tokens') : undefined) - cachedRead - cachedWrite
+          ),
+          output_tokens: n(usage ? ownProp(usage, 'completion_tokens') : undefined),
           cache_read_input_tokens: cachedRead,
           cache_creation_input_tokens: cachedWrite,
         },
@@ -272,26 +661,256 @@ function trimTrailingSlashes(value: string): string {
   return end === value.length ? value : value.slice(0, end);
 }
 
-function formatDosAiBodyPreview(raw: string, maxLen = 200): string {
-  const collapsed = raw
+function sliceWellFormedUtf16(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) return toWellFormedUtf16(value);
+  let preEnd = maxUnits;
+  if (preEnd > 0) {
+    const prev = value.charCodeAt(preEnd - 1);
+    const next = value.charCodeAt(preEnd);
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      preEnd -= 1;
+    }
+  }
+  return toWellFormedUtf16(value.slice(0, preEnd));
+}
+
+function formatDosAiBodyPreview(raw: unknown, maxLen = 200): string {
+  if (typeof raw !== 'string' || !raw) return '';
+  const boundedRaw = raw.length > 65_536 ? raw.slice(0, 65_536) : raw;
+  const collapsed = boundedRaw
     .replace(/[\r\n\t\p{Cc}]+/gu, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim();
   const redacted = collapsed
     .replace(/Bearer\s+[^\s\x22\x27]+/gi, 'Bearer [redacted]')
     .replace(/\bdos_sk_[^\s\x22\x27]+/gi, '[redacted-key]');
-  if (redacted.length <= maxLen) return redacted;
-  const sliced = redacted.slice(0, maxLen);
-  return (sliced as string & { toWellFormed(): string }).toWellFormed();
+  return sliceWellFormedUtf16(redacted, maxLen);
+}
+
+function validateDosAiBaseUrl(rawBaseUrl: unknown): string {
+  if (typeof rawBaseUrl !== 'string') {
+    throw new Error('DOS_AI_BASE_URL must be an https URL.');
+  }
+  const stripped = trimTrailingSlashes(rawBaseUrl.trim());
+  if (!stripped || stripped.length > 2048 || /[\s\p{Cc}\p{Cf}<>\x22\x27\\]/u.test(stripped)) {
+    throw new Error('DOS_AI_BASE_URL must be an https URL.');
+  }
+  if (toWellFormedUtf16(stripped) !== stripped) {
+    throw new Error('DOS_AI_BASE_URL must be an https URL.');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(stripped);
+  } catch {
+    throw new Error('DOS_AI_BASE_URL must be an https URL.');
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    throw new Error('DOS_AI_BASE_URL must be an https URL.');
+  }
+  const hostLower = parsed.hostname.toLowerCase();
+  if (
+    !hostLower ||
+    hostLower.startsWith('.') ||
+    hostLower.endsWith('.') ||
+    hostLower.includes('..') ||
+    hostLower === '0.0.0.0' ||
+    hostLower === '[::]'
+  ) {
+    throw new Error('DOS_AI_BASE_URL must be an https URL.');
+  }
+  return trimTrailingSlashes(parsed.toString());
+}
+
+function validateDosAiApiKey(rawKey: unknown): string {
+  if (typeof rawKey !== 'string' || rawKey.length > 512) {
+    throw new Error('DOS_AI_API_KEY is required.');
+  }
+  if (toWellFormedUtf16(rawKey) !== rawKey) {
+    throw new Error('DOS_AI_API_KEY contains invalid UTF-16 surrogates.');
+  }
+  const trimmed = rawKey.trim();
+  if (!trimmed || /[\s\p{Cc}\p{Cf}]/u.test(trimmed)) {
+    throw new Error('DOS_AI_API_KEY is missing or malformed.');
+  }
+  return trimmed;
+}
+
+function normalizeErrorMessage(err: unknown, fallbackMessage = 'request failed'): string {
+  if (err instanceof Error) {
+    try {
+      const desc = Object.getOwnPropertyDescriptor(err, 'message');
+      if (!desc || 'value' in desc) {
+        const clean = formatDosAiBodyPreview(err.message, 240);
+        if (clean) return clean;
+      }
+    } catch {
+      return fallbackMessage;
+    }
+  }
+  if (typeof err === 'string') {
+    return formatDosAiBodyPreview(err, 240) || fallbackMessage;
+  }
+  if (typeof err === 'object' && err !== null && !Array.isArray(err)) {
+    const msg = ownProp(err, 'message');
+    if (typeof msg === 'string') {
+      return formatDosAiBodyPreview(msg, 240) || fallbackMessage;
+    }
+  }
+  return fallbackMessage;
+}
+
+function normalizeThrownFetchError(err: unknown, fallbackMessage: string): Error {
+  if (err instanceof Error) {
+    try {
+      const desc = Object.getOwnPropertyDescriptor(err, 'message');
+      if (!desc || 'value' in desc) {
+        void err.message;
+        return err;
+      }
+    } catch {
+      return new Error(fallbackMessage);
+    }
+  }
+  return new Error(normalizeErrorMessage(err, fallbackMessage));
+}
+
+function toJsonSafeValue(value: unknown, depth = 0): unknown {
+  if (depth > 16) return null;
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    const items = denseArrayElements(value, MAX_CATALOG_ARRAY_ITEMS, true);
+    const out: unknown[] = [];
+    for (let i = 0; i < items.length; i += 1) {
+      appendArrayElement(out, toJsonSafeValue(items[i], depth + 1));
+    }
+    Object.defineProperty(out, 'toJSON', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+      enumerable: false,
+    });
+    return out;
+  }
+  if (!isPlainRecord(value)) {
+    return null;
+  }
+  const out: Record<string, unknown> = {};
+  Object.defineProperty(out, 'toJSON', {
+    value: undefined,
+    configurable: true,
+    writable: true,
+    enumerable: false,
+  });
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return out;
+  }
+  for (const key of keys) {
+    if (key === 'toJSON' || isUnsafeObjectKey(key)) continue;
+    const prop = readOwnPropStrict(value, key);
+    if (prop === OWN_PROP_THREW || prop === undefined) continue;
+    Object.defineProperty(out, key, {
+      value: toJsonSafeValue(prop, depth + 1),
+      configurable: true,
+      enumerable: true,
+      writable: true,
+    });
+  }
+  return out;
+}
+
+async function readDosAiResponse(
+  response: unknown,
+  method: string,
+  path: string
+): Promise<{ readonly status: number; readonly ok: boolean; readonly text: string }> {
+  if (typeof response !== 'object' || response === null || Array.isArray(response)) {
+    throw new Error(`dos.ai ${method} ${path}: returned non-object HTTP response.`);
+  }
+  const statusProp = readProtoChainProp(response, 'status');
+  if (
+    statusProp.threw ||
+    !statusProp.found ||
+    typeof statusProp.value !== 'number' ||
+    !Number.isInteger(statusProp.value) ||
+    statusProp.value < 100 ||
+    statusProp.value > 599
+  ) {
+    releaseResponseBody(response);
+    throw new Error(`dos.ai ${method} ${path}: response status could not be read.`);
+  }
+  const status = statusProp.value;
+  const okProp = readProtoChainProp(response, 'ok');
+  const isExplicitNotOk = !okProp.threw && okProp.found && okProp.value === false;
+  const textFn = resolveObjectMethod<() => unknown>(response, 'text');
+
+  if (status < 200 || status >= 300 || isExplicitNotOk) {
+    let errText = '';
+    try {
+      if (textFn) {
+        const maybeText = await awaitQueryResult(textFn());
+        if (typeof maybeText === 'string') {
+          errText = maybeText.slice(0, 2048);
+        }
+      }
+    } catch {
+      errText = '';
+    } finally {
+      releaseResponseBody(response);
+    }
+    if (status >= 200 && status < 300 && isExplicitNotOk) {
+      throw new Error(`dos.ai ${method} ${path}: response marked ok=false`);
+    }
+    return { status, ok: false, text: errText };
+  }
+
+  if (!textFn) {
+    releaseResponseBody(response);
+    throw new Error(`dos.ai ${method} ${path}: response is missing a text() method.`);
+  }
+  let rawBody: unknown;
+  try {
+    rawBody = await awaitQueryResult(textFn());
+  } catch {
+    throw new Error(`dos.ai ${method} ${path}: response body could not be read.`);
+  } finally {
+    releaseResponseBody(response);
+  }
+  if (typeof rawBody !== 'string') {
+    throw new Error(`dos.ai ${method} ${path}: response text() must return a string.`);
+  }
+  if (rawBody.length > MAX_DOS_AI_RESPONSE_CHARS) {
+    throw new Error(`dos.ai ${method} ${path}: response body exceeds maximum allowed size.`);
+  }
+  return { status, ok: true, text: rawBody };
 }
 
 export function parseDosAiJsonResponse<T>(text: string, method: string, path: string): T {
+  const safeMethod =
+    typeof method === 'string' ? method.replace(/\p{Cc}+/gu, ' ').trim() || 'GET' : 'GET';
+  const safePath = typeof path === 'string' ? path.replace(/\p{Cc}+/gu, ' ').trim() || '/' : '/';
+  if (typeof text !== 'string') {
+    throw new Error(`dos.ai ${safeMethod} ${safePath}: invalid JSON response (empty body)`);
+  }
+  if (text.length > MAX_DOS_AI_RESPONSE_CHARS) {
+    throw new Error(`dos.ai ${safeMethod} ${safePath}: response body exceeds maximum allowed size`);
+  }
   try {
     return JSON.parse(text) as T;
   } catch (err) {
     const preview = formatDosAiBodyPreview(text, 200);
     throw new Error(
-      `dos.ai ${method} ${path}: invalid JSON response${preview ? `: ${preview}` : ' (empty body)'}`,
+      `dos.ai ${safeMethod} ${safePath}: invalid JSON response${preview ? `: ${preview}` : ' (empty body)'}`,
       { cause: err }
     );
   }
@@ -303,33 +922,56 @@ export function dosAiReviewAiClient(
   fetchImpl: typeof fetch = fetch,
   wait: (ms: number) => Promise<unknown> = ms => new Promise(r => setTimeout(r, ms))
 ): ReviewAiClient {
-  const base = trimTrailingSlashes(baseUrl);
+  const cleanApiKey = validateDosAiApiKey(apiKey);
+  const base = validateDosAiBaseUrl(baseUrl);
+  if (typeof fetchImpl !== 'function') {
+    throw new Error('fetch implementation must be a function.');
+  }
+  const waitFn =
+    typeof wait === 'function' ? wait : (ms: number) => new Promise(r => setTimeout(r, ms));
   const call = async (
     path: string,
     init: RequestInit = {},
     retry: 'all' | 'throttled' = 'all'
   ): Promise<{ status: number; text: string }> => {
+    const safeInit = isPlainRecord(init) ? init : {};
+    const method = readOwnString(safeInit, 'method') ?? 'GET';
+    const rawExtraHeaders = ownProp(safeInit, 'headers');
+    const headers: Record<string, string> = { Authorization: `Bearer ${cleanApiKey}` };
+    if (isPlainRecord(rawExtraHeaders)) {
+      for (const key of Object.keys(rawExtraHeaders)) {
+        if (isUnsafeObjectKey(key) || key.toLowerCase() === 'authorization') continue;
+        const val = readOwnString(rawExtraHeaders, key);
+        if (val !== null) headers[key] = val;
+      }
+    }
+    const body = ownProp(safeInit, 'body');
+
     for (let attempt = 1; ; attempt++) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), DOS_AI_TIMEOUT_MS);
       let status = 0;
+      let ok = false;
       let text = '';
       let failure: unknown = null;
       try {
         const response = await fetchImpl(`${base}${path}`, {
-          ...init,
-          headers: { Authorization: `Bearer ${apiKey}`, ...(init.headers ?? {}) },
+          method,
+          headers,
+          ...(body !== undefined ? { body: body as BodyInit } : {}),
           signal: controller.signal,
           redirect: 'error',
         });
-        status = response.status;
-        text = await response.text();
+        const readRes = await readDosAiResponse(response, method, path);
+        status = readRes.status;
+        ok = readRes.ok;
+        text = readRes.text;
       } catch (err) {
         failure = err;
       } finally {
         clearTimeout(timer);
       }
-      if (failure === null && status >= 200 && status < 300) return { status, text };
+      if (failure === null && ok) return { status, text };
       if (status === 402) {
         throw new Error('dos.ai refused the request: no credits left on the key (402).');
       }
@@ -338,34 +980,41 @@ export function dosAiReviewAiClient(
       if (!retryable || attempt >= DOS_AI_ATTEMPTS) {
         if (failure !== null && retry === 'throttled') {
           throw new Error(
-            `dos.ai ${init.method ?? 'GET'} ${path}: no answer (${String(failure)}). A batch may have been created; check the key's batches on dos.ai before the next run.`
+            `dos.ai ${method} ${path}: no answer (${normalizeErrorMessage(failure)}). A batch may have been created; check the key's batches on dos.ai before the next run.`
           );
         }
-        if (failure !== null) throw failure;
+        if (failure !== null) {
+          throw normalizeThrownFetchError(failure, `dos.ai ${method} ${path} request failed.`);
+        }
         // The body names the reason; it holds no review text of ours.
-        throw new Error(`dos.ai ${init.method ?? 'GET'} ${path}: ${status} ${text.slice(0, 300)}`);
+        const preview = formatDosAiBodyPreview(text, 300);
+        throw new Error(`dos.ai ${method} ${path}: ${status}${preview ? ` ${preview}` : ''}`);
       }
-      await wait(1000 * 2 ** (attempt - 1));
+      await waitFn(1000 * 2 ** (attempt - 1));
     }
   };
   const json = async <T>(path: string, init?: RequestInit, retry?: 'all' | 'throttled') => {
+    const safeInit = isPlainRecord(init) ? init : {};
+    const method = readOwnString(safeInit, 'method') ?? 'GET';
     const res = await call(path, init, retry);
-    return parseDosAiJsonResponse<T>(res.text, init?.method ?? 'GET', path);
+    return parseDosAiJsonResponse<T>(res.text, method, path);
   };
   const jsonObject = async <T extends Record<string, unknown>>(
     path: string,
     init?: RequestInit,
     treat429As?: 'throttled'
   ): Promise<T> => {
+    const safeInit = isPlainRecord(init) ? init : {};
+    const method = readOwnString(safeInit, 'method') ?? 'GET';
     const parsed = await json<unknown>(path, init, treat429As);
     if (!isPlainRecord(parsed)) {
-      throw new Error(`dos.ai ${init?.method ?? 'GET'} ${path}: expected JSON object response`);
+      throw new Error(`dos.ai ${method} ${path}: expected JSON object response`);
     }
     return parsed as T;
   };
   const normalizePathId = (value: unknown): string => {
     if (typeof value !== 'string') throw new Error('Invalid dos.ai resource identifier.');
-    const wellFormed = (value as string & { toWellFormed(): string }).toWellFormed().trim();
+    const wellFormed = toWellFormedUtf16(value).trim();
     if (
       !wellFormed ||
       wellFormed === '.' ||
@@ -380,42 +1029,48 @@ export function dosAiReviewAiClient(
   const encodePathId = (value: unknown): string => encodeURIComponent(normalizePathId(value));
   return {
     async createBatch(requests) {
+      const safeRequests = denseArrayElements(requests, MAX_CATALOG_ARRAY_ITEMS, true);
+      const lines: string[] = [];
+      for (const req of safeRequests) {
+        appendArrayElement(lines, JSON.stringify(toJsonSafeValue(req)));
+      }
       const form = new FormData();
       form.append('purpose', 'batch');
       form.append(
         'file',
-        new Blob([requests.map(r => JSON.stringify(r)).join('\n') + '\n'], {
+        new Blob([lines.join('\n') + '\n'], {
           type: 'application/jsonl',
         }),
         'review-ai-points.jsonl'
       );
       const file = await jsonObject<{ id?: unknown }>('/files', { method: 'POST', body: form });
-      const fileId = normalizePathId(file.id);
+      const fileId = normalizePathId(ownProp(file, 'id'));
       const batch = await jsonObject<{ id?: unknown }>(
         '/batches',
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            input_file_id: fileId,
-            endpoint: '/v1/chat/completions',
-            completion_window: '24h',
-          }),
+          body: JSON.stringify(
+            Object.assign(Object.create(null), {
+              input_file_id: fileId,
+              endpoint: '/v1/chat/completions',
+              completion_window: '24h',
+            })
+          ),
         },
         'throttled'
       );
-      return { id: normalizePathId(batch.id) };
+      return { id: normalizePathId(ownProp(batch, 'id')) };
     },
     async batchStatus(id) {
       const encodedId = encodePathId(id);
       const batch = await jsonObject<{ status?: unknown }>(`/batches/${encodedId}`);
-      if (typeof batch.status !== 'string' || !batch.status.trim()) {
+      const status = ownProp(batch, 'status');
+      if (typeof status !== 'string' || !status.trim()) {
         throw new Error(`dos.ai GET /batches/${encodedId}: missing batch status`);
       }
-      if (batch.status === 'cancelling') return 'canceling';
-      return ['completed', 'failed', 'cancelled', 'expired'].includes(batch.status)
-        ? 'ended'
-        : 'in_progress';
+      if (status === 'cancelling') return 'canceling';
+      return BATCH_ENDED_STATUSES.has(status) ? 'ended' : 'in_progress';
     },
     async *results(id) {
       const encodedId = encodePathId(id);
@@ -424,26 +1079,27 @@ export function dosAiReviewAiClient(
         output_file_id?: unknown;
         errmsg?: unknown;
       }>(`/batches/${encodedId}`);
-      if (!batch.output_file_id) {
+      const outputFileId = ownProp(batch, 'output_file_id');
+      const rawStatus = ownProp(batch, 'status');
+      const rawErrmsg = ownProp(batch, 'errmsg');
+      if (!outputFileId) {
         // Failed as a whole, or ended with no line run: nothing to store.
         const statusText =
-          typeof batch.status === 'string' && batch.status.trim()
-            ? formatDosAiBodyPreview(batch.status, 64)
+          typeof rawStatus === 'string' && rawStatus.trim()
+            ? formatDosAiBodyPreview(rawStatus, 64)
             : 'without a status';
         const errmsgSnippet =
-          typeof batch.errmsg === 'string' && batch.errmsg
-            ? formatDosAiBodyPreview(batch.errmsg, 200)
-            : '';
+          typeof rawErrmsg === 'string' && rawErrmsg ? formatDosAiBodyPreview(rawErrmsg, 200) : '';
         throw new BatchGoneError(
           `dos.ai batch ${id} ended ${statusText} with no output${errmsgSnippet ? `: ${errmsgSnippet}` : ''}`,
-          batch.status === 'expired' ? 'expired' : 'canceled'
+          rawStatus === 'expired' ? 'expired' : 'canceled'
         );
       }
       let text: string;
       try {
-        text = (await call(`/files/${encodePathId(batch.output_file_id)}/content`)).text;
+        text = (await call(`/files/${encodePathId(outputFileId)}/content`)).text;
       } catch (err) {
-        if (/ 404 /.test(String(err))) {
+        if (/ 404 /.test(normalizeErrorMessage(err))) {
           throw new BatchGoneError(`dos.ai batch ${id}: its output file is gone (404)`, 'expired');
         }
         throw err;
@@ -569,8 +1225,18 @@ const emptyCounts = (): StoreCounts => ({
   exhausted: 0,
 });
 
-const flagOf = (review: AiReviewRow): FlagRow | null =>
-  Array.isArray(review.review_flags) ? (review.review_flags[0] ?? null) : review.review_flags;
+const flagOf = (review: Record<string, unknown>): Record<string, unknown> | null => {
+  const rawFlags = ownProp(review, 'review_flags');
+  if (Array.isArray(rawFlags)) {
+    for (const item of denseArrayElements(rawFlags, MAX_EMBED_ARRAY_ITEMS)) {
+      if (isPlainRecord(item)) {
+        return item;
+      }
+    }
+    return null;
+  }
+  return isPlainRecord(rawFlags) ? rawFlags : null;
+};
 
 // --- Which reviews are due (sections 1 and 4). --------------------------------------------
 
@@ -598,59 +1264,121 @@ export function aiCandidates(input: {
   pending: ReadonlySet<string>;
   promptVersion?: string;
 }): AiCandidate[] {
-  const promptVersion = input.promptVersion ?? REVIEW_AI_PROMPT_VERSION;
-  const slugByCategory = new Map(input.categories.map(c => [c.id, c.slug]));
-  const slugByMaster = new Map(
-    input.masters.map(m => [
-      m.id,
-      m.category_id ? (slugByCategory.get(m.category_id) ?? null) : null,
-    ])
-  );
-  const slugByListing = new Map(
-    input.listings
-      .filter(l => l.origin === 'crawl' && l.cluster_id)
-      .map(l => [l.id, slugByMaster.get(l.cluster_id as string) ?? null])
-  );
-  const markerById = new Map(input.markers.map(m => [m.review_id, m]));
+  if (!isPlainRecord(input)) {
+    return [];
+  }
+  const rawPromptVersion = ownProp(input, 'promptVersion');
+  const promptVersion =
+    typeof rawPromptVersion === 'string' && PROMPT_VERSION_RE.test(rawPromptVersion)
+      ? rawPromptVersion
+      : REVIEW_AI_PROMPT_VERSION;
+  const rawWriterIds = ownProp(input, 'writerReviewIds');
+  const writerReviewIds =
+    rawWriterIds instanceof Set ? (rawWriterIds as ReadonlySet<string>) : new Set<string>();
+  const rawPending = ownProp(input, 'pending');
+  const pending =
+    rawPending instanceof Set ? (rawPending as ReadonlySet<string>) : new Set<string>();
+
+  const slugByCategory = new Map<string, string>();
+  for (const c of denseArrayElements(ownProp(input, 'categories'), MAX_CATALOG_ARRAY_ITEMS, true)) {
+    if (!isPlainRecord(c)) continue;
+    const id = readOwnNonEmptyId(c, 'id');
+    const slug = readOwnString(c, 'slug');
+    if (!id || slug === null) continue;
+    slugByCategory.set(id, slug);
+  }
+  const slugByMaster = new Map<string, string | null>();
+  for (const m of denseArrayElements(ownProp(input, 'masters'), MAX_CATALOG_ARRAY_ITEMS, true)) {
+    if (!isPlainRecord(m)) continue;
+    const id = readOwnNonEmptyId(m, 'id');
+    if (!id) continue;
+    const categoryId = readOwnNonEmptyId(m, 'category_id');
+    slugByMaster.set(id, categoryId ? (slugByCategory.get(categoryId) ?? null) : null);
+  }
+  const slugByListing = new Map<string, string | null>();
+  for (const l of denseArrayElements(ownProp(input, 'listings'), MAX_CATALOG_ARRAY_ITEMS, true)) {
+    if (!isPlainRecord(l)) continue;
+    if (ownProp(l, 'origin') !== 'crawl') continue;
+    const id = readOwnNonEmptyId(l, 'id');
+    const clusterId = readOwnNonEmptyId(l, 'cluster_id');
+    if (!id || !clusterId) continue;
+    slugByListing.set(id, slugByMaster.get(clusterId) ?? null);
+  }
+  const markerById = new Map<string, Record<string, unknown>>();
+  for (const m of denseArrayElements(ownProp(input, 'markers'), MAX_CATALOG_ARRAY_ITEMS, true)) {
+    if (!isPlainRecord(m)) continue;
+    const reviewId = readOwnNonEmptyId(m, 'review_id');
+    if (!reviewId) continue;
+    markerById.set(reviewId, m);
+  }
   const out: AiCandidate[] = [];
-  for (const review of input.reviews) {
-    if (review.origin !== 'crawl' || review.reviewer_type !== 'user') continue;
-    if (input.writerReviewIds.has(review.id) || input.pending.has(review.id)) continue;
-    const category = slugByListing.get(review.product_id) ?? null;
+  for (const review of denseArrayElements(
+    ownProp(input, 'reviews'),
+    MAX_CATALOG_ARRAY_ITEMS,
+    true
+  )) {
+    if (!isPlainRecord(review)) continue;
+    const reviewId = readOwnNonEmptyId(review, 'id');
+    if (!reviewId) continue;
+    const origin = readOwnString(review, 'origin');
+    const reviewerType = readOwnString(review, 'reviewer_type');
+    if (origin !== 'crawl' || reviewerType !== 'user') continue;
+    if (writerReviewIds.has(reviewId) || pending.has(reviewId)) continue;
+    const productId = readOwnNonEmptyId(review, 'product_id');
+    const category = productId ? (slugByListing.get(productId) ?? null) : null;
     if (!aiCategoryOpen(category)) continue;
     const flag = flagOf(review);
     const weight = reviewPointWeight({
-      id: review.id,
-      product_id: review.product_id,
-      origin: review.origin,
-      reviewer_type: review.reviewer_type,
-      helpfulness_weight: review.helpfulness_weight,
+      id: reviewId,
+      product_id: productId!,
+      origin,
+      reviewer_type: reviewerType,
+      helpfulness_weight: ownProp(review, 'helpfulness_weight') as number | string | null,
       created_at: null,
       platform_created_at: null,
-      review_flags: flag,
+      review_flags: flag
+        ? {
+            include_in_rating:
+              typeof ownProp(flag, 'include_in_rating') === 'boolean'
+                ? (ownProp(flag, 'include_in_rating') as boolean)
+                : null,
+            verdict: readOwnString(flag, 'verdict'),
+          }
+        : null,
     });
     if (weight === 0) continue;
-    const text = (review.comment ?? '').normalize('NFC');
+    const rawComment = readOwnString(review, 'comment');
+    const text = (rawComment ?? '').normalize('NFC');
     const depth = reviewDepth({
       comment: text,
       verdict: null,
       points: [],
-      reviewerType: review.reviewer_type,
-      flagCategory: flag?.flag_category ?? null,
+      reviewerType,
+      flagCategory: flag !== null ? readOwnString(flag, 'flag_category') : null,
     });
     if (depth === 'filler' || !textQualifies(text)) continue;
     const textHash = reviewTextHash(text);
-    const marker = markerById.get(review.id);
+    const marker = markerById.get(reviewId);
+    const markerAttempts =
+      marker !== undefined ? parseFiniteNumber(ownProp(marker, 'attempts')) : null;
     const sameKey =
       marker !== undefined &&
-      marker.text_hash === textHash &&
-      marker.prompt_version === promptVersion &&
-      Number(marker.criteria_version) === getRatingCriteriaVersion(category) &&
-      marker.category_slug === category;
-    if (sameKey && !(marker.outcome === 'failed' && Number(marker.attempts) < MAX_ATTEMPTS)) {
+      readOwnString(marker, 'text_hash') === textHash &&
+      readOwnString(marker, 'prompt_version') === promptVersion &&
+      Number(ownProp(marker, 'criteria_version')) === getRatingCriteriaVersion(category) &&
+      readOwnString(marker, 'category_slug') === category;
+    if (
+      sameKey &&
+      !(
+        readOwnString(marker, 'outcome') === 'failed' &&
+        markerAttempts !== null &&
+        markerAttempts >= 0 &&
+        markerAttempts < MAX_ATTEMPTS
+      )
+    ) {
       continue;
     }
-    out.push({ id: review.id, text, textHash, category });
+    appendArrayElement(out, { id: reviewId, text, textHash, category });
   }
   return out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
@@ -660,11 +1388,29 @@ export function buildRequests(
   candidates: readonly AiCandidate[],
   model: ReviewAiModel
 ): { requests: BatchRequest[]; manifest: ManifestRequest[]; instructions: string[] } {
+  if (!isReviewAiModel(model)) {
+    throw new Error(`Unknown model '${String(model)}'.`);
+  }
   const byCategory = new Map<string, AiCandidate[]>();
-  for (const c of candidates) {
-    const list = byCategory.get(c.category) ?? [];
-    list.push(c);
-    byCategory.set(c.category, list);
+  for (const c of denseArrayElements(candidates, MAX_CATALOG_ARRAY_ITEMS, true)) {
+    if (!isPlainRecord(c)) continue;
+    const id = readOwnNonEmptyId(c, 'id');
+    const text = readOwnString(c, 'text');
+    const textHash = readOwnString(c, 'textHash');
+    const category = readOwnString(c, 'category');
+    if (
+      !id ||
+      text === null ||
+      textHash === null ||
+      !category ||
+      /\p{Cc}/u.test(category) ||
+      isUnsafeObjectKey(category)
+    ) {
+      continue;
+    }
+    const list = byCategory.get(category) ?? [];
+    appendArrayElement(list, { id, text, textHash, category });
+    byCategory.set(category, list);
   }
   const requests: BatchRequest[] = [];
   const manifest: ManifestRequest[] = [];
@@ -676,7 +1422,7 @@ export function buildRequests(
       const part = list.slice(i, i + REVIEWS_PER_REQUEST);
       const custom_id = `${category}-${requests.length}`;
       const refs = part.map((c, j) => ({ ref: j + 1, candidate: c }));
-      requests.push({
+      appendArrayElement(requests, {
         custom_id,
         method: 'POST',
         url: '/v1/chat/completions',
@@ -700,8 +1446,8 @@ export function buildRequests(
           },
         },
       });
-      instructions.push(system);
-      manifest.push({
+      appendArrayElement(instructions, system);
+      appendArrayElement(manifest, {
         custom_id,
         category,
         criteria_version: getRatingCriteriaVersion(category),
@@ -735,20 +1481,20 @@ export interface CollectedBatch {
 /** The text the model returned, parsed, or null. */
 export function parseOutput(message: unknown): unknown {
   if (!isPlainRecord(message)) return null;
-  const rawContent = getOwnProp(message, 'content');
+  const rawContent = ownProp(message, 'content');
   if (!Array.isArray(rawContent)) return null;
 
   const chunks: string[] = [];
-  for (const block of rawContent) {
+  for (const block of denseArrayElements(rawContent, MAX_DENSE_ARRAY_ITEMS)) {
     if (!isPlainRecord(block)) continue;
-    if (getOwnProp(block, 'type') !== 'text') continue;
-    const rawText = getOwnProp(block, 'text');
+    if (ownProp(block, 'type') !== 'text') continue;
+    const rawText = ownProp(block, 'text');
     if (typeof rawText === 'string') {
-      chunks.push(rawText);
+      appendArrayElement(chunks, rawText);
     }
   }
   const text = chunks.join('');
-  if (text.trim().length === 0) return null;
+  if (text.trim().length === 0 || text.length > MAX_DOS_AI_RESPONSE_CHARS) return null;
   try {
     return JSON.parse(text);
   } catch {
@@ -767,8 +1513,25 @@ export function collectBatch(
   results: readonly BatchResult[],
   textById: ReadonlyMap<string, string>
 ): CollectedBatch {
-  const model = batch.model as ReviewAiModel;
-  const byId = new Map(results.map(r => [r.custom_id, r]));
+  if (!isPlainRecord(batch)) {
+    throw new Error('collectBatch requires a plain batch object.');
+  }
+  const batchId = readOwnNonEmptyId(batch, 'id') ?? '';
+  const batchModel = readOwnString(batch, 'model') ?? '';
+  const promptVersion = readOwnString(batch, 'prompt_version') ?? '';
+  const manifest = denseArrayElements(ownProp(batch, 'manifest'), MAX_CATALOG_ARRAY_ITEMS, true);
+  const safeResults = denseArrayElements(results, MAX_CATALOG_ARRAY_ITEMS, true);
+  const safeTextById = textById instanceof Map ? textById : new Map<string, string>();
+  const model = batchModel as ReviewAiModel;
+
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const r of safeResults) {
+    if (!isPlainRecord(r)) continue;
+    const cid = readOwnNonEmptyId(r, 'custom_id');
+    if (!cid) continue;
+    byId.set(cid, r);
+  }
+
   const usage = {
     input_tokens: 0,
     output_tokens: 0,
@@ -795,16 +1558,36 @@ export function collectBatch(
     reviewsWithLines: 0,
     reviewsAnswered: 0,
   };
-  for (const request of batch.manifest) {
-    const result = byId.get(request.custom_id);
+  for (const request of manifest) {
+    if (!isPlainRecord(request)) continue;
+    const customId = readOwnNonEmptyId(request, 'custom_id');
+    const category = readOwnString(request, 'category');
+    const criteriaVersion = ownProp(request, 'criteria_version');
+    if (
+      !customId ||
+      !category ||
+      /\p{Cc}/u.test(category) ||
+      isUnsafeObjectKey(category) ||
+      typeof criteriaVersion !== 'number' ||
+      !Number.isSafeInteger(criteriaVersion)
+    ) {
+      continue;
+    }
+    const requestReviews = denseArrayElements(
+      ownProp(request, 'reviews'),
+      MAX_DENSE_ARRAY_ITEMS
+    ).filter(isPlainRecord);
+    const resultRecord = byId.get(customId);
+    const rawResult = resultRecord ? ownProp(resultRecord, 'result') : undefined;
+    const resultType = isPlainRecord(rawResult) ? readOwnString(rawResult, 'type') : null;
     let entries: Map<number, unknown> | null = null;
-    if (result?.result.type === 'succeeded') {
-      const message = result.result.message;
+    if (resultType === 'succeeded') {
+      const message = ownProp(rawResult, 'message');
       if (isPlainRecord(message)) {
-        const rawUsage = getOwnProp(message, 'usage');
+        const rawUsage = ownProp(message, 'usage');
         if (isPlainRecord(rawUsage)) {
           for (const key of Object.keys(usage) as (keyof typeof usage)[]) {
-            const n = Number(getOwnProp(rawUsage, key) ?? 0);
+            const n = Number(ownProp(rawUsage, key) ?? 0);
             if (Number.isFinite(n) && n > 0) {
               const next = usage[key] + n;
               usage[key] = Number.isFinite(next)
@@ -813,16 +1596,16 @@ export function collectBatch(
             }
           }
         }
-        if (getOwnProp(message, 'stop_reason') === 'end_turn') {
+        if (ownProp(message, 'stop_reason') === 'end_turn') {
           const parsed = parseOutput(message);
           if (isPlainRecord(parsed)) {
-            const rawReviews = getOwnProp(parsed, 'reviews');
+            const rawReviews = ownProp(parsed, 'reviews');
             if (Array.isArray(rawReviews)) {
               entries = new Map();
-              for (const entry of rawReviews) {
+              for (const entry of denseArrayElements(rawReviews, MAX_DENSE_ARRAY_ITEMS)) {
                 if (!isPlainRecord(entry)) continue;
-                const ref = getOwnProp(entry, 'ref');
-                const points = getOwnProp(entry, 'points');
+                const ref = ownProp(entry, 'ref');
+                const points = ownProp(entry, 'points');
                 if (typeof ref === 'number' && Number.isSafeInteger(ref) && !entries.has(ref)) {
                   entries.set(ref, points);
                 }
@@ -833,31 +1616,51 @@ export function collectBatch(
       }
     }
     // A request the gateway never ran for want of credits: its reviews stay due, no attempt spent.
-    if (result?.result.type === 'unbilled') {
-      out.unbilledReviews += request.reviews.length;
+    if (resultType === 'unbilled') {
+      out.unbilledReviews += requestReviews.length;
       continue;
     }
-    for (const review of request.reviews) {
-      const base = {
-        id: review.id,
-        text_hash: review.text_hash,
-        prompt_version: batch.prompt_version,
-        criteria_version: request.criteria_version,
-        category: request.category,
-        model: batch.model,
-        batch_id: batch.id,
-      };
-      const raw = entries?.get(review.ref);
-      if (entries === null || !Array.isArray(raw)) {
-        out.failedReviews += 1;
-        out.rows.push({ ...base, failed: true, rejected: 0, points: [] });
+    for (const review of requestReviews) {
+      const reviewId = readOwnNonEmptyId(review, 'id');
+      const textHash = readOwnString(review, 'text_hash');
+      const reviewRef = ownProp(review, 'ref');
+      if (
+        !reviewId ||
+        textHash === null ||
+        typeof reviewRef !== 'number' ||
+        !Number.isSafeInteger(reviewRef)
+      ) {
         continue;
       }
+      const base = {
+        id: reviewId,
+        text_hash: textHash,
+        prompt_version: promptVersion,
+        criteria_version: criteriaVersion,
+        category,
+        model: batchModel,
+        batch_id: batchId,
+      };
+      const raw = entries?.get(reviewRef);
+      if (entries === null || !Array.isArray(raw)) {
+        out.failedReviews += 1;
+        appendArrayElement(out.rows, { ...base, failed: true, rejected: 0, points: [] });
+        continue;
+      }
+      const safeRawPoints = denseArrayElements(raw, MAX_EMBED_ARRAY_ITEMS).map(item => {
+        if (!isPlainRecord(item)) return Object.create(null) as Record<string, unknown>;
+        return Object.assign(Object.create(null) as Record<string, unknown>, {
+          kind: ownProp(item, 'kind'),
+          criterion_key: ownProp(item, 'criterion_key'),
+          body: ownProp(item, 'body'),
+          evidence: ownProp(item, 'evidence'),
+        });
+      });
       const checked = checkReviewPoints(
-        textById.get(review.id) ?? '',
-        request.category,
-        raw,
-        request.criteria_version
+        safeTextById.get(reviewId) ?? '',
+        category,
+        safeRawPoints,
+        criteriaVersion
       );
       const rejected = Object.values(checked.rejected).reduce((s, n) => s + n, 0);
       for (const [reason, n] of Object.entries(checked.rejected) as [AiRejectReason, number][]) {
@@ -867,7 +1670,7 @@ export function collectBatch(
       out.unaccented += checked.points.filter(p => p.match === 'unaccented').length;
       out.reviewsAnswered += 1;
       if (checked.points.length > 0) out.reviewsWithLines += 1;
-      out.rows.push({
+      appendArrayElement(out.rows, {
         ...base,
         failed: false,
         rejected: Math.min(rejected, 20),
@@ -884,20 +1687,41 @@ export function qualityStop(
   collected: CollectedBatch,
   previousShare: { share: number; reviews: number } | null
 ): string | null {
+  if (!isPlainRecord(collected)) return null;
+  const lines = ownProp(collected, 'lines');
+  const rejects = ownProp(collected, 'rejects');
+  const evidenceRejects = isPlainRecord(rejects) ? ownProp(rejects, 'evidence') : undefined;
   if (
-    collected.lines >= EVIDENCE_STOP_MIN_LINES &&
-    collected.rejects.evidence / collected.lines > EVIDENCE_STOP_SHARE
+    typeof lines === 'number' &&
+    Number.isFinite(lines) &&
+    typeof evidenceRejects === 'number' &&
+    Number.isFinite(evidenceRejects) &&
+    lines >= EVIDENCE_STOP_MIN_LINES &&
+    evidenceRejects / lines > EVIDENCE_STOP_SHARE
   ) {
-    return `${collected.rejects.evidence} of ${collected.lines} lines failed the evidence check`;
+    return `${evidenceRejects} of ${lines} lines failed the evidence check`;
   }
-  if (
-    previousShare !== null &&
-    previousShare.reviews >= SHARE_JUMP_MIN_REVIEWS &&
-    collected.reviewsAnswered >= SHARE_JUMP_MIN_REVIEWS
-  ) {
-    const share = collected.reviewsWithLines / collected.reviewsAnswered;
-    if (Math.abs(share - previousShare.share) > SHARE_JUMP_STOP) {
-      return `the share of reviews with lines moved from ${previousShare.share.toFixed(2)} to ${share.toFixed(2)}`;
+  const reviewsAnswered = ownProp(collected, 'reviewsAnswered');
+  const reviewsWithLines = ownProp(collected, 'reviewsWithLines');
+  if (isPlainRecord(previousShare)) {
+    const prevReviews = ownProp(previousShare, 'reviews');
+    const prevShare = ownProp(previousShare, 'share');
+    if (
+      typeof prevReviews === 'number' &&
+      Number.isFinite(prevReviews) &&
+      typeof prevShare === 'number' &&
+      Number.isFinite(prevShare) &&
+      typeof reviewsAnswered === 'number' &&
+      Number.isFinite(reviewsAnswered) &&
+      typeof reviewsWithLines === 'number' &&
+      Number.isFinite(reviewsWithLines) &&
+      prevReviews >= SHARE_JUMP_MIN_REVIEWS &&
+      reviewsAnswered >= SHARE_JUMP_MIN_REVIEWS
+    ) {
+      const share = reviewsWithLines / reviewsAnswered;
+      if (Math.abs(share - prevShare) > SHARE_JUMP_STOP) {
+        return `the share of reviews with lines moved from ${prevShare.toFixed(2)} to ${share.toFixed(2)}`;
+      }
     }
   }
   return null;
@@ -913,27 +1737,36 @@ export async function storeAiRows(
   rows: readonly AiStoreRow[],
   wait: (ms: number) => Promise<unknown> = sleep
 ): Promise<StoreCounts> {
+  const safeRows = denseArrayElements<AiStoreRow>(rows, MAX_CATALOG_ARRAY_ITEMS, true).filter(
+    isPlainRecord
+  ) as unknown as AiStoreRow[];
+  const waitFn = typeof wait === 'function' ? wait : sleep;
   const total = emptyCounts();
-  for (let i = 0; i < rows.length; i += STORE_ROWS) {
-    const part = rows.slice(i, i + STORE_ROWS);
+  for (let i = 0; i < safeRows.length; i += STORE_ROWS) {
+    const part = safeRows.slice(i, i + STORE_ROWS);
     for (let attempt = 1; ; attempt++) {
-      const { data, error } = await supabase.rpc('store_review_ai_points', { p_rows: part });
-      if (!error) {
-        if (data && typeof data === 'object' && !Array.isArray(data)) {
-          for (const [key, n] of Object.entries(data as Record<string, unknown>)) {
-            if (Object.hasOwn(total, key)) {
-              const count = Number(n);
-              total[key as keyof StoreCounts] += Number.isFinite(count) && count > 0 ? count : 0;
-            }
+      const rpcOp = callClientMethod(
+        supabase,
+        'rpc',
+        'store_review_ai_points',
+        toJsonSafeValue({ p_rows: part })
+      );
+      const rawRes = await awaitQueryResult(rpcOp);
+      const { data, errorCode, errorMessage } = readSupabaseRpcResponse(rawRes);
+      if (errorMessage === null) {
+        if (isPlainRecord(data)) {
+          for (const key of Object.keys(total) as (keyof StoreCounts)[]) {
+            const count = parseFiniteNonNegativeNumber(ownProp(data, key));
+            total[key] += count;
           }
         }
         break;
       }
-      if (error.code === '40P01' && attempt < DEADLOCK_ATTEMPTS) {
-        await wait(250 * 2 ** (attempt - 1));
+      if (errorCode === '40P01' && attempt < DEADLOCK_ATTEMPTS) {
+        await waitFn(250 * 2 ** (attempt - 1));
         continue;
       }
-      throw new Error(`store_review_ai_points (${error.code ?? 'no code'}): ${error.message}`);
+      throw new Error(`store_review_ai_points (${errorCode ?? 'no code'}): ${errorMessage}`);
     }
   }
   return total;
@@ -947,8 +1780,9 @@ function parseBatchUsd(raw: unknown): number | null {
     return Number.isFinite(raw) ? raw : Number.POSITIVE_INFINITY;
   }
   if (typeof raw === 'string') {
+    if (/\p{Cc}/u.test(raw)) return Number.POSITIVE_INFINITY;
     const trimmed = raw.trim();
-    if (!trimmed) return Number.POSITIVE_INFINITY;
+    if (!trimmed || trimmed.length > 64) return Number.POSITIVE_INFINITY;
     const parsed = Number(trimmed);
     return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
   }
@@ -957,20 +1791,43 @@ function parseBatchUsd(raw: unknown): number | null {
 
 /** This month's spend of a model: reported cost, or the reserved ceiling while open. */
 export function monthSpendUsd(batches: readonly AiBatchRow[], model: string, now: Date): number {
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+    return Number.POSITIVE_INFINITY;
+  }
   const startMs = monthStartMs(now);
-  if (!Number.isFinite(startMs) || typeof model !== 'string') return Number.POSITIVE_INFINITY;
+  if (
+    !Number.isFinite(startMs) ||
+    typeof model !== 'string' ||
+    /\p{Cc}/u.test(model) ||
+    !Array.isArray(batches)
+  ) {
+    return Number.POSITIVE_INFINITY;
+  }
   const targetModel = model.trim();
+  const safeBatches = denseArrayElements(batches, MAX_CATALOG_ARRAY_ITEMS, true);
   let total = 0;
-  for (const b of batches) {
-    if (!b || typeof b !== 'object') return Number.POSITIVE_INFINITY;
-    const rowModel = typeof b.model === 'string' ? b.model.trim() : '';
+  for (const b of safeBatches) {
+    if (!isPlainRecord(b)) return Number.POSITIVE_INFINITY;
+    const rawModel = readOwnPropStrict(b, 'model');
+    if (rawModel === OWN_PROP_THREW) return Number.POSITIVE_INFINITY;
+    const rowModel = typeof rawModel === 'string' ? rawModel.trim() : '';
     if (rowModel !== targetModel) continue;
-    const submittedMs =
-      typeof b.submitted_at === 'string' ? Date.parse(b.submitted_at) : Number.NaN;
+
+    const rawSubmittedAt = readOwnPropStrict(b, 'submitted_at');
+    if (rawSubmittedAt === OWN_PROP_THREW || typeof rawSubmittedAt !== 'string') {
+      return Number.POSITIVE_INFINITY;
+    }
+    const submittedMs = Date.parse(rawSubmittedAt);
     if (!Number.isFinite(submittedMs)) return Number.POSITIVE_INFINITY;
     if (submittedMs < startMs) continue;
-    const cost = parseBatchUsd(b.cost_usd);
-    const reserved = parseBatchUsd(b.reserved_usd);
+
+    const rawCost = readOwnPropStrict(b, 'cost_usd');
+    const rawReserved = readOwnPropStrict(b, 'reserved_usd');
+    if (rawCost === OWN_PROP_THREW || rawReserved === OWN_PROP_THREW) {
+      return Number.POSITIVE_INFINITY;
+    }
+    const cost = parseBatchUsd(rawCost);
+    const reserved = parseBatchUsd(rawReserved);
     if (cost === Number.POSITIVE_INFINITY || reserved === Number.POSITIVE_INFINITY) {
       return Number.POSITIVE_INFINITY;
     }
@@ -986,7 +1843,7 @@ export function monthSpendUsd(batches: readonly AiBatchRow[], model: string, now
     }
     total += cost;
   }
-  return total;
+  return Number.isFinite(total) ? total : Number.POSITIVE_INFINITY;
 }
 
 const BATCH_COLUMNS =
@@ -1029,20 +1886,61 @@ export async function runReviewAiPointsJob(
   supabase: RateSupabaseClient,
   options: ReviewAiPointsOptions = {}
 ): Promise<ReviewAiPointsResult> {
-  const apply = options.apply === true;
-  const enabled = options.enabled === true;
-  const model = options.model ?? DEFAULT_REVIEW_AI_MODEL;
+  const safeOptions = isPlainRecord(options) ? options : {};
+  const apply = ownProp(safeOptions, 'apply') === true;
+  const enabled = ownProp(safeOptions, 'enabled') === true;
+  const rawModel = ownProp(safeOptions, 'model');
+  const model = rawModel === undefined ? DEFAULT_REVIEW_AI_MODEL : rawModel;
   if (!isReviewAiModel(model)) throw new Error(`Unknown model '${String(model)}'.`);
-  const promptVersion = options.promptVersion ?? REVIEW_AI_PROMPT_VERSION;
-  const maxReviews = Math.min(options.maxReviews ?? MAX_REVIEWS_PER_RUN, MAX_REVIEWS_PER_RUN);
+
+  const rawPromptVersion = ownProp(safeOptions, 'promptVersion');
+  const promptVersion =
+    rawPromptVersion === undefined ? REVIEW_AI_PROMPT_VERSION : rawPromptVersion;
+  if (typeof promptVersion !== 'string' || !PROMPT_VERSION_RE.test(promptVersion)) {
+    throw new Error('promptVersion must be a valid prompt version.');
+  }
+
+  const rawMaxReviews = ownProp(safeOptions, 'maxReviews');
+  const maxReviews =
+    rawMaxReviews === undefined
+      ? MAX_REVIEWS_PER_RUN
+      : typeof rawMaxReviews === 'number'
+        ? Math.min(rawMaxReviews, MAX_REVIEWS_PER_RUN)
+        : Number.NaN;
   if (!Number.isInteger(maxReviews) || maxReviews < 1) throw new Error('--max must be 1 to 2000.');
-  const now = options.now ?? new Date();
-  const wait = options.wait ?? sleep;
-  const waitMs = options.waitMs ?? 60 * 60 * 1000;
-  if (!Number.isFinite(waitMs) || waitMs < 0 || waitMs > 24 * 60 * 60 * 1000) {
+
+  const rawNow = ownProp(safeOptions, 'now');
+  const now = rawNow === undefined ? new Date() : rawNow;
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+    throw new Error('runReviewAiPointsJob requires a valid Date for options.now.');
+  }
+
+  const rawWait = ownProp(safeOptions, 'wait');
+  const wait =
+    typeof rawWait === 'function' ? (rawWait as (ms: number) => Promise<unknown>) : sleep;
+
+  const rawWaitMs = ownProp(safeOptions, 'waitMs');
+  const waitMs = rawWaitMs === undefined ? 60 * 60 * 1000 : rawWaitMs;
+  if (
+    typeof waitMs !== 'number' ||
+    !Number.isFinite(waitMs) ||
+    waitMs < 0 ||
+    waitMs > 24 * 60 * 60 * 1000
+  ) {
     throw new Error('--wait-minutes must be 0 to 1440.');
   }
-  const pollMs = options.pollMs ?? 60 * 1000;
+
+  const rawPollMs = ownProp(safeOptions, 'pollMs');
+  const pollMs =
+    rawPollMs === undefined
+      ? 60 * 1000
+      : typeof rawPollMs === 'number' && Number.isFinite(rawPollMs) && rawPollMs >= 0
+        ? rawPollMs
+        : 60 * 1000;
+
+  const rawAi = ownProp(safeOptions, 'ai');
+  const rawPurge = ownProp(safeOptions, 'purge');
+
   const result: ReviewAiPointsResult = {
     apply,
     enabled,
@@ -1059,42 +1957,74 @@ export async function runReviewAiPointsJob(
     waiting: [],
     purged: null,
   };
+
   const needAi = (): ReviewAiClient => {
-    if (!options.ai) throw new Error('DOS_AI_API_KEY is needed to send or collect a batch.');
-    return options.ai;
+    if (typeof rawAi !== 'object' || rawAi === null || Array.isArray(rawAi)) {
+      throw new Error('DOS_AI_API_KEY is needed to send or collect a batch.');
+    }
+    const createBatchFn = resolveObjectMethod<ReviewAiClient['createBatch']>(rawAi, 'createBatch');
+    const batchStatusFn = resolveObjectMethod<ReviewAiClient['batchStatus']>(rawAi, 'batchStatus');
+    const resultsFn = resolveObjectMethod<ReviewAiClient['results']>(rawAi, 'results');
+    const cancelBatchFn = resolveObjectMethod<ReviewAiClient['cancelBatch']>(rawAi, 'cancelBatch');
+    if (!createBatchFn || !batchStatusFn || !resultsFn || !cancelBatchFn) {
+      throw new Error('DOS_AI_API_KEY is needed to send or collect a batch.');
+    }
+    return {
+      createBatch: createBatchFn,
+      batchStatus: batchStatusFn,
+      results: resultsFn,
+      cancelBatch: cancelBatchFn,
+    };
   };
 
   // The purge: one call, nothing else.
-  if (options.purge !== undefined && options.purge !== null) {
-    const version = options.purge;
-    if (version !== 'all' && !PROMPT_VERSION_RE.test(version)) {
+  if (rawPurge !== undefined && rawPurge !== null) {
+    if (typeof rawPurge !== 'string' || (rawPurge !== 'all' && !PROMPT_VERSION_RE.test(rawPurge))) {
       throw new Error("--purge takes 'all' or a prompt version.");
     }
+    const version = rawPurge;
     if (!apply) {
       logger.info('review_ai.purge', `Dry run: would purge ai lines of ${version}.`, { version });
       return result;
     }
-    const { data, error } = await supabase.rpc('purge_review_ai_points', {
-      p_prompt_version: version,
-    });
-    if (error) throw new Error(`purge_review_ai_points: ${error.message}`);
-    result.purged = data as { lines: number; markers: number };
+    const rpcOp = callClientMethod(
+      supabase,
+      'rpc',
+      'purge_review_ai_points',
+      toJsonSafeValue({ p_prompt_version: version })
+    );
+    const rawRes = await awaitQueryResult(rpcOp);
+    const { data, errorMessage } = readSupabaseRpcResponse(rawRes);
+    if (errorMessage !== null) throw new Error(`purge_review_ai_points: ${errorMessage}`);
+    const lines = isPlainRecord(data) ? parseFiniteNonNegativeNumber(ownProp(data, 'lines')) : 0;
+    const markers = isPlainRecord(data)
+      ? parseFiniteNonNegativeNumber(ownProp(data, 'markers'))
+      : 0;
+    result.purged = { lines, markers };
     logger.info('review_ai.purge', `Purged ai lines of ${version}.`, { version, ...result.purged });
     return result;
   }
 
-  const batches = await fetchByKey<AiBatchRow>(supabase, 'review_ai_batches', BATCH_COLUMNS, 'id');
-  const open = batches.filter(b => b.status === 'submitted' || b.status === 'ended');
+  const batches = sanitizePlainRows<AiBatchRow>(
+    await fetchByKey<AiBatchRow>(supabase, 'review_ai_batches', BATCH_COLUMNS, 'id')
+  );
+  const open = batches.filter(b => {
+    const status = readOwnString(b, 'status');
+    return status === 'submitted' || status === 'ended';
+  });
 
   // The kill switch: no model call; --apply cancels what is still running at the API. The
   // row stays open: requests that finished before the cancel are paid for, so the next
   // enabled run collects them (the canceled ones come back as failed rows, to retry).
   if (!enabled) {
     if (apply) {
-      for (const batch of open.filter(b => b.status === 'submitted')) {
-        if ((await needAi().batchStatus(batch.id)) !== 'in_progress') continue;
-        await needAi().cancelBatch(batch.id);
-        result.canceled.push(batch.id);
+      for (const batch of open) {
+        if (readOwnString(batch, 'status') !== 'submitted') continue;
+        const batchId = readOwnNonEmptyId(batch, 'id');
+        if (!batchId) continue;
+        if ((await needAi().batchStatus(batchId)) !== 'in_progress') continue;
+        await needAi().cancelBatch(batchId);
+        result.canceled.push(batchId);
       }
     }
     logger.info(
@@ -1107,15 +2037,17 @@ export async function runReviewAiPointsJob(
 
   // Collect what an earlier run left open, then what this run sends.
   const collectOpen = async (batch: AiBatchRow): Promise<boolean> => {
+    const batchId = readOwnNonEmptyId(batch, 'id');
+    if (!batchId) return false;
     const ai = needAi();
     const deadline = Date.now() + waitMs;
     for (;;) {
-      const status = await ai.batchStatus(batch.id);
+      const status = await ai.batchStatus(batchId);
       if (status === 'ended') break;
       if (Date.now() >= deadline) {
-        result.waiting.push(batch.id);
-        logger.info('review_ai.waiting', `Batch ${batch.id} still running; collected next run.`, {
-          batch: batch.id,
+        result.waiting.push(batchId);
+        logger.info('review_ai.waiting', `Batch ${batchId} still running; collected next run.`, {
+          batch: batchId,
         });
         return false;
       }
@@ -1123,40 +2055,72 @@ export async function runReviewAiPointsJob(
     }
     const results: BatchResult[] = [];
     try {
-      for await (const entry of ai.results(batch.id)) results.push(entry);
+      for await (const entry of ai.results(batchId)) {
+        appendArrayElement(results, entry);
+      }
     } catch (err) {
       // Results that will never come (the client says so, or the batch is past 28 days):
       // close the row and store nothing, so the reviews are due again with no attempt spent.
       const gone = err instanceof BatchGoneError;
-      if (!gone && now.getTime() - new Date(batch.submitted_at).getTime() < RESULTS_KEPT_MS) {
+      const submittedAt = readOwnString(batch, 'submitted_at');
+      const submittedMs = submittedAt ? Date.parse(submittedAt) : Number.NaN;
+      if (
+        !gone &&
+        (!Number.isFinite(submittedMs) || now.getTime() - submittedMs < RESULTS_KEPT_MS)
+      ) {
         throw err;
       }
       const status = gone ? err.status : 'expired';
-      const { error } = await supabase
-        .from('review_ai_batches')
-        .update({ status, ended_at: now.toISOString() })
-        .eq('id', batch.id);
-      if (error) throw new Error(`review_ai_batches close: ${error.message}`);
-      logger.warn(
-        'review_ai.gone',
-        `Batch ${batch.id} has no results to store; marked ${status}.`,
-        {
-          batch: batch.id,
-          reason: err instanceof Error ? err.message : String(err),
-        }
+      const tableQuery = callClientMethod(supabase, 'from', 'review_ai_batches');
+      const updateQuery = callClientMethod(
+        tableQuery,
+        'update',
+        toJsonSafeValue({
+          status,
+          ended_at: now.toISOString(),
+        })
       );
+      const eqOp = callClientMethod(updateQuery, 'eq', 'id', batchId);
+      const closeRes = await awaitQueryResult(eqOp);
+      const { errorMessage } = readSupabaseResponse(closeRes);
+      if (errorMessage !== null) throw new Error(`review_ai_batches close: ${errorMessage}`);
+      logger.warn('review_ai.gone', `Batch ${batchId} has no results to store; marked ${status}.`, {
+        batch: batchId,
+        reason: normalizeErrorMessage(err),
+      });
       return false;
     }
-    const ids = batch.manifest.flatMap(r => r.reviews.map(v => v.id));
-    const texts = await selectReviewsIn(supabase, ids);
-    const collected = collectBatch(
-      batch,
-      results,
-      new Map(texts.map(r => [r.id, (r.comment ?? '').normalize('NFC')]))
+    const batchManifest = denseArrayElements(
+      ownProp(batch, 'manifest'),
+      MAX_CATALOG_ARRAY_ITEMS,
+      true
     );
-    const { error: endError } = await supabase
-      .from('review_ai_batches')
-      .update({
+    const ids: string[] = [];
+    for (const reqItem of batchManifest) {
+      if (!isPlainRecord(reqItem)) continue;
+      for (const revItem of denseArrayElements(
+        ownProp(reqItem, 'reviews'),
+        MAX_DENSE_ARRAY_ITEMS
+      )) {
+        if (!isPlainRecord(revItem)) continue;
+        const rId = readOwnNonEmptyId(revItem, 'id');
+        if (rId) appendArrayElement(ids, rId);
+      }
+    }
+    const texts = await selectReviewsIn(supabase, ids);
+    const textMap = new Map<string, string>();
+    for (const r of texts) {
+      const rId = readOwnNonEmptyId(r, 'id');
+      if (!rId) continue;
+      const comment = readOwnString(r, 'comment') ?? '';
+      textMap.set(rId, comment.normalize('NFC'));
+    }
+    const collected = collectBatch(batch, results, textMap);
+    const endTable = callClientMethod(supabase, 'from', 'review_ai_batches');
+    const endUpdate = callClientMethod(
+      endTable,
+      'update',
+      toJsonSafeValue({
         status: 'ended',
         ended_at: now.toISOString(),
         input_tokens: collected.usage.input_tokens,
@@ -1165,41 +2129,59 @@ export async function runReviewAiPointsJob(
         cache_write_tokens: collected.usage.cache_creation_input_tokens,
         cost_usd: Number(collected.costUsd.toFixed(4)),
       })
-      .eq('id', batch.id);
-    if (endError) throw new Error(`review_ai_batches end: ${endError.message}`);
-    const latest = await fetchByKey<AiBatchRow>(supabase, 'review_ai_batches', BATCH_COLUMNS, 'id');
-    const stop = qualityStop(collected, await previousShare(supabase, latest, batch.id));
+    );
+    const endEqOp = callClientMethod(endUpdate, 'eq', 'id', batchId);
+    const endRes = await awaitQueryResult(endEqOp);
+    const { errorMessage: endError } = readSupabaseResponse(endRes);
+    if (endError !== null) throw new Error(`review_ai_batches end: ${endError}`);
+
+    const latest = sanitizePlainRows<AiBatchRow>(
+      await fetchByKey<AiBatchRow>(supabase, 'review_ai_batches', BATCH_COLUMNS, 'id')
+    );
+    const stop = qualityStop(collected, await previousShare(supabase, latest, batchId));
     if (stop !== null) {
-      throw new Error(`Batch ${batch.id} not stored: ${stop}. Look at it before the next run.`);
+      throw new Error(`Batch ${batchId} not stored: ${stop}. Look at it before the next run.`);
     }
     // A run that died after storing part of this batch: its rows already have markers of
     // this batch. Storing them again would count a failed review's attempt twice.
+    const extractionMarkers = sanitizePlainRows<{ review_id: string }>(
+      await fetchByKey<{ review_id: string }>(
+        supabase,
+        'review_ai_extractions',
+        'review_id',
+        'review_id',
+        query => query.eq('batch_id', batchId)
+      )
+    );
     const done = new Set(
-      (
-        await fetchByKey<{ review_id: string }>(
-          supabase,
-          'review_ai_extractions',
-          'review_id',
-          'review_id',
-          query => query.eq('batch_id', batch.id)
-        )
-      ).map(m => m.review_id)
+      extractionMarkers
+        .map(m => readOwnNonEmptyId(m, 'review_id'))
+        .filter((id): id is string => id !== null)
     );
     const counts = await storeAiRows(
       supabase,
       collected.rows.filter(row => !done.has(row.id)),
       wait
     );
-    for (const key of Object.keys(counts) as (keyof StoreCounts)[])
-      result.stored[key] += counts[key];
-    const { error: storeError } = await supabase
-      .from('review_ai_batches')
-      .update({ status: 'stored', stored_at: new Date().toISOString() })
-      .eq('id', batch.id);
-    if (storeError) throw new Error(`review_ai_batches store: ${storeError.message}`);
-    result.collected.push(batch.id);
-    logger.info('review_ai.stored', `Stored batch ${batch.id}.`, {
-      batch: batch.id,
+    for (const key of Object.keys(result.stored) as (keyof StoreCounts)[]) {
+      result.stored[key] += parseFiniteNonNegativeNumber(ownProp(counts, key));
+    }
+    const storeTable = callClientMethod(supabase, 'from', 'review_ai_batches');
+    const storeUpdate = callClientMethod(
+      storeTable,
+      'update',
+      toJsonSafeValue({
+        status: 'stored',
+        stored_at: new Date().toISOString(),
+      })
+    );
+    const storeEqOp = callClientMethod(storeUpdate, 'eq', 'id', batchId);
+    const storeRes = await awaitQueryResult(storeEqOp);
+    const { errorMessage: storeError } = readSupabaseResponse(storeRes);
+    if (storeError !== null) throw new Error(`review_ai_batches store: ${storeError}`);
+    result.collected.push(batchId);
+    logger.info('review_ai.stored', `Stored batch ${batchId}.`, {
+      batch: batchId,
       reviews: collected.rows.length,
       lines: collected.lines,
       rejects: collected.rejects,
@@ -1217,51 +2199,78 @@ export async function runReviewAiPointsJob(
   }
 
   // Plan this run's batch.
-  const reviews = await fetchByKey<AiReviewRow>(
-    supabase,
-    'reviews',
-    'id, product_id, origin, reviewer_type, helpfulness_weight, comment, review_flags(include_in_rating, verdict, flag_category)',
-    'id',
-    query => query.eq('origin', 'crawl').eq('reviewer_type', 'user')
+  const reviews = sanitizePlainRows<AiReviewRow>(
+    await fetchByKey<AiReviewRow>(
+      supabase,
+      'reviews',
+      'id, product_id, origin, reviewer_type, helpfulness_weight, comment, review_flags(include_in_rating, verdict, flag_category)',
+      'id',
+      query => query.eq('origin', 'crawl').eq('reviewer_type', 'user')
+    )
   );
-  const writerLines = await fetchByKey<{ id: string; review_id: string }>(
-    supabase,
-    'review_points',
-    'id, review_id',
-    'id',
-    query => query.eq('method', 'writer')
+  const writerLines = sanitizePlainRows<{ id: string; review_id: string }>(
+    await fetchByKey<{ id: string; review_id: string }>(
+      supabase,
+      'review_points',
+      'id, review_id',
+      'id',
+      query => query.eq('method', 'writer')
+    )
   );
-  const markers = await fetchByKey<AiMarkerRow>(
-    supabase,
-    'review_ai_extractions',
-    'review_id, text_hash, prompt_version, criteria_version, category_slug, outcome, attempts, batch_id',
-    'review_id'
+  const markers = sanitizePlainRows<AiMarkerRow>(
+    await fetchByKey<AiMarkerRow>(
+      supabase,
+      'review_ai_extractions',
+      'review_id, text_hash, prompt_version, criteria_version, category_slug, outcome, attempts, batch_id',
+      'review_id'
+    )
   );
-  const listings = await fetchByKey<AiListingRow>(
-    supabase,
-    'products',
-    'id, cluster_id, origin',
-    'id',
-    query => query.eq('origin', 'crawl')
+  const listings = sanitizePlainRows<AiListingRow>(
+    await fetchByKey<AiListingRow>(supabase, 'products', 'id, cluster_id, origin', 'id', query =>
+      query.eq('origin', 'crawl')
+    )
   );
-  const masters = await fetchByKey<PointMasterRow>(
-    supabase,
-    'master_products',
-    'id, category_id',
-    'id'
+  const masters = sanitizePlainRows<PointMasterRow>(
+    await fetchByKey<PointMasterRow>(supabase, 'master_products', 'id, category_id', 'id')
   );
-  const categories = await fetchByKey<CategoryRow>(supabase, 'categories', 'id, slug', 'id');
+  const categories = sanitizePlainRows<CategoryRow>(
+    await fetchByKey<CategoryRow>(supabase, 'categories', 'id, slug', 'id')
+  );
   // Reviews in a batch still open are not due: after --apply, the ones still running; in a
   // dry run, which collects nothing, every open batch.
-  const stillOpen = new Set(apply ? result.waiting : open.map(b => b.id));
-  const pending = new Set(
-    batches
-      .filter(b => stillOpen.has(b.id))
-      .flatMap(b => b.manifest.flatMap(r => r.reviews.map(v => v.id)))
+  const stillOpen = new Set(
+    apply
+      ? result.waiting
+      : open.map(b => readOwnNonEmptyId(b, 'id')).filter((id): id is string => id !== null)
+  );
+  const pending = new Set<string>();
+  for (const b of batches) {
+    const bId = readOwnNonEmptyId(b, 'id');
+    if (!bId || !stillOpen.has(bId)) continue;
+    for (const reqItem of denseArrayElements(
+      ownProp(b, 'manifest'),
+      MAX_CATALOG_ARRAY_ITEMS,
+      true
+    )) {
+      if (!isPlainRecord(reqItem)) continue;
+      for (const revItem of denseArrayElements(
+        ownProp(reqItem, 'reviews'),
+        MAX_DENSE_ARRAY_ITEMS
+      )) {
+        if (!isPlainRecord(revItem)) continue;
+        const rId = readOwnNonEmptyId(revItem, 'id');
+        if (rId) pending.add(rId);
+      }
+    }
+  }
+  const writerReviewIds = new Set(
+    writerLines
+      .map(l => readOwnNonEmptyId(l, 'review_id'))
+      .filter((id): id is string => id !== null)
   );
   const candidates = aiCandidates({
     reviews,
-    writerReviewIds: new Set(writerLines.map(l => l.review_id)),
+    writerReviewIds,
     markers,
     listings,
     masters,
@@ -1280,11 +2289,8 @@ export async function runReviewAiPointsJob(
       message: r.body.messages[1].content,
     }))
   );
-  const refreshed = await fetchByKey<AiBatchRow>(
-    supabase,
-    'review_ai_batches',
-    BATCH_COLUMNS,
-    'id'
+  const refreshed = sanitizePlainRows<AiBatchRow>(
+    await fetchByKey<AiBatchRow>(supabase, 'review_ai_batches', BATCH_COLUMNS, 'id')
   );
   result.monthSpendUsd = monthSpendUsd(refreshed, model, now);
   const cap = REVIEW_AI_MODELS[model].monthlyCapUsd;
@@ -1324,9 +2330,13 @@ export async function runReviewAiPointsJob(
   if (!apply || requests.length === 0) return result;
 
   const created = await needAi().createBatch(requests);
+  const createdId = isPlainRecord(created) ? readOwnNonEmptyId(created, 'id') : null;
+  if (!createdId) {
+    throw new Error('dos.ai createBatch returned an invalid batch id.');
+  }
   // The id first, so a run that dies from here on collects this batch instead of re-sending.
   const row = {
-    id: created.id,
+    id: createdId,
     model,
     prompt_version: promptVersion,
     status: 'submitted',
@@ -1336,17 +2346,20 @@ export async function runReviewAiPointsJob(
     reserved_usd: result.reservedUsd,
     submitted_at: now.toISOString(),
   };
-  const { error } = await supabase.from('review_ai_batches').insert(row);
-  if (error) {
+  const insertTable = callClientMethod(supabase, 'from', 'review_ai_batches');
+  const insertOp = callClientMethod(insertTable, 'insert', toJsonSafeValue(row));
+  const insertRes = await awaitQueryResult(insertOp);
+  const { errorMessage: insertError } = readSupabaseResponse(insertRes);
+  if (insertError !== null) {
     // Unrecorded, its results would never be collected: stop it before more is spent.
     const canceled = await needAi()
-      .cancelBatch(created.id)
+      .cancelBatch(createdId)
       .then(
         () => 'canceled',
         () => 'NOT canceled; cancel it by hand'
       );
     throw new Error(
-      `review_ai_batches insert for ${created.id}: ${error.message}. The batch was ${canceled}.`
+      `review_ai_batches insert for ${createdId}: ${insertError}. The batch was ${canceled}.`
     );
   }
   result.sent = chosen.length;
@@ -1358,19 +2371,28 @@ async function selectReviewsIn(
   supabase: RateSupabaseClient,
   ids: readonly string[]
 ): Promise<{ id: string; comment: string | null }[]> {
+  const safeIds = denseArrayElements<string>(ids, MAX_CATALOG_ARRAY_ITEMS, true).filter(
+    (id): id is string => typeof id === 'string' && id.length > 0 && !/\p{Cc}/u.test(id)
+  );
   const rows: { id: string; comment: string | null }[] = [];
-  const unique = [...new Set(ids)];
+  const unique = [...new Set(safeIds)];
   for (let i = 0; i < unique.length; i += 150) {
     const part = unique.slice(i, i + 150);
-    rows.push(
-      ...(await fetchByKey<{ id: string; comment: string | null }>(
+    const fetched = sanitizePlainRows<{ id: string; comment: string | null }>(
+      await fetchByKey<{ id: string; comment: string | null }>(
         supabase,
         'reviews',
         'id, comment',
         'id',
         query => query.in('id', part)
-      ))
+      )
     );
+    if (rows.length + fetched.length > MAX_CATALOG_ARRAY_ITEMS) {
+      throw new Error(`Catalog array exceeds maximum length ${MAX_CATALOG_ARRAY_ITEMS}`);
+    }
+    for (const row of fetched) {
+      appendArrayElement(rows, row);
+    }
   }
   return rows;
 }
@@ -1381,21 +2403,35 @@ async function previousShare(
   batches: readonly AiBatchRow[],
   current: string
 ): Promise<{ share: number; reviews: number } | null> {
-  const last = batches
-    .filter(b => b.status === 'stored' && b.id !== current && b.stored_at)
-    .sort((a, b) => ((a.stored_at ?? '') < (b.stored_at ?? '') ? 1 : -1))[0];
-  if (!last) return null;
-  const markers = await fetchByKey<{ review_id: string; outcome: string }>(
-    supabase,
-    'review_ai_extractions',
-    'review_id, outcome',
-    'review_id',
-    query => query.eq('batch_id', last.id)
+  const storedBatches = denseArrayElements(batches, MAX_CATALOG_ARRAY_ITEMS, true)
+    .filter(isPlainRecord)
+    .filter(
+      b =>
+        readOwnString(b, 'status') === 'stored' &&
+        readOwnNonEmptyId(b, 'id') !== current &&
+        Boolean(readOwnString(b, 'stored_at'))
+    )
+    .sort((a, b) => {
+      const sa = readOwnString(a, 'stored_at') ?? '';
+      const sb = readOwnString(b, 'stored_at') ?? '';
+      return sa < sb ? 1 : sa > sb ? -1 : 0;
+    });
+  const last = storedBatches[0];
+  const lastId = last ? readOwnNonEmptyId(last, 'id') : null;
+  if (!lastId) return null;
+  const markers = sanitizePlainRows<{ review_id: string; outcome: string }>(
+    await fetchByKey<{ review_id: string; outcome: string }>(
+      supabase,
+      'review_ai_extractions',
+      'review_id, outcome',
+      'review_id',
+      query => query.eq('batch_id', lastId)
+    )
   );
-  const answered = markers.filter(m => m.outcome !== 'failed');
+  const answered = markers.filter(m => readOwnString(m, 'outcome') !== 'failed');
   if (answered.length === 0) return null;
   return {
-    share: answered.filter(m => m.outcome === 'stored').length / answered.length,
+    share: answered.filter(m => readOwnString(m, 'outcome') === 'stored').length / answered.length,
     reviews: answered.length,
   };
 }
@@ -1415,13 +2451,46 @@ export interface ReviewAiPointsCliArgs {
  * or DB call on missing, empty, malformed, repeated, or unknown flags.
  */
 export function parseReviewAiPointsArgs(argv: readonly string[]): ReviewAiPointsCliArgs {
+  if (!Array.isArray(argv)) {
+    throw new Error('CLI arguments must be an array.');
+  }
+  let rawLength = 0;
+  try {
+    rawLength = argv.length;
+  } catch {
+    throw new Error('CLI arguments length could not be read.');
+  }
+  if (!Number.isInteger(rawLength) || rawLength < 0 || rawLength > MAX_DENSE_ARRAY_ITEMS) {
+    throw new Error('CLI arguments exceed allowed length bounds.');
+  }
+
+  const args: string[] = [];
+  for (let i = 0; i < rawLength; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(argv, i)) {
+      throw new Error('CLI arguments must not contain sparse holes.');
+    }
+    let item: unknown;
+    try {
+      item = argv[i];
+    } catch {
+      throw new Error('CLI argument could not be read.');
+    }
+    if (typeof item !== 'string') {
+      throw new Error('CLI argument must be a string.');
+    }
+    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item)) {
+      throw new Error('CLI argument contains invalid characters or exceeds length bounds.');
+    }
+    appendArrayElement(args, item);
+  }
+
   let apply = false;
   let purge: string | null = null;
   let maxRaw: string | null = null;
   let waitRaw: string | null = null;
 
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i]!;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
     if (arg === '--apply') {
       if (apply) throw new Error('--apply is repeated.');
       apply = true;
@@ -1429,7 +2498,7 @@ export function parseReviewAiPointsArgs(argv: readonly string[]): ReviewAiPoints
     }
     if (arg === '--purge' || arg.startsWith('--purge=')) {
       if (purge !== null) throw new Error('--purge is repeated.');
-      const val = arg === '--purge' ? argv[++i] : arg.slice('--purge='.length);
+      const val = arg === '--purge' ? args[++i] : arg.slice('--purge='.length);
       if (val === undefined || val === '' || (arg === '--purge' && val.startsWith('-'))) {
         throw new Error("--purge takes 'all' or a prompt version.");
       }
@@ -1441,7 +2510,7 @@ export function parseReviewAiPointsArgs(argv: readonly string[]): ReviewAiPoints
     }
     if (arg === '--max' || arg.startsWith('--max=')) {
       if (maxRaw !== null) throw new Error('--max is repeated.');
-      const val = arg === '--max' ? argv[++i] : arg.slice('--max='.length);
+      const val = arg === '--max' ? args[++i] : arg.slice('--max='.length);
       if (val === undefined || val === '' || (arg === '--max' && val.startsWith('-'))) {
         throw new Error('--max must be 1 to 2000.');
       }
@@ -1453,7 +2522,7 @@ export function parseReviewAiPointsArgs(argv: readonly string[]): ReviewAiPoints
     }
     if (arg === '--wait-minutes' || arg.startsWith('--wait-minutes=')) {
       if (waitRaw !== null) throw new Error('--wait-minutes is repeated.');
-      const val = arg === '--wait-minutes' ? argv[++i] : arg.slice('--wait-minutes='.length);
+      const val = arg === '--wait-minutes' ? args[++i] : arg.slice('--wait-minutes='.length);
       if (val === undefined || val === '' || (arg === '--wait-minutes' && val.startsWith('-'))) {
         throw new Error('--wait-minutes must be 0 to 1440.');
       }
@@ -1504,39 +2573,41 @@ if (isDirectExecution) {
   (async () => {
     const cliArgs = parseReviewAiPointsArgs(process.argv.slice(2));
     const { createClient } = await import('@supabase/supabase-js');
-    const rawUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+    const rawUrl =
+      readEnvString(process.env, 'SUPABASE_URL') ||
+      readEnvString(process.env, 'NEXT_PUBLIC_SUPABASE_URL');
     // The publishable key plus the worker user's sign-in: its access token
     // carries the rate_worker role, which reads the review tables, writes the
     // batch record and writes lines only through rate.store_review_ai_points.
     const key = (
-      process.env.SUPABASE_PUBLISHABLE_KEY ||
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-      ''
+      readEnvString(process.env, 'SUPABASE_PUBLISHABLE_KEY') ||
+      readEnvString(process.env, 'NEXT_PUBLIC_SUPABASE_ANON_KEY')
     ).trim();
-    const email = (process.env.RATE_WORKER_EMAIL || '').trim();
-    const password = process.env.RATE_WORKER_PASSWORD || '';
+    const email = readEnvString(process.env, 'RATE_WORKER_EMAIL').trim();
+    const password = readEnvString(process.env, 'RATE_WORKER_PASSWORD');
     if (!rawUrl.trim() || !key || !email || !password) {
       throw new Error(
         'Missing SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RATE_WORKER_EMAIL or RATE_WORKER_PASSWORD in environment.'
       );
     }
-    const modelName = (process.env.REVIEW_AI_MODEL || DEFAULT_REVIEW_AI_MODEL).trim();
+    const modelName = (
+      readEnvString(process.env, 'REVIEW_AI_MODEL') || DEFAULT_REVIEW_AI_MODEL
+    ).trim();
     if (!isReviewAiModel(modelName)) {
       throw new Error(
         `REVIEW_AI_MODEL must be one of ${Object.keys(REVIEW_AI_MODELS).join(', ')}.`
       );
     }
     const { apply } = cliArgs;
-    const enabled = (process.env.REVIEW_AI_POINTS_ENABLED || '').trim() === 'true';
+    const enabled = readEnvString(process.env, 'REVIEW_AI_POINTS_ENABLED').trim() === 'true';
     // The gateway key is read only for a run that may call it. DOS_AI_BASE_URL alone
     // overrides the gateway (beta-api.dos.ai, say); AI_BASE_URL is the other
     // importer jobs' and may name another provider. Validated before sign-in so an
     // invalid URL never opens or leaks a rate_worker Auth session.
-    const apiKey = (process.env.DOS_AI_API_KEY || '').trim();
-    const baseUrl = (process.env.DOS_AI_BASE_URL || DOS_AI_DEFAULT_BASE_URL).trim();
-    if (!/^https:\/\/[^/\s]+(\/[^\s]*)?$/.test(baseUrl)) {
-      throw new Error('DOS_AI_BASE_URL must be an https URL.');
-    }
+    const apiKey = readEnvString(process.env, 'DOS_AI_API_KEY').trim();
+    const rawBaseUrl =
+      readEnvString(process.env, 'DOS_AI_BASE_URL').trim() || DOS_AI_DEFAULT_BASE_URL;
+    const baseUrl = validateDosAiBaseUrl(rawBaseUrl);
     const ai = apply && apiKey ? dosAiReviewAiClient(apiKey, baseUrl) : null;
     const { url, host } = resolveBackfillSupabaseTarget(rawUrl);
     const client = createClient(url, key, { auth: { persistSession: false } });
