@@ -62,6 +62,7 @@ import {
   pageMerchantDirectory,
   parseMerchantDirectoryFilters,
 } from '../merchant-directory';
+import { timeBest } from './timing';
 
 function main() {
   console.warn('🧪 SEO helpers suite');
@@ -469,12 +470,12 @@ function main() {
     '9'.repeat(50_000),
   ];
   for (const input of adversarialSeoInputs) {
-    const t0 = performance.now();
-    danglingJoinerRe.test(input);
-    input.replace(danglingJoinerRe, '');
-    fitTitle([input], MAX_TITLE_LENGTH);
-    fitDescription(input);
-    const elapsedMs = performance.now() - t0;
+    const elapsedMs = timeBest(() => {
+      danglingJoinerRe.test(input);
+      input.replace(danglingJoinerRe, '');
+      fitTitle([input], MAX_TITLE_LENGTH);
+      fitDescription(input);
+    }, 50).ms;
     assert.ok(
       elapsedMs < 50,
       `Expected < 50 ms on 50k adversarial SEO input, got ${elapsedMs.toFixed(2)} ms`

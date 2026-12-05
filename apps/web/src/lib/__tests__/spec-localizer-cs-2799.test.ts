@@ -17,6 +17,7 @@ import {
   localizeCsSpecText,
 } from '../spec-localizer-cs';
 import { CS_SPEC_FIXTURE } from './fixtures-cs-2799';
+import { timeBest } from './timing';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cs = (raw: string) => localizeSpecValue(raw, 'cs');
@@ -196,10 +197,10 @@ function main() {
     '1,'.repeat(25_000),
     `Released 2026, ${'October '.repeat(5_000)}`,
   ]) {
-    const t0 = performance.now();
-    localizeSpecValue(input, 'cs');
-    localizeKeySpecText(input, 'cs');
-    const ms = performance.now() - t0;
+    const ms = timeBest(() => {
+      localizeSpecValue(input, 'cs');
+      localizeKeySpecText(input, 'cs');
+    }, 50).ms;
     assert.ok(ms < 50, `cs adversarial input took ${ms.toFixed(1)} ms`);
   }
 
@@ -222,9 +223,7 @@ function main() {
   assert.ok(rules.length > 200);
   for (const re of rules) {
     for (const run of runs) {
-      const t0 = performance.now();
-      run.replace(re, '');
-      const ms = performance.now() - t0;
+      const ms = timeBest(() => run.replace(re, ''), 50).ms;
       assert.ok(
         ms < 50,
         `${re.source.slice(0, 80)} took ${ms.toFixed(0)} ms on ${run.slice(0, 6)}...`

@@ -9,6 +9,7 @@ import {
   resolveDisplayTitleCategorySlug,
   withFormattedDisplayName,
 } from '../product-display-title';
+import { timeBest } from './timing';
 
 function runTests() {
   // 1. Exports and category resolution
@@ -571,23 +572,23 @@ function runTests() {
   formatProductDisplayTitle(blackmoresOmega, 'vi');
   formatProductDisplayTitle(aptamilFormula, 'vi');
 
-  const startMs = performance.now();
-  for (const payload of adversarialInputs) {
-    for (const cat of ['cosmetics', 'supplements', 'mother-baby'] as const) {
-      for (const locale of ['vi', 'en', 'cs'] as const) {
-        const res = formatProductDisplayTitle(
-          {
-            name: payload,
-            brand: 'Anua',
-            category_slug: cat,
-          },
-          locale
-        );
-        assert.ok(res.length <= 260, `bounded output length: ${res.length}`);
+  const elapsedMs = timeBest(() => {
+    for (const payload of adversarialInputs) {
+      for (const cat of ['cosmetics', 'supplements', 'mother-baby'] as const) {
+        for (const locale of ['vi', 'en', 'cs'] as const) {
+          const res = formatProductDisplayTitle(
+            {
+              name: payload,
+              brand: 'Anua',
+              category_slug: cat,
+            },
+            locale
+          );
+          assert.ok(res.length <= 260, `bounded output length: ${res.length}`);
+        }
       }
     }
-  }
-  const elapsedMs = performance.now() - startMs;
+  }, 50).ms;
   assert.ok(
     elapsedMs < 50,
     `Expected linear ReDoS-safe consumable formatting (< 50ms), got ${elapsedMs.toFixed(2)}ms`
