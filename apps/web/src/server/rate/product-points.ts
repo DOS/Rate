@@ -29,6 +29,7 @@ import {
   normalizePointCriterionKey,
   preferProductPointsMethod,
   type PointEligibleReviewCandidate,
+  type PointReviewLineCandidate,
   type StoredProductPointRow,
 } from '../../lib/product-points-display';
 import {
@@ -49,7 +50,278 @@ const MASTER_UUID_REGEX =
 const SAFE_PRODUCT_SLUG_REGEX = /^[a-z0-9._-]{1,120}$/;
 const SAFE_CATEGORY_SLUG_REGEX = /^[a-z_-]{2,64}$/;
 const DISALLOWED_SLUG_TOKEN_REGEX =
-  /^(?:null|undefined|nan|none|infinity|-infinity|true|false|__proto__|constructor|prototype)$/i;
+  /^(?:null|undefined|nan|none|infinity|-infinity|true|false|__proto__|constructor|prototype|tostring|valueof|hasownproperty)$/i;
+
+export interface ProductPointsDeps {
+  readonly client?: ReturnType<typeof getRateClient>;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(record: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(record, key)
+    ? record[key]
+    : undefined;
+}
+
+function denseArrayElements(value: unknown): unknown[] {
+  if (!Array.isArray(value)) return [];
+  const out: unknown[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    if (Object.prototype.hasOwnProperty.call(value, i)) {
+      out.push(value[i]);
+    }
+  }
+  return out;
+}
+
+function hasClientFromMethod(value: object): boolean {
+  let cur: object | null = value;
+  while (cur && cur !== Object.prototype) {
+    if (Object.prototype.hasOwnProperty.call(cur, 'from')) {
+      return typeof (cur as Record<string, unknown>).from === 'function';
+    }
+    cur = Object.getPrototypeOf(cur);
+  }
+  return false;
+}
+
+function resolveClient(
+  deps?: ProductPointsDeps
+): ReturnType<typeof getRateClient> {
+  if (isPlainRecord(deps)) {
+    const candidate = ownProp(deps, 'client');
+    if (
+      typeof candidate === 'object' &&
+      candidate !== null &&
+      !Array.isArray(candidate) &&
+      hasClientFromMethod(candidate)
+    ) {
+      return candidate as ReturnType<typeof getRateClient>;
+    }
+  }
+  return getRateClient();
+}
+
+function readErrorDetails(error: unknown): {
+  code: unknown;
+  message: string | undefined;
+  status: unknown;
+} {
+  if (!isPlainRecord(error)) {
+    return { code: undefined, message: undefined, status: undefined };
+  }
+  const rawMessage = ownProp(error, 'message');
+  return {
+    code: ownProp(error, 'code'),
+    message: typeof rawMessage === 'string' ? rawMessage : undefined,
+    status: ownProp(error, 'status'),
+  };
+}
+
+function isMissingProductPointsSchemaError(error: unknown): boolean {
+  if (!isPlainRecord(error)) return false;
+  return isItemRelationsMissingSchemaError(error);
+}
+
+function readDbResponse(raw: unknown): {
+  data: unknown;
+  error: unknown;
+  hasError: boolean;
+  count: number | null;
+} {
+  if (!isPlainRecord(raw)) {
+    return { data: null, error: null, hasError: false, count: null };
+  }
+  const rawError = ownProp(raw, 'error');
+  const hasError = Boolean(rawError);
+  const rawCount = ownProp(raw, 'count');
+  const count =
+    typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
+      ? Math.trunc(rawCount)
+      : null;
+  return {
+    data: ownProp(raw, 'data'),
+    error: hasError ? rawError : null,
+    hasError,
+    count,
+  };
+}
+
+function normalizePagedDbResponse<T>(
+  raw: unknown,
+  options: { ignoreMissingSchema?: boolean } = {}
+): {
+  data: T[] | null;
+  error: { message: string; code?: string } | null;
+  count?: number | null;
+} {
+  const { data, error, hasError, count } = readDbResponse(raw);
+  if (hasError) {
+    if (
+      options.ignoreMissingSchema &&
+      isMissingProductPointsSchemaError(error)
+    ) {
+      return { data: [], error: null, count: 0 };
+    }
+    const { code, message } = readErrorDetails(error);
+    return {
+      data: null,
+      error: {
+        message: message ?? 'unknown error',
+        ...(typeof code === 'string' ? { code } : {}),
+      },
+      count: null,
+    };
+  }
+  return {
+    data: denseArrayElements(data) as T[],
+    error: null,
+    count,
+  };
+}
+
+function parseStoredProductPointRow(
+  raw: unknown
+): StoredProductPointRow | null {
+  if (!isPlainRecord(raw)) return null;
+  const rawMethod = ownProp(raw, 'method');
+  const rawKind = ownProp(raw, 'kind');
+  const rawLabel = ownProp(raw, 'label');
+  const rawUpdatedAt = ownProp(raw, 'updated_at');
+  const rawId = ownProp(raw, 'id');
+  const rawMasterId = ownProp(raw, 'master_id');
+  const rawCriterionKey = ownProp(raw, 'criterion_key');
+  const rawSupport = ownProp(raw, 'support');
+  const rawReviewerCount = ownProp(raw, 'reviewer_count');
+  const rawHasExpert = ownProp(raw, 'has_expert');
+  const rawHasOwnWords = ownProp(raw, 'has_own_words');
+  const rawFirstSeen = ownProp(raw, 'first_seen');
+  const rawLastSeen = ownProp(raw, 'last_seen');
+
+  return {
+    id: typeof rawId === 'string' ? rawId : '',
+    criterion_key: typeof rawCriterionKey === 'string' ? rawCriterionKey : null,
+    kind: typeof rawKind === 'string' ? rawKind : '',
+    label: typeof rawLabel === 'string' ? rawLabel : '',
+    support:
+      typeof rawSupport === 'number' || typeof rawSupport === 'string'
+        ? rawSupport
+        : 0,
+    reviewer_count:
+      typeof rawReviewerCount === 'number' ||
+      typeof rawReviewerCount === 'string'
+        ? rawReviewerCount
+        : 0,
+    has_expert: rawHasExpert === true,
+    has_own_words:
+      typeof rawHasOwnWords === 'boolean' ? rawHasOwnWords : undefined,
+    first_seen: typeof rawFirstSeen === 'string' ? rawFirstSeen : undefined,
+    last_seen: typeof rawLastSeen === 'string' ? rawLastSeen : undefined,
+    method: typeof rawMethod === 'string' ? rawMethod : '',
+    updated_at: typeof rawUpdatedAt === 'string' ? rawUpdatedAt : '',
+    ...(typeof rawMasterId === 'string' ? { master_id: rawMasterId } : {}),
+  };
+}
+
+function parseReviewFlagRecord(
+  raw: unknown
+): { include_in_rating: boolean | null; verdict: string | null } | null {
+  if (!isPlainRecord(raw)) return null;
+  const rawInclude = ownProp(raw, 'include_in_rating');
+  const rawVerdict = ownProp(raw, 'verdict');
+  return {
+    include_in_rating: typeof rawInclude === 'boolean' ? rawInclude : null,
+    verdict: typeof rawVerdict === 'string' ? rawVerdict : null,
+  };
+}
+
+function parseReviewPointLine(raw: unknown): PointReviewLineCandidate | null {
+  if (!isPlainRecord(raw)) return null;
+  const rawId = ownProp(raw, 'id');
+  const rawKind = ownProp(raw, 'kind');
+  const rawCriterionKey = ownProp(raw, 'criterion_key');
+  const rawBody = ownProp(raw, 'body');
+  const rawMethod = ownProp(raw, 'method');
+  const rawCreatedAt = ownProp(raw, 'created_at');
+  return {
+    id: typeof rawId === 'string' ? rawId : null,
+    kind: typeof rawKind === 'string' ? rawKind : null,
+    criterion_key: typeof rawCriterionKey === 'string' ? rawCriterionKey : null,
+    body: typeof rawBody === 'string' ? rawBody : null,
+    method: typeof rawMethod === 'string' ? rawMethod : null,
+    created_at: typeof rawCreatedAt === 'string' ? rawCreatedAt : null,
+  };
+}
+
+function parseEligibleReviewRow(
+  raw: unknown
+): PointEligibleReviewCandidate | null {
+  if (!isPlainRecord(raw)) return null;
+  const rawId = ownProp(raw, 'id');
+  const id = typeof rawId === 'string' ? rawId.trim() : '';
+  if (!id) return null;
+
+  const rawReviewerType = ownProp(raw, 'reviewer_type');
+  const rawHelpfulness = ownProp(raw, 'helpfulness_weight');
+  const rawCreatedAt = ownProp(raw, 'created_at');
+  const rawPlatformCreatedAt = ownProp(raw, 'platform_created_at');
+  const rawCriteriaVersion = ownProp(raw, 'criteria_version');
+  const rawReviewPoints = ownProp(raw, 'review_points');
+  const rawReviewFlags = ownProp(raw, 'review_flags');
+
+  let reviewPoints: PointReviewLineCandidate[] | null = null;
+  if (Array.isArray(rawReviewPoints)) {
+    reviewPoints = [];
+    for (const item of denseArrayElements(rawReviewPoints)) {
+      const parsedPoint = parseReviewPointLine(item);
+      if (parsedPoint) {
+        reviewPoints.push(parsedPoint);
+      }
+    }
+  }
+
+  let reviewFlags: {
+    include_in_rating: boolean | null;
+    verdict: string | null;
+  } | null = null;
+  if (Array.isArray(rawReviewFlags)) {
+    for (const entry of denseArrayElements(rawReviewFlags)) {
+      const parsedFlag = parseReviewFlagRecord(entry);
+      if (parsedFlag) {
+        reviewFlags = parsedFlag;
+        break;
+      }
+    }
+  } else {
+    reviewFlags = parseReviewFlagRecord(rawReviewFlags);
+  }
+
+  return {
+    id,
+    reviewer_type: typeof rawReviewerType === 'string' ? rawReviewerType : null,
+    helpfulness_weight:
+      typeof rawHelpfulness === 'number' || typeof rawHelpfulness === 'string'
+        ? rawHelpfulness
+        : null,
+    created_at: typeof rawCreatedAt === 'string' ? rawCreatedAt : null,
+    platform_created_at:
+      typeof rawPlatformCreatedAt === 'string' ? rawPlatformCreatedAt : null,
+    criteria_version:
+      typeof rawCriteriaVersion === 'number' &&
+      Number.isFinite(rawCriteriaVersion)
+        ? rawCriteriaVersion
+        : null,
+    review_points: reviewPoints,
+    review_flags: reviewFlags,
+  };
+}
 
 function sanitizeMasterUuid(value: unknown): string {
   if (typeof value !== 'string') return '';
@@ -111,12 +383,14 @@ function latestPointUpdate(rows: readonly StoredProductPointRow[]): {
 } {
   let latestMs = 0;
   let latestIso: string | null = null;
-  for (const row of rows) {
-    if (typeof row.updated_at !== 'string' || !row.updated_at.trim()) continue;
-    const ms = Date.parse(row.updated_at);
+  for (const row of denseArrayElements(rows)) {
+    if (!isPlainRecord(row)) continue;
+    const rawUpdatedAt = ownProp(row, 'updated_at');
+    if (typeof rawUpdatedAt !== 'string' || !rawUpdatedAt.trim()) continue;
+    const ms = Date.parse(rawUpdatedAt);
     if (Number.isFinite(ms) && ms > latestMs) {
       latestMs = ms;
-      latestIso = row.updated_at.trim();
+      latestIso = rawUpdatedAt.trim();
     }
   }
   return { ms: latestMs, iso: latestIso };
@@ -365,14 +639,15 @@ function scoreWriterLineAgainstRow(
 }
 
 function isProvablyOwnWordsRow(row: StoredProductPointRow): boolean {
-  const reviewerCount = Math.max(
-    0,
-    Math.trunc(Number(row.reviewer_count) || 0)
-  );
-  const support = Number(row.support) || 0;
+  if (!isPlainRecord(row)) return false;
+  const rawReviewerCount = ownProp(row, 'reviewer_count');
+  const rawSupport = ownProp(row, 'support');
+  const rawHasExpert = ownProp(row, 'has_expert');
+  const reviewerCount = Math.max(0, Math.trunc(Number(rawReviewerCount) || 0));
+  const support = Number(rawSupport) || 0;
   const aiCeiling =
     POINT_AI_WEIGHT_SHARE * POINT_WRITER_SHARE_CAP * reviewerCount + 1e-6;
-  return Boolean(row.has_expert) || support > aiCeiling;
+  return Boolean(rawHasExpert) || support > aiCeiling;
 }
 
 function parseCountedPointTokens(
@@ -401,30 +676,45 @@ function annotateOwnWordsFromWriterLines(
   }
 
   const buckets = new Map<string, PreparedRowCandidate[]>();
-  rows.forEach((row, idx) => {
-    if (ownFlags[idx]) return;
-    const kind = row.kind === 'con' ? 'con' : 'pro';
+  for (let idx = 0; idx < rows.length; idx += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rows, idx)) continue;
+    if (ownFlags[idx]) continue;
+    const row = rows[idx];
+    if (!isPlainRecord(row)) continue;
+    const rawKind = ownProp(row, 'kind');
+    const rawCriterionKey = ownProp(row, 'criterion_key');
+    const rawLabel = ownProp(row, 'label');
+    const rawMethod = ownProp(row, 'method');
+    const rawSupport = ownProp(row, 'support');
+    const rawFirstSeen = ownProp(row, 'first_seen');
+    const rawLastSeen = ownProp(row, 'last_seen');
+    const label = typeof rawLabel === 'string' ? rawLabel : '';
+    const kind = rawKind === 'con' ? 'con' : 'pro';
     const criterionKey = normalizePointCriterionKey(
-      row.criterion_key,
+      typeof rawCriterionKey === 'string' ? rawCriterionKey : null,
       categorySlug
     );
     const bucketKey = `${criterionKey ?? ''}:${kind}`;
-    const tokens = pointTokens(row.label);
+    const tokens = pointTokens(label);
     const cand: PreparedRowCandidate = {
       index: idx,
-      method: row.method === 'ai' ? 'ai' : 'code',
-      comp: comparablePoint(row.label),
+      method: rawMethod === 'ai' ? 'ai' : 'code',
+      comp: comparablePoint(label),
       tokens,
       tokenSet: new Set(tokens),
-      digits: extractDigitSet(row.label),
-      support: Number(row.support) || 0,
-      firstMs: parseMs(row.first_seen),
-      lastMs: parseMs(row.last_seen),
+      digits: extractDigitSet(label),
+      support: Number(rawSupport) || 0,
+      firstMs: parseMs(
+        typeof rawFirstSeen === 'string' ? rawFirstSeen : undefined
+      ),
+      lastMs: parseMs(
+        typeof rawLastSeen === 'string' ? rawLastSeen : undefined
+      ),
     };
     const list = buckets.get(bucketKey);
     if (list) list.push(cand);
     else buckets.set(bucketKey, [cand]);
-  });
+  }
 
   for (const w of writerLines) {
     const candidates = buckets.get(`${w.criterionKey ?? ''}:${w.kind}`);
@@ -466,25 +756,33 @@ function annotateOwnWordsFromWriterLines(
 export async function getMasterProductPoints(
   masterProductId: string,
   categorySlug?: string | null,
-  itemId?: string | null
+  itemId?: string | null,
+  deps?: ProductPointsDeps
 ): Promise<MasterProductPointsData> {
   const cleanId = sanitizeMasterUuid(masterProductId);
   if (!cleanId) return { rows: [], reviewCount: 0 };
   const cleanCat = sanitizeCategorySlug(categorySlug) || null;
-  const supabase = getRateClient();
+  const supabase = resolveClient(deps);
   const rawRows = await fetchAllRows<StoredProductPointRow>(
     `product_points for master ${cleanId}`,
-    (from, to) =>
-      supabase
-        .from('product_points')
-        .select(PRODUCT_POINTS_SELECT, { count: 'exact' })
-        .eq('master_id', cleanId)
-        .in('method', ['ai', 'code'])
-        .order('support', { ascending: false })
-        .order('id', { ascending: true })
-        .range(from, to)
+    async (from, to) =>
+      normalizePagedDbResponse<StoredProductPointRow>(
+        await supabase
+          .from('product_points')
+          .select(PRODUCT_POINTS_SELECT, { count: 'exact' })
+          .eq('master_id', cleanId)
+          .in('method', ['ai', 'code'])
+          .order('support', { ascending: false })
+          .order('id', { ascending: true })
+          .range(from, to)
+      )
   );
-  const rows = preferProductPointsMethod(rawRows);
+  const parsedRawRows: StoredProductPointRow[] = [];
+  for (const rawRow of denseArrayElements(rawRows)) {
+    const parsed = parseStoredProductPointRow(rawRow);
+    if (parsed) parsedRawRows.push(parsed);
+  }
+  const rows = preferProductPointsMethod(parsedRawRows);
   if (rows.length === 0) {
     return { rows: [], reviewCount: 0 };
   }
@@ -493,7 +791,7 @@ export async function getMasterProductPoints(
     latestPointUpdate(rows);
   const productReviewRows = await fetchAllRows<PointEligibleReviewCandidate>(
     `product_points reviews for master ${cleanId}`,
-    (from, to) => {
+    async (from, to) => {
       let query = supabase
         .from('reviews')
         .select(COUNTED_POINT_REVIEWS_SELECT, { count: 'exact' })
@@ -505,13 +803,15 @@ export async function getMasterProductPoints(
       if (latestUpdatedIso) {
         query = query.lte('review_points.created_at', latestUpdatedIso);
       }
-      return query.order('id', { ascending: true }).range(from, to);
+      return normalizePagedDbResponse<PointEligibleReviewCandidate>(
+        await query.order('id', { ascending: true }).range(from, to)
+      );
     }
   );
 
   let parentItemId = sanitizeRelationUuid(itemId);
   if (!parentItemId) {
-    const masterItemRow = await (
+    const rawMasterItemRow = await (
       supabase as unknown as {
         from: (t: string) => {
           select: (c: string) => {
@@ -519,10 +819,7 @@ export async function getMasterProductPoints(
               col: string,
               val: string
             ) => {
-              maybeSingle: () => PromiseLike<{
-                data: { item_id?: string | null } | null;
-                error: { code?: string; message: string } | null;
-              }>;
+              maybeSingle: () => PromiseLike<unknown>;
             };
           };
         };
@@ -532,15 +829,19 @@ export async function getMasterProductPoints(
       .select('item_id')
       .eq('id', cleanId)
       .maybeSingle();
-    if (masterItemRow.error) {
-      if (!isItemRelationsMissingSchemaError(masterItemRow.error)) {
+    const masterItemRes = readDbResponse(rawMasterItemRow);
+    if (masterItemRes.hasError) {
+      if (!isMissingProductPointsSchemaError(masterItemRes.error)) {
+        const { message } = readErrorDetails(masterItemRes.error);
         throw new RateDataUnavailableError(
           `product_points master item lookup for ${cleanId}`,
-          masterItemRow.error
+          message !== undefined ? { message } : null
         );
       }
-    } else if (masterItemRow.data) {
-      parentItemId = sanitizeRelationUuid(masterItemRow.data.item_id);
+    } else if (isPlainRecord(masterItemRes.data)) {
+      parentItemId = sanitizeRelationUuid(
+        ownProp(masterItemRes.data, 'item_id')
+      );
     }
   }
 
@@ -562,25 +863,22 @@ export async function getMasterProductPoints(
         if (latestUpdatedIso) {
           query = query.lte('review_points.created_at', latestUpdatedIso);
         }
-        const res = await query
-          .order('id', { ascending: true })
-          .range(from, to);
-        if (res.error && isItemRelationsMissingSchemaError(res.error)) {
-          return { data: [], error: null, count: 0 };
-        }
-        return res as {
-          data: PointEligibleReviewCandidate[] | null;
-          error: { message: string; code?: string } | null;
-          count?: number | null;
-        };
+        return normalizePagedDbResponse<PointEligibleReviewCandidate>(
+          await query.order('id', { ascending: true }).range(from, to),
+          { ignoreMissingSchema: true }
+        );
       }
     );
   }
 
   const seenReviewIds = new Set<string>();
   const reviewRows: PointEligibleReviewCandidate[] = [];
-  for (const rev of [...productReviewRows, ...itemDirectReviewRows]) {
-    if (!rev?.id || seenReviewIds.has(rev.id)) continue;
+  for (const rawRev of [
+    ...denseArrayElements(productReviewRows),
+    ...denseArrayElements(itemDirectReviewRows),
+  ]) {
+    const rev = parseEligibleReviewRow(rawRev);
+    if (!rev || seenReviewIds.has(rev.id)) continue;
     seenReviewIds.add(rev.id);
     reviewRows.push(rev);
   }
