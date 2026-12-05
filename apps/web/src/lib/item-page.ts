@@ -20,15 +20,13 @@ import {
   parseCompareToken,
   versusHref,
 } from './item-compare';
+import { cleanVariantKey } from './variant-key';
 
-/** The `?v=` value shape the redirects write (a literal `variant_key`). */
-const VARIANT_KEY_REGEX = /^[a-z0-9][a-z0-9-]{0,40}$/;
+export { cleanVariantKey } from './variant-key';
 
-const DANGEROUS_RECORD_KEYS = new Set([
-  '__proto__',
-  'constructor',
-  'prototype',
-]);
+function isDangerousRecordKey(key: string): boolean {
+  return key === '__proto__' || key === 'constructor' || key === 'prototype';
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -41,7 +39,7 @@ function ownProp(obj: Record<string, unknown>, key: string): unknown {
 function copyOwnRecord(obj: Record<string, unknown>): Record<string, unknown> {
   const copy: Record<string, unknown> = {};
   for (const key of Object.keys(obj)) {
-    if (DANGEROUS_RECORD_KEYS.has(key)) continue;
+    if (isDangerousRecordKey(key)) continue;
     copy[key] = ownProp(obj, key);
   }
   return copy;
@@ -71,12 +69,6 @@ function isIterableCollection(value: unknown): value is Iterable<unknown> {
     Symbol.iterator in (value as object) &&
     typeof (value as Iterable<unknown>)[Symbol.iterator] === 'function'
   );
-}
-
-export function cleanVariantKey(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const clean = raw.trim().toLowerCase();
-  return VARIANT_KEY_REGEX.test(clean) ? clean : null;
 }
 
 /**
@@ -1153,7 +1145,7 @@ export function buildCanonicalMasterHrefs(
       variantKey: typeof rawVariantKey === 'string' ? rawVariantKey : null,
       variantCount: variants.length,
     }).href;
-    if (!DANGEROUS_RECORD_KEYS.has(rawId)) {
+    if (!isDangerousRecordKey(rawId)) {
       out[rawId] = href;
     }
   }
