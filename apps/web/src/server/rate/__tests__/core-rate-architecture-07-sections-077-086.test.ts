@@ -280,6 +280,7 @@ async function runPart07() {
       domain542.resolveCompareEffectiveUserRating({
         user_rating_weighted: 0,
         average_rating: 9.0,
+        total_reviews: 5,
       }),
       4.5,
       'resolveCompareEffectiveUserRating must fall back to normalized average_rating when user_rating_weighted is 0 (#542)'

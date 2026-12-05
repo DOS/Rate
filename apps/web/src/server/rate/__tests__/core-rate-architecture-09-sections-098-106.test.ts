@@ -575,6 +575,7 @@ async function runPart09() {
           expert_rating: true as unknown as number,
           user_rating_weighted: '4.8' as unknown as number,
           average_rating: 4.5,
+          total_reviews: 12,
         } as unknown as import('../../../lib/rate-api').MasterProduct,
         offers: [
           {
