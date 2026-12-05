@@ -109,7 +109,7 @@ test('breadcrumb and store-name links are at least 24px tall on a detail page', 
   page,
 }) => {
   await page.goto('/smartphones/iphone-16-pro-max-256gb');
-  const crumbs = page.locator('nav[aria-label="breadcrumb"] a');
+  const crumbs = page.locator('nav[data-testid="breadcrumb"] a');
   expect(await crumbs.count()).toBeGreaterThanOrEqual(2);
   const stores = page.locator('main a[href^="/merchants/"].rate-tap-link');
   expect(await stores.count()).toBeGreaterThan(0);
@@ -128,7 +128,7 @@ test('the breadcrumb links of a compare page are at least 24px tall', async ({
   await page.goto(
     '/compare?slugs=iphone-16-pro-max-256gb,samsung-galaxy-s25-ultra-256gb'
   );
-  const crumbs = page.locator('nav[aria-label="breadcrumb"] a');
+  const crumbs = page.locator('nav[data-testid="breadcrumb"] a');
   expect(await crumbs.count()).toBeGreaterThanOrEqual(2);
   for (const height of await crumbs.evaluateAll((els) =>
     els.map((el) => el.getBoundingClientRect().height)

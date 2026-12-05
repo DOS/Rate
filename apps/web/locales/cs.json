@@ -2,7 +2,11 @@
   "rate": {
     "seo": {
       "siteTitle": "Rate.vn - Skutečné ceny, parametry a filtrované recenze",
-      "siteDescription": "Porovnejte standardizované parametry, odhalte falešné slevy a čtěte recenze bez falešných na Shopee, Lazada a Tiki na Rate.vn."
+      "siteDescription": "Porovnejte standardizované parametry, odhalte falešné slevy a čtěte recenze bez falešných na Shopee, Lazada a Tiki na Rate.vn.",
+      "knowsAbout1": "Recenze spotřební elektroniky",
+      "knowsAbout2": "Ověřování historie cen",
+      "knowsAbout3": "Odhalování falešných slev v e-commerce",
+      "knowsAbout4": "Srovnání vietnamského maloobchodního trhu"
     },
     "nav": {
       "home": "Domů",
@@ -520,7 +524,8 @@
     "catHostingProviders": "Poskytovatelé hostingu a cloudu",
     "catHostingProvidersUnit": "poskytovatelů",
     "catTelecomProviders": "Telekomunikační operátoři",
-    "catTelecomProvidersUnit": "operátorů"
+    "catTelecomProvidersUnit": "operátorů",
+    "breadcrumbAriaLabel": "Drobečková navigace"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Hodnocení kritérií od recenzentů nebo expertů",
@@ -717,7 +722,8 @@
     "catHostingProviders": "Hosting a cloud",
     "tabHostingProviders": "Hosting a cloud",
     "catTelecomProviders": "Operátoři",
-    "tabTelecomProviders": "Operátoři"
+    "tabTelecomProviders": "Operátoři",
+    "breadcrumbAriaLabel": "Drobečková navigace"
   },
   "reviews": {
     "reviewsShowMore": "Zobrazit {count, plural, one {# další recenzi} few {# další recenze} other {# dalších recenzí}}",
@@ -1591,7 +1597,8 @@
     "verifiedSafeSignalReview": "Riziko recenzí:",
     "verifiedSafeSignalTrust": "Oficiální status / důvěra:",
     "verifiedSafeSignalFakeZero": "0 aktivních upozornění na falešné slevy",
-    "verifiedSafeMorePagesHint": "Mezi prvními {shown} načtenými obchody zatím žádný nesplňuje podmínky. Načtěte další z {total} odpovídajících obchodů níže."
+    "verifiedSafeMorePagesHint": "Mezi prvními {shown} načtenými obchody zatím žádný nesplňuje podmínky. Načtěte další z {total} odpovídajících obchodů níže.",
+    "breadcrumbAriaLabel": "Drobečková navigace"
   },
   "productDetail": {
     "jumpNavAria": "Přejít na sekci",
@@ -1898,7 +1905,8 @@
     "relatedTrackRecordChainHeading": "Přehled poboček značky {name}",
     "relatedKpiBranchCountLabel": "Propojené pobočky",
     "relatedForward_provided_by": "Poskytovatel",
-    "relatedReverse_provided_by": "Poskytované služby"
+    "relatedReverse_provided_by": "Poskytované služby",
+    "breadcrumbAriaLabel": "Drobečková navigace"
   },
   "bankDetail": {
     "jumpNavBankProducts": "Finanční produkty ({count})",

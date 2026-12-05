@@ -2,7 +2,11 @@
   "rate": {
     "seo": {
       "siteTitle": "Rate.vn - Real prices, specs and filtered reviews",
-      "siteDescription": "Compare standardized specs, spot inflated fake discounts and read reviews with fake ones filtered out, across Shopee, Lazada and Tiki on Rate.vn."
+      "siteDescription": "Compare standardized specs, spot inflated fake discounts and read reviews with fake ones filtered out, across Shopee, Lazada and Tiki on Rate.vn.",
+      "knowsAbout1": "Consumer electronics reviews",
+      "knowsAbout2": "Price history verification",
+      "knowsAbout3": "E-commerce fake discount detection",
+      "knowsAbout4": "Vietnamese retail market comparison"
     },
     "nav": {
       "home": "Home",
@@ -520,7 +524,8 @@
     "catHostingProviders": "Hosting & cloud providers",
     "catHostingProvidersUnit": "providers",
     "catTelecomProviders": "Telecom & ISP providers",
-    "catTelecomProvidersUnit": "providers"
+    "catTelecomProvidersUnit": "providers",
+    "breadcrumbAriaLabel": "Breadcrumb"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Criterion scores from reviewers or experts",
@@ -717,7 +722,8 @@
     "catHostingProviders": "Hosting & cloud",
     "tabHostingProviders": "Hosting providers",
     "catTelecomProviders": "Telecom & ISP",
-    "tabTelecomProviders": "Telecom providers"
+    "tabTelecomProviders": "Telecom providers",
+    "breadcrumbAriaLabel": "Breadcrumb"
   },
   "reviews": {
     "reviewsShowMore": "Show {count, plural, one {# more review} other {# more reviews}}",
@@ -1591,7 +1597,8 @@
     "verifiedSafeSignalReview": "Review risk:",
     "verifiedSafeSignalTrust": "Store authority / trust:",
     "verifiedSafeSignalFakeZero": "0 active fake-discount alerts detected",
-    "verifiedSafeMorePagesHint": "None of the first {shown} loaded stores qualify under this filter yet. Load more from {total} matching stores below."
+    "verifiedSafeMorePagesHint": "None of the first {shown} loaded stores qualify under this filter yet. Load more from {total} matching stores below.",
+    "breadcrumbAriaLabel": "Breadcrumb"
   },
   "productDetail": {
     "jumpNavAria": "Jump to a section",
@@ -1898,7 +1905,8 @@
     "relatedTrackRecordChainHeading": "Branch track record summary for {name}",
     "relatedKpiBranchCountLabel": "Linked branches",
     "relatedForward_provided_by": "Service provider",
-    "relatedReverse_provided_by": "Services provided"
+    "relatedReverse_provided_by": "Services provided",
+    "breadcrumbAriaLabel": "Breadcrumb"
   },
   "bankDetail": {
     "jumpNavBankProducts": "Financial products ({count})",
