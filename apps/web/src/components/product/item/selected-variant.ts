@@ -1,7 +1,7 @@
 'use client';
 
 import { useSyncExternalStore } from 'react';
-import { cleanVariantKey } from '@/lib/item-page';
+import { cleanVariantKey } from '@/lib/variant-key';
 
 // The size on an Item page lives in `?v=` and is read in the browser only, so
 // the page itself stays static (ISR) for every size (DOS/Rate#1154, Q1).

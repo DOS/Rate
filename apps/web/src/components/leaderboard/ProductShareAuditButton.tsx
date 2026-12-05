@@ -12,7 +12,7 @@ import {
   radarExportFields,
   radarLabel,
   type RadarSignal,
-} from '@/lib/deal-radar';
+} from '@/lib/deal-radar-format';
 import {
   ALL_CANONICAL_CATEGORY_SLUGS,
   MAX_VALID_VND_PRICE,
