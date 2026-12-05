@@ -84,6 +84,327 @@ const IN_CHUNK_SIZE = 150;
 const MAX_CRAWLED_LIMIT = 1000;
 const MAX_SLUG_LENGTH = 120;
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]*$/;
+const MAX_DENSE_ARRAY_ITEMS = 50_000;
+const MAX_CATALOG_ARRAY_ITEMS = 2_000_000;
+const MAX_EMBED_ARRAY_ITEMS = 100;
+const MAX_CLI_ARG_LENGTH = 65_536;
+const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function isEnvRecord(value: unknown): value is Record<string, string | undefined> {
+  if (isPlainRecord(value)) {
+    return true;
+  }
+  return typeof process !== 'undefined' && value === process.env;
+}
+
+function readOwnPropStrict(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  const value = readOwnPropStrict(obj, key);
+  return value === OWN_PROP_THREW ? undefined : value;
+}
+
+function requireOwnOption(obj: Record<string, unknown>, key: string): unknown {
+  const value = readOwnPropStrict(obj, key);
+  if (value === OWN_PROP_THREW) {
+    throw new Error(`Invalid option "${key}": property getter threw`);
+  }
+  return value;
+}
+
+function readOwnString(obj: unknown, key: string): string | null {
+  const value = ownProp(obj, key);
+  return typeof value === 'string' ? value : null;
+}
+
+function readOwnNonEmptyId(obj: unknown, key: string): string | null {
+  const value = ownProp(obj, key);
+  if (typeof value !== 'string') return null;
+  if (!value.trim() || /\p{Cc}/u.test(value) || isUnsafeObjectKey(value.trim())) {
+    return null;
+  }
+  return value;
+}
+
+function readEnvString(env: unknown, key: string): string {
+  if (!isEnvRecord(env)) return '';
+  const value = ownProp(env, key);
+  return typeof value === 'string' ? value : '';
+}
+
+function ownSafeKeys(obj: unknown): string[] {
+  if (!isPlainRecord(obj)) return [];
+  try {
+    return Object.keys(obj).filter(key => !isUnsafeObjectKey(key));
+  } catch {
+    return [];
+  }
+}
+
+function denseArrayElements<T = unknown>(
+  value: unknown,
+  maxItems = MAX_DENSE_ARRAY_ITEMS,
+  failOnExceed = false
+): T[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  let rawLength = 0;
+  try {
+    rawLength = value.length;
+  } catch {
+    return [];
+  }
+  const safeMax =
+    typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
+      ? Math.min(maxItems, MAX_CATALOG_ARRAY_ITEMS)
+      : MAX_DENSE_ARRAY_ITEMS;
+  if (failOnExceed && typeof rawLength === 'number' && rawLength > safeMax) {
+    throw new Error(`Catalog array exceeds maximum length ${safeMax}`);
+  }
+  const limit =
+    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
+      ? Math.min(rawLength, safeMax)
+      : 0;
+  const out: T[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        out.push(value[i] as T);
+      }
+    } catch {
+      // Skip elements whose index getter throws.
+    }
+  }
+  return out;
+}
+
+function readStrictBoundedArray(
+  value: unknown,
+  maxItems: number
+): { readonly ok: true; readonly items: unknown[] } | { readonly ok: false } {
+  if (!Array.isArray(value)) {
+    return { ok: false };
+  }
+  let rawLength: unknown;
+  try {
+    rawLength = value.length;
+  } catch {
+    return { ok: false };
+  }
+  if (
+    typeof rawLength !== 'number' ||
+    !Number.isInteger(rawLength) ||
+    rawLength < 0 ||
+    rawLength > maxItems
+  ) {
+    return { ok: false };
+  }
+  const items: unknown[] = [];
+  for (let i = 0; i < rawLength; i += 1) {
+    try {
+      if (!Object.prototype.hasOwnProperty.call(value, i)) {
+        return { ok: false };
+      }
+      items.push(value[i]);
+    } catch {
+      return { ok: false };
+    }
+  }
+  return { ok: true, items };
+}
+
+function sanitizePlainRows<T>(rows: unknown): T[] {
+  return denseArrayElements(rows, MAX_CATALOG_ARRAY_ITEMS, true).filter(
+    isPlainRecord
+  ) as unknown as T[];
+}
+
+function copyOwnPlainTree(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet<object>()
+): unknown {
+  if (depth > 8 || value === null || value === undefined) return value;
+  if (typeof value !== 'object') return value;
+  if (seen.has(value)) return undefined;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return denseArrayElements(value, MAX_DENSE_ARRAY_ITEMS).map(item =>
+        copyOwnPlainTree(item, depth + 1, seen)
+      );
+    }
+    if (!isPlainRecord(value)) return undefined;
+    const out: Record<string, unknown> = {};
+    for (const key of ownSafeKeys(value)) {
+      const prop = readOwnPropStrict(value, key);
+      if (prop === OWN_PROP_THREW) {
+        return undefined;
+      }
+      out[key] = copyOwnPlainTree(prop, depth + 1, seen);
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function resolveObjectMethod<T extends (...args: never[]) => unknown>(
+  obj: unknown,
+  methodName: string
+): T | null {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    Array.isArray(obj) ||
+    isUnsafeObjectKey(methodName)
+  ) {
+    return null;
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+        if (desc && 'value' in desc && typeof desc.value === 'function') {
+          return (desc.value as (...args: unknown[]) => unknown).bind(obj) as unknown as T;
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function callClientMethod(target: unknown, methodName: string, ...args: unknown[]): unknown {
+  const fn = resolveObjectMethod<(...a: unknown[]) => unknown>(target, methodName);
+  if (!fn) {
+    throw new Error(`Supabase client method "${methodName}" is not available`);
+  }
+  return fn(...args);
+}
+
+async function awaitQueryResult(value: unknown): Promise<unknown> {
+  if (value instanceof Promise) {
+    return await value;
+  }
+  const thenFn = resolveObjectMethod<
+    (onFulfilled: (v: unknown) => void, onRejected: (err: unknown) => void) => unknown
+  >(value, 'then');
+  if (!thenFn) {
+    return value;
+  }
+  return await new Promise<unknown>((resolve, reject) => {
+    thenFn(resolve, reject);
+  });
+}
+
+function cleanErrorText(text: string): string {
+  return (
+    text
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500) || 'unknown error'
+  );
+}
+
+function readSupabaseErrorMessage(rawError: unknown): string | null {
+  if (rawError === undefined || rawError === null || rawError === false) return null;
+  if (rawError === OWN_PROP_THREW) return 'unknown error';
+  if (typeof rawError === 'string') {
+    return cleanErrorText(rawError);
+  }
+  if (typeof rawError !== 'object' || Array.isArray(rawError)) {
+    return 'unknown error';
+  }
+  const msg = readOwnPropStrict(rawError, 'message');
+  if (typeof msg === 'string') {
+    return cleanErrorText(msg);
+  }
+  return 'unknown error';
+}
+
+function readSupabaseErrorCode(rawError: unknown): string | null {
+  if (
+    rawError === OWN_PROP_THREW ||
+    typeof rawError !== 'object' ||
+    rawError === null ||
+    Array.isArray(rawError)
+  ) {
+    return null;
+  }
+  const rawCode = readOwnPropStrict(rawError, 'code');
+  if (typeof rawCode !== 'string' || /\p{Cc}/u.test(rawCode)) {
+    return null;
+  }
+  const trimmed = rawCode.trim();
+  return trimmed || null;
+}
+
+function readSupabaseResponse(raw: unknown): {
+  data: unknown;
+  errorCode: string | null;
+  errorMessage: string | null;
+} {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { data: null, errorCode: null, errorMessage: null };
+  }
+  const rawError = readOwnPropStrict(raw, 'error');
+  const errorMessage = readSupabaseErrorMessage(rawError);
+  const errorCode = errorMessage !== null ? readSupabaseErrorCode(rawError) : null;
+  const rawData = readOwnPropStrict(raw, 'data');
+  const data = rawData === OWN_PROP_THREW || rawData === undefined ? null : rawData;
+  return {
+    data,
+    errorCode,
+    errorMessage,
+  };
+}
 
 export const CORE_TECH_CATEGORY_SLUGS: ReadonlySet<string> = new Set(RATING_DEVICE_CATEGORIES);
 
@@ -158,6 +479,9 @@ function parseCommaList(raw: string, emptyError: string): string[] {
 }
 
 function parseWholeNumber(raw: string, flagName: string): number {
+  if (typeof raw !== 'string' || raw.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(raw)) {
+    throw new Error(`${flagName} needs a whole number, got ${JSON.stringify(raw)}`);
+  }
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) {
     throw new Error(`${flagName} needs a whole number, got ${JSON.stringify(raw)}`);
@@ -170,9 +494,16 @@ function parseWholeNumber(raw: string, flagName: string): number {
 }
 
 function validateWaveECategories(categories: readonly string[]): string[] {
+  const checked = readStrictBoundedArray(categories, MAX_DENSE_ARRAY_ITEMS);
+  if (!checked.ok) {
+    throw new Error('--category must be a dense array within allowed length bounds');
+  }
   const normalized: string[] = [];
-  for (const raw of categories) {
-    const slug = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  for (const raw of checked.items) {
+    const slug =
+      typeof raw === 'string' && raw.length <= MAX_CLI_ARG_LENGTH && !/\p{Cc}/u.test(raw)
+        ? raw.trim().toLowerCase()
+        : '';
     if (!slug) {
       throw new Error('--category needs at least one category slug');
     }
@@ -198,6 +529,39 @@ function validateWaveECategories(categories: readonly string[]): string[] {
 export function parsePublishMastersArgs(
   argv: readonly string[]
 ): PublishMastersArgs | CrawledPublishArgs {
+  if (!Array.isArray(argv)) {
+    throw new Error('CLI arguments must be an array.');
+  }
+  let rawLength = 0;
+  try {
+    rawLength = argv.length;
+  } catch {
+    throw new Error('CLI arguments length could not be read.');
+  }
+  if (!Number.isInteger(rawLength) || rawLength < 0 || rawLength > MAX_DENSE_ARRAY_ITEMS) {
+    throw new Error('CLI arguments exceed allowed length bounds.');
+  }
+
+  const args: string[] = [];
+  for (let i = 0; i < rawLength; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(argv, i)) {
+      throw new Error('CLI arguments must not contain sparse holes.');
+    }
+    let item: unknown;
+    try {
+      item = argv[i];
+    } catch {
+      throw new Error('CLI argument could not be read.');
+    }
+    if (typeof item !== 'string') {
+      throw new Error('CLI argument must be a string.');
+    }
+    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item)) {
+      throw new Error('CLI argument contains invalid characters or exceeds length bounds.');
+    }
+    args.push(item);
+  }
+
   let crawled = false;
   let apply = false;
   let onlyRaw: string | undefined;
@@ -207,8 +571,8 @@ export function parsePublishMastersArgs(
   let seenRejectUnknownBrand = false;
   let seenAllowUnknownBrand = false;
 
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
     if (arg === '--crawled') {
       if (crawled) throw new Error('--crawled is repeated');
       crawled = true;
@@ -236,7 +600,7 @@ export function parsePublishMastersArgs(
         (arg === '--category' && categoryRaw !== undefined) ||
         (arg === '--limit' && limitRaw !== undefined);
       if (alreadySet) throw new Error(`${arg} is repeated`);
-      const next = argv[i + 1];
+      const next = args[i + 1];
       if (next === undefined || next.startsWith('--')) throw new Error(`${arg} needs a value`);
       if (arg === '--only') onlyRaw = next;
       else if (arg === '--expect') expectRaw = next;
@@ -313,49 +677,91 @@ export function publishBlockers(
   seed: FlagshipDeviceSeed,
   categoryId: string | null
 ): string[] {
+  if (!isPlainRecord(row)) {
+    return ['master row must be a plain object'];
+  }
+  if (!isPlainRecord(seed)) {
+    return ['seed must be a plain object'];
+  }
   const problems: string[] = [];
-  if (!row.slug) problems.push('no slug');
-  else if (row.slug !== seed.slug) {
+  const rowSlug = readOwnString(row, 'slug');
+  const seedSlug = readOwnString(seed, 'slug') ?? '';
+  if (!rowSlug) problems.push('no slug');
+  else if (rowSlug !== seedSlug) {
+    problems.push(`slug ${JSON.stringify(rowSlug)} is not the seed's ${JSON.stringify(seedSlug)}`);
+  }
+  const rowCategoryId = readOwnString(row, 'category_id');
+  const seedCategorySlug = readOwnString(seed, 'categorySlug') ?? '';
+  const safeCategoryId =
+    typeof categoryId === 'string' && categoryId.length > 0 ? categoryId : null;
+  if (!rowCategoryId) problems.push('no category');
+  else if (!safeCategoryId) problems.push(`no category ${JSON.stringify(seedCategorySlug)} exists`);
+  else if (rowCategoryId !== safeCategoryId) {
     problems.push(
-      `slug ${JSON.stringify(row.slug)} is not the seed's ${JSON.stringify(seed.slug)}`
+      `category ${JSON.stringify(rowCategoryId)} is not ${JSON.stringify(seedCategorySlug)} (${safeCategoryId})`
     );
   }
-  if (!row.category_id) problems.push('no category');
-  else if (!categoryId) problems.push(`no category ${JSON.stringify(seed.categorySlug)} exists`);
-  else if (row.category_id !== categoryId) {
-    problems.push(
-      `category ${JSON.stringify(row.category_id)} is not ${JSON.stringify(seed.categorySlug)} (${categoryId})`
-    );
-  }
-  if (seed.images.length === 0) {
+  const rawSeedImages = readOwnPropStrict(seed, 'images');
+  const seedImagesCheck =
+    rawSeedImages === OWN_PROP_THREW
+      ? ({ ok: false } as const)
+      : readStrictBoundedArray(rawSeedImages, MAX_EMBED_ARRAY_ITEMS);
+  const seedImages =
+    seedImagesCheck.ok && seedImagesCheck.items.every(item => typeof item === 'string')
+      ? (seedImagesCheck.items as string[])
+      : [];
+  if (seedImages.length === 0) {
     problems.push('the seed has no images');
   } else {
-    const images = Array.isArray(row.images) ? row.images : [];
-    if (images.length !== seed.images.length || images.some((src, i) => src !== seed.images[i])) {
+    const rawRowImages = readOwnPropStrict(row, 'images');
+    const rowImagesCheck =
+      rawRowImages === OWN_PROP_THREW
+        ? ({ ok: false } as const)
+        : readStrictBoundedArray(rawRowImages, MAX_EMBED_ARRAY_ITEMS);
+    const images = rowImagesCheck.ok ? rowImagesCheck.items : [];
+    if (
+      !rowImagesCheck.ok ||
+      images.length !== seedImages.length ||
+      images.some((src, i) => src !== seedImages[i])
+    ) {
       problems.push(
-        `images ${JSON.stringify(images)} are not the seed's ${JSON.stringify(seed.images)} (run the scoped backfill-specs apply first)`
+        `images ${JSON.stringify(images)} are not the seed's ${JSON.stringify(seedImages)} (run the scoped backfill-specs apply first)`
       );
     }
-    if (row.thumbnail !== seed.images[0]) {
+    const rowThumbnail = ownProp(row, 'thumbnail');
+    if (rowThumbnail !== seedImages[0]) {
       problems.push(
-        `thumbnail ${JSON.stringify(row.thumbnail)} is not ${JSON.stringify(seed.images[0])}`
+        `thumbnail ${JSON.stringify(rowThumbnail)} is not ${JSON.stringify(seedImages[0])}`
       );
     }
   }
-  const specs = row.specifications;
-  if (!ProductSpecificationsSchema.safeParse(specs).success) {
+  const rawSpecs = readOwnPropStrict(row, 'specifications');
+  const cleanSpecs =
+    rawSpecs === OWN_PROP_THREW || !isPlainRecord(rawSpecs)
+      ? undefined
+      : copyOwnPlainTree(rawSpecs);
+  if (!cleanSpecs || !ProductSpecificationsSchema.safeParse(cleanSpecs).success) {
     problems.push('specifications fail ProductSpecificationsSchema');
   }
-  for (const group of requiredSpecGroups(seed.categorySlug)) {
-    if (!specs?.[group]) problems.push(`missing specification group "${group}"`);
+  const specsRecord = isPlainRecord(cleanSpecs) ? cleanSpecs : null;
+  for (const group of requiredSpecGroups(seedCategorySlug)) {
+    if (!specsRecord || !ownProp(specsRecord, group)) {
+      problems.push(`missing specification group "${group}"`);
+    }
   }
   // A phone or tablet seed always lists its rear cameras: a draft whose camera group is
   // empty never got the seed's specs. Other categories are audited only when their camera
   // group states a rear camera (DOS/Rate#1787).
-  const rearCameraExpected = seed.categorySlug === 'smartphones' || seed.categorySlug === 'tablets';
-  if (rearCameraExpected || statesRearCamera(specs?.camera)) {
-    if (!specs?.camera?.main_camera?.trim()) problems.push('missing camera.main_camera');
-    if (!hasSingleRearCamera(specs?.camera) && !specs?.camera?.second_camera?.trim()) {
+  const camera = specsRecord ? ownProp(specsRecord, 'camera') : undefined;
+  const rearCameraExpected = seedCategorySlug === 'smartphones' || seedCategorySlug === 'tablets';
+  if (rearCameraExpected || statesRearCamera(camera as Parameters<typeof statesRearCamera>[0])) {
+    const mainCam = readOwnString(camera, 'main_camera');
+    if (!mainCam || !mainCam.trim()) problems.push('missing camera.main_camera');
+    const secondCam = readOwnString(camera, 'second_camera');
+    if (
+      !hasSingleRearCamera(camera as Parameters<typeof hasSingleRearCamera>[0]) &&
+      (!secondCam || !secondCam.trim())
+    ) {
       problems.push('missing camera.second_camera');
     }
   }
@@ -391,14 +797,20 @@ export async function refreshItemRollupAfterPublish(
   itemId: unknown,
   modelKey: string
 ): Promise<boolean> {
-  if (typeof itemId !== 'string' || itemId === '') return false;
-  if (typeof (supabase as { rpc?: unknown }).rpc !== 'function') return false;
-  const { error } = await supabase.rpc('refresh_item_stats', { p_item_id: itemId });
-  if (error) {
+  if (typeof itemId !== 'string' || !itemId.trim() || /\p{Cc}/u.test(itemId)) return false;
+  const rpcFn = resolveObjectMethod<(fn: string, args: Record<string, unknown>) => unknown>(
+    supabase,
+    'rpc'
+  );
+  if (!rpcFn) return false;
+  const rpcRes = await awaitQueryResult(rpcFn('refresh_item_stats', { p_item_id: itemId }));
+  const { errorCode, errorMessage } = readSupabaseResponse(rpcRes);
+  if (errorMessage !== null) {
+    const safeModelKey = typeof modelKey === 'string' ? cleanErrorText(modelKey) : '(unknown)';
     logger.warn(
       'publish.item_stats_rpc_warn',
-      `${modelKey}: published, but refresh_item_stats failed for Item ${itemId}: ${error.message}`,
-      { modelKey, itemId, code: error.code }
+      `${safeModelKey}: published, but refresh_item_stats failed for Item ${itemId}: ${errorMessage}`,
+      { modelKey: safeModelKey, itemId, code: errorCode ?? undefined }
     );
     return false;
   }
@@ -413,63 +825,114 @@ export async function publishSeedMastersWith(
   supabase: RateSupabaseClient,
   options: PublishMastersOptions
 ): Promise<PublishMastersResult> {
-  const apply = options.apply === true;
-  const expect = options.expect;
-  if (expect !== undefined && (!Number.isInteger(expect) || expect < 0)) {
+  const safeOptions = isPlainRecord(options) ? options : {};
+  const apply = requireOwnOption(safeOptions, 'apply') === true;
+  const rawExpect = requireOwnOption(safeOptions, 'expect');
+  const expect = rawExpect as number | undefined;
+  if (
+    expect !== undefined &&
+    (typeof expect !== 'number' || !Number.isSafeInteger(expect) || expect < 0)
+  ) {
     throw new Error(`expect must be a whole number of masters, got ${String(expect)}`);
   }
   if (apply && expect === undefined) throw new Error('apply needs expect');
-  const seeds = selectOnlySeeds(options.only, options.seeds ?? FLAGSHIP_DEVICES_TO_SEED);
+  const rawOnly = requireOwnOption(safeOptions, 'only');
+  const rawSeeds = requireOwnOption(safeOptions, 'seeds');
+  const candidateSeeds =
+    rawSeeds === undefined
+      ? FLAGSHIP_DEVICES_TO_SEED
+      : denseArrayElements<FlagshipDeviceSeed>(rawSeeds, MAX_CATALOG_ARRAY_ITEMS, true).filter(
+          isPlainRecord
+        );
+  const seeds = selectOnlySeeds(rawOnly as readonly string[], candidateSeeds);
 
   // The seeds' categories, by slug, so a draft filed elsewhere is not published.
   const categoryIds = new Map<string, string | null>();
-  for (const slug of new Set(seeds.map(s => s.categorySlug))) {
-    const { data, error } = await supabase
-      .from('categories')
-      .select('id')
-      .eq('slug', slug)
-      .maybeSingle();
-    if (error) throw new Error(`Failed to look up category ${slug}: ${error.message}`);
-    const id = (data as { id?: unknown } | null)?.id;
-    categoryIds.set(slug, typeof id === 'string' ? id : null);
+  const uniqueCategorySlugs = new Set(
+    seeds.map(s => readOwnString(s, 'categorySlug')).filter((slug): slug is string => Boolean(slug))
+  );
+  for (const slug of uniqueCategorySlugs) {
+    const catTable = callClientMethod(supabase, 'from', 'categories');
+    const catSel = callClientMethod(catTable, 'select', 'id');
+    const catEq = callClientMethod(catSel, 'eq', 'slug', slug);
+    const catMaybe = callClientMethod(catEq, 'maybeSingle');
+    const catRes = await awaitQueryResult(catMaybe);
+    const { data, errorMessage } = readSupabaseResponse(catRes);
+    if (errorMessage !== null)
+      throw new Error(`Failed to look up category ${slug}: ${errorMessage}`);
+    const id = isPlainRecord(data) ? readOwnNonEmptyId(data, 'id') : null;
+    categoryIds.set(slug, id);
   }
 
-  const planned: Array<{ seed: FlagshipDeviceSeed; id: string }> = [];
+  const planned: Array<{
+    seed: FlagshipDeviceSeed;
+    id: string;
+    modelKey: string;
+    slug: string;
+    thumbnail: string;
+  }> = [];
   const alreadyPublished: string[] = [];
   const failures: string[] = [];
   for (const seed of seeds) {
-    const { data, error } = await supabase
-      .from('master_products')
-      .select('id, model_key, slug, status, category_id, images, thumbnail, specifications')
-      .eq('model_key', seed.model_key)
-      .maybeSingle();
-    if (error) throw new Error(`Failed to look up ${seed.model_key}: ${error.message}`);
-    const row = data as MasterRow | null;
-    if (!row) {
-      failures.push(`${seed.model_key}: no master row`);
+    const modelKey = readOwnNonEmptyId(seed, 'model_key') ?? '';
+    const seedCategorySlug = readOwnString(seed, 'categorySlug') ?? '';
+    const seedSlug = readOwnString(seed, 'slug') ?? '';
+    const rawSeedImages = ownProp(seed, 'images');
+    const seedThumbnail =
+      Array.isArray(rawSeedImages) && Object.prototype.hasOwnProperty.call(rawSeedImages, 0)
+        ? rawSeedImages[0]
+        : undefined;
+
+    const mpTable = callClientMethod(supabase, 'from', 'master_products');
+    const mpSel = callClientMethod(
+      mpTable,
+      'select',
+      'id, model_key, slug, status, category_id, images, thumbnail, specifications'
+    );
+    const mpEq = callClientMethod(mpSel, 'eq', 'model_key', modelKey);
+    const mpMaybe = callClientMethod(mpEq, 'maybeSingle');
+    const mpRes = await awaitQueryResult(mpMaybe);
+    const { data, errorMessage } = readSupabaseResponse(mpRes);
+    if (errorMessage !== null) throw new Error(`Failed to look up ${modelKey}: ${errorMessage}`);
+    if (!isPlainRecord(data)) {
+      failures.push(`${modelKey}: no master row`);
       continue;
     }
-    if (row.status === 'published') {
-      alreadyPublished.push(seed.model_key);
-      logger.info('publish.already_published', `${seed.model_key}: already published, left alone`, {
-        modelKey: seed.model_key,
+    const row = data as unknown as MasterRow;
+    const rowStatus = ownProp(row, 'status');
+    if (rowStatus === 'published') {
+      alreadyPublished.push(modelKey);
+      logger.info('publish.already_published', `${modelKey}: already published, left alone`, {
+        modelKey,
       });
       continue;
     }
-    if (row.status !== 'draft') {
-      failures.push(`${seed.model_key}: status ${JSON.stringify(row.status)} is not draft`);
+    if (rowStatus !== 'draft') {
+      failures.push(`${modelKey}: status ${JSON.stringify(rowStatus)} is not draft`);
       continue;
     }
-    const blockers = publishBlockers(row, seed, categoryIds.get(seed.categorySlug) ?? null);
+    const blockers = publishBlockers(row, seed, categoryIds.get(seedCategorySlug) ?? null);
     if (blockers.length > 0) {
-      failures.push(`${seed.model_key}: ${blockers.join('; ')}`);
+      failures.push(`${modelKey}: ${blockers.join('; ')}`);
       continue;
     }
-    planned.push({ seed, id: row.id });
+    const rowId = readOwnNonEmptyId(row, 'id');
+    if (!rowId) {
+      failures.push(`${modelKey}: missing master id`);
+      continue;
+    }
+    const rowThumbnail = ownProp(row, 'thumbnail');
+    planned.push({
+      seed,
+      id: rowId,
+      modelKey,
+      slug: seedSlug,
+      thumbnail: typeof seedThumbnail === 'string' ? seedThumbnail : '',
+    });
     logger.info(
       'publish.planned',
-      `${seed.model_key} (${row.id}): ${apply ? 'will publish' : 'DRY-RUN would publish'} (status: draft -> published, thumbnail ${String(row.thumbnail)})`,
-      { modelKey: seed.model_key, id: row.id }
+      `${modelKey} (${rowId}): ${apply ? 'will publish' : 'DRY-RUN would publish'} (status: draft -> published, thumbnail ${String(rowThumbnail)})`,
+      { modelKey, id: rowId }
     );
   }
   if (failures.length > 0) {
@@ -478,7 +941,7 @@ export async function publishSeedMastersWith(
     );
   }
 
-  const plannedKeys = planned.map(p => p.seed.model_key);
+  const plannedKeys = planned.map(p => p.modelKey);
   const matches = expect === undefined ? undefined : planned.length === expect;
   logger.info(
     'publish.plan',
@@ -495,38 +958,43 @@ export async function publishSeedMastersWith(
   if (!apply) return { planned: plannedKeys, alreadyPublished, published: 0 };
 
   let published = 0;
-  for (const { seed, id } of planned) {
-    const { data, error } = await supabase
-      .from('master_products')
-      .update({ status: 'published', updated_at: new Date().toISOString() })
-      .eq('id', id)
-      .eq('status', 'draft')
-      .eq('slug', seed.slug)
-      .eq('thumbnail', seed.images[0]!)
-      .select('id, item_id');
-    if (error) throw new Error(`Failed to publish ${seed.model_key}: ${error.message}`);
-    if (!Array.isArray(data) || data.length !== 1) {
+  for (const { id, modelKey, slug, thumbnail } of planned) {
+    const mpTable = callClientMethod(supabase, 'from', 'master_products');
+    const mpUp = callClientMethod(mpTable, 'update', {
+      status: 'published',
+      updated_at: new Date().toISOString(),
+    });
+    const mpEqId = callClientMethod(mpUp, 'eq', 'id', id);
+    const mpEqStatus = callClientMethod(mpEqId, 'eq', 'status', 'draft');
+    const mpEqSlug = callClientMethod(mpEqStatus, 'eq', 'slug', slug);
+    const mpEqThumb = callClientMethod(mpEqSlug, 'eq', 'thumbnail', thumbnail);
+    const mpSel = callClientMethod(mpEqThumb, 'select', 'id, item_id');
+    const upRes = await awaitQueryResult(mpSel);
+    const { data, errorMessage } = readSupabaseResponse(upRes);
+    if (errorMessage !== null) throw new Error(`Failed to publish ${modelKey}: ${errorMessage}`);
+    const updatedRows = sanitizePlainRows<{ item_id?: unknown }>(data);
+    if (updatedRows.length !== 1) {
       throw new Error(
-        `Publishing ${seed.model_key} touched ${Array.isArray(data) ? data.length : 0} rows, not 1: its status, slug or thumbnail changed after the plan (${published} published before it)`
+        `Publishing ${modelKey} touched ${updatedRows.length} rows, not 1: its status, slug or thumbnail changed after the plan (${published} published before it)`
       );
     }
     published++;
-    logger.info('publish.published', `${seed.model_key} (${id}): published`, {
-      modelKey: seed.model_key,
+    logger.info('publish.published', `${modelKey} (${id}): published`, {
+      modelKey,
       id,
     });
-    await refreshItemRollupAfterPublish(
-      supabase,
-      (data[0] as { item_id?: unknown }).item_id,
-      seed.model_key
-    );
+    await refreshItemRollupAfterPublish(supabase, ownProp(updatedRows[0], 'item_id'), modelKey);
   }
   return { planned: plannedKeys, alreadyPublished, published };
 }
 
 async function createRateSupabaseClientFromEnv(): Promise<RateSupabaseClient> {
-  const rawUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-  const key = (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_KEY || '').trim();
+  const rawUrl =
+    readEnvString(process.env, 'SUPABASE_URL') ||
+    readEnvString(process.env, 'NEXT_PUBLIC_SUPABASE_URL');
+  const key = (
+    readEnvString(process.env, 'SUPABASE_SECRET_KEY') || readEnvString(process.env, 'SUPABASE_KEY')
+  ).trim();
   if (!rawUrl.trim() || !key) {
     throw new Error('Missing SUPABASE_URL or SUPABASE_SECRET_KEY in environment.');
   }
@@ -539,8 +1007,17 @@ async function createRateSupabaseClientFromEnv(): Promise<RateSupabaseClient> {
 export async function publishSeedMasters(
   options: PublishMastersOptions
 ): Promise<PublishMastersResult> {
+  const safeOptions = isPlainRecord(options) ? options : {};
+  const rawOnly = requireOwnOption(safeOptions, 'only');
+  const rawSeeds = requireOwnOption(safeOptions, 'seeds');
+  const candidateSeeds =
+    rawSeeds === undefined
+      ? FLAGSHIP_DEVICES_TO_SEED
+      : denseArrayElements<FlagshipDeviceSeed>(rawSeeds, MAX_CATALOG_ARRAY_ITEMS, true).filter(
+          isPlainRecord
+        );
   // An unknown --only key fails before the client exists.
-  selectOnlySeeds(options.only, options.seeds ?? FLAGSHIP_DEVICES_TO_SEED);
+  selectOnlySeeds(rawOnly as readonly string[], candidateSeeds);
   const supabase = await createRateSupabaseClientFromEnv();
   return publishSeedMastersWith(supabase, options);
 }
@@ -642,22 +1119,25 @@ function isNonEmptyCleanString(value: unknown): value is string {
 
 function toFiniteNumber(value: unknown): number | null {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value === 'string' && value.trim() !== '') {
-    const parsed = Number(value.trim());
+  if (typeof value === 'string') {
+    if (/\p{Cc}/u.test(value)) return null;
+    const cleaned = value.trim();
+    if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
+      return null;
+    }
+    const parsed = Number(cleaned);
     return Number.isFinite(parsed) ? parsed : null;
   }
   return null;
 }
 
 function isActivePricedListing(row: CrawledListingRow): boolean {
-  if (row.origin !== 'crawl') return false;
-  const price = toFiniteNumber(row.price_current);
+  if (!isPlainRecord(row)) return false;
+  if (ownProp(row, 'origin') !== 'crawl') return false;
+  const price = toFiniteNumber(ownProp(row, 'price_current'));
   if (price === null || price <= 0) return false;
-  if (
-    row.availability !== undefined &&
-    row.availability !== null &&
-    row.availability !== 'in_stock'
-  ) {
+  const availability = ownProp(row, 'availability');
+  if (availability !== undefined && availability !== null && availability !== 'in_stock') {
     return false;
   }
   return true;
@@ -673,13 +1153,14 @@ function collectCommonCrawledBlockers(
   categorySlug: string,
   problems: string[]
 ): void {
-  if (row.status !== 'draft') {
-    problems.push(`status ${JSON.stringify(row.status)} is not "draft"`);
+  const rowStatus = ownProp(row, 'status');
+  if (rowStatus !== 'draft') {
+    problems.push(`status ${JSON.stringify(rowStatus)} is not "draft"`);
   }
 
-  const rawSlug = row.slug;
+  const rawSlug = readOwnString(row, 'slug');
   if (
-    typeof rawSlug !== 'string' ||
+    rawSlug === null ||
     rawSlug.length === 0 ||
     rawSlug !== rawSlug.trim() ||
     rawSlug.length > MAX_SLUG_LENGTH ||
@@ -688,10 +1169,11 @@ function collectCommonCrawledBlockers(
     problems.push('missing or invalid slug');
   }
 
-  if (!isNonEmptyCleanString(row.category_id)) {
+  const rawCategoryId = ownProp(row, 'category_id');
+  if (!isNonEmptyCleanString(rawCategoryId)) {
     problems.push('missing category_id');
   } else if (!categorySlug) {
-    problems.push(`unknown category_id ${JSON.stringify(row.category_id)}`);
+    problems.push(`unknown category_id ${JSON.stringify(rawCategoryId)}`);
   } else if (CORE_TECH_CATEGORY_SLUGS.has(categorySlug)) {
     problems.push(
       `category ${JSON.stringify(categorySlug)} is a core tech category and must use strict seed mode`
@@ -700,7 +1182,8 @@ function collectCommonCrawledBlockers(
     problems.push(`category ${JSON.stringify(categorySlug)} is not a Wave E1-E6 category`);
   }
 
-  const modelKey = typeof row.model_key === 'string' ? row.model_key.trim() : '';
+  const rawModelKey = readOwnString(row, 'model_key');
+  const modelKey = rawModelKey !== null && !/\p{Cc}/u.test(rawModelKey) ? rawModelKey.trim() : '';
   if (!modelKey) {
     problems.push('missing model_key');
   } else {
@@ -727,13 +1210,17 @@ function collectCommonCrawledBlockers(
     }
   }
 
-  const name = typeof row.name === 'string' ? row.name.replace(/\p{Cc}+/gu, ' ').trim() : '';
+  const rawName = readOwnString(row, 'name');
+  const name = rawName !== null ? rawName.replace(/\p{Cc}+/gu, ' ').trim() : '';
   if (!name) problems.push('missing name');
 
-  const brand = typeof row.brand === 'string' ? row.brand.replace(/\p{Cc}+/gu, ' ').trim() : '';
+  const rawBrand = readOwnString(row, 'brand');
+  const brand = rawBrand !== null ? rawBrand.replace(/\p{Cc}+/gu, ' ').trim() : '';
   if (!brand) problems.push('missing brand');
 
-  const rejectUnknownBrand = context.rejectUnknownBrand ?? true;
+  const rawRejectUnknownBrand = ownProp(context, 'rejectUnknownBrand');
+  const rejectUnknownBrand =
+    typeof rawRejectUnknownBrand === 'boolean' ? rawRejectUnknownBrand : true;
   if (rejectUnknownBrand) {
     const brandLower = brand.normalize('NFC').toLowerCase();
     const unknownBrandName =
@@ -753,35 +1240,45 @@ function collectSpecCrawledBlockers(
   categorySlug: string,
   problems: string[]
 ): void {
-  const parsedSpecs = ProductSpecificationsSchema.safeParse(row.specifications);
+  const rawSpecs = readOwnPropStrict(row, 'specifications');
+  const cleanSpecs =
+    rawSpecs === OWN_PROP_THREW || !isPlainRecord(rawSpecs)
+      ? undefined
+      : copyOwnPlainTree(rawSpecs);
+  const parsedSpecs =
+    cleanSpecs !== undefined
+      ? ProductSpecificationsSchema.safeParse(cleanSpecs)
+      : ({ success: false } as const);
   if (!parsedSpecs.success) {
     problems.push('specifications fail ProductSpecificationsSchema');
     return;
   }
-  const specs = parsedSpecs.data;
-  const availability =
-    specs.availability &&
-    typeof specs.availability === 'object' &&
-    !Array.isArray(specs.availability)
-      ? specs.availability
-      : null;
+  const specs = isPlainRecord(parsedSpecs.data) ? parsedSpecs.data : {};
+  const rawAvailability = ownProp(specs, 'availability');
+  const availability = isPlainRecord(rawAvailability) ? rawAvailability : null;
   const hasAvailabilityValue =
     availability !== null &&
-    Object.values(availability).some(val => typeof val === 'string' && val.trim().length > 0);
+    ownSafeKeys(availability).some(key => {
+      const val = ownProp(availability, key);
+      return typeof val === 'string' && val.trim().length > 0;
+    });
   if (!hasAvailabilityValue) {
     problems.push('specifications missing non-empty availability group');
   }
   if (WAVE_E_CATEGORY_SLUGS.has(categorySlug)) {
     for (const group of auditedSpecGroups(categorySlug)) {
-      if (!specs[group]) problems.push(`missing specification group "${group}"`);
+      if (!ownProp(specs, group)) problems.push(`missing specification group "${group}"`);
     }
+    const rawSpecCategorySlug = readOwnString(specs, 'category_slug');
     const specCategorySlug =
-      typeof specs.category_slug === 'string' ? specs.category_slug.trim().toLowerCase() : '';
+      rawSpecCategorySlug !== null && !/\p{Cc}/u.test(rawSpecCategorySlug)
+        ? rawSpecCategorySlug.trim().toLowerCase()
+        : '';
     if (!specCategorySlug) {
       problems.push('specifications missing category_slug');
     } else if (specCategorySlug !== categorySlug) {
       problems.push(
-        `specifications.category_slug ${JSON.stringify(specs.category_slug)} does not match ${JSON.stringify(categorySlug)}`
+        `specifications.category_slug ${JSON.stringify(rawSpecCategorySlug)} does not match ${JSON.stringify(categorySlug)}`
       );
     }
   }
@@ -791,12 +1288,11 @@ function listingMatchesExpectedCurrency(
   listing: CrawledListingRow,
   expectedCurrency: 'PCT' | 'VND'
 ): boolean {
+  const currency = ownProp(listing, 'currency');
   if (expectedCurrency === 'VND') {
-    return (
-      listing.currency === undefined || listing.currency === null || listing.currency === 'VND'
-    );
+    return currency === undefined || currency === null || currency === 'VND';
   }
-  return listing.currency === expectedCurrency;
+  return currency === expectedCurrency;
 }
 
 function resolveWaveForCategory(categorySlug: string): CrawledWave | null {
@@ -829,18 +1325,36 @@ function checkActiveCrawledListing(
   problems: string[],
   options: { readonly requireListingsArray?: boolean } = {}
 ): void {
-  if (Array.isArray(context.listings)) {
-    const pricedListings = context.listings.filter(isActivePricedListing);
+  const rawListings = readOwnPropStrict(context, 'listings');
+  if (rawListings === OWN_PROP_THREW) {
+    problems.push(
+      `requires at least 1 active crawled (origin="crawl") rate.products listing with price_current > 0 and currency ${expectedCurrency}`
+    );
+    return;
+  }
+  const rawActiveCount = ownProp(context, 'activeListingCount');
+  const activeCount =
+    typeof rawActiveCount === 'number' && Number.isFinite(rawActiveCount)
+      ? Math.max(0, Math.floor(rawActiveCount))
+      : null;
+
+  if (Array.isArray(rawListings)) {
+    const listings = denseArrayElements<CrawledListingRow>(
+      rawListings,
+      MAX_CATALOG_ARRAY_ITEMS,
+      true
+    );
+    const pricedListings = listings.filter(isActivePricedListing);
     const matchingCurrency = pricedListings.filter(listing =>
       listingMatchesExpectedCurrency(listing, expectedCurrency)
     );
     const effectiveCount =
-      typeof context.activeListingCount === 'number'
-        ? Math.min(matchingCurrency.length, Math.max(0, Math.floor(context.activeListingCount)))
+      activeCount !== null
+        ? Math.min(matchingCurrency.length, activeCount)
         : matchingCurrency.length;
     if (effectiveCount >= 1) return;
     if (pricedListings.length > 0) {
-      const found = [...new Set(pricedListings.map(l => String(l.currency ?? 'null')))];
+      const found = [...new Set(pricedListings.map(l => String(ownProp(l, 'currency') ?? 'null')))];
       problems.push(
         `requires active crawled (origin="crawl") rate.products listing with currency ${expectedCurrency} (found ${found.join(', ')})`
       );
@@ -851,13 +1365,13 @@ function checkActiveCrawledListing(
     );
     return;
   }
-  if (options.requireListingsArray) {
+  if (ownProp(options, 'requireListingsArray') === true) {
     problems.push(
       `requires explicit rate.products listings array to verify currency ${expectedCurrency} and origin="crawl"`
     );
     return;
   }
-  if ((context.activeListingCount ?? 0) < 1) {
+  if ((activeCount ?? 0) < 1) {
     problems.push(
       `requires at least 1 active crawled (origin="crawl") rate.products listing with price_current > 0 and currency ${expectedCurrency}`
     );
@@ -872,32 +1386,46 @@ function collectWaveCrawledBlockers(
 ): void {
   if (!WAVE_E_CATEGORY_SLUGS.has(categorySlug)) return;
 
+  const entityType = ownProp(row, 'entity_type');
+
   if (
     WAVE_E1_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug) ||
     WAVE_E3_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug) ||
     WAVE_E6_PRODUCT_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug)
   ) {
-    if (row.entity_type !== 'product') {
+    if (entityType !== 'product') {
       problems.push(
-        `entity_type ${JSON.stringify(row.entity_type)} must be "product" for ${categorySlug}`
+        `entity_type ${JSON.stringify(entityType)} must be "product" for ${categorySlug}`
       );
     }
     checkActiveCrawledListing(context, 'VND', problems);
-    if (!isValidHttpUrl(row.thumbnail)) {
+    if (!isValidHttpUrl(ownProp(row, 'thumbnail'))) {
       problems.push('missing or invalid HTTP/HTTPS thumbnail');
     }
-    if (!Array.isArray(row.images) || row.images.length === 0) {
+    const rawImages = readOwnPropStrict(row, 'images');
+    if (rawImages === OWN_PROP_THREW || !Array.isArray(rawImages)) {
       problems.push('missing images array');
-    } else if (!row.images.every(img => isValidHttpUrl(img))) {
-      problems.push('images must contain only valid HTTP/HTTPS URLs');
+    } else {
+      const checkedImages = readStrictBoundedArray(rawImages, MAX_EMBED_ARRAY_ITEMS);
+      if (!checkedImages.ok) {
+        if (denseArrayElements(rawImages, MAX_EMBED_ARRAY_ITEMS).length === 0) {
+          problems.push('missing images array');
+        } else {
+          problems.push('images must contain only valid HTTP/HTTPS URLs');
+        }
+      } else if (checkedImages.items.length === 0) {
+        problems.push('missing images array');
+      } else if (!checkedImages.items.every(img => isValidHttpUrl(img))) {
+        problems.push('images must contain only valid HTTP/HTTPS URLs');
+      }
     }
     return;
   }
 
   if (SERVICE_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug)) {
-    if (row.entity_type !== 'service') {
+    if (entityType !== 'service') {
       problems.push(
-        `entity_type ${JSON.stringify(row.entity_type)} must be "service" for ${categorySlug}`
+        `entity_type ${JSON.stringify(entityType)} must be "service" for ${categorySlug}`
       );
     }
     checkActiveCrawledListing(context, SERVICE_EXPECTED_CURRENCY[categorySlug] ?? 'VND', problems, {
@@ -907,64 +1435,69 @@ function collectWaveCrawledBlockers(
   }
 
   if (PLACE_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug)) {
-    if (row.entity_type !== 'place') {
+    if (entityType !== 'place') {
       problems.push(
-        `entity_type ${JSON.stringify(row.entity_type)} must be "place" for ${categorySlug}`
+        `entity_type ${JSON.stringify(entityType)} must be "place" for ${categorySlug}`
       );
     }
-    const detail = context.placeDetail;
+    const rawDetail = readOwnPropStrict(context, 'placeDetail');
+    const detail = rawDetail !== OWN_PROP_THREW && isPlainRecord(rawDetail) ? rawDetail : null;
     if (!detail) {
       problems.push('missing linked rate.place_details row');
       return;
     }
-    if (!isNonEmptyCleanString(detail.place_key)) {
+    const placeKey = ownProp(detail, 'place_key');
+    if (!isNonEmptyCleanString(placeKey)) {
       problems.push('place_details missing place_key');
     }
-    if (!isNonEmptyCleanString(detail.branch_group_key)) {
+    const branchGroupKey = ownProp(detail, 'branch_group_key');
+    if (!isNonEmptyCleanString(branchGroupKey)) {
       problems.push('place_details missing branch_group_key');
     }
-    if (!isNonEmptyCleanString(detail.province_code)) {
+    const provinceCode = ownProp(detail, 'province_code');
+    if (!isNonEmptyCleanString(provinceCode)) {
       problems.push('place_details missing province_code');
-    } else if (detail.province_code.trim() === UNRESOLVED_PLACE_PROVINCE) {
+    } else if (provinceCode.trim() === UNRESOLVED_PLACE_PROVINCE) {
       // DOS/Rate#2534: `vn` puts the wrong place word in the page title and a `-vn-` slug.
-      const fromAddress = resolveProvinceCodeFromAddress(detail.address);
+      const address = readOwnString(detail, 'address');
+      const fromAddress = resolveProvinceCodeFromAddress(address);
       problems.push(
         fromAddress
           ? `place_details province_code is unresolved ("vn"); its address names ${JSON.stringify(fromAddress)}: fix the province first`
           : 'place_details province_code is unresolved ("vn"): resolve the province first'
       );
     }
-    if (!hasLatinLetters(row.name)) {
+    const rowName = readOwnString(row, 'name');
+    if (!hasLatinLetters(rowName)) {
       problems.push(
-        `name ${JSON.stringify(row.name)} has no Latin letters: keep it in review until a Vietnamese or English name is set`
+        `name ${JSON.stringify(rowName)} has no Latin letters: keep it in review until a Vietnamese or English name is set`
       );
     }
     // A place source can label a Vietnamese branch with another branch's name abroad
     // ("Anytime Fitness Sec-7 Dwarka Delhi" on a Thu Duc gym, DOS/Rate#2200): never publish
     // it. Only a sector-marker tail counts; a bare city word is a real venue ("Taj Mumbai").
-    const foreignInBrand = foreignBranchLabelInBrand(row.brand);
+    const rowBrand = readOwnString(row, 'brand');
+    const foreignInBrand = foreignBranchLabelInBrand(rowBrand);
     if (foreignInBrand !== null) {
       problems.push(
-        `brand ${JSON.stringify(row.brand)} carries a foreign branch label (${JSON.stringify(foreignInBrand)})`
+        `brand ${JSON.stringify(rowBrand)} carries a foreign branch label (${JSON.stringify(foreignInBrand)})`
       );
     }
     const foreignInGroup = foreignBranchLabelInBrand(
-      typeof detail.branch_group_key === 'string'
-        ? detail.branch_group_key.replace(/-/g, ' ')
-        : null
+      typeof branchGroupKey === 'string' ? branchGroupKey.replace(/-/g, ' ') : null
     );
     if (foreignInGroup !== null) {
       problems.push(
-        `place_details branch_group_key ${JSON.stringify(detail.branch_group_key)} carries a foreign branch label (${JSON.stringify(foreignInGroup)})`
+        `place_details branch_group_key ${JSON.stringify(branchGroupKey)} carries a foreign branch label (${JSON.stringify(foreignInGroup)})`
       );
     }
     return;
   }
 
   if (ORGANIZATION_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug)) {
-    if (row.entity_type !== 'organization') {
+    if (entityType !== 'organization') {
       problems.push(
-        `entity_type ${JSON.stringify(row.entity_type)} must be "organization" for ${categorySlug}`
+        `entity_type ${JSON.stringify(entityType)} must be "organization" for ${categorySlug}`
       );
     }
   }
@@ -978,9 +1511,18 @@ export function crawledPublishBlockers(
   row: CrawledMasterRow,
   context: CrawledPublishContext
 ): string[] {
+  if (!isPlainRecord(row)) {
+    return ['master row must be a plain object'];
+  }
+  if (!isPlainRecord(context)) {
+    return ['publish context must be a plain object'];
+  }
   const problems: string[] = [];
+  const rawCategorySlug = readOwnString(context, 'categorySlug');
   const categorySlug =
-    typeof context.categorySlug === 'string' ? context.categorySlug.trim().toLowerCase() : '';
+    rawCategorySlug !== null && !/\p{Cc}/u.test(rawCategorySlug)
+      ? rawCategorySlug.trim().toLowerCase()
+      : '';
   collectCommonCrawledBlockers(row, context, categorySlug, problems);
   collectSpecCrawledBlockers(row, categorySlug, problems);
   collectWaveCrawledBlockers(row, context, categorySlug, problems);
@@ -1003,15 +1545,24 @@ async function selectInByKey<T>(
   values: readonly string[],
   keyColumn = 'id'
 ): Promise<T[]> {
-  const uniqueValues = [...new Set(values.filter(Boolean))];
+  const safeValues = denseArrayElements<string>(values, MAX_CATALOG_ARRAY_ITEMS, true).filter(
+    (v): v is string => typeof v === 'string' && v.length > 0
+  );
+  const uniqueValues = [...new Set(safeValues)];
   if (uniqueValues.length === 0) return [];
   const rows: T[] = [];
   for (const part of chunks(uniqueValues, IN_CHUNK_SIZE)) {
-    rows.push(
-      ...(await fetchByKey<T>(supabase, table, columns, keyColumn, query =>
-        query.in(filterColumn, part)
-      ))
+    const fetched = await fetchByKey<T>(supabase, table, columns, keyColumn, query =>
+      query.in(filterColumn, part)
     );
+    for (const row of denseArrayElements<T>(fetched, MAX_CATALOG_ARRAY_ITEMS, true)) {
+      if (rows.length >= MAX_CATALOG_ARRAY_ITEMS) {
+        throw new Error(`Catalog array exceeds maximum length ${MAX_CATALOG_ARRAY_ITEMS}`);
+      }
+      if (isPlainRecord(row)) {
+        rows.push(row);
+      }
+    }
   }
   return rows;
 }
@@ -1028,37 +1579,72 @@ function normalizeCrawledOptions(options: CrawledPublishOptions): {
   readonly rejectUnknownBrand: boolean;
   readonly expect?: number;
 } {
-  const apply = options.apply === true;
+  if (!isPlainRecord(options)) {
+    throw new Error('CrawledPublishOptions must be a plain object');
+  }
+  const apply = requireOwnOption(options, 'apply') === true;
+  const rawCategories = requireOwnOption(options, 'categories');
   const categories =
-    options.categories !== undefined
-      ? validateWaveECategories(options.categories)
+    rawCategories !== undefined
+      ? validateWaveECategories(rawCategories as readonly string[])
       : [...WAVE_E_ALL_CATEGORY_SLUGS];
+  const rawOnly = requireOwnOption(options, 'only');
   let only: string[] | undefined;
-  if (options.only !== undefined) {
+  if (rawOnly !== undefined) {
+    if (!Array.isArray(rawOnly)) {
+      throw new Error('--only must be an array of model_keys');
+    }
+    const safeOnly = denseArrayElements(rawOnly, MAX_CATALOG_ARRAY_ITEMS, true);
     only = [
-      ...new Set(options.only.map(k => (typeof k === 'string' ? k.trim() : '')).filter(Boolean)),
+      ...new Set(
+        safeOnly
+          .map(k => (typeof k === 'string' && !/\p{Cc}/u.test(k) ? k.trim() : ''))
+          .filter(Boolean)
+      ),
     ];
     if (only.length === 0) throw new Error('--only needs at least one model_key');
   }
-  const limit = options.limit;
-  if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > MAX_CRAWLED_LIMIT)) {
+  const rawLimit = requireOwnOption(options, 'limit');
+  const limit = rawLimit as number | undefined;
+  if (
+    limit !== undefined &&
+    (typeof limit !== 'number' ||
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > MAX_CRAWLED_LIMIT)
+  ) {
     throw new Error(
       `limit must be an integer between 1 and ${MAX_CRAWLED_LIMIT}, got ${String(limit)}`
     );
   }
-  const expect = options.expect;
-  if (expect !== undefined && (!Number.isInteger(expect) || expect < 0)) {
+  const rawExpect = requireOwnOption(options, 'expect');
+  const expect = rawExpect as number | undefined;
+  if (
+    expect !== undefined &&
+    (typeof expect !== 'number' || !Number.isSafeInteger(expect) || expect < 0)
+  ) {
     throw new Error(`expect must be a whole number of masters, got ${String(expect)}`);
   }
   if (apply && expect === undefined) throw new Error('apply needs expect');
-  return {
-    apply,
-    categories,
-    ...(only !== undefined ? { only } : {}),
-    ...(limit !== undefined ? { limit } : {}),
-    rejectUnknownBrand: options.rejectUnknownBrand ?? true,
-    ...(expect !== undefined ? { expect } : {}),
+  const rawRejectUnknownBrand = requireOwnOption(options, 'rejectUnknownBrand');
+  if (rawRejectUnknownBrand !== undefined && typeof rawRejectUnknownBrand !== 'boolean') {
+    throw new Error('rejectUnknownBrand must be a boolean');
+  }
+  const out = Object.create(null) as {
+    apply: boolean;
+    categories: string[];
+    only?: string[];
+    limit?: number;
+    rejectUnknownBrand: boolean;
+    expect?: number;
   };
+  out.apply = apply;
+  out.categories = categories;
+  if (only !== undefined) out.only = only;
+  if (limit !== undefined) out.limit = limit;
+  out.rejectUnknownBrand = rawRejectUnknownBrand ?? true;
+  if (expect !== undefined) out.expect = expect;
+  return out;
 }
 
 function logBatchMeta(event: string, prefix: string, items: readonly unknown[]): void {
@@ -1088,20 +1674,24 @@ export async function runCrawledPublish(
   const cfg = normalizeCrawledOptions(options);
   const requestedCategorySet = new Set<string>(cfg.categories);
 
-  const { data: rawCategories, error: catErr } = await supabase
-    .from('categories')
-    .select('id, slug');
-  if (catErr) {
-    throw new Error(`Failed to fetch categories: ${catErr.message}`);
+  const catTable = callClientMethod(supabase, 'from', 'categories');
+  const catOp = callClientMethod(catTable, 'select', 'id, slug');
+  const catRes = await awaitQueryResult(catOp);
+  const { data: rawCategories, errorMessage: catErr } = readSupabaseResponse(catRes);
+  if (catErr !== null) {
+    throw new Error(`Failed to fetch categories: ${catErr}`);
   }
+  const categories = sanitizePlainRows<{ id?: unknown; slug?: unknown }>(rawCategories);
   const categoryIdBySlug = new Map<string, string>();
   const categorySlugById = new Map<string, string>();
-  for (const cat of rawCategories ?? []) {
-    if (!cat || typeof cat !== 'object' || Array.isArray(cat)) continue;
-    const rawSlug = (cat as { slug?: unknown }).slug;
-    const rawId = (cat as { id?: unknown }).id;
-    const slug = typeof rawSlug === 'string' ? rawSlug.trim().toLowerCase() : '';
-    const id = typeof rawId === 'string' && !/\p{Cc}/u.test(rawId.trim()) ? rawId.trim() : '';
+  for (const cat of categories) {
+    const rawSlug = readOwnString(cat, 'slug');
+    const rawId = readOwnString(cat, 'id');
+    const slug = rawSlug !== null && !/\p{Cc}/u.test(rawSlug) ? rawSlug.trim().toLowerCase() : '';
+    const id =
+      rawId !== null && !/\p{Cc}/u.test(rawId) && !isUnsafeObjectKey(rawId.trim())
+        ? rawId.trim()
+        : '';
     if (slug && id) {
       categoryIdBySlug.set(slug, id);
       categorySlugById.set(id, slug);
@@ -1130,14 +1720,11 @@ export async function runCrawledPublish(
 
   const sortedRows = [...masterRows].sort((a, b) => {
     const keyCmp = compareStringsDeterministic(
-      typeof a.model_key === 'string' ? a.model_key : '',
-      typeof b.model_key === 'string' ? b.model_key : ''
+      readOwnString(a, 'model_key') ?? '',
+      readOwnString(b, 'model_key') ?? ''
     );
     if (keyCmp !== 0) return keyCmp;
-    return compareStringsDeterministic(
-      typeof a.id === 'string' ? a.id : '',
-      typeof b.id === 'string' ? b.id : ''
-    );
+    return compareStringsDeterministic(readOwnString(a, 'id') ?? '', readOwnString(b, 'id') ?? '');
   });
 
   const foundModelKeys = new Set<string>();
@@ -1153,11 +1740,15 @@ export async function runCrawledPublish(
   }> = [];
 
   for (const row of sortedRows) {
-    const modelKey = typeof row.model_key === 'string' ? row.model_key.trim() : '';
+    const rawModelKey = readOwnString(row, 'model_key');
+    const modelKey = rawModelKey !== null && !/\p{Cc}/u.test(rawModelKey) ? rawModelKey.trim() : '';
     if (modelKey) foundModelKeys.add(modelKey);
-    const id = isNonEmptyCleanString(row.id) ? row.id.trim() : null;
-    const categorySlug = isNonEmptyCleanString(row.category_id)
-      ? (categorySlugById.get(row.category_id.trim()) ?? null)
+    const rawId = ownProp(row, 'id');
+    const id =
+      isNonEmptyCleanString(rawId) && !isUnsafeObjectKey(rawId.trim()) ? rawId.trim() : null;
+    const rawCategoryId = ownProp(row, 'category_id');
+    const categorySlug = isNonEmptyCleanString(rawCategoryId)
+      ? (categorySlugById.get(rawCategoryId.trim()) ?? null)
       : null;
 
     if (
@@ -1175,8 +1766,9 @@ export async function runCrawledPublish(
       continue;
     }
 
+    const rowStatus = ownProp(row, 'status');
     if (
-      row.status === 'published' &&
+      rowStatus === 'published' &&
       categorySlug !== null &&
       WAVE_E_CATEGORY_SLUGS.has(categorySlug)
     ) {
@@ -1185,7 +1777,7 @@ export async function runCrawledPublish(
     }
 
     if (
-      row.status === 'archived' &&
+      rowStatus === 'archived' &&
       categorySlug !== null &&
       WAVE_E_CATEGORY_SLUGS.has(categorySlug)
     ) {
@@ -1223,7 +1815,7 @@ export async function runCrawledPublish(
   const listingMasterIds = draftCandidates
     .filter(
       c =>
-        c.row.status === 'draft' &&
+        ownProp(c.row, 'status') === 'draft' &&
         c.categorySlug !== null &&
         (WAVE_E1_CATEGORY_SLUGS.has(c.categorySlug as CanonicalCategorySlug) ||
           SERVICE_CATEGORY_SLUGS.has(c.categorySlug as CanonicalCategorySlug) ||
@@ -1235,7 +1827,7 @@ export async function runCrawledPublish(
   const placeMasterIds = draftCandidates
     .filter(
       c =>
-        c.row.status === 'draft' &&
+        ownProp(c.row, 'status') === 'draft' &&
         c.categorySlug !== null &&
         PLACE_CATEGORY_SLUGS.has(c.categorySlug as CanonicalCategorySlug)
     )
@@ -1261,8 +1853,9 @@ export async function runCrawledPublish(
 
   const listingsByMasterId = new Map<string, CrawledListingRow[]>();
   for (const listing of listingRows) {
-    if (!isNonEmptyCleanString(listing.cluster_id)) continue;
-    const masterId = listing.cluster_id.trim();
+    const clusterId = ownProp(listing, 'cluster_id');
+    if (!isNonEmptyCleanString(clusterId)) continue;
+    const masterId = clusterId.trim();
     const list = listingsByMasterId.get(masterId) ?? [];
     list.push(listing);
     listingsByMasterId.set(masterId, list);
@@ -1270,8 +1863,9 @@ export async function runCrawledPublish(
 
   const placeDetailByMasterId = new Map<string, CrawledPlaceDetailRow>();
   for (const detail of placeDetailRows) {
-    if (!isNonEmptyCleanString(detail.master_id)) continue;
-    placeDetailByMasterId.set(detail.master_id.trim(), detail);
+    const masterId = ownProp(detail, 'master_id');
+    if (!isNonEmptyCleanString(masterId)) continue;
+    placeDetailByMasterId.set(masterId.trim(), detail);
   }
 
   const passingDrafts: CrawledEligibleMaster[] = [];
@@ -1291,10 +1885,11 @@ export async function runCrawledPublish(
       });
       continue;
     }
-    const slug = typeof candidate.row.slug === 'string' ? candidate.row.slug : '';
+    const slug = readOwnString(candidate.row, 'slug') ?? '';
     const categorySlug = candidate.categorySlug!;
     const wave = resolveWaveForCategory(categorySlug)!;
-    const thumbnail = typeof candidate.row.thumbnail === 'string' ? candidate.row.thumbnail : null;
+    const rawThumb = ownProp(candidate.row, 'thumbnail');
+    const thumbnail = typeof rawThumb === 'string' ? rawThumb : null;
     passingDrafts.push({
       id: candidate.id,
       model_key: candidate.modelKey,
@@ -1368,22 +1963,27 @@ export async function runCrawledPublish(
   let published = 0;
   for (const item of eligible) {
     const nowIso = new Date().toISOString();
-    let updateQuery = supabase
-      .from('master_products')
-      .update({ status: 'published', updated_at: nowIso })
-      .eq('id', item.id)
-      .eq('status', 'draft')
-      .eq('slug', item.slug);
+    const mpTable = callClientMethod(supabase, 'from', 'master_products');
+    const mpUp = callClientMethod(mpTable, 'update', {
+      status: 'published',
+      updated_at: nowIso,
+    });
+    const mpEqId = callClientMethod(mpUp, 'eq', 'id', item.id);
+    const mpEqStatus = callClientMethod(mpEqId, 'eq', 'status', 'draft');
+    let updateQuery = callClientMethod(mpEqStatus, 'eq', 'slug', item.slug);
     if ((item.wave === 'wave_e1' || item.wave === 'wave_e3') && item.thumbnail !== null) {
-      updateQuery = updateQuery.eq('thumbnail', item.thumbnail);
+      updateQuery = callClientMethod(updateQuery, 'eq', 'thumbnail', item.thumbnail);
     }
-    const { data, error } = await updateQuery.select('id, item_id');
-    if (error) {
-      throw new Error(`Failed to publish ${item.model_key}: ${error.message}`);
+    const mpSel = callClientMethod(updateQuery, 'select', 'id, item_id');
+    const updateRes = await awaitQueryResult(mpSel);
+    const { data, errorMessage } = readSupabaseResponse(updateRes);
+    if (errorMessage !== null) {
+      throw new Error(`Failed to publish ${item.model_key}: ${errorMessage}`);
     }
-    if (!Array.isArray(data) || data.length !== 1) {
+    const updatedRows = sanitizePlainRows<{ item_id?: unknown }>(data);
+    if (updatedRows.length !== 1) {
       throw new Error(
-        `Publishing ${item.model_key} touched ${Array.isArray(data) ? data.length : 0} rows, not 1: its status, slug or thumbnail changed after the plan (${published} published before it)`
+        `Publishing ${item.model_key} touched ${updatedRows.length} rows, not 1: its status, slug or thumbnail changed after the plan (${published} published before it)`
       );
     }
     published++;
@@ -1394,7 +1994,7 @@ export async function runCrawledPublish(
     });
     await refreshItemRollupAfterPublish(
       supabase,
-      (data[0] as { item_id?: unknown }).item_id,
+      ownProp(updatedRows[0], 'item_id'),
       item.model_key
     );
   }
@@ -1430,26 +2030,77 @@ export async function publishCrawledMasters(
 export function isCrawledPublishArgs(
   args: PublishMastersArgs | CrawledPublishArgs
 ): args is CrawledPublishArgs {
-  return 'crawled' in args && args.crawled === true;
+  return isPlainRecord(args) && ownProp(args, 'crawled') === true;
 }
 
-const isDirectExecution =
-  typeof process !== 'undefined' &&
-  Array.isArray(process.argv) &&
-  Boolean(process.argv[1]) &&
-  import.meta.url === pathToFileURL(process.argv[1]!).href;
+export interface PublishMastersCliRunners {
+  readonly parseArgs?: (argv: readonly string[]) => PublishMastersArgs | CrawledPublishArgs;
+  readonly runCrawled?: (options: CrawledPublishOptions) => Promise<unknown>;
+  readonly runSeed?: (options: PublishMastersOptions) => Promise<unknown>;
+}
+
+/** Parses CLI arguments and dispatches to crawled or seed publish mode. */
+export async function runPublishMastersCli(
+  argv: readonly string[],
+  runners: PublishMastersCliRunners = {}
+): Promise<unknown> {
+  const safeRunners = isPlainRecord(runners) ? runners : {};
+  const rawParseArgs = ownProp(safeRunners, 'parseArgs');
+  const parseArgs =
+    typeof rawParseArgs === 'function'
+      ? (rawParseArgs as (argv: readonly string[]) => PublishMastersArgs | CrawledPublishArgs)
+      : parsePublishMastersArgs;
+  const rawArgs = parseArgs(argv);
+  if (!isPlainRecord(rawArgs)) {
+    throw new Error('Parsed CLI arguments must be a plain object.');
+  }
+  if (isCrawledPublishArgs(rawArgs)) {
+    const rawRunCrawled = ownProp(safeRunners, 'runCrawled');
+    const runCrawled =
+      typeof rawRunCrawled === 'function'
+        ? (rawRunCrawled as (options: CrawledPublishOptions) => Promise<unknown>)
+        : publishCrawledMasters;
+    const categories = ownProp(rawArgs, 'categories') as readonly string[] | undefined;
+    const only = ownProp(rawArgs, 'only') as readonly string[] | undefined;
+    const limit = ownProp(rawArgs, 'limit') as number | undefined;
+    const rejectUnknownBrand = ownProp(rawArgs, 'rejectUnknownBrand') as boolean | undefined;
+    const apply = ownProp(rawArgs, 'apply') === true;
+    const expect = ownProp(rawArgs, 'expect') as number | undefined;
+    return runCrawled({
+      ...(categories !== undefined ? { categories } : {}),
+      ...(only !== undefined ? { only } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+      ...(rejectUnknownBrand !== undefined ? { rejectUnknownBrand } : {}),
+      apply,
+      ...(expect !== undefined ? { expect } : {}),
+    });
+  }
+  const rawRunSeed = ownProp(safeRunners, 'runSeed');
+  const runSeed =
+    typeof rawRunSeed === 'function'
+      ? (rawRunSeed as (options: PublishMastersOptions) => Promise<unknown>)
+      : publishSeedMasters;
+  const only = ownProp(rawArgs, 'only') as readonly string[];
+  const apply = ownProp(rawArgs, 'apply') === true;
+  const expect = ownProp(rawArgs, 'expect') as number | undefined;
+  return runSeed({
+    only,
+    apply,
+    ...(expect !== undefined ? { expect } : {}),
+  });
+}
+
+const isDirectExecution = (() => {
+  if (typeof process === 'undefined' || !Array.isArray(process.argv)) return false;
+  const entry = Object.prototype.hasOwnProperty.call(process.argv, 1) ? process.argv[1] : undefined;
+  if (typeof entry !== 'string' || !entry) return false;
+  return import.meta.url === pathToFileURL(entry).href;
+})();
 
 if (isDirectExecution) {
   dotenv.config({ quiet: true });
   dotenv.config({ path: '../../.env', quiet: true });
-  void (async () => {
-    const args = parsePublishMastersArgs(process.argv.slice(2));
-    if (isCrawledPublishArgs(args)) {
-      await publishCrawledMasters(args);
-    } else {
-      await publishSeedMasters(args);
-    }
-  })().catch((err: unknown) => {
+  runPublishMastersCli(process.argv.slice(2)).catch((err: unknown) => {
     logger.error(
       'publish.fatal',
       `Publish run failed: ${err instanceof Error ? err.message : String(err)}`
