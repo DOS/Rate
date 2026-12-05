@@ -7,7 +7,7 @@ import {
 } from '@repo/shared-data/rules';
 import { formatHref } from './navigation';
 import { formatListingPrice, type PlacePriceUnit } from './locale-format';
-import { resolveCanonicalItemTarget } from './item-page';
+import { resolveCanonicalItemTarget } from './item-canonical-href';
 import { isCanonicalCategorySlug } from './rate-domain-core';
 import { formatScoreFixed } from './rating-display';
 import { trimTrailingChars } from './string-trim';

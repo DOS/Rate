@@ -1,6 +1,7 @@
 import type { SpecGroupKey } from '@repo/shared-data/rules';
 import { collapseWhitespace, formatPriceVnd } from './locale-format';
 import { isVietnamese } from './content-lang';
+import { applyRecurringViToEn, stripSourceMarkup } from './key-spec-text';
 import { type RateLocale, normalizeRateLocale } from './rate-i18n';
 
 export interface SpecUiDictionary {
@@ -671,7 +672,10 @@ export function localizeSpecValue(
     return '-';
   }
 
-  let text = collapseWhitespace(raw.replace(/\p{Cc}+/gu, ' '), lang)
+  let text = collapseWhitespace(
+    stripSourceMarkup(raw).replace(/\p{Cc}+/gu, ' '),
+    lang
+  )
     .trim()
     .slice(0, 2_000);
   if (!text || text === '-' || DISALLOWED_SPEC_TEXT_REGEX.test(text)) {
@@ -705,7 +709,11 @@ export function localizeSpecValue(
     for (const [pattern, replacement] of EN_SPEC_REPLACEMENTS) {
       text = text.replace(pattern, replacement);
     }
-    return text;
+    // The recurring phrases (DOS/Rate#2633) are all or nothing: a value they
+    // leave part Vietnamese ("Sạc nhanh 45W, pin trâu") keeps the text the
+    // older maps gave it, never a new half-English mix.
+    const phrased = applyRecurringViToEn(text);
+    return isVietnamese(phrased) ? text : phrased;
   }
 
   // Czech ('cs')

@@ -71,7 +71,25 @@ function cleanSitemapSlug(raw: unknown, maxLen: number): string {
   return cleaned;
 }
 
-function parseDate(value: string | null | undefined): Date | undefined {
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(record: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(record, key)
+    ? record[key]
+    : undefined;
+}
+
+function isValidDate(value: unknown): value is Date {
+  return value instanceof Date && Number.isFinite(value.getTime());
+}
+
+function parseDate(value: unknown): Date | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.replace(/\p{Cc}+/gu, '').trim();
   if (!trimmed || trimmed.length > 64) return undefined;
@@ -87,8 +105,8 @@ function parseDate(value: string | null | undefined): Date | undefined {
 }
 
 function newer(a: Date | undefined, b: Date | undefined): Date | undefined {
-  if (!a) return b;
-  if (!b) return a;
+  if (!isValidDate(a)) return isValidDate(b) ? b : undefined;
+  if (!isValidDate(b)) return a;
   return a.getTime() >= b.getTime() ? a : b;
 }
 
@@ -109,19 +127,28 @@ export function buildSitemapLastModified(
     });
     return empty;
   }
-  for (const row of rows.slice(0, 10_000)) {
-    if (!row || typeof row !== 'object') continue;
-    const primarySlug = cleanSitemapSlug(row.slug, 256);
-    const fallbackSlugs = Array.isArray(row.fallbackSlugs)
-      ? row.fallbackSlugs
-          .slice(0, 64)
-          .map((candidate: unknown) => cleanSitemapSlug(candidate, 256))
-          .filter(Boolean)
-      : [];
+  const limit = Math.min(rows.length, 10_000);
+  for (let i = 0; i < limit; i++) {
+    if (!Object.prototype.hasOwnProperty.call(rows, i)) continue;
+    const row: unknown = rows[i];
+    if (!isPlainRecord(row)) continue;
+    const primarySlug = cleanSitemapSlug(ownProp(row, 'slug'), 256);
+    const rawFallbackSlugs = ownProp(row, 'fallbackSlugs');
+    const fallbackSlugs: string[] = [];
+    if (Array.isArray(rawFallbackSlugs)) {
+      const fallbackLimit = Math.min(rawFallbackSlugs.length, 64);
+      for (let j = 0; j < fallbackLimit; j++) {
+        if (!Object.prototype.hasOwnProperty.call(rawFallbackSlugs, j)) {
+          continue;
+        }
+        const cleaned = cleanSitemapSlug(rawFallbackSlugs[j], 256);
+        if (cleaned) fallbackSlugs.push(cleaned);
+      }
+    }
     const effectiveSlug = primarySlug || fallbackSlugs[0] || '';
-    const categorySlug = cleanSitemapSlug(row.categorySlug, 64);
+    const categorySlug = cleanSitemapSlug(ownProp(row, 'categorySlug'), 64);
     if (!effectiveSlug || !categorySlug) continue;
-    const date = parseDate(row.updatedAt);
+    const date = parseDate(ownProp(row, 'updatedAt'));
     if (!date) continue;
     bySlug.set(effectiveSlug, newer(bySlug.get(effectiveSlug), date)!);
     const lowerEffective = effectiveSlug.toLowerCase();
@@ -165,16 +192,19 @@ function isBySlugSnapshotFresh(
   return true;
 }
 
-function getLowerSlugIndex(dates: SitemapLastModified): Map<string, Date> {
+function getLowerSlugIndex(
+  dates: SitemapLastModified,
+  bySlug: Map<string, Date>
+): Map<string, Date> {
   const cached = SLUG_LOOKUP_CACHE.get(dates);
-  if (cached && isBySlugSnapshotFresh(dates.bySlug, cached.snapshot)) {
+  if (cached && isBySlugSnapshotFresh(bySlug, cached.snapshot)) {
     return cached.byLowerSlug;
   }
   const fallbackByLower = cached?.fallbackByLower ?? new Map<string, Date>();
   const rebuilt = new Map<string, Date>(fallbackByLower);
-  for (const [rawSlug, date] of dates.bySlug) {
+  for (const [rawSlug, date] of bySlug) {
     const clean = cleanSitemapSlug(rawSlug, 256);
-    if (!clean || !(date instanceof Date) || !Number.isFinite(date.getTime())) {
+    if (!clean || !isValidDate(date)) {
       continue;
     }
     const lower = clean.toLowerCase();
@@ -182,7 +212,7 @@ function getLowerSlugIndex(dates: SitemapLastModified): Map<string, Date> {
   }
   SLUG_LOOKUP_CACHE.set(dates, {
     fallbackByLower,
-    snapshot: [...dates.bySlug.entries()],
+    snapshot: [...bySlug.entries()],
     byLowerSlug: rebuilt,
   });
   return rebuilt;
@@ -200,8 +230,10 @@ function collectCandidateSlugs(
       return;
     }
     if (Array.isArray(input)) {
-      for (const candidate of input.slice(0, 16)) {
-        const cleaned = cleanSitemapSlug(candidate, 256);
+      const limit = Math.min(input.length, 16);
+      for (let i = 0; i < limit; i++) {
+        if (!Object.prototype.hasOwnProperty.call(input, i)) continue;
+        const cleaned = cleanSitemapSlug(input[i], 256);
         if (cleaned) out.push(cleaned);
       }
     }
@@ -213,20 +245,21 @@ function collectCandidateSlugs(
 
 function resolveSideLastModified(
   dates: SitemapLastModified,
+  bySlug: Map<string, Date>,
   primary: SitemapSlugInput,
   fallback?: SitemapSlugInput
 ): Date | undefined {
   const candidates = collectCandidateSlugs(primary, fallback);
   if (candidates.length === 0) return undefined;
-  const byLower = getLowerSlugIndex(dates);
+  const byLower = getLowerSlugIndex(dates, bySlug);
   let resolved: Date | undefined;
   for (const slug of candidates) {
-    const exact = dates.bySlug.get(slug);
-    if (exact instanceof Date && Number.isFinite(exact.getTime())) {
+    const exact = bySlug.get(slug);
+    if (isValidDate(exact)) {
       resolved = newer(resolved, exact);
     }
     const lowerMatch = byLower.get(slug.toLowerCase());
-    if (lowerMatch instanceof Date && Number.isFinite(lowerMatch.getTime())) {
+    if (isValidDate(lowerMatch)) {
       resolved = newer(resolved, lowerMatch);
     }
   }
@@ -245,10 +278,12 @@ export function versusLastModified(
   fallbackSlugA?: SitemapSlugInput,
   fallbackSlugB?: SitemapSlugInput
 ): Date | undefined {
-  if (!dates || !(dates.bySlug instanceof Map)) return undefined;
+  if (!isPlainRecord(dates)) return undefined;
+  const bySlug = ownProp(dates, 'bySlug');
+  if (!(bySlug instanceof Map)) return undefined;
   return newer(
-    resolveSideLastModified(dates, slugA, fallbackSlugA),
-    resolveSideLastModified(dates, slugB, fallbackSlugB)
+    resolveSideLastModified(dates, bySlug, slugA, fallbackSlugA),
+    resolveSideLastModified(dates, bySlug, slugB, fallbackSlugB)
   );
 }
 
@@ -257,13 +292,17 @@ export function versusLastModified(
  * with its stores (risk rescoring) as well as with the catalogue.
  */
 export function newestOf(...dates: Array<Date | undefined>): Date | undefined {
-  return dates
-    .slice(0, 1000)
-    .reduce<Date | undefined>(
-      (acc, d) =>
-        d instanceof Date && Number.isFinite(d.getTime()) ? newer(acc, d) : acc,
-      undefined
-    );
+  if (!Array.isArray(dates)) return undefined;
+  const limit = Math.min(dates.length, 1000);
+  let acc: Date | undefined;
+  for (let i = 0; i < limit; i++) {
+    if (!Object.prototype.hasOwnProperty.call(dates, i)) continue;
+    const d = dates[i];
+    if (isValidDate(d)) {
+      acc = newer(acc, d);
+    }
+  }
+  return acc;
 }
 
 /** A row's own change time, or undefined when unknown or unparseable. */

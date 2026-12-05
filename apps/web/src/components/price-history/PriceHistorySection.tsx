@@ -51,7 +51,7 @@ import {
   radarExportFields,
   radarMarkdownCell,
   type RadarSignal,
-} from '@/lib/deal-radar';
+} from '@/lib/deal-radar-format';
 import {
   discountVerdictCopy,
   type VerdictTranslator,

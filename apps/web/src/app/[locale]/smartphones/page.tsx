@@ -90,6 +90,7 @@ import PageShell from '../components/page-shell';
 import ListSidebarOne from '../components/list-sidebar-one';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import ContentText from '@/components/elementary/ContentText';
+import { localizeSpecValue } from '@/lib/spec-localizer';
 import CategoryCatalogToolbar from '@/components/leaderboard/CategoryCatalogToolbar';
 import JsonLd from '@/components/seo/JsonLd';
 import {
@@ -1790,15 +1791,23 @@ export async function CategoryCatalogContent({
                         cardSpecs.push({
                           key: 'chip',
                           icon: <BsCpu aria-hidden="true" />,
-                          label: String(chip),
+                          label: localizeSpecValue(String(chip), locale),
                         });
                       }
                       const tvSizeInch =
                         categorySlug === 'tvs'
                           ? resolveTvScreenSizeInch(item)
                           : null;
+                      // An empty key spec is not a value: the localizer would
+                      // answer "-" and hide the fallback sizes below.
+                      const keyScreen = localizeDecimalPoints(
+                        keySpecs.screen,
+                        locale
+                      );
                       const screen =
-                        localizeDecimalPoints(keySpecs.screen, locale) ||
+                        (keyScreen
+                          ? localizeSpecValue(keyScreen, locale)
+                          : '') ||
                         (categorySlug === 'tvs' && tvSizeInch !== null
                           ? `${formatPlainNumber(tvSizeInch, locale)}"`
                           : item.screen_size_inch

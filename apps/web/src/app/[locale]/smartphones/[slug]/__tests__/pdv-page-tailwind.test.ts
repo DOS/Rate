@@ -15,6 +15,13 @@ import csMessages from '../../../../../../locales/cs.json';
 import enMessages from '../../../../../../locales/en.json';
 import viMessages from '../../../../../../locales/vi.json';
 
+/** The localized breadcrumb landmark label of `productDetail` (DOS/Rate#2797). */
+function breadcrumbLabel(locale: string): string {
+  return { en: enMessages, cs: csMessages, vi: viMessages }[
+    locale as 'en' | 'cs' | 'vi'
+  ].productDetail.breadcrumbAriaLabel;
+}
+
 const testDir = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(testDir, '..', '..', '..', '..', '..');
 
@@ -790,7 +797,7 @@ async function main() {
 
       for (const hook of [
         'id="main-content"',
-        'aria-label="breadcrumb"',
+        `aria-label="${breadcrumbLabel(locale)}"`,
         'aria-current="page"',
         'data-slot="card"',
         'data-slot="button"',

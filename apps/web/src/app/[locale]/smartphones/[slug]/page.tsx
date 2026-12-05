@@ -1794,7 +1794,11 @@ export async function ProductDetailView({
         />
         <div className="mx-auto w-full max-w-[1320px] px-[12px] py-[48px] sm:px-[16px]">
           {/* Breadcrumb */}
-          <nav aria-label="breadcrumb" className="mb-[16px]">
+          <nav
+            aria-label={t('breadcrumbAriaLabel')}
+            data-testid="breadcrumb"
+            className="mb-[16px]"
+          >
             <ol className="m-[0px]! flex list-none! flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
               <li>
                 <Link
