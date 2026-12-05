@@ -71,6 +71,7 @@ export {
   stripEcommerceNoiseTokens,
   normalizeCompareFiveStarRating,
   resolveCompareEffectiveUserRating,
+  resolveMarketplaceAverageRating5,
   resolveStoredRatingScore,
 } from './rate-domain-core';
 import { displayedScore5, roundScore } from './rating-display';
