@@ -8,11 +8,16 @@ import {
 } from '../rate-api';
 import { ALL_CANONICAL_CATEGORY_SLUGS } from '../rate-domain';
 import {
+  MARKDOWN_COOKIE_LOCALE_HEADER,
+  MARKDOWN_NEGOTIATED_HEADER,
+  createMarkdownNegotiationProof,
   formatMarkdownStars5,
   isMarkdownNegotiablePath,
   normalizeMarkdownPath,
   prefersMarkdownAccept,
+  resolvePreferredMarkdownLocale,
   renderAboutMarkdown,
+  verifyMarkdownNegotiationProof,
   renderCategoryMarkdown,
   renderCompareHubMarkdown,
   renderContactUsMarkdown,
@@ -161,6 +166,65 @@ async function runTests() {
       `prefersMarkdownAccept(${JSON.stringify(header)})`
     );
   }
+
+  // 1b. resolvePreferredMarkdownLocale RFC 9110 Accept-Language q-weight parser
+  for (const [acceptLang, expectedLocale] of [
+    [null, 'vi'],
+    ['', 'vi'],
+    ['   ', 'vi'],
+    ['en-US,en;q=0.9,vi;q=0.5', 'en'],
+    ['cs-CZ,cs;q=0.9,en;q=0.8', 'cs'],
+    ['vi-VN,vi;q=0.9,en;q=0.8', 'vi'],
+    ['fr-FR, de-DE;q=0.9', 'vi'],
+    ['en;q=0, vi;q=0.5', 'vi'],
+    ['en;q=0, cs;q=0.7', 'cs'],
+    ['en;q=0.5, cs;q=0.9', 'cs'],
+    ['en;q=bad, cs;q=0.5', 'cs'],
+    ['*, *;q=0.5', 'vi'],
+    ['vi_VN', 'vi'],
+    ['en_GB', 'en'],
+    ['cs_CZ;q=1.0, en;q=0.8', 'cs'],
+  ] as const) {
+    assert.equal(
+      resolvePreferredMarkdownLocale(acceptLang),
+      expectedLocale,
+      `resolvePreferredMarkdownLocale(${JSON.stringify(acceptLang)})`
+    );
+  }
+
+  // 1c. HMAC negotiation proof creation & verification
+  const validProofHdr = createMarkdownNegotiationProof('/compare', 'en', false);
+  const validProofCookie = createMarkdownNegotiationProof(
+    '/compare',
+    'en',
+    true
+  );
+  assert.equal(
+    verifyMarkdownNegotiationProof(validProofHdr, '/compare', 'en', false),
+    true
+  );
+  assert.equal(
+    verifyMarkdownNegotiationProof(validProofCookie, '/compare', 'en', true),
+    true
+  );
+  assert.equal(verifyMarkdownNegotiationProof('1', '/compare', 'en'), false);
+  assert.equal(verifyMarkdownNegotiationProof('', '/compare', 'en'), false);
+  assert.equal(verifyMarkdownNegotiationProof(null, '/compare', 'en'), false);
+  assert.equal(
+    verifyMarkdownNegotiationProof(validProofHdr, '/deals', 'en', false),
+    false,
+    'proof bound to /compare must fail on /deals'
+  );
+  assert.equal(
+    verifyMarkdownNegotiationProof(validProofHdr, '/compare', 'vi', false),
+    false,
+    'proof bound to en must fail on vi'
+  );
+  assert.equal(
+    verifyMarkdownNegotiationProof(validProofHdr, '/compare', 'en', true),
+    false,
+    'cookieless proof must fail if cookie flag is spoofed'
+  );
 
   // 2. isMarkdownNegotiablePath & normalizeMarkdownPath
   for (const validPath of [
@@ -914,6 +978,20 @@ async function runTests() {
     assert.ok(contactUrls.has(url), `renderContactUsMarkdown URL ${url}`);
   }
 
+  const macbook = makeProduct({
+    id: '11111111-1111-4111-8111-000000000003',
+    slug: 'apple-macbook-air-m4-13',
+    name: 'Apple MacBook Air M4 13',
+    brand: 'Apple',
+    min_price: 27_990_000,
+    expert_rating: 9.0,
+    rating_score: 4.9,
+    average_rating: 4.9,
+    user_rating_weighted: 4.9,
+    metadata: { category_slug: 'laptops' },
+    category_id: 'cat-laptops',
+  } as Partial<MasterProduct> & { id: string; slug: string; name: string });
+
   // 4. Route handler GET /api/v1/rate/markdown & OPTIONS
   const prevFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -932,7 +1010,11 @@ async function runTests() {
       'application/vnd.pgrst.object+json'
     );
     if (url.pathname === '/rest/v1/categories') {
-      const cat = { id: 'cat-1', slug: 'smartphones', name: 'Smartphones' };
+      const slugFilter = url.searchParams.get('slug');
+      const cat =
+        slugFilter === 'eq.laptops'
+          ? { id: 'cat-laptops', slug: 'laptops', name: 'Laptops' }
+          : { id: 'cat-1', slug: 'smartphones', name: 'Smartphones' };
       return new Response(JSON.stringify(isSingle ? cat : [cat]), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -964,6 +1046,7 @@ async function runTests() {
     }
     if (url.pathname === '/rest/v1/master_products') {
       const slugFilter = url.searchParams.get('slug');
+      const catIdFilter = url.searchParams.get('category_id');
       if (slugFilter === 'eq.apple-iphone-16-pro-max-256gb') {
         return new Response(JSON.stringify(iphone), {
           status: 200,
@@ -976,7 +1059,29 @@ async function runTests() {
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (catIdFilter === 'eq.cat-laptops') {
+        return new Response(JSON.stringify(isSingle ? macbook : [macbook]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       return new Response(JSON.stringify(isSingle ? null : []), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.pathname === '/rest/v1/rpc/search_master_products') {
+      const rpcBody =
+        typeof init?.body === 'string'
+          ? (JSON.parse(init.body) as { p_category_id?: string })
+          : {};
+      if (rpcBody.p_category_id === 'cat-laptops') {
+        return new Response(JSON.stringify([macbook]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify([]), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -1053,12 +1158,20 @@ async function runTests() {
         'text/markdown; charset=utf-8'
       );
       assert.equal(okRes.headers.get('x-robots-tag'), 'noindex');
-      assert.equal(okRes.headers.get('vary'), 'Accept');
+      assert.equal(
+        okRes.headers.get('content-signal'),
+        'ai-train=yes, search=yes, ai-input=yes'
+      );
+      assert.equal(okRes.headers.get('vary'), 'Accept, Accept-Language');
       assert.equal(
         okRes.headers.get('cache-control'),
         'public, s-maxage=300, stale-while-revalidate=3600'
       );
       const body = await okRes.text();
+      assert.equal(
+        okRes.headers.get('x-markdown-tokens'),
+        String(Math.max(1, Math.ceil(body.length / 4)))
+      );
       assertCleanMarkdown(body, `GET /api/v1/rate/markdown?path=${okPath}`);
     }
 
@@ -1334,7 +1447,7 @@ async function runTests() {
           'text/markdown; charset=utf-8'
         );
         assert.equal(staticRes.headers.get('x-robots-tag'), 'noindex');
-        assert.equal(staticRes.headers.get('vary'), 'Accept');
+        assert.equal(staticRes.headers.get('vary'), 'Accept, Accept-Language');
         assert.equal(
           staticRes.headers.get('cache-control'),
           'public, s-maxage=3600, stale-while-revalidate=86400'
@@ -1406,6 +1519,190 @@ async function runTests() {
         'Canonical URL: https://rate.vn/compare/apple-iphone-16-pro-max-256gb-vs-samsung-galaxy-s25-ultra-256gb'
       )
     );
+
+    // DOS/Rate#2987: Negotiated Markdown with valid HMAC proof omits
+    // X-Robots-Tag: noindex on 200, emits Content-Signal + X-Markdown-Tokens,
+    // keeps noindex on 404 and forged proofs, isolates cookie-locale cache,
+    // and supports /leaderboard ?cat=&criterion= with strict 5-star ratings.
+    const { localeProxy } = await import('../../proxy');
+    for (const negPath of [
+      '/compare',
+      '/smartphones/apple-iphone-16-pro-max-256gb',
+      '/leaderboard',
+    ]) {
+      const proxyNegRes = localeProxy(
+        new NextRequest(`https://rate.vn${negPath}`, {
+          headers: {
+            host: 'rate.vn',
+            'x-forwarded-proto': 'https',
+            accept: 'text/markdown',
+            'accept-language': 'en-US,en;q=0.9',
+          },
+        })
+      );
+      assert.equal(proxyNegRes.headers.get('vary'), 'Accept, Accept-Language');
+      const proofHeader = proxyNegRes.headers.get(
+        `x-middleware-request-${MARKDOWN_NEGOTIATED_HEADER}`
+      );
+      assert.ok(proofHeader, `${negPath} proxy rewrite provides HMAC proof`);
+
+      const negRes = await getMarkdownRoute(
+        new NextRequest(
+          `https://rate.vn/api/v1/rate/markdown?path=${encodeURIComponent(negPath)}&locale=en`,
+          {
+            headers: {
+              [MARKDOWN_NEGOTIATED_HEADER]: proofHeader,
+            },
+          }
+        )
+      );
+      assert.equal(negRes.status, 200, `negotiated ${negPath} returns 200`);
+      assert.equal(
+        negRes.headers.get('x-robots-tag'),
+        null,
+        `negotiated ${negPath} must omit X-Robots-Tag: noindex`
+      );
+      assert.equal(
+        negRes.headers.get('content-signal'),
+        'ai-train=yes, search=yes, ai-input=yes'
+      );
+      assert.equal(negRes.headers.get('vary'), 'Accept, Accept-Language');
+      const negBody = await negRes.text();
+      assert.equal(
+        negRes.headers.get('x-markdown-tokens'),
+        String(Math.max(1, Math.ceil(negBody.length / 4)))
+      );
+      assertCleanMarkdown(negBody, `negotiated ${negPath}`);
+    }
+
+    // Cookie-customized Markdown responses must emit Cache-Control: private, no-store
+    // to prevent poisoning shared CDN caches for cookieless agents.
+    const cookieProxyRes = localeProxy(
+      new NextRequest('https://rate.vn/compare', {
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          accept: 'text/markdown',
+          cookie: 'NEXT_LOCALE=en',
+        },
+      })
+    );
+    const cookieNegRes = await getMarkdownRoute(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/markdown?path=%2Fcompare&locale=en',
+        {
+          headers: {
+            [MARKDOWN_NEGOTIATED_HEADER]:
+              cookieProxyRes.headers.get(
+                `x-middleware-request-${MARKDOWN_NEGOTIATED_HEADER}`
+              ) ?? '',
+            [MARKDOWN_COOKIE_LOCALE_HEADER]:
+              cookieProxyRes.headers.get(
+                `x-middleware-request-${MARKDOWN_COOKIE_LOCALE_HEADER}`
+              ) ?? '',
+          },
+        }
+      )
+    );
+    assert.equal(cookieNegRes.status, 200);
+    assert.equal(cookieNegRes.headers.get('x-robots-tag'), null);
+    assert.equal(
+      cookieNegRes.headers.get('cache-control'),
+      'private, no-store'
+    );
+
+    // Negotiated 404 still keeps X-Robots-Tag: noindex.
+    const negNotFoundRes = await getMarkdownRoute(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/markdown?path=/smartphones/nonexistent-phone&locale=en',
+        {
+          headers: {
+            [MARKDOWN_NEGOTIATED_HEADER]: createMarkdownNegotiationProof(
+              '/smartphones/nonexistent-phone',
+              'en',
+              false
+            ),
+          },
+        }
+      )
+    );
+    assert.equal(negNotFoundRes.status, 404);
+    assert.equal(negNotFoundRes.headers.get('x-robots-tag'), 'noindex');
+    assert.equal(negNotFoundRes.headers.get('cache-control'), 'no-store');
+
+    // Direct /api/v1/rate/markdown with spoofed '1', wrong-path, or wrong-locale
+    // tokens MUST be rejected and still emit X-Robots-Tag: noindex.
+    for (const [label, forgedProof, extraHeaders] of [
+      ['static "1"', '1', {}],
+      ['wrong path', createMarkdownNegotiationProof('/deals', 'en', false), {}],
+      [
+        'wrong locale',
+        createMarkdownNegotiationProof('/compare', 'vi', false),
+        {},
+      ],
+      [
+        'mismatched cookie flag',
+        createMarkdownNegotiationProof('/compare', 'en', false),
+        { [MARKDOWN_COOKIE_LOCALE_HEADER]: '1' },
+      ],
+    ] as const) {
+      const spoofedDirectRes = await getMarkdownRoute(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/markdown?path=%2Fcompare&locale=en',
+          {
+            headers: {
+              [MARKDOWN_NEGOTIATED_HEADER]: forgedProof,
+              ...extraHeaders,
+            },
+          }
+        )
+      );
+      assert.equal(spoofedDirectRes.status, 200);
+      assert.equal(
+        spoofedDirectRes.headers.get('x-robots-tag'),
+        'noindex',
+        `forged direct token (${label}) must keep X-Robots-Tag: noindex`
+      );
+    }
+
+    // /leaderboard?cat=laptops&criterion=camera renders laptops leaderboard Markdown
+    // with strict 5-star ratings and falls back safely on invalid cat.
+    const lbLaptopRes = await getMarkdownRoute(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/markdown?path=/leaderboard&locale=en&cat=laptops&criterion=camera',
+        {
+          headers: {
+            [MARKDOWN_NEGOTIATED_HEADER]: createMarkdownNegotiationProof(
+              '/leaderboard',
+              'en',
+              false
+            ),
+          },
+        }
+      )
+    );
+    assert.equal(lbLaptopRes.status, 200);
+    assert.equal(lbLaptopRes.headers.get('x-robots-tag'), null);
+    const lbLaptopBody = await lbLaptopRes.text();
+    assertCleanMarkdown(
+      lbLaptopBody,
+      '/leaderboard?cat=laptops&criterion=camera'
+    );
+    assert.ok(lbLaptopBody.includes('Category: laptops'));
+    assert.ok(lbLaptopBody.includes('Criterion: camera'));
+    assert.ok(lbLaptopBody.includes('Apple MacBook Air M4 13'));
+    assert.ok(lbLaptopBody.includes('★ 4.5/5'));
+
+    const lbInvalidCatRes = await getMarkdownRoute(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/markdown?path=/leaderboard&locale=en&cat=__proto__&criterion=invalid'
+      )
+    );
+    assert.equal(lbInvalidCatRes.status, 200);
+    const lbInvalidCatBody = await lbInvalidCatRes.text();
+    assertCleanMarkdown(lbInvalidCatBody, '/leaderboard invalid cat fallback');
+    assert.ok(lbInvalidCatBody.includes('Category: smartphones'));
+    assert.ok(lbInvalidCatBody.includes('Criterion: combined'));
   } finally {
     globalThis.fetch = prevFetch;
   }

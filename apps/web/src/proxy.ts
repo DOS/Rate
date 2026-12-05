@@ -12,9 +12,14 @@ import {
 } from './lib/csp';
 import { isDevelopment } from './lib/general-helpers';
 import {
+  CANONICAL_RATE_ORIGIN,
+  MARKDOWN_COOKIE_LOCALE_HEADER,
+  MARKDOWN_NEGOTIATED_HEADER,
+  createMarkdownNegotiationProof,
   isMarkdownNegotiablePath,
   normalizeMarkdownPath,
   prefersMarkdownAccept,
+  resolvePreferredMarkdownLocale,
 } from './lib/markdown-view';
 import { routing } from './lib/navigation';
 import {
@@ -93,6 +98,12 @@ export function isDirectNonLocalePath(pathname: string): boolean {
 
 /** HTTPS + locale routing (synchronous, so it is testable without a network). */
 export function localeProxy(req: NextRequest): NextResponse {
+  // Always strip client-supplied internal Markdown negotiation headers on page
+  // requests (note: config.matcher skips /api/*, so /api/v1/rate/markdown verifies
+  // the HMAC proof directly instead of trusting a raw header flag).
+  req.headers.delete(MARKDOWN_NEGOTIATED_HEADER);
+  req.headers.delete(MARKDOWN_COOKIE_LOCALE_HEADER);
+
   const xForwardedProtoHeader = req.headers.get('x-forwarded-proto');
   const host = req.headers.get('host') || '';
   const isLocalHost = host.includes('localhost') || host.includes('127.0.0.1');
@@ -138,12 +149,6 @@ export function localeProxy(req: NextRequest): NextResponse {
   const hasValidCookieLocale =
     Boolean(cookieLocale) &&
     (routing.locales as readonly string[]).includes(cookieLocale!);
-  const resolvedLocale = hasValidCookieLocale
-    ? cookieLocale!
-    : routing.defaultLocale;
-  if (!hasValidCookieLocale) {
-    req.cookies.set('NEXT_LOCALE', routing.defaultLocale);
-  }
 
   // Content negotiation for AI agents: serve Markdown when Accept explicitly
   // prefers text/markdown over text/html on negotiable public routes.
@@ -154,14 +159,59 @@ export function localeProxy(req: NextRequest): NextResponse {
   const cleanNegotiablePath =
     isGetOrHead && !isRscOrPrefetch ? normalizeMarkdownPath(pathname) : null;
   if (cleanNegotiablePath && prefersMarkdownAccept(req.headers.get('accept'))) {
+    const acceptLanguageHeader = req.headers.get('accept-language');
+    const markdownLocale = hasValidCookieLocale
+      ? cookieLocale!
+      : resolvePreferredMarkdownLocale(
+          acceptLanguageHeader,
+          routing.defaultLocale
+        );
     const markdownUrl = req.nextUrl.clone();
     markdownUrl.pathname = '/api/v1/rate/markdown';
     markdownUrl.search = '';
     markdownUrl.searchParams.set('path', cleanNegotiablePath);
-    markdownUrl.searchParams.set('locale', resolvedLocale);
-    const markdownResponse = NextResponse.rewrite(markdownUrl);
+    markdownUrl.searchParams.set('locale', markdownLocale);
+    if (cleanNegotiablePath === '/leaderboard') {
+      const catParam = req.nextUrl.searchParams.get('cat');
+      if (catParam !== null && catParam.length > 0) {
+        markdownUrl.searchParams.set('cat', catParam.slice(0, 64));
+      }
+      const criterionParam = req.nextUrl.searchParams.get('criterion');
+      if (criterionParam !== null && criterionParam.length > 0) {
+        markdownUrl.searchParams.set('criterion', criterionParam.slice(0, 64));
+      }
+    }
+    const requestHeaders = new Headers(req.headers);
+    requestHeaders.set(
+      MARKDOWN_NEGOTIATED_HEADER,
+      createMarkdownNegotiationProof(
+        cleanNegotiablePath,
+        markdownLocale,
+        hasValidCookieLocale
+      )
+    );
+    if (hasValidCookieLocale) {
+      requestHeaders.set(MARKDOWN_COOKIE_LOCALE_HEADER, '1');
+    } else {
+      requestHeaders.delete(MARKDOWN_COOKIE_LOCALE_HEADER);
+    }
+    const markdownResponse = NextResponse.rewrite(markdownUrl, {
+      request: { headers: requestHeaders },
+    });
     appendVaryHeader(markdownResponse, 'Accept');
+    if (!hasValidCookieLocale) {
+      appendVaryHeader(markdownResponse, 'Accept-Language');
+    }
+    appendLinkHeader(markdownResponse, API_DISCOVERY_LINK_HEADER);
+    appendLinkHeader(
+      markdownResponse,
+      `<${CANONICAL_RATE_ORIGIN}${cleanNegotiablePath}>; rel="canonical"`
+    );
     return markdownResponse;
+  }
+
+  if (!hasValidCookieLocale) {
+    req.cookies.set('NEXT_LOCALE', routing.defaultLocale);
   }
 
   // A nonce per request: on the request so Next.js puts it on its scripts (it

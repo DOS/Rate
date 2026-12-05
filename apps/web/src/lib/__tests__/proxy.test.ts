@@ -33,6 +33,11 @@ async function main() {
 
   const { CSP_HEADER } = await import('../csp');
   const {
+    MARKDOWN_COOKIE_LOCALE_HEADER,
+    MARKDOWN_NEGOTIATED_HEADER,
+    verifyMarkdownNegotiationProof,
+  } = await import('../markdown-view');
+  const {
     config: proxyConfig,
     isDirectNonLocalePath,
     localeProxy,
@@ -544,8 +549,8 @@ async function main() {
     );
     assert.equal(
       mdRes.headers.get('vary'),
-      'Accept',
-      `${negotiablePath} Markdown rewrite carries Vary: Accept`
+      cookieLocale ? 'Accept' : 'Accept, Accept-Language',
+      `${negotiablePath} Markdown rewrite carries expected Vary header`
     );
 
     const asyncMdRes = await proxy(
@@ -661,6 +666,211 @@ async function main() {
   );
   assert.equal(
     qPrefRes.headers.get('x-middleware-rewrite'),
+    'https://rate.vn/api/v1/rate/markdown?path=%2Fdeals&locale=vi'
+  );
+
+  // DOS/Rate#2987: Internal HMAC-signed negotiated header, canonical Link,
+  // Accept-Language negotiation (Markdown only), Vary: Accept, Accept-Language,
+  // cookie-locale isolation, and /leaderboard query forwarding.
+  for (const negotiablePath of ['/compare', '/smartphones/nokia-8.1']) {
+    const negRes = localeProxy(
+      new NextRequest(`https://rate.vn${negotiablePath}`, {
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          accept: 'text/markdown',
+        },
+      })
+    );
+    const proof = negRes.headers.get(
+      `x-middleware-request-${MARKDOWN_NEGOTIATED_HEADER}`
+    );
+    assert.equal(
+      verifyMarkdownNegotiationProof(proof, negotiablePath, 'vi', false),
+      true,
+      `${negotiablePath} Markdown rewrite sets valid HMAC negotiation proof`
+    );
+    assert.equal(
+      negRes.headers.get(
+        `x-middleware-request-${MARKDOWN_COOKIE_LOCALE_HEADER}`
+      ),
+      null,
+      `${negotiablePath} cookieless Markdown rewrite omits cookie-locale flag`
+    );
+    assert.equal(
+      negRes.headers.get('vary'),
+      'Accept, Accept-Language',
+      `${negotiablePath} cookieless Markdown rewrite varies on Accept and Accept-Language`
+    );
+    assert.equal(
+      negRes.headers.get('link'),
+      `${expectedLinkHeader}, <https://rate.vn${negotiablePath}>; rel="canonical"`,
+      `${negotiablePath} Markdown rewrite carries discovery + canonical Link header`
+    );
+  }
+
+  // Client-supplied internal headers are stripped on normal HTML page requests.
+  const spoofHtmlRes = localeProxy(
+    new NextRequest('https://rate.vn/compare', {
+      headers: {
+        host: 'rate.vn',
+        'x-forwarded-proto': 'https',
+        accept: 'text/html',
+        [MARKDOWN_NEGOTIATED_HEADER]: '1',
+        [MARKDOWN_COOKIE_LOCALE_HEADER]: '1',
+      },
+    })
+  );
+  assert.equal(
+    spoofHtmlRes.headers.get(
+      `x-middleware-request-${MARKDOWN_NEGOTIATED_HEADER}`
+    ),
+    null,
+    'HTML request strips spoofed internal negotiated header'
+  );
+  assert.equal(
+    spoofHtmlRes.headers.get(
+      `x-middleware-request-${MARKDOWN_COOKIE_LOCALE_HEADER}`
+    ),
+    null,
+    'HTML request strips spoofed internal cookie-locale header'
+  );
+
+  // Accept-Language applies ONLY to Accept: text/markdown when NEXT_LOCALE is absent.
+  for (const [acceptLang, expectedLocale] of [
+    ['en-US,en;q=0.9,vi;q=0.5', 'en'],
+    ['fr-FR,cs-CZ;q=0.8,en;q=0.6', 'cs'],
+    ['en;q=0.8,cs;q=0.9', 'cs'],
+    ['vi-VN,en;q=0.7', 'vi'],
+    ['en;q=0,fr;q=0.9', 'vi'],
+    ['de-DE,fr-FR;q=0.8', 'vi'],
+  ] as const) {
+    const langMdRes = localeProxy(
+      new NextRequest('https://rate.vn/compare', {
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          accept: 'text/markdown',
+          'accept-language': acceptLang,
+        },
+      })
+    );
+    assert.equal(
+      langMdRes.headers.get('x-middleware-rewrite'),
+      `https://rate.vn/api/v1/rate/markdown?path=%2Fcompare&locale=${expectedLocale}`,
+      `Accept-Language "${acceptLang}" negotiates locale=${expectedLocale} for Markdown`
+    );
+    assert.equal(langMdRes.headers.get('vary'), 'Accept, Accept-Language');
+    const langProof = langMdRes.headers.get(
+      `x-middleware-request-${MARKDOWN_NEGOTIATED_HEADER}`
+    );
+    assert.equal(
+      verifyMarkdownNegotiationProof(
+        langProof,
+        '/compare',
+        expectedLocale,
+        false
+      ),
+      true
+    );
+  }
+
+  // Explicit NEXT_LOCALE cookie overrides Accept-Language, marks cookie-locale,
+  // and binds hasCookie=true into the HMAC proof.
+  const cookieWinsRes = localeProxy(
+    new NextRequest('https://rate.vn/compare', {
+      headers: {
+        host: 'rate.vn',
+        'x-forwarded-proto': 'https',
+        accept: 'text/markdown',
+        'accept-language': 'en-US,en;q=0.9',
+        cookie: 'NEXT_LOCALE=cs',
+      },
+    })
+  );
+  assert.equal(
+    cookieWinsRes.headers.get('x-middleware-rewrite'),
+    'https://rate.vn/api/v1/rate/markdown?path=%2Fcompare&locale=cs'
+  );
+  assert.equal(cookieWinsRes.headers.get('vary'), 'Accept');
+  assert.equal(
+    cookieWinsRes.headers.get(
+      `x-middleware-request-${MARKDOWN_COOKIE_LOCALE_HEADER}`
+    ),
+    '1'
+  );
+  assert.equal(
+    verifyMarkdownNegotiationProof(
+      cookieWinsRes.headers.get(
+        `x-middleware-request-${MARKDOWN_NEGOTIATED_HEADER}`
+      ),
+      '/compare',
+      'cs',
+      true
+    ),
+    true
+  );
+  assert.equal(
+    verifyMarkdownNegotiationProof(
+      cookieWinsRes.headers.get(
+        `x-middleware-request-${MARKDOWN_NEGOTIATED_HEADER}`
+      ),
+      '/compare',
+      'cs',
+      false
+    ),
+    false
+  );
+
+  // HTML requests without NEXT_LOCALE keep strict 'vi' default even with Accept-Language: en-US.
+  const htmlLangIgnoredRes = localeProxy(
+    new NextRequest('https://rate.vn/compare', {
+      headers: {
+        host: 'rate.vn',
+        'x-forwarded-proto': 'https',
+        accept: 'text/html',
+        'accept-language': 'en-US,en;q=0.9',
+      },
+    })
+  );
+  assert.equal(
+    htmlLangIgnoredRes.headers.get('x-middleware-rewrite'),
+    'https://rate.vn/vi/compare'
+  );
+
+  // /leaderboard forwards cat and criterion only on /leaderboard.
+  const lbCatRes = localeProxy(
+    new NextRequest(
+      'https://rate.vn/leaderboard?cat=laptops&criterion=camera',
+      {
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          accept: 'text/markdown',
+        },
+      }
+    )
+  );
+  assert.equal(
+    lbCatRes.headers.get('x-middleware-rewrite'),
+    'https://rate.vn/api/v1/rate/markdown?path=%2Fleaderboard&locale=vi&cat=laptops&criterion=camera'
+  );
+  assert.equal(
+    lbCatRes.headers.get('link'),
+    `${expectedLinkHeader}, <https://rate.vn/leaderboard>; rel="canonical"`
+  );
+
+  const nonLbQueryRes = localeProxy(
+    new NextRequest('https://rate.vn/deals?cat=laptops&criterion=camera', {
+      headers: {
+        host: 'rate.vn',
+        'x-forwarded-proto': 'https',
+        accept: 'text/markdown',
+      },
+    })
+  );
+  assert.equal(
+    nonLbQueryRes.headers.get('x-middleware-rewrite'),
     'https://rate.vn/api/v1/rate/markdown?path=%2Fdeals&locale=vi'
   );
 
