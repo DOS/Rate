@@ -50,6 +50,17 @@ function isUnsafeObjectKey(key: unknown): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
+const FORBIDDEN_HTML_SPEC_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tojson',
+]);
+
+function isForbiddenHtmlSpecKey(key: string): boolean {
+  return FORBIDDEN_HTML_SPEC_KEYS.has(key.toLowerCase());
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false;
@@ -722,7 +733,7 @@ export function extractGsmArenaDataSpecs(html: string): Record<string, string> {
       key &&
       val &&
       /[a-z0-9]/i.test(key) &&
-      !isUnsafeObjectKey(key) &&
+      !isForbiddenHtmlSpecKey(key) &&
       !Object.hasOwn(specs, key)
     ) {
       definePlainProp(specs, key, val);
@@ -1082,7 +1093,7 @@ export function extractPhoneArenaTableSpecs(html: string): Record<string, string
       .toLowerCase()
       .slice(0, 120);
     const val = stripHtmlTags(match[2] || '').slice(0, 4000);
-    if (label && val && !isUnsafeObjectKey(label) && !Object.hasOwn(out, label)) {
+    if (label && val && !isForbiddenHtmlSpecKey(label) && !Object.hasOwn(out, label)) {
       definePlainProp(out, label, val);
       rowCount += 1;
     }

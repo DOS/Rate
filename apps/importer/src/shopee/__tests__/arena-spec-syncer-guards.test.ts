@@ -435,14 +435,15 @@ test('extractGsmArenaDataSpecs and extractPhoneArenaTableSpecs reject unsafe key
         `<td data-spec="__proto__">bad</td>
          <td data-spec="constructor">bad</td>
          <td data-spec="prototype">bad</td>
-         <td data-spec="toString">bad</td>
+         <td data-spec="toString">Proto Value</td>
          <td data-spec="toJSON">bad</td>
          <td data-spec="modelname">Xiaomi 18 Pro Max</td>`
       );
       assert.equal(Object.hasOwn(gsm, '__proto__'), false);
       assert.equal(Object.hasOwn(gsm, 'constructor'), false);
       assert.equal(Object.hasOwn(gsm, 'prototype'), false);
-      assert.equal(Object.hasOwn(gsm, 'toString'), false);
+      assert.equal(Object.hasOwn(gsm, 'toString'), true);
+      assert.equal(gsm.toString, 'Proto Value');
       assert.equal(Object.hasOwn(gsm, 'toJSON'), false);
       assert.equal(gsm.modelname, 'Xiaomi 18 Pro Max');
 
@@ -450,14 +451,17 @@ test('extractGsmArenaDataSpecs and extractPhoneArenaTableSpecs reject unsafe key
         `<table>
            <tr><th>__proto__</th><td>bad</td></tr>
            <tr><th>constructor</th><td>bad</td></tr>
-           <tr><th>toString</th><td>bad</td></tr>
+           <tr><th>prototype</th><td>bad</td></tr>
+           <tr><th>toString:</th><td>Proto Value</td></tr>
            <tr><th>toJSON</th><td>bad</td></tr>
            <tr><th>Device Name:</th><td>Xiaomi 18 Pro Max</td></tr>
          </table>`
       );
       assert.equal(Object.hasOwn(pa, '__proto__'), false);
       assert.equal(Object.hasOwn(pa, 'constructor'), false);
-      assert.equal(Object.hasOwn(pa, 'toString'), false);
+      assert.equal(Object.hasOwn(pa, 'prototype'), false);
+      assert.equal(Object.hasOwn(pa, 'tostring'), true);
+      assert.equal(pa.tostring, 'Proto Value');
       assert.equal(Object.hasOwn(pa, 'toJSON'), false);
       assert.equal(pa['device name'], 'Xiaomi 18 Pro Max');
     }
