@@ -197,7 +197,7 @@ export default async function MerchantsDirectoryPage({
 
         <section className="bg-canvas py-[48px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
-            <nav aria-label="breadcrumb" className="mb-[20px]">
+            <nav aria-label={t('breadcrumbAriaLabel')} className="mb-[20px]">
               <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
                 <li>
                   <Link

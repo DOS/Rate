@@ -1263,7 +1263,14 @@ export default async function Home({
         locale={locale}
         populatedCategorySlugs={populatedExtraCategories}
       >
-        <JsonLd data={siteJsonLd(locale, tRate('seo.siteDescription'))} />
+        <JsonLd
+          data={siteJsonLd(locale, tRate('seo.siteDescription'), [
+            tRate('seo.knowsAbout1'),
+            tRate('seo.knowsAbout2'),
+            tRate('seo.knowsAbout3'),
+            tRate('seo.knowsAbout4'),
+          ])}
+        />
 
         {/* Hero Section with Interactive Autocomplete & E-commerce Link Inspector (DESIGN.md v2.0 Dark Obsidian + DOS Crimson Glow) */}
         <div

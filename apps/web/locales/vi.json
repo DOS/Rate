@@ -2,7 +2,11 @@
   "rate": {
     "seo": {
       "siteTitle": "Rate.vn - Giá thật, thông số và đánh giá đã lọc",
-      "siteDescription": "Chuẩn hóa thông số theo từng danh mục, phát hiện giá gốc bị nâng khống và xem đánh giá đã lọc đánh giá ảo trên Shopee, Lazada, Tiki tại Rate.vn."
+      "siteDescription": "Chuẩn hóa thông số theo từng danh mục, phát hiện giá gốc bị nâng khống và xem đánh giá đã lọc đánh giá ảo trên Shopee, Lazada, Tiki tại Rate.vn.",
+      "knowsAbout1": "Đánh giá đồ điện tử tiêu dùng",
+      "knowsAbout2": "Xác minh lịch sử giá",
+      "knowsAbout3": "Phát hiện giảm giá ảo trong thương mại điện tử",
+      "knowsAbout4": "So sánh thị trường bán lẻ Việt Nam"
     },
     "nav": {
       "home": "Trang chủ",
@@ -520,7 +524,8 @@
     "catHostingProviders": "Nhà cung cấp hosting & cloud",
     "catHostingProvidersUnit": "nhà cung cấp",
     "catTelecomProviders": "Nhà mạng & viễn thông",
-    "catTelecomProvidersUnit": "nhà mạng"
+    "catTelecomProvidersUnit": "nhà mạng",
+    "breadcrumbAriaLabel": "Đường dẫn"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Điểm tiêu chí từ người review hoặc chuyên gia",
@@ -717,7 +722,8 @@
     "catHostingProviders": "Hosting & cloud",
     "tabHostingProviders": "Hosting & cloud",
     "catTelecomProviders": "Nhà mạng & viễn thông",
-    "tabTelecomProviders": "Nhà mạng & viễn thông"
+    "tabTelecomProviders": "Nhà mạng & viễn thông",
+    "breadcrumbAriaLabel": "Đường dẫn"
   },
   "reviews": {
     "reviewsShowMore": "Xem thêm {count} đánh giá",
@@ -1591,7 +1597,8 @@
     "verifiedSafeSignalReview": "Rủi ro đánh giá:",
     "verifiedSafeSignalTrust": "Xác thực / tin cậy:",
     "verifiedSafeSignalFakeZero": "0 cảnh báo giảm giá ảo đang hoạt động",
-    "verifiedSafeMorePagesHint": "Chưa có gian hàng nào đạt chuẩn an toàn trong {shown} cửa hàng đầu tiên. Tải thêm từ {total} kết quả bên dưới."
+    "verifiedSafeMorePagesHint": "Chưa có gian hàng nào đạt chuẩn an toàn trong {shown} cửa hàng đầu tiên. Tải thêm từ {total} kết quả bên dưới.",
+    "breadcrumbAriaLabel": "Đường dẫn"
   },
   "productDetail": {
     "jumpNavAria": "Đi tới mục trên trang",
@@ -1898,7 +1905,8 @@
     "relatedTrackRecordChainHeading": "Tổng quan uy tín chi nhánh của {name}",
     "relatedKpiBranchCountLabel": "Chi nhánh trực thuộc",
     "relatedForward_provided_by": "Nhà cung cấp dịch vụ",
-    "relatedReverse_provided_by": "Gói dịch vụ đang cung cấp"
+    "relatedReverse_provided_by": "Gói dịch vụ đang cung cấp",
+    "breadcrumbAriaLabel": "Đường dẫn"
   },
   "bankDetail": {
     "jumpNavBankProducts": "Sản phẩm tài chính ({count})",

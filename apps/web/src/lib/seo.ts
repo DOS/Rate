@@ -246,8 +246,23 @@ export function absoluteUrl(pathOrUrl: string): string {
   }
 }
 
-/** Organization and WebSite JSON-LD for the home page (DOS/Rate#738). */
-export function siteJsonLd(locale: string, description: string) {
+const SITE_KNOWS_ABOUT_EN = [
+  'Consumer electronics reviews',
+  'Price history verification',
+  'E-commerce fake discount detection',
+  'Vietnamese retail market comparison',
+] as const;
+
+/**
+ * Organization and WebSite JSON-LD for the home page (DOS/Rate#738).
+ * `knowsAbout` is free text, so the home page passes it in the page language
+ * (`rate.seo.knowsAbout1..4`, DOS/Rate#2797); without it the English list is used.
+ */
+export function siteJsonLd(
+  locale: string,
+  description: string,
+  knowsAbout?: readonly string[]
+) {
   const safeLocale = locale === 'en' || locale === 'cs' ? locale : 'vi';
   const safeDescription =
     typeof description === 'string'
@@ -268,12 +283,9 @@ export function siteJsonLd(locale: string, description: string) {
         url: SITE_URL,
         logo: absoluteUrl('/icon.png'),
         sameAs: ['https://github.com/DOS/Rate'],
-        knowsAbout: [
-          'Consumer electronics reviews',
-          'Price history verification',
-          'E-commerce fake discount detection',
-          'Vietnamese retail market comparison',
-        ],
+        knowsAbout: knowsAbout?.length
+          ? [...knowsAbout]
+          : [...SITE_KNOWS_ABOUT_EN],
       },
       {
         '@type': 'WebSite',
