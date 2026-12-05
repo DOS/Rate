@@ -8,6 +8,12 @@
  * - an older script-style file (plain asserts at module level) runs under `tsx`.
  * `EXTRA_SCRIPTS` lists the few suites whose names do not end in `.test.ts`.
  *
+ * A file that exits 0 must also have run to its end (DOS/Rate#2911): a script-style file ends by
+ * printing its own completion line (e.g. `console.log('✅ paging suite passed')`) as the last
+ * "passed" / ✅ line it prints, and a `node:test` file must print its test summary. A file
+ * without that evidence fails, so an early `exit 0` (a promise that never settles) cannot pass.
+ * Rule and details: scripts/lib/test-completion.mjs.
+ *
  * Every file runs even after a failure; the summary names each failing file and the run exits 1.
  *
  * Usage (from apps/importer):
@@ -19,6 +25,7 @@ import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { importsNodeTest, incompleteReason } from '../../../scripts/lib/test-completion.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -86,12 +93,32 @@ function main(argv) {
   const failed = [];
   plan.forEach((step, index) => {
     console.log(`\n==> [${index + 1}/${plan.length}] ${step.file}`);
-    const result = spawnSync(step.command, step.args, { cwd: root, stdio: 'inherit' });
+    // Piped and relayed, not inherited: the output is read for the completion line below.
+    const result = spawnSync(step.command, step.args, {
+      cwd: root,
+      stdio: ['inherit', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      maxBuffer: 512 * 1024 * 1024,
+    });
+    if (result.stdout) process.stdout.write(result.stdout);
+    if (result.stderr) process.stderr.write(result.stderr);
     if (result.status !== 0) {
       failed.push(step.file);
       console.error(
         `==> FAIL ${step.file}${result.error ? ` (${result.error.message})` : ` (exit ${result.status ?? result.signal})`}`
       );
+      return;
+    }
+    if (step.mode === 'plain-node-test') return;
+    const source = readFileSync(path.join(root, step.file), 'utf8');
+    const reason = incompleteReason({
+      source,
+      streams: [result.stdout ?? '', result.stderr ?? ''],
+      nodeTest: importsNodeTest(source),
+    });
+    if (reason) {
+      failed.push(step.file);
+      console.error(`==> FAIL ${step.file} ${reason}`);
     }
   });
   if (failed.length > 0) {

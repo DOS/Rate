@@ -71,4 +71,4 @@ assert.match(
   /function formatInspectNonNegativePercent[\s\S]*?return formatPlainPercent\(safe, locale\);/
 );
 
-console.log('vi-server-percent: ok');
+console.log('✅ vi-server-percent passed');

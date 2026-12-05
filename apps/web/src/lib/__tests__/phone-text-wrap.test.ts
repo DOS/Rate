@@ -41,4 +41,4 @@ for (const [file, re] of marked) {
   assert.match(read(file), re, `${file} wraps on phones`);
 }
 
-console.log('phone text wrap: ok');
+console.log('✅ phone-text-wrap passed');

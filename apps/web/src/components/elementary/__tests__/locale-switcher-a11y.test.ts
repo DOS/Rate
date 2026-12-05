@@ -260,4 +260,4 @@ assert.equal(
   'root package.json bumps @axe-core/playwright to 4.14.0'
 );
 
-console.log('locale-switcher-a11y: ok');
+console.log('✅ locale-switcher-a11y passed');

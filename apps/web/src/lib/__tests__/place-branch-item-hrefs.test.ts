@@ -83,4 +83,4 @@ for (const href of ['cafes/odd-shape', '/just-one-segment', '', '//x']) {
   assert.equal(oddOut[0], odd, `href ${JSON.stringify(href)} is kept`);
 }
 
-console.log('place-branch-item-hrefs: ok');
+console.log('✅ place-branch-item-hrefs passed');

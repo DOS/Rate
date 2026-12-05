@@ -91,4 +91,4 @@ assert.equal(
   false
 );
 
-console.log('i18n copy format: ok');
+console.log('✅ i18n-copy-format passed');

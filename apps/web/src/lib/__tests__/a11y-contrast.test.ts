@@ -41,4 +41,4 @@ const chain = read('../../components/item/ChainBranchesSection.tsx');
 const sel = chain.slice(chain.indexOf('id="chain-branches-sort-select"'));
 assert.match(sel.slice(0, 400), /max-w-full min-w-0/);
 
-console.log('a11y contrast: ok');
+console.log('✅ a11y-contrast passed');

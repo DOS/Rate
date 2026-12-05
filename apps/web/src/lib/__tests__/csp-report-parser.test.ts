@@ -319,7 +319,7 @@ async function main() {
   });
   assert.equal(oversizedLogs.length, 0);
 
-  console.warn('  OK CSP report parser & route tests (#2713)');
+  console.warn('✅ csp-report-parser passed');
 }
 
 main().catch((err) => {

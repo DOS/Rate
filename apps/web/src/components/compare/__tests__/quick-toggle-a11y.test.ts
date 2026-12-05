@@ -839,4 +839,4 @@ assert.equal(
   'CompareTrayBar combo CTA must use compare.tray* namespace key'
 );
 
-console.log('quick-toggle-a11y: ok');
+console.log('✅ quick-toggle-a11y passed');

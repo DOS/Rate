@@ -69,4 +69,4 @@ assert.match(
   /recentReviewsSample: canonicalizeMasterRouteHrefs\(/
 );
 
-console.log('review-sample-canonical-hrefs: ok');
+console.log('✅ review-sample-canonical-hrefs passed');

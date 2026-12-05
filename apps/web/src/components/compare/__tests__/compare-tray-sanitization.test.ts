@@ -211,4 +211,4 @@ withMockWindow({}, () => {
   assert.deepEqual(rejectedToggle.items, [pctItem]);
 });
 
-console.log('compare-tray sanitization: ok');
+console.log('✅ compare-tray-sanitization passed');

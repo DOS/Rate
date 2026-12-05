@@ -757,7 +757,7 @@ async function runItemPageGuardTests(): Promise<void> {
 
 void runItemPageGuardTests()
   .then(() => {
-    console.log('product jsonld: ok');
+    console.log('✅ product-jsonld passed');
   })
   .catch((error) => {
     console.error(error);

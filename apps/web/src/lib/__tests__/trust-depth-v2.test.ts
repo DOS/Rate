@@ -71,5 +71,5 @@ assert.equal(twice.depth, 'specific_short');
 assert.equal(twice.breakdown.weight, once.breakdown.weight);
 
 console.log(
-  'trust-depth-v2: the verdict and pros and cons of a v2 review count for axis C'
+  '✅ trust-depth-v2 passed: the verdict and pros and cons of a v2 review count for axis C'
 );

@@ -383,7 +383,11 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err: unknown) => {
-  console.error(err);
-  process.exit(1);
-});
+main()
+  .then(() => {
+    console.log('✅ component-trim-redos passed');
+  })
+  .catch((err: unknown) => {
+    console.error(err);
+    process.exit(1);
+  });

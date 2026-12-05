@@ -530,7 +530,7 @@ runMarkdownLocaleTests()
       );
     }
 
-    console.log('focus-trap: ok');
+    console.log('✅ focus-trap passed');
   })
   .catch((err: unknown) => {
     console.error(err);

@@ -218,7 +218,7 @@ function main() {
   );
 
   console.warn(
-    `public-radiant-prune: ok (prunedDirs=${PRUNED_DIRS.length}, prunedSvgs=${PRUNED_ROOT_SVGS.length}, scannedAppFiles=${appFiles.length}, violations=0)`
+    `✅ public-radiant-prune passed (prunedDirs=${PRUNED_DIRS.length}, prunedSvgs=${PRUNED_ROOT_SVGS.length}, scannedAppFiles=${appFiles.length}, violations=0)`
   );
 }
 

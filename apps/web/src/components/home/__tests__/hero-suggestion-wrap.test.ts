@@ -17,4 +17,4 @@ assert.equal(
   'the name link has a wrap basis, not flex-1 from zero'
 );
 
-console.log('hero suggestion wrap: ok');
+console.log('✅ hero-suggestion-wrap passed');

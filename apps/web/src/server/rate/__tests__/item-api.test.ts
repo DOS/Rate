@@ -1159,7 +1159,11 @@ async function run(): Promise<void> {
   process.stdout.write('✅ item-api guards suite passed\n');
 }
 
-run().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+run()
+  .then(() => {
+    console.log('✅ item-api passed');
+  })
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });

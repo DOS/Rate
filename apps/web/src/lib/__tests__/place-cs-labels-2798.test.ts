@@ -116,4 +116,4 @@ const viRow = formatCustomFieldEntry(
 );
 assert.equal(viRow?.value, 'Hà Nội / TP.HCM');
 
-console.log('place cs labels (#2798) ok');
+console.log('✅ place-cs-labels-2798 passed');
