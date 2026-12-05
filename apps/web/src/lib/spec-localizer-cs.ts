@@ -199,7 +199,7 @@ export const CS_GLOSSARY: CsRule[] = [
   ],
   phrase(
     'Khung Titan cấp 5 siêu bền nhẹ, cấu trúc tản nhiệt nhôm tái chế 100%',
-    'Titanový rám třídy 5, super pevný a lehký, chladicí struktura ze 100% recyklovaného hliníku'
+    'Titanový rám stupně 5, super pevný a lehký, chladicí struktura ze 100% recyklovaného hliníku'
   ),
   [
     /Khung viền Titanium cấp độ\s+(\d+),\s*tích hợp khe cắm bút S Pen\s*\(độ trễ\s+([\d.,]+ms)\)/giu,
