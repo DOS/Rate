@@ -16,6 +16,7 @@ import {
   type UseCasePresetId,
 } from '@repo/shared-data/rules';
 import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -1314,13 +1315,13 @@ export default function VersusInteractiveScoreboard({
         {/* Product Headers */}
         <div className="mb-[16px] grid grid-cols-12 items-center gap-[12px] border-b border-border-strong pb-[16px]">
           <div className="col-span-5">
-            <Link
+            <IntentLink
               href={scoreA.productHref}
               data-slot="link"
               className="inline-flex min-h-[24px] items-center text-[16px] font-bold text-fg-primary no-underline transition-colors hover:text-ink-primary"
             >
               {scoreA.name}
-            </Link>
+            </IntentLink>
             <div className="mt-[4px] flex flex-wrap gap-[8px]">
               <StarRating value={overallResult.finalA} />
               {expertSourceBadge(overallResult.sourceA, scoreA.name, 'a')}
@@ -1337,13 +1338,13 @@ export default function VersusInteractiveScoreboard({
             </Badge>
           </div>
           <div className="col-span-5 text-right">
-            <Link
+            <IntentLink
               href={scoreB.productHref}
               data-slot="link"
               className="inline-flex min-h-[24px] items-center text-[16px] font-bold text-fg-primary no-underline transition-colors hover:text-ink-primary"
             >
               {scoreB.name}
-            </Link>
+            </IntentLink>
             <div className="mt-[4px] flex flex-wrap justify-end gap-[8px]">
               <StarRating value={overallResult.finalB} />
               {expertSourceBadge(overallResult.sourceB, scoreB.name, 'b')}

@@ -4691,7 +4691,7 @@ export default function CompareWorkspace({
                       />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <Link
+                      <IntentLink
                         href={getMasterProductHref({
                           ...p,
                           slug:
@@ -4710,7 +4710,7 @@ export default function CompareWorkspace({
                         className="block break-words font-bold text-fg-primary no-underline hover:text-crimson"
                       >
                         {p.name}
-                      </Link>
+                      </IntentLink>
                       <div className="mt-[4px]">
                         <StarRating
                           value={getEffectiveRating(p)}
@@ -4887,7 +4887,7 @@ export default function CompareWorkspace({
                             {formatPlaceBrandLabel(p.brand, locale)}
                           </span>
 
-                          <Link
+                          <IntentLink
                             href={getMasterProductHref({
                               ...p,
                               slug:
@@ -4906,7 +4906,7 @@ export default function CompareWorkspace({
                             className="mb-[8px] text-[16px] font-bold text-fg-primary no-underline hover:text-crimson"
                           >
                             {p.name}
-                          </Link>
+                          </IntentLink>
 
                           {/* Core Rating Badges First (Per DESIGN.md v3.0) */}
                           <div className="mb-[8px] flex flex-wrap items-center justify-center gap-[4px]">
@@ -4996,7 +4996,7 @@ export default function CompareWorkspace({
 
                           <div className="mt-[4px] flex gap-[8px]">
                             <Button variant="secondary" size="sm" wrap asChild>
-                              <Link
+                              <IntentLink
                                 href={`${getMasterProductHref({
                                   ...p,
                                   slug:
@@ -5016,7 +5016,7 @@ export default function CompareWorkspace({
                                 })}#jreviews-section`}
                               >
                                 {t('readReviewsAndScoreBtn')}
-                              </Link>
+                              </IntentLink>
                             </Button>
                           </div>
                         </div>
