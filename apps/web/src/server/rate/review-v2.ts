@@ -32,60 +32,148 @@ const LEGACY_CRITERIA_KEYS = [
   'value',
 ] as const;
 
-const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const UNSAFE_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+]);
+const UNSAFE_OBJECT_KEYS_LOWER = new Set(
+  [...UNSAFE_OBJECT_KEYS].map((key) => key.toLowerCase())
+);
 
-function isPlainRecord(v: unknown): v is Record<string, unknown> {
-  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+function isUnsafeObjectKey(key: string): boolean {
+  return (
+    typeof key !== 'string' ||
+    UNSAFE_OBJECT_KEYS.has(key) ||
+    UNSAFE_OBJECT_KEYS_LOWER.has(key.toLowerCase())
+  );
 }
 
-function sanitizeCriteriaStars(raw: unknown): Record<string, number> {
-  const out: Record<string, number> = {};
-  if (!isPlainRecord(raw)) return out;
-  for (const [key, star] of Object.entries(raw)) {
-    if (UNSAFE_OBJECT_KEYS.has(key)) continue;
-    if (typeof star === 'number' && Number.isFinite(star)) {
-      out[key] = star;
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== 'object' || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function denseArrayElements(value: unknown, maxItems = 10_000): unknown[] {
+  if (!Array.isArray(value)) return [];
+  const len =
+    Number.isInteger(value.length) && value.length > 0
+      ? Math.min(value.length, maxItems)
+      : 0;
+  const out: unknown[] = [];
+  for (let i = 0; i < len; i += 1) {
+    if (Object.prototype.hasOwnProperty.call(value, i)) {
+      try {
+        out.push(value[i]);
+      } catch {
+        // Ignore throwing index getters on malformed arrays.
+      }
     }
   }
   return out;
+}
+
+function resolveObjectMethod(
+  obj: unknown,
+  methodName: string
+): ((...args: unknown[]) => unknown) | null {
+  if (!obj || typeof obj !== 'object' || isUnsafeObjectKey(methodName)) {
+    return null;
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+        if (desc && 'value' in desc && typeof desc.value === 'function') {
+          return (desc.value as (...args: unknown[]) => unknown).bind(obj);
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeCriteriaStars(raw: unknown): Record<string, number> {
+  if (!isPlainRecord(raw)) return {};
+  const entries = new Map<string, number>();
+  for (const key of Object.keys(raw)) {
+    if (isUnsafeObjectKey(key)) continue;
+    const star = ownProp(raw, key);
+    if (typeof star === 'number' && Number.isFinite(star)) {
+      entries.set(key, star);
+    }
+  }
+  return Object.fromEntries(entries);
 }
 
 function sanitizeCriterionPoints(
   raw: unknown,
   options?: { dropEmptyLines?: boolean }
 ): Record<string, { pros: string[]; cons: string[] }> {
-  const out: Record<string, { pros: string[]; cons: string[] }> = {};
-  if (!isPlainRecord(raw)) return out;
+  if (!isPlainRecord(raw)) return {};
   const dropEmpty = options?.dropEmptyLines === true;
-  const filterLines = (value: unknown): string[] => {
-    if (!Array.isArray(value)) return [];
-    return value.filter(
+  const filterLines = (value: unknown): string[] =>
+    denseArrayElements(value).filter(
       (line): line is string =>
         typeof line === 'string' && (!dropEmpty || Boolean(line))
     );
-  };
-  for (const [key, entry] of Object.entries(raw)) {
-    if (UNSAFE_OBJECT_KEYS.has(key) || !isPlainRecord(entry)) continue;
-    const pros = filterLines(entry.pros);
-    const cons = filterLines(entry.cons);
+  const entries = new Map<string, { pros: string[]; cons: string[] }>();
+  for (const key of Object.keys(raw)) {
+    if (isUnsafeObjectKey(key)) continue;
+    const entry = ownProp(raw, key);
+    if (!isPlainRecord(entry)) continue;
+    const pros = filterLines(ownProp(entry, 'pros'));
+    const cons = filterLines(ownProp(entry, 'cons'));
     if (dropEmpty && pros.length === 0 && cons.length === 0) continue;
-    out[key] = { pros, cons };
+    entries.set(key, { pros, cons });
   }
-  return out;
+  return Object.fromEntries(entries);
 }
 
-export const stripControls = (s: string) =>
-  s
-    .replace(/\r\n?/g, '\n')
-    .replace(/[^\P{Cc}\n]+/gu, '')
-    .trim();
+export const stripControls = (s: unknown): string =>
+  typeof s === 'string'
+    ? s
+        .replace(/\r\n?/g, '\n')
+        .replace(/[^\P{Cc}\n]+/gu, '')
+        .trim()
+    : '';
 
 /** One line: control characters and line breaks become spaces. */
-export const oneLine = (s: string) =>
-  s
-    .replace(/\p{Cc}+/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+export const oneLine = (s: unknown): string =>
+  typeof s === 'string'
+    ? s
+        .replace(/\p{Cc}+/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+    : '';
 
 // Generous caps against an oversized body; the real limits are the D5 rules
 // in reviewV2Errors, which name the field that breaks them.
@@ -136,15 +224,17 @@ export const REVIEW_RPC_REJECTIONS: Record<string, RpcRejection> = {
 };
 
 export function asNumber(value: unknown, fallback: number): number {
-  if (
-    value === null ||
-    value === undefined ||
-    typeof value === 'boolean' ||
-    (typeof value === 'string' && !value.trim())
-  ) {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : fallback;
+  }
+  if (typeof value !== 'string') {
     return fallback;
   }
-  const n = typeof value === 'number' ? value : Number(String(value).trim());
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return fallback;
+  }
+  const n = Number(trimmed);
   return Number.isFinite(n) ? n : fallback;
 }
 
@@ -156,28 +246,32 @@ export function toSafeCount(value: unknown): number {
 export function sanitizeLegacyCriteria(
   raw: Record<string, unknown> | undefined
 ): Record<string, number> {
-  const out: Record<string, number> = {};
-  if (!raw || typeof raw !== 'object') return out;
+  if (!isPlainRecord(raw)) return {};
+  const entries = new Map<string, number>();
   for (const key of LEGACY_CRITERIA_KEYS) {
-    const val = asNumber(raw[key], NaN);
+    if (isUnsafeObjectKey(key)) continue;
+    const val = asNumber(ownProp(raw, key), NaN);
     if (Number.isFinite(val) && val >= 1 && val <= 5) {
-      out[key] = Math.round(val * 10) / 10;
+      entries.set(key, Math.round(val * 10) / 10);
     }
   }
-  return out;
+  return Object.fromEntries(entries);
 }
 
 /** Stored v2 criterion stars: valid criterion keys, 1 to 5. */
 function v2StoredCriteria(raw: unknown): Record<string, number> {
-  const out: Record<string, number> = {};
-  if (!isPlainRecord(raw)) return out;
-  for (const [key, value] of Object.entries(raw).slice(0, 32)) {
-    if (UNSAFE_OBJECT_KEYS.has(key) || !/^[a-z][a-z_]{1,31}$/.test(key))
+  if (!isPlainRecord(raw)) return {};
+  const entries = new Map<string, number>();
+  for (const key of Object.keys(raw).slice(0, 32)) {
+    if (isUnsafeObjectKey(key) || !/^[a-z][a-z_]{1,31}$/.test(key)) {
       continue;
-    const star = asNumber(value, NaN);
-    if (Number.isFinite(star) && star >= 1 && star <= 5) out[key] = star;
+    }
+    const star = asNumber(ownProp(raw, key), NaN);
+    if (Number.isFinite(star) && star >= 1 && star <= 5) {
+      entries.set(key, star);
+    }
   }
-  return out;
+  return Object.fromEntries(entries);
 }
 
 /**
@@ -189,38 +283,42 @@ export function toReviewItem(
   record: Record<string, unknown>,
   criteria: Record<string, number>
 ): ReviewItem {
-  const safeRecord =
-    record && typeof record === 'object' && !Array.isArray(record)
-      ? record
-      : {};
-  const safeFallbackCriteria =
-    criteria && typeof criteria === 'object' && !Array.isArray(criteria)
-      ? sanitizeLegacyCriteria(criteria)
-      : {};
-  const verdict = safeRecord.verdict;
-  const flag = safeRecord.flag_category as ReviewFlagCategory;
-  const rawStar = asNumber(safeRecord.rating_star, 5);
+  const safeRecord = isPlainRecord(record) ? record : null;
+  const safeFallbackCriteria = isPlainRecord(criteria)
+    ? sanitizeLegacyCriteria(criteria)
+    : {};
+  const verdict = safeRecord ? ownProp(safeRecord, 'verdict') : undefined;
+  const rawFlag = safeRecord ? ownProp(safeRecord, 'flag_category') : undefined;
+  const rawStar = asNumber(
+    safeRecord ? ownProp(safeRecord, 'rating_star') : undefined,
+    5
+  );
   const clampedStar =
     rawStar > 0 ? Math.max(1, Math.min(5, Math.round(rawStar))) : 0;
   const clampedWeight = Math.max(
     0,
-    Math.min(10, asNumber(safeRecord.helpfulness_weight, 0))
+    Math.min(
+      10,
+      asNumber(
+        safeRecord ? ownProp(safeRecord, 'helpfulness_weight') : undefined,
+        0
+      )
+    )
   );
-  const sanitizedRecordCriteria =
-    safeRecord.criteria_ratings &&
-    typeof safeRecord.criteria_ratings === 'object' &&
-    !Array.isArray(safeRecord.criteria_ratings)
-      ? sanitizeLegacyCriteria(
-          safeRecord.criteria_ratings as Record<string, unknown>
-        )
-      : {};
+  const rawRecordCriteria = safeRecord
+    ? ownProp(safeRecord, 'criteria_ratings')
+    : undefined;
+  const sanitizedRecordCriteria = isPlainRecord(rawRecordCriteria)
+    ? sanitizeLegacyCriteria(rawRecordCriteria)
+    : {};
   const effectiveCriteria =
     Object.keys(sanitizedRecordCriteria).length > 0
       ? sanitizedRecordCriteria
       : safeFallbackCriteria;
+  const createdVal = safeRecord ? ownProp(safeRecord, 'created_at') : undefined;
   const rawCreatedAt =
-    typeof safeRecord.created_at === 'string'
-      ? safeRecord.created_at.replace(/\p{Cc}+/gu, '').trim()
+    typeof createdVal === 'string'
+      ? createdVal.replace(/\p{Cc}+/gu, '').trim()
       : '';
   const createdMs =
     rawCreatedAt && rawCreatedAt.length <= 64 ? Date.parse(rawCreatedAt) : NaN;
@@ -228,57 +326,89 @@ export function toReviewItem(
     Number.isFinite(createdMs) && createdMs > 0
       ? rawCreatedAt
       : new Date().toISOString();
+  const commentVal = safeRecord ? ownProp(safeRecord, 'comment') : undefined;
   const cleanComment =
-    typeof safeRecord.comment === 'string'
-      ? safeRecord.comment
+    typeof commentVal === 'string'
+      ? commentVal
           .replace(/\r\n?/g, '\n')
           .replace(/[^\P{Cc}\n]+/gu, '')
           .trim()
           .slice(0, 3000)
       : '';
+  const variationVal = safeRecord
+    ? ownProp(safeRecord, 'variation')
+    : undefined;
   const cleanVariation =
-    typeof safeRecord.variation === 'string'
-      ? safeRecord.variation
+    typeof variationVal === 'string'
+      ? variationVal
           .replace(/\p{Cc}+/gu, '')
           .trim()
           .slice(0, 120) || null
       : null;
+  const reasonVal = safeRecord ? ownProp(safeRecord, 'reason') : undefined;
   const cleanReason =
-    typeof safeRecord.reason === 'string'
-      ? safeRecord.reason
+    typeof reasonVal === 'string'
+      ? reasonVal
           .replace(/\p{Cc}+/gu, '')
           .trim()
           .slice(0, 500) || null
       : null;
-  const rawFakeProb = asNumber(safeRecord.fake_probability, NaN);
-  const rawExact = asNumber(safeRecord.rating_exact, NaN);
-  const editedAt = sanitizeReviewTimestamp(safeRecord.edited_at);
-  const sellerReply = sanitizeSellerReply(safeRecord.seller_reply);
+  const rawFakeProb = asNumber(
+    safeRecord ? ownProp(safeRecord, 'fake_probability') : undefined,
+    NaN
+  );
+  const rawExact = asNumber(
+    safeRecord ? ownProp(safeRecord, 'rating_exact') : undefined,
+    NaN
+  );
+  const editedAt = sanitizeReviewTimestamp(
+    safeRecord ? ownProp(safeRecord, 'edited_at') : undefined
+  );
+  const sellerReply = sanitizeSellerReply(
+    safeRecord ? ownProp(safeRecord, 'seller_reply') : undefined
+  );
   const sellerReplyAt = sellerReply
-    ? sanitizeReviewTimestamp(safeRecord.seller_reply_at)
+    ? sanitizeReviewTimestamp(
+        safeRecord ? ownProp(safeRecord, 'seller_reply_at') : undefined
+      )
     : null;
+  const writerVerdictVal = safeRecord
+    ? ownProp(safeRecord, 'writer_verdict')
+    : undefined;
   const writerVerdict =
-    typeof safeRecord.writer_verdict === 'string'
-      ? safeRecord.writer_verdict.trim() || null
+    typeof writerVerdictVal === 'string'
+      ? writerVerdictVal.replace(/\p{Cc}+/gu, '').trim() || null
       : null;
+  const rawCriteriaVersion = safeRecord
+    ? ownProp(safeRecord, 'criteria_version')
+    : undefined;
   const criteriaVersion =
-    typeof safeRecord.criteria_version === 'number' &&
-    Number.isInteger(safeRecord.criteria_version)
-      ? safeRecord.criteria_version
+    typeof rawCriteriaVersion === 'number' &&
+    Number.isInteger(rawCriteriaVersion)
+      ? rawCriteriaVersion
       : null;
+  const rawId = safeRecord ? ownProp(safeRecord, 'id') : undefined;
+  const rawAuthorName = safeRecord
+    ? ownProp(safeRecord, 'author_name')
+    : undefined;
+  const rawOrigin = safeRecord ? ownProp(safeRecord, 'origin') : undefined;
+  const rawReviewerType = safeRecord
+    ? ownProp(safeRecord, 'reviewer_type')
+    : undefined;
+  const rawImages = safeRecord ? ownProp(safeRecord, 'images') : undefined;
 
   return {
     id:
-      typeof safeRecord.id === 'string' ||
-      (typeof safeRecord.id === 'number' && Number.isFinite(safeRecord.id))
-        ? String(safeRecord.id)
+      typeof rawId === 'string' ||
+      (typeof rawId === 'number' && Number.isFinite(rawId))
+        ? String(rawId)
             .replace(/\p{Cc}+/gu, '')
             .trim()
             .slice(0, 120)
         : '',
     author_name:
-      typeof safeRecord.author_name === 'string'
-        ? safeRecord.author_name
+      typeof rawAuthorName === 'string'
+        ? rawAuthorName
             .replace(/\p{Cc}+/gu, '')
             .trim()
             .slice(0, 80)
@@ -293,15 +423,23 @@ export function toReviewItem(
     ...(editedAt !== null ? { edited_at: editedAt } : {}),
     ...(sellerReply !== null ? { seller_reply: sellerReply } : {}),
     ...(sellerReplyAt !== null ? { seller_reply_at: sellerReplyAt } : {}),
-    ...(safeRecord.origin === 'community' || safeRecord.origin === 'crawl'
-      ? { origin: safeRecord.origin }
+    ...(rawOrigin === 'community' || rawOrigin === 'crawl'
+      ? { origin: rawOrigin }
       : {}),
-    reviewer_type: safeRecord.reviewer_type === 'expert' ? 'expert' : 'user',
-    upvotes: toSafeCount(safeRecord.upvotes),
-    downvotes: toSafeCount(safeRecord.downvotes),
-    report_count: toSafeCount(safeRecord.report_count),
+    reviewer_type: rawReviewerType === 'expert' ? 'expert' : 'user',
+    upvotes: toSafeCount(
+      safeRecord ? ownProp(safeRecord, 'upvotes') : undefined
+    ),
+    downvotes: toSafeCount(
+      safeRecord ? ownProp(safeRecord, 'downvotes') : undefined
+    ),
+    report_count: toSafeCount(
+      safeRecord ? ownProp(safeRecord, 'report_count') : undefined
+    ),
     helpfulness_weight: clampedWeight,
-    include_in_rating: safeRecord.include_in_rating === true,
+    include_in_rating:
+      (safeRecord ? ownProp(safeRecord, 'include_in_rating') : undefined) ===
+      true,
     criteria_ratings: effectiveCriteria,
     ...(criteriaVersion !== null ? { criteria_version: criteriaVersion } : {}),
     verdict:
@@ -314,9 +452,15 @@ export function toReviewItem(
     fake_probability: Number.isFinite(rawFakeProb)
       ? Math.max(0, Math.min(1, rawFakeProb))
       : null,
-    flag_category: FLAG_CATEGORIES.has(flag) ? flag : 'authentic',
+    flag_category:
+      typeof rawFlag === 'string' &&
+      FLAG_CATEGORIES.has(rawFlag as ReviewFlagCategory)
+        ? (rawFlag as ReviewFlagCategory)
+        : 'authentic',
     reason: cleanReason,
-    images: sanitizeReviewImages(safeRecord.images),
+    images: sanitizeReviewImages(
+      Array.isArray(rawImages) ? denseArrayElements(rawImages, 100) : undefined
+    ),
     signals: {
       source: 'rate_community_jreviews',
       criteria_count: Object.keys(effectiveCriteria).length,
@@ -342,35 +486,57 @@ export function buildReviewItemFromMutationRecord(
     fallbackCriteria?: Record<string, number>;
   } = {}
 ): ReviewItem {
+  const safeRecord = isPlainRecord(record) ? record : {};
+  const safeOptions = isPlainRecord(options) ? options : {};
+  const optIsV2 = ownProp(safeOptions, 'isV2');
+  const rawCriteriaVersion = ownProp(safeRecord, 'criteria_version');
   const hasV2Version =
-    options.isV2 === true ||
-    (typeof record.criteria_version === 'number' &&
-      Number.isInteger(record.criteria_version));
+    optIsV2 === true ||
+    (typeof rawCriteriaVersion === 'number' &&
+      Number.isInteger(rawCriteriaVersion));
+  const rawVerdict = ownProp(safeRecord, 'verdict');
   const writerVerdict =
-    typeof record.verdict === 'string' && record.verdict.trim()
-      ? record.verdict.trim()
+    typeof rawVerdict === 'string'
+      ? rawVerdict.replace(/\p{Cc}+/gu, '').trim() || null
       : null;
+
+  const baseEntries = new Map<string, unknown>();
+  for (const key of Object.keys(safeRecord)) {
+    if (isUnsafeObjectKey(key)) continue;
+    baseEntries.set(key, ownProp(safeRecord, key));
+  }
+  const flagVerdict = ownProp(safeRecord, 'flag_verdict');
+  baseEntries.set('verdict', flagVerdict ?? 'unanalyzed');
+  baseEntries.set('writer_verdict', writerVerdict);
+  baseEntries.set('origin', 'community');
+
+  const rawFallbackCriteria = ownProp(safeOptions, 'fallbackCriteria');
   const base = toReviewItem(
-    {
-      ...record,
-      verdict: record.flag_verdict ?? 'unanalyzed',
-      writer_verdict: writerVerdict,
-      origin: 'community',
-    },
-    options.fallbackCriteria ?? {}
+    Object.fromEntries(baseEntries),
+    isPlainRecord(rawFallbackCriteria)
+      ? (rawFallbackCriteria as Record<string, number>)
+      : {}
   );
+  const rawCriteriaRatings = ownProp(safeRecord, 'criteria_ratings');
   const criteria = hasV2Version
-    ? v2StoredCriteria(record.criteria_ratings)
+    ? v2StoredCriteria(rawCriteriaRatings)
     : Object.keys(base.criteria_ratings).length > 0
       ? base.criteria_ratings
-      : v2StoredCriteria(record.criteria_ratings);
+      : v2StoredCriteria(rawCriteriaRatings);
 
-  const normalizedPoints = sanitizeCriterionPoints(options.criterionPoints, {
-    dropEmptyLines: true,
-  });
+  const normalizedPoints = sanitizeCriterionPoints(
+    ownProp(safeOptions, 'criterionPoints'),
+    { dropEmptyLines: true }
+  );
 
-  const pros = options.pros ? [...options.pros].filter(Boolean) : [];
-  const cons = options.cons ? [...options.cons].filter(Boolean) : [];
+  const pros = denseArrayElements(ownProp(safeOptions, 'pros')).filter(
+    (line): line is string => typeof line === 'string' && Boolean(line)
+  );
+  const cons = denseArrayElements(ownProp(safeOptions, 'cons')).filter(
+    (line): line is string => typeof line === 'string' && Boolean(line)
+  );
+  const includeEmptyCriterionPoints =
+    ownProp(safeOptions, 'includeEmptyCriterionPoints') === true;
   const allPointLines = [
     ...pros,
     ...cons,
@@ -391,7 +557,7 @@ export function buildReviewItemFromMutationRecord(
     ...(cons.length > 0 ? { writer_cons: cons } : {}),
     ...(Object.keys(normalizedPoints).length > 0
       ? { writer_criterion_points: normalizedPoints }
-      : options.includeEmptyCriterionPoints
+      : includeEmptyCriterionPoints
         ? { writer_criterion_points: {} }
         : {}),
   };
@@ -434,16 +600,60 @@ export interface ReviewV2Body {
   criterionPoints?: Partial<Record<string, CriterionPoints>>;
 }
 
-function cleanOptionalText(
-  value: string | undefined,
-  max: number
-): string | null {
+function cleanOptionalText(value: unknown, max: number): string | null {
+  if (typeof value !== 'string') return null;
   return (
-    (value || '')
+    value
       .replace(/\p{Cc}+/gu, '')
       .trim()
       .slice(0, max) || null
   );
+}
+
+function sanitizeV2InputCriteria(raw: unknown): CriteriaRatings {
+  if (!isPlainRecord(raw)) return {};
+  const entries = new Map<string, number | null>();
+  for (const key of Object.keys(raw)) {
+    if (isUnsafeObjectKey(key)) continue;
+    const val = ownProp(raw, key);
+    if (val === null) {
+      entries.set(key, null);
+    } else if (typeof val === 'number' && Number.isFinite(val)) {
+      entries.set(key, val);
+    }
+  }
+  return Object.fromEntries(entries);
+}
+
+function sanitizeInputCriterionPoints(
+  raw: unknown
+): Partial<Record<string, CriterionPoints>> | undefined {
+  if (raw === undefined) return undefined;
+  if (!isPlainRecord(raw)) return {};
+  const entries = new Map<string, CriterionPoints>();
+  for (const key of Object.keys(raw)) {
+    if (isUnsafeObjectKey(key)) continue;
+    const entry = ownProp(raw, key);
+    if (!isPlainRecord(entry)) {
+      entries.set(key, null as unknown as CriterionPoints);
+      continue;
+    }
+    const rawPros = ownProp(entry, 'pros');
+    const rawCons = ownProp(entry, 'cons');
+    const cleanEntry: CriterionPoints = {};
+    if (rawPros !== undefined) {
+      cleanEntry.pros = denseArrayElements(rawPros).filter(
+        (line): line is string => typeof line === 'string'
+      );
+    }
+    if (rawCons !== undefined) {
+      cleanEntry.cons = denseArrayElements(rawCons).filter(
+        (line): line is string => typeof line === 'string'
+      );
+    }
+    entries.set(key, cleanEntry);
+  }
+  return Object.fromEntries(entries);
 }
 
 /**
@@ -457,25 +667,55 @@ export function buildReviewV2Submission(
 ):
   | { ok: true; submission: ReviewV2Submission }
   | { ok: false; fieldErrors: ReviewV2Error[] } {
-  const fieldErrors = reviewV2Errors(categorySlug, body);
-  const ratingStar = reviewV2Star(categorySlug, body.criteriaRatings);
-  if (fieldErrors.length > 0 || ratingStar == null)
+  const safeCategorySlug = typeof categorySlug === 'string' ? categorySlug : '';
+  const safeBody = isPlainRecord(body) ? body : null;
+  const rawMasterProductId = safeBody
+    ? ownProp(safeBody, 'masterProductId')
+    : undefined;
+  const rawAuthorName = safeBody ? ownProp(safeBody, 'authorName') : undefined;
+  const rawVariation = safeBody ? ownProp(safeBody, 'variation') : undefined;
+  const rawComment = safeBody ? ownProp(safeBody, 'comment') : undefined;
+  const criteriaRatings = sanitizeV2InputCriteria(
+    safeBody ? ownProp(safeBody, 'criteriaRatings') : undefined
+  );
+  const rawVerdict = safeBody ? ownProp(safeBody, 'verdict') : undefined;
+  const verdict = typeof rawVerdict === 'string' ? rawVerdict : '';
+  const pros = denseArrayElements(
+    safeBody ? ownProp(safeBody, 'pros') : undefined
+  ).filter((line): line is string => typeof line === 'string');
+  const cons = denseArrayElements(
+    safeBody ? ownProp(safeBody, 'cons') : undefined
+  ).filter((line): line is string => typeof line === 'string');
+  const criterionPoints = sanitizeInputCriterionPoints(
+    safeBody ? ownProp(safeBody, 'criterionPoints') : undefined
+  );
+
+  const fieldErrors = reviewV2Errors(safeCategorySlug, {
+    criteriaRatings,
+    verdict,
+    pros,
+    cons,
+    ...(criterionPoints !== undefined ? { criterionPoints } : {}),
+  });
+  const ratingStar = reviewV2Star(safeCategorySlug, criteriaRatings);
+  if (fieldErrors.length > 0 || ratingStar == null) {
     return { ok: false, fieldErrors };
+  }
   return {
     ok: true,
     submission: {
-      masterProductId: body.masterProductId,
-      authorName:
-        cleanOptionalText(body.authorName, 80) ?? 'Người dùng Rate.vn',
-      variation: cleanOptionalText(body.variation, 120),
-      comment: body.comment || null,
+      masterProductId:
+        typeof rawMasterProductId === 'string' ? rawMasterProductId : '',
+      authorName: cleanOptionalText(rawAuthorName, 80) ?? 'Người dùng Rate.vn',
+      variation: cleanOptionalText(rawVariation, 120),
+      comment: typeof rawComment === 'string' && rawComment ? rawComment : null,
       ratingStar,
-      criteriaVersion: getRatingCriteriaVersion(categorySlug),
-      criteriaRatings: body.criteriaRatings,
-      verdict: body.verdict,
-      pros: body.pros,
-      cons: body.cons,
-      criterionPoints: body.criterionPoints ?? {},
+      criteriaVersion: getRatingCriteriaVersion(safeCategorySlug),
+      criteriaRatings,
+      verdict,
+      pros,
+      cons,
+      criterionPoints: sanitizeCriterionPoints(criterionPoints),
     },
   };
 }
@@ -490,6 +730,22 @@ export type ReviewV2SubmitResult =
   | { ok: true; record: Record<string, unknown> }
   | { ok: false; missing: boolean; error: ReviewV2RpcError | null };
 
+function normalizeRpcError(rawError: unknown): ReviewV2RpcError {
+  if (!rawError || typeof rawError !== 'object') {
+    return {};
+  }
+  const rawCode = ownProp(rawError, 'code');
+  const rawMessage = ownProp(rawError, 'message');
+  const rawDetails = ownProp(rawError, 'details');
+  const normalized: ReviewV2RpcError = {};
+  if (typeof rawCode === 'string') normalized.code = rawCode;
+  if (typeof rawMessage === 'string') normalized.message = rawMessage;
+  if (typeof rawDetails === 'string' || rawDetails === null) {
+    normalized.details = rawDetails;
+  }
+  return normalized;
+}
+
 /**
  * Stores a v2 review through `rate.submit_community_review_v2` (DOS-Me
  * 20261102090000), as the signed-in user: the database takes the author
@@ -501,33 +757,79 @@ export async function submitCommunityReviewV2(
   rateClient: AuthenticatedRateRequest['rateClient'],
   submission: ReviewV2Submission
 ): Promise<ReviewV2SubmitResult> {
-  const criteria = sanitizeCriteriaStars(submission.criteriaRatings);
-  const cleanPoints = sanitizeCriterionPoints(submission.criterionPoints);
-  const { data, error } = await rateClient.rpc('submit_community_review_v2', {
-    p_master_product_id: submission.masterProductId,
-    p_criteria_ratings: criteria,
-    p_verdict: submission.verdict,
-    p_pros: [...submission.pros],
-    p_cons: [...submission.cons],
-    ...(Object.keys(cleanPoints).length > 0
-      ? { p_criterion_points: cleanPoints as Record<string, never> }
-      : {}),
-    ...(submission.comment ? { p_comment: submission.comment } : {}),
-    p_author_name: submission.authorName,
-    ...(submission.variation ? { p_variation: submission.variation } : {}),
-  });
-  if (error) {
-    return { ok: false, missing: isMissingRpcError(error), error };
+  const safeSubmission = isPlainRecord(submission) ? submission : null;
+  const rpcFn = resolveObjectMethod(rateClient, 'rpc');
+  if (!safeSubmission || !rpcFn) {
+    return { ok: false, missing: false, error: null };
   }
+  const masterProductId = ownProp(safeSubmission, 'masterProductId');
+  const verdict = ownProp(safeSubmission, 'verdict');
+  const authorName = ownProp(safeSubmission, 'authorName');
   if (
-    !data ||
-    typeof data !== 'object' ||
-    Array.isArray(data) ||
-    !('id' in data)
+    typeof masterProductId !== 'string' ||
+    typeof verdict !== 'string' ||
+    typeof authorName !== 'string'
   ) {
     return { ok: false, missing: false, error: null };
   }
-  return { ok: true, record: data as Record<string, unknown> };
+  const criteria = sanitizeCriteriaStars(
+    ownProp(safeSubmission, 'criteriaRatings')
+  );
+  const cleanPoints = sanitizeCriterionPoints(
+    ownProp(safeSubmission, 'criterionPoints')
+  );
+  const pros = denseArrayElements(ownProp(safeSubmission, 'pros')).filter(
+    (line): line is string => typeof line === 'string'
+  );
+  const cons = denseArrayElements(ownProp(safeSubmission, 'cons')).filter(
+    (line): line is string => typeof line === 'string'
+  );
+  const rawComment = ownProp(safeSubmission, 'comment');
+  const comment =
+    typeof rawComment === 'string' && rawComment ? rawComment : null;
+  const rawVariation = ownProp(safeSubmission, 'variation');
+  const variation =
+    typeof rawVariation === 'string' && rawVariation ? rawVariation : null;
+
+  const rpcResult = await rpcFn('submit_community_review_v2', {
+    p_master_product_id: masterProductId,
+    p_criteria_ratings: criteria,
+    p_verdict: verdict,
+    p_pros: pros,
+    p_cons: cons,
+    ...(Object.keys(cleanPoints).length > 0
+      ? { p_criterion_points: cleanPoints as Record<string, never> }
+      : {}),
+    ...(comment ? { p_comment: comment } : {}),
+    p_author_name: authorName,
+    ...(variation ? { p_variation: variation } : {}),
+  });
+  const rawError =
+    rpcResult && typeof rpcResult === 'object'
+      ? ownProp(rpcResult, 'error')
+      : undefined;
+  if (rawError) {
+    const safeError = normalizeRpcError(rawError);
+    return {
+      ok: false,
+      missing: isMissingRpcError(safeError),
+      error: safeError,
+    };
+  }
+  const rawData =
+    rpcResult && typeof rpcResult === 'object'
+      ? ownProp(rpcResult, 'data')
+      : undefined;
+  const recordId = isPlainRecord(rawData) ? ownProp(rawData, 'id') : undefined;
+  if (
+    !isPlainRecord(rawData) ||
+    !Object.prototype.hasOwnProperty.call(rawData, 'id') ||
+    recordId === undefined ||
+    recordId === null
+  ) {
+    return { ok: false, missing: false, error: null };
+  }
+  return { ok: true, record: rawData };
 }
 
 interface EditCommunityReviewV2Input {
@@ -581,41 +883,56 @@ export function buildEditCommunityReviewRpcArgs(
   input: EditCommunityReviewInput
 ): EditCommunityReviewRpcArgs {
   const args: EditCommunityReviewRpcArgs = {
-    p_review_id: reviewId,
+    p_review_id: typeof reviewId === 'string' ? reviewId : '',
   };
+  const safeInput = isPlainRecord(input) ? input : null;
+  if (!safeInput) {
+    return args;
+  }
 
-  if (input.mode === 'v2') {
-    args.p_criteria_ratings = sanitizeCriteriaStars(input.criteriaRatings);
-    args.p_verdict = input.verdict;
-    args.p_pros = [...input.pros];
-    args.p_cons = [...input.cons];
+  const mode = ownProp(safeInput, 'mode');
+  if (mode === 'v2') {
+    args.p_criteria_ratings = sanitizeCriteriaStars(
+      ownProp(safeInput, 'criteriaRatings')
+    );
+    const rawVerdict = ownProp(safeInput, 'verdict');
+    args.p_verdict = typeof rawVerdict === 'string' ? rawVerdict : '';
+    args.p_pros = denseArrayElements(ownProp(safeInput, 'pros')).filter(
+      (line): line is string => typeof line === 'string'
+    );
+    args.p_cons = denseArrayElements(ownProp(safeInput, 'cons')).filter(
+      (line): line is string => typeof line === 'string'
+    );
 
-    if (input.criterionPoints !== undefined) {
+    const rawCriterionPoints = ownProp(safeInput, 'criterionPoints');
+    if (rawCriterionPoints !== undefined) {
+      const cleanedPoints = sanitizeCriterionPoints(rawCriterionPoints);
       args.p_criterion_points =
-        input.criterionPoints === null ||
-        !isPlainRecord(input.criterionPoints) ||
-        Object.keys(input.criterionPoints).length === 0
+        rawCriterionPoints === null ||
+        !isPlainRecord(rawCriterionPoints) ||
+        Object.keys(cleanedPoints).length === 0
           ? {}
-          : sanitizeCriterionPoints(input.criterionPoints);
+          : cleanedPoints;
     }
-  } else {
-    args.p_rating_star = input.ratingStar;
-    if (
-      input.criteriaRatings !== undefined &&
-      isPlainRecord(input.criteriaRatings)
-    ) {
-      args.p_criteria_ratings = sanitizeCriteriaStars(input.criteriaRatings);
+  } else if (mode === 'v1') {
+    const rawRatingStar = ownProp(safeInput, 'ratingStar');
+    if (typeof rawRatingStar === 'number' && Number.isFinite(rawRatingStar)) {
+      args.p_rating_star = rawRatingStar;
+    }
+    const rawCriteriaRatings = ownProp(safeInput, 'criteriaRatings');
+    if (rawCriteriaRatings !== undefined && isPlainRecord(rawCriteriaRatings)) {
+      args.p_criteria_ratings = sanitizeCriteriaStars(rawCriteriaRatings);
     }
   }
 
-  if (input.comment !== undefined) {
-    args.p_comment = input.comment === null ? '' : stripControls(input.comment);
+  const rawComment = ownProp(safeInput, 'comment');
+  if (rawComment !== undefined) {
+    args.p_comment = rawComment === null ? '' : stripControls(rawComment);
   }
-  if (input.variation !== undefined) {
+  const rawVariation = ownProp(safeInput, 'variation');
+  if (rawVariation !== undefined) {
     args.p_variation =
-      input.variation === null
-        ? ''
-        : (cleanOptionalText(input.variation, 120) ?? '');
+      rawVariation === null ? '' : (cleanOptionalText(rawVariation, 120) ?? '');
   }
 
   return args;
@@ -628,17 +945,26 @@ export function buildEditCommunityReviewRpcArgs(
  * form has no field for.
  */
 export function reviewV2FieldFromRpcDetail(detail: unknown): string | null {
-  if (typeof detail !== 'string') return null;
+  if (
+    typeof detail !== 'string' ||
+    detail.length > 128 ||
+    /\p{Cc}/u.test(detail)
+  ) {
+    return null;
+  }
   const d = detail.trim();
   if (/^(verdict|pros|cons|criteria|comment)$/.test(d)) return d;
   if (/^(pros|cons)\.\d{1,2}$/.test(d)) return d;
   const criterion = /^criteria\.([a-z][a-z_]{1,31})$/.exec(d);
-  if (criterion) return `criterion.${criterion[1]}`;
+  if (criterion?.[1]) {
+    return isUnsafeObjectKey(criterion[1]) ? null : `criterion.${criterion[1]}`;
+  }
   const points =
     /^criterion_points(?:\.([a-z][a-z_]{1,31})(?:\.(pros|cons)(?:\.(\d{1,2}))?)?)?$/.exec(
       d
     );
   if (points) {
+    if (points[1] && isUnsafeObjectKey(points[1])) return null;
     // The form shows pros and cons lists only, so a whole entry (an unknown
     // key, a value that is no object) is marked on the criteria box.
     if (!points[1] || !points[2]) return 'criteria';
