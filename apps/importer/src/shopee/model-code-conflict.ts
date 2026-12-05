@@ -7,10 +7,102 @@ export interface FuzzyIdentityConflict {
   matchValue: string;
 }
 
+const MAX_RAW_INPUT_LENGTH = 16_384;
 const MAX_INPUT_LENGTH = 2000;
+const MAX_SAFE_ARRAY_ITEMS = 4096;
 const MIN_SCREEN_SIZE_INCH = 10;
 const MAX_SCREEN_SIZE_INCH = 120;
 const SCREEN_SIZE_EPSILON = 0.5;
+
+const UNSAFE_OBJECT_KEYS = new Set<string>([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  '__definegetter__',
+  '__definesetter__',
+  '__lookupgetter__',
+  '__lookupsetter__',
+]);
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function denseArrayElements(value: unknown, maxItems = MAX_SAFE_ARRAY_ITEMS): unknown[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  let rawLength = 0;
+  try {
+    rawLength = value.length;
+  } catch {
+    return [];
+  }
+  const limit =
+    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
+      ? Math.min(rawLength, maxItems)
+      : 0;
+  const out: unknown[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        out.push(value[i]);
+      }
+    } catch {
+      // Ignore throwing Proxy or index getters.
+    }
+  }
+  return out;
+}
+
+function sanitizeInputText(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.length === 0) {
+    return '';
+  }
+  const rawBounded = raw.length > MAX_RAW_INPUT_LENGTH ? raw.slice(0, MAX_RAW_INPUT_LENGTH) : raw;
+  const cleaned = rawBounded.replace(/[\t\r\n]+/gu, ' ').replace(/\p{Cc}+/gu, '');
+  return cleaned.length > MAX_INPUT_LENGTH ? cleaned.slice(0, MAX_INPUT_LENGTH) : cleaned;
+}
+
+function sanitizeOptionalText(raw: unknown): string | undefined {
+  const cleaned = sanitizeInputText(raw);
+  return cleaned || undefined;
+}
+
+function sanitizeCategorySlug(raw: unknown): string | null {
+  const cleaned = sanitizeInputText(raw).trim();
+  return cleaned || null;
+}
 
 const EXPLICIT_INCH_RE =
   /(?<![a-z0-9.])(\d{2,3}(?:\.\d)?)(?:-|\s{0,2})(?:inches|inch|["″]|'')(?![a-z0-9])/i;
@@ -113,7 +205,9 @@ function processCleanSegment(segment: string, out: string[], seen: Set<string>):
   }
   if (HYPHEN_MARKETING_RE.test(segment)) return;
 
-  const parts = segment.split('-').filter(Boolean);
+  const parts = denseArrayElements(segment.split('-'), MAX_SAFE_ARRAY_ITEMS).filter(
+    (p): p is string => typeof p === 'string' && p.length > 0
+  );
   if (parts.length < 2) {
     pushTokenIfModelCode(parts[0] ?? '', out, seen);
     return;
@@ -138,7 +232,8 @@ function processCleanSegment(segment: string, out: string[], seen: Set<string>):
 }
 
 export function stripGiftSuffix(rawTitle: string): string {
-  const bounded = rawTitle.slice(0, MAX_INPUT_LENGTH);
+  const bounded = sanitizeInputText(rawTitle);
+  if (!bounded) return '';
   const cut = bounded.search(/(?<!\s)\s+(?:tặng|kèm|quà\s+tặng)(?![\p{L}\d])/iu);
   return cut > 0 ? bounded.slice(0, cut) : bounded;
 }
@@ -149,18 +244,21 @@ export function stripGiftSuffix(rawTitle: string): string {
  * tags, and years.
  */
 export function extractModelCodeTokens(text: string): string[] {
-  if (!text) return [];
-  const normalized = text.slice(0, MAX_INPUT_LENGTH).normalize('NFC').toLowerCase();
-  const rawTokens = normalized.split(/[\s,()[\]{};:+|]+/);
+  const sanitized = sanitizeInputText(text);
+  if (!sanitized) return [];
+  const normalized = sanitized.normalize('NFC').toLowerCase();
+  const rawTokens = denseArrayElements(normalized.split(/[\s,()[\]{};:+|]+/), MAX_SAFE_ARRAY_ITEMS);
   const out: string[] = [];
   const seen = new Set<string>();
 
   for (const raw of rawTokens) {
+    if (typeof raw !== 'string') continue;
     const clean = trimToAsciiAlnum(raw);
     if (!clean) continue;
     if (clean.includes('/')) {
       if (REGION_SLASH_CODES.has(clean)) continue;
-      for (const slashPart of clean.split('/')) {
+      for (const slashPart of denseArrayElements(clean.split('/'), MAX_SAFE_ARRAY_ITEMS)) {
+        if (typeof slashPart !== 'string') continue;
         const sub = trimToAsciiAlnum(slashPart);
         processCleanSegment(sub, out, seen);
       }
@@ -182,8 +280,9 @@ export function extractExplicitScreenSizeInches(
   text: string,
   options?: { categorySlug?: string | null }
 ): number | null {
-  if (!text) return null;
-  const bounded = text.slice(0, MAX_INPUT_LENGTH).normalize('NFC');
+  const sanitized = sanitizeInputText(text);
+  if (!sanitized) return null;
+  const bounded = sanitized.normalize('NFC');
   const m = bounded.match(EXPLICIT_INCH_RE);
   if (m?.[1]) {
     const parsed = Number.parseFloat(m[1]);
@@ -195,7 +294,9 @@ export function extractExplicitScreenSizeInches(
       return parsed;
     }
   }
-  if (!options?.categorySlug || options.categorySlug === 'tvs') {
+  const rawCategorySlug = isPlainRecord(options) ? ownProp(options, 'categorySlug') : undefined;
+  const categorySlug = sanitizeCategorySlug(rawCategorySlug);
+  if (!categorySlug || categorySlug === 'tvs') {
     const tvModelInches = extractTvScreenSizeFromModelCode(bounded);
     if (tvModelInches !== null && Number.isFinite(tvModelInches)) {
       return tvModelInches;
@@ -205,9 +306,10 @@ export function extractExplicitScreenSizeInches(
 }
 
 function keyModelSegment(key?: string | null): string {
-  if (!key) return '';
-  const parsed = splitModelKey(key);
-  const base = parsed ? parsed.itemKey : key;
+  const safeKey = sanitizeInputText(key);
+  if (!safeKey) return '';
+  const parsed = splitModelKey(safeKey);
+  const base = parsed ? parsed.itemKey : safeKey;
   const colonIdx = base.indexOf(':');
   if (colonIdx === -1) return base;
   const afterBrand = base.slice(colonIdx + 1);
@@ -346,13 +448,20 @@ export function detectFuzzyIdentityConflict(
   },
   match: { name?: string | null; key?: string | null }
 ): FuzzyIdentityConflict | null {
-  const sizeA = collectCandidateScreenSize(
-    candidate.title,
-    candidate.model,
-    candidate.rawTitle,
-    candidate.categorySlug
-  );
-  const sizeB = collectMatchScreenSize(match.name, match.key, candidate.categorySlug);
+  if (!isPlainRecord(candidate) || !isPlainRecord(match)) {
+    return null;
+  }
+
+  const title = sanitizeInputText(ownProp(candidate, 'title'));
+  const model = sanitizeOptionalText(ownProp(candidate, 'model'));
+  const rawTitle = sanitizeOptionalText(ownProp(candidate, 'rawTitle'));
+  const categorySlug = sanitizeCategorySlug(ownProp(candidate, 'categorySlug'));
+
+  const matchName = sanitizeOptionalText(ownProp(match, 'name'));
+  const matchKey = sanitizeOptionalText(ownProp(match, 'key'));
+
+  const sizeA = collectCandidateScreenSize(title, model, rawTitle, categorySlug);
+  const sizeB = collectMatchScreenSize(matchName, matchKey, categorySlug);
   if (sizeA !== null && sizeB !== null && Math.abs(sizeA - sizeB) >= SCREEN_SIZE_EPSILON) {
     return {
       kind: 'screen_size',
@@ -361,8 +470,14 @@ export function detectFuzzyIdentityConflict(
     };
   }
 
-  const codesA = collectCandidateModelCodes(candidate.title, candidate.model, candidate.rawTitle);
-  const codesB = collectMatchModelCodes(match.name, match.key);
+  const codesA = denseArrayElements(
+    collectCandidateModelCodes(title, model, rawTitle),
+    MAX_SAFE_ARRAY_ITEMS
+  ).filter((code): code is string => typeof code === 'string' && code.length > 0);
+  const codesB = denseArrayElements(
+    collectMatchModelCodes(matchName, matchKey),
+    MAX_SAFE_ARRAY_ITEMS
+  ).filter((code): code is string => typeof code === 'string' && code.length > 0);
   if (codesA.length === 0 || codesB.length === 0) return null;
 
   let anyCompatible = false;
