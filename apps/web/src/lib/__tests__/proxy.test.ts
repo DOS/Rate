@@ -300,6 +300,46 @@ async function main() {
     );
   }
 
+  // DOS/Rate#1348: pages that render per request keep the strict nonce policy, cached
+  // pages get the one their HTML satisfies.
+  for (const [p, cached] of [
+    ['/', true],
+    ['/about-us', true],
+    ['/smartphones/apple-iphone-17-pro-max', true],
+    ['/merchants/anker.vn', true],
+    ['/compare/a-vs-b', true],
+    ['/smartphones', false],
+    ['/inspect', false],
+    ['/deals', false],
+    ['/compare', false],
+    ['/not-a-known-page', false],
+  ] as const) {
+    const res = localeProxy(
+      new NextRequest(`https://rate.vn${p}`, {
+        headers: { host: 'rate.vn', 'x-forwarded-proto': 'https' },
+      })
+    );
+    const policy = res.headers.get(CSP_HEADER) ?? '';
+    const scriptSrc = /script-src ([^;]*);/.exec(policy)?.[1] ?? '';
+    if (cached) {
+      assert.equal(scriptSrc, "'self' 'unsafe-inline'", `${p} is cached`);
+      assert.doesNotMatch(policy, /nonce-|strict-dynamic/, `${p} has no nonce`);
+    } else {
+      assert.match(
+        scriptSrc,
+        /^'self' 'nonce-[A-Za-z0-9+/=]+' 'sha256-[A-Za-z0-9+/=]+' 'strict-dynamic'$/,
+        `${p} renders per request: the strict nonce policy`
+      );
+    }
+    assert.equal(
+      res.headers.get(`x-middleware-request-${CSP_HEADER.toLowerCase()}`),
+      policy,
+      `${p} forwards the same policy to Next.js`
+    );
+    // The measured inline-script policy follows on every page (DOS/Rate#1323).
+    assert.match(policy, /, script-src 'self' 'unsafe-inline'; worker-src /);
+  }
+
   // Runtime localeProxy behavior on unprefixed dotted dynamic routes.
   for (const [p, cookieLocale, expectedLocale] of [
     ['/merchants/anker.vn', undefined, 'vi'],
@@ -326,14 +366,22 @@ async function main() {
     );
     const reportOnly = res.headers.get(CSP_HEADER);
     assert.ok(reportOnly, `${p} carries report-only CSP header`);
+    // These are cached (ISR) pages: their HTML has no nonce, so the policy must not
+    // demand one (DOS/Rate#1348).
     assert.match(
       reportOnly,
-      /script-src 'self' 'nonce-[A-Za-z0-9+/=]+' 'sha256-[A-Za-z0-9+/=]+' 'strict-dynamic'/
+      /^default-src 'self'; script-src 'self' 'unsafe-inline'; /,
+      `${p} is cached: the policy its HTML satisfies`
+    );
+    assert.doesNotMatch(
+      reportOnly,
+      /nonce-|strict-dynamic/,
+      `${p} has no nonce`
     );
     assert.equal(
       res.headers.get(`x-middleware-request-${CSP_HEADER.toLowerCase()}`),
       reportOnly,
-      `${p} forwards the same report-only CSP nonce to Next.js`
+      `${p} forwards the same report-only CSP to Next.js`
     );
     assert.equal(
       res.headers.get('content-security-policy'),

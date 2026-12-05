@@ -49,8 +49,8 @@ for (const path of PATHS) {
 
 // The report-only nonce reaches the render of a page rendered per request:
 // every nonced script carries the nonce of its own response, and the next
-// request gets another one (DOS/Rate#1345). Cached (ISR) pages have no nonce
-// yet, see DOS/Rate#1348. The category page (force-dynamic, #491) is covered
+// request gets another one (DOS/Rate#1345). Cached (ISR) pages have no nonce, so
+// they get a policy without one (below, DOS/Rate#1348). The category page (force-dynamic, #491) is covered
 // too (DOS/Rate#1427). The live cause of #1345 (Vercel copying config
 // headers onto the request) does not exist under `next start`, so this
 // checks the hand-off, not that cause.
@@ -85,6 +85,45 @@ for (const path of ['/inspect', '/smartphones']) {
   });
 }
 
+// DOS/Rate#1348: a cached (ISR) page is rendered once, so its HTML has no nonce. Its
+// report-only policy asks for none, and its scripts raise no report-only
+// script-src violation either (they used to raise 56 to 79 per view).
+for (const path of [
+  '/',
+  '/about-us',
+  '/smartphones/iphone-16-pro-max-256gb',
+  '/merchants/11111111-1111-4111-8111-111111111112',
+]) {
+  test(`cached ${path} has a policy its HTML satisfies`, async ({
+    page,
+    request,
+  }) => {
+    const res = await request.get(path);
+    const policy = res.headers()['content-security-policy-report-only'] ?? '';
+    expect(policy).toMatch(
+      /^default-src 'self'; script-src 'self' 'unsafe-inline'; /
+    );
+    expect(policy).not.toMatch(/nonce-|strict-dynamic/);
+    expect(await res.text()).not.toMatch(/<script[^>]* nonce="/);
+
+    await page.addInitScript(() => {
+      (window as unknown as { __csp: string[] }).__csp = [];
+      document.addEventListener('securitypolicyviolation', (e) => {
+        if (!e.violatedDirective.startsWith('script-src')) return;
+        (window as unknown as { __csp: string[] }).__csp.push(
+          `${e.disposition} ${e.violatedDirective} ${e.blockedURI}`
+        );
+      });
+    });
+    expect((await page.goto(path))?.status()).toBe(200);
+    await page.waitForLoadState('networkidle');
+    const events = await page.evaluate(
+      () => (window as unknown as { __csp: string[] }).__csp
+    );
+    expect(events).toEqual([]);
+  });
+}
+
 // The enforced <meta> policy (script-src 'self' 'unsafe-inline') must not block
 // anything the pages need: the home page (ISR), a product page (ISR) and a
 // merchant page (ISR) run their scripts and hydrate with no violation, in the
@@ -98,8 +137,7 @@ for (const path of PAGES) {
   test(`no csp violation on ${path}`, async ({ page }) => {
     const consoleErrors: string[] = [];
     page.on('console', (m) => {
-      // The strict nonce policy is report-only and logs lines for cached
-      // pages ("The policy is report-only, so the violation has been
+      // A report-only policy logs lines for a violation ("The policy is report-only, so the violation has been
       // logged"); only the enforced policy counts here.
       if (
         /content security policy/i.test(m.text()) &&

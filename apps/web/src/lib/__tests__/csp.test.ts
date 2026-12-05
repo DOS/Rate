@@ -75,6 +75,58 @@ async function main() {
     'only an http(s) Supabase URL is added'
   );
 
+  // DOS/Rate#1348: a cached page has no nonce in its HTML, so its policy asks for none.
+  const supabaseOption = { supabaseUrl: 'https://abc.supabase.co/rest/v1' };
+  const cachedPolicy = buildContentSecurityPolicy('n0nce', {
+    ...supabaseOption,
+    cached: true,
+  });
+  const cachedDirective = (name: string) =>
+    cachedPolicy
+      .split('; ')
+      .find((d) => d.startsWith(`${name} `))
+      ?.slice(name.length + 1);
+  assert.equal(
+    cachedDirective('script-src'),
+    "'self' 'unsafe-inline'",
+    'cached: this origin and inline scripts, no nonce, hash or strict-dynamic'
+  );
+  assert.doesNotMatch(cachedPolicy, /nonce-|strict-dynamic|sha256-/);
+  // Every other directive is the strict policy's, so cached pages keep that coverage.
+  const others = (p: string) =>
+    p.split('; ').filter((d) => !d.startsWith('script-src '));
+  assert.deepEqual(others(cachedPolicy), others(policy));
+  assert.match(
+    buildContentSecurityPolicy('', { cached: true, dev: true }),
+    /script-src 'self' 'unsafe-inline' 'unsafe-eval'/
+  );
+  // Only the boolean `true` selects it, and an inherited `cached` is ignored.
+  assert.equal(
+    buildContentSecurityPolicy('n0nce', {
+      ...supabaseOption,
+      cached: 'yes' as never,
+    }),
+    policy
+  );
+  Object.defineProperty(Object.prototype, 'cached', {
+    value: true,
+    configurable: true,
+  });
+  try {
+    assert.equal(buildContentSecurityPolicy('n0nce', supabaseOption), policy);
+  } finally {
+    delete (Object.prototype as { cached?: boolean }).cached;
+  }
+  // The header value keeps the measured inline-script policy second.
+  assert.equal(
+    buildReportOnlyCsp('', { ...supabaseOption, cached: true }),
+    `${cachedPolicy}, ${buildInlineScriptPolicy()}`
+  );
+  assert.match(
+    buildReportOnlyCsp('n0nce'),
+    /^default-src 'self'; script-src 'self' 'nonce-n0nce' /
+  );
+
   // The proxy: the same policy on the response and on the forwarded request.
   const { NextRequest } = await import('next/server');
   const { localeProxy } = await import('../../proxy');
