@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { isVietnamese } from '../content-lang';
 import { formatProductDisplayTitle } from '../product-display-title';
 import { localizeMeasuredDecimals } from '../locale-format';
 import { localizeSpecValue } from '../spec-localizer';
@@ -92,7 +93,8 @@ function main() {
   assert.equal(dec('Wi-Fi 5.8GHz, 4.5W'), 'Wi-Fi 5,8GHz, 4,5W');
 
   // Deals product names: a Czech category noun is never put in front of a
-  // Vietnamese description; the cleaned Vietnamese title shows instead.
+  // Vietnamese description. The Vietnamese words go (DOS/Rate#2871), so the
+  // noun stands before a title that is Czech and Latin all through.
   const consumable = (
     name: string,
     brand: string,
@@ -130,12 +132,10 @@ function main() {
       { product_type: 'diaper', weight_or_size: 'Size NB', diaper_count: 74 }
     ),
   ];
-  const CZECH_NOUN =
-    /^(Čisticí přípravek|Šumivá tableta|Kojenecké mléko|Plenky) /;
   for (const deal of deals) {
     const out = formatProductDisplayTitle(deal, 'cs');
-    assert.doesNotMatch(out, CZECH_NOUN, `${deal.name} => ${out}`);
-    assert.equal(out, formatProductDisplayTitle(deal, 'vi'), deal.name);
+    assert.equal(isVietnamese(out), false, `${deal.name} => ${out}`);
+    assert.notEqual(out, formatProductDisplayTitle(deal, 'vi'), deal.name);
   }
   // A diacritic-free Vietnamese word (`2 trong 1`) counts as Vietnamese too.
   const trong = consumable(
@@ -148,7 +148,10 @@ function main() {
       weight_or_size: '800g',
     }
   );
-  assert.doesNotMatch(formatProductDisplayTitle(trong, 'cs'), CZECH_NOUN);
+  assert.doesNotMatch(
+    formatProductDisplayTitle(trong, 'cs'),
+    /\b(trong|voi|hop)\b/i
+  );
 
   // The decimal rule stays linear on long digit runs (< 50 ms on 40k).
   for (const run of [
