@@ -553,6 +553,460 @@ async function main() {
   assert.match(logged, /https:\/\/rate\.vn\/smartphones/);
   assert.doesNotMatch(logged, /email=/, 'no query string is logged');
 
+  // Hardening guards: plain-record, own-property, dense-array, and injection guards (#2843).
+  const parsePolicyDirectives = (policy: string): Map<string, string[]> => {
+    const map = new Map<string, string[]>();
+    for (const rawDirective of policy.split(';')) {
+      const trimmed = rawDirective.trim();
+      if (!trimmed) continue;
+      const parts = trimmed.split(/\s+/);
+      const name = parts[0]!;
+      map.set(name, parts.slice(1));
+    }
+    return map;
+  };
+  const directiveTokens = (policy: string, name: string): Set<string> =>
+    new Set(parsePolicyDirectives(policy).get(name) ?? []);
+
+  class CustomCspOptions {
+    dev = true;
+    preview = true;
+    report = false;
+    supabaseUrl = 'https://evil.example';
+    scriptHashes = ["'sha256-classOptionHash=='"];
+    reportUri = '/custom-class-report';
+    reportTo = 'custom-class-group';
+  }
+
+  // 1. Non-plain / array / class-instance option bags are ignored cleanly.
+  const defaultMetaCsp = buildPageMetaCsp();
+  for (const badOptions of [
+    null,
+    'dev',
+    123,
+    [],
+    ['dev'],
+    new Date(),
+    new Map(),
+    new CustomCspOptions(),
+    { dev: 'true', preview: 1 },
+  ]) {
+    assert.equal(
+      buildPageMetaCsp(badOptions as Parameters<typeof buildPageMetaCsp>[0]),
+      defaultMetaCsp
+    );
+  }
+
+  const defaultNonceCsp = buildContentSecurityPolicy('n0nce');
+  const defaultInlineCsp = buildInlineScriptPolicy();
+  const defaultReportOnlyCsp = buildReportOnlyCsp('n0nce');
+  for (const badOptions of [
+    null,
+    'dev',
+    123,
+    [],
+    ['report'],
+    new Date(),
+    new CustomCspOptions(),
+    { dev: 'true', report: 'false', supabaseUrl: 42 },
+  ]) {
+    assert.equal(
+      buildContentSecurityPolicy(
+        'n0nce',
+        badOptions as Parameters<typeof buildContentSecurityPolicy>[1]
+      ),
+      defaultNonceCsp
+    );
+    assert.equal(
+      buildInlineScriptPolicy(
+        badOptions as Parameters<typeof buildInlineScriptPolicy>[0]
+      ),
+      defaultInlineCsp
+    );
+    assert.equal(
+      buildReportOnlyCsp(
+        'n0nce',
+        badOptions as Parameters<typeof buildReportOnlyCsp>[1]
+      ),
+      defaultReportOnlyCsp
+    );
+  }
+
+  // Sampling helpers reject malformed inputs cleanly.
+  for (const badRateRaw of [
+    null,
+    123,
+    {},
+    [],
+    Object.create(null),
+    '0x1',
+    '0b1',
+    '0o1',
+    'Infinity',
+    '0.25\r\n',
+    '0.25\0',
+  ]) {
+    assert.equal(
+      cspReportSampleRate(badRateRaw as string | undefined),
+      DEFAULT_CSP_REPORT_SAMPLE_RATE
+    );
+  }
+
+  for (const badSampleCall of [
+    shouldSendCspReports(Number.POSITIVE_INFINITY, () => 0),
+    shouldSendCspReports(-0.5, () => 0),
+    shouldSendCspReports('1' as unknown as number, () => 0),
+    shouldSendCspReports(null as unknown as number, () => 0),
+    shouldSendCspReports([] as unknown as number, () => 0),
+    shouldSendCspReports(new Date() as unknown as number, () => 0),
+    shouldSendCspReports({
+      rate: 0.5,
+      random: 'not-a-fn',
+    } as unknown as number),
+    shouldSendCspReports(0.5, 'not-a-fn' as unknown as () => number),
+    shouldSendCspReports(0.5, () => Number.NaN),
+    shouldSendCspReports(0.5, () => -0.1),
+  ]) {
+    assert.equal(badSampleCall, false);
+  }
+
+  // 2. Object.create(null) option bags achieve exact parity with plain objects.
+  const nullMetaOpts = Object.assign(Object.create(null), {
+    dev: true,
+    preview: true,
+  });
+  assert.equal(
+    buildPageMetaCsp(nullMetaOpts),
+    buildPageMetaCsp({ dev: true, preview: true })
+  );
+
+  const nullReportOpts = Object.assign(Object.create(null), {
+    dev: true,
+    supabaseUrl: 'https://abc.supabase.co/rest/v1',
+    report: false,
+    scriptHashes: ["'sha256-nullProtoHash1=='"],
+  });
+  assert.equal(
+    buildContentSecurityPolicy('n0nce', nullReportOpts),
+    buildContentSecurityPolicy('n0nce', {
+      dev: true,
+      supabaseUrl: 'https://abc.supabase.co/rest/v1',
+      report: false,
+      scriptHashes: ["'sha256-nullProtoHash1=='"],
+    })
+  );
+
+  const nullCustomReportOpts = Object.assign(Object.create(null), {
+    dev: true,
+    supabaseUrl: 'https://abc.supabase.co',
+    report: true,
+    reportUri: '/api/custom-csp?v=1',
+    reportTo: 'custom-csp_1.group',
+  });
+  assert.equal(
+    buildInlineScriptPolicy(nullCustomReportOpts),
+    buildInlineScriptPolicy({
+      dev: true,
+      report: true,
+      reportUri: '/api/custom-csp?v=1',
+      reportTo: 'custom-csp_1.group',
+    })
+  );
+  assert.equal(
+    buildReportOnlyCsp('n0nce', nullCustomReportOpts),
+    buildReportOnlyCsp('n0nce', {
+      dev: true,
+      supabaseUrl: 'https://abc.supabase.co',
+      report: true,
+      reportUri: '/api/custom-csp?v=1',
+      reportTo: 'custom-csp_1.group',
+    })
+  );
+  assert.equal(
+    shouldSendCspReports(
+      Object.assign(Object.create(null), { rate: 0.5, random: () => 0.25 })
+    ),
+    true
+  );
+
+  // 3. Header/directive-injection guards on nonce, scriptHashes, reportTo, reportUri, supabaseUrl.
+  for (const badNonce of [
+    '',
+    'n0nce\r\nX-Evil: 1',
+    'n0nce\n; script-src *',
+    'n0nce\0tail',
+    "n0nce; script-src 'unsafe-inline'",
+    "n0nce' 'unsafe-inline",
+    'n0nce extra',
+    'n0nce, evil',
+    undefined as unknown as string,
+    123 as unknown as string,
+  ]) {
+    const built = buildContentSecurityPolicy(badNonce);
+    const directives = parsePolicyDirectives(built);
+    const scriptTokens = directiveTokens(built, 'script-src');
+    assert.equal(directives.has('X-Evil:'), false);
+    assert.equal(scriptTokens.has("'unsafe-inline'"), false);
+    assert.equal(scriptTokens.has('*'), false);
+    assert.equal(
+      [...scriptTokens].some((t) => t.startsWith("'nonce-")),
+      false,
+      'invalid or injectable nonce is omitted cleanly'
+    );
+  }
+
+  const validHashA = "'sha256-validHashA123=='";
+  const validHashBUnquoted = 'sha384-validHashB456=';
+  const validHashBQuoted = "'sha384-validHashB456='";
+  const withHashes = buildContentSecurityPolicy('n0nce', {
+    scriptHashes: [
+      THEME_INIT_SCRIPT_HASH,
+      validHashA,
+      validHashA,
+      validHashBUnquoted,
+      "'sha256-bad'; script-src 'unsafe-inline'",
+      "'sha256-bad\r\nX-Evil: 1'",
+      "'sha256-bad\0'",
+      "'sha256-bad' 'unsafe-inline'",
+      "'unsafe-inline'",
+      "'sha1-legacy'",
+      '',
+      null as unknown as string,
+      123 as unknown as string,
+    ],
+  });
+  const hashTokens = parsePolicyDirectives(withHashes).get('script-src') ?? [];
+  assert.deepEqual(hashTokens, [
+    "'self'",
+    "'nonce-n0nce'",
+    THEME_INIT_SCRIPT_HASH,
+    validHashA,
+    validHashBQuoted,
+    "'strict-dynamic'",
+  ]);
+
+  for (const badReportTo of [
+    'csp\r\nX-Evil: 1',
+    'csp; script-src *',
+    'csp\0',
+    'csp evil',
+    'csp, evil',
+    '',
+    123 as unknown as string,
+  ]) {
+    const built = buildContentSecurityPolicy('n0nce', {
+      reportTo: badReportTo,
+    });
+    assert.deepEqual(parsePolicyDirectives(built).get('report-to'), ['csp']);
+    const inlineBuilt = buildInlineScriptPolicy({ reportTo: badReportTo });
+    assert.deepEqual(parsePolicyDirectives(inlineBuilt).get('report-to'), [
+      'csp-inline',
+    ]);
+  }
+
+  for (const badReportUri of [
+    '/api/csp-report\r\nX-Evil: 1',
+    '/api/csp-report; script-src *',
+    '/api/csp-report\0',
+    '/api/csp-report evil',
+    '//evil.example/csp',
+    'javascript:alert(1)',
+    'https://user:pass@rate.vn/api/csp-report',
+    '',
+    123 as unknown as string,
+  ]) {
+    const built = buildContentSecurityPolicy('n0nce', {
+      reportUri: badReportUri,
+    });
+    assert.deepEqual(parsePolicyDirectives(built).get('report-uri'), [
+      '/api/csp-report',
+    ]);
+    const inlineBuilt = buildInlineScriptPolicy({ reportUri: badReportUri });
+    assert.deepEqual(parsePolicyDirectives(inlineBuilt).get('report-uri'), [
+      '/api/csp-report?policy=inline',
+    ]);
+  }
+
+  for (const badSupabase of [
+    'https://abc.supabase.co\r\nX-Evil: 1',
+    'https://abc.supabase.co; script-src *',
+    'https://abc.supabase.co\0',
+    'https://user:pass@abc.supabase.co',
+    'javascript:alert(1)',
+    'ftp://abc.supabase.co',
+  ]) {
+    const built = buildContentSecurityPolicy('n0nce', {
+      supabaseUrl: badSupabase,
+    });
+    assert.deepEqual(parsePolicyDirectives(built).get('connect-src'), [
+      "'self'",
+    ]);
+  }
+
+  // 4. Sparse arrays + Array.prototype[0] pollution cannot inject script hashes.
+  const pollutedArrayDescs = new Map<string, PropertyDescriptor | undefined>();
+  try {
+    for (const [idx, val] of [
+      ['0', "'sha256-pollutedArrayProto0=='"],
+      ['2', "'sha256-pollutedArrayProto2=='"],
+    ] as const) {
+      pollutedArrayDescs.set(
+        idx,
+        Object.getOwnPropertyDescriptor(Array.prototype, idx)
+      );
+      Object.defineProperty(Array.prototype, idx, {
+        value: val,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+    const sparseHashes: string[] = [];
+    sparseHashes[1] = "'sha256-denseIndex1=='";
+    const builtSparse = buildContentSecurityPolicy('n0nce', {
+      scriptHashes: sparseHashes,
+    });
+    const sparseScriptTokens = directiveTokens(builtSparse, 'script-src');
+    assert.equal(sparseScriptTokens.has("'sha256-denseIndex1=='"), true);
+    assert.equal(
+      sparseScriptTokens.has("'sha256-pollutedArrayProto0=='"),
+      false
+    );
+    assert.equal(
+      sparseScriptTokens.has("'sha256-pollutedArrayProto2=='"),
+      false
+    );
+
+    const [roMain, roInline] = buildReportOnlyCsp('n0nce', {
+      scriptHashes: sparseHashes,
+    }).split(', ');
+    const roScriptTokens = directiveTokens(roMain!, 'script-src');
+    assert.equal(roScriptTokens.has("'sha256-denseIndex1=='"), true);
+    assert.equal(roScriptTokens.has("'sha256-pollutedArrayProto0=='"), false);
+    assert.equal(
+      directiveTokens(roInline!, 'script-src').has("'sha256-denseIndex1=='"),
+      false
+    );
+  } finally {
+    for (const [idx, desc] of pollutedArrayDescs.entries()) {
+      if (desc) {
+        Object.defineProperty(Array.prototype, idx, desc);
+      } else {
+        delete (Array.prototype as unknown as Record<string, unknown>)[idx];
+      }
+    }
+  }
+
+  // 5. Inherited Object.prototype pollution is ignored across option bags and process.env.
+  const pollutedProtoValues: Record<string, unknown> = {
+    dev: true,
+    preview: true,
+    report: false,
+    nonce: 'polluted-nonce',
+    scriptHashes: ["'sha256-pollutedObjectProtoHash=='"],
+    inlineScripts: true,
+    inline: true,
+    supabaseUrl: 'https://evil.example',
+    reportTo: 'evil-group',
+    reportUri: '/evil-report',
+    rate: 1,
+  };
+  const savedObjectDescs = new Map<string, PropertyDescriptor | undefined>();
+  try {
+    for (const [key, value] of Object.entries(pollutedProtoValues)) {
+      savedObjectDescs.set(
+        key,
+        Object.getOwnPropertyDescriptor(Object.prototype, key)
+      );
+      Object.defineProperty(Object.prototype, key, {
+        value,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+
+    assert.equal(buildPageMetaCsp({}), defaultMetaCsp);
+    assert.equal(buildPageMetaCsp(Object.create(null)), defaultMetaCsp);
+    assert.equal(buildContentSecurityPolicy('n0nce', {}), defaultNonceCsp);
+    assert.equal(
+      buildContentSecurityPolicy('n0nce', Object.create(null)),
+      defaultNonceCsp
+    );
+    assert.equal(buildInlineScriptPolicy({}), defaultInlineCsp);
+    assert.equal(
+      buildInlineScriptPolicy(Object.create(null)),
+      defaultInlineCsp
+    );
+    assert.equal(buildReportOnlyCsp('n0nce', {}), defaultReportOnlyCsp);
+    assert.equal(
+      buildReportOnlyCsp('n0nce', Object.create(null)),
+      defaultReportOnlyCsp
+    );
+    assert.equal(shouldSendCspReports({} as unknown as number), false);
+    assert.equal(
+      shouldSendCspReports(Object.create(null) as unknown as number),
+      false
+    );
+  } finally {
+    for (const [key, desc] of savedObjectDescs.entries()) {
+      if (desc) {
+        Object.defineProperty(Object.prototype, key, desc);
+      } else {
+        delete (Object.prototype as Record<string, unknown>)[key];
+      }
+    }
+  }
+
+  // Inherited Object.prototype NODE_ENV / VERCEL_ENV does not leak into PAGE_META_CSP.
+  const savedEnvProtoDescs = new Map<string, PropertyDescriptor | undefined>();
+  const hadOwnVercelEnv = Object.prototype.hasOwnProperty.call(
+    process.env,
+    'VERCEL_ENV'
+  );
+  const prevVercelEnv = process.env.VERCEL_ENV;
+  try {
+    for (const [key, value] of [
+      ['NODE_ENV', 'development'],
+      ['VERCEL_ENV', 'preview'],
+    ] as const) {
+      savedEnvProtoDescs.set(
+        key,
+        Object.getOwnPropertyDescriptor(Object.prototype, key)
+      );
+      Object.defineProperty(Object.prototype, key, {
+        value,
+        enumerable: false,
+        configurable: true,
+        writable: true,
+      });
+    }
+    delete process.env.VERCEL_ENV;
+
+    const pollutedEnvModule = (await import(
+      '../csp?polluted-env-check=1' as string
+    )) as { PAGE_META_CSP: string };
+    assert.equal(
+      directiveTokens(pollutedEnvModule.PAGE_META_CSP, 'script-src').has(
+        'https://vercel.live'
+      ),
+      false
+    );
+  } finally {
+    if (hadOwnVercelEnv && prevVercelEnv !== undefined) {
+      process.env.VERCEL_ENV = prevVercelEnv;
+    } else {
+      delete process.env.VERCEL_ENV;
+    }
+    for (const [key, desc] of savedEnvProtoDescs.entries()) {
+      if (desc) {
+        Object.defineProperty(Object.prototype, key, desc);
+      } else {
+        delete (Object.prototype as Record<string, unknown>)[key];
+      }
+    }
+  }
+
   console.warn('  ✅ report-only CSP with a per-request nonce (#1311)');
 }
 

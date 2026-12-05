@@ -1,5 +1,156 @@
 import { THEME_INIT_SCRIPT_HASH } from './theme';
 
+const MAX_CSP_NONCE_LENGTH = 256;
+const MAX_CSP_HASH_LENGTH = 160;
+const MAX_CSP_SCRIPT_HASHES = 64;
+const MAX_CSP_REPORT_URI_LENGTH = 512;
+const MAX_CSP_REPORT_GROUP_LENGTH = 64;
+const MAX_CSP_ORIGIN_URL_LENGTH = 512;
+
+const CSP_NONCE_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
+const QUOTED_CSP_HASH_RE = /^'(sha(?:256|384|512)-[A-Za-z0-9+/_-]+={0,2})'$/;
+const UNQUOTED_CSP_HASH_RE = /^(sha(?:256|384|512)-[A-Za-z0-9+/_-]+={0,2})$/;
+const CSP_REPORT_GROUP_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+const UNSAFE_CSP_CHARS_RE = /[\p{Cc}\s;,'"`\\]/u;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(record: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(record, key)
+    ? record[key]
+    : undefined;
+}
+
+function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
+  return Object.prototype.hasOwnProperty.call(arr, index);
+}
+
+function denseArrayElements(value: unknown, maxItems: number): unknown[] {
+  if (!Array.isArray(value)) return [];
+  const limit = Math.min(value.length, maxItems);
+  const out: unknown[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    if (hasOwnIndex(value, i)) {
+      out.push(value[i]);
+    }
+  }
+  return out;
+}
+
+function readOwnEnv(key: string): string | undefined {
+  if (typeof process === 'undefined' || process === null) {
+    return undefined;
+  }
+  const env: unknown = process.env;
+  if (typeof env !== 'object' || env === null || Array.isArray(env)) {
+    return undefined;
+  }
+  if (!Object.prototype.hasOwnProperty.call(env, key)) {
+    return undefined;
+  }
+  const value = (env as Record<string, unknown>)[key];
+  return typeof value === 'string' ? value : undefined;
+}
+
+function sanitizeCspNonce(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  if (value.length === 0 || value.length > MAX_CSP_NONCE_LENGTH) {
+    return null;
+  }
+  if (UNSAFE_CSP_CHARS_RE.test(value)) {
+    return null;
+  }
+  return CSP_NONCE_RE.test(value) ? value : null;
+}
+
+function sanitizeCspScriptHash(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  if (value.length === 0 || value.length > MAX_CSP_HASH_LENGTH) {
+    return null;
+  }
+  if (/[\p{Cc}\s;,"`\\]/u.test(value)) {
+    return null;
+  }
+  const quotedMatch = QUOTED_CSP_HASH_RE.exec(value);
+  if (quotedMatch) {
+    return `'${quotedMatch[1]}'`;
+  }
+  const unquotedMatch = UNQUOTED_CSP_HASH_RE.exec(value);
+  if (unquotedMatch) {
+    return `'${unquotedMatch[1]}'`;
+  }
+  return null;
+}
+
+function sanitizeCspReportGroup(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  if (value.length === 0 || value.length > MAX_CSP_REPORT_GROUP_LENGTH) {
+    return null;
+  }
+  if (UNSAFE_CSP_CHARS_RE.test(value)) {
+    return null;
+  }
+  return CSP_REPORT_GROUP_RE.test(value) ? value : null;
+}
+
+function sanitizeCspReportUri(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  if (value.length === 0 || value.length > MAX_CSP_REPORT_URI_LENGTH) {
+    return null;
+  }
+  if (UNSAFE_CSP_CHARS_RE.test(value)) {
+    return null;
+  }
+  if (value.startsWith('/') && !value.startsWith('//')) {
+    return value;
+  }
+  try {
+    const parsed = new URL(value);
+    if (
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      !parsed.username &&
+      !parsed.password
+    ) {
+      return value;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export interface PageMetaCspOptions {
+  dev?: boolean;
+  preview?: boolean;
+}
+
+export interface CspReportSamplingOptions {
+  rate?: number;
+  random?: () => number;
+}
+
+export interface ContentSecurityPolicyOptions {
+  dev?: boolean;
+  supabaseUrl?: string;
+  report?: boolean;
+  scriptHashes?: readonly string[];
+  reportUri?: string;
+  reportTo?: string;
+}
+
+export interface InlineScriptPolicyOptions {
+  dev?: boolean;
+  report?: boolean;
+  reportUri?: string;
+  reportTo?: string;
+}
+
 /**
  * Content Security Policy for the pages (DOS/Rate#1311). The proxy sends it as
  * `Content-Security-Policy-Report-Only` with a fresh nonce per request, and puts
@@ -42,12 +193,15 @@ export const STATIC_CSP =
  * - `dev`: React Refresh evaluates code.
  * - `preview`: the Vercel toolbar on preview deployments loads from vercel.live.
  */
-export function buildPageMetaCsp(
-  options: { dev?: boolean; preview?: boolean } = {}
-): string {
+export function buildPageMetaCsp(options: PageMetaCspOptions = {}): string {
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const preview = safeOptions
+    ? ownProp(safeOptions, 'preview') === true
+    : false;
+  const dev = safeOptions ? ownProp(safeOptions, 'dev') === true : false;
   const script = ["'self'", "'unsafe-inline'"];
-  if (options.preview) script.push('https://vercel.live');
-  if (options.dev) script.push("'unsafe-eval'");
+  if (preview) script.push('https://vercel.live');
+  if (dev) script.push("'unsafe-eval'");
   return [
     "base-uri 'self'",
     "form-action 'self'",
@@ -59,8 +213,8 @@ export function buildPageMetaCsp(
 
 /** The page policy for this build: development and preview get their extras. */
 export const PAGE_META_CSP = buildPageMetaCsp({
-  dev: process.env.NODE_ENV === 'development',
-  preview: process.env.VERCEL_ENV === 'preview',
+  dev: readOwnEnv('NODE_ENV') === 'development',
+  preview: readOwnEnv('VERCEL_ENV') === 'preview',
 });
 const CSP_REPORT_PATH = '/api/csp-report';
 
@@ -84,11 +238,18 @@ export const REPORTING_ENDPOINTS_HEADER = 'Reporting-Endpoints';
 export const DEFAULT_CSP_REPORT_SAMPLE_RATE = 0.1;
 
 /** The sample rate of a raw env value: a number from 0 to 1, else the default. */
-export function cspReportSampleRate(raw: string | undefined): number {
-  if (typeof raw !== 'string' || raw.trim() === '') {
+export function cspReportSampleRate(raw?: string | undefined): number {
+  if (typeof raw !== 'string') {
     return DEFAULT_CSP_REPORT_SAMPLE_RATE;
   }
-  const value = Number(raw);
+  if (/\p{Cc}/u.test(raw)) {
+    return DEFAULT_CSP_REPORT_SAMPLE_RATE;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '' || /^0[xbo]/i.test(trimmed)) {
+    return DEFAULT_CSP_REPORT_SAMPLE_RATE;
+  }
+  const value = Number(trimmed);
   return Number.isFinite(value) && value >= 0 && value <= 1
     ? value
     : DEFAULT_CSP_REPORT_SAMPLE_RATE;
@@ -96,11 +257,34 @@ export function cspReportSampleRate(raw: string | undefined): number {
 
 /** True when this page view is in the sample (a rate of 0 never is, 1 always is). */
 export function shouldSendCspReports(
-  rate: number,
+  rateOrOptions: number | CspReportSamplingOptions,
   random: () => number = Math.random
 ): boolean {
-  if (!(rate > 0)) return false;
-  return rate >= 1 || random() < rate;
+  let rate: unknown = rateOrOptions;
+  let randomFn: unknown = random;
+  if (isPlainRecord(rateOrOptions)) {
+    rate = ownProp(rateOrOptions, 'rate');
+    const ownRandom = ownProp(rateOrOptions, 'random');
+    if (ownRandom !== undefined) {
+      randomFn = ownRandom;
+    }
+  }
+  if (typeof rate !== 'number' || !Number.isFinite(rate) || rate <= 0) {
+    return false;
+  }
+  if (typeof randomFn !== 'function') {
+    return false;
+  }
+  if (rate >= 1) {
+    return true;
+  }
+  const sample = (randomFn as () => unknown)();
+  return (
+    typeof sample === 'number' &&
+    Number.isFinite(sample) &&
+    sample >= 0 &&
+    sample < rate
+  );
 }
 
 /** The `Reporting-Endpoints` header value naming both report groups. */
@@ -127,11 +311,31 @@ export function createCspNonce(): string {
 }
 
 /** The origin of an http(s) URL, or null. */
-function originOf(url: string | undefined): string | null {
-  if (!url) return null;
+function originOf(url: unknown): string | null {
+  if (
+    typeof url !== 'string' ||
+    url.length === 0 ||
+    url.length > MAX_CSP_ORIGIN_URL_LENGTH
+  ) {
+    return null;
+  }
+  if (UNSAFE_CSP_CHARS_RE.test(url)) {
+    return null;
+  }
   try {
-    const { origin, protocol } = new URL(url);
-    return protocol === 'https:' || protocol === 'http:' ? origin : null;
+    const parsed = new URL(url);
+    if (
+      (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+      parsed.username ||
+      parsed.password ||
+      parsed.origin === 'null'
+    ) {
+      return null;
+    }
+    if (UNSAFE_CSP_CHARS_RE.test(parsed.origin)) {
+      return null;
+    }
+    return parsed.origin;
   } catch {
     return null;
   }
@@ -139,24 +343,52 @@ function originOf(url: string | undefined): string | null {
 
 export function buildContentSecurityPolicy(
   nonce: string,
-  options: { dev?: boolean; supabaseUrl?: string; report?: boolean } = {}
+  options: ContentSecurityPolicyOptions = {}
 ): string {
-  const supabase = originOf(options.supabaseUrl);
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const dev = safeOptions ? ownProp(safeOptions, 'dev') === true : false;
+  const report = safeOptions ? ownProp(safeOptions, 'report') !== false : true;
+  const supabase = safeOptions
+    ? originOf(ownProp(safeOptions, 'supabaseUrl'))
+    : null;
   const connect = ["'self'"];
   if (supabase) {
     connect.push(supabase, supabase.replace(/^http/, 'ws'));
   }
-  if (options.dev) connect.push('ws:');
+  if (dev) connect.push('ws:');
+
+  const safeNonce = sanitizeCspNonce(nonce);
   // The theme script in <head> runs before paint on cached pages too, which
   // carry no nonce, so it is allowed by its hash (DOS/Rate#1435).
-  const script = [
-    "'self'",
-    `'nonce-${nonce}'`,
-    THEME_INIT_SCRIPT_HASH,
-    "'strict-dynamic'",
-  ];
+  const script = ["'self'"];
+  if (safeNonce) {
+    script.push(`'nonce-${safeNonce}'`);
+  }
+  script.push(THEME_INIT_SCRIPT_HASH);
+  const seenHashes = new Set<string>([THEME_INIT_SCRIPT_HASH]);
+  if (safeOptions) {
+    const rawHashes = ownProp(safeOptions, 'scriptHashes');
+    for (const entry of denseArrayElements(rawHashes, MAX_CSP_SCRIPT_HASHES)) {
+      const safeHash = sanitizeCspScriptHash(entry);
+      if (safeHash && !seenHashes.has(safeHash)) {
+        seenHashes.add(safeHash);
+        script.push(safeHash);
+      }
+    }
+  }
+  script.push("'strict-dynamic'");
   // React Refresh evaluates code in development.
-  if (options.dev) script.push("'unsafe-eval'");
+  if (dev) script.push("'unsafe-eval'");
+
+  const reportUri =
+    (safeOptions
+      ? sanitizeCspReportUri(ownProp(safeOptions, 'reportUri'))
+      : null) ?? CSP_REPORT_PATH;
+  const reportTo =
+    (safeOptions
+      ? sanitizeCspReportGroup(ownProp(safeOptions, 'reportTo'))
+      : null) ?? CSP_REPORT_GROUP;
+
   return [
     "default-src 'self'",
     `script-src ${script.join(' ')}`,
@@ -171,9 +403,7 @@ export function buildContentSecurityPolicy(
     "base-uri 'self'",
     "form-action 'self'",
     "object-src 'none'",
-    ...(options.report === false
-      ? []
-      : [`report-uri ${CSP_REPORT_PATH}`, `report-to ${CSP_REPORT_GROUP}`]),
+    ...(!report ? [] : [`report-uri ${reportUri}`, `report-to ${reportTo}`]),
   ].join('; ');
 }
 
@@ -184,20 +414,27 @@ export function buildContentSecurityPolicy(
  * whether to enforce it is JOY's decision.
  */
 export function buildInlineScriptPolicy(
-  options: { dev?: boolean; report?: boolean } = {}
+  options: InlineScriptPolicyOptions = {}
 ): string {
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const dev = safeOptions ? ownProp(safeOptions, 'dev') === true : false;
+  const report = safeOptions ? ownProp(safeOptions, 'report') !== false : true;
+  const reportUri =
+    (safeOptions
+      ? sanitizeCspReportUri(ownProp(safeOptions, 'reportUri'))
+      : null) ?? `${CSP_REPORT_PATH}?policy=${CSP_INLINE_POLICY_TAG}`;
+  const reportTo =
+    (safeOptions
+      ? sanitizeCspReportGroup(ownProp(safeOptions, 'reportTo'))
+      : null) ?? CSP_INLINE_REPORT_GROUP;
+
   const script = ["'self'", "'unsafe-inline'"];
   // React Refresh evaluates code in development.
-  if (options.dev) script.push("'unsafe-eval'");
+  if (dev) script.push("'unsafe-eval'");
   return [
     `script-src ${script.join(' ')}`,
     "worker-src 'self' blob:",
-    ...(options.report === false
-      ? []
-      : [
-          `report-uri ${CSP_REPORT_PATH}?policy=${CSP_INLINE_POLICY_TAG}`,
-          `report-to ${CSP_INLINE_REPORT_GROUP}`,
-        ]),
+    ...(!report ? [] : [`report-uri ${reportUri}`, `report-to ${reportTo}`]),
   ].join('; ');
 }
 
@@ -209,7 +446,8 @@ export function buildInlineScriptPolicy(
  */
 export function buildReportOnlyCsp(
   nonce: string,
-  options: { dev?: boolean; supabaseUrl?: string; report?: boolean } = {}
+  options: ContentSecurityPolicyOptions = {}
 ): string {
-  return `${buildContentSecurityPolicy(nonce, options)}, ${buildInlineScriptPolicy(options)}`;
+  const safeOptions = isPlainRecord(options) ? options : {};
+  return `${buildContentSecurityPolicy(nonce, safeOptions)}, ${buildInlineScriptPolicy(safeOptions)}`;
 }
