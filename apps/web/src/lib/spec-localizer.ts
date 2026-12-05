@@ -1,8 +1,12 @@
 import type { SpecGroupKey } from '@repo/shared-data/rules';
-import { collapseWhitespace, formatPriceVnd } from './locale-format';
+import {
+  collapseWhitespace,
+  formatPriceVnd,
+  localizeMeasuredDecimals,
+} from './locale-format';
 import { isVietnamese } from './content-lang';
 import { applyRecurringViToEn, stripSourceMarkup } from './key-spec-text';
-import { CS_SPEC_REPLACEMENTS, localizeCsSpecText } from './spec-localizer-cs';
+import { localizeCsSpecText } from './spec-localizer-cs';
 import { type RateLocale, normalizeRateLocale } from './rate-i18n';
 
 export interface SpecUiDictionary {
@@ -695,8 +699,8 @@ export function localizeSpecValue(
   }
 
   // Czech ('cs')
-  text = localizeStoredVndAmounts(text, lang);
-  text = text.replace(
+  const stored = localizeStoredVndAmounts(text, lang);
+  text = stored.replace(
     /\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{4})\b/gi,
     (_, m: string, y: string) => {
       const mapped = MONTH_CS_MAP[m.toLowerCase()];
@@ -706,14 +710,11 @@ export function localizeSpecValue(
   for (const [pattern, replacement] of EN_SPEC_REPLACEMENTS) {
     text = text.replace(pattern, replacement);
   }
-  // The Czech glossary (DOS/Rate#2799) takes a value it covers whole; any
-  // other value keeps the older phrase rules.
-  const glossed = localizeCsSpecText(text);
-  if (glossed !== null) return glossed;
-  for (const [pattern, replacement] of CS_SPEC_REPLACEMENTS) {
-    text = text.replace(pattern, replacement);
-  }
-  return text;
+  // The Czech glossary (DOS/Rate#2799) takes a value it covers whole. Any
+  // other value stays as stored, in its own language, never with a Czech
+  // phrase spliced in (DOS/Rate#2800). Either way a measured number gets the
+  // Czech decimal comma.
+  return localizeMeasuredDecimals(localizeCsSpecText(text) ?? stored, lang);
 }
 
 /**
@@ -741,5 +742,8 @@ export function localizedSpecValue(
   const hasEnglishWords = (text.match(/\p{L}+/gu) ?? []).some(
     (word) => /^[a-z]{2,}$/.test(word) && !UNTRANSLATED_TOKENS.has(word)
   );
-  return text === source && hasEnglishWords ? { text, lang: 'en' } : { text };
+  // A kept English value only gains the Czech decimal comma (DOS/Rate#2800).
+  return text === localizeMeasuredDecimals(source, page) && hasEnglishWords
+    ? { text, lang: 'en' }
+    : { text };
 }

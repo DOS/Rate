@@ -70,8 +70,11 @@ const phrase = (text: string, out: string): CsRule => {
   ];
 };
 
-/** The older Czech rules, kept as they were (reworked in DOS/Rate#2800). */
-export const CS_SPEC_REPLACEMENTS: Array<[RegExp, string]> = [
+/**
+ * The older Czech phrase rules. They only run inside the glossary now, where
+ * a value must be Czech from end to end to be used (DOS/Rate#2800).
+ */
+const CS_SPEC_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\bQuad Camera\b|Cụm 4 camera/gi, 'Čtyřnásobný fotoaparát'],
   [/\bTriple Camera\b|Cụm 3 camera/gi, 'Trojitý fotoaparát'],
   [/\bDual Camera\b|Cụm camera kép/gi, 'Duální fotoaparát'],
@@ -514,9 +517,11 @@ export function applyCsGlossary(text: string): string {
 
 /**
  * The Czech reading of an already date-normalized spec value, or `null` when
- * the glossary does not cover all of it.
+ * the glossary does not cover all of it. A value is read whole or not at all
+ * (DOS/Rate#2800): a partly covered one is never returned with a Czech phrase
+ * spliced into English or Vietnamese text.
  */
 export function localizeCsSpecText(text: string): string | null {
   const out = applyCsGlossary(text);
-  return out !== text && csSpecLeftovers(out).length === 0 ? out : null;
+  return csSpecLeftovers(out).length === 0 ? out : null;
 }
