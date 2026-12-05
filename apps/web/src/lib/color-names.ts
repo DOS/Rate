@@ -35,6 +35,8 @@ const COLOR_PHRASES_EN: ReadonlyArray<readonly [string, string]> = [
   ['Bạc', 'Silver'],
   ['Nâu', 'Brown'],
   ['Kem', 'Cream'],
+  // The finish, as in "Vàng Hồng Titan": Rose Gold Titanium.
+  ['Titan', 'Titanium'],
 ];
 
 /** Lowercase, accents stripped, đ as d: "Than" and "Thân" compare equal. */

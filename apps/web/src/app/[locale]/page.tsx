@@ -118,6 +118,7 @@ import {
   resolveTvScreenSizeInch,
 } from '@/lib/product-display-title';
 import ContentText from '@/components/elementary/ContentText';
+import { localizeSpecValue } from '@/lib/spec-localizer';
 import { contentLang } from '@/lib/content-lang';
 import ClientMessages from '@/components/providers/ClientMessages';
 import JsonLd from '@/components/seo/JsonLd';
@@ -1521,7 +1522,7 @@ export default async function Home({
                       ? resolveTvScreenSizeInch(item)
                       : null;
                   const screenSpecLabel = keySpecs.screen
-                    ? String(keySpecs.screen)
+                    ? localizeSpecValue(String(keySpecs.screen), locale)
                     : tvSizeInch !== null
                       ? `${formatPlainNumber(tvSizeInch, locale)}"`
                       : '';
@@ -1543,14 +1544,17 @@ export default async function Home({
                     specs.push({
                       key: 'chip',
                       icon: <BsCpu />,
-                      label: String(keySpecs.chip),
+                      label: localizeSpecValue(String(keySpecs.chip), locale),
                     });
                   }
                   if (keySpecs.battery) {
                     specs.push({
                       key: 'battery',
                       icon: <BsBatteryHalf />,
-                      label: String(keySpecs.battery),
+                      label: localizeSpecValue(
+                        String(keySpecs.battery),
+                        locale
+                      ),
                     });
                   }
 
