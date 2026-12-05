@@ -1451,13 +1451,15 @@ export async function runMasterSpecsBackfill(
 export async function runMasterSpecsBackfillWith(
   supabase: RateSupabaseClient,
   deps: BackfillSpecsDeps,
-  options: BackfillSpecsOptions = {}
+  rawOptions: BackfillSpecsOptions = {}
 ): Promise<BackfillSpecsResult> {
-  const safeOptions = isPlainRecord(options) ? options : {};
+  const safeOptions = isPlainRecord(rawOptions) ? rawOptions : {};
+  const options = Object.create(null) as { apply?: unknown };
+  options.apply = ownProp(safeOptions, 'apply');
   if (!isPlainRecord(deps)) {
     throw new Error('runMasterSpecsBackfillWith requires a plain deps object');
   }
-  const apply = ownProp(safeOptions, 'apply') === true;
+  const apply = options.apply === true;
   const rawSeeds = ownProp(deps, 'seeds');
   const allSeeds =
     rawSeeds === undefined
