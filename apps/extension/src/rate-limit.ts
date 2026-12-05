@@ -422,7 +422,8 @@ export class LookupCooldown {
       );
       this.keyUntilMs.set(normalizedKey, nextUntil);
       const generation = this.generation;
-      const keyGeneration = this.keyGenerations.get(normalizedKey) ?? 0;
+      const keyGeneration = (this.keyGenerations.get(normalizedKey) ?? 0) + 1;
+      this.keyGenerations.set(normalizedKey, keyGeneration);
       const snapshotGenerations = new Map(this.keyGenerations);
       const stored = await this.readStore();
       if (

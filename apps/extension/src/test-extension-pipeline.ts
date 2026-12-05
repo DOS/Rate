@@ -20498,6 +20498,39 @@ async function runTests() {
           Object.prototype.hasOwnProperty.call(lastWritten, 'constructor')
       );
 
+      // Concurrent clear(key) followed by hold(header, key) where clear's readStore() resolves after hold finishes
+      const clearHoldResolvers: Array<(v: unknown) => void> = [];
+      let clearHoldWritten: unknown;
+      const clearThenHold = new LookupCooldown(
+        {
+          get: () => new Promise((resolve) => clearHoldResolvers.push(resolve)),
+          set: async (v: number) => {
+            clearHoldWritten = v;
+          },
+        },
+        () => clock
+      );
+      const slowClearSameKey = clearThenHold.clear('__proto__');
+      const fasterHoldSameKey = clearThenHold.hold('25', '__proto__');
+      assert.equal(clearHoldResolvers.length, 2);
+      clearHoldResolvers[1]!(Object.create(null));
+      assert.equal(await fasterHoldSameKey, 25);
+      clearHoldResolvers[0]!(
+        JSON.parse(`{"__proto__":${String(clock + 60_000)}}`)
+      );
+      await slowClearSameKey;
+      const pendingVerify = clearThenHold.secondsLeft('__proto__');
+      assert.equal(clearHoldResolvers.length, 3);
+      clearHoldResolvers[2]!(clearHoldWritten);
+      assert.equal(await pendingVerify, 25);
+      assert.ok(
+        typeof clearHoldWritten === 'object' &&
+          clearHoldWritten !== null &&
+          Object.prototype.hasOwnProperty.call(clearHoldWritten, '__proto__') &&
+          (clearHoldWritten as Record<string, unknown>)['__proto__'] ===
+            clock + 25_000
+      );
+
       // Malformed stores and now callbacks never throw
       for (const badStore of [
         null,
