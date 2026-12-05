@@ -529,6 +529,80 @@ async function testPrototypePollutionGuards(): Promise<void> {
       historyCallClean.invocationKey,
       'polluted Object.prototype currency/availability/price_original must not change price history cache key'
     );
+
+    // 5. Regression (#2879 / #366 / #453 / #464): collections exceeding 500 items
+    // (such as 1,050+ offers paging past PostgREST 1000-row cap) must NOT be truncated.
+    await withPollutedPrototypes(
+      {
+        currency: 'PCT',
+        availability: 'out_of_stock',
+        verdict: 'fake',
+      },
+      {
+        1051: {
+          id: 'polluted-hole-offer',
+          price_current: 1,
+          platform: 'shopee',
+          merchant: { name: 'Evil', is_official: false },
+        },
+      },
+      async () => {
+        const offers1051: Record<string, unknown>[] = [];
+        for (let i = 0; i < 1050; i += 1) {
+          offers1051.push({
+            id: `off-${i}`,
+            price_current: 1_000_000,
+            platform: 'shopee',
+            availability: 'in_stock',
+            merchant: { name: `Shop ${i}`, is_official: false },
+          });
+        }
+        // Index 1050 (beyond 1000-row cap) carries lower price; index 1051 is a sparse hole.
+        offers1051[1050] = {
+          id: 'off-1050',
+          price_current: 500_000,
+          platform: 'shopee',
+          availability: 'in_stock',
+          merchant: { name: 'Shop 1050', is_official: false },
+        };
+        offers1051.length = 1052;
+
+        const beforeLargeHistory = captured.length;
+        const largeHistory = await getCachedMasterProductPriceHistory(
+          '11111111-1111-4111-8111-111111110007',
+          offers1051 as never
+        );
+        const largeHistoryCall = captured[beforeLargeHistory];
+        assert.ok(largeHistoryCall);
+        assert.equal(
+          largeHistoryCall.invocationKey.includes('offers:1051:'),
+          true,
+          'getCachedMasterProductPriceHistory must preserve all 1,051 dense offers and skip sparse hole'
+        );
+        assert.equal(largeHistory.currentMinPrice, 500_000);
+
+        const reviews1051: Record<string, unknown>[] = [];
+        for (let i = 0; i < 1051; i += 1) {
+          reviews1051.push({
+            id: `rev-${i}`,
+            include_in_rating: true,
+          });
+        }
+        reviews1051.length = 1052;
+        const beforeLargeSummary = captured.length;
+        await getCachedMasterProductReviewSummary(
+          '11111111-1111-4111-8111-111111110008',
+          reviews1051 as never
+        );
+        const largeSummaryCall = captured[beforeLargeSummary];
+        assert.ok(largeSummaryCall);
+        assert.equal(
+          largeSummaryCall.invocationKey.includes('reviews:1051:'),
+          true,
+          'getCachedMasterProductReviewSummary must preserve all 1,051 dense reviews and skip sparse hole'
+        );
+      }
+    );
   });
 }
 

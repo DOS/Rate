@@ -259,7 +259,8 @@ const UNSAFE_OBJECT_KEYS_LOWER = new Set([
 ]);
 const MAX_SANITIZE_DEPTH = 6;
 const MAX_SANITIZE_KEYS = 60;
-const MAX_SANITIZE_ARRAY_ITEMS = 200;
+const MAX_SANITIZE_ARRAY_ITEMS = 5_000;
+const MAX_SANITIZE_COLLECTION_ITEMS = 20_000;
 
 function isUnsafeObjectKey(key: string): boolean {
   return UNSAFE_OBJECT_KEYS_LOWER.has(key.toLowerCase());
@@ -979,7 +980,10 @@ export const getCachedMasterProductReviewSummary = cache(
       });
     }
     const safeReviews = Array.isArray(existingReviews)
-      ? collectSanitizedPlainRecords(existingReviews, 500)
+      ? collectSanitizedPlainRecords(
+          existingReviews,
+          MAX_SANITIZE_COLLECTION_ITEMS
+        )
       : undefined;
     const reviewsKey = safeReviews
       ? `reviews:${safeReviews.length}:${safeReviews
@@ -1033,7 +1037,10 @@ export const getCachedMasterProductPriceHistory = cache(
       });
     }
     const safeOffers = Array.isArray(existingOffers)
-      ? collectSanitizedPlainRecords(existingOffers, 500)
+      ? collectSanitizedPlainRecords(
+          existingOffers,
+          MAX_SANITIZE_COLLECTION_ITEMS
+        )
       : undefined;
     const offersKey = safeOffers
       ? `offers:${safeOffers.length}:${createHash('sha256')
