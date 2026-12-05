@@ -71,7 +71,7 @@ class PerfBudgetReporter implements Reporter {
     if (process.env.GITHUB_ACTIONS) {
       for (const message of warnings) {
         process.stdout.write(
-          `::warning title=Perf budget headroom::${message}\n`
+          `\n::warning title=Perf budget headroom::${message}\n`
         );
       }
     }
