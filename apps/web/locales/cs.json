@@ -620,9 +620,9 @@
     "brandFilterAria": "Filtrovat podle značky",
     "priceAll": "Všechny cenové hladiny",
     "priceSegmentAria": "Filtrovat podle ceny",
-    "priceUnder15": "Do 15M VND",
-    "price15to25": "15M - 25M VND",
-    "priceOver25": "Nad 25M VND",
+    "priceUnder15": "Do 15 mil. ₫",
+    "price15to25": "15 - 25 mil. ₫",
+    "priceOver25": "Nad 25 mil. ₫",
     "podiumTitle": "Top 3 v kategorii (bez falešných recenzí)",
     "rank1Label": "Šampion #1",
     "rank2Label": "2. místo",
@@ -849,7 +849,7 @@
     "sponsorshipBadgeSponsoredBalanced": "Sponzorováno",
     "sponsorshipBadgeSponsoredPromo": "Reklama",
     "sponsorshipBadgeIncentivized": "Za odměnu / výhodu",
-    "sponsorshipBadgeAffiliate": "Affiliate marketing",
+    "sponsorshipBadgeAffiliate": "Partnerský marketing",
     "starAnomalyWarning": "Neobvyklé rozložení hvězdiček: {fiveStarPct} % recenzí má plných 5 hvězdiček ({lowEffortPct} % jen s hvězdičkami nebo bez podrobností o zkušenosti)",
     "weightExplanationShippingOnly": "Odhad 0,00x pro produkt: jen komentář k doručení/balení (přesunuto do skóre prodejce)",
     "weightExplanationFiller": "Odhad 0,00x: komentář kvůli odměnám / bez popisu zkušenosti s produktem",
@@ -1169,7 +1169,7 @@
     "comboDuplicateSlugError": "Tento produkt už ve výběru máte.",
     "comboMaxItemsError": "Najednou lze optimalizovat nejvýše {max} produktů.",
     "comboQuickPickLabel": "Rychlý výběr z hlídaných cen a katalogu:",
-    "comboOfficialOnlyLabel": "Pouze Official Mall",
+    "comboOfficialOnlyLabel": "Pouze oficiální obchody",
     "comboMinTrustLabel": "Min. skóre důvěry",
     "comboMaxStoresLabel": "Max. počet obchodů",
     "comboShippingPerStoreLabel": "Poštovné na obchod (₫)",
@@ -1288,7 +1288,7 @@
     "spreadPctBadge": "Rozdíl {pct} %",
     "emptyBudgetText": "V rozpočtu ≤ {budget} ₫ nebyly nalezeny žádné produkty.",
     "resetBudgetBtn": "Obnovit filtr rozpočtu",
-    "rankDealBadge": "#{rank} Deal",
+    "rankDealBadge": "#{rank} Nabídka",
     "labNoScore": "Experti: N/A",
     "spreadSavingsBadge": "Úspora mezi platformami {amount} ₫",
     "spreadSavingsBadgeCurrency": "Úspora mezi platformami {amount}",
@@ -1419,7 +1419,7 @@
     "allPlatforms": "Všechny platformy",
     "platformFilterAria": "Filtrovat podle tržiště",
     "seedingFilterAria": "Filtrovat podle rizika recenzí",
-    "officialMallOnly": "Pouze Official Mall",
+    "officialMallOnly": "Pouze oficiální obchody",
     "riskFilterLabel": "Úroveň důvěry:",
     "riskAll": "Všechny úrovně",
     "riskSafe": "Bezpečné (>= 80)",
@@ -1671,7 +1671,7 @@
     "offersCopyMd": "Kopírovat ceník Markdown",
     "offersExportCsv": "Exportovat ceník CSV",
     "offersExportJson": "Exportovat JSON",
-    "offersOfficialOnlyBtn": "✓ Pouze Official Mall",
+    "offersOfficialOnlyBtn": "✓ Pouze oficiální obchody",
     "oVnaBtn": "✓ Pouze VN/A",
     "oVna": "Oficiální VN/A",
     "oImp": "Dovoz",
@@ -1876,7 +1876,7 @@
     "orgFoundedPrefix": "Založeno",
     "orgOfficialWebsiteLink": "Oficiální web",
     "relatedEntitiesHeading": "Partneři a propojené subjekty",
-    "relatedForward_developed_by": "Developer",
+    "relatedForward_developed_by": "Vývojář",
     "relatedForward_built_by": "Hlavní dodavatel stavby",
     "relatedForward_managed_by": "Správa nemovitostí",
     "relatedForward_issued_by": "Vydavatel",
@@ -2018,7 +2018,7 @@
     "scoreTieLabel": "Vyrovnané",
     "dosafeRiskLabel": "Riziko podvodu (DOSafe)",
     "reviewRiskLabel": "Riziko recenzí",
-    "officialMallBadge": "Official Mall",
+    "officialMallBadge": "Oficiální obchod",
     "authenticBadge": "Autentická recenze",
     "starsAria": "{count} z 5 hvězdiček",
     "reviewRiskNoData": "Nedostatek dat",
@@ -2569,10 +2569,10 @@
         "subtitle": "Prozkoumejte standardizované technické parametry, porovnejte ceny napříč tržišti a filtrujte ověřené recenze pomocí AI",
         "searchPlaceholder": "Hledat model, čipset (např. iPhone 16, Snapdragon 8 Gen 3)...",
         "presets": {
-          "under-7m": "Pod 7M VND",
-          "7m-15m": "7M - 15M VND",
-          "15m-25m": "15M - 25M VND",
-          "over-25m": "Nad 25M VND"
+          "under-7m": "Pod 7 mil. ₫",
+          "7m-15m": "7 - 15 mil. ₫",
+          "15m-25m": "15 - 25 mil. ₫",
+          "over-25m": "Nad 25 mil. ₫"
         },
         "features": {
           "has5g": {
@@ -2606,13 +2606,13 @@
         "subtitle": "Porovnejte standardizované technické parametry a ceny tabletů napříč e-commerce tržišti",
         "searchPlaceholder": "Hledat iPad, Galaxy Tab, Xiaomi Pad...",
         "presets": {
-          "under-10m": "Pod 10M VND",
-          "10m-20m": "10M - 20M VND",
-          "over-20m": "Nad 20M VND"
+          "under-10m": "Pod 10 mil. ₫",
+          "10m-20m": "10 - 20 mil. ₫",
+          "over-20m": "Nad 20 mil. ₫"
         },
         "features": {
           "has5g": {
-            "label": "5G / Cellular",
+            "label": "5G / mobilní data",
             "desc": "Podpora SIM / eSIM mobilního připojení 5G"
           },
           "highRefresh": {
@@ -2630,9 +2630,9 @@
         "subtitle": "Porovnejte standardizované hardwarové konfigurace a ověřenou historii cen notebooků",
         "searchPlaceholder": "Hledat MacBook, ThinkPad, ASUS ROG, Dell XPS...",
         "presets": {
-          "under-15m": "Pod 15M VND",
-          "15m-30m": "15M - 30M VND",
-          "over-30m": "Nad 30M VND"
+          "under-15m": "Pod 15 mil. ₫",
+          "15m-30m": "15 - 30 mil. ₫",
+          "over-30m": "Nad 30 mil. ₫"
         },
         "features": {
           "highRefresh": {
@@ -2650,10 +2650,10 @@
         "subtitle": "Porovnejte zdravotní senzory, voděodolnost, dvoupásmovou GPS a oficiální historii cen chytrých hodinek",
         "searchPlaceholder": "Hledat Apple Watch, Galaxy Watch, Garmin, Xiaomi Watch, Huawei Watch...",
         "presets": {
-          "under-3m": "Pod 3M VND",
-          "3m-8m": "3M - 8M VND",
-          "8m-15m": "8M - 15M VND",
-          "over-15m": "Nad 15M VND"
+          "under-3m": "Pod 3 mil. ₫",
+          "3m-8m": "3 - 8 mil. ₫",
+          "8m-15m": "8 - 15 mil. ₫",
+          "over-15m": "Nad 15 mil. ₫"
         },
         "features": {
           "has5g": {
@@ -2675,10 +2675,10 @@
         "subtitle": "Porovnejte aktivní potlačení hluku (ANC), Hi-Res kodeky (LDAC/aptX), výdrž baterie a skutečné ceny napříč tržišti",
         "searchPlaceholder": "Hledat AirPods Pro, Sony WF-1000XM5, Galaxy Buds, Bose, Sennheiser...",
         "presets": {
-          "under-1m": "Pod 1M VND",
-          "1m-3m": "1M - 3M VND",
-          "3m-6m": "3M - 6M VND",
-          "over-6m": "Nad 6M VND"
+          "under-1m": "Pod 1 mil. ₫",
+          "1m-3m": "1 - 3 mil. ₫",
+          "3m-6m": "3 - 6 mil. ₫",
+          "over-6m": "Nad 6 mil. ₫"
         },
         "features": {
           "fastCharge": {
@@ -2692,9 +2692,9 @@
         "subtitle": "Porovnejte kvalitu obrazu, zvuk, chytrý systém a skutečné ceny napříč tržišti",
         "searchPlaceholder": "Hledat Samsung QLED, LG OLED, Sony Bravia, TCL...",
         "presets": {
-          "under-10m": "Pod 10M VND",
-          "10m-20m": "10M - 20M VND",
-          "over-20m": "Nad 20M VND"
+          "under-10m": "Pod 10 mil. ₫",
+          "10m-20m": "10 - 20 mil. ₫",
+          "over-20m": "Nad 20 mil. ₫"
         },
         "features": {}
       },
@@ -2703,9 +2703,9 @@
         "subtitle": "Porovnejte chladicí výkon, úsporu energie Inverter, hlučnost a skutečné ceny",
         "searchPlaceholder": "Hledat Daikin Inverter, Panasonic, LG Dual Cool, Casper...",
         "presets": {
-          "under-8m": "Pod 8M VND",
-          "8m-15m": "8M - 15M VND",
-          "over-15m": "Nad 15M VND"
+          "under-8m": "Pod 8 mil. ₫",
+          "8m-15m": "8 - 15 mil. ₫",
+          "over-15m": "Nad 15 mil. ₫"
         },
         "features": {}
       },
@@ -2714,9 +2714,9 @@
         "subtitle": "Porovnejte využitelný objem, úsporu energie, hlučnost a ověřené ceny ledniček",
         "searchPlaceholder": "Hledat Samsung Bespoke, LG, Panasonic, Toshiba, Hitachi...",
         "presets": {
-          "under-10m": "Pod 10M VND",
-          "10m-20m": "10M - 20M VND",
-          "over-20m": "Nad 20M VND"
+          "under-10m": "Pod 10 mil. ₫",
+          "10m-20m": "10 - 20 mil. ₫",
+          "over-20m": "Nad 20 mil. ₫"
         },
         "features": {}
       },
@@ -2725,9 +2725,9 @@
         "subtitle": "Porovnejte kvalitu praní, hlučnost odstřeďování, spotřebu a ověřené ceny praček",
         "searchPlaceholder": "Hledat LG AI DD, Electrolux, Samsung EcoBubble, Toshiba...",
         "presets": {
-          "under-8m": "Pod 8M VND",
-          "8m-15m": "8M - 15M VND",
-          "over-15m": "Nad 15M VND"
+          "under-8m": "Pod 8 mil. ₫",
+          "8m-15m": "8 - 15 mil. ₫",
+          "over-15m": "Nad 15 mil. ₫"
         },
         "features": {}
       },
@@ -2736,9 +2736,9 @@
         "subtitle": "Porovnejte filtraci HEPA/CADR, cenu výměny filtrů, hlučnost a skutečné ceny",
         "searchPlaceholder": "Hledat Xiaomi Air Purifier, Sharp, Coway, Philips, Dyson...",
         "presets": {
-          "under-3m": "Pod 3M VND",
-          "3m-7m": "3M - 7M VND",
-          "over-7m": "Nad 7M VND"
+          "under-3m": "Pod 3 mil. ₫",
+          "3m-7m": "3 - 7 mil. ₫",
+          "over-7m": "Nad 7 mil. ₫"
         },
         "features": {}
       },
@@ -2754,9 +2754,9 @@
         "subtitle": "Porovnejte tarify optického internetu, rychlost podpory a transparentní měsíční ceny",
         "searchPlaceholder": "Hledat VNPT Home, FPT Telecom Sky, Viettel Fiber...",
         "presets": {
-          "under-200k": "Pod 200K VND",
-          "200k-350k": "200K - 350K VND",
-          "over-350k": "Nad 350K VND"
+          "under-200k": "Pod 200 tis. ₫",
+          "200k-350k": "200 - 350 tis. ₫",
+          "over-350k": "Nad 350 tis. ₫"
         },
         "features": {}
       },
@@ -2765,9 +2765,9 @@
         "subtitle": "Ověřte reálné ceny a komunitní recenze účinnosti, složení a bezpečnosti",
         "searchPlaceholder": "Hledat Omega-3, Collagen, Vitamin D3, Blackmores...",
         "presets": {
-          "under-300k": "Pod 300K VND",
-          "300k-800k": "300K - 800K VND",
-          "over-800k": "Nad 800K VND"
+          "under-300k": "Pod 300 tis. ₫",
+          "300k-800k": "300 - 800 tis. ₫",
+          "over-800k": "Nad 800 tis. ₫"
         },
         "features": {}
       },
@@ -2776,9 +2776,9 @@
         "subtitle": "Porovnejte ceny originální kosmetiky a ověřené recenze složení a snášenlivosti",
         "searchPlaceholder": "Hledat La Roche-Posay, Bioderma, CeraVe, krém...",
         "presets": {
-          "under-300k": "Pod 300K VND",
-          "300k-800k": "300K - 800K VND",
-          "over-800k": "Nad 800K VND"
+          "under-300k": "Pod 300 tis. ₫",
+          "300k-800k": "300 - 800 tis. ₫",
+          "over-800k": "Nad 800 tis. ₫"
         },
         "features": {}
       },
@@ -2787,9 +2787,9 @@
         "subtitle": "Porovnejte ceny mléka, plen a výbavy s recenzemi rodičů na bezpečnost",
         "searchPlaceholder": "Hledat Huggies, Merries, Aptamil, Enfamil...",
         "presets": {
-          "under-300k": "Pod 300K VND",
-          "300k-1m": "300K - 1M VND",
-          "over-1m": "Nad 1M VND"
+          "under-300k": "Pod 300 tis. ₫",
+          "300k-1m": "300 tis. - 1 mil. ₫",
+          "over-1m": "Nad 1 mil. ₫"
         },
         "features": {}
       },
@@ -2798,9 +2798,9 @@
         "subtitle": "Ověřená hodnocení hostů na kvalitu jídel, hygienu, obsluhu a útratu",
         "searchPlaceholder": "Hledat restauraci, kuchyni, čtvrť nebo město...",
         "presets": {
-          "under-200k": "Pod 200K/os.",
-          "200k-500k": "200K - 500K/os.",
-          "over-500k": "Nad 500K/os."
+          "under-200k": "Pod 200 tis. ₫/os.",
+          "200k-500k": "200 - 500 tis. ₫/os.",
+          "over-500k": "Nad 500 tis. ₫/os."
         },
         "features": {}
       },
@@ -2809,9 +2809,9 @@
         "subtitle": "Hodnocení kvality nápojů, prostředí pro práci, obsluhy a útraty na osobu",
         "searchPlaceholder": "Hledat kavárnu, čajovnu, pražírnu, lokalitu...",
         "presets": {
-          "under-60k": "Pod 60K/os.",
-          "60k-120k": "60K - 120K/os.",
-          "over-120k": "Nad 120K/os."
+          "under-60k": "Pod 60 tis. ₫/os.",
+          "60k-120k": "60 - 120 tis. ₫/os.",
+          "over-120k": "Nad 120 tis. ₫/os."
         },
         "features": {}
       },
@@ -2820,9 +2820,9 @@
         "subtitle": "Porovnejte kvalitu pokojů, čistotu, polohu a orientační ceny za noc",
         "searchPlaceholder": "Hledat hotel, resort, ulici nebo lokalitu...",
         "presets": {
-          "under-1m": "Pod 1M/noc",
-          "1m-3m": "1M - 3M/noc",
-          "over-3m": "Nad 3M/noc"
+          "under-1m": "Pod 1 mil. ₫/noc",
+          "1m-3m": "1 - 3 mil. ₫/noc",
+          "over-3m": "Nad 3 mil. ₫/noc"
         },
         "features": {}
       },
@@ -2831,9 +2831,9 @@
         "subtitle": "Hodnocení pobytů podle čistoty, služeb, polohy a orientační ceny za noc",
         "searchPlaceholder": "Hledat homestay, vilu, Da Lat, Sa Pa...",
         "presets": {
-          "under-800k": "Pod 800K/noc",
-          "800k-2m": "800K - 2M/noc",
-          "over-2m": "Nad 2M/noc"
+          "under-800k": "Pod 800 tis. ₫/noc",
+          "800k-2m": "800 tis. - 2 mil. ₫/noc",
+          "over-2m": "Nad 2 mil. ₫/noc"
         },
         "features": {}
       },
@@ -2842,9 +2842,9 @@
         "subtitle": "Hodnocení kvality ošetření, sterilizace, přístupu personálu a orientačních cen zubních klinik",
         "searchPlaceholder": "Hledat zubní kliniku, rovnátka, implantát, lokalitu...",
         "presets": {
-          "under-500k": "Pod 500K",
-          "500k-5m": "500K - 5M",
-          "over-5m": "Nad 5M"
+          "under-500k": "Pod 500 tis. ₫",
+          "500k-5m": "500 tis. - 5 mil. ₫",
+          "over-5m": "Nad 5 mil. ₫"
         },
         "features": {}
       },
@@ -2853,9 +2853,9 @@
         "subtitle": "Hodnocení vybavení, lekcí, hygieny, trenérů a orientačních cen členství",
         "searchPlaceholder": "Hledat posilovnu, jógu, fitness, lokalitu...",
         "presets": {
-          "under-500k": "Pod 500K",
-          "500k-2m": "500K - 2M",
-          "over-2m": "Nad 2M"
+          "under-500k": "Pod 500 tis. ₫",
+          "500k-2m": "500 tis. - 2 mil. ₫",
+          "over-2m": "Nad 2 mil. ₫"
         },
         "features": {}
       },
@@ -2864,9 +2864,9 @@
         "subtitle": "Hodnocení účinnosti ošetření, hygieny, konzultací bez nátlaku a transparentnosti cen",
         "searchPlaceholder": "Hledat spa, estetickou kliniku, péči o pleť, lokalitu...",
         "presets": {
-          "under-500k": "Pod 500K",
-          "500k-3m": "500K - 3M",
-          "over-3m": "Nad 3M"
+          "under-500k": "Pod 500 tis. ₫",
+          "500k-3m": "500 tis. - 3 mil. ₫",
+          "over-3m": "Nad 3 mil. ₫"
         },
         "features": {}
       },
@@ -2875,9 +2875,9 @@
         "subtitle": "Hodnocení kvality výuky, lektorů, osnov, rozvrhu a poměru ceny a přínosu",
         "searchPlaceholder": "Hledat jazykovou školu, IELTS, TOEIC, lokalitu...",
         "presets": {
-          "under-5m": "Pod 5M",
-          "5m-15m": "5M - 15M",
-          "over-15m": "Nad 15M"
+          "under-5m": "Pod 5 mil. ₫",
+          "5m-15m": "5 - 15 mil. ₫",
+          "over-15m": "Nad 15 mil. ₫"
         },
         "features": {}
       },
@@ -2886,9 +2886,9 @@
         "subtitle": "Porovnání cashbacku, výhod, ročních poplatků, úroků, rychlosti schválení a správy v aplikaci",
         "searchPlaceholder": "Hledat kreditní karty VPBank, VIB, Techcombank, HSBC...",
         "presets": {
-          "under-500k": "Pod 500K/rok",
-          "500k-1500k": "500K - 1,5M/rok",
-          "over-1500k": "Nad 1,5M/rok"
+          "under-500k": "Pod 500 tis. ₫/rok",
+          "500k-1500k": "500 tis. - 1,5 mil. ₫/rok",
+          "over-1500k": "Nad 1,5 mil. ₫/rok"
         },
         "features": {}
       },
@@ -2897,9 +2897,9 @@
         "subtitle": "Porovnejte kvalitu panelu, přesnost barev, obnovovací frekvenci, porty a ověřené ceny monitorů",
         "searchPlaceholder": "Hledejte Dell UltraSharp, LG UltraGear, ASUS ProArt, Odyssey...",
         "presets": {
-          "under-5m": "Pod 5 mil. VND",
-          "5m-12m": "5 - 12 mil. VND",
-          "over-12m": "Nad 12 mil. VND"
+          "under-5m": "Pod 5 mil. ₫",
+          "5m-12m": "5 - 12 mil. ₫",
+          "over-12m": "Nad 12 mil. ₫"
         },
         "features": {}
       },
@@ -2908,9 +2908,9 @@
         "subtitle": "Porovnejte kvalitu fotek a videa, rychlost ostření, ergonomii, výdrž baterie a reálné ceny",
         "searchPlaceholder": "Hledejte Sony Alpha, Canon EOS, Fujifilm X, GoPro, DJI...",
         "presets": {
-          "under-15m": "Pod 15 mil. VND",
-          "15m-35m": "15 - 35 mil. VND",
-          "over-35m": "Nad 35 mil. VND"
+          "under-15m": "Pod 15 mil. ₫",
+          "15m-35m": "15 - 35 mil. ₫",
+          "over-35m": "Nad 35 mil. ₫"
         },
         "features": {}
       },
@@ -2919,9 +2919,9 @@
         "subtitle": "Porovnejte výkon, dostupnost, rychlost sítě a NVMe SSD, technickou podporu a měsíční ceny",
         "searchPlaceholder": "Hledejte Nhan Hoa, P.A Viet Nam, HOSTVN, BKNS, Long Van...",
         "presets": {
-          "under-200k": "Pod 200K/měs.",
-          "200k-600k": "200K - 600K/měs.",
-          "over-600k": "Nad 600K/měs."
+          "under-200k": "Pod 200 tis. ₫/měs.",
+          "200k-600k": "200 - 600 tis. ₫/měs.",
+          "over-600k": "Nad 600 tis. ₫/měs."
         },
         "features": {}
       },
@@ -2994,10 +2994,10 @@
       "chipKeyword": "Klíčové slovo: \"{query}\"",
       "chipBrand": "Značka: {brand}",
       "chipPrice": "Cena: {min} - {max}",
-      "chipPriceZero": "0 VND",
-      "chipPriceThousand": "{amount}K VND",
-      "chipPriceMillion": "{amount}M VND",
-      "chipPriceMillionPlus": "{amount}M+ VND",
+      "chipPriceZero": "0 ₫",
+      "chipPriceThousand": "{amount} tis. ₫",
+      "chipPriceMillion": "{amount} mil. ₫",
+      "chipPriceMillionPlus": "{amount}+ mil. ₫",
       "searchLabel": "Klíčové slovo",
       "brandLabel": "Značka",
       "searchBtn": "Hledat",
@@ -3007,7 +3007,7 @@
       "foundSuffix": "/ {total, plural, one {# normalizovaný produkt} few {# normalizované produkty} other {# normalizovaných produktů}}",
       "quickCompare3": "Rychle porovnat 3",
       "quickCompare2": "Rychle porovnat 2",
-      "versus1v1Badge": "1v1: {brandA} vs {brandB}",
+      "versus1v1Badge": "Souboj 1:1: {brandA} vs {brandB}",
       "leaderboardBadge": "Žebříček",
       "sortByPrefix": "Řazení: {label}",
       "radarBannerBadge": "Ceny pod mediánem a falešné slevy ({title})",
@@ -3087,10 +3087,10 @@
       "minPriceAria": "Minimální cena",
       "maxPriceAria": "Maximální cena",
       "closeAria": "Zavřít filtry",
-      "priceMillionUnit": "M VND",
+      "priceMillionUnit": "mil. ₫",
       "priceMillionSpoken": "milionů VND",
       "organizationHeader": "Organizace",
-      "rel_developed_by": "Developer",
+      "rel_developed_by": "Vývojář",
       "rel_built_by": "Hlavní dodavatel",
       "rel_managed_by": "Správa nemovitostí",
       "rel_issued_by": "Vydavatel",

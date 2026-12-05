@@ -230,6 +230,18 @@ async function runCatalogSyncGuardsAndI18nSuite() {
     );
     if (locale === 'vi') {
       assert.match(sidebarHtml, /tr ₫/);
+    } else if (locale === 'cs') {
+      assert.match(sidebarHtml, /mil\. ₫/);
+      assert.doesNotMatch(
+        sidebarHtml,
+        /M VND/,
+        `${locale}: no English "M VND"`
+      );
+      assert.doesNotMatch(
+        sidebarHtml,
+        /tr ₫/,
+        `${locale}: RangeSlider must not leak Vietnamese "tr ₫"`
+      );
     } else {
       assert.match(sidebarHtml, /M VND/);
       assert.doesNotMatch(
@@ -613,11 +625,11 @@ async function runCatalogSyncGuardsAndI18nSuite() {
   );
   assert.equal(
     formatCatalogPriceChip(0, 7_000_000, 50, tCs as never),
-    'Cena: 0 VND - 7M VND'
+    'Cena: 0 ₫ - 7 mil. ₫'
   );
   assert.equal(
     formatCatalogPriceChip(25_000_000, 0, 50, tCs as never),
-    'Cena: 25M VND - 50M+ VND'
+    'Cena: 25 mil. ₫ - 50+ mil. ₫'
   );
 
   const mdVi = buildCatalogMarkdown(
