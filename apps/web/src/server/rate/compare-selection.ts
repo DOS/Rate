@@ -1,5 +1,6 @@
 import 'server-only';
 import { cache } from 'react';
+import type { MasterProduct } from '@repo/shared-data';
 import { compareCategoryParam } from '@/lib/compare-params';
 import type { ItemCatalogRow } from '@/lib/item-directory';
 import { dedupeCompareTargets, parseCompareToken } from '@/lib/item-compare';
@@ -23,21 +24,163 @@ import { ITEM_VARIANT_SLUG_SUFFIX } from './item-model';
 
 type CompareSearchParams = Record<string, string | string[] | undefined>;
 
-export function parseCompareSlugs(value?: string | string[]): string[] {
-  const csv = Array.isArray(value) ? value[0] : value;
-  if (!csv) return [];
-  return Array.from(
-    new Set(
-      csv
-        .split(',')
-        .map((slug) => slug.trim())
-        .filter(Boolean)
-    )
-  ).slice(0, 4);
+const MAX_COMPARE_COLUMNS = 4;
+const UNSAFE_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+]);
+
+function isUnsafeObjectKey(key: string): boolean {
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
-function validMasterSlug(slug: string) {
-  return slug.length > 0 && sanitizeCachedProductSlug(slug) === slug;
+function isUnsafeCompareToken(token: string): boolean {
+  const trimmed = token.trim();
+  if (!trimmed || isUnsafeObjectKey(trimmed)) return true;
+  if (isUnsafeObjectKey(parseCompareToken(trimmed).slug)) return true;
+  const atIndex = trimmed.indexOf('@');
+  if (atIndex !== -1) {
+    const base = trimmed.slice(0, atIndex).trim();
+    const variant = trimmed.slice(atIndex + 1).trim();
+    if (isUnsafeObjectKey(base) || isUnsafeObjectKey(variant)) return true;
+  }
+  return false;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(record: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(record, key)
+    ? record[key]
+    : undefined;
+}
+
+function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
+  return Object.prototype.hasOwnProperty.call(arr, index);
+}
+
+function denseArrayElements(value: unknown): unknown[] {
+  if (!Array.isArray(value)) return [];
+  const out: unknown[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    if (hasOwnIndex(value, i)) {
+      out.push(value[i]);
+    }
+  }
+  return out;
+}
+
+function readFirstOwnString(value: unknown): string | undefined {
+  const first = Array.isArray(value)
+    ? hasOwnIndex(value, 0)
+      ? value[0]
+      : undefined
+    : value;
+  return typeof first === 'string' && first.length > 0 ? first : undefined;
+}
+
+function readParamsMap(params: unknown): Map<string, unknown> {
+  const out = new Map<string, unknown>();
+  if (!isPlainRecord(params)) return out;
+  for (const key of Object.keys(params)) {
+    if (isUnsafeObjectKey(key)) continue;
+    out.set(key, ownProp(params, key));
+  }
+  return out;
+}
+
+function readDbResult(raw: unknown): {
+  data: unknown;
+  error: unknown;
+  count: unknown;
+} {
+  if (!isPlainRecord(raw)) {
+    return { data: undefined, error: undefined, count: undefined };
+  }
+  return {
+    data: ownProp(raw, 'data'),
+    error: ownProp(raw, 'error'),
+    count: ownProp(raw, 'count'),
+  };
+}
+
+function filterSafeMasterProducts(value: unknown): MasterProduct[] {
+  const out: MasterProduct[] = [];
+  for (const entry of denseArrayElements(value)) {
+    if (!isPlainRecord(entry)) continue;
+    const slug = ownProp(entry, 'slug');
+    if (typeof slug !== 'string' || !slug || isUnsafeObjectKey(slug)) {
+      continue;
+    }
+    out.push(entry as unknown as MasterProduct);
+  }
+  return out;
+}
+
+function safeProductCategorySlug(product: MasterProduct) {
+  const record = product as unknown as Record<string, unknown>;
+  const rawMeta = ownProp(record, 'metadata');
+  const rawSpecs = ownProp(record, 'specifications');
+  const metaCategory = isPlainRecord(rawMeta)
+    ? ownProp(rawMeta, 'category_slug')
+    : undefined;
+  const specCategory = isPlainRecord(rawSpecs)
+    ? ownProp(rawSpecs, 'category_slug')
+    : undefined;
+  const rawName = ownProp(record, 'name');
+  const rawModel = ownProp(record, 'model');
+  const rawCategoryId = ownProp(record, 'category_id');
+  const rawSlug = ownProp(record, 'slug');
+
+  return getMasterProductCategorySlug({
+    slug: typeof rawSlug === 'string' ? rawSlug : '',
+    name: typeof rawName === 'string' ? rawName : null,
+    model: typeof rawModel === 'string' ? rawModel : null,
+    category_id: typeof rawCategoryId === 'string' ? rawCategoryId : null,
+    metadata:
+      typeof metaCategory === 'string' ? { category_slug: metaCategory } : null,
+    specifications:
+      typeof specCategory === 'string' ? { category_slug: specCategory } : null,
+  });
+}
+
+export function parseCompareSlugs(value?: string | string[]): string[] {
+  const csv = readFirstOwnString(value);
+  if (!csv) return [];
+  const uniqueSlugs: string[] = [];
+  const seen = new Set<string>();
+  for (const part of csv.split(',')) {
+    const slug = part.trim();
+    if (!slug || isUnsafeCompareToken(slug) || seen.has(slug)) {
+      continue;
+    }
+    seen.add(slug);
+    uniqueSlugs.push(slug);
+    if (uniqueSlugs.length >= MAX_COMPARE_COLUMNS) break;
+  }
+  return uniqueSlugs;
+}
+
+function validMasterSlug(slug: string): boolean {
+  return (
+    typeof slug === 'string' &&
+    slug.length > 0 &&
+    !isUnsafeObjectKey(slug) &&
+    sanitizeCachedProductSlug(slug) === slug
+  );
 }
 
 function regexLiteral(value: string) {
@@ -45,16 +188,22 @@ function regexLiteral(value: string) {
 }
 
 /** A pin or represented-master hint names an exact catalogue row. */
-function legacyTarget(token: string, params: CompareSearchParams) {
+function legacyTarget(token: string, paramsMap: ReadonlyMap<string, unknown>) {
+  if (typeof token !== 'string') return null;
   const { slug, variantKey } = parseCompareToken(token);
   if (
+    !slug ||
+    isUnsafeObjectKey(slug) ||
+    (variantKey && isUnsafeObjectKey(variantKey)) ||
     slug.includes('..') ||
     slug.endsWith('.') ||
     (!variantKey && !validMasterSlug(slug))
-  )
+  ) {
     return null;
-  const value = params[`variant.${token.toLowerCase()}`];
-  const hint = (Array.isArray(value) ? value[0] : value)?.toLowerCase() ?? '';
+  }
+  const hintKey = `variant.${token.toLowerCase()}`;
+  const rawHint = readFirstOwnString(paramsMap.get(hintKey));
+  const hint = rawHint ? rawHint.toLowerCase() : '';
   const hasHint = validMasterSlug(hint);
   const suffix =
     variantKey && variantKey !== 'standard' && !slug.endsWith(`-${variantKey}`)
@@ -69,41 +218,54 @@ function legacyTarget(token: string, params: CompareSearchParams) {
 // The picker only holds 50 rows. Check the published catalogue for the exact
 // slug and every conventional size, including variants outside that window.
 async function readUniqueCompareMaster(alias: string): Promise<string | null> {
+  if (typeof alias !== 'string' || !alias || isUnsafeObjectKey(alias)) {
+    return null;
+  }
   const db = getRateClient();
   const pattern = `^${regexLiteral(alias)}(${ITEM_VARIANT_SLUG_SUFFIX})?$`;
-  const { data, error, count } = await db
+  const rawAliasResult: unknown = await db
     .from('master_products')
     .select('slug,model_key', { count: 'exact' })
     .eq('status', 'published')
     .regexMatch('slug', pattern)
     .limit(1);
+  const { data, error, count } = readDbResult(rawAliasResult);
   if (error) throw new RateDataUnavailableError('compare alias', error);
-  const candidate = data?.[0];
+  const candidates = denseArrayElements(data);
+  const candidate = hasOwnIndex(candidates, 0) ? candidates[0] : undefined;
+  if (!isPlainRecord(candidate)) return null;
+  const candidateSlug = ownProp(candidate, 'slug');
+  const candidateModelKey = ownProp(candidate, 'model_key');
   if (
     count !== 1 ||
-    !candidate ||
-    candidate.slug === alias ||
-    !validMasterSlug(candidate.slug)
-  )
+    typeof candidateSlug !== 'string' ||
+    candidateSlug === alias ||
+    !validMasterSlug(candidateSlug) ||
+    typeof candidateModelKey !== 'string'
+  ) {
     return null;
+  }
 
   // M1 groups by the first two model_key segments. A missing segment is
   // empty, including on legacy keys with no colons. A retail slug can differ.
-  const [brand, model] = candidate.model_key.split(':', 2);
+  const [brand, model] = candidateModelKey.split(':', 2);
   if (!brand) return null;
   const family = model
     ? `^${regexLiteral(brand + ':' + model)}(:|$)`
     : `^${regexLiteral(brand)}($|:$|::)`;
-  const { data: siblings, error: siblingError } = await db
+  const rawSiblingResult: unknown = await db
     .from('master_products')
     .select('slug')
     .eq('status', 'published')
     .regexMatch('model_key', family)
-    .neq('slug', candidate.slug)
+    .neq('slug', candidateSlug)
     .limit(1);
+  const { data: siblings, error: siblingError } =
+    readDbResult(rawSiblingResult);
   if (siblingError)
     throw new RateDataUnavailableError('compare siblings', siblingError);
-  return siblings?.length === 0 ? candidate.slug : null;
+  if (!Array.isArray(siblings)) return null;
+  return denseArrayElements(siblings).length === 0 ? candidateSlug : null;
 }
 
 const getUniqueCompareMaster = cache(
@@ -119,32 +281,62 @@ const getPublishedCompareItem = cache((id: string) =>
 );
 
 async function readItemComparison(
-  targets: { variantSlug: string; itemId: string | null }[]
+  targets: readonly { variantSlug: string; itemId: string | null }[]
 ) {
+  const safeTargets: { variantSlug: string; itemId: string | null }[] = [];
+  for (const entry of denseArrayElements(targets)) {
+    if (!isPlainRecord(entry)) continue;
+    const variantSlug = ownProp(entry, 'variantSlug');
+    const itemId = ownProp(entry, 'itemId');
+    if (typeof variantSlug !== 'string' || !variantSlug) continue;
+    safeTargets.push({
+      variantSlug,
+      itemId:
+        typeof itemId === 'string' && itemId && !isUnsafeObjectKey(itemId)
+          ? itemId
+          : null,
+    });
+  }
   // Compare cache keys are limited to 120 characters. A truncated slug
   // could name a different published master.
-  const selection = dedupeCompareTargets(targets)
+  const selection = dedupeCompareTargets(safeTargets)
     .map((target) => target.variantSlug)
     .filter((slug) => validMasterSlug(slug.toLowerCase()));
-  const products = await getCachedCompareMasterProducts(selection.join(','));
-  const publishedOwners = new Set(targets.map((target) => target.itemId));
+  const products = filterSafeMasterProducts(
+    await getCachedCompareMasterProducts(selection.join(','))
+  );
+  const publishedOwners = new Set(
+    safeTargets
+      .map((target) => target.itemId)
+      .filter((id): id is string => id !== null)
+  );
   const seenOwners = new Set<string>();
   const duplicateSlugs = new Set<string>();
   for (const product of products) {
     // An old alias and a current Item slug can name two of its masters.
     // Check publication only for a repeated owner; draft Items stay unlinked.
-    const owner = 'item_id' in product ? product.item_id : null;
-    if (typeof owner !== 'string' || !owner) continue;
+    const productRecord = product as unknown as Record<string, unknown>;
+    const productSlug = String(ownProp(productRecord, 'slug'));
+    const owner = ownProp(productRecord, 'item_id');
+    if (typeof owner !== 'string' || !owner || isUnsafeObjectKey(owner)) {
+      continue;
+    }
     if (
       seenOwners.has(owner) &&
-      (publishedOwners.has(owner) || (await getPublishedCompareItem(owner)))
+      (publishedOwners.has(owner) ||
+        isPlainRecord(await getPublishedCompareItem(owner)))
     ) {
-      duplicateSlugs.add(product.slug);
+      duplicateSlugs.add(productSlug);
     }
     seenOwners.add(owner);
   }
   return {
-    products: products.filter((product) => !duplicateSlugs.has(product.slug)),
+    products: products.filter((product) => {
+      const productSlug = String(
+        ownProp(product as unknown as Record<string, unknown>, 'slug')
+      );
+      return !duplicateSlugs.has(productSlug);
+    }),
     resolvedSelection: selection.filter(
       (slug) => !duplicateSlugs.has(slug.toLowerCase())
     ),
@@ -156,30 +348,58 @@ export async function getRequestedComparison(
   tokens: readonly string[],
   params: CompareSearchParams
 ) {
-  if (!tokens.length) return { products: [], resolvedSelection: undefined };
-  const itemTargets = await resolveCompareTargets(
-    tokens,
-    (pin) => legacyTarget(pin, params)?.master
+  const safeTokens = denseArrayElements(tokens).filter(
+    (token): token is string =>
+      typeof token === 'string' &&
+      token.trim().length > 0 &&
+      !isUnsafeCompareToken(token)
   );
-  if (itemTargets !== null) {
-    return readItemComparison(itemTargets);
+  if (!safeTokens.length) return { products: [], resolvedSelection: undefined };
+  const paramsMap = readParamsMap(params);
+  const rawItemTargets: unknown = await resolveCompareTargets(
+    safeTokens,
+    (pin) => legacyTarget(pin, paramsMap)?.master
+  );
+  if (Array.isArray(rawItemTargets)) {
+    return readItemComparison(
+      rawItemTargets as { variantSlug: string; itemId: string | null }[]
+    );
+  }
+  if (rawItemTargets !== null && rawItemTargets !== undefined) {
+    return { products: [], resolvedSelection: [] };
   }
 
   const seen = new Set<string>();
-  const targets = tokens.flatMap((token) => {
-    const target = legacyTarget(token, params);
-    if (!target || seen.has(target.slug)) return [];
+  const targets: Array<{ slug: string; master: string; bare: boolean }> = [];
+  for (const token of safeTokens) {
+    const target = legacyTarget(token, paramsMap);
+    if (!target || seen.has(target.slug)) continue;
     seen.add(target.slug);
-    return [target];
-  });
+    targets.push(target);
+  }
   const direct = targets.map((target) => target.master).join(',');
-  const exact = await getCachedCompareMasterProducts(direct);
-  const found = new Set(exact.map((row) => row.slug));
+  const exact = filterSafeMasterProducts(
+    await getCachedCompareMasterProducts(direct)
+  );
+  const found = new Set(
+    exact.map((row) =>
+      String(ownProp(row as unknown as Record<string, unknown>, 'slug'))
+    )
+  );
+  const resolvedByMaster = new Map<string, string>();
   const slugs = await Promise.all(
     targets.map(async ({ master, bare }) => {
       if (!bare || found.has(master)) return master;
+      const cached = resolvedByMaster.get(master);
+      if (cached !== undefined) return cached;
       try {
-        return (await getUniqueCompareMaster(master)) ?? master;
+        const recovered = await getUniqueCompareMaster(master);
+        const resolved =
+          typeof recovered === 'string' && validMasterSlug(recovered)
+            ? recovered
+            : master;
+        resolvedByMaster.set(master, resolved);
+        return resolved;
       } catch (err) {
         log.warn('compare alias lookup failed', {
           slug: master,
@@ -195,54 +415,94 @@ export async function getRequestedComparison(
   const products =
     selection === direct
       ? exact
-      : await getCachedCompareMasterProducts(selection);
+      : filterSafeMasterProducts(
+          await getCachedCompareMasterProducts(selection)
+        );
   return { products, resolvedSelection: null };
 }
 
 /** Initial columns and picker candidates for a visit to the compare page. */
 export async function getComparePageSelection(params: CompareSearchParams) {
-  const tokens = parseCompareSlugs(params.slugs);
-  const [rawCatalogCandidates, { products, resolvedSelection }] =
+  const paramsMap = readParamsMap(params);
+  const tokens = parseCompareSlugs(
+    paramsMap.get('slugs') as string | string[] | undefined
+  );
+  const [fetchedCatalogCandidates, { products, resolvedSelection }] =
     await Promise.all([
       getCachedMasterProducts({ categorySlug: 'all', limit: 50 }),
       getRequestedComparison(tokens, params),
     ]);
+  const rawCatalogCandidates = filterSafeMasterProducts(
+    fetchedCatalogCandidates
+  );
   // RATE_ITEM_MODEL on: collapse multiple storage variants of one Item in the
   // picker and tokenless defaults while keeping each standing variant's own
   // row fields for the 10-group matrix (#1820).
-  const groupedCandidates: ItemCatalogRow[] =
+  const rawGrouped: unknown =
     resolvedSelection === null
       ? rawCatalogCandidates
       : await groupCatalogRowsByItem(rawCatalogCandidates);
-  const variantById = new Map(rawCatalogCandidates.map((row) => [row.id, row]));
-  const catalogCandidates =
+  const groupedCandidates: ItemCatalogRow[] =
+    rawGrouped === rawCatalogCandidates
+      ? rawCatalogCandidates
+      : denseArrayElements(rawGrouped).filter((row): row is ItemCatalogRow => {
+          if (!isPlainRecord(row)) return false;
+          const slug = ownProp(row, 'slug');
+          return (
+            typeof slug === 'string' &&
+            slug.length > 0 &&
+            !isUnsafeObjectKey(slug)
+          );
+        });
+  const variantById = new Map<string, MasterProduct>();
+  for (const row of rawCatalogCandidates) {
+    const rowId = ownProp(row as unknown as Record<string, unknown>, 'id');
+    if (typeof rowId === 'string' && rowId && !isUnsafeObjectKey(rowId)) {
+      variantById.set(rowId, row);
+    }
+  }
+  const catalogCandidates: ItemCatalogRow[] =
     groupedCandidates === rawCatalogCandidates
       ? rawCatalogCandidates
       : groupedCandidates.map((row) => {
-          const standing = row.id ? variantById.get(row.id) : undefined;
+          const rowRecord = row as unknown as Record<string, unknown>;
+          const rawId = ownProp(rowRecord, 'id');
+          const standing =
+            typeof rawId === 'string' && rawId && !isUnsafeObjectKey(rawId)
+              ? variantById.get(rawId)
+              : undefined;
           if (!standing) return row;
-          return row.item_slug
-            ? { ...standing, item_slug: row.item_slug }
+          const rawItemSlug = ownProp(rowRecord, 'item_slug');
+          return typeof rawItemSlug === 'string' &&
+            rawItemSlug &&
+            !isUnsafeObjectKey(rawItemSlug)
+            ? { ...standing, item_slug: rawItemSlug }
             : standing;
         });
-  const categoryParam = compareCategoryParam(params);
+  const categoryParam = compareCategoryParam({
+    category: readFirstOwnString(paramsMap.get('category')),
+    cat: readFirstOwnString(paramsMap.get('cat')),
+  });
   const defaultCategory = isCanonicalCategorySlug(categoryParam)
     ? categoryParam
     : 'smartphones';
-  const activeCategory = products[0]
-    ? getMasterProductCategorySlug(products[0])
+  const firstProduct = hasOwnIndex(products, 0) ? products[0] : undefined;
+  const activeCategory = firstProduct
+    ? safeProductCategorySlug(firstProduct)
     : defaultCategory;
   const hasExplicitSlugs = tokens.length > 0;
   const initialProducts = hasExplicitSlugs
     ? products
     : catalogCandidates
         .filter(
-          (product) => getMasterProductCategorySlug(product) === activeCategory
+          (product) => safeProductCategorySlug(product) === activeCategory
         )
         .slice(0, 3);
   return {
     catalogCandidates,
-    rawCandidateSlugs: rawCatalogCandidates.map((row) => row.slug),
+    rawCandidateSlugs: rawCatalogCandidates.map((row) =>
+      String(ownProp(row as unknown as Record<string, unknown>, 'slug'))
+    ),
     activeCategory,
     initialProducts,
     hasExplicitSlugs,
