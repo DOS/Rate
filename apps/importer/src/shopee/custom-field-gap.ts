@@ -163,6 +163,28 @@ function ownCustomFields(value: unknown): CustomFields {
   return sanitizeCustomFields(value) ?? {};
 }
 
+/**
+ * The keys a stored `custom_fields` already holds, whatever their value: the raw keys, their
+ * snake_case form and the keys the sanitizer keeps. A stored entry the sanitizer would drop
+ * (an invalid value, over the cap) still counts, so the plan never offers a value for it.
+ */
+export function storedCustomFieldKeys(stored: unknown): Set<string> {
+  const keys = new Set<string>();
+  if (!isRecord(stored)) return keys;
+  for (const rawKey of Object.keys(stored).slice(0, 500)) {
+    keys.add(rawKey);
+    keys.add(
+      rawKey
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+    );
+  }
+  for (const key of Object.keys(ownCustomFields(stored))) keys.add(key);
+  return keys;
+}
+
 function attributeCustomFields(attributes: unknown): CustomFields {
   const out: Record<string, string | number | boolean> = {};
   if (!Array.isArray(attributes)) return out;
@@ -198,12 +220,12 @@ function titleCustomFields(categorySlug: string, title: string): CustomFields {
 export function planCustomFieldGapFill(master: GapMaster): GapPlan {
   const allowed = GAP_FILL_KEYS_BY_CATEGORY[master.categorySlug];
   if (!allowed) return { add: {}, sources: {} };
-  const stored = ownCustomFields(master.storedCustomFields);
+  const stored = storedCustomFieldKeys(master.storedCustomFields);
   const add: Record<string, CustomFields[string]> = {};
   const sources: Record<string, GapSource> = {};
   const offer = (fields: CustomFields, source: GapSource) => {
     for (const key of allowed) {
-      if (Object.hasOwn(stored, key) || Object.hasOwn(add, key)) continue;
+      if (stored.has(key) || Object.hasOwn(add, key)) continue;
       if (!Object.hasOwn(fields, key)) continue;
       add[key] = fields[key]!;
       sources[key] = source;

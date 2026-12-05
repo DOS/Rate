@@ -8,6 +8,8 @@ import {
   coerceAttributeValue,
   planCustomFieldGapFill,
 } from '../custom-field-gap.js';
+import { ProductNormalizer } from '../product-normalizer.js';
+import type { ShopeeProduct } from '../types.js';
 import {
   extractConsumableAttributeCustomFields,
   originCountryFromMarketplaceValue,
@@ -256,5 +258,54 @@ describe('GAP_FILL_KEYS_BY_CATEGORY', () => {
       const shown = [...m![1]!.matchAll(/['"]([a-z0-9_]+)['"]/g)].map(x => x[1]);
       assert.deepEqual([...keys], shown, `${category} keys drifted from the web display`);
     }
+  });
+});
+
+describe('ProductNormalizer.normalize carries the Tiki Made-in attribute', () => {
+  const product = (over: Partial<ShopeeProduct>): ShopeeProduct => ({
+    platform: 'shopee',
+    itemId: 'tiki-2870-1',
+    shopId: 'shop-2870',
+    url: 'https://tiki.vn/p/2870',
+    title: 'Cocoon nước tẩy trang bí đao 500ml',
+    priceMin: 250_000,
+    priceMax: 250_000,
+    currency: 'VND',
+    historicalSold: 10,
+    ratingStar: 4.9,
+    ratingCount: 5,
+    images: ['https://cf.shopee.vn/file/sample.jpg'],
+    models: [],
+    attributes: [],
+    shop: { shopId: 'shop-2870', name: 'Official Store', isMall: true },
+    reviews: [],
+    categorySlug: 'cosmetics',
+    ...over,
+  });
+
+  it('stores the made-in country, not the brand origin', () => {
+    const out = new ProductNormalizer().normalize(
+      product({ attributes: [...madeIn('Việt Nam'), ...brandOrigin('Nhật Bản')] })
+    );
+    const custom = out.specifications.custom_fields as Record<string, unknown>;
+    assert.equal(custom.origin_country, 'Vietnam');
+    assert.equal(custom.volume_ml_g, '500ml');
+  });
+
+  it('stores no origin when only the brand origin is listed', () => {
+    const out = new ProductNormalizer().normalize(product({ attributes: brandOrigin('Nhật Bản') }));
+    const custom = (out.specifications.custom_fields ?? {}) as Record<string, unknown>;
+    assert.equal(Object.hasOwn(custom, 'origin_country'), false);
+  });
+
+  it('keeps the Similac 5G out of weight_or_size', () => {
+    const out = new ProductNormalizer().normalize(
+      product({
+        categorySlug: 'mother-baby',
+        title: 'Sữa bột Similac Total Protection 5G số 4 lon 850g',
+      })
+    );
+    const custom = (out.specifications.custom_fields ?? {}) as Record<string, unknown>;
+    assert.notEqual(custom.weight_or_size, '5g');
   });
 });

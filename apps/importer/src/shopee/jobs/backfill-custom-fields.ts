@@ -15,12 +15,14 @@
  * `GAP_FILL_KEYS_BY_CATEGORY`), only where the master has no value yet, only from a source
  * of that master (its metadata, its listings' metadata and `custom:*` attributes, the Tiki
  * "Made in" attribute, its titles). Nothing is invented and nothing already stored is
- * replaced. It touches `rate.master_products.specifications` of masters in the plan and no
- * other table or column.
+ * replaced or dropped (entries the sanitizer would not keep stay as they are and are
+ * reported). Each write lands only while the row's `updated_at` is the one that was read;
+ * a row changed since is skipped and reported. It touches `rate.master_products.specifications`
+ * of masters in the plan and no other table or column.
  */
 import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
-import { mergeCustomFields, sanitizeCustomFields } from '@repo/shared-data/rules';
+import { sanitizeCustomFields } from '@repo/shared-data/rules';
 import {
   GAP_FILL_KEYS_BY_CATEGORY,
   planCustomFieldGapFill,
@@ -128,7 +130,12 @@ export interface MasterRow {
   readonly categorySlug: string;
   readonly specifications: unknown;
   readonly metadata: unknown;
+  /** `updated_at` as read: the write only lands while the row still has this value. */
+  readonly updatedAt?: string | null;
 }
+
+/** Same bound the sanitizer puts on a `custom_fields` record. */
+const MAX_CUSTOM_FIELDS = 64;
 
 export interface PlannedMaster {
   readonly id: string;
@@ -137,7 +144,12 @@ export interface PlannedMaster {
   readonly categorySlug: string;
   readonly rowsBefore: number;
   readonly rowsAfter: number;
+  readonly updatedAt?: string | null;
   readonly plan: GapPlan;
+  /** Stored entries the sanitizer would drop. They are kept as they are, and reported. */
+  readonly keptUnsanitized: readonly string[];
+  /** Why the master was left alone, when it was. */
+  readonly note?: string;
   /** The full `specifications` to write. */
   readonly specifications: Record<string, unknown>;
 }
@@ -158,17 +170,41 @@ export function planBackfill(
     const rowsBefore = countSpecRows(specs);
     if (rowsBefore >= MIN_SPEC_ROWS) continue;
     const stored = specs.custom_fields;
+    const storedIsObject = isRecord(stored);
+    const blocked = stored !== undefined && stored !== null && !storedIsObject;
     const metaCustom = isRecord(m.metadata) ? m.metadata.custom_fields : undefined;
-    const plan = planCustomFieldGapFill({
-      categorySlug: m.categorySlug,
-      name: m.name,
-      storedCustomFields: stored,
-      metadataCustomFields: metaCustom,
-      listings: listingsByMaster.get(m.id) ?? [],
-    });
-    const merged = mergeCustomFields(sanitizeCustomFields(stored), plan.add);
+    const plan: GapPlan = blocked
+      ? { add: {}, sources: {} }
+      : planCustomFieldGapFill({
+          categorySlug: m.categorySlug,
+          name: m.name,
+          storedCustomFields: stored,
+          metadataCustomFields: metaCustom,
+          listings: listingsByMaster.get(m.id) ?? [],
+        });
+    // Only add keys: the stored object is the base as it is, so no stored entry is dropped,
+    // reordered or rewritten, including those the sanitizer would not keep.
+    const base: Record<string, unknown> = storedIsObject ? { ...stored } : {};
+    const room = Math.max(0, MAX_CUSTOM_FIELDS - Object.keys(base).length);
+    const add = Object.fromEntries(Object.entries(plan.add).slice(0, room));
+    const keptUnsanitized = storedIsObject
+      ? Object.entries(stored)
+          .filter(
+            ([k, v], i) => i >= MAX_CUSTOM_FIELDS || sanitizeCustomFields({ [k]: v }) === undefined
+          )
+          .map(([k]) => k)
+      : [];
+    const effective: GapPlan =
+      Object.keys(add).length === Object.keys(plan.add).length
+        ? plan
+        : {
+            add,
+            sources: Object.fromEntries(Object.entries(plan.sources).filter(([k]) => k in add)),
+          };
     const specifications: Record<string, unknown> = { ...specs };
-    if (Object.keys(plan.add).length > 0 && merged) specifications.custom_fields = merged;
+    if (Object.keys(effective.add).length > 0) {
+      specifications.custom_fields = { ...base, ...effective.add };
+    }
     const row: PlannedMaster = {
       id: m.id,
       modelKey: m.model_key,
@@ -176,7 +212,10 @@ export function planBackfill(
       categorySlug: m.categorySlug,
       rowsBefore,
       rowsAfter: countSpecRows(specifications),
-      plan,
+      updatedAt: m.updatedAt ?? null,
+      plan: effective,
+      keptUnsanitized,
+      ...(blocked ? { note: 'custom_fields is not an object; left alone' } : {}),
       specifications,
     };
     thin.push(row);
@@ -222,10 +261,11 @@ async function readMasters(supabase: RateSupabaseClient): Promise<MasterRow[]> {
     category_id: string;
     specifications: unknown;
     metadata: unknown;
+    updated_at: string | null;
   }>(
     supabase,
     'master_products',
-    'id, model_key, name, category_id, specifications, metadata',
+    'id, model_key, name, category_id, specifications, metadata, updated_at',
     'id',
     q =>
       (
@@ -243,6 +283,7 @@ async function readMasters(supabase: RateSupabaseClient): Promise<MasterRow[]> {
     categorySlug: slugById.get(r.category_id) ?? '',
     specifications: r.specifications,
     metadata: r.metadata,
+    updatedAt: r.updated_at,
   }));
 }
 
@@ -305,6 +346,14 @@ export async function runBackfillCustomFields(args: BackfillCustomFieldsArgs): P
       { ...s }
     );
   }
+  for (const t of thin) {
+    if (t.keptUnsanitized.length > 0 || t.note) {
+      logger.warn(
+        'backfill_custom_fields.kept_entries',
+        `${t.modelKey}: ${t.note ?? `keeps ${t.keptUnsanitized.length} stored custom_fields entr(ies) the sanitizer would drop: ${t.keptUnsanitized.join(', ')}`}`
+      );
+    }
+  }
   for (const p of planned) {
     logger.info(
       'backfill_custom_fields.master',
@@ -325,15 +374,63 @@ export async function runBackfillCustomFields(args: BackfillCustomFieldsArgs): P
     );
     return planned.length;
   }
-  for (const p of planned) {
-    const { error } = await supabase
-      .from('master_products')
-      .update({ specifications: p.specifications })
-      .eq('id', p.id);
-    if (error) throw new Error(`Failed to update specs of ${p.modelKey}: ${error.message}`);
+  const { updated, changed } = await applyPlanned(supabase as unknown as MasterWriter, planned);
+  if (changed.length > 0) {
+    logger.warn(
+      'backfill_custom_fields.skipped_changed',
+      `SKIPPED ${changed.length} master(s) changed since they were read: ${changed.join(', ')}. Re-run the dry run to plan them again.`
+    );
   }
-  logger.info('backfill_custom_fields.applied', `UPDATED ${planned.length} master(s).`);
-  return planned.length;
+  logger.info(
+    'backfill_custom_fields.applied',
+    `UPDATED ${updated} master(s); skipped ${changed.length} changed since read.`
+  );
+  return updated;
+}
+
+interface UpdateChain {
+  eq(column: string, value: string): UpdateChain;
+  is(column: string, value: null): UpdateChain;
+  select(columns: string): PromiseLike<{
+    data: readonly unknown[] | null;
+    error: { message: string } | null;
+  }>;
+}
+
+/** The slice of the Supabase client the write needs (a test passes a fake). */
+export interface MasterWriter {
+  from(table: 'master_products'): { update(values: Record<string, unknown>): UpdateChain };
+}
+
+/**
+ * Writes one master's specs only while the row still has the `updated_at` it was read with
+ * (the table's trigger moves it on every update), so a change made after the read is never
+ * overwritten from the stale snapshot. 'changed' means the row no longer matched: no write.
+ */
+export async function updateMasterIfUnchanged(
+  writer: MasterWriter,
+  p: Pick<PlannedMaster, 'id' | 'modelKey' | 'updatedAt' | 'specifications'>
+): Promise<'updated' | 'changed'> {
+  const base = writer.from('master_products').update({ specifications: p.specifications });
+  const guarded = p.updatedAt
+    ? base.eq('id', p.id).eq('updated_at', p.updatedAt)
+    : base.eq('id', p.id).is('updated_at', null);
+  const { data, error } = await guarded.select('id');
+  if (error) throw new Error(`Failed to update specs of ${p.modelKey}: ${error.message}`);
+  return data && data.length > 0 ? 'updated' : 'changed';
+}
+
+export async function applyPlanned(
+  writer: MasterWriter,
+  planned: readonly PlannedMaster[]
+): Promise<{ updated: number; changed: string[] }> {
+  let updated = 0;
+  const changed: string[] = [];
+  for (const p of planned) {
+    if ((await updateMasterIfUnchanged(writer, p)) === 'updated') updated++;
+    else changed.push(p.modelKey);
+  }
+  return { updated, changed };
 }
 
 const isDirectExecution =
