@@ -16,6 +16,24 @@ export const unsubscribePostRateLimiter = new BoundedSlidingWindowRateLimiter({
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const ALPHA_TLD_RE = /^[a-z]{2,63}$/;
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(record: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(record, key)
+    ? record[key]
+    : undefined;
+}
+
+function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
+  return Object.prototype.hasOwnProperty.call(arr, index);
+}
+
 const DISALLOWED_WEBHOOK_HOST_SUFFIXES = [
   '.localhost',
   '.local',
@@ -282,13 +300,37 @@ export async function validatePublicWebhookUrl(
   }
   const parsed = new URL((rawUrl as string).trim());
   const hostname = parsed.hostname.toLowerCase();
-  const lookupFn = options?.lookup ?? defaultDnsLookupAll;
-  const timeoutMs =
-    typeof options?.timeoutMs === 'number' &&
-    Number.isFinite(options.timeoutMs) &&
-    options.timeoutMs >= 100
-      ? Math.min(10_000, Math.floor(options.timeoutMs))
-      : WEBHOOK_DNS_TIMEOUT_MS;
+
+  let lookupFn: WebhookDnsLookupAllFn = defaultDnsLookupAll;
+  let timeoutMs = WEBHOOK_DNS_TIMEOUT_MS;
+  if (options !== undefined) {
+    if (!isPlainRecord(options)) {
+      return {
+        ok: false,
+        reason: 'dns_error',
+        error: 'Invalid unsubscribe webhook validation options',
+      };
+    }
+    const rawLookup = ownProp(options, 'lookup');
+    if (rawLookup !== undefined) {
+      if (typeof rawLookup !== 'function') {
+        return {
+          ok: false,
+          reason: 'dns_error',
+          error: 'Invalid unsubscribe webhook validation options',
+        };
+      }
+      lookupFn = rawLookup as WebhookDnsLookupAllFn;
+    }
+    const rawTimeoutMs = ownProp(options, 'timeoutMs');
+    if (
+      typeof rawTimeoutMs === 'number' &&
+      Number.isFinite(rawTimeoutMs) &&
+      rawTimeoutMs >= 100
+    ) {
+      timeoutMs = Math.min(10_000, Math.floor(rawTimeoutMs));
+    }
+  }
 
   let timerId: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
@@ -320,12 +362,35 @@ export async function validatePublicWebhookUrl(
     };
   }
 
-  for (const record of records) {
+  for (let i = 0; i < records.length; i += 1) {
+    if (!hasOwnIndex(records, i)) {
+      return {
+        ok: false,
+        reason: 'dns_error',
+        error: 'Could not resolve unsubscribe webhook hostname',
+      };
+    }
+    const record: unknown = records[i];
+    if (!isPlainRecord(record)) {
+      return {
+        ok: false,
+        reason: 'dns_error',
+        error: 'Could not resolve unsubscribe webhook hostname',
+      };
+    }
+    const rawAddress = ownProp(record, 'address');
+    const rawFamily = ownProp(record, 'family');
     if (
-      !record ||
-      typeof record.address !== 'string' ||
-      isPrivateOrLocalIpLiteral(record.address)
+      typeof rawAddress !== 'string' ||
+      (rawFamily !== undefined && rawFamily !== 4 && rawFamily !== 6)
     ) {
+      return {
+        ok: false,
+        reason: 'dns_error',
+        error: 'Could not resolve unsubscribe webhook hostname',
+      };
+    }
+    if (isPrivateOrLocalIpLiteral(rawAddress)) {
       return {
         ok: false,
         reason: 'private_ip',
