@@ -20,39 +20,16 @@ export function stripControlAndTrim(raw: unknown): string {
   return typeof raw === 'string' ? raw.replace(/\p{Cc}+/gu, '').trim() : '';
 }
 
+const UNSAFE_CATALOG_SLUG_RE =
+  /^(?:0|null|undefined|nan|none|na|-?infinity|false|true|__proto__|constructor|prototype|to(?:locale)?string|valueof|hasownproperty|isprototypeof|propertyisenumerable|__(?:define|lookup)[gs]etter__)$/;
+
 export function isUnsafeCatalogSlugKey(slug: string): boolean {
   const lower = slug.toLowerCase();
-  switch (lower) {
-    case '0':
-    case 'null':
-    case 'undefined':
-    case 'nan':
-    case 'none':
-    case 'na':
-    case 'infinity':
-    case '-infinity':
-    case 'false':
-    case 'true':
-    case '__proto__':
-    case 'constructor':
-    case 'prototype':
-    case 'tostring':
-    case 'tolocalestring':
-    case 'valueof':
-    case 'hasownproperty':
-    case 'isprototypeof':
-    case 'propertyisenumerable':
-    case '__definegetter__':
-    case '__definesetter__':
-    case '__lookupgetter__':
-    case '__lookupsetter__':
-      return true;
-    default:
-      return (
-        Object.prototype.hasOwnProperty.call(Object.prototype, slug) ||
-        Object.prototype.hasOwnProperty.call(Object.prototype, lower)
-      );
-  }
+  return (
+    UNSAFE_CATALOG_SLUG_RE.test(lower) ||
+    Object.prototype.hasOwnProperty.call(Object.prototype, slug) ||
+    Object.prototype.hasOwnProperty.call(Object.prototype, lower)
+  );
 }
 
 function isSafeCanonicalItemSlug(slug: string): boolean {

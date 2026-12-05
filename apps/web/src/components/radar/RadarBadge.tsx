@@ -6,7 +6,7 @@ import {
   EMPTY_RADAR_SIGNAL,
   isMultiPlatformFloor,
   type RadarSignal,
-} from '@/lib/deal-radar';
+} from '@/lib/deal-radar-format';
 import { formatDecimal } from '@/lib/locale-format';
 
 export function sanitizeRadarPercentage(value: unknown, maxPct = 1000): number {
